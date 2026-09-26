@@ -526,6 +526,7 @@ jobs:
           npm run test:kbrise
           npm run test:account
           npm run test:extendbundle
+          npm run test:releaseapk
 
       - name: Build web bundle + cap sync
         working-directory: mobile
@@ -564,13 +565,13 @@ jobs:
 
       # P1-K8:原生身份 / 换票 / 中继的 JVM 单测(RelayPathsTest 等;android.jar 的 org.json 是桩,测试 classpath 另带真实现)。
       # 此前 CI 只 assemble、从不跑 gradle 单测(分支里的 PhoneVerbsTest 同样不受保护)。
-      - name: Android JVM unit tests
+      - name: Android JVM unit tests (app + hands)
         working-directory: mobile/android
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest --no-daemon
 
-      - name: Build APK
+      - name: Build APKs (app + hands)
         working-directory: mobile/android
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -599,21 +600,23 @@ jobs:
             export ANDROID_KEYSTORE_PATH="$RUNNER_TEMP/release.keystore"
             ./gradlew assembleRelease --no-daemon
             cp app/build/outputs/apk/release/app-release.apk "Forsion-Tangu-${VN}-android.apk"
+            cp hands/build/outputs/apk/release/hands-release.apk "Forsion-Hands-${VN}.apk"
           else
             echo "::notice::未配置 ANDROID_KEYSTORE_B64,产出 debug 签名 APK(可安装;配齐四个 secrets 后自动改出正式签名包)"
             ./gradlew assembleDebug --no-daemon
             cp app/build/outputs/apk/debug/app-debug.apk "Forsion-Tangu-${VN}-android-debug.apk"
+            cp hands/build/outputs/apk/debug/hands-debug.apk "Forsion-Hands-${VN}-debug.apk"
           fi
 
       - name: Record Android build materials
         run: node desktop/scripts/release-materials.cjs mobile/android build-android
 
-      - name: Upload APK
+      - name: Upload APKs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: forsion-android
           compression-level: 0
-          path: mobile/android/Forsion-Tangu-*.apk
+          path: mobile/android/Forsion-*.apk
 
       - name: Upload Android build materials
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2

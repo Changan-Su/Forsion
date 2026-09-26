@@ -26,7 +26,9 @@ def localEngineBaseSrc = { ->
 android {
     namespace "com.forsion.tangu"
     compileSdk rootProject.ext.compileSdkVersion
-    buildFeatures { compose true; buildConfig true }
+    buildFeatures { compose true; buildConfig true; aidl true }
+    // T2 hands 与主包共享同一份跨进程 AIDL 契约。
+    sourceSets { main { aidl.srcDirs += '../aidl' } }
     kotlinOptions { jvmTarget = '21' }
     // 原生栏的布局 / 读屏语义单测(NativeChromeBarLayoutTest)让 Compose 跑在 JVM 上(Robolectric),要用到应用的资源与清单。
     testOptions { unitTests { includeAndroidResources = true } }
@@ -105,6 +107,9 @@ android {
         }
     }
 }
+
+// app 与 hands 使用同一签名，伴随包才能通过 checkSignatures。
+apply from: '../signing.gradle'
 
 repositories {
     flatDir{
