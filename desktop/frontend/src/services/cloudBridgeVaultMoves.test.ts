@@ -198,6 +198,7 @@ let srv: ReturnType<typeof fakeServer>
 let notes: Array<{ text: string; err: boolean }>
 let store: Record<string, string> & Storage
 const states: CloudLibraryState[] = []
+const ac = new Set<AbortController>()
 let offState: () => void = () => {}
 
 beforeEach(() => {
@@ -216,12 +217,11 @@ beforeEach(() => {
   offState = onCloudLibraryState((s) => { states.push(s) })
 })
 afterEach(() => {
+  for (const c of ac) c.abort()
+  ac.clear()
   offState()
   vi.unstubAllGlobals()
 })
-
-const ac = new Set<AbortController>()
-afterEach(() => { for (const c of ac) c.abort(); ac.clear() })
 
 /** 按 library 开桥(默认 = 原位置库 Notes,以 Notes/ 为根)。 */
 async function boot(library: string | null = LEGACY, options: Pick<CloudBridgeCfg, 'migratePluginStorage' | 'pausePluginStorageMigration' | 'library' | 'rootPrefix'> = {}) {
@@ -410,6 +410,7 @@ describe('E1 / E2: library list and choice', () => {
     expect(readDraft(oldRoot, 'a.md')?.text).toBe('last edit on unload')
     expect(readNoteSurfaceMode(newRoot, 'a.md')).toBe('canvas')
     expect(readNoteSurfaceMode(oldRoot, 'a.md')).toBe('canvas')
+    await vi.waitFor(() => expect(cloudLibraryState()).toMatchObject({ kind: 'open', vaultId: T, libraryId: T }))
   })
 
   it('uses the confirmed new root when reopening from the old legacy tree snapshot', async () => {
@@ -454,6 +455,7 @@ describe('E1 / E2: library list and choice', () => {
       stale.stop()
       const next = await boot(null)
       expect(readDraft(next.info.root, 'a.md')?.text).toBe('typed before the delayed reopen')
+      await vi.waitFor(() => expect(cloudLibraryState()).toMatchObject({ kind: 'open', vaultId: T, libraryId: T }))
     } finally {
       vi.useRealTimers()
     }
