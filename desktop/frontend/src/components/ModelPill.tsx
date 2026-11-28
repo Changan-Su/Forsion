@@ -998,11 +998,12 @@ export const ModelPill: React.FC<{
                       {g.options.map((m) => {
                         const locked = isModelTierLocked(m, multiplierCap, trials, trialNow)
                         const trialAt = locked ? null : trialOf(m)
+                        const description = trialAt != null ? trialTipText(m, trialAt) : m.description
                         return (
                           <React.Fragment key={m.id}>
                             <button type="button"
                               className={`menu-item model-menu-option${m.id === paneValue ? ' active' : ''}${locked ? ' is-locked' : ''}`}
-                              title={trialAt != null ? trialTipText(m, trialAt) : m.description}
+                              title={description}
                               aria-disabled={locked || undefined}
                               aria-expanded={locked ? lockTip === m.id : undefined}
                               onClick={() => {
@@ -1015,12 +1016,12 @@ export const ModelPill: React.FC<{
                               {/* 名字是这一行的主信息:锁住的行把「升级后可用」放到名字下面,别把名字挤成「Claude…」 */}
                               {locked || trialAt != null ? (
                                 <span className="grow model-lock-name">
-                                  <ModelNameLabel text={m.name} />
+                                  <ModelNameLabel text={m.name} detail={description} />
                                   {locked
                                     ? <span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span>
                                     : <span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt!)}</span>}
                                 </span>
-                              ) : <ModelNameLabel className="grow" text={m.name} />}
+                              ) : <ModelNameLabel className="grow" text={m.name} detail={description} />}
                               {m.source && <ModelMetadata model={{ source: m.source, tags: m.tags, multiplier: m.multiplier }} />}
                               <span className="mi-check">{m.id === paneValue ? '✓' : ''}</span>
                             </button>

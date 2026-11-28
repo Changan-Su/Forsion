@@ -2120,9 +2120,10 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 .model-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-name.is-scrolling { text-overflow: clip; }
 .model-name.is-scrolling > .model-name-text { display: inline-block; }
-.model-name-tip { z-index: var(--z-hint); overflow-wrap: anywhere; }
+.lcl-tip.model-name-tip { z-index: var(--z-hint); overflow-wrap: anywhere; }
+.lcl-tip.model-name-tip > div { white-space: normal; }
 .composer-chip .pill-marquee { max-width: 160px; }
-.pill-model-label { display: inline-flex; align-items: center; min-width: 0; max-width: min(100%, 160px); }
+.pill-model-label { display: inline-flex; align-items: center; min-width: 0; max-width: 160px; }
 .pill-model-effort { flex: none; white-space: pre; }
 .pill-model-effort + .pill-lock { margin-inline-start: 6px; }
 @media (hover: none) and (pointer: coarse) {

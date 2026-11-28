@@ -69,10 +69,17 @@ async function main() {
     await reveal(pill, () => pill.hover(), 'pill')
     await away()
     assert.equal(await pill.locator('.model-name.is-scrolling').count(), 0, 'leaving resets the capsule')
+    const closedWidth = (await pill.boundingBox()).width
     await pill.click()
     await settings.waitFor()
     await win.waitForTimeout(500)
+    assert.ok((await pill.boundingBox()).width > closedWidth, 'long label preserves capsule expansion')
     await reveal(settings, () => settings.hover(), 'model settings row')
+    await settings.locator('.model-name').evaluate(node => { node.style.maxWidth = '102px' })
+    await win.waitForTimeout(50)
+    const resized = await geometry(settings)
+    assert.ok(resized.mode === 'clip' && Math.abs(resized.end - resized.clip) <= 1.5, 'resizing a settled reveal keeps the end visible')
+    await settings.locator('.model-name').evaluate(node => { node.style.removeProperty('max-width') })
     await catalog.waitFor()
     await away()
     assert.equal(await settings.locator('.model-name.is-scrolling').count(), 0, 'leaving resets the settings row')
@@ -90,6 +97,13 @@ async function main() {
       assert.equal(await choice.evaluate(node => node === document.activeElement), true)
     }
     await reveal(choice, focusChoice, 'keyboard-focused model option')
+    await short.hover()
+    assert.equal(await choice.locator('.model-name.is-scrolling').count(), 1, 'hovering a fitting name preserves the keyboard reveal')
+    await settings.hover()
+    await settings.locator('.model-name.is-scrolling').waitFor({ timeout: 4000 })
+    assert.equal(await choice.locator('.model-name.is-scrolling').count(), 0, 'at most one model label scrolls')
+    await away()
+    await choice.locator('.model-name.is-scrolling').waitFor({ timeout: 4000 })
     await win.keyboard.press('Tab')
     assert.equal(await choice.locator('.model-name.is-scrolling').count(), 0, 'blur resets the model option')
     await away()
@@ -114,9 +128,25 @@ async function main() {
       }
     }
 
+    const setFadeOnly = value => win.evaluate(value => {
+      const key = 'forsion_motion_fade'
+      localStorage.setItem(key, value)
+      window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+    }, value)
+    await choice.hover()
+    await choice.locator('.model-name.is-scrolling').waitFor({ timeout: 4000 })
+    await setFadeOnly('1')
+    const tip = win.locator('.model-name-tip[data-open]')
+    await tip.waitFor()
+    assert.equal(await tip.evaluate(node => getComputedStyle(node).zIndex), '140')
+    assert.equal(await tip.innerText(), longName)
+    assert.equal(await choice.locator('.model-name.is-scrolling').count(), 0, 'Fade only immediately interrupts scrolling')
+    await setFadeOnly('0')
+    await tip.waitFor({ state: 'hidden' })
+    await away()
+
     await win.emulateMedia({ reducedMotion: 'reduce' })
     await choice.hover()
-    const tip = win.locator('.model-name-tip[data-open]')
     await tip.waitFor()
     assert.equal(await tip.innerText(), longName)
     assert.equal(await choice.locator('.model-name.is-scrolling').count(), 0, 'reduced motion displays the complete name statically')
