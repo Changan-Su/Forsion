@@ -13,7 +13,7 @@ import {
   VAULT_SYNC_CHANNELS as CH,
   type BindingScope, type BindingView, type Cadence, type HeldAction, type HeldRef, type RecoveryEventView, type ResolveNameResult,
   type RemoteDirHolder, type VaultSyncApplyArgs, type VaultSyncGet, type VaultSyncPreview, type VaultSyncPreviewArgs, type VaultSyncResolveAllResult, type VaultSyncStatus,
-  type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindOk,
+  type CreateArgs, type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindArgs, type UnbindOk,
 } from './types'
 
 /** 第 4 步失败时引擎另带的字段(逐个核类型,不对就丢):
@@ -137,9 +137,9 @@ export const vaultSync = {
   downloadCheck: (libraryId: string, parent: string) => call<DownloadCheckOk>(CH.downloadCheck, { libraryId, parent }),
   /** root 由宿主 vaultCreate 建好、登记好;非空回 { next:'preview', preview }(交汇总卡)。 */
   download: (libraryId: string, root: string) => call<DownloadOk>(CH.download, { libraryId, root }),
-  create: (root: string) => call<CreateOk>(CH.create, { root }),
+  create: (args: CreateArgs) => call<CreateOk>(CH.create, args),
   /** syncFirst = 「先同步再停」:Extend 自己先跑一轮、跑完还有剩回 pending(什么都没停)。 */
-  unbind: (bindingId: string, syncFirst?: boolean) => call<UnbindOk>(CH.unbind, { bindingId, ...(syncFirst ? { syncFirst: true } : {}) }),
+  unbind: (args: UnbindArgs) => call<UnbindOk>(CH.unbind, args),
 }
 
 /** Extend 的设备名(已有通道 `penzor:device`,回 `{ok, name}`,不是 value 包着的那种)。 */

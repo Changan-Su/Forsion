@@ -6,8 +6,9 @@ import type { VaultCreated } from '@amadeus-shared/vaultCreate'
  * 顺序(勾着「上传到云端」时):
  *   1. 用 Extend 的 resolveName 预判；通道不在或失败时由 create 裁决。
  *   2. 宿主 vaultCreate 建 `Vaults/<名>`、登记进清单,**不切过去**(切过去会挂载、建索引,文件夹就不再是空的,也成了 forget 不掉的当前库);
- *   3. vaultsync:create {root};
+ *   3. vaultsync:create {root, expectedAccountId};
  *   4. 成功,或「离线 / 老服务器 / 准入挡住」这类只是上不了云的 → 本机那个库照样留着,打开它;
+ *      账号变化 → 保留本机库和登记,不自动切过去;
  *      name_exists / reserved / invalid_name(名字本身不行,对话框留着让人换名)→ 把第 2 步刚建的空文件夹撤掉:
  *      只在确认它是本次新建、仍为空、没有绑定时才删(createdFolder.ts),否则留着并回报。
  * 不勾:建、打开,和今天一样(只是改成先建再开)。
@@ -15,7 +16,7 @@ import type { VaultCreated } from '@amadeus-shared/vaultCreate'
 import type { VsResult } from './client'
 import { discardCreatedFolder, type CreatedFolderHost, type DiscardOutcome } from './createdFolder'
 import { hostCreateError, type HostCreateError, type VaultCreateFn } from './download'
-import type { CreateOk, ResolveNameResult, VaultSyncGet } from './types'
+import type { CreateArgs, CreateOk, ResolveNameResult, VaultSyncGet } from './types'
 import type { SyncUiMode } from './mode'
 
 // ── 「上传到云端」这个勾 ──
@@ -63,7 +64,7 @@ export interface CreateVaultDeps {
   vaultCreate: VaultCreateFn
   currentAccount(): Promise<string | null>
   resolveName?(name: string): Promise<VsResult<ResolveNameResult>>
-  create(root: string): Promise<VsResult<CreateOk>>
+  create(args: CreateArgs): Promise<VsResult<CreateOk>>
   /** 打开这个库(pageStore.switchLocalVault:先在旧根落盘再换根)。 */
   open(root: string): Promise<void>
   folder: CreatedFolderHost
@@ -114,12 +115,13 @@ export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; u
   if (!o.upload) return { kind: 'created', root: made.root, upload: 'off', ...(await open()) }
   const accountChanged = () => ({ kind: 'created', root: made.root, upload: 'failed', reason: 'account_changed', opened: false }) as const
   if (!account || await deps.currentAccount().catch(() => null) !== account) return accountChanged()
-  const r = await deps.create(made.root)
+  const r = await deps.create({ root: made.root, expectedAccountId: account })
   if (await deps.currentAccount().catch(() => null) !== account) return accountChanged()
   if (r.ok && r.value && typeof r.value.bindingId === 'string' && r.value.bindingId) {
     return { kind: 'created', root: made.root, upload: 'on', bindingId: r.value.bindingId, ...(await open()) }
   }
   const code = r.ok ? 'invalid_reply' : codeOf(r.error)
+  if (code === 'account_changed') return accountChanged()
   if (code === 'name_exists') {
     const cleanup = await discardCreatedFolder(deps.folder, made)
     const libraryId = r.ok ? undefined : r.detail?.libraryId
@@ -129,6 +131,6 @@ export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; u
     const cleanup = await discardCreatedFolder(deps.folder, made)
     return { kind: 'name_rejected', code: code as 'reserved' | 'invalid_name', source: 'server', cleanup }
   }
-  // 离线 / 老服务器 / 没登录 / 准入挡住 / 换了账号(stale)/ 状态读不出…:任何一种都不建绑定,本机的库照样在(E4 create 表)
+  // 离线 / 老服务器 / 没登录 / 准入挡住 / 状态读不出…:任何一种都不建绑定,本机的库照样在(E4 create 表)
   return { kind: 'created', root: made.root, upload: 'failed', reason: code, ...(await open()) }
 }

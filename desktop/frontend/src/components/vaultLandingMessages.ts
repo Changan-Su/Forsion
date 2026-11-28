@@ -51,6 +51,7 @@ registerMessages({
   'landing.err.extend_unavailable': { zh: '蓬洲云扩展目前不可用。', en: 'The Penzor Cloud extension is unavailable.' },
   'landing.createDefaultParent': { zh: '落盘时会在工作区新建 Vaults 文件夹。', en: 'Downloading will create a Vaults folder in your workspace.' },
   'landing.err.stop-binding-changed': { zh: '同步绑定已经改变，请重新打开停止落盘确认卡。', en: 'The sync binding changed. Reopen the remove download dialog to confirm again.' },
+  'landing.err.binding_changed': { zh: '这个智库的同步设置刚被改过，请重新确认。', en: 'This vault’s sync settings just changed. Please confirm again.' },
   'landing.stopCleanupFailed': { zh: '「{name}」已停止同步，本机清单保留。{reason}', en: '“{name}” has stopped syncing and is still listed on this computer. {reason}' },
   'landing.err.stale': { zh: '同步状态变了，请重新打开再试。', en: 'Sync state changed. Reopen this dialog and try again.' },
   'landing.err.account_changed': { zh: '账号换了，请重新打开再试。', en: 'Your account changed. Reopen this dialog and try again.' },

@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { translate } from '../i18n'
+import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import type { AuthStatusInfo } from '../types'
 import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet, BindingTargetView } from '../sync/v2/types'
 import { DOWNLOAD_BLOCK_GROUP } from '../sync/v2/download'
@@ -39,9 +39,14 @@ vi.mock('@amadeus/plugins/pluginStore', () => {
     listSources: fake.penzorSource ? [{ pluginId: 'forsion-extend', item }] : [],
   }) } }
 })
-vi.mock('./SettingsPage', () => ({ SettingsPage: ({ schema }: { schema: import('./SettingsPage').HostSettingsGroup[] | { groups?: import('./SettingsPage').HostSettingsGroup[] } }) =>
-  React.createElement('div', null, !Array.isArray(schema) && schema.groups?.find((g) => g.id === 'ssync-cloud')?.items?.map((item) => item.type === 'block' ? React.createElement(React.Fragment, { key: item.id }, item.node) : null),
-  ),
+vi.mock('./SettingsPage', () => ({
+  SettingsPage: ({ schema }: { schema: import('./SettingsPage').HostSettingsGroup[] | { groups?: import('./SettingsPage').HostSettingsGroup[] } }) => {
+    const groups = Array.isArray(schema) ? schema : schema.groups ?? []
+    const blocks = groups.filter((g) => ['ssync-vaults', 'ssync-cloud', 'ssync-drive'].includes(g.id))
+      .flatMap((g) => g.items ?? [])
+      .map((item) => item.type === 'block' ? React.createElement(React.Fragment, { key: item.id }, item.node) : null)
+    return React.createElement('div', null, blocks)
+  },
 }))
 vi.mock('../services/syncSetup', () => ({ PENZOR_SPACE_ID: 'forsion-penzor', openPenzorSync: vi.fn(), penzorSyncReady: () => false }))
 vi.mock('./SettingsPrimitives', () => ({ SettingsSwitch: () => null }))
@@ -204,7 +209,7 @@ it('debounces Extend name resolution and resolves again when submitting', async 
   expect(fake.resolveName.mock.calls).toEqual([['Work']])
   await click('vaultMenu.create')
   expect(fake.resolveName.mock.calls).toEqual([['Work'], ['Work']])
-  expect(fake.create).toHaveBeenCalledWith(workRoot)
+  expect(fake.create).toHaveBeenCalledWith({ root: workRoot, expectedAccountId: 'account' })
 })
 it('uses the server name_exists library id all the way through download', async () => {
   fake.resolveName.mockResolvedValue(fail('channel_missing'))
@@ -242,7 +247,8 @@ it('pending does not remove the local entry or complete stop', async () => {
   fake.unbind.mockResolvedValue(fail('pending', { pending: 3, held: 1, failures: 0 }))
   await mount(stop())
   await click('landing.syncFirst')
-  expect(fake.unbind).toHaveBeenCalledWith(binding.id, true)
+  expect(fake.unbind).toHaveBeenCalledWith({ bindingId: binding.id, syncFirst: true, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix } })
+  expect(fake.unbind.mock.lastCall?.[0]).not.toHaveProperty('expectedGeneration')
   expect(text()).toContain(translate('landing.pending', { n: 3, m: 1 }))
   expect(button('landing.keepSyncing')).toBeDefined()
   expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
@@ -291,7 +297,7 @@ it('only switches, moves the pin and forgets after a successful unbind', async (
   await mount(stop())
   await click('landing.stopNow')
   expect(fake.amadeus.moveSyncVaultPin.mock.calls).toEqual([[workRoot, { checkOnly: true, nextRoot: other }], [workRoot]])
-  expect(fake.unbind).toHaveBeenCalledWith(binding.id, false)
+  expect(fake.unbind).toHaveBeenCalledWith({ bindingId: binding.id, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix } })
   expect(fake.amadeus.forgetVault).toHaveBeenCalledWith(workRoot)
   expect(fake.unbind.mock.invocationCallOrder[0]).toBeLessThan(fake.switchVault.mock.invocationCallOrder[0]!)
   expect(fake.switchVault.mock.invocationCallOrder[0]).toBeLessThan(fake.amadeus.moveSyncVaultPin.mock.invocationCallOrder[1]!)
@@ -358,6 +364,31 @@ it('leaves the settings dialog closed for an absent id', async () => {
   expect(document.querySelector('[data-ssync-library="work-library"]')).not.toBeNull()
   expect(document.querySelector('form[data-vault-landing]')).toBeNull()
   expect(fake.downloadCheck).not.toHaveBeenCalled()
+})
+
+it.each([
+  { locale: 'zh' as const, bindings: [], message: '这个智库的文件夹与另一个正在同步的文件夹有重叠，原来的网盘同步已暂停。' },
+  { locale: 'en' as const, bindings: [{ ...binding, status: { ...binding.status, held: 0 } }], message: 'This vault folder overlaps another folder that is already syncing. Your earlier drive sync is paused.' },
+])('shows the root_nested hold and opens the old settings in $locale', async ({ locale, bindings, message }) => {
+  const previous = currentLocale()
+  setLocaleGlobal(locale)
+  try {
+    fake.get.mockResolvedValue(ok({ ...get(bindings), takeover: [{ root: workRoot, source: 'remotesync', phase: 'detected', reason: 'root_nested' }] }))
+    await mount(React.createElement(HostLocaleProvider, {
+      children: React.createElement(SyncSettings, { legacy: React.createElement('div', { 'data-test-old-drive': '' }) }),
+    }))
+    const row = document.querySelector(`[data-ssync-root="${workRoot}"]`)
+    const note = row?.querySelector('[data-ssync-dhold="root_nested"]')
+    expect(row?.getAttribute('data-state')).toBe(bindings.length ? binding.state : 'none')
+    expect(note?.textContent).toContain(message)
+    const open = note?.querySelector<HTMLButtonElement>('[data-ssync-open-old]')
+    expect(open?.textContent).toBe(translate('ssync.dhold.openOld'))
+    expect(document.querySelector('[data-test-old-drive]')).toBeNull()
+    await act(async () => open!.click())
+    expect(document.querySelector('.ssync-drive [data-test-old-drive]')).not.toBeNull()
+  } finally {
+    await act(async () => setLocaleGlobal(previous))
+  }
 })
 
 const opening = { x: 10, y: 20 }
@@ -465,16 +496,54 @@ it('does not compare a folder the user rejected and checks again when the same p
   expect(button('landing.start')?.disabled).toBe(false)
 })
 
-it.each(['target', 'generation'])('rejects an old stop confirmation after its %s changed', async (changed) => {
+it.each(['target', 'generation'])('requires a fresh stop confirmation after its %s changed before preflight', async (changed) => {
   const initial = { ...binding, generation: 7 }
   const current = changed === 'generation' ? { ...initial, generation: 8 }
     : { ...initial, target: { ...initial.target, vaultId: 'another-library', prefix: 'Other/' } as BindingTargetView }
   fake.get.mockResolvedValue(ok(get([current])))
   await mount(React.createElement(StopDownloadCard, { binding: initial, onClose: close, onReview: review, onStopped: stopped }))
   await click('landing.syncFirst')
-  expect(text()).toContain(translate('landing.err.stop-binding-changed'))
+  expect(text()).toContain(translate('landing.err.binding_changed'))
   expect(fake.unbind).not.toHaveBeenCalled()
+  expect(button('landing.stopNow')).toBeDefined()
+})
+
+it('refreshes the confirmation on binding_changed without stopping until the next click', async () => {
+  const initial = { ...binding, generation: 7 }
+  const target = { kind: 'penzor' as const, vaultId: 'another-library', prefix: 'Other/', vaultName: 'Notes', placement: 'own' as const }
+  const latest = { ...initial, generation: 8, target, status: { ...initial.status, pendingChanges: 5 } }
+  fake.get.mockResolvedValueOnce(ok(get([initial]))).mockResolvedValue(ok(get([latest])))
+  fake.unbind.mockResolvedValueOnce(fail('binding_changed')).mockResolvedValue(fail('pending', { pending: 1 }))
+  await mount(React.createElement(StopDownloadCard, { binding: initial, onClose: close, onReview: review, onStopped: stopped }))
+  await click('landing.syncFirst')
+  expect(fake.unbind.mock.calls).toEqual([[{ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix }, expectedGeneration: 7 }]])
+  expect(fake.get).toHaveBeenCalledTimes(2)
+  expect(text()).toContain(translate('landing.err.binding_changed'))
+  expect(text()).toContain(translate('landing.stopCloud', { name: 'Notes' }))
+  expect(text()).toContain(translate('landing.leftover', { n: 5, m: 1 }))
+  expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
+  expect(fake.switchVault).not.toHaveBeenCalled()
+  expect(stopped).not.toHaveBeenCalled()
+  expect(close).not.toHaveBeenCalled()
+  await click('landing.syncFirst')
+  expect(fake.unbind).toHaveBeenLastCalledWith({ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: target.vaultId, prefix: target.prefix }, expectedGeneration: 8 })
+})
+
+it.each([
+  ['unreadable', fail('state_unreadable')],
+  ['missing', ok(get())],
+  ['moved', ok(get([{ ...binding, root: '/workspace/Other' }]))],
+])('offers no stop action when the refreshed binding is %s', async (_label, refreshed) => {
+  fake.get.mockResolvedValueOnce(ok(get([binding]))).mockResolvedValue(refreshed)
+  fake.unbind.mockResolvedValue(fail('binding_changed'))
+  await mount(stop())
+  await click('landing.syncFirst')
+  expect(fake.get).toHaveBeenCalledTimes(2)
+  expect(text()).toContain(translate('landing.err.stop-binding-changed'))
   expect(button('landing.stopNow')).toBeUndefined()
+  expect(button('landing.syncFirst')).toBeUndefined()
+  expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
+  expect(stopped).not.toHaveBeenCalled()
 })
 
 it.each(['pending', 'move_in_progress'])('leaves a current pinned vault unchanged when unbind returns %s', async (code) => {
@@ -513,6 +582,21 @@ it.each(['before', 'after'])('keeps the new local vault when the account switche
   expect(fake.create).toHaveBeenCalledTimes(when === 'before' ? 0 : 1)
   expect(fake.amadeus.vaultRollback).not.toHaveBeenCalled()
   expect(created).toHaveBeenCalledWith({ kind: 'created', root: workRoot, upload: 'failed', reason: 'account_changed', opened: false }, 'Work')
+})
+
+it('reports the cloud account guard through the vault menu and keeps the local vault', async () => {
+  fake.create.mockResolvedValue(fail('account_changed'))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((item) => item.label === translate('vaultMenu.new'))!.run())
+  await enterName('Work')
+  await click('vaultMenu.create')
+  expect(fake.create).toHaveBeenCalledWith({ root: workRoot, expectedAccountId: 'account' })
+  expect(fake.amadeus.vaultCreate).toHaveBeenCalledOnce()
+  expect(fake.amadeus.vaultRollback).not.toHaveBeenCalled()
+  expect(fake.switchVault).not.toHaveBeenCalled()
+  expect(fake.toast.mock.calls).toEqual([[expect.objectContaining({
+    text: translate('landing.uploadFailed', { name: 'Work', reason: translate('landing.err.account_changed') }),
+  })]])
 })
 
 it('shows local controls while the account and cloud list are still pending', async () => {
