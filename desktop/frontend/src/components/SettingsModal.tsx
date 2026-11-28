@@ -1362,8 +1362,12 @@ export const SettingsModal: React.FC<{
   const retirement = retirementByAccount.get(mirrorAccount)
   const showLegacyCloudSync = retirement?.done !== true
   const retryRetirementRead = retirement?.done === undefined && retirement?.failed
+  // 退役只停镜像，旧引擎的 enabled 仍可能为 true。
+  const mirrorStatus = showLegacyCloudSync && noteSync?.enabled ? noteSync : null
+  const mirrorError = mirrorStatus?.state !== 'auth-required' ? mirrorStatus?.error : null
+  const mirrorSkipped = mirrorStatus ? noteSkipped(mirrorStatus) : []
   const entryDeletes = entries.reduce((sum, entry) => sum + (entry.ownPendingDeletions ?? 0), 0)
-  const pendingDeletes = Math.max(entryDeletes, showLegacyCloudSync && noteSync?.enabled ? noteSync.pendingDeletions ?? 0 : 0)
+  const pendingDeletes = Math.max(entryDeletes, mirrorStatus?.pendingDeletions ?? 0)
   const readMirrorRetirement = useCallback(async (): Promise<void> => {
     const id = ++retireRequest.current
     const result = await vaultSync.get()
@@ -2273,7 +2277,7 @@ export const SettingsModal: React.FC<{
                 {/* Forsion 云端 → 同步:与 Extend 画的五页同一套卡片(SettingsPanel / SettingsRow),同一分类里别一半新一半旧 */}
                 {showCloudSync && (
                   <>
-                    {window.amadeusSync && ((noteSync && (showLegacyCloudSync || noteSync.enabled)) || pendingDeletes > 0 || entries.some((st) => st.held?.length)) && (
+                    {window.amadeusSync && ((showLegacyCloudSync && noteSync) || pendingDeletes > 0 || entries.some((st) => st.held?.length)) && (
                       <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={showLegacyCloudSync ? t('settings.notes.cloudSyncHint') : undefined}>
                         <div className="settings-control-list">
                           {showLegacyCloudSync && noteSync && <SettingsRow
@@ -2298,39 +2302,39 @@ export const SettingsModal: React.FC<{
                               </div>
                             </div>
                           )}
-                          {noteSync?.enabled && (
+                          {mirrorStatus && (
                             <SettingsRow
-                              label={t(`settings.notes.cloudSyncState.${noteSync.state}`)}
-                              description={`${noteSync.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(noteSync.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
-                                time: noteSync.lastSyncAt ? formatDateTime(noteSync.lastSyncAt) : t('settings.forsion.never'),
+                              label={t(`settings.notes.cloudSyncState.${mirrorStatus.state}`)}
+                              description={`${mirrorStatus.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(mirrorStatus.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
+                                time: mirrorStatus.lastSyncAt ? formatDateTime(mirrorStatus.lastSyncAt) : t('settings.forsion.never'),
                               })}`}
                               control={(
                                 <div className="settings-inline-row">
                                   {/* 未登录:给登录入口(带到账号页)、禁掉「立即同步」,下面的红字错误行也不再重复同一句话(W-02) */}
-                                  {noteSync.state === 'auth-required' && (
+                                  {mirrorStatus.state === 'auth-required' && (
                                     <button className="btn primary sm" onClick={() => openSubPage('forsion', ACCOUNT_SUB)}>
                                       <LogIn size={12} /> {t('settings.forsion.login')}
                                     </button>
                                   )}
                                   <button
                                     className="btn sm"
-                                    disabled={noteSyncBusy || noteSync.state === 'syncing' || noteSync.state === 'auth-required'}
+                                    disabled={noteSyncBusy || mirrorStatus.state === 'syncing' || mirrorStatus.state === 'auth-required'}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.syncNow().then(setNoteSync).finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
-                                    {noteSync.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
-                                    {noteSync.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
+                                    {mirrorStatus.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
+                                    {mirrorStatus.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
                                   </button>
                                 </div>
                               )}
                             />
                           )}
                           {/* 行是不换行的 flex:错误 / 待确认删除 / 跳过的文件另起一块放在行下面,别挤到按钮右边 */}
-                          {(pendingDeletes > 0 || (noteSync?.enabled && ((noteSync.error && noteSync.state !== 'auth-required') || noteSkipped(noteSync).length > 0))) && (
+                          {(pendingDeletes > 0 || mirrorError || mirrorSkipped.length > 0) && (
                             <div className="settings-row-notes">
-                              {noteSync?.enabled && noteSync.error && noteSync.state !== 'auth-required' && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(noteSync.error)}</div>}
+                              {mirrorError && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(mirrorError)}</div>}
                               {pendingDeletes > 0 && (
                                 <div className="hint" style={{ color: 'var(--danger, #c00)' }}>
                                   {t('settings.notes.cloudSyncPendingDel', { n: String(pendingDeletes) })}{' '}
@@ -2348,16 +2352,16 @@ export const SettingsModal: React.FC<{
                                   </button>
                                 </div>
                               )}
-                              {noteSync?.enabled && noteSkipped(noteSync).length > 0 && (
+                              {mirrorSkipped.length > 0 && (
                                 <div className="hint">
-                                  {t('settings.notes.cloudSyncSkipped', { n: String(noteSkipped(noteSync).length) })}:{' '}
-                                  {noteSkipped(noteSync).slice(0, 3).map((s) => s.path).join(', ')}
-                                  {noteSkipped(noteSync).length > 3 ? '…' : ''}
+                                  {t('settings.notes.cloudSyncSkipped', { n: String(mirrorSkipped.length) })}:{' '}
+                                  {mirrorSkipped.slice(0, 3).map((s) => s.path).join(', ')}
+                                  {mirrorSkipped.length > 3 ? '…' : ''}
                                 </div>
                               )}
                             </div>
                           )}
-                          <HeldSyncAll mirror={showLegacyCloudSync && noteSync?.enabled ? noteSync : null} entries={entries} />
+                          <HeldSyncAll mirror={mirrorStatus} entries={entries} />
                         </div>
                       </SettingsPanel>
                     )}

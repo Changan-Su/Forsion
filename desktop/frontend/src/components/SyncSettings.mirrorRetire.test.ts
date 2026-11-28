@@ -107,6 +107,8 @@ const renderCloud = () => render(React.createElement(SettingsModal, {
 }))
 const renderSync = () => render(React.createElement(SyncSettings, { legacy: React.createElement('div', { 'data-legacy': true }) }))
 const legacySwitch = () => [...host.querySelectorAll('[role="switch"]')].find((row) => row.getAttribute('aria-label') === translate('settings.forsionCloud.noteSyncOn'))
+const legacyCard = () => [...host.querySelectorAll('.settings-panel')].find((panel) =>
+  panel.querySelector('.settings-panel-head strong')?.textContent === translate('settings.notes.cloudSyncLabel'))
 const notice = () => host.querySelector<HTMLElement>('[data-ssync-mirror-retire]')
 const cloudNotesRow = () => host.querySelector('.ssync-cloud-row')
 const focusWindow = () => act(async () => { window.dispatchEvent(new Event('focus')) })
@@ -123,15 +125,26 @@ describe('D4 Forsion Cloud', () => {
     expect(writeLegacy).not.toHaveBeenCalled()
   })
 
+  it('hides the whole retired mirror card when enabled is still true and there is no entry review', async () => {
+    data = snap(archived)
+    vi.mocked(window.amadeusSync!.get).mockResolvedValue(legacyStatus({ enabled: true, lastSyncAt: 1 }))
+    await renderCloud()
+    expect(legacyCard()).toBeUndefined()
+    expect(host.querySelector('[data-setting-anchor="memory-sync"]')).not.toBeNull()
+  })
+
   it.each([
     ['still blocked', snap(blocked)],
     ['compatibility mode', snap(archived, 'compat')],
     ['older Extend without the ledger', snap()],
-  ])('keeps the original control and explanation for %s', async (_case, fixture) => {
+  ])('keeps the original control, state and explanation for %s', async (_case, fixture) => {
     data = fixture
+    vi.mocked(window.amadeusSync!.get).mockResolvedValue(legacyStatus({ enabled: true }))
     await renderCloud()
     expect(legacySwitch()).toBeDefined()
     expect(host.textContent).toContain(translate('settings.notes.cloudSyncHint'))
+    expect(legacyCard()?.textContent).toContain(translate('settings.notes.cloudSyncState.idle'))
+    expect(legacyCard()?.textContent).toContain(translate('settings.notes.cloudSyncNow'))
   })
 
   it('checks the ledger again after the synced status advances', async () => {
@@ -227,6 +240,24 @@ describe('D4 Forsion Cloud', () => {
     await act(async () => button(translate('csd.held.review'))?.click())
     await act(async () => button(translate('csd.held.useLocal'))?.click())
     expect(resolveHeld).toHaveBeenCalledWith({ binding: '/vault/Notes', paths: ['Notes/a.md'], choice: 'local' })
+  })
+
+  it('shows only entry deletion confirmation in the retired card when only deletions are pending', async () => {
+    data = snap(archived)
+    vi.mocked(window.amadeusSync!.get).mockResolvedValue(legacyStatus({
+      enabled: true, lastSyncAt: 1, error: 'Mirror error', skipped: [{ path: 'Notes/skipped.md', reason: 'TOO_LARGE' }],
+      pendingDeletions: 9,
+    }))
+    useVaultSyncRaw.setState({ legacy: {
+      entry: legacyStatus({ binding: '/vault/Notes', enabled: true, ownPendingDeletions: 3 }),
+    } })
+    await renderCloud()
+    const card = legacyCard()
+    expect(card).toBeDefined()
+    expect(card?.querySelector('.settings-control-list')?.textContent).toBe(
+      `${translate('settings.notes.cloudSyncPendingDel', { n: '3' })} ${translate('settings.notes.cloudSyncConfirmDel')}`,
+    )
+    expect(card?.querySelector('.settings-panel-head p')).toBeNull()
   })
 })
 

@@ -65,8 +65,10 @@ async function capture(mode, { G6A_RIG, GENESIS_DESKTOP, EXTEND_PKG, OUT }) {
     })
 
     let settings = await rig.openSettings('forsion', 'f-sync')
-    const oldSwitch = () => settings.getByRole('switch', { name: '与云端智库同步' })
-    await oldSwitch().waitFor({ state: 'visible' })
+    const legacyCard = () => settings.locator('section.settings-panel').filter({
+      has: settings.getByText('在线同步（云端智库）', { exact: true }),
+    })
+    await legacyCard().getByRole('switch', { name: '与云端智库同步' }).waitFor({ state: 'visible' })
     await rig.grab('D4-legacy', null, settings)
 
     settings = await rig.openSettings('sync', 's-remote')
@@ -85,8 +87,8 @@ async function capture(mode, { G6A_RIG, GENESIS_DESKTOP, EXTEND_PKG, OUT }) {
     await rig.grab('D5-archived', await rig.rectOf('[data-setting-anchor="ssync-cloud"]', 6, settings), settings)
 
     settings = await rig.openSettings('forsion', 'f-sync')
-    await oldSwitch().waitFor({ state: 'hidden' })
-    assert.equal(await settings.getByText(/工作区顶部「本地 \| 云端」滑块/).count(), 0)
+    await settings.locator('[data-setting-anchor="memory-sync"]').waitFor({ state: 'visible' })
+    await legacyCard().waitFor({ state: 'detached' })
     await rig.grab('D4-done', null, settings)
   } finally {
     await rig.close()
