@@ -15,6 +15,20 @@ export function onlineVaultToken() {
   return `fixture.${payload}.unsigned`;
 }
 
+export function onlineVaultToolEvidence(results) {
+  // Keep failed tools visible without archiving arguments or raw output.
+  return results
+    .filter(r => r.isError || ['list_dir', 'read_file', 'edit_file', 'multi_edit', 'write_file', 'apply_patch', 'run_bash'].includes(r.name))
+    .map(r => {
+      const exitCode = r.name === 'run_bash' ? [...r.full.matchAll(/^exit_code: (-?\d+) \| /gm)].at(-1)?.[1] : undefined;
+      return {
+        name: r.name,
+        error: r.isError || (exitCode !== undefined && exitCode !== '0'),
+        credentialDenied: r.isError && r.full.includes('protected credential file'),
+      };
+    });
+}
+
 export async function startOnlineVaultNotes(token, out, { workingCopy = false } = {}) {
   const { forsionAccountNamespace } = await import('../../dist/core/forsionAccountNamespace.js');
   const vaultId = randomUUID();
@@ -169,9 +183,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
           requests.some(r => r.method === 'GET' && r.path === `${vaultUrl}/file` && r.file === file)),
         writeAttempts: writes.length,
         acknowledgedWrites: receipts.filter(file => [note, 'Command.md'].includes(file) || /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(file)),
-        tools: ev.toolResults
-          .filter(r => ['list_dir', 'read_file', 'edit_file', 'write_file', 'apply_patch', 'run_bash'].includes(r.name))
-          .map(r => ({ name: r.name, error: r.isError, credentialDenied: r.isError && r.full.includes('protected credential file') })),
+        tools: onlineVaultToolEvidence(ev.toolResults),
       } : undefined;
       if (workingCopy) {
         const recoverySession = `live-onlinevault-recovery-${randomUUID().slice(0, 12)}`;

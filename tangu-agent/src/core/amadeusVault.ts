@@ -20,7 +20,7 @@ interface VaultSelectionSource {
 }
 
 export type AmadeusVault = VaultSelectionSource & (
-  | { readonly kind: 'none' }
+  | { readonly kind: 'none'; readonly onlineUnavailable?: true }
   | { readonly kind: 'local'; readonly root: string }
   | { readonly kind: 'online'; readonly ref: OnlineVaultRef; readonly notes?: AmadeusNotes }
 );
@@ -81,7 +81,7 @@ export function readAmadeusVault(accountNamespace?: () => string | null | undefi
     const ref = parseOnlineVaultRef(activeVault);
     if (!ref) return { ...source, kind: 'none' };
     const account = accountNamespace?.();
-    if (account === undefined) return { ...registeredSource, kind: 'none' };
+    if (account === undefined) return { ...registeredSource, kind: 'none', onlineUnavailable: true };
     if (ref.account === account) return { ...registeredSource, kind: 'online', ref };
   }
   // An explicit CLI root can override a known local selection, never an unreadable config or an online selection.

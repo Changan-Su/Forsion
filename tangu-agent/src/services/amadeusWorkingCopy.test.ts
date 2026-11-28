@@ -23,7 +23,7 @@ import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { managedAmadeusCredential } from '../standalone/credStore.js';
 import { shutdownIntentForSelf, shutdownIntentPath } from './shutdownIntentStore.js';
 import { INTENT_MAX_AGE_MS } from '../contracts/shutdownIntent.js';
-import { onlineVaultConfigPath } from '../../scripts/lib/onlinevault-notes-live.mjs';
+import { onlineVaultConfigPath, onlineVaultToolEvidence } from '../../scripts/lib/onlinevault-notes-live.mjs';
 import names from '../../contracts/amadeus-conflict-name-vectors.json';
 import merges from '../../contracts/amadeus-merge-vectors.json';
 import moves from '../../contracts/amadeus-move-vectors.json';
@@ -210,6 +210,21 @@ const putLocal = (copy: AmadeusWorkingCopy, rel: string, contents: string | Buff
 const deleteLocal = (copy: AmadeusWorkingCopy, rel: string) => copy.track(() => fs.unlink(path.join(copy.root, rel)));
 const local = (copy: AmadeusWorkingCopy, rel: string) => fs.readFile(path.join(copy.root, rel), 'utf8');
 const noDelete = async (): Promise<DeleteDecision> => 'unanswered';
+
+it('P-19: keeps both multi-edit results and all failing tools in live evidence', () => {
+  expect(onlineVaultToolEvidence([
+    { name: 'multi_edit', isError: true, full: 'Error: Invalid edit' },
+    { name: 'multi_edit', isError: false, full: 'Edited file' },
+    { name: 'use_skill', isError: true, full: 'Error: Unavailable skill' },
+    { name: 'run_bash', isError: false, full: 'exit_code: 2 | no output' },
+    { name: 'log_event', isError: false, full: 'Logged' },
+  ])).toEqual([
+    { name: 'multi_edit', error: true, credentialDenied: false },
+    { name: 'multi_edit', error: false, credentialDenied: false },
+    { name: 'use_skill', error: true, credentialDenied: false },
+    { name: 'run_bash', error: true, credentialDenied: false },
+  ]);
+});
 
 it.skipIf(process.platform === 'win32')('runs the onlinevault file and command workflow in the live fixture layout', async () => {
   vi.stubEnv('TANGU_HOME', path.join(tmp, 'forsion', 'tangu'));

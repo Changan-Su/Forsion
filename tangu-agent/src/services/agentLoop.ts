@@ -1817,6 +1817,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let amadeusWorkStartError: unknown;
   let amadeusWorkMayPublish = false;
   let amadeusWorkRejected = false;
+  let amadeusWorkUnavailable = false;
   const workLifecycle = amadeusWorkLifecycle();
   const workRecoveryNotices: string[] = [];
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
@@ -1866,7 +1867,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   const uiSettings: ToolContext['uiSettings'] = input.uiSettings && typeof input.uiSettings === 'object'
     ? input.uiSettings : (uiCommands ? {} : undefined);
   const zh = uiSettings?.locale?.value === 'zh';
-  const keptWorkNotice = zh ? '在线库工作副本未能完成写回，本机文件已保留。' : 'The working copy could not finish saving online. The local files were kept.';
+  const keptWorkNotice = zh
+    ? '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。'
+    : 'Unsaved changes remain in the local working copy, and this session will ask what to do with them after restart.';
+  const unavailableWorkNotice = zh
+    ? '本轮未写回在线库，如有本机残留，重启后该会话再次开跑时会询问如何处理。'
+    : 'This turn skipped saving to the online library, and this session will ask about any local changes after restart.';
   const canAnswerWork = () => !ac.signal.aborted && !effectiveRemote({ runId, remote });
   const confirmWorkDelete = async (count: number, library: string) => {
     const approve = zh ? '照删' : 'Delete files';
@@ -2267,6 +2273,47 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     glueJoint = null;
     finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n${t}` : t;
+  };
+  let workSettled = false;
+  const settleAmadeusWork = async (publish: boolean): Promise<void> => {
+    if (workSettled) return;
+    workSettled = true;
+    for (const notice of workRecoveryNotices) appendFinal(notice);
+    const copy = amadeusWork;
+    const mayPublish = publish && canPublishAmadeusWork() && !copy?.failed && !amadeusWorkStartError;
+    const stamp = async (blocked: boolean): Promise<boolean> => {
+      if (!copy) return true;
+      try { await copy.markTurnEnded(Date.now(), blocked); return true; }
+      catch { workLifecycle?.freeze(copy.root); return false; }
+    };
+    // Persist eligibility before sending any mutations. A failed stamp freezes
+    // even a normally completed turn, and the pre-edit marker protects it on disk.
+    const stamped = await stamp(!mayPublish);
+    if (amadeusWorkStartError instanceof VaultWorkTooLargeError) appendFinal(vaultWorkSizeMessage(zh));
+    if (amadeusWorkStartError instanceof VaultWorkHttpError && amadeusWorkStartError.status === 410) {
+      appendFinal(amadeusWorkNotice({
+        conflicts: [], pending: [], retained: [],
+        ...(amadeusWorkStartError.body.reverted === true ? { reverted: true } : { deleted: true }),
+      }, zh));
+    }
+    if (copy?.used && mayPublish && stamped && canAnswerWork()) {
+      try {
+        const result = await copy.finish(count => confirmWorkDelete(count, amadeusVault?.kind === 'online' ? amadeusVault.ref.name : ''));
+        appendFinal(amadeusWorkNotice(result, zh));
+        if (canAnswerWork() && !result.pending.length && !result.localConflicts?.length && !result.retained.length &&
+            !result.scopeChanged && !result.deleted && !result.reverted) return;
+      } catch { /* Preserve the on-disk copy if publishing could not finish. */ }
+      await stamp(true);
+      appendFinal(keptWorkNotice);
+    } else if (copy?.used || copy?.failed || amadeusWorkStartError || amadeusWorkUnavailable || !stamped) {
+      if (mayPublish && stamped) await stamp(true);
+      appendFinal(copy?.used ? keptWorkNotice : unavailableWorkNotice);
+    }
+  };
+  const skippedAmadeusErrorContent = async (): Promise<{ content?: string }> => {
+    const before = finalContent;
+    await settleAmadeusWork(false);
+    return before === finalContent ? {} : { content: finalContent };
   };
   const allToolCalls: ToolCall[] = [];
   // 整个 run 调过的工具名(allToolCalls 在插话边界会清空,这份不清)与本轮攒下的复盘信号(services/judgeSignals.ts)。
@@ -3720,7 +3767,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     // 拒绝/拦截时的统一工具结果（用户审批 reject 与 PreToolUse hook block 共用）。
     const mkRejected = async (call: ToolCall, startedAt: number, parallelGroup: string | undefined, msg: string, parentCallId?: string): Promise<ExecutedToolCall> => {
-      amadeusWorkRejected = true;
       const elapsedMs = Date.now() - startedAt;
       await publish(runId, 'tool_result', {
         id: call.id, name: call.function.name, result: msg, isError: true, startedAt, elapsedMs, outputChars: msg.length, parallelGroup, ...originOf(call.function.name),
@@ -3757,6 +3803,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }, hookCtx(ptc?.signal));
       (ptc?.signal ?? ac.signal).throwIfAborted();
       if (preV.block) {
+        amadeusWorkRejected = true;
         // 模型面英文,且写清是 hook 挡的(不是用户拒的):同 approvals 的 rejectReason 口径
         return mkRejected(call, startedAt, parallelGroup, `Blocked by a PreToolUse hook, so this tool call was NOT run: ${preV.blockReason || 'no reason given.'}`, ptc?.parentCallId);
       }
@@ -3826,6 +3873,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         };
       }
       if (decision.action === 'reject') {
+        amadeusWorkRejected = true;
         // 模型面文案英文、按原因区分:规则 / hook / 无人值守排队 / 中止各自带 rejectReason;
         // 没带 = 用户在审批卡或通道里点了拒绝(中止在上一行已抛 AbortLikeError,不会走到这里)。
         return mkRejected(call, startedAt, parallelGroup, decision.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
@@ -3855,9 +3903,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
       const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
-      const failedWorkTool = result.isError || result.name === 'run_bash' &&
-        [...result.result.matchAll(/^exit_code: (-?\d+) \| /gm)].at(-1)?.[1] !== '0';
-      if (failedWorkTool && scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess) amadeusWorkRejected = true;
+      if (result.isError && !amadeusWork &&
+          (scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess ||
+           amadeusVault?.kind === 'none' && amadeusVault.onlineUnavailable && ['amadeus_list_notes', 'amadeus_read_note', 'amadeus_write_note'].includes(result.name))) {
+        amadeusWorkUnavailable = true;
+      }
       // 入列时定型(append-only):普通数据缩为可回读预览;按需加载的技能指令保留源工具限额内全文。
       // 类别来自引擎工具声明,不是调用参数/返回正文;隐私占位和 PTC 仍先走各自边界。
       const privateResult = !result.isError && !!declaredPersistPlaceholder(result.name);
@@ -4032,6 +4082,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         let notStarted = false;
         let done: ExecutedToolCall;
         if (d.action === 'reject') {
+          amadeusWorkRejected = true;
           status = 'rejected';
           done = await mkRejected(e.call, Date.now(), e.parallelGroup, d.rejectReason || PARKED_USER_REJECT_REASON);
         } else {
@@ -4096,7 +4147,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const estCost = await calculateCost(modelId, estimateMessagesTokens(workingMessages), 500);
     const pre = await canConsumeTokenPoints(user.id, estCost);
     if (!pre.ok) {
-      await publish(runId, 'error', { error: 'token_quota_exceeded', detail: pre });
+      await publish(runId, 'error', { error: 'token_quota_exceeded', detail: pre, ...await skippedAmadeusErrorContent() });
       await drain(runId);
       await updateRunStatus(runId, 'failed', { error: 'token_quota_exceeded' });
       return;
@@ -4223,7 +4274,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 主循环自己的越限仍在下方记账处判(那一刻才知道本轮的价)。
       if (delegatedCost > 0 && isOverRunCost(costTotal + delegatedCost, runCostLimit)) {
         const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail });
+        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
         await drain(runId);
         await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
         return;
@@ -4257,8 +4308,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 每轮前复查配额（多轮 run 可能远超首轮预估）
       const stepPre = await canConsumeTokenPoints(user.id, estCost);
       if (!stepPre.ok) {
-        await publish(runId, 'error', { error: 'token_quota_exceeded', detail: stepPre });
         finalContent = finalContent || '(额度不足，已停止)';
+        await publish(runId, 'error', { error: 'token_quota_exceeded', detail: stepPre, ...await skippedAmadeusErrorContent() });
         break;
       }
 
@@ -4301,7 +4352,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const runCostClosed = (): boolean => isOverRunCost(costTotal + delegatedCost, runCostLimit);
       const stopForRunCost = async (): Promise<void> => {
         const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail });
+        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
         await drain(runId);
         await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
       };
@@ -4753,7 +4804,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       costTotal += cost;
       if (isOverRunCost(costTotal + delegatedCost, runCostLimit)) {
         const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail });
+        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
         await drain(runId);
         await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
         return;
@@ -4995,7 +5046,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 远程污点 run 不跑验证命令(它以 /bin/sh -c 执行、不过审批闸):路由已剥,这里兜住从会话存值 / 派生配置抄进来的,
         // 以及起跑后才被远端 steer 染上的(现查 effectiveRemote)。
         // 多账号模式没有宿主命令(core/hostSpawn.ts):验证命令不跑
-        let verifyFailed = false;
         const verifyCommand = !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
           ? String(agentConfig.verifyCommand).trim() : '';
         if (verifyCommand && usedTools && !planMode && !lastIter && verifyRounds < VERIFY_MAX_ROUNDS) {
@@ -5008,7 +5058,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (v.ok) {
             void publish(runId, 'status', { phase: 'verify_passed', iteration });
           } else if (verifyRounds >= VERIFY_MAX_ROUNDS) {
-            verifyFailed = true;
             const notice = `⚠️ 验证命令未通过(exit ${v.code ?? '?'}):\`${verifyCommand}\`。已尝试 ${VERIFY_MAX_ROUNDS} 轮仍红,请人工检查。`;
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
@@ -5029,9 +5078,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalTurnText = leakedText ? '' : String(res.content || '');
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
-        amadeusWorkMayPublish = res.finishReason === 'stop' && !!finalTurnText.trim() && !lastIter &&
-          !finalTruncated && !leakedText && !droppedCalls && !repeatedToolFailure &&
-          !windowRecoveryExhausted && !verifyFailed && consumed?.ok !== false;
+        amadeusWorkMayPublish = res.finishReason === 'stop' && !res.streamEndedEarly &&
+          !finalTruncated && !leakedText && !droppedCalls && consumed?.ok !== false;
         if (automationDraft && !finalTruncated && !droppedCalls && !repeatedToolFailure && !windowRecoveryExhausted && consumed?.ok !== false) {
           composedMessage = finalTurnText.trim();
         }
@@ -5069,9 +5117,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
 
       // 配额扣减失败 → 停止（避免欠费继续烧）
       if (consumed && consumed.ok === false) {
-        await publish(runId, 'error', { error: 'token_quota_exceeded' });
         appendFinal(res.content || '');
         if (!finalContent.trim()) finalContent = '(额度不足，已停止)';
+        await publish(runId, 'error', { error: 'token_quota_exceeded', ...await skippedAmadeusErrorContent() });
         break;
       }
 
@@ -5183,22 +5231,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     }
 
-    for (const notice of workRecoveryNotices) appendFinal(notice);
-    if (amadeusWork?.used && canPublishAmadeusWork()) {
-      try {
-        const notice = await amadeusWork.finish(count => confirmWorkDelete(count, amadeusVault?.kind === 'online' ? amadeusVault.ref.name : ''));
-        appendFinal(amadeusWorkNotice(notice, zh));
-      } catch {
-        appendFinal(keptWorkNotice);
-      }
-    } else if (amadeusWorkStartError instanceof VaultWorkTooLargeError) {
-      appendFinal(vaultWorkSizeMessage(zh));
-    } else if (amadeusWorkStartError instanceof VaultWorkHttpError && amadeusWorkStartError.status === 410) {
-      appendFinal(amadeusWorkNotice({
-        conflicts: [], pending: [], retained: [],
-        ...(amadeusWorkStartError.body.reverted === true ? { reverted: true } : { deleted: true }),
-      }, zh));
-    }
+    await settleAmadeusWork(true);
     const finalOrigin = safetyStopped ? SAFETY_STOP_ORIGIN : undefined;
     const doneCommit: RunDoneCommit = { runId, result: {
       content: finalContent,
@@ -5313,6 +5346,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 在飞那次调用已流出、还没并进终稿的正文(断线 / 额度 / 用户按停在半句上):用户屏上看过,落库与 error 事件都带上它。
     // error 事件的 content 会原地替换在线气泡的正文 —— 不并的话非空终稿会把屏上最后那截抹掉。
     if (inflightText.trim()) { appendFinal(inflightText); inflightText = ''; }
+    await settleAmadeusWork(false);
     // 落库「已停止/失败」时已累积的部分助手轮次:有正文或工具调用就持久化 → 留在聊天记录、且作为上下文
     // 喂给后续 run(否则被中断的这一轮凭空消失,用户与后续 agent 都读不到)。幂等 upsert,失败不二次抛。
     const persistSegment = !!(finalContent.trim() || allToolCalls.length);
@@ -5356,11 +5390,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg }).catch(() => {});
   } finally {
-    if (amadeusWork) {
-      const copy = amadeusWork;
-      await copy.markTurnEnded(Date.now(), !doneRecorded || !canPublishAmadeusWork())
-        .catch(() => workLifecycle?.freeze(copy.root));
-    }
+    await settleAmadeusWork(false);
     await amadeusWork?.close().catch(() => {});
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
     if (ac.signal.aborted) stopRunHandoffs(runId);

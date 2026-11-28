@@ -519,6 +519,7 @@ export class AmadeusWorkingCopy {
   #raced = new Set<string>();
   #tracking = 0;
   #noteSaved = false;
+  #failed = false;
 
   constructor(ref: OnlineVaultRef, remote: VaultWorkRemote, sessionId: string, signal?: AbortSignal, registeredRoots: readonly string[] = [],
     checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string) {
@@ -537,13 +538,14 @@ export class AmadeusWorkingCopy {
 
   /** Refresh existing copies at the start of each turn. The first download is lazy. */
   start(blocked = false): Promise<void> {
-    return this.#opening ??= blocked
+    return this.#opening ??= (blocked
       ? Promise.reject(new Error('The Amadeus working copy could not be classified. Its files were kept.'))
-      : this.#open();
+      : this.#open()).catch(error => { this.#failed = true; throw error; });
   }
 
   prepare(): Promise<void> {
     return this.#ready ??= this.#prepare().catch(error => {
+      this.#failed = true;
       this.#ready = undefined;
       throw error;
     });
@@ -568,6 +570,7 @@ export class AmadeusWorkingCopy {
   }
 
   get used(): boolean { return !!this.#before; }
+  get failed(): boolean { return this.#failed; }
   get retainedPaths(): string[] { return [...this.#carried].sort(); }
 
   #checkLocalRoots() {
@@ -627,10 +630,14 @@ export class AmadeusWorkingCopy {
   async track<T>(operation: () => Promise<T>, writeTargets?: string[]): Promise<T> {
     if (!this.#before) throw new Error('The Amadeus working copy is unavailable');
     this.#tracking++;
+    const readCopy = () => scan(this.root, this.#signal).catch(error => {
+      this.#failed = true;
+      throw error;
+    });
     try {
-      const before = await scan(this.root, this.#signal);
+      const before = await readCopy();
       const result = await operation();
-      const after = await scan(this.root, this.#signal);
+      const after = await readCopy();
       for (const rel of new Set([...this.#expected.keys(), ...before.keys(), ...after.keys()])) {
         const expected = this.#expected.get(rel);
         const hash = after.get(rel);

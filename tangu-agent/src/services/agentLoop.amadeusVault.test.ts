@@ -21,6 +21,7 @@ import { resolveInquiry } from './inquiries.js';
 import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
 import { pinAmadeusVault } from '../core/amadeusVault.js';
+import { LlmError } from '../core/types.js';
 
 const runId = 'amadeus-loop-test';
 const account = '1'.repeat(64);
@@ -33,6 +34,7 @@ let shouldSwitch: boolean;
 let quotaFixture: string | undefined;
 let work: VaultWorkRemote | undefined;
 let firstCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
+let followingCalls: Array<typeof firstCalls | Error | 'refuse'>;
 let firstPayload: { messages: Array<{ content: unknown }>; tools: Array<{ function: { name: string } }> } | undefined;
 function call(id: string, name: string, args: object) {
   return { id, type: 'function' as const, function: { name, arguments: JSON.stringify(args) } };
@@ -63,6 +65,7 @@ beforeEach(async () => {
   quotaFixture = undefined;
   work = undefined;
   firstCalls = [call('online-read', 'amadeus_read_note', { path: 'Entry.md' })];
+  followingCalls = [];
   library.mockReset();
   library.mockImplementation(async () => ({ list: async () => [], read, write: async () => ({ seq: 2 }), ...(work ? { work } : {}) }));
   runExternal.mockClear();
@@ -72,7 +75,7 @@ beforeEach(async () => {
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   configureTangu({
     host, engines,
-    profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['amadeus_read_note', 'amadeus_list_notes', 'write_file'] }),
+    profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['amadeus_read_note', 'amadeus_list_notes', 'read_file', 'multi_edit', 'run_bash', 'write_file'] }),
     brain: {
       amadeus: {
         accountNamespace: () => account,
@@ -89,6 +92,10 @@ beforeEach(async () => {
               content: '', toolCalls: firstCalls, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls',
             };
           }
+          const following = onToken && followingCalls.shift();
+          if (following instanceof Error) throw following;
+          if (following === 'refuse') return { content: '', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'content_filter' };
+          if (following) return { content: '', toolCalls: following, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
           onToken?.('Done.');
           return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
         },
@@ -152,19 +159,36 @@ function revisionCopyFixture() {
   return { root, file, write, manager };
 }
 
-it.each(['quota', 'user stop', 'workspace tool error'])('review 1: blocks automatic publication after %s', async ending => {
+const keptWorkNotice = 'Unsaved changes remain in the local working copy, and this session will ask what to do with them after restart.';
+const unavailableWorkNotice = 'This turn skipped saving to the online library, and this session will ask about any local changes after restart.';
+const keptWorkNoticeZh = '尚未写回的改动已留在本机副本，重启后该会话再次开跑时会询问如何处理。';
+
+it.each(['quota', 'user stop', 'approval rejection', 'model failure', 'model refusal'])('P-19: skips work with a final notice after %s', async ending => {
   const { file, root, write, manager } = revisionCopyFixture();
+  const project = join(home, 'project');
+  mkdirSync(project);
+  let rejected = false;
   if (ending === 'quota') quotaFixture = file;
-  if (ending === 'workspace tool error') firstCalls.push(call('invalid', 'write_file', { path: root, content: 'invalid' }));
+  if (ending === 'approval rejection') firstCalls.push(call('rejected', 'write_file', { path: join(home, 'Outside.md'), content: 'rejected' }));
+  if (ending === 'model failure') followingCalls.push(new LlmError(400, 'Fixture model failed'));
+  if (ending === 'model refusal') followingCalls.push('refuse');
   const detach = subscribe(runId, event => {
     if (ending === 'user stop' && event.type === 'tool_result' && event.payload.name === 'write_file') abortRun(runId, { byUser: true });
+    if (ending === 'approval rejection' && event.type === 'approval_request') {
+      rejected = true;
+      resolveApproval(event.payload.approvalId, { action: 'reject' });
+    }
   });
   try {
-    await startTurn();
+    await startTurn(ending === 'approval rejection' ? { cwd: project, approvalMode: 'auto-edit' } : {}, runId, ending === 'user stop' ? 'zh' : 'en');
     expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   } finally { detach(); }
+  if (ending === 'approval rejection') expect(rejected).toBe(true);
   expect(readFileSync(file, 'utf8')).toBe('');
   const manifest = JSON.parse(readFileSync(`${root}.manifest.json`, 'utf8'));
+  const events = await listEventsFrom(runId, 0);
+  const terminal = events.find(event => event.type === (ending === 'approval rejection' || ending === 'model refusal' ? 'done' : 'error'));
+  expect(String(terminal?.payload.content ?? '').endsWith(ending === 'user stop' ? keptWorkNoticeZh : keptWorkNotice)).toBe(true);
   expect(write).not.toHaveBeenCalled();
   await manager.shutdown(Promise.resolve(), true);
   expect(write).not.toHaveBeenCalled();
@@ -172,21 +196,23 @@ it.each(['quota', 'user stop', 'workspace tool error'])('review 1: blocks automa
   expect(manifest.automaticSaveBlocked).toBe(true);
 }, 12_000);
 
-it('review 1: freezes the copy when the turn-end stamp cannot be saved', async () => {
+it('P-19: skips work with a final notice and freezes the copy when the turn-end stamp fails', async () => {
   const { file, root, write, manager } = revisionCopyFixture();
   const stamp = vi.spyOn(AmadeusWorkingCopy.prototype, 'markTurnEnded').mockRejectedValueOnce(new Error('Injected stamp failure'));
   try {
     await startTurn();
     expect(await waitForRunSettlement(runId, 8000)).toBe(true);
-    expect(write).toHaveBeenCalledOnce();
+    const events = await listEventsFrom(runId, 0);
+    expect(events.find(event => event.type === 'done')?.payload.content).toBe(`Done.\n\n${keptWorkNotice}`);
+    expect(write).not.toHaveBeenCalled();
     expect(manager.blocksOpen('S', root)).toBe(true);
     await manager.shutdown(Promise.resolve(), true);
     expect(readFileSync(file, 'utf8')).toBe('');
-    expect(write).toHaveBeenCalledOnce();
+    expect(write).not.toHaveBeenCalled();
   } finally { stamp.mockRestore(); }
 }, 12_000);
 
-it('review 4: keeps the online selection unavailable through an unreadable account without mounting the last local library', async () => {
+it('P-19: reports unreadable credentials and leaves the last local library untouched', async () => {
   shouldSwitch = false;
   const amadeus = deps().brain.amadeus!;
   amadeus.accountNamespace = () => undefined;
@@ -197,10 +223,76 @@ it('review 4: keeps the online selection unavailable through an unreadable accou
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   expect(firstPayload!.messages.map(message => String(message.content)).join('\n')).not.toContain(local);
   expect(readFileSync(localFile, 'utf8')).toBe('local notes');
+  const events = await listEventsFrom(runId, 0);
+  expect(events.find(event => event.type === 'done')?.payload.content).toBe(`Done.\n\n${unavailableWorkNotice}`);
   expect(library).not.toHaveBeenCalled();
   expect(pinAmadeusVault('fixture', amadeus).kind).toBe('none');
   amadeus.accountNamespace = () => 'b'.repeat(64);
   expect(pinAmadeusVault('fixture', amadeus).kind).toBe('local');
+}, 12_000);
+
+it.each(['invalid multi_edit', 'nonzero command'])('P-19: writes back after the model corrects %s', async failure => {
+  const { file, write } = revisionCopyFixture();
+  if (failure === 'invalid multi_edit') {
+    firstCalls = [call('bad-edit', 'multi_edit', { path: file, edits: [{ old_string: '', new_string: 'wrong' }] })];
+    followingCalls.push(
+      [call('reread', 'read_file', { path: file })],
+      [call('fixed-edit', 'multi_edit', { path: file, edits: [{ old_string: 'online original', new_string: 'corrected' }] })],
+    );
+  } else {
+    firstCalls = [call('bad-command', 'run_bash', { command: 'exit 2' })];
+    followingCalls.push([call('fixed-write', 'write_file', { path: file, content: 'corrected' })]);
+  }
+  await startTurn(failure === 'nonzero command' ? { cwd: local } : {});
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  if (failure === 'invalid multi_edit') {
+    expect(events.filter(event => event.type === 'tool_result' && event.payload.name === 'multi_edit')
+      .map(event => event.payload.isError)).toEqual([true, false]);
+  } else {
+    expect(events.find(event => event.type === 'tool_result' && event.payload.name === 'run_bash')?.payload.result)
+      .toContain('exit_code: 2');
+  }
+  expect(write).toHaveBeenCalledOnce();
+  expect(write.mock.calls[0][1].toString()).toBe('corrected');
+  expect(events.find(event => event.type === 'done')?.payload.content).toBe('Done.');
+}, 12_000);
+
+it('P-19: writes back when the model stops normally on the last allowed iteration', async () => {
+  const { write } = revisionCopyFixture();
+  await startTurn({ maxIterations: 2 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(true);
+  expect(write).toHaveBeenCalledOnce();
+  expect(events.find(event => event.type === 'done')?.payload.content).not.toContain(keptWorkNotice);
+}, 12_000);
+
+it.each(['pull', 'manifest read'])('P-19: skips work with a final notice after a working copy %s failure', async failure => {
+  const { file, root, write, manager } = revisionCopyFixture();
+  await manager.ready();
+  if (failure === 'pull') {
+    work!.tree = async () => { throw new Error('Fixture pull failed'); };
+  } else {
+    const vault = pinAmadeusVault('fixture', deps().brain.amadeus);
+    if (vault.kind !== 'online') throw new Error('Fixture vault not configured');
+    const copy = new AmadeusWorkingCopy(vault.ref, work!, 'S', undefined, [], undefined, 'workspace-store');
+    await copy.prepare();
+    writeFileSync(file, 'local edit');
+    await copy.close();
+    writeFileSync(`${root}.manifest.json`, '{');
+  }
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.find(event => event.type === 'done')?.payload.content).toBe(`Done.\n\n${unavailableWorkNotice}`);
+  expect(write).not.toHaveBeenCalled();
+  await manager.shutdown(Promise.resolve(), true);
+  expect(write).not.toHaveBeenCalled();
+  if (failure === 'manifest read') {
+    expect(readFileSync(file, 'utf8')).toBe('local edit');
+    expect(readFileSync(`${root}.manifest.json`, 'utf8')).toBe('{');
+  }
 }, 12_000);
 
 async function startTurn(config: Record<string, unknown> = {}, id = runId, locale?: string) {
