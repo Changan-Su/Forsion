@@ -1,3 +1,4 @@
+import { VAULT_WORK_MAX_BYTES, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
  *
@@ -1016,13 +1017,17 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
 }
 
 /** The online selection has no local filesystem root or command environment. */
-export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true): string | null {
+export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true, workRoot?: string): string | null {
   const vault = selectedVault(ctx);
   if (vault.kind !== 'online' || currentStandIn()) return null;
   const name = JSON.stringify(vault.ref.name);
+  const access = workRoot
+    ? `For file tools and foreground commands use the temporary working copy at ${JSON.stringify(workRoot)}. Pass absolute paths to file tools, and use an explicit cd to this path in run_bash when the session has its own working directory. The copy downloads on first use and changes are saved online at the end of the turn. For work on the same note, stick with either the file tools or the note tools. Load the amadeus-note-format skill before editing a structured note with file tools. `
+    : 'You cannot run commands or use filesystem tools in this library. ' +
+      ((vault.notes?.work?.bytes ?? 0) > VAULT_WORK_MAX_BYTES ? `${vaultWorkSizeMessage(false)} ` : '');
   return '## Amadeus notes (online)\n' +
-    `The current Amadeus library is ${name} (online). You cannot run commands or use filesystem tools in this library. ` +
+    `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed
-      ? 'Use only the Amadeus note tools that are available in this session to access the library. Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.'
+      ? (workRoot ? '' : 'Use only the Amadeus note tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.'
       : 'The note tools are unavailable for this library in this run.');
 }

@@ -1,3 +1,4 @@
+import { isPriorAmadeusCwd } from '../tools/amadeusWorkContext.js';
 import { existsSync } from 'node:fs';
 /**
  * 系统提示静态段(G4):从 agentLoop 内联文本**逐字节**搬移,按 AppProfile.promptSections 装载。
@@ -220,8 +221,9 @@ export function efficiencySection(pythonExec: boolean): string {
 export function defaultPromptSections(ctx: PromptSectionCtx): PromptSections {
   // 未传视为有(host 路径/旧调用点不受影响);只有显式 false(run_python 未注册)才裁执行类提示。
   const pyExec = ctx.sandboxExec !== false;
-  const online = amadeusOnlinePromptSection(ctx);
+  const online = amadeusOnlinePromptSection(ctx, true, ctx.amadeusWorkRoot);
   const onlineSections = online ? [online] : [];
+  const cwd = !ctx.cwd || isPriorAmadeusCwd(ctx.cwd, ctx.amadeusVault) ? ctx.amadeusWorkRoot : ctx.cwd;
   if (ctx.preset === 'coding') {
     // coding 预设:陪伴式「记忆与日志」指引、笔记/日历指引、浏览器引导全部退场——
     // 对应工具已转 deferred(registry CODING_PRESET_DEFERRED),提示词与工具面保持一致。
@@ -229,7 +231,7 @@ export function defaultPromptSections(ctx: PromptSectionCtx): PromptSections {
       guidance: [],
       environment:
         ctx.execMode === 'host'
-          ? [hostEnvSection(ctx.cwd, ctx.extraRoots, { coding: true, amadeusVault: ctx.amadeusVault }), ...onlineSections]
+          ? [hostEnvSection(cwd, ctx.extraRoots, { coding: true, amadeusVault: ctx.amadeusVault }), ...onlineSections]
           : [sandboxOutputSection(pyExec), efficiencySection(pyExec), ...onlineSections],
     };
   }
@@ -248,7 +250,7 @@ export function defaultPromptSections(ctx: PromptSectionCtx): PromptSections {
     environment:
       ctx.execMode === 'host'
         ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引
-          [hostEnvSection(ctx.cwd, ctx.extraRoots, ctx), online ?? amadeusPromptSection(ctx)].filter((s): s is string => !!s)
+          [hostEnvSection(cwd, ctx.extraRoots, ctx), online ?? amadeusPromptSection(ctx)].filter((s): s is string => !!s)
         : // 非 host:沙箱段 + (若云端 amadeus facet 已装配,如 thin worker)云笔记库指引
           [sandboxOutputSection(pyExec), efficiencySection(pyExec), online ?? (ctx.amadeusVault?.managed ? null : amadeusCloudPromptSection())].filter(
             (s): s is string => !!s,

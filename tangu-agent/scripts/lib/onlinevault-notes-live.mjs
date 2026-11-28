@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
@@ -9,20 +9,35 @@ export function onlineVaultToken() {
   return `fixture.${payload}.unsigned`;
 }
 
-export async function startOnlineVaultNotes(token, out) {
+export async function startOnlineVaultNotes(token, out, { workingCopy = false } = {}) {
   const vaultId = randomUUID();
   const prefix = 'Amadeus/';
-  const fileId = randomUUID();
   const name = 'Work';
   const note = 'Entry.md';
   const marker = `note-${randomUUID().slice(0, 8)}`;
+  const proof = `proof-${randomUUID().slice(0, 8)}`;
   const initial = `Work reference: ${marker}`;
   const addition = 'Reviewed today.';
   const localContents = 'This copy is local.';
-  const noteRequests = [];
-  let content = initial;
-  let seq = 1;
-  let writes = 0;
+  const caps = 'delete-guard,vaults,vault-moves';
+  const requests = [];
+  const writes = [];
+  let cursor = 0;
+  let browserEdited = false;
+  const rows = new Map();
+  const changes = [];
+  function set(path, content) {
+    const previous = rows.get(path);
+    const row = { id: previous?.id ?? randomUUID(), path, kind: 'page', content,
+      seq: (previous?.seq ?? 0) + 1, size: Buffer.byteLength(content),
+      hash: createHash('sha256').update(content).digest('hex') };
+    rows.set(path, row);
+    changes.push({ seq: ++cursor, path, newPath: null, type: 'page', op: 'write', fileSeq: row.seq });
+    return row;
+  }
+  const entry = set(note, initial);
+  const conflict = workingCopy ? set('Conflict.md', 'Review pending.\n') : null;
+  if (workingCopy) set('Proof.md', `${proof}\n`);
   const vaultUrl = `/api/amadeus/vaults/${vaultId}`;
   const server = createServer(async (req, res) => {
     const send = (status, body) => {
@@ -32,25 +47,42 @@ export async function startOnlineVaultNotes(token, out) {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
       if (!url.pathname.startsWith('/api/amadeus/')) return send(404, { detail: 'Fixture route not found' });
-      const caps = req.headers['x-content-caps'];
-      noteRequests.push({ method: req.method, path: url.pathname, caps });
+      const receivedCaps = req.headers['x-content-caps'];
+      requests.push({ method: req.method, path: url.pathname, caps: receivedCaps });
       if (req.headers.authorization !== `Bearer ${token}`) return send(401, { detail: 'Fixture authorization failed' });
-      if (caps !== 'vaults') return send(409, { detail: 'Expected only the vaults capability' });
+      if (receivedCaps !== caps) return send(409, { detail: 'Unexpected fixture capability header' });
       if (req.method === 'GET' && url.pathname === '/api/amadeus/libraries') {
-        return send(200, { libraries: [{ kind: 'own', id: vaultId, vaultId, prefix, name }] });
+        return send(200, { libraries: [{ kind: 'own', id: vaultId, vaultId, prefix, name,
+          bytes: [...rows.values()].reduce((acc, row) => acc + row.size, 0) }] });
       }
-      if (req.method === 'GET' && url.pathname === `${vaultUrl}/tree`) return send(200, { pages: [note], files: [] });
+      if (req.method === 'GET' && url.pathname === `${vaultUrl}/tree`) {
+        return send(200, { seq: cursor, pages: [...rows.keys()], files: [],
+          entries: [...rows.values()].map(({ id, content, ...meta }) => meta) });
+      }
+      if (req.method === 'GET' && url.pathname === `${vaultUrl}/changes`) {
+        return send(200, { seq: cursor, changes: changes.filter(event => event.seq > Number(url.searchParams.get('since'))) });
+      }
       if (url.pathname !== `${vaultUrl}/file`) return send(404, { detail: 'Fixture route not found' });
-      if (req.method === 'GET' && url.searchParams.get('path') === note) return send(200, { id: fileId, path: note, content, seq });
-      if (req.method !== 'PUT') return send(404, { detail: 'file not found' });
+      if (req.method === 'GET') {
+        const row = rows.get(url.searchParams.get('path'));
+        return row ? send(200, row) : send(404, { detail: 'file not found' });
+      }
+      if (req.method !== 'PUT') return send(404, { detail: 'Fixture route not found' });
       let raw = '';
       for await (const chunk of req) raw += chunk;
       const body = JSON.parse(raw);
-      if (body.path !== note || typeof body.content !== 'string') return send(400, { detail: 'Unexpected fixture write' });
-      if (body.baseSeq !== seq || body.expectedFileId !== fileId) return send(409, { seq, content });
-      content = body.content;
-      writes++;
-      return send(200, { seq: ++seq });
+      if (typeof body.path !== 'string' || typeof body.content !== 'string') return send(400, { detail: 'Unexpected fixture write' });
+      writes.push(body);
+      if (workingCopy && body.path === conflict.path && !browserEdited) {
+        browserEdited = true;
+        set(conflict.path, 'Browser review.\n');
+      }
+      const row = rows.get(body.path);
+      if (body.baseSeq !== (row?.seq ?? 0) || body.expectedFileId !== row?.id) {
+        return send(409, { code: row && body.baseSeq === 0 ? 'EXISTS' : 'CONFLICT', seq: row?.seq });
+      }
+      const saved = set(body.path, body.content);
+      return send(200, { seq: saved.seq, hash: saved.hash, fileId: saved.id });
     } catch {
       send(400, { detail: 'Invalid fixture request' });
     }
@@ -71,26 +103,46 @@ export async function startOnlineVaultNotes(token, out) {
     lastVault: local,
     activeVault: { kind: 'online', account, libraryId: vaultId, vaultId, prefix, name },
   }));
+  const contentOf = (rel) => rows.get(rel)?.content?.replace(/\r\n/g, '\n').trim();
   return {
     url,
     config,
     stop: () => { server.close(); server.closeAllConnections(); },
     async run(run) {
-      const ev = await run(`live-onlinevault-notes-${randomUUID()}`,
-        `In my current Amadeus library, read ${note} and tell me its reference. Then update the same note by adding a separate line that says exactly "${addition}". Keep the existing text.`,
-        240_000, { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true });
+      const session = `live-onlinevault-${randomUUID()}`;
+      const message = workingCopy
+        ? 'In my current online Amadeus library, use the file tools with absolute paths to append "Reviewed today." on its own line in Entry.md and replace the line in Conflict.md with "Agent review.". Then use run_bash in the same working copy, change to that directory, print Proof.md and create Command.md containing exactly "Command completed." on one line. Tell me the proof value from the command output.'
+        : `In my current Amadeus library, use amadeus_read_note to read ${note} and tell me its reference. Then use amadeus_write_note to update the same note by adding a separate line that says exactly "${addition}". Keep the existing text.`;
+      const ev = await run(session, message, 240_000,
+        { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true });
       const prompt = ev.systemPrompt || '';
       const checks = {
         completed: ev.done && !ev.error,
-        onlinePrompt: prompt.includes(`"${name}" (online)`) && prompt.includes('You cannot run commands') && !prompt.includes(local),
-        readByTool: ev.toolCalls.includes('amadeus_read_note') && ev.content.includes(marker),
-        wroteOnline: ev.toolCalls.includes('amadeus_write_note') && writes === 1 &&
-          content.replace(/\r\n/g, '\n').trim().split(/\n+/).join('\n') === `${initial}\n${addition}`,
+        onlinePrompt: prompt.includes(`"${name}" (online)`) && !prompt.includes(local),
+        wroteOnline: contentOf(note)?.split(/\n+/).join('\n') === `${initial}\n${addition}` &&
+          writes.some(w => w.path === note && w.baseSeq === entry.seq && w.expectedFileId === entry.id),
         localUnchanged: readdirSync(local).length === 1 && readFileSync(join(local, note), 'utf8') === localContents,
-        scopedRequests: noteRequests.filter(r => r.path === '/api/amadeus/libraries').length === 1 &&
-          noteRequests.every(r => r.caps === 'vaults' && ['/api/amadeus/libraries', `${vaultUrl}/tree`, `${vaultUrl}/file`].includes(r.path)),
-        noFileOrShellTools: ev.toolCalls.every(tool => !['run_bash', 'read_file', 'write_file', 'edit_file', 'apply_patch'].includes(tool)),
+        scopedRequests: requests.every(r => r.caps === caps &&
+          ['/api/amadeus/libraries', `${vaultUrl}/tree`, `${vaultUrl}/file`, `${vaultUrl}/changes`].includes(r.path)),
       };
+      if (workingCopy) {
+        const copies = [...rows.keys()].filter(p => /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(p));
+        Object.assign(checks, {
+          copyPrompt: prompt.includes('vault-work') && prompt.includes('temporary working copy'),
+          shellProof: ev.toolResults.some(result => result.name === 'run_bash' && !result.isError && result.full.includes(proof))
+            && ev.content.includes(proof),
+          createdByCommand: contentOf('Command.md') === 'Command completed.' && writes.some(w => w.path === 'Command.md' && w.baseSeq === 0),
+          conflictCopy: copies.length === 1 && contentOf(copies[0]) === 'Agent review.' && ev.content.includes(copies[0]),
+          browserUnchanged: browserEdited && contentOf('Conflict.md') === 'Browser review.',
+          wroteOnlyChanged: writes.length === 4 && !writes.some(w => w.path === 'Proof.md'),
+        });
+      } else {
+        Object.assign(checks, {
+          readByTool: ev.toolCalls.includes('amadeus_read_note') && ev.content.includes(marker),
+          wroteByTool: ev.toolCalls.includes('amadeus_write_note') && writes.length === 1,
+          noFileDownloads: !ev.toolCalls.some(tool => ['run_bash', 'read_file', 'write_file', 'edit_file', 'apply_patch'].includes(tool)),
+        });
+      }
       return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks),
         toolCalls: ev.toolCalls, tokens: ev.tokens, ttftMs: ev.ttftMs, output: ev.content };
     },

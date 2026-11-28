@@ -10,6 +10,7 @@ import type { ToolProvider } from '../tools/toolRegistry.js';
 import type { Preset } from '../core/presetTable.js';
 
 export interface PromptSectionCtx {
+  amadeusWorkRoot?: string;
   execMode: 'sandbox' | 'host';
   amadeusVault?: import('../core/amadeusVault.js').RunAmadeusVault;
   cwd?: string;

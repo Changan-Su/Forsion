@@ -1,3 +1,4 @@
+import { prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
 import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
@@ -544,6 +545,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
   const redirect = macAppShellRoute(call, ctx, available);
   if (redirect) return { toolCallId: call.id, name, isError: true, result: redirect };
   if (impl) {
+    const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
+    ctx = scopeAmadeusWork(canonicalCall, ctx);
     const caps = mergeCapabilities(name, impl);
     const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
     const cleanup = timed.cleanup;
@@ -564,11 +567,13 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     // 当 pre-image 比对,把本该删掉的新建文件误判成用户改过)。
     let undoSnapshot: (() => Promise<void>) | null = null;
     try {
+      await prepareAmadeusTool(scopedCtx, canonicalCall, args);
       const text = await inLock(async () => {
         // 排队等写锁时也可能被停;尚未开始的工具不得在稍后拿锁时复活。
         scopedCtx.signal?.throwIfAborted();
+        // The copy has its own cloud baseline. A local rewind cannot undo a cloud write.
         // Checkpoint rollback currently writes in the engine process; restricted tools must stay inside the broker.
-        const undo = isHostSandboxRestricted(ctx) ? null : await snapshotForCheckpoint(name, call, ctx);
+        const undo = ctx.amadeusWorkAccess || isHostSandboxRestricted(ctx) ? null : await snapshotForCheckpoint(name, call, ctx);
         undoSnapshot = undo;
         try {
           scopedCtx.signal?.throwIfAborted();
@@ -584,10 +589,11 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
           throw err;
         }
       });
-      logAgentEdit(name, args, ctx, text);
+      if (!ctx.amadeusWorkAccess) logAgentEdit(name, args, ctx, text);
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
       const isError = text.startsWith('Error:');
+      if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
       return { toolCallId: call.id, name, result: text, isError, ...(!isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
     } catch (e: any) {

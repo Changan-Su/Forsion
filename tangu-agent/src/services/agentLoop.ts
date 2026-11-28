@@ -1,3 +1,6 @@
+import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
+import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
+import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import { randomUUID } from 'node:crypto';
 import { accountWorkspaceDir, bindAccount, claimSessionForCurrentAccount, currentAccountId, isMultiAccount, requireAccountId, runWithAccount } from '../core/accountScope.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
@@ -1807,6 +1810,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   enterRunContext(userId, runId);
   bindRunCloudAccount(deps().brain.cloud?.accountBinding?.());
   let amadeusVault = profile.capabilities.hostExec ? pinAmadeusVault(runId, deps().brain.amadeus) : undefined;
+  let amadeusWork: AmadeusWorkingCopy | undefined;
+  let amadeusWorkStartError: unknown;
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
   const verifyNotes = amadeusVault?.kind === 'online'
     ? verifyAmadeusNotes(amadeusVault, deps().brain.amadeus, ac.signal)
@@ -2639,7 +2644,16 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       amadeusVault = await verifyNotes;
       setRunAmadeusVault(amadeusVault);
     }
-    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, channelSession, preset, sandboxExec: profile.features.sandbox });
+    if (execMode === 'host' && !effectiveRemote({ runId, remote }) && !standIn && !isMultiAccount() &&
+        !automationDraft && !inlineMemberDef && validVaultFileId(sessionId) &&
+        amadeusVault?.kind === 'online' && amadeusVault.notes?.work) {
+      amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal);
+      await amadeusWork.start().catch(error => { amadeusWorkStartError = error; });
+      ac.signal.throwIfAborted();
+    }
+    const amadeusWorkRoot = preset !== 'chat' && !amadeusWorkStartError && amadeusVault?.kind === 'online' &&
+      (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
+    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox });
     // (suppressCompanionPersona 在本 run 开头读工作笔记处已定义:coding 预设 × 默认 agent 时人格与笔记一并跳过。)
     // 系统块按「稳定 → 易变」排布,让记忆改写只失效最短后缀(单 pin 单断点,见末尾 pinMessage)。
     // 1) developer_instructions(config.toml;身份/稳定)
@@ -2944,7 +2958,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       subAgentGrants: agentConfig.delegatedFrom ? new Set<string>(agentConfig.subAgentGrants || []) : undefined,
       subAgentDelegator: agentConfig.delegatedBy,
       agentSlug: activeAgentSlug,
-      amadeusVault,
+      amadeusVault, amadeusWork,
       standIn, // 分身的权限域(工具面 / 读写根 / 委派 / 画像),子代理随 ctx 继承
       thinkingLevel,
       teamSessionId: isTeamMember ? String(teamMember.teamSessionId) : undefined,
@@ -3737,8 +3751,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 例外只有自己声明 capabilities.approval:'always' 的工具(花掉账号里的东西这类):那一档在云端 / sandbox 会话里也问。
       // 托盘 run:要问用户的调用挂起(park)——审批请求照发、不等,先给模型占位结果,拍板后在迭代边界兑现。
       const approvalTurn = activeUserTurn();
+      const toolScope = scopeAmadeusWork(effCall, toolCtx);
       const decision = await gateToolCall(runId, effCall, {
-        sessionId, execMode, approvalMode, modeSessionId, cwd, extraRoots, profile,
+        sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
@@ -5108,6 +5123,31 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     }
 
+    const zh = uiSettings?.locale?.value === 'zh';
+    if (amadeusWork?.used && !safetyStopped && !ac.signal.aborted && !effectiveRemote({ runId, remote })) {
+      try {
+        const notice = await amadeusWork.finish(async count => {
+          const library = amadeusVault?.kind === 'online' ? amadeusVault.ref.name : '';
+          const approve = zh ? '照删' : 'Delete files';
+          const answer = await requestInquiry(runId, {
+            question: zh ? `Tangu 要在「${library}」里删 ${count} 个文件。` : `Tangu is about to delete ${count} files from ${JSON.stringify(library)}.`,
+            options: [approve, zh ? '不删' : 'Keep files'],
+            allowFreeText: false,
+          }, ac.signal);
+          return answer === approve && !ac.signal.aborted && !effectiveRemote({ runId, remote });
+        });
+        appendFinal(amadeusWorkNotice(notice, zh));
+      } catch {
+        appendFinal(zh ? '在线库工作副本未能完成写回，本机文件已保留。' : 'The working copy could not finish saving online. The local files were kept.');
+      }
+    } else if (amadeusWorkStartError instanceof VaultWorkTooLargeError) {
+      appendFinal(vaultWorkSizeMessage(zh));
+    } else if (amadeusWorkStartError instanceof VaultWorkHttpError && amadeusWorkStartError.status === 410) {
+      appendFinal(amadeusWorkNotice({
+        conflicts: [], pending: [], retained: [],
+        ...(amadeusWorkStartError.body.reverted === true ? { reverted: true } : { deleted: true }),
+      }, zh));
+    }
     const finalOrigin = safetyStopped ? SAFETY_STOP_ORIGIN : undefined;
     const doneCommit: RunDoneCommit = { runId, result: {
       content: finalContent,
@@ -5265,6 +5305,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg }).catch(() => {});
   } finally {
+    amadeusWork?.close();
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
     if (ac.signal.aborted) stopRunHandoffs(runId);
     for (const id of liveMarked) unmarkLiveRow(id); // 本 run 的段不再算「在跑」:之后回放按三分法说

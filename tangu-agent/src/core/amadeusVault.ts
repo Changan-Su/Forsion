@@ -82,9 +82,7 @@ export function pinAmadeusVault(generation: string, brain?: AmadeusBrain): RunAm
 
 export async function verifyAmadeusNotes(vault: RunAmadeusVault, brain?: AmadeusBrain, signal?: AbortSignal): Promise<RunAmadeusVault> {
   if (vault.kind !== 'online') return vault;
-  // A real default vault can have a UUID too, so the adapter also checks the server's kind.
   const { ref } = vault;
-  if (ref.libraryId !== ref.vaultId || ref.prefix !== 'Amadeus/') return vault;
   try {
     const notes = await brain?.library?.(ref, ref.account, signal);
     return notes ? { ...vault, notes } : vault;
