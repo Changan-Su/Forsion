@@ -302,6 +302,27 @@ it.skipIf(process.platform === 'win32')('runs the onlinevault file and command w
 });
 
 describe('Amadeus working copy', () => {
+  it.each(['returned error', 'exception'])('P-19 review 1: holds only deletions from a tool %s', async failure => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'Keep online');
+    f.set(own, 'Other.md', 'Can remove');
+    const { copy } = await open();
+    await copy.prepare();
+    const entry = path.join(copy.root, 'Entry.md');
+    const attempt = copy.track(async () => {
+      await fs.unlink(entry);
+      if (failure === 'exception') throw new Error('Fixture operation failed');
+      return 'Error: Fixture operation failed';
+    }, [entry], result => !result.startsWith('Error:'));
+    if (failure === 'exception') await expect(attempt).rejects.toThrow('Fixture operation failed');
+    else await expect(attempt).resolves.toMatch(/^Error:/);
+    await deleteLocal(copy, 'Other.md');
+
+    expect(await copy.finish(async () => 'approve')).toMatchObject({ unconfirmed: ['Entry.md'] });
+    expect(f.mutations().map(({ method, relative }) => [method, relative])).toEqual([['DELETE', 'Other.md']]);
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('Keep online');
+  });
+
   it('keeps note tools lazy and materializes via the ordinary file tool in a separate session directory', async () => {
     const f = fixture();
     f.set(own, 'Entry.md', 'online only');

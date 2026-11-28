@@ -2288,7 +2288,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     // Persist eligibility before sending any mutations. A failed stamp freezes
     // even a normally completed turn, and the pre-edit marker protects it on disk.
-    const stamped = await stamp(!mayPublish);
+    const stamped = await stamp(!mayPublish || !!copy?.hasUnconfirmedChanges);
     if (amadeusWorkStartError instanceof VaultWorkTooLargeError) appendFinal(vaultWorkSizeMessage(zh));
     if (amadeusWorkStartError instanceof VaultWorkHttpError && amadeusWorkStartError.status === 410) {
       appendFinal(amadeusWorkNotice({
@@ -2300,7 +2300,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       try {
         const result = await copy.finish(count => confirmWorkDelete(count, amadeusVault?.kind === 'online' ? amadeusVault.ref.name : ''));
         appendFinal(amadeusWorkNotice(result, zh));
-        if (canAnswerWork() && !result.pending.length && !result.localConflicts?.length && !result.retained.length &&
+        if (canAnswerWork() && !result.pending.length && !result.unconfirmed?.length && !result.localConflicts?.length && !result.retained.length &&
             !result.scopeChanged && !result.deleted && !result.reverted) return;
       } catch { /* Preserve the on-disk copy if publishing could not finish. */ }
       await stamp(true);
@@ -2711,6 +2711,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 静态指引/环境段按 profile 装载（G4，见 profiles/promptSections.ts）。
     if (verifyNotes) {
       amadeusVault = await verifyNotes;
+      amadeusWorkUnavailable = amadeusVault.kind === 'online' && !amadeusVault.notes;
       setRunAmadeusVault(amadeusVault);
     }
     if (profile.capabilities.hostExec && !standIn && !isMultiAccount() &&
@@ -3903,6 +3904,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
       const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
+      if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
           (scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess ||
            amadeusVault?.kind === 'none' && amadeusVault.onlineUnavailable && ['amadeus_list_notes', 'amadeus_read_note', 'amadeus_write_note'].includes(result.name))) {
@@ -4182,6 +4184,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let tokensTotal = 0;
     let costTotal = 0; // 本 run 累计扣费点数(每-run 成本上限护栏用)
     const runCostLimit = runCostCeiling(); // TANGU_MAX_RUN_COST，<=0 关闭
+    const runCostClosed = (): boolean => isOverRunCost(costTotal + delegatedCost, runCostLimit);
+    const runCostError = () => new RunCostExceededError(
+      `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`,
+      tokensTotal,
+    );
 
     const contextUsage = new ContextUsageTracker();
     const compactionGuard = new CompactionAttemptGuard();
@@ -4272,13 +4279,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       pendingGlue = null;
       // 子代理(delegate)的花销在工具批里记进来:它们把 run 推过上限时,别再先发一次模型请求才收尾(creview 09-27 P1)。
       // 主循环自己的越限仍在下方记账处判(那一刻才知道本轮的价)。
-      if (delegatedCost > 0 && isOverRunCost(costTotal + delegatedCost, runCostLimit)) {
-        const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
-        await drain(runId);
-        await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
-        return;
-      }
+      if (delegatedCost > 0 && runCostClosed()) throw runCostError();
       const thinkingOverride = takeRunThinking(runId);
       if (thinkingOverride && thinkingOverride !== thinkingLevel) {
         thinkingLevel = thinkingOverride;
@@ -4348,14 +4349,6 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 重试 / 等网络的状态上报(build-payload、首帧前重试、中流续写三处共用)。
       // llm_retry 带 overload / retryAfterMs:界面据此说「服务繁忙」;llm_wait_network 每段等待报一次,网回来报 llm_network_back。
       const errText = (err: unknown): string => String((err as any)?.message || err).slice(0, 160);
-      // 每次真要重发(首帧前重试、等网后重发、中流续写)之前复查 run 的成本闸(同下方记账处那道闸);越限照它收尾。
-      const runCostClosed = (): boolean => isOverRunCost(costTotal + delegatedCost, runCostLimit);
-      const stopForRunCost = async (): Promise<void> => {
-        const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
-        await drain(runId);
-        await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
-      };
       const publishRetry = (plan: LlmRetryPlan, err: unknown, what: string): void => {
         console.warn(
           `[agent-core] run=${runId} ${what}瞬时失败,${plan.waitMs}ms 后重试 ${plan.attempt}/${plan.max}${plan.overload ? '(服务繁忙)' : ''}${plan.retryAfterMs !== undefined ? `(Retry-After ${plan.retryAfterMs}ms)` : ''}: ` +
@@ -4417,12 +4410,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         ac.signal,
         () => !runCostClosed(), // 退避 / 等网期间被后台子代理推过成本上限:不再重发,按成本闸收尾
         netHooks('build_payload'),
-      ).catch(async (e) => {
+      ).catch((e) => {
         if (ac.signal.aborted || !runCostClosed()) throw e;
-        await stopForRunCost();
-        return null;
+        throw runCostError();
       });
-      if (payload === null) return;
 
       let lastGenChars = 0; // 工具调用参数生成进度节流（每 ~600 字符播一次"生成中"）
       // A flush may have arrived while building the payload, before a model request exists.
@@ -4483,7 +4474,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (queued) {
               retryChain.excludeQueued(queuedAt, Date.now());
               console.warn(`[agent-core] run=${runId} 通道排队 ${Date.now() - queuedAt}ms 后发出`);
-              if (runCostClosed()) { slot.release(); slot = undefined; await stopForRunCost(); return; }
+              if (runCostClosed()) throw runCostError();
             }
             attemptStart = Date.now();
           }
@@ -4541,6 +4532,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           inflightText = ''; // 整段收下了:正文随 res.content 走下面的正常落库,别在后续失败时再并一次
           break;
         } catch (err) {
+          if (err instanceof RunCostExceededError) throw err;
           // 先放掉槽位:秒级限流 → 整条通道暂停到报错给出的时刻(别的会话排队,不各自去撞);然后才去退避 / 等网 / 续写
           if (slot) { slot.failed(err); slot.release(); slot = undefined; }
           rateLimitedLast = isRateLimitedLlmError(err);
@@ -4645,7 +4637,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               });
               await sleepOrAbort(wait, ac.signal);
             }
-            if (runCostClosed()) { await stopForRunCost(); return; }
+            if (runCostClosed()) throw runCostError();
             resumedMidstream = true;
             // 续写不消耗迭代额度:同一 iteration 重进。否则在 lastIter(尤其 maxIterations=1)断线时,
             // continue 直接把循环耗尽,run 以半截内容假 done,承诺的续写根本不会发生(Codex 评审 #5)。
@@ -4702,7 +4694,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             if (ac.signal.aborted || !sampling.signal.aborted || !immediateSteers.has(runId)) throw e;
           }
           // 重发之前(含插话叫醒后的那次)复查 run 成本闸
-          if (runCostClosed()) { await stopForRunCost(); return; }
+          if (runCostClosed()) throw runCostError();
         } finally {
           slot?.release();
           ac.signal.removeEventListener('abort', stopSampling);
@@ -4800,14 +4792,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       ).catch(() => {});
 
       // 每-run 累计成本硬上限(多轮累计失控的护栏;入站闸门只挡单条入站)。越限即终止本 run，
-      // 与 input_too_large 同款 publish→drain→failed→return(finally 仍会 flush + 推进队列)。
       costTotal += cost;
-      if (isOverRunCost(costTotal + delegatedCost, runCostLimit)) {
-        const detail = `本 run 累计成本约 ${(costTotal + delegatedCost).toFixed(2)} 点，超过上限 ${runCostLimit} 点，已停止。可调 TANGU_MAX_RUN_COST（0 关闭）。`;
-        await publish(runId, 'error', { error: 'run_cost_exceeded', detail, ...await skippedAmadeusErrorContent() });
-        await drain(runId);
-        await updateRunStatus(runId, 'failed', { error: 'run_cost_exceeded', tokensTotal });
-        return;
+      if (runCostClosed()) {
+        const answer = res.content || partialText;
+        if (!isSafetyStop(res.finishReason) && !looksLikeToolCallText(answer)) inflightText = answer;
+        throw runCostError();
       }
       if (automationDraft && res.streamEndedEarly) throw new Error('The model stream ended before it completed the automation message.');
 
@@ -5048,6 +5037,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 多账号模式没有宿主命令(core/hostSpawn.ts):验证命令不跑
         const verifyCommand = !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
           ? String(agentConfig.verifyCommand).trim() : '';
+        let verifyFailed = false;
         if (verifyCommand && usedTools && !planMode && !lastIter && verifyRounds < VERIFY_MAX_ROUNDS) {
           verifyRounds++;
           void publish(runId, 'status', { phase: 'verifying', iteration, command: verifyCommand });
@@ -5058,6 +5048,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (v.ok) {
             void publish(runId, 'status', { phase: 'verify_passed', iteration });
           } else if (verifyRounds >= VERIFY_MAX_ROUNDS) {
+            verifyFailed = true;
             const notice = `⚠️ 验证命令未通过(exit ${v.code ?? '?'}):\`${verifyCommand}\`。已尝试 ${VERIFY_MAX_ROUNDS} 轮仍红,请人工检查。`;
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
@@ -5079,7 +5070,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
         amadeusWorkMayPublish = res.finishReason === 'stop' && !res.streamEndedEarly &&
-          !finalTruncated && !leakedText && !droppedCalls && consumed?.ok !== false;
+          !!finalTurnText.trim() && !finalTruncated && !leakedText && !droppedCalls &&
+          !repeatedToolFailure && !windowRecoveryExhausted && !verifyFailed && consumed?.ok !== false;
         if (automationDraft && !finalTruncated && !droppedCalls && !repeatedToolFailure && !windowRecoveryExhausted && consumed?.ok !== false) {
           composedMessage = finalTurnText.trim();
         }
@@ -5380,15 +5372,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 失败的类别(限流 / 额度或余额 / 登录失效 / 网络 / 上下文太长 / 其他):只随 error 事件走,桌面按它出文案、原文收进「看原文」。
     // 不落进 agent_runs.result(那一列是这一轮的交付物,失败的 run 留空;落库行 / 子会话回报按原文现判,contracts/runErrorKind.ts)
     const errorKind = status === 'failed' ? classifyRunError(err, msg) : undefined;
+    const terminalContent = { content: finalContent, toolOffsets: allToolCalls.map(c => ({ id: c.id, offset: c.ui_content_offset })) };
     await publish(runId, 'error', interruptReason
-      ? { error: 'interrupted', aborted: true, interrupted: interruptReason, content: finalContent }
-      : { error: msg, aborted, content: finalContent, ...(aborted ? reasonOf(runId) : {}), ...(errorKind ? { errorKind } : {}) }).catch(() => {});
+      ? { error: 'interrupted', aborted: true, interrupted: interruptReason, ...terminalContent }
+      : { error: msg, aborted, ...terminalContent, ...(aborted ? reasonOf(runId) : {}), ...(errorKind ? { errorKind } : {}),
+        ...(err instanceof RunCostExceededError ? { detail: err.detail } : {}) }).catch(() => {});
     // —— Stop hook：失败/中止路径也触发（host-only；纯 side-effect 通知，不影响错误处理，无续跑）。——
     void runHooks('Stop', {
       session_id: sessionId, run_id: runId, cwd, agent_slug: activeAgentSlug, stop_reason: aborted ? 'aborted' : 'error',
     }, hookCtx()).catch(() => {});
     await drain(runId).catch(() => {});
-    await updateRunStatus(runId, status, { error: msg }).catch(() => {});
+    await updateRunStatus(runId, status, { error: msg, ...(err instanceof RunCostExceededError ? { tokensTotal: err.tokensTotal } : {}) }).catch(() => {});
   } finally {
     await settleAmadeusWork(false);
     await amadeusWork?.close().catch(() => {});
@@ -5462,5 +5456,11 @@ class AbortLikeError extends Error {
   constructor() {
     super('aborted');
     this.name = 'AbortError';
+  }
+}
+
+class RunCostExceededError extends Error {
+  constructor(readonly detail: string, readonly tokensTotal: number) {
+    super('run_cost_exceeded');
   }
 }

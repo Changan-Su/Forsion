@@ -32,6 +32,8 @@ let closeDb: () => void;
 const followupId = 'amadeus-loop-followup';
 let shouldSwitch: boolean;
 let quotaFixture: string | undefined;
+let expensiveReply = false;
+let finalReply = '';
 let work: VaultWorkRemote | undefined;
 let firstCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
 let followingCalls: Array<typeof firstCalls | Error | 'refuse'>;
@@ -63,6 +65,8 @@ beforeEach(async () => {
   firstPayload = undefined;
   shouldSwitch = true;
   quotaFixture = undefined;
+  expensiveReply = false;
+  finalReply = 'Done.';
   work = undefined;
   firstCalls = [call('online-read', 'amadeus_read_note', { path: 'Entry.md' })];
   followingCalls = [];
@@ -88,7 +92,7 @@ beforeEach(async () => {
           if (onToken && !firstPayload) {
             firstPayload = structuredClone(payload);
             if (shouldSwitch) writeFileSync(config, JSON.stringify({ lastVault: local })); // The desktop changes the selection while the model is working.
-            return {
+            if (firstCalls.length) return {
               content: '', toolCalls: firstCalls, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls',
             };
           }
@@ -96,8 +100,8 @@ beforeEach(async () => {
           if (following instanceof Error) throw following;
           if (following === 'refuse') return { content: '', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'content_filter' };
           if (following) return { content: '', toolCalls: following, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
-          onToken?.('Done.');
-          return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
+          if (finalReply) onToken?.(finalReply);
+          return { content: finalReply, toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'fixture' }) },
@@ -108,7 +112,8 @@ beforeEach(async () => {
       canConsumeTokenPoints: async () => ({
         ok: !quotaFixture || !existsSync(quotaFixture) || readFileSync(quotaFixture, 'utf8') !== '',
       }), consumeTokenPoints: async () => ({ ok: true }),
-      calculateCost: async () => 0, logApiUsage: async () => {},
+      calculateCost: async (_model: string, _input: number, output: number) => expensiveReply && output === 2 ? 2 : 0,
+      logApiUsage: async () => {},
     } as any,
   });
   await runMigration();
@@ -266,6 +271,124 @@ it('P-19: writes back when the model stops normally on the last allowed iteratio
   expect(events.some(event => event.type === 'status' && event.payload.phase === 'loop_exhausted')).toBe(true);
   expect(write).toHaveBeenCalledOnce();
   expect(events.find(event => event.type === 'done')?.payload.content).not.toContain(keptWorkNotice);
+}, 12_000);
+
+it.each(['other path', 'same bytes', 'changed bytes'])('P-19 review 1: isolates failed command bytes after success on %s', async repair => {
+  const { file, root, write, manager } = revisionCopyFixture();
+  const fixed = repair === 'changed bytes';
+  firstCalls = [call('partial-command', 'run_bash', { command: 'printf "" > Entry.md; exit 2' })];
+  followingCalls.push([call('independent-write', 'write_file', { path: join(root, 'Other.md'), content: 'Complete' })]);
+  if (repair !== 'other path') followingCalls.push([call('entry-write', 'write_file', { path: file, content: fixed ? 'Repaired' : '' })]);
+
+  await startTurn({ cwd: local });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'run_bash')?.payload.result).toContain('exit_code: 2');
+  const content = events.find(e => e.type === 'done')?.payload.content;
+  expect(write.mock.calls.map(([path, bytes]) => [path, bytes.toString()]).sort()).toEqual(fixed
+    ? [['Entry.md', 'Repaired'], ['Other.md', 'Complete']] : [['Other.md', 'Complete']]);
+  if (fixed) {
+    expect(content).toBe('Done.');
+  } else {
+    expect(content).toContain('These paths were not saved online: "Entry.md".');
+    expect(content.endsWith(keptWorkNotice)).toBe(true);
+    expect(JSON.parse(readFileSync(`${root}.manifest.json`, 'utf8')).automaticSaveBlocked).toBe(true);
+    await manager.shutdown(Promise.resolve(), true);
+    expect(write).toHaveBeenCalledOnce();
+    expect(readFileSync(file, 'utf8')).toBe('');
+  }
+}, 12_000);
+
+it('P-19 review 2: a credential read denial inside an opened copy blocks the entire turn', async () => {
+  const { root, file, write } = revisionCopyFixture();
+  const protectedFile = join(root, 'Protected.md');
+  vi.stubEnv('TANGU_WECHAT_STATE_DIR', protectedFile);
+  followingCalls.push([call('protected-read', 'read_file', { path: protectedFile })]);
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'read_file')?.payload)
+    .toMatchObject({ isError: true, metadata: { credentialReadDenied: true } });
+  expect(events.find(e => e.type === 'done')?.payload.content).toBe(`Done.\n\n${keptWorkNotice}`);
+  expect(write).not.toHaveBeenCalled();
+  expect(readFileSync(file, 'utf8')).toBe('');
+}, 12_000);
+
+it.each(['repeat', 'window', 'verify'])('P-19 review 3: blocks system-declared %s failure despite a final stop', async failure => {
+  const { file, write } = revisionCopyFixture();
+  const config: Record<string, unknown> = {};
+  if (failure === 'repeat') {
+    for (let i = 0; i < 3; i++) {
+      followingCalls.push([call(`invalid-${i}`, 'multi_edit', { path: file, edits: [{ old_string: 'missing', new_string: 'fixed' }] })]);
+    }
+  } else if (failure === 'window') {
+    const act = vi.fn(() => {
+      throw Object.assign(new Error('Fixture window disappeared'), { code: 'computer_use_recovery_exhausted' });
+    });
+    deps().profile.toolLoadout.providers = [...deps().profile.toolLoadout.providers ?? [], {
+      id: 'window-fixture',
+      tools: () => [{
+        name: 'act_ui', mode: 'host', capabilities: { sideEffect: 'read', concurrencyKey: 'computer-use' },
+        definition: { type: 'function', function: { name: 'act_ui', description: 'Fixture recovery', parameters: { type: 'object' } } },
+        execute: act,
+      }],
+    }];
+    await deps().profileStore.refreshNow();
+    config.visionMode = 'off';
+    followingCalls.push([call('failed-window', 'act_ui', {})]);
+  } else {
+    config.verifyCommand = 'exit 2';
+  }
+  await startTurn(config);
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  if (failure === 'window') {
+    const failed = events.find(e => e.type === 'tool_result' && e.payload.name === 'act_ui')?.payload;
+    expect(failed, String(failed?.result)).toMatchObject({ isError: true, metadata: { computerUseRecoveryExhausted: true } });
+  } else {
+    expect(events.some(e => e.type === 'status' && e.payload.phase === (failure === 'repeat' ? 'tool_failure_loop' : 'verify_failed_final'))).toBe(true);
+  }
+  expect(events.find(e => e.type === 'done')?.payload.content.endsWith(keptWorkNotice)).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('P-19 review 4: an empty model final does not publish earlier edits', async () => {
+  const { write } = revisionCopyFixture();
+  finalReply = ' \n';
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.find(e => e.type === 'done')?.payload.content).toBe(keptWorkNotice);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('P-19 review 5: a failed library lookup reports skipped saving without any tool call', async () => {
+  const { write } = revisionCopyFixture();
+  library.mockRejectedValueOnce(new Error('Fixture library HTTP 503'));
+  firstCalls = [];
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'tool_call')).toBe(false);
+  expect(events.find(e => e.type === 'done')?.payload.content).toBe(`Done.\n\n${unavailableWorkNotice}`);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('P-19 review 7: cost failure finalizes the streamed reply and copy notice in history', async () => {
+  const { write } = revisionCopyFixture();
+  vi.stubEnv('TANGU_MAX_RUN_COST', '1');
+  expensiveReply = true;
+  finalReply = 'This part of the reply was already shown.';
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'token' && e.payload.delta === finalReply)).toBe(true);
+  const error = events.find(e => e.type === 'error')?.payload;
+  const terminal = `${finalReply}\n\n${keptWorkNotice}`;
+  expect.soft(error).toMatchObject({ error: 'run_cost_exceeded', content: terminal, toolOffsets: [{ id: 'replace', offset: 0 }] });
+  const messages = await query<Array<{ content: string }>>('SELECT content FROM chat_messages WHERE id = ?', [`answer-${runId}`]);
+  expect(messages[0]?.content).toBe(terminal);
+  expect(write).not.toHaveBeenCalled();
 }, 12_000);
 
 it.each(['pull', 'manifest read'])('P-19: skips work with a final notice after a working copy %s failure', async failure => {

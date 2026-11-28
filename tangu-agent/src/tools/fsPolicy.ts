@@ -171,9 +171,12 @@ export interface ReadPathVerdict { ok: boolean; reason: string }
  *  Library 文件端点 / 通道发文件同样过这道)。防的是「run 读出 forsion_token 再去批准别处的审批」(§6.4-1);按 realpath 判,软链进来同样拒。
  *  ⚠️ shell(run_bash / run_background)读同一个文件不在这里:known-safe 捷径碰到凭据就不再免批、改走审批 —— 审批是 D1 下的同意,
  *  不是硬拒;要彻底隔离得开宿主沙箱(方案 §6.8)。 */
-export function checkReadPath(abs: string, ctx?: Pick<ToolContext, 'standIn'>): ReadPathVerdict {
+export function checkReadPath(abs: string, ctx?: Pick<ToolContext, 'standIn' | 'noteToolFailure'>): ReadPathVerdict {
   const hit = credentialReadTarget(abs);
-  if (hit) return { ok: false, reason: `Access denied: ${abs} is a protected credential file and cannot be read by agents.` };
+  if (hit) {
+    ctx?.noteToolFailure?.({ reason: 'credential_read_denied', path: abs });
+    return { ok: false, reason: `Access denied: ${abs} is a protected credential file and cannot be read by agents.` };
+  }
   // 分身(11-09):只认自己的文件夹、工作目录、勾给它的 Library 文件(services/accessDomain.ts)。读闸原来只挡凭据。
   const standIn = standInReadDenied(standInOf(ctx), abs);
   return standIn ? { ok: false, reason: standIn } : { ok: true, reason: '' };

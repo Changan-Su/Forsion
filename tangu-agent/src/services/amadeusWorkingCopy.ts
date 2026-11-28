@@ -44,6 +44,7 @@ export interface WorkResult {
   conflicts: Array<{ path: string; copy?: string }>;
   pending: string[];
   retained: string[];
+  unconfirmed?: string[];
   localConflicts?: Array<{ path: string; copy?: string }>;
   keptRenameSources?: Array<{ from: string; to: string }>;
   scopeChanged?: boolean;
@@ -517,6 +518,7 @@ export class AmadeusWorkingCopy {
   #unlock?: () => Promise<void>;
   #expected = new Map<string, string>();
   #raced = new Set<string>();
+  #unconfirmed = new Set<string>();
   #tracking = 0;
   #noteSaved = false;
   #failed = false;
@@ -572,6 +574,9 @@ export class AmadeusWorkingCopy {
   get used(): boolean { return !!this.#before; }
   get failed(): boolean { return this.#failed; }
   get retainedPaths(): string[] { return [...this.#carried].sort(); }
+  get hasUnconfirmedChanges(): boolean {
+    return [...this.#unconfirmed].some(rel => this.#expected.get(rel) !== this.#before?.get(rel));
+  }
 
   #checkLocalRoots() {
     checkLocalRoots(this.root, this.#ref.account, this.#registeredRoots, [this.root, this.#manifestFile, this.#bases]);
@@ -627,7 +632,7 @@ export class AmadeusWorkingCopy {
     }
   }
 
-  async track<T>(operation: () => Promise<T>, writeTargets?: string[]): Promise<T> {
+  async track<T>(operation: () => Promise<T>, writeTargets?: string[], succeeded?: (result: T) => boolean): Promise<T> {
     if (!this.#before) throw new Error('The Amadeus working copy is unavailable');
     this.#tracking++;
     const readCopy = () => scan(this.root, this.#signal).catch(error => {
@@ -636,20 +641,28 @@ export class AmadeusWorkingCopy {
     });
     try {
       const before = await readCopy();
-      const result = await operation();
-      const after = await readCopy();
-      for (const rel of new Set([...this.#expected.keys(), ...before.keys(), ...after.keys()])) {
-        const expected = this.#expected.get(rel);
-        const hash = after.get(rel);
-        if (before.get(rel) !== expected || (hash !== expected && writeTargets &&
-            !writeTargets.some(target => pathWithin(canonicalFuturePath(path.join(this.root, rel)), canonicalFuturePath(target))))) {
-          this.#raced.add(rel);
-          continue;
+      let ok = false;
+      try {
+        const result = await operation();
+        ok = succeeded?.(result) ?? true;
+        return result;
+      } finally {
+        const after = await readCopy();
+        for (const rel of new Set([...this.#expected.keys(), ...before.keys(), ...after.keys()])) {
+          const expected = this.#expected.get(rel);
+          const hash = after.get(rel);
+          if (before.get(rel) !== expected || (hash !== expected && writeTargets &&
+              !writeTargets.some(target => pathWithin(canonicalFuturePath(path.join(this.root, rel)), canonicalFuturePath(target))))) {
+            this.#raced.add(rel);
+            continue;
+          }
+          if (hash === expected) continue;
+          if (ok) this.#unconfirmed.delete(rel);
+          else this.#unconfirmed.add(rel);
+          if (hash === undefined) this.#expected.delete(rel);
+          else this.#expected.set(rel, hash);
         }
-        if (hash === undefined) this.#expected.delete(rel);
-        else this.#expected.set(rel, hash);
       }
-      return result;
     } finally { this.#tracking--; }
   }
 
@@ -913,8 +926,11 @@ export class AmadeusWorkingCopy {
     for (const rel of raced) {
       if (!this.#carried.has(rel)) await this.#keepLocalConflict(rel, result);
     }
-    const changed = [...now].filter(([rel, hash]) => hash !== before.get(rel) && !this.#carried.has(rel) && !raced.has(rel));
-    const removed = [...before.keys()].filter(rel => !now.has(rel) && !this.#carried.has(rel) && !raced.has(rel) && m.files[rel]);
+    const unconfirmed = [...this.#unconfirmed].filter(rel => now.get(rel) !== before.get(rel)).sort();
+    if (unconfirmed.length) result.unconfirmed = unconfirmed;
+    const eligible = (rel: string) => !this.#carried.has(rel) && !raced.has(rel) && !this.#unconfirmed.has(rel);
+    const changed = [...now].filter(([rel, hash]) => hash !== before.get(rel) && eligible(rel));
+    const removed = [...before.keys()].filter(rel => !now.has(rel) && eligible(rel) && m.files[rel]);
     return this.#publish(result, changed, removed, confirm);
   }
 
@@ -1097,6 +1113,12 @@ export class AmadeusWorkingCopy {
 
 export function amadeusWorkNotice(result: WorkResult, zh: boolean): string {
   const lines: string[] = [];
+  if (result.unconfirmed?.length) {
+    const paths = result.unconfirmed.map(rel => JSON.stringify(rel)).join(zh ? '、' : ', ');
+    lines.push(zh
+      ? `失败的工具操作留下了未确认的改动，以下路径本轮未写回：${paths}。`
+      : `A failed tool left unconfirmed changes. These paths were not saved online: ${paths}.`);
+  }
   if (result.deleted) lines.push(zh
     ? '在线库已删除，已停止写回并保留本机工作副本。'
     : 'The online library was deleted. Saving stopped and the local working copy was kept.');

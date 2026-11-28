@@ -557,7 +557,17 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
     // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
     let webSources: WebSource[] | undefined;
-    const boundCtx = bindClientActionToTool(timed.scopedCtx, impl);
+    let credentialReadDenied = false;
+    let shellExitFailed = false;
+    const boundCtx = bindClientActionToTool({
+      ...timed.scopedCtx,
+      noteToolFailure: failure => {
+        if (failure.reason === 'shell_exit_failed') shellExitFailed = true;
+        else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
+          credentialReadDenied = true;
+        }
+      },
+    }, impl);
     const scopedCtx: ToolContext = WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
     // ⚠️「拍 pre-image → 执行 → 取写后指纹 / 撤销」必须整段在**同一把写锁**里(codex 2026-08-17 P1)。
     // 原来快照在锁外拍:两个子代理/会话同时写同一个文件时,双方都会在任一方进锁之前拍完快照 ——
@@ -583,7 +593,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
           scopedCtx.signal?.throwIfAborted();
           const execute = async () => String(await impl.execute(args, scopedCtx));
           const out = changesWork ? await ctx.amadeusWork!.track(execute,
-            name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)))
+            name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
+            result => !shellExitFailed && !result.startsWith('Error:'))
             : await execute();
           if (undo && out.startsWith('Error')) await undo();
           else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx));
@@ -602,7 +613,9 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
       const isError = text.startsWith('Error:');
       if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
       // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
-      return { toolCallId: call.id, name, result: text, isError, ...(!isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
+      return { toolCallId: call.id, name, result: text, isError, ...(credentialReadDenied
+        ? { metadata: { credentialReadDenied: true } }
+        : !isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
       if (undoSnapshot) await (undoSnapshot as () => Promise<void>)();
