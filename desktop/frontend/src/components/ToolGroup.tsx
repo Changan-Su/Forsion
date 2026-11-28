@@ -427,7 +427,7 @@ const ToolRow: React.FC<{ ev: ToolEvent; desc: Desc; running: boolean; waiting: 
         {open ? <ChevronDown size={12} className="tool-row-chev" /> : <ChevronRight size={12} className="tool-row-chev" />}
       </button>
       {/* 命令那一行露最后几行输出(做成了的;失败的尾巴挂在段下) */}
-      {!open && !inflight && ev.done && !ev.isError && RUN_TOOLS.has(ev.name) && !!ev.result && <OutputTail text={ev.result} />}
+      {!open && !inflight && ev.done && !ev.isError && !ev.parked && RUN_TOOLS.has(ev.name) && !!ev.result && <OutputTail text={ev.result} />}
       <AnimatedCollapse open={open}>
         <div className="tool-card-body">
           {/* 断在半截的一步:先说结局,打算做的改动收进折叠里 —— 一上来整段绿色新增读起来像已经写进去了 */}
@@ -482,11 +482,49 @@ export function usePluginToolName(): (tool: string) => string | undefined {
 export type SegKind = 'explore' | 'image' | 'edit'
 export interface ProcSegment { kind: SegKind; idx: number[] }
 
-/** 写 / 改到的文件路径(芯片与「返工」判定共用);移动 / 复制 / 删除不算(芯片画不出「改了什么」)。 */
-const editPaths = (d: Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files'>): string[] =>
-  (d.kind === 'write' || (d.kind === 'edit' && d.verbKey === 'tool.verb.edited')) ? (d.files?.length ? d.files : d.file ? [d.file] : []) : []
+/** 一次补丁里每个文件的增删(Codex 式 `*** Update/Add/Delete File:` + `*** Move to:`,git 式 `--- a/x` / `+++ b/y`)。
+ *  改名记到新名下,删除的文件标 deleted(芯片不画:点开也没有那个文件)。导出给单测。 */
+export function patchFileStats(patch: string): Array<{ path: string; adds: number; dels: number; deleted: boolean; added: boolean }> {
+  const out: Array<{ path: string; adds: number; dels: number; deleted: boolean; added: boolean }> = []
+  let cur: (typeof out)[number] | null = null
+  let gitFrom = ''
+  for (const ln of patch.split('\n')) {
+    let m: RegExpMatchArray | null
+    if ((m = ln.match(/^\*\*\* (Update|Add|Delete) File: (.+)$/))) {
+      cur = { path: m[2].trim(), adds: 0, dels: 0, deleted: m[1] === 'Delete', added: m[1] === 'Add' }
+      out.push(cur)
+    } else if (cur && (m = ln.match(/^\*\*\* Move to: (.+)$/))) {
+      cur.path = m[1].trim()
+    } else if ((m = ln.match(/^--- (?:a\/)?(.+)$/))) {
+      gitFrom = m[1].trim()
+    } else if ((m = ln.match(/^\+\+\+ (?:b\/)?(.+)$/))) {
+      const to = m[1].trim()
+      cur = to === '/dev/null'
+        ? { path: gitFrom, adds: 0, dels: 0, deleted: true, added: false }
+        : { path: to, adds: 0, dels: 0, deleted: false, added: gitFrom === '/dev/null' }
+      out.push(cur)
+    } else if (cur && /^\+(?!\+\+)/.test(ln)) cur.adds++
+    else if (cur && /^-(?!--)/.test(ln)) cur.dels++
+  }
+  return out.filter((f) => f.path && f.path !== '/dev/null')
+}
 
-export function segmentSteps(events: readonly Pick<ToolEvent, 'name' | 'done' | 'isError'>[], descs: readonly Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files'>[], outcomes: readonly StepOutcome[]): ProcSegment[] {
+/** 一步写 / 改到的文件和各自增删(芯片与「返工」判定共用);移动 / 复制 / 删除路径不算(芯片画不出「改了什么」)。 */
+type FileChange = { path: string; adds: number; dels: number; isNew: boolean; deleted?: boolean }
+function fileChanges(ev: Pick<ToolEvent, 'name' | 'arguments'>, d: Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files' | 'adds' | 'dels'>): FileChange[] {
+  if (ev.name === 'apply_patch') {
+    let a: any = {}
+    try { a = ev.arguments ? JSON.parse(ev.arguments) : {} } catch { /* keep {} */ }
+    return patchFileStats(String(a.patch ?? a.input ?? a.diff ?? ev.arguments ?? '')).map((f) => ({ path: f.path, adds: f.adds, dels: f.dels, isNew: f.added, deleted: f.deleted }))
+  }
+  if (d.kind === 'write' && d.file) return [{ path: d.file, adds: d.adds || 0, dels: d.dels || 0, isNew: true }]
+  if (d.kind === 'edit' && d.verbKey === 'tool.verb.edited' && d.file) return [{ path: d.file, adds: d.adds || 0, dels: d.dels || 0, isNew: false }]
+  return []
+}
+const editPaths = (ev: Pick<ToolEvent, 'name' | 'arguments'>, d: Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files' | 'adds' | 'dels'>): string[] =>
+  fileChanges(ev, d).filter((c) => !c.deleted).map((c) => c.path)
+
+export function segmentSteps(events: readonly Pick<ToolEvent, 'name' | 'done' | 'isError' | 'arguments'>[], descs: readonly Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files' | 'adds' | 'dels'>[], outcomes: readonly StepOutcome[]): ProcSegment[] {
   const segs: ProcSegment[] = []
   const touched = new Set<string>()
   // 没做成的步(重试前那次 / 你拒绝的 / 跳过的 / 断在半截的)不单独成段:后面紧跟着同一个工具做成了(重试)就并进后面那段,
@@ -511,7 +549,7 @@ export function segmentSteps(events: readonly Pick<ToolEvent, 'name' | 'done' | 
     let kind: SegKind = 'explore'
     if (ev.name === 'view_image' && !(ev.done && ev.isError)) kind = 'image'
     else if (d.kind === 'write' || d.kind === 'edit') {
-      const paths = editPaths(d)
+      const paths = editPaths(ev, d)
       const rework = paths.length > 0 && paths.every((p) => touched.has(p))
       paths.forEach((p) => touched.add(p))
       kind = rework && last && last.kind !== 'image' ? last.kind : 'edit'
@@ -523,19 +561,32 @@ export function segmentSteps(events: readonly Pick<ToolEvent, 'name' | 'done' | 
     if (last) last.idx.push(...pending)
     else segs.push({ kind: 'explore', idx: pending })
   }
+  // 并进前一段 / 等后一段会让同一段里的先后乱掉:展开后的行一律按发生顺序
+  segs.forEach((sg) => sg.idx.sort((a, b) => a - b))
   return segs
 }
 
-/** 段太多时只留头两段和最后四段,中间折成一行(导出给单测)。 */
+/** 段太多时只留头两段、最后四段,以及正在跑 / 挂着等你的段;其余连着的折成一行(导出给单测)。
+ *  返回扁平列表(段号或折叠行),组件按它一次画完,展开时已开着的段不会因为挪位置被重挂。 */
 export const SEG_FOLD_AT = 8
-export function foldSegments<T>(segs: T[], expanded: boolean): { head: T[]; hidden: number; tail: T[] } {
-  if (expanded || segs.length <= SEG_FOLD_AT) return { head: segs, hidden: 0, tail: [] }
-  return { head: segs.slice(0, 2), hidden: segs.length - 6, tail: segs.slice(-4) }
+export type FoldItem = number | { fold: number; at: number }
+export function foldSegments(count: number, keep: ReadonlySet<number>, expanded: boolean): FoldItem[] {
+  const all = Array.from({ length: count }, (_, i) => i)
+  if (expanded || count <= SEG_FOLD_AT) return all
+  const out: FoldItem[] = []
+  for (const i of all) {
+    if (i < 2 || i >= count - 4 || keep.has(i)) { out.push(i); continue }
+    const last = out[out.length - 1]
+    if (typeof last === 'object') last.fold++
+    else out.push({ fold: 1, at: i })
+  }
+  return out
 }
 
 /** 命令输出的最后几行(空行不算)。 */
 export function outputTail(text: string, n = 3): string[] {
-  return text.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).slice(-n)
+  // 引擎给长输出加的「[Full output: …]」脚注是写给模型的,不是命令的输出
+  return text.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim() && !/^\[Full output\b/.test(l)).slice(-n)
 }
 const BAD_LINE = /\b(error|fail(ed|ure)?|exception|expected)\b|[×✗✘]/i
 const RUN_TOOLS = new Set(['run_bash', 'run_background', 'run_python'])
@@ -566,7 +617,7 @@ type SegShared = {
   evidence?: ProcessEvidence
 }
 
-const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, descs: allDescs, outcomes: allOut, running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }) => {
+const Seg: React.FC<SegShared & { seg: ProcSegment; chips: FileChange[] }> = ({ seg, chips, events: all, descs: allDescs, outcomes: allOut, running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }) => {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const events = seg.idx.map((i) => all[i])
@@ -616,25 +667,11 @@ const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, des
   const masked = collectMasked(events)
   const Icon = segIcon(seg.kind, descs)
 
-  // 证据:看图段的缩略图(只认做成了的;在看的那张占位),改文件段的芯片(同一文件合并增删),失败命令的输出尾巴
-  const images = seg.kind === 'image' ? events.filter((e, i) => outcomes[i] === 'ok' && e.done && !e.isError).map((e) => pathOf(e)).filter(Boolean) : []
+  // 证据:看图段的缩略图(只认做成了的;挂起等批准的不算;在看的那张占位),文件芯片(整组按文件汇总,挂在第一次改它的段下),
+  // 最终失败的命令各露一截输出尾巴
+  const images = seg.kind === 'image' ? events.filter((e, i) => outcomes[i] === 'ok' && e.done && !e.isError && !e.parked).map((e) => pathOf(e)).filter(Boolean) : []
   const viewingNow = seg.kind === 'image' && active
-  const chips = ((): Array<{ path: string; adds: number; dels: number; isNew: boolean }> => {
-    if (seg.kind !== 'edit') return []
-    const m = new Map<string, { path: string; adds: number; dels: number; isNew: boolean }>()
-    descs.forEach((d, i) => {
-      if (outcomes[i] !== 'ok' || !events[i].done) return
-      const paths = editPaths(d)
-      paths.forEach((p) => {
-        const c = m.get(p) || { path: p, adds: 0, dels: 0, isNew: false }
-        if (paths.length === 1) { c.adds += d.adds || 0; c.dels += d.dels || 0 }
-        if (d.kind === 'write') c.isNew = true
-        m.set(p, c)
-      })
-    })
-    return [...m.values()]
-  })()
-  const failedRun = [...events].reverse().find((e, ri) => outcomes[events.length - 1 - ri] === 'failed' && RUN_TOOLS.has(e.name) && e.result)
+  const failedRuns = events.filter((e, i) => outcomes[i] === 'failed' && RUN_TOOLS.has(e.name) && !e.parked && !!e.result).slice(-3)
   const Thumb = evidence?.Thumb
 
   return (
@@ -670,8 +707,8 @@ const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, des
       </button>
       {Thumb && (images.length > 0 || viewingNow) && (
         <div className="tool-evidence">
-          {images.slice(0, MAX_THUMBS).map((p, i) => <Thumb key={`${p}-${i}`} path={p} name={baseName(p)} />)}
-          {images.length > MAX_THUMBS && <button type="button" className="tool-thumb tool-thumb--more" onClick={() => setOpen(true)}>+{images.length - MAX_THUMBS}</button>}
+          {images.slice(0, open ? images.length : MAX_THUMBS).map((p, i) => <Thumb key={`${p}-${i}`} path={p} name={baseName(p)} />)}
+          {!open && images.length > MAX_THUMBS && <button type="button" className="tool-thumb tool-thumb--more" onClick={() => setOpen(true)}>+{images.length - MAX_THUMBS}</button>}
           {viewingNow && <span className="tool-thumb tool-thumb--wait" aria-hidden="true"><Dots /></span>}
         </div>
       )}
@@ -685,7 +722,7 @@ const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, des
           })}
         </div>
       )}
-      {failedRun && <OutputTail text={failedRun.result || ''} err />}
+      {failedRuns.map((e) => <OutputTail key={e.id} text={e.result || ''} err label={failedRuns.length > 1 ? describeTool(e).target : undefined} />)}
       <AnimatedCollapse open={open}>
         <div className="tool-group-list">
           {events.map((ev, i) => <ToolRow key={ev.id} ev={ev} desc={descs[i]} running={running} waiting={waitingIds.has(ev.id)} asking={asksYou(ev)} masked={masked} />)}
@@ -696,10 +733,15 @@ const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, des
 }
 
 /** 命令输出的尾巴(失败的命令挂在段下;展开后成功的命令挂在那一行下)。 */
-const OutputTail: React.FC<{ text: string; err?: boolean }> = ({ text, err }) => {
+const OutputTail: React.FC<{ text: string; err?: boolean; label?: string }> = ({ text, err, label }) => {
   const lines = outputTail(text)
   if (!lines.length) return null
-  return <div className={`tool-tail${err ? ' is-err' : ''}`}>{lines.map((l, i) => <div key={i} className={err && BAD_LINE.test(l) ? 'bad' : undefined}>{l}</div>)}</div>
+  return (
+    <div className={`tool-tail${err ? ' is-err' : ''}`}>
+      {label && <div className="tool-tail-label">{label}</div>}
+      {lines.map((l, i) => <div key={i} className={err && BAD_LINE.test(l) ? 'bad' : undefined}>{l}</div>)}
+    </div>
+  )
 }
 
 /** 思考那一段:和工具段同一种行,点开看原文。 */
@@ -762,26 +804,47 @@ export const ToolGroup: React.FC<{
   const descs = groupedEvents.map((ev) => describeTool(ev, pluginName))
   const outcomes = stepOutcomes(groupedEvents, !!running)
   const segs = segmentSteps(groupedEvents, descs, outcomes)
-  const { head, hidden, tail } = foldSegments(segs, showAll)
+  // 文件芯片按整组汇总(返工的增删也算进去),挂在第一次改它的那段下;挂起等批准的、没做成的不算
+  const chipsBySeg = new Map<number, FileChange[]>()
+  {
+    const segOf = new Map<number, number>()
+    segs.forEach((sg, k) => sg.idx.forEach((i) => segOf.set(i, k)))
+    const byPath = new Map<string, FileChange & { seg: number }>()
+    groupedEvents.forEach((ev, i) => {
+      if (outcomes[i] !== 'ok' || !ev.done || ev.parked) return
+      for (const c of fileChanges(ev, descs[i])) {
+        if (c.deleted) { byPath.delete(c.path); continue }
+        const cur = byPath.get(c.path)
+        if (cur) { cur.adds += c.adds; cur.dels += c.dels; cur.isNew ||= c.isNew }
+        else byPath.set(c.path, { ...c, seg: segOf.get(i)! })
+      }
+    })
+    for (const { seg, ...c } of byPath.values()) chipsBySeg.set(seg, [...(chipsBySeg.get(seg) || []), c])
+  }
+  // 折叠时留着:正在跑的段、挂着等批准 / 等你回答的段
+  const keep = new Set<number>()
+  segs.forEach((sg, k) => { if (sg.idx.includes(curIdx) || sg.idx.some((i) => groupedEvents[i].parked)) keep.add(k) })
+  const plan = foldSegments(segs.length, keep, showAll)
   const thinkLabel = reasoning ? (thinking ? t('tool.thinkingNow') : thoughtLabel(t, reasoningMs)) : ''
   const shared: SegShared = { events: groupedEvents, descs, outcomes, running: !!running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }
-  const segKey = (s: ProcSegment): string => `seg-${groupedEvents[s.idx[0]].id}`
+  // key 认段里第一步做成的调用:没做成的步并进来、排到前面时,段不重挂(开着的不会被收起)
+  const segKey = (sg: ProcSegment): string => `seg-${groupedEvents[sg.idx.find((i) => outcomes[i] === 'ok') ?? sg.idx[0]].id}`
 
   return (
     <>
       {(!!reasoning || groupedEvents.length > 0) && (
         <div className="tool-proc">
           {!!reasoning && <ThinkSeg reasoning={reasoning} label={thinkLabel} thinking={thinking} />}
-          {head.map((s) => <Seg key={segKey(s)} seg={s} {...shared} />)}
-          {hidden > 0 && (
-            <div className="tool-group" data-seg="more">
-              <button className="tool-group-head" aria-expanded={false} onClick={() => setShowAll(true)}>
-                <span className="tool-group-ic"><ChevronRight size={13} /></span>
-                <span className="tool-group-sum">{t('tool.seg.more', { n: hidden })}</span>
-              </button>
-            </div>
-          )}
-          {tail.map((s) => <Seg key={segKey(s)} seg={s} {...shared} />)}
+          {plan.map((it) => typeof it === 'number'
+            ? <Seg key={segKey(segs[it])} seg={segs[it]} chips={chipsBySeg.get(it) || []} {...shared} />
+            : (
+              <div key={`fold-${it.at}`} className="tool-group" data-seg="more">
+                <button className="tool-group-head" aria-expanded={false} onClick={() => setShowAll(true)}>
+                  <span className="tool-group-ic"><ChevronRight size={13} /></span>
+                  <span className="tool-group-sum">{t('tool.seg.more', { n: it.fold })}</span>
+                </button>
+              </div>
+            ))}
         </div>
       )}
       {!!activeImageJobs.length && (

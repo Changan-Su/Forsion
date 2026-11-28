@@ -1696,6 +1696,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 }
 .tool-tail > div { overflow: hidden; text-overflow: ellipsis; }
 .tool-tail .bad { color: var(--danger); }
+.tool-tail-label { color: var(--text-faint); }
 .tool-row .tool-tail { margin-left: 28px; }
 .tool-think-body { margin: 2px 0 6px 19px; white-space: pre-wrap; }
 

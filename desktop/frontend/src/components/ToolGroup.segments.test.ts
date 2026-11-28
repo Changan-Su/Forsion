@@ -5,7 +5,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ToolEvent } from '../types'
-import { ToolGroup, describeTool, foldSegments, outputTail, segmentSteps, stepOutcomes, type ProcessEvidence } from './ToolGroup'
+import { ToolGroup, describeTool, foldSegments, outputTail, patchFileStats, segmentSteps, stepOutcomes, type ProcessEvidence } from './ToolGroup'
 import { resolveIn } from '../views/chat2/processEvidence'
 
 let n = 0
@@ -44,15 +44,29 @@ describe('segmentSteps', () => {
     expect(kinds([read('a.ts'), failedImg])).toEqual(['explore:2'])
   })
 
-  it('folds the middle once there are more than 8 segments, keeping the first 2 and the last 4', () => {
-    const segs = Array.from({ length: 11 }, (_, i) => i)
-    expect(foldSegments(segs, false)).toEqual({ head: [0, 1], hidden: 5, tail: [7, 8, 9, 10] })
-    expect(foldSegments(segs, true).head).toHaveLength(11)
-    expect(foldSegments(segs.slice(0, 8), false).hidden).toBe(0)
+  it('folds the middle once there are more than 8 segments, keeping the first 2, the last 4 and any busy one', () => {
+    expect(foldSegments(11, new Set(), false)).toEqual([0, 1, { fold: 5, at: 2 }, 7, 8, 9, 10])
+    expect(foldSegments(11, new Set([4]), false)).toEqual([0, 1, { fold: 2, at: 2 }, 4, { fold: 2, at: 5 }, 7, 8, 9, 10])
+    expect(foldSegments(11, new Set(), true)).toHaveLength(11)
+    expect(foldSegments(8, new Set(), false)).toHaveLength(8)
   })
 
-  it('output tail keeps the last non-empty lines', () => {
+  it('output tail keeps the last non-empty lines and drops the engine footer meant for the model', () => {
     expect(outputTail('a\n\nb\nc\nd\n\n')).toEqual(['b', 'c', 'd'])
+    expect(outputTail('x\ny\nz\n\n[Full output: out-1. Use read_tool_output({id:"out-1"}) to retrieve]')).toEqual(['x', 'y', 'z'])
+  })
+
+  it('patch chips follow renames, skip deleted files and count lines per file', () => {
+    const patch = ['*** Begin Patch', '*** Update File: src/old.ts', '*** Move to: src/new.ts', '@@', '-a', '+b', '+c', '*** Delete File: src/gone.ts', '*** Add File: src/add.ts', '+x', '*** End Patch'].join('\n')
+    expect(patchFileStats(patch)).toEqual([
+      { path: 'src/new.ts', adds: 2, dels: 1, deleted: false, added: false },
+      { path: 'src/gone.ts', adds: 0, dels: 0, deleted: true, added: false },
+      { path: 'src/add.ts', adds: 1, dels: 0, deleted: false, added: true },
+    ])
+    expect(patchFileStats('--- a/x.ts\n+++ b/x.ts\n@@\n-1\n+2\n--- a/y.ts\n+++ /dev/null\n-z')).toEqual([
+      { path: 'x.ts', adds: 1, dels: 1, deleted: false, added: false },
+      { path: 'y.ts', adds: 0, dels: 1, deleted: true, added: false },
+    ])
   })
 
   it('resolves relative image paths against the session folder like the engine does', () => {
@@ -131,6 +145,21 @@ describe('ToolGroup segments', () => {
     await act(async () => (host.querySelector('.tool-group-head') as HTMLButtonElement).click())
     expect(host.querySelectorAll('.tool-group-list > .tool-row')).toHaveLength(2)
     expect([...host.querySelectorAll('.tool-row .tool-tail > div')].map((d) => d.textContent)).toEqual(['step 2', 'step 3', 'Done in 4s'])
+  })
+
+  it('review fixes: parked calls give no evidence; every final failure gets its own labelled tail; rework adds up on the first chip', async () => {
+    const parkedWrite = { ...write('src/p.ts', 5), parked: true, result: 'Awaiting approval' }
+    const parkedRun = run('rm -rf build', { parked: true, result: 'Awaiting approval' })
+    await render({ evidence, events: [parkedWrite, read('a.ts'), parkedRun] })
+    expect(host.querySelector('.tool-chip')).toBeNull()
+    await act(async () => (host.querySelectorAll('.tool-group-head')[0] as HTMLButtonElement).click())
+    expect(host.querySelector('.tool-tail')).toBeNull()
+
+    await render({ events: [run('npm run build', { isError: true, result: 'error TS2304' }), run('npm run lint', { isError: true, result: '1 problem (1 error)' })] })
+    expect([...host.querySelectorAll('.tool-tail-label')].map((x) => x.textContent)).toEqual(['npm run build', 'npm run lint'])
+
+    await render({ evidence, events: [write('app.ts', 10), read('b.ts'), edit('app.ts')] })
+    expect([...host.querySelectorAll('.tool-chip')].map((c) => c.textContent)).toEqual(['app.ts+12−1'])
   })
 
   it('folds the middle of a long run into one line that opens on click', async () => {
