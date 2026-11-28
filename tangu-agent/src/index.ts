@@ -48,7 +48,8 @@ import inlineRouter from './routes/inline.js';
 import linkPreviewRouter from './routes/linkPreview.js';
 import adminRouter from './routes/admin.js';
 import { runMigration } from './db/migrate.js';
-import { recoverQueuedRuns, abortAllRuns } from './services/agentLoop.js';
+import { recoverQueuedRuns, abortAllRuns, sessionHasActiveRun } from './services/agentLoop.js';
+import { amadeusSessionStorageId, startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './services/amadeusWorkLifecycle.js';
 import { markRecoveryHost } from './services/runProgress.js';
 import { deliverPendingChildReports } from './services/childSessions.js';
 import { loadSandboxConfig } from './sandbox/sandboxConfig.js';
@@ -151,6 +152,10 @@ export function createTanguModule(d: TanguDeps): TanguModule {
     // 边跑边落库(中断任务续跑方案 B,services/runProgress.ts)。TUI(recoverRuns:false)/ 云端 worker / 网关都不是。
     // 先于下面一切会建 run 的后台任务(Muse、通道、恢复本身)。
     markRecoveryHost(opts?.recoverRuns !== false && !!deps().profile.capabilities.hostExec);
+    if (deps().profile.capabilities.hostExec && process.env.FORSION_AMADEUS_CONFIG) {
+      const storage = d.state ? undefined : amadeusSessionStorageId(d.host).catch(() => undefined);
+      startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), sessionHasActiveRun, storage);
+    }
     if (opts?.recoverRuns !== false) {
       recoverQueuedRuns()
         .then((m) => { if (m) console.log(`[tangu] re-enqueued ${m} pending run(s)`); })
@@ -210,6 +215,7 @@ export function createTanguModule(d: TanguDeps): TanguModule {
   };
 
   const dispose = (): void => {
+    stopAmadeusWorkLifecycle();
     stopSleepDetector();
     stopCacheJanitor();
     stopSessionReaper();

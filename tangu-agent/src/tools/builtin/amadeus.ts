@@ -43,7 +43,7 @@ import { currentRunAmadeusVault, currentStandIn } from '../../seams/runContext.j
 type VaultContext = Pick<ToolContext, 'amadeusVault'>;
 
 function selectedVault(ctx?: VaultContext) {
-  return ctx?.amadeusVault ?? currentRunAmadeusVault() ?? readAmadeusVault(() => cloudAmadeus()?.accountNamespace?.() ?? null);
+  return ctx?.amadeusVault ?? currentRunAmadeusVault() ?? readAmadeusVault(() => cloudAmadeus()?.accountNamespace?.());
 }
 
 export function amadeusVaultPath(ctx?: VaultContext): string | null {

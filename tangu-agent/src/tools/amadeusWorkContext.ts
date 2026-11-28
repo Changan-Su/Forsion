@@ -13,7 +13,7 @@ const FILE_TOOLS = new Set([
 ]);
 
 export function isPriorAmadeusCwd(cwd?: string, vault?: RunAmadeusVault): boolean {
-  return !!cwd && vault?.kind === 'online' && vault.protectedRoots.some(
+  return !!cwd && !!vault?.managed && vault.kind !== 'local' && vault.protectedRoots.some(
     root => pathWithin(canonicalFuturePath(cwd), canonicalFuturePath(root)),
   );
 }
@@ -21,7 +21,7 @@ export function isPriorAmadeusCwd(cwd?: string, vault?: RunAmadeusVault): boolea
 /** Compute the same cwd and write roots for approval and execution. No disk pull here. */
 export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext {
   const copy = ctx.amadeusWork;
-  if (ctx.execMode !== 'host' || ctx.amadeusVault?.kind !== 'online') return ctx;
+  if (ctx.execMode !== 'host' || !ctx.amadeusVault?.managed || ctx.amadeusVault.kind === 'local') return ctx;
   const name = call.function.name;
   const shell = name === 'run_bash' || name === 'run_background';
   if (!shell && !FILE_TOOLS.has(name)) return ctx;

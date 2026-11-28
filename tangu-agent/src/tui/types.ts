@@ -102,7 +102,7 @@ export type UiAction =
   | { type: 'GROUP_NOTE'; text: string; tone?: NoticeItem['tone'] }
   /** 运行中插话被引擎注入(turn_boundary):封存已产出的助手气泡,再把插话作为用户气泡落在它后面。 */
   | { type: 'TURN_BOUNDARY'; userTexts: string[] }
-  | { type: 'DONE' }
-  | { type: 'ERROR'; msg: string; aborted?: boolean }
+  | { type: 'DONE'; content?: string }
+  | { type: 'ERROR'; msg: string; aborted?: boolean; content?: string }
   | { type: 'CLEAR_ITEMS' }
   | { type: 'RESET_SESSION'; items?: TranscriptItem[] };

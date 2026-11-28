@@ -15,6 +15,20 @@ export function onlineVaultToken() {
   return `fixture.${payload}.unsigned`;
 }
 
+export function onlineVaultToolEvidence(results) {
+  // Keep failed tools visible without archiving arguments or raw output.
+  return results
+    .filter(r => r.isError || ['list_dir', 'read_file', 'edit_file', 'multi_edit', 'write_file', 'apply_patch', 'run_bash'].includes(r.name))
+    .map(r => {
+      const exitCode = r.name === 'run_bash' ? [...r.full.matchAll(/^exit_code: (-?\d+) \| /gm)].at(-1)?.[1] : undefined;
+      return {
+        name: r.name,
+        error: r.isError || (exitCode !== undefined && exitCode !== '0'),
+        credentialDenied: r.isError && r.full.includes('protected credential file'),
+      };
+    });
+}
+
 export async function startOnlineVaultNotes(token, out, { workingCopy = false } = {}) {
   const { forsionAccountNamespace } = await import('../../dist/core/forsionAccountNamespace.js');
   const vaultId = randomUUID();
@@ -32,6 +46,9 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   const receipts = [];
   let cursor = 0;
   let browserEdited = false;
+  let acceptRecovery = false;
+  const recoveryFile = 'Recovery.md';
+  const recoveryEdit = 'Saved after restart.';
   const rows = new Map();
   const changes = [];
   function set(path, content) {
@@ -46,6 +63,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   const entry = set(note, initial);
   const conflict = workingCopy ? set('Conflict.md', 'Review pending.\n') : null;
   if (workingCopy) set('Proof.md', `${proof}\n`);
+  const recoveryBase = workingCopy ? set(recoveryFile, 'Waiting for review.') : null;
   const vaultUrl = `/api/amadeus/vaults/${vaultId}`;
   const server = createServer(async (req, res) => {
     const send = (status, body) => {
@@ -54,6 +72,9 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
     };
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/api/brain/llm/resolve') {
+        return send(404, { detail: 'Unexpected POST /api/brain/llm/resolve. The online vault fixture requires a direct model.' });
+      }
       if (!url.pathname.startsWith('/api/amadeus/')) return send(404, { detail: 'Fixture route not found' });
       const receivedCaps = req.headers['x-content-caps'];
       requests.push({ method: req.method, path: url.pathname, caps: receivedCaps, file: url.searchParams.get('path') });
@@ -81,6 +102,9 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
       const body = JSON.parse(raw);
       if (typeof body.path !== 'string' || typeof body.content !== 'string') return send(400, { detail: 'Unexpected fixture write' });
       writes.push(body);
+      if (workingCopy && body.path === recoveryFile && !acceptRecovery) {
+        return send(503, { detail: 'Fixture write temporarily unavailable' });
+      }
       if (workingCopy && body.path === conflict.path && !browserEdited) {
         browserEdited = true;
         set(conflict.path, 'Browser review.\n');
@@ -117,7 +141,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
     url,
     config,
     stop: () => { server.close(); server.closeAllConnections(); },
-    async run(run) {
+    async run(run, restart) {
       const session = `live-onlinevault-${randomUUID()}`;
       const message = workingCopy
         ? 'In my current online Amadeus library, use the file tools with absolute paths to append "Reviewed today." on its own line in Entry.md and replace the line in Conflict.md with "Agent review.". Then use run_bash in the same working copy, change to that directory, print Proof.md and create Command.md containing exactly "Command completed." on one line. Tell me the proof value from the command output.'
@@ -159,10 +183,43 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
           requests.some(r => r.method === 'GET' && r.path === `${vaultUrl}/file` && r.file === file)),
         writeAttempts: writes.length,
         acknowledgedWrites: receipts.filter(file => [note, 'Command.md'].includes(file) || /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(file)),
-        tools: ev.toolResults
-          .filter(r => ['list_dir', 'read_file', 'edit_file', 'write_file', 'apply_patch', 'run_bash'].includes(r.name))
-          .map(r => ({ name: r.name, error: r.isError, credentialDenied: r.isError && r.full.includes('protected credential file') })),
+        tools: onlineVaultToolEvidence(ev.toolResults),
       } : undefined;
+      if (workingCopy) {
+        const recoverySession = `live-onlinevault-recovery-${randomUUID().slice(0, 12)}`;
+        const config = { execMode: 'host', preset: 'work', approvalMode: 'full-auto', debugSystemPrompt: true };
+        const previous = await run(recoverySession,
+          `Use write_file with the absolute working-copy path to replace ${recoveryFile} with exactly "${recoveryEdit}".`,
+          240_000, config);
+        const attempted = writes.filter(w => w.path === recoveryFile);
+        checks.leftDirtyCopy = previous.done && !previous.error && attempted.length === 1 &&
+          attempted[0].content.trim() === recoveryEdit && contentOf(recoveryFile) === recoveryBase.content;
+        if (checks.leftDirtyCopy) {
+          const beforeRestart = writes.length;
+          await restart();
+          const afterRestart = writes.length;
+          let promptedBeforeModel = false;
+          let stillUnpublished = false;
+          const resumed = await run(recoverySession, 'Reply with "Ready" without using any tools.', 240_000,
+            config, undefined, undefined, undefined, undefined, {
+              ui: { locale: { value: 'en' } },
+              onInquiry(p, state) {
+                promptedBeforeModel = !state.systemPrompt && !state.toolCalls.length && state.ttftMs === null &&
+                  p.question === 'Tangu has 1 unsaved change from last time in "Work".' &&
+                  p.allowFreeText === false && JSON.stringify(p.options) === '["Write back","Discard"]';
+                if (!promptedBeforeModel) return;
+                stillUnpublished = writes.length === afterRestart && contentOf(recoveryFile) === recoveryBase.content;
+                acceptRecovery = true;
+                return 'Write back';
+              },
+            });
+          checks.recoveryInquiry = promptedBeforeModel && stillUnpublished && beforeRestart === afterRestart && afterRestart === writes.length - 1 &&
+            resumed.done && !resumed.error && !resumed.inquiryError && resumed.inquiries === 1;
+          checks.recoverySaved = contentOf(recoveryFile) === recoveryEdit &&
+            writes.slice(afterRestart).some(w => w.path === recoveryFile && w.baseSeq === recoveryBase.seq &&
+              w.expectedFileId === recoveryBase.id);
+        }
+      }
       return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks),
         toolCalls: ev.toolCalls, tokens: ev.tokens, ttftMs: ev.ttftMs, output: ev.content,
         ...(evidence ? { onlineVaultEvidence: evidence } : {}) };

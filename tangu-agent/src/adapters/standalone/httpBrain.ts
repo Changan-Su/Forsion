@@ -47,6 +47,7 @@ export interface HttpBrainConfig {
    * 用户(runContext)铸一枚 per-user JWT,实现一个进程多用户(见 worker/main.ts)。
    */
   token: string | (() => string);
+  amadeusToken?: (() => string) & { accountNamespace?(): string | null | undefined };
 }
 
 /**
@@ -143,7 +144,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // 原错留在 cause 上:重试链据它的 code(ENOTFOUND / ENETUNREACH …)认出「本机断网」进入等网络(llm/netWait.ts)
     return Object.assign(new LlmError(0, `云端 ${path} 连接失败(${e?.message || e}${body}):检查本机网络与 ${base} 的连通性`), { cause: e });
   };
-  const amadeusHeaders = (token?: string) => ({ ...authHeaders(token), 'X-Amadeus-Client': 'agent' });
+  const amadeusToken = cfg.amadeusToken ?? tokenNow;
+  const amadeusHeaders = (token = amadeusToken()) => ({ ...authHeaders(token), 'X-Amadeus-Client': 'agent' });
   function amadeusNotes(vaultId: string): AmadeusNotes {
     const headers = amadeusHeaders;
     const vaultUrl = `${base}/api/amadeus/vaults/${encodeURIComponent(vaultId)}`;
@@ -206,7 +208,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal,
   ): Promise<AmadeusNotes | null> {
     const request = (route: string, init: RequestInit = {}, bytes = 0) => {
-      const token = tokenNow();
+      const token = amadeusToken();
       if (forsionAccountNamespace(base, token) !== account) throw new Error('The Forsion account changed');
       const headers = new Headers({
         ...amadeusHeaders(token),
@@ -742,7 +744,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // Keep the Worker's registered default routes and headers.
     amadeus: {
       ...amadeusNotes('default'),
-      accountNamespace: () => forsionAccountNamespace(base, tokenNow()),
+      accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
       library: onlineAmadeusLibrary,
       readHumanCalendar: async () => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal() });

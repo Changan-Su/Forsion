@@ -36,9 +36,23 @@ function appendToReasoning(blocks: Block[], delta: string): Block[] {
 }
 
 /** 把进行中的 live 块封装成一个已定稿的 assistant 项（若有内容）。 */
-function flushLive(state: UiState): { items: TranscriptItem[]; nextId: number } {
-  if (!state.live || !state.live.length) return { items: state.items, nextId: state.nextId };
-  const item: TranscriptItem = { id: state.nextId, kind: 'assistant', blocks: state.live };
+function flushLive(state: UiState, content?: string): { items: TranscriptItem[]; nextId: number } {
+  let blocks = state.live ?? [];
+  if (content) {
+    // The engine can join separately streamed text blocks with paragraph breaks.
+    // Match the text already shown in order before appending the terminal-only tail.
+    let cursor = 0;
+    for (const block of blocks) {
+      if (block.type !== 'text' || !block.text.trim()) continue;
+      const shown = block.text.trim();
+      const at = content.indexOf(shown, cursor);
+      if (at !== -1) cursor = at + shown.length;
+    }
+    const tail = content.slice(cursor);
+    if (tail.trim()) blocks = appendToText(blocks, tail);
+  }
+  if (!blocks.length) return { items: state.items, nextId: state.nextId };
+  const item: TranscriptItem = { id: state.nextId, kind: 'assistant', blocks };
   return { items: [...state.items, item], nextId: state.nextId + 1 };
 }
 
@@ -147,7 +161,7 @@ export function reducer(state: UiState, action: UiAction): UiState {
     }
 
     case 'DONE': {
-      const { items, nextId } = flushLive(state);
+      const { items, nextId } = flushLive(state, action.content);
       return {
         ...state,
         items,
@@ -161,7 +175,7 @@ export function reducer(state: UiState, action: UiAction): UiState {
     }
 
     case 'ERROR': {
-      const flushed = flushLive(state);
+      const flushed = flushLive(state, action.content);
       const tone = action.aborted ? 'warn' : 'error';
       const text = action.aborted ? L('⏹ 已中止', '⏹ Aborted') : `✗ ${action.msg}`;
       return {

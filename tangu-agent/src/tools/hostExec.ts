@@ -339,6 +339,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const notes = wrapped ? remoteShellNotes(r.stderr) : '';
       if (notes) out += `${notes}\n`;
       out += `exit_code: ${r.code} | wall_time: ${((Date.now() - started) / 1000).toFixed(1)}s`;
+      if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed' });
       if (r.timedOut) {
         out += ` (timed out after ${timeout}ms; process group killed)`;
         out += '\nNote: the command did not return within the timeout. For long-running/persistent commands (dev server, watch, http.server, …) ' +

@@ -20,7 +20,7 @@ interface VaultSelectionSource {
 }
 
 export type AmadeusVault = VaultSelectionSource & (
-  | { readonly kind: 'none' }
+  | { readonly kind: 'none'; readonly onlineUnavailable?: true }
   | { readonly kind: 'local'; readonly root: string }
   | { readonly kind: 'online'; readonly ref: OnlineVaultRef; readonly notes?: AmadeusNotes }
 );
@@ -32,7 +32,7 @@ const goodId = (v: unknown, max: number): v is string =>
 const goodSegment = (p: string): boolean => p !== '' && p !== '.' && p !== '..' && !/[\\\u0000-\u001f]/.test(p);
 
 /** Match the desktop host's parseOnlineVaultRef. */
-function parseOnlineRef(value: unknown): OnlineVaultRef | null {
+export function parseOnlineVaultRef(value: unknown): OnlineVaultRef | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { kind, account, libraryId, vaultId, prefix, name } = value as Record<string, unknown>;
   if (kind !== 'online' || typeof account !== 'string' || !/^[0-9a-f]{64}$/.test(account)) return null;
@@ -42,7 +42,7 @@ function parseOnlineRef(value: unknown): OnlineVaultRef | null {
   return { kind, account, libraryId, vaultId, prefix, name };
 }
 
-export function readAmadeusVault(accountNamespace?: () => string | null): AmadeusVault {
+export function readAmadeusVault(accountNamespace?: () => string | null | undefined): AmadeusVault {
   const config = process.env.FORSION_AMADEUS_CONFIG?.trim();
   const explicit = process.env.FORSION_AMADEUS_VAULT?.trim();
   const fallback = path.join(os.homedir(), 'Forsion', 'Amadeus');
@@ -78,9 +78,11 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
   ])] : undefined;
   const registeredSource = { ...source, registeredRoots };
   if (activeVault != null) {
-    const ref = parseOnlineRef(activeVault);
+    const ref = parseOnlineVaultRef(activeVault);
     if (!ref) return { ...source, kind: 'none' };
-    if (ref.account === accountNamespace?.()) return { ...registeredSource, kind: 'online', ref };
+    const account = accountNamespace?.();
+    if (account === undefined) return { ...registeredSource, kind: 'none', onlineUnavailable: true };
+    if (ref.account === account) return { ...registeredSource, kind: 'online', ref };
   }
   // An explicit CLI root can override a known local selection, never an unreadable config or an online selection.
   const local = explicit || root;
@@ -89,7 +91,7 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
 
 /** Capture the selection before the network check or any other run setup. */
 export function pinAmadeusVault(generation: string, brain?: AmadeusBrain): RunAmadeusVault {
-  return { ...readAmadeusVault(() => brain?.accountNamespace?.() ?? null), generation };
+  return { ...readAmadeusVault(() => brain?.accountNamespace?.()), generation };
 }
 
 export async function verifyAmadeusNotes(vault: RunAmadeusVault, brain?: AmadeusBrain, signal?: AbortSignal): Promise<RunAmadeusVault> {
