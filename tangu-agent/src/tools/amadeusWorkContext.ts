@@ -40,7 +40,7 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
   if (!usesCopy) return ctx;
   return {
     ...ctx,
-    cwd: fallback || shell ? copy.root : cwd,
+    cwd: fallback ? copy.root : cwd,
     extraRoots: [...new Set([...(ctx.extraRoots ?? []), copy.root])],
     amadeusWorkAccess: true,
     steerHandoff: undefined,

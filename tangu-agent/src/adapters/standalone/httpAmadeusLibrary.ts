@@ -1,7 +1,7 @@
 import { AmadeusConflictError, AmadeusNotFoundError, AmadeusTooLargeError, AMADEUS_MAX_FILE_BYTES, type AmadeusNotes } from '../../seams/cloudBrain.js';
 import {
   isVaultSeq, readVaultText, validVaultFileId, validVaultPath, vaultFileKind, vaultHash,
-  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkTooLargeError, type VaultFile, type VaultFileTicket, type VaultWorkRemote,
+  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, vaultScopeKey, type VaultLibraryScope, type VaultWriteGuard, type VaultFile, type VaultFileTicket, type VaultWorkRemote,
 } from '../../core/amadeusWorkProtocol.js';
 
 type Request = (path: string, init?: RequestInit, bytes?: number) => Promise<Response>;
@@ -17,6 +17,9 @@ interface Library {
   splitFrom?: { vaultId: string; prefix: string };
 }
 interface Scope { library: Library; excluded: string[] }
+const identity = (target: Scope): VaultLibraryScope => ({
+  vaultId: target.library.vaultId, libraryId: target.library.id, prefix: target.library.prefix,
+});
 
 const hashLike = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
 const subpath = (prefix: string) => prefix.slice('Amadeus/'.length);
@@ -49,7 +52,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
   }
   function scope(library: Library, entries: Library[]): Scope {
     const excluded = library.kind === 'default' ? entries
-      .filter(l => l?.kind === 'legacy' && l.vaultId === library.vaultId && !l.split && l.prefix.startsWith('Amadeus/'))
+      .filter(l => l?.kind === 'legacy' && l.vaultId === library.vaultId && l.prefix.startsWith('Amadeus/'))
       .map(l => subpath(l.prefix)) : [];
     return { library, excluded };
   }
@@ -58,7 +61,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       l.split?.state === 'done' && l.split.toVaultId === vaultId);
     const destinations = entries.filter(l => l?.kind === 'own' && l.vaultId === vaultId && l.id === vaultId && l.prefix === 'Amadeus/' &&
       l.splitFrom?.vaultId === from.vaultId && l.splitFrom.prefix === prefix);
-    if (!original || destinations.length !== 1 || !validVaultFileId(vaultId)) throw new Error('Unconfirmed Amadeus library move');
+    if (!original || destinations.length !== 1 || vaultId === from.vaultId || !validVaultFileId(vaultId)) throw new Error('Unconfirmed Amadeus library move');
     if (destinations[0].deleted) {
       gone = new VaultWorkHttpError(410, { code: 'VAULT_DELETED' });
       throw gone;
@@ -92,14 +95,27 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     catch (error) { if (!gone) throw error; }
   }
 
-  // Current and previous physical location are scoped to the same logical library.
-  // Files along a moved subtree of the default library are retried individually.
-  const routes = new Map<string, Scope>();
-  function redirected(path: string) {
-    for (const [prefix, target] of routes) {
-      if (path.startsWith(prefix)) return { target, path: path.slice(prefix.length) };
+  let writeScopeChanged = false;
+  async function checkWriteScope() {
+    if (writeScopeChanged) throw new VaultWorkScopeChangedError();
+    const target = current;
+    const verified = await checkedLibraries();
+    const matches = verified.filter(l => l?.id === target.library.id && l.vaultId === target.library.vaultId &&
+      l.kind === target.library.kind && l.prefix === target.library.prefix);
+    if (matches.length === 1 && matches[0].deleted) {
+      gone = new VaultWorkHttpError(410, { code: 'VAULT_DELETED' });
+      throw gone;
+    }
+    if (matches.length !== 1 || matches[0].split ||
+        JSON.stringify(scope(matches[0], verified).excluded.sort()) !== JSON.stringify([...target.excluded].sort())) {
+      writeScopeChanged = true;
+      throw new VaultWorkScopeChangedError();
     }
   }
+  function checkTicket(ticket?: VaultFileTicket) {
+    if (ticket && vaultScopeKey(ticket.scope) !== vaultScopeKey(identity(current))) throw new VaultWorkScopeChangedError();
+  }
+
   function toRemote(target: Scope, path: string): string {
     if (!validVaultPath(path) || target.excluded.some(p => under(path, p))) throw new Error('Path outside the selected Amadeus library');
     if (target.library.kind === 'legacy' && path === '.forsion-vault.md') throw new Error('Path outside the selected Amadeus library');
@@ -115,11 +131,12 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     return relative;
   }
 
-  async function route<T>(path: string, operation: (target: Scope, serverPath: string) => Promise<T>): Promise<T> {
+  async function route<T>(
+    path: string, operation: (target: Scope, serverPath: string) => Promise<T>, guard?: VaultWriteGuard,
+  ): Promise<T> {
     if (gone) throw gone;
-    const mapped = redirected(path);
-    const target = mapped?.target ?? current;
-    const serverPath = toRemote(target, mapped?.path ?? path);
+    const target = current;
+    const serverPath = toRemote(target, path);
     try {
       return await operation(target, serverPath);
     } catch (error) {
@@ -127,12 +144,12 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       const { prefix, vaultId } = error.body;
       if (typeof prefix !== 'string' || !prefix.endsWith('/') || !validVaultPath(prefix.slice(0, -1)) ||
           !validVaultFileId(vaultId) || !serverPath.startsWith(prefix) ||
-          (target.library.kind === 'legacy' && prefix !== subpath(target.library.prefix))) throw error;
+          target.library.kind !== 'legacy' || prefix !== subpath(target.library.prefix)) throw error;
       const destination = movedScope(await checkedLibraries(), target.library, `Amadeus/${prefix}`, vaultId);
       const newPath = serverPath.slice(prefix.length);
-      if (target.library.kind === 'legacy') current = destination;
-      else routes.set(prefix, destination);
-      return operation(destination, toRemote(destination, newPath));
+      current = destination;
+      const retry = () => operation(destination, toRemote(destination, newPath));
+      return guard ? guard.atDestination(identity(destination), retry) : retry();
     }
   }
 
@@ -204,12 +221,13 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     if (Number(response.headers.get('content-length')) !== entry.size) throw new Error('Invalid attachment size');
     const bytes = Buffer.from(await response.arrayBuffer());
     if (bytes.length !== entry.size || vaultHash(bytes) !== entry.hash) throw new Error('Attachment changed during download');
-    return { ...entry, bytes, fileId: matches[0].file as string };
+    return { ...entry, bytes, fileId: matches[0].file as string, scope: identity(target) };
   }
 
   const work: VaultWorkRemote = {
     get bytes() { return current.library.bytes; },
-    get location() { return current.library.id; },
+    get scope() { return identity(current); },
+    checkWriteScope,
     async tree() {
       attachmentIndex.clear();
       await refreshLegacy();
@@ -266,9 +284,8 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     async read(path, entry) {
       if (gone) throw gone;
       if (entry?.kind === 'binary' || (!entry && vaultFileKind(path) === 'binary')) {
-        const mapped = redirected(path);
-        const target = mapped?.target ?? current;
-        const remotePath = toRemote(target, mapped?.path ?? path);
+        const target = current;
+        const remotePath = toRemote(target, path);
         let info = entry;
         if (!info) {
           attachmentIndex.delete(target.library.vaultId);
@@ -285,33 +302,47 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       try {
         const file = await route(path, textRead);
         const bytes = Buffer.from(file.content);
-        return { seq: file.seq, fileId: file.fileId, bytes, hash: vaultHash(bytes), size: bytes.length, kind: vaultFileKind(path) };
+        return { seq: file.seq, fileId: file.fileId, bytes, hash: vaultHash(bytes), size: bytes.length, kind: vaultFileKind(path), scope: identity(current) };
       } catch (error) { if (noFile(error)) return null; throw error; }
     },
-    async write(path, bytes, base) {
+    async write(path, bytes, base, guard) {
+      await checkWriteScope();
+      checkTicket(base);
+      if (current.library.kind === 'default' && path.includes('/')) {
+        throw new Error('The server cannot confirm this write stays within the default Amadeus library.');
+      }
       const kind = vaultFileKind(path);
       const seq = base?.seq ?? 0;
       const fileId = base?.fileId;
       const receipt = await route(path, async (target, remotePath) => {
+        if (kind === 'binary') await requireTicketCheck(target, 'binary');
+        await guard?.check();
         if (kind !== 'binary') return textWrite(target, remotePath, readVaultText(bytes), seq, fileId);
-        await requireTicketCheck(target, 'binary');
         return json(await request(urlFor(target.library.vaultId, '/binary'), {
           method: 'POST', body: binaryForm(remotePath, bytes, seq, fileId),
         }, bytes.length));
-      });
+      }, guard);
       const hash = vaultHash(bytes);
       if (!isVaultSeq(receipt?.seq) || receipt.seq <= seq || !validVaultFileId(receipt.fileId) ||
           (fileId && receipt.fileId !== fileId) || receipt.hash !== hash) throw new Error('Amadeus write result unconfirmed');
-      return { seq: receipt.seq, fileId: receipt.fileId, hash, size: bytes.length, kind } satisfies VaultFileTicket;
+      return { seq: receipt.seq, fileId: receipt.fileId, hash, size: bytes.length, kind, scope: identity(current) } satisfies VaultFileTicket;
     },
-    async remove(path, base, confirmed) {
+    async remove(path, base, confirmed, guard) {
+      await checkWriteScope();
+      checkTicket(base);
+      // These addresses may change owners without changing the backing file's id.
+      // The HTTP delete route currently has no atomic library-ownership predicate.
+      if (current.library.kind === 'legacy' || (current.library.kind === 'default' && path.includes('/'))) {
+        throw new Error('The server cannot confirm this deletion stays within the selected Amadeus library.');
+      }
       await route(path, async (target, remotePath) => {
         await requireTicketCheck(target, 'delete');
+        await guard?.check();
         const query = new URLSearchParams({ path: remotePath, baseSeq: String(base.seq), expectedFileId: base.fileId });
         await json(await request(urlFor(target.library.vaultId, `/file?${query}`), {
           method: 'DELETE', headers: confirmed ? { 'X-Amadeus-Delete-Confirmed': '1' } : {},
         }));
-      });
+      }, guard);
     },
   };
 
@@ -337,12 +368,17 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     },
     async read(path) {
       await refreshLegacy();
-      try { return await route(path, textRead); }
+      try { return { ...await route(path, textRead), scope: identity(current) }; }
       catch (error) { if (noFile(error)) throw new AmadeusNotFoundError(path); throw error; }
     },
     async write(path, content, opts) {
       try {
         const seq = opts?.baseSeq ?? 0;
+        await checkWriteScope();
+        if (current.library.kind === 'default' && path.includes('/')) {
+          throw new Error('The server cannot confirm this write stays within the default Amadeus library.');
+        }
+        if (opts?.expectedScope && vaultScopeKey(opts.expectedScope) !== vaultScopeKey(identity(current))) throw new VaultWorkScopeChangedError();
         const j = await route(path, (target, remotePath) => textWrite(target, remotePath, content, seq, opts?.expectedFileId));
         if (!isVaultSeq(j?.seq) || j.seq <= seq) throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
         return { seq: j.seq };

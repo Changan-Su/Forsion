@@ -1,3 +1,4 @@
+import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
 import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
@@ -255,7 +256,9 @@ function currentProfile(ctx: ToolContext) {
 /** 本次调用的写目标(绝对路径);快照与「写后取指纹」共用同一份口径。 */
 function writeTargetsAbs(call: ToolCall, ctx: ToolContext): string[] {
   const cwd = ctx.cwd || process.cwd();
-  return writeTargetsOf(call).map((t) => (path.isAbsolute(t) ? t : path.resolve(cwd, t)));
+  const root = ctx.amadeusWork?.root;
+  return writeTargetsOf(call).map(t => path.resolve(cwd, t))
+    .filter(target => !root || !pathWithin(canonicalFuturePath(target), canonicalFuturePath(root)));
 }
 
 /**
@@ -561,7 +564,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     // 后写的那个拍到的是**前写者改动之前**的字节,回退它就把前者的改动一起抹掉。
     // 写锁可重入(见 writeLock.ts),所以工具自己内部那层 withWriteLock 变成直通,不会死锁。
     // 只有写类工具进锁:读类工具没必要排队(判据与 snapshotForCheckpoint 内的门禁同一份)。
-    const needsLock = ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
+    const changesWork = !!ctx.amadeusWorkAccess && (WRITE_TOOLS.has(name) || name === 'run_bash');
+    const needsLock = changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
     const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn) : fn());
     // 抛出路径已在锁内撤销过时置回 null,免得外层 catch 再撤一次(第二次撤会拿「已恢复」的现状
     // 当 pre-image 比对,把本该删掉的新建文件误判成用户改过)。
@@ -573,11 +577,14 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
         scopedCtx.signal?.throwIfAborted();
         // The copy has its own cloud baseline. A local rewind cannot undo a cloud write.
         // Checkpoint rollback currently writes in the engine process; restricted tools must stay inside the broker.
-        const undo = ctx.amadeusWorkAccess || isHostSandboxRestricted(ctx) ? null : await snapshotForCheckpoint(name, call, ctx);
+        const undo = isHostSandboxRestricted(ctx) ? null : await snapshotForCheckpoint(name, call, ctx);
         undoSnapshot = undo;
         try {
           scopedCtx.signal?.throwIfAborted();
-          const out = String(await impl.execute(args, scopedCtx));
+          const execute = async () => String(await impl.execute(args, scopedCtx));
+          const out = changesWork ? await ctx.amadeusWork!.track(execute,
+            name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)))
+            : await execute();
           if (undo && out.startsWith('Error')) await undo();
           else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx));
           return out;

@@ -9,22 +9,40 @@ export interface VaultFile {
   kind: 'page' | 'db' | 'binary';
 }
 
-export interface VaultFileData extends VaultFile {
-  fileId: string;
+export interface VaultLibraryScope {
+  vaultId: string;
+  libraryId: string;
+  prefix: string;
+}
+
+export const vaultScopeKey = ({ vaultId, libraryId, prefix }: VaultLibraryScope): string =>
+  JSON.stringify([vaultId, libraryId, prefix]);
+
+export interface VaultFileData extends VaultFileTicket {
   bytes: Buffer;
+}
+
+export interface VaultWriteGuard {
+  check(): Promise<void>;
+  atDestination<T>(scope: VaultLibraryScope, write: () => Promise<T>): Promise<T>;
 }
 
 export interface VaultWorkRemote {
   readonly bytes?: number;
-  readonly location: string;
+  readonly scope: VaultLibraryScope;
+  checkWriteScope(): Promise<void>;
   tree(): Promise<{ cursor: number; files: Map<string, VaultFile> }>;
   changes(since: number): Promise<{ cursor: number; paths: Set<string>; reset: boolean }>;
   read(path: string, entry?: VaultFile): Promise<VaultFileData | null>;
-  write(path: string, bytes: Buffer, base?: VaultFileTicket): Promise<VaultFileTicket>;
-  remove(path: string, base: VaultFileTicket, confirmed: boolean): Promise<void>;
+  write(path: string, bytes: Buffer, base?: VaultFileTicket, guard?: VaultWriteGuard): Promise<VaultFileTicket>;
+  remove(path: string, base: VaultFileTicket, confirmed: boolean, guard?: VaultWriteGuard): Promise<void>;
 }
 
-export type VaultFileTicket = VaultFile & { fileId: string };
+export type VaultFileTicket = VaultFile & { fileId: string; scope: VaultLibraryScope };
+
+export class VaultWorkScopeChangedError extends Error {
+  constructor() { super('The Amadeus library scope changed. The working copy was kept.'); }
+}
 
 export class VaultWorkHttpError extends Error {
   constructor(readonly status: number, readonly body: Record<string, unknown> = {}) {
@@ -51,10 +69,12 @@ export const vaultFileKind = (rel: string): VaultFile['kind'] =>
 
 export function validVaultPath(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 512 && value === value.trim().normalize('NFC') &&
-    value.split('/').every(segment => segment && segment !== '.' && segment !== '..' &&
-      !/[\\\x00-\x1f\x7f]/.test(segment) &&
-      (process.platform !== 'win32' || (!/[<>:"|?*]|[ .]$/.test(segment) &&
-        !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment))));
+    value.split('/').every(segment => segment && segment !== '.' && segment !== '..' && !/[\\\x00-\x1f\x7f]/.test(segment));
+}
+
+export function validLocalVaultPath(value: unknown, platform = process.platform): value is string {
+  return validVaultPath(value) && (platform !== 'win32' || value.split('/').every(segment =>
+    !/[<>:"|?*]|[ .]$/.test(segment) && !/^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(segment)));
 }
 
 export function readVaultText(bytes: Buffer): string {

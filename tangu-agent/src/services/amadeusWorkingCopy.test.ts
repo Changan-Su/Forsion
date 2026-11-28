@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,19 +8,25 @@ import { diff3Merge } from 'node-diff3';
 import { createHttpBrain } from '../adapters/standalone/httpBrain.js';
 import { conflictCopyName } from '../contracts/agentSyncRules.js';
 import { mergeText3With } from '../contracts/contentMerge.js';
-import type { OnlineVaultRef, RunAmadeusVault } from '../core/amadeusVault.js';
-import { vaultFileKind, vaultHash, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
+import { readAmadeusVault, type OnlineVaultRef, type RunAmadeusVault } from '../core/amadeusVault.js';
+import { validLocalVaultPath, vaultFileKind, vaultHash, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
 import type { ToolCall } from '../core/types.js';
 import { defaultPromptSections } from '../profiles/promptSections.js';
 import { configureTangu } from '../seams/runtime.js';
 import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
-import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
+import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
 import names from '../../contracts/amadeus-conflict-name-vectors.json';
 import merges from '../../contracts/amadeus-merge-vectors.json';
 import moves from '../../contracts/amadeus-move-vectors.json';
 import gone from '../../contracts/amadeus-gone-vectors.json';
+
+const checkpoint = vi.hoisted(() => ({
+  snapshotBeforeWrite: vi.fn(async () => async () => {}),
+  recordPostWrite: vi.fn(async () => {}),
+}));
+vi.mock('./checkpoints.js', () => checkpoint);
 
 const own = 'own-vault';
 const def = 'default-real-id';
@@ -49,8 +56,9 @@ function fixture() {
   let moved: { source: string; prefix: string; vaultId: string; status: number } | undefined;
   let goneResponse: { vaultId: string; status: number; body: object; writesOnly?: boolean } | undefined;
   let failFile: string | undefined;
+  let rejectedWrite: string | undefined;
   let oldTickets = false;
-  let beforeWrite: ((r: RequestLog) => void) | undefined;
+  let beforeWrite: ((r: RequestLog) => void | Promise<void>) | undefined;
   let reset = false;
   const records = (vault: string) => {
     if (!rows.has(vault)) rows.set(vault, new Map());
@@ -109,7 +117,7 @@ function fixture() {
     r.relative = relative;
     const key = inputJson?.expectedFileId ?? form?.get('expectedFileId') ?? url.searchParams.get('expectedFileId') ?? undefined;
     const baseSeq = Number(inputJson?.baseSeq ?? form?.get('baseSeq') ?? url.searchParams.get('baseSeq'));
-    if (method !== 'GET' && relative) beforeWrite?.({ ...r, seq: baseSeq, fileId: key });
+    if (method !== 'GET' && relative) await beforeWrite?.({ ...r, seq: baseSeq, fileId: key });
     const row = records(vault).get(relative);
     if (method === 'GET') {
       if (relative === failFile) return send({ detail: 'Temporary read failure' }, 503);
@@ -118,6 +126,7 @@ function fixture() {
       return send({ id: row.id, content: row.bytes.toString(), seq: row.seq });
     }
     if (!relative) return send({ detail: oldTickets ? 'invalid path' : 'invalid expectedFileId' }, 400);
+    if (relative === rejectedWrite && method !== 'DELETE') return send({ detail: 'save unavailable' }, 503);
     r.seq = baseSeq;
     r.fileId = key;
     if (moved?.source === vault && relative.startsWith(moved.prefix)) {
@@ -138,9 +147,13 @@ function fixture() {
     logs, set, records, change,
     mutations: () => logs.filter(r => r.method !== 'GET' && !!r.relative),
     failOnRead: (rel: string) => { failFile = rel; },
+    rejectWrite: (rel: string) => { rejectedWrite = rel; },
+    registerLegacy(prefix: string) {
+      libraries.push({ id: `${def}:Amadeus/${prefix}/`, kind: 'legacy', vaultId: def, prefix: `Amadeus/${prefix}/`, bytes: 0 });
+    },
     oldTicketServer: () => { oldTickets = true; },
     reset: () => { reset = true; },
-    beforeWrite: (cb: (r: RequestLog) => void) => { beforeWrite = cb; },
+    beforeWrite: (cb: (r: RequestLog) => void | Promise<void>) => { beforeWrite = cb; },
     tooBig: () => { libraries[0].bytes = VAULT_WORK_MAX_BYTES + 1; },
     move(v: typeof moves[number], confirmed = true) {
       moved = { source: v.source, status: v.status, prefix: v.prefix, vaultId: v.destination };
@@ -162,28 +175,32 @@ beforeEach(async () => {
   vi.stubEnv('TANGU_HOME', path.join(tmp, 'engine'));
 });
 afterEach(async () => {
-  for (const copy of copies.splice(0)) copy.close();
+  for (const copy of copies.splice(0)) await copy.close();
+  checkpoint.snapshotBeforeWrite.mockClear();
+  checkpoint.recordPostWrite.mockClear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
-async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId) {
+async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId, roots: readonly string[] = []) {
   const http = brain();
   const facet = http.amadeus!;
   const ref: OnlineVaultRef = { kind: 'online', name: 'Work', account: facet.accountNamespace!(), vaultId, libraryId, prefix };
   const notes = await facet.library!(ref, ref.account);
   expect(notes).toBeTruthy();
-  const copy = new AmadeusWorkingCopy(ref, notes!.work!, sessionId);
+  const copy = new AmadeusWorkingCopy(ref, notes!.work!, sessionId, undefined, roots);
   copies.push(copy);
   const vault: RunAmadeusVault = { kind: 'online', ref, managed: true, generation: 'run', protectedRoots: [path.join(tmp, 'local')], notes: notes! };
   return { copy, vault, http };
 }
 
-const putLocal = (copy: AmadeusWorkingCopy, rel: string, contents: string | Buffer) => fs.writeFile(path.join(copy.root, rel), contents);
+const putLocal = (copy: AmadeusWorkingCopy, rel: string, contents: string | Buffer) =>
+  copy.track(() => fs.writeFile(path.join(copy.root, rel), contents));
+const deleteLocal = (copy: AmadeusWorkingCopy, rel: string) => copy.track(() => fs.unlink(path.join(copy.root, rel)));
 const local = (copy: AmadeusWorkingCopy, rel: string) => fs.readFile(path.join(copy.root, rel), 'utf8');
-const noDelete = async () => false;
+const noDelete = async (): Promise<DeleteDecision> => 'unanswered';
 
 describe('Amadeus working copy', () => {
   it('keeps note tools lazy and materializes via the ordinary file tool in a separate session directory', async () => {
@@ -247,7 +264,7 @@ describe('Amadeus working copy', () => {
     const entry = f.set(own, 'Entry.md', 'before');
     const first = (await open()).copy;
     await first.prepare();
-    first.close();
+    await first.close();
     const { copy, vault } = await open();
     await copy.start();
     await vault.notes!.write('Entry.md', 'from note tool', { baseSeq: entry.seq, expectedFileId: entry.id });
@@ -280,10 +297,11 @@ describe('Amadeus working copy', () => {
     const { copy } = await open();
     await copy.prepare();
     expect(await fs.readFile(path.join(copy.root, 'Asset.png'))).toEqual(Buffer.from([0, 255, 2]));
-    await Promise.all([
-      putLocal(copy, 'Keep.md', 'keep'), putLocal(copy, 'Changed.md', 'new'), putLocal(copy, 'Create.md', ''),
-      putLocal(copy, 'Asset.png', Buffer.from([1, 254, 3])), fs.unlink(path.join(copy.root, 'Remove.md')),
-    ]);
+    await putLocal(copy, 'Keep.md', 'keep');
+    await putLocal(copy, 'Changed.md', 'new');
+    await putLocal(copy, 'Create.md', '');
+    await putLocal(copy, 'Asset.png', Buffer.from([1, 254, 3]));
+    await deleteLocal(copy, 'Remove.md');
     expect(await copy.finish(noDelete)).toMatchObject({ pending: [], conflicts: [] });
     const writes = f.mutations().map(({ method, relative, seq, fileId }) => ({ method, relative, seq, fileId }));
     expect(writes).toEqual(expect.arrayContaining([
@@ -296,7 +314,7 @@ describe('Amadeus working copy', () => {
     expect(f.records(own).get('Asset.png')?.bytes).toEqual(Buffer.from([1, 254, 3]));
     const manifest = JSON.parse(readFileSync(`${copy.root}.manifest.json`, 'utf8'));
     expect(manifest.files['Changed.md']).toEqual({
-      seq: 8, fileId: 'changed-file', hash: vaultHash(Buffer.from('new')), size: 3, kind: 'page',
+      seq: 8, fileId: 'changed-file', hash: vaultHash(Buffer.from('new')), size: 3, kind: 'page', scope: { vaultId: own, libraryId: own, prefix: 'Amadeus/' },
     });
   });
 
@@ -309,7 +327,7 @@ describe('Amadeus working copy', () => {
     await copy.prepare();
     const cursor = f.logs.length;
     await putLocal(copy, 'Dirty.md', 'carried');
-    copy.close();
+    await copy.close();
     f.set(own, 'Clean.md', 'two');
     f.set(own, 'Dirty.md', 'remote');
     f.records(own).delete('Removed.md');
@@ -330,7 +348,7 @@ describe('Amadeus working copy', () => {
     f.set(own, 'Entry.md', 'same', 1, 'old-identity');
     const first = (await open()).copy;
     await first.prepare();
-    first.close();
+    await first.close();
     f.set(own, 'Entry.md', 'same', 1, 'new-identity');
     f.reset();
     const { copy } = await open();
@@ -346,7 +364,7 @@ describe('Amadeus working copy', () => {
     f.set(own, 'Asset.png', Buffer.from([0, 1, 2]));
     const { copy } = await open();
     await copy.prepare();
-    await fs.unlink(path.join(copy.root, 'Remove.md'));
+    await deleteLocal(copy, 'Remove.md');
     await putLocal(copy, 'Asset.png', Buffer.from([1, 2, 3]));
     await putLocal(copy, 'New.png', Buffer.from([2, 3, 4]));
     f.oldTicketServer();
@@ -455,14 +473,14 @@ describe('Amadeus working copy', () => {
     await expect(local(copy, 'Unrelated.md')).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await vault.notes!.list()).toEqual([{ path: 'Entry.md', size: 0 }]);
     await putLocal(copy, 'Entry.md', 'local edit');
-    f.move(vector);
+    f.beforeWrite(r => { if (r.vault === def && r.relative === vector.path) f.move(vector); });
     expect(await copy.finish(noDelete)).toMatchObject({ pending: [], conflicts: [] });
     expect(f.mutations().map(r => [r.vault, r.relative, r.seq, r.fileId])).toEqual([
       [vector.source, vector.path, vector.baseSeq, vector.fileId],
       [vector.destination, vector.expected, vector.baseSeq, vector.fileId],
     ]);
     expect(f.records(vector.destination).get(vector.expected)?.bytes.toString()).toBe('local edit');
-    copy.close();
+    await copy.close();
     const warm = (await open('session-1', def, 'Amadeus/Work/', legacy)).copy;
     f.set(vector.destination, vector.expected, 'after move');
     await warm.start();
@@ -470,7 +488,7 @@ describe('Amadeus working copy', () => {
     expect(f.logs.every(r => r.caps === caps)).toBe(true);
   });
 
-  it('moves a conditional attachment write and deletion with their original file ids', async () => {
+  it('moves a conditional attachment write and holds remaining tickets pinned to the old scope', async () => {
     const f = fixture();
     const vector = moves[0];
     f.set(def, 'Work/Asset.png', Buffer.from([0, 255]), 7, 'asset-id');
@@ -478,16 +496,15 @@ describe('Amadeus working copy', () => {
     const { copy } = await open('session-1', def, 'Amadeus/Work/', legacy);
     await copy.prepare();
     await putLocal(copy, 'Asset.png', Buffer.from([0, 128]));
-    await fs.unlink(path.join(copy.root, 'Remove.md'));
-    f.move(vector);
-    expect(await copy.finish(noDelete)).toMatchObject({ pending: [], conflicts: [] });
+    await deleteLocal(copy, 'Remove.md');
+    f.beforeWrite(r => { if (r.vault === def && r.relative === 'Work/Asset.png') f.move(vector); });
+    expect(await copy.finish(noDelete)).toMatchObject({ pending: ['Remove.md'], scopeChanged: true });
     expect(f.mutations().map(r => [r.vault, r.relative, r.seq, r.fileId])).toEqual([
       [def, 'Work/Asset.png', 7, 'asset-id'],
       [vector.destination, 'Asset.png', 7, 'asset-id'],
-      [vector.destination, 'Remove.md', 2, 'remove-id'],
     ]);
     expect(f.records(vector.destination).get('Asset.png')?.bytes).toEqual(Buffer.from([0, 128]));
-    expect(f.records(vector.destination).has('Remove.md')).toBe(false);
+    expect(f.records(vector.destination).has('Remove.md')).toBe(true);
   });
 
   it('retries a note write ticket after a move and surfaces deletion to note tools', async () => {
@@ -496,7 +513,7 @@ describe('Amadeus working copy', () => {
     f.set(def, vector.path, 'before', vector.baseSeq, vector.fileId);
     const { vault } = await open('session-1', def, 'Amadeus/Work/', legacy);
     const ticket = await vault.notes!.read(vector.expected);
-    f.move(vector);
+    f.beforeWrite(r => { if (r.vault === def && r.relative === vector.path) f.move(vector); });
     await vault.notes!.write(vector.expected, 'edited', { baseSeq: ticket.seq, expectedFileId: ticket.fileId });
     expect(f.mutations().map(r => [r.vault, r.relative, r.seq, r.fileId])).toEqual([
       [def, vector.path, vector.baseSeq, vector.fileId],
@@ -513,7 +530,7 @@ describe('Amadeus working copy', () => {
     const { copy } = await open('session-1', def, 'Amadeus/Work/', legacy);
     await copy.prepare();
     await putLocal(copy, 'Entry.md', 'local edit');
-    f.move(vector, false);
+    f.beforeWrite(r => { if (r.vault === def && r.relative === vector.path) f.move(vector, false); });
     expect((await copy.finish(noDelete)).pending).toEqual(['Entry.md']);
     expect(f.mutations().map(r => r.vault)).toEqual([def]);
     expect(await local(copy, 'Entry.md')).toBe('local edit');
@@ -551,7 +568,7 @@ describe('Amadeus working copy', () => {
     f.set(own, 'Entry.md', 'original', 2, 'original-id');
     const { copy } = await open();
     await copy.prepare();
-    await fs.unlink(path.join(copy.root, 'Entry.md'));
+    await deleteLocal(copy, 'Entry.md');
     f.set(own, 'Entry.md', 'replacement', 2, 'replacement-id');
     const result = await copy.finish(noDelete);
     expect(result.conflicts).toEqual([{ path: 'Entry.md' }]);
@@ -566,10 +583,10 @@ describe('Amadeus working copy', () => {
     const { copy } = await open();
     await copy.prepare();
     await putLocal(copy, 'Keep.md', 'edited');
-    await Promise.all(removed.map(rel => fs.unlink(path.join(copy.root, rel))));
+    await copy.track(() => Promise.all(removed.map(rel => fs.unlink(path.join(copy.root, rel)))));
     const confirm = vi.fn(async () => {
       expect(f.mutations().map(r => r.method)).toEqual(['PUT']);
-      return approve;
+      return approve ? 'approve' as const : 'unanswered' as const;
     });
     const result = await copy.finish(confirm);
     expect(confirm).toHaveBeenCalledExactlyOnceWith(21);
@@ -581,5 +598,250 @@ describe('Amadeus working copy', () => {
   it.each(names)('matches the shared conflict name for $path, variant $index', vector => {
     const [year, month, day, hour, minute] = vector.localTime;
     expect(conflictCopyName(vector.path, new Date(year, month - 1, day, hour, minute), vector.index)).toBe(vector.expected);
+  });
+});
+
+describe('working copy review regressions', () => {
+  it('P0-1: keeps dissimilar database row order and phone edits intact', async () => {
+    const f = fixture();
+    const row = (id: string, status: string) => ({ id, cells: { status } });
+    const db = (...rows: ReturnType<typeof row>[]) => JSON.stringify({ version: 1, name: 'Work',
+      columns: [{ id: 'status', type: 'text', name: 'Status' }], rows }, null, 2) + '\n';
+    const original = db(row('A', 'old'), row('B', 'old'));
+    const shuffled = db(row('B', 'old'), row('A', 'old'));
+    const phone = db(row('A', 'phone'), row('B', 'old'));
+    f.set(own, 'Records.db', original);
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Records.db', shuffled);
+    f.set(own, 'Records.db', phone);
+    const result = await copy.finish(noDelete);
+    expect(f.records(own).get('Records.db')?.bytes.toString()).toBe(phone);
+    expect(f.records(own).get(result.conflicts[0].copy!)?.bytes.toString()).toBe(shuffled);
+  });
+
+  it('P0-2: a failed rename target also holds unrelated unconfirmed batch deletes', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'shared');
+    f.set(own, 'Other.md', 'another file');
+    const { copy } = await open();
+    await copy.prepare();
+    await copy.track(() => fs.rename(path.join(copy.root, 'A.md'), path.join(copy.root, 'B.md')));
+    await deleteLocal(copy, 'Other.md');
+    f.rejectWrite('B.md');
+    const result = await copy.finish(noDelete);
+    expect(result.pending.sort()).toEqual(['A.md', 'B.md', 'Other.md']);
+    expect(f.records(own).has('A.md')).toBe(true);
+    expect(f.records(own).has('B.md')).toBe(false);
+    expect(f.mutations().map(r => [r.method, r.relative])).toEqual([['PUT', 'B.md']]);
+  });
+
+  it('P0-4: adding a legacy marker invalidates the entire default work batch', async () => {
+    const f = fixture();
+    f.set(def, 'Lab/A.md', 'legacy after pull', 2, 'same-id');
+    f.set(def, 'Root.md', 'keep this too');
+    const { copy } = await open('session-1', def);
+    await copy.prepare();
+    await deleteLocal(copy, 'Lab/A.md');
+    await putLocal(copy, 'Root.md', 'local work');
+    f.registerLegacy('Lab');
+    const result = await copy.finish(noDelete);
+    expect(result.scopeChanged).toBe(true);
+    expect(result.pending.sort()).toEqual(['Lab/A.md', 'Root.md']);
+    expect(f.mutations()).toEqual([]);
+    expect(f.records(def).get('Lab/A.md')?.id).toBe('same-id');
+  });
+
+  it('P0-5: when the move cannot pin the source, keep the shared original after a good target receipt', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'shared', 3, 'shared-row');
+    const { copy } = await open();
+    await copy.prepare();
+    await copy.track(() => fs.rename(path.join(copy.root, 'A.md'), path.join(copy.root, 'B.md')));
+    const result = await copy.finish(noDelete);
+    expect(result.keptRenameSources).toEqual([{ from: 'A.md', to: 'B.md' }]);
+    expect(amadeusWorkNotice(result, false)).toContain('The original "A.md" remains online.');
+    expect(f.records(own).get('A.md')?.id).toBe('shared-row');
+    expect(f.records(own).get('B.md')?.bytes.toString()).toBe('shared');
+    expect(f.mutations().map(r => [r.method, r.relative])).toEqual([['PUT', 'B.md']]);
+  });
+
+  it('P0-6: an independent process cannot lock a copy while the owning turn is using it', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'original');
+    const { copy } = await open();
+    await copy.prepare();
+    const child = spawnSync(process.execPath, ['-e',
+      'try { require("node:fs").openSync(process.argv[1], "wx"); process.exitCode = 2; } catch (e) { process.exitCode = e.code === "EEXIST" ? 0 : 3; }',
+      `${copy.root}.lock`]);
+    expect(child.status).toBe(0);
+  });
+
+  it('P0-6: a read-only turn archives an outside edit without uploading it', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'original');
+    const { copy } = await open();
+    await copy.prepare();
+    await fs.writeFile(path.join(copy.root, 'Entry.md'), 'other writer');
+    const result = await copy.finish(noDelete);
+    expect(result.localConflicts?.[0].path).toBe('Entry.md');
+    expect(await fs.readFile(result.localConflicts![0].copy!, 'utf8')).toBe('other writer');
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it('P0-6: a later local save during merge placement survives in a local conflict copy', async () => {
+    const f = fixture();
+    const vector = merges[0];
+    f.set(own, 'Entry.md', vector.base);
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', vector.ours);
+    const remote = f.set(own, 'Entry.md', vector.theirs);
+    f.beforeWrite(r => {
+      if (r.relative === 'Entry.md' && r.seq === remote.seq) writeFileSync(path.join(copy.root, 'Entry.md'), 'later save');
+    });
+    const result = await copy.finish(noDelete);
+    expect(await local(copy, 'Entry.md')).toBe('later save');
+    expect(await fs.readFile(result.localConflicts![0].copy!, 'utf8')).toBe('later save');
+  });
+
+  it('P0-6: sessions writing to the same vault wait in one queue', async () => {
+    const f = fixture();
+    f.set(own, 'A.md', 'old A');
+    f.set(own, 'B.md', 'old B');
+    const first = (await open('session-1')).copy;
+    const second = (await open('session-2')).copy;
+    await Promise.all([first.prepare(), second.prepare()]);
+    await Promise.all([putLocal(first, 'A.md', 'new A'), putLocal(second, 'B.md', 'new B')]);
+    let release: () => void = () => {};
+    let entered: () => void = () => {};
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    const submitted = new Promise<void>(resolve => { entered = resolve; });
+    const order: string[] = [];
+    f.beforeWrite(async r => {
+      order.push(r.relative!);
+      if (r.relative === 'A.md') { entered(); await barrier; }
+    });
+    const a = first.finish(noDelete);
+    await submitted;
+    const b = second.finish(noDelete);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      expect(order).toEqual(['A.md']);
+    } finally { release(); await Promise.all([a, b]); }
+    expect(order).toEqual(['A.md', 'B.md']);
+  });
+
+  it('P1-7: a default-library create never follows a previously split prefix', async () => {
+    const f = fixture();
+    const vector = moves[0];
+    f.move(vector);
+    const { copy } = await open('session-1', def);
+    await copy.prepare();
+    await copy.track(async () => {
+      await fs.mkdir(path.join(copy.root, 'Work'));
+      await fs.writeFile(path.join(copy.root, 'Work', 'New.md'), 'local draft');
+    });
+    expect((await copy.finish(noDelete)).pending).toEqual(['Work/New.md']);
+    expect(f.records(vector.destination).has('New.md')).toBe(false);
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it.skipIf(process.platform === 'win32')('P1-8: a command copying into the working copy reads from the explicit project cwd', async () => {
+    const f = fixture();
+    f.set(own, 'draft.md', 'vault draft');
+    f.set(own, 'Entry.md', 'before');
+    const { copy, vault, http } = await open();
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+    const cwd = path.join(tmp, 'project');
+    await fs.mkdir(cwd);
+    await fs.writeFile(path.join(cwd, 'draft.md'), 'project draft');
+    const ctx = { amadeusWork: copy, amadeusVault: vault, userId: 'u', sessionId: 'session-1', appId: 'tangu', preset: 'work',
+      execMode: 'host', cwd, hostSandbox: { mode: 'off', network: 'allow' } } as ToolContext;
+    const result = await executeTool({ type: 'function', id: 'shell',
+      function: { name: 'run_bash', arguments: JSON.stringify({ command: `cp draft.md "${copy.root}/Entry.md"` }) } }, ctx);
+    expect(result.isError).toBe(false);
+    await copy.finish(noDelete);
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('project draft');
+  });
+
+  it('P1-9: an explicit decline restores absent files from the current online versions', async () => {
+    const f = fixture();
+    const paths = Array.from({ length: 21 }, (_, n) => `Note-${n}.md`);
+    for (const rel of paths) f.set(own, rel, 'before');
+    const { copy } = await open();
+    await copy.prepare();
+    await copy.track(() => Promise.all(paths.map(rel => fs.unlink(path.join(copy.root, rel)))));
+    const finished = await copy.finish(async () => {
+      f.set(own, paths[0], 'phone');
+      return 'decline';
+    });
+    expect(finished.pending).toEqual([]);
+    expect(await local(copy, paths[0])).toBe('phone');
+    expect(f.mutations()).toEqual([]);
+    await copy.close();
+    const next = (await open()).copy;
+    await next.prepare();
+    expect(next.retainedPaths).toEqual([]);
+    expect(await fs.readdir(next.root)).toHaveLength(21);
+  });
+
+  it('P1-10: a Windows-incompatible filename remains available to online note tools', async () => {
+    const f = fixture();
+    f.set(own, 'Normal.md', 'normal');
+    f.set(own, 'Q1:review.md', 'special');
+    const { vault } = await open();
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { ...platform, value: 'win32' });
+    try {
+      expect(validLocalVaultPath('Q1:review.md')).toBe(false);
+      expect(await vault.notes!.list()).toEqual([{ path: 'Normal.md', size: 0 }, { path: 'Q1:review.md', size: 0 }]);
+      expect(await vault.notes!.read('Q1:review.md')).toMatchObject({ content: 'special' });
+    } finally { Object.defineProperty(process, 'platform', platform); }
+  });
+
+  it('P1-11: a mixed patch snapshots just the real project path for rewind', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'before\n');
+    const { copy, vault, http } = await open();
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+    const cwd = path.join(tmp, 'project');
+    const projectFile = path.join(cwd, 'config.toml');
+    await fs.mkdir(cwd);
+    await fs.writeFile(projectFile, 'project = 1\n');
+    const ctx = { amadeusWork: copy, amadeusVault: vault, userId: 'u', sessionId: 'session-1', runId: 'run-1', appId: 'tangu',
+      preset: 'work', execMode: 'host', cwd, hostSandbox: { mode: 'off', network: 'allow' } } as ToolContext;
+    const patch = ['*** Begin Patch', `*** Update File: ${path.join(copy.root, 'Entry.md')}`, '@@', '-before', '+after',
+      '*** Update File: config.toml', '@@', '-project = 1', '+project = 2', '*** End Patch'].join('\n');
+    const result = await executeTool({ type: 'function', id: 'patch',
+      function: { name: 'apply_patch', arguments: JSON.stringify({ patch }) } }, ctx);
+    expect(result.isError).toBe(false);
+    expect(await fs.readFile(projectFile, 'utf8')).toBe('project = 2\n');
+    expect(checkpoint.snapshotBeforeWrite).toHaveBeenCalledWith('session-1', 'run-1', [projectFile]);
+    expect(checkpoint.recordPostWrite).toHaveBeenCalledWith('session-1', 'run-1', [projectFile]);
+  });
+
+  it('P1-12: any registered local library overlapping the real copy root disables the copy', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'online');
+    const localRoot = path.join(tmp, 'Notes');
+    const engine = path.join(localRoot, 'TanguData');
+    const visibleLocal = path.join(tmp, 'Current');
+    await fs.mkdir(engine, { recursive: true });
+    await fs.mkdir(visibleLocal);
+    vi.stubEnv('TANGU_HOME', engine);
+    const { vault } = await open();
+    const config = path.join(tmp, 'amadeus.json');
+    await fs.writeFile(config, JSON.stringify({ lastVault: visibleLocal, activeVault: vault.ref, vaults: [{ root: localRoot }] }));
+    vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
+    const selection = readAmadeusVault(() => vault.ref.account);
+    expect(selection.registeredRoots).toContain(localRoot);
+    const { copy } = await open('overlap', own, 'Amadeus/', own, selection.registeredRoots);
+    await expect(copy.prepare()).rejects.toThrow('overlaps a registered local library');
+    expect(await fs.readdir(engine)).toEqual([]);
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await vault.notes!.read('Entry.md')).toMatchObject({ content: 'online' });
   });
 });

@@ -171,7 +171,7 @@ describe('managed Amadeus selection', () => {
     expect(readFileSync(path.join(local, 'entry.md'), 'utf8')).toBe('local only');
     expect(requests.map(r => r.path)).toEqual([
       '/api/amadeus/libraries', `/api/amadeus/vaults/${vaultId}/tree`,
-      ...Array(3).fill(`/api/amadeus/vaults/${vaultId}/file`),
+      ...Array(2).fill(`/api/amadeus/vaults/${vaultId}/file`), '/api/amadeus/libraries', `/api/amadeus/vaults/${vaultId}/file`,
     ]);
     expect(requests.every(r => r.caps === 'delete-guard,vaults,vault-moves')).toBe(true);
     expect(requests.at(-1)?.body).toMatchObject({ baseSeq: 3, expectedFileId: cloudFileId });

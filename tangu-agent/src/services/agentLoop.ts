@@ -1812,6 +1812,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let amadeusVault = profile.capabilities.hostExec ? pinAmadeusVault(runId, deps().brain.amadeus) : undefined;
   let amadeusWork: AmadeusWorkingCopy | undefined;
   let amadeusWorkStartError: unknown;
+  let amadeusWorkMayPublish = false;
+  let amadeusWorkRejected = false;
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
   const verifyNotes = amadeusVault?.kind === 'online'
     ? verifyAmadeusNotes(amadeusVault, deps().brain.amadeus, ac.signal)
@@ -2646,14 +2648,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     if (execMode === 'host' && !effectiveRemote({ runId, remote }) && !standIn && !isMultiAccount() &&
         !automationDraft && !inlineMemberDef && validVaultFileId(sessionId) &&
-        amadeusVault?.kind === 'online' && amadeusVault.notes?.work) {
-      amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal);
+        amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
+      amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots);
       await amadeusWork.start().catch(error => { amadeusWorkStartError = error; });
       ac.signal.throwIfAborted();
     }
     const amadeusWorkRoot = preset !== 'chat' && !amadeusWorkStartError && amadeusVault?.kind === 'online' &&
       (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
     const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox });
+    if (amadeusWork?.retainedPaths.length) {
+      systemParts.push('The online library working copy contains unpublished changes from a previous turn. ' +
+        'These paths will not be published automatically. Decide what to do with them together with the user. ' +
+        `Paths: ${JSON.stringify(amadeusWork.retainedPaths)}`);
+    }
     // (suppressCompanionPersona 在本 run 开头读工作笔记处已定义:coding 预设 × 默认 agent 时人格与笔记一并跳过。)
     // 系统块按「稳定 → 易变」排布,让记忆改写只失效最短后缀(单 pin 单断点,见末尾 pinMessage)。
     // 1) developer_instructions(config.toml;身份/稳定)
@@ -3669,6 +3676,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     };
     // 拒绝/拦截时的统一工具结果（用户审批 reject 与 PreToolUse hook block 共用）。
     const mkRejected = async (call: ToolCall, startedAt: number, parallelGroup: string | undefined, msg: string, parentCallId?: string): Promise<ExecutedToolCall> => {
+      amadeusWorkRejected = true;
       const elapsedMs = Date.now() - startedAt;
       await publish(runId, 'tool_result', {
         id: call.id, name: call.function.name, result: msg, isError: true, startedAt, elapsedMs, outputChars: msg.length, parallelGroup, ...originOf(call.function.name),
@@ -3803,6 +3811,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
       const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
+      const failedWorkTool = result.isError || result.name === 'run_bash' &&
+        [...result.result.matchAll(/^exit_code: (-?\d+) \| /gm)].at(-1)?.[1] !== '0';
+      if (failedWorkTool && scopeAmadeusWork(execCall, executionContext).amadeusWorkAccess) amadeusWorkRejected = true;
       // 入列时定型(append-only):普通数据缩为可回读预览;按需加载的技能指令保留源工具限额内全文。
       // 类别来自引擎工具声明,不是调用参数/返回正文;隐私占位和 PTC 仍先走各自边界。
       const privateResult = !result.isError && !!declaredPersistPlaceholder(result.name);
@@ -4940,6 +4951,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 远程污点 run 不跑验证命令(它以 /bin/sh -c 执行、不过审批闸):路由已剥,这里兜住从会话存值 / 派生配置抄进来的,
         // 以及起跑后才被远端 steer 染上的(现查 effectiveRemote)。
         // 多账号模式没有宿主命令(core/hostSpawn.ts):验证命令不跑
+        let verifyFailed = false;
         const verifyCommand = !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) && typeof agentConfig.verifyCommand === 'string'
           ? String(agentConfig.verifyCommand).trim() : '';
         if (verifyCommand && usedTools && !planMode && !lastIter && verifyRounds < VERIFY_MAX_ROUNDS) {
@@ -4952,6 +4964,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           if (v.ok) {
             void publish(runId, 'status', { phase: 'verify_passed', iteration });
           } else if (verifyRounds >= VERIFY_MAX_ROUNDS) {
+            verifyFailed = true;
             const notice = `⚠️ 验证命令未通过(exit ${v.code ?? '?'}):\`${verifyCommand}\`。已尝试 ${VERIFY_MAX_ROUNDS} 轮仍红,请人工检查。`;
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
@@ -4972,6 +4985,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalTurnText = leakedText ? '' : String(res.content || '');
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
+        amadeusWorkMayPublish = res.finishReason === 'stop' && !!finalTurnText.trim() && !lastIter &&
+          !finalTruncated && !leakedText && !droppedCalls && !repeatedToolFailure &&
+          !windowRecoveryExhausted && !verifyFailed && consumed?.ok !== false;
         if (automationDraft && !finalTruncated && !droppedCalls && !repeatedToolFailure && !windowRecoveryExhausted && consumed?.ok !== false) {
           composedMessage = finalTurnText.trim();
         }
@@ -5124,17 +5140,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
 
     const zh = uiSettings?.locale?.value === 'zh';
-    if (amadeusWork?.used && !safetyStopped && !ac.signal.aborted && !effectiveRemote({ runId, remote })) {
+    if (amadeusWork?.used && amadeusWorkMayPublish && !amadeusWorkRejected && !refusedInRun && !ac.signal.aborted && !effectiveRemote({ runId, remote })) {
       try {
         const notice = await amadeusWork.finish(async count => {
           const library = amadeusVault?.kind === 'online' ? amadeusVault.ref.name : '';
           const approve = zh ? '照删' : 'Delete files';
+          const keep = zh ? '不删' : 'Keep files';
           const answer = await requestInquiry(runId, {
             question: zh ? `Tangu 要在「${library}」里删 ${count} 个文件。` : `Tangu is about to delete ${count} files from ${JSON.stringify(library)}.`,
-            options: [approve, zh ? '不删' : 'Keep files'],
+            options: [approve, keep],
             allowFreeText: false,
           }, ac.signal);
-          return answer === approve && !ac.signal.aborted && !effectiveRemote({ runId, remote });
+          if (ac.signal.aborted || effectiveRemote({ runId, remote })) return 'unanswered';
+          return answer === approve ? 'approve' : answer === keep ? 'decline' : 'unanswered';
         });
         appendFinal(amadeusWorkNotice(notice, zh));
       } catch {
@@ -5305,7 +5323,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg }).catch(() => {});
   } finally {
-    amadeusWork?.close();
+    await amadeusWork?.close().catch(() => {});
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
     if (ac.signal.aborted) stopRunHandoffs(runId);
     for (const id of liveMarked) unmarkLiveRow(id); // 本 run 的段不再算「在跑」:之后回放按三分法说

@@ -474,14 +474,16 @@ export class HumanCalendarConflictError extends Error {
   }
 }
 
+type VaultLibraryScope = import('../core/amadeusWorkProtocol.js').VaultLibraryScope;
+
 export interface AmadeusNotes {
   readonly work?: import('../core/amadeusWorkProtocol.js').VaultWorkRemote;
   /** 全 vault 文件清单(GET tree 的 pages+files 合并;path=vault 相对路径)。 */
   list(): Promise<Array<{ path: string; size: number }>>;
   /** 读文本文件;404 → AmadeusNotFoundError(二进制 → 服务端 400,原样上抛)。 */
-  read(path: string): Promise<{ content: string; seq: number; fileId?: string }>;
+  read(path: string): Promise<{ content: string; seq: number; fileId?: string; scope?: VaultLibraryScope }>;
   /** 写文本文件;baseSeq=乐观锁(409 → AmadeusConflictError 带最新 seq+content),force=无条件覆盖。 */
-  write(path: string, content: string, opts?: { baseSeq?: number; force?: boolean; expectedFileId?: string }): Promise<{ seq: number }>;
+  write(path: string, content: string, opts?: { baseSeq?: number; force?: boolean; expectedFileId?: string; expectedScope?: VaultLibraryScope }): Promise<{ seq: number }>;
 }
 
 export interface AmadeusBrain extends AmadeusNotes {

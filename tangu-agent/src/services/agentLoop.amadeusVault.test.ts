@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu } from '../seams/runtime.js';
@@ -11,6 +11,7 @@ import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import type { EngineManager, EngineRunCtx } from '../engines/manager.js';
 import type { AmadeusNotes } from '../seams/cloudBrain.js';
+import { vaultHash, type VaultWorkRemote } from '../core/amadeusWorkProtocol.js';
 import { withAmadeusWorkspace } from '../contracts/sessionDefaults.js';
 import { resolveApproval } from './approvals.js';
 import { subscribe } from './eventBus.js';
@@ -23,6 +24,10 @@ let home: string;
 let config: string;
 let local: string;
 let closeDb: () => void;
+const followupId = 'amadeus-loop-followup';
+let shouldSwitch: boolean;
+let quotaFixture: string | undefined;
+let work: VaultWorkRemote | undefined;
 let firstCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
 let firstPayload: { messages: Array<{ content: unknown }>; tools: Array<{ function: { name: string } }> } | undefined;
 function call(id: string, name: string, args: object) {
@@ -50,8 +55,12 @@ beforeEach(async () => {
   vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
   vi.stubEnv('FORSION_AMADEUS_VAULT', undefined);
   firstPayload = undefined;
+  shouldSwitch = true;
+  quotaFixture = undefined;
+  work = undefined;
   firstCalls = [call('online-read', 'amadeus_read_note', { path: 'Entry.md' })];
-  library.mockClear();
+  library.mockReset();
+  library.mockImplementation(async () => ({ list: async () => [], read, write: async () => ({ seq: 2 }), ...(work ? { work } : {}) }));
   runExternal.mockClear();
   read.mockClear();
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'u1' });
@@ -71,7 +80,7 @@ beforeEach(async () => {
         streamProviderCompletion: async ({ payload, onToken }: any) => {
           if (onToken && !firstPayload) {
             firstPayload = structuredClone(payload);
-            writeFileSync(config, JSON.stringify({ lastVault: local })); // The desktop changes the selection while the model is working.
+            if (shouldSwitch) writeFileSync(config, JSON.stringify({ lastVault: local })); // The desktop changes the selection while the model is working.
             return {
               content: '', toolCalls: firstCalls, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls',
             };
@@ -85,7 +94,9 @@ beforeEach(async () => {
       models: { hasDirectModel: () => false },
     } as any,
     billing: {
-      canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }),
+      canConsumeTokenPoints: async () => ({
+        ok: !quotaFixture || !existsSync(quotaFixture) || readFileSync(quotaFixture, 'utf8') !== '',
+      }), consumeTokenPoints: async () => ({ ok: true }),
       calculateCost: async () => 0, logApiUsage: async () => {},
     } as any,
   });
@@ -96,6 +107,8 @@ beforeEach(async () => {
 afterEach(async () => {
   abortRun(runId);
   await waitForRunSettlement(runId, 2000);
+  abortRun(followupId);
+  await waitForRunSettlement(followupId, 2000);
   closeDb?.();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
@@ -113,12 +126,12 @@ it('uses the pinned library for the prompt and tool execution after a mid-turn s
   expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'amadeus_read_note')?.payload.result).toBe('Online receipt');
 }, 12_000);
 
-async function startTurn(config: Record<string, unknown> = {}) {
-  await createRun({ id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm', assistantMessageId: 'answer',
-    input: { message: 'Run the task', userMessageId: 'question', attachments: [], agentConfig: {
+async function startTurn(config: Record<string, unknown> = {}, id = runId) {
+  await createRun({ id, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm', assistantMessageId: `answer-${id}`,
+    input: { message: 'Run the task', userMessageId: `question-${id}`, attachments: [], agentConfig: {
       execMode: 'host', cwd: home, approvalMode: 'full-auto', compaction: { enabled: false }, ...config,
     } } });
-  enqueueRun('S', runId);
+  enqueueRun('S', id);
 }
 
 it('review P1-6: a stored automatic root drops out of both the prompt and auto-edit grants after an online switch', async () => {
@@ -209,3 +222,40 @@ it('review P1-11 external: runs a plain external engine without a library reques
   expect(runExternal).toHaveBeenCalledOnce();
   expect(library).not.toHaveBeenCalled();
 }, 12_000);
+
+it.each([true, false])('P0-3: only publishes a clean completion (quota stops the turn: %s)', async quotaStops => {
+  shouldSwitch = false;
+  const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
+  const original = Buffer.from('online original');
+  const metadata = { seq: 1, fileId: 'file-id', kind: 'page' as const, hash: vaultHash(original), size: original.length, scope };
+  const saved = vi.fn(async (_rel, bytes: Buffer) => ({ ...metadata, seq: 2, hash: vaultHash(bytes), size: bytes.length }));
+  work = {
+    scope, checkWriteScope: async () => {},
+    tree: async () => ({ cursor: 1, files: new Map([['Entry.md', metadata]]) }),
+    changes: async cursor => ({ cursor, paths: new Set(), reset: false }),
+    read: async () => ({ ...metadata, bytes: original }),
+    write: saved, remove: async () => {},
+  };
+  const localFile = join(home, 'vault-work', account.slice(0, 8), 'work', 'S', 'Entry.md');
+  if (quotaStops) quotaFixture = localFile;
+  firstCalls = [call('replace', 'write_file', { path: localFile, content: '' })];
+  await startTurn();
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  expect(readFileSync(localFile, 'utf8')).toBe('');
+  const events = await listEventsFrom(runId, 0);
+  if (!quotaStops) {
+    expect(saved).toHaveBeenCalledTimes(1);
+    return;
+  }
+  expect(events.some(event => event.type === 'error' && event.payload.error === 'token_quota_exceeded')).toBe(true);
+  expect(saved).not.toHaveBeenCalled();
+  quotaFixture = undefined;
+  firstPayload = undefined;
+  firstCalls = [call('followup-edit', 'write_file', { path: localFile, content: 'Still local' })];
+  await startTurn({}, followupId);
+  expect(await waitForRunSettlement(followupId, 8000)).toBe(true);
+  expect(firstPayload!.messages.map(message => String(message.content)).join('\n'))
+    .toContain('unpublished changes from a previous turn');
+  expect(firstPayload!.messages.map(message => String(message.content)).join('\n')).toContain('Paths: ["Entry.md"]');
+  expect(saved).not.toHaveBeenCalled();
+}, 15_000);

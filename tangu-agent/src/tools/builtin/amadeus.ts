@@ -221,7 +221,7 @@ interface AmadeusBackend {
   /** 按文件名(basename)谓词列 vault 相对路径(已排序)。 */
   list(pred: (name: string) => boolean): Promise<string[]>;
   /** 读文本;不存在时抛错。seq 仅 cloud 有(乐观锁票据)。 */
-  read(rel: string): Promise<{ content: string; seq?: number; fileId?: string }>;
+  read(rel: string): Promise<{ content: string; seq?: number; fileId?: string; scope?: import('../../core/amadeusWorkProtocol.js').VaultLibraryScope }>;
   /** 写文本;overwrite=无条件覆盖(cloud force),否则带 baseSeq 乐观锁(local 忽略、永不冲突)。 */
   write(rel: string, content: string, opts?: { baseSeq?: number; overwrite?: boolean; expectedFileId?: string }): Promise<void>;
   /** 默认日历 + 「库里这份只是它的旧位置」的判定;这里没有默认日历 / 文件坏了 = null(退回全库日历)。 */
@@ -368,6 +368,7 @@ function onlineNotes(ctx?: VaultContext): AmadeusNotes | undefined {
 interface OnlineNoteTicket {
   seq: number;
   fileId: string;
+  scope?: import('../../core/amadeusWorkProtocol.js').VaultLibraryScope;
 }
 
 // The pinned selection identifies the run, account and library. Keys use the server's normalized note path.
@@ -402,7 +403,7 @@ async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: st
     return onlineNoteReread;
   }
   try {
-    await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId });
+    await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope });
   } catch (e) {
     if (e instanceof AmadeusConflictError) return onlineNoteReread;
     throw e;
@@ -703,8 +704,8 @@ export const amadeusProvider: ToolProvider = {
         if (STRUCTURED_RE.test(rel)) throw new Error(structuredRefusal(rel));
         const notes = onlineNotes(ctx);
         if (notes) rel = rel.normalize('NFC');
-        const { content: raw, seq, fileId } = await be.read(rel);
-        if (notes && seq && fileId) noteTickets(selectedVault(ctx)).set(rel, { seq, fileId });
+        const { content: raw, seq, fileId, scope } = await be.read(rel);
+        if (notes && seq && fileId) noteTickets(selectedVault(ctx)).set(rel, { seq, fileId, scope });
         return pageInstructionsForFile(raw, rel) + (toCleanMarkdown(raw) || '(empty note)');
       },
       true,
