@@ -49,6 +49,8 @@ import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
 import { RemoteSyncSection, openPenzorSync, penzorSyncReady } from './RemoteSyncSection'
 import { SyncSettings } from './SyncSettings'
+import { ensureVaultSyncSubscribed, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from '../sync/v2/client'
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
@@ -1351,6 +1353,29 @@ export const SettingsModal: React.FC<{
   // 提供方、联网搜索 11-26 并进「模型与服务」(m-display):旧的子页 id(深链、插件、设置搜索、Agent 的 open-settings)照样认
   const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : tab === 'model' ? modelSubAlias(sub) : sub
   const activeSub = subItems.some(([k]) => k === resolvedSub) ? resolvedSub : (subItems[0]?.[0] ?? '')
+  const showCloudSync = tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn'))
+  const mirrorPhase = useVaultSyncRaw((s) => showCloudSync ? s.v2?.mirrorRetire?.phase : undefined)
+  const [showLegacyCloudSync, setShowLegacyCloudSync] = useState(false)
+  useEffect(() => {
+    setShowLegacyCloudSync(false)
+    if (!p.open || !showCloudSync || !window.amadeusSync) return
+    ensureVaultSyncSubscribed()
+    let request = 0
+    const read = async (): Promise<void> => {
+      const id = ++request
+      const result = await vaultSync.get()
+      if (id !== request) return
+      if (!result.ok) {
+        setShowLegacyCloudSync(result.error === CHANNEL_MISSING || result.error === EXTEND_UNAVAILABLE)
+        return
+      }
+      const view = result.value
+      setShowLegacyCloudSync(!!view && (view.mode !== 'full' || view.mirrorRetire?.phase !== 'done'))
+    }
+    void read()
+    window.addEventListener('focus', read)
+    return () => { request++; window.removeEventListener('focus', read) }
+  }, [p.open, showCloudSync, mirrorPhase, authSt?.accountId])
   const cloudParentKey = cloudSettingsParent(cloudViews, activeSub)
   const cloudNavKey = groupedCloud && activeSub === 'f-conn' ? 'f-sync' : cloudParentKey
   const cloudTabs = tab === 'forsion' ? cloudSettingsTabs(cloudViews, activeSub) : []
@@ -2235,9 +2260,9 @@ export const SettingsModal: React.FC<{
                 )}
 
                 {/* Forsion 云端 → 同步:与 Extend 画的五页同一套卡片(SettingsPanel / SettingsRow),同一分类里别一半新一半旧 */}
-                {tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn')) && (
+                {showCloudSync && (
                   <>
-                    {window.amadeusSync && noteSync && (
+                    {showLegacyCloudSync && window.amadeusSync && noteSync && (
                       <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={t('settings.notes.cloudSyncHint')}>
                         <div className="settings-control-list">
                           <SettingsRow
