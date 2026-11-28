@@ -23,7 +23,7 @@ import { continueWithImage, openImageViewer, viewableProps } from './ImageViewer
 import { useApp } from '../stores/appStore'
 import { saveResponseAs } from '../services/nativeDownload'
 
-type ExecMode = 'host' | 'sandbox' | undefined
+export type ExecMode = 'host' | 'sandbox' | undefined
 
 registerMessages({
   'inlineSet.markup': { zh: '标注修改', en: 'Mark up' },
@@ -120,7 +120,7 @@ const InlineMedia: React.FC<{
 }
 
 /** 媒体字节 → 可用的 src:dataUrl / 沙箱下载地址直接用,host 文件读出来转 blob URL(卸载时回收)。want = 现在就要(音视频进视口才取)。 */
-function useMediaSrc(f: DisplayFile, cfg: TanguDesktopConfig, sessionId: string, execMode: ExecMode, kind: 'image' | 'video' | 'audio', want: boolean) {
+export function useMediaSrc(f: DisplayFile, cfg: TanguDesktopConfig, sessionId: string, execMode: ExecMode, kind: 'image' | 'video' | 'audio', want: boolean) {
   const sourceId = f.sourceSessionId || sessionId
   const direct = kind === 'image'
     ? f.dataUrl || (f.path && execMode !== 'host' ? api.workspaceDownloadUrl(targetForSession(sourceId), sourceId, f.path) : null)

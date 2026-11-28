@@ -1,5 +1,6 @@
 /**
- * 回答里的「过程行」(10-17 用户选定,方案页 docs/ToBeImproved/借鉴Claude设计系统方案_2026-10-17/ 的 A):
+ * 回答里的「过程行」(10-17 用户选定,方案页 docs/ToBeImproved/借鉴Claude设计系统方案_2026-10-17/ 的 A;
+ * 11-28 起按段落排,见文件后半的 segmentSteps):
  * 思考 + 一串连续的工具调用收成一行,不垫底、不画完成勾。
  * 折叠时:思考中→「思考中」;运行中→当前那一步「<动作> <目标>… · 第 N 步」;完成→「思考 N 秒 · 编辑 3 文件 · 运行 6 命令」。
  * 展开:竖排步骤(图标列 + 步骤间细线),思考原文在第一步下;每个调用一行(动作 + 目标 + 可选 +增/-删),可再展开看参数/结果。
@@ -7,7 +8,7 @@
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { diffLines } from 'diff'
-import { ChevronRight, ChevronDown, XCircle, PauseCircle, CircleHelp, Sparkles, FilePlus2, Pencil, Terminal, FileText, Search, Globe, Wrench, MessagesSquare, Split, type LucideIcon } from 'lucide-react'
+import { ChevronRight, ChevronDown, XCircle, PauseCircle, CircleHelp, Sparkles, FilePlus2, Pencil, Terminal, FileText, FileSearch, Images, Search, Globe, Wrench, MessagesSquare, Split, type LucideIcon } from 'lucide-react'
 import { AnimatedCollapse } from './AnimatedUI'
 import { DiffView } from './DiffView'
 import { toolDiffText } from './toolDiff'
@@ -24,6 +25,9 @@ import { useAppIcon } from './appRefs'
 import { inflightOf, inflightTextKey } from '../tangu/inflightTool'
 
 registerMessages({
+  // 过程分段(11-28):看图那一段的摘要;段太多时中间折起来的那一行
+  'tool.sum.viewedImages': { zh: '看了 {n} 张图', en: 'Viewed {n} image(s)' },
+  'tool.seg.more': { zh: '另外 {n} 段', en: '{n} more steps' },
   'tool.parked.waiting': { zh: '已挂起，等你批准。Agent 先做别的，拍板后结果会补在这里。', en: 'Parked until you approve it. The agent carries on meanwhile; the result lands here once you decide.' },
   'tool.parked.past': { zh: '当时挂起等你批准，结局见后面的审批结果。', en: 'This call was parked for your approval; see the approval result further down.' },
   'tool.parked.askPast': { zh: '当时挂起等你回答，Agent 没停下来；答案见后面那一行。', en: 'This question was parked while the agent kept going; see your answer further down.' },
@@ -382,20 +386,6 @@ const RollLine: React.FC<{ k: string; children: React.ReactNode }> = ({ k, child
   )
 }
 
-const ThinkRow: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label, thinking }) => {
-  const [open, setOpen] = useState(true)
-  return (
-    <div className="tool-row tool-row--think">
-      <button className="tool-row-head" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <span className="tool-row-ic">{thinking ? <Dots /> : <Sparkles size={13} />}</span>
-        <span className="tool-row-copy"><span className={`tool-row-verb${thinking ? ' chat-run-shimmer-text' : ''}`}>{label}</span></span>
-        {open ? <ChevronDown size={12} className="tool-row-chev" /> : <ChevronRight size={12} className="tool-row-chev" />}
-      </button>
-      <AnimatedCollapse open={open}><div className="t2-think-body">{reasoning}</div></AnimatedCollapse>
-    </div>
-  )
-}
-
 /** 过程行尾的短状态字:与展开后的整句一一对应。 */
 const INFLIGHT_SHORT = {
   'tool.inflight.notRun': 'tool.inflight.short.notRun',
@@ -436,6 +426,8 @@ const ToolRow: React.FC<{ ev: ToolEvent; desc: Desc; running: boolean; waiting: 
         </span>
         {open ? <ChevronDown size={12} className="tool-row-chev" /> : <ChevronRight size={12} className="tool-row-chev" />}
       </button>
+      {/* 命令那一行露最后几行输出(做成了的;失败的尾巴挂在段下) */}
+      {!open && !inflight && ev.done && !ev.isError && RUN_TOOLS.has(ev.name) && !!ev.result && <OutputTail text={ev.result} />}
       <AnimatedCollapse open={open}>
         <div className="tool-card-body">
           {/* 断在半截的一步:先说结局,打算做的改动收进折叠里 —— 一上来整段绿色新增读起来像已经写进去了 */}
@@ -481,13 +473,261 @@ export function usePluginToolName(): (tool: string) => string | undefined {
   return useMemo(() => (tool: string) => { const o = owners[tool]; return o && (locale === 'en' ? o.nameEn || o.name : o.name) }, [owners, locale])
 }
 
+
+/**
+ * 过程分段(11-28 用户选 B,方案页 docs/ToBeImproved/Chat过程展示方案_2026-11-28/):一组调用按「在干什么」切成几段,一段一行、行首类别图标。
+ * 读 / 搜 / 列目录 / 命令合成一段(explore);看图(image)、写 / 改文件(edit)各起一段,证据(缩略图 / 文件芯片)直接摆在段下。
+ * 改的是本组前面已经改过的文件(返工)不另起段,并进当前那段。最终失败的命令不另起段:所在段下露输出尾巴。
+ */
+export type SegKind = 'explore' | 'image' | 'edit'
+export interface ProcSegment { kind: SegKind; idx: number[] }
+
+/** 写 / 改到的文件路径(芯片与「返工」判定共用);移动 / 复制 / 删除不算(芯片画不出「改了什么」)。 */
+const editPaths = (d: Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files'>): string[] =>
+  (d.kind === 'write' || (d.kind === 'edit' && d.verbKey === 'tool.verb.edited')) ? (d.files?.length ? d.files : d.file ? [d.file] : []) : []
+
+export function segmentSteps(events: readonly Pick<ToolEvent, 'name' | 'done' | 'isError'>[], descs: readonly Pick<Desc, 'kind' | 'verbKey' | 'file' | 'files'>[], outcomes: readonly StepOutcome[]): ProcSegment[] {
+  const segs: ProcSegment[] = []
+  const touched = new Set<string>()
+  // 没做成的步(重试前那次 / 你拒绝的 / 跳过的 / 断在半截的)不单独成段:后面紧跟着同一个工具做成了(重试)就并进后面那段,
+  // 否则并进前一段;排在最前面、前面没有段的也等后面那段
+  let pending: number[] = []
+  const place = (i: number, kind: SegKind): void => {
+    const last = segs[segs.length - 1]
+    if (last && last.kind === kind) last.idx.push(...pending, i)
+    else segs.push({ kind, idx: [...pending, i] })
+    pending = []
+  }
+  events.forEach((ev, i) => {
+    const d = descs[i]
+    if (outcomes[i] !== 'ok') {
+      const next = outcomes.findIndex((o, j) => j > i && o === 'ok')
+      const last = segs[segs.length - 1]
+      if (last && !(next >= 0 && events[next].name === ev.name)) last.idx.push(i)
+      else pending.push(i)
+      return
+    }
+    const last = segs[segs.length - 1]
+    let kind: SegKind = 'explore'
+    if (ev.name === 'view_image' && !(ev.done && ev.isError)) kind = 'image'
+    else if (d.kind === 'write' || d.kind === 'edit') {
+      const paths = editPaths(d)
+      const rework = paths.length > 0 && paths.every((p) => touched.has(p))
+      paths.forEach((p) => touched.add(p))
+      kind = rework && last && last.kind !== 'image' ? last.kind : 'edit'
+    }
+    place(i, kind)
+  })
+  if (pending.length) {
+    const last = segs[segs.length - 1]
+    if (last) last.idx.push(...pending)
+    else segs.push({ kind: 'explore', idx: pending })
+  }
+  return segs
+}
+
+/** 段太多时只留头两段和最后四段,中间折成一行(导出给单测)。 */
+export const SEG_FOLD_AT = 8
+export function foldSegments<T>(segs: T[], expanded: boolean): { head: T[]; hidden: number; tail: T[] } {
+  if (expanded || segs.length <= SEG_FOLD_AT) return { head: segs, hidden: 0, tail: [] }
+  return { head: segs.slice(0, 2), hidden: segs.length - 6, tail: segs.slice(-4) }
+}
+
+/** 命令输出的最后几行(空行不算)。 */
+export function outputTail(text: string, n = 3): string[] {
+  return text.split('\n').map((l) => l.replace(/\s+$/, '')).filter((l) => l.trim()).slice(-n)
+}
+const BAD_LINE = /\b(error|fail(ed|ure)?|exception|expected)\b|[×✗✘]/i
+const RUN_TOOLS = new Set(['run_bash', 'run_background', 'run_python'])
+
+/** 对话层注入的证据渲染:缩略图(本机读盘 / 沙箱工作区)与点开文件。没给 = 不出缩略图,芯片不可点。 */
+export interface ProcessEvidence {
+  Thumb?: React.FC<{ path: string; name: string }>
+  openFile?: (path: string, name: string) => void
+}
+const MAX_THUMBS = 6
+
+const pathOf = (ev: ToolEvent): string => { try { const a = JSON.parse(ev.arguments || '{}'); return typeof a.path === 'string' ? a.path : '' } catch { return '' } }
+
+const SegChev: React.FC<{ open: boolean }> = ({ open }) => open ? <ChevronDown size={12} className="tool-seg-chev" /> : <ChevronRight size={12} className="tool-seg-chev" />
+
+/** 段首图标:看图 / 改文件固定;探索段全是同一类就用那一类的图标,混着就用放大镜文件。 */
+function segIcon(kind: SegKind, descs: readonly Desc[]): LucideIcon {
+  if (kind === 'image') return Images
+  if (kind === 'edit') return descs.every((d) => d.kind === 'write') ? FilePlus2 : Pencil
+  const kinds = new Set(descs.map((d) => d.kind))
+  return kinds.size === 1 ? KIND_ICON[descs[0].kind] : FileSearch
+}
+
+type SegShared = {
+  events: ToolEvent[]; descs: Desc[]; outcomes: StepOutcome[]; running: boolean; curIdx: number
+  approvals?: ApprovalRequest[]; awaitingAnswer?: boolean; sessionId?: string
+  labelOf: (ev: ToolEvent) => HostToolLabel | undefined; pluginName: (tool: string) => string | undefined
+  evidence?: ProcessEvidence
+}
+
+const Seg: React.FC<SegShared & { seg: ProcSegment }> = ({ seg, events: all, descs: allDescs, outcomes: allOut, running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }) => {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  const events = seg.idx.map((i) => all[i])
+  // 展开时每行都要插件句子;折叠时只有头上那条「当前这步」(汇总是宿主算的,句子不影响计数)
+  const descs = seg.idx.map((i) => (open || i === curIdx ? describeTool(all[i], pluginName, labelOf) : allDescs[i]))
+  const outcomes = seg.idx.map((i) => allOut[i])
+  const nOf = (o: StepOutcome): number => outcomes.filter((x) => x === o).length
+  const cutN = nOf('cut'), failedN = nOf('failed')
+  const doneDescs = descs.filter((_, i) => outcomes[i] === 'ok')
+  const counts = { write: 0, edit: 0, run: 0, read: 0, search: 0, browse: 0, session: 0, handoff: 0, other: 0 } as Record<Kind, number>
+  doneDescs.forEach((d) => { counts[d.kind]++ })
+  const fileCounts = countFiles(doneDescs)
+  counts.write = fileCounts.write
+  counts.edit = fileCounts.edit
+  const SUM: Record<Kind, string> = {
+    write: 'tool.sum.wrote', edit: 'tool.sum.edited', run: 'tool.sum.ran', read: 'tool.sum.read',
+    search: 'tool.sum.searched', browse: 'tool.sum.browsed', session: 'tool.sum.sessions', handoff: 'tool.sum.handoff', other: 'tool.sum.other',
+  }
+  const order: Kind[] = ['write', 'edit', 'run', 'read', 'search', 'browse', 'session', 'handoff', 'other']
+  const note = (key: string, n: number): SumPart[] => (n ? [{ text: t(key, { n }), note: true }] : [])
+  const tail: SumPart[] = [
+    ...note('tool.sum.rejected', nOf('rejected')), ...note('tool.sum.skipped', nOf('skipped')),
+    ...note('tool.sum.interrupted', cutN), ...(failedN ? [{ text: t('tool.sum.failed', { n: failedN }) }] : []),
+  ]
+  const kinds = order.filter((k) => counts[k] > 0)
+  const doneN = doneDescs.length
+  // 看图段:「看了 N 张图」(读取计数在别的段里照旧是「读取 N 项」)
+  const kindParts: SumPart[] = seg.kind === 'image'
+    ? (doneN ? [{ text: t('tool.sum.viewedImages', { n: doneN }) }] : [])
+    : kinds.map((k) => ({ text: t(k === 'other' && kinds.length === 1 ? 'tool.sumN' : SUM[k], { n: counts[k] }) }))
+  const summaryParts: SumPart[] = [...kindParts, ...note('tool.sum.retried', nOf('retried')), ...tail]
+  const allSessions = doneN > 0 && counts.session === doneN
+  const allHandoff = doneN > 0 && counts.handoff === doneN
+  const shortParts: SumPart[] = seg.kind === 'image' ? [...kindParts, ...tail]
+    : [...(doneN ? [{ text: t(allHandoff ? 'tool.sum.handoff' : allSessions ? 'tool.sum.sessions' : 'tool.sumN', { n: doneN }) }] : []), ...tail]
+
+  const asksYou = (e: ToolEvent): boolean => !!awaitingAnswer && ASKS_YOU.has(e.name) && (!!e.parked || (running && !e.done))
+  const allDone = events.every((e) => e.done)
+  const waitingIds = new Set((approvals || []).filter((a) => a.status === 'pending' && a.toolCallId).map((a) => a.toolCallId!))
+  const anyParked = events.some((e) => e.parked)
+  const parkedAsk = events.some((e) => e.parked && asksYou(e))
+  const local = seg.idx.indexOf(curIdx)
+  const curAsks = local >= 0 && asksYou(events[local])
+  const active = running && local >= 0 && !curAsks
+  const curDesc = local >= 0 ? descs[local] : null
+  const curVerb = curDesc ? toolVerb(curDesc, events[local], t) : ''
+  const masked = collectMasked(events)
+  const Icon = segIcon(seg.kind, descs)
+
+  // 证据:看图段的缩略图(只认做成了的;在看的那张占位),改文件段的芯片(同一文件合并增删),失败命令的输出尾巴
+  const images = seg.kind === 'image' ? events.filter((e, i) => outcomes[i] === 'ok' && e.done && !e.isError).map((e) => pathOf(e)).filter(Boolean) : []
+  const viewingNow = seg.kind === 'image' && active
+  const chips = ((): Array<{ path: string; adds: number; dels: number; isNew: boolean }> => {
+    if (seg.kind !== 'edit') return []
+    const m = new Map<string, { path: string; adds: number; dels: number; isNew: boolean }>()
+    descs.forEach((d, i) => {
+      if (outcomes[i] !== 'ok' || !events[i].done) return
+      const paths = editPaths(d)
+      paths.forEach((p) => {
+        const c = m.get(p) || { path: p, adds: 0, dels: 0, isNew: false }
+        if (paths.length === 1) { c.adds += d.adds || 0; c.dels += d.dels || 0 }
+        if (d.kind === 'write') c.isNew = true
+        m.set(p, c)
+      })
+    })
+    return [...m.values()]
+  })()
+  const failedRun = [...events].reverse().find((e, ri) => outcomes[events.length - 1 - ri] === 'failed' && RUN_TOOLS.has(e.name) && e.result)
+  const Thumb = evidence?.Thumb
+
+  return (
+    <div className="tool-group" data-seg={seg.kind}>
+      <button className="tool-group-head" aria-busy={active} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="tool-group-ic">{active ? <Dots /> : <Icon size={13} />}</span>
+        <RollLine k={open ? 'sum' : curAsks ? 'ask' : curDesc ? `cur-${events[local].id}` : 'sum'}>
+          {!open && curAsks ? (
+            <span className="tool-group-cur" data-waiting-you="1"><span className="tool-group-cur-copy">{t('tool.waitingYou')}</span></span>
+          ) : !open && curDesc ? (
+            <span className="tool-group-cur">
+              <span className="tool-group-cur-copy chat-run-shimmer-text">
+                {curDesc.sentence ? <>{curVerb}…</> : <>{curVerb}{' '}<span className={curDesc.isFile ? 'file' : undefined}>{curDesc.target}</span>…</>}
+              </span>
+              {all.length > 1 && <span className="tool-group-step"> · {t('tool.step', { n: curIdx + 1 })}</span>}
+            </span>
+          ) : (
+            <span key="sum" className={`tool-group-sum${active ? ' chat-run-shimmer-text' : ''}`}>
+              <span className="tool-group-sum-long"><SumParts parts={summaryParts} /></span>
+              <span className="tool-group-sum-short"><SumParts parts={shortParts} /></span>
+            </span>
+          )}
+        </RollLine>
+        {masked.length > 0 && <MaskTag masked={masked} sessionId={sessionId} />}
+        <span className="tool-group-status">
+          {anyParked ? (parkedAsk
+            ? <PauseCircle size={13} style={{ color: 'var(--accent-ink)' }} data-waiting-you="1" aria-label={t('tool.waitingYou')}><title>{t('tool.waitingYou')}</title></PauseCircle>
+            : <PauseCircle size={13} style={{ color: events.some((e) => e.parked && waitingIds.has(e.id)) ? 'var(--accent-ink)' : 'var(--text-faint)' }} />)
+            : allDone && failedN > 0 ? <XCircle size={13} style={{ color: 'var(--danger)' }} aria-label={t('tool.sum.failed', { n: failedN })} />
+            : cutN > 0 ? <CircleHelp size={13} style={{ color: 'var(--text-faint)' }} aria-label={t('tool.inflight.label')}><title>{t('tool.inflight.label')}</title></CircleHelp> : null}
+        </span>
+        <SegChev open={open} />
+      </button>
+      {Thumb && (images.length > 0 || viewingNow) && (
+        <div className="tool-evidence">
+          {images.slice(0, MAX_THUMBS).map((p, i) => <Thumb key={`${p}-${i}`} path={p} name={baseName(p)} />)}
+          {images.length > MAX_THUMBS && <button type="button" className="tool-thumb tool-thumb--more" onClick={() => setOpen(true)}>+{images.length - MAX_THUMBS}</button>}
+          {viewingNow && <span className="tool-thumb tool-thumb--wait" aria-hidden="true"><Dots /></span>}
+        </div>
+      )}
+      {chips.length > 0 && (
+        <div className="tool-evidence">
+          {chips.map((c) => {
+            const body = <>{c.isNew ? <FilePlus2 size={12} /> : <Pencil size={12} />}<span className="tool-chip-name">{baseName(c.path)}</span>{c.adds ? <span className="add">+{c.adds}</span> : null}{c.dels ? <span className="del">−{c.dels}</span> : null}</>
+            return evidence?.openFile
+              ? <button key={c.path} type="button" className="tool-chip" title={c.path} onClick={() => evidence.openFile!(c.path, baseName(c.path))}>{body}</button>
+              : <span key={c.path} className="tool-chip" title={c.path}>{body}</span>
+          })}
+        </div>
+      )}
+      {failedRun && <OutputTail text={failedRun.result || ''} err />}
+      <AnimatedCollapse open={open}>
+        <div className="tool-group-list">
+          {events.map((ev, i) => <ToolRow key={ev.id} ev={ev} desc={descs[i]} running={running} waiting={waitingIds.has(ev.id)} asking={asksYou(ev)} masked={masked} />)}
+        </div>
+      </AnimatedCollapse>
+    </div>
+  )
+}
+
+/** 命令输出的尾巴(失败的命令挂在段下;展开后成功的命令挂在那一行下)。 */
+const OutputTail: React.FC<{ text: string; err?: boolean }> = ({ text, err }) => {
+  const lines = outputTail(text)
+  if (!lines.length) return null
+  return <div className={`tool-tail${err ? ' is-err' : ''}`}>{lines.map((l, i) => <div key={i} className={err && BAD_LINE.test(l) ? 'bad' : undefined}>{l}</div>)}</div>
+}
+
+/** 思考那一段:和工具段同一种行,点开看原文。 */
+const ThinkSeg: React.FC<{ reasoning: string; label: string; thinking: boolean }> = ({ reasoning, label, thinking }) => {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="tool-group" data-seg="think">
+      <button className="tool-group-head" aria-busy={thinking} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <span className="tool-group-ic">{thinking ? <Dots /> : <Sparkles size={13} />}</span>
+        <RollLine k={thinking ? 'think' : 'sum'}>
+          {thinking
+            ? <span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{label}</span></span>
+            : <span key="sum" className="tool-group-sum"><span className="tool-group-sum-long">{label}</span><span className="tool-group-sum-short">{label}</span></span>}
+        </RollLine>
+        <SegChev open={open} />
+      </button>
+      <AnimatedCollapse open={open}><div className="t2-think-body tool-think-body">{reasoning}</div></AnimatedCollapse>
+    </div>
+  )
+}
+
 export const ToolGroup: React.FC<{
   events: ToolEvent[]
   running?: boolean
   approvals?: ApprovalRequest[]
   /** 这条消息有待答的提问 / 计划拍板(托盘里):挂着的 ask_user / exit_plan_mode 显示「等你回复」而不是在跑。 */
   awaitingAnswer?: boolean
-  /** 这一条带着的思考原文(整条消息只有一份,挂在回答里第一条过程行上);没有工具时也画,只剩思考那一步。 */
+  /** 这一条带着的思考原文(整条消息只有一份,挂在回答里第一条过程行上);没有工具时也画,只剩思考那一段。 */
   reasoning?: string
   /** 思考用时(本次运行里由 appStore 记;历史消息没有)。 */
   reasoningMs?: number
@@ -497,14 +737,15 @@ export const ToolGroup: React.FC<{
   sessionId?: string
   /** 整条回答的全部工具调用(按先后):插件句子的 earlier 从这里取「同一条回答里更早的本插件调用」。不给 = 只看这一组。 */
   context?: readonly ToolEvent[]
-}> = ({ events: allEvents, running, approvals, awaitingAnswer, reasoning, reasoningMs, thinking: thinkingProp, sessionId, context }) => {
+  /** 缩略图 / 点开文件(对话层给;外观预览等不给 = 只有文字)。 */
+  evidence?: ProcessEvidence
+}> = ({ events: allEvents, running, approvals, awaitingAnswer, reasoning, reasoningMs, thinking: thinkingProp, sessionId, context, evidence }) => {
   const { t, locale } = useI18n()
-  const [open, setOpen] = useState(false)
+  const [showAll, setShowAll] = useState(false)
   const pluginName = usePluginToolName()
   const labelFor = useToolLabelOf(locale)
   const labelOf = (ev: ToolEvent): HostToolLabel | undefined => labelFor(ev, labelPhase(ev, !!running), context ?? allEvents)
   // Agent 自己写成了的记忆 / 进化记录 / 协作说明,由回复下面的回执行和请求卡呈现,这里不再重复列一行(没写成的照旧留着)。
-  // 唯一不带回执行的调用方是外观预览(ChatPreview),它的样例消息里没有这三种调用。
   const events = allEvents.filter((ev) => !isSelfWriteReceipt(ev))
   // 有认不出主人的插件工具 → 补拉一次引擎插件名单(放在提前 return 之前:hook 不能有条件)
   const unowned = events.some((ev) => describeTool(ev, pluginName).unowned)
@@ -516,108 +757,31 @@ export const ToolGroup: React.FC<{
   const activeImageJobs = running ? events.filter((event) => (event.name === 'generate_image' || event.name === 'edit_image') && !event.done) : []
   const groupedEvents = activeImageJobs.length ? events.filter((event) => !activeImageJobs.includes(event)) : events
   const thinking = !!running && !!thinkingProp && !!reasoning
-  // 运行中:展示第一个未完成的调用作为「当前」;都完成则无。思考中优先(它是这一行最新的动静)。
+  // 运行中:第一个未完成的调用是「当前」;思考中优先(它是最新的动静)
   const curIdx = running && !thinking ? groupedEvents.findIndex((e) => !e.done) : -1
-  // 插件句子只给看得见的行求值:展开时每行;折叠时只有头上那条「当前这步」(做完后的折叠头本来就是宿主的汇总)。
-  // 句子不影响汇总计数(describeTool 里有没有句子 kind 一样),所以折叠 / 展开算出的摘要一致。
-  const descs = groupedEvents.map((ev, i) => describeTool(ev, pluginName, open || i === curIdx ? labelOf : undefined))
-  // 计数只算做成了(或还在路上)的步:断在半截的头上单说「N 步被打断」(评审 #9);失败 / 你拒绝的 / 插话时跳过的也不算进
-  // 「编辑 N 文件」,各自一段附注;后来同一个目标又做成了的那次失败只记「重试 N 次」,不挂红叉(11-23)
+  const descs = groupedEvents.map((ev) => describeTool(ev, pluginName))
   const outcomes = stepOutcomes(groupedEvents, !!running)
-  const nOf = (o: StepOutcome): number => outcomes.filter((x) => x === o).length
-  const cutN = nOf('cut'), failedN = nOf('failed')
-  const doneDescs = descs.filter((_, i) => outcomes[i] === 'ok')
-  const counts = { write: 0, edit: 0, run: 0, read: 0, search: 0, browse: 0, session: 0, handoff: 0, other: 0 } as Record<Kind, number>
-  doneDescs.forEach((d) => { counts[d.kind]++ })
-  // 写 / 改按文件数(方案 A:同一个文件改了几次只算一个;先写后改的算在「写入」里),拿不到路径的照调用数
-  const fileCounts = countFiles(doneDescs)
-  counts.write = fileCounts.write
-  counts.edit = fileCounts.edit
-  const SUM: Record<Kind, string> = {
-    write: 'tool.sum.wrote', edit: 'tool.sum.edited', run: 'tool.sum.ran', read: 'tool.sum.read',
-    search: 'tool.sum.searched', browse: 'tool.sum.browsed', session: 'tool.sum.sessions', handoff: 'tool.sum.handoff', other: 'tool.sum.other',
-  }
-  const order: Kind[] = ['write', 'edit', 'run', 'read', 'search', 'browse', 'session', 'handoff', 'other']
+  const segs = segmentSteps(groupedEvents, descs, outcomes)
+  const { head, hidden, tail } = foldSegments(segs, showAll)
   const thinkLabel = reasoning ? (thinking ? t('tool.thinkingNow') : thoughtLabel(t, reasoningMs)) : ''
-  const note = (key: string, n: number): SumPart[] => (n ? [{ text: t(key, { n }), note: true }] : [])
-  // 附注:重试 / 已拒绝 / 已跳过 / 被打断灰字;「N 个失败」放最后、挨着红叉
-  const tail: SumPart[] = [
-    ...note('tool.sum.rejected', nOf('rejected')), ...note('tool.sum.skipped', nOf('skipped')),
-    ...note('tool.sum.interrupted', cutN), ...(failedN ? [{ text: t('tool.sum.failed', { n: failedN }) }] : []),
-  ]
-  const head: SumPart[] = thinking || !thinkLabel ? [] : [{ text: thinkLabel }]
-  const kinds = order.filter((k) => counts[k] > 0)
-  // 只有归不进类的那几步时说「N 步」,不说「另 N 步」(没有「另」的对象)
-  const summaryParts: SumPart[] = [...head, ...kinds.map((k) => ({ text: t(k === 'other' && kinds.length === 1 ? 'tool.sumN' : SUM[k], { n: counts[k] }) })), ...note('tool.sum.retried', nOf('retried')), ...tail]
-  // 窄列的短摘要只报个数;整组都是开子会话 / 挪活时照样说那一句(「开了 N 个子会话」「把手头的活挪到了子会话」就是这组在干什么)。
-  // 「重试」在窄列不单说(那次失败没算进个数,后来做成的那次算了)
-  const doneN = doneDescs.length
-  const allSessions = doneN > 0 && counts.session === doneN
-  const allHandoff = doneN > 0 && counts.handoff === doneN
-  const shortParts: SumPart[] = [...head, ...(doneN ? [{ text: t(allHandoff ? 'tool.sum.handoff' : allSessions ? 'tool.sum.sessions' : 'tool.sumN', { n: doneN }) }] : []), ...tail]
-
-  // 挂起的 ask_user(托盘 run,10-23)已经有占位结果(done),仍在等你答 —— 它那一段可能已经收尾(切段),不看 running
-  const asksYou = (e: ToolEvent): boolean => !!awaitingAnswer && ASKS_YOU.has(e.name) && (!!e.parked || (!!running && !e.done))
-  const allDone = groupedEvents.every((e) => e.done)
-  // 红叉只给最后仍没做成的(重试成功 / 你拒绝的 / 插话跳过的不算)
-  const anyErr = failedN > 0
-  // 挂起的调用「还在等你」= 它那张审批仍 pending(审批与工具卡按 toolCallId 对上;重载后审批不在 → 只算「当时挂起」)
-  const waitingIds = new Set((approvals || []).filter((a) => a.status === 'pending' && a.toolCallId).map((a) => a.toolCallId!))
-  const anyParked = groupedEvents.some((e) => e.parked)
-  const anyInflight = cutN > 0
-  // 挂起的提问还在等你答:agent 在干别的(当前步骤照常写在头上),暂停图标标出「这组里有个问题等你」
-  const parkedAsk = groupedEvents.some((e) => e.parked && asksYou(e))
-  const curAsks = curIdx >= 0 && asksYou(groupedEvents[curIdx])
-  const active = !!running && groupedEvents.length > 0 && !allDone && !curAsks
-  const busy = active || thinking
-  const curDesc = curIdx >= 0 ? descs[curIdx] : null
-  const curVerb = curDesc ? toolVerb(curDesc, groupedEvents[curIdx], t) : ''
-  const showList = !!reasoning || groupedEvents.length > 0
-  const masked = collectMasked(groupedEvents)
+  const shared: SegShared = { events: groupedEvents, descs, outcomes, running: !!running, curIdx, approvals, awaitingAnswer, sessionId, labelOf, pluginName, evidence }
+  const segKey = (s: ProcSegment): string => `seg-${groupedEvents[s.idx[0]].id}`
 
   return (
     <>
-      {showList && (
-        <div className="tool-group">
-          <button className="tool-group-head" aria-busy={busy} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-            <span className="tool-group-ic">{open ? <ChevronDown size={13} /> : busy ? <Dots /> : <ChevronRight size={13} />}</span>
-            <RollLine k={open ? 'sum' : thinking ? 'think' : curAsks ? 'ask' : curDesc ? `cur-${groupedEvents[curIdx].id}` : 'sum'}>
-            {!open && thinking ? (
-              <span className="tool-group-cur"><span className="tool-group-cur-copy chat-run-shimmer-text">{thinkLabel}</span></span>
-            ) : !open && curAsks ? (
-              <span className="tool-group-cur" data-waiting-you="1">
-                <span className="tool-group-cur-copy">{t('tool.waitingYou')}</span>
-              </span>
-            ) : !open && curDesc ? (
-              <span className="tool-group-cur">
-                <span className="tool-group-cur-copy chat-run-shimmer-text">
-                  {curDesc.sentence ? <>{curVerb}…</> : <>{curVerb}{' '}<span className={curDesc.isFile ? 'file' : undefined}>{curDesc.target}</span>…</>}
-                </span>
-                {groupedEvents.length > 1 && <span className="tool-group-step"> · {t('tool.step', { n: curIdx + 1 })}</span>}
-              </span>
-            ) : (
-              // key:「正在做」和「汇总」不共用节点,换态时旧节点上的流光随节点一起拆掉
-              <span key="sum" className={`tool-group-sum${busy ? ' chat-run-shimmer-text' : ''}`}>
-                <span className="tool-group-sum-long">{summaryParts.length ? <SumParts parts={summaryParts} /> : thinkLabel}</span>
-                <span className="tool-group-sum-short">{shortParts.length ? <SumParts parts={shortParts} /> : thinkLabel}</span>
-              </span>
-            )}
-            </RollLine>
-            {masked.length > 0 && <MaskTag masked={masked} sessionId={sessionId} />}
-            <span className="tool-group-status">
-              {anyParked ? (parkedAsk
-                ? <PauseCircle size={13} style={{ color: 'var(--accent-ink)' }} data-waiting-you="1" aria-label={t('tool.waitingYou')}><title>{t('tool.waitingYou')}</title></PauseCircle>
-                : <PauseCircle size={13} style={{ color: groupedEvents.some((e) => e.parked && waitingIds.has(e.id)) ? 'var(--accent-ink)' : 'var(--text-faint)' }} />)
-                : allDone && anyErr ? <XCircle size={13} style={{ color: 'var(--danger)' }} aria-label={t('tool.sum.failed', { n: failedN })} />
-                : anyInflight ? <CircleHelp size={13} style={{ color: 'var(--text-faint)' }} aria-label={t('tool.inflight.label')}><title>{t('tool.inflight.label')}</title></CircleHelp> : null}
-            </span>
-          </button>
-          <AnimatedCollapse open={open}>
-            <div className="tool-group-list">
-              {!!reasoning && <ThinkRow reasoning={reasoning} label={thinkLabel} thinking={thinking} />}
-              {groupedEvents.map((ev, i) => <ToolRow key={ev.id} ev={ev} desc={descs[i]} running={!!running} waiting={waitingIds.has(ev.id)} asking={asksYou(ev)} masked={masked} />)}
+      {(!!reasoning || groupedEvents.length > 0) && (
+        <div className="tool-proc">
+          {!!reasoning && <ThinkSeg reasoning={reasoning} label={thinkLabel} thinking={thinking} />}
+          {head.map((s) => <Seg key={segKey(s)} seg={s} {...shared} />)}
+          {hidden > 0 && (
+            <div className="tool-group" data-seg="more">
+              <button className="tool-group-head" aria-expanded={false} onClick={() => setShowAll(true)}>
+                <span className="tool-group-ic"><ChevronRight size={13} /></span>
+                <span className="tool-group-sum">{t('tool.seg.more', { n: hidden })}</span>
+              </button>
             </div>
-          </AnimatedCollapse>
+          )}
+          {tail.map((s) => <Seg key={segKey(s)} seg={s} {...shared} />)}
         </div>
       )}
       {!!activeImageJobs.length && (
