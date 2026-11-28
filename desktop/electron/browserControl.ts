@@ -1,0 +1,219 @@
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { app, ipcMain, session, webContents, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import { taskBrowserPartition, type BrowserControlEvent } from '../shared/browserControl'
+import { browserControlPage } from './browserControlPage'
+import { startBrowserControlProxy } from './browserControlNetwork'
+
+const WORLD = 1035
+const CHANNEL = 'browserControl:change'
+
+export type BrowserControlArgs = {
+  owner: string
+  action: 'open' | 'observe' | 'click' | 'fill' | 'handoff'
+  tab?: string
+  url?: string
+  state?: string
+  ref?: string
+  text?: string
+  find?: string
+}
+export type BrowserControlReply = { text: string; error?: boolean }
+
+interface Tab {
+  id: string
+  owner: string
+  origin: string
+  host: WebContents
+  guest?: WebContents
+  ready?: (guest: WebContents | null) => void
+  busy: boolean
+  handedOff: boolean
+  state: string
+  partition: string
+  httpStatus?: number
+}
+
+const error = (text: string): BrowserControlReply => ({ text, error: true })
+const urlOrigin = (value: string): string | undefined => {
+  try {
+    const u = new URL(value)
+    if (['http:', 'https:'].includes(u.protocol) && !u.username && !u.password) return u.origin
+  } catch { /* invalid browser target */ }
+}
+
+export function createBrowserControl(main: () => WebContents | null) {
+  const tabs = new Map<string, Tab>()
+  let proxy: Promise<string> | undefined
+  const proxyUrl = () => proxy ??= startBrowserControlProxy(!app.isPackaged && process.env.TANGU_HARNESS_QUIET === '1'
+    ? process.env.FORSION_BROWSER_E2E_ORIGIN : undefined).catch(err => { proxy = undefined; throw err })
+  function notify(tab: Tab, phase: BrowserControlEvent['phase']) {
+    if (!tab.host.isDestroyed()) tab.host.send(CHANNEL, { id: tab.id, phase } satisfies BrowserControlEvent)
+  }
+  function handoff(tab: Tab, reason?: string): BrowserControlReply {
+    tab.handedOff = true
+    tab.state = ''
+    notify(tab, 'handoff')
+    return { text: JSON.stringify({ tab: tab.id, status: 'handed_off', origin: tab.origin, httpStatus: tab.httpStatus, reason, next: 'Ask the user to select the Forsion browser tab marked Ready for you. Wait for them to finish and click Return to assistant, then observe this tab. Do not use another browser tool to operate the authentication page.' }) }
+  }
+  function register(trusted: (event: IpcMainInvokeEvent) => boolean) {
+    ipcMain.handle('browserControl:attach', (event, id: unknown, guestId: unknown) => {
+      if (!trusted(event) || typeof id !== 'string' || typeof guestId !== 'number') return false
+      const tab = tabs.get(id)
+      if (!tab?.ready || tab.host !== event.sender) return false
+      const guest = webContents.fromId(guestId)
+      if (!guest || guest.isDestroyed() || guest.hostWebContents !== tab.host || guest.getType() !== 'webview'
+        || guest.session !== session.fromPartition(tab.partition) || guest.getURL() !== 'about:blank') return false
+      tab.guest = guest
+      const guard = (event: { preventDefault(): void }, url: string) => {
+        if (!tab.handedOff && urlOrigin(url) !== tab.origin) {
+          event.preventDefault()
+          handoff(tab, 'The site needs a cross-site navigation. Continue manually from this tab.')
+        }
+      }
+      guest.on('will-navigate', (e, url) => guard(e, url))
+      guest.on('will-redirect', (e, url, _inPlace, mainFrame) => { if (mainFrame) guard(e, url) })
+      guest.on('did-start-navigation', (e) => {
+        if (e.isMainFrame) { tab.state = ''; if (!e.isSameDocument) tab.httpStatus = undefined }
+      })
+      guest.on('did-navigate', (_e, _url, httpStatus) => { tab.httpStatus = httpStatus })
+      guest.once('destroyed', () => tabs.delete(id))
+      tab.ready(guest)
+      return true
+    })
+    ipcMain.handle('browserControl:resume', (event, id: unknown) => {
+      if (!trusted(event) || typeof id !== 'string') return false
+      const tab = tabs.get(id)
+      if (!tab?.handedOff || tab.host !== event.sender || !tab.guest || tab.guest.isDestroyed()) return false
+      if (urlOrigin(tab.guest.getURL()) !== tab.origin) return false
+      tab.handedOff = false
+      notify(tab, 'resume')
+      return true
+    })
+  }
+
+  async function call(args: BrowserControlArgs, signal?: AbortSignal): Promise<BrowserControlReply> {
+    signal?.throwIfAborted()
+    if (args.action === 'open') {
+      const origin = args.url && urlOrigin(args.url)
+      const host = main()
+      if (!origin || !host || host.isDestroyed()) return error('Forsion browser unavailable or URL invalid.')
+      if ([...tabs.values()].filter(tab => tab.owner === args.owner).length >= 8) return error('Use an existing task tab or close a tab before opening another.')
+      const id = randomUUID()
+      const tab: Tab = { id, owner: args.owner, origin, host, busy: true, handedOff: false, state: '', partition: taskBrowserPartition(id) }
+      tabs.set(id, tab)
+      const guest = await new Promise<WebContents | null>((resolve) => {
+        const finish = (value: WebContents | null) => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', cancelled)
+          tab.ready = undefined
+          resolve(value)
+        }
+        const cancelled = () => finish(null)
+        const timer = setTimeout(cancelled, 12_000)
+        signal?.addEventListener('abort', cancelled, { once: true })
+        tab.ready = finish
+        notify(tab, 'open')
+      })
+      if (!guest) {
+        tabs.delete(tab.id)
+        return error('Forsion could not mount a browser tab. Check that the main window is open and Built-in Browser is enabled.')
+      }
+      const interrupt = () => { if (!guest.isDestroyed()) guest.stop() }
+      const timeout = AbortSignal.timeout(28_000)
+      const navigation = signal ? AbortSignal.any([signal, timeout]) : timeout
+      navigation.addEventListener('abort', interrupt, { once: true })
+      try {
+        const proxyRules = await proxyUrl()
+        navigation.throwIfAborted()
+        await guest.session.setProxy({ mode: 'fixed_servers', proxyRules, proxyBypassRules: '<-loopback>' })
+        navigation.throwIfAborted()
+        await guest.loadURL(args.url!)
+        // The initial about:blank guest may still be finishing as its embedder attaches.
+        // Wait for the destination document, not the preceding blank page's load event.
+        while (!guest.isDestroyed() && (urlOrigin(guest.getURL()) !== origin || guest.isLoadingMainFrame())) {
+          await delay(80, undefined, { signal: navigation })
+        }
+      } catch {
+        if (tab.handedOff) return handoff(tab)
+        return error(JSON.stringify({ tab: tab.id, error: 'Browser navigation failed. Keep this tab for manual inspection or choose another public source.' }))
+      } finally {
+        navigation.removeEventListener('abort', interrupt)
+        tab.busy = false
+      }
+      signal?.throwIfAborted()
+      return await call({ ...args, tab: tab.id, action: 'observe' }, signal)
+    }
+
+    const tab = args.tab ? tabs.get(args.tab) : undefined
+    if (!tab || tab.owner !== args.owner || !tab.guest || tab.guest.isDestroyed()) return error('This task tab is unavailable. Open a new tab only if needed.')
+    if (tab.busy) return error('A browser operation is still running on this tab.')
+    if (tab.handedOff) return error('This tab is with the user. Wait for them to click Return to assistant.')
+    const guest = tab.guest
+    if (args.action === 'handoff') return handoff(tab)
+    if (tab.httpStatus === 403 || tab.httpStatus === 429) {
+      return handoff(tab, 'The website refused or limited this browser session. Checkout has not been verified.')
+    }
+    if (urlOrigin(guest.getURL()) !== tab.origin) return error('This tab left its original site. Hand it to the user.')
+    if (guest.isLoadingMainFrame()) return error('This tab is loading. Observe the same tab when it is ready.')
+    if ((args.action === 'click' || args.action === 'fill') && (!tab.state || args.state !== tab.state)) {
+      return error('This observation expired. Observe the same tab before acting.')
+    }
+
+    tab.busy = true
+    const state = randomUUID()
+    tab.state = state
+    const document = guest.mainFrame
+    const beforeUrl = guest.getURL()
+    const runPage = (input: Parameters<typeof browserControlPage>[0]) => guest.executeJavaScriptInIsolatedWorld(WORLD, [{
+      code: '(' + browserControlPage.toString() + ')(' + JSON.stringify(input) + ')',
+    }])
+    try {
+      if (args.action === 'click' || args.action === 'fill') {
+        const acted = await runPage({ action: args.action, state: args.state!, ref: args.ref, text: args.text })
+        if (acted?.handoff || tab.handedOff) return handoff(tab)
+        if (acted?.error) return error(String(acted.error))
+        if (guest.isLoadingMainFrame() || guest.mainFrame !== document || guest.getURL() !== beforeUrl) {
+          tab.state = ''
+          return { text: JSON.stringify({ tab: tab.id, status: 'acted', next: 'Observe this tab after navigation.' }) }
+        }
+      }
+      signal?.throwIfAborted()
+      const observation = await runPage({ action: 'observe', state, find: args.find })
+      if (observation?.handoff || tab.handedOff) return handoff(tab)
+      if (guest.mainFrame !== document || guest.getURL() !== beforeUrl || tab.state !== state) {
+        return { text: JSON.stringify({ tab: tab.id, status: 'page_changed', next: 'Observe the same tab again.' }) }
+      }
+      const text = JSON.stringify({ tab: tab.id, state, status: 'ready', origin: tab.origin, httpStatus: tab.httpStatus, title: guest.getTitle().slice(0, 240), ...observation })
+      return { text }
+    } catch {
+      if (tab.handedOff) return handoff(tab)
+      tab.state = ''
+      return error(JSON.stringify({ tab: tab.id, error: 'Page changed during the operation. Observe this tab before deciding whether to retry. Input may already have reached the page.' }))
+    } finally {
+      tab.busy = false
+    }
+  }
+  return {
+    register,
+    call,
+    /** Task tabs start with their own in-memory login session. Only the requested blank guest may join it. */
+    acceptPartition: (host: WebContents, partition: string, src: string): string | undefined => {
+      const pending = [...tabs.values()].find(tab => tab.ready && tab.host === host && tab.partition === partition)
+      if (!pending || src !== 'about:blank') return
+      const isolated = session.fromPartition(pending.partition)
+      isolated.setPermissionRequestHandler((_wc, _permission, cb) => cb(false))
+      isolated.setPermissionCheckHandler(() => false)
+      isolated.setDevicePermissionHandler(() => false)
+      isolated.on('will-download', event => event.preventDefault())
+      return pending.partition
+    },
+    interceptPopup: (guest: WebContents, url: string): boolean => {
+      const tab = [...tabs.values()].find(task => task.guest === guest)
+      if (!tab) return false
+      if (!tab.handedOff) handoff(tab, 'The site requested a new window. Continue manually from this tab.')
+      else if (urlOrigin(url)) void guest.loadURL(url).catch(() => {})
+      return true
+    },
+  }
+}

@@ -288,6 +288,13 @@ export function installBuiltins(): void {
   // ⚠️外链路由**第一件事**就接上:主进程已经不再自己 openExternal 了,这个 listener 没装成
   // 就等于全应用外链失效。放在视图注册之前,任一 registerView 抛错也炸不到它。
   window.tangu?.onOpenUrl?.(routeExternalUrl)
+  window.tangu?.browserControl?.onChange(({ id, phase }) => {
+    if (!getView('browser') || windowKind() !== 'main') return
+    const workspace = useWorkspace.getState()
+    if (phase === 'open') {
+      workspace.openView('browser', { browserControlId: id, url: 'about:blank', __transient: true }, 'main', { newTab: true, background: true })
+    }
+  })
   installed = true // listener 已就位才算装上(装失败允许下次重试)
 
   // 另一个窗口改了开关 → 本窗口跟着生效(每个渲染进程各有一份 store,只读 localStorage 快照

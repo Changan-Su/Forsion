@@ -981,6 +981,7 @@ declare global {
       appDockAttach?(target: import('../../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }>
       appDockDetach?(): Promise<void>
       /** 内置浏览器点选元素(只有桌面有;契约见 shared/browserPick.ts)。 */
+      browserControl?: import('../../shared/browserControl').BrowserControlClient
       browserPick?: {
         start(guestId: number): Promise<import('../../shared/browserPick').PickResponse>
         control(guestId: number, action: 'cancel' | 'parent'): Promise<boolean>

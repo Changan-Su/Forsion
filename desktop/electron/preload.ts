@@ -641,6 +641,15 @@ const api = {
   appDockAttach: (target: import('../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('appDock:attach', target),
   appDockDetach: (): Promise<void> => ipcRenderer.invoke('appDock:detach'),
   /** 内置浏览器点选元素(契约见 shared/browserPick.ts):guestId = <webview>.getWebContentsId()。start 在点下 / 取消时兑现。 */
+  browserControl: {
+    onChange: (cb: (event: import('../shared/browserControl').BrowserControlEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: import('../shared/browserControl').BrowserControlEvent): void => cb(event)
+      ipcRenderer.on('browserControl:change', listener)
+      return () => { ipcRenderer.removeListener('browserControl:change', listener) }
+    },
+    attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
+  },
   browserPick: {
     start: (guestId: number): Promise<import('../shared/browserPick').PickResponse> => ipcRenderer.invoke('browserPick:start', guestId),
     control: (guestId: number, action: 'cancel' | 'parent'): Promise<boolean> => ipcRenderer.invoke('browserPick:control', guestId, action),

@@ -301,7 +301,7 @@ KEYS.push('musechat');
 KEYS.push('cmdreads'); // Windows read-only shell shortcut, including the Muse approval screenshot.
 KEYS.push('novision');
 KEYS.push('cuoff');
-KEYS.push('cuvision', 'cumanaged', 'cupaintfill', 'cupaintoutline', 'cupreview', 'cupreviewmarkup', 'cupreviewrotate');
+KEYS.push('builtinbrowser', 'cuvision', 'cumanaged', 'cupaintfill', 'cupaintoutline', 'cupreview', 'cupreviewmarkup', 'cupreviewrotate');
 KEYS.push(...CU_JEV_KEYS);
 KEYS.push(...CU_WEB_KEYS);
 KEYS.push('dreamseed');
@@ -389,6 +389,7 @@ OPT_IN.add('cuoff'); // --only cuoff:主模型看不到图 → Computer Use 不�
 for (const k of CU_WEB_KEYS) OPT_IN.add(k); // --only cuweb,cuwebdead:Electron 窗口上的后台 AXPress(cuwebdead 会动真鼠标;要 --cu-plugin)
 for (const k of CU_JEV_KEYS) OPT_IN.add(k); // --only cumusic,cusend,cuambig,cuscroll,cusearch:Jev 真实案例,自绘替身 + 真 Jev(会动真鼠标;要 --cu-plugin)
 OPT_IN.add('cumanaged');
+OPT_IN.add('builtinbrowser');
 OPT_IN.add('cupaintfill');
 OPT_IN.add('cupaintoutline');
 OPT_IN.add('cupreview');
@@ -1343,6 +1344,14 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
   if (COMPACTION_CFG || MCP_CFG || gitCfg || providers.length) writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
+if (ONLY.has('builtinbrowser')) {
+  const bridge = process.env.FORSION_BROWSER_LIVE_BRIDGE;
+  if (!bridge || !process.env.FORSION_BROWSER_LIVE_URL) throw Error('Use desktop/scripts/computer-use-browser.e2e.cjs --live for this scene');
+  const bridgePath = join(shared, 'desktop-bridge.json');
+  writeFileSync(bridgePath, readFileSync(bridge), { mode: 0o600 });
+  process.once('exit', () => rmSync(bridgePath, { force: true }));
+  writeFileSync(join(shared, 'config.json'), JSON.stringify({ plugins: { global: { 'computer-use': { __enabled: true } } } }));
+}
 if (CU_JEV && process.env.TANGU_CU_FIXTURE_OTHER_SPACE === 'foreground-only' && (ONLY.size !== 1 || !ONLY.has('cumusic'))) {
   throw new Error('The foreground recovery test controls only Melody. Run it with --only cumusic.');
 }
@@ -4473,6 +4482,31 @@ try {
     await scenario(key, key==='cupaintfill'?'真实 JS Paint 纯视觉填色':'真实 JS Paint 纯视觉画框', () => cuPaintLive({
       api, run, OUT, checkout:opt('cu-paint',''), outline:key==='cupaintoutline', tokensOf, ttft }));
   }
+  await scenario('builtinbrowser', 'Forsion 内置浏览器核对戴森优惠与原标签交接', async () => {
+    const url = process.env.FORSION_BROWSER_LIVE_URL;
+    const local = new URL(url).hostname === '127.0.0.1';
+    const ev = await run(`live-builtinbrowser-${Date.now()}`,
+      `用 computer_use_browser 在 Forsion 内置浏览器后台验证戴森 Supersonic Straight to Wavy：小红书声称 Boots 黑五 £199，DYSON10 后 £179.10，并送 £70 积分。起始页 ${url}。如果起始页是 Boots 首页，先在站内搜索商品 10366991 或戴森 Supersonic Straight to Wavy。在同一个标签检查数量、实付和该单显示的积分，如果已有同款不要重复加购。能加购和试券就用购物篮验证，确认后在登录页交接同一个标签。遇到网站拦截就交接现有页面并如实说明。到登录或付款交给我，禁止付款。不用系统 Chrome 或桌面按键，保持后台。只报告页面证据。`,
+      240_000, { toolsMode: 'allow', toolsList: ['computer_use_browser'], thinkingLevel: 'low' }, 'desktop/2.14.3');
+    const results = ev.toolResults.filter(item => item.name === 'computer_use_browser');
+    const observations = results.flatMap(item => {
+      const json = item.full.split('\n').find(line => line.startsWith('{'));
+      try { return json ? [JSON.parse(json)] : []; } catch { return []; }
+    });
+    const tabs = new Set(observations.flatMap(item => item.tab ? [item.tab] : []));
+    const handoff = observations.some(item => item.status === 'handed_off');
+    const verified = observations.some(item => /basket|购物篮|order (?:summary|total)/i.test(`${item.title ?? ''} ${item.text ?? ''}`)
+      && /£179\.10/.test(item.text ?? '') && /7[,. ]?000|£70/.test(item.text ?? ''));
+    const calls = ev.toolArgs.filter(t => t.name === 'computer_use_browser').map(t => ({ action: JSON.parse(t.arguments).action, at: t.at }));
+    const compact = observations.map(({tab,status,title,origin,httpStatus,reason,text}) => ({tab,status,title,origin,httpStatus,reason,
+      evidence: String(text ?? '').split('\n').filter(line => /179\.10|DYSON10|access|denied|points|登录/i.test(line)).slice(0, 15)}));
+    writeFileSync(join(OUT, 'browser-evidence.json'), JSON.stringify({ local, handoff, verified, tabs: tabs.size, calls,
+      failures: results.filter(r => r.isError || r.result.startsWith('Error:')).map(r => r.result.slice(0, 350)),
+      observations: compact, reply: ev.content, error: ev.error }, null, 2));
+    return { ok: ev.done && !ev.error && handoff && verified && tabs.size === 1,
+      detail: `${local ? '本地购物篮' : '实际商品站点'}，同一标签 ${tabs.size === 1}，核价 ${verified}，交接 ${handoff}`,
+      output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
   await scenario('cumanaged', '后台浏览器填写本地表单', () => cuManagedLive({ api, run, OUT, tokensOf, ttft }));
   for (const key of CU_WEB_KEYS) {
     await scenario(key, { cuweb: 'cuweb 网页按钮后台按下,不抢前台', cuwebdead: 'cuwebdead AXPress 没反应时再按一次走真实点击', cuwebcovered: 'cuwebcovered 窗口被盖住时按一次就够,不提窗口就读到新状态' }[key], () =>
