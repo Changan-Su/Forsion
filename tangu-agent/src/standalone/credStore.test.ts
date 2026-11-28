@@ -118,4 +118,26 @@ describe('auth.json 读不出来 ≠ 没有', () => {
     writeFileSync(authFile(), '{');
     expect(Boolean(current())).toBe(false);
   });
+
+  it('review 4: distinguishes unreadable credentials from confirmed logout and account change', () => {
+    const cloudUrl = 'https://cloud.test';
+    const makeToken = (userId: string) => `fixture.${Buffer.from(JSON.stringify({ userId })).toString('base64url')}.unsigned`;
+    const boot = makeToken('test');
+    const current = managedAmadeusCredential(cloudUrl, boot);
+    expect(current.accountNamespace()).toBeUndefined();
+    for (const raw of ['{', JSON.stringify({ cloudUrl, token: 'invalid' })]) {
+      writeFileSync(authFile(), raw);
+      expect(current.accountNamespace()).toBeUndefined();
+    }
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl }));
+    expect(current.accountNamespace()).toBeNull();
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl, token: boot }));
+    const original = current.accountNamespace();
+    expect(original).toMatch(/^[a-f0-9]{64}$/);
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl, token: makeToken('another-account') }));
+    const changed = current.accountNamespace();
+    expect(changed).toMatch(/^[a-f0-9]{64}$/);
+    expect(changed).not.toBe(original);
+    expect(Boolean(current())).toBe(false);
+  });
 });

@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { authFile } from '../core/tanguHome.js';
 import { isCreds, keepBadCopy, withConfigLock, writeAtomic } from '../core/config.js';
 import { forsionAccountId } from '../contracts/forsionAccount.js';
+import { forsionAccountNamespace } from '../core/forsionAccountNamespace.js';
 
 export interface Creds {
   cloudUrl?: string;
@@ -21,12 +22,12 @@ export interface Creds {
 const file = (): string => authFile(); // 共享域(home=…/tangu 时为其父目录)
 
 /** 只有 ENOENT 算空。文件在却读不了 / 解析不了 = 不知道(null)。 */
-function readCreds(): Creds | null {
+function readCreds(missingUnknown = false): Creds | null {
   try {
     const parsed: unknown = JSON.parse(readFileSync(file(), 'utf8'));
     return isCreds(parsed) ? parsed : null;
   } catch (e) {
-    return (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
+    return !missingUnknown && (e as NodeJS.ErrnoException).code === 'ENOENT' ? {} : null;
   }
 }
 
@@ -39,13 +40,21 @@ export function loadCreds(): Creds {
 }
 
 /** Desktop refreshes the shared auth file while the managed engine stays alive. */
-export function managedAmadeusCredential(cloudUrl: string, bootToken: string): () => string {
+export function managedAmadeusCredential(cloudUrl: string, bootToken: string) {
   const account = forsionAccountId(cloudUrl, bootToken);
-  return () => {
+  const token = () => {
     const current = readCreds();
     const token = current?.token;
     return account && token && forsionAccountId(current.cloudUrl || cloudUrl, token) === account ? token : '';
   };
+  return Object.assign(token, {
+    accountNamespace: () => {
+      const current = readCreds(true);
+      if (!current) return undefined;
+      if (!current.token) return null;
+      return forsionAccountNamespace(current.cloudUrl || cloudUrl, current.token) ?? undefined;
+    },
+  });
 }
 
 /** 合并写入(读改写在同一把锁里);auth.json 读不出来时抛,原文件不动。

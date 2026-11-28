@@ -42,7 +42,7 @@ export function parseOnlineVaultRef(value: unknown): OnlineVaultRef | null {
   return { kind, account, libraryId, vaultId, prefix, name };
 }
 
-export function readAmadeusVault(accountNamespace?: () => string | null): AmadeusVault {
+export function readAmadeusVault(accountNamespace?: () => string | null | undefined): AmadeusVault {
   const config = process.env.FORSION_AMADEUS_CONFIG?.trim();
   const explicit = process.env.FORSION_AMADEUS_VAULT?.trim();
   const fallback = path.join(os.homedir(), 'Forsion', 'Amadeus');
@@ -80,7 +80,9 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
   if (activeVault != null) {
     const ref = parseOnlineVaultRef(activeVault);
     if (!ref) return { ...source, kind: 'none' };
-    if (ref.account === accountNamespace?.()) return { ...registeredSource, kind: 'online', ref };
+    const account = accountNamespace?.();
+    if (account === undefined) return { ...registeredSource, kind: 'none' };
+    if (ref.account === account) return { ...registeredSource, kind: 'online', ref };
   }
   // An explicit CLI root can override a known local selection, never an unreadable config or an online selection.
   const local = explicit || root;
@@ -89,7 +91,7 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
 
 /** Capture the selection before the network check or any other run setup. */
 export function pinAmadeusVault(generation: string, brain?: AmadeusBrain): RunAmadeusVault {
-  return { ...readAmadeusVault(() => brain?.accountNamespace?.() ?? null), generation };
+  return { ...readAmadeusVault(() => brain?.accountNamespace?.()), generation };
 }
 
 export async function verifyAmadeusNotes(vault: RunAmadeusVault, brain?: AmadeusBrain, signal?: AbortSignal): Promise<RunAmadeusVault> {

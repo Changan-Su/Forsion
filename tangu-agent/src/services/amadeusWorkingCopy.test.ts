@@ -17,8 +17,9 @@ import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
-import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
+import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle, amadeusSessionStorageId } from './amadeusWorkLifecycle.js';
 import { listTrash } from './trash.js';
+import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { managedAmadeusCredential } from '../standalone/credStore.js';
 import { shutdownIntentForSelf, shutdownIntentPath } from './shutdownIntentStore.js';
 import { INTENT_MAX_AGE_MS } from '../contracts/shutdownIntent.js';
@@ -35,6 +36,7 @@ const checkpoint = vi.hoisted(() => ({
 vi.mock('./checkpoints.js', () => checkpoint);
 
 const own = 'own-vault';
+const workspaceStore = 'workspace-store';
 const def = 'default-real-id';
 const legacy = `${def}:Amadeus/Work/`;
 const caps = 'delete-guard,vaults,vault-moves';
@@ -192,12 +194,12 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
-async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId, roots: readonly string[] = [], http = brain()) {
+async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId, roots: readonly string[] = [], http = brain(), storage = workspaceStore) {
   const facet = http.amadeus!;
   const ref: OnlineVaultRef = { kind: 'online', name: 'Work', account: facet.accountNamespace!(), vaultId, libraryId, prefix };
   const notes = await facet.library!(ref, ref.account);
   expect(notes).toBeTruthy();
-  const copy = new AmadeusWorkingCopy(ref, notes!.work!, sessionId, undefined, roots);
+  const copy = new AmadeusWorkingCopy(ref, notes!.work!, sessionId, undefined, roots, undefined, storage);
   copies.push(copy);
   const vault: RunAmadeusVault = { kind: 'online', ref, managed: true, generation: 'run', protectedRoots: [path.join(tmp, 'local')], notes: notes! };
   return { copy, vault, http };
@@ -936,8 +938,8 @@ function configureSelection(ref?: OnlineVaultRef) {
   vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
 }
 
-function lifecycle(http = brain(), owner = vi.fn(async (_id: string): Promise<string | null> => 'user'), busy = () => false) {
-  const result = new AmadeusWorkLifecycle(http.amadeus, owner, busy);
+function lifecycle(http = brain(), owner = vi.fn(async (_id: string): Promise<string | null> => 'user'), busy = () => false, storage = workspaceStore) {
+  const result = new AmadeusWorkLifecycle(http.amadeus, owner, busy, Promise.resolve(storage));
   lifecycles.push(result);
   return result;
 }
@@ -997,7 +999,7 @@ describe('P-18 working copy lifecycle', () => {
     expect(unanswered.ask).toHaveBeenCalledExactlyOnceWith('Work', 1, expect.any(AbortSignal));
     expect(f.mutations()).toEqual([]);
     await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
-    const reopened = new AmadeusWorkingCopy(vault.ref, vault.notes!.work!, sessionId);
+    const reopened = new AmadeusWorkingCopy(vault.ref, vault.notes!.work!, sessionId, undefined, [], undefined, workspaceStore);
     copies.push(reopened);
     await expect(reopened.start()).rejects.toThrow('awaiting recovery');
   });
@@ -1233,6 +1235,7 @@ describe('P-18 working copy lifecycle', () => {
     await copy.prepare();
     await copy.track(() => fs.rename(path.join(copy.root, 'Entry.md'), path.join(copy.root, 'Moved.md')));
     expect((await copy.finish(noDelete)).keptRenameSources).toEqual([{ from: 'Entry.md', to: 'Moved.md' }]);
+    await copy.markTurnEnded(Date.now());
     await copy.close();
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     manager.register(sessionId, copy.root, vault.ref);
@@ -1262,6 +1265,7 @@ describe('P-18 working copy lifecycle', () => {
     const current = (await open('current-session')).copy;
     await current.prepare();
     await putLocal(current, 'Entry.md', 'saved on exit');
+    await current.markTurnEnded(Date.now());
     await current.close();
     planned.register('current-session', current.root, vault.ref);
     await planned.shutdown(Promise.resolve(), true);
@@ -1339,6 +1343,7 @@ describe('P-18 working copy lifecycle', () => {
     await putLocal(copy, 'Entry.md', 'normal write');
     if (phase === 'final write') rotate(2);
     expect((await copy.finish(noDelete)).pending).toEqual([]);
+    await copy.markTurnEnded(Date.now());
     await copy.close();
     await fs.writeFile(path.join(copy.root, 'Entry.md'), 'idle write');
     if (phase === 'idle write') rotate(3);
@@ -1349,5 +1354,256 @@ describe('P-18 working copy lifecycle', () => {
     await manager.recover(sessionId, vault.ref);
     expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('idle write');
     expect(f.mutations()).toHaveLength(2);
+  });
+});
+
+async function editWorkManifest(root: string, edit: (manifest: any) => void) {
+  const file = `${root}.manifest.json`;
+  const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+  edit(manifest);
+  await fs.writeFile(file, JSON.stringify(manifest));
+}
+
+describe('T3-3 review fixes', () => {
+  it('review 2: writes the confirmed snapshot even when another file disappears during remote binding', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    f.set(own, 'Unchanged.md', 'keep');
+    const { copy, vault, http } = await stageCopy();
+    const manager = lifecycle(http);
+    await manager.ready();
+    const facet = http.amadeus!;
+    const library = facet.library!.bind(facet);
+    const bind = vi.spyOn(facet, 'library').mockImplementationOnce(async (...args) => {
+      await fs.unlink(path.join(copy.root, 'Unchanged.md'));
+      return library(...args);
+    });
+    try {
+      await manager.recover(sessionId, vault.ref, recovery('save'));
+      expect(f.mutations().map(({ method, relative }) => [method, relative])).toEqual([['PUT', 'Entry.md']]);
+      expect(f.records(own).has('Unchanged.md')).toBe(true);
+      const second = recovery('save');
+      await manager.recover(sessionId, vault.ref, second);
+      expect(second.ask).toHaveBeenCalledExactlyOnceWith('Work', 1, expect.any(AbortSignal));
+      expect(f.mutations().map(({ method, relative }) => [method, relative])).toEqual([
+        ['PUT', 'Entry.md'], ['DELETE', 'Unchanged.md'],
+      ]);
+    } finally { bind.mockRestore(); }
+  });
+
+  it('review 3: saves a late edit found after the directory is isolated', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy(brain(), false);
+    const rename = fs.rename.bind(fs);
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (from === copy.root) {
+        const manifest = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+        expect(manifest.cleanup.phase).toBe('isolate');
+        await fs.writeFile(path.join(copy.root, 'Entry.md'), 'saved during cleanup');
+      }
+      return rename(from, to);
+    });
+    try {
+      const manager = lifecycle();
+      await manager.ready();
+      expect(spy).toHaveBeenCalledWith(copy.root, `${copy.root}.cleanup`);
+      await expect(local(copy, 'Entry.md')).resolves.toBe('saved during cleanup');
+      const answer = recovery();
+      await manager.recover(sessionId, vault.ref, answer);
+      expect(answer.ask).toHaveBeenCalledOnce();
+      expect(f.mutations()).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it('review 3: resumes halfway through cleanup without offering phantom cloud deletions', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    f.set(own, 'Other.md', 'keep');
+    const { copy, vault } = await stageCopy(brain(), false);
+    const remove = fs.rm.bind(fs);
+    const spy = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
+      if (target === `${copy.root}.cleanup` || target === copy.root) {
+        await fs.unlink(path.join(String(target), 'Entry.md'));
+        throw new Error('The engine stopped halfway through cleanup');
+      }
+      return remove(target, options);
+    });
+    try {
+      const first = lifecycle();
+      await first.ready();
+      first.stop();
+      expect(spy).toHaveBeenCalledWith(`${copy.root}.cleanup`, { recursive: true, force: true });
+    } finally { spy.mockRestore(); }
+    const restarted = lifecycle();
+    await restarted.ready();
+    const answer = recovery('save');
+    await restarted.recover(sessionId, vault.ref, answer);
+    expect(answer.ask).not.toHaveBeenCalled();
+    expect(f.mutations()).toEqual([]);
+    expect(f.records(own).has('Entry.md')).toBe(true);
+    for (const target of [copy.root, `${copy.root}.cleanup`, `${copy.root}.manifest.json`]) {
+      await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+    }
+  });
+
+  it('review 3: retains an earlier isolated file edited while the scan is reading another file', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    f.set(own, 'Other.md', 'keep');
+    const { copy, vault } = await stageCopy(brain(), false);
+    const isolated = `${copy.root}.cleanup`;
+    const stats = fs.lstat.bind(fs);
+    let changed = false;
+    const spy = vi.spyOn(fs, 'lstat').mockImplementation((async (target: string, options: any) => {
+      if (target === path.join(isolated, 'Other.md') && !changed) {
+        changed = true;
+        await fs.writeFile(path.join(isolated, 'Entry.md'), 'late write through an open handle');
+      }
+      return stats(target, options);
+    }) as typeof fs.lstat);
+    try {
+      const manager = lifecycle();
+      await manager.ready();
+      expect(changed).toBe(true);
+      const answer = recovery();
+      await manager.recover(sessionId, vault.ref, answer);
+      expect(answer.ask).toHaveBeenCalledOnce();
+      await expect(local(copy, 'Entry.md')).resolves.toBe('late write through an open handle');
+      expect(f.mutations()).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it.each(['cleanup', 'trash'])('review 5: protects registered local data under a sidecar during %s', async route => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy(brain(), route === 'trash');
+    const protectedRoot = path.join(`${copy.root}.bases`, 'Local');
+    await fs.mkdir(protectedRoot);
+    await fs.writeFile(path.join(protectedRoot, 'Notes.md'), 'local library');
+    const config = process.env.FORSION_AMADEUS_CONFIG!;
+    await fs.writeFile(config, JSON.stringify({ lastVault: path.join(tmp, 'local'), activeVault: vault.ref,
+      vaults: [{ root: protectedRoot }] }));
+    const owner = vi.fn(async () => null);
+    const manager = lifecycle(brain(), owner);
+    await manager.ready();
+    await expect(fs.readFile(path.join(protectedRoot, 'Notes.md'), 'utf8')).resolves.toBe('local library');
+    await expect(local(copy, 'Entry.md')).resolves.toBe(route === 'trash' ? 'local edit' : 'initial');
+    expect(await listTrash()).toEqual([]);
+  });
+
+  it('review 6: identifies stores independently and requires original ownership to trash a missing session early', async () => {
+    const a = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'user' });
+    const b = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'user' });
+    try {
+      for (const { db } of [a, b]) db.exec('CREATE TABLE global_settings ("key" TEXT PRIMARY KEY, value TEXT)');
+      const firstId = (await amadeusSessionStorageId(a.host))!;
+      const secondId = (await amadeusSessionStorageId(b.host))!;
+      expect(firstId).toBeTruthy();
+      expect(secondId).not.toBe(firstId);
+      expect(await amadeusSessionStorageId(a.host)).toBe(firstId);
+      const f = fixture();
+      f.set(own, 'Entry.md', 'initial');
+      const http = brain();
+      const { copy, vault } = await open(sessionId, own, 'Amadeus/', own, [], http, firstId);
+      configureSelection(vault.ref);
+      await copy.prepare();
+      await putLocal(copy, 'Entry.md', 'local edit');
+      await copy.close();
+
+      const missing = vi.fn(async () => null);
+      const foreign = lifecycle(http, missing, () => false, secondId);
+      await foreign.ready();
+      await foreign.sweepResidues(sessionId);
+      expect(missing).not.toHaveBeenCalled();
+      await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+      expect(await listTrash()).toEqual([]);
+      foreign.stop();
+
+      const owner = lifecycle(http, missing, () => false, firstId);
+      await owner.ready();
+      expect(missing).toHaveBeenCalledExactlyOnceWith(sessionId);
+      expect(await listTrash()).toHaveLength(1);
+      expect(f.mutations()).toEqual([]);
+    } finally { a.db.close(); b.db.close(); }
+  });
+
+  it('review 7: allows a healthy library and retries the exact working copy missed during startup enumeration', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const healthy = await open('healthy-session', def);
+    const readdir = fs.readdir.bind(fs);
+    const spy = vi.spyOn(fs, 'readdir').mockImplementation((async (target: string, options: any) => {
+      if (target === path.dirname(copy.root)) throw Object.assign(new Error('injected read failure'), { code: 'EACCES' });
+      return readdir(target, options);
+    }) as typeof fs.readdir);
+    try {
+      const manager = lifecycle();
+      await manager.ready();
+      expect(manager.blocksOpen('healthy-session', healthy.copy.root)).toBe(false);
+      expect(manager.blocksOpen(sessionId, copy.root)).toBe(true);
+      const answer = recovery();
+      await manager.recover(sessionId, vault.ref, answer);
+      expect(answer.ask).toHaveBeenCalledExactlyOnceWith('Work', 1, expect.any(AbortSignal));
+      expect(manager.blocksOpen(sessionId, copy.root)).toBe(false);
+      expect(f.mutations()).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
+  it.each(['new', 'ambiguous legacy'])('review 8: writes an ordinary deletion with identical content in a %s manifest', async format => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'same');
+    f.set(own, 'Copy.md', 'same');
+    if (format === 'ambiguous legacy') f.set(own, 'Other.md', 'same');
+    const { copy, vault } = await stageCopy(brain(), false);
+    if (format === 'ambiguous legacy') await editWorkManifest(copy.root, manifest => { delete manifest.renameSources; });
+    await fs.unlink(path.join(copy.root, 'Entry.md'));
+    const manager = lifecycle();
+    await manager.recover(sessionId, vault.ref, recovery('save'));
+    expect(f.mutations()).toEqual([expect.objectContaining({ method: 'DELETE', relative: 'Entry.md' })]);
+    expect(f.records(own).get('Copy.md')?.bytes.toString()).toBe('same');
+  });
+
+  it('review 9: restores an expired residue, asks in the running process, and resets expiry across restart', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    await editWorkManifest(copy.root, manifest => { manifest.recoverySince = Date.now() - AMADEUS_WORK_RECOVERY_MS - 1000; });
+    const manager = lifecycle();
+    await manager.ready();
+    const [entry] = await listTrash();
+    expect(entry).toBeTruthy();
+    const restoredAt = Date.now();
+    await manager.restore(entry);
+    const manifest = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+    expect(manifest.recoverySince).toBeGreaterThanOrEqual(restoredAt);
+    const immediate = recovery();
+    await manager.recover(sessionId, vault.ref, immediate);
+    expect(immediate.ask).toHaveBeenCalledOnce();
+    manager.stop();
+    const restarted = lifecycle();
+    await restarted.ready();
+    const afterRestart = recovery('save');
+    await restarted.recover(sessionId, vault.ref, afterRestart);
+    expect(afterRestart.ask).toHaveBeenCalledOnce();
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('local edit');
+    expect(await listTrash()).toEqual([]);
+  });
+
+  it('review 9: keeps the entire trash entry if the original work path is occupied', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await stageCopy();
+    await editWorkManifest(copy.root, manifest => { manifest.recoverySince = Date.now() - AMADEUS_WORK_RECOVERY_MS - 1000; });
+    const manager = lifecycle();
+    await manager.ready();
+    const [entry] = await listTrash();
+    await fs.mkdir(copy.root);
+    await fs.writeFile(path.join(copy.root, 'Entry.md'), 'another copy');
+    await expect(manager.restore(entry)).rejects.toMatchObject({ code: 'amadeus_work_restore_occupied' });
+    expect((await listTrash()).map(item => item.id)).toEqual([entry.id]);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('another copy');
+    expect(f.mutations()).toEqual([]);
   });
 });

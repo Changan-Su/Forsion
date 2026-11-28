@@ -47,7 +47,7 @@ export interface HttpBrainConfig {
    * 用户(runContext)铸一枚 per-user JWT,实现一个进程多用户(见 worker/main.ts)。
    */
   token: string | (() => string);
-  amadeusToken?: () => string;
+  amadeusToken?: (() => string) & { accountNamespace?(): string | null | undefined };
 }
 
 /**
@@ -744,7 +744,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // Keep the Worker's registered default routes and headers.
     amadeus: {
       ...amadeusNotes('default'),
-      accountNamespace: () => forsionAccountNamespace(base, amadeusToken()),
+      accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
       library: onlineAmadeusLibrary,
       readHumanCalendar: async () => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal() });

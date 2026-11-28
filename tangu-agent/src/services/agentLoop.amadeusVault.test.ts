@@ -16,10 +16,11 @@ import { withAmadeusWorkspace } from '../contracts/sessionDefaults.js';
 import { resolveApproval } from './approvals.js';
 import { subscribe } from './eventBus.js';
 import { createRun, listEventsFrom } from './runStore.js';
-import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
+import { abortRun, enqueueRun, sessionHasActiveRun, waitForRunSettlement } from './agentLoop.js';
 import { resolveInquiry } from './inquiries.js';
 import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
+import { pinAmadeusVault } from '../core/amadeusVault.js';
 
 const runId = 'amadeus-loop-test';
 const account = '1'.repeat(64);
@@ -114,6 +115,7 @@ afterEach(async () => {
   await waitForRunSettlement(followupId, 2000);
   stopAmadeusWorkLifecycle();
   closeDb?.();
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
 });
@@ -128,6 +130,77 @@ it('uses the pinned library for the prompt and tool execution after a mid-turn s
   expect(firstPayload?.tools.some(t => t.function.name === 'amadeus_read_note')).toBe(true);
   expect(read).toHaveBeenCalledExactlyOnceWith('Entry.md');
   expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'amadeus_read_note')?.payload.result).toBe('Online receipt');
+}, 12_000);
+
+function revisionCopyFixture() {
+  shouldSwitch = false;
+  const scope = { vaultId: 'work', libraryId: 'work', prefix: 'Amadeus/' };
+  const bytes = Buffer.from('online original');
+  const ticket = { seq: 1, fileId: 'file-id', kind: 'page' as const, hash: vaultHash(bytes), size: bytes.length, scope };
+  const write = vi.fn(async (_path: string, changed: Buffer) => ({ ...ticket, seq: 2, hash: vaultHash(changed), size: changed.length }));
+  work = {
+    scope, checkWriteScope: async () => {},
+    tree: async () => ({ cursor: 1, files: new Map([['Entry.md', ticket]]) }),
+    changes: async cursor => ({ cursor, paths: new Set(), reset: false }),
+    read: async () => ({ ...ticket, bytes }), write, remove: async () => {},
+  };
+  const root = join(home, 'vault-work', account.slice(0, 8), 'work', 'S');
+  const file = join(root, 'Entry.md');
+  firstCalls = [call('replace', 'write_file', { path: file, content: '' })];
+  const manager = startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id),
+    sessionHasActiveRun, Promise.resolve('workspace-store'));
+  return { root, file, write, manager };
+}
+
+it.each(['quota', 'user stop', 'workspace tool error'])('review 1: blocks automatic publication after %s', async ending => {
+  const { file, root, write, manager } = revisionCopyFixture();
+  if (ending === 'quota') quotaFixture = file;
+  if (ending === 'workspace tool error') firstCalls.push(call('invalid', 'write_file', { path: root, content: 'invalid' }));
+  const detach = subscribe(runId, event => {
+    if (ending === 'user stop' && event.type === 'tool_result' && event.payload.name === 'write_file') abortRun(runId, { byUser: true });
+  });
+  try {
+    await startTurn();
+    expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  } finally { detach(); }
+  expect(readFileSync(file, 'utf8')).toBe('');
+  const manifest = JSON.parse(readFileSync(`${root}.manifest.json`, 'utf8'));
+  expect(write).not.toHaveBeenCalled();
+  await manager.shutdown(Promise.resolve(), true);
+  expect(write).not.toHaveBeenCalled();
+  expect(readFileSync(file, 'utf8')).toBe('');
+  expect(manifest.automaticSaveBlocked).toBe(true);
+}, 12_000);
+
+it('review 1: freezes the copy when the turn-end stamp cannot be saved', async () => {
+  const { file, root, write, manager } = revisionCopyFixture();
+  const stamp = vi.spyOn(AmadeusWorkingCopy.prototype, 'markTurnEnded').mockRejectedValueOnce(new Error('Injected stamp failure'));
+  try {
+    await startTurn();
+    expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+    expect(write).toHaveBeenCalledOnce();
+    expect(manager.blocksOpen('S', root)).toBe(true);
+    await manager.shutdown(Promise.resolve(), true);
+    expect(readFileSync(file, 'utf8')).toBe('');
+    expect(write).toHaveBeenCalledOnce();
+  } finally { stamp.mockRestore(); }
+}, 12_000);
+
+it('review 4: keeps the online selection unavailable through an unreadable account without mounting the last local library', async () => {
+  shouldSwitch = false;
+  const amadeus = deps().brain.amadeus!;
+  amadeus.accountNamespace = () => undefined;
+  const localFile = join(local, 'Entry.md');
+  writeFileSync(localFile, 'local notes');
+  firstCalls = [call('no-fallback', 'write_file', { path: 'Entry.md', content: 'wrong library' })];
+  await startTurn({ cwd: local });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  expect(firstPayload!.messages.map(message => String(message.content)).join('\n')).not.toContain(local);
+  expect(readFileSync(localFile, 'utf8')).toBe('local notes');
+  expect(library).not.toHaveBeenCalled();
+  expect(pinAmadeusVault('fixture', amadeus).kind).toBe('none');
+  amadeus.accountNamespace = () => 'b'.repeat(64);
+  expect(pinAmadeusVault('fixture', amadeus).kind).toBe('local');
 }, 12_000);
 
 async function startTurn(config: Record<string, unknown> = {}, id = runId, locale?: string) {
@@ -279,12 +352,12 @@ it.each(['save', 'discard', 'interrupt'])('P-18: asks about the residue before m
     read: async () => ({ ...metadata, bytes: original }),
     write: saved, remove: async () => {},
   };
-  const previous = new AmadeusWorkingCopy(ref, work, 'S');
+  const previous = new AmadeusWorkingCopy(ref, work, 'S', undefined, [], undefined, 'workspace-store');
   await previous.prepare();
   const file = join(previous.root, 'Entry.md');
   writeFileSync(file, 'residue');
   await previous.close();
-  const lifecycle = startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), () => false);
+  const lifecycle = startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), () => false, Promise.resolve('workspace-store'));
   await lifecycle.ready();
 
   const messages: Array<{ question: string; options: string[]; allowFreeText: boolean }> = [];

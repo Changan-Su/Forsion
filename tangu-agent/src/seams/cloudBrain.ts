@@ -488,7 +488,8 @@ export interface AmadeusNotes {
 
 export interface AmadeusBrain extends AmadeusNotes {
   /** Account namespace for the credential used by this adapter. */
-  accountNamespace?(): string | null;
+  /** undefined means the selected account could not be read. */
+  accountNamespace?(): string | null | undefined;
   /** Bind notes to the authenticated library selection. */
   library?(ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal): Promise<AmadeusNotes | null>;
   /** 读默认日历 human/CALENDAR.db(对端 /api/agent/human/CALENDAR.db)。data=null = 还没有这个文件;legacy = 它的旧位置

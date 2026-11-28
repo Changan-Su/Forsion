@@ -1,7 +1,7 @@
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
-import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
+import { isPriorAmadeusCwd, scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import { randomUUID } from 'node:crypto';
 import { accountWorkspaceDir, bindAccount, claimSessionForCurrentAccount, currentAccountId, isMultiAccount, requireAccountId, runWithAccount } from '../core/accountScope.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
@@ -1817,6 +1817,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let amadeusWorkStartError: unknown;
   let amadeusWorkMayPublish = false;
   let amadeusWorkRejected = false;
+  const workLifecycle = amadeusWorkLifecycle();
   const workRecoveryNotices: string[] = [];
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
   const verifyNotes = amadeusVault?.kind === 'online'
@@ -2234,6 +2235,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let composedMessage = '';
   let finalTurnNoTools = false; // 收尾那一发请求没带工具头(步数用尽 / 重复工具失败的强制收尾)
   let refusedInRun = false; // 本 run 有过被拦下的一发(插话续跑后 safetyStopped 会复位,这个不复位):收尾时清流式帧
+  const canPublishAmadeusWork = () => amadeusWorkMayPublish && !amadeusWorkRejected && !refusedInRun && canAnswerWork();
   let safetyStopped = false; // 收尾那一发被模型的安全审核拦下(contracts/safetyStop.ts):终稿是固定文案,origin 记 refused
   let finalReasoning = '';
   // 在飞那次模型调用已流给用户的正文(尝试循环里 partialText 的影子)。成功收下 / 段切分回灌时清空;
@@ -2666,7 +2668,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     if (profile.capabilities.hostExec && !standIn && !isMultiAccount() &&
         !automationDraft && !inlineMemberDef && validVaultFileId(sessionId)) {
-      const lifecycle = amadeusWorkLifecycle();
+      const lifecycle = workLifecycle;
       await lifecycle?.recover(sessionId, amadeusVault?.kind === 'online' ? amadeusVault.ref : undefined, canAnswerWork() ? {
         signal: ac.signal,
         canAnswer: canAnswerWork,
@@ -2685,8 +2687,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         },
       } : undefined);
       if (execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
-        amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots);
-        const blocked = lifecycle?.blocksOpen(sessionId, amadeusWork.root);
+        const storage = await lifecycle?.sessionStorageId;
+        amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots,
+          undefined, storage);
+        const blocked = !!lifecycle && (!storage || lifecycle.blocksOpen(sessionId, amadeusWork.root));
         if (!blocked) lifecycle?.register(sessionId, amadeusWork.root, amadeusVault.ref);
         await amadeusWork.start(blocked).catch(error => { amadeusWorkStartError = error; });
       }
@@ -2817,7 +2821,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     专属文件夹之前:它随 cwd 变化(半稳定),且应当压过通用指引、但不越过用户本轮的话。
     //     仅 host —— 云端 sandbox 的 cwd 是临时工作区,没有用户的项目约定可读。
     //     分步读取(loadProjectDocSafe + wrapProjectDoc)是为了拿 sources/truncated 给 context 视图(H8)。
-    const projectDocInfo = execMode === 'host' && ps.hostWorkspace ? loadProjectDocSafe(cwd) : null;
+    const hasHostWorkspace = execMode === 'host' && ps.hostWorkspace && !isPriorAmadeusCwd(cwd, amadeusVault);
+    const projectDocInfo = hasHostWorkspace ? loadProjectDocSafe(cwd) : null;
     if (projectDocInfo) systemParts.push(wrapProjectDoc(projectDocInfo));
     ctxMark('project');
     // 5) 你的专属文件夹(仅 host:agent 有文件读写工具、能访问绝对路径;云端 sandbox 文件夹不可达 → 不注入)。
@@ -3053,7 +3058,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //     chat(hostWorkspace=false)不注入:D11 形态(ii)下这是用户真实磁盘的文件名。
     // ponytail:探针只认契约里的 6 个系统段 → system:cwd 一路盖到系统消息末尾(清单 + 日程 + 插件 + hooks + 计划模式)。
     segAt('system:cwd');
-    if (execMode === 'host' && ps.hostWorkspace && !standInSearchDenied(standIn, cwd || process.cwd())) { // 分身:工作目录底下包着读不了的就不列
+    if (hasHostWorkspace && !standInSearchDenied(standIn, cwd || process.cwd())) { // 分身:工作目录底下包着读不了的就不列
       try {
         const listing = await listFilesLocal(cwd || process.cwd(), '/');
         if (listing && listing !== '(empty directory)') {
@@ -5179,7 +5184,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
 
     for (const notice of workRecoveryNotices) appendFinal(notice);
-    if (amadeusWork?.used && amadeusWorkMayPublish && !amadeusWorkRejected && !refusedInRun && !ac.signal.aborted && !effectiveRemote({ runId, remote })) {
+    if (amadeusWork?.used && canPublishAmadeusWork()) {
       try {
         const notice = await amadeusWork.finish(count => confirmWorkDelete(count, amadeusVault?.kind === 'online' ? amadeusVault.ref.name : ''));
         appendFinal(amadeusWorkNotice(notice, zh));
@@ -5351,7 +5356,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg }).catch(() => {});
   } finally {
-    await amadeusWork?.markTurnEnded(Date.now(), amadeusWorkRejected || refusedInRun || !!effectiveRemote({ runId, remote })).catch(() => {});
+    if (amadeusWork) {
+      const copy = amadeusWork;
+      await copy.markTurnEnded(Date.now(), !doneRecorded || !canPublishAmadeusWork())
+        .catch(() => workLifecycle?.freeze(copy.root));
+    }
     await amadeusWork?.close().catch(() => {});
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
     if (ac.signal.aborted) stopRunHandoffs(runId);

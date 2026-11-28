@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, type Stats } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -11,6 +11,7 @@ import { conflictCopyName } from '../contracts/agentSyncRules.js';
 import { mergeText3With } from '../contracts/contentMerge.js';
 import { parseOnlineVaultRef, readAmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
 import { tanguHome } from '../core/tanguHome.js';
+import { restoreTrashItems, trashDir, type TrashEntry } from './trash.js';
 import {
   isVaultSeq, readVaultText, validVaultFileId, validLocalVaultPath, vaultFileKind, vaultHash, vaultScopeKey,
   VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, type VaultWriteGuard, type VaultFileData, type VaultFileTicket, type VaultWorkRemote,
@@ -29,6 +30,15 @@ interface Manifest {
   pendingDelete?: boolean;
   automaticSaveBlocked?: boolean;
   keptPaths?: string[];
+  renameSources?: string[];
+  sessionStorage?: string;
+  turnInProgress?: boolean;
+  restoring?: boolean;
+  cleanup?: { phase: 'isolate' | 'purge' | 'restore' | 'hold'; files: Array<[string, string]> };
+}
+export interface WorkSnapshot {
+  files: Map<string, string>;
+  changes: Map<string, string | null>;
 }
 export interface WorkResult {
   conflicts: Array<{ path: string; copy?: string }>;
@@ -121,10 +131,10 @@ async function checkedPath(root: string, relative: string, createParents = false
   return file;
 }
 
-async function atomicWrite(file: string, bytes: Buffer | string) {
+async function atomicWrite(file: string, bytes: Buffer | string, flush = false) {
   const temp = path.join(path.dirname(file), `.vault-work-${randomUUID()}.tmp`);
   try {
-    await fs.writeFile(temp, bytes, { flag: 'wx', mode: 0o600 });
+    await fs.writeFile(temp, bytes, { flag: 'wx', mode: 0o600, flush });
     await fs.rename(temp, file);
   } finally {
     await fs.rm(temp, { force: true });
@@ -140,12 +150,20 @@ async function readRegular(file: string) {
   } finally { await handle.close(); }
 }
 
-async function scan(root: string, signal?: AbortSignal) {
+function sameScanStat(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.nlink === b.nlink &&
+    a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
+}
+
+async function scan(root: string, signal?: AbortSignal, recheck = false) {
   const files = new Map<string, string>();
   const spellings = new Set<string>();
+  const inspected: Array<[string, Stats]> = [];
   let total = 0;
   async function walk(dir: string, prefix = '') {
-    if (!(await fs.lstat(dir)).isDirectory()) throw new Error('The Amadeus working copy is unavailable');
+    const directory = await fs.lstat(dir);
+    if (!directory.isDirectory()) throw new Error('The Amadeus working copy is unavailable');
+    if (recheck) inspected.push([dir, directory]);
     for (const name of await fs.readdir(dir)) {
       signal?.throwIfAborted();
       const rel = prefix + name;
@@ -169,15 +187,20 @@ async function scan(root: string, signal?: AbortSignal) {
           const hash = createHash('sha256');
           for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk);
           const final = await fs.lstat(abs);
-          if (final.ino !== actual.ino || final.size !== actual.size || final.mtimeMs !== actual.mtimeMs || final.ctimeMs !== actual.ctimeMs) {
+          if (!sameScanStat(final, actual)) {
             throw new Error('The Amadeus working copy changed while scanning');
           }
+          if (recheck) inspected.push([abs, final]);
           files.set(nfc, hash.digest('hex'));
         } finally { await handle.close(); }
       }
     }
   }
   await walk(root);
+  for (const [file, stat] of inspected) {
+    signal?.throwIfAborted();
+    if (!sameScanStat(stat, await fs.lstat(file))) throw new Error('The isolated Amadeus working copy changed while scanning');
+  }
   return files;
 }
 
@@ -197,8 +220,17 @@ function parseManifest(text: string): Manifest {
       (m.recoverySince !== undefined && !isVaultSeq(m.recoverySince)) ||
       (m.pendingDelete !== undefined && typeof m.pendingDelete !== 'boolean') ||
       (m.automaticSaveBlocked !== undefined && typeof m.automaticSaveBlocked !== 'boolean') ||
+      (m.turnInProgress !== undefined && typeof m.turnInProgress !== 'boolean') ||
+      (m.restoring !== undefined && typeof m.restoring !== 'boolean') ||
+      (m.sessionStorage !== undefined && !validVaultFileId(m.sessionStorage)) ||
+      (m.renameSources !== undefined && (!Array.isArray(m.renameSources) || !m.renameSources.every((p: unknown) => validLocalVaultPath(p)))) ||
       (m.keptPaths !== undefined && (!Array.isArray(m.keptPaths) || !m.keptPaths.every((p: unknown) => validLocalVaultPath(p))))) {
     throw new Error('Invalid Amadeus working copy lifecycle state');
+  }
+  if (m.cleanup !== undefined && (!m.cleanup || !['isolate', 'purge', 'restore', 'hold'].includes(m.cleanup.phase) ||
+      !Array.isArray(m.cleanup.files) || !m.cleanup.files.every((file: unknown) => Array.isArray(file) && file.length === 2 &&
+        validLocalVaultPath(file[0]) && typeof file[1] === 'string' && /^[a-f0-9]{64}$/.test(file[1])))) {
+    throw new Error('Invalid Amadeus cleanup state');
   }
   if (m.ref !== undefined) {
     m.ref = parseOnlineVaultRef(m.ref);
@@ -226,16 +258,16 @@ async function checkWorkPath(root: string): Promise<void> {
   }
 }
 
-function checkLocalRoots(root: string, account: string, registeredRoots: readonly string[] = []) {
+function checkLocalRoots(root: string, account: string, registeredRoots: readonly string[] = [], paths = [root]) {
   const registeredNow = process.env.FORSION_AMADEUS_CONFIG
     ? readAmadeusVault(() => account).registeredRoots
     : [];
   if (!registeredNow) throw new Error('The local Amadeus library registry is unavailable.');
   const area = canonicalFuturePath(vaultWorkDirectory());
-  const copy = canonicalFuturePath(root);
+  const targets = paths.map(canonicalFuturePath);
   if ([...registeredRoots, ...registeredNow].some(local => {
     const real = canonicalFuturePath(local);
-    return pathWithin(area, real) || pathWithin(copy, real) || pathWithin(real, copy);
+    return pathWithin(area, real) || targets.some(target => pathWithin(target, real) || pathWithin(real, target));
   })) throw new Error('The Amadeus working copy overlaps a registered local library.');
 }
 
@@ -243,32 +275,97 @@ export class StoredAmadeusWork {
   readonly sessionId: string;
   readonly manifestFile: string;
   readonly bases: string;
+  readonly isolated: string;
   constructor(readonly root: string, readonly manifest: Manifest) {
     this.sessionId = path.basename(root);
     this.manifestFile = `${root}.manifest.json`;
     this.bases = `${root}.bases`;
+    this.isolated = `${root}.cleanup`;
     if (manifest.ref && vaultWorkRoot(manifest.ref, this.sessionId) !== root) throw new Error('Invalid Amadeus copy directory');
     if (path.basename(path.dirname(path.dirname(root))) !== manifest.account.slice(0, 8)) throw new Error('Invalid Amadeus copy account');
   }
 
-  save() { return atomicWrite(this.manifestFile, JSON.stringify(this.manifest)); }
+  save() { return atomicWrite(this.manifestFile, JSON.stringify(this.manifest), !!this.manifest.cleanup); }
 
-  async changes(signal?: AbortSignal) {
+  async changes(signal?: AbortSignal): Promise<WorkSnapshot> {
     const files = await scan(this.root, signal);
-    const paths = [...new Set([...files.keys(), ...Object.keys(this.manifest.files)])]
-      .filter(rel => files.get(rel) !== this.manifest.files[rel]?.hash);
-    return { files, paths };
+    const changes = new Map<string, string | null>();
+    for (const rel of new Set([...files.keys(), ...Object.keys(this.manifest.files)])) {
+      const hash = files.get(rel);
+      if (hash !== this.manifest.files[rel]?.hash) changes.set(rel, hash ?? null);
+    }
+    return { files, changes };
   }
 
-  async discard(signal: AbortSignal, allowChanges = false) {
-    checkLocalRoots(this.root, this.manifest.account);
-    if (!allowChanges && (await this.changes(signal)).paths.length) {
-      throw new Error('The Amadeus working copy changed before removal.');
-    }
+  checkRemovalPaths() {
+    checkLocalRoots(this.root, this.manifest.account, [], [this.root, this.manifestFile, this.bases, this.isolated]);
+  }
+
+  async discard(signal: AbortSignal, approved?: WorkSnapshot): Promise<boolean> {
+    this.checkRemovalPaths();
     signal.throwIfAborted();
-    await fs.rm(this.root, { recursive: true });
-    await fs.rm(this.bases, { recursive: true, force: true });
-    await fs.rm(this.manifestFile);
+    const files = approved ? [...approved.files] : Object.entries(this.manifest.files).map(([rel, file]): [string, string] => [rel, file.hash]);
+    this.manifest.cleanup = { phase: 'isolate', files };
+    await this.save();
+    return this.resumeCleanup(signal);
+  }
+
+  /** A persisted cleanup is resumed before inventory ever compares the active path to cloud tickets. */
+  async resumeCleanup(signal: AbortSignal): Promise<boolean> {
+    const cleanup = this.manifest.cleanup;
+    if (!cleanup) return false;
+    this.checkRemovalPaths();
+    signal.throwIfAborted();
+    const [active, isolated] = await Promise.all([statIfPresent(this.root), statIfPresent(this.isolated)]);
+    let isolatedPresent = !!isolated;
+    if ((active && !active.isDirectory()) || (isolated && !isolated.isDirectory()) ||
+        (active && isolated) || cleanup.phase === 'hold') {
+      throw new Error('The isolated Amadeus working copy was kept for recovery.');
+    }
+    if (cleanup.phase === 'isolate') {
+      if (active) {
+        this.checkRemovalPaths();
+        signal.throwIfAborted();
+        await fs.rename(this.root, this.isolated);
+        isolatedPresent = true;
+      } else if (!isolated) throw new Error('The Amadeus cleanup directory is unavailable.');
+    }
+    if (cleanup.phase === 'isolate' || cleanup.phase === 'purge') {
+      const actual = isolatedPresent ? await scan(this.isolated, signal, true) : new Map<string, string>();
+      const expected = new Map(cleanup.files);
+      const changed = [...actual].some(([rel, hash]) => expected.get(rel) !== hash) ||
+        (cleanup.phase === 'isolate' && actual.size !== expected.size);
+      if (changed || (cleanup.phase === 'purge' && active)) {
+        cleanup.phase = cleanup.phase === 'isolate' ? 'restore' : 'hold';
+        this.manifest.recoverySince ??= Date.now();
+        await this.save();
+      } else {
+        if (cleanup.phase === 'isolate') {
+          cleanup.phase = 'purge';
+          await this.save();
+        }
+        this.checkRemovalPaths();
+        signal.throwIfAborted();
+        if (await statIfPresent(this.root)) throw new Error('The Amadeus work path was recreated during cleanup.');
+        await fs.rm(this.isolated, { recursive: true, force: true });
+        this.checkRemovalPaths();
+        signal.throwIfAborted();
+        await fs.rm(this.bases, { recursive: true, force: true });
+        this.checkRemovalPaths();
+        await fs.rm(this.manifestFile);
+        return true;
+      }
+    }
+    if (cleanup.phase !== 'restore') throw new Error('The isolated Amadeus working copy was kept for recovery.');
+    this.checkRemovalPaths();
+    signal.throwIfAborted();
+    if (await statIfPresent(this.isolated)) {
+      if (await statIfPresent(this.root)) throw new Error('The Amadeus work path is occupied.');
+      await fs.rename(this.isolated, this.root);
+    } else if (!(await statIfPresent(this.root))?.isDirectory()) throw new Error('The Amadeus cleanup directory is unavailable.');
+    delete this.manifest.cleanup;
+    await this.save();
+    return false;
   }
 }
 
@@ -276,31 +373,106 @@ export class StoredAmadeusWork {
 export async function withStoredAmadeusWork<T>(root: string, signal: AbortSignal, task: (copy: StoredAmadeusWork) => Promise<T>) {
   signal.throwIfAborted();
   await checkWorkPath(root);
-  if (!(await statIfPresent(root))?.isDirectory() || !(await statIfPresent(`${root}.manifest.json`))?.isFile()) return;
+  if (!(await statIfPresent(`${root}.manifest.json`))?.isFile()) return;
   const unlock = await lockFile(`${root}.lock`);
   try {
     signal.throwIfAborted();
     const manifest = parseManifest((await readRegular(`${root}.manifest.json`)).toString('utf8'));
     checkLocalRoots(root, manifest.account);
-    return await task(new StoredAmadeusWork(root, manifest));
+    if (manifest.restoring) throw new Error('The Amadeus working copy is still being restored.');
+    const copy = new StoredAmadeusWork(root, manifest);
+    if (await copy.resumeCleanup(signal)) return;
+    if (!(await statIfPresent(root))?.isDirectory()) throw new Error('The Amadeus working copy directory is unavailable.');
+    return await task(copy);
   } finally { await unlock(); }
 }
 
-export async function listStoredAmadeusRoots(): Promise<string[]> {
+export async function listStoredAmadeusRoots(): Promise<{ roots: Set<string>; unreadable: Set<string> }> {
   const area = path.resolve(vaultWorkDirectory());
-  if (!(await statIfPresent(area))?.isDirectory()) return [];
-  const roots: string[] = [];
-  for (const account of await fs.readdir(area, { withFileTypes: true })) {
+  const roots = new Set<string>();
+  const unreadable = new Set<string>();
+  const entries = async (dir: string) => {
+    try {
+      const stat = await statIfPresent(dir);
+      if (!stat) return [];
+      if (!stat.isDirectory()) throw new Error('Invalid Amadeus working copy directory');
+      return await fs.readdir(dir, { withFileTypes: true });
+    }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') unreadable.add(dir);
+      return [];
+    }
+  };
+  for (const account of await entries(area)) {
     if (!account.isDirectory() || !/^[a-f0-9]{8}$/.test(account.name)) continue;
-    for (const library of await fs.readdir(path.join(area, account.name), { withFileTypes: true })) {
+    for (const library of await entries(path.join(area, account.name))) {
       if (!library.isDirectory() || !/^[A-Za-z0-9_-]{1,73}$/.test(library.name)) continue;
       const dir = path.join(area, account.name, library.name);
-      for (const copy of await fs.readdir(dir, { withFileTypes: true })) {
-        if (copy.isDirectory() && validVaultFileId(copy.name)) roots.push(path.join(dir, copy.name));
+      for (const copy of await entries(dir)) {
+        if (copy.isDirectory() && validVaultFileId(copy.name)) roots.add(path.join(dir, copy.name));
+        const manifest = /^([A-Za-z0-9_-]{1,64})\.manifest\.json$/.exec(copy.name);
+        if (manifest && copy.isFile()) roots.add(path.join(dir, manifest[1]));
       }
     }
   }
-  return roots;
+  return { roots, unreadable };
+}
+
+export async function storedAmadeusWorkAbsent(root: string): Promise<boolean> {
+  await checkWorkPath(root);
+  const paths = [root, `${root}.manifest.json`, `${root}.cleanup`];
+  return !(await Promise.all(paths.map(statIfPresent))).some(Boolean);
+}
+
+export function trashedAmadeusWorkRoot(entry: TrashEntry): string | undefined {
+  if (entry.kind !== 'file') return;
+  const area = path.resolve(vaultWorkDirectory());
+  const root = entry.extra?.amadeusWork ?? entry.items[0]?.from;
+  if (typeof root !== 'string' || path.resolve(root) !== root) return;
+  const [account, library, session, ...extra] = path.relative(area, root).split(path.sep);
+  if (!/^[a-f0-9]{8}$/.test(account) || !/^[A-Za-z0-9_-]{1,73}$/.test(library) ||
+      !validVaultFileId(session) || extra.length) return;
+  const sources = new Set(entry.items.map(item => item.from));
+  if (!sources.has(root) || !sources.has(`${root}.manifest.json`) ||
+      [...sources].some(file => ![root, `${root}.manifest.json`, `${root}.bases`].includes(file))) return;
+  return root;
+}
+
+export async function restoreStoredAmadeusWork(entry: TrashEntry) {
+  const root = trashedAmadeusWorkRoot(entry);
+  if (!root) throw new Error('Invalid Amadeus working copy trash entry.');
+  await checkWorkPath(root);
+  await fs.mkdir(path.dirname(root), { recursive: true, mode: 0o700 });
+  const unlock = await lockFile(`${root}.lock`);
+  try {
+    if (await statIfPresent(`${root}.cleanup`)) throw new Error('The Amadeus work path has an isolated copy.');
+    const item = entry.items.find(item => item.from === `${root}.manifest.json`)!;
+    const trash = path.join(trashDir(), entry.id);
+    for (const item of entry.items) {
+      if (!/^items\/\d+$/.test(item.stored) || (item.placed && item.placed !== item.from)) {
+        throw new Error('Invalid Amadeus working copy restore path.');
+      }
+      const target = await statIfPresent(item.from);
+      if (target && item.placed !== item.from) {
+        throw Object.assign(new Error('The Amadeus work path is occupied.'), { code: 'amadeus_work_restore_occupied' });
+      }
+      if (!target && !await statIfPresent(path.join(trash, item.stored))) throw new Error('A working copy trash item is unavailable.');
+    }
+    const manifestPath = item.placed || path.join(trash, item.stored);
+    const manifest = parseManifest((await readRegular(manifestPath)).toString('utf8'));
+    if (manifest.cleanup) throw new Error('The Amadeus working copy has interrupted cleanup.');
+    const copy = new StoredAmadeusWork(root, manifest);
+    copy.checkRemovalPaths();
+    manifest.restoring = true;
+    await atomicWrite(manifestPath, JSON.stringify(manifest));
+    const placed = await restoreTrashItems(entry, async paths => {
+      if (entry.items.some(item => paths.get(item.from) !== item.from)) throw new Error('An Amadeus restore path changed.');
+      manifest.recoverySince = Date.now();
+      delete manifest.restoring;
+      await copy.save();
+    }, true);
+    return { placed, root, sessionId: copy.sessionId };
+  } finally { await unlock(); }
 }
 
 /** A reorder or an identity/schema change cannot be preserved by the shared merge's ordering policy. */
@@ -335,6 +507,7 @@ export class AmadeusWorkingCopy {
   readonly #remote: VaultWorkRemote;
   readonly #signal?: AbortSignal;
   readonly #checkMaintenanceScope?: () => Promise<void>;
+  readonly #sessionStorage?: string;
   #manifest?: Manifest;
   #opening?: Promise<void>;
   #ready?: Promise<void>;
@@ -348,7 +521,7 @@ export class AmadeusWorkingCopy {
   #noteSaved = false;
 
   constructor(ref: OnlineVaultRef, remote: VaultWorkRemote, sessionId: string, signal?: AbortSignal, registeredRoots: readonly string[] = [],
-    checkMaintenanceScope?: () => Promise<void>) {
+    checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string) {
     if (!validVaultFileId(sessionId) || !validVaultFileId(ref.vaultId) ||
         !/^[a-f0-9]{64}$/.test(ref.account)) throw new Error('Invalid Amadeus working copy scope');
     this.root = vaultWorkRoot(ref, sessionId);
@@ -359,6 +532,7 @@ export class AmadeusWorkingCopy {
     this.#signal = signal;
     this.#registeredRoots = registeredRoots;
     this.#checkMaintenanceScope = checkMaintenanceScope;
+    this.#sessionStorage = sessionStorage;
   }
 
   /** Refresh existing copies at the start of each turn. The first download is lazy. */
@@ -389,13 +563,16 @@ export class AmadeusWorkingCopy {
     this.#manifest.lastActiveAt = at;
     this.#manifest.ref ??= this.#ref;
     if (blockAutomaticSave) this.#manifest.automaticSaveBlocked = true;
+    delete this.#manifest.turnInProgress;
     await this.#save();
   }
 
   get used(): boolean { return !!this.#before; }
   get retainedPaths(): string[] { return [...this.#carried].sort(); }
 
-  #checkLocalRoots() { checkLocalRoots(this.root, this.#ref.account, this.#registeredRoots); }
+  #checkLocalRoots() {
+    checkLocalRoots(this.root, this.#ref.account, this.#registeredRoots, [this.root, this.#manifestFile, this.#bases]);
+  }
 
   async #lockCopy() {
     this.#checkLocalRoots();
@@ -411,13 +588,15 @@ export class AmadeusWorkingCopy {
     this.#checkLocalRoots();
     await checkWorkPath(this.root);
     const [manifest, root] = await Promise.all([statIfPresent(this.#manifestFile), statIfPresent(this.root)]);
+    if (await statIfPresent(`${this.root}.cleanup`)) throw new Error('The Amadeus working copy is being cleaned up.');
     if (!manifest && !root) return;
     if (!manifest?.isFile() || !root?.isDirectory()) throw new Error('Incomplete Amadeus working copy. Its files were kept.');
     await this.#lockCopy();
     const m = parseManifest((await readRegular(this.#manifestFile)).toString('utf8'));
     if (m.account !== this.#ref.account || m.libraryId !== this.#ref.libraryId ||
+        (m.sessionStorage !== undefined && m.sessionStorage !== this.#sessionStorage) ||
         (m.ref && vaultWorkRoot(m.ref, path.basename(this.root)) !== this.root)) throw new Error('Invalid Amadeus working copy identity');
-    if (m.recoverySince !== undefined) throw new Error('The Amadeus working copy is awaiting recovery.');
+    if (m.recoverySince !== undefined || m.cleanup || m.restoring) throw new Error('The Amadeus working copy is awaiting recovery.');
     this.#manifest = m;
     await this.#refresh();
     this.#rememberCarried(await scan(this.root, this.#signal));
@@ -434,6 +613,9 @@ export class AmadeusWorkingCopy {
     this.#before = await scan(this.root, this.#signal);
     this.#rememberCarried(this.#before);
     this.#expected = new Map(this.#before);
+    // A crash or failed end-of-turn stamp cannot make unapproved bytes eligible for automatic publication.
+    this.#manifest!.turnInProgress = true;
+    await this.#save();
   }
 
   #rememberCarried(files: Map<string, string>) {
@@ -565,6 +747,7 @@ export class AmadeusWorkingCopy {
     this.#manifest = {
       account: this.#ref.account, libraryId: this.#ref.libraryId, location: vaultScopeKey(this.#remote.scope),
       cursor, pulledAt: Date.now(), files: Object.create(null), ref: this.#ref,
+      sessionStorage: this.#sessionStorage, renameSources: [],
     };
     try {
       const spellings = new Set<string>();
@@ -729,26 +912,39 @@ export class AmadeusWorkingCopy {
   }
 
   /** Commit a locked snapshot against its persisted tickets, without pulling or refreshing it first. */
-  async finishStored(copy: StoredAmadeusWork, confirm: ConfirmDelete): Promise<WorkResult> {
+  async finishStored(copy: StoredAmadeusWork, snapshot: WorkSnapshot, confirm: ConfirmDelete): Promise<WorkResult> {
     const m = copy.manifest;
     if (copy.root !== this.root || m.account !== this.#ref.account || m.libraryId !== this.#ref.libraryId) {
       throw new VaultWorkScopeChangedError();
     }
     this.#manifest = m;
-    const { files, paths } = await copy.changes(this.#signal);
+    const { files, changes } = snapshot;
     const result: WorkResult = { conflicts: [], pending: [], retained: [] };
-    const kept = new Set(m.keptPaths);
-    // Older manifests may already have recorded the new path of a rename.
-    // With no move receipt, identical content is insufficient to delete the original.
-    const publishedHashes = new Set([...files].filter(([rel, hash]) => m.files[rel]?.hash === hash).map(([, hash]) => hash));
-    for (const rel of paths) {
-      if (!files.has(rel) && m.files[rel] && publishedHashes.has(m.files[rel].hash)) kept.add(rel);
+    const kept = new Set([...(m.keptPaths ?? []), ...(m.renameSources ?? []).filter(rel => changes.get(rel) === null)]);
+    if (m.renameSources === undefined) {
+      // Only old copies lack rename provenance. An ambiguous hash is an ordinary deletion.
+      const published = new Map<string, number>();
+      const missing = new Map<string, number>();
+      for (const [rel, hash] of files) {
+        if (m.files[rel]?.hash === hash) published.set(hash, (published.get(hash) ?? 0) + 1);
+      }
+      for (const [rel, hash] of changes) {
+        if (hash !== null || !m.files[rel]) continue;
+        const base = m.files[rel].hash;
+        missing.set(base, (missing.get(base) ?? 0) + 1);
+      }
+      for (const [rel, hash] of changes) {
+        if (hash === null && m.files[rel] && missing.get(m.files[rel].hash) === 1 && published.get(m.files[rel].hash) === 1) kept.add(rel);
+      }
     }
-    const differences = new Set(paths);
-    const changed = [...files].filter(([rel]) => differences.has(rel) && !kept.has(rel));
-    const removed = paths.filter(rel => !files.has(rel) && !kept.has(rel));
-    result.retained = paths.filter(rel => kept.has(rel));
-    return this.#publish(result, changed, removed, confirm);
+    const changed: Array<[string, string]> = [];
+    const removed: string[] = [];
+    for (const [rel, hash] of changes) {
+      if (kept.has(rel)) result.retained.push(rel);
+      else if (hash === null) removed.push(rel);
+      else changed.push([rel, hash]);
+    }
+    return this.#publish(result, changed, removed, confirm, true);
   }
 
   async #keepPaths(paths: string[]) {
@@ -758,7 +954,7 @@ export class AmadeusWorkingCopy {
     await this.#save();
   }
 
-  async #publish(result: WorkResult, changed: Array<[string, string]>, removed: string[], confirm: ConfirmDelete): Promise<WorkResult> {
+  async #publish(result: WorkResult, changed: Array<[string, string]>, removed: string[], confirm: ConfirmDelete, stored = false): Promise<WorkResult> {
     const m = this.#manifest!;
     const addedByHash = new Map<string, string[]>();
     for (const [rel, hash] of changed) {
@@ -805,7 +1001,13 @@ export class AmadeusWorkingCopy {
       m.pendingDelete = true;
       await this.#save();
     }
-    await this.#keepPaths([...renameSources]);
+    if (renameSources.size) {
+      if (m.renameSources === undefined) await this.#keepPaths([...renameSources]);
+      else {
+        m.renameSources = [...new Set([...m.renameSources, ...renameSources])];
+        await this.#save();
+      }
+    }
     const confirmedRenameSources = new Set<string>();
     for (const [rel, hash] of changed) {
       try {
@@ -824,7 +1026,7 @@ export class AmadeusWorkingCopy {
         }
       } catch (error) {
         result.pending.push(rel);
-        if (error instanceof LocalWorkRace) {
+        if (error instanceof LocalWorkRace && !stored) {
           await this.#keepPaths([rel]);
           await this.#keepLocalConflict(rel, result);
         }
@@ -864,12 +1066,13 @@ export class AmadeusWorkingCopy {
     for (const rel of deletions) {
       try {
         this.#signal?.throwIfAborted();
+        await this.#assertLocal(rel, undefined);
         await this.#queued(() => this.#remote.remove(rel, m.files[rel], decision === 'approve', this.#guard(rel)));
         delete m.files[rel];
         await this.#save();
       } catch (error) {
         result.pending.push(rel);
-        if (error instanceof LocalWorkRace) {
+        if (error instanceof LocalWorkRace && !stored) {
           await this.#keepPaths([rel]);
           await this.#keepLocalConflict(rel, result);
         }
