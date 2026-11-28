@@ -78,7 +78,8 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { homeTarget, useComposerRef } from '../services/engine/targets'
+import { homeTarget, targetForSession, useComposerRef } from '../services/engine/targets'
+import { useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 import './chat2/chat2.css'
@@ -299,6 +300,9 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [refDrop, setRefDrop] = useState(false) // 工作区条目拖到聊天区上方(整块高亮)
   const childSession = useChildChat((state) => activeId ? state.sessions[activeId] : undefined)
   const activeSession = s.activeSession || childSession
+  // `/` 技能选择器:本地项目会话再叠上那个项目的技能(.claude/skills 等),按这个会话单独拉,不写回全局 skillsList
+  const skillTarget = useMemo(() => (activeId && activeSession?.project_path ? targetForSession(activeId) : null), [activeId, activeSession?.project_path])
+  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillTarget && activeId ? { sessionId: activeId } : null, s.skillsList)
   const activeModel = (s.modelsResp?.models || []).find((m) => m.id === (activeSession?.model_id || s.cfg.modelId || s.modelsResp?.defaultModelId || '')) || null
   // 切模型后 SSE 重放会把 setSessionModel 清掉的旧 context_info 复活——事件带的 modelId 与当前
   // 会话模型不一致就视同没有(老引擎事件不带 modelId → 放行,保持兼容)
@@ -1202,7 +1206,8 @@ export function ChatView({ leaf, params }: ViewProps) {
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }
           }}
-          skills={s.skillsList}
+          skills={composerSkills}
+          onSkillsWanted={refreshComposerSkills}
           agents={s.agentDefs}
           // 拍板 ⑪:对话中可切 Agent,入口先放模式切换菜单;群聊态 / 私聊(钉死)/ 引擎会话不给。
           onAgentSwitch={!params.childSurface && activeId && hasMessages && !mvCfg.groupChat && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.teamSlug && !mvCfg.engineId ? (slug) => s.selectSessionAgent(slug, activeId) : undefined}

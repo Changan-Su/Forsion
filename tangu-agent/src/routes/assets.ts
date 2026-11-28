@@ -1,7 +1,9 @@
 /**
  * 技能 / 工具目录(桌面技能·工具面板;handler 自带 authMiddleware)。
- *   GET /agent/skills → { skills: [{ id, name, description, icon?, category? }] }
+ *   GET /agent/skills?agentSlug=&sessionId=|projectPath= → { skills: [{ id, name, description, icon?, category? }] }
  *       brain.assets.listSkills 未实现(旧版云端)/上游 404 → 空列表优雅降级。
+ *       sessionId / projectPath(11-28,输入框 `/`):再叠上那个项目的技能(.claude/skills 等),与 run 里看到的同一份;
+ *       目录只认本人会话行上的,解析不出来就是全局清单(services/projectSkillScope.ts)。
  *   GET /agent/tools  → { builtins: [{ name, description, mode }], custom: [{ id, name, description, executor }],
  *                         mcp: [{ server, transport, status, error, tools }] }
  *       builtins = 本 profile 在 sandbox/host 两种形态下可见工具的并集(mode 标注归属);
@@ -15,7 +17,8 @@ import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegist
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 
-import { runWithAgentSlug } from '../seams/runContext.js';
+import { runWithAgentSlug, runWithRunCwd } from '../seams/runContext.js';
+import { projectSkillScopeDir } from '../services/projectSkillScope.js';
 import { isValidSlug } from '../agents/agentRegistry.js';
 import { listSharedAgentSkills } from '../skills/localSkills.js';
 import {
@@ -123,7 +126,11 @@ router.get('/agent/skills', authMiddleware, async (req: AuthRequest, res) => {
     let skills: any[] = [];
     if (listSkills) {
       // forUser:进程内实现按其过滤(全局 ∪ 本人上传);httpBrain 由 token 隐含、忽略该字段。
-      const load = () => listSkills({ visibleOnly: true, forUser: req.user!.userId });
+      const projectDir = await projectSkillScopeDir({
+        userId: req.user!.userId, sessionId: req.query.sessionId, projectPath: req.query.projectPath, remote: !!parseRemoteOrigin(req.headers),
+      }).catch(() => null);
+      const base = () => listSkills({ visibleOnly: true, forUser: req.user!.userId });
+      const load = projectDir ? () => runWithRunCwd(projectDir, base) : base;
       skills = (await (slug ? runWithAgentSlug(slug, load, slug) : load()).catch(() => [])) || [];
     }
     // Agent 档案的「自选技能」也要看得到自动模式会借用的共享池，否则从自动切到自选时
