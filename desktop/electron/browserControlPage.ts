@@ -25,7 +25,7 @@ export function browserControlPage(args: { action: string; state: string; ref?: 
     world.browserControlState = undefined
     const target = stored?.state === args.state && /^e[1-9]\d*$/.test(args.ref ?? '') ? stored.elements[Number(args.ref!.slice(1)) - 1] : undefined
     const el = target?.el
-    if (!(el instanceof HTMLElement) || !el.isConnected || !visible(el) || disabled(el) || target.identity !== identity(el)) {
+    if (!(el instanceof HTMLElement) || !el.isConnected || !visible(el) || disabled(el) || target?.identity !== identity(el)) {
       return { error: 'This control changed. Observe the same tab again.' }
     }
     if (sensitive(el) || /\b(place (?:your )?order|pay now|buy now|submit order|confirm (?:your )?(?:order|payment)|complete (?:order|purchase))\b/i.test(label(el))) return { handoff: true }
