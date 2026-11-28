@@ -724,8 +724,20 @@ export const fetchProviderModels = (
     signal,
   }, { timeoutMs: 30000 }).then((r) => r.models)
 
-export const listSkills = (t: EngineTarget, agentSlug?: string) =>
-  request<{ skills: SkillInfo[] }>(t, `/agent/skills${agentSlug ? `?agentSlug=${encodeURIComponent(agentSlug)}` : ''}`).then((r) => r.skills)
+/** 叠上某个项目的技能(输入框 `/`):已有会话给 sessionId;新对话页还没有会话给 projectPath(引擎只认本人会话行上出现过的项目)。 */
+export type SkillListScope = { sessionId?: string; projectPath?: string }
+
+export function skillsListPath(agentSlug?: string, scope?: SkillListScope): string {
+  const q = new URLSearchParams()
+  if (agentSlug) q.set('agentSlug', agentSlug)
+  if (scope?.sessionId) q.set('sessionId', scope.sessionId)
+  else if (scope?.projectPath) q.set('projectPath', scope.projectPath)
+  const qs = q.toString()
+  return `/agent/skills${qs ? `?${qs}` : ''}`
+}
+
+export const listSkills = (t: EngineTarget, agentSlug?: string, scope?: SkillListScope) =>
+  request<{ skills: SkillInfo[] }>(t, skillsListPath(agentSlug, scope)).then((r) => r.skills)
 
 /** Host skill catalog: every physical user/agent copy, including shadowed versions. */
 export const listSkillCatalog = (t: EngineTarget, agentSlug?: string) =>

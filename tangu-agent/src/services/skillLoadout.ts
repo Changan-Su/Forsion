@@ -76,7 +76,7 @@ export async function loadSkillLoadout(
     for (const s of skills) {
       const description = String(s.description || '').trim();
       if ((String(s.content || '').trim() || description) && !userInvokedOnly(s)) deferredSkills.push({ id: s.id, name: s.name, description });
-      if (s.content) void materializeSkill(userId, appId, s.id, s.content).catch(() => {});
+      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 
@@ -95,7 +95,7 @@ export async function loadSkillLoadout(
       // 已由尾部「指定技能」强指令点名,从普通目录摘掉避免重复列出。
       deferredSkills = deferredSkills.filter((d) => d.id !== s.id);
       requested.push({ id: s.id, name: s.name, description: String(s.description || '').trim() });
-      if (s.content) void materializeSkill(userId, appId, s.id, s.content).catch(() => {});
+      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 

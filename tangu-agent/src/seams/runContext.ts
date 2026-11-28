@@ -134,6 +134,13 @@ export function setRunCwd(cwd?: string): void {
   if (s) als.enterWith({ ...s, cwd });
 }
 
+/** 在 fn 里临时带上一个 cwd(run 外的只读目录,如 GET /agent/skills?sessionId= 要列那个项目的技能)。
+ *  用 als.run 不用 enterWith:请求里没有 store 时 enterWith 静默不生效,而且结束后自动恢复、不留在请求的上下文里。 */
+export function runWithRunCwd<T>(cwd: string, fn: () => Promise<T>): Promise<T> {
+  const cur = als.getStore();
+  return als.run({ ...(cur ?? { userId: '' }), cwd }, fn);
+}
+
 /** 当前 run 的 cwd(项目级技能扫描用;非 host / 不在 run 内 → undefined)。 */
 export function currentRunCwd(): string | undefined {
   return als.getStore()?.cwd;
