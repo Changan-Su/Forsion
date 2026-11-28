@@ -7,7 +7,7 @@
  *            打开同步 / 扩大范围时页底出汇总卡(3B 内容 + 2B 主按钮「开始同步，不一样的留较新的」)。
  * 数据与动作一律经 sync/v2/client.ts(两层回复:外层 {ok,value|error},内层软失败 {error})。
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Check, ChevronDown, ChevronRight, Cloud, Folder, Lock, RefreshCw } from 'lucide-react'
 import { OverlayAt } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
@@ -39,7 +39,7 @@ import type {
   BindingScope, BindingView, Cadence, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
   VaultSyncGet, VaultSyncPreview, LibrariesValue,
 } from '../sync/v2/types'
-import { ExtendOffNotice, HandoverCard, HeldReview, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
+import { ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
 import './syncSettingsMessages'
 import './syncSettings.css'
 
@@ -147,20 +147,53 @@ type Gate =
 export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
+  const reads = useRef({ account: 0, issued: 0, confirmed: 0, pending: 0 })
   const load = useCallback(async (): Promise<void> => {
+    const scope = reads.current
+    const request = ++scope.issued
+    scope.pending++
     const r = await vaultSync.get(locale === 'zh' ? 'zh' : 'en')
+    scope.pending--
+    if (scope !== reads.current || request < scope.confirmed) return
+
+    let next: Gate
+    if (r.ok && r.value) next = r.value.mode === 'full' ? { kind: 'full', data: r.value } : { kind: 'compat', reason: r.value.compatReason }
+    else if (!r.ok && r.error === EXTEND_UNAVAILABLE) next = { kind: 'off' }
+    else if (!r.ok && r.error === CHANNEL_MISSING) next = { kind: 'compat' }
+    else {
+      // 同账号的临时错误不覆盖已确认的快照，也不抢在另一条在途读取之前出错。
+      if (scope.confirmed || scope.pending) return
+      next = { kind: 'error', error: r.ok ? 'empty' : r.error }
+    }
+    if (next.kind !== 'error') scope.confirmed = request
     setSyncMode(modeFrom(r))
-    if (r.ok && r.value) setGate(r.value.mode === 'full' ? { kind: 'full', data: r.value } : { kind: 'compat', reason: r.value.compatReason })
-    else if (!r.ok && r.error === EXTEND_UNAVAILABLE) setGate({ kind: 'off' })
-    else if (!r.ok && r.error === CHANNEL_MISSING) setGate({ kind: 'compat' })
-    else setGate((g) => (g.kind === 'full' ? g : { kind: 'error', error: r.ok ? 'empty' : r.error }))
+    setGate(next)
   }, [locale])
   useEffect(() => {
     void load()
-    const onFocus = (): void => { void load() }
-    window.addEventListener('focus', onFocus)
-    return () => window.removeEventListener('focus', onFocus)
+    const refresh = (): void => { void load() }
+    window.addEventListener('focus', refresh)
+    const offAuth = window.tangu?.onAuthChanged?.(() => {
+      reads.current = { account: reads.current.account + 1, issued: 0, confirmed: 0, pending: 0 }
+      setGate({ kind: 'loading' })
+      void load()
+    })
+    return () => {
+      reads.current = { ...reads.current, pending: 0 }
+      window.removeEventListener('focus', refresh)
+      offAuth?.()
+    }
   }, [load])
+
+  const scope = reads.current
+  const retryMirror = async (): Promise<void> => {
+    // 换号事件可能比 React 撤下旧按钮早，发 IPC 前同样检查账号代次。
+    if (scope.account !== reads.current.account) return
+    await vaultSync.run()
+    if (scope.account !== reads.current.account) return
+    refreshVaultSync()
+    await load()
+  }
 
   if (gate.kind === 'loading') return <SettingsPage host schema={{ state: { kind: 'loading', title: t('ssync.loading') } }} />
   if (gate.kind === 'error') {
@@ -184,7 +217,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   if (gate.kind === 'compat') {
     return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>{legacy}</div>
   }
-  return <SyncSettingsFull data={gate.data} reload={load} focus={focus} legacy={drive ?? legacy} />
+  return <SyncSettingsFull key={scope.account} data={gate.data} reload={load} retryMirror={retryMirror} focus={focus} legacy={drive ?? legacy} />
 }
 
 export interface Pending {
@@ -226,7 +259,9 @@ function staleCardText(p: Pending, g: { ok: true; value: VaultSyncGet } | { ok: 
 /** 落点只认一次:设置层拿着同一个 focus 对象,子页切走再回来(组件重挂)不再重放一遍预演(Codex P2-4)。 */
 const consumedFocus = new WeakSet<object>()
 
-function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet; reload: () => Promise<void>; focus?: SyncFocus; legacy: ReactNode }) {
+function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
+  data: VaultSyncGet; reload: () => Promise<void>; retryMirror: () => Promise<void>; focus?: SyncFocus; legacy: ReactNode
+}) {
   const { t } = useI18n()
   const [vaults, setVaults] = useState<LocalVaultRow[] | null>(null)
   const [device, setDevice] = useState<string | null>(null)
@@ -268,6 +303,11 @@ function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet;
   // 回包到了再按此刻的绑定判占着的那条能不能停(useCallback 的闭包里那份 data 可能是旧的,Codex 第五轮 P1)
   const dataRef = useRef(data)
   dataRef.current = data
+  const { phase: retirePhase, pending: retirePending, unconfirmedBytes: retireBytes } = v2?.mirrorRetire ?? {}
+  useEffect(() => {
+    // run 只入队。状态轮询看到退役账变化时，再读正式的设置视图。
+    if (retirePhase || dataRef.current.mirrorRetire) void reload()
+  }, [retirePhase, retirePending, retireBytes, reload])
 
   useEffect(() => { ensureVaultSyncSubscribed(); if (!data.device?.name) void deviceName().then(setDevice) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const deviceLabel = data.device?.name || device
@@ -620,22 +660,26 @@ function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet;
       items: [{ type: 'block' as const, id: 'cloud-only', node: (
         <div className="ssync-block">
           {cloudOnly.map((v) => (
-            <div key={v.id} className="ssync-cloud-row" data-ssync-library={v.libraryId}>
-              <Cloud size={14} aria-hidden="true" />
-              <b>{v.kind === 'default' ? t('ssync.cloudNotes') : v.name}</b>
-              <span className="ssync-faint">
-                {v.deviceNames?.length ? t('ssync.cloudDevices', { names: v.deviceNames.join(t('ssync.listSep')) }) : v.devices ? t('ssync.cloudDeviceCount', { n: v.devices }) : t('ssync.cloudNoDevice')}
-                {typeof v.files === 'number' ? ` · ${t('ssync.cloudFiles', { n: v.files })}` : ''}
-              </span>
-              {canDownload && <div className="vault-cloud-actions">
-                <button type="button" className="btn ghost sm" disabled={!canDownloadRow(v)}
-                  title={t('landing.onlineUnavailable')} onClick={() => setDownload(v)}>{t('landing.openOnline')}</button>
-                <button type="button" className="btn sm" disabled={!canDownloadRow(v)}
-                  title={v.kind === 'default' ? t('landing.err.default_unsupported') : undefined}
-                  onClick={() => setDownload(v)}>{t('landing.download')}</button>
-              </div>}
-
-            </div>
+            <Fragment key={v.id}>
+              <div className="ssync-cloud-row" data-ssync-library={v.libraryId}>
+                <Cloud size={14} aria-hidden="true" />
+                <b>{v.kind === 'default' ? t('ssync.cloudNotes') : v.name}</b>
+                <span className="ssync-faint">
+                  {v.deviceNames?.length ? t('ssync.cloudDevices', { names: v.deviceNames.join(t('ssync.listSep')) }) : v.devices ? t('ssync.cloudDeviceCount', { n: v.devices }) : t('ssync.cloudNoDevice')}
+                  {typeof v.files === 'number' ? ` · ${t('ssync.cloudFiles', { n: v.files })}` : ''}
+                </span>
+                {canDownload && <div className="vault-cloud-actions">
+                  <button type="button" className="btn ghost sm" disabled={!canDownloadRow(v)}
+                    title={t('landing.onlineUnavailable')} onClick={() => setDownload(v)}>{t('landing.openOnline')}</button>
+                  <button type="button" className="btn sm" disabled={!canDownloadRow(v)}
+                    title={v.kind === 'default' ? t('landing.err.default_unsupported') : undefined}
+                    onClick={() => setDownload(v)}>{t('landing.download')}</button>
+                </div>}
+              </div>
+              {v.kind === 'default' && data.mirrorRetire && (
+                <MirrorRetireNotice retire={data.mirrorRetire} retry={retryMirror} />
+              )}
+            </Fragment>
           ))}
         </div>
       ) }],

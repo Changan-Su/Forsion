@@ -99,6 +99,12 @@
 .ssync-rec-row[data-failed] .ssync-rec-sum { color: var(--warning); }
 .ssync-rec-all { margin-top: 4px; }
 .ssync-cloud-row b { color: var(--text); font-weight: 500; }
+.ssync-held.ssync-mirror-retire { margin: 0 0 4px 22px; }
+.ssync-mirror-retire[data-ssync-mirror-retire='archived'] { background: var(--overlay-light, color-mix(in srgb, var(--text) 4%, transparent)); }
+.ssync-mirror-retire .ssync-held-head { flex-wrap: wrap; }
+.ssync-mirror-retire .ssync-held-head > svg { flex: none; }
+.ssync-mirror-retire .ssync-held-head > span { flex: 1 1 180px; }
+.ssync-mirror-retire .ssync-held-head > button { margin-inline-start: auto; }
 .ssync-sealed { color: var(--text-faint); }
 .ssync-sealed-row { display: flex; align-items: center; gap: 8px; min-height: 26px; }
 .ssync-drive { padding: 4px 0 0; }

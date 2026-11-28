@@ -128,7 +128,7 @@ export interface CloudVaultView {
   prefix?: string
 }
 
-/** 镜像退役(E 第 6–9 件的 PR 承诺,还没合):字段不在 = 不退役,界面照旧;只在 phase === 'done' 时动两行 / 胶囊 / 镜像开关。 */
+/** Extend 的只读退役账视图。字段不在时沿用旧界面。 */
 export interface MirrorRetireView {
   phase: 'detected' | 'clean' | 'sealed' | 'archived' | 'done' | 'blocked'
   reason?: string
@@ -205,6 +205,7 @@ export interface RecoveryEventView {
 export interface VaultSyncStatus {
   mode: VaultSyncMode
   bindings: Array<Pick<BindingView, 'id' | 'root' | 'name' | 'target' | 'scope' | 'state' | 'status' | 'firstRound' | 'lastRound'> & { enabled?: boolean; paused?: boolean; role?: BindingRole }>
+  mirrorRetire?: MirrorRetireView
 }
 
 // ── 第 3 步 E3:云端库清单(契约 step34 §3.1;Extend core/vaultSync.ts LibraryInfo 起照抄)──
