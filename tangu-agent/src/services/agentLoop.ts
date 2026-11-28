@@ -1,4 +1,5 @@
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
+import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import { randomUUID } from 'node:crypto';
@@ -487,6 +488,7 @@ function startRunInAccount(runId: string): void {
   // a real exit leaves it queued for the next start to claim, exactly like `exiting` above.
   if (restartHold) { const sid = runSession.get(runId); if (sid) restartHold.held.set(runId, sid); return; }
   const settledSessionId = runSession.get(runId); // enqueueRun 已登记;收尾时 runSession 早被清掉
+  if (settledSessionId) amadeusWorkLifecycle()?.turnStarting(settledSessionId);
   // Reconcile while the admission barrier still observes idle. Register the controller synchronously
   // afterwards so early aborts work; dispatch waits for this generation to finish connecting.
   const mcpReady = deps().mcp?.reloadConfig?.() ?? Promise.resolve();
@@ -555,6 +557,7 @@ function startRunInAccount(runId: string): void {
     releaseRun(runId); // 多账号模式的准入名额与时长计时(没拿过 = no-op)
     disposeRunScratch(runId); // 多账号模式:这一轮插件脚本的临时目录(没有 = no-op)
     runTasks.delete(runId);
+    if (settledSessionId) amadeusWorkLifecycle()?.turnEnded(settledSessionId);
     releaseRunCompaction(runId);
     if (!exiting) void deps().mcp?.reloadConfig?.().catch(e => console.warn('[mcp] settings reload failed:', e?.message));
     clearRunRemoteTaint(runId); unregisterRun(runId); abortReasons.delete(runId); interruptReasons.delete(runId);
@@ -1814,6 +1817,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let amadeusWorkStartError: unknown;
   let amadeusWorkMayPublish = false;
   let amadeusWorkRejected = false;
+  const workRecoveryNotices: string[] = [];
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
   const verifyNotes = amadeusVault?.kind === 'online'
     ? verifyAmadeusNotes(amadeusVault, deps().brain.amadeus, ac.signal)
@@ -1860,6 +1864,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 有能力握手就物化成 {}:回执刷新(updateUiSettings)要有落点;list_ui_commands 对空对象与 undefined 输出一样。
   const uiSettings: ToolContext['uiSettings'] = input.uiSettings && typeof input.uiSettings === 'object'
     ? input.uiSettings : (uiCommands ? {} : undefined);
+  const zh = uiSettings?.locale?.value === 'zh';
+  const keptWorkNotice = zh ? '在线库工作副本未能完成写回，本机文件已保留。' : 'The working copy could not finish saving online. The local files were kept.';
+  const canAnswerWork = () => !ac.signal.aborted && !effectiveRemote({ runId, remote });
+  const confirmWorkDelete = async (count: number, library: string) => {
+    const approve = zh ? '照删' : 'Delete files';
+    const keep = zh ? '不删' : 'Keep files';
+    const answer = await requestInquiry(runId, {
+      question: zh ? `Tangu 要在「${library}」里删 ${count} 个文件。` : `Tangu is about to delete ${count} files from ${JSON.stringify(library)}.`,
+      options: [approve, keep],
+      allowFreeText: false,
+    }, ac.signal);
+    if (!canAnswerWork()) return 'unanswered';
+    return answer === approve ? 'approve' : answer === keep ? 'decline' : 'unanswered';
+  };
   // 客户端原生能力(phone.intents 等,routes/runs 已消毒):同链同冻结。带 clientCapability 的工具据此过中央闸,
   // requestClientAction 也只在非空时装配。派生 run 自建 input → 天然不继承。
   const clientCapabilities: readonly string[] | undefined = Array.isArray(input.clientCapabilities)
@@ -2646,11 +2664,32 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       amadeusVault = await verifyNotes;
       setRunAmadeusVault(amadeusVault);
     }
-    if (execMode === 'host' && !effectiveRemote({ runId, remote }) && !standIn && !isMultiAccount() &&
-        !automationDraft && !inlineMemberDef && validVaultFileId(sessionId) &&
-        amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
-      amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots);
-      await amadeusWork.start().catch(error => { amadeusWorkStartError = error; });
+    if (profile.capabilities.hostExec && !standIn && !isMultiAccount() &&
+        !automationDraft && !inlineMemberDef && validVaultFileId(sessionId)) {
+      const lifecycle = amadeusWorkLifecycle();
+      await lifecycle?.recover(sessionId, amadeusVault?.kind === 'online' ? amadeusVault.ref : undefined, canAnswerWork() ? {
+        signal: ac.signal,
+        canAnswer: canAnswerWork,
+        confirmDelete: confirmWorkDelete,
+        report: result => workRecoveryNotices.push(result ? amadeusWorkNotice(result, zh) : keptWorkNotice),
+        ask: async (library, count, signal) => {
+          const save = zh ? '写回' : 'Write back';
+          const discard = zh ? '丢掉' : 'Discard';
+          const answer = await requestInquiry(runId, {
+            question: zh ? `上次 Tangu 在「${library}」里有 ${count} 个改动没写回。`
+              : `Tangu has ${count} unsaved ${count === 1 ? 'change' : 'changes'} from last time in ${JSON.stringify(library)}.`,
+            options: [save, discard],
+            allowFreeText: false,
+          }, signal);
+          return answer === save ? 'save' : answer === discard ? 'discard' : undefined;
+        },
+      } : undefined);
+      if (execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
+        amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots);
+        const blocked = lifecycle?.blocksOpen(sessionId, amadeusWork.root);
+        if (!blocked) lifecycle?.register(sessionId, amadeusWork.root, amadeusVault.ref);
+        await amadeusWork.start(blocked).catch(error => { amadeusWorkStartError = error; });
+      }
       ac.signal.throwIfAborted();
     }
     const amadeusWorkRoot = preset !== 'chat' && !amadeusWorkStartError && amadeusVault?.kind === 'online' &&
@@ -5139,24 +5178,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
     }
 
-    const zh = uiSettings?.locale?.value === 'zh';
+    for (const notice of workRecoveryNotices) appendFinal(notice);
     if (amadeusWork?.used && amadeusWorkMayPublish && !amadeusWorkRejected && !refusedInRun && !ac.signal.aborted && !effectiveRemote({ runId, remote })) {
       try {
-        const notice = await amadeusWork.finish(async count => {
-          const library = amadeusVault?.kind === 'online' ? amadeusVault.ref.name : '';
-          const approve = zh ? '照删' : 'Delete files';
-          const keep = zh ? '不删' : 'Keep files';
-          const answer = await requestInquiry(runId, {
-            question: zh ? `Tangu 要在「${library}」里删 ${count} 个文件。` : `Tangu is about to delete ${count} files from ${JSON.stringify(library)}.`,
-            options: [approve, keep],
-            allowFreeText: false,
-          }, ac.signal);
-          if (ac.signal.aborted || effectiveRemote({ runId, remote })) return 'unanswered';
-          return answer === approve ? 'approve' : answer === keep ? 'decline' : 'unanswered';
-        });
+        const notice = await amadeusWork.finish(count => confirmWorkDelete(count, amadeusVault?.kind === 'online' ? amadeusVault.ref.name : ''));
         appendFinal(amadeusWorkNotice(notice, zh));
       } catch {
-        appendFinal(zh ? '在线库工作副本未能完成写回，本机文件已保留。' : 'The working copy could not finish saving online. The local files were kept.');
+        appendFinal(keptWorkNotice);
       }
     } else if (amadeusWorkStartError instanceof VaultWorkTooLargeError) {
       appendFinal(vaultWorkSizeMessage(zh));
@@ -5323,6 +5351,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     await drain(runId).catch(() => {});
     await updateRunStatus(runId, status, { error: msg }).catch(() => {});
   } finally {
+    await amadeusWork?.markTurnEnded(Date.now(), amadeusWorkRejected || refusedInRun || !!effectiveRemote({ runId, remote })).catch(() => {});
     await amadeusWork?.close().catch(() => {});
     // 按了停止、而这一轮照样正常收尾的(停在最后一次落库 / 刷工作区上,catch 走不到):移交的命令也一并停(Codex 11-21 P1-4)
     if (ac.signal.aborted) stopRunHandoffs(runId);

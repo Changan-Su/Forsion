@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureTangu } from '../seams/runtime.js';
+import { configureTangu, deps } from '../seams/runtime.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { toSqliteDDL } from '../core/dialectDDL.js';
@@ -17,6 +17,9 @@ import { resolveApproval } from './approvals.js';
 import { subscribe } from './eventBus.js';
 import { createRun, listEventsFrom } from './runStore.js';
 import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
+import { resolveInquiry } from './inquiries.js';
+import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
+import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
 
 const runId = 'amadeus-loop-test';
 const account = '1'.repeat(64);
@@ -109,6 +112,7 @@ afterEach(async () => {
   await waitForRunSettlement(runId, 2000);
   abortRun(followupId);
   await waitForRunSettlement(followupId, 2000);
+  stopAmadeusWorkLifecycle();
   closeDb?.();
   vi.unstubAllEnvs();
   rmSync(home, { recursive: true, force: true });
@@ -126,9 +130,9 @@ it('uses the pinned library for the prompt and tool execution after a mid-turn s
   expect(events.find(e => e.type === 'tool_result' && e.payload.name === 'amadeus_read_note')?.payload.result).toBe('Online receipt');
 }, 12_000);
 
-async function startTurn(config: Record<string, unknown> = {}, id = runId) {
+async function startTurn(config: Record<string, unknown> = {}, id = runId, locale?: string) {
   await createRun({ id, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'm', assistantMessageId: `answer-${id}`,
-    input: { message: 'Run the task', userMessageId: `question-${id}`, attachments: [], agentConfig: {
+    input: { message: 'Run the task', userMessageId: `question-${id}`, attachments: [], ...(locale ? { uiSettings: { locale: { value: locale } } } : {}), agentConfig: {
       execMode: 'host', cwd: home, approvalMode: 'full-auto', compaction: { enabled: false }, ...config,
     } } });
   enqueueRun('S', id);
@@ -259,3 +263,60 @@ it.each([true, false])('P0-3: only publishes a clean completion (quota stops the
   expect(firstPayload!.messages.map(message => String(message.content)).join('\n')).toContain('Paths: ["Entry.md"]');
   expect(saved).not.toHaveBeenCalled();
 }, 15_000);
+
+it.each(['save', 'discard', 'interrupt'])('P-18: asks about the residue before model work and handles %s', async action => {
+  shouldSwitch = false;
+  firstCalls = [];
+  const ref = { kind: 'online' as const, account, libraryId: 'work', vaultId: 'work', prefix: 'Amadeus/', name: 'Work' };
+  const scope = { vaultId: ref.vaultId, libraryId: ref.libraryId, prefix: ref.prefix };
+  const original = Buffer.from('online original');
+  const metadata = { seq: 1, fileId: 'file-id', kind: 'page' as const, hash: vaultHash(original), size: original.length, scope };
+  const saved = vi.fn(async (_rel, bytes: Buffer) => ({ ...metadata, seq: 2, hash: vaultHash(bytes), size: bytes.length }));
+  work = {
+    scope, checkWriteScope: async () => {},
+    tree: async () => ({ cursor: 1, files: new Map([['Entry.md', metadata]]) }),
+    changes: async cursor => ({ cursor, paths: new Set(), reset: false }),
+    read: async () => ({ ...metadata, bytes: original }),
+    write: saved, remove: async () => {},
+  };
+  const previous = new AmadeusWorkingCopy(ref, work, 'S');
+  await previous.prepare();
+  const file = join(previous.root, 'Entry.md');
+  writeFileSync(file, 'residue');
+  await previous.close();
+  const lifecycle = startAmadeusWorkLifecycle(deps().brain.amadeus, id => deps().state.getSessionOwner(id), () => false);
+  await lifecycle.ready();
+
+  const messages: Array<{ question: string; options: string[]; allowFreeText: boolean }> = [];
+  const beforeAnswer: Array<{ hasModelCall: boolean; writes: number }> = [];
+  const detach = subscribe(runId, (event) => {
+    if (event.type !== 'inquiry_request') return;
+    messages.push(event.payload);
+    beforeAnswer.push({ hasModelCall: !!firstPayload, writes: saved.mock.calls.length });
+    if (action === 'interrupt') abortRun(runId);
+    else resolveInquiry(event.payload.inquiryId, action === 'save' ? 'Write back' : '丢掉', runId);
+  });
+  try {
+    await startTurn({ debugSystemPrompt: true, execMode: action === 'discard' ? 'sandbox' : 'host' }, runId, action === 'discard' ? 'zh' : 'en');
+    expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  } finally { detach(); }
+
+  expect(beforeAnswer).toEqual([{ hasModelCall: false, writes: 0 }]);
+  expect(messages).toEqual([expect.objectContaining(action === 'discard' ? {
+    question: '上次 Tangu 在「Work」里有 1 个改动没写回。', options: ['写回', '丢掉'], allowFreeText: false,
+  } : {
+    question: 'Tangu has 1 unsaved change from last time in "Work".', options: ['Write back', 'Discard'], allowFreeText: false,
+  })]);
+  if (action === 'interrupt') {
+    expect(saved).not.toHaveBeenCalled();
+    expect(firstPayload).toBeUndefined();
+    expect(readFileSync(file, 'utf8')).toBe('residue');
+    return;
+  }
+  expect(saved).toHaveBeenCalledTimes(action === 'save' ? 1 : 0);
+  expect(existsSync(file)).toBe(false);
+  const events = await listEventsFrom(runId, 0);
+  const inquiry = events.findIndex(e => e.type === 'inquiry_request');
+  expect(events.findIndex(e => e.type === 'system_prompt')).toBeGreaterThan(inquiry);
+  expect(events.some(e => e.type === 'done')).toBe(true);
+}, 12_000);

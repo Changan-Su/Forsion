@@ -30,6 +30,7 @@ export interface VaultWriteGuard {
 export interface VaultWorkRemote {
   readonly bytes?: number;
   readonly scope: VaultLibraryScope;
+  verifiedMoveFrom?(location: string): boolean;
   checkWriteScope(): Promise<void>;
   tree(): Promise<{ cursor: number; files: Map<string, VaultFile> }>;
   changes(since: number): Promise<{ cursor: number; paths: Set<string>; reset: boolean }>;

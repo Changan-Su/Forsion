@@ -17,6 +17,11 @@ import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
+import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
+import { listTrash } from './trash.js';
+import { managedAmadeusCredential } from '../standalone/credStore.js';
+import { shutdownIntentForSelf, shutdownIntentPath } from './shutdownIntentStore.js';
+import { INTENT_MAX_AGE_MS } from '../contracts/shutdownIntent.js';
 import { onlineVaultConfigPath } from '../../scripts/lib/onlinevault-notes-live.mjs';
 import names from '../../contracts/amadeus-conflict-name-vectors.json';
 import merges from '../../contracts/amadeus-merge-vectors.json';
@@ -38,13 +43,14 @@ const token = `fixture.${Buffer.from(JSON.stringify({ userId: 'fixture-account' 
 const brain = () => createHttpBrain({ cloudUrl, token });
 let tmp: string;
 const copies: AmadeusWorkingCopy[] = [];
+const lifecycles: AmadeusWorkLifecycle[] = [];
 
 interface Row { path: string; id: string; seq: number; kind: ReturnType<typeof vaultFileKind>; size: number; hash: string; bytes: Buffer }
 interface Change { path: string; newPath: string | null; type: string }
 interface Library { id: string; kind: string; vaultId: string; prefix: string; bytes: number; split?: unknown; splitFrom?: unknown }
 interface RequestLog { method: string; route: string; vault?: string; relative?: string; seq?: number; fileId?: string; caps: string | null; confirmed: boolean; query: URLSearchParams }
 
-function fixture() {
+function fixture(expectedAuth?: () => string) {
   let cursor = 1;
   let libraries: Library[] = [
     { id: own, kind: 'own', vaultId: own, prefix: 'Amadeus/', bytes: 0 },
@@ -84,7 +90,7 @@ function fixture() {
     expect(url.origin).toBe(cloudUrl);
     const headers = new Headers(init.headers);
     const method = init.method ?? 'GET';
-    if (headers.get('authorization') !== `Bearer ${token}`) throw new Error('Incorrect fixture authorization');
+    if (headers.get('authorization') !== `Bearer ${expectedAuth?.() ?? token}`) throw new Error('Incorrect fixture authorization');
     const r: RequestLog = { method, route: url.pathname, caps: headers.get('x-content-caps'),
       confirmed: headers.get('x-amadeus-delete-confirmed') === '1', query: url.searchParams };
     logs.push(r);
@@ -177,6 +183,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const copy of copies.splice(0)) await copy.close();
+  for (const lifecycle of lifecycles.splice(0)) lifecycle.stop();
   checkpoint.snapshotBeforeWrite.mockClear();
   checkpoint.recordPostWrite.mockClear();
   vi.useRealTimers();
@@ -185,8 +192,7 @@ afterEach(async () => {
   await fs.rm(tmp, { recursive: true, force: true });
 });
 
-async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId, roots: readonly string[] = []) {
-  const http = brain();
+async function open(sessionId = 'session-1', vaultId = own, prefix = 'Amadeus/', libraryId = vaultId, roots: readonly string[] = [], http = brain()) {
   const facet = http.amadeus!;
   const ref: OnlineVaultRef = { kind: 'online', name: 'Work', account: facet.accountNamespace!(), vaultId, libraryId, prefix };
   const notes = await facet.library!(ref, ref.account);
@@ -919,5 +925,429 @@ describe('working copy review regressions', () => {
     expect(await fs.readdir(engine)).toEqual([]);
     await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await vault.notes!.read('Entry.md')).toMatchObject({ content: 'online' });
+  });
+});
+
+const sessionId = 'session-1';
+
+function configureSelection(ref?: OnlineVaultRef) {
+  const config = path.join(tmp, 'amadeus-config.json');
+  writeFileSync(config, JSON.stringify({ lastVault: path.join(tmp, 'local'), activeVault: ref }));
+  vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
+}
+
+function lifecycle(http = brain(), owner = vi.fn(async (_id: string): Promise<string | null> => 'user'), busy = () => false) {
+  const result = new AmadeusWorkLifecycle(http.amadeus, owner, busy);
+  lifecycles.push(result);
+  return result;
+}
+
+function recovery(answer?: 'save' | 'discard', controller = new AbortController()) {
+  return {
+    signal: controller.signal,
+    canAnswer: () => !controller.signal.aborted,
+    ask: vi.fn(async (_name: string, _count: number, _signal: AbortSignal) => answer),
+    confirmDelete: vi.fn(async (_count: number, _name: string) => noDelete()),
+    report: vi.fn(),
+  };
+}
+
+async function stageCopy(http = brain(), edit = true) {
+  const opened = await open(sessionId, own, 'Amadeus/', own, [], http);
+  configureSelection(opened.vault.ref);
+  await opened.copy.prepare();
+  if (edit) await putLocal(opened.copy, 'Entry.md', 'local edit');
+  await opened.copy.markTurnEnded(Date.now());
+  await opened.copy.close();
+  return opened;
+}
+
+describe('P-18 working copy lifecycle', () => {
+  it('removes a verified clean copy on startup and keeps unreadable copies untouched', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await stageCopy(brain(), false);
+    const unknown = (await open('unknown-session')).copy;
+    await unknown.prepare();
+    await unknown.close();
+    await fs.writeFile(`${unknown.root}.manifest.json`, '{');
+    const logStart = f.logs.length;
+    await lifecycle().ready();
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(local(unknown, 'Entry.md')).resolves.toBe('initial');
+    await expect(fs.readFile(`${unknown.root}.manifest.json`, 'utf8')).resolves.toBe('{');
+    expect(f.logs.slice(logStart)).toEqual([]);
+  });
+
+  it('takes over a dead writer lock and never writes on startup or an unanswered inquiry', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const marker = vaultHash(Buffer.from(os.hostname())).slice(0, 16);
+    const dead = spawnSync(process.execPath, ['-e', '']);
+    await fs.mkdir(`${copy.root}.lock`);
+    await fs.writeFile(path.join(`${copy.root}.lock`, `${marker}-${dead.pid}-00000000-0000-0000-0000-000000000000`), '');
+    const manager = lifecycle();
+    await manager.ready();
+    const ignored = recovery('save');
+    await manager.recover('another-session', vault.ref, ignored);
+    expect(ignored.ask).not.toHaveBeenCalled();
+    const unanswered = recovery();
+    await manager.recover(sessionId, vault.ref, unanswered);
+    expect(unanswered.ask).toHaveBeenCalledExactlyOnceWith('Work', 1, expect.any(AbortSignal));
+    expect(f.mutations()).toEqual([]);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    const reopened = new AmadeusWorkingCopy(vault.ref, vault.notes!.work!, sessionId);
+    copies.push(reopened);
+    await expect(reopened.start()).rejects.toThrow('awaiting recovery');
+  });
+
+  it('writes only after consent, reusing the original identity and conflict copy rules', async () => {
+    const f = fixture();
+    const entry = f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    f.set(own, 'Entry.md', 'edit from another device');
+    const manager = lifecycle();
+    await manager.ready();
+    expect(f.mutations()).toEqual([]);
+    const accepted = recovery('save');
+    await manager.recover(sessionId, vault.ref, accepted);
+    expect(accepted.ask).toHaveBeenCalledExactlyOnceWith('Work', 1, expect.any(AbortSignal));
+    expect(f.mutations()[0]).toMatchObject({ relative: 'Entry.md', seq: entry.seq, fileId: entry.id });
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('edit from another device');
+    expect([...f.records(own)].find(([name]) => name.includes(' (conflict '))?.[1].bytes.toString()).toBe('local edit');
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('writes the original ticket to a confirmed split even if the split predates recovery', async () => {
+    const f = fixture();
+    const v = moves[0];
+    const entry = f.set(v.source, `${v.prefix}Entry.md`, 'initial');
+    const { copy, vault } = await open(sessionId, v.source, `Amadeus/${v.prefix}`, legacy);
+    configureSelection(vault.ref);
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'local edit');
+    await copy.close();
+    f.move(v);
+    const manager = lifecycle();
+    await manager.recover(sessionId, vault.ref, recovery('save'));
+    expect(f.mutations()).toEqual([expect.objectContaining({ vault: v.destination, relative: 'Entry.md', seq: entry.seq, fileId: entry.id })]);
+    expect(f.records(v.destination).get('Entry.md')?.bytes.toString()).toBe('local edit');
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('ignores an answer after cancellation and discards only after an explicit answer', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const manager = lifecycle();
+    const abort = new AbortController();
+    const interrupted = recovery('discard', abort);
+    interrupted.ask.mockImplementationOnce(async () => { abort.abort(); return 'discard'; });
+    await manager.recover(sessionId, vault.ref, interrupted);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    await manager.recover(sessionId, vault.ref, recovery('discard'));
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it('retries inventory on the owning session after a live writer releases its lock', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await open();
+    configureSelection(vault.ref);
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'locked edit');
+    const manager = lifecycle();
+    await manager.ready();
+    const answer = recovery();
+    await manager.recover(sessionId, vault.ref, answer);
+    expect(manager.blocksOpen(sessionId, copy.root)).toBe(true);
+    expect(answer.ask).not.toHaveBeenCalled();
+    await copy.close();
+    await manager.recover(sessionId, vault.ref, answer);
+    expect(answer.ask).toHaveBeenCalledOnce();
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it('keeps new bytes when the file changes while discard consent is pending', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const answer = recovery('discard');
+    answer.ask.mockImplementationOnce(async () => {
+      await fs.writeFile(path.join(copy.root, 'Entry.md'), 'newer bytes');
+      return 'discard';
+    });
+    await lifecycle().recover(sessionId, vault.ref, answer);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('newer bytes');
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it('keeps a dirty residue when session ownership cannot be read', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const manager = lifecycle(brain(), vi.fn(async () => { throw new Error('Session store unavailable'); }));
+    await manager.ready();
+    await manager.sweepResidues(sessionId);
+    const unanswered = recovery();
+    await manager.recover(sessionId, vault.ref, unanswered);
+    expect(unanswered.ask).toHaveBeenCalledOnce();
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    expect(await listTrash()).toEqual([]);
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it.each(['deleted', 'expired'])('moves %s residues into the file trash with their baselines', async reason => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await stageCopy();
+    const owner = vi.fn(async (_id: string): Promise<string | null> => 'user');
+    const manager = lifecycle(brain(), owner);
+    await manager.ready();
+    if (reason === 'deleted') owner.mockResolvedValue(null);
+    else {
+      const manifest = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+      expect(manifest.recoverySince).toBeGreaterThan(0);
+      vi.spyOn(Date, 'now').mockReturnValue(manifest.recoverySince + AMADEUS_WORK_RECOVERY_MS - 1);
+      await manager.sweepResidues(sessionId);
+      await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+      vi.mocked(Date.now).mockReturnValue(manifest.recoverySince + AMADEUS_WORK_RECOVERY_MS);
+    }
+    try {
+      await manager.sweepResidues(sessionId);
+      await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+      const [entry] = await listTrash();
+      expect(entry.kind).toBe('file');
+      expect(entry.items.map(item => item.from)).toEqual([copy.root, `${copy.root}.manifest.json`, `${copy.root}.bases`]);
+      const saved = path.join(process.env.TANGU_HOME!, 'trash', entry.id, entry.items[0].stored, 'Entry.md');
+      expect(await fs.readFile(saved, 'utf8')).toBe('local edit');
+      expect(f.mutations()).toEqual([]);
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('expires a still-open inquiry and moves the residue to trash', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const manager = lifecycle();
+    await manager.ready();
+    const manifest = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    vi.setSystemTime(manifest.recoverySince + AMADEUS_WORK_RECOVERY_MS - 1);
+    const answer = recovery();
+    let asked!: () => void;
+    const asking = new Promise<void>(resolve => { asked = resolve; });
+    answer.ask.mockImplementationOnce(async (_name, _count, signal) => {
+      asked();
+      return new Promise(resolve => signal.addEventListener('abort', () => resolve(undefined), { once: true }));
+    });
+    const pending = manager.recover(sessionId, vault.ref, answer);
+    await asking;
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(await listTrash()).toHaveLength(1);
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(f.mutations()).toEqual([]);
+  });
+
+  it('starts the 30-minute timer after the last turn, then writes before deleting', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const manager = lifecycle();
+    await manager.ready();
+    const { copy, vault } = await stageCopy();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    manager.register(sessionId, copy.root, vault.ref);
+    manager.turnEnded(sessionId);
+    await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS - 1);
+    manager.turnStarting(sessionId);
+    await vi.advanceTimersByTimeAsync(100);
+    manager.turnEnded(sessionId);
+    await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS - 1);
+    expect(f.mutations()).toEqual([]);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    await vi.advanceTimersByTimeAsync(1);
+    await vi.waitFor(async () => {
+      expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('local edit');
+      await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it.each(['write failure', 'library switch', 'account switch', 'pending deletion', 'unknown selection', 'blocked turn'])(
+    'keeps the working copy after %s during idle cleanup', async reason => {
+      const f = fixture();
+      f.set(own, 'Entry.md', 'initial');
+      const manager = lifecycle();
+      await manager.ready();
+      const { copy, vault } = await stageCopy();
+      if (reason === 'write failure') f.rejectWrite('Entry.md');
+      if (reason === 'library switch') configureSelection({ ...vault.ref, libraryId: 'other', vaultId: 'other' });
+      if (reason === 'account switch') configureSelection({ ...vault.ref, account: 'b'.repeat(64) });
+      if (reason === 'unknown selection') await fs.writeFile(process.env.FORSION_AMADEUS_CONFIG!, '{');
+      if (reason === 'pending deletion' || reason === 'blocked turn') {
+        const manifest = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+        await fs.writeFile(`${copy.root}.manifest.json`, JSON.stringify({
+          ...manifest, ...(reason === 'pending deletion' ? { pendingDelete: true } : { automaticSaveBlocked: true }),
+        }));
+      }
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      manager.register(sessionId, copy.root, vault.ref);
+      manager.turnEnded(sessionId);
+      await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS);
+      await manager.recover(sessionId, vault.ref); // Wait for the idle task without answering anything.
+      await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+      expect(f.mutations()).toHaveLength(reason === 'write failure' ? 1 : 0);
+      // Exit must not silently retry a copy already held by the idle attempt.
+      await manager.shutdown(Promise.resolve(), true);
+      expect(f.mutations()).toHaveLength(reason === 'write failure' ? 1 : 0);
+    });
+
+  it('reuses the separate mass deletion confirmation after recovery consent', async () => {
+    const f = fixture();
+    for (let n = 0; n < 21; n++) f.set(own, `Delete-${n}.md`, 'initial');
+    const { copy, vault } = await stageCopy(brain(), false);
+    for (let n = 0; n < 21; n++) await fs.unlink(path.join(copy.root, `Delete-${n}.md`));
+    const manager = lifecycle();
+    const accepted = recovery('save');
+    await manager.recover(sessionId, vault.ref, accepted);
+    expect(accepted.confirmDelete).toHaveBeenCalledExactlyOnceWith(21, 'Work');
+    expect(f.mutations()).toEqual([]);
+    const after = JSON.parse(await fs.readFile(`${copy.root}.manifest.json`, 'utf8'));
+    expect(after.pendingDelete).toBe(true);
+    const approved = recovery('save');
+    approved.confirmDelete.mockResolvedValue('approve');
+    await manager.recover(sessionId, vault.ref, approved);
+    expect(f.mutations()).toHaveLength(21);
+    expect(f.mutations().every(call => call.method === 'DELETE' && call.confirmed)).toBe(true);
+  });
+
+  it('still preserves a rename source when a later idle pass sees only its deletion', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'original');
+    const manager = lifecycle();
+    await manager.ready();
+    const { copy, vault } = await open();
+    configureSelection(vault.ref);
+    await copy.prepare();
+    await copy.track(() => fs.rename(path.join(copy.root, 'Entry.md'), path.join(copy.root, 'Moved.md')));
+    expect((await copy.finish(noDelete)).keptRenameSources).toEqual([{ from: 'Entry.md', to: 'Moved.md' }]);
+    await copy.close();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    manager.register(sessionId, copy.root, vault.ref);
+    manager.turnEnded(sessionId);
+    await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS);
+    await manager.recover(sessionId, vault.ref);
+    expect(f.mutations()).toEqual([expect.objectContaining({ method: 'PUT', relative: 'Moved.md' })]);
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('original');
+    await expect(local(copy, 'Moved.md')).resolves.toBe('original');
+  });
+
+  it('saves and removes a live copy on planned exit, skipping the same copy on unexpected stop', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const unplanned = lifecycle();
+    await unplanned.ready();
+    const { copy, vault } = await stageCopy();
+    unplanned.register(sessionId, copy.root, vault.ref);
+    await unplanned.shutdown(Promise.resolve(), false);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    expect(f.mutations()).toEqual([]);
+
+    // A new manager sees the old copy as a residue, which even a later planned exit must leave untouched.
+    const planned = lifecycle();
+    await planned.ready();
+    planned.register(sessionId, copy.root, vault.ref);
+    const current = (await open('current-session')).copy;
+    await current.prepare();
+    await putLocal(current, 'Entry.md', 'saved on exit');
+    await current.close();
+    planned.register('current-session', current.root, vault.ref);
+    await planned.shutdown(Promise.resolve(), true);
+    expect(f.mutations()).toHaveLength(1);
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('saved on exit');
+    await expect(fs.stat(current.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+  });
+
+  it('accepts only a recent shutdown intent for this engine process', async () => {
+    const file = shutdownIntentPath();
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const now = Date.now();
+    const current = { reason: 'app_quit', pid: process.pid, at: now };
+    expect(shutdownIntentForSelf(now)).toBeNull();
+    for (const invalid of [{ ...current, pid: process.pid + 1 }, { ...current, at: now - INTENT_MAX_AGE_MS - 1 }]) {
+      await fs.writeFile(file, JSON.stringify(invalid));
+      expect(shutdownIntentForSelf(now)).toBeNull();
+    }
+    await fs.writeFile(file, JSON.stringify(current));
+    expect(shutdownIntentForSelf(now)).toEqual(current);
+  });
+
+  it('bounds a slow HTTP write by the shared exit deadline and keeps the unconfirmed data', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const manager = lifecycle();
+    await manager.ready();
+    const { copy, vault } = await stageCopy();
+    const originalFetch = globalThis.fetch;
+    let started = false;
+    let aborted = false;
+    vi.stubGlobal('fetch', (url: string, init: RequestInit) => {
+      if (init?.method !== 'PUT') return originalFetch(url, init);
+      started = true;
+      return new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => {
+        aborted = true;
+        reject(init.signal!.reason);
+      }, { once: true }));
+    });
+    manager.register(sessionId, copy.root, vault.ref);
+    const start = performance.now();
+    await manager.shutdown(Promise.resolve(), true);
+    const elapsed = performance.now() - start;
+    expect(started).toBe(true);
+    expect(aborted).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(AMADEUS_WORK_EXIT_MS - 20);
+    expect(elapsed).toBeLessThan(4500);
+    console.log(`Shutdown budget probe: ${Math.round(elapsed)} ms with a ${AMADEUS_WORK_EXIT_MS} ms budget`);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('local edit');
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('initial');
+  }, 7000);
+
+  it.each(['pull', 'final write', 'idle write'])('reads the renewed managed token on %s', async phase => {
+    const authFile = path.join(tmp, 'engine', 'auth.json');
+    await fs.mkdir(path.dirname(authFile));
+    const makeToken = (version: number) =>
+      `fixture.${Buffer.from(JSON.stringify({ userId: 'fixture-account', version })).toString('base64url')}.unsigned`;
+    let current = token;
+    function rotate(version: number) {
+      current = makeToken(version);
+      writeFileSync(authFile, JSON.stringify({ cloudUrl, token: current }));
+    }
+    writeFileSync(authFile, JSON.stringify({ cloudUrl, token: current }));
+    const http = createHttpBrain({ cloudUrl, token, amadeusToken: managedAmadeusCredential(cloudUrl, token) });
+    const f = fixture(() => current);
+    f.set(own, 'Entry.md', 'initial');
+    const manager = lifecycle(http);
+    await manager.ready();
+    const { copy, vault } = await open(sessionId, own, 'Amadeus/', own, [], http);
+    configureSelection(vault.ref);
+    if (phase === 'pull') rotate(1);
+    await copy.prepare();
+    expect(await local(copy, 'Entry.md')).toBe('initial');
+    await putLocal(copy, 'Entry.md', 'normal write');
+    if (phase === 'final write') rotate(2);
+    expect((await copy.finish(noDelete)).pending).toEqual([]);
+    await copy.close();
+    await fs.writeFile(path.join(copy.root, 'Entry.md'), 'idle write');
+    if (phase === 'idle write') rotate(3);
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    manager.register(sessionId, copy.root, vault.ref);
+    manager.turnEnded(sessionId);
+    await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS);
+    await manager.recover(sessionId, vault.ref);
+    expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('idle write');
+    expect(f.mutations()).toHaveLength(2);
   });
 });

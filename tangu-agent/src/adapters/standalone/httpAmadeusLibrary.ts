@@ -94,6 +94,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     try { current = movedScope(entries, selection, selection.prefix, selection.split.toVaultId); }
     catch (error) { if (!gone) throw error; }
   }
+  const initialMoveFrom = current.library !== selection ? vaultScopeKey(identity(scope(selection, entries))) : undefined;
 
   let writeScopeChanged = false;
   async function checkWriteScope() {
@@ -112,8 +113,10 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       throw new VaultWorkScopeChangedError();
     }
   }
+  function verifiedMoveFrom(location: string): boolean { return location === initialMoveFrom; }
   function checkTicket(ticket?: VaultFileTicket) {
-    if (ticket && vaultScopeKey(ticket.scope) !== vaultScopeKey(identity(current))) throw new VaultWorkScopeChangedError();
+    if (ticket && vaultScopeKey(ticket.scope) !== vaultScopeKey(identity(current)) &&
+        !verifiedMoveFrom(vaultScopeKey(ticket.scope))) throw new VaultWorkScopeChangedError();
   }
 
   function toRemote(target: Scope, path: string): string {
@@ -227,6 +230,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
   const work: VaultWorkRemote = {
     get bytes() { return current.library.bytes; },
     get scope() { return identity(current); },
+    verifiedMoveFrom,
     checkWriteScope,
     async tree() {
       attachmentIndex.clear();

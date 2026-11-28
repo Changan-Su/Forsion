@@ -1590,11 +1590,12 @@ if (ONLINE_VAULT) {
   mkdirSync(FAKE_HOME, { recursive: true });
   writeFileSync(join(home, '.env'), '');
 }
-const child = spawn(process.execPath, [
+const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
   '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
-], { env: {
+];
+const spawnOptions = { env: {
   ...engineEnv, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
   ...(ONLINE_VAULT ? {
     HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
@@ -1628,15 +1629,30 @@ const child = spawn(process.execPath, [
   // 放进产物目录(常在 /private/tmp 下)会让模型「find /tmp」碰巧找到附件,判据失真(09-28 首跑实测)
   ...(ONLY.has('remotesession') ? { AGENT_SANDBOX_SESSION_DIR: REMOTE_SESSION_SANDBOX } : {}),
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
-}, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
-if (CH_LIVE) child.stdin.write(`${JSON.stringify({ computerHistoryKey: CH_KEY.toString('hex') })}\n`);
-child.stdout.on('data', (d) => appendFileSync(engineLog, d));
-child.stderr.on('data', (d) => appendFileSync(engineLog, d));
+}, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 let childExit = null;
-child.once('exit', (code, signal) => { childExit = { code, signal }; });
+function spawnLiveEngine() {
+  childExit = null;
+  const proc = spawn(process.execPath, engineArgs, spawnOptions);
+  if (CH_LIVE) proc.stdin.write(`${JSON.stringify({ computerHistoryKey: CH_KEY.toString('hex') })}\n`);
+  proc.stdout.on('data', (d) => appendFileSync(engineLog, d));
+  proc.stderr.on('data', (d) => appendFileSync(engineLog, d));
+  proc.once('exit', (code, signal) => { childExit = { code, signal }; });
+  return proc;
+}
+let child = spawnLiveEngine();
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms, every = 2000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(every); } };
+async function restartOnlineVaultEngine() {
+  if (!childExit) {
+    child.kill('SIGKILL');
+    if (!await until(() => childExit, 5000, 50)) throw new Error('The fixture engine did not stop');
+  }
+  child = spawnLiveEngine();
+  const ready = await until(() => fetch(`${base}/health`).then(r => r.ok).catch(() => false), 30_000, 250);
+  if (!ready || childExit) throw new Error('The fixture engine did not restart');
+}
 const api = async (path, init = {}) => {
   const r = await fetch(base + path, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...(init.headers || {}) } });
   const text = await r.text();
@@ -1870,7 +1886,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
             ev.inquiries = (ev.inquiries || 0) + 1;
             const id = p.inquiryId || p.id;
             // opts.inquiryAnswer:场景替用户作答(cusend:用户原话就让发,问「要不要发」时照用户的意思回「可以」)
-            if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer: opts.inquiryAnswer || '(台架无人值守,没有人能回答这个问题。)' }) }).catch((err) => { ev.inquiryError = String(err.message); });
+            const answer = await opts.onInquiry?.(p, ev) || opts.inquiryAnswer || '(台架无人值守,没有人能回答这个问题。)';
+            if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer }) }).catch((err) => { ev.inquiryError = String(err.message); });
           }
           else if (e.type === 'usage') ev.usages.push(p);
           else if (e.type === 'session_title') ev.sessionTitle = { title: String(p.title || ''), atMs: Date.now() - t0 };
@@ -4284,7 +4301,7 @@ try {
   // 负对照 = dist 里两处:services/agentLoop.js 的 `if (!imageInputs.length && contextImages?.images.length)` 前加 `false && `,
   // tools/builtin/imageEdit.js 的 previousOutputs 开头 `if (refs === undefined) return []` 改成 `return []`(②③ 须红)。
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
-  await scenario('onlinevault', 'Online library working copy: edit, run a command and save a conflict copy', () => ONLINE_VAULT.run(run));
+  await scenario('onlinevault', 'Online library working copy: edit, save a conflict copy and recover after restart', () => ONLINE_VAULT.run(run, restartOnlineVaultEngine));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {

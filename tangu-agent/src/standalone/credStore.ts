@@ -10,6 +10,7 @@
 import { readFileSync } from 'node:fs';
 import { authFile } from '../core/tanguHome.js';
 import { isCreds, keepBadCopy, withConfigLock, writeAtomic } from '../core/config.js';
+import { forsionAccountId } from '../contracts/forsionAccount.js';
 
 export interface Creds {
   cloudUrl?: string;
@@ -35,6 +36,16 @@ export function loadCreds(): Creds {
   const c = readCreds();
   if (!c) console.error(`[auth] ${unreadable()}`);
   return c ?? {};
+}
+
+/** Desktop refreshes the shared auth file while the managed engine stays alive. */
+export function managedAmadeusCredential(cloudUrl: string, bootToken: string): () => string {
+  const account = forsionAccountId(cloudUrl, bootToken);
+  return () => {
+    const current = readCreds();
+    const token = current?.token;
+    return account && token && forsionAccountId(current.cloudUrl || cloudUrl, token) === account ? token : '';
+  };
 }
 
 /** 合并写入(读改写在同一把锁里);auth.json 读不出来时抛,原文件不动。

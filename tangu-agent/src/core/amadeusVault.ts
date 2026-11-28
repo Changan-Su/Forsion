@@ -32,7 +32,7 @@ const goodId = (v: unknown, max: number): v is string =>
 const goodSegment = (p: string): boolean => p !== '' && p !== '.' && p !== '..' && !/[\\\u0000-\u001f]/.test(p);
 
 /** Match the desktop host's parseOnlineVaultRef. */
-function parseOnlineRef(value: unknown): OnlineVaultRef | null {
+export function parseOnlineVaultRef(value: unknown): OnlineVaultRef | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const { kind, account, libraryId, vaultId, prefix, name } = value as Record<string, unknown>;
   if (kind !== 'online' || typeof account !== 'string' || !/^[0-9a-f]{64}$/.test(account)) return null;
@@ -78,7 +78,7 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
   ])] : undefined;
   const registeredSource = { ...source, registeredRoots };
   if (activeVault != null) {
-    const ref = parseOnlineRef(activeVault);
+    const ref = parseOnlineVaultRef(activeVault);
     if (!ref) return { ...source, kind: 'none' };
     if (ref.account === accountNamespace?.()) return { ...registeredSource, kind: 'online', ref };
   }
