@@ -49,6 +49,7 @@ const notify = (text: string): void => useUiStore.getState().notify(text)
  *  web / 移动云端(cloudBridge 设了 amadeusCloudVaults):直连受限;移动本地(无该对象):不受限。 */
 function isCloudDirectWrite(): boolean {
   // amadeusCloudVaults 由 cloudBridge 经 cast 挂到 window(未在 Window 类型上声明),同 amadeusViews 取法。
+  if (ps().onlineVault) return true
   return window.amadeusSync ? ps().vaultSide === 'cloud' : !!(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
 }
 

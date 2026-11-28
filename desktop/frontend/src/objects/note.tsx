@@ -127,6 +127,7 @@ const exists = (p: string): boolean => {
 
 /** 删除 / 读状态用哪份 store:「⋯」带着本面板的 scope(place.container),树上用门面(活动面板)。 */
 const storeOf = (cx: ObjectContext) => (cx.place.container ? () => pageStoreFor(cx.place.container!).getState() : () => usePageStore.getState())
+const desktopOnline = (): boolean => !!usePageStore.getState().onlineVault
 const vaultSideLocal = (): boolean => usePageStore.getState().vaultSide === 'local'
 const canEntrySync = (): boolean => typeof window !== 'undefined' && !!window.amadeusSync?.entrySyncEnable && vaultSideLocal()
 const synced = (p: string): boolean => isSyncedEntry(usePageStore.getState().vaultRoot, p)
@@ -165,6 +166,7 @@ export function installNoteObject(): void {
     // 白板沿用「打开白板」;笔记 / 仪表盘点那一行就开,树上不列(「⋯」里那篇已经开着)
     title: ([r]) => translate(fileKind(r.id) === 'drawing' ? 'amxv.menu.openDrawing' : 'amxv.menu.open'),
     when: ([r], cx) => !inNoteMore(cx) && fileKind(r.id) !== 'page',
+    disabledReason: ([r]) => desktopOnline() && fileKind(r.id) === 'other' ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => {
       const k = fileKind(r.id)
       if (k === 'db') openDb(r.id)
@@ -208,6 +210,7 @@ export function installNoteObject(): void {
     title: () => translate('amxv.menu.openWithSystem'),
     // 认不出的文件「打开」本来就是交系统程序,不再重复列一条
     when: ([r], cx) => !inNoteMore(cx) && !['page', 'other'].includes(fileKind(r.id)),
+    disabledReason: () => desktopOnline() ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => { void amadeus.openVaultFile(r.id).catch(() => {}) },
   })
 
@@ -250,7 +253,8 @@ export function installNoteObject(): void {
     order: 0,
     icon: FolderOpen,
     title: () => translate('objects.file.reveal'),
-    when: (_refs, cx) => cx.caps.revealFile,
+    when: (_refs, cx) => cx.caps.revealFile || desktopOnline(),
+    disabledReason: () => desktopOnline() ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => { void amadeus.revealInFileManager(r.id) },
   })
 

@@ -32,6 +32,7 @@ import { installSmoothCaret } from './smoothCaret'
 import { installViewportLock } from './viewportLock'
 import { applyUiFonts } from './uiFont'
 import { recordError } from './diag'
+import { startDesktopOnlineVault } from './amadeus/desktopOnlineVault'
 import { installAccountTransition } from './services/accountTransition'
 import { installTabTitleBar, installMacTrafficLights } from './tabTitleBar'
 import { installSandboxHook } from './sandbox/sandboxWindow'
@@ -75,7 +76,10 @@ try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* pr
 // 拿到之后再装主题 / 引擎、挂 React:dev 里 Tangu 的 <style> 是在 import 求值时插进去的、早于主题样式,打包版照这个先后。
 // ⚠️别写成顶层 await:Tangu 的 chunk 和共享表要从本入口的 chunk 里取宿主模块,入口等它们、它们等入口求值完 = 死锁,
 // 白屏且一个报错都没有(4b 实测)。
-void loadTanguEntry().then(boot, (err) => {
+void loadTanguEntry().then(async (activateTangu) => {
+  if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
+  boot(activateTangu)
+}, (err) => {
   console.error('[tangu] Tangu UI failed to load:', err)
   recordError('init', err)
 })

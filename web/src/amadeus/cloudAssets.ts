@@ -5,13 +5,15 @@
  * resolveAttachment 同款的「页面目录拼接 + basename 兜底搜索」。
  * Range/MIME 全在服务端(镜像桌面 assetProtocol 的行为)。
  */
-import { setAssetUrlBuilder } from '@amadeus-shared/assets'
+import { ONLINE_ASSET_PLACEHOLDER, setAssetUrlBuilder } from '@amadeus-shared/assets'
 import { normalizePosix } from './cloudPaths'
 
 export interface CloudAssetState {
   apiBase: string
   vaultId(): string
   assetToken(): string
+  /** Main-process relay grant; carries a short-lived, vault-scoped asset token. */
+  assetGrant?(): string | undefined
   /** 当前打开的笔记(vault 相对路径;未知 = null)—— 服务端解析页面相对 ref 的基准。 */
   activePage(): string | null
   /** 库视图 → 服务端路径(原位置库以 `X/` 为根打开时补前缀,智库同步第 3 步)。不给 = 原样。 */
@@ -34,6 +36,14 @@ export function buildAssetUrl(ref: string, page?: string | null, lit?: string): 
   params.set('ref', p ? ref : wire(ref))
   if (p) params.set('page', wire(p))
   if (lit) params.set('lit', lit)
+  if (state.assetGrant) {
+    const grant = state.assetGrant()
+    if (!grant) return `${ONLINE_ASSET_PLACEHOLDER}${encodeURIComponent(ref)}`
+    const url = new URL(grant)
+    params.forEach((value, key) => url.searchParams.set(key, value))
+    if (!p) url.searchParams.delete('page')
+    return url.toString()
+  }
   const at = state.assetToken()
   if (at) params.set('at', at)
   return `${state.apiBase}/amadeus/vaults/${encodeURIComponent(state.vaultId())}/asset?${params.toString()}`
@@ -54,6 +64,7 @@ export function buildAssetUrl(ref: string, page?: string | null, lit?: string): 
  *      只在它折叠后确实等于 ref 时才认 —— 对不上的 lit 不是我们构建的,不许拿来写进正文。 */
 export function parseAssetUrl(url: string): string | null {
   if (!state || url.includes('#')) return null
+  if (state.assetGrant && url.startsWith(ONLINE_ASSET_PLACEHOLDER)) return decodeURIComponent(url.slice(ONLINE_ASSET_PLACEHOLDER.length))
   const q = url.indexOf('?')
   if (q < 0 || !/^(https?:\/\/|\/)/.test(url)) return null
   if (!url.slice(0, q).endsWith(`/amadeus/vaults/${encodeURIComponent(state.vaultId())}/asset`)) return null

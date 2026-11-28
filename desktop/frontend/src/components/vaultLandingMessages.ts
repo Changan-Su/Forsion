@@ -79,6 +79,9 @@ registerMessages({
   'landing.sameName': { zh: '云端有同名的库 · 没在同步', en: 'Same name in the cloud · Sync is off' },
   'landing.sync': { zh: '同步…', en: 'Sync…' },
   'landing.cloudUnreadable': { zh: '云端的库读不出来', en: 'Cloud vaults can’t be read' },
+  'landing.onlineNotice': { zh: '这个库在线打开：改动直接存到云端，不占用这台电脑的磁盘容量。', en: 'This vault is open online. Changes save directly to the cloud without taking up space on this computer.' },
+  'landing.onlineSaved': { zh: '在线 · 已保存', en: 'Online · saved' },
+  'landing.onlineOsUnavailable': { zh: '在线打开时不可用', en: 'Unavailable while open online' },
   'landing.online': { zh: '在线', en: 'Online' },
   'landing.oneDevice': { zh: '{device} 落盘', en: 'Downloaded on {device}' },
   'landing.viewCloud': { zh: '在蓬洲云里查看', en: 'View in Penzor Cloud' },
@@ -123,6 +126,7 @@ registerMessages({
   'landing.toastAccount': { zh: '「{name}」在另一个账号的云端，先打开了这台的「{local}」。', en: '“{name}” belongs to another account’s cloud, so “{local}” on this computer opened instead.' },
   'landing.toastOffline': { zh: '现在连不上蓬洲云，「{name}」打不开，先打开了这台的「{local}」。', en: 'Can’t reach Penzor Cloud, so “{name}” couldn’t open. Opened “{local}” on this computer instead.' },
   'landing.toastDownloaded': { zh: '「{name}」已经落盘到这台，现在打开的是本机那份。', en: '“{name}” is now on this computer. You’re working on the local copy.' },
+  'landing.toastOpenAccountChanged': { zh: '账号换了，「{name}」没打开。', en: 'Your account changed, so “{name}” didn’t open.' },
   'landing.toastSwitchFailed': { zh: '没能在线打开「{name}」，再试一次。', en: 'Couldn’t open “{name}” online. Try again.' },
   'landing.toastSwitchTimeout': { zh: '在线打开「{name}」太久没有回应，再试一次。', en: 'Opening “{name}” online took too long. Try again.' },
 })

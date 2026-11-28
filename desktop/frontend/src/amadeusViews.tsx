@@ -35,6 +35,7 @@ import { PAGE_TOGGLE_ICON, PageStyleMenuItems, pageStyleAttrs, pageStyleEntries,
 import { editorModeOf, useUiOverlay } from './amadeusOverlayStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { amadeus } from '@amadeus/api'
+import { OnlineVaultNotice } from './components/OnlineVaultNotice'
 import { LocalVaultButton } from './amadeusVaultMenu'
 import { UnifiedPage, type UnifiedHistory } from '@amadeus/unified/UnifiedPage'
 import { SEG_SLOT } from '@amadeus/unified/CanvasModeSeg'
@@ -690,7 +691,7 @@ function SharedWithMeSection() {
   if (!collab || items.length === 0) return null
   const open = (s: AmadeusSharedItem, newTab?: { newTab?: boolean }): void => {
     // 桌面:localPath=镜像内路径(与我共享/<slug>/…),镜像在云端侧,本地库侧要先切过去(离线可用);web:同库直开,跨库切过去再开。
-    if (s.localPath) void usePageStore.getState().switchVaultSide('cloud').then(() => openNote(s.localPath!, newTab))
+    if (s.localPath) void usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }).then(() => openNote(s.localPath!, newTab))
     else {
       const target = collab.fileViewPath ? collab.fileViewPath(s.vaultId, s.path) : s.vaultId === activeVault ? s.path : null
       if (target) void openNote(target, newTab)
@@ -982,6 +983,7 @@ export function AmadeusPagesView() {
   const activePage = usePageStore((s) => s.pendingPage ?? s.activePage ?? s.activeNotePath)
   const vaultRoot = usePageStore((s) => s.vaultRoot)
   const vaultSide = usePageStore((s) => s.vaultSide)
+  const onlineVault = usePageStore((s) => s.onlineVault)
   const vaultLoading = usePageStore((s) => s.vaultLoading)
   const vaultRestoreError = usePageStore((s) => s.vaultRestoreError) // 设置文件读不了:空态提示换成那句话(仓库级,哪个面板都一样)
   // 智库同步第 2 步完整模式:右键入口改去设置 › 同步、旧的「云同步」分区不画(契约 §3.10);v2 状态变了菜单文案跟着变
@@ -993,7 +995,8 @@ export function AmadeusPagesView() {
   const cloudBridge = !!(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
   const cloudLib = cloudBridge || vaultSide === 'cloud'
   const onlineCollab = cloudBridge && vaultSide === 'cloud' && window.tangu?.cloudWeb ? window.amadeusCollab : undefined
-  const foreignOwner = useSharedVault(foreignVaultOwner)
+  const sharedOwner = useSharedVault(foreignVaultOwner)
+  const foreignOwner = onlineVault ? null : sharedOwner
   const foreignLabel = foreignOwner ? t('amxv.shared.vaultOf', { name: foreignOwner.ownerName ?? '' }) : null
 
   const [query, setQuery] = useState('')
@@ -1236,7 +1239,7 @@ export function AmadeusPagesView() {
   // 显示等待文案)**并上镜像里的标记推导**;web=标记推导。其余节点归「Cloud工作区」。
   // ⚠️并集不是冗余:注册表只认本机开过的(换台设备恒空),标记只认已拉到镜像的(刚开启时还没有)。
   const cloudSections = useMemo(() => {
-    const isDesktopCloud = !!window.amadeusSync && vaultSide === 'cloud'
+    const isDesktopCloud = !onlineVault && !!window.amadeusSync && vaultSide === 'cloud'
     // web(库本身在云端)恒走云端样式——落进下面的本地分支会把 vault UUID 当 <Vault名> 显示。
     const isWebCloud = !window.amadeusSync && !!(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
     if (!isDesktopCloud && !isWebCloud) return null
@@ -1256,7 +1259,7 @@ export function AmadeusPagesView() {
     const nameSet = new Set(names)
     const rest = tree.children.filter((n) => !(n.kind === 'folder' && nameSet.has(n.path)))
     return { vaultSecs, rest, mine }
-  }, [tree, entryVaults, mirrorVaults, mirrorVaultDevices, myDeviceId, vaultSide, webVaultNames, webVaultDevices])
+  }, [tree, entryVaults, mirrorVaults, mirrorVaultDevices, myDeviceId, onlineVault, vaultSide, webVaultNames, webVaultDevices])
 
   // 白板/PDF/.db/仪表盘/图片 开在各自的独立视图、activePage 不归树管 → 聚焦主 tab 是这类视图时
   // 按其文件参数点亮对应行(编辑器/其他视图聚焦时回落 activePage,原行为)。mainTabs 随激活变化刷新。
@@ -1847,7 +1850,8 @@ export function AmadeusPagesView() {
     <div className="amx-prefs-group">
       <button className="t2s-group-toggle amx-sec-grab" onClick={toggleVault}>
         <span className="t2s-group-name amx-sec-head">
-          <span className="t2s-group-label">{baseName(vaultRoot)}</span>
+          {onlineVault && <Cloud size={13} aria-hidden="true" />}
+          <span className="t2s-group-label">{onlineVault ? (onlineVault.name === 'My Vault' && onlineVault.libraryId === onlineVault.vaultId ? t('amadeus.default.cloudNotes') : onlineVault.name) : baseName(vaultRoot)}</span>
           <span className={`t2s-chev${vaultOpen ? ' open' : ''}`}><ChevronRight size={12} /></span>
         </span>
       </button>
@@ -1892,7 +1896,7 @@ export function AmadeusPagesView() {
       <TrashSection />
       {onlineCollab ? <OnlineVaultSwitcher collab={onlineCollab} vaultRoot={vaultRoot} fallbackName={foreignLabel}
         mobile={window.tangu?.mobile === true} open={onlineVaultOpen} onOpenChange={setOnlineVaultOpen} />
-        : !cloudLib && amadeus?.listVaults ? <LocalVaultButton vaultRoot={vaultRoot} />
+        : (!cloudLib || onlineVault) && amadeus?.listVaults ? <LocalVaultButton vaultRoot={vaultRoot} online={onlineVault} />
         : cloudLib && vaultSide === 'cloud' && window.amadeusSync && !foreignLabel ? <CloudVaultRow onOpen={() => setCloudPanel(true)} />
           : <button
         className="t2s-special"
@@ -1990,8 +1994,8 @@ export function AmadeusPagesView() {
                 const secNodes: Record<string, ReactNode> = {
                   pinned: <PinnedSection row={row} dragPath={dragPath} />,
                   cloudsync: vaultSide === 'local' && legacySync ? <CloudSyncSection dragPath={dragPath} /> : null,
-                  sharedby: foreignOwner ? null : <SharedByMeSection />,
-                  shared: <SharedWithMeSection />,
+                  sharedby: foreignOwner || onlineVault ? null : <SharedByMeSection />,
+                  shared: onlineVault ? null : <SharedWithMeSection />,
                   prefs: <PrefsSections row={row} pages={pages} />,
                   tree: secTreeNode,
                 }
@@ -2020,7 +2024,7 @@ export function AmadeusPagesView() {
             </button>
           ))}
           <button onClick={() => { const f = menu.path; setMenu(null); void askString(t('amxv.renameFolder'), folderName(f)).then((name) => { const n = name?.trim(); if (n) void ps().renameFolder(f, n) }) }}><Pencil size={13} /> {t('amxv.menu.rename')}</button>
-          {canRevealInFileManager() && <button onClick={() => { void amadeus.revealInFileManager(menu.path); setMenu(null) }}><FolderOpen size={13} /> {t('objects.file.reveal')}</button>}
+          {(canRevealInFileManager() || onlineVault) && <button disabled={!!onlineVault} onClick={() => { void amadeus.revealInFileManager(menu.path); setMenu(null) }}><FolderOpen size={13} /> {t('objects.file.reveal')}</button>}
           {fullSync && vaultSide === 'local' && (() => {
             const st = entrySyncState(vaultRoot, menu.path, v2Status)
             const f = menu.path
@@ -2033,10 +2037,10 @@ export function AmadeusPagesView() {
               <button onClick={() => { const f = menu.path; setMenu(null); openCloudSyncDialog(f, 'folder') }}><Cloud size={13} /> {t('amxv.menu.cloudSyncOn')}</button>
             )
           )}
-          {markSupported && vaultSide === 'cloud' && !menu.path.includes('/') && !cloudSections?.vaultSecs.some((v) => v.name === menu.path) && (
+          {!onlineVault && markSupported && vaultSide === 'cloud' && !menu.path.includes('/') && !cloudSections?.vaultSecs.some((v) => v.name === menu.path) && (
             <button onClick={() => { const f = menu.path; setMenu(null); markVaultSection(f, true) }}><FolderSync size={13} /> {t('amxv.menu.vaultSectionOn')}</button>
           )}
-          {window.amadeusCollab && (
+          {!onlineVault && window.amadeusCollab && (
             <button onClick={() => {
               const f = menu.path
               setMenu(null)
@@ -2594,6 +2598,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   const pinsArr = useAmadeusPrefs((s) => s.pins)
   // 云同步按钮(图钉右侧,仅桌面本地侧):点亮=本笔记已是显式同步条目;点击开启走关联勾选弹窗,再点关闭。
   const vaultSide = usePageStore((s) => s.vaultSide)
+  const onlineVault = usePageStore((s) => s.onlineVault)
   useEntrySync((s) => s.vaults) // 订阅注册表变更驱动重渲(isSyncedEntry 读 getState)
   useEffect(() => { ensureEntrySyncSubscribed() }, [])
   const canEntrySync = !!window.amadeusSync?.entrySyncEnable && vaultSide === 'local'
@@ -3046,7 +3051,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               经 uiOverlay 交出来 —— 与旁边那颗可视/源码的路子一致。标记在 CanvasModeSeg(harness 共用)。 */}
           <span className={SEG_SLOT} />
           {readingMode && <ReadingModeButton control={readingMode} />}
-          {window.amadeusCollab && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
+          {!onlineVault && window.amadeusCollab && <ShareStatus path={barPath} refreshKey={shareVer} onOpen={(x, y) => setShareCard({ x, y })} />}
           {/* 置顶图钉:写 amadeusPrefs(每 vault localStorage),侧边栏「置顶」分区同步点亮。 */}
           <button
             className={`amx-mode-btn amx-pin-btn${pinned ? ' amx-pin-on' : ''}`}
@@ -3080,8 +3085,8 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
               <Cloud size={14} />
             </button>
           )}
-          {window.amadeusCollab && <PresenceDots />}
-          {window.amadeusCollab && (
+          {!onlineVault && window.amadeusCollab && <PresenceDots />}
+          {!onlineVault && window.amadeusCollab && (
             <button
               className="amx-mode-btn"
               title={t('amxv.shareOrPublish')}
@@ -3144,13 +3149,14 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
         </OverlayAt>
       )}
       {historyFor && <PageHistoryHost path={historyFor} locked={historyFor === notePath && lockOn} onClose={() => setHistoryFor(null)} />}
-      {shareCard && barPath && (
+      {!onlineVault && shareCard && barPath && (
         <ShareCard path={barPath} anchor={shareCard} onClose={() => { setShareCard(null); setShareVer((v) => v + 1) }} />
       )}
       {isCoarsePointer() && readingMode?.on && <div className="amx-toolbar amx-vhead amx-reading-mobile-head">
         <span>{t('reading.mode')}</span>
         <ReadingModeButton control={readingMode} />
       </div>}
+      {onlineVault && !leaf.params.miniSurface && <OnlineVaultNotice />}
       {pluginOwned && notePath ? (
         /* 归插件管的文件、此刻没有插件接着它:只占位,不挂任何编辑器(见 pluginOwned)。 */
         <div className="amx-welcome" data-plugin-owned-file={notePath}>
@@ -3278,7 +3284,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           ...(unifiedRoute && canPageHistory() ? [{ id: 'history', icon: <HistoryIcon size={16} />, label: t('pghist.menu'), run: () => setHistoryFor(barPath!) }] : []),
           ...pageStyleSheetActions(pageEntries),
           { id: 'pin', icon: <Pin size={16} />, label: pinned ? t('amxv.unpin') : t('amxv.pin'), on: pinned, run: () => useAmadeusPrefs.getState().togglePin(barPath!) },
-          ...(window.amadeusCollab ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
+          ...(!onlineVault && window.amadeusCollab ? [{ id: 'share', icon: <Share2 size={16} />, label: t('amxv.shareOrPublish'), run: () => setShareCard({ x: window.innerWidth / 2, y: window.innerHeight / 2 }) }] : []),
           // 宿主做不了的两件不出键(G2-13:移动本地库上都是 no-op 死键),判据单源 amadeus/lib/hostCaps。
           ...(unifiedRoute ? [{ id: 'copymd', icon: <Copy size={16} />, label: t('amxv.menu.copyMd'), run: () => void copyMarkdown() }] : []),
           ...(canExportPdf() ? [{ id: 'pdf', icon: <FileDown size={16} />, label: t('amxv.menu.exportPdf'), run: () => void exportPdf() }] : []),

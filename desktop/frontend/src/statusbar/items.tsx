@@ -77,12 +77,16 @@ function useActiveVaultSync() {
  *  ⚠️ 刻意不含没登录:没登录 / 没开云端的人会一直是这个态,算进来等于状态栏永远在。 */
 function useSyncAlert(): boolean {
   const view = useActiveVaultSync()
+  const online = usePageStore((s) => !!s.onlineVault)
+  if (online) return false
   return view.state === 'error' || view.state === 'review' || view.elsewhere.errors > 0 || view.elsewhere.review > 0
 }
 
 function SyncItem() {
   const { t } = useI18n()
   const view = useActiveVaultSync()
+  const online = usePageStore((s) => !!s.onlineVault)
+  if (online) return <span data-sync-state="online">{t('landing.online')}</span>
   const elsewhere = view.elsewhere.errors + view.elsewhere.review
   if (!hasSyncBridges() || (view.state === 'off' && !elsewhere)) return null
   const words = vaultSyncWords(view, view.now, t)

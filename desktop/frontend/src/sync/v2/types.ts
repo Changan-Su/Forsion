@@ -29,6 +29,7 @@ export const VAULT_SYNC_CHANNELS = {
   dismissCard: 'vaultsync:dismissCard',
   /** 第 3 步 E3(契约 step34 §3.1):云端库清单 { refresh? } → LibrariesResult(读失败回 { error },不是空清单)。只读。 */
   libraries: 'vaultsync:libraries',
+  openOnline: 'vaultsync:openOnline',
   /** 第 4 步(契约 step34「实现期修订 · E4」):落盘对话框打开时调,只读。{ libraryId, parent } → DownloadCheckResult。 */
   downloadCheck: 'vaultsync:downloadCheck',
   /** 落盘:{ libraryId, root }(root 由宿主 vaultCreate 建好、登记进清单)→ DownloadResult;非空回 next:'preview'。 */

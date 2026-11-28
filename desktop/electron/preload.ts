@@ -877,7 +877,7 @@ const api = {
       ? ipcRenderer.invoke(channel, ...args)
       : Promise.reject(new Error(`not a Forsion Extend channel: ${String(channel)}`)),
   /** 在线库代发通道的推送(Extend 主进程半身 e.sender.send 'cloudvault:event',订阅经 cloudInvoke('cloudvault:events:open') 开)。
-   *  原样转发、不解析不过滤;Extend 没注册代发通道就没有这个键(见下方 CLOUD_KEYS)。 */
+   *  原样转发、不解析不过滤;Extend 没注册完整的代发通道就没有这个键。 */
   onCloudVaultEvent: (cb: (push: import('../shared/cloudVaultEvents').CloudVaultPush) => void): (() => void) => {
     const listener = (_e: unknown, push: import('../shared/cloudVaultEvents').CloudVaultPush): void => cb(push)
     ipcRenderer.on('cloudvault:event', listener)
@@ -1004,10 +1004,12 @@ const CLOUD_KEYS: Record<string, string> = {
   unitsBindFrame: 'units:list',
   // 帮助改进(2.13.8 起):通道是宿主自己的 host-telemetry:report,但只在 Extend 接得住(注册了 telemetry:get)时才留
   telemetryReport: 'telemetry:get',
-  // 在线库代发通道的推送(智库同步第 3 步):推送通道是 Extend 往窗口 send 的,开订阅的那条有人接才留
-  onCloudVaultEvent: 'cloudvault:events:open',
 }
 for (const [k, channel] of Object.entries(CLOUD_KEYS)) if (!cloudPresent().has(channel)) delete (api as Record<string, unknown>)[k]
+// This listener is also the renderer's capability probe. A partial registration cannot open a vault.
+if (!['fetch', 'upload', 'asset-url', 'events:open', 'events:close'].every((suffix) => cloudPresent().has(`cloudvault:${suffix}`))) {
+  delete (api as Record<string, unknown>).onCloudVaultEvent
+}
 if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 
 // 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);

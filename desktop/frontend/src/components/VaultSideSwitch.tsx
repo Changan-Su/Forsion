@@ -15,6 +15,7 @@ import type { AmadeusSyncStatus } from '../types'
 export function VaultSideSwitch(): React.ReactElement | null {
   const { t } = useI18n()
   const side = usePageStore((s) => s.vaultSide)
+  const online = usePageStore((s) => !!s.onlineVault)
   const initSide = usePageStore((s) => s.initVaultSide)
   const [busy, setBusy] = useState(false)
   const [sync, setSync] = useState<AmadeusSyncStatus | null>(null)
@@ -47,7 +48,8 @@ export function VaultSideSwitch(): React.ReactElement | null {
       setBusy(true)
       void Promise.resolve(mobileMode.switch(next)).finally(() => setBusy(false))
     }
-    return (
+    if (online) return null
+  return (
       <div className="t2s-vaultseg" role="tablist" aria-label="vault side" data-busy={busy || undefined}>
         <div ref={thumbRef} className="t2s-vaultseg-thumb" data-side={side} data-dir={dir} />
         <button role="tab" aria-selected={side === 'local'} className={side === 'local' ? 'on' : ''} onClick={() => pickMobile('local')}>

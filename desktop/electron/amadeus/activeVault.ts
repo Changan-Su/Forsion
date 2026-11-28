@@ -148,19 +148,22 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
     if (mine) finish(mine, null)
   }
 
-  /** 老镜像配置按需迁移(契约「H3 回 U3a / U4 摸底」第 1 条):跑的就是启动接线 migrateOnStartup 开着时那一段
-   *  (migrateLegacyMirrorVault),只是改由主窗渲染层在「当下能在线开」时调。不广播:渲染层换完 impl 再 set,广播在 set。 */
+  /** 主窗按需迁移旧镜像配置。渲染层换桥后经 set 广播。 */
   const migrate = async (e: IpcMainInvokeEvent): Promise<OnlineVaultRef | null> => {
-    if (!mainTop(e)) throw new Error('forbidden')
+    const wc = mainTop(e)
+    if (!wc) throw new Error('forbidden')
     // 宿主自己核「当下能在线开」:这份文档报过 online-capable(只在 Extend 的代发通道在时才报)。
     // 渲染层哪天提早调,也不会把停在云端那一侧的人落到本机库(H 评 #958)
-    if (capable !== e.sender) throw new Error('renderer_unsupported')
+    if (capable !== wc) throw new Error('renderer_unsupported')
     const id = deps.accountId()
     if (!id) return null // 没登录:没有「这个账号的镜像」可迁
-    if (!await migrateLegacyMirrorVault(id)) return null // 读不了配置 → 抛(什么都没写);别的不迁的情形 → 没迁
-    const ref = await readActiveVault()
-    // 迁移途中换了账号:盘上那条留着(get 按账号回 fallback),这次不交出去
-    if (!ref || !accountOk(ref)) throw new Error('account_changed')
+    const gen = genOf(wc)
+    const assertCurrent = () => {
+      if (deps.accountId() !== id) throw new Error('account_changed')
+      if (genOf(wc) !== gen || capable !== wc || !mainTop(e)) throw new Error('renderer_unsupported')
+    }
+    const ref = await migrateMirrorActiveVault(id, cloudVaultDir, isManagedCloudVault, assertCurrent)
+    if (ref) assertCurrent()
     return ref
   }
 
@@ -186,6 +189,7 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
         if (!wc) throw new Error('forbidden') // 别的窗口 / 旧文档导航后才到的迟到报告都不认
         const ref = raw === null ? null : parseOnlineVaultRef(raw)
         if (raw !== null && !ref) throw new Error('invalid_ref')
+        if (ref && !accountOk(ref)) throw new Error('account_changed')
         watch(wc)
         opened = { wc, gen: genOf(wc), ref } // 账号在读数时核:报告之后换了号同样当本机
       })
@@ -233,18 +237,4 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
     },
   }
   return api
-}
-
-/** 老配置迁移(lastVault = 这个账号的云镜像 → activeVault = 默认库)。 */
-export function migrateLegacyMirrorVault(accountId: string | null): Promise<boolean | null> {
-  return migrateMirrorActiveVault(accountId, (id) => cloudVaultDir(id), isManagedCloudVault)
-}
-
-/** 启动时跑不跑老配置迁移。一直关着:改由渲染层按需调 amadeus:active-vault:migrate(契约「H3 回 U3a / U4 摸底」第 1 条),
- *  启动时迁会在 Extend 装载之前把停在云端那一侧的用户落到本机库。常量和 migrateOnStartup 等渲染层真调 migrate 的那一包再删。 */
-export const MIRROR_MIGRATION_ENABLED = false
-
-/** 启动接线(main.ts 开窗之前 await):开关关着就什么都不做,不读不写配置。 */
-export function migrateOnStartup(accountId: string | null, enabled: boolean = MIRROR_MIGRATION_ENABLED): Promise<boolean | null> {
-  return enabled ? migrateLegacyMirrorVault(accountId) : Promise.resolve(false)
 }

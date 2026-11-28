@@ -732,24 +732,25 @@ export function updateLocalVaultConfig(update: (config: AmadeusConfig) => void, 
 
 /** 老配置迁移(H3 定稿第 2 节):lastVault 停在**这个账号**的云镜像、这个账号配置里有 cloudSync.vaultId →
  *  activeVault = 默认库,lastVault 换回本机库(本机库也不是真目录就去掉 lastVault,restoreVault 走首启那条建默认库)。
- *  未满足迁移条件回 false;配置读不了就抛;本机库 stat 遇到无法判断的错误时回 null,本次不写。
+ *  未满足迁移条件或本机库 stat 遇到无法判断的错误时回 null;配置读不了就抛。
  *  mirrorDir / isManaged 由调用方递(cloudPaths 依赖本文件)。 */
 export function migrateMirrorActiveVault(
   accountId: string | null,
   mirrorDir: (accountId: string) => string,
   isManaged: (root: string) => boolean,
-): Promise<boolean | null> {
+  assertCurrent?: () => void,
+): Promise<OnlineVaultRef | null> {
   const work = writes.then(async () => {
-    if (!accountId) return false
+    if (!accountId) return null
     await settleLoading()
     const disk = await storedConfigStrict()
-    if (disk.activeVault !== undefined && disk.activeVault !== null) return false
+    if (disk.activeVault !== undefined && disk.activeVault !== null) return null
     const last = disk.lastVault
-    if (typeof last !== 'string' || !last || !sameDir(last, mirrorDir(accountId))) return false
+    if (typeof last !== 'string' || !last || !sameDir(last, mirrorDir(accountId))) return null
     const key = cloudAccountNamespace(accountId)
     const vaultId = disk.cloudAccounts?.[key]?.cloudSync?.vaultId
     const ref = parseOnlineVaultRef({ kind: 'online', account: key, libraryId: vaultId, vaultId, prefix: 'Amadeus/', name: 'My Vault' })
-    if (!ref) return false // 缺 vaultId(或不是合法 id)
+    if (!ref) return null // 缺 vaultId(或不是合法 id)
     const out: StoredConfig = { ...disk, activeVault: ref }
     const local = disk.localVault
     // 本机库那一格得是还在的真目录:删掉了、或同路径上是个普通文件,都去掉 lastVault,让启动回落建默认库
@@ -762,8 +763,11 @@ export function migrateMirrorActiveVault(
     }
     if (isDir) out.lastVault = local
     else delete out.lastVault
-    await writeStored(out)
-    return true
+    await replaceStored(out, () => {
+      assertCurrent?.()
+      return true
+    })
+    return ref
   })
   writes = work.then(() => {}, () => {})
   return work

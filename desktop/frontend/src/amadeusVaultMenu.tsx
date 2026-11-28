@@ -2,7 +2,7 @@
 // 本机切库走 pageStore.switchLocalVault(先在旧根落盘再换根);网页复用菜单组件，只提供云端库。
 import React, { useRef, useState } from 'react'
 import { Cloud, CloudOff, Download, Folder, FolderOpen, FolderPlus, FolderSearch, FolderX, ListX, RefreshCw } from 'lucide-react'
-import type { LocalVaultRow } from '@amadeus-shared/ipc'
+import type { LocalVaultRow, OnlineVaultRef } from '@amadeus-shared/ipc'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { askString } from '@amadeus/components/askString'
@@ -68,11 +68,11 @@ async function newVault(): Promise<void> {
 }
 
 /** 底部按钮:点开智库菜单。宿主没有 listVaults(老主进程)时调用方别渲染它。 */
-export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
+export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | null; online?: OnlineVaultRef | null }) {
   const { t, locale } = useI18n()
   const [menu, setMenu] = useState<CtxMenu>(null)
   const rowRef = useRef<HTMLDivElement>(null)
-  const name = vaultRoot?.split(/[\\/]/).filter(Boolean).pop()
+  const name = online ? (online.name === 'My Vault' && online.libraryId === online.vaultId ? t('amadeus.default.cloudNotes') : online.name) : vaultRoot?.split(/[\\/]/).filter(Boolean).pop()
 
   const [download, setDownload] = useState<DownloadLibrary | null>(null)
   const [creating, setCreating] = useState<{ option: React.ComponentProps<typeof NewVaultDialog>['option'] } | null>(null)
@@ -118,6 +118,7 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
     const grouped = freshness !== 'hidden'
     const actions = amadeus.vaultSyncActions?.()
     const canManageLocal = windowKind() === 'main' && !!folderHost(amadeus)
+    const canOpenOnline = full?.onlineCapable === true
     const canDownload = !degraded && !!actions?.download && canManageLocal
     const cloudRows = full && listed?.ok ? cloudOnlyRows(full, listed.value.list.libraries) : []
     const feeds = feedsOf(useVaultSyncRaw.getState())
@@ -173,8 +174,18 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
         const detail = cloudVaultDetail(t, devices, deviceNames?.[0], files) ?? t('ssync.cloudNoDevice')
         return {
           label: cloudName(row), detail: `${t('landing.online')} · ${detail}`,
-          disabled: freshness !== 'fresh', dimmed: freshness === 'fresh',
-          run: () => notify('landing.onlineUnavailable', {}),
+          checked: canOpenOnline ? online?.libraryId === row.id : undefined,
+          disabled: freshness !== 'fresh',
+          dimmed: freshness === 'fresh' && !canOpenOnline,
+          run: () => {
+            if (!canOpenOnline || online?.libraryId === row.id) return
+            void vaultSync.openOnline(row.id).then((r) => {
+              if (r.ok) return
+              const key = r.error === 'switch_timeout' ? 'landing.toastSwitchTimeout' : r.error === 'library_not_found'
+                ? 'landing.err.library_not_found' : r.error === 'account_changed' ? 'landing.toastOpenAccountChanged' : 'landing.toastSwitchFailed'
+              notify(key, { name: cloudName(row) }, true)
+            })
+          },
           onSecondary: freshness !== 'fresh' ? undefined : (at) => setMenu({ ...at, items: [
             ...(canDownload ? [{
               label: t('landing.download'), icon: <Download size={14} />, disabled: row.kind === 'default',
@@ -193,7 +204,7 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
           ] }),
         }
       })
-      items.push(...cloudVaultMenuItems(t('landing.inCloud'), cloudItems, { kind: 'note', icon: <CloudOff size={15} />, run: () => {}, label: t(
+      items.push(...cloudVaultMenuItems(t('landing.inCloud'), cloudItems, canOpenOnline && freshness === 'fresh' ? undefined : { kind: 'note', icon: <CloudOff size={15} />, run: () => {}, label: t(
         freshness === 'offline' ? 'landing.err.offline' : freshness === 'unreadable' ? 'landing.cloudUnreadable' :
           canDownload ? 'landing.onlineGroupHint' : 'landing.onlineUnavailable',
       ) }, !!items.length))
@@ -211,7 +222,7 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
         setCreating({ option })
       } },
     )
-    if (isFullSync()) items.push({ label: t('vaultMenu.syncSettings'), icon: <RefreshCw size={15} />, run: () => openSyncSettings(vaultRoot ? { root: vaultRoot } : undefined) })
+    if (isFullSync()) items.push({ label: t('vaultMenu.syncSettings'), icon: <RefreshCw size={15} />, run: () => openSyncSettings(vaultRoot && !online ? { root: vaultRoot } : undefined) })
     else if (isLegacySync() && !isDesktopExtendOff() && penzorSyncReady()) items.push({ label: t('vaultMenu.syncSettings'), icon: <RefreshCw size={15} />, run: openPenzorSync })
     setMenu(vaultMenuAt(el, items, grouped))
   }
@@ -219,9 +230,9 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
   // 名字和箭头开智库菜单,中间的状态小字开同步面板(VaultSyncChip;这个库没在同步时它不占地方)
   return (
     <>
-      <VaultMenuTrigger rowRef={rowRef} onOpen={(el) => void open(el)} title={vaultRoot || undefined} expanded={!!menu}
+      <VaultMenuTrigger rowRef={rowRef} onOpen={(el) => void open(el)} title={online ? name : vaultRoot || undefined} expanded={!!menu} cloud={!!online}
         label={name ? t('amxv.vaultNamed', { name }) : t('amxv.openVault')}>
-        {vaultRoot && name && <VaultSyncChip vault={{ root: vaultRoot, side: 'local' }} name={name} rowRef={rowRef} />}
+        {online ? <span className="amx-online-status">{t('landing.onlineSaved')}</span> : vaultRoot && name && <VaultSyncChip vault={{ root: vaultRoot, side: 'local' }} name={name} rowRef={rowRef} />}
       </VaultMenuTrigger>
       {menu && <ContextMenu menu={menu} onClose={closeMenu} autoFocus />}
       {download && <DownloadVaultDialog key={download.id} library={download} onClose={() => setDownload(null)}

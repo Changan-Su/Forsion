@@ -144,7 +144,7 @@ export interface ThemeContribution {
  * 下面**凡走库内路径**的方法都要求一个**已打开**的笔记库 —— `readFile / writeFile / watchFile /
  * openFile / loadPage / createPage / listPages / listFiles / searchVault / reveal / trash / createFolder / stat / renamePath /
  * movePath / workFolder(的落点)`。
- * 没有活动库时:写类方法 reject、只读查询给空数组、`vaultRoot()` 给 null(**用它探测**)。
+ * 没有活动库时:写类方法 reject、只读查询给空数组、`vaultRoot()` 给 null(**用它探测**)。在线的根身份是云端 URI，路径仍是库相对路径。
  * 而且库是**惰性恢复**的:用户这一程没进过 Amadeus 之前 `vaultRoot()` 就是 null,哪怕他有库。插件视图挂载时宿主会
  * 唤醒它(2026-10-02 起),但恢复是异步的:视图刚挂上那一下仍可能是 null,读库前先等 `vaultRoot()` 有值。
  * 结论:与笔记无关的插件功能(仪表盘/远程系统面板/工具面)**不得**建立在这些方法上 ——
@@ -196,6 +196,8 @@ export interface PlatformAccountsApi {
 }
 
 export interface PluginAppApi extends BlockSurfaceApi {
+  /** Kind of vault actually mounted in this window. Older hosts omit this field; treat them as local. */
+  readonly vaultKind?: 'local' | 'online'
   /** Vault-relative path of the note the active panel is showing (both carriers), or null. */
   getActivePage(): string | null
   /** The active note's whole body as markdown — same value (and same staleness) as `getPage().text`. */
@@ -225,7 +227,7 @@ export interface PluginAppApi extends BlockSurfaceApi {
   readFile(path: string): Promise<string | null>
   /** Browser-safe vault asset URL. Requires an active vault. */
   assetUrl?(path: string): string
-  /** Absolute output path only for a real vault sharing the host engine filesystem; otherwise null. */
+  /** Absolute output path for a vault sharing the host engine filesystem. Returns null for online vaults. */
   hostPath?(path: string): string | null
   /** Atomically write a vault file's UTF-8 text by its exact vault-relative path (self-write ledger →
    *  the app's own saves don't bounce back as external changes). Creates the file if absent.
@@ -384,8 +386,8 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  them or notes whose subnotes do (relation columns in other tables would lose them). Relative Markdown links to a moved attachment are not rewritten (wikilinks resolve
    *  by name and keep working), as in the tree. Older hosts lack it: `ctx.app.movePath?.(…)`. */
   movePath?(path: string, destFolder: string): Promise<string>
-  /** 当前库的**绝对路径**(没打开库时 null)。用途:把路径交给 Agent 的 host 模式工具(view_image /
-   *  run_bash)—— 它们跑在真实文件系统上,只有 vault 相对路径喂不进去。读的是渲染进程已有的
+  /** 当前库的根身份(没打开库时 null)。本机库回绝对路径；在线库回 `cloud://<vaultId>`，
+   *  原位置库回 `cloud://<vaultId>/<libraryId>`。交给 Agent 的真实路径要用 hostPath。读的是渲染进程已有的
    *  pageStore 状态,**不会重开库、无副作用**。
    *  ⚠️**敏感信息**:里面可能有用户名、组织目录、Dropbox/iCloud 路径。插件**不得默认持久化、上报或写进遥测**;
    *  这是「可信插件」契约的一部分,不是最小权限接口。
@@ -2389,11 +2391,11 @@ export interface PluginStorage {
    *  against its source; the originals stay in the vault for the user to delete. An existing target file with
    *  different content is left alone and listed in `skipped`. `missing` = the source is not there (nothing recorded,
    *  so a later call can still copy it, e.g. after sync delivers it). A completion record that cannot be read or recognised rejects.
-   *  Needs an open library. */
+   *  Needs an open local library. Online vaults reject with “Plugin storage import needs a local vault”. */
   importFromVault(opts: PluginStorageImportOptions): Promise<{ status: 'complete' | 'already-done' | 'missing'; copied: number; skipped: string[] }>
   /** Absolute path of a file or folder in this layer (`''` or omitted = the layer root) on the computer the engine runs
    *  on — for handing tools or job folders to the Agent / a script (e.g. a `cwd`, a script path). null unless the engine
-   *  runs on this computer (the same gate as `ctx.app.hostPath`), on mobile, and after your plugin is turned off.
+   *  runs on this computer (the same gate as `ctx.app.hostPath`). Returns null on mobile, after disable, and for an online vault layer.
    *  Rejects on an invalid path. Only computes the path: it does not create the folder or check that it exists, so
    *  write into it first. 2026-11-26+; older hosts lack it: `await ctx.storage?.hostPath?.('tools')`. */
   hostPath?(path?: string): Promise<string | null>

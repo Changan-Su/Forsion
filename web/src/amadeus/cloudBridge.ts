@@ -84,6 +84,7 @@ import { migrateDraftRoot } from '@/amadeus/unified/draftStorage'
 import { withRootMigration } from '@/amadeus/lib/localStorageMigration'
 import { unifiedPaths } from '@/amadeus/unified/lifecycle'
 import { pushPresence, setRoster } from './cloudPresence'
+import type { CloudTransport } from './cloudTransport'
 import { buildAssetUrl, installCloudAssetUrls } from './cloudAssets'
 import { translate } from '@/i18n'
 import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案(G2-14)
@@ -121,7 +122,10 @@ interface PagePropsDto { path: string; title: string; fmExtra: string }
 export interface CloudBridgeCfg {
   /** 如 https://host/api(无尾斜杠)。 */
   apiBase: string
-  getToken(): string
+  getToken?(): string
+  transport?: CloudTransport
+  accountScope?: string
+  onLibraryState?(state: CloudLibraryState): void
   onAuthError(): void
   request?(path: string, init?: RequestInit): Promise<Response>
   signal?: AbortSignal
@@ -198,11 +202,11 @@ export async function activeCloudFileLocation(path: string): Promise<{ vaultId: 
 }
 
 /** 同步工厂:内部状态全在闭包;网络在各方法内 ensureVault() 后才发生。 */
-export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
+export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { activate(): void } {
   // Capture once: callbacks from an older bridge must only update its own account's cache.
   const libraryKeys = cloudLibraryKeys()
-  const TREE_SNAP_KEY = contentStorageKey('amadeus_tree_snap')
-  const LAST_PAGE_KEY = contentStorageKey('amadeus_last_page')
+  const TREE_SNAP_KEY = cfg.accountScope ? `amadeus_tree_snap:desktop:${cfg.accountScope}` : contentStorageKey('amadeus_tree_snap')
+  const LAST_PAGE_KEY = cfg.accountScope ? `amadeus_last_page:desktop:${cfg.accountScope}` : contentStorageKey('amadeus_last_page')
   const rootMoveKey = contentStorageKey(CLOUD_ROOT_MOVE_KEY)
   // randomUUID 需要 secure context(https/localhost);http 内网部署兜底随机串,别让工厂抛挂白屏。
   const clientId =
@@ -212,6 +216,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   const rawHttp = createCloudHttp({
     apiBase: cfg.apiBase,
     getToken: cfg.getToken,
+    transport: cfg.transport,
     clientId,
     onUnauthorized: cfg.onAuthError,
     request: cfg.request,
@@ -536,7 +541,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
     emitState({ kind: 'deleted', vaultId: s.vaultId, libraryId: s.libraryId, purgeAt })
   }
 
-  activeBridge = {
+  const binding: ActiveBridge = {
     scope: ensureScope,
     checkedScope: async () => { const selected = await ensureScope(); assertMountedScope(); return selected },
     toWirePath: (rel) => toWire(rel).p,
@@ -552,8 +557,12 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   }
   const isActive = (): boolean => activeBridge?.scope === ensureScope
   /** 只有活动的桥往外发状态(换号 / 退役的旧桥闭嘴)。 */
-  const emitState = (st: Parameters<typeof emitCloudLibraryState>[0]): void => { if (isActive()) emitCloudLibraryState(st) }
-  if (cfg.signal) setRoster([])
+  const emitState = (st: CloudLibraryState): void => {
+    if (!isActive()) return
+    if (cfg.transport) cfg.onLibraryState?.(st)
+    else emitCloudLibraryState(st)
+  }
+  if (cfg.signal && !cfg.transport) setRoster([])
 
   // ---- 页面内容缓存(SWR:切页命中立即渲染,后台比对 seq;写路径/SSE 失效) --------
   // 高 RTT(实测 ~285ms/往返)下切回看过的页零等待。值是 parsePageSource 产物,
@@ -749,7 +758,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
       (t) => {
         entry.settled = true
         // 本库二进制单文件上限(属主会员档位):amadeusImport 的上传预检读它,省一趟注定 413 的大上传
-        if (typeof window !== 'undefined') {
+        if (!cfg.transport && typeof window !== 'undefined') {
           ;(window as unknown as { amadeusCloudMaxFileBytes?: number }).amadeusCloudMaxFileBytes = t.maxFileBytes
         }
       },
@@ -761,6 +770,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   // 单 blob 含 vault id + libraryId(视图里的树);每次 fetchTree 成功即覆盖。陈旧窗口=到 revalidate 完成的几秒;
   // 期间点开远端已删的笔记只会读到「不存在」(loadExisting 不写盘),不再 create-on-open 把它复活。
   const saveTreeSnap = (s: CloudLibraryScope, tree: TreeDto): void => {
+    if (cfg.transport) return // Desktop opens only a verified live tree.
     try { localStorage.setItem(TREE_SNAP_KEY, JSON.stringify({ v: s.vaultId, lib: s.libraryId, prefix: s.rootPrefix, tree })) } catch { /* 配额/私有模式 */ }
   }
   const readTreeSnap = (): { identity: CloudLibraryIdentity; tree: TreeDto } | null => {
@@ -819,6 +829,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   const extCbs = new Set<(p: string) => void>()
   const structCbs = new Set<() => void>()
   const dbCbs = new Set<(p: string) => void>()
+  const fileCbs = new Set<(p: string) => void>()
   const fireExternal = (p: string): void => { for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } } }
   const fireStructure = (): void => { for (const cb of [...structCbs]) { try { cb() } catch { /* 同上 */ } } }
   const fireDb = (p: string): void => { for (const cb of [...dbCbs]) { try { cb(p) } catch { /* 同上 */ } } }
@@ -837,7 +848,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   }
 
   // ---- asset token(<img> 带不了 Bearer → 短时 ?at= token,ttl/2 自续) ----------
-  interface VaultAsset { token: string; timer?: ReturnType<typeof setTimeout>; inflight?: Promise<void> }
+  interface VaultAsset { token: string; grant?: string; timer?: ReturnType<typeof setTimeout>; inflight?: Promise<void> }
   const assets = new Map<string, VaultAsset>()
   const activeAssetToken = (): string => assets.get(vid())?.token ?? ''
 
@@ -862,6 +873,15 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
           current.timer = setTimeout(() => { void refreshAssetToken() }, ms)
         }
       }
+      if (cfg.transport) {
+        // The relay returns a vault-wide short-lived grant. Only the ref is replaced by the synchronous display builder.
+        current.inflight = cfg.transport.assetUrl(vaultId, 'Amadeus').then((grant) => {
+          if (assets.get(vaultId) !== current || scope !== selected || cfg.signal?.aborted || deleted) return
+          current.grant = grant.url
+          retry(Math.max(1000, grant.expiresAt - Date.now()))
+        }, () => retry(30_000)).finally(() => { current.inflight = undefined })
+        return current.inflight
+      }
       current.inflight = http.post<{ token: string; ttlSec: number }>(`${vbase(vaultId)}/asset-token`).then((r) => {
         if (assets.get(vaultId) !== current || scope !== selected || cfg.signal?.aborted || deleted) return
         current.token = r.token
@@ -872,24 +892,29 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
     } catch { /* Scope lookup is retried by the open / reconnect path. */ }
   }
 
-  installCloudAssetUrls({
+  function activate(): void {
+    activeBridge = binding
+    installCloudAssetUrls({
     apiBase: cfg.apiBase,
     vaultId: () => mounted?.vaultId ?? vid(),
+    ...(cfg.transport ? { assetGrant: () => assets.get(vid())?.grant } : {}),
     assetToken: () => mounted && (!mountedOnline || !scope || !sameLibrary(mounted, scope)) ? '' : activeAssetToken(),
     activePage: () => lastLoadedPage,
     toWirePath: (rel) => { try { return toWire(rel).p } catch { return `${mounted?.rootPrefix ?? ''}${rel}` } },
     fromWirePath: (p) => fromWire(p),
-  })
+    })
+  }
+  if (!cfg.transport) activate()
 
   // 「同步 Vault 分区」识别:桌面开启按条目云同步时会在云端 vault 根写标记文件(见 CLOUD_VAULT_MARKER),
   // web/移动端据此把这些根级文件夹提升为侧边栏分区(与桌面云端侧的注册表分区对齐)。
   // 标记是 .md → 落在 tree 的 pages 里;files 也扫一遍,兼容将来换扩展名。
-  ;(window as unknown as { amadeusCloudVaults?: () => Promise<string[]> }).amadeusCloudVaults = async () => {
+  if (!cfg.transport) (window as unknown as { amadeusCloudVaults?: () => Promise<string[]> }).amadeusCloudVaults = async () => {
     const t = await fetchTree()
     return cloudVaultNamesFrom([...t.pages, ...t.files.map((f) => f.path)])
   }
   // 标记正文记着在同步各库的设备(与桌面镜像读法同一个 parseCloudVaultMarker);逐个 GET,库一般只有几个。
-  ;(window as unknown as { amadeusCloudVaultDevices?: (names: string[]) => Promise<Record<string, CloudVaultDevice[]>> }).amadeusCloudVaultDevices = async (names) => {
+  if (!cfg.transport) (window as unknown as { amadeusCloudVaultDevices?: (names: string[]) => Promise<Record<string, CloudVaultDevice[]>> }).amadeusCloudVaultDevices = async (names) => {
     await ensureVault()
     const out: Record<string, CloudVaultDevice[]> = Object.create(null) // 库名可以叫 __proto__ / constructor
     await Promise.all(names.map(async (name) => {
@@ -913,7 +938,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
     stopEvents?.()
     stopEvents = null
     if (pluginMigrationRetry) clearTimeout(pluginMigrationRetry)
-    if (isActive()) { activeBridge = null; setRoster([]); emitCloudLibraryState(null) }
+    if (isActive()) { activeBridge = null; if (!cfg.transport) { setRoster([]); emitCloudLibraryState(null) } }
   }, { once: true })
   function startEvents(v: string): void {
     eventsWanted = true
@@ -922,7 +947,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
     stopEvents = startCloudEvents({
       signal: cfg.signal,
       // 能力走 ?caps=(EventSource 设不了头):声明了 vault-moves 才收得到 vault-moved
-      url: () => `${cfg.apiBase}${vbase(v)}/events?token=${encodeURIComponent(cfg.getToken())}&caps=${encodeURIComponent(CLOUD_CONTENT_CAPS)}`,
+      relaySource: cfg.transport ? () => cfg.transport!.events(v) : undefined,
+      url: () => `${cfg.apiBase}${vbase(v)}/events?token=${encodeURIComponent(cfg.getToken?.() ?? '')}&caps=${encodeURIComponent(CLOUD_CONTENT_CAPS)}`,
       clientId,
       knownSeq: (p) => seqMap.get(p),
       lastLoadedPage: () => lastLoadedPage,
@@ -932,6 +958,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
       mapPath: (p) => (v === vid() ? fromWire(p) : null),
       onPageChange: (p) => { pageCache.delete(p); fireExternal(p) },
       onDbChange: (p) => fireDb(p),
+      onFileChange: (p) => { for (const cb of [...fileCbs]) { try { cb(p) } catch { /* Isolate event consumers. */ } } },
       // 别处改名:seq 随路径迁移,旧路径记「已挪走」→ 开着旧路径的编辑器下一次保存跟到新路径,而不是
       // 按旧路径 404→baseSeq 0 把旧名文件重新造出来。别处删除:忘掉 seq 但**留着** everKnown,
       // 使 baseSeqFor 对它抛 VanishedError 而不是当新文件创建。
@@ -949,8 +976,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
       onFolderDeleted: (dir) => vanishPrefix(dir),
       // 结构事件不带明细 → 页面缓存整体作废(300ms 防抖 + 回声抑制,频率低,代价=切回多一发 GET)
       onStructureChange: () => { invalidateTree(); pageCache.clear(); fireStructure() },
-      onPresence: pushPresence,
-      onPresenceRoster: setRoster,
+      onPresence: cfg.transport ? undefined : pushPresence,
+      onPresenceRoster: cfg.transport ? undefined : setRoster,
       onVaultMoved: (e) => { if (v === vid()) noteMoved(e.prefix, e.vaultId, 'event') },
       onVaultDeleted: (e) => { if (v === vid()) noteDeleted(e.purgeAt) },
       onHandshakeFailure: () => {
@@ -960,7 +987,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
         void http.checkEventStream(`${vbase(v)}/events`).catch(() => {}).finally(() => { checkingHandshake = false })
       },
     })
-    window.addEventListener('beforeunload', () => { stopEvents?.() })
+    if (!cfg.transport) window.addEventListener('beforeunload', () => { stopEvents?.() })
   }
   /** 换了库(分库):旧库的流停掉,在新库上重起。 */
   function restartEvents(): void {
@@ -1146,12 +1173,16 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
       const timer = setTimeout(() => ctrl.abort(), 30_000)
       let r: Response
       try {
-        r = await (cfg.request ?? fetch)(
+        if (cfg.transport) {
+          const grant = await cfg.transport.assetUrl(w.v, `${w.p}/`)
+          r = await fetch(grant.url, { signal: ctrl.signal, credentials: 'omit' })
+        } else r = await (cfg.request ?? fetch)(
           `${cfg.apiBase}${vbase(w.v)}/asset?ref=${encodeURIComponent(`${w.p}/`)}`,
           // assetAuth 收 Bearer 主 token,无需等 asset-token;能力头同 cloudHttp(这条不经它)
-          { headers: { Authorization: `Bearer ${cfg.getToken()}`, 'X-Content-Caps': CLOUD_CONTENT_CAPS }, signal: ctrl.signal },
+          { headers: { Authorization: `Bearer ${cfg.getToken?.() ?? ''}`, 'X-Content-Caps': CLOUD_CONTENT_CAPS }, signal: ctrl.signal },
         )
       } catch (e) {
+        if (e instanceof HttpError) throw e
         throw new HttpError(0, null, ctrl.signal.aborted
           ? translate('amxbridge.timeout', { s: 30 })
           : translate('amxbridge.network', { msg: e instanceof Error ? e.message : String(e) }))
@@ -1354,7 +1385,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
         if (!mountedOnline) await migrateRootState(selected)
         if (scope !== selected || !mounted || !sameLibrary(mounted, selected)) return
         mountedOnline = true
-        if (!activeAssetToken()) void refreshAssetToken()
+        if (!cfg.transport && !activeAssetToken()) void refreshAssetToken()
         startEvents(selected.vaultId)
         emitState({ kind: 'open', vaultId: selected.vaultId, libraryId: selected.libraryId })
         fireStructure()
@@ -1370,7 +1401,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   const openCloud = async (): Promise<VaultInfo> => {
     verifiedScope = null
     if (cfg.library) await ensureScope() // Explicit configuration errors cannot fall back to a snapshot.
-    const snap = readTreeSnap()
+    const snap = cfg.transport ? null : readTreeSnap()
     if (snap) {
       // Scope resolution can fail offline. A snapshot in that state stays pinned and write-locked.
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -1401,14 +1432,15 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
       }
     }
 
-    const token = refreshAssetToken()
+    const token = cfg.transport ? undefined : refreshAssetToken()
     for (let attempt = 0; attempt < 3; attempt++) {
       const tree = await fetchTree(true)
       const selected = treeIdentities.get(tree)
       if (!selected || !scopeIsVerified(selected)) continue
-      await Promise.all([token, migrateRootState(selected)])
+      if (cfg.transport) await refreshAssetToken()
+      else await Promise.all([token, migrateRootState(selected)])
       if (!scopeIsVerified(selected) || deleted) continue
-      if (!activeAssetToken()) void refreshAssetToken()
+      if (!cfg.transport && !activeAssetToken()) void refreshAssetToken()
       mounted = selected
       mountedOnline = true
       const info = viewInfo(selected, tree)
@@ -1539,7 +1571,8 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
   // ===========================================================================
   // 结构操作(改名 / 移动 / 删除 / 回收站)连同其链接重写走库级有序队列(G2-04 复核 P1,见 queueStructureOps):
   // 前一次的重写没跑完,下一次改名就按旧页表扫,留下指向已不存在路径的 [[链接]]。
-  return queueStructureOps<AmadeusApi>({
+  return queueStructureOps<AmadeusApi & { activate(): void }>({
+    activate,
     openVault: () => openCloud(),
     restoreVault: () => openCloud(),
 
@@ -1747,6 +1780,9 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi {
 
     onExternalChange: (cb) => { extCbs.add(cb); return () => { extCbs.delete(cb) } },
     onStructureChange: (cb) => { structCbs.add(cb); return () => { structCbs.delete(cb) } },
+    ...(cfg.transport ? {
+      onFileExternalChange: (cb: (p: string) => void) => { fileCbs.add(cb); return () => { fileCbs.delete(cb) } },
+    } : {}),
     onDbExternalChange: (cb) => { dbCbs.add(cb); return () => { dbCbs.delete(cb) } },
     onPathGone: (cb) => { pathGoneCbs.add(cb); return () => { pathGoneCbs.delete(cb) } },
 

@@ -2589,3 +2589,33 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
  * 经典 / 墨色是柔蓝 > 主题色),不另配一支颜色、不按主题写死(先前经典 / 墨色写死柔红,用户否了:强调色要跟着主题走)。
  * 实心今天格上的字用底色:浅色下强调色偏深、深色下偏浅,底色正好反过来。日历插件在 .fc-root 上定义同名同值的一份。 */
 :root { --cal-signal: var(--signal, var(--accent-ink, var(--accent, #6c5ce7))); --cal-on-signal: var(--bg, #fff); }
+
+.amx-doc.amx-online-notice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  margin-block: 8px 16px;
+  border-radius: var(--radius-md);
+  background: var(--surface-raised, var(--bg2));
+  color: var(--text-2);
+  font-size: var(--ui-font-meta);
+}
+.amx-online-notice > svg { flex: none; }
+.amx-online-notice > button {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: transparent;
+}
+.amx-online-notice > button:enabled:hover { background: var(--menu-hover); }
+.amx-online-notice > button:disabled { opacity: .5; }
+.amx-vault-name .amx-online-status {
+  margin-inline-start: auto;
+  color: var(--text-3);
+  font-size: var(--ui-font-meta);
+  white-space: nowrap;
+}

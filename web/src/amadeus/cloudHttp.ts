@@ -6,6 +6,7 @@
 
 import { cloudAccountIdentity } from '@/services/cloudAccountCache'
 import { translate } from '@/i18n'
+import type { CloudFormPart, CloudTransport } from './cloudTransport'
 import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案(G2-14)
 
 export class HttpError extends Error {
@@ -35,7 +36,8 @@ export const isVaultDeleted = (e: unknown): boolean => e instanceof HttpError &&
 export interface CloudHttpCfg {
   /** API 基址,如 https://host/api(无尾斜杠);路径按 `${apiBase}${path}` 拼接。 */
   apiBase: string
-  getToken(): string
+  getToken?(): string
+  transport?: CloudTransport
   /** 本客户端身份(回声抑制锚点);随所有变更请求作 X-Amadeus-Client 发出。 */
   clientId: string
   /** 401 → 登录跳转(webShim.redirectToLogin)。 */
@@ -65,10 +67,33 @@ const formTimeoutMs = (form: FormData): number => {
 }
 
 export function createCloudHttp(cfg: CloudHttpCfg): CloudHttp {
-  const initialToken = cfg.getToken()
+  const transport = cfg.transport
+  if (transport) {
+    const accept = <T>(reply: Awaited<ReturnType<CloudTransport['fetch']>>): T => {
+      if (reply.status < 200 || reply.status >= 300) throw new HttpError(reply.status, reply.json)
+      return reply.json as T
+    }
+    const relay = async <T>(method: string, path: string, args?: { query?: Record<string, string>; json?: unknown }): Promise<T> =>
+      accept<T>(await transport.fetch(method, path, { ...args, clientId: cfg.clientId }))
+    return {
+      get: (path, query) => relay('GET', path, { query }),
+      checkEventStream: async () => {}, // Main owns the stream handshake and retry.
+      post: (path, json) => relay('POST', path, { json: json ?? {} }),
+      put: (path, json) => relay('PUT', path, { json }),
+      del: (path, query) => relay('DELETE', path, { query }),
+      async postForm<T>(path: string, form: FormData): Promise<T> {
+        const entries: Array<Promise<CloudFormPart>> = []
+        form.forEach((value, name) => entries.push(typeof value === 'string'
+          ? Promise.resolve({ name, bytes: new TextEncoder().encode(value) })
+          : value.arrayBuffer().then((bytes) => ({ name, filename: value.name, bytes: new Uint8Array(bytes), ...(value.type ? { type: value.type } : {}) }))))
+        return accept<T>(await transport.upload(path, await Promise.all(entries), cfg.clientId))
+      },
+    }
+  }
+  const initialToken = (cfg.getToken?.() ?? '')
   const owner = cloudAccountIdentity(cfg.apiBase, initialToken)
   const assertAccount = (): string => {
-    const token = cfg.getToken()
+    const token = (cfg.getToken?.() ?? '')
     if (cfg.signal?.aborted || !token || (owner ? cloudAccountIdentity(cfg.apiBase, token) !== owner : token !== initialToken)) {
       throw new HttpError(409, { code: 'ACCOUNT_CHANGED' }, 'Cloud account changed')
     }

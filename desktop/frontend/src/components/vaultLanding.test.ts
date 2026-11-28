@@ -3,6 +3,7 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '../i18n'
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { AuthStatusInfo } from '../types'
 import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet } from '../sync/v2/types'
 import { DOWNLOAD_BLOCK_GROUP } from '../sync/v2/download'
@@ -12,7 +13,7 @@ const fake = vi.hoisted(() => ({
     vaultCreate: vi.fn(), vaultDefaultParent: vi.fn(), vaultEnsureDefaultParent: vi.fn(), vaultRollback: vi.fn(), listVaultsForMenu: vi.fn(),
     listVaults: vi.fn(), forgetVault: vi.fn(), moveSyncVaultPin: vi.fn(), vaultSyncActions: vi.fn(),
   },
-  get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(),
+  get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(), openOnline: vi.fn(),
   openSettings: vi.fn(), refresh: vi.fn(), preview: vi.fn(), scroll: vi.fn(), switchVault: vi.fn(), openRoot: '/workspace/Notes',
   account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
 }))
@@ -418,8 +419,8 @@ it.each([true, false])('deduplicates an occupied directory reason only when the 
 
 const opening = { x: 10, y: 20 }
 const latestMenu = (): CtxItem[] => fake.menu.mock.lastCall?.[0].items ?? []
-const openVaultMenu = async () => {
-  await mount(React.createElement(LocalVaultButton, { vaultRoot: '/workspace/Notes' }))
+const openVaultMenu = async (online?: OnlineVaultRef) => {
+  await mount(React.createElement(LocalVaultButton, { vaultRoot: online ? 'cloud://work-library' : '/workspace/Notes', online }))
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click())
 }
 it('splits a proven same-name local row and lets an online-only row open its download from the context menu', async () => {
@@ -440,7 +441,8 @@ it('splits a proven same-name local row and lets an online-only row open its dow
   expect(work.dimmed).toBe(true)
   expect(work.disabled).toBe(false)
   work.run()
-  expect(fake.toast).toHaveBeenCalledWith(expect.objectContaining({ text: translate('landing.onlineUnavailable') }))
+  expect(fake.openOnline).not.toHaveBeenCalled()
+  expect(fake.toast).not.toHaveBeenCalled()
   await act(async () => work.onSecondary?.(opening))
   expect(latestMenu().map((i) => i.label)).toEqual([translate('landing.download'), translate('landing.viewCloud')])
   await act(async () => latestMenu()[1]!.run())
@@ -449,6 +451,34 @@ it('splits a proven same-name local row and lets an online-only row open its dow
   await act(async () => latestMenu()[0]!.run())
   expect(fake.downloadCheck).toHaveBeenCalledWith(cloud.id, '/workspace/Vaults')
 })
+it('opens a fresh cloud row when capable and returns to a local row through the same footer', async () => {
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.amadeus.listVaults.mockResolvedValue([dir('/workspace/Notes')])
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await openVaultMenu()
+  const work = latestMenu().find((row) => row.label === cloud.name)!
+  expect(work).toMatchObject({ checked: false, dimmed: false, disabled: false })
+  await act(async () => work.run())
+  expect(fake.openOnline).toHaveBeenCalledWith(cloud.id)
+  await openVaultMenu({ kind: 'online', account: 'a'.repeat(64), libraryId: cloud.id, vaultId: cloud.vaultId, prefix: cloud.prefix, name: cloud.name })
+  expect(document.querySelector('.amx-online-status')?.textContent).toBe(translate('landing.onlineSaved'))
+  expect(latestMenu().find((row) => row.label === cloud.name)?.checked).toBe(true)
+  latestMenu().find((row) => row.label === 'Notes')?.run()
+  expect(fake.switchVault).toHaveBeenCalledWith('/workspace/Notes')
+})
+
+it.each([
+  ['account_changed', 'landing.toastOpenAccountChanged'],
+  ['switch_timeout', 'landing.toastSwitchTimeout'],
+])('reports an online opening failure for %s using the existing toast', async (code, key) => {
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.amadeus.listVaults.mockResolvedValue([dir('/workspace/Notes')])
+  fake.openOnline.mockResolvedValue(fail(code))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((row) => row.label === cloud.name)?.run())
+  expect(fake.toast).toHaveBeenCalledWith(expect.objectContaining({ text: translate(key, { name: cloud.name }) }))
+})
+
 it('draws an offline cached menu without active cloud operations, and shows a separate unreadable state', async () => {
   fake.libraries.mockResolvedValue(libraries([cloud], true))
   await openVaultMenu()

@@ -10,6 +10,7 @@ export function onAccountWillChange(cb: () => void): () => void {
 export function installAccountTransition(): () => void {
   if (!window.tangu?.onAuthWillChange) return () => {}
   let cloudWasOpen = false
+  let desktopOnlineWasOpen = false
   let lockedRoot: HTMLElement | null = null
   let previousInert = false
   let version = 0
@@ -41,6 +42,7 @@ export function installAccountTransition(): () => void {
       await Promise.all([flushAllScopes(true), useDbStore.getState().flushAll(true), useDrawStore.getState().flushAll(true)])
       if (request !== version) return // The host cancelled/timed out while saving.
       cloudWasOpen = usePageStore.getState().vaultSide === 'cloud'
+      desktopOnlineWasOpen = !!usePageStore.getState().onlineVault
       if (cloudWasOpen) {
         lifecycle.retireAllUnifiedScopes()
         resetAllScopeDocs()
@@ -59,10 +61,15 @@ export function installAccountTransition(): () => void {
       return
     }
     cloudWasOpen = false
+    const wasOnline = desktopOnlineWasOpen
+    desktopOnlineWasOpen = false
     restoring = restoring.then(async () => {
       const { usePageStore } = await import('../amadeus/store/pageStore')
       if (disposed) return
-      await usePageStore.getState().restoreVault()
+      if (wasOnline) {
+        const { restoreDesktopOnlineAfterAccountChange } = await import('../amadeus/desktopOnlineVault')
+        await restoreDesktopOnlineAfterAccountChange()
+      } else await usePageStore.getState().restoreVault()
       await usePageStore.getState().initVaultSide()
     }).catch((error) => console.error('[auth] Cannot restore vault after account change:', error))
       .finally(() => { if (request === version) release() })

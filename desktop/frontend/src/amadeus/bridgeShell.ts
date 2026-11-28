@@ -4,8 +4,6 @@
  * `window.amadeus` = Proxy → 当前 impl。渲染层 amadeus/api.ts 等在模块求值时就把 window.amadeus 捕获走了,
  * 以后换 impl(在线库)只换壳里那一格,捕获到的引用照样指向新桥。形状照手机 mobile/src/main.tsx 的壳。
  *
- * 这一版 impl 恒为 amadeusLocal:零行为变化。订阅重绑、换 impl、在线库都在后面的包里。
- *
  * ⚠️ 必须在 main.tsx 里紧跟 `./sandbox/seed` 之后、早于任何顺着 import 链走到 amadeus/api.ts 的模块,
  *    所以本文件只许 `import type`(同 seed 的纪律),装壳是模块求值时的副作用。
  * 这个键照 contextBridge 暴露键的属性装:只读、删不掉、可枚举(check:vaultmenu 段 A 实测 contextBridge 是这样,本机桥本身也是冻结的)——
@@ -18,32 +16,111 @@ import type { AmadeusApi } from '@amadeus-shared/ipc'
 
 type ShellWindow = { amadeus?: AmadeusApi; amadeusLocal?: AmadeusApi }
 
-/** 装上壳返回 true;没有本机桥、window.amadeus 已被别人装好、或者赋值失败都返回 false,不抛。 */
+const subscriptions = new Set<PropertyKey>([
+  'onExternalChange', 'onStructureChange', 'onPathGone', 'onDbExternalChange', 'onFileExternalChange',
+])
+// These operate on application data or the local vault registry. Vault content APIs never fall through.
+const localOnly = new Set<PropertyKey>([
+  'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
+  'vaultCreate', 'vaultRollback', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
+  'readPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'openPluginsFolder',
+  'scaffoldSamplePlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
+])
+
+interface Subscription {
+  key: PropertyKey
+  callback: (...args: unknown[]) => void
+  off?: () => void
+}
+interface BridgeShell {
+  local: AmadeusApi
+  replace(next: AmadeusApi): void
+  hold(): () => void
+  drain(): Promise<void>
+}
+const shells = new WeakMap<ShellWindow, BridgeShell>()
+export const getBridgeShell = (win: ShellWindow): BridgeShell | undefined => shells.get(win)
+
+/** The proxy keeps its identity, including for modules that subscribe before the first vault is attached. */
 export function installBridgeShell(win: ShellWindow): boolean {
+  if (!win.amadeusLocal) return false
   const local = win.amadeusLocal
-  if (!local) return false
-  // 已经有这个键(哪怕值是 undefined、只读、是会抛的 getter)= 别人装的,不碰
   try { if (win.amadeus !== undefined || Object.prototype.hasOwnProperty.call(win, 'amadeus')) return false } catch { return false }
-  // 当前 impl:今天恒为本机桥;第 3 批在线打开时换这一格(并由壳重绑订阅、带代次)
-  const cur: { impl: AmadeusApi } = { impl: local }
-  const impl = (): object => cur.impl as unknown as object
-  // 目标是个空对象:每个 trap 都转发到 impl。读写删都落到 impl 上,和直接用本机桥一样(本机桥冻结,改方法照样抛 TypeError)。
+  let impl = local
+  let gen = 0
+  let held = false
+  const listeners = new Set<Subscription>()
+  const running = new Set<Promise<unknown>>()
+  const owner = (key: PropertyKey) => localOnly.has(key) ? local : impl
+  const bind = (entry: Subscription) => {
+    const generation = gen
+    const subscribe = Reflect.get(impl, entry.key)
+    entry.off = typeof subscribe === 'function' ? subscribe.call(impl, (...args: unknown[]) => {
+      if (!held && generation === gen && listeners.has(entry)) entry.callback(...args)
+    }) : undefined
+  }
+  function subscribe(key: PropertyKey, callback: Subscription['callback']): () => void {
+    const entry: Subscription = { key, callback }
+    listeners.add(entry)
+    bind(entry)
+    return () => {
+      listeners.delete(entry)
+      entry.off?.()
+    }
+  }
+  function value(key: PropertyKey): unknown {
+    const bridge = owner(key)
+    const original = Reflect.get(bridge, key)
+    if (subscriptions.has(key)) {
+      return typeof original === 'function' || typeof Reflect.get(local, key) === 'function'
+        ? (cb: Subscription['callback']) => subscribe(key, cb)
+        : undefined
+    }
+    if (typeof original !== 'function') return original
+    const generation = gen
+    return (...args: unknown[]) => {
+      // A callback captured before a switch cannot deliver old relative paths to the next vault.
+      if (held || (!localOnly.has(key) && generation !== gen)) throw new Error('vault-scope-changed')
+      const result: unknown = Reflect.apply(original, bridge, args)
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        const promise = Promise.resolve(result)
+        running.add(promise)
+        void promise.then(() => running.delete(promise), () => running.delete(promise))
+      }
+      return result
+    }
+  }
   const shell = new Proxy({} as AmadeusApi, {
-    get: (_t, k) => Reflect.get(impl(), k),
-    has: (_t, k) => Reflect.has(impl(), k), // 渲染层多处用 `'x' in window.amadeus` 探能力
-    ownKeys: () => Reflect.ownKeys(impl()),
-    // configurable 必须为 true:空目标上没有这个属性,报不可配置会被 Proxy 不变式判非法直接抛
-    getOwnPropertyDescriptor: (_t, k) => {
-      const d = Reflect.getOwnPropertyDescriptor(impl(), k)
+    get: (_t, key) => value(key),
+    has: (_t, key) => value(key) !== undefined || Reflect.has(owner(key), key),
+    ownKeys: () => [...new Set([...Reflect.ownKeys(impl), ...Reflect.ownKeys(local).filter((key) => localOnly.has(key) || subscriptions.has(key))])],
+    getOwnPropertyDescriptor: (_t, key) => {
+      const d = Reflect.getOwnPropertyDescriptor(owner(key), key) ?? (subscriptions.has(key) ? Reflect.getOwnPropertyDescriptor(local, key) : undefined)
       return d ? { ...d, configurable: true } : undefined
     },
-    set: (_t, k, v) => Reflect.set(impl(), k, v),
-    deleteProperty: (_t, k) => Reflect.deleteProperty(impl(), k),
-    defineProperty: (_t, k, d) => Reflect.defineProperty(impl(), k, d),
-    getPrototypeOf: () => Reflect.getPrototypeOf(impl()),
+    set: (_t, key, next) => Reflect.set(owner(key), key, next),
+    deleteProperty: (_t, key) => Reflect.deleteProperty(owner(key), key),
+    defineProperty: (_t, key, desc) => desc.configurable === true && Reflect.defineProperty(owner(key), key, desc),
+    preventExtensions: () => false,
+    getPrototypeOf: () => Reflect.getPrototypeOf(impl),
   })
   try { Object.defineProperty(win, 'amadeus', { value: shell, writable: false, configurable: false, enumerable: true }) } catch { return false }
-  return win.amadeus === shell
+  shells.set(win, {
+    local,
+    replace(next) {
+      if (next === impl) return
+      gen++
+      for (const entry of listeners) entry.off?.()
+      impl = next
+      for (const entry of listeners) bind(entry)
+    },
+    hold() {
+      held = true
+      return () => { held = false }
+    },
+    async drain() { await Promise.allSettled([...running]) },
+  })
+  return true
 }
 
 if (typeof window !== 'undefined') installBridgeShell(window as unknown as ShellWindow)

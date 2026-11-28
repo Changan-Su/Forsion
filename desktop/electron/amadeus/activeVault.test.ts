@@ -549,18 +549,22 @@ describe('legacy mirror migration', () => {
     }))
     return { mirror, local }
   }
-  const migrate = async (userId: string | null = 'A') => (await import('./activeVault')).migrateLegacyMirrorVault(userId ? `${CLOUD}::${userId}` : null)
+  const migrate = async (userId: string | null = 'A') => {
+    const { migrateMirrorActiveVault } = await import('./settings')
+    const { cloudVaultDir, isManagedCloudVault } = await import('./cloudPaths')
+    return migrateMirrorActiveVault(userId ? `${CLOUD}::${userId}` : null, cloudVaultDir, isManagedCloudVault)
+  }
 
   it('lastVault on this account’s mirror + a vaultId → activeVault = the default library, lastVault = localVault; idempotent', async () => {
     const { local } = await seed()
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     const after = await readCfg()
     expect(after.activeVault).toEqual({ kind: 'online', account: ns('A'), libraryId: 'vault-1', vaultId: 'vault-1', prefix: 'Amadeus/', name: 'My Vault' })
     expect(after.lastVault).toBe(local)
     expect(after.lastPage).toBe('a.md')
     expect(after.cloudAccounts[ns('A')].cloudSync).toEqual({ enabled: true, vaultId: 'vault-1' })
     const once = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(once)
     const t = await setup()
     expect((await t.get()).ref?.libraryId).toBe('vault-1')
@@ -569,11 +573,11 @@ describe('legacy mirror migration', () => {
   it('changes nothing without a vaultId, when signed out, or when the config cannot be read', async () => {
     await seed({ cloudAccounts: { [ns('A')]: { cloudSync: { enabled: true } } } })
     let before = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(before)
     await seed()
     before = await bytes()
-    expect(await migrate(null)).toBe(false)
+    expect(await migrate(null)).toBeNull()
     expect(await bytes()).toBe(before)
     await fs.writeFile(cfgFile(), '{"lastVault":')
     await expect(migrate()).rejects.toThrow()
@@ -583,41 +587,27 @@ describe('legacy mirror migration', () => {
   it('leaves another account’s mirror, the unowned old mirror and an existing activeVault alone', async () => {
     const { mirror } = await seed()
     let before = await bytes()
-    expect(await migrate('B')).toBe(false) // A 的镜像不当 B 的在线库
+    expect(await migrate('B')).toBeNull() // A 的镜像不当 B 的在线库
     expect(await bytes()).toBe(before)
     const { unscopedCloudVaultDir } = await import('./cloudPaths')
     await seed({ lastVault: unscopedCloudVaultDir() })
     before = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(before)
     await seed({ lastVault: mirror, activeVault: refOf('A', { libraryId: 'lib-7' }) })
     before = await bytes()
-    expect(await migrate()).toBe(false) // 用户设过的不覆盖
+    expect(await migrate()).toBeNull() // 用户设过的不覆盖
     expect(await bytes()).toBe(before)
-  })
-
-  it('startup wiring is off until U3a: with the switch off nothing is read or written', async () => {
-    const { MIRROR_MIGRATION_ENABLED, migrateOnStartup } = await import('./activeVault')
-    expect(MIRROR_MIGRATION_ENABLED).toBe(false)
-    await seed()
-    const before = await bytes()
-    expect(await migrateOnStartup(`${CLOUD}::A`)).toBe(false)
-    expect(await bytes()).toBe(before)
-    await fs.writeFile(cfgFile(), '{"lastVault":') // 关着时连读都不读:坏配置也不报错
-    await expect(migrateOnStartup(`${CLOUD}::A`)).resolves.toBe(false)
-    await seed()
-    expect(await migrateOnStartup(`${CLOUD}::A`, true)).toBe(true) // 打开以后就是上面那套迁移
-    expect((await readCfg()).activeVault?.vaultId).toBe('vault-1')
   })
 
   it('a deleted local vault, or a plain file at its path, is not written as lastVault', async () => {
     const { local } = await seed()
     await fs.rm(local, { recursive: true })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
     await seed()
     await fs.rm(local, { recursive: true }); await fs.writeFile(local, 'not a folder')
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
   })
 
@@ -625,7 +615,7 @@ describe('legacy mirror migration', () => {
     const file = path.join(env.root, 'File')
     await fs.writeFile(file, 'not a folder')
     await seed({ localVault: path.join(file, 'Notes') })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
   })
 
@@ -641,22 +631,22 @@ describe('legacy mirror migration', () => {
       expect(await migrate()).toBeNull()
       expect(await bytes()).toBe(before)
     } finally { stat.mockRestore() }
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect((await readCfg()).lastVault).toBe(local)
   })
 
   it('no real local vault → lastVault is dropped (restore then makes the default vault); no config file → nothing is created', async () => {
     await seed({ localVault: undefined })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     const after = await readCfg()
     expect(after.activeVault?.vaultId).toBe('vault-1')
     expect('lastVault' in after).toBe(false)
     const { mirror } = await seed()
     await seed({ localVault: mirror }) // 本机库那一格也是镜像:同样不当真目录
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
     await fs.rm(cfgFile())
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     await expect(fs.stat(cfgFile())).rejects.toThrow()
   })
 })
@@ -676,21 +666,18 @@ describe('active-vault:migrate (on demand, from the main window)', () => {
   }
   const DEFAULT_LIB = { kind: 'online', account: ns('A'), libraryId: 'vault-1', vaultId: 'vault-1', prefix: 'Amadeus/', name: 'My Vault' }
 
-  it('returns the migrated ref, writes exactly what the startup migration writes, and does not broadcast; a second call → null', async () => {
-    await seed()
-    await (await import('./activeVault')).migrateLegacyMirrorVault(`${CLOUD}::A`) // 启动接线开着时跑的那一段
-    const viaStartup = await bytes()
-    vi.resetModules()
+  it('returns the ref it wrote even when another write follows it in the same queue', async () => {
     const { local } = await seed()
     const t = await setup()
     t.capable()
-    expect(await t.migrate()).toEqual(DEFAULT_LIB)
-    expect(await bytes()).toBe(viaStartup) // 同一段迁移逻辑,落盘逐字节一样
+    const migration = t.migrate()
+    const next = refOf('A', { libraryId: 'lib-7' })
+    const following = t.set(next)
+    expect(await migration).toEqual(DEFAULT_LIB)
+    await following
+    expect((await readCfg()).activeVault).toEqual(next)
     expect((await readCfg()).lastVault).toBe(local)
-    expect(t.broadcasts).toEqual([]) // 渲染层换完 impl 再 set,广播在 set
-    const once = await bytes()
-    expect(await t.migrate()).toBeNull() // 已有 activeVault:不迁
-    expect(await bytes()).toBe(once)
+    await expect(t.migrate()).resolves.toBeNull()
   })
 
   it('only the main window’s current top document may ask; nothing is read or written otherwise', async () => {
@@ -744,14 +731,25 @@ describe('active-vault:migrate (on demand, from the main window)', () => {
     expect(await bytes()).toBe('{"lastVault":')
   })
 
-  it('the account changed while migrating → account_changed; the written ref stays on disk for get to fall back on', async () => {
+  it.each(['account', 'document'])('does not replace the config when the %s changes before rename', async (change) => {
     await seed()
-    let calls = 0
-    const t = await setup({ accountId: () => (++calls === 1 ? `${CLOUD}::A` : `${CLOUD}::B`) })
+    const before = await bytes()
+    const t = await setup()
     t.capable()
-    await expect(t.migrate()).rejects.toThrow('account_changed')
-    expect((await readCfg()).activeVault).toEqual(DEFAULT_LIB)
-    expect(t.broadcasts).toEqual([])
+    const write = fs.writeFile.bind(fs)
+    const staged = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof fs.writeFile>) => {
+      await write(...args)
+      if (change === 'account') login('B')
+      else {
+        t.state.main!.emit('did-navigate')
+        t.capable()
+      }
+    }) as typeof fs.writeFile)
+    try {
+      await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
+      expect(await bytes()).toBe(before)
+      expect(t.broadcasts).toEqual([])
+    } finally { staged.mockRestore() }
   })
 })
 

@@ -21,7 +21,7 @@ import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { patchFmExtraText } from '@amadeus-shared/db/pageFrontmatter'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
-import type { VaultInfo } from '@amadeus-shared/ipc'
+import type { OnlineVaultRef, VaultInfo } from '@amadeus-shared/ipc'
 import { computeFdChildren, fdDirOf, isNoteMd, nearestFd, noteOfFd } from '../lib/fd'
 import { resolveFileLink, resolveFileName, resolveVaultPath } from '../lib/vaultFiles'
 import { makeUndoStack, type Snap } from '../lib/undoHistory'
@@ -254,6 +254,7 @@ export type { FocusPlace }
 
 interface PageState {
   vaultRoot: string | null
+  onlineVault: OnlineVaultRef | null
   /** 胶囊滑块所在侧:local=用户自选 vault,cloud=云镜像目录(仅桌面;web/mobile 恒 local)。 */
   vaultSide: 'local' | 'cloud'
   pages: string[]
@@ -303,6 +304,7 @@ interface PageState {
   /** 盘上链接可能变了(v4 unified 自写账本不走 store 的 save,得自己吱一声)。 */
   bumpLinkGraph(): void
 
+  mountVault(info: VaultInfo, side: 'local' | 'cloud', onlineVault?: OnlineVaultRef | null): Promise<void>
   openVault(): Promise<void>
   /** keepOpenNote:有面板已经开着笔记就不再跳到 lastPage —— 断网冷启动后的重开用(这时用户可能早就在看别的笔记了)。 */
   restoreVault(opts?: { keepOpenNote?: boolean; attachOnly?: boolean }): Promise<void>
@@ -310,7 +312,7 @@ interface PageState {
   switchLocalVault(root: string): Promise<void>
   createLocalVault(name: string): Promise<void>
   /** Local↔Cloud 全局切活动 vault(树/编辑器/聚合全跟随);仅桌面(window.amadeusSync)。 */
-  switchVaultSide(side: 'local' | 'cloud'): Promise<void>
+  switchVaultSide(side: 'local' | 'cloud', opts?: { legacyMirror?: boolean }): Promise<void>
   /** 启动时从主进程取当前侧(lastVault 可能落在云镜像)。 */
   initVaultSide(): Promise<void>
   refreshPages(): Promise<void>
@@ -604,8 +606,10 @@ function makePageStore(opts: PageStoreOptions = {}) {
   }
 
   /** 换了库根之后的装载(本地切库 / 换侧共用):旧库编辑器状态即刻作废,树 / 图标 / 末次页按新根重来。 */
-  const mountSwitched = async (info: VaultInfo, side: 'local' | 'cloud'): Promise<void> => {
+  const mountSwitched = async (info: VaultInfo, side: 'local' | 'cloud', onlineVault: OnlineVaultRef | null = null): Promise<void> => {
+    invalidateVaultRestore()
     set({
+      onlineVault,
       vaultSide: side,
       vaultRoot: info.root,
       pages: info.pages,
@@ -630,6 +634,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
 
   return {
     vaultRoot: null,
+    onlineVault: null,
     vaultSide: 'local',
     pages: [],
     folders: [],
@@ -724,8 +729,14 @@ function makePageStore(opts: PageStoreOptions = {}) {
       else get().requestFocus(prevId, 'end')
     },
 
+    mountVault: mountSwitched,
     async openVault() {
       try {
+        if (get().onlineVault) {
+          const { switchFromOnline } = await import('../desktopOnlineVault')
+          await switchFromOnline((local) => local.openVault())
+          return
+        }
         // 与 switchVaultSide 同理:换根前先把各面板的待存内容写回【旧根】。
         // 这里的 flush 放在弹目录选择框之前,用户取消了也无害(本来就该落盘)。
         await flushAllScopes(true)
@@ -738,12 +749,22 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async switchLocalVault(root) {
+      if (get().onlineVault) {
+        const { switchFromOnline } = await import('../desktopOnlineVault')
+        await switchFromOnline((local) => local.switchVault!(root))
+        return
+      }
       if (!amadeus.switchVault || root === get().vaultRoot) return
       await flushAllScopes(true) // 同 switchVaultSide:先在【旧根】落盘
       await mountSwitched(await amadeus.switchVault(root), 'local')
     },
 
     async createLocalVault(name) {
+      if (get().onlineVault) {
+        const { switchFromOnline } = await import('../desktopOnlineVault')
+        await switchFromOnline((local) => local.createVault!(name))
+        return
+      }
       if (!amadeus.createVault) return
       await flushAllScopes(true)
       await mountSwitched(await amadeus.createVault(name), 'local')
@@ -813,9 +834,18 @@ function makePageStore(opts: PageStoreOptions = {}) {
       }
     },
 
-    async switchVaultSide(side) {
+    async switchVaultSide(side, opts) {
       const api = window.amadeusSync
-      if (!api?.switchSide || get().vaultSide === side) return
+      if (side === 'local' && get().onlineVault) {
+        const { returnToLocalVault } = await import('../desktopOnlineVault')
+        await returnToLocalVault()
+        return
+      }
+      if (side === 'cloud' && !opts?.legacyMirror && typeof window !== 'undefined' && window.amadeusLocal) {
+        const { openDefaultOnlineVault } = await import('../desktopOnlineVault')
+        if (await openDefaultOnlineVault()) return
+      }
+      if (get().onlineVault || !api?.switchSide || get().vaultSide === side) return
       try {
         // 切根前必须先把待存内容在【旧根】落盘并等掉在途写:保存走「相对路径 + 当前根」,
         // 根先换会把旧库活动页原样写进新库(本地页凭空复制进云端库、再被在线同步推上服务器)。
@@ -830,7 +860,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
 
     async initVaultSide() {
       const api = window.amadeusSync
-      if (!api?.get) return
+      if (!api?.get || get().onlineVault) return
       try {
         const st = await api.get()
         const side = (st as { side?: 'local' | 'cloud' } | null)?.side
@@ -2032,10 +2062,10 @@ export function setActivePageScope(id: string): void {
 // **仓库级**(vault 根、页面/文件/文件夹清单、页面图标)全局只有一份真相,必须在面板间镜像:
 // 新面板的 store 生下来是空的,不同步的话它里面的 [[ 补全没有候选、双链全判成未解析(红链)。
 // vaultRestoreFailed 也是仓库级:restoreVault 写进当时的活动面板,ensureAmadeusReady 的重试读的是重试那刻的活动面板(11-09 台架实测两者不同)。
-const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
+const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'onlineVault', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
 type VaultSlice = Pick<PageState, (typeof VAULT_KEYS)[number]>
 const vaultSlice = (s: PageState): VaultSlice =>
-  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
+  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, onlineVault: s.onlineVault, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
 
 /**
  * 换库(切本地/云端、换根)、改名、移动前:**所有面板**的待存内容先在旧根 / 旧路径落盘。

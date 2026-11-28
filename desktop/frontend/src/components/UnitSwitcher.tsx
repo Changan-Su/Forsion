@@ -555,7 +555,7 @@ export function runUnitRoute(r: UnitRoute): void {
   const remote = useUnitRemote.getState()
   if (r.kind === 'side') {
     remote.hide() // 从设备页切回本机(target 保留 = webview 保活,再切回去免重载)
-    if (window.amadeusSync && usePageStore.getState().vaultSide !== r.side) {
+    if (r.side === 'cloud' || (window.amadeusSync && usePageStore.getState().vaultSide !== r.side)) {
       void usePageStore.getState().switchVaultSide(r.side).catch((e) => sayUnit(String((e as Error)?.message || e)))
     }
     return

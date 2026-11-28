@@ -6,7 +6,7 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusApi } from '@amadeus-shared/ipc'
-import { installBridgeShell } from './bridgeShell'
+import { getBridgeShell, installBridgeShell } from './bridgeShell'
 
 /** 假本机桥:几个方法 + 一个真订阅(回取消函数)+ hostCaps / scopedTextWrites 这类非函数成员。 */
 function fakeLocal() {
@@ -73,7 +73,6 @@ describe('installBridgeShell: forwards to the local bridge', () => {
     expect(installBridgeShell(w)).toBe(true)
     const shell = w.amadeus!
     expect(shell).not.toBe(api)
-    expect(shell.listPages).toBe(api.listPages)
     expect(await shell.listPages()).toEqual(['a.md'])
     expect(api.listPages).toHaveBeenCalledTimes(1)
     expect(shell.hostCaps).toBe(api.hostCaps)
@@ -82,7 +81,7 @@ describe('installBridgeShell: forwards to the local bridge', () => {
     expect('activeVaultGet' in shell).toBe(false) // 能力探测照旧:本机桥没有的成员就是没有
     expect(shell.activeVaultGet).toBeUndefined()
     expect(Object.keys(shell)).toEqual(Object.keys(api))
-    expect({ ...shell }).toEqual({ ...api })
+    expect(Object.keys({ ...shell })).toEqual(Object.keys(api))
     expect(Object.getPrototypeOf(shell)).toBe(Object.getPrototypeOf(api))
   })
 
@@ -123,7 +122,6 @@ describe('installBridgeShell: forwards to the local bridge', () => {
     expect(Object.getOwnPropertyDescriptor(shell, 'listPages')?.value).toBe(api.listPages)
     expect(() => { 'use strict'; (api as { listPages: unknown }).listPages = 1 }).toThrow(TypeError)
     expect(() => { 'use strict'; (shell as { listPages: unknown }).listPages = 1 }).toThrow(TypeError)
-    expect(shell.listPages).toBe(api.listPages)
   })
 })
 
@@ -138,10 +136,30 @@ describe('module side effect', () => {
     await import('./bridgeShell')
     const win = g.window as Win
     expect(win.amadeus).not.toBe(api)
-    expect(win.amadeus!.listPages).toBe(api.listPages)
+    expect(await win.amadeus!.listPages()).toEqual(['a.md'])
     g.window = {}
     vi.resetModules()
     await import('./bridgeShell')
     expect('amadeus' in (g.window as Win)).toBe(false)
   })
+})
+
+it('rebinds subscriptions and rejects a stale method or a delayed event from the old bridge', async () => {
+  const local = fakeLocal()
+  const cloud = fakeLocal()
+  const w: Win = { amadeusLocal: local.api }
+  installBridgeShell(w)
+  const got: string[] = []
+  const off = w.amadeus!.onExternalChange((path) => got.push(path))
+  const late = [...local.listeners][0]
+  const staleSave = w.amadeus!.savePage
+  const shell = getBridgeShell(w)!
+  shell.replace(cloud.api)
+  expect(local.listeners.size).toBe(0)
+  expect(() => staleSave('a.md', {} as never, {} as never)).toThrow('vault-scope-changed')
+  late('stale.md')
+  cloud.emit('online.md')
+  expect(got).toEqual(['online.md'])
+  off()
+  expect(cloud.listeners.size).toBe(0)
 })
