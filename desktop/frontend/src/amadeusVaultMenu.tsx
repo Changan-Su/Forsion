@@ -207,7 +207,7 @@ export function LocalVaultButton({ vaultRoot }: { vaultRoot: string | null }) {
         const option = !actions?.create ? null : freshness === 'offline'
           ? { available: false as const, defaultChecked: false as const, reason: 'offline' as const }
           : auth?.loggedIn === false ? { available: false as const, defaultChecked: false as const, reason: 'not_signed_in' as const }
-          : uploadOption({ mode, signedIn: auth?.loggedIn ?? null, get: full })
+          : uploadOption({ mode, signedIn: auth?.loggedIn ?? null, accountId: auth?.accountId, get: full })
         setCreating({ option })
       } },
     )

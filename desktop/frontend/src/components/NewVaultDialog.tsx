@@ -12,6 +12,11 @@ import { landingError } from './vaultLandingMessages'
 import { VaultLandingDialog } from './VaultLandingDialog'
 
 type Issue = Extract<CreateVaultRun, { kind: 'name_exists' | 'name_rejected' | 'host_failed' | 'host_invalid' }>
+async function currentAccount(): Promise<string | null> {
+  const auth = await window.tangu?.authStatus?.()
+  return auth?.loggedIn === true ? auth.accountId ?? null : null
+}
+
 export function NewVaultDialog({ option, onClose, onDownload, onCreated }: {
   option: UploadOption | { available: false; defaultChecked: false; reason: 'offline' } | null
   onClose: () => void
@@ -30,7 +35,8 @@ export function NewVaultDialog({ option, onClose, onDownload, onCreated }: {
   const inFlight = useRef(false)
   const name = validLandingName(value) ? value : null
   const invalid = !!value.trim() && !name
-  const upload = checked && option?.available === true
+  const expectedAccountId = checked && option?.available ? option.expectedAccountId : null
+  const upload = !!expectedAccountId
 
   useEffect(() => {
     let active = true
@@ -39,13 +45,24 @@ export function NewVaultDialog({ option, onClose, onDownload, onCreated }: {
   }, [])
 
   useEffect(() => {
-    if (!name || !upload) return
+    if (!name || !expectedAccountId) return
     let active = true
+    const unsubscribe = window.tangu?.onAuthChanged?.(() => {
+      active = false
+      setPre(null)
+      setIssue((previous) => previous?.kind === 'name_exists' || previous?.kind === 'name_rejected' ? null : previous)
+    })
     const timer = setTimeout(() => {
-      void checkNewVaultName(vaultSync.resolveName, name).then((result) => { if (active) setPre(result) })
+      if (!active) return
+      void checkNewVaultName(vaultSync.resolveName, name).then(async (result) => {
+        if (!active) return
+        if (result.kind !== 'clear' && result.kind !== 'unknown' &&
+          await currentAccount().catch(() => null) !== expectedAccountId) return
+        if (active) setPre(result)
+      })
     }, 300)
-    return () => { active = false; clearTimeout(timer) }
-  }, [name, upload])
+    return () => { active = false; clearTimeout(timer); unsubscribe?.() }
+  }, [name, expectedAccountId])
 
   const close = () => { if (!inFlight.current) onClose() }
   const clearIssue = () => { setPre(null); setIssue(null); setLookupFailed(false) }
@@ -63,12 +80,9 @@ export function NewVaultDialog({ option, onClose, onDownload, onCreated }: {
     inFlight.current = true
     setBusy(true)
     const result = await runCreateVault({
-      ...host, currentAccount: async () => {
-        const auth = await window.tangu?.authStatus?.()
-        return auth?.loggedIn === true ? auth.accountId ?? null : null
-      }, resolveName: vaultSync.resolveName, create: vaultSync.create,
+      ...host, currentAccount, resolveName: vaultSync.resolveName, create: vaultSync.create,
       open: (root) => usePageStore.getState().switchLocalVault(root),
-    }, { name, upload }).catch(() => ({ kind: 'host_invalid' }) as const)
+    }, expectedAccountId ? { name, upload: true, expectedAccountId } : { name, upload: false }).catch(() => ({ kind: 'host_invalid' }) as const)
     inFlight.current = false
     setBusy(false)
     if (result.kind === 'created') { refreshVaultSync(); onClose(); onCreated(result, name); return }

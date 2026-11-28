@@ -10,10 +10,11 @@ export function stopLocalPlan(rows: LocalVaultRow[], root: string, openRoot: str
 
 export function stopBindingConfirmation(binding: BindingView): (Pick<UnbindArgs, 'expectedTarget' | 'expectedGeneration'> & { identity: string }) | null {
   const target = binding.target
-  if (target.kind !== 'penzor' || typeof target.vaultId !== 'string' || !target.vaultId || typeof target.prefix !== 'string') return null
+  if (target.kind !== 'penzor' || typeof target.vaultId !== 'string' || typeof target.prefix !== 'string') return null
+  if (!target.vaultId && binding.state !== 'needs-card') return null
   return {
     identity: JSON.stringify([binding.id, binding.root, target.vaultId, target.prefix, target.placement,
-      binding.generation, binding.scope, binding.role, binding.enabled, binding.paused, binding.state, binding.renamedFrom]),
+      binding.scope, binding.role, binding.enabled, binding.paused, binding.state, binding.renamedFrom]),
     expectedTarget: { vaultId: target.vaultId, prefix: target.prefix },
     ...(typeof binding.generation === 'number' ? { expectedGeneration: binding.generation } : {}),
   }

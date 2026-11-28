@@ -4,7 +4,7 @@ import type { VaultCreated } from '@amadeus-shared/vaultCreate'
  * 没有 JSX、不出文案:状态一律回码,界面按码说。
  *
  * 顺序(勾着「上传到云端」时):
- *   1. 用 Extend 的 resolveName 预判；通道不在或失败时由 create 裁决。
+ *   1. 核对展示上传选项时的账号,再用 Extend 的 resolveName 预判；通道不在或失败时由 create 裁决。
  *   2. 宿主 vaultCreate 建 `Vaults/<名>`、登记进清单,**不切过去**(切过去会挂载、建索引,文件夹就不再是空的,也成了 forget 不掉的当前库);
  *   3. vaultsync:create {root, expectedAccountId};
  *   4. 成功,或「离线 / 老服务器 / 准入挡住」这类只是上不了云的 → 本机那个库照样留着,打开它;
@@ -22,18 +22,19 @@ import type { SyncUiMode } from './mode'
 // ── 「上传到云端」这个勾 ──
 
 export type UploadOption =
-  | { available: true; defaultChecked: true }
+  | { available: true; defaultChecked: true; expectedAccountId: string }
   /** 灰掉,原因:没登录 / 云端暂不支持多个库 / 不是完整模式(兼容模式、老 Extend、Extend 停用)/ 还没问出来 */
   | { available: false; defaultChecked: false; reason: 'not_signed_in' | 'server_unsupported' | 'not_full' | 'unknown' }
 
-/** 登录着、完整模式、serverCaps.vaults 为真时缺省勾上(§4.2)。signedIn = null(还不知道)按没登录灰掉,不替人勾。 */
-export function uploadOption(o: { mode: SyncUiMode; signedIn: boolean | null; get?: Pick<VaultSyncGet, 'serverCaps'> | null }): UploadOption {
+/** 只有能核对账号、完整模式、serverCaps.vaults 为真时才缺省勾上(§4.2)。 */
+export function uploadOption(o: { mode: SyncUiMode; signedIn: boolean | null; accountId?: string | null; get?: Pick<VaultSyncGet, 'serverCaps'> | null }): UploadOption {
   if (o.mode === 'unknown') return { available: false, defaultChecked: false, reason: 'unknown' }
   if (o.mode !== 'full') return { available: false, defaultChecked: false, reason: 'not_full' }
   if (o.signedIn !== true) return { available: false, defaultChecked: false, reason: 'not_signed_in' }
   if (!o.get) return { available: false, defaultChecked: false, reason: 'unknown' }
   if (o.get.serverCaps?.vaults !== true) return { available: false, defaultChecked: false, reason: 'server_unsupported' }
-  return { available: true, defaultChecked: true }
+  if (!o.accountId) return { available: false, defaultChecked: false, reason: 'unknown' }
+  return { available: true, defaultChecked: true, expectedAccountId: o.accountId }
 }
 
 // ── 边打字边判 ──
@@ -93,14 +94,24 @@ export type CreateVaultRun =
 const NAME_REJECTED = new Set(['reserved', 'invalid_name'])
 const codeOf = (err: string): string => /([a-z][a-z0-9_-]+)\s*$/.exec(err)?.[1] ?? err
 
-export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; upload: boolean }): Promise<CreateVaultRun> {
+export async function runCreateVault(
+  deps: CreateVaultDeps,
+  o: { name: string } & ({ upload: false } | { upload: true; expectedAccountId: string }),
+): Promise<CreateVaultRun> {
   const name = o.name.trim()
   if (!name) return { kind: 'empty_name' }
-  const account = o.upload ? await deps.currentAccount().catch(() => null) : null
-  if (account && deps.resolveName) {
+  const account = o.upload ? o.expectedAccountId : null
+  const matchesAccount = async () => !!account && await deps.currentAccount().catch(() => null) === account
+  let accountMatches = await matchesAccount()
+  if (accountMatches && deps.resolveName) {
     const pre = await checkNewVaultName(deps.resolveName, name)
-    if (pre.kind === 'name_exists') return { kind: 'name_exists', source: 'resolver', libraryId: pre.libraryId, cleanup: null }
-    if (pre.kind === 'reserved' || pre.kind === 'invalid_name') return { kind: 'name_rejected', code: pre.kind, source: 'resolver', cleanup: null }
+    if (pre.kind !== 'clear' && pre.kind !== 'unknown') {
+      accountMatches = await matchesAccount()
+      if (accountMatches) {
+        if (pre.kind === 'name_exists') return { kind: 'name_exists', source: 'resolver', libraryId: pre.libraryId, cleanup: null }
+        return { kind: 'name_rejected', code: pre.kind, source: 'resolver', cleanup: null }
+      }
+    }
   }
   let made: VaultCreated
   try {
@@ -114,9 +125,9 @@ export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; u
   }
   if (!o.upload) return { kind: 'created', root: made.root, upload: 'off', ...(await open()) }
   const accountChanged = () => ({ kind: 'created', root: made.root, upload: 'failed', reason: 'account_changed', opened: false }) as const
-  if (!account || await deps.currentAccount().catch(() => null) !== account) return accountChanged()
+  if (!account || !accountMatches || !await matchesAccount()) return accountChanged()
   const r = await deps.create({ root: made.root, expectedAccountId: account })
-  if (await deps.currentAccount().catch(() => null) !== account) return accountChanged()
+  if (!await matchesAccount()) return accountChanged()
   if (r.ok && r.value && typeof r.value.bindingId === 'string' && r.value.bindingId) {
     return { kind: 'created', root: made.root, upload: 'on', bindingId: r.value.bindingId, ...(await open()) }
   }

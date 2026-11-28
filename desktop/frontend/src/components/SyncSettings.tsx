@@ -768,6 +768,10 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   const take = data.takeover.find((x) => x.root === row.root)
   const dHold = dHoldOf(data, row.root)
   const dArchived = !!dHold && (!!b || D_ARCHIVED.has(dHold.phase))
+  const bindingHolder = b?.status.inUseBy
+  const holdHolder = dHold?.inUseBy
+  const duplicateReason = b?.status.reason === dHold?.reason && bindingHolder?.bindingId === holdHolder?.bindingId &&
+    bindingHolder?.source === holdHolder?.source && bindingHolder?.name === holdHolder?.name
   const act = async (fn: () => Promise<{ ok: boolean; error?: string }>): Promise<void> => {
     const r = await fn()
     say(r.ok ? null : syncErrorText((r as { error: string }).error, t, row.name))
@@ -828,7 +832,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
           {(!dArchived || dHold.reason === 'root_nested') && onOpenDrive && <button type="button" className="btn ghost sm" data-ssync-open-old="" onClick={onOpenDrive}>{t('ssync.dhold.openOld')}</button>}
         </div>
       )}
-      {b?.status.reason && !dHold && (
+      {b?.status.reason && !duplicateReason && (
         <div className="ssync-note ssync-warn" data-ssync-reason={b.status.reason}>
           <span>{reasonText(b, t, data)}</span>
           {b.status.reason === 'remote_dir_in_use' && canGoto(data, b.status.inUseBy) && (

@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import type { AuthStatusInfo } from '../types'
-import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet, BindingTargetView } from '../sync/v2/types'
+import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet } from '../sync/v2/types'
 import { DOWNLOAD_BLOCK_GROUP } from '../sync/v2/download'
 
 const fake = vi.hoisted(() => ({
@@ -114,7 +114,7 @@ const enterName = async (value: string) => {
 const downloadDialog = (name = 'Work') => React.createElement(DownloadVaultDialog, { library: { ...cloud, name }, onClose: close, onPreview: preview })
 const stop = (blocked = false) => React.createElement(StopDownloadCard, { binding, blocked, onClose: close, onReview: review, onStopped: stopped })
 const newDialog = () => React.createElement(NewVaultDialog, {
-  option: { available: true, defaultChecked: true }, onClose: close, onCreated: created,
+  option: { available: true, defaultChecked: true, expectedAccountId: 'account' }, onClose: close, onCreated: created,
   onDownload: (library) => root.render(React.createElement(DownloadVaultDialog, { library, onClose: close, onPreview: preview })),
 })
 
@@ -391,6 +391,31 @@ it.each([
   }
 })
 
+it('shows the nested hold alongside the cloud-deleted reason and its recovery actions', async () => {
+  const current: BindingView = { ...binding, status: { ...binding.status, held: 0, phase: 'paused', reason: 'cloud_deleted' } }
+  const takeover = [{ root: workRoot, source: 'remotesync', phase: 'detected', reason: 'root_nested' }]
+  fake.get.mockResolvedValue(ok({ ...get([current]), takeover }))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+  const row = document.querySelector(`[data-ssync-root="${workRoot}"]`)
+  expect(row?.querySelector('[data-ssync-dhold="root_nested"] [data-ssync-open-old]')).not.toBeNull()
+  const reason = row?.querySelector('[data-ssync-reason="cloud_deleted"]')
+  expect(reason?.textContent).toContain(translate('ssync.reason.cloud_deleted.plain'))
+  for (const action of ['open-penzor', 'retry-deleted', 'reupload']) {
+    expect(reason?.querySelector(`button[data-ssync-${action}]`)).toBeInstanceOf(HTMLButtonElement)
+  }
+})
+
+it.each([true, false])('deduplicates an occupied directory reason only when the holder matches (%s)', async (sameHolder) => {
+  const oldHolder = { bindingId: 'reading', name: 'Reading' }
+  const currentHolder = sameHolder ? oldHolder : { bindingId: 'archive', name: 'Archive' }
+  const current: BindingView = { ...binding, status: { ...binding.status, held: 0, reason: 'remote_dir_in_use', inUseBy: currentHolder } }
+  const takeover = [{ root: workRoot, source: 'remotesync', phase: 'detected', reason: 'remote_dir_in_use', inUseBy: oldHolder }]
+  fake.get.mockResolvedValue(ok({ ...get([current]), takeover }))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+  expect(document.querySelector('[data-ssync-dhold="remote_dir_in_use"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-ssync-reason="remote_dir_in_use"]')).toHaveLength(sameHolder ? 0 : 1)
+})
+
 const opening = { x: 10, y: 20 }
 const latestMenu = (): CtxItem[] => fake.menu.mock.lastCall?.[0].items ?? []
 const openVaultMenu = async () => {
@@ -496,37 +521,64 @@ it('does not compare a folder the user rejected and checks again when the same p
   expect(button('landing.start')?.disabled).toBe(false)
 })
 
-it.each(['target', 'generation'])('requires a fresh stop confirmation after its %s changed before preflight', async (changed) => {
-  const initial = { ...binding, generation: 7 }
-  const current = changed === 'generation' ? { ...initial, generation: 8 }
-    : { ...initial, target: { ...initial.target, vaultId: 'another-library', prefix: 'Other/' } as BindingTargetView }
-  fake.get.mockResolvedValue(ok(get([current])))
-  await mount(React.createElement(StopDownloadCard, { binding: initial, onClose: close, onReview: review, onStopped: stopped }))
-  await click('landing.syncFirst')
-  expect(text()).toContain(translate('landing.err.binding_changed'))
-  expect(fake.unbind).not.toHaveBeenCalled()
-  expect(button('landing.stopNow')).toBeDefined()
-})
+const stopTarget = { kind: 'penzor' as const, vaultId: cloud.id, prefix: cloud.prefix, vaultName: null, placement: 'own' as const }
 
-it('refreshes the confirmation on binding_changed without stopping until the next click', async () => {
-  const initial = { ...binding, generation: 7 }
-  const target = { kind: 'penzor' as const, vaultId: 'another-library', prefix: 'Other/', vaultName: 'Notes', placement: 'own' as const }
-  const latest = { ...initial, generation: 8, target, status: { ...initial.status, pendingChanges: 5 } }
-  fake.get.mockResolvedValueOnce(ok(get([initial]))).mockResolvedValue(ok(get([latest])))
-  fake.unbind.mockResolvedValueOnce(fail('binding_changed')).mockResolvedValue(fail('pending', { pending: 1 }))
+it.each(['preflight', 'unbind'])('refreshes a generation-only change found by %s and requires another click', async (stage) => {
+  const initial = { ...binding, generation: 7, target: stopTarget }
+  const latest = { ...initial, generation: 8, status: { ...initial.status, pendingChanges: 5 } }
+  const pending = fail('pending', { pending: 1 })
+  if (stage === 'unbind') {
+    fake.get.mockResolvedValueOnce(ok(get([initial])))
+    fake.unbind.mockResolvedValueOnce(fail('binding_changed'))
+  }
+  fake.get.mockResolvedValue(ok(get([latest])))
+  fake.unbind.mockResolvedValue(pending)
   await mount(React.createElement(StopDownloadCard, { binding: initial, onClose: close, onReview: review, onStopped: stopped }))
   await click('landing.syncFirst')
-  expect(fake.unbind.mock.calls).toEqual([[{ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix }, expectedGeneration: 7 }]])
-  expect(fake.get).toHaveBeenCalledTimes(2)
+  expect(fake.unbind.mock.calls).toEqual(stage === 'unbind'
+    ? [[{ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix }, expectedGeneration: 7 }]] : [])
+  expect(fake.get).toHaveBeenCalledTimes(stage === 'unbind' ? 2 : 1)
   expect(text()).toContain(translate('landing.err.binding_changed'))
-  expect(text()).toContain(translate('landing.stopCloud', { name: 'Notes' }))
+  expect(text()).toContain(translate('landing.stopCloud', { name: 'Work' }))
   expect(text()).toContain(translate('landing.leftover', { n: 5, m: 1 }))
   expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
   expect(fake.switchVault).not.toHaveBeenCalled()
   expect(stopped).not.toHaveBeenCalled()
   expect(close).not.toHaveBeenCalled()
   await click('landing.syncFirst')
-  expect(fake.unbind).toHaveBeenLastCalledWith({ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: target.vaultId, prefix: target.prefix }, expectedGeneration: 8 })
+  expect(fake.unbind).toHaveBeenLastCalledWith({ bindingId: initial.id, syncFirst: true, expectedTarget: { vaultId: cloud.id, prefix: cloud.prefix }, expectedGeneration: 8 })
+})
+
+it.each([
+  { stage: 'preflight', field: 'vaultId', target: { ...stopTarget, vaultId: 'reading-library' } },
+  { stage: 'unbind', field: 'vaultId', target: { ...stopTarget, vaultId: 'reading-library' } },
+  { stage: 'unbind', field: 'prefix', target: { ...stopTarget, prefix: 'Amadeus/Reading/' } },
+  { stage: 'unbind', field: 'scope', target: stopTarget, scope: { mode: 'some' as const, items: [{ kind: 'folder' as const, path: 'Notes' }] } },
+])('only offers close when $stage finds a different $field', async ({ stage, target, scope }) => {
+  const initial = { ...binding, generation: 7, target: stopTarget }
+  const latest = { ...initial, generation: 8, target, scope: scope ?? initial.scope }
+  if (stage === 'unbind') fake.get.mockResolvedValueOnce(ok(get([initial])))
+  fake.get.mockResolvedValue(ok(get([latest])))
+  fake.unbind.mockResolvedValue(fail('binding_changed'))
+  await mount(React.createElement(StopDownloadCard, { binding: initial, onClose: close, onReview: review, onStopped: stopped }))
+  await click('landing.syncFirst')
+  expect(text()).toContain(translate('landing.err.stop-binding-changed'))
+  expect(text()).toContain(translate('landing.stopCloud', { name: 'Work' }))
+  expect(document.querySelectorAll('form button')).toHaveLength(1)
+  await click('common.close')
+  expect(close).toHaveBeenCalledOnce()
+  expect(fake.unbind).toHaveBeenCalledTimes(stage === 'unbind' ? 1 : 0)
+  expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
+  expect(stopped).not.toHaveBeenCalled()
+})
+
+it('passes the empty cloud id, prefix and generation of a needs-card placeholder to unbind', async () => {
+  const placeholder = { ...binding, state: 'needs-card' as const, generation: 3, target: { ...stopTarget, vaultId: '' } }
+  fake.get.mockResolvedValue(ok(get([placeholder])))
+  fake.unbind.mockResolvedValue(fail('pending', { pending: 1 }))
+  await mount(React.createElement(StopDownloadCard, { binding: placeholder, onClose: close, onReview: review, onStopped: stopped }))
+  await click('landing.stopNow')
+  expect(fake.unbind).toHaveBeenCalledExactlyOnceWith({ bindingId: placeholder.id, expectedTarget: { vaultId: '', prefix: cloud.prefix }, expectedGeneration: 3 })
 })
 
 it.each([
@@ -597,6 +649,59 @@ it('reports the cloud account guard through the vault menu and keeps the local v
   expect(fake.toast.mock.calls).toEqual([[expect.objectContaining({
     text: translate('landing.uploadFailed', { name: 'Work', reason: translate('landing.err.account_changed') }),
   })]])
+})
+
+it('keeps the dialog account when the initial submit status request returns a different account', async () => {
+  vi.useFakeTimers()
+  let finishStatus!: (value: AuthStatusInfo) => void
+  const status = (accountId: string): AuthStatusInfo => ({ loggedIn: true, accountId, cloudUrl: '', username: null, tokenSource: null })
+  window.tangu!.authStatus = vi.fn(async () => status('other'))
+    .mockResolvedValueOnce(status('account'))
+    .mockImplementationOnce(() => new Promise<AuthStatusInfo>((resolve) => { finishStatus = resolve }))
+  fake.create.mockResolvedValue(ok({ bindingId: 'other-binding' }))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((item) => item.label === translate('vaultMenu.new'))!.run())
+  expect(document.querySelector<HTMLInputElement>('form input[type=checkbox]')?.checked).toBe(true)
+  await enterName('Work')
+  await click('vaultMenu.create')
+  expect(fake.amadeus.vaultCreate).not.toHaveBeenCalled()
+  await act(async () => finishStatus(status('other')))
+  expect(fake.amadeus.vaultCreate).toHaveBeenCalledOnce()
+  expect(fake.resolveName).not.toHaveBeenCalled()
+  expect(fake.create).not.toHaveBeenCalled()
+  expect(fake.amadeus.vaultRollback).not.toHaveBeenCalled()
+  expect(fake.toast).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    text: translate('landing.uploadFailed', { name: 'Work', reason: translate('landing.err.account_changed') }),
+  }))
+})
+
+it('clears a name collision shown for the dialog account when the account changes', async () => {
+  vi.useFakeTimers()
+  let authChanged!: (info: { loggedIn: boolean }) => void
+  window.tangu!.onAuthChanged = (cb) => { authChanged = cb; return () => {} }
+  fake.resolveName.mockResolvedValue(ok({ candidates: [{ kind: 'own', vaultId: cloud.id, name: 'Work' }] }))
+  await mount(newDialog())
+  await enterName('Work')
+  await act(async () => vi.advanceTimersByTimeAsync(300))
+  expect(button('vaultMenu.create')?.disabled).toBe(true)
+  fake.account = 'other'
+  await act(async () => authChanged({ loggedIn: true }))
+  expect(button('vaultMenu.create')?.disabled).toBe(false)
+  await click('vaultMenu.create')
+  expect(fake.resolveName).toHaveBeenCalledOnce()
+  expect(fake.create).not.toHaveBeenCalled()
+  expect(created).toHaveBeenCalledWith({ kind: 'created', root: workRoot, upload: 'failed', reason: 'account_changed', opened: false }, 'Work')
+})
+
+it('ignores a debounced name collision from a different account', async () => {
+  vi.useFakeTimers()
+  fake.account = 'other'
+  fake.resolveName.mockResolvedValue(ok({ candidates: [{ kind: 'own', vaultId: cloud.id, name: 'Work' }] }))
+  await mount(newDialog())
+  await enterName('Work')
+  await act(async () => vi.advanceTimersByTimeAsync(300))
+  expect(button('vaultMenu.create')?.disabled).toBe(false)
+  expect(text()).not.toContain(translate('landing.nameExists', { name: 'Work' }))
 })
 
 it('shows local controls while the account and cloud list are still pending', async () => {

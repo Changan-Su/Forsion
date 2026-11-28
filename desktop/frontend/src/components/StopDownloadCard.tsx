@@ -19,7 +19,8 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
   onStopped: (forgot: boolean, problem?: string) => void
 }) {
   const { t } = useI18n()
-  const [confirmed, setConfirmed] = useState(() => stopBindingConfirmation(binding))
+  const [opening] = useState(() => stopBindingConfirmation(binding))
+  const [confirmed, setConfirmed] = useState(opening)
   const [snapshot, setSnapshot] = useState(binding)
   const [result, setResult] = useState<StopRun | null>(null)
   const [phase, setPhase] = useState<StopPhase | null>(null)
@@ -32,8 +33,11 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
     ? data.bindings.find((b) => b.id === binding.id && b.root === binding.root) : undefined
   const requireConfirmation = (current?: BindingView) => {
     const next = current ? stopBindingConfirmation(current) : null
-    setConfirmed(next)
-    if (current && next) setSnapshot(current)
+    if (current && next && next.identity === opening?.identity &&
+      next.expectedGeneration !== undefined && next.expectedGeneration !== confirmed?.expectedGeneration) {
+      setConfirmed(next)
+      setSnapshot(current)
+    } else setConfirmed(null)
     setResult({ kind: 'binding_changed' })
   }
   const run = async (syncFirst: boolean, directConfirmed = false) => {
@@ -46,7 +50,8 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
       const fresh = await vaultSync.get()
       if (!fresh.ok) { setResult({ kind: 'failed', code: fresh.error }); return }
       const current = currentBinding(fresh.value)
-      if (!current || stopBindingConfirmation(current)?.identity !== confirmed.identity) {
+      const actual = current ? stopBindingConfirmation(current) : null
+      if (!current || actual?.identity !== confirmed.identity || actual.expectedGeneration !== confirmed.expectedGeneration) {
         requireConfirmation(current)
         return
       }
@@ -91,7 +96,7 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
   const terminal = !!status && !pending && !direct && !(changed && canStart)
   const rows = [
     { Icon: Folder, title: t('landing.stopFolder', { path: binding.root }), detail: t('landing.stopFolderDesc'), fate: t('landing.kept') },
-    { Icon: Cloud, title: t('landing.stopCloud', { name: snapshot.target.kind === 'penzor' ? snapshot.target.vaultName || name : name }), detail: t('landing.stopCloudDesc'), fate: t('landing.unchanged') },
+    { Icon: Cloud, title: t('landing.stopCloud', { name }), detail: t('landing.stopCloudDesc'), fate: t('landing.unchanged') },
     { Icon: RefreshCw, title: t('landing.stopLink'), detail: t('landing.stopLinkDesc'), fate: t('landing.stops') },
   ]
 
@@ -105,7 +110,7 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
       {canStart && !terminal && (extra || direct) && <button type="button" className="dialog-btn landing-button-first" disabled={!!phase} onClick={() => void run(false, true)}>{t('landing.stopNow')}</button>}
       {pending && <button type="button" className="dialog-btn" disabled={!!phase} onClick={() => { close(); onReview() }}>{t('landing.seeWhich')}</button>}
       <button type="button" className="dialog-btn" data-primary={terminal || pending || undefined} autoFocus={!extra || terminal}
-        disabled={!!phase} onClick={close}>{t(terminal ? 'landing.ok' : pending ? 'landing.keepSyncing' : 'amdlg.cancel')}</button>
+        disabled={!!phase} onClick={close}>{t(terminal ? (changed ? 'common.close' : 'landing.ok') : pending ? 'landing.keepSyncing' : 'amdlg.cancel')}</button>
       {canStart && !terminal && !direct && <button type="button" className="dialog-btn" data-primary autoFocus={extra} disabled={!!phase}
         onClick={() => void run(extra)}>{t(phase ? `landing.${phase}` : extra ? 'landing.syncFirst' : 'landing.stopConfirm')}</button>}
     </div>
