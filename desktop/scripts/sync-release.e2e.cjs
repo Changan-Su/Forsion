@@ -297,7 +297,9 @@ function patchHost(appDir) {
     if (NEG === 'no-restart') patchOnce(main, 'else await host.restartSync();', 'else await Promise.resolve();')
   } else {
     if (NEG === 'no-guards') patchOnce(main, 'entrySync: (cfg.entrySync ?? []).filter((v) => !roots.has(canonRoot(v.vaultRoot)))', 'entrySync: cfg.entrySync ?? []')
-    if (NEG === 'no-restart') patchOnce(main, '} else await host.writeV2(account, next);\n        assertAccount(account);\n        await host.restartSync();', '} else await host.writeV2(account, next);\n        assertAccount(account);\n        if (next.entryRoots.length) await host.restartSync(); else globalThis.__rigSkippedRestarts = (globalThis.__rigSkippedRestarts ?? 0) + 1;')
+    // #967 moved the restart out of the config write queue (ownership.set keeps the queued mirrorRetired), so `next` is no longer in
+    // scope there: record the root count inside the queue and decide the restart after it.
+    if (NEG === 'no-restart') patchOnce(main, '        } else await host.writeV2(account, next);\n      });\n      assertAccount(account);\n      await host.restartSync();', '        } else await host.writeV2(account, next);\n        globalThis.__rigNextRoots = next.entryRoots.length;\n      });\n      assertAccount(account);\n      if (globalThis.__rigNextRoots) await host.restartSync(); else globalThis.__rigSkippedRestarts = (globalThis.__rigSkippedRestarts ?? 0) + 1;')
   }
 }
 
