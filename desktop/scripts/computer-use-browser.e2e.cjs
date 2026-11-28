@@ -43,6 +43,22 @@ async function main() {
   }))
   const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
+    if (req.url === '/challenge') {
+      res.end('<title>Temporary page</title><body><script>setTimeout(() => location.replace("/denied"), 650)</script></body>')
+      return
+    }
+    if (req.url === '/denied') {
+      res.writeHead(403).end('<title>Forbidden</title>')
+      return
+    }
+    if (req.url === '/hydrate') {
+      res.end('<title>Hydrating</title><body style="display:none"><h1>Published price</h1><script>setTimeout(() => { document.body.style.display = "" }, 400)</script></body>')
+      return
+    }
+    if (req.url === '/empty') {
+      res.end('<title>Only a title</title><body></body>')
+      return
+    }
     res.end(req.url === '/basket' ? basket : req.url === '/login' ? login : product)
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -109,6 +125,43 @@ async function main() {
       const r = await invoke('observe', { tab })
       return r.isError ? null : JSON.parse(r.content[0].text)
     })
+    const openPath = (pathname, args = {}) => call('open', { url: new URL(pathname, url).href, ...args })
+    const denied = await openPath('/challenge')
+    assert.equal(denied.status, 'handed_off', 'The initial empty 200 must not be reported as a ready document')
+    assert.equal(denied.httpStatus, 403)
+    assert.equal(denied.state, undefined)
+    const hydrated = await openPath('/hydrate')
+    assert.equal(hydrated.status, 'ready')
+    assert.equal(hydrated.text, 'Published price')
+    const narrowed = await call('observe', { tab: hydrated.tab, find: 'No matching text' })
+    assert.equal(narrowed.status, 'ready', 'Filtering out content must not make a loaded page unavailable')
+    assert.equal(narrowed.text, '')
+    const empty = await openPath('/empty')
+    assert.equal(empty.status, 'content_unavailable')
+    assert.equal(empty.httpStatus, 200)
+    assert.equal(empty.state, undefined)
+    assert.equal(empty.controls, undefined)
+    const interruptNextObservation = destination => app.evaluate(({ BrowserWindow }, url) => {
+      const host = BrowserWindow.getAllWindows().find(win => win.webContents.getURL().includes('index.html'))
+      host.webContents.once('did-attach-webview', (_event, guest) => {
+        const execute = guest.executeJavaScriptInIsolatedWorld
+        guest.executeJavaScriptInIsolatedWorld = async () => {
+          guest.executeJavaScriptInIsolatedWorld = execute
+          if (!url) return new Promise(() => {})
+          await guest.loadURL(url)
+          throw new Error('Injected observation failure after navigation')
+        }
+      })
+    }, destination)
+    await interruptNextObservation(null)
+    const stalled = await openPath('/product')
+    assert.equal(stalled.status, 'content_unavailable', 'A stalled renderer observation must have a bounded wait')
+    assert.equal(stalled.state, undefined)
+    assert.equal((await call('observe', { tab: stalled.tab })).status, 'ready')
+    await interruptNextObservation(url)
+    const replaced = await openPath('/empty')
+    assert.equal(replaced.status, 'ready', 'A failed probe should observe the same-origin replacement page')
+    assert.match(replaced.text, /Dyson Supersonic/)
     const productState = await call('open', { url })
     const tab = productState.tab
     assert.deepEqual(await win.locator('.dv-tab.dv-active-tab').allTextContents(), activeBefore)
@@ -121,20 +174,20 @@ async function main() {
     const filled = await call('fill', { tab, state: bag.state, ref: find(bag, 'Offer code'), text: 'DYSON10' })
     const applied = await click(filled, 'Apply offer')
     assert.match(applied.text, /£179\.10 and 7,000 points/)
-    const guestBefore = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(wc => wc.getURL().startsWith(url)).id, new URL(url).origin)
+    const guestBefore = await app.evaluate(({ webContents }, url) => webContents.getAllWebContents().find(wc => wc.getURL() === url).id, new URL('/basket', url).href)
     await click(applied, 'Checkout')
     const handed = await observe(tab)
     assert.equal(handed.status, 'handed_off')
     assert.ok(!handed.controls)
     assert.equal((await invoke('observe', { tab })).isError, true)
     assert.deepEqual(await win.locator('.dv-tab.dv-active-tab').allTextContents(), activeBefore)
-    const taskTab = win.locator('.dv-tab').filter({ hasText: /待接手|Ready for you/ })
+    const taskTab = win.locator('.dv-tab').filter({ hasText: /Log in/ }).filter({ hasText: /待接手|Ready for you/ })
     await taskTab.waitFor({ timeout: 8000 })
     await taskTab.evaluate(el => {
       el.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerType: 'mouse', bubbles: true }))
       el.click()
     })
-    const resume = win.locator('button').filter({ hasText: /^(交还给助手|Return to assistant)$/ })
+    const resume = win.getByRole('button', { name: /^(交还给助手|Return to assistant)$/ })
     await resume.waitFor({ timeout: 8000 })
     assert.match((await win.locator('.dv-tab.dv-active-tab').allTextContents()).join(), /Log in/)
     if (process.env.FORSION_BROWSER_HANDOFF_SCREENSHOT) {
@@ -150,7 +203,7 @@ async function main() {
     await resume.waitFor({ state: 'detached' })
     assert.equal((await observe(tab)).tab, tab)
     assert.equal(await app.evaluate(() => globalThis.browserFixtureFocus), 0)
-    console.log('PASS same background tab applied DYSON10, verified price and points, paused on login, and resumed with zero Forsion focus events')
+    console.log('PASS empty 200 waited for content or 403; same background tab verified DYSON10, handed off login and resumed with zero focus events')
   } finally {
     await client?.close().catch(() => {})
     await app?.close().catch(() => {})

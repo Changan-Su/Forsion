@@ -7,6 +7,10 @@ import { startBrowserControlProxy } from './browserControlNetwork'
 
 const WORLD = 1035
 const CHANNEL = 'browserControl:change'
+const CONTENT_WAIT_MS = 2_500
+const CONTENT_POLL_MS = 125
+const denied = (status?: number) => status === 403 || status === 429
+const DENIED_REASON = 'The website refused or limited this browser session. The requested page content has not been verified.'
 
 export type BrowserControlArgs = {
   owner: string
@@ -151,25 +155,22 @@ export function createBrowserControl(main: () => WebContents | null) {
     if (tab.handedOff) return error('This tab is with the user. Wait for them to click Return to assistant.')
     const guest = tab.guest
     if (args.action === 'handoff') return handoff(tab)
-    if (tab.httpStatus === 403 || tab.httpStatus === 429) {
-      return handoff(tab, 'The website refused or limited this browser session. Checkout has not been verified.')
-    }
+    if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
     if (urlOrigin(guest.getURL()) !== tab.origin) return error('This tab left its original site. Hand it to the user.')
-    if (guest.isLoadingMainFrame()) return error('This tab is loading. Observe the same tab when it is ready.')
-    if ((args.action === 'click' || args.action === 'fill') && (!tab.state || args.state !== tab.state)) {
-      return error('This observation expired. Observe the same tab before acting.')
-    }
 
     tab.busy = true
-    const state = randomUUID()
-    tab.state = state
-    const document = guest.mainFrame
-    const beforeUrl = guest.getURL()
     const runPage = (input: Parameters<typeof browserControlPage>[0]) => guest.executeJavaScriptInIsolatedWorld(WORLD, [{
       code: '(' + browserControlPage.toString() + ')(' + JSON.stringify(input) + ')',
     }])
+    let stopContentWait: AbortController | undefined
     try {
       if (args.action === 'click' || args.action === 'fill') {
+        if (guest.isLoadingMainFrame() || !tab.state || args.state !== tab.state) {
+          return error('This observation expired. Observe the same tab before acting.')
+        }
+        tab.state = ''
+        const document = guest.mainFrame
+        const beforeUrl = guest.getURL()
         const acted = await runPage({ action: args.action, state: args.state!, ref: args.ref, text: args.text })
         if (acted?.handoff || tab.handedOff) return handoff(tab)
         if (acted?.error) return error(String(acted.error))
@@ -178,19 +179,53 @@ export function createBrowserControl(main: () => WebContents | null) {
           return { text: JSON.stringify({ tab: tab.id, status: 'acted', next: 'Observe this tab after navigation.' }) }
         }
       }
-      signal?.throwIfAborted()
-      const observation = await runPage({ action: 'observe', state, find: args.find })
-      if (observation?.handoff || tab.handedOff) return handoff(tab)
-      if (guest.mainFrame !== document || guest.getURL() !== beforeUrl || tab.state !== state) {
-        return { text: JSON.stringify({ tab: tab.id, status: 'page_changed', next: 'Observe the same tab again.' }) }
+      const deadline = performance.now() + CONTENT_WAIT_MS
+      stopContentWait = new AbortController()
+      const waitSignal = signal ? AbortSignal.any([signal, stopContentWait.signal]) : stopContentWait.signal
+      const waitEnded = delay(CONTENT_WAIT_MS, undefined, { signal: waitSignal }).catch(() => undefined)
+      for (;;) {
+        signal?.throwIfAborted()
+        if (tab.handedOff) return handoff(tab)
+        if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
+        if (urlOrigin(guest.getURL()) !== tab.origin) return error('This tab left its original site. Hand it to the user.')
+        if (!guest.isLoadingMainFrame()) {
+          const state = randomUUID()
+          const document = guest.mainFrame
+          const beforeUrl = guest.getURL()
+          tab.state = state
+          const sameDocument = () => tab.state === state && guest.mainFrame === document
+            && guest.getURL() === beforeUrl && !guest.isLoadingMainFrame()
+          let observation
+          try {
+            observation = await Promise.race([runPage({ action: 'observe', state, find: args.find }), waitEnded])
+          } catch (failure) {
+            if (!tab.handedOff && !denied(tab.httpStatus) && sameDocument()) throw failure
+          }
+          signal?.throwIfAborted()
+          if (observation?.handoff || tab.handedOff) return handoff(tab)
+          if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
+          if (observation && !observation.pending && sameDocument()) {
+            return { text: JSON.stringify({ tab: tab.id, state, status: 'ready', origin: tab.origin,
+              httpStatus: tab.httpStatus, title: guest.getTitle().slice(0, 240), ...observation }) }
+          }
+        }
+        tab.state = ''
+        const remaining = deadline - performance.now()
+        if (remaining <= 0) {
+          return { text: JSON.stringify({ tab: tab.id, status: 'content_unavailable', origin: tab.origin,
+            httpStatus: tab.httpStatus, reason: 'No readable page content or controls appeared.',
+            next: 'Observe this same tab once if the site is still loading. If content remains unavailable, report it or offer manual inspection.' }) }
+        }
+        await delay(Math.min(CONTENT_POLL_MS, remaining), undefined, { signal })
       }
-      const text = JSON.stringify({ tab: tab.id, state, status: 'ready', origin: tab.origin, httpStatus: tab.httpStatus, title: guest.getTitle().slice(0, 240), ...observation })
-      return { text }
     } catch {
+      signal?.throwIfAborted()
       if (tab.handedOff) return handoff(tab)
+      if (denied(tab.httpStatus)) return handoff(tab, DENIED_REASON)
       tab.state = ''
       return error(JSON.stringify({ tab: tab.id, error: 'Page changed during the operation. Observe this tab before deciding whether to retry. Input may already have reached the page.' }))
     } finally {
+      stopContentWait?.abort()
       tab.busy = false
     }
   }

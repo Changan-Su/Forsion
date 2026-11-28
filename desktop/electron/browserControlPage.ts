@@ -43,14 +43,20 @@ export function browserControlPage(args: { action: string; state: string; ref?: 
     return { acted: true }
   }
 
-  const find = args.find?.toLocaleLowerCase()
+  const body = document.body
+  const lines = (body?.getClientRects().length ? body.innerText : '').split(/\n+/).map(line => compact(line, 400)).filter(Boolean)
   const selected = Array.from(document.querySelectorAll('a[href],button,input:not([type=hidden]),textarea,select,summary,[role=button],[role=link],[role=tab]'))
     .filter(el => visible(el) && !sensitive(el))
     .map(el => ({ el, name: label(el), role: el.getAttribute('role') || el.tagName.toLowerCase() }))
-    .filter(row => row.name && (!find || row.name.toLocaleLowerCase().includes(find)))
-  const rows = selected.length > 80 ? [...selected.slice(0, 35), ...selected.slice(-45)] : selected
+    .filter(row => row.name)
+  if (!lines.length && !selected.length) {
+    world.browserControlState = undefined
+    return { pending: true }
+  }
+  const find = args.find?.toLocaleLowerCase()
+  const matchingControls = find ? selected.filter(row => row.name.toLocaleLowerCase().includes(find)) : selected
+  const rows = matchingControls.length > 80 ? [...matchingControls.slice(0, 35), ...matchingControls.slice(-45)] : matchingControls
   world.browserControlState = { state: args.state, elements: rows.map(({ el }) => ({ el, identity: identity(el) })) }
-  const lines = (document.body?.innerText ?? '').split(/\n+/).map(line => compact(line, 400)).filter(Boolean)
   const matches = find ? lines.filter(line => line.toLocaleLowerCase().includes(find)) : lines
   const text = matches.length > 125 ? [...matches.slice(0, 65), ...matches.slice(-60)] : matches
   return {
