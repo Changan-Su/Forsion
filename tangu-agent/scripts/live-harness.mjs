@@ -242,7 +242,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, symlinkSync, cpSync, appendFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, cpSync, appendFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -252,6 +252,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { deflateSync } from 'node:zlib';
 import { fromDb, report as timelineReport } from './stall-timeline.mjs';
+import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
@@ -1355,7 +1356,6 @@ if (REMOTE_CAP) {
   console.log(`remote cap(K4 写入口)→ ${relative(OUT, remoteCapWrite.file)} remote=${JSON.stringify(remoteCapWrite.written)} 读回 ${remoteCapWrite.readBack}`);
 }
 const authLink = join(shared, 'provider-auth.json');
-symlinkSync(AUTH, authLink); // 引擎起来装载完就 unlink(见下),产物目录里不留活凭证指针
 const MARKER = `LIVE-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const REMOTE_MARK = randomUUID(); // P1-K1 remotecaller
 const ESTOP_LOCK_FILE = join(OUT, 'userData', 'remote-lock.json'); // P1-K2 estop:同桌面 userData/remote-lock.json
@@ -1637,10 +1637,11 @@ function spawnLiveEngine() {
   if (CH_LIVE) proc.stdin.write(`${JSON.stringify({ computerHistoryKey: CH_KEY.toString('hex') })}\n`);
   proc.stdout.on('data', (d) => appendFileSync(engineLog, d));
   proc.stderr.on('data', (d) => appendFileSync(engineLog, d));
+  proc.once('error', (error) => { childExit = { code: error.code || 'spawn failed', signal: null }; });
   proc.once('exit', (code, signal) => { childExit = { code, signal }; });
   return proc;
 }
-let child = spawnLiveEngine();
+let child;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms, every = 2000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(every); } };
@@ -1649,9 +1650,7 @@ async function restartOnlineVaultEngine() {
     child.kill('SIGKILL');
     if (!await until(() => childExit, 5000, 50)) throw new Error('The fixture engine did not stop');
   }
-  child = spawnLiveEngine();
-  const ready = await until(() => fetch(`${base}/health`).then(r => r.ok).catch(() => false), 30_000, 250);
-  if (!ready || childExit) throw new Error('The fixture engine did not restart');
+  await bootLiveEngine();
 }
 const api = async (path, init = {}) => {
   const r = await fetch(base + path, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...(init.headers || {}) } });
@@ -1660,6 +1659,22 @@ const api = async (path, init = {}) => {
   if (!r.ok) throw new Error(`${init.method || 'GET'} ${path} → ${r.status} ${(typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 300)}`);
   return body;
 };
+function bootLiveEngine() {
+  return bootWithLiveModel({
+    authPath: AUTH,
+    authLink,
+    modelId: MODEL,
+    directOnly: !!ONLINE_VAULT,
+    async launch() {
+      child = spawnLiveEngine();
+      const ready = await until(() => childExit || fetch(`${base}/health`)
+        .then(r => (r.ok ? r.json() : null)).catch(() => null), 30_000, 250);
+      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+      return ready;
+    },
+    listModels: async () => asList(await api('/agent/models'), 'models'),
+  });
+}
 // 用户活动行(与 userActivity.ts 同格式,本地时间):musewake 播作息、「用户回来了」都写这里(隔离 home 的共享域 activity/)。
 const pad2 = (x) => String(x).padStart(2, '0');
 const actStamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}`;
@@ -2014,8 +2029,8 @@ async function finish(reason) {
   extChrome?.kill();
   extPages?.close();
   userPages?.close();
-  if (!childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
-  if (!childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
+  if (child && !childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
+  if (child && !childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
   ONLINE_VAULT?.stop();
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
@@ -2044,14 +2059,8 @@ globalTimer.unref?.();
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => void finish(sig));
 
 try {
-  health = await until(() => (childExit ? Promise.resolve(null) : fetch(`${base}/health`).then((r) => (r.ok ? r.json() : null)).catch(() => null)), 30_000, 500);
-  if (!health || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+  health = await bootLiveEngine();
   console.log(`引擎 ${health.version} 就绪 :${port}(sandbox ${health.sandbox}),模型 ${MODEL},产物 ${OUT}`);
-
-  // 快速失败:模型目录里没有目标模型 = 凭证/登录问题,后面全会因同一原因红,不浪费额度。
-  const models = asList(await api('/agent/models'), 'models');
-  if (!models.some((m) => m.id === MODEL)) throw new Error(`模型目录无 ${MODEL};直连可用:${models.filter((m) => m.source === 'direct').map((m) => m.id).join(', ') || '(无 —— 凭证未装载或已失效)'}`);
-  rmSync(authLink, { force: true }); // 凭证只在引擎启动时装载一次,之后不再读文件 → 立刻拆掉软链
 
   if (BLUEBIRD_SRC) {
     const { checkBluebirdLive } = await import(pathToFileURL(join(BLUEBIRD_SRC, 'harness/live-check.mjs')).href);

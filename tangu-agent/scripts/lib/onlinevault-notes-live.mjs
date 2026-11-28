@@ -58,6 +58,9 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
     };
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
+      if (req.method === 'POST' && url.pathname === '/api/brain/llm/resolve') {
+        return send(404, { detail: 'Unexpected POST /api/brain/llm/resolve. The online vault fixture requires a direct model.' });
+      }
       if (!url.pathname.startsWith('/api/amadeus/')) return send(404, { detail: 'Fixture route not found' });
       const receivedCaps = req.headers['x-content-caps'];
       requests.push({ method: req.method, path: url.pathname, caps: receivedCaps, file: url.searchParams.get('path') });
