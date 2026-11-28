@@ -28,6 +28,27 @@ export function pickScopedSkills(got: { key: string; skills: SkillInfo[] } | nul
   return key && got && got.key === key ? got.skills : fallback
 }
 
+/** 钉选芯片的项目作用域 = 项目目录。null = 没有项目(云端 / 不选项目)。
+ *  不带引擎目标:启动时焦点会先是本机、再恢复成远端那台,带上它会在这一瞬把芯片误清(同一路径在两台机器上是两个项目的情况少见,不为它冒误删的险)。 */
+export function skillPinScope(projectPath: string | null | undefined): string | null {
+  return projectPath || null
+}
+
+/** 钉选时:项目技能记下当时的作用域;全局技能原样(不带 pinScope,换项目也不动)。 */
+export function pinWithScope(skill: SkillInfo, scope: string | null | undefined): SkillInfo {
+  const { pinScope: _old, ...rest } = skill
+  return skill.project && scope ? { ...rest, pinScope: scope } : rest
+}
+
+/** 作用域变了:清掉钉在别的项目上的芯片(否则发出去后,新项目里没有同 id 技能时这次点名会被引擎悄悄丢掉)。
+ *  scope === undefined = 还不知道(会话没加载出来)→ 一枚都不动;只看芯片自己记的作用域,不看清单,清单没拉回 / 拉失败不会误删。
+ *  没东西可清时原样返回同一个数组(调用方据此不写草稿)。 */
+export function prunePinsForScope(pins: SkillInfo[], scope: string | null | undefined): SkillInfo[] {
+  if (scope === undefined) return pins
+  const kept = pins.filter((p) => !p.pinScope || p.pinScope === scope)
+  return kept.length === pins.length ? pins : kept
+}
+
 /** 只为了不在刚打开 `/` 时连发:同一个 key 两次拉取至少隔这么久(切会话 / 全局清单变了不受限)。 */
 const REFRESH_GAP_MS = 2_000
 

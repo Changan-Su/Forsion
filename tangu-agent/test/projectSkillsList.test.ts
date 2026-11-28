@@ -93,6 +93,13 @@ describe('GET /agent/skills 带项目', () => {
     expect(await ids('?sessionId=mine&agentSlug=xyra')).toContain(SKILL_ID);
   });
 
+  it('项目技能在清单里带 project: true(桌面据此把钉选芯片绑在项目上),全局的不带', async () => {
+    const r = await fetch(`${base}/agent/skills?sessionId=mine`, { headers: { Authorization: 'Bearer fixture' } });
+    const list = (await r.json()).skills as Array<{ id: string; project?: boolean }>;
+    expect(list.find((x) => x.id === SKILL_ID)?.project).toBe(true);
+    expect(list.filter((x) => x.id !== SKILL_ID && x.id !== 'local:linked-out').every((x) => x.project === undefined)).toBe(true);
+  });
+
   it('列出来的 id 在同一 cwd 的 run 里取得到(选了才生效)', async () => {
     const got = await runWithRunCwd(project, () => getLocalSkill(SKILL_ID));
     expect(got?.name).toBe('proj-demo');

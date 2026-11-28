@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import type { SkillInfo } from '../../types'
 import { skillsListPath } from '../../services/backendService'
-import { pickScopedSkills, scopedSkillsKey } from './useScopedSkills'
+import { pickScopedSkills, pinWithScope, prunePinsForScope, scopedSkillsKey, skillPinScope } from './useScopedSkills'
 
 const skill = (id: string) => ({ id, name: id, description: '' }) as SkillInfo
 const HOME = { key: 'home' } as const
@@ -51,5 +51,33 @@ describe('skillsListPath', () => {
     expect(skillsListPath(undefined, { sessionId: 's 1' })).toBe('/agent/skills?sessionId=s+1')
     expect(skillsListPath(undefined, { projectPath: '/Users/me/My Project' })).toBe('/agent/skills?projectPath=%2FUsers%2Fme%2FMy+Project')
     expect(skillsListPath('xyra', { sessionId: 's1', projectPath: '/p' })).toBe('/agent/skills?agentSlug=xyra&sessionId=s1')
+  })
+})
+
+describe('钉选芯片跟着项目走', () => {
+  const globalSkill = skill('local:global-one')
+  const projSkill = { ...skill('local:proj-a'), project: true } as SkillInfo
+  const A = skillPinScope('/work/a'), B = skillPinScope('/work/b')
+
+  it('项目技能钉选时记下项目;全局技能不记;没有项目时也不记', () => {
+    expect(pinWithScope(projSkill, A).pinScope).toBe('/work/a')
+    expect(pinWithScope(globalSkill, A).pinScope).toBeUndefined()
+    expect(pinWithScope(projSkill, null).pinScope).toBeUndefined()
+    expect(skillPinScope('')).toBeNull()
+    expect(skillPinScope(undefined)).toBeNull()
+  })
+
+  it('切到别的项目 / 不选项目:旧项目的芯片清掉,全局技能的芯片留着', () => {
+    const pins = [pinWithScope(globalSkill, A), pinWithScope(projSkill, A)]
+    expect(prunePinsForScope(pins, B).map((p) => p.id)).toEqual(['local:global-one'])
+    expect(prunePinsForScope(pins, null).map((p) => p.id)).toEqual(['local:global-one'])
+  })
+
+  it('还在同一个项目 / 作用域未知(会话没加载出来)→ 原样返回同一个数组,不写草稿', () => {
+    const pins = [pinWithScope(globalSkill, A), pinWithScope(projSkill, A)]
+    expect(prunePinsForScope(pins, A)).toBe(pins)
+    expect(prunePinsForScope(pins, undefined)).toBe(pins)
+    // 只看芯片自己记的项目,不看清单:清单没拉回 / 拉失败都不影响
+    expect(prunePinsForScope([projSkill], B)).toEqual([projSkill]) // 老草稿里没记项目的,不动
   })
 })

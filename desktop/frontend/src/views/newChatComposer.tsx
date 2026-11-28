@@ -22,7 +22,7 @@ import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { AgentSelectStrip } from '../components/AgentSelectStrip'
 import { HostLocaleProvider } from '../i18n'
 import { Composer2 } from './chat2/Composer2'
-import { useScopedSkills } from './chat2/useScopedSkills'
+import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import { focusTarget, useEngineFocus } from '../services/engine/targets'
 import type { TanguComposerMount, TanguComposerOptions, TanguNewChatDispatch as NewChatDispatch } from '../amadeus/plugins/tanguSeam'
 import { tanguCount } from '../tangu/telemetry'
@@ -113,6 +113,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
   const focusRefNow = useEngineFocus((f) => f.ref)
   const skillTarget = useMemo(() => (skillProject ? focusTarget() : null), [skillProject, focusRefNow])
   const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillProject ? { projectPath: skillProject } : null, s.skillsList)
+  const skillScope = skillPinScope(skillProject) // 切项目 / 切到不选项目 → 旧项目的技能芯片清掉
   const voiceOn = agentSlug ? !!s.voiceOnByAgent[agentSlug] : false
 
   useEffect(() => { void s.ensureEngineCaps(config.engineId || undefined) }, [config.engineId, s.ensureEngineCaps])
@@ -202,6 +203,7 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         onGroupChange={(patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
         skills={composerSkills}
         onSkillsWanted={refreshComposerSkills}
+        skillScope={skillScope}
         agents={s.agentDefs}
         currentAgentSlug={agentSlug} // 草稿没设思考档时药丸显示该 Agent 的缺省(与引擎同源)
         recipientChip={<AgentSelectStrip sessionId={null} cfg={config} />} // 主页恒是新对话(sessionId=null)

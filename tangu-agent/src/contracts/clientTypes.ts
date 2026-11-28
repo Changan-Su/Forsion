@@ -875,6 +875,10 @@ export interface SkillInfo {
   readOnly?: boolean
   sourcePluginId?: string
   sourceProviderId?: string
+  /** 来自当前项目的技能目录(.claude/.agents/.tangu/skills;GET /agent/skills?sessionId=|projectPath= 才会有)。 */
+  project?: boolean
+  /** 桌面专用:钉选这个项目技能时所在的项目作用域(useScopedSkills.skillPinScope);换了项目就清掉这枚芯片。全局技能没有。 */
+  pinScope?: string
   /** agent=Agent 用 manage_skill 自建(SKILL.md frontmatter origin);「自建」徽标只认它,不认 category(agent 桶里混着包内置专属技能)。 */
   origin?: 'agent' | null
   /** 随包内置(含家目录里没被改过的镜像;用户改过的副本不算)。Agent 详情据此把内置技能收进折叠组;分类各写各的,不能当判据。 */

@@ -63,6 +63,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
 import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
 import { ContextUsagePop } from './ContextUsagePop'
@@ -427,6 +428,8 @@ export const Composer2: React.FC<{
   skills?: SkillInfo[] | null
   /** 敲出 `/` 时调一下:调用方借机重拉技能清单(项目技能是磁盘上的,刚新建的要能出现)。 */
   onSkillsWanted?: () => void
+  /** 当前项目作用域(useScopedSkills.skillPinScope):项目技能的芯片钉在它上面,变了就清掉。undefined = 还不知道,不动芯片。 */
+  skillScope?: string | null
   agents?: NormalAgentDef[]
   /** 对话中切换 Agent(拍板 ⑪:入口 = 模式菜单「普通模式 ›」的二级面板,见 NormalModeItem)。给了才渲染;团队模式 / 引擎会话 / chat 预设不渲染。 */
   onAgentSwitch?: (slug: string) => void
@@ -506,7 +509,7 @@ export const Composer2: React.FC<{
   defaultModelIds, onDefaultModelChange, onContextWindowChange,
   maxIterations, onMaxIterationsChange,
   verifyCommand, onVerifyCommandChange,
-  preset, onPresetChange, planMode, onPlanModeChange, noChildSessions, onNoChildSessionsChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills, onSkillsWanted,
+  preset, onPresetChange, planMode, onPlanModeChange, noChildSessions, onNoChildSessionsChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills, onSkillsWanted, skillScope,
   groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork,
   agents, onAgentSwitch, currentAgentSlug, recipientChip, mentionProjects, onNewSession, onBranch, onOpenSettings,
   onExecConfigChange, onSend, onStop,
@@ -1177,7 +1180,7 @@ export const Composer2: React.FC<{
         items.push({
           cmd: `/skill:${s.id}`,
           desc: t('input.slash.skillUse', { name: s.name }),
-          run: () => { setPinnedSkills((prev) => (prev.some((p) => p.id === s.id) ? prev : [...prev, s])); close() },
+          run: () => { setPinnedSkills((prev) => (prev.some((p) => p.id === s.id) ? prev : [...prev, pinWithScope(s, skillScope)])); close() },
         })
       }
     }
@@ -1221,6 +1224,8 @@ export const Composer2: React.FC<{
   // 只有真弹出来的菜单才压住 @ / [[ ——「有个斜杠词」还不够:敲 `/Users/me/[[` 时命令词一直在,
   // 但一条都匹配不上,此时该让文件引用菜单出来。
   const slashOpen = !voiceActive && !!slash && slashMatches.length > 0
+  // 换了项目(含切到不选项目):旧项目独有的技能芯片清掉;全局技能的芯片不动(只看芯片记的作用域,不看清单)
+  useEffect(() => { setPinnedSkills((prev) => prunePinsForScope(prev, skillScope)) }, [skillScope]) // eslint-disable-line react-hooks/exhaustive-deps
   const slashTyped = !!slash
   useEffect(() => { if (slashTyped) onSkillsWanted?.() }, [slashTyped]) // eslint-disable-line react-hooks/exhaustive-deps
   // 换了个命令词(或改了过滤词)→ 高亮回第一条,与 @ 提及同规矩;光标挪到别处的 `/` 上也不会带着旧下标。

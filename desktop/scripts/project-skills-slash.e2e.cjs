@@ -5,11 +5,14 @@
  *  P2 点选它、发一句 → run 的 agent_config.requestedSkillIds 带上它(引擎据此当这一轮的点名,见 tangu-agent services/skillLoadout.ts)
  *  P3 切到项目会话 B → 菜单换成 B 的项目技能,A 的不再出现(不经全局缓存串到别的项目)
  *  P4 全局技能两边都在(叠加,不是替换)
+ *  P5 新对话页(主页输入区):选项目 A、钉 A 的项目技能和一个全局技能 → 切到项目 B:A 的芯片清掉、全局的留着;
+ *     再回 A 钉上、切到「不在项目中工作」:同样只留全局的
  *
  * 引擎那半(按会话行解析目录、只认本人会话、云端不扫盘)由 tangu-agent test/projectSkillsList.test.ts 管,这里假引擎按 sessionId 回清单。
  *
- * 负对照(必须实跑):--nc  假引擎不看 sessionId、只回全局清单(= 改动前的界面看到的)→ P1–P3 必须红。
- * 需先:本目录 npm run build。用法:npm run e2e:projectskills [-- --nc]
+ * 负对照(必须实跑):--nc  假引擎不看 sessionId、只回全局清单(= 改动前的界面看到的)→ P1–P3 必须红;
+ *                  --nc-pins  假引擎不给项目技能标 project(芯片记不下项目)→ P5 必须红。
+ * 需先:本目录 npm run build。用法:npm run e2e:projectskills [-- --nc | --nc-pins]
  */
 const fs = require('fs')
 const os = require('os')
@@ -20,6 +23,7 @@ const { enterSpace } = require('./lib/uiux-electron.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const NC = process.argv.includes('--nc')
+const NC_PINS = process.argv.includes('--nc-pins')
 const results = []
 const check = (name, ok, detail) => { results.push({ name, ok: !!ok }); console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  | ' + detail : ''}`) }
 
@@ -34,8 +38,8 @@ const SA = session('ps-a', '项目 A 会话', projA, '2026-11-28 10:00:00')
 const SB = session('ps-b', '项目 B 会话', projB, '2026-11-28 09:30:00')
 const skill = (id, name) => ({ id, name, description: `${name} desc`, icon: null, category: null, source: 'local', origin: null, builtin: false, shared: false })
 const GLOBAL = skill('local:global-one', 'global-one')
-const ONLY_A = skill('local:proj-alpha', 'proj-alpha')
-const ONLY_B = skill('local:proj-beta', 'proj-beta')
+const ONLY_A = { ...skill('local:proj-alpha', 'proj-alpha'), ...(NC_PINS ? {} : { project: true }) }
+const ONLY_B = { ...skill('local:proj-beta', 'proj-beta'), ...(NC_PINS ? {} : { project: true }) }
 
 async function slashItems(win, query) {
   const ta = win.locator('.t2c-ta').first()
@@ -69,7 +73,10 @@ async function main() {
       const sid = url.searchParams.get('sessionId')
       skillCalls.push({ sessionId: sid, projectPath: url.searchParams.get('projectPath') })
       if (NC) return { skills: [GLOBAL] }
-      return { skills: sid === SA.id ? [GLOBAL, ONLY_A] : sid === SB.id ? [GLOBAL, ONLY_B] : [GLOBAL] }
+      const pp = url.searchParams.get('projectPath')
+      const a = sid ? sid === SA.id : pp === projA
+      const b = sid ? sid === SB.id : pp === projB
+      return { skills: a ? [GLOBAL, ONLY_A] : b ? [GLOBAL, ONLY_B] : [GLOBAL] }
     },
   })
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-projskill-'))
@@ -124,7 +131,46 @@ async function main() {
     await openSession(win, SB)
     const inB = await slashItems(win, '/skill:')
     check('P3 切到项目 B:换成 B 的项目技能,A 的不再出现', inB.includes(`/skill:${ONLY_B.id}`) && !inB.includes(`/skill:${ONLY_A.id}`), JSON.stringify(inB))
-    const shot = path.join(os.tmpdir(), `forsion-project-skills-slash${NC ? '-nc' : ''}.png`)
+    await win.keyboard.press('Escape').catch(() => {})
+    await win.locator('.t2c-ta').first().fill('').catch(() => {})
+
+    // ── P5 新对话页:切项目后旧项目的技能芯片不留 ──
+    await enterSpace(win, 'home')
+    await win.waitForTimeout(1500)
+    const hp = win.locator('.hp-composer').first()
+    const pickProject = async (dir) => {
+      await hp.locator('.project-selector:not(.runloc) > .project-pill').first().click()
+      await win.waitForTimeout(400)
+      const item = dir ? win.locator('.project-menu .project-menu-item', { hasText: path.basename(dir) }).first() : win.locator('.project-menu .project-menu-projectless').first()
+      await item.click()
+      await win.waitForTimeout(1200)
+    }
+    const pin = async (id) => {
+      const ta = hp.locator('.t2c-ta').first()
+      await ta.click(); await ta.fill(''); await ta.type('/skill:', { delay: 30 }); await win.waitForTimeout(1200)
+      await ta.fill(''); await ta.type('/skill:', { delay: 30 }); await win.waitForTimeout(500)
+      const it = win.locator('.t2c-menu .t2c-menu-item', { hasText: `/skill:${id}` }).first()
+      const found = (await it.count()) > 0
+      if (found) await it.click()
+      await ta.fill('')
+      await win.waitForTimeout(300)
+      return found
+    }
+    const chips = () => hp.locator('.t2c-chiprow .attach-chip').allTextContents()
+    await pickProject(projA)
+    const pinnedA = (await pin(ONLY_A.id)) && (await pin(GLOBAL.id))
+    const beforeSwitch = await chips()
+    check('P5 新对话页选项目 A:钉上 A 的项目技能和全局技能', pinnedA && beforeSwitch.includes(ONLY_A.name) && beforeSwitch.includes(GLOBAL.name), JSON.stringify(beforeSwitch))
+    await pickProject(projB)
+    const afterB = await chips()
+    check('P5 切到项目 B:A 的项目技能芯片清掉,全局的留着', !afterB.includes(ONLY_A.name) && afterB.includes(GLOBAL.name), JSON.stringify(afterB))
+    await pickProject(projA)
+    await pin(ONLY_A.id)
+    await pickProject(null)
+    const afterNone = await chips()
+    check('P5 切到不在项目中工作:A 的芯片清掉,全局的留着', !afterNone.includes(ONLY_A.name) && afterNone.includes(GLOBAL.name), JSON.stringify(afterNone))
+
+    const shot = path.join(os.tmpdir(), `forsion-project-skills-slash${NC ? '-nc' : NC_PINS ? '-ncpins' : ''}.png`)
     await win.screenshot({ path: shot }).catch(() => {})
     console.log(`截图 ${shot}`)
     await win.keyboard.press('Escape').catch(() => {})
@@ -134,7 +180,7 @@ async function main() {
     for (const d of [home, projA, projB]) fs.rmSync(d, { recursive: true, force: true })
   }
   const failed = results.filter((r) => !r.ok)
-  console.log(`\n${results.length - failed.length}/${results.length} 通过${NC ? '(负对照:期望 P1–P3 红)' : ''}`)
+  console.log(`\n${results.length - failed.length}/${results.length} 通过${NC ? '(负对照:期望 P1–P3 红)' : NC_PINS ? '(负对照:期望 P5 红)' : ''}`)
   process.exit(failed.length ? 1 : 0)
 }
 

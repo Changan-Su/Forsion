@@ -99,7 +99,7 @@ router.post('/agent/skills/catalog/:key/copy', authMiddleware, async (req: AuthR
 });
 
 /** GET /agent/skills 每条的对外形状(单独导出好单测:桌面「自建」徽标只认这里透传的 origin)。 */
-export function skillSummary(s: any): { id: string; name: string; description: string; icon: string | null; category: string | null; source: string; origin: 'agent' | null; builtin: boolean; shared: boolean; readOnly?: boolean; sourcePluginId?: string; sourceProviderId?: string } {
+export function skillSummary(s: any): { id: string; name: string; description: string; icon: string | null; category: string | null; source: string; origin: 'agent' | null; builtin: boolean; shared: boolean; readOnly?: boolean; sourcePluginId?: string; sourceProviderId?: string; project?: true } {
   return {
     id: s.id,
     name: s.name,
@@ -116,6 +116,8 @@ export function skillSummary(s: any): { id: string; name: string; description: s
     // 随包内置(含家目录里没被改过的镜像;用户改过的副本升格为 user 层,不算)。桌面详情页据此把内置技能收进折叠组。
     // category 不能当判据:内置技能的 frontmatter 各写各的分类(写作 / Forsion / 开发流程…)。
     builtin: s.is_builtin === true,
+    // 来自项目目录(.claude/.agents/.tangu/skills):桌面据此把钉选芯片绑在那个项目上,换项目就清掉
+    ...(s.projectScoped === true ? { project: true as const } : {}),
   };
 }
 
