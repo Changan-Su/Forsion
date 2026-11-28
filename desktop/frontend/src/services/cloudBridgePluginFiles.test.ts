@@ -19,6 +19,7 @@ const TREE = {
   files: [{ path: 'a.png', size: 1 }, { path: 'board.excalidraw.md', size: 2 }],
   folders: ['cards'],
   seq: 1,
+  maxFileBytes: 16_384,
 }
 
 beforeEach(() => {
@@ -47,10 +48,23 @@ afterEach(() => { vi.unstubAllGlobals() })
 const make = (pluginExts?: () => string[]) =>
   createCloudAmadeusBridge({ apiBase: 'https://cloud.test/api', getToken: () => jwt, onAuthError: vi.fn(), pluginExts })
 
+it('reads a tree response after the window stub is removed', async () => {
+  const bridge = make()
+  const reply = vi.mocked(fetch).getMockImplementation()!
+  vi.mocked(fetch).mockImplementation((input, init) => {
+    if (String(input).endsWith('/tree')) Reflect.deleteProperty(globalThis, 'window')
+    return reply(input, init)
+  })
+
+  await expect(bridge.listPages()).resolves.toContain('note.md')
+  expect(typeof window).toBe('undefined')
+})
+
 describe('cloud bridge: plugin-owned files are not notes', () => {
   it('首屏载荷与 listPages 都不含插件文件(后缀比较不分大小写);普通笔记、名字里带点的笔记不受影响', async () => {
     const bridge = make(() => ['.deck.md'])
     const info = await bridge.restoreVault()
+    expect(window).toHaveProperty('amadeusCloudMaxFileBytes', TREE.maxFileBytes)
     expect(info?.pages).toEqual(['note.md', 'x.excalidraw-not.md'])
     expect(await bridge.listPages()).toEqual(['note.md', 'x.excalidraw-not.md'])
   })
