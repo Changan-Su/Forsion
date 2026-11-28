@@ -18,6 +18,7 @@ import { loadOAuthDirectProviders } from '../llm/providerOAuth.js';
 import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, fixLegacyAppIds, loadProviders } from './assemble.js';
 import { startMultiAccountServer } from './multiAccount.js';
 import { isMultiAccount } from '../core/accountScope.js';
+import { phoneMode } from '../core/phoneMode.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -32,10 +33,12 @@ import { seedExampleCommand } from '../services/customCommands.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
 import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
-import { shutdownReasonForSelf } from '../services/shutdownIntentStore.js';
+import { shutdownIntentForSelf } from '../services/shutdownIntentStore.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
 import { attachRealtimeVoice } from '../services/realtimeVoice.js';
 
 import { printEffectiveConfig } from './diagnostics.js';
+import { announceReady } from './readyLine.js';
 
 /** 引擎版本标识:优先构建注入的 TANGU_WORKER_VERSION(git sha / build id,见 Dockerfile.standalone),
  *  回退 package.json 版本(发版随产品同步 bump,「引擎桌面同版发」)。/health 与 --version 共用。 */
@@ -118,7 +121,7 @@ async function main(): Promise<void> {
   bootPhase = 'sqlite';
   const { host, runBaseSchema, storage } = await setupHost(cfg);
   await runBaseSchema(); // base schema 先于 runMigration(后者对 chat_sessions 做 ALTER)
-  const { brain, providers } = buildBrain(cfg);
+  const { brain, providers } = buildBrain(cfg, { managedByDesktop: hostShutdown });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
   const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });
@@ -173,8 +176,11 @@ async function main(): Promise<void> {
   app.use((req, res, next) => remoteLockGuard(req, res, next));
   const version = engineVersion();
   const startedAt = new Date().toISOString();
+  // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
+  // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
+  const phone = phoneMode();
   app.get('/health', (_req, res) =>
-    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown }));
+    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
 
@@ -185,6 +191,8 @@ async function main(): Promise<void> {
     const port = address && typeof address === 'object' ? address.port : cfg.port;
     // Embedded hosts use port 0 and IPC readiness, avoiding a probe/listen race.
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version });
+    // Hosts without IPC (the Android app under PRoot) take the port from this line, never from the wording below.
+    announceReady({ host: cfg.host, port, version });
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
@@ -206,22 +214,25 @@ async function main(): Promise<void> {
   // 等被中止的 run 落完终态(部分回答 + interrupted(<原因>))再退,有界 3s,赶在 4s 硬退出之前。
   // 原因(中断任务续跑方案 B):意图文件写的是本进程 pid、且是刚写的 → 用它(app_quit / app_update / engine_restart / account_change);
   // 否则 engine_stop(没打招呼的停,不自动续)。只处理第一次:退出时常常先 SIGTERM、再 disconnect,第二次不改写原因。
-  const shutdown = (): void => {
+  const shutdown = (explicit = false): void => {
     if (stopping) return;
     stopping = true;
+    const intent = shutdownIntentForSelf();
     // Stop accepting new work without closing the active event streams that report the interruption.
     server.close();
-    const drained = drainRunsForExit(3000, shutdownReasonForSelf());
+    const drained = drainRunsForExit(3000, intent?.reason ?? 'engine_stop');
+    const flush = (explicit || !!intent) && intent?.reason !== 'account_change';
+    const work = amadeusWorkLifecycle()?.shutdown(drained, flush);
     try { mod.dispose(); } catch { /* ignore */ }
-    void Promise.all([drained, mcp.dispose()]).finally(() => process.exit(0));
+    void Promise.allSettled([drained, mcp.dispose(), work]).then(() => process.exit(0));
     setTimeout(() => process.exit(0), 4000).unref?.();
   };
-  shutdownFromHost = shutdown;
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  shutdownFromHost = () => shutdown(true);
+  process.on('SIGTERM', () => shutdown());
+  process.on('SIGINT', () => shutdown(true));
   // A Unit crash must not leave an orphan engine listening with access to its workspace.
   // 宿主没写意图就断开(Unit 崩了)= engine_stop;写了(先断 IPC 再发信号的退出顺序)照意图记。
-  if (process.send) process.on('disconnect', shutdown);
+  if (process.send) process.on('disconnect', () => shutdown());
 }
 
 main().catch((e) => {

@@ -59,9 +59,15 @@ async function move(from: string, to: string): Promise<void> {
 
 /** 挪进回收站;一件都不在就不留条目(返回 null)。先写记录再挪:挪到一半断电 / 跨盘删源失败,条目照样列得出、恢复得了。
  *  中途失败把已挪的挪回去再抛;有一件没挪回去(或失败那件已整份进来)就留着条目,不删唯一的那份。 */
-export async function moveToTrash(input: { kind: TrashKind; ref: string; name: string; paths: Array<{ path: string; role?: string }>; extra?: Record<string, unknown>; restorer?: 'engine' | 'desktop'; keepEmpty?: boolean }): Promise<TrashEntry | null> {
+export async function moveToTrash(input: { kind: TrashKind; ref: string; name: string; paths: Array<{ path: string; role?: string }>; extra?: Record<string, unknown>; restorer?: 'engine' | 'desktop'; keepEmpty?: boolean; beforeMove?: () => void }): Promise<TrashEntry | null> {
   const present: Array<{ path: string; role?: string }> = [];
-  for (const p of input.paths) if (await fs.lstat(p.path).catch(() => null)) present.push(p);
+  for (const p of input.paths) {
+    const stat = await fs.lstat(p.path).catch((error: NodeJS.ErrnoException) => {
+      if (input.beforeMove && error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    if (stat) present.push(p);
+  }
   if (!present.length && !input.keepEmpty) return null;
   const id = `${input.kind}-${input.ref.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80)}-${Date.now()}-${randomUUID().slice(0, 8)}`;
   await fs.mkdir(trashDir(), { recursive: true });
@@ -79,7 +85,11 @@ export async function moveToTrash(input: { kind: TrashKind; ref: string; name: s
   try { await writeMeta(entry); } catch (e) { await fs.rm(dir, { recursive: true, force: true }).catch(() => {}); throw e; }
   let moved = 0;
   try {
-    for (const it of items) { await move(it.from, path.join(dir, it.stored)); moved++; }
+    for (const it of items) {
+      input.beforeMove?.();
+      await move(it.from, path.join(dir, it.stored));
+      moved++;
+    }
   } catch (e) {
     let safe = !(await exists(path.join(dir, items[moved].stored)));
     for (let i = moved - 1; i >= 0; i--) await move(path.join(dir, items[i].stored), items[i].from).catch(() => { safe = false; });
@@ -120,7 +130,8 @@ export async function setTrashExtra(id: string, extra: Record<string, unknown>):
 /** 原位置被占了就落到「原名-2」「原名-3」…(目录名常常就是 slug,不能带空格括号)。返回每件实际落到哪。
  *  finish = 文件放回去之后要接上的(取消归档、写回设置…):它成功了才删条目,失败可整条重试 ——
  *  已经放回去的那几件在条目里记着落点,重试时跳过、照样交给 finish。 */
-export async function restoreTrashItems(entry: TrashEntry, finish?: (placed: Map<string, string>) => Promise<void>): Promise<Map<string, string>> {
+export async function restoreTrashItems(entry: TrashEntry, finish?: (placed: Map<string, string>) => Promise<void>,
+  keepOriginalName = false): Promise<Map<string, string>> {
   const dir = path.join(trashDir(), entry.id);
   const placed = new Map<string, string>();
   for (const it of entry.items) {
@@ -129,7 +140,10 @@ export async function restoreTrashItems(entry: TrashEntry, finish?: (placed: Map
     if (!st) { if (it.placed) placed.set(it.from, it.placed); continue; }
     let target = it.from;
     const ext = st.isDirectory() ? '' : path.extname(target), stem = target.slice(0, target.length - ext.length);
-    for (let n = 2; await exists(target); n++) target = `${stem}-${n}${ext}`;
+    for (let n = 2; await exists(target); n++) {
+      if (keepOriginalName) throw Object.assign(new Error('The Amadeus work path is occupied.'), { code: 'amadeus_work_restore_occupied' });
+      target = `${stem}-${n}${ext}`;
+    }
     await fs.mkdir(path.dirname(target), { recursive: true });
     if (it.parent && await fs.realpath(path.dirname(target)) !== it.parent) throw new Error(`The folder ${path.dirname(target)} now points somewhere else; not restoring into it`);
     await move(path.join(dir, it.stored), target);

@@ -59,6 +59,7 @@ import { randomUUID } from 'crypto'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
 import { createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
+import { createBrowserControl } from './browserControl'
 import { registerPageThumbIpc } from './pageThumb'
 import { CLIP_ORIGIN, browserControlCode, registerClipExtensionIpc, startClipVersionSync } from './clipExtension'
 import { registerPlatformAccountsIpc } from './platformAccounts'
@@ -150,7 +151,8 @@ import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
-import { currentCloudAccountId as currentAmadeusAccountId, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createActiveVaultHost, migrateOnStartup } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
@@ -1201,6 +1203,7 @@ const quitGuards = createQuitGuards({
 // ASR 桥(transcribe_audio,凭每次启动随机的 bridgeSecret)。设置「高级」开关只管**外部 agent 面**:
 // 开=接受 localSecret + 发布 forsion-mcp.json;关=拒外部密钥 + 删发现文件(知情启用的同意语义)。
 const mcpBridgeSecret = randomBytes(24).toString('hex')
+const browserControl = createBrowserControl(() => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
 /** 主进程 ASR 的路径面(在 ipc 注册段与 runTranscribe 一起定义后赋值;桥调用时兜空)。 */
 let mcpTranscribeFile:
   | ((p: string, req: { timestamps?: boolean; language?: string }) => Promise<string | { text: string; segments?: Array<{ start: number; end: number; text: string }> }>)
@@ -1211,6 +1214,7 @@ const mcpLifecycle = createMcpLifecycle({
     getEngine: () => ({ url: backend.getStatus().url, token: backend.getToken() }),
     localSecret: backend.localSecret(),
     bridgeSecret: mcpBridgeSecret,
+    browserControl: browserControl.call,
     externalEnabled,
     transcribeFile: (p, req) => {
       if (!mcpTranscribeFile) return Promise.reject(new Error('ASR 未初始化'))
@@ -2063,6 +2067,7 @@ app.on('web-contents-created', (_e, contents) => {
   contents.on('will-attach-webview', (_ev, webPreferences, params) => {
     const surface = acceptPluginSurface(params.partition, params.src)
     if (surface) pluginSurfaceSession(surface)
+    const browserTask = browserControl.acceptPartition(contents, params.partition, params.src)
     // 全部写死,不是「删掉危险的」——渲染层能塞进来的键太多(sandbox/webSecurity/…),
     // 白名单式覆写才封得住;partition 也钉死,否则空 partition 会落回权限全放行的 defaultSession。
     delete webPreferences.preload
@@ -2076,8 +2081,8 @@ app.on('web-contents-created', (_e, contents) => {
     webPreferences.experimentalFeatures = false
     webPreferences.webviewTag = false
     ;(webPreferences as Record<string, unknown>).allowFileAccessFromFiles = false // 本地 .html 不许读同盘其它文件
-    webPreferences.partition = surface ?? BROWSER_PARTITION
-    params.partition = surface ?? BROWSER_PARTITION
+    webPreferences.partition = surface ?? browserTask ?? BROWSER_PARTITION
+    params.partition = surface ?? browserTask ?? BROWSER_PARTITION
     // 内置浏览器与本地 HTML 预览要像浏览器标签一样自己画画布底色。guest 缺省 transparent: true:
     // 页面根元素声明 color-scheme: dark 时文字随之变白,画布却保持透明,露出宿主写死的白底 → 白字压白底
     // (11-26 白屏,台架 check:previewscheme)。插件网页表面不动:它们可能有意透出宿主的主题底色。
@@ -2100,6 +2105,7 @@ app.on('web-contents-created', (_e, contents) => {
     }
     guest.setWindowOpenHandler((d) => {
       // 已绑定的设备页开**它自己**中转下的地址(撕出视图 / 同源 window.open):给回投后新开的那张页发一次性许可
+      if (browserControl.interceptPopup(guest, d.url)) return { action: 'deny' }
       const b = unitFrames.get(guest.id)
       if (b && !guest.isDestroyed()) unitOpenGrants.issue(b, d.url, unitAccountKey(), unitCloudBase, { pageUrl: guest.getURL(), referrerUrl: d.referrer?.url })
       return open(d)
@@ -4034,6 +4040,7 @@ app.whenReady().then(async () => {
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
           readV2: (account) => readSyncOwnershipV2(account),
           writeV2: (account, next) => writeSyncOwnershipV2(account, next),
+          patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
           entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
           legacyOwned: (account) => contentSyncOwnedStrict(account),
           log: (m) => console.warn(m),
@@ -5348,6 +5355,7 @@ app.whenReady().then(async () => {
 
   // 内置浏览器「点选元素发进对话」:点选脚本由主进程注入 guest 的独立 JS 世界,guest 无 preload / 无 IPC(electron/browserPick.ts)
   registerBrowserPickIpc(isTrustedSender)
+  browserControl.register(isTrustedSender)
   registerPageThumbIpc(isTrustedSender)
 
   // ── Computer Use:最近被操控窗口的一帧画面(只读,不启动 helper;详见 electron/computerUse.ts)──
@@ -6503,7 +6511,8 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null)
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+    floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null)
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace

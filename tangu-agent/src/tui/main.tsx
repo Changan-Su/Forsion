@@ -28,6 +28,7 @@ import { App } from './app.js';
 import { dispatchPluginCommand, listPlugins, activateAllPlugins } from '../plugins/bootstrap.js';
 import { applySpecialAgentEnableMigration } from '../services/specialAgentsConfig.js';
 import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
 
 /** CLI 版本 = 包 package.json(dist/tui/main.js 的 ../../;打包态即 resources/tangu-server/package.json)。 */
 function pkgVersion(): string {
@@ -174,8 +175,9 @@ async function main(): Promise<void> {
   const app = render(<App boot={cfg} storage={storage} />, { exitOnCtrlC: false });
   await app.waitUntilExit();
   const drained = drainRunsForExit(1500); // 在飞 run 落完终态(部分回答 + aborted)再退,不然行停在 running(见 agentLoop)
+  const work = amadeusWorkLifecycle()?.shutdown(drained, true);
   mod.dispose();
-  await Promise.all([drained, mcp.dispose().catch(() => {})]);
+  await Promise.allSettled([drained, mcp.dispose(), work]);
   process.exit(0);
 }
 

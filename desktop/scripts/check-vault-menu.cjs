@@ -8,8 +8,9 @@
 //   之后切走再切回:activeVault 被清掉(切本机库同一次落盘清)。
 // 段 B(坏配置,按 H3 12b #954 的语义):① 内容坏(截断的 JSON)→ 原样挪成 <原文件名>.corrupt-<时间戳>、字节一字不差,
 //   从空配置起建默认库(不是 lastVault,那份读不出来);② I/O 读不了(chmod 000)→ 宿主拒绝,配置字节没变、
-//   不挪不新写。这一包渲染层不改,② 只断言宿主不写(渲染层「当不知道开 lastVault」在第 3 批)。
-// 截图(菜单亮 / 暗、两行)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
+//   不挪不新写。② 核宿主拒绝和逐字节不变,渲染层按读失败处理。
+// 段 C:隔离账号和代发 IPC 桩,走真实转发壳、配置与界面,检查在线打开和回本机。
+// 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const DESK = path.join(__dirname, '..')
@@ -22,7 +23,7 @@ const check = (ok, what, extra = '') => { console.log(`${ok ? 'ok  ' : 'FAIL'} $
 
 /** 起一个隔离实例(老配置 cfg 种进四份配置文件),进到笔记 Space、树出来为止;run(ctx) 跑完关掉并删临时目录。 */
 async function withApp(cfgOf, run, opts = {}) {
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-'))
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-')))
   const A = path.join(home, 'Forsion', 'Amadeus')
   put(path.join(A, '日记.md'), '上午把周报发出去。\n')
   put(path.join(A, '项目/路线图.md'), '## 本季度\n\n多设备同步体验\n')
@@ -171,7 +172,7 @@ async function main() {
   await segmentA()
   await segmentB()
   console.log('— 菜单走查:老配置起步')
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-'))
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-')))
   const A = path.join(home, 'Forsion', 'Amadeus')
   put(path.join(A, '日记.md'), '上午把周报发出去。\n')
   put(path.join(A, '项目/路线图.md'), '## 本季度\n\n多设备同步体验\n')
@@ -234,7 +235,7 @@ async function main() {
     check(cfg.syncVault === A, '同步库钉在第一个库', cfg.syncVault)
     check(cfg.localVault === B && cfg.lastVault === B, 'localVault / lastVault 跟着切(Tangu 读 lastVault)', `${cfg.localVault} | ${cfg.lastVault}`)
     check(JSON.stringify((cfg.vaults ?? []).map((v) => v.root)) === JSON.stringify([A, B]), '两库都进清单', JSON.stringify(cfg.vaults))
-    check(cfg.vaults?.[0]?.lastPage === '日记.md', '离开的库记下末次页', cfg.vaults?.[0]?.lastPage)
+    check(cfg.vaults?.find((entry) => entry.root === A)?.lastPage === '日记.md', '离开的库记下末次页', cfg.vaults?.find((entry) => entry.root === A)?.lastPage)
 
     await openMenu()
     r = await rows()
@@ -248,6 +249,158 @@ async function main() {
     cfg = readCfg()
     check(cfg.lastVault === A && cfg.syncVault === A, '切回后 lastVault = 原库、同步库不动', `${cfg.lastVault} | ${cfg.syncVault}`)
     await shot('back')
+
+    // Keep the real window, preload, host registry and settings handoff. Only the Extend replies are fixture data.
+    fs.mkdirSync(path.join(workspace, 'Vaults'), { recursive: true })
+    const reading = await win.evaluate(() => window.amadeus.vaultCreate({ name: 'Reading', existing: 'refuse' }))
+    await win.evaluate(() => localStorage.setItem('forsion.sync.decided.fixture', '1'))
+    await app.evaluate(({ ipcMain, BrowserWindow }, { notes, work, reading, accountNamespace }) => {
+      const cloud = { id: 'cloud-notes', vaultId: 'cloud-notes', name: 'Notes', kind: 'own', prefix: 'Amadeus/', files: 312, bytes: 1_800_000_000, devices: [{ deviceId: 'desk-a', name: 'Desk A' }] }
+      const bound = { id: 'cloud-work', vaultId: 'cloud-work', name: '工作', kind: 'own', prefix: 'Amadeus/', files: 8, bytes: 8000, devices: [] }
+      const sameName = { id: 'cloud-reading', vaultId: 'cloud-reading', name: 'Reading', kind: 'own', prefix: 'Amadeus/', files: 4, bytes: 9000, devices: [] }
+      const fallback = { id: 'default', vaultId: 'default', name: 'My Vault', kind: 'default', prefix: 'Amadeus/', files: 50, bytes: 5000, devices: [] }
+      const binding = {
+        id: 'work-binding', root: work, name: '工作', role: 'primary', enabled: true, state: 'active', paused: false,
+        target: { kind: 'penzor', vaultId: bound.id, vaultName: bound.name, placement: 'own', prefix: bound.prefix },
+        scope: { mode: 'all' }, status: { pendingChanges: 2, deletesPending: 0, failures: 0, held: 1 },
+      }
+      const status = { version: 2, mode: 'full', device: { id: 'desk-b', name: 'Desk B' }, bindings: [binding] }
+      const data = {
+        ...status, cadence: { kind: 'manual' }, localVaults: [{ root: notes, name: 'Amadeus' }, { root: work, name: '工作' }, { root: reading, name: 'Reading', libraryId: sameName.id }],
+        cloudVaults: null, serverCaps: { vaults: true, realMove: false }, sealed: { agents: true, plugins: true }, takeover: [], recoveryCount: 0,
+      }
+      let reportedOnline = false
+      ipcMain.on('amadeus:online-capable', () => { reportedOnline = true })
+      const replies = {
+        'vaultsync:get': () => ({ ...data, onlineCapable: reportedOnline }),
+        'vaultsync:status': () => status,
+        'vaultsync:libraries': () => ({ list: { libraries: [cloud, bound, sameName, fallback], generatedAt: new Date().toISOString() }, fetchedAt: Date.now(), stale: false }),
+        'vaultsync:resolveName': () => ({ candidates: [] }),
+        'vaultsync:downloadCheck': ({ parent }) => ({ ok: true, root: parent + '/Notes', name: 'Notes', kind: 'own', files: cloud.files, bytes: cloud.bytes, freeBytes: 46_000_000_000, state: 'new' }),
+        'vaultsync:download': () => ({ ok: true, bindingId: 'downloaded-notes' }),
+        'vaultsync:create': () => ({ ok: false, error: 'offline' }),
+        'vaultsync:unbind': () => ({ ok: false, error: 'pending', pending: 2, held: 1, failures: 0 }),
+      }
+      const generation = 'fixture.1'
+      const libraries = [cloud, bound, sameName, fallback]
+      const relay = {
+        'cloudvault:fetch': (_event, method, requestPath, init) => {
+          if (method !== 'GET' && init.accountGeneration !== generation) return { status: 409, json: { code: 'ACCOUNT_CHANGED' }, headers: {}, accountGeneration: generation }
+          const note = { id: 'page1', path: 'Welcome.md', kind: 'page', content: '# Online fixture\n', seq: 1, hash: 'fixture' }
+          const body = requestPath === '/amadeus/libraries' ? { libraries }
+            : requestPath.endsWith('/tree') ? { pages: [note.path], folders: [], files: [], seq: 1 }
+            : requestPath.endsWith('/file') && init?.query?.path === note.path ? note : null
+          return { status: body ? 200 : 404, json: body, headers: {}, accountGeneration: generation }
+        },
+        'cloudvault:upload': () => ({ status: 200, json: {}, headers: {}, accountGeneration: generation }),
+        'cloudvault:asset-url': () => ({ ok: true, url: 'https://example.invalid/api/amadeus/vaults/cloud-notes/asset?ref=Amadeus&at=fixture', expiresAt: Date.now() + 60_000, accountGeneration: generation }),
+        'cloudvault:events:open': () => ({ ok: true, state: 'open', subscriptionId: 'fixture-sub', accountGeneration: generation }),
+        'cloudvault:events:close': () => ({ ok: true }),
+      }
+      ipcMain.removeAllListeners('cloud:present')
+      ipcMain.on('cloud:present', (e) => { e.returnValue = ['auth:status', 'vaultsync:openOnline', ...Object.keys(replies), ...Object.keys(relay)] })
+      for (const [channel, handler] of Object.entries(relay)) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, handler)
+      }
+      ipcMain.removeHandler('vaultsync:openOnline')
+      ipcMain.handle('vaultsync:openOnline', (_event, { libraryId }) => {
+        const chosen = libraries.find((lib) => lib.id === libraryId)
+        if (!reportedOnline || !chosen) return { ok: false, error: 'renderer_unsupported' }
+        const target = BrowserWindow.getAllWindows().find((w) => !new URL(w.webContents.getURL()).searchParams.has('window'))
+        target?.webContents.send('amadeus:open-online', {
+          requestId: 'fixture-open', ref: { kind: 'online', account: accountNamespace, libraryId, vaultId: chosen.vaultId, prefix: chosen.prefix, name: chosen.name },
+        })
+        return { ok: !!target }
+      })
+      ipcMain.removeHandler('auth:status')
+      ipcMain.handle('auth:status', () => ({ loggedIn: true, accountId: 'fixture', cloudUrl: 'http://127.0.0.1:1', username: 'fixture' }))
+      for (const [channel, reply] of Object.entries(replies)) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, (_event, arg) => ({ ok: true, value: reply(arg) }))
+      }
+    }, { notes: A, work: B, reading: reading.root, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
+    const fixtureToken = 'header.' + Buffer.from(JSON.stringify({ userId: 'vault-menu-fixture' })).toString('base64url') + '.signature'
+    put(path.join(home, 'auth.json'), { cloudUrl: 'http://127.0.0.1:1', token: fixtureToken })
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 })
+    const shotsFor = async (name) => {
+      await setMode('light'); await shot(`${name}-light`)
+      await setMode('dark'); await shot(`${name}-dark`)
+      await setMode('light')
+    }
+    const cancelDialog = async () => {
+      await win.keyboard.press('Escape')
+      await win.locator('form[data-vault-landing]').waitFor({ state: 'hidden' })
+    }
+    await openMenu()
+    await win.locator('.ctx-vault-menu .ctx-head', { hasText: '云端' }).waitFor()
+    await shotsFor('cloud-menu')
+    await win.locator('.ctx-menu button[aria-label="Notes"]').click({ button: 'right' })
+    await win.getByRole('menuitem', { name: '落盘到这台…', exact: true }).click()
+    await win.locator('form[data-vault-landing="download"] button[type="submit"]:enabled').waitFor()
+    await shotsFor('download')
+    await cancelDialog()
+
+    await openMenu()
+    await win.getByRole('menuitemradio', { name: '工作', exact: true }).click({ button: 'right' })
+    await win.getByRole('menuitem', { name: '停止落盘（只留云端）', exact: true }).click()
+    await win.locator('form[data-vault-landing="stop"]').waitFor()
+    await shotsFor('stop-download')
+    await cancelDialog()
+
+    await openMenu()
+    await win.getByRole('menuitem', { name: '新建智库…', exact: true }).click()
+    const newForm = win.locator('form[data-vault-landing="new"]')
+    await newForm.locator('.dialog-input').fill('Ideas')
+    check(await newForm.getByRole('checkbox').isChecked(), '完整模式新建缺省勾选上传到云端')
+    await shotsFor('new-vault')
+    await cancelDialog()
+
+    // This fixture has no connected engine to load authInfo during appStore.connect.
+    // Deliver the host's auth notification so appStore reads the fixture's auth:status.
+    const mainWindow = await app.browserWindow(win)
+    await mainWindow.evaluate((w) => w.webContents.send('auth:changed', { loggedIn: true }))
+    await win.waitForFunction(() => globalThis.__forsionSyncFocus === 1)
+    const settingsWindow = app.waitForEvent('window', { predicate: (w) => w !== win, timeout: 15_000 })
+    await win.evaluate(() => window.tangu.openFloatingPanel({
+      id: 'settings', builtin: 'settings', title: 'Settings',
+      params: { tab: 'sync', nonce: Date.now(), syncFocus: { libraryId: 'cloud-notes', intent: 'download' } },
+    }))
+    const settings = await settingsWindow
+    await settings.locator('[data-ssync-library="cloud-notes"]').waitFor()
+    await settings.locator('form[data-vault-landing="download"] button[type="submit"]:enabled').waitFor()
+    check(true, '通过 libraryId 落到设置浮窗的云端库行，并打开落盘对话框')
+    await settings.getByRole('button', { name: '落盘', exact: true }).click()
+    await settings.locator('form[data-vault-landing="download"]').waitFor({ state: 'hidden' })
+    const downloaded = path.join(workspace, 'Vaults', 'Notes')
+    cfg = readCfg()
+    check(fs.existsSync(downloaded) && cfg.vaults?.some((v) => v.root === downloaded) && cfg.localVault === A,
+      '设置浮窗经主窗登记新文件夹，当前库不切换')
+
+
+    console.log('— 段 C:在线打开 → 说明条及底部状态 → 回本机')
+    await settings.close()
+    const requestsWithAuth = []
+    win.on('request', (request) => { if (request.headers().authorization) requestsWithAuth.push(true) })
+    await openMenu()
+    await win.locator('.ctx-menu button[aria-label="Notes"]').click()
+    await win.locator('[data-online-vault-notice]').first().waitFor()
+    await win.waitForFunction(() => document.querySelector('.amx-tree .amx-online-status')?.textContent === '在线 · 已保存')
+    await win.waitForFunction(() => document.querySelector('.amx-editor')?.textContent.includes('Online fixture'))
+    check(await bodyHas('Online fixture'), 'C: 说明条出现，打开的是在线笔记')
+    check(readCfg().activeVault?.libraryId === 'cloud-notes' && readCfg().lastVault === A, 'C: 在线引用落盘，lastVault 仍指本机目录')
+    check(await win.locator('[data-online-vault-notice]').getByRole('button', { name: '落盘到这台…' }).first().isEnabled(), 'C: 说明条可打开落盘对话框')
+    check(await win.locator('button[title="共享 / 发布"]').count() === 0, 'C: 在线库隐藏分享入口')
+    await shotsFor('online')
+    await openMenu()
+    await win.getByRole('menuitemradio', { name: 'Amadeus', exact: true }).click()
+    await win.locator('[data-online-vault-notice]').first().waitFor({ state: 'hidden' })
+    check(!readCfg().activeVault && readCfg().lastVault === A, 'C: 回本机清除在线引用')
+    check(requestsWithAuth.length === 0, 'C: 在线打开期间渲染层网络请求没有 Authorization')
+    await shotsFor('online-back-local')
+
+
   } finally {
     await app.close().catch(() => {})
     for (const d of [home, workspace]) fs.rmSync(d, { recursive: true, force: true })

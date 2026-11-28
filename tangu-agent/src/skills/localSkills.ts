@@ -146,10 +146,12 @@ function toRecord(id: string, fallbackName: string, raw: string, source: SkillSo
     disableModelInvocation: /^(true|yes|1)(\s+#.*)?$/i.test(meta['disable-model-invocation'] || ''), // 允许行尾 YAML 注释
     // adaptNote: 文件夹里的 .forsion-adapt.md 算不算数(见 skills/invocation.ts acceptsAdaptNote)。只认商店来源装的(src-<来源 id>-…)且在用户 / Agent 目录里的。
     adaptNote: (source === 'user' || source === 'agent') && /^src-[0-9a-f]{8}-/.test(path.basename(dir)),
+    // projectScoped: 从项目目录(.claude/.agents/.tangu/skills)扫出来的 —— 随仓库来的文件,skillLoadout 不把它物化进账号云盘(11-28 Codex 评审)。
+    projectScoped: source === 'project',
     // dir: 这个技能的文件夹(绝对路径)。use_skill 把它告诉模型 —— 正文里写的 scripts/ references/ 这类相对路径才有处可找。
     // 引擎内部用:对外接口(routes/assets.skillSummary、上云)都是逐字段挑,不带它。
     dir,
-  } as SkillRecord & { source: string; origin: 'agent' | null; shared: boolean; disableModelInvocation: boolean; adaptNote: boolean; dir: string };
+  } as SkillRecord & { source: string; origin: 'agent' | null; shared: boolean; disableModelInvocation: boolean; adaptNote: boolean; projectScoped: boolean; dir: string };
 }
 
 async function scanDir(dir: string, source: SkillSource): Promise<SkillRecord[]> {
@@ -436,6 +438,11 @@ function skillStaysInRoot(s: SkillRecord, root: string): boolean {
     const dir = String((s as { dir?: string }).dir || '');
     return !!dir && pathWithin(realpathSync.native(path.join(dir, 'SKILL.md')), realpathSync.native(root));
   } catch { return false; }
+}
+
+/** 项目技能的 SKILL.md(解开软链后)还在项目目录里吗?远端设备列项目技能时只给这些(routes/assets,11-28 Codex 评审)。非项目技能恒 true。 */
+export function projectSkillStaysIn(s: SkillRecord, projectDir: string): boolean {
+  return (s as { projectScoped?: boolean }).projectScoped !== true || skillStaysInRoot(s, projectDir);
 }
 
 async function listFilesystemSkills(): Promise<SkillRecord[]> {

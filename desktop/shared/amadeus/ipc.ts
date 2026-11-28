@@ -11,6 +11,7 @@ export const IPC = {
   restoreVault: 'vault:restore',
   // 本机多智库(第 1 步):清单 / 切换 / 新建 / 移出清单 / 在访达中显示
   listVaults: 'vaults:list',
+  listVaultsForMenu: 'vaults:list-for-menu',
   switchVault: 'vaults:switch',
   createVault: 'vaults:create',
   forgetVault: 'vaults:forget',
@@ -803,9 +804,12 @@ export interface OnlineVaultRef {
 }
 /** `ref` null = open the local vault. `fallback` = an online library was saved for another (or no) account. */
 export interface ActiveVaultRead { ref: OnlineVaultRef | null; fallback: null | { reason: 'account'; name: string } }
-/** Root identity of an online library: `cloud://<vaultId>/<libraryId>`. The host's plugin storage gate and the cloud
- *  bridge build this string the same way (one function), so the vault-layer key matches on both sides. */
-export const onlineVaultRoot = (ref: Pick<OnlineVaultRef, 'vaultId' | 'libraryId'>): string => `cloud://${ref.vaultId}/${ref.libraryId}`
+/** Shared root for the cloud bridge and the desktop plugin storage gate.
+ *  Preserve the existing identity of default and independent vaults. */
+export function onlineVaultRoot({ vaultId, libraryId }: Pick<OnlineVaultRef, 'vaultId' | 'libraryId'>): string {
+  const root = `cloud://${vaultId}`
+  return libraryId === vaultId ? root : `${root}/${libraryId}`
+}
 
 /** One row of the bottom vault menu. `current` = open on the local side. */
 export interface LocalVaultRow {
@@ -876,6 +880,14 @@ export interface AmadeusApi {
   /** Create `<workspace>/Vaults/<name>` and open it; throws on a bad name or an existing folder. */
   createVault?(name: string): Promise<VaultInfo>
   /** Drop a row from the list (files stay). False for the open vault or the sync vault. */
+  listVaultsForMenu?(): Promise<{ rows: LocalVaultRow[]; degraded: boolean }>
+  vaultCreate?(args: import('./vaultCreate').VaultCreateArgs): Promise<import('./vaultCreate').VaultCreated>
+  vaultSyncActions?(): { download: boolean; create: boolean; unbind: boolean }
+  vaultDefaultParent?(): Promise<import('./vaultCreate').VaultDefaultLocation>
+  vaultEnsureDefaultParent?(): Promise<string>
+  vaultRollback?(operationId: string): Promise<import('./vaultCreate').VaultRollbackResult>
+  vaultFileHashes?(root: string, paths: string[]): Promise<string[]>
+  moveSyncVaultPin?(root: string, check?: import('./vaultCreate').VaultPinCheck): Promise<import('./vaultCreate').MoveVaultPinResult>
   forgetVault?(root: string): Promise<boolean>
   revealVault?(root: string): Promise<void>
   /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */

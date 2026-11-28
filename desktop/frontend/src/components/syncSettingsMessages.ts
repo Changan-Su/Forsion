@@ -114,7 +114,7 @@ registerMessages({
   'ssync.reason.remote_same_root': { zh: '这个库也配着同步到网盘', en: 'This vault is also set to sync to a network drive' },
   // 只在云端
   'ssync.cloudOnly': { zh: '只在云端', en: 'Cloud only' },
-  'ssync.cloudOnlyHint': { zh: '在网页和手机上能打开；落盘到这台要等下一版', en: 'Opens on the web and phone. Downloading to this computer comes later' },
+  'ssync.cloudOnlyHint': { zh: '选择「落盘到这台…」把智库下载到本机。在线打开要等新版 Forsion。', en: 'Choose Download to this computer… to get a local copy. Opening online needs a newer Forsion.' },
   'ssync.cloudNotes': { zh: '云端笔记', en: 'Cloud notes' },
   'ssync.cloudDevices': { zh: '{names} 落盘', en: 'On {names}' },
   'ssync.cloudDeviceCount': { zh: '{n} 台设备落盘', en: 'On {n} devices' },
@@ -260,6 +260,7 @@ registerMessages({
   'ssync.reason.remote_dir_in_use_anon': { zh: '别的库已经在用这个目录或和它套在一起的目录（停着的也算），这一条先不跑，没有删任何文件。', en: 'Another vault already uses this folder or one nested with it (even while paused), so this one won’t run. Nothing was deleted.' },
   'ssync.reason.gotoHolder': { zh: '去「{name}」', en: 'Go to “{name}”' },
   // 接手旧网盘同步(D)撞上占用,旧同步封着、没接过来(H 的 fix/sync-takeover-d-hold)
+  'ssync.dhold.rootNested': { zh: '这个智库的文件夹与另一个正在同步的文件夹有重叠，原来的网盘同步已暂停。', en: 'This vault folder overlaps another folder that is already syncing. Your earlier drive sync is paused.' },
   'ssync.dhold.heldInUse': { zh: '原来的网盘同步先停着，没接过来：这个目录（或和它套在一起的目录）已经有别的库在同步：{name}。先让「{name}」停止同步，或者在下面「同步到网盘（原来的方式）」里给原来的同步换个目录、或去掉它。', en: 'Your earlier drive sync is paused and wasn’t taken over: another vault already syncs to this folder or one nested with it: {name}. Stop syncing “{name}”, or change the folder of the earlier sync, or remove it, under “Sync to a network drive (old setup)” below.' },
   'ssync.dhold.heldInUseAnon': { zh: '原来的网盘同步先停着，没接过来：这个目录（或和它套在一起的目录）已经有别的库在同步。先让那个库停止同步，或者在下面「同步到网盘（原来的方式）」里给原来的同步换个目录、或去掉它。', en: 'Your earlier drive sync is paused and wasn’t taken over: another vault already syncs to this folder or one nested with it. Stop syncing that vault, or change the folder of the earlier sync, or remove it, under “Sync to a network drive (old setup)” below.' },
   'ssync.dhold.heldPrimary': { zh: '原来的网盘同步先停着，没接过来：这个库已经在同步到别处：{name}。先让那一条停止同步，或者在下面「同步到网盘（原来的方式）」里去掉原来的同步。', en: 'Your earlier drive sync is paused and wasn’t taken over: this vault already syncs somewhere else: {name}. Stop that sync, or remove the earlier sync under “Sync to a network drive (old setup)” below.' },
