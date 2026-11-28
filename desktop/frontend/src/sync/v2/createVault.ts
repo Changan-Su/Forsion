@@ -4,10 +4,11 @@ import type { VaultCreated } from '@amadeus-shared/vaultCreate'
  * 没有 JSX、不出文案:状态一律回码,界面按码说。
  *
  * 顺序(勾着「上传到云端」时):
- *   1. 用 Extend 的 resolveName 预判；通道不在或失败时由 create 裁决。
+ *   1. 核对展示上传选项时的账号,再用 Extend 的 resolveName 预判；通道不在或失败时由 create 裁决。
  *   2. 宿主 vaultCreate 建 `Vaults/<名>`、登记进清单,**不切过去**(切过去会挂载、建索引,文件夹就不再是空的,也成了 forget 不掉的当前库);
- *   3. vaultsync:create {root};
+ *   3. vaultsync:create {root, expectedAccountId};
  *   4. 成功,或「离线 / 老服务器 / 准入挡住」这类只是上不了云的 → 本机那个库照样留着,打开它;
+ *      账号变化 → 保留本机库和登记,不自动切过去;
  *      name_exists / reserved / invalid_name(名字本身不行,对话框留着让人换名)→ 把第 2 步刚建的空文件夹撤掉:
  *      只在确认它是本次新建、仍为空、没有绑定时才删(createdFolder.ts),否则留着并回报。
  * 不勾:建、打开,和今天一样(只是改成先建再开)。
@@ -15,24 +16,25 @@ import type { VaultCreated } from '@amadeus-shared/vaultCreate'
 import type { VsResult } from './client'
 import { discardCreatedFolder, type CreatedFolderHost, type DiscardOutcome } from './createdFolder'
 import { hostCreateError, type HostCreateError, type VaultCreateFn } from './download'
-import type { CreateOk, ResolveNameResult, VaultSyncGet } from './types'
+import type { CreateArgs, CreateOk, ResolveNameResult, VaultSyncGet } from './types'
 import type { SyncUiMode } from './mode'
 
 // ── 「上传到云端」这个勾 ──
 
 export type UploadOption =
-  | { available: true; defaultChecked: true }
+  | { available: true; defaultChecked: true; expectedAccountId: string }
   /** 灰掉,原因:没登录 / 云端暂不支持多个库 / 不是完整模式(兼容模式、老 Extend、Extend 停用)/ 还没问出来 */
   | { available: false; defaultChecked: false; reason: 'not_signed_in' | 'server_unsupported' | 'not_full' | 'unknown' }
 
-/** 登录着、完整模式、serverCaps.vaults 为真时缺省勾上(§4.2)。signedIn = null(还不知道)按没登录灰掉,不替人勾。 */
-export function uploadOption(o: { mode: SyncUiMode; signedIn: boolean | null; get?: Pick<VaultSyncGet, 'serverCaps'> | null }): UploadOption {
+/** 只有能核对账号、完整模式、serverCaps.vaults 为真时才缺省勾上(§4.2)。 */
+export function uploadOption(o: { mode: SyncUiMode; signedIn: boolean | null; accountId?: string | null; get?: Pick<VaultSyncGet, 'serverCaps'> | null }): UploadOption {
   if (o.mode === 'unknown') return { available: false, defaultChecked: false, reason: 'unknown' }
   if (o.mode !== 'full') return { available: false, defaultChecked: false, reason: 'not_full' }
   if (o.signedIn !== true) return { available: false, defaultChecked: false, reason: 'not_signed_in' }
   if (!o.get) return { available: false, defaultChecked: false, reason: 'unknown' }
   if (o.get.serverCaps?.vaults !== true) return { available: false, defaultChecked: false, reason: 'server_unsupported' }
-  return { available: true, defaultChecked: true }
+  if (!o.accountId) return { available: false, defaultChecked: false, reason: 'unknown' }
+  return { available: true, defaultChecked: true, expectedAccountId: o.accountId }
 }
 
 // ── 边打字边判 ──
@@ -63,7 +65,7 @@ export interface CreateVaultDeps {
   vaultCreate: VaultCreateFn
   currentAccount(): Promise<string | null>
   resolveName?(name: string): Promise<VsResult<ResolveNameResult>>
-  create(root: string): Promise<VsResult<CreateOk>>
+  create(args: CreateArgs): Promise<VsResult<CreateOk>>
   /** 打开这个库(pageStore.switchLocalVault:先在旧根落盘再换根)。 */
   open(root: string): Promise<void>
   folder: CreatedFolderHost
@@ -92,14 +94,24 @@ export type CreateVaultRun =
 const NAME_REJECTED = new Set(['reserved', 'invalid_name'])
 const codeOf = (err: string): string => /([a-z][a-z0-9_-]+)\s*$/.exec(err)?.[1] ?? err
 
-export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; upload: boolean }): Promise<CreateVaultRun> {
+export async function runCreateVault(
+  deps: CreateVaultDeps,
+  o: { name: string } & ({ upload: false } | { upload: true; expectedAccountId: string }),
+): Promise<CreateVaultRun> {
   const name = o.name.trim()
   if (!name) return { kind: 'empty_name' }
-  const account = o.upload ? await deps.currentAccount().catch(() => null) : null
-  if (account && deps.resolveName) {
+  const account = o.upload ? o.expectedAccountId : null
+  const matchesAccount = async () => !!account && await deps.currentAccount().catch(() => null) === account
+  let accountMatches = await matchesAccount()
+  if (accountMatches && deps.resolveName) {
     const pre = await checkNewVaultName(deps.resolveName, name)
-    if (pre.kind === 'name_exists') return { kind: 'name_exists', source: 'resolver', libraryId: pre.libraryId, cleanup: null }
-    if (pre.kind === 'reserved' || pre.kind === 'invalid_name') return { kind: 'name_rejected', code: pre.kind, source: 'resolver', cleanup: null }
+    if (pre.kind !== 'clear' && pre.kind !== 'unknown') {
+      accountMatches = await matchesAccount()
+      if (accountMatches) {
+        if (pre.kind === 'name_exists') return { kind: 'name_exists', source: 'resolver', libraryId: pre.libraryId, cleanup: null }
+        return { kind: 'name_rejected', code: pre.kind, source: 'resolver', cleanup: null }
+      }
+    }
   }
   let made: VaultCreated
   try {
@@ -113,13 +125,14 @@ export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; u
   }
   if (!o.upload) return { kind: 'created', root: made.root, upload: 'off', ...(await open()) }
   const accountChanged = () => ({ kind: 'created', root: made.root, upload: 'failed', reason: 'account_changed', opened: false }) as const
-  if (!account || await deps.currentAccount().catch(() => null) !== account) return accountChanged()
-  const r = await deps.create(made.root)
-  if (await deps.currentAccount().catch(() => null) !== account) return accountChanged()
+  if (!account || !accountMatches || !await matchesAccount()) return accountChanged()
+  const r = await deps.create({ root: made.root, expectedAccountId: account })
+  if (!await matchesAccount()) return accountChanged()
   if (r.ok && r.value && typeof r.value.bindingId === 'string' && r.value.bindingId) {
     return { kind: 'created', root: made.root, upload: 'on', bindingId: r.value.bindingId, ...(await open()) }
   }
   const code = r.ok ? 'invalid_reply' : codeOf(r.error)
+  if (code === 'account_changed') return accountChanged()
   if (code === 'name_exists') {
     const cleanup = await discardCreatedFolder(deps.folder, made)
     const libraryId = r.ok ? undefined : r.detail?.libraryId
@@ -129,6 +142,6 @@ export async function runCreateVault(deps: CreateVaultDeps, o: { name: string; u
     const cleanup = await discardCreatedFolder(deps.folder, made)
     return { kind: 'name_rejected', code: code as 'reserved' | 'invalid_name', source: 'server', cleanup }
   }
-  // 离线 / 老服务器 / 没登录 / 准入挡住 / 换了账号(stale)/ 状态读不出…:任何一种都不建绑定,本机的库照样在(E4 create 表)
+  // 离线 / 老服务器 / 没登录 / 准入挡住 / 状态读不出…:任何一种都不建绑定,本机的库照样在(E4 create 表)
   return { kind: 'created', root: made.root, upload: 'failed', reason: code, ...(await open()) }
 }

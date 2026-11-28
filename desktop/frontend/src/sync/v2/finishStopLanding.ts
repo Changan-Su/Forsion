@@ -1,5 +1,5 @@
 import type { AmadeusApi, LocalVaultRow } from '@amadeus-shared/ipc'
-import type { BindingView } from './types'
+import type { BindingView, UnbindArgs } from './types'
 
 export function stopLocalPlan(rows: LocalVaultRow[], root: string, openRoot: string | null) {
   const row = rows.find((v) => v.root === root)
@@ -8,11 +8,16 @@ export function stopLocalPlan(rows: LocalVaultRow[], root: string, openRoot: str
   return { row, current, fallback, blocked: !!current && !fallback }
 }
 
-export function stopBindingIdentity(binding: BindingView): string {
+export function stopBindingConfirmation(binding: BindingView): (Pick<UnbindArgs, 'expectedTarget' | 'expectedGeneration'> & { identity: string }) | null {
   const target = binding.target
-  if (target.kind !== 'penzor') return ''
-  return JSON.stringify([binding.id, binding.root, target.vaultId, target.prefix, target.placement,
-    binding.generation, binding.scope, binding.role, binding.enabled, binding.paused, binding.state, binding.renamedFrom])
+  if (target.kind !== 'penzor' || typeof target.vaultId !== 'string' || typeof target.prefix !== 'string') return null
+  if (!target.vaultId && binding.state !== 'needs-card') return null
+  return {
+    identity: JSON.stringify([binding.id, binding.root, target.vaultId, target.prefix, target.placement,
+      binding.scope, binding.role, binding.enabled, binding.paused, binding.state, binding.renamedFrom]),
+    expectedTarget: { vaultId: target.vaultId, prefix: target.prefix },
+    ...(typeof binding.generation === 'number' ? { expectedGeneration: binding.generation } : {}),
+  }
 }
 
 const pinProblem = (outcome: string): string | null => outcome === 'moved' || outcome === 'unchanged' ? null : outcome

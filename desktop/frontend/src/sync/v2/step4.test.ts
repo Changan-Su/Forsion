@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { normalizeReply, type VsResult } from './client'
+import { normalizeReply, vaultSync, type VsResult } from './client'
 import { discardCreatedFolder, type CreatedFolderHost } from './createdFolder'
 import {
   checkDownload, classifyDownloadCheck, downloadBlock, downloadEntry, downloadFolderName, downloadPreviewHandoff, downloadSettled, downloadTargetPath,
@@ -91,6 +91,23 @@ describe('normalizeReply:第 4 步通道(value 里藏着失败,另带字段)', (
     expect(normalizeReply(CH.preview, { ok: true, value: { ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: 'Archive' } } }))
       .toEqual({ ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: 'Archive' } })
   })
+})
+
+it('sends expectations in the same IPC argument object an older Extend reads', async () => {
+  const cloudInvoke = vi.fn(async (channel: string, args: { root?: string; bindingId?: string; syncFirst?: boolean }) => {
+    if (channel === CH.create && args.root === '/v/Notes') return { ok: true, value: { ok: true, bindingId: 'b1' } }
+    if (channel === CH.unbind && args.bindingId === 'b1' && args.syncFirst) return { ok: true, value: { ok: true, root: '/v/Notes' } }
+    return { ok: false, error: 'unexpected_call' }
+  })
+  vi.stubGlobal('window', { tangu: { cloudInvoke } })
+  try {
+    const expectedTarget = { vaultId: 'v1', prefix: 'Amadeus/' }
+    expect(await vaultSync.create({ root: '/v/Notes', expectedAccountId: 'account' })).toEqual({ ok: true, value: { ok: true, bindingId: 'b1' } })
+    expect(await runStopLanding(vaultSync, { bindingId: 'b1', syncFirst: true, expectedTarget })).toEqual({ kind: 'stopped', root: '/v/Notes' })
+    expect(cloudInvoke).toHaveBeenNthCalledWith(1, CH.create, { root: '/v/Notes', expectedAccountId: 'account' })
+    expect(cloudInvoke).toHaveBeenNthCalledWith(2, CH.unbind, { bindingId: 'b1', syncFirst: true, expectedTarget })
+    expect(cloudInvoke.mock.calls[1][1]).not.toHaveProperty('expectedGeneration')
+  } finally { vi.unstubAllGlobals() }
 })
 
 // ── ⑧ 落盘 ──
@@ -267,7 +284,8 @@ describe('落盘 ⑧:下完了没有(E4-7 / E4-15)', () => {
 describe('新建 ⑪:上传到云端那个勾', () => {
   const get = { serverCaps: { vaults: true, realMove: false } }
   it('登录 + 完整模式 + 服务器支持多个库才缺省勾上,否则灰掉写原因', () => {
-    expect(uploadOption({ mode: 'full', signedIn: true, get })).toEqual({ available: true, defaultChecked: true })
+    expect(uploadOption({ mode: 'full', signedIn: true, accountId: 'account', get })).toEqual({ available: true, defaultChecked: true, expectedAccountId: 'account' })
+    expect(uploadOption({ mode: 'full', signedIn: true, get })).toEqual({ available: false, defaultChecked: false, reason: 'unknown' })
     expect(uploadOption({ mode: 'full', signedIn: false, get })).toMatchObject({ available: false, reason: 'not_signed_in' })
     expect(uploadOption({ mode: 'full', signedIn: null, get })).toMatchObject({ available: false, reason: 'not_signed_in' })
     expect(uploadOption({ mode: 'full', signedIn: true, get: { serverCaps: { vaults: false, realMove: false } } })).toMatchObject({ available: false, reason: 'server_unsupported' })
@@ -299,16 +317,16 @@ describe('新建 ⑪:点了「新建」', () => {
   }
   it('预判撞名:本机什么都不建、不调 create', async () => {
     const d = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b1' } as CreateOk }))
-    expect(await runCreateVault({ ...d, resolveName: async () => ({ ok: true, value: { candidates: [{ kind: 'own', vaultId: 'v-own-1', name: 'Lab' }] } }) }, { name: 'lab', upload: true })).toEqual({ kind: 'name_exists', source: 'resolver', libraryId: 'v-own-1', cleanup: null })
+    expect(await runCreateVault({ ...d, resolveName: async () => ({ ok: true, value: { candidates: [{ kind: 'own', vaultId: 'v-own-1', name: 'Lab' }] } }) }, { name: 'lab', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'name_exists', source: 'resolver', libraryId: 'v-own-1', cleanup: null })
     expect(d.vaultCreate.calls).toHaveLength(0)
     expect(d.create).not.toHaveBeenCalled()
     expect(readdirSync(tmp)).toEqual([])
   })
   it('上云成功:建(refuse)→ create → 打开', async () => {
     const d = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b3' } as CreateOk }))
-    expect(await runCreateVault(d, { name: 'Lab', upload: true })).toEqual({ kind: 'created', root: join(tmp, 'Lab'), upload: 'on', bindingId: 'b3', opened: true })
+    expect(await runCreateVault(d, { name: 'Lab', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'created', root: join(tmp, 'Lab'), upload: 'on', bindingId: 'b3', opened: true })
     expect(d.vaultCreate.calls).toEqual([{ name: 'Lab', existing: 'refuse' }])
-    expect(d.create).toHaveBeenCalledWith(join(tmp, 'Lab'))
+    expect(d.create).toHaveBeenCalledWith({ root: join(tmp, 'Lab'), expectedAccountId: 'account' })
     expect(d.open).toHaveBeenCalledWith(join(tmp, 'Lab'))
   })
   it('不勾:建、打开,不调 create', async () => {
@@ -319,25 +337,25 @@ describe('新建 ⑪:点了「新建」', () => {
   it('服务器才说 name_exists:刚建的空文件夹撤掉,不打开;libraryId 带上', async () => {
     const folder = folderHost()
     const d = mk(async () => ({ ok: false, error: 'name_exists', detail: { libraryId: 'v9' } }), folder)
-    expect(await runCreateVault(d, { name: 'Lab', upload: true })).toEqual({ kind: 'name_exists', source: 'server', libraryId: 'v9', cleanup: 'removed' })
+    expect(await runCreateVault(d, { name: 'Lab', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'name_exists', source: 'server', libraryId: 'v9', cleanup: 'removed' })
     expect(existsSync(join(tmp, 'Lab'))).toBe(false)
     expect(folder.forgot).toEqual([join(tmp, 'Lab')])
     expect(d.open).not.toHaveBeenCalled()
   })
   it('服务器才说 name_exists、但文件夹此刻不空了:留着,一个文件不动,回报 kept_not_empty', async () => {
     const folder = folderHost()
-    const d = mk(async (root) => { writeFileSync(join(root, 'draft.md'), 'typed meanwhile'); return { ok: false, error: 'name_exists' } }, folder)
-    expect(await runCreateVault(d, { name: 'Lab', upload: true })).toEqual({ kind: 'name_exists', source: 'server', cleanup: 'kept_not_empty' })
+    const d = mk(async ({ root }) => { writeFileSync(join(root, 'draft.md'), 'typed meanwhile'); return { ok: false, error: 'name_exists' } }, folder)
+    expect(await runCreateVault(d, { name: 'Lab', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'name_exists', source: 'server', cleanup: 'kept_not_empty' })
     expect(readdirSync(join(tmp, 'Lab'))).toEqual(['draft.md'])
     expect(folder.removed).toEqual([])
     expect(folder.forgot).toEqual([])
   })
   it('服务器说保留名:同样撤掉空文件夹;预判保留名:什么都不建', async () => {
     const d = mk(async () => ({ ok: false, error: 'reserved' }))
-    expect(await runCreateVault(d, { name: 'Notes', upload: true })).toEqual({ kind: 'name_rejected', code: 'reserved', source: 'server', cleanup: 'removed' })
+    expect(await runCreateVault(d, { name: 'Notes', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'name_rejected', code: 'reserved', source: 'server', cleanup: 'removed' })
     expect(existsSync(join(tmp, 'Notes'))).toBe(false)
     const d2 = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b' } as CreateOk }))
-    expect(await runCreateVault({ ...d2, resolveName: async () => ({ ok: true, value: { candidates: [], error: 'reserved' } }) }, { name: 'Cloud notes', upload: true })).toEqual({ kind: 'name_rejected', code: 'reserved', source: 'resolver', cleanup: null })
+    expect(await runCreateVault({ ...d2, resolveName: async () => ({ ok: true, value: { candidates: [], error: 'reserved' } }) }, { name: 'Cloud notes', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'name_rejected', code: 'reserved', source: 'resolver', cleanup: null })
     expect(d2.vaultCreate.calls).toHaveLength(0)
   })
   it('离线 / 老服务器 / 换了账号 / 准入挡住:本机的库留着、打开,upload = failed 带原码', async () => {
@@ -345,21 +363,47 @@ describe('新建 ⑪:点了「新建」', () => {
       rmSync(join(tmp, 'Lab'), { recursive: true, force: true })
       const folder = folderHost()
       const d = mk(async () => ({ ok: false, error }), folder)
-      const r = await runCreateVault(d, { name: 'Lab', upload: true })
+      const r = await runCreateVault(d, { name: 'Lab', upload: true, expectedAccountId: 'account' })
       expect(r).toMatchObject({ kind: 'created', upload: 'failed', opened: true })
       expect(existsSync(join(tmp, 'Lab'))).toBe(true)
       expect(folder.removed).toEqual([])
     }
   })
+  it('keeps the local folder and registry when Extend rejects the expected account', async () => {
+    const folder = folderHost()
+    const d = mk(async () => ({ ok: false, error: 'account_changed' }), folder)
+    const root = join(tmp, 'Notes')
+    expect(await runCreateVault(d, { name: 'Notes', upload: true, expectedAccountId: 'account' })).toEqual({
+      kind: 'created', root, upload: 'failed', reason: 'account_changed', opened: false,
+    })
+    expect(existsSync(root)).toBe(true)
+    expect(folder.removed).toEqual([])
+    expect(folder.forgot).toEqual([])
+    expect(d.open).not.toHaveBeenCalled()
+  })
+  it('keeps the local folder when name resolution returns a collision during an account switch', async () => {
+    let account = 'account'
+    const d = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b' } }))
+    const result = await runCreateVault({
+      ...d, currentAccount: async () => account,
+      resolveName: async () => {
+        account = 'other'
+        return { ok: true, value: { candidates: [{ kind: 'own', vaultId: 'other-library', name: 'Notes' }] } }
+      },
+    }, { name: 'Notes', upload: true, expectedAccountId: 'account' })
+    expect(result).toEqual({ kind: 'created', root: join(tmp, 'Notes'), upload: 'failed', reason: 'account_changed', opened: false })
+    expect(existsSync(join(tmp, 'Notes'))).toBe(true)
+    expect(d.create).not.toHaveBeenCalled()
+  })
   it('宿主:同名文件夹已在 → host_failed exists(不并进别人的文件夹、不调 create);打开失败照实回', async () => {
     mkdirSync(join(tmp, 'Lab'))
     const d = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b' } as CreateOk }))
-    expect(await runCreateVault(d, { name: 'Lab', upload: true })).toEqual({ kind: 'host_failed', code: 'exists' })
+    expect(await runCreateVault(d, { name: 'Lab', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'host_failed', code: 'exists' })
     expect(d.create).not.toHaveBeenCalled()
     const d2 = mk(async () => ({ ok: true, value: { ok: true, bindingId: 'b' } as CreateOk }))
     d2.open.mockRejectedValueOnce(new Error('vault-missing'))
     expect(await runCreateVault(d2, { name: 'Other', upload: false })).toEqual({ kind: 'created', root: join(tmp, 'Other'), upload: 'off', opened: false, openError: 'vault-missing' })
-    expect(await runCreateVault(d2, { name: '   ', upload: true })).toEqual({ kind: 'empty_name' })
+    expect(await runCreateVault(d2, { name: '   ', upload: true, expectedAccountId: 'account' })).toEqual({ kind: 'empty_name' })
   })
 })
 
@@ -405,14 +449,14 @@ describe('停止落盘 ⑩:unbind 的几种结果(每种一条)', () => {
   it('成功 → stopped(只回 root)', async () => {
     const { r, unbind, phases } = await run({ ok: true, value: { ok: true, root: '/v/Lab' } })
     expect(r).toEqual({ kind: 'stopped', root: '/v/Lab' })
-    expect(unbind).toHaveBeenCalledWith('b1', false)
+    expect(unbind).toHaveBeenCalledWith({ bindingId: 'b1' })
     expect(phases).toEqual(['stopping'])
   })
   it('先同步再停 = 一次 unbind(syncFirst);跑完有剩 → pending,不自己再调一次「直接停」', async () => {
     const { r, unbind, phases } = await run({ ok: false, error: 'pending', detail: { pending: 2, held: 1, failures: 0 } }, true)
     expect(r).toEqual({ kind: 'pending', pending: 2, held: 1, failures: 0 })
     expect(unbind).toHaveBeenCalledTimes(1)
-    expect(unbind).toHaveBeenCalledWith('b1', true)
+    expect(unbind).toHaveBeenCalledWith({ bindingId: 'b1', syncFirst: true })
     expect(phases).toEqual(['syncing'])
   })
   it('pending 三个数都是 0 → unconfirmed(确认不了干净,不当没剩)', async () => {

@@ -33,9 +33,9 @@ export const VAULT_SYNC_CHANNELS = {
   downloadCheck: 'vaultsync:downloadCheck',
   /** 落盘:{ libraryId, root }(root 由宿主 vaultCreate 建好、登记进清单)→ DownloadResult;非空回 next:'preview'。 */
   download: 'vaultsync:download',
-  /** 新建的库直接上云:{ root } → CreateResult;任何失败都不建绑定,本机的库照样在。 */
+  /** 新建的库直接上云:CreateArgs → CreateResult;任何失败都不建绑定,本机的库照样在。 */
   create: 'vaultsync:create',
-  /** 停止落盘(只留云端):{ bindingId, syncFirst? } → UnbindResult;本机文件夹原样留着。 */
+  /** 停止落盘(只留云端):UnbindArgs → UnbindResult;本机文件夹原样留着。 */
   unbind: 'vaultsync:unbind',
 } as const
 
@@ -86,6 +86,7 @@ export interface BindingStatusView {
 }
 
 export interface BindingView {
+  /** 老 Extend 不报告绑定代次。 */
   generation?: number
   id: string
   root: string
@@ -108,9 +109,9 @@ export interface BindingView {
 /** failures = 单文件出错的;skipped = 扫不到的和太大被拒的;held = 等你定的(-1 = 读不出,当有)。三个都是 0 才算这一轮干净(E4-15)。 */
 export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number }
 
-/** 接手 D(旧网盘同步)撞上占用、封着不交还时(H 的 fix/sync-takeover-d-hold):reason 是三种之一,inUseBy = 占着的那条(remote_dir_nested 可能没有);
+/** 接手 D(旧网盘同步)撞上占用、封着不交还时(H 的 fix/sync-takeover-d-hold):inUseBy = 占着的那条(可能没有);
  *  接手收尾(done / reverted / refused)以后不再带这两项。 */
-export type TakeoverHoldReason = 'remote_dir_in_use' | 'remote_dir_nested' | 'primary_exists'
+export type TakeoverHoldReason = 'remote_dir_in_use' | 'remote_dir_nested' | 'primary_exists' | 'root_nested'
 export interface TakeoverView { root: string; source: 'entry' | 'content-active' | 'content-off' | 'remotesync'; phase: string; lastError?: string; reason?: BindingReason | TakeoverHoldReason; inUseBy?: RemoteDirHolder }
 
 export interface CloudVaultView {
@@ -247,16 +248,21 @@ export type DownloadCheckResult = DownloadCheckOk | DownloadFailure
 export interface DownloadArgs { libraryId: string; root: string }
 export type DownloadOk = { ok: true; bindingId: string } | { ok: true; next: 'preview'; preview: VaultSyncPreviewArgs }
 export type DownloadResult = DownloadOk | DownloadFailure
-export interface CreateArgs { root: string }
+export interface CreateArgs { root: string; expectedAccountId?: string }
 export type CreateError =
   | 'name_exists' | 'already_bound' | 'reserved' | 'invalid_name' | 'server_unsupported' | 'offline' | 'not_signed_in' | 'root_missing' | 'not_a_directory'
-  | 'root_nested' | 'primary_exists' | 'mirror_root' | 'folder_target_nested' | 'entry_sync_active' | 'already_local' | 'legacy_remote_same_root'
+  | 'root_nested' | 'primary_exists' | 'mirror_root' | 'folder_target_nested' | 'entry_sync_active' | 'already_local' | 'legacy_remote_same_root' | 'account_changed'
 export type CreateOk = { ok: true; bindingId: string }
 export type CreateResult = CreateOk
   | { ok: false; error: 'name_exists'; libraryId?: string } | { ok: false; error: 'already_bound'; bindingId: string }
   | { ok: false; error: Exclude<CreateError, 'name_exists' | 'already_bound'> }
-export interface UnbindArgs { bindingId: string; syncFirst?: boolean }
-export type UnbindError = 'pending' | 'takeover_in_progress' | 'binding_not_found' | 'binding_not_running' | 'local_pending' | 'move_in_progress'
+export interface UnbindArgs {
+  bindingId: string
+  syncFirst?: boolean
+  expectedTarget?: Pick<Extract<BindingTargetView, { kind: 'penzor' }>, 'vaultId' | 'prefix'>
+  expectedGeneration?: number
+}
+export type UnbindError = 'pending' | 'takeover_in_progress' | 'binding_not_found' | 'binding_not_running' | 'local_pending' | 'move_in_progress' | 'binding_changed'
 export type UnbindOk = { ok: true; root: string }
 /** pending(只在 syncFirst 时):跑完一轮还有剩的,什么都没停;local_pending:绑定已停用、意图留着,下次启动接着做完。 */
 export type UnbindResult = UnbindOk

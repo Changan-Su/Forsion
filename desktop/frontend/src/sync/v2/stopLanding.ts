@@ -8,7 +8,7 @@
  * - 成功只回 root。交根(当前库先换走)、forget、挪钉子不在这里(第 3 批 / H 的加固 PR)。
  */
 import type { VsResult } from './client'
-import type { BindingView, UnbindOk, VaultSyncStatus } from './types'
+import type { BindingView, UnbindArgs, UnbindOk, VaultSyncStatus } from './types'
 
 type StatusBinding = VaultSyncStatus['bindings'][number]
 
@@ -46,6 +46,8 @@ export type StopRun =
   | { kind: 'not_running' }
   /** 这个库已经不在同步了 */
   | { kind: 'gone' }
+  /** 卡片所确认的绑定已改变,需要重新确认。 */
+  | { kind: 'binding_changed' }
   /** 接手中 / 正在换去处:做完才能停 */
   | { kind: 'busy'; code: 'takeover_in_progress' | 'move_in_progress' | 'unbinding_in_progress' }
   /** 别的失败(外层的 state_unreadable / compat_mode / channel_missing / extend_unavailable / 其他):code 原样 */
@@ -63,12 +65,16 @@ export function classifyUnbind(r: VsResult<UnbindOk>): StopRun {
   if (code === 'local_pending') return { kind: 'local_pending' }
   if (code === 'binding_not_running') return { kind: 'not_running' }
   if (code === 'binding_not_found') return { kind: 'gone' }
+  if (code === 'binding_changed') return { kind: 'binding_changed' }
   if (code === 'takeover_in_progress' || code === 'move_in_progress' || code === 'unbinding_in_progress') return { kind: 'busy', code }
   return { kind: 'failed', code }
 }
 
 /** 点了「停止落盘」/「直接停」(syncFirst:false)或「先同步再停」(syncFirst:true)。onPhase 只报一次:跑那一轮期间是 syncing,否则 stopping。 */
-export async function runStopLanding(deps: { unbind(bindingId: string, syncFirst?: boolean): Promise<VsResult<UnbindOk>> }, o: { bindingId: string; syncFirst: boolean; onPhase?: (p: StopPhase) => void }): Promise<StopRun> {
-  o.onPhase?.(o.syncFirst ? 'syncing' : 'stopping')
-  return classifyUnbind(await deps.unbind(o.bindingId, o.syncFirst))
+export async function runStopLanding(
+  deps: { unbind(args: UnbindArgs): Promise<VsResult<UnbindOk>> },
+  { syncFirst, onPhase, ...args }: UnbindArgs & { onPhase?: (p: StopPhase) => void },
+): Promise<StopRun> {
+  onPhase?.(syncFirst ? 'syncing' : 'stopping')
+  return classifyUnbind(await deps.unbind({ ...args, ...(syncFirst ? { syncFirst: true } : {}) }))
 }

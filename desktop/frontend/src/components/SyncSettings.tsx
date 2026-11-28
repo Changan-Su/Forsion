@@ -86,13 +86,14 @@ function canGoto(data: VaultSyncGet, u?: RemoteDirHolder): u is RemoteDirHolder 
 }
 
 /** 接手旧网盘同步(D)撞上占用、旧同步封着不交还的那几种(H 的 fix/sync-takeover-d-hold)。 */
-const D_HOLD = new Set(['remote_dir_in_use', 'remote_dir_nested', 'primary_exists'])
+const D_HOLD = new Set(['remote_dir_in_use', 'remote_dir_nested', 'primary_exists', 'root_nested'])
 /** 接手账里已经归档(或绑定已建、被运行时挡住):改旧同步的配置没用,出口只有让占着的那条停止同步。 */
 const D_ARCHIVED = new Set(['archived', 'sealed', 'round-running'])
 function dHoldOf(data: VaultSyncGet, root: string): TakeoverView | undefined {
   return data.takeover.find((x) => x.root === root && x.source === 'remotesync' && !!x.reason && D_HOLD.has(x.reason))
 }
 function dHoldText(take: TakeoverView, archived: boolean, t: TFn, data: VaultSyncGet): string {
+  if (take.reason === 'root_nested') return t('ssync.dhold.rootNested')
   const kind = take.reason === 'remote_dir_in_use' ? 'InUse' : take.reason === 'primary_exists' ? 'Primary' : 'Nested'
   const holder = take.inUseBy?.bindingId ? data.bindings.find((x) => x.id === take.inUseBy!.bindingId) : undefined
   const stage = archived ? 'archived' : 'held'
@@ -767,6 +768,10 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   const take = data.takeover.find((x) => x.root === row.root)
   const dHold = dHoldOf(data, row.root)
   const dArchived = !!dHold && (!!b || D_ARCHIVED.has(dHold.phase))
+  const bindingHolder = b?.status.inUseBy
+  const holdHolder = dHold?.inUseBy
+  const duplicateReason = b?.status.reason === dHold?.reason && bindingHolder?.bindingId === holdHolder?.bindingId &&
+    bindingHolder?.source === holdHolder?.source && bindingHolder?.name === holdHolder?.name
   const act = async (fn: () => Promise<{ ok: boolean; error?: string }>): Promise<void> => {
     const r = await fn()
     say(r.ok ? null : syncErrorText((r as { error: string }).error, t, row.name))
@@ -824,10 +829,10 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
               {t('ssync.reason.gotoHolder', { name: dHold.inUseBy.name })}
             </button>
           )}
-          {!dArchived && onOpenDrive && <button type="button" className="btn ghost sm" data-ssync-open-old="" onClick={onOpenDrive}>{t('ssync.dhold.openOld')}</button>}
+          {(!dArchived || dHold.reason === 'root_nested') && onOpenDrive && <button type="button" className="btn ghost sm" data-ssync-open-old="" onClick={onOpenDrive}>{t('ssync.dhold.openOld')}</button>}
         </div>
       )}
-      {b?.status.reason && !dHold && (
+      {b?.status.reason && !duplicateReason && (
         <div className="ssync-note ssync-warn" data-ssync-reason={b.status.reason}>
           <span>{reasonText(b, t, data)}</span>
           {b.status.reason === 'remote_dir_in_use' && canGoto(data, b.status.inUseBy) && (
