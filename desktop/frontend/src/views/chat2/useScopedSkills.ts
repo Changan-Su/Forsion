@@ -17,7 +17,8 @@ import type { EngineTarget } from '../../services/engine/targets'
 /** null = 这里没有项目可叠(云端 / 不在项目中 / 还没选项目),直接用全局清单。 */
 export function scopedSkillsKey(target: Pick<EngineTarget, 'key'> | null, scope: SkillListScope | null): string | null {
   if (!target || !scope) return null
-  if (scope.sessionId) return `${target.key}|s:${scope.sessionId}`
+  // 会话搬家 / 重新指向后 id 不变、目录变了:目录也进 key,才会重拉(请求里只发 sessionId,目录由引擎从会话行取)
+  if (scope.sessionId) return `${target.key}|s:${scope.sessionId}${scope.projectPath ? `|p:${scope.projectPath}` : ''}`
   if (scope.projectPath) return `${target.key}|p:${scope.projectPath}`
   return null
 }
@@ -33,7 +34,7 @@ const REFRESH_GAP_MS = 2_000
 export function useScopedSkills(target: EngineTarget | null, scope: SkillListScope | null, fallback: SkillInfo[] | null): { skills: SkillInfo[] | null; refresh: () => void } {
   const key = scopedSkillsKey(target, scope)
   const [got, setGot] = useState<{ key: string; skills: SkillInfo[] } | null>(null)
-  const live = useRef({ key, target, scope, lastAt: 0, lastKey: null as string | null })
+  const live = useRef({ key, target, scope, lastAt: 0, lastKey: null as string | null, seq: 0 })
   live.current.key = key
   live.current.target = target
   live.current.scope = scope
@@ -45,8 +46,10 @@ export function useScopedSkills(target: EngineTarget | null, scope: SkillListSco
     if (!force && live.current.lastKey === k && now - live.current.lastAt < REFRESH_GAP_MS) return
     live.current.lastKey = k
     live.current.lastAt = now
+    const seq = ++live.current.seq
     void listSkills(t, undefined, sc)
-      .then((skills) => { if (live.current.key === k) setGot({ key: k, skills }) })
+      // 只认最后发出的那次:A → B → A 时第一次 A 的慢响应不能盖掉第二次的
+      .then((skills) => { if (live.current.seq === seq && live.current.key === k) setGot({ key: k, skills }) })
       .catch(() => { /* 拉不到就用全局清单 */ })
   }, [])
 

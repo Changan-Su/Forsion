@@ -15,7 +15,10 @@ describe('scopedSkillsKey', () => {
     expect(scopedSkillsKey(HOME, {})).toBeNull()
   })
   it('会话优先于项目路径;不同目标 / 会话 / 项目各是各的 key', () => {
-    expect(scopedSkillsKey(HOME, { sessionId: 's1', projectPath: '/p' })).toBe('home|s:s1')
+    expect(scopedSkillsKey(HOME, { sessionId: 's1' })).toBe('home|s:s1')
+    // 会话搬家后目录变了 → key 变了 → 重拉
+    expect(scopedSkillsKey(HOME, { sessionId: 's1', projectPath: '/p' })).toBe('home|s:s1|p:/p')
+    expect(scopedSkillsKey(HOME, { sessionId: 's1', projectPath: '/moved' })).not.toBe(scopedSkillsKey(HOME, { sessionId: 's1', projectPath: '/p' }))
     expect(scopedSkillsKey(HOME, { projectPath: '/p' })).toBe('home|p:/p')
     const keys = new Set([
       scopedSkillsKey(HOME, { sessionId: 's1' }), scopedSkillsKey(HOME, { sessionId: 's2' }),

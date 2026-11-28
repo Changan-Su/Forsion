@@ -5,7 +5,7 @@
  * 列出来的 id 在 run(同一个 cwd)里 getLocalSkill 取得到 —— 选了才生效。
  */
 import { beforeAll, afterAll, describe, expect, it } from 'vitest';
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import type { Server } from 'node:http';
@@ -44,6 +44,9 @@ beforeAll(async () => {
   skill(join(project, '.claude', 'skills'), 'proj-demo', 'Project only demo');
   skill(join(other, '.agents', 'skills'), 'other-demo', 'Belongs to another project');
   skill(join(fresh, '.claude', 'skills'), 'fresh-demo', 'Folder with no session yet');
+  // 项目里一个技能文件夹是真的,SKILL.md 却软链到项目外(fresh 那个项目里)。整个文件夹是软链的扫描器本来就跳过。
+  mkdirSync(join(project, '.claude', 'skills', 'linked-out'));
+  symlinkSync(join(fresh, '.claude', 'skills', 'fresh-demo', 'SKILL.md'), join(project, '.claude', 'skills', 'linked-out', 'SKILL.md'));
   const { host, db } = createSqliteHost({ dataDir: join(home, 'db'), localToken: 'fixture', userId: 'owner' }); database = db;
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   configureTangu({
@@ -93,6 +96,8 @@ describe('GET /agent/skills 带项目', () => {
   it('列出来的 id 在同一 cwd 的 run 里取得到(选了才生效)', async () => {
     const got = await runWithRunCwd(project, () => getLocalSkill(SKILL_ID));
     expect(got?.name).toBe('proj-demo');
+    // 带上项目来源标记:skillLoadout 据此不把它物化进账号云盘
+    expect((got as { projectScoped?: boolean } | null)?.projectScoped).toBe(true);
   });
 
   it('别人的会话 / 不存在的会话 → 全局清单,不报错', async () => {
@@ -113,6 +118,9 @@ describe('GET /agent/skills 带项目', () => {
     const REMOTE = { 'x-forsion-remote': 'lan' };
     expect(await ids('?sessionId=mine', REMOTE)).toContain(SKILL_ID);
     expect(await ids('?sessionId=home-cwd', REMOTE)).not.toContain(SKILL_ID);
+    // 软链指出项目目录的项目技能:本机照 run 的口径列,远端设备不给
+    expect(await ids('?sessionId=mine')).toContain('local:linked-out');
+    expect(await ids('?sessionId=mine', REMOTE)).not.toContain('local:linked-out');
   });
 
   it('云端形态(无 hostExec)不扫用户磁盘', async () => {

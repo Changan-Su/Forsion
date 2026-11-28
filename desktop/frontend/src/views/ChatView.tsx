@@ -302,7 +302,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const activeSession = s.activeSession || childSession
   // `/` 技能选择器:本地项目会话再叠上那个项目的技能(.claude/skills 等),按这个会话单独拉,不写回全局 skillsList
   const skillTarget = useMemo(() => (activeId && activeSession?.project_path ? targetForSession(activeId) : null), [activeId, activeSession?.project_path])
-  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillTarget && activeId ? { sessionId: activeId } : null, s.skillsList)
+  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillTarget && activeId ? { sessionId: activeId, projectPath: activeSession?.project_path || undefined } : null, s.skillsList)
   const activeModel = (s.modelsResp?.models || []).find((m) => m.id === (activeSession?.model_id || s.cfg.modelId || s.modelsResp?.defaultModelId || '')) || null
   // 切模型后 SSE 重放会把 setSessionModel 清掉的旧 context_info 复活——事件带的 modelId 与当前
   // 会话模型不一致就视同没有(老引擎事件不带 modelId → 放行,保持兼容)

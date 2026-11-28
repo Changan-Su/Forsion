@@ -20,7 +20,7 @@ import type { ToolContext } from '../tools/toolTypes.js';
 import { runWithAgentSlug, runWithRunCwd } from '../seams/runContext.js';
 import { projectSkillScopeDir } from '../services/projectSkillScope.js';
 import { isValidSlug } from '../agents/agentRegistry.js';
-import { listSharedAgentSkills } from '../skills/localSkills.js';
+import { listSharedAgentSkills, projectSkillStaysIn } from '../skills/localSkills.js';
 import {
   SkillCatalogError, listSkillCatalog, getSkillCatalogDetail, createCatalogSkill,
   updateCatalogSkill, setCatalogSkillDisabled, copyCatalogSkill,
@@ -126,12 +126,15 @@ router.get('/agent/skills', authMiddleware, async (req: AuthRequest, res) => {
     let skills: any[] = [];
     if (listSkills) {
       // forUser:进程内实现按其过滤(全局 ∪ 本人上传);httpBrain 由 token 隐含、忽略该字段。
+      const remote = !!parseRemoteOrigin(req.headers);
       const projectDir = await projectSkillScopeDir({
-        userId: req.user!.userId, sessionId: req.query.sessionId, projectPath: req.query.projectPath, remote: !!parseRemoteOrigin(req.headers),
+        userId: req.user!.userId, sessionId: req.query.sessionId, projectPath: req.query.projectPath, remote,
       }).catch(() => null);
       const base = () => listSkills({ visibleOnly: true, forUser: req.user!.userId });
       const load = projectDir ? () => runWithRunCwd(projectDir, base) : base;
       skills = (await (slug ? runWithAgentSlug(slug, load, slug) : load()).catch(() => [])) || [];
+      // 远端设备:项目技能软链指出项目目录(另一个项目 / 受保护目录)的不给,连名字和描述都不出(C8 只判了项目目录本身)
+      if (projectDir && remote) skills = skills.filter((s) => projectSkillStaysIn(s, projectDir));
     }
     // Agent 档案的「自选技能」也要看得到自动模式会借用的共享池，否则从自动切到自选时
     // `local:@owner/name` 消失，保存白名单会悄悄卸掉这些技能。无 agentSlug 的全局目录保持原形。
