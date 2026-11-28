@@ -17,6 +17,7 @@ import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
+import { onlineVaultConfigPath } from '../../scripts/lib/onlinevault-notes-live.mjs';
 import names from '../../contracts/amadeus-conflict-name-vectors.json';
 import merges from '../../contracts/amadeus-merge-vectors.json';
 import moves from '../../contracts/amadeus-move-vectors.json';
@@ -201,6 +202,81 @@ const putLocal = (copy: AmadeusWorkingCopy, rel: string, contents: string | Buff
 const deleteLocal = (copy: AmadeusWorkingCopy, rel: string) => copy.track(() => fs.unlink(path.join(copy.root, rel)));
 const local = (copy: AmadeusWorkingCopy, rel: string) => fs.readFile(path.join(copy.root, rel), 'utf8');
 const noDelete = async (): Promise<DeleteDecision> => 'unanswered';
+
+it.skipIf(process.platform === 'win32')('runs the onlinevault file and command workflow in the live fixture layout', async () => {
+  vi.stubEnv('TANGU_HOME', path.join(tmp, 'forsion', 'tangu'));
+  vi.stubEnv('HOME', path.join(tmp, 'home', 'dev'));
+  const f = fixture();
+  const entry = f.set(own, 'Entry.md', 'Work reference: fixture');
+  f.set(own, 'Conflict.md', 'Review pending.\n');
+  f.set(own, 'Proof.md', 'proof-fixture\n');
+  const { copy, vault, http } = await open();
+  const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+  configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+  const config = onlineVaultConfigPath(tmp);
+  const localVault = path.join(tmp, 'localVault');
+  const workspace = path.join(tmp, 'workspace');
+  for (const dir of [path.dirname(config), localVault, workspace]) await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(config, JSON.stringify({ lastVault: localVault, activeVault: vault.ref }));
+  await fs.writeFile(path.join(localVault, 'Entry.md'), 'local only');
+  vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
+
+  const ctx = {
+    amadeusWork: copy, amadeusVault: { ...vault, protectedRoots: [localVault] },
+    userId: 'u', sessionId: 'session-1', appId: 'tangu', preset: 'work', execMode: 'host',
+    cwd: workspace, hostSandbox: { mode: 'off', network: 'allow' },
+  } as ToolContext;
+  const run = (name: string, args: object) => executeTool({
+    id: name, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  }, ctx);
+
+  expect(await run('list_dir', { path: copy.root })).toMatchObject({
+    isError: false, result: expect.stringContaining('Proof.md'),
+  });
+  for (const [file, value] of [
+    ['Entry.md', 'Work reference: fixture'], ['Conflict.md', 'Review pending.'], ['Proof.md', 'proof-fixture'],
+  ]) {
+    expect(await run('read_file', { path: path.join(copy.root, file) })).toMatchObject({
+      isError: false, result: expect.stringContaining(value),
+    });
+  }
+  expect(await run('read_file', { path: config })).toMatchObject({
+    isError: true, result: expect.stringContaining('protected credential file'),
+  });
+  for (const [file, old_string, new_string] of [
+    ['Entry.md', 'Work reference: fixture', 'Work reference: fixture\nReviewed today.'],
+    ['Conflict.md', 'Review pending.', 'Agent review.'],
+  ]) {
+    expect(await run('edit_file', { path: path.join(copy.root, file), old_string, new_string }))
+      .toMatchObject({ isError: false });
+  }
+  const shell = await run('run_bash', {
+    command: `cd "${copy.root}" && pwd -P && cat Proof.md && printf '%s\\n' 'Command completed.' > Command.md`,
+  });
+  expect(shell).toMatchObject({ isError: false });
+  expect(shell.result).toContain(await fs.realpath(copy.root));
+  expect(shell.result).toContain('proof-fixture');
+  expect(shell.result).toContain('exit_code: 0');
+  f.beforeWrite(r => {
+    if (r.relative === 'Conflict.md') f.set(own, 'Conflict.md', 'Browser review.\n');
+  });
+  const result = await copy.finish(noDelete);
+  expect(result.pending).toEqual([]);
+  expect(result.conflicts).toEqual([{ path: 'Conflict.md', copy: expect.stringMatching(/^Conflict \(conflict .*\)\.md$/) }]);
+  const conflict = result.conflicts[0].copy!;
+  expect([...f.records(own).entries()].map(([name, row]) => [name, row.bytes.toString()])).toEqual(expect.arrayContaining([
+    ['Entry.md', 'Work reference: fixture\nReviewed today.'],
+    ['Command.md', 'Command completed.\n'],
+    ['Conflict.md', 'Browser review.\n'],
+    [conflict, 'Agent review.\n'],
+  ]));
+  expect(f.mutations()).toHaveLength(4);
+  expect(f.mutations().find(r => r.relative === 'Entry.md')).toMatchObject({ seq: entry.seq, fileId: entry.id });
+  expect(f.mutations().find(r => r.relative === 'Command.md')).toMatchObject({ seq: 0 });
+  expect(f.mutations().some(r => r.relative === 'Proof.md')).toBe(false);
+  expect(await fs.readdir(localVault)).toEqual(['Entry.md']);
+  expect(await fs.readFile(path.join(localVault, 'Entry.md'), 'utf8')).toBe('local only');
+});
 
 describe('Amadeus working copy', () => {
   it('keeps note tools lazy and materializes via the ordinary file tool in a separate session directory', async () => {

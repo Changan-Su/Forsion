@@ -2,7 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
-import { forsionAccountNamespace } from '../../dist/core/forsionAccountNamespace.js';
+
+export function onlineVaultConfigPath(out) {
+  // Keep the simulated appData parent separate from the harness's forsion/tangu
+  // tree. The credential guard protects sibling desktop userData directories,
+  // including "Forsion", which matches "forsion" on macOS and Windows.
+  return join(out, 'appData', 'forsion-desktop', 'amadeus-config.json');
+}
 
 export function onlineVaultToken() {
   const payload = Buffer.from(JSON.stringify({ userId: 'online-vault-fixture', jti: randomUUID() })).toString('base64url');
@@ -10,6 +16,7 @@ export function onlineVaultToken() {
 }
 
 export async function startOnlineVaultNotes(token, out, { workingCopy = false } = {}) {
+  const { forsionAccountNamespace } = await import('../../dist/core/forsionAccountNamespace.js');
   const vaultId = randomUUID();
   const prefix = 'Amadeus/';
   const name = 'Work';
@@ -22,6 +29,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   const caps = 'delete-guard,vaults,vault-moves';
   const requests = [];
   const writes = [];
+  const receipts = [];
   let cursor = 0;
   let browserEdited = false;
   const rows = new Map();
@@ -48,7 +56,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
       const url = new URL(req.url, 'http://127.0.0.1');
       if (!url.pathname.startsWith('/api/amadeus/')) return send(404, { detail: 'Fixture route not found' });
       const receivedCaps = req.headers['x-content-caps'];
-      requests.push({ method: req.method, path: url.pathname, caps: receivedCaps });
+      requests.push({ method: req.method, path: url.pathname, caps: receivedCaps, file: url.searchParams.get('path') });
       if (req.headers.authorization !== `Bearer ${token}`) return send(401, { detail: 'Fixture authorization failed' });
       if (receivedCaps !== caps) return send(409, { detail: 'Unexpected fixture capability header' });
       if (req.method === 'GET' && url.pathname === '/api/amadeus/libraries') {
@@ -82,6 +90,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
         return send(409, { code: row && body.baseSeq === 0 ? 'EXISTS' : 'CONFLICT', seq: row?.seq });
       }
       const saved = set(body.path, body.content);
+      receipts.push(saved.path);
       return send(200, { seq: saved.seq, hash: saved.hash, fileId: saved.id });
     } catch {
       send(400, { detail: 'Invalid fixture request' });
@@ -93,7 +102,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   });
   server.unref();
   const url = `http://127.0.0.1:${server.address().port}`;
-  const config = join(out, 'userData', 'amadeus-config.json');
+  const config = onlineVaultConfigPath(out);
   const local = join(out, 'localVault');
   mkdirSync(dirname(config), { recursive: true });
   mkdirSync(local);
@@ -143,8 +152,20 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
           noFileDownloads: !ev.toolCalls.some(tool => ['run_bash', 'read_file', 'write_file', 'edit_file', 'apply_patch'].includes(tool)),
         });
       }
+      const evidence = workingCopy ? {
+        // Keep the trace useful even when the model stops before running a
+        // command. Avoid recording request headers, tool arguments or raw output.
+        downloaded: [note, conflict.path, 'Proof.md'].filter(file =>
+          requests.some(r => r.method === 'GET' && r.path === `${vaultUrl}/file` && r.file === file)),
+        writeAttempts: writes.length,
+        acknowledgedWrites: receipts.filter(file => [note, 'Command.md'].includes(file) || /^Conflict \(conflict \d{4}-\d{2}-\d{2} \d{4}\)(-\d+)?\.md$/.test(file)),
+        tools: ev.toolResults
+          .filter(r => ['list_dir', 'read_file', 'edit_file', 'write_file', 'apply_patch', 'run_bash'].includes(r.name))
+          .map(r => ({ name: r.name, error: r.isError, credentialDenied: r.isError && r.full.includes('protected credential file') })),
+      } : undefined;
       return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks),
-        toolCalls: ev.toolCalls, tokens: ev.tokens, ttftMs: ev.ttftMs, output: ev.content };
+        toolCalls: ev.toolCalls, tokens: ev.tokens, ttftMs: ev.ttftMs, output: ev.content,
+        ...(evidence ? { onlineVaultEvidence: evidence } : {}) };
     },
   };
 }
