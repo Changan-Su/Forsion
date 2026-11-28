@@ -10,7 +10,7 @@ import { formatDateTime, formatTime } from '../format/time'
 import { useSyncRecords } from '../sync/useSyncRecords'
 import { recordSummary, failureText } from '../sync/vaultSyncText'
 import { openSyncRecords } from '../sync/SyncRecordList'
-import { refreshVaultSync } from '../sync/vaultSyncStore'
+import { bytesText } from '../sync/VaultSyncPanel'
 import { vaultSync } from '../sync/v2/client'
 import { syncErrorText } from '../sync/v2/errors'
 import type { Cadence, HeldRef, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
@@ -22,7 +22,7 @@ const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$
 const folderName = (root: string): string => root.split(/[\\/]/).filter(Boolean).pop() ?? root
 
 /** ⑦A，紧跟默认库「云端笔记」那行。退役账只给汇总数。 */
-export function MirrorRetireNotice({ retire, reload }: { retire: MirrorRetireView; reload: () => Promise<void> }) {
+export function MirrorRetireNotice({ retire, retry }: { retire: MirrorRetireView; retry: () => Promise<void> }) {
   const { t } = useI18n()
   const [busy, setBusy] = useState(false)
   const { pending, unconfirmedBytes } = retire
@@ -33,19 +33,17 @@ export function MirrorRetireNotice({ retire, reload }: { retire: MirrorRetireVie
       <div className="ssync-held ssync-mirror-retire" data-ssync-mirror-retire="archived" role="status">
         <div className="ssync-held-head">
           <Info size={14} aria-hidden="true" />
-          <span>{t('ssync.mirrorRetire.archive', { bytes: unconfirmedBytes })}</span>
+          <span>{t(retire.dirRetiredInPlace ? 'ssync.mirrorRetire.inPlace' : 'ssync.mirrorRetire.archive', { size: bytesText(unconfirmedBytes) })}</span>
         </div>
       </div>
     )
   }
 
   if (typeof pending !== 'number' || !Number.isSafeInteger(pending) || pending <= 0) return null
-  const retry = async (): Promise<void> => {
+  const runAgain = async (): Promise<void> => {
     setBusy(true)
     try {
-      await vaultSync.run()
-      refreshVaultSync()
-      await reload()
+      await retry()
     } finally {
       setBusy(false)
     }
@@ -55,7 +53,7 @@ export function MirrorRetireNotice({ retire, reload }: { retire: MirrorRetireVie
       <div className="ssync-held-head">
         <TriangleAlert size={14} aria-hidden="true" />
         <span role="status">{t(pending === 1 ? 'ssync.mirrorRetire.pendingOne' : 'ssync.mirrorRetire.pending', { n: pending })}</span>
-        <button type="button" className="btn sm" disabled={busy} onClick={() => void retry()}>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void runAgain()}>
           {t('ssync.mirrorRetire.retry')}
         </button>
       </div>

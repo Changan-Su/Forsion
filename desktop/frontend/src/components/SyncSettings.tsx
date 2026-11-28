@@ -147,30 +147,53 @@ type Gate =
 export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; legacy: ReactNode; drive?: ReactNode }) {
   const { t, locale } = useI18n()
   const [gate, setGate] = useState<Gate>({ kind: 'loading' })
-  const loadRequest = useRef(0)
+  const reads = useRef({ account: 0, issued: 0, confirmed: 0, pending: 0 })
   const load = useCallback(async (): Promise<void> => {
-    const request = ++loadRequest.current
+    const scope = reads.current
+    const request = ++scope.issued
+    scope.pending++
     const r = await vaultSync.get(locale === 'zh' ? 'zh' : 'en')
-    if (request !== loadRequest.current) return
+    scope.pending--
+    if (scope !== reads.current || request < scope.confirmed) return
+
+    let next: Gate
+    if (r.ok && r.value) next = r.value.mode === 'full' ? { kind: 'full', data: r.value } : { kind: 'compat', reason: r.value.compatReason }
+    else if (!r.ok && r.error === EXTEND_UNAVAILABLE) next = { kind: 'off' }
+    else if (!r.ok && r.error === CHANNEL_MISSING) next = { kind: 'compat' }
+    else {
+      // 同账号的临时错误不覆盖已确认的快照，也不抢在另一条在途读取之前出错。
+      if (scope.confirmed || scope.pending) return
+      next = { kind: 'error', error: r.ok ? 'empty' : r.error }
+    }
+    if (next.kind !== 'error') scope.confirmed = request
     setSyncMode(modeFrom(r))
-    if (r.ok && r.value) setGate(r.value.mode === 'full' ? { kind: 'full', data: r.value } : { kind: 'compat', reason: r.value.compatReason })
-    else if (!r.ok && r.error === EXTEND_UNAVAILABLE) setGate({ kind: 'off' })
-    else if (!r.ok && r.error === CHANNEL_MISSING) setGate({ kind: 'compat' })
-    else setGate((g) => g.kind === 'full'
-      ? (g.data.mirrorRetire ? { kind: 'full', data: { ...g.data, mirrorRetire: undefined } } : g)
-      : { kind: 'error', error: r.ok ? 'empty' : r.error })
+    setGate(next)
   }, [locale])
   useEffect(() => {
     void load()
     const refresh = (): void => { void load() }
     window.addEventListener('focus', refresh)
-    const offAuth = window.tangu?.onAuthChanged?.(refresh)
+    const offAuth = window.tangu?.onAuthChanged?.(() => {
+      reads.current = { account: reads.current.account + 1, issued: 0, confirmed: 0, pending: 0 }
+      setGate({ kind: 'loading' })
+      void load()
+    })
     return () => {
-      loadRequest.current++
+      reads.current = { ...reads.current, pending: 0 }
       window.removeEventListener('focus', refresh)
       offAuth?.()
     }
   }, [load])
+
+  const scope = reads.current
+  const retryMirror = async (): Promise<void> => {
+    // 换号事件可能比 React 撤下旧按钮早，发 IPC 前同样检查账号代次。
+    if (scope.account !== reads.current.account) return
+    await vaultSync.run()
+    if (scope.account !== reads.current.account) return
+    refreshVaultSync()
+    await load()
+  }
 
   if (gate.kind === 'loading') return <SettingsPage host schema={{ state: { kind: 'loading', title: t('ssync.loading') } }} />
   if (gate.kind === 'error') {
@@ -194,7 +217,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   if (gate.kind === 'compat') {
     return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>{legacy}</div>
   }
-  return <SyncSettingsFull data={gate.data} reload={load} focus={focus} legacy={drive ?? legacy} />
+  return <SyncSettingsFull key={scope.account} data={gate.data} reload={load} retryMirror={retryMirror} focus={focus} legacy={drive ?? legacy} />
 }
 
 export interface Pending {
@@ -236,7 +259,9 @@ function staleCardText(p: Pending, g: { ok: true; value: VaultSyncGet } | { ok: 
 /** 落点只认一次:设置层拿着同一个 focus 对象,子页切走再回来(组件重挂)不再重放一遍预演(Codex P2-4)。 */
 const consumedFocus = new WeakSet<object>()
 
-function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet; reload: () => Promise<void>; focus?: SyncFocus; legacy: ReactNode }) {
+function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
+  data: VaultSyncGet; reload: () => Promise<void>; retryMirror: () => Promise<void>; focus?: SyncFocus; legacy: ReactNode
+}) {
   const { t } = useI18n()
   const [vaults, setVaults] = useState<LocalVaultRow[] | null>(null)
   const [device, setDevice] = useState<string | null>(null)
@@ -652,7 +677,7 @@ function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet;
                 </div>}
               </div>
               {v.kind === 'default' && data.mirrorRetire && (
-                <MirrorRetireNotice retire={data.mirrorRetire} reload={reload} />
+                <MirrorRetireNotice retire={data.mirrorRetire} retry={retryMirror} />
               )}
             </Fragment>
           ))}

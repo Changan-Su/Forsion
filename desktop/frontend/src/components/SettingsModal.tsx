@@ -40,7 +40,6 @@ import type {
 } from '../types'
 import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
 import { HeldSyncNotice } from './CloudSyncDialog'
-import { ensureEntrySyncSubscribed, useEntrySync } from '../stores/entrySyncStore'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
 import { registerMessages, useI18n } from '../i18n'
@@ -49,7 +48,7 @@ import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
 import { RemoteSyncSection, openPenzorSync, penzorSyncReady } from './RemoteSyncSection'
 import { SyncSettings } from './SyncSettings'
-import { ensureVaultSyncSubscribed, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { ensureVaultSyncSubscribed, refreshVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from '../sync/v2/client'
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
@@ -407,17 +406,13 @@ const BACKEND_STATE_LABEL: Record<string, string> = {
 const noteSkipped = (st: AmadeusSyncStatus): AmadeusSyncStatus['skipped'] => st.skipped.filter((x) => x.reason !== 'HELD')
 
 /** 设置页同步那段:云端镜像 + 每个开了条目同步的库,有先放着的文件就各挂一块「N 篇和云端不一样,等你定」。 */
-function HeldSyncAll({ mirror }: { mirror: AmadeusSyncStatus }) {
-  useEffect(() => { ensureEntrySyncSubscribed() }, [])
-  const entry = useEntrySync((s) => s.status)
-  const groups = [
-    ...(!mirror.binding && mirror.held?.length ? [{ binding: null as string | null, shareKey: mirror.shareKey ?? null, held: mirror.held }] : []),
-    ...Object.entries(entry).filter(([, st]) => st.enabled && st.held?.length).map(([binding, st]) => ({ binding: binding as string | null, shareKey: null, held: st.held! })),
-  ]
-  if (!groups.length) return null
+function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; entries: AmadeusSyncStatus[] }) {
+  const groups = mirror && !mirror.binding ? [mirror, ...entries] : entries
+  const held = groups.filter((st) => st.held?.length)
+  if (!held.length) return null
   return (
     <div className="settings-row-notes">
-      {groups.map((g) => <HeldSyncNotice key={g.binding ?? g.shareKey ?? ''} binding={g.binding} shareKey={g.shareKey} held={g.held} />)}
+      {held.map((g) => <HeldSyncNotice key={g.binding ?? g.shareKey ?? ''} binding={g.binding ?? null} shareKey={g.shareKey} held={g.held!} />)}
     </div>
   )
 }
@@ -972,6 +967,8 @@ export const SettingsModal: React.FC<{
   // ── Amadeus 云 vault 同步(桌面专属;window.amadeusSync 缺省时整段隐藏)──
   const [noteSync, setNoteSync] = useState<AmadeusSyncStatus | null>(null)
   const [noteSyncBusy, setNoteSyncBusy] = useState(false)
+  const [syncAuthEpoch, setSyncAuthEpoch] = useState(0)
+  const retireRequest = useRef(0)
   useEffect(() => {
     const api = window.amadeusSync
     if (!api) return
@@ -1039,6 +1036,8 @@ export const SettingsModal: React.FC<{
     if (!p.open || !isDesktop) return
     const off1 = window.tangu!.onBackendStatus?.((st) => setBackendSt(st))
     const off3 = window.tangu!.onAuthChanged?.(() => {
+      retireRequest.current++
+      setSyncAuthEpoch((epoch) => epoch + 1)
       ++authRequest.current
       ++syncRequest.current
       setAuthSt(null)
@@ -1355,27 +1354,39 @@ export const SettingsModal: React.FC<{
   const activeSub = subItems.some(([k]) => k === resolvedSub) ? resolvedSub : (subItems[0]?.[0] ?? '')
   const showCloudSync = tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn'))
   const mirrorPhase = useVaultSyncRaw((s) => showCloudSync ? s.v2?.mirrorRetire?.phase : undefined)
-  const [showLegacyCloudSync, setShowLegacyCloudSync] = useState(false)
+  const legacyEngines = useVaultSyncRaw((s) => showCloudSync ? s.legacy : null)
+  const entries = legacyEngines ? Object.values(legacyEngines).filter((st) => st.binding && st.enabled) : []
+  // 没拿到账号标识时，只在当前认证代次内复用读数。
+  const mirrorAccount = authSt?.accountId ?? syncAuthEpoch
+  const [retirementByAccount, setRetirementByAccount] = useState(() => new Map<string | number, { done?: boolean; failed: boolean }>())
+  const retirement = retirementByAccount.get(mirrorAccount)
+  const showLegacyCloudSync = retirement?.done !== true
+  const retryRetirementRead = retirement?.done === undefined && retirement?.failed
+  const entryDeletes = entries.reduce((sum, entry) => sum + (entry.ownPendingDeletions ?? 0), 0)
+  const pendingDeletes = Math.max(entryDeletes, showLegacyCloudSync && noteSync?.enabled ? noteSync.pendingDeletions ?? 0 : 0)
+  const readMirrorRetirement = useCallback(async (): Promise<void> => {
+    const id = ++retireRequest.current
+    const result = await vaultSync.get()
+    if (id !== retireRequest.current) return
+    let done: boolean | undefined
+    if (result.ok && result.value) done = result.value.mode === 'full' && result.value.mirrorRetire?.phase === 'done'
+    else if (!result.ok && (result.error === CHANNEL_MISSING || result.error === EXTEND_UNAVAILABLE)) done = false
+    setRetirementByAccount((previous) => {
+      const next = new Map(previous)
+      next.set(mirrorAccount, { done: done ?? previous.get(mirrorAccount)?.done, failed: done === undefined })
+      return next
+    })
+  }, [mirrorAccount])
   useEffect(() => {
-    setShowLegacyCloudSync(false)
     if (!p.open || !showCloudSync || !window.amadeusSync) return
     ensureVaultSyncSubscribed()
-    let request = 0
-    const read = async (): Promise<void> => {
-      const id = ++request
-      const result = await vaultSync.get()
-      if (id !== request) return
-      if (!result.ok) {
-        setShowLegacyCloudSync(result.error === CHANNEL_MISSING || result.error === EXTEND_UNAVAILABLE)
-        return
-      }
-      const view = result.value
-      setShowLegacyCloudSync(!!view && (view.mode !== 'full' || view.mirrorRetire?.phase !== 'done'))
+    void readMirrorRetirement()
+    window.addEventListener('focus', readMirrorRetirement)
+    return () => {
+      retireRequest.current++
+      window.removeEventListener('focus', readMirrorRetirement)
     }
-    void read()
-    window.addEventListener('focus', read)
-    return () => { request++; window.removeEventListener('focus', read) }
-  }, [p.open, showCloudSync, mirrorPhase, authSt?.accountId])
+  }, [p.open, showCloudSync, mirrorPhase, readMirrorRetirement])
   const cloudParentKey = cloudSettingsParent(cloudViews, activeSub)
   const cloudNavKey = groupedCloud && activeSub === 'f-conn' ? 'f-sync' : cloudParentKey
   const cloudTabs = tab === 'forsion' ? cloudSettingsTabs(cloudViews, activeSub) : []
@@ -2262,10 +2273,10 @@ export const SettingsModal: React.FC<{
                 {/* Forsion 云端 → 同步:与 Extend 画的五页同一套卡片(SettingsPanel / SettingsRow),同一分类里别一半新一半旧 */}
                 {showCloudSync && (
                   <>
-                    {showLegacyCloudSync && window.amadeusSync && noteSync && (
-                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={t('settings.notes.cloudSyncHint')}>
+                    {window.amadeusSync && ((noteSync && (showLegacyCloudSync || noteSync.enabled)) || pendingDeletes > 0 || entries.some((st) => st.held?.length)) && (
+                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={showLegacyCloudSync ? t('settings.notes.cloudSyncHint') : undefined}>
                         <div className="settings-control-list">
-                          <SettingsRow
+                          {showLegacyCloudSync && noteSync && <SettingsRow
                             label={t('settings.forsionCloud.noteSyncOn')}
                             control={(
                               <SettingsSwitch
@@ -2278,8 +2289,16 @@ export const SettingsModal: React.FC<{
                                 }}
                               />
                             )}
-                          />
-                          {noteSync.enabled && (
+                          />}
+                          {retryRetirementRead && (
+                            <div className="settings-row-notes">
+                              <div className="hint" role="status">
+                                {t('ssync.mirrorRetire.loadFailed')}{' '}
+                                <button type="button" className="btn sm" onClick={() => void readMirrorRetirement()}>{t('ssync.retry')}</button>
+                              </div>
+                            </div>
+                          )}
+                          {noteSync?.enabled && (
                             <SettingsRow
                               label={t(`settings.notes.cloudSyncState.${noteSync.state}`)}
                               description={`${noteSync.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(noteSync.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
@@ -2309,19 +2328,19 @@ export const SettingsModal: React.FC<{
                             />
                           )}
                           {/* 行是不换行的 flex:错误 / 待确认删除 / 跳过的文件另起一块放在行下面,别挤到按钮右边 */}
-                          {noteSync.enabled && ((noteSync.error && noteSync.state !== 'auth-required') || (noteSync.pendingDeletions ?? 0) > 0 || noteSkipped(noteSync).length > 0) && (
+                          {(pendingDeletes > 0 || (noteSync?.enabled && ((noteSync.error && noteSync.state !== 'auth-required') || noteSkipped(noteSync).length > 0))) && (
                             <div className="settings-row-notes">
-                              {noteSync.error && noteSync.state !== 'auth-required' && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(noteSync.error)}</div>}
-                              {(noteSync.pendingDeletions ?? 0) > 0 && (
+                              {noteSync?.enabled && noteSync.error && noteSync.state !== 'auth-required' && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(noteSync.error)}</div>}
+                              {pendingDeletes > 0 && (
                                 <div className="hint" style={{ color: 'var(--danger, #c00)' }}>
-                                  {t('settings.notes.cloudSyncPendingDel', { n: String(noteSync.pendingDeletions) })}{' '}
+                                  {t('settings.notes.cloudSyncPendingDel', { n: String(pendingDeletes) })}{' '}
                                   <button
                                     className="btn sm"
                                     disabled={noteSyncBusy || !window.amadeusSync?.confirmDeletions}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.confirmDeletions!()
-                                        .then(setNoteSync)
+                                        .then((status) => { setNoteSync(status); refreshVaultSync() })
                                         .finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
@@ -2329,7 +2348,7 @@ export const SettingsModal: React.FC<{
                                   </button>
                                 </div>
                               )}
-                              {noteSkipped(noteSync).length > 0 && (
+                              {noteSync?.enabled && noteSkipped(noteSync).length > 0 && (
                                 <div className="hint">
                                   {t('settings.notes.cloudSyncSkipped', { n: String(noteSkipped(noteSync).length) })}:{' '}
                                   {noteSkipped(noteSync).slice(0, 3).map((s) => s.path).join(', ')}
@@ -2338,7 +2357,7 @@ export const SettingsModal: React.FC<{
                               )}
                             </div>
                           )}
-                          {noteSync.enabled && <HeldSyncAll mirror={noteSync} />}
+                          <HeldSyncAll mirror={showLegacyCloudSync && noteSync?.enabled ? noteSync : null} entries={entries} />
                         </div>
                       </SettingsPanel>
                     )}
