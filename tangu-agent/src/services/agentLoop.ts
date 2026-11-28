@@ -2943,7 +2943,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
 
     const toolGateCtx = {
-      userId, sessionId, appId, runId, client: clientTag, channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
+      userId, sessionId, appId, runId, client: clientTag,
+      ...(input.localDesktopBrowser === true ? { localDesktopBrowser: true as const } : {}),
+      channelSession, channelUnknown, preset, uiCommands, uiSettings, uiCards, clientCapabilities, projectScoped, projectPath,
       visuals: visualsPref, // run 冻结的可视化档位:与上面拼提示用的同一个值,set_ui_setting 中途改了也到下一次 run 才生效
       runOrigin: runCategory(input), // P1-K2:后台进程来源标签取这条 run 自己的来源(channelSession 是会话级旗标)
       dispatchTargets,

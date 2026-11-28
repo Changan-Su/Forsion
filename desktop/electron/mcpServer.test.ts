@@ -134,6 +134,30 @@ describe('MCP end-to-end over HTTP', () => {
     mcp.close()
   })
 
+  it('only exposes built-in browser control to the engine bridge', async () => {
+    const mcp = await startForsionMcp(deps({ homeDir: e2eHome, localSecret: 'SEC', bridgeSecret: 'BRD', externalEnabled: () => true,
+      browserControl: async args => ({ text: args.action }),
+    }), { port: 0 })
+    const clients = ['SEC', 'BRD'].map(secret => ({
+      client: new Client({ name: 'test', version: '1.0.0' }),
+      transport: new StreamableHTTPClientTransport(new URL(mcp.url), {
+        requestInit: { headers: { Authorization: `Bearer ${secret}` } },
+      }),
+    }))
+    try {
+      for (const { client, transport } of clients) await client.connect(transport)
+      const external = clients[0].client
+      const internal = clients[1].client
+      expect((await external.listTools()).tools.map(t => t.name)).not.toContain('computer_use_browser')
+      const request = { name: 'computer_use_browser', arguments: { owner: 'session', action: 'observe' } }
+      expect((await external.callTool(request)).isError).toBe(true)
+      expect((await internal.callTool(request)).content).toEqual([{ type: 'text', text: 'observe' }])
+    } finally {
+      for (const { client } of clients) await client.close()
+      mcp.close()
+    }
+  })
+
   it('外部面关闭时:localSecret 被拒,bridgeSecret 仍通(常驻桥的双钥语义)', async () => {
     const mcp = await startForsionMcp({
       getEngine: () => ({ url: null, token: '' }),

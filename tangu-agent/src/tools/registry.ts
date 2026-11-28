@@ -78,6 +78,7 @@ import { sketchProvider } from './builtin/sketch.js';
 import { manageWidgetProvider } from './builtin/manageWidget.js';
 import { manageAutomationProvider } from './builtin/manageAutomation.js';
 import { transcribeAudioProvider } from './builtin/transcribeAudio.js';
+import { computerUseBrowserProvider } from './builtin/computerUseBrowser.js';
 import { viewVideoProvider } from './builtin/viewVideo.js';
 import { uiCommandsProvider } from './builtin/uiCommands.js';
 import { pluginSettingsProvider } from './builtin/pluginSettings.js';
@@ -228,6 +229,7 @@ registerToolProvider(uiCommandsProvider); // GUI 限定(ctx.client + 客户端�
 registerToolProvider(pluginSettingsProvider); // Declared read-only plugin fields, scoped to the active UI or engine.
 registerToolProvider(teamSayProvider); // 团队成员随时向主聊天发言(append 末尾,保前缀缓存)
 registerToolProvider(browserTabsProvider); // host-only:browser_tabs 看/读用户自己 Chrome 里开着的标签(远程调试接管;append 末尾,保前缀缓存)
+registerToolProvider(computerUseBrowserProvider);
 registerToolProvider(museWakeProvider); // 仅 Muse 周期(ctx.muse,子代理除外):set_next_wake 按作息跳过心跳省额度(append 末尾;普通 run 不可见,快照不变)
 registerToolProvider(readComputerHistoryProvider); // 电脑历史开着 ∧ 本机客户端 ∧ 非通道/团队/子代理:读用户在 Forsion 之外的电脑活动(默认关,append 末尾;快照两侧剔除,见 dump-tooldefs)
 registerToolProvider(sessionSettingsProvider); // host-only 前台 run:session_settings 读 / update_session_settings 改本会话模型与思考档(写走 command 审批档;审批档不开放;append 末尾,保前缀缓存)
