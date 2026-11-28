@@ -81,6 +81,8 @@ Not synced with the account (`syncData` covers only the `loadData` blob), not in
 
 ## Old data already in the vault
 
+On desktop, an online vault has its own local `ctx.storage.vault()` layer. Its `hostPath()` resolves to `null`. On both layers, `importFromVault()` rejects with `Plugin storage import needs a local vault` while a vault is open online. Keep the migration pending and retry from the local vault.
+
 The host never moves or deletes plugin files in the vault. A plugin copies what it recognises with `importFromVault`, and the originals stay for the user to delete (the plugin page's **Data** section shows how many files the work folder still holds).
 
 ```js
