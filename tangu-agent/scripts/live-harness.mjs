@@ -209,6 +209,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only cuweb --cu-plugin <新协议的捆绑包> --cu-replace-installed-helper   # 验已装 helper 的真实升级(11-14):不设 PI_* 变量,
  *                                                           #   插件第一次调用时自己判过期、换掉 /Applications 里的 helper、重启真实 socket 上的守护进程。
  *                                                           #   ⚠️会换掉机器上装着的 helper(开着的桌面共用它):先备份,验完放回。缺省(不带这个开关)照旧拒跑。
+ *   npm run live:harness -- --only chat,tool,onlinevault --model codex/gpt-6-luna --auth <isolated model auth file>
  *   npm run live:harness -- --only onlinevault-notes --model codex/gpt-6-luna --auth <isolated model auth file> # Local fake Amadeus API.
  *   npm run live:harness -- --only inline                    # 正文生成式 AI(09-28,G3-07):POST /agent/inline 润色保事实 / 翻译 / 续写 / 选区里的注入不照做 / 缺字段 400 / 不落会话;改 services/inlineAi.ts 提示词后跑
  *   npm run live:harness -- --only pageinstructions         # 页级 Instructions:分页读带本页约束、下一页不继承、inline 约束与用户当前要求优先
@@ -351,7 +352,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
-KEYS.push('onlinevault-notes'); OPT_IN.add('onlinevault-notes');
+KEYS.push('onlinevault-notes', 'onlinevault'); OPT_IN.add('onlinevault-notes'); OPT_IN.add('onlinevault');
 KEYS.push('heic'); OPT_IN.add('heic'); // --only heic: real HEIC photo through attachment hydration and the live vision model
 KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
@@ -498,9 +499,9 @@ KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.a
 //   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
 KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
-const ONLINE_VAULT_LIVE = ONLY.has('onlinevault-notes');
-if (ONLINE_VAULT_LIVE && ONLY.size !== 1) {
-  console.error('Run onlinevault-notes on its own: it replaces the engine cloud endpoint.');
+const ONLINE_VAULT_LIVE = ONLY.has('onlinevault-notes') || ONLY.has('onlinevault');
+if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault'].includes(key)))) {
+  console.error('Run onlinevault-notes on its own, or run onlinevault with chat and tool. The fixtures replace the engine cloud endpoint.');
   process.exit(2);
 }
 const TTFT_ROUNDS = Number(opt('ttft-rounds', process.env.TANGU_LIVE_TTFT_ROUNDS || 5));
@@ -1081,7 +1082,7 @@ if (!['independent', 'assist'].includes(HIST_MODE)) { console.error(`--historian
 if (!['ask', 'agent', 'auto'].includes(MUSE_MODE)) { console.error(`--muse-mode 只认 ask|agent|auto,收到 ${MUSE_MODE}`); process.exit(2); }
 if (!['host', 'sandbox'].includes(EXEC_MODE)) { console.error(`--exec-mode 只认 host|sandbox,收到 ${EXEC_MODE}`); process.exit(2); }
 if (ONLINE_VAULT_LIVE && !opt('auth', process.env.TANGU_LIVE_AUTH || '')) {
-  console.error('onlinevault-notes requires --auth with isolated model credentials.');
+  console.error('The online vault scenarios require --auth with isolated model credentials.');
   process.exit(2);
 }
 if (!existsSync(AUTH)) { console.error(`凭证不存在:${AUTH}\n先在 Forsion Desktop(dev)登录 Codex 订阅,或 --auth 指向 provider-auth.json`); process.exit(2); }
@@ -1555,7 +1556,7 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
 const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
 // marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
-const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT) : null;
+const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, { workingCopy: ONLY.has('onlinevault') }) : null;
 const MARKET_FRONT = (ONLY.has('marketplace') || ONLY.has('marketplacechat')) && process.env.TANGU_LIVE_CLOUD_URL ? await startCollectedMarketFront(process.env.TANGU_LIVE_CLOUD_URL) : null;
 
 // computerhistory:日文件逐行加密(desktop/electron/computerHistoryCrypto.ts),钥匙像桌面那样经 stdin 私有通道交给引擎
@@ -4283,6 +4284,7 @@ try {
   // 负对照 = dist 里两处:services/agentLoop.js 的 `if (!imageInputs.length && contextImages?.images.length)` 前加 `false && `,
   // tools/builtin/imageEdit.js 的 previousOutputs 开头 `if (refs === undefined) return []` 改成 `return []`(②③ 须红)。
   await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
+  await scenario('onlinevault', 'Online library working copy: edit, run a command and save a conflict copy', () => ONLINE_VAULT.run(run));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {

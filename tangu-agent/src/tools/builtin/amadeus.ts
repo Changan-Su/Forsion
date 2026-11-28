@@ -1,3 +1,4 @@
+import { VAULT_WORK_MAX_BYTES, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
  *
@@ -220,7 +221,7 @@ interface AmadeusBackend {
   /** 按文件名(basename)谓词列 vault 相对路径(已排序)。 */
   list(pred: (name: string) => boolean): Promise<string[]>;
   /** 读文本;不存在时抛错。seq 仅 cloud 有(乐观锁票据)。 */
-  read(rel: string): Promise<{ content: string; seq?: number; fileId?: string }>;
+  read(rel: string): Promise<{ content: string; seq?: number; fileId?: string; scope?: import('../../core/amadeusWorkProtocol.js').VaultLibraryScope }>;
   /** 写文本;overwrite=无条件覆盖(cloud force),否则带 baseSeq 乐观锁(local 忽略、永不冲突)。 */
   write(rel: string, content: string, opts?: { baseSeq?: number; overwrite?: boolean; expectedFileId?: string }): Promise<void>;
   /** 默认日历 + 「库里这份只是它的旧位置」的判定;这里没有默认日历 / 文件坏了 = null(退回全库日历)。 */
@@ -367,6 +368,7 @@ function onlineNotes(ctx?: VaultContext): AmadeusNotes | undefined {
 interface OnlineNoteTicket {
   seq: number;
   fileId: string;
+  scope?: import('../../core/amadeusWorkProtocol.js').VaultLibraryScope;
 }
 
 // The pinned selection identifies the run, account and library. Keys use the server's normalized note path.
@@ -401,7 +403,7 @@ async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: st
     return onlineNoteReread;
   }
   try {
-    await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId });
+    await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope });
   } catch (e) {
     if (e instanceof AmadeusConflictError) return onlineNoteReread;
     throw e;
@@ -702,8 +704,8 @@ export const amadeusProvider: ToolProvider = {
         if (STRUCTURED_RE.test(rel)) throw new Error(structuredRefusal(rel));
         const notes = onlineNotes(ctx);
         if (notes) rel = rel.normalize('NFC');
-        const { content: raw, seq, fileId } = await be.read(rel);
-        if (notes && seq && fileId) noteTickets(selectedVault(ctx)).set(rel, { seq, fileId });
+        const { content: raw, seq, fileId, scope } = await be.read(rel);
+        if (notes && seq && fileId) noteTickets(selectedVault(ctx)).set(rel, { seq, fileId, scope });
         return pageInstructionsForFile(raw, rel) + (toCleanMarkdown(raw) || '(empty note)');
       },
       true,
@@ -1016,13 +1018,17 @@ export function amadeusPromptSection(ctx?: VaultContext): string | null {
 }
 
 /** The online selection has no local filesystem root or command environment. */
-export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true): string | null {
+export function amadeusOnlinePromptSection(ctx?: VaultContext, notesAllowed = true, workRoot?: string): string | null {
   const vault = selectedVault(ctx);
   if (vault.kind !== 'online' || currentStandIn()) return null;
   const name = JSON.stringify(vault.ref.name);
+  const access = workRoot
+    ? `For file tools and foreground commands use the temporary working copy at ${JSON.stringify(workRoot)}. Pass absolute paths to file tools, and use an explicit cd to this path in run_bash when the session has its own working directory. The copy downloads on first use and changes are saved online at the end of the turn. For work on the same note, stick with either the file tools or the note tools. Load the amadeus-note-format skill before editing a structured note with file tools. `
+    : 'You cannot run commands or use filesystem tools in this library. ' +
+      ((vault.notes?.work?.bytes ?? 0) > VAULT_WORK_MAX_BYTES ? `${vaultWorkSizeMessage(false)} ` : '');
   return '## Amadeus notes (online)\n' +
-    `The current Amadeus library is ${name} (online). You cannot run commands or use filesystem tools in this library. ` +
+    `The current Amadeus library is ${name} (online). ` + access +
     (vault.notes && notesAllowed
-      ? 'Use only the Amadeus note tools that are available in this session to access the library. Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.'
+      ? (workRoot ? '' : 'Use only the Amadeus note tools that are available in this session to access the library. ') + 'Use amadeus_list_notes to find notes and amadeus_read_note to read them. Read a plain note in this run before overwriting it with amadeus_write_note. Notes with metadata or block anchors cannot be overwritten online.'
       : 'The note tools are unavailable for this library in this run.');
 }

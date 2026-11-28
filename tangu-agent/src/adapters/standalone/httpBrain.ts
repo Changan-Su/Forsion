@@ -1,3 +1,4 @@
+import { bindHttpAmadeusLibrary } from './httpAmadeusLibrary.js';
 /**
  * standalone 接缝②实现:CloudBrainServices over HTTP。
  * 持 forsion_token 调云端 /api/brain/*(契约对端见 server/microserver/brain-api/routes.ts)。
@@ -143,22 +144,18 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     return Object.assign(new LlmError(0, `云端 ${path} 连接失败(${e?.message || e}${body}):检查本机网络与 ${base} 的连通性`), { cause: e });
   };
   const amadeusHeaders = (token?: string) => ({ ...authHeaders(token), 'X-Amadeus-Client': 'agent' });
-  function amadeusNotes(vaultId: string, scopedHeaders?: () => Record<string, string>, signal?: AbortSignal): AmadeusNotes {
-    const scoped = !!scopedHeaders;
-    const headers = scopedHeaders ?? amadeusHeaders;
+  function amadeusNotes(vaultId: string): AmadeusNotes {
+    const headers = amadeusHeaders;
     const vaultUrl = `${base}/api/amadeus/vaults/${encodeURIComponent(vaultId)}`;
     return {
       list: async () => {
         const r = await fetch(`${vaultUrl}/tree`, {
           headers: headers(),
-          signal: reqSignal(signal),
+          signal: reqSignal(),
         });
-        if (r.status === 404 && !scoped) return []; // 旧云端无 Amadeus API → 空 vault 降级(工具报「无笔记」)
+        if (r.status === 404) return []; // 旧云端无 Amadeus API → 空 vault 降级(工具报「无笔记」)
         if (!r.ok) throw new Error(`amadeus tree ${r.status}: ${await r.text().catch(() => '')}`);
         const j: any = await r.json();
-        if (scoped && (!Array.isArray(j?.pages) || !Array.isArray(j?.files))) {
-          throw new Error('Invalid online Amadeus tree response');
-        }
         // pages=笔记(markdown 页面)路径;个别实现若省略扩展名则补 .md(页面即 .md 文件,file 端点按路径取)。
         const pages: Array<{ path: string; size: number }> = Array.isArray(j?.pages)
           ? j.pages.map((p: any) => ({ path: /\.md$/i.test(String(p)) ? String(p) : `${String(p)}.md`, size: 0 }))
@@ -172,18 +169,14 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       read: async (relPath: string) => {
         const r = await fetch(
           `${vaultUrl}/file?path=${encodeURIComponent(relPath)}`,
-          { headers: headers(), signal: reqSignal(signal) },
+          { headers: headers(), signal: reqSignal() },
         );
-        if (r.status === 404 && (!scoped || ((await r.clone().json().catch(() => null)) as { detail?: string } | null)?.detail === 'file not found')) {
+        if (r.status === 404) {
           throw new AmadeusNotFoundError(relPath);
         }
         if (!r.ok) throw new Error(`amadeus read ${r.status}: ${await r.text().catch(() => '')}`);
         const j: any = await r.json();
-        if (scoped && (typeof j?.content !== 'string' || !Number.isSafeInteger(j.seq) || j.seq < 1 ||
-            typeof j.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(j.id))) {
-          throw new Error('Invalid online Amadeus file response');
-        }
-        return { content: String(j?.content ?? ''), seq: Number(j?.seq) || 0, ...(scoped ? { fileId: j.id } : {}) };
+        return { content: String(j?.content ?? ''), seq: Number(j?.seq) || 0 };
       },
       write: async (relPath: string, content: string, opts?: { baseSeq?: number; force?: boolean; expectedFileId?: string }) => {
         if (Buffer.byteLength(content, 'utf-8') > AMADEUS_MAX_FILE_BYTES) throw new AmadeusTooLargeError(relPath);
@@ -193,9 +186,8 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
           // force=无条件覆盖时不带 baseSeq(避免陈旧票据反而触发 409);否则带乐观锁票据。
           body: JSON.stringify({ path: relPath, content,
             ...(opts?.force ? { force: true } : { baseSeq: opts?.baseSeq }),
-            ...(scoped && opts?.expectedFileId ? { expectedFileId: opts.expectedFileId } : {}),
           }),
-          signal: reqSignal(signal),
+          signal: reqSignal(),
         });
         if (r.status === 409) {
           const j: any = await r.json().catch(() => ({}));
@@ -205,40 +197,28 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         if (r.status === 404) throw new AmadeusNotFoundError(relPath);
         if (!r.ok) throw new Error(`amadeus write ${r.status}: ${await r.text().catch(() => '')}`);
         const j: any = await r.json().catch(() => null);
-        if (scoped && (!Number.isSafeInteger(j?.seq) || j.seq <= (opts?.baseSeq ?? 0))) {
-          throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
-        }
         return { seq: Number(j?.seq) || 0 };
       },
     };
   }
 
-  async function independentAmadeusLibrary(
-    ref: { vaultId: string; prefix: string }, account: string, signal?: AbortSignal,
+  async function onlineAmadeusLibrary(
+    ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal,
   ): Promise<AmadeusNotes | null> {
-    // HTTP tree/file are relative to Amadeus/. A deeper prefix belongs to a legacy library.
-    if (ref.prefix !== 'Amadeus/' || ref.vaultId === 'default' || !/^[A-Za-z0-9_-]+$/.test(ref.vaultId)) return null;
-    const headers = () => {
+    const request = (route: string, init: RequestInit = {}, bytes = 0) => {
       const token = tokenNow();
       if (forsionAccountNamespace(base, token) !== account) throw new Error('The Forsion account changed');
-      return { ...amadeusHeaders(token), 'X-Content-Caps': 'vaults' };
+      const headers = new Headers({
+        ...amadeusHeaders(token),
+        'X-Content-Caps': 'delete-guard,vaults,vault-moves',
+      });
+      if (init.body instanceof FormData) headers.delete('Content-Type');
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+      const withRun = signal && init.signal ? AbortSignal.any([signal, init.signal]) : signal ?? init.signal ?? undefined;
+      return fetch(`${base}${route}`, { ...init, headers, signal: init.signal ? withRun : reqSignal(withRun, bytes), redirect: 'error' });
     };
-    try {
-      const timeout = AbortSignal.timeout(5_000);
-      const verificationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      const r = await fetch(`${base}/api/amadeus/libraries`, { headers: headers(), signal: verificationSignal });
-      if (!r.ok) return null;
-      const response = await r.json() as { libraries?: Array<{ id: string; kind: string; vaultId: string; prefix: string; deleted?: unknown }> } | null;
-      const libraries = response?.libraries;
-      if (!Array.isArray(libraries)) return null;
-      const matches = libraries.filter((entry) => entry?.vaultId === ref.vaultId);
-      if (matches.length !== 1) return null;
-      const [entry] = matches;
-      if (entry.kind !== 'own' || entry.id !== ref.vaultId || entry.prefix !== ref.prefix || entry.deleted) return null;
-      return amadeusNotes(ref.vaultId, headers, signal);
-    } catch {
-      return null;
-    }
+    const deadline = AbortSignal.timeout(5_000);
+    return bindHttpAmadeusLibrary(ref, request, deadline);
   }
 
   const toB64 = (c: Buffer | string): string =>
@@ -763,7 +743,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     amadeus: {
       ...amadeusNotes('default'),
       accountNamespace: () => forsionAccountNamespace(base, tokenNow()),
-      library: independentAmadeusLibrary,
+      library: onlineAmadeusLibrary,
       readHumanCalendar: async () => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal() });
         // 401/403/404 = 旧云端(没这条路由、派发票没登记):worker 先于 server 上线那段窗口,退回库里的日历。422 = 文件坏了,同本机跳过

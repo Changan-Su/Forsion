@@ -171,30 +171,33 @@ describe('managed Amadeus selection', () => {
     expect(readFileSync(path.join(local, 'entry.md'), 'utf8')).toBe('local only');
     expect(requests.map(r => r.path)).toEqual([
       '/api/amadeus/libraries', `/api/amadeus/vaults/${vaultId}/tree`,
-      ...Array(3).fill(`/api/amadeus/vaults/${vaultId}/file`),
+      ...Array(2).fill(`/api/amadeus/vaults/${vaultId}/file`), '/api/amadeus/libraries', `/api/amadeus/vaults/${vaultId}/file`,
     ]);
-    expect(requests.every(r => r.caps === 'vaults')).toBe(true);
+    expect(requests.every(r => r.caps === 'delete-guard,vaults,vault-moves')).toBe(true);
     expect(requests.at(-1)?.body).toMatchObject({ baseSeq: 3, expectedFileId: cloudFileId });
   });
 
-  it('does not enable notes for the real default UUID or touch its tree or files', async () => {
+  it('opens notes for the verified default uuid using the move-aware routes', async () => {
     writeConfig({ ...ref, vaultId: defaultId, libraryId: defaultId });
     const vault = await pin();
     expect(vault.kind).toBe('online');
     const ctx = context(vault);
-    expect(visible(ctx).filter(name => noteTools.includes(name))).toEqual([]);
-    expect(visible(context(vault, 'sandbox'))).toEqual([]);
-    for (const name of noteTools) expect(await named(name).execute({ path: 'entry.md' }, ctx)).toContain('not available');
-    expect(requests.map(r => r.path)).toEqual(['/api/amadeus/libraries']);
+    expect(visible(ctx).filter(name => noteTools.includes(name))).toEqual(noteTools);
+    expect(await named('amadeus_read_note').execute({ path: 'entry.md' }, ctx)).toBe('online only');
+    expect(requests.map(r => r.path)).toEqual(['/api/amadeus/libraries', `/api/amadeus/vaults/${defaultId}/file`]);
+    expect(requests.every(r => r.caps === 'delete-guard,vaults,vault-moves')).toBe(true);
   });
 
-  it.each([
-    { vaultId: 'default', libraryId: 'default' },
-    { libraryId: `${defaultId}:Amadeus/Lab/`, vaultId: defaultId, prefix: 'Amadeus/Lab/' },
-  ])('does not attempt a request for an alias or original-location library', async (override) => {
-    writeConfig({ ...ref, ...override });
+  it('never uses the legacy default alias in a desktop selection', async () => {
+    writeConfig({ ...ref, vaultId: 'default', libraryId: 'default' });
     expect(visible(context(await pin())).filter(name => noteTools.includes(name))).toEqual([]);
     expect(requests).toEqual([]);
+  });
+
+  it('does not open an original-location library missing from the authenticated list', async () => {
+    writeConfig({ ...ref, libraryId: `${defaultId}:Amadeus/Lab/`, vaultId: defaultId, prefix: 'Amadeus/Lab/' });
+    expect(visible(context(await pin())).filter(name => noteTools.includes(name))).toEqual([]);
+    expect(requests.map(r => r.path)).toEqual(['/api/amadeus/libraries']);
   });
 
   it('does not fall back to local or default notes when the library list is unavailable', async () => {
@@ -231,7 +234,7 @@ describe('managed Amadeus selection', () => {
     expect(cloudContent).toBe('edited by someone else');
     const unknown = vi.fn(async () => Response.json({ detail: 'vault not found' }, { status: 404 }));
     vi.stubGlobal('fetch', unknown);
-    await expect(write()).rejects.toThrow('read 404');
+    await expect(write()).rejects.toThrow('http 404');
     expect(unknown).toHaveBeenCalledTimes(1);
   });
 

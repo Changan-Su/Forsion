@@ -137,6 +137,8 @@ export interface ToolContext {
    *  agentLoop 解析身份后写进来,子代理随 parentCtx 继承;另有同一份在 run 的 ALS 里(currentStandIn)。 */
   standIn?: import('../seams/runContext.js').StandInDomain;
   amadeusVault?: import('../core/amadeusVault.js').RunAmadeusVault;
+  amadeusWork?: import('../services/amadeusWorkingCopy.js').AmadeusWorkingCopy;
+  amadeusWorkAccess?: boolean;
   /** P1 · K2:这条 run 自己的来源(= remoteActivity.runCategory(input),只看引擎自写字段;loop 每 run 算一次,子代理随 parentCtx 继承)。
    *  后台进程据此打来源标签;中途被远端染色另由 effectiveRemote(ctx) 现判。 */
   runOrigin?: 'remote' | 'channel' | 'unattended' | 'local';

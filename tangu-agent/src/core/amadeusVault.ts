@@ -16,6 +16,7 @@ interface VaultSelectionSource {
   readonly managed: boolean;
   // Used only to deny stand-in access, never as an online or unknown vault's working root.
   readonly protectedRoots: readonly string[];
+  readonly registeredRoots?: readonly string[];
 }
 
 export type AmadeusVault = VaultSelectionSource & (
@@ -65,14 +66,25 @@ export function readAmadeusVault(accountNamespace?: () => string | null): Amadeu
     : null;
   const source = { protectedRoots: [...new Set([root ?? fallback, ...(explicit ? [explicit] : [])])], managed: true };
   if (lastVault !== undefined && !root) return { ...source, kind: 'none' };
+  const localRoot = (v: unknown): v is string => typeof v === 'string' && path.isAbsolute(v.trim()) && !v.includes('\0');
+  const record = raw as Record<string, unknown>;
+  const registered = record.vaults;
+  const extra = [record.localVault, record.syncVault];
+  const registryReadable = (registered === undefined || Array.isArray(registered) &&
+    registered.every(entry => entry && localRoot(entry.root))) && extra.every(v => v === undefined || localRoot(v));
+  const registeredRoots = registryReadable ? [...new Set([
+    ...source.protectedRoots, ...extra.filter(localRoot).map(p => p.trim()),
+    ...(Array.isArray(registered) ? registered.map(entry => entry.root.trim() as string) : []),
+  ])] : undefined;
+  const registeredSource = { ...source, registeredRoots };
   if (activeVault != null) {
     const ref = parseOnlineRef(activeVault);
     if (!ref) return { ...source, kind: 'none' };
-    if (ref.account === accountNamespace?.()) return { ...source, kind: 'online', ref };
+    if (ref.account === accountNamespace?.()) return { ...registeredSource, kind: 'online', ref };
   }
   // An explicit CLI root can override a known local selection, never an unreadable config or an online selection.
   const local = explicit || root;
-  return local ? { ...source, kind: 'local', root: local } : { ...source, kind: 'none' };
+  return local ? { ...registeredSource, kind: 'local', root: local } : { ...registeredSource, kind: 'none' };
 }
 
 /** Capture the selection before the network check or any other run setup. */
@@ -82,9 +94,7 @@ export function pinAmadeusVault(generation: string, brain?: AmadeusBrain): RunAm
 
 export async function verifyAmadeusNotes(vault: RunAmadeusVault, brain?: AmadeusBrain, signal?: AbortSignal): Promise<RunAmadeusVault> {
   if (vault.kind !== 'online') return vault;
-  // A real default vault can have a UUID too, so the adapter also checks the server's kind.
   const { ref } = vault;
-  if (ref.libraryId !== ref.vaultId || ref.prefix !== 'Amadeus/') return vault;
   try {
     const notes = await brain?.library?.(ref, ref.account, signal);
     return notes ? { ...vault, notes } : vault;
