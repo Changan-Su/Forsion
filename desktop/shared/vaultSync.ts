@@ -216,10 +216,13 @@ export const SYNC_RECORDS_IPC = {
 
 // ── 合成(纯函数,渲染层与单测共用)────────────────────────────────────────────
 
-/** 比较两个本机路径(去掉末尾分隔符;mac / Windows 不分大小写)。 */
+/** 比较两个本机路径(兼容 Windows 的分隔符写法，保留 POSIX 文件名内的反斜杠)。 */
 export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false
-  const norm = (p: string): string => p.normalize('NFC').replace(/[\\/]+$/, '')
+  // A forward-slash prefix alone is ambiguous with a POSIX path starting with "//".
+  const windowsAbsolute = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i
+  const windows = windowsAbsolute.test(a) || windowsAbsolute.test(b)
+  const norm = (p: string): string => (windows ? p.replace(/\\/g, '/') : p).normalize('NFC').replace(/[\\/]+$/, '')
   const x = norm(a), y = norm(b)
   return x === y || x.toLowerCase() === y.toLowerCase()
 }

@@ -197,11 +197,12 @@ void installMobileShim().then(async (ok) => {
     },
   }
 
+  // The first vault restore captures vaultSide before awaiting the bridge. Set it before
+  // boot mounts the notes views so a cold cloud restore is not discarded as a side change.
+  const { usePageStore } = await import('@/amadeus/store/pageStore')
+  usePageStore.setState({ vaultSide: side })
   await import('./mobileEntry')
   // 云端桥提示(保存冲突/仅桌面可用…)接应用 toast(web main 同款,appStore 到位后)。
   const { useApp } = await import('@/stores/appStore')
   setCloudNotify((text, isError) => useApp.getState().toast(text, isError))
-  // 胶囊滑块读 pageStore.vaultSide(与桌面同一个真源),启动时对齐一次。
-  const { usePageStore } = await import('@/amadeus/store/pageStore')
-  usePageStore.setState({ vaultSide: side })
 })

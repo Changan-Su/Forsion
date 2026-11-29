@@ -3,7 +3,7 @@
  * 用户原来那句抱怨:开着旧同步的机器,界面却显示「未开」。这里每种组合都钉住。
  */
 import { describe, expect, it } from 'vitest'
-import { composeVaultSync, type SyncFeedReport } from '../../../shared/vaultSync'
+import { composeVaultSync, sameVaultRoot, type SyncFeedReport } from '../../../shared/vaultSync'
 import type { AmadeusEntrySyncVault, AmadeusSyncStatus } from '../types'
 import { feedsOf } from './vaultSyncStore'
 import { failureText, vaultSyncWords } from './vaultSyncText'
@@ -35,6 +35,21 @@ const raw = (over: Partial<Parameters<typeof feedsOf>[0]> = {}): Parameters<type
 const view = (feeds: SyncFeedReport[], vault: { root: string | null; side: 'local' | 'cloud' } = LOCAL, now = 10_000) => composeVaultSync(feeds, vault, now)
 
 describe('only the old folder / entry sync is on (the reported machine)', () => {
+  it('uses the old entry status when Windows reports the same root with different separators', () => {
+    const entry = { ...entryVault, vaultRoot: 'C:\\Users\\user\\Notes' }
+    const feeds = feedsOf(raw({
+      legacy: { ['legacy:entry:' + entry.vaultRoot]: status({ binding: entry.vaultRoot }) },
+      entryVaults: [entry],
+      content: contentOff,
+    }))
+    const result = view(feeds, { side: 'local', root: 'c:/Users/user/Notes/' })
+    expect(result.state).toBe('synced')
+    expect(result.scope).toEqual({ kind: 'items', count: 6 })
+    expect(sameVaultRoot('\\\\server\\share\\Notes', '//server/share/notes/')).toBe(true)
+    expect(sameVaultRoot('/notes/example\\drafts', '/notes/example/drafts')).toBe(false)
+    expect(sameVaultRoot('//notes/example\\drafts', '//notes/example/drafts')).toBe(false)
+  })
+
   const legacy = {
     'legacy:mirror': status(),
     [`legacy:entry:${ROOT}`]: status({
