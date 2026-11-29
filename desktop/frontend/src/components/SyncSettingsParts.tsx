@@ -3,22 +3,63 @@
  * 同步记录、Extend 停用 / 读不出时的说明、接手卡(V10,面板顶上用)。数据与动作一律经 sync/v2/client.ts。
  */
 import { useEffect, useState } from 'react'
-import { AlertCircle, Cloud, FileText, History, RefreshCw } from 'lucide-react'
+import { AlertCircle, Cloud, FileText, History, Info, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import { formatDateTime, formatTime } from '../format/time'
 import { useSyncRecords } from '../sync/useSyncRecords'
 import { recordSummary, failureText } from '../sync/vaultSyncText'
 import { openSyncRecords } from '../sync/SyncRecordList'
+import { bytesText } from '../sync/VaultSyncPanel'
 import { vaultSync } from '../sync/v2/client'
 import { syncErrorText } from '../sync/v2/errors'
-import type { Cadence, HeldRef, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
+import type { Cadence, HeldRef, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import './syncSettingsMessages'
 
 const MB = 1024 * 1024
 const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
 const folderName = (root: string): string => root.split(/[\\/]/).filter(Boolean).pop() ?? root
+
+/** ⑦A，紧跟默认库「云端笔记」那行。退役账只给汇总数。 */
+export function MirrorRetireNotice({ retire, retry }: { retire: MirrorRetireView; retry: () => Promise<void> }) {
+  const { t } = useI18n()
+  const [busy, setBusy] = useState(false)
+  const { pending, unconfirmedBytes } = retire
+
+  if (retire.phase === 'done') {
+    if (typeof unconfirmedBytes !== 'number' || !Number.isSafeInteger(unconfirmedBytes) || unconfirmedBytes <= 0) return null
+    return (
+      <div className="ssync-held ssync-mirror-retire" data-ssync-mirror-retire="archived" role="status">
+        <div className="ssync-held-head">
+          <Info size={14} aria-hidden="true" />
+          <span>{t(retire.dirRetiredInPlace ? 'ssync.mirrorRetire.inPlace' : 'ssync.mirrorRetire.archive', { size: bytesText(unconfirmedBytes) })}</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (typeof pending !== 'number' || !Number.isSafeInteger(pending) || pending <= 0) return null
+  const runAgain = async (): Promise<void> => {
+    setBusy(true)
+    try {
+      await retry()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="ssync-held ssync-mirror-retire" data-ssync-mirror-retire="pending">
+      <div className="ssync-held-head">
+        <TriangleAlert size={14} aria-hidden="true" />
+        <span role="status">{t(pending === 1 ? 'ssync.mirrorRetire.pendingOne' : 'ssync.mirrorRetire.pending', { n: pending })}</span>
+        <button type="button" className="btn sm" disabled={busy} onClick={() => void runAgain()}>
+          {t('ssync.mirrorRetire.retry')}
+        </button>
+      </div>
+    </div>
+  )
+}
 
 /** 页底汇总卡(方案 V9b,3B 的内容 + 2B 的主按钮):四格 + 太大,不一样的前几篇,三颗按钮。 */
 export function SummaryCard({ name, preview, busy, kind, added, dest, remote, onApply, onCancel }: {
