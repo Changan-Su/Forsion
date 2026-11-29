@@ -216,15 +216,22 @@ export const SYNC_RECORDS_IPC = {
 
 // ── 合成(纯函数,渲染层与单测共用)────────────────────────────────────────────
 
-/** 比较两个本机路径(兼容 Windows 的分隔符写法，保留 POSIX 文件名内的反斜杠)。 */
-export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined): boolean {
+/** 路径拼写不足以判断目录是否区分大小写。历史记录查询可以沿用原有的 POSIX 比较。 */
+export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined, { caseFoldPosix = false } = {}): boolean {
   if (!a || !b) return false
   // A forward-slash prefix alone is ambiguous with a POSIX path starting with "//".
   const windowsAbsolute = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i
-  const windows = windowsAbsolute.test(a) || windowsAbsolute.test(b)
-  const norm = (p: string): string => (windows ? p.replace(/\\/g, '/') : p).normalize('NFC').replace(/[\\/]+$/, '')
-  const x = norm(a), y = norm(b)
-  return x === y || x.toLowerCase() === y.toLowerCase()
+  const aWindows = windowsAbsolute.test(a), bWindows = windowsAbsolute.test(b)
+  if (aWindows || bWindows) {
+    if ((!aWindows && !a.startsWith('//')) || (!bWindows && !b.startsWith('//'))) return false
+    const windowsRoot = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+      .replace(/^(?:\/\/\?\/)?[a-z]:/i, (drive) => drive.toLowerCase())
+    return windowsRoot(a) === windowsRoot(b)
+  }
+  const posixRoot = (p: string) => caseFoldPosix
+    ? p.normalize('NFC').replace(/[\\/]+$/, '').toLowerCase()
+    : p.replace(/\/+$/, '')
+  return posixRoot(a) === posixRoot(b)
 }
 
 /** 这个 feed 算不算进 `vault` 那一行。 */

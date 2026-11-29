@@ -37,17 +37,36 @@ const view = (feeds: SyncFeedReport[], vault: { root: string | null; side: 'loca
 describe('only the old folder / entry sync is on (the reported machine)', () => {
   it('uses the old entry status when Windows reports the same root with different separators', () => {
     const entry = { ...entryVault, vaultRoot: 'C:\\Users\\user\\Notes' }
+    const binding = 'C:/Users/user/Notes'
     const feeds = feedsOf(raw({
-      legacy: { ['legacy:entry:' + entry.vaultRoot]: status({ binding: entry.vaultRoot }) },
+      legacy: { ['legacy:entry:' + binding]: status({ binding }) },
       entryVaults: [entry],
       content: contentOff,
     }))
     const result = view(feeds, { side: 'local', root: 'c:/Users/user/Notes/' })
     expect(result.state).toBe('synced')
     expect(result.scope).toEqual({ kind: 'items', count: 6 })
-    expect(sameVaultRoot('\\\\server\\share\\Notes', '//server/share/notes/')).toBe(true)
+    expect(result.feeds.map((feed) => feed.id)).toEqual(['legacy:entry:' + binding])
+    expect(sameVaultRoot('\\\\server\\share\\Notes', '//server/share/Notes/')).toBe(true)
+    expect(sameVaultRoot('\\\\?\\C:\\Work\\Notes', '\\\\?\\c:\\Work\\Notes')).toBe(true)
     expect(sameVaultRoot('/notes/example\\drafts', '/notes/example/drafts')).toBe(false)
     expect(sameVaultRoot('//notes/example\\drafts', '//notes/example/drafts')).toBe(false)
+    expect(sameVaultRoot('//notes/Notes', '//notes/notes', { caseFoldPosix: true })).toBe(true)
+  })
+
+  it('prefers the exact status when Windows reports two spellings of one entry', () => {
+    const entry = { ...entryVault, vaultRoot: 'C:/Work/Notes' }
+    const alternate = 'C:\\Work\\Notes'
+    const feeds = feedsOf(raw({
+      legacy: {
+        ['legacy:entry:' + alternate]: status({ binding: alternate, state: 'offline' }),
+        ['legacy:entry:' + entry.vaultRoot]: status({ binding: entry.vaultRoot }),
+      },
+      entryVaults: [entry],
+    }))
+    const result = view(feeds, { side: 'local', root: entry.vaultRoot })
+    expect(result.state).toBe('synced')
+    expect(result.feeds.map((feed) => feed.id)).toEqual(['legacy:entry:' + entry.vaultRoot])
   })
 
   const legacy = {

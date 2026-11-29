@@ -1,5 +1,6 @@
 // 智库同步第 2 步 U 包的纯函数:两层回复的拆法、v2 feed 与旧条目 feed 的去重、范围计算、模式判定、入口状态、错误码文案。
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { composeVaultSync } from '../../../../shared/vaultSync'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, normalizeReply } from './client'
 import { isPlaceholderReview, v2Feed, v2Roots } from './feed'
 import { isDesktopExtendOff, isLegacySync, modeFrom, modeFromStatus, setSyncMode, useSyncMode } from './mode'
@@ -8,6 +9,8 @@ import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeIt
 import { entrySyncState } from './entries'
 import { K4_CODES, syncErrorText } from './errors'
 import { feedsOf } from '../vaultSyncStore'
+import { syncNow } from '../vaultSyncActions'
+import type { AmadeusSyncStatus } from '../../types'
 import { CREATE_CANDIDATE, VAULT_SYNC_CHANNELS as CH, type BindingScope, type VaultSyncStatus } from './types'
 import { translate } from '../../i18n'
 
@@ -19,6 +22,10 @@ const binding = (over: Partial<SB> = {}): SB => ({
   scope: { mode: 'all' },
   status: { phase: 'idle', lastSyncAt: 1, pendingChanges: 0, held: 0, deletesPending: 0, failures: 0 },
   ...over,
+})
+const legacyStatus = (binding: string): AmadeusSyncStatus => ({
+  binding, enabled: true, state: 'idle', lastSyncAt: 1, pending: 0, conflicts: 0, skipped: [],
+  error: null, pendingDeletions: 0, held: [],
 })
 
 describe('normalizeReply(两层信封)', () => {
@@ -82,6 +89,60 @@ describe('v2 feed', () => {
       v2: { mode: 'full', bindings: [binding()] },
     })
     expect(feeds.map((f) => f.id)).toEqual(['vault:b1'])
+  })
+
+  it.each([
+    {
+      name: 'a paused Windows binding and its old entry', bindingRoot: 'C:/Work/Notes', currentRoot: 'C:/Work/Notes',
+      oldRoot: 'C:\\Work\\Notes', reportedRoot: 'C:\\Work\\Notes', phase: 'paused', state: 'paused', ids: ['vault:b1'],
+    },
+    {
+      name: 'a paused UNC binding reported by the old engine in another spelling', bindingRoot: '//server/share/Notes', currentRoot: '//server/share/Notes',
+      oldRoot: '//server/share\\Notes', reportedRoot: '\\\\server\\share\\Notes', phase: 'paused', state: 'paused', ids: ['vault:b1'],
+    },
+    {
+      name: 'another Windows directory with different case', bindingRoot: 'C:\\Work\\Notes', currentRoot: 'C:/Work/notes',
+      oldRoot: 'C:\\Work\\Notes', reportedRoot: null, phase: 'idle', state: 'off', ids: [],
+    },
+  ] as const)('does not dispatch sync for $name', async ({ bindingRoot, currentRoot, oldRoot, reportedRoot, phase, state, ids }) => {
+    const v2 = binding({ root: bindingRoot, status: { ...binding().status, phase } })
+    const feeds = feedsOf({
+      legacy: reportedRoot ? { ['legacy:entry:' + reportedRoot]: legacyStatus(reportedRoot) } : {},
+      content: null, remote: null, pinnedRoot: null,
+      entryVaults: [{ vaultRoot: oldRoot, cloudName: 'Notes', entries: [{ path: 'A.md', kind: 'page' }] }],
+      v2: { mode: 'full', bindings: [v2] },
+    })
+    const view = composeVaultSync(feeds, { root: currentRoot, side: 'local' }, 10_000)
+    const legacyRun = vi.fn(async () => {})
+    const cloudInvoke = vi.fn(async (_channel: string) => ({ ok: false, error: 'unavailable' }))
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { amadeusSync: { syncNow: legacyRun }, tangu: { cloudInvoke } })
+    try {
+      await syncNow(view.feeds)
+      expect(cloudInvoke.mock.calls.some(([channel]) => channel === CH.run)).toBe(false)
+      expect(legacyRun).not.toHaveBeenCalled()
+      expect(view.state).toBe(state)
+      expect(view.feeds.map((feed) => feed.id)).toEqual(ids)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps a separate POSIX registration when v2 owns a differently cased root', () => {
+    const oldRoot = '/vault/notes'
+    const v2 = binding({ root: '/vault/Notes', status: { ...binding().status, phase: 'paused' } })
+    const feeds = feedsOf({
+      legacy: { ['legacy:entry:' + oldRoot]: legacyStatus(oldRoot) },
+      content: null, remote: null, pinnedRoot: null,
+      entryVaults: [{ vaultRoot: oldRoot, cloudName: 'Notes', entries: [{ path: 'A.md', kind: 'page' }] }],
+      v2: { mode: 'full', bindings: [v2] },
+    })
+    expect(composeVaultSync(feeds, { root: oldRoot, side: 'local' }, 10_000).feeds.map((feed) => feed.id))
+      .toEqual(['legacy:entry:' + oldRoot])
+    expect(composeVaultSync(feeds, { root: v2.root, side: 'local' }, 10_000).feeds.map((feed) => feed.id))
+      .toEqual(['vault:b1'])
   })
 })
 

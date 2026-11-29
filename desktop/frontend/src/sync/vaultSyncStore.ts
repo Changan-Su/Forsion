@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import { composeVaultSync, type SyncFeedReport, type VaultSyncView } from '../../../shared/vaultSync'
+import { composeVaultSync, sameVaultRoot, type SyncFeedReport, type VaultSyncView } from '../../../shared/vaultSync'
 import { ensureEntrySyncSubscribed, useEntrySync } from '../stores/entrySyncStore'
 import type { AmadeusEntrySyncVault, AmadeusSyncStatus, RemoteSyncState } from '../types'
 import { amadeus } from '@amadeus/api'
@@ -50,15 +50,29 @@ export function feedsOf(raw: Pick<VaultSyncRaw, 'legacy' | 'entryVaults' | 'cont
   const statuses = Object.values(raw.legacy)
   const hasOwn = statuses.some((s) => typeof s.ownPendingDeletions === 'number')
   // v2 接手了的根:旧条目同步不再为它起来(契约 §3.8 A0),注册表里留着的那条不再算 —— 否则它的「同步开着」会盖过 v2 的「已同步」
-  const taken = v2Roots(raw.v2 ?? null)
+  const taken = [...v2Roots(raw.v2 ?? null)]
+  const isTaken = (root: string) => taken.some((v) => sameVaultRoot(v, root))
+  const takenEntries = new Set<AmadeusEntrySyncVault>()
+  const reportedEntries = new Map<AmadeusEntrySyncVault, AmadeusSyncStatus>()
   for (const s of statuses) {
-    // 注册表里已经没有的条目同步(关掉了):它最后那条状态不再算
-    if (s.binding && !raw.entryVaults.some((v) => v.vaultRoot === s.binding)) continue
-    if (s.binding && taken.has(s.binding)) continue
-    out.push(legacyFeed(s, { entryVaults: raw.entryVaults, carriesTotalDeletions: !hasOwn && legacyFeedId(s) === 'legacy:mirror' }))
+    if (!s.binding) {
+      out.push(legacyFeed(s, { carriesTotalDeletions: !hasOwn && legacyFeedId(s) === 'legacy:mirror' }))
+      continue
+    }
+    const entry = raw.entryVaults.find((v) => v.vaultRoot === s.binding) ??
+      raw.entryVaults.find((v) => sameVaultRoot(v.vaultRoot, s.binding))
+    if (!entry) continue
+    // An engine's explicit UNC spelling can establish ownership when the registry spelling is ambiguous.
+    if (isTaken(s.binding)) takenEntries.add(entry)
+    if (!reportedEntries.has(entry) || entry.vaultRoot === s.binding) reportedEntries.set(entry, s)
   }
   const mirror = raw.legacy['legacy:mirror'] ?? null
-  for (const v of raw.entryVaults) if (!raw.legacy[`legacy:entry:${v.vaultRoot}`] && v.entries.length && !taken.has(v.vaultRoot)) out.push(assumedEntryFeed(v, mirror))
+  for (const entry of raw.entryVaults) {
+    if (takenEntries.has(entry) || isTaken(entry.vaultRoot)) continue
+    const reported = reportedEntries.get(entry)
+    if (reported) out.push(legacyFeed(reported, { entry, carriesTotalDeletions: false }))
+    else if (entry.entries.length) out.push(assumedEntryFeed(entry, mirror))
+  }
   out.push(...v2Feeds(raw.v2 ?? null))
   if (raw.content) out.push(...contentFeeds(raw.content, { pinnedRoot: raw.pinnedRoot, signedIn: raw.content.session !== false }))
   else if (raw.contentAssumed) out.push(assumedContentFeed(raw.pinnedRoot))
