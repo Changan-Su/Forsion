@@ -408,7 +408,9 @@ async function main() {
     const requestsWithAuth = []
     win.on('request', (request) => { if (request.headers().authorization) requestsWithAuth.push(true) })
     await openMenu()
-    await win.locator('.ctx-menu button[aria-label="Notes"]').click()
+    // 落盘桩只回 bindingId，没在后续状态里发布 Notes 的本机绑定或库映射。
+    // 本机目录已登记，台架未模拟首轮完成，所以同名的在线库仍可打开。
+    await win.locator('.ctx-vault-menu button[aria-label="Notes"]:has(> svg.lucide-cloud)').click()
     await win.locator('[data-online-vault-notice]').first().waitFor()
     await win.waitForFunction(() => document.querySelector('.amx-tree .amx-online-status')?.textContent === '在线 · 已保存')
     await win.waitForFunction(() => document.querySelector('.amx-editor')?.textContent.includes('Online fixture'))
