@@ -22,6 +22,11 @@ const setProgress = (progress: Progress | null) => useOnlineLanding.setState({ p
 const ROUND_POLL_MS = 1_000
 const ROUND_WAIT_MS = 120_000 // Use the step34 P-20 verification ceiling for the round wait.
 const MAX_ROUND_REQUESTS = 2
+// Extend excludes these bindings before starting an engine. Engine errors such as offline can retry.
+const ROUND_START_BLOCKERS: ReadonlySet<string> = new Set([
+  'root_missing', 'root_renamed', 'double_engine',
+  'vault_moving', 'vault_moved_duplicate', 'move_in_progress', 'cloud_deleted',
+])
 
 const matches = (binding: LandingBinding, ref: OnlineVaultRef): boolean =>
   binding.target.kind === 'penzor' && binding.target.vaultId === ref.vaultId && binding.target.prefix === ref.prefix &&
@@ -78,7 +83,8 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     if (!current()) return
     const data = await vaultSync.get()
     if (!current() || !data.ok || data.value.mode !== 'full') return undefined
-    return data.value.bindings.find((b) => b.id === attempt.id && b.root === attempt.root && matches(b, ref))
+    const binding = data.value.bindings.find((b) => b.id === attempt.id && b.root === attempt.root && matches(b, ref))
+    if (binding && !ROUND_START_BLOCKERS.has(binding.status?.reason ?? '')) return binding
   }
   setProgress({ ...attempt, checking: true, result: before?.result })
   const unlock = holdInteraction()
@@ -94,6 +100,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     if (!seal || !current()) return
     const sealed = seal
     result = { ...result, hidden: sealed.hidden }
+    if (sealed.hidden.length || sealed.uncertain.length) return
     const after = await waitForLandingRound(sealed.sealedAt, async () => {
       const binding = await readBinding()
       if (binding && binding.generation === first.generation) return binding
