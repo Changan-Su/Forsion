@@ -149,7 +149,7 @@ it('F5 declines a retry before sealing when the local root has disappeared', asy
     ...base, lastRound: null, status: { ...base.status, phase: 'error', reason: 'root_missing' },
   }) })
   useOnlineLanding.setState({ progress: { ref, id: base.id, root, checking: false,
-    result: { ready: false, mismatches: ['Note.md'], hidden: [] },
+    result: { ready: false, unverified: false, mismatches: ['Note.md'], hidden: [] },
   } })
 
   retryOnlineLanding()
@@ -158,7 +158,7 @@ it('F5 declines a retry before sealing when the local root has disappeared', asy
   expect(fake.run).not.toHaveBeenCalled()
   expect(fake.unlock).toHaveBeenCalledOnce()
   expect(fake.page.getState().onlineVault).toBe(ref)
-  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden: [] } })
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, unverified: true, mismatches: [], hidden: [] } })
 })
 
 it.each([
@@ -183,7 +183,7 @@ it.each([
   expect(fake.hash).not.toHaveBeenCalled()
   expect(fake.switchFromOnline).not.toHaveBeenCalled()
   expect(fake.page.getState().onlineVault).toBe(ref)
-  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden: [] } })
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, unverified: true, mismatches: [], hidden: [] } })
 })
 
 it.each(['fetch failed', 'default_scope_unavailable'] as const)('F5 still requests a round after a recoverable engine error (%s)', async (error) => {
@@ -201,11 +201,11 @@ it.each(['fetch failed', 'default_scope_unavailable'] as const)('F5 still reques
 })
 
 it.each([
-  { title: 'hidden paths', hidden: ['.cache/state'], uncertain: [] },
-  { title: 'uncertain writes', hidden: [], uncertain: ['Note.md'] },
-])('F5 releases immediately when the seal reports $title', async ({ hidden, uncertain }) => {
+  { title: 'uncertain writes', hidden: [] },
+  { title: 'uncertain writes and dot paths', hidden: ['.cache/state'] },
+])('F5 releases immediately when the seal reports $title', async ({ hidden }) => {
   mockExtendRun()
-  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden, uncertain })
+  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden, uncertain: ['Note.md'] })
 
   trackOnlineDownload(ref, base.id, root)
   await vi.advanceTimersByTimeAsync(0)
@@ -216,7 +216,7 @@ it.each([
   expect(fake.hash).not.toHaveBeenCalled()
   expect(fake.switchFromOnline).not.toHaveBeenCalled()
   expect(fake.page.getState().onlineVault).toBe(ref)
-  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden } })
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, unverified: true, mismatches: [], hidden } })
 })
 
 it.each(['closed', 'paused'] as const)('F5 releases the seal without cutting over if Extend stays %s', async (state) => {
@@ -343,22 +343,30 @@ it('review 8 drops a failed check only when a valid full status confirms the bin
   expect(fake.seal).toHaveBeenCalledOnce()
 })
 
-it('preserves the known dot paths if the round itself cannot be verified', async () => {
-  vi.useFakeTimers()
-  fake.page.setState({ onlineVault: ref })
-  fake.raw.setState({ v2: status(completed) })
+it('F5 releases immediately with only dot paths and reports no other verification failure', async () => {
+  mockExtendRun()
   fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden: ['.settings'], uncertain: [] })
-  fake.get.mockResolvedValue({ ok: true, value: status({ ...beforeSeal, status: { ...base.status, phase: 'checking' } }) })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.get).toHaveBeenCalledOnce()
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({
+    checking: false, result: { ready: false, unverified: false, mismatches: [], hidden: ['.settings'] },
+  })
+})
+
+it('F5 reports an unverified result when the round request fails without dot paths', async () => {
+  mockExtendRun()
   fake.run.mockResolvedValue({ ok: false, error: 'failed' })
   trackOnlineDownload(ref, base.id, root)
   await vi.advanceTimersByTimeAsync(0)
-  expect(useOnlineLanding.getState().progress?.checking).toBe(true)
-  expect(fake.run).not.toHaveBeenCalled()
-
-  fake.get.mockResolvedValue({ ok: true, value: status(beforeSeal) })
-  await vi.advanceTimersByTimeAsync(1_000)
   expect(useOnlineLanding.getState().progress).toMatchObject({
-    checking: false, result: { ready: false, unverified: true, mismatches: [], hidden: ['.settings'] },
+    checking: false, result: { ready: false, unverified: true, mismatches: [], hidden: [] },
   })
   expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
   expect(fake.hash).not.toHaveBeenCalled()

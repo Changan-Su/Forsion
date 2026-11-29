@@ -99,8 +99,10 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     seal = await local.onlineLandingSeal(ref)
     if (!seal || !current()) return
     const sealed = seal
-    result = { ...result, hidden: sealed.hidden }
-    if (sealed.hidden.length || sealed.uncertain.length) return
+    if (sealed.hidden.length || sealed.uncertain.length) {
+      result = { ...result, hidden: sealed.hidden, unverified: sealed.uncertain.length > 0 }
+      return
+    }
     const after = await waitForLandingRound(sealed.sealedAt, async () => {
       const binding = await readBinding()
       if (binding && binding.generation === first.generation) return binding

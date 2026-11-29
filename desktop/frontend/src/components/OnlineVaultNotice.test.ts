@@ -19,10 +19,17 @@ vi.mock('../sync/v2/openSyncSettings', () => ({}))
 vi.mock('../stores/appStore', () => ({}))
 vi.mock('./DownloadVaultDialog', () => ({ DownloadVaultDialog: () => null }))
 
-it('F5 puts mismatches and the dot-path count below the online notice and wires the approved retry action', async () => {
+it.each([
+  {
+    title: 'the dot-path count alongside mismatches', mismatches: ['Work/Note.md'],
+    mismatchCopy: '落盘下完了，还有 1 篇和云端对不上：Work/Note.md。对上以后自动换成这台的那份；在这之前照旧在线打开。',
+  },
+  { title: 'only the dot-path count', mismatches: [], mismatchCopy: '' },
+])('F5 shows $title and wires the retry action', async ({ mismatches, mismatchCopy }) => {
   const ref: OnlineVaultRef = { kind: 'online', account: 'fixture', libraryId: 'notes', vaultId: 'notes', name: 'Notes', prefix: 'Amadeus/' }
+  retry.mockClear()
   state.onlineVault = ref
-  state.progress = { ref, checking: false, result: { ready: false, unverified: false, mismatches: ['Work/Note.md'], hidden: ['.cache/state'] } }
+  state.progress = { ref, checking: false, result: { ready: false, unverified: false, mismatches, hidden: ['.cache/state'] } }
   const node = document.createElement('div')
   document.body.append(node)
   const root = createRoot(node)
@@ -33,8 +40,9 @@ it('F5 puts mismatches and the dot-path count below the online notice and wires 
     await act(async () => root.render(createElement(HostLocaleProvider, null, createElement(OnlineVaultNotice))))
     const notice = node.querySelector('[data-online-vault-notice]')!
     const status = notice.querySelector('[role=status]')!
-    expect(status.textContent).toContain('落盘下完了，还有 1 篇和云端对不上：Work/Note.md。')
-    expect(status.querySelector('.amx-online-hidden')?.textContent).toBe('另有 1 个以点开头的文件不同步')
+    const dotPathCopy = '另有 1 个以点开头的文件不同步'
+    expect(status.textContent).toBe(mismatchCopy + dotPathCopy)
+    expect(status.querySelector('.amx-online-hidden')?.textContent).toBe(dotPathCopy)
     expect(status.textContent).not.toContain('.cache/state')
     const button = notice.querySelector('button')!
     expect(button.textContent).toBe('再核对一次')
