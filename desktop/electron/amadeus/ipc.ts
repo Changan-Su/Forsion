@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
 import { installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -20,7 +20,7 @@ export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
 import { vaultRel } from './fs/vaultRel'
-import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
+import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, parseOnlineVaultRef, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
 import { registerVaultCreateIpc } from './vaultCreate'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { defaultWorkspaceDir, forsionHomeDir, isDevMode, tanguDataDir } from '../forsionHome'
@@ -177,7 +177,8 @@ return () => { offTangu?.() }
 
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
-export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null): {
+export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
+  canCommitLanding?: (e: Electron.IpcMainInvokeEvent, id: unknown, ref: OnlineVaultRef) => boolean): {
   getVaultRoot: () => string | null
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
@@ -338,15 +339,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 本地侧换库:校验 → 记清单、钉同步库(vaultList.ts)→ 等在途写落盘 → 换根。
    *  ⚠️ 等写的循环退出到 activateRoot 里的 setRoot 之间不许有 await:否则旧窗口的写能在空档里通过根校验,
    *  读的是旧库、落盘时根已换成新库(Codex 评审 P0)。setRoot 之后旧窗口的写一律被 handle() 的根校验拒掉。 */
-  const switchLocalVault = async (root: string): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
+  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; canCommit(): boolean }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
     if (isManagedCloudVault(root)) throw new Error('cloud-vault-forbidden')
     if (!(await fs.stat(root).then((s) => s.isDirectory(), () => false))) throw new Error('vault-missing')
     // 切本机库 = 不再恢复在线库:和 switchPatch 同一次落盘清掉 activeVault(H3 定稿第 2 节)
     const physicalRoot = await fs.realpath(root)
     const leftOnline = await updateLocalVaultConfig((cfg) => {
-      adoptVaultCreation(physicalRoot)
+      if (landing && !vaultList(normalizeLocal(cfg, isManagedCloudVault)).some((v) => samePath(v.root, root))) throw new Error('vault-not-listed')
       Object.assign(cfg, switchPatch(normalizeLocal(cfg, isManagedCloudVault), root))
-    })
+    }, undefined, landing)
+    adoptVaultCreation(physicalRoot)
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     // 换完根再广播:别的窗口收到就 restoreVault(true),拿到的得是新根
     try { return await activateRoot(root, true) } finally { if (leftOnline) notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null }) } // 同步跑到 vault.setRoot
@@ -368,10 +370,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return root ? switchLocalVault(root) : null
   })
 
-  handle(IPC.switchVault, async (_e, root: unknown) => {
+  handle(IPC.switchVault, async (e, root: unknown, rawLanding?: { id?: unknown; ref?: unknown }) => {
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (!listed) throw new Error('vault-not-listed')
-    return switchLocalVault(listed.root)
+    if (rawLanding === undefined) return switchLocalVault(listed.root)
+    const ref = parseOnlineVaultRef(rawLanding?.ref)
+    if (!ref || !canCommitLanding) throw new Error('vault-scope-changed')
+    const canCommit = () => canCommitLanding(e as Electron.IpcMainInvokeEvent, rawLanding.id, ref)
+    if (!canCommit()) throw new Error('vault-scope-changed')
+    return switchLocalVault(listed.root, { ref, canCommit })
   })
 
   // 新建 = <工作区>/Vaults/<名>;同名文件夹已在就报错,不悄悄并进别人的文件夹。
@@ -386,7 +393,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return switchLocalVault(root)
   })
 
-  const adoptVaultCreation = registerVaultCreateIpc(ipcMain, getWindow, getSettingsWindow)
+  const adoptVaultCreation = registerVaultCreateIpc(ipcMain, getWindow, getSettingsWindow, async (root) => {
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+    if (samePath(vault.getRoot() ?? undefined, root)) {
+      watcher.stop()
+      vault.setRoot(null)
+    }
+  })
 
   // 清单 / 移出 / 显示不绑根:别的窗口还停在旧库时也要能看菜单。
   const listVaultRows = async (fields: VaultFields) => {

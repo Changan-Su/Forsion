@@ -2602,6 +2602,13 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
   font-size: var(--ui-font-meta);
 }
 .amx-online-notice > svg { flex: none; }
+.amx-online-copy { min-inline-size: 0; overflow-wrap: anywhere; }
+.amx-online-copy small { display: block; color: var(--text-3); font-size: var(--ui-font-meta); }
+.amx-online-notice[data-landing-review] { align-items: flex-start; }
+.amx-online-notice[data-landing-review] > svg { margin-block-start: 2px; }
+.amx-online-mismatch { color: var(--warning); }
+.amx-online-hidden { display: block; }
+
 .amx-online-notice > button {
   flex: none;
   margin-inline-start: auto;

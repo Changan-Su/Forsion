@@ -1,3 +1,4 @@
+import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 /** 非活动侧(Local↔Cloud 另一侧)的日历只读源:主进程递归读另一侧根下 .db → parseDb → 合成只读 AggDb。
  *  与 useAgentCalDbs 同为「外部只读日历源」,刻意不并进 dbAggregateStore(那是活动侧全库聚合)。
  *  只读:另一侧事件不可编辑/删除/拖拽,要改切到那一侧。经典表(rows 有值)才纳入——笔记视图的行在
@@ -10,24 +11,30 @@ import { usePageStore } from '../amadeus/store/pageStore'
 
 interface OtherSideState {
   dbs: AggDb[]
-  /** 上一次拉完(成功、失败、宿主没有这条接缝都算)对应的是哪一侧哪个库(otherSideKey);null = 还没拉过。
+  /** 上一次读到结果(或确认无此能力)对应的是哪一侧哪个库(otherSideKey);null = 还没拉过。
    *  和当前的对不上 = dbs 还是别的库的 / 还没到:日历来源定色据此等它到齐,也不把别的库的来源记到这个库名下。 */
   loadedFor: string | null
   refresh(): Promise<void>
 }
 
 /** 「此刻是哪一侧哪个库」:另一侧的日历按它重拉。 */
-export const otherSideKey = (): string => { const s = usePageStore.getState(); return `${s.vaultSide}:${s.vaultRoot}` }
+export const otherSideKey = (): string => vaultScopeKey(usePageStore.getState())
 
 export const useOtherSideCal = create<OtherSideState>((set) => ({
   dbs: [],
   loadedFor: null,
   async refresh() {
-    const loadedFor = otherSideKey()
+    const state = usePageStore.getState()
+    const loadedFor = vaultScopeKey(state)
+    const kind = vaultKindOf(state)
     const api = window.amadeusSync
-    if (!api?.otherSideCalDbs) { set({ loadedFor }); return } // web/移动或旧 preload:优雅缺位
+    if (!api?.otherSideCalDbs || kind === 'online' || kind === 'shared') {
+      set({ dbs: [], loadedFor })
+      return
+    }
     try {
       const res = await api.otherSideCalDbs()
+      if (loadedFor !== otherSideKey()) return
       if (!res) {
         set({ dbs: [], loadedFor })
         return
@@ -54,13 +61,11 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
         if (firstDateCol(agg)) dbs.push(agg) // 有日期列才算日历源
       }
       set({ dbs, loadedFor })
-    } catch {
-      set({ dbs: [], loadedFor })
-    }
+    } catch { /* The previous scoped snapshot is kept until a read succeeds. */ }
   },
 }))
 
-/** 拉一次,之后活动侧根 / 侧切(vaultRoot / vaultSide 变)时重拉;返回退订。
+/** 拉一次,之后库根或类型改变时重拉;返回退订。
  *  日历视图(useOtherVaultCalDbs)与插件接缝 ctx.calendar(pluginCalendar.ts)共用。 */
 export function watchOtherSideCal(): () => void {
   const key = otherSideKey
@@ -74,9 +79,11 @@ export function watchOtherSideCal(): () => void {
   })
 }
 
-/** 非活动侧只读日历库。挂载即拉;活动侧根/侧切(vaultRoot/vaultSide 变)时重拉。 */
+/** 非活动侧只读日历库。挂载即拉;库根或类型改变时重拉。 */
+const EMPTY_DBS: AggDb[] = []
 export function useOtherVaultCalDbs(): AggDb[] {
-  const dbs = useOtherSideCal((s) => s.dbs)
+  const scope = usePageStore(vaultScopeKey)
+  const dbs = useOtherSideCal((s) => s.loadedFor === scope ? s.dbs : EMPTY_DBS)
   useEffect(watchOtherSideCal, [])
   return dbs
 }

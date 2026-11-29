@@ -1,3 +1,4 @@
+import { ONLINE_LANDING_IPC as LANDING } from '@amadeus-shared/onlineLanding'
 // The only bridge between the sandboxed renderer and the main process.
 // Exposes a minimal, typed `window.amadeusLocal` surface — no raw ipcRenderer, no Node.
 // 渲染层的 window.amadeus 是 frontend amadeus/bridgeShell.ts 装的转发壳,转发到这里(智库同步第 3 步 U3a):
@@ -40,7 +41,7 @@ const api: AmadeusApi = {
   restoreVault: (reuseActive?: boolean) => ipcRenderer.invoke(IPC.restoreVault, reuseActive),
   listVaults: () => ipcRenderer.invoke(IPC.listVaults),
   listVaultsForMenu: () => ipcRenderer.invoke(IPC.listVaultsForMenu),
-  switchVault: (root) => ipcRenderer.invoke(IPC.switchVault, root),
+  switchVault: (root, landing) => landing ? ipcRenderer.invoke(IPC.switchVault, root, landing) : ipcRenderer.invoke(IPC.switchVault, root),
   createVault: (name) => ipcRenderer.invoke(IPC.createVault, name),
   vaultCreate: (args) => folderInvoke({ kind: 'create', args }),
   vaultSyncActions: () => {
@@ -50,6 +51,14 @@ const api: AmadeusApi = {
   vaultDefaultParent: () => folderInvoke({ kind: 'parent' }),
   vaultEnsureDefaultParent: () => folderInvoke({ kind: 'ensureParent' }),
   vaultRollback: (operationId) => folderInvoke({ kind: 'rollback', operationId }),
+  onlineLandingTrack: (download) => ipcRenderer.invoke(LANDING.track, download),
+  onOnlineLandingTracked: (cb) => subscribe(LANDING.tracked, cb),
+  onlineLandingMounted: (ref) => ipcRenderer.invoke(LANDING.mounted, ref),
+  onlineLandingSeal: (ref) => ipcRenderer.invoke(LANDING.seal, ref),
+  onlineLandingRelease: (id) => ipcRenderer.invoke(LANDING.release, id),
+  onlineLandingPrepared: (id, ok) => ipcRenderer.invoke(LANDING.prepared, id, ok),
+  onOnlineLandingPrepare: (cb) => subscribe(LANDING.prepare, cb),
+  onOnlineLandingReleased: (cb) => subscribe(LANDING.released, cb),
   vaultFileHashes: (root, paths) => ipcRenderer.invoke(VAULT_CREATE_IPC.hashes, root, paths),
   moveSyncVaultPin: (root, check) => folderInvoke({ kind: 'movePin', root, check }),
   forgetVault: (root) => ipcRenderer.invoke(IPC.forgetVault, root),

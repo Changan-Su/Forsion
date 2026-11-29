@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import { holdInteraction } from './interactionLock'
 
@@ -31,7 +32,7 @@ export function installAccountTransition(): () => void {
       if (request !== version || disposed) return
       const current = usePageStore.getState()
       if (current.vaultRoot !== previous.vaultRoot || current.onlineVault !== previous.onlineVault) throw new Error('vault-scope-changed')
-      prepared = { cloud: current.vaultSide === 'cloud', online: current.onlineVault ?? null }
+      prepared = { cloud: vaultKindOf(current) !== 'local', online: current.onlineVault ?? null }
     } catch (error) {
       if (request === version) release()
       throw error

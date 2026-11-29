@@ -364,7 +364,7 @@ const sameLastVault = (a: unknown, b: unknown): boolean => {
 type ActiveVaultMode = 'auto' | 'drop' | 'keep'
 
 /** 回这一次是否清掉了一个在线库。 */
-async function persistConfig(snapshot: Partial<AmadeusConfig>, accountId: string | null, mode: ActiveVaultMode = 'auto', base?: StoredConfig): Promise<boolean> {
+async function persistConfig(snapshot: Partial<AmadeusConfig>, accountId: string | null, mode: ActiveVaultMode = 'auto', base?: StoredConfig, canCommit?: () => boolean): Promise<boolean> {
   const stored = base ?? await writeBase()
   const { cloudSync, entrySync, cloudAccountId: _owner, ...local } = snapshot
   const next: StoredConfig = { ...stored, ...local }
@@ -380,12 +380,7 @@ async function persistConfig(snapshot: Partial<AmadeusConfig>, accountId: string
       ...('entrySync' in snapshot ? { entrySync } : {}),
     } }
   }
-  const file = configFile()
-  await fs.mkdir(path.dirname(file), { recursive: true })
-  const tmp = `${file}.tmp-${process.pid}`
-  await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
-  await fs.rename(tmp, file)
-  commitCache(next)
+  if (!(await replaceStored(next, canCommit))) throw new Error('vault-scope-changed')
   if (drop || mode === 'drop' || (mode === 'auto' && !sameLastVault(next.lastVault, stored.lastVault))) selectionVersion++
   return drop
 }
@@ -612,11 +607,51 @@ async function replaceStored(out: StoredConfig, canCommit?: () => boolean): Prom
 }
 
 /** 停止落盘前释放指定的旧钉子。先拿旧远程同步的封口锁,再进配置队列:在途同步也会读配置。 */
-export async function moveSyncVaultPin(expectedRoot: string, check?: import('../../shared/amadeus/vaultCreate').VaultPinCheck): Promise<'moved' | 'unchanged' | 'local-vault-unavailable' | 'legacy-remotesync-not-paused'> {
+export async function moveSyncVaultPin(
+  expectedRoot: string,
+  check?: import('../../shared/amadeus/vaultCreate').VaultPinCheck,
+  isOnline?: () => boolean,
+): Promise<import('../../shared/amadeus/vaultCreate').MoveVaultPinResult> {
   const { withUnusedLegacyRemoteSync } = await import('../remotesyncIpc')
-  return withUnusedLegacyRemoteSync(() => {
+  const move = (guarded: boolean) => {
     const work = writes.then(async () => {
       const disk = await storedConfigStrict()
+      const online = check?.online
+      if (online) {
+        if (!validVaultRegistry(disk) || !samePath(disk.localVault, expectedRoot)) return 'local-vault-unavailable' as const
+        if (disk.syncVault !== undefined && (typeof disk.syncVault !== 'string' || !path.isAbsolute(disk.syncVault))) {
+          throw new Error('amadeus-config-malformed')
+        }
+        const movingPin = disk.syncVault === undefined || samePath(disk.syncVault, expectedRoot)
+        if (movingPin && !guarded) return 'legacy-guard-needed' as const
+        const nextRoot = check.nextRoot
+        const next = nextRoot ? disk.vaults?.find((v) => samePath(v.root, nextRoot) && !samePath(v.root, expectedRoot)) : undefined
+        if (nextRoot && (!next || !(await fs.stat(next.root)).isDirectory())) return 'local-vault-unavailable' as const
+        const saved = readSelectedRef(disk.activeVault)
+        const account = currentCloudAccountId()
+        const stillOnline = () => !!account && currentCloudAccountId() === account && !!saved &&
+          saved.account === cloudAccountNamespace(account) && saved.vaultId === online.vaultId &&
+          saved.libraryId === online.libraryId && saved.prefix === online.prefix && isOnline?.() === true
+        if (check.checkOnly) return 'moved' as const
+        if (!stillOnline()) return 'local-vault-unavailable' as const
+        const out = { ...disk }
+        // Keep the previous registration until the caller runs forgetVault.
+        if (!out.vaults?.some((v) => samePath(v.root, expectedRoot))) out.vaults = [...(out.vaults ?? []), { root: expectedRoot }]
+        if (next) out.localVault = next.root
+        else delete out.localVault
+        if (samePath(out.lastVault, expectedRoot)) {
+          if (next) out.lastVault = next.root
+          else delete out.lastVault
+          if (next?.lastPage !== undefined) out.lastPage = next.lastPage
+          else delete out.lastPage
+        }
+        if (movingPin) {
+          if (next) out.syncVault = next.root
+          else delete out.syncVault
+        }
+        return await replaceStored(out, stillOnline) ? 'moved' as const : 'local-vault-unavailable' as const
+      }
+
       // A first switch away from the implicit pin makes it explicit.
       const pinned = disk.syncVault === undefined && check?.nextRoot && samePath(disk.localVault, expectedRoot)
         ? disk.localVault : disk.syncVault
@@ -633,7 +668,12 @@ export async function moveSyncVaultPin(expectedRoot: string, check?: import('../
     })
     writes = work.then(() => {}, () => {})
     return work
-  })
+  }
+  // Parking a different local root leaves an explicit pin on the very same directory.
+  const outcome = check?.online ? await move(false) : 'legacy-guard-needed'
+  if (outcome !== 'legacy-guard-needed') return outcome
+  const guarded = await withUnusedLegacyRemoteSync(() => move(true))
+  return guarded === 'legacy-guard-needed' ? 'legacy-remotesync-not-paused' : guarded
 }
 
 /** Registry operations use the latest disk config and preserve all other fields. */
@@ -739,14 +779,18 @@ export function quarantineCorruptConfig(): Promise<string | null> {
 }
 
 /** 本机侧换库:update(switchPatch)和清 activeVault 同一次落盘(用户切回本机库 = 下次不再恢复在线库)。回是否清掉了一个在线库。 */
-export function updateLocalVaultConfig(update: (config: AmadeusConfig) => void, accountId = currentCloudAccountId()): Promise<boolean> {
+export function updateLocalVaultConfig(
+  update: (config: AmadeusConfig) => void, accountId = currentCloudAccountId(),
+  landing?: { ref: OnlineVaultRef; canCommit(): boolean },
+): Promise<boolean> {
   const work = writes.then(async () => {
     await settleLoading()
     const disk = await storedConfigStrict() // 读不了就抛、不换库:不拿空底稿盖掉清单和账号配置
     if (!validVaultRegistry(disk)) throw new Error('amadeus-config-malformed')
     const config = configFrom(disk, accountId)
     update(config)
-    return persistConfig(config, accountId, 'drop', disk) // 广播由调用方在换完根以后发
+    if (landing && !isDeepStrictEqual(readSelectedRef(disk.activeVault), landing.ref)) throw new Error('vault-scope-changed')
+    return persistConfig(config, accountId, 'drop', disk, landing?.canCommit) // 广播由调用方在换完根以后发
   })
   writes = work.then(() => {}, () => {})
   return work

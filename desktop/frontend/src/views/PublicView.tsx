@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 共享与发布总览 —— 集中管理用户共享、发布和收到的内容：
  *   1. Amadeus 协作共享的页面（window.amadeusCollab.listAllShares → pageShares，含 30 天内已到期的）
  *   2. 别人共享给我的页面（sharedWithMe），可退出
@@ -314,8 +315,8 @@ export function PublicView(_: ViewProps) {
           useApp.getState().toast(t('publicview.pageMoved'))
           return
         }
-        const { vaultRoot, vaultSide } = usePageStore.getState()
-        const target = localPath ?? viewPath ?? localPathFor(useEntrySync.getState().vaults, vaultRoot, vaultSide, path)
+        const state = usePageStore.getState()
+        const target = localPath ?? viewPath ?? localPathFor(useEntrySync.getState().vaults, state.vaultRoot, vaultKindOf(state), path)
         const { resolveDeepLink } = await import('../deepLinkInstall')
         await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
         if ((localPath && !isMountedLegacyMirror(mirrorRoot)) || !target || !(await resolveDeepLink({ kind: 'note', ref: target, params: {} }, mirrorRoot || undefined))) useApp.getState().toast(t('publicview.pageMoved'))

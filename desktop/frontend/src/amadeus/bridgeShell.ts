@@ -22,7 +22,7 @@ const subscriptions = new Set<PropertyKey>([
 // These operate on application data or the local vault registry. Vault content APIs never fall through.
 const localOnly = new Set<PropertyKey>([
   'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
-  'vaultCreate', 'vaultRollback', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
+  'vaultCreate', 'vaultRollback', 'vaultFileHashes', 'onlineLandingTrack', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
   'readPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'openPluginsFolder',
   'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
 ])

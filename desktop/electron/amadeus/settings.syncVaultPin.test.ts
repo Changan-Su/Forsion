@@ -3,7 +3,7 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
+const env = vi.hoisted(() => ({ root: '', creds: {} as { cloudUrl?: string; token?: string }, handlers: new Map<string, (...args: any[]) => any>() }))
 vi.mock('electron', () => ({
   app: { getPath: () => env.root },
   ipcMain: { handle: (channel: string, handler: (...args: any[]) => any) => env.handlers.set(channel, handler) },
@@ -11,7 +11,7 @@ vi.mock('electron', () => ({
   shell: {},
 }))
 vi.mock('../forsionHome', () => ({ isDevMode: () => false, forsionHomeDir: () => env.root, defaultWorkspaceDir: () => env.root }))
-vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
+vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => env.creds }))
 
 const configFile = () => join(env.root, 'amadeus-config.json')
 const readBytes = () => fs.readFile(configFile(), 'utf8')
@@ -25,6 +25,7 @@ const config = () => ({
 beforeEach(async () => {
   vi.resetModules()
   env.handlers.clear()
+  env.creds = {}
   env.root = await fs.mkdtemp(join(tmpdir(), 'amadeus-pin-'))
   await fs.mkdir(pinned())
   await fs.mkdir(local())
@@ -230,4 +231,30 @@ it('preflights the implicit pin against a prospective local root without writing
   await fs.writeFile(join(env.root, 'remotesync.json'), JSON.stringify({ backend: 'folder' }))
   expect(await moveSyncVaultPin(pinned(), { checkOnly: true, nextRoot: local() })).toBe('legacy-remotesync-not-paused')
   expect(await readBytes()).toBe(initial)
+})
+
+it.each([false, true])('F7 parks the current root online (alternate local root %s)', async (withFallback) => {
+  const { legacyRemoteSync } = await import('../remotesyncIpc')
+  const { cloudAccountNamespace, currentCloudAccountId, moveSyncVaultPin } = await import('./settings')
+  env.creds = {
+    cloudUrl: 'https://example.invalid',
+    token: 'header.' + Buffer.from(JSON.stringify({ userId: 'fixture' })).toString('base64url') + '.signature',
+  }
+  const online = { libraryId: 'vault-a', vaultId: 'vault-a', prefix: 'Amadeus/' }
+  const activeVault = { ...online, kind: 'online', account: cloudAccountNamespace(currentCloudAccountId()), name: 'Notes' }
+  const base = { ...config(), syncVault: undefined, localVault: pinned(), lastVault: pinned(), activeVault,
+    vaults: withFallback ? config().vaults : [{ root: pinned() }] }
+  await fs.writeFile(configFile(), JSON.stringify(base))
+  await legacyRemoteSync.touch()
+  const options = { online, ...(withFallback ? { nextRoot: local() } : {}) }
+  const before = await readBytes()
+  expect(await moveSyncVaultPin(pinned(), { ...options, checkOnly: true })).toBe('moved')
+  expect(await moveSyncVaultPin(pinned(), { ...options, checkOnly: false }, () => false)).toBe('local-vault-unavailable')
+  expect(await readBytes()).toBe(before)
+  expect(await moveSyncVaultPin(pinned(), { ...options, checkOnly: false }, () => true)).toBe('moved')
+  const after = JSON.parse(await readBytes())
+  expect(after.activeVault).toEqual(activeVault)
+  expect(after.vaults).toEqual(base.vaults)
+  if (withFallback) expect(after).toMatchObject({ localVault: local(), lastVault: local(), syncVault: local() })
+  else expect(['localVault', 'lastVault', 'syncVault'].filter((key) => key in after)).toEqual([])
 })

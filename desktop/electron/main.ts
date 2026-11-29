@@ -153,6 +153,8 @@ import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
+import { createOnlineLandingHost } from './amadeus/onlineLanding'
+import { cloudAccountNamespace } from './amadeus/settings'
 import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
@@ -1275,6 +1277,17 @@ const activeVaultHost = createActiveVaultHost({
   focusMain: () => showMainWindow(),
   accountId: () => currentAmadeusAccountId(),
   broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
+})
+const onlineLandingHost = createOnlineLandingHost({
+  trusted: isTrustedSender,
+  main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+  opened: () => activeVaultHost.onlineOpened(),
+  account: () => {
+    const account = currentAmadeusAccountId()
+    return account ? cloudAccountNamespace(account) : null
+  },
+  // Tangu's HTTP working-copy writer bypasses the desktop relay and has no library-wide barrier.
+  canSeal: () => !PRODUCT.agentBackend,
 })
 let unitHostCloudUrl = DEFAULT_CLOUD_URL
 let unitHostPairing: { unitId: string; secret: string } | null = null
@@ -3965,13 +3978,14 @@ app.whenReady().then(async () => {
       .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
+    onlineLandingHost.register(ipcMain)
     const host: CloudHost = {
       getCloud: async () => {
         const stored = await loadConfig()
         const creds = loadTanguCreds()
         return { base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
-      handle: (channel, fn) => { ipcMain.handle(channel, fn); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+      handle: (channel, fn) => { ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -6509,7 +6523,7 @@ app.whenReady().then(async () => {
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
   const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
-    floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null)
+    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost.canCommit)
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace

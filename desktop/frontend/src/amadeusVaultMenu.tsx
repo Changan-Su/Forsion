@@ -133,7 +133,7 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
       { label: t(isMac() ? 'vaultMenu.reveal' : 'vaultMenu.revealOther'), icon: <FolderSearch size={14} />, disabled: !row.exists, run: () => void amadeus.revealVault?.(row.root) },
       { label: t('vaultMenu.forget'), icon: <ListX size={14} />, disabled: degraded || row.current || row.pinned, run: () => void amadeus.forgetVault?.(row.root) },
       ...(!degraded && full && auth?.loggedIn === true && actions?.unbind && canManageLocal && amadeus.moveSyncVaultPin && binding?.target.kind === 'penzor' ? [
-        { label: t('landing.stop'), icon: <FolderX size={14} />, run: () => setStopping({ binding, blocked: stopLocalPlan(rows, row.root, vaultRoot).blocked }) },
+        { label: t('landing.stop'), icon: <FolderX size={14} />, run: () => setStopping({ binding, blocked: stopLocalPlan(rows, row.root, vaultRoot).blocked && !(canOpenOnline && vaultRoot === row.root) }) },
       ] : []),
       ...(!degraded && full && actions?.create && !binding && row.exists && auth?.loggedIn === true ? [
         { label: t('landing.uploadMenu'), icon: <Cloud size={14} />, run: () => openSyncSettings({ root: row.root, intent: 'start' }) },

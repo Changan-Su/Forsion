@@ -510,8 +510,16 @@ function SyncSettingsFull({ data, reload, focus, legacy }: { data: VaultSyncGet;
     const p = pending
     setPending(null)
     // 成功不另起一行提示:行里的状态就会变成「同步中…」,提示留着反倒在同步完以后还挂着
-    if (r.ok) say(p.root, null)
-    else {
+    if (r.ok) {
+      say(p.root, null)
+      const candidate = p.target.kind === 'penzor' ? p.target.candidate : undefined
+      const libraryId = candidate?.kind === 'own' ? candidate.vaultId
+        : candidate?.kind === 'legacy' ? `${candidate.vaultId}:${candidate.prefix}` : null
+      const bindingId = r.value && ('bindingId' in r.value ? r.value.bindingId : r.value.id)
+      if (p.downloadCompare && libraryId && bindingId) {
+        void amadeus.onlineLandingTrack?.({ libraryId, bindingId, root: p.root }).catch(() => {})
+      }
+    } else {
       const text = crossKindError(p, r.error, t, withHolder(dataRef.current, r.inUseBy, r.uncovered))
       say(p.root, k4 ? `${text} ${t('ssync.err.moveHalf')}` : text)
     }

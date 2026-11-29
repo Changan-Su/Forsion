@@ -6,6 +6,7 @@ import { useI18n } from '../i18n'
 import { vaultSync } from '../sync/v2/client'
 import { downloadPreviewFocus, openSyncSettings } from '../sync/v2/openSyncSettings'
 import type { DownloadLibrary } from '../sync/v2/download'
+import { retryOnlineLanding, useOnlineLanding } from '../sync/v2/onlineLandingSwitch'
 import { folderHost } from '../sync/v2/vaultSurfaces'
 import { useApp } from '../stores/appStore'
 import { windowKind } from '../windowKind'
@@ -14,6 +15,7 @@ import './vaultLandingMessages'
 
 export function OnlineVaultNotice() {
   const ref = usePageStore((s) => s.onlineVault)
+  const progress = useOnlineLanding((s) => s.progress?.ref === ref ? s.progress : null)
   const { t } = useI18n()
   const [download, setDownload] = useState<DownloadLibrary | null>(null)
   if (!ref) return null
@@ -27,10 +29,23 @@ export function OnlineVaultNotice() {
     else useApp.getState().toast(t('landing.err.failed'), true)
   }
   return (
-    <div className="amx-doc amx-online-notice" data-online-vault-notice="">
+    <div className="amx-doc amx-online-notice" data-online-vault-notice="" data-landing-review={progress?.result ? true : undefined}>
       <Cloud size={15} aria-hidden="true" />
-      <span>{t('landing.onlineNotice')}</span>
-      {canDownload && <button type="button" disabled={isDefault} title={isDefault ? t('landing.err.default_unsupported') : undefined}
+      <span className="amx-online-copy">
+        {t('landing.onlineNotice')}
+        {progress?.result && <small data-online-landing-result="" role="status">
+          {progress.result.mismatches.length ? <>
+            <span className="amx-online-mismatch">{t('landing.downloadMismatchCount', { n: progress.result.mismatches.length })}</span>
+            {t('landing.downloadMismatchPaths', { list: progress.result.mismatches.join(t('landing.pathSeparator')) })}
+          </> : t('landing.downloadUnverified')}
+          {progress.result.hidden.length > 0 && <span className="amx-online-hidden">{t('landing.downloadHidden', {
+            list: progress.result.hidden.join(t('landing.pathSeparator')),
+          })}</span>}
+        </small>}
+      </span>
+      {progress?.result ? <button type="button" disabled={progress.checking} onClick={retryOnlineLanding}>
+        {t('landing.downloadCheckAgain')}
+      </button> : canDownload && <button type="button" disabled={isDefault || progress?.checking} title={isDefault ? t('landing.err.default_unsupported') : undefined}
         onClick={() => void open()}>{t('landing.download')}</button>}
       {download?.id === ref.libraryId && <DownloadVaultDialog library={download} onClose={() => setDownload(null)}
         onPreview={(preview) => openSyncSettings(downloadPreviewFocus(preview))} />}

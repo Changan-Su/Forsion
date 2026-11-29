@@ -1,3 +1,4 @@
+import { sameOnlineLibrary } from '@amadeus-shared/onlineLanding'
 import { resetAssetUrlBuilder } from '@amadeus-shared/assets'
 import { onlineVaultRoot, type AmadeusApi, type OnlineVaultRef, type VaultInfo } from '@amadeus-shared/ipc'
 import { createCloudAmadeusBridge } from '../../../../web/src/amadeus/cloudBridge'
@@ -128,11 +129,14 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
   const unlock = holdInteraction()
   let release: (() => void) | undefined
   let replaced = false
+  let registered = false
   try {
     await flushAllScopes(true)
     release = shell.hold()
     await shell.drain()
     if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
+    await local.onlineLandingMounted?.(ref)
+    registered = true
     shell.replace(candidate.bridge)
     replaced = true
     if (main()) {
@@ -151,6 +155,7 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
   } catch (error) {
     if (current !== candidate) {
       candidate.ctrl.abort()
+      if (registered) await local.onlineLandingMounted?.(previous?.ref ?? null).catch(() => {})
       if (replaced) {
         shell.replace(previous?.bridge ?? local)
         if (main()) await local.onlineOpened?.(previous?.ref ?? null).catch(() => {})
@@ -164,16 +169,18 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
 }
 
 type LocalAction = (api: AmadeusApi) => Promise<VaultInfo | null>
-async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'expired' = 'strict', mirror?: true | string): Promise<string | null> {
+async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'expired' = 'strict', mirror?: true | string, expected?: OnlineVaultRef): Promise<string | null> {
   const shell = getBridgeShell(window)!
   const local = shell.local
   const unlock = holdInteraction()
   let release: (() => void) | undefined
   try {
+    if (expected && current?.ref !== expected) return null
     if (flush === 'expired') await flushAllScopes(true, { retainOnlineDb: true })
     else if (flush === 'strict') await flushAllScopes(true)
     release = shell.hold()
     await shell.drain()
+    if (expected && current?.ref !== expected) return null
     const info = await action(local)
     if (!info) return null
     refreshDocuments()
@@ -181,6 +188,7 @@ async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'ex
     const previous = current
     current = null
     previous?.ctrl.abort()
+    await local.onlineLandingMounted?.(null).catch(() => {})
     resetAssetUrlBuilder()
     if (main()) await local.onlineOpened?.(null)
     release()
@@ -193,8 +201,15 @@ async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'ex
   }
 }
 
-export function switchFromOnline(action: LocalAction): Promise<string | null> {
-  return enqueue(() => installLocal(action))
+export function switchFromOnline(action: LocalAction, expected?: OnlineVaultRef): Promise<string | null> {
+  return enqueue(() => installLocal(action, 'strict', undefined, expected))
+}
+
+/** openOnline acknowledges persistence before the renderer finishes mounting the new tree. */
+export async function waitForDesktopOnlineMount(target: Pick<OnlineVaultRef, 'vaultId' | 'libraryId' | 'prefix'>): Promise<boolean> {
+  await queue
+  const ref = store().onlineVault
+  return ref?.libraryId === target.libraryId && ref.vaultId === target.vaultId && ref.prefix === target.prefix
 }
 
 export function switchToLegacyMirror(): Promise<string | null> {
@@ -244,6 +259,25 @@ export async function startDesktopOnlineVault(): Promise<void> {
       if (current && store().vaultRoot) await store().refreshStructure()
     }).catch(() => {})
   })
+  const holds = new Map<string, () => void>()
+  local.onOnlineLandingReleased?.((id) => {
+    holds.get(id)?.()
+    holds.delete(id)
+  })
+  local.onOnlineLandingPrepare?.(({ id, ref }) => {
+    if (!sameOnlineLibrary(current?.ref, ref)) {
+      void local.onlineLandingPrepared?.(id, false).catch(() => {})
+      return
+    }
+    holds.set(id, holdInteraction())
+    void flushAllScopes(true).then(() => shell.drain()).then(
+      () => local.onlineLandingPrepared?.(id, sameOnlineLibrary(current?.ref, ref)),
+      () => local.onlineLandingPrepared?.(id, false),
+    ).catch(() => {
+      holds.get(id)?.()
+      holds.delete(id)
+    })
+  })
   const capable = !!(window.tangu?.onCloudVaultEvent && window.tangu?.cloudInvoke && local.onlineOpened && local.activeVaultSet && local.onOpenOnline)
   local.onActiveVaultChanged?.(({ ref, legacyMirrorRoot }) => {
     // The main window performs every online open itself. A delayed echo must not reopen a former vault.
@@ -269,6 +303,18 @@ export async function startDesktopOnlineVault(): Promise<void> {
       })
     })
     local.onlineCapable?.()
+    // Bring up the app-wide monitor once, even when no editor is visible.
+    if (local.onlineLandingSeal) {
+      const monitor = import('../sync/v2/onlineLandingSwitch')
+      void monitor.then(({ startOnlineLandingMonitor }) => startOnlineLandingMonitor()).catch(() => {})
+      local.onOnlineLandingTracked?.(({ ref, bindingId, root }) => {
+        void monitor.then(({ trackOnlineDownload }) => {
+          const actual = store().onlineVault
+          if (actual && sameOnlineLibrary(actual, ref)) trackOnlineDownload(actual, bindingId, root)
+        }).catch(() => {})
+      })
+    }
+
   }
   await enqueue(async () => {
     const generation = changeGeneration

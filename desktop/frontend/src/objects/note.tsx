@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * 库内文件这类对象(LCL 对象层第一期,正典:仓根 docs/ToBeImproved/LCL对象动作统一方案_2026-11-07)。
  *
@@ -128,8 +129,8 @@ const exists = (p: string): boolean => {
 /** 删除 / 读状态用哪份 store:「⋯」带着本面板的 scope(place.container),树上用门面(活动面板)。 */
 const storeOf = (cx: ObjectContext) => (cx.place.container ? () => pageStoreFor(cx.place.container!).getState() : () => usePageStore.getState())
 const desktopOnline = (): boolean => !!usePageStore.getState().onlineVault
-const vaultSideLocal = (): boolean => usePageStore.getState().vaultSide === 'local'
-const canEntrySync = (): boolean => typeof window !== 'undefined' && !!window.amadeusSync?.entrySyncEnable && vaultSideLocal()
+const isLocalVault = (): boolean => vaultKindOf(usePageStore.getState()) === 'local'
+const canEntrySync = (): boolean => typeof window !== 'undefined' && !!window.amadeusSync?.entrySyncEnable && isLocalVault()
 const synced = (p: string): boolean => isSyncedEntry(usePageStore.getState().vaultRoot, p)
 const inNoteMore = (cx: ObjectContext): boolean => cx.place.kind === 'note-more'
 
@@ -237,7 +238,7 @@ export function installNoteObject(): void {
     title: ([r]) => (isFullSyncNow() ? entryLabel(entrySyncState(usePageStore.getState().vaultRoot, r.id), 'page')
       : translate(synced(r.id) ? 'amxv.menu.cloudSyncOff' : 'amxv.menu.cloudSyncOn')),
     on: ([r]) => (isFullSyncNow() ? !!entrySyncState(usePageStore.getState().vaultRoot, r.id) : synced(r.id)),
-    when: ([r]) => fileKind(r.id) === 'page' && (isFullSyncNow() ? vaultSideLocal() : isLegacySync() && canEntrySync()),
+    when: ([r]) => fileKind(r.id) === 'page' && (isFullSyncNow() ? isLocalVault() : isLegacySync() && canEntrySync()),
     run: ([r]) => {
       if (isFullSyncNow()) { runEntry(r.id, 'page'); return }
       if (synced(r.id)) void window.amadeusSync?.entrySyncDisable?.(r.id)

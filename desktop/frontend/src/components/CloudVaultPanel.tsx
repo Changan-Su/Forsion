@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * 网页 / 手机的在线智库入口，以及桌面镜像侧沿用的切库面板。
  * 共享和发布的管理都在「共享与发布」总览页,每页的成员和链接在分享卡片(ShareCard)里。
@@ -97,7 +98,7 @@ export function OnlineVaultSwitcher({ collab, vaultRoot, fallbackName, mobile, o
     try {
       await flushAllScopes(true)
       const state = usePageStore.getState()
-      if (window.amadeusCollab !== collab || state.vaultSide !== 'cloud' || state.vaultRoot !== vaultRoot) return
+      if (window.amadeusCollab !== collab || vaultKindOf(state) === 'local' || vaultKindOf(state) === 'shared' || state.vaultRoot !== vaultRoot) return
       if (collab.switchLibrary) collab.switchLibrary(row.id)
       else collab.switchVault(row.id)
       close()

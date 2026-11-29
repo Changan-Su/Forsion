@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 import { createContext, useContext } from 'react'
 import { create, useStore } from 'zustand'
 import type { FocusPlace } from '../blocks/registry'
@@ -258,6 +259,7 @@ interface PageState {
   onlineVault: OnlineVaultRef | null
   /** 胶囊滑块所在侧:local=用户自选 vault,cloud=云镜像目录(仅桌面;web/mobile 恒 local)。 */
   vaultSide: 'local' | 'cloud'
+  vaultSurface?: 'local' | 'online' | 'shared'
   pages: string[]
   folders: string[]
   /** Non-page files (attachments/.db/…), vault-relative — shown in the vault tree. */
@@ -611,6 +613,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     invalidateVaultRestore()
     set({
       onlineVault,
+      vaultSurface: undefined,
       vaultSide: side,
       vaultRoot: info.root,
       pages: info.pages,
@@ -636,6 +639,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
   return {
     vaultRoot: null,
     onlineVault: null,
+    vaultSurface: undefined,
     vaultSide: 'local',
     pages: [],
     folders: [],
@@ -776,8 +780,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 迟到的结果整份作废,不进店、不 loadPage(经桥代理会落到**现在**那座桥上,本地桥读不到就建空文件,Codex 评审 P1)。
       const gen = ++restoreGen
       const rootAtStart = get().vaultRoot
-      const sideAtStart = get().vaultSide
-      const stale = (): boolean => gen !== restoreGen || get().vaultRoot !== rootAtStart || get().vaultSide !== sideAtStart
+      const kindAtStart = vaultKindOf(get())
+      const stale = (): boolean => gen !== restoreGen || get().vaultRoot !== rootAtStart || vaultKindOf(get()) !== kindAtStart
       set({ vaultLoading: true })
       try {
         const info = await amadeus.restoreVault(opts?.attachOnly)
@@ -801,7 +805,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
         // 用户在这期间自己点开了别的就不顶掉他:v3 导航会推进 loadSeq(loadPage 一进门就 ++,这次启动读该拿到的号是
         // mySeq;等完不是它 = 错误是用户那次的),v4 打开笔记只改 activeNotePath(noteOf 前后比)。
         // 库已装上,stale() 比的是开库前的根,这里改按装上的根判。
-        const moved = (): boolean => gen !== restoreGen || get().vaultRoot !== info.root || get().vaultSide !== sideAtStart
+        const kindMounted = vaultKindOf(get())
+        const moved = (): boolean => gen !== restoreGen || get().vaultRoot !== info.root || vaultKindOf(get()) !== kindMounted
         const noteAt = noteOf(get())
         const mySeq = loadSeq + 1
         await get().loadPage(target)
@@ -2069,10 +2074,10 @@ export function setActivePageScope(id: string): void {
 // **仓库级**(vault 根、页面/文件/文件夹清单、页面图标)全局只有一份真相,必须在面板间镜像:
 // 新面板的 store 生下来是空的,不同步的话它里面的 [[ 补全没有候选、双链全判成未解析(红链)。
 // vaultRestoreFailed 也是仓库级:restoreVault 写进当时的活动面板,ensureAmadeusReady 的重试读的是重试那刻的活动面板(11-09 台架实测两者不同)。
-const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'onlineVault', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
+const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'vaultSurface', 'onlineVault', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
 type VaultSlice = Pick<PageState, (typeof VAULT_KEYS)[number]>
 const vaultSlice = (s: PageState): VaultSlice =>
-  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, onlineVault: s.onlineVault, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
+  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, vaultSurface: s.vaultSurface, onlineVault: s.onlineVault, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
 
 /**
  * 换库(切本地/云端、换根)、改名、移动前:**所有面板**的待存内容先在旧根 / 旧路径落盘。
@@ -2124,7 +2129,7 @@ export async function holdLegacyForReplace(path: string) {
 
 export function isMountedLegacyMirror(root: string | null | void): root is string {
   const state = usePageStore.getState()
-  return !!root && state.vaultRoot === root && state.vaultSide === 'cloud' && !state.onlineVault
+  return !!root && state.vaultRoot === root && vaultKindOf(state) === 'legacy-mirror'
 }
 
 export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: boolean }): Promise<void> {

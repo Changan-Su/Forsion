@@ -1,3 +1,4 @@
+import type { OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
@@ -880,7 +881,7 @@ export interface AmadeusApi {
   /** Local vault list (optional: web / mobile hosts have one vault). */
   listVaults?(): Promise<LocalVaultRow[]>
   /** Open a listed local vault; throws when the folder is gone. */
-  switchVault?(root: string): Promise<VaultInfo>
+  switchVault?(root: string, landing?: { id: string; ref: OnlineVaultRef }): Promise<VaultInfo>
   /** Create `<workspace>/Vaults/<name>` and open it; throws on a bad name or an existing folder. */
   createVault?(name: string): Promise<VaultInfo>
   /** Drop a row from the list (files stay). False for the open vault or the sync vault. */
@@ -893,6 +894,14 @@ export interface AmadeusApi {
   vaultFileHashes?(root: string, paths: string[]): Promise<string[]>
   moveSyncVaultPin?(root: string, check?: import('./vaultCreate').VaultPinCheck): Promise<import('./vaultCreate').MoveVaultPinResult>
   forgetVault?(root: string): Promise<boolean>
+  onlineLandingTrack?(download: OnlineLandingDownload): Promise<void>
+  onOnlineLandingTracked?(callback: (download: OnlineLandingDownload & { ref: OnlineVaultRef }) => void): () => void
+  onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<void>
+  onlineLandingSeal?(ref: OnlineVaultRef): Promise<OnlineLandingSeal | null>
+  onlineLandingRelease?(id: string): Promise<void>
+  onlineLandingPrepared?(id: string, ok: boolean): Promise<void>
+  onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void
+  onOnlineLandingReleased?(callback: (id: string) => void): () => void
   revealVault?(root: string): Promise<void>
   /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */
   activeVaultGet?(forRestore?: true): Promise<ActiveVaultRead>

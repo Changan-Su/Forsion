@@ -105,7 +105,13 @@ export function DownloadVaultDialog({ library, onClose, onPreview, onStarted }: 
       inFlight.current = false
       setBusy(false)
     }
-    if (result.kind === 'started') { refreshVaultSync(); onClose(); onStarted?.(); return }
+    if (result.kind === 'started') {
+      void amadeus.onlineLandingTrack?.({ libraryId: library.id, bindingId: result.bindingId, root: result.root }).catch(() => {})
+      refreshVaultSync()
+      onClose()
+      onStarted?.()
+      return
+    }
     if (result.kind === 'needs_preview') { onClose(); onPreview(result.preview, name); return }
     setRunResult(result)
     if (result.kind === 'blocked') setCheck(result.state)

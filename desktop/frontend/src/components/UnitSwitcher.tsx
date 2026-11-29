@@ -1,3 +1,4 @@
+import { vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * Forsion Unit 切换器(Ribbon 命令区常驻件,仅真桌面)。吸收原「本地 | 云端」胶囊(VaultSideSwitch
  * 桌面分支):胶囊显示当前面,Ribbon 折叠态只显图标。
@@ -555,7 +556,7 @@ export function runUnitRoute(r: UnitRoute): void {
   const remote = useUnitRemote.getState()
   if (r.kind === 'side') {
     remote.hide() // 从设备页切回本机(target 保留 = webview 保活,再切回去免重载)
-    if (r.side === 'cloud' || (window.amadeusSync && usePageStore.getState().vaultSide !== r.side)) {
+    if (r.side === 'cloud' || ((window.amadeusSync || window.amadeusLocal) && vaultRouteSide(usePageStore.getState()) !== r.side)) {
       void usePageStore.getState().switchVaultSide(r.side).catch((e) => sayUnit(String((e as Error)?.message || e)))
     }
     return
@@ -616,7 +617,7 @@ export function runUnitRoutePayload(payload: string): void {
  *  10-17 用户定:原弹出菜单会被 Ribbon 收回连带关掉,整页搬进设置。 */
 export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactElement {
   const { t } = useI18n()
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const side = usePageStore(vaultRouteSide)
   const initSide = usePageStore((s) => s.initVaultSide)
   // 原 VaultSideSwitch 桌面分支负责的 vaultSide 初始化,随胶囊迁到这里。
   useEffect(() => { if (window.amadeusSync) void initSide() }, [initSide])
@@ -626,7 +627,7 @@ export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactEl
   const current: { name: string; icon: React.ReactNode } =
     remote.active && remote.target
       ? { name: remote.target.name, icon: deviceIcon(remote.target) }
-      : vaultSide === 'cloud'
+      : side === 'cloud'
         ? { name: t('unit.cloud'), icon: <Cloud size={15} /> }
         : { name: t('unit.local'), icon: <Laptop size={15} /> }
 
@@ -647,7 +648,7 @@ export function UnitSettings(): React.ReactElement {
   const { t } = useI18n()
   const hostEnabled = useApp((s) => !!s.desktopConfig?.unitHostEnabled)
   const cloudUrl = useApp((s) => s.desktopConfig?.cloudUrl)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const side = usePageStore(vaultRouteSide)
   const initSide = usePageStore((s) => s.initVaultSide)
   const [units, setUnits] = useState<UnitInfo[] | null>(null)
   const [host, setHost] = useState<{ running: boolean; connected: boolean; unitId: string | null; selfUnitId?: string | null; lanUrl: string | null } | null>(null)
@@ -827,22 +828,22 @@ export function UnitSettings(): React.ReactElement {
       {note !== null && <div className="rs-alert unitset-note" role="alert">{note}</div>}
       <SettingsPanel anchor="units-switch" icon={<Laptop size={16} />} title={t('unit.switchTitle')} description={t('unit.switchHint')}>
         <div className="unitsw-row-group unitset-list">
-          <button className={`unitsw-row${vaultSide !== 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'local' })}>
+          <button className={`unitsw-row${side !== 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'local' })}>
             <span className="unitsw-ic"><Laptop size={15} /></span>
             <span className="unitsw-col">
               <span className="unitsw-title">{t('unit.local')}</span>
               <span className="unitsw-desc">{t('unit.localDesc')}</span>
             </span>
-            {vaultSide !== 'cloud' && <Check size={14} className="unitsw-check" />}
+            {side !== 'cloud' && <Check size={14} className="unitsw-check" />}
           </button>
           {!!window.amadeusSync && (
-            <button className={`unitsw-row${vaultSide === 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'cloud' })}>
+            <button className={`unitsw-row${side === 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'cloud' })}>
               <span className="unitsw-ic"><Cloud size={15} /></span>
               <span className="unitsw-col">
                 <span className="unitsw-title">{t('unit.cloud')}</span>
                 <span className="unitsw-desc">{t('unit.cloudDesc')}</span>
               </span>
-              {vaultSide === 'cloud' && <Check size={14} className="unitsw-check" />}
+              {side === 'cloud' && <Check size={14} className="unitsw-check" />}
             </button>
           )}
           {/* 未登录:可点,直接去登录(W-02) */}

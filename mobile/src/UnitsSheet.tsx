@@ -1,3 +1,4 @@
+import { vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * 互联设备(Forsion Unit)移动端弹层 —— P1-K8 起是「在哪运行」:把这台手机上的会话交给账号名下的某台电脑跑。
  * 规格:docs/ToBeImproved/设备能力MCP_P1规格_2026-09-28/K8-mobile-native.md §3.7;K8 独占本文件(INTEGRATION R-28 / R-29)。
@@ -208,7 +209,7 @@ const rowIcon = (u: Pick<UnitInfo, 'icon' | 'platform'>): React.ReactNode => {
 
 type Self = { registered: boolean; unitId: string | null; name: string | null; relay?: 'ready' | 'unsupported' | 'native_only' }
 
-/** App 的库桥切换(mobile/src/main.tsx 挂的;web 手机形态没有 → 「智库」一段不画)。选中态读 pageStore.vaultSide:
+/** App 的库桥切换(mobile/src/main.tsx 挂的;web 手机形态没有 → 「智库」一段不画)。选中态读 pageStore 的库类型:
  *  这个对象的 side 是普通属性,变了不触发重渲染(同 VaultSideSwitch 的注释)。 */
 type VaultSide = 'local' | 'cloud'
 const vaultBridge = (): { switch(next: VaultSide): void | Promise<void> } | undefined =>
@@ -238,7 +239,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const [confirmForget, setConfirmForget] = useState(false)
   const [addr, setAddr] = useState('')
   const flight = useRef<AbortController | null>(null)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const sideNow = usePageStore(vaultRouteSide)
   const [vaultBusy, setVaultBusy] = useState(false)
 
   const loadSelf = (): void => {
@@ -379,7 +380,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
 
   const vault = vaultBridge()
   const pickVault = (next: VaultSide): void => {
-    if (!vault || vaultBusy || next === vaultSide) return
+    if (!vault || vaultBusy || next === sideNow) return
     setVaultBusy(true)
     void Promise.resolve().then(() => vault.switch(next))
       .catch((e) => useApp.getState().toast(String((e as Error)?.message || e), true))
@@ -390,16 +391,16 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     <MobileSheet title={t('unit.switcher')} onClose={() => setOpen(false)} scrimProps={{ 'data-units-sheet': '' }}>
       {/* ① 智库:本地 / 云端(原左栏顶部的胶囊;只换笔记库)。排最前 = 桌面 Unit 切换器的顺序(用户 2026-10-05 拍板) */}
       {vault && (
-        <section className="us-section" data-vault-side={vaultSide}>
+        <section className="us-section" data-vault-side={sideNow}>
           <div className="us-section-title">{t('unitm.vault')}</div>
           {(['local', 'cloud'] as const).map((side) => (
-            <button key={side} className="mb-sheet-row us-row" data-vault-row={side} aria-pressed={vaultSide === side} aria-busy={vaultBusy || undefined} onClick={() => pickVault(side)}>
+            <button key={side} className="mb-sheet-row us-row" data-vault-row={side} aria-pressed={sideNow === side} aria-busy={vaultBusy || undefined} onClick={() => pickVault(side)}>
               <span className="us-row-icon">{side === 'local' ? <Smartphone size={18} /> : <Cloud size={18} />}</span>
               <span className="us-row-main">
                 <span className="us-row-title"><span className="us-row-name">{t(side === 'local' ? 'notes.cloud.local' : 'notes.cloud.cloud')}</span></span>
                 <span className="us-row-sub">{t(side === 'local' ? 'unitm.vaultLocalDesc' : 'unitm.vaultCloudDesc')}</span>
               </span>
-              <span className="us-row-end">{vaultSide === side && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
+              <span className="us-row-end">{sideNow === side && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
             </button>
           ))}
         </section>
