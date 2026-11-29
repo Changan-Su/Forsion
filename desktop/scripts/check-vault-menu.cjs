@@ -204,6 +204,19 @@ async function main() {
 
 const CUTOVER_READY = '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible'
 
+async function waitForCutoverMenu(app, win) {
+  await win.waitForSelector('#root', { state: 'attached', timeout: 30_000 })
+  const version = await app.evaluate(({ app }) => app.getVersion())
+  // Seed the same two markers as OnboardingWizard.close in the fixture's renderer storage.
+  // Reload so boot reads them before either the first-run or the update guide can cover the tree.
+  await win.evaluate((appVersion) => {
+    localStorage.setItem('forsion_tangu_onboarding_done', '1')
+    localStorage.setItem('forsion_tangu_onboarding_version', appVersion)
+  }, version)
+  await win.reload({ waitUntil: 'domcontentloaded' })
+  await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
+}
+
 async function walkthrough(cutover) {
   console.log(cutover ? '— F5 前置:本机智库与云端代发夹具' : '— 菜单走查:老配置起步')
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-')))
@@ -225,11 +238,11 @@ async function walkthrough(cutover) {
   try {
     const win = await app.firstWindow()
     await app.evaluate(({ BrowserWindow }, s) => { BrowserWindow.getAllWindows()[0].setContentSize(s.W, s.H) }, { W, H })
-    await win.waitForSelector('#root', { timeout: 30_000 }); await win.waitForTimeout(2500)
-    for (const label of ['跳过引导', 'Skip']) { const b = win.locator(`text=${label}`).first(); if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break } }
     if (cutover) {
-      await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
+      await waitForCutoverMenu(app, win)
     } else {
+      await win.waitForSelector('#root', { timeout: 30_000 }); await win.waitForTimeout(2500)
+      for (const label of ['跳过引导', 'Skip']) { const b = win.locator(`text=${label}`).first(); if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break } }
       await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
       await win.evaluate(`localStorage.setItem('forsion_default_space', 'amadeus')`)
       await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 }); await win.waitForTimeout(2000)
@@ -606,5 +619,33 @@ if (selfCheck) {
     }
     assert.equal(CUTOVER_READY, '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible')
     console.log('ok   vault-menu mode assertions (3 checks)')
+
+    // Exercise the cutover preflight without Electron. Capture the storage visible to the next boot.
+    const { runInNewContext } = require('node:vm')
+    const version = '2.99.0-beta.4'
+    const storage = new Map()
+    let bootStorage
+    let waitedForMenu = false
+    await waitForCutoverMenu({ evaluate: (fn) => fn({ app: { getVersion: () => version } }) }, {
+      waitForSelector(selector, options) {
+        assert.equal(selector, '#root')
+        assert.equal(options.state, 'attached', 'the onboarding overlay can hide the shell')
+      },
+      evaluate(fn, arg) {
+        runInNewContext(`(${fn})(${JSON.stringify(arg)})`, { localStorage: { setItem: (key, value) => storage.set(key, value) } })
+      },
+      reload() { bootStorage = new Map(storage) },
+      locator(selector) {
+        assert.equal(selector, CUTOVER_READY)
+        return { waitFor() {
+          assert.ok(bootStorage, 'cutover must reload after seeding onboarding storage')
+          assert.equal(bootStorage.get('forsion_tangu_onboarding_done'), '1', 'first-run onboarding must be dismissed before waiting for the menu')
+          assert.equal(bootStorage.get('forsion_tangu_onboarding_version'), version, 'update onboarding must be dismissed for the running version')
+          waitedForMenu = true
+        } }
+      },
+    })
+    assert.ok(waitedForMenu, 'cutover must wait for the visible menu after startup')
+    console.log('ok   vault-menu cutover onboarding assertions')
   })().catch((error) => { console.error(error); process.exitCode = 1 })
 } else main().catch((e) => { console.error(e); process.exit(1) })
