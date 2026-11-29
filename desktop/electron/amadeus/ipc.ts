@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -179,7 +180,7 @@ return () => { offTangu?.() }
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
 export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
-  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>): {
+  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>): {
   getVaultRoot: () => string | null
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
@@ -356,7 +357,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 本地侧换库:校验 → 记清单、钉同步库(vaultList.ts)→ 等在途写落盘 → 换根。
    *  ⚠️ 等写的循环退出到 activateRoot 里的 setRoot 之间不许有 await:否则旧窗口的写能在空档里通过根校验,
    *  读的是旧库、落盘时根已换成新库(Codex 评审 P0)。setRoot 之后旧窗口的写一律被 handle() 的根校验拒掉。 */
-  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; guard(): Promise<(() => boolean) | null> }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
+  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; guard(): Promise<(() => boolean) | null>; committed(): void }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
     if (isManagedCloudVault(root)) throw new Error('cloud-vault-forbidden')
     if (!(await fs.stat(root).then((s) => s.isDirectory(), () => false))) throw new Error('vault-missing')
     // 切本机库 = 不再恢复在线库:和 switchPatch 同一次落盘清掉 activeVault(H3 定稿第 2 节)
@@ -367,6 +368,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if (landing && !vaultList(normalizeLocal(cfg, isManagedCloudVault)).some((v) => samePath(v.root, root))) throw new Error('vault-not-listed')
       Object.assign(cfg, switchPatch(normalizeLocal(cfg, isManagedCloudVault), root))
     }, undefined, landing && canCommit ? { ref: landing.ref, canCommit } : undefined)
+    if (leftOnline) landing?.committed()
     adoptVaultCreation(physicalRoot)
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     // 换完根再广播:别的窗口收到就 restoreVault(true),拿到的得是新根
@@ -390,7 +392,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
 
   handle(IPC.switchVault, async (e, root: unknown, rawLanding?: {
-    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown },
+    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown }; round?: unknown,
   }) => {
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (!listed) throw new Error('vault-not-listed')
@@ -400,13 +402,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const ref = parseOnlineVaultRef(rawLanding?.ref)
     const binding = rawLanding?.binding
     const id = rawLanding?.id
-    if (!e || !ref || !landingHost || typeof id !== 'string' || typeof binding?.id !== 'string' ||
+    const round = parseOnlineLandingRound(rawLanding?.round)
+    if (!e || !ref || !landingHost || !round || typeof id !== 'string' || typeof binding?.id !== 'string' ||
       binding.root !== listed.root || typeof binding.generation !== 'number' || !Number.isSafeInteger(binding.generation)) {
       throw new Error('vault-scope-changed')
     }
     const proof = { id: binding.id, root: binding.root, generation: binding.generation }
-    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof })
-    return switchLocalVault(listed.root, { ref, guard })
+    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof, round })
+    return switchLocalVault(listed.root, { ref, guard, committed: () => landingHost.committed(id) })
   })
 
   // 新建 = <工作区>/Vaults/<名>;同名文件夹已在就报错,不悄悄并进别人的文件夹。

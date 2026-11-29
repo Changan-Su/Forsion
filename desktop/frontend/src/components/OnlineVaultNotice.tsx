@@ -35,7 +35,7 @@ export function OnlineVaultNotice() {
       <span className="amx-online-copy">
         {t('landing.onlineNotice')}
         {progress?.result && <small data-online-landing-result="" role="status">
-          {progress.result.mismatches.length ? <>
+          {!progress.result.unverified && progress.result.mismatches.length > 0 ? <>
             <span className="amx-online-mismatch">{t('landing.downloadMismatchCount', { n: progress.result.mismatches.length })}</span>
             {t('landing.downloadMismatchPaths', { list: progress.result.mismatches.join(t('landing.pathSeparator')) })}
           </> : progress.result.unverified && t('landing.downloadUnverified')}

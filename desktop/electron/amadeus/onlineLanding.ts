@@ -2,9 +2,10 @@ import { isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
-import { ONLINE_LANDING_IPC as ch, sameOnlineLibrary, type LandingScope, type OnlineLandingCommit, type OnlineLandingDownload, type OnlineLandingSeal, type OnlineLandingWait, type OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
+import { ONLINE_LANDING_CHECK_MS, ONLINE_LANDING_IPC as ch, isOnlineLandingBlocked, sameOnlineLandingRound, sameOnlineLibrary, type LandingScope, type OnlineLandingCommit, type OnlineLandingDownload, type OnlineLandingSeal, type OnlineLandingWait, type OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
 import { parseOnlineVaultRef } from './settings'
 import { samePath } from './vaultList'
+import { ONLINE_LANDING_RENEW_MS, type OnlineLandingEngineLease } from './onlineLandingEngine'
 
 type Relay = (event: IpcMainInvokeEvent, ...args: any[]) => unknown
 type Mount = { localRoot?: string; online?: OnlineVaultRef; frame: IpcMainInvokeEvent['senderFrame'] }
@@ -18,9 +19,20 @@ type Seal = {
   ready: (ok: boolean) => void
   done: Promise<void>
   settle(): void
+  cancelled: Promise<void>
+  cancel(): void
   sealed: boolean
   drained: boolean
+  bindingId?: string
+  committed?: boolean
+  tracked?: TrackedDownload
+  releasing?: Promise<void>
+  engine?: OnlineLandingEngineLease
+  renewTimer?: ReturnType<typeof setInterval>
+  cutoverTimer?: ReturnType<typeof setTimeout>
+  deadlineAt?: number
 }
+type TrackedDownload = OnlineLandingDownload & { ref: OnlineVaultRef; instance: object | null }
 
 const within = (path: string, prefix: string): boolean => path === prefix.slice(0, -1) || path.startsWith(prefix)
 const touches = (path: string, prefix: string): boolean => !path || within(path, prefix) || prefix.startsWith(path + '/')
@@ -61,14 +73,17 @@ export function createOnlineLandingHost(deps: {
   main(): WebContents | null
   opened(): OnlineVaultRef | null
   account(): string | null
-  canSeal(): boolean
+  sealEngine?(ref: OnlineVaultRef, id: string): OnlineLandingEngineLease | null
+  engineIdentity?(): object | null
   drainLocalWrites?(): Promise<void>
   prepareTimeoutMs?: number
+  cutoverTimeoutMs?: number
 }) {
   const mounts = new Map<WebContents, Mount>()
   const watched = new WeakSet<WebContents>()
   const receipts = new Map<string, Map<string, OnlineWriteReceipt | null>>()
   const pending = new Set<{ key: string; paths: string[]; task: Promise<unknown> }>()
+  const tracked = new Map<string, TrackedDownload>()
   let seal: Seal | null = null
   let readBindings: Relay | undefined
   let bindingRevision = 0
@@ -76,15 +91,24 @@ export function createOnlineLandingHost(deps: {
 
   const top = (e: IpcMainInvokeEvent) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && deps.trusted(e)
 
-  function release(request: Seal) {
+  function release(request: Seal): Promise<void> | undefined {
     if (seal !== request) return
-    seal = null
+    if (request.releasing) return request.releasing
+    request.drained = false
     request.ready(false)
-    request.settle()
-    for (const wc of request.peers) {
-      if (wc.isDestroyed()) continue
-      try { wc.send(ch.released, request.id) } catch { /* The frame is leaving. */ }
+    request.cancel()
+    clearInterval(request.renewTimer)
+    clearTimeout(request.cutoverTimer)
+    const complete = () => {
+      seal = null
+      request.settle()
+      for (const wc of request.peers) {
+        if (wc.isDestroyed()) continue
+        try { wc.send(ch.released, request.id) } catch { /* The frame is leaving. */ }
+      }
     }
+    if (!request.engine) { complete(); return }
+    return request.releasing = request.engine.release(request.committed ? 'committed' : 'cancelled').finally(complete)
   }
 
   function watch(wc: WebContents) {
@@ -131,8 +155,19 @@ export function createOnlineLandingHost(deps: {
       (!request.peers.has(e.sender) || mounts.get(e.sender)?.frame !== e.senderFrame)) return request.done
   }
 
+  function validOnlineSeal(request: Seal | null, e: IpcMainInvokeEvent, id: unknown, bindingId: unknown): boolean {
+    return !!request?.drained && !request.committed && seal === request && request.id === id &&
+      request.scope.kind === 'online' && request.owner === e.sender && e.sender === deps.main() && top(e) &&
+      request.scope.ref.account === deps.account() && sameOnlineLibrary(deps.opened(), request.scope.ref) &&
+      (request.deadlineAt === undefined || Date.now() < request.deadlineAt) &&
+      (request.bindingId === undefined || request.bindingId === bindingId) &&
+      (!request.engine || request.engine.valid()) &&
+      (!deps.engineIdentity || !!request.tracked?.instance && request.tracked.instance === deps.engineIdentity())
+  }
+
   async function prepareSeal<T>(
     e: IpcMainInvokeEvent, scope: LandingScope, drain: (request: Seal, at: number) => Promise<T>, current: () => boolean,
+    deadlineAt?: number,
   ): Promise<T | null> {
     if (!top(e) || e.sender !== deps.main() || seal || !current()) return null
     const peers = new Set([...mounts].filter(([wc, mount]) =>
@@ -142,28 +177,37 @@ export function createOnlineLandingHost(deps: {
     const prepared = new Promise<boolean>((resolve) => { ready = resolve })
     let settle!: () => void
     const done = new Promise<void>((resolve) => { settle = resolve })
+    let cancel!: () => void
+    const cancelled = new Promise<void>((resolve) => { cancel = resolve })
     // The relay uses REST paths, without the content sync's Amadeus/ container.
     const prefix = scope.kind === 'online' ? scope.ref.prefix.slice('Amadeus/'.length).normalize('NFC') : ''
     const request: Seal = {
-      id: randomUUID(), scope, prefix, owner: e.sender, waiting: new Set(peers), peers, ready, done, settle, sealed: false, drained: false,
+      id: randomUUID(), scope, prefix, owner: e.sender, waiting: new Set(peers), peers, ready, done, settle, cancelled, cancel,
+      sealed: false, drained: false, deadlineAt,
     }
     seal = request
     watch(e.sender)
-    const timer = setTimeout(() => release(request), deps.prepareTimeoutMs ?? 15_000)
+    const timer = setTimeout(() => release(request), Math.min(deps.prepareTimeoutMs ?? 15_000, (deadlineAt ?? Infinity) - Date.now()))
     let succeeded = false
     try {
       for (const peer of peers) peer.send(ch.prepare, { id: request.id, ...scope })
       if (!peers.size) ready(true)
-      if (!(await prepared) || seal !== request) return null
+      if (!(await prepared) || seal !== request || !current()) return null
       request.sealed = true
-      const result = await Promise.race([drain(request, Date.now()), request.done.then(() => null)])
-      if (seal !== request || !current()) return null
+      const result = await Promise.race([drain(request, Date.now()), request.cancelled.then(() => null)])
+      if (result === null || seal !== request || request.releasing || !current()) return null
       request.drained = true
+      if (request.engine) {
+        request.renewTimer = setInterval(() => {
+          void request.engine!.renew().then((ok) => { if (!ok) return release(request) })
+        }, ONLINE_LANDING_RENEW_MS)
+      }
+      if (deadlineAt !== undefined) request.cutoverTimer = setTimeout(() => release(request), deadlineAt - Date.now())
       succeeded = true
       return result
     } finally {
       clearTimeout(timer)
-      if (!succeeded) release(request)
+      if (!succeeded) await release(request)
     }
   }
 
@@ -174,6 +218,10 @@ export function createOnlineLandingHost(deps: {
       const d = raw as Partial<OnlineLandingDownload> | null
       if (!top(e) || !main || !ref || d?.libraryId !== ref.libraryId || typeof d.bindingId !== 'string' ||
         !d.bindingId || typeof d.root !== 'string' || !isAbsolute(d.root)) return
+      const prior = tracked.get(d.bindingId)
+      if (deps.engineIdentity && (!prior || !sameOnlineLibrary(prior.ref, ref) || prior.root !== d.root)) {
+        tracked.set(d.bindingId, { ref, libraryId: d.libraryId, bindingId: d.bindingId, root: d.root, instance: deps.engineIdentity() })
+      }
       main.send(ch.tracked, { ref, libraryId: d.libraryId, bindingId: d.bindingId, root: d.root })
     })
     ipc.handle(ch.mounted, (e, raw: unknown): OnlineLandingWait | void => {
@@ -197,7 +245,7 @@ export function createOnlineLandingHost(deps: {
     })
     ipc.handle(ch.release, (e, id: unknown) => {
       const request = seal
-      if (request && request.id === id && request.owner === e.sender && top(e)) release(request)
+      if (request && request.id === id && request.owner === e.sender && top(e)) return release(request)
     })
     ipc.handle(ch.stop, (e, root: unknown) => {
       if (typeof root !== 'string' || !isAbsolute(root) || root.includes('\0') || !deps.drainLocalWrites) return null
@@ -206,21 +254,48 @@ export function createOnlineLandingHost(deps: {
         return request.id
       }, () => true)
     })
-    ipc.handle(ch.seal, async (e, raw: unknown): Promise<OnlineLandingSeal | null> => {
+    ipc.handle(ch.seal, async (e, raw: unknown, options?: { bindingId?: unknown; root?: unknown; deadlineAt?: unknown }): Promise<OnlineLandingSeal | null> => {
       const ref = parseOnlineVaultRef(raw)
-      if (!ref || !deps.canSeal()) return null
-      return prepareSeal(e, { kind: 'online', ref }, async ({ id, prefix }, sealedAt) => {
+      const requestedDeadline = options?.deadlineAt
+      if (!ref || (requestedDeadline !== undefined &&
+        (typeof requestedDeadline !== 'number' || !Number.isSafeInteger(requestedDeadline)))) return null
+      const hostDeadline = Date.now() + (deps.cutoverTimeoutMs ?? ONLINE_LANDING_CHECK_MS)
+      const deadlineAt = Math.min(requestedDeadline ?? hostDeadline, hostDeadline)
+      const bindingId = typeof options?.bindingId === 'string' ? options.bindingId : undefined
+      const download = bindingId === undefined ? undefined : tracked.get(bindingId)
+      const continuous = () => !deps.engineIdentity || !!download?.instance && download.instance === deps.engineIdentity() &&
+        download.root === options?.root && sameOnlineLibrary(download.ref, ref)
+      const current = () => Date.now() < deadlineAt && continuous() && sameOnlineLibrary(deps.opened(), ref)
+      return prepareSeal(e, { kind: 'online', ref }, async (request, at) => {
+        const { id, prefix } = request
+        request.bindingId = bindingId
+        request.tracked = download
         const keys = vaultKeys(ref)
         await Promise.allSettled([...pending].filter((write) => keys.includes(write.key) && write.paths.some((p) => touches(p, prefix))).map((write) => write.task))
-        const result: OnlineLandingSeal = { id, sealedAt, receipts: [], uncertain: [], hidden: [] }
+        if (seal !== request || request.releasing || !current()) return null
+        let engineResult: Awaited<OnlineLandingEngineLease['result']> = null
+        if (deps.sealEngine) {
+          const engine = deps.sealEngine(ref, id)
+          if (!engine) return null
+          request.engine = engine
+          engineResult = await engine.result
+          if (engineResult?.state !== 'sealed' || !engine.valid()) return null
+        }
+        const result: OnlineLandingSeal = { id, sealedAt: engineResult ? Date.now() : at, receipts: [], uncertain: [], hidden: [] }
         const latest = new Map<string, OnlineWriteReceipt | null>()
+        const merge = (path: string, receipt: OnlineWriteReceipt | null) => {
+          const prior = latest.get(path)
+          if (prior === undefined) latest.set(path, receipt)
+          else if (prior && receipt && prior.fileId === receipt.fileId && (prior.seq !== receipt.seq || prior.hash === receipt.hash)) {
+            latest.set(path, receipt.seq > prior.seq ? receipt : prior)
+          } else latest.set(path, null)
+        }
         for (const key of keys) {
-          for (const [path, receipt] of receipts.get(key) ?? []) {
-            const prior = latest.get(path)
-            if (prior === undefined) latest.set(path, receipt)
-            else if (prior && receipt && prior.fileId === receipt.fileId) latest.set(path, receipt.seq > prior.seq ? receipt : prior)
-            else latest.set(path, null)
-          }
+          for (const [path, receipt] of receipts.get(key) ?? []) merge(path, receipt)
+        }
+        if (engineResult?.state === 'sealed') {
+          for (const receipt of engineResult.receipts) merge(prefix + receipt.path, receipt)
+          for (const path of engineResult.uncertain) merge(prefix + path, null)
         }
         for (const [wire, receipt] of latest) {
           if (!touches(wire, prefix)) continue
@@ -230,13 +305,21 @@ export function createOnlineLandingHost(deps: {
           else result.uncertain.push(path)
         }
         return result
-      }, () => sameOnlineLibrary(deps.opened(), ref))
+      }, current, deadlineAt)
     })
   }
 
   function wrap(channel: string, run: Relay): Relay {
     if (channel === 'vaultsync:get') readBindings = run
     if (bindingWrites.has(channel)) return async (e, ...args) => {
+      if (channel === 'vaultsync:run' && args[0] && typeof args[0] === 'object' && 'landingSealId' in args[0]) {
+        const { landingSealId, bindingId } = args[0]
+        if (typeof bindingId !== 'string' || !validOnlineSeal(seal, e, landingSealId, bindingId)) {
+          return { ok: false, error: 'vault-scope-changed' }
+        }
+        // Forward the existing Extend payload, with no await between the guard and relay.
+        args[0] = { bindingId }
+      }
       if (!deps.trusted(e)) return run(e, ...args)
       bindingRevision++
       changingBindings++
@@ -300,24 +383,47 @@ export function createOnlineLandingHost(deps: {
 
   async function commitGuard(event: IpcMainInvokeEvent, landing: OnlineLandingCommit): Promise<(() => boolean) | null> {
     const request = seal
-    const { id, ref, binding } = landing
+    const { id, ref, binding, round } = landing
     const revision = bindingRevision
-    const valid = () => !!request?.drained && seal === request && request.id === id &&
-      request.scope.kind === 'online' && request.owner === event.sender && event.sender === deps.main() &&
-      top(event) && sameOnlineLibrary(request.scope.ref, ref) && sameOnlineLibrary(deps.opened(), ref) &&
+    const valid = () => request?.scope.kind === 'online' && sameOnlineLibrary(request.scope.ref, ref) &&
+      validOnlineSeal(request, event, id, binding.id) && (!request.tracked || request.tracked.root === binding.root) &&
       revision === bindingRevision && changingBindings === 0
-    if (!valid() || !readBindings) return null
-    const reply = await readBindings(event) as { ok?: boolean; value?: { mode?: string; bindings?: unknown[] } } | undefined
+    const read = readBindings
+    if (!request || !valid() || !read) return null
+    const revoked = request.cancelled.then(() => null)
+    const snapshot = Promise.resolve().then(() => read(event)) as Promise<{ ok?: boolean; value?: { mode?: string; bindings?: unknown[] } } | undefined>
+    const reply = await Promise.race([snapshot, revoked])
     if (!valid() || !reply?.ok || reply.value?.mode !== 'full' || !Array.isArray(reply.value.bindings)) return null
     const match = reply.value.bindings.find((raw) => {
       const row = raw as { id?: unknown; root?: unknown; generation?: unknown; enabled?: unknown; paused?: unknown;
-        state?: unknown; role?: unknown; scope?: { mode?: unknown }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown } } | null
+        state?: unknown; role?: unknown; scope?: { mode?: unknown }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown };
+        status?: { reason?: unknown }; firstRound?: unknown;
+        lastRound?: Partial<OnlineLandingCommit['round']> & { completed?: unknown; failures?: unknown; skipped?: unknown; held?: unknown } } | null
       return row?.id === binding.id && row.root === binding.root && row.generation === binding.generation &&
         row.enabled === true && row.paused === false && row.state === 'active' && row.role === 'primary' && row.scope?.mode === 'all' &&
-        row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix
+        row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix &&
+        row.status && typeof row.status === 'object' && !isOnlineLandingBlocked(row.status.reason) && row.firstRound === undefined &&
+        row.lastRound?.completed === true && row.lastRound.failures === 0 && row.lastRound.skipped === 0 && row.lastRound.held === 0 &&
+        sameOnlineLandingRound(row.lastRound, round)
     })
-    return match ? valid : null
+    if (!match) return null
+    if (request.engine) {
+      const renewed = await Promise.race([request.engine.renew(), revoked])
+      if (renewed === null) return null
+      if (!renewed) {
+        void release(request)
+        return null
+      }
+    }
+    return valid() ? valid : null
   }
 
-  return { register, wrap, commitGuard, localMounted, blocksLocalWrite, waitForLocalMount }
+  function committed(id: string) {
+    if (seal?.id === id) {
+      seal.committed = true
+      if (seal.tracked) tracked.delete(seal.tracked.bindingId)
+    }
+  }
+
+  return { register, wrap, commitGuard, committed, localMounted, blocksLocalWrite, waitForLocalMount }
 }

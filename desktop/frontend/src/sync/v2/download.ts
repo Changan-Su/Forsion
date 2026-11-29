@@ -272,10 +272,16 @@ export async function verifyOnlineLanding(
 ): Promise<CheckResult> {
   const mismatches: string[] = []
   if (downloadSettled(binding, seal.sealedAt) === 'settled') {
+    let unverified = seal.uncertain.length > 0
     for (const receipt of seal.receipts) {
-      if (await hash(receipt.path).catch(() => null) !== receipt.hash) mismatches.push(receipt.path)
+      try {
+        const digest = await hash(receipt.path)
+        if (!digest || !/^[a-f0-9]{64}$/i.test(digest)) unverified = true
+        else if (digest !== receipt.hash) mismatches.push(receipt.path)
+      } catch {
+        unverified = true
+      }
     }
-    const unverified = seal.uncertain.length > 0
     return { ready: !mismatches.length && !seal.hidden.length && !unverified, unverified, mismatches, hidden: seal.hidden }
   }
   return { ready: false, unverified: true, mismatches, hidden: seal.hidden }

@@ -154,6 +154,7 @@ import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
+import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
 import { cloudAccountNamespace } from './amadeus/settings'
 import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
@@ -1287,8 +1288,12 @@ const onlineLandingHost = createOnlineLandingHost({
     const account = currentAmadeusAccountId()
     return account ? cloudAccountNamespace(account) : null
   },
-  // Tangu's HTTP working-copy writer bypasses the desktop relay and has no library-wide barrier.
-  canSeal: () => !PRODUCT.agentBackend,
+  sealEngine: PRODUCT.agentBackend ? createOnlineLandingEngine(() => {
+    const st = backend.getStatus()
+    const instance = backend.readyProcess()
+    return instance && st.url ? { url: st.url, token: backend.getToken(), pid: st.pid, instance } : null
+  }) : undefined,
+  engineIdentity: PRODUCT.agentBackend ? () => backend.readyProcess() : undefined,
   drainLocalWrites: async () => {
     if (!drainLocalLandingWrites) throw new Error('vault-scope-changed')
     await drainLocalLandingWrites()

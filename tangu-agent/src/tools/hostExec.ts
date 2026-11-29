@@ -9,7 +9,8 @@
  * （见 services/approvals.ts）；本文件只管「真去做」，不含审批逻辑。
  */
 import { noteDetailFileRead } from '../services/memoryUsage.js';
-import { spawnHostShell, hostSandboxEnabled, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { spawnHostShell, hostSandboxEnabled, isCutoverCommand, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { VaultCutoverWriteError, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
 import { redactRunSecrets, runSecretRedactor } from '../sandbox/runSecretEnv.js';
 import { RemoteShellProtectionError, remoteShellNotes } from '../sandbox/remoteShellSeatbelt.js';
 import { fromShellPath, hostShell, hostShellName, hostShellQuoting } from './hostShell.js';
@@ -173,7 +174,7 @@ function runBash(
   timeoutMs = BASH_TIMEOUT_MS,
   ctx?: ToolContext,
   handoff?: ToolContext['steerHandoff'],
-): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess }> {
+): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess; cutover?: boolean }> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: true }); return; }
     // detached:true → 子进程自成进程组(pgid=child.pid);超时/中止时杀「整组」,连带它 fork 出的孙进程
@@ -184,7 +185,7 @@ function runBash(
       child = spawnHostShell(ctx || { cwd }, command, { runSecrets: true });
     } catch (e: any) {
       // 远程写保护起不来(P1 · G5):命令没跑,按工具错误回给模型(失败即关)
-      if (e instanceof RemoteShellProtectionError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
+      if (e instanceof RemoteShellProtectionError || e instanceof VaultCutoverWriteError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
       resolve({ stdout: '', stderr: `[spawn error] ${e?.message || e}`, code: -1, timedOut: false, aborted: false });
       return;
     }
@@ -215,7 +216,7 @@ function runBash(
       if (handoffTimer) clearTimeout(handoffTimer);
       unwatch?.();
       signal?.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, code, timedOut, aborted });
+      resolve({ stdout, stderr, code, timedOut, aborted, cutover: isCutoverCommand(child) });
     };
     // 长命令不挡插话:用户插话在排队 → 不杀、不等,把这个子进程原样交出去(调用方登记进后台进程表),工具立刻返回。
     // 正在杀(超时 / 中止的 graceTimer 已起)就不交了。插话撤回了(cancelSteer)也不交。
@@ -348,7 +349,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         out += ' (aborted)';
       }
       // 本 run 的秘密变量(secret_env)万一被脚本打印出来,不进模型上下文,也不进截断落盘的那份
-      return truncateBashOutput(redactRunSecrets(ctx, out.trim()) || '(no output)');
+      const cutoverDenied = r.cutover && r.code !== 0 && /permission denied|operation not permitted|read-only file system/i.test(r.stderr);
+      const output = cutoverDenied ? `Error: ${vaultCutoverShellMessage(false)}\n${out}` : out;
+      return truncateBashOutput(redactRunSecrets(ctx, output.trim()) || '(no output)');
     },
   },
 

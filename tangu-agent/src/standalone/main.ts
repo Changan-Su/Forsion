@@ -35,6 +35,7 @@ import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
 import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
 import { shutdownIntentForSelf } from '../services/shutdownIntentStore.js';
 import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
+import { amadeusSealRoute } from './amadeusSealRoute.js';
 import { attachRealtimeVoice } from '../services/realtimeVoice.js';
 
 import { printEffectiveConfig } from './diagnostics.js';
@@ -181,6 +182,7 @@ async function main(): Promise<void> {
   const phone = phoneMode();
   app.get('/health', (_req, res) =>
     res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
+  app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
 

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import { useVaultSyncRaw } from '../sync/vaultSyncStore'
-import type { MirrorRetireView, VaultSyncGet } from '../sync/v2/types'
+import type { LibrariesValue, MirrorRetireView, VaultSyncGet } from '../sync/v2/types'
 import type { AmadeusSyncStatus } from '../types'
 import { SettingsModal } from './SettingsModal'
 import { SyncSettings } from './SyncSettings'
@@ -96,6 +96,7 @@ afterEach(async () => {
   host.remove()
   delete window.amadeusSync
   delete window.tangu
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -420,6 +421,90 @@ describe('D5 Sync', () => {
     await act(async () => emitAuthChanged())
     await act(async () => finishOldAccount())
     expect(notice()).toBeNull()
+  })
+})
+
+describe('Sync settings cloud library reads', () => {
+  const libraryReply = (files: number): { ok: true; value: LibrariesValue } => ({
+    ok: true,
+    value: {
+      list: { generatedAt: '', libraries: [{
+        ...otherVault, vaultId: otherVault.id, prefix: 'Amadeus/', nameKey: 'work', files, bytes: 600, updatedAt: null, devices: [],
+      }] },
+      fetchedAt: 1,
+      stale: false,
+    },
+  })
+  const libraryReads = () => invoke.mock.calls.filter(([channel]) => channel === 'vaultsync:libraries')
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  it('rereads the shared list at 30 seconds and updates the visible file count', async () => {
+    vi.useFakeTimers()
+    let files = 4
+    invoke.mockImplementation(async (channel) => channel === 'vaultsync:libraries' ? libraryReply(files) : invokeByChannel(channel))
+    await renderSync()
+    expect(libraryReads()).toEqual([['vaultsync:libraries', {}]])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 4 }))
+
+    files = 5
+    await tick(29_999)
+    expect(libraryReads()).toHaveLength(1)
+    await tick(1)
+    expect(libraryReads()).toEqual([['vaultsync:libraries', {}], ['vaultsync:libraries', {}]])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 5 }))
+  })
+
+  it('stops when hidden or removed and resumes when visible', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const visibilityChanged = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    try {
+      await renderSync()
+      await tick(30_000)
+      expect(libraryReads()).toHaveLength(2)
+
+      hidden.mockReturnValue(true)
+      await visibilityChanged()
+      await tick(60_000)
+      expect(libraryReads()).toHaveLength(2)
+
+      hidden.mockReturnValue(false)
+      await visibilityChanged()
+      expect(libraryReads()).toHaveLength(3)
+      await act(async () => root.render(null))
+      await visibilityChanged()
+      await tick(60_000)
+      expect(libraryReads()).toHaveLength(3)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it('forces a fresh library read on Sync now and ignores the older poll response', async () => {
+    vi.useFakeTimers()
+    data = { ...snap(), bindings: [{
+      id: 'notes-binding', root: '/vault/Notes', name: 'Notes',
+      target: { kind: 'penzor', vaultId: 'notes', vaultName: 'Notes', placement: 'own', prefix: 'Amadeus/' },
+      role: 'primary', state: 'active', enabled: true, paused: false, scope: { mode: 'all' },
+      status: { phase: 'idle', lastSyncAt: null, held: 0, failures: 0, pendingChanges: 0, deletesPending: 0 },
+    }] }
+    let finishPoll!: (reply: ReturnType<typeof libraryReply>) => void
+    invoke.mockImplementation(async (channel, args) => {
+      if (channel !== 'vaultsync:libraries') return invokeByChannel(channel, args)
+      if (libraryReads().length === 1) return libraryReply(4)
+      if ((args as { refresh?: boolean }).refresh) return libraryReply(6)
+      return new Promise<ReturnType<typeof libraryReply>>((resolve) => { finishPoll = resolve })
+    })
+    await renderSync()
+    await tick(30_000)
+    expect(libraryReads()).toHaveLength(2)
+    await act(async () => button(translate('ssync.syncNow'))!.click())
+    expect(wasRun()).toBe(true)
+    expect(libraryReads().at(-1)).toEqual(['vaultsync:libraries', { refresh: true }])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 6 }))
+
+    await act(async () => finishPoll(libraryReply(5)))
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 6 }))
   })
 })
 

@@ -36,3 +36,15 @@ it('F5 reports dot paths separately and preserves online when a write has no usa
     ready: false, unverified: true, mismatches: [], hidden: [],
   })
 })
+
+it.each([
+  ['rejects', vi.fn().mockRejectedValue(new Error('EACCES'))],
+  ['throws', () => { throw new Error('EACCES') }],
+  ['does not return a digest', async () => null],
+  ['returns an empty digest', async () => ''],
+] as const)('F5 marks an unreadable path unverified when its hash %s', async (_name, unreadable) => {
+  const other = { ...receipt, path: 'Work/Other.md' }
+  const result = await verifyOnlineLanding({ lastRound: clean }, { ...seal, receipts: [receipt, other] },
+    async (path) => path === receipt.path ? unreadable() : 'b'.repeat(64))
+  expect(result).toEqual({ ready: false, unverified: true, mismatches: [other.path], hidden: [] })
+})
