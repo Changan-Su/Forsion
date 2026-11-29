@@ -15,6 +15,7 @@
 // 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
 const { createHash } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
 const selfCheck = process.argv.includes('--self-check-forwarding')
 const landingCutover = process.argv.includes('--landing-cutover')
 const electron = selfCheck ? null : require('./lib/launch-electron.cjs')
@@ -175,14 +176,19 @@ async function segmentB() {
 
   console.log('— 段 B②:配置 I/O 读不了 → 宿主拒绝,不挪不写')
   const seeded = JSON.stringify({ lastVault: '/tmp/forsion-vaultmenu-unreadable', localVault: '/tmp/forsion-vaultmenu-unreadable' })
-  const windows = process.platform === 'win32'
-  const originalPath = (file) => windows ? path.join(file, 'original.json') : file
+  const sid = process.platform === 'win32'
+    ? execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/\bS-1-[\d-]+\b/)?.[0] : null
+  if (process.platform === 'win32' && !sid) throw new Error('Could not determine the Windows test account SID')
+  const protect = (file, deny) => {
+    if (sid) execFileSync('icacls.exe', [file, deny ? '/deny' : '/remove:d', deny ? `*${sid}:(RD)` : `*${sid}`])
+    else fs.chmodSync(file, deny ? 0o000 : 0o600)
+  }
   let before = []
   await withApp(() => seeded, async ({ win, cfgFiles }) => {
     const r = await win.evaluate(() => (window.amadeus?.restoreVault ? window.amadeus.restoreVault(true).then(() => 'ok', (e) => String(e?.message ?? e)) : 'no-bridge'))
     check(/amadeus-config-unreadable|EACCES|permission/i.test(String(r)), 'B②: restoreVault 拒绝(读不了配置)', String(r))
-    if (!windows) for (const f of cfgFiles) fs.chmodSync(f, 0o600)
-    const after = cfgFiles.map((f) => fs.readFileSync(originalPath(f), 'utf8'))
+    for (const f of cfgFiles) protect(f, false)
+    const after = cfgFiles.map((f) => fs.readFileSync(f, 'utf8'))
     check(after.every((body, i) => body === before[i]), 'B②: 四份配置逐字节没变(没被盖)')
     const stray = cfgFiles.flatMap((f) => fs.readdirSync(path.dirname(f)).filter((n) => n.startsWith(`${path.basename(f)}.corrupt-`)))
     check(stray.length === 0, 'B②: 读不了的不当内容坏了挪走', JSON.stringify(stray))
@@ -190,17 +196,18 @@ async function segmentB() {
     noTree: true,
     prep: (files) => {
       before = files.map((f) => fs.readFileSync(f, 'utf8'))
-      for (const [i, f] of files.entries()) {
-        // Windows chmod cannot deny reads. A directory at the config path forces a real I/O error.
-        if (windows) {
-          fs.unlinkSync(f)
-          put(originalPath(f), before[i])
-        } else fs.chmodSync(f, 0o000)
+      for (const f of files) {
+        protect(f, true)
+        if (sid) {
+          require('node:assert/strict').throws(() => fs.readFileSync(f), { code: /^(EACCES|EPERM)$/ })
+          // A bad implementation must still be capable of moving the original aside.
+          const probe = `${f}.acl-probe`
+          fs.renameSync(f, probe)
+          fs.renameSync(probe, f)
+        }
       }
     },
-    cleanup: (files) => {
-      if (!windows) for (const f of files) { try { fs.chmodSync(f, 0o600) } catch {} }
-    },
+    cleanup: (files) => { for (const f of files) { try { protect(f, false) } catch {} } },
   })
 }
 

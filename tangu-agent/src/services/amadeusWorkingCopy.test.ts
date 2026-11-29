@@ -348,6 +348,47 @@ describe('Amadeus working copy', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'win32')('hands off an empty working-copy lock while Windows delays its removal', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'online only');
+    const first = (await open()).copy;
+    const second = (await open()).copy;
+    await first.prepare();
+    await first.markTurnEnded(Date.now());
+    const lock = first.root + '.lock';
+    const rename = fs.rename;
+    const rmdir = fs.rmdir;
+    let removing!: () => void;
+    let allowRemoval!: () => void;
+    const removalStarted = new Promise<void>(resolve => { removing = resolve; });
+    const canRemove = new Promise<void>(resolve => { allowRemoval = resolve; });
+    let attempts = 0;
+    const release = vi.spyOn(fs, 'rmdir').mockImplementation(async (file, options) => {
+      if (file === lock) { removing(); await canRemove; }
+      return rmdir(file, options);
+    });
+    const publish = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === lock && attempts < 2) {
+        if (++attempts === 2) allowRemoval();
+        throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+    const closing = first.close();
+    try {
+      await removalStarted;
+      await Promise.all([closing, second.prepare()]);
+      expect(attempts).toBe(2);
+      expect(await fs.readFile(path.join(second.root, 'Entry.md'), 'utf8')).toBe('online only');
+      expect(await fs.readdir(lock)).toHaveLength(1);
+    } finally {
+      allowRemoval();
+      await closing;
+      publish.mockRestore();
+      release.mockRestore();
+    }
+  });
+
   it.each(['returned error', 'exception'])('P-19 review 1: holds only deletions from a tool %s', async failure => {
     const f = fixture();
     f.set(own, 'Entry.md', 'Keep online');

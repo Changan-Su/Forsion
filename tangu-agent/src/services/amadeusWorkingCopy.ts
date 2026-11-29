@@ -57,14 +57,16 @@ const vaultWrites = new Map<string, Promise<unknown>>();
 
 const lockHost = vaultHash(Buffer.from(hostname())).slice(0, 16);
 
+const isWindowsSharingViolation = (error: unknown): boolean =>
+  process.platform === 'win32' && ['EACCES', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+
 /** Retry the original operation while a Windows reader briefly holds the path. */
 async function retryWindowsSharingViolation(operation: () => Promise<void>): Promise<void> {
   const delays = [20, 50, 100, 200];
   for (let attempt = 0; ; attempt++) {
     try { await operation(); return; }
     catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? '';
-      if (process.platform !== 'win32' || !['EACCES', 'EBUSY', 'EPERM'].includes(code) || attempt >= delays.length) throw error;
+      if (!isWindowsSharingViolation(error) || attempt >= delays.length) throw error;
       await delay(delays[attempt]);
     }
   }
@@ -73,6 +75,9 @@ async function retryWindowsSharingViolation(operation: () => Promise<void>): Pro
 async function lockFile(file: string) {
   const staged = await fs.mkdtemp(`${file}.stage-`);
   const owner = `${lockHost}-${process.pid}-${randomUUID()}`;
+  const busy = Object.assign(new Error('The Amadeus working copy lock is in use'), { code: 'EEXIST' });
+  const canRetry = (error: unknown): boolean => isWindowsSharingViolation(error) ||
+    ['EEXIST', 'ENOTEMPTY', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '');
   const removeOwner = async (name: string) => {
     // Only the caller that unlinks this unique owner may remove the empty
     // directory. A concurrent acquisition installs a nonempty directory.
@@ -85,10 +90,13 @@ async function lockFile(file: string) {
     await fs.writeFile(path.join(staged, owner), '', { flag: 'wx', mode: 0o600 });
     try { await fs.rename(staged, file); }
     catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      const busy = Object.assign(new Error('The Amadeus working copy lock is in use'), { code: 'EEXIST' });
-      if (!(await statIfPresent(file))?.isDirectory()) throw busy;
-      const entries = await fs.readdir(file);
+      if (!canRetry(error)) throw error;
+      const stat = await statIfPresent(file);
+      if (stat && !stat.isDirectory()) throw busy;
+      const entries = stat ? await fs.readdir(file).catch((race: NodeJS.ErrnoException) => {
+        if (race.code !== 'ENOENT') throw race;
+        return [];
+      }) : [];
       if (entries.length) {
         const match = entries.length === 1 && entries[0].match(/^([a-f0-9]{16})-([1-9]\d*)-[a-f0-9-]{36}$/);
         if (!match || match[1] !== lockHost) throw busy;
@@ -100,7 +108,8 @@ async function lockFile(file: string) {
           if (race.code !== 'ENOENT') throw race;
         });
       }
-      await fs.rename(staged, file);
+      try { await retryWindowsSharingViolation(() => fs.rename(staged, file)); }
+      catch (race) { if (canRetry(race)) throw busy; throw race; }
     }
     return () => removeOwner(owner);
   } finally {
