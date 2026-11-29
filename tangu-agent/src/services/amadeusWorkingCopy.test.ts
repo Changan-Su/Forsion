@@ -16,7 +16,7 @@ import { configureTangu } from '../seams/runtime.js';
 import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
-import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
+import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision, withStoredAmadeusWork } from './amadeusWorkingCopy.js';
 import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle, amadeusSessionStorageId, startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { listTrash } from './trash.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
@@ -412,6 +412,82 @@ describe('Amadeus working copy', () => {
       publish.mockRestore();
       release.mockRestore();
     }
+  });
+
+  it.skipIf(process.platform !== 'win32').each(['empty directory', 'regular file'])(
+    'retains the Windows filesystem error when the lock path holds a %s',
+    async shape => {
+      const f = fixture();
+      f.set(own, 'Entry.md', 'online only');
+      const { copy } = await open();
+      await copy.prepare();
+      await copy.close();
+      const lock = copy.root + '.lock';
+      if (shape === 'empty directory') await fs.mkdir(lock);
+      else await fs.writeFile(lock, 'other data');
+      const denied = Object.assign(new Error('Windows cannot replace the lock path'), { code: 'EPERM' });
+      const rename = fs.rename;
+      const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to === lock) throw denied;
+        return rename(from, to);
+      });
+      try {
+        const reopened = (await open()).copy;
+        await expect(reopened.start()).rejects.toBe(denied);
+        if (shape === 'empty directory') expect(await fs.readdir(lock)).toEqual([]);
+        else await expect(fs.readFile(lock, 'utf8')).resolves.toBe('other data');
+      } finally { spy.mockRestore(); }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('waits for a POSIX write-lock owner when the initial rename returns EPERM', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'local edit');
+    const lock = path.join(path.dirname(path.dirname(copy.root)), `.${own}.write.lock`);
+    const owner = path.join(lock, 'other-owner');
+    await fs.mkdir(lock);
+    await fs.writeFile(owner, '');
+    let attempts = 0;
+    const rename = fs.rename;
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === lock) {
+        if (++attempts === 1) throw Object.assign(new Error('An existing owner has the lock'), { code: 'EPERM' });
+        await fs.unlink(owner);
+        await fs.rmdir(lock);
+      }
+      return rename(from, to);
+    });
+    try {
+      expect(await copy.finish(noDelete)).toMatchObject({ pending: [] });
+      expect(attempts).toBe(2);
+      expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('local edit');
+    } finally { spy.mockRestore(); }
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps waiting when POSIX reports contention and the lock is already gone', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'local edit');
+    const lock = path.join(path.dirname(path.dirname(copy.root)), `.${own}.write.lock`);
+    let blocked = 0;
+    const rename = fs.rename;
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === lock && blocked < 2) {
+        blocked++;
+        throw Object.assign(new Error('The other owner has just released the lock'), { code: 'ENOTEMPTY' });
+      }
+      return rename(from, to);
+    });
+    try {
+      expect(await copy.finish(noDelete)).toMatchObject({ pending: [] });
+      expect(blocked).toBe(2);
+      expect(f.records(own).get('Entry.md')?.bytes.toString()).toBe('local edit');
+    } finally { spy.mockRestore(); }
   });
 
   it.each(['returned error', 'exception'])('P-19 review 1: holds only deletions from a tool %s', async failure => {
@@ -1593,6 +1669,35 @@ describe('T3-3 review fixes', () => {
     for (const target of [copy.root, `${copy.root}.cleanup`, `${copy.root}.manifest.json`]) {
       await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' });
     }
+  });
+
+  it.skipIf(process.platform !== 'win32')('keeps a late edit when committing the purge marker encounters a sharing violation', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'initial');
+    const { copy } = await stageCopy(brain(), false);
+    const manifest = `${copy.root}.manifest.json`;
+    const isolatedNote = path.join(`${copy.root}.cleanup`, 'Entry.md');
+    const denied = Object.assign(new Error('The manifest is temporarily in use'), { code: 'EBUSY' });
+    const rename = fs.rename;
+    let deniedOnce = false;
+    const spy = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === manifest && !deniedOnce &&
+          JSON.parse(await fs.readFile(from, 'utf8')).cleanup?.phase === 'purge') {
+        deniedOnce = true;
+        await fs.writeFile(isolatedNote, 'late local edit');
+        throw denied;
+      }
+      return rename(from, to);
+    });
+    const signal = new AbortController().signal;
+    try {
+      await expect(withStoredAmadeusWork(copy.root, signal, stored => stored.discard(signal))).rejects.toBe(denied);
+      expect(JSON.parse(await fs.readFile(manifest, 'utf8')).cleanup.phase).toBe('isolate');
+      await expect(fs.readFile(isolatedNote, 'utf8')).resolves.toBe('late local edit');
+      await withStoredAmadeusWork(copy.root, signal, async () => {});
+      await expect(local(copy, 'Entry.md')).resolves.toBe('late local edit');
+      expect(f.mutations()).toEqual([]);
+    } finally { spy.mockRestore(); }
   });
 
   it('review 3: retains an earlier isolated file edited while the scan is reading another file', async () => {
