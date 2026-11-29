@@ -2,7 +2,7 @@ import { isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
-import { ONLINE_LANDING_IPC as ch, sameOnlineLibrary, type LandingScope, type OnlineLandingCommit, type OnlineLandingDownload, type OnlineLandingSeal, type OnlineLandingWait, type OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
+import { ONLINE_LANDING_IPC as ch, isOnlineLandingBlocked, sameOnlineLandingRound, sameOnlineLibrary, type LandingScope, type OnlineLandingCommit, type OnlineLandingDownload, type OnlineLandingSeal, type OnlineLandingWait, type OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
 import { parseOnlineVaultRef } from './settings'
 import { samePath } from './vaultList'
 
@@ -20,6 +20,7 @@ type Seal = {
   settle(): void
   sealed: boolean
   drained: boolean
+  deadlineAt?: number
 }
 
 const within = (path: string, prefix: string): boolean => path === prefix.slice(0, -1) || path.startsWith(prefix)
@@ -133,6 +134,7 @@ export function createOnlineLandingHost(deps: {
 
   async function prepareSeal<T>(
     e: IpcMainInvokeEvent, scope: LandingScope, drain: (request: Seal, at: number) => Promise<T>, current: () => boolean,
+    deadlineAt?: number,
   ): Promise<T | null> {
     if (!top(e) || e.sender !== deps.main() || seal || !current()) return null
     const peers = new Set([...mounts].filter(([wc, mount]) =>
@@ -146,15 +148,16 @@ export function createOnlineLandingHost(deps: {
     const prefix = scope.kind === 'online' ? scope.ref.prefix.slice('Amadeus/'.length).normalize('NFC') : ''
     const request: Seal = {
       id: randomUUID(), scope, prefix, owner: e.sender, waiting: new Set(peers), peers, ready, done, settle, sealed: false, drained: false,
+      deadlineAt,
     }
     seal = request
     watch(e.sender)
-    const timer = setTimeout(() => release(request), deps.prepareTimeoutMs ?? 15_000)
+    const timer = setTimeout(() => release(request), Math.min(deps.prepareTimeoutMs ?? 15_000, (deadlineAt ?? Infinity) - Date.now()))
     let succeeded = false
     try {
       for (const peer of peers) peer.send(ch.prepare, { id: request.id, ...scope })
       if (!peers.size) ready(true)
-      if (!(await prepared) || seal !== request) return null
+      if (!(await prepared) || seal !== request || !current()) return null
       request.sealed = true
       const result = await Promise.race([drain(request, Date.now()), request.done.then(() => null)])
       if (seal !== request || !current()) return null
@@ -206,9 +209,11 @@ export function createOnlineLandingHost(deps: {
         return request.id
       }, () => true)
     })
-    ipc.handle(ch.seal, async (e, raw: unknown): Promise<OnlineLandingSeal | null> => {
+    ipc.handle(ch.seal, async (e, raw: unknown, options?: { deadlineAt?: unknown }): Promise<OnlineLandingSeal | null> => {
       const ref = parseOnlineVaultRef(raw)
-      if (!ref || !deps.canSeal()) return null
+      const deadlineAt = options?.deadlineAt
+      if (!ref || !deps.canSeal() || (deadlineAt !== undefined &&
+        (typeof deadlineAt !== 'number' || !Number.isSafeInteger(deadlineAt)))) return null
       return prepareSeal(e, { kind: 'online', ref }, async ({ id, prefix }, sealedAt) => {
         const keys = vaultKeys(ref)
         await Promise.allSettled([...pending].filter((write) => keys.includes(write.key) && write.paths.some((p) => touches(p, prefix))).map((write) => write.task))
@@ -230,7 +235,7 @@ export function createOnlineLandingHost(deps: {
           else result.uncertain.push(path)
         }
         return result
-      }, () => sameOnlineLibrary(deps.opened(), ref))
+      }, () => (deadlineAt === undefined || Date.now() < deadlineAt) && sameOnlineLibrary(deps.opened(), ref), deadlineAt)
     })
   }
 
@@ -300,21 +305,34 @@ export function createOnlineLandingHost(deps: {
 
   async function commitGuard(event: IpcMainInvokeEvent, landing: OnlineLandingCommit): Promise<(() => boolean) | null> {
     const request = seal
-    const { id, ref, binding } = landing
+    const { id, ref, binding, round } = landing
+    const deadlineAt = request?.deadlineAt
     const revision = bindingRevision
     const valid = () => !!request?.drained && seal === request && request.id === id &&
       request.scope.kind === 'online' && request.owner === event.sender && event.sender === deps.main() &&
       top(event) && sameOnlineLibrary(request.scope.ref, ref) && sameOnlineLibrary(deps.opened(), ref) &&
+      (deadlineAt === undefined || Date.now() < deadlineAt) &&
       revision === bindingRevision && changingBindings === 0
-    if (!valid() || !readBindings) return null
-    const reply = await readBindings(event) as { ok?: boolean; value?: { mode?: string; bindings?: unknown[] } } | undefined
+    const read = readBindings
+    if (!request || !valid() || !read) return null
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const expired = new Promise<null>((resolve) => {
+      if (deadlineAt !== undefined) timer = setTimeout(() => resolve(null), deadlineAt - Date.now())
+    })
+    const snapshot = Promise.resolve().then(() => read(event)) as Promise<{ ok?: boolean; value?: { mode?: string; bindings?: unknown[] } } | undefined>
+    const reply = await Promise.race([snapshot, request.done.then(() => null), expired]).finally(() => clearTimeout(timer))
     if (!valid() || !reply?.ok || reply.value?.mode !== 'full' || !Array.isArray(reply.value.bindings)) return null
     const match = reply.value.bindings.find((raw) => {
       const row = raw as { id?: unknown; root?: unknown; generation?: unknown; enabled?: unknown; paused?: unknown;
-        state?: unknown; role?: unknown; scope?: { mode?: unknown }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown } } | null
+        state?: unknown; role?: unknown; scope?: { mode?: unknown }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown };
+        status?: { reason?: unknown }; firstRound?: unknown;
+        lastRound?: Partial<OnlineLandingCommit['round']> & { completed?: unknown; failures?: unknown; skipped?: unknown; held?: unknown } } | null
       return row?.id === binding.id && row.root === binding.root && row.generation === binding.generation &&
         row.enabled === true && row.paused === false && row.state === 'active' && row.role === 'primary' && row.scope?.mode === 'all' &&
-        row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix
+        row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix &&
+        row.status && typeof row.status === 'object' && !isOnlineLandingBlocked(row.status.reason) && row.firstRound === undefined &&
+        row.lastRound?.completed === true && row.lastRound.failures === 0 && row.lastRound.skipped === 0 && row.lastRound.held === 0 &&
+        sameOnlineLandingRound(row.lastRound, round)
     })
     return match ? valid : null
   }

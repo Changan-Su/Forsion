@@ -9,9 +9,11 @@ const account = 'a'.repeat(64)
 const own: OnlineVaultRef = { kind: 'online', account, vaultId: 'notes', libraryId: 'notes', prefix: 'Amadeus/', name: 'Notes' }
 const legacy: OnlineVaultRef = { ...own, vaultId: 'default', libraryId: 'default:Amadeus/Work/', prefix: 'Amadeus/Work/', name: 'Work' }
 const receipt = { fileId: 'file-id', seq: 7, hash: 'b'.repeat(64) }
+const round = { startedAt: 102, endedAt: 103 }
 const currentBinding = {
   id: 'binding', root: '/workspace/Notes', generation: 4, enabled: true, paused: false, state: 'active', role: 'primary',
   scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: own.vaultId, prefix: own.prefix },
+  status: { phase: 'idle' }, lastRound: { ...round, completed: true, failures: 0, skipped: 0, held: 0 },
 }
 const bindingReply = (bindings: unknown[] = [currentBinding]) => ({ ok: true, value: { mode: 'full', bindings } })
 const ok = (json = {}) => ({ status: 200, json })
@@ -42,7 +44,7 @@ it('F5 flushes the peer, drains the in-flight write, blocks new writes, and rele
   const waiting: Promise<OnlineLandingSeal> = call(ch.seal, main, own)
   const { id } = peer.send.mock.lastCall![1]
   expect(peer.send).toHaveBeenCalledWith(ch.prepare, { id, kind: 'online', ref: own })
-  const landing = { id, ref: own, binding: currentBinding }
+  const landing = { id, ref: own, binding: currentBinding, round }
   await expect(host.commitGuard(event(main), landing)).resolves.toBeNull()
   call(ch.prepared, peer, id, true)
   await Promise.resolve()
@@ -165,19 +167,87 @@ it.each(['removed', 'generation', 'root'])('review 3 refuses a binding whose %s 
     ...(change === 'generation' ? { generation: 5 } : { root: '/workspace/Other' }),
   }]
   read.mockResolvedValueOnce(bindingReply(rows))
-  await expect(host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding })).resolves.toBeNull()
+  await expect(host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding, round })).resolves.toBeNull()
   call(ch.release, main, seal.id)
 })
 
 it('review 3 revokes an already checked commit guard when unbind enters before configuration is saved', async () => {
   const { host, call, main, peer, event } = fixture()
   const seal: OnlineLandingSeal = await call(ch.seal, main, own)
-  const guard = await host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding })
+  const guard = await host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding, round })
   expect(guard?.()).toBe(true)
   const unbind = host.wrap('vaultsync:unbind', async () => ({ ok: true }))
   await unbind(event(peer), { bindingId: currentBinding.id })
   expect(guard?.()).toBe(false)
   call(ch.release, main, seal.id)
+})
+
+it.each([
+  { name: 'missing round', patch: { lastRound: null } },
+  { name: 'changed round start', patch: { lastRound: { ...currentBinding.lastRound, startedAt: 101 } } },
+  { name: 'changed round end', patch: { lastRound: { ...currentBinding.lastRound, endedAt: 104 } } },
+  { name: 'incomplete round', patch: { lastRound: { ...currentBinding.lastRound, completed: false } } },
+  { name: 'failures', patch: { lastRound: { ...currentBinding.lastRound, failures: 1 } } },
+  { name: 'skipped paths', patch: { lastRound: { ...currentBinding.lastRound, skipped: 1 } } },
+  { name: 'unknown held count', patch: { lastRound: { ...currentBinding.lastRound, held: -1 } } },
+  { name: 'first round', patch: { firstRound: 'pair' } },
+  { name: 'unknown status', patch: { status: undefined } },
+  ...['root_missing', 'root_renamed', 'double_engine', 'vault_moving',
+    'vault_moved_duplicate', 'move_in_progress', 'cloud_deleted']
+    .map((reason) => ({ name: reason, patch: { status: { phase: 'error', reason } } })),
+])('P1 refuses host commit with $name and unchanged binding identity', async ({ patch }) => {
+  const { host, call, main, event, read } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  read.mockResolvedValueOnce(bindingReply([{ ...currentBinding, ...patch }]))
+  await expect(host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding, round })).resolves.toBeNull()
+  call(ch.release, main, seal.id)
+})
+
+it('P1 the host releases pending preparation at the remaining deadline', async () => {
+  vi.useFakeTimers()
+  try {
+    const { call, main, peer } = fixture()
+    call(ch.mounted, peer, own)
+    const deadlineAt = Date.now() + 20
+    const pending = call(ch.seal, main, own, { deadlineAt })
+    const { id } = peer.send.mock.lastCall![1]
+    await vi.advanceTimersByTimeAsync(20)
+    await expect(pending).resolves.toBeNull()
+    expect(peer.send).toHaveBeenCalledWith(ch.released, id)
+    call(ch.prepared, peer, id, true)
+    await expect(call(ch.seal, main, own, { deadlineAt })).resolves.toBeNull()
+    expect(peer.send).toHaveBeenCalledTimes(2)
+  } finally { vi.useRealTimers() }
+})
+
+it('P1 the host deadline bounds the commit read and revokes a previously returned guard', async () => {
+  vi.useFakeTimers()
+  try {
+    const { host, call, main, event, read } = fixture()
+    const seal: OnlineLandingSeal = await call(ch.seal, main, own, { deadlineAt: Date.now() + 20 })
+    const commit = { id: seal.id, ref: own, binding: currentBinding, round }
+    const guard = await host.commitGuard(event(main), commit)
+    expect(guard?.()).toBe(true)
+    let reply!: (value: ReturnType<typeof bindingReply>) => void
+    read.mockImplementationOnce(() => new Promise((resolve) => { reply = resolve }))
+    const pending = host.commitGuard(event(main), commit)
+    await vi.advanceTimersByTimeAsync(20)
+    await expect(pending).resolves.toBeNull()
+    expect(guard?.()).toBe(false)
+    reply(bindingReply())
+    call(ch.release, main, seal.id)
+  } finally { vi.useRealTimers() }
+})
+
+it('P1 releasing the seal interrupts an in-flight commit read', async () => {
+  const { host, call, main, event, read } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  read.mockImplementationOnce(() => new Promise(() => {}))
+  const pending = host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding, round })
+  await Promise.resolve()
+  expect(read).toHaveBeenCalledOnce()
+  call(ch.release, main, seal.id)
+  await expect(pending).resolves.toBeNull()
 })
 
 it('review 4 gives a new online View a wait receipt rather than treating the seal as a failed read', async () => {

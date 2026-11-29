@@ -993,33 +993,49 @@ it('review 1 local host IPC allows a peer to flush then fences writes after its 
   invoke(main, landing.release, id)
 })
 
-it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding gone', async () => {
-  const local = path.join(env.root, 'Notes'), downloaded = path.join(env.root, 'Work')
-  await fs.mkdir(local)
-  await fs.mkdir(downloaded)
-  const ref = refOf('A')
-  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, localVault: local, vaults: [{ root: downloaded }], activeVault: ref }))
-  const before = await bytes()
-  const { IPC } = await import('@amadeus-shared/ipc')
-  const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
-  const { createOnlineLandingHost } = await import('./onlineLanding')
-  const { registerIpc } = await import('./ipc')
-  const main = fakeContents(1)
-  const invoke = (channel: string, ...args: unknown[]) =>
-    env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
-  const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
-    account: () => ref.account, canSeal: () => true })
-  host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
-  const binding = { id: 'binding', root: downloaded, generation: 7 }
-  let bindings: unknown[] = [{ ...binding, role: 'primary', enabled: true, paused: false, state: 'active',
-    scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: ref.vaultId, prefix: ref.prefix } }]
-  host.wrap('vaultsync:get', () => ({ ok: true, value: { mode: 'full', bindings } }))
-  const runtime = registerIpc(() => null, null, undefined, undefined, host)
-  await invoke(IPC.restoreVault)
-  const seal = await invoke(landing.seal, ref)
-  bindings = []
-  await expect(invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding })).rejects.toThrow('vault-scope-changed')
-  expect(runtime.getVaultRoot()).toBe(local)
-  expect(await bytes()).toBe(before)
-  invoke(landing.release, seal.id)
-})
+it.each(['binding gone', 'round changed', 'double_engine', 'missing proof', 'verified'] as const)(
+  'F5 queued G4 switch leaves the existing selection in place unless verified (%s)',
+  async (state) => {
+    const local = path.join(env.root, 'Notes'), downloaded = path.join(env.root, 'Work')
+    await fs.mkdir(local)
+    await fs.mkdir(downloaded)
+    const ref = refOf('A')
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, localVault: local, vaults: [{ root: downloaded }], activeVault: ref }))
+    const before = await bytes()
+    const { IPC } = await import('@amadeus-shared/ipc')
+    const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
+    const { createOnlineLandingHost } = await import('./onlineLanding')
+    const { registerIpc } = await import('./ipc')
+    const main = fakeContents(1)
+    const invoke = (channel: string, ...args: unknown[]) =>
+      env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
+    const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
+      account: () => ref.account, canSeal: () => true })
+    host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
+    const binding = { id: 'binding', root: downloaded, generation: 7 }
+    const round = { startedAt: 101, endedAt: 102 }
+    const row = { ...binding, role: 'primary', enabled: true, paused: false, state: 'active', status: { phase: 'idle' },
+      lastRound: { ...round, completed: true, failures: 0, skipped: 0, held: 0 },
+      scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: ref.vaultId, prefix: ref.prefix } }
+    let bindings: unknown[] = [row]
+    host.wrap('vaultsync:get', () => ({ ok: true, value: { mode: 'full', bindings } }))
+    const runtime = registerIpc(() => null, null, undefined, undefined, host)
+    await invoke(IPC.restoreVault)
+    const seal = await invoke(landing.seal, ref)
+    if (state === 'binding gone') bindings = []
+    if (state === 'round changed') bindings = [{ ...row, lastRound: { ...row.lastRound, endedAt: 103 } }]
+    if (state === 'double_engine') bindings = [{ ...row, status: { phase: 'error', reason: state } }]
+    const switching = invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding, round: state === 'missing proof' ? undefined : round })
+    if (state === 'verified') {
+      await expect(switching).resolves.toMatchObject({ root: downloaded })
+      expect(runtime.getVaultRoot()).toBe(downloaded)
+      expect(JSON.parse(await bytes())).toMatchObject({ lastVault: downloaded, localVault: downloaded })
+      expect(JSON.parse(await bytes()).activeVault).toBeUndefined()
+    } else {
+      await expect(switching).rejects.toThrow('vault-scope-changed')
+      expect(runtime.getVaultRoot()).toBe(local)
+      expect(await bytes()).toBe(before)
+    }
+    invoke(landing.release, seal.id)
+  },
+)

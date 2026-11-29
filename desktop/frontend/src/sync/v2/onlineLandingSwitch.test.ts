@@ -30,6 +30,7 @@ vi.mock('./client', () => ({ vaultSync: { get: fake.get, run: fake.run } }))
 const ref: OnlineVaultRef = { kind: 'online', account: 'fixture', vaultId: 'notes', libraryId: 'notes', name: 'Notes', prefix: 'Amadeus/' }
 const root = '/workspace/Notes'
 const hash = 'a'.repeat(64)
+const differentHash = 'b'.repeat(64)
 const base = {
   id: 'binding', generation: 7, root, name: 'Notes', target: { kind: 'penzor', vaultId: 'notes', vaultName: 'Notes', prefix: 'Amadeus/', placement: 'own' },
   state: 'active', enabled: true, paused: false, role: 'primary', scope: { mode: 'all' },
@@ -38,6 +39,8 @@ const base = {
 const completed = { ...base, lastRound: { startedAt: 102, endedAt: 103, completed: true, failures: 0, skipped: 0, held: 0 } }
 const beforeSeal = { ...completed, lastRound: { ...completed.lastRound, startedAt: 90, endedAt: 95 } }
 const status = (binding: import('./types').BindingView) => ({ mode: 'full' as const, bindings: [binding] })
+const completedReply = { ok: true, value: status(completed) }
+const sealReceipt = { id: 'seal', sealedAt: 100, receipts: [{ path: 'Note.md', fileId: 'file', seq: 1, hash }], hidden: [], uncertain: [] }
 
 function mockExtendRun(engine = { resolving: false, closed: false, paused: false }) {
   vi.useFakeTimers()
@@ -83,9 +86,9 @@ beforeEach(() => {
   fake.page.setState({ onlineVault: null })
   fake.raw.setState({ v2: null })
   useOnlineLanding.setState({ progress: null })
-  fake.get.mockResolvedValue({ ok: true, value: status(completed) })
+  fake.get.mockResolvedValue(completedReply)
   fake.run.mockResolvedValue({ ok: true })
-  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [{ path: 'Note.md', fileId: 'file', seq: 1, hash }], hidden: [], uncertain: [] })
+  fake.seal.mockResolvedValue(sealReceipt)
 })
 afterEach(() => {
   vi.useRealTimers()
@@ -103,7 +106,9 @@ it('F5 waits for the post-seal round after Extend acknowledges the request', asy
   await vi.advanceTimersByTimeAsync(4_000)
   expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
   expect(fake.hash).toHaveBeenCalledExactlyOnceWith(root, ['Note.md'])
-  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, { id: 'seal', ref, binding: { id: base.id, root, generation: base.generation } })
+  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, {
+    id: 'seal', ref, binding: { id: base.id, root, generation: base.generation }, round: { startedAt: 200, endedAt: 3_200 },
+  })
   expect(fake.toast).toHaveBeenCalledOnce()
   expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
 })
@@ -149,7 +154,7 @@ it('F5 declines a retry before sealing when the local root has disappeared', asy
     ...base, lastRound: null, status: { ...base.status, phase: 'error', reason: 'root_missing' },
   }) })
   useOnlineLanding.setState({ progress: { ref, id: base.id, root, checking: false,
-    result: { ready: false, mismatches: ['Note.md'], hidden: [] },
+    result: { ready: false, unverified: false, mismatches: ['Note.md'], hidden: [] },
   } })
 
   retryOnlineLanding()
@@ -273,6 +278,144 @@ it('F5 releases on timeout and ignores a late binding read', async () => {
   expect(fake.page.getState().onlineVault).toBe(ref)
 })
 
+it.each(['first get', 'flush', 'drain', 'seal', 'hash', 'final get', 'queued switch'] as const)(
+  'P1 deadline releases on time and ignores late %s',
+  async (stage) => {
+    mockExtendRun()
+    fake.raw.setState({ v2: status(completed) })
+    let finish!: (value: unknown) => void
+    const stall = () => new Promise((resolve) => { finish = resolve })
+    fake.get.mockResolvedValue(completedReply)
+    // Later stages only get the 30 seconds remaining after the first read.
+    if (stage !== 'first get') {
+      fake.get.mockImplementationOnce(() => new Promise((resolve) => setTimeout(() => resolve(completedReply), 90_000)))
+    }
+    switch (stage) {
+      case 'first get': fake.get.mockImplementationOnce(stall); break
+      case 'flush': fake.flush.mockImplementationOnce(stall); break
+      case 'drain': fake.drain.mockImplementationOnce(stall); break
+      case 'seal': fake.seal.mockImplementationOnce(stall); break
+      case 'hash':
+        fake.seal.mockResolvedValueOnce({ ...sealReceipt, receipts: [...sealReceipt.receipts, { path: 'Other.md', fileId: 'other', seq: 1, hash }] })
+        fake.hash.mockImplementationOnce(stall)
+        break
+      case 'final get': fake.get.mockResolvedValueOnce(completedReply).mockImplementationOnce(stall); break
+      case 'queued switch': fake.switchFromOnline.mockImplementationOnce(async (action) => {
+        await stall()
+        return (await action(local))?.root ?? null
+      }); break
+    }
+
+    trackOnlineDownload(ref, base.id, root)
+    await vi.advanceTimersByTimeAsync(119_999)
+    expect(finish).toBeTypeOf('function')
+    expect(useOnlineLanding.getState().progress?.checking).toBe(true)
+    expect(fake.release).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(fake.unlock).toHaveBeenCalledOnce()
+    expect(useOnlineLanding.getState().progress).toMatchObject({
+      checking: false, result: { ready: false, unverified: true, mismatches: [] },
+    })
+    const sealed = stage === 'hash' || stage === 'final get' || stage === 'queued switch'
+    expect(fake.release.mock.calls).toEqual(sealed ? [['seal']] : [])
+    const getsAtTimeout = fake.get.mock.calls.length
+    finish(stage === 'seal' ? sealReceipt : stage === 'hash' ? [hash] : completedReply)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(fake.get).toHaveBeenCalledTimes(getsAtTimeout)
+    expect(fake.seal.mock.calls).toEqual(sealed || stage === 'seal' ? [[ref, { deadlineAt: 120_100 }]] : [])
+    expect(fake.release.mock.calls).toEqual(sealed || stage === 'seal' ? [['seal']] : [])
+    if (stage === 'hash') expect(fake.hash).toHaveBeenCalledExactlyOnceWith(root, ['Note.md'])
+    expect(fake.run).not.toHaveBeenCalled()
+    expect(fake.switchVault).not.toHaveBeenCalled()
+    expect(fake.toast).not.toHaveBeenCalled()
+    expect(fake.page.getState().onlineVault).toBe(ref)
+  },
+)
+
+it.each([
+  'root_missing', 'root_renamed', 'double_engine', 'vault_moving',
+  'vault_moved_duplicate', 'move_in_progress', 'cloud_deleted',
+] as const)('P1 stops during a hash when the monitor sees %s', async (reason) => {
+  mockExtendRun()
+  startOnlineLandingMonitor()
+  fake.raw.setState({ v2: status(completed) })
+  fake.get.mockResolvedValue(completedReply)
+  let finishHash!: (value: string[]) => void
+  fake.hash.mockImplementationOnce(() => new Promise((resolve) => { finishHash = resolve }))
+
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.hash).toHaveBeenCalledOnce()
+  expect(fake.raw.getState().v2?.bindings[0].status.reason).toBeUndefined()
+  expect(useOnlineLanding.getState().progress?.checking).toBe(true)
+
+  fake.raw.setState({ v2: status({ ...completed, status: { ...base.status, reason } }) })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(useOnlineLanding.getState().progress).toMatchObject({
+    checking: false, result: { ready: false, unverified: true, mismatches: [] },
+  })
+
+  finishHash([hash])
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.get).toHaveBeenCalledTimes(2)
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.release).toHaveBeenCalledOnce()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+})
+
+it('P1 stops a dispatched commit when the monitor sees a blocker before the host accepts it', async () => {
+  mockExtendRun()
+  startOnlineLandingMonitor()
+  fake.raw.setState({ v2: status(completed) })
+  fake.get.mockResolvedValue(completedReply)
+  let rejectSwitch!: (error: Error) => void
+  fake.switchVault.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSwitch = reject }))
+  fake.release.mockImplementationOnce(async () => rejectSwitch(new Error('vault-scope-changed')))
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.switchVault).toHaveBeenCalledOnce()
+  expect(fake.release).not.toHaveBeenCalled()
+
+  fake.raw.setState({ v2: status({ ...completed, status: { ...base.status, reason: 'double_engine' } }) })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.toast).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, unverified: true } })
+})
+
+it('P1 rejects a changed round end time after hashing', async () => {
+  mockExtendRun()
+  fake.raw.setState({ v2: status(completed) })
+  fake.get.mockResolvedValueOnce(completedReply).mockResolvedValueOnce(completedReply).mockResolvedValueOnce({
+    ok: true, value: status({ ...completed, lastRound: { ...completed.lastRound, endedAt: 104 } }),
+  })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.hash).toHaveBeenCalledOnce()
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(useOnlineLanding.getState().progress?.result).toMatchObject({ ready: false, unverified: true })
+})
+
+it('P1 releases the seal and stays online when the host rejects the queued commit', async () => {
+  mockExtendRun()
+  fake.raw.setState({ v2: status(completed) })
+  fake.get.mockResolvedValue(completedReply)
+  fake.switchVault.mockRejectedValue(new Error('vault-scope-changed'))
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.switchVault).toHaveBeenCalledOnce()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.toast).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress?.result).toMatchObject({ ready: false, unverified: true })
+})
+
 it.each([
   { title: 'requests a round when Extend reports no completed round', lastRound: null, requests: 1 },
   { title: 'keeps the library online when Extend does not expose round evidence', lastRound: undefined, requests: 0 },
@@ -298,7 +441,7 @@ it('F5 monitors only the paired library, releases after mismatch, and retries th
   expect(useOnlineLanding.getState().progress).toBeNull()
   trackOnlineDownload(ref, base.id, root)
   expect(fake.seal).not.toHaveBeenCalled()
-  fake.hash.mockResolvedValueOnce(['different']).mockResolvedValue([hash])
+  fake.hash.mockResolvedValueOnce([differentHash]).mockResolvedValue([hash])
   fake.get.mockResolvedValue({ ok: true, value: status(beforeSeal) })
   fake.run.mockImplementation(async () => {
     fake.get.mockResolvedValue({ ok: true, value: status(completed) })
@@ -321,7 +464,9 @@ it('F5 monitors only the paired library, releases after mismatch, and retries th
   await vi.advanceTimersByTimeAsync(1_000)
   expect(fake.run).toHaveBeenCalledTimes(2)
   expect(fake.toast).toHaveBeenCalledOnce()
-  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, { id: 'seal', ref, binding: { id: base.id, root, generation: base.generation } })
+  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, {
+    id: 'seal', ref, binding: { id: base.id, root, generation: base.generation }, round: { startedAt: 102, endedAt: 103 },
+  })
   const order = [fake.flush, fake.seal, fake.run, fake.hash, fake.release].map((fn) => fn.mock.invocationCallOrder[0])
   expect(order).toEqual([...order].sort((a, b) => a - b))
   expect(fake.release).toHaveBeenCalledTimes(2)
@@ -332,7 +477,7 @@ it('review 8 drops a failed check only when a valid full status confirms the bin
   startOnlineLandingMonitor()
   fake.page.setState({ onlineVault: ref })
   fake.raw.setState({ v2: status(completed) })
-  fake.hash.mockResolvedValue(['different'])
+  fake.hash.mockResolvedValue([differentHash])
   trackOnlineDownload(ref, base.id, root)
   await vi.waitFor(() => expect(useOnlineLanding.getState().progress?.result?.mismatches).toEqual(['Note.md']))
   fake.raw.setState({ v2: null })

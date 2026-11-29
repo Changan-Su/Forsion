@@ -38,6 +38,12 @@ it('F5 puts mismatches and dot paths below the online notice and wires the appro
     expect(button.textContent).toBe('再核对一次')
     await act(async () => button.click())
     expect(retry).toHaveBeenCalledOnce()
+
+    state.progress = { ref, checking: false, result: { ready: false, unverified: true, mismatches: ['Work/Note.md'], hidden: [] } }
+    await act(async () => root.render(createElement(HostLocaleProvider, null, createElement(OnlineVaultNotice))))
+    expect(notice.querySelector('[role=status]')?.textContent).toBe('这次还没能核实落盘结果，继续在线打开。')
+    await act(async () => setLocaleGlobal('en'))
+    expect(notice.querySelector('[role=status]')?.textContent).toBe('The download could not be verified yet. It stays open online.')
   } finally {
     await act(async () => root.unmount())
     setLocaleGlobal(locale)

@@ -899,7 +899,7 @@ export interface AmadeusApi {
   onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<OnlineLandingWait | void>
   onlineLandingWait?(id: string): Promise<void>
   holdLocalVaultForStop?(root: string): Promise<string | null>
-  onlineLandingSeal?(ref: OnlineVaultRef): Promise<OnlineLandingSeal | null>
+  onlineLandingSeal?(ref: OnlineVaultRef, options?: { deadlineAt?: number }): Promise<OnlineLandingSeal | null>
   onlineLandingRelease?(id: string): Promise<void>
   onlineLandingPrepared?(id: string, ok: boolean): Promise<void>
   onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void
