@@ -17,7 +17,7 @@
 // 片段并入下面的 zh / en 映射,A/B/E/F/G 自动覆盖。
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative as nativeRelative, sep } from 'node:path'
 import ts from 'typescript'
 import './i18n.generated' // 必须先注册,否则只看到 i18n.tsx 里的基础键
 import { __dictSnapshot } from './i18n'
@@ -28,6 +28,7 @@ import { scanElectronHan } from '../../electron/i18nScan.testutil'
 
 const HAN = /[一-龥]/
 const SRC = __dirname
+const relative = (root: string, file: string): string => nativeRelative(root, file).split(sep).join('/')
 /** 引擎源码:以前只扫 desktop,lcl 里的 t('…') / engineTr('…') 缺键没人管(U-45)。 */
 const LCL_ENGINE = join(__dirname, '../../../lcl/engine')
 /**
@@ -277,8 +278,8 @@ describe('i18n 覆盖', () => {
     for (const must of ['amadeus/unified/linkCard.tsx', 'amadeus/unified/embedLayer.tsx', 'amadeus/blocks/markdown/MarkdownBlock.tsx', 'amadeus/lib/emoji.ts']) {
       expect(rels, `I 的扫描范围漏了 ${must} —— 目录挪了先来改 EDITOR_SCOPE`).toContain(must)
     }
-    expect(BRIDGE_SRC.some((f) => f.endsWith('web/src/amadeus/cloudBridge.ts')), 'web 写通道没扫到').toBe(true)
-    expect(BRIDGE_SRC.some((f) => f.endsWith('mobile/src/amadeus/mobileAmadeusBridge.ts')), '移动端写通道没扫到').toBe(true)
+    expect(rels.some((f) => f.endsWith('web/src/amadeus/cloudBridge.ts')), 'web 写通道没扫到').toBe(true)
+    expect(rels.some((f) => f.endsWith('mobile/src/amadeus/mobileAmadeusBridge.ts')), '移动端写通道没扫到').toBe(true)
     expect(exempted, '一条豁免都没命中 —— hanExempt 失效了,I 断言在空跑').toBeGreaterThan(100)
     expect(bad, `用户可见字面量里有汉字(英文界面会原样显示中文):\n  ${bad.join('\n  ')}`).toEqual([])
   })

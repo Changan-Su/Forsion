@@ -57,6 +57,19 @@ const vaultWrites = new Map<string, Promise<unknown>>();
 
 const lockHost = vaultHash(Buffer.from(hostname())).slice(0, 16);
 
+/** Retry the original operation while a Windows reader briefly holds the path. */
+async function retryWindowsSharingViolation(operation: () => Promise<void>): Promise<void> {
+  const delays = [20, 50, 100, 200];
+  for (let attempt = 0; ; attempt++) {
+    try { await operation(); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? '';
+      if (process.platform !== 'win32' || !['EACCES', 'EBUSY', 'EPERM'].includes(code) || attempt >= delays.length) throw error;
+      await delay(delays[attempt]);
+    }
+  }
+}
+
 async function lockFile(file: string) {
   const staged = await fs.mkdtemp(`${file}.stage-`);
   const owner = `${lockHost}-${process.pid}-${randomUUID()}`;
@@ -64,7 +77,7 @@ async function lockFile(file: string) {
     // Only the caller that unlinks this unique owner may remove the empty
     // directory. A concurrent acquisition installs a nonempty directory.
     await fs.unlink(path.join(file, name));
-    await fs.rmdir(file).catch((error: NodeJS.ErrnoException) => {
+    await retryWindowsSharingViolation(() => fs.rmdir(file)).catch((error: NodeJS.ErrnoException) => {
       if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '')) throw error;
     });
   };
@@ -136,7 +149,7 @@ async function atomicWrite(file: string, bytes: Buffer | string, flush = false) 
   const temp = path.join(path.dirname(file), `.vault-work-${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temp, bytes, { flag: 'wx', mode: 0o600, flush });
-    await fs.rename(temp, file);
+    await retryWindowsSharingViolation(() => fs.rename(temp, file));
   } finally {
     await fs.rm(temp, { force: true });
   }
@@ -807,8 +820,10 @@ export class AmadeusWorkingCopy {
         await atomicWrite(destination!, file.bytes);
         this.#rememberFile(rel, file);
       }
-      if (await statIfPresent(this.root)) throw new Error('The Amadeus working copy already exists');
-      await fs.rename(staging, this.root);
+      await retryWindowsSharingViolation(async () => {
+        if (await statIfPresent(this.root)) throw new Error('The Amadeus working copy already exists');
+        await fs.rename(staging, this.root);
+      });
       await this.#save();
     } catch (error) {
       this.#manifest = undefined;

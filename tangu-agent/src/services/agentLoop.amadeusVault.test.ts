@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureTangu, deps } from '../seams/runtime.js';
@@ -131,7 +132,7 @@ afterEach(async () => {
   closeDb?.();
   vi.useRealTimers();
   vi.unstubAllEnvs();
-  rmSync(home, { recursive: true, force: true });
+  await rm(home, { recursive: true, force: true, maxRetries: 5 });
 });
 
 it('uses the pinned library for the prompt and tool execution after a mid-turn switch', async () => {
@@ -278,7 +279,7 @@ it('P-19: writes back when the model stops normally on the last allowed iteratio
 it.each(['other path', 'same bytes', 'changed bytes'])('P-19 review 1: isolates failed command bytes after success on %s', async repair => {
   const { file, root, write, manager } = revisionCopyFixture();
   const fixed = repair === 'changed bytes';
-  firstCalls = [call('partial-command', 'run_bash', { command: 'printf "" > Entry.md; exit 2' })];
+  firstCalls = [call('partial-command', 'run_bash', { command: "node -e \"require('node:fs').writeFileSync('Entry.md', ''); process.exit(2)\"" })];
   followingCalls.push([call('independent-write', 'write_file', { path: join(root, 'Other.md'), content: 'Complete' })]);
   if (repair !== 'other path') followingCalls.push([call('entry-write', 'write_file', { path: file, content: fixed ? 'Repaired' : '' })]);
 
@@ -621,7 +622,7 @@ it('G4c observes a running turn and confirms its final write after it settles', 
   work!.write = async (...args) => { await waiting; return write(args[0], args[1]); };
   await startTurn();
   try {
-    await vi.waitFor(() => expect(existsSync(file) && readFileSync(file, 'utf8') === '').toBe(true));
+    await vi.waitFor(() => expect(existsSync(file) && readFileSync(file, 'utf8') === '').toBe(true), { timeout: 5000 });
     await expect(manager.seal(ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({ state: 'busy' });
   } finally { unblock(); }
   expect(await waitForRunSettlement(runId, 5000)).toBe(true);

@@ -312,6 +312,42 @@ it.skipIf(process.platform === 'win32')('runs the onlinevault file and command w
 });
 
 describe('Amadeus working copy', () => {
+  it.skipIf(process.platform !== 'win32')('publishes a staged copy and releases its lock after transient Windows file sharing errors', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'online only');
+    const { copy } = await open();
+    const rename = fs.rename;
+    const rmdir = fs.rmdir;
+    const lock = copy.root + '.lock';
+    let renameDenied = false;
+    let removeDenied = false;
+    const publish = vi.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (to === copy.root && !renameDenied) {
+        renameDenied = true;
+        throw Object.assign(new Error('sharing violation'), { code: 'EPERM' });
+      }
+      return rename(from, to);
+    });
+    const release = vi.spyOn(fs, 'rmdir').mockImplementation(async (file, options) => {
+      if (file === lock && !removeDenied) {
+        removeDenied = true;
+        throw Object.assign(new Error('sharing violation'), { code: 'EBUSY' });
+      }
+      return rmdir(file, options);
+    });
+    try {
+      await copy.prepare();
+      expect(await fs.readFile(path.join(copy.root, 'Entry.md'), 'utf8')).toBe('online only');
+      await copy.close();
+      await expect(fs.stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect([renameDenied, removeDenied]).toEqual([true, true]);
+      expect(f.mutations()).toEqual([]);
+    } finally {
+      publish.mockRestore();
+      release.mockRestore();
+    }
+  });
+
   it.each(['returned error', 'exception'])('P-19 review 1: holds only deletions from a tool %s', async failure => {
     const f = fixture();
     f.set(own, 'Entry.md', 'Keep online');
