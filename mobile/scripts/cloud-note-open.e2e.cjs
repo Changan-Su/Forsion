@@ -12,7 +12,7 @@
  * limit.file / limit.tree = 回 429(与生产 express-rate-limit 回包同形);limit.net = 页面路由 abort(请求到不了服务端)。
  *
  * 场景:
- *  A. 延迟首次树请求，冷启动到智库后仍能列出云端笔记；点根上 / 分区笔记 → 编辑器装入正文。
+ *  A. 不限流:抽屉里点根上的笔记 / 同步库分区里的笔记 → 编辑器装入正文。
  *  B. 限流中点一篇:不显示「当前库里没有这篇笔记」;限流过去后能读出正文(自动或点重试)。
  *  C. 断网冷启动(2026-11-09 修:此前库只在启动时试开一次,断网失败后网络回来也不重开,只能重启 app):
  *     C1 有树快照:断网时先用快照显示树、不出「没有这篇」;断网期间别处删掉的笔记点开不判「没有」、不往云端写;
@@ -22,6 +22,7 @@
  *     C4 网络挂住(请求不回也不报错)冷启动:快照照样几秒内上屏,不等 30 秒超时。
  *     C5 没有快照、打开挂在半路时网络回来:online 先到、挂住的请求随后才失败 —— 失败后自己补一次,库打开。
  *  负对照 = 这份台架对着修复前的代码(重建 dist)跑,C 必须红;E2E_NEGATIVE=1 只是撤掉故障注入。
+ *  E2E_COLD_START=1 单跑首屏：以智库为起始 Space，首次树请求迟到时也要能显示笔记。
  *
  * 种子:缺省是内置的几篇;CLOUD_SEED=<json>(`{ path: { kind, content } }`)可换成真实库的导出,只在本机用,别进仓库。
  */
@@ -38,6 +39,7 @@ const { chromium } = (() => {
 
 const SHOTS = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'e2e-cloudnote')
 const NEGATIVE = process.env.E2E_NEGATIVE === '1'
+const COLD_START = process.env.E2E_COLD_START === '1'
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
@@ -71,7 +73,7 @@ const BUILTIN_SEED = {
 function startFakeCloud(seed) {
   const rows = new Map()
   let changeSeq = 0
-  const limit = { file: false, tree: false, net: false, hang: false, firstTreeDelay: 750 } // net = 断网:请求根本到不了服务端(页面路由 abort);hang = 挂住不回
+  const limit = { file: false, tree: false, net: false, hang: false, firstTreeDelay: COLD_START ? 750 : 0 } // net = 断网:请求根本到不了服务端(页面路由 abort);hang = 挂住不回
   const hits = { file429: 0, tree429: 0, file200: 0, tree200: 0 }
   const kindOf = (p) => (/\.md$/i.test(p) ? 'page' : /\.db$/i.test(p) ? 'db' : 'binary')
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
@@ -160,15 +162,15 @@ async function main() {
     await preview.ready()
     browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-sandbox'] })
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, locale: 'zh-CN' })
-    await ctx.addInitScript(() => {
+    await ctx.addInitScript((coldStart) => {
       try {
         localStorage.setItem('forsion_tangu_onboarding_done', '1')
         // JWT 形状(只取 userId 认账号):非 JWT 的 token 每次启动都换一个匿名作用域,树快照永远读不回来,C1 就测不到快照路径。
         localStorage.setItem('forsion_token', `e30.${btoa(JSON.stringify({ userId: 'e2e-cloudnote' }))}.x`)
         localStorage.setItem('amadeus_vault_mode', 'cloud')
-        localStorage.setItem('forsion_default_space', 'amadeus')
+        if (coldStart) localStorage.setItem('forsion_default_space', 'amadeus')
       } catch { /* ignore */ }
-    })
+    }, COLD_START)
     const page = await ctx.newPage()
     const pageErrors = []
     page.on('pageerror', (e) => pageErrors.push(e.message))
@@ -251,12 +253,14 @@ async function main() {
 
     await page.goto(preview.url, { waitUntil: 'domcontentloaded', timeout: 30_000 })
     await page.waitForTimeout(4000)
-    const rootNote = pagesInSeed.find((p) => !p.includes('/'))
-    if (rootNote) {
+    if (COLD_START) {
+      const rootNote = pagesInSeed.find((p) => !p.includes('/'))
+      if (!rootNote) throw new Error('Cold-start fixture needs a root-level note')
       await drawerOpen()
       const coldNote = page.locator('.mb-drawer--left .t2s-srow').filter({ hasText: path.posix.basename(rootNote, '.md') })
-      check(await coldNote.first().waitFor({ state: 'visible', timeout: 6000 }).then(() => true, () => false),
-        'A 冷启动:首次云端树晚到，仍能直接显示笔记')
+      await coldNote.first().waitFor({ state: 'visible', timeout: 6000 })
+      pass('冷启动:首次云端树晚到，仍能直接显示笔记')
+      return
     }
     await enterAmadeus()
     // ---- A. 不限流 ----

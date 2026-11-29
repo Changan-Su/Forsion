@@ -64,11 +64,12 @@ describe('remote report problems', () => {
   it('per-file errors name the file; round-level errors are not dressed up as files', () => {
     const r = remoteReportProblems({
       skippedLarge: ['video/a.mov'],
-      errors: ['push Course A/L1.md: HTTP 500', 'unsafe remote key skipped: "../x"', 'setup: ENOTFOUND', 'save state: EACCES'],
+      errors: ['push Course A/L1.md: HTTP 500', 'pull C:\\Notes\\Draft.md: Access denied', 'unsafe remote key skipped: "../x"', 'setup: ENOTFOUND', 'save state: EACCES'],
     })
     expect(r.failures).toEqual([
       { path: 'video/a.mov', reason: 'too-large' },
       { path: 'Course A/L1.md', reason: 'failed', code: 'HTTP 500' },
+      { path: 'C:\\Notes\\Draft.md', reason: 'failed', code: 'Access denied' },
       { path: '../x', reason: 'invalid-name' },
     ])
     expect(r.roundErrors).toEqual(['setup: ENOTFOUND', 'save state: EACCES'])
