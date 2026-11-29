@@ -204,6 +204,13 @@ async function main() {
 
 const CUTOVER_READY = '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible'
 
+async function captureVaultMenuShot(win, file) {
+  await win.waitForTimeout(350)
+  // The startup splash can still cover an already-mounted result after a reload.
+  await win.locator('#tangu-splash').waitFor({ state: 'hidden', timeout: 30_000 })
+  await win.screenshot({ path: file })
+}
+
 async function waitForCutoverMenu(app, win) {
   await win.waitForSelector('#root', { state: 'attached', timeout: 30_000 })
   const version = await app.evaluate(({ app }) => app.getVersion())
@@ -254,7 +261,11 @@ async function walkthrough(cutover) {
     const openMenu = async () => { await footBtn.click(); await win.waitForSelector('.ctx-menu [role="menuitemradio"]', { timeout: 5000 }) }
     const closeMenu = async () => { await win.keyboard.press('Escape'); await win.waitForTimeout(250) }
     const setMode = (m) => win.evaluate((mode) => { const r = document.documentElement; r.dataset.mode = mode; r.classList.toggle('dark', mode === 'dark') }, m)
-    const shot = async (name) => { await win.waitForTimeout(350); const p = path.join(SHOTS, `${name}.png`); await win.screenshot({ path: p }); console.log('shot', p) }
+    const shot = async (name) => {
+      const p = path.join(SHOTS, `${name}.png`)
+      await captureVaultMenuShot(win, p)
+      console.log('shot', p)
+    }
     const bodyHas = (s) => win.evaluate((t) => document.body.innerText.includes(t), s)
 
     let cfg
@@ -647,5 +658,30 @@ if (selfCheck) {
     })
     assert.ok(waitedForMenu, 'cutover must wait for the visible menu after startup')
     console.log('ok   vault-menu cutover onboarding assertions')
+
+    for (const splash of ['visible', 'hidden', 'absent']) {
+      let dismissSplash
+      const dismissed = new Promise((resolve) => { dismissSplash = resolve })
+      let screenshots = 0
+      const capture = captureVaultMenuShot({
+        waitForTimeout: () => {},
+        locator(selector) {
+          assert.equal(selector, '#tangu-splash')
+          return { waitFor({ state }) {
+            assert.equal(state, 'hidden')
+            if (splash === 'visible') return dismissed
+          } }
+        },
+        screenshot() { screenshots++ },
+      }, 'fixture.png')
+      if (splash === 'visible') {
+        await new Promise(setImmediate)
+        assert.equal(screenshots, 0, 'the startup splash must disappear before taking the screenshot')
+        dismissSplash()
+      }
+      await capture
+      assert.equal(screenshots, 1)
+    }
+    console.log('ok   vault-menu startup splash assertions (3 cases)')
   })().catch((error) => { console.error(error); process.exitCode = 1 })
 } else main().catch((e) => { console.error(e); process.exit(1) })
