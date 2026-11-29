@@ -5,6 +5,7 @@ import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import { ONLINE_LANDING_IPC as ch, sameOnlineLibrary, type LandingScope, type OnlineLandingCommit, type OnlineLandingDownload, type OnlineLandingSeal, type OnlineLandingWait, type OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
 import { parseOnlineVaultRef } from './settings'
 import { samePath } from './vaultList'
+import { ONLINE_LANDING_RENEW_MS, type OnlineLandingEngineLease } from './onlineLandingEngine'
 
 type Relay = (event: IpcMainInvokeEvent, ...args: any[]) => unknown
 type Mount = { localRoot?: string; online?: OnlineVaultRef; frame: IpcMainInvokeEvent['senderFrame'] }
@@ -18,8 +19,14 @@ type Seal = {
   ready: (ok: boolean) => void
   done: Promise<void>
   settle(): void
+  cancelled: Promise<void>
+  cancel(): void
   sealed: boolean
   drained: boolean
+  releasing?: Promise<void>
+  engine?: OnlineLandingEngineLease
+  renewTimer?: ReturnType<typeof setInterval>
+  cutoverTimer?: ReturnType<typeof setTimeout>
 }
 
 const within = (path: string, prefix: string): boolean => path === prefix.slice(0, -1) || path.startsWith(prefix)
@@ -61,9 +68,10 @@ export function createOnlineLandingHost(deps: {
   main(): WebContents | null
   opened(): OnlineVaultRef | null
   account(): string | null
-  canSeal(): boolean
+  sealEngine?(ref: OnlineVaultRef, id: string): OnlineLandingEngineLease | null
   drainLocalWrites?(): Promise<void>
   prepareTimeoutMs?: number
+  cutoverTimeoutMs?: number
 }) {
   const mounts = new Map<WebContents, Mount>()
   const watched = new WeakSet<WebContents>()
@@ -76,15 +84,24 @@ export function createOnlineLandingHost(deps: {
 
   const top = (e: IpcMainInvokeEvent) => !!e.senderFrame && e.senderFrame === e.sender.mainFrame && deps.trusted(e)
 
-  function release(request: Seal) {
+  function release(request: Seal): Promise<void> | undefined {
     if (seal !== request) return
-    seal = null
+    if (request.releasing) return request.releasing
+    request.drained = false
     request.ready(false)
-    request.settle()
-    for (const wc of request.peers) {
-      if (wc.isDestroyed()) continue
-      try { wc.send(ch.released, request.id) } catch { /* The frame is leaving. */ }
+    request.cancel()
+    clearInterval(request.renewTimer)
+    clearTimeout(request.cutoverTimer)
+    const complete = () => {
+      seal = null
+      request.settle()
+      for (const wc of request.peers) {
+        if (wc.isDestroyed()) continue
+        try { wc.send(ch.released, request.id) } catch { /* The frame is leaving. */ }
+      }
     }
+    if (!request.engine) { complete(); return }
+    return request.releasing = request.engine.release().finally(complete)
   }
 
   function watch(wc: WebContents) {
@@ -142,10 +159,13 @@ export function createOnlineLandingHost(deps: {
     const prepared = new Promise<boolean>((resolve) => { ready = resolve })
     let settle!: () => void
     const done = new Promise<void>((resolve) => { settle = resolve })
+    let cancel!: () => void
+    const cancelled = new Promise<void>((resolve) => { cancel = resolve })
     // The relay uses REST paths, without the content sync's Amadeus/ container.
     const prefix = scope.kind === 'online' ? scope.ref.prefix.slice('Amadeus/'.length).normalize('NFC') : ''
     const request: Seal = {
-      id: randomUUID(), scope, prefix, owner: e.sender, waiting: new Set(peers), peers, ready, done, settle, sealed: false, drained: false,
+      id: randomUUID(), scope, prefix, owner: e.sender, waiting: new Set(peers), peers, ready, done, settle, cancelled, cancel,
+      sealed: false, drained: false,
     }
     seal = request
     watch(e.sender)
@@ -156,14 +176,20 @@ export function createOnlineLandingHost(deps: {
       if (!peers.size) ready(true)
       if (!(await prepared) || seal !== request) return null
       request.sealed = true
-      const result = await Promise.race([drain(request, Date.now()), request.done.then(() => null)])
-      if (seal !== request || !current()) return null
+      const result = await Promise.race([drain(request, Date.now()), request.cancelled.then(() => null)])
+      if (result === null || seal !== request || request.releasing || !current()) return null
       request.drained = true
+      if (request.engine) {
+        request.renewTimer = setInterval(() => {
+          void request.engine!.renew().then((ok) => { if (!ok) return release(request) })
+        }, ONLINE_LANDING_RENEW_MS)
+        request.cutoverTimer = setTimeout(() => release(request), deps.cutoverTimeoutMs ?? 120_000)
+      }
       succeeded = true
       return result
     } finally {
       clearTimeout(timer)
-      if (!succeeded) release(request)
+      if (!succeeded) await release(request)
     }
   }
 
@@ -197,7 +223,7 @@ export function createOnlineLandingHost(deps: {
     })
     ipc.handle(ch.release, (e, id: unknown) => {
       const request = seal
-      if (request && request.id === id && request.owner === e.sender && top(e)) release(request)
+      if (request && request.id === id && request.owner === e.sender && top(e)) return release(request)
     })
     ipc.handle(ch.stop, (e, root: unknown) => {
       if (typeof root !== 'string' || !isAbsolute(root) || root.includes('\0') || !deps.drainLocalWrites) return null
@@ -208,19 +234,35 @@ export function createOnlineLandingHost(deps: {
     })
     ipc.handle(ch.seal, async (e, raw: unknown): Promise<OnlineLandingSeal | null> => {
       const ref = parseOnlineVaultRef(raw)
-      if (!ref || !deps.canSeal()) return null
-      return prepareSeal(e, { kind: 'online', ref }, async ({ id, prefix }, sealedAt) => {
+      if (!ref) return null
+      return prepareSeal(e, { kind: 'online', ref }, async (request, at) => {
+        const { id, prefix } = request
         const keys = vaultKeys(ref)
         await Promise.allSettled([...pending].filter((write) => keys.includes(write.key) && write.paths.some((p) => touches(p, prefix))).map((write) => write.task))
-        const result: OnlineLandingSeal = { id, sealedAt, receipts: [], uncertain: [], hidden: [] }
+        if (seal !== request || request.releasing || !sameOnlineLibrary(deps.opened(), ref)) return null
+        let engineResult: Awaited<OnlineLandingEngineLease['result']> = null
+        if (deps.sealEngine) {
+          const engine = deps.sealEngine(ref, id)
+          if (!engine) return null
+          request.engine = engine
+          engineResult = await engine.result
+          if (engineResult?.state !== 'sealed' || !engine.valid()) return null
+        }
+        const result: OnlineLandingSeal = { id, sealedAt: engineResult ? Date.now() : at, receipts: [], uncertain: [], hidden: [] }
         const latest = new Map<string, OnlineWriteReceipt | null>()
+        const merge = (path: string, receipt: OnlineWriteReceipt | null) => {
+          const prior = latest.get(path)
+          if (prior === undefined) latest.set(path, receipt)
+          else if (prior && receipt && prior.fileId === receipt.fileId && (prior.seq !== receipt.seq || prior.hash === receipt.hash)) {
+            latest.set(path, receipt.seq > prior.seq ? receipt : prior)
+          } else latest.set(path, null)
+        }
         for (const key of keys) {
-          for (const [path, receipt] of receipts.get(key) ?? []) {
-            const prior = latest.get(path)
-            if (prior === undefined) latest.set(path, receipt)
-            else if (prior && receipt && prior.fileId === receipt.fileId) latest.set(path, receipt.seq > prior.seq ? receipt : prior)
-            else latest.set(path, null)
-          }
+          for (const [path, receipt] of receipts.get(key) ?? []) merge(path, receipt)
+        }
+        if (engineResult?.state === 'sealed') {
+          for (const receipt of engineResult.receipts) merge(prefix + receipt.path, receipt)
+          for (const path of engineResult.uncertain) merge(prefix + path, null)
         }
         for (const [wire, receipt] of latest) {
           if (!touches(wire, prefix)) continue
@@ -302,7 +344,7 @@ export function createOnlineLandingHost(deps: {
     const request = seal
     const { id, ref, binding } = landing
     const revision = bindingRevision
-    const valid = () => !!request?.drained && seal === request && request.id === id &&
+    const valid = () => !!request?.drained && seal === request && request.id === id && (!request.engine || request.engine.valid()) &&
       request.scope.kind === 'online' && request.owner === event.sender && event.sender === deps.main() &&
       top(event) && sameOnlineLibrary(request.scope.ref, ref) && sameOnlineLibrary(deps.opened(), ref) &&
       revision === bindingRevision && changingBindings === 0
@@ -316,7 +358,12 @@ export function createOnlineLandingHost(deps: {
         row.enabled === true && row.paused === false && row.state === 'active' && row.role === 'primary' && row.scope?.mode === 'all' &&
         row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix
     })
-    return match ? valid : null
+    if (!match) return null
+    if (request?.engine && !await request.engine.renew()) {
+      await release(request)
+      return null
+    }
+    return valid() ? valid : null
   }
 
   return { register, wrap, commitGuard, localMounted, blocksLocalWrite, waitForLocalMount }

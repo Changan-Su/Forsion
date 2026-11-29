@@ -2,11 +2,16 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { moveToTrash, type TrashEntry } from './trash.js';
 import { readAmadeusVault, type OnlineVaultRef } from '../core/amadeusVault.js';
-import { validVaultFileId, VaultWorkScopeChangedError } from '../core/amadeusWorkProtocol.js';
+import {
+  validVaultFileId, VAULT_WORK_MAX_BYTES, vaultScopeKey, VaultWorkScopeChangedError, VaultWorkTooLargeError,
+  type VaultSealReply, type VaultWorkRemote, type VaultWriteObserver, type VaultWriteReceipt,
+} from '../core/amadeusWorkProtocol.js';
 import type { HostServices } from '../seams/hostServices.js';
 import type { AmadeusBrain } from '../seams/cloudBrain.js';
+import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
+import { windowsToMsysPath } from '../tools/hostShell.js';
 import {
-  AmadeusWorkingCopy, listStoredAmadeusRoots, restoreStoredAmadeusWork, storedAmadeusWorkAbsent, vaultWorkRoot, withStoredAmadeusWork,
+  AmadeusWorkingCopy, listAmadeusLibraryCopies, listStoredAmadeusRoots, restoreStoredAmadeusWork, storedAmadeusWorkAbsent, vaultWorkRoot, withStoredAmadeusWork,
   type DeleteDecision, type StoredAmadeusWork, type WorkResult, type WorkSnapshot,
 } from './amadeusWorkingCopy.js';
 
@@ -40,6 +45,10 @@ interface LiveSession {
   saving?: { controller: AbortController; task: Promise<void> };
 }
 
+type Lease = { id: string; rootParent: string; controller: AbortController; expiresAt: number; timer?: ReturnType<typeof setTimeout> };
+const libraryKey = (ref: OnlineVaultRef) => JSON.stringify([ref.account, vaultScopeKey(ref)]);
+export const VAULT_SEAL_MAX_LEASE_MS = 60_000;
+
 export class AmadeusWorkLifecycle {
   readonly #sessions = new Map<string, LiveSession>();
   readonly #residues = new Map<string, Set<string>>();
@@ -51,6 +60,12 @@ export class AmadeusWorkLifecycle {
   readonly #stop = new AbortController();
   readonly #startup: Promise<void>;
   readonly #sweep: ReturnType<typeof setInterval>;
+  readonly #leases = new Map<string, Lease>();
+  readonly #draining = new Map<string, Promise<VaultSealReply>>();
+  readonly #turns = new Map<string, string>();
+  readonly #recovering = new Set<StoredAmadeusWork>();
+  readonly #receipts = new Map<string, Map<string, VaultWriteReceipt | null>>();
+  readonly #sealedAtStop = new Set<string>();
 
   constructor(
     readonly brain: AmadeusBrain | undefined,
@@ -66,6 +81,155 @@ export class AmadeusWorkLifecycle {
   }
 
   ready(): Promise<void> { return this.#startup; }
+
+  turnScope(runId: string, ref: OnlineVaultRef): void { this.#turns.set(runId, libraryKey(ref)); }
+  turnScopeEnded(runId: string): void { this.#turns.delete(runId); }
+  isSealed(ref: OnlineVaultRef): boolean { return !!this.#lease(libraryKey(ref)); }
+  async waitForSealDrain(ref: OnlineVaultRef): Promise<void> { await this.#draining.get(libraryKey(ref)); }
+
+  blocksWorkPath(target: string): boolean {
+    return [...this.#leases].some(([key, { rootParent }]) => {
+      if (!this.#lease(key)) return false;
+      const root = canonicalFuturePath(rootParent);
+      const resolved = canonicalFuturePath(target);
+      return pathWithin(resolved, root) || pathWithin(root, resolved);
+    });
+  }
+
+  blocksWorkCommand(cwd: string | undefined, command: string): boolean {
+    return [...this.#leases].some(([key, { rootParent }]) => !!this.#lease(key) &&
+      (!!cwd && pathWithin(canonicalFuturePath(cwd), canonicalFuturePath(rootParent)) || command.includes(rootParent) ||
+        process.platform === 'win32' && command.includes(windowsToMsysPath(rootParent))));
+  }
+
+  observeWrite(ref: OnlineVaultRef): VaultWriteObserver {
+    const key = libraryKey(ref);
+    return (path, ticket) => {
+      const ledger = this.#receipts.get(key) ?? new Map<string, VaultWriteReceipt | null>();
+      this.#receipts.set(key, ledger);
+      if (!ticket || vaultScopeKey(ref) !== vaultScopeKey(ticket.scope)) { ledger.set(path, null); return; }
+      const prior = ledger.get(path);
+      if (prior?.fileId === ticket.fileId && prior.seq > ticket.seq) return;
+      const { fileId, seq, hash } = ticket;
+      ledger.set(path, { path, fileId, seq, hash });
+    };
+  }
+
+  #lease(key: string): Lease | undefined {
+    const lease = this.#leases.get(key);
+    if (lease && Date.now() >= lease.expiresAt) { this.#release(key, lease); return; }
+    return lease;
+  }
+
+  #release(key: string, lease: Lease): void {
+    if (this.#leases.get(key) !== lease) return;
+    this.#leases.delete(key);
+    clearTimeout(lease.timer);
+    lease.controller.abort();
+  }
+
+  #schedule(key: string, lease: Lease, deadline: number): void {
+    clearTimeout(lease.timer);
+    lease.expiresAt = deadline;
+    lease.timer = setTimeout(() => this.#release(key, lease), deadline - Date.now());
+    lease.timer.unref?.();
+  }
+
+  renew(ref: OnlineVaultRef, id: string, deadline: number): boolean {
+    const key = libraryKey(ref);
+    const lease = this.#lease(key);
+    if (lease?.id !== id || deadline <= Date.now() || this.#draining.has(key) || !this.#matchesSelection(ref)) return false;
+    this.#schedule(key, lease, Math.max(lease.expiresAt, deadline));
+    return true;
+  }
+
+  unseal(ref: OnlineVaultRef, id: string): boolean {
+    const key = libraryKey(ref);
+    const lease = this.#lease(key);
+    if (lease?.id !== id) return false;
+    this.#release(key, lease);
+    return true;
+  }
+
+  async seal(ref: OnlineVaultRef, id: string, deadline: number): Promise<VaultSealReply> {
+    const key = libraryKey(ref);
+    if (this.#lease(key) || this.#draining.has(key) || [...this.#turns.values()].includes(key) ||
+        [...this.#recovering].some(copy => copy.manifest.account === ref.account && copy.manifest.libraryId === ref.libraryId)) {
+      return { state: 'busy' };
+    }
+    if (this.#stop.signal.aborted || !this.#matchesSelection(ref)) return { state: 'unsupported' };
+    if (deadline <= Date.now()) return { state: 'failed', reason: 'expired' };
+    const lease: Lease = { id, rootParent: path.dirname(vaultWorkRoot(ref, 'session')), controller: new AbortController(), expiresAt: deadline };
+    this.#leases.set(key, lease);
+    this.#schedule(key, lease, deadline);
+    const task = this.#drain(ref, key, lease);
+    this.#draining.set(key, task);
+    try {
+      const result = await task;
+      if (result.state !== 'sealed') this.#release(key, lease);
+      return result;
+    } finally { this.#draining.delete(key); }
+  }
+
+  #matchesSelection(ref: OnlineVaultRef): boolean {
+    const account = this.brain?.accountNamespace?.();
+    const current = readAmadeusVault(() => account);
+    return current.kind === 'online' && !!current.registeredRoots && libraryKey(current.ref) === libraryKey(ref);
+  }
+
+  #sealedCopy(root: string): boolean {
+    return [...this.#leases].some(([key, lease]) => lease.rootParent === path.dirname(root) && !!this.#lease(key));
+  }
+
+  async #drain(ref: OnlineVaultRef, key: string, lease: Lease): Promise<VaultSealReply> {
+    const signal = lease.controller.signal;
+    const valid = () => {
+      signal.throwIfAborted();
+      if (!this.#matchesSelection(ref)) throw new VaultWorkScopeChangedError();
+    };
+    try {
+      await this.ready();
+      await Promise.all([...this.#sessions.values()]
+        .filter(session => [...session.copies.values()].some(copy => libraryKey(copy) === key)).map(session => session.saving?.task));
+      valid();
+      const notes = await this.brain?.library?.(ref, ref.account, signal);
+      if (!notes?.work) return { state: 'unsupported' };
+      if ((notes.work.bytes ?? 0) > VAULT_WORK_MAX_BYTES) return { state: 'failed', reason: 'too-large' };
+      for (const root of await listAmadeusLibraryCopies(ref)) {
+        valid();
+        const processed = await withStoredAmadeusWork(root, signal, async copy => {
+          const { manifest: m, sessionId } = copy;
+          if (m.account !== ref.account || m.libraryId !== ref.libraryId) throw new VaultWorkScopeChangedError();
+          const snapshot = await copy.changes(signal);
+          if (!snapshot.changes.size) return 'clean';
+          if (this.#frozen.has(root) || m.recoverySince !== undefined || m.pendingDelete || m.automaticSaveBlocked || m.turnInProgress ||
+              !m.sessionStorage || m.sessionStorage !== await this.sessionStorageId || !await this.sessionOwner(sessionId) ||
+              [...snapshot.changes.values()].includes(null)) return 'pending';
+          const result = await this.#flush(copy, ref, snapshot, signal, async () => 'unanswered', { lease, remote: notes.work });
+          if (result.conflicts.length || result.localConflicts?.length) return 'conflict';
+          if (result.scopeChanged) throw new VaultWorkScopeChangedError();
+          if (result.pending.length || result.deleted || result.reverted) return 'write-failed';
+          return (await copy.changes(signal)).changes.size ? 'pending' : 'clean';
+        }, false);
+        signal.throwIfAborted();
+        if (processed === undefined && await storedAmadeusWorkAbsent(root)) continue;
+        if (processed !== 'clean') return { state: 'failed', reason: processed ?? 'pending' };
+      }
+      valid();
+      if (vaultScopeKey(notes.work.scope) !== vaultScopeKey(ref)) throw new VaultWorkScopeChangedError();
+      const receipts: VaultWriteReceipt[] = [];
+      const uncertain: string[] = [];
+      for (const [path, receipt] of this.#receipts.get(key) ?? []) {
+        if (receipt) receipts.push(receipt);
+        else uncertain.push(path);
+      }
+      return { state: 'sealed', receipts, uncertain };
+    } catch (error) {
+      return { state: 'failed', reason: signal.aborted ? 'expired' :
+        error instanceof VaultWorkScopeChangedError ? 'scope-changed' :
+        error instanceof VaultWorkTooLargeError ? 'too-large' : 'write-failed' };
+    }
+  }
 
   blocksOpen(sessionId: string, root: string): boolean {
     return this.#frozen.has(root) || !!this.#unclassified.get(sessionId)?.has(root) || this.#needsInspection(root);
@@ -109,6 +273,10 @@ export class AmadeusWorkLifecycle {
   stop(): void {
     clearInterval(this.#sweep);
     this.#stop.abort();
+    for (const [key, lease] of this.#leases) {
+      this.#sealedAtStop.add(key);
+      this.#release(key, lease);
+    }
     for (const session of this.#sessions.values()) clearTimeout(session.idle);
   }
 
@@ -221,7 +389,7 @@ export class AmadeusWorkLifecycle {
     const roots = this.#residues.get(id);
     if (!roots || signal.aborted || this.sessionBusy(id)) return;
     for (const root of roots) {
-      if (this.#frozen.has(root)) continue;
+      if (this.#frozen.has(root) || this.#sealedCopy(root)) continue;
       await withStoredAmadeusWork(root, signal, async copy => {
         if (this.sessionBusy(id) || (!this.#expired(copy) && !await this.#sessionDeleted(copy))) return;
         const { changes } = await copy.changes(signal);
@@ -239,12 +407,12 @@ export class AmadeusWorkLifecycle {
     if (!inquiry || this.#stop.signal.aborted) return;
     const signal = AbortSignal.any([inquiry.signal, this.#stop.signal]);
     const targetRoot = ref && vaultWorkRoot(ref, sessionId);
-    if (targetRoot && !this.#frozen.has(targetRoot) && this.#needsInspection(targetRoot) &&
+    if (targetRoot && !this.#sealedCopy(targetRoot) && !this.#frozen.has(targetRoot) && this.#needsInspection(targetRoot) &&
         await this.#classify(targetRoot, signal)) this.#rechecked.add(targetRoot);
     const unclassified = this.#unclassified.get(sessionId);
     if (unclassified) {
       for (const root of unclassified) {
-        if (!this.#frozen.has(root) && await this.#classify(root, signal)) unclassified.delete(root);
+        if (!this.#sealedCopy(root) && !this.#frozen.has(root) && await this.#classify(root, signal)) unclassified.delete(root);
       }
       if (!unclassified.size) this.#unclassified.delete(sessionId);
     }
@@ -252,50 +420,57 @@ export class AmadeusWorkLifecycle {
     if (!roots) return;
     for (const root of roots) {
       if (signal.aborted || !inquiry.canAnswer()) break;
-      if (this.#frozen.has(root)) continue;
+      if (this.#frozen.has(root) || this.#sealedCopy(root)) continue;
       await withStoredAmadeusWork(root, signal, async copy => {
-        const m = copy.manifest;
-        if (m.recoverySince === undefined || m.account !== this.brain?.accountNamespace?.()) return;
-        if (m.sessionStorage && m.sessionStorage !== await this.sessionStorageId) return;
-        const selected = ref && m.account === ref.account && m.libraryId === ref.libraryId &&
-          vaultWorkRoot(ref, sessionId) === root ? ref : undefined;
-        const name = m.ref?.name ?? selected?.name;
-        if (!name) return;
-        const offered = await copy.changes(signal);
-        if (!offered.changes.size) {
-          if (!await copy.discard(signal)) return;
-        }
-        else if (this.#expired(copy)) await this.#trash(copy, signal);
-        else {
-          const answer = await this.#ask(m.recoverySince, name, offered.changes.size, inquiry, signal);
-          if (!signal.aborted && this.#expired(copy)) {
-            await this.#trash(copy, signal);
-            roots.delete(root);
-            return;
-          }
-          if (!answer || signal.aborted || !inquiry.canAnswer() || m.account !== this.brain?.accountNamespace?.()) return;
-          const current = await copy.changes(signal);
-          if (current.files.size !== offered.files.size || [...offered.files].some(([rel, hash]) => current.files.get(rel) !== hash)) {
-            inquiry.report();
-            return;
-          }
-          if (answer === 'discard') {
-            if (!await copy.discard(signal, offered)) return;
-          }
-          else {
-            const target = m.ref ?? selected;
-            if (!target) { inquiry.report(); return; }
-            const result = await this.#flush(copy, target, offered, signal, count => inquiry.confirmDelete(count, name), false, inquiry.canAnswer);
-            inquiry.report(result);
-            if ((await copy.changes(signal)).changes.size) return;
-            await this.#checkScope(copy, target, signal, false, false);
-            if (!await copy.discard(signal)) return;
-          }
-        }
-        roots.delete(root);
+        if (this.#sealedCopy(root)) return;
+        this.#recovering.add(copy);
+        try { await this.#recoverCopy(copy, root, ref, inquiry, signal, roots); }
+        finally { this.#recovering.delete(copy); }
       }).catch(() => { if (!signal.aborted) inquiry.report(); });
     }
     if (!roots.size) this.#residues.delete(sessionId);
+  }
+
+  async #recoverCopy(copy: StoredAmadeusWork, root: string, ref: OnlineVaultRef | undefined, inquiry: RecoveryInquiry, signal: AbortSignal, roots: Set<string>) {
+    const m = copy.manifest;
+    if (m.recoverySince === undefined || m.account !== this.brain?.accountNamespace?.()) return;
+    if (m.sessionStorage && m.sessionStorage !== await this.sessionStorageId) return;
+    const selected = ref && m.account === ref.account && m.libraryId === ref.libraryId &&
+      vaultWorkRoot(ref, copy.sessionId) === root ? ref : undefined;
+    const name = m.ref?.name ?? selected?.name;
+    if (!name) return;
+    const offered = await copy.changes(signal);
+    if (!offered.changes.size) {
+      if (!await copy.discard(signal)) return;
+    }
+    else if (this.#expired(copy)) await this.#trash(copy, signal);
+    else {
+      const answer = await this.#ask(m.recoverySince, name, offered.changes.size, inquiry, signal);
+      if (!signal.aborted && this.#expired(copy)) {
+        await this.#trash(copy, signal);
+        roots.delete(root);
+        return;
+      }
+      if (!answer || signal.aborted || !inquiry.canAnswer() || m.account !== this.brain?.accountNamespace?.()) return;
+      const current = await copy.changes(signal);
+      if (current.files.size !== offered.files.size || [...offered.files].some(([rel, hash]) => current.files.get(rel) !== hash)) {
+        inquiry.report();
+        return;
+      }
+      if (answer === 'discard') {
+        if (!await copy.discard(signal, offered)) return;
+      }
+      else {
+        const target = m.ref ?? selected;
+        if (!target) { inquiry.report(); return; }
+        const result = await this.#flush(copy, target, offered, signal, count => inquiry.confirmDelete(count, name), { canSave: inquiry.canAnswer });
+        inquiry.report(result);
+        if ((await copy.changes(signal)).changes.size) return;
+        await this.#checkScope(copy, target, signal, false, false);
+        if (!await copy.discard(signal)) return;
+      }
+    }
+    roots.delete(root);
   }
 
   async #checkScope(copy: StoredAmadeusWork, ref: OnlineVaultRef, signal: AbortSignal, idle = false, requireSelected = true): Promise<readonly string[]> {
@@ -314,21 +489,25 @@ export class AmadeusWorkLifecycle {
   }
 
   async #flush(copy: StoredAmadeusWork, ref: OnlineVaultRef, snapshot: WorkSnapshot, signal: AbortSignal, confirm: (count: number) => Promise<DeleteDecision>,
-    idle = false, canSave?: () => boolean) {
+    { idle = false, canSave, lease, remote }: { idle?: boolean; canSave?: () => boolean; lease?: Lease; remote?: VaultWorkRemote } = {}) {
     const check = () => {
       if (canSave && !canSave()) throw new VaultWorkScopeChangedError();
+      const current = this.#lease(libraryKey(ref));
+      if (current !== lease || this.#sealedAtStop.has(libraryKey(ref))) throw new VaultWorkScopeChangedError();
       return this.#checkScope(copy, ref, signal, idle, !canSave);
     };
     const roots = await check();
-    const notes = await this.brain?.library?.(ref, ref.account, signal);
-    if (!notes?.work) throw new Error('The online Amadeus working copy is unavailable');
-    return new AmadeusWorkingCopy(ref, notes.work, copy.sessionId, signal, roots, async () => { await check(); })
+    const work = remote ?? (await this.brain?.library?.(ref, ref.account, signal))?.work;
+    if (!work) throw new Error('The online Amadeus working copy is unavailable');
+    return new AmadeusWorkingCopy(ref, work, copy.sessionId, signal, roots, async () => { await check(); }, undefined, this.observeWrite(ref))
       .finishStored(copy, snapshot, confirm);
   }
 
   async #flushSession(id: string, session: LiveSession, signal: AbortSignal, idle: boolean): Promise<void> {
     for (const [root, ref] of session.copies) {
       if (signal.aborted) return;
+      const blocked = () => this.isSealed(ref) || this.#sealedAtStop.has(libraryKey(ref));
+      if (blocked()) continue;
       if (this.#held.has(root) || this.#frozen.has(root) || this.#residues.get(id)?.has(root)) continue;
       try {
         await withStoredAmadeusWork(root, signal, async copy => {
@@ -347,15 +526,17 @@ export class AmadeusWorkLifecycle {
               this.#held.add(root);
               return;
             }
-            await this.#flush(copy, ref, snapshot, signal, async () => 'unanswered', idle);
+            await this.#flush(copy, ref, snapshot, signal, async () => 'unanswered', { idle });
+            if (blocked()) return;
             if ((await copy.changes(signal)).changes.size) { this.#held.add(root); return; }
           }
           await this.#checkScope(copy, ref, signal, idle);
+          if (blocked()) return;
           if (!await copy.discard(signal)) this.#rememberResidue(id, root);
         });
-        if (!this.#held.has(root)) session.copies.delete(root);
+        if (!blocked() && !this.#held.has(root)) session.copies.delete(root);
       } catch {
-        if (!signal.aborted) this.#held.add(root);
+        if (!signal.aborted && !blocked()) this.#held.add(root);
       }
     }
     if (!session.copies.size && !this.sessionBusy(id)) this.#sessions.delete(id);

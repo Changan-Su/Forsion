@@ -977,7 +977,7 @@ it('review 1 local host IPC allows a peer to flush then fences writes after its 
   const invoke = (sender: Wc, channel: string, ...args: unknown[]) =>
     env.handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args)
   const host = createOnlineLandingHost({
-    main: () => main as never, trusted: () => true, opened: () => null, account: () => null, canSeal: () => false,
+    main: () => main as never, trusted: () => true, opened: () => null, account: () => null,
     drainLocalWrites: () => runtime.drainLocalWrites(),
   })
   host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
@@ -1008,7 +1008,7 @@ it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding
   const invoke = (channel: string, ...args: unknown[]) =>
     env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
   const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
-    account: () => ref.account, canSeal: () => true })
+    account: () => ref.account })
   host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
   const binding = { id: 'binding', root: downloaded, generation: 7 }
   let bindings: unknown[] = [{ ...binding, role: 'primary', enabled: true, paused: false, state: 'active',

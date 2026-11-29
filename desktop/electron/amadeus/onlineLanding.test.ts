@@ -4,6 +4,7 @@ import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import { ONLINE_LANDING_IPC as ch, type OnlineLandingSeal } from '@amadeus-shared/onlineLanding'
 import { createOnlineLandingHost } from './onlineLanding'
+import type { OnlineLandingEngineLease } from './onlineLandingEngine'
 
 const account = 'a'.repeat(64)
 const own: OnlineVaultRef = { kind: 'online', account, vaultId: 'notes', libraryId: 'notes', prefix: 'Amadeus/', name: 'Notes' }
@@ -16,14 +17,14 @@ const currentBinding = {
 const bindingReply = (bindings: unknown[] = [currentBinding]) => ({ ok: true, value: { mode: 'full', bindings } })
 const ok = (json = {}) => ({ status: 200, json })
 
-function fixture(ref = own, canSeal = true, drain = vi.fn(async () => {})) {
+function fixture(ref = own, sealEngine?: Parameters<typeof createOnlineLandingHost>[0]['sealEngine'], drain = vi.fn(async () => {}), cutoverTimeoutMs?: number) {
   const wc = () => Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send: vi.fn() })
   const main = wc(), peer = wc(), newcomer = wc()
   const event = (sender: typeof main) => ({ sender, senderFrame: sender.mainFrame }) as unknown as IpcMainInvokeEvent
   const handlers = new Map<string, (...args: any[]) => any>()
   const host = createOnlineLandingHost({
-    main: () => main as unknown as WebContents, trusted: () => true, opened: () => ref, account: () => account, canSeal: () => canSeal,
-    drainLocalWrites: drain, prepareTimeoutMs: 100,
+    main: () => main as unknown as WebContents, trusted: () => true, opened: () => ref, account: () => account, sealEngine,
+    drainLocalWrites: drain, prepareTimeoutMs: 100, cutoverTimeoutMs,
   })
   host.register({ handle: (channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler) } as unknown as IpcMain)
   const call = (channel: string, window: typeof main, ...args: unknown[]) => handlers.get(channel)!(event(window), ...args)
@@ -77,8 +78,8 @@ it('F5 uses REST-relative paths for legacy receipts, hidden writes and unrelated
   call(ch.release, main, seal.id)
 })
 
-it('F5 keeps an unconfirmed writing scope open when Tangu is not covered', async () => {
-  const { call, main } = fixture(own, false)
+it('F5 keeps an unconfirmed writing scope open when the Tangu engine is unreachable', async () => {
+  const { call, main } = fixture(own, () => null)
   await expect(call(ch.seal, main, own)).resolves.toBeNull()
 })
 
@@ -104,7 +105,7 @@ it('F5 does not mistake a POST read for an unconfirmed content write', async () 
 it('review 1 holds other local windows and drains their admitted writes before returning a stop receipt', async () => {
   let finish!: () => void
   const drain = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
-  const { host, call, main, peer, newcomer, event } = fixture(own, true, drain)
+  const { host, call, main, peer, newcomer, event } = fixture(own, undefined, drain)
   const root = currentBinding.root
   host.localMounted(event(peer), root)
   const waiting = call(ch.stop, main, root)
@@ -191,4 +192,97 @@ it('review 4 gives a new online View a wait receipt rather than treating the sea
   call(ch.release, main, seal.id)
   await wait
   expect(call(ch.mounted, newcomer, own)).toBeUndefined()
+})
+
+const engineLease = (result: OnlineLandingEngineLease['result'] = Promise.resolve({ state: 'sealed', receipts: [], uncertain: [] })) => ({
+  result, valid: vi.fn(() => true), renew: vi.fn(async () => true), release: vi.fn(async () => {}),
+})
+const rest = '/amadeus/vaults/notes/file'
+
+it.each(['busy', 'failed', 'unsupported', null] as const)('F5 rolls back the window barrier when Tangu reports %s', async (state) => {
+  const engine = engineLease(Promise.resolve(state ? { state } : null))
+  const attach = vi.fn(() => engine)
+  const { host, call, main, peer, event } = fixture(own, attach)
+  call(ch.mounted, peer, own)
+  const pending = call(ch.seal, main, own)
+  const { id } = peer.send.mock.lastCall![1]
+  expect(attach).not.toHaveBeenCalled()
+  call(ch.prepared, peer, id, true)
+  await expect(pending).resolves.toBeNull()
+  expect(attach).toHaveBeenCalledWith(own, id)
+  expect(engine.release).toHaveBeenCalledOnce()
+  expect(peer.send).toHaveBeenLastCalledWith(ch.released, id)
+  expect(engine.release.mock.invocationCallOrder[0]).toBeLessThan(peer.send.mock.invocationCallOrder.at(-1)!)
+  const write = host.wrap('cloudvault:fetch', async () => ok(receipt))
+  await expect(write(event(peer), 'PUT', rest, { json: { path: 'Note.md' } })).resolves.toMatchObject({ status: 200 })
+})
+
+it('F5 seals Tangu after draining window writes, merges receipts, then releases Tangu before windows', async () => {
+  let finishWrite!: (reply: unknown) => void
+  let finishRelease!: () => void
+  const engine = engineLease(Promise.resolve({ state: 'sealed',
+    receipts: [{ path: 'Note.md', ...receipt, seq: 8 }, { path: '.hidden.md', ...receipt }],
+    uncertain: ['Removed.md'],
+  }))
+  engine.release.mockImplementation(() => new Promise<void>((resolve) => { finishRelease = resolve }))
+  const attach = vi.fn(() => engine)
+  const { host, call, main, peer, event } = fixture(own, attach)
+  call(ch.mounted, peer, own)
+  const relay = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finishWrite = resolve })).mockResolvedValue(ok(receipt))
+  const write = host.wrap('cloudvault:fetch', relay)
+  const first = write(event(peer), 'PUT', rest, { json: { path: 'Note.md' } })
+  const pending = call(ch.seal, main, own)
+  const { id } = peer.send.mock.lastCall![1]
+  call(ch.prepared, peer, id, true)
+  await Promise.resolve()
+  await expect(write(event(peer), 'PUT', rest, { json: { path: 'Other.md' } })).resolves.toMatchObject({ status: 423 })
+  expect(attach).not.toHaveBeenCalled()
+  finishWrite(ok(receipt))
+  await first
+  const sealed: OnlineLandingSeal = await pending
+  expect(sealed).toMatchObject({ id, receipts: [{ path: 'Note.md', ...receipt, seq: 8 }], hidden: ['.hidden.md'], uncertain: ['Removed.md'] })
+  const guard = await host.commitGuard(event(main), { id, ref: own, binding: currentBinding })
+  expect(engine.renew).toHaveBeenCalledOnce()
+  expect(guard?.()).toBe(true)
+  const releasing = call(ch.release, main, id)
+  expect(guard?.()).toBe(false)
+  expect(peer.send).not.toHaveBeenCalledWith(ch.released, id)
+  await expect(write(event(peer), 'PUT', rest, { json: { path: 'Late.md' } })).resolves.toMatchObject({ status: 423 })
+  finishRelease()
+  await releasing
+  expect(peer.send).toHaveBeenCalledWith(ch.released, id)
+})
+
+it('F5 releases Tangu when its seal request stalls, and ignores its late success', async () => {
+  let answer!: (reply: Awaited<OnlineLandingEngineLease['result']>) => void
+  const engine = engineLease(new Promise((resolve) => { answer = resolve }))
+  const { call, main, host, event } = fixture(own, () => engine)
+  await expect(call(ch.seal, main, own)).resolves.toBeNull()
+  expect(engine.release).toHaveBeenCalledOnce()
+  answer({ state: 'sealed', receipts: [], uncertain: [] })
+  await expect(host.wrap('cloudvault:fetch', async () => ok(receipt))(event(main), 'PUT', rest, { json: { path: 'Note.md' } }))
+    .resolves.toMatchObject({ status: 200 })
+})
+
+it('F5 drops both barriers when Tangu cannot renew before committing the switch', async () => {
+  const engine = engineLease()
+  const { host, call, main, peer, event } = fixture(own, () => engine)
+  call(ch.mounted, peer, own)
+  const waiting = call(ch.seal, main, own)
+  const { id } = peer.send.mock.lastCall![1]
+  call(ch.prepared, peer, id, true)
+  await waiting
+  engine.renew.mockResolvedValueOnce(false)
+  await expect(host.commitGuard(event(main), { id, ref: own, binding: currentBinding })).resolves.toBeNull()
+  expect(engine.release).toHaveBeenCalledOnce()
+  expect(peer.send).toHaveBeenCalledWith(ch.released, id)
+})
+
+it('F5 releases the engine when the cutover exceeds its deadline', async () => {
+  const engine = engineLease()
+  const { host, call, main, event } = fixture(own, () => engine, undefined, 25)
+  const { id } = await call(ch.seal, main, own)
+  await call(ch.wait, main, id)
+  expect(engine.release).toHaveBeenCalledOnce()
+  await expect(host.commitGuard(event(main), { id, ref: own, binding: currentBinding })).resolves.toBeNull()
 })

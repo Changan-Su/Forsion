@@ -1,5 +1,5 @@
 import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
-import { prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
+import { amadeusCutoverToolError, prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
 import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
@@ -552,6 +552,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
   if (impl) {
     const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
     ctx = scopeAmadeusWork(canonicalCall, ctx);
+    const cutoverError = amadeusCutoverToolError(canonicalCall, ctx);
+    if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
     const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
     const cleanup = timed.cleanup;

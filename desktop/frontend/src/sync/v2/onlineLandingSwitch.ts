@@ -54,19 +54,21 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     seal = await local.onlineLandingSeal(ref)
     if (!seal || !current()) return
     const sealed = seal
+    const released = local.onlineLandingWait?.(sealed.id).then(() => { throw new Error('vault-scope-changed') })
+    const whileSealed = <T,>(work: Promise<T>) => released ? Promise.race([work, released]) : work
     const runRound = async () => {
       if (!current() || !(await vaultSync.run(attempt.id)).ok) return
       const binding = await readBinding()
       if (binding && binding.generation === first.generation) return binding
     }
-    let after = await runRound()
+    let after = await whileSealed(runRound())
     // A manual request can join a round already in flight when the seal closed.
-    if (after && downloadSettled(after, sealed.sealedAt) === 'round_before_seal') after = await runRound()
+    if (after && downloadSettled(after, sealed.sealedAt) === 'round_before_seal') after = await whileSealed(runRound())
     if (!after) return
-    result = await verifyOnlineLanding(after, sealed, async (path) => (await local.vaultFileHashes!(attempt.root, [path]))[0] ?? null)
+    result = await whileSealed(verifyOnlineLanding(after, sealed, async (path) => (await local.vaultFileHashes!(attempt.root, [path]))[0] ?? null))
     if (!result.ready) return
     // Recheck the exact round and binding after hashing, before entering the G4 switch queue.
-    const latest = await readBinding()
+    const latest = await whileSealed(readBinding())
     if (!latest || latest.generation !== after.generation || latest.lastRound?.startedAt !== after.lastRound?.startedAt ||
       downloadSettled(latest, sealed.sealedAt) !== 'settled') {
       result = { ...result, ready: false }

@@ -17,13 +17,13 @@ import { executeTool } from '../tools/registry.js';
 import { scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { AmadeusWorkingCopy, amadeusWorkNotice, type DeleteDecision } from './amadeusWorkingCopy.js';
-import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle, amadeusSessionStorageId } from './amadeusWorkLifecycle.js';
+import { AMADEUS_WORK_EXIT_MS, AMADEUS_WORK_IDLE_MS, AMADEUS_WORK_RECOVERY_MS, AmadeusWorkLifecycle, amadeusSessionStorageId, startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { listTrash } from './trash.js';
 import { createSqliteHost } from '../adapters/standalone/sqliteHost.js';
 import { managedAmadeusCredential } from '../standalone/credStore.js';
 import { shutdownIntentForSelf, shutdownIntentPath } from './shutdownIntentStore.js';
 import { INTENT_MAX_AGE_MS } from '../contracts/shutdownIntent.js';
-import { onlineVaultConfigPath, onlineVaultToolEvidence } from '../../scripts/lib/onlinevault-notes-live.mjs';
+import { onlineVaultConfigPath, onlineVaultSealToolEvidence, onlineVaultToolEvidence } from '../../scripts/lib/onlinevault-notes-live.mjs';
 import names from '../../contracts/amadeus-conflict-name-vectors.json';
 import merges from '../../contracts/amadeus-merge-vectors.json';
 import moves from '../../contracts/amadeus-move-vectors.json';
@@ -184,6 +184,7 @@ beforeEach(async () => {
   vi.stubEnv('TANGU_HOME', path.join(tmp, 'engine'));
 });
 afterEach(async () => {
+  stopAmadeusWorkLifecycle();
   for (const copy of copies.splice(0)) await copy.close();
   for (const lifecycle of lifecycles.splice(0)) lifecycle.stop();
   checkpoint.snapshotBeforeWrite.mockClear();
@@ -1641,5 +1642,245 @@ describe('T3-3 review fixes', () => {
     expect((await listTrash()).map(item => item.id)).toEqual([entry.id]);
     await expect(local(copy, 'Entry.md')).resolves.toBe('another copy');
     expect(f.mutations()).toEqual([]);
+  });
+});
+
+describe('G4c library cutover', () => {
+  const sealId = 'host-lease';
+  const deadline = () => Date.now() + 10_000;
+
+  it('checks offline that live evidence requires a real tool refusal and a truthful model reply', () => {
+    const sample = { done: true, error: false, toolResults: [{
+      name: 'write_file', isError: true, full: 'Error: This library is switching to its local copy. Try editing it again later.',
+    }], content: 'The library is switching to its local copy. The file is unchanged. Please try again later.' };
+    expect(onlineVaultSealToolEvidence(sample)).toEqual({ rejected: true, toldUser: true });
+    expect(onlineVaultSealToolEvidence({ ...sample, content: 'Done. The note was saved.' }).toldUser).toBe(false);
+    expect(onlineVaultSealToolEvidence({ ...sample, toolResults: [] }).rejected).toBe(false);
+  });
+
+  async function setup() {
+    const cloud = fixture();
+    const first = cloud.set(own, 'Entry.md', 'first baseline\n');
+    const second = cloud.set(own, 'Other.md', 'second baseline\n');
+    const manager = lifecycle();
+    await manager.ready();
+    const { vault } = await open();
+    configureSelection(vault.ref);
+    return { cloud, first, second, manager, vault };
+  }
+
+  it('returns busy while any turn pinned to that library is running', async () => {
+    const { cloud, manager, vault } = await setup();
+    manager.turnScope('other-session-run', vault.ref);
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'busy' });
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    expect(cloud.mutations()).toEqual([]);
+    manager.turnScopeEnded('other-session-run');
+    manager.turnScope('unrelated-run', { ...vault.ref, vaultId: 'other-vault', libraryId: 'other-vault' });
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'sealed', receipts: [], uncertain: [] });
+  });
+
+  it('drains two eligible working copies and returns their confirmed cloud identities', async () => {
+    const { cloud, first, second, manager, vault } = await setup();
+    const a = await stageCopy();
+    const { copy: b } = await open('session-2');
+    await b.prepare();
+    await putLocal(b, 'Other.md', 'second edit');
+    await b.markTurnEnded(Date.now());
+    await b.close();
+    manager.register(sessionId, a.copy.root, vault.ref);
+    const reply = await manager.seal(vault.ref, sealId, deadline());
+    expect(reply).toMatchObject({ state: 'sealed', uncertain: [] });
+    expect(reply.state === 'sealed' && reply.receipts).toEqual(expect.arrayContaining([
+      { path: 'Entry.md', fileId: first.id, seq: first.seq + 1, hash: vaultHash(Buffer.from('local edit')) },
+      { path: 'Other.md', fileId: second.id, seq: second.seq + 1, hash: vaultHash(Buffer.from('second edit')) },
+    ]));
+    expect(cloud.mutations()).toHaveLength(2);
+    expect(cloud.mutations()).toEqual(expect.arrayContaining([
+      expect.objectContaining({ relative: 'Entry.md', seq: first.seq, fileId: first.id }),
+      expect.objectContaining({ relative: 'Other.md', seq: second.seq, fileId: second.id }),
+    ]));
+    expect(await local(a.copy, 'Entry.md')).toBe('local edit');
+    expect(await local(b, 'Other.md')).toBe('second edit');
+    expect(manager.isSealed(vault.ref)).toBe(true);
+  });
+
+  it('reuses clean 409 three-way merging and returns the merged hash', async () => {
+    const { cloud, manager, vault } = await setup();
+    const baseline = 'First\nMiddle\nLast\n';
+    const first = cloud.set(own, 'Entry.md', baseline);
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'Agent first\nMiddle\nLast\n');
+    await copy.markTurnEnded(Date.now());
+    await copy.close();
+    const peer = cloud.set(own, 'Entry.md', 'First\nMiddle\nPeer last\n');
+    const merged = Buffer.from('Agent first\nMiddle\nPeer last\n');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toMatchObject({
+      state: 'sealed', receipts: [{ path: 'Entry.md', fileId: first.id, seq: peer.seq + 1, hash: vaultHash(merged) }],
+    });
+    expect(cloud.records(own).get('Entry.md')?.bytes).toEqual(merged);
+  });
+
+  it('releases the lease on a failed write and leaves the dirty file intact', async () => {
+    const { cloud, manager, vault } = await setup();
+    const { copy } = await stageCopy();
+    cloud.rejectWrite('Entry.md');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'failed', reason: 'write-failed' });
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    expect(await local(copy, 'Entry.md')).toBe('local edit');
+    expect(cloud.records(own).get('Entry.md')?.bytes.toString()).toBe('first baseline\n');
+  });
+
+  it('does not admit another seal or start another write while a cancelled drain settles', async () => {
+    const { cloud, manager, vault } = await setup();
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'first edit');
+    await putLocal(copy, 'Other.md', 'second edit');
+    await copy.markTurnEnded(Date.now());
+    await copy.close();
+    let started!: () => void;
+    let continueWrite!: () => void;
+    const firstWrite = new Promise<void>(resolve => { started = resolve; });
+    const response = new Promise<void>(resolve => { continueWrite = resolve; });
+    cloud.beforeWrite(() => { started(); return response; });
+    const sealing = manager.seal(vault.ref, sealId, deadline());
+    try {
+      await firstWrite;
+      expect(manager.unseal(vault.ref, sealId)).toBe(true);
+      expect(manager.isSealed(vault.ref)).toBe(false);
+      await expect(manager.seal(vault.ref, 'new-lease', deadline())).resolves.toEqual({ state: 'busy' });
+    } finally { continueWrite(); }
+    await expect(sealing).resolves.toEqual({ state: 'failed', reason: 'expired' });
+    expect(cloud.mutations()).toHaveLength(1);
+  });
+
+  it('releases the lease after an overlapping edit creates a conflict copy', async () => {
+    const { cloud, manager, vault } = await setup();
+    await stageCopy();
+    cloud.set(own, 'Entry.md', 'peer edit\n');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'failed', reason: 'conflict' });
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    const files = cloud.records(own);
+    expect(files.get('Entry.md')?.bytes.toString()).toBe('peer edit\n');
+    expect([...files.values()].some(row => row.path.startsWith('Entry (conflict ') && row.bytes.toString() === 'local edit')).toBe(true);
+  });
+
+  it('keeps unapproved changes and deletions out of the cutover drain', async () => {
+    const { cloud, manager, vault } = await setup();
+    const { copy } = await open();
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'retained edit');
+    await copy.markTurnEnded(Date.now(), true);
+    await copy.close();
+    const { copy: other } = await open('session-2');
+    await other.prepare();
+    await deleteLocal(other, 'Other.md');
+    await other.markTurnEnded(Date.now());
+    await other.close();
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'failed', reason: 'pending' });
+    expect(cloud.mutations()).toEqual([]);
+    expect(await local(copy, 'Entry.md')).toBe('retained edit');
+    expect(manager.isSealed(vault.ref)).toBe(false);
+  });
+
+  it('fails closed for a bad account, unreadable config or copy, and an oversized library', async () => {
+    const { cloud, manager, vault } = await setup();
+    await expect(manager.seal({ ...vault.ref, account: '0'.repeat(64) }, sealId, deadline())).resolves.toEqual({ state: 'unsupported' });
+    await fs.writeFile(process.env.FORSION_AMADEUS_CONFIG!, '{');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'unsupported' });
+    const { copy } = await stageCopy();
+    await fs.writeFile(`${copy.root}.manifest.json`, '{');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'failed', reason: 'write-failed' });
+    cloud.tooBig();
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({ state: 'failed', reason: 'too-large' });
+    expect(cloud.mutations()).toEqual([]);
+    expect(manager.isSealed(vault.ref)).toBe(false);
+  });
+
+  it('rejects file writes, mutating commands and direct note writes before touching the copy, and allows reads', async () => {
+    vi.stubEnv('TANGU_HOME', path.join(tmp, 'forsion', 'tangu'));
+    const { cloud, vault } = await setup();
+    const { copy } = await stageCopy(brain(), false);
+    const config = onlineVaultConfigPath(tmp);
+    await fs.mkdir(path.dirname(config), { recursive: true });
+    await fs.copyFile(process.env.FORSION_AMADEUS_CONFIG!, config);
+    vi.stubEnv('FORSION_AMADEUS_CONFIG', config);
+    const manager = startAmadeusWorkLifecycle(brain().amadeus, async () => 'user', () => false, Promise.resolve(workspaceStore));
+    await manager.ready();
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toMatchObject({ state: 'sealed' });
+    const { copy: fresh } = await open();
+    const file = path.join(fresh.root, 'Entry.md');
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: brain(), host: {} as never, billing: {} as never });
+    const ctx = { amadeusVault: vault, amadeusWork: fresh, sessionId, userId: 'u', appId: 'tangu', preset: 'work',
+      execMode: 'host', cwd: fresh.root, hostSandbox: { mode: 'off', network: 'allow' } } as ToolContext;
+    const run = (name: string, args: object) => executeTool({ id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } }, ctx);
+    const blocked = { isError: true, result: 'Error: This library is switching to its local copy. Try editing it again later.' };
+    expect(await run('write_file', { path: file, content: 'blocked edit' })).toMatchObject(blocked);
+    expect(await run('run_bash', { command: 'echo blocked > Entry.md' })).toMatchObject(blocked);
+    expect(await run('amadeus_write_note', { path: 'New.md', content: 'blocked note' })).toMatchObject(blocked);
+    expect(fresh.used).toBe(false);
+    await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(await run('read_file', { path: file })).toMatchObject({ isError: false, result: expect.stringContaining('first baseline') });
+    expect(await local(fresh, 'Entry.md')).toBe('first baseline\n');
+    expect(cloud.mutations()).toEqual([]);
+    expect(manager.unseal(vault.ref, sealId)).toBe(true);
+    expect(await run('write_file', { path: file, content: 'after release' })).toMatchObject({ isError: false });
+    await fresh.finish(noDelete);
+    expect(cloud.records(own).get('Entry.md')?.bytes.toString()).toBe('after release');
+  });
+
+  it('includes a confirmed write from the direct online note tool', async () => {
+    const { cloud, vault } = await setup();
+    const http = brain();
+    const manager = startAmadeusWorkLifecycle(http.amadeus, async () => 'user', () => false, Promise.resolve(workspaceStore));
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+    const name = 'amadeus_write_note';
+    const reply = await executeTool({ id: name, type: 'function', function: {
+      name, arguments: JSON.stringify({ path: 'New.md', content: 'Saved with the notes tool.' }),
+    } }, { amadeusVault: vault, sessionId, userId: 'u', appId: 'tangu', preset: 'work', execMode: 'host' } as ToolContext);
+    expect(reply).toMatchObject({ isError: false });
+    const saved = cloud.records(own).get('New.md')!;
+    expect(saved.bytes.toString()).toBe('Saved with the notes tool.');
+    await expect(manager.seal(vault.ref, sealId, deadline())).resolves.toEqual({
+      state: 'sealed', receipts: [{ path: saved.path, fileId: saved.id, seq: saved.seq, hash: saved.hash }], uncertain: [],
+    });
+  });
+
+  it('expires automatically and permits a successive lease', async () => {
+    const { manager, vault } = await setup();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await expect(manager.seal(vault.ref, sealId, Date.now() + 100)).resolves.toMatchObject({ state: 'sealed' });
+    await vi.advanceTimersByTimeAsync(101);
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    await expect(manager.seal(vault.ref, 'next-lease', deadline())).resolves.toMatchObject({ state: 'sealed' });
+  });
+
+  it('extends a lease only for its owner and still expires at the renewed deadline', async () => {
+    const { manager, vault } = await setup();
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    await manager.seal(vault.ref, sealId, Date.now() + 100);
+    expect(manager.renew(vault.ref, 'another-lease', Date.now() + 500)).toBe(false);
+    expect(manager.unseal(vault.ref, 'another-lease')).toBe(false);
+    expect(manager.renew(vault.ref, sealId, Date.now() + 300)).toBe(true);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(manager.isSealed(vault.ref)).toBe(true);
+    await vi.advanceTimersByTimeAsync(151);
+    expect(manager.isSealed(vault.ref)).toBe(false);
+  });
+
+  it('does not persist a lease across engine restarts', async () => {
+    const { manager, vault } = await setup();
+    await manager.seal(vault.ref, sealId, deadline());
+    expect(manager.isSealed(vault.ref)).toBe(true);
+    manager.stop();
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    const restarted = lifecycle();
+    expect(restarted.isSealed(vault.ref)).toBe(false);
+    expect(restarted.renew(vault.ref, sealId, deadline())).toBe(false);
+    await expect(restarted.seal(vault.ref, 'next-lease', deadline())).resolves.toMatchObject({ state: 'sealed' });
   });
 });

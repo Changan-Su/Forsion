@@ -608,3 +608,33 @@ it.each(['save', 'discard', 'interrupt'])('P-18: asks about the residue before m
   expect(events.findIndex(e => e.type === 'system_prompt')).toBeGreaterThan(inquiry);
   expect(events.some(e => e.type === 'done')).toBe(true);
 }, 12_000);
+
+it('G4c observes a running turn and confirms its final write after it settles', async () => {
+  const { file, manager, write } = revisionCopyFixture();
+  const vault = pinAmadeusVault(runId, deps().brain.amadeus);
+  if (vault.kind !== 'online') throw new Error('Missing online fixture selection');
+  const ref = vault.ref;
+  let unblock!: () => void;
+  const waiting = new Promise<void>(resolve => { unblock = resolve; });
+  work!.write = async (...args) => { await waiting; return write(args[0], args[1]); };
+  await startTurn();
+  try {
+    await vi.waitFor(() => expect(existsSync(file) && readFileSync(file, 'utf8') === '').toBe(true));
+    await expect(manager.seal(ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({ state: 'busy' });
+  } finally { unblock(); }
+  expect(await waitForRunSettlement(runId, 5000)).toBe(true);
+  await expect(manager.seal(ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({
+    state: 'sealed', receipts: [{ path: 'Entry.md', fileId: 'file-id', seq: 2, hash: vaultHash(Buffer.from('')) }], uncertain: [],
+  });
+  firstPayload = undefined;
+  firstCalls = [call('sealed-edit', 'write_file', { path: file, content: 'blocked' })];
+  await startTurn({ approvalMode: 'readonly' }, followupId);
+  expect(await waitForRunSettlement(followupId, 5000)).toBe(true);
+  const events = await listEventsFrom(followupId, 0);
+  expect(events.find(e => e.type === 'approval_request')).toBeUndefined();
+  expect(events.find(e => e.type === 'tool_result')?.payload).toMatchObject({
+    isError: true, result: expect.stringContaining('Try editing it again later.'),
+  });
+  expect(readFileSync(file, 'utf8')).toBe('');
+  expect(write).toHaveBeenCalledOnce();
+}, 12_000);

@@ -7,7 +7,7 @@ const fake = vi.hoisted(() => ({
   page: undefined as unknown as StoreApi<{ onlineVault: OnlineVaultRef | null }>,
   raw: undefined as unknown as StoreApi<{ v2: import('./types').VaultSyncStatus | null }>,
   flush: vi.fn(), drain: vi.fn(), get: vi.fn(), run: vi.fn(), seal: vi.fn(), release: vi.fn(), hash: vi.fn(),
-  switchVault: vi.fn(), switchFromOnline: vi.fn(), toast: vi.fn(), unlock: vi.fn(),
+  switchVault: vi.fn(), switchFromOnline: vi.fn(), toast: vi.fn(), unlock: vi.fn(), wait: vi.fn(),
 }))
 vi.mock('@amadeus/store/pageStore', async () => {
   const { create } = await import('zustand')
@@ -19,7 +19,7 @@ vi.mock('../vaultSyncStore', async () => {
   fake.raw = create<{ v2: import('./types').VaultSyncStatus | null }>(() => ({ v2: null }))
   return { useVaultSyncRaw: fake.raw, ensureVaultSyncSubscribed: vi.fn() }
 })
-const local = { onlineLandingSeal: fake.seal, onlineLandingRelease: fake.release, vaultFileHashes: fake.hash, switchVault: fake.switchVault }
+const local = { onlineLandingSeal: fake.seal, onlineLandingRelease: fake.release, onlineLandingWait: fake.wait, vaultFileHashes: fake.hash, switchVault: fake.switchVault }
 vi.mock('@amadeus/bridgeShell', () => ({ getBridgeShell: () => ({ local, drain: fake.drain }) }))
 vi.mock('@amadeus/desktopOnlineVault', () => ({ switchFromOnline: fake.switchFromOnline }))
 vi.mock('../../stores/appStore', () => ({ useApp: { getState: () => ({ toast: fake.toast }) } }))
@@ -46,6 +46,7 @@ beforeEach(() => {
   useOnlineLanding.setState({ progress: null })
   fake.get.mockResolvedValue({ ok: true, value: status(completed) })
   fake.run.mockResolvedValue({ ok: true })
+  fake.wait.mockImplementation(() => new Promise<void>(() => {}))
   fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [{ path: 'Note.md', fileId: 'file', seq: 1, hash }], hidden: [], uncertain: [] })
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -96,4 +97,23 @@ it('review 8 drops a failed check only when a valid full status confirms the bin
   expect(useOnlineLanding.getState().progress).toBeNull()
   retryOnlineLanding()
   expect(fake.seal).toHaveBeenCalledOnce()
+})
+
+it('F5 stops waiting for a sync round when main releases the seal', async () => {
+  let finish!: (value: unknown) => void
+  const round = new Promise(resolve => { finish = resolve })
+  let expire!: () => void
+  const lease = new Promise<void>(resolve => { expire = resolve })
+  fake.run.mockReturnValue(round)
+  fake.wait.mockReturnValue(lease)
+  fake.page.setState({ onlineVault: ref })
+  fake.raw.setState({ v2: status(completed) })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.waitFor(() => expect(fake.run).toHaveBeenCalledOnce())
+  expire()
+  await vi.waitFor(() => expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false } }))
+  finish({ ok: true })
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(fake.unlock).toHaveBeenCalledOnce()
 })

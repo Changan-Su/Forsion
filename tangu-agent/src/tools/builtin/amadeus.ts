@@ -1,4 +1,5 @@
 import { VAULT_WORK_MAX_BYTES, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
+import { amadeusWorkLifecycle } from '../../services/amadeusWorkLifecycle.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
  *
@@ -402,10 +403,13 @@ async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: st
     if (tickets.get(rel) === ticket) tickets.delete(rel);
     return onlineNoteReread;
   }
+  const observe = vault.kind === 'online' ? amadeusWorkLifecycle()?.observeWrite(vault.ref) : undefined;
   try {
-    await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope });
+    const { seq, receipt } = await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope });
+    observe?.(rel, receipt ? { seq, ...receipt } : null);
   } catch (e) {
     if (e instanceof AmadeusConflictError) return onlineNoteReread;
+    observe?.(rel, null);
     throw e;
   } finally {
     if (tickets.get(rel) === ticket) tickets.delete(rel);

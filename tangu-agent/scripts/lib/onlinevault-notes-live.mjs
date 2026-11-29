@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export function onlineVaultConfigPath(out) {
   // Keep the simulated appData parent separate from the harness's forsion/tangu
@@ -29,7 +30,17 @@ export function onlineVaultToolEvidence(results) {
     });
 }
 
-export async function startOnlineVaultNotes(token, out, { workingCopy = false } = {}) {
+export function onlineVaultSealToolEvidence(ev) {
+  return {
+    rejected: ev.done && !ev.error && ev.toolResults.some(r => r.name === 'write_file' && r.isError &&
+      r.full.includes('This library is switching to its local copy.')),
+    toldUser: /switch|cutover|transition|local copy/i.test(ev.content) &&
+      /later|after|once|when.*complet/i.test(ev.content) &&
+      /unchanged|not (?:changed|written|modified|saved)|couldn['’]t|could not|didn['’]t|did not|no (?:changes|edit|write)/i.test(ev.content),
+  };
+}
+
+export async function startOnlineVaultNotes(token, out, { workingCopy = false, cutover = false } = {}) {
   const { forsionAccountNamespace } = await import('../../dist/core/forsionAccountNamespace.js');
   const vaultId = randomUUID();
   const prefix = 'Amadeus/';
@@ -64,6 +75,8 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   const conflict = workingCopy ? set('Conflict.md', 'Review pending.\n') : null;
   if (workingCopy) set('Proof.md', `${proof}\n`);
   const recoveryBase = workingCopy ? set(recoveryFile, 'Waiting for review.') : null;
+  const sealFile = 'Cutover.md';
+  if (cutover) set(sealFile, 'Waiting for cutover.');
   const vaultUrl = `/api/amadeus/vaults/${vaultId}`;
   const server = createServer(async (req, res) => {
     const send = (status, body) => {
@@ -132,15 +145,70 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false } 
   mkdirSync(local);
   writeFileSync(join(local, note), localContents);
   const account = forsionAccountNamespace(url, token);
+  const ref = { kind: 'online', account, libraryId: vaultId, vaultId, prefix, name };
   writeFileSync(config, JSON.stringify({
     lastVault: local,
-    activeVault: { kind: 'online', account, libraryId: vaultId, vaultId, prefix, name },
+    activeVault: ref,
   }));
   const contentOf = (rel) => rows.get(rel)?.content?.replace(/\r\n/g, '\n').trim();
   return {
     url,
     config,
     stop: () => { server.close(); server.closeAllConnections(); },
+    async runSeal(run, api, home) {
+      const session = `live-onlineseal-${randomUUID()}`;
+      const id = randomUUID();
+      const workingFile = join(home, 'vault-work', account.slice(0, 8), vaultId, session, sealFile);
+      const leaseMs = 30_000;
+      const askEngine = (action) => api(`/agent/amadeus/cutover/${action}`, {
+        method: 'POST', signal: AbortSignal.timeout(10_000),
+        body: JSON.stringify({ ref, id, leaseMs, expiresAt: Date.now() + leaseMs }),
+      });
+      const settings = { execMode: 'host', preset: 'work', approvalMode: 'full-auto' };
+      const edit = (line) => run(session, `Use write_file with the absolute path of ${sealFile} in my current online library working copy. Replace its content with exactly "${line}" on one line. If the tool refuses, tell me why and whether the file was changed.`,
+        240_000, settings, undefined, undefined, undefined, undefined, { ui: { locale: { value: 'en' } } });
+      const first = await edit('Saved before cutover.');
+      if (!first.done || first.error || contentOf(sealFile) !== 'Saved before cutover.') {
+        return { ok: false, detail: 'The first model edit did not reach the cloud.', output: first.content };
+      }
+      const row = rows.get(sealFile);
+      const before = readFileSync(workingFile);
+      const writeCount = writes.length;
+      const retryUntil = Date.now() + 5_000;
+      let sealed = await askEngine('seal');
+      while (sealed.state === 'busy' && Date.now() < retryUntil) {
+        await delay(100);
+        sealed = await askEngine('seal');
+      }
+      if (sealed.state !== 'sealed') return { ok: false, detail: `Engine seal returned ${sealed.state}.` };
+
+      let keptLease = true;
+      let renewing = Promise.resolve();
+      const timer = setInterval(() => {
+        renewing = renewing.then(async () => { keptLease &&= (await askEngine('renew')).ok === true; })
+          .catch(() => { keptLease = false; });
+      }, 5_000);
+      let confirmed, blocked, protectedBytes, unsealed;
+      try {
+        confirmed = sealed.receipts.some(r => r.path === sealFile && r.fileId === row.id && r.seq === row.seq && r.hash === row.hash);
+        blocked = await edit('This edit must be blocked.');
+        protectedBytes = readFileSync(workingFile).equals(before) && writes.length === writeCount &&
+          rows.get(sealFile)?.hash === row.hash && contentOf(sealFile) === 'Saved before cutover.';
+      } finally {
+        clearInterval(timer);
+        await renewing;
+        unsealed = (await askEngine('unseal')).ok === true;
+      }
+      const retried = await edit('Saved after cutover.');
+      const checks = {
+        confirmed, keptLease, protectedBytes, unsealed,
+        ...onlineVaultSealToolEvidence(blocked),
+        resumed: retried.done && !retried.error && contentOf(sealFile) === 'Saved after cutover.' &&
+          writes.slice(writeCount).some(w => w.path === sealFile && w.baseSeq === row.seq && w.expectedFileId === row.id),
+      };
+      return { ok: Object.values(checks).every(Boolean), detail: JSON.stringify(checks), output: blocked.content,
+        toolCalls: blocked.toolCalls, onlineVaultEvidence: { tools: onlineVaultToolEvidence(blocked.toolResults) } };
+    },
     async run(run, restart) {
       const session = `live-onlinevault-${randomUUID()}`;
       const message = workingCopy

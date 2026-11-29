@@ -1,7 +1,7 @@
 import { AmadeusWorkingCopy, amadeusWorkNotice } from './amadeusWorkingCopy.js';
 import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 import { VaultWorkHttpError, VaultWorkTooLargeError, validVaultFileId, vaultWorkSizeMessage, VAULT_WORK_MAX_BYTES } from '../core/amadeusWorkProtocol.js';
-import { isPriorAmadeusCwd, scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
+import { amadeusCutoverToolError, isPriorAmadeusCwd, scopeAmadeusWork } from '../tools/amadeusWorkContext.js';
 import { randomUUID } from 'node:crypto';
 import { accountWorkspaceDir, bindAccount, claimSessionForCurrentAccount, currentAccountId, isMultiAccount, requireAccountId, runWithAccount } from '../core/accountScope.js';
 import { minutesMs, multiAccountLimits } from '../core/multiAccountLimits.js';
@@ -557,6 +557,7 @@ function startRunInAccount(runId: string): void {
     releaseRun(runId); // 多账号模式的准入名额与时长计时(没拿过 = no-op)
     disposeRunScratch(runId); // 多账号模式:这一轮插件脚本的临时目录(没有 = no-op)
     runTasks.delete(runId);
+    amadeusWorkLifecycle()?.turnScopeEnded(runId);
     if (settledSessionId) amadeusWorkLifecycle()?.turnEnded(settledSessionId);
     releaseRunCompaction(runId);
     if (!exiting) void deps().mcp?.reloadConfig?.().catch(e => console.warn('[mcp] settings reload failed:', e?.message));
@@ -1819,6 +1820,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   let amadeusWorkRejected = false;
   let amadeusWorkUnavailable = false;
   const workLifecycle = amadeusWorkLifecycle();
+  if (amadeusVault?.kind === 'online') workLifecycle?.turnScope(runId, amadeusVault.ref);
   const workRecoveryNotices: string[] = [];
   if (amadeusVault) setRunAmadeusVault(amadeusVault);
   const verifyNotes = amadeusVault?.kind === 'online'
@@ -2289,6 +2291,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // Persist eligibility before sending any mutations. A failed stamp freezes
     // even a normally completed turn, and the pre-edit marker protects it on disk.
     const stamped = await stamp(!mayPublish || !!copy?.hasUnconfirmedChanges);
+    if (amadeusVault?.kind === 'online' && workLifecycle?.isSealed(amadeusVault.ref) && stamped && !copy?.failed) return;
     if (amadeusWorkStartError instanceof VaultWorkTooLargeError) appendFinal(vaultWorkSizeMessage(zh));
     if (amadeusWorkStartError instanceof VaultWorkHttpError && amadeusWorkStartError.status === 410) {
       appendFinal(amadeusWorkNotice({
@@ -2717,6 +2720,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (profile.capabilities.hostExec && !standIn && !isMultiAccount() &&
         !automationDraft && !inlineMemberDef && validVaultFileId(sessionId)) {
       const lifecycle = workLifecycle;
+      if (amadeusVault?.kind === 'online') await lifecycle?.waitForSealDrain(amadeusVault.ref);
       await lifecycle?.recover(sessionId, amadeusVault?.kind === 'online' ? amadeusVault.ref : undefined, canAnswerWork() ? {
         signal: ac.signal,
         canAnswer: canAnswerWork,
@@ -2737,7 +2741,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
         const storage = await lifecycle?.sessionStorageId;
         amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots,
-          undefined, storage);
+          undefined, storage, lifecycle?.observeWrite(amadeusVault.ref));
         const blocked = !!lifecycle && (!storage || lifecycle.blocksOpen(sessionId, amadeusWork.root));
         if (!blocked) lifecycle?.register(sessionId, amadeusWork.root, amadeusVault.ref);
         await amadeusWork.start(blocked).catch(error => { amadeusWorkStartError = error; });
@@ -3854,6 +3858,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 托盘 run:要问用户的调用挂起(park)——审批请求照发、不等,先给模型占位结果,拍板后在迭代边界兑现。
       const approvalTurn = activeUserTurn();
       const toolScope = scopeAmadeusWork(effCall, toolCtx);
+      const cutoverError = amadeusCutoverToolError(effCall, toolScope);
+      if (cutoverError) return mkRejected(call, startedAt, parallelGroup, cutoverError, ptc?.parentCallId);
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),

@@ -385,7 +385,9 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
         if (opts?.expectedScope && vaultScopeKey(opts.expectedScope) !== vaultScopeKey(identity(current))) throw new VaultWorkScopeChangedError();
         const j = await route(path, (target, remotePath) => textWrite(target, remotePath, content, seq, opts?.expectedFileId));
         if (!isVaultSeq(j?.seq) || j.seq <= seq) throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
-        return { seq: j.seq };
+        const receipt = validVaultFileId(j.fileId) && j.hash === vaultHash(Buffer.from(content))
+          ? { fileId: j.fileId, hash: j.hash, scope: identity(current) } : undefined;
+        return { seq: j.seq, ...(receipt ? { receipt } : {}) };
       } catch (error) {
         if (error instanceof VaultWorkHttpError) {
           if (error.status === 409 && ['CONFLICT', 'EXISTS', undefined].includes(error.body.code as string | undefined)) {

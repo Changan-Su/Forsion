@@ -41,6 +41,17 @@ export interface VaultWorkRemote {
 
 export type VaultFileTicket = VaultFile & { fileId: string; scope: VaultLibraryScope };
 
+export type VaultWriteReceipt = Pick<VaultFileTicket, 'fileId' | 'seq' | 'hash'> & { path: string };
+export type VaultWriteObserver = (path: string, ticket: (Omit<VaultWriteReceipt, 'path'> & { scope: VaultLibraryScope }) | null) => void;
+export type VaultSealReply =
+  | { state: 'sealed'; receipts: VaultWriteReceipt[]; uncertain: string[] }
+  | { state: 'busy' | 'unsupported' }
+  | { state: 'failed'; reason: 'pending' | 'conflict' | 'too-large' | 'scope-changed' | 'write-failed' | 'expired' };
+
+export const vaultSealMessage = (zh: boolean): string => zh
+  ? '这个库正在切到本机那份，请稍后再改。'
+  : 'This library is switching to its local copy. Try editing it again later.';
+
 export class VaultWorkScopeChangedError extends Error {
   constructor() { super('The Amadeus library scope changed. The working copy was kept.'); }
 }
