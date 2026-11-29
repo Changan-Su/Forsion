@@ -19,6 +19,7 @@ export function OnlineVaultNotice() {
   const { t } = useI18n()
   const [download, setDownload] = useState<DownloadLibrary | null>(null)
   if (!ref) return null
+  const hiddenCount = progress?.result?.hidden.length ?? 0
   const canDownload = windowKind() === 'main' && !!amadeus.vaultSyncActions?.().download && !!folderHost(amadeus)
   const isDefault = ref.libraryId === ref.vaultId && ref.name === 'My Vault'
   const open = async () => {
@@ -37,10 +38,10 @@ export function OnlineVaultNotice() {
           {progress.result.mismatches.length ? <>
             <span className="amx-online-mismatch">{t('landing.downloadMismatchCount', { n: progress.result.mismatches.length })}</span>
             {t('landing.downloadMismatchPaths', { list: progress.result.mismatches.join(t('landing.pathSeparator')) })}
-          </> : t('landing.downloadUnverified')}
-          {progress.result.hidden.length > 0 && <span className="amx-online-hidden">{t('landing.downloadHidden', {
-            list: progress.result.hidden.join(t('landing.pathSeparator')),
-          })}</span>}
+          </> : progress.result.unverified && t('landing.downloadUnverified')}
+          {hiddenCount > 0 && <span className="amx-online-hidden">
+            {t(hiddenCount === 1 ? 'landing.downloadHiddenOne' : 'landing.downloadHidden', { n: hiddenCount })}
+          </span>}
         </small>}
       </span>
       {progress?.result ? <button type="button" disabled={progress.checking} onClick={retryOnlineLanding}>

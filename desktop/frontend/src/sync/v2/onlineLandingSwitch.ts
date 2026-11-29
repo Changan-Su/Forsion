@@ -44,7 +44,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
   setProgress({ ...attempt, checking: true, result: before?.result })
   const unlock = holdInteraction()
   let seal: OnlineLandingSeal | null = null
-  let result: CheckResult = { ready: false, mismatches: [], hidden: [] }
+  let result: CheckResult = { ready: false, unverified: true, mismatches: [], hidden: [] }
   try {
     const first = await readBinding()
     if (!first || first.firstRound || typeof first.generation !== 'number' || !Number.isSafeInteger(first.generation)) return
@@ -54,6 +54,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     seal = await local.onlineLandingSeal(ref)
     if (!seal || !current()) return
     const sealed = seal
+    result = { ...result, hidden: sealed.hidden }
     const runRound = async () => {
       if (!current() || !(await vaultSync.run(attempt.id)).ok) return
       const binding = await readBinding()
@@ -69,16 +70,16 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     const latest = await readBinding()
     if (!latest || latest.generation !== after.generation || latest.lastRound?.startedAt !== after.lastRound?.startedAt ||
       downloadSettled(latest, sealed.sealedAt) !== 'settled') {
-      result = { ...result, ready: false }
+      result = { ...result, ready: false, unverified: true }
       return
     }
     const binding = { id: attempt.id, root: attempt.root, generation: first.generation }
     const root = await switchFromOnline((api) => api.switchVault!(attempt.root, { id: sealed.id, ref, binding }), ref)
     if (root === attempt.root) {
       useApp.getState().toast(translate('landing.toastDownloaded', { name: ref.name }))
-    } else result = { ...result, ready: false }
+    } else result = { ...result, ready: false, unverified: true }
   } catch {
-    result = { ...result, ready: false }
+    result = { ...result, ready: false, unverified: true }
   } finally {
     try {
       if (seal) await local.onlineLandingRelease(seal.id)

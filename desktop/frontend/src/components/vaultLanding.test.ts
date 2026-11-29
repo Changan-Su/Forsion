@@ -6,7 +6,7 @@ import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '.
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { AuthStatusInfo } from '../types'
 import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet } from '../sync/v2/types'
-import { DOWNLOAD_BLOCK_GROUP } from '../sync/v2/download'
+import { DOWNLOAD_BLOCK_GROUP, verifyOnlineLanding } from '../sync/v2/download'
 
 const fake = vi.hoisted(() => ({
   amadeus: {
@@ -16,10 +16,14 @@ const fake = vi.hoisted(() => ({
   get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(), openOnline: vi.fn(),
   openSettings: vi.fn(), refresh: vi.fn(), preview: vi.fn(), scroll: vi.fn(), switchVault: vi.fn(), openRoot: '/workspace/Notes',
   hold: vi.fn(), release: vi.fn(), waitForOnline: vi.fn(), account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
+  online: null as OnlineVaultRef | null,
 }))
 vi.mock('@amadeus/api', () => ({ amadeus: fake.amadeus }))
 vi.mock('@amadeus/desktopOnlineVault', () => ({ holdDesktopLocalVaultForStop: fake.hold, waitForDesktopOnlineMount: fake.waitForOnline }))
-vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: { getState: () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault }) } }))
+vi.mock('@amadeus/store/pageStore', () => {
+  const getState = () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault, onlineVault: fake.online })
+  return { usePageStore: Object.assign((select: (s: ReturnType<typeof getState>) => unknown) => select(getState()), { getState }) }
+})
 vi.mock('@amadeus/components/DialogOverlay', () => ({ DialogOverlay: 'div' }))
 vi.mock('@amadeus/components/Dialogs', () => ({ useEscape: () => {} }))
 vi.mock('../sync/VaultSyncPanel', () => ({ bytesText: (n: number) => n + ' B' }))
@@ -64,8 +68,10 @@ vi.mock('@amadeus/unified/writeSafety', () => ({ emitAmadeusToast: fake.toast })
 import { registerMessages } from '../i18n'
 import { DownloadVaultDialog } from './DownloadVaultDialog'
 import { NewVaultDialog } from './NewVaultDialog'
+import { OnlineVaultNotice } from './OnlineVaultNotice'
 import { StopDownloadCard } from './StopDownloadCard'
 import { SyncFocusCapability } from '../sync/v2/SyncFocusCapability'
+import { useOnlineLanding } from '../sync/v2/onlineLandingSwitch'
 import { SyncSettings } from './SyncSettings'
 import { LocalVaultButton } from '../amadeusVaultMenu'
 import type { CtxItem } from './RightPanel'
@@ -128,6 +134,8 @@ beforeEach(() => {
   document.body.append(host)
   root = createRoot(host)
   fake.openRoot = '/workspace/Notes'; fake.account = 'account'; fake.mode = 'full'
+  fake.online = null
+  useOnlineLanding.setState({ progress: null })
   fake.amadeus.vaultDefaultParent.mockResolvedValue({ path: '/workspace/Vaults', exists: true, freeBytes: 2000 })
   fake.amadeus.vaultEnsureDefaultParent.mockResolvedValue('/workspace/Vaults')
   fake.amadeus.vaultCreate.mockResolvedValue({ root: workRoot, created: true, registered: true, operationId: 'op' })
@@ -152,6 +160,32 @@ afterEach(async () => {
   document.body.replaceChildren()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it.each([
+  ['zh', ['.settings'], [], '另有 1 个以点开头的文件不同步', false],
+  ['en', ['.settings'], [], '1 more file starting with a dot won’t sync.', false],
+  ['en', ['.settings', '.cache/state'], ['Note.md'], '2 more files starting with a dot won’t sync.', true],
+] as const)('shows dot-path counts and independent verification failures in %s (%j)', async (locale, hidden, uncertain, copy, unverified) => {
+  const ref: OnlineVaultRef = { kind: 'online', account: 'account', libraryId: cloud.id, vaultId: cloud.vaultId, prefix: cloud.prefix, name: cloud.name }
+  fake.online = ref
+  const result = await verifyOnlineLanding(
+    { lastRound: { startedAt: 2, endedAt: 3, completed: true, failures: 0, skipped: 0, held: 0 } },
+    { id: 'seal', sealedAt: 1, receipts: [], hidden: [...hidden], uncertain: [...uncertain] },
+    async () => null,
+  )
+  useOnlineLanding.setState({ progress: { ref, id: 'binding', root: workRoot, checking: false, result } })
+  const previous = currentLocale()
+  setLocaleGlobal(locale)
+  try {
+    await mount(React.createElement(HostLocaleProvider, null, React.createElement(OnlineVaultNotice)))
+    const status = document.querySelector('[data-online-landing-result]')
+    expect(status?.querySelector('.amx-online-hidden')?.textContent).toBe(copy)
+    expect(status?.textContent?.includes(translate('landing.downloadUnverified'))).toBe(unverified)
+    for (const path of hidden) expect(status?.textContent).not.toContain(path)
+  } finally {
+    await act(async () => setLocaleGlobal(previous))
+  }
 })
 
 const downloadErrors: Array<[DownloadError | string, string]> = [
@@ -527,6 +561,18 @@ it('adds the stop action for a cloud binding and the upload action for a local-o
   await act(async () => rows.find((item) => item.label === 'Work')?.onSecondary?.(opening))
   await act(async () => latestMenu().find((item) => item.label === translate('landing.stop'))?.run())
   expect(text()).toContain(translate('landing.stopTitle', { name: 'Work' }))
+})
+
+it.each([
+  [true, '照旧在；之后在菜单的「云端」一组里在线打开'],
+  [false, '照旧在云端'],
+  [undefined, '照旧在云端'],
+])('shows the cloud copy’s destination when online capability is %s', async (onlineCapable, copy) => {
+  fake.get.mockResolvedValue(ok({ ...get([binding]), onlineCapable }))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((item) => item.label === 'Work')?.onSecondary?.(opening))
+  await act(async () => latestMenu().find((item) => item.label === translate('landing.stop'))?.run())
+  expect(document.querySelectorAll('.un-row small')[1]?.textContent).toBe(copy)
 })
 
 it('keeps an upload retry on the local menu row after offline cloud creation', async () => {

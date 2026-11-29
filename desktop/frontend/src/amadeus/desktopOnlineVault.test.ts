@@ -1,5 +1,6 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
 import type { ActiveVaultRead, ActiveVaultSelection, AmadeusApi, OnlineVaultRef, VaultInfo } from '@amadeus-shared/ipc'
+import type { CloudLibraryState } from '../../../../web/src/amadeus/cloudScope'
 
 const test = vi.hoisted(() => ({
   kind: 'main',
@@ -61,7 +62,7 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     switchLegacyMirror,
   } as unknown as AmadeusApi
   let currentMode = mode
-  const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+  const invoke = vi.fn(async (channel: string, ...args: unknown[]): Promise<unknown> => {
     if (channel === 'vaultsync:get') return currentMode === 'unknown'
       ? { ok: false, error: 'unavailable' }
       : { ok: true, value: { mode: currentMode, ...(currentMode === 'full' ? { onlineCapable: true } : {}), ...(currentMode === 'retired' ? { mode: 'full', mirrorRetire: { phase: 'done' } } : {}) } }
@@ -80,6 +81,9 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
   vi.stubGlobal('document', { body: { inert: false } })
   vi.stubGlobal('window', { amadeusLocal: local, tangu: relay ? { cloudInvoke: invoke, onCloudVaultEvent: () => () => {} } : {} })
   const runtime = await import('./desktopOnlineVault')
+  // resetModules also resets the locale singleton after the global setup.
+  const { setLocaleGlobal } = await import('../i18n')
+  setLocaleGlobal('zh')
   return {
     ...runtime, cfgGet, opened, set, migrate, capable, failed, invoke, local, restoreLocal, switchLegacyMirror, pluginFileExtensions,
     setMode: (mode: string) => { currentMode = mode },
@@ -214,6 +218,61 @@ describe('desktop online vault lifecycle', () => {
     expect(rt.set).not.toHaveBeenCalled()
     rt.change(null)
     await vi.waitFor(async () => expect(await window.amadeus!.listPages()).toEqual(['local.md']))
+  })
+
+  it('names the online target when a satellite cannot follow a vault change', async () => {
+    test.kind = 'detached'
+    const rt = await setup()
+    await rt.startDesktopOnlineVault()
+    test.bridge.restoreVault.mockRejectedValueOnce(new Error('open failed'))
+    rt.change(ref)
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能在线打开「Notes」，再试一次。'))
+  })
+
+  it('keeps the generic failure when returning to the local vault', async () => {
+    test.kind = 'detached'
+    const rt = await setup({ saved: { ref, fallback: null } })
+    await rt.startDesktopOnlineVault()
+    rt.restoreLocal.mockRejectedValueOnce(new Error('local restore failed'))
+    rt.change(null)
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能切换智库，请重试。'))
+  })
+
+  it('uses the localized default library name when its online open fails', async () => {
+    const rt = await setup()
+    rt.invoke
+      .mockResolvedValueOnce({ ok: true, value: { mode: 'full', onlineCapable: true } })
+      .mockResolvedValueOnce({ ok: true, value: { stale: false, list: { libraries: [{ id: 'default', kind: 'default', name: 'My Vault' }] } } })
+      .mockResolvedValueOnce({ ok: false, error: 'switch_failed' })
+    expect(await rt.openDefaultOnlineVault()).toBe(true)
+    expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能在线打开「云端笔记」，再试一次。')
+  })
+
+  it.each([
+    [false, '没能在线打开「Work」，再试一次。'],
+    [true, '没能切换智库，请重试。'],
+  ])('names the moved online target only when its library list is current (stale = %s)', async (stale, copy) => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    rt.invoke
+      .mockResolvedValueOnce({ ok: false, error: 'switch_failed' })
+      .mockResolvedValueOnce({ ok: true, value: { stale, list: { libraries: [{ id: 'work', vaultId: 'work', kind: 'own', name: 'Work' }] } } })
+    const [config] = test.createBridge.mock.lastCall!
+    const { onLibraryState } = config as { onLibraryState: (state: CloudLibraryState) => void }
+    onLibraryState({ kind: 'moved', from: ref, to: { libraryId: 'work', vaultId: 'work' }, prefix: 'Amadeus/', reopen: true })
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith(copy))
+  })
+
+  it('names the default destination when reopening after a deletion fails', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    rt.invoke
+      .mockResolvedValueOnce({ ok: true, value: { stale: false, list: { libraries: [{ id: 'default', kind: 'default', name: 'My Vault' }] } } })
+      .mockResolvedValueOnce({ ok: false, error: 'switch_failed' })
+    const [config] = test.createBridge.mock.lastCall!
+    const { onLibraryState } = config as { onLibraryState: (state: CloudLibraryState) => void }
+    onLibraryState({ kind: 'deleted', vaultId: ref.vaultId, libraryId: ref.libraryId, purgeAt: null })
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能在线打开「云端笔记」，再试一次。'))
   })
 })
 

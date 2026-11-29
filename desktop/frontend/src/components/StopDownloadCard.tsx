@@ -12,9 +12,10 @@ import { holdDesktopLocalVaultForStop, waitForDesktopOnlineMount } from '../amad
 import { landingError } from './vaultLandingMessages'
 import { VaultLandingDialog } from './VaultLandingDialog'
 
-export function StopDownloadCard({ binding, blocked, onClose, onReview, onStopped }: {
+export function StopDownloadCard({ binding, blocked, onlineCapable, onClose, onReview, onStopped }: {
   binding: BindingView
   blocked?: boolean
+  onlineCapable?: boolean
   onClose: () => void
   onReview: () => void
   onStopped: (forgot: boolean, problem?: string) => void
@@ -121,7 +122,7 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
   const terminal = !!status && !pending && !direct && !(changed && canStart)
   const rows = [
     { Icon: Folder, title: t('landing.stopFolder', { path: binding.root }), detail: t('landing.stopFolderDesc'), fate: t('landing.kept') },
-    { Icon: Cloud, title: t('landing.stopCloud', { name }), detail: t('landing.stopCloudDesc'), fate: t('landing.unchanged') },
+    { Icon: Cloud, title: t('landing.stopCloud', { name }), detail: t(onlineCapable ? 'landing.stopCloudDesc' : 'landing.stopCloudKeptDesc'), fate: t('landing.unchanged') },
     { Icon: RefreshCw, title: t('landing.stopLink'), detail: t('landing.stopLinkDesc'), fate: t('landing.stops') },
   ]
 

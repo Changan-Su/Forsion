@@ -263,7 +263,7 @@ export function downloadSettled(b: Pick<BindingView, 'firstRound' | 'lastRound'>
   return 'settled'
 }
 
-export type CheckResult = { ready: boolean; mismatches: string[]; hidden: string[] }
+export type CheckResult = { ready: boolean; unverified: boolean; mismatches: string[]; hidden: string[] }
 
 export async function verifyOnlineLanding(
   binding: Pick<BindingView, 'firstRound' | 'lastRound'>,
@@ -275,7 +275,8 @@ export async function verifyOnlineLanding(
     for (const receipt of seal.receipts) {
       if (await hash(receipt.path).catch(() => null) !== receipt.hash) mismatches.push(receipt.path)
     }
-    return { ready: !mismatches.length && !seal.hidden.length && !seal.uncertain.length, mismatches, hidden: seal.hidden }
+    const unverified = seal.uncertain.length > 0
+    return { ready: !mismatches.length && !seal.hidden.length && !unverified, unverified, mismatches, hidden: seal.hidden }
   }
-  return { ready: false, mismatches, hidden: seal.hidden }
+  return { ready: false, unverified: true, mismatches, hidden: seal.hidden }
 }

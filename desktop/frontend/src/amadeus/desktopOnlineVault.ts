@@ -51,9 +51,16 @@ function enqueue<T>(run: () => Promise<T>): Promise<T> {
   return work
 }
 
-async function defaultLibrary(): Promise<LibraryInfo | undefined> {
+async function findOnlineLibrary(matches: (library: LibraryInfo) => boolean): Promise<LibraryInfo | undefined> {
   const result = await vaultSync.libraries()
-  if (result.ok && !result.value.stale) return result.value.list.libraries.find((l) => l.kind === 'default' && !l.deleted)
+  if (result.ok && !result.value.stale) return result.value.list.libraries.find((l) => !l.deleted && matches(l))
+}
+
+const defaultLibrary = () => findOnlineLibrary((library) => library.kind === 'default')
+const displayLibrary = (library: LibraryInfo) => library.kind === 'default' ? translate('amadeus.default.cloudNotes') : library.name
+
+function switchFailed(name?: string): void {
+  useApp.getState().toast(name ? translate('landing.toastSwitchFailed', { name }) : translate('onlineVault.switchFailed'))
 }
 
 export async function openDefaultOnlineVault(): Promise<boolean> {
@@ -61,7 +68,7 @@ export async function openDefaultOnlineVault(): Promise<boolean> {
   if (!status.ok || status.value.mode !== 'full' || status.value.onlineCapable !== true) return false
   const library = await defaultLibrary()
   const opened = library && await vaultSync.openOnline(library.id)
-  if (!opened?.ok) useApp.getState().toast(translate('onlineVault.switchFailed'))
+  if (!opened?.ok) switchFailed(library && displayLibrary(library))
   return true
 }
 
@@ -76,16 +83,20 @@ function fallbackToast(name: string, root: string | null, account: boolean): voi
 function onLibraryState(state: CloudLibraryState, ref: OnlineVaultRef): void {
   if (!main() || current?.ref !== ref) return
   if (state.kind === 'moved' && state.reopen) {
-    void vaultSync.openOnline(state.to.libraryId).then((r) => {
+    void vaultSync.openOnline(state.to.libraryId).then(async (r) => {
       if (r.ok) useApp.getState().toast(translate('landing.toastMoved', { name: displayRef(ref) }))
-      else useApp.getState().toast(translate('onlineVault.switchFailed'))
+      else {
+        const target = await findOnlineLibrary((library) => library.id === state.to.libraryId && library.vaultId === state.to.vaultId)
+        if (current?.ref === ref) switchFailed(target && displayLibrary(target))
+      }
     })
   } else if (state.kind === 'deleted') {
     void defaultLibrary().then(async (lib) => {
       if (current?.ref !== ref) return
-      const result = lib && lib.id !== ref.libraryId && await vaultSync.openOnline(lib.id)
+      const target = lib?.id === ref.libraryId ? undefined : lib
+      const result = target && await vaultSync.openOnline(target.id)
       if (result && result.ok) useApp.getState().toast(translate('landing.toastDeleted', { name: displayRef(ref) }))
-      else useApp.getState().toast(translate('onlineVault.switchFailed'))
+      else switchFailed(target && displayLibrary(target))
     })
   }
 }
@@ -267,7 +278,7 @@ export async function returnToLocalVault(): Promise<void> {
     if (!parked) throw new Error('vault-missing')
     await switchFromOnline((local) => local.switchVault!(parked.root))
   }
-  catch { useApp.getState().toast(translate('onlineVault.switchFailed')) }
+  catch { switchFailed() }
 }
 
 export function restoreDesktopOnlineAfterAccountChange({ expected, saved }: { expected?: AbortController; saved?: OnlineVaultRef } = {}): Promise<void> {
@@ -279,7 +290,7 @@ export function restoreDesktopOnlineAfterAccountChange({ expected, saved }: { ex
       const root = await installLocal((local) => local.restoreVault(true), saved === previous.ref ? 'saved' : 'expired')
       fallbackToast(displayRef(previous.ref), root, true)
     } catch {
-      useApp.getState().toast(translate('onlineVault.switchFailed'))
+      switchFailed()
     }
   })
 }
@@ -324,6 +335,7 @@ export async function startDesktopOnlineVault(): Promise<void> {
     // The main window performs every online open itself. A delayed echo must not reopen a former vault.
     if (ref && main()) return
     const generation = ++changeGeneration
+    let target = ref
     void enqueue(async () => {
       if (generation !== changeGeneration) return
       if (!ref) {
@@ -331,15 +343,15 @@ export async function startDesktopOnlineVault(): Promise<void> {
       } else if (capable && !sameOnlineLibrary(current?.ref, ref)) {
         const status = await vaultSync.get()
         if (!status.ok || status.value?.mode !== 'full' || generation !== changeGeneration) return
-        let target: OnlineVaultRef | null = ref
         while (target && !sameOnlineLibrary(current?.ref, target) && generation === changeGeneration) {
           if (await installOnline(target, { isLatest: () => generation === changeGeneration }) === 'mounted') return
+          target = null
           target = (await local.activeVaultGet!()).ref
         }
         if (!target && current && generation === changeGeneration) await installLocal((api) => api.restoreVault(true))
       }
     }).catch(() => {
-      if (generation === changeGeneration) useApp.getState().toast(translate('onlineVault.switchFailed'))
+      if (generation === changeGeneration) switchFailed(target ? displayRef(target) : undefined)
     })
   })
   if (main() && capable) {

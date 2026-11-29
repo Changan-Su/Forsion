@@ -97,3 +97,15 @@ it('review 8 drops a failed check only when a valid full status confirms the bin
   retryOnlineLanding()
   expect(fake.seal).toHaveBeenCalledOnce()
 })
+
+it('preserves the known dot paths if the round itself cannot be verified', async () => {
+  fake.page.setState({ onlineVault: ref })
+  fake.raw.setState({ v2: status(completed) })
+  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden: ['.settings'], uncertain: [] })
+  fake.run.mockResolvedValue({ ok: false, error: 'failed' })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.waitFor(() => expect(useOnlineLanding.getState().progress?.result).toEqual({
+    ready: false, unverified: true, mismatches: [], hidden: ['.settings'],
+  }))
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+})

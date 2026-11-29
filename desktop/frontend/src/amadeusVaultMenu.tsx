@@ -77,7 +77,7 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
 
   const [download, setDownload] = useState<DownloadLibrary | null>(null)
   const [creating, setCreating] = useState<{ option: React.ComponentProps<typeof NewVaultDialog>['option'] } | null>(null)
-  const [stopping, setStopping] = useState<{ binding: BindingView; blocked: boolean } | null>(null)
+  const [stopping, setStopping] = useState<{ binding: BindingView; blocked: boolean; onlineCapable: boolean } | null>(null)
   const [review, setReview] = useState<BindingView | null>(null)
   const reviewView = useVaultSync({ root: review?.root ?? null, side: 'local' })
   const [failedUploads, setFailedUploads] = useState<Set<string>>(() => new Set())
@@ -134,7 +134,10 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
       { label: t(isMac() ? 'vaultMenu.reveal' : 'vaultMenu.revealOther'), icon: <FolderSearch size={14} />, disabled: !row.exists, run: () => void amadeus.revealVault?.(row.root) },
       { label: t('vaultMenu.forget'), icon: <ListX size={14} />, disabled: degraded || row.current || row.pinned, run: () => void amadeus.forgetVault?.(row.root) },
       ...(!degraded && full && auth?.loggedIn === true && actions?.unbind && canManageLocal && amadeus.moveSyncVaultPin && binding?.target.kind === 'penzor' ? [
-        { label: t('landing.stop'), icon: <FolderX size={14} />, run: () => setStopping({ binding, blocked: stopLocalPlan(rows, row.root, vaultRoot).blocked && !(canOpenOnline && vaultRoot === row.root) }) },
+        { label: t('landing.stop'), icon: <FolderX size={14} />, run: () => setStopping({
+          binding, onlineCapable: canOpenOnline,
+          blocked: stopLocalPlan(rows, row.root, vaultRoot).blocked && !(canOpenOnline && vaultRoot === row.root),
+        }) },
       ] : []),
       ...(!degraded && full && actions?.create && !binding && row.exists && auth?.loggedIn === true ? [
         { label: t('landing.uploadMenu'), icon: <Cloud size={14} />, run: () => openSyncSettings({ root: row.root, intent: 'start' }) },
@@ -235,7 +238,7 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
         onPreview={(preview) => openSyncSettings(downloadPreviewFocus(preview))} />}
       {creating && <NewVaultDialog option={creating.option} onClose={() => setCreating(null)}
         onDownload={(lib) => { setCreating(null); setDownload(lib) }} onCreated={created} />}
-      {stopping && <StopDownloadCard binding={stopping.binding} blocked={stopping.blocked} onClose={() => setStopping(null)}
+      {stopping && <StopDownloadCard binding={stopping.binding} blocked={stopping.blocked} onlineCapable={stopping.onlineCapable} onClose={() => setStopping(null)}
         onReview={() => setReview(stopping.binding)}
         onStopped={(forgot, problem) => notify(problem ? 'landing.stopCleanupFailed' : forgot ? 'landing.stopped' : 'landing.forgetFailed',
           { name: stopping.binding.name, reason: problem ? landingError(t, problem, stopping.binding.name) : '' }, !forgot)} />}

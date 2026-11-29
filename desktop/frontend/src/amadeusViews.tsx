@@ -84,7 +84,7 @@ import { PageView, focusBody } from '@amadeus/components/PageView'
 import { useAllSlashItems, getFocusedBlockApply, type SlashItem } from '@amadeus/blocks/markdown/MarkdownBlock'
 import { withSuggestedGroup } from '@amadeus/blocks/markdown/slashSuggested'
 import { hrefKind } from '@amadeus/blocks/markdown/linkHref'
-import { CloudVaultPanel, OnlineVaultSwitcher } from './components/CloudVaultPanel'
+import { CloudVaultPanel, OnlineVaultSwitcher, useOnlineVaultLibraries } from './components/CloudVaultPanel'
 import { PresenceDots } from './components/PresenceDots'
 import { ShareCard } from './components/ShareCard'
 import { ShareStatus } from './components/ShareStatus'
@@ -1016,6 +1016,10 @@ export function AmadeusPagesView() {
   const [expanded, setExpanded] = useState<Set<string>>(new Set()) // 文件夹默认全折叠
   const [cloudPanel, setCloudPanel] = useState(false)
   const [onlineVaultOpen, setOnlineVaultOpen] = useState(false)
+  const onlineLibraries = useOnlineVaultLibraries(onlineCollab, vaultRoot, onlineVaultOpen)
+  const onlineVaultName = onlineVault
+    ? (onlineVault.name === 'My Vault' && onlineVault.libraryId === onlineVault.vaultId ? t('amadeus.default.cloudNotes') : onlineVault.name)
+    : onlineLibraries.currentName
   const [dragPath, setDragPath] = useState<string | null>(null) // 正在拖动的笔记
   const [dragOver, setDragOver] = useState<string | null>(null) // 悬停的目标文件夹('' = 根)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -1095,7 +1099,7 @@ export function AmadeusPagesView() {
   useNativeChromeExtras(phone ? {
     where: 'list',
     search: { label: t('amxv.searchNotes'), run: openSearch },
-    ...(vaultRoot ? { title: { sub: cloudLib ? t('amxv.cloudVault') : baseName(vaultRoot),
+    ...(vaultRoot ? { title: { sub: cloudLib ? onlineVaultName ?? t('cloudvault.switchTitle') : baseName(vaultRoot),
       run: onlineCollab && !inListSearch ? () => setOnlineVaultOpen(true) : unitsEntry?.onClick } } : {}),
   } : null)
 
@@ -1864,7 +1868,7 @@ export function AmadeusPagesView() {
       <button className="t2s-group-toggle amx-sec-grab" onClick={toggleVault}>
         <span className="t2s-group-name amx-sec-head">
           {onlineVault && <Cloud size={13} aria-hidden="true" />}
-          <span className="t2s-group-label">{onlineVault ? (onlineVault.name === 'My Vault' && onlineVault.libraryId === onlineVault.vaultId ? t('amadeus.default.cloudNotes') : onlineVault.name) : baseName(vaultRoot)}</span>
+          <span className="t2s-group-label">{onlineVault ? onlineVaultName : baseName(vaultRoot)}</span>
           <span className={`t2s-chev${vaultOpen ? ' open' : ''}`}><ChevronRight size={12} /></span>
         </span>
       </button>
@@ -1907,7 +1911,7 @@ export function AmadeusPagesView() {
         </button>
       )}
       <TrashSection />
-      {onlineCollab ? <OnlineVaultSwitcher collab={onlineCollab} vaultRoot={vaultRoot} fallbackName={foreignLabel}
+      {onlineCollab ? <OnlineVaultSwitcher collab={onlineCollab} vaultRoot={vaultRoot} libraries={onlineLibraries} fallbackName={foreignLabel}
         mobile={window.tangu?.mobile === true} open={onlineVaultOpen} onOpenChange={setOnlineVaultOpen} />
         : (!cloudLib || onlineVault) && amadeus?.listVaults ? <LocalVaultButton vaultRoot={vaultRoot} online={onlineVault} />
         : vaultKind === 'legacy-mirror' && window.amadeusSync && !foreignLabel ? <CloudVaultRow onOpen={() => setCloudPanel(true)} />

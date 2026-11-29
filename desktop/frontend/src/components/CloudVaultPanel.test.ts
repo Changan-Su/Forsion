@@ -27,7 +27,8 @@ vi.mock('./RightPanel', () => ({
   ),
 }))
 
-import { OnlineVaultSwitcher } from './CloudVaultPanel'
+import { OnlineVaultSwitcher, useOnlineVaultLibraries } from './CloudVaultPanel'
+import { currentLocale, HostLocaleProvider, setLocaleGlobal } from '../i18n'
 
 const rows: CloudLibraryRow[] = [
   { id: 'default', vaultId: 'default', kind: 'default', name: 'My Vault', isDefault: true, files: 41 },
@@ -69,11 +70,14 @@ afterEach(async () => {
 async function mount(mobile = false) {
   function Harness() {
     const [open, setOpen] = useState(false)
+    const collab = window.amadeusCollab!
+    const vaultRoot = state.vault.vaultRoot
+    const libraries = useOnlineVaultLibraries(collab, vaultRoot, open)
     return React.createElement(OnlineVaultSwitcher, {
-      collab: window.amadeusCollab!, vaultRoot: state.vault.vaultRoot, mobile, open, onOpenChange: setOpen,
+      collab, vaultRoot, libraries, mobile, open, onOpenChange: setOpen,
     })
   }
-  await act(async () => root.render(React.createElement(Harness)))
+  await act(async () => root.render(React.createElement(HostLocaleProvider, null, React.createElement(Harness))))
 }
 
 async function click(element: HTMLElement | null | undefined) {
@@ -105,6 +109,19 @@ it('renders the mobile footer from the full library id and opens the cloud-only 
   expect(back.defaultPrevented).toBe(true)
   expect(sheet()).toBeNull()
   expect(switchLibrary).not.toHaveBeenCalled()
+})
+
+it('uses the localized default library name on mobile', async () => {
+  state.vault.vaultRoot = 'cloud://default'
+  const previous = currentLocale()
+  try {
+    await mount(true)
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toBe('云端笔记 · 已保存')
+    await act(async () => setLocaleGlobal('en'))
+    expect(host.querySelector('button')?.getAttribute('aria-label')).toBe('Cloud notes · Saved')
+  } finally {
+    await act(async () => setLocaleGlobal(previous))
+  }
 })
 
 it('changes from the web phone sheet to the desktop menu at the wide breakpoint', async () => {

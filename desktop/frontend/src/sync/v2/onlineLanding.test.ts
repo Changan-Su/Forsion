@@ -15,24 +15,24 @@ it.each([
 ])('F5 refuses a %s', async (_name, patch) => {
   const hash = vi.fn(async () => receipt.hash)
   expect(await verifyOnlineLanding({ lastRound: { ...clean, ...patch } }, seal, hash)).toEqual({
-    ready: false, mismatches: [], hidden: [],
+    ready: false, unverified: true, mismatches: [], hidden: [],
   })
   expect(hash).not.toHaveBeenCalled()
 })
 
 it('F5 names a hash mismatch and accepts the same round once the bytes match', async () => {
   const hash = vi.fn().mockResolvedValueOnce('b'.repeat(64)).mockResolvedValueOnce(receipt.hash)
-  expect(await verifyOnlineLanding({ lastRound: clean }, seal, hash)).toEqual({ ready: false, mismatches: [receipt.path], hidden: [] })
-  expect(await verifyOnlineLanding({ lastRound: clean }, seal, hash)).toEqual({ ready: true, mismatches: [], hidden: [] })
+  expect(await verifyOnlineLanding({ lastRound: clean }, seal, hash)).toEqual({ ready: false, unverified: false, mismatches: [receipt.path], hidden: [] })
+  expect(await verifyOnlineLanding({ lastRound: clean }, seal, hash)).toEqual({ ready: true, unverified: false, mismatches: [], hidden: [] })
   expect(hash.mock.calls).toEqual([[receipt.path], [receipt.path]])
 })
 
 it('F5 reports dot paths separately and preserves online when a write has no usable proof', async () => {
   const hash = vi.fn(async () => receipt.hash)
   expect(await verifyOnlineLanding({ lastRound: clean }, { ...seal, hidden: ['.cache/state'], uncertain: [] }, hash)).toEqual({
-    ready: false, mismatches: [], hidden: ['.cache/state'],
+    ready: false, unverified: false, mismatches: [], hidden: ['.cache/state'],
   })
   expect(await verifyOnlineLanding({ lastRound: clean }, { ...seal, uncertain: ['Work'] }, hash)).toEqual({
-    ready: false, mismatches: [], hidden: [],
+    ready: false, unverified: true, mismatches: [], hidden: [],
   })
 })
