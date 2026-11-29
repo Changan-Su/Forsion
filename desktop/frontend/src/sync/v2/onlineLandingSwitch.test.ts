@@ -36,7 +36,46 @@ const base = {
   status: { phase: 'idle', lastSyncAt: null, held: 0, failures: 0, pendingChanges: 0, deletesPending: 0 },
 } as const
 const completed = { ...base, lastRound: { startedAt: 102, endedAt: 103, completed: true, failures: 0, skipped: 0, held: 0 } }
+const beforeSeal = { ...completed, lastRound: { ...completed.lastRound, startedAt: 90, endedAt: 95 } }
 const status = (binding: import('./types').BindingView) => ({ mode: 'full' as const, bindings: [binding] })
+
+function mockExtendRun(engine = { resolving: false, closed: false, paused: false }) {
+  vi.useFakeTimers()
+  vi.setSystemTime(100)
+  let lastRound = beforeSeal.lastRound
+  let running: Promise<void> | undefined
+  function startRound(startedAt: number) {
+    running = new Promise<void>((done) => setTimeout(() => {
+      lastRound = { ...completed.lastRound, startedAt, endedAt: Date.now() }
+      running = undefined
+      done()
+    }, 3_000))
+    return running
+  }
+  async function runNow() {
+    await new Promise<void>((done) => setTimeout(done, 100)) // index.ts:848–853, refresh before the run
+    // contentSync.ts:1381–1387 and index.ts:735–737, an early return can still join an in-flight run.
+    if (!running && !engine.resolving && !engine.closed && !engine.paused) await startRound(Date.now())
+    await running
+  }
+  fake.run.mockImplementation(async () => {
+    void runNow() // ipc.ts:226–231, the IPC acknowledges before runNow completes.
+    return { ok: true }
+  })
+  fake.get.mockImplementation(async () => ({ ok: true, value: status({
+    ...base, lastRound, status: { ...base.status, phase: running || engine.resolving ? 'checking' : 'idle' },
+  }) }))
+  fake.hash.mockResolvedValue([hash])
+  fake.switchVault.mockResolvedValue({ root })
+  fake.switchFromOnline.mockImplementation(async (action) => {
+    const info = await action(local)
+    fake.page.setState({ onlineVault: null })
+    return info.root
+  })
+  fake.page.setState({ onlineVault: ref })
+  fake.raw.setState({ v2: status(beforeSeal) })
+  return { startRound }
+}
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -48,9 +87,133 @@ beforeEach(() => {
   fake.run.mockResolvedValue({ ok: true })
   fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [{ path: 'Note.md', fileId: 'file', seq: 1, hash }], hidden: [], uncertain: [] })
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllGlobals()
+})
+
+it('F5 waits for the post-seal round after Extend acknowledges the request', async () => {
+  mockExtendRun()
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(useOnlineLanding.getState().progress?.checking).toBe(true)
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.release).not.toHaveBeenCalled()
+
+  await vi.advanceTimersByTimeAsync(4_000)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
+  expect(fake.hash).toHaveBeenCalledExactlyOnceWith(root, ['Note.md'])
+  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, { id: 'seal', ref, binding: { id: base.id, root, generation: base.generation } })
+  expect(fake.toast).toHaveBeenCalledOnce()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+})
+
+it('F5 lets the in-flight pre-seal round finish and requests a new round', async () => {
+  const engine = mockExtendRun()
+  void engine.startRound(99)
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.release).not.toHaveBeenCalled()
+
+  await vi.advanceTimersByTimeAsync(5_500)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
+  expect(fake.switchVault).toHaveBeenCalledOnce()
+  expect(fake.toast).toHaveBeenCalledOnce()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+})
+
+it('F5 retries an acknowledged request that reached Extend while it was resolving', async () => {
+  const engine = { resolving: false, closed: false, paused: false }
+  mockExtendRun(engine)
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(50)
+  engine.resolving = true
+  await vi.advanceTimersByTimeAsync(2_000)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.release).not.toHaveBeenCalled()
+
+  engine.resolving = false
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(fake.run.mock.calls).toEqual([[base.id], [base.id]])
+  expect(fake.switchVault).toHaveBeenCalledOnce()
+  expect(fake.toast).toHaveBeenCalledOnce()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+})
+
+it.each(['closed', 'paused'] as const)('F5 releases the seal without cutting over if Extend stays %s', async (state) => {
+  mockExtendRun({ resolving: false, closed: false, paused: false, [state]: true })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(5_000)
+  expect(useOnlineLanding.getState().progress?.checking).toBe(true)
+  expect(fake.release).not.toHaveBeenCalled()
+
+  await vi.advanceTimersByTimeAsync(115_000)
+  expect(fake.run.mock.calls).toEqual([[base.id], [base.id]])
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.toast).not.toHaveBeenCalled()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden: [] } })
+})
+
+it.each([
+  { ok: false, error: 'state_unreadable' },
+  { ok: true, value: status({ ...beforeSeal, generation: base.generation + 1 }) },
+])('F5 stops polling when it loses proof of the binding (%j)', async (reply) => {
+  mockExtendRun()
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(500)
+  expect(useOnlineLanding.getState().progress?.checking).toBe(true)
+
+  fake.get.mockResolvedValue(reply)
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchVault).not.toHaveBeenCalled()
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.page.getState().onlineVault).toBe(ref)
+})
+
+it('F5 releases on timeout and ignores a late binding read', async () => {
+  mockExtendRun()
+  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden: ['.cache/state'], uncertain: [] })
+  let reply!: (value: unknown) => void
+  fake.get.mockResolvedValueOnce({ ok: true, value: status(beforeSeal) })
+    .mockImplementationOnce(() => new Promise((resolve) => { reply = resolve }))
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(120_000)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, hidden: ['.cache/state'] } })
+
+  reply({ ok: true, value: status(beforeSeal) })
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchVault).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+})
+
+it.each([
+  { title: 'requests a round when Extend reports no completed round', lastRound: null, requests: 1 },
+  { title: 'keeps the library online when Extend does not expose round evidence', lastRound: undefined, requests: 0 },
+])('F5 $title', async ({ lastRound, requests }) => {
+  mockExtendRun()
+  fake.get.mockResolvedValueOnce({ ok: true, value: status(beforeSeal) })
+    .mockResolvedValueOnce({ ok: true, value: status({ ...base, lastRound }) })
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(4_500)
+  expect(fake.run).toHaveBeenCalledTimes(requests)
+  expect(fake.switchVault).toHaveBeenCalledTimes(requests)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+})
 
 it('F5 monitors only the paired library, releases after mismatch, and retries through G4', async () => {
+  vi.useFakeTimers()
   startOnlineLandingMonitor()
   const wrong = { ...base, target: { ...base.target, vaultId: 'other' }, firstRound: 'pair' as const }
   fake.page.setState({ onlineVault: ref })
@@ -61,8 +224,11 @@ it('F5 monitors only the paired library, releases after mismatch, and retries th
   trackOnlineDownload(ref, base.id, root)
   expect(fake.seal).not.toHaveBeenCalled()
   fake.hash.mockResolvedValueOnce(['different']).mockResolvedValue([hash])
-  fake.get.mockResolvedValueOnce({ ok: true, value: status(completed) })
-    .mockResolvedValueOnce({ ok: true, value: status({ ...completed, lastRound: { ...completed.lastRound, startedAt: 99 } }) })
+  fake.get.mockResolvedValue({ ok: true, value: status(beforeSeal) })
+  fake.run.mockImplementation(async () => {
+    fake.get.mockResolvedValue({ ok: true, value: status(completed) })
+    return { ok: true }
+  })
   fake.switchVault.mockResolvedValue({ root })
   fake.switchFromOnline.mockImplementation(async (action) => {
     const info = await action(local)
@@ -70,12 +236,16 @@ it('F5 monitors only the paired library, releases after mismatch, and retries th
     return info.root
   })
   fake.raw.setState({ v2: status(completed) })
-  await vi.waitFor(() => expect(useOnlineLanding.getState().progress?.result?.mismatches).toEqual(['Note.md']))
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(useOnlineLanding.getState().progress?.result?.mismatches).toEqual(['Note.md'])
   expect(fake.switchFromOnline).not.toHaveBeenCalled()
-  expect(fake.run).toHaveBeenCalledTimes(2)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
   expect(fake.release).toHaveBeenCalledWith('seal')
+  fake.get.mockResolvedValue({ ok: true, value: status(beforeSeal) })
   retryOnlineLanding()
-  await vi.waitFor(() => expect(fake.toast).toHaveBeenCalledOnce())
+  await vi.advanceTimersByTimeAsync(1_000)
+  expect(fake.run).toHaveBeenCalledTimes(2)
+  expect(fake.toast).toHaveBeenCalledOnce()
   expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(root, { id: 'seal', ref, binding: { id: base.id, root, generation: base.generation } })
   const order = [fake.flush, fake.seal, fake.run, fake.hash, fake.release].map((fn) => fn.mock.invocationCallOrder[0])
   expect(order).toEqual([...order].sort((a, b) => a - b))
