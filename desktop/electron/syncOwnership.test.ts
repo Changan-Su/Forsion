@@ -5,10 +5,10 @@
  * - syncOwnershipV2 落盘:读坏的配置不当成「没认领」,也不被这一写盖掉;别的账号、条目同步注册表原样留着。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse, resolve } from 'node:path'
 
 const env = vi.hoisted(() => ({ userData: '', account: 'https://cloud.test/api::alice' as string | null }))
 vi.mock('electron', () => ({ app: { getPath: () => env.userData } }))
@@ -25,20 +25,26 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-owner-')); env.user
 afterEach(() => { vi.unstubAllGlobals(); rmSync(dir, { recursive: true, force: true }) })
 
 const entry = (vaultRoot: string) => ({ vaultRoot, cloudName: 'V', entries: [{ path: 'a.md', kind: 'page' as const }] })
+const vaultA = resolve('/x/VaultA')
+const vaultB = resolve('/x/VaultB')
 
 describe('readConfig mask by root', () => {
   it('filters only the taken-over roots; symlinked, trailing-slash and differently-cased spellings are the same root', () => {
     const a = join(dir, 'VaultA'), b = join(dir, 'VaultB'), link = join(dir, 'link-to-A')
-    mkdirSync(a); mkdirSync(b); symlinkSync(a, link)
+    mkdirSync(a); mkdirSync(b); symlinkSync(a, link, process.platform === 'win32' ? 'junction' : 'dir')
     const cfg = { cloudSync: { enabled: true, vaultId: 'v1' }, entrySync: [entry(link + '/'), entry(b)] }
     const own: OwnershipRead = { kind: 'v2', value: { entryRoots: [a], mirror: 'keep', human: 'engine' } }
     const masked = maskAmadeusConfig(cfg, own, false)
     expect(masked.entrySync.map((v) => v.vaultRoot)).toEqual([b])
     expect(masked.cloudSync).toEqual({ enabled: true, vaultId: 'v1' }) // mirror keep = 照用户的开关
     expect(cfg.entrySync).toHaveLength(2) // 原配置不动
-    if (process.platform === 'darwin') {
-      const upper = maskAmadeusConfig({ ...cfg, entrySync: [entry(join(dir, 'vaulta'))] }, own, false)
-      expect(upper.entrySync).toEqual([]) // mac 大小写不敏感:realpath.native 纠正成盘上的写法
+    const differentCase = join(dir, 'vaulta')
+    if (existsSync(differentCase)) {
+      expect(maskAmadeusConfig({ ...cfg, entrySync: [entry(differentCase)] }, own, false).entrySync).toEqual([])
+    }
+    if (process.platform === 'win32') {
+      const alternateDrive = a[0].toLowerCase() + a.slice(1).replace(/\\/g, '/') + '/'
+      expect(maskAmadeusConfig({ ...cfg, entrySync: [entry(alternateDrive)] }, own, false).entrySync).toEqual([])
     }
     expect(maskAmadeusConfig(cfg, { kind: 'v2', value: { entryRoots: [], mirror: 'off', human: 'engine' } }, false)).toEqual({ ...cfg, cloudSync: { enabled: false, vaultId: 'v1' } })
   })
@@ -51,7 +57,8 @@ describe('readConfig mask by root', () => {
   })
 
   it('canonRoot keeps a filesystem root and strips trailing separators elsewhere', () => {
-    expect(canonRoot('/')).toBe('/')
+    const root = parse(dir).root
+    expect(canonRoot(root)).toBe(root)
     expect(canonRoot(join(dir, 'missing') + '//')).toBe(join(dir, 'missing'))
   })
 })
@@ -100,7 +107,7 @@ describe('ownership seam', () => {
       restartSync: vi.fn(async () => { log.push('restart') }),
       readV2: vi.fn(async () => stored),
       writeV2: vi.fn(async (_a: string, next: SyncOwnershipV2 | null) => { log.push(`v2:${next ? next.human : 'null'}`); stored = next }),
-      entryRoots: async () => ['/x/VaultA', '/x/VaultB'],
+      entryRoots: async () => [vaultA, vaultB],
       legacyOwned: () => opts.legacy === true,
       log: (m: string) => log.push(m),
     }
@@ -116,17 +123,17 @@ describe('ownership seam', () => {
   }
 
   it('get without v2: legacy global claim reads as all roots / mirror off / human content; otherwise nothing is taken', async () => {
-    expect(await fixture({ legacy: true }).seam.get(A)).toEqual({ entryRoots: ['/x/VaultA', '/x/VaultB'], mirror: 'off', human: 'content' })
+    expect(await fixture({ legacy: true }).seam.get(A)).toEqual({ entryRoots: [vaultA, vaultB], mirror: 'off', human: 'content' })
     expect(await fixture().seam.get(A)).toEqual({ entryRoots: [], mirror: 'keep', human: 'engine' })
   })
 
   it('takes over an entry root without touching the engine when human does not change (path A at startup)', async () => {
     const f = fixture({ engine: 'old' })
-    await f.seam.set({ entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine' }, A)
+    await f.seam.set({ entryRoots: [vaultA], mirror: 'keep', human: 'engine' }, A)
     expect(f.fetchFixture).not.toHaveBeenCalled()
     expect(f.host.ensureBackend).not.toHaveBeenCalled()
     expect(f.log).toEqual(['v2:engine', 'restart'])
-    expect(f.stored()).toEqual({ entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine' })
+    expect(f.stored()).toEqual({ entryRoots: [vaultA], mirror: 'keep', human: 'engine' })
   })
 
   it('engine -> content: revokes the engine first and reads it back, then persists; a failed persist rolls the engine bit back', async () => {
@@ -143,14 +150,14 @@ describe('ownership seam', () => {
   })
 
   it('content -> engine: drops the v2 grant first, then gives human back to the engine; a failed engine write restores v2', async () => {
-    const prev: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'off', human: 'content' }
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'off', human: 'content' }
     const f = fixture({ v2: prev, engine: { human: true, agents: true } })
-    await f.seam.set({ entryRoots: ['/x/VaultA'], mirror: 'off', human: 'engine' }, A)
+    await f.seam.set({ entryRoots: [vaultA], mirror: 'off', human: 'engine' }, A)
     expect(f.log.filter((x) => !x.startsWith('ensure'))).toEqual(['v2:engine', 'engine:false', 'restart'])
     expect(f.engine).toEqual({ human: false, agents: true }) // agents 那一位不动
     const g = fixture({ v2: prev, engine: { human: true, agents: true } })
     g.fetchFixture.mockImplementationOnce(async () => new Response('', { status: 500 }))
-    await expect(g.seam.set({ entryRoots: ['/x/VaultA'], mirror: 'off', human: 'engine' }, A)).rejects.toThrow()
+    await expect(g.seam.set({ entryRoots: [vaultA], mirror: 'off', human: 'engine' }, A)).rejects.toThrow()
     expect(g.stored()).toEqual(prev)
   })
 
@@ -201,7 +208,7 @@ describe('ownership seam', () => {
   })
 
   it('content -> engine: an engine that saved the bit but answered 500 (its mirror step failed) is read back, not rolled back into two writers', async () => {
-    const prev: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'off', human: 'content' }
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'off', human: 'content' }
     const f = fixture({ v2: prev, engine: { human: true, agents: true } })
     f.fetchFixture.mockImplementationOnce(async (_input, init) => { f.engine!.human = JSON.parse(String(init!.body)).human; return new Response('', { status: 500 }) })
     await f.seam.set({ ...prev, human: 'engine' }, A)
@@ -210,7 +217,7 @@ describe('ownership seam', () => {
   })
 
   it('content -> engine: when the engine bit cannot be confirmed back, content stays stopped (v2 human stays engine) and the call fails', async () => {
-    const prev: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'off', human: 'content' }
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'off', human: 'content' }
     const f = fixture({ v2: prev, engine: { human: true, agents: true } })
     // 引擎每次 PUT 都落了盘却回 500,GET 也读不回:宿主不知道引擎那一位是什么
     f.fetchFixture.mockImplementation(async (_input, init) => {
@@ -219,19 +226,19 @@ describe('ownership seam', () => {
     })
     await expect(f.seam.set({ ...prev, human: 'engine' }, A)).rejects.toThrow()
     expect(f.stored()?.human).toBe('engine')
-    expect(f.stored()?.entryRoots).toEqual(['/x/VaultA'])
+    expect(f.stored()?.entryRoots).toEqual([vaultA])
     expect(f.host.restartSync).not.toHaveBeenCalled()
   })
 
   it('two set() calls in opposite directions run one after the other, so v2 and the engine bit always agree', async () => {
-    const prev: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'off', human: 'content' }
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'off', human: 'content' }
     const f = fixture({ v2: prev, engine: { human: true, agents: true } })
     await Promise.all([
       f.seam.set({ ...prev, human: 'engine' }, A),
-      f.seam.set({ entryRoots: ['/x/VaultA', '/x/VaultB'], mirror: 'off', human: 'content' }, A),
+      f.seam.set({ entryRoots: [vaultA, vaultB], mirror: 'off', human: 'content' }, A),
     ])
     expect(f.stored()?.human === 'content').toBe(f.engine!.human === true)
-    expect(f.stored()).toEqual({ entryRoots: ['/x/VaultA', '/x/VaultB'], mirror: 'off', human: 'content' })
+    expect(f.stored()).toEqual({ entryRoots: [vaultA, vaultB], mirror: 'off', human: 'content' })
   })
 
   it('the legacy claim(bool) in external mode keeps the pre-step-2 file shape (owner only, never contentOwns)', () => {
@@ -247,14 +254,14 @@ describe('ownership seam', () => {
   })
 
   // ── 第 3 步 H3 定稿第 1 节:mirrorRetired(只停镜像)──
-  const RETIRED: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine', mirrorRetired: true }
+  const RETIRED: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: true }
   const lastWrite = (f: ReturnType<typeof fixture>) => f.host.writeV2.mock.calls.at(-1)![1] as SyncOwnershipV2
 
   it('mirrorRetired: a set without the field keeps the value on disk (a rebuilt object cannot drop the retirement)', async () => {
     const f = fixture({ v2: RETIRED, engine: 'old' })
-    await f.seam.set({ entryRoots: ['/x/VaultA', '/x/VaultB'], mirror: 'keep', human: 'engine' }, A)
-    expect(lastWrite(f)).toEqual({ ...RETIRED, entryRoots: ['/x/VaultA', '/x/VaultB'] })
-    expect(await f.seam.get(A)).toEqual({ ...RETIRED, entryRoots: ['/x/VaultA', '/x/VaultB'] })
+    await f.seam.set({ entryRoots: [vaultA, vaultB], mirror: 'keep', human: 'engine' }, A)
+    expect(lastWrite(f)).toEqual({ ...RETIRED, entryRoots: [vaultA, vaultB] })
+    expect(await f.seam.get(A)).toEqual({ ...RETIRED, entryRoots: [vaultA, vaultB] })
     expect(f.host.restartSync).toHaveBeenCalledTimes(1)
   })
 
@@ -278,34 +285,34 @@ describe('ownership seam', () => {
 
   it('lets a restart write ownership again after the outer set has committed', async () => {
     const f = fixture({ v2: RETIRED, engine: 'old' })
-    f.host.restartSync.mockImplementationOnce(() => f.seam.set({ ...RETIRED, entryRoots: ['/x/VaultB'] }, A))
+    f.host.restartSync.mockImplementationOnce(() => f.seam.set({ ...RETIRED, entryRoots: [vaultB] }, A))
     await f.seam.set(RETIRED, A)
-    expect(lastWrite(f)).toEqual({ ...RETIRED, entryRoots: ['/x/VaultB'] })
+    expect(lastWrite(f)).toEqual({ ...RETIRED, entryRoots: [vaultB] })
   })
 
   it('mirrorRetired survives the rollback when the engine bit cannot be confirmed back (content -> engine)', async () => {
-    const prev: SyncOwnershipV2 = { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'content', mirrorRetired: true }
+    const prev: SyncOwnershipV2 = { entryRoots: [vaultA], mirror: 'keep', human: 'content', mirrorRetired: true }
     const f = fixture({ v2: prev, engine: { human: true, agents: true } })
     f.fetchFixture.mockImplementation(async (_input, init) => {
       if (init?.method === 'PUT') f.engine!.human = JSON.parse(String(init.body)).human
       return new Response('', { status: 500 })
     })
-    await expect(f.seam.set({ entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine' }, A)).rejects.toThrow()
+    await expect(f.seam.set({ entryRoots: [vaultA], mirror: 'keep', human: 'engine' }, A)).rejects.toThrow()
     expect(f.stored()).toEqual({ ...prev, human: 'engine' })
   })
 })
 
 describe('mirrorRetired: mask and persistence (H3 final interface §1)', () => {
   const A = 'https://cloud.test/api::alice'
-  const cfg = { cloudSync: { enabled: true, vaultId: 'v1' }, entrySync: [entry('/x/VaultA'), entry('/x/VaultB')] }
+  const cfg = { cloudSync: { enabled: true, vaultId: 'v1' }, entrySync: [entry(vaultA), entry(vaultB)] }
 
   it('keep + mirrorRetired only adds cloudSync.mirror:false (enabled untouched); off still lands as enabled:false; unknown / legacy still mask everything', () => {
-    const v2 = (over: Partial<SyncOwnershipV2>): OwnershipRead => ({ kind: 'v2', value: { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine', ...over } })
-    expect(maskAmadeusConfig(cfg, v2({}), false)).toEqual({ ...cfg, entrySync: [entry('/x/VaultB')] })
-    expect(maskAmadeusConfig(cfg, v2({ mirrorRetired: true }), false)).toEqual({ cloudSync: { enabled: true, vaultId: 'v1', mirror: false }, entrySync: [entry('/x/VaultB')] })
-    expect(maskAmadeusConfig(cfg, v2({ mirrorRetired: false }), false)).toEqual({ ...cfg, entrySync: [entry('/x/VaultB')] })
-    expect(maskAmadeusConfig(cfg, v2({ mirror: 'off' }), false)).toEqual({ cloudSync: { enabled: false, vaultId: 'v1' }, entrySync: [entry('/x/VaultB')] })
-    expect(maskAmadeusConfig(cfg, v2({ mirror: 'off', mirrorRetired: true }), false)).toEqual({ cloudSync: { enabled: false, vaultId: 'v1' }, entrySync: [entry('/x/VaultB')] })
+    const v2 = (over: Partial<SyncOwnershipV2>): OwnershipRead => ({ kind: 'v2', value: { entryRoots: [vaultA], mirror: 'keep', human: 'engine', ...over } })
+    expect(maskAmadeusConfig(cfg, v2({}), false)).toEqual({ ...cfg, entrySync: [entry(vaultB)] })
+    expect(maskAmadeusConfig(cfg, v2({ mirrorRetired: true }), false)).toEqual({ cloudSync: { enabled: true, vaultId: 'v1', mirror: false }, entrySync: [entry(vaultB)] })
+    expect(maskAmadeusConfig(cfg, v2({ mirrorRetired: false }), false)).toEqual({ ...cfg, entrySync: [entry(vaultB)] })
+    expect(maskAmadeusConfig(cfg, v2({ mirror: 'off' }), false)).toEqual({ cloudSync: { enabled: false, vaultId: 'v1' }, entrySync: [entry(vaultB)] })
+    expect(maskAmadeusConfig(cfg, v2({ mirror: 'off', mirrorRetired: true }), false)).toEqual({ cloudSync: { enabled: false, vaultId: 'v1' }, entrySync: [entry(vaultB)] })
     expect(maskAmadeusConfig(cfg, v2({ mirrorRetired: true }), true)).toEqual({ cloudSync: { enabled: false, vaultId: 'v1' }, entrySync: [] })
     expect(cfg.cloudSync).toEqual({ enabled: true, vaultId: 'v1' }) // 原配置不动
   })
@@ -313,9 +320,9 @@ describe('mirrorRetired: mask and persistence (H3 final interface §1)', () => {
   it('rejects malformed stored mirrorRetired on strict reads and writes', async () => {
     const ns = createHash('sha256').update(A).digest('hex')
     const file = join(dir, 'amadeus-config.json')
-    const own = (v: unknown) => writeFileSync(file, JSON.stringify({ cloudAccounts: { [ns]: { syncOwnershipV2: { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine', mirrorRetired: v } } } }))
+    const own = (v: unknown) => writeFileSync(file, JSON.stringify({ cloudAccounts: { [ns]: { syncOwnershipV2: { entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: v } } } }))
     own(true)
-    expect(await readSyncOwnershipV2(A)).toEqual({ entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine', mirrorRetired: true })
+    expect(await readSyncOwnershipV2(A)).toEqual({ entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: true })
     own('true')
     await expect(readSyncOwnershipV2(A)).rejects.toThrow('syncOwnershipV2 is malformed')
     own(1)
@@ -327,10 +334,10 @@ describe('mirrorRetired: mask and persistence (H3 final interface §1)', () => {
   it('preserves the current disk flag in both a stale claim write and a rollback to no claim', async () => {
     const file = join(dir, 'amadeus-config.json')
     const ns = createHash('sha256').update(A).digest('hex')
-    const initial = { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'engine', mirrorRetired: true } as const
+    const initial = { entryRoots: [vaultA], mirror: 'keep', human: 'engine', mirrorRetired: true } as const
     writeFileSync(file, JSON.stringify({ cloudAccounts: { [ns]: { syncOwnershipV2: initial } } }))
-    await writeSyncOwnershipV2(A, { ...initial, entryRoots: ['/x/VaultB'], mirrorRetired: false })
-    expect(await readSyncOwnershipV2(A)).toEqual({ ...initial, entryRoots: ['/x/VaultB'] })
+    await writeSyncOwnershipV2(A, { ...initial, entryRoots: [vaultB], mirrorRetired: false })
+    expect(await readSyncOwnershipV2(A)).toEqual({ ...initial, entryRoots: [vaultB] })
     await writeSyncOwnershipV2(A, null)
     expect(await readSyncOwnershipV2(A)).toEqual({ ...initial, entryRoots: [] })
   })
@@ -359,7 +366,7 @@ describe('contentSyncOwnedStrict: the old global claim, read strictly (Codex 12b
 })
 
 describe('readMaskedAmadeusConfig: every read the mask depends on, with fakes (H3 list item 6, Codex 12b round 1 #4)', () => {
-  const cfg = { lastVault: '/x/VaultA', cloudAccountId: 'https://cloud.test/api::alice', cloudSync: { enabled: true, vaultId: 'v1' }, entrySync: [entry('/x/VaultA')] }
+  const cfg = { lastVault: vaultA, cloudAccountId: 'https://cloud.test/api::alice', cloudSync: { enabled: true, vaultId: 'v1' }, entrySync: [entry(vaultA)] }
   const reads = (over: Partial<Parameters<typeof readMaskedAmadeusConfig>[0]> = {}) => ({
     readConfig: async () => structuredClone(cfg), looseReadFailed: () => false, readV2: async () => null, legacyOwned: () => false, ...over,
   })

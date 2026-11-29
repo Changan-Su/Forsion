@@ -7,10 +7,11 @@
  * - 读失败 ≠ 空:remotesync.json 读不了时接手视图抛错;设置页再保存先把坏文件挪开,不拿缺省值盖掉。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
+import { denyFixtureReads } from './fsPermissions.testutil'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...a: unknown[]) => unknown>(), entrySync: [] as unknown[] }))
 vi.mock('electron', () => ({
@@ -163,7 +164,7 @@ describe('archiving the legacy remotesync', () => {
     expect(readFileSync(join(env.root, 'archive', 'remotesync.json'), 'utf8')).toBe(bytes)
     const now = JSON.parse(readFileSync(cfgFile(), 'utf8'))
     expect(now).toEqual({ ...original(), intervalMin: 0, syncOnStart: false })
-    expect(statSync(cfgFile()).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect(statSync(cfgFile()).mode & 0o777).toBe(0o600)
     expect(readdirSync(join(userData(), 'remotesync-state'))).toEqual(['abcd1234.json'])
     expect(readFileSync(join(env.root, 'archive', 'remotesync-state', mine), 'utf8')).toContain(fp)
     expect(out.copied).toHaveLength(1)
@@ -314,7 +315,7 @@ describe('archiving the legacy remotesync', () => {
     const { targetId } = await seam.importLegacyRemoteSync()
     expect(readFileSync(cfgFile(), 'utf8')).toBe(before) // 原文件不动
     const file = join(userData(), 'sync-targets.json')
-    expect(statSync(file).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
     const stored = JSON.parse(readFileSync(file, 'utf8'))
     expect(stored.targets[targetId]).toMatchObject({ kind: 'webdav', section: original().webdav })
     expect((await seam.importLegacyRemoteSync()).targetId).toBe(targetId)
@@ -359,10 +360,14 @@ describe('saving the legacy config', () => {
     writeFileSync(cfgFile(), '{"backend":"webdav","webdav":{"password":"fixture-secret-value"')
     await boot()
     await call('remotesync:get')
-    chmodSync(userData(), 0o555) // 改名要目录可写,覆盖写已有文件不要
+    const rename = fsp.rename
+    const moveAside = vi.spyOn(fsp, 'rename').mockImplementation((from, to) => {
+      if (from === cfgFile()) return Promise.reject(Object.assign(new Error('Access denied'), { code: 'EACCES' }))
+      return rename(from, to)
+    })
     try {
       await expect(call('remotesync:set', { backend: 'folder', folder: { path: join(env.root, 'Remote') } })).rejects.toThrow()
-    } finally { chmodSync(userData(), 0o755) }
+    } finally { moveAside.mockRestore() }
     expect(readFileSync(cfgFile(), 'utf8')).toContain('fixture-secret-value')
     expect((await call<any>('remotesync:get')).config.backend).toBe('off')
   })
@@ -424,7 +429,7 @@ describe('sync targets keep their identity', () => {
 describe('entry ignores', () => {
   it('compare physical roots: a vault registered through a symlink counts, a missing one does not, an unresolvable one counts (pause rather than guess)', async () => {
     const link = join(env.root, 'link-to-Vault')
-    symlinkSync(join(env.root, 'Vault'), link)
+    symlinkSync(join(env.root, 'Vault'), link, process.platform === 'win32' ? 'junction' : 'dir')
     const locked = join(env.root, 'locked')
     mkdirSync(join(locked, 'Inner'), { recursive: true })
     env.entrySync = [
@@ -434,11 +439,12 @@ describe('entry ignores', () => {
     ]
     writeFileSync(cfgFile(), JSON.stringify({ backend: 'folder', intervalMin: 0, folder: { path: join(env.root, 'Remote') } }))
     await boot()
-    chmodSync(locked, 0o000)
+    const restore = denyFixtureReads(locked)
     try {
+      await expect(fsp.realpath(join(locked, 'Inner'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       const view = await ipc.legacyRemoteSync.view()
       expect(view?.entryIgnores).toEqual(['Notes/a.md', 'Notes/a.fd/', 'Shared/', 'locked.md', 'locked.fd/'])
-    } finally { chmodSync(locked, 0o755) }
+    } finally { restore() }
   })
 
   it('the old engine\'s own round with an unresolvable entry vault root (no permission): not knowing = the round does not run (H3 Codex P1, replaces H-5 item 4)', async () => {
@@ -448,11 +454,12 @@ describe('entry ignores', () => {
     writeFileSync(cfgFile(), JSON.stringify({ backend: 'folder', intervalMin: 0, folder: { path: join(env.root, 'Remote') } }))
     await boot()
     ipc.legacyRemoteSync.extendLoaded(false)
-    chmodSync(locked, 0o000)
+    const restore = denyFixtureReads(locked)
     try {
+      await expect(fsp.realpath(join(locked, 'Inner'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       expect((await call<any>('remotesync:run')).errors).toEqual(['entry-ignores-unknown'])
       expect((await ipc.legacyRemoteSync.view())?.entryIgnores).toEqual(['a.md', 'a.fd/']) // 接手视图:不知道 = 让开(口径不变)
-    } finally { chmodSync(locked, 0o755) }
+    } finally { restore() }
     expect(existsSync(join(env.root, 'Remote', 'a.md'))).toBe(false) // 什么都没传
     expect(existsSync(join(env.root, 'Remote', 'b.md'))).toBe(false)
     // 能解析了:那是另一个库,这个库照常整份同步

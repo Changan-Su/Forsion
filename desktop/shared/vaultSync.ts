@@ -216,10 +216,18 @@ export const SYNC_RECORDS_IPC = {
 
 // ── 合成(纯函数,渲染层与单测共用)────────────────────────────────────────────
 
-/** 比较两个本机路径(去掉末尾分隔符;mac / Windows 不分大小写)。 */
+/**
+ * 沿用主分支的比较规则。路径统一为 NFC，去掉末尾分隔符，比较时忽略大小写。Windows 兼容两种分隔符。
+ * 目前 Windows 大小写敏感目录中的 Notes 与 notes 会被视为同一个库。区分它们需要主进程提供目录身份。
+ */
 export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false
-  const norm = (p: string): string => p.normalize('NFC').replace(/[\\/]+$/, '')
+  // A forward-slash prefix alone is ambiguous with a POSIX path starting with "//".
+  const windowsAbsolute = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i
+  const aWindows = windowsAbsolute.test(a), bWindows = windowsAbsolute.test(b)
+  if (aWindows !== bWindows && !(aWindows ? b : a).startsWith('//')) return false
+  const windows = aWindows || bWindows
+  const norm = (p: string): string => (windows ? p.replace(/\\/g, '/') : p).normalize('NFC').replace(/[\\/]+$/, '')
   const x = norm(a), y = norm(b)
   return x === y || x.toLowerCase() === y.toLowerCase()
 }

@@ -1007,6 +1007,7 @@ export function AmadeusPagesView() {
   // ⚠️ 不能用「没有 amadeusSync」当 web 的判据:桌面没装 Forsion Extend 时 amadeusSync 也不在,那是本地机器,不是云端库。
   const cloudBridge = !!(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
   const cloudLib = vaultKind === 'online' || vaultKind === 'legacy-mirror'
+  const protectCloudSections = cloudBridge && !window.amadeusSync && vaultKind === 'online'
   const onlineCollab = cloudBridge && vaultKind === 'online' && window.tangu?.cloudWeb ? window.amadeusCollab : undefined
   const sharedOwner = useSharedVault(foreignVaultOwner)
   const foreignOwner = onlineVault ? null : sharedOwner
@@ -1848,9 +1849,8 @@ export function AmadeusPagesView() {
           defaultOpen
           label={name}
           extra={vaultDeviceChip(devices, myDeviceId)}
-          // 分区头右键只给「不再作为同步库分区」,不弹整份文件夹菜单(那里有删除:删掉别的设备在同步的库会同步删回那台设备)。
-          // 有设备在同步的库取消了也会被它们下次启动补回来,所以只给旧标记 / 手动设的分区。
-          onContextMenu={markSupported && !mine && !devices.length ? (e) => { e.preventDefault(); e.stopPropagation(); setMenu({ kind: 'vaultsec', path: name, x: e.clientX, y: e.clientY }) } : undefined}
+          // Web/mobile show why a marked cloud section is protected even without desktop's marking IPC.
+          onContextMenu={protectCloudSections || (markSupported && !mine && !devices.length) ? (e) => { e.preventDefault(); e.stopPropagation(); setMenu({ kind: 'vaultsec', path: name, x: e.clientX, y: e.clientY }) } : undefined}
         >
           {node && node.children.length
             ? node.children.map((c) => renderNode(c, 0))
@@ -2079,6 +2079,7 @@ export function AmadeusPagesView() {
         <TreeMenu x={menu.x} y={menu.y} onClose={() => setMenu(null)}>
           {/* 智库同步第 2 步:云端笔记里的旧库根是别的电脑新同步的去处(legacy-root),网页 / 手机上不再取消分区、不删,删库到蓬洲云 */}
           <button disabled aria-disabled="true" title={t('ssync.web.rootProtected')} data-root-protected=""><FolderMinus size={13} /> {t('amxv.menu.vaultSectionOff')}</button>
+          {protectCloudSections && <button className="danger" disabled aria-disabled="true" title={t('ssync.web.rootProtected')} data-root-protected=""><Trash2 size={13} /> {t('amxv.menu.delete')}</button>}
           <div className="amx-menu-note">{t('ssync.web.rootProtected')}</div>
         </TreeMenu>
       )}

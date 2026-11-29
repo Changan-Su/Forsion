@@ -56,15 +56,15 @@ function legacyFailureOf(path: string, reason: string): SyncFailure {
 }
 
 export interface LegacyContext {
-  /** 按条目同步的注册表(范围:条目数;云名:剥服务端路径前缀) */
-  entryVaults: AmadeusEntrySyncVault[]
+  /** 匹配本状态的注册条目(范围:条目数;云名:剥服务端路径前缀) */
+  entry?: AmadeusEntrySyncVault
   /** 这条状态是不是唯一知道全引擎待确认删除合计的那条(老 Extend 没有 ownPendingDeletions 时,合计只算一次) */
   carriesTotalDeletions: boolean
 }
 
 export function legacyFeed(s: AmadeusSyncStatus, ctx: LegacyContext): SyncFeedReport {
   const id = legacyFeedId(s)
-  const entry = s.binding ? ctx.entryVaults.find((v) => v.vaultRoot === s.binding) ?? null : null
+  const entry = ctx.entry
   const cloudName = entry?.cloudName ?? null
   const scope: SyncScope = s.binding ? { kind: 'items', count: entry?.entries.length ?? 0 } : s.shareKey ? { kind: 'items', count: 1 } : { kind: 'vault' }
   const held = (s.held ?? []).map<SyncReviewItem>((h) => {

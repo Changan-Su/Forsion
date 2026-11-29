@@ -7,9 +7,10 @@
  * Shared/s.md 推上了远端、远端独有的文件拉进了条目文件夹。现在:登出也照名单让开着跑;登录着 B、条目在 A 名下也让开。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { denyFixtureReads } from './fsPermissions.testutil'
 
 const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...a: unknown[]) => unknown>(), account: null as string | null, signOutAfter: -1, calls: 0 }))
 const ACCOUNT = 'https://cloud.test/api::account-1'
@@ -162,10 +163,11 @@ describe('signing out, a legacy round, signing back in', () => {
     const locked = join(env.root, 'locked')
     mkdirSync(join(locked, 'Inner'), { recursive: true })
     await bootWith(join(locked, 'Inner'), 'B')
-    chmodSync(locked, 0o000)
+    const restore = denyFixtureReads(locked)
     try {
+      await expect(fsp.realpath(join(locked, 'Inner'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       expect((await call<any>('remotesync:run')).errors).toEqual(['entry-ignores-unknown'])
-    } finally { chmodSync(locked, 0o755) }
+    } finally { restore() }
     expect(existsSync(join(remote(), 'b.md'))).toBe(false)
   })
 

@@ -6,9 +6,10 @@
  * 不发任何真网盘请求:fetch 换成绊线,Dropbox 取账号那一下单独 stub。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, promises as fsp, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, parse, sep } from 'node:path'
+import { denyFixtureReads } from './fsPermissions.testutil'
 
 const env = vi.hoisted(() => ({ root: '' }))
 vi.mock('electron', () => ({
@@ -80,7 +81,7 @@ function noFormOf(id: string, ...values: string[]): void {
 
 describe('folder targets', () => {
   it('one physical place, one string: a symlink alias, a trailing slash, a .. in the path and a missing subfolder all agree', async () => {
-    symlinkSync(join(env.root, 'Base'), join(env.root, 'Link'))
+    symlinkSync(join(env.root, 'Base'), join(env.root, 'Link'), process.platform === 'win32' ? 'junction' : 'dir')
     writeTargets({
       a: { kind: 'folder', section: { path: join(env.root, 'Base') } },
       b: { kind: 'folder', section: { path: join(env.root, 'Link') + '/' } },
@@ -90,7 +91,7 @@ describe('folder targets', () => {
     const a = await s.identity('a', 'Notes')
     expect(await s.identity('b', 'Notes')).toBe(a)
     expect(await s.identity('c', 'Notes')).toBe(a)
-    expect(a.startsWith('folder:/')).toBe(true)
+    expect(a).toMatch(/^folder:(?:[a-z]:)?\//)
     expect(a.toLowerCase().endsWith('/base/notes')).toBe(true)
     wellFormed(a)
     // 子目录还不在:最深那层 realpath,余下几段接上
@@ -115,12 +116,28 @@ describe('folder targets', () => {
     for (const x of [root, notes, notes2, deep]) wellFormed(x)
   })
 
-  it('the filesystem root is "folder:" with no trailing slash; everything on this disk is under it', async () => {
-    writeTargets({ r: { kind: 'folder', section: { path: '/' } }, a: { kind: 'folder', section: { path: join(env.root, 'Base') } } })
+  it('the volume root has no trailing slash; everything on this disk is under it', async () => {
+    const volume = parse(env.root).root
+    writeTargets({ r: { kind: 'folder', section: { path: volume } }, a: { kind: 'folder', section: { path: join(env.root, 'Base') } } })
     const s = await seam()
     const root = await s.identity('r', '')
-    expect(root).toBe('folder:')
+    expect(root).toBe('folder:' + volume.replace(/[\\/]+$/, '').toLowerCase())
     expect(under(await s.identity('a', ''), root)).toBe(true)
+  })
+
+  it.skipIf(process.platform !== 'win32')('resolves either drive and separator spelling to the same physical folder', async () => {
+    const native = join(env.root, 'Base')
+    const drive = native[0]
+    writeTargets({
+      upper: { kind: 'folder', section: { path: drive.toUpperCase() + native.slice(1) } },
+      lower: { kind: 'folder', section: { path: drive.toLowerCase() + native.slice(1) + sep } },
+      slash: { kind: 'folder', section: { path: native.split(sep).join('/') } },
+    })
+    const s = await seam()
+    const id = await s.identity('upper', 'Notes')
+    expect(id).toMatch(new RegExp(`^folder:${drive.toLowerCase()}:/`))
+    expect(await s.identity('lower', 'Notes')).toBe(id)
+    expect(await s.identity('slash', 'Notes')).toBe(id)
   })
 
   it('case follows the volume: on a case-insensitive volume Notes and notes are one string; on a case-sensitive one they are two', async () => {
@@ -151,7 +168,7 @@ describe('folder targets', () => {
     const spy = vi.spyOn(fsp, 'lstat').mockRejectedValue(Object.assign(new Error('io'), { code: 'EIO' }))
     try {
       await expect(s.identity('a', 'Notes/NotYet')).rejects.toThrow('target-identity-unavailable')
-      await expect(s.identity('a', 'Notes')).resolves.toMatch(/^folder:\//)
+      await expect(s.identity('a', 'Notes')).resolves.toMatch(/^folder:(?:[a-z]:)?\//)
     } finally { spy.mockRestore() }
   })
 
@@ -171,10 +188,11 @@ describe('folder targets', () => {
     mkdirSync(join(locked, 'inner'), { recursive: true })
     writeTargets({ l: { kind: 'folder', section: { path: join(locked, 'inner') } } })
     const s = await seam()
-    chmodSync(locked, 0o000)
+    const restore = denyFixtureReads(locked)
     try {
+      await expect(fsp.realpath(join(locked, 'inner'))).rejects.toMatchObject({ code: expect.stringMatching(/^(EACCES|EPERM)$/) })
       await expect(s.identity('l', 'x')).rejects.toThrow('target-identity-unavailable')
-    } finally { chmodSync(locked, 0o755) }
+    } finally { restore() }
   })
 })
 
