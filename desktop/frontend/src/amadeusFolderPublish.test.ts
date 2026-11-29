@@ -3,6 +3,7 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { VaultKind } from './amadeus/store/vaultKind'
 import { cloudPathFor } from './stores/entrySyncStore'
 import type { AmadeusEntrySyncVault } from './types'
 
@@ -19,10 +20,14 @@ function visit(node: ts.Node): void {
 visit(source)
 if (!handler) throw new Error('Folder publish menu handler not found')
 const js = ts.transpile(`(${handler.getText(source)})`, { target: ts.ScriptTarget.ES2022 })
-const buildClick = new Function('window', 'menu', 'setMenu', 'navigator', 'useApp', 't', 'entryVaults', 'vaultRoot', 'vaultSide', 'cloudPathFor', 'openCloudSyncDialog', 'fullSync', `return ${js}`)
+const buildClick = new Function('window', 'menu', 'setMenu', 'navigator', 'useApp', 't', 'entryVaults', 'vaultRoot', 'vaultKind', 'cloudPathFor', 'openCloudSyncDialog', 'fullSync', `return ${js}`)
 const vaults: AmadeusEntrySyncVault[] = [{ vaultRoot: '/vault', cloudName: 'Cloud notes', entries: [{ path: 'Docs', kind: 'folder' }] }]
 
-async function click(path: string, side: 'local' | 'cloud' = 'local', missing = false, fullSync = false) {
+async function click(path: string, {
+  vaultKind = 'local',
+  missing = false,
+  fullSync = false,
+}: { vaultKind?: VaultKind; missing?: boolean; fullSync?: boolean } = {}) {
   const createPublish = vi.fn(async (_mode: string, _path: string) => {
     if (missing) throw { status: 404 }
     return { url: 'https://example.test/p/token' }
@@ -32,7 +37,7 @@ async function click(path: string, side: 'local' | 'cloud' = 'local', missing = 
   const window = { amadeusCollab: { createPublish }, amadeusSync: {} }
   vi.stubGlobal('window', window)
   const fn = buildClick(window, { path }, vi.fn(), { clipboard: { writeText: vi.fn(async () => {}) } },
-    { getState: () => ({ toast }) }, (key: string) => key, vaults, '/vault', side, cloudPathFor, openCloudSyncDialog, fullSync)
+    { getState: () => ({ toast }) }, (key: string) => key, vaults, '/vault', vaultKind, cloudPathFor, openCloudSyncDialog, fullSync)
   fn()
   for (let i = 0; i < 8; i++) await Promise.resolve()
   return { createPublish, toast, openCloudSyncDialog }
@@ -50,16 +55,16 @@ describe('folder context-menu publishing', () => {
     expect(openCloudSyncDialog).toHaveBeenCalledWith('Private', 'folder')
   })
   it('keeps an already-cloud path unchanged', async () => {
-    const { createPublish } = await click('Cloud notes/Docs', 'cloud')
+    const { createPublish } = await click('Cloud notes/Docs', { vaultKind: 'legacy-mirror' })
     expect(createPublish).toHaveBeenCalledWith('subtree', 'Cloud notes/Docs')
   })
   it('reports an unavailable cloud folder without incorrectly declaring that the user is not its owner', async () => {
-    const { toast } = await click('Docs', 'local', true)
+    const { toast } = await click('Docs', { missing: true })
     expect(toast).toHaveBeenCalledWith('amxv.publish.notUploaded', true)
   })
 
   it('智库同步完整模式:本机库不按旧注册前缀发布,只提示还没接上(Codex P1-5)', async () => {
-    const { createPublish, toast, openCloudSyncDialog } = await click('Docs', 'local', false, true)
+    const { createPublish, toast, openCloudSyncDialog } = await click('Docs', { fullSync: true })
     expect(createPublish).not.toHaveBeenCalled()
     expect(openCloudSyncDialog).not.toHaveBeenCalled()
     expect(toast).toHaveBeenCalledWith('ssync.share.v2Later')
