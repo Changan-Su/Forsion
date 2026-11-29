@@ -24,7 +24,7 @@ const localOnly = new Set<PropertyKey>([
   'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
   'vaultCreate', 'vaultRollback', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
   'readPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'openPluginsFolder',
-  'scaffoldSamplePlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
+  'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
 ])
 
 interface Subscription {
@@ -81,6 +81,11 @@ export function installBridgeShell(win: ShellWindow): boolean {
     return (...args: unknown[]) => {
       // A callback captured before a switch cannot deliver old relative paths to the next vault.
       if (held || (!localOnly.has(key) && generation !== gen)) throw new Error('vault-scope-changed')
+      // Plugin installation is app-scoped. An online request cannot move a folder from the parked local vault.
+      if (key === 'uninstallPlugin' && bridge !== impl && args[1] && typeof args[1] === 'object') {
+        const { vaultFolder: _onlineFolder, ...opts } = args[1] as NonNullable<Parameters<NonNullable<AmadeusApi['uninstallPlugin']>>[1]>
+        args[1] = opts
+      }
       const result: unknown = Reflect.apply(original, bridge, args)
       if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
         const promise = Promise.resolve(result)

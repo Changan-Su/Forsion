@@ -20,7 +20,7 @@ export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
 import { vaultRel } from './fs/vaultRel'
-import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
+import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
 import { registerVaultCreateIpc } from './vaultCreate'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { defaultWorkspaceDir, forsionHomeDir, isDevMode, tanguDataDir } from '../forsionHome'
@@ -238,15 +238,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // A detached renderer may still hold a document from a previous cloud root.
   // Its late relative-path IPC must fail instead of targeting the new root.
   const rendererRoots = new Map<number, string | null>()
-  const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault])
+  const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
   const writesVault = (channel: string): boolean => !!VAULT_WRITE_EVENTS[channel] ||
     channel === IPC.reconcilePage || channel === IPC.patchMark
   const vaultHandlers = new Map<string, (e: unknown, ...args: any[]) => unknown>()
   const isPagePath = (rel: string): boolean => vault.isPagePath(rel)
-  const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown): void => {
-    vaultHandlers.set(channel, fn)
+  const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
+    if (!desktopOnly) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
@@ -352,6 +352,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     try { return await activateRoot(root, true) } finally { if (leftOnline) notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null }) } // 同步跑到 vault.setRoot
   }
 
+  handle(IPC.switchLegacyMirror, async () => {
+    const account = currentCloudAccountId()
+    if (!account) throw new Error('legacy-mirror-unavailable')
+    const root = cloudVaultDir(account)
+    await selectLegacyMirror(account, root, isManagedCloudVault)
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+    if (currentCloudAccountId() !== account) throw new Error('account_changed')
+    try { return await activateRoot(root, false) }
+    finally { notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null, legacyMirrorRoot: root }) }
+  }, true)
+
   handle(IPC.openVault, async () => {
     const root = await vault.openDialog()
     return root ? switchLocalVault(root) : null
@@ -425,7 +436,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   handle(IPC.restoreVault, async (_e, reuseActive?: boolean) => {
     // A new View window shares the mounted vault. Do not switch the global root or restart its watcher.
     const root = reuseActive === true ? vault.getRoot() : null
-    if (root) {
+    const account = currentCloudAccountId()
+    if (root && (!isManagedCloudVault(root) || (account && root === cloudVaultDir(account)))) {
       const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
       return { root, pages, folders, strictExistingWrites: true }
     }
@@ -600,6 +612,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     return [...exts]
   }
+
+  let registeredPluginExts: string[] = []
+  const refreshPluginExts = (): void => {
+    const extensions = collectPluginExts().sort()
+    vault.setPluginFileExtensions(extensions)
+    if (extensions.join('\n') === registeredPluginExts.join('\n')) return
+    registeredPluginExts = extensions
+    notifyWindows(IPC.pluginFileExtensionsChanged, extensions)
+  }
+  ipcMain.handle(IPC.pluginFileExtensions, () => registeredPluginExts)
 
   // 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
   // (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。
@@ -944,7 +966,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
-    vault.setPluginFileExtensions(collectPluginExts())
+    refreshPluginExts()
     if (opts.dev) {
       netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
         : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
@@ -1163,7 +1185,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // engineTrash:内嵌引擎插件的设置在引擎那边的回收站条目,恢复时渲染层连带放回
     const engineTrash = Array.isArray(opts?.engineTrash) ? opts.engineTrash.filter((x): x is string => typeof x === 'string').slice(0, 50) : []
     const entry = await moveToDesktopTrash({ ref: id, name, paths, extra: { pluginId: id, dirName: path.basename(target), ...(superseded.length ? { superseded: superseded.map((x) => x.dir) } : {}), ...(prefs && Object.keys(prefs).length ? { prefs } : {}), ...(engineTrash.length ? { engineTrash } : {}) } })
-    vault.setPluginFileExtensions(collectPluginExts()) // 重算(含墓碑):保护不随卸载失效
+    refreshPluginExts() // 重算(含墓碑):保护不随卸载失效
     // 密钥(ctx.secrets)跟着「设置」走:没勾「保留设置」就删掉;不进回收站(恢复插件后要重新填 —— 密钥不该多躺一处)。
     // 连带卸掉的旧普通副本(superseded)也各有一份;删不掉就回 secretsLeft,渲染层告诉用户(Codex 评审 #5)。
     let secretsLeft = false
@@ -1178,7 +1200,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 恢复主进程写的回收站条目(Forsion 插件):文件放回原处,重算扩展名保护;偏好交回渲染层写 localStorage、重载插件。
   handle(IPC.trashRestore, async (_e, id: string) => {
     const entry = await restoreDesktopTrash(String(id))
-    vault.setPluginFileExtensions(collectPluginExts())
+    refreshPluginExts()
     return { kind: entry.kind, ref: entry.ref, ...(entry.extra ? { extra: entry.extra } : {}) }
   })
 
@@ -1262,7 +1284,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
 
   // 启动即同步预扫插件扩展名 → 早于渲染端 restoreVault→listPages,关掉「.mindmap.md 被当页面加载」的启动竞态(Codex #2)。
-  vault.setPluginFileExtensions(collectPluginExts())
+  refreshPluginExts()
 
   // 云同步 + collab(Forsion Extend 0.4 起,cloudSeam.ts):vault / watcher / index 都建好了才递接缝、拿回引擎面并启动。
   // 没装 Extend(缺包 / 验签失败 / 老版本)= 本机没有云同步:11 个通道没人接,preload 不暴露 amadeusSync / amadeusCollab,渲染层自动隐藏。

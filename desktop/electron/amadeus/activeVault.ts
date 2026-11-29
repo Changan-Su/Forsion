@@ -14,7 +14,7 @@ import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { ActiveVaultRead, OnlineVaultRef } from '@amadeus-shared/ipc'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { onlineVaultRoot } from '@amadeus-shared/ipc'
-import { cloudAccountNamespace, migrateMirrorActiveVault, onActiveVaultCleared, parseOnlineVaultRef, readActiveVault, writeActiveVault } from './settings'
+import { cloudAccountNamespace, confirmActiveVaultSelection, migrateMirrorActiveVault, onActiveVaultCleared, parseOnlineVaultRef, readActiveVaultSelection, writeActiveVault } from './settings'
 import { cloudVaultDir, isManagedCloudVault } from './cloudPaths'
 
 export const OPEN_LIBRARY_TIMEOUT_MS = 30_000
@@ -116,10 +116,10 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
     })
   }
 
-  const get = async (): Promise<ActiveVaultRead> => {
-    const ref = await readActiveVault() // 读不了 / 形状不对 → 抛,渲染层按「不知道」开 lastVault
+  const get = async (forRestore = false): Promise<ActiveVaultRead> => {
+    const { ref, selectionVersion } = await readActiveVaultSelection() // 读不了 / 形状不对 → 抛,渲染层按「不知道」开 lastVault
     if (!ref) return { ref: null, fallback: null }
-    return accountOk(ref) ? { ref, fallback: null } : { ref: null, fallback: { reason: 'account', name: ref.name } }
+    return accountOk(ref) ? { ref, fallback: null, ...(forRestore ? { selectionVersion } : {}) } : { ref: null, fallback: { reason: 'account', name: ref.name } }
   }
 
   /** requestId = 渲染层收到 amadeus:open-online 时拿到的那个;不带 = 普通的切换,不确认任何 openLibrary。 */
@@ -148,8 +148,8 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
     if (mine) finish(mine, null)
   }
 
-  /** 主窗按需迁移旧镜像配置。渲染层换桥后经 set 广播。 */
-  const migrate = async (e: IpcMainInvokeEvent): Promise<OnlineVaultRef | null> => {
+  /** 主窗按需迁移旧镜像配置。渲染层换桥后确认当前选择并广播。 */
+  const migrate = async (e: IpcMainInvokeEvent, forRestore: unknown) => {
     const wc = mainTop(e)
     if (!wc) throw new Error('forbidden')
     // 宿主自己核「当下能在线开」:这份文档报过 online-capable(只在 Extend 的代发通道在时才报)。
@@ -162,9 +162,10 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
       if (deps.accountId() !== id) throw new Error('account_changed')
       if (genOf(wc) !== gen || capable !== wc || !mainTop(e)) throw new Error('renderer_unsupported')
     }
-    const ref = await migrateMirrorActiveVault(id, cloudVaultDir, isManagedCloudVault, assertCurrent)
+    let selectionVersion = 0
+    const ref = await migrateMirrorActiveVault(id, cloudVaultDir, isManagedCloudVault, assertCurrent, (version) => { selectionVersion = version })
     if (ref) assertCurrent()
-    return ref
+    return ref && forRestore === true ? { ref, selectionVersion } : ref
   }
 
   const api: ActiveVaultHost = {
@@ -172,9 +173,9 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
       registered = api
       // 普通配置写改了 lastVault(Extend 的胶囊切本机等)顺带清掉了在线库:照样告诉各窗口
       onActiveVaultCleared(() => deps.broadcast(ACTIVE_VAULT_IPC.changed, { ref: null }))
-      ipc.handle(ACTIVE_VAULT_IPC.get, async (e) => {
+      ipc.handle(ACTIVE_VAULT_IPC.get, async (e, forRestore) => {
         if (!liveTop(e)) throw new Error('forbidden')
-        return get()
+        return get(forRestore === true)
       })
       ipc.handle(ACTIVE_VAULT_IPC.set, (e, raw: unknown, requestId?: unknown) => set(e, raw, requestId))
       ipc.on(ACTIVE_VAULT_IPC.onlineCapable, (e) => {
@@ -184,16 +185,28 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
         watch(wc)
         capable = wc
       })
-      ipc.handle(ACTIVE_VAULT_IPC.onlineOpened, async (e, raw: unknown) => {
+      ipc.handle(ACTIVE_VAULT_IPC.onlineOpened, async (e, raw: unknown, selectionVersion: unknown) => {
         const wc = mainTop(e)
         if (!wc) throw new Error('forbidden') // 别的窗口 / 旧文档导航后才到的迟到报告都不认
         const ref = raw === null ? null : parseOnlineVaultRef(raw)
         if (raw !== null && !ref) throw new Error('invalid_ref')
-        if (ref && !accountOk(ref)) throw new Error('account_changed')
         watch(wc)
-        opened = { wc, gen: genOf(wc), ref } // 账号在读数时核:报告之后换了号同样当本机
+        const gen = genOf(wc)
+        const accept = () => {
+          if (gen !== genOf(wc) || !mainTop(e)) throw new Error('forbidden')
+          if (ref && !accountOk(ref)) throw new Error('account_changed')
+          opened = { wc, gen, ref }
+        }
+        if (selectionVersion === undefined) accept()
+        else {
+          if (!ref || typeof selectionVersion !== 'number' || !Number.isSafeInteger(selectionVersion)) throw new Error('invalid_ref')
+          await confirmActiveVaultSelection(ref, selectionVersion, () => {
+            accept()
+            deps.broadcast(ACTIVE_VAULT_IPC.changed, { ref })
+          })
+        }
       })
-      ipc.handle(ACTIVE_VAULT_IPC.migrate, (e) => migrate(e))
+      ipc.handle(ACTIVE_VAULT_IPC.migrate, (e, forRestore) => migrate(e, forRestore))
       ipc.on(ACTIVE_VAULT_IPC.openOnlineResult, (e, r: unknown) => {
         if (!liveTop(e) || e.sender !== deps.mainContents()) return
         const o = r as { requestId?: unknown; ok?: unknown } | null

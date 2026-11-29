@@ -771,7 +771,7 @@ declare global {
       onTabTitleBarFullscreen?(cb: (fullscreen: boolean) => void): () => void
       onAuthDevice?(cb: (info: { url: string; userCode: string }) => void): () => void
       /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源)→ 刷新账号卡/authInfo。 */
-      onAuthChanged?(cb: (info: { loggedIn: boolean }) => void): () => void
+      onAuthChanged?(cb: (info: { loggedIn: boolean; committed?: boolean }) => void): () => void
       onAuthWillChange?(cb: () => Promise<void>): () => void
       /** 截当前窗口的一块视口矩形(Agent Desk 截屏 → 引擎 desk_screenshot);失败返回 null。 */
       sampleAmbientPalette?(rect: import('../../shared/ambientPalette').AmbientRect): Promise<import('../../shared/ambientPalette').AmbientPalette | null>

@@ -42,7 +42,7 @@ export function createDesktopCloudTransport(port: RelayPort, signal: AbortSignal
     async fetch(method, path, init) {
       checkAlive()
       const accountGeneration = method === 'GET' ? generation : pinned()
-      const reply = await invoke<CloudRelayReply>('cloudvault:fetch', method, path, { query: init.query, json: init.json, client: init.clientId, accountGeneration })
+      const reply = await invoke<CloudRelayReply>('cloudvault:fetch', method, path, { query: init.query, json: init.json, ...(init.clientId === undefined ? {} : { client: init.clientId }), accountGeneration })
       checkReply(reply)
       if (!generation && reply.status >= 200 && reply.status < 300) {
         if (!reply.accountGeneration) throw new HttpError(0, null, 'generation_required')

@@ -26,6 +26,7 @@ import { computeFdChildren, fdDirOf, isNoteMd, nearestFd, noteOfFd } from '../li
 import { resolveFileLink, resolveFileName, resolveVaultPath } from '../lib/vaultFiles'
 import { makeUndoStack, type Snap } from '../lib/undoHistory'
 import { useUiStore } from './uiStore'
+import { flushNoteViewProps } from './noteViewStore'
 import { awaitTypingQuiet, installTypingGuard, noteLocalEdit } from './typingGuard'
 import { flushUnifiedPath, flushUnifiedScopes, holdUnifiedPath, pathHit, retireUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 import { remapNotePageStylePrefix, remapNoteViewMemory } from '../unified/viewMemory'
@@ -312,7 +313,7 @@ interface PageState {
   switchLocalVault(root: string): Promise<void>
   createLocalVault(name: string): Promise<void>
   /** Local↔Cloud 全局切活动 vault(树/编辑器/聚合全跟随);仅桌面(window.amadeusSync)。 */
-  switchVaultSide(side: 'local' | 'cloud', opts?: { legacyMirror?: boolean }): Promise<void>
+  switchVaultSide(side: 'local' | 'cloud', opts?: { legacyMirror?: boolean }): Promise<string | null | void>
   /** 启动时从主进程取当前侧(lastVault 可能落在云镜像)。 */
   initVaultSide(): Promise<void>
   refreshPages(): Promise<void>
@@ -836,6 +837,12 @@ function makePageStore(opts: PageStoreOptions = {}) {
 
     async switchVaultSide(side, opts) {
       const api = window.amadeusSync
+      if (side === 'cloud' && opts?.legacyMirror) {
+        try {
+          const { switchToLegacyMirror } = await import('../desktopOnlineVault')
+          return await switchToLegacyMirror()
+        } catch { return null }
+      }
       if (side === 'local' && get().onlineVault) {
         const { returnToLocalVault } = await import('../desktopOnlineVault')
         await returnToLocalVault()
@@ -2115,26 +2122,34 @@ export async function holdLegacyForReplace(path: string) {
   }
 }
 
-export async function flushAllScopes(strict = false): Promise<void> {
+export function isMountedLegacyMirror(root: string | null | void): root is string {
+  const state = usePageStore.getState()
+  return !!root && state.vaultRoot === root && state.vaultSide === 'cloud' && !state.onlineVault
+}
+
+export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: boolean }): Promise<void> {
   // 严格冲洗(换库 / 切号屏障)要的是「全落盘」:有笔记正在挪,按住着的字还只在内存里(连按住途中关掉的面板),换了库
   // 交接就不写了 —— 拒绝(同 v4 按住时的严格冲洗,Codex 复核 P1)。
   if (strict && movesInFlight) throw new Error('A note is being moved')
+  const props = flushNoteViewProps()
+  if (props) await (strict ? props : props.catch(() => {}))
   await Promise.all([
     ...[...stores.values()].map((s) => strict ? s.getState().flushSave(true) : s.getState().flushSave().catch(() => {})),
     // unified(v4)实例的写盘管线不在 scope store 里,经登记处一起落盘(Codex P0:换库竞态)。
     flushUnifiedScopes(strict),
-    flushFileStores(strict),
+    flushFileStores(strict, opts?.retainOnlineDb),
   ])
 }
 
 /** 多维表(dbStore 500ms)与白板(drawingStore 800ms)的防抖写也不在 scope store 里。动文件之前不冲的话,
  *  计时器照旧烧到**旧路径**:db:write-cas 与白板写都是缺文件即新建 —— 挪走 / 改名留下幽灵文件、删除把
  *  回收站里的文件建回来(2026-09-16)。之后攥着旧路径的条目由两个 store 各自订阅路径广播改指 / 标缺失。 */
-async function flushFileStores(strict = false): Promise<void> {
+async function flushFileStores(strict = false, retainOnlineDb = false): Promise<void> {
   // 动态 import:两个 store 反向静态 import 本模块
   const [{ useDbStore }, { useDrawStore }] = await Promise.all([import('./dbStore'), import('./drawingStore')])
   const settle = (p: Promise<void>): Promise<void> => (strict ? p : p.catch(() => {}))
-  await Promise.all([settle(useDbStore.getState().flushAll(strict)), settle(useDrawStore.getState().flushAll(strict))])
+  const db = useDbStore.getState()
+  await Promise.all([settle(retainOnlineDb ? db.flushAll(strict, true) : db.flushAll(strict)), settle(useDrawStore.getState().flushAll(strict))])
 }
 
 /** 挪动 / 改名的 IPC 在途时按住开着 path(kind='prefix' 含子树)的编辑器:v4 实例(holdUnifiedPath)与 v3 面板

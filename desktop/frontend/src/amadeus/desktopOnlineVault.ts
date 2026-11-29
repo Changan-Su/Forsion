@@ -2,6 +2,7 @@ import { resetAssetUrlBuilder } from '@amadeus-shared/assets'
 import { onlineVaultRoot, type AmadeusApi, type OnlineVaultRef, type VaultInfo } from '@amadeus-shared/ipc'
 import { createCloudAmadeusBridge } from '../../../../web/src/amadeus/cloudBridge'
 import type { CloudLibraryState } from '../../../../web/src/amadeus/cloudScope'
+import { holdInteraction } from '../services/interactionLock'
 import { registerMessages, translate } from '../i18n'
 import '../components/vaultLandingMessages'
 import { useApp } from '../stores/appStore'
@@ -28,6 +29,14 @@ let current: Candidate | null = null
 let queue: Promise<unknown> = Promise.resolve()
 let installed = false
 let changeGeneration = 0
+let pluginExtensions: string[] = []
+let pluginExtensionsVersion = 0
+
+async function readPluginExtensions(local: AmadeusApi): Promise<void> {
+  const version = pluginExtensionsVersion
+  const extensions = await local.pluginFileExtensions?.()
+  if (extensions && version === pluginExtensionsVersion) pluginExtensions = extensions
+}
 const store = () => usePageStore.getState()
 const main = () => windowKind() === 'main'
 
@@ -81,17 +90,18 @@ async function prepare(ref: OnlineVaultRef): Promise<Candidate> {
   if (!port?.cloudInvoke || !port.onCloudVaultEvent) throw new Error('renderer_unsupported')
   const ctrl = new AbortController()
   const transport = createDesktopCloudTransport({ cloudInvoke: port.cloudInvoke, onCloudVaultEvent: port.onCloudVaultEvent }, ctrl.signal, () => {
-    if (current?.ctrl === ctrl) void restoreDesktopOnlineAfterAccountChange(ctrl)
+    if (current?.ctrl === ctrl) void restoreDesktopOnlineAfterAccountChange({ expected: ctrl })
   })
   try {
-    const response = await transport.fetch('GET', '/amadeus/libraries', { clientId: '' })
+    const response = await transport.fetch('GET', '/amadeus/libraries', {})
     const list = (response.json as { libraries?: LibraryInfo[] } | null)?.libraries
     if (response.status !== 200 || !Array.isArray(list)) throw new Error('switch_failed')
     const library = list.find((l) => l.id === ref.libraryId && l.vaultId === ref.vaultId && l.prefix === ref.prefix && !l.deleted)
     if (!library) throw new Error('library_not_found')
+    await readPluginExtensions(getBridgeShell(window)!.local)
     const bridge = createCloudAmadeusBridge({
       apiBase: '', accountScope: ref.account, transport, signal: ctrl.signal, onAuthError: () => {},
-      library: ref, rootPrefix: ref.prefix,
+      library: ref, rootPrefix: ref.prefix, pluginExts: () => pluginExtensions,
       excludePrefixes: library.kind === 'default' ? list.filter((l) => l.kind === 'legacy' && !l.deleted && l.vaultId === ref.vaultId).map((l) => l.prefix) : [],
       onLibraryState: (state) => onLibraryState(state, ref),
     })
@@ -110,27 +120,27 @@ function refreshDocuments(): void {
   invalidateVaultRestore()
 }
 
-async function installOnline(ref: OnlineVaultRef, requestId?: string, persist = false, isLatest = () => true): Promise<void> {
+async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; version?: number; isLatest?: () => boolean } = {}): Promise<void> {
   const shell = getBridgeShell(window)!
   const local = shell.local
   const candidate = await prepare(ref)
   const previous = current
-  const body = document.body
-  const inert = body.inert
-  body.inert = true
+  const unlock = holdInteraction()
   let release: (() => void) | undefined
   let replaced = false
   try {
     await flushAllScopes(true)
     release = shell.hold()
     await shell.drain()
-    if (!isLatest()) throw new Error('vault-scope-changed')
+    if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
     shell.replace(candidate.bridge)
     replaced = true
     if (main()) {
-      await local.onlineOpened!(ref)
-      if (persist) await local.activeVaultSet!(ref, requestId)
+      if (opts.version === undefined) await local.onlineOpened!(ref)
+      else await local.onlineOpened!(ref, opts.version)
+      if (opts.requestId) await local.activeVaultSet!(ref, opts.requestId)
     }
+    if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
     refreshDocuments()
     current = candidate
     previous?.ctrl.abort()
@@ -149,20 +159,19 @@ async function installOnline(ref: OnlineVaultRef, requestId?: string, persist = 
     throw error
   } finally {
     release?.()
-    body.inert = inert
+    unlock()
   }
 }
 
 type LocalAction = (api: AmadeusApi) => Promise<VaultInfo | null>
-async function installLocal(action: LocalAction, flush = true): Promise<string | null> {
+async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'expired' = 'strict', mirror?: true | string): Promise<string | null> {
   const shell = getBridgeShell(window)!
   const local = shell.local
-  const body = document.body
-  const inert = body.inert
-  body.inert = true
+  const unlock = holdInteraction()
   let release: (() => void) | undefined
   try {
-    if (flush) await flushAllScopes(true)
+    if (flush === 'expired') await flushAllScopes(true, { retainOnlineDb: true })
+    else if (flush === 'strict') await flushAllScopes(true)
     release = shell.hold()
     await shell.drain()
     const info = await action(local)
@@ -176,16 +185,25 @@ async function installLocal(action: LocalAction, flush = true): Promise<string |
     if (main()) await local.onlineOpened?.(null)
     release()
     release = undefined
-    await store().mountVault(info, 'local')
+    await store().mountVault(info, mirror === true || mirror === info.root ? 'cloud' : 'local')
     return info.root
   } finally {
     release?.()
-    body.inert = inert
+    unlock()
   }
 }
 
 export function switchFromOnline(action: LocalAction): Promise<string | null> {
   return enqueue(() => installLocal(action))
+}
+
+export function switchToLegacyMirror(): Promise<string | null> {
+  return enqueue(async () => {
+    const status = await vaultSync.get()
+    const phase = status.ok && status.value.mode === 'full' ? status.value.mirrorRetire?.phase : undefined
+    if (phase === 'sealed' || phase === 'archived' || phase === 'done') return null
+    return installLocal((local) => local.switchLegacyMirror?.() ?? Promise.resolve(null), 'strict', true)
+  })
 }
 
 export async function returnToLocalVault(): Promise<void> {
@@ -199,13 +217,13 @@ export async function returnToLocalVault(): Promise<void> {
   catch { useApp.getState().toast(translate('onlineVault.switchFailed')) }
 }
 
-export function restoreDesktopOnlineAfterAccountChange(expected?: AbortController): Promise<void> {
+export function restoreDesktopOnlineAfterAccountChange({ expected, saved }: { expected?: AbortController; saved?: OnlineVaultRef } = {}): Promise<void> {
   return enqueue(async () => {
     const previous = current
     if (!previous || (expected && previous.ctrl !== expected)) return
-    // The credential barrier already flushed this window. An old bridge must not send any further writes.
+    // Use the save barrier only if this window confirmed it for this exact mount.
     try {
-      const root = await installLocal((local) => local.restoreVault(true), false)
+      const root = await installLocal((local) => local.restoreVault(true), saved === previous.ref ? 'saved' : 'expired')
       fallbackToast(displayRef(previous.ref), root, true)
     } catch {
       useApp.getState().toast(translate('onlineVault.switchFailed'))
@@ -219,17 +237,26 @@ export async function startDesktopOnlineVault(): Promise<void> {
   if (installed || !shell?.local.activeVaultGet) return
   installed = true
   const local = shell.local
+  local.onPluginFileExtensionsChanged?.((extensions) => {
+    pluginExtensionsVersion++
+    pluginExtensions = extensions
+    void enqueue(async () => {
+      if (current && store().vaultRoot) await store().refreshStructure()
+    }).catch(() => {})
+  })
   const capable = !!(window.tangu?.onCloudVaultEvent && window.tangu?.cloudInvoke && local.onlineOpened && local.activeVaultSet && local.onOpenOnline)
-  local.onActiveVaultChanged?.(({ ref }) => {
+  local.onActiveVaultChanged?.(({ ref, legacyMirrorRoot }) => {
     // The main window performs every online open itself. A delayed echo must not reopen a former vault.
     if (ref && main()) return
     const generation = ++changeGeneration
     void enqueue(async () => {
       if (generation !== changeGeneration) return
       if (!ref) {
-        if (current) await installLocal((api) => api.restoreVault(true))
+        if (current) await installLocal((api) => api.restoreVault(true), 'strict', legacyMirrorRoot)
       } else if (capable && (ref.account !== current?.ref.account || ref.libraryId !== current.ref.libraryId || ref.vaultId !== current.ref.vaultId || ref.prefix !== current.ref.prefix)) {
-        await installOnline(ref, undefined, false, () => generation === changeGeneration)
+        const status = await vaultSync.get()
+        if (!status.ok || status.value?.mode !== 'full' || generation !== changeGeneration) return
+        await installOnline(ref, { isLatest: () => generation === changeGeneration })
       }
     }).catch(() => {
       if (generation === changeGeneration) useApp.getState().toast(translate('onlineVault.switchFailed'))
@@ -237,34 +264,40 @@ export async function startDesktopOnlineVault(): Promise<void> {
   })
   if (main() && capable) {
     local.onOpenOnline!(({ ref, requestId }) => {
-      void enqueue(() => installOnline(ref, requestId, true)).catch((e) => {
+      void enqueue(() => installOnline(ref, { requestId })).catch((e) => {
         local.openOnlineResult?.({ requestId, ok: false, code: /\baccount_changed$/.test((e as Error)?.message ?? '') ? 'account_changed' : 'switch_failed' })
       })
     })
     local.onlineCapable?.()
   }
   await enqueue(async () => {
+    const generation = changeGeneration
     let requested: OnlineVaultRef | null = null
     let fallbackName: string | undefined
     try {
-      const saved = await local.activeVaultGet!()
+      const saved = await local.activeVaultGet!(true)
       fallbackName = saved.fallback?.name === 'My Vault' ? translate('amadeus.default.cloudNotes') : saved.fallback?.name
       requested = saved.ref
-      let migrate = false
-      if (!requested && !saved.fallback && main() && capable && local.activeVaultMigrate) {
+      let version = saved.selectionVersion
+      if (capable && !saved.fallback) {
         const status = await vaultSync.get()
-        migrate = status.ok && status.value.mode === 'full' && status.value.onlineCapable === true
-      }
-      if (migrate) requested = await local.activeVaultMigrate?.() ?? null
-      if (requested && capable) {
-        // Park the local host on its existing root so host-only channels keep their local context.
-        if (main()) await local.restoreVault(true).catch(() => null)
-        await installOnline(requested, undefined, migrate)
-        return
+        if (!status.ok || status.value?.mode !== 'full') return // The ordinary local/legacy startup owns this case.
+        if (!requested && main() && status.value.onlineCapable === true) {
+          const migrated = await local.activeVaultMigrate?.(true)
+          if (migrated) {
+            requested = migrated.ref
+            version = migrated.selectionVersion
+          }
+        }
+        if (requested && (!main() || version !== undefined)) {
+          if (main()) await local.restoreVault(true).catch(() => null)
+          await installOnline(requested, { version, isLatest: () => generation === changeGeneration })
+          return
+        }
       }
     } catch { /* The config or online vault could not be read. Local restore owns its strict fallback. */ }
     if (main()) await local.onlineOpened?.(null).catch(() => {})
-    if (requested || fallbackName) {
+    if (generation === changeGeneration && (requested || fallbackName)) {
       await store().restoreVault({ attachOnly: !main() })
       fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
     }

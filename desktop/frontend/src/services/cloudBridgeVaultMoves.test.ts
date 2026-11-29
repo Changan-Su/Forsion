@@ -1043,3 +1043,21 @@ describe('G2a review regressions', () => {
     expect(url.searchParams.get('at')).toBe('fixture-grant-t')
   })
 })
+
+describe('strict online note-view property save', () => {
+  it('rejects a missing note without making a new file', async () => {
+    const { bridge } = await boot()
+    await expect(bridge.setPageFrontmatter('Missing.md', { status: 'done' }, true)).rejects.toBeTruthy()
+    expect(putsTo(V)).toHaveLength(0)
+  })
+
+  it('rejects a second write conflict so the note view can retain the pending edit', async () => {
+    srv.put(V, 'Notes/a.md', '# Notes')
+    const { bridge } = await boot()
+    srv.state.intercept = (r) => r.method === 'PUT' && r.route === '/file'
+      ? new Response(JSON.stringify({ code: 'CONFLICT' }), { status: 409 }) : undefined
+    await expect(bridge.setPageFrontmatter('a.md', { status: 'done' }, true)).rejects.toThrow('write-conflict')
+    expect(putsTo(V)).toHaveLength(2)
+    expect(srv.files(V).get('Notes/a.md')!.content).toBe('# Notes')
+  })
+})

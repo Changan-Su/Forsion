@@ -163,3 +163,12 @@ it('rebinds subscriptions and rejects a stale method or a delayed event from the
   off()
   expect(cloud.listeners.size).toBe(0)
 })
+
+it('uninstalls the local plugin while online without touching a same-named folder in the parked local vault', async () => {
+  const uninstallPlugin = vi.fn(async () => ({ dirName: 'notes-format', trashId: 'trash' }))
+  const w: Win = { amadeusLocal: { ...fakeLocal().api, uninstallPlugin } }
+  installBridgeShell(w)
+  getBridgeShell(w)!.replace(fakeLocal().api)
+  await expect(w.amadeus!.uninstallPlugin?.('notes-format', { keepSettings: false, vaultFolder: 'Plugins/Notes' })).resolves.toEqual({ dirName: 'notes-format', trashId: 'trash' })
+  expect(uninstallPlugin).toHaveBeenCalledExactlyOnceWith('notes-format', { keepSettings: false })
+})

@@ -14,7 +14,7 @@ import { EmptyState } from '../components/EmptyState'
 import { byExpiry, daysUntil } from '../amadeus/lib/shareState'
 import { localPathFor, useEntrySync } from '../stores/entrySyncStore'
 import { refreshAfterLeave } from '../stores/sharedVaultStore'
-import { usePageStore } from '@amadeus/store/pageStore'
+import { isMountedLegacyMirror, usePageStore } from '@amadeus/store/pageStore'
 import type { AmadeusPageShare, AmadeusSharedItem } from '../types'
 
 registerMessages({
@@ -309,12 +309,16 @@ export function PublicView(_: ViewProps) {
           else collab.switchVault(vaultId, path)
           return
         }
-        if (localPath) await usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }) // 共享镜像在云端侧
+        const mirrorRoot = localPath ? await usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }) : null
+        if (localPath && !isMountedLegacyMirror(mirrorRoot)) {
+          useApp.getState().toast(t('publicview.pageMoved'))
+          return
+        }
         const { vaultRoot, vaultSide } = usePageStore.getState()
         const target = localPath ?? viewPath ?? localPathFor(useEntrySync.getState().vaults, vaultRoot, vaultSide, path)
         const { resolveDeepLink } = await import('../deepLinkInstall')
         await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
-        if (!target || !(await resolveDeepLink({ kind: 'note', ref: target, params: {} }))) useApp.getState().toast(t('publicview.pageMoved'))
+        if ((localPath && !isMountedLegacyMirror(mirrorRoot)) || !target || !(await resolveDeepLink({ kind: 'note', ref: target, params: {} }, mirrorRoot || undefined))) useApp.getState().toast(t('publicview.pageMoved'))
       }
       const peopleOf = (s: AmadeusPageShare): string => s.participants.map((p) => p.username ?? p.userId.slice(0, 8)).join(', ') || t('publicview.noneJoined')
       const roleOf = (s: AmadeusPageShare): string => t(s.inviteRole === 'viewer' ? 'publicview.linkViewer' : 'publicview.linkEditor')

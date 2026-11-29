@@ -70,6 +70,9 @@ export const IPC = {
   /** 渲染层的路径广播(改名 / 挪走 / 删除)跨窗口转发:渲染层 invoke 进主进程,主进程转给**其它**窗口。 */
   pathGone: 'vault:path-gone',
   listPlugins: 'plugins:list',
+  pluginFileExtensions: 'plugins:file-extensions',
+  pluginFileExtensionsChanged: 'plugins:file-extensions-changed',
+  switchLegacyMirror: 'vaults:switch-legacy-mirror',
   openPluginsFolder: 'plugins:open-folder',
   scaffoldPlugin: 'plugins:scaffold',
   uninstallPlugin: 'plugins:uninstall-forsion',
@@ -803,7 +806,8 @@ export interface OnlineVaultRef {
   name: string
 }
 /** `ref` null = open the local vault. `fallback` = an online library was saved for another (or no) account. */
-export interface ActiveVaultRead { ref: OnlineVaultRef | null; fallback: null | { reason: 'account'; name: string } }
+export interface ActiveVaultRead { ref: OnlineVaultRef | null; fallback: null | { reason: 'account'; name: string }; selectionVersion?: number }
+export interface ActiveVaultSelection { ref: OnlineVaultRef; selectionVersion: number }
 /** Shared root for the cloud bridge and the desktop plugin storage gate.
  *  Preserve the existing identity of default and independent vaults. */
 export function onlineVaultRoot({ vaultId, libraryId }: Pick<OnlineVaultRef, 'vaultId' | 'libraryId'>): string {
@@ -891,11 +895,11 @@ export interface AmadeusApi {
   forgetVault?(root: string): Promise<boolean>
   revealVault?(root: string): Promise<void>
   /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */
-  activeVaultGet?(): Promise<ActiveVaultRead>
+  activeVaultGet?(forRestore?: true): Promise<ActiveVaultRead>
   /** Call after the bridge switched; throws `account_changed` for another account's ref. null = back to local.
    *  Pass the `requestId` from onOpenOnline when this set answers that request (only then does openLibrary resolve). */
   activeVaultSet?(ref: OnlineVaultRef | null, requestId?: string): Promise<void>
-  onActiveVaultChanged?(cb: (e: { ref: OnlineVaultRef | null }) => void): () => void
+  onActiveVaultChanged?(cb: (e: { ref: OnlineVaultRef | null; legacyMirrorRoot?: string }) => void): () => void
   /** Main window only: the host asks to open this library (CloudHost.openLibrary). */
   onOpenOnline?(cb: (req: { ref: OnlineVaultRef; requestId: string }) => void): () => void
   /** Report a failed open-online request; success is the matching activeVaultSet. */
@@ -904,10 +908,15 @@ export interface AmadeusApi {
   onlineCapable?(): void
   /** Main window: which library the forwarding bridge actually has open (null = the local vault). The host gates
    *  plugin storage on this report, never on the saved activeVault (a fallback keeps that on disk). */
-  onlineOpened?(ref: OnlineVaultRef | null): Promise<void>
+  onlineOpened?(ref: OnlineVaultRef | null, selectionVersion?: number): Promise<void>
   /** Main window: migrate a legacy mirror config into activeVault on demand. Resolves the migrated ref, or null when
    *  there was nothing to migrate; throws when the config can't be read (nothing written). */
-  activeVaultMigrate?(): Promise<OnlineVaultRef | null>
+  activeVaultMigrate?: {
+    (): Promise<OnlineVaultRef | null>
+    (forRestore: true): Promise<ActiveVaultSelection | null>
+  }
+  /** Switch to the existing on-disk mirror only. Never creates or opens a cloud library. */
+  switchLegacyMirror?(): Promise<VaultInfo>
   listPages(): Promise<string[]>
   /** All non-page files (attachments/.db/…), vault-relative — for the vault tree. */
   listFiles(): Promise<string[]>
@@ -1073,6 +1082,8 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  pluginFileExtensions?(): Promise<string[]>
+  onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
    *  select that folder instead (ignored unless it is a plain child directory of the plugins folder). */
   openPluginsFolder(dir?: string): Promise<void>
@@ -1134,7 +1145,7 @@ export interface AmadeusApi {
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
   listPageProps(folder: string): Promise<PageProps[]>
   /** 外科式写笔记 frontmatter(值 = undefined 删该键):保留 amadeus_* 与正文,原子写。 */
-  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>): Promise<void>
+  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
   renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。

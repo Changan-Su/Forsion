@@ -2384,7 +2384,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     },
 
     // 外科式 frontmatter 写:客户端 RMW(GET raw → setFmExtraOnSource → PUT);409 换新基准重试一次。
-    setPageFrontmatter: (pagePath, patch) =>
+    setPageFrontmatter: (pagePath, patch, strict = false) =>
       enqueue([pagePath], async () => {
         await ensureVault()
         const attempt = async (): Promise<'ok' | 'conflict'> => {
@@ -2392,7 +2392,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           try {
             f = await getFile(pagePath)
           } catch (e) {
-            if (is404(e)) return 'ok' // 笔记已被删 → 静默跳过(桌面同款)
+            if (!strict && is404(e)) return 'ok' // 普通调用保留笔记已删除时的静默跳过
             throw e
           }
           const next = setFmExtraOnSource(f.content, patch)
@@ -2405,8 +2405,9 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
             throw e
           }
         }
-        if ((await attempt()) === 'conflict') {
-          await attempt()
+        if ((await attempt()) !== 'conflict') return
+        if ((await attempt()) === 'conflict' && strict) {
+          throw new Error('write-conflict')
         }
       }),
 

@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest'
-import type { ActiveVaultRead, AmadeusApi, OnlineVaultRef, VaultInfo } from '@amadeus-shared/ipc'
+import type { ActiveVaultRead, ActiveVaultSelection, AmadeusApi, OnlineVaultRef, VaultInfo } from '@amadeus-shared/ipc'
 
 const test = vi.hoisted(() => ({
   kind: 'main',
@@ -8,6 +8,8 @@ const test = vi.hoisted(() => ({
   toast: vi.fn(),
   localRestore: vi.fn(async () => {}),
   mount: vi.fn(async (_info: VaultInfo, _side: string, _ref: OnlineVaultRef) => {}),
+  refresh: vi.fn(async () => {}),
+  createBridge: vi.fn(),
   bridge: {
     restoreVault: vi.fn(async () => ({ root: 'cloud://v', pages: ['a.md'] })),
     activate: vi.fn(),
@@ -21,9 +23,9 @@ vi.mock('./store/pageStore', () => ({
   flushAllScopes: test.flush,
   resetAllScopeDocs: vi.fn(),
   invalidateVaultRestore: vi.fn(),
-  usePageStore: { getState: () => ({ ...test.state, restoreVault: test.localRestore, mountVault: test.mount }) },
+  usePageStore: { getState: () => ({ ...test.state, restoreVault: test.localRestore, mountVault: test.mount, refreshStructure: test.refresh }) },
 }))
-vi.mock('../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: () => test.bridge }))
+vi.mock('../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: (config: unknown) => { test.createBridge(config); return test.bridge } }))
 
 const ref: OnlineVaultRef = { kind: 'online', account: 'a'.repeat(64), vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
 
@@ -32,13 +34,17 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     if (unreadable) throw new Error('amadeus-config-unreadable')
     return saved
   })
-  const opened = vi.fn(async (_ref: OnlineVaultRef | null) => {})
+  const opened = vi.fn(async (_ref: OnlineVaultRef | null, _version?: number) => {})
   const set = vi.fn(async (_ref: OnlineVaultRef, _request?: string) => {})
-  const migrate = vi.fn(async (): Promise<OnlineVaultRef | null> => null)
+  const migrate = vi.fn(async (): Promise<ActiveVaultSelection | null> => null)
   const capable = vi.fn()
   const failed = vi.fn()
   let open: (payload: { ref: OnlineVaultRef; requestId: string }) => void = () => {}
-  let changed: (payload: { ref: OnlineVaultRef | null }) => void = () => {}
+  let changed: (payload: { ref: OnlineVaultRef | null; legacyMirrorRoot?: string }) => void = () => {}
+  let changeExts: (exts: string[]) => void = () => {}
+  const pluginFileExtensions = vi.fn(async () => ['.mindmap.md'])
+  const switchLegacyMirror = vi.fn(async () => ({ root: '/Mirror', pages: ['a.md'] }))
+  const restoreLocal = vi.fn(async () => ({ root: '/Notes', pages: [] as string[] }))
   const local = {
     activeVaultGet: cfgGet,
     onlineOpened: opened,
@@ -48,19 +54,33 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     openOnlineResult: failed,
     onOpenOnline: (cb: typeof open) => { open = cb; return () => {} },
     onActiveVaultChanged: (cb: typeof changed) => { changed = cb; return () => {} },
-    restoreVault: vi.fn(async () => ({ root: '/Notes', pages: [] })),
+    restoreVault: restoreLocal,
     listPages: vi.fn(async () => ['local.md']),
+    pluginFileExtensions,
+    onPluginFileExtensionsChanged: (cb: typeof changeExts) => { changeExts = cb; return () => {} },
+    switchLegacyMirror,
   } as unknown as AmadeusApi
-  const invoke = vi.fn(async (channel: string) => channel === 'vaultsync:get' ? { ok: true, value: { mode, ...(mode === 'full' ? { onlineCapable: true } : {}) } } : ({
-    status: 200, headers: {}, json: { libraries: [{ id: 'v', kind: 'own', vaultId: 'v', prefix: 'Amadeus/', name: 'Notes' }] }, accountGeneration: 'host.1',
-  }))
+  let currentMode = mode
+  const invoke = vi.fn(async (channel: string, ...args: unknown[]) => {
+    if (channel === 'vaultsync:get') return currentMode === 'unknown'
+      ? { ok: false, error: 'unavailable' }
+      : { ok: true, value: { mode: currentMode, ...(currentMode === 'full' ? { onlineCapable: true } : {}), ...(currentMode === 'retired' ? { mode: 'full', mirrorRetire: { phase: 'done' } } : {}) } }
+    const client = (args[2] as { client?: unknown } | undefined)?.client
+    // Extend main src/desktop/cloudVault/relay.ts: clientOf.
+    if (client !== undefined && (typeof client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(client) || /^desk-/i.test(client) || client.toLowerCase() === 'agent')) {
+      return { status: 0, json: null, headers: {}, accountGeneration: 'host.1', error: 'bad_client' }
+    }
+    return { status: 200, headers: {}, json: { libraries: [{ id: 'v', kind: 'own', vaultId: 'v', prefix: 'Amadeus/', name: 'Notes' }] }, accountGeneration: 'host.1' }
+  })
   vi.stubGlobal('document', { body: { inert: false } })
   vi.stubGlobal('window', { amadeusLocal: local, tangu: relay ? { cloudInvoke: invoke, onCloudVaultEvent: () => () => {} } : {} })
   const runtime = await import('./desktopOnlineVault')
   return {
-    ...runtime, cfgGet, opened, set, migrate, capable, failed, invoke, local,
+    ...runtime, cfgGet, opened, set, migrate, capable, failed, invoke, local, restoreLocal, switchLegacyMirror, pluginFileExtensions,
+    setMode: (mode: string) => { currentMode = mode },
+    extensionsChanged: (exts: string[]) => changeExts(exts),
     ask: (requestId?: string) => open({ ref, requestId: requestId ?? 'request1' }),
-    change: (next: OnlineVaultRef | null) => changed({ ref: next }),
+    change: (next: OnlineVaultRef | null, legacyMirrorRoot?: string) => changed({ ref: next, legacyMirrorRoot }),
   }
 }
 
@@ -172,5 +192,118 @@ describe('desktop online vault lifecycle', () => {
     expect(rt.set).not.toHaveBeenCalled()
     rt.change(null)
     await vi.waitFor(async () => expect(await window.amadeus!.listPages()).toEqual(['local.md']))
+  })
+})
+
+describe('G4 review: desktop mount entry points', () => {
+  it('opens the menu selection through the actual Extend client validator', async () => {
+    const rt = await setup()
+    await rt.startDesktopOnlineVault()
+    rt.ask()
+    await vi.waitFor(() => expect(rt.set).toHaveBeenCalledWith(ref, 'request1'))
+    expect(rt.invoke.mock.calls.find(([channel]) => channel === 'cloudvault:fetch')?.[3]).not.toHaveProperty('client')
+  })
+
+  it('restores a saved selection through the actual Extend client validator', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    expect(await window.amadeus!.listPages()).toEqual(['a.md'])
+    expect(rt.opened).toHaveBeenCalledWith(ref, 3)
+    expect(rt.set).not.toHaveBeenCalled()
+  })
+
+  it('discards a migrated startup mount after a newer local selection without a second set', async () => {
+    const rt = await setup()
+    rt.migrate.mockResolvedValueOnce({ ref, selectionVersion: 4 })
+    let finish!: (value: { root: string; pages: string[] }) => void
+    test.bridge.restoreVault.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    const starting = rt.startDesktopOnlineVault()
+    await vi.waitFor(() => expect(test.bridge.restoreVault).toHaveBeenCalledOnce())
+    rt.change(null)
+    finish({ root: 'cloud://v', pages: ['a.md'] })
+    await starting
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('announces a successful migrated startup selection without writing the ref a second time', async () => {
+    const rt = await setup()
+    rt.migrate.mockResolvedValueOnce({ ref, selectionVersion: 4 })
+    await rt.startDesktopOnlineVault()
+    expect(rt.opened).toHaveBeenCalledWith(ref, 4)
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['a.md'])
+  })
+
+  it.each(['compat', 'unknown'])('keeps the saved ref while startup mode is %s', async (mode) => {
+    const rt = await setup({ mode, saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    expect(rt.invoke).toHaveBeenCalledWith('vaultsync:get', undefined)
+    expect(test.bridge.restoreVault).not.toHaveBeenCalled()
+    expect(rt.set).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it.each(['compat', 'unknown'])('ignores an online broadcast while current mode is %s', async (mode) => {
+    test.kind = 'detached'
+    const rt = await setup()
+    await rt.startDesktopOnlineVault()
+    rt.setMode(mode)
+    rt.change(ref)
+    await rt.restoreDesktopOnlineAfterAccountChange()
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('attempts a strict flush on credential expiry without a window save acknowledgement', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    test.flush.mockClear()
+    await rt.restoreDesktopOnlineAfterAccountChange()
+    expect(test.flush).toHaveBeenCalledWith(true, { retainOnlineDb: true })
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('skips the extra flush only for the same vault acknowledged by this window', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    test.flush.mockClear()
+    await rt.restoreDesktopOnlineAfterAccountChange({ saved: ref })
+    expect(test.flush).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('switches the actual online bridge to an existing legacy mirror and rejects a retired one', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    rt.setMode('retired')
+    expect(await rt.switchToLegacyMirror()).toBeNull()
+    expect(rt.switchLegacyMirror).not.toHaveBeenCalled()
+    expect(await window.amadeus!.listPages()).toEqual(['a.md'])
+    rt.setMode('full')
+    expect(await rt.switchToLegacyMirror()).toBe('/Mirror')
+    expect(test.mount).toHaveBeenLastCalledWith({ root: '/Mirror', pages: ['a.md'] }, 'cloud')
+    expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('follows a legacy mirror broadcast with the actual mirror side', async () => {
+    test.kind = 'detached'
+    const rt = await setup({ saved: { ref, fallback: null } })
+    await rt.startDesktopOnlineVault()
+    rt.restoreLocal.mockResolvedValueOnce({ root: '/Mirror', pages: ['Shared.md'] })
+    rt.change(null, '/Mirror')
+    await vi.waitFor(() => expect(test.mount).toHaveBeenLastCalledWith({ root: '/Mirror', pages: ['Shared.md'] }, 'cloud'))
+    expect(rt.opened).not.toHaveBeenCalled()
+  })
+
+  it('feeds the host extension registry and its live updates into a mounted online bridge', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    const config = test.createBridge.mock.lastCall?.[0] as { pluginExts(): string[] }
+    expect(config.pluginExts()).toEqual(['.mindmap.md'])
+    rt.extensionsChanged(['.mindmap.md', '.draw.md'])
+    expect(config.pluginExts()).toEqual(['.mindmap.md', '.draw.md'])
+    await vi.waitFor(() => expect(test.refresh).toHaveBeenCalledOnce())
   })
 })

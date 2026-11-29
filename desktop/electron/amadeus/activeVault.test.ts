@@ -77,6 +77,9 @@ async function setup(opts: { timeoutMs?: number; accountId?: () => string | null
     get: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.get)!(ev(sender, extra)),
     set: (ref: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}, requestId?: string) => handles.get(ACTIVE_VAULT_IPC.set)!(ev(sender, extra), ref, requestId),
     result: (r: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}) => listeners.get(ACTIVE_VAULT_IPC.openOnlineResult)!(ev(sender, extra), r),
+    getSelection: () => handles.get(ACTIVE_VAULT_IPC.get)!(ev(state.main), true),
+    confirmSelection: (ref: unknown, version: number) => handles.get(ACTIVE_VAULT_IPC.onlineOpened)!(ev(state.main), ref, version),
+    migrateSelection: () => handles.get(ACTIVE_VAULT_IPC.migrate)!(ev(state.main), true),
     reqId: (n = 0): string => state.main!.send.mock.calls[n][1].requestId,
     capable: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => listeners.get(ACTIVE_VAULT_IPC.onlineCapable)!(ev(sender, extra)),
     opened: (ref: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.onlineOpened)!(ev(sender, extra), ref),
@@ -680,6 +683,38 @@ describe('active-vault:migrate (on demand, from the main window)', () => {
     await expect(t.migrate()).resolves.toBeNull()
   })
 
+  it('confirms a migrated selection without rewriting it and rejects the old version after local selection', async () => {
+    const { local } = await seed()
+    const t = await setup()
+    t.capable()
+    const { ref, selectionVersion } = await t.migrateSelection()
+    expect(ref).toEqual(DEFAULT_LIB)
+    expect(await t.getSelection()).toEqual({ ref, fallback: null, selectionVersion })
+    const migrated = await bytes()
+    await t.confirmSelection(ref, selectionVersion)
+    expect(await bytes()).toBe(migrated)
+    expect(t.broadcasts.at(-1)).toEqual({ ch: t.K.changed, payload: { ref } })
+    const { updateLocalVaultConfig } = await import('./settings')
+    await updateLocalVaultConfig((cfg) => { cfg.lastVault = local })
+    const afterPick = await bytes()
+    const broadcasts = t.broadcasts.length
+    await expect(t.confirmSelection(ref, selectionVersion)).rejects.toThrow('vault-scope-changed')
+    expect(await bytes()).toBe(afterPick)
+    expect(t.broadcasts).toHaveLength(broadcasts)
+  })
+
+  it('rejects a stale confirmation even after the same online ref is explicitly selected again', async () => {
+    await seed()
+    const t = await setup()
+    t.capable()
+    const { ref, selectionVersion } = await t.migrateSelection()
+    await t.set(ref)
+    const current = await t.getSelection()
+    expect(current.selectionVersion).not.toBe(selectionVersion)
+    await expect(t.confirmSelection(ref, selectionVersion)).rejects.toThrow('vault-scope-changed')
+    await expect(t.confirmSelection(ref, current.selectionVersion)).resolves.toBeUndefined()
+  })
+
   it('only the main window’s current top document may ask; nothing is read or written otherwise', async () => {
     await seed()
     const before = await bytes()
@@ -858,4 +893,57 @@ describe('plugin storage judges "online" by the report, never by the saved activ
     expect(await h.handle({ id: ID, op: 'import', vault: local, from: `Plugins/${ID}`, to: '', migration: 'm1', allowed: [`Plugins/${ID}`], into: 'app' })).toMatchObject({ status: 'complete', copied: 1 })
     expect(typeof await h.handle({ id: ID, vault: local, op: 'hostPath' })).toBe('string')
   })
+})
+
+describe('explicit legacy mirror selection', () => {
+  it.each(['missing', 'retired', 'available'] as const)('checks the actual mirror through host IPC when it is %s', async (state) => {
+    const { cloudVaultDir } = await import('./cloudPaths')
+    const { registerIpc } = await import('./ipc')
+    const { IPC } = await import('@amadeus-shared/ipc')
+    const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
+    const local = path.join(env.root, 'Notes')
+    const mirror = cloudVaultDir()
+    await fs.mkdir(local)
+    if (state !== 'missing') {
+      await fs.mkdir(mirror, { recursive: true })
+      await fs.writeFile(path.join(mirror, 'Shared.md'), '# Shared')
+    }
+    const cloudAccounts = state === 'retired'
+      ? { [ns('A')]: { syncOwnershipV2: { entryRoots: [], mirror: 'off', human: 'content', mirrorRetired: true } } }
+      : undefined
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, activeVault: refOf('A'), cloudAccounts }))
+    const before = await bytes()
+    registerIpc(() => null)
+    const switchMirror = () => env.handlers.get(IPC.switchLegacyMirror)!({ sender: { id: 1 } })
+    if (state === 'available') {
+      await expect(switchMirror()).resolves.toMatchObject({ root: mirror, pages: ['Shared.md'] })
+      expect(await readCfg()).toEqual({ lastVault: mirror, localVault: local })
+      expect(env.sent.find(({ ch }) => ch === ACTIVE_VAULT_IPC.changed)?.payload).toEqual({ ref: null, legacyMirrorRoot: mirror })
+    } else {
+      await expect(switchMirror()).rejects.toThrow()
+      expect(await bytes()).toBe(before)
+      if (state === 'missing') await expect(fs.stat(mirror)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+})
+
+it('does not reattach the previous account’s parked mirror during credential fallback', async () => {
+  const { cloudVaultDir } = await import('./cloudPaths')
+  const { registerIpc } = await import('./ipc')
+  const { writeActiveVault } = await import('./settings')
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const local = path.join(env.root, 'Notes')
+  const mirror = cloudVaultDir()
+  await fs.mkdir(local)
+  await fs.mkdir(mirror, { recursive: true })
+  await fs.writeFile(path.join(local, 'Notes.md'), '# Notes')
+  await fs.writeFile(path.join(mirror, 'Mirror.md'), '# Mirror')
+  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local }))
+  registerIpc(() => null)
+  const sender = { sender: { id: 1 } }
+  await env.handlers.get(IPC.switchLegacyMirror)!(sender)
+  await writeActiveVault(refOf('A'))
+  login('B')
+  await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toMatchObject({ root: local, pages: ['Notes.md'] })
+  expect((await readCfg()).activeVault).toEqual(refOf('A'))
 })

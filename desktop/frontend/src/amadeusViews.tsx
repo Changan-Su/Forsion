@@ -19,7 +19,7 @@ import {
 } from 'lucide-react'
 import { useApp } from './stores/appStore'
 import { useVisualTheme as useTheme } from './stores/themeStore'
-import { activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
+import { isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
 import { retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
 import { treeRefBlocks } from '@amadeus/unified/treeRefDrop'
 import { ReadingModeButton, type ReadingModeControl } from '@amadeus/unified/ReadingSurface'
@@ -691,7 +691,10 @@ function SharedWithMeSection() {
   if (!collab || items.length === 0) return null
   const open = (s: AmadeusSharedItem, newTab?: { newTab?: boolean }): void => {
     // 桌面:localPath=镜像内路径(与我共享/<slug>/…),镜像在云端侧,本地库侧要先切过去(离线可用);web:同库直开,跨库切过去再开。
-    if (s.localPath) void usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }).then(() => openNote(s.localPath!, newTab))
+    if (s.localPath) void usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }).then((root) => {
+      if (isMountedLegacyMirror(root)) return openNote(s.localPath!, newTab)
+      useApp.getState().toast(t('amxv.shared.otherVault'))
+    })
     else {
       const target = collab.fileViewPath ? collab.fileViewPath(s.vaultId, s.path) : s.vaultId === activeVault ? s.path : null
       if (target) void openNote(target, newTab)

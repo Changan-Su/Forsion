@@ -1,6 +1,8 @@
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
+import { holdInteraction } from './interactionLock'
+
 const willChange = new Set<() => void>()
-/** Runs as a switch starts. Use this, not a second `onAuthWillChange`: the host takes a window's first ack as final, so
- *  another subscriber would release the switch before this window's editors have flushed. */
+/** Runs as a switch starts. Use this, not a second `onAuthWillChange`: the host takes the first ack as final. */
 export function onAccountWillChange(cb: () => void): () => void {
   willChange.add(cb)
   return () => { willChange.delete(cb) }
@@ -9,67 +11,55 @@ export function onAccountWillChange(cb: () => void): () => void {
 /** The host waits for every window before changing credentials or the cloud vault. */
 export function installAccountTransition(): () => void {
   if (!window.tangu?.onAuthWillChange) return () => {}
-  let cloudWasOpen = false
-  let desktopOnlineWasOpen = false
-  let lockedRoot: HTMLElement | null = null
-  let previousInert = false
+  let prepared: { cloud: boolean; online: OnlineVaultRef | null } | undefined
+  let unlock: (() => void) | undefined
   let version = 0
   let restoring: Promise<void> = Promise.resolve()
   let disposed = false
-  const release = (): void => {
-    if (lockedRoot) lockedRoot.inert = previousInert
-    lockedRoot = null
-  }
+  const release = (): void => { unlock?.(); unlock = undefined }
   const offPrepare = window.tangu.onAuthWillChange(async () => {
     willChange.forEach((cb) => { try { cb() } catch { /* one listener cannot stop the switch */ } })
     const request = ++version
-    if (!lockedRoot) {
-      // Menus/dialogs are portaled outside #root; freeze those editors as well.
-      lockedRoot = document.body
-      previousInert = lockedRoot?.inert ?? false
-      if (lockedRoot) lockedRoot.inert = true
-    }
+    prepared = undefined
+    unlock ??= holdInteraction()
     try {
-      // A second switch can arrive before the previous restore finishes loading.
-      // Drain it before flushing; otherwise it can reopen old documents after our reset.
       await restoring
+      if (request !== version || disposed || !window.amadeus) return
+      const { flushAllScopes, usePageStore } = await import('../amadeus/store/pageStore')
+      const previous = usePageStore.getState()
+      await flushAllScopes(true)
       if (request !== version || disposed) return
-      if (!window.amadeus) return
-      const [{ flushAllScopes, resetAllScopeDocs, invalidateVaultRestore, usePageStore }, { useDbStore }, { useDrawStore }, lifecycle] = await Promise.all([
-        import('../amadeus/store/pageStore'), import('../amadeus/store/dbStore'),
-        import('../amadeus/store/drawingStore'), import('../amadeus/unified/lifecycle'),
-      ])
-      await Promise.all([flushAllScopes(true), useDbStore.getState().flushAll(true), useDrawStore.getState().flushAll(true)])
-      if (request !== version) return // The host cancelled/timed out while saving.
-      cloudWasOpen = usePageStore.getState().vaultSide === 'cloud'
-      desktopOnlineWasOpen = !!usePageStore.getState().onlineVault
-      if (cloudWasOpen) {
-        lifecycle.retireAllUnifiedScopes()
-        resetAllScopeDocs()
-        invalidateVaultRestore() // 旧账号那趟在途的断网重开作废
-        usePageStore.setState({ vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
-      }
+      const current = usePageStore.getState()
+      if (current.vaultRoot !== previous.vaultRoot || current.onlineVault !== previous.onlineVault) throw new Error('vault-scope-changed')
+      prepared = { cloud: current.vaultSide === 'cloud', online: current.onlineVault ?? null }
     } catch (error) {
       if (request === version) release()
       throw error
     }
   })
-  const offChanged = window.tangu.onAuthChanged?.(() => {
+  const offChanged = window.tangu.onAuthChanged?.((info) => {
     const request = ++version
-    if (!cloudWasOpen) {
+    const saved = prepared
+    prepared = undefined
+    if (info.committed === false || (!saved?.cloud && info.committed !== true)) {
       void restoring.finally(() => { if (request === version) release() })
       return
     }
-    cloudWasOpen = false
-    const wasOnline = desktopOnlineWasOpen
-    desktopOnlineWasOpen = false
     restoring = restoring.then(async () => {
-      const { usePageStore } = await import('../amadeus/store/pageStore')
-      if (disposed) return
-      if (wasOnline) {
+      const { usePageStore, resetAllScopeDocs, invalidateVaultRestore } = await import('../amadeus/store/pageStore')
+      if (disposed || request !== version) return
+      const online = usePageStore.getState().onlineVault
+      if (online) {
         const { restoreDesktopOnlineAfterAccountChange } = await import('../amadeus/desktopOnlineVault')
-        await restoreDesktopOnlineAfterAccountChange()
-      } else await usePageStore.getState().restoreVault()
+        await restoreDesktopOnlineAfterAccountChange({ saved: saved?.online ?? undefined })
+      } else if (saved?.cloud) {
+        const { retireAllUnifiedScopes } = await import('../amadeus/unified/lifecycle')
+        retireAllUnifiedScopes()
+        resetAllScopeDocs()
+        invalidateVaultRestore()
+        usePageStore.setState({ vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
+        await usePageStore.getState().restoreVault()
+      } else return
       await usePageStore.getState().initVaultSide()
     }).catch((error) => console.error('[auth] Cannot restore vault after account change:', error))
       .finally(() => { if (request === version) release() })

@@ -12,9 +12,10 @@
 // 段 C:隔离账号和代发 IPC 桩,走真实转发壳、配置与界面,检查在线打开和回本机。
 // 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
-const electron = require('./lib/launch-electron.cjs')
+const selfCheck = process.argv.includes('--self-check-forwarding')
+const electron = selfCheck ? null : require('./lib/launch-electron.cjs')
 const DESK = path.join(__dirname, '..')
-const SHOTS = process.env.SHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'vaultmenu-shots-'))
+const SHOTS = selfCheck ? null : process.env.SHOT_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'vaultmenu-shots-'))
 const W = 1280, H = 820
 
 const put = (file, body) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, typeof body === 'string' ? body : JSON.stringify(body)) }
@@ -61,8 +62,26 @@ const SAVED_ONLINE = { kind: 'online', account: 'ab'.repeat(32), libraryId: 'vau
 async function segmentA() {
   console.log('— 段 A:盘上有 activeVault、不登录 → 回落本机库,插件数据按本机库')
   await withApp((A) => ({ lastVault: A, localVault: A, lastPage: '日记.md', activeVault: SAVED_ONLINE }), async ({ win, app, A, home, readCfg }) => {
-    const shell = await win.evaluate(() => ({ local: !!window.amadeusLocal, shell: !!window.amadeus && window.amadeus !== window.amadeusLocal, fwd: !!window.amadeusLocal && window.amadeus.listPages === window.amadeusLocal.listPages }))
-    check(shell.local && shell.shell && shell.fwd, 'A: window.amadeus 是转发壳,本机桥在 amadeusLocal、方法原样转发', JSON.stringify(shell))
+    const shell = await win.evaluate(() => ({ local: !!window.amadeusLocal, shell: !!window.amadeus && window.amadeus !== window.amadeusLocal }))
+    const probe = { folder: 'Probe', result: [{ path: 'Probe/Note.md', title: 'Note', fm: {} }] }
+    const target = await app.browserWindow(win)
+    await target.evaluate((w, fixture) => {
+      const wc = w.webContents
+      const calls = []
+      w.__vaultMenuForwardCalls = calls
+      wc.ipc.handle('vault:page-props', (_event, folder) => { calls.push(folder); return fixture })
+    }, probe.result)
+    let answer, calls
+    try { answer = await win.evaluate((folder) => window.amadeus.listPageProps(folder), probe.folder) }
+    finally {
+      calls = await target.evaluate((w) => {
+        w.webContents.ipc.removeHandler('vault:page-props')
+        const captured = w.__vaultMenuForwardCalls
+        delete w.__vaultMenuForwardCalls
+        return captured
+      })
+    }
+    check(shell.local && shell.shell && forwardingMatches(calls, answer, probe), 'A: 转发壳向本机桥传一次正确参数并返回原结果')
     // window.amadeus 这个键的属性跟 contextBridge 暴露的键一样(只读 / 删不掉 / 可枚举),换成壳以后插件改不了、删不掉它
     const keys = await win.evaluate(() => {
       const f = (k) => { const d = Object.getOwnPropertyDescriptor(window, k); return d ? { w: !!d.writable, c: !!d.configurable, e: !!d.enumerable } : null }
@@ -285,6 +304,10 @@ async function main() {
       const libraries = [cloud, bound, sameName, fallback]
       const relay = {
         'cloudvault:fetch': (_event, method, requestPath, init) => {
+          // Extend src/desktop/cloudVault/relay.ts clientOf accepts an omitted or valid client id.
+          if (init?.client !== undefined && (typeof init.client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(init.client) || /^desk-/i.test(init.client) || init.client.toLowerCase() === 'agent')) {
+            return { status: 0, json: null, headers: {}, accountGeneration: generation, error: 'bad_client' }
+          }
           if (method !== 'GET' && init.accountGeneration !== generation) return { status: 409, json: { code: 'ACCOUNT_CHANGED' }, headers: {}, accountGeneration: generation }
           const note = { id: 'page1', path: 'Welcome.md', kind: 'page', content: '# Online fixture\n', seq: 1, hash: 'fixture' }
           const body = requestPath === '/amadeus/libraries' ? { libraries }
@@ -381,6 +404,7 @@ async function main() {
 
     console.log('— 段 C:在线打开 → 说明条及底部状态 → 回本机')
     await settings.close()
+    await win.evaluate(() => { window.__vaultMenuOldMethod = window.amadeus.listPages })
     const requestsWithAuth = []
     win.on('request', (request) => { if (request.headers().authorization) requestsWithAuth.push(true) })
     await openMenu()
@@ -392,6 +416,11 @@ async function main() {
     check(readCfg().activeVault?.libraryId === 'cloud-notes' && readCfg().lastVault === A, 'C: 在线引用落盘，lastVault 仍指本机目录')
     check(await win.locator('[data-online-vault-notice]').getByRole('button', { name: '落盘到这台…' }).first().isEnabled(), 'C: 说明条可打开落盘对话框')
     check(await win.locator('button[title="共享 / 发布"]').count() === 0, 'C: 在线库隐藏分享入口')
+    check(await win.evaluate(async () => {
+      try { await window.__vaultMenuOldMethod(); return false }
+      catch (e) { return String(e?.message ?? e) === 'vault-scope-changed' }
+      finally { delete window.__vaultMenuOldMethod }
+    }), 'C: 切库后旧代次的方法调用被拒')
     await shotsFor('online')
     await openMenu()
     await win.getByRole('menuitemradio', { name: 'Amadeus', exact: true }).click()
@@ -408,4 +437,16 @@ async function main() {
   console.log(failed ? `\n${failed} 项没过` : '\n全部通过', '截图:', SHOTS)
   process.exit(failed ? 1 : 0)
 }
-main().catch((e) => { console.error(e); process.exit(1) })
+function forwardingMatches(calls, answer, probe) {
+  return Array.isArray(calls) && calls.length === 1 && calls[0] === probe.folder &&
+    JSON.stringify(answer) === JSON.stringify(probe.result)
+}
+if (selfCheck) {
+  const assert = require('node:assert/strict')
+  const probe = { folder: 'Probe', result: [{ path: 'Probe/Note.md' }] }
+  assert.equal(forwardingMatches(['Probe'], [{ path: 'Probe/Note.md' }], probe), true)
+  assert.equal(forwardingMatches(['Probe', 'Probe'], probe.result, probe), false)
+  assert.equal(forwardingMatches(['Other'], probe.result, probe), false)
+  assert.equal(forwardingMatches(['Probe'], [], probe), false)
+  console.log('ok   vault-menu forwarding assertions (4 checks)')
+} else main().catch((e) => { console.error(e); process.exit(1) })

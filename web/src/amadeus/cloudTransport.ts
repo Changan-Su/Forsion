@@ -22,7 +22,7 @@ export interface CloudEventSource {
 }
 
 export interface CloudTransport {
-  fetch(method: string, path: string, init: { query?: Record<string, string>; json?: unknown; clientId: string }): Promise<CloudRelayReply>
+  fetch(method: string, path: string, init: { query?: Record<string, string>; json?: unknown; clientId?: string }): Promise<CloudRelayReply>
   upload(path: string, parts: CloudFormPart[], clientId: string): Promise<CloudRelayReply>
   assetUrl(vaultId: string, ref: string): Promise<{ url: string; expiresAt: number }>
   events(vaultId: string): CloudEventSource

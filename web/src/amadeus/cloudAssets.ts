@@ -38,7 +38,7 @@ export function buildAssetUrl(ref: string, page?: string | null, lit?: string): 
   if (lit) params.set('lit', lit)
   if (state.assetGrant) {
     const grant = state.assetGrant()
-    if (!grant) return `${ONLINE_ASSET_PLACEHOLDER}${encodeURIComponent(ref)}`
+    if (!grant) return `${ONLINE_ASSET_PLACEHOLDER}?${params.toString()}`
     const url = new URL(grant)
     params.forEach((value, key) => url.searchParams.set(key, value))
     if (!p) url.searchParams.delete('page')
@@ -64,10 +64,12 @@ export function buildAssetUrl(ref: string, page?: string | null, lit?: string): 
  *      只在它折叠后确实等于 ref 时才认 —— 对不上的 lit 不是我们构建的,不许拿来写进正文。 */
 export function parseAssetUrl(url: string): string | null {
   if (!state || url.includes('#')) return null
-  if (state.assetGrant && url.startsWith(ONLINE_ASSET_PLACEHOLDER)) return decodeURIComponent(url.slice(ONLINE_ASSET_PLACEHOLDER.length))
   const q = url.indexOf('?')
-  if (q < 0 || !/^(https?:\/\/|\/)/.test(url)) return null
-  if (!url.slice(0, q).endsWith(`/amadeus/vaults/${encodeURIComponent(state.vaultId())}/asset`)) return null
+  if (q < 0) return null
+  const base = url.slice(0, q)
+  const placeholder = state.assetGrant && base === ONLINE_ASSET_PLACEHOLDER
+  if (!placeholder && (!/^(https?:\/\/|\/)/.test(base) ||
+      !base.endsWith(`/amadeus/vaults/${encodeURIComponent(state.vaultId())}/asset`))) return null
   const params = new URLSearchParams(url.slice(q + 1))
   let ref = params.get('ref') || null
   // 不带 page 的那种是补过前缀的库内路径(见 buildAssetUrl):换回视图路径;视图外的不认

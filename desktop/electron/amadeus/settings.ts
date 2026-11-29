@@ -77,6 +77,7 @@ interface StoredConfig extends Omit<AmadeusConfig, 'cloudAccountId'> {
 let cache: StoredConfig | null = null
 let loading: Promise<StoredConfig> | null = null
 let writes: Promise<void> = Promise.resolve()
+let selectionVersion = 0
 /** 宽松读的缓存来自一次读失败(不是 ENOENT,缓存成了 {})。标着的时候每次读都重读一次盘,读得出就换上、清掉;
  *  普通写拿不到读得出的底稿就抛、不写(writeBase)。给旧引擎的遮罩用(contentSyncHost.readMaskedAmadeusConfig):读失败 ≠ 什么都没配。 */
 let looseLoadFailed = false
@@ -385,6 +386,7 @@ async function persistConfig(snapshot: Partial<AmadeusConfig>, accountId: string
   await fs.writeFile(tmp, JSON.stringify(next, null, 2), 'utf8')
   await fs.rename(tmp, file)
   commitCache(next)
+  if (drop || mode === 'drop' || (mode === 'auto' && !sameLastVault(next.lastVault, stored.lastVault))) selectionVersion++
   return drop
 }
 
@@ -666,12 +668,31 @@ export async function readVaultMenuRegistry(): Promise<{ config: StoredConfig; d
 
 /** 当前打开的在线库(只认形状,不核账号:账号由调用方比)。没有 = null;配置读不了、或这一项形状不对 → 抛(读失败 ≠ 本机库)。 */
 export async function readActiveVault(): Promise<OnlineVaultRef | null> {
-  await writes // 排在已提交的写后面
-  const raw = (await storedConfigStrict()).activeVault
+  return (await readActiveVaultSelection()).ref
+}
+
+function readSelectedRef(raw: unknown): OnlineVaultRef | null {
   if (raw === undefined || raw === null) return null
   const ref = parseOnlineVaultRef(raw)
   if (!ref) throw new Error('active-vault-malformed')
   return ref
+}
+
+export function readActiveVaultSelection(): Promise<{ ref: OnlineVaultRef | null; selectionVersion: number }> {
+  const read = writes.then(async () => ({ ref: readSelectedRef((await storedConfigStrict()).activeVault), selectionVersion }))
+  writes = read.then(() => {}, () => {})
+  return read
+}
+
+/** Confirm an already-persisted selection on the same queue as explicit local and online switches. */
+export function confirmActiveVaultSelection(ref: OnlineVaultRef, version: number, accept: () => void): Promise<void> {
+  const work = writes.then(async () => {
+    const saved = readSelectedRef((await storedConfigStrict()).activeVault)
+    if (version !== selectionVersion || !isDeepStrictEqual(saved, ref)) throw new Error('vault-scope-changed')
+    accept()
+  })
+  writes = work.catch(() => {})
+  return work
 }
 
 /** 写 / 清当前在线库。和其他写同一条队列、以盘上的为底(严格读,读不了就抛、不写)。
@@ -686,6 +707,7 @@ export function writeActiveVault(next: OnlineVaultRef | null, assert?: () => voi
     if (ref) out.activeVault = ref
     else delete out.activeVault
     await writeStored(out)
+    selectionVersion++
   })
   writes = work.catch(() => {})
   return work
@@ -739,6 +761,7 @@ export function migrateMirrorActiveVault(
   mirrorDir: (accountId: string) => string,
   isManaged: (root: string) => boolean,
   assertCurrent?: () => void,
+  migrated?: (version: number) => void,
 ): Promise<OnlineVaultRef | null> {
   const work = writes.then(async () => {
     if (!accountId) return null
@@ -767,8 +790,32 @@ export function migrateMirrorActiveVault(
       assertCurrent?.()
       return true
     })
+    selectionVersion++
+    migrated?.(selectionVersion)
     return ref
   })
   writes = work.then(() => {}, () => {})
+  return work
+}
+
+
+/** Explicit shared-note handoff to an existing mirror. Retirement and selection share the config queue. */
+export function selectLegacyMirror(accountId: string, root: string, isManaged: (root: string) => boolean): Promise<void> {
+  const work = writes.then(async () => {
+    await settleLoading()
+    const disk = await storedConfigStrict()
+    if (!validVaultRegistry(disk)) throw new Error('amadeus-config-malformed')
+    const own = storedOwnership(strictCloudAccounts(disk)[cloudAccountNamespace(accountId)])
+    if (own?.mirrorRetired || !(await fs.stat(root)).isDirectory()) throw new Error('legacy-mirror-unavailable')
+    const next = { ...disk, lastVault: root }
+    if (disk.lastVault && !isManaged(disk.lastVault)) next.localVault = disk.lastVault
+    delete next.activeVault
+    await replaceStored(next, () => {
+      if (currentCloudAccountId() !== accountId) throw new Error('account_changed')
+      return true
+    })
+    selectionVersion++
+  })
+  writes = work.catch(() => {})
   return work
 }

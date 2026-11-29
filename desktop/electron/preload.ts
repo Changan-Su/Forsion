@@ -338,7 +338,7 @@ const api = {
     return () => ipcRenderer.removeListener('auth:device', listener)
   },
   /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源都会触发)→ 刷新账号卡/重连。 */
-  onAuthChanged: (cb: (info: { loggedIn: boolean }) => void): (() => void) => {
+  onAuthChanged: (cb: (info: { loggedIn: boolean; committed?: boolean }) => void): (() => void) => {
     const listener = (_e: unknown, info: { loggedIn: boolean }): void => cb(info)
     ipcRenderer.on('auth:changed', listener)
     return () => ipcRenderer.removeListener('auth:changed', listener)
