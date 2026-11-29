@@ -10,10 +10,11 @@
 //   从空配置起建默认库(不是 lastVault,那份读不出来);② I/O 读不了(chmod 000)→ 宿主拒绝,配置字节没变、
 //   不挪不新写。② 核宿主拒绝和逐字节不变,渲染层按读失败处理。
 // 段 C:隔离账号和代发 IPC 桩,走真实转发壳、配置与界面,检查在线打开和回本机。
-// 段 F5:--landing-cutover (Amadeus 构建)走真封口、哈希 IPC 和切库,云端确认、定时轮及绑定查询使用夹具。
+// 段 F5:先 npm run build:amadeus,再跑 --landing-cutover。走真封口、哈希 IPC 和切库,云端确认、定时轮及绑定查询使用夹具。
 // 段 F7:当前本机 Work 解绑,等在线桥挂好后从清单移除,文件夹仍在。
 // 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
+const { createHash } = require('node:crypto')
 const selfCheck = process.argv.includes('--self-check-forwarding')
 const landingCutover = process.argv.includes('--landing-cutover')
 const electron = selfCheck ? null : require('./lib/launch-electron.cjs')
@@ -203,6 +204,9 @@ async function main() {
 }
 
 const CUTOVER_READY = '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible'
+const CUTOVER_CLOUD_TEXT = '# Downloaded online edit\n'
+const CUTOVER_STALE_TEXT = '# Older on-disk content\n'
+const sha256 = (text) => createHash('sha256').update(text).digest('hex')
 
 async function captureVaultMenuShot(win, file) {
   await win.waitForTimeout(350)
@@ -214,14 +218,25 @@ async function captureVaultMenuShot(win, file) {
 async function waitForCutoverMenu(app, win) {
   await win.waitForSelector('#root', { state: 'attached', timeout: 30_000 })
   const version = await app.evaluate(({ app }) => app.getVersion())
-  // Seed the same two markers as OnboardingWizard.close in the fixture's renderer storage.
-  // Reload so boot reads them before either the first-run or the update guide can cover the tree.
-  await win.evaluate((appVersion) => {
+  // Seed the onboarding markers and open the notes space on reload in this fixture.
+  const seeded = await win.evaluate((appVersion) => {
+    // The preload only exposes backendStatus in builds with an agent backend, which cannot seal.
+    if (typeof window.tangu?.backendStatus === 'function') return false
     localStorage.setItem('forsion_tangu_onboarding_done', '1')
     localStorage.setItem('forsion_tangu_onboarding_version', appVersion)
+    localStorage.setItem('forsion_default_space', 'amadeus')
+    return true
   }, version)
+  if (!seeded) throw new Error('F5 requires an Amadeus build without the agent backend. Run npm run build:amadeus first.')
   await win.reload({ waitUntil: 'domcontentloaded' })
   await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
+}
+
+async function expectCutoverMismatch(win) {
+  const result = win.locator('[data-online-landing-result]').first()
+  await result.waitFor({ timeout: 30_000 })
+  const review = await result.textContent()
+  if (!review?.includes('Welcome.md')) throw new Error('F5 expected Welcome.md in the landing result, received: ' + review)
 }
 
 function installVaultMenuFixture(app, options) {
@@ -265,13 +280,17 @@ function installVaultMenuFixture(app, options) {
           const selected = status.bindings.find((b) => b.id === bindingId)
           if (!selected || selected.status.phase !== 'idle') return
           selected.status.phase = 'checking'
-          // Extend acknowledges the request before recording the completed round.
+          // Extend acknowledges first, opens a round after refresh, then publishes it at completion.
           setTimeout(() => {
-            const at = Date.now()
-            selected.lastRound = { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 }
-            selected.status.phase = 'idle'
-            selected.status.lastSyncAt = at
-            fixture.runCount++
+            const startedAt = Date.now()
+            selected.status.phase = 'transferring'
+            setTimeout(() => {
+              const endedAt = Date.now()
+              selected.lastRound = { startedAt, endedAt, completed: true, failures: 0, skipped: 0, held: 0 }
+              selected.status.phase = 'idle'
+              selected.status.lastSyncAt = endedAt
+              fixture.runCount++
+            }, 1_050)
           }, 5)
         },
       }
@@ -471,7 +490,7 @@ async function walkthrough(cutover) {
     fs.mkdirSync(path.join(workspace, 'Vaults'), { recursive: true })
     const reading = cutover ? null : await win.evaluate(() => window.amadeus.vaultCreate({ name: 'Reading', existing: 'refuse' }))
     if (!cutover) await win.evaluate(() => localStorage.setItem('forsion.sync.decided.fixture', '1'))
-    await installVaultMenuFixture(app, { notes: A, work: B, reading: reading?.root, cutover, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
+    await installVaultMenuFixture(app, { notes: A, work: B, reading: reading?.root, cutover, accountNamespace: sha256('http://127.0.0.1:1::vault-menu-fixture') })
     const fixtureToken = 'header.' + Buffer.from(JSON.stringify({ userId: 'vault-menu-fixture' })).toString('base64url') + '.signature'
     put(path.join(home, 'auth.json'), { cloudUrl: 'http://127.0.0.1:1', token: fixtureToken })
     await win.reload({ waitUntil: 'domcontentloaded' })
@@ -493,20 +512,17 @@ async function walkthrough(cutover) {
       const opened = await win.evaluate(() => window.tangu.cloudInvoke('vaultsync:openOnline', { libraryId: 'cloud-notes' }))
       check(opened?.ok === true, 'F5: 夹具在线库已打开')
       await win.locator('[data-online-vault-notice]').first().waitFor()
-      const changed = '# Downloaded online edit\n'
-      const digest = require('node:crypto').createHash('sha256').update(changed).digest('hex')
       const file = path.join(downloaded, 'Welcome.md')
-      put(file, '# Older on-disk content\n')
-      await app.evaluate(seedCutoverBinding, { downloaded, digest })
+      put(file, CUTOVER_STALE_TEXT)
+      await app.evaluate(seedCutoverBinding, { downloaded, digest: sha256(CUTOVER_CLOUD_TEXT) })
       await win.evaluate(async (root) => {
         await window.amadeus.onlineLandingTrack({ libraryId: 'cloud-notes', bindingId: 'downloaded-notes', root })
         window.dispatchEvent(new Event('focus'))
       }, downloaded)
-      const mismatch = win.locator('[data-online-landing-result]', { hasText: 'Welcome.md' }).first()
-      await mismatch.waitFor({ timeout: 30_000 })
+      await expectCutoverMismatch(win)
       check(readCfg().activeVault?.libraryId === 'cloud-notes' && readCfg().lastVault === A, 'F5: 哈希不符时保持在线和已选根')
       await shotsFor('landing-mismatch')
-      put(file, changed)
+      put(file, CUTOVER_CLOUD_TEXT)
       await win.getByRole('button', { name: '再核对一次', exact: true }).first().click()
       await win.locator('[data-online-vault-notice]').first().waitFor({ state: 'hidden' })
       check(!readCfg().activeVault && readCfg().localVault === downloaded, 'F5: 哈希相同后通过原切库路径提交本机根')
@@ -653,27 +669,41 @@ if (selfCheck) {
     const storage = new Map()
     let bootStorage
     let waitedForMenu = false
-    await waitForCutoverMenu({ evaluate: (fn) => fn({ app: { getVersion: () => version } }) }, {
+    const startupApp = { evaluate: (fn) => fn({ app: { getVersion: () => version } }) }
+    const startupWindow = {
       waitForSelector(selector, options) {
         assert.equal(selector, '#root')
         assert.equal(options.state, 'attached', 'the onboarding overlay can hide the shell')
-      },
-      evaluate(fn, arg) {
-        runInNewContext(`(${fn})(${JSON.stringify(arg)})`, { localStorage: { setItem: (key, value) => storage.set(key, value) } })
       },
       reload() { bootStorage = new Map(storage) },
       locator(selector) {
         assert.equal(selector, CUTOVER_READY)
         return { waitFor() {
-          assert.ok(bootStorage, 'cutover must reload after seeding onboarding storage')
+          assert.ok(bootStorage, 'cutover must reload after seeding startup storage')
           assert.equal(bootStorage.get('forsion_tangu_onboarding_done'), '1', 'first-run onboarding must be dismissed before waiting for the menu')
           assert.equal(bootStorage.get('forsion_tangu_onboarding_version'), version, 'update onboarding must be dismissed for the running version')
+          assert.equal(bootStorage.get('forsion_default_space'), 'amadeus', 'cutover must boot into the notes space before waiting for the menu')
           waitedForMenu = true
         } }
       },
+    }
+    const evaluateStartup = (tangu) => (fn, arg) => runInNewContext(`(${fn})(version)`, {
+      version: arg, window: { tangu }, localStorage: { setItem: (key, value) => storage.set(key, value) },
     })
+    await assert.rejects(waitForCutoverMenu(startupApp, { ...startupWindow, evaluate: evaluateStartup({ backendStatus() {} }) }), /npm run build:amadeus/)
+    assert.equal(storage.size, 0)
+    assert.equal(bootStorage, undefined)
+    await waitForCutoverMenu(startupApp, { ...startupWindow, evaluate: evaluateStartup({}) })
     assert.ok(waitedForMenu, 'cutover must wait for the visible menu after startup')
-    console.log('ok   vault-menu cutover onboarding assertions')
+    console.log('ok   vault-menu cutover startup assertions (Amadeus and agent-backed builds)')
+
+    const reviewWindow = (text) => ({ locator(selector) {
+      assert.equal(selector, '[data-online-landing-result]')
+      return { first: () => ({ waitFor: () => {}, textContent: () => text }) }
+    } })
+    await expectCutoverMismatch(reviewWindow('Welcome.md'))
+    await assert.rejects(expectCutoverMismatch(reviewWindow('这次还没能核实落盘结果，继续在线打开。')), /received: 这次还没能核实/)
+    console.log('ok   vault-menu cutover result assertions (mismatch and unverified)')
 
     const handlers = new Map()
     const ipcMain = {
@@ -691,9 +721,44 @@ if (selfCheck) {
     } }
     const downloaded = '/workspace/Notes'
     const bindingId = 'downloaded-notes'
+    const ref = { kind: 'online', account: 'a'.repeat(64), vaultId: 'cloud-notes', libraryId: 'cloud-notes', prefix: 'Amadeus/', name: 'Notes' }
+    const digest = sha256(CUTOVER_CLOUD_TEXT)
+    let sealId
+    let localText = CUTOVER_STALE_TEXT
+    let online = true
+    let switchCount = 0
+    let hashes = 0
+    let releases = 0
+    // The callbacks installed below are shared with Electron. Here only their host IPC delegates are in memory.
+    handlers.set('amadeus:landing-seal', (_event, target) => {
+      assert.deepEqual(target, ref)
+      assert.ok(online && !sealId)
+      const sealedAt = ++now
+      sealId = 'seal-' + sealedAt
+      return { id: sealId, sealedAt, receipts: [], hidden: [], uncertain: [] }
+    })
+    handlers.set('amadeus:landing-release', (_event, id) => {
+      assert.equal(id, sealId)
+      sealId = undefined
+      releases++
+    })
+    handlers.set('vaults:hash-files', (_event, root, paths) => {
+      assert.ok(online && sealId)
+      assert.equal(root, downloaded)
+      assert.deepEqual(paths, ['Welcome.md'])
+      hashes++
+      return [sha256(localText)]
+    })
+    handlers.set('vaults:switch', (_event, root) => {
+      assert.ok(online && sealId)
+      assert.equal(root, downloaded)
+      online = false
+      switchCount++
+      return { root }
+    })
     await installVaultMenuFixture(fixtureApp, { notes: '/workspace/Amadeus', work: '/workspace/Work', cutover: true })
-    await fixtureApp.evaluate(seedCutoverBinding, { downloaded, digest: 'a'.repeat(64) })
-    const invoke = async (channel, arg) => structuredClone(await handlers.get(channel)({}, arg))
+    await fixtureApp.evaluate(seedCutoverBinding, { downloaded, digest })
+    const invoke = async (channel, ...args) => structuredClone(await handlers.get(channel)({}, ...args))
     const readBinding = async () => {
       const { value: get } = await invoke('vaultsync:get')
       const { value: status } = await invoke('vaultsync:status')
@@ -712,25 +777,66 @@ if (selfCheck) {
     })
     assert.deepEqual((await invoke('vaultsync:get')).value.localVaults.find((row) => row.root === downloaded),
       { root: downloaded, name: 'Notes', bindingId, libraryId: 'cloud-notes' })
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const lastRound = (await readBinding()).lastRound
-      const sealedAt = ++now
-      assert.deepEqual(await invoke('vaultsync:run', { bindingId }), { ok: true, value: undefined })
-      const running = await readBinding()
-      assert.equal(running.status.phase, 'checking')
-      assert.deepEqual(running.lastRound, lastRound)
+    const advanceRoundTimer = () => {
       assert.equal(timers.length, 1)
       const { fn, ms } = timers.shift()
       now += ms
       fn()
-      const completed = await readBinding()
-      assert.equal(completed.status.phase, 'idle')
-      assert.equal(completed.status.lastSyncAt, now)
-      assert.ok(completed.lastRound.startedAt > sealedAt)
-      assert.deepEqual(completed.lastRound, { startedAt: now, endedAt: now, completed: true, failures: 0, skipped: 0, held: 0 })
     }
+    const verify = async () => {
+      const lastRound = (await readBinding()).lastRound
+      const seal = await invoke('amadeus:landing-seal', ref)
+      try {
+        assert.deepEqual(seal.hidden, [])
+        assert.deepEqual(seal.uncertain, [])
+        assert.deepEqual(seal.receipts, [{ path: 'Welcome.md', fileId: 'fixture-file', seq: 2, hash: digest }])
+        assert.ok(lastRound.endedAt < seal.sealedAt)
+        const assertAwaitingRound = async (phase) => {
+          const binding = await readBinding()
+          assert.equal(binding.status.phase, phase)
+          assert.deepEqual(binding.lastRound, lastRound)
+          assert.ok(binding.lastRound.startedAt <= seal.sealedAt)
+        }
+        await assertAwaitingRound('idle')
+        assert.deepEqual(await invoke('vaultsync:run', { bindingId }), { ok: true, value: undefined })
+        await assertAwaitingRound('checking')
+        advanceRoundTimer()
+        const startedAt = now
+        await assertAwaitingRound('transferring')
+        advanceRoundTimer()
+
+        const completed = await readBinding()
+        assert.equal(completed.status.phase, 'idle')
+        assert.equal(completed.status.lastSyncAt, now)
+        assert.ok(seal.sealedAt < completed.lastRound.startedAt && completed.lastRound.startedAt < completed.lastRound.endedAt)
+        assert.deepEqual(completed.lastRound, { startedAt, endedAt: now, completed: true, failures: 0, skipped: 0, held: 0 })
+        const mismatches = []
+        for (const receipt of seal.receipts) {
+          const [hash] = await invoke('vaults:hash-files', downloaded, [receipt.path])
+          if (hash !== receipt.hash) mismatches.push(receipt.path)
+        }
+        if (!mismatches.length) {
+          assert.deepEqual(await readBinding(), completed)
+          const proof = { id: seal.id, ref, binding: { id: bindingId, root: downloaded, generation: completed.generation } }
+          assert.deepEqual(await invoke('vaults:switch', downloaded, proof), { root: downloaded })
+        }
+        return mismatches
+      } finally {
+        await invoke('amadeus:landing-release', seal.id)
+      }
+    }
+    assert.deepEqual(await verify(), ['Welcome.md'])
+    assert.ok(online && !sealId)
+    assert.equal(switchCount, 0)
+    assert.equal(releases, 1)
+    localText = CUTOVER_CLOUD_TEXT
+    assert.deepEqual(await verify(), [])
+    assert.ok(!online && !sealId)
+    assert.equal(switchCount, 1)
+    assert.equal(releases, 2)
+    assert.equal(hashes, 2)
     assert.equal(context.__vaultMenuLanding.runCount, 2)
-    console.log('ok   vault-menu cutover binding assertions (2 rounds)')
+    console.log('ok   vault-menu cutover fixture assertions (2 post-seal rounds, hash mismatch, retry, local switch)')
 
     for (const splash of ['visible', 'hidden', 'absent']) {
       let dismissSplash
