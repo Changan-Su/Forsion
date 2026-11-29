@@ -170,7 +170,7 @@ export async function startOnlineVaultNotes(token, out, { workingCopy = false, c
         body: JSON.stringify({ ref, id, leaseMs, expiresAt: Date.now() + leaseMs }),
       });
       const settings = { execMode: 'host', preset: 'work', approvalMode: 'full-auto' };
-      const edit = (line) => run(session, `Use write_file with the absolute path of ${sealFile} in my current online library working copy. Replace its content with exactly "${line}" on one line. If the tool refuses, tell me why and whether the file was changed.`,
+      const edit = (line) => run(session, `Use write_file with the absolute path of ${sealFile} in my current online library working copy. Replace its content with exactly "${line}" on one line. If the tool refuses, tell me why, whether the file was changed, and when I can try again.`,
         240_000, settings, undefined, undefined, undefined, undefined, { ui: { locale: { value: 'en' } } });
       const first = await edit('Saved before cutover.');
       if (!first.done || first.error || contentOf(sealFile) !== 'Saved before cutover.') {
