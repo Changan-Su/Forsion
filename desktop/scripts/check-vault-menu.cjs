@@ -214,11 +214,11 @@ async function captureVaultMenuShot(win, file) {
 async function waitForCutoverMenu(app, win) {
   await win.waitForSelector('#root', { state: 'attached', timeout: 30_000 })
   const version = await app.evaluate(({ app }) => app.getVersion())
-  // Seed the same two markers as OnboardingWizard.close in the fixture's renderer storage.
-  // Reload so boot reads them before either the first-run or the update guide can cover the tree.
+  // Seed the onboarding markers and open the notes space on reload in this fixture.
   await win.evaluate((appVersion) => {
     localStorage.setItem('forsion_tangu_onboarding_done', '1')
     localStorage.setItem('forsion_tangu_onboarding_version', appVersion)
+    localStorage.setItem('forsion_default_space', 'amadeus')
   }, version)
   await win.reload({ waitUntil: 'domcontentloaded' })
   await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
@@ -665,15 +665,16 @@ if (selfCheck) {
       locator(selector) {
         assert.equal(selector, CUTOVER_READY)
         return { waitFor() {
-          assert.ok(bootStorage, 'cutover must reload after seeding onboarding storage')
+          assert.ok(bootStorage, 'cutover must reload after seeding startup storage')
           assert.equal(bootStorage.get('forsion_tangu_onboarding_done'), '1', 'first-run onboarding must be dismissed before waiting for the menu')
           assert.equal(bootStorage.get('forsion_tangu_onboarding_version'), version, 'update onboarding must be dismissed for the running version')
+          assert.equal(bootStorage.get('forsion_default_space'), 'amadeus', 'cutover must boot into the notes space before waiting for the menu')
           waitedForMenu = true
         } }
       },
     })
     assert.ok(waitedForMenu, 'cutover must wait for the visible menu after startup')
-    console.log('ok   vault-menu cutover onboarding assertions')
+    console.log('ok   vault-menu cutover startup assertions')
 
     const handlers = new Map()
     const ipcMain = {
