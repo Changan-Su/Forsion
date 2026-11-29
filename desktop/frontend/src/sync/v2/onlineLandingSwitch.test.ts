@@ -144,6 +144,82 @@ it('F5 retries an acknowledged request that reached Extend while it was resolvin
   expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
 })
 
+it('F5 declines a retry before sealing when the local root has disappeared', async () => {
+  mockExtendRun()
+  fake.get.mockResolvedValue({ ok: true, value: status({
+    ...base, lastRound: null, status: { ...base.status, phase: 'error', reason: 'root_missing' },
+  }) })
+  useOnlineLanding.setState({ progress: { ref, id: base.id, root, checking: false,
+    result: { ready: false, mismatches: ['Note.md'], hidden: [] },
+  } })
+
+  retryOnlineLanding()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.seal).not.toHaveBeenCalled()
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden: [] } })
+})
+
+it.each([
+  ['error', 'root_missing'],
+  ['error', 'root_renamed'],
+  ['error', 'double_engine'],
+  ['error', 'vault_moved_duplicate'],
+  ['checking', 'vault_moving'],
+  ['checking', 'move_in_progress'],
+  ['paused', 'cloud_deleted'],
+])('F5 releases immediately when a sealed binding reports %s / %s', async (phase, reason) => {
+  mockExtendRun()
+  fake.get.mockResolvedValueOnce({ ok: true, value: status(beforeSeal) }).mockResolvedValue({ ok: true, value: {
+    mode: 'full', bindings: [{ ...base, lastRound: null, status: { ...base.status, phase, reason } }],
+  } })
+
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden: [] } })
+})
+
+it.each(['fetch failed', 'default_scope_unavailable'] as const)('F5 still requests a round after a recoverable engine error (%s)', async (error) => {
+  mockExtendRun()
+  fake.get.mockResolvedValueOnce({ ok: true, value: status(beforeSeal) }).mockResolvedValueOnce({ ok: true, value: {
+    mode: 'full', bindings: [{ ...beforeSeal, status: { ...base.status, phase: 'error', error,
+      ...(error === 'default_scope_unavailable' ? { reason: error } : {}),
+    } }],
+  } })
+
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(4_500)
+  expect(fake.run).toHaveBeenCalledExactlyOnceWith(base.id)
+  expect(fake.switchVault).toHaveBeenCalledOnce()
+})
+
+it.each([
+  { title: 'hidden paths', hidden: ['.cache/state'], uncertain: [] },
+  { title: 'uncertain writes', hidden: [], uncertain: ['Note.md'] },
+])('F5 releases immediately when the seal reports $title', async ({ hidden, uncertain }) => {
+  mockExtendRun()
+  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden, uncertain })
+
+  trackOnlineDownload(ref, base.id, root)
+  await vi.advanceTimersByTimeAsync(0)
+  expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
+  expect(fake.unlock).toHaveBeenCalledOnce()
+  expect(fake.get).toHaveBeenCalledOnce()
+  expect(fake.run).not.toHaveBeenCalled()
+  expect(fake.hash).not.toHaveBeenCalled()
+  expect(fake.switchFromOnline).not.toHaveBeenCalled()
+  expect(fake.page.getState().onlineVault).toBe(ref)
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, mismatches: [], hidden } })
+})
+
 it.each(['closed', 'paused'] as const)('F5 releases the seal without cutting over if Extend stays %s', async (state) => {
   mockExtendRun({ resolving: false, closed: false, paused: false, [state]: true })
   trackOnlineDownload(ref, base.id, root)
@@ -182,14 +258,13 @@ it.each([
 
 it('F5 releases on timeout and ignores a late binding read', async () => {
   mockExtendRun()
-  fake.seal.mockResolvedValue({ id: 'seal', sealedAt: 100, receipts: [], hidden: ['.cache/state'], uncertain: [] })
   let reply!: (value: unknown) => void
   fake.get.mockResolvedValueOnce({ ok: true, value: status(beforeSeal) })
     .mockImplementationOnce(() => new Promise((resolve) => { reply = resolve }))
   trackOnlineDownload(ref, base.id, root)
   await vi.advanceTimersByTimeAsync(120_000)
   expect(fake.release).toHaveBeenCalledExactlyOnceWith('seal')
-  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, hidden: ['.cache/state'] } })
+  expect(useOnlineLanding.getState().progress).toMatchObject({ checking: false, result: { ready: false, hidden: [] } })
 
   reply({ ok: true, value: status(beforeSeal) })
   await vi.advanceTimersByTimeAsync(1_000)
