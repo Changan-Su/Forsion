@@ -2597,7 +2597,7 @@ html.dark .amx-cal-chip-ev.selected, html.dark .amx-cal-event.selected { --amx-e
   padding: 8px 12px;
   margin-block: 8px 16px;
   border-radius: var(--radius-md);
-  background: var(--surface-raised, var(--bg2));
+  background: var(--overlay-subtle);
   color: var(--text-2);
   font-size: var(--ui-font-meta);
 }
