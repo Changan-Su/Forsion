@@ -7,7 +7,7 @@
 //   经主窗能写、hostPath 给本机路径 —— 宿主判「在线」只认渲染层的报告,不看盘(负对照:宿主改成看盘 → 这几步红);
 //   之后切走再切回:activeVault 被清掉(切本机库同一次落盘清)。
 // 段 B(坏配置,按 H3 12b #954 的语义):① 内容坏(截断的 JSON)→ 原样挪成 <原文件名>.corrupt-<时间戳>、字节一字不差,
-//   从空配置起建默认库(不是 lastVault,那份读不出来);② I/O 读不了(chmod 000)→ 宿主拒绝,配置字节没变、
+//   从空配置起建默认库(不是 lastVault,那份读不出来);② I/O 读不了 → 宿主拒绝,配置字节没变、
 //   不挪不新写。② 核宿主拒绝和逐字节不变,渲染层按读失败处理。
 // 段 C:隔离账号和代发 IPC 桩,走真实转发壳、配置与界面,检查在线打开和回本机。
 // 段 F5:先 npm run build:amadeus,再跑 --landing-cutover。走真封口、哈希 IPC 和切库,云端确认、定时轮及绑定查询使用夹具。
@@ -15,6 +15,7 @@
 // 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
 const { createHash } = require('node:crypto')
+const { execFileSync } = require('node:child_process')
 const selfCheck = process.argv.includes('--self-check-forwarding')
 const landingCutover = process.argv.includes('--landing-cutover')
 const electron = selfCheck ? null : require('./lib/launch-electron.cjs')
@@ -175,19 +176,38 @@ async function segmentB() {
 
   console.log('— 段 B②:配置 I/O 读不了 → 宿主拒绝,不挪不写')
   const seeded = JSON.stringify({ lastVault: '/tmp/forsion-vaultmenu-unreadable', localVault: '/tmp/forsion-vaultmenu-unreadable' })
+  const sid = process.platform === 'win32'
+    ? execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }).match(/\bS-1-[\d-]+\b/)?.[0] : null
+  if (process.platform === 'win32' && !sid) throw new Error('Could not determine the Windows test account SID')
+  const protect = (file, deny) => {
+    if (sid) execFileSync('icacls.exe', [file, deny ? '/deny' : '/remove:d', deny ? `*${sid}:(RD)` : `*${sid}`])
+    else fs.chmodSync(file, deny ? 0o000 : 0o600)
+  }
   let before = []
   await withApp(() => seeded, async ({ win, cfgFiles }) => {
     const r = await win.evaluate(() => (window.amadeus?.restoreVault ? window.amadeus.restoreVault(true).then(() => 'ok', (e) => String(e?.message ?? e)) : 'no-bridge'))
     check(/amadeus-config-unreadable|EACCES|permission/i.test(String(r)), 'B②: restoreVault 拒绝(读不了配置)', String(r))
-    for (const f of cfgFiles) fs.chmodSync(f, 0o600)
+    for (const f of cfgFiles) protect(f, false)
     const after = cfgFiles.map((f) => fs.readFileSync(f, 'utf8'))
     check(after.every((body, i) => body === before[i]), 'B②: 四份配置逐字节没变(没被盖)')
     const stray = cfgFiles.flatMap((f) => fs.readdirSync(path.dirname(f)).filter((n) => n.startsWith(`${path.basename(f)}.corrupt-`)))
     check(stray.length === 0, 'B②: 读不了的不当内容坏了挪走', JSON.stringify(stray))
   }, {
     noTree: true,
-    prep: (files) => { before = files.map((f) => fs.readFileSync(f, 'utf8')); for (const f of files) fs.chmodSync(f, 0o000) },
-    cleanup: (files) => { for (const f of files) { try { fs.chmodSync(f, 0o600) } catch {} } },
+    prep: (files) => {
+      before = files.map((f) => fs.readFileSync(f, 'utf8'))
+      for (const f of files) {
+        protect(f, true)
+        if (sid) {
+          require('node:assert/strict').throws(() => fs.readFileSync(f), { code: /^(EACCES|EPERM)$/ })
+          // A bad implementation must still be capable of moving the original aside.
+          const probe = `${f}.acl-probe`
+          fs.renameSync(f, probe)
+          fs.renameSync(probe, f)
+        }
+      }
+    },
+    cleanup: (files) => { for (const f of files) { try { protect(f, false) } catch {} } },
   })
 }
 

@@ -54,12 +54,15 @@ it.skipIf(process.platform !== 'darwin')('G4c review 8 prepares a write-only den
   expect(state.track).toHaveBeenCalledTimes(2);
 });
 
+const backend = hostSandboxBackend();
 let native = false;
 if (process.platform === 'darwin' && existsSync('/usr/bin/sandbox-exec')) {
   try {
     execFileSync('/usr/bin/sandbox-exec', ['-p', '(version 1) (allow default)', '--', '/usr/bin/true'], { stdio: 'ignore' });
     native = true;
   } catch { /* The surrounding sandbox may disallow sandbox_apply. */ }
+} else if (process.platform === 'linux' && backend.executable) {
+  native = spawnSync(backend.executable, ['--unshare-all', '--share-net', '--ro-bind', '/', '/', '--', '/usr/bin/true']).status === 0;
 }
 
 it.skipIf(!native)('G4c review 8 native sandbox allows a quoted read and denies parent-relative mutation', () => {
@@ -73,4 +76,17 @@ it.skipIf(!native)('G4c review 8 native sandbox allows a quoted read and denies 
   expect(run(dir, 'echo changed > "Work/Meeting Notes.md"').status).not.toBe(0);
   expect(readFileSync(file, 'utf8')).toBe('original');
   expect(run(project, 'echo saved > output.txt').status).toBe(0);
+});
+
+it.skipIf(process.platform !== 'linux' || !native)('an overlapping workspace stays read-only during cutover while an independent grant stays writable', () => {
+  const { dir, protectedRoot, project } = fixture();
+  const run = (shell: string, roots: string[]) => {
+    const cmd = prepareHostCommand({ cwd: dir, extraRoots: [project] }, ['/bin/sh', '-c', shell], roots);
+    try { return spawnSync(cmd.file, cmd.args, { ...cmd.options, encoding: 'utf8' } as any); }
+    finally { cmd.cleanup(); }
+  };
+  expect(run('echo blocked > workspace.txt', [protectedRoot]).status).not.toBe(0);
+  expect(run('echo allowed > Project/output.txt', [protectedRoot]).status).toBe(0);
+  expect(run('echo saved > workspace.txt', []).status).toBe(0);
+  expect(readFileSync(path.join(dir, 'workspace.txt'), 'utf8').trim()).toBe('saved');
 });

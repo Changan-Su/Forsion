@@ -57,14 +57,46 @@ const vaultWrites = new Map<string, Promise<unknown>>();
 
 const lockHost = vaultHash(Buffer.from(hostname())).slice(0, 16);
 
+const isWindowsSharingViolation = (error: unknown): boolean =>
+  process.platform === 'win32' && ['EACCES', 'EBUSY', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+
+class LockInUseError extends Error {
+  readonly code = 'EEXIST';
+}
+
+/** Retry the original operation while a Windows reader briefly holds the path. */
+async function retryWindowsSharingViolation(operation: () => Promise<void>): Promise<void> {
+  const delays = [20, 50, 100, 200];
+  for (let attempt = 0; ; attempt++) {
+    try { await operation(); return; }
+    catch (error) {
+      if (!isWindowsSharingViolation(error) || attempt >= delays.length) throw error;
+      await delay(delays[attempt]);
+    }
+  }
+}
+
 async function lockFile(file: string) {
   const staged = await fs.mkdtemp(`${file}.stage-`);
   const owner = `${lockHost}-${process.pid}-${randomUUID()}`;
+  const busy = new LockInUseError('The Amadeus working copy lock is in use');
+  // POSIX can return EPERM when another user owns the destination in a sticky directory.
+  const mayBeOccupied = (error: unknown): boolean => isWindowsSharingViolation(error) ||
+    ['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EPERM'].includes((error as NodeJS.ErrnoException)?.code ?? '');
+  const readOwners = async (): Promise<string[] | null> => {
+    try {
+      const stat = await statIfPresent(file);
+      if (!stat) return [];
+      return stat.isDirectory() ? await fs.readdir(file) : null;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : null;
+    }
+  };
   const removeOwner = async (name: string) => {
     // Only the caller that unlinks this unique owner may remove the empty
     // directory. A concurrent acquisition installs a nonempty directory.
     await fs.unlink(path.join(file, name));
-    await fs.rmdir(file).catch((error: NodeJS.ErrnoException) => {
+    await retryWindowsSharingViolation(() => fs.rmdir(file)).catch((error: NodeJS.ErrnoException) => {
       if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(error.code ?? '')) throw error;
     });
   };
@@ -72,10 +104,9 @@ async function lockFile(file: string) {
     await fs.writeFile(path.join(staged, owner), '', { flag: 'wx', mode: 0o600 });
     try { await fs.rename(staged, file); }
     catch (error) {
-      if (!['EEXIST', 'ENOTEMPTY', 'ENOTDIR', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      const busy = Object.assign(new Error('The Amadeus working copy lock is in use'), { code: 'EEXIST' });
-      if (!(await statIfPresent(file))?.isDirectory()) throw busy;
-      const entries = await fs.readdir(file);
+      if (!mayBeOccupied(error)) throw error;
+      const entries = await readOwners();
+      if (!entries) throw error;
       if (entries.length) {
         const match = entries.length === 1 && entries[0].match(/^([a-f0-9]{16})-([1-9]\d*)-[a-f0-9-]{36}$/);
         if (!match || match[1] !== lockHost) throw busy;
@@ -87,7 +118,18 @@ async function lockFile(file: string) {
           if (race.code !== 'ENOENT') throw race;
         });
       }
-      await fs.rename(staged, file);
+      try { await retryWindowsSharingViolation(() => fs.rename(staged, file)); }
+      catch (race) {
+        if (mayBeOccupied(race)) {
+          const entries = await readOwners();
+          // POSIX rename can replace an empty directory. ENOTEMPTY/EEXIST
+          // establish contention even if the owner leaves before this probe.
+          const wasOccupied = process.platform !== 'win32' &&
+            ['ENOTEMPTY', 'EEXIST'].includes((race as NodeJS.ErrnoException).code ?? '');
+          if (entries && (entries.length || wasOccupied)) throw busy;
+        }
+        throw race;
+      }
     }
     return () => removeOwner(owner);
   } finally {
@@ -132,13 +174,16 @@ async function checkedPath(root: string, relative: string, createParents = false
   return file;
 }
 
-async function atomicWrite(file: string, bytes: Buffer | string, flush = false) {
+async function atomicWrite(file: string, bytes: Buffer | string,
+  { flush = false, retrySharing = true }: { flush?: boolean; retrySharing?: boolean } = {}) {
   const temp = path.join(path.dirname(file), `.vault-work-${randomUUID()}.tmp`);
   try {
     await fs.writeFile(temp, bytes, { flag: 'wx', mode: 0o600, flush });
-    await fs.rename(temp, file);
-  } finally {
-    await fs.rm(temp, { force: true });
+    if (retrySharing) await retryWindowsSharingViolation(() => fs.rename(temp, file));
+    else await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true }).catch(() => {});
+    throw error;
   }
 }
 
@@ -185,6 +230,7 @@ async function scan(root: string, signal?: AbortSignal, recheck = false) {
           if (!actual.isFile() || actual.nlink !== 1 || actual.ino !== stat.ino || actual.size !== stat.size) {
             throw new Error('The Amadeus working copy changed while scanning');
           }
+          signal?.throwIfAborted();
           const hash = createHash('sha256');
           for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk);
           const final = await fs.lstat(abs);
@@ -286,7 +332,7 @@ export class StoredAmadeusWork {
     if (path.basename(path.dirname(path.dirname(root))) !== manifest.account.slice(0, 8)) throw new Error('Invalid Amadeus copy account');
   }
 
-  save() { return atomicWrite(this.manifestFile, JSON.stringify(this.manifest), !!this.manifest.cleanup); }
+  save() { return atomicWrite(this.manifestFile, JSON.stringify(this.manifest), { flush: !!this.manifest.cleanup }); }
 
   async changes(signal?: AbortSignal): Promise<WorkSnapshot> {
     const files = await scan(this.root, signal);
@@ -342,8 +388,11 @@ export class StoredAmadeusWork {
         await this.save();
       } else {
         if (cleanup.phase === 'isolate') {
+          // The decision to purge comes from the scan above. After a sharing failure,
+          // keep the isolate marker so recovery checks the bytes again.
+          await atomicWrite(this.manifestFile, JSON.stringify({ ...this.manifest, cleanup: { ...cleanup, phase: 'purge' } }),
+            { flush: true, retrySharing: false });
           cleanup.phase = 'purge';
-          await this.save();
         }
         this.checkRemovalPaths();
         signal.throwIfAborted();
@@ -608,7 +657,7 @@ export class AmadeusWorkingCopy {
     await fs.mkdir(path.dirname(this.root), { recursive: true, mode: 0o700 });
     try { this.#unlock = await lockFile(`${this.root}.lock`); }
     catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error('The Amadeus working copy is already in use');
+      if (error instanceof LockInUseError) throw new Error('The Amadeus working copy is already in use');
       throw error;
     }
   }
@@ -696,7 +745,7 @@ export class AmadeusWorkingCopy {
         let unlock: () => Promise<void>;
         try { unlock = await lockFile(key); }
         catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || Date.now() >= deadline) throw error;
+          if (!(error instanceof LockInUseError) || Date.now() >= deadline) throw error;
           await delay(50, undefined, { signal: this.#signal });
           continue;
         }
@@ -807,8 +856,10 @@ export class AmadeusWorkingCopy {
         await atomicWrite(destination!, file.bytes);
         this.#rememberFile(rel, file);
       }
-      if (await statIfPresent(this.root)) throw new Error('The Amadeus working copy already exists');
-      await fs.rename(staging, this.root);
+      await retryWindowsSharingViolation(async () => {
+        if (await statIfPresent(this.root)) throw new Error('The Amadeus working copy already exists');
+        await fs.rename(staging, this.root);
+      });
       await this.#save();
     } catch (error) {
       this.#manifest = undefined;
