@@ -207,6 +207,7 @@ async function scan(root: string, signal?: AbortSignal, recheck = false) {
           if (!actual.isFile() || actual.nlink !== 1 || actual.ino !== stat.ino || actual.size !== stat.size) {
             throw new Error('The Amadeus working copy changed while scanning');
           }
+          signal?.throwIfAborted();
           const hash = createHash('sha256');
           for await (const chunk of handle.createReadStream({ autoClose: false, signal })) hash.update(chunk);
           const final = await fs.lstat(abs);

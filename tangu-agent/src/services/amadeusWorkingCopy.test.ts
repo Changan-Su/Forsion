@@ -312,6 +312,31 @@ it.skipIf(process.platform === 'win32')('runs the onlinevault file and command w
 });
 
 describe('Amadeus working copy', () => {
+  it('stops before opening a scan stream when cancellation arrives during file open', async () => {
+    const f = fixture();
+    f.set(own, 'Entry.md', 'online only');
+    const { vault } = await open();
+    const controller = new AbortController();
+    const copy = new AmadeusWorkingCopy(vault.ref, vault.notes.work!, 'session-1', controller.signal, [], undefined, workspaceStore);
+    copies.push(copy);
+    const openFile = fs.open;
+    const createReadStream = vi.fn(() => { throw new Error('Opened a stream after cancellation'); });
+    const spy = vi.spyOn(fs, 'open').mockImplementation(async (file, flags, mode) => {
+      const handle = await openFile(file, flags, mode);
+      if (file === path.join(copy.root, 'Entry.md')) {
+        handle.createReadStream = createReadStream;
+        controller.abort();
+      }
+      return handle;
+    });
+    try {
+      await expect(copy.prepare()).rejects.toMatchObject({ name: 'AbortError' });
+      expect(createReadStream).not.toHaveBeenCalled();
+      expect(await local(copy, 'Entry.md')).toBe('online only');
+      expect(f.mutations()).toEqual([]);
+    } finally { spy.mockRestore(); }
+  });
+
   it.skipIf(process.platform !== 'win32')('publishes a staged copy and releases its lock after transient Windows file sharing errors', async () => {
     const f = fixture();
     f.set(own, 'Entry.md', 'online only');
