@@ -176,18 +176,24 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
 }
 
 type LocalAction = (api: AmadeusApi) => Promise<VaultInfo | null>
-async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'expired' = 'strict', mirror?: true | string, expected?: OnlineVaultRef): Promise<string | null> {
+async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'expired' = 'strict', mirror?: true | string, expected?: OnlineVaultRef, signal?: AbortSignal): Promise<string | null> {
+  const canStart = () => !signal?.aborted && (!expected || current?.ref === expected)
+  if (!canStart()) return null
   const shell = getBridgeShell(window)!
   const local = shell.local
   const unlock = holdInteraction()
   let release: (() => void) | undefined
+  let abort!: () => void
+  const cancelled = signal && new Promise<void>((resolve) => { abort = resolve })
+  signal?.addEventListener('abort', abort, { once: true })
+  const beforeDispatch = (work: Promise<void>) => cancelled ? Promise.race([work, cancelled]) : work
   try {
-    if (expected && current?.ref !== expected) return null
-    if (flush === 'expired') await flushAllScopes(true, { retainOnlineDb: true })
-    else if (flush === 'strict') await flushAllScopes(true)
+    if (flush === 'expired') await beforeDispatch(flushAllScopes(true, { retainOnlineDb: true }))
+    else if (flush === 'strict') await beforeDispatch(flushAllScopes(true))
+    if (!canStart()) return null
     release = shell.hold()
-    await shell.drain()
-    if (expected && current?.ref !== expected) return null
+    await beforeDispatch(shell.drain())
+    if (!canStart()) return null
     const info = await action(local)
     if (!info) return null
     refreshDocuments()
@@ -203,13 +209,14 @@ async function installLocal(action: LocalAction, flush: 'strict' | 'saved' | 'ex
     await store().mountVault(info, mirror === true || mirror === info.root ? 'cloud' : 'local')
     return info.root
   } finally {
+    signal?.removeEventListener('abort', abort)
     release?.()
     unlock()
   }
 }
 
-export function switchFromOnline(action: LocalAction, expected?: OnlineVaultRef): Promise<string | null> {
-  return enqueue(() => installLocal(action, 'strict', undefined, expected))
+export function switchFromOnline(action: LocalAction, expected?: OnlineVaultRef, signal?: AbortSignal): Promise<string | null> {
+  return enqueue(() => installLocal(action, 'strict', undefined, expected, signal))
 }
 
 /** openOnline acknowledges persistence before the renderer finishes mounting the new tree. */

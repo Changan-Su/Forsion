@@ -119,6 +119,7 @@ export const vaultSync = {
   /** 只收缩范围直接改;有新加的部分回 preview_required(走汇总卡)。 */
   setScope: (bindingId: string, scope: BindingScope) => call<void>(CH.setScope, { bindingId, scope }),
   run: (bindingId?: string, reason?: 'focus') => call<void>(CH.run, { ...(bindingId ? { bindingId } : {}), ...(reason ? { reason } : {}) }),
+  runForOnlineLanding: (bindingId: string, landingSealId: string) => call<void>(CH.run, { bindingId, landingSealId }),
   resolve: (ref: HeldRef, action: HeldAction) => call<{ ok: true; recoveryEventId?: string }>(CH.resolve, { ref, action }),
   resolveAll: (bindingId: string, action: HeldAction, token: string) => call<VaultSyncResolveAllResult>(CH.resolveAll, { bindingId, action, token }),
   deletesConfirm: (bindingId: string, token: string) => call<void>(CH.deletesConfirm, { bindingId, token }),

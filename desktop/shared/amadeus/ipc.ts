@@ -1,4 +1,4 @@
-import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingWait } from './onlineLanding'
+import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingSealOptions, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
@@ -899,7 +899,7 @@ export interface AmadeusApi {
   onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<OnlineLandingWait | void>
   onlineLandingWait?(id: string): Promise<void>
   holdLocalVaultForStop?(root: string): Promise<string | null>
-  onlineLandingSeal?(ref: OnlineVaultRef, attempt?: Pick<OnlineLandingDownload, 'bindingId' | 'root'>): Promise<OnlineLandingSeal | null>
+  onlineLandingSeal?(ref: OnlineVaultRef, options?: OnlineLandingSealOptions): Promise<OnlineLandingSeal | null>
   onlineLandingRelease?(id: string): Promise<void>
   onlineLandingPrepared?(id: string, ok: boolean): Promise<void>
   onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void

@@ -1,6 +1,6 @@
 import { create } from 'zustand'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
-import type { OnlineLandingSeal } from '@amadeus-shared/onlineLanding'
+import { ONLINE_LANDING_CHECK_MS, isOnlineLandingBlocked, parseOnlineLandingRound, sameOnlineLandingRound, type OnlineLandingSeal } from '@amadeus-shared/onlineLanding'
 import { getBridgeShell } from '@amadeus/bridgeShell'
 import { switchFromOnline } from '@amadeus/desktopOnlineVault'
 import { flushAllScopes, usePageStore } from '@amadeus/store/pageStore'
@@ -19,14 +19,9 @@ type Progress = Attempt & { checking: boolean; result?: CheckResult }
 export const useOnlineLanding = create<{ progress: Progress | null }>(() => ({ progress: null }))
 const getProgress = () => useOnlineLanding.getState().progress
 const setProgress = (progress: Progress | null) => useOnlineLanding.setState({ progress })
+let activeCheck: { progress: Progress; cancel(): void } | undefined
 const ROUND_POLL_MS = 1_000
-const ROUND_WAIT_MS = 120_000 // Use the step34 P-20 verification ceiling for the round wait.
 const MAX_ROUND_REQUESTS = 2
-// Extend excludes these bindings before starting an engine. Engine errors such as offline can retry.
-const ROUND_START_BLOCKERS: ReadonlySet<string> = new Set([
-  'root_missing', 'root_renamed', 'double_engine',
-  'vault_moving', 'vault_moved_duplicate', 'move_in_progress', 'cloud_deleted',
-])
 
 const matches = (binding: LandingBinding, ref: OnlineVaultRef): boolean =>
   binding.target.kind === 'penzor' && binding.target.vaultId === ref.vaultId && binding.target.prefix === ref.prefix &&
@@ -43,12 +38,8 @@ async function waitForLandingRound(
   whileSealed: <T>(work: Promise<T>) => Promise<T>,
 ): Promise<BindingView | undefined> {
   let stopped = false
-  let deadline: ReturnType<typeof setTimeout> | undefined
   let nextPoll: ReturnType<typeof setTimeout> | undefined
   let wakePoll: (() => void) | undefined
-  const timeout = new Promise<undefined>((resolve) => {
-    deadline = setTimeout(() => { stopped = true; resolve(undefined) }, ROUND_WAIT_MS)
-  })
   const poll = async () => {
     let requests = 0
     while (!stopped) {
@@ -71,10 +62,9 @@ async function waitForLandingRound(
     }
   }
   try {
-    return await whileSealed(Promise.race([timeout, poll()]))
+    return await whileSealed(poll())
   } finally {
     stopped = true
-    clearTimeout(deadline)
     clearTimeout(nextPoll)
     wakePoll?.()
   }
@@ -87,65 +77,101 @@ async function checkLanding(attempt: Attempt): Promise<void> {
   const local = shell?.local
   if (!shell || !local?.onlineLandingSeal || !local.onlineLandingRelease || !local.vaultFileHashes || !local.switchVault) return
   const ref = attempt.ref
-  const current = () => sameAttempt(getProgress(), attempt) && usePageStore.getState().onlineVault === ref
-  const readBinding = async () => {
-    if (!current()) return
-    const data = await vaultSync.get()
-    if (!current() || !data.ok || data.value.mode !== 'full') return undefined
-    const binding = data.value.bindings.find((b) => b.id === attempt.id && b.root === attempt.root && matches(b, ref))
-    if (binding && !ROUND_START_BLOCKERS.has(binding.status?.reason ?? '')) return binding
-  }
-  setProgress({ ...attempt, checking: true, result: before?.result })
+  const progress = { ...attempt, checking: true, result: before?.result }
   const unlock = holdInteraction()
+  const deadlineAt = Date.now() + ONLINE_LANDING_CHECK_MS
+  const queuedSwitch = new AbortController()
+  let cancelled = false
+  let dispatching = false
   let seal: OnlineLandingSeal | null = null
-  let result: CheckResult = { ready: false, mismatches: [], hidden: [] }
-  try {
-    const first = await readBinding()
-    if (!first || first.firstRound || typeof first.generation !== 'number' || !Number.isSafeInteger(first.generation)) return
-    await flushAllScopes(true)
-    await shell.drain()
-    if (!current()) return
-    seal = await local.onlineLandingSeal(ref, { bindingId: attempt.id, root: attempt.root })
-    if (!seal || !current()) return
-    const sealed = seal
-    result = { ...result, hidden: sealed.hidden }
-    if (sealed.hidden.length || sealed.uncertain.length) return
-    let sealReleased = false
-    const releaseObserved = () => {
-      sealReleased = true
-      throw new Error('vault-scope-changed')
+  let releaseTask: Promise<void> | undefined
+  const releaseSeal = (id: string) => releaseTask ??= Promise.resolve().then(() => local.onlineLandingRelease!(id))
+  let rejectCheck!: (error: Error) => void
+  const cancellation = new Promise<never>((_, reject) => { rejectCheck = reject })
+  const cancel = () => {
+    if (cancelled) return
+    cancelled = true
+    if (dispatching && seal) {
+      // Release the host guard, then let G4 report the actual outcome if it already committed.
+      void releaseSeal(seal.id).catch(() => {})
+      return
     }
-    const released = local.onlineLandingWait?.(sealed.id).then(releaseObserved, releaseObserved)
-    const whileSealed = <T,>(work: Promise<T>) => released ? Promise.race([released, work]) : work
+    queuedSwitch.abort()
+    rejectCheck(new Error('vault-scope-changed'))
+  }
+  const timer = setTimeout(cancel, deadlineAt - Date.now())
+  const bounded = <T,>(work: Promise<T>) => Promise.race([work, cancellation])
+  const current = () => getProgress() === progress && usePageStore.getState().onlineVault === ref
+  const canContinue = () => current() && !cancelled && Date.now() < deadlineAt
+  const readBinding = async () => {
+    if (!canContinue()) return
+    const data = await bounded(vaultSync.get())
+    if (!canContinue() || !data.ok || data.value.mode !== 'full') return
+    const binding = data.value.bindings.find((b) => b.id === attempt.id && b.root === attempt.root && matches(b, ref))
+    if (binding && !isOnlineLandingBlocked(binding.status?.reason)) return binding
+  }
+  activeCheck = { progress, cancel }
+  setProgress(progress)
+  let sealRequest: Promise<OnlineLandingSeal | null> | undefined
+  let result: CheckResult = { ready: false, unverified: true, mismatches: [], hidden: [] }
+  try {
+    const first = await bounded(readBinding())
+    if (!first || first.firstRound || typeof first.generation !== 'number' || !Number.isSafeInteger(first.generation)) return
+    await bounded(flushAllScopes(true))
+    if (!canContinue()) return
+    await bounded(shell.drain())
+    if (!canContinue()) return
+    sealRequest = local.onlineLandingSeal(ref, { bindingId: attempt.id, root: attempt.root, deadlineAt })
+    const sealed = seal = await bounded(sealRequest)
+    if (!sealed || !canContinue()) return
+    const releaseObserved = () => { if (!releaseTask) cancel() }
+    void local.onlineLandingWait?.(sealed.id).then(releaseObserved, releaseObserved)
+    if (sealed.hidden.length || sealed.uncertain.length) {
+      result = { ...result, hidden: sealed.hidden, unverified: sealed.uncertain.length > 0 }
+      return
+    }
     const after = await waitForLandingRound(sealed.sealedAt, async () => {
       const binding = await readBinding()
       if (binding && binding.generation === first.generation) return binding
-    }, async () => !sealReleased && current() && (await vaultSync.run(attempt.id)).ok, whileSealed)
-    if (!after || sealReleased || !current()) return
-    result = await whileSealed(verifyOnlineLanding(after, sealed, async (path) => {
-      if (sealReleased) return null
-      return (await local.vaultFileHashes!(attempt.root, [path]))[0] ?? null
-    }))
+    }, async () => canContinue() && (await bounded(vaultSync.runForOnlineLanding(attempt.id, sealed.id))).ok, bounded)
+    const round = parseOnlineLandingRound(after?.lastRound)
+    if (!after || !round || !canContinue()) return
+    result = await bounded(verifyOnlineLanding(after, sealed, async (path) =>
+      canContinue() ? (await local.vaultFileHashes!(attempt.root, [path]))[0] ?? null : null,
+    ))
     if (!result.ready) return
     // Recheck the exact round and binding after hashing, before entering the G4 switch queue.
-    const latest = await whileSealed(readBinding())
-    if (sealReleased || !latest || latest.generation !== after.generation || latest.lastRound?.startedAt !== after.lastRound?.startedAt ||
+    const latest = await readBinding()
+    if (!latest || latest.generation !== after.generation || !sameOnlineLandingRound(latest.lastRound, round) ||
       downloadSettled(latest, sealed.sealedAt) !== 'settled') {
-      result = { ...result, ready: false }
+      result = { ...result, ready: false, unverified: true }
       return
     }
     const binding = { id: attempt.id, root: attempt.root, generation: first.generation }
-    const root = await switchFromOnline((api) => api.switchVault!(attempt.root, { id: sealed.id, ref, binding }), ref)
+    const root = await bounded(switchFromOnline(async (api) => {
+      if (!canContinue()) return null
+      // From dispatch, the host enforces the same deadline at the configuration commit.
+      dispatching = true
+      return api.switchVault!(attempt.root, { id: sealed.id, ref, binding, round })
+    }, ref, queuedSwitch.signal))
     if (root === attempt.root) {
       useApp.getState().toast(translate('landing.toastDownloaded', { name: ref.name }))
-    } else result = { ...result, ready: false }
+    } else result = { ...result, ready: false, unverified: true }
   } catch {
-    result = { ...result, ready: false }
+    result = { ...result, ready: false, unverified: true }
   } finally {
     try {
-      if (seal) await local.onlineLandingRelease(seal.id)
+      if (seal) {
+        const releasing = releaseSeal(seal.id)
+        if (cancelled) void releasing.catch(() => {})
+        else await bounded(releasing)
+      } else if (sealRequest) void sealRequest.then((late) => {
+        if (late) return releaseSeal(late.id)
+      }).catch(() => {})
     } finally {
+      clearTimeout(timer)
       unlock()
+      if (activeCheck?.progress === progress) activeCheck = undefined
       if (current()) setProgress({ ...attempt, checking: false, result })
     }
   }
@@ -176,6 +202,7 @@ function inspectLanding(): void {
     if (progress.checking || progress.result) setProgress(null)
     return
   }
+  if (isOnlineLandingBlocked(binding.status?.reason) && activeCheck?.progress === progress) activeCheck.cancel()
   if (progress.checking || progress.result) return
   if (matches(binding, ref) && !binding.firstRound && binding.lastRound?.completed === true) retryOnlineLanding()
 }

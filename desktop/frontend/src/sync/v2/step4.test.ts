@@ -111,6 +111,21 @@ it('sends expectations in the same IPC argument object an older Extend reads', a
 })
 
 // ── ⑧ 落盘 ──
+it('P1 sends a seal only for automatic landing runs', async () => {
+  const cloudInvoke = vi.fn(async () => ({ ok: false, error: 'vault-scope-changed' }))
+  vi.stubGlobal('window', { tangu: { cloudInvoke } })
+  try {
+    expect(await vaultSync.runForOnlineLanding('b1', 'seal')).toEqual({ ok: false, error: 'vault-scope-changed' })
+    await vaultSync.run('b1')
+    await vaultSync.run(undefined, 'focus')
+    expect(cloudInvoke.mock.calls).toEqual([
+      [CH.run, { bindingId: 'b1', landingSealId: 'seal' }],
+      [CH.run, { bindingId: 'b1' }],
+      [CH.run, { reason: 'focus' }],
+    ])
+  } finally { vi.unstubAllGlobals() }
+})
+
 describe('落盘 ⑧:路径与入口', () => {
   it('文件夹名 = 库名,默认库用调用方给的(跟界面语言);只换上级', () => {
     expect(downloadFolderName({ kind: 'own', name: 'Lab' }, 'Cloud notes')).toBe('Lab')

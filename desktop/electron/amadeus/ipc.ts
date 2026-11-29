@@ -9,6 +9,7 @@ import { promisify } from 'node:util'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -391,7 +392,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   })
 
   handle(IPC.switchVault, async (e, root: unknown, rawLanding?: {
-    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown },
+    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown }; round?: unknown,
   }) => {
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (!listed) throw new Error('vault-not-listed')
@@ -401,12 +402,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const ref = parseOnlineVaultRef(rawLanding?.ref)
     const binding = rawLanding?.binding
     const id = rawLanding?.id
-    if (!e || !ref || !landingHost || typeof id !== 'string' || typeof binding?.id !== 'string' ||
+    const round = parseOnlineLandingRound(rawLanding?.round)
+    if (!e || !ref || !landingHost || !round || typeof id !== 'string' || typeof binding?.id !== 'string' ||
       binding.root !== listed.root || typeof binding.generation !== 'number' || !Number.isSafeInteger(binding.generation)) {
       throw new Error('vault-scope-changed')
     }
     const proof = { id: binding.id, root: binding.root, generation: binding.generation }
-    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof })
+    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof, round })
     return switchLocalVault(listed.root, { ref, guard, committed: () => landingHost.committed(id) })
   })
 

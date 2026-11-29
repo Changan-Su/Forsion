@@ -166,6 +166,37 @@ describe('desktop online vault lifecycle', () => {
     expect(await window.amadeus!.listPages()).toEqual(['local.md'])
   })
 
+  it.each(['queued', 'flushing'] as const)('P1 G4 cancels a %s switch without calling its action', async (stage) => {
+    const rt = await setup()
+    await rt.startDesktopOnlineVault()
+    rt.ask()
+    await rt.waitForDesktopOnlineMount(ref)
+    test.flush.mockClear()
+    let resume!: () => void
+    const stalled = new Promise<void>((resolve) => { resume = resolve })
+    const heldQueue = stage === 'queued'
+      ? rt.switchFromOnline(async () => { await stalled; return null }, ref)
+      : undefined
+    if (stage === 'flushing') test.flush.mockReturnValueOnce(stalled)
+    const controller = new AbortController()
+    const action = vi.fn(async () => null)
+    const switching = rt.switchFromOnline(action, ref, controller.signal)
+    try {
+      await vi.waitFor(() => expect(test.flush).toHaveBeenCalledOnce())
+      expect(document.body.inert).toBe(true)
+      controller.abort()
+      if (heldQueue) {
+        resume()
+        await heldQueue
+      }
+      await expect(switching).resolves.toBeNull()
+      expect(document.body.inert).toBe(false)
+      expect(action).not.toHaveBeenCalled()
+      expect(test.flush).toHaveBeenCalledOnce()
+      expect(await window.amadeus!.listPages()).toEqual(['a.md'])
+    } finally { resume() }
+  })
+
   it('does not mount a stale satellite open when a newer broadcast arrives during the live tree read', async () => {
     test.kind = 'detached'
     const rt = await setup()
