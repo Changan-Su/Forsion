@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 底部状态栏:内置项目 + 设置感知的 DesktopStatusBar 包装。
  *  每个项目自带 context 敏感性(不适用时返回 null 整项消失):同步项无同步源即隐藏、
  *  反链/字数只在 Amadeus 编辑器视图、收件箱/运行中只在计数 > 0 时出现。
@@ -69,20 +70,24 @@ function AgentRunningItem() {
  *  这个库没在同步、别处也没事要看时隐藏;点它立即同步(这个库的每一路各踢一次)。 */
 function useActiveVaultSync() {
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const side = usePageStore((s) => s.vaultSide)
-  return useVaultSync(side === 'cloud' ? { root: null, side: 'cloud' } : { root: vaultRoot, side: 'local' })
+  const kind = usePageStore(vaultKindOf)
+  return useVaultSync(kind === 'legacy-mirror' ? { root: null, side: 'cloud' } : { root: kind === 'local' ? vaultRoot : null, side: 'local' })
 }
 
 /** 同步要你看一眼(状态栏总开关关着时据此单独露出同步项):这个库出错 / 等你定,或别的库有出错 / 等你定。
  *  ⚠️ 刻意不含没登录:没登录 / 没开云端的人会一直是这个态,算进来等于状态栏永远在。 */
 function useSyncAlert(): boolean {
   const view = useActiveVaultSync()
+  const online = usePageStore((s) => !!s.onlineVault)
+  if (online) return false
   return view.state === 'error' || view.state === 'review' || view.elsewhere.errors > 0 || view.elsewhere.review > 0
 }
 
 function SyncItem() {
   const { t } = useI18n()
   const view = useActiveVaultSync()
+  const online = usePageStore((s) => !!s.onlineVault)
+  if (online) return <span data-sync-state="online">{t('landing.online')}</span>
   const elsewhere = view.elsewhere.errors + view.elsewhere.review
   if (!hasSyncBridges() || (view.state === 'off' && !elsewhere)) return null
   const words = vaultSyncWords(view, view.now, t)

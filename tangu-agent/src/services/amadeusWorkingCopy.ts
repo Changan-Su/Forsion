@@ -14,7 +14,7 @@ import { tanguHome } from '../core/tanguHome.js';
 import { restoreTrashItems, trashDir, type TrashEntry } from './trash.js';
 import {
   isVaultSeq, readVaultText, validVaultFileId, validLocalVaultPath, vaultFileKind, vaultHash, vaultScopeKey,
-  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, type VaultWriteGuard, type VaultFileData, type VaultFileTicket, type VaultWorkRemote,
+  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, type VaultWriteGuard, type VaultFileData, type VaultFileTicket, type VaultWorkRemote, type VaultWriteBarrier, type VaultWriteObserver,
 } from '../core/amadeusWorkProtocol.js';
 
 interface Manifest {
@@ -371,7 +371,7 @@ export class StoredAmadeusWork {
 }
 
 /** Acquire the same per-copy lock as a turn, without verifying or refreshing any remote data. */
-export async function withStoredAmadeusWork<T>(root: string, signal: AbortSignal, task: (copy: StoredAmadeusWork) => Promise<T>) {
+export async function withStoredAmadeusWork<T>(root: string, signal: AbortSignal, task: (copy: StoredAmadeusWork) => Promise<T>, resumeCleanup = true) {
   signal.throwIfAborted();
   await checkWorkPath(root);
   if (!(await statIfPresent(`${root}.manifest.json`))?.isFile()) return;
@@ -382,10 +382,27 @@ export async function withStoredAmadeusWork<T>(root: string, signal: AbortSignal
     checkLocalRoots(root, manifest.account);
     if (manifest.restoring) throw new Error('The Amadeus working copy is still being restored.');
     const copy = new StoredAmadeusWork(root, manifest);
-    if (await copy.resumeCleanup(signal)) return;
+    if (manifest.cleanup) {
+      if (!resumeCleanup) throw new Error('The Amadeus working copy is awaiting cleanup.');
+      if (await copy.resumeCleanup(signal)) return;
+    }
     if (!(await statIfPresent(root))?.isDirectory()) throw new Error('The Amadeus working copy directory is unavailable.');
     return await task(copy);
   } finally { await unlock(); }
+}
+
+export async function listAmadeusLibraryCopies(ref: OnlineVaultRef): Promise<string[]> {
+  const sample = vaultWorkRoot(ref, 'session');
+  await checkWorkPath(sample);
+  const dir = path.dirname(sample);
+  if (!await statIfPresent(dir)) return [];
+  const roots = new Set<string>();
+  for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+    const id = /^([A-Za-z0-9_-]{1,64})\.(?:manifest\.json|cleanup)$/.exec(entry.name)?.[1] ??
+      (validVaultFileId(entry.name) ? entry.name : undefined);
+    if (id) roots.add(path.join(dir, id));
+  }
+  return [...roots];
 }
 
 export async function listStoredAmadeusRoots(): Promise<{ roots: Set<string>; unreadable: Set<string> }> {
@@ -509,6 +526,8 @@ export class AmadeusWorkingCopy {
   readonly #signal?: AbortSignal;
   readonly #checkMaintenanceScope?: () => Promise<void>;
   readonly #sessionStorage?: string;
+  readonly #observeWrite?: VaultWriteObserver;
+  readonly #writeBarrier?: VaultWriteBarrier;
   #manifest?: Manifest;
   #opening?: Promise<void>;
   #ready?: Promise<void>;
@@ -524,7 +543,7 @@ export class AmadeusWorkingCopy {
   #failed = false;
 
   constructor(ref: OnlineVaultRef, remote: VaultWorkRemote, sessionId: string, signal?: AbortSignal, registeredRoots: readonly string[] = [],
-    checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string) {
+    checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string, observeWrite?: VaultWriteObserver, writeBarrier?: VaultWriteBarrier) {
     if (!validVaultFileId(sessionId) || !validVaultFileId(ref.vaultId) ||
         !/^[a-f0-9]{64}$/.test(ref.account)) throw new Error('Invalid Amadeus working copy scope');
     this.root = vaultWorkRoot(ref, sessionId);
@@ -536,6 +555,8 @@ export class AmadeusWorkingCopy {
     this.#registeredRoots = registeredRoots;
     this.#checkMaintenanceScope = checkMaintenanceScope;
     this.#sessionStorage = sessionStorage;
+    this.#observeWrite = observeWrite;
+    this.#writeBarrier = writeBarrier;
   }
 
   /** Refresh existing copies at the start of each turn. The first download is lazy. */
@@ -850,10 +871,19 @@ export class AmadeusWorkingCopy {
     if (actual !== expected) throw new LocalWorkRace('The Amadeus working copy changed while saving');
   }
 
-  #guard(rel: string, hash?: string): VaultWriteGuard {
+  #guard(rel: string, hash?: string): VaultWriteGuard & { confirm: VaultWriteObserver } {
+    const observed = new Set<string>();
     return {
       check: () => this.#assertLocal(rel, hash),
       atDestination: (scope, write) => this.#queued(write, scope.vaultId),
+      publish: this.#writeBarrier,
+      observe: this.#observeWrite && ((path, ticket, scope) => {
+        observed.add(path);
+        this.#observeWrite!(path, ticket, scope);
+      }),
+      confirm: (path, ticket, scope) => {
+        if (!observed.has(path)) this.#observeWrite?.(path, ticket, scope);
+      },
     };
   }
 
@@ -861,7 +891,8 @@ export class AmadeusWorkingCopy {
     const hash = vaultHash(bytes);
     const guard = this.#guard(rel, hash);
     try {
-      const receipt = await this.#queued(() => this.#remote.write(rel, bytes, base, guard));
+      const receipt = await this.#remote.write(rel, bytes, base, guard);
+      guard.confirm(rel, receipt);
       await this.#base({ ...receipt, bytes });
       this.#manifest!.files[rel] = receipt;
       await this.#save();
@@ -886,7 +917,8 @@ export class AmadeusWorkingCopy {
       try {
         const current = latest;
         const mergedBytes = merged;
-        const receipt = mergedBytes.equals(current.bytes) ? current : await this.#queued(() => this.#remote.write(rel, mergedBytes, current, guard));
+        const receipt = mergedBytes.equals(current.bytes) ? current : await this.#remote.write(rel, mergedBytes, current, guard);
+        guard.confirm(rel, receipt);
         await this.#setFile(rel, { ...receipt, bytes: merged }, vaultHash(bytes));
         await this.#save();
         return;
@@ -899,7 +931,10 @@ export class AmadeusWorkingCopy {
     const now = new Date();
     for (let n = 1; n <= 100; n++) {
       const copy = conflictCopyName(rel, now, n);
-      try { await this.#queued(() => this.#remote.write(copy, bytes, undefined, guard)); }
+      try {
+        const receipt = await this.#remote.write(copy, bytes, undefined, guard);
+        guard.confirm(copy, receipt);
+      }
       catch (error) { if (cleanupConflict(error)) continue; throw error; }
       result.conflicts.push({ path: rel, copy });
       if (latest) await this.#setFile(rel, latest, vaultHash(bytes));
@@ -1090,7 +1125,9 @@ export class AmadeusWorkingCopy {
       try {
         this.#signal?.throwIfAborted();
         await this.#assertLocal(rel, undefined);
-        await this.#queued(() => this.#remote.remove(rel, m.files[rel], decision === 'approve', this.#guard(rel)));
+        const guard = this.#guard(rel);
+        await this.#remote.remove(rel, m.files[rel], decision === 'approve', guard);
+        guard.confirm(rel, null, this.#remote.scope);
         delete m.files[rel];
         await this.#save();
       } catch (error) {

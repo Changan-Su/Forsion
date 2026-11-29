@@ -330,7 +330,7 @@ const test = async (name, fn) => {
     put(fs, 'plugins/other/manifest.json', manifest({ id: 'other' })); put(fs, 'plugins/other/main.js', '')
     const h = host(fs)
     await h.writePluginData('real-id', '{"k":1}')
-    await h.uninstallPlugin('real-id')
+    assert.deepEqual(await h.uninstallPlugin('real-id'), { dirName: 'market-slug' })
     assert.ok(![...fs.files.keys()].some((k) => k.startsWith('plugins/market-slug/')))
     assert.ok(fs.files.has('plugins/other/manifest.json'))
     assert.equal(await h.readPluginData('real-id'), '{"k":1}')

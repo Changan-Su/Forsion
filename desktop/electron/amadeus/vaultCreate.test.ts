@@ -207,3 +207,15 @@ it('keeps legacy vault order and the old vault last page after creating and swit
   expect(saved.vaults.map((v: { root: string }) => v.root)).toEqual([root, made.root])
   expect(saved.vaults.find((v: { root: string }) => v.root === root)?.lastPage).toBe('Old.md')
 })
+
+it.each(['escape', 'unregistered'])('F5 readonly hash IPC rejects %s', async (caseName) => {
+  const { main, invoke } = ipcFixture()
+  const host = createVaultRegistryHost()
+  const { root } = await host.create({ name: 'Notes', existing: 'refuse' }, randomUUID())
+  const work = path.join(parent(), 'Work')
+  await fs.mkdir(work)
+  await fs.writeFile(path.join(work, 'Note.md'), 'outside')
+  await expect(caseName === 'escape'
+    ? invoke(ch.hashes, main, root, ['../Work/Note.md'])
+    : invoke(ch.hashes, main, work, ['Note.md'])).rejects.toThrow(caseName === 'escape' ? 'vault-file-unavailable' : 'vault-not-listed')
+})

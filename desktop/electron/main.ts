@@ -153,7 +153,10 @@ import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
-import { createActiveVaultHost, migrateOnStartup } from './amadeus/activeVault'
+import { createOnlineLandingHost } from './amadeus/onlineLanding'
+import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
+import { cloudAccountNamespace } from './amadeus/settings'
+import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
 import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
@@ -1275,6 +1278,26 @@ const activeVaultHost = createActiveVaultHost({
   focusMain: () => showMainWindow(),
   accountId: () => currentAmadeusAccountId(),
   broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
+})
+let drainLocalLandingWrites: (() => Promise<void>) | undefined
+const onlineLandingHost = createOnlineLandingHost({
+  trusted: isTrustedSender,
+  main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+  opened: () => activeVaultHost.onlineOpened(),
+  account: () => {
+    const account = currentAmadeusAccountId()
+    return account ? cloudAccountNamespace(account) : null
+  },
+  sealEngine: PRODUCT.agentBackend ? createOnlineLandingEngine(() => {
+    const st = backend.getStatus()
+    const instance = backend.readyProcess()
+    return instance && st.url ? { url: st.url, token: backend.getToken(), pid: st.pid, instance } : null
+  }) : undefined,
+  engineIdentity: PRODUCT.agentBackend ? () => backend.readyProcess() : undefined,
+  drainLocalWrites: async () => {
+    if (!drainLocalLandingWrites) throw new Error('vault-scope-changed')
+    await drainLocalLandingWrites()
+  },
 })
 let unitHostCloudUrl = DEFAULT_CLOUD_URL
 let unitHostPairing: { unitId: string; secret: string } | null = null
@@ -3964,17 +3987,15 @@ app.whenReady().then(async () => {
     await seedBuiltinBundles(join(forsionHomeDir(), 'plugins'), bundleSources, { appVersion: app.getVersion() })
       .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
-    // 在线库:老配置迁移(lastVault 停在这个账号的云镜像 → activeVault)必须早于 Extend 装载和第一个窗口;失败只记日志、不改配置。
-    // 受 MIRROR_MIGRATION_ENABLED 控制,U3a 之前关着(activeVault.ts)
-    await migrateOnStartup(currentAmadeusAccountId()).catch((e) => console.warn('[amadeus] active vault migration skipped:', (e as Error)?.message))
     activeVaultHost.register(ipcMain)
+    onlineLandingHost.register(ipcMain)
     const host: CloudHost = {
       getCloud: async () => {
         const stored = await loadConfig()
         const creds = loadTanguCreds()
         return { base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
-      handle: (channel, fn) => { ipcMain.handle(channel, fn); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+      handle: (channel, fn) => { ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -6511,8 +6532,9 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
-    floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null)
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
+  drainLocalLandingWrites = drainLocalWrites
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace

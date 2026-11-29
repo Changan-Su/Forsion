@@ -341,6 +341,7 @@ describe('i18n 覆盖', () => {
         allow: {
           'autocompact.hint': '「腾出空间」= 上下文余量,不指 Space',
           'imageStudio.ai.hint.expand': '「留出空间」= 画布四周的空白,不指 Space',
+          'landing.onlineNotice': '「这台电脑的空间」指磁盘容量',
         },
       },
     ]
@@ -350,6 +351,10 @@ describe('i18n 覆盖', () => {
     }
     for (const [k, v] of Object.entries(en)) if (/Agent Space|Agents space/.test(v)) bad.push(`${k}(en) = ${v}  → Agents 这个 Space 写 "Agents" / "the Agents Space"`)
     expect(bad.sort(), `术语没收口:\n  ${bad.join('\n  ')}`).toEqual([])
+  })
+
+  it('在线智库说明使用契约原文', () => {
+    expect(zh['landing.onlineNotice']).toBe('这个库在线打开：改动直接存到云端，不占这台电脑的空间。')
   })
 
   it('F. zh 词条不是纯拉丁文(U-30:中文界面残留英文),品牌 / 专名 / 格式串逐条登记理由', () => {

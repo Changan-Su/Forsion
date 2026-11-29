@@ -23,7 +23,7 @@ vi.mock('electron', () => ({
   },
 }))
 
-import { toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
+import { ONLINE_ASSET_PLACEHOLDER, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { registerAssetProtocol } from './assetProtocol'
 
 let root = ''
@@ -163,4 +163,9 @@ describe('asset protocol: plugin data folder (ctx.storage.url, 2026-11-26)', () 
     registerAssetProtocol(() => root)
     expect((await get('amadeus-asset://plugin-data/demo/cache/shot%201.png')).status).toBe(404)
   })
+})
+
+it('never resolves an online asset placeholder against the parked local vault', async () => {
+  const res = await env.handler!(new Request(`${ONLINE_ASSET_PLACEHOLDER}${encodeURIComponent('attachments/x.png')}`))
+  expect(res.status).toBe(404)
 })

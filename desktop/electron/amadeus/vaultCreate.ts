@@ -5,6 +5,7 @@ import type { BrowserWindow, IpcMain, IpcMainInvokeEvent } from 'electron'
 import { VAULT_CREATE_IPC as ch, vaultDirName, type VaultCreated, type VaultDefaultLocation, type VaultFolderRequest, type VaultFolderStatus, type VaultRollbackResult } from '../../shared/amadeus/vaultCreate'
 import { defaultWorkspaceDir } from '../forsionHome'
 import { isManagedCloudVault } from './cloudPaths'
+import { currentOnlineOpened } from './activeVault'
 import { moveSyncVaultPin, withVaultRegistry } from './settings'
 import { samePath, normalizeLocal, syncVaultRoot, vaultList } from './vaultList'
 
@@ -134,9 +135,10 @@ export function createVaultRegistryHost() {
 
   const hashes = async (root: unknown, paths: unknown): Promise<string[]> => {
     if (!absolute(root) || !Array.isArray(paths) || !paths.every((p) => typeof p === 'string' && p && !path.isAbsolute(p) && !/[\\:\0]/.test(p))) throw new Error('vault-file-unavailable')
-    const registered = await withVaultRegistry(async (cfg) => cfg.vaults?.find((v) => samePath(v.root, root))?.root)
+    const registered = await withVaultRegistry(async (cfg) => vaultList(normalizeLocal(cfg, isManagedCloudVault)).find((v) => samePath(v.root, root))?.root)
     if (!registered || isManagedCloudVault(registered)) throw new Error('vault-not-listed')
     const base = await fs.realpath(registered)
+    if (!(await fs.lstat(registered)).isDirectory() || isManagedCloudVault(base)) throw new Error('vault-file-unavailable')
     const digests: string[] = []
     for (const rel of paths) {
       const requested = path.resolve(base, rel)
@@ -161,7 +163,7 @@ export function createVaultRegistryHost() {
 const liveTop = (e: IpcMainInvokeEvent, win: BrowserWindow | null): boolean =>
   !!win && !win.isDestroyed() && e.sender === win.webContents && !e.sender.isDestroyed() && !!e.senderFrame && e.senderFrame === e.sender.mainFrame
 
-export function registerVaultCreateIpc(ipc: IpcMain, main: () => BrowserWindow | null, settings: () => BrowserWindow | null) {
+export function registerVaultCreateIpc(ipc: IpcMain, main: () => BrowserWindow | null, settings: () => BrowserWindow | null, detachRoot?: (root: string) => Promise<void>) {
   const host = createVaultRegistryHost()
   type Entry = {
     origin: IpcMainInvokeEvent['senderFrame']
@@ -182,8 +184,17 @@ export function registerVaultCreateIpc(ipc: IpcMain, main: () => BrowserWindow |
         return host.rollback(request.operationId)
       case 'movePin': {
         const { root, check } = request
-        if (!absolute(root) || (check !== undefined && (check?.checkOnly !== true || (check.nextRoot !== undefined && !absolute(check.nextRoot))))) throw new Error('forbidden')
-        return moveSyncVaultPin(root, check)
+        if (!absolute(root) || (check !== undefined && (!check || typeof check.checkOnly !== 'boolean' ||
+          (check.nextRoot !== undefined && (!absolute(check.nextRoot) || isManagedCloudVault(check.nextRoot))) ||
+          (!check.online && !check.checkOnly)))) throw new Error('forbidden')
+        const online = check?.online
+        if (online && ![online.vaultId, online.libraryId, online.prefix].every((v) => typeof v === 'string' && !!v)) throw new Error('forbidden')
+        const outcome = online ? await moveSyncVaultPin(root, check, () => {
+          const ref = currentOnlineOpened()
+          return ref?.vaultId === online.vaultId && ref.libraryId === online.libraryId && ref.prefix === online.prefix
+        }) : await moveSyncVaultPin(root, check)
+        if (online && check?.checkOnly === false && outcome === 'moved') await detachRoot?.(root)
+        return outcome
       }
       default: throw new Error('forbidden')
     }

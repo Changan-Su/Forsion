@@ -387,9 +387,12 @@ async function main() {
       return got ?? last
     }
     /** Legacy engines over IPC; null = could not read them (never treated as "stopped"). */
-    const legacy = () => win.evaluate(async () => { const r = await window.amadeusSync?.getAll?.(); return Array.isArray(r?.engines) ? r.engines.map((e) => ({ state: e.state, binding: e.binding ?? null, shareKey: e.shareKey ?? null })) : null }).catch(() => null)
+    const legacy = () => win.evaluate(async () => { const r = await window.amadeusSync?.getAll?.(); return Array.isArray(r?.engines) ? r.engines.map((e) => ({ state: e.state, binding: e.binding ?? null, shareKey: e.shareKey ?? null, roundAt: e.lastRound?.finishedAt ?? null })) : null }).catch(() => null)
     const seededEntry = (engines) => (engines || []).find((e) => e.binding && fs.realpathSync(e.binding) === vaultReal)
     const entryRunning = (engines) => ['idle', 'syncing', 'starting'].includes(seededEntry(engines)?.state)
+    // 交还后旧条目引擎从零基线起步(第 2 步口径):第一轮里两边不同的文件先放着问。R5 测的是「跑起来以后能传」,
+    // 所以写 T2 之前等它交还后的第一轮跑完;只等 starting 就写,T2 会抢在首轮扫描前、被判成没基线的两边不同(11-29 实测)。
+    const firstRoundAfter = (since) => until(async () => { const e = seededEntry(await legacy()); return e?.state === 'idle' && e.roundAt >= since ? e : null }, 45_000, 500)
     const contentStatus = () => win.evaluate(async () => { const r = await window.tangu?.cloudInvoke?.('penzor:sync:status'); return r && typeof r === 'object' && 'value' in r ? r.value : r }).catch((e) => ({ error: String(e) }))
     const appendLine = (rel, token) => fs.appendFileSync(vaultFile(rel), `- rig ${token}\n`)
     /** The legacy entry writer stored `token` at exactly `remote` (not a conflict copy elsewhere). */
@@ -427,6 +430,7 @@ async function main() {
       check('checks', 'FC2-legacy-stopped', Array.isArray(l1) && !seededEntry(l1) && cloud.attemptsWith(t1).length === 0, { token: t1, legacyAttempts: cloud.attemptsWith(t1).length, engines: l1 })
 
       // ── FR: revert the takeover; the host gives the root back to the legacy entry sync ──
+      const revertAt = Date.now()
       const rv = await extendCall('vaultsync:takeover:revert', { root: seed.vault })
       const reverted = await until(() => (ledgerEntry()?.phase === 'reverted' ? ledgerEntry() : null), 30_000)
       // the takeover binding must be off (disabled or removed) once reverted: otherwise v2 keeps writing next to the legacy engine
@@ -437,6 +441,7 @@ async function main() {
       if (NEG === 'no-restart') fault = { releaseAccepted: rv.ok && !!reverted && !!dropped, skippedRestarts: await app.evaluate(() => globalThis.__rigSkippedRestarts ?? 0) }
       const back = await until(async () => { const l = await legacy(); return entryRunning(l) ? l : null }, 45_000, 1000)
       check('checks', 'R4-legacy-restarted', !!back, back ?? (await legacy()))
+      if (back) await firstRoundAfter(revertAt)
       const t2 = `T2-${crypto.randomBytes(4).toString('hex')}`
       appendLine('Projects/Course A/L01 Basics.md', t2)
       const r5 = await until(() => landed(t2, `${CLOUD_NAME}/Projects/Course A/L01 Basics.md`), 40_000)
@@ -517,6 +522,7 @@ async function main() {
     check('checks', 'R3-engine-owner-dropped', !!acct2 && !('owner' in acct2) && Object.keys(engineFile2.accounts).length === 1, engineFile2?.accounts)
     const back = await until(async () => { const l = await legacy(); return entryRunning(l) ? l : null }, 45_000, 1000)
     check('checks', 'R4-legacy-restarted', !!back, back ?? (await legacy()))
+    if (back) await firstRoundAfter(releaseAt)
     const t2 = `T2-${crypto.randomBytes(4).toString('hex')}`
     appendLine('Projects/Course A/L01 Basics.md', t2)
     const r5 = await until(() => landed(t2, `${CLOUD_NAME}/Projects/Course A/L01 Basics.md`), 40_000)

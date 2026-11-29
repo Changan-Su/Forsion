@@ -112,6 +112,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       writeScopeChanged = true;
       throw new VaultWorkScopeChangedError();
     }
+    if (current === target) current = scope(matches[0], verified);
   }
   function verifiedMoveFrom(location: string): boolean { return location === initialMoveFrom; }
   function checkTicket(ticket?: VaultFileTicket) {
@@ -140,8 +141,11 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
     if (gone) throw gone;
     const target = current;
     const serverPath = toRemote(target, path);
+    const at = (target: Scope, path: string) => guard
+      ? guard.atDestination(identity(target), () => operation(target, path))
+      : operation(target, path);
     try {
-      return await operation(target, serverPath);
+      return await at(target, serverPath);
     } catch (error) {
       if (!(error instanceof VaultWorkHttpError) || ![409, 423].includes(error.status) || error.body.code !== 'VAULT_MOVED') throw error;
       const { prefix, vaultId } = error.body;
@@ -151,8 +155,7 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       const destination = movedScope(await checkedLibraries(), target.library, `Amadeus/${prefix}`, vaultId);
       const newPath = serverPath.slice(prefix.length);
       current = destination;
-      const retry = () => operation(destination, toRemote(destination, newPath));
-      return guard ? guard.atDestination(identity(destination), retry) : retry();
+      return at(destination, toRemote(destination, newPath));
     }
   }
 
@@ -318,18 +321,28 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       const kind = vaultFileKind(path);
       const seq = base?.seq ?? 0;
       const fileId = base?.fileId;
-      const receipt = await route(path, async (target, remotePath) => {
-        if (kind === 'binary') await requireTicketCheck(target, 'binary');
-        await guard?.check();
-        if (kind !== 'binary') return textWrite(target, remotePath, readVaultText(bytes), seq, fileId);
-        return json(await request(urlFor(target.library.vaultId, '/binary'), {
-          method: 'POST', body: binaryForm(remotePath, bytes, seq, fileId),
-        }, bytes.length));
-      }, guard);
       const hash = vaultHash(bytes);
-      if (!isVaultSeq(receipt?.seq) || receipt.seq <= seq || !validVaultFileId(receipt.fileId) ||
-          (fileId && receipt.fileId !== fileId) || receipt.hash !== hash) throw new Error('Amadeus write result unconfirmed');
-      return { seq: receipt.seq, fileId: receipt.fileId, hash, size: bytes.length, kind, scope: identity(current) } satisfies VaultFileTicket;
+      return route(path, async (target, remotePath) => {
+        if (kind === 'binary') await requireTicketCheck(target, 'binary');
+        const scope = identity(target);
+        const write = async () => {
+          await guard?.check();
+          try {
+            const reply = kind !== 'binary' ? await textWrite(target, remotePath, readVaultText(bytes), seq, fileId)
+              : await json(await request(urlFor(target.library.vaultId, '/binary'), {
+                method: 'POST', body: binaryForm(remotePath, bytes, seq, fileId),
+              }, bytes.length));
+            if (!confirmedWrite(reply, seq, fileId, hash)) throw new Error('Amadeus write result unconfirmed');
+            const receipt = { seq: reply.seq, fileId: reply.fileId, hash, size: bytes.length, kind, scope } satisfies VaultFileTicket;
+            guard?.observe?.(path, receipt);
+            return receipt;
+          } catch (error) {
+            if (unknownWrite(error)) guard?.observe?.(path, null, scope);
+            throw error;
+          }
+        };
+        return guard?.publish ? guard.publish(scope, write) : write();
+      }, guard);
     },
     async remove(path, base, confirmed, guard) {
       await checkWriteScope();
@@ -341,11 +354,21 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       }
       await route(path, async (target, remotePath) => {
         await requireTicketCheck(target, 'delete');
-        await guard?.check();
-        const query = new URLSearchParams({ path: remotePath, baseSeq: String(base.seq), expectedFileId: base.fileId });
-        await json(await request(urlFor(target.library.vaultId, `/file?${query}`), {
-          method: 'DELETE', headers: confirmed ? { 'X-Amadeus-Delete-Confirmed': '1' } : {},
-        }));
+        const scope = identity(target);
+        const remove = async () => {
+          await guard?.check();
+          const query = new URLSearchParams({ path: remotePath, baseSeq: String(base.seq), expectedFileId: base.fileId });
+          try {
+            await json(await request(urlFor(target.library.vaultId, `/file?${query}`), {
+              method: 'DELETE', headers: confirmed ? { 'X-Amadeus-Delete-Confirmed': '1' } : {},
+            }));
+            guard?.observe?.(path, null, scope);
+          } catch (error) {
+            if (unknownWrite(error)) guard?.observe?.(path, null, scope);
+            throw error;
+          }
+        };
+        await (guard?.publish ? guard.publish(scope, remove) : remove());
       }, guard);
     },
   };
@@ -383,9 +406,26 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
           throw new Error('The server cannot confirm this write stays within the default Amadeus library.');
         }
         if (opts?.expectedScope && vaultScopeKey(opts.expectedScope) !== vaultScopeKey(identity(current))) throw new VaultWorkScopeChangedError();
-        const j = await route(path, (target, remotePath) => textWrite(target, remotePath, content, seq, opts?.expectedFileId));
-        if (!isVaultSeq(j?.seq) || j.seq <= seq) throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
-        return { seq: j.seq };
+        return await route(path, (target, remotePath) => {
+          const scope = identity(target);
+          const write = async () => {
+            try {
+              const j = await textWrite(target, remotePath, content, seq, opts?.expectedFileId);
+              if (!isVaultSeq(j?.seq) || j.seq <= seq) throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
+              const hash = vaultHash(Buffer.from(content));
+              const receipt = confirmedWrite(j, seq, opts?.expectedFileId, hash) ? { fileId: j.fileId, hash, scope } : undefined;
+              if (!receipt && opts?.expectedFileId && validVaultFileId(j.fileId) && j.fileId !== opts.expectedFileId) {
+                throw new Error('Save result unconfirmed. Read the note to check its current contents before retrying.');
+              }
+              opts?.observe?.(path, receipt ? { ...receipt, seq: j.seq } : null, scope);
+              return { seq: j.seq, ...(receipt ? { receipt } : {}) };
+            } catch (error) {
+              if (unknownWrite(error)) opts?.observe?.(path, null, scope);
+              throw error;
+            }
+          };
+          return opts?.publish ? opts.publish(scope, write) : write();
+        });
       } catch (error) {
         if (error instanceof VaultWorkHttpError) {
           if (error.status === 409 && ['CONFLICT', 'EXISTS', undefined].includes(error.body.code as string | undefined)) {
@@ -397,4 +437,14 @@ export async function bindHttpAmadeusLibrary(ref: Ref, request: Request, verific
       }
     },
   };
+}
+
+function confirmedWrite(reply: { seq?: unknown; fileId?: unknown; hash?: unknown } | null, seq: number, expectedFileId: string | undefined, hash: string):
+  reply is { seq: number; fileId: string; hash: string } {
+  return isVaultSeq(reply?.seq) && reply.seq > seq && validVaultFileId(reply.fileId) &&
+    (expectedFileId === undefined || reply.fileId === expectedFileId) && reply.hash === hash;
+}
+
+function unknownWrite(error: unknown): boolean {
+  return !(error instanceof VaultWorkHttpError) || error.status >= 500 || error.status === 408;
 }

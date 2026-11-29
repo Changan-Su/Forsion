@@ -6,7 +6,7 @@ import { createReadStream, promises as fs } from 'node:fs'
 import { Readable } from 'node:stream'
 import path from 'node:path'
 import { protocol } from 'electron'
-import { ASSET_SCHEME } from '@amadeus-shared/assets'
+import { ASSET_SCHEME, ONLINE_ASSET_PLACEHOLDER } from '@amadeus-shared/assets'
 import { insidePluginData, resolvePluginDataAsset } from './pluginStorage'
 
 /** 插件数据文件夹的地址前缀:amadeus-asset://plugin-data/<id>/<路径>(渲染层 ctx.storage.url 拼同一个)。 */
@@ -108,6 +108,8 @@ export function registerAssetProtocol(getVaultRoot: () => string | null, resolve
         return new Response('not found', { status: 404 })
       }
     }
+
+    if (request.url.startsWith(ONLINE_ASSET_PLACEHOLDER)) return new Response('not found', { status: 404 })
 
     const root = getVaultRoot()
     if (!root) return new Response('no vault', { status: 404 })

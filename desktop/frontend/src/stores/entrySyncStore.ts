@@ -1,3 +1,4 @@
+import { type VaultKind } from '@amadeus/store/vaultKind'
 /** 按条目云同步的渲染端状态:注册表镜像 + 每绑定最新引擎状态(status 事件按 binding 键分存)。
  *  数据源 = window.amadeusSync.entrySync*(仅桌面;web/mobile 缺位时一切 UI 优雅隐藏)。 */
 import { create } from 'zustand'
@@ -84,10 +85,11 @@ export function isSyncedEntry(vaultRoot: string | null, path: string): boolean {
 export function cloudPathFor(
   vaults: AmadeusEntrySyncVault[],
   vaultRoot: string | null,
-  vaultSide: 'local' | 'cloud',
+  kind: VaultKind,
   path: string,
 ): string | null {
-  if (!window.amadeusSync || vaultSide === 'cloud') return nfcRel(path) // 云侧路径已是云端路径,但仍钉 NFC/去前导 ./
+  if (kind === 'shared') return null
+  if (!window.amadeusSync || kind === 'online' || kind === 'legacy-mirror') return nfcRel(path) // 云侧路径已是云端路径,但仍钉 NFC/去前导 ./
   if (!vaultRoot) return null
   const rec = vaults.find((v) => v.vaultRoot === vaultRoot)
   if (!rec || !coversPath(rec.entries, rec.exclude, path)) return null
@@ -98,10 +100,11 @@ export function cloudPathFor(
 export function localPathFor(
   vaults: AmadeusEntrySyncVault[],
   vaultRoot: string | null,
-  vaultSide: 'local' | 'cloud',
+  kind: VaultKind,
   cloudPath: string,
 ): string | null {
-  if (!window.amadeusSync || vaultSide === 'cloud') return cloudPath
+  if (kind === 'shared') return null
+  if (!window.amadeusSync || kind === 'online' || kind === 'legacy-mirror') return cloudPath
   const prefix = `${vaults.find((v) => v.vaultRoot === vaultRoot)?.cloudName}/`
   return cloudPath.startsWith(prefix) ? cloudPath.slice(prefix.length) : null
 }

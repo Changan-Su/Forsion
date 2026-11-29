@@ -5,7 +5,9 @@
  * - 切本机库(switchVault)同一次落盘清掉 activeVault 并广播,restoreVault 的回落不清;
  * - CloudHost.openLibrary / canOpenOnline:成功、超时、无主窗、没报过 online-capable、渲染层报失败、账号不对;
  *   online-capable 只认主窗、主框架换文档 / wc 销毁后作废;
- * - 老配置迁移:该迁、缺 vaultId、读不了、没登录、已迁过幂等、别的账号 / 无主镜像、本机库也不在、已有 activeVault、没有配置文件。
+ * - 老配置迁移:该迁、缺 vaultId、读不了、没登录、已迁过幂等、别的账号 / 无主镜像、本机库也不在、已有 activeVault、没有配置文件;
+ *   按需迁移 active-vault:migrate(U3a):只认主窗当前文档、回迁好的 ref / null、读不了就抛不写、迁移途中换号抛 account_changed;
+ * - online-opened(U3a):只认主窗当前文档的报告,换文档 / 渲染进程没了 / 换号作废;插件数据按这份报告判在线,不看盘。
  */
 import { EventEmitter } from 'node:events'
 import { promises as fs } from 'node:fs'
@@ -52,8 +54,9 @@ function fakeContents(id: number) {
 }
 type Wc = ReturnType<typeof fakeContents>
 
-async function setup(opts: { timeoutMs?: number } = {}) {
+async function setup(opts: { timeoutMs?: number; accountId?: () => string | null } = {}) {
   const { createActiveVaultHost } = await import('./activeVault')
+  const { IPC } = await import('@amadeus-shared/ipc')
   const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
   const handles = new Map<string, (...a: any[]) => any>()
   const listeners = new Map<string, (...a: any[]) => void>()
@@ -63,7 +66,7 @@ async function setup(opts: { timeoutMs?: number } = {}) {
     isTrusted: (e) => !(e as { untrusted?: boolean }).untrusted,
     mainContents: () => state.main as never,
     focusMain: state.focus,
-    accountId: () => (env.creds.token ? `${CLOUD}::${JSON.parse(Buffer.from(env.creds.token.split('.')[1], 'base64url').toString()).userId}` : null),
+    accountId: opts.accountId ?? (() => (env.creds.token ? `${CLOUD}::${JSON.parse(Buffer.from(env.creds.token.split('.')[1], 'base64url').toString()).userId}` : null)),
     broadcast: (ch, payload) => broadcasts.push({ ch, payload }),
     timeoutMs: opts.timeoutMs,
   })
@@ -75,8 +78,15 @@ async function setup(opts: { timeoutMs?: number } = {}) {
     get: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.get)!(ev(sender, extra)),
     set: (ref: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}, requestId?: string) => handles.get(ACTIVE_VAULT_IPC.set)!(ev(sender, extra), ref, requestId),
     result: (r: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}) => listeners.get(ACTIVE_VAULT_IPC.openOnlineResult)!(ev(sender, extra), r),
+    calendarLegacyMirrorRoot: (account: string, extra: Record<string, unknown> = {}) =>
+      handles.get(IPC.calendarLegacyMirrorRoot)!(ev(state.main, extra), account),
+    getSelection: () => handles.get(ACTIVE_VAULT_IPC.get)!(ev(state.main), true),
+    confirmSelection: (ref: unknown, version: number) => handles.get(ACTIVE_VAULT_IPC.onlineOpened)!(ev(state.main), ref, version),
+    migrateSelection: () => handles.get(ACTIVE_VAULT_IPC.migrate)!(ev(state.main), true),
     reqId: (n = 0): string => state.main!.send.mock.calls[n][1].requestId,
     capable: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => listeners.get(ACTIVE_VAULT_IPC.onlineCapable)!(ev(sender, extra)),
+    opened: (ref: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.onlineOpened)!(ev(sender, extra), ref),
+    migrate: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.migrate)!(ev(sender, extra)),
   }
 }
 
@@ -88,6 +98,21 @@ beforeEach(async () => {
   login('A')
 })
 afterEach(async () => { await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('P1-1 provides the retired calendar preference root only for the current account without opening a mirror', async () => {
+  const t = await setup()
+  const accountA = `${CLOUD}::A`
+  const mirror = path.join(env.root, 'app-data', 'Amadeus Accounts', ns('A'), 'Cloud')
+  await expect(fs.stat(mirror)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBe(mirror)
+  expect(() => t.calendarLegacyMirrorRoot(accountA, { untrusted: true })).toThrow('forbidden')
+  login('B')
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBeNull()
+  expect(t.calendarLegacyMirrorRoot(`${CLOUD}::B`)).not.toBe(mirror)
+  env.creds = {}
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBeNull()
+  await expect(fs.stat(cfgFile())).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 describe('active-vault:get', () => {
   it('returns the ref for the signed-in account; another account or signed-out → null + fallback, and the file is untouched', async () => {
@@ -222,6 +247,8 @@ describe('a failed read never leaves an empty config behind for later writes', (
       await expect(t.set(refOf('A'))).rejects.toThrow('amadeus-config-unreadable')
       await expect(t.set(null)).rejects.toThrow('amadeus-config-unreadable')
       await expect(migrateMirrorActiveVault(`${CLOUD}::A`, (id) => cloudVaultDir(id), isManagedCloudVault)).rejects.toThrow('amadeus-config-unreadable')
+      t.capable()
+      await expect(t.migrate()).rejects.toThrow('amadeus-config-unreadable') // 按需迁移那条 IPC 同样抛、不写
       await expect(updateLocalVaultConfig((cfg) => { cfg.lastVault = '/x/Notes'; cfg.localVault = '/x/Notes' })).rejects.toThrow('amadeus-config-unreadable')
       failing = false // 磁盘恢复
       await writeConfig({ lastPage: 'z.md' })
@@ -331,10 +358,10 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     expect(t.host.canOpenOnline()).toBe(false)
     t.capable()
     expect(t.host.canOpenOnline()).toBe(true)
-    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true }) // 同文档内跳转不算
-    t.state.main!.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false }) // 子框架不算
+    t.state.main!.emit('did-navigate-in-page', {}, 'app://x#a', true) // 同文档内跳转不算
+    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }) // 导航开始、还没提交(可能被拦下):不算
     expect(t.host.canOpenOnline()).toBe(true)
-    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }) // 重载
+    t.state.main!.emit('did-navigate', {}, 'app://x', 200, 'OK') // 主框架跨文档提交(重载)
     expect(t.host.canOpenOnline()).toBe(false)
     t.capable()
     expect(t.host.canOpenOnline()).toBe(true)
@@ -431,14 +458,70 @@ describe('CloudHost.openLibrary / canOpenOnline', () => {
     expect(await t.get()).toEqual({ ref: null, fallback: { reason: 'account', name: 'Notes' } }) // 盘上那条留着,按账号回 fallback
   })
 
+  it('a cancelled navigation keeps everything; only a committed new document (or a gone renderer) drops capable, the online report and a pending openLibrary', async () => {
+    const t = await setup({ timeoutMs: 5_000 })
+    t.capable()
+    await t.opened(refOf('A'))
+    const pending = t.host.openLibrary(refOf('A', { libraryId: 'lib-2', vaultId: 'vault-2', name: 'Lab' }))
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    // 被 hardenNav 拦下的外链 / 取消的导航:只有 did-start-navigation,没有提交
+    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(t.host.canOpenOnline()).toBe(true)
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    expect(settled).toBe(false) // 等着的 openLibrary 不失败
+    // 提交前旧文档(它还是当前文档)报上来的照常算
+    await t.opened(refOf('A'))
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    // 主框架跨文档提交:三样一起作废,等着的当场 switch_failed
+    const oldFrame = t.state.main!.mainFrame
+    t.state.main!.emit('did-navigate', {}, 'app://x', 200, 'OK')
+    t.state.main!.mainFrame = {}
+    await expect(pending).rejects.toThrow('switch_failed')
+    expect(t.host.canOpenOnline()).toBe(false)
+    expect(t.host.onlineOpened()).toBeNull()
+    // 提交后旧文档迟到的报告:liveTop 拦下(senderFrame 已不是 mainFrame)
+    await expect(t.opened(refOf('A'), t.state.main, { senderFrame: oldFrame })).rejects.toThrow('forbidden')
+    t.capable(t.state.main, { senderFrame: oldFrame })
+    expect(t.host.canOpenOnline()).toBe(false)
+    // 新文档报了再来一次:渲染进程退出同样作废
+    t.capable()
+    await t.opened(refOf('A'))
+    const again = t.host.openLibrary(refOf('A', { libraryId: 'lib-2', vaultId: 'vault-2', name: 'Lab' }))
+    t.state.main!.emit('render-process-gone', {}, { reason: 'crashed' })
+    await expect(again).rejects.toThrow('switch_failed')
+    expect(t.host.canOpenOnline()).toBe(false)
+    expect(t.host.onlineOpened()).toBeNull()
+  })
+
+  it('an error page commit (did-fail-load on the main frame, not ERR_ABORTED) drops like a new document; aborted or subframe failures do not', async () => {
+    const t = await setup({ timeoutMs: 5_000 })
+    t.capable()
+    await t.opened(refOf('A'))
+    const pending = t.host.openLibrary(refOf('A', { libraryId: 'lib-2', vaultId: 'vault-2', name: 'Lab' }))
+    let settled = false
+    void pending.then(() => { settled = true }, () => { settled = true })
+    t.state.main!.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'https://example.com/', true) // 拦下 / 取消:原文档还在
+    t.state.main!.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'https://x.invalid/', false) // 子框架
+    await new Promise((r) => setTimeout(r, 0))
+    expect(t.host.canOpenOnline()).toBe(true)
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    expect(settled).toBe(false)
+    t.state.main!.emit('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', 'app://x', true) // 主框架提交成错误页
+    await expect(pending).rejects.toThrow('switch_failed')
+    expect(t.host.canOpenOnline()).toBe(false)
+    expect(t.host.onlineOpened()).toBeNull()
+  })
+
   it('a set still in flight from before a reload cannot confirm a new request; the reload itself fails the old one', async () => {
     const t = await setup({ timeoutMs: 5_000 })
     t.capable()
     const first = t.host.openLibrary(refOf('A'))
     const oldFrame = t.state.main!.mainFrame
     const firstId = t.reqId()
-    // 主窗重载:新文档(新的顶层帧)
-    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false })
+    // 主窗重载:新文档提交(新的顶层帧)
+    t.state.main!.emit('did-navigate', {}, 'app://x', 200, 'OK')
     t.state.main!.mainFrame = {}
     await expect(first).rejects.toThrow('switch_failed') // 发请求时那份文档没了
     t.capable()
@@ -487,18 +570,22 @@ describe('legacy mirror migration', () => {
     }))
     return { mirror, local }
   }
-  const migrate = async (userId: string | null = 'A') => (await import('./activeVault')).migrateLegacyMirrorVault(userId ? `${CLOUD}::${userId}` : null)
+  const migrate = async (userId: string | null = 'A') => {
+    const { migrateMirrorActiveVault } = await import('./settings')
+    const { cloudVaultDir, isManagedCloudVault } = await import('./cloudPaths')
+    return migrateMirrorActiveVault(userId ? `${CLOUD}::${userId}` : null, cloudVaultDir, isManagedCloudVault)
+  }
 
   it('lastVault on this account’s mirror + a vaultId → activeVault = the default library, lastVault = localVault; idempotent', async () => {
     const { local } = await seed()
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     const after = await readCfg()
     expect(after.activeVault).toEqual({ kind: 'online', account: ns('A'), libraryId: 'vault-1', vaultId: 'vault-1', prefix: 'Amadeus/', name: 'My Vault' })
     expect(after.lastVault).toBe(local)
     expect(after.lastPage).toBe('a.md')
     expect(after.cloudAccounts[ns('A')].cloudSync).toEqual({ enabled: true, vaultId: 'vault-1' })
     const once = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(once)
     const t = await setup()
     expect((await t.get()).ref?.libraryId).toBe('vault-1')
@@ -507,11 +594,11 @@ describe('legacy mirror migration', () => {
   it('changes nothing without a vaultId, when signed out, or when the config cannot be read', async () => {
     await seed({ cloudAccounts: { [ns('A')]: { cloudSync: { enabled: true } } } })
     let before = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(before)
     await seed()
     before = await bytes()
-    expect(await migrate(null)).toBe(false)
+    expect(await migrate(null)).toBeNull()
     expect(await bytes()).toBe(before)
     await fs.writeFile(cfgFile(), '{"lastVault":')
     await expect(migrate()).rejects.toThrow()
@@ -521,41 +608,27 @@ describe('legacy mirror migration', () => {
   it('leaves another account’s mirror, the unowned old mirror and an existing activeVault alone', async () => {
     const { mirror } = await seed()
     let before = await bytes()
-    expect(await migrate('B')).toBe(false) // A 的镜像不当 B 的在线库
+    expect(await migrate('B')).toBeNull() // A 的镜像不当 B 的在线库
     expect(await bytes()).toBe(before)
     const { unscopedCloudVaultDir } = await import('./cloudPaths')
     await seed({ lastVault: unscopedCloudVaultDir() })
     before = await bytes()
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     expect(await bytes()).toBe(before)
     await seed({ lastVault: mirror, activeVault: refOf('A', { libraryId: 'lib-7' }) })
     before = await bytes()
-    expect(await migrate()).toBe(false) // 用户设过的不覆盖
+    expect(await migrate()).toBeNull() // 用户设过的不覆盖
     expect(await bytes()).toBe(before)
-  })
-
-  it('startup wiring is off until U3a: with the switch off nothing is read or written', async () => {
-    const { MIRROR_MIGRATION_ENABLED, migrateOnStartup } = await import('./activeVault')
-    expect(MIRROR_MIGRATION_ENABLED).toBe(false)
-    await seed()
-    const before = await bytes()
-    expect(await migrateOnStartup(`${CLOUD}::A`)).toBe(false)
-    expect(await bytes()).toBe(before)
-    await fs.writeFile(cfgFile(), '{"lastVault":') // 关着时连读都不读:坏配置也不报错
-    await expect(migrateOnStartup(`${CLOUD}::A`)).resolves.toBe(false)
-    await seed()
-    expect(await migrateOnStartup(`${CLOUD}::A`, true)).toBe(true) // 打开以后就是上面那套迁移
-    expect((await readCfg()).activeVault?.vaultId).toBe('vault-1')
   })
 
   it('a deleted local vault, or a plain file at its path, is not written as lastVault', async () => {
     const { local } = await seed()
     await fs.rm(local, { recursive: true })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
     await seed()
     await fs.rm(local, { recursive: true }); await fs.writeFile(local, 'not a folder')
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
   })
 
@@ -563,7 +636,7 @@ describe('legacy mirror migration', () => {
     const file = path.join(env.root, 'File')
     await fs.writeFile(file, 'not a folder')
     await seed({ localVault: path.join(file, 'Notes') })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
   })
 
@@ -579,22 +652,413 @@ describe('legacy mirror migration', () => {
       expect(await migrate()).toBeNull()
       expect(await bytes()).toBe(before)
     } finally { stat.mockRestore() }
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect((await readCfg()).lastVault).toBe(local)
   })
 
   it('no real local vault → lastVault is dropped (restore then makes the default vault); no config file → nothing is created', async () => {
     await seed({ localVault: undefined })
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     const after = await readCfg()
     expect(after.activeVault?.vaultId).toBe('vault-1')
     expect('lastVault' in after).toBe(false)
     const { mirror } = await seed()
     await seed({ localVault: mirror }) // 本机库那一格也是镜像:同样不当真目录
-    expect(await migrate()).toBe(true)
+    expect(await migrate()).toMatchObject({ vaultId: 'vault-1' })
     expect('lastVault' in (await readCfg())).toBe(false)
     await fs.rm(cfgFile())
-    expect(await migrate()).toBe(false)
+    expect(await migrate()).toBeNull()
     await expect(fs.stat(cfgFile())).rejects.toThrow()
   })
 })
+
+describe('active-vault:migrate (on demand, from the main window)', () => {
+  const seed = async (over: Record<string, unknown> = {}) => {
+    const { cloudVaultDir } = await import('./cloudPaths')
+    const mirror = cloudVaultDir(`${CLOUD}::A`)
+    const local = path.join(env.root, 'Vault')
+    await fs.mkdir(mirror, { recursive: true }); await fs.mkdir(local, { recursive: true })
+    await fs.writeFile(cfgFile(), JSON.stringify({
+      lastVault: mirror, localVault: local, lastPage: 'a.md', vaults: [{ root: local }],
+      cloudAccounts: { [ns('A')]: { cloudSync: { enabled: true, vaultId: 'vault-1' }, entrySync: [] } },
+      ...over,
+    }))
+    return { mirror, local }
+  }
+  const DEFAULT_LIB = { kind: 'online', account: ns('A'), libraryId: 'vault-1', vaultId: 'vault-1', prefix: 'Amadeus/', name: 'My Vault' }
+
+  it('returns the ref it wrote even when another write follows it in the same queue', async () => {
+    const { local } = await seed()
+    const t = await setup()
+    t.capable()
+    const migration = t.migrate()
+    const next = refOf('A', { libraryId: 'lib-7' })
+    const following = t.set(next)
+    expect(await migration).toEqual(DEFAULT_LIB)
+    await following
+    expect((await readCfg()).activeVault).toEqual(next)
+    expect((await readCfg()).lastVault).toBe(local)
+    await expect(t.migrate()).resolves.toBeNull()
+  })
+
+  it('confirms a migrated selection without rewriting it and rejects the old version after local selection', async () => {
+    const { local } = await seed()
+    const t = await setup()
+    t.capable()
+    const { ref, selectionVersion } = await t.migrateSelection()
+    expect(ref).toEqual(DEFAULT_LIB)
+    expect(await t.getSelection()).toEqual({ ref, fallback: null, selectionVersion })
+    const migrated = await bytes()
+    await t.confirmSelection(ref, selectionVersion)
+    expect(await bytes()).toBe(migrated)
+    expect(t.broadcasts.at(-1)).toEqual({ ch: t.K.changed, payload: { ref } })
+    const { updateLocalVaultConfig } = await import('./settings')
+    await updateLocalVaultConfig((cfg) => { cfg.lastVault = local })
+    const afterPick = await bytes()
+    const broadcasts = t.broadcasts.length
+    await expect(t.confirmSelection(ref, selectionVersion)).rejects.toThrow('vault-scope-changed')
+    expect(await bytes()).toBe(afterPick)
+    expect(t.broadcasts).toHaveLength(broadcasts)
+  })
+
+  it('rejects a stale confirmation even after the same online ref is explicitly selected again', async () => {
+    await seed()
+    const t = await setup()
+    t.capable()
+    const { ref, selectionVersion } = await t.migrateSelection()
+    await t.set(ref)
+    const current = await t.getSelection()
+    expect(current.selectionVersion).not.toBe(selectionVersion)
+    await expect(t.confirmSelection(ref, selectionVersion)).rejects.toThrow('vault-scope-changed')
+    await expect(t.confirmSelection(ref, current.selectionVersion)).resolves.toBeUndefined()
+  })
+
+  it('only the main window’s current top document may ask; nothing is read or written otherwise', async () => {
+    await seed()
+    const before = await bytes()
+    const t = await setup()
+    await expect(t.migrate(fakeContents(2))).rejects.toThrow('forbidden') // View 窗
+    await expect(t.migrate(t.state.main, { untrusted: true })).rejects.toThrow('forbidden')
+    await expect(t.migrate(t.state.main, { senderFrame: null })).rejects.toThrow('forbidden') // 旧文档的迟到请求
+    await expect(t.migrate(t.state.main, { senderFrame: {} })).rejects.toThrow('forbidden')
+    t.state.main = null
+    await expect(t.migrate(fakeContents(1))).rejects.toThrow('forbidden') // 没有主窗
+    expect(await bytes()).toBe(before)
+  })
+
+  it('a document that has not reported online-capable (no relay channels) → renderer_unsupported; nothing is read or written', async () => {
+    await seed()
+    const before = await bytes()
+    const t = await setup()
+    await expect(t.migrate()).rejects.toThrow('renderer_unsupported')
+    t.capable()
+    t.state.main!.emit('render-process-gone', {}, { reason: 'crashed' }) // 报过的那份文档没了:新文档还没报
+    await expect(t.migrate()).rejects.toThrow('renderer_unsupported')
+    t.state.main = fakeContents(3) // 主窗重建:新的那扇没报过
+    t.capable(fakeContents(2)) // 别的窗报的不算
+    await expect(t.migrate()).rejects.toThrow('renderer_unsupported')
+    expect(await bytes()).toBe(before)
+    t.capable()
+    expect(await t.migrate()).toEqual(DEFAULT_LIB)
+  })
+
+  it('nothing to migrate → null (signed out, no vaultId, not on the mirror); an unreadable config throws and stays as is', async () => {
+    await seed()
+    let before = await bytes()
+    env.creds = {}
+    const t = await setup()
+    t.capable()
+    expect(await t.migrate()).toBeNull()
+    expect(await bytes()).toBe(before)
+    login('A')
+    await seed({ cloudAccounts: { [ns('A')]: { cloudSync: { enabled: true } } } })
+    before = await bytes()
+    expect(await t.migrate()).toBeNull()
+    expect(await bytes()).toBe(before)
+    await seed({ lastVault: path.join(env.root, 'Vault') })
+    before = await bytes()
+    expect(await t.migrate()).toBeNull()
+    expect(await bytes()).toBe(before)
+    await fs.writeFile(cfgFile(), '{"lastVault":')
+    await expect(t.migrate()).rejects.toThrow('amadeus-config-unparseable')
+    expect(await bytes()).toBe('{"lastVault":')
+  })
+
+  it.each(['account', 'document'])('does not replace the config when the %s changes before rename', async (change) => {
+    await seed()
+    const before = await bytes()
+    const t = await setup()
+    t.capable()
+    const write = fs.writeFile.bind(fs)
+    const staged = vi.spyOn(fs, 'writeFile').mockImplementationOnce((async (...args: Parameters<typeof fs.writeFile>) => {
+      await write(...args)
+      if (change === 'account') login('B')
+      else {
+        t.state.main!.emit('did-navigate')
+        t.capable()
+      }
+    }) as typeof fs.writeFile)
+    try {
+      await expect(t.migrate()).rejects.toThrow(change === 'account' ? 'account_changed' : 'renderer_unsupported')
+      expect(await bytes()).toBe(before)
+      expect(t.broadcasts).toEqual([])
+    } finally { staged.mockRestore() }
+  })
+})
+
+describe('online-opened: the main window reports which library the forwarding bridge has open', () => {
+  it('only the main window’s current top document is believed; bad shapes are refused', async () => {
+    const t = await setup()
+    await expect(t.opened(refOf('A'), fakeContents(2))).rejects.toThrow('forbidden') // View 窗报了也不认
+    await expect(t.opened(refOf('A'), t.state.main, { untrusted: true })).rejects.toThrow('forbidden')
+    await expect(t.opened(refOf('A'), t.state.main, { senderFrame: null })).rejects.toThrow('forbidden')
+    await expect(t.opened(refOf('A'), t.state.main, { senderFrame: {} })).rejects.toThrow('forbidden')
+    for (const bad of [{ ...refOf('A'), kind: 'local' }, { ...refOf('A'), prefix: '../' }, 'x', undefined]) await expect(t.opened(bad)).rejects.toThrow('invalid_ref')
+    expect(t.host.onlineOpened()).toBeNull()
+    await t.opened(refOf('A'))
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    await t.opened(null) // 回本机库
+    expect(t.host.onlineOpened()).toBeNull()
+  })
+
+  it('a new document, a gone renderer, a rebuilt main window or another account all read as local', async () => {
+    const t = await setup()
+    await t.opened(refOf('A'))
+    t.state.main!.emit('did-navigate-in-page', {}, 'app://x#a', true) // 同文档内跳转不算
+    t.state.main!.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }) // 开始了但没提交:原文档还在用
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    t.state.main!.emit('did-navigate', {}, 'app://x', 200, 'OK') // 重载提交:新文档的壳还没换库
+    expect(t.host.onlineOpened()).toBeNull()
+    t.state.main!.mainFrame = {}
+    await t.opened(refOf('A'))
+    t.state.main!.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(t.host.onlineOpened()).toBeNull()
+    await t.opened(refOf('A'))
+    login('B')
+    expect(t.host.onlineOpened()).toBeNull() // 换了号:不给上一个账号的在线库开插件数据
+    env.creds = {}
+    expect(t.host.onlineOpened()).toBeNull()
+    login('A')
+    expect(t.host.onlineOpened()).toEqual(refOf('A'))
+    t.state.main = fakeContents(3) // 主窗重建
+    expect(t.host.onlineOpened()).toBeNull()
+  })
+
+  it('the module-level readout follows the registered host; the root is cloud://<vaultId>/<libraryId>', async () => {
+    const { currentOnlineOpened, currentOnlineRoot, setRegisteredActiveVaultHostForTest } = await import('./activeVault')
+    const t = await setup()
+    expect(currentOnlineRoot()).toBeNull()
+    await t.opened(refOf('A', { libraryId: 'vault-1:Amadeus/Lab/', prefix: 'Amadeus/Lab/' }))
+    expect(currentOnlineOpened()?.libraryId).toBe('vault-1:Amadeus/Lab/')
+    expect(currentOnlineRoot()).toBe('cloud://vault-1/vault-1:Amadeus/Lab/')
+    setRegisteredActiveVaultHostForTest(null)
+    expect(currentOnlineRoot()).toBeNull()
+  })
+})
+
+describe('plugin storage judges "online" by the report, never by the saved activeVault', () => {
+  const ID = 'demo'
+  const storage = async (vaultRoot: string) => {
+    const { createPluginStorageHost } = await import('./pluginStorage')
+    const { currentOnlineRoot } = await import('./activeVault')
+    // 12b 之后 amadeus/ipc.ts 照这样接:onlineRoot: currentOnlineRoot
+    return createPluginStorageHost({ base: () => path.join(env.root, 'plugin-data'), vaultRoot: () => vaultRoot, onlineRoot: currentOnlineRoot })
+  }
+
+  it('activeVault on disk but the renderer fell back to the local vault (reported null): the vault layer reads, writes and gives a host path', async () => {
+    const local = path.join(env.root, 'Vault')
+    await fs.mkdir(local)
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, localVault: local, activeVault: refOf('A') }))
+    const t = await setup()
+    expect((await t.get()).ref).toEqual(refOf('A')) // 盘上确实写着在线库
+    await t.opened(null) // 渲染层回落:开的是 lastVault
+    const h = await storage(local)
+    await h.handle({ id: ID, vault: local, op: 'write', path: 'state.json', data: '{"n":1}' })
+    expect(await h.handle({ id: ID, vault: local, op: 'readText', path: 'state.json' })).toBe('{"n":1}')
+    const { storageVaultKey } = await import('@amadeus-shared/pluginStorage')
+    expect(await h.handle({ id: ID, vault: local, op: 'hostPath', path: 'state.json' })).toBe(path.join(env.root, 'plugin-data', ID, 'vaults', storageVaultKey(local), 'state.json'))
+    expect((await readCfg()).activeVault).toEqual(refOf('A')) // 回落不清
+  })
+
+  it('a renderer that has not reported at all is local too', async () => {
+    const local = path.join(env.root, 'Vault')
+    await fs.mkdir(local)
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, activeVault: refOf('A') }))
+    await setup()
+    const h = await storage(local)
+    expect(typeof await h.handle({ id: ID, vault: local, op: 'hostPath' })).toBe('string')
+  })
+
+  it('reported online: the vault layer only takes the cloud root, has no host path, and import refuses with a fixed error', async () => {
+    const local = path.join(env.root, 'Vault')
+    await fs.mkdir(path.join(local, 'Plugins', ID), { recursive: true })
+    await fs.writeFile(path.join(local, 'Plugins', ID, 'old.json'), 'old')
+    const t = await setup()
+    await t.opened(refOf('A'))
+    const h = await storage(local) // 主进程还挂着上一个本机根
+    const cloud = 'cloud://vault-1/lib-1'
+    await expect(h.handle({ id: ID, vault: local, op: 'write', path: 'a.txt', data: 'x' })).rejects.toThrow('Vault changed')
+    await h.handle({ id: ID, vault: cloud, op: 'write', path: 'a.txt', data: 'x' })
+    expect(await h.handle({ id: ID, vault: cloud, op: 'readText', path: 'a.txt' })).toBe('x')
+    const { STORAGE_IMPORT_NEEDS_LOCAL, storageVaultKey } = await import('@amadeus-shared/pluginStorage')
+    expect(await fs.readFile(path.join(env.root, 'plugin-data', ID, 'vaults', storageVaultKey(cloud), 'a.txt'), 'utf8')).toBe('x') // 落在本机插件数据
+    expect(await h.handle({ id: ID, vault: cloud, op: 'hostPath', path: 'a.txt' })).toBeNull()
+    expect(await h.handle({ id: ID, op: 'hostPath', path: 'a.txt' })).toBe(path.join(env.root, 'plugin-data', ID, 'a.txt')) // 跟应用那一层照旧
+    for (const vault of [cloud, local]) {
+      await expect(h.handle({ id: ID, op: 'import', vault, from: `Plugins/${ID}`, to: '', migration: 'm1', allowed: [`Plugins/${ID}`], into: 'app' })).rejects.toThrow(STORAGE_IMPORT_NEEDS_LOCAL)
+    }
+    await t.opened(null) // 回本机库:一切照旧
+    expect(await h.handle({ id: ID, op: 'import', vault: local, from: `Plugins/${ID}`, to: '', migration: 'm1', allowed: [`Plugins/${ID}`], into: 'app' })).toMatchObject({ status: 'complete', copied: 1 })
+    expect(typeof await h.handle({ id: ID, vault: local, op: 'hostPath' })).toBe('string')
+  })
+})
+
+describe('explicit legacy mirror selection', () => {
+  it.each(['missing', 'retired', 'available'] as const)('checks the actual mirror through host IPC when it is %s', async (state) => {
+    const { cloudVaultDir } = await import('./cloudPaths')
+    const { registerIpc } = await import('./ipc')
+    const { IPC } = await import('@amadeus-shared/ipc')
+    const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
+    const local = path.join(env.root, 'Notes')
+    const mirror = cloudVaultDir()
+    await fs.mkdir(local)
+    if (state !== 'missing') {
+      await fs.mkdir(mirror, { recursive: true })
+      await fs.writeFile(path.join(mirror, 'Shared.md'), '# Shared')
+    }
+    const cloudAccounts = state === 'retired'
+      ? { [ns('A')]: { syncOwnershipV2: { entryRoots: [], mirror: 'off', human: 'content', mirrorRetired: true } } }
+      : undefined
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, activeVault: refOf('A'), cloudAccounts }))
+    const before = await bytes()
+    registerIpc(() => null)
+    const switchMirror = () => env.handlers.get(IPC.switchLegacyMirror)!({ sender: { id: 1 } })
+    if (state === 'available') {
+      await expect(switchMirror()).resolves.toMatchObject({ root: mirror, pages: ['Shared.md'] })
+      expect(await readCfg()).toEqual({ lastVault: mirror, localVault: local })
+      expect(env.sent.find(({ ch }) => ch === ACTIVE_VAULT_IPC.changed)?.payload).toEqual({ ref: null, legacyMirrorRoot: mirror })
+    } else {
+      await expect(switchMirror()).rejects.toThrow()
+      expect(await bytes()).toBe(before)
+      if (state === 'missing') await expect(fs.stat(mirror)).rejects.toMatchObject({ code: 'ENOENT' })
+    }
+  })
+})
+
+it('does not reattach the previous account’s parked mirror during credential fallback', async () => {
+  const { cloudVaultDir } = await import('./cloudPaths')
+  const { registerIpc } = await import('./ipc')
+  const { writeActiveVault } = await import('./settings')
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const local = path.join(env.root, 'Notes')
+  const mirror = cloudVaultDir()
+  await fs.mkdir(local)
+  await fs.mkdir(mirror, { recursive: true })
+  await fs.writeFile(path.join(local, 'Notes.md'), '# Notes')
+  await fs.writeFile(path.join(mirror, 'Mirror.md'), '# Mirror')
+  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local }))
+  registerIpc(() => null)
+  const sender = { sender: { id: 1 } }
+  await env.handlers.get(IPC.switchLegacyMirror)!(sender)
+  await writeActiveVault(refOf('A'))
+  login('B')
+  await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toMatchObject({ root: local, pages: ['Notes.md'] })
+  expect((await readCfg()).activeVault).toEqual(refOf('A'))
+})
+
+it('review 6 restores an explicit online selection without reviving a forgotten default local root', async () => {
+  const root = path.join(env.root, 'workspace', 'Amadeus')
+  await fs.mkdir(root, { recursive: true })
+  await fs.writeFile(path.join(root, 'Keep.md'), '# Kept')
+  await fs.writeFile(cfgFile(), JSON.stringify({ vaults: [], activeVault: refOf('A') }))
+  const before = await bytes()
+  const { registerIpc } = await import('./ipc')
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const runtime = registerIpc(() => null)
+  const sender = { sender: { id: 1 } }
+  await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toBeNull()
+  await expect(env.handlers.get(IPC.restoreVault)!(sender)).resolves.toBeNull()
+  expect(runtime.getVaultRoot()).toBeNull()
+  expect(await bytes()).toBe(before)
+  expect(await fs.readFile(path.join(root, 'Keep.md'), 'utf8')).toBe('# Kept')
+})
+
+it('review 1 local host IPC allows a peer to flush then fences writes after its stop acknowledgement', async () => {
+  const root = path.join(env.root, 'Notes')
+  await fs.mkdir(root)
+  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: root, localVault: root }))
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
+  const { createOnlineLandingHost } = await import('./onlineLanding')
+  const { registerIpc } = await import('./ipc')
+  const main = fakeContents(1), peer = fakeContents(2)
+  const invoke = (sender: Wc, channel: string, ...args: unknown[]) =>
+    env.handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args)
+  const host = createOnlineLandingHost({
+    main: () => main as never, trusted: () => true, opened: () => null, account: () => null,
+    drainLocalWrites: () => runtime.drainLocalWrites(),
+  })
+  host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
+  const runtime = registerIpc(() => null, null, undefined, undefined, host)
+  await invoke(peer, IPC.restoreVault, true)
+  const held = invoke(main, landing.stop, root)
+  const { id } = peer.send.mock.lastCall![1]
+  await invoke(peer, IPC.drawingWrite, 'Sketch.excalidraw', 'saved before stop')
+  invoke(peer, landing.prepared, id, true)
+  expect(await held).toBe(id)
+  await expect(invoke(peer, IPC.drawingWrite, 'Sketch.excalidraw', 'late edit')).rejects.toThrow('vault-scope-changed')
+  expect(await fs.readFile(path.join(root, 'Sketch.excalidraw'), 'utf8')).toBe('saved before stop')
+  invoke(main, landing.release, id)
+})
+
+it.each(['binding gone', 'round changed', 'double_engine', 'missing proof', 'verified'] as const)(
+  'F5 queued G4 switch leaves the existing selection in place unless verified (%s)',
+  async (state) => {
+    const local = path.join(env.root, 'Notes'), downloaded = path.join(env.root, 'Work')
+    await fs.mkdir(local)
+    await fs.mkdir(downloaded)
+    const ref = refOf('A')
+    await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, localVault: local, vaults: [{ root: downloaded }], activeVault: ref }))
+    const before = await bytes()
+    const { IPC } = await import('@amadeus-shared/ipc')
+    const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
+    const { createOnlineLandingHost } = await import('./onlineLanding')
+    const { registerIpc } = await import('./ipc')
+    const main = fakeContents(1)
+    const release = vi.fn(async () => {})
+    const invoke = (channel: string, ...args: unknown[]) =>
+      env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
+    const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
+      account: () => ref.account, sealEngine: () => ({
+        valid: () => true, renew: async () => true, release,
+        result: Promise.resolve({ state: 'sealed', receipts: [], uncertain: [] }),
+      }) })
+    host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
+    const binding = { id: 'binding', root: downloaded, generation: 7 }
+    const round = { startedAt: 101, endedAt: 102 }
+    const row = { ...binding, role: 'primary', enabled: true, paused: false, state: 'active', status: { phase: 'idle' },
+      lastRound: { ...round, completed: true, failures: 0, skipped: 0, held: 0 },
+      scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: ref.vaultId, prefix: ref.prefix } }
+    let bindings: unknown[] = [row]
+    host.wrap('vaultsync:get', () => ({ ok: true, value: { mode: 'full', bindings } }))
+    const runtime = registerIpc(() => null, null, undefined, undefined, host)
+    await invoke(IPC.restoreVault)
+    const seal = await invoke(landing.seal, ref)
+    if (state === 'binding gone') bindings = []
+    if (state === 'round changed') bindings = [{ ...row, lastRound: { ...row.lastRound, endedAt: 103 } }]
+    if (state === 'double_engine') bindings = [{ ...row, status: { phase: 'error', reason: state } }]
+    const switching = invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding, round: state === 'missing proof' ? undefined : round })
+    if (state === 'verified') {
+      await expect(switching).resolves.toMatchObject({ root: downloaded })
+      expect(runtime.getVaultRoot()).toBe(downloaded)
+      expect(JSON.parse(await bytes())).toMatchObject({ lastVault: downloaded, localVault: downloaded })
+      expect(JSON.parse(await bytes()).activeVault).toBeUndefined()
+    } else {
+      await expect(switching).rejects.toThrow('vault-scope-changed')
+      expect(runtime.getVaultRoot()).toBe(local)
+      expect(await bytes()).toBe(before)
+    }
+    await invoke(landing.release, seal.id)
+    expect(release).toHaveBeenCalledExactlyOnceWith(state === 'verified' ? 'committed' : 'cancelled')
+  },
+)

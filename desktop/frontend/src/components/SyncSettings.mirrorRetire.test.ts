@@ -5,10 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import { useVaultSyncRaw } from '../sync/vaultSyncStore'
-import type { MirrorRetireView, VaultSyncGet } from '../sync/v2/types'
+import type { LibrariesValue, MirrorRetireView, VaultSyncGet } from '../sync/v2/types'
 import type { AmadeusSyncStatus } from '../types'
 import { SettingsModal } from './SettingsModal'
 import { SyncSettings } from './SyncSettings'
+import { UnitSettings, UnitSwitcher, useUnitRemote } from './UnitSwitcher'
+import { useApp } from '../stores/appStore'
+import { usePageStore } from '@amadeus/store/pageStore'
 
 vi.mock('../sync/vaultSyncStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../sync/vaultSyncStore')>()
@@ -93,6 +96,7 @@ afterEach(async () => {
   host.remove()
   delete window.amadeusSync
   delete window.tangu
+  vi.useRealTimers()
   vi.unstubAllGlobals()
 })
 
@@ -417,5 +421,140 @@ describe('D5 Sync', () => {
     await act(async () => emitAuthChanged())
     await act(async () => finishOldAccount())
     expect(notice()).toBeNull()
+  })
+})
+
+describe('Sync settings cloud library reads', () => {
+  const libraryReply = (files: number): { ok: true; value: LibrariesValue } => ({
+    ok: true,
+    value: {
+      list: { generatedAt: '', libraries: [{
+        ...otherVault, vaultId: otherVault.id, prefix: 'Amadeus/', nameKey: 'work', files, bytes: 600, updatedAt: null, devices: [],
+      }] },
+      fetchedAt: 1,
+      stale: false,
+    },
+  })
+  const libraryReads = () => invoke.mock.calls.filter(([channel]) => channel === 'vaultsync:libraries')
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+
+  it('rereads the shared list at 30 seconds and updates the visible file count', async () => {
+    vi.useFakeTimers()
+    let files = 4
+    invoke.mockImplementation(async (channel) => channel === 'vaultsync:libraries' ? libraryReply(files) : invokeByChannel(channel))
+    await renderSync()
+    expect(libraryReads()).toEqual([['vaultsync:libraries', {}]])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 4 }))
+
+    files = 5
+    await tick(29_999)
+    expect(libraryReads()).toHaveLength(1)
+    await tick(1)
+    expect(libraryReads()).toEqual([['vaultsync:libraries', {}], ['vaultsync:libraries', {}]])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 5 }))
+  })
+
+  it('stops when hidden or removed and resumes when visible', async () => {
+    vi.useFakeTimers()
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    const visibilityChanged = () => act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    try {
+      await renderSync()
+      await tick(30_000)
+      expect(libraryReads()).toHaveLength(2)
+
+      hidden.mockReturnValue(true)
+      await visibilityChanged()
+      await tick(60_000)
+      expect(libraryReads()).toHaveLength(2)
+
+      hidden.mockReturnValue(false)
+      await visibilityChanged()
+      expect(libraryReads()).toHaveLength(3)
+      await act(async () => root.render(null))
+      await visibilityChanged()
+      await tick(60_000)
+      expect(libraryReads()).toHaveLength(3)
+    } finally {
+      hidden.mockRestore()
+    }
+  })
+
+  it('forces a fresh library read on Sync now and ignores the older poll response', async () => {
+    vi.useFakeTimers()
+    data = { ...snap(), bindings: [{
+      id: 'notes-binding', root: '/vault/Notes', name: 'Notes',
+      target: { kind: 'penzor', vaultId: 'notes', vaultName: 'Notes', placement: 'own', prefix: 'Amadeus/' },
+      role: 'primary', state: 'active', enabled: true, paused: false, scope: { mode: 'all' },
+      status: { phase: 'idle', lastSyncAt: null, held: 0, failures: 0, pendingChanges: 0, deletesPending: 0 },
+    }] }
+    let finishPoll!: (reply: ReturnType<typeof libraryReply>) => void
+    invoke.mockImplementation(async (channel, args) => {
+      if (channel !== 'vaultsync:libraries') return invokeByChannel(channel, args)
+      if (libraryReads().length === 1) return libraryReply(4)
+      if ((args as { refresh?: boolean }).refresh) return libraryReply(6)
+      return new Promise<ReturnType<typeof libraryReply>>((resolve) => { finishPoll = resolve })
+    })
+    await renderSync()
+    await tick(30_000)
+    expect(libraryReads()).toHaveLength(2)
+    await act(async () => button(translate('ssync.syncNow'))!.click())
+    expect(wasRun()).toBe(true)
+    expect(libraryReads().at(-1)).toEqual(['vaultsync:libraries', { refresh: true }])
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 6 }))
+
+    await act(async () => finishPoll(libraryReply(5)))
+    expect(cloudNotesRow()?.textContent).toContain(translate('ssync.cloudFiles', { n: 6 }))
+  })
+})
+
+describe('⑥A Devices and Ribbon', () => {
+  const units = () => render(React.createElement(React.Fragment, null,
+    React.createElement(UnitSettings), React.createElement(UnitSwitcher, { expanded: true })))
+  const title = () => [...host.querySelectorAll('[data-setting-anchor="units-switch"] .unitsw-title')]
+    .map((el) => el.textContent)
+  const pill = () => host.querySelector('.unitsw-pill .unitsw-name')?.textContent
+
+  it('labels an online library as this computer and keeps it open when returning from a remote device', async () => {
+    data = snap(archived)
+    const before = usePageStore.getState()
+    const online = { kind: 'online' as const, vaultId: 'work', libraryId: 'work', account: 'a'.repeat(64), prefix: 'Amadeus/', name: 'Work' }
+    const switchVaultSide = vi.fn()
+    const closeSettings = useApp.getState().closeSettings
+    useApp.setState({ closeSettings: vi.fn() })
+    try {
+      usePageStore.setState({ vaultSide: 'cloud', onlineVault: online, switchVaultSide })
+      await units()
+      expect(title()).toEqual(['这台电脑', '通过地址连接…'])
+      expect(host.textContent).toContain('Test device · 本机引擎')
+      expect(host.textContent).toContain('在这台电脑和你的其他设备之间切换。')
+      expect(pill()).toBe('这台电脑')
+      await act(async () => useUnitRemote.getState().open({ key: 'remote', name: 'Test remote', url: 'http://example.invalid/' }))
+      expect(pill()).toBe('Test remote')
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-setting-anchor="units-switch"] .unitsw-row')!.click())
+      expect(useUnitRemote.getState().active).toBe(false)
+      expect(pill()).toBe('这台电脑')
+      expect(switchVaultSide).not.toHaveBeenCalled()
+      expect(usePageStore.getState().onlineVault).toBe(online)
+    } finally {
+      await act(async () => { useUnitRemote.setState({ active: false, target: null }); usePageStore.setState(before); useApp.setState({ closeSettings }) })
+    }
+  })
+
+  it.each([
+    ['blocked', blocked, 'full'],
+    ['compatibility', archived, 'compat'],
+  ] as const)('keeps the cloud row and pill in %s', async (_name, phase, mode) => {
+    data = snap(phase, mode)
+    const before = usePageStore.getState()
+    try {
+      usePageStore.setState({ vaultSide: 'cloud', onlineVault: null })
+      await units()
+      expect(title()).toEqual(['本地', '云端', '通过地址连接…'])
+      expect(host.textContent).toContain('本机引擎与本地智库')
+      expect(pill()).toBe('云端')
+    } finally {
+      await act(async () => usePageStore.setState(before))
+    }
   })
 })

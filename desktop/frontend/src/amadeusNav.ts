@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 // Amadeus「打开笔记」的统一门面:搜索/标签/快切/反链等一律走这里,别直接调 loadPage。
 // 语义(类 Obsidian):已有认领该笔记的编辑器 tab → 激活它;newTab(⌘点击)→ 新开 tab;
 // 一个编辑器都没有(全被关掉)→ 带 notePath 新开;否则在当前(最近活动)编辑器里加载。
@@ -467,7 +468,7 @@ export function openFile(path: string, opts?: OpenWhere & { page?: number; quote
   // 本地库里的 .html → 内置浏览器(云端库没有本机路径 / 内置浏览器关着 → 照旧交系统默认程序)。
   if (/\.html?$/i.test(path)) {
     const ps0 = usePageStore.getState()
-    const root = ps0.vaultSide === 'local' ? ps0.vaultRoot : null
+    const root = vaultKindOf(ps0) === 'local' ? ps0.vaultRoot : null
     if (root && openLocalHtml(`${root.replace(/\/+$/, '')}/${path.replace(/\\/g, '/').replace(/^\/+/, '')}`)) { countTelemetry('openOther'); return }
   }
   if (!matchFileType(path)) {

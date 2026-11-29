@@ -1,3 +1,4 @@
+import type { OnlineLandingSeal } from '@amadeus-shared/onlineLanding'
 import type { VaultCreateArgs, VaultCreated } from '@amadeus-shared/vaultCreate'
 /**
  * 智库同步第 4 步 U4 ⑧「落盘到这台…」对话框背后的逻辑(契约 step34 §4.1、实现期修订 E4-1/2/7/15/17;方案图第 2 页 ⑧)。
@@ -260,4 +261,28 @@ export function downloadSettled(b: Pick<BindingView, 'firstRound' | 'lastRound'>
   if (r.skipped !== 0) return 'skipped'
   if (r.held !== 0) return 'held'
   return 'settled'
+}
+
+export type CheckResult = { ready: boolean; unverified: boolean; mismatches: string[]; hidden: string[] }
+
+export async function verifyOnlineLanding(
+  binding: Pick<BindingView, 'firstRound' | 'lastRound'>,
+  seal: OnlineLandingSeal,
+  hash: (path: string) => Promise<string | null>,
+): Promise<CheckResult> {
+  const mismatches: string[] = []
+  if (downloadSettled(binding, seal.sealedAt) === 'settled') {
+    let unverified = seal.uncertain.length > 0
+    for (const receipt of seal.receipts) {
+      try {
+        const digest = await hash(receipt.path)
+        if (!digest || !/^[a-f0-9]{64}$/i.test(digest)) unverified = true
+        else if (digest !== receipt.hash) mismatches.push(receipt.path)
+      } catch {
+        unverified = true
+      }
+    }
+    return { ready: !mismatches.length && !seal.hidden.length && !unverified, unverified, mismatches, hidden: seal.hidden }
+  }
+  return { ready: false, unverified: true, mismatches, hidden: seal.hidden }
 }

@@ -48,8 +48,9 @@ import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
 import { RemoteSyncSection, openPenzorSync, penzorSyncReady } from './RemoteSyncSection'
 import { SyncSettings } from './SyncSettings'
-import { ensureVaultSyncSubscribed, refreshVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
-import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from '../sync/v2/client'
+import { refreshVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { vaultSync } from '../sync/v2/client'
+import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
 import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
@@ -967,8 +968,6 @@ export const SettingsModal: React.FC<{
   // ── Amadeus 云 vault 同步(桌面专属;window.amadeusSync 缺省时整段隐藏)──
   const [noteSync, setNoteSync] = useState<AmadeusSyncStatus | null>(null)
   const [noteSyncBusy, setNoteSyncBusy] = useState(false)
-  const [syncAuthEpoch, setSyncAuthEpoch] = useState(0)
-  const retireRequest = useRef(0)
   useEffect(() => {
     const api = window.amadeusSync
     if (!api) return
@@ -1036,8 +1035,6 @@ export const SettingsModal: React.FC<{
     if (!p.open || !isDesktop) return
     const off1 = window.tangu!.onBackendStatus?.((st) => setBackendSt(st))
     const off3 = window.tangu!.onAuthChanged?.(() => {
-      retireRequest.current++
-      setSyncAuthEpoch((epoch) => epoch + 1)
       ++authRequest.current
       ++syncRequest.current
       setAuthSt(null)
@@ -1353,44 +1350,17 @@ export const SettingsModal: React.FC<{
   const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : tab === 'model' ? modelSubAlias(sub) : sub
   const activeSub = subItems.some(([k]) => k === resolvedSub) ? resolvedSub : (subItems[0]?.[0] ?? '')
   const showCloudSync = tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn'))
-  const mirrorPhase = useVaultSyncRaw((s) => showCloudSync ? s.v2?.mirrorRetire?.phase : undefined)
   const legacyEngines = useVaultSyncRaw((s) => showCloudSync ? s.legacy : null)
   const entries = legacyEngines ? Object.values(legacyEngines).filter((st) => st.binding && st.enabled) : []
-  // 没拿到账号标识时，只在当前认证代次内复用读数。
-  const mirrorAccount = authSt?.accountId ?? syncAuthEpoch
-  const [retirementByAccount, setRetirementByAccount] = useState(() => new Map<string | number, { done?: boolean; failed: boolean }>())
-  const retirement = retirementByAccount.get(mirrorAccount)
-  const showLegacyCloudSync = retirement?.done !== true
-  const retryRetirementRead = retirement?.done === undefined && retirement?.failed
+  useWatchMirrorRetirement(p.open && showCloudSync)
+  const showLegacyCloudSync = useMirrorRetirement((s) => s.done !== true)
+  const retryRetirementRead = useMirrorRetirement((s) => s.done === undefined && s.failed)
   // 退役只停镜像，旧引擎的 enabled 仍可能为 true。
   const mirrorStatus = showLegacyCloudSync && noteSync?.enabled ? noteSync : null
   const mirrorError = mirrorStatus?.state !== 'auth-required' ? mirrorStatus?.error : null
   const mirrorSkipped = mirrorStatus ? noteSkipped(mirrorStatus) : []
   const entryDeletes = entries.reduce((sum, entry) => sum + (entry.ownPendingDeletions ?? 0), 0)
   const pendingDeletes = Math.max(entryDeletes, mirrorStatus?.pendingDeletions ?? 0)
-  const readMirrorRetirement = useCallback(async (): Promise<void> => {
-    const id = ++retireRequest.current
-    const result = await vaultSync.get()
-    if (id !== retireRequest.current) return
-    let done: boolean | undefined
-    if (result.ok && result.value) done = result.value.mode === 'full' && result.value.mirrorRetire?.phase === 'done'
-    else if (!result.ok && (result.error === CHANNEL_MISSING || result.error === EXTEND_UNAVAILABLE)) done = false
-    setRetirementByAccount((previous) => {
-      const next = new Map(previous)
-      next.set(mirrorAccount, { done: done ?? previous.get(mirrorAccount)?.done, failed: done === undefined })
-      return next
-    })
-  }, [mirrorAccount])
-  useEffect(() => {
-    if (!p.open || !showCloudSync || !window.amadeusSync) return
-    ensureVaultSyncSubscribed()
-    void readMirrorRetirement()
-    window.addEventListener('focus', readMirrorRetirement)
-    return () => {
-      retireRequest.current++
-      window.removeEventListener('focus', readMirrorRetirement)
-    }
-  }, [p.open, showCloudSync, mirrorPhase, readMirrorRetirement])
   const cloudParentKey = cloudSettingsParent(cloudViews, activeSub)
   const cloudNavKey = groupedCloud && activeSub === 'f-conn' ? 'f-sync' : cloudParentKey
   const cloudTabs = tab === 'forsion' ? cloudSettingsTabs(cloudViews, activeSub) : []
@@ -2298,7 +2268,7 @@ export const SettingsModal: React.FC<{
                             <div className="settings-row-notes">
                               <div className="hint" role="status">
                                 {t('ssync.mirrorRetire.loadFailed')}{' '}
-                                <button type="button" className="btn sm" onClick={() => void readMirrorRetirement()}>{t('ssync.retry')}</button>
+                                <button type="button" className="btn sm" onClick={() => void refreshMirrorRetirement()}>{t('ssync.retry')}</button>
                               </div>
                             </div>
                           )}

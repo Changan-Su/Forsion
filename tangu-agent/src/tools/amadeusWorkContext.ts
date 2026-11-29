@@ -1,11 +1,14 @@
 import path from 'node:path';
 import type { RunAmadeusVault } from '../core/amadeusVault.js';
+import { vaultSealMessage } from '../core/amadeusWorkProtocol.js';
 import type { ToolCall } from '../core/types.js';
 import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
 import { fromShellPath, windowsToMsysPath } from './hostShell.js';
 import type { ToolContext } from './toolTypes.js';
-import { writeTargetsOf } from './writeTargets.js';
+import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
+import { canonicalToolName } from './toolRegistry.js';
 
 const FILE_TOOLS = new Set([
   'read_file', 'write_file', 'edit_file', 'multi_edit', 'apply_patch', 'list_dir', 'glob_files', 'search_files',
@@ -33,10 +36,10 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
   const paths = toolPaths(call, args);
   const relative = !paths.length || paths.some(p => !path.isAbsolute(p));
   if (!copy) return oldVaultCwd && (shell || relative) ? { ...ctx, amadeusWorkAccess: true } : ctx;
-  const absoluteInCopy = paths.some(p => path.isAbsolute(p) && pathWithin(path.resolve(p), copy.root));
+  const inCopy = paths.some(p => (path.isAbsolute(p) || cwd) && pathWithin(path.resolve(cwd ?? copy.root, p), copy.root));
   const command = typeof args.command === 'string' ? args.command : '';
-  const usesCopy = shell ? fallback || command.includes(copy.root) || (process.platform === 'win32' && command.includes(windowsToMsysPath(copy.root)))
-    : absoluteInCopy || (fallback && relative);
+  const usesCopy = shell ? fallback || !!cwd && pathWithin(cwd, copy.root) || command.includes(copy.root) ||
+    (process.platform === 'win32' && command.includes(windowsToMsysPath(copy.root))) : inCopy || (fallback && relative);
   if (!usesCopy) return ctx;
   return {
     ...ctx,
@@ -45,6 +48,26 @@ export function scopeAmadeusWork(call: ToolCall, ctx: ToolContext): ToolContext 
     amadeusWorkAccess: true,
     steerHandoff: undefined,
   };
+}
+
+export function amadeusCutoverToolError(call: ToolCall, ctx: ToolContext): string | undefined {
+  const lifecycle = amadeusWorkLifecycle();
+  if (!lifecycle) return;
+  const name = canonicalToolName(call.function.name);
+  const vault = ctx.amadeusVault;
+  const status = vault?.kind === 'online' ? lifecycle.writeStatus(vault.ref, ctx.runId) : undefined;
+  if (status && name === 'amadeus_write_note') {
+    let name: unknown;
+    try { name = JSON.parse(call.function.arguments || '{}')?.path; } catch { /* Invalid calls have no named file. */ }
+    return `Error: ${vaultSealMessage(false, typeof name === 'string' ? [name] : [], status === 'committed')}`;
+  }
+  if (ctx.execMode !== 'host' || !WRITE_TOOLS.has(name)) return;
+  const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
+  const targets = writeTargetsOf(canonicalCall);
+  const blocked = targets.some(target => lifecycle.blocksWorkPath(path.resolve(ctx.cwd ?? process.cwd(), target), ctx.runId));
+  const revoked = status === 'committed' && !!ctx.amadeusWork && targets.some(target =>
+    pathWithin(canonicalFuturePath(path.resolve(ctx.cwd ?? process.cwd(), target)), canonicalFuturePath(path.dirname(ctx.amadeusWork!.root))));
+  if (blocked || revoked) return `Error: ${vaultSealMessage(false, targets.map(target => path.basename(target)), revoked)}`;
 }
 
 function toolPaths(call: ToolCall, args: Record<string, unknown>): string[] {
