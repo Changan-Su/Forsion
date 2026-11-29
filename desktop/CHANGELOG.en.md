@@ -2,6 +2,19 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.3-beta.4 (2026-11-30)
+
+Preview build, available only to users on the preview channel.
+
+- **Chat** — Click a message avatar or name bar to open the profile card and see the agent's model and skills. Click Message to start a private chat or Mention to tag the agent in the current conversation. Click your own avatar to see your usage limits or open the account panel. The chat shows searches, images, and file edits separately. Click a thumbnail or file name to open it. Failed commands show their last few lines of output. In a local project chat, type `/` in the message box to pick skills from that project. When you connect directly to Bailian's Qwen3-TTS and leave the voice unset, read-aloud uses the default voice, Cherry.
+- **Notes and files** — Click the sync status in the notes sidebar to see where your vault syncs, review items that need your attention, or sync manually. If you sync to a storage provider or folder, you can also see your recent sync history here. In Settings → Sync → Vault sync, click Connect Dropbox and approve the connection in your browser. Syncing is temporarily paused for agents, agent memories, and plugin data. Existing cloud copies are kept. The new vault sync will become available with a later Forsion Extend update.
+- **Computer Use** — Web tasks started on your desktop can run in the background in a tab in Forsion's built-in browser. When a site needs you to sign in, take over the same tab, then click Return to assistant to resume the task. The task waits until the page has readable content or usable controls before continuing.
+- **Interface** — The command palette lists every command and every search match. The list scrolls with your selection as you use the arrow keys. In windows with a sidebar command area, click the plus beside a command to add it there. The Ribbon opens and closes more smoothly, and the expanded account area shows just your avatar and name. Text in Chat Box's mode, model, project, and device pickers stays in place as they close. Intelligent UI cards in chat lose their outer border. The macOS window buttons stay vertically centered as you change the interface zoom.
+- **Windows** — When you sync selected items, the notes sidebar shows the correct sync status even if the same vault path uses different slashes.
+- **Mobile** — On supported Android preview builds, choose This phone under Run on. After downloading the engine, the agent can run commands and work with files in an environment on your phone, including saving generated images locally. Model requests still go through Forsion cloud.
+- **Device web pages** — If an older tab cannot load part of the interface because the app was updated, it offers a Refresh button so you can reload when you're ready.
+- Bundles Tangu engine 2.14.11, Computer Use 0.7.6, Calendar 0.1.14, and Translation 0.2.0. The default desktop edition includes Forsion Extend 0.10.14.
+
 ## 2.14.3-beta.3 (2026-11-26)
 
 Preview build, available only to users on the preview channel.
