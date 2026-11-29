@@ -1278,6 +1278,7 @@ const activeVaultHost = createActiveVaultHost({
   accountId: () => currentAmadeusAccountId(),
   broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
 })
+let drainLocalLandingWrites: (() => Promise<void>) | undefined
 const onlineLandingHost = createOnlineLandingHost({
   trusted: isTrustedSender,
   main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
@@ -1288,6 +1289,10 @@ const onlineLandingHost = createOnlineLandingHost({
   },
   // Tangu's HTTP working-copy writer bypasses the desktop relay and has no library-wide barrier.
   canSeal: () => !PRODUCT.agentBackend,
+  drainLocalWrites: async () => {
+    if (!drainLocalLandingWrites) throw new Error('vault-scope-changed')
+    await drainLocalLandingWrites()
+  },
 })
 let unitHostCloudUrl = DEFAULT_CLOUD_URL
 let unitHostPairing: { unitId: string; secret: string } | null = null
@@ -6522,8 +6527,9 @@ app.whenReady().then(async () => {
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
   // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
-    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost.canCommit)
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
+  drainLocalLandingWrites = drainLocalWrites
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace

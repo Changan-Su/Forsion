@@ -1,14 +1,14 @@
 import { useRef, useState } from 'react'
 import { Cloud, Folder, RefreshCw, TriangleAlert } from 'lucide-react'
 import { amadeus } from '@amadeus/api'
-import { flushAllScopes, usePageStore } from '@amadeus/store/pageStore'
+import { usePageStore } from '@amadeus/store/pageStore'
 import { useI18n } from '../i18n'
 import { vaultSync } from '../sync/v2/client'
 import { finishStopLanding, prepareStopLanding, stopBindingConfirmation, stopOnlinePlan } from '../sync/v2/finishStopLanding'
 import { runStopLanding, stopPreflight, type StopPhase, type StopRun } from '../sync/v2/stopLanding'
 import type { BindingView, VaultSyncGet } from '../sync/v2/types'
 import { refreshVaultSync } from '../sync/vaultSyncStore'
-import { waitForDesktopOnlineMount } from '../amadeus/desktopOnlineVault'
+import { holdDesktopLocalVaultForStop, waitForDesktopOnlineMount } from '../amadeus/desktopOnlineVault'
 import { landingError } from './vaultLandingMessages'
 import { VaultLandingDialog } from './VaultLandingDialog'
 
@@ -45,6 +45,7 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
     if (inFlight.current || !canStart || !confirmed) return
     inFlight.current = true
     setPhase(syncFirst ? 'syncing' : 'stopping')
+    let release: (() => Promise<void>) | null = null
     try {
       const fresh = await vaultSync.get()
       if (!fresh.ok) { setResult({ kind: 'failed', code: fresh.error }); return }
@@ -62,16 +63,13 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
       const canOpenOnline = fresh.value.onlineCapable === true && openRoot === binding.root
       const listed = canOpenOnline ? await vaultSync.libraries() : null
       const online = stopOnlinePlan(current, canOpenOnline, listed?.ok && !listed.value.stale ? listed.value.list.libraries : undefined)
-      if ('problem' in online) { setResult({ kind: 'failed', code: online.problem }); return }
       const problem = await prepareStopLanding(amadeus, binding.root, openRoot, online.target)
       if (problem) { setResult({ kind: 'failed', code: problem }); return }
 
-      if (openRoot === binding.root) {
-        await flushAllScopes(true)
-        if (usePageStore.getState().vaultRoot !== openRoot) {
-          setResult({ kind: 'failed', code: 'vault-switch-failed' })
-          return
-        }
+      release = await holdDesktopLocalVaultForStop(binding.root)
+      if (!release) {
+        setResult({ kind: 'failed', code: 'vault-switch-failed' })
+        return
       }
       const destination = online.target
       const { identity, ...expected } = confirmed
@@ -100,7 +98,12 @@ export function StopDownloadCard({ binding, blocked, onClose, onReview, onStoppe
         else onStopped(forgot)
       }
     } catch { setResult({ kind: 'failed', code: 'failed' }) }
-    finally { inFlight.current = false; setPhase(null); refreshVaultSync() }
+    finally {
+      try { await release?.() } catch { /* The host also releases when this document is gone. */ }
+      inFlight.current = false
+      setPhase(null)
+      refreshVaultSync()
+    }
   }
 
   const pending = result?.kind === 'pending' || result?.kind === 'unconfirmed'

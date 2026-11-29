@@ -81,6 +81,11 @@ export function watchOtherSideCal(): () => void {
 
 /** 非活动侧只读日历库。挂载即拉;库根或类型改变时重拉。 */
 const EMPTY_DBS: AggDb[] = []
+export function otherVaultDbsNow(scope = otherSideKey()): AggDb[] {
+  const state = useOtherSideCal.getState()
+  return state.loadedFor === scope ? state.dbs : EMPTY_DBS
+}
+
 export function useOtherVaultCalDbs(): AggDb[] {
   const scope = usePageStore(vaultScopeKey)
   const dbs = useOtherSideCal((s) => s.loadedFor === scope ? s.dbs : EMPTY_DBS)

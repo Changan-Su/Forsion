@@ -9,19 +9,27 @@ const account = 'a'.repeat(64)
 const own: OnlineVaultRef = { kind: 'online', account, vaultId: 'notes', libraryId: 'notes', prefix: 'Amadeus/', name: 'Notes' }
 const legacy: OnlineVaultRef = { ...own, vaultId: 'default', libraryId: 'default:Amadeus/Work/', prefix: 'Amadeus/Work/', name: 'Work' }
 const receipt = { fileId: 'file-id', seq: 7, hash: 'b'.repeat(64) }
+const currentBinding = {
+  id: 'binding', root: '/workspace/Notes', generation: 4, enabled: true, paused: false, state: 'active', role: 'primary',
+  scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: own.vaultId, prefix: own.prefix },
+}
+const bindingReply = (bindings: unknown[] = [currentBinding]) => ({ ok: true, value: { mode: 'full', bindings } })
 const ok = (json = {}) => ({ status: 200, json })
 
-function fixture(ref = own, canSeal = true) {
+function fixture(ref = own, canSeal = true, drain = vi.fn(async () => {})) {
   const wc = () => Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send: vi.fn() })
-  const main = wc(), peer = wc()
+  const main = wc(), peer = wc(), newcomer = wc()
   const event = (sender: typeof main) => ({ sender, senderFrame: sender.mainFrame }) as unknown as IpcMainInvokeEvent
   const handlers = new Map<string, (...args: any[]) => any>()
   const host = createOnlineLandingHost({
     main: () => main as unknown as WebContents, trusted: () => true, opened: () => ref, account: () => account, canSeal: () => canSeal,
+    drainLocalWrites: drain, prepareTimeoutMs: 100,
   })
   host.register({ handle: (channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler) } as unknown as IpcMain)
   const call = (channel: string, window: typeof main, ...args: unknown[]) => handlers.get(channel)!(event(window), ...args)
-  return { host, main, peer, event, call }
+  const read = vi.fn(async () => bindingReply())
+  host.wrap('vaultsync:get', read)
+  return { host, main, peer, newcomer, event, call, read, drain }
 }
 
 it('F5 flushes the peer, drains the in-flight write, blocks new writes, and releases both windows', async () => {
@@ -33,8 +41,9 @@ it('F5 flushes the peer, drains the in-flight write, blocks new writes, and rele
   const first = write(event(peer), 'PUT', '/amadeus/vaults/notes/file', { json: { path: 'Note.md' } })
   const waiting: Promise<OnlineLandingSeal> = call(ch.seal, main, own)
   const { id } = peer.send.mock.lastCall![1]
-  expect(peer.send).toHaveBeenCalledWith(ch.prepare, { id, ref: own })
-  expect(host.canCommit(event(main), id, own)).toBe(false)
+  expect(peer.send).toHaveBeenCalledWith(ch.prepare, { id, kind: 'online', ref: own })
+  const landing = { id, ref: own, binding: currentBinding }
+  await expect(host.commitGuard(event(main), landing)).resolves.toBeNull()
   call(ch.prepared, peer, id, true)
   await Promise.resolve()
   await expect(write(event(peer), 'PUT', '/amadeus/vaults/notes/file', { json: { path: 'Late.md' } })).resolves.toMatchObject({ status: 423 })
@@ -42,11 +51,12 @@ it('F5 flushes the peer, drains the in-flight write, blocks new writes, and rele
   finish(ok(receipt))
   await first
   await expect(waiting).resolves.toMatchObject({ id, receipts: [{ path: 'Note.md', ...receipt }], uncertain: [], hidden: [] })
-  expect(host.canCommit(event(main), id, own)).toBe(true)
-  expect(host.canCommit(event(peer), id, own)).toBe(false)
+  const guard = await host.commitGuard(event(main), landing)
+  expect(guard?.()).toBe(true)
+  await expect(host.commitGuard(event(peer), landing)).resolves.toBeNull()
   await call(ch.release, main, id)
   expect(peer.send).toHaveBeenCalledWith(ch.released, id)
-  expect(host.canCommit(event(main), id, own)).toBe(false)
+  expect(guard?.()).toBe(false)
   await expect(write(event(peer), 'PUT', '/amadeus/vaults/notes/file', { json: { path: 'Late.md' } })).resolves.toMatchObject({ status: 200 })
 })
 
@@ -89,4 +99,96 @@ it('F5 does not mistake a POST read for an unconfirmed content write', async () 
   expect(seal.uncertain).toEqual([])
   await expect(relay(event(main), 'POST', '/amadeus/vaults/notes/replace-sources', { json: { paths: ['Note.md'] } })).resolves.toMatchObject({ status: 200 })
   call(ch.release, main, seal.id)
+})
+
+it('review 1 holds other local windows and drains their admitted writes before returning a stop receipt', async () => {
+  let finish!: () => void
+  const drain = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))
+  const { host, call, main, peer, newcomer, event } = fixture(own, true, drain)
+  const root = currentBinding.root
+  host.localMounted(event(peer), root)
+  const waiting = call(ch.stop, main, root)
+  const { id } = peer.send.mock.lastCall![1]
+  expect(peer.send).toHaveBeenCalledWith(ch.prepare, { id, kind: 'local', root })
+  expect(drain).not.toHaveBeenCalled()
+  expect(host.blocksLocalWrite(root, event(peer).sender)).toBe(false)
+  expect(host.blocksLocalWrite(root, event(newcomer).sender)).toBe(true)
+  const unmountWait = host.waitForLocalMount(event(newcomer), root)
+  expect(unmountWait).toBeInstanceOf(Promise)
+  call(ch.prepared, peer, id, true)
+  await Promise.resolve()
+  expect(host.blocksLocalWrite(root, event(peer).sender)).toBe(true)
+  expect(drain).toHaveBeenCalledOnce()
+  finish()
+  await expect(waiting).resolves.toBe(id)
+  call(ch.release, main, id)
+  await unmountWait
+  expect(host.blocksLocalWrite(root, event(peer).sender)).toBe(false)
+  expect(peer.send).toHaveBeenCalledWith(ch.released, id)
+})
+
+it.each(['failure', 'timeout', 'owner timeout'])('review 1 releases the local hold on peer %s without a stop receipt', async (reason) => {
+  const { host, call, main, peer, event, drain } = fixture()
+  const participant = reason === 'owner timeout' ? main : peer
+  host.localMounted(event(participant), currentBinding.root)
+  const waiting = call(ch.stop, main, currentBinding.root)
+  const { id } = participant.send.mock.lastCall![1]
+  if (reason === 'failure') call(ch.prepared, peer, id, false)
+  await expect(waiting).resolves.toBeNull()
+  expect(drain).not.toHaveBeenCalled()
+  expect(participant.send).toHaveBeenCalledWith(ch.released, id)
+})
+
+it('review 2 tracks and seals plugin account content writes without sealing account operations', async () => {
+  const { host, call, main, peer, event } = fixture({ ...legacy, vaultId: 'default-id', libraryId: 'default-id:Amadeus/Work/' })
+  let finish!: (result: unknown) => void
+  const fetch = vi.fn().mockImplementationOnce(() => new Promise((resolve) => { finish = resolve })).mockResolvedValue(ok(receipt))
+  const plugin = host.wrap('cloud:fetch', fetch)
+  const path = '/amadeus/vaults/default/file'
+  const inFlight = plugin(event(peer), { method: 'PUT', path, body: { path: 'Work/Note.md' } })
+  const checking: Promise<OnlineLandingSeal> = call(ch.seal, main, { ...legacy, vaultId: 'default-id', libraryId: 'default-id:Amadeus/Work/' })
+  await Promise.resolve()
+  expect(await plugin(event(peer), { method: 'DELETE', path: path + '?path=Work%2FNote.md' })).toMatchObject({ status: 423 })
+  expect(await plugin(event(peer), { method: 'POST', path: '/account/profile' })).toMatchObject({ status: 200 })
+  expect(await plugin(event(peer), { method: 'PUT', path, body: { path: 'Personal/Note.md' } })).toMatchObject({ status: 200 })
+  finish(ok(receipt))
+  await inFlight
+  const seal = await checking
+  expect(seal.receipts).toEqual([{ path: 'Note.md', ...receipt }])
+  call(ch.release, main, seal.id)
+})
+
+it.each(['removed', 'generation', 'root'])('review 3 refuses a binding whose %s changed before host commit', async (change) => {
+  const { host, call, main, event, read } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  const rows = change === 'removed' ? [] : [{ ...currentBinding,
+    ...(change === 'generation' ? { generation: 5 } : { root: '/workspace/Other' }),
+  }]
+  read.mockResolvedValueOnce(bindingReply(rows))
+  await expect(host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding })).resolves.toBeNull()
+  call(ch.release, main, seal.id)
+})
+
+it('review 3 revokes an already checked commit guard when unbind enters before configuration is saved', async () => {
+  const { host, call, main, peer, event } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  const guard = await host.commitGuard(event(main), { id: seal.id, ref: own, binding: currentBinding })
+  expect(guard?.()).toBe(true)
+  const unbind = host.wrap('vaultsync:unbind', async () => ({ ok: true }))
+  await unbind(event(peer), { bindingId: currentBinding.id })
+  expect(guard?.()).toBe(false)
+  call(ch.release, main, seal.id)
+})
+
+it('review 4 gives a new online View a wait receipt rather than treating the seal as a failed read', async () => {
+  const { call, main, newcomer } = fixture()
+  const seal: OnlineLandingSeal = await call(ch.seal, main, own)
+  expect(call(ch.mounted, newcomer, own)).toEqual({ state: 'waiting', id: seal.id })
+  let released = false
+  const wait = call(ch.wait, newcomer, seal.id).then(() => { released = true })
+  await Promise.resolve()
+  expect(released).toBe(false)
+  call(ch.release, main, seal.id)
+  await wait
+  expect(call(ch.mounted, newcomer, own)).toBeUndefined()
 })

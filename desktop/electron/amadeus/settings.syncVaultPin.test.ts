@@ -258,3 +258,26 @@ it.each([false, true])('F7 parks the current root online (alternate local root %
   if (withFallback) expect(after).toMatchObject({ localVault: local(), lastVault: local(), syncVault: local() })
   else expect(['localVault', 'lastVault', 'syncVault'].filter((key) => key in after)).toEqual([])
 })
+
+it('review 5 uses lastVault for an implicit pin and parks the registered fallback on old configuration', async () => {
+  const { legacyRemoteSync } = await import('../remotesyncIpc')
+  const { cloudAccountNamespace, currentCloudAccountId, moveSyncVaultPin } = await import('./settings')
+  env.creds = {
+    cloudUrl: 'https://example.invalid',
+    token: 'header.' + Buffer.from(JSON.stringify({ userId: 'fixture' })).toString('base64url') + '.signature',
+  }
+  const online = { libraryId: 'vault-a', vaultId: 'vault-a', prefix: 'Amadeus/' }
+  const activeVault = { ...online, kind: 'online', account: cloudAccountNamespace(currentCloudAccountId()), name: 'Notes' }
+  const base = { lastVault: pinned(), lastPage: 'Note.md', vaults: [{ root: local(), lastPage: 'Work.md' }], activeVault }
+  await fs.writeFile(configFile(), JSON.stringify(base))
+  await legacyRemoteSync.touch()
+  const options = { online, nextRoot: local() }
+  const before = await readBytes()
+  expect(await moveSyncVaultPin(pinned(), { ...options, checkOnly: true })).toBe('moved')
+  expect(await readBytes()).toBe(before)
+  expect(await moveSyncVaultPin(pinned(), { ...options, checkOnly: false }, () => true)).toBe('moved')
+  expect(JSON.parse(await readBytes())).toEqual({
+    lastVault: local(), lastPage: 'Work.md', localVault: local(), syncVault: local(),
+    vaults: [...base.vaults, { root: pinned() }], activeVault,
+  })
+})

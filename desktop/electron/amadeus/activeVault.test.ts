@@ -947,3 +947,79 @@ it('does not reattach the previous account’s parked mirror during credential f
   await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toMatchObject({ root: local, pages: ['Notes.md'] })
   expect((await readCfg()).activeVault).toEqual(refOf('A'))
 })
+
+it('review 6 restores an explicit online selection without reviving a forgotten default local root', async () => {
+  const root = path.join(env.root, 'workspace', 'Amadeus')
+  await fs.mkdir(root, { recursive: true })
+  await fs.writeFile(path.join(root, 'Keep.md'), '# Kept')
+  await fs.writeFile(cfgFile(), JSON.stringify({ vaults: [], activeVault: refOf('A') }))
+  const before = await bytes()
+  const { registerIpc } = await import('./ipc')
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const runtime = registerIpc(() => null)
+  const sender = { sender: { id: 1 } }
+  await expect(env.handlers.get(IPC.restoreVault)!(sender, true)).resolves.toBeNull()
+  await expect(env.handlers.get(IPC.restoreVault)!(sender)).resolves.toBeNull()
+  expect(runtime.getVaultRoot()).toBeNull()
+  expect(await bytes()).toBe(before)
+  expect(await fs.readFile(path.join(root, 'Keep.md'), 'utf8')).toBe('# Kept')
+})
+
+it('review 1 local host IPC allows a peer to flush then fences writes after its stop acknowledgement', async () => {
+  const root = path.join(env.root, 'Notes')
+  await fs.mkdir(root)
+  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: root, localVault: root }))
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
+  const { createOnlineLandingHost } = await import('./onlineLanding')
+  const { registerIpc } = await import('./ipc')
+  const main = fakeContents(1), peer = fakeContents(2)
+  const invoke = (sender: Wc, channel: string, ...args: unknown[]) =>
+    env.handlers.get(channel)!({ sender, senderFrame: sender.mainFrame }, ...args)
+  const host = createOnlineLandingHost({
+    main: () => main as never, trusted: () => true, opened: () => null, account: () => null, canSeal: () => false,
+    drainLocalWrites: () => runtime.drainLocalWrites(),
+  })
+  host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
+  const runtime = registerIpc(() => null, null, undefined, undefined, host)
+  await invoke(peer, IPC.restoreVault, true)
+  const held = invoke(main, landing.stop, root)
+  const { id } = peer.send.mock.lastCall![1]
+  await invoke(peer, IPC.drawingWrite, 'Sketch.excalidraw', 'saved before stop')
+  invoke(peer, landing.prepared, id, true)
+  expect(await held).toBe(id)
+  await expect(invoke(peer, IPC.drawingWrite, 'Sketch.excalidraw', 'late edit')).rejects.toThrow('vault-scope-changed')
+  expect(await fs.readFile(path.join(root, 'Sketch.excalidraw'), 'utf8')).toBe('saved before stop')
+  invoke(main, landing.release, id)
+})
+
+it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding gone', async () => {
+  const local = path.join(env.root, 'Notes'), downloaded = path.join(env.root, 'Work')
+  await fs.mkdir(local)
+  await fs.mkdir(downloaded)
+  const ref = refOf('A')
+  await fs.writeFile(cfgFile(), JSON.stringify({ lastVault: local, localVault: local, vaults: [{ root: downloaded }], activeVault: ref }))
+  const before = await bytes()
+  const { IPC } = await import('@amadeus-shared/ipc')
+  const { ONLINE_LANDING_IPC: landing } = await import('@amadeus-shared/onlineLanding')
+  const { createOnlineLandingHost } = await import('./onlineLanding')
+  const { registerIpc } = await import('./ipc')
+  const main = fakeContents(1)
+  const invoke = (channel: string, ...args: unknown[]) =>
+    env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
+  const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
+    account: () => ref.account, canSeal: () => true })
+  host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
+  const binding = { id: 'binding', root: downloaded, generation: 7 }
+  let bindings: unknown[] = [{ ...binding, role: 'primary', enabled: true, paused: false, state: 'active',
+    scope: { mode: 'all' }, target: { kind: 'penzor', vaultId: ref.vaultId, prefix: ref.prefix } }]
+  host.wrap('vaultsync:get', () => ({ ok: true, value: { mode: 'full', bindings } }))
+  const runtime = registerIpc(() => null, null, undefined, undefined, host)
+  await invoke(IPC.restoreVault)
+  const seal = await invoke(landing.seal, ref)
+  bindings = []
+  await expect(invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding })).rejects.toThrow('vault-scope-changed')
+  expect(runtime.getVaultRoot()).toBe(local)
+  expect(await bytes()).toBe(before)
+  invoke(landing.release, seal.id)
+})

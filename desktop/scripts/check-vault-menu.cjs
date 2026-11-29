@@ -10,7 +10,7 @@
 //   从空配置起建默认库(不是 lastVault,那份读不出来);② I/O 读不了(chmod 000)→ 宿主拒绝,配置字节没变、
 //   不挪不新写。② 核宿主拒绝和逐字节不变,渲染层按读失败处理。
 // 段 C:隔离账号和代发 IPC 桩,走真实转发壳、配置与界面,检查在线打开和回本机。
-// 段 F5:--landing-cutover (Amadeus 构建)走真封口、哈希 IPC 和切库,夹具只注入云端确认与定时轮。
+// 段 F5:--landing-cutover (Amadeus 构建)走真封口、哈希 IPC 和切库,云端确认、定时轮及绑定查询使用夹具。
 // 段 F7:当前本机 Work 解绑,等在线桥挂好后从清单移除,文件夹仍在。
 // 截图(菜单亮 / 暗、两行、云端组、三个对话框和在线说明条亮 / 暗)落 SHOT_DIR,缺省临时目录。跑:node .claude/hooks/devlock.cjs run --vehicle=e2e -- node scripts/check-vault-menu.cjs
 const fs = require('fs'); const os = require('os'); const path = require('path')
@@ -190,10 +190,22 @@ async function segmentB() {
   })
 }
 
+async function runVaultMenuMode(cutover, segments) {
+  if (cutover) return segments.walkthrough(true)
+  await segments.a()
+  await segments.b()
+  await segments.walkthrough(false)
+}
 async function main() {
-  await segmentA()
-  await segmentB()
-  console.log('— 菜单走查:老配置起步')
+  await runVaultMenuMode(landingCutover, { a: segmentA, b: segmentB, walkthrough })
+  console.log(failed ? `\n${failed} 项没过` : '\n全部通过', '截图:', SHOTS)
+  process.exit(failed ? 1 : 0)
+}
+
+const CUTOVER_READY = '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible'
+
+async function walkthrough(cutover) {
+  console.log(cutover ? '— F5 前置:本机智库与云端代发夹具' : '— 菜单走查:老配置起步')
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-')))
   const A = path.join(home, 'Forsion', 'Amadeus')
   put(path.join(A, '日记.md'), '上午把周报发出去。\n')
@@ -215,9 +227,13 @@ async function main() {
     await app.evaluate(({ BrowserWindow }, s) => { BrowserWindow.getAllWindows()[0].setContentSize(s.W, s.H) }, { W, H })
     await win.waitForSelector('#root', { timeout: 30_000 }); await win.waitForTimeout(2500)
     for (const label of ['跳过引导', 'Skip']) { const b = win.locator(`text=${label}`).first(); if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break } }
-    await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
-    await win.evaluate(`localStorage.setItem('forsion_default_space', 'amadeus')`)
-    await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 }); await win.waitForTimeout(2000)
+    if (cutover) {
+      await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
+    } else {
+      await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
+      await win.evaluate(`localStorage.setItem('forsion_default_space', 'amadeus')`)
+      await win.reload({ waitUntil: 'domcontentloaded' }); await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 }); await win.waitForTimeout(2000)
+    }
 
     const footBtn = win.locator('.amx-tree .t2s-foot button[aria-haspopup="menu"]')
     const footText = async () => (await footBtn.textContent())?.trim()
@@ -228,55 +244,58 @@ async function main() {
     const shot = async (name) => { await win.waitForTimeout(350); const p = path.join(SHOTS, `${name}.png`); await win.screenshot({ path: p }); console.log('shot', p) }
     const bodyHas = (s) => win.evaluate((t) => document.body.innerText.includes(t), s)
 
-    check(await footBtn.count() === 1, '底部是智库菜单按钮')
-    check(/Amadeus/.test(await footText()), '按钮写当前库名', await footText())
-    await openMenu()
-    let r = await rows()
-    check(r.length === 1 && r[0].name === 'Amadeus' && r[0].on, '老配置:清单只有当前库且打勾', JSON.stringify(r))
-    await shot('menu-light'); await setMode('dark'); await shot('menu-dark'); await setMode('light')
-    await closeMenu()
+    let cfg
+    if (!cutover) {
+      check(await footBtn.count() === 1, '底部是智库菜单按钮')
+      check(/Amadeus/.test(await footText()), '按钮写当前库名', await footText())
+      await openMenu()
+      let r = await rows()
+      check(r.length === 1 && r[0].name === 'Amadeus' && r[0].on, '老配置:清单只有当前库且打勾', JSON.stringify(r))
+      await shot('menu-light'); await setMode('dark'); await shot('menu-dark'); await setMode('light')
+      await closeMenu()
 
-    await openMenu()
-    await win.click('.ctx-menu [role="menuitemradio"][aria-label="Amadeus"]', { button: 'right' })
-    await win.waitForSelector('.ctx-menu button[aria-label="从清单移除"]', { timeout: 5000 })
-    check(await win.$eval('.ctx-menu button[aria-label="从清单移除"]', (b) => b.disabled), '当前 / 同步库「从清单移除」置灰')
-    await closeMenu()
+      await openMenu()
+      await win.click('.ctx-menu [role="menuitemradio"][aria-label="Amadeus"]', { button: 'right' })
+      await win.waitForSelector('.ctx-menu button[aria-label="从清单移除"]', { timeout: 5000 })
+      check(await win.$eval('.ctx-menu button[aria-label="从清单移除"]', (b) => b.disabled), '当前 / 同步库「从清单移除」置灰')
+      await closeMenu()
 
-    await win.click('.amx-tree .t2s-srow[data-sel-id="日记.md"]'); await win.waitForTimeout(1200)
-    check(await bodyHas('上午把周报发出去'), '在原库打开「日记」')
+      await win.click('.amx-tree .t2s-srow[data-sel-id="日记.md"]'); await win.waitForTimeout(1200)
+      check(await bodyHas('上午把周报发出去'), '在原库打开「日记」')
 
-    await openMenu()
-    await win.click('.ctx-menu button[aria-label="新建智库…"]')
-    await win.waitForSelector('.dialog-input', { timeout: 5000 })
-    await win.fill('.dialog-input', '工作'); await win.keyboard.press('Enter')
-    await win.waitForFunction(() => /工作/.test(document.querySelector('.amx-tree .t2s-foot button[aria-haspopup="menu"]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
-    check(/工作/.test(await footText()), '新建后切到「工作」', await footText())
-    check(fs.existsSync(B), '文件夹建在 <工作区>/Vaults/工作', B)
-    check(!(await bodyHas('上午把周报发出去')) && await win.$$eval('.amx-tree .t2s-srow', (e) => e.length) === 0, '新库树为空、旧库笔记不残留')
-    let cfg = readCfg()
-    check(cfg.syncVault === A, '同步库钉在第一个库', cfg.syncVault)
-    check(cfg.localVault === B && cfg.lastVault === B, 'localVault / lastVault 跟着切(Tangu 读 lastVault)', `${cfg.localVault} | ${cfg.lastVault}`)
-    check(JSON.stringify((cfg.vaults ?? []).map((v) => v.root)) === JSON.stringify([A, B]), '两库都进清单', JSON.stringify(cfg.vaults))
-    check(cfg.vaults?.find((entry) => entry.root === A)?.lastPage === '日记.md', '离开的库记下末次页', cfg.vaults?.find((entry) => entry.root === A)?.lastPage)
+      await openMenu()
+      await win.click('.ctx-menu button[aria-label="新建智库…"]')
+      await win.waitForSelector('.dialog-input', { timeout: 5000 })
+      await win.fill('.dialog-input', '工作'); await win.keyboard.press('Enter')
+      await win.waitForFunction(() => /工作/.test(document.querySelector('.amx-tree .t2s-foot button[aria-haspopup="menu"]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
+      check(/工作/.test(await footText()), '新建后切到「工作」', await footText())
+      check(fs.existsSync(B), '文件夹建在 <工作区>/Vaults/工作', B)
+      check(!(await bodyHas('上午把周报发出去')) && await win.$$eval('.amx-tree .t2s-srow', (e) => e.length) === 0, '新库树为空、旧库笔记不残留')
+      cfg = readCfg()
+      check(cfg.syncVault === A, '同步库钉在第一个库', cfg.syncVault)
+      check(cfg.localVault === B && cfg.lastVault === B, 'localVault / lastVault 跟着切(Tangu 读 lastVault)', `${cfg.localVault} | ${cfg.lastVault}`)
+      check(JSON.stringify((cfg.vaults ?? []).map((v) => v.root)) === JSON.stringify([A, B]), '两库都进清单', JSON.stringify(cfg.vaults))
+      check(cfg.vaults?.find((entry) => entry.root === A)?.lastPage === '日记.md', '离开的库记下末次页', cfg.vaults?.find((entry) => entry.root === A)?.lastPage)
 
-    await openMenu()
-    r = await rows()
-    check(r.length === 2 && r.find((x) => x.name === '工作')?.on && !r.find((x) => x.name === 'Amadeus')?.on, '菜单两行,勾在「工作」', JSON.stringify(r))
-    await shot('menu-two')
-    await win.click('.ctx-menu [role="menuitemradio"][aria-label="Amadeus"]')
-    await win.waitForFunction(() => /Amadeus/.test(document.querySelector('.amx-tree .t2s-foot button[aria-haspopup="menu"]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
-    await win.waitForTimeout(1500)
-    check(/Amadeus/.test(await footText()), '切回 Amadeus', await footText())
-    check(await bodyHas('上午把周报发出去'), '切回后落在离开前那篇(日记)')
-    cfg = readCfg()
-    check(cfg.lastVault === A && cfg.syncVault === A, '切回后 lastVault = 原库、同步库不动', `${cfg.lastVault} | ${cfg.syncVault}`)
-    await shot('back')
+      await openMenu()
+      r = await rows()
+      check(r.length === 2 && r.find((x) => x.name === '工作')?.on && !r.find((x) => x.name === 'Amadeus')?.on, '菜单两行,勾在「工作」', JSON.stringify(r))
+      await shot('menu-two')
+      await win.click('.ctx-menu [role="menuitemradio"][aria-label="Amadeus"]')
+      await win.waitForFunction(() => /Amadeus/.test(document.querySelector('.amx-tree .t2s-foot button[aria-haspopup="menu"]')?.textContent ?? ''), null, { timeout: 10_000 }).catch(() => {})
+      await win.waitForTimeout(1500)
+      check(/Amadeus/.test(await footText()), '切回 Amadeus', await footText())
+      check(await bodyHas('上午把周报发出去'), '切回后落在离开前那篇(日记)')
+      cfg = readCfg()
+      check(cfg.lastVault === A && cfg.syncVault === A, '切回后 lastVault = 原库、同步库不动', `${cfg.lastVault} | ${cfg.syncVault}`)
+      await shot('back')
+    }
 
     // Keep the real window, preload, host registry and settings handoff. Only the Extend replies are fixture data.
     fs.mkdirSync(path.join(workspace, 'Vaults'), { recursive: true })
-    const reading = await win.evaluate(() => window.amadeus.vaultCreate({ name: 'Reading', existing: 'refuse' }))
-    await win.evaluate(() => localStorage.setItem('forsion.sync.decided.fixture', '1'))
-    await app.evaluate(({ ipcMain, BrowserWindow }, { notes, work, reading, accountNamespace }) => {
+    const reading = cutover ? null : await win.evaluate(() => window.amadeus.vaultCreate({ name: 'Reading', existing: 'refuse' }))
+    if (!cutover) await win.evaluate(() => localStorage.setItem('forsion.sync.decided.fixture', '1'))
+    await app.evaluate(({ ipcMain, BrowserWindow }, { notes, work, reading, accountNamespace, cutover }) => {
       const cloud = { id: 'cloud-notes', vaultId: 'cloud-notes', name: 'Notes', kind: 'own', prefix: 'Amadeus/', files: 312, bytes: 1_800_000_000, devices: [{ deviceId: 'desk-a', name: 'Desk A' }] }
       const bound = { id: 'cloud-work', vaultId: 'cloud-work', name: '工作', kind: 'own', prefix: 'Amadeus/', files: 8, bytes: 8000, devices: [] }
       const sameName = { id: 'cloud-reading', vaultId: 'cloud-reading', name: 'Reading', kind: 'own', prefix: 'Amadeus/', files: 4, bytes: 9000, devices: [] }
@@ -288,7 +307,8 @@ async function main() {
       }
       const status = { version: 2, mode: 'full', device: { id: 'desk-b', name: 'Desk B' }, bindings: [binding] }
       const data = {
-        ...status, cadence: { kind: 'manual' }, localVaults: [{ root: notes, name: 'Amadeus' }, { root: work, name: '工作' }, { root: reading, name: 'Reading', libraryId: sameName.id }],
+        ...status, cadence: { kind: 'manual' }, localVaults: [{ root: notes, name: 'Amadeus' }, { root: work, name: '工作' },
+          ...(reading ? [{ root: reading, name: 'Reading', libraryId: sameName.id }] : [])],
         cloudVaults: null, serverCaps: { vaults: true, realMove: false }, sealed: { agents: true, plugins: true }, takeover: [], recoveryCount: 0,
       }
       const fixture = globalThis.__vaultMenuLanding = { status, data, cloud, binding, allowStop: false, receipt: null, runCount: 0 }
@@ -366,6 +386,18 @@ async function main() {
         const sealed = await sealLanding(event, ref)
         return sealed && fixture.receipt ? { ...sealed, receipts: [fixture.receipt] } : sealed
       })
+      if (cutover) {
+        // Binding replies in this harness are fixtures. The true Extend handler captured by the
+        // host is covered by the guard unit cases; this adapter substitutes only the binding decision.
+        const localSwitch = ipcMain._invokeHandlers.get('vaults:switch')
+        ipcMain._invokeHandlers.set('vaults:switch', (event, root, proof) => {
+          if (!proof) return localSwitch(event, root)
+          const target = status.bindings.find((b) => b.id === proof.binding?.id)
+          if (!target || target.root !== root || target.root !== proof.binding.root ||
+            target.generation !== proof.binding.generation || target.target.vaultId !== proof.ref?.vaultId) throw new Error('vault-scope-changed')
+          return localSwitch(event, root)
+        })
+      }
       ipcMain.removeHandler('vaultsync:openOnline')
       ipcMain.handle('vaultsync:openOnline', (_event, { libraryId }) => {
         const chosen = libraries.find((lib) => lib.id === libraryId)
@@ -390,16 +422,60 @@ async function main() {
         ipcMain.removeHandler(channel)
         ipcMain.handle(channel, async (_event, arg) => ({ ok: true, value: await reply(arg) }))
       }
-    }, { notes: A, work: B, reading: reading.root, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
+    }, { notes: A, work: B, reading: reading?.root, cutover, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
     const fixtureToken = 'header.' + Buffer.from(JSON.stringify({ userId: 'vault-menu-fixture' })).toString('base64url') + '.signature'
     put(path.join(home, 'auth.json'), { cloudUrl: 'http://127.0.0.1:1', token: fixtureToken })
     await win.reload({ waitUntil: 'domcontentloaded' })
-    await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 })
+    if (cutover) await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
+    else await win.waitForSelector('.amx-tree .t2s-scroll', { timeout: 30_000 })
     const shotsFor = async (name) => {
       await setMode('light'); await shot(`${name}-light`)
       await setMode('dark'); await shot(`${name}-dark`)
       await setMode('light')
     }
+    if (cutover) {
+      console.log('— 段 F5:核对未过 → 说明条第二行 → 重试后切到已登记本机根')
+      const downloaded = await win.evaluate(async () =>
+        (await window.amadeus.vaultCreate({ name: 'Notes', existing: 'refuse' })).root)
+      await win.waitForFunction(async () => {
+        const reply = await window.tangu?.cloudInvoke?.('vaultsync:get')
+        return reply?.value?.onlineCapable === true
+      })
+      const opened = await win.evaluate(() => window.tangu.cloudInvoke('vaultsync:openOnline', { libraryId: 'cloud-notes' }))
+      check(opened?.ok === true, 'F5: 夹具在线库已打开')
+      await win.locator('[data-online-vault-notice]').first().waitFor()
+      const changed = '# Downloaded online edit\n'
+      const digest = require('node:crypto').createHash('sha256').update(changed).digest('hex')
+      const file = path.join(downloaded, 'Welcome.md')
+      put(file, '# Older on-disk content\n')
+      await app.evaluate((_electron, { downloaded, digest }) => {
+        const f = globalThis.__vaultMenuLanding
+        const at = Date.now()
+        f.receipt = { path: 'Welcome.md', fileId: 'fixture-file', seq: 2, hash: digest }
+        f.status.bindings.push({
+          ...f.binding, id: 'downloaded-notes', root: downloaded, name: 'Notes', generation: 1,
+          target: { ...f.binding.target, vaultId: f.cloud.vaultId }, status: { ...f.binding.status, held: 0, pendingChanges: 0 },
+          lastRound: { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 },
+        })
+      }, { downloaded, digest })
+      await win.evaluate(async (root) => {
+        await window.amadeus.onlineLandingTrack({ libraryId: 'cloud-notes', bindingId: 'downloaded-notes', root })
+        window.dispatchEvent(new Event('focus'))
+      }, downloaded)
+      const mismatch = win.locator('[data-online-landing-result]', { hasText: 'Welcome.md' }).first()
+      await mismatch.waitFor({ timeout: 30_000 })
+      check(readCfg().activeVault?.libraryId === 'cloud-notes' && readCfg().lastVault === A, 'F5: 哈希不符时保持在线和已选根')
+      await shotsFor('landing-mismatch')
+      put(file, changed)
+      await win.getByRole('button', { name: '再核对一次', exact: true }).first().click()
+      await win.locator('[data-online-vault-notice]').first().waitFor({ state: 'hidden' })
+      check(!readCfg().activeVault && readCfg().localVault === downloaded, 'F5: 哈希相同后通过原切库路径提交本机根')
+      check(await app.evaluate(() => globalThis.__vaultMenuLanding.runCount) === 2, 'F5: 每次核对都踢一轮')
+      await win.getByText('「Notes」已经落盘到这台，现在打开的是本机那份。', { exact: true }).waitFor()
+      check(await bodyHas('「Notes」已经落盘到这台，现在打开的是本机那份。'), 'F5: 出现切到本机的 toast')
+      return
+    }
+
     const cancelDialog = async () => {
       await win.keyboard.press('Escape')
       await win.locator('form[data-vault-landing]').waitFor({ state: 'hidden' })
@@ -479,41 +555,7 @@ async function main() {
     check(requestsWithAuth.length === 0, 'C: 在线打开期间渲染层网络请求没有 Authorization')
     await shotsFor('online-back-local')
 
-    if (landingCutover) {
-      console.log('— 段 F5:核对未过 → 说明条第二行 → 重试后切到已登记本机根')
-      await openMenu()
-      await win.locator('.ctx-vault-menu button[aria-label="Notes"]:has(> svg.lucide-cloud)').click()
-      await win.locator('[data-online-vault-notice]').first().waitFor()
-      const changed = '# Downloaded online edit\n'
-      const digest = require('node:crypto').createHash('sha256').update(changed).digest('hex')
-      const file = path.join(downloaded, 'Welcome.md')
-      put(file, '# Older on-disk content\n')
-      await app.evaluate((_electron, { downloaded, digest }) => {
-        const f = globalThis.__vaultMenuLanding
-        const at = Date.now()
-        f.receipt = { path: 'Welcome.md', fileId: 'fixture-file', seq: 2, hash: digest }
-        f.status.bindings.push({
-          ...f.binding, id: 'downloaded-notes', root: downloaded, name: 'Notes', generation: 1,
-          target: { ...f.binding.target, vaultId: f.cloud.vaultId }, status: { ...f.binding.status, held: 0, pendingChanges: 0 },
-          lastRound: { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 },
-        })
-      }, { downloaded, digest })
-      await win.evaluate(async (root) => {
-        await window.amadeus.onlineLandingTrack({ libraryId: 'cloud-notes', bindingId: 'downloaded-notes', root })
-        window.dispatchEvent(new Event('focus'))
-      }, downloaded)
-      const mismatch = win.locator('[data-online-landing-result]', { hasText: 'Welcome.md' }).first()
-      await mismatch.waitFor({ timeout: 30_000 })
-      check(readCfg().activeVault?.libraryId === 'cloud-notes' && readCfg().lastVault === A, 'F5: 哈希不符时保持在线和已选根')
-      await shotsFor('landing-mismatch')
-      put(file, changed)
-      await win.getByRole('button', { name: '再核对一次', exact: true }).first().click()
-      await win.locator('[data-online-vault-notice]').first().waitFor({ state: 'hidden' })
-      check(!readCfg().activeVault && readCfg().localVault === downloaded, 'F5: 哈希相同后通过原切库路径提交本机根')
-      check(await app.evaluate(() => globalThis.__vaultMenuLanding.runCount) === 2, 'F5: 每次核对都踢一轮')
-      await win.getByText('「Notes」已经落盘到这台，现在打开的是本机那份。', { exact: true }).waitFor()
-      check(await bodyHas('「Notes」已经落盘到这台，现在打开的是本机那份。'), 'F5: 出现切到本机的 toast')
-    }
+
 
     console.log('— 段 F7:停止当前库的落盘 → 同库在线打开 → 移出清单')
     await app.evaluate(() => {
@@ -536,15 +578,10 @@ async function main() {
     const afterStop = readCfg()
     check(afterStop.activeVault?.libraryId === 'cloud-work' && !afterStop.vaults?.some((v) => v.root === B), 'F7: 同库在线着，原根已移出清单')
     check(fs.readFileSync(keptFile, 'utf8') === '# Keep this file\n', 'F7: 原文件逐字节保留')
-
-
-
   } finally {
     await app.close().catch(() => {})
     for (const d of [home, workspace]) fs.rmSync(d, { recursive: true, force: true })
   }
-  console.log(failed ? `\n${failed} 项没过` : '\n全部通过', '截图:', SHOTS)
-  process.exit(failed ? 1 : 0)
 }
 function forwardingMatches(calls, answer, probe) {
   return Array.isArray(calls) && calls.length === 1 && calls[0] === probe.folder &&
@@ -558,4 +595,16 @@ if (selfCheck) {
   assert.equal(forwardingMatches(['Other'], probe.result, probe), false)
   assert.equal(forwardingMatches(['Probe'], [], probe), false)
   console.log('ok   vault-menu forwarding assertions (4 checks)')
+  ;(async () => {
+    for (const [cutover, expected] of [[false, ['A', 'B', 'normal']], [true, ['F5']]]) {
+      const steps = []
+      await runVaultMenuMode(cutover, {
+        a: () => steps.push('A'), b: () => steps.push('B'),
+        walkthrough: (onlyF5) => steps.push(onlyF5 ? 'F5' : 'normal'),
+      })
+      assert.deepEqual(steps, expected)
+    }
+    assert.equal(CUTOVER_READY, '.amx-tree .t2s-foot button[aria-haspopup="menu"]:visible')
+    console.log('ok   vault-menu mode assertions (3 checks)')
+  })().catch((error) => { console.error(error); process.exitCode = 1 })
 } else main().catch((e) => { console.error(e); process.exit(1) })

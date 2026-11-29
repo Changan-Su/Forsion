@@ -10,7 +10,7 @@ import { loadTanguCreds } from '../forsionAuth'
 import { forsionAccountId } from '../../shared/forsionAccount'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import { defaultSyncOwnership } from './cloudSeam'
-import { samePath } from './vaultList'
+import { normalizeLocal, samePath, syncVaultRoot, vaultList } from './vaultList'
 
 export type { OnlineVaultRef }
 
@@ -613,19 +613,22 @@ export async function moveSyncVaultPin(
   isOnline?: () => boolean,
 ): Promise<import('../../shared/amadeus/vaultCreate').MoveVaultPinResult> {
   const { withUnusedLegacyRemoteSync } = await import('../remotesyncIpc')
+  const { isManagedCloudVault } = await import('./cloudPaths')
   const move = (guarded: boolean) => {
     const work = writes.then(async () => {
       const disk = await storedConfigStrict()
       const online = check?.online
       if (online) {
-        if (!validVaultRegistry(disk) || !samePath(disk.localVault, expectedRoot)) return 'local-vault-unavailable' as const
+        const local = normalizeLocal(disk, isManagedCloudVault)
+        if (!validVaultRegistry(disk) || !samePath(local.localVault, expectedRoot)) return 'local-vault-unavailable' as const
         if (disk.syncVault !== undefined && (typeof disk.syncVault !== 'string' || !path.isAbsolute(disk.syncVault))) {
           throw new Error('amadeus-config-malformed')
         }
-        const movingPin = disk.syncVault === undefined || samePath(disk.syncVault, expectedRoot)
+        const movingPin = samePath(syncVaultRoot(local), expectedRoot)
         if (movingPin && !guarded) return 'legacy-guard-needed' as const
         const nextRoot = check.nextRoot
-        const next = nextRoot ? disk.vaults?.find((v) => samePath(v.root, nextRoot) && !samePath(v.root, expectedRoot)) : undefined
+        const next = nextRoot ? vaultList(local).find((v) =>
+          samePath(v.root, nextRoot) && !samePath(v.root, expectedRoot) && !isManagedCloudVault(v.root)) : undefined
         if (nextRoot && (!next || !(await fs.stat(next.root)).isDirectory())) return 'local-vault-unavailable' as const
         const saved = readSelectedRef(disk.activeVault)
         const account = currentCloudAccountId()

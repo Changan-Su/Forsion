@@ -121,7 +121,7 @@ function refreshDocuments(): void {
   invalidateVaultRestore()
 }
 
-async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; version?: number; isLatest?: () => boolean } = {}): Promise<void> {
+async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; version?: number; isLatest?: () => boolean } = {}): Promise<'mounted' | 'retry'> {
   const shell = getBridgeShell(window)!
   const local = shell.local
   const candidate = await prepare(ref)
@@ -135,7 +135,13 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
     release = shell.hold()
     await shell.drain()
     if (opts.isLatest?.() === false) throw new Error('vault-scope-changed')
-    await local.onlineLandingMounted?.(ref)
+    const mount = await local.onlineLandingMounted?.(ref)
+    if (mount?.state === 'waiting') {
+      if (!local.onlineLandingWait) throw new Error('vault-scope-changed')
+      candidate.ctrl.abort()
+      await local.onlineLandingWait(mount.id)
+      return 'retry'
+    }
     registered = true
     shell.replace(candidate.bridge)
     replaced = true
@@ -152,6 +158,7 @@ async function installOnline(ref: OnlineVaultRef, opts: { requestId?: string; ve
     release()
     release = undefined
     await store().mountVault(candidate.info, 'cloud', ref)
+    return 'mounted'
   } catch (error) {
     if (current !== candidate) {
       candidate.ctrl.abort()
@@ -212,6 +219,25 @@ export async function waitForDesktopOnlineMount(target: Pick<OnlineVaultRef, 'va
   return ref?.libraryId === target.libraryId && ref.vaultId === target.vaultId && ref.prefix === target.prefix
 }
 
+export async function holdDesktopLocalVaultForStop(root: string): Promise<(() => Promise<void>) | null> {
+  const shell = getBridgeShell(window)
+  const local = shell?.local
+  if (!shell || !local?.holdLocalVaultForStop || !local.onlineLandingRelease) return null
+  const unlock = holdInteraction()
+  let held = false
+  try {
+    // The shared coordinator includes this window when it is actually mounted on the source root.
+    const id = await local.holdLocalVaultForStop(root)
+    if (!id) return null
+    held = true
+    return async () => {
+      try { await local.onlineLandingRelease!(id) } finally { unlock() }
+    }
+  } finally {
+    if (!held) unlock()
+  }
+}
+
 export function switchToLegacyMirror(): Promise<string | null> {
   return enqueue(async () => {
     const status = await vaultSync.get()
@@ -264,14 +290,17 @@ export async function startDesktopOnlineVault(): Promise<void> {
     holds.get(id)?.()
     holds.delete(id)
   })
-  local.onOnlineLandingPrepare?.(({ id, ref }) => {
-    if (!sameOnlineLibrary(current?.ref, ref)) {
+  local.onOnlineLandingPrepare?.((request) => {
+    const { id } = request
+    const stillMounted = () => request.kind === 'online' ? sameOnlineLibrary(current?.ref, request.ref)
+      : !store().onlineVault && store().vaultRoot === request.root
+    if (!stillMounted()) {
       void local.onlineLandingPrepared?.(id, false).catch(() => {})
       return
     }
     holds.set(id, holdInteraction())
     void flushAllScopes(true).then(() => shell.drain()).then(
-      () => local.onlineLandingPrepared?.(id, sameOnlineLibrary(current?.ref, ref)),
+      () => local.onlineLandingPrepared?.(id, stillMounted()),
       () => local.onlineLandingPrepared?.(id, false),
     ).catch(() => {
       holds.get(id)?.()
@@ -287,10 +316,15 @@ export async function startDesktopOnlineVault(): Promise<void> {
       if (generation !== changeGeneration) return
       if (!ref) {
         if (current) await installLocal((api) => api.restoreVault(true), 'strict', legacyMirrorRoot)
-      } else if (capable && (ref.account !== current?.ref.account || ref.libraryId !== current.ref.libraryId || ref.vaultId !== current.ref.vaultId || ref.prefix !== current.ref.prefix)) {
+      } else if (capable && !sameOnlineLibrary(current?.ref, ref)) {
         const status = await vaultSync.get()
         if (!status.ok || status.value?.mode !== 'full' || generation !== changeGeneration) return
-        await installOnline(ref, { isLatest: () => generation === changeGeneration })
+        let target: OnlineVaultRef | null = ref
+        while (target && !sameOnlineLibrary(current?.ref, target) && generation === changeGeneration) {
+          if (await installOnline(target, { isLatest: () => generation === changeGeneration }) === 'mounted') return
+          target = (await local.activeVaultGet!()).ref
+        }
+        if (!target && current && generation === changeGeneration) await installLocal((api) => api.restoreVault(true))
       }
     }).catch(() => {
       if (generation === changeGeneration) useApp.getState().toast(translate('onlineVault.switchFailed'))
@@ -317,35 +351,40 @@ export async function startDesktopOnlineVault(): Promise<void> {
 
   }
   await enqueue(async () => {
-    const generation = changeGeneration
-    let requested: OnlineVaultRef | null = null
-    let fallbackName: string | undefined
-    try {
-      const saved = await local.activeVaultGet!(true)
-      fallbackName = saved.fallback?.name === 'My Vault' ? translate('amadeus.default.cloudNotes') : saved.fallback?.name
-      requested = saved.ref
-      let version = saved.selectionVersion
-      if (capable && !saved.fallback) {
-        const status = await vaultSync.get()
-        if (!status.ok || status.value?.mode !== 'full') return // The ordinary local/legacy startup owns this case.
-        if (!requested && main() && status.value.onlineCapable === true) {
-          const migrated = await local.activeVaultMigrate?.(true)
-          if (migrated) {
-            requested = migrated.ref
-            version = migrated.selectionVersion
+    let waitedForSeal = false
+    for (;;) {
+      const generation = changeGeneration
+      let requested: OnlineVaultRef | null = null
+      let fallbackName: string | undefined
+      try {
+        const saved = await local.activeVaultGet!(true)
+        fallbackName = saved.fallback?.name === 'My Vault' ? translate('amadeus.default.cloudNotes') : saved.fallback?.name
+        requested = saved.ref
+        let version = saved.selectionVersion
+        if (capable && !saved.fallback) {
+          const status = await vaultSync.get()
+          if (!status.ok || status.value?.mode !== 'full') return
+          if (!requested && main() && status.value.onlineCapable === true) {
+            const migrated = await local.activeVaultMigrate?.(true)
+            if (migrated) {
+              requested = migrated.ref
+              version = migrated.selectionVersion
+            }
+          }
+          if (requested && (!main() || version !== undefined)) {
+            if (main()) await local.restoreVault(true).catch(() => null)
+            if (await installOnline(requested, { version, isLatest: () => generation === changeGeneration }) === 'mounted') return
+            waitedForSeal = true
+            continue
           }
         }
-        if (requested && (!main() || version !== undefined)) {
-          if (main()) await local.restoreVault(true).catch(() => null)
-          await installOnline(requested, { version, isLatest: () => generation === changeGeneration })
-          return
-        }
+      } catch { /* The config or online vault could not be read. Local restore owns its strict fallback. */ }
+      if (main()) await local.onlineOpened?.(null).catch(() => {})
+      if (generation === changeGeneration && (requested || fallbackName || waitedForSeal)) {
+        await store().restoreVault({ attachOnly: !main() })
+        if (requested || fallbackName) fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
       }
-    } catch { /* The config or online vault could not be read. Local restore owns its strict fallback. */ }
-    if (main()) await local.onlineOpened?.(null).catch(() => {})
-    if (generation === changeGeneration && (requested || fallbackName)) {
-      await store().restoreVault({ attachOnly: !main() })
-      fallbackToast(fallbackName ?? displayRef(requested!), store().vaultRoot, !!fallbackName)
+      return
     }
   })
 }

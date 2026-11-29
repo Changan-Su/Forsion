@@ -47,7 +47,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
   let result: CheckResult = { ready: false, mismatches: [], hidden: [] }
   try {
     const first = await readBinding()
-    if (!first || first.firstRound) return
+    if (!first || first.firstRound || typeof first.generation !== 'number' || !Number.isSafeInteger(first.generation)) return
     await flushAllScopes(true)
     await shell.drain()
     if (!current()) return
@@ -72,7 +72,8 @@ async function checkLanding(attempt: Attempt): Promise<void> {
       result = { ...result, ready: false }
       return
     }
-    const root = await switchFromOnline((api) => api.switchVault!(attempt.root, { id: sealed.id, ref }), ref)
+    const binding = { id: attempt.id, root: attempt.root, generation: first.generation }
+    const root = await switchFromOnline((api) => api.switchVault!(attempt.root, { id: sealed.id, ref, binding }), ref)
     if (root === attempt.root) {
       useApp.getState().toast(translate('landing.toastDownloaded', { name: ref.name }))
     } else result = { ...result, ready: false }
@@ -105,14 +106,16 @@ function inspectLanding(): void {
   const progress = getProgress()
   if (!progress) return
   if (progress.ref !== ref) { setProgress(null); return }
-  if (progress.checking || progress.result) return
   const status = useVaultSyncRaw.getState().v2
-  if (status?.mode !== 'full') return
-  const bindings = status.bindings.filter((item) => matches(item, ref))
-  if (bindings.length !== 1) return
-  const binding = bindings[0]
-  if (sameAttempt(progress, { ref, id: binding.id, root: binding.root }) &&
-    !binding.firstRound && binding.lastRound?.completed === true) retryOnlineLanding()
+  if (status?.mode !== 'full' || !Array.isArray(status.bindings)) return
+  const binding = status.bindings.find((item) => item.id === progress.id && item.root === progress.root)
+  if (!binding) {
+    // A just-started download may not have appeared in the cached status yet.
+    if (progress.checking || progress.result) setProgress(null)
+    return
+  }
+  if (progress.checking || progress.result) return
+  if (matches(binding, ref) && !binding.firstRound && binding.lastRound?.completed === true) retryOnlineLanding()
 }
 
 export function startOnlineLandingMonitor(): void {

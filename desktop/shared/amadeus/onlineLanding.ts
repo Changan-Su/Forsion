@@ -5,6 +5,8 @@ export const ONLINE_LANDING_IPC = {
   track: 'amadeus:landing-track',
   tracked: 'amadeus:landing-tracked',
   seal: 'amadeus:landing-seal',
+  stop: 'amadeus:landing-stop',
+  wait: 'amadeus:landing-wait',
   release: 'amadeus:landing-release',
   prepare: 'amadeus:landing-prepare',
   prepared: 'amadeus:landing-prepared',
@@ -32,9 +34,19 @@ export interface OnlineLandingDownload {
   root: string
 }
 
-export interface OnlineLandingPrepare {
+export type LandingScope = { kind: 'online'; ref: OnlineVaultRef } | { kind: 'local'; root: string }
+
+export type OnlineLandingPrepare = LandingScope & { id: string }
+
+export interface OnlineLandingWait {
+  state: 'waiting'
+  id: string
+}
+
+export interface OnlineLandingCommit {
   id: string
   ref: OnlineVaultRef
+  binding: { id: string; root: string; generation: number }
 }
 
 export function sameOnlineLibrary(a: OnlineVaultRef | null | undefined, b: OnlineVaultRef): boolean {

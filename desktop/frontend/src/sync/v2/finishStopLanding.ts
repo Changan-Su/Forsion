@@ -2,13 +2,12 @@ import type { AmadeusApi, LocalVaultRow } from '@amadeus-shared/ipc'
 import type { BindingView, LibraryInfo, UnbindArgs } from './types'
 
 type OnlineStop = { libraryId: string; vaultId: string; prefix: string }
-type OnlinePlan = { target: OnlineStop } | { target: null } | { problem: string }
+type OnlinePlan = { target: OnlineStop | null }
 
 export function stopOnlinePlan(binding: BindingView, onlineCapable: boolean, libraries?: LibraryInfo[]): OnlinePlan {
   if (!onlineCapable || binding.target.kind !== 'penzor' || !binding.target.vaultId) return { target: null }
-  if (!libraries) return { problem: 'offline' }
   const target = binding.target
-  const library = libraries.find((lib) => !lib.deleted && lib.vaultId === target.vaultId && lib.prefix === target.prefix)
+  const library = libraries?.find((lib) => !lib.deleted && lib.vaultId === target.vaultId && lib.prefix === target.prefix)
   return library ? { target: { libraryId: library.id, vaultId: library.vaultId, prefix: library.prefix } } : { target: null }
 }
 

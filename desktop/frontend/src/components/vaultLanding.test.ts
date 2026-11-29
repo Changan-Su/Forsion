@@ -15,11 +15,11 @@ const fake = vi.hoisted(() => ({
   },
   get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(), openOnline: vi.fn(),
   openSettings: vi.fn(), refresh: vi.fn(), preview: vi.fn(), scroll: vi.fn(), switchVault: vi.fn(), openRoot: '/workspace/Notes',
-  flush: vi.fn(), waitForOnline: vi.fn(), account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
+  hold: vi.fn(), release: vi.fn(), waitForOnline: vi.fn(), account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
 }))
 vi.mock('@amadeus/api', () => ({ amadeus: fake.amadeus }))
-vi.mock('@amadeus/desktopOnlineVault', () => ({ waitForDesktopOnlineMount: fake.waitForOnline }))
-vi.mock('@amadeus/store/pageStore', () => ({ flushAllScopes: fake.flush, usePageStore: { getState: () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault }) } }))
+vi.mock('@amadeus/desktopOnlineVault', () => ({ holdDesktopLocalVaultForStop: fake.hold, waitForDesktopOnlineMount: fake.waitForOnline }))
+vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: { getState: () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault }) } }))
 vi.mock('@amadeus/components/DialogOverlay', () => ({ DialogOverlay: 'div' }))
 vi.mock('@amadeus/components/Dialogs', () => ({ useEscape: () => {} }))
 vi.mock('../sync/VaultSyncPanel', () => ({ bytesText: (n: number) => n + ' B' }))
@@ -138,6 +138,7 @@ beforeEach(() => {
   fake.amadeus.forgetVault.mockResolvedValue(true)
   fake.amadeus.moveSyncVaultPin.mockResolvedValue('moved')
   fake.get.mockResolvedValue(ok(get()))
+  fake.hold.mockResolvedValue(fake.release)
   fake.switchVault.mockResolvedValue(undefined)
   fake.penzorSource = true; fake.penzorElsewhere = false
   fake.openObject.mockResolvedValue({ ok: true })
@@ -805,8 +806,8 @@ it('F7 hands the current root to the same online library before moving the pin a
   expect(fake.amadeus.moveSyncVaultPin.mock.calls).toEqual([[workRoot, { checkOnly: true, online: target }], [workRoot, { checkOnly: false, online: target }]])
   expect(fake.openOnline).toHaveBeenCalledExactlyOnceWith(cloud.id)
   expect(fake.switchVault).not.toHaveBeenCalled()
-  expect(fake.flush).toHaveBeenCalledWith(true)
-  const order = [fake.flush, fake.unbind, fake.openOnline, fake.waitForOnline].map((fn) => fn.mock.invocationCallOrder[0])
+  expect(fake.hold).toHaveBeenCalledWith(workRoot)
+  const order = [fake.hold, fake.unbind, fake.openOnline, fake.waitForOnline].map((fn) => fn.mock.invocationCallOrder[0])
   order.push(fake.amadeus.moveSyncVaultPin.mock.invocationCallOrder[1], fake.amadeus.forgetVault.mock.invocationCallOrder[0])
   expect(order).toEqual([...order].sort((a, b) => a - b))
   expect(fake.amadeus.forgetVault).toHaveBeenCalledExactlyOnceWith(workRoot)
@@ -831,4 +832,37 @@ it('F7 explains a blocked legacy pin before unbinding even with an online destin
   await click('landing.stopNow')
   expect(text()).toContain(translate('landing.err.legacy-remotesync-not-paused'))
   expect(fake.unbind).not.toHaveBeenCalled()
+})
+
+it('review 1 waits for the shared local hold and leaves the binding in place if a peer cannot flush', async () => {
+  fake.get.mockResolvedValue(ok(get([binding])))
+  let resolve!: (value: null) => void
+  fake.hold.mockImplementation(() => new Promise((done) => { resolve = done }))
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(fake.hold).toHaveBeenCalledWith(workRoot)
+  expect(fake.unbind).not.toHaveBeenCalled()
+  await act(async () => resolve(null))
+  expect(text()).toContain(translate('landing.err.vault-switch-failed'))
+  expect(fake.unbind).not.toHaveBeenCalled()
+  expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
+})
+
+it.each(['failed', 'stale'])('review 7 falls back to a registered local vault when the online list is %s', async (health) => {
+  fake.openRoot = workRoot
+  const other = '/workspace/Notes'
+  const before = [dir(workRoot, { current: true, pinned: true }), dir(other)]
+  fake.amadeus.listVaults.mockResolvedValueOnce(before).mockResolvedValueOnce(before)
+  fake.amadeus.listVaults.mockResolvedValue([dir(workRoot, { pinned: true }), dir(other, { current: true })])
+  fake.get.mockResolvedValueOnce(ok({ ...get([binding]), onlineCapable: true })).mockResolvedValueOnce(ok(get()))
+  fake.libraries.mockResolvedValue(health === 'stale' ? libraries([cloud], true) : fail('offline'))
+  fake.switchVault.mockImplementation(async () => { fake.openRoot = other })
+  fake.unbind.mockResolvedValue(ok({ root: workRoot }))
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(fake.unbind).toHaveBeenCalledOnce()
+  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(other)
+  expect(fake.openOnline).not.toHaveBeenCalled()
+  expect(fake.amadeus.forgetVault).toHaveBeenCalledExactlyOnceWith(workRoot)
+  expect(fake.release).toHaveBeenCalledOnce()
 })

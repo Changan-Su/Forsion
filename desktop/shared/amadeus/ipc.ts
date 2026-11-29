@@ -1,4 +1,4 @@
-import type { OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal } from './onlineLanding'
+import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
@@ -881,7 +881,7 @@ export interface AmadeusApi {
   /** Local vault list (optional: web / mobile hosts have one vault). */
   listVaults?(): Promise<LocalVaultRow[]>
   /** Open a listed local vault; throws when the folder is gone. */
-  switchVault?(root: string, landing?: { id: string; ref: OnlineVaultRef }): Promise<VaultInfo>
+  switchVault?(root: string, landing?: OnlineLandingCommit): Promise<VaultInfo>
   /** Create `<workspace>/Vaults/<name>` and open it; throws on a bad name or an existing folder. */
   createVault?(name: string): Promise<VaultInfo>
   /** Drop a row from the list (files stay). False for the open vault or the sync vault. */
@@ -896,7 +896,9 @@ export interface AmadeusApi {
   forgetVault?(root: string): Promise<boolean>
   onlineLandingTrack?(download: OnlineLandingDownload): Promise<void>
   onOnlineLandingTracked?(callback: (download: OnlineLandingDownload & { ref: OnlineVaultRef }) => void): () => void
-  onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<void>
+  onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<OnlineLandingWait | void>
+  onlineLandingWait?(id: string): Promise<void>
+  holdLocalVaultForStop?(root: string): Promise<string | null>
   onlineLandingSeal?(ref: OnlineVaultRef): Promise<OnlineLandingSeal | null>
   onlineLandingRelease?(id: string): Promise<void>
   onlineLandingPrepared?(id: string, ok: boolean): Promise<void>

@@ -20,7 +20,8 @@ export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
 import { vaultRel } from './fs/vaultRel'
-import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, parseOnlineVaultRef, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
+import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, parseOnlineVaultRef, readActiveVault, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
+import type { createOnlineLandingHost } from './onlineLanding'
 import { registerVaultCreateIpc } from './vaultCreate'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { defaultWorkspaceDir, forsionHomeDir, isDevMode, tanguDataDir } from '../forsionHome'
@@ -178,7 +179,7 @@ return () => { offTangu?.() }
 /** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
  *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
 export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
-  canCommitLanding?: (e: Electron.IpcMainInvokeEvent, id: unknown, ref: OnlineVaultRef) => boolean): {
+  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>): {
   getVaultRoot: () => string | null
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
@@ -186,6 +187,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   readExternalPlugins: () => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
   vaultFace: VaultFace
+  drainLocalWrites(): Promise<void>
 } {
   const vault = new VaultManager({
     openDirectory: async () => {
@@ -242,6 +244,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
+  const drainLocalWrites = async () => {
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+  }
   const writesVault = (channel: string): boolean => !!VAULT_WRITE_EVENTS[channel] ||
     channel === IPC.reconcilePage || channel === IPC.patchMark
   const vaultHandlers = new Map<string, (e: unknown, ...args: any[]) => unknown>()
@@ -253,11 +258,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
         throw new Error('The active vault changed; reload the current account before editing')
       }
+      if (writesVault(channel) && landingHost?.blocksLocalWrite(vault.getRoot(), e.sender)) throw new Error('vault-scope-changed')
       const operation = Promise.resolve(fn(e, ...a))
       if (writesVault(channel)) pendingVaultWrites.add(operation)
       try {
-        const r = await operation
-        if (mayBind && r) rendererRoots.set(e.sender.id, (r as { root: string }).root)
+        let r = await operation
+        if (channel === IPC.restoreVault) {
+          let waiting: Promise<void> | undefined
+          while (r && (waiting = landingHost?.waitForLocalMount(e, (r as { root: string }).root))) {
+            await waiting
+            r = await fn(e, ...a)
+          }
+        }
+        if (mayBind && r) {
+          const mountedRoot = (r as { root: string }).root
+          rendererRoots.set(e.sender.id, mountedRoot)
+          landingHost?.localMounted(e, mountedRoot)
+        }
         const ev = casRejected(channel, r) ? undefined : VAULT_WRITE_EVENTS[channel]?.(a, isPagePath) // 被拒的 CAS 没写,不叫人回灌
         if (ev) {
           emitRemote(ev[0], ev[1], 'host')
@@ -339,15 +356,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 本地侧换库:校验 → 记清单、钉同步库(vaultList.ts)→ 等在途写落盘 → 换根。
    *  ⚠️ 等写的循环退出到 activateRoot 里的 setRoot 之间不许有 await:否则旧窗口的写能在空档里通过根校验,
    *  读的是旧库、落盘时根已换成新库(Codex 评审 P0)。setRoot 之后旧窗口的写一律被 handle() 的根校验拒掉。 */
-  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; canCommit(): boolean }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
+  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; guard(): Promise<(() => boolean) | null> }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
     if (isManagedCloudVault(root)) throw new Error('cloud-vault-forbidden')
     if (!(await fs.stat(root).then((s) => s.isDirectory(), () => false))) throw new Error('vault-missing')
     // 切本机库 = 不再恢复在线库:和 switchPatch 同一次落盘清掉 activeVault(H3 定稿第 2 节)
     const physicalRoot = await fs.realpath(root)
+    const canCommit = await landing?.guard()
+    if (landing && !canCommit) throw new Error('vault-scope-changed')
     const leftOnline = await updateLocalVaultConfig((cfg) => {
       if (landing && !vaultList(normalizeLocal(cfg, isManagedCloudVault)).some((v) => samePath(v.root, root))) throw new Error('vault-not-listed')
       Object.assign(cfg, switchPatch(normalizeLocal(cfg, isManagedCloudVault), root))
-    }, undefined, landing)
+    }, undefined, landing && canCommit ? { ref: landing.ref, canCommit } : undefined)
     adoptVaultCreation(physicalRoot)
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
     // 换完根再广播:别的窗口收到就 restoreVault(true),拿到的得是新根
@@ -370,15 +389,24 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return root ? switchLocalVault(root) : null
   })
 
-  handle(IPC.switchVault, async (e, root: unknown, rawLanding?: { id?: unknown; ref?: unknown }) => {
+  handle(IPC.switchVault, async (e, root: unknown, rawLanding?: {
+    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown },
+  }) => {
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (!listed) throw new Error('vault-not-listed')
+    const event = e as Electron.IpcMainInvokeEvent
+    if (e && landingHost?.waitForLocalMount(event, listed.root)) throw new Error('vault-scope-changed')
     if (rawLanding === undefined) return switchLocalVault(listed.root)
     const ref = parseOnlineVaultRef(rawLanding?.ref)
-    if (!ref || !canCommitLanding) throw new Error('vault-scope-changed')
-    const canCommit = () => canCommitLanding(e as Electron.IpcMainInvokeEvent, rawLanding.id, ref)
-    if (!canCommit()) throw new Error('vault-scope-changed')
-    return switchLocalVault(listed.root, { ref, canCommit })
+    const binding = rawLanding?.binding
+    const id = rawLanding?.id
+    if (!e || !ref || !landingHost || typeof id !== 'string' || typeof binding?.id !== 'string' ||
+      binding.root !== listed.root || typeof binding.generation !== 'number' || !Number.isSafeInteger(binding.generation)) {
+      throw new Error('vault-scope-changed')
+    }
+    const proof = { id: binding.id, root: binding.root, generation: binding.generation }
+    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof })
+    return switchLocalVault(listed.root, { ref, guard })
   })
 
   // 新建 = <工作区>/Vaults/<名>;同名文件夹已在就报错,不悄悄并进别人的文件夹。
@@ -467,6 +495,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     if (!lastVault) {
       // 读不出 ≠ 首启:不拿默认库盖掉用户选过的库(写会重读,读得到就以真底稿为底写默认库)
       if (looseConfigReadFailed()) throw new Error('amadeus-config-unreadable')
+      // An explicit online selection can have no parked local root after a successful stop.
+      // Keep that state across startup and offline fallback.
+      if (Array.isArray((await readConfig()).vaults) && await readActiveVault()) return null
       return ensureDefaultVault() // 首启:自带默认工作区(不再落欢迎页)
     }
     // A saved cloud root may belong to a previous account (or the old unowned
@@ -1334,6 +1365,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   return {
     getVaultRoot: () => vault.getRoot(),
+    drainLocalWrites,
     resolveSharedAsset: (vaultRel) => cloud?.resolveSharedAsset?.(vaultRel) ?? null,
     /** 登录成功后由 main 调:重读凭据、拉起云端双向同步(修「已登录仍显示登录提示 + 同步没开」)。 */
     ...cloudSyncLifecycle(cloud),
@@ -1351,6 +1383,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         if (!mayBind && remoteRoots.has(key) && remoteRoots.get(key) !== vault.getRoot()) {
           throw new Error('The active vault changed; reload the current account before editing')
         }
+        if (writesVault(channel) && landingHost?.blocksLocalWrite(vault.getRoot())) throw new Error('vault-scope-changed')
         const operation = Promise.resolve(fn(null, ...args))
         if (writesVault(channel)) pendingVaultWrites.add(operation)
         try {

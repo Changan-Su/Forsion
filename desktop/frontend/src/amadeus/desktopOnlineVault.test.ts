@@ -307,3 +307,43 @@ describe('G4 review: desktop mount entry points', () => {
     await vi.waitFor(() => expect(test.refresh).toHaveBeenCalledOnce())
   })
 })
+
+it.each(['online', 'local'])('review 4 waits at View startup and rereads the %s selection after the seal releases', async (selection) => {
+  test.kind = 'detached'
+  const rt = await setup({ saved: { ref, fallback: null } })
+  let unseal!: () => void
+  rt.local.onlineLandingMounted = vi.fn().mockResolvedValueOnce({ state: 'waiting', id: 'seal' }).mockResolvedValue(undefined)
+  rt.local.onlineLandingWait = vi.fn(() => new Promise<void>((resolve) => { unseal = resolve }))
+  const starting = rt.startDesktopOnlineVault()
+  await vi.waitFor(() => expect(rt.local.onlineLandingWait).toHaveBeenCalledExactlyOnceWith('seal'))
+  expect(test.localRestore).not.toHaveBeenCalled()
+  expect(test.mount).not.toHaveBeenCalled()
+  if (selection === 'local') rt.cfgGet.mockResolvedValue({ ref: null, fallback: null })
+  unseal()
+  await starting
+  expect(rt.cfgGet).toHaveBeenCalledTimes(2)
+  if (selection === 'online') {
+    expect(rt.local.onlineLandingMounted).toHaveBeenCalledTimes(2)
+    expect(test.localRestore).not.toHaveBeenCalled()
+    expect(test.mount).toHaveBeenCalledExactlyOnceWith({ root: 'cloud://v', pages: ['a.md'] }, 'cloud', ref)
+  } else {
+    expect(test.mount).not.toHaveBeenCalled()
+    expect(test.localRestore).toHaveBeenCalledExactlyOnceWith({ attachOnly: true })
+  }
+})
+
+it('review 1 a local View acknowledges only after its strict flush completes', async () => {
+  test.kind = 'detached'
+  const rt = await setup()
+  let prepare!: Parameters<NonNullable<AmadeusApi['onOnlineLandingPrepare']>>[0]
+  rt.local.onOnlineLandingPrepare = (cb) => { prepare = cb; return () => {} }
+  rt.local.onlineLandingPrepared = vi.fn(async () => {})
+  await rt.startDesktopOnlineVault()
+  let saved!: () => void
+  test.flush.mockImplementationOnce(() => new Promise<void>((resolve) => { saved = resolve }))
+  prepare({ id: 'stop', kind: 'local', root: '/Notes' })
+  expect(test.flush).toHaveBeenCalledExactlyOnceWith(true)
+  expect(rt.local.onlineLandingPrepared).not.toHaveBeenCalled()
+  saved()
+  await vi.waitFor(() => expect(rt.local.onlineLandingPrepared).toHaveBeenCalledExactlyOnceWith('stop', true))
+})
