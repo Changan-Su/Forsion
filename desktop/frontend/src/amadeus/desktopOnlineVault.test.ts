@@ -29,7 +29,7 @@ vi.mock('../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBr
 
 const ref: OnlineVaultRef = { kind: 'online', account: 'a'.repeat(64), vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
 
-async function setup({ relay = true, mode = 'full', saved = { ref: null, fallback: null } as ActiveVaultRead, unreadable = false } = {}) {
+async function setup({ relay = true, mode = 'full', saved = { ref: null, fallback: null } as ActiveVaultRead, unreadable = false, received = [] as string[] } = {}) {
   const cfgGet = vi.fn(async () => {
     if (unreadable) throw new Error('amadeus-config-unreadable')
     return saved
@@ -65,6 +65,9 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     if (channel === 'vaultsync:get') return currentMode === 'unknown'
       ? { ok: false, error: 'unavailable' }
       : { ok: true, value: { mode: currentMode, ...(currentMode === 'full' ? { onlineCapable: true } : {}), ...(currentMode === 'retired' ? { mode: 'full', mirrorRetire: { phase: 'done' } } : {}) } }
+    if (args[1] === '/amadeus/shared-with-me') {
+      return { status: 200, headers: {}, json: { items: received.map((vaultId) => ({ vaultId })) }, accountGeneration: 'host.1' }
+    }
     const client = (args[2] as { client?: unknown } | undefined)?.client
     // Extend main src/desktop/cloudVault/relay.ts: clientOf.
     if (client !== undefined && (typeof client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(client) || /^desk-/i.test(client) || client.toLowerCase() === 'agent')) {
@@ -79,7 +82,7 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     ...runtime, cfgGet, opened, set, migrate, capable, failed, invoke, local, restoreLocal, switchLegacyMirror, pluginFileExtensions,
     setMode: (mode: string) => { currentMode = mode },
     extensionsChanged: (exts: string[]) => changeExts(exts),
-    ask: (requestId?: string) => open({ ref, requestId: requestId ?? 'request1' }),
+    ask: (requestId?: string, target = ref) => open({ ref: target, requestId: requestId ?? 'request1' }),
     change: (next: OnlineVaultRef | null, legacyMirrorRoot?: string) => changed({ ref: next, legacyMirrorRoot }),
   }
 }
@@ -150,6 +153,21 @@ describe('desktop online vault lifecycle', () => {
     await rt.switchFromOnline((local) => local.restoreVault(true))
     expect(rt.opened).toHaveBeenLastCalledWith(null)
     expect(await window.amadeus!.listPages()).toEqual(['local.md'])
+  })
+
+  it('B19 prepares a shared reference only when the pinned relay confirms it', async () => {
+    const shared = { ...ref, name: 'Work', libraryId: 'shared-notes', vaultId: 'shared-notes' }
+    const root = 'cloud://shared-notes'
+    const rt = await setup({ received: [shared.vaultId] })
+    await rt.startDesktopOnlineVault()
+    test.bridge.restoreVault.mockResolvedValueOnce({ root, pages: ['a.md'] })
+    rt.ask('accepted', shared)
+    await vi.waitFor(() => expect(test.mount).toHaveBeenCalledWith({ root, pages: ['a.md'] }, 'cloud', shared))
+    expect(rt.invoke).toHaveBeenCalledWith('cloudvault:fetch', 'GET', '/amadeus/shared-with-me',
+      expect.objectContaining({ accountGeneration: 'host.1' }))
+    rt.ask('denied', { ...shared, libraryId: 'another', vaultId: 'another' })
+    await vi.waitFor(() => expect(rt.failed).toHaveBeenCalledWith({ requestId: 'denied', ok: false, code: 'switch_failed' }))
+    expect(test.mount).toHaveBeenCalledOnce()
   })
 
   it('keeps the current bridge if the online tree cannot be loaded or if flushing the old vault fails', async () => {

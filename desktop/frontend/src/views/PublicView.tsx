@@ -14,6 +14,8 @@ import { useApp } from '../stores/appStore'
 import { EmptyState } from '../components/EmptyState'
 import { byExpiry, daysUntil } from '../amadeus/lib/shareState'
 import { localPathFor, useEntrySync } from '../stores/entrySyncStore'
+import { receivedShareOnlineTarget } from '../amadeus/openReceivedShare'
+import { useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
 import { refreshAfterLeave } from '../stores/sharedVaultStore'
 import { isMountedLegacyMirror, usePageStore } from '@amadeus/store/pageStore'
 import type { AmadeusPageShare, AmadeusSharedItem } from '../types'
@@ -294,6 +296,8 @@ export function PublicView(_: ViewProps) {
     } catch { setSites([]) } finally { setSitesLoading(false) }
   }, [t])
 
+  useWatchMirrorRetirement(!!window.amadeusCollab)
+
   const loadCollab = useCallback(async () => {
     if (!window.amadeusCollab?.listAllShares) { setPubs([]); setShares([]); setExpired([]); setReceived([]); return }
     setCollabLoading(true)
@@ -367,7 +371,16 @@ export function PublicView(_: ViewProps) {
         plainSub: true,
         sub: [s.ownerName, t(s.role === 'viewer' ? 'publicview.roleViewer' : 'publicview.roleEditor')].filter(Boolean).join(' · '),
         url: null,
-        onOpen: () => void openPage(s.vaultId, s.path, s.localPath),
+        onOpen: () => void (async () => {
+          const online = await receivedShareOnlineTarget(s)
+          if (online === null) return openPage(s.vaultId, s.path, s.localPath)
+          if (online) {
+            const { resolveDeepLink } = await import('../deepLinkInstall')
+            await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
+            if (await resolveDeepLink({ kind: 'note', ref: online.path, params: {} }, online.root)) return
+          }
+          useApp.getState().toast(t('publicview.pageMoved'))
+        })(),
         removeIcon: 'leave' as const,
         removeTitle: t('publicview.leave'),
         onRemove: s.shareId ? async () => { await collab.leaveShare(s.shareId!, s.vaultId); await refreshAfterLeave(s.vaultId); await loadCollab() } : undefined,

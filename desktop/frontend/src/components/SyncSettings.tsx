@@ -26,6 +26,7 @@ import { K4_CODES, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
+import { canOpenDesktopCloudVault, openDesktopCloudVault } from '../sync/v2/openCloudVault'
 import { cloudOnlyRows, folderHost, type CloudRow } from '../sync/v2/vaultSurfaces'
 import { DownloadVaultDialog } from './DownloadVaultDialog'
 import type { SyncFocus } from '../sync/v2/openSyncSettings'
@@ -33,6 +34,7 @@ import type { StatusBindingExtras } from '../sync/v2/feed'
 import { PENZOR_SPACE_ID } from '../services/syncSetup'
 import { CREATE_CANDIDATE, type RemoteDirHolder, type TakeoverHoldReason, type TakeoverView } from '../sync/v2/types'
 import { useApp } from '../stores/appStore'
+import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
 import type { SyncTargetSummary } from '../types'
 import type {
@@ -186,6 +188,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   }, [load])
 
   const scope = reads.current
+  const isCurrentAccount = (): boolean => scope.account === reads.current.account
   const retryMirror = async (): Promise<void> => {
     // 换号事件可能比 React 撤下旧按钮早，发 IPC 前同样检查账号代次。
     if (scope.account !== reads.current.account) return
@@ -217,7 +220,7 @@ export function SyncSettings({ focus, legacy, drive }: { focus?: SyncFocus; lega
   if (gate.kind === 'compat') {
     return <div className="ssync-page" data-ssync-mode="compat" data-compat-reason={gate.reason ?? 'channel-missing'}>{legacy}</div>
   }
-  return <SyncSettingsFull key={scope.account} data={gate.data} reload={load} retryMirror={retryMirror} focus={focus} legacy={drive ?? legacy} />
+  return <SyncSettingsFull key={scope.account} data={gate.data} reload={load} retryMirror={retryMirror} isCurrentAccount={isCurrentAccount} focus={focus} legacy={drive ?? legacy} />
 }
 
 export interface Pending {
@@ -259,8 +262,8 @@ function staleCardText(p: Pending, g: { ok: true; value: VaultSyncGet } | { ok: 
 /** 落点只认一次:设置层拿着同一个 focus 对象,子页切走再回来(组件重挂)不再重放一遍预演(Codex P2-4)。 */
 const consumedFocus = new WeakSet<object>()
 
-function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
-  data: VaultSyncGet; reload: () => Promise<void>; retryMirror: () => Promise<void>; focus?: SyncFocus; legacy: ReactNode
+function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, legacy }: {
+  data: VaultSyncGet; reload: () => Promise<void>; retryMirror: () => Promise<void>; isCurrentAccount: () => boolean; focus?: SyncFocus; legacy: ReactNode
 }) {
   const { t } = useI18n()
   const [vaults, setVaults] = useState<LocalVaultRow[] | null>(null)
@@ -270,15 +273,17 @@ function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
   const [pending, setPending] = useState<Pending | null>(null)
   const [libraries, setLibraries] = useState<{ data: VaultSyncGet; value: LibrariesValue } | null>(null)
   const [download, setDownload] = useState<DownloadLibrary | null>(null)
+  const canOpenOnline = canOpenDesktopCloudVault(data)
   const canDownload = !!amadeus?.vaultSyncActions?.().download && !!folderHost(amadeus)
   useEffect(() => {
-    if (!canDownload) return
+    if (!canDownload && !canOpenOnline) return
     let active = true
     void vaultSync.libraries().then((r) => { if (active) setLibraries(r.ok ? { data, value: r.value } : null) })
     return () => { active = false }
-  }, [data, canDownload])
+  }, [data, canDownload, canOpenOnline])
   const currentLibraries = libraries?.data === data ? libraries.value : null
   const cloudOnly = useMemo(() => cloudOnlyRows(data, currentLibraries?.list.libraries ?? null), [data, currentLibraries])
+  const canOpenOnlineRow = (row: CloudRow): boolean => canOpenOnline && !!currentLibraries && !currentLibraries.stale && !!row.libraryId
   const canDownloadRow = (row: CloudRow): boolean => canDownload && !!currentLibraries && !currentLibraries.stale && !!row.libraryId && row.kind !== 'default'
 
   const [busy, setBusy] = useState(false)
@@ -664,7 +669,7 @@ function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
       })),
     },
     ...(cloudOnly.length ? [{
-      id: 'ssync-cloud', anchor: 'ssync-cloud', title: t('ssync.cloudOnly'), desc: t(canDownload ? 'ssync.cloudOnlyHint' : 'landing.onlineUnavailable'),
+      id: 'ssync-cloud', anchor: 'ssync-cloud', title: t('ssync.cloudOnly'), desc: t(canOpenOnline ? 'ssync.cloudOnlyOnlineHint' : canDownload ? 'ssync.cloudOnlyHint' : 'landing.onlineUnavailable'),
       items: [{ type: 'block' as const, id: 'cloud-only', node: (
         <div className="ssync-block">
           {cloudOnly.map((v) => (
@@ -676,12 +681,17 @@ function SyncSettingsFull({ data, reload, retryMirror, focus, legacy }: {
                   {v.deviceNames?.length ? t('ssync.cloudDevices', { names: v.deviceNames.join(t('ssync.listSep')) }) : v.devices ? t('ssync.cloudDeviceCount', { n: v.devices }) : t('ssync.cloudNoDevice')}
                   {typeof v.files === 'number' ? ` · ${t('ssync.cloudFiles', { n: v.files })}` : ''}
                 </span>
-                {canDownload && <div className="vault-cloud-actions">
-                  <button type="button" className="btn ghost sm" disabled={!canDownloadRow(v)}
-                    title={t('landing.onlineUnavailable')} onClick={() => setDownload(v)}>{t('landing.openOnline')}</button>
-                  <button type="button" className="btn sm" disabled={!canDownloadRow(v)}
+                {(canOpenOnlineRow(v) || canDownload) && <div className="vault-cloud-actions">
+                  {canOpenOnlineRow(v) && <button type="button" className="btn ghost sm" onClick={() => {
+                    if (!v.libraryId || !isCurrentAccount()) return
+                    const name = v.kind === 'default' ? t('ssync.cloudNotes') : v.name
+                    void openDesktopCloudVault(v.libraryId, (key) => {
+                      if (isCurrentAccount()) panelToast(t(key, { name }), true)
+                    })
+                  }}>{t('landing.openOnline')}</button>}
+                  {canDownload && <button type="button" className="btn sm" disabled={!canDownloadRow(v)}
                     title={v.kind === 'default' ? t('landing.err.default_unsupported') : undefined}
-                    onClick={() => setDownload(v)}>{t('landing.download')}</button>
+                    onClick={() => setDownload(v)}>{t('landing.download')}</button>}
                 </div>}
               </div>
               {v.kind === 'default' && data.mirrorRetire && (

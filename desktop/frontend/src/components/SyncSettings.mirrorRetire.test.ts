@@ -9,6 +9,9 @@ import type { MirrorRetireView, VaultSyncGet } from '../sync/v2/types'
 import type { AmadeusSyncStatus } from '../types'
 import { SettingsModal } from './SettingsModal'
 import { SyncSettings } from './SyncSettings'
+import { UnitSettings, UnitSwitcher, useUnitRemote } from './UnitSwitcher'
+import { useApp } from '../stores/appStore'
+import { usePageStore } from '@amadeus/store/pageStore'
 
 vi.mock('../sync/vaultSyncStore', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../sync/vaultSyncStore')>()
@@ -417,5 +420,56 @@ describe('D5 Sync', () => {
     await act(async () => emitAuthChanged())
     await act(async () => finishOldAccount())
     expect(notice()).toBeNull()
+  })
+})
+
+describe('⑥A Devices and Ribbon', () => {
+  const units = () => render(React.createElement(React.Fragment, null,
+    React.createElement(UnitSettings), React.createElement(UnitSwitcher, { expanded: true })))
+  const title = () => [...host.querySelectorAll('[data-setting-anchor="units-switch"] .unitsw-title')]
+    .map((el) => el.textContent)
+  const pill = () => host.querySelector('.unitsw-pill .unitsw-name')?.textContent
+
+  it('labels an online library as this computer and keeps it open when returning from a remote device', async () => {
+    data = snap(archived)
+    const before = usePageStore.getState()
+    const online = { kind: 'online' as const, vaultId: 'work', libraryId: 'work', account: 'a'.repeat(64), prefix: 'Amadeus/', name: 'Work' }
+    const switchVaultSide = vi.fn()
+    const closeSettings = useApp.getState().closeSettings
+    useApp.setState({ closeSettings: vi.fn() })
+    try {
+      usePageStore.setState({ vaultSide: 'cloud', onlineVault: online, switchVaultSide })
+      await units()
+      expect(title()).toEqual(['这台电脑', '通过地址连接…'])
+      expect(host.textContent).toContain('Test device · 本机引擎')
+      expect(host.textContent).toContain('在这台电脑和你的其他设备之间切换。')
+      expect(pill()).toBe('这台电脑')
+      await act(async () => useUnitRemote.getState().open({ key: 'remote', name: 'Test remote', url: 'http://example.invalid/' }))
+      expect(pill()).toBe('Test remote')
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-setting-anchor="units-switch"] .unitsw-row')!.click())
+      expect(useUnitRemote.getState().active).toBe(false)
+      expect(pill()).toBe('这台电脑')
+      expect(switchVaultSide).not.toHaveBeenCalled()
+      expect(usePageStore.getState().onlineVault).toBe(online)
+    } finally {
+      await act(async () => { useUnitRemote.setState({ active: false, target: null }); usePageStore.setState(before); useApp.setState({ closeSettings }) })
+    }
+  })
+
+  it.each([
+    ['blocked', blocked, 'full'],
+    ['compatibility', archived, 'compat'],
+  ] as const)('keeps the cloud row and pill in %s', async (_name, phase, mode) => {
+    data = snap(phase, mode)
+    const before = usePageStore.getState()
+    try {
+      usePageStore.setState({ vaultSide: 'cloud', onlineVault: null })
+      await units()
+      expect(title()).toEqual(['本地', '云端', '通过地址连接…'])
+      expect(host.textContent).toContain('本机引擎与本地智库')
+      expect(pill()).toBe('云端')
+    } finally {
+      await act(async () => usePageStore.setState(before))
+    }
   })
 })

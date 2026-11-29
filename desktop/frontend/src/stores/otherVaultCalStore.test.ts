@@ -1,8 +1,13 @@
 // @vitest-environment happy-dom
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { usePageStore } from '../amadeus/store/pageStore'
-import { otherSideKey, useOtherSideCal } from './otherVaultCalStore'
+import { useMirrorRetirement } from '../sync/v2/mirrorRetirement'
+import { otherSideKey, otherVaultDbsNow, useOtherSideCal } from './otherVaultCalStore'
 
+beforeEach(() => {
+  usePageStore.setState({ vaultRoot: '/Notes', vaultSurface: undefined, vaultSide: 'local', onlineVault: null })
+  useMirrorRetirement.setState((s) => ({ done: undefined, accountEpoch: s.accountEpoch + 1 }))
+})
 afterEach(() => vi.unstubAllGlobals())
 
 it('D6 keeps replies from the parked mirror out of the active online library', async () => {
@@ -17,4 +22,114 @@ it('D6 keeps replies from the parked mirror out of the active online library', a
   finish({ root: '/mirror', vaultName: 'Notes', dbs: [] })
   await loading
   expect(useOtherSideCal.getState()).toMatchObject({ loadedFor: otherSideKey(), dbs: [] })
+})
+
+const getSource = (name: string) => JSON.stringify({
+  version: 1,
+  name,
+  columns: [{ id: 'c1', name: 'Name', type: 'text' }, { id: 'c2', name: 'Date', type: 'date' }],
+  rows: [{ id: 'r1', cells: { c1: 'Review', c2: '2026-11-29' } }],
+})
+const relayFixture = () => {
+  let version = 1
+  let readError = false
+  let accountGeneration = 'generation-a'
+  const file = (path = 'Calendar.db') => ({ path, seq: version, hash: 'hash-' + version })
+  const relay = vi.fn(async (channel: string, method: string, path: string, init: { query?: { path?: string }; accountGeneration?: string }) => {
+    expect(channel).toBe('cloudvault:fetch')
+    expect(method).toBe('GET')
+    if (path !== '/amadeus/libraries') expect(init.accountGeneration).toBe(accountGeneration)
+    const ok = (json: unknown) => ({ status: 200, json, accountGeneration })
+    if (path === '/amadeus/libraries') return ok({ libraries: [
+      { id: 'notes', vaultId: 'notes', kind: 'default', prefix: 'Amadeus/' },
+      { id: 'notes:Amadeus/Work/', vaultId: 'notes', kind: 'legacy', prefix: 'Amadeus/Work/' },
+    ] })
+    if (path === '/amadeus/vaults/notes/tree') return ok({ entries: [
+      file(), file('Work/Calendar.db'), file('.hidden/Calendar.db'), file('Readme.md'),
+    ] })
+    if (readError) return { status: 503, accountGeneration }
+    expect(path).toBe('/amadeus/vaults/notes/file')
+    expect(init.query?.path).toBe('Calendar.db')
+    return ok({ ...file(), content: getSource('Calendar ' + version) })
+  })
+  const otherSideCalDbs = vi.fn(async () => ({
+    root: '/mirror', vaultName: 'Mirror', dbs: [{ rel: 'Calendar.db', source: getSource('Mirror calendar') }],
+  }))
+  vi.stubGlobal('tangu', { cloudInvoke: relay, onCloudVaultEvent: () => () => {} })
+  vi.stubGlobal('amadeusSync', { otherSideCalDbs })
+  return {
+    relay, otherSideCalDbs,
+    files: () => relay.mock.calls.filter(([, , path]) => path.endsWith('/file')),
+    update: () => { ++version },
+    goOffline: () => { readError = true },
+    switchAccount: () => { accountGeneration = 'generation-b' },
+  }
+}
+const refresh = () => useOtherSideCal.getState().refresh()
+
+it('B18 reads only Cloud notes databases after retirement and reuses a verified file until it changes', async () => {
+  const fixture = relayFixture()
+  useMirrorRetirement.setState({ done: true })
+  await refresh()
+  expect(fixture.otherSideCalDbs).not.toHaveBeenCalled()
+  expect(fixture.files()).toHaveLength(1)
+  expect(otherVaultDbsNow()).toEqual([expect.objectContaining({
+    path: 'otherside:cloud://notes/Calendar.db', name: 'Calendar 1', readonly: true, vaultLabel: '云端笔记',
+  })])
+  await refresh()
+  expect(fixture.files()).toHaveLength(1)
+  fixture.update()
+  await refresh()
+  expect(fixture.files()).toHaveLength(2)
+  expect(otherVaultDbsNow()[0]?.name).toBe('Calendar 2')
+  fixture.update()
+  fixture.goOffline()
+  await refresh()
+  expect(otherVaultDbsNow()[0]?.name).toBe('Calendar 2')
+  expect(fixture.otherSideCalDbs).not.toHaveBeenCalled()
+})
+
+it('B18 keeps using the legacy calendar source before retirement or in compatibility mode', async () => {
+  const fixture = relayFixture()
+  useMirrorRetirement.setState({ done: false })
+  await refresh()
+  expect(fixture.relay).not.toHaveBeenCalled()
+  expect(otherVaultDbsNow()).toEqual([expect.objectContaining({ path: 'otherside:/mirror/Calendar.db', readonly: true })])
+})
+
+it('B18 discards the last account snapshot and downloads again, even for the same vault ID and revision', async () => {
+  const fixture = relayFixture()
+  useMirrorRetirement.setState({ done: true })
+  await refresh()
+  fixture.switchAccount()
+  useMirrorRetirement.setState((s) => ({ done: undefined, accountEpoch: s.accountEpoch + 1 }))
+  expect(otherVaultDbsNow()).toEqual([])
+  useMirrorRetirement.setState({ done: true })
+  await refresh()
+  expect(fixture.files()).toHaveLength(2)
+  expect(otherVaultDbsNow()[0]?.name).toBe('Calendar 1')
+})
+
+it('B18 does not publish a valid in-flight cloud read after an account change at the same local root', async () => {
+  const fixture = relayFixture()
+  const read = fixture.relay.getMockImplementation()!
+  let finish!: () => void
+  let started!: () => void
+  const reading = new Promise<void>((resolve) => { started = resolve })
+  fixture.relay.mockImplementation(async (...args) => {
+    const result = await read(...args)
+    if (args[2].endsWith('/file')) {
+      await new Promise<void>((resolve) => { finish = resolve; started() })
+    }
+    return result
+  })
+  useMirrorRetirement.setState({ done: true })
+  const inflight = refresh()
+  await reading
+  useMirrorRetirement.setState((s) => ({ done: undefined, accountEpoch: s.accountEpoch + 1 }))
+  finish()
+  await inflight
+  expect(otherVaultDbsNow()).toEqual([])
+  expect(fixture.files()).toHaveLength(1)
+  expect(fixture.otherSideCalDbs).not.toHaveBeenCalled()
 })

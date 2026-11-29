@@ -47,12 +47,12 @@ vi.mock('./SettingsPage', () => ({
     const blocks = groups.filter((g) => ['ssync-vaults', 'ssync-cloud', 'ssync-drive'].includes(g.id))
       .flatMap((g) => g.items ?? [])
       .map((item) => item.type === 'block' ? React.createElement(React.Fragment, { key: item.id }, item.node) : null)
-    return React.createElement('div', null, blocks)
+    return React.createElement('div', null, groups.find((g) => g.id === 'ssync-cloud')?.desc, blocks)
   },
 }))
 vi.mock('../services/syncSetup', () => ({ PENZOR_SPACE_ID: 'forsion-penzor', openPenzorSync: vi.fn(), penzorSyncReady: () => false }))
 vi.mock('./SettingsPrimitives', () => ({ SettingsSwitch: () => null }))
-vi.mock('./SyncSettingsParts', () => ({ RecordsBlock: () => null, RecoveryList: () => null, SummaryCard: ({ preview, onApply }: { preview: unknown; onApply: (choice: 'hold') => void }) => preview
+vi.mock('./SyncSettingsParts', () => ({ RecordsBlock: () => null, RecoveryList: () => null, MirrorRetireNotice: () => null, SummaryCard: ({ preview, onApply }: { preview: unknown; onApply: (choice: 'hold') => void }) => preview
   ? React.createElement('button', { 'data-test-apply': true, onClick: () => onApply('hold') }, 'Apply') : null }))
 vi.mock('../sync/SyncRecordList', () => ({ SyncRecordsDialogHost: () => null }))
 vi.mock('../sync/VaultSyncChip', () => ({ Mark: () => null, VaultSyncChip: () => null }))
@@ -123,7 +123,7 @@ const newDialog = () => React.createElement(NewVaultDialog, {
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('tangu', { pickDirectory: vi.fn(), openFloatingPanel: vi.fn(), authStatus: async () => ({ loggedIn: !!fake.account, accountId: fake.account }) })
+  vi.stubGlobal('tangu', { cloudInvoke: vi.fn(), onCloudVaultEvent: () => () => {}, pickDirectory: vi.fn(), openFloatingPanel: vi.fn(), authStatus: async () => ({ loggedIn: !!fake.account, accountId: fake.account }) })
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -865,4 +865,55 @@ it.each(['failed', 'stale'])('review 7 falls back to a registered local vault wh
   expect(fake.openOnline).not.toHaveBeenCalled()
   expect(fake.amadeus.forgetVault).toHaveBeenCalledExactlyOnceWith(workRoot)
   expect(fake.release).toHaveBeenCalledOnce()
+})
+
+it.each(['done', 'blocked'] as const)('⑤A opens Cloud notes and Work online while keeping separate download actions (%s)', async (phase) => {
+  const notes = { ...cloud, id: 'notes', vaultId: 'notes', name: 'Notes', kind: 'default' as const }
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true, mirrorRetire: { phase } }))
+  fake.libraries.mockResolvedValue(libraries([notes, cloud]))
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+
+  const [notesRow, workRow] = [...document.querySelectorAll('.ssync-cloud-row')]
+  const actions = (row: Element) => [...row.querySelectorAll('button')]
+  expect(actions(notesRow!).map((button) => [button.textContent, button.disabled])).toEqual([['在线打开', false], ['落盘到这台…', true]])
+  expect(actions(workRow!).map((button) => [button.textContent, button.disabled])).toEqual([['在线打开', false], ['落盘到这台…', false]])
+  expect(document.body.textContent).toContain('这台可以在线打开，也可以落盘到这台。')
+  await act(async () => actions(notesRow!)[0]!.click())
+  await act(async () => actions(workRow!)[0]!.click())
+  expect(fake.openOnline.mock.calls).toEqual([[notes.id], [cloud.id]])
+  expect(fake.downloadCheck).not.toHaveBeenCalled()
+  await act(async () => actions(workRow!)[1]!.click())
+  expect(fake.downloadCheck).toHaveBeenCalledWith(cloud.id, '/workspace/Vaults')
+})
+
+it.each([
+  ['not retired', 'full', false, true, true],
+  ['legacy response', 'full', undefined, true, true],
+  ['missing relay', 'full', true, false, true],
+  ['compatibility', 'compat', true, true, false],
+] as const)('⑤A hides online open when %s and keeps the available legacy controls', async (_name, mode, onlineCapable, relay, showDownload) => {
+  fake.get.mockResolvedValue(ok({ ...get(), mode, onlineCapable, mirrorRetire: { phase: 'blocked' } }))
+  if (!relay) delete window.tangu!.onCloudVaultEvent
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div', { 'data-legacy': true }) }))
+  const actions = [...document.querySelectorAll('.ssync-cloud-row button')].map((button) => button.textContent)
+  expect(actions).toEqual(showDownload ? ['落盘到这台…'] : [])
+  if (!showDownload) expect(document.querySelector('[data-legacy]')).not.toBeNull()
+  expect(fake.openOnline).not.toHaveBeenCalled()
+})
+
+it('⑤A ignores a click from the old account before React removes its cloud row', async () => {
+  let authChanged!: (info: { loggedIn: boolean; committed?: boolean }) => void
+  window.tangu!.onAuthChanged = (cb) => { authChanged = cb; return () => {} }
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+  const oldButton = [...document.querySelectorAll<HTMLButtonElement>('.ssync-cloud-row button')]
+    .find((button) => button.textContent === '在线打开')!
+  expect(oldButton).toBeInstanceOf(HTMLButtonElement)
+  await act(async () => {
+    authChanged({ loggedIn: true, committed: true })
+    oldButton.click()
+  })
+  expect(fake.openOnline).not.toHaveBeenCalled()
 })

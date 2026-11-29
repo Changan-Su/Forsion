@@ -17,6 +17,7 @@ import { VaultSyncChip } from './sync/VaultSyncChip'
 import { feedsOf, useVaultSync, useVaultSyncRaw } from './sync/vaultSyncStore'
 import { vaultSyncWords } from './sync/vaultSyncText'
 import { vaultSync, type VsResult } from './sync/v2/client'
+import { canOpenDesktopCloudVault, openDesktopCloudVault } from './sync/v2/openCloudVault'
 import { cloudOnlyRows, folderHost, type CloudRow } from './sync/v2/vaultSurfaces'
 import { uploadOption, type CreateVaultRun } from './sync/v2/createVault'
 import type { DownloadLibrary } from './sync/v2/download'
@@ -118,7 +119,7 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
     const grouped = freshness !== 'hidden'
     const actions = amadeus.vaultSyncActions?.()
     const canManageLocal = windowKind() === 'main' && !!folderHost(amadeus)
-    const canOpenOnline = full?.onlineCapable === true
+    const canOpenOnline = canOpenDesktopCloudVault(full)
     const canDownload = !degraded && !!actions?.download && canManageLocal
     const cloudRows = full && listed?.ok ? cloudOnlyRows(full, listed.value.list.libraries) : []
     const feeds = feedsOf(useVaultSyncRaw.getState())
@@ -179,12 +180,7 @@ export function LocalVaultButton({ vaultRoot, online }: { vaultRoot: string | nu
           dimmed: freshness === 'fresh' && !canOpenOnline,
           run: () => {
             if (!canOpenOnline || online?.libraryId === row.id) return
-            void vaultSync.openOnline(row.id).then((r) => {
-              if (r.ok) return
-              const key = r.error === 'switch_timeout' ? 'landing.toastSwitchTimeout' : r.error === 'library_not_found'
-                ? 'landing.err.library_not_found' : r.error === 'account_changed' ? 'landing.toastOpenAccountChanged' : 'landing.toastSwitchFailed'
-              notify(key, { name: cloudName(row) }, true)
-            })
+            void openDesktopCloudVault(row.id, (key) => notify(key, { name: cloudName(row) }, true))
           },
           onSecondary: freshness !== 'fresh' ? undefined : (at) => setMenu({ ...at, items: [
             ...(canDownload ? [{

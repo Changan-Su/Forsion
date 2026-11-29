@@ -98,12 +98,19 @@ async function prepare(ref: OnlineVaultRef): Promise<Candidate> {
     const list = (response.json as { libraries?: LibraryInfo[] } | null)?.libraries
     if (response.status !== 200 || !Array.isArray(list)) throw new Error('switch_failed')
     const library = list.find((l) => l.id === ref.libraryId && l.vaultId === ref.vaultId && l.prefix === ref.prefix && !l.deleted)
-    if (!library) throw new Error('library_not_found')
+    if (!library) {
+      // The library list only contains owned vaults. Shared vaults must be verified on the pinned relay.
+      if (ref.libraryId !== ref.vaultId || ref.prefix !== 'Amadeus/') throw new Error('library_not_found')
+      const received = await transport.fetch('GET', '/amadeus/shared-with-me', {})
+      const items = (received.json as { items?: Array<{ vaultId?: string }> } | null)?.items
+      if (received.status !== 200 || !Array.isArray(items)) throw new Error('switch_failed')
+      if (!items.some((item) => item?.vaultId === ref.vaultId)) throw new Error('library_not_found')
+    }
     await readPluginExtensions(getBridgeShell(window)!.local)
     const bridge = createCloudAmadeusBridge({
       apiBase: '', accountScope: ref.account, transport, signal: ctrl.signal, onAuthError: () => {},
       library: ref, rootPrefix: ref.prefix, pluginExts: () => pluginExtensions,
-      excludePrefixes: library.kind === 'default' ? list.filter((l) => l.kind === 'legacy' && !l.deleted && l.vaultId === ref.vaultId).map((l) => l.prefix) : [],
+      excludePrefixes: library?.kind === 'default' ? list.filter((l) => l.kind === 'legacy' && !l.deleted && l.vaultId === ref.vaultId).map((l) => l.prefix) : [],
       onLibraryState: (state) => onLibraryState(state, ref),
     })
     const info = await bridge.restoreVault()

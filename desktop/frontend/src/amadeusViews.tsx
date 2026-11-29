@@ -90,6 +90,8 @@ import { ShareCard } from './components/ShareCard'
 import { ShareStatus } from './components/ShareStatus'
 import { tipProps, tipT, fsTipLines, type TipLines } from './hoverTip'
 import { useEntrySync, ensureEntrySyncSubscribed, isSyncedEntry, cloudPathFor, localPathFor } from './stores/entrySyncStore'
+import { receivedShareOnlineTarget } from './amadeus/openReceivedShare'
+import { useWatchMirrorRetirement } from './sync/v2/mirrorRetirement'
 import { foreignVaultOwner, refreshAfterLeave, useSharedVault } from './stores/sharedVaultStore'
 import { byExpiry, daysUntil } from './amadeus/lib/shareState'
 import type { AmadeusPageShare, AmadeusSharedItem } from './types'
@@ -633,6 +635,7 @@ function SharedByMeSection() {
   const { t } = useI18n()
   const collab = window.amadeusCollab
   const activeVault = useSharedVault((s) => s.activeVault)
+  useWatchMirrorRetirement(!!collab)
   const [shares, setShares] = useState<Array<AmadeusPageShare & { vaultId: string }>>([])
   const [pubs, setPubs] = useState<Array<{ token: string; path: string; vaultId: string }>>([])
   useEffect(() => {
@@ -690,15 +693,21 @@ function SharedWithMeSection() {
     return () => window.removeEventListener('click', close)
   }, [ctx])
   if (!collab || items.length === 0) return null
-  const open = (s: AmadeusSharedItem, newTab?: { newTab?: boolean }): void => {
-    // 桌面:localPath=镜像内路径(与我共享/<slug>/…),镜像在云端侧,本地库侧要先切过去(离线可用);web:同库直开,跨库切过去再开。
-    if (s.localPath) void usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }).then((root) => {
-      if (isMountedLegacyMirror(root)) return openNote(s.localPath!, newTab)
-      useApp.getState().toast(t('amxv.shared.otherVault'))
-    })
-    else {
+  const open = async (s: AmadeusSharedItem, newTab?: { newTab?: boolean }): Promise<void> => {
+    const online = await receivedShareOnlineTarget(s)
+    if (online !== null) {
+      if (online && usePageStore.getState().vaultRoot === online.root) await openNote(online.path, newTab)
+      else useApp.getState().toast(t('amxv.shared.otherVault'))
+      return
+    }
+    // Keep the compatibility request pinned to the actual legacy mirror.
+    if (s.localPath) {
+      const root = await usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true })
+      if (isMountedLegacyMirror(root)) await openNote(s.localPath, newTab)
+      else useApp.getState().toast(t('amxv.shared.otherVault'))
+    } else {
       const target = collab.fileViewPath ? collab.fileViewPath(s.vaultId, s.path) : s.vaultId === activeVault ? s.path : null
-      if (target) void openNote(target, newTab)
+      if (target) await openNote(target, newTab)
       else collab.switchVault(s.vaultId, s.path)
     }
   }
@@ -720,7 +729,7 @@ function SharedWithMeSection() {
             key={`${s.vaultId}:${s.path}`}
             className="t2s-special"
             title={`${owner} · ${s.role === 'viewer' ? t('amxv.role.viewer') : t('amxv.role.editor')}`}
-            onClick={(ev) => open(s, newTabOf(ev))}
+            onClick={(ev) => void open(s, newTabOf(ev))}
             onContextMenu={(ev) => { ev.preventDefault(); ev.stopPropagation(); setCtx({ x: ev.clientX, y: ev.clientY, item: s }) }}
           >
             <span className="t2s-special-ic"><Share2 /></span>
@@ -731,7 +740,7 @@ function SharedWithMeSection() {
       })}
       {ctx && (
         <OverlayAt className="ctx-menu" x={ctx.x} y={ctx.y} onClick={(e) => e.stopPropagation()}>
-          <button onClick={() => { setCtx(null); open(ctx.item) }}><FileText size={13} /> {t('amxv.shared.open')}</button>
+          <button onClick={() => { setCtx(null); void open(ctx.item) }}><FileText size={13} /> {t('amxv.shared.open')}</button>
           <button onClick={() => {
             setCtx(null)
             void navigator.clipboard.writeText(collab.fileUrl(ctx.item.vaultId, ctx.item.path)).then(() => useApp.getState().toast(t('amxv.shared.linkCopied')))

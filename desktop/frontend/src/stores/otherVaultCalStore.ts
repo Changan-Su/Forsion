@@ -1,5 +1,5 @@
 import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
-/** 非活动侧(Local↔Cloud 另一侧)的日历只读源:主进程递归读另一侧根下 .db → parseDb → 合成只读 AggDb。
+/** 非活动侧的日历只读源：旧版从镜像读，退役后从云端笔记读。
  *  与 useAgentCalDbs 同为「外部只读日历源」,刻意不并进 dbAggregateStore(那是活动侧全库聚合)。
  *  只读:另一侧事件不可编辑/删除/拖拽,要改切到那一侧。经典表(rows 有值)才纳入——笔记视图的行在
  *  另一侧磁盘,这里读不到,跳过。快照式:挂载 + 侧切时重拉;另一侧运行时改动须切侧/重挂才反映(桌面专属)。 */
@@ -8,6 +8,8 @@ import { create } from 'zustand'
 import { parseDb, type CellValue, type DbColumn } from '@amadeus-shared/db/schema'
 import { cellText, firstDateCol, type AggDb } from '../amadeus/store/dbAggregateStore'
 import { usePageStore } from '../amadeus/store/pageStore'
+import { useMirrorRetirement, watchMirrorRetirement } from '../sync/v2/mirrorRetirement'
+import { readCloudCalendarDbs } from './cloudCalendarDbs'
 
 interface OtherSideState {
   dbs: AggDb[]
@@ -20,6 +22,10 @@ interface OtherSideState {
 /** 「此刻是哪一侧哪个库」:另一侧的日历按它重拉。 */
 export const otherSideKey = (): string => vaultScopeKey(usePageStore.getState())
 
+const cloudCache: Parameters<typeof readCloudCalendarDbs>[1] = new Map()
+let pending: AbortController | undefined
+let watchers = 0
+
 export const useOtherSideCal = create<OtherSideState>((set) => ({
   dbs: [],
   loadedFor: null,
@@ -28,13 +34,22 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
     const loadedFor = vaultScopeKey(state)
     const kind = vaultKindOf(state)
     const api = window.amadeusSync
-    if (!api?.otherSideCalDbs || kind === 'online' || kind === 'shared') {
+    const { done } = useMirrorRetirement.getState()
+    pending?.abort()
+    pending = undefined
+    if (!api || kind === 'online' || kind === 'shared' || (done !== true && !api.otherSideCalDbs)) {
       set({ dbs: [], loadedFor })
       return
     }
+    // With a live Extend bridge, an unread retirement state cannot establish that the mirror still exists.
+    if (done === undefined && window.tangu?.cloudInvoke) return
+    const controller = new AbortController()
+    pending = controller
     try {
-      const res = await api.otherSideCalDbs()
-      if (loadedFor !== otherSideKey()) return
+      const res = done
+        ? await readCloudCalendarDbs(controller.signal, cloudCache)
+        : await api.otherSideCalDbs!()
+      if (controller.signal.aborted || loadedFor !== otherSideKey()) return
       if (!res) {
         set({ dbs: [], loadedFor })
         return
@@ -62,21 +77,35 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
       }
       set({ dbs, loadedFor })
     } catch { /* The previous scoped snapshot is kept until a read succeeds. */ }
+    finally { if (pending === controller) pending = undefined }
   },
 }))
+
+useMirrorRetirement.subscribe((state, previous) => {
+  const accountChanged = state.accountEpoch !== previous.accountEpoch
+  if (!accountChanged && state.done === previous.done) return
+  if (accountChanged) cloudCache.clear()
+  if (accountChanged || (state.done === true) !== (previous.done === true)) {
+    pending?.abort()
+    useOtherSideCal.setState({ dbs: [], loadedFor: null })
+  }
+  if (watchers && state.done !== undefined) void useOtherSideCal.getState().refresh()
+})
 
 /** 拉一次,之后库根或类型改变时重拉;返回退订。
  *  日历视图(useOtherVaultCalDbs)与插件接缝 ctx.calendar(pluginCalendar.ts)共用。 */
 export function watchOtherSideCal(): () => void {
-  const key = otherSideKey
-  let last = key()
+  watchers++
+  const unwatchRetirement = watchMirrorRetirement()
   void useOtherSideCal.getState().refresh()
-  return usePageStore.subscribe(() => {
-    const k = key()
-    if (k === last) return
-    last = k
-    void useOtherSideCal.getState().refresh()
+  const unwatchVault = usePageStore.subscribe((state, previous) => {
+    if (vaultScopeKey(state) !== vaultScopeKey(previous)) void useOtherSideCal.getState().refresh()
   })
+  return () => {
+    --watchers
+    unwatchVault()
+    unwatchRetirement()
+  }
 }
 
 /** 非活动侧只读日历库。挂载即拉;库根或类型改变时重拉。 */
