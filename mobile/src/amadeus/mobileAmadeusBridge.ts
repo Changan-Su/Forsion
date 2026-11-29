@@ -261,12 +261,12 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     },
 
     // 外科式 frontmatter 写(镜像 electron ipc.ts 的 setPageFrontmatter;.fd children 同步依赖)。
-    setPageFrontmatter: (pagePath, patch) =>
+    setPageFrontmatter: (pagePath, patch, strict = false) =>
       withPathLock(pagePath, async () => {
         await ensureVault()
         const io = vault.pageIO(pagePath)
         const name = pageFileName(pagePath)
-        if (!(await io.exists(name))) return // 笔记不在(已被删)→ 静默跳过
+        if (!strict && !(await io.exists(name))) return // 普通调用保留笔记已删除时的静默跳过
         const raw = await io.readFile(name)
         await vault.writeTextFile(pagePath, setFmExtraOnSource(raw, patch))
         await index.update(pagePath)

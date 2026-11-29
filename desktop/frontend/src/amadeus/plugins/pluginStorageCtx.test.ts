@@ -135,3 +135,16 @@ describe('ctx.storage (renderer half)', () => {
     await expect(storage.importFromVault({ id: 'x', from: 'Plugins/demo' })).rejects.toThrow('No vault')
   })
 })
+
+it('keeps online plugin data on its own layer and refuses to import or return a disk path for that layer', async () => {
+  const { storage, calls, setVault } = setup({ hostExec: () => true })
+  const old = storage.vault()!
+  setVault('cloud://vault/library')
+  const layer = storage.vault()!
+  await layer.write('draft', 'content')
+  expect(await layer.hostPath!()).toBeNull()
+  expect(await old.hostPath!()).toBeNull()
+  await expect(layer.importFromVault({ from: 'Plugins/demo', id: 'v1' })).rejects.toThrow('Plugin storage import needs a local vault')
+  await expect(storage.importFromVault({ from: 'Plugins/demo', id: 'v1' })).rejects.toThrow('Plugin storage import needs a local vault')
+  expect(calls).toEqual([{ id: 'demo', vault: 'cloud://vault/library', op: 'write', path: 'draft', data: 'content' }])
+})

@@ -3,21 +3,27 @@ import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '../i18n'
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { AuthStatusInfo } from '../types'
 import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet } from '../sync/v2/types'
-import { DOWNLOAD_BLOCK_GROUP } from '../sync/v2/download'
+import { DOWNLOAD_BLOCK_GROUP, verifyOnlineLanding } from '../sync/v2/download'
 
 const fake = vi.hoisted(() => ({
   amadeus: {
     vaultCreate: vi.fn(), vaultDefaultParent: vi.fn(), vaultEnsureDefaultParent: vi.fn(), vaultRollback: vi.fn(), listVaultsForMenu: vi.fn(),
     listVaults: vi.fn(), forgetVault: vi.fn(), moveSyncVaultPin: vi.fn(), vaultSyncActions: vi.fn(),
   },
-  get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(),
+  get: vi.fn(), resolveName: vi.fn(), downloadCheck: vi.fn(), download: vi.fn(), create: vi.fn(), apply: vi.fn(), unbind: vi.fn(), libraries: vi.fn(), openOnline: vi.fn(),
   openSettings: vi.fn(), refresh: vi.fn(), preview: vi.fn(), scroll: vi.fn(), switchVault: vi.fn(), openRoot: '/workspace/Notes',
-  account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
+  hold: vi.fn(), release: vi.fn(), waitForOnline: vi.fn(), account: 'account', mode: 'full', menu: vi.fn(), toast: vi.fn(), penzorOpen: vi.fn(), penzorSource: true, penzorElsewhere: false, openObject: vi.fn(),
+  online: null as OnlineVaultRef | null,
 }))
 vi.mock('@amadeus/api', () => ({ amadeus: fake.amadeus }))
-vi.mock('@amadeus/store/pageStore', () => ({ usePageStore: { getState: () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault }) } }))
+vi.mock('@amadeus/desktopOnlineVault', () => ({ holdDesktopLocalVaultForStop: fake.hold, waitForDesktopOnlineMount: fake.waitForOnline }))
+vi.mock('@amadeus/store/pageStore', () => {
+  const getState = () => ({ vaultRoot: fake.openRoot, switchLocalVault: fake.switchVault, onlineVault: fake.online })
+  return { usePageStore: Object.assign((select: (s: ReturnType<typeof getState>) => unknown) => select(getState()), { getState }) }
+})
 vi.mock('@amadeus/components/DialogOverlay', () => ({ DialogOverlay: 'div' }))
 vi.mock('@amadeus/components/Dialogs', () => ({ useEscape: () => {} }))
 vi.mock('../sync/VaultSyncPanel', () => ({ bytesText: (n: number) => n + ' B' }))
@@ -45,12 +51,12 @@ vi.mock('./SettingsPage', () => ({
     const blocks = groups.filter((g) => ['ssync-vaults', 'ssync-cloud', 'ssync-drive'].includes(g.id))
       .flatMap((g) => g.items ?? [])
       .map((item) => item.type === 'block' ? React.createElement(React.Fragment, { key: item.id }, item.node) : null)
-    return React.createElement('div', null, blocks)
+    return React.createElement('div', null, groups.find((g) => g.id === 'ssync-cloud')?.desc, blocks)
   },
 }))
 vi.mock('../services/syncSetup', () => ({ PENZOR_SPACE_ID: 'forsion-penzor', openPenzorSync: vi.fn(), penzorSyncReady: () => false }))
 vi.mock('./SettingsPrimitives', () => ({ SettingsSwitch: () => null }))
-vi.mock('./SyncSettingsParts', () => ({ RecordsBlock: () => null, RecoveryList: () => null, SummaryCard: ({ preview, onApply }: { preview: unknown; onApply: (choice: 'hold') => void }) => preview
+vi.mock('./SyncSettingsParts', () => ({ RecordsBlock: () => null, RecoveryList: () => null, MirrorRetireNotice: () => null, SummaryCard: ({ preview, onApply }: { preview: unknown; onApply: (choice: 'hold') => void }) => preview
   ? React.createElement('button', { 'data-test-apply': true, onClick: () => onApply('hold') }, 'Apply') : null }))
 vi.mock('../sync/SyncRecordList', () => ({ SyncRecordsDialogHost: () => null }))
 vi.mock('../sync/VaultSyncChip', () => ({ Mark: () => null, VaultSyncChip: () => null }))
@@ -62,8 +68,10 @@ vi.mock('@amadeus/unified/writeSafety', () => ({ emitAmadeusToast: fake.toast })
 import { registerMessages } from '../i18n'
 import { DownloadVaultDialog } from './DownloadVaultDialog'
 import { NewVaultDialog } from './NewVaultDialog'
+import { OnlineVaultNotice } from './OnlineVaultNotice'
 import { StopDownloadCard } from './StopDownloadCard'
 import { SyncFocusCapability } from '../sync/v2/SyncFocusCapability'
+import { useOnlineLanding } from '../sync/v2/onlineLandingSwitch'
 import { SyncSettings } from './SyncSettings'
 import { LocalVaultButton } from '../amadeusVaultMenu'
 import type { CtxItem } from './RightPanel'
@@ -121,11 +129,13 @@ const newDialog = () => React.createElement(NewVaultDialog, {
 beforeEach(() => {
   vi.resetAllMocks()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
-  vi.stubGlobal('tangu', { pickDirectory: vi.fn(), openFloatingPanel: vi.fn(), authStatus: async () => ({ loggedIn: !!fake.account, accountId: fake.account }) })
+  vi.stubGlobal('tangu', { cloudInvoke: vi.fn(), onCloudVaultEvent: () => () => {}, pickDirectory: vi.fn(), openFloatingPanel: vi.fn(), authStatus: async () => ({ loggedIn: !!fake.account, accountId: fake.account }) })
   const host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
   fake.openRoot = '/workspace/Notes'; fake.account = 'account'; fake.mode = 'full'
+  fake.online = null
+  useOnlineLanding.setState({ progress: null })
   fake.amadeus.vaultDefaultParent.mockResolvedValue({ path: '/workspace/Vaults', exists: true, freeBytes: 2000 })
   fake.amadeus.vaultEnsureDefaultParent.mockResolvedValue('/workspace/Vaults')
   fake.amadeus.vaultCreate.mockResolvedValue({ root: workRoot, created: true, registered: true, operationId: 'op' })
@@ -136,6 +146,7 @@ beforeEach(() => {
   fake.amadeus.forgetVault.mockResolvedValue(true)
   fake.amadeus.moveSyncVaultPin.mockResolvedValue('moved')
   fake.get.mockResolvedValue(ok(get()))
+  fake.hold.mockResolvedValue(fake.release)
   fake.switchVault.mockResolvedValue(undefined)
   fake.penzorSource = true; fake.penzorElsewhere = false
   fake.openObject.mockResolvedValue({ ok: true })
@@ -149,6 +160,32 @@ afterEach(async () => {
   document.body.replaceChildren()
   vi.useRealTimers()
   vi.unstubAllGlobals()
+})
+
+it.each([
+  ['zh', ['.settings'], [], '另有 1 个以点开头的文件不同步', false],
+  ['en', ['.settings'], [], '1 more file starting with a dot won’t sync.', false],
+  ['en', ['.settings', '.cache/state'], ['Note.md'], '2 more files starting with a dot won’t sync.', true],
+] as const)('shows dot-path counts and independent verification failures in %s (%j)', async (locale, hidden, uncertain, copy, unverified) => {
+  const ref: OnlineVaultRef = { kind: 'online', account: 'account', libraryId: cloud.id, vaultId: cloud.vaultId, prefix: cloud.prefix, name: cloud.name }
+  fake.online = ref
+  const result = await verifyOnlineLanding(
+    { lastRound: { startedAt: 2, endedAt: 3, completed: true, failures: 0, skipped: 0, held: 0 } },
+    { id: 'seal', sealedAt: 1, receipts: [], hidden: [...hidden], uncertain: [...uncertain] },
+    async () => null,
+  )
+  useOnlineLanding.setState({ progress: { ref, id: 'binding', root: workRoot, checking: false, result } })
+  const previous = currentLocale()
+  setLocaleGlobal(locale)
+  try {
+    await mount(React.createElement(HostLocaleProvider, null, React.createElement(OnlineVaultNotice)))
+    const status = document.querySelector('[data-online-landing-result]')
+    expect(status?.querySelector('.amx-online-hidden')?.textContent).toBe(copy)
+    expect(status?.textContent?.includes(translate('landing.downloadUnverified'))).toBe(unverified)
+    for (const path of hidden) expect(status?.textContent).not.toContain(path)
+  } finally {
+    await act(async () => setLocaleGlobal(previous))
+  }
 })
 
 const downloadErrors: Array<[DownloadError | string, string]> = [
@@ -418,8 +455,8 @@ it.each([true, false])('deduplicates an occupied directory reason only when the 
 
 const opening = { x: 10, y: 20 }
 const latestMenu = (): CtxItem[] => fake.menu.mock.lastCall?.[0].items ?? []
-const openVaultMenu = async () => {
-  await mount(React.createElement(LocalVaultButton, { vaultRoot: '/workspace/Notes' }))
+const openVaultMenu = async (online?: OnlineVaultRef) => {
+  await mount(React.createElement(LocalVaultButton, { vaultRoot: online ? 'cloud://work-library' : '/workspace/Notes', online }))
   await act(async () => document.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!.click())
 }
 it('splits a proven same-name local row and lets an online-only row open its download from the context menu', async () => {
@@ -440,7 +477,8 @@ it('splits a proven same-name local row and lets an online-only row open its dow
   expect(work.dimmed).toBe(true)
   expect(work.disabled).toBe(false)
   work.run()
-  expect(fake.toast).toHaveBeenCalledWith(expect.objectContaining({ text: translate('landing.onlineUnavailable') }))
+  expect(fake.openOnline).not.toHaveBeenCalled()
+  expect(fake.toast).not.toHaveBeenCalled()
   await act(async () => work.onSecondary?.(opening))
   expect(latestMenu().map((i) => i.label)).toEqual([translate('landing.download'), translate('landing.viewCloud')])
   await act(async () => latestMenu()[1]!.run())
@@ -449,6 +487,34 @@ it('splits a proven same-name local row and lets an online-only row open its dow
   await act(async () => latestMenu()[0]!.run())
   expect(fake.downloadCheck).toHaveBeenCalledWith(cloud.id, '/workspace/Vaults')
 })
+it('opens a fresh cloud row when capable and returns to a local row through the same footer', async () => {
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.amadeus.listVaults.mockResolvedValue([dir('/workspace/Notes')])
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await openVaultMenu()
+  const work = latestMenu().find((row) => row.label === cloud.name)!
+  expect(work).toMatchObject({ checked: false, dimmed: false, disabled: false })
+  await act(async () => work.run())
+  expect(fake.openOnline).toHaveBeenCalledWith(cloud.id)
+  await openVaultMenu({ kind: 'online', account: 'a'.repeat(64), libraryId: cloud.id, vaultId: cloud.vaultId, prefix: cloud.prefix, name: cloud.name })
+  expect(document.querySelector('.amx-online-status')?.textContent).toBe(translate('landing.onlineSaved'))
+  expect(latestMenu().find((row) => row.label === cloud.name)?.checked).toBe(true)
+  latestMenu().find((row) => row.label === 'Notes')?.run()
+  expect(fake.switchVault).toHaveBeenCalledWith('/workspace/Notes')
+})
+
+it.each([
+  ['account_changed', 'landing.toastOpenAccountChanged'],
+  ['switch_timeout', 'landing.toastSwitchTimeout'],
+])('reports an online opening failure for %s using the existing toast', async (code, key) => {
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.amadeus.listVaults.mockResolvedValue([dir('/workspace/Notes')])
+  fake.openOnline.mockResolvedValue(fail(code))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((row) => row.label === cloud.name)?.run())
+  expect(fake.toast).toHaveBeenCalledWith(expect.objectContaining({ text: translate(key, { name: cloud.name }) }))
+})
+
 it('draws an offline cached menu without active cloud operations, and shows a separate unreadable state', async () => {
   fake.libraries.mockResolvedValue(libraries([cloud], true))
   await openVaultMenu()
@@ -495,6 +561,18 @@ it('adds the stop action for a cloud binding and the upload action for a local-o
   await act(async () => rows.find((item) => item.label === 'Work')?.onSecondary?.(opening))
   await act(async () => latestMenu().find((item) => item.label === translate('landing.stop'))?.run())
   expect(text()).toContain(translate('landing.stopTitle', { name: 'Work' }))
+})
+
+it.each([
+  [true, '照旧在；之后在菜单的「云端」一组里在线打开'],
+  [false, '照旧在云端'],
+  [undefined, '照旧在云端'],
+])('shows the cloud copy’s destination when online capability is %s', async (onlineCapable, copy) => {
+  fake.get.mockResolvedValue(ok({ ...get([binding]), onlineCapable }))
+  await openVaultMenu()
+  await act(async () => latestMenu().find((item) => item.label === 'Work')?.onSecondary?.(opening))
+  await act(async () => latestMenu().find((item) => item.label === translate('landing.stop'))?.run())
+  expect(document.querySelectorAll('.un-row small')[1]?.textContent).toBe(copy)
 })
 
 it('keeps an upload retry on the local menu row after offline cloud creation', async () => {
@@ -758,4 +836,130 @@ it('blocks both compare-card exits while its apply is in flight', async () => {
   expect(different.disabled).toBe(true)
   expect(document.querySelector('.ssync-sum-dock')).not.toBeNull()
   await act(async () => finish(ok({ bindingId: 'new-binding' })))
+})
+
+it('F7 hands the current root to the same online library before moving the pin and forgetting', async () => {
+  fake.openRoot = workRoot
+  const before = [dir(workRoot, { pinned: true, current: true })]
+  fake.amadeus.listVaults.mockResolvedValueOnce(before).mockResolvedValueOnce(before).mockResolvedValue([dir(workRoot)])
+  fake.get.mockResolvedValueOnce(ok({ ...get([binding]), onlineCapable: true })).mockResolvedValueOnce(ok(get()))
+  fake.unbind.mockResolvedValue(ok({ root: workRoot }))
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  fake.waitForOnline.mockImplementation(async () => { fake.openRoot = 'cloud://work-library'; return true })
+  await mount(stop())
+  await click('landing.stopNow')
+  const target = { libraryId: cloud.id, vaultId: cloud.vaultId, prefix: cloud.prefix }
+  expect(fake.amadeus.moveSyncVaultPin.mock.calls).toEqual([[workRoot, { checkOnly: true, online: target }], [workRoot, { checkOnly: false, online: target }]])
+  expect(fake.openOnline).toHaveBeenCalledExactlyOnceWith(cloud.id)
+  expect(fake.switchVault).not.toHaveBeenCalled()
+  expect(fake.hold).toHaveBeenCalledWith(workRoot)
+  const order = [fake.hold, fake.unbind, fake.openOnline, fake.waitForOnline].map((fn) => fn.mock.invocationCallOrder[0])
+  order.push(fake.amadeus.moveSyncVaultPin.mock.invocationCallOrder[1], fake.amadeus.forgetVault.mock.invocationCallOrder[0])
+  expect(order).toEqual([...order].sort((a, b) => a - b))
+  expect(fake.amadeus.forgetVault).toHaveBeenCalledExactlyOnceWith(workRoot)
+})
+
+it('F7 blocks a current root with no online or registered local destination', async () => {
+  fake.openRoot = workRoot
+  fake.amadeus.listVaults.mockResolvedValue([dir(workRoot, { pinned: true, current: true })])
+  fake.get.mockResolvedValue(ok(get([binding])))
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(text()).toContain(translate('landing.err.local-vault-unavailable'))
+  expect(fake.unbind).not.toHaveBeenCalled()
+})
+
+it('F7 explains a blocked legacy pin before unbinding even with an online destination', async () => {
+  fake.openRoot = workRoot
+  fake.amadeus.listVaults.mockResolvedValue([dir(workRoot, { pinned: true, current: true })])
+  fake.get.mockResolvedValue(ok({ ...get([binding]), onlineCapable: true }))
+  fake.amadeus.moveSyncVaultPin.mockResolvedValue('legacy-remotesync-not-paused')
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(text()).toContain(translate('landing.err.legacy-remotesync-not-paused'))
+  expect(fake.unbind).not.toHaveBeenCalled()
+})
+
+it('review 1 waits for the shared local hold and leaves the binding in place if a peer cannot flush', async () => {
+  fake.get.mockResolvedValue(ok(get([binding])))
+  let resolve!: (value: null) => void
+  fake.hold.mockImplementation(() => new Promise((done) => { resolve = done }))
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(fake.hold).toHaveBeenCalledWith(workRoot)
+  expect(fake.unbind).not.toHaveBeenCalled()
+  await act(async () => resolve(null))
+  expect(text()).toContain(translate('landing.err.vault-switch-failed'))
+  expect(fake.unbind).not.toHaveBeenCalled()
+  expect(fake.amadeus.forgetVault).not.toHaveBeenCalled()
+})
+
+it.each(['failed', 'stale'])('review 7 falls back to a registered local vault when the online list is %s', async (health) => {
+  fake.openRoot = workRoot
+  const other = '/workspace/Notes'
+  const before = [dir(workRoot, { current: true, pinned: true }), dir(other)]
+  fake.amadeus.listVaults.mockResolvedValueOnce(before).mockResolvedValueOnce(before)
+  fake.amadeus.listVaults.mockResolvedValue([dir(workRoot, { pinned: true }), dir(other, { current: true })])
+  fake.get.mockResolvedValueOnce(ok({ ...get([binding]), onlineCapable: true })).mockResolvedValueOnce(ok(get()))
+  fake.libraries.mockResolvedValue(health === 'stale' ? libraries([cloud], true) : fail('offline'))
+  fake.switchVault.mockImplementation(async () => { fake.openRoot = other })
+  fake.unbind.mockResolvedValue(ok({ root: workRoot }))
+  await mount(stop())
+  await click('landing.stopNow')
+  expect(fake.unbind).toHaveBeenCalledOnce()
+  expect(fake.switchVault).toHaveBeenCalledExactlyOnceWith(other)
+  expect(fake.openOnline).not.toHaveBeenCalled()
+  expect(fake.amadeus.forgetVault).toHaveBeenCalledExactlyOnceWith(workRoot)
+  expect(fake.release).toHaveBeenCalledOnce()
+})
+
+it.each(['done', 'blocked'] as const)('⑤A opens Cloud notes and Work online while keeping separate download actions (%s)', async (phase) => {
+  const notes = { ...cloud, id: 'notes', vaultId: 'notes', name: 'Notes', kind: 'default' as const }
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true, mirrorRetire: { phase } }))
+  fake.libraries.mockResolvedValue(libraries([notes, cloud]))
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+
+  const [notesRow, workRow] = [...document.querySelectorAll('.ssync-cloud-row')]
+  const actions = (row: Element) => [...row.querySelectorAll('button')]
+  expect(actions(notesRow!).map((button) => [button.textContent, button.disabled])).toEqual([['在线打开', false], ['落盘到这台…', true]])
+  expect(actions(workRow!).map((button) => [button.textContent, button.disabled])).toEqual([['在线打开', false], ['落盘到这台…', false]])
+  expect(document.body.textContent).toContain('这台可以在线打开，也可以落盘到这台。')
+  await act(async () => actions(notesRow!)[0]!.click())
+  await act(async () => actions(workRow!)[0]!.click())
+  expect(fake.openOnline.mock.calls).toEqual([[notes.id], [cloud.id]])
+  expect(fake.downloadCheck).not.toHaveBeenCalled()
+  await act(async () => actions(workRow!)[1]!.click())
+  expect(fake.downloadCheck).toHaveBeenCalledWith(cloud.id, '/workspace/Vaults')
+})
+
+it.each([
+  ['not retired', 'full', false, true, true],
+  ['legacy response', 'full', undefined, true, true],
+  ['missing relay', 'full', true, false, true],
+  ['compatibility', 'compat', true, true, false],
+] as const)('⑤A hides online open when %s and keeps the available legacy controls', async (_name, mode, onlineCapable, relay, showDownload) => {
+  fake.get.mockResolvedValue(ok({ ...get(), mode, onlineCapable, mirrorRetire: { phase: 'blocked' } }))
+  if (!relay) delete window.tangu!.onCloudVaultEvent
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div', { 'data-legacy': true }) }))
+  const actions = [...document.querySelectorAll('.ssync-cloud-row button')].map((button) => button.textContent)
+  expect(actions).toEqual(showDownload ? ['落盘到这台…'] : [])
+  if (!showDownload) expect(document.querySelector('[data-legacy]')).not.toBeNull()
+  expect(fake.openOnline).not.toHaveBeenCalled()
+})
+
+it('⑤A ignores a click from the old account before React removes its cloud row', async () => {
+  let authChanged!: (info: { loggedIn: boolean; committed?: boolean }) => void
+  window.tangu!.onAuthChanged = (cb) => { authChanged = cb; return () => {} }
+  fake.get.mockResolvedValue(ok({ ...get(), onlineCapable: true }))
+  fake.openOnline.mockResolvedValue(ok(undefined))
+  await mount(React.createElement(SyncSettings, { legacy: React.createElement('div') }))
+  const oldButton = [...document.querySelectorAll<HTMLButtonElement>('.ssync-cloud-row button')]
+    .find((button) => button.textContent === '在线打开')!
+  expect(oldButton).toBeInstanceOf(HTMLButtonElement)
+  await act(async () => {
+    authChanged({ loggedIn: true, committed: true })
+    oldButton.click()
+  })
+  expect(fake.openOnline).not.toHaveBeenCalled()
 })

@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * 网页 / 手机的在线智库入口，以及桌面镜像侧沿用的切库面板。
  * 共享和发布的管理都在「共享与发布」总览页,每页的成员和链接在分享卡片(ShareCard)里。
@@ -46,29 +47,13 @@ const hiddenChrome: NativeChromeClaim = { mode: 'hidden' }
 type Collab = Pick<NonNullable<Window['amadeusCollab']>, 'listLibraries' | 'listVaults' | 'switchLibrary' | 'switchVault'>
 type LibraryRead = { collab: Collab; vaultRoot: string | null; open: boolean; rows: CloudLibraryRow[] | null }
 
-export function OnlineVaultSwitcher({ collab, vaultRoot, fallbackName, mobile, open, onOpenChange }: {
-  collab: Collab
-  vaultRoot: string | null
-  fallbackName?: string | null
-  mobile: boolean
-  open: boolean
-  onOpenChange(open: boolean): void
-}) {
+export function useOnlineVaultLibraries(collab: Collab | undefined, vaultRoot: string | null, open: boolean) {
   const { t } = useI18n()
-  const wideWeb = useSyncExternalStore(subscribeWideWeb, isWideWeb) && !mobile
-  const rowRef = useRef<HTMLDivElement>(null)
-  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
   const [read, setRead] = useState<LibraryRead | null>(null)
-  const switching = useRef(false)
-  const [busy, setBusy] = useState(false)
-  const close = () => onOpenChange(false)
-  useMobileBackClose(open && !wideWeb, close)
-  useNativeChromeClaim(open && !wideWeb ? hiddenChrome : null)
-  useLayoutEffect(() => { setAnchor(wideWeb && open ? rowRef.current : null) }, [wideWeb, open])
-
   useEffect(() => {
+    if (!collab) return
     let live = true
-    // Read for the footer, then refresh when the picker opens.
+    // Read for the current vault label, then refresh when the picker opens.
     void Promise.resolve().then(async () => {
       if (collab.listLibraries) return collab.listLibraries()
       return (await collab.listVaults()).map((vault): CloudLibraryRow => {
@@ -82,12 +67,35 @@ export function OnlineVaultSwitcher({ collab, vaultRoot, fallbackName, mobile, o
     return () => { live = false }
   }, [collab, vaultRoot, open])
 
-  const result = read?.collab === collab && read.vaultRoot === vaultRoot ? read : null
-  const menuResult = result?.open === open ? result : null
-  const rows = menuResult?.rows ?? []
-  const nameOf = (row: CloudLibraryRow) => row.isDefault ? t('amadeus.default.cloudNotes') : row.name
+  const result = read && read.collab === collab && read.vaultRoot === vaultRoot ? read : null
   const current = result?.rows?.find((row) => cloudLibraryRoot(row.vaultId, row.id) === vaultRoot)
-  const name = current ? nameOf(current) : fallbackName ?? t('cloudvault.switchTitle')
+  const nameOf = (row: CloudLibraryRow) => row.isDefault ? t('amadeus.default.cloudNotes') : row.name
+  return { current, currentName: current ? nameOf(current) : undefined, menuRows: result?.open === open ? result.rows : undefined, nameOf }
+}
+
+export function OnlineVaultSwitcher({ collab, vaultRoot, libraries, fallbackName, mobile, open, onOpenChange }: {
+  collab: Collab
+  vaultRoot: string | null
+  libraries: ReturnType<typeof useOnlineVaultLibraries>
+  fallbackName?: string | null
+  mobile: boolean
+  open: boolean
+  onOpenChange(open: boolean): void
+}) {
+  const { t } = useI18n()
+  const wideWeb = useSyncExternalStore(subscribeWideWeb, isWideWeb) && !mobile
+  const rowRef = useRef<HTMLDivElement>(null)
+  const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
+  const switching = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const close = () => onOpenChange(false)
+  useMobileBackClose(open && !wideWeb, close)
+  useNativeChromeClaim(open && !wideWeb ? hiddenChrome : null)
+  useLayoutEffect(() => { setAnchor(wideWeb && open ? rowRef.current : null) }, [wideWeb, open])
+
+  const { current, currentName, menuRows, nameOf } = libraries
+  const rows = menuRows ?? []
+  const name = currentName ?? fallbackName ?? t('cloudvault.switchTitle')
   const saved = current ? t('cloudvault.saved') : null
   const pick = async (row: CloudLibraryRow): Promise<void> => {
     if (switching.current || row.id === current?.id) return
@@ -97,7 +105,7 @@ export function OnlineVaultSwitcher({ collab, vaultRoot, fallbackName, mobile, o
     try {
       await flushAllScopes(true)
       const state = usePageStore.getState()
-      if (window.amadeusCollab !== collab || state.vaultSide !== 'cloud' || state.vaultRoot !== vaultRoot) return
+      if (window.amadeusCollab !== collab || vaultKindOf(state) === 'local' || vaultKindOf(state) === 'shared' || state.vaultRoot !== vaultRoot) return
       if (collab.switchLibrary) collab.switchLibrary(row.id)
       else collab.switchVault(row.id)
       close()
@@ -110,7 +118,7 @@ export function OnlineVaultSwitcher({ collab, vaultRoot, fallbackName, mobile, o
   }
   const title = t('cloudvault.switchTitle')
   const group = t('landing.inCloud')
-  const hint = menuResult?.rows === null
+  const hint = menuRows === null
     ? t('landing.cloudUnreadable')
     : t(wideWeb ? 'cloudvault.webHint' : 'cloudvault.phoneHint')
   const detailOf = (row: CloudLibraryRow) =>

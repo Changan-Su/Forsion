@@ -254,11 +254,12 @@ async function main() {
       })
       await check('Note retains mobile categories, search, note detail and return', async () => {
         const zh = config.locale.startsWith('zh')
+        const vaultName = zh ? '云端笔记' : 'Cloud notes'
         const notesList = '.mb-shell[data-space="amadeus"][data-nav="list"]'
         await page.locator('.bmc-dock [data-space="amadeus"]').click()
         await page.waitForSelector(notesList)
         await page.waitForSelector('.amx-tree .pl-chips')
-        assert.equal(await page.locator('.bmc-heading .bmc-title > small').textContent(), zh ? '云端智库' : 'Cloud vault')
+        assert.equal(await page.locator('.bmc-heading .bmc-title > small').textContent(), vaultName)
         assert.equal(await page.locator('.amx-tree [data-filter="boards"]').count(), 1)
         assert.equal(await page.locator('[data-chrome-action="search"]').count(), 1)
         await page.locator('.amx-tree [data-filter="tree"]').click()
@@ -268,7 +269,6 @@ async function main() {
         await page.locator('[data-chrome-action="left"]').click()
         await page.waitForSelector(notesList)
         await listGeometry()
-        const vaultName = zh ? '云端笔记' : 'Cloud notes'
         const vaultEntry = page.locator('.amx-tree .t2s-foot').getByRole('button', { name: `${vaultName} · ${zh ? '已保存' : 'Saved'}`, exact: true })
         await vaultEntry.waitFor()
         await shot(`notes-${config.width}-${config.mode}.png`)

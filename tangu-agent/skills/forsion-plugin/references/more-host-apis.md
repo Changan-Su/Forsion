@@ -149,6 +149,7 @@ Mobile account requests accept API-relative paths such as `/files` or same-origi
 
 插件应以能力判断运行环境；Forsion Unit 是框架宿主。
 - `ctx.app.assetUrl?.(vaultRelativePath)` 将库内相对路径转换为当前宿主可加载的资源 URL；Web/Unit 带资源授权，不要硬编码 `amadeus-asset://`。需要活动库；没有活动库时不要绘制库资源。
+- `ctx.app.vaultKind ?? 'local'` 表示窗口实际打开哪类库。在线时 `vaultRoot()` 是库标识，向文件 API 传库相对路径。
 - `ctx.app.hostPath?.(vaultRelativePath)` 只在当前引擎和真实笔记库共享文件系统时返回绝对输出路径；无活动库、云库、浏览器虚拟库、远程引擎或未声明能力时返回 `null`。返回 null 时不要拼接 `vaultRoot()` 强行写本机路径。
 - `window.tangu.executionCapabilities?.host` 是 Unit 对主机执行能力的声明；不存在不证明可用。网络视频分析还需网络、媒体工具和模型。
 - 本地 Unit 通过安装包 `runtime: { apiVersion: 1, main: "runtime.mjs" }` 加载本地能力，公开多用户投射不加载该入口。业务包无需依赖 Server 才能显示 UI 或使用本地能力。

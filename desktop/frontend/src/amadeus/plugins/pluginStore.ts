@@ -553,6 +553,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
   const api: PluginAppApi = {
+    get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
     getActivePage: () => noteOf(usePageStore.getState()),
     getActivePageText: () => surface.api.getPage().text,
@@ -581,7 +582,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     notify: (m) => useUiStore.getState().notify(m),
     readFile: (p) => amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
-    hostPath: (p) => pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
+    hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
     writeFile: (p, text) => {
       if (!ok()) return Promise.resolve()

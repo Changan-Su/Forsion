@@ -16,10 +16,13 @@
  * 缺省(无法判断)按内容事件处理,结构一致性由 hello 缺口补课与手动刷新兜底。
  */
 
+import type { CloudEventSource } from './cloudTransport'
+
 export interface CloudEventsCfg {
   signal?: AbortSignal
   /** 每次(重)连时求值 —— token 可能已轮换。 */
   url(): string
+  relaySource?(): CloudEventSource
   clientId: string
   /** 本端已知的 path→seq(只由自己的 GET/PUT 更新;事件 seq <= 已知 = 回声/旧闻)。 */
   knownSeq(path: string): number | undefined
@@ -28,6 +31,7 @@ export interface CloudEventsCfg {
   openPages?(): string[]
   onPageChange(path: string): void
   onDbChange(path: string): void
+  onFileChange?(path: string): void
   /** 别处把文件改名/移走(op=move,带 newPath)。桥据此把开着的编辑器改指新路径,
    *  否则它下一次自动保存会按旧路径 404→baseSeq 0 把旧名文件**重新造出来**(2026-09-05 幽灵旧名空白页的真因)。 */
   onPageMoved?(from: string, to: string, fileSeq: number | null, own?: boolean): void
@@ -67,7 +71,7 @@ const STRUCTURAL_RE = /structure|create|delete|remove|move|rename|mkdir|rmdir|fo
 
 /** 启动 SSE 循环;返回停止函数。 */
 export function startCloudEvents(cfg: CloudEventsCfg): () => void {
-  let es: EventSource | null = null
+  let es: CloudEventSource | null = null
   let stopped = cfg.signal?.aborted ?? false
   let backoff = 1000
   let retryTimer: ReturnType<typeof setTimeout> | null = null
@@ -128,6 +132,7 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
     if (own || stale) return
     if (/\.md$/i.test(path)) cfg.onPageChange(path)
     else if (/\.db$/i.test(path)) cfg.onDbChange(path)
+    else cfg.onFileChange?.(path)
   }
 
   const connect = (): void => {
@@ -136,10 +141,20 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
     const since = lastSeq
     /** 本连接 hello 报的服务端 seq,仍有待重放的缺口时暂存(reset 兜底补完才算「已收到」)。 */
     let pendingHelloSeq: number | null = null
-    let src: EventSource
+    let src: CloudEventSource
     try {
-      const u = cfg.url()
-      src = new EventSource(since === null ? u : `${u}${u.includes('?') ? '&' : '?'}since=${since}`)
+      if (cfg.relaySource) src = cfg.relaySource()
+      else {
+        const u = cfg.url()
+        const source = new EventSource(since === null ? u : `${u}${u.includes('?') ? '&' : '?'}since=${since}`)
+        src = {
+          onopen: null, onerror: null,
+          addEventListener: (type, listener) => source.addEventListener(type, listener as EventListener),
+          close: () => source.close(),
+        }
+        source.onopen = () => src.onopen?.()
+        source.onerror = () => src.onerror?.()
+      }
     } catch {
       scheduleRetry()
       return
@@ -200,6 +215,7 @@ export function startCloudEvents(cfg: CloudEventsCfg): () => void {
       if (stopped || es !== src) return
       es = null
       if (!opened) cfg.onHandshakeFailure?.()
+      if (cfg.relaySource) recoverGap()
       scheduleRetry()
     }
   }

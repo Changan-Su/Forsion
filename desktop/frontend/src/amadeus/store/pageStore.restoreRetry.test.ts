@@ -6,6 +6,9 @@ type Info = { root: string; pages: string[]; folders: string[]; lastPage?: strin
 let pending: { ok: (i: Info | null) => void; fail: (e: Error) => void } | null = null
 const bridge = {
   restoreVault: vi.fn(() => new Promise<Info | null>((ok, fail) => { pending = { ok, fail } })),
+  listPageProps: vi.fn(async () => [{ path: 'a.md', title: 'A', fm: {} }]),
+  setPageFrontmatter: vi.fn(async (_path: string, _patch: Record<string, unknown>) => {}),
+  switchVault: vi.fn(async (root: string) => ({ root, pages: [], folders: [] })),
   listFiles: vi.fn(async () => [] as string[]),
   listPages: vi.fn(async () => [] as string[]),
   listFolders: vi.fn(async () => [] as string[]),
@@ -123,4 +126,60 @@ describe('pageStore.restoreVault × 断网重开', () => {
     expect(usePageStore.getState()).toMatchObject({ vaultRoot: 'cloud://default', activeNotePath: 'b.md', pendingPage: null })
     noWrites()
   })
+})
+
+describe('switchLocalVault with a pending note-view edit', () => {
+  async function editedNote() {
+    const { usePageStore } = await freshStore()
+    const { useNoteViewStore } = await import('./noteViewStore')
+    usePageStore.setState({ vaultRoot: '/Notes' })
+    await useNoteViewStore.getState().load('')
+    useNoteViewStore.getState().setProp('', 'a.md', 'rating', 'old vault edit', 'text')
+    return { usePageStore, useNoteViewStore }
+  }
+
+  it('flushes the note view to its original root before switching to a vault with the same note path', async () => {
+    const { usePageStore, useNoteViewStore } = await editedNote()
+    bridge.setPageFrontmatter.mockImplementationOnce(async () => {
+      expect(usePageStore.getState().vaultRoot).toBe('/Notes')
+      expect(bridge.switchVault).not.toHaveBeenCalled()
+    })
+    await usePageStore.getState().switchLocalVault('/Work')
+    expect(bridge.setPageFrontmatter).toHaveBeenCalledExactlyOnceWith('a.md', { rating: 'old vault edit' }, true)
+    expect(usePageStore.getState().vaultRoot).toBe('/Work')
+    await useNoteViewStore.getState().load('')
+    expect(useNoteViewStore.getState().folders[''].props[0].fm).toEqual({})
+  })
+
+  it('retains the note view edit and aborts the switch when strict flush fails', async () => {
+    const { usePageStore, useNoteViewStore } = await editedNote()
+    bridge.setPageFrontmatter.mockRejectedValueOnce(new Error('Disk full'))
+    await expect(usePageStore.getState().switchLocalVault('/Work')).rejects.toThrow('Disk full')
+    expect(bridge.switchVault).not.toHaveBeenCalled()
+    await useNoteViewStore.getState().refresh('')
+    expect(useNoteViewStore.getState().folders[''].props[0].fm).toEqual({ rating: 'old vault edit' })
+    await usePageStore.getState().switchLocalVault('/Work')
+    expect(bridge.setPageFrontmatter).toHaveBeenCalledTimes(2)
+    expect(usePageStore.getState().vaultRoot).toBe('/Work')
+  })
+
+  it('requires strict confirmation from the open unified editor before clearing a pending property', async () => {
+    const { usePageStore, useNoteViewStore } = await editedNote()
+    const { registerUnifiedPipe } = await import('../unified/lifecycle')
+    const patchFm = vi.fn(async () => {})
+    const flush = vi.fn(async (_strict?: boolean) => {})
+    flush.mockRejectedValueOnce(new Error('Disk full'))
+    const off = registerUnifiedPipe({ path: 'a.md', patchFm, flush, retire: vi.fn() })
+    try {
+      await expect(usePageStore.getState().switchLocalVault('/Work')).rejects.toThrow('Disk full')
+      expect(flush).toHaveBeenCalledWith(true)
+      expect(bridge.switchVault).not.toHaveBeenCalled()
+      await useNoteViewStore.getState().refresh('')
+      expect(useNoteViewStore.getState().folders[''].props[0].fm).toEqual({ rating: 'old vault edit' })
+      await usePageStore.getState().switchLocalVault('/Work')
+      expect(patchFm).toHaveBeenCalledTimes(2)
+      expect(bridge.setPageFrontmatter).not.toHaveBeenCalled()
+    } finally { off() }
+  })
+
 })

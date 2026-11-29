@@ -37,7 +37,7 @@ function invoker(): Invoke | null {
 
 /** value 里还藏着失败的通道(内层)。 */
 const SOFT_FAIL = new Set<string>([CH.resolveAll, CH.preview, CH.recoveryRestore, CH.deletesConfirm, CH.deletesAbandon, CH.apply, CH.setScope, CH.setTarget, CH.renameAnswer, CH.resolve, CH.setEnabled, CH.choose, CH.takeoverRevert, CH.dismissCard,
-  CH.libraries, CH.downloadCheck, CH.download, CH.create, CH.unbind])
+  CH.libraries, CH.openOnline, CH.downloadCheck, CH.download, CH.create, CH.unbind])
 
 const str = (x: unknown): string | undefined => (typeof x === 'string' && x ? x : undefined)
 const bytesOf = (x: unknown): number | undefined => (typeof x === 'number' && Number.isFinite(x) && x >= 0 ? x : undefined)
@@ -119,6 +119,7 @@ export const vaultSync = {
   /** 只收缩范围直接改;有新加的部分回 preview_required(走汇总卡)。 */
   setScope: (bindingId: string, scope: BindingScope) => call<void>(CH.setScope, { bindingId, scope }),
   run: (bindingId?: string, reason?: 'focus') => call<void>(CH.run, { ...(bindingId ? { bindingId } : {}), ...(reason ? { reason } : {}) }),
+  runForOnlineLanding: (bindingId: string, landingSealId: string) => call<void>(CH.run, { bindingId, landingSealId }),
   resolve: (ref: HeldRef, action: HeldAction) => call<{ ok: true; recoveryEventId?: string }>(CH.resolve, { ref, action }),
   resolveAll: (bindingId: string, action: HeldAction, token: string) => call<VaultSyncResolveAllResult>(CH.resolveAll, { bindingId, action, token }),
   deletesConfirm: (bindingId: string, token: string) => call<void>(CH.deletesConfirm, { bindingId, token }),
@@ -132,6 +133,7 @@ export const vaultSync = {
   takeoverRevert: (root: string, source: string) => call<void>(CH.takeoverRevert, { root, source }),
   dismissCard: (bindingId: string) => call<void>(CH.dismissCard, { bindingId }),
   /** 云端库清单;refresh = 现取(缺省给主进程那份缓存,便宜)。读不出回失败,别当空清单。 */
+  openOnline: (libraryId: string) => call<void>(CH.openOnline, { libraryId }),
   libraries: (refresh?: boolean) => call<LibrariesValue>(CH.libraries, refresh ? { refresh: true } : {}),
   /** 落盘对话框打开 / 换位置时调,只读。 */
   downloadCheck: (libraryId: string, parent: string) => call<DownloadCheckOk>(CH.downloadCheck, { libraryId, parent }),

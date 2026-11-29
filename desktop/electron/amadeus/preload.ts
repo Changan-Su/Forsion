@@ -1,5 +1,8 @@
+import { ONLINE_LANDING_IPC as LANDING } from '@amadeus-shared/onlineLanding'
 // The only bridge between the sandboxed renderer and the main process.
-// Exposes a minimal, typed `window.amadeus` surface — no raw ipcRenderer, no Node.
+// Exposes a minimal, typed `window.amadeusLocal` surface — no raw ipcRenderer, no Node.
+// 渲染层的 window.amadeus 是 frontend amadeus/bridgeShell.ts 装的转发壳,转发到这里(智库同步第 3 步 U3a):
+// contextBridge 暴露的键能不能改写不赌,所以本机桥换了名字,壳自己占 window.amadeus。
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import { IPC, type AmadeusApi } from '@amadeus-shared/ipc'
@@ -38,7 +41,7 @@ const api: AmadeusApi = {
   restoreVault: (reuseActive?: boolean) => ipcRenderer.invoke(IPC.restoreVault, reuseActive),
   listVaults: () => ipcRenderer.invoke(IPC.listVaults),
   listVaultsForMenu: () => ipcRenderer.invoke(IPC.listVaultsForMenu),
-  switchVault: (root) => ipcRenderer.invoke(IPC.switchVault, root),
+  switchVault: (root, landing) => landing ? ipcRenderer.invoke(IPC.switchVault, root, landing) : ipcRenderer.invoke(IPC.switchVault, root),
   createVault: (name) => ipcRenderer.invoke(IPC.createVault, name),
   vaultCreate: (args) => folderInvoke({ kind: 'create', args }),
   vaultSyncActions: () => {
@@ -48,17 +51,31 @@ const api: AmadeusApi = {
   vaultDefaultParent: () => folderInvoke({ kind: 'parent' }),
   vaultEnsureDefaultParent: () => folderInvoke({ kind: 'ensureParent' }),
   vaultRollback: (operationId) => folderInvoke({ kind: 'rollback', operationId }),
+  onlineLandingTrack: (download) => ipcRenderer.invoke(LANDING.track, download),
+  onOnlineLandingTracked: (cb) => subscribe(LANDING.tracked, cb),
+  onlineLandingMounted: (ref) => ipcRenderer.invoke(LANDING.mounted, ref),
+  onlineLandingWait: (id) => ipcRenderer.invoke(LANDING.wait, id),
+  holdLocalVaultForStop: (root) => ipcRenderer.invoke(LANDING.stop, root),
+  onlineLandingSeal: (ref, options) => ipcRenderer.invoke(LANDING.seal, ref, options),
+  onlineLandingRelease: (id) => ipcRenderer.invoke(LANDING.release, id),
+  onlineLandingPrepared: (id, ok) => ipcRenderer.invoke(LANDING.prepared, id, ok),
+  onOnlineLandingPrepare: (cb) => subscribe(LANDING.prepare, cb),
+  onOnlineLandingReleased: (cb) => subscribe(LANDING.released, cb),
   vaultFileHashes: (root, paths) => ipcRenderer.invoke(VAULT_CREATE_IPC.hashes, root, paths),
   moveSyncVaultPin: (root, check) => folderInvoke({ kind: 'movePin', root, check }),
   forgetVault: (root) => ipcRenderer.invoke(IPC.forgetVault, root),
   revealVault: (root) => ipcRenderer.invoke(IPC.revealVault, root),
   // 在线库(智库同步第 3 步 H3):读写当前在线库、主窗收「在线打开」并报失败 / 报装好了转发壳
-  activeVaultGet: () => ipcRenderer.invoke(ACTIVE_VAULT_IPC.get),
+  activeVaultGet: (forRestore) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.get, forRestore),
   activeVaultSet: (ref, requestId) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.set, ref, requestId),
   onActiveVaultChanged: (cb) => subscribe(ACTIVE_VAULT_IPC.changed, cb),
   onOpenOnline: (cb) => subscribe(ACTIVE_VAULT_IPC.openOnline, cb),
   openOnlineResult: (r) => ipcRenderer.send(ACTIVE_VAULT_IPC.openOnlineResult, r),
   onlineCapable: () => ipcRenderer.send(ACTIVE_VAULT_IPC.onlineCapable),
+  onlineOpened: (ref, version) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.onlineOpened, ref, version),
+  activeVaultMigrate: (forRestore?: true) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.migrate, forRestore),
+  switchLegacyMirror: () => ipcRenderer.invoke(IPC.switchLegacyMirror),
+  calendarLegacyMirrorRoot: (accountId) => ipcRenderer.invoke(IPC.calendarLegacyMirrorRoot, accountId),
   listPages: () => ipcRenderer.invoke(IPC.listPages),
   listFiles: () => ipcRenderer.invoke(IPC.listFiles),
   loadPage: (pagePath) => ipcRenderer.invoke(IPC.loadPage, pagePath),
@@ -159,6 +176,8 @@ const api: AmadeusApi = {
   pluginStorageUrl: (pluginId, rootRel) => `${ASSET_SCHEME}://plugin-data/${encodeURIComponent(pluginId)}/${String(rootRel).split('/').map(encodeURIComponent).join('/')}`,
   writePluginData: (pluginId, text, opts) => ipcRenderer.invoke(IPC.pluginDataWrite, pluginId, text, opts?.backup === true ? { backup: true } : undefined),
   listPlugins: () => ipcRenderer.invoke(IPC.listPlugins),
+  pluginFileExtensions: () => ipcRenderer.invoke(IPC.pluginFileExtensions),
+  onPluginFileExtensionsChanged: (cb) => subscribe(IPC.pluginFileExtensionsChanged, cb),
   openPluginsFolder: (dir) => ipcRenderer.invoke(IPC.openPluginsFolder, dir),
   scaffoldSamplePlugin: () => ipcRenderer.invoke(IPC.scaffoldPlugin),
   uninstallPlugin: (id, opts) => ipcRenderer.invoke(IPC.uninstallPlugin, id, opts),
@@ -177,12 +196,12 @@ const api: AmadeusApi = {
   scopedTextWrites: true,
   migrateWorkFolder: (request) => ipcRenderer.invoke(IPC.migrateWorkFolder, request),
   listPageProps: (folder) => ipcRenderer.invoke(IPC.listPageProps, folder),
-  setPageFrontmatter: (pagePath, patch) => ipcRenderer.invoke(IPC.setPageFrontmatter, pagePath, patch),
+  setPageFrontmatter: (pagePath, patch, strict) => ipcRenderer.invoke(IPC.setPageFrontmatter, pagePath, patch, strict),
   renamePageFile: (oldPath, newBaseName, rememberOpened) => ipcRenderer.invoke(IPC.renamePageFile, oldPath, newBaseName, rememberOpened),
   renameDbFile: (oldPath, newBaseName) => ipcRenderer.invoke(IPC.renameDbFile, oldPath, newBaseName),
 }
 
-contextBridge.exposeInMainWorld('amadeus', api)
+contextBridge.exposeInMainWorld('amadeusLocal', api)
 
 // 云同步(桌面专属,不进三端共享的 AmadeusApi 契约;web/mobile 下为 undefined)。
 // 0.4 起引擎与这 11 个通道住在内置包 Forsion Extend 的主进程半身:没装载(缺包 / 验签失败)通道就没人接 →

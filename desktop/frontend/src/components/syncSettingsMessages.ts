@@ -114,6 +114,7 @@ registerMessages({
   'ssync.reason.remote_same_root': { zh: '这个库也配着同步到网盘', en: 'This vault is also set to sync to a network drive' },
   // 只在云端
   'ssync.cloudOnly': { zh: '只在云端', en: 'Cloud only' },
+  'ssync.cloudOnlyOnlineHint': { zh: '这台可以在线打开，也可以落盘到这台。', en: 'Open these online, or download them to this computer.' },
   'ssync.cloudOnlyHint': { zh: '选择「落盘到这台…」把智库下载到本机。在线打开要等新版 Forsion。', en: 'Choose Download to this computer… to get a local copy. Opening online needs a newer Forsion.' },
   'ssync.cloudNotes': { zh: '云端笔记', en: 'Cloud notes' },
   'ssync.mirrorRetire.pendingOne': { zh: '云端那一侧还有 {n} 个改动没传上去，旧的那份先留着。', en: 'The old cloud side still has {n} change to upload. The old copy is kept for now.' },

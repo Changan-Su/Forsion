@@ -1,3 +1,4 @@
+import { vaultKindOf, vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * Local | Cloud vault 切换(历史上的胶囊滑块)。
  * 2026-08-23:桌面端胶囊本体迁入 Ribbon 的 Unit 切换器(components/UnitSwitcher.tsx 的
@@ -14,7 +15,8 @@ import type { AmadeusSyncStatus } from '../types'
 
 export function VaultSideSwitch(): React.ReactElement | null {
   const { t } = useI18n()
-  const side = usePageStore((s) => s.vaultSide)
+  const side = usePageStore(vaultRouteSide)
+  const online = usePageStore((s) => vaultKindOf(s) === 'online')
   const initSide = usePageStore((s) => s.initVaultSide)
   const [busy, setBusy] = useState(false)
   const [sync, setSync] = useState<AmadeusSyncStatus | null>(null)
@@ -59,7 +61,7 @@ export function VaultSideSwitch(): React.ReactElement | null {
       </div>
     )
   }
-  if (!window.amadeusSync) return null
+  if (!window.amadeusSync || online) return null
 
   const needLogin = side === 'cloud' && sync?.state === 'auth-required'
   const loginHint = needLogin && (

@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * 首登同步卡片(2026-10-20 云同步开启方案 A + B 的卡片,docs/ToBeImproved/云同步开启方案_2026-10-20):
  * 登录了 Forsion、这个账号在这台电脑上还没对同步点过头(引导「连接」那步的勾就算点过),主窗弹一次:
@@ -121,7 +122,7 @@ function SyncSetupV2Card(): React.JSX.Element | null {
   const s = useSync()
   const main = windowKind() === 'main'
   const vaultRoot = usePageStore((x) => x.vaultRoot)
-  const vaultSide = usePageStore((x) => x.vaultSide)
+  const kind = usePageStore(vaultKindOf)
   const v2 = useVaultSyncRaw((x) => x.v2)
   const [open, setOpen] = useState(false)
   const [notes, setNotes] = useState(true)
@@ -131,7 +132,7 @@ function SyncSetupV2Card(): React.JSX.Element | null {
   try { obDone = localStorage.getItem(ONBOARDING_DISMISS_KEY) === '1' } catch { /* 读不到当没走完:不弹 */ }
   // 这个库已经有在跑的绑定(接手来的 / 别处开过)就不问
   const bound = !!vaultRoot && !!v2?.bindings.some((b) => b.root === vaultRoot && b.enabled !== false)
-  const eligible = main && !!s?.signedIn && !s.decided && obDone && vaultSide === 'local' && !!vaultRoot && !!v2 && !bound
+  const eligible = main && !!s?.signedIn && !s.decided && obDone && kind === 'local' && !!vaultRoot && !!v2 && !bound
   useEffect(() => {
     if (!eligible || open) return
     const timer = setTimeout(() => setOpen(true), 2500)

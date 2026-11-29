@@ -1,3 +1,4 @@
+import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 /**
  * 分享卡片(Notion 式 Share|Publish 双 tab;web/桌面经 window.amadeusCollab 解闸):
  * - 共享:邀请链接(可设查看密码/有效期默认 7 天/链接角色)+ 参与者列表(改角色/移除);须登录+同意邀请。
@@ -81,7 +82,7 @@ registerMessages({
 
 const fmtQuota = (n: number): string => (Number.isFinite(n) ? String(n) : translate('share.unlimited'))
 const baseName = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
-const vaultSideNow = (): 'local' | 'cloud' => usePageStore.getState?.().vaultSide ?? 'local'
+const currentVaultKind = () => vaultKindOf(usePageStore.getState?.())
 
 interface ShareCardProps { path: string; anchor: { x: number; y: number }; onClose: () => void }
 
@@ -89,15 +90,16 @@ export function ShareCard({ path: localPath, anchor, onClose }: ShareCardProps):
   // 共享/发布操作的对象是**云端文件**:本地侧路径要按注册表翻成 `<云名>/<path>`(服务端不校验路径
   // 存在性,拿本地路径建 share 会生成一条 404 的链接);没开同步的页根本没有云端对象 → 只给引导。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const kind = usePageStore(vaultKindOf)
+  const identity = usePageStore(vaultScopeKey)
   const entryVaults = useEntrySync((s) => s.vaults)
   // 智库同步第 2 步完整模式:本机库的云端身份是 v2 绑定的 {库, 路径},旧注册表里可能还留着接手前的前缀 ——
   // 拿它加上协作接口当前选中的云端库,会对着另一份同路径内容生成链接(Codex P1-5)。v2 的分享接上之前,本机侧一律不给链接
   const full = useSyncMode((s) => s.mode === 'full')
-  const path = vaultSide === 'local' && full ? '' : cloudPathFor(entryVaults, vaultRoot, vaultSide, localPath) ?? ''
+  const path = kind === 'local' && full ? '' : cloudPathFor(entryVaults, vaultRoot, kind, localPath) ?? ''
   // 文件移动、切库或同步映射改变时,旧 token、参与者和进行中的操作都属于旧目标。
   // 用完整目标身份重建内部状态,避免新路径首帧仍能点击旧页面的取消发布/共享按钮。
-  return <ShareCardTarget key={JSON.stringify([vaultRoot, vaultSide, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} />
+  return <ShareCardTarget key={JSON.stringify([identity, localPath, path])} path={path} localPath={localPath} anchor={anchor} onClose={onClose} />
 }
 
 function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & { localPath: string }): React.ReactElement | null {
@@ -217,7 +219,7 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
         </div>
 
         {!path ? (
-          <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t(isFullSyncNow() && vaultSideNow() === 'local' ? 'ssync.share.v2Later' : 'share.notInCloud')}</div>
+          <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t(isFullSyncNow() && currentVaultKind() === 'local' ? 'ssync.share.v2Later' : 'share.notInCloud')}</div>
         ) : notOwner ? (
           <div className="amxc-hint" style={{ padding: '18px 8px' }}>{t('share.ownerOnly')}</div>
         ) : tab === 'share' ? (
@@ -358,14 +360,14 @@ function ShareCardTarget({ path, localPath, anchor, onClose }: ShareCardProps & 
 /** 卡片底部的按条目云同步入口(仅桌面本地侧;与右键菜单同一 dialog 流)。 */
 function CloudSyncRow({ path, onClose }: { path: string; onClose: () => void }) {
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const kind = usePageStore(vaultKindOf)
   useEntrySync((s) => s.vaults) // 订阅注册表变化以刷新 synced 态
   const { t } = useI18n()
   // 智库同步第 2 步完整模式:同一个入口(同步这篇… / 停止同步这一项 / 同步设置…),改去设置 › 同步
-  const v2 = useV2EntrySync(vaultRoot, vaultSide === 'local' ? path : null)
+  const v2 = useV2EntrySync(vaultRoot, kind === 'local' ? path : null)
   const legacy = useLegacySync() // 旧写入口:读不出 / 还没问出来时不给
   if (v2 !== null) {
-    if (vaultSide !== 'local') return null
+    if (kind !== 'local') return null
     return (
       <div className="amxc-body" style={{ borderTop: '1px solid var(--border, rgba(128,128,128,.25))', marginTop: 4, paddingTop: 8 }}>
         <button className="amxc-primary" data-sync-entry={v2 || 'off'} onClick={() => { onClose(); runEntry(path, 'page') }}>
@@ -374,7 +376,7 @@ function CloudSyncRow({ path, onClose }: { path: string; onClose: () => void }) 
       </div>
     )
   }
-  if (!window.amadeusSync?.entrySyncEnable || vaultSide !== 'local' || !legacy) return null
+  if (!window.amadeusSync?.entrySyncEnable || kind !== 'local' || !legacy) return null
   const synced = isSyncedEntry(vaultRoot, path)
   return (
     <div className="amxc-body" style={{ borderTop: '1px solid var(--border, rgba(128,128,128,.25))', marginTop: 4, paddingTop: 8 }}>

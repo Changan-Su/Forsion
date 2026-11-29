@@ -1,3 +1,5 @@
+import type { OnlineVaultRef } from './ipc'
+
 export const VAULT_CREATE_IPC = {
   hashes: 'vaults:hash-files',
   request: 'vaults:folder-request',
@@ -26,7 +28,9 @@ export interface VaultDefaultLocation { path: string; exists: boolean; freeBytes
 export type VaultRollbackResult = 'removed' | 'removed_still_listed' | 'unregistered' | 'kept_in_use'
   | 'kept_not_empty' | 'kept_unreadable' | 'kept_remove_failed' | 'kept_adopted'
 
-export interface VaultPinCheck { checkOnly: true; nextRoot?: string }
+export type VaultPinCheck =
+  | { checkOnly: true; nextRoot?: string; online?: never }
+  | { checkOnly: boolean; online: Pick<OnlineVaultRef, 'libraryId' | 'vaultId' | 'prefix'>; nextRoot?: string }
 
 export type VaultFolderRequest =
   | { kind: 'parent' | 'ensureParent' }

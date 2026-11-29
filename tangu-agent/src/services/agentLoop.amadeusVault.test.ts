@@ -10,7 +10,7 @@ import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
 import { runMigration } from '../db/migrate.js';
 import { query } from '../core/db.js';
 import type { EngineManager, EngineRunCtx } from '../engines/manager.js';
-import type { AmadeusNotes } from '../seams/cloudBrain.js';
+import { AmadeusNotFoundError, type AmadeusNotes } from '../seams/cloudBrain.js';
 import { vaultHash, type VaultWorkRemote } from '../core/amadeusWorkProtocol.js';
 import { withAmadeusWorkspace } from '../contracts/sessionDefaults.js';
 import { resolveApproval } from './approvals.js';
@@ -22,6 +22,8 @@ import { startAmadeusWorkLifecycle, stopAmadeusWorkLifecycle } from './amadeusWo
 import { AmadeusWorkingCopy } from './amadeusWorkingCopy.js';
 import { pinAmadeusVault } from '../core/amadeusVault.js';
 import { LlmError } from '../core/types.js';
+import { executeTool } from '../tools/registry.js';
+import type { ToolContext } from '../tools/toolTypes.js';
 
 const runId = 'amadeus-loop-test';
 const account = '1'.repeat(64);
@@ -79,7 +81,7 @@ beforeEach(async () => {
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
   configureTangu({
     host, engines,
-    profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['amadeus_read_note', 'amadeus_list_notes', 'read_file', 'multi_edit', 'run_bash', 'write_file'] }),
+    profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['amadeus_read_note', 'amadeus_list_notes', 'amadeus_write_note', 'read_file', 'multi_edit', 'run_bash', 'write_file'] }),
     brain: {
       amadeus: {
         accountNamespace: () => account,
@@ -607,4 +609,76 @@ it.each(['save', 'discard', 'interrupt'])('P-18: asks about the residue before m
   const inquiry = events.findIndex(e => e.type === 'inquiry_request');
   expect(events.findIndex(e => e.type === 'system_prompt')).toBeGreaterThan(inquiry);
   expect(events.some(e => e.type === 'done')).toBe(true);
+}, 12_000);
+
+it('G4c observes a running turn and confirms its final write after it settles', async () => {
+  const { file, manager, write } = revisionCopyFixture();
+  const vault = pinAmadeusVault(runId, deps().brain.amadeus);
+  if (vault.kind !== 'online') throw new Error('Missing online fixture selection');
+  const ref = vault.ref;
+  let unblock!: () => void;
+  const waiting = new Promise<void>(resolve => { unblock = resolve; });
+  work!.write = async (...args) => { await waiting; return write(args[0], args[1]); };
+  await startTurn();
+  try {
+    await vi.waitFor(() => expect(existsSync(file) && readFileSync(file, 'utf8') === '').toBe(true));
+    await expect(manager.seal(ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({ state: 'busy' });
+  } finally { unblock(); }
+  expect(await waitForRunSettlement(runId, 5000)).toBe(true);
+  await expect(manager.seal(ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({
+    state: 'sealed', receipts: [{ path: 'Entry.md', fileId: 'file-id', seq: 2, hash: vaultHash(Buffer.from('')) }], uncertain: [],
+  });
+  firstPayload = undefined;
+  firstCalls = [call('sealed-edit', 'write_file', { path: file, content: 'blocked' })];
+  await startTurn({ approvalMode: 'readonly' }, followupId);
+  expect(await waitForRunSettlement(followupId, 5000)).toBe(true);
+  const events = await listEventsFrom(followupId, 0);
+  expect(events.find(e => e.type === 'approval_request')).toBeUndefined();
+  expect(events.find(e => e.type === 'tool_result')?.payload).toMatchObject({
+    isError: true, result: expect.stringContaining('Try editing it again later, after the switch finishes.'),
+  });
+  expect(readFileSync(file, 'utf8')).toBe('');
+  expect(write).toHaveBeenCalledOnce();
+}, 12_000);
+
+it('G4c review 2 counts an external turn pinned to the vault until its bridge operations settle', async () => {
+  const { manager } = revisionCopyFixture();
+  let reading = false;
+  let finish!: () => void;
+  const ending = new Promise<void>(resolve => { finish = resolve; });
+  const vault = pinAmadeusVault(runId, deps().brain.amadeus);
+  if (vault.kind !== 'online') throw new Error('Missing fixture scope');
+  const receipt = { fileId: 'bridge-file', hash: vaultHash(Buffer.from('bridge edit')), scope: work!.scope };
+  const write = vi.fn(async () => ({ seq: 1, receipt }));
+  library.mockImplementation(async () => ({
+    work, write, list: async () => [],
+    read: async () => { reading = true; await ending; throw new AmadeusNotFoundError('New.md'); },
+  }));
+  let context!: ToolContext;
+  const bridge = await import('../engines/toolServer.js');
+  const stub = vi.spyOn(bridge, 'createRunToolServer').mockImplementation(async ctx => {
+    context = ctx;
+    return { server: {}, calls: () => [], results: () => [], close: async () => {} } as never;
+  });
+  await deps().state.setAgentConfig('S', JSON.stringify({
+    pluginOwner: 'fixture', pluginToolNames: ['amadeus_write_note'], approvalMode: 'full-auto',
+  }));
+  runExternal.mockImplementationOnce(async () => {
+    const result = await executeTool(call('bridge-write', 'amadeus_write_note', { path: 'New.md', content: 'bridge edit' }), context);
+    return { content: result.result };
+  });
+  await startTurn({ engineId: 'fixture' });
+  try {
+    await vi.waitFor(() => expect(reading).toBe(true));
+    expect(stub).toHaveBeenCalledOnce();
+    await expect(manager.seal(vault.ref, 'host-lease', Date.now() + 10_000)).resolves.toEqual({ state: 'busy' });
+  } finally {
+    finish();
+    await waitForRunSettlement(runId, 5000);
+    stub.mockRestore();
+  }
+  expect(write).toHaveBeenCalledOnce();
+  await expect(manager.seal(vault.ref, 'host-lease', Date.now() + 10_000)).resolves.toMatchObject({
+    state: 'sealed', receipts: [{ path: 'New.md', seq: 1, fileId: receipt.fileId, hash: receipt.hash }],
+  });
 }, 12_000);

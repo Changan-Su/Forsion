@@ -746,6 +746,12 @@ Since 2026-11-18, `ctx.saveData()` rejects a value that turns into nothing as JS
 
 A plugin that sets `"syncData": true` in its manifest has the data it saves with `ctx.saveData` synced to your other computers and phones through your Forsion account. When you are signed out or offline, the data stays on this device as before and is uploaded once you are back online. If two devices both changed it, the later change wins. The plugin's detail page has a "Sync plugin data across devices" switch to turn it off on one device. If someone uninstalls the plugin without ticking "Keep settings", the copy in the cloud is cleared too; restoring from the Trash uploads this device's copy again, and any other device that still has the plugin uploads its copy as well. The web version does not sync yet. For the API, see the `loadData/saveData` notes in the editor section of the plugin development skill.
 
+## Online vaults
+
+- `ctx.app.vaultKind ?? 'local'` reports whether the vault open in this window is local or online. Older hosts may omit the field.
+- `ctx.app.vaultRoot?.()` returns `null` with no open vault. It returns an absolute path for a local vault, `cloud://<vaultId>` for a default or independent online vault, and `cloud://<vaultId>/<libraryId>` for a legacy online library. Online roots identify the vault. Pass vault-relative paths to file APIs and use `ctx.app.hostPath?.(path)` when you need a filesystem path. It returns `null` online.
+- On desktop, the online vault’s `ctx.storage.vault()` layer stays on this computer. That layer’s `hostPath()` returns `null` online. The app layer continues to follow the engine’s host path capability. `importFromVault()` on either layer rejects with `Plugin storage import needs a local vault` online. Keep the migration pending and retry once a local vault is open.
+
 ## Plugin data folder: `ctx.storage` (2026-11-26+)
 
 Plugins used to have only the one JSON blob of `ctx.loadData` / `saveData`, so a plugin that stored images, drafts, caches or indexes had to write them into the user's vault under `Plugins/<plugin ID>/`: the vault kept growing, and all of it synced along with the notes. Now every plugin has a **plugin data folder outside the vault**, `ctx.storage`, for text or binary files of any size. The skill carries the same description in `references/plugin-storage.md`.
@@ -831,7 +837,7 @@ if (v) {
 
 - `from` must be inside your work folder, `Plugins/<plugin ID>` or `Plugins/<display name>` (the default before 2026-10-21); anything else rejects.
 - Copy, never move: every file is checked against its original. A second call with the same `id` returns `already-done`; a completion record that cannot be read or recognised rejects, so don't treat that as "not copied yet".
-- Call `ctx.storage.importFromVault` for data that follows the app and the `vault()` layer's for per-library data; both need an open library.
+- Call `ctx.storage.importFromVault` for data that follows the app and the `vault()` layer's for per-library data; both need an open local library.
 - Don't delete the vault originals yourself after copying; tell the user they can.
 - This is not `ctx.app.migrateWorkFolder`: that one moves **notes** from an old folder into the new English-ID work folder.
 

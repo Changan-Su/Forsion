@@ -189,7 +189,7 @@ void installMobileShim().then(async (ok) => {
         if (next === 'cloud') ensureCollab()
         // ② 各面板编辑器状态作废 + 清掉旧库的树,再重拉新库(restoreVault 两桥都实现)。
         ps.resetAllScopeDocs()
-        ps.usePageStore.setState({ vaultSide: next, vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
+        ps.usePageStore.setState({ vaultSurface: next === 'cloud' ? 'online' : 'local', vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
         await ps.usePageStore.getState().restoreVault()
       } finally {
         switching = false
@@ -197,10 +197,8 @@ void installMobileShim().then(async (ok) => {
     },
   }
 
-  // The first vault restore captures vaultSide before awaiting the bridge. Set it before
-  // boot mounts the notes views so a cold cloud restore is not discarded as a side change.
   const { usePageStore } = await import('@/amadeus/store/pageStore')
-  usePageStore.setState({ vaultSide: side })
+  usePageStore.setState({ vaultSurface: side === 'cloud' ? 'online' : 'local' })
   await import('./mobileEntry')
   // 云端桥提示(保存冲突/仅桌面可用…)接应用 toast(web main 同款,appStore 到位后)。
   const { useApp } = await import('@/stores/appStore')

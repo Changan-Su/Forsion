@@ -29,6 +29,7 @@ export const VAULT_SYNC_CHANNELS = {
   dismissCard: 'vaultsync:dismissCard',
   /** 第 3 步 E3(契约 step34 §3.1):云端库清单 { refresh? } → LibrariesResult(读失败回 { error },不是空清单)。只读。 */
   libraries: 'vaultsync:libraries',
+  openOnline: 'vaultsync:openOnline',
   /** 第 4 步(契约 step34「实现期修订 · E4」):落盘对话框打开时调,只读。{ libraryId, parent } → DownloadCheckResult。 */
   downloadCheck: 'vaultsync:downloadCheck',
   /** 落盘:{ libraryId, root }(root 由宿主 vaultCreate 建好、登记进清单)→ DownloadResult;非空回 next:'preview'。 */
@@ -54,7 +55,7 @@ export type SyncDirection = 'both' | 'push' | 'pull'
 export type BindingReason =
   | 'non_default_vault' | 'no_backing_identity' | 'too_large_for_new_sync' | 'cross_namespace_rules' | 'double_engine'
   | 'root_missing' | 'root_renamed' | 'server_unsupported' | 'state_unreadable' | 'takeover_failed' | 'remote_same_root'
-  | 'remote_dir_in_use' | 'move_in_progress' | 'cloud_deleted'
+  | 'remote_dir_in_use' | 'move_in_progress' | 'cloud_deleted' | 'vault_moving' | 'vault_moved_duplicate'
 
 /** 云端这个库被删了(Extend #146,读到 410):这一条停着、本机文件都在。autoResume = 在蓬洲云回收站里恢复后自己接着跑(自己的库、没清理、不是分库撤销)。 */
 export interface CloudDeletedView { at: string; purgeAt: string | null; purging: boolean; purged: boolean; reverted: boolean; autoResume: boolean }

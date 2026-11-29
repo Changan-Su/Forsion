@@ -2,7 +2,7 @@
 name: forsion-extension-development
 description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。
 metadata:
-  version: 1.148.1
+  version: 1.149.0
   author: Forsion
   category: Forsion
 ---
@@ -395,6 +395,7 @@ Muse's Space no longer loads `main.js` (it stays on disk; do not edit it): the d
 The full API table and the per-topic contracts are in the reference files listed at the top; start from [references/contribution-points.md](references/contribution-points.md) for "which `ctx` entry does this" and [references/host-data-sources.md](references/host-data-sources.md) for "where does this surface read its data". The rules below are the ones people break most; each links to its full text.
 
 - **Same `ctx` for built-in and external plugins** (`pluginStore.makeContext`). Type contract: `desktop/frontend/src/amadeus/plugins/types.ts`; canonical prose: `docs/Function/生态内容制作指南.md` in the Forsion repo.
+- **Online vaults**: read `ctx.app.vaultKind ?? 'local'`. Online vaults expose a cloud root identity through `vaultRoot()`, and `hostPath()` returns `null`. Use vault-relative paths for files. Keep `importFromVault()` pending until the user opens a local vault. See [vault queries](references/vault-and-assets.md) and [plugin storage](references/plugin-storage.md).
 - **No open vault**: every vault-path method (`readFile`, `writeFile`, `listPages`, `searchVault`, `trash`, `stat` …) needs an open vault and each fails differently without one, mostly silently (`readFile` gives `null`). `vaultRoot()` is the only probe; `workFolder()` is not. The vault restores lazily, so wait for `vaultRoot()` before reading at view mount. Features unrelated to notes must not depend on these methods: use `ctx.loadData` / `ctx.saveData`, `ctx.storage`, `ctx.dashboard.mount` and your own DOM. Wrap start-up writes in try/catch. → [references/view-runtime-rules.md](references/view-runtime-rules.md)
 - **Only notes go in the vault (2026-11-26+)**: `ctx.app.workFolder()` is where the plugin saves notes for the user (opened from the file tree, files those notes embed, exports the user asked to save). Everything the plugin owns (drafts, caches, indexes, snapshots, renders, logs, bundled tools) goes in `ctx.storage`, outside the vault and needing none; only a few-KB index tied to the notes may stay a dot-file there. Self-check: after uninstalling, would the user still want it in the vault? Older hosts and web lack it: `ctx.storage?.…`. → [references/plugin-storage.md](references/plugin-storage.md)
 - **List sources re-read in `subscribe()`**: setup runs before the vault is open, so the first read is usually empty. → [references/more-host-apis.md](references/more-host-apis.md), [references/list-sources.md](references/list-sources.md)

@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 // 拖入 / 粘贴 / 上传的统一文件导入。三端多态:直接调 window.amadeus.saveAttachment/saveAsset
 // (本地磁盘 / 云端 HTTP / 移动 FS 各自实现),调用方不分本地云端。云端直写才预检单文件上限(随会员档位)。
 import { amadeus } from '@amadeus/api'
@@ -49,7 +50,8 @@ const notify = (text: string): void => useUiStore.getState().notify(text)
  *  web / 移动云端(cloudBridge 设了 amadeusCloudVaults):直连受限;移动本地(无该对象):不受限。 */
 function isCloudDirectWrite(): boolean {
   // amadeusCloudVaults 由 cloudBridge 经 cast 挂到 window(未在 Window 类型上声明),同 amadeusViews 取法。
-  return window.amadeusSync ? ps().vaultSide === 'cloud' : !!(window as { amadeusCloudVaults?: unknown }).amadeusCloudVaults
+  if (ps().onlineVault) return true
+  return vaultKindOf(ps()) === 'online' || vaultKindOf(ps()) === 'legacy-mirror'
 }
 
 /** 关预览的附件链接;含空格/括号的路径包 `<>`(名字里的 `[]` 去掉)。 */
