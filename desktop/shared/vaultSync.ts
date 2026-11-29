@@ -224,7 +224,9 @@ export function sameVaultRoot(a: string | null | undefined, b: string | null | u
   if (!a || !b) return false
   // A forward-slash prefix alone is ambiguous with a POSIX path starting with "//".
   const windowsAbsolute = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i
-  const windows = windowsAbsolute.test(a) || windowsAbsolute.test(b)
+  const aWindows = windowsAbsolute.test(a), bWindows = windowsAbsolute.test(b)
+  if (aWindows !== bWindows && !(aWindows ? b : a).startsWith('//')) return false
+  const windows = aWindows || bWindows
   const norm = (p: string): string => (windows ? p.replace(/\\/g, '/') : p).normalize('NFC').replace(/[\\/]+$/, '')
   const x = norm(a), y = norm(b)
   return x === y || x.toLowerCase() === y.toLowerCase()

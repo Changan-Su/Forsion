@@ -58,6 +58,11 @@ describe('only the old folder / entry sync is on (the reported machine)', () => 
     expect(sameVaultRoot('C:\\Work\\Notes', 'c:/work/notes/')).toBe(true)
   })
 
+  it('distinguishes an absolute drive root from a drive-relative path', () => {
+    expect(sameVaultRoot('C:/', 'C:')).toBe(false)
+    expect(sameVaultRoot('c:', 'C:\\')).toBe(false)
+  })
+
   it('prefers the exact status when Windows reports two spellings of one entry', () => {
     const entry = { ...entryVault, vaultRoot: 'C:/Work/Notes' }
     const alternate = 'C:\\Work\\Notes'
