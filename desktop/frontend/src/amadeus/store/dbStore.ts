@@ -200,9 +200,12 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
         : r.status === 'corrupt'
           ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: existing?.identity ?? newFileIdentity() }
           : { status: 'missing', path: null, data: null, identity: previous?.identity, ...(reason ? { reason } : {}) }
-      const scope = onlineScope(usePageStore.getState())
+      // Only resolve the online scope when an exact read can recover parked edits.
+      const scope = parkedOps.size > 0 && r.status === 'ok' && r.path === ref
+        ? onlineScope(usePageStore.getState())
+        : null
       const parked = scope ? parkedOps.get(scope) : undefined
-      const recovered = r.status === 'ok' && r.path === ref ? parked?.get(r.path) : undefined
+      const recovered = parked?.get(ref)
       if (entry.status === 'ok' && entry.identity && entry.data && recovered?.length && !pendingOps.has(entry.identity)) {
         entry.data = applyOps(entry.data, recovered)
         pendingOps.set(entry.identity, recovered)
