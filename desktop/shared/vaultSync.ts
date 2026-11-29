@@ -216,22 +216,18 @@ export const SYNC_RECORDS_IPC = {
 
 // ── 合成(纯函数,渲染层与单测共用)────────────────────────────────────────────
 
-/** 路径拼写不足以判断目录是否区分大小写。历史记录查询可以沿用原有的 POSIX 比较。 */
-export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined, { caseFoldPosix = false } = {}): boolean {
+/**
+ * 沿用主分支的比较规则。路径统一为 NFC，去掉末尾分隔符，比较时忽略大小写。Windows 兼容两种分隔符。
+ * 目前 Windows 大小写敏感目录中的 Notes 与 notes 会被视为同一个库。区分它们需要主进程提供目录身份。
+ */
+export function sameVaultRoot(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false
   // A forward-slash prefix alone is ambiguous with a POSIX path starting with "//".
   const windowsAbsolute = /^(?:[a-z]:[\\/]|\\\\[^\\/])/i
-  const aWindows = windowsAbsolute.test(a), bWindows = windowsAbsolute.test(b)
-  if (aWindows || bWindows) {
-    if ((!aWindows && !a.startsWith('//')) || (!bWindows && !b.startsWith('//'))) return false
-    const windowsRoot = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
-      .replace(/^(?:\/\/\?\/)?[a-z]:/i, (drive) => drive.toLowerCase())
-    return windowsRoot(a) === windowsRoot(b)
-  }
-  const posixRoot = (p: string) => caseFoldPosix
-    ? p.normalize('NFC').replace(/[\\/]+$/, '').toLowerCase()
-    : p.replace(/\/+$/, '')
-  return posixRoot(a) === posixRoot(b)
+  const windows = windowsAbsolute.test(a) || windowsAbsolute.test(b)
+  const norm = (p: string): string => (windows ? p.replace(/\\/g, '/') : p).normalize('NFC').replace(/[\\/]+$/, '')
+  const x = norm(a), y = norm(b)
+  return x === y || x.toLowerCase() === y.toLowerCase()
 }
 
 /** 这个 feed 算不算进 `vault` 那一行。 */

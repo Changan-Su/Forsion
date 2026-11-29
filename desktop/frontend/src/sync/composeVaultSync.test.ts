@@ -51,7 +51,11 @@ describe('only the old folder / entry sync is on (the reported machine)', () => 
     expect(sameVaultRoot('\\\\?\\C:\\Work\\Notes', '\\\\?\\c:\\Work\\Notes')).toBe(true)
     expect(sameVaultRoot('/notes/example\\drafts', '/notes/example/drafts')).toBe(false)
     expect(sameVaultRoot('//notes/example\\drafts', '//notes/example/drafts')).toBe(false)
-    expect(sameVaultRoot('//notes/Notes', '//notes/notes', { caseFoldPosix: true })).toBe(true)
+    expect(sameVaultRoot('//notes/Notes', '//notes/notes')).toBe(true)
+  })
+
+  it('treats Windows roots with different case and separators as the same vault', () => {
+    expect(sameVaultRoot('C:\\Work\\Notes', 'c:/work/notes/')).toBe(true)
   })
 
   it('prefers the exact status when Windows reports two spellings of one entry', () => {

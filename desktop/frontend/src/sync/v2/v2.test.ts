@@ -94,20 +94,21 @@ describe('v2 feed', () => {
   it.each([
     {
       name: 'a paused Windows binding and its old entry', bindingRoot: 'C:/Work/Notes', currentRoot: 'C:/Work/Notes',
-      oldRoot: 'C:\\Work\\Notes', reportedRoot: 'C:\\Work\\Notes', phase: 'paused', state: 'paused', ids: ['vault:b1'],
+      oldRoot: 'C:\\Work\\Notes', reportedRoot: 'C:\\Work\\Notes',
     },
     {
       name: 'a paused UNC binding reported by the old engine in another spelling', bindingRoot: '//server/share/Notes', currentRoot: '//server/share/Notes',
-      oldRoot: '//server/share\\Notes', reportedRoot: '\\\\server\\share\\Notes', phase: 'paused', state: 'paused', ids: ['vault:b1'],
+      oldRoot: '//server/share\\Notes', reportedRoot: '\\\\server\\share\\Notes',
     },
     {
-      name: 'another Windows directory with different case', bindingRoot: 'C:\\Work\\Notes', currentRoot: 'C:/Work/notes',
-      oldRoot: 'C:\\Work\\Notes', reportedRoot: null, phase: 'idle', state: 'off', ids: [],
+      name: 'a paused POSIX binding spelled with different case and Unicode normalization',
+      bindingRoot: '/Users/me/Caf\u00e9/Notes', currentRoot: '/users/me/cafe\u0301/notes/',
+      oldRoot: '/users/me/caf\u00e9/notes', reportedRoot: '/users/me/cafe\u0301/notes',
     },
-  ] as const)('does not dispatch sync for $name', async ({ bindingRoot, currentRoot, oldRoot, reportedRoot, phase, state, ids }) => {
-    const v2 = binding({ root: bindingRoot, status: { ...binding().status, phase } })
+  ])('does not dispatch sync for $name', async ({ bindingRoot, currentRoot, oldRoot, reportedRoot }) => {
+    const v2 = binding({ root: bindingRoot, status: { ...binding().status, phase: 'paused' } })
     const feeds = feedsOf({
-      legacy: reportedRoot ? { ['legacy:entry:' + reportedRoot]: legacyStatus(reportedRoot) } : {},
+      legacy: { ['legacy:entry:' + reportedRoot]: legacyStatus(reportedRoot) },
       content: null, remote: null, pinnedRoot: null,
       entryVaults: [{ vaultRoot: oldRoot, cloudName: 'Notes', entries: [{ path: 'A.md', kind: 'page' }] }],
       v2: { mode: 'full', bindings: [v2] },
@@ -121,28 +122,13 @@ describe('v2 feed', () => {
       await syncNow(view.feeds)
       expect(cloudInvoke.mock.calls.some(([channel]) => channel === CH.run)).toBe(false)
       expect(legacyRun).not.toHaveBeenCalled()
-      expect(view.state).toBe(state)
-      expect(view.feeds.map((feed) => feed.id)).toEqual(ids)
+      expect(view.state).toBe('paused')
+      expect(view.feeds.map((feed) => feed.id)).toEqual(['vault:b1'])
     } finally {
       vi.clearAllTimers()
       vi.useRealTimers()
       vi.unstubAllGlobals()
     }
-  })
-
-  it('keeps a separate POSIX registration when v2 owns a differently cased root', () => {
-    const oldRoot = '/vault/notes'
-    const v2 = binding({ root: '/vault/Notes', status: { ...binding().status, phase: 'paused' } })
-    const feeds = feedsOf({
-      legacy: { ['legacy:entry:' + oldRoot]: legacyStatus(oldRoot) },
-      content: null, remote: null, pinnedRoot: null,
-      entryVaults: [{ vaultRoot: oldRoot, cloudName: 'Notes', entries: [{ path: 'A.md', kind: 'page' }] }],
-      v2: { mode: 'full', bindings: [v2] },
-    })
-    expect(composeVaultSync(feeds, { root: oldRoot, side: 'local' }, 10_000).feeds.map((feed) => feed.id))
-      .toEqual(['legacy:entry:' + oldRoot])
-    expect(composeVaultSync(feeds, { root: v2.root, side: 'local' }, 10_000).feeds.map((feed) => feed.id))
-      .toEqual(['vault:b1'])
   })
 })
 

@@ -165,7 +165,7 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
       let out = prune(records, now())
       if (o.since !== undefined) out = out.filter((r) => r.finishedAt >= o.since!)
       if (o.feeds) { const want = new Set(o.feeds); out = out.filter((r) => want.has(r.feed)) }
-      if (o.vault) out = out.filter((r) => r.vault === null || sameVaultRoot(r.vault, o.vault, { caseFoldPosix: true }))
+      if (o.vault) out = out.filter((r) => r.vault === null || sameVaultRoot(r.vault, o.vault!))
       out = out.slice().sort((a, b) => b.finishedAt - a.finishedAt)
       return o.limit ? out.slice(0, o.limit) : out
     },
