@@ -11,7 +11,7 @@ import { windowKind } from '../../windowKind'
 import { ensureVaultSyncSubscribed, useVaultSyncRaw } from '../vaultSyncStore'
 import { vaultSync } from './client'
 import { downloadSettled, verifyOnlineLanding, type CheckResult } from './download'
-import type { VaultSyncStatus } from './types'
+import type { BindingView, VaultSyncStatus } from './types'
 
 type LandingBinding = VaultSyncStatus['bindings'][number]
 type Attempt = { ref: OnlineVaultRef; id: string; root: string }
@@ -19,6 +19,9 @@ type Progress = Attempt & { checking: boolean; result?: CheckResult }
 export const useOnlineLanding = create<{ progress: Progress | null }>(() => ({ progress: null }))
 const getProgress = () => useOnlineLanding.getState().progress
 const setProgress = (progress: Progress | null) => useOnlineLanding.setState({ progress })
+const ROUND_POLL_MS = 1_000
+const ROUND_WAIT_MS = 120_000 // Use the step34 P-20 verification ceiling for the round wait.
+const MAX_ROUND_REQUESTS = 2
 
 const matches = (binding: LandingBinding, ref: OnlineVaultRef): boolean =>
   binding.target.kind === 'penzor' && binding.target.vaultId === ref.vaultId && binding.target.prefix === ref.prefix &&
@@ -26,6 +29,41 @@ const matches = (binding: LandingBinding, ref: OnlineVaultRef): boolean =>
 
 function sameAttempt(a: Attempt | null, b: Attempt): boolean {
   return !!a && a.ref === b.ref && a.id === b.id && a.root === b.root
+}
+
+async function waitForLandingRound(
+  sealedAt: number,
+  readBinding: () => Promise<BindingView | undefined>,
+  requestRound: () => Promise<boolean>,
+): Promise<BindingView | undefined> {
+  let expired = false
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  let nextPoll: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<undefined>((resolve) => {
+    deadline = setTimeout(() => { expired = true; resolve(undefined) }, ROUND_WAIT_MS)
+  })
+  const poll = async () => {
+    let requests = 0
+    while (!expired) {
+      const binding = await readBinding()
+      if (expired || !binding) return
+      const settle = downloadSettled(binding, sealedAt)
+      const awaitingRound = settle === 'round_before_seal' || (settle === 'no_round' && binding.lastRound === null)
+      if (!awaitingRound) return binding
+      // Extend acknowledges vaultsync:run immediately. A request that reaches a busy engine
+      // can join its current round without starting another. Poll lastRound even after an idle reply.
+      const phase = binding.status.phase
+      if (requests < MAX_ROUND_REQUESTS && (phase === 'idle' || phase === 'error')) {
+        requests++
+        if (!(await requestRound())) return
+      }
+      if (!expired) await new Promise<void>((resolve) => { nextPoll = setTimeout(resolve, ROUND_POLL_MS) })
+    }
+  }
+  try { return await Promise.race([timeout, poll()]) } finally {
+    clearTimeout(deadline)
+    clearTimeout(nextPoll)
+  }
 }
 
 async function checkLanding(attempt: Attempt): Promise<void> {
@@ -37,6 +75,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
   const ref = attempt.ref
   const current = () => sameAttempt(getProgress(), attempt) && usePageStore.getState().onlineVault === ref
   const readBinding = async () => {
+    if (!current()) return
     const data = await vaultSync.get()
     if (!current() || !data.ok || data.value.mode !== 'full') return undefined
     return data.value.bindings.find((b) => b.id === attempt.id && b.root === attempt.root && matches(b, ref))
@@ -55,15 +94,11 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     if (!seal || !current()) return
     const sealed = seal
     result = { ...result, hidden: sealed.hidden }
-    const runRound = async () => {
-      if (!current() || !(await vaultSync.run(attempt.id)).ok) return
+    const after = await waitForLandingRound(sealed.sealedAt, async () => {
       const binding = await readBinding()
       if (binding && binding.generation === first.generation) return binding
-    }
-    let after = await runRound()
-    // A manual request can join a round already in flight when the seal closed.
-    if (after && downloadSettled(after, sealed.sealedAt) === 'round_before_seal') after = await runRound()
-    if (!after) return
+    }, async () => current() && (await vaultSync.run(attempt.id)).ok)
+    if (!after || !current()) return
     result = await verifyOnlineLanding(after, sealed, async (path) => (await local.vaultFileHashes!(attempt.root, [path]))[0] ?? null)
     if (!result.ready) return
     // Recheck the exact round and binding after hashing, before entering the G4 switch queue.
