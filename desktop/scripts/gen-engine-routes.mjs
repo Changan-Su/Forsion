@@ -48,6 +48,7 @@ const D = 'deny-remote'
 export const CLASSIFICATION = {
   // ── 应用级 ──
   'GET /health': [A, 'unauthenticated liveness probe'],
+  'POST /agent/amadeus/cutover/:action': [D, 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)'],
 
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
