@@ -360,5 +360,6 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/workspace/list', access: 'allow', src: 'routes/workspace.ts', why: 'session workspace listing' },
   { method: 'GET', path: '/agent/workspace/read', access: 'allow', src: 'routes/workspace.ts', why: 'session workspace read' },
   { method: 'POST', path: '/agent/workspace/upload', access: 'allow', src: 'routes/workspace.ts', why: 'attachments from the remote device (design §6.6)' },
+  { method: 'POST', path: '/agent/amadeus/cutover/:action', access: 'deny-remote', src: 'standalone/main.ts', why: 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)' },
   { method: 'GET', path: '/health', access: 'allow', delegatedAdmin: true, src: 'standalone/main.ts', why: 'unauthenticated liveness probe' },
 ]
