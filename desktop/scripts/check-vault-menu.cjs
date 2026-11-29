@@ -224,6 +224,158 @@ async function waitForCutoverMenu(app, win) {
   await win.locator(CUTOVER_READY).waitFor({ timeout: 30_000 })
 }
 
+function installVaultMenuFixture(app, options) {
+  return app.evaluate(
+    ({ ipcMain, BrowserWindow }, { notes, work, reading, accountNamespace, cutover }) => {
+      const cloud = { id: 'cloud-notes', vaultId: 'cloud-notes', name: 'Notes', kind: 'own', prefix: 'Amadeus/', files: 312, bytes: 1_800_000_000, devices: [{ deviceId: 'desk-a', name: 'Desk A' }] }
+      const bound = { id: 'cloud-work', vaultId: 'cloud-work', name: '工作', kind: 'own', prefix: 'Amadeus/', files: 8, bytes: 8000, devices: [] }
+      const sameName = { id: 'cloud-reading', vaultId: 'cloud-reading', name: 'Reading', kind: 'own', prefix: 'Amadeus/', files: 4, bytes: 9000, devices: [] }
+      const fallback = { id: 'default', vaultId: 'default', name: 'My Vault', kind: 'default', prefix: 'Amadeus/', files: 50, bytes: 5000, devices: [] }
+      const binding = {
+        id: 'work-binding', root: work, name: '工作', role: 'primary', enabled: true, state: 'active', paused: false,
+        target: { kind: 'penzor', vaultId: bound.id, vaultName: bound.name, placement: 'own', prefix: bound.prefix },
+        scope: { mode: 'all' }, status: { pendingChanges: 2, deletesPending: 0, failures: 0, held: 1 },
+      }
+      const status = { version: 2, mode: 'full', device: { id: 'desk-b', name: 'Desk B' }, bindings: [binding] }
+      const data = {
+        ...status, cadence: { kind: 'manual' }, localVaults: [{ root: notes, name: 'Amadeus' }, { root: work, name: '工作' },
+          ...(reading ? [{ root: reading, name: 'Reading', libraryId: sameName.id }] : [])],
+        cloudVaults: null, serverCaps: { vaults: true, realMove: false }, sealed: { agents: true, plugins: true }, takeover: [], recoveryCount: 0,
+      }
+      const fixture = globalThis.__vaultMenuLanding = { status, data, cloud, binding, allowStop: false, receipt: null, runCount: 0 }
+      let reportedOnline = false
+      ipcMain.on('amadeus:online-capable', () => { reportedOnline = true })
+      const replies = {
+        'vaultsync:get': () => ({ ...data, onlineCapable: reportedOnline }),
+        'vaultsync:status': () => ({ mode: status.mode, bindings: status.bindings.map(({ generation, ...row }) => row) }),
+        'vaultsync:libraries': () => ({ list: { libraries: [cloud, bound, sameName, fallback], generatedAt: new Date().toISOString() }, fetchedAt: Date.now(), stale: false }),
+        'vaultsync:resolveName': () => ({ candidates: [] }),
+        'vaultsync:downloadCheck': ({ parent }) => ({ ok: true, root: parent + '/Notes', name: 'Notes', kind: 'own', files: cloud.files, bytes: cloud.bytes, freeBytes: 46_000_000_000, state: 'new' }),
+        'vaultsync:download': () => ({ ok: true, bindingId: 'downloaded-notes' }),
+        'vaultsync:create': () => ({ ok: false, error: 'offline' }),
+        'vaultsync:unbind': ({ bindingId }) => {
+          if (!fixture.allowStop) return { ok: false, error: 'pending', pending: 2, held: 1, failures: 0 }
+          const found = status.bindings.findIndex((b) => b.id === bindingId)
+          if (found < 0) return { ok: false, error: 'binding_not_found' }
+          const [removed] = status.bindings.splice(found, 1)
+          return { root: removed.root }
+        },
+        'vaultsync:run': ({ bindingId } = {}) => {
+          if (bindingId !== 'downloaded-notes') return
+          const selected = status.bindings.find((b) => b.id === bindingId)
+          if (!selected || selected.status.phase !== 'idle') return
+          selected.status.phase = 'checking'
+          // Extend acknowledges the request before recording the completed round.
+          setTimeout(() => {
+            const at = Date.now()
+            selected.lastRound = { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 }
+            selected.status.phase = 'idle'
+            selected.status.lastSyncAt = at
+            fixture.runCount++
+          }, 5)
+        },
+      }
+      const generation = 'fixture.1'
+      const libraries = [cloud, bound, sameName, fallback]
+      const relay = {
+        'cloudvault:fetch': (_event, method, requestPath, init) => {
+          // Extend src/desktop/cloudVault/relay.ts clientOf accepts an omitted or valid client id.
+          if (init?.client !== undefined && (typeof init.client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(init.client) || /^desk-/i.test(init.client) || init.client.toLowerCase() === 'agent')) {
+            return { status: 0, json: null, headers: {}, accountGeneration: generation, error: 'bad_client' }
+          }
+          if (method !== 'GET' && init.accountGeneration !== generation) return { status: 409, json: { code: 'ACCOUNT_CHANGED' }, headers: {}, accountGeneration: generation }
+          const note = { id: 'page1', path: 'Welcome.md', kind: 'page', content: '# Online fixture\n', seq: 1, hash: 'fixture' }
+          const body = requestPath === '/amadeus/libraries' ? { libraries }
+            : requestPath.endsWith('/tree') ? { pages: [note.path], folders: [], files: [], seq: 1 }
+            : requestPath.endsWith('/file') && init?.query?.path === note.path ? note : null
+          return { status: body ? 200 : 404, json: body, headers: {}, accountGeneration: generation }
+        },
+        'cloudvault:upload': () => ({ status: 200, json: {}, headers: {}, accountGeneration: generation }),
+        'cloudvault:asset-url': () => ({ ok: true, url: 'https://example.invalid/api/amadeus/vaults/cloud-notes/asset?ref=Amadeus&at=fixture', expiresAt: Date.now() + 60_000, accountGeneration: generation }),
+        'cloudvault:events:open': () => ({ ok: true, state: 'open', subscriptionId: 'fixture-sub', accountGeneration: generation }),
+        'cloudvault:events:close': () => ({ ok: true }),
+      }
+      ipcMain.removeAllListeners('cloud:present')
+      ipcMain.on('cloud:present', (e) => { e.returnValue = ['auth:status', 'vaultsync:openOnline', ...Object.keys(replies), ...Object.keys(relay)] })
+      for (const [channel, handler] of Object.entries(relay)) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, handler)
+      }
+      const setChannel = 'amadeus:active-vault:set'
+      const setActive = ipcMain._invokeHandlers.get(setChannel)
+      const opens = new Map()
+      ipcMain._invokeHandlers.set(setChannel, async (event, ref, id) => {
+        const finish = opens.get(id)
+        try {
+          const result = await setActive(event, ref, id)
+          finish?.({ ok: true })
+          return result
+        } catch (error) {
+          finish?.({ ok: false, error: 'switch_failed' })
+          throw error
+        }
+      })
+      const sealChannel = 'amadeus:landing-seal'
+      const sealLanding = ipcMain._invokeHandlers.get(sealChannel)
+      ipcMain._invokeHandlers.set(sealChannel, async (event, ref) => {
+        const sealed = await sealLanding(event, ref)
+        return sealed && fixture.receipt ? { ...sealed, receipts: [fixture.receipt] } : sealed
+      })
+      if (cutover) {
+        // Binding replies in this harness are fixtures. The true Extend handler captured by the
+        // host is covered by the guard unit cases; this adapter substitutes only the binding decision.
+        const localSwitch = ipcMain._invokeHandlers.get('vaults:switch')
+        ipcMain._invokeHandlers.set('vaults:switch', (event, root, proof) => {
+          if (!proof) return localSwitch(event, root)
+          const target = status.bindings.find((b) => b.id === proof.binding?.id)
+          if (!target || target.root !== root || target.root !== proof.binding.root ||
+            target.generation !== proof.binding.generation || target.target.vaultId !== proof.ref?.vaultId) throw new Error('vault-scope-changed')
+          return localSwitch(event, root)
+        })
+      }
+      ipcMain.removeHandler('vaultsync:openOnline')
+      ipcMain.handle('vaultsync:openOnline', (_event, { libraryId }) => {
+        const chosen = libraries.find((lib) => lib.id === libraryId)
+        if (!reportedOnline || !chosen) return { ok: false, error: 'renderer_unsupported' }
+        const target = BrowserWindow.getAllWindows().find((w) => !new URL(w.webContents.getURL()).searchParams.has('window'))
+        if (!target) return { ok: false, error: 'no_main_window' }
+        const requestId = 'fixture-open-' + Math.random()
+        return new Promise((resolve) => {
+          const timeout = setTimeout(() => {
+            opens.delete(requestId)
+            resolve({ ok: false, error: 'switch_timeout' })
+          }, 5000)
+          opens.set(requestId, (result) => { clearTimeout(timeout); opens.delete(requestId); resolve(result) })
+          target.webContents.send('amadeus:open-online', {
+            requestId, ref: { kind: 'online', account: accountNamespace, libraryId, vaultId: chosen.vaultId, prefix: chosen.prefix, name: chosen.name },
+          })
+        })
+      })
+      ipcMain.removeHandler('auth:status')
+      ipcMain.handle('auth:status', () => ({ loggedIn: true, accountId: 'fixture', cloudUrl: 'http://127.0.0.1:1', username: 'fixture' }))
+      for (const [channel, reply] of Object.entries(replies)) {
+        ipcMain.removeHandler(channel)
+        ipcMain.handle(channel, async (_event, arg) => ({ ok: true, value: await reply(arg) }))
+      }
+    }, options,
+  )
+}
+
+function seedCutoverBinding(_electron, { downloaded, digest }) {
+  const f = globalThis.__vaultMenuLanding
+  const at = Date.now()
+  const bindingId = 'downloaded-notes'
+  f.receipt = { path: 'Welcome.md', fileId: 'fixture-file', seq: 2, hash: digest }
+  f.status.bindings.push({
+    id: bindingId, root: downloaded, name: f.cloud.name, generation: 1,
+    enabled: true, paused: false, role: 'primary', state: 'active', scope: { mode: 'all' },
+    target: { kind: 'penzor', vaultId: f.cloud.vaultId, vaultName: null, placement: 'own', prefix: f.cloud.prefix },
+    status: { phase: 'idle', lastSyncAt: at, held: 0, pendingChanges: 0, deletesPending: 0, failures: 0 },
+    lastRound: { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 },
+  })
+  f.data.localVaults.push({ root: downloaded, name: f.cloud.name, bindingId, libraryId: f.cloud.id })
+}
+
 async function walkthrough(cutover) {
   console.log(cutover ? '— F5 前置:本机智库与云端代发夹具' : '— 菜单走查:老配置起步')
   const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-vaultmenu-')))
@@ -319,134 +471,7 @@ async function walkthrough(cutover) {
     fs.mkdirSync(path.join(workspace, 'Vaults'), { recursive: true })
     const reading = cutover ? null : await win.evaluate(() => window.amadeus.vaultCreate({ name: 'Reading', existing: 'refuse' }))
     if (!cutover) await win.evaluate(() => localStorage.setItem('forsion.sync.decided.fixture', '1'))
-    await app.evaluate(({ ipcMain, BrowserWindow }, { notes, work, reading, accountNamespace, cutover }) => {
-      const cloud = { id: 'cloud-notes', vaultId: 'cloud-notes', name: 'Notes', kind: 'own', prefix: 'Amadeus/', files: 312, bytes: 1_800_000_000, devices: [{ deviceId: 'desk-a', name: 'Desk A' }] }
-      const bound = { id: 'cloud-work', vaultId: 'cloud-work', name: '工作', kind: 'own', prefix: 'Amadeus/', files: 8, bytes: 8000, devices: [] }
-      const sameName = { id: 'cloud-reading', vaultId: 'cloud-reading', name: 'Reading', kind: 'own', prefix: 'Amadeus/', files: 4, bytes: 9000, devices: [] }
-      const fallback = { id: 'default', vaultId: 'default', name: 'My Vault', kind: 'default', prefix: 'Amadeus/', files: 50, bytes: 5000, devices: [] }
-      const binding = {
-        id: 'work-binding', root: work, name: '工作', role: 'primary', enabled: true, state: 'active', paused: false,
-        target: { kind: 'penzor', vaultId: bound.id, vaultName: bound.name, placement: 'own', prefix: bound.prefix },
-        scope: { mode: 'all' }, status: { pendingChanges: 2, deletesPending: 0, failures: 0, held: 1 },
-      }
-      const status = { version: 2, mode: 'full', device: { id: 'desk-b', name: 'Desk B' }, bindings: [binding] }
-      const data = {
-        ...status, cadence: { kind: 'manual' }, localVaults: [{ root: notes, name: 'Amadeus' }, { root: work, name: '工作' },
-          ...(reading ? [{ root: reading, name: 'Reading', libraryId: sameName.id }] : [])],
-        cloudVaults: null, serverCaps: { vaults: true, realMove: false }, sealed: { agents: true, plugins: true }, takeover: [], recoveryCount: 0,
-      }
-      const fixture = globalThis.__vaultMenuLanding = { status, data, cloud, binding, allowStop: false, receipt: null, runCount: 0 }
-      let reportedOnline = false
-      ipcMain.on('amadeus:online-capable', () => { reportedOnline = true })
-      const replies = {
-        'vaultsync:get': () => ({ ...data, onlineCapable: reportedOnline }),
-        'vaultsync:status': () => status,
-        'vaultsync:libraries': () => ({ list: { libraries: [cloud, bound, sameName, fallback], generatedAt: new Date().toISOString() }, fetchedAt: Date.now(), stale: false }),
-        'vaultsync:resolveName': () => ({ candidates: [] }),
-        'vaultsync:downloadCheck': ({ parent }) => ({ ok: true, root: parent + '/Notes', name: 'Notes', kind: 'own', files: cloud.files, bytes: cloud.bytes, freeBytes: 46_000_000_000, state: 'new' }),
-        'vaultsync:download': () => ({ ok: true, bindingId: 'downloaded-notes' }),
-        'vaultsync:create': () => ({ ok: false, error: 'offline' }),
-        'vaultsync:unbind': ({ bindingId }) => {
-          if (!fixture.allowStop) return { ok: false, error: 'pending', pending: 2, held: 1, failures: 0 }
-          const found = status.bindings.findIndex((b) => b.id === bindingId)
-          if (found < 0) return { ok: false, error: 'binding_not_found' }
-          const [removed] = status.bindings.splice(found, 1)
-          return { root: removed.root }
-        },
-        'vaultsync:run': async ({ bindingId }) => {
-          if (bindingId !== 'downloaded-notes') return null
-          const selected = status.bindings.find((b) => b.id === bindingId)
-          if (!selected) return null
-          await new Promise((resolve) => setTimeout(resolve, 5))
-          const at = Date.now()
-          selected.lastRound = { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 }
-          fixture.runCount++
-          return null
-        },
-      }
-      const generation = 'fixture.1'
-      const libraries = [cloud, bound, sameName, fallback]
-      const relay = {
-        'cloudvault:fetch': (_event, method, requestPath, init) => {
-          // Extend src/desktop/cloudVault/relay.ts clientOf accepts an omitted or valid client id.
-          if (init?.client !== undefined && (typeof init.client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(init.client) || /^desk-/i.test(init.client) || init.client.toLowerCase() === 'agent')) {
-            return { status: 0, json: null, headers: {}, accountGeneration: generation, error: 'bad_client' }
-          }
-          if (method !== 'GET' && init.accountGeneration !== generation) return { status: 409, json: { code: 'ACCOUNT_CHANGED' }, headers: {}, accountGeneration: generation }
-          const note = { id: 'page1', path: 'Welcome.md', kind: 'page', content: '# Online fixture\n', seq: 1, hash: 'fixture' }
-          const body = requestPath === '/amadeus/libraries' ? { libraries }
-            : requestPath.endsWith('/tree') ? { pages: [note.path], folders: [], files: [], seq: 1 }
-            : requestPath.endsWith('/file') && init?.query?.path === note.path ? note : null
-          return { status: body ? 200 : 404, json: body, headers: {}, accountGeneration: generation }
-        },
-        'cloudvault:upload': () => ({ status: 200, json: {}, headers: {}, accountGeneration: generation }),
-        'cloudvault:asset-url': () => ({ ok: true, url: 'https://example.invalid/api/amadeus/vaults/cloud-notes/asset?ref=Amadeus&at=fixture', expiresAt: Date.now() + 60_000, accountGeneration: generation }),
-        'cloudvault:events:open': () => ({ ok: true, state: 'open', subscriptionId: 'fixture-sub', accountGeneration: generation }),
-        'cloudvault:events:close': () => ({ ok: true }),
-      }
-      ipcMain.removeAllListeners('cloud:present')
-      ipcMain.on('cloud:present', (e) => { e.returnValue = ['auth:status', 'vaultsync:openOnline', ...Object.keys(replies), ...Object.keys(relay)] })
-      for (const [channel, handler] of Object.entries(relay)) {
-        ipcMain.removeHandler(channel)
-        ipcMain.handle(channel, handler)
-      }
-      const setChannel = 'amadeus:active-vault:set'
-      const setActive = ipcMain._invokeHandlers.get(setChannel)
-      const opens = new Map()
-      ipcMain._invokeHandlers.set(setChannel, async (event, ref, id) => {
-        const finish = opens.get(id)
-        try {
-          const result = await setActive(event, ref, id)
-          finish?.({ ok: true })
-          return result
-        } catch (error) {
-          finish?.({ ok: false, error: 'switch_failed' })
-          throw error
-        }
-      })
-      const sealChannel = 'amadeus:landing-seal'
-      const sealLanding = ipcMain._invokeHandlers.get(sealChannel)
-      ipcMain._invokeHandlers.set(sealChannel, async (event, ref) => {
-        const sealed = await sealLanding(event, ref)
-        return sealed && fixture.receipt ? { ...sealed, receipts: [fixture.receipt] } : sealed
-      })
-      if (cutover) {
-        // Binding replies in this harness are fixtures. The true Extend handler captured by the
-        // host is covered by the guard unit cases; this adapter substitutes only the binding decision.
-        const localSwitch = ipcMain._invokeHandlers.get('vaults:switch')
-        ipcMain._invokeHandlers.set('vaults:switch', (event, root, proof) => {
-          if (!proof) return localSwitch(event, root)
-          const target = status.bindings.find((b) => b.id === proof.binding?.id)
-          if (!target || target.root !== root || target.root !== proof.binding.root ||
-            target.generation !== proof.binding.generation || target.target.vaultId !== proof.ref?.vaultId) throw new Error('vault-scope-changed')
-          return localSwitch(event, root)
-        })
-      }
-      ipcMain.removeHandler('vaultsync:openOnline')
-      ipcMain.handle('vaultsync:openOnline', (_event, { libraryId }) => {
-        const chosen = libraries.find((lib) => lib.id === libraryId)
-        if (!reportedOnline || !chosen) return { ok: false, error: 'renderer_unsupported' }
-        const target = BrowserWindow.getAllWindows().find((w) => !new URL(w.webContents.getURL()).searchParams.has('window'))
-        if (!target) return { ok: false, error: 'no_main_window' }
-        const requestId = 'fixture-open-' + Math.random()
-        return new Promise((resolve) => {
-          const timeout = setTimeout(() => {
-            opens.delete(requestId)
-            resolve({ ok: false, error: 'switch_timeout' })
-          }, 5000)
-          opens.set(requestId, (result) => { clearTimeout(timeout); opens.delete(requestId); resolve(result) })
-          target.webContents.send('amadeus:open-online', {
-            requestId, ref: { kind: 'online', account: accountNamespace, libraryId, vaultId: chosen.vaultId, prefix: chosen.prefix, name: chosen.name },
-          })
-        })
-      })
-      ipcMain.removeHandler('auth:status')
-      ipcMain.handle('auth:status', () => ({ loggedIn: true, accountId: 'fixture', cloudUrl: 'http://127.0.0.1:1', username: 'fixture' }))
-      for (const [channel, reply] of Object.entries(replies)) {
-        ipcMain.removeHandler(channel)
-        ipcMain.handle(channel, async (_event, arg) => ({ ok: true, value: await reply(arg) }))
-      }
-    }, { notes: A, work: B, reading: reading?.root, cutover, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
+    await installVaultMenuFixture(app, { notes: A, work: B, reading: reading?.root, cutover, accountNamespace: require('node:crypto').createHash('sha256').update('http://127.0.0.1:1::vault-menu-fixture').digest('hex') })
     const fixtureToken = 'header.' + Buffer.from(JSON.stringify({ userId: 'vault-menu-fixture' })).toString('base64url') + '.signature'
     put(path.join(home, 'auth.json'), { cloudUrl: 'http://127.0.0.1:1', token: fixtureToken })
     await win.reload({ waitUntil: 'domcontentloaded' })
@@ -472,16 +497,7 @@ async function walkthrough(cutover) {
       const digest = require('node:crypto').createHash('sha256').update(changed).digest('hex')
       const file = path.join(downloaded, 'Welcome.md')
       put(file, '# Older on-disk content\n')
-      await app.evaluate((_electron, { downloaded, digest }) => {
-        const f = globalThis.__vaultMenuLanding
-        const at = Date.now()
-        f.receipt = { path: 'Welcome.md', fileId: 'fixture-file', seq: 2, hash: digest }
-        f.status.bindings.push({
-          ...f.binding, id: 'downloaded-notes', root: downloaded, name: 'Notes', generation: 1,
-          target: { ...f.binding.target, vaultId: f.cloud.vaultId }, status: { ...f.binding.status, held: 0, pendingChanges: 0 },
-          lastRound: { startedAt: at, endedAt: at, completed: true, failures: 0, skipped: 0, held: 0 },
-        })
-      }, { downloaded, digest })
+      await app.evaluate(seedCutoverBinding, { downloaded, digest })
       await win.evaluate(async (root) => {
         await window.amadeus.onlineLandingTrack({ libraryId: 'cloud-notes', bindingId: 'downloaded-notes', root })
         window.dispatchEvent(new Event('focus'))
@@ -658,6 +674,63 @@ if (selfCheck) {
     })
     assert.ok(waitedForMenu, 'cutover must wait for the visible menu after startup')
     console.log('ok   vault-menu cutover onboarding assertions')
+
+    const handlers = new Map()
+    const ipcMain = {
+      _invokeHandlers: handlers,
+      handle: (channel, fn) => handlers.set(channel, fn),
+      removeHandler: (channel) => handlers.delete(channel),
+      on() {}, removeAllListeners() {},
+    }
+    let now = 100
+    const timers = []
+    const context = { electron: { ipcMain }, Date: { now: () => now }, setTimeout: (fn, ms) => timers.push({ fn, ms }) }
+    const fixtureApp = { evaluate(fn, input) {
+      context.input = input
+      return runInNewContext(`(${fn})(electron, input)`, context)
+    } }
+    const downloaded = '/workspace/Notes'
+    const bindingId = 'downloaded-notes'
+    await installVaultMenuFixture(fixtureApp, { notes: '/workspace/Amadeus', work: '/workspace/Work', cutover: true })
+    await fixtureApp.evaluate(seedCutoverBinding, { downloaded, digest: 'a'.repeat(64) })
+    const invoke = async (channel, arg) => structuredClone(await handlers.get(channel)({}, arg))
+    const readBinding = async () => {
+      const { value: get } = await invoke('vaultsync:get')
+      const { value: status } = await invoke('vaultsync:status')
+      const binding = get.bindings.find((row) => row.id === bindingId)
+      const { generation, ...statusBinding } = binding
+      assert.equal(generation, 1)
+      assert.deepEqual(status.bindings.find((row) => row.id === bindingId), statusBinding)
+      return binding
+    }
+    assert.deepEqual(await readBinding(), {
+      id: bindingId, root: downloaded, name: 'Notes', generation: 1,
+      enabled: true, paused: false, role: 'primary', state: 'active', scope: { mode: 'all' },
+      target: { kind: 'penzor', vaultId: 'cloud-notes', vaultName: null, placement: 'own', prefix: 'Amadeus/' },
+      status: { phase: 'idle', lastSyncAt: 100, held: 0, pendingChanges: 0, deletesPending: 0, failures: 0 },
+      lastRound: { startedAt: 100, endedAt: 100, completed: true, failures: 0, skipped: 0, held: 0 },
+    })
+    assert.deepEqual((await invoke('vaultsync:get')).value.localVaults.find((row) => row.root === downloaded),
+      { root: downloaded, name: 'Notes', bindingId, libraryId: 'cloud-notes' })
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const lastRound = (await readBinding()).lastRound
+      const sealedAt = ++now
+      assert.deepEqual(await invoke('vaultsync:run', { bindingId }), { ok: true, value: undefined })
+      const running = await readBinding()
+      assert.equal(running.status.phase, 'checking')
+      assert.deepEqual(running.lastRound, lastRound)
+      assert.equal(timers.length, 1)
+      const { fn, ms } = timers.shift()
+      now += ms
+      fn()
+      const completed = await readBinding()
+      assert.equal(completed.status.phase, 'idle')
+      assert.equal(completed.status.lastSyncAt, now)
+      assert.ok(completed.lastRound.startedAt > sealedAt)
+      assert.deepEqual(completed.lastRound, { startedAt: now, endedAt: now, completed: true, failures: 0, skipped: 0, held: 0 })
+    }
+    assert.equal(context.__vaultMenuLanding.runCount, 2)
+    console.log('ok   vault-menu cutover binding assertions (2 rounds)')
 
     for (const splash of ['visible', 'hidden', 'absent']) {
       let dismissSplash
