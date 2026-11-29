@@ -1,9 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { amadeusSealRoute } from './amadeusSealRoute.js';
 
-const state = vi.hoisted(() => ({ work: undefined as any, auth: vi.fn() }));
+const state = vi.hoisted(() => ({ work: undefined as any, auth: vi.fn(), sandbox: true }));
 vi.mock('../core/http.js', () => ({ authMiddleware: state.auth }));
 vi.mock('../services/amadeusWorkLifecycle.js', () => ({ amadeusWorkLifecycle: () => state.work, VAULT_SEAL_MAX_LEASE_MS: 60_000 }));
+vi.mock('../sandbox/hostSandbox.js', () => ({ hostSandboxBackend: () => ({ available: state.sandbox }) }));
 
 const ref = { kind: 'online', account: 'a'.repeat(64), name: 'Notes', vaultId: 'notes', libraryId: 'notes', prefix: 'Amadeus/' };
 const id = 'fixture-lease';
@@ -18,7 +19,7 @@ async function invoke(action: string, values = {}, headers = {}, address = '127.
   return { req, res };
 }
 
-afterEach(() => { vi.unstubAllEnvs(); state.work = undefined; });
+afterEach(() => { vi.unstubAllEnvs(); state.work = undefined; state.sandbox = true; });
 
 it('requires the existing bearer middleware and rejects remote calls without acquiring a lease', async () => {
   expect(amadeusSealRoute[0]).toBe(state.auth);
@@ -48,5 +49,15 @@ it('validates deferred deadlines and scopes before handing the request to the li
   expect(state.work.renew).toHaveBeenCalledExactlyOnceWith(ref, id, renew.req.body.expiresAt);
   expect(renew.res.json).toHaveBeenCalledWith({ ok: true });
   expect((await invoke('unseal')).res.json).toHaveBeenCalledWith({ ok: true });
-  expect(state.work.unseal).toHaveBeenCalledExactlyOnceWith(ref, id);
+  expect(state.work.unseal).toHaveBeenCalledExactlyOnceWith(ref, id, 'cancelled');
+  expect((await invoke('unseal', { outcome: 'committed' })).res.json).toHaveBeenCalledWith({ ok: true });
+  expect(state.work.unseal).toHaveBeenLastCalledWith(ref, id, 'committed');
+  expect((await invoke('unseal', { outcome: 'unknown' })).res.sendStatus).toHaveBeenCalledWith(400);
+});
+
+it('G4c review 8 keeps the library online if host commands cannot be sandboxed', async () => {
+  state.sandbox = false;
+  state.work = { seal: vi.fn(async () => ({ state: 'sealed', receipts: [], uncertain: [] })) };
+  expect((await invoke('seal')).res.json).toHaveBeenCalledWith({ state: 'unsupported' });
+  expect(state.work.seal).not.toHaveBeenCalled();
 });

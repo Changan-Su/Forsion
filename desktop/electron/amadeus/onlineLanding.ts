@@ -23,11 +23,14 @@ type Seal = {
   cancel(): void
   sealed: boolean
   drained: boolean
+  committed?: boolean
+  tracked?: TrackedDownload
   releasing?: Promise<void>
   engine?: OnlineLandingEngineLease
   renewTimer?: ReturnType<typeof setInterval>
   cutoverTimer?: ReturnType<typeof setTimeout>
 }
+type TrackedDownload = OnlineLandingDownload & { ref: OnlineVaultRef; instance: object | null }
 
 const within = (path: string, prefix: string): boolean => path === prefix.slice(0, -1) || path.startsWith(prefix)
 const touches = (path: string, prefix: string): boolean => !path || within(path, prefix) || prefix.startsWith(path + '/')
@@ -69,6 +72,7 @@ export function createOnlineLandingHost(deps: {
   opened(): OnlineVaultRef | null
   account(): string | null
   sealEngine?(ref: OnlineVaultRef, id: string): OnlineLandingEngineLease | null
+  engineIdentity?(): object | null
   drainLocalWrites?(): Promise<void>
   prepareTimeoutMs?: number
   cutoverTimeoutMs?: number
@@ -77,6 +81,7 @@ export function createOnlineLandingHost(deps: {
   const watched = new WeakSet<WebContents>()
   const receipts = new Map<string, Map<string, OnlineWriteReceipt | null>>()
   const pending = new Set<{ key: string; paths: string[]; task: Promise<unknown> }>()
+  const tracked = new Map<string, TrackedDownload>()
   let seal: Seal | null = null
   let readBindings: Relay | undefined
   let bindingRevision = 0
@@ -101,7 +106,7 @@ export function createOnlineLandingHost(deps: {
       }
     }
     if (!request.engine) { complete(); return }
-    return request.releasing = request.engine.release().finally(complete)
+    return request.releasing = request.engine.release(request.committed ? 'committed' : 'cancelled').finally(complete)
   }
 
   function watch(wc: WebContents) {
@@ -200,6 +205,10 @@ export function createOnlineLandingHost(deps: {
       const d = raw as Partial<OnlineLandingDownload> | null
       if (!top(e) || !main || !ref || d?.libraryId !== ref.libraryId || typeof d.bindingId !== 'string' ||
         !d.bindingId || typeof d.root !== 'string' || !isAbsolute(d.root)) return
+      const prior = tracked.get(d.bindingId)
+      if (deps.engineIdentity && (!prior || !sameOnlineLibrary(prior.ref, ref) || prior.root !== d.root)) {
+        tracked.set(d.bindingId, { ref, libraryId: d.libraryId, bindingId: d.bindingId, root: d.root, instance: deps.engineIdentity() })
+      }
       main.send(ch.tracked, { ref, libraryId: d.libraryId, bindingId: d.bindingId, root: d.root })
     })
     ipc.handle(ch.mounted, (e, raw: unknown): OnlineLandingWait | void => {
@@ -232,14 +241,19 @@ export function createOnlineLandingHost(deps: {
         return request.id
       }, () => true)
     })
-    ipc.handle(ch.seal, async (e, raw: unknown): Promise<OnlineLandingSeal | null> => {
+    ipc.handle(ch.seal, async (e, raw: unknown, attempt?: { bindingId?: unknown; root?: unknown }): Promise<OnlineLandingSeal | null> => {
       const ref = parseOnlineVaultRef(raw)
       if (!ref) return null
+      const download = typeof attempt?.bindingId === 'string' ? tracked.get(attempt.bindingId) : undefined
+      const continuous = () => !deps.engineIdentity || !!download?.instance && download.instance === deps.engineIdentity() &&
+        download.root === attempt?.root && sameOnlineLibrary(download.ref, ref)
+      if (!continuous()) return null
       return prepareSeal(e, { kind: 'online', ref }, async (request, at) => {
         const { id, prefix } = request
+        request.tracked = download
         const keys = vaultKeys(ref)
         await Promise.allSettled([...pending].filter((write) => keys.includes(write.key) && write.paths.some((p) => touches(p, prefix))).map((write) => write.task))
-        if (seal !== request || request.releasing || !sameOnlineLibrary(deps.opened(), ref)) return null
+        if (seal !== request || request.releasing || !continuous() || !sameOnlineLibrary(deps.opened(), ref)) return null
         let engineResult: Awaited<OnlineLandingEngineLease['result']> = null
         if (deps.sealEngine) {
           const engine = deps.sealEngine(ref, id)
@@ -272,7 +286,7 @@ export function createOnlineLandingHost(deps: {
           else result.uncertain.push(path)
         }
         return result
-      }, () => sameOnlineLibrary(deps.opened(), ref))
+      }, () => continuous() && sameOnlineLibrary(deps.opened(), ref))
     })
   }
 
@@ -345,6 +359,8 @@ export function createOnlineLandingHost(deps: {
     const { id, ref, binding } = landing
     const revision = bindingRevision
     const valid = () => !!request?.drained && seal === request && request.id === id && (!request.engine || request.engine.valid()) &&
+      (!deps.engineIdentity || !!request.tracked?.instance && request.tracked.instance === deps.engineIdentity() &&
+        request.tracked.bindingId === binding.id && request.tracked.root === binding.root) &&
       request.scope.kind === 'online' && request.owner === event.sender && event.sender === deps.main() &&
       top(event) && sameOnlineLibrary(request.scope.ref, ref) && sameOnlineLibrary(deps.opened(), ref) &&
       revision === bindingRevision && changingBindings === 0
@@ -366,5 +382,12 @@ export function createOnlineLandingHost(deps: {
     return valid() ? valid : null
   }
 
-  return { register, wrap, commitGuard, localMounted, blocksLocalWrite, waitForLocalMount }
+  function committed(id: string) {
+    if (seal?.id === id) {
+      seal.committed = true
+      if (seal.tracked) tracked.delete(seal.tracked.bindingId)
+    }
+  }
+
+  return { register, wrap, commitGuard, committed, localMounted, blocksLocalWrite, waitForLocalMount }
 }

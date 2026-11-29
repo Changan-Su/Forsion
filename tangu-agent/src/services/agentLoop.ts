@@ -946,6 +946,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     else enterRunContext(userId, runId);
     bindRunCloudAccount(deps().brain.cloud?.accountBinding?.());
     const vault = pinAmadeusVault(runId, deps().brain.amadeus);
+    if (vault.kind === 'online') amadeusWorkLifecycle()?.turnScope(runId, vault.ref);
     setRunAmadeusVault(vault);
     if (input.approvalTray === true) setApprovalTray(runId, true);
     await updateRunStatus(runId, 'running');
@@ -2741,7 +2742,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (execMode === 'host' && canAnswerWork() && amadeusVault?.kind === 'online' && amadeusVault.notes?.work && amadeusVault.registeredRoots) {
         const storage = await lifecycle?.sessionStorageId;
         amadeusWork = new AmadeusWorkingCopy(amadeusVault.ref, amadeusVault.notes.work, sessionId, ac.signal, amadeusVault.registeredRoots,
-          undefined, storage, lifecycle?.observeWrite(amadeusVault.ref));
+          undefined, storage, lifecycle?.observeWrite(amadeusVault.ref), lifecycle?.writeBarrier(amadeusVault.ref, undefined, runId));
         const blocked = !!lifecycle && (!storage || lifecycle.blocksOpen(sessionId, amadeusWork.root));
         if (!blocked) lifecycle?.register(sessionId, amadeusWork.root, amadeusVault.ref);
         await amadeusWork.start(blocked).catch(error => { amadeusWorkStartError = error; });

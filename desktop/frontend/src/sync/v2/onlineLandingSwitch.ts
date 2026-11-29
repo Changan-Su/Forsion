@@ -51,7 +51,7 @@ async function checkLanding(attempt: Attempt): Promise<void> {
     await flushAllScopes(true)
     await shell.drain()
     if (!current()) return
-    seal = await local.onlineLandingSeal(ref)
+    seal = await local.onlineLandingSeal(ref, { bindingId: attempt.id, root: attempt.root })
     if (!seal || !current()) return
     const sealed = seal
     const released = local.onlineLandingWait?.(sealed.id).then(() => { throw new Error('vault-scope-changed') })

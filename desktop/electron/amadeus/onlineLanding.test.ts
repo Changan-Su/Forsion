@@ -17,14 +17,15 @@ const currentBinding = {
 const bindingReply = (bindings: unknown[] = [currentBinding]) => ({ ok: true, value: { mode: 'full', bindings } })
 const ok = (json = {}) => ({ status: 200, json })
 
-function fixture(ref = own, sealEngine?: Parameters<typeof createOnlineLandingHost>[0]['sealEngine'], drain = vi.fn(async () => {}), cutoverTimeoutMs?: number) {
+function fixture(ref = own, sealEngine?: Parameters<typeof createOnlineLandingHost>[0]['sealEngine'], drain = vi.fn(async () => {}), cutoverTimeoutMs?: number,
+  engineIdentity?: () => object | null) {
   const wc = () => Object.assign(new EventEmitter(), { mainFrame: {}, isDestroyed: () => false, send: vi.fn() })
   const main = wc(), peer = wc(), newcomer = wc()
   const event = (sender: typeof main) => ({ sender, senderFrame: sender.mainFrame }) as unknown as IpcMainInvokeEvent
   const handlers = new Map<string, (...args: any[]) => any>()
   const host = createOnlineLandingHost({
     main: () => main as unknown as WebContents, trusted: () => true, opened: () => ref, account: () => account, sealEngine,
-    drainLocalWrites: drain, prepareTimeoutMs: 100, cutoverTimeoutMs,
+    drainLocalWrites: drain, prepareTimeoutMs: 100, cutoverTimeoutMs, engineIdentity,
   })
   host.register({ handle: (channel: string, handler: (...args: any[]) => any) => handlers.set(channel, handler) } as unknown as IpcMain)
   const call = (channel: string, window: typeof main, ...args: unknown[]) => handlers.get(channel)!(event(window), ...args)
@@ -285,4 +286,28 @@ it('F5 releases the engine when the cutover exceeds its deadline', async () => {
   await call(ch.wait, main, id)
   expect(engine.release).toHaveBeenCalledOnce()
   await expect(host.commitGuard(event(main), { id, ref: own, binding: currentBinding })).resolves.toBeNull()
+})
+
+it.each(['same engine', 'restarted engine', 'unknown at tracking'] as const)('G4c review 5 anchors the confirmation ledger at tracking (%s)', async (state) => {
+  const first = {}
+  let instance: object | null = state === 'unknown at tracking' ? null : first
+  const attach = vi.fn(() => engineLease())
+  const { host, call, main, peer, event } = fixture(own, attach, undefined, undefined, () => instance)
+  const attempt = { libraryId: own.libraryId, bindingId: currentBinding.id, root: currentBinding.root }
+  call(ch.track, peer, attempt)
+  if (state !== 'same engine') instance = {}
+  // A second notification for the same download cannot rebase its ledger.
+  call(ch.track, peer, attempt)
+  const start = call(ch.seal, main, own, attempt)
+  if (state !== 'same engine') {
+    await expect(start).resolves.toBeNull()
+    expect(attach).not.toHaveBeenCalled()
+  } else {
+    const sealed = await start
+    expect(sealed).toMatchObject({ receipts: [] })
+    expect(attach).toHaveBeenCalledOnce()
+    instance = {}
+    await expect(host.commitGuard(event(main), { id: sealed.id, ref: own, binding: currentBinding })).resolves.toBeNull()
+    await call(ch.release, main, sealed.id)
+  }
 })

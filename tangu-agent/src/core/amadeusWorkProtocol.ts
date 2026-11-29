@@ -25,6 +25,8 @@ export interface VaultFileData extends VaultFileTicket {
 export interface VaultWriteGuard {
   check(): Promise<void>;
   atDestination<T>(scope: VaultLibraryScope, write: () => Promise<T>): Promise<T>;
+  publish?: VaultWriteBarrier;
+  observe?: VaultWriteObserver;
 }
 
 export interface VaultWorkRemote {
@@ -42,15 +44,28 @@ export interface VaultWorkRemote {
 export type VaultFileTicket = VaultFile & { fileId: string; scope: VaultLibraryScope };
 
 export type VaultWriteReceipt = Pick<VaultFileTicket, 'fileId' | 'seq' | 'hash'> & { path: string };
-export type VaultWriteObserver = (path: string, ticket: (Omit<VaultWriteReceipt, 'path'> & { scope: VaultLibraryScope }) | null) => void;
+export type VaultWriteObserver = (path: string, ticket: (Omit<VaultWriteReceipt, 'path'> & { scope: VaultLibraryScope }) | null, scope?: VaultLibraryScope) => void;
+export type VaultWriteBarrier = <T>(scope: VaultLibraryScope, write: () => Promise<T>) => Promise<T>;
+export type VaultSealOutcome = 'cancelled' | 'committed';
 export type VaultSealReply =
   | { state: 'sealed'; receipts: VaultWriteReceipt[]; uncertain: string[] }
   | { state: 'busy' | 'unsupported' }
   | { state: 'failed'; reason: 'pending' | 'conflict' | 'too-large' | 'scope-changed' | 'write-failed' | 'expired' };
 
-export const vaultSealMessage = (zh: boolean): string => zh
-  ? '这个库正在切到本机那份，请稍后再改。'
-  : 'This library is switching to its local copy. Try editing it again later.';
+export function vaultSealMessage(zh: boolean, paths: string[] = [], committed = false): string {
+  const files = paths.map(p => JSON.stringify(p)).join(zh ? '、' : ', ');
+  const unchanged = files ? (zh ? ` ${files} 没有改动。` : ` ${files} did not change.`) : '';
+  if (zh) return `什么都没有写入。${unchanged}${committed ? '这个库已经换成本机那份。请在本机库里重新编辑。' : '这个库正在切到本机那份，请在切换完成后或稍后再改。'}`;
+  return `Nothing was written.${unchanged} ${committed ? 'This library switched to its local copy. Edit the file in the local library.' : 'This library is switching to its local copy. Try editing it again later, after the switch finishes.'}`;
+}
+
+export class VaultCutoverWriteError extends Error {
+  constructor(readonly committed = false, paths: string[] = []) { super(vaultSealMessage(false, paths, committed)); }
+}
+
+export const vaultCutoverShellMessage = (zh: boolean): string => zh
+  ? '受保护的在线工作副本是只读的，这个命令没有写入该副本。切换完成后，请在当前库里编辑。'
+  : 'The protected online working copy was read-only for this command. Nothing was written to that copy. Edit in the active library after the switch.';
 
 export class VaultWorkScopeChangedError extends Error {
   constructor() { super('The Amadeus library scope changed. The working copy was kept.'); }

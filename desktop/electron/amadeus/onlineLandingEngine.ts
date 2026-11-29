@@ -3,12 +3,13 @@ import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { OnlineWriteReceipt } from '@amadeus-shared/onlineLanding'
 
 type Sealed = { state: 'sealed'; receipts: OnlineWriteReceipt[]; uncertain: string[] }
-type Connection = { url: string; token: string; pid: number | null }
+type Connection = { url: string; token: string; pid: number | null; instance?: object }
+export type LandingOutcome = 'cancelled' | 'committed'
 export type OnlineLandingEngineLease = {
   result: Promise<Sealed | { state: 'busy' | 'unsupported' | 'failed' } | null>
   valid(): boolean
   renew(): Promise<boolean>
-  release(): Promise<void>
+  release(outcome?: LandingOutcome): Promise<void>
 }
 
 const LEASE_MS = 20_000
@@ -28,15 +29,15 @@ export function createOnlineLandingEngine(getEngine: () => Connection | null, fe
     if (!engine?.token || !/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(engine.url)) return null
     const current = () => {
       const live = getEngine()
-      return live?.url === engine.url && live.token === engine.token && live.pid === engine.pid
+      return live?.url === engine.url && live.token === engine.token && live.pid === engine.pid && live.instance === engine.instance
     }
     const expiry = () => Date.now() + LEASE_MS
-    const post = async (action: string, deadline?: number, timeout = 3_000) => {
+    const post = async (action: string, deadline?: number, timeout = 3_000, result?: LandingOutcome) => {
       try {
         const response = await fetchFn(`${engine.url.replace(/\/$/, '')}/agent/amadeus/cutover/${action}`, {
           method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeout),
           headers: { Authorization: `Bearer ${engine.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ref, id, ...(deadline !== undefined ? { leaseMs: LEASE_MS, expiresAt: deadline } : {}) }),
+          body: JSON.stringify({ ref, id, ...(deadline !== undefined ? { leaseMs: LEASE_MS, expiresAt: deadline } : {}), ...(result ? { outcome: result } : {}) }),
         })
         if (action === 'seal' && [400, 401, 403, 404].includes(response.status)) return { state: 'unsupported' }
         return response.ok ? await response.json() : null
@@ -74,10 +75,10 @@ export function createOnlineLandingEngine(getEngine: () => Connection | null, fe
         }).finally(() => { renewal = undefined })
         return renewal
       },
-      release: async () => {
+      release: async (disposition = 'cancelled') => {
         closed = true
         if (outcome === 'rejected') return
-        const release = () => post('unseal')
+        const release = () => post('unseal', undefined, 3_000, disposition)
         const sealHadAnswered = outcome === 'sealed'
         let reply = await release()
         if (reply?.ok === true || reply?.ok === false && sealHadAnswered) return

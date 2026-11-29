@@ -56,3 +56,12 @@ it('releases a seal that is accepted after the first unseal request', async () =
   await releasing
   expect(fetcher.mock.calls.map(([url]) => String(url).split('/').at(-1))).toEqual(['seal', 'unseal', 'unseal'])
 })
+
+it('includes the committed outcome on the authenticated unseal request', async () => {
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({ state: 'sealed', receipts: [], uncertain: [] }))
+    .mockResolvedValueOnce(Response.json({ ok: true }))
+  const lease = createOnlineLandingEngine(() => local, fetcher)(ref, 'seal-id')!
+  await lease.result
+  await lease.release('committed')
+  expect(JSON.parse(String(fetcher.mock.calls[1][1]?.body))).toMatchObject({ id: 'seal-id', outcome: 'committed' })
+})

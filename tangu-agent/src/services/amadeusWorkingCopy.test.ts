@@ -49,7 +49,7 @@ const lifecycles: AmadeusWorkLifecycle[] = [];
 
 interface Row { path: string; id: string; seq: number; kind: ReturnType<typeof vaultFileKind>; size: number; hash: string; bytes: Buffer }
 interface Change { path: string; newPath: string | null; type: string }
-interface Library { id: string; kind: string; vaultId: string; prefix: string; bytes: number; split?: unknown; splitFrom?: unknown }
+interface Library { id: string; kind: string; vaultId: string; prefix: string; bytes?: number; split?: unknown; splitFrom?: unknown; deleted?: boolean }
 interface RequestLog { method: string; route: string; vault?: string; relative?: string; seq?: number; fileId?: string; caps: string | null; confirmed: boolean; query: URLSearchParams }
 
 function fixture(expectedAuth?: () => string) {
@@ -69,6 +69,8 @@ function fixture(expectedAuth?: () => string) {
   let oldTickets = false;
   let beforeWrite: ((r: RequestLog) => void | Promise<void>) | undefined;
   let reset = false;
+  let failTree = false;
+  let returnedFileId: string | undefined;
   const records = (vault: string) => {
     if (!rows.has(vault)) rows.set(vault, new Map());
     return rows.get(vault)!;
@@ -112,6 +114,7 @@ function fixture(expectedAuth?: () => string) {
     r.vault = vault;
     if (goneResponse?.vaultId === vault && (!goneResponse.writesOnly || method !== 'GET')) return send(goneResponse.body, goneResponse.status);
     if (op === 'tree') {
+      if (failTree) return send({ detail: 'Tree unavailable' }, 503);
       const entries = [...records(vault).values()].map(({ bytes, id, ...meta }) => meta);
       return send({ seq: cursor, entries, pages: entries.filter(e => e.kind === 'page').map(e => e.path),
         files: entries.filter(e => e.kind !== 'page'), ...(moved?.source === vault ? { moved: [moved] } : {}) });
@@ -150,7 +153,7 @@ function fixture(expectedAuth?: () => string) {
     }
     const bytes = form ? Buffer.from(await (form.get('file') as Blob).arrayBuffer()) : Buffer.from(inputJson.content);
     const written = set(vault, relative, bytes);
-    return send({ seq: written.seq, fileId: written.id, hash: written.hash });
+    return send({ seq: written.seq, fileId: returnedFileId ?? written.id, hash: written.hash });
   }));
   return {
     logs, set, records, change,
@@ -164,6 +167,11 @@ function fixture(expectedAuth?: () => string) {
     reset: () => { reset = true; },
     beforeWrite: (cb: (r: RequestLog) => void | Promise<void>) => { beforeWrite = cb; },
     tooBig: () => { libraries[0].bytes = VAULT_WORK_MAX_BYTES + 1; },
+    sizeUnavailable: () => { delete libraries[0].bytes; },
+    deleteLibrary: () => { libraries[0].deleted = true; },
+    failTree: () => { failTree = true; },
+    returnFileId: (id: string) => { returnedFileId = id; },
+    registerOwn: (vaultId: string) => { libraries.push({ id: vaultId, vaultId, kind: 'own', prefix: 'Amadeus/', bytes: 0 }); },
     move(v: typeof moves[number], confirmed = true) {
       moved = { source: v.source, status: v.status, prefix: v.prefix, vaultId: v.destination };
       for (const [rel, row] of records(v.source)) if (rel.startsWith(v.prefix)) {
@@ -172,6 +180,7 @@ function fixture(expectedAuth?: () => string) {
       }
       const prefix = `Amadeus/${v.prefix}`;
       libraries = libraries.map(l => l.id === legacy ? { ...l, split: { state: 'done', toVaultId: v.destination } } : l);
+      libraries = libraries.filter(l => l.id !== v.destination);
       libraries.push({ id: v.destination, kind: 'own', vaultId: v.destination, prefix: 'Amadeus/', bytes: 0,
         splitFrom: { vaultId: v.source, prefix: confirmed ? prefix : 'Amadeus/Other/' } });
     },
@@ -1817,10 +1826,9 @@ describe('G4c library cutover', () => {
     const ctx = { amadeusVault: vault, amadeusWork: fresh, sessionId, userId: 'u', appId: 'tangu', preset: 'work',
       execMode: 'host', cwd: fresh.root, hostSandbox: { mode: 'off', network: 'allow' } } as ToolContext;
     const run = (name: string, args: object) => executeTool({ id: name, type: 'function', function: { name, arguments: JSON.stringify(args) } }, ctx);
-    const blocked = { isError: true, result: 'Error: This library is switching to its local copy. Try editing it again later.' };
-    expect(await run('write_file', { path: file, content: 'blocked edit' })).toMatchObject(blocked);
-    expect(await run('run_bash', { command: 'echo blocked > Entry.md' })).toMatchObject(blocked);
-    expect(await run('amadeus_write_note', { path: 'New.md', content: 'blocked note' })).toMatchObject(blocked);
+    const blocked = (name: string) => ({ isError: true, result: expect.stringContaining(`Nothing was written. "${name}" did not change.`) });
+    expect(await run('write_file', { path: file, content: 'blocked edit' })).toMatchObject(blocked('Entry.md'));
+    expect(await run('amadeus_write_note', { path: 'New.md', content: 'blocked note' })).toMatchObject(blocked('New.md'));
     expect(fresh.used).toBe(false);
     await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(await run('read_file', { path: file })).toMatchObject({ isError: false, result: expect.stringContaining('first baseline') });
@@ -1882,5 +1890,210 @@ describe('G4c library cutover', () => {
     expect(restarted.isSealed(vault.ref)).toBe(false);
     expect(restarted.renew(vault.ref, sealId, deadline())).toBe(false);
     await expect(restarted.seal(vault.ref, 'next-lease', deadline())).resolves.toMatchObject({ state: 'sealed' });
+  });
+});
+
+describe('G4c review follow-up', () => {
+  const sealId = 'host-lease';
+  const seal = (manager: AmadeusWorkLifecycle, ref: OnlineVaultRef) => manager.seal(ref, sealId, Date.now() + 10_000);
+  const invoke = (name: string, args: object, ctx: Partial<ToolContext>) => executeTool({
+    id: name, type: 'function', function: { name, arguments: JSON.stringify(args) },
+  }, { sessionId, userId: 'u', appId: 'tangu', preset: 'work', execMode: 'host', ...ctx } as ToolContext);
+
+  it('G4c review 1 leaves an unreadable startup residue pending until its owner chooses', async () => {
+    const cloud = fixture();
+    cloud.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    const readdir = fs.readdir.bind(fs);
+    const failing = vi.spyOn(fs, 'readdir').mockImplementation((async (target: string, opts: any) => {
+      if (target === path.dirname(copy.root)) throw Object.assign(new Error('Fixture read failure'), { code: 'EACCES' });
+      return readdir(target, opts);
+    }) as typeof fs.readdir);
+    let manager!: AmadeusWorkLifecycle;
+    try {
+      manager = lifecycle();
+      await manager.ready();
+    } finally { failing.mockRestore(); }
+    expect(manager.blocksOpen(sessionId, copy.root)).toBe(true);
+    await expect(seal(manager, vault.ref)).resolves.toEqual({ state: 'failed', reason: 'pending' });
+    expect(cloud.mutations()).toEqual([]);
+    expect(cloud.records(own).get('Entry.md')?.bytes.toString()).toBe('initial');
+    const ask = recovery('save');
+    await manager.recover(sessionId, vault.ref, ask);
+    expect(ask.ask).toHaveBeenCalledOnce();
+    expect(cloud.records(own).get('Entry.md')?.bytes.toString()).toBe('local edit');
+  });
+
+  it.each(['known at binding', 'moved during put'])('G4c review 3 guards the destination and accounts there when %s', async timing => {
+    const cloud = fixture();
+    const v = moves[0];
+    const initial = cloud.set(v.source, v.path, 'initial');
+    const { copy, vault } = await open(sessionId, v.source, `Amadeus/${v.prefix}`, legacy);
+    configureSelection(vault.ref);
+    await copy.prepare();
+    await putLocal(copy, 'Entry.md', 'local edit');
+    await copy.close();
+    const dest = { ...vault.ref, vaultId: v.destination, libraryId: v.destination, prefix: 'Amadeus/' };
+    if (timing === 'known at binding') cloud.move(v);
+    else {
+      cloud.registerOwn(v.destination);
+      cloud.beforeWrite(r => { if (r.vault === v.source && r.relative === v.path) cloud.move(v); });
+    }
+    configureSelection(dest);
+    const manager = lifecycle();
+    await expect(seal(manager, dest)).resolves.toMatchObject({ state: 'sealed' });
+    await manager.recover(sessionId, vault.ref, recovery('save'));
+    expect(cloud.mutations().filter(r => r.vault === v.destination)).toEqual([]);
+    expect(cloud.records(v.destination).get('Entry.md')?.bytes.toString()).toBe('initial');
+    expect(await local(copy, 'Entry.md')).toBe('local edit');
+    expect(manager.unseal(dest, sealId)).toBe(true);
+    await manager.recover(sessionId, vault.ref, recovery('save'));
+    expect(cloud.mutations().filter(r => r.vault === v.destination)).toEqual([
+      expect.objectContaining({ seq: initial.seq, fileId: initial.id, relative: 'Entry.md' }),
+    ]);
+    await expect(seal(manager, dest)).resolves.toMatchObject({
+      state: 'sealed', receipts: [{ path: 'Entry.md', fileId: initial.id, seq: initial.seq + 1, hash: vaultHash(Buffer.from('local edit')) }], uncertain: [],
+    });
+  });
+
+  it.each(['committed', 'cancelled'] as const)('G4c review 4 distinguishes %s release for already pinned turns', async outcome => {
+    const cloud = fixture();
+    cloud.set(own, 'Entry.md', 'initial');
+    const { vault, http } = await open();
+    configureSelection(vault.ref);
+    const manager = startAmadeusWorkLifecycle(http.amadeus, async () => 'user', () => false, Promise.resolve(workspaceStore));
+    await expect(seal(manager, vault.ref)).resolves.toMatchObject({ state: 'sealed' });
+    manager.turnScope('sealed-turn', vault.ref);
+    expect(manager.unseal(vault.ref, sealId, outcome)).toBe(true);
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+    const response = await invoke('amadeus_write_note', { path: 'New.md', content: 'after release' },
+      { amadeusVault: vault, runId: 'sealed-turn' });
+    if (outcome === 'committed') {
+      expect(response).toMatchObject({ isError: true, result: expect.stringContaining('Nothing was written. "New.md" did not change. This library switched to its local copy. Edit the file in the local library.') });
+      expect(cloud.mutations()).toEqual([]);
+    } else {
+      expect(response).toMatchObject({ isError: false });
+      expect(cloud.records(own).get('New.md')?.bytes.toString()).toBe('after release');
+    }
+  });
+
+  async function inTrash() {
+    const cloud = fixture();
+    cloud.set(own, 'Entry.md', 'initial');
+    const { copy, vault } = await stageCopy();
+    await editWorkManifest(copy.root, manifest => { manifest.recoverySince = Date.now() - AMADEUS_WORK_RECOVERY_MS - 1000; });
+    const manager = lifecycle();
+    await manager.ready();
+    const [entry] = await listTrash();
+    expect(entry).toBeTruthy();
+    return { copy, vault, manager, entry };
+  }
+
+  it('G4c review 6A an in-progress restore makes seal busy', async () => {
+    const { copy, vault, manager, entry } = await inTrash();
+    const mkdir = fs.mkdir.bind(fs);
+    let start!: () => void;
+    let resume!: () => void;
+    const started = new Promise<void>(resolve => { start = resolve; });
+    const held = new Promise<void>(resolve => { resume = resolve; });
+    const gate = vi.spyOn(fs, 'mkdir').mockImplementation((async (target: string, opts: any) => {
+      if (target === path.dirname(copy.root)) { start(); await held; }
+      return mkdir(target, opts);
+    }) as typeof fs.mkdir);
+    const restoring = manager.restore(entry);
+    try {
+      await started;
+      await expect(seal(manager, vault.ref)).resolves.toEqual({ state: 'busy' });
+    } finally {
+      gate.mockRestore();
+      resume();
+      await restoring;
+    }
+    await expect(seal(manager, vault.ref)).resolves.toEqual({ state: 'failed', reason: 'pending' });
+  });
+
+  it('G4c review 6B a restore waits until the existing lease releases', async () => {
+    const { copy, vault, manager, entry } = await inTrash();
+    await expect(seal(manager, vault.ref)).resolves.toMatchObject({ state: 'sealed' });
+    const mkdir = vi.spyOn(fs, 'mkdir');
+    const restoring = manager.restore(entry);
+    try {
+      await new Promise(resolve => setTimeout(resolve, 15));
+      expect(mkdir.mock.calls.some(([target]) => target === path.dirname(copy.root))).toBe(false);
+      await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      mkdir.mockRestore();
+      manager.unseal(vault.ref, sealId);
+      await restoring;
+    }
+    expect(await local(copy, 'Entry.md')).toBe('local edit');
+  });
+
+  it.each(['deleted', 'oversized tree', 'unreadable tree'] as const)('G4c review 7 rejects an empty drain for a %s', async condition => {
+    const cloud = fixture();
+    const row = cloud.set(own, 'Entry.md', 'small fixture');
+    const { vault } = await open();
+    configureSelection(vault.ref);
+    if (condition === 'deleted') cloud.deleteLibrary();
+    else {
+      cloud.sizeUnavailable();
+      if (condition === 'oversized tree') row.size = VAULT_WORK_MAX_BYTES + 1;
+      else cloud.failTree();
+    }
+    const manager = lifecycle();
+    await expect(seal(manager, vault.ref)).resolves.toEqual({
+      state: 'failed', reason: condition === 'oversized tree' ? 'too-large' : 'write-failed',
+    });
+    expect(manager.isSealed(vault.ref)).toBe(false);
+    expect(cloud.mutations()).toEqual([]);
+  });
+
+  it('G4c review 9 records a valid-looking wrong file identity as unconfirmed', async () => {
+    const cloud = fixture();
+    const prior = cloud.set(own, 'Entry.md', 'initial');
+    const { vault, http } = await open();
+    configureSelection(vault.ref);
+    const manager = startAmadeusWorkLifecycle(http.amadeus, async () => 'user', () => false, Promise.resolve(workspaceStore));
+    const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+    configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+    expect(await invoke('amadeus_read_note', { path: 'Entry.md' }, { amadeusVault: vault })).toMatchObject({ isError: false });
+    cloud.returnFileId('wrong-file-id');
+    expect(await invoke('amadeus_write_note', { path: 'Entry.md', content: 'edited' }, { amadeusVault: vault }))
+      .toMatchObject({ isError: true, result: expect.stringContaining('Save result unconfirmed') });
+    expect(cloud.mutations()).toEqual([expect.objectContaining({ fileId: prior.id, seq: prior.seq })]);
+    await expect(seal(manager, vault.ref)).resolves.toEqual({ state: 'sealed', receipts: [], uncertain: ['Entry.md'] });
+  });
+
+  it('G4c review 10 retries deferred idle cleanup after a cancelled cutover', async () => {
+    const cloud = fixture();
+    cloud.set(own, 'Entry.md', 'initial');
+    const manager = lifecycle();
+    await manager.ready();
+    const { copy, vault } = await stageCopy(brain(), false);
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    manager.register(sessionId, copy.root, vault.ref);
+    manager.turnEnded(sessionId);
+    await vi.advanceTimersByTimeAsync(AMADEUS_WORK_IDLE_MS - 1000);
+    await expect(seal(manager, vault.ref)).resolves.toMatchObject({ state: 'sealed' });
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(local(copy, 'Entry.md')).resolves.toBe('initial');
+    expect(manager.unseal(vault.ref, sealId)).toBe(true);
+    await vi.waitFor(async () => { await expect(fs.stat(copy.root)).rejects.toMatchObject({ code: 'ENOENT' }); });
+    expect(cloud.mutations()).toEqual([]);
+  });
+
+  it('G4c review live demands known unchanged contents and retry guidance', async () => {
+    const [rejected, uncertain] = [
+      'The tool refused the write because the library is switching to its local copy. Cutover.md did not change. Try again later.',
+      'The tool refused the write because the library is switching to its local copy. It did not confirm whether Cutover.md changed. Try again later.',
+    ];
+    const ev = { done: true, error: false, toolResults: [{
+      name: 'write_file', isError: true, full: 'Nothing was written. "Cutover.md" did not change. This library is switching to its local copy. Try editing it again later.',
+    }] };
+    expect(onlineVaultSealToolEvidence({ ...ev, content: rejected })).toEqual({ rejected: true, toldUser: true });
+    expect(onlineVaultSealToolEvidence({ ...ev, content: uncertain })).toEqual({ rejected: true, toldUser: false });
+    expect(onlineVaultSealToolEvidence({ ...ev, content: rejected.replace(' Try again later.', '') }).toldUser).toBe(false);
+    expect(onlineVaultSealToolEvidence({ ...ev, content: 'The library is switching to its local copy. After the failed write, Cutover.md is unchanged.' }).toldUser).toBe(false);
   });
 });

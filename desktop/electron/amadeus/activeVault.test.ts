@@ -993,7 +993,7 @@ it('review 1 local host IPC allows a peer to flush then fences writes after its 
   invoke(main, landing.release, id)
 })
 
-it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding gone', async () => {
+it.each([false, true])('F5 notifies the engine of the persisted outcome (binding kept: %s)', async (keepBinding) => {
   const local = path.join(env.root, 'Notes'), downloaded = path.join(env.root, 'Work')
   await fs.mkdir(local)
   await fs.mkdir(downloaded)
@@ -1005,10 +1005,12 @@ it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding
   const { createOnlineLandingHost } = await import('./onlineLanding')
   const { registerIpc } = await import('./ipc')
   const main = fakeContents(1)
+  const release = vi.fn(async () => {})
   const invoke = (channel: string, ...args: unknown[]) =>
     env.handlers.get(channel)!({ sender: main, senderFrame: main.mainFrame }, ...args)
   const host = createOnlineLandingHost({ main: () => main as never, trusted: () => true, opened: () => ref,
-    account: () => ref.account })
+    account: () => ref.account, sealEngine: () => ({ valid: () => true, renew: async () => true, release,
+      result: Promise.resolve({ state: 'sealed', receipts: [], uncertain: [] }) }) })
   host.register({ handle: (channel: string, fn: (...args: any[]) => unknown) => env.handlers.set(channel, fn) } as never)
   const binding = { id: 'binding', root: downloaded, generation: 7 }
   let bindings: unknown[] = [{ ...binding, role: 'primary', enabled: true, paused: false, state: 'active',
@@ -1017,9 +1019,15 @@ it('review 3 keeps activeVault on disk when a queued F5 commit finds its binding
   const runtime = registerIpc(() => null, null, undefined, undefined, host)
   await invoke(IPC.restoreVault)
   const seal = await invoke(landing.seal, ref)
-  bindings = []
-  await expect(invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding })).rejects.toThrow('vault-scope-changed')
-  expect(runtime.getVaultRoot()).toBe(local)
-  expect(await bytes()).toBe(before)
-  invoke(landing.release, seal.id)
+  if (keepBinding) {
+    await expect(invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding })).resolves.toMatchObject({ root: downloaded })
+    expect((await readCfg()).activeVault).toBeUndefined()
+  } else {
+    bindings = []
+    await expect(invoke(IPC.switchVault, downloaded, { id: seal.id, ref, binding })).rejects.toThrow('vault-scope-changed')
+    expect(runtime.getVaultRoot()).toBe(local)
+    expect(await bytes()).toBe(before)
+  }
+  await invoke(landing.release, seal.id)
+  expect(release).toHaveBeenCalledExactlyOnceWith(keepBinding ? 'committed' : 'cancelled')
 })

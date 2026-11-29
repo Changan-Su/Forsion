@@ -5,7 +5,6 @@ import type { ToolCall } from '../core/types.js';
 import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
-import { isKnownSafeBash } from '../services/approvals.js';
 import { fromShellPath, windowsToMsysPath } from './hostShell.js';
 import type { ToolContext } from './toolTypes.js';
 import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
@@ -56,21 +55,19 @@ export function amadeusCutoverToolError(call: ToolCall, ctx: ToolContext): strin
   if (!lifecycle) return;
   const name = canonicalToolName(call.function.name);
   const vault = ctx.amadeusVault;
-  const sealed = vault?.kind === 'online' && lifecycle.isSealed(vault.ref);
-  let blocked = sealed && name === 'amadeus_write_note';
-  if (!blocked && ctx.execMode === 'host' && (WRITE_TOOLS.has(name) || name === 'run_bash' || name === 'run_background')) {
-    let args: Record<string, unknown>;
-    try { args = JSON.parse(call.function.arguments || '{}') ?? {}; } catch { return; }
-    if (WRITE_TOOLS.has(name)) {
-      const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
-      blocked = writeTargetsOf(canonicalCall).some(target => lifecycle.blocksWorkPath(path.resolve(ctx.cwd ?? process.cwd(), target)));
-    } else if (sealed || lifecycle.blocksWorkCommand(ctx.cwd, String(args.command ?? ''))) {
-      const command = String(args.command ?? '').trim();
-      // The approval classifier also accepts git reads, which can update the index.
-      blocked = name === 'run_background' || /^git(?: |$)/.test(command) || !isKnownSafeBash(command, ctx.cwd);
-    }
+  const status = vault?.kind === 'online' ? lifecycle.writeStatus(vault.ref, ctx.runId) : undefined;
+  if (status && name === 'amadeus_write_note') {
+    let name: unknown;
+    try { name = JSON.parse(call.function.arguments || '{}')?.path; } catch { /* Invalid calls have no named file. */ }
+    return `Error: ${vaultSealMessage(false, typeof name === 'string' ? [name] : [], status === 'committed')}`;
   }
-  if (blocked) return `Error: ${vaultSealMessage(false)}`;
+  if (ctx.execMode !== 'host' || !WRITE_TOOLS.has(name)) return;
+  const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
+  const targets = writeTargetsOf(canonicalCall);
+  const blocked = targets.some(target => lifecycle.blocksWorkPath(path.resolve(ctx.cwd ?? process.cwd(), target), ctx.runId));
+  const revoked = status === 'committed' && !!ctx.amadeusWork && targets.some(target =>
+    pathWithin(canonicalFuturePath(path.resolve(ctx.cwd ?? process.cwd(), target)), canonicalFuturePath(path.dirname(ctx.amadeusWork!.root))));
+  if (blocked || revoked) return `Error: ${vaultSealMessage(false, targets.map(target => path.basename(target)), revoked)}`;
 }
 
 function toolPaths(call: ToolCall, args: Record<string, unknown>): string[] {

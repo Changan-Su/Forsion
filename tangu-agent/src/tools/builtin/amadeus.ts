@@ -1,4 +1,4 @@
-import { VAULT_WORK_MAX_BYTES, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
+import { VAULT_WORK_MAX_BYTES, VaultCutoverWriteError, vaultWorkSizeMessage } from '../../core/amadeusWorkProtocol.js';
 import { amadeusWorkLifecycle } from '../../services/amadeusWorkLifecycle.js';
 /**
  * Amadeus 笔记库 + Calendar 日程工具(双后端:host 本地磁盘 / 云端 brain.amadeus)。
@@ -386,7 +386,7 @@ function noteTickets(vault: AmadeusVault): Map<string, OnlineNoteTicket> {
 
 const onlineNoteReread = 'Error: The note changed or was replaced. Read it again with amadeus_read_note before deciding whether to overwrite it.';
 
-async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: string, content: string): Promise<string> {
+async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: string, content: string, runId?: string): Promise<string> {
   const tickets = noteTickets(vault);
   const ticket = tickets.get(rel);
   let existing: string | undefined;
@@ -403,13 +403,21 @@ async function writeOnlineNote(notes: AmadeusNotes, vault: AmadeusVault, rel: st
     if (tickets.get(rel) === ticket) tickets.delete(rel);
     return onlineNoteReread;
   }
-  const observe = vault.kind === 'online' ? amadeusWorkLifecycle()?.observeWrite(vault.ref) : undefined;
+  const lifecycle = amadeusWorkLifecycle();
+  const observe = vault.kind === 'online' ? lifecycle?.observeWrite(vault.ref) : undefined;
+  const publish = vault.kind === 'online' ? lifecycle?.writeBarrier(vault.ref, undefined, runId) : undefined;
+  let observed = false;
   try {
-    const { seq, receipt } = await notes.write(rel, content, { baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope });
-    observe?.(rel, receipt ? { seq, ...receipt } : null);
+    const { seq, receipt } = await notes.write(rel, content, {
+      baseSeq: ticket?.seq ?? 0, expectedFileId: ticket?.fileId, expectedScope: ticket?.scope,
+      ...(publish ? { publish } : {}),
+      ...(observe ? { observe: (...args: Parameters<typeof observe>) => { observed = true; observe(...args); } } : {}),
+    });
+    if (!observed) observe?.(rel, receipt ? { seq, ...receipt } : null);
   } catch (e) {
     if (e instanceof AmadeusConflictError) return onlineNoteReread;
-    observe?.(rel, null);
+    if (e instanceof VaultCutoverWriteError) throw new VaultCutoverWriteError(e.committed, [rel]);
+    if (!observed) observe?.(rel, null);
     throw e;
   } finally {
     if (tickets.get(rel) === ticket) tickets.delete(rel);
@@ -736,7 +744,7 @@ export const amadeusProvider: ToolProvider = {
         const notes = onlineNotes(ctx);
         if (notes) {
           if (typeof args.content !== 'string') return 'Error: content must be a string. Pass an explicit empty string to clear the note.';
-          return writeOnlineNote(notes, selectedVault(ctx), rel.normalize('NFC'), args.content);
+          return writeOnlineNote(notes, selectedVault(ctx), rel.normalize('NFC'), args.content, ctx.runId);
         }
         // 扩展名之外还要看**内容**:原生画布笔记是普通 `.md`,几何存在 frontmatter 的
         // `amadeus_canvas` 单行 JSON 里,整篇覆盖会把它连同锚一起抹掉(Canvas 双模式方案 §6.1

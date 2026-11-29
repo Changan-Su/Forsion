@@ -14,7 +14,7 @@ import { tanguHome } from '../core/tanguHome.js';
 import { restoreTrashItems, trashDir, type TrashEntry } from './trash.js';
 import {
   isVaultSeq, readVaultText, validVaultFileId, validLocalVaultPath, vaultFileKind, vaultHash, vaultScopeKey,
-  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, type VaultWriteGuard, type VaultFileData, type VaultFileTicket, type VaultWorkRemote, type VaultWriteObserver,
+  VAULT_WORK_MAX_BYTES, VaultWorkHttpError, VaultWorkScopeChangedError, VaultWorkTooLargeError, type VaultWriteGuard, type VaultFileData, type VaultFileTicket, type VaultWorkRemote, type VaultWriteBarrier, type VaultWriteObserver,
 } from '../core/amadeusWorkProtocol.js';
 
 interface Manifest {
@@ -527,6 +527,7 @@ export class AmadeusWorkingCopy {
   readonly #checkMaintenanceScope?: () => Promise<void>;
   readonly #sessionStorage?: string;
   readonly #observeWrite?: VaultWriteObserver;
+  readonly #writeBarrier?: VaultWriteBarrier;
   #manifest?: Manifest;
   #opening?: Promise<void>;
   #ready?: Promise<void>;
@@ -542,7 +543,7 @@ export class AmadeusWorkingCopy {
   #failed = false;
 
   constructor(ref: OnlineVaultRef, remote: VaultWorkRemote, sessionId: string, signal?: AbortSignal, registeredRoots: readonly string[] = [],
-    checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string, observeWrite?: VaultWriteObserver) {
+    checkMaintenanceScope?: () => Promise<void>, sessionStorage?: string, observeWrite?: VaultWriteObserver, writeBarrier?: VaultWriteBarrier) {
     if (!validVaultFileId(sessionId) || !validVaultFileId(ref.vaultId) ||
         !/^[a-f0-9]{64}$/.test(ref.account)) throw new Error('Invalid Amadeus working copy scope');
     this.root = vaultWorkRoot(ref, sessionId);
@@ -555,6 +556,7 @@ export class AmadeusWorkingCopy {
     this.#checkMaintenanceScope = checkMaintenanceScope;
     this.#sessionStorage = sessionStorage;
     this.#observeWrite = observeWrite;
+    this.#writeBarrier = writeBarrier;
   }
 
   /** Refresh existing copies at the start of each turn. The first download is lazy. */
@@ -869,10 +871,19 @@ export class AmadeusWorkingCopy {
     if (actual !== expected) throw new LocalWorkRace('The Amadeus working copy changed while saving');
   }
 
-  #guard(rel: string, hash?: string): VaultWriteGuard {
+  #guard(rel: string, hash?: string): VaultWriteGuard & { confirm: VaultWriteObserver } {
+    const observed = new Set<string>();
     return {
       check: () => this.#assertLocal(rel, hash),
       atDestination: (scope, write) => this.#queued(write, scope.vaultId),
+      publish: this.#writeBarrier,
+      observe: this.#observeWrite && ((path, ticket, scope) => {
+        observed.add(path);
+        this.#observeWrite!(path, ticket, scope);
+      }),
+      confirm: (path, ticket, scope) => {
+        if (!observed.has(path)) this.#observeWrite?.(path, ticket, scope);
+      },
     };
   }
 
@@ -880,8 +891,8 @@ export class AmadeusWorkingCopy {
     const hash = vaultHash(bytes);
     const guard = this.#guard(rel, hash);
     try {
-      const receipt = await this.#queued(() => this.#remote.write(rel, bytes, base, guard));
-      this.#observeWrite?.(rel, receipt);
+      const receipt = await this.#remote.write(rel, bytes, base, guard);
+      guard.confirm(rel, receipt);
       await this.#base({ ...receipt, bytes });
       this.#manifest!.files[rel] = receipt;
       await this.#save();
@@ -906,8 +917,8 @@ export class AmadeusWorkingCopy {
       try {
         const current = latest;
         const mergedBytes = merged;
-        const receipt = mergedBytes.equals(current.bytes) ? current : await this.#queued(() => this.#remote.write(rel, mergedBytes, current, guard));
-        this.#observeWrite?.(rel, receipt);
+        const receipt = mergedBytes.equals(current.bytes) ? current : await this.#remote.write(rel, mergedBytes, current, guard);
+        guard.confirm(rel, receipt);
         await this.#setFile(rel, { ...receipt, bytes: merged }, vaultHash(bytes));
         await this.#save();
         return;
@@ -921,8 +932,8 @@ export class AmadeusWorkingCopy {
     for (let n = 1; n <= 100; n++) {
       const copy = conflictCopyName(rel, now, n);
       try {
-        const receipt = await this.#queued(() => this.#remote.write(copy, bytes, undefined, guard));
-        this.#observeWrite?.(copy, receipt);
+        const receipt = await this.#remote.write(copy, bytes, undefined, guard);
+        guard.confirm(copy, receipt);
       }
       catch (error) { if (cleanupConflict(error)) continue; throw error; }
       result.conflicts.push({ path: rel, copy });
@@ -1114,8 +1125,9 @@ export class AmadeusWorkingCopy {
       try {
         this.#signal?.throwIfAborted();
         await this.#assertLocal(rel, undefined);
-        await this.#queued(() => this.#remote.remove(rel, m.files[rel], decision === 'approve', this.#guard(rel)));
-        this.#observeWrite?.(rel, null);
+        const guard = this.#guard(rel);
+        await this.#remote.remove(rel, m.files[rel], decision === 'approve', guard);
+        guard.confirm(rel, null, this.#remote.scope);
         delete m.files[rel];
         await this.#save();
       } catch (error) {

@@ -1290,8 +1290,10 @@ const onlineLandingHost = createOnlineLandingHost({
   },
   sealEngine: PRODUCT.agentBackend ? createOnlineLandingEngine(() => {
     const st = backend.getStatus()
-    return st.state === 'ready' && st.url ? { url: st.url, token: backend.getToken(), pid: st.pid } : null
+    const instance = backend.readyProcess()
+    return instance && st.url ? { url: st.url, token: backend.getToken(), pid: st.pid, instance } : null
   }) : undefined,
+  engineIdentity: PRODUCT.agentBackend ? () => backend.readyProcess() : undefined,
   drainLocalWrites: async () => {
     if (!drainLocalLandingWrites) throw new Error('vault-scope-changed')
     await drainLocalLandingWrites()
