@@ -29,8 +29,12 @@ vi.mock('./store/pageStore', () => ({
 vi.mock('../../../../web/src/amadeus/cloudBridge', () => ({ createCloudAmadeusBridge: (config: unknown) => { test.createBridge(config); return test.bridge } }))
 
 const ref: OnlineVaultRef = { kind: 'online', account: 'a'.repeat(64), vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+const ownLibrary = { id: ref.libraryId, kind: 'own', vaultId: ref.vaultId, prefix: ref.prefix, name: ref.name }
 
-async function setup({ relay = true, mode = 'full', saved = { ref: null, fallback: null } as ActiveVaultRead, unreadable = false, received = [] as string[] } = {}) {
+async function setup({
+  relay = true, mode = 'full', saved = { ref: null, fallback: null } as ActiveVaultRead,
+  unreadable = false, received = [] as string[], libraries = [ownLibrary],
+} = {}) {
   const cfgGet = vi.fn(async () => {
     if (unreadable) throw new Error('amadeus-config-unreadable')
     return saved
@@ -76,7 +80,7 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
     if (client !== undefined && (typeof client !== 'string' || !/^[A-Za-z0-9._:-]{1,64}$/.test(client) || /^desk-/i.test(client) || client.toLowerCase() === 'agent')) {
       return { status: 0, json: null, headers: {}, accountGeneration: 'host.1', error: 'bad_client' }
     }
-    return { status: 200, headers: {}, json: { libraries: [{ id: 'v', kind: 'own', vaultId: 'v', prefix: 'Amadeus/', name: 'Notes' }] }, accountGeneration: 'host.1' }
+    return { status: 200, headers: {}, json: { libraries }, accountGeneration: 'host.1' }
   })
   vi.stubGlobal('document', { body: { inert: false } })
   vi.stubGlobal('window', { amadeusLocal: local, tangu: relay ? { cloudInvoke: invoke, onCloudVaultEvent: () => () => {} } : {} })
@@ -248,19 +252,32 @@ describe('desktop online vault lifecycle', () => {
     expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能在线打开「云端笔记」，再试一次。')
   })
 
-  it.each([
-    [false, '没能在线打开「Work」，再试一次。'],
-    [true, '没能切换智库，请重试。'],
-  ])('names the moved online target only when its library list is current (stale = %s)', async (stale, copy) => {
-    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+  it('names the moved online target from the list already read for the open vault', async () => {
+    const rt = await setup({
+      saved: { ref, fallback: null, selectionVersion: 3 },
+      libraries: [ownLibrary, { id: 'work', vaultId: 'work', kind: 'own', prefix: 'Amadeus/', name: 'Work' }],
+    })
     await rt.startDesktopOnlineVault()
-    rt.invoke
-      .mockResolvedValueOnce({ ok: false, error: 'switch_failed' })
-      .mockResolvedValueOnce({ ok: true, value: { stale, list: { libraries: [{ id: 'work', vaultId: 'work', kind: 'own', name: 'Work' }] } } })
+    rt.invoke.mockClear().mockResolvedValueOnce({ ok: false, error: 'switch_failed' })
     const [config] = test.createBridge.mock.lastCall!
     const { onLibraryState } = config as { onLibraryState: (state: CloudLibraryState) => void }
     onLibraryState({ kind: 'moved', from: ref, to: { libraryId: 'work', vaultId: 'work' }, prefix: 'Amadeus/', reopen: true })
-    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith(copy))
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能在线打开「Work」，再试一次。'))
+    expect(rt.invoke).toHaveBeenCalledExactlyOnceWith('vaultsync:openOnline', { libraryId: 'work' })
+  })
+
+  it('shows the generic move failure without waiting for an unavailable library list', async () => {
+    const rt = await setup({ saved: { ref, fallback: null, selectionVersion: 3 } })
+    await rt.startDesktopOnlineVault()
+    rt.invoke.mockClear().mockImplementation(async (channel) => {
+      if (channel === 'vaultsync:libraries') return new Promise(() => {})
+      return { ok: false, error: 'switch_failed' }
+    })
+    const [config] = test.createBridge.mock.lastCall!
+    const { onLibraryState } = config as { onLibraryState: (state: CloudLibraryState) => void }
+    onLibraryState({ kind: 'moved', from: ref, to: { libraryId: 'work', vaultId: 'work' }, prefix: 'Amadeus/', reopen: true })
+    await vi.waitFor(() => expect(test.toast).toHaveBeenCalledExactlyOnceWith('没能切换智库，请重试。'))
+    expect(rt.invoke).toHaveBeenCalledExactlyOnceWith('vaultsync:openOnline', { libraryId: 'work' })
   })
 
   it('names the default destination when reopening after a deletion fails', async () => {

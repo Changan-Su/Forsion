@@ -19,10 +19,10 @@ vi.mock('../sync/v2/openSyncSettings', () => ({}))
 vi.mock('../stores/appStore', () => ({}))
 vi.mock('./DownloadVaultDialog', () => ({ DownloadVaultDialog: () => null }))
 
-it('F5 puts mismatches and dot paths below the online notice and wires the approved retry action', async () => {
+it('F5 puts mismatches and the dot-path count below the online notice and wires the approved retry action', async () => {
   const ref: OnlineVaultRef = { kind: 'online', account: 'fixture', libraryId: 'notes', vaultId: 'notes', name: 'Notes', prefix: 'Amadeus/' }
   state.onlineVault = ref
-  state.progress = { ref, checking: false, result: { ready: false, mismatches: ['Work/Note.md'], hidden: ['.cache/state'] } }
+  state.progress = { ref, checking: false, result: { ready: false, unverified: false, mismatches: ['Work/Note.md'], hidden: ['.cache/state'] } }
   const node = document.createElement('div')
   document.body.append(node)
   const root = createRoot(node)
@@ -32,8 +32,10 @@ it('F5 puts mismatches and dot paths below the online notice and wires the appro
     setLocaleGlobal('zh')
     await act(async () => root.render(createElement(HostLocaleProvider, null, createElement(OnlineVaultNotice))))
     const notice = node.querySelector('[data-online-vault-notice]')!
-    expect(notice.querySelector('[role=status]')?.textContent).toContain('落盘下完了，还有 1 篇和云端对不上：Work/Note.md。')
-    expect(notice.querySelector('[role=status] .amx-online-hidden')?.textContent).toContain('以下路径以点开头，不会落盘：.cache/state。')
+    const status = notice.querySelector('[role=status]')!
+    expect(status.textContent).toContain('落盘下完了，还有 1 篇和云端对不上：Work/Note.md。')
+    expect(status.querySelector('.amx-online-hidden')?.textContent).toBe('另有 1 个以点开头的文件不同步')
+    expect(status.textContent).not.toContain('.cache/state')
     const button = notice.querySelector('button')!
     expect(button.textContent).toBe('再核对一次')
     await act(async () => button.click())

@@ -51,12 +51,11 @@ function enqueue<T>(run: () => Promise<T>): Promise<T> {
   return work
 }
 
-async function findOnlineLibrary(matches: (library: LibraryInfo) => boolean): Promise<LibraryInfo | undefined> {
+async function defaultLibrary(): Promise<LibraryInfo | undefined> {
   const result = await vaultSync.libraries()
-  if (result.ok && !result.value.stale) return result.value.list.libraries.find((l) => !l.deleted && matches(l))
+  if (result.ok && !result.value.stale) return result.value.list.libraries.find((l) => l.kind === 'default' && !l.deleted)
 }
 
-const defaultLibrary = () => findOnlineLibrary((library) => library.kind === 'default')
 const displayLibrary = (library: LibraryInfo) => library.kind === 'default' ? translate('amadeus.default.cloudNotes') : library.name
 
 function switchFailed(name?: string): void {
@@ -80,14 +79,14 @@ function fallbackToast(name: string, root: string | null, account: boolean): voi
   if (main() && root) useApp.getState().toast(translate(account ? 'landing.toastAccount' : 'landing.toastOffline', { name, local: root.split(/[\\/]/).pop() ?? root }))
 }
 
-function onLibraryState(state: CloudLibraryState, ref: OnlineVaultRef): void {
+function onLibraryState(state: CloudLibraryState, ref: OnlineVaultRef, libraries: readonly LibraryInfo[]): void {
   if (!main() || current?.ref !== ref) return
   if (state.kind === 'moved' && state.reopen) {
-    void vaultSync.openOnline(state.to.libraryId).then(async (r) => {
+    void vaultSync.openOnline(state.to.libraryId).then((r) => {
       if (r.ok) useApp.getState().toast(translate('landing.toastMoved', { name: displayRef(ref) }))
-      else {
-        const target = await findOnlineLibrary((library) => library.id === state.to.libraryId && library.vaultId === state.to.vaultId)
-        if (current?.ref === ref) switchFailed(target && displayLibrary(target))
+      else if (current?.ref === ref) {
+        const target = libraries.find((library) => library.id === state.to.libraryId && library.vaultId === state.to.vaultId && !library.deleted)
+        switchFailed(target && displayLibrary(target))
       }
     })
   } else if (state.kind === 'deleted') {
@@ -125,7 +124,7 @@ async function prepare(ref: OnlineVaultRef): Promise<Candidate> {
       apiBase: '', accountScope: ref.account, transport, signal: ctrl.signal, onAuthError: () => {},
       library: ref, rootPrefix: ref.prefix, pluginExts: () => pluginExtensions,
       excludePrefixes: library?.kind === 'default' ? list.filter((l) => l.kind === 'legacy' && !l.deleted && l.vaultId === ref.vaultId).map((l) => l.prefix) : [],
-      onLibraryState: (state) => onLibraryState(state, ref),
+      onLibraryState: (state) => onLibraryState(state, ref, list),
     })
     const info = await bridge.restoreVault()
     if (!info || info.root !== onlineVaultRoot(ref)) throw new Error('switch_failed')
