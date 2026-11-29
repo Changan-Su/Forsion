@@ -595,8 +595,13 @@ function makePageStore(opts: PageStoreOptions = {}) {
   /** 补齐非笔记文件列表(打开 / 恢复 / 切库三条装载路径共用)。迟到的结果只在库没再换时落下(防旧库的文件列表污染新库的树);
    *  落下的同时清掉 filesPendingFor。读失败 = 不清(见该字段注释)。旧 preload 没有 listFiles → 当空列表。 */
   const loadFiles = (root: string): void => {
+    const { onlineVault } = get()
     void (amadeus.listFiles?.() ?? Promise.resolve([] as string[]))
-      .then((files) => { if (get().vaultRoot === root) set({ files, filesPendingFor: null }) })
+      .then((files) => {
+        if (get().vaultRoot === root && get().onlineVault === onlineVault && get().filesPendingFor === root) {
+          set({ files, filesPendingFor: null })
+        }
+      })
       .catch(() => {})
   }
 
@@ -1210,7 +1215,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       // 共享页里的范围外双链:对方看不到这一页,别问要不要新建。
-      const shared = src ? sharedEntryFor(useSharedVault.getState(), src) : null
+      const shared = src ? sharedEntryFor(useSharedVault.getState(), src, get().onlineVault) : null
       if (shared) {
         void import('../../stores/appStore').then(({ useApp }) => useApp.getState().toast(translate('amadeus.share.notShared', { name: shared.ownerName ?? '' })))
         return
@@ -1308,15 +1313,16 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async refreshStructure() {
-      const root = get().vaultRoot
+      const { vaultRoot: root, onlineVault } = get()
       const [pages, folders, files] = await Promise.all([
         amadeus.listPages(),
         amadeus.listFolders(),
         amadeus.listFiles?.() ?? [], // 旧 preload(无 listFiles)下优雅降级为空
       ])
-      // 这一趟期间换了库 → 这份 files 不是新库的,别替新库把「还在路上」清掉。
-      set({ pages, folders, files, ...(get().vaultRoot === root ? { filesPendingFor: null } : {}) })
-      fetchIcons(get().vaultRoot)
+      // A late structural read must not replace any of the new vault's lists.
+      if (get().vaultRoot !== root || get().onlineVault !== onlineVault) return
+      set({ pages, folders, files, filesPendingFor: null })
+      fetchIcons(root)
     },
 
     async deletePage(pagePath) {

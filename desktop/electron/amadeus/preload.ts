@@ -75,6 +75,7 @@ const api: AmadeusApi = {
   onlineOpened: (ref, version) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.onlineOpened, ref, version),
   activeVaultMigrate: (forRestore?: true) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.migrate, forRestore),
   switchLegacyMirror: () => ipcRenderer.invoke(IPC.switchLegacyMirror),
+  calendarLegacyMirrorRoot: (accountId) => ipcRenderer.invoke(IPC.calendarLegacyMirrorRoot, accountId),
   listPages: () => ipcRenderer.invoke(IPC.listPages),
   listFiles: () => ipcRenderer.invoke(IPC.listFiles),
   loadPage: (pagePath) => ipcRenderer.invoke(IPC.loadPage, pagePath),

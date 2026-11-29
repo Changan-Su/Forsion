@@ -66,7 +66,9 @@ async function setup({ relay = true, mode = 'full', saved = { ref: null, fallbac
       ? { ok: false, error: 'unavailable' }
       : { ok: true, value: { mode: currentMode, ...(currentMode === 'full' ? { onlineCapable: true } : {}), ...(currentMode === 'retired' ? { mode: 'full', mirrorRetire: { phase: 'done' } } : {}) } }
     if (args[1] === '/amadeus/shared-with-me') {
-      return { status: 200, headers: {}, json: { items: received.map((vaultId) => ({ vaultId })) }, accountGeneration: 'host.1' }
+      return { status: 200, headers: {}, json: { items: received.map((vaultId) => ({
+        vaultId, shareId: 'received-note', path: 'a.md', title: 'Notes', role: 'viewer', ownerName: 'Test owner',
+      })) }, accountGeneration: 'host.1' }
     }
     const client = (args[2] as { client?: unknown } | undefined)?.client
     // Extend main src/desktop/cloudVault/relay.ts: clientOf.
@@ -163,6 +165,8 @@ describe('desktop online vault lifecycle', () => {
     test.bridge.restoreVault.mockResolvedValueOnce({ root, pages: ['a.md'] })
     rt.ask('accepted', shared)
     await vi.waitFor(() => expect(test.mount).toHaveBeenCalledWith({ root, pages: ['a.md'] }, 'cloud', shared))
+    const { useSharedVault } = await import('../stores/sharedVaultStore')
+    expect(useSharedVault.getState().onlineReceived).toMatchObject({ ref: shared, items: [{ vaultId: shared.vaultId, path: 'a.md' }] })
     expect(rt.invoke).toHaveBeenCalledWith('cloudvault:fetch', 'GET', '/amadeus/shared-with-me',
       expect.objectContaining({ accountGeneration: 'host.1' }))
     rt.ask('denied', { ...shared, libraryId: 'another', vaultId: 'another' })

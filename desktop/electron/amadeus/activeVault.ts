@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import type { IpcMainEvent, IpcMainInvokeEvent, WebContents } from 'electron'
 import type { ActiveVaultRead, OnlineVaultRef } from '@amadeus-shared/ipc'
 import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
-import { onlineVaultRoot } from '@amadeus-shared/ipc'
+import { IPC, onlineVaultRoot } from '@amadeus-shared/ipc'
 import { cloudAccountNamespace, confirmActiveVaultSelection, migrateMirrorActiveVault, onActiveVaultCleared, parseOnlineVaultRef, readActiveVaultSelection, writeActiveVault } from './settings'
 import { cloudVaultDir, isManagedCloudVault } from './cloudPaths'
 
@@ -176,6 +176,11 @@ export function createActiveVaultHost(deps: ActiveVaultDeps): ActiveVaultHost {
       ipc.handle(ACTIVE_VAULT_IPC.get, async (e, forRestore) => {
         if (!liveTop(e)) throw new Error('forbidden')
         return get(forRestore === true)
+      })
+      ipc.handle(IPC.calendarLegacyMirrorRoot, (e, expectedAccountId: unknown) => {
+        if (!liveTop(e)) throw new Error('forbidden')
+        const account = deps.accountId()
+        return account && account === expectedAccountId ? cloudVaultDir(account) : null
       })
       ipc.handle(ACTIVE_VAULT_IPC.set, (e, raw: unknown, requestId?: unknown) => set(e, raw, requestId))
       ipc.on(ACTIVE_VAULT_IPC.onlineCapable, (e) => {

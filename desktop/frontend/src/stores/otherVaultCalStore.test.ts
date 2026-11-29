@@ -1,14 +1,21 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { isHidden, useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { usePageStore } from '../amadeus/store/pageStore'
 import { useMirrorRetirement } from '../sync/v2/mirrorRetirement'
-import { otherSideKey, otherVaultDbsNow, useOtherSideCal } from './otherVaultCalStore'
+import { otherSideKey, otherVaultDbsNow, useOtherSideCal, watchOtherSideCal } from './otherVaultCalStore'
+
+vi.mock('../sync/vaultSyncStore', async (load) => ({
+  ...await load<typeof import('../sync/vaultSyncStore')>(), ensureVaultSyncSubscribed: vi.fn(),
+}))
 
 beforeEach(() => {
+  localStorage.clear()
+  useCalendarConfig.setState({ byVault: {} })
   usePageStore.setState({ vaultRoot: '/Notes', vaultSurface: undefined, vaultSide: 'local', onlineVault: null })
-  useMirrorRetirement.setState((s) => ({ done: undefined, accountEpoch: s.accountEpoch + 1 }))
+  useMirrorRetirement.setState((s) => ({ done: undefined, failed: false, accountId: null, transitioning: false, accountEpoch: s.accountEpoch + 1 }))
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 it('D6 keeps replies from the parked mirror out of the active online library', async () => {
   let finish!: (result: unknown) => void
@@ -132,4 +139,82 @@ it('B18 does not publish a valid in-flight cloud read after an account change at
   expect(otherVaultDbsNow()).toEqual([])
   expect(fixture.files()).toHaveLength(1)
   expect(fixture.otherSideCalDbs).not.toHaveBeenCalled()
+})
+
+it('P1-1 migrates preferences before publishing the retired view and only from the confirmed account root', async () => {
+  const fixture = relayFixture()
+  const mirror = 'D:\App Data\Mirror A'
+  const previous = `otherside:${mirror}/Calendar.db`
+  const other = 'otherside:D:\App Data\Mirror B/Calendar.db'
+  const next = 'otherside:cloud://notes/Calendar.db'
+  const getRoot = vi.fn(async () => mirror)
+  vi.stubGlobal('amadeusLocal', { calendarLegacyMirrorRoot: getRoot })
+  useCalendarConfig.getState().toggleHidden('/Notes', previous)
+  useCalendarConfig.getState().setColor('/Notes', previous, '#abcdef')
+  useCalendarConfig.getState().setColor('/Notes', other, '#001234')
+  useMirrorRetirement.setState({ done: false, accountId: 'account-a' })
+  await refresh()
+  expect(getRoot).not.toHaveBeenCalled()
+  expect(useCalendarConfig.getState().byVault['/Notes'].colors[next]).toBeUndefined()
+
+  useMirrorRetirement.setState({ done: true, accountId: null })
+  await refresh()
+  expect(getRoot).not.toHaveBeenCalled()
+
+  useMirrorRetirement.setState({ accountId: 'account-a' })
+  const hiddenAtPublish: boolean[] = []
+  const stop = useOtherSideCal.subscribe(({ dbs }) => {
+    if (dbs.some((db) => db.path === next)) hiddenAtPublish.push(isHidden('/Notes', useCalendarConfig.getState().byVault, next))
+  })
+  try {
+    await refresh()
+    expect(getRoot).toHaveBeenCalledExactlyOnceWith('account-a')
+    expect(hiddenAtPublish).toEqual([true])
+    expect(useCalendarConfig.getState().byVault['/Notes'].colors[next]).toBe('#abcdef')
+    expect(fixture.otherSideCalDbs).toHaveBeenCalledOnce()
+  } finally { stop() }
+})
+
+it.each([true, false])('P1-2 only skips a 404 after a new tree confirms deletion (%s)', async (deleted) => {
+  const fixture = relayFixture()
+  const read = fixture.relay.getMockImplementation()!
+  let trees = 0
+  fixture.relay.mockImplementation(async (...args) => {
+    if (args[2].endsWith('/tree')) {
+      trees++
+      const entries = [{ path: 'Calendar.db', seq: 1, hash: 'hash-1' }]
+      if (trees === 1 || !deleted) entries.push({ path: 'Gone.db', seq: 2, hash: 'hash-2' })
+      return { status: 200, json: { entries }, accountGeneration: 'generation-a' }
+    }
+    if (args[3].query?.path === 'Gone.db') return { status: 404, accountGeneration: 'generation-a' }
+    return read(...args)
+  })
+  useMirrorRetirement.setState({ done: true })
+  await refresh()
+  expect(trees).toBe(2)
+  expect(otherVaultDbsNow().map((db) => db.name)).toEqual(deleted ? ['Calendar 1'] : [])
+  expect(fixture.otherSideCalDbs).not.toHaveBeenCalled()
+})
+
+it.each([true, false])('P1-3 retries the first retirement read with bounded backoff (%s)', async (recover) => {
+  vi.useFakeTimers()
+  const fixture = relayFixture()
+  const failure = { ok: false, error: 'failed' }
+  const read = vi.fn(async () => failure as unknown)
+    .mockResolvedValueOnce(failure)
+    .mockResolvedValueOnce(failure)
+    .mockResolvedValueOnce(recover ? { ok: true, value: { mode: 'full', mirrorRetire: { phase: 'blocked', reason: 'unpushed' } } } : failure)
+  window.tangu!.cloudInvoke = read
+  const stop = watchOtherSideCal()
+  try {
+    await vi.advanceTimersByTimeAsync(2999)
+    expect(read).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(read).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(12_000)
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(fixture.otherSideCalDbs).toHaveBeenCalledTimes(recover ? 1 : 0)
+    expect(otherVaultDbsNow().map((db) => db.name)).toEqual(recover ? ['Mirror calendar'] : [])
+  } finally { stop() }
 })

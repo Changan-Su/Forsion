@@ -7,8 +7,9 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { parseDb, type CellValue, type DbColumn } from '@amadeus-shared/db/schema'
 import { cellText, firstDateCol, type AggDb } from '../amadeus/store/dbAggregateStore'
+import { useCalendarConfig } from '../amadeus/store/calendarConfigStore'
 import { usePageStore } from '../amadeus/store/pageStore'
-import { useMirrorRetirement, watchMirrorRetirement } from '../sync/v2/mirrorRetirement'
+import { refreshMirrorRetirement, useMirrorRetirement, watchMirrorRetirement } from '../sync/v2/mirrorRetirement'
 import { readCloudCalendarDbs } from './cloudCalendarDbs'
 
 interface OtherSideState {
@@ -25,6 +26,26 @@ export const otherSideKey = (): string => vaultScopeKey(usePageStore.getState())
 const cloudCache: Parameters<typeof readCloudCalendarDbs>[1] = new Map()
 let pending: AbortController | undefined
 let watchers = 0
+const RETIREMENT_RETRY_MS = [3000, 12_000] as const // Same bounded backoff as the page icon read.
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+let retries = 0
+
+function stopRetirementRetry(): void {
+  clearTimeout(retryTimer)
+  retryTimer = undefined
+  retries = 0
+}
+
+function scheduleRetirementRetry(): void {
+  const { done, failed } = useMirrorRetirement.getState()
+  const delay = RETIREMENT_RETRY_MS[retries]
+  if (!watchers || retryTimer !== undefined || delay === undefined || done !== undefined || !failed || !window.amadeusSync || !window.tangu?.cloudInvoke) return
+  retries++
+  retryTimer = setTimeout(() => {
+    retryTimer = undefined
+    void refreshMirrorRetirement().then(scheduleRetirementRetry)
+  }, delay)
+}
 
 export const useOtherSideCal = create<OtherSideState>((set) => ({
   dbs: [],
@@ -34,27 +55,37 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
     const loadedFor = vaultScopeKey(state)
     const kind = vaultKindOf(state)
     const api = window.amadeusSync
-    const { done } = useMirrorRetirement.getState()
+    const retirement = useMirrorRetirement.getState()
+    const { done, accountId, accountEpoch } = retirement
     pending?.abort()
     pending = undefined
+    if (retirement.transitioning) return
     if (!api || kind === 'online' || kind === 'shared' || (done !== true && !api.otherSideCalDbs)) {
       set({ dbs: [], loadedFor })
       return
     }
     // With a live Extend bridge, an unread retirement state cannot establish that the mirror still exists.
-    if (done === undefined && window.tangu?.cloudInvoke) return
+    if (done === undefined && window.tangu?.cloudInvoke) {
+      scheduleRetirementRetry()
+      return
+    }
     const controller = new AbortController()
     pending = controller
     try {
       const res = done
         ? await readCloudCalendarDbs(controller.signal, cloudCache)
         : await api.otherSideCalDbs!()
-      if (controller.signal.aborted || loadedFor !== otherSideKey()) return
+      const isCurrent = () => {
+        const now = useMirrorRetirement.getState()
+        return !controller.signal.aborted && loadedFor === otherSideKey() && now.accountEpoch === accountEpoch && !now.transitioning
+      }
+      if (!isCurrent()) return
       if (!res) {
         set({ dbs: [], loadedFor })
         return
       }
       const dbs: AggDb[] = []
+      const calendarPaths: string[] = []
       for (const { rel, source } of res.dbs) {
         const p = parseDb(source)
         if (!p.ok || p.data.source) continue // 解析失败 / 笔记视图(另一侧无行)跳过
@@ -73,7 +104,17 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
             return { rowId: r.id, name: cellText(cells[nameId]), cells }
           }),
         }
-        if (firstDateCol(agg)) dbs.push(agg) // 有日期列才算日历源
+        if (firstDateCol(agg)) {
+          dbs.push(agg)
+          calendarPaths.push(rel)
+        }
+      }
+      if (done && accountId && kind === 'local' && state.vaultRoot && calendarPaths.length) {
+        const mirror = await window.amadeusLocal?.calendarLegacyMirrorRoot?.(accountId).catch(() => null)
+        if (!isCurrent()) return
+        if (mirror && useMirrorRetirement.getState().done === true && useMirrorRetirement.getState().accountId === accountId) {
+          useCalendarConfig.getState().migrateRetiredCalendarKeys(state.vaultRoot, accountId, mirror, res.root, calendarPaths)
+        }
       }
       set({ dbs, loadedFor })
     } catch { /* The previous scoped snapshot is kept until a read succeeds. */ }
@@ -83,13 +124,18 @@ export const useOtherSideCal = create<OtherSideState>((set) => ({
 
 useMirrorRetirement.subscribe((state, previous) => {
   const accountChanged = state.accountEpoch !== previous.accountEpoch
-  if (!accountChanged && state.done === previous.done) return
+  if (accountChanged || state.done !== undefined) stopRetirementRetry()
+  else scheduleRetirementRetry()
   if (accountChanged) cloudCache.clear()
-  if (accountChanged || (state.done === true) !== (previous.done === true)) {
+  const sourceChanged = (state.done === true) !== (previous.done === true)
+  if (accountChanged || sourceChanged || state.transitioning !== previous.transitioning) {
     pending?.abort()
-    useOtherSideCal.setState({ dbs: [], loadedFor: null })
   }
-  if (watchers && state.done !== undefined) void useOtherSideCal.getState().refresh()
+  if (accountChanged || sourceChanged) useOtherSideCal.setState({ dbs: [], loadedFor: null })
+  if (watchers && !state.transitioning && state.done !== undefined
+      && (accountChanged || state.done !== previous.done || previous.transitioning)) {
+    void useOtherSideCal.getState().refresh()
+  }
 })
 
 /** 拉一次,之后库根或类型改变时重拉;返回退订。
@@ -102,7 +148,7 @@ export function watchOtherSideCal(): () => void {
     if (vaultScopeKey(state) !== vaultScopeKey(previous)) void useOtherSideCal.getState().refresh()
   })
   return () => {
-    --watchers
+    if (--watchers === 0) stopRetirementRetry()
     unwatchVault()
     unwatchRetirement()
   }

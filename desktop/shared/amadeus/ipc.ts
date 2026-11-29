@@ -74,6 +74,7 @@ export const IPC = {
   pluginFileExtensions: 'plugins:file-extensions',
   pluginFileExtensionsChanged: 'plugins:file-extensions-changed',
   switchLegacyMirror: 'vaults:switch-legacy-mirror',
+  calendarLegacyMirrorRoot: 'vaults:calendar-legacy-mirror-root',
   openPluginsFolder: 'plugins:open-folder',
   scaffoldPlugin: 'plugins:scaffold',
   uninstallPlugin: 'plugins:uninstall-forsion',
@@ -928,6 +929,8 @@ export interface AmadeusApi {
   }
   /** Switch to the existing on-disk mirror only. Never creates or opens a cloud library. */
   switchLegacyMirror?(): Promise<VaultInfo>
+  /** Legacy calendar preference key only. Computes the managed root without opening the mirror. */
+  calendarLegacyMirrorRoot?(expectedAccountId: string): Promise<string | null>
   listPages(): Promise<string[]>
   /** All non-page files (attachments/.db/…), vault-relative — for the vault tree. */
   listFiles(): Promise<string[]>

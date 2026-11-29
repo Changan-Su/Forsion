@@ -377,7 +377,7 @@ export function PublicView(_: ViewProps) {
           if (online) {
             const { resolveDeepLink } = await import('../deepLinkInstall')
             await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
-            if (await resolveDeepLink({ kind: 'note', ref: online.path, params: {} }, online.root)) return
+            if (online.isCurrent() && await resolveDeepLink({ kind: 'note', ref: online.path, params: {} }, online.root)) return
           }
           useApp.getState().toast(t('publicview.pageMoved'))
         })(),

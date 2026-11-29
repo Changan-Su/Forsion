@@ -47,7 +47,13 @@ export async function readCloudCalendarDbs(signal: AbortSignal, cache: CalendarC
       dbs.push({ rel: entry.path, source: saved.source })
       continue
     }
-    const file = await get<{ path: string; content: string; seq: number; hash: string | null }>(`${base}/file`, { path: entry.path })
+    const reply = await transport.fetch('GET', `${base}/file`, { query: { path: entry.path } })
+    if (reply.status === 404) {
+      const latest = await get<{ entries: Entry[] }>(`${base}/tree`)
+      if (!latest.entries.some(({ path }) => path === entry.path)) continue
+    }
+    if (reply.status !== 200 || !reply.json) throw new Error('cloud_calendar_unreadable')
+    const file = reply.json as { path: string; content: string; seq: number; hash: string | null }
     if (file.path !== entry.path || typeof file.content !== 'string') throw new Error('cloud_calendar_file_unknown')
     if (file.hash && Number.isSafeInteger(file.seq)) next.set(entry.path, { seq: file.seq, hash: file.hash, source: file.content })
     dbs.push({ rel: entry.path, source: file.content })

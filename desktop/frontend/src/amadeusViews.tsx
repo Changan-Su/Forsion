@@ -696,7 +696,7 @@ function SharedWithMeSection() {
   const open = async (s: AmadeusSharedItem, newTab?: { newTab?: boolean }): Promise<void> => {
     const online = await receivedShareOnlineTarget(s)
     if (online !== null) {
-      if (online && usePageStore.getState().vaultRoot === online.root) await openNote(online.path, newTab)
+      if (online && online.isCurrent()) await openNote(online.path, newTab)
       else useApp.getState().toast(t('amxv.shared.otherVault'))
       return
     }

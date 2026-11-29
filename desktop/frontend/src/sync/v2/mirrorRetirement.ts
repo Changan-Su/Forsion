@@ -7,17 +7,25 @@ import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, vaultSync } from './client'
 type Retirement = { done?: boolean; failed: boolean; deviceName?: string }
 const unknown: Retirement = { failed: false }
 const unsupported: Retirement = { done: false, failed: false }
-export const useMirrorRetirement = create<Retirement & { accountEpoch: number }>(() => ({ ...unknown, accountEpoch: 0 }))
+export const useMirrorRetirement = create<Retirement & { accountId: string | null; accountEpoch: number; transitioning: boolean }>(
+  () => ({ ...unknown, accountId: null, accountEpoch: 0, transitioning: false }),
+)
 
-let account: string | number | undefined
-let changingAccount = false
+let account: string | null | undefined
+let preparing = false
+let checkingAccount = false
 let epoch = 0
 let revision = 0
 let pending: Promise<void> | undefined
-const confirmedByAccount = new Map<string | number, Retirement>()
+const confirmedByAccount = new Map<string | null | undefined, Retirement>()
+
+function cancelRead(): void {
+  ++revision
+  pending = undefined
+}
 
 export function refreshMirrorRetirement(): Promise<void> {
-  if (changingAccount) return Promise.resolve()
+  if (preparing) return Promise.resolve()
   if (pending) return pending
   const request = ++revision
   pending = read(request).finally(() => { if (request === revision) pending = undefined })
@@ -25,34 +33,81 @@ export function refreshMirrorRetirement(): Promise<void> {
 }
 
 async function read(request: number): Promise<void> {
-  const tangu = window.tangu
-  const auth = await tangu?.authStatus?.().catch(() => null)
+  const auth = await window.tangu?.authStatus?.().catch(() => null)
   if (request !== revision) return
-  const identified = auth?.loggedIn === false ? epoch : auth?.accountId ?? account ?? epoch
-  if (account !== undefined && account !== identified) {
-    confirmedByAccount.delete(epoch)
-    ++epoch
+  const identified = auth?.loggedIn === false ? null : auth?.accountId || undefined
+  if (identified !== undefined) {
+    if (account !== undefined && account !== identified) ++epoch
+    account = identified
+  } else if (checkingAccount) {
+    // Older Extend may have an auth status without an ID. Do not reuse the previous account for it.
+    if (!auth && window.tangu?.authStatus) {
+      useMirrorRetirement.setState({ failed: true })
+      return
+    }
+    account = undefined
   }
-  account = typeof identified === 'number' ? epoch : identified
+  checkingAccount = false
   const previous = confirmedByAccount.get(account) ?? unknown
-  useMirrorRetirement.setState({ ...previous, done: previous.done, deviceName: previous.deviceName, accountEpoch: epoch })
+  useMirrorRetirement.setState({
+    ...previous, done: previous.done, deviceName: previous.deviceName,
+    accountId: account ?? null, accountEpoch: epoch, transitioning: false,
+  })
+  // Publishing a new account can synchronously cancel or supersede this read.
+  if (request !== revision) return
   const result = await vaultSync.get()
   if (request !== revision) return
 
   let snapshot: Retirement
   if (result.ok && result.value) {
-    snapshot = {
-      done: result.value.mode === 'full' && result.value.mirrorRetire?.phase === 'done',
-      failed: false,
-      deviceName: result.value.device?.name,
-    }
+    const { mirrorRetire, mode, device } = result.value
+    snapshot = mode === 'full' && mirrorRetire?.phase === 'blocked'
+      && (mirrorRetire.reason === 'ledger_unreadable' || mirrorRetire.reason === 'config_unreadable')
+      ? { ...previous, failed: true }
+      : { done: mode === 'full' && mirrorRetire?.phase === 'done', failed: false, deviceName: device?.name }
   } else if (!result.ok && (result.error === CHANNEL_MISSING || result.error === EXTEND_UNAVAILABLE)) {
     snapshot = unsupported
   } else {
     snapshot = { ...previous, failed: true }
   }
-  confirmedByAccount.set(account, snapshot)
+  if (!snapshot.failed) confirmedByAccount.set(account, snapshot)
   useMirrorRetirement.setState({ ...snapshot, done: snapshot.done, deviceName: snapshot.deviceName })
+}
+
+let accountPort: Window['tangu']
+let stopAccountEvents: (() => void) | undefined
+
+/** Auth invalidation stays live while a view is unmounted, including during an online mount. */
+function ensureAccountEvents(): void {
+  const port = window.tangu
+  if (accountPort === port) return
+  stopAccountEvents?.()
+  accountPort = port
+  account = undefined
+  confirmedByAccount.delete(undefined)
+  confirmedByAccount.delete(null)
+  preparing = false
+  checkingAccount = false
+  useMirrorRetirement.setState({ ...unknown, done: undefined, deviceName: undefined, accountId: null, transitioning: false })
+  if (!port) return
+
+  const willChange = onAccountWillChange(() => {
+    preparing = true
+    cancelRead()
+    useMirrorRetirement.setState({ transitioning: true })
+  })
+  const changed = port.onAuthChanged?.((info) => {
+    preparing = false
+    cancelRead()
+    checkingAccount = info?.committed !== false
+    if (checkingAccount) {
+      confirmedByAccount.delete(undefined)
+      confirmedByAccount.delete(null)
+      useMirrorRetirement.setState({ ...unknown, done: undefined, deviceName: undefined, accountId: null, transitioning: true })
+    }
+    void refreshMirrorRetirement()
+  })
+  stopAccountEvents = () => { willChange(); changed?.() }
 }
 
 let users = 0
@@ -61,37 +116,22 @@ let stop: (() => void) | undefined
 export function watchMirrorRetirement(): () => void {
   if (!window.amadeusSync) return () => {}
   if (users++ === 0) {
+    ensureAccountEvents()
     ensureVaultSyncSubscribed()
-    const resetAccount = (): void => {
-      ++revision
-      pending = undefined
-      account = undefined
-      confirmedByAccount.delete(epoch)
-      useMirrorRetirement.setState({ done: undefined, failed: false, deviceName: undefined, accountEpoch: ++epoch })
-    }
-    const willChange = onAccountWillChange(() => { changingAccount = true; resetAccount() })
-    const changed = window.tangu?.onAuthChanged?.(() => {
-      changingAccount = false
-      resetAccount()
-      void refreshMirrorRetirement()
-    })
     const status = useVaultSyncRaw.subscribe(({ v2 }, previous) => {
-      if (v2?.mode !== previous.v2?.mode || v2?.mirrorRetire?.phase !== previous.v2?.mirrorRetire?.phase) {
-        ++revision
-        pending = undefined
+      if (v2?.mode !== previous.v2?.mode || v2?.mirrorRetire?.phase !== previous.v2?.mirrorRetire?.phase
+          || v2?.mirrorRetire?.reason !== previous.v2?.mirrorRetire?.reason) {
+        cancelRead()
         void refreshMirrorRetirement()
       }
     })
     window.addEventListener('focus', refreshMirrorRetirement)
     void refreshMirrorRetirement()
     stop = () => {
-      willChange()
-      changed?.()
       status()
       window.removeEventListener('focus', refreshMirrorRetirement)
-      // The account may change when nobody is watching. Re-identify it when the next consumer starts.
-      changingAccount = false
-      resetAccount()
+      // A vault mount may remove the last subscriber. It does not change the account.
+      cancelRead()
     }
   }
   return () => { if (--users === 0) stop?.() }

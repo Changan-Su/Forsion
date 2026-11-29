@@ -56,6 +56,7 @@ type Wc = ReturnType<typeof fakeContents>
 
 async function setup(opts: { timeoutMs?: number; accountId?: () => string | null } = {}) {
   const { createActiveVaultHost } = await import('./activeVault')
+  const { IPC } = await import('@amadeus-shared/ipc')
   const { ACTIVE_VAULT_IPC } = await import('./activeVaultKeys')
   const handles = new Map<string, (...a: any[]) => any>()
   const listeners = new Map<string, (...a: any[]) => void>()
@@ -77,6 +78,8 @@ async function setup(opts: { timeoutMs?: number; accountId?: () => string | null
     get: (sender: unknown = state.main, extra: Record<string, unknown> = {}) => handles.get(ACTIVE_VAULT_IPC.get)!(ev(sender, extra)),
     set: (ref: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}, requestId?: string) => handles.get(ACTIVE_VAULT_IPC.set)!(ev(sender, extra), ref, requestId),
     result: (r: unknown, sender: unknown = state.main, extra: Record<string, unknown> = {}) => listeners.get(ACTIVE_VAULT_IPC.openOnlineResult)!(ev(sender, extra), r),
+    calendarLegacyMirrorRoot: (account: string, extra: Record<string, unknown> = {}) =>
+      handles.get(IPC.calendarLegacyMirrorRoot)!(ev(state.main, extra), account),
     getSelection: () => handles.get(ACTIVE_VAULT_IPC.get)!(ev(state.main), true),
     confirmSelection: (ref: unknown, version: number) => handles.get(ACTIVE_VAULT_IPC.onlineOpened)!(ev(state.main), ref, version),
     migrateSelection: () => handles.get(ACTIVE_VAULT_IPC.migrate)!(ev(state.main), true),
@@ -95,6 +98,21 @@ beforeEach(async () => {
   login('A')
 })
 afterEach(async () => { await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('P1-1 provides the retired calendar preference root only for the current account without opening a mirror', async () => {
+  const t = await setup()
+  const accountA = `${CLOUD}::A`
+  const mirror = path.join(env.root, 'app-data', 'Amadeus Accounts', ns('A'), 'Cloud')
+  await expect(fs.stat(mirror)).rejects.toMatchObject({ code: 'ENOENT' })
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBe(mirror)
+  expect(() => t.calendarLegacyMirrorRoot(accountA, { untrusted: true })).toThrow('forbidden')
+  login('B')
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBeNull()
+  expect(t.calendarLegacyMirrorRoot(`${CLOUD}::B`)).not.toBe(mirror)
+  env.creds = {}
+  expect(t.calendarLegacyMirrorRoot(accountA)).toBeNull()
+  await expect(fs.stat(cfgFile())).rejects.toMatchObject({ code: 'ENOENT' })
+})
 
 describe('active-vault:get', () => {
   it('returns the ref for the signed-in account; another account or signed-out → null + fallback, and the file is untouched', async () => {
