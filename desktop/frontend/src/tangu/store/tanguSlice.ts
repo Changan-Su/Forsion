@@ -541,15 +541,15 @@ type HistoryReply = Awaited<ReturnType<typeof api.listHistory>>
 export interface TranscriptPage { messages: UiMessage[]; page?: api.ChatPage }
 const tailPages = new Map<string, api.ChatPage>()
 const expandedHistory = new Set<string>()
-const legacyHistory = new Set<string>()
+const historyProtocols = new Map<TargetKey, { scope: string; paged: boolean }>()
 function forgetHistory(sid: string): void {
   loadedHistory.delete(sid)
   expandedHistory.delete(sid)
-  legacyHistory.delete(sid)
   tailPages.delete(sid)
   historyInflight.delete(sid)
 }
 const pollingHistory = new Set<string>()
+const pollingRuns = new Set<string>()
 const loadedHistory = new Set<string>()
 /** 在途的历史加载:重复调用等同一份(建了分支马上发的,要等配置到了再发,不然拿空配置把继承来的 Agent 冲成缺省) */
 const historyInflight = new Map<string, Promise<void>>()
@@ -1136,6 +1136,8 @@ function deskViewTitle(type: string): string {
 export interface TanguSliceDeps {
   /** 账号代:换号即递增,在途加载回来后与发起时比对,不一致就丢弃。 */
   authGen(): number
+  /** 目标的连接代:显式连接或已连的 Unit 掉线时递增。旧热更新宿主可能尚未提供。 */
+  connectionGen?(key: TargetKey): number
   /** 账号代 + 焦点代:目录类加载(Agent / 团队 / 云项目)按它丢弃过期结果。 */
   catalogToken(): string
   /** unit 会话按目标记的上次轮询时刻(宿主的手动重试 / 等恢复也写它)。 */
@@ -1242,6 +1244,19 @@ function recoverActiveRuns(sid: string, active: Awaited<ReturnType<typeof listAc
   }
 }
 
+function sessionTargetScope(target: EngineTarget): string {
+  return JSON.stringify([host.authGen(), target.key, target.base, target.via])
+}
+
+function historyConnectionKey(target: EngineTarget): string {
+  return JSON.stringify([sessionTargetScope(target), host.connectionGen?.(target.key)])
+}
+
+function historyProtocol(target: EngineTarget, scope = historyConnectionKey(target)): boolean | undefined {
+  const known = historyProtocols.get(target.key)
+  return known?.scope === scope ? known.paged : undefined
+}
+
 async function readTail(sid: string, target: EngineTarget, options: {
   previous?: api.ChatPage
   conditional?: boolean
@@ -1250,17 +1265,22 @@ async function readTail(sid: string, target: EngineTarget, options: {
 } = {}): Promise<(HistoryReply & { etag?: string | null }) | null> {
   const { previous, conditional, etag, timeoutMs } = options
   const readLegacy = () => conditional ? api.pollHistory(target, sid, etag) : api.listHistory(target, sid, 200, undefined, undefined, timeoutMs)
-  if (legacyHistory.has(sid)) return readLegacy()
-  const generation = host.authGen()
-  const base = target.base
+  const scope = historyConnectionKey(target)
+  if (historyProtocol(target, scope) === false) return readLegacy()
   const reply = await api.listHistory(target, sid, api.CHAT_PAGE_SIZE, undefined, { known: previous?.versions }, timeoutMs).catch((error: unknown) => {
     if ((error as { status?: number } | null)?.status !== 400) throw error
     return undefined
   })
-  if (reply?.page) return reply
-  // Older engines may reject the page query or treat it as a time-ordered list.
-  if (generation === host.authGen() && sameRef(target.ref, refForSession(sid)) && targetForSession(sid).base === base) legacyHistory.add(sid)
-  if (conditional || !reply || reply.messages.length === api.CHAT_PAGE_SIZE) return readLegacy()
+  if (scope !== historyConnectionKey(targetForSession(sid))) return null
+  // A 400 only falls back for this request. An engine that ignores the query
+  // returns a legacy list, which we can remember until its connection changes.
+  if (!reply) return readLegacy()
+  if (host.connectionGen && (reply.page || Array.isArray(reply.messages))) {
+    if (reply.page || historyProtocol(target, scope) !== true) {
+      historyProtocols.set(target.key, { scope, paged: !!reply.page })
+    }
+  }
+  if (!reply.page && (conditional || reply.messages.length === api.CHAT_PAGE_SIZE)) return readLegacy()
   return reply
 }
 
@@ -1550,7 +1570,7 @@ export function resetTanguAuthScope(): void {
   loadedHistory.clear()
   tailPages.clear()
   expandedHistory.clear()
-  legacyHistory.clear()
+  historyProtocols.clear()
   historyInflight.clear()
   webHistoryValidator = undefined
 }
@@ -2748,13 +2768,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   ensureHistoryDepth: async (sid, messageId, needPrompt) => {
     await get().loadSessionHistory(sid)
     if (!loadedHistory.has(sid)) return false
-    if (!messageId && !needPrompt && (expandedHistory.has(sid) || legacyHistory.has(sid) || tailPages.get(sid)?.older === false)) return true
-    const generation = host.authGen()
     const target = targetForSession(sid)
+    const legacy = historyProtocol(target) === false
+    const tail = tailPages.get(sid)
+    if (!messageId && !needPrompt && (expandedHistory.has(sid) || (!tail && legacy) || tail?.older === false)) return true
+    const generation = host.authGen()
     try {
       // Full-history consumers and edits explicitly request the history they use.
       // Never pass a sparse suffix to truncate/rewind.
-      let reply = await api.listHistory(target, sid, 200, undefined, legacyHistory.has(sid) ? undefined : {})
+      let reply = await api.listHistory(target, sid, 200, undefined, legacy ? undefined : {})
       let records = reply.messages
       const failures = [...reply.failedRuns]
       // Include a predecessor as well, so edits at a page boundary fork from
@@ -2798,10 +2820,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     set((s) => ({ historyLoading: { ...s.historyLoading, [sessionId]: true } }))
     try {
       const target = targetForSession(sessionId)
+      const scope = historyConnectionKey(target)
       const configRead = api.getSessionConfig(target, sessionId).catch(() => ({} as AgentConfig))
       const runsRead = listActiveRuns(target, sessionId).catch(() => [])
       const reply = await readTail(sessionId, target)
-      if (!reply || generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
+      if (generation !== host.authGen() || historyInflight.get(sessionId) !== inflight) return
+      if (!reply || scope !== historyConnectionKey(targetForSession(sessionId))) { loadedHistory.delete(sessionId); return }
       if (reply.page) tailPages.set(sessionId, reply.page)
       mergeHistory(sessionId, reply)
       set(s => {
@@ -2865,7 +2889,6 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   pollSession: async (sessionId) => {
     if (!sessionId || get().activeId !== sessionId || get().runningBySession[sessionId]) return
     const web = currentPlatform() === 'web'
-    if (web && document.visibilityState === 'hidden') return
     // P1-K6:会话在「我的电脑」上 → 每 12s 一次(bootstrap 的全局轮询是 4s;经 hub 的请求吃全局限流),那台不健康时暂停。
     // S4 起按**会话所在的那台**判(不再看焦点)。不因 SSE 在线而跳过:它还负责拉带外消息(有人在那台电脑本机往同一会话打字)。
     const pollRef = refForSession(sessionId)
@@ -2878,13 +2901,29 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       if (now - (host.unitPollAt.get(key) ?? 0) < UNIT_POLL_MS) return
       host.unitPollAt.set(key, now)
     }
-    const generation = host.authGen()
     const target = targetForSession(sessionId)
-    const base = target.base
-    const key = JSON.stringify([generation, target.key, base, sessionId])
-    if (historyInflight.has(sessionId) || pollingHistory.has(key)) return
-    const stillCurrent = () => generation === host.authGen() && sameRef(pollRef, refForSession(sessionId))
-      && targetForSession(sessionId).base === base && get().activeId === sessionId && !get().runningBySession[sessionId]
+    const targetScope = sessionTargetScope(target)
+    const scope = historyConnectionKey(target)
+    const key = JSON.stringify([scope, sessionId])
+    const runKey = JSON.stringify([targetScope, sessionId])
+    let runs: Promise<void> | undefined
+    if (!pollingRuns.has(runKey)) {
+      pollingRuns.add(runKey)
+      runs = listActiveRuns(target, sessionId).then(active => {
+        if (get().activeId === sessionId && !get().runningBySession[sessionId]
+          && targetScope === sessionTargetScope(targetForSession(sessionId))) recoverActiveRuns(sessionId, active)
+      }).catch(() => { /* retry on the next poll */ }).finally(() => { pollingRuns.delete(runKey) })
+    }
+    if ((web && document.visibilityState === 'hidden') || historyInflight.has(sessionId) || pollingHistory.has(key)) {
+      await runs
+      return
+    }
+    const lastRunId = get().runStatsBySession[sessionId]?.runId
+    // Streaming rows are preserved by mergeHistory. If a newly discovered run
+    // already finished, retry history rather than merging an older snapshot.
+    const canMerge = () => get().activeId === sessionId && scope === historyConnectionKey(targetForSession(sessionId))
+      && !historyInflight.has(sessionId)
+      && (get().runningBySession[sessionId] || get().runStatsBySession[sessionId]?.runId === lastRunId)
     // Paged engines send changed rows by revision. Legacy web history uses an
     // ETag when the transport can carry it; the Unit hub strips that header.
     const conditional = web && target.via !== 'unit'
@@ -2894,11 +2933,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     pollingHistory.add(key)
     try {
       const previous = tailPages.get(sessionId)
-      const [reply, active] = await Promise.all([
-        readTail(sessionId, target, { previous, conditional, etag, timeoutMs }),
-        listActiveRuns(target, sessionId).catch(() => []),
-      ])
-      if (!stillCurrent()) return
+      const reply = await readTail(sessionId, target, { previous, conditional, etag, timeoutMs })
+      if (!canMerge()) return
       if (reply) {
         const last = previous?.ids.slice().reverse().find(id => !reply.page?.removed?.includes(id))
         if (last && reply.page?.older && !reply.page.ids.some(id => previous!.versions[id] !== undefined)) {
@@ -2908,7 +2944,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           const bridge: HistoryReply[] = []
           while (afterId) {
             const part = await api.listHistory(target, sessionId, 200, undefined, { afterId }, timeoutMs)
-            if (!stillCurrent()) return
+            if (!canMerge()) return
             if (!part.page || part.page.missing || !part.page.ids.length) break
             bridge.push(part)
             const next = part.page.ids.at(-1)
@@ -2918,12 +2954,13 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           for (const part of bridge) mergeHistory(sessionId, part)
         }
         if (reply.page) tailPages.set(sessionId, reply.page)
-        else tailPages.delete(sessionId)
         mergeHistory(sessionId, reply, reply.page ? previous : undefined)
         if (conditional) webHistoryValidator = reply.etag ? { key, etag: reply.etag } : undefined
       }
-      recoverActiveRuns(sessionId, active)
-    } catch { /* retry on the next poll */ } finally { pollingHistory.delete(key) }
+    } catch { /* retry on the next poll */ } finally {
+      pollingHistory.delete(key)
+      await runs
+    }
   },
 
   setActiveId: (id, opts) => {
