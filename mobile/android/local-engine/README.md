@@ -4,10 +4,10 @@ The local engine runs the Tangu engine in an Ubuntu arm64 environment under PRoo
 
 | Half | What | Where it comes from | Changes with |
 |---|---|---|---|
-| **Base** | Ubuntu 24.04 arm64 rootfs + Node 24 (`/opt/node`), about 63.5 MB xz | Inside the test-channel APK (`-PlocalEngine`), as a stored (uncompressed) asset, pinned by sha256 in `lock.json` | App updates only |
+| **Base** | Ubuntu 24.04 arm64 rootfs + Node 24 (`/opt/node`), about 63.5 MB xz | Inside every release APK, stable and preview (`-PlocalEngine`; stable since 2.14.4), as a stored (uncompressed) asset, pinned by sha256 in `lock.json` | App updates only |
 | **Engine** | Engine code + its linux-arm64 glibc `node_modules` (better-sqlite3, koffi, pglite …), about 50 MB gzip, ~10.5k files | npm package `@forsion/tangu-engine-android-arm64`, published by CI (`publish-android-engine.yml`), downloaded by the phone from npmmirror first, then registry.npmjs.org | Engine releases |
 
-Normal (non-test-channel) APKs carry neither the launcher nor the base; the build checks that.
+Builds without `-PlocalEngine` (local debug builds, other CI jobs) carry neither the launcher nor the base; the build checks that.
 
 ## Files on the phone
 
@@ -118,7 +118,7 @@ dictionary for an unsigned file), and a header that does not parse makes the arc
 next registry tried. A partial download is never resumed from
 another registry. Nothing in the staging tree runs before the verification passes.
 
-## Building the test-channel APK
+## Building an APK with the local engine
 
 ```bash
 cd mobile/android && ./gradlew assembleDebug -PlocalEngine -PlocalEngineBase=/path/to/base-….tar.xz
@@ -126,7 +126,7 @@ cd mobile/android && ./gradlew assembleDebug -PlocalEngine -PlocalEngineBase=/pa
 
 `-PlocalEngineBase` (or `ANDROID_LOCAL_ENGINE_BASE`) points at the file pinned in `lock.json`; without it the build looks in
 `~/.forsion-dev/local-engine/<file>`. A missing file or a sha256 mismatch fails a `-PlocalEngine` build. CI fetches it from
-`lock.json` `url` when that is set; while it is empty, test-channel CI builds go out without the launcher (with a notice).
+`lock.json` `url` when that is set; while it is empty, release CI builds go out without the launcher (with a notice).
 
 The base is hosted as a release file of the separate public repository
 [Changan-Su/forsion-local-engine-base](https://github.com/Changan-Su/forsion-local-engine-base), with its package list and

@@ -515,15 +515,16 @@ jobs:
         run: |
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then VN="${GITHUB_REF_NAME#v}"; else VN="$(node -p "require('../../desktop/package.json').version")"; fi
           export ANDROID_VERSION_NAME="$VN"
-          # 本机引擎的启动器(PRoot)和基座(Ubuntu + Node)只进测试渠道的包(预发布 tag);正式渠道晚一个版本再跟。
+          # 本机引擎的启动器(PRoot)和基座(Ubuntu + Node)随每个发版 tag(正式与预发布,2.14.4 起正式渠道也带)和手动预跑一起出包:
+          # 本工作流只有这两种触发,预跑走的就是 tag 那条构建图(2.14.3-beta.4 第一次 tag 红在预跑碰不到的这条路上,#991)。
           # 基座按 local-engine/lock.json 的 url 取(托管在 Changan-Su/forsion-local-engine-base 的 Release,不放本仓 Release:桌面更新会读),gradle 按 sha256 核;url 空着 → 不带启动器出包,只告警不变红。
-          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$(node ../../desktop/scripts/release-channel.mjs --test-channel "$GITHUB_REF_NAME")" = 1 ]; then
+          if [ "$GITHUB_REF_TYPE" = "tag" ] || [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
             BASE_URL="$(node -p "require('./local-engine/lock.json').base.url")"
             if [ -n "$BASE_URL" ]; then
               curl -fsSL --retry 3 -o "$RUNNER_TEMP/local-engine-base.tar.xz" "$BASE_URL"
               export ANDROID_LOCAL_ENGINE=1 ANDROID_LOCAL_ENGINE_BASE="$RUNNER_TEMP/local-engine-base.tar.xz"
             else
-              echo "::warning::mobile/android/local-engine/lock.json has no base url yet: this test-channel APK goes out without the local engine (This phone stays hidden)."
+              echo "::warning::mobile/android/local-engine/lock.json has no base url yet: this APK goes out without the local engine (This phone stays hidden)."
             fi
           fi
           chmod +x gradlew
