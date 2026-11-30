@@ -66,6 +66,8 @@ export interface AmadeusConfig extends CloudAccountConfig {
 
 interface StoredConfig extends Omit<AmadeusConfig, 'cloudAccountId'> {
   cloudAccounts?: Record<string, CloudAccountConfig>
+  /** A startup quarantine left the original vault list unknown. */
+  vaultRegistryRecoveryPending?: true
   /** 智库同步第 3 步(H3):当前打开的在线库,设备级(和 lastVault 同级);没有 = 本机库。只经 readActiveVault / writeActiveVault 读写,readConfig 不带它。 */
   activeVault?: unknown
   /** Pre-account-scoping state has no reliable owner. Keep it for recovery,
@@ -106,6 +108,20 @@ function configFile(): string {
   return path.join(app.getPath('userData'), isDevMode() ? 'amadeus-config.dev.json' : 'amadeus-config.json')
 }
 
+const corruptConfigPrefix = (file: string): string => `${file}.corrupt-`
+
+async function missingConfig(file: string): Promise<StoredConfig> {
+  try {
+    const prefix = path.basename(corruptConfigPrefix(file))
+    const names = await fs.readdir(path.dirname(file))
+    // Startup can be interrupted between quarantining the file and writing the replacement.
+    return names.some((name) => name.startsWith(prefix)) ? { vaultRegistryRecoveryPending: true } : {}
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
+    throw new Error('amadeus-config-unreadable')
+  }
+}
+
 export function amadeusConfigPath(): string { return configFile() }
 
 /** Quarantine unknown-owner legacy bindings. Their files and old shadow files
@@ -142,12 +158,7 @@ async function storedConfig(): Promise<StoredConfig> {
     const gen = cacheGen
     loading = (async () => {
       let stored: StoredConfig | null = null
-      try {
-        const parsed: unknown = JSON.parse(await fs.readFile(configFile(), 'utf8'))
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) stored = normalizeStored(parsed as StoredConfig)
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') stored = {}
-      }
+      try { stored = await storedConfigStrict() } catch { /* A failed read must not become an empty config. */ }
       if (gen !== cacheGen) return cache! // 途中有写提交了:那一写已经换上了缓存
       if (stored) { cache = stored; looseLoadFailed = false }
       else { cache ??= {}; looseLoadFailed = true }
@@ -163,15 +174,18 @@ async function storedConfig(): Promise<StoredConfig> {
 async function writeBase(): Promise<StoredConfig> {
   const stored = await storedConfig()
   if (looseLoadFailed) throw new Error('amadeus-config-unreadable')
+  // A repaired file may have been restored on disk while the fallback config was cached.
+  if (stored.vaultRegistryRecoveryPending) return storedConfigStrict()
   return stored
 }
 
-/** 严格读盘:没有文件 = {};读不了 / 不是 JSON 对象就抛。认领(syncOwnershipV2)只走这条:读失败 ≠ 没认领。
+/** 严格读盘:没有文件时检查启动隔离副本;读不了 / 不是 JSON 对象就抛。认领(syncOwnershipV2)只走这条:读失败 ≠ 没认领。
  *  抛固定错误码(会经 ownership 接缝到 Extend 的日志):JSON.parse 的原始报错带一截文件原文(库路径、库名),不往外带。 */
 async function storedConfigStrict(normalize = true): Promise<StoredConfig> {
+  const file = configFile()
   let raw: string
-  try { raw = await fs.readFile(configFile(), 'utf8') } catch (e) {
-    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return {}
+  try { raw = await fs.readFile(file, 'utf8') } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return missingConfig(file)
     throw new Error('amadeus-config-unreadable')
   }
   let parsed: unknown
@@ -301,7 +315,7 @@ export async function readConfigStrict(accountId = currentCloudAccountId()): Pro
     const stored = await storedConfigStrict()
     const roots = [stored.lastVault, stored.localVault, stored.syncVault]
     const rootsValid = roots.every((root) => root == null || (typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0')))
-    if (rootsValid && (stored.vaults == null || validVaultRegistry(stored))) return configFrom(stored, accountId)
+    if (!stored.vaultRegistryRecoveryPending && rootsValid && (stored.vaults == null || validVaultRegistry(stored))) return configFrom(stored, accountId)
   } catch { /* 配置原文和本机路径不能随解析或 IO 错误传给插件。 */ }
   throw new Error('amadeus-config-unreadable')
 }
@@ -380,6 +394,7 @@ async function persistConfig(snapshot: Partial<AmadeusConfig>, accountId: string
   const stored = base ?? await writeBase()
   const { cloudSync, entrySync, cloudAccountId: _owner, ...local } = snapshot
   const next: StoredConfig = { ...stored, ...local }
+  if (mode === 'drop') confirmVaultRegistryChange(stored, next) // Explicit local-vault selection can register a new root.
   const had = next.activeVault !== undefined && next.activeVault !== null
   const drop = had && (mode === 'drop' || (mode === 'auto' && 'lastVault' in local && !sameLastVault(local.lastVault, stored.lastVault)))
   if (drop) delete next.activeVault
@@ -697,10 +712,23 @@ export function withVaultRegistry<T>(work: (config: Readonly<StoredConfig>, save
     await settleLoading()
     const stored = await storedConfigStrict()
     if (!validVaultRegistry(stored)) throw new Error('amadeus-config-malformed')
-    return work(stored, (vaults) => writeStored({ ...stored, vaults }))
+    return work(stored, (vaults) => {
+      const next = { ...stored, vaults }
+      confirmVaultRegistryChange(stored, next)
+      return writeStored(next)
+    })
   })
   writes = result.then(() => {}, () => {})
   return result
+}
+
+function confirmVaultRegistryChange(stored: StoredConfig, next: StoredConfig): void {
+  if (!stored.vaultRegistryRecoveryPending) return
+  const before = vaultList(stored)
+  const after = vaultList(next)
+  if (before.length !== after.length || before.some((v) => !after.some((entry) => samePath(v.root, entry.root)))) {
+    delete next.vaultRegistryRecoveryPending
+  }
 }
 
 const validVaultEntry = (entry: unknown): entry is NonNullable<StoredConfig['vaults']>[number] => {
@@ -774,7 +802,7 @@ const brokenContent = (raw: string): boolean => {
 }
 
 /** 启动那一下(restoreVault 第一次读)用:配置文件**内容确定坏了**,就原样改名到同目录的 `<原文件名>.corrupt-<时间戳>`
- *  (不删、不改内容),缓存按 ENOENT 换成空配置,调用方照首启建默认库(断电后零字节的用户不至于一直打不开库)。
+ *  (不删、不改内容),缓存标记清单待恢复,调用方照首启建默认库(断电后零字节的用户不至于一直打不开库)。
  *  I/O 读不了(EACCES / EIO / EISDIR…,文件可能是好的)、内容其实是好的、改名失败 → 什么都不动,回 null,调用方照旧拒绝。
  *  回挪到的文件名(只有文件名)。和其他写同一条队列。 */
 export function quarantineCorruptConfig(): Promise<string | null> {
@@ -784,9 +812,9 @@ export function quarantineCorruptConfig(): Promise<string | null> {
     let raw: string
     try { raw = await fs.readFile(file, 'utf8') } catch { return null } // 读不了 / 没有:不是「内容坏了」
     if (!brokenContent(raw)) return null
-    const to = `${file}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`
+    const to = `${corruptConfigPrefix(file)}${new Date().toISOString().replace(/[:.]/g, '-')}`
     try { await fs.rename(file, to) } catch { return null }
-    commitCache({})
+    commitCache({ vaultRegistryRecoveryPending: true })
     return path.basename(to)
   })
   writes = work.then(() => {}, () => {})

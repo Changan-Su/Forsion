@@ -81,6 +81,72 @@ it('read failure is not an empty list: a corrupt or zero-byte config rejects', a
   await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
 })
 
+it('rejects after startup quarantines a truncated list, including on restart, until the list is restored', async () => {
+  const a = path.join(env.root, 'Notes A'), b = path.join(env.root, 'Notes B')
+  const original = JSON.stringify({ lastVault: a, localVault: a, vaults: [{ root: a }, { root: b }] })
+  await fs.writeFile(configFile(), original.slice(0, -2))
+  const { IPC } = await boot()
+  await invoke(IPC.restoreVault)
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+
+  vi.resetModules()
+  env.handlers.clear()
+  await boot()
+  const { readConfig, writeConfig } = await import('./settings')
+  await readConfig() // A normal settings read can cache the fallback before the user restores the file.
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+
+  await fs.writeFile(configFile(), original)
+  const restored = [
+    { root: a, name: 'Notes A', current: false, cloud: false },
+    { root: b, name: 'Notes B', current: false, cloud: false },
+  ]
+  expect(await invoke(IPC.pluginVaults)).toEqual(restored)
+  await writeConfig({ lastPage: 'Fixture.md' })
+  expect(await invoke(IPC.pluginVaults)).toEqual(restored)
+})
+
+it('rejects when only the quarantined config remains after an interrupted startup', async () => {
+  await fs.writeFile(`${configFile()}.corrupt-2026-01-01T00-00-00-000Z`, '{"vaults":')
+  const { IPC } = await boot()
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+  await invoke(IPC.restoreVault)
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+})
+
+it('keeps recovery pending on ordinary writes and same-vault switches and clears it after a new vault is registered', async () => {
+  await fs.writeFile(configFile(), '{"vaults":')
+  const { IPC } = await boot()
+  const { writeConfig } = await import('./settings')
+  const { root } = await invoke(IPC.restoreVault)
+  await writeConfig({ lastPage: 'Fixture.md' })
+  await invoke(IPC.switchVault, root)
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+
+  const { root: added } = await invoke(IPC.createVault, 'Fresh')
+  expect(await invoke(IPC.pluginVaults)).toEqual([
+    { root, name: path.basename(root), current: false, cloud: false },
+    { root: added, name: 'Fresh', current: true, cloud: false },
+  ])
+  vi.resetModules()
+  env.handlers.clear()
+  await boot()
+  expect((await invoke(IPC.pluginVaults)).map((v: { root: string }) => v.root)).toEqual([root, added])
+})
+
+it('clears recovery pending when the user removes a registered vault', async () => {
+  await fs.writeFile(configFile(), '{"vaults":')
+  const { IPC } = await boot()
+  const { writeConfig } = await import('./settings')
+  const { root } = await invoke(IPC.restoreVault)
+  const other = path.join(env.root, 'Other')
+  await writeConfig({ vaults: [{ root }, { root: other }] })
+  await expect(invoke(IPC.pluginVaults)).rejects.toThrow('amadeus-config-unreadable')
+
+  await expect(invoke(IPC.forgetVault, other)).resolves.toBe(true)
+  expect(await invoke(IPC.pluginVaults)).toEqual([{ root, name: path.basename(root), current: true, cloud: false }])
+})
+
 it.each([
   ['a JSON array', '["/somewhere"]'],
   ['JSON null', 'null'],

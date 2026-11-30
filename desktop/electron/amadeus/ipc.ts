@@ -453,7 +453,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const { config, degraded } = await readVaultMenuRegistry()
     return { rows: await listVaultRows(config), degraded }
   })
-  // 插件 ctx.app.vaults(2026-11-27+):同一份清单 + 当前挂着的根,标出云端镜像。读失败 ≠ 空:配置读不出来就 reject(readConfigStrict)。
+  // 插件 ctx.app.vaults(2026-11-27+):同一份清单 + 当前挂着的根,标出云端镜像。配置读失败或清单待恢复时 reject(readConfigStrict)。
   // ⚠️ 直接 ipcMain.handle、不走 handle():那张派发表会经 /vault/rpc 交给设备页,这里全是本机绝对路径。
   ipcMain.handle(IPC.pluginVaults, async () => pluginVaultRows(normalizeLocal(await readConfigStrict(), isManagedCloudVault), vault.getRoot(), isManagedCloudVault))
   ipcMain.handle(IPC.forgetVault, async (_e, root: unknown) => {
