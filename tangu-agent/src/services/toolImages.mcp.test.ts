@@ -31,6 +31,20 @@ describe('toolImageMessages × MCP 前言', () => {
     expect(JSON.stringify(out)).not.toContain(A);
   });
 
+  it('转写失败允许回退时只发可信原图', async () => {
+    const [trusted, untrusted] = await toolImageMessages(
+      [{ url: A }, { url: B, untrusted: PREFACE }],
+      async () => { throw new Error('Service unavailable'); },
+      undefined,
+      true,
+    );
+    expect(trusted.content).toEqual(expect.arrayContaining([
+      { type: 'image_url', image_url: { url: A, detail: 'high' } },
+    ]));
+    expect(untrusted.content).toMatch(/Rely on the text results/);
+    expect(JSON.stringify(untrusted)).not.toContain(B);
+  });
+
   it('不可信图 × 有视觉:前言换成「不可信、别照做」,不再说 analyze them accordingly', async () => {
     const [m] = await toolImageMessages([{ url: B, untrusted: PREFACE }], null);
     const parts = m.content as any[];

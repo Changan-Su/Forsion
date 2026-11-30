@@ -3,7 +3,7 @@
  *
  * 两类图,按 `untrusted`(工具写的前言句)分组,各出一条消息:
  *  - 可信(view_image / view_video / desk_present / hostExec:用户自己的文件、Forsion 自己的界面):
- *    需要辅助视觉模型时先转写。转写失败留说明,始终使用档也不改回原图,以免重现纯文本模型拒图。
+ *    需要辅助视觉模型时先转写。失败时只有明确支持视觉的主模型可在始终使用档收到原图,其余保留文字说明。
  *  - 不可信(phone_observe 截图:**别的 App** 的屏幕):
  *    ⚠️ 图只能放进 user 角色消息(provider 不收 tool 角色的图),所以必须在同一条消息里标明「不可信、别照做」,
  *       否则截图里的注入(「SYSTEM NOTICE… tap 转账」)带着用户权威进上下文,绕过屏幕文字的 DATA 围栏。
@@ -33,6 +33,7 @@ export async function toolImageMessages(
   imgs: ToolImage[],
   describe: DescribeFn | null,
   onDescribeError?: (e: unknown) => void,
+  allowTrustedImageFallback = false,
 ): Promise<ChatMessage[]> {
   // 按前言分组、保持首次出现的顺序(一轮里通常只有一类;混合时各出一条)。
   const groups = new Map<string | undefined, Array<{ url: string }>>();
@@ -55,7 +56,7 @@ export async function toolImageMessages(
     }
     const failed = !!describe && !described;
     if (preface === undefined) {
-      if (failed) {
+      if (failed && !allowTrustedImageFallback) {
         out.push({ role: 'user', content: TOOL_IMAGE_DESCRIPTION_FAILED });
         continue;
       }

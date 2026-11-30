@@ -8,6 +8,7 @@ import { toSqliteDDL } from '../core/dialectDDL.js';
 import { LlmError, type ChatMessage } from '../core/types.js';
 import { runMigration } from '../db/migrate.js';
 import { STANDALONE_SCHEMA } from '../db/schemaStandalone.js';
+import { registerPluginModelProvider, withPluginModelProviders } from '../llm/pluginModels.js';
 import { createTanguProfile } from '../profiles/index.js';
 import { configureTangu } from '../seams/runtime.js';
 import { abortRun, enqueueRun, waitForRunSettlement } from './agentLoop.js';
@@ -19,6 +20,7 @@ import { __resetVisionSlotCacheForTests } from './visionService.js';
 const SHOT = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGMAAQAABQABDQottAAAAABJRU5ErkJggg==';
 const USAGE = { prompt_tokens: 100, completion_tokens: 10 };
 const OUTPUT_LIMIT = 'Upstream output limit reached before any reply was produced.';
+const PLUGIN_MODEL = 'plugin:fixture/fixture/main';
 let home: string;
 let runId: string;
 let closeDb: () => void;
@@ -26,6 +28,22 @@ let visionRequests: Array<{ messages: ChatMessage[]; maxTokens: number }>;
 let mainInputs: ChatMessage[][];
 let mainSupportsVision: boolean | undefined;
 let visionFails: boolean;
+let visionFailureStatus: number;
+let unregisterPluginModel: (() => void) | undefined;
+
+async function replyToMain(messages: ChatMessage[], onToken?: (delta: string) => void) {
+  mainInputs.push(messages);
+  if (mainInputs.length === 1) {
+    return { content: '', reasoning: '', toolCalls: [
+      { id: 'shot', type: 'function' as const, function: { name: 'desk_screenshot', arguments: '{}' } },
+    ], usage: USAGE, finishReason: 'tool_calls' };
+  }
+  if (mainSupportsVision !== true && JSON.stringify(messages).includes(SHOT)) {
+    throw new LlmError(400, 'The selected model cannot process all input types in this request.');
+  }
+  onToken?.('The turn continued.');
+  return { content: 'The turn continued.', reasoning: '', toolCalls: [], usage: USAGE, finishReason: 'stop' };
+}
 
 beforeEach(async () => {
   home = mkdtempSync(join(tmpdir(), 'tangu-desk-vision-'));
@@ -35,6 +53,7 @@ beforeEach(async () => {
   mainInputs = [];
   mainSupportsVision = false;
   visionFails = true;
+  visionFailureStatus = 422;
   __resetVisionSlotCacheForTests();
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'fixture', userId: 'u1' });
   closeDb = () => db.close();
@@ -42,27 +61,17 @@ beforeEach(async () => {
   configureTangu({
     host,
     profile: createTanguProfile({ sandboxMode: 'none', toolBuiltins: ['desk_screenshot'] }),
-    brain: {
+    brain: withPluginModelProviders({
       llm: {
         resolveModelAndKey: async (id: string) => ({ model: { id, provider: 'fixture', name: id }, apiKey: 'fixture', baseUrl: 'fixture', apiModelId: id }),
         buildProviderPayload: async (opts: any) => ({ id: opts.model.id, messages: structuredClone(opts.messages), maxTokens: opts.maxTokens }),
         streamProviderCompletion: async (opts: any) => {
           if (opts.payload.id === 'vision-fixture') {
             visionRequests.push(opts.payload);
-            if (visionFails) throw new LlmError(422, OUTPUT_LIMIT);
+            if (visionFails) throw new LlmError(visionFailureStatus, visionFailureStatus === 503 ? 'Service unavailable.' : OUTPUT_LIMIT);
             return { content: 'A blue circle', reasoning: '', toolCalls: [], usage: USAGE, finishReason: 'stop' };
           }
-          mainInputs.push(opts.payload.messages);
-          if (mainInputs.length === 1) {
-            return { content: '', reasoning: '', toolCalls: [
-              { id: 'shot', type: 'function', function: { name: 'desk_screenshot', arguments: '{}' } },
-            ], usage: USAGE, finishReason: 'tool_calls' };
-          }
-          if (mainSupportsVision !== true && JSON.stringify(opts.payload.messages).includes(SHOT)) {
-            throw new LlmError(400, 'The selected model cannot process all input types in this request.');
-          }
-          opts.onToken?.('The turn continued.');
-          return { content: 'The turn continued.', reasoning: '', toolCalls: [], usage: USAGE, finishReason: 'stop' };
+          return replyToMain(opts.payload.messages, opts.onToken);
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'fixture' }) },
@@ -71,7 +80,7 @@ beforeEach(async () => {
         hasDirectModel: () => false,
         listModelsForProject: async () => ({ models: [{ id: 'main-fixture', supportsVision: mainSupportsVision }], visionModelId: 'vision-fixture' }),
       },
-    } as any,
+    } as any),
     billing: { canConsumeTokenPoints: async () => ({ ok: true }), consumeTokenPoints: async () => ({ ok: true }), calculateCost: async () => 0, logApiUsage: async () => {} } as any,
   });
   await runMigration();
@@ -81,14 +90,16 @@ beforeEach(async () => {
 afterEach(async () => {
   abortRun(runId);
   await waitForRunSettlement(runId, 2_000);
+  unregisterPluginModel?.();
+  unregisterPluginModel = undefined;
   closeDb();
   delete process.env.TANGU_HOME;
   rmSync(home, { recursive: true, force: true });
 });
 
-async function screenshotRun(visionMode: 'auto' | 'always') {
+async function screenshotRun(visionMode: 'auto' | 'always', modelId = 'main-fixture') {
   await createRun({
-    id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId: 'main-fixture', assistantMessageId: 'a1',
+    id: runId, sessionId: 'S', userId: 'u1', appId: 'tangu', modelId, assistantMessageId: 'a1',
     input: { message: 'Check the Agent Desk screenshot.', userMessageId: 'u1', attachments: [],
       agentConfig: { execMode: 'host', cwd: home, approvalMode: 'full-auto', visionMode, compaction: { enabled: false } } },
   });
@@ -123,6 +134,42 @@ it('Agent Desk does not send an image on failed forced transcription when main m
   const result = await screenshotRun('always');
   expect(visionRequests).toHaveLength(1);
   expect(result.status).toBe('done');
+  expect(result.nextInput).toContain('the vision assistant model could not describe them');
+  expect(result.nextInput).not.toContain(SHOT);
+}, 15_000);
+
+it.each([
+  ['vision', true],
+  ['text only', false],
+  ['unknown', undefined],
+] as const)('Agent Desk after an auxiliary 503 in always mode with a plugin model (%s)', async (_label, supportsVision) => {
+  visionFailureStatus = 503;
+  mainSupportsVision = supportsVision;
+  const metadata = { id: 'main', name: 'Fixture', supportsVision };
+  unregisterPluginModel = registerPluginModelProvider('fixture', {
+    id: 'fixture',
+    listModels: async () => [metadata],
+    resolveModel: async () => metadata,
+    stream: ({ messages, onToken }) => replyToMain(messages, onToken),
+  });
+
+  const result = await screenshotRun('always', PLUGIN_MODEL);
+  expect(visionRequests).toHaveLength(1);
+  expect(result.statuses).toMatchObject([{ stage: 'start' }, { stage: 'done', ok: false }]);
+  expect(result.status, result.error || undefined).toBe('done');
+  if (supportsVision) {
+    expect(result.nextInput).toContain(SHOT);
+  } else {
+    expect(result.nextInput).toContain('the vision assistant model could not describe them');
+    expect(result.nextInput).not.toContain(SHOT);
+  }
+}, 15_000);
+
+it('Agent Desk keeps the failure text for a managed model with the catalog default true', async () => {
+  mainSupportsVision = true;
+  const result = await screenshotRun('always');
+  expect(visionRequests).toHaveLength(1);
+  expect(result.status, result.error || undefined).toBe('done');
   expect(result.nextInput).toContain('the vision assistant model could not describe them');
   expect(result.nextInput).not.toContain(SHOT);
 }, 15_000);
