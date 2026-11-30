@@ -13,14 +13,14 @@
  *   - 画像 / 项目记忆 / human/ 注入 / Dream 进画像:按分身身份判(持久),不按会话此刻连没连通道判。
  */
 import path from 'node:path';
-import os from 'node:os';
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { agentsDir, humanDir, skillsDir, tanguHome } from '../core/tanguHome.js';
 import { canonicalFuturePath, pathWithin, withinForsionDomains } from '../sandbox/hostSandboxProtection.js';
-import { currentStandIn, type StandInDomain } from '../seams/runContext.js';
+import { currentRunAmadeusVault, currentStandIn, type StandInDomain } from '../seams/runContext.js';
+import { readAmadeusVault, type RunAmadeusVault } from '../core/amadeusVault.js';
 import { isLibraryMemoryRel, MEMORY_DETAIL_DIR } from '../contracts/memoryLayers.js';
 import type { NormalAgentDef } from '../agents/agentRegistry.js';
+import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 
 export type { StandInDomain };
 
@@ -123,15 +123,16 @@ const plainRoot = (root: string): boolean => {
 /** 真身在一个不是软链的根里。 */
 const insidePlain = (abs: string, root: string): boolean => plainRoot(root) && inside(abs, root);
 
-/** 笔记库根(同 tools/builtin/amadeus.ts amadeusVaultPath 的解析顺序;这里不引那个模块,免得文件策略挂上整张工具图)。 */
-function vaultRoot(): string {
-  const env = process.env.FORSION_AMADEUS_VAULT?.trim();
-  if (env) return env;
-  const cfg = process.env.FORSION_AMADEUS_CONFIG?.trim();
-  if (cfg) {
-    try { const v = JSON.parse(readFileSync(cfg, 'utf8'))?.lastVault; if (typeof v === 'string' && v.trim()) return v.trim(); } catch { /* 回落缺省 */ }
-  }
-  return path.join(os.homedir(), 'Forsion', 'Amadeus');
+const lastProtectedVaultRoots = new WeakMap<RunAmadeusVault, readonly string[]>();
+
+/** Keep the pinned and current deny roots, including the last known current roots during a read failure. */
+function vaultRoots(): readonly string[] {
+  const current = readAmadeusVault();
+  const pinned = currentRunAmadeusVault();
+  if (!pinned) return current.protectedRoots;
+  if (current.kind !== 'none') lastProtectedVaultRoots.set(pinned, current.protectedRoots);
+  const remembered = current.kind === 'none' ? lastProtectedVaultRoots.get(pinned) ?? [] : [];
+  return [...new Set([...pinned.protectedRoots, ...current.protectedRoots, ...remembered])];
 }
 /** 包内置技能(dist/services/../../skills = 包根 skills/,同 skills/localSkills.builtinSkillsDir)。 */
 const packageSkills = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'skills');
@@ -144,6 +145,8 @@ function skillRoot(abs: string, dom: StandInDomain): boolean {
 
 /** 分身读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
 export function standInReadDenied(dom: StandInDomain | undefined, abs: string): string | null {
+  const acct = accountReadDenied(abs); // 多账号模式的账号域先于分身域:分身也出不了自己账号的文件夹
+  if (acct) return acct;
   if (!dom) return null;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
@@ -154,18 +157,20 @@ export function standInReadDenied(dom: StandInDomain | undefined, abs: string): 
   if (dom.library.some((f) => real(f) === real(abs)) && dom.bodySlug && insidePlain(abs, libraryOf(dom.bodySlug))) return null;
   if (skillRoot(abs, dom)) return null;
   // 本体 / 别的 Agent、human/、引擎 home、Forsion 家目录、笔记库:哪怕在工作目录里面也不给
-  if (within(abs, agentsDir()) || within(abs, humanDir()) || within(abs, tanguHome()) || withinForsionDomains(abs) || within(abs, vaultRoot())) return denied;
+  if (within(abs, agentsDir()) || within(abs, humanDir()) || within(abs, tanguHome()) || withinForsionDomains(abs) || vaultRoots().some((root) => within(abs, root))) return denied;
   if (dom.roots.some((r) => inside(abs, r))) return null;
   return denied;
 }
 
 /** 分身写这个路径:null = 可以(之后照常过 fsPolicy 的其余判定);否则是硬拒原因。只认自己的文件夹和工作目录,勾给它的 Library 文件只读。 */
 export function standInWriteDenied(dom: StandInDomain | undefined, abs: string): string | null {
+  const acct = accountWriteDenied(abs);
+  if (acct) return acct;
   if (!dom) return null;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(abs, own)) return null;
   const denied = `Access denied: a stand-in can only write inside its own folder (${own}) and the working directory; ${abs} is outside them.`;
-  if (within(abs, agentsDir()) || within(abs, humanDir()) || within(abs, tanguHome()) || withinForsionDomains(abs) || within(abs, vaultRoot())) return denied;
+  if (within(abs, agentsDir()) || within(abs, humanDir()) || within(abs, tanguHome()) || withinForsionDomains(abs) || vaultRoots().some((root) => within(abs, root))) return denied;
   if (dom.roots.some((r) => inside(abs, r))) return null;
   return denied;
 }
@@ -173,12 +178,74 @@ export function standInWriteDenied(dom: StandInDomain | undefined, abs: string):
 /** 搜索 / 列举的起点:起点本身读不了,或者起点底下包着读不了的那几片(本体与别的 Agent、human/、引擎 home、Forsion 家目录、笔记库),整次拒 ——
  *  搜索结果不逐条过读根,只能在起点上把住。 */
 export function standInSearchDenied(dom: StandInDomain | undefined, baseDir: string): string | null {
+  const acct = accountReadDenied(baseDir); // 搜索 / 列目录的起点也得在账号域里(结果不逐条过读根)
+  if (acct) return acct;
   if (!dom) return null;
   const direct = standInReadDenied(dom, baseDir);
   if (direct) return direct;
   const own = path.join(agentsDir(), dom.slug);
   if (insidePlain(baseDir, own)) return null; // 自己的文件夹(含底下)随便搜;方向别写反:起点是自己文件夹的祖先时不算(Codex 评审 #5)
-  const guarded = [agentsDir(), humanDir(), tanguHome(), vaultRoot()];
+  const guarded = [agentsDir(), humanDir(), tanguHome(), ...vaultRoots()];
   if (guarded.some((g) => within(g, baseDir))) return `Access denied: searching ${baseDir} would reach folders this stand-in cannot read (other agents, the user's own files or notes). Search a narrower folder inside the working directory.`;
   return null;
+}
+
+// ── 多账号模式的账号域(core/accountScope.ts)─────────────────────────────────────────────
+// 每个 run / 请求隐含一个域:读写根 = 这个账号的文件夹(<engineRoot>/accounts/<id>),只读根 = 插件包目录、包内置技能。
+// 判定与分身同一套(真实路径落在不是软链的根里才放行;软链指出去的、根本身是软链的一律拒)。单人模式什么都不做。
+// ⚠️ 残余:判定与打开之间换链的竞态没有关上(与分身域同一条残余)。
+
+let readOnlyRootsOf: () => string[] = () => [];
+/** 只读根的来源(插件包目录;createMultiAccountApp 装配时登记)。 */
+export function setAccountReadOnlyRoots(fn: () => string[]): void { readOnlyRootsOf = fn; }
+
+/** 当前账号的文件夹;不在账号上下文里就抛(缺省拒绝)。 */
+export function currentAccountRoot(): string {
+  return accountHome(requireAccountId('file access'));
+}
+
+const packageAgentSkillsRoot = (): string => path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'agent-skills');
+
+/** 账号读这个路径:null = 可以;否则是给模型的拒绝原因(英文)。 */
+export function accountReadDenied(abs: string): string | null {
+  if (!isMultiAccount()) return null;
+  const root = currentAccountRoot();
+  if (insidePlain(abs, root)) return null;
+  let ro: string[] = [];
+  try { ro = readOnlyRootsOf(); } catch { ro = []; } // 读不到只读根 = 不放行它们
+  if ([packageSkills(), packageAgentSkillsRoot(), ...ro].some((r) => typeof r === 'string' && path.isAbsolute(r) && insidePlain(abs, r))) return null;
+  return `Access denied: ${abs} is outside your account folder (${root}).`;
+}
+
+/** 账号写这个路径:null = 可以(之后照常过 fsPolicy 的其余判定);否则是硬拒原因。只认账号自己的文件夹。 */
+const ACCOUNT_DB_FILES = new Set(['state.db', 'state.db-wal', 'state.db-shm', 'state.db-journal']);
+/** 名字按 Unicode 兼容形 + 大小写折叠:大小写不敏感的卷上 `ſtate.db-journal`、`STATE.DB` 之类的写法落到同一个文件。 */
+const foldName = (n: string): string => n.normalize('NFKC').toLowerCase().normalize('NFKC');
+/** abs 在账号根下的各段(字面 / 真实路径各算一份,名字已折叠;不在根下的那种形态不算)。拒绝用,宁可多拒:
+ *  叫这个名字的软链(字面命中)和指向它的软链(真实命中)都算。 */
+function segmentsUnder(abs: string, root: string): string[][] {
+  const out: string[][] = [];
+  for (const f of forms(abs)) for (const r of [path.resolve(root), real(root)]) {
+    if (!pathWithin(f, r)) continue;
+    out.push(path.relative(r.toLowerCase(), f.toLowerCase()).split(path.sep).filter(Boolean).map(foldName));
+  }
+  return out;
+}
+export function accountWriteDenied(abs: string): string | null {
+  if (!isMultiAccount()) return null;
+  const root = currentAccountRoot();
+  const segs = segmentsUnder(abs, root);
+  // 插件脚本的临时目录(services/pluginScripts.ts)归引擎管:不算磁盘上限、开户时整个清掉,账号自己不能往里写
+  if (segs.some((s) => s[0] === '.scratch')) return 'Access denied: that folder holds temporary files of plugin scripts and cannot be written.';
+  // 账号自己的库文件(services/accountStorage.ts 不把 -wal / -shm / -journal 算进磁盘上限):文件工具不许碰
+  if (segs.some((s) => s.length === 1 && ACCOUNT_DB_FILES.has(s[0]))) return 'Access denied: that is the account database and cannot be written with file tools.';
+  if (insidePlain(abs, root)) return null;
+  return `Access denied: you can only write inside your account folder (${root}); ${abs} is outside it.`;
+}
+
+/** 会话 / run 的工作目录(project_path、agent_config.cwd、额外工作文件夹):必须在账号文件夹里。null = 可以。 */
+export function accountCwdDenied(dir: unknown): string | null {
+  if (!isMultiAccount() || dir == null || dir === '') return null;
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'Working directories must be absolute paths inside your account folder.';
+  return accountWriteDenied(dir);
 }

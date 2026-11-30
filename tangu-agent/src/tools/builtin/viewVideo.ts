@@ -13,6 +13,7 @@
  *   ——反正模型要的是「格子 ↔ 秒」映射,文本比像素更可靠。
  * - 帧取窗口中点(避开 t=0 黑场/片尾死帧);抽帧用输入侧 -ss(关键帧快跳),时长无关 O(N)。
  */
+import { assertHostSpawnAllowed } from '../../core/hostSpawn.js';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -26,7 +27,9 @@ import { amadeusVaultPath } from './amadeus.js';
 import type { ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
 
-const run = promisify(execFile);
+const runRaw = promisify(execFile);
+// 多账号模式不起子进程(core/hostSpawn.ts):ffprobe / ffmpeg 每次调用前都过闸。
+const run: typeof runRaw = ((...a: Parameters<typeof runRaw>) => { assertHostSpawnAllowed('view_video'); return runRaw(...a); }) as typeof runRaw;
 
 const MAX_FRAMES = 16;
 const GRID_COLS = 4;
@@ -68,11 +71,8 @@ export function fmtClock(sec: number): string {
 }
 
 /** 时刻引用锚点(照抄 transcribe_audio 的 citeHint 口径:只教秒,冒号形态渲染端判非法)。 */
-function citeHint(videoPath: string): string {
-  let ref = videoPath;
-  try {
-    ref = citeRefFor(videoPath, amadeusVaultPath() || null, path.sep);
-  } catch { /* vault 配置缺失 → 绝对路径,锚点照样可点 */ }
+function citeHint(videoPath: string, ctx: ToolContext): string {
+  const ref = citeRefFor(videoPath, amadeusVaultPath(ctx), path.sep);
   return `Cite a moment for the user: [[${ref}#t=<seconds>|<mm:ss>]], e.g. [[${ref}#t=95|01:35]]. ` +
     'Seconds only after `t=` (a clock form like "1:35" is rejected); put the readable timestamp after the `|`. ' +
     'Copy BOTH bracket pairs; it renders as a clickable chip that opens the video at that moment.';
@@ -177,7 +177,7 @@ export const viewVideoProvider: ToolProvider = {
             if (buf.length > MAX_IMAGE_BYTES) return `Error: extracted frame unexpectedly large (${(buf.length / 1024 / 1024).toFixed(1)}MB)`;
             ctx.collectImage({ url: `data:image/jpeg;base64,${buf.toString('base64')}`, name: `${path.basename(abs)}@${fmtClock(t)}` });
             return `Frame at t=${t}s (${fmtClock(t)}) of ${rel} — duration ${durLine} (frame scaled to at most 1280px wide). ` +
-              'The frame has been provided to you as visual content — answer from it directly.\n' + citeHint(abs);
+              'The frame has been provided to you as visual content — answer from it directly.\n' + citeHint(abs, ctx);
           }
 
           // ── 概览模式:≤16 帧联络表 ──
@@ -217,7 +217,7 @@ export const viewVideoProvider: ToolProvider = {
             `(${cols} per row, read left-to-right then top-to-bottom). Frame timestamps:\n${rowLines.join('\n')}\n` +
             'The sheet has been provided to you as visual content — read it directly.\n' +
             'To inspect a moment closely, call view_video again with time:<seconds> (single full-resolution frame); ' +
-            'use start/end to re-sample a narrower window more densely.\n' + citeHint(abs);
+            'use start/end to re-sample a narrower window more densely.\n' + citeHint(abs, ctx);
         } finally {
           fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
         }

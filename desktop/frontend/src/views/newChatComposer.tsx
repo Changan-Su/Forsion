@@ -22,6 +22,8 @@ import { useRemoteNewChatWorkspaces } from '../stores/newChatWorkspaces'
 import { AgentSelectStrip } from '../components/AgentSelectStrip'
 import { HostLocaleProvider } from '../i18n'
 import { Composer2 } from './chat2/Composer2'
+import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
+import { focusTarget, useEngineFocus } from '../services/engine/targets'
 import type { TanguComposerMount, TanguComposerOptions, TanguNewChatDispatch as NewChatDispatch } from '../amadeus/plugins/tanguSeam'
 import { tanguCount } from '../tangu/telemetry'
 
@@ -97,15 +99,21 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
   // settleModes:与建会话同一口径结算 Ultra 与「团队模式下没有计划模式」,药丸显示什么首条消息就按什么跑
   const config = useMemo(() => settleModes(withAmadeusWorkspace(applyPreset({
     execMode: cloud ? 'sandbox' : 'host',
-    ...stickyDefaults(s.desktopConfig, !cloud, preset),
+    ...stickyDefaults(s.desktopConfig, !cloud, preset, s.newChatCfg.agentSlug || s.defaultAgentSlug), // 思考档按这次的 Agent 记
     cwd: cloud ? undefined : (targetWorkspace.path || undefined),
     ...s.newChatCfg,
-  }, preset), vaultRoot)), [cloud, preset, s.desktopConfig, s.newChatCfg, targetWorkspace.path, vaultRoot])
+  }, preset), vaultRoot)), [cloud, preset, s.desktopConfig, s.newChatCfg, s.defaultAgentSlug, targetWorkspace.path, vaultRoot])
   const modelId = newChatModelId(s) || ''
   const visibleModels = !s.modelsResp?.models
     ? null
     : s.modelsResp.models.filter((m) => (m.modelType || 'llm') === 'llm' && (!cloud || m.source === 'forsion'))
   const agentSlug = config.agentSlug || s.defaultAgentSlug
+  // `/` 技能选择器:还没有会话,按选中的本地项目叠上它的技能(引擎只认本人会话里出现过的项目;全新文件夹首条消息后才有)
+  const skillProject = !cloud && targetWorkspace.kind === 'local' && targetWorkspace.path ? targetWorkspace.path : null
+  const focusRefNow = useEngineFocus((f) => f.ref)
+  const skillTarget = useMemo(() => (skillProject ? focusTarget() : null), [skillProject, focusRefNow])
+  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillProject ? { projectPath: skillProject } : null, s.skillsList)
+  const skillScope = skillPinScope(skillProject) // 切项目 / 切到不选项目 → 旧项目的技能芯片清掉
   const voiceOn = agentSlug ? !!s.voiceOnByAgent[agentSlug] : false
 
   useEffect(() => { void s.ensureEngineCaps(config.engineId || undefined) }, [config.engineId, s.ensureEngineCaps])
@@ -183,6 +191,8 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         onVerifyCommandChange={(cmd) => s.setNewChatCfg((c) => ({ ...c, verifyCommand: cmd || undefined }))}
         planMode={config.planMode}
         onPlanModeChange={(on) => s.setNewChatCfg((c) => ({ ...c, planMode: on }))}
+        noChildSessions={config.noChildSessions}
+        onNoChildSessionsChange={(on) => s.setNewChatCfg((c) => ({ ...c, noChildSessions: on || undefined }))}
         preset={config.preset}
         onPresetChange={(p) => s.setSessionMode(p)}
         voiceMode={voiceOn}
@@ -191,7 +201,9 @@ export function NewChatComposer({ onDispatch, onStartCall, onInputModeChange, li
         groupAgents={config.groupAgents}
         groupTempAgents={config.groupTempAgents}
         onGroupChange={(patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
-        skills={s.skillsList}
+        skills={composerSkills}
+        onSkillsWanted={refreshComposerSkills}
+        skillScope={skillScope}
         agents={s.agentDefs}
         currentAgentSlug={agentSlug} // 草稿没设思考档时药丸显示该 Agent 的缺省(与引擎同源)
         recipientChip={<AgentSelectStrip sessionId={null} cfg={config} />} // 主页恒是新对话(sessionId=null)

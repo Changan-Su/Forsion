@@ -10,12 +10,14 @@ import { authFetch } from './http'
 import { httpErrorMessage } from './localOnly'
 import { buildCommandCatalog, readUiSettings } from '../agentCommands'
 import { fetchOpts, targetLabel, type EngineTarget } from './engine/targets'
+import { phoneEngineHost } from './engine/phoneEngine'
 import { AUTH_PROBE_PATH as PROBE_PATH, authProbePath, classify, classifyError, noteReachable, noteVerdict, refusalOf, waitReady, type Verdict } from './engine/health'
 import { remoteRefusalMessage } from './localOnly'
 import './engine/messages'
 import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
+import { MARKETPLACE_CARDS_CAPABILITY } from '../../../shared/marketplace'
 
 registerMessages({
   'agentrun.authFailed': { zh: '鉴权失败（401）：令牌无效或已过期', en: 'Authentication failed (401): the token is invalid or has expired' },
@@ -67,6 +69,12 @@ export const AUTH_PROBE_PATH = PROBE_PATH
 export async function testConnection(t: EngineTarget): Promise<{ ok: boolean; message: string; authRejected?: boolean; verdict?: Verdict }> {
   // 目录类(§3.3 target 类):探的是**调用方指定的那台**(设置页外部连接表单现拼的 connectionTarget / appStore 的焦点),不按会话路由。
   try {
+    if (t.via === 'phone') {
+      // 这台手机:先让原生把本机引擎拉起来并等它健康(冷启动几秒到一分钟),再探;原生不为 GET 拉起引擎
+      const host = phoneEngineHost()
+      if (!host) return { ok: false, message: translate('phoneEngine.unavailable') }
+      try { await host.start() } catch { return { ok: false, message: translate('phoneEngine.startFailed') } }
+    }
     const r = await engineRequest(t, '/health', {}, { timeoutMs: 15000 })
     if (!r.ok) {
       // unit 目标(经 hub):离线 / 引擎没起 / 设备被移除 / 调用方身份取不到各给一句人话,并把类别带回去(appStore 据此定健康态)
@@ -165,7 +173,7 @@ export async function startRun(
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
       // 小组件(widget.v1)只在桌面报:网页端的引擎在云端、没有 agents/ 文件夹,手机不画卡片区 / 仪表盘 / 主页里的小组件。
-      client_capabilities: [...collectClientCapabilities(), 'marketplace-cards.v1', ...(currentPlatform() !== 'mobile' ? ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'] : []), ...(currentPlatform() === 'desktop' ? ['widget.v1'] : [])],
+      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(currentPlatform() !== 'mobile' ? ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'] : []), ...(currentPlatform() === 'desktop' ? ['widget.v1'] : [])],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
@@ -210,9 +218,10 @@ export async function skipRunCompaction(t: EngineTarget, runId: string, operatio
   } finally { clearTimeout(timer) }
 }
 
-export type TerminalRunStatus = 'done' | 'failed' | 'aborted'
+/** interrupted(中断任务续跑方案 B):不是用户按停的中断,也是终态 —— 不认它,对着它按「停止」会空转 10 秒再报停不下来。 */
+export type TerminalRunStatus = 'done' | 'failed' | 'aborted' | 'interrupted'
 function isTerminalStatus(status: unknown): status is TerminalRunStatus {
-  return status === 'done' || status === 'failed' || status === 'aborted'
+  return status === 'done' || status === 'failed' || status === 'aborted' || status === 'interrupted'
 }
 
 /** 保留 SSE 订阅直到真终态。新引擎等 finally;旧引擎回退到显式的终态记录,空列表不是证明。 */

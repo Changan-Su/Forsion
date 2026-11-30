@@ -6,9 +6,11 @@ import type { GitPanelStatus, GitRestoreSummary, GitVersion, ProductKind, Produc
 import type { ActiveWindowSample } from '../../shared/activeWindow'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../../shared/desktopPermissions'
 import type { ComputerHistoryApi } from '../../shared/computerHistory'
+import type { LocalUnitsApi } from '../../shared/localUnits'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
+import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
@@ -93,6 +95,7 @@ export interface MuseConfig {
   escalateTo?: string
   /** 新对话页的 Muse 开场建议(10-25);旧引擎没有这个键,读端按开处理。 */
   chatStarters?: boolean
+  automationSuggestions?: boolean
   /** 用户点过「好」、Muse 可以自动标已读的收件箱类别。 */
   inboxAutoRead?: string[]
   /** 用户点过「这类以后都别管」的类别。 */
@@ -123,6 +126,15 @@ export interface MuseStarter {
   text: string
   source: { kind: 'calendar' | 'note' | 'todo' | 'session' | 'web' | 'muse'; label: string; ref?: string }
 }
+/** GET /agent/special/muse/automation-suggestions 的一条(11-22 方案 A):Muse 觉得可以交给自动化的事 + 一份规则草稿。
+ *  rule 是引擎按 manage_automation 同一套校验过的触发与动作;桌面点开 = 拿它当草稿填画布,保存才建规则。 */
+export interface MuseAutomationSuggestion {
+  id: string
+  title: string
+  why: string
+  source: { kind: 'calendar' | 'note' | 'todo' | 'database' | 'computer' | 'muse'; label: string; ref?: string }
+  rule: Pick<MuseTriggerInfo, 'desc' | 'cond' | 'prompt' | 'cooldownHours' | 'actions' | 'only' | 'maxPerDay'>
+}
 export interface MuseTodo {
   id: string
   title: string
@@ -130,6 +142,8 @@ export interface MuseTodo {
   status: 'pending' | 'injected' | 'done' | 'dismissed'
   source_session_id: string | null
   created_at: string
+  /** 依据(11-20 起 add_muse_todo 必填);老待办 / 老引擎没有 → 空数组或缺省。 */
+  evidence?: MuseTodoEvidence[]
 }
 export interface MuseStatusInfo {
   enabled: boolean
@@ -299,6 +313,9 @@ export const DEFAULT_AGENT_SLUG = 'xyra'
 export const SMOOTH_CARET_KEY = 'forsion_tangu_smooth_caret'
 /** 划线条的排法(localStorage,**缺席 = 'tools'**:本视图的工具在前;'actions' = 动作在前。selectionActions.ts + 设置→外观)。 */
 export const SELECTION_BAR_ORDER_KEY = 'forsion_selection_bar_order'
+/** 划线条上每个动作放哪 / 排序 / 划选后自动 / 结果卡上次选的语言(JSON;2026-11-21,selectionActions.ts + 设置→外观「划线菜单」管理表)。
+ *  只存用户动过的;读不出来 ≠ 空(按缺省显示、不写回,用户再改时先把原件留到 `<键>.unreadable`)。 */
+export const SELECTION_ACTION_PREFS_KEY = 'forsion_selection_actions'
 /** UI 缩放(uiZoom.ts 真源;放这儿是为了让跨窗同步的白名单不必反向依赖 uiZoom)。 */
 export const UI_ZOOM_KEY = 'forsion_ui_zoom'
 /** 界面语言(i18n.tsx 真源;同上)。 */
@@ -447,6 +464,8 @@ export interface UpdaterStatusInfo {
   selfInstallFailed?: boolean
   /** mac:点了重启并安装,正在准备 */
   preparing?: boolean
+  /** 这一版从 GitHub 下、能应用内装:主窗在后台自动开始下载,下好再提示;官网源仍等用户点 */
+  autoDownload?: boolean
 }
 
 /** 已配对的来访设备(本机 unitWeb 的 T1 局域网配对;令牌只存 hash)。 */
@@ -519,6 +538,8 @@ export interface PluginSandboxSelf {
   dir: string
   appVersion: string
   ui?: PluginSandboxUi
+  /** 演示舞台(插件的 ctx.stage 起的那份):不装开发副本、没有沙箱条;普通沙箱没有这一段。 */
+  stage?: import('../../shared/pluginStage').StageChildInfo
 }
 
 /** preload 注入的 window.tangu(浏览器内调试时缺省,backend/auth 能力按需探测)。 */
@@ -542,7 +563,9 @@ declare global {
       /** 插件沙箱的控制面:只有用户那份桌面 Forsion 有(沙箱自己、web、mobile 都没有)。 */
       pluginSandbox?: PluginSandboxApi
       /** 本进程就是插件沙箱:自身信息 + 沙箱条上的按钮(报告问题 / 安装 / 重置)转给父进程。普通实例没有这个键。 */
-      sandbox?: { self: PluginSandboxSelf; action(a: 'report' | 'install' | 'reset', note?: string): Promise<boolean>; changed(): void }
+      sandbox?: { self: PluginSandboxSelf; action(a: 'report' | 'install' | 'reset', note?: string): Promise<boolean>; changed(): void; saveRecording?(bytes: ArrayBuffer, ext: string): Promise<string | null> }
+      /** 演示舞台的通道(宿主的 ctx.stage 按插件 id 调;插件别直接调)。 */
+      pluginStage?: { exec(pluginId: string, op: string, args: Record<string, unknown>): Promise<{ ok: boolean; code?: string; error?: string } & Record<string, unknown>> }
       /** 电脑历史(主进程 electron/computerHistory.ts);无 agent 后端的产品形态没有这个键。 */
       computerHistory?: ComputerHistoryApi
       /** Tangu Web(浏览器云端客户端)标志:由 web 垫片注入;共享组件据此解闸云端可用特性(如技能)。 */
@@ -563,8 +586,10 @@ declare global {
       /** 委托管理员角色(unitShim 按 unit/whoami 的 role 注入,只在 Unit 网页的这一种来路出现):壳只做 Agent 管理,
        *  白名单外的请求不发、入口收起。判断一律走 services/delegatedAdmin.ts 的 isDelegatedAdmin()。 */
       delegatedAdmin?: { name: string }
-      /** A local engine sharing the active vault filesystem. Cloud/virtual vaults never qualify. */
-      executionCapabilities?: { host: boolean }
+      /** A local engine sharing the active vault filesystem. Cloud/virtual vaults never qualify.
+       *  pluginScripts: the engine has no shell (host is false) but runs the scripts that ship inside an installed plugin's skill
+       *  folder through run_plugin_script (a multi-account engine). Plugins that fetch with a bundled script switch to that path. */
+      executionCapabilities?: { host: boolean; pluginScripts?: boolean }
       /** Explicit host filesystem availability; published cloud Units set false. */
       hostFiles?: boolean
       /** Verified account config installed synchronously before stores initialize. */
@@ -572,6 +597,8 @@ declare global {
       account?: import('./amadeus/plugins/types').PluginAccount
       /** Verified Extend renderer is bundled with the mobile host. */
       extendMobile?: boolean
+      /** 「这台手机」本机引擎(Android App,mobile/src/localEngine.ts;见 services/engine/phoneEngine.ts)。web / 桌面恒无。 */
+      localEngine?: import('./services/engine/phoneEngine').PhoneEngineHost
       getConfig(): Promise<StoredDesktopConfig>
       /** config.json / provider-auth.json 读坏后从 .bak 恢复过:最近一次的时刻与恢复到的版本时刻(epoch ms);没有 = null。 */
       configRecoveryNotice?(): Promise<{ at: number; version: number } | null>
@@ -583,6 +610,8 @@ declare global {
       backendRestart?(): Promise<BackendStatusInfo>
       onBackendStatus?(cb: (st: BackendStatusInfo) => void): () => void
       onConfigChanged?(cb: () => void): () => void
+      /** 改设置要重启引擎、但正有任务在跑:设置已存,引擎等任务结束再重启(中断任务续跑方案 B 6.6)。 */
+      onBackendRestartDeferred?(cb: () => void): () => void
       // ── 设备互联(Forsion Unit):名册 + 本机 host 状态(token 留主进程,渲染层只拿结果)──
       /** shared = 连同别人共享给当前账号的 Unit 一起要(旧版 Extend 忽略这个参数,回包里就没有 `shared`)。 */
       unitsList?(opts?: { shared?: boolean }): Promise<{ status: number; json: { units?: UnitInfo[]; shared?: unknown } | null }>
@@ -598,6 +627,8 @@ declare global {
       /** 这扇窗口重新拿到焦点(主进程 browser-window-focus;webview 占着焦点时渲染层自己的 focus 事件不可靠)。 */
       onWindowFocused?(cb: () => void): () => void
       unitsShowMain?(): void
+      /** 本机多 Unit(这台电脑上的文件夹 Unit):只在主窗、有本机引擎、不是插件沙箱时存在。不依赖登录或云端扩展。 */
+      localUnits?: LocalUnitsApi
       unitsAddToDesktop?(input: { id: string; fallbackName?: string; iconPng?: string }): Promise<{ ok: true; path: string } | { ok: false; code: string; detail?: string }>
       /** 本机已配对的来访设备(T1)与回收。 */
       unitsPairedList?(): Promise<UnitPairedDevice[]>
@@ -652,19 +683,21 @@ declare global {
       authProviders?(): Promise<Array<{ id: string; loggedIn: boolean }>>
       providerLogin?(id: string): Promise<{ ok: boolean; id: string }>
       openAccountCenter?(section?: string): Promise<{ ok: boolean }>
-      /** 打开会员购买页({cloudUrl}/pay?tab=membership,token 主进程拼接)。 */
-      openPayCenter?(): Promise<{ ok: boolean }>
+      /** 打开会员购买页({cloudUrl}/pay?tab=membership,token 主进程拼接)。
+       *  entry(遥测 v3 契约 §17):从哪个入口点的,随下单记;宿主追加在通道参数末尾(老宿主 / 老 Extend 忽略),表外的值不带。 */
+      openPayCenter?(opts?: { entry?: string }): Promise<{ ok: boolean }>
       /** 头像菜单额度视图(GET /api/token-quota/my 透传,含 resetCards)。 */
       accountQuota?(): Promise<{ status: number; json: any }>
       /** Official Web visitor: fixed read-only points/invite presentation, no generic cloud access. */
       accountRewards?(): Promise<{ balance: { status: number; json: any }; invite: { status: number; json: any } }>
       /** 用掉一张限额重置卡(今日+本周已用清零)。 */
       /** 周卡 2026-08-05 下线,只收缺省或 'both'。 */
-      accountUseResetCard?(type?: 'both'): Promise<{ status: number; json: any }>
+      /** entry(遥测 v3):额度操作的入口,追加在末尾(下同);老接收方忽略,表外的值不带。 */
+      accountUseResetCard?(type?: 'both', entry?: string): Promise<{ status: number; json: any }>
       /** 后台额度:从主额度等额转入 limit×percent%(本周期有效;POST /api/token-quota/background/convert)。 */
-      accountBgConvert?(percent: number): Promise<{ status: number; json: any }>
+      accountBgConvert?(percent: number, entry?: string): Promise<{ status: number; json: any }>
       /** 后台额度用尽后改用主额度继续(开关;POST /api/token-quota/background/auto-main)。 */
-      accountBgAutoMain?(enabled: boolean): Promise<{ status: number; json: any }>
+      accountBgAutoMain?(enabled: boolean, entry?: string): Promise<{ status: number; json: any }>
       /** 以当前用户身份调 Forsion 云端 API(只收相对路径,主进程拼 cloudUrl 并盖 token;token 不下发渲染层)。
        *  返回 { status, json } 或 { status: 0, error }(0 = 没发出去:未登录 / 地址非法 / 网络断)。timeoutMs 缺省 15s,上限 120s。 */
       cloudFetch?(req: { path: string; method?: string; body?: unknown; timeoutMs?: number }): Promise<{ status: number; json?: any; error?: string }>
@@ -678,6 +711,8 @@ declare global {
       termsAgree?(version: string): Promise<{ status: number; json?: any }>
       /** Forsion Extend 渲染半身调它自己主进程半身注册的通道;宿主通道一律拒。没装载 Extend 就没有这个键。 */
       cloudInvoke?(channel: string, ...args: unknown[]): Promise<unknown>
+      /** 在线库代发通道的推送('cloudvault:event',订阅经 cloudInvoke('cloudvault:events:open') 开);原样转发。Extend 没注册代发通道就没有这个键。 */
+      onCloudVaultEvent?(cb: (push: import('../../shared/cloudVaultEvents').CloudVaultPush) => void): () => void
       /** 帮助改进 Forsion(2.13.8 起):渲染层的崩溃 / 功能使用 / 长任务计数报给主进程(整形后转给 Extend;只进不出)。
        *  只有 Extend 注册了 telemetry:get 才有这个键 —— 引导第 7 步「帮助改进」页签据此同步判断本机有没有这一页。 */
       telemetryReport?(kind: import('../../shared/telemetryKeys').RendererReportKind, props: Record<string, unknown>): void
@@ -690,8 +725,11 @@ declare global {
       checkForUpdates?(): Promise<UpdaterStatusInfo>
       getUpdaterStatus?(): Promise<UpdaterStatusInfo>
       restartForUpdate?(): Promise<{ ok: boolean }>
-      downloadUpdate?(): Promise<void>
+      /** auto = 主窗收到 autoDownload 的「有新版」后自动发起(version = 主窗查过跳过的那一版):只认 GitHub 源,失败不换到官网、退回等用户点 */
+      downloadUpdate?(opts?: { auto?: boolean; version?: string }): Promise<void>
       installUpdate?(): Promise<{ ok: boolean }>
+      /** Unattended, version-bound install (main.ts updater:installIfIdle); absent on older hosts. */
+      installUpdateIfIdle?(args: { version: string; requireOsIdleSeconds: number }): Promise<{ ok: true } | { ok: false; reason: string }>
       /** 测试版通道开关(缺省关)。开了才收 x.y.z-beta.N;关着两层都隔离:
        *  Win/Linux 读的是 latest.yml 而非 beta.yml,mac 打的是 /releases/latest(按定义排除 prerelease)。 */
       getUpdateBeta?(): Promise<boolean>
@@ -728,11 +766,12 @@ declare global {
         subscribe(cb: (value: import('../../shared/startupAppearance').StartupAppearance) => void): () => void
       }
       setWindowMaterial?(input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean }>
-      setTabTitleBar?(input: { height: number; symbolColor: string }): Promise<{ ok: boolean; fullscreen?: boolean }>
+      setTabTitleBar?(input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }>
+      setTrafficLights?(input: { centerY: number }): Promise<{ ok: boolean; end?: number }>
       onTabTitleBarFullscreen?(cb: (fullscreen: boolean) => void): () => void
       onAuthDevice?(cb: (info: { url: string; userCode: string }) => void): () => void
       /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源)→ 刷新账号卡/authInfo。 */
-      onAuthChanged?(cb: (info: { loggedIn: boolean }) => void): () => void
+      onAuthChanged?(cb: (info: { loggedIn: boolean; committed?: boolean }) => void): () => void
       onAuthWillChange?(cb: () => Promise<void>): () => void
       /** 截当前窗口的一块视口矩形(Agent Desk 截屏 → 引擎 desk_screenshot);失败返回 null。 */
       sampleAmbientPalette?(rect: import('../../shared/ambientPalette').AmbientRect): Promise<import('../../shared/ambientPalette').AmbientPalette | null>
@@ -847,6 +886,12 @@ declare global {
       connectStore?(): Promise<{ ok: boolean; detail?: string; base?: string; items?: Array<{ name: string; summary: string; handle: string; slug: string; url: string; publicUrl?: string; updatedAt?: string }> }>
       /** 写回文本文件(工作区 .md 编辑):原子写;expectedMtimeMs 不符返回 conflict。 */
       writeHostFile?(filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): Promise<{ ok?: boolean; conflict?: boolean; mtimeMs: number }>
+      /** writeHostFile for a page that is going away (pagehide): blocks until written, refused (conflict) or failed ({ error }). */
+      writeHostFileSync?(filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): { ok?: boolean; conflict?: boolean; mtimeMs?: number; error?: string }
+      /** How many workspace .md tabs this window has open (quit only waits for windows that have one). */
+      reportOpenEditors?(count: number): void
+      /** Runs when the host is about to quit; the quit waits (capped) until it resolves. */
+      onQuitSave?(cb: () => Promise<void>): () => void
       /** 本机工作区文件操作(host 模式)。 */
       renameHostPath?(oldPath: string, newName: string): Promise<{ path: string }>
       mkdirHost?(parentDir: string, name: string): Promise<{ path: string }>
@@ -940,6 +985,7 @@ declare global {
       appDockAttach?(target: import('../../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }>
       appDockDetach?(): Promise<void>
       /** 内置浏览器点选元素(只有桌面有;契约见 shared/browserPick.ts)。 */
+      browserControl?: import('../../shared/browserControl').BrowserControlClient
       browserPick?: {
         start(guestId: number): Promise<import('../../shared/browserPick').PickResponse>
         control(guestId: number, action: 'cancel' | 'parent'): Promise<boolean>
@@ -991,7 +1037,7 @@ declare global {
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
+      marketInstall?(id: string, version?: string, expect?: { type: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
       /** 安装进度订阅(主进程只推给发起窗口);返回退订函数。 */
       onMarketInstallProgress?(cb: (ev: MarketInstallProgress) => void): () => void
       marketInstalled?(): Promise<Record<string, Array<{ slug: string; version: string | null; id?: string }>>>
@@ -1007,6 +1053,7 @@ declare global {
       marketSourcesCatalog?(id: string, opts?: { refresh?: boolean; locale?: string }): Promise<import('../../shared/storeSources').StoreSourceCatalog>
       onMarketSourcesChanged?(cb: () => void): () => void
       marketSourcesInstalls?(locale?: string): Promise<import('../../shared/storeSources').StoreSourceInstall[]>
+      marketSourcesItem?(cardId: string, locale?: string): Promise<import('../../shared/storeSources').StoreSourceCard>
       /** 卸载走确认框之后撤掉商店的安装记录(文件已经由回收站那条路挪走)。 */
       marketForget?(type: string, slug: string): Promise<{ ok: boolean }>
       /** 本宿主能装的市场类型(缺省 = 全部)。Android App 没有本机引擎 / 主题目录 / Space 目录,只声明 ['amadeus-plugin'];
@@ -1047,6 +1094,20 @@ declare global {
       miniEntity?(target: import('../../shared/miniPanel').MiniOpenOptions): void
       onMiniNudge?(cb: () => void): () => void
       /** Open/focus a native Floating Panel window. Undefined on Web/mobile. */
+      /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts;只有主窗用得上)。 */
+      desktopWindow?: {
+        prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
+        setBounds(id: string, rect: Partial<import('../../shared/desktopWindow').DesktopRect>): void
+        passThrough(id: string, ignore: boolean): void
+        released(id: string): void
+        close(id: string): void
+        closePlugin(pluginId: string): void
+        screens(): Promise<import('../../shared/desktopWindow').DesktopScreen[]>
+        grant(pluginId: string): Promise<import('../../shared/desktopWindow').DesktopWindowGrant>
+        revoke(pluginId: string): Promise<boolean>
+        onClosed(cb: (id: string) => void): () => void
+        onScreensChanged(cb: (screens: import('../../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../../shared/desktopWindow').DesktopRect>) => void): () => void
+      }
       openFloatingPanel?(opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined>
       floatingReady?(id: string): Promise<import('../../shared/floatingPanel').FloatingPanelOpenOptions | undefined>
       onFloatingTarget?(cb: (opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions) => void): () => void
@@ -1056,6 +1117,8 @@ declare global {
       miniDockMotionDone?(id: number): void
       /** 关闭当前(卫星)窗口。 */
       miniReady?(): void
+      onComputerUseReturn?(cb: (sessionId: string) => void): () => void
+      reportComputerUseChat?(phase: 'start' | 'end', sessionId: string, runId: string): void
       reportMiniSession?(context: import('../../shared/miniPanel').MiniSessionContext): void
       miniSessionReady?(sessionId: string): void
       showMainPanel?(target: import('../../shared/miniPanel').MainPanelTarget): void
@@ -1081,11 +1144,21 @@ declare global {
     /** Amadeus 页面级共享+发布(web=cloudCollab / 桌面=collab IPC;移动 undefined,共享 UI 据此解闸)。 */
     amadeusCollab?: {
       listVaults(): Promise<Array<{ id: string; name: string; role?: string; ownerName?: string | null }>>
+      /** 库清单(智库同步第 3 步,网页 / 手机):/libraries 的自有库,原位置库也是一项;老服务端退回 /vaults。
+       *  id = libraryId(默认库 / 独立库 = vault id;原位置库 = `<默认库 id>:Amadeus/<X>/`)。桌面没有(缺位)。 */
+      listLibraries?(): Promise<CloudLibraryRow[]>
       activeVaultId(): Promise<string>
+      /** 当前打开的库的 libraryId(与 listLibraries 的 id 同一口径)。 */
+      activeLibraryId?(): Promise<string>
       /** 切活动云库(web=localStorage+reload,带 path 时切完直达这一页;桌面共享走镜像,不切库)。 */
       switchVault(id: string, path?: string): void
+      /** 按 libraryId 切库(整页刷新);原位置库以 `X/` 为根打开。 */
+      switchLibrary?(id: string): void
       /** 文件地址:不含凭据,能不能看由服务端判。 */
       fileUrl(vaultId: string, path: string): string
+      /** Translate a wire location only when it belongs to the mounted online view. */
+      fileViewPath?(vaultId: string, path: string): string | null
+      noteLocation?(path: string): { vaultId: string; path: string } | null
       // 同步共享(owner):共享单位 = 页 + 子页面树
       pageShare(path: string): Promise<{ share: AmadeusPageShare | null; quota: AmadeusCollabQuota }>
       createPageShare(path: string, opts: { role?: 'editor' | 'viewer'; expiresDays?: number | null; password?: string | null; attachments?: boolean }): Promise<AmadeusPageShare>
@@ -1094,14 +1167,14 @@ declare global {
       setParticipantRole(id: string, userId: string, role: 'editor' | 'viewer', vaultId?: string): Promise<void>
       removeParticipant(id: string, userId: string, vaultId?: string): Promise<void>
       /** 这一页直接引用、不在共享范围里的内容(分享卡「一起共享」)。 */
-      relatedItems?(id: string): Promise<{ items: AmadeusRelatedItem[]; subpages: number }>
-      setShareItem(id: string, path: string, included: boolean): Promise<void>
+      relatedItems?(id: string, vaultId?: string): Promise<{ items: AmadeusRelatedItem[]; subpages: number }>
+      setShareItem(id: string, path: string, included: boolean, vaultId?: string): Promise<void>
       // 参与者
       sharedWithMe(): Promise<AmadeusSharedItem[]>
       leaveShare(id: string, vaultId?: string): Promise<void>
       inviteUrl(token: string): string
       // 发布(公开只读链接)
-      publishes(): Promise<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string }>; quota: AmadeusCollabQuota }>
+      publishes(path?: string): Promise<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string; vaultId?: string }>; quota: AmadeusCollabQuota; target?: { vaultId: string; path: string } }>
       createPublish(mode: 'page' | 'subtree', path: string): Promise<{ token: string; mode: string; path: string; url: string }>
       revokePublish(token: string): Promise<void>
       /** Public View 跨库撤销：显式带 vaultId（默认变体只作用于 own vault）。 */
@@ -1123,10 +1196,16 @@ declare global {
     /** Amadeus 云同步(桌面专属;web/mobile 下为 undefined,设置页/滑块据此隐藏)。 */
     amadeusSync?: {
       get(): Promise<AmadeusSyncStatus>
+      /** 全部引擎(镜像 + 与我共享 + 按条目)的状态,只读(Forsion Extend 带 amadeus:sync:get-all 的版本起;旧的缺位)。
+       *  get() 只回镜像:空闲的条目引擎不会再发事件,状态源启动时要先拉它。 */
+      getAll?(): Promise<{ engines: AmadeusSyncStatus[]; pendingDeletionsTotal: number }>
       setEnabled(on: boolean): Promise<AmadeusSyncStatus>
       syncNow(): Promise<AmadeusSyncStatus>
       /** 放行被删除保护拦下的批量删除(可选:旧 preload 构建下缺位)。 */
       confirmDeletions?(): Promise<AmadeusSyncStatus>
+      /** 处理先放着的文件(Forsion Extend 0.10.13+;旧的缺位)。binding = 按条目同步的库根(状态里的 binding),不带 = 云端镜像。
+       *  paths = 服务端路径(held[].path)。newer 只在用户点了之后按修改时间替他逐篇选。 */
+      resolveHeld?(payload: { binding?: string | null; shareKey?: string | null; paths: string[]; choice: AmadeusHeldChoice }): Promise<AmadeusSyncStatus | { error: string }>
       /** 胶囊滑块:Local↔Cloud 全局切活动 vault;返回与 restoreVault 同形载荷。 */
       switchSide(side: 'local' | 'cloud'): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string; side: 'local' | 'cloud' } | null>
       onStatus(cb: (s: AmadeusSyncStatus) => void): () => void
@@ -1150,6 +1229,12 @@ declare global {
       /** 非活动侧(Local↔Cloud 另一侧)的 .db 只读快照,供 Calendar 汇总两侧日历。null = 无另一侧。 */
       otherSideCalDbs?(): Promise<AmadeusOtherSideDbs | null>
     }
+    /** 同步记录(一轮一行,按账号存本机,留 30 天;桌面专属,web/mobile 下 undefined)。形状见 shared/vaultSync.ts SyncRoundRecord。 */
+    syncRecords?: {
+      /** feeds / vault:只要这个库的那几路(先筛后截 limit)。 */
+      list(opts?: { since?: number; feeds?: string[]; vault?: string | null; limit?: number }): Promise<import('../../shared/vaultSync').SyncRoundRecord[]>
+      onChanged(cb: () => void): () => void
+    }
     /** 本地库远程同步(remotely-save 式,S3/WebDAV/文件夹;桌面专属,web/mobile 下 undefined)。 */
     remoteSync?: {
       get(): Promise<RemoteSyncState>
@@ -1165,8 +1250,39 @@ declare global {
       dropboxAuthFinish(appKey: string, code: string): Promise<{ ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }>
       onDropboxAuth(cb: (r: { ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }) => void): () => void
       onStatus(cb: (s: { running: boolean; lastReport: RemoteSyncReport | null; progress: RemoteSyncProgress | null }) => void): () => void
+      /** 智库同步第 2 步起:「同步到哪」的网盘(主进程 syncTargets.ts)。list 永不回凭据。旧主进程没有。 */
+      targets?: {
+        list(): Promise<SyncTargetSummary[]>
+        save(input: { id?: string; kind: SyncTargetSummary['kind']; label?: string; section: Record<string, unknown> }): Promise<SyncTargetSummary>
+        remove(id: string): Promise<{ ok: boolean }>
+        check(id: string): Promise<{ ok: boolean; error?: string }>
+        /** 新加 / 重新授权 Dropbox 去处(契约 H-9):宿主做完 OAuth,凭据直接存进 sync-targets,事件只带摘要和账号显示名。
+         *  给 id = 给那条重新授权(位置与自建应用沿用那条,换了账号回 target-location-changed);manual = 授权码贴回 authFinish。旧主进程没有。 */
+        authStart?(kind: 'dropbox', opts?: { id?: string; label?: string; baseDir?: string; appKey?: string }): Promise<{ ok: true; attempt: string; mode: 'auto' | 'manual' } | { ok: false; error: string }>
+        authFinish?(attempt: string, code: string): Promise<{ ok: boolean; error?: string }>
+        authCancel?(attempt: string): Promise<{ ok: true }>
+        /** 每个 attempt 恰好一个结果事件,只发给发起的窗口;按 attempt 认。 */
+        onAuth?(cb: (ev: { attempt: string; ok: true; target: SyncTargetSummary; account: string } | { attempt: string; ok: false; error: string }) => void): () => void
+      }
+      /** 智库同步第 2 步起:退出门禁卡。订阅了才会在退出时还有没同步完的文件时被问(open:true 带结果,open:false = 收起)。旧主进程没有。 */
+      quitGate?: {
+        subscribe(cb: (s: { open: boolean; result?: { state: 'synced' | 'pending' | 'failed'; pending: number; failed: Array<{ path: string; reason: string }> } }) => void): () => void
+        answer(a: 'quit' | 'cancel'): Promise<unknown>
+      }
     }
   }
+}
+
+/** 一条「同步到哪」的网盘(镜像 electron/syncTargets.ts 的 SyncTargetSummary;不含凭据)。 */
+export interface SyncTargetSummary {
+  id: string
+  /** gdrive = 存档里认得、这一版不支持(只列出;存 / 测试 / 授权回 target-kind-unsupported)。 */
+  kind: 'folder' | 's3' | 'webdav' | 'dropbox' | 'gdrive'
+  label: string
+  /** 后端原有的基础目录(文件夹路径 / S3 前缀 / WebDAV baseDir / Dropbox baseDir;不支持的种类为空)。 */
+  dirDefault: string
+  /** remotesync = 从旧的远程同步导入的;user = 设置页里新建的。 */
+  source: 'remotesync' | 'user'
 }
 
 /** 执行阶段进度(主进程 150ms 节流广播;key = 当前处理的文件)。 */
@@ -1224,6 +1340,9 @@ export interface RemoteSyncState {
   dropboxBuiltin?: boolean
   /** 外置后端(Forsion Extend 注册的 kind,如 'penzor'):选项只列这里有的;老宿主没有这个字段 = 没有外置后端。 */
   backends?: string[]
+  /** 智库同步第 2 步起:新同步接手了没有(主进程 remotesync/legacySeal.ts)。v2-holds = 这次启动新同步持有写权,旧入口(运行 / 预演 / 用云端那份)会回 sealed;
+   *  imported = 接手过、现在交还着(自动同步已关,只能手动、从零基线跑);user-off = 没选后端;active = 照旧在用。旧主进程没有。 */
+  seal?: { state: 'v2-holds' | 'imported' | 'user-off' | 'active'; hold: 'v2' | 'none' | 'unknown'; archived: boolean; archiveDir?: string; handshake: 'pending' | 'ok' | 'released'; blocked: boolean; running: boolean }
 }
 
 /** 非活动侧日历只读快照(Calendar 汇总另一侧用)。root=另一侧磁盘根;vaultName=显示名(云端/文件夹名)。 */
@@ -1255,7 +1374,19 @@ export interface AmadeusEntrySyncState {
 }
 
 /** 页面级同步共享(分享卡片数据源)。 */
+/** A cloud switcher row from /libraries or the legacy /vaults response. */
+export interface CloudLibraryRow {
+  id: string
+  name: string
+  kind: 'default' | 'own' | 'legacy'
+  vaultId: string
+  isDefault: boolean
+  files?: number
+  deviceNames?: string[]
+}
+
 export interface AmadeusPageShare {
+  vaultId?: string
   id: string
   path: string
   title: string
@@ -1272,6 +1403,8 @@ export interface AmadeusPageShare {
 
 export interface AmadeusRelatedItem {
   path: string
+  vaultId?: string
+  displayPath?: string
   title: string
   kind: 'page' | 'file'
   included: boolean
@@ -1297,6 +1430,23 @@ export interface AmadeusCollabQuota {
 }
 
 /** 云同步状态(镜像 electron/amadeus/sync/engine.ts 的 SyncStatus;side 由 IPC get 附带)。 */
+/** 先放着的一个文件。path = 服务端路径(处理时用);local = 本机库内相对路径(显示用)。
+ *  两边的 seq / hash / 时间是发现时的样子,只给人看、给「都留较新的」参考,处理时会重新读两边。 */
+export interface AmadeusHeldFile {
+  path: string
+  local: string
+  localHash: string
+  localSize: number
+  /** 本机文件修改时间(epoch ms;-1 = 不知道)。 */
+  localMtimeMs: number
+  remoteSeq: number
+  remoteHash: string | null
+  /** 云端更新时间(ISO;null = 不知道)。 */
+  remoteUpdatedAt: string | null
+  since: number
+}
+export type AmadeusHeldChoice = 'local' | 'cloud' | 'both' | 'newer'
+
 export interface AmadeusSyncStatus {
   enabled: boolean
   state: 'disabled' | 'starting' | 'idle' | 'syncing' | 'offline' | 'auth-required' | 'error'
@@ -1307,12 +1457,25 @@ export interface AmadeusSyncStatus {
   error: string | null
   /** 被删除保护拦下、等确认的删除条数(旧 preload 无此字段 → undefined 按 0 处理)。 */
   pendingDeletions?: number
+  /** 两边都有、内容不同、又没有同步记录 → 先放着等用户选的文件(Forsion Extend 0.10.13+;旧的没有 = 当空)。
+   *  这些文件同时以 reason 'HELD' 列在 skipped 里(给不认 held 的旧界面看),新界面显示时要把它们滤掉。 */
+  held?: AmadeusHeldFile[]
+  /** 与我共享的库的引擎发的状态带这个(不带 binding,和镜像一起画);处理它的待定文件时原样带回 resolveHeld。 */
+  shareKey?: string
   /** 服务端下发的二进制单文件上限(字节,随会员档位);null / 缺 = 还没拉到(或旧引擎)。 */
   maxFileBytes?: number | null
   /** 仅 get() 响应携带:当前活动 vault 在哪一侧。 */
   side?: 'local' | 'cloud'
   /** 按条目同步绑定的状态事件携带:该绑定的本地 vault 根(区分多引擎,防互相覆盖)。 */
   binding?: string
+  /** 服务器限速,等到这个时刻(ms);限速不算出错(Forsion Extend 0.10.13+)。 */
+  rateLimitedUntil?: number | null
+  /** 这个引擎自己的待确认删除数(pendingDeletions 是全引擎合计;智库同步统一方案第 1 步起的 Extend 才有)。 */
+  ownPendingDeletions?: number
+  /** 这一轮的进度 / 上一轮做了什么 / 按类归好的失败(同上,旧的没有)。 */
+  round?: import('../../shared/vaultSync').SyncProgress | null
+  lastRound?: { startedAt: number; finishedAt: number; completed: boolean; counts: Record<string, number>; failedCount: number } | null
+  failures?: import('../../shared/vaultSync').SyncFailure[]
 }
 
 /** 市场卡片(浏览列表)。 */
@@ -1340,8 +1503,17 @@ export interface MarketCard {
   /** 用于商店「最近上架」和详情元信息；兼容旧服务端，均可缺省。 */
   createdAt?: string | null
   updatedAt?: string | null
-  /** 来自商店来源(第三方目录)的条目:哪个来源。Forsion 商店的条目没有这一项。 */
+  /** 来自商店来源(第三方目录 / 内置的 skills.sh)的条目:哪个来源。Forsion 商店的条目没有这一项。
+   *  ⚠️ 判「是不是来源条目」用 isSourceCardId(id),别看 origin 真不真:对话卡片里 Forsion 条目也可能带 origin(kind: 'forsion')。 */
   origin?: { sourceId: string; sourceTitle: string }
+  /** Forsion 商店条目的发布方(服务端后台标的;没有 = 开发者)。 */
+  publisher?: 'official' | 'developer' | null
+  /** 内置来源 skills.sh 的收录信息(审计、许可、需要什么、前置…),只有它有。 */
+  collected?: import('../../shared/storeSources').CollectedInfo
+  /** 来源包锁定的提交(GitHub / Forsion Git)。 */
+  commit?: string
+  /** 收录技能要一起装的前置(同一来源里的条目)。 */
+  prereqs?: import('../../shared/storeSources').StorePrereq[]
   /** 包的 manifest `network`(ctx.net 能访问的域名,2026-11-16+)—— 目录给了才有;装好之后以本机 manifest 为准。 */
   network?: string[] | null
   /** 包的 manifest `capabilities`(服务端审核时从包里读的,2026-11-16+);客户端只认白名单里的。 */
@@ -1365,6 +1537,8 @@ export interface MarketInstallProgress {
 /** 市场详情(含 README 正文)。 */
 export interface MarketDetail extends MarketCard {
   readme: string
+  /** 收录技能的适配说明(只为 Claude Code / Codex 写的那些);null = 没有或读不到。 */
+  adapt?: import('../../shared/storeSources').AdaptView | null
   githubRepoUrl?: string | null
   npmPackage?: string | null
 }

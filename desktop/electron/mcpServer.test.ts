@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, afterAll } from 'vitest'
 import { createServer, Server } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
@@ -134,6 +134,30 @@ describe('MCP end-to-end over HTTP', () => {
     mcp.close()
   })
 
+  it('only exposes built-in browser control to the engine bridge', async () => {
+    const mcp = await startForsionMcp(deps({ homeDir: e2eHome, localSecret: 'SEC', bridgeSecret: 'BRD', externalEnabled: () => true,
+      browserControl: async args => ({ text: args.action }),
+    }), { port: 0 })
+    const clients = ['SEC', 'BRD'].map(secret => ({
+      client: new Client({ name: 'test', version: '1.0.0' }),
+      transport: new StreamableHTTPClientTransport(new URL(mcp.url), {
+        requestInit: { headers: { Authorization: `Bearer ${secret}` } },
+      }),
+    }))
+    try {
+      for (const { client, transport } of clients) await client.connect(transport)
+      const external = clients[0].client
+      const internal = clients[1].client
+      expect((await external.listTools()).tools.map(t => t.name)).not.toContain('computer_use_browser')
+      const request = { name: 'computer_use_browser', arguments: { owner: 'session', action: 'observe' } }
+      expect((await external.callTool(request)).isError).toBe(true)
+      expect((await internal.callTool(request)).content).toEqual([{ type: 'text', text: 'observe' }])
+    } finally {
+      for (const { client } of clients) await client.close()
+      mcp.close()
+    }
+  })
+
   it('外部面关闭时:localSecret 被拒,bridgeSecret 仍通(常驻桥的双钥语义)', async () => {
     const mcp = await startForsionMcp({
       getEngine: () => ({ url: null, token: '' }),
@@ -254,6 +278,18 @@ describe('启动竞态(端口被抢 / 并发启动 / 开关顺序)', () => {
     Server.prototype.listen = realListen
     expect(() => server!.emit('error', Object.assign(new Error('accept EMFILE'), { code: 'EMFILE' }))).not.toThrow()
     expect(logs.some((m) => m.includes('accept EMFILE'))).toBe(true)
+  })
+
+  it('port: 0(文件夹 Unit 不占固定口):回的是系统实际分的口,发现文件里的地址连得上', async () => {
+    const home = tempHome()
+    const mcp = await startForsionMcp(deps({ homeDir: home }), { port: 0, tries: 1 })
+    cleanup.push(() => mcp.close())
+    expect(mcp.port).toBeGreaterThan(0)
+    expect(mcp.url).toBe(`http://127.0.0.1:${mcp.port}/mcp`)
+    expect(JSON.parse(readFileSync(join(home, 'desktop-bridge.json'), 'utf8')).url).toBe(mcp.url)
+    const c = await connectAs(mcp.url, 'bridge')
+    expect((await c.listTools()).tools.map((t) => t.name)).toContain('inbox_send')
+    await c.close()
   })
 
   it('可试的口全被占 → reject EADDRINUSE,不留未处理的 error、不挂住', async () => {

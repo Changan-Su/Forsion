@@ -217,6 +217,44 @@ describe('来源颜色:落盘', () => {
     expect(cfg.getState().byVault[V]).toEqual({ ...old, autoColors: { 'a.db': P[0], 'b.db': P[1], 'ics://s1': P[2] } })
   })
 
+  it('P1-1 copies each retired mirror preference once while preserving newer colors and explicit visibility', async () => {
+    const mirror = 'D:\\Cloud\\Vault'
+    const cloud = 'cloud://notes'
+    const [a, b] = ['Work/A.db', 'B.db']
+    const [oldA, oldB] = [a, b].map((rel) => `otherside:${mirror}/${rel}`)
+    const [newA, newB] = [a, b].map((rel) => `otherside:${cloud}/${rel}`)
+    const preferences = { colors: { [oldA]: P[0], [oldB]: P[1] }, autoColors: { [oldA]: P[2], [oldB]: P[3] }, hidden: [oldA, oldB, newB] }
+    data.set(KEY, JSON.stringify({ [V]: preferences }))
+    let cfg = await boot()
+    cfg.getState().toggleHidden(V, newB)
+    cfg.getState().setColor(V, newB, P[4])
+    cfg.getState().ensureColors(V, [newB], true)
+    const chosenAuto = cfg.getState().byVault[V].autoColors![newB]
+
+    const migrate = () => cfg.getState().migrateRetiredCalendarKeys(V, 'account-a', mirror, cloud, [a, b])
+    migrate()
+    expect(cfg.getState().byVault[V].hidden).toEqual([oldA, oldB, newA])
+    expect(cfg.getState().byVault[V].colors).toEqual({ ...preferences.colors, [newA]: P[0], [newB]: P[4] })
+    expect(cfg.getState().byVault[V].autoColors).toEqual({ ...preferences.autoColors, [newA]: P[2], [newB]: chosenAuto })
+    cfg.getState().toggleHidden(V, newA)
+    cfg.getState().clearColor(V, newA)
+    const edited = data.get(KEY)
+    vi.resetModules()
+    cfg = await boot()
+    migrate()
+    expect(data.get(KEY)).toBe(edited)
+    expect(cfg.getState().byVault[V].colors[newA]).toBeUndefined()
+  })
+
+  it('P1-1 preserves the preference bytes when a migration cannot read them', async () => {
+    const cfg = await boot()
+    const corrupt = '{"/vault":{"hidden":42,"colors":{"otherside:/Mirror/Calendar.db":"#abcdef"}}}'
+    data.set(KEY, corrupt)
+    cfg.getState().migrateRetiredCalendarKeys(V, 'account-a', '/Mirror', 'cloud://notes', ['Calendar.db'])
+    expect(data.get(KEY)).toBe(corrupt)
+    expect(cfg.getState().byVault).toEqual({})
+  })
+
   it('Windows 老配置:autoColors 里库内路径的 `\\` 换成 `/`,合成路径(另一侧的绝对根)原样;没播种的不造键', async () => {
     const other = 'otherside:D:\\Cloud\\Vault/日程/任务.db'
     data.set(KEY, JSON.stringify({

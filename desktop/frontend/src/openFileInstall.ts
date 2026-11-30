@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 外部文件打开的渲染层落点(仅桌面主窗):主进程把 Finder「打开方式」/ 拖到 Dock / 命令行参数送来的
  *  绝对路径推过来(electron/main.ts deliverOpenFile)。像 VS Code 打开工作区外的文件:**不导入笔记库**,
  *  库外一律进 wsfile 临时标签页(PDF 等预览、.md 就地编辑原子写回 + mtime 冲突保护,见 WsFileView)。
@@ -18,7 +19,7 @@ const windowsPath = (x: string): boolean => /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/)/i.
  *  Windows 路径不分大小写(`c:\vault\a.md` 与库根 `C:\Vault` 是同一处),按盘符形态判。 */
 export function vaultRelOf(path: string): string | null {
   const ps = usePageStore.getState()
-  if (ps.vaultSide !== 'local' || !ps.vaultRoot) return null
+  if (vaultKindOf(ps) !== 'local' || !ps.vaultRoot) return null
   const root = norm(ps.vaultRoot) + '/'
   const q = norm(path)
   const ci = windowsPath(root)

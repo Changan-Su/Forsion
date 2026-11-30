@@ -1,7 +1,8 @@
 import { publicMcpUrl } from '../../../shared/mcpConfig'
 import { McpImportDialog, type McpImportDraft } from './McpImportDialog'
 import { PRODUCT } from '../product'
-import { ModelPickerSettings } from './ModelPickerSettings'
+import { ModelPickerSettings, type LibKind } from './ModelPickerSettings'
+import type { CapabilityMenuItem } from './CapabilityMenu'
 import { WebSearchSettings } from './WebSearchSettings'
 import { AutoCompactSetting } from './AutoCompactSetting'
 import { GitSettingsSection } from './GitSettingsSection'
@@ -14,7 +15,8 @@ import { BrowserExtensionPanel } from './BrowserExtensionPanel'
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal } from 'lucide-react'
+import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward } from 'lucide-react'
+import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
 import { UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
@@ -24,9 +26,8 @@ import { listClientSurfaces } from '../services/clientSurfaces'
 import { ConnectorSettingsPage } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import {
-  fetchProviderModels,
   listModels, listTools, mcpLogin, mcpLogout, setModelContextWindow,
-  testProviderConnection, syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
+  syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
   listPlugins, listAgents, type PluginInfo, type SyncStatusResult,
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
@@ -38,6 +39,7 @@ import type {
   NormalAgentDef, SessionRecord, StoredDesktopConfig, TanguDesktopConfig, ToolsResponse, UpdaterStatusInfo,
 } from '../types'
 import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
+import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
 import { registerMessages, useI18n } from '../i18n'
@@ -45,6 +47,11 @@ import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
 import { RemoteSyncSection, openPenzorSync, penzorSyncReady } from './RemoteSyncSection'
+import { SyncSettings } from './SyncSettings'
+import { refreshVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { vaultSync } from '../sync/v2/client'
+import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
+import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
 import { UpdateActions, UpdateSourceNote } from './UpdateActions'
@@ -52,8 +59,9 @@ import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
-import { PROVIDER_PRESETS, presetProviderId } from './providerPresets'
-import { catalogByKind, FETCH_ENABLE_LIMIT, guessProviderModelKind, mergeFetched, providerFieldsFromRows, rowsFromProvider, type ModelKind, type ProviderModelKind, type ProviderModelRow } from './modelKinds'
+import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
+import { AddConnectionDialog, AddModelsDialog, SourceChips, type ConnectionDraft } from './ModelSources'
+import { bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
 import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
@@ -112,7 +120,7 @@ import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives
 import { setChatWaitDetailsEnabled, useChatWaitDetailsEnabled } from '../chatWaitDetails'
 import { ipcErrorText } from '../ipcError'
 import { newReservedMcpNames } from '../../../shared/mcpNames'
-import { resolveSettingsTarget, SETTINGS_TABS } from './settingsTarget'
+import { modelSubAlias, resolveSettingsTarget, SETTINGS_TABS } from './settingsTarget'
 import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery, type SettingsSearchEntry } from './settingsSearchIndex'
 import { dropCommittedEdits, hasDirtyEdits, mergeEdits, pickEdits, withoutKeys, type SettingsEdits } from './settingsDraft'
 import { onRadioGroupKeyDown, radioTabIndex } from './radioGroupKeys'
@@ -188,6 +196,11 @@ registerMessages({
     zh: '会话运行期间阻止电脑因闲置自动休眠，全部结束后恢复；屏幕仍会熄灭。合盖、手动睡眠照常生效；Windows 笔记本用电池时，系统仍可能按电源策略休眠。',
     en: 'Keeps your computer from sleeping when idle while sessions are running, and restores normal sleep when they finish. The display can still turn off. Closing the lid or choosing Sleep still works, and Windows laptops on battery may still sleep per power policy.',
   },
+  'settingsmodal.autoResume.title': { zh: '重启后自动接着做未完成的任务', en: 'Resume unfinished tasks after a restart' },
+  'settingsmodal.autoResume.description': {
+    zh: '应用退出、更新或引擎重启时没做完的任务，下次打开会从停下的地方接着做。断在半截的操作会先核对，不会直接重做。',
+    en: 'If the app quits, updates or restarts its engine mid-task, the task picks up where it left off next time. Steps that were cut off are checked first, not simply repeated.',
+  },
   'settingsmodal.closeAction.title': { zh: '关闭窗口时', en: 'When closing the window' },
   'settingsmodal.closeAction.description': {
     zh: '点主窗口的关闭按钮后做什么。在后台运行时会话、Muse 和同步不中断，可从托盘图标重新打开。',
@@ -198,7 +211,15 @@ registerMessages({
   'settingsmodal.closeAction.quit': { zh: '退出 Forsion', en: 'Quit Forsion' },
   'modelsettings.title': { zh: '模型', en: 'Models' },
   'modelsettings.defaults': { zh: '默认模型', en: 'Default models' },
-  'modelsettings.display': { zh: '模型库', en: 'Model library' },
+  'modelsettings.display': { zh: '模型与服务', en: 'Models & services' },
+  'modelsettings.servicesHint': { zh: '你能用的全部模型、自带 Key 的连接和联网搜索都在这一页。', en: 'All your models, your own API connections and web search, on one page.' },
+  'modelsettings.copyId': { zh: '复制模型名', en: 'Copy model name' },
+  'modelsettings.setDefault': { zh: '设为默认对话模型', en: 'Set as default chat model' },
+  'modelsettings.vision': { zh: '能看图', en: 'Can see images' },
+  'modelsettings.kindAs': { zh: '类型：{kind}', en: 'Type: {kind}' },
+  'modelsettings.removeFrom': { zh: '从 {name} 移除', en: 'Remove from {name}' },
+  'modelsettings.keepOne': { zh: '至少留一个，或删除这条连接', en: 'Keep at least one, or delete the connection' },
+  'modelsettings.saveFailed': { zh: '没保存上：{msg}', en: 'Couldn’t save: {msg}' },
   'modelsettings.providers': { zh: '提供方', en: 'Providers' },
   'modelsettings.defaultsHint': { zh: '每个用途调用哪个模型。不选就跟随 Forsion 云端默认；自选的随时可以恢复跟随。', en: 'Which model each purpose uses. Unset ones follow the Forsion Cloud defaults, and any custom choice can go back to the default.' },
   'modelsettings.displayHint': { zh: '你能用的全部模型，分类和后台一致。关掉的不出现在选择菜单里。', en: 'Every model you can use, sorted the same way as the admin console. Models you turn off stay out of the pickers.' },
@@ -318,6 +339,9 @@ const UPDATE_ERROR_KEYS: Record<string, string> = {
   unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
 }
 
+/** 桌面配置里「重启后自动接着做」那一键(主进程 TanguStoredConfig.autoResumeInterrupted,缺省开)。共享契约 StoredDesktopConfig
+ *  在 tangu-agent/contracts 里、这一轮不动它,先在这里补上类型。 */
+type StoredWithAutoResume = StoredDesktopConfig & { autoResumeInterrupted?: boolean }
 type StaticTab = typeof SETTINGS_TABS[number]
 // 动态插件设置页用 `plugin:<id>`(Tangu 引擎插件)/ `fplugin:<id>`(Forsion 插件),都是 Obsidian 式一级入口。
 // ⚠️ 两套 id 空间会重名(deutschland-reiseglueck 引擎侧与 Forsion 侧各有一份),前缀必须分开。
@@ -379,6 +403,21 @@ const BACKEND_STATE_LABEL: Record<string, string> = {
 }
 
 
+/** 先放着的文件引擎也以 reason 'HELD' 列进 skipped(给旧界面看);这里另画 HeldSyncNotice,跳过那行滤掉。 */
+const noteSkipped = (st: AmadeusSyncStatus): AmadeusSyncStatus['skipped'] => st.skipped.filter((x) => x.reason !== 'HELD')
+
+/** 设置页同步那段:云端镜像 + 每个开了条目同步的库,有先放着的文件就各挂一块「N 篇和云端不一样,等你定」。 */
+function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; entries: AmadeusSyncStatus[] }) {
+  const groups = mirror && !mirror.binding ? [mirror, ...entries] : entries
+  const held = groups.filter((st) => st.held?.length)
+  if (!held.length) return null
+  return (
+    <div className="settings-row-notes">
+      {held.map((g) => <HeldSyncNotice key={g.binding ?? g.shareKey ?? ''} binding={g.binding ?? null} shareKey={g.shareKey} held={g.held!} />)}
+    </div>
+  )
+}
+
 export const SettingsModal: React.FC<{
   open: boolean
   cfg: TanguDesktopConfig
@@ -410,6 +449,8 @@ export const SettingsModal: React.FC<{
   initialTab?: SettingsTarget
   /** Open a physical global skill copy when navigating here from an Agent profile. */
   initialSkillKey?: string
+  /** 设置 › 同步的落点(智库同步第 2 步:右键「同步这个文件夹…」、首登卡片),浮窗经 params.syncFocus 带来。 */
+  initialSyncFocus?: SyncFocus
 }> = (p) => {
   const { t, locale } = useI18n()
   const showWaitDetails = useChatWaitDetailsEnabled()
@@ -419,6 +460,8 @@ export const SettingsModal: React.FC<{
   // 深链解析(一级页 + 子页)只在 resolveSettingsTarget 一处:连接/Forsion → 常规(general)的对应子页;
   // Agent CLI → agents/ag-clis;微信 → 通道;`${tab}/${sub}` 直达二级页。旧 normalizeTab 丢 sub = 登录入口全落错页(U-02)。
   const [initialTarget] = useState(() => resolveSettingsTarget(p.initialTab))
+  // 窗内设置(没有浮窗的宿主)走 openSyncSettings 的一次性交接;浮窗由 FloatingRoot 经 props 传
+  const [syncFocus] = useState<SyncFocus | undefined>(() => p.initialSyncFocus ?? (initialTarget.tab === 'sync' ? takePendingSyncFocus() ?? undefined : undefined))
   const [requestedTab, setTab] = useState<Tab>(initialTarget.tab as Tab)
   // 「电脑操作」引擎插件有固定的一级页(AI 组,挨着浏览器):旧的 plugin:computer-use 深链 / 插件列表里的「打开设置」都落到它。
   const rawTab: Tab = requestedTab === `plugin:${COMPUTER_USE_PLUGIN}` ? 'computer-use' : requestedTab
@@ -428,8 +471,8 @@ export const SettingsModal: React.FC<{
   // 商店「已连接 · 管理」深链到 connectors/conn:<server 名>:只在首次挂载时用一次,之后在导航里点「连接器」落列表
   const [initialConnector, setInitialConnector] = useState(() => (initialTarget.tab === 'connectors' && initialTarget.sub?.startsWith('conn:') ? initialTarget.sub.slice(5) : undefined))
   useEffect(() => { if (rawTab !== 'connectors') setInitialConnector(undefined) }, [rawTab])
-  /** 模型库当前的类型标签(默认模型页的「在模型库里管理」带着类型跳过来)。 */
-  const [libKind, setLibKind] = useState<ModelKind>('llm')
+  /** 模型库当前的类型标签(默认模型页的「在模型库里管理」带着类型跳过来)。旧深链 model/m-websearch 落到「联网搜索」标签。 */
+  const [libKind, setLibKind] = useState<LibKind>(() => (initialTarget.tab === 'model' && initialTarget.sub === 'm-websearch' ? 'websearch' : 'llm'))
   // 滑入方向:+1 点了右边的栏目,-1 左边,0 换了一级页(纯淡入)。喂给 .settings-sub[data-dir]。
   const [subDir, setSubDir] = useState(0)
   const [cloudAdvancedOpen, setCloudAdvancedOpen] = useState(false)
@@ -721,25 +764,16 @@ export const SettingsModal: React.FC<{
   const [customProviders, setCustomProviders] = useState<DirectProviderConfig[]>([])
   /** 装了 Extend 且登录有效:语音通话的云端模型此时才可选(默认模型页、模型库、语音页三处同一口径)。 */
   const realtimeSignedIn = cloudAccount && !!authSt?.loggedIn && authSt.tokenValid !== false
-  /** 正在编辑的直连连接:rows = 每个模型一行(类型 + 纯文本),保存时再拆回 modelIds / imageModelIds / ttsModelIds / asrModelIds / noVisionModelIds。
-   *  isNew = 「添加连接」(编辑区画在列表下面);否则画在被编辑的那一行下面。base = 打开时的原配置(保存时留住行表示不了的旧归属);
-   *  editId 区分每次打开:拉取回包时编辑区已经换了一条连接,就不往里并。 */
-  const [editProvider, setEditProvider] = useState<(DirectProviderConfig & { rows: ProviderModelRow[]; isNew?: boolean; original?: string; base: Partial<DirectProviderConfig>; editId: number; preset?: string; autoId?: string }) | null>(null)
-  const [manualModel, setManualModel] = useState('')
-  // 语速输入的编辑态缓冲(null=未在编辑,显示已存值):清空/打半截时不反弹,blur 时非法则恢复旧值。
-  const [providerTestMsg, setProviderTestMsg] = useState('')
-  const [providerTesting, setProviderTesting] = useState(false)
-  const providerTestAbort = useRef<AbortController | null>(null) // 供「测试连接」取消用
-  const [providerSaveMsg, setProviderSaveMsg] = useState('')
+  /** 模型与服务(11-26 C2):添加连接 / 添加模型两个弹窗,和模型清单「只看某条连接」。 */
+  const [addConnOpen, setAddConnOpen] = useState(false)
+  const [addModels, setAddModels] = useState<{ draft?: ConnectionDraft; providerId?: string } | null>(null)
+  const [libProvider, setLibProvider] = useState<string | null>(null)
+  const [libMsg, setLibMsg] = useState('')
   // 本地联网搜索(BYO-key;engine /agent/websearch)。wsRed=null 表示端点不可用(云端/旧后端)→ 整段隐藏。
   const [wsRed, setWsRed] = useState<LocalWebSearchRedacted | null>(null)
   // 镜像连通性测试(设置页管理后端)
   const [mirrorTesting, setMirrorTesting] = useState(false)
   const [mirrorTest, setMirrorTest] = useState<MirrorTestResult | null>(null)
-  // 「拉取模型」:后端代拉 baseUrl/models → 并进 editProvider.rows(按模型名猜类型)。
-  const [modelSearch, setModelSearch] = useState('')
-  const [fetchingModels, setFetchingModels] = useState(false)
-  const [fetchModelsMsg, setFetchModelsMsg] = useState('')
   // 高级→导出日志:把当前会话的全部对话 + 后端运行日志打包成一个 JSON,便于开发者排障。
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
@@ -1271,8 +1305,6 @@ export const SettingsModal: React.FC<{
     model: [
       ['m-models', t('modelsettings.defaults')],
       ['m-display', t('modelsettings.display')],
-      ...(isDesktop ? [['m-providers', t('modelsettings.providers')] as [string, string]] : []),
-      ...(isDesktop && wsRed ? [['m-websearch', t('settings.sub.webSearch')] as [string, string]] : []),
       ...((isDesktop || window.tangu?.mobile) && stored ? [['m-voice', t('settings.sub.voice')] as [string, string]] : []),
     ],
     // 主题**刻意不设中分类**(用户拍板):设计语言/配色/明暗/界面大小/阴影/玻璃/光标 各自一张小卡就够,
@@ -1314,8 +1346,21 @@ export const SettingsModal: React.FC<{
   } as Record<string, Array<[string, string]>>)
   const subItemsForTab = (id: Tab): Array<[string, string]> => subItemsByTab[id] ?? []
   const subItems = subItemsForTab(tab)
-  const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : sub
+  // 提供方、联网搜索 11-26 并进「模型与服务」(m-display):旧的子页 id(深链、插件、设置搜索、Agent 的 open-settings)照样认
+  const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : tab === 'model' ? modelSubAlias(sub) : sub
   const activeSub = subItems.some(([k]) => k === resolvedSub) ? resolvedSub : (subItems[0]?.[0] ?? '')
+  const showCloudSync = tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn'))
+  const legacyEngines = useVaultSyncRaw((s) => showCloudSync ? s.legacy : null)
+  const entries = legacyEngines ? Object.values(legacyEngines).filter((st) => st.binding && st.enabled) : []
+  useWatchMirrorRetirement(p.open && showCloudSync)
+  const showLegacyCloudSync = useMirrorRetirement((s) => s.done !== true)
+  const retryRetirementRead = useMirrorRetirement((s) => s.done === undefined && s.failed)
+  // 退役只停镜像，旧引擎的 enabled 仍可能为 true。
+  const mirrorStatus = showLegacyCloudSync && noteSync?.enabled ? noteSync : null
+  const mirrorError = mirrorStatus?.state !== 'auth-required' ? mirrorStatus?.error : null
+  const mirrorSkipped = mirrorStatus ? noteSkipped(mirrorStatus) : []
+  const entryDeletes = entries.reduce((sum, entry) => sum + (entry.ownPendingDeletions ?? 0), 0)
+  const pendingDeletes = Math.max(entryDeletes, mirrorStatus?.pendingDeletions ?? 0)
   const cloudParentKey = cloudSettingsParent(cloudViews, activeSub)
   const cloudNavKey = groupedCloud && activeSub === 'f-conn' ? 'f-sync' : cloudParentKey
   const cloudTabs = tab === 'forsion' ? cloudSettingsTabs(cloudViews, activeSub) : []
@@ -1327,7 +1372,7 @@ export const SettingsModal: React.FC<{
       : cloudNavKey === 'fx:forsion-extend:feedback' ? 'settingsmodal.cloudHelpDescription'
         : cloudNavKey === 'fx:forsion-extend:privacy' ? 'settingsmodal.cloudPrivacyDescription' : ''
   const activeSubLabel = subItems.find(([k]) => k === activeSub)?.[1] ?? ''
-  const modelSubDescriptions: Record<string, string> = { 'm-models': 'modelsettings.defaultsHint', 'm-display': 'modelsettings.displayHint', 'm-providers': 'modelsettings.providersHint', 'm-websearch': 'modelsettings.searchHint', 'm-voice': 'modelsettings.voiceHint' }
+  const modelSubDescriptions: Record<string, string> = { 'm-models': 'modelsettings.defaultsHint', 'm-display': isDesktop ? 'modelsettings.servicesHint' : 'modelsettings.displayHint', 'm-voice': 'modelsettings.voiceHint' }
   // 换页/换子页面后:①选中项滚到可见；②正文回到顶部 —— ⚠️ 滚动容器是**外层**
   // .settings-body,内层 `key` 重挂不会重置父容器的
   // scrollTop:在技能库往下滚过再切到另一个长分类,会直接落在新页中段(短分类则落到底)。
@@ -1345,6 +1390,7 @@ export const SettingsModal: React.FC<{
   }
   const openSubPage = (id: Tab, key: string): void => {
     if (id === 'forsion' && key === 'f-sync') setCloudAdvancedOpen(false)
+    if (id === 'model' && key === 'm-websearch') setLibKind('websearch')
     if (id === tab) pickSub(key)
     else {
       goTab(id)
@@ -1429,7 +1475,11 @@ export const SettingsModal: React.FC<{
   const searchEntryVisible = (e: SettingsSearchEntry): boolean => {
     // 与导航同一套门控:一级页在本端存在、子页在 subItemsByTab 里,再加面板自身的显示条件。
     if (!tabItems.some(([id]) => id === e.tab)) return false
-    if (e.sub && !subItemsForTab(e.tab as Tab).some(([k]) => k === e.sub)) return false
+    const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜
+    // 并页后这几块只在桌面画(联网搜索还要引擎报了端点),和旧子页的门控一致
+    if (e.id === 'web-search' && !(isDesktop && wsRed)) return false
+    if ((e.id === 'model-providers' || e.id === 'masking') && !isDesktop) return false
+    if (subKey && !subItemsForTab(e.tab as Tab).some(([k]) => k === subKey)) return false
     return (e.needs ?? []).every((need) => need === 'stored' ? !!stored
       : need === 'desktop' ? isDesktop
       : need === 'host' ? isDesktop && !unitPage
@@ -1465,7 +1515,8 @@ export const SettingsModal: React.FC<{
   }).filter((sec) => sec.groups.length > 0)
   const searchPathLabel = (e: SettingsSearchEntry): string => {
     const tabLabel = tabItems.find(([id]) => id === e.tab)?.[1] ?? ''
-    const subLabel = e.sub ? subItemsForTab(e.tab as Tab).find(([k]) => k === e.sub)?.[1] : ''
+    const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub
+    const subLabel = subKey ? subItemsForTab(e.tab as Tab).find(([k]) => k === subKey)?.[1] : ''
     const parent = e.tab === 'forsion' && e.sub ? cloudSettingsParent(cloudViews, e.sub) : ''
     const parentLabel = parent !== e.sub ? subItemsForTab('forsion').find(([key]) => key === parent)?.[1] : ''
     return subLabel ? `${tabLabel} › ${parentLabel ? `${parentLabel} › ` : ''}${subLabel}` : tabLabel
@@ -2194,12 +2245,12 @@ export const SettingsModal: React.FC<{
                 )}
 
                 {/* Forsion 云端 → 同步:与 Extend 画的五页同一套卡片(SettingsPanel / SettingsRow),同一分类里别一半新一半旧 */}
-                {tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn')) && (
+                {showCloudSync && (
                   <>
-                    {window.amadeusSync && noteSync && (
-                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={t('settings.notes.cloudSyncHint')}>
+                    {window.amadeusSync && ((showLegacyCloudSync && noteSync) || pendingDeletes > 0 || entries.some((st) => st.held?.length)) && (
+                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={showLegacyCloudSync ? t('settings.notes.cloudSyncHint') : undefined}>
                         <div className="settings-control-list">
-                          <SettingsRow
+                          {showLegacyCloudSync && noteSync && <SettingsRow
                             label={t('settings.forsionCloud.noteSyncOn')}
                             control={(
                               <SettingsSwitch
@@ -2212,50 +2263,58 @@ export const SettingsModal: React.FC<{
                                 }}
                               />
                             )}
-                          />
-                          {noteSync.enabled && (
+                          />}
+                          {retryRetirementRead && (
+                            <div className="settings-row-notes">
+                              <div className="hint" role="status">
+                                {t('ssync.mirrorRetire.loadFailed')}{' '}
+                                <button type="button" className="btn sm" onClick={() => void refreshMirrorRetirement()}>{t('ssync.retry')}</button>
+                              </div>
+                            </div>
+                          )}
+                          {mirrorStatus && (
                             <SettingsRow
-                              label={t(`settings.notes.cloudSyncState.${noteSync.state}`)}
-                              description={`${noteSync.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(noteSync.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
-                                time: noteSync.lastSyncAt ? formatDateTime(noteSync.lastSyncAt) : t('settings.forsion.never'),
+                              label={t(`settings.notes.cloudSyncState.${mirrorStatus.state}`)}
+                              description={`${mirrorStatus.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(mirrorStatus.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
+                                time: mirrorStatus.lastSyncAt ? formatDateTime(mirrorStatus.lastSyncAt) : t('settings.forsion.never'),
                               })}`}
                               control={(
                                 <div className="settings-inline-row">
                                   {/* 未登录:给登录入口(带到账号页)、禁掉「立即同步」,下面的红字错误行也不再重复同一句话(W-02) */}
-                                  {noteSync.state === 'auth-required' && (
+                                  {mirrorStatus.state === 'auth-required' && (
                                     <button className="btn primary sm" onClick={() => openSubPage('forsion', ACCOUNT_SUB)}>
                                       <LogIn size={12} /> {t('settings.forsion.login')}
                                     </button>
                                   )}
                                   <button
                                     className="btn sm"
-                                    disabled={noteSyncBusy || noteSync.state === 'syncing' || noteSync.state === 'auth-required'}
+                                    disabled={noteSyncBusy || mirrorStatus.state === 'syncing' || mirrorStatus.state === 'auth-required'}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.syncNow().then(setNoteSync).finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
-                                    {noteSync.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
-                                    {noteSync.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
+                                    {mirrorStatus.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
+                                    {mirrorStatus.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
                                   </button>
                                 </div>
                               )}
                             />
                           )}
                           {/* 行是不换行的 flex:错误 / 待确认删除 / 跳过的文件另起一块放在行下面,别挤到按钮右边 */}
-                          {noteSync.enabled && ((noteSync.error && noteSync.state !== 'auth-required') || (noteSync.pendingDeletions ?? 0) > 0 || noteSync.skipped.length > 0) && (
+                          {(pendingDeletes > 0 || mirrorError || mirrorSkipped.length > 0) && (
                             <div className="settings-row-notes">
-                              {noteSync.error && noteSync.state !== 'auth-required' && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(noteSync.error)}</div>}
-                              {(noteSync.pendingDeletions ?? 0) > 0 && (
+                              {mirrorError && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(mirrorError)}</div>}
+                              {pendingDeletes > 0 && (
                                 <div className="hint" style={{ color: 'var(--danger, #c00)' }}>
-                                  {t('settings.notes.cloudSyncPendingDel', { n: String(noteSync.pendingDeletions) })}{' '}
+                                  {t('settings.notes.cloudSyncPendingDel', { n: String(pendingDeletes) })}{' '}
                                   <button
                                     className="btn sm"
                                     disabled={noteSyncBusy || !window.amadeusSync?.confirmDeletions}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.confirmDeletions!()
-                                        .then(setNoteSync)
+                                        .then((status) => { setNoteSync(status); refreshVaultSync() })
                                         .finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
@@ -2263,15 +2322,16 @@ export const SettingsModal: React.FC<{
                                   </button>
                                 </div>
                               )}
-                              {noteSync.skipped.length > 0 && (
+                              {mirrorSkipped.length > 0 && (
                                 <div className="hint">
-                                  {t('settings.notes.cloudSyncSkipped', { n: String(noteSync.skipped.length) })}:{' '}
-                                  {noteSync.skipped.slice(0, 3).map((s) => s.path).join(', ')}
-                                  {noteSync.skipped.length > 3 ? '…' : ''}
+                                  {t('settings.notes.cloudSyncSkipped', { n: String(mirrorSkipped.length) })}:{' '}
+                                  {mirrorSkipped.slice(0, 3).map((s) => s.path).join(', ')}
+                                  {mirrorSkipped.length > 3 ? '…' : ''}
                                 </div>
                               )}
                             </div>
                           )}
+                          <HeldSyncAll mirror={mirrorStatus} entries={entries} />
                         </div>
                       </SettingsPanel>
                     )}
@@ -2346,7 +2406,8 @@ export const SettingsModal: React.FC<{
                   <PluginSettingsView key={activeSub} pluginId={o.pluginId} def={o.item} bare anchor={activeSub === initialTarget.sub ? initialTarget.anchor : undefined} />
                 ))}
 
-                {tab === 'sync' && activeSub === 's-remote' && <RemoteSyncSection />}
+                {/* 完整模式画新的同步页;compat / 老 Extend / Extend 停用时照旧画今天的 RemoteSyncSection(门控在 SyncSettings) */}
+                {tab === 'sync' && activeSub === 's-remote' && <SyncSettings focus={syncFocus} legacy={<RemoteSyncSection />} drive={<RemoteSyncSection embedded />} />}
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
@@ -2380,213 +2441,82 @@ export const SettingsModal: React.FC<{
                   </DefaultModelsPage>
                 )}
 
-                {/* 模型库:六类与后台同名同序。自动压缩阈值挨着每个模型的窗口输入框(同一套「窗口」心智),写的是本机引擎的 config.json,与 onContextWindow 同门。 */}
-                {tab === 'model' && activeSub === 'm-display' && <ModelPickerSettings
-                  catalog={catalogByKind(models, isDesktop && stored ? realtimeCandidates(stored, customProviders, models?.realtimeModel, realtimeSignedIn).filter((c) => c.source === 'direct') : [])}
-                  kind={libKind} onKind={setLibKind} subscriptionIds={(providers || []).map((pr) => pr.id)}
-                  onRefresh={() => void loadModels()} loading={modelsLoading}
-                  autoCompact={isDesktop ? <AutoCompactSetting cfg={p.cfg} /> : undefined}
-                  onContextWindow={isDesktop ? async (modelId, tokens) => {
-                  // 只在本机引擎下露出(与「提供方」同门):写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
-                  await setModelContextWindow(homeTarget(), modelId, tokens)
-                  const next = await listModels(homeTarget())
-                  setModels(next)
-                  // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
-                  // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
-                  useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
-                } : undefined} />}
-
-                {tab === 'model' && activeSub === 'm-providers' && isDesktop && (() => {
-                  const hostOf = (url: string) => { try { return new URL(url).host } catch { return url } }
-                  const KINDS: ProviderModelKind[] = ['llm', 'image', 'tts', 'asr', 'off']
-                  const startEdit = (cp: DirectProviderConfig | null) => {
-                    setEditProvider(cp ? { ...cp, rows: rowsFromProvider(cp), original: cp.providerId, base: cp, editId: Date.now() } : { providerId: '', baseUrl: '', apiKey: '', rows: [], isNew: true, base: {}, editId: Date.now() })
-                    setProviderTestMsg(''); setProviderSaveMsg(''); setModelSearch(''); setFetchModelsMsg(''); setManualModel('')
-                  }
-                  const closeEdit = () => { setEditProvider(null); setModelSearch(''); setFetchModelsMsg('') }
-                  const editor = editProvider && (() => {
-                    const ep = editProvider
-                    const mq = modelSearch.trim().toLowerCase()
-                    const rows = mq ? ep.rows.filter((r) => r.id.toLowerCase().includes(mq)) : ep.rows
-                    const setRow = (id: string, patch: Partial<ProviderModelRow>) => setEditProvider({ ...ep, rows: ep.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)) })
-                    // 手填模型名(端点没有 /models、或拉取结果里没有):并成一行,类型照样按名字猜
-                    const addManual = () => {
-                      const id = manualModel.trim()
-                      if (id) setEditProvider({ ...ep, rows: mergeFetched(ep.rows, [id], ep.base.noVisionModelIds) })
-                      setManualModel('')
-                    }
-                    // 选预设:填地址与协议;名称只在空着或还是上一个预设填的时才换(用户自己起的名不动)
-                    const pickPreset = (id: string) => {
-                      const pr = PROVIDER_PRESETS.find((x) => x.id === id)
-                      const autoName = !ep.providerId || ep.providerId === ep.autoId
-                      const nextId = pr ? presetProviderId(pr.id, customProviders) : ''
-                      setEditProvider({ ...ep, preset: id, baseUrl: pr?.baseUrl || '', protocol: pr?.protocol, providerId: autoName ? nextId : ep.providerId, autoId: nextId })
-                    }
-                    // 导入的 openai-responses 等订阅连接不画协议选择,保存时原样留住
-                    const protocolEditable = !ep.protocol || ep.protocol === 'openai' || ep.protocol === 'anthropic-messages'
-                    return (
-                      <div className="provider-editor">
-                        {ep.isNew && <SettingsRow label={t('prov.preset')} description={t('prov.presetHint')} control={
-                          <select aria-label={t('prov.preset')} value={ep.preset || ''} onChange={(e) => pickPreset(e.target.value)}>
-                            <option value="">{t('prov.preset.custom')}</option>
-                            {PROVIDER_PRESETS.map((pr) => <option key={pr.id} value={pr.id}>{pr.name || t(`prov.preset.${pr.id}`)}</option>)}
-                          </select>
-                        } />}
-                        <SettingsRow label={t('prov.name')} description={t('prov.nameHint')} control={
-                          <input type="text" value={ep.providerId} placeholder={t('settings.customProvider.idPlaceholder')} onChange={(e) => setEditProvider({ ...ep, providerId: e.target.value.trim() })} />
-                        } />
-                        <SettingsRow label="Base URL" description={t(ep.protocol === 'anthropic-messages' ? 'prov.baseUrlHintAnthropic' : 'prov.baseUrlHint')} control={
-                          <input type="text" value={ep.baseUrl} placeholder={t('settings.customProvider.baseUrlPlaceholder')} onChange={(e) => setEditProvider({ ...ep, baseUrl: e.target.value.trim() })} />
-                        } />
-                        <SettingsRow label="API Key" description={t('prov.keyHint')} control={
-                          <input type="password" value={ep.apiKey || ''} placeholder="sk-…" onChange={(e) => setEditProvider({ ...ep, apiKey: e.target.value })} />
-                        } />
-                        {protocolEditable && <SettingsRow label={t('prov.protocol')} description={t('prov.protocolHint')} control={
-                          <select aria-label={t('prov.protocol')} value={ep.protocol || 'openai'} onChange={(e) => setEditProvider({ ...ep, protocol: e.target.value as 'openai' | 'anthropic-messages' })}>
-                            <option value="openai">{t('prov.protocol.openai')}</option>
-                            <option value="anthropic-messages">{t('prov.protocol.anthropic-messages')}</option>
-                          </select>
-                        } />}
-                        <div className="provider-editor-models-head">
-                          <strong>{ep.rows.length ? t('prov.fetched', { count: ep.rows.length }) : t('prov.models')}</strong>
-                          <span className="grow" />
-                          <button className="btn ghost sm" disabled={fetchingModels || !ep.baseUrl} onClick={() => {
-                            setFetchingModels(true); setFetchModelsMsg('')
-                            void fetchProviderModels(homeTarget(), { baseUrl: ep.baseUrl, apiKey: ep.apiKey || undefined, protocol: ep.protocol })
-                              .then((ms) => {
-                                setEditProvider((cur) => (cur?.editId === ep.editId ? { ...cur, rows: mergeFetched(cur.rows, ms.map((m) => m.id), cur.base.noVisionModelIds) } : cur))
-                                setModelSearch('')
-                                setFetchModelsMsg(!ms.length ? t('settings.customProvider.fetchEmpty') : ms.length > FETCH_ENABLE_LIMIT ? t('prov.many') : '')
-                              })
-                              .catch((e) => setFetchModelsMsg(`✗ ${e?.message || e}`))
-                              .finally(() => setFetchingModels(false))
-                          }}>
-                            {fetchingModels ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t('settings.customProvider.fetchModels')}
-                          </button>
-                        </div>
-                        <div className="hint provider-editor-hint">{fetchModelsMsg || (ep.rows.length ? t('prov.modelsHint') : t('prov.noRows'))}</div>
-                        <form className="provider-editor-add" onSubmit={(e) => { e.preventDefault(); addManual() }}>
-                          <input value={manualModel} placeholder={t('prov.addModelPlaceholder')} aria-label={t('prov.addModel')} onChange={(e) => setManualModel(e.target.value)} />
-                          <button className="btn ghost sm" disabled={!manualModel.trim()}><Plus size={12} /> {t('prov.addModel')}</button>
-                        </form>
-                        {ep.rows.length > 8 && <span className="model-search provider-editor-search"><Search size={12} /><input value={modelSearch} placeholder={t('model.searchPlaceholder')} onChange={(e) => setModelSearch(e.target.value)} /></span>}
-                        <div className="provider-editor-rows">
-                          {rows.map((r) => (
-                            <SettingsRow key={r.id} className={r.kind === 'off' ? 'model-lib-row is-hidden' : 'model-lib-row'} label={<span title={r.id}>{r.id}</span>}
-                              description={r.kind !== 'off' && r.kind !== guessProviderModelKind(r.id) ? t('prov.changed') : undefined}
-                              control={<div className="model-lib-controls">
-                                {r.kind === 'llm' && <label className="provider-editor-textonly" title={t('prov.textOnlyHint')}>{t('prov.textOnly')}<SettingsSwitch checked={r.textOnly} label={`${t('prov.textOnly')} · ${r.id}`} onChange={(on) => setRow(r.id, { textOnly: on })} /></label>}
-                                <select aria-label={t('prov.kindFor', { id: r.id })} value={r.kind} onChange={(e) => setRow(r.id, { kind: e.target.value as ProviderModelKind })}>
-                                  {KINDS.map((k) => <option key={k} value={k}>{t(`prov.kind.${k}`)}</option>)}
-                                </select>
-                              </div>} />
-                          ))}
-                        </div>
-                        <div className="provider-editor-actions">
-                          <button className="btn primary sm" disabled={!ep.providerId || !ep.baseUrl} onClick={() => {
-                            void window.tangu!.saveProvider!({
-                              providerId: ep.providerId,
-                              baseUrl: ep.baseUrl.replace(/\/+$/, ''),
-                              apiKey: ep.apiKey || undefined,
-                              ...providerFieldsFromRows(ep.rows, ep.base),
-                              ...(ep.protocol ? { protocol: ep.protocol } : {}), // 预设 / 协议选择写进来;导入的 Responses 连接不画选择,原样留住
-                            }).then((list) => {
-                              // 改了名字 = 另存一条,旧的留着(与旧表单一致):各处存着的「旧名/模型」引用不会一下子全失效
-                              setCustomProviders(list)
-                              closeEdit()
-                              void loadModels() // Provider 保存/后端重启完成后立即刷新显示筛选目录
-                              setProviderSaveMsg(t('settings.customProvider.savedReloading'))
-                            }).catch((e) => setProviderTestMsg(`${t('settings.toast.saveFailed')}${e?.message || e}`))
-                          }}>{t('settings.btn.save')}</button>
-                          <button className="btn ghost sm" disabled={!ep.baseUrl} onClick={() => {
-                            // 已在测试中 → 这个按钮变成「取消」:abort 掉挂起的请求(错误 URL/密钥时不再无限转圈)。
-                            if (providerTesting) { providerTestAbort.current?.abort(); return }
-                            const ac = new AbortController()
-                            providerTestAbort.current = ac
-                            setProviderTesting(true); setProviderTestMsg('')
-                            void testProviderConnection(homeTarget(), { baseUrl: ep.baseUrl, apiKey: ep.apiKey || undefined, protocol: ep.protocol, modelId: ep.rows.find((r) => r.kind === 'llm')?.id }, ac.signal)
-                              .then((r) => setProviderTestMsg(`${r.success ? '✓' : '✗'} ${r.message}`))
-                              .catch((e) => setProviderTestMsg(
-                                e?.name === 'AbortError' ? t('settings.test.canceled')
-                                  : e?.name === 'TimeoutError' ? t('settings.test.timeout')
-                                  : `✗ ${e?.message || e}`))
-                              .finally(() => { setProviderTesting(false); providerTestAbort.current = null })
-                          }}>
-                            {providerTesting ? <Loader2 size={12} className="spin" /> : <Plug size={12} />} {providerTesting ? t('settings.btn.cancel') : t('settings.btn.testConnection')}
-                          </button>
-                          <button className="btn ghost sm" onClick={closeEdit}>{t('settings.btn.cancel')}</button>
-                          <span className="provider-editor-msg">{providerTestMsg}</span>
-                        </div>
-                      </div>
-                    )
-                  })()
+                {/* 模型与服务(11-26 方案 C2,docs/ToBeImproved/自定义模型添加与管理方案_2026-11-26/r2.html):原「模型库」+「提供方」+「联网搜索」三页并成一页。
+                    类型标签与后台同名同序(10-17),桌面末尾多一个「联网搜索」;页顶来源胶囊管连接,⋯ 管单个模型,「添加模型」弹窗挑模型。
+                    自动压缩阈值挨着每个模型的窗口输入框(同一套「窗口」心智),写的是本机引擎的 config.json,与 onContextWindow 同门。 */}
+                {tab === 'model' && activeSub === 'm-display' && (() => {
                   const cloudCount = (models?.models || []).filter((m) => m.source === 'forsion').length
-                  return (
-                    <>
-                      {cloudAccount && (
-                        <SettingsPanel icon={<Cloud size={14} />} title={t('prov.cloud')}>
-                          <SettingsRow label={authSt?.loggedIn ? (authSt.nickname || authSt.username || t('prov.cloud')) : t('prov.cloudOut')}
-                            description={authSt?.loggedIn ? t('prov.cloudIn', { count: cloudCount }) : t('prov.cloudOutHint')}
-                            control={<button className="btn ghost sm" onClick={() => goTab('forsion')}>{t('prov.manageAccount')}</button>} />
-                        </SettingsPanel>
-                      )}
-                      {providers && providers.length > 0 && (
-                        <SettingsPanel icon={<KeyRound size={14} />} title={t('prov.subs')} description={t('modelsettings.loginHint')}>
-                          {providers.map((pr) => (
-                            <SettingsRow key={pr.id} label={pr.id} description={pr.loggedIn ? t('prov.subIn') : t('prov.cloudOut')} control={
-                              <button className="btn ghost sm" disabled={providerBusy === pr.id} onClick={() => void doProviderLogin(pr.id)}>
-                                {providerBusy === pr.id ? <Loader2 size={12} className="spin" /> : <LogIn size={12} />}{t(pr.loggedIn ? 'prov.signInAgain' : 'prov.signIn')}
-                              </button>
-                            } />
-                          ))}
-                          {providerBusy && <div className="hint provider-editor-hint">{t('settings.provider.loginBusy')}</div>}
-                        </SettingsPanel>
-                      )}
-                      <SettingsPanel icon={<Plug size={14} />} title={t('modelsettings.apiProviders')} description={t('modelsettings.providerHint')}>
-                        {customProviders.map((cp) => {
-                          const editing = editProvider && !editProvider.isNew && editProvider.original === cp.providerId
-                          const n = (cp.modelIds?.length || 0) + (cp.imageModelIds?.length || 0) + (cp.ttsModelIds?.length || 0) + (cp.asrModelIds?.length || 0)
-                          return <React.Fragment key={cp.providerId}>
-                            <SettingsRow label={cp.providerId}
-                              description={editing ? t('prov.editing', { host: hostOf(cp.baseUrl) }) : `${hostOf(cp.baseUrl)} · ${n ? t('settings.customProvider.modelCount', { count: n }) : t('settings.customProvider.anyModel')}`}
-                              control={<div className="model-lib-controls">
-                                <button className="btn ghost sm" onClick={() => (editing ? closeEdit() : startEdit(cp))}>{t(editing ? 'prov.collapse' : 'settings.btn.edit')}</button>
-                                <button className="icon-btn" title={t('settings.btn.delete')} aria-label={`${t('settings.btn.delete')} · ${cp.providerId}`} onClick={() => {
-                                  if (!window.confirm(t('settings.customProvider.deleteConfirm', { id: cp.providerId }))) return
-                                  void window.tangu!.deleteProvider!(cp.providerId).then((list) => {
-                                    setCustomProviders(list)
-                                    if (editing) closeEdit()
-                                    void loadModels()
-                                    setProviderSaveMsg(t('settings.customProvider.deletedReloading'))
-                                  })
-                                }}><Trash2 size={13} /></button>
-                              </div>} />
-                            {editing && editor}
-                          </React.Fragment>
-                        })}
-                        {editProvider?.isNew && editor}
-                        {!editProvider?.isNew && <LocalProviderImport providers={customProviders} onManual={() => startEdit(null)} onImported={(list) => {
-                          setCustomProviders(list)
-                          void loadModels()
-                          setProviderSaveMsg(t('settings.customProvider.savedReloading'))
-                        }} />}
-                        {providerSaveMsg && !editProvider && <div className="hint provider-editor-hint">{providerSaveMsg}</div>}
-                      </SettingsPanel>
-                      <MaskingSettingsSection />
-                    {stored?.mode === 'external' && !(stored?.backendUrl || '').includes('localhost') && !(stored?.backendUrl || '').includes('127.0.0.1') && (
-                      <div className="hint" style={{ marginTop: 10 }}>
-                        {t('settings.customProvider.externalWarning')}
-                      </div>
-                    )}
-
-                    </>
-                  )
+                  const subscriptionIds = (providers || []).map((pr) => pr.id)
+                  const providersChanged = (list: DirectProviderConfig[]) => { setCustomProviders(list); void loadModels() }
+                  // 改的是盘上最新那份、排队写(mutateProvider):连点两下不会互相盖掉
+                  const saveCp = (id: string, fn: (cur: DirectProviderConfig) => DirectProviderConfig) => {
+                    setLibMsg('')
+                    void mutateProvider(id, fn).then(providersChanged).catch((e) => {
+                      if (e?.message === 'stale') { refreshCustomProviders(); void loadModels(); return } // 盘上已经变了(连点两次):照盘上重画,不报错
+                      setLibMsg(e?.message === 'last-llm' ? t('modelsettings.keepOne') : t('modelsettings.saveFailed', { msg: e?.message || String(e) }))
+                    })
+                  }
+                  // 每行 ⋯:云端模型只有设默认 / 复制;自带 Key 的(桌面)还能改类型、看图、从连接里移除
+                  const rowActions = (c: CatalogItem, kind: ModelKind): CapabilityMenuItem[] => {
+                    const items: CapabilityMenuItem[] = []
+                    if (kind === 'llm' && c.model) items.push({ id: 'default', label: t('modelsettings.setDefault'), selected: draft.modelId === c.id, onSelect: () => { setDraft((d) => ({ ...d, modelId: c.id })); p.onConfigChange({ modelId: c.id }) } })
+                    items.push({ id: 'copy', label: t('modelsettings.copyId'), onSelect: () => { void navigator.clipboard?.writeText(c.id) } })
+                    const cp = isDesktop && c.source === 'direct' ? customProviders.find((x) => x.providerId === c.provider) : undefined
+                    const lk = listKindOf(kind)
+                    if (!cp || !lk) return items
+                    const bare = bareModelId(cp.providerId, c.id)
+                    if (!modelsIn(cp, lk).includes(bare)) return items
+                    const locked = lk === 'llm' && !canDropLlm(cp, bare)
+                    const pid = cp.providerId
+                    if (lk === 'llm') {
+                      const textOnly = (cp.noVisionModelIds || []).includes(bare)
+                      items.push({ id: 'vision', label: t('modelsettings.vision'), selected: !textOnly, onSelect: () => saveCp(pid, (cur) => setTextOnly(cur, bare, !textOnly)) })
+                    }
+                    for (const k of LIST_KINDS) items.push({ id: `kind:${k}`, label: t('modelsettings.kindAs', { kind: t(`msvc.kind.${k}`) }), selected: k === lk,
+                      onSelect: () => { if (k !== lk) saveCp(pid, (cur) => changeModelKind(cur, bare, lk, k)) } })
+                    items.push({ id: 'remove', danger: true, label: t('modelsettings.removeFrom', { name: pid }), hint: locked ? t('modelsettings.keepOne') : undefined, disabled: locked, onSelect: () => saveCp(pid, (cur) => removeModel(cur, lk, bare)) })
+                    return items
+                  }
+                  return <>
+                    <ModelPickerSettings
+                      catalog={catalogByKind(models, isDesktop && stored ? realtimeCandidates(stored, customProviders, models?.realtimeModel, realtimeSignedIn).filter((c) => c.source === 'direct') : [], isDesktop ? customProviders : [])}
+                      kind={libKind} onKind={setLibKind} subscriptionIds={subscriptionIds}
+                      onRefresh={() => void loadModels()} loading={modelsLoading}
+                      autoCompact={isDesktop ? <AutoCompactSetting cfg={p.cfg} /> : undefined}
+                      defaultChatId={draft.modelId || models?.defaultModelId || undefined}
+                      rowActions={rowActions}
+                      providerFilter={libProvider} onProviderFilter={setLibProvider}
+                      onAddModels={isDesktop ? () => setAddModels({}) : undefined}
+                      sources={isDesktop ? <SourceChips target={homeTarget()} providers={customProviders} onProviders={providersChanged}
+                        cloud={cloudAccount ? { signedIn: !!authSt?.loggedIn, count: cloudCount } : null} onManageCloud={() => goTab('forsion')}
+                        subs={providers || []} subBusy={providerBusy} onSubLogin={(id) => void doProviderLogin(id)}
+                        onAddConnection={() => setAddConnOpen(true)}
+                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id) }} /> : undefined}
+                      webSearch={isDesktop && wsRed ? <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} /> : undefined}
+                      footer={isDesktop ? <>
+                        {libMsg && <div className="hint model-catalog-error" role="alert">{libMsg}</div>}
+                        <LocalProviderImport foundOnly providers={customProviders} onImported={providersChanged} />
+                        <MaskingSettingsSection />
+                        {stored?.mode === 'external' && !(stored?.backendUrl || '').includes('localhost') && !(stored?.backendUrl || '').includes('127.0.0.1') && (
+                          <div className="hint" style={{ marginTop: 10 }}>{t('settings.customProvider.externalWarning')}</div>
+                        )}
+                      </> : undefined}
+                      onContextWindow={isDesktop ? async (modelId, tokens) => {
+                        // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
+                        await setModelContextWindow(homeTarget(), modelId, tokens)
+                        const next = await listModels(homeTarget())
+                        setModels(next)
+                        // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
+                        // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
+                        useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
+                      } : undefined} />
+                    {addConnOpen && <AddConnectionDialog target={homeTarget()} providers={customProviders} onClose={() => setAddConnOpen(false)}
+                      onNext={(d) => { setAddConnOpen(false); setAddModels({ draft: d }) }} />}
+                    {addModels && <AddModelsDialog target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? libProvider}
+                      onClose={() => setAddModels(null)} onSaved={providersChanged}
+                      onAddConnection={() => { setAddModels(null); setAddConnOpen(true) }} />}
+                  </>
                 })()}
-
-                {/* 本地联网搜索(BYO-key):engine /agent/websearch,写 config.json webSearch 段,搜索时即时生效。 */}
-                {tab === 'model' && isDesktop && activeSub === 'm-websearch' && wsRed && (
-                  <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} />
-                )}
 
                 {/* 语音页三张卡(10-25 走查续 4.5),各管输入框上的一个键(10-02 用户报「通话音色和朗读混在一起、很误导」):
                     语音通话 = 空输入框的发送键 / 本地语音识别 = 麦克风键 / 朗读 = 回复的朗读(TTS:OpenAI 兼容 /audio/speech)。 */}
@@ -2596,7 +2526,7 @@ export const SettingsModal: React.FC<{
                     cloudModel={models?.realtimeModel} ttsDefault={models} cloudAccount={cloudAccount} signedIn={realtimeSignedIn}
                     edit={edit} commitEdits={commitEdits} commitErrorHint={commitErrorHint}
                     onOpen={(target) => {
-                      if (target === 'providers') { openSubPage('model', 'm-providers'); return }
+                      if (target === 'providers') { openSubPage('model', 'm-display'); setAddConnOpen(true); return }
                       openSubPage('model', 'm-models')
                       setFlashAnchor({ id: target === 'tts-model' ? 'default-tts' : 'default-call', seq: Date.now() })
                     }} />
@@ -2835,6 +2765,17 @@ export const SettingsModal: React.FC<{
                   else openAgentProfile(slug)
                   p.onClose()
                 }} />}
+                {/* 中断任务续跑(方案 B):本机托管引擎的行为,跨 Agent 生效 —— 放在名册页「适用于所有 Agent 的设置」里。缺省开。 */}
+                {tab === 'agents' && activeSub === 'ag-roster' && isDesktop && stored && (
+                  <div data-setting-anchor="auto-resume">
+                    <SettingsPanel
+                      icon={<StepForward size={16} />}
+                      title={t('settingsmodal.autoResume.title')}
+                      description={t('settingsmodal.autoResume.description')}
+                      actions={<SettingsSwitch checked={(stored as StoredWithAutoResume).autoResumeInterrupted !== false} onChange={(on) => void window.tangu!.setConfig({ autoResumeInterrupted: on } as Partial<StoredWithAutoResume>).then(setStored)} label={t('settingsmodal.autoResume.title')} />}
+                    />
+                  </div>
+                )}
                 {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} initialRole={initialTarget.pane === 'muse' ? 'muse' : undefined} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
@@ -3455,6 +3396,7 @@ export const SettingsModal: React.FC<{
                             </div>
                             <ChevronRight size={16} aria-hidden="true" />
                           </button>
+                          <PhoneEngineLicenses />
                         </div>
                       </div>
                     ) : null}

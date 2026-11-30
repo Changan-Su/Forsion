@@ -205,9 +205,17 @@ const decodeRpcArgs = (args: unknown[]): unknown[] =>
 const encodeRpcResult = (r: unknown): unknown =>
   r instanceof Uint8Array ? { __u8: Buffer.from(r).toString('base64') } : r
 
+function startsWorkspaceSession(path: string): boolean {
+  return /^\/agent\/sessions(?:\/[^/]+\/(?:branch|children|team-members\/[^/]+))?$/i.test(path)
+    || /^\/agent\/solo\/[^/]+\/[^/]+\/(?:open|rotate)$/i.test(path)
+    || /^\/agent\/teams\/[^/]+\/session\/open$/i.test(path)
+}
+
 export interface UnitWebDeps {
   account?: {
-    metadata: () => { apiBase: string; loginPath: string } | undefined
+    /** loginVia:另一个公开入口上的登录处(同一运营方),没登录的访客去那里登、带一次性交接码回来。
+     *  handoffTargets:反过来,本入口可以把访客的登录(一次性交接码)交给哪些源。 */
+    metadata: () => { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] } | undefined
     handle: (path: string, req: http.IncomingMessage, res: http.ServerResponse) => Promise<boolean>
   }
   /** Optional generic backend contributions. true means the request was accepted. */
@@ -216,6 +224,8 @@ export interface UnitWebDeps {
   /** 本机 managed 引擎(未就绪 url=null → /engine 回 503)。token = 本机引擎令牌(TANGU_LOCAL_TOKEN,契约 C2);
    *  remoteMark = 远端来源标记密钥(TANGU_REMOTE_MARK_SECRET,契约 C1),缺省则只盖来源不盖标记。 */
   getEngine: () => { url: string | null; token: string; remoteMark?: string }
+  /** A successful remote write changed the local workspace session list. */
+  onSessionsChanged?: () => void
   /** B 侧原生确认框:展示设备名+6 位码,用户点允许=true。 */
   confirmPair: (info: { name: string; code: string; ip: string; expires: number }) => Promise<boolean>
   /** Tangu 浏览器控制的连接码(本机引擎的 /agent/browser-extension;拿不到 = null)。只给同一台电脑上已配对的
@@ -253,7 +263,7 @@ export interface UnitWebDeps {
   /** 这台 Forsion 当前的外观(渲染层上报的主题色 / 背景色 / 明暗 / 语言),给已配对的 Forsion Clip 跟随。缺省 / 还没上报 = 404。 */
   appearance?: () => UnitAppearance | null
   /** Explicit web publishing only exposes code/layout. Host data keeps the pairing boundary. */
-  projection?: { mode: 'public' | 'local'; basePath: string; product: ProductProfile; inheritWebAccount?: boolean; capabilities?: () => object; localCapabilities?: () => { vault: boolean; engine: boolean; host: boolean } }
+  projection?: { mode: 'public' | 'local'; basePath: string; product: ProductProfile; browserTitle?: string; faviconPath?: string; inheritWebAccount?: boolean; capabilities?: () => object; localCapabilities?: () => { vault: boolean; engine: boolean; host: boolean } }
   /** P2P 应答(方案 §12,可缺省):收 offer SDP 出 answer SDP,DataChannel 开门后由主进程把
    *  信道接到本机 unitWeb(attachHostChannel)。缺省 = 本端不支持 P2P,路由回 501。 */
   p2pAnswer?: (offerSdp: string) => Promise<string>
@@ -273,6 +283,18 @@ export interface UnitWebDeps {
   // P1-K2 ── 急停后的远程锁定(remoteSafety.isLocked,同步内存镜像;每请求现查)。缺省 = 未锁(便携 Unit 不传)。
   //   锁定时非本机入口只剩读 + 中止(remoteLockGate.ts);工作区主人(projection local)不受影响。
   remoteLock?: () => boolean
+  /** 公开投影的访客引擎(多账号模式的本机引擎,缺省无):/engine 用访客自己的登录换出账号,
+   *  只按验过的身份填 X-Forsion-User。identify:null = 没登录(401);forbidden = 这个身份不能用引擎(403);
+   *  抛错 = 账号服务答不上来(503,渲染层不会因此清掉登录)。 */
+  visitorEngine?: {
+    identify: (bearer: string, signal: AbortSignal) => Promise<{ account: string } | { forbidden: true } | null>
+    /** 托管 Unit 的模型票(可缺省):身份验过之后取这个访客的票,随请求以 X-Forsion-Model-Ticket 转给引擎(引擎拿它当这个账号调模型的凭据)。
+     *  null = 没有(请求照转,引擎那边的模型调用会报「重新登录」);不抛。票只进转给引擎的头,不回给浏览器、不进日志。 */
+    modelTicket?: (bearer: string, account: string, signal: AbortSignal) => Promise<string | null>
+    /** Hosted Unit with per-account backups (optional): runs after the identity check, before anything reaches the engine.
+     *  null = go on; otherwise that reply is sent (an account that must be restored first and could not be, …). Never throws. */
+    prepare?: (bearer: string, account: string, signal: AbortSignal) => Promise<{ status: number; code: string; detail: string } | null>
+  }
   /** 委托管理员档的本机开关(独立 Unit 的 unit.json cloud.delegatedAdmin;每请求现读)。缺省 / false = 关:
    *  隧道断言里的操作者声明一律无视,按今天的隧道档。桌面不传。 */
   delegatedAdmin?: () => boolean
@@ -514,7 +536,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
    *  via 非空 = 远端来路:盖 x-forsion-remote(+ 标记密钥)。头是**白名单拷贝**,入站的 x-forsion-remote* / x-unit-caller
    *  (以及一切别的头)根本不会被带过去 —— 远端没法把自己伪装成别的通路或本机。
    *  caller = resolveCaller 验过的调用方:只在隧道来路盖 x-forsion-remote-caller(引擎在 marked && tunnel 时才读)。 */
-  const proxyEngine = (req: http.IncomingMessage, res: http.ServerResponse, path: string, via: UnitIngress | null, caller: ProxyCaller | null, delegated = false): void => {
+  const proxyEngine = (req: http.IncomingMessage, res: http.ServerResponse, path: string, via: UnitIngress | null, caller: ProxyCaller | null, delegated = false, visitor?: string, modelTicket?: string): void => {
     const engine = deps.getEngine()
     if (!engine.url) { json(res, 503, { detail: '本机引擎未就绪', code: 'ENGINE_NOT_READY' }); return }
     const target = new URL(engine.url)
@@ -531,6 +553,15 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (via === 'tunnel' && caller) headers[ENGINE_CALLER_HEADER] = encodeEngineCaller(caller)
       if (via === 'tunnel' && delegated) headers[ENGINE_ROLE_HEADER] = DELEGATED_ADMIN_ROLE
     }
+    // 访客引擎:账号只来自 identify 验过的身份;入站同名头在上面的白名单拷贝里根本带不过来。
+    if (visitor !== undefined) headers['x-forsion-user'] = visitor
+    // 模型票同理:只有 visitorEngine.modelTicket 给的那一张;浏览器带来的同名头不在白名单里,带不过去。
+    if (visitor !== undefined && modelTicket) headers['x-forsion-model-ticket'] = modelTicket
+    const route = path.split('?', 1)[0]
+    const changesSessions = via && !delegated && deps.onSessionsChanged && (
+      (req.method === 'POST' && startsWorkspaceSession(route)) ||
+      (req.method === 'PATCH' && /^\/agent\/sessions\/[^/]+$/i.test(route))
+    )
     const up = http.request({
       host: target.hostname,
       port: target.port,
@@ -538,18 +569,63 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       method: req.method,
       headers,
     }, (upRes) => {
+      const status = upRes.statusCode || 502
+      // The engine commits the write before sending headers. Notify even if the caller disconnects mid-response.
+      if (changesSessions && status >= 200 && status < 300) deps.onSessionsChanged?.()
       const h: Record<string, string> = {}
       for (const k of ['content-type', 'cache-control'] as const) {
         const v = upRes.headers[k]
         if (typeof v === 'string') h[k] = v
       }
       if (String(upRes.headers['content-type'] || '').includes('text/event-stream')) h['X-Accel-Buffering'] = 'no'
-      res.writeHead(upRes.statusCode || 502, h)
+      res.writeHead(status, h)
       upRes.pipe(res)
       res.on('close', () => upRes.destroy())
     })
-    up.on('error', (e) => { if (!res.headersSent) json(res, 502, { detail: `本机引擎不可达: ${e.message}` }) })
+    up.on('error', (e) => { if (!res.headersSent) json(res, 502, { detail: `本机引擎不可达: ${e.message}` }); else res.destroy() })
+    // 调用方在引擎回头之前就断了:上游请求一起收掉,别让慢请求一直占着引擎的连接。
+    res.on('close', () => { if (!res.writableEnded) up.destroy() })
     req.pipe(up)
+  }
+
+  /** 公开投影的 /engine/*:先用访客自己的令牌换出账号,再按那个账号转给多账号引擎。
+   *  入站的 Authorization 只拿来验身份、不转发;转出去的是引擎口令 + X-Forsion-User。 */
+  const proxyVisitorEngine = async (req: http.IncomingMessage, res: http.ServerResponse, afterEngine: string): Promise<void> => {
+    const target = engineTarget(afterEngine || '/')
+    if (!target) { json(res, 400, { detail: 'Ambiguous engine path', code: 'BAD_PATH' }); return }
+    // The engine's host-only routes are never reached through the visitors' door (they need another credential anyway).
+    const lowered = target.path.toLowerCase()
+    if (lowered === '/_host' || lowered.startsWith('/_host/')) { json(res, 404, { detail: 'Not found' }); return }
+    const bearer = /^Bearer (\S+)$/i.exec(String(req.headers.authorization || ''))?.[1]
+    if (!bearer) { json(res, 401, { detail: 'Authentication required', code: 'AUTH_REQUIRED' }); return }
+    const controller = new AbortController()
+    const onClose = () => { if (!res.writableEnded) controller.abort() }
+    res.once('close', onClose)
+    let who: Awaited<ReturnType<NonNullable<UnitWebDeps['visitorEngine']>['identify']>>
+    try { who = await deps.visitorEngine!.identify(bearer, controller.signal) }
+    catch {
+      if (!res.headersSent && !res.destroyed) json(res, 503, { detail: 'Account service unavailable', code: 'ACCOUNT_UNAVAILABLE' })
+      return
+    } finally { res.off('close', onClose) }
+    if (controller.signal.aborted || res.destroyed) return
+    if (!who) { json(res, 401, { detail: 'Authentication required', code: 'AUTH_REQUIRED' }); return }
+    if ('forbidden' in who) { json(res, 403, { detail: 'This account cannot use the engine here', code: 'ACCOUNT_NOT_ALLOWED' }); return }
+    // Per-account backups: bring the account back before its first request (restore, or admit a visitor who never had one).
+    if (deps.visitorEngine!.prepare) {
+      res.once('close', onClose)
+      let refused: Awaited<ReturnType<NonNullable<NonNullable<UnitWebDeps['visitorEngine']>['prepare']>>>
+      try { refused = await deps.visitorEngine!.prepare(bearer, who.account, controller.signal) } catch { refused = { status: 503, code: 'ACCOUNT_UNAVAILABLE', detail: 'Try again in a moment' } } finally { res.off('close', onClose) }
+      if (controller.signal.aborted || res.destroyed) return
+      if (refused) { json(res, refused.status, { detail: refused.detail, code: refused.code }); return }
+    }
+    // 身份验过才取票;取不到照转(身份的行为不变,只是模型调用会失败)。
+    let ticket: string | null = null
+    if (deps.visitorEngine!.modelTicket) {
+      res.once('close', onClose)
+      try { ticket = await deps.visitorEngine!.modelTicket(bearer, who.account, controller.signal) } catch { ticket = null } finally { res.off('close', onClose) }
+      if (controller.signal.aborted || res.destroyed) return
+    }
+    proxyEngine(req, res, target.path + target.query, null, null, false, who.account, ticket ?? undefined)
   }
 
   /** baseHref:index.html 的 <base>;缺省 = 投影的绝对基址(本机 / 局域网来路,与改版前逐字节一致),隧道来路传相对基址。 */
@@ -573,10 +649,17 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (norm === 'index.html') {
         // 注入 unit 标记 + 元数据:同一份 web 构建两用,web/src/main.tsx 据此在登录跳转之前改装 unitShim。
         const encode = (value: unknown): string => JSON.stringify(value).replace(/</g, '\\u003c')
-        const meta = { ...deps.meta, ...(deps.projection ? { projection: deps.projection.mode, browserStorage: deps.projection.mode === 'public', inheritWebAccount: deps.projection.inheritWebAccount === true, account: deps.account?.metadata(), capabilities: deps.projection.capabilities?.(), localCapabilities: deps.projection.mode === 'local' ? deps.projection.localCapabilities?.() : undefined } : {}) }
+        const meta = { ...deps.meta, ...(deps.projection ? { projection: deps.projection.mode, browserStorage: deps.projection.mode === 'public', inheritWebAccount: deps.projection.inheritWebAccount === true, account: deps.account?.metadata(), capabilities: deps.projection.capabilities?.(), localCapabilities: deps.projection.mode === 'local' ? deps.projection.localCapabilities?.() : undefined, ...(deps.projection.mode === 'public' && deps.visitorEngine ? { visitorEngine: true } : {}) } : {}) }
         const baseTag = deps.projection ? `<base href="${baseHref ?? deps.projection.basePath}">` : ''
         const inject = `${baseTag}<script>window.__FORSION_UNIT_PAGE__=${encode(meta)};window.__FORSION_PRODUCT_RUNTIME__=${encode(deps.projection?.product ?? PRODUCT)}</script>`
         let html = buf.toString('utf8').replace(/<head>/i, `<head>${inject}`)
+        if (deps.projection?.mode === 'public') {
+          const title = deps.projection.browserTitle ?? `${deps.meta.name} · Forsion`
+          const escapedTitle = title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+          html = html.replace(/<title>[^<]*<\/title>/i, () => `<title>${escapedTitle}</title>`)
+          const favicon = deps.projection.faviconPath
+          if (favicon) html = html.replace(/<link\b[^>]*\srel=["']icon["'][^>]*>/i, () => `<link rel="icon" type="image/svg+xml" href="${favicon}">`)
+        }
         // ⚠️ 设备页必须放行 'unsafe-eval':插件宿主用 new Function 求值插件代码,而 web 构建的
         // CSP(script-src 'self' 'unsafe-inline')没它 —— 19 个插件会**全部** setup 失败,页面看起来
         // 就是「插件和视图都没了」(2026-08-24 真机实测)。云端 web 那份 index 不动(它本就不装插件)。
@@ -707,6 +790,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     // A published shell is a website. It publishes installed plugin code and layouts,
     // never the publisher's vault, engine, credentials, settings, or pairing endpoints.
     if (deps.projection?.mode === 'public') {
+      if (deps.visitorEngine && (path === '/engine' || path.startsWith('/engine/'))) { await proxyVisitorEngine(req, res, url.slice('/engine'.length)); return }
       if (await deps.account?.handle(path, req, res)) return
       if (req.method !== 'GET' && req.method !== 'HEAD') { json(res, 405, { detail: 'Read-only projection' }); return }
       if (path === '/unit/whoami') { json(res, 200, { ok: true, scope: 'shell' }); return }
@@ -714,7 +798,7 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
       if (path === '/unit/spaces') { json(res, 200, { spaces: await deps.readSpaces() }); return }
       if (path === '/unit/config') { json(res, 200, { config: {} }); return }
       if (path === '/unit/providers') { json(res, 200, { providers: [] }); return }
-      if (path === '/unit/meta') { json(res, 200, { ...deps.meta, pair: false, projection: 'public', account: deps.account?.metadata(), capabilities: deps.projection?.capabilities?.() }); return }
+      if (path === '/unit/meta') { json(res, 200, { ...deps.meta, pair: false, projection: 'public', account: deps.account?.metadata(), capabilities: deps.projection?.capabilities?.(), ...(deps.visitorEngine ? { visitorEngine: true } : {}) }); return }
       if (/^\/(?:unit|vault|engine)(?:\/|$)/.test(path)) { json(res, 403, { detail: 'Host capability is not published' }); return }
     }
 

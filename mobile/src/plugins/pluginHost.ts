@@ -41,7 +41,7 @@ export interface MobilePluginHost {
    *  来源 = 每个已安装插件 manifest 的 fileExtensions(**不看**门禁 / 仅桌面 / 用户关没关)+ 已卸载插件留下的墓碑。 */
   fileExtensions(): Promise<string[]>
   /** withSuperseded:目标是商店安装时,被它取代的旧普通目录一起删(桌面同名选项;否则卸完旧副本立刻重新运行)。 */
-  uninstallPlugin(id: string, opts?: { withSuperseded?: boolean; dir?: string }): Promise<void>
+  uninstallPlugin(id: string, opts?: { withSuperseded?: boolean; dir?: string }): Promise<{ dirName: string }>
   readPluginData(pluginId: string): Promise<string | null>
   /** opts.backup:写之前先把当前那槽另存成 <槽>.replaced-<时间>(另存失败就不写、抛出去)。同桌面同名选项。 */
   writePluginData(pluginId: string, text: string, opts?: { backup?: boolean }): Promise<void>
@@ -430,7 +430,7 @@ export function createPluginHost(fs: PluginFs, opts: { appVersion: () => string 
     // 插件私有数据(plugins-data)刻意保留:与桌面一致,重装后设置还在。原因码由渲染层 ipcErrorText 译。
     async uninstallPlugin(id, opts) {
       if (!isSafeSlug(id)) throw new Error('invalid-plugin-id')
-      await withPluginDirLock(fs, async () => {
+      return withPluginDirLock(fs, async () => {
         await recoverPluginDirs(fs) // 先恢复:否则卸掉的可能是半截新版,备份里的旧版下次启动又被挪回来
         const names = await pluginDirNames(fs)
         for (const name of names) {
@@ -445,7 +445,7 @@ export function createPluginHost(fs: PluginFs, opts: { appVersion: () => string 
             for (const dir of [name, ...old]) await tombstoneExtensions(fs, `${PLUGINS_DIR}/${dir}`) // 先记墓碑再删:记不下来就不删(抛出去)
             await fs.removeDir(`${PLUGINS_DIR}/${name}`)
             for (const dir of old) await fs.removeDir(`${PLUGINS_DIR}/${dir}`)
-            return
+            return { dirName: name }
           }
         }
         throw new Error('plugin-not-found')

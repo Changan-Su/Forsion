@@ -12,10 +12,14 @@ import { startBackend, migrateBackend } from './backendRunner'
 import { createAccountHttp } from './accountHttp'
 import { createLocalWorkspace } from './localWorkspace'
 import type { LocalRuntime, RuntimeFactory } from './runtimeTypes'
+import type { BackendAccount } from './backendTypes'
 import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './management'
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
+import { createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
+import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
 export { loadPackages } from './packages'
 
 export interface PluginInstallation { path: string; enabled?: boolean; publish?: boolean; config?: Record<string, unknown>; env?: Record<string, string> }
@@ -31,7 +35,20 @@ export interface UnitConfig {
   /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept. */
   management?: { enabled: boolean; trustedKeys?: string[] }
   webEntries?: WebEntry[]
+  /** Public Units only: verify Forsion logins with a Forsion server over HTTPS instead of a backend plugin authority. */
+  remoteAccount?: RemoteAccountConfig
+  /** Public Units only: run this package's engine runtime in multi-account mode. Signed-in visitors reach it at
+   *  <base>/engine as their own account (the account id is their server user id); nobody is its owner.
+   *  deviceCredential: path, relative to the data directory, of the hosted unit device credential the host writes there
+   *  (`{ unitId, unitSecret, gen }`). Set, the Unit gets each visitor a model ticket from the remoteAccount server and the
+   *  engine runs plugin scripts isolated from it (see modelTickets.ts). Requires remoteAccount.
+   *  backup: back each visitor's account up through the account server's backup service and bring it back when they return
+   *  (visitorBackups.ts: { intervalMinutes?: 15, idleMinutes?: 2, coldAfterDays?: 90 }). Requires deviceCredential. */
+  visitorEngine?: { plugin: string; deviceCredential?: string; backup?: Record<string, unknown> }
 }
+
+/** Same rule as the engine's multi-account mode. No case folding: ids that differ only in case are refused, not merged. */
+const VISITOR_ACCOUNT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
 type Backend = Awaited<ReturnType<typeof startBackend>>
 type State = 'disabled' | 'starting' | 'active' | 'stopping' | 'failed'
 interface RecordState { package: InstalledPackage; installation: PluginInstallation; state: State; backend?: Backend; runtime?: LocalRuntime; mounts: string[]; unclean?: boolean }
@@ -46,6 +63,31 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const workerFile = config.workerFile || fileURLToPath(new URL('./backendWorker.mjs', import.meta.url))
   if (config.workspace && config.workspace.mode !== 'local') throw new Error('Invalid workspace mode')
   const local = config.workspace?.mode === 'local'
+  if (local && (config.remoteAccount || config.visitorEngine)) throw new Error('remoteAccount and visitorEngine require a public Unit')
+  const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
+  const remoteAccount = remoteAccountConfig ? createRemoteAccount(remoteAccountConfig) : undefined
+  const visitorEnginePlugin = config.visitorEngine?.plugin
+  if (config.visitorEngine && (typeof visitorEnginePlugin !== 'string' || !visitorEnginePlugin)) throw new Error('visitorEngine.plugin must name an installed plugin')
+  // A hosted public Unit names the device credential its host writes into the data directory (modelTickets.ts). Only the Unit
+  // process reads it, again before every ticket request (the host replaces it on rotation, and it may be missing for a while
+  // after a restore). Declaring it turns plugin script isolation on for the engine whether or not the file is there yet; the
+  // engine gets the server origin and that switch, never the credential.
+  const deviceCredentialFile = config.visitorEngine?.deviceCredential === undefined ? undefined
+    : deviceCredentialPath(dataDir, config.visitorEngine.deviceCredential)
+  if (deviceCredentialFile && !remoteAccountConfig) throw new Error('visitorEngine.deviceCredential requires remoteAccount (the server that issues model tickets)')
+  const scriptIsolation = !!deviceCredentialFile
+  const modelTickets: ModelTickets | undefined = deviceCredentialFile && remoteAccountConfig ? await (async () => {
+    const initial = await readDeviceCredential(deviceCredentialFile)
+    if (initial.state === 'ok') console.log('[unit] Hosted unit device credential loaded')
+    else if (initial.state === 'unreadable') console.error(`[unit] Hosted unit device credential is unreadable (${initial.reason}); visitors get no model tickets until it is repaired`)
+    else console.log('[unit] Hosted unit device credential is not there yet; visitors get model tickets once it is')
+    return createModelTickets({ origin: remoteAccountConfig.origin, credentialFile: deviceCredentialFile, initial })
+  })() : undefined
+  // Per-account backups: the Unit signs and moves the bytes (it holds the credential), the engine snapshots and restores
+  // behind its own host-only credential. Declared = the engine no longer creates accounts by itself.
+  const backup = config.visitorEngine?.backup === undefined ? undefined : backupSettings(config.visitorEngine.backup)
+  if (backup && !deviceCredentialFile) throw new Error('visitorEngine.backup requires visitorEngine.deviceCredential')
+  let visitorBackups: VisitorBackups | undefined
   const workspaceDir = resolve(config.workspace?.path || resolve(dataDir, 'workspace'))
   const records = new Map<string, RecordState>()
   const runtimeVault = () => [...records.values()].find((r) => usable(r) && r.runtime?.vault)?.runtime?.vault || null
@@ -87,6 +129,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     spaceOwners.add(id)
   }
   if (config.defaultSpace && !spaceOwners.has(config.defaultSpace)) throw new Error('The default Space must be supplied by an installed plugin')
+  if (visitorEnginePlugin && !records.get(visitorEnginePlugin)?.package.runtimeEntry) throw new Error('visitorEngine.plugin must name an installed plugin with a local runtime')
   // Native features belong to installed packages, never to the Basic profile.
   const validateFeatures = (replacement?: { id: string; package: InstalledPackage }) => {
     const packs = [...records.entries()].map(([id, rec]) => replacement?.id === id ? replacement.package : rec.package)
@@ -117,7 +160,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     if (local) return services
     for (const rec of visible) Object.assign(services, rec.package.manifest.frontend?.services)
     // A cloud adapter is only usable with an active authority on this Unit.
-    const account = [...records.values()].find((r) => usable(r) && r.backend?.account)?.backend?.account
+    const account = accountProvider()?.account
     if (!account?.metadata) return {}
     for (const [id, service] of Object.entries(services)) {
       const base = account.metadata.apiBase.replace(/\/$/, '')
@@ -174,13 +217,21 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     rec.state = 'starting'
     let backend: Backend | undefined, runtime: LocalRuntime | undefined
     try {
-      if (local && rec.package.runtimeEntry) {
+      // A public Unit hosts exactly one runtime: the visitor engine it names. Vaults, accounts and every other
+      // single-owner runtime stay off, because a public Unit has no owner.
+      const visitorEngineHost = !local && id === visitorEnginePlugin
+      if ((local || visitorEngineHost) && rec.package.runtimeEntry) {
         const module = await import(pathToFileURL(rec.package.runtimeEntry).href + '?generation=' + randomUUID())
         const factory: RuntimeFactory = module.createRuntime || module.default
         if (typeof factory !== 'function') throw new Error('Local runtime has no factory')
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
-        runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {}, log: (m) => console.log(`[plugin:${id}] ${m}`) })
+        runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
+          ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
+          log: (m) => console.log(`[plugin:${id}] ${m}`) })
         if (!runtime || typeof runtime.close !== 'function') throw new Error('Invalid local runtime')
+        if (visitorEngineHost && (!runtime.engine || runtime.vault || runtime.account)) throw new Error('A visitor engine runtime must provide an engine and nothing else')
+        // An engine that ignored hostControl would create every returning visitor an empty account: refuse it.
+        if (visitorEngineHost && backup && typeof runtime.engine?.control !== 'function') throw new Error('The visitor engine runtime does not support account backups')
         if ((runtime.vault && runtimeVault()) || (runtime.engine && runtimeEngine())) throw new Error('Local capability already has a provider')
       }
       if (local && cloudBundle(id)) {
@@ -193,7 +244,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (rec.package.backendEntry) {
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
         backend = await startBackend(options(id, rec))
-        if (backend.account && [...records.values()].some((r) => r !== rec && usable(r) && r.backend?.account)) {
+        if (backend.account && (remoteAccount || [...records.values()].some((r) => r !== rec && usable(r) && r.backend?.account))) {
           throw new Error('A Unit can activate only one account authority')
         }
         if (rec.state as State === 'failed') throw new Error('Plugin stopped during startup')
@@ -252,7 +303,14 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   refreshProduct()
   const accountProvider = () => {
     const record = [...records.entries()].find(([, r]) => usable(r) && r.backend?.account)
-    return record ? { id: record[0], account: record[1].backend!.account! } : undefined
+    if (record) return { id: record[0], account: record[1].backend!.account! }
+    return remoteAccount ? { id: 'remote-account', account: remoteAccount as BackendAccount } : undefined
+  }
+  const accountMetadata = () => {
+    const provider = accountProvider()
+    if (!provider?.account.metadata) return undefined
+    return provider.account === remoteAccount && remoteAccount.loginVia
+      ? { ...provider.account.metadata, loginVia: remoteAccount.loginVia } : provider.account.metadata
   }
   const accountHttp = createAccountHttp({ dataDir, provider: accountProvider,
     pluginActive: (id) => { const rec = records.get(id); return !!rec && usable(rec) } })
@@ -266,14 +324,19 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
           requires: r.package.manifest.requires || [], protected: r.package.manifest.id === authority })) }
     } })
   const mountedEntries = await Promise.all(webEntries.map(async (entry) => ({ entry, web: await startUnitWeb({
-    account: { metadata: () => accountProvider()?.account.metadata, handle: (path, req, res) => {
+    account: { metadata: () => {
+      const metadata = accountMetadata()
+      return metadata && entry.handoffTargets?.length ? { ...metadata, handoffTargets: [...entry.handoffTargets] } : metadata
+    }, handle: (path, req, res) => {
       if (path.startsWith('/unit/plugin-data/') && !entry.plugins.includes(path.slice('/unit/plugin-data/'.length))) {
         res.writeHead(404, { 'Content-Type': 'application/json' }); res.end('{"error":"Plugin is not published"}'); return Promise.resolve(true)
       }
       return accountHttp(path, req, res)
     } },
     meta: { instanceId: config.instanceId, name: config.name, version: config.version },
-    projection: { mode: 'public', basePath: entry.basePath, product: entryProducts.get(entry)!, inheritWebAccount: entry.inheritWebAccount, capabilities: () => capabilities(entryRecords(entry)) },
+    projection: { mode: 'public', basePath: entry.basePath, product: entryProducts.get(entry)!,
+      browserTitle: entry.basePath === '/web/' && entry.inheritWebAccount ? 'Forsion' : undefined,
+      inheritWebAccount: entry.inheritWebAccount, capabilities: () => capabilities(entryRecords(entry)) },
     getEngine: () => ({ url: null, token: '' }), confirmPair: async () => false,
     pairedDevices: { list: () => [], add: async () => { throw new Error('Pairing is disabled') } },
     readPlugins: async () => entryRecords(entry).flatMap((r) => r.package.ui ? [r.package.ui] : []),
@@ -282,11 +345,33 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     readProviders: async () => [], readHostFile: async () => null, readHostDir: async () => null, readHostStat: async () => null,
     webDistDir: () => config.webDist, vault: () => null, log: (message) => console.log(message),
   }, { port: 0, mountOnly: true }) })))
+  // The Server Admin package owns this workspace. Its browser branding is independent of the Unit's device name.
+  const adminPanel = config.defaultSpace === 'server-admin' && records.get('server-admin')?.package.spaceIds.has('server-admin')
   const web = await startUnitWeb({
     delegatedAdmin,
-    account: local ? undefined : { metadata: () => accountProvider()?.account.metadata, handle: accountHttp },
+    account: local ? undefined : { metadata: accountMetadata, handle: accountHttp },
+    visitorEngine: visitorEnginePlugin ? { identify: async (bearer, signal) => {
+      const provider = accountProvider()
+      if (!provider) throw new Error('No account authority is active')
+      const identity = await provider.account.resolve(bearer, { signal })
+      if (!identity) return null
+      if (accountProvider()?.account !== provider.account) throw new Error('Account provider changed')
+      // MCP-style scoped administrator tokens and ids the engine would refuse never reach it.
+      if (identity.role === 'ADMIN_SCOPED' || !VISITOR_ACCOUNT_ID.test(identity.userId)) return { forbidden: true as const }
+      return { account: identity.userId }
+    },
+    // Only for logins the remote authority verified: that server issues the tickets.
+    ...(modelTickets ? { modelTicket: async (bearer: string, account: string, signal: AbortSignal) =>
+      accountProvider()?.account === remoteAccount ? modelTickets.ticketFor(account, bearer, signal) : null } : {}),
+    // Before the request reaches the engine: an account that is not there is restored (or admitted when it never had a backup).
+    ...(backup ? { prepare: async (bearer: string, account: string, signal: AbortSignal) => {
+      if (accountProvider()?.account !== remoteAccount) return { status: 503, code: 'ACCOUNT_UNAVAILABLE', detail: 'Account service unavailable' }
+      return visitorBackups ? visitorBackups.prepare(account, bearer, signal) : { status: 503, code: 'ENGINE_STARTING', detail: 'Starting; try again in a moment' }
+    } } : {}) } : undefined,
     meta: { instanceId: config.instanceId, name: config.name, version: config.version },
-    projection: { mode: local ? 'local' : 'public', basePath: config.basePath, product, capabilities: () => capabilities(), localCapabilities: () => ({ vault: !!runtimeVault(), engine: !!runtimeEngine()?.endpoint().url, host: !!runtimeEngine()?.endpoint().url }) },
+    projection: { mode: local ? 'local' : 'public', basePath: config.basePath, product,
+      ...(adminPanel ? { browserTitle: 'Forsion Admin Panel', faviconPath: '/shared/ForsionLOFO3-Inverse.svg' } : {}),
+      capabilities: () => capabilities(), localCapabilities: () => ({ vault: !!runtimeVault(), engine: !!runtimeEngine()?.endpoint().url, host: !!runtimeEngine()?.endpoint().url }) },
     routeRequest: (req, res) => {
       if (management.route(req, res)) return true
       const entry = mountedEntries.find(({ entry }) => matches(pathname(req.url), entry.basePath.slice(0, -1)))
@@ -300,7 +385,13 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       return false
     },
     routeUpgrade: (req, socket, head) => { const backend = select(pathname(req.url)); if (!backend?.upgrade) return false; backend.upgrade(req, socket, head); return true },
-    getEngine: () => runtimeEngine()?.endpoint() || { url: null, token: '' },
+    getEngine: () => {
+      const endpoint = runtimeEngine()?.endpoint()
+      // A visitor engine is reachable only after it confirmed multi-account mode itself. A package whose runtime
+      // predates that mode ignores the request and would serve every visitor from one database.
+      if (!endpoint || (visitorEnginePlugin && endpoint.multiAccount !== true)) return { url: null, token: '' }
+      return endpoint
+    },
     pairedDevices: { list: () => localWorkspace ? [localWorkspace.device] : [], add: async () => { throw new Error('Pairing is disabled') } },
     confirmPair: async () => false,
     readPlugins: async () => published().flatMap((r) => r.package.ui ? [r.package.ui] : []),
@@ -314,6 +405,13 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     try { await activate(id) } catch { console.error(`[unit] Plugin ${id} failed to activate; Unit remains available`) }
   }
   started = true
+  if (backup && deviceCredentialFile && remoteAccountConfig) {
+    const engineRec = () => (visitorEnginePlugin ? records.get(visitorEnginePlugin) : undefined)
+    visitorBackups = await createVisitorBackups({
+      origin: remoteAccountConfig.origin, credentialFile: deviceCredentialFile, stateFile: resolve(dataDir, 'visitor-backups.json'), settings: backup,
+      engine: () => { const r = engineRec(); return r && usable(r) ? r.runtime?.engine?.control?.() ?? null : null },
+    })
+  }
   try { await syncRuntimes() } catch (error) {
     await web.close()
     await Promise.allSettled([...records.values()].map(async (rec) => { try { await rec.runtime?.close() } finally { await rec.backend?.stop() } }))
@@ -341,6 +439,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
         return [candidate, { requires: pack.manifest.requires, spaces: pack.spaceIds }]
       })))
       if (config.defaultSpace && rec.package.spaceIds.has(config.defaultSpace) && !next.spaceIds.has(config.defaultSpace)) throw new Error('Update removes the Unit default Space')
+      if (id === visitorEnginePlugin && !next.runtimeEntry) throw new Error('Update removes the visitor engine runtime')
       const previous = rec.package, active = activeTree(id)
       for (const candidate of [...active].reverse()) await deactivate(candidate, false, true)
       rec.package = next
@@ -395,6 +494,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (dependents.length) throw new OperationError(`Uninstall the plugins that require it first: ${dependents.join(', ')}`)
       if (config.webEntries?.some((entry) => entry.plugins.includes(id))) throw new OperationError('A web entry in unit.json publishes this plugin; remove it there first')
       if (config.defaultSpace && rec.package.spaceIds.has(config.defaultSpace)) throw new OperationError('This plugin supplies the Unit default Space; change defaultSpace in unit.json first')
+      if (id === visitorEnginePlugin) throw new OperationError('This plugin is the visitor engine; change visitorEngine in unit.json first')
       const before = { records: [...records], order: [...ordered], state: rec.state, enabled: rec.installation.enabled }
       const restore = async () => {
         records.clear()
@@ -426,6 +526,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       if (closing) return
       closing = true
       await web.close()
+      await visitorBackups?.close().catch(() => {})
       await Promise.all(mountedEntries.map(({ web }) => web.close()))
       const errors: unknown[] = []
       for (const id of [...ordered].reverse()) { try { await deactivate(id, true) } catch (error) { errors.push(error) } }

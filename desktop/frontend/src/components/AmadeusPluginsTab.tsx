@@ -10,7 +10,7 @@ import { NativeFeaturesSection } from '../features/NativeFeaturesSection'
  * 数据源是 vendored 的 usePluginStore(与 Amadeus Space 同一单例);样式照 PluginsTab 的 hint/btn 约定。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { ArrowLeft, Bot, CalendarDays, Cloud, Info, NotebookText, type LucideIcon } from 'lucide-react'
+import { ArrowLeft, Bot, CalendarDays, Cloud, Info, Languages, NotebookText, type LucideIcon } from 'lucide-react'
 import { useSpaceStore } from '@lcl/engine'
 import { pluginFootprint, pluginVaultFolder, pluginWanted, runningDependents, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { PluginUninstallDialog, SupersededCleanupDialog } from './UninstallDialog'
@@ -19,16 +19,23 @@ import { amadeus } from '@amadeus/api'
 import { installAmadeusPlugins, reloadPluginsAndAnnounce } from '../amadeusPlugins'
 import { usePluginOnboarding, needsOnboarding, promptIfPending, isGate } from '../stores/pluginOnboardingStore'
 import { pluginDataSyncOn, pluginDataSyncUserOff, setPluginDataSyncUserOff } from '../amadeus/plugins/pluginDataSync'
+import { PLUGIN_DATA_SYNC_SEALED } from '../services/syncSeal'
 import { registerMessages, useI18n } from '../i18n'
 import { PRODUCT } from '../product'
 import { pluginDisplayName, pluginDisplayDescription, resolvePluginDetail, localizedOnboarding, pluginsWithSettingsPanel } from '../amadeus/plugins/display'
 import { forsionPluginHasSettings, readKnownPluginSettings } from './pluginSettingsNav'
 import { Markdown } from './Markdown'
 import { SettingsSwitch } from './SettingsPrimitives'
+import { ReasonSwitch, type LifecycleReason } from './PluginReasons'
+import { sendTelemetry } from '../telemetrySend'
+import { telemetryPluginRef } from '../telemetryPluginId'
 import { KNOWN_APPS } from '../../../shared/knownApps'
 import { rescanPlugins, setPluginEnabled, type PluginInfo } from '../services/backendService'
 import { loadUserSpaces, pluginOfSpace } from '../userSpaces'
 import { hiddenSpaceName, hiddenSpaceReason, useHiddenSpacesOf } from '../pluginSpaceHealth'
+import { liveHostDenials, useHostDenials } from '../amadeus/plugins/hostDenials'
+import { readTangu } from '../amadeus/plugins/tanguSeam'
+import { formatTime } from '../format/time'
 import { BuiltinPluginsSection } from '../builtins'
 import { useApp } from '../stores/appStore'
 import { track } from '../achievements/store'
@@ -43,16 +50,27 @@ import type { PluginDependency } from '@amadeus-shared/ipc'
 import type { UnmetDependency } from '../amadeus/plugins/pluginDeps'
 import { PluginLogo } from './PluginLogo'
 import { canOpenPluginsFolder, canRevealInFileManager } from '../amadeus/lib/hostCaps'
+import { fmtBytes } from './SyncSetupCard'
+import type { PluginStorageUsage } from '@amadeus-shared/pluginStorage'
 import { FileOpenersPanel } from './FileOpenersPanel'
 import { homeTarget } from '../services/engine/targets'
 import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 
 registerMessages({
+  // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
+  'settings.amadeusPlugins.engineNeedsManaged': {
+    zh: '这个插件的引擎半身要本机托管引擎。现在连的是外部引擎，插件里靠引擎的部分用不了。',
+    en: 'This plugin’s engine half needs the local engine that Forsion manages. Forsion is connected to an external engine, so the parts that rely on it won’t work.',
+  },
+  'settings.amadeusPlugins.hostRefusedTitle': { zh: '被拒绝的请求', en: 'Refused requests' },
+  'settings.amadeusPlugins.hostRefused.external-engine': { zh: '{api} 被拒绝：现在连的是外部引擎，这个接口只在本机托管引擎下可用。（{time}）', en: '{api} was refused: Forsion is connected to an external engine, and this call only works with the local managed engine. ({time})' },
+  'settings.amadeusPlugins.hostRefused.no-local-engine': { zh: '{api} 被拒绝：这台设备上没有本机引擎。（{time}）', en: '{api} was refused: there is no local engine on this device. ({time})' },
+  'settings.amadeusPlugins.hostRefused.engine-unavailable': { zh: '{api} 被拒绝：本机引擎没有及时就绪。（{time}）', en: '{api} was refused: the local engine was not ready in time. ({time})' },
   // 带主进程半身的内置包(Forsion Extend):开关改的是下次开机装不装那一半
   'settings.amadeusPlugins.lockedHint': {
-    zh: '关闭后，从下次启动起不再加载 Forsion 云端功能（账号、云同步、Connect 等），本机数据不受影响。',
-    en: 'When turned off, Forsion cloud features (account, cloud sync, Connect, and more) stop loading from the next launch. Local data is not affected.',
+    zh: '关闭后，从下次启动起不再加载 Forsion 云端功能（账号、智库同步、Connect 等），本机数据不受影响。',
+    en: 'When turned off, Forsion cloud features (account, vault sync, Connect, and more) stop loading from the next launch. Local data is not affected.',
   },
   'settings.amadeusPlugins.restartPending': { zh: '重启 Forsion 后生效。', en: 'Takes effect after Forsion restarts.' },
   'settings.amadeusPlugins.restartNow': { zh: '立即重启', en: 'Restart now' },
@@ -61,6 +79,11 @@ registerMessages({
   'settings.amadeusPlugins.syncDataHint': {
     zh: '登录 Forsion 账号后，这个插件保存的数据会同步到你的其他设备。关掉后只存在这台设备上。',
     en: 'When you are signed in to Forsion, the data this plugin saves syncs to your other devices. Turn it off to keep it on this device only.',
+  },
+  // 2026-11-27 智库同步统一方案第 0 步:插件数据先封住,开关锁住(不是用户关的,以后会回来)
+  'settings.amadeusPlugins.syncDataSealedHint': {
+    zh: '暂不同步：这个插件的数据先只存在这台设备上，云端已有的那份不会删除。',
+    en: "Not syncing for now. This plugin's data stays on this device, and any copy already in the cloud is kept.",
   },
   'settings.amadeusPlugins.unitIntro': { zh: '查看已安装的功能和编辑器扩展。', en: 'View installed features and editor extensions.' },
   'settings.amadeusPlugins.unitBuiltinTitle': { zh: '编辑器扩展', en: 'Editor extensions' },
@@ -90,6 +113,12 @@ registerMessages({
     en: 'This plugin works directly on Forsion internals. It may break after an update and can affect your data if it fails. Reload the window after turning it off.',
   },
   'settings.amadeusPlugins.internalsDesktopOnly': { zh: '内部接口只在桌面端提供，这里不会给它。', en: 'Internal APIs are only provided on desktop, so it does not get them here.' },
+  // 插件桌面小窗(2026-11-26):第一次开时问过的答案,在这里看 / 收回
+  'settings.amadeusPlugins.desktopWindow.allowed': { zh: '你已允许它在桌面上显示小窗。', en: 'You allowed it to show windows on your desktop.' },
+  'settings.amadeusPlugins.desktopWindow.denied': { zh: '你没有允许它在桌面上显示小窗，它的小窗会留在 Forsion 窗口里。', en: 'You did not allow it to show windows on your desktop; they stay inside the Forsion window.' },
+  'settings.amadeusPlugins.desktopWindow.unasked': { zh: '它第一次要在桌面上显示小窗时会先问你。', en: 'It will ask you the first time it wants to show a window on your desktop.' },
+  'settings.amadeusPlugins.desktopWindow.revoke': { zh: '收回', en: 'Take back' },
+  'settings.amadeusPlugins.desktopWindow.reset': { zh: '下次再问', en: 'Ask again next time' },
   'settings.amadeusPlugins.internalsUnverified': {
     zh: '作者没有在 Forsion {version} 上验过它用到的内部接口。',
     en: 'The author has not checked its use of internal APIs on Forsion {version}.',
@@ -179,6 +208,23 @@ registerMessages({
     en: "It's the same plugin as the store install, and only the store install runs now. Its settings were not carried over. They're still on this phone.",
   },
   'settings.amadeusPlugins.superseded.reveal': { zh: '在访达中显示', en: 'Show in Finder' },
+  'settings.amadeusPlugins.data.head': { zh: '数据', en: 'Data' },
+  'settings.amadeusPlugins.data.title': { zh: '插件自己的数据 · {size}', en: 'Plugin data · {size}' },
+  'settings.amadeusPlugins.data.sub': {
+    zh: '草稿、缓存、导出时的中间文件。只在这台电脑上，不在智库里，也不同步。',
+    en: 'Drafts, caches and intermediate files. Only on this computer, not in your vault, not synced.',
+  },
+  'settings.amadeusPlugins.data.subMobile': {
+    zh: '草稿、缓存、导出时的中间文件。只在这台手机上，不在智库里，也不同步。',
+    en: 'Drafts, caches and intermediate files. Only on this phone, not in your vault, not synced.',
+  },
+  'settings.amadeusPlugins.data.clearCache': { zh: '清空缓存（{size}）', en: 'Clear cache ({size})' },
+  'settings.amadeusPlugins.data.cleared': { zh: '已清空「{name}」的缓存', en: 'Cleared the cache of "{name}"' },
+  'settings.amadeusPlugins.data.vaultTitle': { zh: '智库里的 {folder}/ · {n} 个文件', en: '{folder}/ in your vault · Files: {n}' },
+  'settings.amadeusPlugins.data.vaultSub': {
+    zh: '插件替你存成笔记、要在文件树里打开的东西。跟着笔记同步。',
+    en: 'Notes this plugin saved for you, opened from the file tree. They sync with your notes.',
+  },
   'settings.amadeusPlugins.superseded.revealWin': { zh: '在文件资源管理器中显示', en: 'Show in File Explorer' },
   'settings.amadeusPlugins.superseded.trash': { zh: '移到回收站', en: 'Move to Trash' },
   'settings.amadeusPlugins.superseded.delete': { zh: '删除旧副本', en: 'Delete old copy' },
@@ -194,8 +240,9 @@ const CORE_DESCRIPTIONS: Record<string, string> = {
   'forsion-extend': 'plugins.core.extend',
   'tangu-computer-use': 'plugins.core.computerUse',
   'forsion-calendar': 'plugins.core.calendar',
+  translation: 'plugins.core.translation',
 }
-const CORE_ICONS: Record<string, LucideIcon> = { 'forsion-extend': Cloud, 'forsion-calendar': CalendarDays }
+const CORE_ICONS: Record<string, LucideIcon> = { 'forsion-extend': Cloud, 'forsion-calendar': CalendarDays, translation: Languages }
 
 function cascadeAfterToggle(p: AmadeusPlugin, onEngineReload?: () => void): void {
   void loadUserSpaces() // 无 bundle 时幂等无害
@@ -213,14 +260,18 @@ const depName = (d: PluginDependency, plugins: AmadeusPlugin[], locale: Loc): st
 /** 卡片与详情页共用的开关动作。开关跟意图(偏好)走:在等前置 / 加载失败的插件开关是「开」的,再点一下是关掉它。
  *  关之前把会跟着暂停的依赖方说清楚;开了却没跑起来(setup 抛错)就地报 —— 宿主只发 Amadeus 吐司,只有主窗渲染,
  *  设置浮窗里拨开关就像没反应。 */
-function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void): void {
+function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void, reason?: LifecycleReason, want?: boolean): void {
   const wasOn = pluginWanted(p)
+  // 停用先问理由:问的这会儿状态可能已经变了(熔断自动停用、别的窗口拨过)—— 已经是想要的状态就什么都不做,别反着拨回去
+  if (want !== undefined && wasOn === want) return
   const name = pluginDisplayName(p, locale)
   if (wasOn) {
     const deps = runningDependents(p.id).map((x) => pluginDisplayName(x, locale))
     if (deps.length && !window.confirm(t('settings.amadeusPlugins.disableDependents', { name, list: deps.join(t('common.listSep')) }))) return
   }
-  usePluginStore.getState().toggle(p.id)
+  // 同 toggle(按意图翻),停用时带上用户选的理由(遥测 v3 plugin_lifecycle.reason)
+  if (wasOn) usePluginStore.getState().disable(p.id, reason ? { reason } : undefined)
+  else usePluginStore.getState().enable(p.id)
   const st = usePluginStore.getState()
   if (!wasOn && !st.isActive(p.id) && st.lastSetupError[p.id]) panelToast(t('pluginhost.setupFailed', { name }), true)
   if (!wasOn) void promptIfPending(p.id) // 手动启用 = 注意力在场:实测(连 check),确有未满足才弹检查卡
@@ -228,7 +279,7 @@ function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void): v
 }
 
 /** 普通插件的开关:勾选 = 想开。用户关着、前置又没齐 → 开不了(灰掉,悬停说缺什么)。 */
-const PluginSwitch: React.FC<{ p: AmadeusPlugin; onFlip: () => void }> = ({ p, onFlip }) => {
+const PluginSwitch: React.FC<{ p: AmadeusPlugin; onFlip: (reason?: LifecycleReason, want?: boolean) => void }> = ({ p, onFlip }) => {
   const { t, locale } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
   const activeIds = usePluginStore((s) => s.activeIds)
@@ -238,7 +289,7 @@ const PluginSwitch: React.FC<{ p: AmadeusPlugin; onFlip: () => void }> = ({ p, o
   const stuck = !!p.blocked || unmet.length > 0
   return (
     <span title={unmet.length ? t('settings.amadeusPlugins.needsDepsToEnable', { list: unmet.map((u) => depName(u.dep, plugins, locale)).join(t('common.listSep')) }) : undefined} onClick={(e) => e.stopPropagation()}>
-      <SettingsSwitch data-plugin-switch="" checked={wanted && !p.blocked} disabled={stuck} label={pluginDisplayName(p, locale)} onChange={onFlip} />
+      <ReasonSwitch data-plugin-switch="" checked={wanted && !p.blocked} disabled={stuck} label={pluginDisplayName(p, locale)} onChange={(on, reason) => onFlip(reason, on)} />
     </span>
   )
 }
@@ -258,6 +309,34 @@ const RunBadge: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   if (unmet.length) return <span data-plugin-waiting style={warn} title={unmet.map((u) => depName(u.dep, plugins, locale)).join(t('common.listSep'))}>{t('settings.amadeusPlugins.waitingDeps')}</span>
   if (error) return <span data-plugin-failed style={{ ...badge, color: 'var(--danger, #c0392b)', borderColor: 'var(--danger, #c0392b)' }} title={error}>{t('settings.amadeusPlugins.loadFailed')}</span>
   return null
+}
+
+/** 只有本机托管引擎才放行的接口:外部引擎模式下给带引擎半身的插件注明一句,另列这个插件被宿主拒掉的请求(hostDenials.ts)。
+ *  拒绝的记录各窗口共用(设置是独立浮窗,插件多半跑在主窗)。请求后来成功了记录自己会撤掉。 */
+const HostAccess: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
+  const { t } = useI18n()
+  useApp((s) => s.desktopConfig?.mode) // 切引擎模式时重算下面的判定
+  const refused = liveHostDenials(useHostDenials((s) => s.byPlugin[p.id]))
+  const external = !!p.bundle?.enginePlugins?.length && readTangu()?.hostExecutionBlock?.() === 'external-engine'
+  if (!external && !refused.length) return null
+  const card = { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 'var(--ui-font-meta, 12px)' } as const
+  return (
+    <div data-plugin-host-access style={{ display: 'contents' }}>
+      {external && <div className="plugin-card" data-plugin-engine-needs-managed style={{ ...card, color: 'var(--warn, #b8860b)' }}>{t('settings.amadeusPlugins.engineNeedsManaged')}</div>}
+      {refused.length > 0 && (
+        <>
+          <div className="hint">{t('settings.amadeusPlugins.hostRefusedTitle')}</div>
+          <div className="plugin-card" style={card}>
+            {refused.map((d) => (
+              <div key={`${d.api}:${d.code}`} data-plugin-host-refused>
+                {t(`settings.amadeusPlugins.hostRefused.${d.code}`, { api: d.api, time: formatTime(d.at) })}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  )
 }
 
 /** 开着、却没出现在功能条上的随包 Space:逐个说清原因。配方的原始校验信息是开发日志串,只放悬停。 */
@@ -390,7 +469,7 @@ const BundleChips: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
 
 const badge: React.CSSProperties = {
   fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--overlay-medium, rgba(127,127,127,.12))',
-  borderRadius: 4, padding: '0 4px', whiteSpace: 'nowrap',
+  borderRadius: 'var(--radius-xs)', padding: '0 4px', whiteSpace: 'nowrap',
 }
 
 /** 插件声明的设置项(registerSetting)表单行:值存 localStorage `plugin.<id>.<key>`(全存字符串,
@@ -437,7 +516,7 @@ export const SettingRow: React.FC<{ pluginId: string; def: SettingContribution }
 export const PluginEnableSwitch: React.FC<{ p: AmadeusPlugin; onEngineReload?: () => void }> = ({ p, onEngineReload }) => {
   const { t, locale } = useI18n()
   if (p.locked) return window.tangu?.setBundleEnabled ? <BundleSwitch p={p} /> : null
-  return <PluginSwitch p={p} onFlip={() => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload))} />
+  return <PluginSwitch p={p} onFlip={(reason, want) => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload), reason, want)} />
 }
 
 /** 插件设置页「已停用 · 启用」那颗按钮:朝「开」拨(已经想开的不动)。locked 包没有桥就做不了 → false。 */
@@ -459,9 +538,12 @@ const PluginSyncRow: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
     <div className="plugin-card" style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 'var(--ui-font-meta, 12px)' }}>{t('settings.amadeusPlugins.syncData')}</div>
-        <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>{t('settings.amadeusPlugins.syncDataHint')}</div>
+        <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>{t(PLUGIN_DATA_SYNC_SEALED ? 'settings.amadeusPlugins.syncDataSealedHint' : 'settings.amadeusPlugins.syncDataHint')}</div>
       </div>
-      <SettingsSwitch data-plugin-sync="" checked={on} label={t('settings.amadeusPlugins.syncData')} onChange={(next) => { setPluginDataSyncUserOff(p.id, !next); setOn(next) }} />
+      {/* 封着:不出开关、不写 forsion.pluginSync.off.<id>,用户原来的开关值留到放开 */}
+      {PLUGIN_DATA_SYNC_SEALED
+        ? <span data-plugin-sync-sealed="" style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-faint)', whiteSpace: 'nowrap' }}>{t('sync.sealed')}</span>
+        : <SettingsSwitch data-plugin-sync="" checked={on} label={t('settings.amadeusPlugins.syncData')} onChange={(next) => { setPluginDataSyncUserOff(p.id, !next); setOn(next) }} />}
     </div>
   )
 }
@@ -596,7 +678,7 @@ const CompanionApp: React.FC<{ appId: string }> = ({ appId }) => {
   return (
     <div className="plugin-card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ width: 8, height: 8, borderRadius: 4, background: dot, flexShrink: 0 }} />
+        <span style={{ width: 8, height: 8, borderRadius: '50%', background: dot, flexShrink: 0 }} />
         <b style={{ fontSize: 'var(--ui-font-meta, 12px)' }}>{app.name}</b>
         <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)' }}>{statusText}</span>
       </div>
@@ -649,13 +731,16 @@ const PluginGuide: React.FC<{ plugin: AmadeusPlugin }> = ({ plugin: p }) => {
 
 /** 带主进程半身的内置包(Forsion Extend)的开关:那一半开窗前就装好、没法热卸,开关改的是**下次开机**装不装。
  *  读主进程的状态,不看渲染半身的 activeIds —— 本机 localStorage 里可能留着旧开关拨下的「关」,主进程半身其实在跑。 */
-async function setBundleOn(p: AmadeusPlugin, on: boolean): Promise<void> {
+async function setBundleOn(p: AmadeusPlugin, on: boolean, reason?: LifecycleReason): Promise<void> {
   try {
+    const was = !p.bundleOff
     const { restartPending } = await window.tangu!.setBundleEnabled!(p.id, on)
     usePluginStore.setState((s) => ({ plugins: s.plugins.map((x) => (x.id === p.id ? { ...x, bundleOff: !on, restartPending } : x)) }))
-    // 渲染半身跟着走:朝目标拨,别用 toggle(localStorage 里旧的「关」会让它反着来)
-    if (on) usePluginStore.getState().enable(p.id)
-    else usePluginStore.getState().disable(p.id)
+    // 匿名遥测 plugin_lifecycle(v3 补漏):locked 包的开 / 关只在这里报一次 —— 重启后它不在停用名单里,store 那边认不出「从关到开」
+    if (was !== on) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(p), action: on ? 'enable' : 'disable', ...(!on && reason ? { reason } : {}) })
+    // 渲染半身跟着走:朝目标拨,别用 toggle(localStorage 里旧的「关」会让它反着来);上面报过了,这里不再报
+    if (on) usePluginStore.getState().enable(p.id, { quiet: true })
+    else usePluginStore.getState().disable(p.id, { quiet: true })
   } catch (e) {
     panelToast(ipcErrorText(e), true)
   }
@@ -664,13 +749,13 @@ async function setBundleOn(p: AmadeusPlugin, on: boolean): Promise<void> {
 const BundleSwitch: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   const { locale } = useI18n()
   const [busy, setBusy] = useState(false)
-  const flip = async (on: boolean): Promise<void> => {
+  const flip = async (on: boolean, reason?: LifecycleReason): Promise<void> => {
     setBusy(true)
-    try { await setBundleOn(p, on) } finally { setBusy(false) }
+    try { await setBundleOn(p, on, reason) } finally { setBusy(false) }
   }
   return (
     <span onClick={(e) => e.stopPropagation()}>
-      <SettingsSwitch data-bundle-switch="" checked={!p.bundleOff} disabled={busy || !!p.blocked} label={pluginDisplayName(p, locale)} onChange={(on) => void flip(on)} />
+      <ReasonSwitch data-bundle-switch="" checked={!p.bundleOff} disabled={busy || !!p.blocked} label={pluginDisplayName(p, locale)} onChange={(on, reason) => void flip(on, reason)} />
     </span>
   )
 }
@@ -704,6 +789,25 @@ const InternalsDetail: React.FC<{ t: (k: string, vars?: Record<string, string | 
       {t(raw ? 'settings.amadeusPlugins.internalsRawHint' : 'settings.amadeusPlugins.internalsHint')}
       {!internalsAvailable() && <> {t('settings.amadeusPlugins.internalsDesktopOnly')}</>}
       {internalsAvailable() && internalsUnverified(p, APP_VERSION) && <> {t('settings.amadeusPlugins.internalsUnverified', { version: APP_VERSION.replace(/^(\d+\.\d+).*$/, '$1') })}</>}
+    </div>
+  )
+}
+
+/** 桌面小窗的授权(2026-11-26):问过的答案 + 收回 / 下次再问。只在有主进程那座桥的桌面端出;收回 = 关掉它所有的小窗、下次再问。 */
+const DesktopWindowGrant: React.FC<{ t: (k: string) => string; p: AmadeusPlugin }> = ({ t, p }) => {
+  const bridge = window.tangu?.desktopWindow
+  const [grant, setGrant] = useState<'allow' | 'deny' | null | undefined>(undefined)
+  useEffect(() => {
+    let live = true
+    void bridge?.grant(p.id).then((g) => { if (live) setGrant(g) }).catch(() => { if (live) setGrant(undefined) })
+    return () => { live = false }
+  }, [bridge, p.id])
+  if (!bridge || grant === undefined) return null
+  const reset = async (): Promise<void> => { if (await bridge.revoke(p.id).catch(() => false)) setGrant(null) }
+  return (
+    <div data-plugin-desktop-window={grant ?? 'unasked'} style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-light)', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      <span>{t(grant === 'allow' ? 'settings.amadeusPlugins.desktopWindow.allowed' : grant === 'deny' ? 'settings.amadeusPlugins.desktopWindow.denied' : 'settings.amadeusPlugins.desktopWindow.unasked')}</span>
+      {grant && <button className="btn ghost sm" onClick={() => void reset()}>{t(grant === 'allow' ? 'settings.amadeusPlugins.desktopWindow.revoke' : 'settings.amadeusPlugins.desktopWindow.reset')}</button>}
     </div>
   )
 }
@@ -776,6 +880,83 @@ const SupersededSection: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
   )
 }
 
+/** 插件数据文件夹的占用(ctx.storage,2026-11-26)。桥缺位(网页 / 分享页 / 旧壳)→ null;读不出来也当 null(只是展示)。 */
+function useStorageUsage(pluginId: string): [PluginStorageUsage | null, (u: PluginStorageUsage | null) => void] {
+  const [usage, setUsage] = useState<PluginStorageUsage | null>(null)
+  useEffect(() => {
+    let live = true
+    if (!amadeus?.pluginStorage || window.tangu?.unitPage) return
+    void amadeus.pluginStorage({ id: pluginId, op: 'usage' })
+      .then((u) => { if (live) setUsage(u as PluginStorageUsage) })
+      .catch(() => { if (live) setUsage(null) })
+    return () => { live = false }
+  }, [pluginId])
+  return [usage, setUsage]
+}
+
+/** 详情页「数据」一节(插件数据目录方案 A):插件自己的数据(占用、在访达中显示、清空缓存)+ 智库里的工作文件夹(文件数、
+ *  在访达中显示)。两行都只看和打开,不删用户东西;清空缓存只清各层 cache/。手机只显示占用;网页 / 设备页不显示。 */
+const PluginDataSection: React.FC<{ p: AmadeusPlugin; usage: PluginStorageUsage | null; setUsage: (u: PluginStorageUsage | null) => void }> = ({ p, usage, setUsage }) => {
+  const { t, locale } = useI18n()
+  const [files, setFiles] = useState<number | null>(null)
+  const [busy, setBusy] = useState(false)
+  const mobile = !!window.tangu?.mobile
+  const remote = !!window.tangu?.unitPage
+  const folder = remote ? null : pluginVaultFolder(p.id, p.name)
+  useEffect(() => {
+    let live = true
+    if (!folder) { setFiles(null); return }
+    const inFolder = (x: string): boolean => x.replace(/\\/g, '/').startsWith(`${folder}/`)
+    void Promise.all([amadeus.listPages().catch(() => [] as string[]), amadeus.listFiles().catch(() => [] as string[])])
+      .then(([pages, other]) => { if (live) setFiles(pages.filter(inFolder).length + other.filter(inFolder).length) })
+    return () => { live = false }
+  }, [folder])
+  if (remote || !amadeus?.pluginStorage) return null
+  const hasData = !!usage && usage.bytes > 0
+  if (!hasData && !folder) return null
+  const canReveal = !mobile && canRevealInFileManager()
+  const revealLabel = t(IS_MAC ? 'settings.amadeusPlugins.superseded.reveal' : 'settings.amadeusPlugins.superseded.revealWin')
+  const clearCache = (): void => {
+    setBusy(true)
+    void amadeus.pluginStorage!({ id: p.id, op: 'clearCache' })
+      .then((u) => { setUsage(u as PluginStorageUsage); panelToast(t('settings.amadeusPlugins.data.cleared', { name: pluginDisplayName(p, locale) })) })
+      .catch((e) => panelToast(ipcErrorText(e), true))
+      .finally(() => setBusy(false))
+  }
+  const row = (title: string, sub: string, buttons: React.ReactNode, attr: Record<string, string>) => (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }} {...attr}>
+      <div style={{ flex: '1 1 220px', minWidth: 0 }}>
+        <div style={{ fontSize: 'var(--ui-font-meta, 12px)' }}>{title}</div>
+        <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', marginTop: 2, lineHeight: 1.5 }}>{sub}</div>
+      </div>
+      {buttons}
+    </div>
+  )
+  return (
+    <>
+      <div className="hint">{t('settings.amadeusPlugins.data.head')}</div>
+      <div className="plugin-card" data-plugin-data={p.id} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        {hasData && row(
+          t('settings.amadeusPlugins.data.title', { size: fmtBytes(usage!.bytes) }),
+          t(mobile ? 'settings.amadeusPlugins.data.subMobile' : 'settings.amadeusPlugins.data.sub'),
+          <>
+            {canReveal && <button className="btn ghost sm" data-plugin-data-reveal onClick={() => void amadeus.pluginStorage!({ id: p.id, op: 'reveal' }).catch(() => {})}>{revealLabel}</button>}
+            {!mobile && usage!.cacheBytes > 0 && <button className="btn ghost sm" data-plugin-data-clear disabled={busy} onClick={clearCache}>{t('settings.amadeusPlugins.data.clearCache', { size: fmtBytes(usage!.cacheBytes) })}</button>}
+          </>,
+          { 'data-plugin-data-row': 'storage' },
+        )}
+        {hasData && folder && <div style={{ borderTop: 'var(--border-width) solid var(--overlay-medium, rgba(127,127,127,.12))' }} />}
+        {folder && row(
+          t('settings.amadeusPlugins.data.vaultTitle', { folder, n: files === null ? '…' : String(files) }),
+          t('settings.amadeusPlugins.data.vaultSub'),
+          canReveal ? <button className="btn ghost sm" data-plugin-data-vault-reveal onClick={() => void amadeus.revealInFileManager(folder).catch(() => {})}>{revealLabel}</button> : null,
+          { 'data-plugin-data-row': 'vault' },
+        )}
+      </div>
+    </>
+  )
+}
+
 const PluginDetail: React.FC<{
   plugin: AmadeusPlugin
   onBack: () => void
@@ -798,11 +979,12 @@ const PluginDetail: React.FC<{
   // 进详情页实测一次本地两类(设置 / 授权):徽标以「此刻」为准,不以上次打开设置页时为准。
   useEffect(() => { if (on && isGate(p)) void usePluginOnboarding.getState().evaluate(p.id) }, [p, on])
   const dep = p.requiresApp && KNOWN_APPS[p.requiresApp] ? p.requiresApp : null
-  const toggleHere = (): void => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload))
+  const toggleHere = (reason?: LifecycleReason, want?: boolean): void => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload), reason, want)
   // 卸载走统一确认框(components/UninstallDialog,10-28 手动卸载规范):插件文件与设置进回收站(可勾「保留设置」),
   // 库里的工作文件夹缺省留着(可勾「一并移到回收站」);删完 6 秒内可撤销。
   const [askUninstall, setAskUninstall] = useState(false)
-  const uninstall = (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean }): Promise<boolean> =>
+  const [storageUsage, setStorageUsage] = useStorageUsage(p.id)
+  const uninstall = (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: string }): Promise<boolean> =>
     uninstallForsionPlugin(p, pluginDisplayName(p, locale), opts, { engine: !!cfg, onGone: onBack, onEngineReload })
 
   /** 撤下开发副本:关掉产物的 devLoad 开关,再只重载这一个 id —— 有安装版的话它会在同一拍回来。
@@ -875,6 +1057,8 @@ const PluginDetail: React.FC<{
           warning={runningDependents(p.id).length ? t('settings.amadeusPlugins.uninstallDependents', { name: pluginDisplayName(p, locale), list: runningDependents(p.id).map((x) => pluginDisplayName(x, locale)).join(t('common.listSep')) }) : undefined}
           vaultFolder={pluginVaultFolder(p.id, p.name)}
           cloudData={pluginDataSyncOn(p)}
+          // 手机卸载不动插件数据文件夹,别说它进回收站;桌面在量出大小之前(或量失败)也照样说「与数据」
+          dataBytes={window.tangu?.mobile || !amadeus?.pluginStorage || window.tangu?.unitPage ? undefined : storageUsage ? storageUsage.bytes : null}
           skills={p.bundle?.skills.length ?? 0}
           agents={p.bundle?.agents ?? []}
           superseded={p.supersedes}
@@ -901,6 +1085,7 @@ const PluginDetail: React.FC<{
         </div>
       )}
       {p.capabilities?.includes('internals') && <InternalsDetail t={t} p={p} />}
+      {p.capabilities?.includes('desktopWindow') && <DesktopWindowGrant t={t} p={p} />}
       {!!p.network?.length && (
         <div data-plugin-network style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-light)', overflowWrap: 'anywhere' }}>
           {t('settings.amadeusPlugins.network', { domains: p.network.join(t('common.listSep')) })}
@@ -927,6 +1112,7 @@ const PluginDetail: React.FC<{
           </div>
         </>
       )}
+      <HostAccess p={p} />
       <HiddenSpaces p={p} />
       <RequiredPlugins p={p} />
       {dep && (
@@ -949,6 +1135,7 @@ const PluginDetail: React.FC<{
           </div>
         </>
       )}
+      <PluginDataSection p={p} usage={storageUsage} setUsage={setStorageUsage} />
       <PluginSyncRow p={p} />
       <PluginGuide plugin={p} />
       {on && <PluginFootprint p={p} />}
@@ -1063,7 +1250,7 @@ export const AmadeusPluginsTab: React.FC<{
           {/* 带主进程半身的内置包:同详情页,开关管下次开机装不装那一半 */}
           {p.locked
             ? window.tangu?.setBundleEnabled && <BundleSwitch p={p} />
-            : <PluginSwitch p={p} onFlip={() => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload))} />}
+            : <PluginSwitch p={p} onFlip={(reason, want) => flipPlugin(p, t, locale, () => cascadeAfterToggle(p, onEngineReload), reason, want)} />}
         </div>
       </div>
     )

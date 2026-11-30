@@ -52,7 +52,7 @@ describe('which agent files sync', () => {
   it('makes one copy name and recognizes both old ones', () => {
     const at = new Date(2026, 10, 4, 1, 50);
     expect(conflictCopyName('Library/a.md', at)).toBe('Library/a (conflict 2026-11-04 0150).md');
-    expect(conflictCopyName('config.toml', at, 2)).toBe('config (conflict 2026-11-04 0150 2).toml');
+    expect(conflictCopyName('config.toml', at, 2)).toBe('config (conflict 2026-11-04 0150)-2.toml');
     for (const p of ['Library/a (conflict 2026-11-04 0150).md', 'config (conflict 2026-11-04 0150 2).toml', 'config (conflict 2026-11-04 0150).toml.2', 'x (conflict 28991363 1793741084626).md']) expect(isConflictCopyPath(p)).toBe(true);
     expect(isConflictCopyPath('Library/conflict notes.md')).toBe(false);
   });

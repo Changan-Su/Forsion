@@ -22,12 +22,23 @@ export type {
 export { label } from './types'
 
 export { Shell } from './Shell'
-export { startOpenDrag } from './WorkspaceHost'
+export { startOpenDrag, viewCopyable, openViewSplit, copyOfView, endOpenDrag, hideDropCue, registerTabMenuItems, registerTabDropZone } from './WorkspaceHost'
+export type { TabMenuItem, TabMenuProvider, TabDropZone } from './WorkspaceHost'
 export { useViewModes, useViewModesOf, viewModesOf, viewModeTarget, nextViewMode, installViewModeCommands, inSingleColumnShell, ViewModeSwitch, ViewHead, VIEW_MODE_NEXT, useSegDir } from './viewModes'
 export type { ViewModeOption, ViewModesSpec } from './viewModes'
 export { openMainBesideThisTask, mainOpensBeside } from './openBeside'
-export { SingleColumnHost, accountMenuRows, drawerPreview, useWideLayout } from './SingleColumnHost'
+export { SingleColumnHost, accountMenuRows, drawerPreview, useWideLayout, returnFromTrip, phonePageShown } from './SingleColumnHost'
 export { listFirstNow, useListFirst, usePhoneForm } from './listFirst'
+export { beginReturnTrip, returnTripOrigin, subscribeReturnTrip } from './listTrips'
+export {
+  installPhonePages, phonePagesInstalled, usePhonePage, phonePageNow, openPhonePage, closePhonePage, phoneAppsSpaceIds,
+  frequentSpaceIds, storedFrequent, saveFrequent, subscribeFrequent, FREQUENT_MAX, PHONE_APPS, PHONE_ME, PHONE_GLYPHS,
+  PHONE_CHATS_SPACE, PHONE_NOTES_SPACE,
+} from './phoneDock'
+export type { PhonePage } from './phoneDock'
+export { phonePageItems, moreRowLabel } from './moreSheet'
+export type { PhonePageItems } from './moreSheet'
+export { dockPicks } from './spaceDock'
 export { MiniColumnHost } from './MiniColumnHost'
 export { useMiniChrome } from './miniChrome'
 export type { MiniChromePicker } from './miniChrome'
@@ -37,11 +48,11 @@ export { UI_MODE, setUiMode, WINDOW_SPACE_ID } from './uiMode'
 export type { UiMode } from './uiMode'
 export { registerView, unregisterView, getView, allViews, subscribeViews } from './viewRegistry'
 export { setLayoutViewAlias } from './viewAlias'
-export { useWorkspace, activeMainPanel, scheduleWorkspaceSave, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, savedLayoutRestorable } from './workspaceStore'
+export { useWorkspace, activeMainPanel, scheduleWorkspaceSave, bootLayoutFellThrough, namedLayoutRestorable, liveLayoutOwner, savedLayoutRestorable, onLeafClose } from './workspaceStore'
 export type { MainTab, SideTab } from './workspaceStore'
 export { useCommandStore, addCommand, removeCommand, openCommandPalette, openCommandPicker, installHotkeys, commandHotkeyText, setCommandObserver, noteCommandUse, type CommandSource } from './commandRegistry'
 export { useShortcuts, effectiveHotkey, eventToHotkey, formatHotkey, isMacPlatform, isPairHotkey, pairHotkeyOf, trackPair, MOD_PAIR } from './shortcutStore'
-export { useRibbonStore, addRibbonIcon, removeRibbonIcon, setRibbonActions, RIBBON_RECENT_MAX } from './ribbonRegistry'
+export { useRibbonStore, addRibbonIcon, removeRibbonIcon, setRibbonActions, RIBBON_RECENT_MAX, useDotted } from './ribbonRegistry'
 /** 拖拽重排的公共语义(悬停谁就顶掉谁);侧栏等 app 层的可排序列表复用同一个,别再各写一份 splice。 */
 export { moveTo, rankIds } from './ribbonRegistry'
 export type { RibbonFolder, RibbonZone } from './ribbonRegistry'
@@ -51,6 +62,7 @@ export type { PinnedViews } from './pinnedViews'
 export { useNav, recordNav, remapNav, type NavRestoreContext } from './navStore'
 export type { NavEntry } from './navStore'
 export { useStatusStore, addStatusItem, removeStatusItem } from './statusRegistry'
+export { setEdgeAccessory } from './edgeAccessory'
 export { StatusBar, arrangeStatusItems } from './StatusBar'
 export {
   loadLayout,
@@ -63,7 +75,7 @@ export {
 } from './layoutPersist'
 export type { PersistedPanel, LayoutBlob } from './layoutPersist'
 /** 视口锚定的 fixed 浮层(右键菜单/补全/弹出层):自带 CSS zoom 反补偿 + 越界翻面。别再手写 left/top。 */
-export { OverlayAt, useExitGhost, removeOverlayWithExit, useClampedMenu, clampMenu, keptPlacement, fitAnchored, followAnchor, useEdgeNudge, nestedPanelPlacement, nestedPanelTop, zoomOf, UI_ZOOM_EVENT } from './menuAnchor'
+export { OverlayAt, useExitGhost, removeOverlayWithExit, useClampedMenu, clampMenu, keptPlacement, fitAnchored, followAnchor, useEdgeNudge, edgeNudge, edgeVertical, verticalClip, nestedPanelPlacement, nestedPanelTop, zoomOf, UI_ZOOM_EVENT } from './menuAnchor'
 export type { NestedPanelPlacement } from './menuAnchor'
 export type { AnchorOpts, FitAnchoredOpts, FollowOpts } from './menuAnchor'
 // 液滴展开(DESIGN §3):小按钮长出贴着的面板。宿主组件(账号卡)用;插件暂不开放。
@@ -72,8 +84,8 @@ export { openFloat, nearestAnchor, savedAnchor, registerSpaceFloatLayer, FLOAT_A
 export type { FloatScope, FloatAnchor, FloatRole, FloatOptions, FloatHandle } from './floatLayer'
 export { SpaceFloatLayer } from './SpaceFloatLayer'
 /** 统一打开入口(第三期):位置(layer)和样子(form)分开写;回落规则在 workspaceOpen.ts 头注。 */
-export { workspace, workspaceOpen, planOpen, dockFallback, setDesktopOpener } from './workspaceOpen'
-export type { OpenTarget, OpenOptions, OpenLayer, OpenResult, OpenPlan, OpenEnv, OpenFailure, ResolvedLayer, FloatOpenScope, DesktopOpener } from './workspaceOpen'
+export { workspace, workspaceOpen, planOpen, dockFallback, setDesktopOpener, WORKSPACE_FORMS } from './workspaceOpen'
+export type { OpenTarget, OpenOptions, OpenLayer, OpenResult, OpenPlan, OpenEnv, OpenFailure, ResolvedLayer, FloatOpenScope, DesktopOpener, BareDesktopResult } from './workspaceOpen'
 export type { Droplet, DropletOptions } from './droplet'
 /** 落点提示(拖动时的落点线 / 放进去的描边):换落点原地淡出淡入。见 dropIndicator.ts 顶注。 */
 export { createDropIndicator, createsFixedContainingBlock, dropRetarget, dropHide,DROP_IN_MS, DROP_OUT_MS, land, landCancel, landWhenMoved, landOffset, dragGrab, releasePoint, LAND_MS } from './dropIndicator'
@@ -152,7 +164,7 @@ export {
 export type {
   NativeChromeAction, NativeChromeState, NativeChromeShellState, NativeChromePageState, NativeChromeHiddenState,
   NativeChromeHost, NativeChromeClaim, NativeChromeClaimHandle, NativeChromeShellLabels, NativeChromeShellHandlers,
-  NativeChromeSpace, NativeHaptic, NativeChromeExtras, NativeChromePageAction,
+  NativeChromeSpace, NativeHaptic, NativeChromeExtras, NativeChromePageAction, PhoneGlyph,
 } from './nativeChrome'
 
 export type { ViewLayoutHints } from './layoutCoordinator'

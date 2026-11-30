@@ -40,16 +40,17 @@ describe('ToolGroup as the process line', () => {
     expect(host.textContent).not.toMatch(/字/)
   })
 
-  it('thinking + tools fold into one summary; done shows no check mark, the step list starts with the thought', async () => {
+  it('thinking is its own line before the tools (11-28 segments); done shows no check mark; the thought opens under its own line', async () => {
     await render({ events: [read, { ...run, done: true, result: 'ok' }], reasoning: '先看日志', reasoningMs: 3_000 })
-    expect(longSum()).toBe('思考 3 秒 · 运行 1 命令 · 读取 1 项')
-    expect(host.querySelector('.tool-group-sum-short')?.textContent).toBe('思考 3 秒 · 2 个工具')
+    const sums = [...host.querySelectorAll('.tool-group-sum-long')].map((n) => n.textContent)
+    expect(sums).toEqual(['思考 3 秒', '运行 1 命令 · 读取 1 项'])
+    expect([...host.querySelectorAll('.tool-group-sum-short')].map((n) => n.textContent)).toEqual(['思考 3 秒', '2 步'])
     expect(host.querySelector('.tool-group-status svg')).toBeNull()
     await act(async () => head().click())
-    const rows = [...host.querySelectorAll('.tool-group-list > .tool-row')]
-    expect(rows).toHaveLength(3)
-    expect(rows[0].classList.contains('tool-row--think')).toBe(true)
-    expect(rows[0].querySelector('.t2-think-body')?.textContent).toBe('先看日志')
+    expect(host.querySelector('.tool-think-body')?.textContent).toBe('先看日志')
+    const toolHead = host.querySelectorAll('.tool-group-head')[1] as HTMLButtonElement
+    await act(async () => toolHead.click())
+    expect(host.querySelectorAll('.tool-group-list > .tool-row')).toHaveLength(2)
   })
 
   it('a failed call keeps the red cross at the end of the line', async () => {
@@ -100,6 +101,6 @@ describe('ToolGroup as the process line', () => {
     // 和别的工具混在一组:长摘要各报各的,短摘要只报个数
     await render({ events: [read, ev('hand_off_task', { title: '写草稿', brief: 'b' })] })
     expect(longSum()).toBe('读取 1 项 · 把手头的活挪到了子会话')
-    expect(host.querySelector('.tool-group-sum-short')?.textContent).toBe('2 个工具')
+    expect(host.querySelector('.tool-group-sum-short')?.textContent).toBe('2 步')
   })
 })

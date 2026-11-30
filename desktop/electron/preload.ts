@@ -5,12 +5,14 @@ import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
  */
 import type { OpenVoiceInput, VoiceInputStreamEvent } from '../shared/voiceInputStream'
 import { DICTATION_CHANNELS, type DictationState } from '../shared/dictation'
+import { invokePayCenter } from '../shared/telemetryKeys'
 import type { ActiveWindowSample } from '../shared/activeWindow'
 import type { AppearancePatch, StartupAppearance } from '../shared/startupAppearance'
 import type { DocumentTaskClaimsApi } from '../shared/documentTasks'
 import type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot } from '../shared/desktopPermissions'
 import type { ComputerHistoryApi, ComputerHistoryView } from '../shared/computerHistory'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { LocalUnitRow, LocalUnitsApi, LocalUnitsResult, LocalUnitsSnapshot } from '../shared/localUnits'
 import type { SecretStorageStatus } from '../shared/secretStorage' // P1-K5
 import type { RemoteSessionsApi, RemoteSessionsView } from '../shared/remoteSessions' // P1-K4
 import type { RemoteSafetyApi, RemoteSafetyState } from '../shared/remoteSafety' // P1-K2
@@ -18,8 +20,9 @@ import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/appro
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
-import './amadeus/preload' // Amadeus Space:暴露 window.amadeus(vault IPC 桥),副作用导入
+import './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
 import './remotesyncPreload' // 本地库远程同步:暴露 window.remoteSync,副作用导入
+import './syncRecordsPreload' // 同步记录:暴露 window.syncRecords,副作用导入
 
 /** market:installProgress 事件载荷(主进程 market:install 推送;字段见 marketInstall.ts 的 DownloadProgress)。 */
 type MarketInstallProgress = { id: string; phase: 'resolve' | 'download' | 'install'; attempt?: number; attempts?: number; host?: string; received?: number; total?: number | null }
@@ -60,6 +63,14 @@ const openVoiceInput: OpenVoiceInput = (modelId, listener) => {
     },
   }
 }
+
+// Before quitting, the host asks windows with open workspace .md tabs to save them (electron/editorQuitSave.ts). Always
+// answered, also when nothing registered here (a page that just reloaded): an unanswered ask holds the quit until the cap.
+const quitSaves = new Set<() => Promise<void>>()
+ipcRenderer.on('wsfile:quit-save', (_e, info: { requestId?: string } | undefined) => {
+  void Promise.all([...quitSaves].map((cb) => Promise.resolve().then(cb).catch(() => {})))
+    .finally(() => ipcRenderer.send('wsfile:quit-saved', info?.requestId))
+})
 
 const api = {
   /** 宿主平台('darwin' | 'win32' | 'linux');渲染层据此调标题栏/交通灯留白等。 */
@@ -126,6 +137,12 @@ const api = {
     ipcRenderer.on('config:changed', listener)
     return () => { ipcRenderer.removeListener('config:changed', listener) }
   },
+  /** 改设置要重启引擎、但正有任务在跑:设置已存,引擎等任务结束再重启(中断任务续跑方案 B 6.6)。渲染层据此提示一句。 */
+  onBackendRestartDeferred: (cb: () => void): (() => void) => {
+    const listener = (): void => cb()
+    ipcRenderer.on('backend:restartDeferred', listener)
+    return () => { ipcRenderer.removeListener('backend:restartDeferred', listener) }
+  },
   // ── 收件箱:系统通知 + dock 角标(仅 mac)+ 通知点击回跳订阅 ──
   notifyInbox: (title: string, body: string): Promise<void> => ipcRenderer.invoke('inbox:notify', title, body),
   /** 通用系统通知(所有应用内通知同步发;点击仅聚焦窗口,不强制回跳 Inbox)。 */
@@ -174,6 +191,26 @@ const api = {
    *  url = 主进程按名册定下的加载地址(共享过来的 Unit 只能用它,渲染层不自己拼)。 */
   unitsBindFrame: (input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }> =>
     ipcRenderer.invoke('units:bindFrame', input),
+  /** 本机多 Unit(shared/localUnits.ts):名册在默认那台的 userData,路径只在主进程里解析;渲染层只拿 id。 */
+  localUnits: {
+    list: (): Promise<LocalUnitsSnapshot> => ipcRenderer.invoke('localUnits:list'),
+    create: (input: { name: string; icon: string; parentDir?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
+      ipcRenderer.invoke('localUnits:create', input),
+    chooseParent: (): Promise<{ path: string; display: string } | null> => ipcRenderer.invoke('localUnits:chooseParent'),
+    addExisting: (): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> => ipcRenderer.invoke('localUnits:addExisting'),
+    open: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:open', id),
+    rename: (id: string, patch: { name?: string; icon?: string }): Promise<LocalUnitsResult<{ unit: LocalUnitRow }>> =>
+      ipcRenderer.invoke('localUnits:rename', id, patch),
+    reveal: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:reveal', id),
+    remove: (id: string): Promise<LocalUnitsResult> => ipcRenderer.invoke('localUnits:remove', id),
+    addToDesktop: (id: string, opts?: { iconPng?: string; fallbackName?: string }): Promise<LocalUnitsResult> =>
+      ipcRenderer.invoke('localUnits:addToDesktop', id, opts),
+    onChanged: (cb: () => void): (() => void) => {
+      const listener = () => cb()
+      ipcRenderer.on('localUnits:changed', listener)
+      return () => { ipcRenderer.removeListener('localUnits:changed', listener) }
+    },
+  } satisfies LocalUnitsApi,
   /** 这扇窗口重新拿到焦点(主进程 browser-window-focus 转告;webview 占着焦点时宿主页自己的 focus 事件不可靠)。 */
   onWindowFocused: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
@@ -229,11 +266,17 @@ const api = {
   authProviders: (): Promise<Array<{ id: string; loggedIn: boolean }>> => ipcRenderer.invoke('auth:providers'),
   providerLogin: (id: string): Promise<any> => ipcRenderer.invoke('auth:providerLogin', id),
   openAccountCenter: (section?: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('auth:openAccountCenter', section),
-  openPayCenter: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('auth:openPayCenter'),
+  // entry(遥测 v3 契约 §16 / §17):额度操作 / 下单从哪个入口点的,一律追加在通道参数末尾 —— 老 Extend 忽略多出来的参数;
+  // openPayCenter 的 entry 排在 Extend 老签名 (tab, plan, period) 之后,表外的值不带(shared/telemetryKeys payCenterArgs)。
+  // 带了 entry 却回 invalid_*(接收方口径对不上):立刻不带 entry 再开一次,升级按钮不因遥测参数失效(invokePayCenter)。
+  openPayCenter: (opts?: { entry?: string }): Promise<{ ok: boolean }> =>
+    invokePayCenter((...args) => ipcRenderer.invoke('auth:openPayCenter', ...args) as Promise<{ ok: boolean }>, opts),
   accountQuota: (): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:quota'),
-  accountUseResetCard: (type?: string): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:useResetCard', type),
-  accountBgConvert: (percent: number): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:bgConvert', percent),
-  accountBgAutoMain: (enabled: boolean): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:bgAutoMain', enabled),
+  // 这三个具名键参数原样转(entry 等追加参数一起转;老 Extend 只看第一个,新 Extend 对表外的 entry 当没给)。老 preload 只转第一个参数:
+  // 热更新到老宿主上的 Tangu 界面 entry 会丢,无害。
+  accountUseResetCard: (...args: [type?: string, entry?: string]): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:useResetCard', ...args),
+  accountBgConvert: (...args: [percent: number, entry?: string]): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:bgConvert', ...args),
+  accountBgAutoMain: (...args: [enabled: boolean, entry?: string]): Promise<{ status: number; json: any }> => ipcRenderer.invoke('account:bgAutoMain', ...args),
   /** 提交反馈到 Forsion 反馈中心(会话日志 JSON 随附为附件;token 留主进程)。
    *  expectedAccountId(auth:status 的 accountId):只用这个账号发,换了号回 account-changed、不发(Extend 2026-11-07 起;老 Extend 不认 = 照旧)。 */
   submitFeedback: (input: { description: string; sessionLogJson?: string; sessionLogName?: string; expectedAccountId?: string }): Promise<{ ok: boolean; id?: string | null; error?: string; attachmentSkipped?: boolean }> =>
@@ -249,8 +292,16 @@ const api = {
   checkForUpdates: (): Promise<any> => ipcRenderer.invoke('updater:check'),
   getUpdaterStatus: (): Promise<any> => ipcRenderer.invoke('updater:status'),
   restartForUpdate: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:restart'),
-  downloadUpdate: (): Promise<void> => ipcRenderer.invoke('updater:download'),
+  downloadUpdate: (opts?: { auto?: boolean; version?: string }): Promise<void> => ipcRenderer.invoke('updater:download', opts),
   installUpdate: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:install'),
+  /**
+   * Unattended, version-bound install (feature-detect: `typeof window.tangu.installUpdateIfIdle === 'function'`). Installs the
+   * downloaded package only if it is exactly `version`, the OS has been idle for `requireOsIdleSeconds`, and nothing is busy
+   * (engine tasks / processes, quit guards, voice call). Never shows the restart dialog. On success the app quits to install
+   * (the promise may never settle); otherwise `{ ok: false, reason }`, see restartGuard.IdleInstallReason.
+   */
+  installUpdateIfIdle: (args: { version: string; requireOsIdleSeconds: number }): Promise<{ ok: true } | { ok: false; reason: string }> =>
+    ipcRenderer.invoke('updater:installIfIdle', args),
   /** 测试版通道:开了才会收到 x.y.z-beta.N;关着连看都看不到(feed/端点两层都隔离)。 */
   getUpdateBeta: (): Promise<boolean> => ipcRenderer.invoke('updater:getBeta'),
   setUpdateBeta: (on: boolean): Promise<{ ok: boolean }> => ipcRenderer.invoke('updater:setBeta', on),
@@ -290,7 +341,7 @@ const api = {
     return () => ipcRenderer.removeListener('auth:device', listener)
   },
   /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源都会触发)→ 刷新账号卡/重连。 */
-  onAuthChanged: (cb: (info: { loggedIn: boolean }) => void): (() => void) => {
+  onAuthChanged: (cb: (info: { loggedIn: boolean; committed?: boolean }) => void): (() => void) => {
     const listener = (_e: unknown, info: { loggedIn: boolean }): void => cb(info)
     ipcRenderer.on('auth:changed', listener)
     return () => ipcRenderer.removeListener('auth:changed', listener)
@@ -393,6 +444,17 @@ const api = {
   /** 写回文本文件(工作区 .md 编辑):原子写;expectedMtimeMs 不符返回 conflict 不覆盖。 */
   writeHostFile: (filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): Promise<{ ok?: boolean; conflict?: boolean; mtimeMs: number }> =>
     ipcRenderer.invoke('fs:writeFile', filePath, content, expectedMtimeMs, createNew),
+  /** writeHostFile for a page that is going away (pagehide): blocks until the host wrote it, refused it (conflict) or failed
+   *  ({ error }). Only there: it stalls the whole renderer for the write. */
+  writeHostFileSync: (filePath: string, content: string, expectedMtimeMs?: number, createNew?: boolean): { ok?: boolean; conflict?: boolean; mtimeMs?: number; error?: string } =>
+    ipcRenderer.sendSync('fs:writeFileSync', filePath, content, expectedMtimeMs, createNew),
+  /** How many workspace .md tabs this window has open (quit only waits for windows that have one). */
+  reportOpenEditors: (count: number): void => ipcRenderer.send('wsfile:open-editors', count),
+  /** Runs when the host is about to quit; the quit waits (capped) until it resolves. */
+  onQuitSave: (cb: () => Promise<void>): (() => void) => {
+    quitSaves.add(cb)
+    return () => { quitSaves.delete(cb) }
+  },
   // ── 本机工作区文件操作:重命名 / 新建文件夹 / 删除到回收站 / 在文件管理器显示 / 原生拖出 ──
   renameHostPath: (oldPath: string, newName: string): Promise<{ path: string }> =>
     ipcRenderer.invoke('fs:rename', oldPath, newName),
@@ -467,8 +529,11 @@ const api = {
   /** 当前主题请求窗口级系统材质，并同步经白名单校验的实色降级底。 */
   setWindowMaterial: (input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('window:setMaterial', input),
-  setTabTitleBar: (input: { height: number; symbolColor: string }): Promise<{ ok: boolean; fullscreen?: boolean }> =>
+  setTabTitleBar: (input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }> =>
     ipcRenderer.invoke('window:setTabTitleBar', input),
+  /** macOS:把红绿灯中心摆到本窗顶条的中线(视口 px);end = 第三颗灯右缘(视口 px),给标签行让位用。 */
+  setTrafficLights: (input: { centerY: number }): Promise<{ ok: boolean; end?: number }> =>
+    ipcRenderer.invoke('window:setTrafficLights', input),
   onTabTitleBarFullscreen: (cb: (fullscreen: boolean) => void): (() => void) => {
     const listener = (_e: unknown, fullscreen: boolean): void => cb(fullscreen)
     ipcRenderer.on('window:tabTitleBarFullscreen', listener)
@@ -495,8 +560,9 @@ const api = {
     void ipcRenderer.invoke('market:updateStatus').then((state) => { if (!off && !received) cb(state) }).catch(() => {})
     return () => { off = true; ipcRenderer.removeListener('market:updateStatus', listener) }
   },
-  /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed. */
-  marketInstall: (id: string, version?: string, expect?: { type: string }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
+  /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
+   *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
+  marketInstall: (id: string, version?: string, expect?: { type: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
     ipcRenderer.invoke('market:install', id, version, expect),
   // 安装进度(阶段 + 当前在试第几个下载地址 + 字节):主进程只推给发起窗口,渲染层按 id 过滤。
   onMarketInstallProgress: (cb: (ev: MarketInstallProgress) => void): (() => void) => {
@@ -526,6 +592,7 @@ const api = {
     return () => ipcRenderer.removeListener('marketSources:changed', listener)
   },
   marketSourcesInstalls: (locale?: string): Promise<import('../shared/storeSources').StoreSourceInstall[]> => ipcRenderer.invoke('marketSources:installs', locale),
+  marketSourcesItem: (cardId: string, locale?: string): Promise<import('../shared/storeSources').StoreSourceCard> => ipcRenderer.invoke('marketSources:item', cardId, locale),
   // ── 用户自定义 Space(~/.tangu/spaces;数据化布局配方,market type='space' 同目录)──
   spacesList: (disabledPluginIds?: string[]): Promise<Array<{ slug: string; json: string; plugin?: string; iconUrl?: string }>> => ipcRenderer.invoke('spaces:list', disabledPluginIds),
   spacesSave: (slug: string, json: string): Promise<{ ok: boolean }> => ipcRenderer.invoke('spaces:save', slug, json),
@@ -577,6 +644,15 @@ const api = {
   appDockAttach: (target: import('../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('appDock:attach', target),
   appDockDetach: (): Promise<void> => ipcRenderer.invoke('appDock:detach'),
   /** 内置浏览器点选元素(契约见 shared/browserPick.ts):guestId = <webview>.getWebContentsId()。start 在点下 / 取消时兑现。 */
+  browserControl: {
+    onChange: (cb: (event: import('../shared/browserControl').BrowserControlEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: import('../shared/browserControl').BrowserControlEvent): void => cb(event)
+      ipcRenderer.on('browserControl:change', listener)
+      return () => { ipcRenderer.removeListener('browserControl:change', listener) }
+    },
+    attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
+  },
   browserPick: {
     start: (guestId: number): Promise<import('../shared/browserPick').PickResponse> => ipcRenderer.invoke('browserPick:start', guestId),
     control: (guestId: number, action: 'cancel' | 'parent'): Promise<boolean> => ipcRenderer.invoke('browserPick:control', guestId, action),
@@ -690,6 +766,29 @@ const api = {
     ipcRenderer.on('window:miniNudge', listener)
     return () => ipcRenderer.removeListener('window:miniNudge', listener)
   },
+  /** 插件桌面小窗(2026-11-26,shared/desktopWindow.ts):只有主窗用得上,主进程逐条核 sender。 */
+  desktopWindow: {
+    prepare: (req: import('../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../shared/desktopWindow').DesktopWindowPrepareReply> =>
+      ipcRenderer.invoke('desktopWindow:prepare', req),
+    setBounds: (id: string, rect: Partial<import('../shared/desktopWindow').DesktopRect>): void => ipcRenderer.send('desktopWindow:setBounds', id, rect),
+    passThrough: (id: string, ignore: boolean): void => ipcRenderer.send('desktopWindow:passThrough', id, ignore),
+    released: (id: string): void => ipcRenderer.send('desktopWindow:released', id),
+    close: (id: string): void => ipcRenderer.send('desktopWindow:close', id),
+    closePlugin: (pluginId: string): void => ipcRenderer.send('desktopWindow:closePlugin', pluginId),
+    screens: (): Promise<import('../shared/desktopWindow').DesktopScreen[]> => ipcRenderer.invoke('desktopWindow:screens'),
+    grant: (pluginId: string): Promise<import('../shared/desktopWindow').DesktopWindowGrant> => ipcRenderer.invoke('desktopWindow:grant', pluginId),
+    revoke: (pluginId: string): Promise<boolean> => ipcRenderer.invoke('desktopWindow:revoke', pluginId),
+    onClosed: (cb: (id: string) => void): (() => void) => {
+      const listener = (_e: unknown, id: string): void => cb(id)
+      ipcRenderer.on('desktopWindow:closed', listener)
+      return () => ipcRenderer.removeListener('desktopWindow:closed', listener)
+    },
+    onScreensChanged: (cb: (screens: import('../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../shared/desktopWindow').DesktopRect>) => void): (() => void) => {
+      const listener = (_e: unknown, screens: import('../shared/desktopWindow').DesktopScreen[], placed?: Record<string, import('../shared/desktopWindow').DesktopRect>): void => cb(screens, placed ?? {})
+      ipcRenderer.on('desktopWindow:screensChanged', listener)
+      return () => ipcRenderer.removeListener('desktopWindow:screensChanged', listener)
+    },
+  },
   openFloatingPanel: (opts: import('../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined> =>
     ipcRenderer.invoke('window:openFloating', opts),
   floatingReady: (id: string): Promise<import('../shared/floatingPanel').FloatingPanelOpenOptions | undefined> =>
@@ -711,6 +810,12 @@ const api = {
     return () => ipcRenderer.removeListener('window:miniDockMotion', listener)
   },
   miniDockMotionDone: (id: number): void => ipcRenderer.send('window:miniDockMotionDone', id),
+  onComputerUseReturn: (cb: (sessionId: string) => void): (() => void) => {
+    const listener = (_event: unknown, id: string) => cb(id)
+    ipcRenderer.on('window:computerUseReturn', listener)
+    return () => ipcRenderer.removeListener('window:computerUseReturn', listener)
+  },
+  reportComputerUseChat: (phase: 'start' | 'end', sessionId: string, runId: string): void => ipcRenderer.send('window:computerUseChat', phase, { sessionId, runId }),
   reportMiniSession: (context: import('../shared/miniPanel').MiniSessionContext): void => ipcRenderer.send('window:miniSession', context),
   miniSessionReady: (sessionId: string): void => ipcRenderer.send('window:miniSessionReady', sessionId),
   showMainPanel: (target: import('../shared/miniPanel').MainPanelTarget): void => ipcRenderer.send('window:showMainPanel', target),
@@ -774,6 +879,13 @@ const api = {
     typeof channel === 'string' && cloudPresent().has(channel)
       ? ipcRenderer.invoke(channel, ...args)
       : Promise.reject(new Error(`not a Forsion Extend channel: ${String(channel)}`)),
+  /** 在线库代发通道的推送(Extend 主进程半身 e.sender.send 'cloudvault:event',订阅经 cloudInvoke('cloudvault:events:open') 开)。
+   *  原样转发、不解析不过滤;Extend 没注册完整的代发通道就没有这个键。 */
+  onCloudVaultEvent: (cb: (push: import('../shared/cloudVaultEvents').CloudVaultPush) => void): (() => void) => {
+    const listener = (_e: unknown, push: import('../shared/cloudVaultEvents').CloudVaultPush): void => cb(push)
+    ipcRenderer.on('cloudvault:event', listener)
+    return () => { ipcRenderer.removeListener('cloudvault:event', listener) }
+  },
   /** 帮助改进 Forsion(2.13.8 起):渲染层的崩溃 / 功能使用 / 长任务计数报给主进程,主进程整形后经 CloudHost.telemetry 转给 Extend。
    *  v2(契约 §9)加了插件安装 / 前置 / 生命周期 / 激活、首启引导、上手提示、计数(count)、命令(command)、设置改动(setting)。
    *  只进不出、没有读接口。键在不在 = Extend 有没有注册 telemetry:get(见下方 CLOUD_KEYS):没有 Extend 遥测就没人收,
@@ -861,6 +973,7 @@ const AGENT_KEYS = [
   'envCheck', 'envRun', 'onEnvOutput',
   'pluginsUserInstalled', 'pluginsUninstall',
   'unitsList', 'unitsOpenInBrowser', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'unitsPairedList', 'unitsPairedRemove', 'unitsProbeLan', 'unitsP2pOpen', 'unitRelay', 'unitsAddToDesktop', 'unitsOpenWindow', 'unitsShowMain', 'unitsBindFrame', // 设备互联依赖 agent 后端
+  'localUnits', // 本机多 Unit:每份都带自己的引擎
   // P1-K5
   'secretStorageStatus', 'secretStorageRetry', 'secretStorageResetUnitPairing', 'secretStorageRelaunch', // 设备凭据提示挂在设备互联脚部,同属 agent 后端
   // P1-K4
@@ -874,7 +987,7 @@ const AGENT_KEYS = [
   'remoteSafety', // 急停 / 远程锁定管的是本机引擎上的远程 / 通道 / 无人值守 run
 ] as const
 if (!PRODUCT.agentBackend) for (const k of AGENT_KEYS) delete (api as Record<string, unknown>)[k]
-if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesInstalls', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
+if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
 // 云端账号面(个人中心 / 会员页 / 额度与重置卡 / 反馈 / cloud:fetch)由内置包 Forsion Extend 的主进程半身提供
 // (electron/cloudHost.ts);没装载(验签失败 / 单品变体 / 没捆)就删键 —— 调了会 reject "No handler registered",
 // 删掉键渲染层按同一套 window.tangu?.X 门控自动隐藏。主进程在开窗前就答好 cloud:present(Extend 实际注册的通道名),
@@ -896,7 +1009,17 @@ const CLOUD_KEYS: Record<string, string> = {
   telemetryReport: 'telemetry:get',
 }
 for (const [k, channel] of Object.entries(CLOUD_KEYS)) if (!cloudPresent().has(channel)) delete (api as Record<string, unknown>)[k]
+// This listener is also the renderer's capability probe. A partial registration cannot open a vault.
+if (!['fetch', 'upload', 'asset-url', 'events:open', 'events:close'].every((suffix) => cloudPresent().has(`cloudvault:${suffix}`))) {
+  delete (api as Record<string, unknown>).onCloudVaultEvent
+}
 if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
+
+// 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);
+// 文件夹 Unit 不录电脑历史(整机一份,归默认那台)。主进程对应的处理器也不注册,留着键只会 reject "No handler registered"。
+const hostRole = ipcRenderer.sendSync('host:role') as { machineOwner?: boolean; folderUnit?: boolean } | null
+if (hostRole?.machineOwner === false) delete (api as Record<string, unknown>).clipExtension
+if (hostRole?.folderUnit === true) delete (api as Record<string, unknown>).computerHistory
 
 // 插件沙箱(electron/pluginSandbox.ts / sandboxChild.ts):用户那份 Forsion 拿控制面 pluginSandbox;沙箱那份拿 sandbox(自身信息 +
 // 沙箱条按钮)。两者互斥:沙箱里不能再起沙箱。主进程两种身份都答 pluginSandbox:self(普通实例答 null),同步问一次就分得清。
@@ -907,10 +1030,13 @@ const on = <T,>(channel: string) => (cb: (v: T) => void): (() => void) => {
   return () => { ipcRenderer.removeListener(channel, listener) }
 }
 if (sandboxSelf) {
-  (api as Record<string, unknown>).sandbox = {
+  delete (api as Record<string, unknown>).localUnits // 沙箱里不管本机 Unit
+  ;(api as Record<string, unknown>).sandbox = {
     self: sandboxSelf,
     action: (a: string, note?: string) => ipcRenderer.invoke('pluginSandbox:childAction', a, note),
     changed: () => ipcRenderer.send('pluginSandbox:changed'),
+    // 演示舞台:渲染层录完的视频交给主进程落盘(只有舞台那份接这条;普通沙箱调了回 null)
+    saveRecording: (bytes: ArrayBuffer, ext: string) => ipcRenderer.invoke('pluginSandbox:saveRecording', bytes, ext),
   }
 } else {
   (api as Record<string, unknown>).pluginSandbox = {
@@ -923,6 +1049,10 @@ if (sandboxSelf) {
     install: () => ipcRenderer.invoke('pluginSandbox:install'),
     onChanged: on('pluginSandbox:changed'),
     onReport: on('pluginSandbox:report'),
+  }
+  // 演示舞台(插件的 ctx.stage):宿主的插件入口按插件 id 调;⚠️ 插件代码直接调这里不算正路(手册写明是内部接口)
+  ;(api as Record<string, unknown>).pluginStage = {
+    exec: (pluginId: string, op: string, args: Record<string, unknown>) => ipcRenderer.invoke('pluginStage:exec', pluginId, op, args),
   }
 }
 

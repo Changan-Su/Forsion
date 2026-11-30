@@ -28,8 +28,8 @@ import { createRun } from './runStore.js';
 import { enqueueRun } from './agentLoop.js';
 import { agentCapOf, getAgent, listAgents, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { isWithinActiveHours, loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
-import { condSummary, cursorMismatch, disableTrigger, loadTriggers, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext, type DbLike } from './museTriggers.js';
-import { mutateDb, readDbOrNull, type DbFile } from './amadeusDb.js';
+import { condSummary, cursorMismatch, disableTrigger, loadTriggers, normalizeVaultRel, replaceKeyPart, sameVault, watchedCols, type MuseTrigger, type ActionSpec, type TriggerContext } from './museTriggers.js';
+import { mutateDb, readDbOrNull } from './amadeusDb.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { loadCursors, setCursors, type DbCursor } from './dbCursors.js';
 import { expandTemplate } from './automationTemplate.js';
@@ -39,6 +39,8 @@ import { executeTool } from '../tools/registry.js';
 import { declaredApproval, declaredAutomationSafe } from '../tools/toolRegistry.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { postMuseDm } from './museDm.js';
+import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../contracts/automationMessage.js';
+import { deliverAutomationMessage } from './automationMessage.js';
 import { backgroundClientTag } from '../core/version.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 import { ledger } from './telemetryLedger.js';
@@ -66,11 +68,14 @@ export interface AutomationSessionRow {
 }
 
 /** 全部自动化会话(≤MAX_TRIGGERS 条,量小;triggerId 过滤在 JS 里做——见头注释双方言说明)。 */
-export async function listAutomationSessions(triggerId?: string): Promise<AutomationSessionRow[]> {
+export const listAutomationSessions = (triggerId?: string): Promise<AutomationSessionRow[]> =>
+  listSessions('automation', triggerId);
+
+async function listSessions(kind: 'automation' | 'automation_draft', triggerId?: string): Promise<AutomationSessionRow[]> {
   const rows = await query<any[]>(
     `SELECT id, title, agent_config, created_at, updated_at FROM chat_sessions
-     WHERE user_id = ? AND kind = 'automation' ORDER BY updated_at DESC`,
-    [automationUserId()],
+     WHERE user_id = ? AND kind = ? ORDER BY updated_at DESC`,
+    [automationUserId(), kind],
   );
   const out: AutomationSessionRow[] = [];
   for (const r of rows || []) {
@@ -89,15 +94,15 @@ export async function listAutomationSessions(triggerId?: string): Promise<Automa
   return out;
 }
 
-async function ensureAutomationSession(triggerKey: string, agentSlug: string, title: string, modelId: string): Promise<string> {
-  const existing = await listAutomationSessions(triggerKey);
+async function ensureAutomationSession(triggerKey: string, agentSlug: string, title: string, modelId: string, kind: 'automation' | 'automation_draft' = 'automation'): Promise<string> {
+  const existing = await listSessions(kind, triggerKey);
   if (existing.length) return existing[0].id;
   const id = uuidv4();
   const agentConfig = JSON.stringify({ agentSlug, automationTriggerId: triggerKey });
   await query(
     `INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind, agent_config)
-     VALUES (?, ?, ?, ?, ?, 'automation', ?)`,
-    [id, automationUserId(), deps().profile.appId, title.slice(0, 80), modelId, agentConfig],
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [id, automationUserId(), deps().profile.appId, title.slice(0, 80), modelId, kind, agentConfig],
   );
   return id;
 }
@@ -250,20 +255,20 @@ export interface RunActionsResult {
   touched: TouchedDbs;
 }
 
-export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext): Promise<RunActionsResult> {
+export async function runActions(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext, vaultRoot = amadeusVaultPath()): Promise<RunActionsResult> {
   if (inFlight.has(t.id)) {
     log(`规则 ${t.id} 上一次动作链仍在执行,本次忽略(单飞)`);
     return { execId: '', status: 'busy', steps: [], touched: {} };
   }
   inFlight.add(t.id);
   try {
-    return await runActionsInner(t, origin, ctx);
+    return await runActionsInner(t, origin, vaultRoot, ctx);
   } finally {
     inFlight.delete(t.id);
   }
 }
 
-async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, tctx?: TriggerContext): Promise<RunActionsResult & { status: 'done' | 'failed' }> {
+async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, vaultRoot: string | null, tctx?: TriggerContext): Promise<RunActionsResult & { status: 'done' | 'failed' }> {
   const userId = automationUserId();
   const actions: ActionSpec[] = t.actions || [];
   const firstAgent = actions.find((a): a is Extract<ActionSpec, { type: 'agent_run' }> => a.type === 'agent_run');
@@ -271,6 +276,7 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, tctx?: Trig
   const steps: ExecStepRecord[] = [];
   const touched: TouchedDbs = {};
   let error: string | undefined;
+  let composeDeadline: number | undefined;
   for (const a of actions) {
     try {
       if (a.type === 'notify') {
@@ -294,6 +300,15 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, tctx?: Trig
         steps.push({ type: 'remind', ok: r.ok, summary: r.ok ? `reminded: ${title}` : String(r.error || 'failed').slice(0, 300) });
         if (!r.ok) { error = r.error || 'remind failed'; break; }
         if (!dm.ok) log(`规则 ${t.id} 提醒写进私聊失败:${dm.error}`);
+      } else if (a.type === 'send_message') {
+        let draft: { sessionId: string; deadline: number } | undefined;
+        if (a.source === 'agent') {
+          composeDeadline ??= Date.now() + AUTOMATION_COMPOSE_TIMEOUT_MS;
+          const draftSessionId = await ensureAutomationSession(`draft:${t.id}:${a.agentSlug}`, a.agentSlug, t.desc, '', 'automation_draft');
+          draft = { sessionId: draftSessionId, deadline: composeDeadline };
+        }
+        const summary = await deliverAutomationMessage(a, t, userId, draft, tctx);
+        steps.push({ type: a.type, ok: true, summary });
       } else if (a.type === 'agent_run') {
         const ok = await launchUnattendedRun({ agentSlug: a.agentSlug, triggerKey: t.id, title: String(t.desc), message: automationMessage(t, a.prompt) });
         steps.push({ type: 'agent_run', ok, summary: ok ? `run started (${a.agentSlug})` : `agent "${a.agentSlug}" busy/unavailable` });
@@ -320,7 +335,10 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, tctx?: Trig
         steps.push({ type: 'tool_call', tool: a.tool, ok: !failed, summary: String(res.result).slice(0, 300) });
         if (failed) { error = String(res.result).slice(0, 300); break; }
       } else if (a.type === 'db_row_add' || a.type === 'db_row_edit') {
-        const r = await applyDbAction(a, tctx, dbActionIo);
+        const r = await applyDbAction(a, tctx, {
+          readDb: (rel) => readDbOrNull(rel, vaultRoot),
+          mutateDb: (rel, apply) => mutateDb(rel, apply, vaultRoot),
+        });
         steps.push({ type: a.type, ok: true, summary: `${r.summary}${origin === 'auto' ? '' : ` [${origin}]`}`, ...(r.skipped ? { skipped: true } : {}) });
         if (r.touch.addedIds.length || r.touch.edited.length) {
           const key = normalizeVaultRel(a.path);
@@ -359,18 +377,12 @@ async function runActionsInner(t: MuseTrigger, origin: ActionOrigin, tctx?: Trig
 
 // ── DB 动作(对标 Notion 的 Add page to… / Edit property…)────────────────────────
 
-/** 真 io:读走 readDbOrNull(**缺 → null,坏 → 抛**:坏表不能长得像空表),写走 mutateDb(每路径串行 + 跨进程锁 + 原子落位)。逻辑本体在 automationDbAction.ts。 */
-const dbActionIo = {
-  readDb: (rel: string): Promise<DbLike | null> => readDbOrNull(rel).then((db) => db as DbLike | null),
-  mutateDb: (rel: string, fn: (db: DbFile) => boolean | void): Promise<void> => mutateDb(rel, fn),
-};
-
 /** advanceSelfCursors 的 io(测试注入;缺省真读盘)。 */
 export interface SelfCursorIo {
   loadTriggers: () => Promise<MuseTrigger[]>;
   loadCursors: () => Promise<Record<string, DbCursor>>;
   setCursors: (patch: Record<string, DbCursor>) => Promise<void>;
-  currentVault?: string;
+  currentVault?: string | null;
 }
 
 /**
@@ -390,6 +402,7 @@ export async function advanceSelfCursors(
   touched: Record<string, TouchedDbs>,
   io: SelfCursorIo = { loadTriggers, loadCursors, setCursors, currentVault: amadeusVaultPath() },
 ): Promise<void> {
+  if (io.currentVault === null) return;
   const ids = Object.keys(touched).filter((id) => Object.keys(touched[id] ?? {}).length);
   if (!ids.length) return;
   const list = await io.loadTriggers();
@@ -439,9 +452,10 @@ export async function advanceSelfCursors(
  * busy 不推:什么都没写。
  */
 export async function fireTrigger(t: MuseTrigger, origin: ActionOrigin, ctx?: TriggerContext): Promise<RunActionsResult> {
-  const r = await runActions(t, origin, ctx);
+  const vaultRoot = amadeusVaultPath();
+  const r = await runActions(t, origin, ctx, vaultRoot);
   if (r.status !== 'busy' && Object.keys(r.touched).length) {
-    await advanceSelfCursors({ [t.id]: r.touched }).catch((e: any) => log(`试跑后推自游标失败(${t.id}):${e?.message || e}`));
+    await advanceSelfCursors({ [t.id]: r.touched }, { loadTriggers, loadCursors, setCursors, currentVault: vaultRoot }).catch((e: any) => log(`试跑后推自游标失败(${t.id}):${e?.message || e}`));
   }
   return r;
 }
@@ -483,6 +497,7 @@ export function observedSteps(t: MuseTrigger, ctx?: TriggerContext): ExecStepRec
   }
   return t.actions.map((a) => {
     if (a.type === 'notify' || a.type === 'remind') return step(a.type, [fill(a.title), a.body ? fill(a.body) : ''].filter(Boolean).join(' · '));
+    if (a.type === 'send_message') return step(a.type, a.source === 'fixed' ? fill(a.body) : a.prompt, { target: `${a.agentSlug} → ${a.delivery}` });
     if (a.type === 'agent_run') return step(a.type, a.prompt, { target: a.agentSlug });
     if (a.type === 'tool_call') return step(a.type, JSON.stringify(a.args || {}), { tool: a.tool });
     return step(a.type, Object.entries(a.cells || {}).map(([k, v]) => `${k}: ${fill(String(v))}`).join(' · '), { target: a.path });
@@ -497,7 +512,7 @@ async function recordObserved(t: MuseTrigger, ctx?: TriggerContext): Promise<voi
   ).then(() => ledger.inc('daily_muse', 'ruleObservedHits'), (e: any) => log(`观察记录写入失败(${t.id}):${e?.message || e}`));
 }
 
-export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo = { runActions }): Promise<LaunchResult> {
+export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo = { runActions }, vaultRoot = amadeusVaultPath()): Promise<LaunchResult> {
   const launched: string[] = [];
   const touched: Record<string, TouchedDbs> = {};
   if (!hits.length) return { launched, touched };
@@ -513,7 +528,7 @@ export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo 
   try {
     if (runnable.length && await anyUserRunActive()) {
       // 让位是为了不抢模型账号;直接提醒不叫模型,该响就响。
-      runnable = runnable.filter((h) => h.t.actions?.length && h.t.actions.every((a) => a.type === 'remind'));
+      runnable = runnable.filter((h) => h.t.actions?.length && h.t.actions.every((a) => a.type === 'remind' || a.type === 'send_message' && a.source === 'fixed'));
       if (!runnable.length) log('用户有进行中的 run,本轮让位');
     }
   } catch { runnable = []; }
@@ -521,7 +536,7 @@ export async function launchAutomationTriggers(hits: TriggerHit[], io: LaunchIo 
     if (busy.has(t.id)) continue; // 同规则前一个 hit 已 busy:余下不跑,整条留到下轮
     try {
       if (t.actions?.length) {
-        const r = await io.runActions(t, 'auto', ctx);
+        const r = await io.runActions(t, 'auto', ctx, vaultRoot);
         if (r.status === 'busy') {
           busy.add(t.id);
           log(`规则 ${t.id} 本轮有命中被单飞挡下,整条不 ack,下轮重来`);

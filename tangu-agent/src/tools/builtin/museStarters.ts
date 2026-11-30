@@ -4,6 +4,7 @@
  */
 import type { ToolProvider } from '../toolRegistry.js';
 import { loadSpecialAgentsConfig } from '../../services/specialAgentsConfig.js';
+import { amadeusVaultPath } from './amadeus.js';
 import { MAX_STARTERS, STARTER_KINDS, resolveNoteRefs, setStarters, validateStarters } from '../../services/museStarters.js';
 
 const startersOn = (): boolean => {
@@ -28,7 +29,7 @@ export const museStartersProvider: ToolProvider = {
             '"Tomorrow\'s 10:00 product sync has no agenda yet. Draft one from this week\'s dev log." ' +
             'Ground each one in something concrete you saw — a calendar event, a note, a todo, a recent session, a web page — and name it in source.label: ' +
             'the label must appear verbatim in the text, and the app turns it into a link (so keep it short: the event or note title, not a sentence). ' +
-            'Use kind "muse" for something you propose yourself, such as a recurring routine. ' +
+            'Use kind "muse" for something you propose yourself, such as a recurring routine (there is nothing to open, so its label is only highlighted). ' +
             'Prefer timely things the user would actually do in a chat; do not repeat your todos or what is already waiting in your direct chat. ' +
             'Keep a starter until it stops being relevant — swapping them every cycle makes the page jumpy.',
           parameters: {
@@ -62,7 +63,7 @@ export const museStartersProvider: ToolProvider = {
       execute: async (args, ctx) => {
         const v = validateStarters(args.starters);
         if ('error' in v) return `Error: ${v.error}. Nothing was changed.`;
-        const r = resolveNoteRefs(v.starters);
+        const r = resolveNoteRefs(v.starters, amadeusVaultPath(ctx));
         if ('error' in r) return `Error: ${r.error}. Nothing was changed.`;
         try {
           const { shown, refused } = await setStarters(ctx.userId, r.starters);

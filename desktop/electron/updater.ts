@@ -26,9 +26,10 @@ import { BUNDLE_EXTEND } from './distribution'
 import { WebsiteUpdateProvider } from './websiteUpdateProvider'
 import { probeMacSelfInstall } from './macSelfUpdate'
 import { checkRevisionUpdate } from './revisionUpdateCheck'
+import { dropStaleBlockmapFor } from './differentialCache'
 import {
   WEBSITE_API, parseMainland, parseSourcePref, parseWebsiteInstallers, sourceOrder,
-  websiteCarries, websiteHas, websitePlatformFor, selectGitHubRelease,
+  websiteCarries, websiteDownload, websiteHas, websitePlatformFor, selectGitHubRelease,
   type UpdateSource, type UpdateSourcePref, type WebsiteInstallers,
 } from '../shared/updateSource'
 
@@ -40,6 +41,11 @@ const GH_REPO = 'Forsion' // 2026-07-05 GitHub 仓已改名(旧名 Tangu 经重�
 const GH_API = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}`
 /** 这么久没有新的下载进度就算「下不动」,换另一边。 */
 const STALL_MS = 30_000
+/**
+ * 官网源的差量下载开头要先取新旧两份 blockmap(各约 0.5 MB),这段 electron-updater 不报进度:第一条进度之前多给些时间,
+ * 不然慢网上会在取 blockmap 时被当成下不动取消掉 —— 取消令牌一并带走了它自己的整包回落(Codex 评审)。
+ */
+const FIRST_PROGRESS_DIFF_MS = 90_000
 
 export type UpdaterPhase =
   | 'idle' | 'checking' | 'available' | 'not-available'
@@ -72,6 +78,11 @@ export interface UpdaterStatus {
   selfInstallFailed?: boolean
   /** mac:点了「重启并安装」,Squirrel.Mac 正在取包验签 */
   preparing?: boolean
+  /**
+   * 这一版钉在 GitHub、能应用内装:主窗收到后在后台自动开始下载(downloadUpdate({ auto: true })),下好再弹提示。
+   * 只给 GitHub 源(海外 / 测试版):流量算 GitHub 的;官网源走 OSS 按量计费,照旧等用户点。自动下载失败后置 false。
+   */
+  autoDownload?: boolean
 }
 
 let wired = false
@@ -83,7 +94,7 @@ let feedSource: UpdateSource | null = null
 /** 我们自己 await 的 checkForUpdates 进行中:它的事件(checking / error)由调用处处理,别广播 */
 let busy = false
 /** 下载进行中:取消令牌、最后一次有进度的时刻、手动要换去的那边 */
-type Download = { token: CancellationToken; lastAt: number; manual: UpdateSource | null; dropped?: boolean }
+type Download = { token: CancellationToken; lastAt: number; manual: UpdateSource | null; dropped?: boolean; progressed?: boolean }
 let dl: Download | null = null
 /** mac:当前运行的包能不能自装(探一次记住);自装失败过一次,本次运行不再试;Squirrel 已经取好包 */
 let macSelf: Promise<boolean> | null = null
@@ -92,6 +103,15 @@ let macSelfBroken = false
 let squirrelReady = false
 /** prepareInstall 进行中:Squirrel 的报错由它处理,别广播 */
 let staging = false
+/** Version of the package electron-updater last reported downloaded (and we accepted). */
+let downloadedVersion: string | null = null
+/**
+ * Unattended install (main.ts installIfIdle) pinned this downloaded version: until it is unpinned nothing may replace or drop
+ * the package (a channel switch, a re-check, a new download, a source switch), so what quitAndInstall installs is what was checked.
+ */
+let pinned: string | null = null
+/** A channel switch that came while pinned: applied when the pin is released without installing. */
+let deferredBeta: boolean | null = null
 
 /** 阶段变了才回调(匿名遥测的 update 事件:见 telemetryHost.appUpdateProps);下载进度那种同阶段的刷新不回调。返回退订。 */
 const phaseListeners = new Set<(status: UpdaterStatus) => void>()
@@ -244,7 +264,9 @@ function feedFor(src: UpdateSource): Parameters<typeof autoUpdater.setFeedURL>[0
   const it = target.site?.[key]
   if (!websiteCarries(process.platform, BUNDLE_EXTEND) || !websiteHas(it, target.version) || !it.sha512) return null
   if (mac && !/\.zip$/i.test(it.filename)) return null
-  return { provider: 'custom', updateProvider: WebsiteUpdateProvider, installer: it, downloadUrl: `${WEBSITE_API}/website/download/${key}` }
+  // 记录带 blockmap(新 server 从 GitHub 导入的)走带版本号的地址、开差量;否则照旧整包(见 websiteDownload)
+  const { url, differential } = websiteDownload(WEBSITE_API, key, it)
+  return { provider: 'custom', updateProvider: WebsiteUpdateProvider, installer: it, downloadUrl: url, differential }
 }
 
 /** 下载顺序里、除当前这边以外第一个能用的。 */
@@ -262,7 +284,10 @@ async function useSource(src: UpdateSource): Promise<'ok' | 'rejected' | 'fail'>
   // generic 按 channel 拼 yml 名(Linux 自动加 -linux):标准包 latest*.yml,NoExtend latest-no-extend*.yml;
   // 测试版 tag 上也是 latest*.yml(见 electron-builder.config.cjs 的说明)。
   autoUpdater.channel = BUNDLE_EXTEND ? 'latest' : 'latest-no-extend'
-  autoUpdater.disableDifferentialDownload = src === 'website' // 官网没有 blockmap
+  // 官网只有带 blockmap 的记录能差量(feedFor 标好了);差量失败 electron-updater 自己回落整包
+  autoUpdater.disableDifferentialDownload = src === 'website' && !(feed as { differential?: boolean }).differential
+  // 官网源开差量前,缓存里和旧文件对不上的 current.blockmap 删掉(原因见 differentialCache.ts)
+  if (src === 'website' && !autoUpdater.disableDifferentialDownload) await dropStaleBlockmapFor(autoUpdater, process.platform)
   autoUpdater.setFeedURL(feed)
   feedSource = src
   busy = true
@@ -282,18 +307,19 @@ function ensureWired(): void {
   autoUpdater.on('update-available', (info) => {
     if (dl || !target || info.version !== target.version) return // 下载中换源时的回声
     announceAvailable(info.version, notesToString(info.releaseNotes),
-      { source: feedSource ?? undefined, size: info.files?.[0]?.size, manualInstall: false })
+      { source: feedSource ?? undefined, size: info.files?.[0]?.size, manualInstall: false, autoDownload: feedSource === 'github' })
   })
   // 下载中/下载完仍要带着版本号与更新说明:UI 的「更新内容」区在 available/downloaded 两态都渲染,
   // 只发 phase 会让用户一点「下载」说明就整段消失(Codex 评审实证)。
   autoUpdater.on('download-progress', (p) => {
     if (dl?.dropped) return // 关了测试版、作废中的那份:迟到的进度别把状态翻回 downloading
-    if (dl) dl.lastAt = Date.now()
+    if (dl) { dl.lastAt = Date.now(); dl.progressed = true }
     broadcast({ ...lastStatus, phase: 'downloading', percent: Math.round(p.percent), transferred: p.transferred, total: p.total })
   })
   autoUpdater.on('update-downloaded', (info) => {
     // 取消赶不上收尾(校验 / 改名)时 electron-updater 仍会报完成:作废了的(target 已清 / 版本对不上)不认
     if (dl?.dropped || !target || info.version !== target.version) return
+    downloadedVersion = info.version
     broadcast({ ...lastStatus, phase: 'downloaded', version: info.version, source: feedSource ?? undefined, fallbackFrom: undefined, canSwitch: false })
   })
   autoUpdater.on('error', (err) => {
@@ -325,6 +351,7 @@ function manualMacSource(version: string): { source: UpdateSource; size?: number
 
 /** mac 应用内自装这条路走不通(下不动 / Squirrel 验签失败):退回浏览器开 .dmg,本次运行不再试。 */
 function degradeToManual(): void {
+  pinned = null
   macSelfBroken = true
   squirrelReady = false
   if (!target) return
@@ -348,6 +375,7 @@ export function checkForUpdates(): Promise<UpdaterStatus> {
 }
 
 async function runCheck(): Promise<UpdaterStatus> {
+  if (pinned) return lastStatus
   // A verified installer is waiting for the user's restart, or one is downloading; a timer/manual recheck must not reset it.
   if (lastStatus.phase === 'downloaded' || dl) return lastStatus
   if (unsupported()) {
@@ -367,7 +395,10 @@ async function runCheck(): Promise<UpdaterStatus> {
     target = { version: latest.version, site: latest.site, order: sourceOrder(source, source === 'auto' ? await detectMainland() : null) }
     // mac 只能手动装(ad-hoc 旧包等);或者这次该先走官网(大陆 / 选了官网 / 地区没探出来)而官网给不了 zip ——
     // 官网只收 .dmg,那就照旧从官网开 .dmg,不为了自装绕去 GitHub(下载源按地区是 10-19 定的口径)。
-    if (!(await selfInstallable()) || (process.platform === 'darwin' && target.order[0] === 'website' && !feedFor('website'))) {
+    // 官网压根没有这一版(测试版 / NoExtend)时没有官网那条路,.dmg 本来也得去 GitHub 下 → 照常往下试 GitHub 的 zip。
+    const macWebsiteDmgOnly = process.platform === 'darwin' && target.order[0] === 'website' && !feedFor('website')
+      && websiteCarries('darwin', BUNDLE_EXTEND) && websiteHas(target.site?.macos, latest.version)
+    if (!(await selfInstallable()) || macWebsiteDmgOnly) {
       announceAvailable(latest.version, latest.notes, { ...manualMacSource(latest.version), manualInstall: true })
       return lastStatus
     }
@@ -394,9 +425,23 @@ async function runCheck(): Promise<UpdaterStatus> {
 /**
  * 下载:当前这边出错或 30 秒没进度 → 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
  * 换过去还不行就报错,不来回切。手动换源(switchUpdateSource)随时可以,不占这一次。
+ *
+ * auto = 主窗收到 autoDownload 的「有新版」后自动发起的(用户没点):只在钉的是 GitHub 时才下;出错 / 下不动**不换到官网**
+ * (官网那边的流量走 OSS 计费,得用户自己点),也不报错、mac 也不退回 .dmg —— 安静地退回「有新版」并清掉 autoDownload,
+ * 由主窗照常弹提示、等用户点(用户点的那次照旧能换源)。下载中用户手动换了源,之后就按手动下载处理。
  */
-export async function downloadUpdate(): Promise<void> {
-  if (unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
+export async function downloadUpdate(opts: { auto?: boolean; version?: string } = {}): Promise<void> {
+  if (pinned || unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
+  let auto = opts.auto === true
+  if (auto) {
+    // 主窗是按它看到的那一版查的「跳过这个版本」:期间换了版本(比如关测试版后切回正式版)就不下(Codex 评审)
+    const autoOk = (): boolean => !dl && !!target && lastStatus.phase === 'available' && !!lastStatus.autoDownload
+      && feedSource === 'github' && opts.version === target.version
+    if (!autoOk()) return
+    // 关测试版可能发生在定下 target 之前(channelChanged 那时不作数),这里按现在的偏好再核一次测试包(Codex 评审)
+    if (isPrerelease(target.version) && !(await readUpdaterConfig()).beta) return
+    if (!autoOk()) return
+  }
   ensureWired()
   // 先把阶段钉成 downloading:第一条进度事件要等一会儿,这段空档里定时 / 唤醒检查会当成「还没下载」
   // 照常去查,查回来晚于下载完成就把 downloaded 盖回 available(Codex 评审 P2)。
@@ -405,7 +450,11 @@ export async function downloadUpdate(): Promise<void> {
   for (;;) {
     const cur: Download = { token: new CancellationToken(), lastAt: Date.now(), manual: null }
     dl = cur
-    const watchdog = setInterval(() => { if (Date.now() - cur.lastAt > STALL_MS) cur.token.cancel() }, 5000)
+    const watchdog = setInterval(() => {
+      // 只给官网源的差量放宽:GitHub 源的看门狗保持原样
+      const limit = !cur.progressed && feedSource === 'website' && !autoUpdater.disableDifferentialDownload ? FIRST_PROGRESS_DIFF_MS : STALL_MS
+      if (Date.now() - cur.lastAt > limit) cur.token.cancel()
+    }, 5000)
     try {
       await autoUpdater.downloadUpdate(cur.token)
       return // update-downloaded 事件负责广播
@@ -413,6 +462,12 @@ export async function downloadUpdate(): Promise<void> {
       if (cur.dropped) return // 关了测试版,这份测试包不要了(channelChanged 已重置状态)
       const from = feedSource
       const manual = cur.manual
+      if (manual) auto = false // 用户手动换了源:之后按手动下载处理
+      if (auto) {
+        console.warn('[updater] background download did not finish, waiting for the user instead:', downloadErrorCode(err))
+        broadcast({ ...lastStatus, phase: 'available', autoDownload: false, percent: undefined, transferred: undefined, total: undefined, canSwitch: undefined })
+        return
+      }
       const next = manual ?? (autoSwitched ? null : otherSource())
       const switched = !!next && (await useSource(next)) === 'ok'
       if (cur.dropped) return // 换源那一下 await 期间关了测试版
@@ -442,15 +497,17 @@ export async function downloadUpdate(): Promise<void> {
  */
 export function channelChanged(beta: boolean): void {
   // mac 已经点了安装、Squirrel 在取 / 已取好:它一取好就会在退出时装上,这时作废只会让界面和实际装的对不上(Codex 评审)
+  if (pinned) { deferredBeta = beta; return }
   if (beta || !target || !isPrerelease(target.version) || staging || squirrelReady) return
   if (dl) { dl.dropped = true; dl.token.cancel() }
   target = null
+  downloadedVersion = null
   broadcast({ phase: 'idle' })
 }
 
 /** 下载中手动换到另一边(底栏的「换 GitHub / 换官网」)。 */
 export function switchUpdateSource(): boolean {
-  const next = dl ? otherSource() : null
+  const next = dl && !pinned ? otherSource() : null
   if (!dl || !next) return false
   dl.manual = next
   dl.token.cancel()
@@ -459,7 +516,7 @@ export function switchUpdateSource(): boolean {
 
 /** mac:在浏览器里直接开这一版 .dmg 的下载链接(官网 = 官网下载接口;GitHub = 同一 tag 的资产)。 */
 export async function openUpdateInstaller(): Promise<boolean> {
-  if (process.platform !== 'darwin' || !target || lastStatus.phase !== 'available' || !lastStatus.manualInstall) return false
+  if (pinned || process.platform !== 'darwin' || !target || lastStatus.phase !== 'available' || !lastStatus.manualInstall) return false
   const v = target.version
   const url = lastStatus.source === 'website'
     ? `${WEBSITE_API}/website/download/macos`
@@ -544,3 +601,45 @@ export function installUpdate(): void {
   }
   autoUpdater.quitAndInstall(process.platform !== 'win32', true)
 }
+
+/** Why a version cannot be pinned for an unattended install. */
+export type PinRefusal = 'unsupported' | 'not_downloaded' | 'version_mismatch'
+
+/** Downloaded, verified and installable right now, and it is exactly `version`. Synchronous: no await between check and use. */
+function pinnable(version: string): PinRefusal | null {
+  if (!canInstallUpdate()) return 'unsupported'
+  if (lastStatus.phase !== 'downloaded' || dl || !target || !downloadedVersion) return 'not_downloaded'
+  if (target.version !== version || downloadedVersion !== version || lastStatus.version !== version) return 'version_mismatch'
+  return null
+}
+
+/**
+ * Pin the downloaded package for an unattended install. null = pinned. While pinned, channelChanged / checkForUpdates /
+ * downloadUpdate / switchUpdateSource / openUpdateInstaller leave the package alone. Only one pin at a time.
+ */
+export function pinDownloaded(version: string): PinRefusal | null {
+  if (pinned) return pinned === version ? null : 'version_mismatch'
+  const why = pinnable(version)
+  if (!why) pinned = version
+  return why
+}
+
+export function unpinDownloaded(version: string): void {
+  if (pinned !== version) return
+  pinned = null
+  // The attempt did not install: a channel switch made meanwhile now takes effect (beta off drops the prerelease)
+  if (deferredBeta !== null) { const beta = deferredBeta; deferredBeta = null; channelChanged(beta) }
+}
+
+/** The pin still holds and the package still matches (re-checked synchronously right before the point of no return). */
+export function pinStillValid(version: string): boolean {
+  return pinned === version && pinnable(version) === null
+}
+
+/** Install the pinned package, and only it. false = the pin no longer holds (nothing was done). */
+export function installPinned(version: string): boolean {
+  if (!pinStillValid(version)) return false
+  installUpdate()
+  return true
+}
+
