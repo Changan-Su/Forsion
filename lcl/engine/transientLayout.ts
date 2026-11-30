@@ -2,7 +2,7 @@ import type { DockviewApi } from 'dockview-react'
 
 /** Remove temporary native Views from a copy. Regular tabs opened while editing still persist. */
 export function withoutTransientPanels(input: ReturnType<DockviewApi['toJSON']>, previousViews: Record<string, string> = {}): ReturnType<DockviewApi['toJSON']> {
-  const removed = new Set(Object.entries(input.panels ?? {}).filter(([, p]) => p.contentComponent === '__extend').map(([id]) => id))
+  const removed = new Set(Object.entries(input.panels ?? {}).filter(([, p]) => p.contentComponent === '__extend' || p.params?.__transient === true).map(([id]) => id))
   if (!removed.size) return input
   const blob = structuredClone(input)
   for (const id of removed) delete blob.panels[id]

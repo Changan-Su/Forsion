@@ -1,3 +1,4 @@
+import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 // 编辑器工具条状态指示(字数统计左边):本页正在「协作共享」或「公开发布」时露出小标记,
 // 点击打开 ShareCard。发布态含「被上级文件夹发布覆盖」(与 ShareCard 共用 publishStateFor)。
 // 无 collab(纯本地/无云)或两态皆无 → 不渲染。
@@ -35,11 +36,12 @@ interface ShareStatusProps {
 export function ShareStatus({ path: localPath, refreshKey, onOpen }: ShareStatusProps) {
   // 共享/发布记录键的是**云端路径**;本地侧要先按注册表翻成 `<云名>/<path>`,未同步的页没有云端对象。
   const vaultRoot = usePageStore((s) => s.vaultRoot)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const kind = usePageStore(vaultKindOf)
+  const identity = usePageStore(vaultScopeKey)
   const vaults = useEntrySync((s) => s.vaults)
   // 完整模式下本机库的旧注册前缀不可信(见 ShareCard):不按它显示共享 / 发布状态
   const full = useSyncMode((s) => s.mode === 'full')
-  const path = vaultSide === 'local' && full ? null : cloudPathFor(vaults, vaultRoot, vaultSide, localPath)
+  const path = kind === 'local' && full ? null : cloudPathFor(vaults, vaultRoot, kind, localPath)
   const { t } = useI18n()
   const shared = useSharedVault((s) => sharedEntryFor(s, localPath))
   if (shared) {
@@ -52,7 +54,7 @@ export function ShareStatus({ path: localPath, refreshKey, onOpen }: ShareStatus
       </span>
     )
   }
-  return <ShareStatusTarget key={JSON.stringify([vaultRoot, vaultSide, localPath, path])} path={path ?? ''} refreshKey={refreshKey} onOpen={onOpen} />
+  return <ShareStatusTarget key={JSON.stringify([identity, localPath, path])} path={path ?? ''} refreshKey={refreshKey} onOpen={onOpen} />
 }
 
 function ShareStatusTarget({ path, refreshKey, onOpen }: ShareStatusProps) {
@@ -66,7 +68,7 @@ function ShareStatusTarget({ path, refreshKey, onOpen }: ShareStatusProps) {
     let alive = true
     // pageShare/publishes 都要 owner;非 owner(参与者页)会 404 → 静默不显示。
     void collab.pageShare(path).then((r) => alive && setShared(!!r.share)).catch(() => alive && setShared(false))
-    void collab.publishes().then((r) => alive && setPub(publishStateFor(path, r.shares))).catch(() => alive && setPub({ kind: 'none' }))
+    void collab.publishes(path).then((r) => alive && setPub(publishStateFor(path, r.shares, r.target))).catch(() => alive && setPub({ kind: 'none' }))
     return () => { alive = false }
   }, [collab, path, refreshKey])
 

@@ -2,15 +2,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const calls = { uninstall: [] as string[], restored: [] as string[] }
-const main = vi.fn(async () => ({ trashId: 'desktop-1' }))
-const api: { uninstallPlugin: (...a: unknown[]) => unknown; trashRestore?: () => unknown } = { uninstallPlugin: (...a: unknown[]) => main(...(a as [])) }
+const main = vi.fn<() => Promise<{ trashId?: string; dirName?: string } | undefined>>(async () => ({ trashId: 'desktop-1' }))
+const api: { uninstallPlugin?: (...a: unknown[]) => unknown; trashRestore?: () => unknown } = { uninstallPlugin: (...a: unknown[]) => main(...(a as [])) }
+const removeFromHost = api.uninstallPlugin
+const cleanup = vi.hoisted(() => ({ prefs: vi.fn(), cloud: vi.fn(), syncOn: vi.fn(() => true) }))
 vi.mock('@amadeus/api', () => ({ amadeus: api }))
 vi.mock('@amadeus/plugins/pluginStore', () => ({
-  dropPluginPrefs: vi.fn(),
+  dropPluginPrefs: cleanup.prefs,
   pluginPrefs: (id: string) => (id === 'demo-suite' ? { 'plugin.demo-suite.k': 'old' } : id === 'market-x' ? { 'plugin.market-x.k': 'store' } : {}),
   pluginVaultFolder: (id: string) => folders[id] ?? null,
 }))
-vi.mock('@amadeus/plugins/pluginDataSync', () => ({ dropPluginCloudData: vi.fn(), pluginDataSyncOn: () => false }))
+vi.mock('@amadeus/plugins/pluginDataSync', () => ({ dropPluginCloudData: cleanup.cloud, pluginDataSyncOn: cleanup.syncOn }))
 vi.mock('../amadeusPlugins', () => ({ reloadPluginsAndAnnounce: vi.fn(async () => {}) }))
 vi.mock('../userSpaces', () => ({ loadUserSpaces: vi.fn() }))
 vi.mock('../services/engine/targets', () => ({ homeTarget: () => ({}) }))
@@ -28,6 +30,8 @@ const plugin = { id: 'bundle', name: 'Bundle', bundle: { dir: 'bundle-dir', engi
 const hooks = { engine: true }
 
 beforeEach(() => {
+  vi.clearAllMocks()
+  api.uninstallPlugin = removeFromHost
   calls.uninstall = []; calls.restored = []
   main.mockClear(); main.mockImplementation(async () => ({ trashId: 'desktop-1' }))
   notes.toast = []; notes.receipts = []
@@ -91,7 +95,7 @@ describe('商店版取代了旧副本(方案 B)', () => {
   })
 
   it('手机(没有回收站)清理旧副本:直接删,设置和工作文件夹都不碰', async () => {
-    main.mockImplementation(async () => undefined as never)
+    main.mockResolvedValueOnce({ dirName: 'demo-suite' })
     const { cleanupSupersededCopy } = await import('./pluginUninstall')
     expect(await cleanupSupersededCopy(store, 'Demo', { keepSettings: false, moveVault: true })).toBe(true)
     expect(main.mock.calls[0]).toEqual(['demo-suite', { keepSettings: true, dir: 'demo-suite' }])
@@ -116,4 +120,28 @@ it('⚠️旧副本和商店那份落在同一个工作文件夹(旧式的 Plugi
   expect(supersededVaultFolder(store)).toBeNull()
   await cleanupSupersededCopy(store, 'Demo', { keepSettings: true, moveVault: true })
   expect(main.mock.calls[0]).toEqual(['demo-suite', { keepSettings: true, dir: 'demo-suite' }])
+})
+
+it('refuses to stage settings or cloud cleanup when the host has no uninstall capability', async () => {
+  delete api.uninstallPlugin
+  const { uninstallForsionPlugin } = await import('./pluginUninstall')
+  expect(await uninstallForsionPlugin(plugin, 'Bundle', { keepSettings: false, moveVault: false }, hooks)).toBe(false)
+  expect(calls.uninstall).toEqual([])
+  expect(cleanup.prefs).not.toHaveBeenCalled()
+  expect(cleanup.cloud).not.toHaveBeenCalled()
+  expect(notes.toast).toHaveLength(1)
+})
+
+it('rolls back staged engine settings and keeps preferences and cloud data until the host confirms uninstall', async () => {
+  main.mockResolvedValueOnce(undefined)
+  const { uninstallForsionPlugin } = await import('./pluginUninstall')
+  expect(await uninstallForsionPlugin(plugin, 'Bundle', { keepSettings: false, moveVault: false }, hooks)).toBe(false)
+  expect(calls.restored).toEqual(['t-mine'])
+  expect(cleanup.prefs).not.toHaveBeenCalled()
+  expect(cleanup.cloud).not.toHaveBeenCalled()
+  expect(notes.toast).toHaveLength(1)
+
+  await expect(uninstallForsionPlugin(plugin, 'Bundle', { keepSettings: false, moveVault: false }, hooks)).resolves.toBe(true)
+  expect(cleanup.prefs).toHaveBeenCalledOnce()
+  expect(cleanup.cloud).toHaveBeenCalledExactlyOnceWith('bundle')
 })

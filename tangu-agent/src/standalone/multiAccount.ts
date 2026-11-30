@@ -48,6 +48,7 @@ import type { StandaloneConfig } from './config.js';
 import { LlmError } from '../core/types.js';
 import { NO_ACCOUNT_FOR_MODEL_CALL, takeModelTicket } from './modelTickets.js';
 import { createAccountBackup, HOST_CONTROL_ENV, type AccountBackup } from './accountBackup.js';
+import { announceReady } from './readyLine.js';
 
 export interface MultiAccountAppOptions {
   localToken: string;            // 宿主口令
@@ -116,7 +117,7 @@ const ROUTE_ALLOWLIST: ReadonlyArray<RouteRule> = [
   { method: 'GET', path: '/agent/log', why: 'local memory brain under this account agents/<slug>/LOG' },
   { quota: true, method: 'POST', path: '/agent/log', why: 'local memory brain under this account agents/<slug>/LOG' },
   // ── 技能 ──
-  { method: 'GET', path: '/agent/skills', why: 'local skills from this account skills/ + packaged / bundle skills (read-only); cloud skills off' },
+  { method: 'GET', path: '/agent/skills', why: 'local skills from this account skills/ + packaged / bundle skills (read-only); cloud skills off; ?sessionId= / ?projectPath= add that project\'s skills only for a session row in this account DB, and the folder must pass accountCwdDenied (services/projectSkillScope.ts)' },
   // ── 会话的工作区文件 / 上传(routes/workspace.ts 的多账号分支:<accountHome>/uploads/<sessionId>/,不碰进程级会话沙箱与云端存储)──
   { method: 'GET', path: '/agent/workspace/list', own: [{ kind: 'sessionRef', query: 'sessionId' }], why: 'lists <accountHome>/uploads/<sessionId> via confinedFs; another account session id answers like an unused id (empty)' },
   { method: 'GET', path: '/agent/workspace/read', own: [{ kind: 'sessionRef', query: 'sessionId' }], why: 'reads inside <accountHome>/uploads/<sessionId> via confinedFs; another account session id answers like an unused id (404)' },
@@ -483,6 +484,7 @@ export async function startMultiAccountServer(opts: {
     const address = server.address();
     const port = address && typeof address === 'object' ? address.port : cfg.port;
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version: opts.version, mode: 'multi-account' });
+    announceReady({ host: cfg.host, port, version: opts.version, mode: 'multi-account' });
     console.log(`[tangu] standalone (multi-account) 已启动 http://${cfg.host}:${port}`);
   });
   let stopping = false;

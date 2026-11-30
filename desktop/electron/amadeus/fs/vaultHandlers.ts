@@ -476,13 +476,14 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   })
 
   // 读改写整段在同篇路径锁内(Codex g3#2):锁外读到的旧全文会把编辑器刚 CAS 写入的新正文整篇盖回去。
-  handle(IPC.setPageFrontmatter, (e, pagePath: string, patch: Record<string, unknown>) =>
+  handle(IPC.setPageFrontmatter, (e, pagePath: string, patch: Record<string, unknown>, strict = false) =>
     withPathLock(pagePath, async () => {
       let raw: string
       try {
         raw = await fs.readFile(vault.absPath(pagePath), 'utf8')
-      } catch {
-        return // 笔记不在(已被删)→ 静默跳过
+      } catch (error) {
+        if (strict) throw error
+        return // 普通调用保留笔记已删除时的静默跳过
       }
       const next = setFmExtraOnSource(raw, patch)
       if (next === raw) return

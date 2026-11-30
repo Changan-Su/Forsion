@@ -216,6 +216,8 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     // 客户端面标识(desktop/2.7.4 等,统计维度,与 app_id 正交)。客户端自报,白名单校验后
     // 随 input 落库(不加列:input 本就是 JSONB,免动 stateStore 接缝);不合法静默丢弃。
     const clientTag = normalizeClientTag(client);
+    const localDesktopBrowser = !remote && /^desktop\//.test(clientTag || '')
+      && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress ?? '');
     // 秘密环境变量(sandbox/runSecretEnv.ts):只在内存、不进 input、不落库;远程来源静默丢弃(不让插件的 run 因此失败)。
     const secretEnv = normalizeSecretEnv(secret_env);
     if (!secretEnv) return res.status(400).json({ detail: 'secret_env must map UPPER_CASE names to strings' });
@@ -284,6 +286,7 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
       input: {
         message, userMessageId, attachments: attachments || [], agentConfig,
         ...(clientTag ? { client: clientTag } : {}),
+        ...(localDesktopBrowser ? { localDesktopBrowser: true } : {}),
         // 远程污点:只由这里(与派生 run 的显式抄写)落进 input,loop / 审批闸据此钳制;请求体里的同名字段不作数。
         ...(remote ? { remote } : {}),
         // 直接来自客户端输入区(审批档据此在审批时现读会话设置,见 agentLoop.approvalModeSessionId)。

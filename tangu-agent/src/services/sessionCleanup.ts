@@ -2,6 +2,7 @@
 import { query, getDbType } from '../core/db.js';
 import { bumpHistoryRevision } from './historyRevision.js';
 import { removeSessionCheckpoints } from './checkpoints.js';
+import { amadeusWorkLifecycle } from './amadeusWorkLifecycle.js';
 
 export type SoloKind = 'agent' | 'engine';
 
@@ -71,4 +72,5 @@ export async function deleteSessionCascade(sid: string): Promise<void> {
   await query(`DELETE FROM chat_sessions WHERE id = ?`, [sid]);
   bumpHistoryRevision(sid); // 在飞的后台摘要落库前会复核版本 → 丢弃
   await removeSessionCheckpoints(sid); // 代码快照跟着走,否则 home 无界增长
+  void amadeusWorkLifecycle()?.sweepResidues(sid).catch(() => {});
 }

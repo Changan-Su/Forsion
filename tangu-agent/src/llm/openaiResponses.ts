@@ -224,6 +224,8 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   let finishReason: string | undefined;
   let terminal = false;
   let filtered = false;
+  const hasRefusal = (item: any): boolean =>
+    item?.type === 'refusal' || (Array.isArray(item?.content) && item.content.some((part: any) => part?.type === 'refusal'));
   let incomplete = false; // response.incomplete(max_output_tokens 等):输出被截断,工具参数不可信
   // cached_tokens / reasoning_tokens 都不预置 0:上游没报时必须保持 undefined(报 0 = 真没命中/真没思考,
   // 是两回事)。预置 0 会让「上游压根没这个字段」在下游报表里长得和「明确报了 0」一模一样。
@@ -265,6 +267,11 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         continue;
       }
       const type: string = ev.type || '';
+      if (type === 'response.refusal.delta' || type === 'response.refusal.done' ||
+          ((type === 'response.content_part.added' || type === 'response.content_part.done') && hasRefusal(ev.part))) {
+        filtered = true;
+        guard.progress();
+      }
       if (type === 'response.output_text.delta') {
         if (typeof ev.delta === 'string') {
           if (ev.delta) guard.progress();
@@ -294,6 +301,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
           onReasoning?.(ev.delta);
         }
       } else if (type === 'response.output_item.done' && ev.item && typeof ev.item === 'object') {
+        if (hasRefusal(ev.item)) filtered = true;
         // Some Codex batches deliver complete arguments only in the final item. Treat it as
         // authoritative; otherwise real parallel calls execute as {} despite correct history.
         if (ev.item.type === 'function_call') {
@@ -321,6 +329,7 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
         outputItems.push({ __idx: typeof ev.output_index === 'number' ? ev.output_index : outputItems.length, item: ev.item });
       } else if (type === 'response.completed' || type === 'response.incomplete') {
         terminal = true;
+        if (Array.isArray(ev.response?.output) && ev.response.output.some(hasRefusal)) filtered = true;
         // incomplete=响应被截断(常见 max_output_tokens;其他原因的半截参数同样不可信)
         // → 归一化为 finishReason:'length',让 agentLoop 的截断硬化把工具调用全部置错不执行。
         //   content_filter 例外,单独报(见下):它也不执行工具,但不续写。
@@ -366,5 +375,5 @@ async function runOpenAiResponsesStream(opts: StreamOpts, guard: StreamIdleGuard
   if (usage.completion_tokens === 0 && content) usage.completion_tokens = Math.ceil(content.length / 4);
 
   const orderedItems = outputItems.sort((a, b) => a.__idx - b.__idx).map((o) => o.item);
-  return { content, reasoning, toolCalls, usage, finishReason, ...(!terminal ? { streamEndedEarly: true } : {}), ...(incomplete || !orderedItems.length ? {} : { outputItems: orderedItems }) };
+  return { content, reasoning, toolCalls, usage, finishReason, ...(!terminal ? { streamEndedEarly: true } : {}), ...(filtered || incomplete || !orderedItems.length ? {} : { outputItems: orderedItems }) };
 }

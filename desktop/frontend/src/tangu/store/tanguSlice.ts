@@ -393,7 +393,7 @@ export function pushToolSeg(segs: MsgSeg[] | undefined, id: string): MsgSeg[] {
  * 用持久化工具锚点重建消息顺序。所有调用都必须有合法、单调的偏移；否则整条回退旧渲染，
  * 避免把混合版本消息的工具或 Sketch 猜到错误段落里。
  */
-export function segmentsFromHistory(content: string, events: ToolEvent[] | undefined): MsgSeg[] | undefined {
+export function segmentsFromHistory(content: string, events: Pick<ToolEvent, 'id' | 'contentOffset'>[] | undefined): MsgSeg[] | undefined {
   if (!events?.length || events.some((ev) => !Number.isInteger(ev.contentOffset))) return undefined
   let cursor = 0
   let segs: MsgSeg[] = []
@@ -408,21 +408,43 @@ export function segmentsFromHistory(content: string, events: ToolEvent[] | undef
   return segs
 }
 
-/**
- * done 时把直播顺序段收敛成「重开会话看到的样子」:引擎随 done 带 toolOffsets(同 ui_content_offset),按终稿走同一个
- * segmentsFromHistory。直播段是逐 token 拼的 —— 引擎事后丢掉的正文(末轮手写成 DSML 的工具调用、文本兜底剔掉的标记)
- * 会一直挂着,收尾才追加的停止说明/耗尽提示又不在段里(09-15 用户截图)。
- * 去空白后正文与工具序列没出入 → undefined(正常 run 保留直播段,不白白重渲染);旧引擎无锚点 / 锚点不合法 → undefined。
- */
-export function settleSegments(content: string, live: MsgSeg[] | undefined, events: ToolEvent[] | undefined, toolOffsets: unknown): MsgSeg[] | undefined {
+function terminalSegments(content: string, events: ToolEvent[] | undefined, toolOffsets: unknown): MsgSeg[] | undefined {
   if (!Array.isArray(toolOffsets)) return undefined
   const at = new Map<unknown, unknown>(toolOffsets.map((o: any) => [o?.id, o?.offset]))
   // 只排落库的调用:流出了参数却没执行的调用(末轮被丢弃),重载后同样没有卡片。
   const anchored = (events || []).filter((ev) => at.has(ev.id)).map((ev) => ({ ...ev, contentOffset: at.get(ev.id) as number }))
-  const next = anchored.length ? segmentsFromHistory(content, anchored) : pushTextSeg([], content)
+  return anchored.length ? segmentsFromHistory(content, anchored) : pushTextSeg([], content)
+}
+
+/**
+ * done 时用终稿和 toolOffsets 重排顺序段,与重开会话一致。旧引擎无锚点或锚点无效时保留直播段。
+ * 去空白后正文与工具序列没出入时也保留直播段,避免重渲染。
+ */
+export function settleSegments(content: string, live: MsgSeg[] | undefined, events: ToolEvent[] | undefined, toolOffsets: unknown): MsgSeg[] | undefined {
+  const next = terminalSegments(content, events, toolOffsets)
   // 工具 id 前缀空格作分隔:正文已去掉全部空白,不会与之混淆;连续/被空白段隔开的工具块签名相同。
   const sig = (segs: MsgSeg[] | undefined) => (segs || []).map((s) => (s.t === 'text' ? s.text.replace(/\s+/g, '') : s.ids.map((id) => ` ${id}`).join(''))).join('')
   return next && sig(next) !== sig(live) ? next : undefined
+}
+
+function settleErrorText(m: Pick<UiMessage, 'content' | 'segments' | 'toolEvents'>, terminal: { content?: unknown; toolOffsets?: unknown }): Pick<UiMessage, 'content' | 'segments'> {
+  const { content: finalText, toolOffsets } = terminal
+  if (typeof finalText !== 'string' || (!finalText && !Array.isArray(toolOffsets))) {
+    return { content: m.content, segments: m.segments }
+  }
+  const content = capContent(finalText)
+  const settled = terminalSegments(content, m.toolEvents, toolOffsets)
+  if (settled) return { content, segments: settled }
+  const live = m.segments || []
+  if (live.map(s => s.t === 'text' ? s.text : '').join('') === content) return { content, segments: m.segments }
+  // Older terminal events do not carry persisted offsets. Keep the tool anchors already shown.
+  let offset = 0
+  const anchors: Pick<ToolEvent, 'id' | 'contentOffset'>[] = []
+  for (const seg of live) {
+    if (seg.t === 'text') offset += seg.text.length
+    else for (const id of seg.ids) anchors.push({ id, contentOffset: Math.min(offset, content.length) })
+  }
+  return { content, segments: segmentsFromHistory(content, anchors) ?? pushTextSeg(undefined, content) }
 }
 
 // 非响应式跨事件状态(App.tsx 的 useRef Map/Set)。
@@ -2235,7 +2257,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           m.compaction?.runId === runId && m.compaction.status === 'running'
             ? { ...m, content: get().tr(aborted ? 'ctx.compaction.aborted' : 'ctx.compaction.failed'), compaction: { ...m.compaction, status: aborted ? 'aborted' as const : 'failed' as const, skippable: false } } : m) } }))
         patchMessage(sessionId, assistantId, (m) => ({
-          ...m, content: pl.content || m.content, live: undefined, ...endThink(m),
+          ...m, ...settleErrorText(m, pl), live: undefined, ...endThink(m),
           status: aborted ? ('stopped' as const) : ('error' as const),
           error: quiet ? interruptedRunError(interrupted) : aborted ? undefined : (pl.error || 'error'),
           // 引擎给失败归的类(限流 / 额度 / 登录 / 网络 / 上下文 / 其他):按它出文案,原文收进「看原文」。旧引擎不带 → 按原文认

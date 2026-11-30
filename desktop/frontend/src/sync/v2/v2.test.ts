@@ -1,13 +1,16 @@
 // 智库同步第 2 步 U 包的纯函数:两层回复的拆法、v2 feed 与旧条目 feed 的去重、范围计算、模式判定、入口状态、错误码文案。
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { composeVaultSync } from '../../../../shared/vaultSync'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, normalizeReply } from './client'
 import { isPlaceholderReview, v2Feed, v2Roots } from './feed'
 import { isDesktopExtendOff, isLegacySync, modeFrom, modeFromStatus, setSyncMode, useSyncMode } from './mode'
 import { parseSyncFocus } from './openSyncSettings'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, topLevelEntries } from './scope'
 import { entrySyncState } from './entries'
-import { syncErrorText } from './errors'
+import { K4_CODES, syncErrorText } from './errors'
 import { feedsOf } from '../vaultSyncStore'
+import { syncNow } from '../vaultSyncActions'
+import type { AmadeusSyncStatus } from '../../types'
 import { CREATE_CANDIDATE, VAULT_SYNC_CHANNELS as CH, type BindingScope, type VaultSyncStatus } from './types'
 import { translate } from '../../i18n'
 
@@ -19,6 +22,10 @@ const binding = (over: Partial<SB> = {}): SB => ({
   scope: { mode: 'all' },
   status: { phase: 'idle', lastSyncAt: 1, pendingChanges: 0, held: 0, deletesPending: 0, failures: 0 },
   ...over,
+})
+const legacyStatus = (binding: string): AmadeusSyncStatus => ({
+  binding, enabled: true, state: 'idle', lastSyncAt: 1, pending: 0, conflicts: 0, skipped: [],
+  error: null, pendingDeletions: 0, held: [],
 })
 
 describe('normalizeReply(两层信封)', () => {
@@ -82,6 +89,46 @@ describe('v2 feed', () => {
       v2: { mode: 'full', bindings: [binding()] },
     })
     expect(feeds.map((f) => f.id)).toEqual(['vault:b1'])
+  })
+
+  it.each([
+    {
+      name: 'a paused Windows binding and its old entry', bindingRoot: 'C:/Work/Notes', currentRoot: 'C:/Work/Notes',
+      oldRoot: 'C:\\Work\\Notes', reportedRoot: 'C:\\Work\\Notes',
+    },
+    {
+      name: 'a paused UNC binding reported by the old engine in another spelling', bindingRoot: '//server/share/Notes', currentRoot: '//server/share/Notes',
+      oldRoot: '//server/share\\Notes', reportedRoot: '\\\\server\\share\\Notes',
+    },
+    {
+      name: 'a paused POSIX binding spelled with different case and Unicode normalization',
+      bindingRoot: '/Users/me/Caf\u00e9/Notes', currentRoot: '/users/me/cafe\u0301/notes/',
+      oldRoot: '/users/me/caf\u00e9/notes', reportedRoot: '/users/me/cafe\u0301/notes',
+    },
+  ])('does not dispatch sync for $name', async ({ bindingRoot, currentRoot, oldRoot, reportedRoot }) => {
+    const v2 = binding({ root: bindingRoot, status: { ...binding().status, phase: 'paused' } })
+    const feeds = feedsOf({
+      legacy: { ['legacy:entry:' + reportedRoot]: legacyStatus(reportedRoot) },
+      content: null, remote: null, pinnedRoot: null,
+      entryVaults: [{ vaultRoot: oldRoot, cloudName: 'Notes', entries: [{ path: 'A.md', kind: 'page' }] }],
+      v2: { mode: 'full', bindings: [v2] },
+    })
+    const view = composeVaultSync(feeds, { root: currentRoot, side: 'local' }, 10_000)
+    const legacyRun = vi.fn(async () => {})
+    const cloudInvoke = vi.fn(async (_channel: string) => ({ ok: false, error: 'unavailable' }))
+    vi.useFakeTimers()
+    vi.stubGlobal('window', { amadeusSync: { syncNow: legacyRun }, tangu: { cloudInvoke } })
+    try {
+      await syncNow(view.feeds)
+      expect(cloudInvoke.mock.calls.some(([channel]) => channel === CH.run)).toBe(false)
+      expect(legacyRun).not.toHaveBeenCalled()
+      expect(view.state).toBe('paused')
+      expect(view.feeds.map((feed) => feed.id)).toEqual(['vault:b1'])
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
   })
 })
 
@@ -147,6 +194,12 @@ describe('入口与落点', () => {
 describe('Codex 评审返修(第 2 步 U)', () => {
   const W = (p: string) => ({ path: p, kind: 'folder' as const })
   const P = (p: string) => ({ path: p, kind: 'page' as const })
+  it('rebases only the exclusion edits when the vault changed to selected items', () => {
+    const base: BindingScope = { mode: 'all', ignore: ['.obsidian'] }
+    const next: BindingScope = { mode: 'all', ignore: [] }
+    const fresh: BindingScope = { mode: 'some', items: [{ path: 'Papers', kind: 'folder' }], ignore: ['.obsidian', 'Private'] }
+    expect(rebaseScope(base, next, fresh)).toEqual({ ...fresh, ignore: ['Private'] })
+  })
   it('rebaseScope:过期重来按差量套到引擎此刻的范围,别处去掉的不加回、别处加的不抹掉(P1-1)', () => {
     const base: BindingScope = { mode: 'some', items: [P('A.md'), P('B.md')] }
     const next = mergeScope(base, [P('C.md')])
@@ -187,6 +240,62 @@ describe('Codex 评审返修(第 2 步 U)', () => {
     expect(syncErrorText('takeover_in_progress', t)).toBe(t('ssync.err.takeoverBusy'))
     expect(syncErrorText('Error: binding_not_found', t)).toBe(t('ssync.err.bindingGone'))
   })
+  it('接手旧网盘同步(D)封着的那几种,每种(归档前 / 后 × 撞目录 / 撞库 / 同库另一条 × 有没有库名)都有文案', () => {
+    for (const stage of ['held', 'archived']) for (const kind of ['InUse', 'Primary', 'Nested']) for (const anon of kind === 'Nested' ? [''] : ['', 'Anon']) {
+      const key = `ssync.dhold.${stage}${kind}${anon}`
+      expect(t(key, { name: '归档' })).not.toBe(key)
+    }
+    expect(t('ssync.dhold.openOld')).not.toBe('ssync.dhold.openOld')
+  })
+  it('远端目录被别的库占着(E-17):value 里的失败带着 inUseBy 留下来;文案写出库名,和同一个库的 remote_dir_nested 分开', () => {
+    const r = normalizeReply(CH.preview, { ok: true, value: { ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: '归档' } } })
+    expect(r).toEqual({ ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: '归档' } })
+    expect(normalizeReply(CH.setEnabled, { ok: true, value: { ok: false, error: 'remote_dir_in_use', inUseBy: { name: 7 } } })).toEqual({ ok: false, error: 'remote_dir_in_use' })
+    const named = syncErrorText('remote_dir_in_use', t, '研究笔记', { name: '归档' })
+    expect(named).toBe(t('ssync.err.remoteDirInUse', { name: '归档' }))
+    expect(named).toContain('归档')
+    expect(syncErrorText('remote_dir_in_use', t)).toBe(t('ssync.err.remoteDirInUseAnon'))
+    expect(syncErrorText('remote_dir_nested', t)).not.toBe(syncErrorText('remote_dir_in_use', t))
+  })
+  it('E-19:原来的网盘同步占着(bindingId null + source remotesync)留下来,外层失败也留;文案按旧同步说,读不出时不带库名', () => {
+    const legacy = { bindingId: null, name: '归档', source: 'remotesync' }
+    expect(normalizeReply(CH.apply, { ok: true, value: { ok: false, error: 'remote_dir_in_use', inUseBy: legacy } })).toEqual({ ok: false, error: 'remote_dir_in_use', inUseBy: legacy })
+    expect(normalizeReply(CH.preview, { ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: '研究笔记' } })).toEqual({ ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 'b2', name: '研究笔记' } })
+    expect(normalizeReply(CH.setEnabled, { ok: true, value: { ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: 3, name: '', source: 'x' } } })).toEqual({ ok: false, error: 'remote_dir_in_use', inUseBy: { bindingId: null, name: '' } })
+    expect(syncErrorText('remote_dir_in_use', t, '研究笔记', legacy)).toBe(t('ssync.err.legacyInUse', { name: '归档' }))
+    expect(syncErrorText('remote_dir_in_use', t, '研究笔记', { ...legacy, name: '' })).toBe(t('ssync.err.legacyInUseAnon'))
+    // 占着的是接手建的那条:不叫人去停它
+    const tk = syncErrorText('remote_dir_in_use', t, '研究笔记', { name: '归档', takeover: true })
+    expect(tk).toBe(t('ssync.err.remoteDirInUseTakeover', { name: '归档' }))
+    expect(tk).not.toContain('停止同步')
+    // 退回的拒绝码(契约 H-14)
+    for (const [code, key] of [['takeover_round_running', 'ssync.err.takeoverRoundRunning'], ['nothing_to_revert', 'ssync.err.nothingToRevert'], ['legacy_config_unreadable', 'ssync.err.legacyConfigUnreadable'], ['legacy_root_unavailable', 'ssync.err.legacyRootUnavailable'], ['takeover_finished', 'ssync.err.takeoverFinished'], ['legacy_config_changed', 'ssync.err.legacyConfigChanged']] as const) {
+      expect(syncErrorText(`Error invoking remote method 'vaultsync:takeoverRevert': Error: ${code}`, t)).toBe(t(key))
+      expect(t(key)).not.toBe(key)
+    }
+    for (const k of ['ssync.reason.remote_dir_in_use_legacy', 'ssync.note.overlapsLegacyAnon']) expect(t(k)).not.toBe(k)
+    for (const k of ['ssync.reason.remote_dir_in_use_takeover', 'ssync.note.overlapsLegacy', 'ssync.dhold.heldInUseTakeover', 'ssync.dhold.heldPrimaryTakeover', 'ssync.dhold.archivedInUseTakeover', 'ssync.dhold.archivedPrimaryTakeover']) {
+      expect(t(k, { name: '归档' })).not.toBe(k)
+      expect(t(k, { name: '归档' })).not.toContain('停止同步')
+    }
+  })
+  it('换去处(含蓬洲云 ↔ 网盘 / 文件夹,E-16 附)的拒绝码各有一句人话,不落到「没做成」', () => {
+    const generic = (c: string) => t('ssync.err.generic', { error: c })
+    for (const [code, key] of [
+      ['not_signed_in', 'ssync.err.signedOut'], ['compat_mode', 'ssync.err.compatMode'],
+      ['move_in_progress', 'ssync.err.moveBusy'], ['retarget_in_progress', 'ssync.err.retargetBusy'],
+      ['unbind_in_progress', 'ssync.err.unbindBusy'], ['unbinding_in_progress', 'ssync.err.unbindBusy'],
+      ['takeover_in_progress', 'ssync.err.takeoverBusy'], ['binding_not_active', 'ssync.err.notActive'],
+      ['first_round_in_progress', 'ssync.err.firstRound'], ['backup_remote_only', 'ssync.err.backupRemoteOnly'],
+      ['already_local', 'ssync.err.alreadyLocal'], ['mirror_root', 'ssync.err.overlap'],
+      ['target-kind-unsupported', 'ssync.targetErr.target-kind-unsupported'],
+    ] as const) {
+      const text = syncErrorText(`Error invoking remote method 'vaultsync:preview': Error: ${code}`, t)
+      expect(text).toBe(t(key))
+      expect(text).not.toBe(generic(code))
+      expect(text).not.toBe(key) // 字典里有这个键
+    }
+  })
 })
 
 describe('旧流程照旧的模式(网页 / 手机没有 v2 通道 = off,旧流程是唯一那套)', () => {
@@ -214,5 +323,59 @@ describe('status 在兼容模式下不带原因:用 get 补(台架 probe-states 
     expect((await modeFromStatus(st)).mode).toBe('unreadable')
     expect((await modeFromStatus({ ok: true, value: { mode: 'compat', compatReason: 'content-sync-active' } as never })).mode).toBe('legacy')
     expect((await modeFromStatus({ ok: true, value: { mode: 'full' } })).mode).toBe('full')
+  })
+})
+
+describe('云端删库(Extend #146)与 E-21(Extend #148)', () => {
+  it('legacy_remote_same_root:value 里和外层的 uncovered 都留下来,形状不对就不带', () => {
+    const holder = { bindingId: null, name: '研究笔记', source: 'remotesync' }
+    expect(normalizeReply(CH.preview, { ok: true, value: { ok: false, error: 'legacy_remote_same_root', inUseBy: holder, uncovered: ['Work/', 'Plan.md'] } }))
+      .toEqual({ ok: false, error: 'legacy_remote_same_root', inUseBy: holder, uncovered: ['Work/', 'Plan.md'] })
+    expect(normalizeReply(CH.apply, { ok: false, error: 'legacy_remote_same_root', inUseBy: { ...holder, name: '' }, uncovered: 'all' }))
+      .toEqual({ ok: false, error: 'legacy_remote_same_root', inUseBy: { ...holder, name: '' }, uncovered: 'all' })
+    expect(normalizeReply(CH.setEnabled, { ok: true, value: { ok: false, error: 'legacy_remote_same_root', uncovered: ['a', 3] } }))
+      .toEqual({ ok: false, error: 'legacy_remote_same_root' })
+  })
+  it('legacy_remote_same_root 的文案:有名字写名字、列出没盖住的(超过 3 项收起)、读不出不带名字;三个出口都在', () => {
+    const named = syncErrorText('legacy_remote_same_root', t, 'A', { name: '研究笔记', source: 'remotesync', uncovered: ['Work/', 'Plan.md'] })
+    expect(named).toContain('研究笔记')
+    expect(named).toContain('Work/')
+    expect(named).toContain(t('ssync.err.legacySameRoot.exits'))
+    const many = syncErrorText('legacy_remote_same_root', t, 'A', { name: 'A', uncovered: ['a', 'b', 'c', 'd', 'e'] })
+    expect(many).toContain(t('ssync.err.legacySameRoot.more', { items: ['a', 'b', 'c'].join(t('ssync.err.legacySameRoot.sep')), n: 5 }))
+    expect(many).not.toContain('d')
+    const anon = syncErrorText('legacy_remote_same_root', t, 'A', { name: '', uncovered: 'all' })
+    expect(anon).toBe(t('ssync.err.legacySameRoot.whoAnon') + t('ssync.err.legacySameRoot.all') + t('ssync.err.legacySameRoot.exits'))
+    // create / download 只回码:不带 inUseBy 也说得通
+    expect(syncErrorText('legacy_remote_same_root', t)).toBe(anon)
+  })
+  it('另外四个准入码与 vault_deleted 各有一句,不落进通用失败', () => {
+    const generic = syncErrorText('__nope__', t)
+    for (const [code, key] of [
+      ['folder_target_nested', 'ssync.err.folderTargetNested'], ['content_sync_active', 'ssync.err.contentSyncActive'],
+      ['sync_targets_unreadable', 'ssync.err.targetsUnreadable'], ['vault_list_unreadable', 'ssync.err.vaultListUnreadable'],
+      ['vault_deleted', 'ssync.err.vaultDeleted'],
+    ] as const) {
+      expect(syncErrorText(code, t)).toBe(t(key))
+      expect(syncErrorText(code, t)).not.toBe(generic)
+      expect(t(key)).not.toBe(key)
+    }
+    // folder_target_nested 不再说成「两个库套在一起」
+    expect(syncErrorText('folder_target_nested', t)).not.toBe(t('ssync.err.overlap'))
+  })
+  it('K4 码表带上 E-21 的五个码(K4 被拒时才回读「原来那条已停」),别的码不算', () => {
+    for (const code of ['legacy_remote_same_root', 'folder_target_nested', 'content_sync_active', 'sync_targets_unreadable', 'vault_list_unreadable', 'remote_dir_in_use']) {
+      expect(K4_CODES.test(code)).toBe(true)
+      expect(K4_CODES.test(`Error: ${code}`)).toBe(true)
+    }
+    for (const code of ['vault_deleted', 'stale', 'preview_required', 'signed_out']) expect(K4_CODES.test(code)).toBe(false)
+  })
+  it('cloud_deleted 的几种说法中英文都在', () => {
+    for (const k of ['plain', 'auto', 'manual', 'until', 'purging', 'purged', 'reverted']) {
+      expect(t(`ssync.reason.cloud_deleted.${k}`, { date: '2026-12-28' })).not.toBe(`ssync.reason.cloud_deleted.${k}`)
+    }
+    expect(t('ssync.act.openPenzor')).not.toBe('ssync.act.openPenzor')
+    expect(t('ssync.act.reupload')).not.toBe('ssync.act.reupload')
+    expect(t('ssync.act.backToLegacy', { name: 'Lab' })).toContain('Lab')
   })
 })

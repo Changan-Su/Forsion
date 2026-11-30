@@ -735,6 +735,12 @@ off?.()
 
 插件在 manifest 里写 `"syncData": true`，它用 `ctx.saveData` 存的数据就会随 Forsion 账号同步到你的其他电脑和手机。没登录或断网时照旧只存在这台设备上，联网后再补传。两台设备都改过时，保留较晚的那次。插件详情页里有「跨设备同步插件数据」开关，可以在某台设备上单独关掉。用户卸载时没勾「保留设置」，云端那份会一起清掉；从回收站恢复后本机这份会重新传上去，别的设备还装着时也会把它的那份传回来。网页版暂不同步。接口细节见插件开发技能「编辑器」一节里 `loadData/saveData` 那几条。
 
+## 在线打开的智库
+
+- `ctx.app.vaultKind ?? 'local'` 表示本窗口实际打开的是本机智库（`local`）还是在线智库（`online`）。旧宿主可能省略这个字段。
+- `ctx.app.vaultRoot?.()` 在没有打开智库时回 `null`。本机智库回绝对路径，默认和独立的在线智库回 `cloud://<vaultId>`，原位置智库回 `cloud://<vaultId>/<libraryId>`。在线根是标识。库内读写继续传库相对路径，需要真实路径时调用 `ctx.app.hostPath?.(path)`，在线时它回 `null`。
+- 桌面的在线智库仍可使用 `ctx.storage.vault()`，数据留在这台电脑上。在线时这一层的 `hostPath()` 回 `null`，应用层的路径按现有引擎能力提供。两个层的 `importFromVault()` 都会拒绝并返回错误 `Plugin storage import needs a local vault`。保留迁移的待处理状态，等本机智库打开后再重试。
+
 ## 插件数据文件夹 `ctx.storage`（2026-11-26 起）
 
 以前插件只有 `ctx.loadData` / `saveData` 那一份 JSON，要存图片、草稿、缓存、索引的插件只能写进用户智库的 `Plugins/<插件 ID>/`：库越来越臃肿，这些东西还跟着笔记一起同步。现在每个插件有一个**库外的插件数据文件夹** `ctx.storage`，文本、二进制都能存，多大都行。技能里同一份说明在 `references/plugin-storage.md`。
@@ -820,7 +826,7 @@ if (v) {
 
 - `from` 必须在你的工作文件夹、`Plugins/<插件 ID>` 或 `Plugins/<显示名>`（2026-10-21 以前的缺省目录）里面，别处一律 reject。
 - 只复制、不挪：每个文件都和原件核对过。同一个 `id` 第二次调回 `already-done`；完成记录读不出来、或内容认不得，会 reject，别当成「还没复制过」。
-- 跟应用走的数据调 `ctx.storage.importFromVault`，跟库走的调 `vault()` 那一层的；两者都要有打开的库。
+- 跟应用走的数据调 `ctx.storage.importFromVault`，跟库走的调 `vault()` 那一层的；两者都要有打开的本机智库。
 - 复制完别自己删库里的原件，告诉用户可以删。
 - 这和 `ctx.app.migrateWorkFolder` 是两件事：那个是把**笔记**从旧文件夹搬进新的英文 ID 工作文件夹。
 

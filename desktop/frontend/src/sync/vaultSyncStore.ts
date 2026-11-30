@@ -12,7 +12,7 @@
  */
 import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
-import { composeVaultSync, type SyncFeedReport, type VaultSyncView } from '../../../shared/vaultSync'
+import { composeVaultSync, sameVaultRoot, type SyncFeedReport, type VaultSyncView } from '../../../shared/vaultSync'
 import { ensureEntrySyncSubscribed, useEntrySync } from '../stores/entrySyncStore'
 import type { AmadeusEntrySyncVault, AmadeusSyncStatus, RemoteSyncState } from '../types'
 import { amadeus } from '@amadeus/api'
@@ -50,15 +50,29 @@ export function feedsOf(raw: Pick<VaultSyncRaw, 'legacy' | 'entryVaults' | 'cont
   const statuses = Object.values(raw.legacy)
   const hasOwn = statuses.some((s) => typeof s.ownPendingDeletions === 'number')
   // v2 接手了的根:旧条目同步不再为它起来(契约 §3.8 A0),注册表里留着的那条不再算 —— 否则它的「同步开着」会盖过 v2 的「已同步」
-  const taken = v2Roots(raw.v2 ?? null)
+  const taken = [...v2Roots(raw.v2 ?? null)]
+  const isTaken = (root: string) => taken.some((v) => sameVaultRoot(v, root))
+  const takenEntries = new Set<AmadeusEntrySyncVault>()
+  const reportedEntries = new Map<AmadeusEntrySyncVault, AmadeusSyncStatus>()
   for (const s of statuses) {
-    // 注册表里已经没有的条目同步(关掉了):它最后那条状态不再算
-    if (s.binding && !raw.entryVaults.some((v) => v.vaultRoot === s.binding)) continue
-    if (s.binding && taken.has(s.binding)) continue
-    out.push(legacyFeed(s, { entryVaults: raw.entryVaults, carriesTotalDeletions: !hasOwn && legacyFeedId(s) === 'legacy:mirror' }))
+    if (!s.binding) {
+      out.push(legacyFeed(s, { carriesTotalDeletions: !hasOwn && legacyFeedId(s) === 'legacy:mirror' }))
+      continue
+    }
+    const entry = raw.entryVaults.find((v) => v.vaultRoot === s.binding) ??
+      raw.entryVaults.find((v) => sameVaultRoot(v.vaultRoot, s.binding))
+    if (!entry) continue
+    // An engine's explicit UNC spelling can establish ownership when the registry spelling is ambiguous.
+    if (isTaken(s.binding)) takenEntries.add(entry)
+    if (!reportedEntries.has(entry) || entry.vaultRoot === s.binding) reportedEntries.set(entry, s)
   }
   const mirror = raw.legacy['legacy:mirror'] ?? null
-  for (const v of raw.entryVaults) if (!raw.legacy[`legacy:entry:${v.vaultRoot}`] && v.entries.length && !taken.has(v.vaultRoot)) out.push(assumedEntryFeed(v, mirror))
+  for (const entry of raw.entryVaults) {
+    if (takenEntries.has(entry) || isTaken(entry.vaultRoot)) continue
+    const reported = reportedEntries.get(entry)
+    if (reported) out.push(legacyFeed(reported, { entry, carriesTotalDeletions: false }))
+    else if (entry.entries.length) out.push(assumedEntryFeed(entry, mirror))
+  }
   out.push(...v2Feeds(raw.v2 ?? null))
   if (raw.content) out.push(...contentFeeds(raw.content, { pinnedRoot: raw.pinnedRoot, signedIn: raw.content.session !== false }))
   else if (raw.contentAssumed) out.push(assumedContentFeed(raw.pinnedRoot))
@@ -223,6 +237,23 @@ async function pullRemote(): Promise<void> {
   if (st) set({ remote: { config: st.config, running: st.running, lastReport: st.lastReport, progress: st.progress, root: st.root, rootError: st.rootError } })
 }
 
+/** 主窗 = 没有 ?window= 参数(同 services/syncSetup.ts)。windowKind() 会把 standalone 之类它不认识的值也算成 main。 */
+const isMainWindow = (): boolean => { try { return !new URLSearchParams(location.search).get('window') } catch { return false } }
+
+/** vaultsync:run 这条通道:missing = 老 Extend / Extend 不在(preload 的 cloud:present 开窗前就定了,这扇窗的一辈子不变),不再发。 */
+let focusRunChannel: 'unknown' | 'missing' = 'unknown'
+
+/** 主窗切回前台:告诉 Extend(vaultsync:run {reason:'focus'}),跑不跑一轮、重不重取云端库清单、节流(隔 1 分钟)都由 Extend 定
+ *  (契约 step34 E3L-2)。只主窗发(独立窗 / 浮窗 / Mini 不发);不看界面模式(Codex P2:模式还没问出来、或兼容模式时照样发,
+ *  兼容模式下 Extend 自己回 compat_mode)。只看通道在不在:第一次回「通道不在」就记住、以后不发。结果不看、不记日志。
+ *  宿主主进程那边不另发(两处只发一处)。 */
+export function kickVaultSyncOnFocus(): void {
+  if (!isMainWindow() || focusRunChannel === 'missing') return
+  void vaultSync.run(undefined, 'focus').then((r) => { // call() 不会抛:通道不在 / 调用失败都回 { ok:false }
+    if (!r.ok && (r.error === CHANNEL_MISSING || r.error === EXTEND_UNAVAILABLE)) focusRunChannel = 'missing'
+  })
+}
+
 /** 幂等:第一个用到状态源的组件挂载时调一次。 */
 export function ensureVaultSyncSubscribed(): void {
   if (subscribed || typeof window === 'undefined') return
@@ -250,5 +281,5 @@ export function ensureVaultSyncSubscribed(): void {
   } catch { /* 桥不全 */ }
   setInterval(() => set({ now: Date.now() }), 30_000)
   setInterval(() => { void pullVaults(); void pullRemote() }, 60_000)
-  if (typeof window.addEventListener === 'function') window.addEventListener('focus', () => { void pullVaults(); void pollContent(); void pullRemote() })
+  if (typeof window.addEventListener === 'function') window.addEventListener('focus', () => { void pullVaults(); void pollContent(); void pullRemote(); kickVaultSyncOnFocus() })
 }

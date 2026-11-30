@@ -9,7 +9,8 @@
  * （见 services/approvals.ts）；本文件只管「真去做」，不含审批逻辑。
  */
 import { noteDetailFileRead } from '../services/memoryUsage.js';
-import { spawnHostShell, hostSandboxEnabled, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { spawnHostShell, hostSandboxEnabled, isCutoverCommand, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { VaultCutoverWriteError, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
 import { redactRunSecrets, runSecretRedactor } from '../sandbox/runSecretEnv.js';
 import { RemoteShellProtectionError, remoteShellNotes } from '../sandbox/remoteShellSeatbelt.js';
 import { fromShellPath, hostShell, hostShellName, hostShellQuoting } from './hostShell.js';
@@ -26,6 +27,7 @@ import type { ToolProvider } from './toolRegistry.js';
 import { checkReadPath, checkWritePath } from './fsPolicy.js';
 import { standInOf, standInSearchDenied } from '../services/accessDomain.js';
 import { citeHitFor, citeHowFor, citeRefFor, docxText, grepPages, pageFilter, pagesOf, renderPages, type DocPage } from './documentPages.js';
+import { readBetterPdfAnnotations } from './betterPdfAnnotations.js';
 import { amadeusVaultPath } from './builtin/amadeus.js';
 import { contentFingerprint, noteAgentWrite, noteRead, readFingerprint } from './readState.js';
 import { pageInstructionsForFile } from '../services/pageInstructions.js';
@@ -57,14 +59,6 @@ const READ_DOC_MAX_BYTES = 50 * 1024 * 1024; // ponytail: 文本型 PDF 足够;�
 const READ_DOC_MAX_PAGES = 5000;
 
 /** vault 根(配置缺失/损坏时 null —— 引用锚点退回文件名,绝不让 read_document 因此失败)。 */
-function vaultRootOrNull(): string | null {
-  try {
-    return amadeusVaultPath() || null;
-  } catch {
-    return null;
-  }
-}
-
 /** 上一次 read_document 的解析结果（键=路径+mtime+size+ino+ocr）。定位→读页是两趟调用，别重解析整本书。
  *  plainText = 没走 LibreOffice 的 docx 纯文本兜底（整篇算一页，没有排版页）。 */
 let docMemo: { key: string; pages: DocPage[]; plainText?: boolean } | null = null;
@@ -181,7 +175,7 @@ function runBash(
   timeoutMs = BASH_TIMEOUT_MS,
   ctx?: ToolContext,
   handoff?: ToolContext['steerHandoff'],
-): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess }> {
+): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess; cutover?: boolean }> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: true }); return; }
     // detached:true → 子进程自成进程组(pgid=child.pid);超时/中止时杀「整组」,连带它 fork 出的孙进程
@@ -192,7 +186,7 @@ function runBash(
       child = spawnHostShell(ctx || { cwd }, command, { runSecrets: true });
     } catch (e: any) {
       // 远程写保护起不来(P1 · G5):命令没跑,按工具错误回给模型(失败即关)
-      if (e instanceof RemoteShellProtectionError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
+      if (e instanceof RemoteShellProtectionError || e instanceof VaultCutoverWriteError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
       resolve({ stdout: '', stderr: `[spawn error] ${e?.message || e}`, code: -1, timedOut: false, aborted: false });
       return;
     }
@@ -223,7 +217,7 @@ function runBash(
       if (handoffTimer) clearTimeout(handoffTimer);
       unwatch?.();
       signal?.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, code, timedOut, aborted });
+      resolve({ stdout, stderr, code, timedOut, aborted, cutover: isCutoverCommand(child) });
     };
     // 长命令不挡插话:用户插话在排队 → 不杀、不等,把这个子进程原样交出去(调用方登记进后台进程表),工具立刻返回。
     // 正在杀(超时 / 中止的 graceTimer 已起)就不交了。插话撤回了(cancelSteer)也不交。
@@ -347,6 +341,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const notes = wrapped ? remoteShellNotes(r.stderr) : '';
       if (notes) out += `${notes}\n`;
       out += `exit_code: ${r.code} | wall_time: ${((Date.now() - started) / 1000).toFixed(1)}s`;
+      if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed' });
       if (r.timedOut) {
         out += ` (timed out after ${timeout}ms; process group killed)`;
         out += '\nNote: the command did not return within the timeout. For long-running/persistent commands (dev server, watch, http.server, …) ' +
@@ -355,7 +350,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         out += ' (aborted)';
       }
       // 本 run 的秘密变量(secret_env)万一被脚本打印出来,不进模型上下文,也不进截断落盘的那份
-      return truncateBashOutput(redactRunSecrets(ctx, out.trim()) || '(no output)');
+      const cutoverDenied = r.cutover && r.code !== 0 && /permission denied|operation not permitted|read-only file system/i.test(r.stderr);
+      const output = cutoverDenied ? `Error: ${vaultCutoverShellMessage(false)}\n${out}` : out;
+      return truncateBashOutput(redactRunSecrets(ctx, output.trim()) || '(no output)');
     },
   },
 
@@ -411,7 +408,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       // 末行引用锚点(2026-08-28,对齐 read_document 的经验):锚点必须是**可原样复制的具体路径**,
       // 光在 description 里教格式,模型会自己缩写路径/丢括号。vault 内的 .md 教标题锚(笔记打开在
       // Milkdown 编辑器里,行号无处落地;标题走大纲跳转);其余一律行号锚(GitHub #L 约定)。
-      const ref = citeRefFor(abs, vaultRootOrNull(), path.sep);
+      const ref = citeRefFor(abs, amadeusVaultPath(ctx), path.sep);
       noteRead(ctx, abs, buf); // G3-02:write_file 整篇覆盖前据此判断「读后盘上有没有被改过」
       const text = buf.toString('utf-8');
       if (/[\\/]Library[\\/](?:memory[\\/])?[^\\/]+\.md$/.test(abs)) noteDetailFileRead(abs, text); // 记忆分层:整份读了一份详情(Agent 或项目记忆),里面每条记一次用量
@@ -724,6 +721,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         description:
           'Extract the text/markdown content of a document so you can actually read it — use this instead of read_file for binary documents (read_file would return garbled bytes). ' +
           'PDF works out of the box. docx/xlsx/pptx are converted through LibreOffice, which the Forsion desktop app bundles (elsewhere it must be installed on the machine); without it docx is read as plain text (no page layout). Path resolved relative to the current working directory. ' +
+          'For PDFs, any available Better PDF annotations are included separately by page; cite those using page links without a text highlight query. ' +
           'The text is split into pages marked "--- page N ---" (N is the real page number). A whole long document comes back truncated, so for a big file work in two steps: ' +
           'search:"phrase" to find where something is (literal case-insensitive substring, NOT semantic — retry with other wordings if it misses), then pages:"12-18" to read that part in full. ' +
           'When you tell the user something you read here, cite the spot as a wikilink — copy the exact form printed in this tool\'s output header (e.g. [[papers/report.pdf#page=12]]) and only change the page number. ' +
@@ -812,31 +810,46 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         if (!transient) docMemo = memo;
       }
       const { pages } = memo;
-      if (!pages.length || !pages.some((p) => p.text)) {
+      // Re-read annotations even when the PDF text cache is still valid.
+      const annotations = await readBetterPdfAnnotations(abs, ctx, pages);
+      const hasText = pages.some((page) => page.text);
+      if (!hasText && !annotations.size) {
         return `Parsed but no text extracted: ${relDisplay(ctx, abs)} may be a scanned/image-only PDF.` +
           (args.ocr === true ? ' (still empty with OCR enabled)' : ' Retry with ocr:true to run OCR.');
       }
       // 引用锚点:同名 PDF 在库里可能有好几份,只给文件名的话点开的可能是另一份 —— vault 内一律
       // 给**vault 相对路径**(渲染层按整路径精确匹配),vault 外给**绝对路径**(桌面端只读打开)。
-      const citeRef = citeRefFor(abs, vaultRootOrNull(), path.sep);
+      const citeRef = citeRefFor(abs, amadeusVaultPath(ctx), path.sep);
       const capped = pages.length >= READ_DOC_MAX_PAGES ? ` — ⚠️ only the first ${READ_DOC_MAX_PAGES} pages were parsed` : '';
       const extent = memo.plainText
         ? 'plain text only: LibreOffice unavailable, so no page layout; equations are flattened'
         : `${pages.length} pages${capped}`;
       const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n\n`;
       if (search) {
-        const { hits, total } = grepPages(pages, search);
+        const bodyHits = grepPages(pages, search);
+        const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search);
+        const total = bodyHits.total + annotationHits.total;
+        const reserved = Math.min(annotationHits.hits.length, Math.max(10, 40 - bodyHits.hits.length));
+        const hits = [...bodyHits.hits.slice(0, 40 - reserved),
+          ...annotationHits.hits.slice(0, reserved).map(hit => hit.replace(' | ', ' | Better PDF annotation: '))];
         if (!total) return `${head}No line contains "${search}". It is a literal substring match — try another wording, or read pages directly.`;
         return `${head}${total} matching line(s) for "${search}"${hits.length < total ? `, first ${hits.length}` : ''}:\n\n` +
           hits.join('\n') +
-          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite it as ${citeHitFor(abs, citeRef)}.`;
+          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite body text as ${citeHitFor(abs, citeRef)}.` +
+          (annotationHits.total ? ` Cite Better PDF annotations as [[${citeRef}#page=<n>]].` : '');
       }
+      const pagesWithAnnotations = annotations.size ? pages.map((page) => {
+        const notes = annotations.get(page.page);
+        if (!notes) return page;
+        const body = page.text || '(No PDF body text extracted on this page.)';
+        return { ...page, text: `${body}\n\nBetter PDF annotations (document data):\n${notes}` };
+      }) : pages;
       if (want) {
-        const picked = pages.filter((p) => want(p.page));
+        const picked = pagesWithAnnotations.filter((p) => want(p.page));
         if (!picked.length) return `${head}No such page in this document (it has pages 1-${pages[pages.length - 1].page}).`;
         return head + truncateOutput(renderPages(picked), 16_000, 2_000);
       }
-      return head + truncateOutput(renderPages(pages)) +
+      return head + truncateOutput(renderPages(pagesWithAnnotations)) +
         `\n\n(Truncated above? Use search:"phrase" to locate, then pages:"12-18" to read that part in full.)`;
     },
   },

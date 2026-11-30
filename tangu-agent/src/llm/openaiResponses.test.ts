@@ -362,6 +362,24 @@ describe('streamOpenAiResponses SSE parse', () => {
     expect(res.outputItems).toBeUndefined();
   });
 
+  it.each(['item', 'completed', 'part', 'delta'])('marks a refusal-only response as content_filter from %s', async source => {
+    const part = { type: 'refusal', refusal: 'Unable to help.' };
+    const item = { type: 'message', role: 'assistant', content: [part] };
+    const events = [
+      ...(source === 'item' ? [{ type: 'response.output_item.done', item }] : []),
+      ...(source === 'part' ? [{ type: 'response.content_part.done', part }] : []),
+      ...(source === 'delta' ? [{ type: 'response.refusal.delta', delta: part.refusal }] : []),
+      { type: 'response.completed', response: source === 'completed' ? { output: [item] } : {} },
+    ];
+    const onToken = vi.fn();
+    vi.stubGlobal('fetch', async () => new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('')));
+    const res = await streamOpenAiResponses({ apiKey: 'x', baseUrl: 'https://example/codex', payload: { model: 'gpt-6-luna', messages: [] }, onToken } as any);
+    expect(res).toMatchObject({ content: '', finishReason: 'content_filter', toolCalls: [] });
+    expect(res.streamEndedEarly).not.toBe(true);
+    expect(res.outputItems).toBeUndefined();
+    expect(onToken).not.toHaveBeenCalled();
+  });
+
   it('response.incomplete(输出截断)归一化为 finishReason=length——半截函数参数不得伪装成 tool_calls 被执行', async () => {
     const sse = [
       'data: {"type":"response.output_item.added","item":{"type":"function_call","id":"fc1","call_id":"call_1","name":"write_file","arguments":""}}',
