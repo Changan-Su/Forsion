@@ -2,6 +2,18 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.4-beta.1 (2026-11-30)
+
+Preview build, available only to users on the preview channel.
+
+- **Calendar**: Calendar settings follow your account. Calendar colors, which databases are on the calendar, and to-do column mappings are stored with your account and sync to your other computers when "My profile" sync is on; the web and phone apps use the same copy. When you switch accounts on the same computer, each account keeps its own settings and they no longer mix.
+- **Chat**: Long model names scroll to show the full name when you hover over them or select them with the keyboard. When the auxiliary image description fails, the turn keeps going: a main model that can read images gets the original image, otherwise it is told the image could not be described. Formulas written with `\( … \)` and `\[ … \]` are recognized more reliably.
+- **Computer Use**: The "Strict background" switch is gone. Ordinary actions still happen in the background first; when the foreground is needed, the agent asks for approval, restores the right window and checks it before sending input. On macOS, keyboard input goes straight to the window in the screenshot.
+- **Web**: Session lists and history download less repeatedly, and a background tab still notices runs that start elsewhere.
+- **Mobile**: New notes are named in the interface language, and rotating back to portrait returns you to where you were. Starting with 2.14.4, stable Android builds also include "This phone" under "Run on".
+- **Plugin development**: Plugins can ask you to pick a folder and read the list of registered vaults (desktop only), and capture pictures and videos of their own UI. The plugin sandbox shows the install state actually on disk, and its install dialog opens on the window you clicked in.
+- Bundles Tangu engine 2.14.13, Computer Use 0.7.8, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.17.
+
 ## 2.14.3 (2026-11-30)
 
 This release includes everything in 2.14.3-beta.1 through beta.4; see the sections below. New since beta.4:
