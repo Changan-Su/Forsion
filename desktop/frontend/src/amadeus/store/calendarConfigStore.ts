@@ -5,10 +5,12 @@
 import { create } from 'zustand'
 import { isWinRoot, slashRel } from '@amadeus/lib/vaultFiles'
 import { diffVaultCfg, type CalMember, type VaultCfg } from './calendarSettingsDoc'
-import { createCalendarSettingsSync, type CalendarSettingsSync, type SettingsStorage } from './calendarSettingsSync'
+import { createCalendarSettingsSync, type CalendarSettingsSync, type SettingsKey, type SettingsStorage } from './calendarSettingsSync'
 import { engineSettingsTransport } from './calendarSettingsIo'
 import { resolveCalendarSettingsKey } from './calendarSettingsKey'
-import { accountStorageId, homeKind } from '../../services/engine/targets'
+import { settingsAccountKeyOf } from '../../../../../tangu-agent/src/contracts/forsionAccount'
+import { onAccountWillChange } from '../../services/accountTransition'
+import { accountStorageId, homeKind, homeVia, onAccountStorageChanged } from '../../services/engine/targets'
 
 export type { CalMember, VaultCfg } from './calendarSettingsDoc'
 
@@ -37,7 +39,26 @@ interface CalCfgState {
 
 const KEY = 'amadeus.calendar.cfg'
 /** 读不出来的那份原文另存到这里(见 loadAll)。 */
-const UNREADABLE_KEY = `${KEY}.unreadable`
+const ACCOUNT_MIRROR_PREFIX = `${KEY}.account.mirror.`
+export const calendarMirrorKey = (acct: string, root: string): string =>
+  ACCOUNT_MIRROR_PREFIX + encodeURIComponent(JSON.stringify([acct, root]))
+const scopes = new Map<string, string | null>()
+const deviceSlots = new Set<string>()
+const deviceMirrorKey = (vault: string): string => `${KEY}.device.${encodeURIComponent(vault)}`
+const pendingActions = new Map<string, Array<() => void>>()
+const rootsAtStart = new Set<string>()
+const loadFailed = new Set<string>()
+const writeBlocked = new Set<string>()
+const runningInHost = (): boolean => typeof window !== 'undefined' && !!window.tangu?.authStatus && !window.tangu.unitPage
+let identity: string | null | undefined
+let accountKey: string | null = null
+let accountGeneration = 0
+let identityReady = Promise.resolve()
+let awaitingRelay = false
+const storageKey = (vault: string): string => {
+  const acct = scopes.get(vault)
+  return acct ? calendarMirrorKey(acct, vault) : deviceSlots.has(vault) ? deviceMirrorKey(vault) : KEY
+}
 type Cfg = Record<string, VaultCfg>
 const emptyVc = (): VaultCfg => ({ colors: {}, hidden: [], defaultDbPath: null, members: {} })
 /** 叠加源的合成路径(`agent://…` / `ics://…` / `human://…` / `mdnote://…` / `otherside:<另一侧根>/…`):不是库内相对路径,原样比对。 */
@@ -59,74 +80,71 @@ const slashCfg = (vault: string, v: VaultCfg): VaultCfg => {
   }
 }
 /** 读盘。没有这个键 = 空(ok);取不到 / 解析不了 / 不是对象 = 不知道(ok:false),**不能当空**。 */
-const readAll = (): { ok: true; all: Cfg } | { ok: false; raw: string | null } => {
+const readAll = (key = KEY): { ok: true; all: Cfg } | { ok: false; raw: string | null } => {
   if (typeof localStorage === 'undefined') return { ok: true, all: {} } // 没有存储的环境(node 单测):本来就什么都存不下
   let raw: string | null = null
   try {
-    raw = localStorage.getItem(KEY)
-    if (!raw) return { ok: true, all: {} }
+    raw = localStorage.getItem(key)
+    if (raw === null) return { ok: true, all: {} }
     const all = JSON.parse(raw) as Cfg
     if (!all || typeof all !== 'object' || Array.isArray(all)) throw new Error('not an object')
+    if (key.startsWith(ACCOUNT_MIRROR_PREFIX)) {
+      for (const [vault, v] of Object.entries(all)) {
+        if (!v || !isObj(v.colors) || !Array.isArray(v.hidden) || !isObj(v.members) || typeof v.owner !== 'string'
+          || calendarMirrorKey(v.owner, vault) !== key) throw new Error('invalid account mirror')
+      }
+    }
     return { ok: true, all: Object.fromEntries(Object.entries(all).map(([vault, v]) => [vault, isWinRoot(vault) && v ? slashCfg(vault, v) : v])) }
   } catch {
     return { ok: false, raw }
   }
 }
 /** 把读不出来的那份原文挪到旁边(留着可恢复)。挪成了才允许覆盖主键;取都取不到 / 配额满 → false。 */
-const stash = (raw: string | null): boolean => {
+const stash = (key: string, raw: string | null): boolean => {
   if (raw === null) return false
   try {
-    localStorage.setItem(UNREADABLE_KEY, raw)
+    localStorage.setItem(`${key}.unreadable`, raw)
     return true
   } catch {
     return false
   }
 }
-/** 启动时没读出来、原文也没能另存:这一程不落盘 —— 拿「读失败当成的空」写回去,就把用户原来的设置盖掉了。 */
-let writeBlocked = false
-/** 启动时本机这份没读出来(内存是空的 = 不知道,不是真的空):随账号走的库据此不做第一次合并。别的窗口写来读得出的那份后复位。 */
-let loadFailed = false
-/** 启动时本机有设置的库(随账号走的库据此判断「这台设备上这个库是不是新的」)。 */
-const rootsAtStart = new Set<string>()
 const loadAll = (): Cfg => {
+  if (runningInHost() || accountStorageId()) return {}
   const r = readAll()
-  if (r.ok) { for (const k of Object.keys(r.all)) rootsAtStart.add(k); return r.all }
-  loadFailed = true
-  writeBlocked = !stash(r.raw)
-  console.warn('[amadeus] 日历设置读不出来,按「不知道」处理', writeBlocked ? '(本次运行不落盘)' : '(原文已另存)')
+  if (r.ok) return Object.fromEntries(Object.entries(r.all).filter(([, v]) => v && !v.owner))
+  loadFailed.add(KEY)
+  if (!stash(KEY, r.raw)) writeBlocked.add(KEY)
+  console.warn('[amadeus] 日历设置读不出来,按「不知道」处理')
   return {}
 }
-const writeAll = (m: Cfg): boolean => {
-  if (writeBlocked) return false
+const writeAll = (m: Cfg, key: string): boolean => {
+  if (writeBlocked.has(key)) return false
   try {
-    localStorage.setItem(KEY, JSON.stringify(m))
+    localStorage.setItem(key, JSON.stringify(m))
     return true
   } catch {
     return false
   }
 }
-/** 整份落盘(用户手势触发的那些写)。别的窗口定下的自动色不在这个窗口的内存里 → 从盘上带过来,不让整份覆盖把它们冲掉。
- *  moved = 这次写是把某个库的一条路径改了名:盘上旧名字的自动色不原样带回来 —— 内存里已经挪过的就摘掉,
- *  内存里还没有的(别的窗口刚定的)在这里挪到新名字上。 */
-const persist = (m: Cfg, moved?: { vault: string; from: string; to: string }): void => {
-  if (writeBlocked) return
-  const disk = readAll()
+/** Persist only the changed vault. Other windows can be editing a different vault or account. */
+const persist = (vault: string, value: VaultCfg, moved?: { from: string; to: string }): void => {
+  const key = storageKey(vault)
+  const acct = scopes.get(vault)
+  const mine = acct ? { ...value, owner: acct } : value
+  const disk = readAll(key)
   if (!disk.ok) {
-    if (stash(disk.raw)) writeAll(m) // 盘上那份读不出来:原文另存了才盖
+    if (acct) loadFailed.add(key)
+    else if (stash(key, disk.raw)) writeAll({ [vault]: mine }, key)
     return
   }
-  const out: Cfg = { ...m }
-  for (const [vault, d] of Object.entries(disk.all)) {
-    const mine = out[vault]
-    if (!mine || !d?.autoColors) continue
-    const auto = { ...d.autoColors, ...mine.autoColors }
-    if (moved?.vault === vault && moved.from in auto && !(moved.from in (mine.autoColors ?? {}))) {
-      if (!(moved.to in (mine.autoColors ?? {}))) auto[moved.to] = auto[moved.from]
-      delete auto[moved.from]
-    }
-    out[vault] = { ...mine, autoColors: auto }
+  const saved = disk.all[vault]
+  const auto = { ...(saved?.owner === mine.owner ? saved?.autoColors : undefined), ...mine.autoColors }
+  if (moved && moved.from in auto && !(moved.from in (mine.autoColors ?? {}))) {
+    if (!(moved.to in (mine.autoColors ?? {}))) auto[moved.to] = auto[moved.from]
+    delete auto[moved.from]
   }
-  writeAll(out)
+  writeAll({ ...disk.all, [vault]: { ...mine, ...(Object.keys(auto).length ? { autoColors: auto } : {}) } }, key)
 }
 // 归一:旧持久化数据可能没有 members 键,取用前补空,免下游 members[...] 崩。
 const vc = (m: Record<string, VaultCfg>, vault: string): VaultCfg => {
@@ -180,6 +198,21 @@ const noteChange = (vault: string, prev: VaultCfg | undefined, auto: boolean, in
 export const useCalendarConfig = create<CalCfgState>((set, get) => {
   /** 包一层:动作本身照旧同步算整份 next、写镜像;算完再把前后差交给共享那半。 */
   const tracked = (vault: string, auto: boolean, fn: (s: CalCfgState) => Partial<CalCfgState> | CalCfgState, inferred = false): void => {
+    if (!vault) return
+    observeCalendarIdentity()
+    if (!scopes.has(vault) && (runningInHost() || identity)) {
+      if (identity === null) activateScope(vault, { kind: 'local' })
+      else {
+        if (identity) {
+          const pending = JSON.stringify([identity, vault])
+          const actions = pendingActions.get(pending) ?? []
+          actions.push(() => tracked(vault, auto, fn, inferred))
+          pendingActions.set(pending, actions)
+        }
+        void calendarSettingsSync.tick(vault)
+        return
+      }
+    }
     const prev = get().byVault[vault]
     set(fn)
     noteChange(vault, prev, auto, inferred)
@@ -190,7 +223,7 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
     tracked(vault, false, (s) => {
       const cur = vc(s.byVault, vault)
       const next = { ...s.byVault, [vault]: { ...cur, colors: { ...cur.colors, [dbPath]: color } } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   clearColor: (vault, dbPath) =>
@@ -199,7 +232,7 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       const colors = { ...cur.colors }
       delete colors[dbPath]
       const next = { ...s.byVault, [vault]: { ...cur, colors } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   ensureColors: (vault, paths, seed) =>
@@ -212,19 +245,22 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
         // 定下的色以 setIfAbsent 进队列:另一台先播种了,重放时让它赢,内存随后换成共享那份(变一次色,不来回跳)。
         const auto = planAutoColors(cur, paths, seed) ?? cur?.autoColors ?? {}
         const next = { ...s.byVault, [vault]: { ...vc(s.byVault, vault), autoColors: auto } }
-        persist(next)
+        persist(vault, next[vault])
         return { byVault: next }
       }
       // 这是唯一一处不由用户手势触发的写:别的窗口(同一份 localStorage)可能先定过色、用户也可能刚在那边改过设置 ——
       // 以盘上那份为底,盘上已有的色照用,只补盘上也没有的;落盘只动 autoColors 一个字段。
-      const disk = readAll()
-      const diskVc = disk.ok ? disk.all[vault] : undefined
+      const key = storageKey(vault)
+      const disk = readAll(key)
+      const saved = disk.ok ? disk.all[vault] : undefined
+      const diskVc = saved?.owner === scopes.get(vault) || !saved?.owner ? saved : undefined
       const known = cur?.autoColors || diskVc?.autoColors ? { ...cur?.autoColors, ...diskVc?.autoColors } : undefined
       const auto = planAutoColors({ colors: cur?.colors, autoColors: known }, paths, seed) ?? known ?? {}
       const mine = { ...vc(s.byVault, vault), autoColors: auto }
       const next = { ...s.byVault, [vault]: mine }
-      if (disk.ok) writeAll({ ...disk.all, [vault]: { ...(diskVc ?? mine), autoColors: auto } })
-      else if (stash(disk.raw)) writeAll(next) // 盘上那份读不出来 = 不知道:原文另存了才盖,否则只留在内存里
+      if (disk.ok) writeAll({ ...disk.all, [vault]: { ...(diskVc ?? mine), autoColors: auto } }, key)
+      else if (scopes.get(vault)) loadFailed.add(key)
+      else if (stash(key, disk.raw)) writeAll({ [vault]: mine }, key) // 盘上那份读不出来 = 不知道:原文另存了才盖,否则只留在内存里
       return { byVault: next }
     }),
   toggleHidden: (vault, dbPath) =>
@@ -239,21 +275,21 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       const next = { ...s.byVault, [vault]: {
         ...cur, hidden, ...(cur.shownCloudCalendars || shown.size ? { shownCloudCalendars: [...shown] } : {}),
       } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   setDefault: (vault, dbPath) =>
     tracked(vault, false, (s) => {
       const cur = vc(s.byVault, vault)
       const next = { ...s.byVault, [vault]: { ...cur, defaultDbPath: dbPath } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   addMember: (vault, dbPath, dateCol, checkboxCol, opts) =>
     tracked(vault, !!opts?.auto, (s) => {
       const cur = vc(s.byVault, vault)
       const next = { ...s.byVault, [vault]: { ...cur, members: { ...cur.members, [dbPath]: member(dateCol, checkboxCol) } } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   removeMember: (vault, dbPath) =>
@@ -262,7 +298,7 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       const members = { ...cur.members }
       delete members[dbPath]
       const next = { ...s.byVault, [vault]: { ...cur, members } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }),
   migrate: (vault, seeds) =>
@@ -272,7 +308,7 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       const members = { ...cur.members }
       for (const sd of seeds) if (!members[sd.dbPath]) members[sd.dbPath] = member(sd.dateCol, sd.checkboxCol)
       const next = { ...s.byVault, [vault]: { ...cur, members, migrated: true } }
-      persist(next)
+      persist(vault, next[vault])
       return { byVault: next }
     }, true),
   migratePath: (vault, oldPath, newPath) =>
@@ -306,16 +342,29 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
           members,
         },
       }
-      persist(next, { vault, from: oldPath, to: newPath })
+      persist(vault, next[vault], { from: oldPath, to: newPath })
       return { byVault: next }
     }),
-  migrateRetiredCalendarKeys: (vault, account, mirror, cloud, paths) =>
+  migrateRetiredCalendarKeys: (vault, account, mirror, cloud, paths) => {
+    observeCalendarIdentity()
+    if (!scopes.has(vault) && (runningInHost() || identity)) {
+      if (identity) {
+        const key = JSON.stringify([identity, vault])
+        const actions = pendingActions.get(key) ?? []
+        actions.push(() => get().migrateRetiredCalendarKeys(vault, account, mirror, cloud, paths))
+        pendingActions.set(key, actions)
+      }
+      void calendarSettingsSync.tick(vault)
+      return
+    }
     set((s) => {
       // Only copy confirmed keys from readable preferences. Use the latest disk
       // values so a setting changed in another window wins over a migration.
-      const disk = readAll()
+      const key = storageKey(vault)
+      const disk = readAll(key)
       if (!disk.ok || !disk.all[vault]) return s
       const raw = disk.all[vault]
+      if (raw.owner && raw.owner !== scopes.get(vault)) return s
       const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
       if (!isObj(raw) || (raw.hidden !== undefined && !stringList(raw.hidden))
           || (raw.shownCloudCalendars !== undefined && !stringList(raw.shownCloudCalendars))
@@ -346,10 +395,11 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
         ...current, colors, hidden: [...hidden], ...(autoColors ? { autoColors } : {}),
         retiredMirrorCalendars: { ...current.retiredMirrorCalendars, [migration]: [...migrated] },
       }
-      if (!writeAll({ ...disk.all, [vault]: migratedVault })) return s
+      if (!writeAll({ ...disk.all, [vault]: migratedVault }, key)) return s
       const next = calendarSettingsSync.projectMirror(vault, migratedVault) ?? migratedVault
       return { byVault: { ...s.byVault, [vault]: next } }
-    }),
+    })
+  },
   }
 })
 
@@ -365,31 +415,96 @@ const browserStorage = (): SettingsStorage => ({
     return out
   },
 })
+function activateScope(root: string, key: SettingsKey): void {
+  if (key.kind === 'unknown') return
+  // An existing account mirror belongs to this account even during a same-account sync pause.
+  const mirrored = key.kind === 'local' && accountKey && readAll(calendarMirrorKey(accountKey, root))
+  if (mirrored && !mirrored.ok) return
+  const priorAccountMirror = accountKey && (scopes.get(root) === accountKey || (mirrored && mirrored.ok && mirrored.all[root]?.owner === accountKey))
+  const acct = key.kind === 'sync' ? key.acct : priorAccountMirror ? accountKey : null
+  if (scopes.has(root) && scopes.get(root) === acct) return
+  scopes.set(root, acct)
+  if (!acct) {
+    const legacy = readAll()
+    const device = readAll(deviceMirrorKey(root))
+    if ((legacy.ok && legacy.all[root]?.owner) || (device.ok && device.all[root])) deviceSlots.add(root)
+  }
+  const slot = storageKey(root)
+  const disk = readAll(slot)
+  const v = disk.ok ? saneVc(disk.all[root]) : null
+  const saved = v && (acct ? v.owner === acct : !v.owner) ? v : undefined
+  if (!disk.ok || (disk.all[root] !== undefined && !v)) loadFailed.add(slot)
+  if (saved && acct) rootsAtStart.add(slot)
+  const next = { ...useCalendarConfig.getState().byVault }
+  if (saved) next[root] = saved
+  else if (acct) next[root] = { ...emptyVc(), owner: acct }
+  else delete next[root]
+  useCalendarConfig.setState({ byVault: next })
+  const pending = JSON.stringify([identity, root])
+  const actions = pendingActions.get(pending)
+  pendingActions.delete(pending)
+  for (const run of actions ?? []) run()
+}
+
+function setCalendarIdentity(next: string | null | undefined): void {
+  if (next === identity) return
+  identity = next
+  accountKey = null
+  const generation = ++accountGeneration
+  calendarSettingsSync.invalidate()
+  scopes.clear()
+  useCalendarConfig.setState({ byVault: {} })
+  identityReady = next ? Promise.resolve().then(() => crypto.subtle.digest('SHA-256', new TextEncoder().encode(next))).then((digest) => {
+    if (generation === accountGeneration) accountKey = settingsAccountKeyOf(new Uint8Array(digest))
+  }).catch(() => {}) : Promise.resolve()
+  calendarSettingsSync.refresh()
+}
+
+function observeCalendarIdentity(): void {
+  if (awaitingRelay) return
+  const next = accountStorageId()
+  if (next) setCalendarIdentity(next)
+  else if (identity) setCalendarIdentity(runningInHost() ? undefined : null)
+}
+
+async function refreshCalendarIdentity(): Promise<void> {
+  if (awaitingRelay) return
+  observeCalendarIdentity()
+  if (identity !== undefined || !runningInHost()) return
+  const generation = accountGeneration
+  try {
+    const status = await window.tangu!.authStatus!()
+    if (generation === accountGeneration && !awaitingRelay && status?.loggedIn === false) setCalendarIdentity(null)
+  } catch { /* Leave the identity unresolved. */ }
+}
+
 export const calendarSettingsSync: CalendarSettingsSync = createCalendarSettingsSync({
   io: engineSettingsTransport,
   storage: typeof localStorage === 'undefined' ? null : browserStorage(),
-  resolveKey: (root) => resolveCalendarSettingsKey(root),
-  account: () => accountStorageId(),
-  // 桌面的本机引擎 = 本机;网页 / 手机打 server、桌面外部模式连的别处 = 远端(定时重读放慢)。判不出来按远端。
+  prepare: async () => { await refreshCalendarIdentity(); await identityReady },
+  resolveKey: async (root) => {
+    const generation = accountGeneration
+    if (identity === null || (identity === undefined && !runningInHost() && !accountStorageId())) return { kind: 'local' }
+    if (!accountKey) return { kind: 'unknown' }
+    const resolved = await resolveCalendarSettingsKey(root)
+    if (generation !== accountGeneration) return { kind: 'unknown' }
+    return resolved.kind === 'sync'
+      ? resolved.acct === identity ? { kind: 'sync', acct: accountKey } : { kind: 'unknown' }
+      : resolved
+  },
+  activate: activateScope,
+  account: () => !awaitingRelay && identity && accountStorageId() === identity ? accountKey : null,
   remote: () => { try { return homeKind() !== 'local' } catch { return true } },
-  localTrusted: () => !loadFailed,
-  hadLocalAtStart: (root) => rootsAtStart.has(root),
+  localTrusted: (root) => !loadFailed.has(storageKey(root)),
+  hadLocalAtStart: (root) => rootsAtStart.has(storageKey(root)),
   getVc: (root) => useCalendarConfig.getState().byVault[root],
   applyVc: (root, v) => {
-    const next = { ...useCalendarConfig.getState().byVault, [root]: v }
-    useCalendarConfig.setState({ byVault: next })
-    persist(next)
+    persist(root, v)
+    useCalendarConfig.setState((s) => ({ byVault: { ...s.byVault, [root]: v } }))
   },
 })
 
-// 别的窗口写了这份设置(同一份 localStorage,各自内存里一份):把内存换成盘上最新的。不换的话,这个窗口下一次整份落盘
-// 就是拿旧内存把那边刚改的颜色 / 成员 / 显隐盖掉。storage 事件只发给别的窗口,自己写的不会回来;盘上读不出来就不动。
-// 键被删了 / 成了空串 / 某个库那一项不是对象 = 不知道,**不当成空**:内存里这份好的留着,不换、也不据此落盘。
-// 盘上没有的库照旧留在内存里(没有哪个写动作会删掉整个库的设置)。
-// 随账号走、内存已由共享那份投出来的库:镜像不拿来盖内存(那边的镜像可能比共享那份旧)—— 只取它的本机独有项,
-// 从共享 + 挂起队列(队列也在 localStorage 里,别的窗口刚做的改动已经在里面)重投一次,再去重读共享那份。
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
-/** 别的窗口写来的一项:缺的字段补空(下游直接读 hidden / colors / members),形状不对整份作废。 */
 const saneVc = (v: unknown): VaultCfg | null => {
   if (!isObj(v)) return null
   const o = v as Partial<VaultCfg>
@@ -399,31 +514,46 @@ const saneVc = (v: unknown): VaultCfg | null => {
     hidden: Array.isArray(o.hidden) ? o.hidden : [],
     defaultDbPath: typeof o.defaultDbPath === 'string' ? o.defaultDbPath : null,
     members: isObj(o.members) ? (o.members as VaultCfg['members']) : {},
-  } as VaultCfg
-}
-/** storage 事件的处理(导出给单测直接调)。 */
-export function onCalendarCfgStorage(key: string | null): void {
-  if (key !== KEY) return
-  const r = readAll()
-  if (!r.ok || !localStorage.getItem(KEY)) return
-  const incoming: Cfg = {}
-  for (const [vault, v] of Object.entries(r.all)) {
-    const s = saneVc(v)
-    if (!s) return
-    incoming[vault] = s
   }
-  writeBlocked = false // 内存现在包含盘上读得出来的那份,照常落盘不会盖掉什么
-  if (loadFailed) { loadFailed = false; for (const k of Object.keys(incoming)) rootsAtStart.add(k) }
-  const shared = Object.keys(incoming).filter((vault) => calendarSettingsSync.isShared(vault))
-  useCalendarConfig.setState((st) => {
-    const next = { ...st.byVault, ...incoming }
-    for (const vault of shared) if (st.byVault[vault]) next[vault] = st.byVault[vault]
-    return { byVault: next }
-  })
-  for (const vault of shared) calendarSettingsSync.onMirrorChanged(vault, incoming[vault])
+}
+
+/** A storage event may update only a vault in this window's current scope. */
+export function onCalendarCfgStorage(key: string | null): void {
+  if (!key || (key !== KEY && !key.startsWith(ACCOUNT_MIRROR_PREFIX) && !key.startsWith(`${KEY}.device.`))) return
+  observeCalendarIdentity()
+  const r = readAll(key)
+  if (!r.ok) return
+  const updates: Cfg = {}
+  for (const [vault, v] of Object.entries(r.all)) {
+    if (storageKey(vault) !== key || (!scopes.has(vault) && (runningInHost() || identity))) continue
+    const saved = saneVc(v)
+    const acct = scopes.get(vault)
+    if (!saved || (acct ? saved.owner !== acct : !!saved.owner)) continue
+    updates[vault] = saved
+  }
+  if (!Object.keys(updates).length) return
+  writeBlocked.delete(key)
+  if (loadFailed.delete(key) && key !== KEY) rootsAtStart.add(key)
+  for (const [vault, saved] of Object.entries(updates)) {
+    if (calendarSettingsSync.isShared(vault)) calendarSettingsSync.onMirrorChanged(vault, saved)
+    else useCalendarConfig.setState((s) => ({ byVault: { ...s.byVault, [vault]: saved } }))
+  }
 }
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e) => onCalendarCfgStorage(e.key))
+  onAccountWillChange(() => {
+    awaitingRelay = true
+    setCalendarIdentity(undefined)
+  })
+  window.tangu?.onAuthChanged?.(({ loggedIn }) => {
+    if (homeVia() !== 'local') { queueMicrotask(() => { void refreshCalendarIdentity() }); return }
+    awaitingRelay = true
+    setCalendarIdentity(loggedIn ? undefined : null)
+  })
+  onAccountStorageChanged(() => {
+    awaitingRelay = false
+    void refreshCalendarIdentity()
+  })
 }
 
 /** 手选色 → 自动定下的色 → 都没有(这个库还没播种 / 新来源还没轮到定色的那一拍)才按序号取调色板。 */

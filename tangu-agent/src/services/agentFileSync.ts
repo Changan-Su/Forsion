@@ -1,3 +1,5 @@
+import { SETTINGS_SYNC_SHADOW } from '../contracts/forsionAccount.js';
+import { settingsAccountDir } from './settingsAccountPartition.js';
 /** Account-scoped agent files. Network I/O never holds the synchronous local write lock. */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
@@ -13,7 +15,7 @@ import { splitLogBlocks, mergeBlocks, mergeLogHeaders } from './memorySync.js';
 import { migrateScheduleFile } from './agentSchedule.js';
 import { agentSlugLocalOnly, isReadableSettingsDb, isSettingsContentPath, logText, mergeAgentSyncContent, mergeSettingsDb, neverConflictCopy, serializeTombstones, SETTINGS_MAX_BYTES, type AgentMergeDeps } from '../contracts/agentSyncRules.js';
 import { AgentFileConflictError, type AgentFilesBrain, type AgentFileMeta, type AgentFileContent } from '../seams/cloudBrain.js';
-import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval } from './cloudSyncAccount.js';
+import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncIdentity, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval } from './cloudSyncAccount.js';
 import { agentSyncDir, assertSyncPath, atomicSyncWrite, conflictCopyName, isConflictCopyPath, isSettingsPath, isWidgetDataPath, readSyncBytes, validSyncPath, validSyncSlug } from './agentSyncPaths.js';
 import { ledger } from './telemetryLedger.js';
 import { createLocalMemoryStore } from '../adapters/standalone/localMemoryBrain.js';
@@ -38,9 +40,21 @@ function fail(result: AgentFileSyncResult, e: unknown): void {
   result.error = result.error ? `${result.error}; ${message}` : message;
 }
 function readPrev(dir: string, scope: string, root = agentsDir()): PrevState {
-  const bytes = readSyncBytes(root, join(dir, `.cloudsync-${scope}.json`));
+  return readPrevFile(root, join(dir, `.cloudsync-${scope}.json`));
+}
+function readPrevFile(root: string, file: string, strict = false): PrevState {
+  const bytes = readSyncBytes(root, file);
   if (!bytes) return { files: {} };
-  try { const value = JSON.parse(bytes.toString('utf8')); return { files: value.files ?? {} }; } catch { return { files: {} }; }
+  try {
+    const value = JSON.parse(bytes.toString('utf8'));
+    if (strict && (!value?.files || typeof value.files !== 'object' || Array.isArray(value.files))) {
+      throw new Error('Unreadable settings sync shadow');
+    }
+    return { files: value.files ?? {} };
+  } catch (error) {
+    if (strict) throw error;
+    return { files: {} };
+  }
 }
 function localFiles(dir: string, cats: Set<Category>): string[] {
   const out: string[] = [];
@@ -63,11 +77,15 @@ function humanWidgetFiles(root: string, dir: string): string[] {
   if (!existsSync(base)) return [];
   return readdirSync(base, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => `WidgetData/${e.name}/data.db`).filter((p) => isWidgetDataPath(p) && existsSync(join(dir, p)));
 }
-/** human/Settings/<name>.db(随账号走的设置文件)。软链、名字不合规矩的不算。 */
+/** Scan only the captured account partition. Any failure other than ENOENT leaves the family alone. */
 function humanSettingsFiles(root: string, dir: string): string[] {
-  const base = assertSyncPath(root, join(dir, 'Settings'));
-  if (!existsSync(base)) return [];
-  return readdirSync(base, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => `Settings/${e.name}`).filter(isSettingsPath);
+  const base = assertSyncPath(root, dir);
+  try {
+    return readdirSync(base, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => `Settings/${e.name}`).filter(isSettingsPath);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw e;
+  }
 }
 interface ShadowVer { seq: number; hash: string }
 interface RemoteVer { seq: number; hash: string | null }
@@ -106,7 +124,8 @@ const tails = new Map<string, Promise<void>>();
 /** One account's sync runs serialize; each file commit still checks current consent and local revision. */
 export async function runAgentFilesSync(cloud: AgentFilesBrain, userId: string, opts: AgentFileSyncOptions = {}): Promise<AgentFileSyncResult> {
   const result = emptyResult();
-  const scope = agentSyncScope(cloud, userId);
+  const identity = agentSyncIdentity(cloud, userId);
+  const scope = identity?.scope;
   if (!scope) return { ...result, ok: false, error: 'cloud account identity unavailable' };
   const controller = new AbortController();
   const cleanups: Array<() => void> = [];
@@ -127,13 +146,13 @@ export async function runAgentFilesSync(cloud: AgentFilesBrain, userId: string, 
   try {
     await previous; guard();
     if (opts.onlySlug !== undefined && !validSyncSlug(opts.onlySlug)) throw new Error('invalid selected agent sync slug');
-    await syncAccount(cloud, userId, scope, opts.onlySlug, signal, guard, result, watch);
+    await syncAccount(cloud, userId, scope, identity.settingsKey, opts.onlySlug, signal, guard, result, watch);
   } catch (e) { fail(result, e); }
   finally { cleanups.forEach((fn) => fn()); release(); if (tails.get(scope) === tail) tails.delete(scope); }
   return result;
 }
 
-async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string, onlySlug: string | undefined, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, watch: (slug: string | null) => void): Promise<void> {
+async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string, settingsKey: string | undefined, onlySlug: string | undefined, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, watch: (slug: string | null) => void): Promise<void> {
   const selected = onlySlug ? await getAgent(onlySlug) : null;
   const locals = onlySlug ? (selected ? [selected] : []) : await listAgents(); guard();
   // Muse、Historian 临时目录只在本机(contracts/agentSyncRules.ts,两套同步同一条边界):同意开着也不同步
@@ -147,7 +166,7 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   const humanFolder = manifest.paths?.includes('human-folder') === true;
   const agentCalendar = manifest.paths?.includes('agent-calendar') === true;
   const widgetData = manifest.paths?.includes('widget-data') === true;
-  const settings = manifest.paths?.includes('settings') === true;
+  const settings = manifest.paths?.includes('settings') === true ? settingsKey : undefined;
   // 老账号存档(11-06,方案页 Agent设备隔离方案 round3「老账号:B」):云端的 Agent 数据进了存档、在线那份清空了。
   // 旧同步从此不碰任何 Agent —— 不删云端、不发现、不推不拉(云端没有 ≠ 别处删了,本机一个文件都不动);
   // 只同步 human/。想同步哪个 Agent,到同步页逐个开(新同步)。
@@ -351,34 +370,42 @@ const HUMAN_SLOT = '__human__';
 /** 云端搬家标记:第一台新版设备建好槽位时写一次(只建不改),值 = 布局版本。云端 / 网页据此知道该读 __human__ 还是 __user__。 */
 const HUMAN_LAYOUT = '.layout';
 /** plain:不走 agent 记忆仓库(human/MEMORY.md 是人的本子,不是 Agent 的记忆);merge:两边都改了先合并;text:.db 也按文本传。 */
-interface ReconcileOptions { plain?: boolean; merge?: boolean; text?: boolean; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void }
+interface ReconcileOptions { localFile?: string; plain?: boolean; merge?: boolean; text?: boolean; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void }
 /** 两边都改了怎么合:contracts/agentSyncRules.ts(新同步经桌面宿主调同一份)。画像合并只有引擎有,注入进去。 */
 const MERGE_DEPS: AgentMergeDeps = { diff3: diff3Merge, portrait: mergePortrait };
 /** 云端槽位 + 相对路径 → 规则用的内容路径(和新同步的路径一个样):agents/<slug>/x、human/x;USER.md 槽位就是 USER.md。 */
 const contentPathOf = (slug: string, p: string): string => slug === HUMAN_SLOT ? `human/${p}` : slug === '__user__' ? p : `agents/${slug}/${p}`;
 export { mergeFactLines } from '../contracts/agentSyncRules.js';
 
-async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings: boolean }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult): Promise<void> {
+async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings?: string }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult): Promise<void> {
   const home = tanguHome(); const dir = humanDir();
   assertSyncPath(home, dir); mkdirSync(dir, { recursive: true }); assertSyncPath(home, dir);
-  const prev = readPrev(dir, scope, home);
   const remote = new Map(manifest.map((f) => [f.relPath, f]));
-  // 每份处理完就落影子(不攒到最后):推上去了却没记下基线就崩,重启后拿旧基线合并,会把别的设备刚恢复的行当成「这边删了」
-  let saved = JSON.stringify(prev);
-  const persist = (): void => {
-    const next = JSON.stringify(prev);
-    if (next !== saved) { withMemoryDirectoryLock(dir, () => atomicSyncWrite(home, join(dir, `.cloudsync-${scope}.json`), next, guard)); saved = next; }
+  const widgetFiles = (prev: PrevState): string[] => families.widgetData
+    ? [...new Set([...humanWidgetFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isWidgetDataPath)
+    : [];
+  const syncFiles = async (shadow: string, files: (prev: PrevState) => string[], localFile?: (p: string) => string): Promise<void> => {
+    const prev = readPrevFile(home, shadow, !!localFile);
+    // Each file advances its own shadow before the next file can change.
+    let saved = JSON.stringify(prev);
+    const persist = (): void => {
+      const next = JSON.stringify(prev);
+      if (next !== saved) { withMemoryDirectoryLock(dir, () => atomicSyncWrite(home, shadow, next, guard)); saved = next; }
+    };
+    for (const p of files(prev)) {
+      guard();
+      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p) }); }
+      catch (e) { fail(result, e); }
+      guard(); persist();
+    }
   };
-  // 小组件的记录:用户级、项目卡都在这(服务端声明了 widget-data 才同步)
-  const widgetFiles = families.widgetData ? [...new Set([...humanWidgetFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isWidgetDataPath) : [];
-  // 随账号走的设置文件(服务端声明了 settings 才同步):老服务端不认这个族 = 当没有云端那份,不推不拉不记影子,本机那份原样留着,
-  // 等它升级后按第一次见面合。名字不合规矩的(云端清单里的也一样)不碰。
-  const settingsFiles = families.settings ? [...new Set([...humanSettingsFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isSettingsPath) : [];
-  for (const p of [...HUMAN_SYNC_FILES, ...widgetFiles, ...settingsFiles]) {
-    guard();
-    try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist }); }
-    catch (e) { fail(result, e); }
-    guard(); persist();
+  await syncFiles(join(dir, `.cloudsync-${scope}.json`), (prev) => [...HUMAN_SYNC_FILES, ...widgetFiles(prev)]);
+  if (families.settings) {
+    const partition = settingsAccountDir(families.settings);
+    // The shared human shadow predates account partitions. Its Settings entries cannot be a merge base here.
+    await syncFiles(join(partition, SETTINGS_SYNC_SHADOW), (prev) =>
+      [...new Set([...humanSettingsFiles(home, partition), ...remote.keys(), ...Object.keys(prev.files)])].filter(isSettingsPath),
+    (p) => join(partition, p.slice('Settings/'.length)));
   }
   if (remote.get(HUMAN_LAYOUT)?.deleted === false) return;
   guard();
@@ -387,7 +414,7 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
 }
 
 async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, dir: string, p: string, meta: AgentFileMeta | undefined, prev: PrevState, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, root = agentsDir(), opts: ReconcileOptions = {}): Promise<void> {
-  const abs = assertSyncPath(root, join(dir, p));
+  const abs = assertSyncPath(root, opts.localFile ?? join(dir, p));
   const memory = !opts.plain && p === 'MEMORY.md' ? createMemoryRepository(dir) : null;
   const initialMemory = memory?.snapshot();
   const initial = initialMemory ? Buffer.from(initialMemory.content) : readSyncBytes(root, abs);
@@ -439,6 +466,8 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   let archivedAs = '';
   // 设置文件(human/Settings/)不出冲突副本:合并规则恒有确定的赢家;不经过合并的路(老服务端没有版本号)也一样,取云端那份
   const noCopy = neverConflictCopy(contentPathOf(slug, p));
+  if (noCopy && decision.kind === 'pushDelete') decision = { kind: 'pull' };
+  if (noCopy && decision.kind === 'deleteLocal') decision = { kind: 'pushCreate' };
   const archive = (): void => {
     if (!initial || noCopy) return;
     const now = new Date();

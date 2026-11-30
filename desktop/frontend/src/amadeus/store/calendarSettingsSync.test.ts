@@ -4,14 +4,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import {
-  createCalendarSettingsSync, MERGED_KEY, OP_PREFIX, PENDING_KEY,
+  createCalendarSettingsSync, mergedKeyOf, OP_PREFIX,
   type SettingsKey, type SettingsLock, type SettingsStorage,
 } from './calendarSettingsSync'
 import { diffVaultCfg, docToVaultCfg, emptySettingsDoc, rowIdOf, type VaultCfg } from './calendarSettingsDoc'
 import type { SettingsRead, SettingsTransport, SettingsWrite } from './calendarSettingsIo'
 import { planAutoColors, EVENT_PALETTE as P } from './calendarConfigStore'
 
-const R = '/Users/me/Vault'
+const R = '/fixture/vault'
+const LEGACY_QUEUE = 'amadeus.calendar.cfg.pending'
 const clone = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
 const vc = (o: Partial<VaultCfg> = {}): VaultCfg => ({ colors: {}, hidden: [], defaultDbPath: null, members: {}, ...o })
 const deferred = <T = void>() => { let resolve!: (v: T) => void; const p = new Promise<T>((r) => { resolve = r }); return { p, resolve } }
@@ -92,9 +93,9 @@ interface DevOpts {
 }
 function device(server: Srv, opts: DevOpts = {}) {
   const mem = new Map<string, VaultCfg>()
-  if (opts.local) mem.set(R, clone(opts.local))
   const storage = opts.storage ?? memStorage()
   let acct = opts.acct ?? 'A'
+  if (opts.local) mem.set(R, clone({ owner: acct, ...opts.local }))
   const setVc = (r: string, v: VaultCfg): void => { mem.set(r, v); opts.mirror?.set(r, clone(v)) }
   const sync = createCalendarSettingsSync({
     io: opts.io ?? server.io,
@@ -104,7 +105,7 @@ function device(server: Srv, opts: DevOpts = {}) {
     applyVc: setVc,
     hadLocalAtStart: () => !!opts.local,
     ...(opts.trusted ? { localTrusted: opts.trusted } : {}),
-    ...(opts.loginAcct ? { account: opts.loginAcct } : {}),
+    account: opts.loginAcct ?? (() => acct),
     ...(opts.lock === 'default' ? {} : { lock: opts.lock === undefined ? mutex() : opts.lock }),
     ...(opts.remote ? { remote: opts.remote } : {}),
     schedule: () => {},
@@ -129,7 +130,7 @@ function device(server: Srv, opts: DevOpts = {}) {
     vc: () => mem.get(R),
     tick: () => sync.tick(R),
     switchAccount: (a: string) => { acct = a },
-    merged: () => JSON.parse(storage.data.get(MERGED_KEY) ?? '{}') as Record<string, true>,
+    merged: () => Object.fromEntries(['A', 'B'].filter((a) => storage.data.get(mergedKeyOf(a, R)) === 'true').map((a) => [a, true])),
     /** 已认领的挂起改动,按账号(每条一个键) */
     pending: () => {
       const out: Record<string, unknown[]> = {}
@@ -288,28 +289,17 @@ describe('第一次合并', () => {
     expect(srv.shared().colors).toEqual({ 'a.db': '#121212', 'b.db': '#343434' })
     expect(d.pending()).toEqual({})
   })
-  it('换账号:别的账号的本机那份不带进新账号;没带标记的老数据算当前账号的', async () => {
+  it('首次合并只贡献当前账号和库的镜像', async () => {
     const srv = fakeServer()
-    const d = device(srv, { local: ready({ hidden: ['legacy.db'] }) }) // 没有 owner
-    await d.tick()
-    expect(srv.shared().hidden).toEqual(['legacy.db'])
-    expect(d.vc()?.owner).toBe('A')
-    const srvB = fakeServer()
-    const d2 = device(srvB, { acct: 'B', local: d.vc() }) // 同一台机器换成 B 登录:镜像带着 A 的标记
-    await d2.tick()
-    expect(srvB.puts).toEqual([])
-    expect(srvB.doc).toBeNull()
-    // B 那份确认没有、B 也没东西可补:不建文件、不记合过了(E),内存不拿「没有」去盖(还是 A 那份,标记照旧是 A)
-    expect(d2.merged()).toEqual({})
-    expect(d2.vc()?.owner).toBe('A')
-    // B 有了第一个手势:写成之后才记合过了,内存换成 B 那份(A 的隐藏不带过去)
-    d2.act((v) => ({ ...v, colors: { ...v.colors, 'b.db': '#0b0b0b' } }))
-    await d2.tick()
-    expect(srvB.shared().hidden).toEqual([])
-    expect(srvB.shared().colors).toEqual({ 'b.db': '#0b0b0b' })
-    expect(d2.merged()).toEqual({ B: true })
-    expect(d2.vc()?.owner).toBe('B')
-    expect(d2.vc()?.hidden).toEqual([])
+    const unowned = device(srv, { local: ready({ owner: undefined, hidden: ['legacy.db'] }) })
+    await unowned.tick()
+    expect(srv.puts).toEqual([])
+    const foreign = device(srv, { acct: 'B', local: ready({ owner: 'A', hidden: ['foreign.db'] }) })
+    await foreign.tick()
+    expect(srv.puts).toEqual([])
+    const current = device(srv, { acct: 'B', local: ready({ hidden: ['mine.db'] }) })
+    await current.tick()
+    expect(srv.shared().hidden).toEqual(['mine.db'])
   })
   it('同一个设备上换账号(运行中):上一个账号的投影不进新账号', async () => {
     const srv = fakeServer()
@@ -505,7 +495,7 @@ describe('读失败 ≠ 空(评审补)', () => {
 /** 照这个账号路由到各自那份文件的 io(同一个 io,登录换了就打到另一份)。 */
 function routed(byAcct: Record<string, Srv>, login: () => string | null): SettingsTransport {
   const cur = (): Srv => byAcct[login() ?? ''] ?? byAcct.A
-  return { read: () => cur().io.read(), write: (d, v) => cur().io.write(d, v) }
+  return { read: (acct) => cur().io.read(acct), write: (d, v, acct) => cur().io.write(d, v, acct) }
 }
 /** 读的时候先拍下当时那份,放行之后才返回(慢 GET)。 */
 function slowRead(srv: Srv): { io: SettingsTransport; started: Promise<void>; release: () => void } {
@@ -514,7 +504,7 @@ function slowRead(srv: Srv): { io: SettingsTransport; started: Promise<void>; re
   return {
     io: {
       read: async () => { const snap = srv.mode === 'ok' ? srv.now() : ({ status: 'unknown' } as SettingsRead); begun.resolve(); await gate.p; return snap },
-      write: (d, v) => srv.io.write(d, v),
+      write: (d, v) => srv.io.write(d, v, 'A'),
     },
     started: begun.p,
     release: () => gate.resolve(),
@@ -527,7 +517,7 @@ describe('A. 一轮绑定账号 + 库键 + 代次', () => {
     const srvB = fakeServer()
     let login: string | null = 'A'
     const slow = slowRead(srvA)
-    const io: SettingsTransport = { read: () => (login === 'A' ? slow.io.read() : srvB.io.read()), write: (d, v) => (login === 'A' ? srvA : srvB).io.write(d, v) }
+    const io: SettingsTransport = { read: () => (login === 'A' ? slow.io.read('A') : srvB.io.read('A')), write: (d, v) => (login === 'A' ? srvA : srvB).io.write(d, v, 'A') }
     const d = device(srvA, { io, loginAcct: () => login, key: () => ({ kind: 'sync', acct: login ?? 'A' }), local: ready({ hidden: ['a-secret.db'] }) })
     const p = d.tick()
     await slow.started
@@ -597,8 +587,8 @@ describe('B. 多窗口之间不丢、不互盖', () => {
     storage.onAccess = null
     // ack:w1 写成、删自己那条的时候 w2 又追加了一条
     const write = srv.io.write
-    srv.io.write = async (d, v) => {
-      const res = await write(d, v)
+    srv.io.write = async (d, v, acct) => {
+      const res = await write(d, v, acct)
       let armed = true
       storage.onAccess = (k) => {
         if (!armed || !(k === '*' || k.startsWith('amadeus.calendar.cfg.'))) return
@@ -624,7 +614,7 @@ describe('B. 多窗口之间不丢、不互盖', () => {
       const mirror = new Map<string, VaultCfg>()
       const lock = mk()
       const gate = deferred()
-      const lateIo: SettingsTransport = { read: () => srv.io.read(), write: async (d, v) => { await gate.p; return srv.io.write(d, v) } }
+      const lateIo: SettingsTransport = { read: () => srv.io.read('A'), write: async (d, v) => { await gate.p; return srv.io.write(d, v, 'A') } }
       const w2 = device(srv, { storage, mirror, lock, io: lateIo, local: ready({ hidden: ['x.db'] }) })
       const w1 = device(srv, { storage, mirror, lock, local: ready({ hidden: ['x.db'] }) })
       const p2 = w2.tick()
@@ -650,7 +640,7 @@ describe('B. 多窗口之间不丢、不互盖', () => {
     const slow = slowRead(srv)
     const lockA = lockOf()
     const lockB = lockOf === mutex ? lockA : lockOf()
-    const wa = device(srv, { storage, mirror, lock: lockA, io: { read: () => srv.io.read(), write: (d, v) => srv.io.write(d, v) }, local: ready({ colors: { 'a.db': '#ff0000' } }) })
+    const wa = device(srv, { storage, mirror, lock: lockA, io: { read: () => srv.io.read('A'), write: (d, v) => srv.io.write(d, v, 'A') }, local: ready({ colors: { 'a.db': '#ff0000' } }) })
     await wa.tick() // 合过,共享 = 红
     const wb = device(srv, { storage, mirror, lock: lockB, local: wa.vc() })
     await wb.tick()
@@ -697,16 +687,16 @@ describe('B. 多窗口之间不丢、不互盖', () => {
     expect(srv.shared().hidden).toEqual(['a.db'])
     expect(d.merged()).toEqual({ A: true })
   })
-  it('旧的整份队列:迁成单条记录重放,迁完删掉旧键', async () => {
+  it('旧的整份队列没有库归属,保留原键且不重放', async () => {
     const srv = fakeServer()
     await device(srv, { local: ready() }).tick()
     const storage = memStorage()
-    storage.data.set(MERGED_KEY, JSON.stringify({ A: true }))
-    storage.data.set(PENDING_KEY, JSON.stringify({ acct: { A: [{ id: 'old1', t: 'set', k: 'sync|hidden|q.db', v: 'true' }] } }))
+    storage.data.set(mergedKeyOf('A', R), 'true')
+    storage.data.set(LEGACY_QUEUE, JSON.stringify({ acct: { A: [{ id: 'old1', t: 'set', k: 'sync|hidden|q.db', v: 'true' }] } }))
     const d = device(srv, { storage, local: ready({ owner: 'A' }) })
     await d.tick()
-    expect(srv.shared().hidden).toEqual(['q.db'])
-    expect(storage.data.has(PENDING_KEY)).toBe(false)
+    expect(srv.shared().hidden).toEqual([])
+    expect(storage.data.has(LEGACY_QUEUE)).toBe(true)
     expect(d.pending()).toEqual({})
   })
 })
@@ -731,7 +721,7 @@ describe('C. 改动的持久性', () => {
     const srv = fakeServer()
     const d = device(srv, { local: ready({ colors: { 'a.db': '#ff0000' } }) })
     await d.tick()
-    d.storage.failSet = (k) => k.startsWith('amadeus.calendar.cfg.op.') || k === PENDING_KEY
+    d.storage.failSet = (k) => k.startsWith(OP_PREFIX) || k === LEGACY_QUEUE
     srv.mode = 'down'
     d.act((v) => ({ ...v, colors: { 'a.db': '#0000ff' } }))
     await d.tick()
@@ -757,7 +747,7 @@ describe('D. 同一个账号「留本机 → 又变回同步库」', () => {
     expect(srv.shared().colors['a.db']).toBe('#0000ff')
     expect(d.vc()?.colors['a.db']).toBe('#0000ff')
   })
-  it('回来的是别的账号:留本机期间的改动不写进它那份;那个账号认领这个库后丢掉', async () => {
+  it('另一个账号不会重放或删除原账号的挂起项', async () => {
     const srvA = fakeServer()
     const srvB = fakeServer()
     let login: string | null = 'A'
@@ -775,7 +765,10 @@ describe('D. 同一个账号「留本机 → 又变回同步库」', () => {
     await d.tick()
     expect(srvB.shared().colors['a.db']).toBeUndefined()
     expect(srvA.shared().colors['a.db']).toBe('#ff0000')
-    expect(d.pending().A).toBeUndefined() // B 认领了这个库:A 留本机期间那条丢掉
+    expect(d.pending().A).toHaveLength(1)
+    login = 'A'; key = { kind: 'sync', acct: 'A' }
+    await d.tick()
+    expect(srvA.shared().colors['a.db']).toBe('#0000ff')
   })
   it('从没合过的库留本机:改动一个键都不多写', async () => {
     const srv = fakeServer()
@@ -823,7 +816,7 @@ describe('F. 轮询与重试', () => {
     const reads: number[] = []
     const io: SettingsTransport = {
       read: () => { reads.push(Date.now()); return new Promise((r) => setTimeout(() => r(srv.now()), 15_000)) },
-      write: (d, v) => srv.io.write(d, v),
+      write: (d, v) => srv.io.write(d, v, 'A'),
     }
     const d = device(srv, { io, local: ready() })
     const release = d.sync.acquire(() => R)
@@ -888,7 +881,7 @@ describe('返修后的 Codex 复核', () => {
   it('挂起改动列不出来:不拿共享的旧值投影盖掉用户刚改的', async () => {
     const srv = fakeServer()
     let deny = false
-    const io: SettingsTransport = { read: async () => { const r = await srv.io.read(); deny = true; return r }, write: (x, v) => srv.io.write(x, v) }
+    const io: SettingsTransport = { read: async () => { const r = await srv.io.read('A'); deny = true; return r }, write: (x, v) => srv.io.write(x, v, 'A') }
     const d = device(srv, { io, local: ready({ colors: { 'a.db': '#ff0000' } }) })
     await d.tick()
     deny = false
@@ -918,18 +911,18 @@ describe('返修后的 Codex 复核', () => {
     expect(srvA.shared().colors['a.db']).toBe('#0000ff')
     expect(srvB.puts).toEqual([])
   })
-  it('旧队列没迁完(有一条写不进新键):这一程不写共享那份', async () => {
+  it('忽略旧命名空间的队列,无需重写其中的任何项', async () => {
     const srv = fakeServer()
     await device(srv, { local: ready() }).tick()
     const storage = memStorage()
-    storage.data.set(MERGED_KEY, JSON.stringify({ A: true }))
-    storage.data.set(PENDING_KEY, JSON.stringify({ acct: { A: [{ id: 'ok1', t: 'set', k: 'sync|hidden|q.db', v: 'true' }, { id: 'bad', t: 'set', k: 'sync|hidden|r.db', v: 'true' }] } }))
+    storage.data.set(mergedKeyOf('A', R), 'true')
+    storage.data.set(LEGACY_QUEUE, JSON.stringify({ acct: { A: [{ id: 'ok1', t: 'set', k: 'sync|hidden|q.db', v: 'true' }, { id: 'bad', t: 'set', k: 'sync|hidden|r.db', v: 'true' }] } }))
     storage.failSet = (k) => k.endsWith('.legacy-bad')
     const puts = srv.puts.length
     const d = device(srv, { storage, local: ready({ owner: 'A' }) })
     await d.tick()
     expect(srv.puts.length).toBe(puts)
-    expect(storage.data.has(PENDING_KEY)).toBe(true)
+    expect(storage.data.has(LEGACY_QUEUE)).toBe(true)
   })
   it('读的时候关了同步(库键变成留本机):这一轮不写', async () => {
     const srv = fakeServer()
@@ -950,6 +943,67 @@ describe('返修后的 Codex 复核', () => {
     const srv = fakeServer()
     const d = device(srv, { key: () => ({ kind: 'unknown' }), local: ready() })
     for (let i = 0; i < 50; i++) d.act((v) => ({ ...v, colors: { 'a.db': `#0000${(i % 100).toString().padStart(2, '0')}` } }))
-    expect(d.sync.debugState(R).limbo).toBe(1)
+    expect([...d.storage.data.keys()].filter((k) => k.startsWith(OP_PREFIX))).toHaveLength(1)
+  })
+})
+
+describe('账号分区的在途请求', () => {
+  it('GET 或 PUT 收到账号 409 时保留镜像和队列，身份恢复后重放', async () => {
+    const srv = fakeServer()
+    const d = device(srv, { local: ready({ colors: { 'a.db': '#111111' } }) })
+    await d.tick()
+    d.act((v) => ({ ...v, colors: { 'a.db': '#222222' } }))
+    vi.mocked(srv.io.read).mockResolvedValueOnce({ status: 'account-unavailable' })
+    await d.tick()
+    expect(srv.io.read).toHaveBeenLastCalledWith('A')
+    expect(srv.puts).toHaveLength(1)
+    expect(d.pending().A).toHaveLength(1)
+    expect(d.vc()?.colors['a.db']).toBe('#222222')
+    srv.writeResult = { status: 'account-unavailable' }
+    await d.tick()
+    expect(srv.io.write).toHaveBeenLastCalledWith(expect.anything(), 'v1', 'A')
+    expect(srv.puts).toHaveLength(2)
+    expect(d.pending().A).toHaveLength(1)
+    expect(d.vc()?.colors['a.db']).toBe('#222222')
+    srv.writeResult = null
+    await d.tick()
+    expect(srv.shared().colors['a.db']).toBe('#222222')
+    expect(d.pending()).toEqual({})
+  })
+
+  it('首次读到账号 409 不会拿已有镜像新建设置文件', async () => {
+    const srv = fakeServer()
+    const d = device(srv, { local: ready({ colors: { 'a.db': '#111111' } }) })
+    vi.mocked(srv.io.read).mockResolvedValueOnce({ status: 'account-unavailable' })
+    await d.tick()
+    expect(srv.puts).toEqual([])
+    expect(d.merged()).toEqual({})
+    expect(d.vc()?.colors['a.db']).toBe('#111111')
+  })
+
+  it('A 的 PUT 回包在 A → B → A 之后仍作废，挂起修改不确认', async () => {
+    const srv = fakeServer()
+    const gate = deferred<SettingsWrite>()
+    const started = deferred<string>()
+    let login = 'A'
+    const io: SettingsTransport = {
+      read: srv.io.read,
+      write: (data, ver, acct) => {
+        if (ver === null) return srv.io.write(data, ver, acct)
+        started.resolve(acct)
+        return gate.p
+      },
+    }
+    const d = device(srv, { io, loginAcct: () => login, key: () => ({ kind: 'sync', acct: login }), local: ready() })
+    await d.tick()
+    d.act((v) => ({ ...v, hidden: ['old-round.db'] }))
+    const round = d.tick()
+    expect(await started.p).toBe('A')
+    login = 'B'; d.sync.invalidate()
+    login = 'A'; d.sync.invalidate()
+    gate.resolve({ status: 'ok', version: 'late' })
+    await round
+    expect(d.pending().A).toHaveLength(1)
+    expect(d.sync.isShared(R)).toBe(false)
   })
 })

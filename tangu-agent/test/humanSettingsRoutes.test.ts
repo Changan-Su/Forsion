@@ -8,7 +8,8 @@ import { mkdtempSync, realpathSync, mkdirSync, readFileSync, writeFileSync, rmSy
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
-import type { Server } from 'node:http';
+import { IncomingMessage, ServerResponse } from 'node:http';
+import { Socket } from 'node:net';
 import express from 'express';
 vi.mock('../src/services/agentFileSync.js', () => ({ scheduleAgentFilesSync: vi.fn() }));
 import { configureTangu } from '../src/seams/runtime.js';
@@ -20,19 +21,44 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { checkWritePath } from '../src/tools/fsPolicy.js';
 import humanRouter from '../src/routes/human.js';
+import { registerAgentSyncIdentity } from '../src/services/cloudSyncAccount.js';
+import type { AgentFilesBrain } from '../src/seams/cloudBrain.js';
 
-let home: string, base: string, server: Server, database: { close(): void };
+let home: string, app: ReturnType<typeof express>, database: { close(): void };
+let user: string | null;
+let identityRead: (() => void) | undefined;
 const previousHome = process.env.TANGU_HOME;
-const api = async (url: string, method = 'GET', body?: any, extraHeaders: Record<string, string> = {}) => {
-  const r = await fetch(base + url, { method, headers: { Authorization: 'Bearer fixture', 'Content-Type': 'application/json', ...extraHeaders }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const text = await r.text();
-  let json: any = null; try { json = JSON.parse(text); } catch { /* 不是 JSON:旧引擎的 404 页就是这样 */ }
-  return { status: r.status, body: json, text };
-};
-const URL = '/agent/human/Settings/calendar.db';
-const dir = () => join(home, 'human', 'Settings');
-const file = (name = 'calendar.db') => join(dir(), name);
+const cloudOrigin = 'https://cloud.example.test/gateway';
 const sha = (v: string | Buffer) => createHash('sha256').update(v).digest('hex');
+const keyOf = (id: string) => sha(`${cloudOrigin}::${id}`).slice(0, 32);
+const URL = '/agent/human/Settings/calendar.db';
+const dir = (id = 'account-a') => join(home, 'human', '.account-settings', keyOf(id));
+const file = (name = 'calendar.db') => join(dir(), name);
+
+// Dispatch through Express in process. The route and middleware run without a listening HTTP server.
+const api = (url: string, method = 'GET', body?: unknown, extraHeaders: Record<string, string | undefined> = {}, router = app) => {
+  const socket = new Socket();
+  const req = new IncomingMessage(socket);
+  req.url = url;
+  req.method = method;
+  req.headers = { authorization: 'Bearer fixture', 'x-forsion-account': keyOf('account-a'), ...extraHeaders };
+  (req as IncomingMessage & { body: unknown }).body = body;
+  const res = new ServerResponse(req);
+  return new Promise<{ status: number; body: any; headers: ReturnType<ServerResponse['getHeaders']> }>((resolve, reject) => {
+    const finish = (chunk?: unknown) => {
+      const text = typeof chunk === 'string' || Buffer.isBuffer(chunk) ? chunk.toString() : '';
+      let json: unknown = null;
+      try { json = JSON.parse(text); } catch { /* HTML errors need only their status. */ }
+      resolve({ status: res.statusCode, headers: res.getHeaders(), body: json });
+      return res;
+    };
+    res.end = finish as typeof res.end;
+    router(req, res, (e?: unknown) => {
+      if (e) reject(e);
+      else { res.statusCode = 404; finish(); }
+    });
+  });
+};
 const db = (items: Record<string, string>) => ({
   version: 2, name: 'calendar-settings',
   columns: [{ id: 'k', name: 'key', type: 'text' }, { id: 'v', name: 'value', type: 'text' }],
@@ -44,18 +70,25 @@ beforeAll(async () => {
   home = realpathSync(mkdtempSync(join(tmpdir(), 'tangu-settings-routes-'))); process.env.TANGU_HOME = home;
   const { host, db: sqlite } = createSqliteHost({ dataDir: join(home, 'db'), localToken: 'fixture', userId: 'owner' }); database = sqlite;
   sqlite.exec(toSqliteDDL(STANDALONE_SCHEMA));
-  configureTangu({ host, brain: { memory: createLocalMemoryBrain({ deviceId: 'fixture' }) } as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
+  const agentFiles = {} as AgentFilesBrain;
+  registerAgentSyncIdentity(agentFiles, cloudOrigin, () => {
+    const id = user;
+    identityRead?.();
+    return id ? `fixture.${Buffer.from(JSON.stringify({ userId: id })).toString('base64url')}.fixture` : '';
+  });
+  configureTangu({ host, brain: { agentFiles, memory: createLocalMemoryBrain({ deviceId: 'fixture' }) } as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
-  const app = express(); app.use(express.json({ limit: '25mb' })); app.use(humanRouter); // 上限照 standalone/main.ts
-  server = app.listen(0, '127.0.0.1'); await new Promise<void>((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
-  base = `http://127.0.0.1:${(server.address() as any).port}`;
+  app = express(); app.use(humanRouter);
 });
 afterAll(async () => {
-  if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
   database?.close(); rmSync(home, { recursive: true, force: true });
   if (previousHome === undefined) delete process.env.TANGU_HOME; else process.env.TANGU_HOME = previousHome;
 });
-beforeEach(() => { rmSync(dir(), { recursive: true, force: true }); rmSync(join(home, 'human', '.memory.lock'), { force: true }); });
+beforeEach(() => {
+  user = 'account-a';
+  identityRead = undefined;
+  rmSync(join(home, 'human'), { recursive: true, force: true });
+});
 
 describe('GET: four answers the caller can tell apart', () => {
   it('missing: the route exists and the file does not — a 200 saying so, never a 404', async () => {
@@ -86,19 +119,14 @@ describe('GET: four answers the caller can tell apart', () => {
   });
   it('unknown: remote callers, missing auth and unreadable paths are neither "missing" nor "ok"', async () => {
     expect((await api(URL, 'GET', undefined, { 'x-forsion-remote': 'lan' })).status).toBe(403);
-    expect((await fetch(base + URL)).status).toBe(401);
+    expect((await api(URL, 'GET', undefined, { authorization: undefined })).status).toBe(401);
     mkdirSync(file(), { recursive: true }); // 同名的是个文件夹
     const r = await api(URL);
     expect(r.status).toBe(500);
     expect(r.body.status).toBeUndefined();
   });
   it('an engine without this route answers 404, which a caller cannot mistake for the 200 "missing"', async () => {
-    const old = express(); old.use(express.json());
-    const s = old.listen(0, '127.0.0.1'); await new Promise<void>((resolve) => s.once('listening', () => resolve()));
-    try {
-      const r = await fetch(`http://127.0.0.1:${(s.address() as any).port}${URL}`, { headers: { Authorization: 'Bearer fixture' } });
-      expect(r.status).toBe(404);
-    } finally { await new Promise<void>((resolve) => s.close(() => resolve())); }
+    expect((await api(URL, 'GET', undefined, {}, express())).status).toBe(404);
   });
 });
 
@@ -219,9 +247,67 @@ describe('PUT: compare-and-swap on the version', () => {
   });
 });
 
+describe('account partition', () => {
+  it('rejects absent, foreign and unknown accounts on both methods before touching disk', async () => {
+    for (const method of ['GET', 'PUT']) {
+      const body = method === 'PUT' ? { data: db({ a: '1' }), version: null } : undefined;
+      user = 'account-a';
+      const absent = await api(URL, method, body, { 'x-forsion-account': undefined });
+      expect([absent.status, absent.body]).toEqual([400, { code: 'account-required' }]);
+      const foreign = await api(URL, method, body, { 'x-forsion-account': keyOf('account-b') });
+      expect([foreign.status, foreign.body]).toEqual([409, { code: 'account-mismatch' }]);
+      user = null;
+      const unknown = await api(URL, method, body);
+      expect([unknown.status, unknown.body]).toEqual([409, { code: 'account-unknown' }]);
+    }
+    expect(existsSync(join(home, 'human'))).toBe(false);
+  });
+
+  it('does not use old shared bytes, and rejects a foreign header even with a matching version', async () => {
+    const old = join(home, 'human', 'Settings');
+    mkdirSync(old, { recursive: true });
+    const legacy = join(old, 'calendar.db');
+    const oldText = JSON.stringify(db({ legacy: '1' }));
+    writeFileSync(legacy, oldText);
+    const a = await api(URL);
+    expect(a.body.status).toBe('missing');
+    expect(a.headers['x-forsion-account']).toBe(keyOf('account-a'));
+    const created = await api(URL, 'PUT', { data: db({ a: '1' }), version: null });
+    const bytes = onDisk();
+    user = 'account-b';
+    mkdirSync(dir('account-b'), { recursive: true });
+    const bFile = join(dir('account-b'), 'calendar.db');
+    writeFileSync(bFile, bytes);
+    const foreign = await api(URL, 'PUT', { data: db({ b: '1' }), version: created.body.version });
+    expect([foreign.status, foreign.body]).toEqual([409, { code: 'account-mismatch' }]);
+    expect(readFileSync(bFile, 'utf8')).toBe(bytes);
+    expect(onDisk()).toBe(bytes);
+    expect(readFileSync(legacy, 'utf8')).toBe(oldText);
+  });
+
+  it('rechecks identity after waiting for a contended write lock', async () => {
+    const human = join(home, 'human');
+    mkdirSync(human);
+    const lock = join(human, '.memory.lock');
+    writeFileSync(lock, 'busy');
+    let initialRead!: () => void;
+    const checked = new Promise<void>((resolve) => { initialRead = resolve; });
+    identityRead = initialRead;
+    const requested = api(URL, 'PUT', { data: db({ a: '1' }), version: null });
+    await checked;
+    identityRead = undefined;
+    user = 'account-b';
+    rmSync(lock);
+    const r = await requested;
+    expect([r.status, r.body]).toEqual([409, { code: 'account-mismatch' }]);
+    expect(existsSync(dir())).toBe(false);
+    expect(existsSync(dir('account-b'))).toBe(false);
+  });
+});
+
 describe('file tools', () => {
   it('cannot write settings files: the human folder is hard-denied to them, like the default calendar', () => {
     const ctx = { userId: 'owner', sessionId: 's', appId: 'tangu', cwd: home, execMode: 'host' as const };
-    for (const rel of ['human/Settings/calendar.db', 'human/Settings/new.db', 'human/CALENDAR.db']) expect([rel, checkWritePath(ctx, join(home, rel))]).toEqual([rel, expect.objectContaining({ ok: false, hardDeny: true })]);
+    for (const rel of ['human/Settings/calendar.db', 'human/.account-settings/fixture/calendar.db', 'human/CALENDAR.db']) expect([rel, checkWritePath(ctx, join(home, rel))]).toEqual([rel, expect.objectContaining({ ok: false, hardDeny: true })]);
   });
 });

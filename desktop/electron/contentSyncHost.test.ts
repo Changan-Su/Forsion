@@ -4,7 +4,7 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
-import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,contentSyncOwnership,CONTENT_MERGE_FAMILIES,MIRROR_RETIRE} from './contentSyncHost'
+import {setOfflineContentOwner,mergeSyncContent,withContentWriteLock,agentContentHooks,contentSyncOwnership,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE} from './contentSyncHost'
 import {createMemoryRepository} from '../../tangu-agent/src/services/memoryRepository'
 import {mergeSettingsDb,mergeTombstoneLists,parseTombstones,serializeTombstones} from '../../tangu-agent/src/contracts/agentSyncRules'
 import {cloudAccountScope,agentSyncDefault,setAgentSyncDefault} from '../../tangu-agent/src/services/cloudSyncAccount'
@@ -41,15 +41,47 @@ it('settings files that follow the account: the new sync gets the same no-copy r
  expect(items(mergeSyncContent('human/Settings/calendar.db',empty,db({r:'1'}),db({r:'1',s:'2'}))!.content)).toEqual({s:'2'})
  // 宿主把同一份契约规则递给新同步,并声明它(Extend 只认这个声明才碰这个族;老宿主没有这个成员)
  expect(CONTENT_MERGE_FAMILIES).toContain('settings')
+ expect(CONTENT_SETTINGS_PARTITION).toBe('account')
  expect(mergeSyncContent('human/Settings/calendar.db',db({x:'1'}),db({x:'0'}),db({y:'2'}))).toEqual(mergeSettingsDb(db({x:'1'}),db({x:'0'}),db({y:'2'})))
  // 读不懂也有定论,不返回 null(返回 null Extend 同样会存副本)
  expect(mergeSyncContent('human/Settings/calendar.db','{ not json',null,db({a:'1'}))).toEqual({content:db({a:'1'}),conflict:false})
  // 旁边的默认日历照旧:同一行不一样 = 冲突
  expect(mergeSyncContent('human/CALENDAR.db',db({a:'1'}),null,db({a:'2'}))!.conflict).toBe(true)
  // 落盘和引擎的读写接口、旧同步同一把锁(human/.memory.lock)
- const dir=join(home,'human');mkdirSync(join(dir,'Settings'),{recursive:true});writeFileSync(join(dir,'.memory.lock'),'busy')
- let committed=false;await expect(withContentWriteLock(join(dir,'Settings','calendar.db'),home,()=>{committed=true})).rejects.toThrow('locked');expect(committed).toBe(false)
- rmSync(join(dir,'.memory.lock'));await withContentWriteLock(join(dir,'Settings','calendar.db'),home,()=>{committed=true});expect(committed).toBe(true)
+ const dir = join(home, 'human')
+ const physical = join(dir, '.account-settings', 'a'.repeat(32), 'calendar.db')
+ mkdirSync(dir)
+ writeFileSync(join(dir, '.memory.lock'), 'busy')
+ let committed = false
+ await expect(withContentWriteLock(physical, home, () => { committed = true })).rejects.toThrow('locked')
+ expect(committed).toBe(false)
+ rmSync(join(dir, '.memory.lock'))
+ await withContentWriteLock(physical, home, () => { committed = true })
+ expect(committed).toBe(true)
+})
+it('hands off only the current account partition baseline to content sync', async () => {
+  const origin = 'https://cloud.example.test/gateway'
+  const make = (account: string, seq: number) => {
+    const dir = join(home, 'human', '.account-settings', createHash('sha256').update(account).digest('hex').slice(0, 32))
+    const base = `settings-${seq}`
+    const entry = { seq, hash: createHash('sha256').update(base).digest('hex'), base }
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, '.cloudsync-settings.json'), JSON.stringify({ files: { 'Settings/calendar.db': entry } }))
+    return { ...entry, pending: false }
+  }
+  const a = `${origin}::account-a`, b = `${origin}::account-b`
+  const baselineA = make(a, 4)
+  const baselineB = make(b, 7)
+  let active = b
+  const { baseline } = agentContentHooks(home, () => active)
+  const path = 'human/Settings/calendar.db'
+  expect(await baseline(path)).toEqual(baselineB)
+  active = a
+  expect(await baseline(path)).toEqual(baselineA)
+  active = `${origin}::account-c`
+  writeFileSync(join(home, 'human', `.cloudsync-${cloudAccountScope(origin, 'account-c')}.json`),
+    JSON.stringify({ files: { 'Settings/calendar.db': baselineA } }))
+  expect(await baseline(path)).toBeNull()
 })
 it('new sync merges widget records by rows and never guesses a matching column',()=>{
  const db=(id:string,field:string)=>JSON.stringify({version:2,name:'Ledger',columns:[{id:field,name:field,type:'text'}],rows:[{id,cells:{[field]:id}}]})

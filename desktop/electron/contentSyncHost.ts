@@ -1,3 +1,4 @@
+import { SETTINGS_ACCOUNT_PARTITION, SETTINGS_SYNC_SHADOW, settingsAccountKeyOf } from '../../tangu-agent/src/contracts/forsionAccount'
 import { readFileSync,existsSync,mkdirSync,writeFileSync,renameSync,realpathSync,openSync,closeSync,unlinkSync,lstatSync,readdirSync,constants } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { basename,dirname,join,parse as parsePath,relative,resolve as resolvePath,sep } from 'node:path'
@@ -11,7 +12,7 @@ import { isMemoryDetailPath } from '../../tangu-agent/src/contracts/memoryLayers
 import { contentOwnsOf,withContentOwns,withLegacyContentOwner,type ContentOwns } from '../../tangu-agent/src/contracts/contentSyncOwner'
 import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
-import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
@@ -97,6 +98,8 @@ export async function readMaskedAmadeusConfig<T extends {cloudAccountId?:string|
  *  Extend 走 npm 单独更新、会跑在老桌面上:只有看到这里列了某个族才碰它;老宿主的 contentSync 里没有这个成员 = 没声明 = 那个族整个不动。
  *  只增不改:哪天规则换了不兼容的写法,换一个新名字,别改旧名字的意思。 */
 export const CONTENT_MERGE_FAMILIES:readonly string[]=Object.freeze(['settings'])
+/** Physical account partitions are required in addition to the settings merge family. */
+export const CONTENT_SETTINGS_PARTITION = 'account'
 /** 宿主认 Ownership.mirrorRetired(只停镜像,H3 定稿第 1 节)的声明:CloudHost.contentSync.mirrorRetire。 */
 export const MIRROR_RETIRE:Readonly<{version:1}>=Object.freeze({version:1})
 /** 新同步两边都改了:agents/、human/ 走和旧同步同一份规则(contracts/agentSyncRules.ts);memoryBase 给了的话,
@@ -123,7 +126,12 @@ export function mergeSyncContent(path:string,ours:string,base:string|null,theirs
 
 export async function withContentWriteLock(abs:string|string[],memoryBase:string,commit:()=>void):Promise<void>{
   const paths=[...new Set(typeof abs==='string'?[abs]:abs)].sort()
-  const bases=[...new Set(paths.flatMap(p=>{const rel=relative(memoryBase,p).split(sep),base=rel[0]==='human'?join(memoryBase,'human'):rel[0]==='agents'&&rel[1]?join(memoryBase,'agents',rel[1]):null;return base&&existsSync(base)?[base]:[]}))].sort()
+  const bases=[...new Set(paths.flatMap(p=>{
+    const [area,name]=relative(memoryBase,p).split(sep)
+    const base=area==='human'?join(memoryBase,'human'):area==='agents'&&name?join(memoryBase,'agents',name):null
+    const accountSettings=area==='human'&&name===SETTINGS_ACCOUNT_PARTITION
+    return base&&(accountSettings||existsSync(base))?[base]:[]
+  }))].sort()
   // 记忆仓库提交到一半断了(状态写了、MEMORY.md 还没换):这时盘上那份是旧的,照它合出来的写下去,引擎下次读会判成要人工恢复。
   // 先不写,等引擎自己补完那半(它下次读记忆时就补),下一轮重读重合
   const memoryFiles=paths.filter(p=>basename(p)==='MEMORY.md'&&bases.includes(dirname(p)))
@@ -435,9 +443,21 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
       const id=identity(),split=id?.lastIndexOf('::')??-1;if(!id||split<0)return null
       const scope=sha256(JSON.stringify([id.slice(0,split),id.slice(split+2)]))
       const at=parseAgentContentPath(path);if(!at||!at.rel)return null
+      if(at.area==='human'&&(at.rel===SETTINGS_ACCOUNT_PARTITION||at.rel.startsWith(SETTINGS_ACCOUNT_PARTITION+'/')))return null
       const dir=at.area==='human'?join(memoryBase,'human'):at.slug&&validAgentSyncSlug(at.slug)?join(agentsRoot,at.slug):null
       if(!dir)return null
-      let raw:string;try{const file=join(dir,`.cloudsync-${scope}.json`);if(!lstatSync(file).isFile())return null;raw=readFileSync(file,'utf8')}catch{return null}
+      let raw:string
+      try{
+        let file=join(dir,`.cloudsync-${scope}.json`)
+        if(at.area==='human'&&isSettingsPath(at.rel)){
+          const privateRoot=join(dir,SETTINGS_ACCOUNT_PARTITION)
+          const partition=join(privateRoot,settingsAccountKeyOf(createHash('sha256').update(id,'utf8').digest()))
+          if(![dir,privateRoot,partition].every((p)=>lstatSync(p).isDirectory()))return null
+          file=join(partition,SETTINGS_SYNC_SHADOW)
+        }
+        if(!lstatSync(file).isFile())return null
+        raw=readFileSync(file,'utf8')
+      }catch{return null}
       let entry:any;try{entry=JSON.parse(raw)?.files?.[at.rel]}catch{return null}
       if(!entry||!Number.isSafeInteger(entry.seq)||entry.seq<1||typeof entry.hash!=='string'||!/^[a-f0-9]{64}$/.test(entry.hash))return null
       const base=typeof entry.base==='string'&&sha256(Buffer.from(entry.base))===entry.hash?entry.base:undefined

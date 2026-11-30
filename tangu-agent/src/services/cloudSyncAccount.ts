@@ -1,3 +1,4 @@
+import { forsionAccountIdForUser, forsionTokenUserId, settingsAccountKeyOf } from '../contracts/forsionAccount.js';
 import { createHash } from 'node:crypto';
 import { agentSyncDir, atomicSyncWrite, assertSyncPath, readSyncBytes } from './agentSyncPaths.js';
 import { join } from 'node:path';
@@ -18,7 +19,7 @@ import { contentOwnsOf, withContentOwns, withLegacyContentOwner, type AccountSyn
  */
 export { AGENT_SYNC_SEALED } from '../contracts/agentSyncSeal.js';
 
-interface AgentSyncIdentity { account: string; scope: string }
+interface AgentSyncIdentity { account: string; scope: string; settingsKey?: string }
 const identities = new WeakMap<AgentFilesBrain, () => AgentSyncIdentity | null>();
 
 function cloudIdentity(origin: string, userId: string): AgentSyncIdentity {
@@ -41,10 +42,13 @@ export function cloudAccountScope(origin: string, userId: string): string {
 export function registerAgentSyncIdentity(cloud: AgentFilesBrain, origin: string, token: string | (() => string)): void {
   identities.set(cloud, () => {
     try {
-      const claims = JSON.parse(Buffer.from((typeof token === 'function' ? token() : token).split('.')[1], 'base64url').toString('utf8'));
-      const userId = claims.userId ?? claims.sub;
-      return (typeof userId === 'string' || typeof userId === 'number') && String(userId).trim()
-        ? cloudIdentity(origin, String(userId)) : null;
+      const current = typeof token === 'function' ? token() : token;
+      const userId = forsionTokenUserId(current);
+      if (userId === null) return null;
+      const identity = cloudIdentity(origin, userId);
+      const account = forsionAccountIdForUser(origin, userId);
+      if (account) identity.settingsKey = settingsAccountKeyOf(createHash('sha256').update(account, 'utf8').digest());
+      return identity;
     } catch { return null; }
   });
 }

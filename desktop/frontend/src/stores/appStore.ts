@@ -16,7 +16,7 @@ import { getView } from '@lcl/engine/viewRegistry'
 import type { AuthStatusInfo, ModelsResponse, SessionRecord, WorkspaceDescriptor, SkillInfo, TanguDesktopConfig, StoredDesktopConfig, DefaultModelSlot } from '../types'
 import { isHomeSession } from '../types'
 import * as api from '../services/backendService'
-import { clearSessionBindings, connectionKey, focusName, focusRef, focusTarget, homeTarget, installEngineHost, knownTargets, nameOfRef, refForSession, refreshDesktopRelay, restoreFocus, restoreSessionBindings, sameRef, setFocusTarget, targetForSession, targetKeyOf, HOME_REF, type TargetKey, type TargetRef } from '../services/engine/targets'
+import { accountStorageId, clearSessionBindings, connectionKey, focusName, focusRef, focusTarget, homeTarget, installEngineHost, knownTargets, nameOfRef, notifyAccountStorageChanged, refForSession, refreshDesktopRelay, restoreFocus, restoreSessionBindings, sameRef, setFocusTarget, targetForSession, targetKeyOf, HOME_REF, type TargetKey, type TargetRef } from '../services/engine/targets'
 import { healthOf, isRecoverable, isTerminal, noteHealth, probeTarget, resetHealth, useTargetHealth, waitReady } from '../services/engine/health'
 import { catalogFor, ensureCatalog, forgetCatalog, rememberCatalog } from '../services/engine/catalog'
 import { unitHostProfile } from '../services/engine/hostFs'
@@ -1054,6 +1054,17 @@ installEngineHost({
     // Tangu 激活(装 store 半身)之前两张表还不存在:那时也没有本端会话
     return !!(st.sessions?.some((x) => x.id === sid && isHomeSession(x)) || st.archivedSessions?.some((x) => x.id === sid && isHomeSession(x)))
   },
+})
+
+// Desktop identity changes are published by the relay refresh. Cloud clients
+// derive theirs from the current API origin and credential.
+let lastAccountStorageId = currentPlatform() === 'desktop' ? null : accountStorageId()
+useApp.subscribe(() => {
+  if (currentPlatform() === 'desktop') return
+  const account = accountStorageId()
+  if (account === lastAccountStorageId) return
+  lastAccountStorageId = account
+  notifyAccountStorageChanged()
 })
 
 // 焦点那台的健康格被任何人(轮询 / 服务层 / SSE / 探针)写进可恢复态 → 确保有个后台等恢复(评审 F1:

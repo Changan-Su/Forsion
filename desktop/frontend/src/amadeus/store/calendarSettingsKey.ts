@@ -3,7 +3,7 @@
  *  · 桌面本地库以当前行的旧 sync 标志，或 v2 中同步到默认云端库的已启用主绑定为准。
  *  · 手机本地 /vault、单独运行的 Unit(设备页)、没有 listVaults 的老主进程 → 留本机。
  *  · 账号:桌面取主进程随中转口给的账号 id,网页 / 手机从令牌解(accountStorageId)。拿不到 = 不知道(中转口还没到 / 没登录),
- *    不写共享那份;没登录时桌面本机引擎那份文件虽然也能读写,但它不同步,这一期不碰它 —— 留本机最保守。 */
+ *    不请求账号设置；确认未登录后用设备本机设置。 */
 import { useSharedVault } from '../../stores/sharedVaultStore'
 import { accountStorageId } from '../../services/engine/targets'
 import type { LocalVaultRow } from '@amadeus-shared/ipc'

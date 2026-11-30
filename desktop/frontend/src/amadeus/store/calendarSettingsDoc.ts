@@ -1,4 +1,4 @@
-/** 日历设置随账号走的那份文件(引擎家目录 human/Settings/calendar.db,云端 __human__ 槽位同名)的纯函数层:
+/** 日历设置随账号走的那份文件(本机账号分区中的 calendar.db,云端 __human__ 槽位 Settings/calendar.db)的纯函数层:
  *  文档 ↔ 设置的互转、单项改动(op)、按 k 定的行 id。没有 IO、没有 store,两台「设备」在单测里各起一份也互不干扰。
  *
  *  文件是 DbFile 形状:两列 k / v,一行 = 一项设置。k = `<库键>|<字段>|<来源键>`(库键这一期只有 `sync`),

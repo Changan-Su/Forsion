@@ -14,7 +14,10 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { agentsDir, defaultCalendarFile, ensureHumanFolder, humanDir, tanguHome } from '../core/tanguHome.js';
 import { atomicSyncWrite, readSyncBytes } from '../services/agentSyncPaths.js';
-import { isSettingsDbShape, SETTINGS_MAX_BYTES } from '../contracts/agentSyncRules.js';
+import { SETTINGS_ACCOUNT_HEADER } from '../contracts/forsionAccount.js';
+import { agentSyncIdentity } from '../services/cloudSyncAccount.js';
+import { settingsAccountDir } from '../services/settingsAccountPartition.js';
+import { isSettingsDbShape, isSettingsPath, SETTINGS_MAX_BYTES } from '../contracts/agentSyncRules.js';
 import { createMemoryRepository, MemoryRepositoryError, normalizeMemoryFact, withMemoryDirectoryLock, withMemoryDirectoryLockRetry } from '../services/memoryRepository.js';
 import { serializeDb, type DbFile } from '../services/amadeusDb.js';
 import { pinPortraitEntry, portraitOrganizeHistory, undoPortraitOrganize } from '../agents/portraitLayers.js';
@@ -122,7 +125,6 @@ router.put('/agent/human/CALENDAR.db', authMiddleware, async (req: AuthRequest, 
 //   其余(400 名字不对 / 401 / 403 / 404 / 5xx)              不知道:不写
 // 旧引擎没有这条路由,回的是 404(/agent/human/:file 那条还会回带 code 的 404):「文件还没建」从不走 404,
 // HTTP 200 + status: 'missing' + exists: false 是旧引擎给不出的回答,调用方只认它是「确认没有」。
-const SETTINGS_NAME = /^[a-z0-9][a-z0-9-]{0,63}\.db$/;
 type SettingsCurrent = { status: 'ok'; exists: true; data: DbFile; version: string } | { status: 'missing'; exists: false; version: null } | { status: 'corrupt' };
 /** 盘上这份现在是哪种状态。解析不了 / 形状不对(契约 isSettingsDbShape,同步判「读不读得懂」用的是同一条)= corrupt。读盘失败照抛(= 不知道)。 */
 function settingsCurrent(file: string): { current: SettingsCurrent; hash: string | null } {
@@ -133,18 +135,34 @@ function settingsCurrent(file: string): { current: SettingsCurrent; hash: string
   try { data = JSON.parse(bytes.toString('utf8')); } catch { return { current: { status: 'corrupt' }, hash }; }
   return { current: isSettingsDbShape(data) ? { status: 'ok', exists: true, data: data as DbFile, version: hash } : { status: 'corrupt' }, hash };
 }
-/** 路径里的文件名 → 绝对路径。大小写敏感(和云端那条一样);名字不合规矩回 400。 */
+function verifySettingsAccount(req: AuthRequest, res: Response): string | null {
+  const expected = req.get(SETTINGS_ACCOUNT_HEADER);
+  if (!expected) { res.status(400).json({ code: 'account-required' }); return null; }
+  const key = agentSyncIdentity(deps().brain.agentFiles, req.user!.userId)?.settingsKey;
+  if (!key || key !== expected) {
+    res.removeHeader(SETTINGS_ACCOUNT_HEADER);
+    res.status(409).json({ code: key ? 'account-mismatch' : 'account-unknown' });
+    return null;
+  }
+  return key;
+}
+
+/** 大小写敏感,和云端逻辑路径使用同一个白名单。 */
 function settingsFile(req: AuthRequest, res: Response, next: NextFunction): string | null {
-  if (!req.path.startsWith('/agent/human/Settings/')) { next(); return null; } // express 缺省不分大小写:/agent/human/settings/… 不是这条路由
+  if (!req.path.startsWith('/agent/human/Settings/')) { next(); return null; }
   const name = String(req.params.file ?? '');
-  if (!SETTINGS_NAME.test(name)) { res.status(400).json({ error: 'HUMAN_BAD_SETTINGS_NAME', detail: 'Settings files are Settings/<name>.db with a lowercase name.' }); return null; }
-  return join(humanDir(), 'Settings', name);
+  if (!isSettingsPath(`Settings/${name}`)) { res.status(400).json({ error: 'HUMAN_BAD_SETTINGS_NAME', detail: 'Settings files are Settings/<name>.db with a lowercase name.' }); return null; }
+  const key = verifySettingsAccount(req, res);
+  if (!key) return null;
+  // A renderer can distinguish a partition-aware engine from an older engine that ignores the request header.
+  res.set(SETTINGS_ACCOUNT_HEADER, key);
+  res.set('Cache-Control', 'no-store');
+  return join(settingsAccountDir(key), name);
 }
 router.get('/agent/human/Settings/:file', authMiddleware, (req: AuthRequest, res, next) => {
   if (!humanLocal(req, res)) return;
   const file = settingsFile(req, res, next); if (!file) return;
   try {
-    ensureHumanFolder();
     const { current } = settingsCurrent(file);
     if (current.status === 'corrupt') return void res.status(422).json({ error: 'HUMAN_SETTINGS_CORRUPT', detail: 'The settings file is not a valid database file; it was left untouched.', ...current });
     res.json(current);
@@ -159,15 +177,16 @@ router.put('/agent/human/Settings/:file', authMiddleware, async (req: AuthReques
   const text = serializeDb(data as DbFile);
   if (Buffer.byteLength(text) > SETTINGS_MAX_BYTES) return void res.status(413).json({ error: 'HUMAN_SETTINGS_TOO_LARGE', detail: `A settings file is limited to ${SETTINGS_MAX_BYTES / 1024} KB.`, limit: SETTINGS_MAX_BYTES });
   try {
-    ensureHumanFolder();
     // 同步落盘(引擎的旧同步、桌面宿主的新同步)拿的是同一把锁:撞上了稍等重试,约 1 秒还拿不到回 503(调用方按「不知道」处理,稍后再来)
-    const outcome = await withMemoryDirectoryLockRetry(humanDir(), (): { version: string } | { current: SettingsCurrent } => {
+    const outcome = await withMemoryDirectoryLockRetry(humanDir(), (): { version: string } | { current: SettingsCurrent } | null => {
+      if (!verifySettingsAccount(req, res)) return null;
       const { current } = settingsCurrent(file);
       // 坏文件没有票据:带着它的哈希来也盖不掉。票据不对(别人刚改过 / 刚建了 / 已经没了):带回现在这份,调用方合进去再写
       if (current.status === 'corrupt' || current.version !== version) return { current };
       atomicSyncWrite(tanguHome(), file, text);
       return { version: calVersion(text) };
     });
+    if (!outcome) return;
     if ('current' in outcome) return void res.status(409).json({ error: 'HUMAN_CONFLICT', detail: 'The settings file changed since it was read.', ...outcome.current });
     res.json({ ok: true, version: outcome.version });
   } catch (e: any) {
