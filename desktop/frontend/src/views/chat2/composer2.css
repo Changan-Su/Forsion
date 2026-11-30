@@ -257,15 +257,13 @@
 /* 卡片够窄:模式 + 模型 同时收成纯图标(藏标签),配合 .t2c-row 的 nowrap 硬保发送不换第二行。
    ponytail: 单断点(用户确认「一起收」);480px 按 880 卡宽估,可调。 */
 @container (max-width: 480px) {
-  .t2c-pill-label, .t2c-row .composer-chip .pill-marquee, .t2c-row .composer-chip .pill-ultra-tag { display: none; }
+  .t2c-pill-label, .t2c-row .composer-chip .pill-model-label, .t2c-row .composer-chip--readonly > .pill-marquee { display: none; }
   /* 收窄时只藏闭合态标签；当前展开胶囊仍要保留完整居中文案。Ultra 的渐变底色、流光与流星照留(只剩图标也看得出是 Ultra)。 */
-  .mode-pill-btn.is-open .t2c-pill-label,
-  .model-pill-btn.is-open .pill-marquee { display: block; }
-  .model-pill-btn.is-open .pill-ultra-tag { display: inline; }
+  .mode-pill-btn.is-open .t2c-pill-label { display: block; }
+  .t2c-row .composer-chip.model-pill-btn.is-open .pill-model-label { display: inline-flex; }
 }
 /* Native sheets do not expand the trigger. Keep its selected model legible on phones. */
-.t2c-row .composer-chip.model-pill-btn--native .pill-marquee { display: inline-block; max-width: 128px; text-overflow: ellipsis; }
-.t2c-row .composer-chip.model-pill-btn--native .pill-ultra-tag { display: inline; }
+.t2c-row .composer-chip.model-pill-btn--native .pill-model-label { display: inline-flex; max-width: 128px; }
 
 /* 窄 Chat View 的排他展开：当前胶囊完整保留，其他胶囊 / 次要控制直接退出布局。
    发送（以及运行时停止）永远保留，避免为了观感牺牲核心动作。
@@ -569,8 +567,8 @@
   box-sizing: border-box; height: 42px; margin-block: -2px; max-width: 100%; padding-inline: 11px;
   border-block: 3.5px solid transparent; background-clip: padding-box;
 }
-.t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-marquee { display: inline-block; max-width: none; text-overflow: ellipsis; }
-.t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-ultra-tag { display: inline; }
+.t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-model-label { display: inline-flex; max-width: none; }
+.t2c-card--phone .t2c-row .composer-chip.model-pill-btn .pill-marquee { max-width: none; }
 .t2c-card--phone .model-pill-wrap.is-plan .composer-chip.model-pill-btn:not(.is-max) { color: var(--accent-ink); background-color: color-mix(in srgb, var(--accent-ink) 16%, transparent); }
 .t2c-card--phone .model-pill-wrap.is-danger .composer-chip.model-pill-btn { color: var(--danger); background-color: var(--danger-light); }
 
