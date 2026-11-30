@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /** 共享与发布总览 —— 集中管理用户共享、发布和收到的内容：
  *   1. Amadeus 协作共享的页面（window.amadeusCollab.listAllShares → pageShares，含 30 天内已到期的）
  *   2. 别人共享给我的页面（sharedWithMe），可退出
@@ -13,8 +14,10 @@ import { useApp } from '../stores/appStore'
 import { EmptyState } from '../components/EmptyState'
 import { byExpiry, daysUntil } from '../amadeus/lib/shareState'
 import { localPathFor, useEntrySync } from '../stores/entrySyncStore'
+import { receivedShareOnlineTarget } from '../amadeus/openReceivedShare'
+import { useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
 import { refreshAfterLeave } from '../stores/sharedVaultStore'
-import { usePageStore } from '@amadeus/store/pageStore'
+import { isMountedLegacyMirror, usePageStore } from '@amadeus/store/pageStore'
 import type { AmadeusPageShare, AmadeusSharedItem } from '../types'
 
 registerMessages({
@@ -293,6 +296,8 @@ export function PublicView(_: ViewProps) {
     } catch { setSites([]) } finally { setSitesLoading(false) }
   }, [t])
 
+  useWatchMirrorRetirement(!!window.amadeusCollab)
+
   const loadCollab = useCallback(async () => {
     if (!window.amadeusCollab?.listAllShares) { setPubs([]); setShares([]); setExpired([]); setReceived([]); return }
     setCollabLoading(true)
@@ -303,17 +308,22 @@ export function PublicView(_: ViewProps) {
       const linkBase = r.linkBase || ''
       // 笔记在应用里打开:Web 上别的库切过去直达,桌面按同步映射找到当前库里的文件。
       const openPage = async (vaultId: string, path: string, localPath?: string): Promise<void> => {
-        if (!localPath && active && vaultId !== active) {
+        const viewPath = !localPath && collab.fileViewPath ? collab.fileViewPath(vaultId, path) : undefined
+        if (!localPath && (viewPath === null || (viewPath === undefined && active && vaultId !== active))) {
           if (window.amadeusSync) useApp.getState().toast(t('publicview.pageMoved'))
           else collab.switchVault(vaultId, path)
           return
         }
-        if (localPath) await usePageStore.getState().switchVaultSide('cloud') // 共享镜像在云端侧
-        const { vaultRoot, vaultSide } = usePageStore.getState()
-        const target = localPath ?? localPathFor(useEntrySync.getState().vaults, vaultRoot, vaultSide, path)
+        const mirrorRoot = localPath ? await usePageStore.getState().switchVaultSide('cloud', { legacyMirror: true }) : null
+        if (localPath && !isMountedLegacyMirror(mirrorRoot)) {
+          useApp.getState().toast(t('publicview.pageMoved'))
+          return
+        }
+        const state = usePageStore.getState()
+        const target = localPath ?? viewPath ?? localPathFor(useEntrySync.getState().vaults, state.vaultRoot, vaultKindOf(state), path)
         const { resolveDeepLink } = await import('../deepLinkInstall')
         await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
-        if (!target || !(await resolveDeepLink({ kind: 'note', ref: target, params: {} }))) useApp.getState().toast(t('publicview.pageMoved'))
+        if ((localPath && !isMountedLegacyMirror(mirrorRoot)) || !target || !(await resolveDeepLink({ kind: 'note', ref: target, params: {} }, mirrorRoot || undefined))) useApp.getState().toast(t('publicview.pageMoved'))
       }
       const peopleOf = (s: AmadeusPageShare): string => s.participants.map((p) => p.username ?? p.userId.slice(0, 8)).join(', ') || t('publicview.noneJoined')
       const roleOf = (s: AmadeusPageShare): string => t(s.inviteRole === 'viewer' ? 'publicview.linkViewer' : 'publicview.linkEditor')
@@ -361,7 +371,16 @@ export function PublicView(_: ViewProps) {
         plainSub: true,
         sub: [s.ownerName, t(s.role === 'viewer' ? 'publicview.roleViewer' : 'publicview.roleEditor')].filter(Boolean).join(' · '),
         url: null,
-        onOpen: () => void openPage(s.vaultId, s.path, s.localPath),
+        onOpen: () => void (async () => {
+          const online = await receivedShareOnlineTarget(s)
+          if (online === null) return openPage(s.vaultId, s.path, s.localPath)
+          if (online) {
+            const { resolveDeepLink } = await import('../deepLinkInstall')
+            await resolveDeepLink({ kind: 'space', ref: 'amadeus', params: {} })
+            if (online.isCurrent() && await resolveDeepLink({ kind: 'note', ref: online.path, params: {} }, online.root)) return
+          }
+          useApp.getState().toast(t('publicview.pageMoved'))
+        })(),
         removeIcon: 'leave' as const,
         removeTitle: t('publicview.leave'),
         onRemove: s.shareId ? async () => { await collab.leaveShare(s.shareId!, s.vaultId); await refreshAfterLeave(s.vaultId); await loadCollab() } : undefined,

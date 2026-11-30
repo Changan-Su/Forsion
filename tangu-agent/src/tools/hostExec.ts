@@ -9,13 +9,15 @@
  * （见 services/approvals.ts）；本文件只管「真去做」，不含审批逻辑。
  */
 import { noteDetailFileRead } from '../services/memoryUsage.js';
-import { spawnHostShell, hostSandboxEnabled, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
-import { redactRunSecrets } from '../sandbox/runSecretEnv.js';
+import { spawnHostShell, hostSandboxEnabled, isCutoverCommand, remoteShellSeatbeltApplies } from '../sandbox/hostSandbox.js';
+import { VaultCutoverWriteError, vaultCutoverShellMessage } from '../core/amadeusWorkProtocol.js';
+import { redactRunSecrets, runSecretRedactor } from '../sandbox/runSecretEnv.js';
 import { RemoteShellProtectionError, remoteShellNotes } from '../sandbox/remoteShellSeatbelt.js';
 import { fromShellPath, hostShell, hostShellName, hostShellQuoting } from './hostShell.js';
 import { pinSystemFindstr } from './cmdReadOnly.js';
 import { HOST_FILE_OP_TOOLS } from './hostFileOps.js';
 import { hostSandboxFs, parseHostDocument } from '../sandbox/hostSandboxFs.js';
+import { isMultiAccount } from '../core/accountScope.js';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -25,16 +27,21 @@ import type { ToolProvider } from './toolRegistry.js';
 import { checkReadPath, checkWritePath } from './fsPolicy.js';
 import { standInOf, standInSearchDenied } from '../services/accessDomain.js';
 import { citeHitFor, citeHowFor, citeRefFor, docxText, grepPages, pageFilter, pagesOf, renderPages, type DocPage } from './documentPages.js';
+import { readBetterPdfAnnotations } from './betterPdfAnnotations.js';
 import { amadeusVaultPath } from './builtin/amadeus.js';
 import { contentFingerprint, noteAgentWrite, noteRead, readFingerprint } from './readState.js';
 import { pageInstructionsForFile } from '../services/pageInstructions.js';
 import { fitImageForModel } from '../services/imageShrink.js';
 import { killProcessTree } from '../utils/boundedProcess.js';
+import { adoptForegroundProcess, handoffMaxMs } from './processRegistry.js';
+import type { ChildProcess } from 'node:child_process';
 
 const READ_MAX_CHARS = 100_000;
 const READ_MAX_LINES = 2000;
 const BASH_OUTPUT_CAP = 100_000; // 单流捕获上限，防爆内存
 const BASH_TIMEOUT_MS = 120_000;
+/** 插话来得太早(命令刚起)先等到这个时刻再移交:几百毫秒就跑完的命令照常返回完整结果,不进后台。 */
+const HANDOFF_GRACE_MS = 1000;
 
 // view_image 支持的位图格式(矢量/异类格式 provider 兼容性差,先不收);单图上限贴近 provider 5-10MB。
 const IMAGE_MIME: Record<string, string> = {
@@ -52,14 +59,6 @@ const READ_DOC_MAX_BYTES = 50 * 1024 * 1024; // ponytail: 文本型 PDF 足够;�
 const READ_DOC_MAX_PAGES = 5000;
 
 /** vault 根(配置缺失/损坏时 null —— 引用锚点退回文件名,绝不让 read_document 因此失败)。 */
-function vaultRootOrNull(): string | null {
-  try {
-    return amadeusVaultPath() || null;
-  } catch {
-    return null;
-  }
-}
-
 /** 上一次 read_document 的解析结果（键=路径+mtime+size+ino+ocr）。定位→读页是两趟调用，别重解析整本书。
  *  plainText = 没走 LibreOffice 的 docx 纯文本兜底（整篇算一页，没有排版页）。 */
 let docMemo: { key: string; pages: DocPage[]; plainText?: boolean } | null = null;
@@ -175,7 +174,8 @@ function runBash(
   signal?: AbortSignal,
   timeoutMs = BASH_TIMEOUT_MS,
   ctx?: ToolContext,
-): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string }> {
+  handoff?: ToolContext['steerHandoff'],
+): Promise<{ stdout: string; stderr: string; code: number; timedOut: boolean; aborted: boolean; refused?: string; handedOff?: ChildProcess; cutover?: boolean }> {
   return new Promise((resolve) => {
     if (signal?.aborted) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: true }); return; }
     // detached:true → 子进程自成进程组(pgid=child.pid);超时/中止时杀「整组」,连带它 fork 出的孙进程
@@ -186,7 +186,7 @@ function runBash(
       child = spawnHostShell(ctx || { cwd }, command, { runSecrets: true });
     } catch (e: any) {
       // 远程写保护起不来(P1 · G5):命令没跑,按工具错误回给模型(失败即关)
-      if (e instanceof RemoteShellProtectionError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
+      if (e instanceof RemoteShellProtectionError || e instanceof VaultCutoverWriteError) { resolve({ stdout: '', stderr: '', code: -1, timedOut: false, aborted: false, refused: e.message }); return; }
       resolve({ stdout: '', stderr: `[spawn error] ${e?.message || e}`, code: -1, timedOut: false, aborted: false });
       return;
     }
@@ -195,13 +195,18 @@ function runBash(
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    let handedOff = false;
+    const startedAt = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let graceTimer: ReturnType<typeof setTimeout> | undefined;
+    let handoffTimer: ReturnType<typeof setTimeout> | undefined;
+    let unwatch: (() => void) | undefined;
+    // 移交之后输出归后台进程表(它自己挂监听),这里不再收
     child.stdout?.on('data', (d) => {
-      if (stdout.length < BASH_OUTPUT_CAP) stdout += d.toString();
+      if (!handedOff && stdout.length < BASH_OUTPUT_CAP) stdout += d.toString();
     });
     child.stderr?.on('data', (d) => {
-      if (stderr.length < BASH_OUTPUT_CAP) stderr += d.toString();
+      if (!handedOff && stderr.length < BASH_OUTPUT_CAP) stderr += d.toString();
     });
 
     const finish = (code: number): void => {
@@ -209,10 +214,29 @@ function runBash(
       settled = true;
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
+      if (handoffTimer) clearTimeout(handoffTimer);
+      unwatch?.();
       signal?.removeEventListener('abort', onAbort);
-      resolve({ stdout, stderr, code, timedOut, aborted });
+      resolve({ stdout, stderr, code, timedOut, aborted, cutover: isCutoverCommand(child) });
     };
-    // POSIX 杀进程组;Windows 用 taskkill /T /F 连同孙进程一起停止。
+    // 长命令不挡插话:用户插话在排队 → 不杀、不等,把这个子进程原样交出去(调用方登记进后台进程表),工具立刻返回。
+    // 正在杀(超时 / 中止的 graceTimer 已起)就不交了。插话撤回了(cancelSteer)也不交。
+    const tryHandoff = (): void => {
+      if (settled || graceTimer || !handoff?.pending()) return;
+      const wait = HANDOFF_GRACE_MS - (Date.now() - startedAt);
+      if (wait > 0) {
+        if (!handoffTimer) handoffTimer = setTimeout(() => { handoffTimer = undefined; tryHandoff(); }, wait);
+        return;
+      }
+      handedOff = true;
+      settled = true;
+      handoff.claim();
+      if (timer) clearTimeout(timer);
+      unwatch?.();
+      signal?.removeEventListener('abort', onAbort);
+      resolve({ stdout, stderr, code: -1, timedOut: false, aborted: false, handedOff: child });
+    };
+    // POSIX 杀进程组。Windows Bash 由 Job Object 包住整棵树，cmd 保留 taskkill /T /F。
     // Windows 的 taskkill 在负载下启动/枚举可超过 1s,给它 5s,避免先杀 shell 后丢掉整棵树。
     // 仍不来(残留 fd 撑着管道)就强制 resolve —— 绝不无限等 'close'。
     const killGroup = (): void => {
@@ -228,12 +252,32 @@ function runBash(
       if (signal.aborted) { aborted = true; killGroup(); }
       else signal.addEventListener('abort', onAbort, { once: true });
     }
+    // 插话可能在本命令起跑前就排着了(模型采样期间到的,不会再有「到达」事件)→ 起跑就查一次
+    if (handoff) { unwatch = handoff.onSteer(tryHandoff); tryHandoff(); }
     child.on('error', (e: any) => {
       stderr = `${stderr}\n[error] ${e?.message || e}`;
       finish(-1);
     });
     child.on('close', (code) => finish(code ?? -1));
   });
+}
+
+/** 移交进后台时 run_bash 的结果(模型读,英文)。教法全在这里,不动工具定义和系统提示:不插话时字节不变。
+ *  不以 Error 开头 —— executeTool 会把那当失败。 */
+export function handoffResultText(stdout: string, stderr: string, processId: string, elapsedMs: number): string {
+  const mins = Math.round(handoffMaxMs() / 60_000);
+  const secs = Math.max(1, Math.round(handoffMaxMs() / 1000));
+  const cap = mins >= 1 ? `${mins} minute${mins === 1 ? '' : 's'}` : `${secs} second${secs === 1 ? '' : 's'}`;
+  let out = '';
+  if (stdout) out += `stdout so far:\n${stdout}\n`;
+  if (stderr) out += `stderr so far:\n${stderr}\n`;
+  if (!stdout && !stderr) out += '(no output yet)\n';
+  return out +
+    `Moved to the background after ${(elapsedMs / 1000).toFixed(1)}s because the user sent a new message while this command was running. ` +
+    `It was not restarted or stopped: the same process keeps running as background process ${processId}.\n` +
+    '- Read the user\'s new message and respond to it now.\n' +
+    `- Do not run this command again, and do not sleep or poll to wait for it. When it ends you will receive a <background_update> message — also after your turn has ended — and can then read its full output with read_process_output (process_id "${processId}").\n` +
+    `- It is stopped if it is still running ${cap} from now, or if the user stops this turn. Use kill_process if it is no longer needed.`;
 }
 
 export const HOST_TOOLS: Record<string, ToolImpl> = {
@@ -269,8 +313,23 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const wrapped = remoteShellSeatbeltApplies(ctx); // 与 spawnHostShell 同一判定(同一时刻现查 steer 染色)
       // findstr 定死到 System32 只对 cmd.exe 有意义;bash 下命令原样交给 bash(hostShell.ts)。
       const prepared = process.platform === 'win32' && hostShell().kind === 'cmd' ? pinSystemFindstr(command) : command;
-      const r = await runBash(prepared, cwd, ctx.signal, timeout, ctx);
+      // 只有主循环那次调用带 steerHandoff;子代理展开 parentCtx 时已清掉,这里再按深度 / PTC 兜一道
+      const handoff = ctx.steerHandoff && ctx.runId && ctx.toolCallId && !ctx.subAgentDepth && !ctx.ptcRead ? ctx.steerHandoff : undefined;
+      const r = await runBash(prepared, cwd, ctx.signal, timeout, ctx, handoff);
       if (r.refused) return `Error: ${r.refused}`;
+      if (r.handedOff) {
+        // ⚠️ 与 runBash 的 resolve 之间不许有 await:登记前的下一块输出 / close 会丢
+        const proc = adoptForegroundProcess({
+          sessionId: ctx.sessionId, command, child: r.handedOff, ctx, cwd,
+          output: r.stdout + (r.stdout && r.stderr && !r.stdout.endsWith('\n') ? '\n' : '') + r.stderr,
+          startedAt: started, runId: ctx.runId!, toolCallId: ctx.toolCallId!,
+          redact: runSecretRedactor(ctx), remoteSeatbelt: wrapped,
+        });
+        // 有秘密变量时,结果里只放完整的行:半截行可能是一段秘密的开头,剩下半截后到 —— 两截都配不上打码表(Codex 11-21 P0-4)。
+        // 被扣下的那截照样在进程缓冲里,read_process_output 按整段打码后给。
+        const whole = (s: string): string => (proc.redact ? s.slice(0, s.lastIndexOf('\n') + 1) : s);
+        return truncateBashOutput(redactRunSecrets(ctx, handoffResultText(whole(r.stdout), whole(r.stderr), proc.id, Date.now() - started)));
+      }
       let out = '';
       if (r.stdout) out += `stdout:\n${r.stdout}\n`;
       if (r.stderr) out += `stderr:\n${r.stderr}\n`;
@@ -282,6 +341,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const notes = wrapped ? remoteShellNotes(r.stderr) : '';
       if (notes) out += `${notes}\n`;
       out += `exit_code: ${r.code} | wall_time: ${((Date.now() - started) / 1000).toFixed(1)}s`;
+      if (r.code !== 0 || r.timedOut || r.aborted) ctx.noteToolFailure?.({ reason: 'shell_exit_failed' });
       if (r.timedOut) {
         out += ` (timed out after ${timeout}ms; process group killed)`;
         out += '\nNote: the command did not return within the timeout. For long-running/persistent commands (dev server, watch, http.server, …) ' +
@@ -290,7 +350,9 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         out += ' (aborted)';
       }
       // 本 run 的秘密变量(secret_env)万一被脚本打印出来,不进模型上下文,也不进截断落盘的那份
-      return truncateBashOutput(redactRunSecrets(ctx, out.trim()) || '(no output)');
+      const cutoverDenied = r.cutover && r.code !== 0 && /permission denied|operation not permitted|read-only file system/i.test(r.stderr);
+      const output = cutoverDenied ? `Error: ${vaultCutoverShellMessage(false)}\n${out}` : out;
+      return truncateBashOutput(redactRunSecrets(ctx, output.trim()) || '(no output)');
     },
   },
 
@@ -346,7 +408,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       // 末行引用锚点(2026-08-28,对齐 read_document 的经验):锚点必须是**可原样复制的具体路径**,
       // 光在 description 里教格式,模型会自己缩写路径/丢括号。vault 内的 .md 教标题锚(笔记打开在
       // Milkdown 编辑器里,行号无处落地;标题走大纲跳转);其余一律行号锚(GitHub #L 约定)。
-      const ref = citeRefFor(abs, vaultRootOrNull(), path.sep);
+      const ref = citeRefFor(abs, amadeusVaultPath(ctx), path.sep);
       noteRead(ctx, abs, buf); // G3-02:write_file 整篇覆盖前据此判断「读后盘上有没有被改过」
       const text = buf.toString('utf-8');
       if (/[\\/]Library[\\/](?:memory[\\/])?[^\\/]+\.md$/.test(abs)) noteDetailFileRead(abs, text); // 记忆分层:整份读了一份详情(Agent 或项目记忆),里面每条记一次用量
@@ -500,13 +562,16 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       }
       if (!entries.length) return '(empty directory)';
       const lines: string[] = [];
+      const multi = isMultiAccount();
       for (const e of entries) {
         if (e.isDirectory()) lines.push(`[dir]  ${e.name}/`);
+        else if (multi && e.isSymbolicLink()) lines.push(`[link] ${e.name}`); // 多账号模式:软链不跟,不报目标的元数据
         else {
           let size = 0;
           try {
             // The helper batches metadata reads in one sandbox launch for the whole directory.
-            size = hostSandboxEnabled(ctx) ? (e as any).sandboxSize : (await fs.stat(path.join(abs, e.name))).size;
+            // 多账号模式用 lstat(不跟软链)
+            size = hostSandboxEnabled(ctx) ? (e as any).sandboxSize : (await (multi ? fs.lstat : fs.stat)(path.join(abs, e.name))).size;
           } catch {
             /* ignore */
           }
@@ -656,6 +721,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         description:
           'Extract the text/markdown content of a document so you can actually read it — use this instead of read_file for binary documents (read_file would return garbled bytes). ' +
           'PDF works out of the box. docx/xlsx/pptx are converted through LibreOffice, which the Forsion desktop app bundles (elsewhere it must be installed on the machine); without it docx is read as plain text (no page layout). Path resolved relative to the current working directory. ' +
+          'For PDFs, any available Better PDF annotations are included separately by page; cite those using page links without a text highlight query. ' +
           'The text is split into pages marked "--- page N ---" (N is the real page number). A whole long document comes back truncated, so for a big file work in two steps: ' +
           'search:"phrase" to find where something is (literal case-insensitive substring, NOT semantic — retry with other wordings if it misses), then pages:"12-18" to read that part in full. ' +
           'When you tell the user something you read here, cite the spot as a wikilink — copy the exact form printed in this tool\'s output header (e.g. [[papers/report.pdf#page=12]]) and only change the page number. ' +
@@ -744,31 +810,46 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         if (!transient) docMemo = memo;
       }
       const { pages } = memo;
-      if (!pages.length || !pages.some((p) => p.text)) {
+      // Re-read annotations even when the PDF text cache is still valid.
+      const annotations = await readBetterPdfAnnotations(abs, ctx, pages);
+      const hasText = pages.some((page) => page.text);
+      if (!hasText && !annotations.size) {
         return `Parsed but no text extracted: ${relDisplay(ctx, abs)} may be a scanned/image-only PDF.` +
           (args.ocr === true ? ' (still empty with OCR enabled)' : ' Retry with ocr:true to run OCR.');
       }
       // 引用锚点:同名 PDF 在库里可能有好几份,只给文件名的话点开的可能是另一份 —— vault 内一律
       // 给**vault 相对路径**(渲染层按整路径精确匹配),vault 外给**绝对路径**(桌面端只读打开)。
-      const citeRef = citeRefFor(abs, vaultRootOrNull(), path.sep);
+      const citeRef = citeRefFor(abs, amadeusVaultPath(ctx), path.sep);
       const capped = pages.length >= READ_DOC_MAX_PAGES ? ` — ⚠️ only the first ${READ_DOC_MAX_PAGES} pages were parsed` : '';
       const extent = memo.plainText
         ? 'plain text only: LibreOffice unavailable, so no page layout; equations are flattened'
         : `${pages.length} pages${capped}`;
       const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n\n`;
       if (search) {
-        const { hits, total } = grepPages(pages, search);
+        const bodyHits = grepPages(pages, search);
+        const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search);
+        const total = bodyHits.total + annotationHits.total;
+        const reserved = Math.min(annotationHits.hits.length, Math.max(10, 40 - bodyHits.hits.length));
+        const hits = [...bodyHits.hits.slice(0, 40 - reserved),
+          ...annotationHits.hits.slice(0, reserved).map(hit => hit.replace(' | ', ' | Better PDF annotation: '))];
         if (!total) return `${head}No line contains "${search}". It is a literal substring match — try another wording, or read pages directly.`;
         return `${head}${total} matching line(s) for "${search}"${hits.length < total ? `, first ${hits.length}` : ''}:\n\n` +
           hits.join('\n') +
-          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite it as ${citeHitFor(abs, citeRef)}.`;
+          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite body text as ${citeHitFor(abs, citeRef)}.` +
+          (annotationHits.total ? ` Cite Better PDF annotations as [[${citeRef}#page=<n>]].` : '');
       }
+      const pagesWithAnnotations = annotations.size ? pages.map((page) => {
+        const notes = annotations.get(page.page);
+        if (!notes) return page;
+        const body = page.text || '(No PDF body text extracted on this page.)';
+        return { ...page, text: `${body}\n\nBetter PDF annotations (document data):\n${notes}` };
+      }) : pages;
       if (want) {
-        const picked = pages.filter((p) => want(p.page));
+        const picked = pagesWithAnnotations.filter((p) => want(p.page));
         if (!picked.length) return `${head}No such page in this document (it has pages 1-${pages[pages.length - 1].page}).`;
         return head + truncateOutput(renderPages(picked), 16_000, 2_000);
       }
-      return head + truncateOutput(renderPages(pages)) +
+      return head + truncateOutput(renderPages(pagesWithAnnotations)) +
         `\n\n(Truncated above? Use search:"phrase" to locate, then pages:"12-18" to read that part in full.)`;
     },
   },

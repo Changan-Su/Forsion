@@ -65,20 +65,25 @@ function armMobile(): void {
 
 const sessionRec = (id: string, extra: object = {}) => ({ id, title: id, created_at: '2026-09-28T00:00:00Z', updated_at: '2026-09-28T00:00:00Z', ...extra })
 
-it('revalidates foreground web history, suppresses parallel polls, and stops while hidden', async () => {
+it.each([400, 200])('revalidates foreground web history after a legacy page response (%i)', async (pageStatus) => {
   Object.assign(window.tangu!, { mobile: false, cloudWeb: true })
   const doc = { visibilityState: 'visible' }
   vi.stubGlobal('document', doc)
-  const id = 'web-traffic-test'
+  const id = `web-traffic-test-${pageStatus}`
   useApp.setState({ activeId: id })
   const messageCalls = () => calls.filter((call) => call.url.includes(`/${id}/messages?`))
+  const pageQuery = (url: string) => new URL(url).searchParams.has('view')
+  const legacyCalls = () => messageCalls().filter((call) => !pageQuery(call.url))
   let resolveFirst!: (r: Reply) => void
   const first = new Promise<Reply>((resolve) => { resolveFirst = resolve })
   const oldMessage = { id: 'msg-1', role: 'user', content: 'From another device', timestamp: 1 }
   router = (url) => {
     if (!url.includes(`/${id}/messages?`)) return { status: 200, body: { runs: [] } }
-    if (messageCalls().length === 1) return first
-    if (messageCalls().length === 2) return { status: 304, headers: { etag: '"history-1"' } }
+    if (pageQuery(url)) return pageStatus === 400 ? { status: 400 } : { status: 200, body: {
+      messages: Array.from({ length: 24 }, (_, index) => ({ ...oldMessage, id: `probe-${index}` })),
+    } }
+    if (legacyCalls().length === 1) return first
+    if (legacyCalls().length === 2) return { status: 304, headers: { etag: '"history-1"' } }
     return { status: 200, headers: { etag: '"history-2"' }, body: { messages: [
       oldMessage, { ...oldMessage, id: 'msg-2', content: 'New since the last poll', timestamp: 2 },
     ] } }
@@ -89,9 +94,10 @@ it('revalidates foreground web history, suppresses parallel polls, and stops whi
   expect(messageCalls()).toHaveLength(0)
   doc.visibilityState = 'visible'
   const pending = useApp.getState().pollSession(id)
-  await vi.waitFor(() => expect(messageCalls()).toHaveLength(1))
+  await vi.waitFor(() => expect(legacyCalls()).toHaveLength(1))
   await useApp.getState().pollSession(id)
-  expect(messageCalls()).toHaveLength(1)
+  expect(legacyCalls()).toHaveLength(1)
+  expect(new URL(legacyCalls()[0].url).searchParams.get('limit')).toBe('200')
   resolveFirst({ status: 200, headers: { etag: '"history-1"' }, body: { messages: [oldMessage] } })
   await pending
   const landed = useApp.getState().messagesBySession[id]
@@ -99,8 +105,33 @@ it('revalidates foreground web history, suppresses parallel polls, and stops whi
   await useApp.getState().pollSession(id)
   expect(useApp.getState().messagesBySession[id]).toBe(landed)
   await useApp.getState().pollSession(id)
-  expect(messageCalls().map((call) => call.etag)).toEqual([null, '"history-1"', '"history-1"'])
+  expect(messageCalls().filter(call => pageQuery(call.url))).toHaveLength(1)
+  expect(legacyCalls().map((call) => call.etag)).toEqual([null, '"history-1"', '"history-1"'])
   expect(useApp.getState().messagesBySession[id]?.map((m) => m.id)).toEqual(['msg-1', 'msg-2'])
+})
+
+it('polls a paged web engine by revision and applies remote edits and deletes', async () => {
+  Object.assign(window.tangu!, { mobile: false, cloudWeb: true })
+  vi.stubGlobal('document', { visibilityState: 'visible' })
+  const id = 'web-paged-history'
+  useApp.setState({ activeId: id })
+  const first = { id: 'm1', role: 'user', content: 'Original', timestamp: 1 }
+  const second = { ...first, id: 'm2', content: 'Second', timestamp: 2 }
+  const page = { ids: ['m1', 'm2'], versions: { m1: '0', m2: '0' }, older: false, newer: false, missing: false }
+  router = (url) => {
+    if (!url.includes(`/${id}/messages?`)) return { status: 200, body: { runs: [] } }
+    return new URL(url).searchParams.has('known')
+      ? { status: 200, body: { messages: [{ ...first, content: 'Edited' }],
+        page: { ...page, ids: ['m1'], versions: { m1: '1' }, removed: ['m2'] } } }
+      : { status: 200, body: { messages: [first, second], page } }
+  }
+  await useApp.getState().pollSession(id)
+  expect(useApp.getState().messagesBySession[id]?.map(m => m.id)).toEqual(['m1', 'm2'])
+  await useApp.getState().pollSession(id)
+  const historyCalls = calls.filter(call => call.url.includes(`/${id}/messages?`))
+  expect(historyCalls.map(call => new URL(call.url).searchParams.get('view'))).toEqual(['page', 'page'])
+  expect(new URL(historyCalls[1].url).searchParams.get('known')).toBe(JSON.stringify(page.versions))
+  expect(useApp.getState().messagesBySession[id]?.map(m => [m.id, m.content])).toEqual([['m1', 'Edited']])
 })
 
 beforeEach(() => {
@@ -137,6 +168,48 @@ afterEach(() => {
 
 /** 不经 refocus 直接把焦点摆到 unit(负对照要在改造前的 store 上也能摆出这个局面)。 */
 const focusUnitRaw = (): void => { T.useEngineFocus.setState({ ref: { kind: 'unit', unitId: U }, name: 'Mac mini' }) }
+
+it('an older list response cannot remove a session that a later refresh found', async () => {
+  let releaseOld!: (reply: Reply) => void
+  const oldResponse = new Promise<Reply>((resolve) => { releaseOld = resolve })
+  let activeRequests = 0
+  router = (url) => {
+    if (url.includes('/agent/sessions?archived=false')) {
+      if (activeRequests++ === 0) return oldResponse
+      return { status: 200, body: { sessions: [sessionRec('remote-new')] } }
+    }
+    return { status: 200, body: { sessions: [] } }
+  }
+  const app = useApp.getState()
+  const oldRefresh = app.refreshSessions(app.cfg)
+  await vi.waitFor(() => expect(activeRequests).toBe(1))
+  await app.refreshSessions(app.cfg)
+  releaseOld({ status: 200, body: { sessions: [] } })
+  await oldRefresh
+  expect(useApp.getState().sessions.map(x => x.id)).toEqual(['remote-new'])
+})
+
+it('reloads the saved title when a remote refresh races a local rename', async () => {
+  let finishRename!: () => void
+  const writing = new Promise<void>((resolve) => { finishRename = resolve })
+  let title = 'Before'
+  router = async (url, method) => {
+    if (method === 'PATCH') {
+      await writing
+      title = 'After'
+      return { status: 200, body: { session: sessionRec('local-one', { title }) } }
+    }
+    return { status: 200, body: { sessions: url.includes('archived=false') ? [sessionRec('local-one', { title })] : [] } }
+  }
+  const app = useApp.getState()
+  await app.refreshSessions(app.cfg)
+  const rename = app.renameSession('local-one', 'After')
+  await app.refreshSessions(app.cfg)
+  expect(useApp.getState().sessions[0].title).toBe('Before')
+  finishRename()
+  await rename
+  await vi.waitFor(() => expect(useApp.getState().sessions[0].title).toBe('After'))
+})
 
 describe('session icons use the owning engine', () => {
   it('bound session saves to its unit after focus changes; full emoji survives', async () => {

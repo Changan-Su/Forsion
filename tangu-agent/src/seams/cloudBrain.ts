@@ -72,6 +72,8 @@ export interface StreamResult {
    *  reasoning_tokens:completion 里的隐藏思考量(Responses output_tokens_details;计量拆账用)。 */
   usage: { prompt_tokens: number; completion_tokens: number; cached_tokens?: number; cache_write_tokens?: number; reasoning_tokens?: number };
   finishReason?: string;
+  /** A direct provider stream reached EOF without a terminal event. */
+  streamEndedEarly?: true;
   /** Responses 协议的原始 output items(reasoning/message/function_call,按输出序):agentLoop 把它挂到
    *  该轮 assistant 消息(仅 in-memory),下一轮原样回灌以维持 reasoning 延续性(OpenAI:函数调用续轮
    *  必须带回 reasoning items,store:false 时靠 encrypted_content)。其他协议缺省 undefined。 */
@@ -170,7 +172,8 @@ export interface MemoryBrain {
 }
 
 export interface AssetsBrain {
-  getSkill(id: string): Promise<SkillRecord | null>;
+  getSkill(id: string, forUser?: string): Promise<SkillRecord | null>;
+  getSkillPackage?(userId: string, id: string): Promise<{ files: { path: string; base64: string }[] } | null>;
   listCustomTools(filter?: ListFilter): Promise<CustomToolRecord[]>;
   listForcedCustomTools(appId?: string): Promise<CustomToolRecord[]>;
   /** 技能目录(桌面/TUI 的技能面板用)。可选:旧版云端未实现时调用方降级空列表。 */
@@ -187,9 +190,17 @@ export interface AssetsBrain {
   deleteUserSkill?(userId: string, id: string): Promise<boolean>;
 }
 
+export interface WebSearchContext {
+  userId: string;
+  modelId?: string;
+  appId: string;
+  client?: string;
+  signal?: AbortSignal;
+}
+
 export interface SearchBrain {
   /** 返回 { provider, text, results } 或字符串(见 ai-studio webSearchService.runSearch)。 */
-  runSearch(query: string, maxResults: number): Promise<any>;
+  runSearch(query: string, maxResults: number, context?: WebSearchContext): Promise<any>;
 }
 
 /** 模型目录(admin 列表用)。 */
@@ -404,6 +415,12 @@ export interface DecisionBrain {
   decide(req: DecisionRequest): Promise<DecisionResult>;
 }
 
+/** 云端语音识别(POST /api/brain/transcribe):Key 住云端,按音频时长扣调用者的额度;只回整段文字。
+ *  一次一段:生产网关读超时约 60 秒,长音频由调用方切段(services/cloudTranscribe.ts)。 */
+export interface AsrBrain {
+  transcribe(req: { audio: Uint8Array; mime: string; language?: string; modelId?: string; signal?: AbortSignal }): Promise<{ text: string }>;
+}
+
 /** Forsion 账号代管的通话音色(云端复刻):key 住云端,按用户隔离;只有云端实现。 */
 export interface CloudVoice { id: string; voice: string; name: string; modelId: string; hasSample: boolean }
 export interface VoicesBrain {
@@ -420,8 +437,7 @@ export interface RealtimeBrain {
 }
 
 // ── Amadeus 云笔记库(v1)────────────────────────────────────────────────────
-// 对端:server /api/amadeus/vaults/default/*(契约冻结)。让云端 Tangu(thin worker)的
-// amadeus_* 工具读写用户的云 vault(host 模式仍直连本地磁盘,见 tools/builtin/amadeus.ts)。
+// Worker uses the legacy default-vault routes. Desktop online notes bind a verified library.
 
 /** Amadeus 文本文件上限(与 workspace WS_MAX_FILE_BYTES 同款 5MB 契约;服务端 413 对应)。 */
 export const AMADEUS_MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -458,13 +474,31 @@ export class HumanCalendarConflictError extends Error {
   }
 }
 
-export interface AmadeusBrain {
+type VaultLibraryScope = import('../core/amadeusWorkProtocol.js').VaultLibraryScope;
+
+export interface AmadeusNotes {
+  readonly work?: import('../core/amadeusWorkProtocol.js').VaultWorkRemote;
   /** 全 vault 文件清单(GET tree 的 pages+files 合并;path=vault 相对路径)。 */
   list(): Promise<Array<{ path: string; size: number }>>;
   /** 读文本文件;404 → AmadeusNotFoundError(二进制 → 服务端 400,原样上抛)。 */
-  read(path: string): Promise<{ content: string; seq: number }>;
+  read(path: string): Promise<{ content: string; seq: number; fileId?: string; scope?: VaultLibraryScope }>;
   /** 写文本文件;baseSeq=乐观锁(409 → AmadeusConflictError 带最新 seq+content),force=无条件覆盖。 */
-  write(path: string, content: string, opts?: { baseSeq?: number; force?: boolean }): Promise<{ seq: number }>;
+  write(path: string, content: string, opts?: {
+    baseSeq?: number; force?: boolean; expectedFileId?: string; expectedScope?: VaultLibraryScope;
+    publish?: import('../core/amadeusWorkProtocol.js').VaultWriteBarrier;
+    observe?: import('../core/amadeusWorkProtocol.js').VaultWriteObserver;
+  }): Promise<{
+    seq: number;
+    receipt?: { fileId: string; hash: string; scope: VaultLibraryScope };
+  }>;
+}
+
+export interface AmadeusBrain extends AmadeusNotes {
+  /** Account namespace for the credential used by this adapter. */
+  /** undefined means the selected account could not be read. */
+  accountNamespace?(): string | null | undefined;
+  /** Bind notes to the authenticated library selection. */
+  library?(ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal): Promise<AmadeusNotes | null>;
   /** 读默认日历 human/CALENDAR.db(对端 /api/agent/human/CALENDAR.db)。data=null = 还没有这个文件;legacy = 它的旧位置
    *  (`cloud://<vault>/Calendar.db`)。返回 null = 用不了(旧云端 / 文件坏了);其余失败抛错,不当成没有。 */
   readHumanCalendar?(): Promise<{ data: unknown; version: string | null; legacy: string | null } | null>;
@@ -489,6 +523,8 @@ export interface CloudResponse { status: number; json?: any; error?: string }
  * 调用方拿不到令牌,只拿结果;**永不抛**。
  */
 export interface CloudAccountBrain {
+  /** Opaque identity of the credential currently used by this adapter. */
+  accountBinding?(): string;
   request(req: CloudRequest): Promise<CloudResponse>;
 }
 
@@ -554,13 +590,15 @@ export interface CloudBrainServices {
   /** 决策模型(System One:选择 / 是非 / 打分的概率,不生成文字);可选:仅 httpBrain 实现(Forsion 云端中转 /api/brain/decision,Key 住云端)。
    *  未注入 / 没登录 → 调用方退回自己的启发式(services/judgeSignals.ts 的纠正判定)。 */
   decision?: DecisionBrain;
+  /** 云端语音识别;可选:仅 httpBrain 实现(Forsion 云端,Key 住云端)。transcribe_audio 没有桌面桥时走它;未注入 → 那条路不出现。 */
+  asr?: AsrBrain;
   /** 每-agent 云文件(Phase 2);可选:旧云端/纯本地未注入 → 同步/水合调用方跳过。 */
   agentFiles?: AgentFilesBrain;
   /** 每-agent 人格(Phase 2 云端运行水合);可选:未注入 → agentLoop 回落本地 getAgent。 */
   agents?: AgentsBrain;
   /** 收件箱广播拉取(桌面 standalone 定期拉服务端公告);可选:旧云端/微服务进程/纯本地未注入 → inboxPull 调度器不启动。 */
   inbox?: InboxBrain;
-  /** Amadeus 云笔记库(v1);可选:仅 httpBrain(thin worker / standalone 云连)实现 → 非 host 环境的 amadeus_* 工具经此读写云 vault;未注入 → 工具在非 host 环境隐藏。 */
+  /** Optional Amadeus API for Worker notes/calendar and desktop online notes. */
   amadeus?: AmadeusBrain;
   /** 以当前身份请求 Forsion 云端的账号面;可选:仅 httpBrain(standalone 云连 / thin worker)实现,server 内嵌的 brain 与纯本地没有 → 账号工具隐藏。 */
   cloud?: CloudAccountBrain;

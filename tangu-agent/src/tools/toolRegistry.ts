@@ -6,6 +6,7 @@
  * 内置 provider 由 registry.ts(门面)按固定顺序注册;app 自带工具经
  * AppProfile.toolLoadout.providers 注入(resolve 时排在内置之后,不受 builtins 白名单约束)。
  */
+import { multiAccountToolAllowed } from './multiAccountTools.js';
 import { standInOf, standInToolDenied } from '../services/accessDomain.js';
 import type { ToolImpl, ToolContext } from './toolTypes.js';
 import type { AppProfile } from '../seams/appProfile.js';
@@ -313,10 +314,13 @@ function providerTools(p: ToolProvider): ToolDef[] {
   });
 }
 
+/** 「不开子会话」拿掉的工具(ctx.noChildSessions)。 */
+export const CHILD_SESSION_TOOLS = new Set(['start_session', 'delegate']);
+
 /**
  * 计划模式白名单:只读探查 + 规划辅助。写文件/跑命令/沙箱执行/记忆写入一律不可见;
  * custom/MCP 工具(外部副作用不可知)由 agentLoop 在 planMode 下整体跳过。
- * delegate 可用:子代理继承 planMode(subAgent 透传 ctx),同样只读。
+ * delegate 11-23 起不在名单里(插件开发优化方案第四节:计划阶段自己开子代理并行查,是撞限流的起头);Muse 例外见 resolveTools。
  */
 const PLAN_MODE_TOOLS = new Set([
   'get_datetime', 'calculator', 'web_search', 'web_fetch',
@@ -329,11 +333,12 @@ const PLAN_MODE_TOOLS = new Set([
   'forsion_guide', // 只读:Forsion 自家产品速查(固定文字)
 
   'list_processes', 'read_process_output',
-  'delegate', 'ask_user', 'exit_plan_mode',
+  'ask_user', 'exit_plan_mode',
   'self_brainstorm', // 纯推理无副作用(分身无工具),计划阶段的方案压力测试正是其主场
   'load_tools', // 纯解锁无副作用;planMode 下 deferred 白名单工具(calculator 等)须经它可达
 
   'add_muse_todo', // Muse 唯一写权限,只读 planMode 下仍可用(可见性另由 ctx.muse 收口)
+  'set_automation_suggestions', // 同上:只是放在自动化首页的草稿建议,不建规则(可见性另由 ctx.muse 收口)
   'set_chat_starters', // 同上:只是向用户提议新对话的开场句,不碰用户资产(可见性另由 ctx.muse + muse.chatStarters 收口)
   'read_activity', // 只读用户活动日志;Muse 周期跑 planMode 故必须白名单(可见性另由 ctx.muse/activityAccess 收口)
   'read_computer_history', // 只读电脑历史;可见性另由 computerHistoryGate 收口(开关 + 本机客户端 + 非通道/团队)
@@ -384,8 +389,12 @@ export function listToolProviders(): ToolProvider[] {
  * 同名后注册者覆盖(host 模式下 hostExec 的 read_file/write_file 覆盖云工作区版本——
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
-export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>): Map<string, ToolDef> {
+/** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean }
+
+export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>): Map<string, ToolDef> {
   origins?.clear();
+  owners?.clear();
   const host = ctx.execMode === 'host';
   const sandboxCtx = { ...ctx, hostSandbox: ctx.hostSandbox ?? (ctx.execMode === 'sandbox' ? undefined : resolveHostSandboxPolicy()) };
   const sandboxRestricted = isHostSandboxRestricted(sandboxCtx);
@@ -404,11 +413,14 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   const out = new Map<string, ToolDef>();
   const standIn = standInOf(ctx);
   const add = (t: ToolDef, isBuiltin: boolean, fromPlugin = false, official = false, ownerPlugin?: string): void => {
+    // 多账号模式(tools/multiAccountTools.ts):工具名白名单,缺省拒绝 —— 放在一切闸之前,defs / 目录 / load_tools / 执行四处同时生效。
+    if (!multiAccountToolAllowed(t.name, t.mode)) return;
     // 分身闸(11-09)和子代理硬闸一样放在**最前**:内置只给白名单,插件只给注册这个通道的那个插件的,一处拒 = 四处都没有。
     if (standIn && standInToolDenied(standIn, t.name, { isBuiltin, fromPlugin, ownerPlugin })) return;
     // 子代理硬闸放在**最前**:defs / 目录 / load_tools 的可解锁集 / executeTool 的按名解析
     // 全经本函数,一处拒=四处都没有。放在 deferBypass 之前(Muse/自动化的子代理也一样拒)。
     if (isSubAgentDenied(ctx, t.name)) return;
+    if (ctx.coreToolsOnly && (!isBuiltin || fromPlugin)) return;
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) return;
     // 远程污点 run 缺省不装 Computer Use(设备能力方案 §4.7 / §6.4-5):驱动它的人不在这台电脑前,而 CU 的观察类动作
     // (看屏幕、读任意窗口的文字)在 auto-edit 上限下不过审批。按 runId 现取 —— 起跑后被远端 steer 染上的 run,
@@ -423,7 +435,10 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     if (!host && m === 'host') return;
     // 计划模式:只读集中过滤。Muse 例外:remember 只写它自己记忆域(agents/muse/MEMORY.md)的自我校准
     // 洞察,不触达用户资产——「对用户的唯一写」仍是 add_muse_todo;普通 plan mode 行为零变化。
-    if (ctx.planMode && !PLAN_MODE_TOOLS.has(t.name) && !((ctx as any).muse && t.name === 'remember')) return;
+    // Muse 另外留着 delegate:它的周期跑在计划模式里,系统提示让它把要更强模型的活 delegate 给 escalateTo(services/muse.ts)。
+    if (ctx.planMode && !PLAN_MODE_TOOLS.has(t.name) && !((ctx as any).muse && (t.name === 'remember' || t.name === 'delegate'))) return;
+    // 会话设置「不开子会话」(11-23):开子会话的两条路都拿掉 —— 只写在提示词里模型守不住(第二轮 dogfood 明令禁止仍开了一个)。
+    if (ctx.noChildSessions && CHILD_SESSION_TOOLS.has(t.name)) return;
     // preset 硬闸(PRESET_TABLE.toolFace;chat 用):planMode 之后、isEnabledFor 之前——工具根本不进 out map,
     // defs / 目录 / load_tools 三处同时看不见。work/coding 的集合为空 → 零行为变化(旧快照逐字节不动)。
     // ① host 族按 t.mode 整族拒,不靠名单:host 侧同名的 read_file/write_file 打的是用户真实磁盘(D45);
@@ -450,8 +465,13 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
       if (ctx.toolsMode === 'deny' ? listed : !listed) return;
     }
     if (t.isEnabledFor && !t.isEnabledFor(profile, enabledForCtx)) return;
+    // Make the online note descriptions visible to the deferred catalog and tool bridge as well as the main loop.
+    if (ctx.amadeusVault?.kind === 'online' && t.name.startsWith('amadeus_') && t.definitionFor && !fromPlugin) {
+      t = { ...t, definition: t.definitionFor(enabledForCtx), definitionFor: undefined };
+    }
     out.set(t.name, t);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official }); else owners.delete(t.name); }
   };
   for (const p of providers) for (const t of providerTools(p)) add(t, true, p.origin === 'plugin', p.origin === 'plugin' && p.official === true, p.ownerPlugin);
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p.origin === 'plugin', false, p.ownerPlugin);
@@ -479,15 +499,23 @@ export function listLoadoutTools(): { name: string; description: string }[] {
  * gateToolCall 每次调用都读一次(判 'always':那一档不看档位也不看执行形态),并传本 run 的 profile ——
  * 应用自带工具(profile.toolLoadout.providers)执行侧找得到,声明不一起看的话它的 'always' 等于没写(Codex 10-10 #1)。
  */
-export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): 'command' | 'always' | undefined {
-  let found: 'command' | 'always' | undefined;
+const APPROVAL_RANK = { edit: 1, command: 2, always: 3 } as const;
+type DeclaredApproval = keyof typeof APPROVAL_RANK;
+const stricter = (a: DeclaredApproval | undefined, b: DeclaredApproval | undefined): DeclaredApproval | undefined =>
+  !a ? b : !b ? a : APPROVAL_RANK[b] > APPROVAL_RANK[a] ? b : a;
+
+export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolLoadout'>): DeclaredApproval | undefined {
+  // 同名工具(全局 provider 与会话 profile 的 toolLoadout 各有一个)取最严的那档:执行时解析到的可能是另一个,
+  // 后注册的宽松声明('edit')不能把别处的 'command' / 'always' 压下去(Codex 11-26)。未知值不认(旧插件写错的照旧当不写)。
+  let found: DeclaredApproval | undefined;
   for (const p of [...providers, ...(profile?.toolLoadout?.providers ?? [])]) {
     for (const t of providerTools(p)) {
-      if (t.name === name && t.capabilities?.approval) found = t.capabilities.approval;
+      const a = t.capabilities?.approval;
+      if (t.name === name && a && Object.hasOwn(APPROVAL_RANK, a)) found = stricter(found, a);
     }
   }
   // 远端 MCP 工具不在 provider 里:连接器目录的 alwaysAsk 经 manager 注册的回调查(mcp/connectors.ts)
-  return mcpDeclaredApproval(name) ?? found;
+  return stricter(found, mcpDeclaredApproval(name));
 }
 
 /**

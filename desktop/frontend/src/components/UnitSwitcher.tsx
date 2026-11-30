@@ -1,3 +1,4 @@
+import { vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * Forsion Unit 切换器(Ribbon 命令区常驻件,仅真桌面)。吸收原「本地 | 云端」胶囊(VaultSideSwitch
  * 桌面分支):胶囊显示当前面,Ribbon 折叠态只显图标。
@@ -42,9 +43,14 @@ import { onSharedRoster, sharedStillEnterable, useUnitRoster } from './unitRoste
 import { sharedLabel, type SharedUnit, type UnitSharedLabel } from '../../../shared/sharedUnits'
 import { setPopupsBlocked } from '../stores/popupQueue'
 import { onAccountWillChange } from '../services/accountTransition'
+import { useMirrorRetirement, useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
 import '../styles/unitSwitcher.css'
 
 registerMessages({
+  'unit.thisComputer': { zh: '这台电脑', en: 'This computer' },
+  'unit.thisComputerDesc': { zh: '{device} · 本机引擎', en: '{device} · Local engine' },
+  'unit.localEngine': { zh: '本机引擎', en: 'Local engine' },
+  'unit.deviceSwitchHint': { zh: '在这台电脑和你的其他设备之间切换。选中设备后，整个主区会切到那台设备。', en: 'Switch between this computer and your other devices. Picking a device switches the whole main area to it.' },
   'unit.local': { zh: '本地', en: 'Local' },
   'unit.cloud': { zh: '云端', en: 'Cloud' },
   'unit.localDesc': { zh: '本机引擎与本地智库', en: 'Local engine and vault' },
@@ -529,6 +535,7 @@ function UnitFrameAvatar({ target }: { target: Pick<UnitRemoteTarget, 'key' | 'i
 /** 设置页里点中的去处。设置在桌面是独立浮窗(独立 store),远程面 / vaultSide 都在主窗 ——
  *  浮窗把去处序列化成 `unit-route` 主窗动作,由主窗执行(打洞也在主窗跑:浮窗随即关掉,等不到结果)。 */
 export type UnitRoute =
+  | { kind: 'this-computer' }
   | { kind: 'side'; side: 'local' | 'cloud' }
   /** explicit:设置 › 设备里点的通路行(用户明确选的;加载成功后记住)。面板行自己走出来的不算。 */
   | { kind: 'unit'; id: string; name: string; icon?: string | null; platform?: string | null; via: 'lan' | 'p2p' | 'tunnel'; lanUrl?: string | null; explicit?: boolean }
@@ -537,6 +544,7 @@ export type UnitRoute =
 function parseUnitRoute(raw: string): UnitRoute | null {
   try {
     const r = JSON.parse(raw) as UnitRoute
+    if (r?.kind === 'this-computer') return { kind: 'this-computer' }
     if (r?.kind === 'side') return r.side === 'local' || r.side === 'cloud' ? r : null
     if (r?.kind === 'addr') return typeof r.url === 'string' && /^https?:\/\//i.test(r.url) ? r : null
     if (r?.kind === 'unit') return typeof r.id === 'string' && typeof r.name === 'string' && ['lan', 'p2p', 'tunnel'].includes(r.via) ? r : null
@@ -553,9 +561,10 @@ let routeSeq = 0
 export function runUnitRoute(r: UnitRoute): void {
   const seq = ++routeSeq
   const remote = useUnitRemote.getState()
+  if (r.kind === 'this-computer') { remote.hide(); return }
   if (r.kind === 'side') {
     remote.hide() // 从设备页切回本机(target 保留 = webview 保活,再切回去免重载)
-    if (window.amadeusSync && usePageStore.getState().vaultSide !== r.side) {
+    if (r.side === 'cloud' || ((window.amadeusSync || window.amadeusLocal) && vaultRouteSide(usePageStore.getState()) !== r.side)) {
       void usePageStore.getState().switchVaultSide(r.side).catch((e) => sayUnit(String((e as Error)?.message || e)))
     }
     return
@@ -616,19 +625,23 @@ export function runUnitRoutePayload(payload: string): void {
  *  10-17 用户定:原弹出菜单会被 Ribbon 收回连带关掉,整页搬进设置。 */
 export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactElement {
   const { t } = useI18n()
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const side = usePageStore(vaultRouteSide)
+  useWatchMirrorRetirement()
   const initSide = usePageStore((s) => s.initVaultSide)
   // 原 VaultSideSwitch 桌面分支负责的 vaultSide 初始化,随胶囊迁到这里。
   useEffect(() => { if (window.amadeusSync) void initSide() }, [initSide])
 
   // 远程面激活时,胶囊当前项 = 那台设备(它同时是回来的路);否则照旧跟 vaultSide。
   const remote = useUnitRemote()
+  const retired = useMirrorRetirement((s) => s.done === true)
   const current: { name: string; icon: React.ReactNode } =
     remote.active && remote.target
       ? { name: remote.target.name, icon: deviceIcon(remote.target) }
-      : vaultSide === 'cloud'
-        ? { name: t('unit.cloud'), icon: <Cloud size={15} /> }
-        : { name: t('unit.local'), icon: <Laptop size={15} /> }
+      : retired
+        ? { name: t('unit.thisComputer'), icon: <Laptop size={15} /> }
+        : side === 'cloud'
+          ? { name: t('unit.cloud'), icon: <Cloud size={15} /> }
+          : { name: t('unit.local'), icon: <Laptop size={15} /> }
 
   return (
     <button
@@ -637,7 +650,7 @@ export function UnitSwitcher({ expanded }: { expanded: boolean }): React.ReactEl
       onClick={() => useApp.getState().openSettings('units')}
     >
       <span className="unitsw-ic">{current.icon}</span>
-      {expanded && <span className="rb-label unitsw-name">{current.name}</span>}
+      <span className="rb-label unitsw-name">{current.name}</span>
     </button>
   )
 }
@@ -647,8 +660,11 @@ export function UnitSettings(): React.ReactElement {
   const { t } = useI18n()
   const hostEnabled = useApp((s) => !!s.desktopConfig?.unitHostEnabled)
   const cloudUrl = useApp((s) => s.desktopConfig?.cloudUrl)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const side = usePageStore(vaultRouteSide)
+  useWatchMirrorRetirement()
   const initSide = usePageStore((s) => s.initVaultSide)
+  const retired = useMirrorRetirement((s) => s.done === true)
+  const syncDeviceName = useMirrorRetirement((s) => s.deviceName)
   const [units, setUnits] = useState<UnitInfo[] | null>(null)
   const [host, setHost] = useState<{ running: boolean; connected: boolean; unitId: string | null; selfUnitId?: string | null; lanUrl: string | null } | null>(null)
   const [paired, setPaired] = useState<UnitPairedDevice[]>([])
@@ -777,6 +793,8 @@ export function UnitSettings(): React.ReactElement {
   // 本页可能在浮窗里:远程面状态在主窗,这里不知道正在看哪台 —— 勾选态只跟 vaultSide(本机笔记库在哪一侧)。
   // 本机:互联开着认 unitId;关着时 unitId 为 null,退到 selfUnitId(这次运行里读到过配对才有,没有就不滤)
   const selfId = host?.unitId ?? host?.selfUnitId ?? null
+  const selfName = units?.find((u) => u.id === selfId)?.name || syncDeviceName
+  const onThisComputer = retired || side !== 'cloud'
   const listed = units?.filter((u) => u.id !== selfId && u.kind !== 'phone') ?? []
   const isOffline = (u: UnitInfo): boolean => !u.online && !lanOk[u.id]
   const onlineUnits = listed.filter((u) => !isOffline(u))
@@ -825,24 +843,26 @@ export function UnitSettings(): React.ReactElement {
   return (
     <div className="unitset-page" data-busy={busy || undefined}>
       {note !== null && <div className="rs-alert unitset-note" role="alert">{note}</div>}
-      <SettingsPanel anchor="units-switch" icon={<Laptop size={16} />} title={t('unit.switchTitle')} description={t('unit.switchHint')}>
+      <SettingsPanel anchor="units-switch" icon={<Laptop size={16} />} title={t('unit.switchTitle')} description={t(retired ? 'unit.deviceSwitchHint' : 'unit.switchHint')}>
         <div className="unitsw-row-group unitset-list">
-          <button className={`unitsw-row${vaultSide !== 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'local' })}>
+          <button className={`unitsw-row${onThisComputer ? ' on' : ''}`} onClick={() => go(retired ? { kind: 'this-computer' } : { kind: 'side', side: 'local' })}>
             <span className="unitsw-ic"><Laptop size={15} /></span>
             <span className="unitsw-col">
-              <span className="unitsw-title">{t('unit.local')}</span>
-              <span className="unitsw-desc">{t('unit.localDesc')}</span>
+              <span className="unitsw-title">{t(retired ? 'unit.thisComputer' : 'unit.local')}</span>
+              <span className="unitsw-desc">{retired
+                ? selfName ? t('unit.thisComputerDesc', { device: selfName }) : t('unit.localEngine')
+                : t('unit.localDesc')}</span>
             </span>
-            {vaultSide !== 'cloud' && <Check size={14} className="unitsw-check" />}
+            {onThisComputer && <Check size={14} className="unitsw-check" />}
           </button>
-          {!!window.amadeusSync && (
-            <button className={`unitsw-row${vaultSide === 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'cloud' })}>
+          {!retired && !!window.amadeusSync && (
+            <button className={`unitsw-row${side === 'cloud' ? ' on' : ''}`} onClick={() => go({ kind: 'side', side: 'cloud' })}>
               <span className="unitsw-ic"><Cloud size={15} /></span>
               <span className="unitsw-col">
                 <span className="unitsw-title">{t('unit.cloud')}</span>
                 <span className="unitsw-desc">{t('unit.cloudDesc')}</span>
               </span>
-              {vaultSide === 'cloud' && <Check size={14} className="unitsw-check" />}
+              {side === 'cloud' && <Check size={14} className="unitsw-check" />}
             </button>
           )}
           {/* 未登录:可点,直接去登录(W-02) */}

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { pcmToWav, createMultiBrain, downgradeSpeedTier } from './multiBrain.js';
+import { pcmToWav, createMultiBrain, downgradeSpeedTier, dashScopeDefaultVoice } from './multiBrain.js';
 import { createProviderRegistry } from '../../llm/providerRegistry.js';
 import { freshOAuthCred } from '../../llm/providerOAuth.js';
 import { openaiToAnthropicBody } from '../../llm/anthropicMessages.js';
@@ -404,6 +404,14 @@ describe('Fast 档:官方 OpenAI / Anthropic API(BYOK)', () => {
       expect(bodies(f).map((b: any) => b.speed)).toEqual(['fast', undefined]);
     });
 
+    it('429 带 Retry-After:那是快档自己的容量,降到标准档当场重发,不按它等', async () => {
+      const ra = (sec: string) => new Response(JSON.stringify({ error: { type: 'rate_limit_error', message: 'Rate limit reached for fast tier' } }), { status: 429, headers: { 'content-type': 'application/json', 'retry-after': sec } });
+      const f = vi.fn().mockResolvedValueOnce(ra('120')).mockResolvedValueOnce(sse());
+      vi.stubGlobal('fetch', f);
+      expect((await send('openai/gpt-6-luna')).content).toBe('ok');
+      expect(bodies(f).map((b: any) => b.service_tier)).toEqual(['fast', undefined]);
+    });
+
     it('额度用完的 429 不降档(那是账单问题,降了也没用)', async () => {
       const f = vi.fn().mockResolvedValueOnce(err(429, 'You exceeded your current quota'));
       vi.stubGlobal('fetch', f);
@@ -412,3 +420,11 @@ describe('Fast 档:官方 OpenAI / Anthropic API(BYOK)', () => {
     });
   });
 });
+
+describe('dashScopeDefaultVoice', () => {
+  it('qwen3-tts 没传音色兜 Cherry(上游不带音色 400);复刻 / 设计模型不兜', () => {
+    expect(dashScopeDefaultVoice('qwen3-tts-flash')).toBe('Cherry')
+    expect(dashScopeDefaultVoice('qwen3-tts-vc-2026-01-22')).toBeUndefined()
+    expect(dashScopeDefaultVoice('qwen3-tts-vd-2026-01-26')).toBeUndefined()
+  })
+})

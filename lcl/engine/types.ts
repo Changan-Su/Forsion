@@ -52,7 +52,7 @@ export interface ViewProps {
 }
 
 /** 样子(LCL 表面规范方案 B「形态」):同一个 View 以多大、什么样子出现。左右是位置不是样子:停靠在左 / 右栏都是 side。 */
-export type ViewForm = 'main' | 'side' | 'bottom' | 'mini'
+export type ViewForm = 'main' | 'side' | 'bottom' | 'mini' | 'bare'
 
 /** View 声明自己能用哪几种样子(第三期,workspaceOpen.ts 按它回落)。**不写 = 全都行**(今天的行为,一个不收紧)。
  *  写了:没列出的就是不支持。mini: true = Mini 里显示 View 本身;`{ view }` = 另配一个紧凑视图
@@ -62,6 +62,9 @@ export interface ViewForms {
   side?: boolean
   bottom?: boolean
   mini?: boolean | { view: { type: string; params?: Record<string, unknown> } }
+  /** 无卡片的样子(2026-11-26,插件桌面小窗):浮起来时没有卡面、标题行,View 自己画全部。桌面上是一扇透明、没有外壳的
+   *  系统小窗(壳层接 DesktopOpener.bare);窗口里是 bare 浮层。停靠时不看样子。 */
+  bare?: boolean
 }
 
 /** 视图分类(View 基座统一化,正典 docs/ToBeImproved/View基座统一化方案_2026-08-25.md):
@@ -193,8 +196,10 @@ export interface Command {
   checked?: () => boolean
   /** 手机单列壳「⋯」菜单里的分组:声明了 = 这条命令也直接列进「⋯」(同 id 的命令归一节,节标题 = title,
    *  渲染期求值、跟随语言)。给**没有 ribbon 图标**的来源用 —— 外置插件只贡献命令,手机上又没有命令区可钉。
-   *  桌面 Ribbon / 命令面板不读这个字段。 */
-  moreGroup?: { id: string; title: string | (() => string) }
+   *  桌面 Ribbon / 命令面板不读这个字段。
+   *  `when`:手机(宿主画底部导航栏 × 竖屏单列)上「⋯」只装这一页的事 —— 声明了就只在它答 true 时列出这一组
+   *  (外置插件:屏上是这个插件自己的 Space 或视图)。同组以第一条命令的为准;别的壳不看它。 */
+  moreGroup?: { id: string; title: string | (() => string); when?: () => boolean }
 }
 
 /** ribbon 竖条上的一个图标(≈ Obsidian addRibbonIcon)。 */
@@ -291,6 +296,11 @@ export interface SpaceDefinition {
    *  左栏不是这种列表的 Space(日历的待办)写 false:主区即第一层,左栏照旧是侧滑抽屉。
    *  配方 Space(用户 / 插件的 space.json)一律 false(见 userSpaces.specToDefinition):配方照桌面的三栏写,左栏未必是这种列表。 */
   listFirst?: boolean
+  /** 手机两级导航的列表层只画这个 Space 左栏的**头一个**视图(`sidebarDefaults.left` 的第一项):它就是那张列表,其余左栏视图
+   *  由它自己给入口(笔记:搜索在顶栏,标签是列表里的一档)。**缺省 = 左栏有几个视图,列表层顶上就留一个切换下拉**。
+   *  只管画哪一个:leaf 不关,激活的是谁、存下的布局都不动 —— 平板横屏 / 网页宽屏和它共用一份状态,那边照旧是并排的几个标签。
+   *  配方 Space(space.json)没有这一项。 */
+  soleList?: boolean
   /** 固定 View:该区内始终至少留一个这种 View —— 关不掉、拖不出本区、不被别的类型顶掉(别的类型开新标签,
    *  同类照旧就地换),进入 Space 时缺了就补。params = 补回时的重建参数。判定见 pinnedViews.ts。
    *  只管主区与左右栏;固定不等于常显,侧栏照常可以收起。 */

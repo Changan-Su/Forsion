@@ -1,3 +1,4 @@
+import { validateBrowserUrl } from '../core/browserUrl.js';
 import { createHash } from 'node:crypto';
 import { deps } from '../seams/runtime.js';
 import { tanguHome } from '../core/tanguHome.js';
@@ -53,8 +54,8 @@ import {
   type DiscoveredPlugin, type PluginRequirement,
 } from './loader.js';
 import { appendActivityLine } from '../services/userActivity.js';
-import { seedBundleAgents } from './bundles.js';
-import { createOfficialCloud, isOfficialEnginePlugin } from './official.js';
+import { bundleEffectiveId, seedBundleAgents } from './bundles.js';
+import { createOfficialCloud, inspectOfficialEnginePlugin, officialBundleId } from './official.js';
 import { attachPluginMcp } from '../mcp/pluginServers.js';
 import { attachPluginHooks } from '../hooks/pluginHooks.js';
 import type {
@@ -71,6 +72,7 @@ import type { BillingServices } from '../seams/billing.js';
 
 /** 按引用的运行时构建块——核心同一模块图（见文件头 P0）。 */
 const sdk: Omit<TanguSdk, 'runs' | 'engines' | 'workspaces' | 'automation'> = {
+  validateBrowserUrl,
   createTanguModule,
   createHttpBrain,
   createNoopBilling,
@@ -235,6 +237,7 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
       if (live('通道')) inst.runtimeDisposers.push(channelHub.registerChannel(spec, { engine: id, bundle: d.bundled ? path.basename(path.dirname(path.dirname(d.dir))) : null }));
     },
     channelCapabilities: { multiPeer: true, agentPin: true, sendApproval: true },
+    toolCapabilities: { approvalEdit: true },
     sdk: { ...sdk, runs: { ...runs, start: p => runs.start({ ...p, ...(p.toolNames ? { toolNames: p.toolNames.map(translateTool) } : {}) }) }, engines: pluginEngines,
       automation: {
         ...automation,
@@ -243,9 +246,13 @@ function makeContext(d: DiscoveredPlugin, inst: Instance, official = false): Tan
       },
       workspaces: createPluginWorkspaces(id, path.join(tanguHome(), 'plugin-data', id), () => !inst.disposed) },
     // 只有官方插件(签名捆绑包,./official.ts)有这个键;其余插件的 ctx 上根本没有它(不是一个返回错误的空壳)。
-    ...(official ? { cloud: createOfficialCloud(() => !inst.disposed) } : {}),
+    ...(official ? { cloud: createOfficialCloud(() => !inst.disposed, officialBundleId(path.basename(path.dirname(path.dirname(d.dir))))) } : {}),
     log: (msg) => console.log(`[plugin:${id}] ${msg}`),
-    paths: { pluginDir: d.dir, dataDir: path.join(tanguHome(), 'plugin-data', id) },
+    paths: {
+      pluginDir: d.dir, dataDir: path.join(tanguHome(), 'plugin-data', id),
+      // 包里的引擎那半:界面那半的插件数据文件夹(桌面 ctx.storage 同一个目录),见 types.ts
+      ...(() => { const b = d.bundled ? bundleEffectiveId(path.dirname(path.dirname(d.dir))) : null; return b ? { bundleDataDir: path.join(tanguHome(), 'plugin-data', b) } : {}; })(),
+    },
     activity: {
       append: (event, detail) => {
         // 强制插件命名空间前缀(与桌面 ctx.activity.log 同纪律);appendActivityLine 自身吞错,事件流是尽力而为的旁路。
@@ -455,7 +462,10 @@ async function startEntry(e: Entry): Promise<boolean> {
     // import 与 activate 一起限时:吊死的连接 / 顶层 await 不许堵住整条生命周期链(重扫、开关、卸载全排在它后面)
     await withDeadline(e, 'activate', lifecycleTimeouts.activateMs, async () => {
       // 官方判定每次激活现做,且在首次 import 之前(升级 / 重扫换了代码就重新核;核不过照常加载,只是不当官方)。
-      const verified = await isOfficialEnginePlugin(e.d);
+      const admission = await inspectOfficialEnginePlugin(e.d);
+      const verified = !!admission;
+      const health = e.d.bundled && officialBundleId(path.basename(path.dirname(path.dirname(e.d.dir)))) === 'forsion-health';
+      if (health && !admission) throw new Error('Health bundle signature verification failed');
       if (e.plugin) {
         assertNativePluginsAllowed(); // 复用已 import 的模块对象也要过沙箱闸
         official = verified && e.pluginOfficial === true;
@@ -463,7 +473,7 @@ async function startEntry(e: Entry): Promise<boolean> {
         official = verified;
         if (!e.gen && importedUrls.has(e.d.entryUrl)) e.gen = ++genSeq; // 卸载后同路径重装:破入口缓存
         importedUrls.add(e.d.entryUrl);
-        e.plugin = await loadPlugin(e.d, e.gen);
+        e.plugin = await loadPlugin(e.d, e.gen, admission ? admission.entry : undefined);
         e.pluginOfficial = verified;
       }
       inst.plugin = e.plugin;

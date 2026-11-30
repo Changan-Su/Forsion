@@ -43,7 +43,7 @@ interface DbStoreState {
   /** 纯函数换 data + 防抖写穿;非 ok 态 no-op(损坏文件绝不回写)。 */
   mutate(ref: string, fn: (d: DbFile) => DbFile): void
   /** strict is the account-switch barrier: unresolved writes must reject. */
-  flushAll(strict?: boolean): Promise<void>
+  flushAll(strict?: boolean, retainOnline?: boolean): Promise<void>
   /** 文件改名后清场:清 timer + 删所有解析到该路径的条目,不落盘(防 stale entry 把数据写回旧路径)。 */
   dropByPath(dbPath: string): void
 }
@@ -56,7 +56,26 @@ const SAVE_DELAY = 500
  *  存在的理由:防抖窗口里别人(引擎的自动化动作 / 另一个进程)改了同一个 .db,我们不能拿旧快照
  *  盖回去,也不能把用户刚敲的东西丢掉 —— 唯一两全的办法是**重读磁盘 + 把这些改动重放上去**。
  *  能这么做全靠 mutate 的入参本来就是纯函数 `(d) => d`。 */
-const pendingOps = new Map<string, ((d: DbFile) => DbFile)[]>()
+type DbOperation = (data: DbFile) => DbFile
+const pendingOps = new Map<string, DbOperation[]>()
+/** Reuse the CAS replay queue when credentials expired before this window could flush. */
+const parkedOps = new Map<string, Map<string, DbOperation[]>>()
+function onlineScope(state: ReturnType<typeof usePageStore.getState>): string | null {
+  return state.onlineVault && state.vaultRoot ? JSON.stringify([state.onlineVault.account, state.vaultRoot]) : null
+}
+
+function parkOnlineOps(scope: string, entries: Record<string, DbEntry>): void {
+  const parked = parkedOps.get(scope) ?? new Map<string, DbOperation[]>()
+  for (const [identity, ops] of pendingOps) {
+    const path = entries[identity]?.path
+    if (path && path !== HUMAN_CAL) parked.set(path, [...(parked.get(path) ?? []), ...ops])
+  }
+  if (parked.size) {
+    parkedOps.set(scope, parked)
+    console.warn('[amadeus] Retained unsaved database edits in memory for the previous online vault')
+  }
+}
+
 
 /** per-ref 单飞:persist 是异步的,没有它两次落盘会并发跑,第二次可能把第一次已提交的 op 再应用一遍
  *  (append 类 op 重复应用 = 凭空多一行)。 */
@@ -181,6 +200,19 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
         : r.status === 'corrupt'
           ? { status: 'corrupt', path: r.path, data: null, message: r.message, identity: existing?.identity ?? newFileIdentity() }
           : { status: 'missing', path: null, data: null, identity: previous?.identity, ...(reason ? { reason } : {}) }
+      // Only resolve the online scope when an exact read can recover parked edits.
+      const scope = parkedOps.size > 0 && r.status === 'ok' && r.path === ref
+        ? onlineScope(usePageStore.getState())
+        : null
+      const parked = scope ? parkedOps.get(scope) : undefined
+      const recovered = parked?.get(ref)
+      if (entry.status === 'ok' && entry.identity && entry.data && recovered?.length && !pendingOps.has(entry.identity)) {
+        entry.data = applyOps(entry.data, recovered)
+        pendingOps.set(entry.identity, recovered)
+        parked!.delete(entry.path!)
+        if (!parked!.size) parkedOps.delete(scope!)
+        arm(entry.identity)
+      }
       set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
       return r.status === 'ok'
     } catch {
@@ -221,13 +253,18 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     arm(ref)
   },
 
-  async flushAll(strict = false) {
+  async flushAll(strict = false, retainOnline = false) {
     // 也要冲刷「有 pending 但 timer 已消失」的 ref(CAS 重试耗尽/异常路径),否则这批改动只留在内存。
     const refs = [...new Set([...saveTimers.keys(), ...pendingOps.keys(), ...inFlight.keys()])]
     for (const t of saveTimers.values()) clearTimeout(t)
     saveTimers.clear()
     await Promise.all(refs.map((r) => persist(r)))
-    if (strict && pendingOps.size) {
+    const canPark = retainOnline && onlineScope(usePageStore.getState()) &&
+      [...pendingOps.keys()].every((ref) => {
+        const path = get().entries[ref]?.path
+        return !!path && path !== HUMAN_CAL
+      })
+    if (strict && pendingOps.size && !canPark) {
       // persistInner preserves pending operations on disk errors/CAS exhaustion.
       // A resolved promise is therefore not proof that it is safe to switch roots.
       throw new Error(`Database changes could not be saved: ${[...pendingOps.keys()].join(', ')}`)
@@ -256,7 +293,14 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
 // Own this invalidation here so every database consumer is protected, including
 // views that never import dbAggregateStore. Root switches flush before this reset.
 usePageStore.subscribe((s, p) => {
-  if (s.vaultRoot !== p.vaultRoot) useDbStore.setState((d) => ({ entries: {}, gen: d.gen + 1 }))
+  const before = onlineScope(p)
+  const after = onlineScope(s)
+  if (s.vaultRoot === p.vaultRoot && before === after) return
+  if (before && pendingOps.size) parkOnlineOps(before, useDbStore.getState().entries)
+  useDbStore.setState((d) => ({ entries: {}, gen: d.gen + 1 }))
+  if (after) for (const path of parkedOps.get(after)?.keys() ?? []) {
+    void useDbStore.getState().reload(path, path, true)
+  }
 })
 useDbStore.subscribe((s, p) => {
   if (s.gen === p.gen) {

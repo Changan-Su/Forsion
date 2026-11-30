@@ -1,0 +1,4 @@
+[
+  { "status": 409, "prefix": "Work/", "source": "default-real-id", "destination": "new-vault", "path": "Work/Entry.md", "expected": "Entry.md", "baseSeq": 7, "fileId": "entry-id" },
+  { "status": 423, "prefix": "Work/", "source": "default-real-id", "destination": "new-vault", "path": "Work/Entry.md", "expected": "Entry.md", "baseSeq": 7, "fileId": "entry-id" }
+]

@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { authFile } from '../core/tanguHome.js';
-import { loadCreds, saveCreds, saveModel } from './credStore.js';
+import { loadCreds, managedAmadeusCredential, saveCreds, saveModel } from './credStore.js';
 
 const BAD = ['', '{"cloudUrl":"https://a.test","token":"t",', '[]', 'null', '{"token":1}'];
 const backups = (): string => join(dirname(authFile()), 'config-backup');
@@ -100,5 +100,44 @@ describe('auth.json 读不出来 ≠ 没有', () => {
     expect(statSync(authFile()).ino).not.toBe(before);
     if (process.platform !== 'win32') expect(statSync(authFile()).mode & 0o777).toBe(0o600);
     expect(readdirSync(dirname(authFile()))).toEqual(['auth.json']);
+  });
+
+  it('P-18 rejects managed online library credentials after logout, account change, host change or a failed read', () => {
+    const cloudUrl = 'https://cloud.test';
+    const makeToken = (userId: string) => `fixture.${Buffer.from(JSON.stringify({ userId })).toString('base64url')}.unsigned`;
+    const boot = makeToken('test');
+    const current = managedAmadeusCredential(cloudUrl, boot);
+    for (const stored of [
+      { cloudUrl, token: makeToken('another-account') },
+      { cloudUrl: 'https://other.test', token: boot },
+      { cloudUrl },
+    ]) {
+      writeFileSync(authFile(), JSON.stringify(stored));
+      expect(Boolean(current())).toBe(false);
+    }
+    writeFileSync(authFile(), '{');
+    expect(Boolean(current())).toBe(false);
+  });
+
+  it('review 4: distinguishes unreadable credentials from confirmed logout and account change', () => {
+    const cloudUrl = 'https://cloud.test';
+    const makeToken = (userId: string) => `fixture.${Buffer.from(JSON.stringify({ userId })).toString('base64url')}.unsigned`;
+    const boot = makeToken('test');
+    const current = managedAmadeusCredential(cloudUrl, boot);
+    expect(current.accountNamespace()).toBeUndefined();
+    for (const raw of ['{', JSON.stringify({ cloudUrl, token: 'invalid' })]) {
+      writeFileSync(authFile(), raw);
+      expect(current.accountNamespace()).toBeUndefined();
+    }
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl }));
+    expect(current.accountNamespace()).toBeNull();
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl, token: boot }));
+    const original = current.accountNamespace();
+    expect(original).toMatch(/^[a-f0-9]{64}$/);
+    writeFileSync(authFile(), JSON.stringify({ cloudUrl, token: makeToken('another-account') }));
+    const changed = current.accountNamespace();
+    expect(changed).toMatch(/^[a-f0-9]{64}$/);
+    expect(changed).not.toBe(original);
+    expect(Boolean(current())).toBe(false);
   });
 });

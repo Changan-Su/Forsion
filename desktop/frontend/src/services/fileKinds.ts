@@ -5,6 +5,7 @@
  */
 import {
   FileText, FileImage, FileCode, FileSpreadsheet, FileVideo, FileAudio, FileArchive, Presentation,
+  PenTool, LayoutDashboard, Database, BookOpen,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
@@ -40,7 +41,7 @@ export function b64ToBytes(b64: string): Uint8Array {
 // 媒体直接喂进 <video>/<audio> 会因 type 错而拒播,故按扩展名兜底。
 const MIME_BY_EXT: Record<string, string> = {
   png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
-  svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif',
+  svg: 'image/svg+xml', bmp: 'image/bmp', ico: 'image/x-icon', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif',
   mp4: 'video/mp4', webm: 'video/webm', mov: 'video/quicktime', mkv: 'video/x-matroska', m4v: 'video/mp4', avi: 'video/x-msvideo',
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', flac: 'audio/flac', m4a: 'audio/mp4', aac: 'audio/aac',
   pdf: 'application/pdf',
@@ -49,7 +50,13 @@ const MIME_BY_EXT: Record<string, string> = {
 export function mimeForExt(path: string): string | null {
   return MIME_BY_EXT[extOf(path)] ?? null
 }
-const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif']
+/** Some OS pickers return an empty/generic type for AirDropped photos. */
+export function imageMimeForFile(file: { type: string; name?: string }): string | null {
+  if (file.type.startsWith('image/')) return file.type
+  const inferred = mimeForExt(file.name || '')
+  return inferred?.startsWith('image/') ? inferred : null
+}
+const IMG_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif', 'heic', 'heif']
 const VID_EXT = ['mp4', 'webm', 'mov', 'mkv', 'm4v', 'avi']
 const AUD_EXT = ['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac']
 
@@ -71,6 +78,19 @@ export function iconForFile(mime: string, path: string): LucideIcon {
   if (['ppt', 'pptx', 'key', 'odp'].includes(ext)) return Presentation
   if (CODE_EXTS.includes(ext) || ['html', 'htm', 'json'].includes(ext)) return FileCode
   return FileText
+}
+
+/** 只有路径时按种类取图标(Desk 名字胶囊、库外文件 / PDF 标签共用,11-23 Desk 标签栏互通方案 ③):
+ *  先认文件树那几种(白板 / 仪表盘 / 数据库),PDF 用书本(同聊天引用),其余按扩展名补上文件类型再交给 iconForFile ——
+ *  直接传空 MIME 的话图片、音视频都落成一张纸(方案实测)。 */
+export function iconForPath(path: string): LucideIcon {
+  const p = path.replace(/\\/g, '/')
+  if (/\.excalidraw(\.md)?$/i.test(p)) return PenTool
+  if (/\.dashboard\.md$/i.test(p)) return LayoutDashboard
+  const ext = extOf(p)
+  if (ext === 'db') return Database
+  if (ext === 'pdf') return BookOpen
+  return iconForFile(mimeForExt(p) ?? '', p)
 }
 
 // ── 预览种类(单一出处) ─────────────────────────────────────────────────────────

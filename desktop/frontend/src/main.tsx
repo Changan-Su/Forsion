@@ -1,4 +1,5 @@
 import './sandbox/seed' // 插件沙箱首屏的语言 / 主题:必须排第一,store 一被 import 就读 localStorage(普通实例 no-op)
+import './amadeus/bridgeShell' // window.amadeus 转发壳(桌面):必须早于任何走到 amadeus/api.ts 的模块(它在求值时捕获);网页 / 台架 no-op
 import './styles/layers.css' // 层序:第一份 CSS(seed 不带样式),forsion-guard 最先声明
 import { createRoot } from 'react-dom/client'
 import { HostMotionConfig } from './theme/motionTheme'
@@ -19,6 +20,7 @@ import { unitWindowId, windowKind } from './windowKind'
 import { DetachedRoot } from './DetachedRoot'
 import { UnitWindowRoot } from './UnitWindowRoot'
 import { MiniRoot } from './MiniRoot'
+import { SyncFocusCapability } from './sync/v2/SyncFocusCapability'
 import { FloatingRoot } from './FloatingRoot'
 import { PipRoot } from './PipRoot'
 import { installComputerUsePipHost } from './computerUsePipHost'
@@ -30,8 +32,9 @@ import { installSmoothCaret } from './smoothCaret'
 import { installViewportLock } from './viewportLock'
 import { applyUiFonts } from './uiFont'
 import { recordError } from './diag'
+import { startDesktopOnlineVault } from './amadeus/desktopOnlineVault'
 import { installAccountTransition } from './services/accountTransition'
-import { installTabTitleBar } from './tabTitleBar'
+import { installTabTitleBar, installMacTrafficLights } from './tabTitleBar'
 import { installSandboxHook } from './sandbox/sandboxWindow'
 import { installPluginSandboxSurface } from './services/pluginSandboxSurface'
 
@@ -41,6 +44,7 @@ installPluginSandboxSurface() // 用户那份:声明 plugin.sandbox,接 plugin_s
 // Register for all desktop windows before workspace/Amadeus initialization.
 installAccountTransition()
 installTabTitleBar()
+installMacTrafficLights()
 
 // 全局错误兜底:ErrorBoundary 只接 React 渲染期异常,接不到事件回调/异步里的未捕获错误,
 // 也接不到渲染进程级崩溃。这里至少把它们记到 console(配合主进程崩溃自愈),便于诊断白屏。
@@ -72,7 +76,10 @@ try { persistedLang = localStorage.getItem('forsion_theme_lang') } catch { /* pr
 // 拿到之后再装主题 / 引擎、挂 React:dev 里 Tangu 的 <style> 是在 import 求值时插进去的、早于主题样式,打包版照这个先后。
 // ⚠️别写成顶层 await:Tangu 的 chunk 和共享表要从本入口的 chunk 里取宿主模块,入口等它们、它们等入口求值完 = 死锁,
 // 白屏且一个报错都没有(4b 实测)。
-void loadTanguEntry().then(boot, (err) => {
+void loadTanguEntry().then(async (activateTangu) => {
+  if (!isPreview) await startDesktopOnlineVault().catch((err) => recordError('init', err))
+  boot(activateTangu)
+}, (err) => {
   console.error('[tangu] Tangu UI failed to load:', err)
   recordError('init', err)
 })
@@ -120,6 +127,7 @@ function boot(activateTangu: Parameters<typeof installEngine>[0]): void {
     <LocaleProvider>
       <HostMotionConfig>
         <ErrorBoundary>
+          {!isPreview && kind === 'main' && <SyncFocusCapability />}
           {isPreview ? <PreviewChat /> : kind === 'mini' ? <MiniRoot /> : kind === 'floating' ? <FloatingRoot /> : kind === 'pip' ? <PipRoot /> : kind === 'detached' ? (unitWindowId() ? <UnitWindowRoot /> : <DetachedRoot />) : <Root />}
         </ErrorBoundary>
       </HostMotionConfig>

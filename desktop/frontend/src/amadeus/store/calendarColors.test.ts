@@ -35,7 +35,7 @@ const { useCalendarConfig, colorForDb, EVENT_PALETTE: P } = await import('./cale
 const { useMdMarkStore } = await import('./mdMarkStore')
 const { useAgentSchedules } = await import('../../stores/agentScheduleStore')
 const { useIcsCalendars } = await import('../../stores/icsCalendarStore')
-const { useOtherSideCal } = await import('../../stores/otherVaultCalStore')
+const { otherSideKey, useOtherSideCal } = await import('../../stores/otherVaultCalStore')
 const { acquireCalendarColors, GRACE_MS } = await import('./calendarColors')
 
 const HUMAN = 'human://CALENDAR.db'
@@ -81,7 +81,7 @@ describe('日历来源颜色的看守', () => {
     await flush() // 表读完了
     await useDbStore.getState().load(HUMAN, HUMAN) // 默认日历:引擎没起来,读不到
     useAgentSchedules.setState({ schedules: [], loaded: true, ok: false }) // Agent 日程:拉失败
-    useOtherSideCal.setState({ dbs: [], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [], loadedFor: otherSideKey() })
     const early = ['T.db', 'U.db', 'ics://s1', 'ics://s2']
     expect(auto()).toBeUndefined() // 半路上的这一列不存
     expect(shown(early)).toEqual(legacy(early))
@@ -107,7 +107,7 @@ describe('日历来源颜色的看守', () => {
     await flush()
     await useDbStore.getState().load(HUMAN, HUMAN)
     useAgentSchedules.setState({ schedules: [], loaded: true, ok: false })
-    useOtherSideCal.setState({ dbs: [], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [], loadedFor: otherSideKey() })
     await vi.advanceTimersByTimeAsync(GRACE_MS - 1000)
     expect(auto()).toBeUndefined()
     await vi.advanceTimersByTimeAsync(2000)
@@ -119,7 +119,7 @@ describe('日历来源颜色的看守', () => {
     await flush()
     human = table('我的日历')
     await useDbStore.getState().load(HUMAN, HUMAN)
-    useOtherSideCal.setState({ dbs: [], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [], loadedFor: otherSideKey() })
     await vi.advanceTimersByTimeAsync(GRACE_MS * 3)
     expect(auto()).toBeUndefined()
     useAgentSchedules.setState({ schedules: [agent], loaded: true, ok: true })
@@ -131,14 +131,14 @@ describe('日历来源颜色的看守', () => {
     await flush()
     await engineUp([])
     expect(auto()).toBeUndefined()
-    useOtherSideCal.setState({ dbs: [otherDb('/Cloud')], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [otherDb('/Cloud')], loadedFor: otherSideKey() })
     expect(auto()).toEqual(legacy([HUMAN, 'T.db', 'U.db', 'otherside:/Cloud/Work.db', 'ics://s1', 'ics://s2']))
   })
 
   it('播种之后的新来源:不等叠加源,成员到齐就定,取用得最少的色;原来的都不动', async () => {
     watch()
     await flush()
-    useOtherSideCal.setState({ dbs: [], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [], loadedFor: otherSideKey() })
     await engineUp()
     const seeded = { ...auto() }
     // 下一次冷启动:引擎还没起来、另一侧没拉;这时新加了一个订阅
@@ -156,7 +156,7 @@ describe('日历来源颜色的看守', () => {
   it('刚换库那一拍:另一侧 store 里还是上一个库的来源,不记到新库名下', async () => {
     watch()
     await flush()
-    useOtherSideCal.setState({ dbs: [otherDb('/Cloud')], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [otherDb('/Cloud')], loadedFor: otherSideKey() })
     await engineUp([])
     expect(Object.keys(auto()!)).toContain('otherside:/Cloud/Work.db')
     useCalendarConfig.setState((s) => ({ byVault: { ...s.byVault, '/W': { colors: {}, hidden: [], defaultDbPath: null, members: {}, autoColors: {} } } })) // 新库播过种
@@ -169,7 +169,7 @@ describe('日历来源颜色的看守', () => {
   it('多处共用一份订阅:最后一个使用者走了才停,重复释放不多减', async () => {
     const a = acquireCalendarColors(), b = acquireCalendarColors()
     await flush()
-    useOtherSideCal.setState({ dbs: [], loadedFor: 'local:/V' })
+    useOtherSideCal.setState({ dbs: [], loadedFor: otherSideKey() })
     a(); a()
     await engineUp()
     expect(auto()).toBeDefined() // b 还在岗

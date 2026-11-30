@@ -94,14 +94,15 @@ import {
 import { IS_MAC_PLATFORM, wikilinkPlugin } from './wikilink'
 import { codeExitPlugin } from './codeExit'
 import { linkAtCursor, linkFollowPlugin, linkKindOfEvent, type LinkAtCursor } from './linkFollow'
-import { mdImagePlugin } from './mdImage'
+import { captionOf, mdImagePlugin, withImageCaptionSchema } from './mdImage'
+import { EMBED_UNSAFE_RE } from './wikiImageToolbar'
 import { focusStructuralPrefix, structuralSourcePlugin } from './structuralSource'
 import { editContextOf, slashItemApplies, type EditContext } from './menuContext'
 import { blockPickerPlugin, closeBlockPicker } from './blockPicker'
 import { takeMachineSlash } from './machineSlash'
 import { applyTrigger, applyTypedTrigger, canAutoTriggerFromBlock, matchTrigger, posAtTextAnchor, slashRange, splitTail, textBeforeCursor, triggerAtCursor, unwrapAtStart, type Trigger } from './blockTriggers'
 import { fullWidthWikiRule, mentionSuggestPlugin, selectionToolbarPlugin, setSpacedSlashLabels, slashSuggestPlugin, toolbarDismissKey, wikiSuggestPlugin, type SelRect, type WikiQuery } from './wikiAutocomplete'
-import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem } from './InlineToolbar'
+import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem, type ToolbarBarModel } from './InlineToolbar'
 import { Sparkles, Bot, BookOpen, MessageSquare, ListTodo, CalendarDays } from 'lucide-react'
 import { defaultSlashCategory, moveSlash, moveSlashCategory, slashCategory, SLASH_CATEGORIES, type SlashCategory } from './slashNavigation'
 import './slashCategories.css'
@@ -124,7 +125,7 @@ import { editorFocusPlugin, editorFocused } from './editorFocus'
 import { retargetWikiInner } from './wikiRetarget'
 import { BLANK_BUTTON_BLOCK } from '../button/format'
 import { TOC_FENCE } from '@amadeus-shared/tocBlock'
-import { TableOfContents } from 'lucide-react'
+import { TableOfContents, LayoutPanelTop } from 'lucide-react'
 import { newDocAgentSpec, serializeDocAgentSpec } from '../documentAgent/format'
 import { emptyTaskRemark, taskCheckboxPlugin } from './taskList'
 import { calloutPlugin, calloutTitleRemark, handleFoldKeyDown, unescapeCalloutToken } from './callout'
@@ -220,6 +221,7 @@ registerMessages({
   'mdblock.slash.wikilink': { zh: '链接笔记', en: 'Link to note' },
   'mdblock.slash.image': { zh: '图片', en: 'Image' },
   'mdblock.slash.columns': { zh: '分栏', en: 'Columns' },
+  'mdblock.slash.section': { zh: '版块', en: 'Section' },
   'mdblock.slash.page': { zh: '页面', en: 'Page' },
   'mdblock.slash.database': { zh: '多维表', en: 'Database' },
   'mdblock.slash.drawing': { zh: '画板', en: 'Drawing' },
@@ -318,6 +320,8 @@ const COLUMN_SENTINEL = '\u0000__amadeus_column__'
 const DATABASE_SENTINEL = '\u0000__amadeus_database__'
 const DRAWING_SENTINEL = '\u0000__amadeus_drawing__'
 const CARD_SENTINEL = '\u0000__amadeus_card__'
+/** 版块(方向 B,page/5):只有 v4 统一编辑器认(UnifiedPage.applySlash → sections.insertSection)。 */
+const SECTION_SENTINEL = '\u0000__amadeus_section__'
 /** `/ai`(评审 G3-07):v4 统一实例开正文 AI 面板(UnifiedPage.applySlash 接)。 */
 const AI_SENTINEL = '\u0000__amadeus_ai__'
 const INSTRUCTIONS_SENTINEL = '\u0000__amadeus_instructions__'
@@ -409,7 +413,13 @@ export function selectedAttachment(view: EditorView): { reference: string; ref: 
     const src = String(image.attrs.src ?? '')
     const ref = fromAssetUrl(src) ?? src
     if (!ref || /^(?:https?:|data:|blob:)/i.test(ref)) return null
-    return { reference: `![${String(image.attrs.alt ?? '')}](${ref})`, ref }
+    // 图下说明(title)跟着引用走:库内粘回来说明还在。转义同序列化器:`\` `"` 加反斜杠;
+    // 能拼成字符引用的 `&`(`&quot;` `&copy;` `&#169;` …)写成 `\&`,否则粘回来被解码成 `"` `©`。alt 同理。
+    const amp = (t: string): string => t.replace(/&(?=[#A-Za-z])/g, '\\&')
+    const cap = captionOf(image)
+    const title = cap ? ` "${amp(cap.replace(/[\\"]/g, (c) => `\\${c}`))}"` : ''
+    const alt = amp(String(image.attrs.alt ?? '').replace(/\\/g, '\\\\'))
+    return { reference: `![${alt}](${ref}${title})`, ref }
   }
   const wiki = /^!\[\[([^\]\n]+)\]\]$/.exec(reference)
   if (!wiki) return null
@@ -471,9 +481,14 @@ function internalAttachmentReference(dt: DataTransfer | null, raw: string): stri
     file.name === recent.fileName || (/\.(?:png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(recent.fileName) && file.type.startsWith('image/')))
   if (recent && (recent.reference === raw || (!raw && nativeFile && recentFileMatches))) return recent.reference
   if (!raw) return null
-  const attachmentSyntax = /^!\[\[[^\]\n]+\]\]$/.test(raw)
-    || /^!\[[^\]\n]*\]\((?!https?:|data:|blob:)[^)\n]+\)$/i.test(raw)
-  return nativeFile && attachmentSyntax ? raw : null
+  return nativeFile && isAttachmentReferenceText(raw) ? raw : null
+}
+
+/** 一整份库内附件引用的文字形态:`![[x.png|200]]`,或 `![alt](库内路径)` / `![alt](库内路径 "说明")`。
+ *  没说明时路径照旧可以带 `"`(`attachments/a"b.png`);带说明时说明里可以有 `)` 与转义引号。 */
+export function isAttachmentReferenceText(raw: string): boolean {
+  return /^!\[\[[^\]\n]+\]\]$/.test(raw)
+    || /^!\[[^\]\n]*\]\((?!https?:|data:|blob:)(?:[^)\n]+|[^)\n"]+\s+"(?:[^"\\\n]|\\.)*")\)$/i.test(raw)
 }
 
 // 光标是否在本块「首/末视觉行」——决定 ↑↓ 该在块内移行还是跳去邻块。
@@ -639,7 +654,9 @@ export function MilkdownInner({
   /** 选区工具栏的正文 AI(评审 G3-07):宿主能做才传;选中一项交回宿主(带当前 view)开预览面板。
    *  items = 「AI ▾」里的改写动作;translate = 动作区的「翻译」(id 'translate');more = ⋯ 里的插件动作,按选区现算
    *  (插件的 when 要看选了多少)。 */
-  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void }
+  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void
+    /** 动作区整份(2026-11-21):给了就由它画动作区与 ⋯。close = 收起格式栏(动作带走了选区时调)。 */
+    bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
 }) {
   const ready = useRef(false)
   const pagePathRef = useRef(attachmentPagePath)
@@ -1201,7 +1218,7 @@ export function MilkdownInner({
       // 加粗字面化(隐藏开关,./literalBold):开关开着才装;⌘B 要排在 preset 的键位之前。
       // Literal bold (hidden switch): installed only when on; Mod-b must come before the presets' keymaps.
       .use(literalBoldEnabled() ? literalBoldPlugin() : [])
-      .use(commonmarkWithIndent)
+      .use(withImageCaptionSchema(commonmarkWithIndent)) // 图片读 DOM 不再拿 alt 顶 title(title = 图下说明,见 mdImage.ts)
       .use(gfmWithAnchoredRules) // gfm 原位替换版:删除线输入规则带锚(I-01,见 ./anchoredMarkRules)
       .use(structuralIndentRemark)
       .use(emptyTaskRemark) // Obsidian 的空待办 `- [ ]`:GFM 读成字面 `[ ]`,这里补认成空待办(R-10b,见 ./taskList)
@@ -1238,7 +1255,20 @@ export function MilkdownInner({
       .use(listener)
       .use(placeholderPlugin(() => translate('mdblock.placeholder')))
       .use(structuralSourcePlugin()) // 当前标题行显示可编辑井号；列表/待办/引用从行首按需进入源码
-      .use(wikilinkPlugin((name, o) => wikiRef.current(name, o), (name) => resolvedRef.current(name), (name) => iconRef.current(name), () => wikiOpenableRef.current))
+      // `![[x.png|200]]` 图片的工具条(2026-11-18):替换走与 `/图片` 同一条 saveAttachment(回库内名,写回 `![[…]]`),
+      // 复制图片同 `![](…)`。整篇宿主存不了图、没有笔记路径 → 这两项不出。
+      .use(wikilinkPlugin((name, o) => wikiRef.current(name, o), (name) => resolvedRef.current(name), (name) => iconRef.current(name), () => wikiOpenableRef.current, standalone ? {} : {
+        saveEmbed: async (f) => {
+          const page = pagePathRef.current
+          if (!page) return null
+          const { opts } = await getAttachmentPrefs()
+          // 文件名里的 wiki 定界符(`[` `]` `|` `#` `^`)换成 `-`:否则写回 `![[…]]` 会把引用写坏
+          const name = (f.name || '').trim().replace(EMBED_UNSAFE_RE, '-') || 'image.png'
+          const { base } = await amadeus.saveAttachment(page, name, new Uint8Array(await f.arrayBuffer()), opts)
+          return base || null
+        },
+        copyImage: (v) => (pagePathRef.current ? copySelectedImage(v, pagePathRef.current) : Promise.resolve(false)),
+      }))
       .use(linkFollowPlugin(openLinkTarget)) // 「打开光标处链接」的记账(命令面板 / 焦点不在正文时用,L-20)
       // 链接的「源笔记」钉在编辑器根上(L-10):全局挂的 WikiHoverPreview 只看得到 DOM,按它就近解析同名笔记 ——
       // 与点击(onOpenWiki 带的 path / embed.owner,即 attachmentPagePath)同一个源,预览 A 打开 B 的错位就没了。
@@ -1259,7 +1289,13 @@ export function MilkdownInner({
         },
       })))
       .use(tagPillPlugin()) // 正文 #标签 → 可点胶囊(光标行露源码;零 schema,L-14)
-      .use(mdImagePlugin()) // `![](path)` 图片(粘贴/上传形态)= 可选中 + 右缘缩放把手,与 `![[x|200]]` 同手感
+      // `![](path)` 图片(粘贴/上传形态)= 可选中 + 两侧缩放把手 + 悬停工具条(对齐 / 说明 / 替换 / 全屏 / 下载 / `</>` / ⋯)。
+      // 替换走与粘贴同一条 saveImage;复制图片 = 块菜单那份 copySelectedImage。都读 ref:换笔记不重建编辑器。
+      // 整篇宿主(PlainMarkdownEditor:工作区文件 / 记录正文 / 插件编辑面)存不了图、没有笔记路径 → 这两项不出。
+      .use(mdImagePlugin(standalone ? {} : {
+        saveImage: (f) => saveImageRef.current(f),
+        copyImage: (v) => (pagePathRef.current ? copySelectedImage(v, pagePathRef.current) : Promise.resolve(false)),
+      }))
       .use(wikiSuggestPlugin((q, blurred) => {
         if (!q) {
           if (!blurred) wikiDismissedFrom.current = null // 失焦只藏面板,Esc 闩锁留着(同 @,L-04)
@@ -1584,6 +1620,17 @@ export function MilkdownInner({
     })
     return focused
   }
+  /** A deferred wiki pick belongs to this editor, document and caret even if another trigger has identical text. */
+  const captureCaret = (to: number): (() => boolean) => {
+    let current = () => false
+    getInstance()?.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      const { doc, selection } = view.state
+      current = () => !view.isDestroyed && !view.composing && view.hasFocus() && selection.head === to
+        && view.state.doc === doc && view.state.selection.eq(selection)
+    })
+    return current
+  }
   /** 光标后面紧跟着的是不是字(不是空白、`]`、段尾):`[[` 面板据此把 ←/→ 让给移光标(回到查询词中间改错字)。 */
   const caretMidWord = (): boolean => {
     let mid = false
@@ -1861,6 +1908,8 @@ export function MilkdownInner({
       {wiki && !readOnly && (
         <WikiSuggest
           query={wiki.query}
+          triggerFrom={wiki.from}
+          captureCaret={() => captureCaret(wiki.to)}
           left={wiki.left}
           top={wiki.top}
           anchorTop={wiki.anchorTop}
@@ -1880,6 +1929,9 @@ export function MilkdownInner({
       {!wiki && mention && !readOnly && (
         <WikiSuggest
           query={mention.query}
+          triggerFrom={mention.from}
+          captureCaret={() => captureCaret(mention.to)}
+          sourcePath={attachmentPagePath}
           left={mention.left}
           top={mention.top}
           anchorTop={mention.anchorTop}
@@ -1996,6 +2048,7 @@ export function MilkdownInner({
               getInstance()?.action((ctx) => aiMenu.onPick(id, ctx.get(editorViewCtx)))
             },
           } : undefined}
+          bar={aiMenu?.bar ? () => aiMenu.bar!(toolbar.from, toolbar.to, () => setToolbar(null)) : undefined}
         />
       )}
       </OverlayPortal>
@@ -2392,8 +2445,9 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
   vault?: boolean
   /** Record peeks may unmount immediately after typing. Persist transactions before listener's 200ms debounce. */
   immediate?: boolean
-  /** Immediate mode: set to a function that synchronously hands any held edit (IME composition) to onChange.
-   *  Hosts call it before reading their cached value or disposing. */
+  /** Set to a function that synchronously hands any held edit to onChange (immediate mode: an IME composition;
+   *  debounced mode: whatever the listener's 200ms window still holds). Hosts call it before reading their cached
+   *  value or disposing. Unmount already does it. */
   flushRef?: { current: (() => void) | null }
 }) {
   const onChangeRef = useRef(onChange)
@@ -2500,9 +2554,63 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
       }
     },
   }))] : undefined, [immediate])
+  /** Debounced mode: the listener's emit (`settled`) tells the plugin below that nothing is held any more. */
+  const settled = useRef<(() => void) | null>(null)
+  /** Debounced mode: what a flush handed over, until the next edit; the listener's pending emit of the same text is dropped. */
+  const flushed = useRef<string | null>(null)
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
+  const debouncedPlugins = useMemo(() => immediate ? undefined : [$prose((ctx) => {
+    // Milkdown's listener emits 200ms after the last edit and *cancels* that call when the editor is destroyed, so
+    // closing the host inside the window dropped the last keystrokes (check:wsfileflush). Mirror the listener instead —
+    // same trigger (a doc change not marked addToHistory:false, seen in the same state.apply hook), same document
+    // (the last such transaction's, not the live one) — and hand that over on unmount. Nothing held → nothing handed
+    // over: an untouched document is never re-serialized, so a host that saves on change never rewrites it normalized.
+    let held: ProseNode | null = null // doc of the last edit the listener has not emitted yet
+    // The document as of the last emit, plus changes the listener never emits (addToHistory:false while nothing is
+    // held, e.g. ids filled in after mount), so typing and undoing inside the window counts as no edit.
+    let base: ProseNode | null = null
+    return new Plugin({
+      state: {
+        init: (_config, state) => { base ??= state.doc; return null },
+        apply: (tr, value) => {
+          if (!tr.docChanged) return value
+          if (tr.getMeta('addToHistory') !== false) { held = tr.doc; flushed.current = null }
+          else if (!held) base = tr.doc
+          return value
+        },
+      },
+      view: (view) => {
+        const settle = (): void => { if (held) base = held; held = null }
+        const flushNow = (): void => {
+          if (view.isDestroyed) return
+          // Text still in pending DOM mutations reaches the state (and marks itself held) first.
+          ;(view as unknown as { domObserver?: { flush?: () => void } }).domObserver?.flush?.()
+          const doc = held
+          held = null
+          if (!doc || readOnlyRef.current) return
+          if (base && doc.eq(base)) return // e.g. typed and undone inside the window: the listener would not emit either
+          base = doc
+          // The listener path's chain (MilkdownInner normalizes, the onChange wrapper below converts tabs): same bytes.
+          const stored = entitiesToTabs(normalizeSerializedMd(ctx.get(serializerCtx)(doc)))
+          flushed.current = stored
+          onChangeRef.current(stored)
+        }
+        settled.current = settle
+        flushHeld.current = flushNow
+        return {
+          destroy: () => {
+            if (settled.current === settle) settled.current = null
+            if (flushHeld.current === flushNow) flushHeld.current = null
+          },
+        }
+      },
+    })
+  })], [immediate])
   useLayoutEffect(() => { if (immediate) applyIncoming.current?.() }, [initial, immediate])
-  // Closing mid-composition keeps what is on screen rather than dropping it. Runs before Milkdown's
-  // asynchronous destroy, while the view and serializer are still intact.
+  // Unmount hands over what is held (immediate: a composition; debounced: the listener's window) rather than
+  // dropping it. Layout cleanup: runs before Milkdown's asynchronous destroy, while the view and serializer are
+  // intact, and before any host's passive unmount cleanup reads the value it saves.
   useLayoutEffect(() => () => flushHeld.current?.(), [])
   useLayoutEffect(() => {
     if (!flushRef) return
@@ -2521,8 +2629,13 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
           initial={tabsToEntities(initial)}
           // Immediate mode has one writer. The listener can retain an older local
           // transaction when an external addToHistory=false update supersedes it.
-          onChange={immediate ? noop : (md) => onChange(entitiesToTabs(md))}
-          extraPlugins={immediatePlugins}
+          onChange={immediate ? noop : (md) => {
+            settled.current?.()
+            const stored = entitiesToTabs(md)
+            if (stored === flushed.current) { flushed.current = null; return } // a mid-life flushRef call already handed it over
+            onChange(stored)
+          }}
+          extraPlugins={immediatePlugins ?? debouncedPlugins}
           standalone
           keys={keys}
           saveImage={async () => null}
@@ -2595,6 +2708,7 @@ export const SLASH_SENTINELS = {
   template: TEMPLATE_SENTINEL,
   image: IMAGE_SENTINEL,
   column: COLUMN_SENTINEL,
+  section: SECTION_SENTINEL,
   database: DATABASE_SENTINEL,
   drawing: DRAWING_SENTINEL,
   noteview: NOTEVIEW_SENTINEL,
@@ -2661,6 +2775,8 @@ export const SLASH_ITEMS: SlashSeed[] = [
   { key: 'wikilink', labelKey: 'mdblock.slash.wikilink', hint: '[[', icon: <LinkedPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: '[[', kw: 'link wiki note 链接 笔记 双链 lianjie shuanglian' },
   { key: 'image', labelKey: 'mdblock.slash.image', hint: '', icon: <ImageIcon />, groupKey: 'mdblock.group.advanced', scaffold: IMAGE_SENTINEL, kw: 'image picture photo 图片 tupian 插图' },
   { key: 'columns', labelKey: 'mdblock.slash.columns', hint: '⫿', icon: <LayoutIcon />, groupKey: 'mdblock.group.advanced', scaffold: COLUMN_SENTINEL, kw: 'column split 分栏 分列 fenlan 并排' },
+  // 版块:带底色和留白的区域,里面 1–4 栏卡片(v3 宿主没有版块 → 只给 v4)
+  { key: 'section', labelKey: 'mdblock.slash.section', hint: '', icon: <LayoutPanelTop size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.advanced', scaffold: SECTION_SENTINEL, kw: 'section 版块 bankuai bk 区块 区域 分区 卡片组 cards banner hero', unifiedOnly: true },
   { key: 'page', labelKey: 'mdblock.slash.page', hint: '.fd', icon: <NewPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: PAGE_SENTINEL, kw: 'page 页面 子页面 subpage child yemian xinjian 新建页面 notion' },
   { key: 'database', labelKey: 'mdblock.slash.database', hint: '.db', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: DATABASE_SENTINEL, kw: 'database db 多维表 duoweibiao 数据库 shujuku 表格 base notion' },
   { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 whiteboard 草图 sketch 流程图' },
