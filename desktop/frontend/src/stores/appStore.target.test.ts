@@ -6,22 +6,25 @@
 //      没绑过的会话即便焦点在远端也打本端;列表只拉本端并保留已注入的那几条(R-17)。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-type Reply = { status: number; body?: unknown }
-type Call = { url: string; method: string; body: string | undefined; opts: unknown; signal?: AbortSignal | null }
+type Reply = { status: number; body?: unknown; headers?: HeadersInit }
+type Call = { url: string; method: string; body: string | undefined; opts: unknown; signal?: AbortSignal | null; etag: string | null }
 const calls: Call[] = []
 let router: (url: string, method: string) => Reply | Promise<Reply> = () => ({ status: 200, body: {} })
 vi.mock('../services/http', () => ({
   authFetch: async (url: string, init?: RequestInit, opts?: unknown) => {
     const method = (init?.method || 'GET').toUpperCase()
-    calls.push({ url: String(url), method, body: typeof init?.body === 'string' ? init.body : undefined, opts, signal: init?.signal })
+    calls.push({ url: String(url), method, body: typeof init?.body === 'string' ? init.body : undefined, opts, signal: init?.signal,
+      etag: new Headers(init?.headers).get('If-None-Match') })
     const r = await router(String(url), method)
-    return new Response(typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {}), { status: r.status })
+    return new Response(r.status === 304 ? null : typeof r.body === 'string' ? r.body : JSON.stringify(r.body ?? {}),
+      { status: r.status, headers: r.headers })
   },
   setUnauthorizedHandler: () => {},
 }))
 
 const { useApp } = await import('./appStore')
 await import('../tangu/store/standalone')
+const { resetTanguAuthScope } = await import('../tangu/store/tanguSlice')
 const T = await import('../services/engine/targets')
 const H = await import('../services/engine/health')
 const C = await import('../services/engine/catalog')
@@ -63,6 +66,131 @@ function armMobile(): void {
 
 const sessionRec = (id: string, extra: object = {}) => ({ id, title: id, created_at: '2026-09-28T00:00:00Z', updated_at: '2026-09-28T00:00:00Z', ...extra })
 
+it.each([400, 200])('revalidates foreground web history after a legacy page response (%i)', async (pageStatus) => {
+  Object.assign(window.tangu!, { mobile: false, cloudWeb: true })
+  const doc = { visibilityState: 'visible' }
+  vi.stubGlobal('document', doc)
+  const id = `web-traffic-test-${pageStatus}`
+  useApp.setState({ activeId: id })
+  const messageCalls = () => calls.filter((call) => call.url.includes(`/${id}/messages?`))
+  const pageQuery = (url: string) => new URL(url).searchParams.has('view')
+  const legacyCalls = () => messageCalls().filter((call) => !pageQuery(call.url))
+  let resolveFirst!: (r: Reply) => void
+  const first = new Promise<Reply>((resolve) => { resolveFirst = resolve })
+  const oldMessage = { id: 'msg-1', role: 'user', content: 'From another device', timestamp: 1 }
+  router = (url) => {
+    if (!url.includes(`/${id}/messages?`)) return { status: 200, body: { runs: [] } }
+    if (pageQuery(url)) return pageStatus === 400 ? { status: 400 } : { status: 200, body: {
+      messages: Array.from({ length: 24 }, (_, index) => ({ ...oldMessage, id: `probe-${index}` })),
+    } }
+    if (legacyCalls().length === 1) return first
+    if (legacyCalls().length === 2) return { status: 304, headers: { etag: '"history-1"' } }
+    return { status: 200, headers: { etag: '"history-2"' }, body: { messages: [
+      oldMessage, { ...oldMessage, id: 'msg-2', content: 'New since the last poll', timestamp: 2 },
+    ] } }
+  }
+
+  doc.visibilityState = 'hidden'
+  await useApp.getState().pollSession(id)
+  expect(messageCalls()).toHaveLength(0)
+  doc.visibilityState = 'visible'
+  const pending = useApp.getState().pollSession(id)
+  await vi.waitFor(() => expect(legacyCalls()).toHaveLength(1))
+  await useApp.getState().pollSession(id)
+  expect(legacyCalls()).toHaveLength(1)
+  expect(new URL(legacyCalls()[0].url).searchParams.get('limit')).toBe('200')
+  resolveFirst({ status: 200, headers: { etag: '"history-1"' }, body: { messages: [oldMessage] } })
+  await pending
+  const landed = useApp.getState().messagesBySession[id]
+  expect(landed?.map((m) => m.id)).toEqual(['msg-1'])
+  await useApp.getState().pollSession(id)
+  expect(useApp.getState().messagesBySession[id]).toBe(landed)
+  await useApp.getState().pollSession(id)
+  expect(messageCalls().filter(call => pageQuery(call.url))).toHaveLength(pageStatus === 400 ? 3 : 1)
+  expect(legacyCalls().map((call) => call.etag)).toEqual([null, '"history-1"', '"history-1"'])
+  expect(useApp.getState().messagesBySession[id]?.map((m) => m.id)).toEqual(['msg-1', 'msg-2'])
+})
+
+it('retains the page cursor through a 400 and applies remote edits and deletes on the next poll', async () => {
+  Object.assign(window.tangu!, { mobile: false, cloudWeb: true })
+  vi.stubGlobal('document', { visibilityState: 'visible' })
+  const id = 'web-paged-history'
+  useApp.setState({ activeId: id })
+  const first = { id: 'm1', role: 'user', content: 'Original', timestamp: 1 }
+  const second = { ...first, id: 'm2', content: 'Second', timestamp: 2 }
+  const page = { ids: ['m1', 'm2'], versions: { m1: '0', m2: '0' }, older: false, newer: false, missing: false }
+  let rejectPage = false
+  const messageCalls = () => calls.filter(call => call.url.includes(`/${id}/messages?`))
+  router = (url) => {
+    if (!url.includes(`/${id}/messages?`)) return { status: 200, body: { runs: [] } }
+    const query = new URL(url).searchParams
+    if (!query.has('view')) return { status: 200, body: { messages: [first, second] } }
+    if (rejectPage) return { status: 400 }
+    return query.has('known')
+      ? { status: 200, body: { messages: [{ ...first, content: 'Edited' }],
+        page: { ...page, ids: ['m1'], versions: { m1: '1' }, removed: ['m2'] } } }
+      : { status: 200, body: { messages: [first, second], page } }
+  }
+  await useApp.getState().pollSession(id)
+  expect(useApp.getState().messagesBySession[id]?.map(m => m.id)).toEqual(['m1', 'm2'])
+  const cursor = useApp.getState().historyTail(id)
+  rejectPage = true
+  await useApp.getState().pollSession(id)
+  expect(useApp.getState().historyTail(id)).toBe(cursor)
+  expect(useApp.getState().messagesBySession[id]?.map(m => m.id)).toEqual(['m1', 'm2'])
+  rejectPage = false
+  await useApp.getState().pollSession(id)
+  const queries = messageCalls().map(call => new URL(call.url).searchParams)
+  expect(queries.map(query => query.get('view'))).toEqual(['page', 'page', null, 'page'])
+  expect(queries[3].get('known')).toBe(JSON.stringify(page.versions))
+  expect(useApp.getState().messagesBySession[id]?.map(m => [m.id, m.content])).toEqual([['m1', 'Edited']])
+})
+
+it.each(['target change', 'reconnect', 'unit recovery'])('reprobes an engine that ignored pagination after %s', async (change) => {
+  Object.assign(window.tangu!, { mobile: false, cloudWeb: true })
+  vi.stubGlobal('document', { visibilityState: 'visible', addEventListener() {}, removeEventListener() {} })
+  const id = `web-history-${change.replace(' ', '-')}`
+  const unitId = '7f0e8a52-0000-4000-8000-00000000000b'
+  const unitKey = `unit:${unitId}` as const
+  if (change === 'unit recovery') expect(T.bindSession(id, { kind: 'unit', unitId })).toBe('bound')
+  useApp.setState({ activeId: id })
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+  const message = { id: 'm1', role: 'user', content: 'Message', timestamp: 1 }
+  const page = { ids: ['m1'], versions: { m1: '0' }, older: false, newer: false, missing: false }
+  let paged = false
+  router = (url) => {
+    if (url.includes(`/${id}/messages?`)) {
+      const probe = new URL(url).searchParams.get('view') === 'page'
+      return { status: 200, body: { messages: [message], ...(paged && probe ? { page } : {}) } }
+    }
+    if (url.includes('/agent/sessions?archived=')) return { status: 200, body: { sessions: url.includes('archived=false') ? [sessionRec(id)] : [] } }
+    if (url.includes('/agent/runs?')) return { status: 200, body: { runs: [] } }
+    return { status: 200, body: {} }
+  }
+  const views = () => calls.filter(call => call.url.includes(`/${id}/messages?`))
+    .map(call => new URL(call.url).searchParams.get('view'))
+  await useApp.getState().pollSession(id)
+  clock.mockReturnValue(now + 12_000)
+  await useApp.getState().pollSession(id)
+  expect(views()).toEqual(change === 'unit recovery' ? ['page', null] : ['page', null, null])
+  paged = true
+  calls.length = 0
+  if (change === 'target change') {
+    useApp.setState(s => ({ cfg: { ...s.cfg, backendUrl: 'https://second-engine.test/api' } }))
+  } else if (change === 'reconnect') {
+    await useApp.getState().connectOnce(useApp.getState().cfg)
+    await useApp.getState().loadSessionHistory(id)
+  } else {
+    H.noteVerdict(unitKey, 'offline')
+    await vi.waitFor(() => expect(H.healthOf(unitKey).state).toBe('ready'), { timeout: 4_000 })
+    clock.mockReturnValue(now + 24_000)
+  }
+  if (change !== 'reconnect') await useApp.getState().pollSession(id)
+  expect(views()).toEqual(['page'])
+  expect(useApp.getState().historyTail(id)).toEqual(page)
+})
+
 beforeEach(() => {
   calls.length = 0
   store.clear()
@@ -77,6 +205,7 @@ beforeEach(() => {
   T.clearSessionBindings()
   H.resetHealth()
   C.forgetCatalog()
+  resetTanguAuthScope()
   armMobile()
   router = (url) => {
     if (url.endsWith('/health')) return { status: 200, body: { ok: true, sandbox: 'none' } }

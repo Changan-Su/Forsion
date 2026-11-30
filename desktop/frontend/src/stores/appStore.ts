@@ -55,6 +55,10 @@ const catalogToken = (): string => `${authGeneration}:${focusGeneration}`
 /** 焦点的目标键(home / unit:<id>)。 */
 const focusKey = (): TargetKey => targetKeyOf(focusRef())
 const unitPollAt = new Map<TargetKey, number>()
+const connectionGenerations = new Map<TargetKey, number>()
+function advanceConnectionGeneration(key: TargetKey): void {
+  connectionGenerations.set(key, (connectionGenerations.get(key) ?? 0) + 1)
+}
 
 /** 焦点代的中止器:换焦点 / 换账号时 abort,挂在它上面的后台等恢复随之撤掉(探针环没人等 → 当场收工,不再经 hub 探旧那台)。 */
 let focusAbort = new AbortController()
@@ -335,6 +339,7 @@ export function installTanguSlice(mod: TanguSliceModule): void {
   tangu = mod
   const deps: TanguSliceDeps = {
     authGen: () => authGeneration,
+    connectionGen: (key) => connectionGenerations.get(key) ?? 0,
     catalogToken,
     unitPollAt,
     ensureUnitRecovery,
@@ -434,6 +439,7 @@ export const useApp = create<AppState>((set, get) => ({
     if (get().connState === 'ok' && connectKey(c) !== lastOkConnectKey) set({ connState: 'idle', connMessage: '' })
     // S2:焦点在「我的电脑」→ 探的、拉的都是那台(目录 + 会话类);焦点在 home = 原样用 c(与改造前逐字一致)
     const target = focusTarget()
+    advanceConnectionGeneration(target.key)
     const onUnit = focusRef().kind === 'unit'
     const r = await testConnection(target)
     if (!latest()) return // 已有更新的 connect 在飞/已完成:这条的结果(尤其老 token 的 401)一律作废
@@ -637,6 +643,7 @@ export const useApp = create<AppState>((set, get) => ({
     window.tangu?.onAuthChanged?.(() => {
       const generation = ++authGeneration
       ++connectGen
+      connectionGenerations.clear()
       connectInflight = null
       lastOkConnectKey = ''
       tangu?.resetAuthScope()
@@ -1059,6 +1066,9 @@ installEngineHost({
 // 焦点那台的健康格被任何人(轮询 / 服务层 / SSE / 探针)写进可恢复态 → 确保有个后台等恢复(评审 F1:
 // 空闲时一次 502、或 run 进行中并行请求吃到 504,原先只要没有 SSE 恰好在等,就再也没人把它写回 ready)。
 useTargetHealth.subscribe((s, prev) => {
+  for (const key of Object.keys(prev.byKey) as TargetKey[]) {
+    if (prev.byKey[key]?.state === 'ready' && s.byKey[key]?.state !== 'ready') advanceConnectionGeneration(key)
+  }
   // S4:焦点那台 + 打开的会话所在的那台(可能不是焦点)都要有人等恢复
   for (const key of unitKeysInUse()) {
     const h = s.byKey[key]
