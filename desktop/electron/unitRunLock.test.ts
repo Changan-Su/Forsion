@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { acquireRunLock, releaseRunLock, processRunLockHost, type RunLockHost } from '../../unit/runLock'
@@ -61,6 +61,13 @@ describe('Unit run lock', () => {
 
   it('ignores a boot sidecar that names a different pid', async () => {
     await writeFile(lockPath, '4242'); await writeFile(`${lockPath}.boot`, '999 boot-a\n')
+    await expect(acquireRunLock(lockPath, host({ pid: 7, alive: () => true, bootId: async () => 'boot-b' }))).rejects.toThrow('already running')
+  })
+
+  it('ignores a boot sidecar older than the lock (left behind by an older Unit or a crash)', async () => {
+    await writeFile(`${lockPath}.boot`, '4242 boot-a\n'); await writeFile(lockPath, '4242')
+    const old = new Date(Date.now() - 60_000)
+    await utimes(`${lockPath}.boot`, old, old)
     await expect(acquireRunLock(lockPath, host({ pid: 7, alive: () => true, bootId: async () => 'boot-b' }))).rejects.toThrow('already running')
   })
 
