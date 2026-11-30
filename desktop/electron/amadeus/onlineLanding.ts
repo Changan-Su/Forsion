@@ -297,10 +297,24 @@ export function createOnlineLandingHost(deps: {
           for (const receipt of engineResult.receipts) merge(prefix + receipt.path, receipt)
           for (const path of engineResult.uncertain) merge(prefix + path, null)
         }
-        for (const [wire, receipt] of latest) {
-          if (!touches(wire, prefix)) continue
+        const recent = [...latest].filter(([wire]) => touches(wire, prefix))
+        let verifyAnnotations = false
+        let verifyHidden = false
+        if (bindingId && readBindings && recent.some(([wire]) => hidden(within(wire, prefix) ? wire.slice(prefix.length) : wire))) {
+          // A newer Extend can sync ordinary dot paths. Confirm its tracked binding in the host,
+          // then require the same downloaded-byte receipt check used for visible files.
+          const read = readBindings
+          const reply = await Promise.resolve().then(() => read(e)).catch(() => null) as {
+            ok?: boolean; value?: { mode?: string; scopeIgnorePaths?: true; bindings?: Array<{ id: string; root: string; scope?: { syncHidden?: boolean } }> }
+          } | null
+          const binding = reply?.ok === true && reply.value?.mode === 'full' && reply.value.scopeIgnorePaths === true
+            ? reply.value.bindings?.find(row => row.id === bindingId && row.root === options?.root) : undefined
+          verifyAnnotations = !!binding
+          verifyHidden = binding?.scope?.syncHidden === true
+        }
+        for (const [wire, receipt] of recent) {
           const path = within(wire, prefix) ? wire.slice(prefix.length) : wire
-          if (path && hidden(path)) result.hidden.push(path)
+          if (path && hidden(path) && !verifyHidden && !(verifyAnnotations && /^(?:[^./][^/]*\/)*\.[^./][^/]*\.pdf\.annot\.json$/i.test(path))) result.hidden.push(path)
           else if (path && receipt) result.receipts.push({ ...receipt, path })
           else result.uncertain.push(path)
         }
@@ -396,11 +410,11 @@ export function createOnlineLandingHost(deps: {
     if (!valid() || !reply?.ok || reply.value?.mode !== 'full' || !Array.isArray(reply.value.bindings)) return null
     const match = reply.value.bindings.find((raw) => {
       const row = raw as { id?: unknown; root?: unknown; generation?: unknown; enabled?: unknown; paused?: unknown;
-        state?: unknown; role?: unknown; scope?: { mode?: unknown }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown };
+        state?: unknown; role?: unknown; scope?: { mode?: unknown; ignore?: string[] }; target?: { kind?: unknown; vaultId?: unknown; prefix?: unknown };
         status?: { reason?: unknown }; firstRound?: unknown;
         lastRound?: Partial<OnlineLandingCommit['round']> & { completed?: unknown; failures?: unknown; skipped?: unknown; held?: unknown } } | null
       return row?.id === binding.id && row.root === binding.root && row.generation === binding.generation &&
-        row.enabled === true && row.paused === false && row.state === 'active' && row.role === 'primary' && row.scope?.mode === 'all' &&
+        row.enabled === true && row.paused === false && row.state === 'active' && row.role === 'primary' && row.scope?.mode === 'all' && !row.scope.ignore?.length &&
         row.target?.kind === 'penzor' && row.target.vaultId === ref.vaultId && row.target.prefix === ref.prefix &&
         row.status && typeof row.status === 'object' && !isOnlineLandingBlocked(row.status.reason) && row.firstRound === undefined &&
         row.lastRound?.completed === true && row.lastRound.failures === 0 && row.lastRound.skipped === 0 && row.lastRound.held === 0 &&

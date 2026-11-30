@@ -194,6 +194,12 @@ describe('入口与落点', () => {
 describe('Codex 评审返修(第 2 步 U)', () => {
   const W = (p: string) => ({ path: p, kind: 'folder' as const })
   const P = (p: string) => ({ path: p, kind: 'page' as const })
+  it('rebases only the exclusion edits when the vault changed to selected items', () => {
+    const base: BindingScope = { mode: 'all', ignore: ['.obsidian'] }
+    const next: BindingScope = { mode: 'all', ignore: [] }
+    const fresh: BindingScope = { mode: 'some', items: [{ path: 'Papers', kind: 'folder' }], ignore: ['.obsidian', 'Private'] }
+    expect(rebaseScope(base, next, fresh)).toEqual({ ...fresh, ignore: ['Private'] })
+  })
   it('rebaseScope:过期重来按差量套到引擎此刻的范围,别处去掉的不加回、别处加的不抹掉(P1-1)', () => {
     const base: BindingScope = { mode: 'some', items: [P('A.md'), P('B.md')] }
     const next = mergeScope(base, [P('C.md')])

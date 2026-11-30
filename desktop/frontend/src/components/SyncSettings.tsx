@@ -24,7 +24,7 @@ import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, deviceName, vaultSync } from '../s
 import { modeFrom, setSyncMode } from '../sync/v2/mode'
 import { K4_CODES, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
-import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, topLevelEntries } from '../sync/v2/scope'
+import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, parseSyncIgnorePaths, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
 import { canOpenDesktopCloudVault, openDesktopCloudVault } from '../sync/v2/openCloudVault'
 import { cloudOnlyRows, folderHost, type CloudRow } from '../sync/v2/vaultSurfaces'
@@ -1039,14 +1039,14 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
           )}
         </div>
       )}
-      {expanded && b && <ScopeEditor binding={b} current={row.current} entries={entries} onScope={onScope} />}
+      {expanded && b && <ScopeEditor binding={b} current={row.current} entries={entries} onScope={onScope} canEditRules={data.scopeIgnorePaths === true} busy={busy} />}
     </div>
   )
 }
 
 /** 范围清单:整个库 / 选中的文件夹和笔记;只能挑当前打开的库(别的库要打开它再改)。 */
-function ScopeEditor({ binding: b, current, entries, onScope }: {
-  binding: BindingView; current: boolean; entries: { items: ScopeItem[] | null; failed?: boolean } | null
+function ScopeEditor({ binding: b, current, entries, onScope, canEditRules, busy }: {
+  binding: BindingView; current: boolean; canEditRules: boolean; busy: boolean; entries: { items: ScopeItem[] | null; failed?: boolean } | null
   onScope: (b: BindingView, next: BindingScope, added: ScopeItem[]) => void
 }) {
   const { t } = useI18n()
@@ -1055,12 +1055,14 @@ function ScopeEditor({ binding: b, current, entries, onScope }: {
   const list = entries?.items ?? null
   const failed = !!entries?.failed
   const some = b.scope.mode === 'some'
-  const pickAll = (): void => { if (some) onScope(b, { mode: 'all' }, []) }
-  const pickSome = (): void => { if (!some && list?.length) onScope(b, { mode: 'some', items: list }, []) }
+  const { ignore, syncHidden } = b.scope
+  const rules = { ...(ignore ? { ignore } : {}), ...(syncHidden === undefined ? {} : { syncHidden }) }
+  const pickAll = (): void => { if (some) onScope(b, { mode: 'all', ...rules }, []) }
+  const pickSome = (): void => { if (!some && list?.length) onScope(b, { mode: 'some', items: list, ...rules }, []) }
   const toggle = (it: ScopeItem, checked: boolean): void => {
     setErr(null)
     if (checked) { onScope(b, mergeScope(b.scope, [it]), [it]); return }
-    if (b.scope.mode === 'all') { if (!list) return; const rest = list.filter((e) => e.path !== it.path); if (rest.length) onScope(b, { mode: 'some', items: rest }, []); else setErr(t('ssync.scope.noneLeft')); return }
+    if (b.scope.mode === 'all') { if (!list) return; const rest = list.filter((e) => e.path !== it.path); if (rest.length) onScope(b, { mode: 'some', items: rest, ...rules }, []); else setErr(t('ssync.scope.noneLeft')); return }
     const next = removeItem(b.scope, it.path)
     if (next) onScope(b, next, [])
     else setErr(t('ssync.scope.noneLeft'))
@@ -1098,9 +1100,39 @@ function ScopeEditor({ binding: b, current, entries, onScope }: {
           {b.scope.items.map((it) => <div key={it.path} className="ssync-scope-item"><Check size={12} aria-hidden="true" /><span>{it.kind === 'folder' ? it.path : baseName(it.path)}</span></div>)}
         </div>
       )}
+      {canEditRules && <SyncIgnorePaths key={JSON.stringify([b.scope.ignore ?? [], b.scope.syncHidden])} scope={b.scope} busy={busy}
+        onSave={(ignore, syncHidden) => onScope(b, { ...b.scope, ignore, ...(syncHidden === undefined ? {} : { syncHidden }) }, [])} />}
       {err && <div className="ssync-error" role="alert">{err}</div>}
     </div>
   )
+}
+
+function SyncIgnorePaths({ scope, busy, onSave }: { scope: BindingScope; busy: boolean; onSave: (paths: string[], syncHidden: boolean | undefined) => void }) {
+  const { t } = useI18n()
+  const saved = (scope.ignore ?? []).join('\n')
+  const [draft, setDraft] = useState(saved)
+  const [hidden, setHidden] = useState(scope.syncHidden)
+  const [invalid, setInvalid] = useState(false)
+  const save = () => {
+    const paths = parseSyncIgnorePaths(draft)
+    if (!paths) { setInvalid(true); return }
+    if (paths.join('\n') === saved && hidden === scope.syncHidden) { setDraft(saved); return }
+    onSave(paths, hidden)
+  }
+  return <div className="ssync-ignore">
+    <label className="ssync-sync-hidden">
+      <input type="checkbox" checked={hidden === true} onChange={e => setHidden(e.target.checked)} disabled={busy} />
+      {t('ssync.scope.hidden')}
+    </label>
+    <label>
+      <b>{t('ssync.scope.ignore')}</b>
+      <span className="ssync-faint">{t('ssync.scope.ignoreHelp')}</span>
+      <textarea rows={3} value={draft} disabled={busy} aria-invalid={invalid || undefined}
+        placeholder={t('ssync.scope.ignorePlaceholder')} onChange={e => { setDraft(e.target.value); setInvalid(false) }} />
+    </label>
+    {invalid && <span className="ssync-error" role="alert">{t('ssync.scope.ignoreInvalid')}</span>}
+    <button type="button" className="btn sm" onClick={save} disabled={busy || (draft === saved && hidden === scope.syncHidden)}>{t('ssync.scope.ignoreSave')}</button>
+  </div>
 }
 
 const AUTH_LABEL: Record<AuthKind, string> = { dropbox: 'Dropbox' }
