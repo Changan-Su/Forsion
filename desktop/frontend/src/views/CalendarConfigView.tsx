@@ -167,7 +167,6 @@ function ConfigList() {
   const setColor = useCalendarConfig((s) => s.setColor)
   const toggleHidden = useCalendarConfig((s) => s.toggleHidden)
   const setDefault = useCalendarConfig((s) => s.setDefault)
-  const addMember = useCalendarConfig((s) => s.addMember)
   const removeMember = useCalendarConfig((s) => s.removeMember)
 
   const [showAdd, setShowAdd] = useState(false)
@@ -342,20 +341,23 @@ function ConfigList() {
 
       {showAdd && (
         <AddDbPopup
+          vault={vault}
           memberPaths={memberPaths}
           onClose={() => setShowAdd(false)}
-          onAdd={(db, dateCol, checkboxCol) => { addMember(vault, db.path, dateCol, checkboxCol); setShowAdd(false) }}
         />
       )}
       {editing && (
         <div className="amx-db-popwrap" onMouseDown={() => setEditing(null)}>
           <div className="amx-db-pop amx-calpick-pop" onMouseDown={(e) => e.stopPropagation()}>
             <MemberColPicker
+              key={JSON.stringify([vault, editing.path])}
+              vault={vault}
+              dbPath={editing.path}
               dbName={editing.name}
               columns={editing.columns}
               initial={memberOf(vault, byVault, editing.path)}
               onCancel={() => setEditing(null)}
-              onConfirm={(dateCol, checkboxCol) => { addMember(vault, editing.path, dateCol, checkboxCol); setEditing(null) }}
+              onSaved={() => setEditing(null)}
             />
           </div>
         </div>
@@ -365,10 +367,10 @@ function ConfigList() {
 }
 
 /** 搜索全库「含日期属性 + 尚未加入」的数据库(对齐 Notion「有日期属性才出现」),选中后配列映射。 */
-function AddDbPopup({ memberPaths, onClose, onAdd }: {
+function AddDbPopup({ vault, memberPaths, onClose }: {
+  vault: string
   memberPaths: Set<string>
   onClose: () => void
-  onAdd: (db: AggDb, dateCol: string, checkboxCol?: string) => void
 }) {
   const { t } = useI18n()
   const all = useAllDatabases()
@@ -384,7 +386,8 @@ function AddDbPopup({ memberPaths, onClose, onAdd }: {
     <div className="amx-qf-scrim" onMouseDown={onClose}>
       {picking ? (
         <div className="amx-qf-card" onMouseDown={(e) => e.stopPropagation()}>
-          <MemberColPicker dbName={picking.name} columns={picking.columns} onCancel={() => setPicking(null)} onConfirm={(d, c) => onAdd(picking, d, c)} />
+          <MemberColPicker key={JSON.stringify([vault, picking.path])} vault={vault} dbPath={picking.path}
+            dbName={picking.name} columns={picking.columns} onCancel={() => setPicking(null)} onSaved={onClose} />
         </div>
       ) : (
         <div className="amx-qf" onMouseDown={(e) => e.stopPropagation()}>

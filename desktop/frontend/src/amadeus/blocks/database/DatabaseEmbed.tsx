@@ -65,7 +65,7 @@ import { abandonFailures, forgetUpload, oneSaveAtATime, onBatchSettled, retryUpl
 import { openDb } from '../../../amadeusNav'
 import { newTabOf } from '../../../views/itemSelect'
 import { registerMessages, useI18n } from '../../../i18n'
-import { useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
+import { calendarSettingsSync, useCalendarConfig, memberOf } from '../../store/calendarConfigStore'
 import { HUMAN_CAL } from '../../store/humanCalendarIo'
 import { todoTitleColumn } from './todoTitle'
 import { inlineMarkdownToPlain, parseInlineMarkdown } from '../../../components/chatbox/chatBoxMarkdown'
@@ -665,7 +665,10 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
   const dbPath = useDbStore((s) => (memory ? undefined : s.entries[dbRef]?.path)) ?? dbRef // 规范文件路径(= 日历成员键 / openDb 用)
   const vault = usePageStore((s) => s.vaultRoot) ?? ''
   const calByVault = useCalendarConfig((s) => s.byVault)
-  const addMember = useCalendarConfig((s) => s.addMember)
+  useEffect(() => {
+    if (!vault || memory || dbRef === HUMAN_CAL) return
+    return calendarSettingsSync.acquire(() => vault)
+  }, [vault, memory, dbRef])
   // Todo lists = calendar members with a done column (and the default calendar): their title column is the todo box's Markdown.
   const mdTitleCol = todoTitleColumn(vault, calByVault, dbRef === HUMAN_CAL ? HUMAN_CAL : dbPath, db.columns)
 
@@ -1916,11 +1919,14 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
       {pop && pop.kind === 'calendar' && (
         <PopShell x={pop.x} y={pop.y} anchorTop={pop.anchorTop} onClose={() => setPop(null)}>
           <MemberColPicker
+            key={JSON.stringify([vault, dbPath])}
+            vault={vault}
+            dbPath={dbPath}
             dbName={db.name}
             columns={db.columns}
             initial={memberOf(vault, calByVault, dbPath)}
             onCancel={() => setPop(null)}
-            onConfirm={(dateCol, checkboxCol) => { addMember(vault, dbPath, dateCol, checkboxCol); setPop(null) }}
+            onSaved={() => setPop(null)}
           />
         </PopShell>
       )}

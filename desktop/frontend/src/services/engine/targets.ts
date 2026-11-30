@@ -32,6 +32,7 @@
  */
 import type { SessionRecord, StoredDesktopConfig, TanguDesktopConfig } from '../../types'
 import { create } from 'zustand'
+import { CALENDAR_SETTINGS_ENDPOINT, SETTINGS_ACCOUNT_HEADER } from '../../../../../tangu-agent/src/contracts/forsionAccount'
 import { forsionAccountId } from '../../../../shared/forsionAccount'
 import { authFetch } from '../http'
 import { currentPlatform } from '../platform'
@@ -247,7 +248,9 @@ async function scopedFetch(
   assertEnginePath(base, path)
   const out: Record<string, string> = { ...(await headersOf(typeof init.body === 'string')) }
   new Headers(init.headers ?? undefined).forEach((value, name) => {
-    const canonical = PASS_HEADERS[name]
+    const calendarAccount = name === SETTINGS_ACCOUNT_HEADER.toLowerCase() && path === CALENDAR_SETTINGS_ENDPOINT &&
+      t === homeTarget() && homeKind() !== 'cloud'
+    const canonical = calendarAccount ? SETTINGS_ACCOUNT_HEADER : PASS_HEADERS[name]
     if (!canonical) return
     for (const k of Object.keys(out)) if (k.toLowerCase() === name) delete out[k]
     out[canonical] = value
@@ -328,6 +331,15 @@ export function accountStorageId(): string | null {
   if (accountIdMemo?.input !== input) accountIdMemo = { input, id: forsionAccountId(api, token) }
   return accountIdMemo.id
 }
+const accountStorageListeners = new Set<() => void>()
+export function onAccountStorageChanged(listener: () => void): () => void {
+  accountStorageListeners.add(listener)
+  return () => { accountStorageListeners.delete(listener) }
+}
+export function notifyAccountStorageChanged(): void {
+  accountStorageListeners.forEach((listener) => { try { listener() } catch { /* A listener cannot interrupt the relay refresh. */ } })
+}
+
 function bindingsStorageKey(): string | null {
   const id = accountStorageId()
   return id ? `${BINDINGS_KEY_PREFIX}${id}` : null
@@ -526,8 +538,9 @@ export async function refreshDesktopRelay(): Promise<boolean> {
   } catch { /* 取不到 = 这一端此刻连不了别的电脑 */ }
   if (seq !== relaySeq) return false
   const prev = desktopRelay
-  if (prev?.base === next?.base && prev?.token === next?.token && prev?.accountId === next?.accountId) return false
   desktopRelay = next
+  notifyAccountStorageChanged()
+  if (prev?.base === next?.base && prev?.token === next?.token && prev?.accountId === next?.accountId) return false
   unitTargets.clear() // 基址 / 口令是铸进目标里的
   useRemoteCapability.setState((s) => ({ epoch: s.epoch + 1 }))
   return true
