@@ -99,6 +99,12 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'language', tab: 'about', anchor: 'language', labelKey: 'common.language', keywords: '语言 中文 英文 language english chinese' },
 ]
 
+/** 插件表单仍提供这一项时,把兼容入口加入当前搜索。 */
+export function strictBackgroundSearchEntry(fields: readonly { key: string }[] | undefined): SettingsSearchEntry | undefined {
+  if (!Array.isArray(fields) || !fields.some((field) => field?.key === 'headless')) return undefined
+  return { id: 'strict-background', tab: 'computer-use', anchor: 'strict-background', labelKey: 'settings.search.strictBackground', keywords: '严格后台 绝不抢前台 strict background never take the foreground headless' }
+}
+
 /** 纯匹配:标签(已 t() 求值)或别名包含查询串(不分大小写)。 */
 export function matchesSettingsQuery(entry: SettingsSearchEntry, label: string, query: string): boolean {
   const q = query.trim().toLowerCase()

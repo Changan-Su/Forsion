@@ -121,7 +121,7 @@ import { setChatWaitDetailsEnabled, useChatWaitDetailsEnabled } from '../chatWai
 import { ipcErrorText } from '../ipcError'
 import { newReservedMcpNames } from '../../../shared/mcpNames'
 import { modelSubAlias, resolveSettingsTarget, SETTINGS_TABS } from './settingsTarget'
-import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery, type SettingsSearchEntry } from './settingsSearchIndex'
+import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery, strictBackgroundSearchEntry, type SettingsSearchEntry } from './settingsSearchIndex'
 import { dropCommittedEdits, hasDirtyEdits, mergeEdits, pickEdits, withoutKeys, type SettingsEdits } from './settingsDraft'
 import { onRadioGroupKeyDown, radioTabIndex } from './radioGroupKeys'
 import { SettingsSaveBar } from './SettingsSaveBar'
@@ -350,7 +350,7 @@ export type Tab = StaticTab | 'plugin-settings' | `plugin:${string}` | `fplugin:
  * openSettings 的深链目标:一级页、旧别名(见 settingsTarget.ts)或 `${tab}/${sub}` 二级落点
  * (如 'model/m-providers')。解析只在 resolveSettingsTarget 一处。
  */
-export type SettingsTarget = Tab | 'wechat' | `${StaticTab}/${string}`
+export type SettingsTarget = Tab | 'wechat' | 'strict-background' | `${StaticTab}/${string}`
 
 const DEV_MODE_KEY = 'forsion_tangu_dev_mode'
 /** 摘要栏卡片立体感(开发者选项)。读的一方是 Tangu 的 views/chat2/summaryPrefs,宿主不 import 它(Tangu 边界):
@@ -566,6 +566,8 @@ export const SettingsModal: React.FC<{
   // 引擎插件清单(异步到);「电脑操作」的一级页跟着它在不在。
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null)
   const computerUse = (plugins || []).find((pl) => pl.id === COMPUTER_USE_PLUGIN && pl.enabled && pl.settings)
+  const strictBackgroundEntry = strictBackgroundSearchEntry(computerUse?.settings?.fields)
+  const strictBackgroundLink = isDesktop && initialTarget.tab === 'computer-use' && initialTarget.anchor === 'strict-background'
   const pluginNm = (pl: PluginInfo): string => (locale === 'en' && pl.nameEn ? pl.nameEn : pl.name)
 
   // ── 「扩展 › 插件设置」折叠组(方案 P4,2026-11-18 用户定)。原来每个有设置的插件各占一个一级项,几十个插件会把左栏冲垮;
@@ -653,7 +655,7 @@ export const SettingsModal: React.FC<{
   // 落到第一个可用页,免得停在白板上。plugin:<id> 动态页不在 tabItems 里,单独放行。
   const tab: Tab = tabItems.some(([id]) => id === rawTab) || rawTab.startsWith('plugin:')
     || (rawTab.startsWith('fplugin:') && pluginsPage && !!window.amadeus)
-    || (rawTab === 'computer-use' && isDesktop && plugins === null)
+    || (rawTab === 'computer-use' && isDesktop && (plugins === null || strictBackgroundLink))
     ? rawTab
     : (tabItems[0]?.[0] ?? rawTab)
   const isPluginTab = tab.startsWith('plugin:') || tab.startsWith('fplugin:')
@@ -844,9 +846,10 @@ export const SettingsModal: React.FC<{
   // 商店的「打开设置」、agent 的 open-settings 都可能带来别的 id:清单到了再判,落到引擎插件列表(那一行上有它的开关)。
   useEffect(() => {
     if (!(rawTab.startsWith('plugin:') || rawTab === 'computer-use') || !plugins) return
+    if (rawTab === 'computer-use' && strictBackgroundLink) return
     const pl = plugins.find((x) => x.id === (rawTab === 'computer-use' ? COMPUTER_USE_PLUGIN : rawTab.slice('plugin:'.length)))
     if (!(pl?.settings && (pl.enabled || rawTab !== 'computer-use'))) { goTab('amadeus-plugins'); setSub('pl-engine') }
-  }, [rawTab, plugins])
+  }, [rawTab, plugins, strictBackgroundLink])
 
   // 本地联网搜索配置:进模型 tab 拉取;云端/旧后端 404 → wsRed=null 整段隐藏。
   useEffect(() => {
@@ -1493,6 +1496,7 @@ export const SettingsModal: React.FC<{
   const searchResults = navQl
     ? [
       ...SETTINGS_SEARCH_INDEX.map((e) => ({ ...e, ...(e.id === 'forsion-account' && e.sub ? { sub: cloudAccountSearchKey(cloudViews, e.sub) } : {}), label: t(e.labelKey) })),
+      ...(strictBackgroundEntry ? [{ ...strictBackgroundEntry, label: t(strictBackgroundEntry.labelKey) }] : []),
       ...cloudViews.map((view) => ({ id: `cloud-${view.pluginId}-${view.item.id}`, tab: 'forsion', sub: cloudViewKey(view), labelKey: '', label: cloudTabTitle(view), keywords: view.item.keywords || cloudViewTitle(view) })),
     ].filter((e) => searchEntryVisible(e) && matchesSettingsQuery(e, e.label, navQl))
     : []
@@ -1522,6 +1526,12 @@ export const SettingsModal: React.FC<{
     return subLabel ? `${tabLabel} › ${parentLabel ? `${parentLabel} › ` : ''}${subLabel}` : tabLabel
   }
   const [flashAnchor, setFlashAnchor] = useState<{ id: string; seq: number } | null>(null)
+  const initialComputerUseAnchor = plugins !== null && strictBackgroundLink
+    ? strictBackgroundEntry?.anchor ?? 'computer-use'
+    : undefined
+  useEffect(() => {
+    if (initialComputerUseAnchor) setFlashAnchor({ id: initialComputerUseAnchor, seq: Date.now() })
+  }, [initialComputerUseAnchor])
   const jumpToSearchEntry = (e: SettingsSearchEntry): void => {
     if (e.sub) openSubPage(e.tab as Tab, e.sub)
     else goTab(e.tab as Tab)
@@ -2819,7 +2829,7 @@ export const SettingsModal: React.FC<{
                   <div data-setting-anchor="computer-use">
                     {computerUse
                       ? <PluginSettingsPage cfg={p.cfg} plugin={computerUse} agents={pluginAgents} />
-                      : <div className="hint">{t('common.loading')}</div>}
+                      : <div className="hint">{t(plugins === null ? 'common.loading' : 'settings.plugins.noSettings')}</div>}
                   </div>
                 )}
                 {tab.startsWith('plugin:') && (() => {

@@ -11,7 +11,7 @@ import './remoteSafetyCopy' // P1-K2:急停与远程锁定区块(经 K4 扩展�
 import './startupAppearanceCopy' // 开屏与图标:片段由 StartupAppearanceSettings 自己 import,登记表不带
 import './MaskingSettingsSection' // 提供方 › 发给模型之前:片段在组件模块里
 import { __dictSnapshot } from '../i18n'
-import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery } from './settingsSearchIndex'
+import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery, strictBackgroundSearchEntry } from './settingsSearchIndex'
 
 // U-15 静态半边:索引项的锚点在源码里真有、子页 key 真存在、标签双语都有。
 // 真落点(本端门控下点结果 → 锚点可见)由 check:settingsmode 在真 Electron 里逐项点。
@@ -66,6 +66,16 @@ describe('settings search index', () => {
       "require('sucrase/register/ts'); process.stdout.write(String(require(process.argv[1]).SETTINGS_SEARCH_INDEX.length))",
       join(__dirname, 'settingsSearchIndex.ts')], { cwd: __dirname, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
     expect(Number(out)).toBe(SETTINGS_SEARCH_INDEX.length)
+  })
+
+  it('indexes strict background only when the computer-use schema declares headless', () => {
+    const entry = strictBackgroundSearchEntry([{ key: 'headless' }])!
+    const { zh, en } = __dictSnapshot()
+    expect(entry?.id).toBe('strict-background')
+    expect(matchesSettingsQuery(entry, zh[entry.labelKey], '严格后台')).toBe(true)
+    expect(matchesSettingsQuery(entry, en[entry.labelKey], 'Strict background')).toBe(true)
+    expect(strictBackgroundSearchEntry([{ key: 'cursor_overlay' }])).toBeUndefined()
+    expect(strictBackgroundSearchEntry(undefined)).toBeUndefined()
   })
 
   it('按标签或别名匹配,不分大小写', () => {
