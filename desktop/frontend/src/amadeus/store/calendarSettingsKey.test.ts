@@ -35,10 +35,10 @@ describe('库键', () => {
     const list = async () => [row({ root: '/V', current: true, sync: true })]
     expect(await resolveCalendarSettingsKey('/V', env({ listVaults: list, account: () => null }))).toEqual({ kind: 'unknown' })
   })
-  it('桌面本地库:当前行 sync 为真才是 sync(pinned 不算);不是当前那个库 = 不知道', async () => {
+  it('桌面本地库:当前行 sync 为真才是 sync(pinned 识别关同步后的同一个库);不是当前那个库 = 不知道', async () => {
     const list = (rows: LocalVaultRow[]) => async () => rows
     expect(await resolveCalendarSettingsKey('/V/', env({ listVaults: list([row({ current: true, sync: true })]) }))).toEqual({ kind: 'sync', acct: 'acct' })
-    expect(await resolveCalendarSettingsKey('/V', env({ listVaults: list([row({ current: true, pinned: true })]) }))).toEqual({ kind: 'local' })
+    expect(await resolveCalendarSettingsKey('/V', env({ listVaults: list([row({ current: true, pinned: true })]) }))).toEqual({ kind: 'sync', acct: 'acct' })
     expect(await resolveCalendarSettingsKey('/W', env({ listVaults: list([row({ current: true, sync: true })]) }))).toEqual({ kind: 'unknown' })
     expect(await resolveCalendarSettingsKey('/V', env({ listVaults: list([row({ current: false, sync: true })]) }))).toEqual({ kind: 'local' })
     expect(await resolveCalendarSettingsKey('/V', env({ listVaults: async () => { throw new Error('ipc') } }))).toEqual({ kind: 'unknown' })
@@ -56,7 +56,7 @@ describe('库键', () => {
       bindingStatus: async () => ({ ok: true, value }),
     })
     expect(await resolveCalendarSettingsKey('/V', local({ mode: 'full', bindings: [binding] }))).toEqual({ kind: 'sync', acct: 'acct' })
-    expect(await resolveCalendarSettingsKey('/V', local({ mode: 'full', bindings: [{ ...binding, enabled: false }] }))).toEqual({ kind: 'local' })
+    expect(await resolveCalendarSettingsKey('/V', local({ mode: 'full', bindings: [{ ...binding, enabled: false }] }))).toEqual({ kind: 'sync', acct: 'acct' })
     const other: typeof binding = { ...binding, target: { kind: 'penzor', vaultId: 'projects', vaultName: null, placement: 'own', prefix: 'Amadeus/' } }
     expect(await resolveCalendarSettingsKey('/V', local({ mode: 'full', bindings: [other] }))).toEqual({ kind: 'local' })
     expect(await resolveCalendarSettingsKey('/V', local({ mode: 'full', bindings: [{ ...binding, state: 'takeover' }] }))).toEqual({ kind: 'unknown' })

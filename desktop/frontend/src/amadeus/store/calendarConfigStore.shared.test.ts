@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { SettingsRead, SettingsWrite } from './calendarSettingsIo'
 import type { SettingsKey } from './calendarSettingsSync'
+import type { resolveCalendarSettingsKey } from './calendarSettingsKey'
 
 const V = '/fixture/vault'
 const accountKey = (acct: string) => createHash('sha256').update(acct).digest('hex').slice(0, 32)
 const scopedKey = (acct: string) => 'amadeus.calendar.cfg.account.mirror.' + encodeURIComponent(JSON.stringify([accountKey(acct), V]))
 const mergedKey = (acct: string) => 'amadeus.calendar.cfg.account.merged.' + encodeURIComponent(JSON.stringify([accountKey(acct), V]))
 let account: string | null
+let useRealKey: boolean
 let willChange: (() => void) | undefined
 let authChanged: ((state: { loggedIn: boolean }) => void) | undefined
 let relayChanged: (() => void) | undefined
@@ -20,7 +22,7 @@ const srv = {
   mode: 'absent' as 'ok' | 'absent',
   key: { kind: 'sync', acct: 'A' } as SettingsKey,
 }
-const read = vi.fn(async (): Promise<SettingsRead> => {
+const read = vi.fn(async (_accountKey?: string): Promise<SettingsRead> => {
   if (srv.mode !== 'ok') return { status: 'unknown' } // 旧引擎:这条接口 404
   return srv.doc ? { status: 'ok', data: JSON.parse(JSON.stringify(srv.doc)), version: `v${srv.ver}` } : { status: 'missing' }
 })
@@ -32,9 +34,12 @@ const write = vi.fn(async (data: DbFile, version: string | null): Promise<Settin
   return { status: 'ok', version: `v${srv.ver}` }
 })
 const resolveKey = vi.fn(async (): Promise<SettingsKey> => srv.key)
-vi.mock('./calendarSettingsIo', () => ({ engineSettingsTransport: { read: () => read(), write: (d: DbFile, v: string | null) => write(d, v) } }))
+vi.mock('./calendarSettingsIo', () => ({ engineSettingsTransport: { read: (key: string) => read(key), write: (d: DbFile, v: string | null) => write(d, v) } }))
 vi.mock('../../services/accountTransition', () => ({ onAccountWillChange: (cb: () => void) => { willChange = cb } }))
-vi.mock('./calendarSettingsKey', () => ({ resolveCalendarSettingsKey: () => resolveKey() }))
+vi.mock('./calendarSettingsKey', async (orig) => {
+  const actual = await orig<{ resolveCalendarSettingsKey: typeof resolveCalendarSettingsKey }>()
+  return { resolveCalendarSettingsKey: (root: string) => useRealKey ? actual.resolveCalendarSettingsKey(root) : resolveKey() }
+})
 // 登录的账号:同步那半每个 await 之后都核对它(和库键里的账号对不上 = 整轮作废)
 vi.mock('../../services/engine/targets', async (orig) => ({
   ...(await orig<typeof import('../../services/engine/targets')>()),
@@ -50,6 +55,7 @@ const data = new Map<string, string>()
 beforeEach(() => {
   data.clear()
   account = 'A'
+  useRealKey = false
   vi.stubGlobal('crypto', webcrypto)
   vi.stubGlobal('window', { addEventListener: () => {}, tangu: {
     authStatus: async () => ({ loggedIn: account !== null }),
@@ -196,6 +202,7 @@ describe('读到之后', () => {
 
 describe('留本机的库:和以前一样', () => {
   it('不读不写共享文件,也不多写 localStorage 别的键', async () => {
+    account = null
     srv.key = { kind: 'local' }
     srv.mode = 'ok'
     const m = await boot()
@@ -214,6 +221,7 @@ describe('留本机的库:和以前一样', () => {
     expect(m.calendarSettingsSync.isShared(V)).toBe(false)
   })
   it('别的窗口写的镜像照旧整份收(不是随账号走的库)', async () => {
+    account = null
     srv.key = { kind: 'local' }
     const m = await boot()
     m.useCalendarConfig.getState().setColor(V, 'a.db', '#000000')
@@ -235,6 +243,51 @@ describe('换号和分区镜像', () => {
     authChanged?.({ loggedIn: !!acct })
     relayChanged?.()
   }
+
+  it('7e 刚登录的 B 关闭同步仍读写账号分区，设备设置原字节保留', async () => {
+    account = null
+    useRealKey = true
+    srv.mode = 'ok'
+    window.amadeus = { listVaults: async () => [
+      { root: V, name: 'Fixture', display: V, current: true, sync: false, pinned: true, exists: true },
+    ] } as typeof window.amadeus
+    const device = JSON.stringify({ [V]: { ...vault('device', '#0000ff'), owner: undefined } })
+    localStorage.setItem(KEY, device)
+    const m = await boot()
+    const current = () => m.useCalendarConfig.getState().byVault[V]
+    await m.calendarSettingsSync.tick(V)
+    expect(current()?.colors['tasks.db']).toBe('#0000ff')
+    setAccount('B')
+    await m.calendarSettingsSync.tick(V)
+    expect(read).toHaveBeenLastCalledWith(accountKey('B'))
+    expect(write).not.toHaveBeenCalled()
+    expect(current()?.colors['tasks.db']).toBeUndefined()
+    m.useCalendarConfig.getState().setColor(V, 'tasks.db', '#00ff00')
+    m.useCalendarConfig.getState().addMember(V, 'tasks.db', 'date')
+    await m.calendarSettingsSync.tick(V)
+    const { docToVaultCfg } = await import('./calendarSettingsDoc')
+    expect(docToVaultCfg(srv.doc!)).toMatchObject({ colors: { 'tasks.db': '#00ff00' }, members: { 'tasks.db': { dateCol: 'date' } } })
+    setAccount(null)
+    await m.calendarSettingsSync.tick(V)
+    expect(current()?.colors['tasks.db']).toBe('#0000ff')
+    expect(current()?.members['tasks.db']).toBeUndefined()
+    expect(localStorage.getItem(KEY)).toBe(device)
+    setAccount('B')
+    await m.calendarSettingsSync.tick(V)
+    expect(current()?.colors['tasks.db']).toBe('#00ff00')
+  })
+
+  it('登录账号打开无默认库绑定的库时，也从自己的库镜像读写', async () => {
+    srv.key = { kind: 'local' }
+    localStorage.setItem(KEY, JSON.stringify({ [V]: { ...vault('device', '#0000ff'), owner: undefined } }))
+    const m = await boot()
+    await m.calendarSettingsSync.tick(V)
+    expect(m.useCalendarConfig.getState().byVault[V]?.colors['tasks.db']).toBeUndefined()
+    m.useCalendarConfig.getState().setColor(V, 'tasks.db', '#00ff00')
+    expect(disk()[V]).toMatchObject({ colors: { 'tasks.db': '#00ff00' } })
+    expect(JSON.parse(localStorage.getItem(KEY)!)[V].colors).toEqual({ 'tasks.db': '#0000ff' })
+    expect(write).not.toHaveBeenCalled()
+  })
 
   it('换号首帧撤掉旧颜色和成员，A → B → A 各自恢复自己的镜像', async () => {
     localStorage.setItem(KEY, JSON.stringify({ [V]: { ...vault('legacy', '#000000'), owner: 'A' } }))

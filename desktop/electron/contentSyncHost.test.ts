@@ -59,28 +59,33 @@ it('settings files that follow the account: the new sync gets the same no-copy r
  await withContentWriteLock(physical, home, () => { committed = true })
  expect(committed).toBe(true)
 })
-it('hands off only the current account partition baseline to content sync', async () => {
+it('attaches the partition key only to a baseline read from that account partition', async () => {
   const origin = 'https://cloud.example.test/gateway'
   const make = (account: string, seq: number) => {
-    const dir = join(home, 'human', '.account-settings', createHash('sha256').update(account).digest('hex').slice(0, 32))
+    const accountKey = createHash('sha256').update(account).digest('hex').slice(0, 32)
+    const dir = join(home, 'human', '.account-settings', accountKey)
     const base = `settings-${seq}`
     const entry = { seq, hash: createHash('sha256').update(base).digest('hex'), base }
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, '.cloudsync-settings.json'), JSON.stringify({ files: { 'Settings/calendar.db': entry } }))
-    return { ...entry, pending: false }
+    return { ...entry, pending: false, accountKey }
   }
   const a = `${origin}::account-a`, b = `${origin}::account-b`
   const baselineA = make(a, 4)
   const baselineB = make(b, 7)
-  let active = b
+  let active: string | null = b
   const { baseline } = agentContentHooks(home, () => active)
   const path = 'human/Settings/calendar.db'
   expect(await baseline(path)).toEqual(baselineB)
   active = a
   expect(await baseline(path)).toEqual(baselineA)
   active = `${origin}::account-c`
+  const calendar = { seq: 3, hash: 'c'.repeat(64) }
   writeFileSync(join(home, 'human', `.cloudsync-${cloudAccountScope(origin, 'account-c')}.json`),
-    JSON.stringify({ files: { 'Settings/calendar.db': baselineA } }))
+    JSON.stringify({ files: { 'Settings/calendar.db': baselineA, 'CALENDAR.db': calendar } }))
+  expect(await baseline('human/CALENDAR.db')).toEqual({ ...calendar, pending: false })
+  expect(await baseline(path)).toBeNull()
+  active = null
   expect(await baseline(path)).toBeNull()
 })
 it('new sync merges widget records by rows and never guesses a matching column',()=>{

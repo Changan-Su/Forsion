@@ -1,9 +1,7 @@
-/** 共享文件的库键 `sync` 对应账号的默认云端库及其本机同步副本，库内相对路径一致。
- *  · 云端库以库清单的 default 为准。旧端只有自有库清单时，确认只有一个自有库才沿用旧口径。
- *  · 桌面本地库以当前行的旧 sync 标志，或 v2 中同步到默认云端库的已启用主绑定为准。
- *  · 手机本地 /vault、单独运行的 Unit(设备页)、没有 listVaults 的老主进程 → 留本机。
- *  · 账号:桌面取主进程随中转口给的账号 id,网页 / 手机从令牌解(accountStorageId)。拿不到 = 不知道(中转口还没到 / 没登录),
- *    不请求账号设置；确认未登录后用设备本机设置。 */
+/** The account settings file uses the default library's relative paths.
+ * Desktop binding identity survives a sync pause. Files are sent to the cloud
+ * by the engine or Extend under their own consent checks.
+ * Other libraries keep independent renderer mirrors. */
 import { useSharedVault } from '../../stores/sharedVaultStore'
 import { accountStorageId } from '../../services/engine/targets'
 import type { LocalVaultRow } from '@amadeus-shared/ipc'
@@ -59,18 +57,20 @@ export async function resolveCalendarSettingsKey(root: string, env: KeyEnv = def
   const cur = (rows as LocalVaultRow[]).find((r) => r && r.current === true)
   if (!cur) return LOCAL // 当前库不在本地清单里(托管的云端库等):不是同步库
   if (typeof cur.root !== 'string' || !samePath(cur.root, root)) return UNKNOWN // 刚换库那一拍,两边说的不是同一个库
+  const pinned = (): SettingsKey => cur.pinned === true ? sync() : LOCAL
   if (cur.sync === true) return sync()
-  if (!env.bindingStatus) return LOCAL
+  if (!env.bindingStatus) return pinned()
   try {
     const r = await env.bindingStatus()
     if (env.account() !== acct) return UNKNOWN
-    if (!r.ok) return r.error === CHANNEL_MISSING || r.error === EXTEND_UNAVAILABLE ? LOCAL : UNKNOWN
-    if (r.value.mode === 'compat') return r.value.compatReason === 'state-unreadable' ? UNKNOWN : LOCAL
+    if (!r.ok) return r.error === CHANNEL_MISSING || r.error === EXTEND_UNAVAILABLE ? pinned() : UNKNOWN
+    if (r.value.mode === 'compat') return r.value.compatReason === 'state-unreadable' ? UNKNOWN : pinned()
     if (r.value.mode !== 'full') return UNKNOWN
-    const binding = r.value.bindings.find((b) => samePath(b.root, root) && b.role !== 'backup'
+    const defaults = r.value.bindings.filter((b) => b.role === 'primary'
       && b.target.kind === 'penzor' && b.target.placement === 'default' && b.target.prefix === 'Amadeus/')
-    if (!binding || binding.enabled === false) return LOCAL
-    return binding.enabled === true && binding.role === 'primary' && binding.state === 'active' ? sync() : UNKNOWN
+    const binding = defaults.find((b) => samePath(b.root, root))
+    if (!binding) return defaults.length ? LOCAL : pinned()
+    return binding.enabled === false || (binding.enabled === true && binding.state === 'active') ? sync() : UNKNOWN
   } catch { return UNKNOWN }
 }
 

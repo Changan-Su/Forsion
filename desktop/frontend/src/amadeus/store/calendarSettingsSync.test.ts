@@ -747,6 +747,42 @@ describe('D. 同一个账号「留本机 → 又变回同步库」', () => {
     expect(srv.shared().colors['a.db']).toBe('#0000ff')
     expect(d.vc()?.colors['a.db']).toBe('#0000ff')
   })
+  it.each(['set', 'delete'] as const)('首次同步前收到 409，暂停期间最新编辑 %s 跨重启生效', async (edit) => {
+    const srv = fakeServer()
+    let key: SettingsKey = { kind: 'sync', acct: 'A' }
+    const d = device(srv, { key: () => key, local: ready() })
+    vi.mocked(srv.io.read).mockResolvedValueOnce({ status: 'account-unavailable' })
+    await d.tick()
+    d.act((v) => ({ ...v, colors: { 'tasks.db': '#ff0000' } }))
+    expect(d.merged()).toEqual({})
+    key = { kind: 'local' }
+    await d.tick()
+    const colors: VaultCfg['colors'] = edit === 'set' ? { 'tasks.db': '#00ff00' } : {}
+    d.act((v) => ({ ...v, colors }))
+    expect(srv.puts).toEqual([])
+    key = { kind: 'sync', acct: 'A' }
+    const restarted = device(srv, { key: () => key, local: d.vc(), storage: d.storage })
+    await restarted.tick()
+    const expected = edit === 'set' ? '#00ff00' : undefined
+    expect(srv.shared().colors['tasks.db']).toBe(expected)
+    expect(restarted.vc()?.colors['tasks.db']).toBe(expected)
+  })
+  it('没有播种的账号镜像恢复后也先写入明确的最新编辑，其他镜像内容保留', async () => {
+    const srv = fakeServer()
+    let key: SettingsKey = { kind: 'sync', acct: 'A' }
+    const d = device(srv, { key: () => key, local: vc({ hidden: ['other.db'] }) })
+    vi.mocked(srv.io.read).mockResolvedValueOnce({ status: 'account-unavailable' })
+    await d.tick()
+    d.act((v) => ({ ...v, colors: { 'tasks.db': '#ff0000' } }))
+    key = { kind: 'local' }
+    await d.tick()
+    d.act((v) => ({ ...v, colors: { 'tasks.db': '#00ff00' } }))
+    key = { kind: 'sync', acct: 'A' }
+    await d.tick()
+    expect(srv.shared().colors['tasks.db']).toBe('#00ff00')
+    expect(d.vc()?.hidden).toEqual(['other.db'])
+    expect(d.merged()).toEqual({})
+  })
   it('另一个账号不会重放或删除原账号的挂起项', async () => {
     const srvA = fakeServer()
     const srvB = fakeServer()
@@ -770,9 +806,9 @@ describe('D. 同一个账号「留本机 → 又变回同步库」', () => {
     await d.tick()
     expect(srvA.shared().colors['a.db']).toBe('#0000ff')
   })
-  it('从没合过的库留本机:改动一个键都不多写', async () => {
+  it('设备本机的库不产生账号挂起操作', async () => {
     const srv = fakeServer()
-    const d = device(srv, { key: () => ({ kind: 'local' }), local: ready({ owner: 'A' }) })
+    const d = device(srv, { key: () => ({ kind: 'local' }), local: ready({ owner: undefined }) })
     await d.tick()
     d.act((v) => ({ ...v, colors: { 'a.db': '#0000ff' } }))
     await d.tick()

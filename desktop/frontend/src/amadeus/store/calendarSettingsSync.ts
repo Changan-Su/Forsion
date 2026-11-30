@@ -250,8 +250,8 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
   }
   const sameBucket = (a: OpRecord, b: OpRecord): boolean => a.acct === b.acct && a.root === b.root && !!a.u === !!b.u && !!a.l === !!b.l
   /** 追加一批。set / del 完全决定这一项:同一桶里同一项更早的记录删掉(不让留本机期 / 未登录期的记录无界增长)。 */
-  function append(list: OpRecord[]): void {
-    if (!list.length) return
+  function append(list: OpRecord[]): boolean {
+    if (!list.length) return false
     const all = listOps(list[0].acct, list[0].root) ?? []
     for (const r of list) {
       put(r)
@@ -259,6 +259,7 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
       if (r.op.t === 'setIfAbsent') continue
       for (const old of all) if (old.op.k === r.op.k && sameBucket(old, r) && byOrder(old, r) < 0) remove(old)
     }
+    return list.every((r) => !overlay.has(r.id))
   }
   const mint = (acct: string, root: string, op: SettingOp, flags: { inferred?: boolean; u?: boolean; l?: boolean }): OpRecord => {
     const ts = Math.max(Date.now(), lastTs)
@@ -306,26 +307,29 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
   }
 
   /** When classification is pending, keep the edit with its captured account and vault. */
-  function record(root: string, ops: SettingOp[], opts: { inferred?: boolean } = {}): void {
-    if (!root || !ops.length) return
+  function record(root: string, ops: SettingOp[], opts: { inferred?: boolean } = {}): boolean {
+    if (!root || !ops.length) return false
     const now = observe()
     const key = keys.get(root)
     const acct = deps.account ? now : key?.kind === 'sync' ? key.acct : deps.getVc(root)?.owner
-    if (!acct) return
+    if (!acct) return false
     const inferred = !!opts.inferred
     if (key?.kind === 'local') {
-      if (deps.getVc(root)?.owner === acct && mergedFor(acct, root)) append(ops.map((op) => mint(acct, root, op, { inferred, l: true })))
-      return
+      if (deps.getVc(root)?.owner !== acct) return false
+      // Keep explicit changes from before the first successful merge in the same
+      // ordered queue as later edits, including deletions made during a pause.
+      return append(ops.filter((op) => op.t !== 'setIfAbsent').map((op) => mint(acct, root, op, { inferred, l: true })))
     }
-    append(ops.map((op) => mint(acct, root, op, { inferred, u: key?.kind !== 'sync' })))
+    const persisted = append(ops.map((op) => mint(acct, root, op, { inferred, u: key?.kind !== 'sync' })))
     kick(root)
+    return persisted
   }
 
   function settleUnresolved(root: string, acct: string, sync: boolean): void {
     for (const r of listOps(acct, root) ?? []) {
       if (!r.u) continue
       if (sync) put(stripFlags(r))
-      else if (deps.getVc(root)?.owner === acct && mergedFor(acct, root)) put(stripFlags(r, { l: true }))
+      else if (deps.getVc(root)?.owner === acct && r.op.t !== 'setIfAbsent') put(stripFlags(r, { l: true }))
       else remove(r)
     }
   }
@@ -345,13 +349,16 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
   }
 
   /** 带票据写;409 换成带回的那份再重放。extra 每次现算(锁里、拿最新的本机那份)。 */
-  async function commit(c: Round, base: SettingsRead, extra: () => SettingOp[], fresh = false): Promise<CommitResult> {
+  async function commit(
+    c: Round, base: SettingsRead, extra: () => SettingOp[], mode: 'all' | 'fresh' | 'explicit' = 'all',
+  ): Promise<CommitResult> {
     for (let attempt = 0; attempt <= MAX_CAS_RETRY; attempt++) {
       if (base.status !== 'ok' && base.status !== 'missing') return { t: 'failed', base }
       if (!still(c)) return { t: 'aborted' }
-      const queued = pendingFor(c.acct, c.root) // 每一轮都重读:写的时候用户又改了的也带上
-      if (!queued) return { t: 'aborted' } // 挂起改动读不出来 = 不知道:不 ack、不写、不投影
-      const ops: SettingOp[] = [...extra(), ...queued.filter((r) => !fresh || !r.inferred).map((r) => r.op)]
+      const pending = pendingFor(c.acct, c.root) // 每一轮都重读:写的时候用户又改了的也带上
+      if (!pending) return { t: 'aborted' }
+      const queued = mode === 'explicit' ? pending.filter((r) => !r.inferred && r.op.t !== 'setIfAbsent') : pending
+      const ops: SettingOp[] = [...extra(), ...queued.filter((r) => mode !== 'fresh' || !r.inferred).map((r) => r.op)]
       const from = base.status === 'ok' ? base.data : emptySettingsDoc()
       const next = applySettingOps(from, ops)
       if (base.status === 'ok' && sameSettings(next, from)) { for (const r of queued) remove(r); return { t: 'done', doc: from } }
@@ -405,19 +412,20 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
     }
     if (!mergedFor(acct, root)) { // 锁里重读:别的窗口可能刚合完
       const fresh = deps.hadLocalAtStart ? !deps.hadLocalAtStart(root) : !deps.getVc(root)
-      if (!fresh) {
-        const mine = mineNow()
-        if (mine && !localReady(mine)) return // 等本机完成定色和已确认的旧设置补齐。
-      }
+      const mine = fresh ? undefined : mineNow()
+      // A database embed can accept explicit edits before the calendar view has
+      // finished its migration and color seeding. Keep the rest of that mirror intact.
+      const awaitingSeed = mine && !localReady(mine)
+      if (awaitingSeed && !pendingFor(acct, root)?.some((r) => !r.inferred && r.op.t !== 'setIfAbsent')) return
       const contribution = (): SettingOp[] => {
-        if (fresh || mergedFor(acct, root)) return []
+        if (fresh || awaitingSeed || mergedFor(acct, root)) return []
         const mine = mineNow()
         return mine ? mergeContribution(mine) : []
       }
-      const res = await commit(c, r, contribution, fresh)
+      const res = await commit(c, r, contribution, awaitingSeed ? 'explicit' : fresh ? 'fresh' : 'all')
       if (res.t === 'account-unavailable') { retryAccount(root, priorStreak); return }
       if (res.t === 'aborted') { kick(root); return }
-      if (res.t !== 'done') return // empty:确认没有、也没东西可补 → 还没合,等第一次真写成或读到 ok
+      if (res.t !== 'done' || awaitingSeed) return
       if (!still(c)) return
       markMerged(acct, root)
       project(c, res.doc)

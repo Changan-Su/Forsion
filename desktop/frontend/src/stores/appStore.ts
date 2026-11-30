@@ -21,7 +21,8 @@ import { healthOf, isRecoverable, isTerminal, noteHealth, probeTarget, resetHeal
 import { catalogFor, ensureCatalog, forgetCatalog, rememberCatalog } from '../services/engine/catalog'
 import { unitHostProfile } from '../services/engine/hostFs'
 import '../services/engine/messages'
-import { currentPlatform, testConnection } from '../services/agentRunService'
+import { testConnection } from '../services/agentRunService'
+import { currentPlatform } from '../services/platform'
 import { recordUiAction } from '../diag'
 import { getClientSurface, notifyClientSurfaces } from '../services/clientSurfaces'
 import { windowKind } from '../windowKind'
@@ -1058,7 +1059,7 @@ installEngineHost({
 
 // Desktop identity changes are published by the relay refresh. Cloud clients
 // derive theirs from the current API origin and credential.
-let lastAccountStorageId = currentPlatform() === 'desktop' ? null : accountStorageId()
+let lastAccountStorageId: string | null | undefined
 useApp.subscribe(() => {
   if (currentPlatform() === 'desktop') return
   const account = accountStorageId()

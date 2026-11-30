@@ -27,7 +27,7 @@ interface CalCfgState {
   toggleHidden(vault: string, dbPath: string): void
   setDefault(vault: string, dbPath: string): void
   /** 加入日历 / 更新列映射(同一动作:写入即成员)。auto = 不是用户手势(插件 ensureMember):随账号走的库上只补不覆盖。 */
-  addMember(vault: string, dbPath: string, dateCol: string, checkboxCol?: string, opts?: { auto?: boolean }): void
+  addMember(vault: string, dbPath: string, dateCol: string, checkboxCol?: string, opts?: { auto?: boolean }): boolean
   /** 移出日历(不删库文件,仅撤成员)。 */
   removeMember(vault: string, dbPath: string): void
   /** 一次性迁移:把 seeds 里尚未登记的库补为成员,并置 migrated 标记。 */
@@ -53,6 +53,7 @@ const runningInHost = (): boolean => typeof window !== 'undefined' && !!window.t
 let identity: string | null | undefined
 let accountKey: string | null = null
 let accountGeneration = 0
+let accountTransitionGeneration = 0
 let identityReady = Promise.resolve()
 let awaitingRelay = false
 const storageKey = (vault: string): string => {
@@ -128,15 +129,15 @@ const writeAll = (m: Cfg, key: string): boolean => {
   }
 }
 /** Persist only the changed vault. Other windows can be editing a different vault or account. */
-const persist = (vault: string, value: VaultCfg, moved?: { from: string; to: string }): void => {
+const persist = (vault: string, value: VaultCfg, moved?: { from: string; to: string }): boolean => {
   const key = storageKey(vault)
   const acct = scopes.get(vault)
   const mine = acct ? { ...value, owner: acct } : value
   const disk = readAll(key)
   if (!disk.ok) {
     if (acct) loadFailed.add(key)
-    else if (stash(key, disk.raw)) writeAll({ [vault]: mine }, key)
-    return
+    else if (stash(key, disk.raw)) return writeAll({ [vault]: mine }, key)
+    return false
   }
   const saved = disk.all[vault]
   const auto = { ...(saved?.owner === mine.owner ? saved?.autoColors : undefined), ...mine.autoColors }
@@ -144,7 +145,7 @@ const persist = (vault: string, value: VaultCfg, moved?: { from: string; to: str
     if (!(moved.to in (mine.autoColors ?? {}))) auto[moved.to] = auto[moved.from]
     delete auto[moved.from]
   }
-  writeAll({ ...disk.all, [vault]: { ...mine, ...(Object.keys(auto).length ? { autoColors: auto } : {}) } }, key)
+  return writeAll({ ...disk.all, [vault]: { ...mine, ...(Object.keys(auto).length ? { autoColors: auto } : {}) } }, key)
 }
 // 归一:旧持久化数据可能没有 members 键,取用前补空,免下游 members[...] 崩。
 const vc = (m: Record<string, VaultCfg>, vault: string): VaultCfg => {
@@ -188,17 +189,16 @@ export function planAutoColors(
 
 /** 对随账号走的库(或还不知道是不是)把这次改动记成单项改动,交给 calendarSettingsSync 排队落共享文件;留本机的库在那边直接返回。
  *  在 set 之后调(不在 set 的回调里):那边可能要读 store。auto = 不是用户手势(迁移 / 定色 / ensureMember):只补不覆盖。 */
-const noteChange = (vault: string, prev: VaultCfg | undefined, auto: boolean, inferred = false): void => {
+const noteChange = (vault: string, prev: VaultCfg | undefined, auto: boolean, inferred = false): boolean => {
   const next = useCalendarConfig.getState().byVault[vault]
-  if (!vault || !next || next === prev) return
-  const ops = diffVaultCfg(prev, next, auto)
-  if (ops.length) calendarSettingsSync.record(vault, ops, { inferred })
+  if (!vault || !next || next === prev) return false
+  return calendarSettingsSync.record(vault, diffVaultCfg(prev, next, auto), { inferred })
 }
 
 export const useCalendarConfig = create<CalCfgState>((set, get) => {
   /** 包一层:动作本身照旧同步算整份 next、写镜像;算完再把前后差交给共享那半。 */
-  const tracked = (vault: string, auto: boolean, fn: (s: CalCfgState) => Partial<CalCfgState> | CalCfgState, inferred = false): void => {
-    if (!vault) return
+  const tracked = (vault: string, auto: boolean, fn: (s: CalCfgState) => Partial<CalCfgState> | CalCfgState, inferred = false): boolean => {
+    if (!vault) return false
     observeCalendarIdentity()
     if (!scopes.has(vault) && (runningInHost() || identity)) {
       if (identity === null) activateScope(vault, { kind: 'local' })
@@ -210,12 +210,12 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
           pendingActions.set(pending, actions)
         }
         void calendarSettingsSync.tick(vault)
-        return
+        return false
       }
     }
     const prev = get().byVault[vault]
     set(fn)
-    noteChange(vault, prev, auto, inferred)
+    return noteChange(vault, prev, auto, inferred)
   }
   return {
   byVault: loadAll(),
@@ -285,13 +285,16 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       persist(vault, next[vault])
       return { byVault: next }
     }),
-  addMember: (vault, dbPath, dateCol, checkboxCol, opts) =>
-    tracked(vault, !!opts?.auto, (s) => {
+  addMember: (vault, dbPath, dateCol, checkboxCol, opts) => {
+    let saved = false
+    const queued = tracked(vault, !!opts?.auto, (s) => {
       const cur = vc(s.byVault, vault)
       const next = { ...s.byVault, [vault]: { ...cur, members: { ...cur.members, [dbPath]: member(dateCol, checkboxCol) } } }
-      persist(vault, next[vault])
+      saved = persist(vault, next[vault])
       return { byVault: next }
-    }),
+    })
+    return saved || queued
+  },
   removeMember: (vault, dbPath) =>
     tracked(vault, false, (s) => {
       const cur = vc(s.byVault, vault)
@@ -417,11 +420,9 @@ const browserStorage = (): SettingsStorage => ({
 })
 function activateScope(root: string, key: SettingsKey): void {
   if (key.kind === 'unknown') return
-  // An existing account mirror belongs to this account even during a same-account sync pause.
-  const mirrored = key.kind === 'local' && accountKey && readAll(calendarMirrorKey(accountKey, root))
-  if (mirrored && !mirrored.ok) return
-  const priorAccountMirror = accountKey && (scopes.get(root) === accountKey || (mirrored && mirrored.ok && mirrored.all[root]?.owner === accountKey))
-  const acct = key.kind === 'sync' ? key.acct : priorAccountMirror ? accountKey : null
+  // Even a library without a confirmed cloud counterpart must keep its
+  // preferences under the signed-in account and the current vault.
+  const acct = key.kind === 'sync' ? key.acct : accountKey
   if (scopes.has(root) && scopes.get(root) === acct) return
   scopes.set(root, acct)
   if (!acct) {
@@ -504,6 +505,46 @@ export const calendarSettingsSync: CalendarSettingsSync = createCalendarSettings
   },
 })
 
+const SCOPE_WAIT_MS = 10_000
+
+/** Submit against a settled account and vault, without waiting for the settings
+ * endpoint. The current mirror or its persisted queue can accept edits offline. */
+export async function saveCalendarMember(
+  vault: string, path: string, dateCol: string, checkboxCol: string | undefined, signal: AbortSignal,
+): Promise<boolean> {
+  if (!vault || signal.aborted) return false
+  observeCalendarIdentity()
+  const initial = identity
+  const transition = accountTransitionGeneration
+  const current = (): boolean => !signal.aborted && transition === accountTransitionGeneration &&
+    (initial === undefined || initial === identity)
+  if (!scopes.has(vault)) {
+    const ready = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean): void => {
+        clearTimeout(timer)
+        unsubscribe()
+        release()
+        signal.removeEventListener('abort', abort)
+        resolve(ok)
+      }
+      const abort = (): void => finish(false)
+      const check = (): void => {
+        if (!current()) finish(false)
+        else if (scopes.has(vault)) finish(true)
+      }
+      const timer = setTimeout(abort, SCOPE_WAIT_MS)
+      const release = calendarSettingsSync.acquire(() => vault)
+      const unsubscribe = useCalendarConfig.subscribe(check)
+      signal.addEventListener('abort', abort, { once: true })
+      check()
+    })
+    if (!ready) return false
+  }
+  observeCalendarIdentity()
+  if (!current() || !scopes.has(vault)) return false
+  return useCalendarConfig.getState().addMember(vault, path, dateCol, checkboxCol)
+}
+
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
 const saneVc = (v: unknown): VaultCfg | null => {
   if (!isObj(v)) return null
@@ -542,6 +583,7 @@ export function onCalendarCfgStorage(key: string | null): void {
 if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
   window.addEventListener('storage', (e) => onCalendarCfgStorage(e.key))
   onAccountWillChange(() => {
+    accountTransitionGeneration++
     awaitingRelay = true
     setCalendarIdentity(undefined)
   })

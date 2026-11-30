@@ -417,7 +417,7 @@ function localTombstones(dir:string):WireTombstone[]{
  * - baseline:第一次接手账号时,旧同步(引擎 agentFileSync)记下的影子 .cloudsync-<账号>.json:本机没改过就直接拉云端,可合并文件拿它的原文当基线。
  * 宿主只引契约目录(check:tanguboundary):记忆仓库的文件格式在这里只读,写只写投影那一个文件。
  */
-export interface AgentFileBaseline { seq:number; hash:string; base?:string; pending:boolean }
+export interface AgentFileBaseline { seq:number; hash:string; base?:string; pending:boolean; accountKey?:string }
 export function agentContentHooks(memoryBase:string,identity:()=>string|null){
   const agentsRoot=join(memoryBase,'agents')
   /** 要写的投影;不用写 / 拿不准(读不了、坏了)= null。盘上那份已经包含仓库里的全部(语义上)就不写,省得每轮重传。 */
@@ -447,11 +447,13 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
       const dir=at.area==='human'?join(memoryBase,'human'):at.slug&&validAgentSyncSlug(at.slug)?join(agentsRoot,at.slug):null
       if(!dir)return null
       let raw:string
+      let accountKey:string|undefined
       try{
         let file=join(dir,`.cloudsync-${scope}.json`)
         if(at.area==='human'&&isSettingsPath(at.rel)){
           const privateRoot=join(dir,SETTINGS_ACCOUNT_PARTITION)
-          const partition=join(privateRoot,settingsAccountKeyOf(createHash('sha256').update(id,'utf8').digest()))
+          accountKey=settingsAccountKeyOf(createHash('sha256').update(id,'utf8').digest())
+          const partition=join(privateRoot,accountKey)
           if(![dir,privateRoot,partition].every((p)=>lstatSync(p).isDirectory()))return null
           file=join(partition,SETTINGS_SYNC_SHADOW)
         }
@@ -461,7 +463,7 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
       let entry:any;try{entry=JSON.parse(raw)?.files?.[at.rel]}catch{return null}
       if(!entry||!Number.isSafeInteger(entry.seq)||entry.seq<1||typeof entry.hash!=='string'||!/^[a-f0-9]{64}$/.test(entry.hash))return null
       const base=typeof entry.base==='string'&&sha256(Buffer.from(entry.base))===entry.hash?entry.base:undefined
-      return {seq:entry.seq,hash:entry.hash,...(base!==undefined?{base}:{}),pending:entry.pending!=null}
+      return {seq:entry.seq,hash:entry.hash,...(base!==undefined?{base}:{}),pending:entry.pending!=null,...(accountKey!==undefined?{accountKey}:{})}
     },
   }
 }
