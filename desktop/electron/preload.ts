@@ -151,6 +151,9 @@ const api = {
   /** 截当前窗口的一块视口矩形(Agent Desk 截屏);返回 data:image/png;base64,… ,失败 null。 */
   captureRect: (rect: { x: number; y: number; width: number; height: number }): Promise<string | null> =>
     ipcRenderer.invoke('ui:captureRect', rect),
+  /** 插件出图 / 录屏(ctx.ui.capture / record):视口矩形 → 原生像素 PNG 或 BGRA 位图。归属在渲染层判。 */
+  captureRegion: (req: import('../shared/pluginCapture').CaptureRegionRequest): Promise<import('../shared/pluginCapture').CaptureRegionReply> =>
+    ipcRenderer.invoke('ui:captureRegion', req),
   onInboxOpen: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
     ipcRenderer.on('inbox:open', listener)
@@ -358,6 +361,8 @@ const api = {
   pickDirectory: (opts?: { purpose?: 'project' }): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory', opts),
   /** Chat Box 添加文件或文件夹；取消返回空数组。 */
   pickPaths: (): Promise<Array<{ path: string; isDirectory: boolean }>> => ipcRenderer.invoke('dialog:pickPaths'),
+  // 插件 ctx.app.pickFolder:只弹框回路径,不登记项目根(与 pickDirectory 分开的一条)
+  pickFolder: (opts?: { title?: string; defaultPath?: string }): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder', opts),
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),
@@ -1032,6 +1037,13 @@ if (sandboxSelf) {
     self: sandboxSelf,
     action: (a: string, note?: string) => ipcRenderer.invoke('pluginSandbox:childAction', a, note),
     changed: () => ipcRenderer.send('pluginSandbox:changed'),
+    // 用户那份 Forsion 里装没装这一份(父进程算、推过来);装的结果(顶条的回执卡 / 报错)
+    installed: () => ipcRenderer.invoke('pluginSandbox:installedNow'),
+    onInstalled: on('pluginSandbox:installed'),
+    onInstallResult: on('pluginSandbox:installResult'),
+    // 闲置自停前的提示(父进程推;null = 收回)
+    idleWarn: () => ipcRenderer.invoke('pluginSandbox:idleWarnNow'),
+    onIdleWarn: on('pluginSandbox:idleWarn'),
     // 演示舞台:渲染层录完的视频交给主进程落盘(只有舞台那份接这条;普通沙箱调了回 null)
     saveRecording: (bytes: ArrayBuffer, ext: string) => ipcRenderer.invoke('pluginSandbox:saveRecording', bytes, ext),
   }
@@ -1044,6 +1056,8 @@ if (sandboxSelf) {
     stop: () => ipcRenderer.invoke('pluginSandbox:stop'),
     reset: () => ipcRenderer.invoke('pluginSandbox:reset'),
     install: () => ipcRenderer.invoke('pluginSandbox:install'),
+    installedOf: (dir: string) => ipcRenderer.invoke('pluginSandbox:installedOf', dir),
+    openInstalled: (pluginId: string, settings?: boolean) => ipcRenderer.invoke('pluginSandbox:openInstalled', pluginId, settings === true),
     onChanged: on('pluginSandbox:changed'),
     onReport: on('pluginSandbox:report'),
   }

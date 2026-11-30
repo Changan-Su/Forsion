@@ -24,6 +24,7 @@ import { humanProjectScope } from './humanContext.js';
  */
 import { v4 as uuidv4 } from 'uuid';
 import { deps } from '../seams/runtime.js';
+import { cacheWriteArg, cacheWriteOf, cacheWriteLogTail, type CacheWriteUsage } from '../seams/billing.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import type { StreamOpts, BuildPayloadOpts } from '../seams/cloudBrain.js';
 import { maskSpans, maskSettings, MASKING_SECTION, staysOnMachine } from '../llm/outboundMask.js';
@@ -106,6 +107,7 @@ import { stashSuggestionSeed } from './promptSuggestion.js';
 import { fitUserImages, normalizeImageAttachments, toImageParts } from './imageAttachments.js';
 import { describeImages, NO_VISION_NOTE, resolveVisionModelId, shouldDescribeImages, whyNoImages, type NoImagesReason } from './visionService.js';
 import { toolImageMessages, type ToolImage } from './toolImages.js';
+import { PLUGIN_MODEL_PREFIX } from '../llm/pluginModels.js';
 import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
@@ -150,8 +152,8 @@ const buildProviderPayload = (opts: BuildPayloadOpts) => deps().brain.llm.buildP
 const streamProviderCompletion = (opts: StreamOpts) => deps().brain.llm.streamProviderCompletion(opts);
 const canConsumeTokenPoints = (userId: string, amount: number) => deps().billing.canConsumeTokenPoints(userId, amount);
 const consumeTokenPoints = (userId: string, amount: number) => deps().billing.consumeTokenPoints(userId, amount);
-const calculateCost = (modelId: string, tin: number, tout: number, model?: any, cached?: number) =>
-  deps().billing.calculateCost(modelId, tin, tout, model, cached);
+const calculateCost = (modelId: string, tin: number, tout: number, model?: any, cached?: number, cacheWrite?: CacheWriteUsage) =>
+  deps().billing.calculateCost(modelId, tin, tout, model, cached, ...cacheWriteArg(cacheWrite));
 const logApiUsage = (...args: any[]) => (deps().billing.logApiUsage as any)(...args);
 /** 决策闸(beta):Historian 开着、开发者选项里打开了 historian.decisionGate。读配置失败 = 关。 */
 const decisionGateOn = (): boolean => { try { const h = loadSpecialAgentsConfig().historian; return h.enabled && !!h.decisionGate; } catch { return false; } };
@@ -4549,7 +4551,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 失败尝试已知的用量(流里先报了 usage 再断,如 Anthropic message_start 之后断流):记进本 run 成本,重发前的成本闸据此判
           const failedUsage = (err as LlmError)?.partialUsage;
           if (failedUsage && (failedUsage.prompt_tokens || failedUsage.completion_tokens)) {
-            costTotal += await calculateCost(callModelId, failedUsage.prompt_tokens, failedUsage.completion_tokens, undefined, failedUsage.cached_tokens).catch(() => 0);
+            costTotal += await calculateCost(callModelId, failedUsage.prompt_tokens, failedUsage.completion_tokens, undefined, failedUsage.cached_tokens, cacheWriteOf(failedUsage)).catch(() => 0);
           }
           if (sampling.signal.aborted && immediateSteers.has(runId)) {
             inflightText = '';
@@ -4737,7 +4739,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         probe = buildProbe(inputs, probePrevSegments);
         probePrevSegments = probe.segments;
       }
-      const cost = await calculateCost(callModelId, res.usage.prompt_tokens, res.usage.completion_tokens, undefined, cachedTokens);
+      // 缓存写入量(含长档拆分):模型行配了写入单价时按它计费,没配时 server 照旧按输入价算。
+      const cacheWrite = cacheWriteOf(res.usage);
+      const cost = await calculateCost(callModelId, res.usage.prompt_tokens, res.usage.completion_tokens, undefined, cachedTokens, cacheWrite);
       tokensTotal += (res.usage.prompt_tokens || 0) + (res.usage.completion_tokens || 0);
       runStat.llmCalls += 1;
       runStat.prompt += res.usage.prompt_tokens || 0;
@@ -4797,7 +4801,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       await logApiUsage(
         user.username, callModelId, model.name, model.provider,
         res.usage.prompt_tokens, res.usage.completion_tokens, true, undefined, appId, cost,
-        cachedTokens, clientTag,
+        cachedTokens, clientTag, ...cacheWriteLogTail(cacheWrite),
       ).catch(() => {});
 
       // 每-run 累计成本硬上限(多轮累计失控的护栏;入站闸门只挡单条入站)。越限即终止本 run，
@@ -5185,19 +5189,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // 仅 in-memory(不落库):本 run 内多轮可见即可,避免历史每轮重发多 MB base64(对齐附件物化纪律)。
       if (pendingToolImages.length) {
         const imgs = pendingToolImages.splice(0);
-        // 主模型没有原生视觉 → 图直接塞过去只会被 provider 拒(或静默忽略)。先交给「辅助模型 ·
-        // 图像识别」转成文字再入上下文;没配槽/识别失败 → 可信图退回原来的塞图行为(宁可让 provider
-        // 报错也不静默丢内容),不可信图(手机截图)丢图留说明(见 toolImages.ts)。判定与转写都做过
-        // 60s 缓存/单次调用,不在热路径上放大开销。
-        // 已中止就整段跳过:这里有两三次不吃 run signal 的云请求(目录/解析),中止后还去排队等
-        // 60s 会把「停止」拖成肉眼可见的卡顿(2026-07-27 Codex 评审)。
-        const needDescribe = !ac.signal.aborted && (await shouldDescribeImages(callModelId, appId, agentConfig.visionMode as string | undefined));
+        // 中止后不再为转写等模型目录或解析请求,它们没有 run signal。
+        const noImagesReason = ac.signal.aborted ? '' : await whyNoImages(callModelId, appId, agentConfig.visionMode as string | undefined);
+        const needDescribe = !!noImagesReason;
+        // 插件模型的 true 来自已解析模型的显式声明。托管目录的 true 也用于缺省值，不能确认视觉能力。
+        const allowTrustedImageFallback = noImagesReason === 'always-transcribe'
+          && callModelId.startsWith(PLUGIN_MODEL_PREFIX) && model.supportsVision === true;
         const firstToolImageTurn = workingMessages.length;
-        // ⚠️ 这一行被 toolImages.test.ts 按源码文本钉住(物化的装配没有可跑的测试路径)。
         let transcribed = false;
         workingMessages.push(...await toolImageMessages(imgs, needDescribe
           ? async (batch) => { const text = await describeWithStatus(batch, resolveVisionModelId(toolCtx.visionModelId, appId), iteration); transcribed = true; return text; }
-          : null, (e: any) => console.warn(`[agent-core] run=${runId} 图像识别降级失败(可信图退回直接送图,不可信图丢弃):`, e?.message || e)));
+          : null, (e) => console.warn(`[agent-core] run=${runId} 工具图片识别失败:`, e instanceof Error ? e.message : e), allowTrustedImageFallback));
         // 旧截图不再每轮重发:只留最近几条带图,更早的就地换成占位(否则请求体随步数线性涨,慢上行必撞上传超时)。
         // 被改的那几条用量只减不增 → 上次的实测基准仍是上界,别让它退回粗估(见 ContextUsageTracker.keepBaseline)。
         for (const m of dropStaleToolImages(liveToolImageTurns, workingMessages.slice(firstToolImageTurn))) contextUsage.keepBaseline(m);
