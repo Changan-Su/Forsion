@@ -47,7 +47,7 @@ export type Cadence = { kind: 'interval'; minutes: 5 | 10 | 30 } | { kind: 'manu
 
 export type ScopeItemKind = 'folder' | 'file' | 'page'
 export interface ScopeItem { path: string; kind: ScopeItemKind }
-export type BindingScope = ({ mode: 'all' } | { mode: 'some'; items: ScopeItem[]; exclude?: string[] }) & { ignore?: string[] }
+export type BindingScope = ({ mode: 'all' } | { mode: 'some'; items: ScopeItem[]; exclude?: string[] }) & { ignore?: string[]; syncHidden?: boolean }
 export type BindingPlacement = 'own' | 'legacy-entry' | 'legacy-root'
 export type BindingState = 'active' | 'takeover' | 'needs-card' | 'needs-rename-answer' | 'needs-choice'
 export type BindingRole = 'primary' | 'backup'

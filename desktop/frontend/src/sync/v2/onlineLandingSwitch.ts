@@ -25,7 +25,7 @@ const MAX_ROUND_REQUESTS = 2
 
 const matches = (binding: LandingBinding, ref: OnlineVaultRef): boolean =>
   binding.target.kind === 'penzor' && binding.target.vaultId === ref.vaultId && binding.target.prefix === ref.prefix &&
-  binding.role === 'primary' && binding.enabled === true && binding.paused === false && binding.scope.mode === 'all' && binding.state === 'active'
+  binding.role === 'primary' && binding.enabled === true && binding.paused === false && binding.scope.mode === 'all' && !binding.scope.ignore?.length && binding.state === 'active'
 
 function sameAttempt(a: Attempt | null, b: Attempt): boolean {
   return !!a && a.ref === b.ref && a.id === b.id && a.root === b.root

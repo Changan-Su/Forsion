@@ -1055,7 +1055,8 @@ function ScopeEditor({ binding: b, current, entries, onScope, canEditRules, busy
   const list = entries?.items ?? null
   const failed = !!entries?.failed
   const some = b.scope.mode === 'some'
-  const rules = b.scope.ignore ? { ignore: b.scope.ignore } : {}
+  const { ignore, syncHidden } = b.scope
+  const rules = { ...(ignore ? { ignore } : {}), ...(syncHidden === undefined ? {} : { syncHidden }) }
   const pickAll = (): void => { if (some) onScope(b, { mode: 'all', ...rules }, []) }
   const pickSome = (): void => { if (!some && list?.length) onScope(b, { mode: 'some', items: list, ...rules }, []) }
   const toggle = (it: ScopeItem, checked: boolean): void => {
@@ -1099,25 +1100,30 @@ function ScopeEditor({ binding: b, current, entries, onScope, canEditRules, busy
           {b.scope.items.map((it) => <div key={it.path} className="ssync-scope-item"><Check size={12} aria-hidden="true" /><span>{it.kind === 'folder' ? it.path : baseName(it.path)}</span></div>)}
         </div>
       )}
-      {canEditRules && <SyncIgnorePaths key={JSON.stringify(b.scope.ignore ?? [])} scope={b.scope} busy={busy}
-        onSave={ignore => onScope(b, { ...b.scope, ignore }, [])} />}
+      {canEditRules && <SyncIgnorePaths key={JSON.stringify([b.scope.ignore ?? [], b.scope.syncHidden])} scope={b.scope} busy={busy}
+        onSave={(ignore, syncHidden) => onScope(b, { ...b.scope, ignore, ...(syncHidden === undefined ? {} : { syncHidden }) }, [])} />}
       {err && <div className="ssync-error" role="alert">{err}</div>}
     </div>
   )
 }
 
-function SyncIgnorePaths({ scope, busy, onSave }: { scope: BindingScope; busy: boolean; onSave: (paths: string[]) => void }) {
+function SyncIgnorePaths({ scope, busy, onSave }: { scope: BindingScope; busy: boolean; onSave: (paths: string[], syncHidden: boolean | undefined) => void }) {
   const { t } = useI18n()
   const saved = (scope.ignore ?? []).join('\n')
   const [draft, setDraft] = useState(saved)
+  const [hidden, setHidden] = useState(scope.syncHidden)
   const [invalid, setInvalid] = useState(false)
   const save = () => {
     const paths = parseSyncIgnorePaths(draft)
     if (!paths) { setInvalid(true); return }
-    if (paths.join('\n') === saved) { setDraft(saved); return }
-    onSave(paths)
+    if (paths.join('\n') === saved && hidden === scope.syncHidden) { setDraft(saved); return }
+    onSave(paths, hidden)
   }
   return <div className="ssync-ignore">
+    <label className="ssync-sync-hidden">
+      <input type="checkbox" checked={hidden === true} onChange={e => setHidden(e.target.checked)} disabled={busy} />
+      {t('ssync.scope.hidden')}
+    </label>
     <label>
       <b>{t('ssync.scope.ignore')}</b>
       <span className="ssync-faint">{t('ssync.scope.ignoreHelp')}</span>
@@ -1125,7 +1131,7 @@ function SyncIgnorePaths({ scope, busy, onSave }: { scope: BindingScope; busy: b
         placeholder={t('ssync.scope.ignorePlaceholder')} onChange={e => { setDraft(e.target.value); setInvalid(false) }} />
     </label>
     {invalid && <span className="ssync-error" role="alert">{t('ssync.scope.ignoreInvalid')}</span>}
-    <button type="button" className="btn sm" onClick={save} disabled={busy || draft === saved}>{t('ssync.scope.ignoreSave')}</button>
+    <button type="button" className="btn sm" onClick={save} disabled={busy || (draft === saved && hidden === scope.syncHidden)}>{t('ssync.scope.ignoreSave')}</button>
   </div>
 }
 

@@ -214,6 +214,7 @@ function isCandidate(c: unknown): c is ResolveCandidate {
 function isScope(s: unknown): s is BindingScope {
   if (!s || typeof s !== 'object') return false
   const o = s as Record<string, unknown>
+  if (o.syncHidden !== undefined && typeof o.syncHidden !== 'boolean') return false
   if (o.ignore !== undefined && (!Array.isArray(o.ignore) || !o.ignore.every(x => typeof x === 'string'))) return false
   if (o.mode === 'all') return true
   if (o.mode !== 'some' || !Array.isArray(o.items)) return false

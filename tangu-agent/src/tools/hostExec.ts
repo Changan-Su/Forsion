@@ -827,9 +827,11 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n\n`;
       if (search) {
         const bodyHits = grepPages(pages, search);
-        const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search, 40 - bodyHits.hits.length);
+        const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search);
         const total = bodyHits.total + annotationHits.total;
-        const hits = [...bodyHits.hits, ...annotationHits.hits.map(hit => hit.replace(' | ', ' | Better PDF annotation: '))];
+        const reserved = Math.min(annotationHits.hits.length, Math.max(10, 40 - bodyHits.hits.length));
+        const hits = [...bodyHits.hits.slice(0, 40 - reserved),
+          ...annotationHits.hits.slice(0, reserved).map(hit => hit.replace(' | ', ' | Better PDF annotation: '))];
         if (!total) return `${head}No line contains "${search}". It is a literal substring match — try another wording, or read pages directly.`;
         return `${head}${total} matching line(s) for "${search}"${hits.length < total ? `, first ${hits.length}` : ''}:\n\n` +
           hits.join('\n') +

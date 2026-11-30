@@ -75,6 +75,7 @@
 }
 .ssync-ignore { display: grid; justify-items: start; gap: 6px; margin-top: 12px; font-size: var(--ui-font-meta); }
 .ssync-ignore label { display: grid; width: 100%; gap: 5px; }
+.ssync-ignore .ssync-sync-hidden { display: flex; align-items: center; gap: 6px; }
 .ssync-ignore textarea { resize: vertical; width: 100%; box-sizing: border-box; padding: 6px 8px; background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 .ssync-scope-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

@@ -21,6 +21,7 @@ registerMessages({
   'ssync.scope.justAdded': { zh: '刚勾上', en: 'Just added' },
   'ssync.scope.covered': { zh: '「{name}」已经在同步范围里', en: '“{name}” is already in sync' },
   'ssync.scope.otherVault': { zh: '只能挑当前打开的库里的文件夹；别的库在打开它之后再改', en: 'You can pick folders in the open vault. Open another vault to change its items' },
+  'ssync.scope.hidden': { zh: '同步普通隐藏文件和文件夹', en: 'Sync ordinary hidden files and folders' },
   'ssync.scope.ignore': { zh: '排除规则', en: 'Exclusion rules' },
   'ssync.scope.ignoreHelp': { zh: '每行填一个相对于智库根目录的文件或文件夹路径。排除文件夹会跳过其中的所有内容。', en: 'Enter one file or folder path relative to the vault per line. Excluding a folder skips all of its contents.' },
   'ssync.scope.ignorePlaceholder': { zh: '.obsidian/\n私用/草稿.md', en: '.obsidian/\nPrivate/draft.md' },

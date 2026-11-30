@@ -89,7 +89,7 @@ export function mergeScope(cur: BindingScope | null | undefined, add: ScopeItem[
   }
   const named = new Set(add.map((a) => noSlash(a.path)))
   const exclude = [...new Set([...(cur?.mode === 'some' ? cur.exclude ?? [] : []), ...addExclude].map(noSlash))].filter((e) => !named.has(e))
-  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}), ...(cur?.ignore ? { ignore: cur.ignore } : {}) }
+  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}), ...(cur?.ignore ? { ignore: cur.ignore } : {}), ...(cur?.syncHidden === undefined ? {} : { syncHidden: cur.syncHidden }) }
 }
 
 /** 新范围里比旧范围多出来的项(汇总卡上标「刚勾上」)。 */
@@ -127,7 +127,9 @@ export function rebaseScope(base: BindingScope, next: BindingScope, fresh: Bindi
   const before = new Set(base.ignore ?? []), after = new Set(next.ignore ?? [])
   const ignore = [...new Set([...(fresh.ignore ?? []).filter(path => !before.has(path) || after.has(path)),
     ...[...after].filter(path => !before.has(path))])]
-  const rules = base.ignore || next.ignore || fresh.ignore ? { ignore } : {}
+  const syncHidden = base.syncHidden === next.syncHidden ? fresh.syncHidden : next.syncHidden
+  const rules = { ...(base.ignore || next.ignore || fresh.ignore ? { ignore } : {}),
+    ...(syncHidden === undefined ? {} : { syncHidden }) }
   if (base.mode === 'all' && next.mode === 'all') return { ...fresh, ...rules }
   if (next.mode === 'all' || base.mode === 'all') return { ...next, ...rules }
   if (fresh.mode === 'all') return { ...fresh, ...rules } // 期间已经变成整个库:比这次要加的还宽,不往回收

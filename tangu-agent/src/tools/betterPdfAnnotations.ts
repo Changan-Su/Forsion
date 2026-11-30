@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { hostSandboxFs } from '../sandbox/hostSandboxFs.js';
+import { promises as fs } from 'node:fs';
+import { readHostRegularFile } from '../sandbox/hostSandboxFs.js';
 import { checkReadPath } from './fsPolicy.js';
 import { type DocPage } from './documentPages.js';
 import { type ToolContext } from './toolTypes.js';
@@ -24,16 +25,12 @@ export async function readBetterPdfAnnotations(
 ): Promise<Map<number, string>> {
   const byPage = new Map<number, string[]>();
   if (!/\.pdf$/i.test(pdfPath)) return new Map();
-  const sidecar = path.join(path.dirname(pdfPath), `.${path.basename(pdfPath)}.annot.json`);
-  if (!checkReadPath(sidecar, ctx).ok) return new Map();
-
-  const fs = hostSandboxFs(ctx);
   let data: Record<string, unknown>;
   try {
-    const st = await fs.lstat(sidecar);
-    if (!st.isFile() || st.size > MAX_BYTES) return new Map();
-    const bytes = await fs.readFile(sidecar);
-    if (bytes.length > MAX_BYTES) return new Map();
+    const parent = await fs.realpath(path.dirname(pdfPath));
+    const sidecar = path.join(parent, `.${path.basename(pdfPath)}.annot.json`);
+    if (!checkReadPath(sidecar, ctx).ok) return new Map();
+    const bytes = await readHostRegularFile(ctx, sidecar, MAX_BYTES);
     data = record(JSON.parse(bytes.toString('utf8')));
   } catch {
     return new Map();
