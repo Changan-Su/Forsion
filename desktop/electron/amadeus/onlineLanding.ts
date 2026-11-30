@@ -314,7 +314,7 @@ export function createOnlineLandingHost(deps: {
         }
         for (const [wire, receipt] of recent) {
           const path = within(wire, prefix) ? wire.slice(prefix.length) : wire
-          if (path && hidden(path) && !verifyHidden && !(verifyAnnotations && /^(?:[^./][^/]*\/)*\..+\.pdf\.annot\.json$/i.test(path))) result.hidden.push(path)
+          if (path && hidden(path) && !verifyHidden && !(verifyAnnotations && /^(?:[^./][^/]*\/)*\.[^./][^/]*\.pdf\.annot\.json$/i.test(path))) result.hidden.push(path)
           else if (path && receipt) result.receipts.push({ ...receipt, path })
           else result.uncertain.push(path)
         }

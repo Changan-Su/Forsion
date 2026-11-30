@@ -360,6 +360,15 @@ it('verifies an online Better PDF write by hash when the tracked binding syncs d
   await call(ch.release, main, sealed.id)
 })
 
+it.each(['Papers/.drafts/Paper.pdf.annot.json', 'Papers/..Paper.pdf.annot.json'])('reports %s as hidden: only the sidecar of a visible PDF in a visible folder counts as an annotation', async (path) => {
+  const engine = engineLease(Promise.resolve({ state: 'sealed', receipts: [{ path, ...receipt }], uncertain: [] }))
+  const { host, call, main } = fixture(own, () => engine)
+  host.wrap('vaultsync:get', () => ({ ok: true, value: { ...bindingReply().value, scopeIgnorePaths: true } }))
+  const sealed = await call(ch.seal, main, own, { bindingId: currentBinding.id, root: currentBinding.root })
+  expect(sealed).toMatchObject({ receipts: [], hidden: [path] })
+  await call(ch.release, main, sealed.id)
+})
+
 it('F5 seals Tangu after draining window writes, merges receipts, then releases Tangu before windows', async () => {
   let finishWrite!: (reply: unknown) => void
   let finishRelease!: () => void
