@@ -4,6 +4,7 @@ import { amadeus } from '@amadeus/api'
 import { create } from 'zustand'
 import { onBatchSettled, oneSaveAtATime, startUpload } from './services/uploads'
 import { usePageStore } from '@amadeus/store/pageStore'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { getAttachmentPrefs } from '@amadeus/lib/attachments'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { b64ToBytes } from './services/fileKinds'
@@ -14,6 +15,7 @@ registerMessages({
   'fileimport.tooLargeCloud': { zh: '超过云端单文件上限', en: 'Over the cloud file size limit' },
   'fileimport.vaultFull': { zh: '云端智库容量已满', en: 'The cloud vault is full' },
   'fileimport.unknownError': { zh: '未知错误', en: 'Unknown error' },
+  'fileimport.vaultChanged': { zh: '智库已切换，请在目标智库重新导入。', en: 'The vault changed. Import the file again in the destination vault.' },
   'fileimport.overCloudLimit': { zh: '超过云端单文件上限 {limit}', en: 'over the {limit} cloud file limit' },
   'fileimport.over50mb': { zh: '超 50MB', en: 'over 50 MB' },
   'fileimport.unreadable': { zh: '读不到', en: 'unreadable' },
@@ -140,16 +142,19 @@ export async function importToPage(files: File[], page: string): Promise<void> {
 /** 拖到文件树里、正在传的文件(目标文件夹 → 上传台账 id):树里先出这一行,行尾一颗小环;每个传完就刷树,真行接上
  *  (附件上传进度方案 r2;此前只有吐司百分比,传完那一行才出现)。失败的留在树里给重试 / 移除。 */
 export const useFolderUploads = create<Record<string, string[]>>(() => ({}))
-const setFolderRows = (folder: string, fn: (ids: string[]) => string[]): void =>
+export const folderUploadKey = (vaultScope: string, folder: string): string => JSON.stringify([vaultScope, folder])
+const setFolderRows = (key: string, fn: (ids: string[]) => string[]): void =>
   useFolderUploads.setState((all) => {
-    const next = fn(all[folder] ?? [])
-    const { [folder]: _old, ...rest } = all
-    return next.length ? { ...rest, [folder]: next } : rest
+    const next = fn(all[key] ?? [])
+    const { [key]: _old, ...rest } = all
+    return next.length ? { ...rest, [key]: next } : rest
   }, true)
 
 /** 拖到文件树 / 库侧栏:把文件写进库里的目标文件夹(空串=库根,不插入嵌入),类似文件管理器导入。 */
 export async function importToFolder(files: File[], folder: string): Promise<void> {
   if (!files.length) return
+  const scope = vaultScopeKey(ps())
+  const key = folderUploadKey(scope, folder)
   const saveAttachment = amadeus.saveAttachment.bind(amadeus)
   const checkLimit = amadeus.attachmentUploadLimit?.bind(amadeus)
   const fails: string[] = []
@@ -161,7 +166,10 @@ export async function importToFolder(files: File[], folder: string): Promise<voi
       stage('uploading')
       const bytes = new Uint8Array(await f.arrayBuffer())
       try {
-        await oneSaveAtATime(() => saveAttachment('', f.name, bytes, { mode: 'vault', folder }, (sent, total) => progress(total > 0 ? (sent / total) * f.size : null)))
+        await oneSaveAtATime(() => {
+          if (vaultScopeKey(ps()) !== scope) throw new Error(translate('fileimport.vaultChanged'))
+          return saveAttachment('', f.name, bytes, { mode: 'vault', folder }, (sent, total) => progress(total > 0 ? (sent / total) * f.size : null))
+        })
       } catch (error) {
         throw new Error(explain(error), { cause: error })
       }
@@ -170,9 +178,9 @@ export async function importToFolder(files: File[], folder: string): Promise<voi
   }
   if (fails.length) notify(translate(fails.length === 1 ? 'fileimport.notImportedOne' : 'fileimport.notImportedMany', { n: fails.length, first: fails[0] }))
   if (!ids.length) return
-  setFolderRows(folder, (prev) => [...prev, ...ids])
+  setFolderRows(key, (prev) => [...prev, ...ids])
   const done = await new Promise<string[]>((resolve) => onBatchSettled(ids, resolve))
-  setFolderRows(folder, (prev) => prev.filter((id) => !ids.includes(id)))
+  setFolderRows(key, (prev) => prev.filter((id) => !ids.includes(id)))
   const where = folder ? (folder.split('/').pop() || folder) : translate('fileimport.vaultRoot')
   if (done.length && !fails.length) notify(translate(done.length === 1 ? 'fileimport.importedToOne' : 'fileimport.importedToMany', { n: done.length, where }))
 }

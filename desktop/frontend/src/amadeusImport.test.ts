@@ -1,12 +1,14 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { HttpError } from '../../../web/src/amadeus/cloudHttp'
-import { importToPage } from './amadeusImport'
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
+import { folderUploadKey, importToFolder, importToPage, useFolderUploads } from './amadeusImport'
+import { forgetUpload, retryUpload, useUploads } from './services/uploads'
 
 const fixture = vi.hoisted(() => ({
   saveAttachment: vi.fn(),
   attachmentUploadLimit: vi.fn(),
   notify: vi.fn(),
-  page: { vaultSurface: 'online' as const, activePage: 'note.md', insertBlockAfter: () => null },
+  page: { vaultSurface: 'online' as const, vaultRoot: 'cloud://a', activePage: 'note.md', insertBlockAfter: () => null },
 }))
 
 vi.mock('@amadeus/api', () => ({
@@ -22,6 +24,7 @@ const MiB = 1024 * 1024
 const attachment = () => new File([new Uint8Array(6 * MiB)], 'document.pdf')
 
 afterEach(() => {
+  fixture.page.vaultRoot = 'cloud://a'
   vi.unstubAllGlobals()
   vi.resetAllMocks()
 })
@@ -63,4 +66,25 @@ it('reports full vault capacity separately from the attachment limit', async () 
   await importToPage([attachment()], 'note.md')
 
   expect(fixture.notify).toHaveBeenLastCalledWith(expect.stringContaining('智库容量已满'))
+})
+
+it('keeps a root upload in its original vault and refuses retry after a vault switch', async () => {
+  fixture.saveAttachment.mockRejectedValueOnce(new HttpError(413, { code: 'TOO_LARGE', maxBytes: 5 * MiB }))
+  const key = folderUploadKey(vaultScopeKey(fixture.page), '')
+  const importing = importToFolder([attachment()], '')
+  const id = await vi.waitFor(() => {
+    const [uploadId] = useFolderUploads.getState()[key] ?? []
+    expect(useUploads.getState()[uploadId]?.phase).toBe('failed')
+    return uploadId
+  })
+  try {
+    fixture.page.vaultRoot = 'cloud://b'
+    expect(useFolderUploads.getState()[folderUploadKey(vaultScopeKey(fixture.page), '')]).toBeUndefined()
+    retryUpload(id)
+    await vi.waitFor(() => expect(useUploads.getState()[id]?.error).toContain('智库已切换'))
+    expect(fixture.saveAttachment).toHaveBeenCalledOnce()
+  } finally {
+    forgetUpload(id)
+    await importing
+  }
 })

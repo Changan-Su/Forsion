@@ -1,4 +1,4 @@
-import { vaultKindOf } from '@amadeus/store/vaultKind'
+import { vaultKindOf, vaultScopeKey } from '@amadeus/store/vaultKind'
 import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { History as HistoryIcon } from 'lucide-react'
@@ -45,7 +45,7 @@ import { NoteCover, CoverPicker, IconPicker, randomEmoji, useActiveCover, UNTITL
 import { readVerdict, routeNote, type RouteDecision } from '@amadeus/unified/router'
 import { upgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { cursorFromSource, setModeCursor, sourceOffsetFor, takeModeCursor } from '@amadeus/lib/modeCursor'
-import { importToPage, importToFolder, pasteImagesToPage, filesFromHostPaths, useFolderUploads } from './amadeusImport'
+import { importToPage, importToFolder, pasteImagesToPage, filesFromHostPaths, folderUploadKey, useFolderUploads } from './amadeusImport'
 import { usePluginStore, findFileType, matchFileType, fileTypeBaseName } from '@amadeus/plugins/pluginStore'
 import { normalizePluginRename } from '@amadeus/plugins/pluginExt'
 import { resolveIcon } from '@amadeus/components/icons'
@@ -444,7 +444,8 @@ const isImagePath = (p: string): boolean => /\.(png|jpe?g|gif|webp|svg|avif|bmp|
 
 /** 拖进某个文件夹、正在传的文件:树里先有这一行,行尾一颗小环;传完由真行接上;失败的给重试 / 移除(amadeusImport.importToFolder)。 */
 function FolderUploadRows({ folder, depth }: { folder: string; depth: number }) {
-  const ids = useFolderUploads((all) => all[folder])
+  const key = folderUploadKey(usePageStore(vaultScopeKey), folder)
+  const ids = useFolderUploads((all) => all[key])
   return ids?.length ? <>{ids.map((id) => <FolderUploadRow key={id} id={id} depth={depth} />)}</> : null
 }
 function FolderUploadRow({ id, depth }: { id: string; depth: number }) {
