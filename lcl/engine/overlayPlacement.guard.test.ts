@@ -49,6 +49,7 @@ const ALLOW: Record<string, [number, string]> = {
   'desktop/frontend/src/smoothCaret.ts': [2, '自绘光标的裁剪框与软键盘判定'],
   'desktop/frontend/src/theme/spaceAmbient.ts': [1, '氛围背景取样区与视口求交'],
   'desktop/frontend/src/views/chat2/deskCapture.ts': [1, '截图区域与视口求交'],
+  'desktop/frontend/src/amadeus/plugins/pluginCapture.ts': [1, '插件截图 / 录像(ctx.ui.capture / record):元素露出部分与视口求交,不是浮层落位'],
   'desktop/frontend/src/views/coding/StudioGuestSurface.tsx': [1, '嵌入页可见区与其窗口求交'],
   'lcl/engine/SingleColumnHost.tsx': [1, '原生底栏长按回落到网页菜单时的起点(屏幕中下方),落位走 openObjectMenu → OverlayAt'],
   'lcl/engine/WorkspaceHost.tsx': [1, '拖出窗口判定'],
