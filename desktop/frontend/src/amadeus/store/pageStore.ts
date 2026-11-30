@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 import { createContext, useContext } from 'react'
 import { create, useStore } from 'zustand'
 import type { FocusPlace } from '../blocks/registry'
@@ -21,11 +22,12 @@ import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { patchFmExtraText } from '@amadeus-shared/db/pageFrontmatter'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { amadeus } from '../api'
-import type { VaultInfo } from '@amadeus-shared/ipc'
+import type { OnlineVaultRef, VaultInfo } from '@amadeus-shared/ipc'
 import { computeFdChildren, fdDirOf, isNoteMd, nearestFd, noteOfFd } from '../lib/fd'
 import { resolveFileLink, resolveFileName, resolveVaultPath } from '../lib/vaultFiles'
 import { makeUndoStack, type Snap } from '../lib/undoHistory'
 import { useUiStore } from './uiStore'
+import { flushNoteViewProps } from './noteViewStore'
 import { awaitTypingQuiet, installTypingGuard, noteLocalEdit } from './typingGuard'
 import { flushUnifiedPath, flushUnifiedScopes, holdUnifiedPath, pathHit, retireUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 import { remapNotePageStylePrefix, remapNoteViewMemory } from '../unified/viewMemory'
@@ -34,6 +36,7 @@ import { mergeMovedText, toastRenameCopy, toastSaveFailed, writeConflictCopy } f
 import { track } from '../../achievements/store'
 import { act } from '../../activity/log'
 import { registerMessages, translate } from '../../i18n'
+import { ipcErrorCode, ipcErrorText } from '../../ipcError'
 import { sharedEntryFor, useSharedVault } from '../../stores/sharedVaultStore'
 import { askNoteBirth, hasNoteBirthProviders } from '../plugins/templateHooks'
 import { markPluginCreated } from '../plugins/pluginCreated'
@@ -253,8 +256,10 @@ export type { FocusPlace }
 
 interface PageState {
   vaultRoot: string | null
+  onlineVault: OnlineVaultRef | null
   /** 胶囊滑块所在侧:local=用户自选 vault,cloud=云镜像目录(仅桌面;web/mobile 恒 local)。 */
   vaultSide: 'local' | 'cloud'
+  vaultSurface?: 'local' | 'online' | 'shared'
   pages: string[]
   folders: string[]
   /** Non-page files (attachments/.db/…), vault-relative — shown in the vault tree. */
@@ -282,6 +287,9 @@ interface PageState {
   /** 上一次 restoreVault 抛错了(云端冷启动断网:GET /vaults 或 /tree 失败)、没装上库。ensureAmadeusReady 据此在
    *  联网 / 再进笔记时重试;返回 null(本地没选过库)不算失败。 */
   vaultRestoreFailed: boolean
+  /** 上一次 restoreVault 没装上库、且原因是智库设置文件读不了(amadeus-config-*)时的原始原因码,空态提示用
+   *  ipcErrorText 把它换成一句话(跟着语言走);别的失败(断网等)= null,空态照旧。仓库级,随 VAULT_KEYS 镜像到各面板。 */
+  vaultRestoreError: string | null
   /** A pending request to move the caret into a specific block (after create/delete/nav). */
   /** anchor:源码↔可视切换带过来的「光标前文本」,块内按它找回落点(见 lib/modeCursor)。 */
   focusRequest: { id: BlockId; place: FocusPlace; goalX?: number; anchor?: string } | null
@@ -299,6 +307,7 @@ interface PageState {
   /** 盘上链接可能变了(v4 unified 自写账本不走 store 的 save,得自己吱一声)。 */
   bumpLinkGraph(): void
 
+  mountVault(info: VaultInfo, side: 'local' | 'cloud', onlineVault?: OnlineVaultRef | null): Promise<void>
   openVault(): Promise<void>
   /** keepOpenNote:有面板已经开着笔记就不再跳到 lastPage —— 断网冷启动后的重开用(这时用户可能早就在看别的笔记了)。 */
   restoreVault(opts?: { keepOpenNote?: boolean; attachOnly?: boolean }): Promise<void>
@@ -306,7 +315,7 @@ interface PageState {
   switchLocalVault(root: string): Promise<void>
   createLocalVault(name: string): Promise<void>
   /** Local↔Cloud 全局切活动 vault(树/编辑器/聚合全跟随);仅桌面(window.amadeusSync)。 */
-  switchVaultSide(side: 'local' | 'cloud'): Promise<void>
+  switchVaultSide(side: 'local' | 'cloud', opts?: { legacyMirror?: boolean }): Promise<string | null | void>
   /** 启动时从主进程取当前侧(lastVault 可能落在云镜像)。 */
   initVaultSide(): Promise<void>
   refreshPages(): Promise<void>
@@ -586,8 +595,13 @@ function makePageStore(opts: PageStoreOptions = {}) {
   /** 补齐非笔记文件列表(打开 / 恢复 / 切库三条装载路径共用)。迟到的结果只在库没再换时落下(防旧库的文件列表污染新库的树);
    *  落下的同时清掉 filesPendingFor。读失败 = 不清(见该字段注释)。旧 preload 没有 listFiles → 当空列表。 */
   const loadFiles = (root: string): void => {
+    const { onlineVault } = get()
     void (amadeus.listFiles?.() ?? Promise.resolve([] as string[]))
-      .then((files) => { if (get().vaultRoot === root) set({ files, filesPendingFor: null }) })
+      .then((files) => {
+        if (get().vaultRoot === root && get().onlineVault === onlineVault && get().filesPendingFor === root) {
+          set({ files, filesPendingFor: null })
+        }
+      })
       .catch(() => {})
   }
 
@@ -600,8 +614,11 @@ function makePageStore(opts: PageStoreOptions = {}) {
   }
 
   /** 换了库根之后的装载(本地切库 / 换侧共用):旧库编辑器状态即刻作废,树 / 图标 / 末次页按新根重来。 */
-  const mountSwitched = async (info: VaultInfo, side: 'local' | 'cloud'): Promise<void> => {
+  const mountSwitched = async (info: VaultInfo, side: 'local' | 'cloud', onlineVault: OnlineVaultRef | null = null): Promise<void> => {
+    invalidateVaultRestore()
     set({
+      onlineVault,
+      vaultSurface: undefined,
       vaultSide: side,
       vaultRoot: info.root,
       pages: info.pages,
@@ -626,6 +643,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
 
   return {
     vaultRoot: null,
+    onlineVault: null,
+    vaultSurface: undefined,
     vaultSide: 'local',
     pages: [],
     folders: [],
@@ -641,6 +660,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
     error: null,
     vaultLoading: false,
     vaultRestoreFailed: false,
+    vaultRestoreError: null,
     focusRequest: null,
     dndActiveId: null,
     dndOverId: null,
@@ -719,8 +739,14 @@ function makePageStore(opts: PageStoreOptions = {}) {
       else get().requestFocus(prevId, 'end')
     },
 
+    mountVault: mountSwitched,
     async openVault() {
       try {
+        if (get().onlineVault) {
+          const { switchFromOnline } = await import('../desktopOnlineVault')
+          await switchFromOnline((local) => local.openVault())
+          return
+        }
         // 与 switchVaultSide 同理:换根前先把各面板的待存内容写回【旧根】。
         // 这里的 flush 放在弹目录选择框之前,用户取消了也无害(本来就该落盘)。
         await flushAllScopes(true)
@@ -733,12 +759,22 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async switchLocalVault(root) {
+      if (get().onlineVault) {
+        const { switchFromOnline } = await import('../desktopOnlineVault')
+        await switchFromOnline((local) => local.switchVault!(root))
+        return
+      }
       if (!amadeus.switchVault || root === get().vaultRoot) return
       await flushAllScopes(true) // 同 switchVaultSide:先在【旧根】落盘
       await mountSwitched(await amadeus.switchVault(root), 'local')
     },
 
     async createLocalVault(name) {
+      if (get().onlineVault) {
+        const { switchFromOnline } = await import('../desktopOnlineVault')
+        await switchFromOnline((local) => local.createVault!(name))
+        return
+      }
       if (!amadeus.createVault) return
       await flushAllScopes(true)
       await mountSwitched(await amadeus.createVault(name), 'local')
@@ -749,13 +785,13 @@ function makePageStore(opts: PageStoreOptions = {}) {
       // 迟到的结果整份作废,不进店、不 loadPage(经桥代理会落到**现在**那座桥上,本地桥读不到就建空文件,Codex 评审 P1)。
       const gen = ++restoreGen
       const rootAtStart = get().vaultRoot
-      const sideAtStart = get().vaultSide
-      const stale = (): boolean => gen !== restoreGen || get().vaultRoot !== rootAtStart || get().vaultSide !== sideAtStart
+      const kindAtStart = vaultKindOf(get())
+      const stale = (): boolean => gen !== restoreGen || get().vaultRoot !== rootAtStart || vaultKindOf(get()) !== kindAtStart
       set({ vaultLoading: true })
       try {
         const info = await amadeus.restoreVault(opts?.attachOnly)
         if (stale()) return
-        set({ vaultRestoreFailed: false })
+        set({ vaultRestoreFailed: false, vaultRestoreError: null })
         if (!info) return
         set({ vaultRoot: info.root, pages: info.pages, folders: info.folders ?? [], files: [], filesPendingFor: info.root, error: null })
         loadFiles(info.root)
@@ -774,7 +810,8 @@ function makePageStore(opts: PageStoreOptions = {}) {
         // 用户在这期间自己点开了别的就不顶掉他:v3 导航会推进 loadSeq(loadPage 一进门就 ++,这次启动读该拿到的号是
         // mySeq;等完不是它 = 错误是用户那次的),v4 打开笔记只改 activeNotePath(noteOf 前后比)。
         // 库已装上,stale() 比的是开库前的根,这里改按装上的根判。
-        const moved = (): boolean => gen !== restoreGen || get().vaultRoot !== info.root || get().vaultSide !== sideAtStart
+        const kindMounted = vaultKindOf(get())
+        const moved = (): boolean => gen !== restoreGen || get().vaultRoot !== info.root || vaultKindOf(get()) !== kindMounted
         const noteAt = noteOf(get())
         const mySeq = loadSeq + 1
         await get().loadPage(target)
@@ -795,15 +832,37 @@ function makePageStore(opts: PageStoreOptions = {}) {
       } catch (e) {
         if (stale()) return
         // 库没装上才记失败;装上之后 loadPage 出错归编辑器自己的「加载失败 + 重试」。
-        set({ error: String(e), vaultRestoreFailed: get().vaultRoot == null })
+        // 主进程的原因码换成当前语言的一句话(不认识的原样,只剥 invoke 前缀);设置文件读不了另记一份仓库级的,给空态提示
+        const failed = get().vaultRoot == null
+        const code = ipcErrorCode(e)
+        set({
+          error: ipcErrorText(e),
+          vaultRestoreFailed: failed,
+          vaultRestoreError: failed && code?.startsWith('amadeus-config-') ? code : null,
+        })
       } finally {
         set({ vaultLoading: false })
       }
     },
 
-    async switchVaultSide(side) {
+    async switchVaultSide(side, opts) {
       const api = window.amadeusSync
-      if (!api?.switchSide || get().vaultSide === side) return
+      if (side === 'cloud' && opts?.legacyMirror) {
+        try {
+          const { switchToLegacyMirror } = await import('../desktopOnlineVault')
+          return await switchToLegacyMirror()
+        } catch { return null }
+      }
+      if (side === 'local' && get().onlineVault) {
+        const { returnToLocalVault } = await import('../desktopOnlineVault')
+        await returnToLocalVault()
+        return
+      }
+      if (side === 'cloud' && !opts?.legacyMirror && typeof window !== 'undefined' && window.amadeusLocal) {
+        const { openDefaultOnlineVault } = await import('../desktopOnlineVault')
+        if (await openDefaultOnlineVault()) return
+      }
+      if (get().onlineVault || !api?.switchSide || get().vaultSide === side) return
       try {
         // 切根前必须先把待存内容在【旧根】落盘并等掉在途写:保存走「相对路径 + 当前根」,
         // 根先换会把旧库活动页原样写进新库(本地页凭空复制进云端库、再被在线同步推上服务器)。
@@ -818,7 +877,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
 
     async initVaultSide() {
       const api = window.amadeusSync
-      if (!api?.get) return
+      if (!api?.get || get().onlineVault) return
       try {
         const st = await api.get()
         const side = (st as { side?: 'local' | 'cloud' } | null)?.side
@@ -1156,7 +1215,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       // 共享页里的范围外双链:对方看不到这一页,别问要不要新建。
-      const shared = src ? sharedEntryFor(useSharedVault.getState(), src) : null
+      const shared = src ? sharedEntryFor(useSharedVault.getState(), src, get().onlineVault) : null
       if (shared) {
         void import('../../stores/appStore').then(({ useApp }) => useApp.getState().toast(translate('amadeus.share.notShared', { name: shared.ownerName ?? '' })))
         return
@@ -1254,15 +1313,16 @@ function makePageStore(opts: PageStoreOptions = {}) {
     },
 
     async refreshStructure() {
-      const root = get().vaultRoot
+      const { vaultRoot: root, onlineVault } = get()
       const [pages, folders, files] = await Promise.all([
         amadeus.listPages(),
         amadeus.listFolders(),
         amadeus.listFiles?.() ?? [], // 旧 preload(无 listFiles)下优雅降级为空
       ])
-      // 这一趟期间换了库 → 这份 files 不是新库的,别替新库把「还在路上」清掉。
-      set({ pages, folders, files, ...(get().vaultRoot === root ? { filesPendingFor: null } : {}) })
-      fetchIcons(get().vaultRoot)
+      // A late structural read must not replace any of the new vault's lists.
+      if (get().vaultRoot !== root || get().onlineVault !== onlineVault) return
+      set({ pages, folders, files, filesPendingFor: null })
+      fetchIcons(root)
     },
 
     async deletePage(pagePath) {
@@ -2020,10 +2080,10 @@ export function setActivePageScope(id: string): void {
 // **仓库级**(vault 根、页面/文件/文件夹清单、页面图标)全局只有一份真相,必须在面板间镜像:
 // 新面板的 store 生下来是空的,不同步的话它里面的 [[ 补全没有候选、双链全判成未解析(红链)。
 // vaultRestoreFailed 也是仓库级:restoreVault 写进当时的活动面板,ensureAmadeusReady 的重试读的是重试那刻的活动面板(11-09 台架实测两者不同)。
-const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed'] as const
+const VAULT_KEYS = ['vaultRoot', 'vaultSide', 'vaultSurface', 'onlineVault', 'pages', 'folders', 'files', 'filesPendingFor', 'icons', 'vaultRestoreFailed', 'vaultRestoreError'] as const
 type VaultSlice = Pick<PageState, (typeof VAULT_KEYS)[number]>
 const vaultSlice = (s: PageState): VaultSlice =>
-  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed })
+  ({ vaultRoot: s.vaultRoot, vaultSide: s.vaultSide, vaultSurface: s.vaultSurface, onlineVault: s.onlineVault, pages: s.pages, folders: s.folders, files: s.files, filesPendingFor: s.filesPendingFor, icons: s.icons, vaultRestoreFailed: s.vaultRestoreFailed, vaultRestoreError: s.vaultRestoreError })
 
 /**
  * 换库(切本地/云端、换根)、改名、移动前:**所有面板**的待存内容先在旧根 / 旧路径落盘。
@@ -2073,26 +2133,34 @@ export async function holdLegacyForReplace(path: string) {
   }
 }
 
-export async function flushAllScopes(strict = false): Promise<void> {
+export function isMountedLegacyMirror(root: string | null | void): root is string {
+  const state = usePageStore.getState()
+  return !!root && state.vaultRoot === root && vaultKindOf(state) === 'legacy-mirror'
+}
+
+export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: boolean }): Promise<void> {
   // 严格冲洗(换库 / 切号屏障)要的是「全落盘」:有笔记正在挪,按住着的字还只在内存里(连按住途中关掉的面板),换了库
   // 交接就不写了 —— 拒绝(同 v4 按住时的严格冲洗,Codex 复核 P1)。
   if (strict && movesInFlight) throw new Error('A note is being moved')
+  const props = flushNoteViewProps()
+  if (props) await (strict ? props : props.catch(() => {}))
   await Promise.all([
     ...[...stores.values()].map((s) => strict ? s.getState().flushSave(true) : s.getState().flushSave().catch(() => {})),
     // unified(v4)实例的写盘管线不在 scope store 里,经登记处一起落盘(Codex P0:换库竞态)。
     flushUnifiedScopes(strict),
-    flushFileStores(strict),
+    flushFileStores(strict, opts?.retainOnlineDb),
   ])
 }
 
 /** 多维表(dbStore 500ms)与白板(drawingStore 800ms)的防抖写也不在 scope store 里。动文件之前不冲的话,
  *  计时器照旧烧到**旧路径**:db:write-cas 与白板写都是缺文件即新建 —— 挪走 / 改名留下幽灵文件、删除把
  *  回收站里的文件建回来(2026-09-16)。之后攥着旧路径的条目由两个 store 各自订阅路径广播改指 / 标缺失。 */
-async function flushFileStores(strict = false): Promise<void> {
+async function flushFileStores(strict = false, retainOnlineDb = false): Promise<void> {
   // 动态 import:两个 store 反向静态 import 本模块
   const [{ useDbStore }, { useDrawStore }] = await Promise.all([import('./dbStore'), import('./drawingStore')])
   const settle = (p: Promise<void>): Promise<void> => (strict ? p : p.catch(() => {}))
-  await Promise.all([settle(useDbStore.getState().flushAll(strict)), settle(useDrawStore.getState().flushAll(strict))])
+  const db = useDbStore.getState()
+  await Promise.all([settle(retainOnlineDb ? db.flushAll(strict, true) : db.flushAll(strict)), settle(useDrawStore.getState().flushAll(strict))])
 }
 
 /** 挪动 / 改名的 IPC 在途时按住开着 path(kind='prefix' 含子树)的编辑器:v4 实例(holdUnifiedPath)与 v3 面板
@@ -2241,7 +2309,7 @@ export function clearScopeNotePaths(path: string, kind: 'file' | 'prefix'): void
 let restoreGen = 0
 export function invalidateVaultRestore(): void {
   restoreGen++
-  for (const s of stores.values()) s.setState({ vaultRestoreFailed: false })
+  for (const s of stores.values()) s.setState({ vaultRestoreFailed: false, vaultRestoreError: null })
 }
 
 /** 有没有哪个面板开着(或正在打开)一篇笔记。 */

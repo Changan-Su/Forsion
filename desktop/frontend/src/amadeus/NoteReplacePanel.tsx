@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { ChevronLeft, Replace, Search } from 'lucide-react'
 import { useWorkspace } from '@lcl/engine'
@@ -59,7 +60,7 @@ export function NoteReplacePanel({ root, initialQuery, inline, onClose, innerBac
 }) {
   const { t } = useI18n()
   const [query, setQuery] = useState(initialQuery)
-  const remote = usePageStore(s => s.vaultSide === 'cloud') || root.startsWith('cloud://')
+  const remote = usePageStore(s => vaultKindOf(s) !== 'local') || root.startsWith('cloud://')
   const [requested, setRequested] = useState('')
   const search = remote ? requested : query
   const [replacement, setReplacement] = useState('')

@@ -22,6 +22,28 @@ beforeEach(() => {
 afterEach(() => { useApp.setState(initial, true); vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('confirmed stop and restart', () => {
+  it.each([true, false])('shows the final copy notice in the stopped bubble (persisted offsets=%s)', async withOffsets => {
+    const streamed = 'Edited the file.'
+    const tail = '\n\nUnsaved changes remain in the local working copy.'
+    useApp.setState({ messagesBySession: { s: [{ id: 'a', role: 'assistant', content: '', timestamp: 1, status: 'streaming' }] } })
+    event('token', { delta: streamed })
+    event('tool_call', { id: 'w1', name: 'write_file', arguments: '{}' })
+    event('tool_result', { id: 'w1', name: 'write_file', result: 'Saved locally.' })
+    let confirm!: (status: string) => void
+    service.stop.mockImplementation(() => new Promise(resolve => { confirm = resolve }))
+    const stopping = useApp.getState().stop('s')
+    event('error', {
+      aborted: true, content: streamed + tail,
+      ...(withOffsets ? { toolOffsets: [{ id: 'w1', offset: streamed.length }] } : {}),
+    })
+    confirm('aborted')
+    expect(await stopping).toBe(true)
+    expect(useApp.getState().messagesBySession.s[0]).toMatchObject({
+      status: 'stopped', content: streamed + tail,
+      segments: [{ t: 'text', text: streamed }, { t: 'tools', ids: ['w1'] }, { t: 'text', text: tail }],
+    })
+  })
+
   it('closes a partially generated tool at the steering boundary without claiming execution', () => {
     event('tool_stream', { id: 'partial-call', name: 'write_file', delta: '{"path":' })
     event('turn_boundary', { finalizedAssistantId: 'a', finalizedContent: 'partial work', userMessages: [{ id: 'q', content: 'why?' }], newAssistantId: 'next' })

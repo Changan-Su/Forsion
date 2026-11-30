@@ -42,15 +42,19 @@ async function startPreview(root) {
   const url = `http://localhost:${port}/`
   const index = fs.readFileSync(path.join(root, 'dist/index.html'), 'utf8')
   console.log(`vite preview → ${url}`)
-  // detached + 杀进程组:npx 只是壳,真正听端口的是它 fork 出来的 vite;只 kill npx 会留孤儿占着端口。
+  // Run the installed Vite CLI directly. Windows cannot spawn the npx command shim without a shell.
   // 输出留着:stdout 用来认「它报了在听」,stderr 起不来时要能说出原因。
   // (前端环境变量约定禁的是 **dev 脚本**带 --port,台架起预览不在其列。)
-  const child = spawn('npx', ['vite', 'preview', '--port', String(port), '--strictPort'], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const manifest = require.resolve('vite/package.json', { paths: [root] })
+  const vite = path.resolve(path.dirname(manifest), JSON.parse(fs.readFileSync(manifest, 'utf8')).bin.vite)
+  const child = spawn(process.execPath, [vite, 'preview', '--port', String(port), '--strictPort'],
+    { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true })
   let out = ''
   let err = ''
   let gone = null // 退出后是「code=1」/「signal=SIGTERM」(被信号杀掉时 code 是 null,不能拿它判有没有退)
   child.stdout.on('data', (d) => { out += String(d) })
   child.stderr.on('data', (d) => { err += String(d) })
+  child.on('error', (error) => { gone = error.message })
   child.on('exit', (code, signal) => { gone = signal ? `signal=${signal}` : `code=${code}` })
   const kill = () => { try { process.kill(-child.pid, 'SIGTERM') } catch { try { child.kill() } catch { /* 已退出 */ } } }
   // vite 把端口号加粗打出来(开着颜色时是 `:<ESC>[1m5173<ESC>[22m/`),先剥掉转义再找。

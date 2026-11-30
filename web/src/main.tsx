@@ -9,6 +9,7 @@ import { createCloudAmadeusBridge, setCloudNotify } from './amadeus/cloudBridge'
 import { installCloudCollab } from './amadeus/cloudCollab'
 import { openTargetWhenReady, takeOpenTarget } from './openTarget'
 import { showUnitBootError } from './unitBootError'
+import { installStaleBuildRecovery } from '@/staleBuild'
 import { unitProjectionRoute } from './unitProjectionRoute'
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 
@@ -24,6 +25,9 @@ const APP_ENTRIES = {
   desktop: () => import('@/main'),
 }
 function loadApp(uiMobile: boolean): Promise<unknown> { return APP_ENTRIES[uiMobile ? 'mobile' : 'desktop']() }
+
+// 部署换版后,旧标签页按需加载会 404:确认服务器已是新版就提示刷新(见 staleBuild.ts)
+installStaleBuildRecovery()
 
 async function bootstrap(): Promise<void> {
   const path = location.pathname
@@ -99,7 +103,7 @@ async function bootstrap(): Promise<void> {
     // used to leave the store on its local default: the mobile vault title exposed the internal vault id.
     // Load only after window.amadeus is ready (the module captures the bridge when it is evaluated).
     const { usePageStore } = await import('@/amadeus/store/pageStore')
-    usePageStore.setState({ vaultSide: 'cloud' })
+    usePageStore.setState({ vaultSurface: 'online' })
 
     // window.tangu / window.amadeus 就位后再加载启动模块。手机单列(lcl.uiMode=mobile,index.html
     // 内联脚本在模块求值前已写好键)装载 Mobile 壳(@mobile/mobileEntry,与移动 App 同源码 —— 显示

@@ -20,8 +20,9 @@ import { APPROVAL_OPEN_CHANNEL, type ApprovalOpenPayload } from '../shared/appro
 import { UI_APPEARANCE_CHANNEL, UI_LOCALE_CHANNEL } from '../shared/uiSync' // P1-KF
 import { PRODUCT } from './product'
 import { cloudPresent } from './cloudPresent'
-import './amadeus/preload' // Amadeus Space:暴露 window.amadeus(vault IPC 桥),副作用导入
+import './amadeus/preload' // Amadeus Space:暴露 window.amadeusLocal(vault IPC 桥;window.amadeus 由渲染层转发壳装),副作用导入
 import './remotesyncPreload' // 本地库远程同步:暴露 window.remoteSync,副作用导入
+import './syncRecordsPreload' // 同步记录:暴露 window.syncRecords,副作用导入
 
 /** market:installProgress 事件载荷(主进程 market:install 推送;字段见 marketInstall.ts 的 DownloadProgress)。 */
 type MarketInstallProgress = { id: string; phase: 'resolve' | 'download' | 'install'; attempt?: number; attempts?: number; host?: string; received?: number; total?: number | null }
@@ -337,7 +338,7 @@ const api = {
     return () => ipcRenderer.removeListener('auth:device', listener)
   },
   /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源都会触发)→ 刷新账号卡/重连。 */
-  onAuthChanged: (cb: (info: { loggedIn: boolean }) => void): (() => void) => {
+  onAuthChanged: (cb: (info: { loggedIn: boolean; committed?: boolean }) => void): (() => void) => {
     const listener = (_e: unknown, info: { loggedIn: boolean }): void => cb(info)
     ipcRenderer.on('auth:changed', listener)
     return () => ipcRenderer.removeListener('auth:changed', listener)
@@ -527,6 +528,9 @@ const api = {
     ipcRenderer.invoke('window:setMaterial', input),
   setTabTitleBar: (input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }> =>
     ipcRenderer.invoke('window:setTabTitleBar', input),
+  /** macOS:把红绿灯中心摆到本窗顶条的中线(视口 px);end = 第三颗灯右缘(视口 px),给标签行让位用。 */
+  setTrafficLights: (input: { centerY: number }): Promise<{ ok: boolean; end?: number }> =>
+    ipcRenderer.invoke('window:setTrafficLights', input),
   onTabTitleBarFullscreen: (cb: (fullscreen: boolean) => void): (() => void) => {
     const listener = (_e: unknown, fullscreen: boolean): void => cb(fullscreen)
     ipcRenderer.on('window:tabTitleBarFullscreen', listener)
@@ -637,6 +641,15 @@ const api = {
   appDockAttach: (target: import('../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('appDock:attach', target),
   appDockDetach: (): Promise<void> => ipcRenderer.invoke('appDock:detach'),
   /** 内置浏览器点选元素(契约见 shared/browserPick.ts):guestId = <webview>.getWebContentsId()。start 在点下 / 取消时兑现。 */
+  browserControl: {
+    onChange: (cb: (event: import('../shared/browserControl').BrowserControlEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: import('../shared/browserControl').BrowserControlEvent): void => cb(event)
+      ipcRenderer.on('browserControl:change', listener)
+      return () => { ipcRenderer.removeListener('browserControl:change', listener) }
+    },
+    attach: (id: string, guestId: number): Promise<boolean> => ipcRenderer.invoke('browserControl:attach', id, guestId),
+    resume: (id: string): Promise<boolean> => ipcRenderer.invoke('browserControl:resume', id),
+  },
   browserPick: {
     start: (guestId: number): Promise<import('../shared/browserPick').PickResponse> => ipcRenderer.invoke('browserPick:start', guestId),
     control: (guestId: number, action: 'cancel' | 'parent'): Promise<boolean> => ipcRenderer.invoke('browserPick:control', guestId, action),
@@ -863,6 +876,13 @@ const api = {
     typeof channel === 'string' && cloudPresent().has(channel)
       ? ipcRenderer.invoke(channel, ...args)
       : Promise.reject(new Error(`not a Forsion Extend channel: ${String(channel)}`)),
+  /** 在线库代发通道的推送(Extend 主进程半身 e.sender.send 'cloudvault:event',订阅经 cloudInvoke('cloudvault:events:open') 开)。
+   *  原样转发、不解析不过滤;Extend 没注册完整的代发通道就没有这个键。 */
+  onCloudVaultEvent: (cb: (push: import('../shared/cloudVaultEvents').CloudVaultPush) => void): (() => void) => {
+    const listener = (_e: unknown, push: import('../shared/cloudVaultEvents').CloudVaultPush): void => cb(push)
+    ipcRenderer.on('cloudvault:event', listener)
+    return () => { ipcRenderer.removeListener('cloudvault:event', listener) }
+  },
   /** 帮助改进 Forsion(2.13.8 起):渲染层的崩溃 / 功能使用 / 长任务计数报给主进程,主进程整形后经 CloudHost.telemetry 转给 Extend。
    *  v2(契约 §9)加了插件安装 / 前置 / 生命周期 / 激活、首启引导、上手提示、计数(count)、命令(command)、设置改动(setting)。
    *  只进不出、没有读接口。键在不在 = Extend 有没有注册 telemetry:get(见下方 CLOUD_KEYS):没有 Extend 遥测就没人收,
@@ -986,6 +1006,10 @@ const CLOUD_KEYS: Record<string, string> = {
   telemetryReport: 'telemetry:get',
 }
 for (const [k, channel] of Object.entries(CLOUD_KEYS)) if (!cloudPresent().has(channel)) delete (api as Record<string, unknown>)[k]
+// This listener is also the renderer's capability probe. A partial registration cannot open a vault.
+if (!['fetch', 'upload', 'asset-url', 'events:open', 'events:close'].every((suffix) => cloudPresent().has(`cloudvault:${suffix}`))) {
+  delete (api as Record<string, unknown>).onCloudVaultEvent
+}
 if (!cloudPresent().size) delete (api as Record<string, unknown>).cloudInvoke
 
 // 角色(electron/hostRole.ts):不是这台电脑的主人(插件沙箱 / 文件夹 Unit)→ 没有 Clip 安装(Clip 连默认那台);

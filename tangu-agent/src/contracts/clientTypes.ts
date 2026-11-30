@@ -456,6 +456,8 @@ export interface AgentConfig {
   /** 额外工作文件夹(host-only,绝对路径):并入引擎可写根 + 写进系统提示,免逐次「越界写」审批。
    *  cwd 仍是默认目录 —— 相对路径只相对 cwd 解析,这些一律绝对路径引用。引擎侧封顶 8 个。 */
   extraRoots?: string[]
+  /** Explicit provenance for roots appended by the host's Amadeus workspace helper. */
+  amadeusExtraRoots?: string[]
   approvalMode?: 'readonly' | 'auto-edit' | 'full-auto' | 'custom'
   /** 团队成员会话的团队段(引擎 teamRuns 写,桌面只读):有 teamSessionId 的 host 会话,审批闸只听那个团队会话此刻的档
    *  (tangu-agent agentLoop.approvalModeSessionId),本会话自己的 approvalMode 不算数。 */
@@ -873,6 +875,10 @@ export interface SkillInfo {
   readOnly?: boolean
   sourcePluginId?: string
   sourceProviderId?: string
+  /** 来自当前项目的技能目录(.claude/.agents/.tangu/skills;GET /agent/skills?sessionId=|projectPath= 才会有)。 */
+  project?: boolean
+  /** 桌面专用:钉选这个项目技能时所在的项目作用域(useScopedSkills.skillPinScope);换了项目就清掉这枚芯片。全局技能没有。 */
+  pinScope?: string
   /** agent=Agent 用 manage_skill 自建(SKILL.md frontmatter origin);「自建」徽标只认它,不认 category(agent 桶里混着包内置专属技能)。 */
   origin?: 'agent' | null
   /** 随包内置(含家目录里没被改过的镜像;用户改过的副本不算)。Agent 详情据此把内置技能收进折叠组;分类各写各的,不能当判据。 */

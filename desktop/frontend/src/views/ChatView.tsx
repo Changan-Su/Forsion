@@ -78,7 +78,8 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { homeTarget, useComposerRef } from '../services/engine/targets'
+import { focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 import './chat2/chat2.css'
@@ -93,6 +94,10 @@ import { useChatWaitDetailsEnabled } from '../chatWaitDetails'
 import { QuotaAdvisoryBanner } from '../components/QuotaAdvisoryBanner'
 import { TargetHealthNotice, useComposerReady, useTargetComposerPlaceholder } from '../components/TargetHealthNotice'
 import { agentName, agentNames } from '../agentName'
+import { ProfileCard, type ProfileCardOpen } from './chat2/ProfileCard'
+import { speakerOf } from './chat2/profileCardModel'
+import { mentionAgentIn } from './chat2/mentionAgent'
+import type { ProfileOpener } from './chat2/EditorialMessage'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { tanguCount } from '../tangu/telemetry'
 
@@ -407,6 +412,20 @@ export function ChatView({ leaf, params }: ViewProps) {
           cwd: cloud ? undefined : (s.newChatWs?.path || landingRoot || undefined),
         }, preset) as AgentConfig)
       })(), sessionElsewhere ? null : amadeusRoot) // 别的电脑上的会话 / 草稿:这台电脑的笔记库不并进它的工作范围
+  // `/` 技能选择器:本地项目再叠上那个项目的技能(.claude/skills 等),按会话 / 落点单独拉,不写回全局 skillsList。
+  // 已有会话按 sessionId;空白新对话(与主页共用同一份新对话草稿)按这条消息真会落的目录(mvCfg.cwd;云端 / chat 预设为空)。
+  const blankProject = !activeId && mvCfg.execMode === 'host' ? (mvCfg.cwd || null) : null
+  const focusNow = useEngineFocus((f) => f.ref)
+  const skillTarget = useMemo(
+    () => (activeId ? (activeSession?.project_path ? targetForSession(activeId) : null) : blankProject ? focusTarget() : null),
+    [activeId, activeSession?.project_path, blankProject, focusNow],
+  )
+  const skillListScope = activeId
+    ? (skillTarget ? { sessionId: activeId, projectPath: activeSession?.project_path || undefined } : null)
+    : (blankProject ? { projectPath: blankProject } : null)
+  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillListScope, s.skillsList)
+  // 钉选芯片的项目作用域:已有会话还没加载出来 = undefined(不知道),芯片一枚不动
+  const skillScope = activeId ? (activeSession ? skillPinScope(activeSession.project_path) : undefined) : skillPinScope(blankProject)
   // 团队成员会话(子聊天里直接追问):审批闸只听团队会话此刻的档(引擎 agentLoop.approvalModeSessionId),
   // 成员会话自己的存值不算数 → 药丸显示团队档、改也改团队会话(与团队主区药丸同一条写路径)。
   // 成员身份同引擎按父链接核实:父会话 id 由 ChildChatPanel 的 Team Desk 成员行给,须等于配置里的 teamMember ——
@@ -452,6 +471,25 @@ export function ChatView({ leaf, params }: ViewProps) {
   const userAvatar = s.authInfo?.avatar || undefined
   // 语音消息:该会话 agent 是否开启(voice-message 插件设置驱动);渲染语音条还需配了朗读 TTS 模型。
   const voiceOn = chatAgentSlug ? !!s.voiceOnByAgent[chatAgentSlug] : false
+
+  // 头像资料卡(方案 B,docs/ToBeImproved/聊天头像资料卡方案_2026-11-27):点消息的头像 / 名字条开。
+  // 回调要稳定(EditorialMessage 是 memo 的):发言人上下文放 ref,开卡时现读;只给开着卡的那条传 profileOpen。
+  const [profile, setProfile] = useState<(ProfileCardOpen & { msgId: string }) | null>(null)
+  const speakerCtx = useRef({ agentDefs: s.agentDefs, groupTempAgents: mvCfg.groupTempAgents, engineId: curEngineId || undefined, engineName: chatAgentName, chatAgentSlug })
+  speakerCtx.current = { agentDefs: s.agentDefs, groupTempAgents: mvCfg.groupTempAgents, engineId: curEngineId || undefined, engineName: chatAgentName, chatAgentSlug }
+  const openProfile = useCallback<ProfileOpener>((m, anchor, from) => {
+    setProfile((p) => (p && p.anchor === anchor ? null : { msgId: m.id, anchor, from, subject: m.role === 'user' ? { kind: 'user' } : speakerOf(m, speakerCtx.current) }))
+  }, [])
+  useEffect(() => { setProfile(null) }, [activeId])
+  // 「@ 它」只给这张输入卡能 @ 到的:私聊里 @ 的是项目;群聊只认成员;普通会话不 @ 自己、不 @ 停用的
+  const groupMembers = mvCfg.groupChat && (mvCfg.groupAgents?.length || 0) >= 2 ? [...(mvCfg.groupAgents || []), ...(mvCfg.groupTempAgents || []).map((a) => a.slug)] : null
+  const canMention = (slug: string): boolean => {
+    if (params.readOnly || mvCfg.soloAgentSlug || mvCfg.soloEngineId) return false
+    if (groupMembers) return groupMembers.includes(slug)
+    const def = s.agentDefs.find((a) => a.slug === slug)
+    return !!def && !def.disabled && slug !== chatAgentSlug
+  }
+  const profileSlug = profile && (profile.subject.kind === 'agent' ? profile.subject.slug : profile.subject.kind === 'temp' ? profile.subject.def.slug : null)
 
   useEffect(() => { useApp.getState().ensureEngineCaps(curEngineId || undefined) }, [curEngineId])
   // 跑在外部引擎上的 Agent(定义里的 engine,11-14):身份照旧是这个 Agent(名字、头像、记忆),输入框按引擎那一套(引擎的模型、
@@ -897,6 +935,8 @@ export function ChatView({ leaf, params }: ViewProps) {
           puts it afterwards), the input alone otherwise: an empty chat's mark is centred, not bottom-anchored.
           Markers only; nothing reads them elsewhere. */}
       <div ref={chatColRef} className="t2-chat-col" data-kb-rise={anyShown ? 'end' : undefined}>
+        {profile && <ProfileCard key={profile.msgId + profile.from} open={profile} onClose={() => setProfile(null)}
+          onMention={profileSlug && canMention(profileSlug) ? (slug) => mentionAgentIn(chatColRef.current, slug) : undefined} />}
       {/* 头行只盖这一列(右栏卡片不动、不放会话标题);画布模式下它浮在舞台上面 */}
       {!params.miniSurface && <ViewHead leafId={leaf.id} testId="chat-canvas-seg" />}
       {/* Human Desk 的东西拿到了主区时,摘要栏卡片栈不在场(右栏、窄过 760、画布)→ 卡在对话顶上;栏在场时 CSS 让掉它 */}
@@ -946,6 +986,8 @@ export function ChatView({ leaf, params }: ViewProps) {
                       return curEngineId ? undefined : chatAgentAvatar
                     })()}
                     agentNameFallback={chatAgentName}
+                    onProfile={openProfile}
+                    profileOpen={profile?.msgId === m.id ? profile.from : undefined}
                     onBringBack={m.id === bringBackMsgId ? bringBack : undefined}
                     userName={userName}
                     userAvatar={userAvatar}
@@ -1175,7 +1217,9 @@ export function ChatView({ leaf, params }: ViewProps) {
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }
           }}
-          skills={s.skillsList}
+          skills={composerSkills}
+          onSkillsWanted={refreshComposerSkills}
+          skillScope={skillScope}
           agents={s.agentDefs}
           // 拍板 ⑪:对话中可切 Agent,入口先放模式切换菜单;群聊态 / 私聊(钉死)/ 引擎会话不给。
           onAgentSwitch={!params.childSurface && activeId && hasMessages && !mvCfg.groupChat && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.teamSlug && !mvCfg.engineId ? (slug) => s.selectSessionAgent(slug, activeId) : undefined}

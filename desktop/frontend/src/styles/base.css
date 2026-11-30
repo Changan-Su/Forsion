@@ -75,6 +75,7 @@
      带内「从谁里面开就盖在谁上」(挂进对方的容器),其余后开的在上 —— 不靠比数字。值照搬今天实际的次序,只是起了名字;
      新代码只用 token,写死的数字由 check:zindex 棘轮挡住。 */
   --z-view-float: 20;    /* 视图纸面里的浮层:悬浮目录、View 作用域浮层 */
+  --z-mobile-sheet: 60;  /* 手机智库、互联设备抽屉，盖住单栏导航及侧栏 */
   --z-space-float: 100;  /* Shell 封箱里:Dockview 分隔条(99)之上、分隔条刻度(200)之下 */
   --z-window-float: 90;  /* body 一层的浮层与吐司;提示框 95、菜单 100 在它之上 */
   --z-menu: 100;         /* 菜单、弹出、划线条、右上通知 */
@@ -625,6 +626,9 @@ a:hover { color: var(--accent-ink); }
 /* 这一栏自己的盒子(.newchat-projectbar / -inner)写在 views/chat2/chat2.css,和它的两个断点放在一起 —— 留在这里的话断点压不住它(本文件排在 chat2.css 之后)。 */
 .project-selector { position: relative; display: inline-flex; min-width: 0; max-width: 100%; }
 .project-selector.is-open { flex-shrink: 0; }
+/* 外层的 .is-open 跟菜单挂载走(含倒放那段),胶囊自己的 .is-open 收起一开始就摘:倒放时胶囊在外层里缩,外层仍占着撑开宽度,
+   窄栏里两颗芯片不会在倒放途中挤回同一行、菜单不跟着横跳(同模式胶囊外层的做法);收完才放。min-width:设备胶囊带状态时可能比菜单宽 */
+.project-selector.is-open { min-width: min(var(--menu-select-width), calc(100vw - 32px)); }
 /* 与模型选择器同一门语：无轮廓线的中性 pill，展开后连续过渡到选择菜单宽度。 */
 .composer-chip.project-pill {
   display: inline-flex;
@@ -644,8 +648,6 @@ a:hover { color: var(--accent-ink); }
 }
 .composer-chip.project-pill:hover { background: var(--overlay-medium); }
 .composer-chip.project-pill.is-open {
-  display: grid;
-  grid-template-columns: 16px minmax(0, 1fr) 16px;
   width: min(var(--menu-select-width), calc(100vw - 32px));
   background: var(--overlay-medium);
 }
@@ -653,7 +655,30 @@ a:hover { color: var(--accent-ink); }
 /* 编码工作室的新对话:项目固定,只显示不可点的那枚(ChatView 的 data-studio-project),图标与字照样隔开。 */
 .project-pill[data-studio-project] { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
 .project-pill-name { min-width: 0; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-pill.is-open .project-pill-name { width: 100%; max-width: none; text-align: center; }
+
+/* ── 胶囊开合的公共几何(2026-11-27,用户:「所有胶囊一个动画组件的升级,不是单独的」)───────────────────────────
+   所有从按钮里流出菜单的胶囊(useCapsuleDroplet:模式、模型(带图标)、项目、设备、Agent 芯片)挂 .capsule-pill,状态类一律
+   用钩子给的 pillClass()(is-open 在收起一开始就摘、收起期间 is-retracting)。收起 / 展开都是同一个三列网格
+   (图标 / 字 / 箭头,两侧列至少 13px),开合之间只有宽度在变,字始终在中列里居中 —— 原来各胶囊 .is-open 才换网格,
+   项目 / 设备胶囊的 .is-open 还跟着菜单挂载走:胶囊等菜单收完才缩,字在最后一帧从正中跳回左边。
+   宽度跟液滴同一只表:展开 --cap-open、倒放 --cap-close、点了一行 / 换胶囊走菜单退场那一对。
+   各胶囊自己只写撑开后的宽度、底色和字的上限;字的 max-width 开合不变(撑开时放成 none,收起第一帧长名字会一跳)。
+   放在 .composer-chip.project-pill 之后:同特异性,display / transition 要压过它(§7.2)。仪器 e2e:chatbox-droplet(芯片也量字位移)。 */
+:is(.t2c-pill, .composer-chip).capsule-pill {
+  display: grid;
+  grid-template-columns: minmax(13px, auto) minmax(0, 1fr) minmax(13px, auto);
+  min-width: 0;
+  width: fit-content;
+  interpolate-size: allow-keywords;
+  --pill-size-motion: var(--menu-exit-duration) var(--ease-exit);
+  transition: background var(--duration-fast, 0.15s), width var(--pill-size-motion);
+}
+:is(.t2c-pill, .composer-chip).capsule-pill.is-open { --pill-size-motion: var(--cap-open, var(--menu-enter-duration) var(--menu-enter-ease)); }
+:is(.t2c-pill, .composer-chip).capsule-pill.is-retracting { --pill-size-motion: var(--cap-close, var(--menu-exit-duration) var(--ease-exit)); }
+.capsule-pill > * { justify-self: center; }
+@media (prefers-reduced-motion: reduce) {
+  :is(.t2c-pill, .composer-chip).capsule-pill, :is(.t2c-pill, .composer-chip).capsule-pill:is(.is-open, .is-retracting) { transition: background var(--duration-fast, 0.15s); }
+}
 /* 额外文件夹:项目胶囊后面的「添加文件夹」和加进来的那几枚(components/ExtraFolders.tsx)。外形就是项目胶囊;
    已加的那枚本身不可点(只有里面的 × 可点),所以悬停不变色。只有图标的「添加」拉到与同行胶囊等高。 */
 .composer-chip.project-pill.extra-folder { padding-right: 4px; cursor: default; }
@@ -1625,7 +1650,6 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   .tool-row-head:hover .tool-row-chev, .tool-row-head:focus-visible .tool-row-chev, .tool-row-head[aria-expanded='true'] .tool-row-chev { opacity: 1; }
 }
 .tool-row .tool-card-body { margin: 2px 0 6px 28px; padding: 6px 10px 8px; background: var(--tool-bg); border-radius: var(--radius-sm); }
-.tool-row--think .t2-think-body { margin: 0 0 6px 28px; white-space: pre-wrap; }
 /* 正在进行的那一步:三个小点依次亮起 */
 .proc-dots { display: inline-flex; align-items: center; gap: 2px; }
 .proc-dots i { width: 3px; height: 3px; border-radius: 50%; background: var(--accent-ink); opacity: .25; animation: proc-dot 1.2s ease-in-out infinite; }
@@ -1633,6 +1657,48 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 .proc-dots i:nth-child(3) { animation-delay: .32s; }
 @keyframes proc-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .proc-dots i { animation: none; opacity: .7; } }
+/* 过程分段(11-28 用户选 B,方案页 docs/ToBeImproved/Chat过程展示方案_2026-11-28/):一组调用按类切成几行,行首类别图标;
+   段间 2px(段之间不该像正文段落那样隔开)。展开箭头挪到行尾,悬停 / 键盘焦点 / 已展开才露,触屏常显。 */
+.tool-proc { display: flex; flex-direction: column; gap: 2px; }
+.tool-seg-chev { flex-shrink: 0; color: var(--text-faint); }
+@media (hover: hover) {
+  .tool-seg-chev { opacity: 0; transition: opacity var(--duration-fast); }
+  .tool-group-head:hover .tool-seg-chev, .tool-group-head:focus-visible .tool-seg-chev, .tool-group-head[aria-expanded='true'] .tool-seg-chev { opacity: 1; }
+}
+/* 段下的证据:缩略图从附件磁贴派生(圆角 sm、1px 线、左上裁切),文件芯片只垫底不描边;左边和段名文字对齐(图标 13 + 间距 6) */
+.tool-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 19px; margin: 2px 0 6px; }
+.tool-thumb {
+  flex: none; display: inline-grid; place-items: center; width: 112px; height: 70px; padding: 0; overflow: hidden;
+  border-radius: var(--radius-sm); border: var(--border-width) solid var(--border); background: var(--overlay-light);
+  color: var(--text-faint); font: 400 var(--ui-font-meta)/1 var(--font-ui); cursor: zoom-in;
+}
+.tool-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: left top; }
+.tool-thumb--more { cursor: pointer; }
+.tool-thumb--more:hover { color: var(--text); background: var(--overlay-medium); }
+.tool-thumb--wait { cursor: default; }
+@container (max-width: 520px) { .tool-thumb { width: 88px; height: 55px; } }
+.tool-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 8px; border: 0;
+  border-radius: var(--radius-sm); background: var(--overlay-subtle); color: var(--text-muted);
+  font: 400 var(--ui-font-meta)/1 var(--font-mono); white-space: nowrap;
+}
+button.tool-chip { cursor: pointer; }
+button.tool-chip:hover { background: var(--overlay-medium); }
+.tool-chip svg { flex-shrink: 0; color: var(--text-faint); }
+.tool-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--accent-ink); }
+.tool-chip .add { color: var(--green); }
+.tool-chip .del { color: var(--danger); }
+/* 命令输出的尾巴:和展开后的结果框同一块底;失败的挂在段下,红字只标报错那几行 */
+.tool-tail {
+  margin: 2px 0 6px 19px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--tool-bg);
+  color: var(--text-muted); font: 400 var(--ui-font-caption)/1.55 var(--font-mono);
+  white-space: pre; overflow: hidden; text-overflow: ellipsis;
+}
+.tool-tail > div { overflow: hidden; text-overflow: ellipsis; }
+.tool-tail .bad { color: var(--danger); }
+.tool-tail-label { color: var(--text-faint); }
+.tool-row .tool-tail { margin-left: 28px; }
+.tool-think-body { margin: 2px 0 6px 19px; white-space: pre-wrap; }
 
 /* Chat View 运行态:只有一束窄光从左到右完整扫出，末段停顿后再开始。
  * 背景不重复，避免同一段文字同时出现多道光；文字仍留在 DOM 中供读屏读取。 */
@@ -2115,7 +2181,6 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 /* 带图标的模型胶囊收起态也是三列 grid(同 composer2.css .mode-pill-btn 的注释,2026-11-26):开合只动宽度,字不跳。
    不带图标的(笔记插件里的模型选择,icon={null})照旧 inline-flex;窄 Chat View(data-compact)那条更具体,仍是 flex。 */
 /* 两侧列至少 13px:图标 13 / 箭头 10 也等宽,撑开后字精确居中(model-menu.check 钉 0.6px);字的 max-width 开合不变 */
-.composer-chip.model-pill-btn.has-icon { display: grid; grid-template-columns: minmax(13px, auto) minmax(0, 1fr) minmax(13px, auto); }
 .composer-chip.model-pill-btn {
   min-width: 0;
   interpolate-size: allow-keywords;
@@ -2124,7 +2189,9 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   transition: background var(--duration-fast), width var(--pill-size-motion);
 }
 /* 不带图标的那种照旧只在撑开时换三列(带图标的在基础规则里就是 grid,列宽不随开合变,收起时字不跳) */
-.composer-chip.model-pill-btn.is-open:not(.has-icon) { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px; }
+/* 不带图标的那种(icon={null}):公共类的两列版 —— 字 / 箭头,开合列宽不变。原来撑开才换 16|1fr|16 三列,
+   两个子项落进前两列(字进 16px 首列),收起第一帧又换回 flex,字和箭头一起重排。撑开后字在箭头左边那段里居中(偏中 ~9px) */
+.composer-chip.model-pill-btn.capsule-pill:not(.has-icon) { grid-template-columns: minmax(0, 1fr) minmax(13px, auto); }
 .composer-chip.model-pill-btn.is-open {
   width: var(--menu-select-width);
   background: var(--overlay-medium, rgba(127, 127, 127, 0.18));
@@ -2137,9 +2204,9 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   background: color-mix(in srgb, #8b5cf6 12%, var(--overlay-light, rgba(127, 127, 127, 0.1)));
 }
 .model-pill-wrap.is-open { flex-shrink: 0; }
-.model-pill-btn.is-open:not(.has-icon) > svg { justify-self: center; }
-.model-pill-btn.has-icon > :is(svg, .pill-marquee, .pill-ultra-label) { justify-self: center; }
-.model-pill-btn.is-open:not(.has-icon) .pill-marquee { width: 100%; max-width: none; text-align: center; }
+/* 带图标的那颗挂 .capsule-pill(公共几何,见项目胶囊那段):绝对定位的流光 / 角锁不参与居中 */
+.model-pill-btn.capsule-pill > :is(.pill-ultra-streaks, .model-pill-corner-lock) { justify-self: auto; }
+/* 不带图标的:字的上限开合不变(撑开时放成 none,收起第一帧长名字的盒子缩回去,字起点一跳) */
 /* ⚠️ 子面板绝对定位到菜单**外面**,故此变体必须 overflow:visible —— 通用 .composer-menu 的
    overflow-y:auto 会把它整块裁掉(表现为「点了行没反应」)。 */
 .composer-menu--model { right: 0; width: var(--menu-select-width); min-width: 0; max-width: none; max-height: none; overflow: visible; }
@@ -2380,7 +2447,7 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 .pill-ultra-streaks i:nth-child(4) { --pill-streak: rgba(255, 122, 69, 0.75); top: 75%; animation-duration: 1.7s; animation-delay: -1.25s; }
 :root[data-mode='dark'] .pill-ultra-streaks i { --pill-streak: rgba(255, 255, 255, 0.85); }
 .pill-ultra-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.model-pill-btn.is-open:not(.has-icon) .pill-ultra-label { justify-content: center; width: 100%; }
+.model-pill-btn.capsule-pill:not(.has-icon) .pill-ultra-label { justify-content: center; }
 /* 展开态通用规则会把 .pill-marquee 撑满整行(居中单行文案用);Ultra 这里名字 + 标签要作为一组居中,名字不许撑开 */
 .model-pill-btn.is-open .pill-ultra-label .pill-marquee { width: auto; min-width: 0; }
 /* 柔光上叠渐变字会糊:「Ultra」用加粗的紫色实色;暗色换浅紫(深紫压在深灰上对比度不够) */
@@ -4907,15 +4974,15 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-dim { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 /* 菜单里的分组小标题(「切换账号」):灰色小字,不带分隔线,别长得像可点的行(W-01) */
 .account-pop .ap-sec { padding: 6px 9px 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
-/* 账号面板上半的 Unit 段(AccountUnitSection,只在真桌面主窗):面板加宽到 320;整张限高 = --ap-max
-   (头像上沿往上到窗口顶留 8px,已按 body zoom 折成局部 px,AccountCard 写在浮层上),
+/* 账号面板上半的 Unit 段(AccountUnitSection,只在真桌面主窗):面板加宽到 320;整张限高 = OverlayAt(boundary)写在浮层上的
+   内联 max-height(锚点上下两侧里空间大的那侧,留 8px,已按 zoom 折成局部 px)。浮层是一列 flex:.ap-body 跟着缩进那个上限,
    多出来的只滚 Unit 列表,账号项不动。行从 .ap-item 派生,不另起一套。 */
-.account-pop.account-pop--units { width: 320px; }
+.account-pop.account-pop--units { width: 320px; display: flex; flex-direction: column; }
 .account-pop--units > .ap-body {
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(var(--ap-max, 100vh) - 2 * var(--menu-shell-padding) - 2 * var(--border-width));
   overflow-y: auto; /* 最后一道:连 Unit 列表压到 0 都放不下时整张滚,不出窗口 */
 }
 .account-pop--units > .ap-body > * { flex: none; }
