@@ -151,6 +151,9 @@ const api = {
   /** 截当前窗口的一块视口矩形(Agent Desk 截屏);返回 data:image/png;base64,… ,失败 null。 */
   captureRect: (rect: { x: number; y: number; width: number; height: number }): Promise<string | null> =>
     ipcRenderer.invoke('ui:captureRect', rect),
+  /** 插件出图 / 录屏(ctx.ui.capture / record):视口矩形 → 原生像素 PNG 或 BGRA 位图。归属在渲染层判。 */
+  captureRegion: (req: import('../shared/pluginCapture').CaptureRegionRequest): Promise<import('../shared/pluginCapture').CaptureRegionReply> =>
+    ipcRenderer.invoke('ui:captureRegion', req),
   onInboxOpen: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
     ipcRenderer.on('inbox:open', listener)
@@ -358,6 +361,8 @@ const api = {
   pickDirectory: (opts?: { purpose?: 'project' }): Promise<string | null> => ipcRenderer.invoke('dialog:pickDirectory', opts),
   /** Chat Box 添加文件或文件夹；取消返回空数组。 */
   pickPaths: (): Promise<Array<{ path: string; isDirectory: boolean }>> => ipcRenderer.invoke('dialog:pickPaths'),
+  // 插件 ctx.app.pickFolder:只弹框回路径,不登记项目根(与 pickDirectory 分开的一条)
+  pickFolder: (opts?: { title?: string; defaultPath?: string }): Promise<string | null> => ipcRenderer.invoke('dialog:pickFolder', opts),
   /** 另存为文本文件(导出日志等);取消返回 { ok:false }。 */
   saveTextFile: (defaultName: string, content: string): Promise<{ ok: boolean; path: string | null }> =>
     ipcRenderer.invoke('dialog:saveTextFile', defaultName, content),

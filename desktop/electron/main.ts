@@ -7,6 +7,7 @@ import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { voiceInputCloudUrl } from '../shared/voiceInputStream'
 import { registerDictation } from './dictation'
 import { installAmbientPalette } from './ambientPalette'
+import { installPluginCapture } from './pluginCapture'
 import { unitConfigFace } from './unitConfigFace'
 import { registerStartupAppearance } from './startupAppearance'
 import { MCP_NAME_RESERVED, newReservedMcpNames } from '../shared/mcpNames'
@@ -81,6 +82,7 @@ import { fetchWebsiteReleases } from './websiteReleases'
 import { createIdleInstall, createRestartGuard, createShutdownLock, readRestartActivity, requestEngineHold } from './restartGuard'
 import { createTray, MINI_ACCELERATOR, mergeTrayReports, refreshTrayMenu, sanitizeTraySessions, setTrayIndicator, setTraySessions, traySessions, trayLang } from './tray'
 import { initMainLocale, mainLocale, mt, mtFor } from './mainI18n'
+import { pickPluginFolder } from './pluginFolderPicker'
 import { createQuitGuards } from './quitGuard'
 import { closeDialogOptions, closeDialogPick, storedCloseAction, type CloseAction } from './closeAction'
 import { createContentFlush } from './contentSyncFlush'
@@ -4510,6 +4512,8 @@ app.whenReady().then(async () => {
   // 用 webContents.capturePage 而不是 html2canvas 那类 DOM 复刻——webview / canvas / 原生视图
   // 都能抓到,复刻方案对这些一律是空白。矩形按 DIP,与 getBoundingClientRect 的视口坐标同系。
   installAmbientPalette(isTrustedSender)
+  // 插件出图 / 录屏(ctx.ui.capture / record):原生像素、不压尺寸、只认可信顶层窗口;下面 Desk 那条原样不动
+  installPluginCapture(isTrustedSender)
   ipcMain.handle('ui:captureRect', async (e, rect: { x: number; y: number; width: number; height: number }) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (!win || win.isDestroyed()) return null
@@ -4543,6 +4547,13 @@ app.whenReady().then(async () => {
     // (unitLocalRoots.ts)。技能导入 / 同步目录 / 额外可写根等别的用途不登记 —— 选了个目录不等于同意设备页浏览它(Codex r3 #2)。
     await registerPickedDirectory(localProjectRegistry(), r.filePaths[0], opts).catch((e) => console.error('[unit] 登记本机项目根失败:', e))
     return r.filePaths[0]
+  })
+  // 插件的 ctx.app.pickFolder(2026-11-27+,pluginFolderPicker.ts):只弹框回路径,不登记项目根、不授予任何权限。
+  // ⚠️ 别并进 dialog:pickDirectory —— 那条带登记副作用,插件的选项也只认 title / defaultPath。
+  ipcMain.handle('dialog:pickFolder', async (e, opts?: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('untrusted sender') // webview 访客页 / 子 frame 不能弹系统框
+    const win = BrowserWindow.fromWebContents(e.sender) ?? BrowserWindow.getFocusedWindow() ?? mainWindow
+    return pickPluginFolder((o) => (win && !win.isDestroyed() ? dialog.showOpenDialog(win, o) : dialog.showOpenDialog(o)), opts, mt('main.dialog.pickFolder'))
   })
 
   // Chat Box「添加文件或文件夹」：一个系统面板允许多选文件 / 目录，并把类型一并回给 renderer。
