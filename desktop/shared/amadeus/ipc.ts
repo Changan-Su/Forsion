@@ -17,6 +17,8 @@ export const IPC = {
   createVault: 'vaults:create',
   forgetVault: 'vaults:forget',
   revealVault: 'vaults:reveal',
+  // 插件 ctx.app.vaults(2026-11-27+):含当前开着的云端镜像库;配置读失败 reject。不走 vault 面派发表(设备页拿不到)
+  pluginVaults: 'vaults:plugin-list',
   listPages: 'vault:list',
   listFiles: 'vault:files',
   loadPage: 'page:load',
@@ -817,6 +819,14 @@ export function onlineVaultRoot({ vaultId, libraryId }: Pick<OnlineVaultRef, 'va
   return libraryId === vaultId ? root : `${root}/${libraryId}`
 }
 
+/** 插件 ctx.app.vaults 的一行。root = 绝对路径,name = 文件夹名,current = 主进程当前挂着的库,cloud = 应用管理的云端镜像库。 */
+export interface PluginVaultRow {
+  root: string
+  name: string
+  current: boolean
+  cloud: boolean
+}
+
 /** One row of the bottom vault menu. `current` = open on the local side. */
 export interface LocalVaultRow {
   root: string
@@ -906,6 +916,8 @@ export interface AmadeusApi {
   onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void
   onOnlineLandingReleased?(callback: (id: string) => void): () => void
   revealVault?(root: string): Promise<void>
+  /** Vault list for plugins (desktop): the local list plus the mounted root (cloud mirror included). Rejects when the config can't be read. */
+  pluginVaults?(): Promise<PluginVaultRow[]>
   /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */
   activeVaultGet?(forRestore?: true): Promise<ActiveVaultRead>
   /** Call after the bridge switched; throws `account_changed` for another account's ref. null = back to local.

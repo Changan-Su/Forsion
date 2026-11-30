@@ -48,7 +48,7 @@ export type Cadence = { kind: 'interval'; minutes: 5 | 10 | 30 } | { kind: 'manu
 export type ScopeItemKind = 'folder' | 'file' | 'page'
 export interface ScopeItem { path: string; kind: ScopeItemKind }
 export type BindingScope = ({ mode: 'all' } | { mode: 'some'; items: ScopeItem[]; exclude?: string[] }) & { ignore?: string[]; syncHidden?: boolean }
-export type BindingPlacement = 'own' | 'legacy-entry' | 'legacy-root'
+export type BindingPlacement = 'own' | 'legacy-entry' | 'legacy-root' | 'default'
 export type BindingState = 'active' | 'takeover' | 'needs-card' | 'needs-rename-answer' | 'needs-choice'
 export type BindingRole = 'primary' | 'backup'
 export type SyncDirection = 'both' | 'push' | 'pull'
@@ -206,6 +206,7 @@ export interface RecoveryEventView {
 /** 只读状态(vaultsync:status):一个绑定一条。 */
 export interface VaultSyncStatus {
   mode: VaultSyncMode
+  compatReason?: VaultSyncCompatReason
   bindings: Array<Pick<BindingView, 'id' | 'root' | 'name' | 'target' | 'scope' | 'state' | 'status' | 'firstRound' | 'lastRound'> & { enabled?: boolean; paused?: boolean; role?: BindingRole }>
   mirrorRetire?: MirrorRetireView
 }

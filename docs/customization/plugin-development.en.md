@@ -480,6 +480,26 @@ const renamed = await ctx.app.renamePath?.(moved, 'Idea (done)')
 - A plugin's own things are changed directly: files in its work folder, and files and folders the plugin itself created during this run (new files written with `writeFile` or `writeBytes`, folders made with `createFolder`). Before changing any other file, Forsion asks you once (Allow / Cancel, with Cancel focused); if you cancel, the plugin gets a `user_declined` error and nothing changes.
 - Not done: moving a table (`.db`) or a folder that contains one, renames that change the file type, renaming images and PDFs, moving a note's subnote folder (`.fd`) on its own, and moving into a folder that doesn't exist. If the file was moved but the links could not all be updated, the error says where the file is now.
 
+## Choosing a folder and listing local vaults (2026-11-27+, desktop only)
+
+Backup and export plugins need the user to pick a folder outside the vault, and need to know which vaults are on this computer. Both methods exist only in the desktop app; on web, mobile and older versions they are absent, so check with optional chaining and don't draw the button when they're missing.
+
+```js
+const dest = await ctx.app.pickFolder?.({ title: 'Where should backups go?', defaultPath: lastDest })
+if (dest) { /* the user picked a folder (absolute path) */ }
+
+const vaults = (await ctx.app.vaults?.()) ?? []
+for (const v of vaults) console.log(v.name, v.root, v.current ? 'open' : '', v.cloud ? 'cloud' : '')
+```
+
+- `pickFolder` opens the system "choose folder" dialog, where new folders can be created, and resolves with the absolute path the user picked, or `null` if they cancel. `title` is for display only (shown in the dialog on macOS, truncated when long); `defaultPath` is used only when it is an absolute path. Call it only when the user clicks a button.
+- Picking a folder **grants nothing**: it does not become a local project, the device page can't browse it because of this, and the vault-path methods on `ctx.app` still only work on the open vault.
+- `vaults` lists the vaults on this computer, each as `{ root, name, current, cloud }`. `root` is the absolute path, `name` the folder name, `current` marks the one that is open (all `false` when none is), and `cloud` marks the local mirror used in Penzor Cloud's cloud mode (it appears only while it is open). Vaults whose folder was moved, or that sit on an external drive that isn't plugged in, are still listed: handle failures yourself before reading or writing by path, and don't treat "can't read it" as "the vault was deleted".
+- **A read failure is not an empty list**: when Forsion can't read its vault settings (a damaged file, no permission), `vaults()` rejects instead of returning an empty array; `[]` means there really are no vaults. Before using the list for cleanup decisions such as deleting old backups, treat a rejection as "unknown".
+- After startup quarantines damaged settings and rebuilds the default vault, `vaults()` still rejects with `amadeus-config-unreadable` until valid settings are restored or the user successfully adds or removes a local vault.
+- Like `vaultRoot()`, `root` can contain the user name and similar details; don't store or report it by default.
+- After the plugin is turned off (including while the dialog is still open), both methods reject with `Error('plugin-disposed')`.
+
 ## Templates and new notes (2026-11-16+)
 
 Forsion has templates of its own: the notes in the vault's `templates/` folder, with `{{date}}`, `{{date:format}}`, `{{time}}` and `{{title}}` filled in on insert (formats from `.obsidian/templates.json`); the daily note's folder, name and template come from Settings or `.obsidian/daily-notes.json`. A Templater-style plugin, or one that gives new notes in a folder a template, should plug into these rather than ship a second template picker.
@@ -856,6 +876,29 @@ ctx.registerAppearance?.({ id, label, labelEn, icon, splash })
 ```
 
 Plugin tasks, read-only external engines, isolated Git workspaces, native schedules and the Desktop MCP seams are covered in [Task SDK](./plugin-tasks.md).
+
+## Pictures and videos of your own UI (since 2026-11-19, desktop)
+
+A plugin can take a PNG of **its own** UI (`ctx.ui.capture`) or record a video of it (`ctx.ui.record`) — for feature screenshots and demo videos made automatically. The host reads the real pixels on screen, so host parts mounted inside your view (Chat Box, editor, table, chat), canvases and web surfaces come out exactly as drawn — a DOM-to-image copy can't do that. Desktop app only; on web, mobile and older versions both are `undefined`, so call them with optional chaining.
+
+```js
+const shot = await ctx.ui.capture?.(el)            // { bytes: PNG, mime: 'image/png', width, height, scale }
+const rec = await ctx.ui.record?.(el, { fps: 30, maxSeconds: 30 })  // the first frame is already in when this resolves
+/* … run the demo … */
+const video = await rec.stop()                      // { bytes, mime, width, height, durationMs, frames, stoppedBy }
+```
+
+Rules:
+
+- **Only your own elements**: the element must be inside a surface the host gave your plugin — your views, `ctx.ui.float` floats, your own `openDialog` / `confirm` / `popover` / `contextMenu`. Host elements and other plugins' views are refused (`not-owned`). Tool result cards, settings pages and embed renderers don't count yet.
+- **Only what is on screen**: the whole element must be visible — not scrolled out of its scroll container, not cut by a panel edge, not under someone else's layer (`clipped` / `covered`). Your own floats, dialogs, popovers and `ctx.ui.contextMenu` menus on top are fine. For a picture bigger than a panel, stage it in a window-scope `ctx.ui.float`, or shrink it with a CSS transform.
+- **Pixel density follows the screen**: 2× on Retina / 200% Windows scaling, 1× on a standard display. `scale` only lowers it — it never invents pixels (the result's `scale` is what you got).
+- The host waits two frames so your last DOM change is painted; wait for your own fonts and images first (`document.fonts.ready`, `img.decode()`).
+- **No mouse cursor**; a minimized / hidden window can't be captured (`window-hidden`).
+- **Recording**: the rules above are checked once at the start. The frame size is fixed at the start (even numbers, fitted into 3840 × 2160); it follows the element once it has moved (frames taken while it is moving are dropped, so a dragged or scrolling element holds its last frame until it settles), and holds the last frame while the element is off screen, smaller than that frame, or the window is minimized — nothing else gets recorded instead. Menus or host notices that appear over it later are in the video. One recording per window at a time (`busy`); no audio. MP4 / H.264 by default (plays in WeChat, CapCut, QuickTime), WebM where that isn't available; pass `mimeType: 'video/webm;codecs=vp9'` for WebM. The video stays in memory until `stop()`; `maxSeconds` counts from the first frame, default 60, at most 300. When `maxSeconds` ends it, `stop()` still returns that video; `cancel()` throws it away. Disabling / reloading the plugin cancels it; if the encoder fails the recording is dropped and `done` / `stop()` give `null`.
+- Failures reject with an error named `PluginCaptureError` whose `code` is one of `not-owned` / `detached` / `empty` / `clipped` / `covered` / `window-hidden` / `busy` / `unsupported` / `unavailable` / `disposed` / `failed`; a non-element throws a TypeError synchronously.
+
+Measured on macOS Retina: a 480 × 300 element gives a 960 × 600 PNG; a whole plugin view (2162 × 1728 pixels) recorded at 30 fps gets about 29 fps. These two calls keep plugins to their own UI by contract — they are not a sandbox: plugins run in the same renderer as the host.
 
 ## Tool result cards
 

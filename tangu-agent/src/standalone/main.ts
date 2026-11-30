@@ -164,7 +164,8 @@ async function main(): Promise<void> {
   // 鉴权靠 Bearer token(无 cookie),放开 origin 无 CSRF 面。
   app.use((req, res, next) => {
     res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Forsion-Account');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Forsion-Account');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();

@@ -11,6 +11,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal } from '../i18n'
+import { resolveAgentSettingsTarget } from './settingsTarget'
 
 const fx = vi.hoisted(() => ({
   engine: [] as unknown[],
@@ -26,6 +27,7 @@ vi.mock('../services/backendService', async (importOriginal) => {
   out.listModels = vi.fn().mockResolvedValue({ models: [], directProviders: [] })
   out.listPlugins = vi.fn(async () => fx.engine)
   out.listAgents = vi.fn().mockResolvedValue([])
+  out.getPluginSettings = vi.fn().mockResolvedValue({ headless: true })
   return out
 })
 vi.mock('../services/agentRunService', () => ({}))
@@ -76,7 +78,6 @@ vi.mock('./AmadeusPluginsTab', () => ({ AmadeusPluginsTab: (p: any) => React.cre
 vi.mock('./SpacesTab', () => ({ SpacesTab: () => null }))
 vi.mock('./NotificationsTab', () => ({ NotificationsTab: () => null, StatusBarTab: () => null }))
 vi.mock('./HooksTab', () => ({ HooksTab: () => null }))
-vi.mock('./PluginSettingsPage', () => ({ PluginSettingsPage: () => null }))
 vi.mock('./PluginSettingsHost', () => ({
   EnginePluginSettingsHostPage: (p: any) => React.createElement('div', { 'data-engine-page': p.plugin.id }),
   ForsionPluginSettingsPage: (p: any) => React.createElement('div', { 'data-forsion-page': p.plugin.id }),
@@ -185,4 +186,39 @@ it('左栏搜索按插件名 / 别名找到子项', async () => {
     input.dispatchEvent(new Event('input', { bubbles: true }))
   })
   expect(children().map((c) => c.dataset.settingsNavChild)).toEqual(['fplugin:pomodoro'])
+})
+
+
+it.each([
+  { locale: 'zh' as const, query: '严格后台', hasField: true, anchor: 'strict-background' },
+  { locale: 'en' as const, query: 'Strict background', hasField: true, anchor: 'strict-background' },
+  { locale: 'zh' as const, query: '严格后台', hasField: false, anchor: 'computer-use' },
+  { locale: 'zh' as const, query: '严格后台', hasField: false, anchor: 'computer-use', installed: false },
+  { locale: 'zh' as const, query: '严格后台', hasField: false, anchor: 'computer-use', enabled: false },
+])('uses the current computer-use schema ($locale, headless=$hasField, installed=$installed, enabled=$enabled)', async ({ locale, query, hasField, anchor, installed = true, enabled = true }) => {
+  setLocaleGlobal(locale)
+  const plugin = engine('computer-use', 'Computer use', enabled)
+  // Saved settings still contain headless even when the upgraded schema drops it.
+  if (hasField || !enabled) plugin.settings.fields.push({ key: 'headless', type: 'toggle', label: 'Strict background' })
+  fx.engine = installed ? [plugin] : []
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockReturnValue({ top: 0, height: 20 } as DOMRect)
+  try {
+    const target = resolveAgentSettingsTarget('strict-background')
+    expect(target).toEqual({ tab: 'computer-use', anchor: 'strict-background' })
+    await render('strict-background')
+    await vi.waitFor(async () => {
+      await settle()
+      expect(host.querySelector(`[data-setting-anchor="${anchor}"].is-anchor-flash`)).not.toBeNull()
+    })
+    expect(host.querySelector('[data-setting-anchor="strict-background"]') !== null).toBe(hasField)
+    const input = host.querySelector<HTMLInputElement>('.settings-nav-search input')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, query)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(host.querySelector('[data-setting-result="strict-background"]') !== null).toBe(hasField)
+  } finally {
+    bounds.mockRestore()
+  }
 })

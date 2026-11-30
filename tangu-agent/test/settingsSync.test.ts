@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { diff3Merge } from 'node-diff3';
 import { runAgentFilesSync } from '../src/services/agentFileSync.js';
-import { agentSyncScope, setAgentSyncDefault, setAgentSyncPermission } from '../src/services/cloudSyncAccount.js';
+import { agentSyncScope, registerAgentSyncIdentity, setAgentSyncDefault, setAgentSyncPermission } from '../src/services/cloudSyncAccount.js';
 import { saveAgent } from '../src/agents/agentRegistry.js';
 import { humanDir } from '../src/core/tanguHome.js';
 import { mergeAgentSyncContent } from '../src/contracts/agentSyncRules.js';
@@ -19,6 +19,8 @@ import { AgentFileConflictError, type AgentFilesBrain } from '../src/seams/cloud
 const FAMILIES = ['human', 'human-folder', 'agent-calendar', 'widget-data', 'settings'];
 const OLD_SERVER = ['human', 'human-folder', 'agent-calendar', 'widget-data'];
 const REL = 'Settings/calendar.db';
+const origin = 'https://cloud.example.test';
+const tokenFor = (sub: string) => `fixture.${Buffer.from(JSON.stringify({ sub })).toString('base64url')}.fixture`;
 const sha = (v: string | Buffer): string => createHash('sha256').update(v).digest('hex');
 /** 行 id 由键确定性推出:两台设备给同一项设置生成同一个行 id。 */
 const rowId = (k: string): string => `s${createHash('sha1').update(k).digest('hex').slice(0, 16)}`;
@@ -68,6 +70,7 @@ function fakeCloud(paths: string[] | undefined = FAMILIES) {
       rows.set(key(slug, relPath), { isBinary: false, size: 0, mtimeMs, deleted: true, seq: (ex?.seq ?? 0) + 1, hash: null });
     },
   };
+  registerAgentSyncIdentity(brain, origin, tokenFor('u'));
   return brain;
 }
 type Cloud = ReturnType<typeof fakeCloud>;
@@ -91,10 +94,11 @@ async function enroll(cloud: Cloud, h: string): Promise<void> {
   setAgentSyncPermission('tester', scope, true, true);
   setAgentSyncDefault(scope, true);
 }
-const file = (rel = REL): string => join(humanDir(), rel);
-const write = (h: string, text: string, rel = REL): void => { on(h); mkdirSync(join(humanDir(), 'Settings'), { recursive: true }); writeFileSync(file(rel), text); };
+const partition = (sub = 'u'): string => join(humanDir(), '.account-settings', sha(`${origin}::${sub}`).slice(0, 32));
+const file = (rel = REL): string => join(partition(), rel.slice('Settings/'.length));
+const write = (h: string, text: string, rel = REL): void => { on(h); mkdirSync(partition(), { recursive: true }); writeFileSync(file(rel), text); };
 const read = (h: string, rel = REL): string => { on(h); return readFileSync(file(rel), 'utf8'); };
-const copies = (h: string): string[] => { on(h); const dir = join(humanDir(), 'Settings'); return existsSync(dir) ? readdirSync(dir).filter((f) => f.includes('conflict')) : []; };
+const copies = (h: string): string[] => { on(h); const dir = partition(); return existsSync(dir) ? readdirSync(dir).filter((f) => f.includes('conflict')) : []; };
 const sync = async (cloud: Cloud, h: string) => { on(h); return runAgentFilesSync(cloud, 'u', { onlySlug: 'tester' }); };
 const cloudText = (cloud: Cloud, rel = REL): string | undefined => cloud._rows.get(`__human__\0${rel}`)?.content;
 
@@ -306,7 +310,7 @@ describe('review: a server entry without seq / hash (old metadata) does not bypa
     expect(read(homeA)).toBe(before);
     expect(settingsPuts(cloud)).toEqual([]);
     on(homeA);
-    const shadowFile = join(humanDir(), `.cloudsync-${agentSyncScope(cloud, 'u')}.json`);
+    const shadowFile = join(partition(), '.cloudsync-settings.json');
     const shadow = existsSync(shadowFile) ? JSON.parse(readFileSync(shadowFile, 'utf8')) : { files: {} };
     expect(shadow.files[REL]).toBeUndefined(); // 拿不准就不记基线
   });
@@ -361,7 +365,7 @@ describe('a server that does not know the settings family', () => {
     expect(cloud._puts).toContain('__human__/.layout'); // human/ 别的照常同步
     expect(read(homeA)).toBe(text);
     on(homeA);
-    const shadowFile = join(humanDir(), `.cloudsync-${agentSyncScope(cloud, 'u')}.json`);
+    const shadowFile = join(partition(), '.cloudsync-settings.json');
     const shadow = existsSync(shadowFile) ? JSON.parse(readFileSync(shadowFile, 'utf8')) : { files: {} };
     expect(Object.keys(shadow.files).filter((k) => k.startsWith('Settings/'))).toEqual([]); // 不记影子:升级后按第一次见面合
   });
@@ -393,13 +397,13 @@ describe('which files belong to the family', () => {
     await enroll(cloud, homeA);
     write(homeA, settingsDb({ a: '1' }));
     for (const rel of ['Settings/notes.json', 'Settings/Upper.db', 'Settings/calendar (conflict 2026-11-10 0900).db', 'Settings/.hidden.db']) write(homeA, 'local only', rel);
-    on(homeA); mkdirSync(join(humanDir(), 'Settings', 'nested'), { recursive: true }); writeFileSync(join(humanDir(), 'Settings', 'nested', 'deep.db'), settingsDb({ x: '1' }));
+    on(homeA); mkdirSync(join(partition(), 'nested'), { recursive: true }); writeFileSync(join(partition(), 'nested', 'deep.db'), settingsDb({ x: '1' }));
     for (const rel of ['Settings/Other Name.db', 'Settings/x/y.db', 'Settings/readme.md']) cloud._rows.set(`__human__\0${rel}`, { content: 'cloud only', isBinary: false, size: 10, mtimeMs: Date.now(), seq: 1, hash: sha('cloud only'), deleted: false });
     const r = await sync(cloud, homeA);
     expect(r).toMatchObject({ ok: true });
     expect(cloud._puts.filter((k) => k.includes('Settings')).sort()).toEqual([`__human__/${REL}`]);
     on(homeA);
-    expect(readdirSync(join(humanDir(), 'Settings')).sort()).toEqual(['.hidden.db', 'Upper.db', 'calendar (conflict 2026-11-10 0900).db', 'calendar.db', 'nested', 'notes.json']);
+    expect(readdirSync(partition()).filter((name) => !name.startsWith('.cloudsync-')).sort()).toEqual(['.hidden.db', 'Upper.db', 'calendar (conflict 2026-11-10 0900).db', 'calendar.db', 'nested', 'notes.json']);
   });
 
   it('syncs every settings file in the family, not just the calendar one', async () => {
@@ -508,5 +512,59 @@ describe('an unreadable file never rides a fast-forward (power loss left zero by
     expect(cloudText(cloud)).toBe(compact);
     expect(await sync(cloud, homeB)).toMatchObject({ ok: true, pushed: 0 });
     expect(read(homeB)).toBe(compact);
+  });
+});
+
+describe('settings partition', () => {
+  it('syncs only the active account partition, leaving the legacy subtree and other account unchanged', async () => {
+    const a = fakeCloud(), b = fakeCloud();
+    registerAgentSyncIdentity(b, origin, tokenFor('b'));
+    await enroll(a, homeA);
+    await enroll(b, homeA);
+    const legacy = join(humanDir(), REL);
+    mkdirSync(join(humanDir(), 'Settings'), { recursive: true });
+    writeFileSync(legacy, settingsDb({ legacy: '1' }));
+    write(homeA, settingsDb({ onlyA: '1' }));
+    expect(await sync(a, homeA)).toMatchObject({ ok: true });
+    const originalA = read(homeA);
+    expect(await sync(b, homeA)).toMatchObject({ ok: true });
+    expect(cloudText(b)).toBeUndefined();
+    expect(existsSync(partition('b'))).toBe(false);
+    await b.putFile('b', '__human__', REL, { content: settingsDb({ onlyB: '1' }), isBinary: false, size: Buffer.byteLength(settingsDb({ onlyB: '1' })), mtimeMs: 1, deviceId: 'fixture', baseSeq: 0 });
+    expect(await sync(b, homeA)).toMatchObject({ ok: true });
+    expect(itemsOf(readFileSync(join(partition('b'), 'calendar.db'), 'utf8'))).toEqual({ onlyB: '1' });
+    expect(read(homeA)).toBe(originalA);
+    expect(readFileSync(legacy, 'utf8')).toBe(settingsDb({ legacy: '1' }));
+    expect(itemsOf(cloudText(a)!)).toEqual({ onlyA: '1' });
+  });
+
+  it('stops settings when only an unregistered local adapter identity is available', async () => {
+    const cloud = fakeCloud();
+    // The adapter supports legacy human sync, but has no authenticated cloud identity.
+    const adapter = { ...cloud };
+    on(homeA);
+    setAgentSyncDefault(agentSyncScope(adapter, 'u')!, true);
+    write(homeA, settingsDb({ a: '1' }));
+    const legacy = join(humanDir(), REL);
+    mkdirSync(join(humanDir(), 'Settings'), { recursive: true });
+    writeFileSync(legacy, settingsDb({ legacy: '1' }));
+    expect(await runAgentFilesSync(adapter, 'u')).toMatchObject({ ok: true });
+    expect(cloud._puts).toContain('__human__/.layout');
+    expect(cloudText(cloud)).toBeUndefined();
+    expect(read(homeA)).toBe(settingsDb({ a: '1' }));
+  });
+
+  it('does not propagate whole-file deletion in either direction', async () => {
+    const cloud = fakeCloud();
+    await enroll(cloud, homeA);
+    write(homeA, settingsDb({ keep: '1' }));
+    await sync(cloud, homeA);
+    rmSync(file());
+    expect(await sync(cloud, homeA)).toMatchObject({ ok: true, deleted: 0 });
+    expect(itemsOf(read(homeA))).toEqual({ keep: '1' });
+    await cloud.deleteFile('u', '__human__', REL, Date.now(), 'fixture');
+    expect(await sync(cloud, homeA)).toMatchObject({ ok: true, deleted: 0 });
+    expect(itemsOf(read(homeA))).toEqual({ keep: '1' });
+    expect(itemsOf(cloudText(cloud)!)).toEqual({ keep: '1' });
   });
 });

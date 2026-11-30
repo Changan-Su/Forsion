@@ -138,6 +138,18 @@ describe('engineFetch 出口闸', () => {
     expect(init.headers).toEqual({ Authorization: 'Bearer engine-token', Accept: 'text/event-stream', 'Content-Type': 'text/plain' })
   })
 
+  it('forwards the settings account key only on the home settings endpoint', async () => {
+    const path = '/agent/human/Settings/calendar.db'
+    const headers = { 'x-forsion-account': 'a'.repeat(32) }
+    const sent = () => (authFetch.mock.lastCall?.[1] as RequestInit | undefined)?.headers
+    await T.engineFetch(T.homeTarget(), path, { headers })
+    expect(sent()).toMatchObject({ 'X-Forsion-Account': headers['x-forsion-account'] })
+    await T.engineFetch(T.homeTarget(), '/agent/approvals/stream', { headers })
+    expect(sent()).not.toHaveProperty('X-Forsion-Account')
+    await T.engineFetch(T.connectionTarget(cfg), path, { headers })
+    expect(sent()).not.toHaveProperty('X-Forsion-Account')
+  })
+
   const UNIT_SHAPED = 'https://forsion.test/api/units/u1/proxy/engine'
   it.each([
     ['http://127.0.0.1:4100/', '//evil.test/agent/x'],

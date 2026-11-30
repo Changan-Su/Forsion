@@ -31,7 +31,7 @@ jobs:
         with:
           ref: 60f78259bd7eab3f17963421c6490dc6e8fbfd4c
           path: old-windows-profile
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Install and build both actual versions
@@ -52,7 +52,7 @@ jobs:
           New-Item -ItemType Directory -Force $env:FORSION_UPGRADE_OUTPUT | Out-Null
           node scripts/windows-upgrade.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/windows-upgrade/run.log
           exit $LASTEXITCODE
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-upgrade-evidence
@@ -64,7 +64,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: Install dependencies
@@ -93,7 +93,7 @@ jobs:
             node "scripts/$script" 2>&1 | Tee-Object -FilePath "outputs/windows-issues/$script.log"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: windows-issue-evidence
