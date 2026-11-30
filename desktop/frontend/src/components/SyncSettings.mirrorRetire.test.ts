@@ -508,6 +508,56 @@ describe('Sync settings cloud library reads', () => {
   })
 })
 
+describe('Vault sync exclusion rules', () => {
+  const withBinding = (capable: boolean): VaultSyncGet => ({
+    ...snap(), ...(capable ? { scopeIgnorePaths: true } : {}),
+    bindings: [{
+      id: 'notes-binding', root: '/vault/Notes', name: 'Notes',
+      target: { kind: 'penzor', vaultId: 'notes', vaultName: 'Notes', placement: 'own', prefix: 'Amadeus/' },
+      role: 'primary', state: 'active', enabled: true, paused: false, scope: { mode: 'all', ignore: ['.obsidian'] },
+      status: { phase: 'idle', lastSyncAt: null, held: 0, failures: 0, pendingChanges: 0, deletesPending: 0 },
+    }],
+  })
+
+  it('edits relative paths on a whole-vault binding and saves them through setScope', async () => {
+    data = withBinding(true)
+    invoke.mockImplementation(async (channel, args) => {
+      if (channel === 'vaultsync:setScope') {
+        data = { ...data, bindings: data.bindings.map(binding => ({
+          ...binding, scope: (args as { scope: typeof binding.scope }).scope,
+        })) }
+        return { ok: true }
+      }
+      return invokeByChannel(channel, args)
+    })
+    await renderSync()
+    await act(async () => host.querySelector<HTMLButtonElement>('.ssync-scope-btn')!.click())
+    const editor = host.querySelector<HTMLTextAreaElement>('.ssync-ignore textarea')!
+    expect(editor.value).toBe('.obsidian')
+    const enter = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(editor, value)
+      editor.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await enter('../outside')
+    await act(async () => button(translate('ssync.scope.ignoreSave'))!.click())
+    expect(editor.getAttribute('aria-invalid')).toBe('true')
+    expect(invoke.mock.calls.some(([channel]) => channel === 'vaultsync:setScope')).toBe(false)
+    await enter('.obsidian/\nPrivate/draft.md')
+    await act(async () => button(translate('ssync.scope.ignoreSave'))!.click())
+    expect(invoke).toHaveBeenCalledWith('vaultsync:setScope', {
+      bindingId: 'notes-binding', scope: { mode: 'all', ignore: ['.obsidian', 'Private/draft.md'] },
+    })
+    expect(host.querySelector<HTMLTextAreaElement>('.ssync-ignore textarea')?.value).toBe('.obsidian\nPrivate/draft.md')
+  })
+
+  it('hides the rule editor when Extend does not support it', async () => {
+    data = withBinding(false)
+    await renderSync()
+    await act(async () => host.querySelector<HTMLButtonElement>('.ssync-scope-btn')!.click())
+    expect(host.querySelector('.ssync-ignore')).toBeNull()
+  })
+})
+
 describe('⑥A Devices and Ribbon', () => {
   const units = () => render(React.createElement(React.Fragment, null,
     React.createElement(UnitSettings), React.createElement(UnitSwitcher, { expanded: true })))

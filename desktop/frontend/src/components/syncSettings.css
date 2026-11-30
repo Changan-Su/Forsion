@@ -73,6 +73,9 @@
   display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 4px 12px;
   margin-top: 8px; max-height: 220px; overflow: auto; font-size: var(--ui-font-meta); color: var(--text);
 }
+.ssync-ignore { display: grid; justify-items: start; gap: 6px; margin-top: 12px; font-size: var(--ui-font-meta); }
+.ssync-ignore label { display: grid; width: 100%; gap: 5px; }
+.ssync-ignore textarea { resize: vertical; width: 100%; box-sizing: border-box; padding: 6px 8px; background: var(--bg-card); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius-sm); font: inherit; }
 .ssync-scope-item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 等你定 / 接手卡 / 找回 / 记录 / 只在云端 */

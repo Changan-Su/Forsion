@@ -297,10 +297,21 @@ export function createOnlineLandingHost(deps: {
           for (const receipt of engineResult.receipts) merge(prefix + receipt.path, receipt)
           for (const path of engineResult.uncertain) merge(prefix + path, null)
         }
-        for (const [wire, receipt] of latest) {
-          if (!touches(wire, prefix)) continue
+        const recent = [...latest].filter(([wire]) => touches(wire, prefix))
+        let verifyHidden = false
+        if (bindingId && readBindings && recent.some(([wire]) => hidden(within(wire, prefix) ? wire.slice(prefix.length) : wire))) {
+          // A newer Extend can sync ordinary dot paths. Confirm its tracked binding in the host,
+          // then require the same downloaded-byte receipt check used for visible files.
+          const read = readBindings
+          const reply = await Promise.resolve().then(() => read(e)).catch(() => null) as {
+            ok?: boolean; value?: { mode?: string; scopeIgnorePaths?: true; bindings?: Array<{ id: string; root: string }> }
+          } | null
+          verifyHidden = reply?.ok === true && reply.value?.mode === 'full' && reply.value.scopeIgnorePaths === true
+            && reply.value.bindings?.some(row => row.id === bindingId && row.root === options?.root) === true
+        }
+        for (const [wire, receipt] of recent) {
           const path = within(wire, prefix) ? wire.slice(prefix.length) : wire
-          if (path && hidden(path)) result.hidden.push(path)
+          if (path && hidden(path) && !verifyHidden) result.hidden.push(path)
           else if (path && receipt) result.receipts.push({ ...receipt, path })
           else result.uncertain.push(path)
         }

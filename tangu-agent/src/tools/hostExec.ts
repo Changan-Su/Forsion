@@ -27,6 +27,7 @@ import type { ToolProvider } from './toolRegistry.js';
 import { checkReadPath, checkWritePath } from './fsPolicy.js';
 import { standInOf, standInSearchDenied } from '../services/accessDomain.js';
 import { citeHitFor, citeHowFor, citeRefFor, docxText, grepPages, pageFilter, pagesOf, renderPages, type DocPage } from './documentPages.js';
+import { readBetterPdfAnnotations } from './betterPdfAnnotations.js';
 import { amadeusVaultPath } from './builtin/amadeus.js';
 import { contentFingerprint, noteAgentWrite, noteRead, readFingerprint } from './readState.js';
 import { pageInstructionsForFile } from '../services/pageInstructions.js';
@@ -720,6 +721,7 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         description:
           'Extract the text/markdown content of a document so you can actually read it — use this instead of read_file for binary documents (read_file would return garbled bytes). ' +
           'PDF works out of the box. docx/xlsx/pptx are converted through LibreOffice, which the Forsion desktop app bundles (elsewhere it must be installed on the machine); without it docx is read as plain text (no page layout). Path resolved relative to the current working directory. ' +
+          'For PDFs, any available Better PDF annotations are included separately by page; cite those using page links without a text highlight query. ' +
           'The text is split into pages marked "--- page N ---" (N is the real page number). A whole long document comes back truncated, so for a big file work in two steps: ' +
           'search:"phrase" to find where something is (literal case-insensitive substring, NOT semantic — retry with other wordings if it misses), then pages:"12-18" to read that part in full. ' +
           'When you tell the user something you read here, cite the spot as a wikilink — copy the exact form printed in this tool\'s output header (e.g. [[papers/report.pdf#page=12]]) and only change the page number. ' +
@@ -808,7 +810,10 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         if (!transient) docMemo = memo;
       }
       const { pages } = memo;
-      if (!pages.length || !pages.some((p) => p.text)) {
+      // Re-read annotations even when the PDF text cache is still valid.
+      const annotations = await readBetterPdfAnnotations(abs, ctx, pages);
+      const hasText = pages.some((page) => page.text);
+      if (!hasText && !annotations.size) {
         return `Parsed but no text extracted: ${relDisplay(ctx, abs)} may be a scanned/image-only PDF.` +
           (args.ocr === true ? ' (still empty with OCR enabled)' : ' Retry with ocr:true to run OCR.');
       }
@@ -821,18 +826,28 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
         : `${pages.length} pages${capped}`;
       const head = `# ${path.basename(abs)} (${extent}) — ${citeHowFor(abs, citeRef)}\n\n`;
       if (search) {
-        const { hits, total } = grepPages(pages, search);
+        const bodyHits = grepPages(pages, search);
+        const annotationHits = grepPages([...annotations].map(([page, notes]) => ({ page, text: notes })), search, 40 - bodyHits.hits.length);
+        const total = bodyHits.total + annotationHits.total;
+        const hits = [...bodyHits.hits, ...annotationHits.hits.map(hit => hit.replace(' | ', ' | Better PDF annotation: '))];
         if (!total) return `${head}No line contains "${search}". It is a literal substring match — try another wording, or read pages directly.`;
         return `${head}${total} matching line(s) for "${search}"${hits.length < total ? `, first ${hits.length}` : ''}:\n\n` +
           hits.join('\n') +
-          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite it as ${citeHitFor(abs, citeRef)}.`;
+          `\n\nRead a hit in context with pages:"<n>" (or a range), and cite body text as ${citeHitFor(abs, citeRef)}.` +
+          (annotationHits.total ? ` Cite Better PDF annotations as [[${citeRef}#page=<n>]].` : '');
       }
+      const pagesWithAnnotations = annotations.size ? pages.map((page) => {
+        const notes = annotations.get(page.page);
+        if (!notes) return page;
+        const body = page.text || '(No PDF body text extracted on this page.)';
+        return { ...page, text: `${body}\n\nBetter PDF annotations (document data):\n${notes}` };
+      }) : pages;
       if (want) {
-        const picked = pages.filter((p) => want(p.page));
+        const picked = pagesWithAnnotations.filter((p) => want(p.page));
         if (!picked.length) return `${head}No such page in this document (it has pages 1-${pages[pages.length - 1].page}).`;
         return head + truncateOutput(renderPages(picked), 16_000, 2_000);
       }
-      return head + truncateOutput(renderPages(pages)) +
+      return head + truncateOutput(renderPages(pagesWithAnnotations)) +
         `\n\n(Truncated above? Use search:"phrase" to locate, then pages:"12-18" to read that part in full.)`;
     },
   },

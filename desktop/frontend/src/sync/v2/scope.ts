@@ -18,8 +18,25 @@ export function itemCovers(it: ScopeItem, path: string): boolean {
 }
 
 /** 被范围的排除项挡住(含排除文件夹里面、排除页面的子页目录)。 */
+export function parseSyncIgnorePaths(text: string): string[] | null {
+  const paths = text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+    .map(line => line.replace(/\/+$/, '').normalize('NFC'))
+  if (paths.some(path => path.length > 1024 || /[\\:*?\u0000-\u001f]/.test(path)
+    || path.split('/').some(part => !part || part === '.' || part === '..'))) return null
+  return [...new Set(paths)]
+}
+
+function ignoredByRule(scope: BindingScope, rel: string): boolean {
+  const path = noSlash(rel).normalize('NFC')
+  return (scope.ignore ?? []).some(rule => {
+    const prefix = rule.normalize('NFC')
+    return path === prefix || path.startsWith(prefix + '/')
+  })
+}
+
 export function isExcluded(scope: BindingScope | null | undefined, path: string): boolean {
   if (!scope) return false
+  if (ignoredByRule(scope, path)) return true
   if (scope.mode !== 'some') return false
   const p = noSlash(path)
   return (scope.exclude ?? []).some((e) => { const x = noSlash(e); const dir = pageDir(x); return p === x || p.startsWith(`${x}/`) || (!!dir && p.startsWith(dir)) })
@@ -28,8 +45,8 @@ export function isExcluded(scope: BindingScope | null | undefined, path: string)
 /** 在不在范围里:explicit = 范围里正好有这一项(可以「停止同步这一项」);covered = 被别的项盖住(或整个库)。 */
 export function scopeCovers(scope: BindingScope | null | undefined, path: string): 'explicit' | 'covered' | false {
   if (!scope) return false
-  if (scope.mode === 'all') return 'covered'
   if (isExcluded(scope, path)) return false
+  if (scope.mode === 'all') return 'covered'
   const p = noSlash(path)
   if (scope.items.some((it) => noSlash(it.path) === p)) return 'explicit'
   return scope.items.some((it) => itemCovers(it, p)) ? 'covered' : false
@@ -41,7 +58,7 @@ export function removeItem(scope: BindingScope, path: string): BindingScope | nu
   const p = noSlash(path)
   const items = scope.items.filter((it) => noSlash(it.path) !== p)
   if (items.length === scope.items.length || !items.length) return null
-  return { mode: 'some', items, ...(scope.exclude?.length ? { exclude: scope.exclude } : {}) }
+  return { ...scope, items, ...(scope.exclude?.length ? { exclude: scope.exclude } : {}) }
 }
 
 /** 今天开启弹窗的关联闭包(window.amadeusSync.entrySyncClosure 的回复)→ 要加进范围的项与要剔除的子页面。 */
@@ -72,7 +89,7 @@ export function mergeScope(cur: BindingScope | null | undefined, add: ScopeItem[
   }
   const named = new Set(add.map((a) => noSlash(a.path)))
   const exclude = [...new Set([...(cur?.mode === 'some' ? cur.exclude ?? [] : []), ...addExclude].map(noSlash))].filter((e) => !named.has(e))
-  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}) }
+  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}), ...(cur?.ignore ? { ignore: cur.ignore } : {}) }
 }
 
 /** 新范围里比旧范围多出来的项(汇总卡上标「刚勾上」)。 */
@@ -107,8 +124,13 @@ export function topLevelEntries(pages: string[], files: string[]): ScopeItem[] {
  * 别处新加的也不会被抹掉(Codex P1-1)。base 是整个库 = 当初是从整库收窄,差量没法套,原样用 next。
  */
 export function rebaseScope(base: BindingScope, next: BindingScope, fresh: BindingScope): BindingScope {
-  if (next.mode === 'all' || base.mode === 'all') return next
-  if (fresh.mode === 'all') return fresh // 期间已经变成整个库:比这次要加的还宽,不往回收
+  const before = new Set(base.ignore ?? []), after = new Set(next.ignore ?? [])
+  const ignore = [...new Set([...(fresh.ignore ?? []).filter(path => !before.has(path) || after.has(path)),
+    ...[...after].filter(path => !before.has(path))])]
+  const rules = base.ignore || next.ignore || fresh.ignore ? { ignore } : {}
+  if (base.mode === 'all' && next.mode === 'all') return { ...fresh, ...rules }
+  if (next.mode === 'all' || base.mode === 'all') return { ...next, ...rules }
+  if (fresh.mode === 'all') return { ...fresh, ...rules } // 期间已经变成整个库:比这次要加的还宽,不往回收
   const key = (it: ScopeItem): string => noSlash(it.path)
   const baseKeys = new Set(base.items.map(key))
   const nextKeys = new Set(next.items.map(key))
@@ -119,6 +141,6 @@ export function rebaseScope(base: BindingScope, next: BindingScope, fresh: Bindi
   const items = fresh.items.filter((it) => !removed.has(key(it)))
   for (const a of added) if (!items.some((it) => key(it) === key(a))) items.push(a)
   const exclude = [...new Set([...(fresh.exclude ?? []).map(noSlash).filter((e) => !(baseEx.has(e) && !nextEx.has(e))), ...[...nextEx].filter((e) => !baseEx.has(e))])]
-  if (!items.length) return fresh
-  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}) }
+  if (!items.length) return { ...fresh, ...rules }
+  return { mode: 'some', items, ...(exclude.length ? { exclude } : {}), ...rules }
 }

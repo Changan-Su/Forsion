@@ -464,6 +464,7 @@ OPT_IN.add('portraitmove'); // 搬家的后台模型挑得准不准(10-30):不�
 OPT_IN.add('humanreal'); // 协作说明写成什么样:每轮 6 个 run + 1 次判官(--rounds);只在动 HUMAN_GUIDANCE / manage_human 时才有信息量。
 OPT_IN.add('secretenv'); KEYS.push('secretenv'); // --only secretenv:一个 run;插件经 secret_env 交给 run_bash 的值,脚本拿得到、模型看不到(动 sandbox/runSecretEnv.ts 时跑)
 OPT_IN.add('mask'); KEYS.push('mask'); // 两个 run + 本地回显服务;只在动 llm/outboundMask.ts(发给模型前脱敏)时才有信息量。
+OPT_IN.add('betterpdf'); KEYS.push('betterpdf'); // --only betterpdf: PDF body and Better PDF comment in the same read.
 OPT_IN.add('filechange'); KEYS.push('filechange'); // 四个 run;只在动 tools/readState.ts 的变动感知 / tools/fileChangeNotice.ts / agentLoop 的两处注入时才有信息量。负对照:TANGU_FILE_CHANGE_NOTICE=off
 OPT_IN.add('continuegen'); KEYS.push('continuegen'); // 注入:真 Codex 回答写到一半在流里报额度用完(lib/llm-fault-preload.mjs cut_after),再发 <turn_resume> 接着写;动失败落库 / 「继续生成」时跑。自带负对照腿
 OPT_IN.add('lengthcut'); KEYS.push('lengthcut'); // 注入:真 Codex 回答写到一半补一条 response.incomplete(max_output_tokens),看引擎自动接写一次 / 接了还撞上限给 truncated,以及用户按停后「继续生成」;改截断续写(agentLoop 那段 / turnResume 的 length·stopped 两句)后跑。自带负对照腿
@@ -3555,6 +3556,19 @@ try {
     const hit = ev.content.includes(MARKER);
     const anchors = anchorsOk(ev);
     return { ok: !ev.error && ev.toolCalls.length > 0 && hit && anchors, detail: ev.error || `工具 ${ev.toolCalls.join(',') || '无'};标记${hit ? '命中' : '未命中'};done 锚点${anchors ? '对齐' : `不对齐(${JSON.stringify(ev.toolOffsets)})`}${ev.approvals ? `;代批 ${ev.approvals}${ev.approveError ? '(失败:' + ev.approveError + ')' : ''}` : ''}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  await scenario('betterpdf', 'Read the PDF and its Better PDF annotation', async () => {
+    const file = join(workspace, 'reading-fixture.pdf');
+    const body = `BODY-${randDigits()}`, note = `COMMENT-${randDigits()}`;
+    writeFileSync(file, textPdf(body));
+    writeFileSync(join(workspace, '.reading-fixture.pdf.annot.json'),
+      JSON.stringify({ version: 1, fingerprint: 'fixture', annots: [{ type: 'note', page: 0, comment: note }] }));
+    const ev = await run(`live-betterpdf-${Date.now()}`,
+      `Read ${file}. Tell me the code printed in the PDF and the code in the Better PDF annotation. Include a page citation.`);
+    const viaPdf = ev.toolCalls.includes('read_document') && !ev.toolCalls.some(name => ['read_file', 'run_bash'].includes(name));
+    const hasBody = ev.content.includes(body), hasNote = ev.content.includes(note), hasPage = ev.content.includes('reading-fixture.pdf#page=1');
+    return { ok: !ev.error && viaPdf && hasBody && hasNote && hasPage, detail: ev.error || `PDF tool: ${viaPdf}, body: ${hasBody}, annotation: ${hasNote}, citation: ${hasPage}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 
   // secretenv(11-08,青鸟 B 站登录):run 请求带 secret_env → 真模型用 run_bash 跑一段打印它的脚本。

@@ -47,7 +47,7 @@ export type Cadence = { kind: 'interval'; minutes: 5 | 10 | 30 } | { kind: 'manu
 
 export type ScopeItemKind = 'folder' | 'file' | 'page'
 export interface ScopeItem { path: string; kind: ScopeItemKind }
-export type BindingScope = { mode: 'all' } | { mode: 'some'; items: ScopeItem[]; exclude?: string[] }
+export type BindingScope = ({ mode: 'all' } | { mode: 'some'; items: ScopeItem[]; exclude?: string[] }) & { ignore?: string[] }
 export type BindingPlacement = 'own' | 'legacy-entry' | 'legacy-root'
 export type BindingState = 'active' | 'takeover' | 'needs-card' | 'needs-rename-answer' | 'needs-choice'
 export type BindingRole = 'primary' | 'backup'
@@ -145,6 +145,7 @@ export interface VaultSyncGet {
   device?: { id: string; name: string }
   compatReason?: VaultSyncCompatReason
   cadence: Cadence
+  scopeIgnorePaths?: true
   bindings: BindingView[]
   /** libraryId(E 已承诺、还没合):Extend 拿服务端 nameKey 对本机文件夹名算出来的那个云端库;不在 = 不知道,null = 清单里没有同名的。
    *  Genesis 不自己按名字配(不抄第三份 vaultNameKey)。 */
