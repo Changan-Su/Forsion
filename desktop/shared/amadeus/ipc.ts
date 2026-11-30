@@ -975,6 +975,8 @@ export interface AmadeusApi {
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
+  attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).
    *  Returns the page-relative path (for `[name](rel)` links) + final basename (for `![[base]]`). */
   saveAttachment(

@@ -755,13 +755,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     }
     treeState = entry
     entry.promise.then(
-      (t) => {
-        entry.settled = true
-        // 本库二进制单文件上限(属主会员档位):amadeusImport 的上传预检读它,省一趟注定 413 的大上传
-        if (!cfg.transport && typeof window !== 'undefined') {
-          ;(window as unknown as { amadeusCloudMaxFileBytes?: number }).amadeusCloudMaxFileBytes = t.maxFileBytes
-        }
-      },
+      () => { entry.settled = true },
       () => { if (treeState === entry) treeState = null }, // 失败不缓存
     )
     return entry.promise
@@ -1728,6 +1722,19 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         }
       }
       throw new Error(translate('amxbridge.imageNameFailed'))
+    },
+
+    attachmentUploadLimit: async (fileName, size) => {
+      if (isCloudTextPath(fileName)) return null
+      const overLimit = (tree: TreeDto): number | null => {
+        const cap = tree.maxFileBytes
+        return typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0 && size > cap ? cap : null
+      }
+      if (overLimit(await treeForMountedView()) === null) return null
+      // Limits can change without a tree event. Confirm a rejection with the active vault before reading the file.
+      const fresh = await fetchTree(true)
+      assertMountedScope()
+      return treeIdentities.get(fresh) === scope ? overLimit(fresh) : null
     },
 
     // 拖入附件:保留原名、撞名 -1/-2(镜像 vaultManager.writeAttachment + uniqueName)。

@@ -83,3 +83,38 @@ it('classifies the same plugin suffix in local and online vaults, including newl
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+it('confirms a cached upload rejection with the active desktop vault after a plan change', async () => {
+  vi.stubGlobal('window', { addEventListener: vi.fn() })
+  vi.stubGlobal('localStorage', { getItem: vi.fn(() => null), setItem: vi.fn() })
+  const ctrl = new AbortController()
+  const MiB = 1024 * 1024
+  let maxFileBytes = 5 * MiB
+  const fetchTree = vi.fn(async () => ({
+    status: 200, headers: {}, accountGeneration: 'fixture.1',
+    json: { pages: [], files: [], folders: [], seq: 1, maxFileBytes },
+  }))
+  try {
+    const bridge = createCloudAmadeusBridge({
+      apiBase: '', onAuthError: vi.fn(), signal: ctrl.signal,
+      accountScope: 'fixture', library: { vaultId: 'v', libraryId: 'v' },
+      transport: {
+        fetch: fetchTree,
+        events: vi.fn(() => ({ onopen: null, onerror: null, close: vi.fn(), addEventListener: vi.fn() })),
+        assetUrl: vi.fn(async () => ({ url: '', expiresAt: Date.now() + 1000 })),
+        upload: vi.fn(),
+      },
+    })
+    await bridge.restoreVault()
+    bridge.activate()
+    expect(fetchTree).toHaveBeenCalledTimes(1)
+
+    maxFileBytes = 20 * MiB
+    await expect(bridge.attachmentUploadLimit?.('document.pdf', 6 * MiB)).resolves.toBeNull()
+    expect(fetchTree).toHaveBeenCalledTimes(2)
+    await expect(bridge.attachmentUploadLimit?.('document.pdf', 21 * MiB)).resolves.toBe(20 * MiB)
+    expect(fetchTree).toHaveBeenLastCalledWith('GET', '/amadeus/vaults/v/tree', expect.any(Object))
+  } finally {
+    ctrl.abort()
+  }
+})
