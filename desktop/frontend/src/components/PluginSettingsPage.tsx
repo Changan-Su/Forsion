@@ -209,9 +209,17 @@ function EngineFields({ pluginId, scope, fields }: { pluginId: string; scope: st
         save, edit, mountSlot, openUrl,
       })
 
+  // Engine fields are rendered by the host. Only the legacy computer-use row has a deep link.
+  const anchoredSchema = pluginId === 'computer-use' && schema.groups
+    ? { groups: schema.groups.map((group) => ({
+      ...group,
+      items: group.items.map((item) => item.id === 'headless' ? { ...item, anchor: 'strict-background' } : item),
+    })) }
+    : schema
+
   return (
     <div className="plugin-settings-engine" data-plugin-settings-engine={pluginId} onBlur={flush}>
-      <SettingsPage schema={schema} />
+      <SettingsPage schema={anchoredSchema} host={pluginId === 'computer-use'} />
       {values != null && fields.map((f) => {
         if (f.type === 'textarea' && !f.secret) {
           const el = slots[engineSlot('textarea', f.key)]

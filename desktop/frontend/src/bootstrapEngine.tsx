@@ -550,7 +550,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         throw new Error(`no settings page or setting "${want}".${near.length ? ` Did you mean: ${near.join(', ')}?` : ''} Valid targets are listed in this command's \`tab\` parameter.`)
       }
       const path = target ? (target.sub ? `${target.tab}/${target.sub}` : target.tab) : undefined
-      app().openSettings(path as never)
+      app().openSettings((target?.anchor === 'strict-background' ? want : path) as never)
       // 回执 = 实际打开的页(不进目录的 state:窗口随时会被用户关掉)。设置项的搜索别名顺带回给模型:
       // 它不知道这页有什么,别名(朗读 / 音色 / 通话…)是现成的一句话提示。
       const hint = SETTINGS_SEARCH_INDEX.find((entry) => entry.id === want)?.keywords

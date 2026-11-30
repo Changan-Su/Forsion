@@ -50,6 +50,7 @@ describe('resolveAgentSettingsTarget', () => {
     ['connection', { tab: 'general', sub: 'g-conn' }], // 旧别名照认
     ['forsion/f-sync', { tab: 'forsion', sub: 'f-sync' }], // 索引 / 别名表里出现过的子页
     ['plugin:a/b', { tab: 'plugin:a/b' }],
+    ['strict-background', { tab: 'computer-use', anchor: 'strict-background' }],
     ['computer-history', { tab: 'computer-history' }], // 页 id 与设置项 id 同名:按页
   ])('%s → %j', (input, expected) => expect(resolveAgentSettingsTarget(input)).toEqual(expected))
 
