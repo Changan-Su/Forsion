@@ -65,6 +65,7 @@ const api: AmadeusApi = {
   moveSyncVaultPin: (root, check) => folderInvoke({ kind: 'movePin', root, check }),
   forgetVault: (root) => ipcRenderer.invoke(IPC.forgetVault, root),
   revealVault: (root) => ipcRenderer.invoke(IPC.revealVault, root),
+  pluginVaults: () => ipcRenderer.invoke(IPC.pluginVaults),
   // 在线库(智库同步第 3 步 H3):读写当前在线库、主窗收「在线打开」并报失败 / 报装好了转发壳
   activeVaultGet: (forRestore) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.get, forRestore),
   activeVaultSet: (ref, requestId) => ipcRenderer.invoke(ACTIVE_VAULT_IPC.set, ref, requestId),

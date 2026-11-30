@@ -10,6 +10,8 @@ import { pushMobileBack } from '../lib/mobileBack'
 import { desktopAccount } from './desktopAccount'
 import { readEntitlement } from './entitlement'
 import { setPluginViewHead, setPluginViewModes } from './pluginViewModes'
+import { markPluginSurface } from './pluginSurfaces'
+import { captureBridge, captureError, capturePluginElement, checkCaptureArgs, recordPluginElement } from './pluginCapture'
 import { registerFont as registerHostFont } from '../../fontPresets'
 import { registerAppearance, clearPluginAppearance, useAppearance } from '../../appearance/store'
 
@@ -123,6 +125,7 @@ import type {
   PanelContribution,
   PluginAppApi,
   PlatformAccountStatus,
+  PluginVaultInfo,
   PluginContext,
   PluginNetApi,
   PluginSecretsApi,
@@ -529,6 +532,18 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
   // 否则被禁用的插件还在被外部改动唤醒(它的回调里往往就是一次 readFile + 重建内部状态)。
   const fileUnsubs = new Set<() => void>()
   const ribbonActions = new Set<() => void>()
+  // 等主进程的调用(pickFolder 的对话框、vaults 的清单):插件一停用就立刻 reject plugin-disposed,之后到的结果 / 报错一律丢掉
+  // (对话框关不掉,用户再选也不交给已停用的插件)。
+  const disposeWaiters = new Set<() => void>()
+  const untilDisposed = <T,>(work: Promise<T>): Promise<T> => new Promise<T>((resolve, reject) => {
+    const gone = (): void => reject(new Error('plugin-disposed'))
+    if (!alive) { gone(); return }
+    disposeWaiters.add(gone)
+    work.then(
+      (v) => { disposeWaiters.delete(gone); if (alive) resolve(v); else gone() },
+      (e) => { disposeWaiters.delete(gone); if (alive) reject(e); else gone() },
+    )
+  })
   // createFolder / stat / renamePath / movePath(2026-11-16,pluginFileOps.ts):改名挪动走文件树的链,源不归这个插件时先问用户。
   const fileOps = createPluginFileOps({
     pluginId, getName, alive: () => alive, workFolder: () => api.workFolder(), dropListCache,
@@ -838,6 +853,38 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     ...(typeof amadeus?.revealInFileManager === 'function' && amadeus.hostCaps?.revealInFileManager !== false
       ? { reveal: (p: string): void => { if (ok()) void amadeus.revealInFileManager(p).catch(() => {}) } }
       : {}),
+    // 选文件夹(2026-11-27+):走 dialog:pickFolder,不是 pickDirectory —— 后者带「登记本机项目根」的副作用,插件选的目录什么都不授予。
+    // 只透传 title / defaultPath(主进程再清洗一遍)。桥缺席(web / 手机 / 旧宿主)整条不挂。对话框开着时被停用也 reject。
+    ...(typeof hostTangu()?.pickFolder === 'function'
+      ? {
+          pickFolder: async (opts?: { title?: string; defaultPath?: string }): Promise<string | null> => {
+            if (!ok()) throw new Error('plugin-disposed')
+            const o = opts && typeof opts === 'object' ? opts : {}
+            const picked = await untilDisposed(hostTangu()!.pickFolder!({
+              ...(typeof o.title === 'string' ? { title: o.title } : {}),
+              ...(typeof o.defaultPath === 'string' ? { defaultPath: o.defaultPath } : {}),
+            }))
+            return typeof picked === 'string' && picked ? picked : null
+          },
+        }
+      : {}),
+    // 本机智库清单(2026-11-27+):主进程那份清单 + 当前挂着的根(vaultList.ts pluginVaultRows)。读失败 ≠ 空:桥 reject 原样 reject,
+    // 回的不是数组也 reject,绝不兜成 []。只映射四个字段。桥缺席整条不挂。
+    ...(typeof amadeus?.pluginVaults === 'function'
+      ? {
+          vaults: async (): Promise<PluginVaultInfo[]> => {
+            if (!ok()) throw new Error('plugin-disposed')
+            const rows: unknown = await untilDisposed(amadeus.pluginVaults!())
+            if (!Array.isArray(rows)) throw new Error('vault-list-unavailable')
+            return rows.flatMap((r) => {
+              const o = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>
+              return typeof o.root === 'string' && o.root
+                ? [{ root: o.root, name: typeof o.name === 'string' ? o.name : '', current: o.current === true, cloud: o.cloud === true }]
+                : []
+            })
+          },
+        }
+      : {}),
     // 把库内的文件 / 文件夹移进回收站(2026-10-05+)。走用户在文件树里删它的同一条路(pageStore.deletePage /
     // deleteFolder):冲洗在途写、移进回收站、收掉开着它的编辑器与标签、提示「已移入回收站」。那两条为了给界面
     // 兜底都把失败吞进 store.error;插件要的是结果,所以删完按刷新后的清单再判一次,还在就 reject。
@@ -885,6 +932,8 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       provideFeedbackChannel(pluginId, null)
       provideInboxChannel(pluginId, null)
       alive = false
+      for (const gone of Array.from(disposeWaiters)) gone()
+      disposeWaiters.clear()
       fileOps.revoke()
       surface.revoke()
       for (const u of Array.from(fileUnsubs)) {
@@ -1736,7 +1785,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (cancelled) return
         menu = m.openPluginContextMenu(at, latest, (run) => { guard(run) },
           () => { dispose.forget(); if (onClose) guard(onClose) }, // 自己关掉的(Esc / 点外面 / 点了某项)从账上划掉,别攒到停用(Codex 评审)
-          { keepOpen: opts?.keepOpen === true })
+          { keepOpen: opts?.keepOpen === true, owner: pluginId })
       }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" context menu failed`, e))
       return Object.assign(() => dispose(), {
         update: (next: unknown) => {
@@ -1757,7 +1806,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const dispose = scope.own('mount', () => { cancelled = true; surf?.close() }, 'dialog')
       void import('./partsSurface').then((m) => {
         if (cancelled) return
-        surf = m.openPluginDialog(pending, guard, () => { dispose.forget(); if (typeof pending.onClose === 'function') guard(pending.onClose) })
+        // 最后一个参数:整个对话框记作本插件的表面(ctx.ui.capture / record 的归属,宿主登记、不靠 DOM 属性)
+        surf = m.openPluginDialog(pending, guard, () => { dispose.forget(); if (typeof pending.onClose === 'function') guard(pending.onClose) }, 'primary', pluginId)
         if (cancelled) surf.close() // mount 里同步停用了插件 / 关了:那时 surf 还没赋值
       }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" dialog failed`, e))
       return {
@@ -1771,7 +1821,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (!ctxAlive()) return Promise.resolve(false)
       const ctl = new AbortController()
       const dispose = scope.own('mount', () => ctl.abort(), 'confirm')
-      return import('./partsSurface').then((m) => m.confirmPlugin(o, guard, ctl.signal))
+      return import('./partsSurface').then((m) => m.confirmPlugin(o, guard, ctl.signal, undefined, pluginId)) // 确认框也记作本插件的表面
         .then((v) => v && ctxAlive(), () => false)
         .finally(() => dispose.forget())
     }
@@ -1897,7 +1947,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       const dispose = scope.own('mount', () => { cancelled = true; pop?.close() }, 'popover')
       void import('./partsSurface').then((m) => {
         if (cancelled) return
-        pop = m.openPluginPopover(anchor, o, guard, () => { dispose.forget(); if (typeof o.onClose === 'function') guard(o.onClose) })
+        pop = m.openPluginPopover(anchor, o, guard, () => { dispose.forget(); if (typeof o.onClose === 'function') guard(o.onClose) }, pluginId) // 最后一个参数:popover 记作本插件的表面
         if (cancelled) pop.close()
       }).catch((e) => console.error(`[amadeus] plugin "${pluginId}" popover failed`, e))
       return { update: () => pop?.update(), dispose: () => dispose() }
@@ -2689,6 +2739,20 @@ export const usePluginStore = create<PluginState>((set, get) => {
       mountWebCard: uiMountWebCard,
       // 只有桌面壳有 <webview>(web / 移动端没有):那两端不给这个口,插件按「没有」处理
       ...(isElectronHost() ? { mountWebSurface: uiMountWebSurface } : {}),
+      // 出图 / 录屏(2026-11-19):只有桌面壳的出图桥在时才给(网页 / 手机 / 旧壳 = undefined);只认本插件登记过的表面
+      // (pluginSurfaces:视图、浮层、对话框、popover)。参数形状错同步抛,归属 / 可见这些运行期条件走 reject(带 code)。
+      ...(captureBridge() ? {
+        capture: (el: Element, opts?: import('./types').PluginCaptureOptions) => {
+          checkCaptureArgs(el, opts, 'capture')
+          if (!ctxAlive()) return Promise.reject(captureError('disposed'))
+          return capturePluginElement(pluginId, el, opts ?? {}, ctxAlive)
+        },
+        record: (el: Element, opts?: import('./types').PluginVideoOptions) => {
+          checkCaptureArgs(el, opts, 'record')
+          if (!ctxAlive()) return Promise.reject(captureError('disposed'))
+          return recordPluginElement(pluginId, el, opts ?? {}, { alive: ctxAlive, own: (cancel) => scope.own('mount', cancel, 'record') })
+        },
+      } : {}),
       setViewHead: uiSetViewHead,
       mount: uiMount as NonNullable<PluginContext['ui']>['mount'],
       // The formatting editor isn't verified on the phone yet (soft keyboard Enter, Gboard composition): the phone keeps the
@@ -2778,7 +2842,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
           onAnchorChange: onAnchorChange && ((a) => { if (ctxAlive()) onAnchorChange(a) }),
         } as FloatOptions)
         h.el.dataset.floatOwner = pluginId
-        const dispose = scope.own('mount', () => h.close(), 'float')
+        const unmark = markPluginSurface(h.el, pluginId) // 浮层是本插件的表面:窗口级浮层是摆比面板大的演示图的唯一地方
+        const dispose = scope.own('mount', () => { unmark(); h.close() }, 'float')
         return { el: h.el, get anchor() { return h.anchor }, get closed() { return h.closed }, move: (a) => h.move(a), close: dispose }
       },
       // 提示框:LCL 那一份(hoverSurface.ts),同宿主按钮 / 侧栏行;插件停用 / 重载时统一收掉。同步可用,不走动态 import(很小)。

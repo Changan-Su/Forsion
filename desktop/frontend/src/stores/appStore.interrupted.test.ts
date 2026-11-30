@@ -242,6 +242,63 @@ describe('after the engine restarts', () => {
   })
 })
 
+describe('web session polling', () => {
+  const remoteRun = { id: 'run-remote', status: 'running', assistant_message_id: 'a-remote' }
+
+  beforeEach(() => {
+    abortAllTanguRuns()
+    service.subscribe.mockClear()
+    Object.assign(window.tangu!, { cloudWeb: true })
+    useApp.setState({ runningBySession: {}, messagesBySession: {} })
+  })
+
+  it('keeps discovering runs while the tab is hidden without reading history', async () => {
+    vi.stubGlobal('document', { visibilityState: 'hidden' })
+    service.active.mockResolvedValueOnce([]).mockResolvedValueOnce([remoteRun])
+    await useApp.getState().pollSession(SID)
+    await useApp.getState().pollSession(SID)
+    expect(service.active).toHaveBeenCalledTimes(2)
+    expect(service.history).not.toHaveBeenCalled()
+    expect(useApp.getState().runningBySession[SID]).toBe(remoteRun.id)
+    expect(service.subscribe.mock.calls.map(call => call[1])).toEqual([remoteRun.id])
+  })
+
+  it.each([0, 4_000])('attaches before history times out and retries on the next idle poll (run discovered at %ims)', async (discoveryDelay) => {
+    vi.stubGlobal('document', { visibilityState: 'visible' })
+    service.history.mockImplementationOnce((_target, _sid, _limit, _before, _cursor, timeoutMs) =>
+      new Promise((_resolve, reject) => {
+        setTimeout(() => reject(new DOMException('Request timed out', 'TimeoutError')), timeoutMs)
+      }))
+    if (discoveryDelay) service.active.mockResolvedValueOnce([])
+    service.active.mockResolvedValueOnce([remoteRun])
+    const pending = useApp.getState().pollSession(SID)
+    let secondPoll: Promise<void> | undefined
+    if (discoveryDelay) {
+      await vi.advanceTimersByTimeAsync(discoveryDelay)
+      secondPoll = useApp.getState().pollSession(SID)
+    }
+    await vi.advanceTimersByTimeAsync(14_999 - discoveryDelay)
+    const subscribedBeforeDeadline = service.subscribe.mock.calls.map(call => call[1])
+    await vi.advanceTimersByTimeAsync(1)
+    await Promise.all([pending, secondPoll])
+    expect(service.history.mock.calls[0][5]).toBe(15_000)
+    expect(service.history).toHaveBeenCalledTimes(1)
+    expect(subscribedBeforeDeadline).toEqual([remoteRun.id])
+    expect(useApp.getState().runningBySession[SID]).toBe(remoteRun.id)
+
+    emit('done', { content: 'Finished' }, remoteRun.id)
+    service.active.mockRejectedValueOnce(new Error('Run list unavailable'))
+    service.history.mockResolvedValueOnce({
+      messages: [{ id: 'u-remote', role: 'user', content: 'From another device', timestamp: 1 }],
+      failedRuns: [],
+      page: { ids: ['u-remote'], versions: { 'u-remote': '0' }, older: false, newer: false, missing: false },
+    })
+    await useApp.getState().pollSession(SID)
+    expect(service.history).toHaveBeenCalledTimes(2)
+    expect(useApp.getState().messagesBySession[SID].map(m => m.id)).toEqual(['u-remote', 'a-remote'])
+  })
+})
+
 describe('reopening a conversation', () => {
   it('an interrupted run is not painted as a failure', () => {
     const ui: UiMessage[] = [{ id: 'u', role: 'user', content: 'hi', status: 'done', timestamp: 1 }, { id: 'a', role: 'assistant', content: 'half', status: 'done', timestamp: 2 }]
@@ -350,7 +407,7 @@ describe('paged poll reconciliation', () => {
     service.history.mockResolvedValueOnce(page(numbers(107, 130), numbers(107, 130), [99, 100]))
       .mockResolvedValueOnce(page(numbers(101, 130)))
     await useApp.getState().pollSession(sid)
-    expect(service.history.mock.lastCall?.at(-1)).toEqual({ afterId: '98' })
+    expect(service.history.mock.lastCall?.[4]).toEqual({ afterId: '98' })
     expect(useApp.getState().messagesBySession[sid].map(m => m.id)).toEqual([...numbers(77, 98), ...numbers(101, 130)].map(String))
   })
 })

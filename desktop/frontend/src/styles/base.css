@@ -2158,12 +2158,17 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .composer-chip--readonly { opacity: 0.7; cursor: default; }
 .composer-chip--readonly:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.1)); }
 .composer-menu .menu-item .mi-check { width: 14px; flex-shrink: 0; text-align: center; color: var(--accent-ink); }
-.composer-chip .pill-marquee { display: inline-block; overflow: hidden; white-space: nowrap; max-width: 160px; vertical-align: bottom; }
-.composer-chip .pill-marquee__inner { display: inline-block; }
-.composer-chip .pill-marquee.is-over:hover .pill-marquee__inner { animation: pill-marquee 6s linear infinite; }
-@keyframes pill-marquee {
-  0%, 12% { transform: translateX(0); }
-  88%, 100% { transform: translateX(calc(-1 * var(--marquee-shift, 0px))); }
+.model-name { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-name.is-scrolling { text-overflow: clip; }
+.model-name.is-scrolling > .model-name-text { display: inline-block; }
+.lcl-tip.model-name-tip { z-index: var(--z-hint); overflow-wrap: anywhere; }
+.lcl-tip.model-name-tip > div { white-space: normal; }
+.composer-chip .pill-marquee { max-width: 160px; }
+.pill-model-label { display: inline-flex; align-items: center; min-width: 0; max-width: 160px; }
+.pill-model-effort { flex: none; white-space: pre; }
+.pill-model-effort + .pill-lock { margin-inline-start: 6px; }
+@media (hover: none) and (pointer: coarse) {
+  .cm-sub .model-menu-option .model-name { white-space: normal; overflow-wrap: anywhere; }
 }
 
 /* ── 模型菜单：高级 + 模型 + ChatGPT 式 Effort 拖动条；模型明细仍走左右子面板 ── */
@@ -2446,7 +2451,7 @@ button.tool-chip:hover { background: var(--overlay-medium); }
 .pill-ultra-streaks i:nth-child(3) { --pill-streak: rgba(217, 70, 239, 0.75); top: 59%; animation-duration: 1.35s; animation-delay: -0.55s; }
 .pill-ultra-streaks i:nth-child(4) { --pill-streak: rgba(255, 122, 69, 0.75); top: 75%; animation-duration: 1.7s; animation-delay: -1.25s; }
 :root[data-mode='dark'] .pill-ultra-streaks i { --pill-streak: rgba(255, 255, 255, 0.85); }
-.pill-ultra-label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.pill-ultra-label { max-width: 100%; gap: 6px; }
 .model-pill-btn.capsule-pill:not(.has-icon) .pill-ultra-label { justify-content: center; }
 /* 展开态通用规则会把 .pill-marquee 撑满整行(居中单行文案用);Ultra 这里名字 + 标签要作为一组居中,名字不许撑开 */
 .model-pill-btn.is-open .pill-ultra-label .pill-marquee { width: auto; min-width: 0; }
@@ -6080,11 +6085,8 @@ html:root :is(.ctx-menu, .ui-popover, .amx-db-pop, .slash-menu, .wiki-suggest, .
 .model-pill-wrap[data-compact] .composer-chip.model-pill-btn {
   display: flex; width: auto; max-width: 100%; min-width: 0; gap: 4px; padding: 4px 8px;
 }
-.model-pill-wrap[data-compact] .model-pill-btn > .pill-marquee,
-.model-pill-wrap[data-compact] .model-pill-btn > .pill-ultra-label,
 .model-pill-wrap[data-compact] .model-pill-btn > svg:first-of-type { display: none; }
 .model-pill-wrap[data-compact] .model-pill-compact { display: inline-flex; min-width: 0; overflow: hidden; white-space: nowrap; }
-.model-pill-compact > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .model-pill-compact > span:not(:first-child) { flex: none; }
 .model-pill-wrap[data-compact] .model-pill-btn > svg:last-of-type { flex: none; }
 /* 第三档(11-17 方案 3A):缩写也放不下 → 只剩打头那颗图标,和左边 + / 权限同尺寸的圆钮;全名与档位在 title / aria-label。

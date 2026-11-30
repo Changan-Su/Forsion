@@ -469,6 +469,26 @@ const renamed = await ctx.app.renamePath?.(moved, 'Idea (done)')
 - 插件自己的东西直接改：工作文件夹里的文件，以及这个插件本次运行里自己建出来的文件和文件夹（用 `writeFile`、`writeBytes` 写出的新文件，`createFolder` 建的文件夹）。改别的文件之前，Forsion 会先问你一次（「允许」/「取消」，焦点在「取消」上）；你点了取消，插件收到 `user_declined` 错误，什么都不会改。
 - 不做的：移动多维表（`.db`）或含多维表的文件夹、改名改掉文件类型、给图片和 PDF 改名、单独挪笔记的子笔记文件夹（`.fd`）、移到不存在的文件夹。文件已经挪过去、链接却没改完时，报错里写明文件现在的位置。
 
+## 选文件夹与本机智库清单（2026-11-27 起，只桌面）
+
+备份、导出这类插件要让用户挑一个库外的文件夹，还要知道这台电脑上有哪些智库。两个方法都只在桌面版上有；网页版、手机和旧版本上整个不存在，用可选链判断，没有就别画对应的按钮。
+
+```js
+const dest = await ctx.app.pickFolder?.({ title: '把备份放在哪里', defaultPath: lastDest })
+if (dest) { /* 用户选了一个文件夹（绝对路径） */ }
+
+const vaults = (await ctx.app.vaults?.()) ?? []
+for (const v of vaults) console.log(v.name, v.root, v.current ? '当前' : '', v.cloud ? '云端' : '')
+```
+
+- `pickFolder` 弹系统的「选择文件夹」框，可以在里面新建文件夹，回用户选的绝对路径；用户取消回 `null`。`title` 只用来显示（macOS 上显示在框里，太长会截断）；`defaultPath` 是绝对路径才用，否则忽略。只在用户点了按钮时调。
+- 选了一个文件夹**不授予任何权限**：不会变成本机项目，设备页也不能因此浏览它，`ctx.app` 那些用库内路径的方法照样只管当前的库。
+- `vaults` 给出这台电脑上的智库：每项是 `{ root, name, current, cloud }`。`root` 是绝对路径，`name` 是文件夹名，`current` 表示当前打开的那个（没开库时都是 `false`），`cloud` 表示蓬洲云云端模式下的本地镜像库（只在它正开着时出现在清单里）。文件夹被挪走、或在没插上的移动硬盘上的库照样列出来，按路径去读写前自己处理失败，别把「读不到」当成「库被删了」。
+- **读失败不等于没有**：Forsion 读不出智库配置（文件损坏、没有权限）时，`vaults()` 会 reject，不会回空数组；真的一个库都没有才回 `[]`。拿这份清单做清理、删旧备份这类决定之前，先把 reject 当成「不知道」处理。
+- 启动时隔离了损坏的配置并重建默认库后，`vaults()` 仍会以 `amadeus-config-unreadable` 拒绝，直到恢复有效配置或用户成功增删本机库。
+- `root` 和 `vaultRoot()` 一样含用户名等信息，别默认存下来或上报。
+- 插件被停用后（包括选择框还开着时被停用）两个方法都 reject `Error('plugin-disposed')`。
+
 ## 模板与新笔记（2026-11-16 起）
 
 Forsion 自己就有模板：库里 `templates/` 文件夹里的笔记，插入时替换 `{{date}}`、`{{date:格式}}`、`{{time}}`、`{{title}}`（格式读 `.obsidian/templates.json`）；日记的文件夹、命名和模板读设置或 `.obsidian/daily-notes.json`。做 Templater 一类插件、或者「某个文件夹里的新笔记套某个模板」的插件，接进这一套，不要另做一个模板选择器。
@@ -845,6 +865,29 @@ ctx.registerAppearance?.({ id, label, labelEn, icon, splash })
 ```
 
 插件任务、只读外部引擎、隔离 Git 工作区、原生定时与 Desktop MCP 接缝见 [任务 SDK](./plugin-tasks.md)。
+
+## 出图与录屏（2026-11-19 起，桌面版）
+
+插件可以给**自己的**界面拍一张 PNG(`ctx.ui.capture`),或录一段视频(`ctx.ui.record`),用来自动做功能演示图、演示视频。宿主读的是屏上真实画出来的像素,所以挂在插件视图里的宿主零件(Chat Box、编辑器、表格、对话)、canvas、网页面板都照原样出来——把 DOM 复刻成图片的做法做不到这一点。只有桌面版有;网页版、手机和旧版本上这两个口是 `undefined`,用可选链调用。
+
+```js
+const shot = await ctx.ui.capture?.(el)            // { bytes: PNG, mime: 'image/png', width, height, scale }
+const rec = await ctx.ui.record?.(el, { fps: 30, maxSeconds: 30 })  // 拿到时第一帧已经录进去了
+/* … 演示操作 … */
+const video = await rec.stop()                      // { bytes, mime, width, height, durationMs, frames, stoppedBy }
+```
+
+规则:
+
+- **只能截自己的**:元素必须在宿主交给本插件的表面里——自己的视图、`ctx.ui.float` 浮层、自己开的 `openDialog` / `confirm` / `popover` / `contextMenu`。宿主元素、别的插件的视图一律拒(`not-owned`)。工具结果卡片、设置页、嵌入渲染器这一期还不算。
+- **只能截屏上看得见的**:整块元素都要在屏上——没被滚出滚动容器、没被面板边裁掉、没被别人的东西盖住(`clipped` / `covered`)。自己的浮层、对话框、popover、`ctx.ui.contextMenu` 菜单盖在上面不算挡。要拍比面板大的图,放进窗口级 `ctx.ui.float`,或用 CSS transform 缩小。
+- **像素密度跟屏幕走**:Retina / Windows 200% 缩放下是 2 倍,普通屏 1 倍;`scale` 只能往下调,不能放大造像素(结果里的 `scale` 是实际给的)。
+- 截图前宿主等两帧,让刚改的 DOM 画上屏;自己的字体、图片先等好(`document.fonts.ready`、`img.decode()`)。
+- **不带鼠标指针**;窗口最小化 / 隐藏时拍不了(`window-hidden`)。
+- **录屏**:开始时检查一次上面的规则;画幅在开始时定下(宽高取偶数,最大塞进 3840 × 2160),元素挪到新位置后跟着走(正在挪的那几帧丢掉,拖动 / 滚动中的元素停在上一帧,停稳了再接上),元素出屏、缩得比画幅小或窗口最小化期间也停在上一帧,不会录进别的东西。之后盖上来的菜单、宿主提示会录进去。同一扇窗同时只能录一段(`busy`),没有声音。默认 MP4 / H.264(公众号、剪映、QuickTime 都直接认),不支持时退回 WebM;要 WebM 就传 `mimeType: 'video/webm;codecs=vp9'`。视频在内存里攒到 `stop()`,`maxSeconds` 从第一帧算,默认 60、最多 300。`maxSeconds` 到了自动停,之后 `stop()` 拿到的是同一段;`cancel()` 扔掉。插件停用 / 重载时自动取消;编码器出错时整段作废,`done` / `stop()` 给 `null`。
+- 失败时 reject 一个 `name` 为 `PluginCaptureError` 的错误,`code` 是 `not-owned` / `detached` / `empty` / `clipped` / `covered` / `window-hidden` / `busy` / `unsupported` / `unavailable` / `disposed` / `failed` 之一;传的不是元素时同步抛 TypeError。
+
+实测(macOS Retina):截 480 × 300 的元素得 960 × 600 PNG;整块插件视图(2162 × 1728 像素)按 30 fps 录,实得约 29 fps。这两个口只按约定挡住「截别人的界面」,不是沙箱:插件和宿主跑在同一个渲染进程里。
 
 ## 工具结果卡片
 

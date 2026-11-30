@@ -858,8 +858,8 @@ const zh: Dict = {
   'settings.tab.developer': '开发者选项',
   'settings.tab.browser': '浏览器控制',
   'settings.tab.computerUse': '电脑操作',
-  'settings.search.strictBackground': '严格后台（绝不抢前台）',
   'settings.search.jev': 'Jev 实验加速',
+  'settings.search.strictBackground': '严格后台（绝不抢前台）',
   'settings.tab.connectors': '连接器',
   'settings.tab.channels': '通道',
   'channel.name.wechat': '微信',
@@ -1288,7 +1288,7 @@ const zh: Dict = {
   'settings.page.hooksDescription': '管理 Agent 运行前后的自动化钩子。',
   'settings.page.channelsDescription': '连接消息通道并集中查看其运行状态。',
   'settings.page.browserDescription': '选择浏览器与搜索引擎，并调整访问安全边界。',
-  'settings.page.computerUseDescription': 'Agent 看着屏幕点按、输入来操作桌面应用。这里设置它能不能抢前台、Jev 加速和浏览器工具。',
+  'settings.page.computerUseDescription': '配置 Agent 操作桌面时的动作提示、浏览器工具和 Jev 加速。',
   'settings.page.pluginsDescription': '管理核心能力与已安装插件，查看设置和更新。',
   'settings.page.pluginDescription': '调整该插件提供的功能与运行选项。',
   'settings.page.advancedDescription': '管理本机服务、界面行为、日志与数据安全。',
@@ -1931,7 +1931,7 @@ const zh: Dict = {
   // ── 落盘产物的默认名 ────────────────────────────────────────────────────
   // ⚠️ 这些串会变成**真实文件名 / 文档标题**,不是纯界面文案 —— 必须走 translate()
   // 跟随当前语言,禁止在调用点硬编码任一语言(切了英文还生出「未命名.md」正是被投诉的点)。
-  // 参照物:createPageInFolder 早就用的是 `untitled.md`,这批是当年漏掉的。
+  // createPageInFolder 原先写死 `untitled.md`,2026-11 手机走查 a 起也走 amadeus.default.note。
   'amadeus.default.note': '未命名',
   'amadeus.default.dashboard': '未命名仪表盘',
   // 小组件的两块板(services/widgetPlaces.ts):文件名跟语言走,找的时候两个名字都认
@@ -2724,8 +2724,8 @@ const en: Dict = {
   'settings.tab.developer': 'Developer',
   'settings.tab.browser': 'Browser control',
   'settings.tab.computerUse': 'Computer Use',
-  'settings.search.strictBackground': 'Strict background (never take foreground)',
   'settings.search.jev': 'Jev experimental acceleration',
+  'settings.search.strictBackground': 'Strict background',
   'settings.tab.connectors': 'Connectors',
   'settings.tab.channels': 'Channels',
   'channel.name.wechat': 'WeChat',
@@ -3153,7 +3153,7 @@ const en: Dict = {
   'settings.page.hooksDescription': 'Manage automations that run around agent activity.',
   'settings.page.channelsDescription': 'Connect messaging channels and review their status in one place.',
   'settings.page.browserDescription': 'Choose browser and search engines, and set network safety boundaries.',
-  'settings.page.computerUseDescription': 'The agent operates desktop apps by looking at the screen, clicking and typing. Choose whether it may take the foreground, Jev acceleration and the browser tools.',
+  'settings.page.computerUseDescription': 'Configure visual feedback, browser tools and Jev acceleration for desktop actions.',
   'settings.page.pluginsDescription': 'Manage core features and installed plugins, their settings and updates.',
   'settings.page.pluginDescription': 'Adjust the features and runtime options provided by this plugin.',
   'settings.page.advancedDescription': 'Manage local services, interface behavior, logs and data safety.',
