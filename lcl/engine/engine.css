@@ -201,7 +201,7 @@ html.rb-pointer-dragging, html.rb-pointer-dragging * { cursor: grabbing !importa
    11-19 用户嫌 180px 太占地,选「紧凑行」(docs/ToBeImproved/Ribbon展开收窄方案_2026-11-19 方案 A):宽 132(英文名字长,168:Command palette、钉进来的 Change accent color 都放得下;中文最长的「切换明暗模式」78px 也放得下),
    两侧内距 8→6、图标与字 10→8,⌘N 悬停才露。顶部「只显示图标」那一行照旧带字(用户:只留箭头不好看)。 */
 .rb-expanded { width: var(--rb-w-expanded, 132px); align-items: stretch; }
-html[lang^='en'] .rb-expanded { --rb-w-expanded: 168px; }
+html[lang^='en'] .rb { --rb-w-expanded: 168px; } /* 写在 .rb 上(不只展开态):名字的恒定宽度在收起态也要读它,见文件末尾 */
 .rb-expanded .rb-group { align-items: stretch; }
 .rb-expanded .rb-head,
 .rb-expanded .rb-home,
@@ -497,6 +497,26 @@ html[lang^='en'] .rb-expanded { --rb-w-expanded: 168px; }
   border-bottom: var(--border-width, 1px) solid var(--border);
 }
 .cmd-list { overflow-y: auto; padding: 6px; }
+.cmd-command-row { display: flex; align-items: center; gap: 4px; }
+.cmd-command-row > .cmd-item { flex: 1; min-width: 0; }
+.cmd-command-row .cmd-hotkey { flex-shrink: 0; white-space: nowrap; }
+.cmd-title-text { overflow: hidden; text-overflow: ellipsis; }
+.cmd-pin {
+  display: grid;
+  place-items: center;
+  flex: 0 0 24px;
+  height: 24px;
+  margin-inline-end: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.cmd-pin:not([aria-disabled]):hover { background: var(--menu-hover); color: var(--text); }
+.cmd-pin[aria-disabled] { cursor: default; }
+.cmd-pin:focus-visible { outline: var(--focus-ring) solid var(--signal-line); }
 .cmd-item {
   width: 100%;
   display: flex;
@@ -983,7 +1003,10 @@ html[data-dv-dragging] .t2s-side { -webkit-app-region: no-drag; }
  * 交通灯是原生的、不跟界面缩放走,所以除以 --uiz:放大时不多留白,缩小时不压到灯。让出来的这段仍是拖窗区。
  * 第二条:主窗那份「越过 ribbon 的 26px」在这里不再叠加。放文件末尾:第一条与上面左栏那条 26px 同特异性(DESIGN §7)。
  * 空左栏不画标签条(见「空侧栏占位」),那时交通灯浮在空白侧栏的左上角。 */
-[data-platform='mac'] .shell--noribbon .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-lights { padding-left: calc(70px / var(--uiz, 1)); }
+/* 红绿灯跟着界面缩放重摆(desktop tabTitleBar.ts installMacTrafficLights,左距 = 上距)后,放大到 120% 以上第三颗灯的右缘会越过 70px:
+ * 宿主把右缘写进 --mac-lights-end(视口 px),让位 = max(70, 右缘 − 2)(原生位置时右缘 ≈71.75,本来就伸进让位区约 2pt);
+ * 100% / 110% / 120% 时右缘 69 / 71 / 72,仍是 70,150% 起才跟着加宽。 */
+[data-platform='mac'] .shell--noribbon .dockview-theme-lcl .dv-tabs-and-actions-container.dv-under-lights { padding-left: calc(max(70px, var(--mac-lights-end, 0px) - 2px) / var(--uiz, 1)); }
 
 /* Native Windows caption buttons share the top tab row. Padding expands the
  * toolbar's measured box so WorkspaceHost's existing overlap guard reserves
@@ -1139,27 +1162,51 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
  * 展开后还在同一个 x。动的只有条宽(--duration-base × --ease-surface)和名字的透明度。原来展开换行高 34、对齐从居中换靠左、
  * 账号换成两行卡,整列图标上下挪 17–24px、收起那帧横移 43px(instrument/rb-probe.cjs 逐帧量)。
  * 只管条上的各组(.rb > .rb-head / .rb-group);收纳夹、「+N」浮层的行也在 .rb 里,不动它们。放文件末尾:.rb 那条与上面同特异性(§7)。 */
-.rb { align-items: stretch; transition: width var(--duration-base, 0.2s) var(--ease-surface, ease); }
+/* 名字的淡入淡出由 .rb 上一个登记过的 --rb-ink 驱动(2026-11-27,见下面名字那条):跟条宽写在同一条 transition 里 */
+@property --rb-ink { syntax: '<number>'; inherits: true; initial-value: 0; }
+.rb {
+  align-items: stretch; --rb-ink: 0;
+  transition: width var(--duration-base, 0.2s) var(--ease-surface, ease), --rb-ink var(--menu-exit-duration, 80ms) var(--ease-exit, ease);
+}
+/* 展开:条宽那一项不变,只换 --rb-ink 那一项的时长 / 曲线 / 延迟(晚 60ms 淡入;收起 80ms 先淡掉)。顺序与上面 transition 的两项一致 */
+.rb.rb-expanded {
+  --rb-ink: 1;
+  transition-duration: var(--duration-base, 0.2s), var(--duration-fast, 0.15s);
+  transition-timing-function: var(--ease-surface, ease), var(--ease-calm, ease);
+  transition-delay: 0s, calc(var(--duration-fast, 0.15s) * 0.4);
+}
 .rb > :is(.rb-head, .rb-group) { align-items: stretch; padding: 0 6px; }
 .rb > .rb-group :is(.rb-slot, .rb-recent-slot, .rb-cell) { width: 100%; justify-content: stretch; }
 .rb > .rb-group .rb-strip-in { align-items: stretch; }
 .rb > :is(.rb-head, .rb-group) .rb-btn { width: 100%; height: 32px; justify-content: flex-start; gap: 8px; padding: 0 7px; }
+/* 名字定宽后会伸出还没长开的按钮:按钮裁掉,余量 6px = 组的内距(裁在条的右缘;收起态 top:-3px 的数字角标、右缘 35px 也都在里面) */
+.rb > :is(.rb-head, .rb-group) .rb-btn { overflow: clip; overflow-clip-margin: 6px; }
 /* 图标不参与收缩:原来字一挂上、按钮还只有 44 宽,18px 图标被 flex 压成 1.7px 宽的小点 */
 .rb > :is(.rb-head, .rb-group) .rb-btn > :is(svg, .rb-more-n, .unitsw-ic) { flex: none; }
 .rb > :is(.rb-head, .rb-group) .rb-btn > svg[width='16'] { margin-inline: 1px; } /* ＋ 是 16px:补 1px,中心对齐 18px 的那一列 */
 .rb > .rb-group .rb-more-n { width: 18px; text-align: center; }
 /* 名字常驻:不参与挤压(只裁),右缘渐隐代替省略号 —— 宽度还在长的时候不会一截截冒出「T…」;收起先 80ms 淡掉再藏(台架点不到看不见的字),
- * 展开晚 60ms 淡入。用 filter 不用 opacity:calm.css 的外围淡出写的是 opacity,两者相乘;transition 一并带上它那条。 */
+ * 展开晚 60ms 淡入。用 filter 不用 opacity:calm.css 的外围淡出写的是 opacity,两者相乘;transition 一并带上它那条。
+ * ⚠️ 2026-11-27 改(用户报 2.14.3-beta.3 开合掉帧、偶尔闪):别改回「每个名字自己过渡 filter + 跟着条宽伸缩」——
+ *   ① 名字定宽 = 展开后的可用宽(条宽 − 组内距 12 − 按钮内距 14 − 图标 18 − 间距 8),开合全程盒子不变,由按钮裁;
+ *      原来 flex:1 跟着条宽每帧变,16 个名字每帧重画(连带 mask 重算)。
+ *   ② 淡入淡出不在名字上各跑一段 filter 过渡,改读 .rb 上的 --rb-ink(登记属性,跟条宽同一条 transition):
+ *      各自过渡 filter 会把每个名字升成独立合成层(带 mask 还要离屏画),开合一次层数 51 → 85、重绘 ~350 → ~750 次,
+ *      GPU 每帧超出 120Hz 预算,一半的帧变成 16ms;层在动画结束时又降回去,文字重光栅那一下就是「闪」。
+ *   ③ 收起态的名字不带 calm.css 的 opacity 过渡(见下)。三条做完:层数 / 重绘回到 #903 之前(展开 49 层 / ~360 次)。
+ *   量具:scripts/motion-fps.probe.cjs(层数 / 重绘 / 帧时间,--variants 同进程交错比)、scripts/motion-flicker.probe.cjs(逐帧画面)。 */
 .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
-  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: clip; text-align: start; /* 占满剩余宽度后,button 缺省的 text-align:center 会把字摆到正中 */
+  flex: none; box-sizing: border-box; width: calc(var(--rb-w-expanded, 132px) - 52px);
+  overflow: hidden; text-overflow: clip; text-align: start; /* button 缺省的 text-align:center 会把短名字摆到正中 */
   -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 12px), transparent);
-  filter: opacity(0); visibility: hidden;
-  transition: filter var(--menu-exit-duration, 80ms) var(--ease-exit, ease), visibility 0s linear var(--menu-exit-duration, 80ms),
-    opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
+  filter: opacity(var(--rb-ink)); visibility: hidden;
+  /* 收起态不带 calm.css 那段 opacity 过渡:名字看不见,指针一进条,16 个藏着的名字也各跑一段 opacity、各升一层。
+   * opacity 写成「0 时长、延迟到藏起之后才跳」:点收起后 80ms 内指针移出条,还看得见的名字不会先跳暗到 0.42(Codex 评审 P2) */
+  transition: visibility 0s linear var(--menu-exit-duration, 80ms), opacity 0s linear var(--menu-exit-duration, 80ms);
 }
 .rb.rb-expanded > :is(.rb-head, .rb-group) .rb-btn > .rb-label {
-  filter: opacity(1); visibility: visible;
-  transition: filter var(--duration-fast, 0.15s) var(--ease-calm, ease) calc(var(--duration-fast, 0.15s) * 0.4), visibility 0s, opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
+  visibility: visible;
+  transition: visibility 0s, opacity var(--frame-reveal-duration, var(--duration-fast, 0.15s));
 }
 /* 折叠钮:一枚 »,展开转 180° 成 «,跟条宽同一只表。特异性压过 calm.css 的 `.rb .rb-btn > *`(它的 transition 只写 opacity,会把旋转吞成一跳),
  * 所以它那条 opacity 过渡也一并带上。 */
@@ -1170,15 +1217,18 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 .rb > .rb-group .rb-space .rb-badge { top: -3px; left: 35px; right: auto; translate: -100% 0; transform: none; }
 .rb > .rb-group .rb-btn > .rb-badge.rb-dot { top: 4px; left: 20px; right: auto; translate: none; }
 .rb > .rb-group .rb-space > .rb-badge.rb-ring { top: 1px; left: 18px; right: auto; translate: none; }
-/* 账号:收起是 30px 头像,展开的账号卡压成同高的一行(头像 + 名字 + 会员标);头像左缘 7,和收起时同一处。
+/* 账号:收起是 30px 头像,展开的账号卡压成同高的一行(头像 + 名字,11-27 起不放会员标);头像左缘 7,和收起时同一处。
  * 原来第二行的状态字(引擎未运行 / 登录过期 / 未登录)在卡的悬停浮签里(title),卡上改挂收起态那颗红点。 */
 .rb > .rb-pinned .ribbon-account { margin-left: 1px; }
-.rb > .rb-pinned .account-card { height: 30px; padding: 0 4px 0 1px; gap: 8px; border-radius: var(--radius-pill, 999px); overflow: hidden; position: relative; }
+/* 2026-11-27 用户选方案 D(docs/ToBeImproved/Ribbon账号卡方案_2026-11-27/):132px 里名字 + 会员标至少一样读不全(原来「Parm」+ 半个「P」),
+ * 展开态只放头像 + 名字,和收起态一样不放会员标;会员标在点头像弹出的账号面板头部,退出登录在面板菜单里。
+ * 退出钮平时 opacity 0 却占着 30px,一并不渲染。别加回卡上的会员标 / 退出钮。 */
+.rb > .rb-pinned .account-card { height: 30px; padding: 0 8px 0 1px; gap: 8px; border-radius: var(--radius-pill, 999px); overflow: hidden; position: relative; }
 .rb > .rb-pinned .account-card .account-meta { flex-direction: row; align-items: center; gap: 5px; animation: rb-account-meta-in var(--duration-fast, 0.15s) var(--ease-calm, ease) calc(var(--duration-fast, 0.15s) * 0.4) both; }
-/* 名字至少留 28px(两三个字),会员标在剩下的地方里缩 —— ULTRA 或较长的方案名不会把名字挤没(Codex 评审 P2) */
+/* 名字占满头像右边的整行(至少 28px) */
 .rb > .rb-pinned .account-card .account-name-row { min-width: 28px; flex: 1 1 auto; }
-.rb > .rb-pinned .account-card .account-name { text-overflow: clip; }
-.rb > .rb-pinned .account-card .account-meta > .tier-badge { flex: 0 1 auto; min-width: 0; align-self: center; }
+.rb > .rb-pinned .account-card .account-name { text-overflow: ellipsis; } /* 账号名是要读的:放不下用省略号,不用渐隐 */
+.rb > .rb-pinned .account-card :is(.account-meta > .tier-badge, .account-logout) { display: none; }
 .rb > .rb-pinned .account-card .account-sub { display: none; }
 .rb > .rb-pinned .account-card:is(.expired, .engine-down)::after {
   content: ''; position: absolute; top: 0; left: 23px; width: 9px; height: 9px;
@@ -1193,6 +1243,6 @@ html[data-space-switch-axis='x'][data-space-switch]::view-transition-new(space-w
 }
 @keyframes rb-account-meta-in { from { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
-  .rb, .rb > .rb-head .rb-btn > .rb-toggle-ic, .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label { transition: none; }
+  .rb, .rb.rb-expanded, .rb > .rb-head .rb-btn > .rb-toggle-ic, .rb > :is(.rb-head, .rb-group) .rb-btn > .rb-label { transition: none; }
   .rb > .rb-pinned .account-card .account-meta, .rb > .rb-pinned .engine-starting::after { animation: none; }
 }

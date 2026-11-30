@@ -5,7 +5,7 @@ import { hostSandboxEnabled, spawnHostCommand } from './hostSandbox.js';
 
 // This program is trusted static code. Paths and content arrive as JSON on stdin, never as code.
 const HELPER = String.raw`
-import { promises as fs } from 'node:fs';
+import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 let input = '';
 for await (const chunk of process.stdin) { input += chunk; if (input.length > 100 * 1024 * 1024) throw new Error('File request exceeds 100 MiB'); }
@@ -15,6 +15,25 @@ try {
   if (op === 'readFile') {
     const data = await fs.readFile(args[0]);
     result = { buffer: data.toString('base64') };
+  } else if (op === 'readRegularFile') {
+    const [file, maxBytes] = args;
+    const entry = await fs.lstat(file);
+    if (!entry.isFile() || entry.size > maxBytes || await fs.realpath(file) !== file) throw new Error('Not a bounded regular file');
+    const handle = await fs.open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const opened = await handle.stat();
+      if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino || opened.size > maxBytes
+          || await fs.realpath(file) !== file) throw new Error('File changed while opening');
+      const bytes = Buffer.allocUnsafe(opened.size + 1);
+      let used = 0;
+      while (used < bytes.length) {
+        const read = await handle.read(bytes, used, bytes.length - used, null);
+        if (!read.bytesRead) break;
+        used += read.bytesRead;
+      }
+      if (used !== opened.size) throw new Error('File changed while reading');
+      result = { buffer: bytes.subarray(0, used).toString('base64') };
+    } finally { await handle.close(); }
   } else if (op === 'writeFile') {
     await fs.writeFile(args[0], Buffer.from(args[1], 'base64'));
   } else if (op === 'readdir') {
@@ -113,6 +132,10 @@ export function hostSandboxFs(ctx: ToolContext): HostFs {
     rename: async (from: string, to: string): Promise<void> => { await runHostFileOperation(ctx, 'rename', [String(from), String(to)]); },
     copyFile: async (from: string, to: string): Promise<void> => { await runHostFileOperation(ctx, 'copyFile', [String(from), String(to)]); },
   } as HostFs;
+}
+export async function readHostRegularFile(ctx: ToolContext, canonicalFile: string, maxBytes: number): Promise<Buffer> {
+  const result = await runHostFileOperation(ctx, 'readRegularFile', [canonicalFile, maxBytes]);
+  return Buffer.from(result.buffer, 'base64');
 }
 export async function parseHostDocument(ctx: ToolContext, file: string, options: Record<string, unknown>): Promise<any> {
   return runHostFileOperation(ctx, 'parseDocument', [file, import.meta.resolve('@llamaindex/liteparse'), options], 120_000);

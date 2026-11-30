@@ -1,11 +1,13 @@
 // 与我共享的页面 + 当前活动库:左栏分区、编辑器参与者标记、范围外双链提示共用这一份。
 import { create } from 'zustand'
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { AmadeusSharedItem } from '../types'
 
 interface SharedVaultState {
   items: AmadeusSharedItem[]
   activeVault: string
   ownVaults: string[]
+  onlineReceived: { ref: OnlineVaultRef; items: AmadeusSharedItem[] } | null
   refresh(): Promise<void>
 }
 
@@ -13,6 +15,7 @@ export const useSharedVault = create<SharedVaultState>((set) => ({
   items: [],
   activeVault: '',
   ownVaults: [],
+  onlineReceived: null,
   async refresh() {
     const collab = window.amadeusCollab
     if (!collab) return
@@ -43,11 +46,23 @@ const stemPrefix = (path: string): string => `${path.replace(/\.md$/i, '')}.fd/`
 const covers = (root: string, path: string): boolean => path === root || path.startsWith(stemPrefix(root))
 
 /** 这一页属于哪条共享;所有者自己的页面没有。path 是编辑器里的路径(桌面 = 镜像内路径)。 */
-export function sharedEntryFor(s: Pick<SharedVaultState, 'items' | 'activeVault'>, path: string): AmadeusSharedItem | null {
+export function sharedEntryFor(
+  s: Pick<SharedVaultState, 'items' | 'activeVault'> & Partial<Pick<SharedVaultState, 'onlineReceived'>>,
+  path: string, onlineVault?: OnlineVaultRef | null,
+): AmadeusSharedItem | null {
+  const inScope = (item: AmadeusSharedItem, rel: string): boolean =>
+    covers(item.path, rel) || !!item.items?.some((extra) => covers(extra, rel))
+  if (onlineVault) {
+    // A mounted shared vault is the entire server view, with server-relative paths.
+    const online = s.onlineReceived
+    return online?.ref === onlineVault ? online.items.find((item) => item.vaultId === onlineVault.vaultId && inScope(item, path)) ?? null : null
+  }
+  const locate = typeof window === 'undefined' ? undefined : window.amadeusCollab?.noteLocation
+  const wire = locate ? locate(path) : { vaultId: s.activeVault, path }
   for (const it of s.items) {
     if (it.localPath) {
       if (path.startsWith(it.localPath.slice(0, it.localPath.lastIndexOf('/') + 1))) return it
-    } else if (it.vaultId === s.activeVault && (covers(it.path, path) || it.items?.some((x) => covers(x, path)))) return it
+    } else if (wire && it.vaultId === wire.vaultId && inScope(it, wire.path)) return it
   }
   return null
 }

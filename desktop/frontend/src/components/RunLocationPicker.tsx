@@ -13,7 +13,7 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { useCapsuleDroplet } from '../views/chat2/useCapsuleDroplet'
-import { Check, ChevronDown, Cloud, Laptop, LogIn, Monitor, Server, Settings2 } from 'lucide-react'
+import { Check, ChevronDown, Cloud, Laptop, LogIn, Monitor, Server, Settings2, Smartphone } from 'lucide-react'
 import { useEdgeNudge } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { engineFetch, homeKind, nameOfRef, remoteAccessFetch, targetForRef, useEngineFocus, useRemoteCapability } from '../services/engine/targets'
@@ -24,7 +24,7 @@ import { capsSaysReady, isTrustReason, type DeviceStatus, type RefusalDetail, ty
 import { runOn, type PhoneIssue } from '../services/runOnDevice'
 import { rosterAvailable, runLocationsAvailable } from '../features/runtime'
 import { useApp } from '../stores/appStore'
-import { statusOfUnit, unitById, useDeviceSessions } from '../stores/deviceSessionsStore'
+import { isPhoneDeviceRef, phoneDeviceName, statusOfUnit, unitById, useDeviceSessions, usePhoneOffered } from '../stores/deviceSessionsStore'
 import { setDraftLocation, useRunLocation } from '../stores/runLocationStore'
 import { clampText, deviceStatusText, useDeviceSessionsLive } from '../views/chat2/DeviceSessionSections'
 import type { UnitInfo } from '../types'
@@ -88,8 +88,10 @@ export function runRowNotice(t: T, name: string, d: { status: DeviceStatus; refu
  *  要不要出现那一栏;Work 模式那一栏本来就在,药丸自己判要不要画(桌面恒画)。 */
 export function useRunPickerVisible(): boolean {
   const units = useDeviceSessions((s) => s.units)
+  // 安卓 App 带了本机引擎:就算名下没有电脑,「这台手机」也是一个选项
+  const phone = usePhoneOffered()
   useRemoteCapability((s) => s.epoch)
-  return runLocationsAvailable() && !!units?.length
+  return runLocationsAvailable() && (!!units?.length || phone)
 }
 
 const isDesktop = (): boolean => currentPlatform() === 'desktop'
@@ -167,10 +169,11 @@ export function RunLocationPicker(): React.ReactElement | null {
   const iconOf = (u: Pick<UnitInfo, 'platform'> | null): typeof Laptop => (u?.platform === 'win32' || u?.platform === 'linux' ? Monitor : Laptop)
   const nameOf = (u: UnitInfo): string => clampText(u.name, 60) || t('engine.target.defaultName')
 
-  const unit = focus.kind === 'unit' ? unitById(focus.unitId) : null
+  const phoneFocus = isPhoneDeviceRef(focus)
+  const unit = focus.kind === 'unit' && !phoneFocus ? unitById(focus.unitId) : null
   const status: DeviceStatus | null = unit ? statusOfUnit(unit).status : null
-  const where = focus.kind === 'unit' ? clampText(nameOfRef(focus) || unit?.name, 60) || t('engine.target.defaultName') : homeLabel
-  const Icon = focus.kind === 'home' ? HomeIcon : iconOf(unit)
+  const where = phoneFocus ? phoneDeviceName() : focus.kind === 'unit' ? clampText(nameOfRef(focus) || unit?.name, 60) || t('engine.target.defaultName') : homeLabel
+  const Icon = focus.kind === 'home' ? HomeIcon : phoneFocus ? Smartphone : iconOf(unit)
   const canOpen = desktop || !!chooser
 
   const pick = (u: UnitInfo): void => {
@@ -288,7 +291,7 @@ export function RunLocationPicker(): React.ReactElement | null {
     >
       <button
         type="button"
-        className={`composer-chip project-pill runloc-pill${open ? ' is-open' : ''}`}
+        className={`composer-chip project-pill runloc-pill${canOpen ? ' capsule-pill' : ''}${flow.pillClass('menu')}`}
         title={t('runloc.pillTitle', { where })}
         aria-label={t('runloc.pillTitle', { where })}
         aria-haspopup={desktop ? 'menu' : 'dialog'}
@@ -302,8 +305,11 @@ export function RunLocationPicker(): React.ReactElement | null {
         }}
       >
         <Icon size={13} />
-        <span className="project-pill-name">{where}</span>
-        {status && status !== 'ready' && <span className="runloc-status" data-tone={status === 'checking' ? 'wait' : 'warn'}>{deviceStatusText(t, status)}</span>}
+        {/* 名字 + 状态说明同在中间一格(.capsule-pill 是三列:图标 / 字 / 箭头),状态不另占第四列 */}
+        <span className="runloc-label">
+          <span className="project-pill-name">{where}</span>
+          {status && status !== 'ready' && <span className="runloc-status" data-tone={status === 'checking' ? 'wait' : 'warn'}>{deviceStatusText(t, status)}</span>}
+        </span>
         {canOpen && <ChevronDown size={12} />}
       </button>
       {open && (

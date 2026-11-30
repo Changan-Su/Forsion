@@ -311,6 +311,7 @@ Pick any folder to be your vault, and everything under it — Markdown notes, at
 
 - The folder picker is desktop only; on the web the same footer button opens the "Cloud vault" panel instead.
 - The first launch does not ask which folder you want — it creates `Forsion/Amadeus` in your home folder as the default vault. The default calendar isn't in the vault; it's `human/CALENDAR.db` in the engine's home folder.
+- On desktop, when you are signed in and online opening is available, the vault menu at the bottom of the sidebar lists online vaults under In the cloud. Changes save directly to the cloud. To return to a folder on this computer, select it under On this computer in the same menu.
 - Every launch after that reopens the last vault and returns to the note you last had open. If that folder is gone, the main area reads "Open a vault folder to get started."
 - Switching vaults flushes unsaved edits back to the old vault before the root changes, so nothing leaks between libraries.
 - After you switch vaults by hand you land on the first note alphabetically, not where you left off — that is normal for a switch, as opposed to a restore on launch.

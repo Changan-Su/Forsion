@@ -1,0 +1,5 @@
+[
+  { "name": "separate edits", "base": "first\nkeep\nlast\n", "ours": "first local\nkeep\nlast\n", "theirs": "first\nkeep\nlast remote\n", "expected": "first local\nkeep\nlast remote\n" },
+  { "name": "overlapping edits", "base": "base\n", "ours": "local\n", "theirs": "remote\n", "expected": null },
+  { "name": "the same edit", "base": "base\n", "ours": "same\n", "theirs": "same\n", "expected": "same\n" }
+]

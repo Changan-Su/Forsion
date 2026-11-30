@@ -724,8 +724,20 @@ export const fetchProviderModels = (
     signal,
   }, { timeoutMs: 30000 }).then((r) => r.models)
 
-export const listSkills = (t: EngineTarget, agentSlug?: string) =>
-  request<{ skills: SkillInfo[] }>(t, `/agent/skills${agentSlug ? `?agentSlug=${encodeURIComponent(agentSlug)}` : ''}`).then((r) => r.skills)
+/** 叠上某个项目的技能(输入框 `/`):已有会话给 sessionId;新对话页还没有会话给 projectPath(引擎只认本人会话行上出现过的项目)。 */
+export type SkillListScope = { sessionId?: string; projectPath?: string }
+
+export function skillsListPath(agentSlug?: string, scope?: SkillListScope): string {
+  const q = new URLSearchParams()
+  if (agentSlug) q.set('agentSlug', agentSlug)
+  if (scope?.sessionId) q.set('sessionId', scope.sessionId)
+  else if (scope?.projectPath) q.set('projectPath', scope.projectPath)
+  const qs = q.toString()
+  return `/agent/skills${qs ? `?${qs}` : ''}`
+}
+
+export const listSkills = (t: EngineTarget, agentSlug?: string, scope?: SkillListScope) =>
+  request<{ skills: SkillInfo[] }>(t, skillsListPath(agentSlug, scope)).then((r) => r.skills)
 
 /** Host skill catalog: every physical user/agent copy, including shadowed versions. */
 export const listSkillCatalog = (t: EngineTarget, agentSlug?: string) =>
@@ -1538,8 +1550,8 @@ export const uploadWorkspaceFiles = async (t: EngineTarget, sessionId: string, f
     }, onProgress ? { onUploadProgress: (sent, total) => onProgress(Math.min(1, (doneBytes + (total ? (sent / total) * batchBytes : 0)) / totalBytes)) } : undefined)
       .finally(() => { doneBytes += batchBytes })
   }
-  if (t.via !== 'unit') return post(files)
-  // unit 目标(K6 §3.7):按单次 ≤ 9MB 分批;单个文件本身就超 → 前端直接拒(不白传一趟换个 413)
+  if (t.via !== 'unit' && t.via !== 'phone') return post(files)
+  // unit 目标(K6 §3.7)与这台手机(同一条原生中继,同一个 10MB 请求体上限):按单次 ≤ 9MB 分批;单个文件本身就超 → 前端直接拒(不白传一趟换个 413)
   const tooLarge = (): Error => Object.assign(new Error(translate('engine.target.tooLarge')), { status: 413, code: 'UNIT_BODY_TOO_LARGE' })
   const overhead = uploadBytes({ path: '', content: '' }) + JSON.stringify({ sessionId, files: [] }).length
   const batches: UploadFile[][] = []

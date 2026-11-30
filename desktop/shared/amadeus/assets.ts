@@ -17,6 +17,8 @@ import { tabsToEntities, entitiesToTabs } from './indentIo'
 import { mapOutsideFences, outsideCodeSpans } from './links'
 
 export const ASSET_SCHEME = 'amadeus-asset'
+/** Keeps the original vault-relative path in the editor while the online grant is unavailable. */
+export const ONLINE_ASSET_PLACEHOLDER = `${ASSET_SCHEME}://online/`
 
 /** Join a vault-relative dir with a page-relative path (always '/'-separated). */
 export function joinRel(dir: string, rel: string): string {

@@ -69,7 +69,7 @@ export function isConflictCopyPath(p: string): boolean {
   return CONFLICT_STAMP.test(name) || CONFLICT_DEVICE.test(name);
 }
 /** 冲突副本名(两套同步、human/ 镜像、日程改名共用一种):`notes (conflict 2026-07-19 1532).md`;
- *  同一分钟撞名时 n ≥ 2:`notes (conflict 2026-07-19 1532 2).md`(扩展名留在最后,打得开)。本地时间。 */
+ *  同一分钟撞名时 n ≥ 2:`notes (conflict 2026-07-19 1532)-2.md`(扩展名留在最后,打得开)。本地时间。 */
 export function conflictCopyName(relPath: string, now: Date, n = 1): string {
   const slash = relPath.lastIndexOf('/');
   const dir = slash < 0 ? '' : relPath.slice(0, slash + 1);
@@ -78,8 +78,12 @@ export function conflictCopyName(relPath: string, now: Date, n = 1): string {
   const stem = dot > 0 ? base.slice(0, dot) : base;
   const ext = dot > 0 ? base.slice(dot) : '';
   const p = (v: number): string => String(v).padStart(2, '0');
-  const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}${p(now.getMinutes())}${n > 1 ? ` ${n}` : ''}`;
-  return `${dir}${stem} (conflict ${stamp})${ext}`;
+  const stamp = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())} ${p(now.getHours())}${p(now.getMinutes())}`;
+  const first = `${dir}${stem} (conflict ${stamp})${ext}`;
+  if (n < 2) return first;
+  const extStart = first.lastIndexOf('.');
+  if (extStart <= Math.max(first.lastIndexOf('/'), first.lastIndexOf(')'))) return `${first}-${n}`;
+  return `${first.slice(0, extStart)}-${n}${first.slice(extStart)}`;
 }
 
 /** 内容同步的路径(`agents/<slug>/<相对路径>`、`human/<相对路径>`)拆开;别的区域返回 null。 */

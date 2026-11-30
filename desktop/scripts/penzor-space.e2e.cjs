@@ -476,7 +476,9 @@ async function main() {
     if (!(await win.locator('.t2s-srow-title', { hasText: /^我的文件$/ }).first().isVisible().catch(()=>false))) await rootFolder.click()
     // ② 同步库:展开组头 → 点 WMOSv11
     // Extend 0.9.4 起应用文件、Amadeus Cloud 收在「按应用看」下面一层(左栏 A)
-    for (const [folder, child] of [['智库同步', 'WMOSv11'], ['按应用看', '应用文件'], ['应用文件', 'AI Studio'], ['Amadeus Cloud', '我的云端笔记']]) {
+    // Extend 0.10.15 起宿主有新的「设置 › 同步」时是完整模式:旧的远程同步库收进最下面只读的「旧版备份」,「智库」列新同步的云端库
+    const legacyFolder = (await treeShows('旧版备份')) ? '旧版备份' : '智库同步'
+    for (const [folder, child] of [[legacyFolder, 'WMOSv11'], ['按应用看', '应用文件'], ['应用文件', 'AI Studio'], ['Amadeus Cloud', '我的云端笔记']]) {
       const vis = await treeShows(child)
       if (!vis) await win.locator('.t2s-folder-row', { hasText: folder }).first().click().catch(() => {})
       await win.waitForTimeout(300)
@@ -570,14 +572,18 @@ async function main() {
     check('旧服务端 404 不伪造统一统计或清除登录态', await win.locator('.pz-total b').textContent() === '—' && !(await win.getByText('登录后查看你的蓬洲云').count()))
     await shot('legacy-backend')
     // Re-open the folder tree after reload; old APIs still supply its known vaults.
-    for (const [folder, child] of [['我的云盘', '我的文件'], ['按应用看', 'Amadeus Cloud'], ['Amadeus Cloud', '我的云端笔记']]) {
-      if (!(await treeShows(child))) await win.locator('.t2s-folder-row', { hasText: folder }).first().click()
+    // 完整模式没有「按应用看 › Amadeus Cloud」:云端笔记库列在「智库」里(库清单取不到时那一格只有一行状态)
+    const fullTree = legacyFolder === '旧版备份'
+    for (const [folder, child] of fullTree ? [['我的云盘', '我的文件'], ['智库', '我的云端笔记']] : [['我的云盘', '我的文件'], ['按应用看', 'Amadeus Cloud'], ['Amadeus Cloud', '我的云端笔记']]) {
+      if (!(await treeShows(child))) await win.locator('.t2s-folder-row', { hasText: folder }).first().click().catch((e) => { if (!fullTree) throw e })
     }
 
     // Amadeus Cloud:只看和下载
-    await win.locator('.t2s-srow-title', { hasText: /^我的云端笔记$/ }).first().click()
-    await win.waitForSelector('.pz-table tbody tr', { timeout: 10_000 }).catch(() => {})
-    await shot('ama')
+    if (!fullTree || await treeShows('我的云端笔记')) {
+      await win.locator('.t2s-srow-title', { hasText: /^我的云端笔记$/ }).first().click()
+      await win.waitForSelector('.pz-table tbody tr', { timeout: 10_000 }).catch(() => {})
+      await shot('ama')
+    } else console.log('SKIP  完整模式下「智库」没列出我的云端笔记(假云端没有 /amadeus/libraries),跳过云端笔记截图')
 
     // ⑥ 我的云盘(方案 D):新建文件夹 → 上传(中文名 / 并发 3 / 超 50 MB 不发请求)→ 撞名 (1) → 文件夹上传 → 配额预检 → 多选批量删
     const upDir = path.join(home, 'up')
@@ -739,7 +745,13 @@ async function main() {
     await win.waitForTimeout(2500)
     const sw = app.windows().length > before ? app.windows()[app.windows().length - 1] : null
     check('④ 设置浮窗开了', !!sw)
-    if (sw) {
+    if (sw && fullTree) {
+      // 完整模式:设置 › 同步就是新的「智库同步」一页,旧的「远程同步」(蓬洲云下拉、在蓬洲云中查看)已退场
+      await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
+      check('④ 完整模式:设置 › 同步是新的智库同步页', await sw.getByText(/每个智库开不开同步/).count() > 0 && !(await sw.getByRole('button', { name: '在蓬洲云中查看 WMOSv11' }).count()))
+      await shot('settings', sw)
+      console.log('SKIP  ④ 旧「远程同步」的蓬洲云下拉和「在蓬洲云中查看」只在兼容模式出现')
+    } else if (sw) {
       await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
       const label = await sw.evaluate(() => [...document.querySelectorAll('option')].find((o) => o.value === 'penzor')?.textContent || '')
       check('④ 下拉项叫「蓬洲云 Penzor Cloud(推荐)」', label === '蓬洲云 Penzor Cloud（推荐）', label)

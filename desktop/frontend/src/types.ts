@@ -510,6 +510,8 @@ export interface PluginSandboxState {
   dir?: string
   sessionId?: string
   status?: import('../../../tangu-agent/src/contracts/pluginSandbox').SandboxStatus | null
+  /** 用户那份 Forsion 里装没装这一份(11-28;status 里也有,status 还没回来时看这里)。 */
+  installed?: SandboxInstalled | null
   /** 最近一步(start / screenshot / click …)与最近一张截图的时刻(图另向 lastShot 要)。 */
   lastOp?: { op: string; at: number; target?: string }
   shotAt?: number
@@ -517,6 +519,11 @@ export interface PluginSandboxState {
   last?: { pluginId: string; name: string; version: string; dir: string; sessionId?: string; reason: 'stopped' | 'idle' | 'exited'; at: number }
 }
 export interface PluginSandboxReport { note: string; sessionId?: string; pluginId: string; name: string }
+type SandboxInstalled = import('../../../tangu-agent/src/contracts/pluginSandbox').SandboxInstalled
+/** 安装的结果(electron/pluginSandbox.ts SandboxInstallResult)。code:no_sandbox / changed 确认期间沙箱换了插件 / store 同一个插件另装着 / same 装的就是这一份 / error。 */
+/** 闲置自停前的提示:stopAt = 父进程打算停的时刻(毫秒),idleMinutes = 多久没人用算闲置。 */
+export interface PluginSandboxIdleWarn { stopAt: number; idleMinutes: number }
+export interface PluginSandboxInstallResult { ok: boolean; pluginId?: string; code?: 'no_sandbox' | 'changed' | 'store' | 'same' | 'error'; error?: string; installed?: SandboxInstalled | null; cancelled?: boolean }
 export interface PluginSandboxApi {
   /** ui.storage = 本窗的主题键(沙箱首屏照着画);语言由主进程按自己的界面语言给。deadline = 引擎给这次动作的期限(Date.now() 毫秒),排队排过了主进程就不做了。reveal = 用户在界面上点的,起好后把沙箱窗口叫到前面。 */
   exec(op: string, args: Record<string, unknown>, origin: { sessionId?: string; deadline?: number; reveal?: boolean; ui?: { storage: Record<string, string> } }): Promise<PluginSandboxResult>
@@ -526,8 +533,12 @@ export interface PluginSandboxApi {
   show(): Promise<boolean>
   stop(): Promise<void>
   reset(): Promise<PluginSandboxResult>
-  /** 「安装到我的 Forsion」:主进程先弹确认框;用户取消 = cancelled。 */
-  install(): Promise<{ ok: boolean; pluginId?: string; error?: string; cancelled?: boolean }>
+  /** 「安装到我的 Forsion」:主进程先弹确认框;用户取消 = cancelled。code 见 PluginSandboxInstallResult。 */
+  install(): Promise<PluginSandboxInstallResult>
+  /** 这份插件目录装没装进用户那份(沙箱停了的卡片用;不是插件目录 = null)。 */
+  installedOf(dir: string): Promise<SandboxInstalled | null>
+  /** 主窗切到插件的 Space,没有就开它的设置页(settings = 直接开设置页)。 */
+  openInstalled(pluginId: string, settings?: boolean): Promise<void>
   onChanged(cb: (s: PluginSandboxState) => void): () => void
   onReport(cb: (r: PluginSandboxReport) => void): () => void
 }
@@ -563,7 +574,18 @@ declare global {
       /** 插件沙箱的控制面:只有用户那份桌面 Forsion 有(沙箱自己、web、mobile 都没有)。 */
       pluginSandbox?: PluginSandboxApi
       /** 本进程就是插件沙箱:自身信息 + 沙箱条上的按钮(报告问题 / 安装 / 重置)转给父进程。普通实例没有这个键。 */
-      sandbox?: { self: PluginSandboxSelf; action(a: 'report' | 'install' | 'reset', note?: string): Promise<boolean>; changed(): void; saveRecording?(bytes: ArrayBuffer, ext: string): Promise<string | null> }
+      sandbox?: {
+        self: PluginSandboxSelf
+        /** install 带 note 'force' = 回执卡上的「重新安装」;openHost = 在我的 Forsion 打开;close = 关闭沙箱;keepAlive = 闲置提示上的「继续用」。 */
+        action(a: 'report' | 'install' | 'reset' | 'openHost' | 'close' | 'keepAlive', note?: string): Promise<boolean>
+        changed(): void
+        saveRecording?(bytes: ArrayBuffer, ext: string): Promise<string | null>
+        installed?(): Promise<SandboxInstalled | null>
+        onInstalled?(cb: (v: SandboxInstalled | null) => void): () => void
+        onInstallResult?(cb: (r: PluginSandboxInstallResult & { origin: 'sandbox' | 'host' }) => void): () => void
+        idleWarn?(): Promise<PluginSandboxIdleWarn | null>
+        onIdleWarn?(cb: (v: PluginSandboxIdleWarn | null) => void): () => void
+      }
       /** 演示舞台的通道(宿主的 ctx.stage 按插件 id 调;插件别直接调)。 */
       pluginStage?: { exec(pluginId: string, op: string, args: Record<string, unknown>): Promise<{ ok: boolean; code?: string; error?: string } & Record<string, unknown>> }
       /** 电脑历史(主进程 electron/computerHistory.ts);无 agent 后端的产品形态没有这个键。 */
@@ -597,6 +619,8 @@ declare global {
       account?: import('./amadeus/plugins/types').PluginAccount
       /** Verified Extend renderer is bundled with the mobile host. */
       extendMobile?: boolean
+      /** 「这台手机」本机引擎(Android App,mobile/src/localEngine.ts;见 services/engine/phoneEngine.ts)。web / 桌面恒无。 */
+      localEngine?: import('./services/engine/phoneEngine').PhoneEngineHost
       getConfig(): Promise<StoredDesktopConfig>
       /** config.json / provider-auth.json 读坏后从 .bak 恢复过:最近一次的时刻与恢复到的版本时刻(epoch ms);没有 = null。 */
       configRecoveryNotice?(): Promise<{ at: number; version: number } | null>
@@ -709,6 +733,8 @@ declare global {
       termsAgree?(version: string): Promise<{ status: number; json?: any }>
       /** Forsion Extend 渲染半身调它自己主进程半身注册的通道;宿主通道一律拒。没装载 Extend 就没有这个键。 */
       cloudInvoke?(channel: string, ...args: unknown[]): Promise<unknown>
+      /** 在线库代发通道的推送('cloudvault:event',订阅经 cloudInvoke('cloudvault:events:open') 开);原样转发。Extend 没注册代发通道就没有这个键。 */
+      onCloudVaultEvent?(cb: (push: import('../../shared/cloudVaultEvents').CloudVaultPush) => void): () => void
       /** 帮助改进 Forsion(2.13.8 起):渲染层的崩溃 / 功能使用 / 长任务计数报给主进程(整形后转给 Extend;只进不出)。
        *  只有 Extend 注册了 telemetry:get 才有这个键 —— 引导第 7 步「帮助改进」页签据此同步判断本机有没有这一页。 */
       telemetryReport?(kind: import('../../shared/telemetryKeys').RendererReportKind, props: Record<string, unknown>): void
@@ -763,10 +789,11 @@ declare global {
       }
       setWindowMaterial?(input: { material: 'opaque' | 'system-glass'; mode: 'light' | 'dark'; backgroundColor?: string }): Promise<{ ok: boolean }>
       setTabTitleBar?(input: { height: number; symbolColor: string; wholeUnit?: boolean }): Promise<{ ok: boolean; fullscreen?: boolean }>
+      setTrafficLights?(input: { centerY: number }): Promise<{ ok: boolean; end?: number }>
       onTabTitleBarFullscreen?(cb: (fullscreen: boolean) => void): () => void
       onAuthDevice?(cb: (info: { url: string; userCode: string }) => void): () => void
       /** 登录态变化(桌面登录/登出、CLI `tangu login` 等外部来源)→ 刷新账号卡/authInfo。 */
-      onAuthChanged?(cb: (info: { loggedIn: boolean }) => void): () => void
+      onAuthChanged?(cb: (info: { loggedIn: boolean; committed?: boolean }) => void): () => void
       onAuthWillChange?(cb: () => Promise<void>): () => void
       /** 截当前窗口的一块视口矩形(Agent Desk 截屏 → 引擎 desk_screenshot);失败返回 null。 */
       sampleAmbientPalette?(rect: import('../../shared/ambientPalette').AmbientRect): Promise<import('../../shared/ambientPalette').AmbientPalette | null>
@@ -978,6 +1005,7 @@ declare global {
       appDockAttach?(target: import('../../shared/appDock').DockWindow): Promise<{ ok: boolean; error?: string }>
       appDockDetach?(): Promise<void>
       /** 内置浏览器点选元素(只有桌面有;契约见 shared/browserPick.ts)。 */
+      browserControl?: import('../../shared/browserControl').BrowserControlClient
       browserPick?: {
         start(guestId: number): Promise<import('../../shared/browserPick').PickResponse>
         control(guestId: number, action: 'cancel' | 'parent'): Promise<boolean>
@@ -1136,11 +1164,21 @@ declare global {
     /** Amadeus 页面级共享+发布(web=cloudCollab / 桌面=collab IPC;移动 undefined,共享 UI 据此解闸)。 */
     amadeusCollab?: {
       listVaults(): Promise<Array<{ id: string; name: string; role?: string; ownerName?: string | null }>>
+      /** 库清单(智库同步第 3 步,网页 / 手机):/libraries 的自有库,原位置库也是一项;老服务端退回 /vaults。
+       *  id = libraryId(默认库 / 独立库 = vault id;原位置库 = `<默认库 id>:Amadeus/<X>/`)。桌面没有(缺位)。 */
+      listLibraries?(): Promise<CloudLibraryRow[]>
       activeVaultId(): Promise<string>
+      /** 当前打开的库的 libraryId(与 listLibraries 的 id 同一口径)。 */
+      activeLibraryId?(): Promise<string>
       /** 切活动云库(web=localStorage+reload,带 path 时切完直达这一页;桌面共享走镜像,不切库)。 */
       switchVault(id: string, path?: string): void
+      /** 按 libraryId 切库(整页刷新);原位置库以 `X/` 为根打开。 */
+      switchLibrary?(id: string): void
       /** 文件地址:不含凭据,能不能看由服务端判。 */
       fileUrl(vaultId: string, path: string): string
+      /** Translate a wire location only when it belongs to the mounted online view. */
+      fileViewPath?(vaultId: string, path: string): string | null
+      noteLocation?(path: string): { vaultId: string; path: string } | null
       // 同步共享(owner):共享单位 = 页 + 子页面树
       pageShare(path: string): Promise<{ share: AmadeusPageShare | null; quota: AmadeusCollabQuota }>
       createPageShare(path: string, opts: { role?: 'editor' | 'viewer'; expiresDays?: number | null; password?: string | null; attachments?: boolean }): Promise<AmadeusPageShare>
@@ -1149,14 +1187,14 @@ declare global {
       setParticipantRole(id: string, userId: string, role: 'editor' | 'viewer', vaultId?: string): Promise<void>
       removeParticipant(id: string, userId: string, vaultId?: string): Promise<void>
       /** 这一页直接引用、不在共享范围里的内容(分享卡「一起共享」)。 */
-      relatedItems?(id: string): Promise<{ items: AmadeusRelatedItem[]; subpages: number }>
-      setShareItem(id: string, path: string, included: boolean): Promise<void>
+      relatedItems?(id: string, vaultId?: string): Promise<{ items: AmadeusRelatedItem[]; subpages: number }>
+      setShareItem(id: string, path: string, included: boolean, vaultId?: string): Promise<void>
       // 参与者
       sharedWithMe(): Promise<AmadeusSharedItem[]>
       leaveShare(id: string, vaultId?: string): Promise<void>
       inviteUrl(token: string): string
       // 发布(公开只读链接)
-      publishes(): Promise<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string }>; quota: AmadeusCollabQuota }>
+      publishes(path?: string): Promise<{ shares: Array<{ token: string; mode: string; path: string; createdAt: string; vaultId?: string }>; quota: AmadeusCollabQuota; target?: { vaultId: string; path: string } }>
       createPublish(mode: 'page' | 'subtree', path: string): Promise<{ token: string; mode: string; path: string; url: string }>
       revokePublish(token: string): Promise<void>
       /** Public View 跨库撤销：显式带 vaultId（默认变体只作用于 own vault）。 */
@@ -1178,6 +1216,9 @@ declare global {
     /** Amadeus 云同步(桌面专属;web/mobile 下为 undefined,设置页/滑块据此隐藏)。 */
     amadeusSync?: {
       get(): Promise<AmadeusSyncStatus>
+      /** 全部引擎(镜像 + 与我共享 + 按条目)的状态,只读(Forsion Extend 带 amadeus:sync:get-all 的版本起;旧的缺位)。
+       *  get() 只回镜像:空闲的条目引擎不会再发事件,状态源启动时要先拉它。 */
+      getAll?(): Promise<{ engines: AmadeusSyncStatus[]; pendingDeletionsTotal: number }>
       setEnabled(on: boolean): Promise<AmadeusSyncStatus>
       syncNow(): Promise<AmadeusSyncStatus>
       /** 放行被删除保护拦下的批量删除(可选:旧 preload 构建下缺位)。 */
@@ -1208,6 +1249,12 @@ declare global {
       /** 非活动侧(Local↔Cloud 另一侧)的 .db 只读快照,供 Calendar 汇总两侧日历。null = 无另一侧。 */
       otherSideCalDbs?(): Promise<AmadeusOtherSideDbs | null>
     }
+    /** 同步记录(一轮一行,按账号存本机,留 30 天;桌面专属,web/mobile 下 undefined)。形状见 shared/vaultSync.ts SyncRoundRecord。 */
+    syncRecords?: {
+      /** feeds / vault:只要这个库的那几路(先筛后截 limit)。 */
+      list(opts?: { since?: number; feeds?: string[]; vault?: string | null; limit?: number }): Promise<import('../../shared/vaultSync').SyncRoundRecord[]>
+      onChanged(cb: () => void): () => void
+    }
     /** 本地库远程同步(remotely-save 式,S3/WebDAV/文件夹;桌面专属,web/mobile 下 undefined)。 */
     remoteSync?: {
       get(): Promise<RemoteSyncState>
@@ -1223,8 +1270,39 @@ declare global {
       dropboxAuthFinish(appKey: string, code: string): Promise<{ ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }>
       onDropboxAuth(cb: (r: { ok: boolean; error?: string; email?: string; config?: RemoteSyncConfig }) => void): () => void
       onStatus(cb: (s: { running: boolean; lastReport: RemoteSyncReport | null; progress: RemoteSyncProgress | null }) => void): () => void
+      /** 智库同步第 2 步起:「同步到哪」的网盘(主进程 syncTargets.ts)。list 永不回凭据。旧主进程没有。 */
+      targets?: {
+        list(): Promise<SyncTargetSummary[]>
+        save(input: { id?: string; kind: SyncTargetSummary['kind']; label?: string; section: Record<string, unknown> }): Promise<SyncTargetSummary>
+        remove(id: string): Promise<{ ok: boolean }>
+        check(id: string): Promise<{ ok: boolean; error?: string }>
+        /** 新加 / 重新授权 Dropbox 去处(契约 H-9):宿主做完 OAuth,凭据直接存进 sync-targets,事件只带摘要和账号显示名。
+         *  给 id = 给那条重新授权(位置与自建应用沿用那条,换了账号回 target-location-changed);manual = 授权码贴回 authFinish。旧主进程没有。 */
+        authStart?(kind: 'dropbox', opts?: { id?: string; label?: string; baseDir?: string; appKey?: string }): Promise<{ ok: true; attempt: string; mode: 'auto' | 'manual' } | { ok: false; error: string }>
+        authFinish?(attempt: string, code: string): Promise<{ ok: boolean; error?: string }>
+        authCancel?(attempt: string): Promise<{ ok: true }>
+        /** 每个 attempt 恰好一个结果事件,只发给发起的窗口;按 attempt 认。 */
+        onAuth?(cb: (ev: { attempt: string; ok: true; target: SyncTargetSummary; account: string } | { attempt: string; ok: false; error: string }) => void): () => void
+      }
+      /** 智库同步第 2 步起:退出门禁卡。订阅了才会在退出时还有没同步完的文件时被问(open:true 带结果,open:false = 收起)。旧主进程没有。 */
+      quitGate?: {
+        subscribe(cb: (s: { open: boolean; result?: { state: 'synced' | 'pending' | 'failed'; pending: number; failed: Array<{ path: string; reason: string }> } }) => void): () => void
+        answer(a: 'quit' | 'cancel'): Promise<unknown>
+      }
     }
   }
+}
+
+/** 一条「同步到哪」的网盘(镜像 electron/syncTargets.ts 的 SyncTargetSummary;不含凭据)。 */
+export interface SyncTargetSummary {
+  id: string
+  /** gdrive = 存档里认得、这一版不支持(只列出;存 / 测试 / 授权回 target-kind-unsupported)。 */
+  kind: 'folder' | 's3' | 'webdav' | 'dropbox' | 'gdrive'
+  label: string
+  /** 后端原有的基础目录(文件夹路径 / S3 前缀 / WebDAV baseDir / Dropbox baseDir;不支持的种类为空)。 */
+  dirDefault: string
+  /** remotesync = 从旧的远程同步导入的;user = 设置页里新建的。 */
+  source: 'remotesync' | 'user'
 }
 
 /** 执行阶段进度(主进程 150ms 节流广播;key = 当前处理的文件)。 */
@@ -1282,6 +1360,9 @@ export interface RemoteSyncState {
   dropboxBuiltin?: boolean
   /** 外置后端(Forsion Extend 注册的 kind,如 'penzor'):选项只列这里有的;老宿主没有这个字段 = 没有外置后端。 */
   backends?: string[]
+  /** 智库同步第 2 步起:新同步接手了没有(主进程 remotesync/legacySeal.ts)。v2-holds = 这次启动新同步持有写权,旧入口(运行 / 预演 / 用云端那份)会回 sealed;
+   *  imported = 接手过、现在交还着(自动同步已关,只能手动、从零基线跑);user-off = 没选后端;active = 照旧在用。旧主进程没有。 */
+  seal?: { state: 'v2-holds' | 'imported' | 'user-off' | 'active'; hold: 'v2' | 'none' | 'unknown'; archived: boolean; archiveDir?: string; handshake: 'pending' | 'ok' | 'released'; blocked: boolean; running: boolean }
 }
 
 /** 非活动侧日历只读快照(Calendar 汇总另一侧用)。root=另一侧磁盘根;vaultName=显示名(云端/文件夹名)。 */
@@ -1313,7 +1394,19 @@ export interface AmadeusEntrySyncState {
 }
 
 /** 页面级同步共享(分享卡片数据源)。 */
+/** A cloud switcher row from /libraries or the legacy /vaults response. */
+export interface CloudLibraryRow {
+  id: string
+  name: string
+  kind: 'default' | 'own' | 'legacy'
+  vaultId: string
+  isDefault: boolean
+  files?: number
+  deviceNames?: string[]
+}
+
 export interface AmadeusPageShare {
+  vaultId?: string
   id: string
   path: string
   title: string
@@ -1330,6 +1423,8 @@ export interface AmadeusPageShare {
 
 export interface AmadeusRelatedItem {
   path: string
+  vaultId?: string
+  displayPath?: string
   title: string
   kind: 'page' | 'file'
   included: boolean
@@ -1393,6 +1488,14 @@ export interface AmadeusSyncStatus {
   side?: 'local' | 'cloud'
   /** 按条目同步绑定的状态事件携带:该绑定的本地 vault 根(区分多引擎,防互相覆盖)。 */
   binding?: string
+  /** 服务器限速,等到这个时刻(ms);限速不算出错(Forsion Extend 0.10.13+)。 */
+  rateLimitedUntil?: number | null
+  /** 这个引擎自己的待确认删除数(pendingDeletions 是全引擎合计;智库同步统一方案第 1 步起的 Extend 才有)。 */
+  ownPendingDeletions?: number
+  /** 这一轮的进度 / 上一轮做了什么 / 按类归好的失败(同上,旧的没有)。 */
+  round?: import('../../shared/vaultSync').SyncProgress | null
+  lastRound?: { startedAt: number; finishedAt: number; completed: boolean; counts: Record<string, number>; failedCount: number } | null
+  failures?: import('../../shared/vaultSync').SyncFailure[]
 }
 
 /** 市场卡片(浏览列表)。 */

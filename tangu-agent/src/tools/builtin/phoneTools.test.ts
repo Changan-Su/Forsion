@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
+import ts from 'typescript';
 import { configureTangu } from '../../seams/runtime.js';
 import { createAiStudioProfile } from '../../profiles/index.js';
 import { executeTool, type ToolContext } from '../registry.js';
@@ -342,9 +343,18 @@ describe('装配行(源码文本钉)', () => {
   it('agentLoop 只在能力非空时装配 requestClientAction,闭包绑定 runId / sessionId / 能力 / run 信号', () => {
     const src = readFileSync(new URL('../../services/agentLoop.ts', import.meta.url), 'utf-8');
     expect(src).toContain('...(clientCapabilities?.length ? { requestClientAction: makeClientActionRequester({ runId, sessionId, caps: clientCapabilities, runSignal: ac.signal }) } : {}),');
-    // 门禁字段单源:目录与工具面同一份 caps。钉的是「clientCapabilities 以同名简写出现在 toolGateCtx 开头那串字段里」,
-    // 不钉它的邻居 —— 前面多一个字段(uiCards)就红过一次;写成 `caps: clientCapabilities` 或挪出去照样红。
-    expect(src).toMatch(/const toolGateCtx = \{\s*(?:\w+(?:: \w+)?,\s*)*clientCapabilities,/);
+    function findToolGateCtx(node: ts.Node): ts.ObjectLiteralExpression | undefined {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'toolGateCtx'
+        && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
+        return node.initializer;
+      }
+      return ts.forEachChild(node, findToolGateCtx);
+    }
+
+    // 目录与工具面共用门禁。只认 toolGateCtx 自己的同名简写字段，允许相邻字段用展开语法。
+    const toolGateCtx = findToolGateCtx(ts.createSourceFile('agentLoop.ts', src, ts.ScriptTarget.Latest));
+    const shorthandProperties = toolGateCtx?.properties.filter(ts.isShorthandPropertyAssignment).map((property) => property.name.text);
+    expect(shorthandProperties).toContain('clientCapabilities');
   });
   it('子代理不继承 requestClientAction / clientCapabilities', () => {
     const src = readFileSync(new URL('../../services/subAgent.ts', import.meta.url), 'utf-8');

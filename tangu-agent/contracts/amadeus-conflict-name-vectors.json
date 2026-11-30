@@ -1,0 +1,8 @@
+[
+  { "path": "Notes/Entry.md", "localTime": [2026, 11, 28, 9, 5], "index": 1, "expected": "Notes/Entry (conflict 2026-11-28 0905).md" },
+  { "path": "Notes/Entry.md", "localTime": [2026, 11, 28, 9, 5], "index": 2, "expected": "Notes/Entry (conflict 2026-11-28 0905)-2.md" },
+  { "path": "Assets/archive.tar.gz", "localTime": [2026, 11, 28, 9, 5], "index": 3, "expected": "Assets/archive.tar (conflict 2026-11-28 0905)-3.gz" },
+  { "path": "Notes/.metadata", "localTime": [2026, 11, 28, 9, 5], "index": 2, "expected": "Notes/.metadata (conflict 2026-11-28 0905)-2" },
+  { "path": "A.b/README", "localTime": [2026, 11, 28, 9, 5], "index": 2, "expected": "A.b/README (conflict 2026-11-28 0905)-2" },
+  { "path": "Notes/Entry.m)d", "localTime": [2026, 11, 28, 9, 5], "index": 2, "expected": "Notes/Entry (conflict 2026-11-28 0905).m)d-2" }
+]

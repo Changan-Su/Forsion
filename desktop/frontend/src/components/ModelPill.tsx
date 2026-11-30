@@ -1,5 +1,6 @@
 import { groupPickerModels, useModelPickerPreferences } from '../modelPickerPreferences'
 import { ModelMetadata } from './ModelMetadata'
+import { ModelNameLabel } from './ModelNameLabel'
 import { modelPickerPresenter, pickerChanges, type ModelPickerRequest, type ModelPickerValues, type PickerField, type PickerGroup } from './modelPickerHost'
 /**
  * Chat View 模型 / Effort 控制器。
@@ -250,28 +251,6 @@ function useStreakRamp(ref: React.RefObject<HTMLSpanElement | null>, active: boo
     raf = requestAnimationFrame(step)
     return () => cancelAnimationFrame(raf)
   }, [ref, active, mounted])
-}
-
-const MarqueeLabel: React.FC<{ text: string }> = ({ text }) => {
-  const ref = useRef<HTMLSpanElement>(null)
-  const [shift, setShift] = useState(0)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = (): void => setShift(Math.max(0, el.scrollWidth - el.clientWidth))
-    // 不在这里同步量:挂载那一帧 React 还在往页面上放东西,读 scrollWidth 会逼浏览器当场把整页排一遍
-    // (2026-10-11 实测:切回 Tangu 那一下 53ms 花在这一行)。ResizeObserver 开始观察后必定先回调一次,
-    // 而且是在这一帧排版完成之后 —— 那时再读不花钱。没有 ResizeObserver 的环境才同步量。
-    if (typeof ResizeObserver === 'undefined') { measure(); return }
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [text])
-  return (
-    <span ref={ref} className={`pill-marquee${shift > 2 ? ' is-over' : ''}`} style={{ '--marquee-shift': `${shift}px` } as React.CSSProperties}>
-      <span className="pill-marquee__inner">{text}</span>
-    </span>
-  )
 }
 
 /**
@@ -757,7 +736,7 @@ export const ModelPill: React.FC<{
     return (
       <span ref={wrapRef} className={`composer-chip composer-chip--readonly${className ? ` ${className}` : ''}`} title={title}>
         {icon === undefined ? <Bot size={13} /> : icon}
-        <MarqueeLabel text={label} />
+        <ModelNameLabel className="pill-marquee" text={label} />
       </span>
     )
   }
@@ -765,7 +744,7 @@ export const ModelPill: React.FC<{
   return (
     <span ref={wrapRef} className={`model-pill-wrap${expanded ? ' is-open' : ''}${open && !nativeOpen && capsule ? ' t2c-capsule-held' : ''}${className ? ` ${className}` : ''}`} data-compact={compact || undefined} data-tier={iconOnly ? 'icon' : compact ? 'short' : undefined} data-cmenu>
       <button type="button"
-        className={`composer-chip model-pill-btn${icon === null ? '' : ' has-icon'}${expanded ? ' is-open' : ''}${capsule?.retracting ? ' is-retracting' : ''}${effortCls}${modelPickerPresenter() ? ' model-pill-btn--native' : ''}`}
+        className={`composer-chip model-pill-btn capsule-pill${icon === null ? '' : ' has-icon'}${expanded ? ' is-open' : ''}${capsule?.retracting ? ' is-retracting' : ''}${effortCls}${modelPickerPresenter() ? ' model-pill-btn--native' : ''}`}
         title={`${title || t('input.modelChipTitle')}: ${label}${effort}${currentLocked ? ` · ${lockedNote(current)}` : ''}`}
         aria-label={`${label}${effort}${currentLocked ? ` · ${lockedNote(current)}` : ''}`}
         data-tier-locked={currentLocked || undefined}
@@ -775,14 +754,29 @@ export const ModelPill: React.FC<{
       >
         {isUltra && <span ref={streaksRef} className="pill-ultra-streaks" aria-hidden="true">{[0, 1, 2, 3].map((i) => <i key={i} />)}</span>}
         {icon === undefined ? <Bot size={13} /> : icon}
-        {/* Ultra:模型名照常字色,「Ultra」单独成渐变字标签(主次分明);包一层,展开态的三列网格(图标 | 标签 | 箭头)不被挤出第四列。
-            当前模型用不了(老会话 / 换了档位)时锁也进这一层:不替用户换模型,只标出来 */}
-        {isUltra
-          ? <span className="pill-ultra-label"><MarqueeLabel text={label} />{currentLocked && <Lock size={11} className="pill-lock" aria-hidden="true" />}<span className="pill-ultra-tag">{effortText}</span></span>
-          : currentLocked
-            ? <span className="pill-ultra-label"><MarqueeLabel text={label + effort} /><Lock size={11} className="pill-lock" aria-hidden="true" /></span>
-            : <MarqueeLabel text={label + effort} />}
-        <span className="model-pill-compact" aria-hidden="true"><span>{compactName}</span>{compactEffort && <span className="model-pill-compact-effort"> · {compactEffort}</span>}{fastOn && <span> · {speedTag}</span>}{currentLocked && <Lock size={10} className="pill-lock" />}</span>
+        {compact ? (
+          <span className="model-pill-compact" aria-hidden="true">
+            <ModelNameLabel text={compactName} />
+            {compactEffort && <span className="model-pill-compact-effort"> · {compactEffort}</span>}
+            {fastOn && <span> · {speedTag}</span>}
+            {currentLocked && <Lock size={10} className="pill-lock" />}
+          </span>
+        ) : (
+          <span className={`pill-model-label${isUltra ? ' pill-ultra-label' : ''}`}>
+            <ModelNameLabel className="pill-marquee" text={label} />
+            {isUltra ? (
+              <>
+                {currentLocked && <Lock size={11} className="pill-lock" aria-hidden="true" />}
+                <span className="pill-ultra-tag">{effortText}</span>
+              </>
+            ) : (
+              <>
+                {effort && <span className="pill-model-effort">{effort}</span>}
+                {currentLocked && <Lock size={11} className="pill-lock" aria-hidden="true" />}
+              </>
+            )}
+          </span>
+        )}
         {currentLocked && <span className="model-pill-corner-lock" aria-hidden="true"><Lock size={9} /></span>}
         <ChevronDown size={10} />
       </button>
@@ -862,7 +856,7 @@ export const ModelPill: React.FC<{
             onClick={showPane('model')}
           >
             <span className="cm-row-k">{t('pill.rowModel')}</span>
-            <span className="cm-row-v">{label}</span>
+            <ModelNameLabel className="cm-row-v" text={label} />
             <ChevronRight size={13} />
           </button>
 
@@ -1004,11 +998,12 @@ export const ModelPill: React.FC<{
                       {g.options.map((m) => {
                         const locked = isModelTierLocked(m, multiplierCap, trials, trialNow)
                         const trialAt = locked ? null : trialOf(m)
+                        const description = trialAt != null ? trialTipText(m, trialAt) : m.description
                         return (
                           <React.Fragment key={m.id}>
                             <button type="button"
-                              className={`menu-item${m.id === paneValue ? ' active' : ''}${locked ? ' is-locked' : ''}`}
-                              title={trialAt != null ? trialTipText(m, trialAt) : m.description}
+                              className={`menu-item model-menu-option${m.id === paneValue ? ' active' : ''}${locked ? ' is-locked' : ''}`}
+                              title={description}
                               aria-disabled={locked || undefined}
                               aria-expanded={locked ? lockTip === m.id : undefined}
                               onClick={() => {
@@ -1019,11 +1014,14 @@ export const ModelPill: React.FC<{
                               }}
                             >
                               {/* 名字是这一行的主信息:锁住的行把「升级后可用」放到名字下面,别把名字挤成「Claude…」 */}
-                              {locked
-                                ? <span className="grow model-lock-name"><span>{m.name}</span><span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span></span>
-                                : trialAt != null
-                                  ? <span className="grow model-lock-name"><span>{m.name}</span><span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt)}</span></span>
-                                  : <span className="grow">{m.name}</span>}
+                              {locked || trialAt != null ? (
+                                <span className="grow model-lock-name">
+                                  <ModelNameLabel text={m.name} detail={description} />
+                                  {locked
+                                    ? <span className="model-lock-note"><Lock size={11} aria-hidden="true" />{lockedNote(m)}</span>
+                                    : <span className="model-lock-note model-trial-note"><span className="model-tag" data-color="amber">{t('pill.trialChip')}</span>{trialLine(trialAt!)}</span>}
+                                </span>
+                              ) : <ModelNameLabel className="grow" text={m.name} detail={description} />}
                               {m.source && <ModelMetadata model={{ source: m.source, tags: m.tags, multiplier: m.multiplier }} />}
                               <span className="mi-check">{m.id === paneValue ? '✓' : ''}</span>
                             </button>

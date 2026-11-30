@@ -6,6 +6,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import type { DbFile } from '@amadeus-shared/db/schema'
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 
 /** 假磁盘:一份 DbFile + 一个随内容变的票据。 */
 let disk: DbFile
@@ -32,7 +33,7 @@ vi.mock('../api', () => ({
 vi.mock('./automationKick', () => ({ kickAutomation: () => {}, setAutomationKick: () => {} }))
 vi.mock('./pageStore', async () => {
   const { createStore } = await import('zustand/vanilla')
-  return { onNotePathGone: () => () => {}, usePageStore: createStore(() => ({ vaultRoot: null as string | null })) }
+  return { onNotePathGone: () => () => {}, usePageStore: createStore(() => ({ vaultRoot: null as string | null, onlineVault: null as OnlineVaultRef | null })) }
 })
 
 const { useDbStore } = await import('./dbStore')
@@ -215,4 +216,35 @@ describe('dbStore account transition barrier', () => {
     await useDbStore.getState().flushAll(true)
     expect(disk.name).toBe('B private table')
   })
+})
+
+it('parks expired-account database edits and replays them only for the same account and root', async () => {
+  const { usePageStore } = await import('./pageStore')
+  const ref: OnlineVaultRef = { kind: 'online', account: 'A', vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+  const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    disk = base()
+    usePageStore.setState({ vaultRoot: 'cloud://v', onlineVault: ref })
+    await useDbStore.getState().reload('T.db', 'T.db')
+    useDbStore.getState().mutate('T.db', (d) => ({ ...d, rows: [...d.rows, row('pending', 'offline edit')] }))
+    writeDatabaseCas.mockRejectedValueOnce(new Error('account_changed'))
+    await expect(useDbStore.getState().flushAll(true, true)).resolves.toBeUndefined()
+    usePageStore.setState({ vaultRoot: '/Notes', onlineVault: null })
+    expect(warning).toHaveBeenCalledOnce()
+    for (const [account, root] of [['B', 'cloud://v'], ['A', 'cloud://other']]) {
+      usePageStore.setState({ vaultRoot: root, onlineVault: { ...ref, account } })
+      await useDbStore.getState().reload('T.db', 'T.db')
+      await useDbStore.getState().flushAll(true)
+      expect(disk.rows.map((r) => r.id)).toEqual(['r1'])
+    }
+    disk.rows.push(row('external', 'edit while unplugged'))
+    bump()
+    usePageStore.setState({ vaultRoot: 'cloud://v', onlineVault: ref })
+    await vi.waitFor(() => expect(useDbStore.getState().entries['T.db']?.data?.rows.map((r) => r.id)).toEqual(['r1', 'external', 'pending']))
+    await useDbStore.getState().flushAll(true)
+    expect(disk.rows.map((r) => r.id)).toEqual(['r1', 'external', 'pending'])
+  } finally {
+    usePageStore.setState({ vaultRoot: null, onlineVault: null })
+    warning.mockRestore()
+  }
 })

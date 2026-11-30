@@ -512,3 +512,32 @@ describe('待办只看表有没有勾选列:行上旧的 _kind 键没人读', ()
     expect(todoRowsOf({ db: getAggDb('T.db')!, dateCol: 'd1' })).toEqual([]) // 没勾选列 = 纯日历,没有待办
   })
 })
+
+it('review 9 hides a cached overlay from the previous vault after a failed read and refuses its settings writes', async () => {
+  const { otherSideKey } = await import('../../stores/otherVaultCalStore')
+  const otherSideCalDbs = vi.fn(async () => { throw new Error('unreadable') })
+  vi.stubGlobal('amadeusSync', { otherSideCalDbs })
+  const api = createCalendarApi(fakeScope())
+  const seen: Snap[] = []
+  const path = 'otherside:/Mirror/Calendar.db'
+  try {
+    api.subscribe((snapshot) => seen.push(snapshot))
+    useOtherSideCal.setState({ loadedFor: otherSideKey(), dbs: [{
+      path, name: 'Calendar', readonly: true, isNoteView: false, columns: [], rows: [],
+    }] })
+    expect(seen.at(-1)?.overlays.some((overlay) => overlay.path === path)).toBe(true)
+    expect(api.setColor(path, '#123456')).toBe(true)
+    useCalendarConfig.getState().toggleHidden('/Other', path) // an older client already stored this preference
+    usePageStore.setState({ vaultRoot: '/Other' })
+    await flush()
+    expect(otherSideCalDbs).toHaveBeenCalled()
+    expect(useOtherSideCal.getState().dbs[0]?.path).toBe(path)
+    expect(seen.at(-1)?.overlays.some((overlay) => overlay.path === path)).toBe(false)
+    expect(seen.at(-1)?.colors[path]).toBeUndefined()
+    expect(seen.at(-1)?.hidden).not.toContain(path)
+    expect(api.setColor(path, '#654321')).toBe(false)
+    expect(api.setHidden(path, false)).toBe(false)
+    expect(useCalendarConfig.getState().byVault['/Other']?.colors[path]).toBeUndefined()
+    expect(useCalendarConfig.getState().byVault['/Other']?.hidden).toContain(path)
+  } finally { vi.unstubAllGlobals() }
+})

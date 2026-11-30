@@ -396,7 +396,7 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
         flushNow();
         const rid = activeRunId.current;
         teardownRun();
-        dispatch({ type: 'DONE' });
+        dispatch({ type: 'DONE', content: typeof p.content === 'string' ? p.content : undefined });
         // 引擎最后一次 drain 在模型收尾那一刻;之后(Stop hook / 落库 / done)到 AbortController 注销之间
         // enqueueSteer 仍返回 true,但已没人消费 —— 这些插话没进对话。cancelSteer 取回仍在队列里的,改作新消息发。
         const { followUps, rescued } = rescueSteers(steersRef.current, followUpsRef.current, (id) => !!rid && cancelSteer(rid, id));
@@ -413,7 +413,7 @@ export function App({ boot, storage }: { boot: TuiConfig; storage: string }): Re
         flushNow();
         const rid = activeRunId.current;
         teardownRun();
-        dispatch({ type: 'ERROR', msg: String(p.error || 'error'), aborted: !!p.aborted });
+        dispatch({ type: 'ERROR', msg: String(p.error || 'error'), aborted: !!p.aborted, content: typeof p.content === 'string' ? p.content : undefined });
         if (rid) for (const q of steersRef.current) cancelSteer(rid, q.id); // 别在引擎里留孤儿队列
         dropQueued(p.aborted ? 'aborted' : 'failed');
         setTimeout(() => void runQueued(), 0);

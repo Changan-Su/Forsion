@@ -9,7 +9,7 @@ import type { CellValue, ColumnType } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { translate } from '../../i18n'
 import { birthNoteFile, cascadeFdAfterRename, flushAllScopes, remapScopePaths, usePageStore } from './pageStore'
-import { unifiedPatchFm } from '../unified/lifecycle'
+import { flushUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 
 export interface FolderView {
   status: 'loading' | 'ok' | 'error'
@@ -33,9 +33,76 @@ interface NoteViewState {
   renameNote(folder: string, notePath: string, newTitle: string): Promise<string>
 }
 
-const writeTimers = new Map<string, ReturnType<typeof setTimeout>>()
+interface PendingProp {
+  root: string
+  generation: number
+  path: string
+  patch: Record<string, unknown>
+  write: typeof amadeus.setPageFrontmatter
+  timer?: ReturnType<typeof setTimeout>
+}
+const pending = new Map<string, PendingProp>()
+const inFlight = new Map<string, Promise<void>>()
 const WRITE_DELAY = 500
-const loaded = new Set<string>() // 已载入的 folder(watcher 回灌范围)
+const loaded = new Set<string>()
+let generation = 0
+let watching = false
+
+function watchVaultScope(): void {
+  if (watching) return
+  watching = true
+  usePageStore.subscribe((next, previous) => {
+    if (next.vaultRoot === previous.vaultRoot && next.onlineVault?.account === previous.onlineVault?.account) return
+    generation++
+    for (const edit of pending.values()) clearTimeout(edit.timer)
+    loaded.clear()
+    useNoteViewStore.setState({ folders: {} })
+  })
+  // watcher 回灌:内容改 → 刷新含该笔记的已载 folder;结构改(无 path)→ 刷新全部已载 folder。
+  if (typeof window !== 'undefined' && window.amadeus) {
+    amadeus.onExternalChange?.((p) => {
+      for (const folder of loaded) {
+        const inFolder = folder === '' ? !p.includes('/') : p.startsWith(`${folder}/`) && !p.slice(folder.length + 1).includes('/')
+        if (inFolder) void useNoteViewStore.getState().refresh(folder)
+      }
+    })
+    amadeus.onStructureChange?.(() => {
+      for (const folder of loaded) void useNoteViewStore.getState().refresh(folder)
+    })
+  }
+}
+
+async function flushProp(key: string): Promise<void> {
+  for (;;) {
+    const prior = inFlight.get(key)
+    if (prior) { await prior; continue }
+    const edit = pending.get(key)
+    if (!edit) return
+    clearTimeout(edit.timer)
+    if (edit.generation !== generation || edit.root !== usePageStore.getState().vaultRoot) throw new Error('vault-scope-changed')
+    const save = Promise.resolve().then(async () => {
+      if (edit.generation !== generation || edit.root !== usePageStore.getState().vaultRoot) throw new Error('vault-scope-changed')
+      // An open unified editor owns the frontmatter. Otherwise use the bridge captured when the edit was made.
+      const patched = unifiedPatchFm(edit.path, edit.patch)
+      if (patched) {
+        await patched
+        if (edit.generation !== generation) throw new Error('vault-scope-changed')
+        // The editor's ordinary patch promise settles even on write failure.
+        await flushUnifiedPath(edit.path, true)
+      } else {
+        await edit.write(edit.path, edit.patch, true)
+      }
+      if (pending.get(key) === edit) pending.delete(key)
+    })
+    inFlight.set(key, save)
+    try { await save } finally { inFlight.delete(key) }
+  }
+}
+
+export function flushNoteViewProps(): Promise<void> | undefined {
+  const edits = [...pending].filter(([, edit]) => edit.generation === generation)
+  if (edits.length) return Promise.all(edits.map(([key]) => flushProp(key))).then(() => {})
+}
 
 export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   folders: {},
@@ -46,20 +113,38 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
   },
 
   async refresh(folder) {
+    watchVaultScope()
+    const started = generation
     set((s) => ({
       folders: { ...s.folders, [folder]: { status: s.folders[folder]?.status ?? 'loading', props: s.folders[folder]?.props ?? [] } },
     }))
     try {
-      const props = await amadeus.listPageProps(folder)
+      const incoming = await amadeus.listPageProps(folder)
+      if (started !== generation) return
+      const props = incoming.map((p) => {
+        const fm = { ...p.fm }
+        for (const edit of pending.values()) if (edit.generation === generation && edit.path === p.path) {
+          for (const [key, value] of Object.entries(edit.patch)) {
+            if (value === undefined) delete fm[key]
+            else fm[key] = value
+          }
+        }
+        return { ...p, fm }
+      })
       loaded.add(folder)
       set((s) => ({ folders: { ...s.folders, [folder]: { status: 'ok', props } } }))
     } catch {
+      if (started !== generation) return
       set((s) => ({ folders: { ...s.folders, [folder]: { status: 'error', props: s.folders[folder]?.props ?? [] } } }))
     }
   },
 
   setProp(folder, notePath, key, value, type) {
+    const root = usePageStore.getState().vaultRoot
+    if (!root) return
+    watchVaultScope()
     const fmVal = cellToFmValue(value, type)
+    const write = amadeus.setPageFrontmatter.bind(amadeus)
     set((s) => {
       const fv = s.folders[folder]
       if (!fv) return s
@@ -72,15 +157,11 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
       })
       return { folders: { ...s.folders, [folder]: { ...fv, props } } }
     })
-    const tk = `${notePath}::${key}`
-    const t = writeTimers.get(tk)
-    if (t) clearTimeout(t)
-    writeTimers.set(tk, setTimeout(() => {
-      writeTimers.delete(tk)
-      // 笔记开着(v4)→ 交给实例自己写(评审 G1-05:外科写会被它下一次击键用旧 fm 写回);没开才外科写。
-      const patch = { [key]: fmVal }
-      void (unifiedPatchFm(notePath, patch) ?? amadeus.setPageFrontmatter(notePath, patch))
-    }, WRITE_DELAY))
+    const tk = JSON.stringify([generation, notePath, key])
+    clearTimeout(pending.get(tk)?.timer)
+    const edit: PendingProp = { root, generation, path: notePath, patch: { [key]: fmVal }, write }
+    pending.set(tk, edit)
+    edit.timer = setTimeout(() => { void flushProp(tk).catch(() => {}) }, WRITE_DELAY)
   },
 
   async renameProp(folder, oldKey, newKey) {
@@ -148,16 +229,3 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
     return path
   },
 }))
-
-// watcher 回灌:内容改 → 刷新含该笔记的已载 folder;结构改(无 path)→ 刷新全部已载 folder。
-if (typeof window !== 'undefined' && window.amadeus) {
-  amadeus.onExternalChange?.((p) => {
-    for (const folder of loaded) {
-      const inFolder = folder === '' ? !p.includes('/') : p.startsWith(`${folder}/`) && !p.slice(folder.length + 1).includes('/')
-      if (inFolder) void useNoteViewStore.getState().refresh(folder)
-    }
-  })
-  amadeus.onStructureChange?.(() => {
-    for (const folder of loaded) void useNoteViewStore.getState().refresh(folder)
-  })
-}

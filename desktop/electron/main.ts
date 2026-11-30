@@ -1,7 +1,7 @@
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,agentContentHooks,CONTENT_MERGE_FAMILIES } from './contentSyncHost'
+import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,CONTENT_MERGE_FAMILIES,MIRROR_RETIRE } from './contentSyncHost'
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { voiceInputCloudUrl } from '../shared/voiceInputStream'
@@ -26,7 +26,7 @@ import { confirmDesktopWindow } from './pluginDesktopDialog'
 import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
-import { createPluginSandbox, readSandboxManifest, sandboxRequiredPlugins, type PluginSandboxUiSeed } from './pluginSandbox'
+import { createPluginSandbox, readSandboxManifest, sandboxRequiredPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
@@ -59,6 +59,7 @@ import { randomUUID } from 'crypto'
 import { BackendManager, bundledPythonBin, resolveBundledGit, resolveBundledNode, type BackendStatus, type EngineStopReason } from './backendManager'
 import { createDeferredRestart } from './engineRestart'
 import { registerBrowserPickIpc } from './browserPick'
+import { createBrowserControl } from './browserControl'
 import { registerPageThumbIpc } from './pageThumb'
 import { CLIP_ORIGIN, browserControlCode, registerClipExtensionIpc, startClipVersionSync } from './clipExtension'
 import { registerPlatformAccountsIpc } from './platformAccounts'
@@ -83,6 +84,7 @@ import { initMainLocale, mainLocale, mt, mtFor } from './mainI18n'
 import { createQuitGuards } from './quitGuard'
 import { closeDialogOptions, closeDialogPick, storedCloseAction, type CloseAction } from './closeAction'
 import { createContentFlush } from './contentSyncFlush'
+import { createRendererQuitGateUi, createSyncQuitGate } from './syncQuitGate'
 import { createUiLocaleSync, UI_LOCALE_FILE } from './uiLocaleSync' // P1-KF:主进程文案跟渲染层的生效语言
 import { createApprovalDelivery, engineFromBackend } from './approvalDelivery' // P1-K3
 import { APPROVAL_OPEN_CHANNEL } from '../shared/approvalOpen' // P1-K3
@@ -149,9 +151,16 @@ import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
-import { readConfig as readAmadeusConfig } from './amadeus/settings'
+import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { cloudVaultDir } from './amadeus/cloudPaths'
+import { createOnlineLandingHost } from './amadeus/onlineLanding'
+import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
+import { cloudAccountNamespace } from './amadeus/settings'
+import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
-import { registerRemoteSync } from './remotesyncIpc'
+import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
+import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
+import { flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
@@ -166,7 +175,7 @@ import { registerAssetSchemes as registerAmadeusAssetSchemes, registerAssetProto
 import { registerIuiLibProtocol } from './iuiLibProtocol'
 import { nearestEdge, collapsedBounds, expandedBounds, visibleRect, pointInRect, growRect, resizeFromEdge, stackPosition, mostlyOnScreen, rectsOverlap, type Rect, type Edge } from './windowGeometry'
 import { applyWindowMaterial, parseWindowMaterialRequest } from './windowMaterial'
-import { tabTitleBarOptions, parseTabTitleBar, watchTabTitleBar } from './tabTitleBar'
+import { tabTitleBarOptions, floatingTitleBarOptions, parseTabTitleBar, watchTabTitleBar, parseTrafficLightCenter, macTrafficLightPosition } from './tabTitleBar'
 import { createMiniDockMotion, miniDockFrame } from './miniDockMotion'
 import { isForsionUrl, pushDeepLink, drainDeepLinks, filesFromArgv, pushOpenFile, drainOpenFiles } from './deepLink'
 import { macSpaceSocket, startMacSpaceLaunchers } from './macSpaceLauncher'
@@ -1165,6 +1174,15 @@ let isQuitting = false
 const contentFlush = createContentFlush({ focused: () => !!BrowserWindow.getFocusedWindow(), log: (m) => console.warn(m) })
 // Workspace .md tabs still holding typed text (electron/editorQuitSave.ts): before quitting, the windows that have one save it
 const editorQuitSave = createEditorQuitSave({ events: ipcMain, log: (m) => console.warn(m) })
+// 退出门禁(electron/syncQuitGate.ts;智库同步第 2 步):新 Extend 经 CloudHost.addQuitCheck 登记了检查才生效,没登记 = 下面的退出链一字不变。
+// 放在任何不可逆清理之前:先存编辑器、冲刷,再问引擎还有没有没同步的;有就把结果推给订阅了门禁卡的窗口,等「直接退出 / 取消退出」
+const syncQuitGate = createSyncQuitGate({
+  ui: createRendererQuitGateUi({ events: ipcMain as never, isTrusted: (e) => isTrustedSender(e as never), reveal: () => showMainWindow() }),
+  log: (m) => console.warn(m),
+})
+/** 这一次退出已经过了门禁(重启 / 装更新那条路自己先过,紧跟着的 before-quit 不再拦)。退出没成时清掉。 */
+let syncGatePassed = false
+let syncGateChain: Promise<void> | null = null
 // 退出前问一次(electron/quitGuard.ts):内置包的主进程半身经 CloudHost.addQuitGuard 登记「还有事没做完」
 const quitGuards = createQuitGuards({
   locale: mainLocale,
@@ -1188,6 +1206,7 @@ const quitGuards = createQuitGuards({
 // ASR 桥(transcribe_audio,凭每次启动随机的 bridgeSecret)。设置「高级」开关只管**外部 agent 面**:
 // 开=接受 localSecret + 发布 forsion-mcp.json;关=拒外部密钥 + 删发现文件(知情启用的同意语义)。
 const mcpBridgeSecret = randomBytes(24).toString('hex')
+const browserControl = createBrowserControl(() => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null)
 /** 主进程 ASR 的路径面(在 ipc 注册段与 runTranscribe 一起定义后赋值;桥调用时兜空)。 */
 let mcpTranscribeFile:
   | ((p: string, req: { timestamps?: boolean; language?: string }) => Promise<string | { text: string; segments?: Array<{ start: number; end: number; text: string }> }>)
@@ -1198,6 +1217,7 @@ const mcpLifecycle = createMcpLifecycle({
     getEngine: () => ({ url: backend.getStatus().url, token: backend.getToken() }),
     localSecret: backend.localSecret(),
     bridgeSecret: mcpBridgeSecret,
+    browserControl: browserControl.call,
     externalEnabled,
     transcribeFile: (p, req) => {
       if (!mcpTranscribeFile) return Promise.reject(new Error('ASR 未初始化'))
@@ -1251,6 +1271,34 @@ let restartAmadeusSync: (() => Promise<void>) | null = null
 let stopAmadeusSync: (() => Promise<void>) | null = null
 // Amadeus 云同步引擎住在 Forsion Extend(0.4 起):Extend 装载时登记工厂,registerAmadeusIpc 里 vault 建好后再调(amadeus/cloudSeam.ts)
 let amadeusSyncFactory: AmadeusSyncFactory | null = null
+// 在线库(智库同步第 3 步 H3):active-vault IPC + CloudHost.openLibrary / canOpenOnline 共用这一份状态(amadeus/activeVault.ts)
+const activeVaultHost = createActiveVaultHost({
+  isTrusted: isTrustedSender,
+  mainContents: () => (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed() ? mainWindow.webContents : null),
+  focusMain: () => showMainWindow(),
+  accountId: () => currentAmadeusAccountId(),
+  broadcast: (channel, payload) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send(channel, payload) },
+})
+let drainLocalLandingWrites: (() => Promise<void>) | undefined
+const onlineLandingHost = createOnlineLandingHost({
+  trusted: isTrustedSender,
+  main: () => mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null,
+  opened: () => activeVaultHost.onlineOpened(),
+  account: () => {
+    const account = currentAmadeusAccountId()
+    return account ? cloudAccountNamespace(account) : null
+  },
+  sealEngine: PRODUCT.agentBackend ? createOnlineLandingEngine(() => {
+    const st = backend.getStatus()
+    const instance = backend.readyProcess()
+    return instance && st.url ? { url: st.url, token: backend.getToken(), pid: st.pid, instance } : null
+  }) : undefined,
+  engineIdentity: PRODUCT.agentBackend ? () => backend.readyProcess() : undefined,
+  drainLocalWrites: async () => {
+    if (!drainLocalLandingWrites) throw new Error('vault-scope-changed')
+    await drainLocalLandingWrites()
+  },
+})
 let unitHostCloudUrl = DEFAULT_CLOUD_URL
 let unitHostPairing: { unitId: string; secret: string } | null = null
 /** 本机名册 id 的记忆(units:hostStatus.selfUnitId;互联关着时 unitHub.status().unitId 是 null)。 */
@@ -2042,6 +2090,7 @@ app.on('web-contents-created', (_e, contents) => {
   contents.on('will-attach-webview', (_ev, webPreferences, params) => {
     const surface = acceptPluginSurface(params.partition, params.src)
     if (surface) pluginSurfaceSession(surface)
+    const browserTask = browserControl.acceptPartition(contents, params.partition, params.src)
     // 全部写死,不是「删掉危险的」——渲染层能塞进来的键太多(sandbox/webSecurity/…),
     // 白名单式覆写才封得住;partition 也钉死,否则空 partition 会落回权限全放行的 defaultSession。
     delete webPreferences.preload
@@ -2055,8 +2104,8 @@ app.on('web-contents-created', (_e, contents) => {
     webPreferences.experimentalFeatures = false
     webPreferences.webviewTag = false
     ;(webPreferences as Record<string, unknown>).allowFileAccessFromFiles = false // 本地 .html 不许读同盘其它文件
-    webPreferences.partition = surface ?? BROWSER_PARTITION
-    params.partition = surface ?? BROWSER_PARTITION
+    webPreferences.partition = surface ?? browserTask ?? BROWSER_PARTITION
+    params.partition = surface ?? browserTask ?? BROWSER_PARTITION
     // 内置浏览器与本地 HTML 预览要像浏览器标签一样自己画画布底色。guest 缺省 transparent: true:
     // 页面根元素声明 color-scheme: dark 时文字随之变白,画布却保持透明,露出宿主写死的白底 → 白字压白底
     // (11-26 白屏,台架 check:previewscheme)。插件网页表面不动:它们可能有意透出宿主的主题底色。
@@ -2079,6 +2128,7 @@ app.on('web-contents-created', (_e, contents) => {
     }
     guest.setWindowOpenHandler((d) => {
       // 已绑定的设备页开**它自己**中转下的地址(撕出视图 / 同源 window.open):给回投后新开的那张页发一次性许可
+      if (browserControl.interceptPopup(guest, d.url)) return { action: 'deny' }
       const b = unitFrames.get(guest.id)
       if (b && !guest.isDestroyed()) unitOpenGrants.issue(b, d.url, unitAccountKey(), unitCloudBase, { pageUrl: guest.getURL(), referrerUrl: d.referrer?.url })
       return open(d)
@@ -2619,7 +2669,7 @@ function openFloatingPanel(raw: unknown): { id: string } | undefined {
     minWidth: target.minWidth,
     minHeight: target.minHeight,
     title: target.title,
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    ...floatingTitleBarOptions(),
     autoHideMenuBar: true,
     // 会话级面板(旁聊)不给最小化:收起 = 切走会话,关掉 = 清空;进了 Dock 就能在别的会话里被点出来
     minimizable: !target.sessionId,
@@ -3937,13 +3987,15 @@ app.whenReady().then(async () => {
     await seedBuiltinBundles(join(forsionHomeDir(), 'plugins'), bundleSources, { appVersion: app.getVersion() })
       .catch((e) => console.warn('[builtin-plugins] 播种失败(忽略):', (e as Error)?.message))
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
+    activeVaultHost.register(ipcMain)
+    onlineLandingHost.register(ipcMain)
     const host: CloudHost = {
       getCloud: async () => {
         const stored = await loadConfig()
         const creds = loadTanguCreds()
         return { base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
-      handle: (channel, fn) => { ipcMain.handle(channel, fn); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
+      handle: (channel, fn) => { ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
       isTrustedSender,
       log: (m) => console.log(m),
@@ -3984,8 +4036,12 @@ app.whenReady().then(async () => {
       addQuitGuard: (fn) => quitGuards.add(fn),
       // ── 2.13.8 起(新同步频率 F2):失焦 / 合盖 / 退出时叫一次 ──
       addFlushHook: (fn) => contentFlush.add(fn),
+      // ── 智库同步第 2 步:退出门禁的检查(syncQuitGate.ts)。没人登记 = 退出链照旧 ──
+      addQuitCheck: (fn) => syncQuitGate.add(fn),
       // ── 2.13.8 起:帮助改进 Forsion 的宿主事件(崩溃 / 性能 / 功能使用),见 telemetryHost.ts ──
       telemetry: telemetry.seam,
+      // ── 智库同步第 1 步起:两套引擎每轮交一行同步记录(存取在 syncRecords.ts,按账号一份)──
+      syncRecords: syncRecordSink,
       contentSync: {
         roots: async () => {
           const cfg=await readAmadeusConfig()
@@ -3998,12 +4054,30 @@ app.whenReady().then(async () => {
           ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
         }),
+        // 智库同步第 2 步:按库根认领(契约 §3.7)。新 Extend 有它就不调上面的 claim / changed
+        ownership: contentSyncOwnershipV2({
+          accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
+          ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
+          dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
+          readV2: (account) => readSyncOwnershipV2(account),
+          writeV2: (account, next) => writeSyncOwnershipV2(account, next),
+          patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
+          entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
+          legacyOwned: (account) => contentSyncOwnedStrict(account),
+          log: (m) => console.warn(m),
+        }),
         merge: (path,ours,base,theirs) => mergeSyncContent(path,ours,base,theirs,tanguDataDir()),
         mergeFamilies: CONTENT_MERGE_FAMILIES,
+        mirrorRetire: MIRROR_RETIRE, // 智库同步第 3 步:认 ownership 的 mirrorRetired(只停镜像)
         agentFiles: agentContentHooks(tanguDataDir(),()=>{const c=loadTanguCreds();return forsionAccountId(c.cloudUrl||'',c.token||'')}),
         withWriteLock:(path,commit)=>withContentWriteLock(path,tanguDataDir(),commit),
         trash: (p) => shell.trashItem(p),
       },
+      // ── 智库同步第 2 步:「同步到哪」(凭据留在宿主,Extend 只拿句柄;接手旧 remotesync 的封口 / 归档也在这里)──
+      syncTargets: createSyncTargets(),
+      // ── 智库同步第 3 步:在主窗里打开在线库(amadeus/activeVault.ts)──
+      openLibrary: (ref) => activeVaultHost.openLibrary(ref),
+      canOpenOnline: () => activeVaultHost.canOpenOnline(),
     }
     // 插件页停用了的:不装主进程半身 —— 与没装 Extend 同一个形态(cloud:present 空,云端界面整套隐藏)。
     const off = (await loadConfig()).disabledBundles
@@ -4011,6 +4085,8 @@ app.whenReady().then(async () => {
     for (const s of bundleSources) if (s.desktop && bundleOff(s.id)) console.log(`[cloud-host] ${s.id} 已在插件页停用,不装载主进程半身`)
     const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData') })
     if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null }
+    // 旧 remotesync 的握手(remotesync/legacySeal.ts):Extend 不在 = 这次启动没有新同步,交还给 remotesync;在 = 等它在 60 秒内握手
+    legacyRemoteSync.extendLoaded(loaded.includes('forsion-extend'))
   }
   ipcMain.on('cloud:present', (e) => { e.returnValue = [...cloudChannels] })
   // 插件页拨带主进程半身的内置包(Forsion Extend):只改下次开机装不装,回「是否待重启」。别的 id 一律拒(开关名单不收杂项)。
@@ -4046,22 +4122,40 @@ app.whenReady().then(async () => {
       return (await dialog.showMessageBox(mainWindow, options)).response === 1
     },
     restart: async (install) => {
+      // 没人登记退出检查(老 Extend / 兼容模式)= 原来的顺序一字不变:先关 Unit 再问。登记了才挪到两道问询之后(Codex 评审)
+      const gated = syncQuitGate.has()
       // 装更新前先关掉这台电脑上在跑的文件夹 Unit(同一份安装,文件被它们占着):最多等 15 秒,还有没关的就不装、提示一声。
       // 放在 isQuitting 之前:挡下来时这一份照常能用。
-      if (install && localUnitsHost) {
+      if (!gated && install && localUnitsHost) {
         const left = await localUnitsHost.quitRunningForInstall(15_000)
         if (left !== 0) { await showInstallBlocked(mainWindow, left); return { ok: false } }
       }
       // 还有文件在传(蓬洲云):重启 / 装更新前先问一次;点了退出,后面的 before-quit 就不再问
       if (!(await quitGuards.confirmFirst())) return
+      // 同步门禁(新 Extend 登记了才有):先存编辑器、冲刷,再问还有没有没同步的;取消 = 什么都没清理,应用照常用
+      if (!syncGatePassed && syncQuitGate.has()) {
+        await Promise.all([contentFlush.quit(), editorQuitSave.quit()])
+        if (!(await syncQuitGate.run())) { quitGuards.reset(); contentFlush.reset(); editorQuitSave.reset(); return }
+        syncGatePassed = true
+      }
+      // 登记了退出检查:关 Unit 放在上面两道问询之后(用户在那儿取消时 Unit 还开着)、isQuitting 之前;挡下来时问过的都退回去
+      if (gated && install && localUnitsHost) {
+        const left = await localUnitsHost.quitRunningForInstall(15_000)
+        if (left !== 0) {
+          quitGuards.reset(); syncGatePassed = false; contentFlush.reset(); editorQuitSave.reset()
+          await showInstallBlocked(mainWindow, left)
+          return { ok: false }
+        }
+      }
       // mac:先让 Squirrel.Mac 取包验签,成了才停后端;不成已退回「下载安装包」,应用照常用(见 updater.prepareInstall)
-      if (install && !(await prepareInstall())) { quitGuards.reset(); return }
+      if (install && !(await prepareInstall())) { quitGuards.reset(); syncGatePassed = false; contentFlush.reset(); editorQuitSave.reset(); return }
       isQuitting = true
       // Stop before relaunch/quitAndInstall so before-quit cannot bypass either with app.exit.
       try {
         // 还在静默期里的改动先推上去(最多等 5 秒);工作区 .md 标签里还没存的字先存。两样都是一次退出只做一次:
         // 紧跟着的 before-quit 拿到 null,不会把这次退出改走 app.exit;停引擎期间再打的字由关窗时的 pagehide 存
         await Promise.all([contentFlush.quit(), editorQuitSave.quit()])
+        await flushSyncRecords().catch(() => {}) // 冲刷那一轮刚交上来的同步记录也落盘
         deferredEngineRestart.cancel()
         // 装更新 = app_update;只重启不装 = 和退出一样(app_quit)。都在发信号前写进 shutdown-intent.json
         await backend.stop(install ? 'app_update' : 'app_quit')
@@ -4070,6 +4164,7 @@ app.whenReady().then(async () => {
       } catch (error) {
         isQuitting = false
         quitGuards.reset()
+        syncGatePassed = false
         contentFlush.reset()
         editorQuitSave.reset()
         throw error
@@ -4948,6 +5043,18 @@ app.whenReady().then(async () => {
     return { ok: true, fullscreen: win.isFullScreen() }
   })
 
+  // macOS 红绿灯跟着本窗顶条的中线走(界面缩放会改行高,原生按钮不会跟着缩):渲染层量顶条、报中线,这里摆灯。
+  ipcMain.handle('window:setTrafficLights', (e, input: unknown) => {
+    const centerY = parseTrafficLightCenter(input)
+    const win = BrowserWindow.fromWebContents(e.sender)
+    if (process.platform !== 'darwin' || centerY === null || !win || win.isDestroyed()
+      || e.senderFrame !== e.sender.mainFrame
+      || (win !== mainWindow && ![...detachedWindows.values()].includes(win) && ![...floatingWindows.values()].includes(win))) return { ok: false }
+    const { x, y, end } = macTrafficLightPosition(centerY)
+    win.setWindowButtonPosition({ x, y })
+    return { ok: true, end }
+  })
+
   // ── 设置界面「打开文件夹」:在系统文件管理器打开 agent / skills 目录(~/.tangu/{agents,skills})──
   ipcMain.handle('agents:openDir', async (_e, slug?: string) => {
     const base = join(tanguDataDir(), 'agents')
@@ -5269,6 +5376,7 @@ app.whenReady().then(async () => {
 
   // 内置浏览器「点选元素发进对话」:点选脚本由主进程注入 guest 的独立 JS 世界,guest 无 preload / 无 IPC(electron/browserPick.ts)
   registerBrowserPickIpc(isTrustedSender)
+  browserControl.register(isTrustedSender)
   registerPageThumbIpc(isTrustedSender)
 
   // ── Computer Use:最近被操控窗口的一帧画面(只读,不启动 helper;详见 electron/computerUse.ts)──
@@ -5374,9 +5482,10 @@ app.whenReady().then(async () => {
     },
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
     prepare: () => prepareInstall(),
-    flush: async () => (await contentFlush.quit()) !== 'timeout',
+    // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
+    flush: async () => (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended(),
     resetFlush: () => contentFlush.reset(),
-    beginQuit: () => { appQuitStarted = false; isQuitting = true; quitGuards.pass(); deferredEngineRestart.cancel() },
+    beginQuit: () => { appQuitStarted = false; isQuitting = true; quitGuards.pass(); syncGatePassed = true; deferredEngineRestart.cancel() },
     stopEngine: () => backend.stop('app_update'),
     install: (v) => installPinned(v),
     quitStarted: (ms) => new Promise<boolean>((resolve) => {
@@ -5388,6 +5497,7 @@ app.whenReady().then(async () => {
     abortQuit: () => {
       isQuitting = false
       quitGuards.reset()
+      syncGatePassed = false
       contentFlush.reset()
       void ensureBackend('engine_restart').catch((err) => console.error('[idle-install] engine restart failed:', err))
     },
@@ -6125,6 +6235,8 @@ app.whenReady().then(async () => {
   ipcMain.on('window:mainAction', (e, rawAction: unknown, rawPayload: unknown) => {
     const req = isTrustedSender(e) ? normalizeMainAction(rawAction, rawPayload) : undefined
     if (!req) return
+    // 用户那份的插件变了(商店装 / 卸、设置里卸):沙箱的「已安装」跟着重算,别拿卸载之前的结论挡按钮
+    if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
     // 成就弹窗、撤 Space)用户还在设置浮窗里,别打断。
     if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-link') showMainWindow()
@@ -6373,6 +6485,7 @@ app.whenReady().then(async () => {
       getWindow: () => mainWindow,
       // 设置是独立的浮动面板(不是主窗的子窗):agent 的 settings 动作开它、按 window 选它动手
       getSettingsWindow: () => floatingWindows.get('settings') ?? null,
+      yieldPinned: yieldPinnedWindows,
       quit: () => { isQuitting = true; app.quit() },
       log: (m) => console.log(m),
     })
@@ -6421,7 +6534,10 @@ app.whenReady().then(async () => {
     },
   })
   // Amadeus Space:装载 vault IPC(暴露给 window.amadeus)+ 资产协议(指向当前 vault 根)。
-  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory)
+  // 第三个参数:同步门禁拦着这次退出时(syncGateChain 在跑),旧引擎的 before-quit 钩子不停同步(取消退出后照常在跑)
+  const { getVaultRoot, resolveSharedAsset, restartSync, stopSync, readExternalPlugins, devPluginRoots, vaultFace, drainLocalWrites } = registerAmadeusIpc(() => mainWindow, amadeusSyncFactory, () => syncGateChain !== null, () =>
+    (floatingTargets.get('settings')?.builtin === 'settings' ? floatingWindows.get('settings') ?? null : null), onlineLandingHost)
+  drainLocalLandingWrites = drainLocalWrites
   amadeusReadPlugins = readExternalPlugins
   amadeusDevPluginRoots = devPluginRoots
   amadeusVaultFace = vaultFace
@@ -6431,6 +6547,8 @@ app.whenReady().then(async () => {
   registerAmadeusAssetProtocol(getVaultRoot, resolveSharedAsset, () => join(tanguDataDir(), 'plugin-data'))
   registerIuiLibProtocol()
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
+  registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
+  registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
   app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
   // GPU 进程崩溃(Windows 驱动 TDR / 睡眠恢复常见)会级联拖垮渲染器 → 白屏。监听并自愈。
   app.on('child-process-gone', (_e, d) => {
@@ -6472,36 +6590,100 @@ const pluginSandbox = SANDBOX ? null : createPluginSandbox({
   onChange: (st) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('pluginSandbox:changed', st) },
   onChildEvent: (ev) => {
     if (ev.event === 'report') { showMainWindow(); mainWindow?.webContents.send('pluginSandbox:report', ev) }
-    else if (ev.event === 'install') void installFromSandbox().catch((e) => console.error('[plugin-sandbox] install failed:', e))
-    else if (ev.event === 'reset') void pluginSandbox?.reset().catch((e) => console.error('[plugin-sandbox] reset failed:', e))
+    else if (ev.event === 'install') void installFromSandbox('sandbox', { force: ev.force }).catch((e) => console.error('[plugin-sandbox] install failed:', e))
+    else if (ev.event === 'reset') void pluginSandbox?.reset(ev.gen).catch((e) => console.error('[plugin-sandbox] reset failed:', e))
+    else if (ev.event === 'openHost') openInstalledPlugin(ev.pluginId, ev.settings)
+    else if (ev.event === 'close') void pluginSandbox?.stop(ev.gen).catch((e) => console.error('[plugin-sandbox] stop failed:', e))
     else if (ev.kind === 'url') { if (isForsionUrl(ev.value) && !routeSpaceWindowLink(ev.value)) deliverDeepLink(ev.value) }
     else deliverOpenFile(ev.value)
   },
   log: (m) => console.log(m),
 })
-/** 「安装到我的 Forsion」:卡片、Coding Studio、沙箱窗口三处的按钮都到这里,先在用户那份的主窗上确认。 */
-async function installFromSandbox(): Promise<{ ok: boolean; pluginId?: string; error?: string; cancelled?: boolean }> {
-  const st = pluginSandbox?.state()
-  if (!pluginSandbox || !st?.running) return { ok: false, error: 'no sandbox is running' }
-  const expect = { pluginId: st.pluginId, dir: st.dir } // 用户点「安装」同意的就是框里这一个
+/**
+ * 安装确认框弹着时,把置顶的东西放回普通层:钉住的浮动面板、插件的桌面小窗(它们在 floating 层,比任何普通窗口都高,
+ * 会盖住挂在窗口上的确认框 —— 11-28 用户报)。回一个放回去的函数。父进程和沙箱进程跑的是同一份 main.ts,两边都用它。
+ */
+function yieldPinnedWindows(): () => void {
+  const lowered: BrowserWindow[] = []
+  for (const w of floatingWindows.values()) if (!w.isDestroyed() && pinnedFloating.has(w)) { w.setAlwaysOnTop(false); lowered.push(w) }
+  const desk = pluginDesktop && !pluginDesktop.hidden() ? pluginDesktop : null
+  desk?.setHidden(true)
+  return () => {
+    for (const w of lowered) if (!w.isDestroyed() && pinnedFloating.has(w)) w.setAlwaysOnTop(true, 'floating')
+    desk?.setHidden(false)
+  }
+}
+/** 主窗抬到最前:沙箱是另一个进程、用户刚在它的窗口里,光 show + focus 在 mac 上常常抢不回来(沙箱自己的「打开」用的就是 steal)。 */
+function presentMainForce(): void {
   showMainWindow()
-  // ⚠️ 必须挂父窗(同 confirmPair):无父的 showMessageBox 在 mac 上冻住主循环;拿不到窗就不装
-  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
-  if (!win) return { ok: false, cancelled: true }
+  if (process.platform === 'darwin' && !QUIET_WINDOWS) app.focus({ steal: true })
+}
+/** 「在我的 Forsion 打开」(沙箱窗口回执卡 / 对话卡):主窗切到插件的 Space,没有 Space 就开它的设置页(渲染层 Root 的 open-plugin)。 */
+function openInstalledPlugin(pluginId: string, settings = false): void {
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(pluginId)) return
+  presentMainForce()
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('window:mainAction', 'open-plugin', JSON.stringify({ id: pluginId, settings }))
+}
+let sandboxInstalling: Promise<unknown> | null = null
+/**
+ * 「安装到我的 Forsion」:卡片、右栏、Coding Studio(origin host)与沙箱窗口(origin sandbox)的按钮都到这里。
+ * 确认框挂在用户点按钮的那扇窗上(11-28 方案 A):沙箱窗口里点的 → 沙箱进程在沙箱窗口上弹系统框;其余 → 用户那份的主窗。
+ * 同意仍绑在框里那个插件(id + 目录)上,装之前核对;装的就是这一份时不再悄悄覆盖(沙箱窗口回执卡上的「重新安装」才带 force)。
+ */
+async function installFromSandbox(origin: 'sandbox' | 'host', opts: { force?: boolean } = {}): Promise<SandboxInstallResult> {
+  if (sandboxInstalling) return { ok: false, cancelled: true } // 已经有一个确认框开着:不叠第二个
+  const run = installOnce(origin, opts)
+  sandboxInstalling = run
+  try { return await run } finally { sandboxInstalling = null }
+}
+async function installOnce(origin: 'sandbox' | 'host', opts: { force?: boolean }): Promise<SandboxInstallResult> {
+  const st = pluginSandbox?.state()
+  const gen = pluginSandbox?.gen() ?? null
+  if (!pluginSandbox || !st?.running || gen === null) return { ok: false, code: 'no_sandbox', error: 'no sandbox is running' }
+  const expect = { pluginId: st.pluginId, dir: st.dir, gen } // 用户点「安装」同意的就是框里这一个(这一个沙箱进程;重置换了就不算)
+  const tell = (r: SandboxInstallResult): SandboxInstallResult => { pluginSandbox?.tellInstallResult(gen, { ...r, origin }); return r }
+  // 不用弹框就知道装不了 / 不用装的:直接回(沙箱窗口那边垂一张说明)。先重算一次:缓存的那份可能是用户在设置里卸载之前的
+  const inst = await pluginSandbox.installedNow()
+  if (pluginSandbox.gen() !== gen) return { ok: false, code: 'changed', error: 'the sandbox changed; try installing again' }
+  if (inst?.state === 'store') return tell({ ok: false, code: 'store', error: `the same plugin is already installed in plugins/${inst.folder}; uninstall it first`, installed: inst })
+  if (inst?.state === 'same' && !opts.force) return tell({ ok: false, code: 'same', error: 'this exact copy is already installed', installed: inst })
   // 装好后 ctx.net 能连哪些域名:确认框里如实列出(读的是将要拷走的那份 manifest)
   const network = st.dir ? (await readSandboxManifest(st.dir).catch(() => null))?.network : undefined
-  const { response } = await dialog.showMessageBox(win, {
-    type: 'question', title: mt('main.pluginSandbox.installTitle'),
-    message: mt('main.pluginSandbox.installMessage', { name: st.name ?? '', version: st.version ?? '' }),
+  const update = inst?.state === 'older'
+  const again = inst?.state === 'same' // 只会是带 force 的(回执卡上的「重新安装」):照实说是覆盖同一份
+  const box = {
+    type: 'question' as const, title: mt('main.pluginSandbox.installTitle'),
+    message: again
+      ? mt('main.pluginSandbox.reinstallMessage', { name: st.name ?? '', version: st.version ?? '' })
+      : update
+      ? mt('main.pluginSandbox.updateMessage', { name: st.name ?? '', version: st.version ?? '', installed: inst?.version ?? '' })
+      : mt('main.pluginSandbox.installMessage', { name: st.name ?? '', version: st.version ?? '' }),
     detail: mt('main.pluginSandbox.installDetail', { dir: st.dir ?? '' })
       + (network?.length ? `\n\n${mt('main.pluginSandbox.installNetwork', { domains: network.join(', ') })}` : ''),
-    buttons: [mt('main.pluginSandbox.install'), mt('main.pluginSandbox.cancel')], defaultId: 0, cancelId: 1, noLink: true,
-  })
+    buttons: [mt(again ? 'main.pluginSandbox.reinstall' : update ? 'main.pluginSandbox.update' : 'main.pluginSandbox.install'), mt('main.pluginSandbox.cancel')], defaultId: 0, cancelId: 1, noLink: true,
+  }
+  let response: number | null = null
+  if (origin === 'sandbox') {
+    response = await pluginSandbox.confirmInChild(gen, box)
+    // 沙箱那边没回答(关了窗口 / 停了 / 重置换了一个 / 等太久):一律当取消。不回落到主窗再问 —— 那边的框可能还开着,两个框同意的不是同一回事
+    if (response === null) return { ok: false, cancelled: true }
+  } else {
+    // 主窗上弹(卡片 / 右栏 / Coding Studio 点的)。沙箱里和本进程里钉住的浮窗先让开,主窗抢到前面
+    pluginSandbox.yieldChild(true)
+    const restore = yieldPinnedWindows()
+    try {
+      presentMainForce()
+      // ⚠️ 必须挂父窗(同 confirmPair):无父的 showMessageBox 在 mac 上冻住主循环;拿不到窗就不装
+      const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null
+      if (!win) return { ok: false, cancelled: true }
+      response = (await dialog.showMessageBox(win, box)).response
+    } finally { restore(); pluginSandbox.yieldChild(false) }
+  }
   if (response !== 0) return { ok: false, cancelled: true }
-  const r = await pluginSandbox.install(expect)
+  const r = await pluginSandbox.install(expect, { force: opts.force || update })
   // 各窗自己重载插件(与商店安装同一条广播)
   if (r.ok) for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('window:mainAction', 'extensions-changed', JSON.stringify({ type: 'amadeus-plugin', ids: [r.pluginId] }))
-  return r
+  return tell(r)
 }
 if (pluginSandbox) {
   ipcMain.handle('pluginSandbox:exec', (e, op: unknown, args: unknown, origin: unknown) => {
@@ -6523,7 +6705,9 @@ if (pluginSandbox) {
   ipcMain.handle('pluginSandbox:show', (e) => (isTrustedSender(e) ? pluginSandbox.show() : false))
   ipcMain.handle('pluginSandbox:stop', (e) => (isTrustedSender(e) ? pluginSandbox.stop() : undefined))
   ipcMain.handle('pluginSandbox:reset', (e) => (isTrustedSender(e) ? pluginSandbox.reset() : { ok: false }))
-  ipcMain.handle('pluginSandbox:install', (e) => (isTrustedSender(e) ? installFromSandbox() : { ok: false }))
+  ipcMain.handle('pluginSandbox:install', (e) => (isTrustedSender(e) ? installFromSandbox('host') : { ok: false }))
+  ipcMain.handle('pluginSandbox:installedOf', (e, dir: unknown) => (isTrustedSender(e) && typeof dir === 'string' && dir.length <= 1024 ? pluginSandbox.installedOf(dir) : null))
+  ipcMain.handle('pluginSandbox:openInstalled', (e, pluginId: unknown, settings: unknown) => { if (isTrustedSender(e) && typeof pluginId === 'string') openInstalledPlugin(pluginId, settings === true) })
 }
 
 // ── 演示舞台(插件的 ctx.stage,pluginStage.ts):插件沙箱那套进程 / 目录隔离的第二个实例,父目录 stages/,闲置 5 分钟自停。
@@ -6633,10 +6817,34 @@ function installHostTelemetry(): void {
 let exitChain: Promise<void> | null = null
 app.on('before-quit', (e) => {
   telemetry.flushCounts() // 本小时还没发的计数先交给 Extend(退出被拦下也无妨:之后的照常再攒)
+  void flushSyncRecords() // 刚交上来、还在 300ms 合并窗里的同步记录
   if (exitChain) { e.preventDefault(); return }
   // 第一件事:有插件说还没做完就拦下问(别先做下面那些收尾 —— 取消的话应用还要接着用)。
   // 托盘「退出」在 app.quit() 之前就把 isQuitting 置了 true:拦下时还原,否则取消后关窗就真关了
   if (quitGuards.intercept()) { e.preventDefault(); isQuitting = false; return }
+  // 同步门禁(新 Extend 登记了退出检查才有;没有 = 下面照旧):在任何不可逆清理之前。先存编辑器、冲刷,再问引擎;
+  // 「取消退出」= 宿主原样留着、什么都没清理;门禁自己出错不困住用户,照常退
+  if (!syncGatePassed && syncQuitGate.has()) {
+    e.preventDefault()
+    if (syncGateChain) return
+    syncGateChain = (async () => {
+      await Promise.all([editorQuitSave.quit(), contentFlush.quit()])
+      return syncQuitGate.run()
+    })().then((go) => {
+      syncGateChain = null
+      if (go) { syncGatePassed = true; app.quit(); return }
+      isQuitting = false
+      quitGuards.reset()
+      contentFlush.reset()
+      editorQuitSave.reset()
+    }, (err) => {
+      syncGateChain = null
+      console.warn('[quit-gate] failed, quitting as before:', (err as Error)?.message || err)
+      syncGatePassed = true
+      app.quit()
+    })
+    return
+  }
   isQuitting = true // 放行 window close 拦截(否则 hide 会吞掉退出)
   pluginDesktop?.persistNow() // 插件桌面小窗的位置(去抖里还没写的)
   for (const state of persistedDetached) {
@@ -6673,6 +6881,7 @@ app.on('before-quit', (e) => {
   if (flushing || saving || st === 'ready' || st === 'starting') {
     e.preventDefault()
     exitChain = Promise.all([flushing, saving])
+      .then(() => flushSyncRecords().catch(() => {})) // 冲刷那一轮刚交上来的同步记录也落盘
       .then(() => { const now = backend.getStatus().state; return now === 'ready' || now === 'starting' ? backend.stop('app_quit') : undefined })
       .finally(() => app.exit(0))
     void exitChain
