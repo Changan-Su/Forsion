@@ -293,6 +293,7 @@
     "check:composernarrow:electron": "node scripts/composer-narrow.electron.cjs",
     "check:composernarrow": "node scripts/e2e-editor.cjs --check=composer-narrow",
     "check:modelmenu": "node scripts/model-menu.check.cjs",
+    "e2e:model-name": "node scripts/model-name.e2e.cjs",
     "check:menutap": "node scripts/menu-tap.check.cjs",
     "check:settingsui": "node scripts/settings-ui.check.cjs",
     "check:pluginhost": "node scripts/plugin-host-css.check.cjs",
