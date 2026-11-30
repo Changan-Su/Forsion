@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * 库内文件这类对象(LCL 对象层第一期,正典:仓根 docs/ToBeImproved/LCL对象动作统一方案_2026-11-07)。
  *
@@ -24,6 +25,8 @@ import { openNote, openDb, openPdf, openImage, openDrawing, openDashboard, openF
 import { useAmadeusPrefs } from '../amadeusPrefs'
 import { isSyncedEntry } from '../stores/entrySyncStore'
 import { openCloudSyncDialog } from '../components/CloudSyncDialog'
+import { entryLabel, entrySyncState, isFullSyncNow, runEntry } from '../sync/v2/entries'
+import { isLegacySync } from '../sync/v2/mode'
 import { isSafeVaultPath } from '../deepLinkPlan'
 import { canTrash, deleteFileMsg, deleteNoteFlow, deleteNoteMsg } from '../noteDelete'
 import { registerMessages, translate } from '../i18n'
@@ -125,8 +128,9 @@ const exists = (p: string): boolean => {
 
 /** 删除 / 读状态用哪份 store:「⋯」带着本面板的 scope(place.container),树上用门面(活动面板)。 */
 const storeOf = (cx: ObjectContext) => (cx.place.container ? () => pageStoreFor(cx.place.container!).getState() : () => usePageStore.getState())
-const vaultSideLocal = (): boolean => usePageStore.getState().vaultSide === 'local'
-const canEntrySync = (): boolean => typeof window !== 'undefined' && !!window.amadeusSync?.entrySyncEnable && vaultSideLocal()
+const desktopOnline = (): boolean => !!usePageStore.getState().onlineVault
+const isLocalVault = (): boolean => vaultKindOf(usePageStore.getState()) === 'local'
+const canEntrySync = (): boolean => typeof window !== 'undefined' && !!window.amadeusSync?.entrySyncEnable && isLocalVault()
 const synced = (p: string): boolean => isSyncedEntry(usePageStore.getState().vaultRoot, p)
 const inNoteMore = (cx: ObjectContext): boolean => cx.place.kind === 'note-more'
 
@@ -163,6 +167,7 @@ export function installNoteObject(): void {
     // 白板沿用「打开白板」;笔记 / 仪表盘点那一行就开,树上不列(「⋯」里那篇已经开着)
     title: ([r]) => translate(fileKind(r.id) === 'drawing' ? 'amxv.menu.openDrawing' : 'amxv.menu.open'),
     when: ([r], cx) => !inNoteMore(cx) && fileKind(r.id) !== 'page',
+    disabledReason: ([r]) => desktopOnline() && fileKind(r.id) === 'other' ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => {
       const k = fileKind(r.id)
       if (k === 'db') openDb(r.id)
@@ -206,6 +211,7 @@ export function installNoteObject(): void {
     title: () => translate('amxv.menu.openWithSystem'),
     // 认不出的文件「打开」本来就是交系统程序,不再重复列一条
     when: ([r], cx) => !inNoteMore(cx) && !['page', 'other'].includes(fileKind(r.id)),
+    disabledReason: () => desktopOnline() ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => { void amadeus.openVaultFile(r.id).catch(() => {}) },
   })
 
@@ -228,10 +234,13 @@ export function installNoteObject(): void {
     group: 'organize',
     order: 1,
     icon: Cloud,
-    title: ([r]) => translate(synced(r.id) ? 'amxv.menu.cloudSyncOff' : 'amxv.menu.cloudSyncOn'),
-    on: ([r]) => synced(r.id),
-    when: ([r]) => fileKind(r.id) === 'page' && canEntrySync(),
+    // 第 2 步完整模式:「同步这篇… / 停止同步这一项 / 同步设置…」看 v2 的范围,改去设置 › 同步(sync/v2/entries.ts)
+    title: ([r]) => (isFullSyncNow() ? entryLabel(entrySyncState(usePageStore.getState().vaultRoot, r.id), 'page')
+      : translate(synced(r.id) ? 'amxv.menu.cloudSyncOff' : 'amxv.menu.cloudSyncOn')),
+    on: ([r]) => (isFullSyncNow() ? !!entrySyncState(usePageStore.getState().vaultRoot, r.id) : synced(r.id)),
+    when: ([r]) => fileKind(r.id) === 'page' && (isFullSyncNow() ? isLocalVault() : isLegacySync() && canEntrySync()),
     run: ([r]) => {
+      if (isFullSyncNow()) { runEntry(r.id, 'page'); return }
       if (synced(r.id)) void window.amadeusSync?.entrySyncDisable?.(r.id)
       else openCloudSyncDialog(r.id, 'page')
     },
@@ -245,7 +254,8 @@ export function installNoteObject(): void {
     order: 0,
     icon: FolderOpen,
     title: () => translate('objects.file.reveal'),
-    when: (_refs, cx) => cx.caps.revealFile,
+    when: (_refs, cx) => cx.caps.revealFile || desktopOnline(),
+    disabledReason: () => desktopOnline() ? translate('landing.onlineOsUnavailable') : undefined,
     run: ([r]) => { void amadeus.revealInFileManager(r.id) },
   })
 

@@ -75,6 +75,7 @@
      带内「从谁里面开就盖在谁上」(挂进对方的容器),其余后开的在上 —— 不靠比数字。值照搬今天实际的次序,只是起了名字;
      新代码只用 token,写死的数字由 check:zindex 棘轮挡住。 */
   --z-view-float: 20;    /* 视图纸面里的浮层:悬浮目录、View 作用域浮层 */
+  --z-mobile-sheet: 60;  /* 手机智库、互联设备抽屉，盖住单栏导航及侧栏 */
   --z-space-float: 100;  /* Shell 封箱里:Dockview 分隔条(99)之上、分隔条刻度(200)之下 */
   --z-window-float: 90;  /* body 一层的浮层与吐司;提示框 95、菜单 100 在它之上 */
   --z-menu: 100;         /* 菜单、弹出、划线条、右上通知 */
@@ -1649,7 +1650,6 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
   .tool-row-head:hover .tool-row-chev, .tool-row-head:focus-visible .tool-row-chev, .tool-row-head[aria-expanded='true'] .tool-row-chev { opacity: 1; }
 }
 .tool-row .tool-card-body { margin: 2px 0 6px 28px; padding: 6px 10px 8px; background: var(--tool-bg); border-radius: var(--radius-sm); }
-.tool-row--think .t2-think-body { margin: 0 0 6px 28px; white-space: pre-wrap; }
 /* 正在进行的那一步:三个小点依次亮起 */
 .proc-dots { display: inline-flex; align-items: center; gap: 2px; }
 .proc-dots i { width: 3px; height: 3px; border-radius: 50%; background: var(--accent-ink); opacity: .25; animation: proc-dot 1.2s ease-in-out infinite; }
@@ -1657,6 +1657,48 @@ html.sc-on .milkdown .ProseMirror textarea { caret-color: auto; }
 .proc-dots i:nth-child(3) { animation-delay: .32s; }
 @keyframes proc-dot { 0%, 100% { opacity: .25; } 40% { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .proc-dots i { animation: none; opacity: .7; } }
+/* 过程分段(11-28 用户选 B,方案页 docs/ToBeImproved/Chat过程展示方案_2026-11-28/):一组调用按类切成几行,行首类别图标;
+   段间 2px(段之间不该像正文段落那样隔开)。展开箭头挪到行尾,悬停 / 键盘焦点 / 已展开才露,触屏常显。 */
+.tool-proc { display: flex; flex-direction: column; gap: 2px; }
+.tool-seg-chev { flex-shrink: 0; color: var(--text-faint); }
+@media (hover: hover) {
+  .tool-seg-chev { opacity: 0; transition: opacity var(--duration-fast); }
+  .tool-group-head:hover .tool-seg-chev, .tool-group-head:focus-visible .tool-seg-chev, .tool-group-head[aria-expanded='true'] .tool-seg-chev { opacity: 1; }
+}
+/* 段下的证据:缩略图从附件磁贴派生(圆角 sm、1px 线、左上裁切),文件芯片只垫底不描边;左边和段名文字对齐(图标 13 + 间距 6) */
+.tool-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-left: 19px; margin: 2px 0 6px; }
+.tool-thumb {
+  flex: none; display: inline-grid; place-items: center; width: 112px; height: 70px; padding: 0; overflow: hidden;
+  border-radius: var(--radius-sm); border: var(--border-width) solid var(--border); background: var(--overlay-light);
+  color: var(--text-faint); font: 400 var(--ui-font-meta)/1 var(--font-ui); cursor: zoom-in;
+}
+.tool-thumb > img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: left top; }
+.tool-thumb--more { cursor: pointer; }
+.tool-thumb--more:hover { color: var(--text); background: var(--overlay-medium); }
+.tool-thumb--wait { cursor: default; }
+@container (max-width: 520px) { .tool-thumb { width: 88px; height: 55px; } }
+.tool-chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 24px; max-width: 100%; padding: 0 8px; border: 0;
+  border-radius: var(--radius-sm); background: var(--overlay-subtle); color: var(--text-muted);
+  font: 400 var(--ui-font-meta)/1 var(--font-mono); white-space: nowrap;
+}
+button.tool-chip { cursor: pointer; }
+button.tool-chip:hover { background: var(--overlay-medium); }
+.tool-chip svg { flex-shrink: 0; color: var(--text-faint); }
+.tool-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--accent-ink); }
+.tool-chip .add { color: var(--green); }
+.tool-chip .del { color: var(--danger); }
+/* 命令输出的尾巴:和展开后的结果框同一块底;失败的挂在段下,红字只标报错那几行 */
+.tool-tail {
+  margin: 2px 0 6px 19px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--tool-bg);
+  color: var(--text-muted); font: 400 var(--ui-font-caption)/1.55 var(--font-mono);
+  white-space: pre; overflow: hidden; text-overflow: ellipsis;
+}
+.tool-tail > div { overflow: hidden; text-overflow: ellipsis; }
+.tool-tail .bad { color: var(--danger); }
+.tool-tail-label { color: var(--text-faint); }
+.tool-row .tool-tail { margin-left: 28px; }
+.tool-think-body { margin: 2px 0 6px 19px; white-space: pre-wrap; }
 
 /* Chat View 运行态:只有一束窄光从左到右完整扫出，末段停顿后再开始。
  * 背景不重复，避免同一段文字同时出现多道光；文字仍留在 DOM 中供读屏读取。 */
@@ -4932,15 +4974,15 @@ body:has(.mb-shell[data-native-chrome]):has(.vc-bar) .ntf-banner-wrap { top: cal
 .account-pop .ap-dim { color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
 /* 菜单里的分组小标题(「切换账号」):灰色小字,不带分隔线,别长得像可点的行(W-01) */
 .account-pop .ap-sec { padding: 6px 9px 2px; color: var(--text-faint); font-size: var(--ui-font-caption, 11px); }
-/* 账号面板上半的 Unit 段(AccountUnitSection,只在真桌面主窗):面板加宽到 320;整张限高 = --ap-max
-   (头像上沿往上到窗口顶留 8px,已按 body zoom 折成局部 px,AccountCard 写在浮层上),
+/* 账号面板上半的 Unit 段(AccountUnitSection,只在真桌面主窗):面板加宽到 320;整张限高 = OverlayAt(boundary)写在浮层上的
+   内联 max-height(锚点上下两侧里空间大的那侧,留 8px,已按 zoom 折成局部 px)。浮层是一列 flex:.ap-body 跟着缩进那个上限,
    多出来的只滚 Unit 列表,账号项不动。行从 .ap-item 派生,不另起一套。 */
-.account-pop.account-pop--units { width: 320px; }
+.account-pop.account-pop--units { width: 320px; display: flex; flex-direction: column; }
 .account-pop--units > .ap-body {
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
   min-height: 0;
-  max-height: calc(var(--ap-max, 100vh) - 2 * var(--menu-shell-padding) - 2 * var(--border-width));
   overflow-y: auto; /* 最后一道:连 Unit 列表压到 0 都放不下时整张滚,不出窗口 */
 }
 .account-pop--units > .ap-body > * { flex: none; }

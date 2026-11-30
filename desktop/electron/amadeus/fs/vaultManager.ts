@@ -87,7 +87,7 @@ export class VaultManager {
     return this.root
   }
 
-  setRoot(p: string): void {
+  setRoot(p: string | null): void {
     if (this.root !== p) { this.rootGeneration++; this.lastWritten.clear() }
     this.root = p
   }

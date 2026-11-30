@@ -861,7 +861,7 @@ interface WorkspaceState {
    *  见下方 singleton 分支上的注释);主区默认**就地替换**当前活动 leaf(浏览器/Obsidian 式,
    *  opts.newTab 显式新建);侧栏同侧同类型复用。返回 leaf。 */
   /** opts.split(只对主区):开在旁边那半屏,没有就向右分屏(见 besidePanePosition);与 newTab 同给时 newTab 优先。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
   /** 就地把某 leaf 切换为另一视图类型(同 tab 内导航的原语)。旧视图参数全清,不残留。 */
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
@@ -1528,6 +1528,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       title,
       params: { ...params, __loc: loc, __type: type },
       position: positionFor(api, loc, opts?.groupId) as never,
+      ...(opts?.background ? { inactive: true, renderer: 'always' as const } : {}),
     })
     if (firstOfSide) {
       alignRegions(api, before)

@@ -48,6 +48,7 @@ const D = 'deny-remote'
 export const CLASSIFICATION = {
   // ── 应用级 ──
   'GET /health': [A, 'unauthenticated liveness probe'],
+  'POST /agent/amadeus/cutover/:action': [D, 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)'],
 
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
@@ -209,6 +210,8 @@ export const CLASSIFICATION = {
   'POST /agent/sync': [D, 'memory sync (design appendix C)'],
   'GET /agent/sync/status': [A, 'memory sync status'],
   'PUT /agent/sync/content-owner': [D, 'local folder-sync ownership; remote devices cannot change upload consent'],
+  'GET /agent/sync/content-owner': [D, 'local folder-sync ownership read-back (human / agents bits); local host only'],
+  'POST /agent/sync/content-touched': [D, 'local content-sync change notice (mirrors legacy human/); local host only'],
   'GET /agent/sync/default': [A, 'account-level agent sync switch (read)'],
   'PUT /agent/sync/default': [D, 'account-level agent sync switch: only this computer decides what it uploads'],
   'GET /agent/agents/:slug/memory/dream': [A, 'read memory maintenance state'],

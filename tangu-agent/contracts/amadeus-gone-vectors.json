@@ -1,0 +1,4 @@
+[
+  { "status": 410, "body": { "code": "VAULT_DELETED" }, "deleted": true },
+  { "status": 410, "body": { "code": "VAULT_DELETED", "reverted": true, "to": { "vaultId": "default-real-id", "prefix": "Work/" } }, "reverted": true }
+]

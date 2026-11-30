@@ -101,7 +101,7 @@ import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
-import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync } from '../../services/syncSetup'
+import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
 import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
@@ -504,9 +504,10 @@ function syncSeam(pluginId: string, ok: () => boolean): NonNullable<PluginAppApi
     get: () => { if (!firstParty()) return null; startSyncSetup(); return getSync() },
     subscribe: (cb) => { if (!firstParty()) return () => {}; startSyncSetup(); return subscribeSync(cb) },
     refresh: async () => { if (firstParty()) await refreshSync() },
-    // 在同步页里动过开关 / 回答过合并问题 = 点过头了,首登卡片不再弹
+    // 在同步页里动过开关 / 回答过合并问题 = 点过头了,首登卡片不再弹。
+    // 封着的那类(暂不同步,snapshot.sealed)set 是空操作:回 ok、什么都不写,「点过了」也不记
     set: async (kind, on) => (ok() && firstParty() && (kind === 'notes' || kind === 'agents' || kind === 'plugins')
-      ? setSync(kind, !!on).finally(markSyncDecided) : deny),
+      ? (syncKindSealed(kind) ? setSync(kind, !!on) : setSync(kind, !!on).finally(markSyncDecided)) : deny),
     resolveNotes: async (choice) => (ok() && firstParty() && (choice === 'merge' || choice === 'cloud' || choice === 'skip')
       ? resolveNotes(choice, translate('sync.backupFolder')).finally(markSyncDecided) : deny),
     runNow: async () => { if (ok() && firstParty()) await runSyncNow() },
@@ -552,6 +553,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
   }
   const api: PluginAppApi = {
+    get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
     getActivePage: () => noteOf(usePageStore.getState()),
     getActivePageText: () => surface.api.getPage().text,
@@ -580,7 +582,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     notify: (m) => useUiStore.getState().notify(m),
     readFile: (p) => amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
-    hostPath: (p) => pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
+    hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
     writeFile: (p, text) => {
       if (!ok()) return Promise.resolve()

@@ -7,6 +7,8 @@ import { emptyTrash, listTrash, purgeTrash, readTrash, restoreTrashItems, TRASH_
 import { restoreAgent } from '../services/agentUninstall.js';
 import { restoreSkill } from '../services/skillUninstall.js';
 import { restoreEnginePlugin } from '../services/pluginUninstall.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
+import { restoreStoredAmadeusWork, trashedAmadeusWorkRoot } from '../services/amadeusWorkingCopy.js';
 
 const router = Router();
 
@@ -33,12 +35,16 @@ router.post('/agent/trash/:id/restore', authMiddleware, async (req: AuthRequest,
     if (entry.kind === 'plugin') return res.json({ ok: true, ...(await restoreEnginePlugin(entry, { rescan: req.query.rescan !== '0' })) });
     if (entry.kind === 'file') {
       // Agent 删掉的文件:原样放回原处(原名被占用时落到「名字-2」),没有要接回的设置
-      const placed = [...(await restoreTrashItems(entry)).entries()][0];
+      const lifecycle = amadeusWorkLifecycle();
+      const restored = trashedAmadeusWorkRoot(entry)
+        ? (lifecycle ? await lifecycle.restore(entry) : (await restoreStoredAmadeusWork(entry)).placed)
+        : await restoreTrashItems(entry);
+      const placed = [...restored.entries()][0];
       return res.json({ ok: true, path: placed?.[1], renamed: !!placed && placed[0] !== placed[1] });
     }
     res.status(400).json({ detail: `cannot restore ${entry.kind}` });
   } catch (e: any) {
-    if (e?.code === 'plugin_reinstalled') return res.status(409).json({ detail: e.message, error: e.code });
+    if (e?.code === 'plugin_reinstalled' || e?.code === 'amadeus_work_restore_occupied') return res.status(409).json({ detail: e.message, error: e.code });
     res.status(500).json({ detail: e?.message || 'restore failed' });
   }
 });

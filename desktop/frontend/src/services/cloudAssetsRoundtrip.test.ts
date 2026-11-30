@@ -203,3 +203,14 @@ describe('cloud asset URLs: 页目录之外的引用', () => {
     expect(served('![](attachments/x.png)\n')).toBeNull()
   })
 })
+
+it.each([true, false])('preserves ![](./x.png) through desktop Markdown display and save with grant = %s', (authorized) => {
+  installCloudAssetUrls({
+    apiBase: '', vaultId: () => VID, assetToken: () => '', activePage: () => null,
+    assetGrant: () => authorized ? `https://api.example/api/amadeus/vaults/${VID}/asset?at=fixture` : undefined,
+  })
+  const original = '![](./x.png)\n'
+  const displayed = toDisplayMarkdown(original, '')
+  expect(displayed).toContain(authorized ? '/asset?' : 'amadeus-asset://online/')
+  expect(toStoredMarkdown(displayed, '')).toBe(original)
+})

@@ -142,7 +142,9 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/memory', access: 'allow', src: 'routes/memory.ts', why: 'read memory' },
   { method: 'POST', path: '/agent/memory', access: 'deny-remote', src: 'routes/memory.ts', why: 'memory write' },
   { method: 'POST', path: '/agent/sync', access: 'deny-remote', src: 'routes/memory.ts', why: 'memory sync (design appendix C)' },
+  { method: 'GET', path: '/agent/sync/content-owner', access: 'deny-remote', src: 'routes/memory.ts', why: 'local folder-sync ownership read-back (human / agents bits); local host only' },
   { method: 'PUT', path: '/agent/sync/content-owner', access: 'deny-remote', src: 'routes/memory.ts', why: 'local folder-sync ownership; remote devices cannot change upload consent' },
+  { method: 'POST', path: '/agent/sync/content-touched', access: 'deny-remote', src: 'routes/memory.ts', why: 'local content-sync change notice (mirrors legacy human/); local host only' },
   { method: 'GET', path: '/agent/sync/default', access: 'allow', src: 'routes/memory.ts', why: 'account-level agent sync switch (read)' },
   { method: 'PUT', path: '/agent/sync/default', access: 'deny-remote', src: 'routes/memory.ts', why: 'account-level agent sync switch: only this computer decides what it uploads' },
   { method: 'GET', path: '/agent/sync/status', access: 'allow', src: 'routes/memory.ts', why: 'memory sync status' },
@@ -358,5 +360,6 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/workspace/list', access: 'allow', src: 'routes/workspace.ts', why: 'session workspace listing' },
   { method: 'GET', path: '/agent/workspace/read', access: 'allow', src: 'routes/workspace.ts', why: 'session workspace read' },
   { method: 'POST', path: '/agent/workspace/upload', access: 'allow', src: 'routes/workspace.ts', why: 'attachments from the remote device (design §6.6)' },
+  { method: 'POST', path: '/agent/amadeus/cutover/:action', access: 'deny-remote', src: 'standalone/main.ts', why: 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)' },
   { method: 'GET', path: '/health', access: 'allow', delegatedAdmin: true, src: 'standalone/main.ts', why: 'unauthenticated liveness probe' },
 ]

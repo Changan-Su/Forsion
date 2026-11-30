@@ -102,3 +102,50 @@ describe('read_document × 随包 LibreOffice 转换引擎', () => {
     expect(existsSync(path.join(path.dirname(cwd), 'calls.json'))).toBe(false);
   });
 });
+
+describe('read_document with Better PDF annotations', () => {
+  it('reads only the requested page and finds annotation edits without touching the PDF', async () => {
+    const { cwd, ctx } = await fixture('pdf');
+    const pdf = path.join(cwd, 'direct.PDF');
+    const sidecar = path.join(cwd, '.direct.PDF.annot.json');
+    await fs.writeFile(pdf, tinyPdf(['Body on the first page', 'Body on the second page']));
+    const data = {
+      version: 1,
+      annots: [
+        { type: 'highlight', page: 0, text: 'Body on the first page', comment: 'First comment', tags: ['reading'] },
+        { type: 'note', page: 1, comment: 'Updated note' },
+        { type: 'note', page: 999, comment: 'Invalid page' },
+      ],
+      ink: { 1: [{ type: 'arrow', customData: { betterPdfNote: 'Arrow note' } }, { type: 'freedraw' }] },
+    };
+    await fs.writeFile(sidecar, JSON.stringify(data));
+    const first = await HOST_TOOLS.read_document.execute({ path: pdf, pages: '1' }, ctx);
+    expect(first).toContain('Marked text: Body on the first page | Comment: First comment | Tags: reading');
+    expect(first).not.toContain('Updated note');
+    const second = await HOST_TOOLS.read_document.execute({ path: pdf, pages: '2' }, ctx);
+    expect(second).toContain('Comment: Updated note');
+    expect(second).toContain('[arrow] Comment: Arrow note');
+    expect(second).toContain('[handwriting]');
+    expect(second).not.toContain('Invalid page');
+    data.annots[1].comment = 'New companion note';
+    await fs.writeFile(sidecar, JSON.stringify(data));
+    const found = await HOST_TOOLS.read_document.execute({ path: pdf, search: 'new companion' }, ctx);
+    expect(found).toContain('p.2 | Better PDF annotation: - [note] Comment: New companion note');
+    expect(found).toContain('#page=<n>]]');
+    await fs.writeFile(sidecar, '{ truncated');
+    expect(await HOST_TOOLS.read_document.execute({ path: pdf }, ctx)).toContain('Body on the first page');
+  });
+
+  it('skips a symlink used as the companion file', async () => {
+    const { cwd, ctx } = await fixture('pdf');
+    await fs.writeFile(path.join(cwd, 'direct.pdf'), tinyPdf(['Body text']));
+    await fs.writeFile(path.join(cwd, 'other.json'), JSON.stringify({
+      version: 1,
+      annots: [{ type: 'note', page: 0, comment: 'Another file' }],
+    }));
+    await fs.symlink('other.json', path.join(cwd, '.direct.pdf.annot.json'));
+    const result = await HOST_TOOLS.read_document.execute({ path: 'direct.pdf' }, ctx);
+    expect(result).toContain('Body text');
+    expect(result).not.toContain('Another file');
+  });
+});

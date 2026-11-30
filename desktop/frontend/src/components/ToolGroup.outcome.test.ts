@@ -101,12 +101,14 @@ describe('ToolGroup folded line', () => {
   const longSum = () => host.querySelector('.tool-group-sum-long')?.textContent
   const shortSum = () => host.querySelector('.tool-group-sum-short')?.textContent
   const redCross = () => host.querySelector('.tool-group-status svg')
+  const sums = () => [...host.querySelectorAll('.tool-group-sum-long')].map((n) => n.textContent)
 
   it('a recovered retry is a grey note, the failed attempt is not counted, and there is no red cross', async () => {
     await render([edit('e1', 'desktop/electron/boot.ts', fail()), edit('e2', 'desktop/electron/boot.ts'), read('r1', 'a.ts')])
-    expect(longSum()).toBe('编辑 1 文件 · 读取 1 项 · 重试 1 次')
+    // 按段落排(11-28):重试前那次并进做成它的那段,读取另起一段
+    expect(sums()).toEqual(['编辑 1 文件 · 重试 1 次', '读取 1 项'])
     expect(host.querySelector('.tool-group-sum-long .tool-group-note')?.textContent).toBe('重试 1 次')
-    expect(shortSum()).toBe('2 步')
+    expect(shortSum()).toBe('1 步')
     expect(redCross()).toBeNull()
   })
 
@@ -126,8 +128,11 @@ describe('ToolGroup folded line', () => {
 
   it('the catch-all bucket reads 另 N 步 next to other buckets and N 步 when it is the only one', async () => {
     const todo = (id: string): ToolEvent => ({ id, name: 'todo_write', arguments: '{}', done: true, result: 'ok', startedAt: 1 })
+    await render([read('r1', 'a.ts'), todo('t1')])
+    expect(longSum()).toBe('读取 1 项 · 另 1 步')
+    // 改文件自成一段,后面那一步落在下一段
     await render([edit('e1', 'a.ts'), todo('t1')])
-    expect(longSum()).toBe('编辑 1 文件 · 另 1 步')
+    expect(sums()).toEqual(['编辑 1 文件', '1 步'])
     await render([todo('t1'), todo('t2')])
     expect(longSum()).toBe('2 步')
   })

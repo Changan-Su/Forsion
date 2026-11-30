@@ -275,7 +275,7 @@ export function mountShareViewer(props: ShareViewerProps): void {
   // (画布/文档模式、滚动位置)的命名空间,按 token 隔开,别和登录后的云库串键。
   usePageStore.setState({
     vaultRoot: `share:${props.token}`,
-    vaultSide: 'local',
+    vaultSurface: 'shared',
     pages: props.tree.pages,
     folders: props.tree.folders,
     files: [],
