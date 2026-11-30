@@ -138,7 +138,7 @@ describe('read_document:docx 在没装 LibreOffice 的机器上退回纯文本',
     const hit = await HOST_TOOLS.read_document.execute({ path: '第三问.docx', search: '误差' }, ctx);
     expect(hit.split('\n')[0]).toContain('no page layout');
     expect(hit).toContain('p.1 | | 误差 | 0.05 |');
-    expect(hit).toContain(`cite it as [[${file}]].`);
+    expect(hit).toContain(`cite body text as [[${file}]].`);
   });
 
   it('装了 LibreOffice(LiteParse 成功)→ 用它的真分页,不走纯文本兜底', async () => {

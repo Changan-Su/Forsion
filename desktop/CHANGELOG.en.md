@@ -2,6 +2,15 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.3 (2026-11-30)
+
+This release includes everything in 2.14.3-beta.1 through beta.4; see the sections below. New since beta.4:
+
+- **Vault sync**: The new vault sync is available with Forsion Extend 0.10.16. In Settings → Sync → Vault sync, turn on sync for each vault and choose what it covers; your existing per-item sync is taken over automatically. You can choose whether to sync ordinary hidden files and folders, and add exclusion rules by path in the vault. Better PDF annotations sync along with their PDF.
+- **Notes and files**: When Tangu reads a PDF, it also reads your Better PDF annotations, listed by page, and searches include annotation text. Attachment uploads count against the vault that is open, and a larger member allowance applies right away. A file over the per-file limit and a full vault now get different messages. Queued folder uploads and retries still go to their original vault after you switch vaults.
+- **Mobile**: "This phone" under "Run on" is still available only in preview builds.
+- Bundles Tangu engine 2.14.12, Computer Use 0.7.7, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.16.
+
 ## 2.14.3-beta.4 (2026-11-30)
 
 Preview build, available only to users on the preview channel.
