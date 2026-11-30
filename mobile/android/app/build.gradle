@@ -18,7 +18,6 @@ if (!(localEngineLock.package ==~ /^@[a-z0-9-]+\/[a-z0-9-]+$/) || !(localEngineL
         || !(localEngineLock.base.sha256 ==~ /^[0-9a-f]{64}$/) || !(localEngineLock.base.version ==~ /^[A-Za-z0-9._-]+$/)) {
     throw new GradleException("mobile/android/local-engine/lock.json is malformed")
 }
-def localEngineBaseDir = layout.buildDirectory.dir('generated/localEngineBase')
 def localEngineBaseSrc = { ->
     def p = (project.findProperty('localEngineBase') ?: System.getenv('ANDROID_LOCAL_ENGINE_BASE') ?: '').toString().trim()
     p ? file(p) : new File(System.getProperty('user.home'), ".forsion-dev/local-engine/${localEngineLock.base.file}")
@@ -56,7 +55,7 @@ android {
         }
     }
     if (localEngine) {
-        sourceSets { main { jniLibs.srcDirs += ['src/localEngine/jniLibs']; assets.srcDirs += [localEngineBaseDir.get().asFile] } }
+        sourceSets { main { jniLibs.srcDirs += ['src/localEngine/jniLibs'] } }
         // extractNativeLibs=true:PRoot 要从 nativeLibraryDir 当程序执行(从数据目录执行会被 SELinux 拦,探针 0b 负对照)
         packagingOptions { jniLibs { useLegacyPackaging = true } }
         // the base is already xz: stored, not deflated again (and readable as a plain stream)
@@ -168,26 +167,37 @@ def sha256Of = { File f ->
     f.withInputStream { ins -> byte[] b = new byte[1 << 16]; int n; while ((n = ins.read(b)) > 0) md.update(b, 0, n) }
     md.digest().encodeHex().toString()
 }
-def stageLocalEngineBase = tasks.register('stageLocalEngineBase') {
+abstract class StageLocalEngineBaseTask extends DefaultTask {
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+}
+
+def stageLocalEngineBase = tasks.register('stageLocalEngineBase', StageLocalEngineBaseTask) {
     onlyIf { localEngine }
     // the lock and the chosen source are inputs: a different pin or file re-runs it; the staged copy is re-checked by hash
     inputs.file(file('../local-engine/lock.json'))
     inputs.property('baseSource', localEngine ? localEngineBaseSrc().absolutePath : '')
-    outputs.dir(localEngineBaseDir)
     outputs.upToDateWhen { false }
-    doLast {
+    doLast { task ->
         def src = localEngineBaseSrc()
         if (!src.isFile()) throw new GradleException("-PlocalEngine needs the pinned base ${localEngineLock.base.file} (sha256 ${localEngineLock.base.sha256}): pass -PlocalEngineBase=<path> or put it at ${src}. See mobile/android/local-engine/README.md.")
         def got = sha256Of(src)
         if (got != localEngineLock.base.sha256) throw new GradleException("${src} has sha256 ${got}; local-engine/lock.json pins ${localEngineLock.base.sha256}")
         if (src.length() != (localEngineLock.base.size as long)) throw new GradleException("${src} is ${src.length()} bytes; lock.json says ${localEngineLock.base.size}")
-        def dst = new File(localEngineBaseDir.get().asFile, 'local-engine/base.tar.xz')
+        def dst = task.outputDirectory.file('local-engine/base.tar.xz').get().asFile
         dst.parentFile.mkdirs()
         if (!dst.isFile() || sha256Of(dst) != localEngineLock.base.sha256) java.nio.file.Files.copy(src.toPath(), dst.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         if (sha256Of(dst) != localEngineLock.base.sha256) throw new GradleException("staged base ${dst} does not match lock.json")
     }
 }
-tasks.matching { it.name ==~ /merge\w*Assets/ }.configureEach { dependsOn stageLocalEngineBase }
+if (localEngine) {
+    androidComponents {
+        onVariants(selector().all(), { variant ->
+            // AGP wires asset consumers to the producer and excludes generated sources from lint inputs.
+            variant.sources.assets.addGeneratedSourceDirectory(stageLocalEngineBase) { it.outputDirectory }
+        } as Action)
+    }
+}
 tasks.matching { it.name ==~ /package(Debug|Release)/ }.configureEach { t ->
     doLast {
         def apks = t.outputs.files.asFileTree.matching { include '**/*.apk' }.files
