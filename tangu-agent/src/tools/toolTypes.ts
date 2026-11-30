@@ -30,6 +30,8 @@ export interface ToolContext {
   /** 客户端面标识(input.client,经 routes/runs 白名单:desktop|web|mobile|cli|tui/版本)。
    *  GUI 门禁工具(sketch)据此判定;TUI/通道/自动化/子代理 run 无 tag → 缺省即不可见(default-deny)。 */
   client?: string;
+  /** Set by the run ingress after checking the actual socket and remote provenance. */
+  localDesktopBrowser?: true;
   signal?: AbortSignal;
   /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
    *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
@@ -136,6 +138,9 @@ export interface ToolContext {
   /** 分身的权限域(11-09,services/accessDomain.ts):有它 = 这次是某个本体的分身,工具面 / 文件读写根 / 委派 / 画像都按它收。
    *  agentLoop 解析身份后写进来,子代理随 parentCtx 继承;另有同一份在 run 的 ALS 里(currentStandIn)。 */
   standIn?: import('../seams/runContext.js').StandInDomain;
+  amadeusVault?: import('../core/amadeusVault.js').RunAmadeusVault;
+  amadeusWork?: import('../services/amadeusWorkingCopy.js').AmadeusWorkingCopy;
+  amadeusWorkAccess?: boolean;
   /** P1 · K2:这条 run 自己的来源(= remoteActivity.runCategory(input),只看引擎自写字段;loop 每 run 算一次,子代理随 parentCtx 继承)。
    *  后台进程据此打来源标签;中途被远端染色另由 effectiveRemote(ctx) 现判。 */
   runOrigin?: 'remote' | 'channel' | 'unattended' | 'local';
@@ -239,6 +244,7 @@ export interface ToolContext {
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
   noteWebSources?: (sources: WebSource[]) => void;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让

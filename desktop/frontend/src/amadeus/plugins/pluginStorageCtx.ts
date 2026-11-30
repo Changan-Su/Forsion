@@ -3,7 +3,7 @@
  * 这里只管:绑插件 id 与当前库、整理入参(字节视图)、url 同步拼地址、插件停用后拒绝、importFromVault 算出本插件的来源文件夹。
  * 方案:仓根 docs/ToBeImproved/插件数据目录方案_2026-11-26。仪器:pluginStorageCtx.test.ts。
  */
-import { normalizeStoragePath, storageLayerPrefix, type PluginStorageRequest } from '@amadeus-shared/pluginStorage'
+import { STORAGE_IMPORT_NEEDS_LOCAL, normalizeStoragePath, storageLayerPrefix, type PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import type { PluginStorage, PluginStorageImportOptions } from './types'
 
 export interface PluginStorageDeps {
@@ -60,7 +60,7 @@ export function createPluginStorage(deps: PluginStorageDeps): PluginStorage {
         // 回来时再核一次门槛:等 IPC 期间插件停用或切到外部引擎,不交出路径。
         const raw = path === undefined ? '' : path
         try { normalizeStoragePath(raw, { allowRoot: true, appLayer: !vault }) } catch (e) { return Promise.reject(e) }
-        const ok = (): boolean => deps.alive() && !!deps.hostExec?.()
+        const ok = (): boolean => deps.alive() && (!vault || (vault === deps.vaultRoot() && !vault.startsWith('cloud://'))) && !!deps.hostExec?.()
         if (!ok()) return Promise.resolve(null)
         return call<string | null>({ op: 'hostPath', path: raw }).then((p) => (ok() && typeof p === 'string' && p ? p : null))
       },
@@ -75,6 +75,9 @@ export function createPluginStorage(deps: PluginStorageDeps): PluginStorage {
         const root = vault ?? deps.vaultRoot()
         if (!root) return Promise.reject(new Error('No vault is open'))
         if (!deps.alive()) return Promise.reject(gone())
+        if (root.startsWith('cloud://') || deps.vaultRoot()?.startsWith('cloud://')) {
+          return Promise.reject(new Error(STORAGE_IMPORT_NEEDS_LOCAL))
+        }
         return deps.call({
           id: deps.pluginId, op: 'import', vault: root, from: String(opts?.from ?? ''), to: String(opts?.to ?? ''),
           migration: String(opts?.id ?? ''), allowed: deps.importRoots(), into: vault ? 'vault' : 'app',

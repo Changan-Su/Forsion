@@ -55,7 +55,7 @@ describe('accountCore', () => {
     expect(h.order).toEqual(['flush', 'stop', 'config', 'write', 'backend', 'unit', 'restart', 'auth:changed'])
     expect(h.creds()).toEqual({ cloudUrl: b.cloudUrl, token: b.token, model: 'm' })
     expect(asserts).toHaveLength(3)
-    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: true })
+    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: true, committed: true })
   })
 
   it('auth.json 读不出来:clear 在任何副作用之前就拒(握手、停同步、提交点都不发生,Extend 不会忘账号 / 发吊销)', async () => {
@@ -128,7 +128,7 @@ describe('accountCore', () => {
     await h.core.transition(() => h.core.clear())
     expect(h.order).toEqual(['flush', 'stop', 'write', 'backend', 'unit', 'restart', 'auth:changed'])
     expect(h.creds()).toEqual({ cloudUrl: a.cloudUrl, model: 'm' })
-    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: false })
+    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: false, committed: true })
   })
 
   it('external 模式不重启引擎;assertCurrent 抛错 = 中止且不写凭据,但 finally 里仍起同步 + 广播', async () => {
@@ -139,6 +139,7 @@ describe('accountCore', () => {
     expect(h.order).toEqual(['flush', 'stop', 'restart', 'auth:changed'])
     expect(h.creds()).toEqual(a)
     expect(h.deps.ensureBackend).not.toHaveBeenCalled()
+    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: true, committed: false })
   })
 
   it('握手失败(编辑器没存下):广播 auth:changed 后抛错,不停同步、不写凭据、不重启', async () => {
@@ -148,6 +149,7 @@ describe('accountCore', () => {
     expect(h.creds()).toEqual(a)
     expect(h.deps.stopSync).not.toHaveBeenCalled()
     expect(h.deps.restartSync).not.toHaveBeenCalled()
+    expect(h.deps.broadcast).toHaveBeenLastCalledWith('auth:changed', { loggedIn: true, committed: false })
   })
 
   it('transition 串行:第二条等第一条跑完', async () => {

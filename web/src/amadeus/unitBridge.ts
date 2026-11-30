@@ -288,7 +288,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
       return rpc(IPC.writeTextFile, opts ? [filePath, text, opts] : [filePath, text])
     },
     listPageProps: (folder) => rpc(IPC.listPageProps, [folder]),
-    setPageFrontmatter: (pagePath, patch) => rpc(IPC.setPageFrontmatter, [pagePath, patch]),
+    setPageFrontmatter: (pagePath, patch, strict) => rpc(IPC.setPageFrontmatter, strict ? [pagePath, patch, strict] : [pagePath, patch]),
     renamePageFile: (oldPath, newBaseName, rememberOpened) => rpc(IPC.renamePageFile, [oldPath, newBaseName, rememberOpened]),
     renameDbFile: (oldPath, newBaseName) => rpc(IPC.renameDbFile, [oldPath, newBaseName]),
   }

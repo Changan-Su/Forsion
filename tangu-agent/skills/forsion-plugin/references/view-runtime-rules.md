@@ -24,6 +24,8 @@ createPage / listPages / listFiles / searchVault / reveal / trash / createFolder
 | `workFolder()` | **照常返值**(它只是一条设置项的值)—— ⚠️**不是可用性探针**,拿到字符串不代表写得进去 |
 | `ctx.storage`(2026-11-26+) | **不需要库**,照常读写(库外的插件数据文件夹);只有 `ctx.storage.vault()` 给 `null`、`importFromVault` reject。网页和旧宿主整个成员缺席 → `ctx.storage?.` |
 
+- 在线打开时 `vaultRoot()` 有值，供识别库。需要本机绝对路径时看 `ctx.app.vaultKind ?? 'local'` 并调用 `ctx.app.hostPath`，在线回 `null`。
+
 - ⚠️**库是惰性恢复的**:`vaultRoot()` 为 null 只说明「当前没有**打开着的**库」,不代表用户没有库 ——
   用户这一程还没进过 Amadeus 之前它就是 null。插件在宿主**启动期**装载,setup 里那一发读写多半正撞在这上面。
   插件视图挂载时宿主会唤醒库(2026-10-02 起),但恢复是异步的:视图刚挂上那一下 `vaultRoot()` 仍可能是 null ——

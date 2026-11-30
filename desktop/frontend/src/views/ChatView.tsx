@@ -78,7 +78,8 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { homeTarget, useComposerRef } from '../services/engine/targets'
+import { focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
 import './chat2/chat2.css'
@@ -411,6 +412,20 @@ export function ChatView({ leaf, params }: ViewProps) {
           cwd: cloud ? undefined : (s.newChatWs?.path || landingRoot || undefined),
         }, preset) as AgentConfig)
       })(), sessionElsewhere ? null : amadeusRoot) // 别的电脑上的会话 / 草稿:这台电脑的笔记库不并进它的工作范围
+  // `/` 技能选择器:本地项目再叠上那个项目的技能(.claude/skills 等),按会话 / 落点单独拉,不写回全局 skillsList。
+  // 已有会话按 sessionId;空白新对话(与主页共用同一份新对话草稿)按这条消息真会落的目录(mvCfg.cwd;云端 / chat 预设为空)。
+  const blankProject = !activeId && mvCfg.execMode === 'host' ? (mvCfg.cwd || null) : null
+  const focusNow = useEngineFocus((f) => f.ref)
+  const skillTarget = useMemo(
+    () => (activeId ? (activeSession?.project_path ? targetForSession(activeId) : null) : blankProject ? focusTarget() : null),
+    [activeId, activeSession?.project_path, blankProject, focusNow],
+  )
+  const skillListScope = activeId
+    ? (skillTarget ? { sessionId: activeId, projectPath: activeSession?.project_path || undefined } : null)
+    : (blankProject ? { projectPath: blankProject } : null)
+  const { skills: composerSkills, refresh: refreshComposerSkills } = useScopedSkills(skillTarget, skillListScope, s.skillsList)
+  // 钉选芯片的项目作用域:已有会话还没加载出来 = undefined(不知道),芯片一枚不动
+  const skillScope = activeId ? (activeSession ? skillPinScope(activeSession.project_path) : undefined) : skillPinScope(blankProject)
   // 团队成员会话(子聊天里直接追问):审批闸只听团队会话此刻的档(引擎 agentLoop.approvalModeSessionId),
   // 成员会话自己的存值不算数 → 药丸显示团队档、改也改团队会话(与团队主区药丸同一条写路径)。
   // 成员身份同引擎按父链接核实:父会话 id 由 ChildChatPanel 的 Team Desk 成员行给,须等于配置里的 teamMember ——
@@ -1202,7 +1217,9 @@ export function ChatView({ leaf, params }: ViewProps) {
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }
           }}
-          skills={s.skillsList}
+          skills={composerSkills}
+          onSkillsWanted={refreshComposerSkills}
+          skillScope={skillScope}
           agents={s.agentDefs}
           // 拍板 ⑪:对话中可切 Agent,入口先放模式切换菜单;群聊态 / 私聊(钉死)/ 引擎会话不给。
           onAgentSwitch={!params.childSurface && activeId && hasMessages && !mvCfg.groupChat && !mvCfg.soloAgentSlug && !mvCfg.soloEngineId && !mvCfg.teamSlug && !mvCfg.engineId ? (slug) => s.selectSessionAgent(slug, activeId) : undefined}

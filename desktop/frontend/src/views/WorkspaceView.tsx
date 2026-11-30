@@ -1,3 +1,4 @@
+import { vaultKindOf, workspaceVaultFilter } from '@amadeus/store/vaultKind'
 import { amadeusAvailable, sessionsAvailable } from '../features/runtime'
 /**
  * 统一「工作区」视图 + 统一「大纲」视图 —— 会话列表 / 工作区文件 / 笔记库(以及 目录 / Amadeus 大纲)
@@ -178,18 +179,19 @@ export function WorkspaceView({ leaf, defaultMode }: ViewProps & { defaultMode?:
   const mode = availableMode(resolvedModes.active)
 
   const vaultRoot = usePageStore((s) => s.vaultRoot)
+  const vaultKind = usePageStore(vaultKindOf)
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath) // v4 不设 activePage
   // 编辑器场景的文件模式:定位到笔记所在目录(顶层笔记 → 工作区根,无需展开)。
   const vaultCtx = useMemo(() => {
-    if (mode !== 'files' || mainType !== 'amadeus-editor' || !vaultRoot) return null
+    if (mode !== 'files' || mainType !== 'amadeus-editor' || !vaultRoot || vaultKind !== 'local') return null
     const segs = (activePage ?? '').split(/[\\/]/).filter(Boolean)
     segs.pop()
     return { root: vaultRoot, noteDir: segs.length ? `${vaultRoot}/${segs.join('/')}` : null }
-  }, [mode, mainType, vaultRoot, activePage])
+  }, [mode, mainType, vaultRoot, vaultKind, activePage])
 
   // 左栏胶囊(Local|Cloud):全局切笔记 vault + 过滤会话/文件到对应侧(不混);右栏不显示、不过滤。
-  const vaultSide = usePageStore((s) => s.vaultSide)
-  const sideFilter = loc === 'left' && window.amadeusSync ? vaultSide : undefined
+  const desktopVaultSwitch = !!window.amadeusSync || !!(window.amadeusLocal && window.tangu?.onCloudVaultEvent)
+  const sideFilter = usePageStore((s) => workspaceVaultFilter(s, desktopVaultSwitch, loc === 'left'))
 
   const pluginSrc = mode.startsWith('plugin:')
     ? liveSources.find((o) => `plugin:${o.pluginId}:${o.item.id}` === mode)?.item ?? null

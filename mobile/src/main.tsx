@@ -87,6 +87,8 @@ void installMobileShim().then(async (ok) => {
             void (window as unknown as { tangu?: { forsionLogout?: () => Promise<void> } }).tangu?.forsionLogout?.()
           },
           pluginExts: () => pluginExts,
+          migratePluginStorage: storage.migrateVaultRoot,
+          pausePluginStorageMigration: storage.pauseVaultMigration,
         }) as unknown as Bridge)
       : // 本地 Capacitor vault;cfg 供 fetchLinkMeta(书签卡 server 代理)/searchImages。
         (createMobileAmadeusBridge({ apiBase: () => cloudApi, getToken, pluginExts: () => pluginExts }) as unknown as Bridge)
@@ -187,7 +189,7 @@ void installMobileShim().then(async (ok) => {
         if (next === 'cloud') ensureCollab()
         // ② 各面板编辑器状态作废 + 清掉旧库的树,再重拉新库(restoreVault 两桥都实现)。
         ps.resetAllScopeDocs()
-        ps.usePageStore.setState({ vaultSide: next, vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
+        ps.usePageStore.setState({ vaultSurface: next === 'cloud' ? 'online' : 'local', vaultRoot: null, pages: [], folders: [], files: [], icons: {} })
         await ps.usePageStore.getState().restoreVault()
       } finally {
         switching = false
@@ -195,11 +197,10 @@ void installMobileShim().then(async (ok) => {
     },
   }
 
+  const { usePageStore } = await import('@/amadeus/store/pageStore')
+  usePageStore.setState({ vaultSurface: side === 'cloud' ? 'online' : 'local' })
   await import('./mobileEntry')
   // 云端桥提示(保存冲突/仅桌面可用…)接应用 toast(web main 同款,appStore 到位后)。
   const { useApp } = await import('@/stores/appStore')
   setCloudNotify((text, isError) => useApp.getState().toast(text, isError))
-  // 胶囊滑块读 pageStore.vaultSide(与桌面同一个真源),启动时对齐一次。
-  const { usePageStore } = await import('@/amadeus/store/pageStore')
-  usePageStore.setState({ vaultSide: side })
 })

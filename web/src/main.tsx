@@ -103,7 +103,7 @@ async function bootstrap(): Promise<void> {
     // used to leave the store on its local default: the mobile vault title exposed the internal vault id.
     // Load only after window.amadeus is ready (the module captures the bridge when it is evaluated).
     const { usePageStore } = await import('@/amadeus/store/pageStore')
-    usePageStore.setState({ vaultSide: 'cloud' })
+    usePageStore.setState({ vaultSurface: 'online' })
 
     // window.tangu / window.amadeus 就位后再加载启动模块。手机单列(lcl.uiMode=mobile,index.html
     // 内联脚本在模块求值前已写好键)装载 Mobile 壳(@mobile/mobileEntry,与移动 App 同源码 —— 显示

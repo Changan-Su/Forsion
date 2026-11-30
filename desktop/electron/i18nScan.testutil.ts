@@ -15,7 +15,7 @@
  */
 import ts from 'typescript'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, sep } from 'node:path'
 
 const HAN = /[一-龥]/
 /** 原生出口调用(方法名结尾匹配:dialog.showMessageBox、tray.setToolTip、Menu.buildFromTemplate、win.setTitle …)。 */
@@ -101,13 +101,14 @@ function leaves(o: ts.ObjectLiteralExpression, sf: ts.SourceFile, prefix = '', o
 
 export function scanElectronHan(root: string): ElectronHanScan {
   const abs = walk(root)
+  const relativePath = (file: string): string => relative(root, file).split(sep).join('/')
   const res: ElectronHanScan = {
-    files: abs.map((f) => relative(root, f)), sinks: [], logs: [], bilingual: [], bilingualFiles: [], debt: {},
+    files: abs.map(relativePath), sinks: [], logs: [], bilingual: [], bilingualFiles: [], debt: {},
     tables: [], fragments: {}, fragmentProblems: [], mtKeys: [],
   }
   const bilingualFiles = new Set<string>()
   for (const f of abs) {
-    const rel = relative(root, f)
+    const rel = relativePath(f)
     const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, true)
     const lineOf = (n: ts.Node): number => sf.getLineAndCharacterOfPosition(n.getStart(sf)).line + 1
     const hit = (n: ts.Node): HanHit => ({ file: rel, line: lineOf(n), text: n.getText(sf).slice(0, 80).replace(/\n/g, ' ') })

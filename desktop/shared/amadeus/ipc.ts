@@ -1,3 +1,4 @@
+import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingSealOptions, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
 import type { PluginStorageRequest } from './pluginStorage'
 import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
@@ -11,6 +12,7 @@ export const IPC = {
   restoreVault: 'vault:restore',
   // 本机多智库(第 1 步):清单 / 切换 / 新建 / 移出清单 / 在访达中显示
   listVaults: 'vaults:list',
+  listVaultsForMenu: 'vaults:list-for-menu',
   switchVault: 'vaults:switch',
   createVault: 'vaults:create',
   forgetVault: 'vaults:forget',
@@ -71,6 +73,10 @@ export const IPC = {
   /** 渲染层的路径广播(改名 / 挪走 / 删除)跨窗口转发:渲染层 invoke 进主进程,主进程转给**其它**窗口。 */
   pathGone: 'vault:path-gone',
   listPlugins: 'plugins:list',
+  pluginFileExtensions: 'plugins:file-extensions',
+  pluginFileExtensionsChanged: 'plugins:file-extensions-changed',
+  switchLegacyMirror: 'vaults:switch-legacy-mirror',
+  calendarLegacyMirrorRoot: 'vaults:calendar-legacy-mirror-root',
   openPluginsFolder: 'plugins:open-folder',
   scaffoldPlugin: 'plugins:scaffold',
   uninstallPlugin: 'plugins:uninstall-forsion',
@@ -792,7 +798,27 @@ export interface TagCount {
   total?: number
 }
 
-/** One row of the bottom vault menu. `current` = open on the local side. */
+/** An online library opened in place of a local vault (desktop only; vault sync step 3).
+ *  `account` = sha256 of the Forsion account id (the host's cloudAccountNamespace). */
+export interface OnlineVaultRef {
+  kind: 'online'
+  account: string
+  libraryId: string
+  vaultId: string
+  /** Content prefix: 'Amadeus/' or 'Amadeus/<name>/'. */
+  prefix: string
+  name: string
+}
+/** `ref` null = open the local vault. `fallback` = an online library was saved for another (or no) account. */
+export interface ActiveVaultRead { ref: OnlineVaultRef | null; fallback: null | { reason: 'account'; name: string }; selectionVersion?: number }
+export interface ActiveVaultSelection { ref: OnlineVaultRef; selectionVersion: number }
+/** Shared root for the cloud bridge and the desktop plugin storage gate.
+ *  Preserve the existing identity of default and independent vaults. */
+export function onlineVaultRoot({ vaultId, libraryId }: Pick<OnlineVaultRef, 'vaultId' | 'libraryId'>): string {
+  const root = `cloud://${vaultId}`
+  return libraryId === vaultId ? root : `${root}/${libraryId}`
+}
+
 /** 插件 ctx.app.vaults 的一行。root = 绝对路径,name = 文件夹名,current = 主进程当前挂着的库,cloud = 应用管理的云端镜像库。 */
 export interface PluginVaultRow {
   root: string
@@ -801,6 +827,7 @@ export interface PluginVaultRow {
   cloud: boolean
 }
 
+/** One row of the bottom vault menu. `current` = open on the local side. */
 export interface LocalVaultRow {
   root: string
   name: string
@@ -865,14 +892,57 @@ export interface AmadeusApi {
   /** Local vault list (optional: web / mobile hosts have one vault). */
   listVaults?(): Promise<LocalVaultRow[]>
   /** Open a listed local vault; throws when the folder is gone. */
-  switchVault?(root: string): Promise<VaultInfo>
+  switchVault?(root: string, landing?: OnlineLandingCommit): Promise<VaultInfo>
   /** Create `<workspace>/Vaults/<name>` and open it; throws on a bad name or an existing folder. */
   createVault?(name: string): Promise<VaultInfo>
   /** Drop a row from the list (files stay). False for the open vault or the sync vault. */
+  listVaultsForMenu?(): Promise<{ rows: LocalVaultRow[]; degraded: boolean }>
+  vaultCreate?(args: import('./vaultCreate').VaultCreateArgs): Promise<import('./vaultCreate').VaultCreated>
+  vaultSyncActions?(): { download: boolean; create: boolean; unbind: boolean }
+  vaultDefaultParent?(): Promise<import('./vaultCreate').VaultDefaultLocation>
+  vaultEnsureDefaultParent?(): Promise<string>
+  vaultRollback?(operationId: string): Promise<import('./vaultCreate').VaultRollbackResult>
+  vaultFileHashes?(root: string, paths: string[]): Promise<string[]>
+  moveSyncVaultPin?(root: string, check?: import('./vaultCreate').VaultPinCheck): Promise<import('./vaultCreate').MoveVaultPinResult>
   forgetVault?(root: string): Promise<boolean>
+  onlineLandingTrack?(download: OnlineLandingDownload): Promise<void>
+  onOnlineLandingTracked?(callback: (download: OnlineLandingDownload & { ref: OnlineVaultRef }) => void): () => void
+  onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<OnlineLandingWait | void>
+  onlineLandingWait?(id: string): Promise<void>
+  holdLocalVaultForStop?(root: string): Promise<string | null>
+  onlineLandingSeal?(ref: OnlineVaultRef, options?: OnlineLandingSealOptions): Promise<OnlineLandingSeal | null>
+  onlineLandingRelease?(id: string): Promise<void>
+  onlineLandingPrepared?(id: string, ok: boolean): Promise<void>
+  onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void
+  onOnlineLandingReleased?(callback: (id: string) => void): () => void
   revealVault?(root: string): Promise<void>
   /** Vault list for plugins (desktop): the local list plus the mounted root (cloud mirror included). Rejects when the config can't be read. */
   pluginVaults?(): Promise<PluginVaultRow[]>
+  /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */
+  activeVaultGet?(forRestore?: true): Promise<ActiveVaultRead>
+  /** Call after the bridge switched; throws `account_changed` for another account's ref. null = back to local.
+   *  Pass the `requestId` from onOpenOnline when this set answers that request (only then does openLibrary resolve). */
+  activeVaultSet?(ref: OnlineVaultRef | null, requestId?: string): Promise<void>
+  onActiveVaultChanged?(cb: (e: { ref: OnlineVaultRef | null; legacyMirrorRoot?: string }) => void): () => void
+  /** Main window only: the host asks to open this library (CloudHost.openLibrary). */
+  onOpenOnline?(cb: (req: { ref: OnlineVaultRef; requestId: string }) => void): () => void
+  /** Report a failed open-online request; success is the matching activeVaultSet. */
+  openOnlineResult?(r: { requestId: string; ok: boolean; code?: string }): void
+  /** Main window: the forwarding bridge is installed, so the host may ask for online opens. */
+  onlineCapable?(): void
+  /** Main window: which library the forwarding bridge actually has open (null = the local vault). The host gates
+   *  plugin storage on this report, never on the saved activeVault (a fallback keeps that on disk). */
+  onlineOpened?(ref: OnlineVaultRef | null, selectionVersion?: number): Promise<void>
+  /** Main window: migrate a legacy mirror config into activeVault on demand. Resolves the migrated ref, or null when
+   *  there was nothing to migrate; throws when the config can't be read (nothing written). */
+  activeVaultMigrate?: {
+    (): Promise<OnlineVaultRef | null>
+    (forRestore: true): Promise<ActiveVaultSelection | null>
+  }
+  /** Switch to the existing on-disk mirror only. Never creates or opens a cloud library. */
+  switchLegacyMirror?(): Promise<VaultInfo>
+  /** Legacy calendar preference key only. Computes the managed root without opening the mirror. */
+  calendarLegacyMirrorRoot?(expectedAccountId: string): Promise<string | null>
   listPages(): Promise<string[]>
   /** All non-page files (attachments/.db/…), vault-relative — for the vault tree. */
   listFiles(): Promise<string[]>
@@ -917,6 +987,8 @@ export interface AmadeusApi {
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
+  attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).
    *  Returns the page-relative path (for `[name](rel)` links) + final basename (for `![[base]]`). */
   saveAttachment(
@@ -1038,6 +1110,8 @@ export interface AmadeusApi {
   pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
+  pluginFileExtensions?(): Promise<string[]>
+  onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
   /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
    *  select that folder instead (ignored unless it is a plain child directory of the plugins folder). */
   openPluginsFolder(dir?: string): Promise<void>
@@ -1099,7 +1173,7 @@ export interface AmadeusApi {
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
   listPageProps(folder: string): Promise<PageProps[]>
   /** 外科式写笔记 frontmatter(值 = undefined 删该键):保留 amadeus_* 与正文,原子写。 */
-  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>): Promise<void>
+  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
   renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。
@@ -1110,5 +1184,7 @@ export interface AmadeusApi {
 declare global {
   interface Window {
     amadeus: AmadeusApi
+    /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
+    amadeusLocal?: AmadeusApi
   }
 }

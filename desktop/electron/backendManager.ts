@@ -317,6 +317,9 @@ export class BackendManager {
     }
   }
 
+  /** Identity of this managed child, independent of pid/port reuse. */
+  readyProcess(): object | null { return this.state === 'ready' ? this.child : null }
+
   /** 桌面 ↔ 托管引擎的本机令牌(= spawn 时的 TANGU_LOCAL_TOKEN):渲染层 cfg.token、unitWeb 的 /engine 反代、
    *  MCP 桥、主进程自己打引擎,全都用它。
    *
