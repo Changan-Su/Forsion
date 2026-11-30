@@ -5,14 +5,17 @@
  */
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Pause, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
+import { Bot, Box, Clock, Cloud, FolderClosed, Loader2, MessageCircle, Package, Pause, SlidersHorizontal, Sparkles, Users } from 'lucide-react'
 import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { registerMessages, translate, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { panelToast } from './PanelNotice'
 import { ipcErrorText } from '../ipcError'
+import { fmtBytes } from './SyncSetupCard'
 import { homeTarget } from '../services/engine/targets'
+import { isDelegatedAdmin } from '../services/delegatedAdmin'
+import { UninstallReasonChips, type LifecycleReason } from './PluginReasons'
 import {
   agentUninstallPreview, deleteSkillCatalogEntry, restoreTrashEntry, skillUninstallPreview,
   type AgentUninstallPreview, type SkillUninstallPreview, type TrashEntry,
@@ -36,6 +39,7 @@ registerMessages({
   // Agent
   'uninstall.agent.title': { zh: '删除 Agent「{name}」？', en: 'Delete agent “{name}”?' },
   'uninstall.agent.msg': { zh: '它会从名册和侧栏消失。它留下的东西各自去哪：', en: 'It leaves the roster and the sidebar. Here is where everything it leaves behind goes:' },
+  'uninstall.agent.remoteNoUndo': { zh: '远程管理时删除后在这里撤销不了；要恢复，请到那台设备本机的回收站。', en: 'Remote admins can’t undo this here. To restore it, use the trash on that device.' },
   'uninstall.agent.msgCloud': { zh: '会从 Agent 名册移除，历史会话保留（只读）。', en: 'It is removed from the agent roster; past sessions are kept (read-only).' },
   'uninstall.agent.default': { zh: '这是默认 Agent，不能删除。先在名册里把别的 Agent 设为默认。', en: 'This is the default agent, so it cannot be deleted. Make another agent the default in the roster first.' },
   'uninstall.agent.muse': { zh: 'Muse 正在启用，先在「设置 › 后台 Agent」关闭 Muse 再删除。', en: 'Muse is on. Turn it off in Settings › Background agents before deleting it.' },
@@ -79,13 +83,28 @@ registerMessages({
   'uninstall.plugin.keepSettings': { zh: '保留设置，重装后接着用', en: 'Keep settings for a reinstall' },
   'uninstall.plugin.settingsCloud': { zh: '含同步到账号的那份', en: 'Including the copy synced to your account' },
   'uninstall.plugin.vault': { zh: '智库里的 {folder}/', en: '{folder}/ in your vault' },
-  'uninstall.plugin.vaultSub': { zh: '你的数据', en: 'Your data' },
+  'uninstall.plugin.vaultSub': { zh: '插件替你存的笔记', en: 'Notes this plugin saved for you' },
+  'uninstall.plugin.settingsData': { zh: '插件的设置、偏好与数据（{size}）', en: 'Plugin settings, preferences and data ({size})' },
+  'uninstall.plugin.dataSub': { zh: '数据是插件自己的草稿和缓存，不在智库里', en: 'The data is the plugin’s own drafts and caches, not in your vault' },
+  'uninstall.plugin.settingsDataNoSize': { zh: '插件的设置、偏好与数据', en: 'Plugin settings, preferences and data' },
+  'uninstall.plugin.keepSettingsData': { zh: '保留设置和数据，重装后接着用', en: 'Keep settings and data for a reinstall' },
   'uninstall.plugin.moveVault': { zh: '一并移到回收站', en: 'Move to Trash too' },
   'uninstall.plugin.skills': { zh: '它带的技能 · {n} 个', en: 'Skills it ships · {n}' },
   'uninstall.plugin.skillsGo': { zh: '随插件进回收站', en: 'Go with the plugin' },
   'uninstall.plugin.agent': { zh: '它带来的 Agent「{name}」', en: 'Agent it added: “{name}”' },
   'uninstall.plugin.agentSub': { zh: '你和它的私聊还在', en: 'Your chats with it are still there' },
   'uninstall.plugin.done': { zh: '已卸载插件「{name}」', en: 'Plugin “{name}” uninstalled' },
+  // 商店版取代了同一个包的旧普通目录:卸商店版时那一行 / 单独清理旧副本的对话框
+  'uninstall.plugin.superseded': { zh: '本机旧的本地安装 v{version}', en: 'Older local install v{version} on this device' },
+  'uninstall.plugin.supersededSub': { zh: '已停用。不一起移走的话，卸掉商店版后它会重新运行', en: 'Turned off. If you keep it, it starts running again once you uninstall the store version' },
+  'uninstall.plugin.keepOld': { zh: '保留旧副本', en: 'Keep the old copy' },
+  'uninstall.superseded.title': { zh: '把旧的本地安装「{name} v{version}」移到回收站？', en: 'Move the older local install of “{name}” (v{version}) to the Trash?' },
+  'uninstall.superseded.msg': { zh: '它现在已停用，商店安装的 v{storeVersion} 不受影响。它留下的东西各自去哪：', en: "It's already turned off, and the store install (v{storeVersion}) isn't affected. Here is where everything it leaves behind goes:" },
+  'uninstall.superseded.files': { zh: '插件文件（v{version}）', en: 'Plugin files (v{version})' },
+  'uninstall.superseded.settings': { zh: '旧副本的设置与偏好', en: 'Settings and preferences of the old copy' },
+  'uninstall.superseded.keepSettings': { zh: '保留设置，留在原处', en: 'Keep its settings where they are' },
+  'uninstall.superseded.vaultSub': { zh: '旧副本存的资料', en: 'Files the old copy saved' },
+  'uninstall.superseded.confirm': { zh: '移到回收站', en: 'Move to Trash' },
 })
 
 export const fmtSize = (b: number): string => (b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`)
@@ -100,7 +119,7 @@ export interface UninstallRow {
   check?: { key: string; label: string; checkedDest?: string; checkedTone?: 'del' | 'keep' }
 }
 
-export function UninstallDialog({ title, message, rows, confirmLabel, note, blocked, loading, onConfirm, onClose }: {
+export function UninstallDialog({ title, message, rows, confirmLabel, note, blocked, loading, reasons, onConfirm, onClose }: {
   title: string
   message?: string
   rows: UninstallRow[]
@@ -109,12 +128,15 @@ export function UninstallDialog({ title, message, rows, confirmLabel, note, bloc
   /** 删不了(默认 Agent、内置技能…):只给关闭。 */
   blocked?: boolean
   loading?: boolean
-  onConfirm: (checks: Record<string, boolean>) => void
+  /** 画「为什么卸载」那一行可选理由(插件;遥测 v3 plugin_lifecycle.reason),选的随 onConfirm 第二个参数回来。 */
+  reasons?: boolean
+  onConfirm: (checks: Record<string, boolean>, reason: LifecycleReason | null) => void
   onClose: () => void
 }) {
   const { t } = useI18n()
   const titleId = useId()
   const [checks, setChecks] = useState<Record<string, boolean>>({})
+  const [reason, setReason] = useState<LifecycleReason | null>(null)
   useEscape(onClose)
   const ic = { size: 15, strokeWidth: 1.8 }
   return createPortal(
@@ -135,11 +157,12 @@ export function UninstallDialog({ title, message, rows, confirmLabel, note, bloc
                 <span className="un-pill" data-tone={(on ? r.check?.checkedTone : r.tone) || undefined}>{on && r.check?.checkedDest ? r.check.checkedDest : r.dest}</span>
               </div>
             })}</div>}
+          {reasons && !blocked && !loading && <UninstallReasonChips value={reason} onChange={setReason} />}
           <div className="un-foot">
             <span className="un-note">{!blocked && note}</span>
             <div className="dialog-actions">
               <button className="dialog-btn" onClick={onClose}>{t(blocked ? 'uninstall.close' : 'amdlg.cancel')}</button>
-              {!blocked && <button className="dialog-btn" data-danger autoFocus disabled={loading} onClick={() => { onConfirm(checks); onClose() }}>{confirmLabel}</button>}
+              {!blocked && <button className="dialog-btn" data-danger autoFocus disabled={loading} onClick={() => { onConfirm(checks, reason); onClose() }}>{confirmLabel}</button>}
             </div>
           </div>
         </div>
@@ -228,6 +251,8 @@ export function AgentUninstallDialog({ slug, name: fallbackName, onDone, onClose
   useEffect(() => {
     let live = true
     // 预览只在本机引擎有(云端 Agent 没有本机文件 / 回收站):拿不到就按云端那句说,照旧能删。
+    // 委托管理员:预览在白名单外,远端删又不连带删私聊 —— 直接按「移出名册、历史会话保留」那句说。
+    if (isDelegatedAdmin()) { setPv('cloud'); return }
     agentUninstallPreview(homeTarget(), slug).then((r) => { if (live) setPv(r) }, () => { if (live) setPv('cloud') })
     return () => { live = false }
   }, [slug])
@@ -247,11 +272,12 @@ export function AgentUninstallDialog({ slug, name: fallbackName, onDone, onClose
     title={t('uninstall.agent.title', { name })}
     message={pv === 'cloud' ? t('uninstall.agent.msgCloud') : blocked === 'default' ? t('uninstall.agent.default') : blocked === 'muse' ? t('uninstall.agent.muse') : t('uninstall.agent.msg')}
     rows={rows} loading={!pv} blocked={!!blocked}
-    confirmLabel={t('uninstall.delete')} note={pv === 'cloud' ? undefined : t('uninstall.note')}
+    confirmLabel={t('uninstall.delete')} note={isDelegatedAdmin() ? t('uninstall.agent.remoteNoUndo') : pv === 'cloud' ? undefined : t('uninstall.note')}
     onConfirm={(checks) => {
       const app = useApp.getState()
       void app.removeAgent(slug, { deleteChats: !!checks.deleteChats })
-        .then((r) => { notifyUninstalled(t('uninstall.agent.done', { name }), name, r.trashId ? { id: r.trashId, kind: 'agent', restorer: 'engine' } : null); onDone?.() })
+        // 委托管理员:回收站恢复在那台设备的白名单外 —— 不给「撤销」(删了要恢复,在那台设备本机的回收站里)
+        .then((r) => { notifyUninstalled(t('uninstall.agent.done', { name }), name, r.trashId && !isDelegatedAdmin() ? { id: r.trashId, kind: 'agent', restorer: 'engine' } : null); onDone?.() })
         .catch((e: any) => panelToast(/run_active/.test(String(e?.message || e)) ? t('uninstall.agent.teamBusy') : String(e?.message || e), true))
     }}
     onClose={onClose}
@@ -301,30 +327,65 @@ export function SkillUninstallDialog({ skillKey, agentSlug, name: fallbackName, 
 
 /** 卸载插件(Forsion 插件与引擎插件;设置页与商店共用)。框只收集选择,真正的卸载(停内嵌引擎插件、重载、重扫)由调用方做。
  *  vaultFolder:库里的工作文件夹(pluginStore.pluginVaultFolder 算出,库里没有就不传);skills / agents:捆绑包里带的。 */
-export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, skills = 0, agents = [], onConfirm, onClose }: {
+export function PluginUninstallDialog({ name, warning, vaultFolder, cloudData, dataBytes, skills = 0, agents = [], superseded, onConfirm, onClose }: {
   name: string
   /** 还有别的插件依赖它时的提醒,排在正文前面。 */
   warning?: string
   vaultFolder?: string | null
   /** 这个插件的数据正随账号同步(pluginDataSyncOn):不留设置时云端那份也清。 */
   cloudData?: boolean
+  /** 插件数据文件夹(ctx.storage)的字节数:>0 时设置那一行连数据一起说(带大小),保留 / 进回收站跟设置同一个勾。
+   *  null = 这次卸载会连数据一起挪、但大小还没量出来(照样说「与数据」,不带大小);undefined / 0 = 不提数据。 */
+  dataBytes?: number | null
   skills?: number
   agents?: string[]
+  /** 这份商店安装取代的旧普通目录(AmadeusPlugin.supersedes):缺省一起进回收站,勾「保留旧副本」才留下(留下就是重新运行它)。 */
+  superseded?: { version: string } | null
+  /** reason:用户在框里选的卸载理由(可不选 = 不带);调用方原样交给 pluginUninstall,随 plugin_lifecycle 报。 */
+  onConfirm: (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: LifecycleReason }) => void
+  onClose: () => void
+}) {
+  const hasData = dataBytes === null || (typeof dataBytes === 'number' && dataBytes > 0)
+  const { t } = useI18n()
+  const ic = { size: 15, strokeWidth: 1.8 }
+  const rows: UninstallRow[] = [
+    { icon: <Box {...ic} />, title: t('uninstall.plugin.files'), dest: t('uninstall.trash30') },
+    { icon: <SlidersHorizontal {...ic} />, title: hasData ? (dataBytes ? t('uninstall.plugin.settingsData', { size: fmtBytes(dataBytes) }) : t('uninstall.plugin.settingsDataNoSize')) : t('uninstall.plugin.settings'),
+      ...(cloudData ? { sub: t('uninstall.plugin.settingsCloud') } : hasData ? { sub: t('uninstall.plugin.dataSub') } : {}),
+      dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t(hasData ? 'uninstall.plugin.keepSettingsData' : 'uninstall.plugin.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
+    ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.plugin.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
+    ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
+    ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
+    ...(superseded ? [{ icon: <Package {...ic} />, title: t('uninstall.plugin.superseded', { version: superseded.version }), sub: t('uninstall.plugin.supersededSub'), dest: t('uninstall.trash30'), check: { key: 'keepOld', label: t('uninstall.plugin.keepOld'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' as const } }] : []),
+  ]
+  return <UninstallDialog
+    title={t('uninstall.plugin.title', { name })} message={warning ? `${warning} ${t('uninstall.plugin.msg')}` : t('uninstall.plugin.msg')} rows={rows}
+    confirmLabel={t('uninstall.plugin.confirm')} note={t('uninstall.note')} reasons
+    onConfirm={(checks, reason) => onConfirm({ keepSettings: !!checks.keepSettings, moveVault: !!checks.moveVault, keepOld: !!checks.keepOld, ...(reason ? { reason } : {}) })}
+    onClose={onClose}
+  />
+}
+
+/** 把被商店安装取代的旧普通目录(已停用)移到回收站:设置页「旧的本地安装」一节。去向同卸载插件(10-28 规范),
+ *  只是标题 / 正文说清这是旧副本、商店那份不受影响。框只收集选择,真正去挪的是 pluginUninstall.cleanupSupersededCopy。 */
+export function SupersededCleanupDialog({ name, version, storeVersion, vaultFolder, onConfirm, onClose }: {
+  name: string
+  version: string
+  storeVersion: string
+  vaultFolder?: string | null
   onConfirm: (opts: { keepSettings: boolean; moveVault: boolean }) => void
   onClose: () => void
 }) {
   const { t } = useI18n()
   const ic = { size: 15, strokeWidth: 1.8 }
   const rows: UninstallRow[] = [
-    { icon: <Box {...ic} />, title: t('uninstall.plugin.files'), dest: t('uninstall.trash30') },
-    { icon: <SlidersHorizontal {...ic} />, title: t('uninstall.plugin.settings'), ...(cloudData ? { sub: t('uninstall.plugin.settingsCloud') } : {}), dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t('uninstall.plugin.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
-    ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.plugin.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
-    ...(skills ? [{ icon: <Sparkles {...ic} />, title: t('uninstall.plugin.skills', { n: skills }), dest: t('uninstall.plugin.skillsGo') }] : []),
-    ...agents.map((a) => ({ icon: <Bot {...ic} />, title: t('uninstall.plugin.agent', { name: a }), sub: t('uninstall.plugin.agentSub'), dest: t('uninstall.keep'), tone: 'keep' as const })),
+    { icon: <Box {...ic} />, title: t('uninstall.superseded.files', { version }), dest: t('uninstall.trash30') },
+    { icon: <SlidersHorizontal {...ic} />, title: t('uninstall.superseded.settings'), dest: t('uninstall.trash30'), check: { key: 'keepSettings', label: t('uninstall.superseded.keepSettings'), checkedDest: t('uninstall.keep'), checkedTone: 'keep' } },
+    ...(vaultFolder ? [{ icon: <FolderClosed {...ic} />, title: t('uninstall.plugin.vault', { folder: vaultFolder }), sub: t('uninstall.superseded.vaultSub'), dest: t('uninstall.keep'), tone: 'keep' as const, check: { key: 'moveVault', label: t('uninstall.plugin.moveVault'), checkedDest: t('uninstall.trash30') } }] : []),
   ]
   return <UninstallDialog
-    title={t('uninstall.plugin.title', { name })} message={warning ? `${warning} ${t('uninstall.plugin.msg')}` : t('uninstall.plugin.msg')} rows={rows}
-    confirmLabel={t('uninstall.plugin.confirm')} note={t('uninstall.note')}
+    title={t('uninstall.superseded.title', { name, version })} message={t('uninstall.superseded.msg', { storeVersion })} rows={rows}
+    confirmLabel={t('uninstall.superseded.confirm')} note={t('uninstall.note')}
     onConfirm={(checks) => onConfirm({ keepSettings: !!checks.keepSettings, moveVault: !!checks.moveVault })}
     onClose={onClose}
   />

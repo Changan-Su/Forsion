@@ -1,5 +1,6 @@
 import { PluginSettingsCard, pluginSettingsReport } from './PluginSettingsCard'
 import { CompactionNotice } from './CompactionNotice'
+import { BtwRelayTag } from './BtwRelayTag'
 import { MarketPluginCards, isMarketplaceTool } from '../../components/MarketPluginCards'
 import { PluginSandboxCard, isSandboxCardTool } from './PluginSandboxCard'
 import { GitToolCard, gitRepoKey, gitStatusSuperseded, isGitTool, splitGitRuns } from './GitToolCard'
@@ -12,12 +13,17 @@ import { ChangeReceipt } from './ChangeReceipt'
  * 用户为暖色带尾气泡。子件(思考/工具/待办/审批/反问)以新 t2 风格内联呈现。
  * 接 UiMessage,故可直接喂真实 store 数据(集成期用);回调可选(预览传空)。
  */
-import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type Ref } from 'react'
 import { useStreamReveal } from './streamReveal'
 import { Copy, RotateCcw, GitBranch, MessageCircleQuestion, CornerUpLeft, Pencil, Volume2, Square, Loader2, LogIn, Zap, History as HistoryIcon, FileCode2, MessageSquare, ShieldQuestion, CircleCheck, CircleX, CircleHelp, Clock, Undo2 } from 'lucide-react'
-import { FileInput, StepForward } from 'lucide-react'
-import { turnHasOutput } from './continueTurn'
-import { TURN_RESUME_OPEN } from '../../../../../tangu-agent/src/contracts/turnResume'
+import { ArrowUpRight, FileInput, Gauge, StepForward } from 'lucide-react'
+import { isInterruptedRunError, isLatestAnswer, isLatestRow, turnHasOutput } from './continueTurn'
+import { isInflightTool } from '../../tangu/inflightTool'
+import { isModelTierLocked, isTierLockedError, recentlyEndedTrial, tierLockedText, trialEndedAtOf } from '../../services/accountQuota'
+import { useQuotaTierLock } from '../../tangu/quotaCap'
+import { tanguQuotaPrompt, tanguQuotaPromptShownOnce } from '../../tangu/telemetry'
+import { TURN_RESUME_OPEN, parseAutoResume, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
+import { isEngineModelNoApiKey, parseEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
 import { useNoteInsertState } from './insertToNote'
 import * as api from '../../services/backendService'
 import type { UiMessage, TanguDesktopConfig, AgentConfig, StoredDesktopConfig, ToolEvent, InquiryRequest, SketchItem, LiveWait } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -27,6 +33,7 @@ import { ChatWikiLink, WikiText } from '../../components/ChatWikiLink'
 import { leadingCommand } from './composerTokens'
 import { RefChipView, splitLeadingRefs } from './RefChipView'
 import { splitLeadingQuotes } from './quotes'
+import { refusedBody } from './safetyStop'
 import { QuotePreview, QuoteTile, findQuoteSource } from './QuoteTile'
 import { VoiceBubble } from '../../components/VoiceBubble'
 import { InlineFiles } from '../../components/InlineFiles'
@@ -38,8 +45,15 @@ import { sketchFence } from '../../amadeus/blocks/sketch/format'
 import { streamingArgString } from '../streamingWrite'
 import { SystemPromptBlock } from '../../components/SystemPromptBlock'
 import './chatAvatars' // 「聊天头像」开关落 <html data-chat-avatars>,见该文件
+import './messageTap' // 手机:点一下消息,它的时间和那排按钮出来(整个文档一组监听),见该文件
+import { quietTokens } from './messageQuiet'
+
+import { citeIndexOf } from '../../../../../tangu-agent/src/contracts/citeSources'
+import { CITE_HOVER } from './citeHover'
 
 registerMessages({
+  'pc.openProfile': { zh: '查看 {name} 的资料', en: 'Open {name}\'s profile' },
+  'pc.openMine': { zh: '查看我的资料', en: 'Open my profile' },
   'chat.team.working': { zh: '工作中 · {activity}', en: 'Working · {activity}' },
   'chat.team.workingIdle': { zh: '工作中', en: 'Working' },
   'chat.team.waiting': { zh: '等待你的审批', en: 'Waiting for your approval' },
@@ -58,40 +72,58 @@ registerMessages({
   // M1B:别处答的(执行的电脑本机 / 另一台设备 / 消息通道)—— {where} = approval.byHost* / byDevice … 的「在哪」短语
   'chat.approval.update.byApproved': { zh: '{where}批准', en: 'Approved {where}' },
   'chat.approval.update.byRejected': { zh: '{where}拒绝', en: 'Rejected {where}' },
+  // <background_update>(11-20):用户插话时被移到后台的命令结束了
+  'chat.background.update.finished': { zh: '后台命令已结束（退出码 {code}）', en: 'Background command finished (exit code {code})' },
+  'chat.background.update.ended': { zh: '后台命令已结束', en: 'Background command ended' },
+  'chat.background.update.failed': { zh: '后台命令出错', en: 'Background command failed' },
+  'chat.background.update.timedOut': { zh: '后台命令超过时限，已停止', en: 'Background command hit the time limit and was stopped' },
+  'chat.background.update.stopped': { zh: '后台命令已停止', en: 'Background command stopped' },
 })
 const UPDATE_KEY = {
   approved: 'chat.approval.update.approved',
   failed: 'chat.approval.update.failed',
   rejected: 'chat.approval.update.rejected',
 } as const
+const backgroundKey = (r: BackgroundOutcome): string => r.status === 'finished'
+  ? (r.exitCode === null ? 'chat.background.update.ended' : 'chat.background.update.finished')
+  : r.status === 'timed_out' ? 'chat.background.update.timedOut'
+    : r.status === 'failed' ? 'chat.background.update.failed' : 'chat.background.update.stopped'
 import { ToolGroup } from '../../components/ToolGroup'
+import { processEvidence } from './processEvidence'
 import { useSpeechReveal } from './useSpeechReveal'
 import { playSendFlight } from './sendFlight'
 import { InquiryCard, PlanCard, TodoList } from '../../components/InquiryCard'
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
+import { usePluginStore } from '../../amadeus/plugins/pluginStore'
 import { agentName, agentNames } from '../../agentName'
 import { isHtmlCardTool } from '../../tangu/store/tanguSlice'
 import { runResultText, type RunResult } from '../../builtins/runCommand'
 import { SUB_PROVIDER_LABELS } from '../../components/OnboardingWizard'
-import { UI_MODE, nativeSheetPresenter, runNativeCtxMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
+import { UI_MODE, nativeChromeDrawsSpaces, nativeSheetPresenter, runNativeCtxMenu, runNativeSheetMenu, useEdgeNudge, type SheetMenuItem } from '@lcl/engine'
 import { splitSuggestions, type FenceKind, type SuggestState, type TaskCard } from './suggest'
 import { replyText } from './replyText'
 import { CreationCards } from './CreationCards'
-import { formatDateTime, formatMessageTime } from '../../format/time'
+import { formatDate, formatDateTime, formatMessageTime } from '../../format/time'
 
+import { GithubSkillImport } from './GithubSkillImport'
+import { currentPlatform, usesClientInbox } from '../../services/platform'
+import { tanguDelegatedAdmin } from '../../tangu/delegatedRole'
 import { TaskCards, TaskTraces, type TaskLanding } from './TaskCards'
+import { AUTOMATION_DM_ORIGIN, readAutomationDm } from '../../../../../tangu-agent/src/contracts/automationMessage'
 import { MuseApprovalLine, MuseTodoCards, MuseTodoTraces, ProactiveMark, isProactive } from './MuseDm'
 import { MuseCardLine, MuseFeedbackRow, museCardRef } from './MuseCards'
 import { FallbackLine, FallbackModelName, QuotaChips, QuotaRemindChip, QUOTA_RE, isQuotaText, quotaResetFromError, stripQuotaAsk } from './QuotaRelay'
+import { classifyRunErrorText, type RunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { CHILD_UPDATE_OPEN, ChildUpdateLine, ForkBlock, ForkScope, HandoffBlock, SESSION_MESSAGE_OPEN, SessionMessageLine, childIdsOf, handoffIdsOf } from './ChildSessions'
-import { APPROVAL_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, approvalForCall, parseApprovalUpdate, parseInquiryUpdate, pickPlanInquiry, type ApprovalOutcome } from './approvalQueue'
+import { APPROVAL_UPDATE_OPEN, BACKGROUND_UPDATE_OPEN, INQUIRY_UPDATE_OPEN, approvalForCall, parseApprovalUpdate, parseBackgroundUpdate, parseInquiryUpdate, pickPlanInquiry, type ApprovalOutcome, type BackgroundOutcome } from './approvalQueue'
 import { isRemoteApprover, wasDecidedHere } from '../../components/ApprovalCard'
 import { answeredByText, approvalPreviewText } from '../../approvalReason'
 import { refForSession, targetForSession, useSessionHostName } from '../../services/engine/targets'
 import { AttachmentTile } from '../../components/AttachmentTile'
 import { ImageStack, stackable } from '../../components/ImageStack'
 import { UserFold } from './UserFold'
+import { agentEngineErrorText } from '../../tangu/agentEngine'
 export type { TaskLanding }
 import './chat2.css'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
@@ -147,6 +179,12 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     tools = []
   }
   for (const [i, ev] of events.entries()) {
+    // 断在半截的调用(没开始 / 结果未知,见 inflightTool.ts):只进通用过程行画成灰色一步,不出任何结果卡(那些卡会把它当成功)
+    if (isInflightTool(ev)) {
+      if (gitRun.length) { flushTools(); parts.push({ t: 'git', events: gitRun }); gitRun = [] } // 前面跑完的几步 git 照样收口出卡
+      tools.push(ev)
+      continue
+    }
     if (ev.name === 'intelligent_ui') {
       // 原生文档就是回答本身(10-13,对标 ChatGPT:整条回答是一棵组件树,没有「工具」这一层):
       // 生成中和成功的调用不在文档上面挂工具行;被拒收的那次留着,错误看得见。
@@ -200,12 +238,14 @@ const ERR_RULES: Array<[RegExp, string]> = [
   // 引擎自家错误码(agentLoop publish 的 error 字段是裸码):精确规则放前面
   [SUB_EXPIRED_RE, 'chat.err.subExpired'], // 比下面通用的 401 更具体,必须排在它前面
   [/token_quota_exceeded/i, 'chat.err.quota'],
+  [/model_tier_locked/i, 'chat.err.tierLocked'], // 会员档位用不了这个模型(服务端 403);必须排在通用 401/403 前面
   [/masking_failed/, 'chat.err.maskFailed'], // 引擎 llm/outboundMask.ts:开着却跑不了 → 这一轮不发
   [/masking_blocked/, 'chat.err.maskBlocked'],
   [QUOTA_RE, 'chat.err.quotaUsed'], // 订阅额度 / 账单配额用完:几小时才重置,不是限流(必须排在 429 前面)
   [/engine_unavailable_remote/i, 'chat.err.engineRemote'], // 契约 C6:远程污点 run 不进外部引擎
   [/run_cost_exceeded/i, 'chat.err.runCost'],
   [/input_too_large/i, 'chat.err.inputTooLarge'],
+  [/image_attachment_conversion_failed/i, 'chat.err.imageConversion'],
   [/group_needs_2_agents/i, 'chat.err.groupAgents'],
   [/^orphaned$|stale: process restarted/i, 'chat.err.orphaned'], // 真实产生方写 'stale: process restarted'(sqlStateStore.failStaleRuns)
   [/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN/i, 'chat.err.network'],
@@ -215,15 +255,67 @@ const ERR_RULES: Array<[RegExp, string]> = [
   [/(^|\D)429(\D|$)|rate[ _-]?limit|per ?minute|allocated quota exceeded/i, 'chat.err.rate'],
   [/(^|\D)5\d\d(\D|$)|bad gateway|overloaded/i, 'chat.err.server'],
 ]
-export function humanizeRunError(raw: string | undefined, t: (k: string, v?: Record<string, unknown>) => string): string {
-  if (!raw) return t('chat.error')
-  raw = stripQuotaAsk(raw)
-  const hit = ERR_RULES.find(([re, key]) => re.test(raw) && (key !== 'chat.err.quotaUsed' || isQuotaText(raw)))
-  if (hit?.[1] === 'chat.err.quotaUsed') {
-    const time = quotaResetFromError(raw)
-    return `${t(time ? 'chat.err.quotaUsedAt' : 'chat.err.quotaUsed', { time })}(${raw})`
+/** 服务端 quotaExceededMessage 的两句提示,只认英文半句(中文那半措辞可以改):
+ *  enable =「开关没开,开了就能用积分接着用」;topup =「开着,积分也用完了」 */
+const QUOTA_POINTS_ENABLE_RE = /Turn on "Continue with points"/i
+const QUOTA_POINTS_OUT_RE = /points have run out/i
+/** 引擎给的类别(或按原文认出的)→ 文案键。只在 ERR_RULES 命中的是「通用」那几条(或没命中)时用:引擎自家的错误码说得更具体。 */
+const GENERIC_ERR_KEYS = new Set(['chat.err.quotaUsed', 'chat.err.network', 'chat.err.dropped', 'chat.err.timeout', 'chat.err.auth', 'chat.err.rate', 'chat.err.server'])
+const CREDITS_RE = /credit|balance|余额|欠费|payment required|(^|\D)402(\D|$)/i
+function kindKey(kind: RunErrorKind, raw: string, hit: string | undefined): string | undefined {
+  switch (kind) {
+    case 'rate_limit': return 'chat.err.rate'
+    case 'quota': return CREDITS_RE.test(raw) ? 'chat.err.credits' : 'chat.err.quotaUsed'
+    case 'auth': return SUB_EXPIRED_RE.test(raw) ? 'chat.err.subExpired' : 'chat.err.auth'
+    case 'network': return hit === 'chat.err.dropped' || hit === 'chat.err.timeout' ? hit : 'chat.err.network'
+    case 'context': return 'chat.err.context'
+    default: return hit
   }
-  return hit ? `${t(hit[1])}(${raw})` : raw
+}
+
+/**
+ * 失败那一行的说法(插件开发优化方案 11-23「报错先归类再出文案」):text = 人话(中英),raw = 原文,收进「看原文」(不再拼在括号里)。
+ * kind = 引擎在 error 事件上给的类别;没有(旧引擎 / 重载回来的行)按原文认(contracts/runErrorKind.ts,与引擎同一份)。
+ * 引擎自家的错误码(token_quota_exceeded、tierLocked、run_cost_exceeded…)仍按 ERR_RULES 走,它们说得比类别具体。
+ */
+export function describeRunError(raw: string | undefined, t: (k: string, v?: Record<string, unknown>) => string, modelName = '', trialEndedDate = '', kind?: RunErrorKind): { text: string; raw?: string } {
+  const engineAgent = agentEngineErrorText(raw, t) // 跑在 DSH 上的 Agent 没跑起来(引擎发的 agent_engine_* 码,带引擎名)
+  if (engineAgent) return { text: engineAgent, raw }
+  if (!raw) return { text: t('chat.error') }
+  raw = stripQuotaAsk(raw)
+  if (isEngineModelNoApiKey(raw)) return engineModelNoApiKeyText(raw, t)
+  const hit = ERR_RULES.find(([re, key]) => re.test(raw!) && (key !== 'chat.err.quotaUsed' || isQuotaText(raw!)))?.[1]
+  // 这一句自己就说清了,不再把机器码 / JSON 回包挂出来(「复制错误」「看原文」照样拿得到原文)
+  if (hit === 'chat.err.tierLocked') return { text: tierLockedText(raw, t, modelName, trialEndedDate) }
+  // Forsion 额度用完:服务端在机器码后面补了一句积分提示(给不认识积分的旧客户端看,见 server quotaExceededMessage),
+  // 只在积分帮得上时才补。这里按它选自己的说法;裸码 = 积分帮不上(后台任务、组织账号、已到预支硬顶)
+  // 或老服务端,就不提积分(Codex 11-15)
+  if (hit === 'chat.err.quota') {
+    const key = QUOTA_POINTS_OUT_RE.test(raw) ? 'chat.err.quotaPointsOut' : QUOTA_POINTS_ENABLE_RE.test(raw) ? 'chat.err.quotaPoints' : 'chat.err.quota'
+    return { text: t(key), raw: 'token_quota_exceeded' }
+  }
+  const k = !hit || GENERIC_ERR_KEYS.has(hit) ? kindKey(kind || classifyRunErrorText(raw), raw, hit) : hit
+  if (k === 'chat.err.quotaUsed') {
+    const time = quotaResetFromError(raw)
+    return { text: t(time ? 'chat.err.quotaUsedAt' : 'chat.err.quotaUsed', { time }), raw }
+  }
+  return k ? { text: t(k), raw } : { text: raw }
+}
+
+/** 一行字的旧口径(人话 + 括号里的原文):给只能放一行字的地方和旧测试。 */
+export function humanizeRunError(raw: string | undefined, t: (k: string, v?: Record<string, unknown>) => string, modelName = '', trialEndedDate = '', kind?: RunErrorKind): string {
+  const d = describeRunError(raw, t, modelName, trialEndedDate, kind)
+  return d.raw && d.raw !== d.text ? `${d.text}(${d.raw})` : d.text
+}
+
+/** 外部引擎的当前模型要 API key 而没有配(引擎拼的那一句见 tangu-agent/src/contracts/engineModelError.ts;实测来源:
+ *  DSH 只用账号登录时,新会话的缺省模型走的是要 key 的那条线,不选模型每一句都失败)。点名当前模型和能换成哪些;
+ *  引擎的原话留在括号里。句式拆不开(被截断 / 改写过)就给不点名的说法,整句留在括号里。 */
+function engineModelNoApiKeyText(raw: string, t: (k: string, v?: Record<string, unknown>) => string): { text: string; raw: string } {
+  const info = parseEngineModelNoApiKey(raw)
+  if (!info?.model) return { text: t('chat.err.engineModelNoKey'), raw }
+  const vars = { engine: info.engine, model: info.model, others: info.others.join(t('chat.err.listSep')) }
+  return { text: t(info.others.length ? 'chat.err.engineModelNoKeyPick' : 'chat.err.engineModelNoKeyOnly', vars), raw: info.raw }
 }
 
 registerMessages({
@@ -232,11 +324,35 @@ registerMessages({
     en: 'Your direct-connection sign-in has expired — please sign in again',
   },
   'chat.err.relogin': { zh: '重新登录 {provider}', en: 'Sign in to {provider} again' },
+  'chat.err.quotaPage': { zh: '额度与积分', en: 'Quota & points' },
+  'chat.err.quotaPoints': {
+    zh: 'AI 额度已用尽：可以在「额度与积分」里开启「用积分继续」，用积分接着用；也可以使用重置卡立即恢复，或升级会员提高上限',
+    en: 'AI quota used up — turn on "Continue with points" in Quota & points to keep going with your points, use a reset card to restore it now, or upgrade your plan',
+  },
+  'chat.err.quotaPointsOut': {
+    zh: 'AI 额度用完了，积分也用完了：可以充值积分、使用重置卡立即恢复，或升级会员提高上限',
+    en: 'Your AI quota and points are both used up — top up points, use a reset card to restore it now, or upgrade your plan',
+  },
   'chat.retry': { zh: '重试', en: 'Retry' },
   'chat.continue': { zh: '继续生成', en: 'Continue' },
   'chat.continueTip': { zh: '保留已生成的内容，从断开处接着写', en: 'Keep what was generated and pick up where it stopped' },
+  'chat.truncated': { zh: '回答写到长度上限，停在了半句。', en: 'The reply hit the length limit and stopped mid-sentence.' },
+  'chat.lengthResumed': { zh: '回答较长，写到长度上限后自动接着写了一次。', en: 'This reply was long; it hit the length limit and was continued once automatically.' },
   'chat.regenerateTip': { zh: '删掉这一轮，从你的消息重新生成', en: 'Discard this turn and regenerate from your message' },
   'msg.resumed': { zh: '从这里继续生成', en: 'Continued from here' },
+  // 不是用户按停的中断(中断任务续跑方案 B 第 7、8 节):⏸ = 没自动接着做,给「继续生成」;↻ = 引擎重启后已经自动接着做了
+  'msg.interruptedBy.appQuit': { zh: '应用退出时这一轮还没做完', en: 'This task was cut off when the app quit' },
+  'msg.interruptedBy.appUpdate': { zh: '更新打断了这一轮', en: 'An update interrupted this task' },
+  'msg.interruptedBy.engineRestart': { zh: '引擎重启打断了这一轮', en: 'The engine restarted mid-task' },
+  'msg.interruptedBy.accountChange': { zh: '切换账号打断了这一轮', en: 'Switching accounts interrupted this task' },
+  'msg.interruptedBy.engineStop': { zh: '引擎被停止，这一轮还没做完', en: 'The engine was stopped before this task finished' },
+  'msg.interruptedBy.crash': { zh: '引擎意外退出，这一轮还没做完', en: 'The engine stopped unexpectedly before this task finished' },
+  'msg.interruptedBy.workerRestart': { zh: '服务重启打断了这一轮', en: 'A server restart interrupted this task' },
+  'msg.autoResumed.appQuit': { zh: '应用退出时这一轮还没做完，已接着做', en: 'The app quit mid-task — picked up where it left off' },
+  'msg.autoResumed.appUpdate': { zh: '更新打断了这一轮，已接着做', en: 'An update interrupted this task — picked up where it left off' },
+  'msg.autoResumed.engineRestart': { zh: '引擎重启打断了这一轮，已接着做', en: 'The engine restarted mid-task — picked up where it left off' },
+  'msg.autoResumed.crash': { zh: '引擎意外退出，已接着做', en: 'The engine stopped unexpectedly — picked up where it left off' },
+  'msg.autoResumed.workerRestart': { zh: '服务重启打断了这一轮，已接着做', en: 'A server restart interrupted this task — picked up where it left off' },
   'chat.copyError': { zh: '复制错误', en: 'Copy error' },
   'rewind.title': { zh: '回退到这条消息', en: 'Rewind to this message' },
   'rewind.counting': { zh: '正在统计改动…', en: 'Counting changes…' },
@@ -271,6 +387,44 @@ export function ReloginChip({ error, modelId }: { error?: string; modelId?: stri
   return (
     <button className="t2-relogin" onClick={() => useApp.getState().openSettings('model/m-providers')}>
       <LogIn size={12} /> {t('chat.err.relogin', { provider: SUB_PROVIDER_LABELS[id] })}
+    </button>
+  )
+}
+
+/** Forsion 额度用尽那条错误(和会员档位锁住的错误分开:只有前者算额度提示,匿名计数 quota_prompt 的 run-error 入口)。 */
+const isQuotaExhaustedError = (error?: string): boolean => !!error && /token_quota_exceeded/i.test(error)
+/** 运行出错那行的额度提示露出:每条消息只计一次(芯片随滚动 / 切会话重挂不重复计);两颗芯片同一条消息共用一次。 */
+function useRunErrorQuotaShown(show: boolean, msgId: string | undefined): void {
+  useEffect(() => { if (show && msgId) tanguQuotaPromptShownOnce('run-error', msgId) }, [show, msgId])
+}
+
+/** 额度用尽 / 会员档位用不了这个模型那两条错误后面的「升级会员」:打开支付中心。宿主没有支付中心(没装云账号扩展)就不给。 */
+export function UpgradeChip({ error, msgId }: { error?: string; msgId?: string }) {
+  const { t } = useI18n()
+  const quota = isQuotaExhaustedError(error)
+  const show = !!error && (isTierLockedError(error) || quota) && !!window.tangu?.openPayCenter
+  useRunErrorQuotaShown(show && quota, msgId)
+  if (!show) return null
+  return (
+    <button type="button" className="t2-relogin" data-testid="msg-upgrade" onClick={() => { if (quota) tanguQuotaPrompt('run-error', 'upgrade'); void window.tangu?.openPayCenter?.({ entry: 'run-error' }) }}>
+      <ArrowUpRight size={12} /> {t('chat.err.upgrade')}
+    </button>
+  )
+}
+
+/** 额度用尽那条错误后面的「额度与积分」:打开云账号扩展画的那一页(「用积分继续」开关、重置卡、积分余额都在那)。
+ *  扩展没注册这一页(没装 / 旧宿主 / 没登录云账号)就不给。 */
+export function QuotaPageChip({ error, msgId }: { error?: string; msgId?: string }) {
+  const { t } = useI18n()
+  const hasPage = usePluginStore((s) => s.activeIds.includes('forsion-extend') &&
+    s.settingsViews.some((v) => v.pluginId === 'forsion-extend' && v.item.id === 'quota' && v.item.category === 'forsion'))
+  const show = isQuotaExhaustedError(error) && hasPage
+  useRunErrorQuotaShown(show, msgId)
+  if (!show) return null
+  return (
+    <button type="button" className="t2-relogin" data-testid="msg-quota-page"
+      onClick={() => { tanguQuotaPrompt('run-error', 'more'); useApp.getState().openSettings('forsion/fx:forsion-extend:quota' as Parameters<ReturnType<typeof useApp.getState>['openSettings']>[0]) }}>
+      <Gauge size={12} /> {t('chat.err.quotaPage')}
     </button>
   )
 }
@@ -318,24 +472,106 @@ export interface MessageHandlers {
   onQuote?: (text: string) => void
   /** 回答失败后「重试」:同 /retry(从最后一条用户消息重发)。只读视图不传 → 不出按钮。 */
   onRetry?: () => void
-  /** 回答失败后「继续生成」:不删,发 <turn_resume> 接着写(store.continueRun)。这一轮有产出时才露出;只读视图不传。 */
-  onContinue?: () => void
+  /** 「继续生成」:不删,发 <turn_resume> 接着写(store.continueRun)。这一轮有产出时才露出;只读视图不传。
+   *  reason = 停下的原因(出错 / 写到输出上限 / 用户停下),决定那一行怎么跟模型说;缺省按出错。 */
+  onContinue?: (reason?: TurnResumeReason) => void
+}
+
+/** 中断原因 → 文案 key(模块作用域只存 key,渲染期再 t())。↻ 只有能自动续的几种有文案,其余落回「从这里继续生成」。 */
+const INTERRUPTED_LINE: Record<InterruptReason, string> = {
+  app_quit: 'msg.interruptedBy.appQuit', app_update: 'msg.interruptedBy.appUpdate', engine_restart: 'msg.interruptedBy.engineRestart',
+  account_change: 'msg.interruptedBy.accountChange', engine_stop: 'msg.interruptedBy.engineStop', crash: 'msg.interruptedBy.crash',
+  worker_restart: 'msg.interruptedBy.workerRestart',
+}
+const AUTO_RESUMED_LINE: Partial<Record<InterruptReason, string>> = {
+  app_quit: 'msg.autoResumed.appQuit', app_update: 'msg.autoResumed.appUpdate', engine_restart: 'msg.autoResumed.engineRestart',
+  crash: 'msg.autoResumed.crash', worker_restart: 'msg.autoResumed.workerRestart',
+}
+export const interruptedLineKey = (reason: InterruptReason): string => INTERRUPTED_LINE[reason]
+export const autoResumedLineKey = (reason: InterruptReason): string => AUTO_RESUMED_LINE[reason] || 'msg.resumed'
+
+/**
+ * 带原因的中断行(<turn_interrupted>\n[reason: …],引擎重启后没自动接着做时插的):一条说明原因的细线(⏸,同「已在此处打断」那条的样式),
+ * 它是会话最后一行、会话没在跑时下面给「继续生成」(这一轮有产出)或「重试」(什么都还没产出,两者此时等价)。
+ * 「继续生成」发的 <turn_resume> 带同一个原因:告诉模型不是用户停的。
+ */
+function InterruptedLine({ msg, reason, sessionId, handlers, rootRef }: { msg: UiMessage; reason: InterruptReason; sessionId?: string; handlers?: MessageHandlers; rootRef?: Ref<HTMLDivElement> }) {
+  const { t } = useI18n()
+  const can = useApp((s) => !!sessionId && !s.runningBySession[sessionId] && isLatestRow(s.messagesBySession[sessionId], msg.id))
+  const hasOutput = useApp((s) => can && turnHasOutput(s.messagesBySession[sessionId!]))
+  const canContinue = can && hasOutput && !!handlers?.onContinue
+  const canRetry = can && !hasOutput && !!handlers?.onRetry
+  return (
+    <div ref={rootRef}>
+      <div className="t2-sys t2-interrupted" data-interrupted={reason}>⏸ {t(interruptedLineKey(reason))}</div>
+      {(canContinue || canRetry) && (
+        <div className="t2-retry-row t2-interrupted-actions">
+          {canContinue && <button type="button" className="t2-retry-btn lead" data-testid="msg-continue" title={t('chat.continueTip')} onClick={() => handlers!.onContinue!(reason)}><StepForward size={13} />{t('chat.continue')}</button>}
+          {canRetry && <button type="button" className="t2-retry-btn lead" data-testid="msg-retry" onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t('chat.retry')}</button>}
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** 停在半截、但不是出错的两种(11-15,借鉴 DeepSeek chat-demo 方案 ①):用户按了停止 / 写到输出上限(引擎自动接过一次仍停在半句)。
+ *  原因一行照「⏹ 已停止」的灰字;按钮行照出错那一行(RunErrorRow)。按钮只在这是会话最后一条回答、没在跑、这一轮有产出时出;
+ *  停下的只给「继续生成」(「重新生成」悬停操作条里已有),截断的再给「重新生成」。 */
+function HaltRow({ msg, sessionId, handlers }: { msg: UiMessage; sessionId?: string; handlers?: MessageHandlers }) {
+  const { t } = useI18n()
+  // 不是用户按停的中断(error = interrupted:<原因>):不说「已停止」,也不给会告诉模型「用户停的」那个「继续生成」——
+  // 引擎重启后会补一行说明原因的线(自动接着做,或在那一行上给「继续生成」)
+  const kind: TurnResumeReason | null = msg.status === 'stopped' ? (isInterruptedRunError(msg.error) ? null : 'stopped') : msg.status === 'done' && msg.truncated ? 'length' : null
+  const can = useApp((s) => !!kind && !!sessionId && !s.runningBySession[sessionId]
+    && isLatestAnswer(s.messagesBySession[sessionId], msg.id) && turnHasOutput(s.messagesBySession[sessionId]))
+  if (!kind) return null
+  const canContinue = can && !!handlers?.onContinue
+  const canRegen = can && kind === 'length' && !!handlers?.onRetry
+  return (
+    <>
+      <div className="t2-dim" data-halt={kind}>{kind === 'stopped' ? `⏹ ${t('chat.aborted')}` : t('chat.truncated')}</div>
+      {(canContinue || canRegen) && (
+        <div className="t2-retry-row">
+          {canContinue && <button type="button" className="t2-retry-btn lead" data-testid="msg-continue" title={t('chat.continueTip')} onClick={() => handlers!.onContinue!(kind)}><StepForward size={13} />{t('chat.continue')}</button>}
+          {canRegen && <button type="button" className="t2-retry-btn" data-testid="msg-retry" title={t('chat.regenerateTip')} onClick={() => handlers!.onRetry!()}><RotateCcw size={13} />{t('chat.action.regenerate')}</button>}
+        </div>
+      )}
+    </>
+  )
 }
 
 /** 失败那一行 + 下面「重试 · 复制错误」(走查续六 6.3)。只在会话最后一条、且没在跑时给重试:重试后新一轮接上,按钮自然消失。 */
 function RunErrorRow({ msg, sessionId, modelId, handlers }: { msg: UiMessage; sessionId?: string; modelId?: string; handlers?: MessageHandlers }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
   const canRetry = useApp((s) => !!handlers?.onRetry && !!sessionId && !s.runningBySession[sessionId] && s.messagesBySession[sessionId]?.at(-1)?.id === msg.id)
   // 这一轮已有产出(正文 / 工具调用):「重试」会把它们删掉重来 —— 拆成「继续生成」(主)与「重新生成」两条路
   const canContinue = useApp((s) => canRetry && !!handlers?.onContinue && turnHasOutput(s.messagesBySession[sessionId!]))
+  // 模型被会员档位拦下:modelId 是会话「现在」选着的模型,不一定是当时那个 —— 只有它确实还锁着才点名,否则说「这个模型」
+  const tierLocked = isTierLockedError(msg.error)
+  const { cap: multiplierCap, trials } = useQuotaTierLock(tierLocked)
+  const sessionModel = useApp((s) => (tierLocked && modelId ? s.modelsResp?.models.find((m) => m.id === modelId) : undefined))
+  const stillLocked = !!sessionModel && isModelTierLocked(sessionModel, multiplierCap, trials)
+  const modelName = stillLocked ? sessionModel!.name : ''
+  // 限时开放刚结束(7 天内)被拦:说「限时体验已于 {date} 结束」,不说倍率
+  // 服务端回包里的结束时刻优先(后台提前结束时,本机记着的到期还在以后);没有再看本机见过的
+  const trialEnded = stillLocked ? (trialEndedAtOf(msg.error) ?? recentlyEndedTrial(sessionModel!.id)) : null
+  const trialEndedDate = trialEnded != null ? formatDate(trialEnded, { locale }) : ''
+  // 人话一行 + 原文收进「看原文」(11-23):引擎带了类别按类别说,没带按原文认
+  const described = describeRunError(msg.error, t, modelName, trialEndedDate, msg.errorKind)
+  const hasRaw = !!described.raw && described.raw !== described.text
+  const [rawOpen, setRawOpen] = useState(false)
   return (
     <>
       <div className="t2-tool err">
-        <span className="t2-status-err">✕ {humanizeRunError(msg.error, t)}</span>
+        <span className="t2-status-err">✕ {described.text}</span>
+        {hasRaw && <button type="button" className="t2-err-raw-toggle" data-testid="msg-error-raw" aria-expanded={rawOpen} onClick={() => setRawOpen((v) => !v)}>{t(rawOpen ? 'chat.err.rawHide' : 'chat.err.rawShow')}</button>}
         <ReloginChip error={msg.error} modelId={modelId} />
+        <QuotaPageChip error={msg.error} msgId={msg.id} />
+        <UpgradeChip error={msg.error} msgId={msg.id} />
         <QuotaRemindChip error={msg.error} sessionId={sessionId} modelId={modelId} />
         <QuotaChips error={msg.error} messageId={msg.id} sessionId={sessionId} modelId={modelId} />
       </div>
+      {hasRaw && rawOpen && <pre className="t2-err-raw" data-testid="msg-error-raw-text">{described.raw}</pre>}
       {(canRetry || (handlers?.onCopy && msg.error)) && (
         <div className="t2-retry-row">
           {canContinue && <button type="button" className="t2-retry-btn lead" data-testid="msg-continue" title={t('chat.continueTip')} onClick={() => handlers!.onContinue!()}><StepForward size={13} />{t('chat.continue')}</button>}
@@ -490,9 +726,21 @@ function InsertNoteButton({ onInsert }: { onInsert: () => void }) {
 
 /** memo:流式时 ChatView 每来一段字就重渲一次,没变的消息在这里挡住 —— 不然长会话里每段字都把整段对话的消息外壳重跑一遍。
  *  只有 props 稳住才挡得住:ChatView 的 handlers 按消息 id 缓存、fileCtx / voice 走 useMemo。 */
+/** 资料卡入口:ChatView 按这条消息认出发言人(views/chat2/profileCard.ts),卡贴着 anchor 开。 */
+export type ProfileOpener = (msg: UiMessage, anchor: HTMLElement, from: 'avatar' | 'name') => void
+/** 头像 / 名字条变成可按的入口(鼠标点、Enter / 空格);没有 onProfile 时什么都不加。 */
+function profileHit(onProfile: ProfileOpener | undefined, msg: UiMessage, from: 'avatar' | 'name', open: boolean, label: string): HTMLAttributes<HTMLElement> & Record<string, unknown> {
+  if (!onProfile) return {}
+  return {
+    'data-profile': '', role: 'button', tabIndex: 0, 'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-label': label,
+    onClick: (e: ReactMouseEvent<HTMLElement>) => { e.stopPropagation(); onProfile(msg, e.currentTarget, from) },
+    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onProfile(msg, e.currentTarget, from) } },
+  }
+}
+
 export const EditorialMessage = memo(EditorialMessageView)
 
-function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, userAvatar, handlers, fileCtx, rootRef, speakState, voice, modelId, showWaitDetails = false, footer, onBringBack, todoInTail = false, pending }: { /** 已发出、还没被 Agent 读到(见 PendingSend)。 */ pending?: PendingSend; /** 这条的任务清单画在对话末尾(ChatView 只给最新那份传):这里不再画。 */ todoInTail?: boolean; /** 助手气泡正文末尾的附加行(ChatView 给最后一条助手消息挂 run 统计)。 */ footer?: React.ReactNode; /** 分支里最后一条回答:「带回这里」把它作为引用挂进来源那支的输入框(ChatView 只给这一条传)。 */ onBringBack?: (text: string) => void; msg: UiMessage; avatarUrl?: string; agentNameFallback?: string; userName?: string; userAvatar?: string; handlers?: MessageHandlers; fileCtx?: FileCtx; rootRef?: Ref<HTMLDivElement>; speakState?: 'loading' | 'playing'; voice?: { on: boolean; cfg: TanguDesktopConfig; stored: StoredDesktopConfig | null }; /** 这条消息实际用的模型(仅用于认出订阅直连过期 → 给重登按钮;缺省=不给)。 */ modelId?: string; /** 测试性功能:显示发送上下文 / 等待首帧 / 已等待时间。默认关。 */ showWaitDetails?: boolean }) {
+function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, userAvatar, handlers, fileCtx, rootRef, speakState, voice, modelId, showWaitDetails = false, footer, onBringBack, todoInTail = false, pending, onProfile, profileOpen }: { /** 点头像 / 名字条开资料卡(ChatView 给;缺省 = 头像只是画出来)。要稳定引用:这个组件是 memo 的。 */ onProfile?: ProfileOpener; /** 这条的资料卡开着(从头像还是名字条开的):入口保持高亮。 */ profileOpen?: 'avatar' | 'name'; /** 已发出、还没被 Agent 读到(见 PendingSend)。 */ pending?: PendingSend; /** 这条的任务清单画在对话末尾(ChatView 只给最新那份传):这里不再画。 */ todoInTail?: boolean; /** 助手气泡正文末尾的附加行(ChatView 给最后一条助手消息挂 run 统计)。 */ footer?: React.ReactNode; /** 分支里最后一条回答:「带回这里」把它作为引用挂进来源那支的输入框(ChatView 只给这一条传)。 */ onBringBack?: (text: string) => void; msg: UiMessage; avatarUrl?: string; agentNameFallback?: string; userName?: string; userAvatar?: string; handlers?: MessageHandlers; fileCtx?: FileCtx; rootRef?: Ref<HTMLDivElement>; speakState?: 'loading' | 'playing'; voice?: { on: boolean; cfg: TanguDesktopConfig; stored: StoredDesktopConfig | null }; /** 这条消息实际用的模型(仅用于认出订阅直连过期 → 给重登按钮;缺省=不给)。 */ modelId?: string; /** 测试性功能:显示发送上下文 / 等待首帧 / 已等待时间。默认关。 */ showWaitDetails?: boolean }) {
   const forkScope = useContext(ForkScope)
   // 消息里的 agentName 是收到时的显示名:现取,切语言 / 改名后旧消息也跟着变。重载时名册可能晚到,老记录那时认不出 slug,这里按名字再认一次
   const speakerName = useApp((s) => agentName(s.agentDefs.find((a) => (msg.agentId ? a.slug === msg.agentId : !!msg.agentName && agentNames(a).includes(msg.agentName)))))
@@ -509,6 +757,14 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 会话在别的电脑上(桌面作为调用方):代码块的「运行」是这台电脑的终端、内联嵌入读的是这台电脑的盘 —— 都不是那台的,关掉。
   const elsewhere = !!runSid && refForSession(runSid).kind === 'unit'
   const embeds = useMemo(() => (runSid && !elsewhere && UI_MODE !== 'mobile' && window.tangu?.readHostFile ? { execMode: embedExec } : undefined), [runSid, embedExec, elsewhere])
+  // 过程分段的证据(看过的图出缩略图、改过的文件点开):会话在别的电脑上时不读(那台的盘,隧道里传整张图不值),退回只有文字
+  const procCfg = fileCtx?.cfg, procOpen = fileCtx?.onOpenPreview
+  const procEvidence = useMemo(() => (runSid && procCfg && !elsewhere
+    ? processEvidence({ cfg: procCfg, sessionId: runSid, execMode: embedExec, cwd: runCtx?.cwd, onOpenPreview: procOpen })
+    : undefined), [runSid, procCfg, embedExec, runCtx?.cwd, procOpen, elsewhere])
+  // 搜索来源编号:正文里指向这一轮搜索 / 读过的网页的链接补编号(没有搜索 / 读网页的回答是 null)
+  const citeIndex = useMemo(() => citeIndexOf(msg), [msg.id, msg.content, msg.toolEvents])
+  const cites = useMemo(() => (citeIndex ? { index: citeIndex, ...CITE_HOVER } : null), [citeIndex])
   const { t } = useI18n()
   // 插件结果卡片的认领(订阅渲染器 / 名单:插件晚加载或被停用时这条消息跟着重渲)
   const cardOf = useToolCardOf()
@@ -525,6 +781,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   // 待办清单的「进行中」只在这一段还在流式、且会话的 run 还活着时转圈:停止 / 出错 / 断流后的孤儿气泡都不转。
   // steer 切段时 turn_boundary 把清单带进新段,跑着的那份在新段上转;旧段已 done,只留快照。
   const todoLive = useApp((s) => msg.status === 'streaming' && !!msg.todos?.length && (!runSid || !!s.runningBySession[runSid]))
+  // 手机(有宿主画 Dock:Android 外壳、手机浏览器里的网页版):这条消息平时少写哪几样(名字 / 时间 / 那排按钮),见 messageQuiet.ts。
+  // 写成根上的 data-quiet,剩下的归样式(chat2.css 文末);没有宿主画 Dock 的端恒为 undefined,不带这个属性。
+  const quiet = useApp((s) => (runSid && nativeChromeDrawsSpaces() ? quietTokens(s.messagesBySession[runSid], s.configBySession[runSid], msg.id) : undefined))
   msg = useSpeechReveal(msg)
   // 建议芯片是一次性的:点了就等于用户按了回车,整排随即失效 —— 不然双击会把同一句排两遍。
   const [suggestSent, setSuggestSent] = useState(false)
@@ -585,16 +844,21 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     // 打断标记(引擎中止时落库的 <turn_interrupted> user 行):给模型看的机器行,对人渲染成一条
     // 轻分隔线,不摆成用户气泡(它不是用户「说」的话)。↑ 历史召回处已同规则滤除。
     if (msg.content.startsWith('<turn_interrupted>')) {
+      // 带原因的(不是用户按停的,中断任务续跑方案 B):说原因 + 「继续生成」;用户按停留下的老式标记照旧
+      const reason = parseInterruptedNotice(msg.content)
+      if (reason) return <InterruptedLine msg={msg} reason={reason} sessionId={runSid} handlers={handlers} rootRef={rootRef} />
       return <div ref={rootRef} className="t2-sys t2-interrupted">⏹ {t('msg.interrupted')}</div>
     }
-    // 「继续生成」行(<turn_resume>,用户点失败行上的「继续生成」发的):同一种轻分隔线,标出续写从哪接上
+    // 「继续生成」行(<turn_resume>,用户点失败行上的「继续生成」发的):同一种轻分隔线,标出续写从哪接上。
+    // 引擎重启后自动接着做插的那一行(第二行 [auto-resume: <原因>])按原因说清是哪种中断、已经接着做了
     if (msg.content.startsWith(TURN_RESUME_OPEN)) {
-      return <div ref={rootRef} className="t2-sys t2-interrupted" data-turn-resume="">↻ {t('msg.resumed')}</div>
+      const auto = parseAutoResume(msg.content)
+      return <div ref={rootRef} className="t2-sys t2-interrupted" data-turn-resume={auto || ''}>↻ {t(auto ? autoResumedLineKey(auto) : 'msg.resumed')}</div>
     }
     // 挂起审批的结局回灌(引擎落库的 <approval_update> user 行):同理不是用户说的话 —— 每张一行结局。
     // 输出不在这里(引擎把真结果放回了原工具卡),这一行只说谁批了什么。
     // 子会话结果送回主会话(引擎落库的 <child_sessions_update> user 行):同理画成一行系统行。
-    if (msg.content.startsWith(CHILD_UPDATE_OPEN)) return <div ref={rootRef}><ChildUpdateLine content={msg.content} /></div>
+    if (msg.content.startsWith(CHILD_UPDATE_OPEN)) return <div ref={rootRef}><ChildUpdateLine content={msg.content} parentId={runSid} /></div>
     // 别的会话发来的消息(<session_message>:子会话发给主会话 / 兄弟之间):同理不是用户说的话
     if (msg.content.startsWith(SESSION_MESSAGE_OPEN)) return <div ref={rootRef}><SessionMessageLine content={msg.content} /></div>
     // 挂起提问的答案回灌(<inquiry_update>,10-23):agent 没停下来等,答案到了这一行标出「它从这里接着用上了」
@@ -609,6 +873,27 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {r.answered && <span className="t2-apv-update-preview" title={r.answer}>{r.answer}</span>}
             </div>
           ))}
+        </div>
+      )
+    }
+    // 被移到后台的命令结束了(<background_update>,11-20):同理是机器行,每条命令一行;输出不在这行里(模型自己去读)。
+    // 复用审批结局那一行的排法:退出码 0 记成 approved 那档的绿勾,其余红叉。
+    // 一条都解析不出来(用户自己打了这个标记开头的话)→ 照普通消息画,别画成一行空白
+    const bgRows = msg.content.startsWith(BACKGROUND_UPDATE_OPEN) ? parseBackgroundUpdate(msg.content) : []
+    if (bgRows.length) {
+      const rows = bgRows
+      return (
+        <div ref={rootRef} className="t2-sys t2-apv-update" data-background-update={rows.length}>
+          {rows.map((r) => {
+            const ok = r.status === 'finished' && r.exitCode === 0
+            return (
+              <div key={r.processId} className="t2-apv-update-row" data-status={ok ? 'approved' : 'failed'}>
+                {ok ? <CircleCheck size={12} /> : <CircleX size={12} />}
+                <span className="t2-apv-update-what">{t(backgroundKey(r), { code: String(r.exitCode ?? '') })}</span>
+                <span className="t2-apv-update-preview" title={r.command}>{r.command}</span>
+              </div>
+            )
+          })}
         </div>
       )
     }
@@ -674,9 +959,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         .then((shown) => { if (!shown) restore() }, restore)
     }
     return (
-      <div ref={setUserWrap} className={`t2-userwrap${inlineActions ? ' t2-userwrap--inline' : ''}${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle}>
+      <div ref={setUserWrap} className={`t2-userwrap${inlineActions ? ' t2-userwrap--inline' : ''}${pending ? ' t2-userwrap--pending' : footer ? ' t2-userwrap--failed' : ''}`} id={`tocmsg-${msg.id}`} data-toc-msg-role="user" data-toc-title={tocTitle} data-quiet={quiet}>
         <div className="t2-user-col">
-          <div className="t2-username">{name}</div>
+          <div className="t2-username" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openMine'))}>{name}</div>
+          {msg.role === 'user' && <BtwRelayTag sessionId={runSid} content={msg.content} timestamp={msg.timestamp} />}
           {previewQuote && <QuotePreview text={previewQuote.text} note={previewQuote.note} onClose={() => setPreviewQuote(null)} />}
           {(atts.length > 0 || quoted) && (
             // 附件磁贴(B2)挪到气泡上方、右对齐:图片一行在前,文件一行在后;不参与长提问折叠。
@@ -751,7 +1037,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
           </div>
           )}
         </div>
-        <div className="t2-avatar t2-user-avatar" style={!userAvatar ? { background: 'color-mix(in srgb, var(--text-muted) 22%, transparent)' } : undefined}>
+        <div className="t2-avatar t2-user-avatar" style={!userAvatar ? { background: 'color-mix(in srgb, var(--text-muted) 22%, transparent)' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openMine'))}>
           {userAvatar ? <img src={userAvatar} alt="" /> : firstChar(name)}
         </div>
       </div>
@@ -766,7 +1052,8 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   const museApproval = msg.origin === 'proactive:approval'
   const fenceKinds: FenceKind[] = [...(window.tangu?.productsRegister ? ['suggest', 'task', 'creation'] as FenceKind[] : ['suggest', 'task'] as FenceKind[]), ...(museApproval ? ['approval'] as FenceKind[] : [])]
   const museCard = msg.origin === 'proactive:card' || msg.origin === 'proactive:notice' ? museCardRef(msg.content) : null
-  const { text: body, items: suggestions, tasks, creations, approvals: museApprovals } = splitSuggestions(museCard ? museCard.text : msg.content, { streaming, kinds: fenceKinds, todo: museTodo })
+  const automationDm = msg.origin === AUTOMATION_DM_ORIGIN ? readAutomationDm(msg.content) : undefined
+  const { text: body, items: suggestions, tasks, creations, approvals: museApprovals } = splitSuggestions(museCard ? museCard.text : refusedBody(automationDm?.body ?? msg.content, msg.refused), { streaming, kinds: automationDm ? [] : fenceKinds, todo: museTodo })
   const childIds = childIdsOf(msg.toolEvents) // 不用 hook:上面 system / user 两支提前 return 了
   // hand_off_task 挪出去的会话:过程行下面、正文前面单独一小块(不进下面的「从这里分出」)
   const handoffIds = handoffIdsOf(msg.toolEvents)
@@ -800,11 +1087,13 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
   return (
     <>
     {msg.fallback && <FallbackLine fb={msg.fallback} />}
-    <div ref={setAsst} className="t2-asst" id={`tocmsg-${msg.id}`} data-streaming={msg.status === 'streaming' ? '' : undefined}>
-      <div className="t2-avatar" style={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined}>{avatarUrl ? <img src={avatarUrl} alt="" /> : firstChar(speakerName || msg.agentName || agentNameFallback || 'Tangu')}</div>
+    <div ref={setAsst} className="t2-asst" id={`tocmsg-${msg.id}`} data-streaming={msg.status === 'streaming' ? '' : undefined} data-quiet={quiet}>
+      <div className="t2-avatar" style={!avatarUrl && msg.agentColor ? { background: msg.agentColor, color: '#fff' } : undefined} {...profileHit(onProfile, msg, 'avatar', profileOpen === 'avatar', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{avatarUrl ? <img src={avatarUrl} alt="" /> : firstChar(speakerName || msg.agentName || agentNameFallback || 'Tangu')}</div>
       <div className="t2-asst-col">
-        <div className="t2-name" style={msg.agentColor ? { color: msg.agentColor } : undefined}>{speakerName || msg.agentName || agentNameFallback || 'Tangu'}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</div>
-        {isProactive(msg) && <ProactiveMark at={msg.timestamp} />}
+        <div className="t2-name" style={msg.agentColor ? { color: msg.agentColor } : undefined}>{onProfile
+          ? <span className="t2-name-hit" {...profileHit(onProfile, msg, 'name', profileOpen === 'name', t('pc.openProfile', { name: speakerName || msg.agentName || agentNameFallback || 'Tangu' }))}>{speakerName || msg.agentName || agentNameFallback || 'Tangu'}</span>
+          : speakerName || msg.agentName || agentNameFallback || 'Tangu'}{msg.fallback && <FallbackModelName fb={msg.fallback} />}{msg.status === 'streaming' && <span className="t2-dot" />}</div>
+        {isProactive(msg) && <ProactiveMark at={msg.timestamp} rule={automationDm?.rule} />}
         {msg.systemPrompt && <SystemPromptBlock content={msg.systemPrompt} />}
         {(() => {
           // 思考原文整条消息只有一份:挂在第一条过程行上(前面还没有正文时);否则单独一行过程行放最前(只剩思考那一步)。
@@ -828,11 +1117,12 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             const headEvents = firstParts[0]?.t === 'tools' ? firstParts[0].events : undefined
             const nodes = msg.segments.map((seg, i) => {
               if (seg.t === 'text') {
-                const parsed = splitSuggestions(seg.text, { streaming: streaming || i !== lastTextIdx, state: fenceState, kinds: fenceKinds })
+                // 安全审核拦下:固定文案在终稿末尾 = 最后一个文本段,摘掉改画灰字(同上面无段那支的 refusedBody)
+                const parsed = splitSuggestions(i === lastTextIdx ? refusedBody(seg.text, msg.refused) : seg.text, { streaming: streaming || i !== lastTextIdx, state: fenceState, kinds: fenceKinds })
                 fenceState = parsed.state
                 const segBody = parsed.text
                 return segBody
-                  ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}><Markdown content={segBody} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards codeHead streaming={streaming} /></div>
+                  ? <div key={i} className="t2-content" data-streaming-tail={streaming && i === lastTextIdx || undefined}><Markdown content={segBody} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
                   : null
               }
               const skip = i === firstIdx && headEvents ? 1 : 0
@@ -840,7 +1130,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               return parts.length ? (
                 <Fragment key={i}>
                   {parts.map((part, k) => part.t === 'tools'
-                    ? <ToolGroup key={`tools-${part.events.map((ev) => ev.id).join('-')}-${k + skip}`} events={part.events} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} />
+                    ? <ToolGroup evidence={procEvidence} key={`tools-${part.events.map((ev) => ev.id).join('-')}-${k + skip}`} events={part.events} running={msg.status === 'streaming'} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} />
                     : part.t === 'marketplace'
                       ? <MarketPluginCards key={`market-${part.event.id}`} event={part.event} />
                     : part.t === 'pluginSettings'
@@ -852,18 +1142,18 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
                     : part.t === 'git'
                       ? (gitStatusSuperseded(part.events, msg.toolEvents) ? null : <GitToolCard key={`git-${part.events[0].id}`} events={part.events} sessionId={runSid} />)
                     : part.t === 'pluginCard'
-                      ? <PluginToolCard key={`ptc-${part.event.id}`} event={part.event} claim={part.claim} onQuote={handlers?.onQuote} fallback={<ToolGroup events={[part.event]} />} />
+                      ? <PluginToolCard key={`ptc-${part.event.id}`} event={part.event} claim={part.claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[part.event]} context={msg.toolEvents} />} />
                     : part.t === 'intelligent'
                       ? <RunContext.Provider key={`intelligent-${part.event.id}`} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={part.event} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} sessionId={runSid} /></RunContext.Provider>
                     : <SketchCards key={`sketch-${part.item.callId}`} items={[part.item]} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />)}
                 </Fragment>
               ) : null
             })
-            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} {...think(nodes.every((n) => n == null))} />
+            const head = (!!msg.reasoning || !!headEvents) && <ToolGroup evidence={procEvidence} key="proc-head" events={headEvents || []} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(nodes.every((n) => n == null))} />
             return <>{head}{handoff}{nodes}</>
           }
           // 老序:插件卡片挪到尾部(trailingCards),不在这一行里再列一遍
-          const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} {...think(!body)} />
+          const head = (!!msg.reasoning || !!msg.toolEvents?.length) && <ToolGroup evidence={procEvidence} key="proc-head" events={(msg.toolEvents || []).filter((ev) => !cardOf(ev) && !pluginSettingsReport(ev))} running={streaming} approvals={msg.approvals} awaitingAnswer={awaitingAnswer} sessionId={runSid} context={msg.toolEvents} {...think(!body)} />
           return (
             <>
               {head}
@@ -871,7 +1161,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
               {body && (
                 voiceMode
                   ? <VoiceBubble text={body} stored={voice!.stored} anchorPrefix={`toc-${msg.id}`} />
-                  : <div className="t2-content" data-streaming-tail={streaming || undefined}><Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards codeHead streaming={streaming} /></div>
+                  : <div className="t2-content" data-streaming-tail={streaming || undefined}><Markdown content={body} anchorPrefix={`toc-${msg.id}`} run={runCtx} allowRun={!elsewhere} embeds={embeds} linkCards cites={cites} codeHead streaming={streaming} /></div>
               )}
             </>
           )
@@ -892,6 +1182,9 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
             ))}
           </div>
         )}
+        {!streaming && !elsewhere && currentPlatform() === 'web' && usesClientInbox() && !tanguDelegatedAdmin() &&
+          [...new Set(msg.content.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/blob\/[\w.%+\/-]+\/SKILL\.md\b/g))].slice(0, 8)
+            .map(source => <GithubSkillImport key={source} source={source} />)}
         {/* 从这条分出去的:分支 / 顺便问 / start_session 开出的子会话,一块「从这里分出」(ChildSessions.tsx ForkBlock)。 */}
         {runSid && forkScope.inline && <ForkBlock sessionId={runSid} messageId={msg.id} childIds={childIds} onSuggest={handlers?.onSuggest} />}
         {/* 任务卡:顺手发现的、塞进当前对话会撑爆的活。track=true 的卡主按钮是「交给 Muse 追踪」。同样只在 done 上渲染。
@@ -964,7 +1257,7 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {trailingIntelligent.map(ev => <RunContext.Provider key={ev.id} value={{ cwd: runCtx?.cwd, allowRun: false }}><ChatIntelligentUi event={ev} live={streaming} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} sessionId={runSid} /></RunContext.Provider>)}
         {!!trailingSketches.length && <SketchCards items={trailingSketches} actions={sketchActions} stateScope={runSid ? `${runSid}:${msg.id}` : undefined} onAsk={handlers?.onSuggest} />}
         {(msg.toolEvents || []).filter(ev => pluginSettingsReport(ev) && !inlineToolIds.has(ev.id)).map(ev => <PluginSettingsCard key={`ps-${ev.id}`} event={ev} sessionId={runSid} />)}
-        {trailingCards.map(({ ev, claim }) => <PluginToolCard key={`ptc-${ev.id}`} event={ev} claim={claim} onQuote={handlers?.onQuote} fallback={<ToolGroup events={[ev]} />} />)}
+        {trailingCards.map(({ ev, claim }) => <PluginToolCard key={`ptc-${ev.id}`} event={ev} claim={claim} onQuote={handlers?.onQuote} fallback={<ToolGroup evidence={procEvidence} events={[ev]} context={msg.toolEvents} />} />)}
         {/* 审批卡在托盘里批(ApprovalTray);托盘在输入框上方的视图(预览 / 画布)流里留一行指路,对话末尾有卡片堆的不留(卡就在下面)。已兑现的不留痕 —— 结局看工具卡。
             团队成员的占位气泡已有「等待你的审批」那行,不重复。 */}
         {!msg.work && !handlers?.onJumpDeck && pendingApv.length > 0 && (
@@ -984,8 +1277,10 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
         {msg.inquiries?.filter((q) => q !== planInq && q.status !== 'pending').map((q) => (q.status === 'expired' && handlers?.onJumpDeck
           ? <div key={q.inquiryId} className="t2-dim t2-apv-pointer" data-inquiry-expired={q.inquiryId}><CircleX size={12} /><span>{t('chat.inquiry.expiredLine', { q: q.question })}</span></div>
           : <InquiryCard key={q.inquiryId} req={q} onAnswer={() => {}} />))}
+        {msg.status === 'done' && msg.refused && <div className="t2-dim" data-halt="refused">{t('chat.refused')}</div>}
         {msg.status === 'error' && <RunErrorRow msg={msg} sessionId={runSid} modelId={msg.fallback?.to ?? modelId} handlers={handlers} />}
-        {msg.status === 'stopped' && <div className="t2-dim">⏹ {t('chat.aborted')}</div>}
+        <HaltRow msg={msg} sessionId={runSid} handlers={handlers} />
+        {msg.status === 'done' && msg.lengthResumed && !msg.truncated && <div className="t2-dim">{t('chat.lengthResumed')}</div>}
         {/* run 统计行放操作条之前:流式 → 完成时它原地不动,悬停出现的操作条长在下面,不会把它顶走。 */}
         {footer}
         {(msg.status === 'done' || msg.status === 'stopped') && (

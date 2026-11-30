@@ -31,7 +31,7 @@ async function setup() {
     notifyAll: () => {},
     notifyPeers: (origin, channel, payload) => { peers.push({ origin, channel, payload }) },
   })
-  const setFm = (event: unknown, rel: string, patch: Record<string, unknown>) => handlers.get(IPC.setPageFrontmatter)!(event, rel, patch)
+  const setFm = (event: unknown, rel: string, patch: Record<string, unknown>, strict?: boolean) => handlers.get(IPC.setPageFrontmatter)!(event, rel, patch, strict)
   const disk = (rel: string) => fs.readFile(path.join(root, rel), 'utf8')
   return { root, setFm, disk, peers }
 }
@@ -58,4 +58,14 @@ describe('setPageFrontmatter 的跨窗回灌(G1-05)', () => {
     await h.setFm(sender, 'board.excalidraw.md', { x: 2 }) // 画板不是笔记
     expect(h.peers).toEqual([{ origin: sender, channel: IPC.externalChange, payload: 'n.md' }])
   })
+})
+
+it('rejects a strict property write when the original bytes cannot be read', async () => {
+  const h = await setup()
+  try {
+    await fs.mkdir(path.join(h.root, 'Directory.md'))
+    await expect(h.setFm(null, 'Directory.md', { status: 'done' }, true)).rejects.toThrow()
+    await expect(h.setFm(null, 'Missing.md', { status: 'done' }, true)).rejects.toThrow()
+    await expect(fs.stat(path.join(h.root, 'Missing.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally { await fs.rm(h.root, { recursive: true, force: true }) }
 })

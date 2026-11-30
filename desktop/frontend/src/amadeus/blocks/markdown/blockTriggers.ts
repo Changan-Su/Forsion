@@ -4,12 +4,15 @@
 // 靠「改 store → content 差异 → remount」转换必然竞态(残留 '/'、丢字、丢焦点),已实测坐实。
 // 语义对齐 Notion/AFFiNE:标题是「设成 N 级」(Milkdown 内置规则是叠加,h1+## 会变 h3);
 // 同级重打幂等;已在列表项内时 -/1./[] 改父列表类型/勾选态,不再嵌套包一层。
+import { CALLOUT_HEAD_RE } from '../../../../../shared/amadeus/calloutToken'
 import type { Node as ProseNode, ResolvedPos } from '@milkdown/kit/prose/model'
 import { Selection, type Transaction } from '@milkdown/kit/prose/state'
 import { closeHistory } from '@milkdown/kit/prose/history'
 import { canJoin, findWrapping, liftTarget } from '@milkdown/kit/prose/transform'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { registerMessages, translate } from '../../../i18n'
+import { buildBlockString } from './mathLivePreview'
+import { editContextAt } from './menuContext'
 
 // 选区工具栏「转换为」按钮上的当前块类型名(I-19:此前写死中文,英文界面照样显示「标题 2」)。
 registerMessages({
@@ -33,7 +36,7 @@ export type TriggerKind = 'text' | 'heading' | 'bullet' | 'ordered' | 'task' | '
 // 令牌**不带尾随空格**:contenteditable 会把行尾空格吃掉(实测),留着只会得到一个「有时有有时没有」
 // 的落盘形态。标题紧跟在 `-` 后面 Obsidian 照样认,渲染层靠 CSS 给出间距。
 export const FOLD_TOKEN = '[!fold]-'
-const CALLOUT_HEAD_RE = /^\[![\w-]+\]/ // 与 callout.ts 的类型口径一致(R-09:`[!my-type]` 也是 callout)
+// 与 callout.ts 的类型口径一致(R-09:`[!my-type]` 也是 callout;A5:`[!tip|🚀 blue]` 也是),规则在 shared/amadeus/calloutToken
 
 export interface Trigger {
   kind: TriggerKind
@@ -108,7 +111,18 @@ export function matchTrigger(before: string): Trigger | null {
  */
 export function triggerAtCursor($from: ResolvedPos): Trigger | null {
   const trig = matchTrigger(textBeforeCursor($from))
+  // 表格单元格里只放得下一段:代码块 / 公式骨架会把光标后的字挤成第二段,表格被从这一格劈成两张(工具栏的
+  // turnIntoWrapped 早就挡了这种情况)。键盘这条路(空格 / 回车)在单元格里也不出骨架,空格就是一个空格。
+  if ((trig?.kind === 'code' || trig?.kind === 'math') && editContextAt($from).tableCell) return null
   if (trig?.kind === 'fold' && $from.parentOffset < $from.parent.content.size) return { kind: 'quote', rejoin: true }
+  // 行首 `$$` 后面这一段里还有 `$$` = 光标在一个现成的块公式里(空骨架 `$$|$$` 就是第三个 `$` 自动成对出来的):
+  // 这一键只是往公式里打空格 / 回车,不是新起骨架 —— 否则闭合的 `$$` 被切进新段落,公式断成两半。
+  // 按公式扫描的口径认(行内代码、转义过的 `$` 抹掉):光标前那两个 `$` 本身在代码里 / 被转义 = 字面,不出骨架;
+  // 后面的 `$$` 在代码里不算闭合。全角 `￥￥` 还不是公式开头,照旧出骨架。
+  if (trig?.kind === 'math' && textBeforeCursor($from) === '$$') {
+    const masked = buildBlockString($from.parent)
+    if (masked.slice(0, $from.parentOffset) !== '$$' || masked.slice($from.parentOffset).includes('$$')) return null
+  }
   return trig
 }
 
@@ -389,9 +403,10 @@ export function applyTrigger(
       $b = tr.doc.resolve(pos)
     }
     if (!$b.parent.isTextblock) return false
-    // 行尾余文:光标之后剩下的字要切成**这个块之后**的一个新段落(AFFiNE 同),不能被吞掉。
-    const rest = tr.doc.textBetween($b.pos, $b.end(), '\n', '\n')
-    if (rest) tr.delete($b.pos, $b.end())
+    // 行尾余文:光标之后剩下的内容要切成**这个块之后**的一个新段落(AFFiNE 同),不能被吞掉。
+    // 搬原样的行内节点(粗体 / 行内代码 / 图片 / 换行都留着),不是只搬纯文本 —— 那样图片会丢、标记会剥掉。
+    const rest = $b.parent.content.cut($b.parentOffset)
+    if (rest.size) tr.delete($b.pos, $b.end())
     $b = tr.doc.resolve(tr.mapping.map(pos))
     const blkFrom = $b.before()
     const blkTo = $b.after()
@@ -407,7 +422,7 @@ export function applyTrigger(
       tr.setSelection(Selection.near(tr.doc.resolve(blkFrom + 1)))
       afterBlock = blkFrom + code.nodeSize
     }
-    if (rest) tr.insert(afterBlock, paragraph.create(null, schema.text(rest)))
+    if (rest.size) tr.insert(afterBlock, paragraph.create(null, rest))
     view.dispatch(tr.scrollIntoView())
     return true
   }

@@ -1,4 +1,10 @@
+import { canonicalFuturePath, pathWithin } from '../sandbox/hostSandboxProtection.js';
+import { amadeusCutoverToolError, prepareAmadeusTool, scopeAmadeusWork } from './amadeusWorkContext.js';
+import { shellActivatesMacApp } from './macAppActivation.js';
 import { readToolOutputProvider } from './builtin/readToolOutput.js';
+import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
+import { assertAccountStorage, markAccountUsageDirty, StorageLimitError } from '../services/accountStorage.js';
+import { MULTI_ACCOUNT_STORAGE_TOOLS, MULTI_ACCOUNT_TOOL_ALLOWLIST } from './multiAccountTools.js';
 import { readOnlyCodeProvider } from './builtin/readOnlyCode.js';
 /**
  * 工具系统门面(G3 拆分后)。工具实现按域拆在 builtin/* 各 provider,经 toolRegistry 自注册;
@@ -11,7 +17,7 @@ import { DockerCleanupError } from '../sandbox/dockerLifecycle.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { executeCustomTool } from './customTools.js';
 import { mcpResultForModel } from '../mcp/toolBridge.js';
-import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef } from './toolRegistry.js';
+import { registerToolProvider, listToolProviders, resolveTools, isDeferredIn, isMcpDeferred, visibleMcpTools, mcpCatalogHint, isSubAgentDenied, canonicalToolName, isComputerUseTool, bindClientActionToTool, computerUseHiddenNames, computerUseUnavailableReason, type ToolDef, type ToolPluginOwner } from './toolRegistry.js';
 import { presetOf } from '../core/presetTable.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { datetimeProvider, calculatorProvider } from './builtin/coreUtils.js';
@@ -23,6 +29,7 @@ import { skillsProvider } from './builtin/skills.js';
 import { sandboxPythonProvider } from './builtin/sandboxPython.js';
 import { hostExecProvider } from './hostExec.js';
 import { fileSearchProvider } from './builtin/fileSearch.js';
+import { pluginScriptProvider } from './builtin/pluginScript.js';
 import { webFetchProvider } from './builtin/webFetch.js';
 import { browserToolsProvider, browserTabsProvider } from './builtin/browserTools.js';
 import { todoProvider } from './builtin/todo.js';
@@ -34,6 +41,7 @@ import { manageAgentProvider } from './builtin/manageAgent.js';
 import { manageSkillProvider } from './builtin/manageSkill.js';
 import { museTodoProvider } from './builtin/museTodo.js';
 import { museStartersProvider } from './builtin/museStarters.js';
+import { museAutomationSuggestionsProvider } from './builtin/museAutomationSuggestions.js';
 import { channelToolsProvider } from './builtin/channelTools.js';
 import { applyPatchProvider } from './builtin/applyPatch.js';
 import { discussProvider } from './builtin/discuss.js';
@@ -64,11 +72,13 @@ import { sessionStatusProvider } from './builtin/sessionStatus.js';
 import { forsionAccountProvider } from './builtin/forsionAccount.js';
 import { webPublishProvider } from './builtin/webPublish.js';
 import { gitToolsProvider } from './builtin/git.js';
+import { forsionGuideProvider } from './builtin/forsionGuide.js';
 import { intelligentUiProvider } from './builtin/intelligentUi.js';
 import { sketchProvider } from './builtin/sketch.js';
 import { manageWidgetProvider } from './builtin/manageWidget.js';
 import { manageAutomationProvider } from './builtin/manageAutomation.js';
 import { transcribeAudioProvider } from './builtin/transcribeAudio.js';
+import { computerUseBrowserProvider } from './builtin/computerUseBrowser.js';
 import { viewVideoProvider } from './builtin/viewVideo.js';
 import { uiCommandsProvider } from './builtin/uiCommands.js';
 import { pluginSettingsProvider } from './builtin/pluginSettings.js';
@@ -83,6 +93,8 @@ import { WRITE_TOOLS, writeTargetsOf } from './writeTargets.js';
 import { withWriteLock } from './writeLock.js';
 import path from 'node:path';
 import type { ToolContext, ToolResult, ToolImpl, ToolCapabilities } from './toolTypes.js';
+import type { WebSource } from '../contracts/clientTypes.js';
+import { WEB_SOURCE_TOOLS } from './webSources.js';
 import { usableToolDefinition } from './toolDefinitionValidation.js';
 
 // 类型 re-export:保持既有 `from './registry.js'` 的 import 路径不变。
@@ -95,7 +107,8 @@ const DEFAULT_TOOL_CAPABILITIES: Record<string, ToolCapabilities> = {
   propose_muse_settings: { sideEffect: 'none', parallel: false, defaultTimeoutMs: 10_000 },
   search_marketplace: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
   get_marketplace_plugin: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
-  web_search: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
+  recommend_marketplace_plugin: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 30_000 },
+  web_search: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 45_000 },
   web_fetch: { sideEffect: 'network', parallel: true, defaultTimeoutMs: 25_000 },
   browser_search: { sideEffect: 'browser', parallel: false, concurrencyKey: 'browser', defaultTimeoutMs: 60_000 },
   browser_navigate: { sideEffect: 'browser', parallel: false, concurrencyKey: 'browser', defaultTimeoutMs: 60_000 },
@@ -180,6 +193,7 @@ registerToolProvider(hostExecProvider);
 //    这样无论 sandbox 还是 host 模式,新工具都**追加在既有 defs 末尾**(严格 append-only,
 //    旧会话的 prompt 前缀缓存只在部署边界失效一次)。后续新增 provider 继续往这里追加。──
 registerToolProvider(fileSearchProvider);
+registerToolProvider(pluginScriptProvider); // 多账号模式才有(插件包里的脚本,services/pluginScripts.ts)
 registerToolProvider(webFetchProvider);
 registerToolProvider(browserToolsProvider);
 registerToolProvider(todoProvider);
@@ -215,6 +229,7 @@ registerToolProvider(uiCommandsProvider); // GUI 限定(ctx.client + 客户端�
 registerToolProvider(pluginSettingsProvider); // Declared read-only plugin fields, scoped to the active UI or engine.
 registerToolProvider(teamSayProvider); // 团队成员随时向主聊天发言(append 末尾,保前缀缓存)
 registerToolProvider(browserTabsProvider); // host-only:browser_tabs 看/读用户自己 Chrome 里开着的标签(远程调试接管;append 末尾,保前缀缓存)
+registerToolProvider(computerUseBrowserProvider);
 registerToolProvider(museWakeProvider); // 仅 Muse 周期(ctx.muse,子代理除外):set_next_wake 按作息跳过心跳省额度(append 末尾;普通 run 不可见,快照不变)
 registerToolProvider(readComputerHistoryProvider); // 电脑历史开着 ∧ 本机客户端 ∧ 非通道/团队/子代理:读用户在 Forsion 之外的电脑活动(默认关,append 末尾;快照两侧剔除,见 dump-tooldefs)
 registerToolProvider(sessionSettingsProvider); // host-only 前台 run:session_settings 读 / update_session_settings 改本会话模型与思考档(写走 command 审批档;审批档不开放;append 末尾,保前缀缓存)
@@ -232,6 +247,7 @@ registerToolProvider(museMessageProvider); // 仅 Muse 周期(ctx.muse,子代理
 registerToolProvider(webPublishProvider); // both 前台 run、且 brain 有账号面(cloud)时:publish_web_page 把工作区的网页 / 静态文件夹发成 Forsion Connect 链接或下线(每次都问;deferred,append 末尾,快照不变)
 registerToolProvider(pluginSandboxProvider); // 桌面端限定(clientCapability 'plugin.sandbox' 中央闸,host-only):plugin_sandbox 起停 / 重置隔离的插件沙箱(审批同 run_bash)、plugin_sandbox_inspect 截图 / 控制台 / 状态 / 在沙箱里执行命令(全 deferred,append 末尾;无能力的 run 不可见,快照不变)
 registerToolProvider(gitToolsProvider); // host-only、会话属于本机项目时:git_status / git_commit / git_push / git_pull / git_publish 与项目详情 › Git 页同一套动作(都可带 repo 指项目碰得到的某个仓;commit 同写文件档,push / pull 同跑命令档,publish 每次都问;全 deferred 同组,append 末尾,快照不变)
+registerToolProvider(forsionGuideProvider); // both、只读:Forsion 自家产品速查(Forsion Git / 蓬洲云 / 商店…),正文按 host / 项目 / 沙盒改说法(knowledge/forsionProducts.ts;deferred,append 末尾,快照不变)
 // 插件(表情包/分段等)现为文件夹插件(plugins/),经 activateAllPlugins→ctx.registerPlugin 注册其工具,不在此处。
 
 /** ctx 自带 profile(loop 按 run.app_id 解析)优先;缺省回退本进程装配的 profile。 */
@@ -242,7 +258,9 @@ function currentProfile(ctx: ToolContext) {
 /** 本次调用的写目标(绝对路径);快照与「写后取指纹」共用同一份口径。 */
 function writeTargetsAbs(call: ToolCall, ctx: ToolContext): string[] {
   const cwd = ctx.cwd || process.cwd();
-  return writeTargetsOf(call).map((t) => (path.isAbsolute(t) ? t : path.resolve(cwd, t)));
+  const root = ctx.amadeusWork?.root;
+  return writeTargetsOf(call).map(t => path.resolve(cwd, t))
+    .filter(target => !root || !pathWithin(canonicalFuturePath(target), canonicalFuturePath(root)));
 }
 
 /**
@@ -274,6 +292,12 @@ function logAgentEdit(name: string, args: Record<string, any>, ctx: ToolContext,
 // 本文件会成环:registry → loadTools → registry)。
 
 /** 返回喂给 LLM 的工具定义（OpenAI function 格式）：按模式/profile 过滤的内置 + 本 run 的自定义工具 + MCP 工具（按名去重，内置 > 自定义 > MCP）。 */
+/** 本会话里这个工具是否存在(过了 profile / 预设工具面 / 宿主沙箱 / 计划模式 / isEnabledFor 各道闸;不管是否 deferred、是否已解锁)。
+ *  forsion_guide 按它决定说「你能做」还是「去哪做」,别让说明许诺一件这里根本没有的工具。 */
+export function toolAvailable(name: string, ctx: ToolContext): boolean {
+  return resolveTools(currentProfile(ctx), ctx).has(name);
+}
+
 export function getToolDefinitions(ctx: ToolContext): Tool[] {
   const hasSkills = !!(ctx.enabledSkillIds && ctx.enabledSkillIds.length);
   const tools = resolveTools(currentProfile(ctx), ctx);
@@ -290,7 +314,7 @@ export function getToolDefinitions(ctx: ToolContext): Tool[] {
   // MCP 按需加载不吃 deferBypass(见 isMcpDeferred):Muse / 自动化 run 里只有 MCP 待装时也要露出 load_tools。
   // 先把自定义工具的名字并进来再算:与下面 defs 的撞名判定同一份。
   const ownedNames = new Set<string>([...tools.keys(), ...(ctx.customTools?.keys() ?? [])]);
-  const mcpVisible = visibleMcpTools(ctx, ownedNames);
+  const mcpVisible = isMultiAccount() ? [] : visibleMcpTools(ctx, ownedNames); // 多账号模式没有 MCP
   // 按需加载得有装载口:严格名单 / 部署白名单没放 load_tools、或调用方不支持解锁时,MCP 照旧常驻 ——
   // 否则目录里有、定义没有、又装不上,这些 MCP 工具就凭空没了(Codex 评审 11-06)。listDeferredTools 同一判据。
   const deferMcp = !!ctx.unlockTools && tools.has('load_tools');
@@ -319,7 +343,8 @@ export function getToolDefinitions(ctx: ToolContext): Tool[] {
   const taken = new Set<string>(tools.keys());
   // 自定义/MCP 工具按 PRESET_TABLE.externalTools 在此再拒一次:主 loop 对 chat 本就不构造这两个 Map,
   // 这里让 getToolDefinitions/executeTool 自身也满足默认拒(内部调用方带 Map 也绕不过;creview 09-07 E8)。
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx);
+  // 多账号模式:自定义工具与 MCP 一律不给(tools/multiAccountTools.ts 的白名单只认审过的内置工具)。
+  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount();
   if (externalOk && ctx.customTools && ctx.customTools.size) {
     for (const t of ctx.customTools.values()) {
       if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
@@ -407,16 +432,63 @@ export function deferredUnlocksFromHistory(
 /** 工具事件上的来源(帮助改进 v2 遥测):MCP 按名字;插件 provider 的工具 → plugin;本 run 的自定义工具和认不出的也当 plugin
  *  (Extend 不发 plugin 的工具名,认不出来的名字宁可不发);其余是内置。 */
 export function toolSourceOf(name: string, ctx: ToolContext): 'builtin' | 'mcp' | 'plugin' {
-  if (name.startsWith('mcp__') || ctx.mcpTools?.has(name)) return 'mcp';
+  return toolOriginOf(name, ctx).source;
+}
+
+/** 工具事件上的来源字段(遥测 v3 契约 §19):builtin / mcp 只有 source;插件 provider 的工具再带 pluginId(注册它的插件 id)
+ *  与 pluginOfficial(plugins/bootstrap 的官方判定)。认不出主人的(本 run 的自定义工具、模型编的名字)只有 source:'plugin'。
+ *  id 原样交出:公开化(market-<UUID> → UUID、非官方不发)在 Extend。 */
+export type ToolOrigin =
+  | { source: 'builtin' | 'mcp' }
+  | { source: 'plugin'; pluginId?: string; pluginOfficial?: boolean };
+
+export function toolOriginOf(name: string, ctx: ToolContext): ToolOrigin {
+  if (name.startsWith('mcp__') || ctx.mcpTools?.has(name)) return { source: 'mcp' };
   const canonical = canonicalToolName(name);
   const origins = new Map<string, 'plugin' | 'core'>();
-  if (!resolveTools(currentProfile(ctx), ctx, origins).has(canonical) || origins.get(canonical) === 'plugin') return 'plugin';
+  const owners = new Map<string, ToolPluginOwner>();
+  if (!resolveTools(currentProfile(ctx), ctx, origins, owners).has(canonical)) return { source: 'plugin' };
+  if (origins.get(canonical) === 'plugin') return pluginOrigin(owners.get(canonical));
   // builtin 只认全局注册的核心 provider(引擎自己的代码);profile 注入的 app 工具等一律当 plugin
   const core = listToolProviders().some((p) => {
     if (p.origin === 'plugin') return false;
     try { const list = p.tools(); return Array.isArray(list) && list.some((t) => t?.name === canonical); } catch { return false; }
   });
-  return core ? 'builtin' : 'plugin';
+  return core ? { source: 'builtin' } : { source: 'plugin' };
+}
+
+const pluginOrigin = (o: ToolPluginOwner | undefined): ToolOrigin =>
+  o?.ownerPlugin ? { source: 'plugin', pluginId: o.ownerPlugin, pluginOfficial: o.official === true } : { source: 'plugin' };
+
+/** 已知是插件工具时补主人(给只拿得到 toolSourceOf 的调用方,如外接引擎的工具桥)。认不出 = {}。 */
+export function toolPluginOwnerOf(name: string, ctx: ToolContext): { pluginId?: string; pluginOfficial?: boolean } {
+  const owners = new Map<string, ToolPluginOwner>();
+  const canonical = canonicalToolName(name);
+  resolveTools(currentProfile(ctx), ctx, undefined, owners);
+  const o = owners.get(canonical);
+  return o?.ownerPlugin ? { pluginId: o.ownerPlugin, pluginOfficial: o.official === true } : {};
+}
+
+/** 这次调用打算写进去的字节数(大致):写文件的正文、改文件的新串。判磁盘上限用,不求精确。 */
+function incomingBytes(args: Record<string, any>): number {
+  let n = 0;
+  const add = (v: unknown): void => { if (typeof v === 'string') n += Buffer.byteLength(v); };
+  add(args.content);
+  add(args.new_string);
+  if (Array.isArray(args.edits)) for (const e of args.edits) add(e?.new_string);
+  return n;
+}
+
+/** Shared by interactive approval and dispatch (including arguments edited during approval). */
+export function macAppShellRoute(call: ToolCall, ctx: ToolContext, resolved?: Map<string, ToolDef>): string | undefined {
+  const name = canonicalToolName(call.function.name);
+  if (process.platform !== 'darwin' || ctx.execMode !== 'host' || (name !== 'run_bash' && name !== 'run_background')) return;
+  let command: unknown;
+  try { command = JSON.parse(call.function.arguments).command; } catch { return; }
+  if (typeof command !== 'string' || !shellActivatesMacApp(command)) return;
+  const tools = resolved ?? resolveTools(currentProfile(ctx), ctx);
+  const act = tools.get('act_ui');
+  if (tools.has(name) && act && isComputerUseTool(act)) return 'The shell command was not run. Use ensure_app, then act_ui or jev_ui on the named window. After an unconfirmed background click, inspect its screenshot and follow its recoveryHint once if the requested effect is missing. An explicit request to raise a window can also use foregroundRoot. Tangu coordinates foreground input with Mini and can return to the originating chat if the user stays in the target app. Run any unrelated CLI work separately.';
 }
 
 /** 执行一个工具调用。先查（按模式/profile 过滤的）内置，再查本 run 的自定义工具；未知工具返回 isError。 */
@@ -425,6 +497,8 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
   // Legacy/internal callers still receive the trusted policy before executing a covered tool.
   if (ctx.execMode === 'host' && !ctx.hostSandbox) ctx = { ...ctx, hostSandbox: resolveHostSandboxPolicy() };
   const name = canonicalToolName(call.function.name);
+  // 多账号模式:不在白名单里的名字执行时再拒一次(清单不是能力边界,模型可以凭名字硬调)。
+  if (isMultiAccount() && !MULTI_ACCOUNT_TOOL_ALLOWLIST.has(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is not available in this session; do not retry this name.`, isError: true };
   if (ctx.toolsStrict && !ctx.toolsList?.includes(name)) return { toolCallId: call.id, name, result: `Error: tool "${name}" is outside this session's allowed tool set.`, isError: true };
   // 子代理硬闸(共享执行层):管理面对 subAgentDepth≥1 缺省拒,**早于**任何审批闸门 ——
   // 别去问用户批不批一个本就不该存在的调用。resolveTools 那边已让它不可见,这里是「模型凭名字
@@ -459,34 +533,73 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     };
   }
 
-  const impl: ToolDef | undefined = resolveTools(currentProfile(ctx), ctx).get(name);
+  // 多账号模式:往账号文件夹里写东西的工具先看磁盘上限(services/accountStorage.ts);超了不执行,告诉模型怎么回事。
+  if (isMultiAccount() && MULTI_ACCOUNT_STORAGE_TOOLS.has(name)) {
+    const id = requireAccountId('executeTool storage');
+    try {
+      await assertAccountStorage(id, incomingBytes(args));
+    } catch (e) {
+      if (!(e instanceof StorageLimitError)) throw e;
+      return { toolCallId: call.id, name, result: `Error: ${e.message} Nothing was written. Tell the user; do not retry.`, isError: true };
+    }
+    markAccountUsageDirty(id);
+  }
+
+  const available = resolveTools(currentProfile(ctx), ctx);
+  const impl: ToolDef | undefined = available.get(name);
+  const redirect = macAppShellRoute(call, ctx, available);
+  if (redirect) return { toolCallId: call.id, name, isError: true, result: redirect };
   if (impl) {
+    const canonicalCall = name === call.function.name ? call : { ...call, function: { ...call.function, name } };
+    ctx = scopeAmadeusWork(canonicalCall, ctx);
+    const cutoverError = amadeusCutoverToolError(canonicalCall, ctx);
+    if (cutoverError) return { toolCallId: call.id, name, result: cutoverError, isError: true };
     const caps = mergeCapabilities(name, impl);
     const timed = withTimeoutSignal(ctx, caps.defaultTimeoutMs);
     const cleanup = timed.cleanup;
     // 客户端原生动作按工具收窄:没声明 clientCapability 的工具拿不到 requestClientAction,声明了的只能发自己的 ns
     // (否则任何插件工具都能直调它绕过中央闸)。⚠️ 这一行被 clientCapabilityGate.test.ts 的执行侧用例覆盖。
-    const scopedCtx = bindClientActionToTool(timed.scopedCtx, impl);
+    // 结构化来源(web_search / web_fetch):收集器每次调用一份、只挂给这两个内置工具 —— 并行搜索互不串,别的工具(含插件)看不到它。
+    let webSources: WebSource[] | undefined;
+    let credentialReadDenied = false;
+    let shellExitFailed = false;
+    const boundCtx = bindClientActionToTool({
+      ...timed.scopedCtx,
+      noteToolFailure: failure => {
+        if (failure.reason === 'shell_exit_failed') shellExitFailed = true;
+        else if (ctx.amadeusWorkAccess && ctx.amadeusWork && pathWithin(path.resolve(failure.path), ctx.amadeusWork.root)) {
+          credentialReadDenied = true;
+        }
+      },
+    }, impl);
+    const scopedCtx: ToolContext = WEB_SOURCE_TOOLS.has(name) ? { ...boundCtx, noteWebSources: (s) => { webSources = s; } } : boundCtx;
     // ⚠️「拍 pre-image → 执行 → 取写后指纹 / 撤销」必须整段在**同一把写锁**里(codex 2026-08-17 P1)。
     // 原来快照在锁外拍:两个子代理/会话同时写同一个文件时,双方都会在任一方进锁之前拍完快照 ——
     // 后写的那个拍到的是**前写者改动之前**的字节,回退它就把前者的改动一起抹掉。
     // 写锁可重入(见 writeLock.ts),所以工具自己内部那层 withWriteLock 变成直通,不会死锁。
     // 只有写类工具进锁:读类工具没必要排队(判据与 snapshotForCheckpoint 内的门禁同一份)。
-    const needsLock = ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
+    const changesWork = !!ctx.amadeusWorkAccess && (WRITE_TOOLS.has(name) || name === 'run_bash');
+    const needsLock = changesWork || ctx.execMode === 'host' && WRITE_TOOLS.has(name) && !!ctx.sessionId && !!ctx.runId;
     const inLock = <T,>(fn: () => Promise<T>): Promise<T> => (needsLock ? withWriteLock(fn) : fn());
     // 抛出路径已在锁内撤销过时置回 null,免得外层 catch 再撤一次(第二次撤会拿「已恢复」的现状
     // 当 pre-image 比对,把本该删掉的新建文件误判成用户改过)。
     let undoSnapshot: (() => Promise<void>) | null = null;
     try {
+      await prepareAmadeusTool(scopedCtx, canonicalCall, args);
       const text = await inLock(async () => {
         // 排队等写锁时也可能被停;尚未开始的工具不得在稍后拿锁时复活。
         scopedCtx.signal?.throwIfAborted();
+        // The copy has its own cloud baseline. A local rewind cannot undo a cloud write.
         // Checkpoint rollback currently writes in the engine process; restricted tools must stay inside the broker.
         const undo = isHostSandboxRestricted(ctx) ? null : await snapshotForCheckpoint(name, call, ctx);
         undoSnapshot = undo;
         try {
           scopedCtx.signal?.throwIfAborted();
-          const out = String(await impl.execute(args, scopedCtx));
+          const execute = async () => String(await impl.execute(args, scopedCtx));
+          const out = changesWork ? await ctx.amadeusWork!.track(execute,
+            name === 'run_bash' ? undefined : writeTargetsOf(canonicalCall).map(target => path.resolve(ctx.cwd || process.cwd(), target)),
+            result => !shellExitFailed && !result.startsWith('Error:'))
+            : await execute();
           if (undo && out.startsWith('Error')) await undo();
           else if (undo) await recordPostWrite(ctx.sessionId, ctx.runId!, writeTargetsAbs(call, ctx));
           return out;
@@ -498,15 +611,23 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
           throw err;
         }
       });
-      logAgentEdit(name, args, ctx, text);
+      if (!ctx.amadeusWorkAccess) logAgentEdit(name, args, ctx, text);
       // 内置工具**用返回串表达失败**(不抛),此前一律标 isError:false —— 于是真失败在 SSE/hooks/
       // 持久化里都是「成功」。与下面自定义工具分支(早就按 'Error:' 判)口径统一。
-      return { toolCallId: call.id, name, result: text, isError: text.startsWith('Error:') };
+      const isError = text.startsWith('Error:');
+      if (!isError && name === 'amadeus_write_note') ctx.amadeusWork?.noteSaved();
+      // 来源只随成功结果走(metadata 落库、发事件,不进模型那份文字)
+      return { toolCallId: call.id, name, result: text, isError, ...(credentialReadDenied
+        ? { metadata: { credentialReadDenied: true } }
+        : !isError && webSources?.length ? { metadata: { sources: webSources } } : {}) };
     } catch (e: any) {
       if (e instanceof DockerCleanupError) throw e;
       if (undoSnapshot) await (undoSnapshot as () => Promise<void>)();
       if (scopedCtx.signal?.aborted && !ctx.signal?.aborted) {
         return { toolCallId: call.id, name, result: `Error: tool timed out after ${caps.defaultTimeoutMs}ms. If you retry, narrow the operation (smaller file / shorter command) or split it into steps.`, isError: true };
+      }
+      if (isComputerUseTool(impl) && e?.code === 'computer_use_recovery_exhausted') {
+        return { toolCallId: call.id, name, result: `Error: ${e.message}`, isError: true, metadata: { computerUseRecoveryExhausted: true } };
       }
       return { toolCallId: call.id, name, result: `Error: ${e?.message || e}`, isError: true };
     } finally {
@@ -514,7 +635,7 @@ export async function executeTool(call: ToolCall, ctx: ToolContext): Promise<Too
     }
   }
 
-  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx); // 与 getToolDefinitions 同判
+  const externalOk = presetOf(ctx.preset).externalTools && !isHostSandboxRestricted(ctx) && !isMultiAccount(); // 与 getToolDefinitions 同判
   const custom = externalOk ? ctx.customTools?.get(name) : undefined;
   if (custom && usableToolDefinition(custom.definition, 'custom', custom.name)) {
     try {
@@ -597,3 +718,4 @@ registerToolProvider(museSpaceToolProvider); // 仅 Muse(周期与手聊,子代�
 registerToolProvider(readOnlyCodeProvider);
 
 registerToolProvider(readToolOutputProvider);
+registerToolProvider(museAutomationSuggestionsProvider); // 11-22 自动化首页的任务建议;仅 Muse run 且本机能跑自动化可见(append 末尾,保前缀缓存)

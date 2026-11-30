@@ -7,6 +7,7 @@ import type { LoadedCustomTool } from './customTools.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 import type { AppProfile } from '../seams/appProfile.js';
 import type { Preset } from '../core/presetTable.js';
+import type { WebSource } from '../contracts/clientTypes.js';
 
 export interface ToolContext {
   /** Internal read-only PTC bridge; policy checks remain in the agent loop. */
@@ -19,17 +20,38 @@ export interface ToolContext {
   userId: string;
   sessionId: string;
   appId: string;
+  /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
+  userTurnId?: string;
+  /** Revoked immediately on incoming user input, including during a running tool call. */
+  userTurnSignal?: AbortSignal;
+  /** Set on this call only after its mandatory interactive approval in the same turn. */
+  userConfirmedCall?: boolean;
   runId?: string;
   /** 客户端面标识(input.client,经 routes/runs 白名单:desktop|web|mobile|cli|tui/版本)。
    *  GUI 门禁工具(sketch)据此判定;TUI/通道/自动化/子代理 run 无 tag → 缺省即不可见(default-deny)。 */
   client?: string;
+  /** Set by the run ingress after checking the actual socket and remote provenance. */
+  localDesktopBrowser?: true;
   signal?: AbortSignal;
+  /** 长命令不挡插话(借鉴 dsh-superagent 方案第 5 条 A):前台 run_bash 跑着时用户插话 → 命令移交进后台进程表、工具立刻返回。
+   *  只有主循环、本机交互 run 的那次调用带它(agentLoop runApprovedCall 装配);子代理 / PTC / 远程 / 通道 / 无人值守一律没有。 */
+  steerHandoff?: {
+    /** 有用户插话还在排队、模型没读到,且还没有哪条命令因它移交过。 */
+    pending(): boolean;
+    /** 这条命令因眼下排着的插话移交了:同一批后面的命令不再因它们移交。 */
+    claim(): void;
+    /** 用户插话到达时回调;返回退订。 */
+    onSteer(cb: () => void): () => void;
+  };
   /** 本次 run 的自定义工具（HTTP/JS），按工具名索引。 */
   customTools?: Map<string, LoadedCustomTool>;
   /** 本次 run 的 MCP 工具快照(run 开始取一次、run 内冻结——prompt 缓存纪律)。 */
   mcpTools?: Map<string, LoadedMcpTool>;
   /** 本次 run 启用的技能 id（use_skill 的 allowlist）。 */
   enabledSkillIds?: string[];
+  /** 用户这一轮亲手点名的技能 id(桌面 /skill 选择器 → agentConfig.requestedSkillIds)。
+   *  frontmatter `disable-model-invocation: true` 的技能只有在这里才放行 use_skill;子代理不继承。 */
+  userInvokedSkillIds?: string[];
   /** 执行形态：'host'=本地直连真实 FS/shell（TUI），缺省/'sandbox'=云沙箱 + 云工作区。 */
   execMode?: 'sandbox' | 'host';
   /** OS restrictions for local model-driven execution; independent from tool approval. */
@@ -86,6 +108,8 @@ export interface ToolContext {
   dispatchTargets?: string[];
   /** 计划模式(类 Claude plan mode):只暴露只读工具 + exit_plan_mode;custom/MCP 工具一并隐藏。 */
   planMode?: boolean;
+  /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
+  noChildSessions?: boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */
@@ -101,6 +125,8 @@ export interface ToolContext {
   automationOrigin?: string;
   /** 内置工具黑白名单(config.toml tools_mode/tools_list):'deny'=名单内禁用,'allow'=仅名单内可用;
    *  缺省=不限制。只约束无门禁的内置工具,见 resolveTools。 */
+  /** Only registered core tools, even when a plugin claims the same name. */
+  coreToolsOnly?: boolean;
   toolsStrict?: boolean;
   toolsMode?: 'allow' | 'deny';
   toolsList?: string[];
@@ -112,6 +138,9 @@ export interface ToolContext {
   /** 分身的权限域(11-09,services/accessDomain.ts):有它 = 这次是某个本体的分身,工具面 / 文件读写根 / 委派 / 画像都按它收。
    *  agentLoop 解析身份后写进来,子代理随 parentCtx 继承;另有同一份在 run 的 ALS 里(currentStandIn)。 */
   standIn?: import('../seams/runContext.js').StandInDomain;
+  amadeusVault?: import('../core/amadeusVault.js').RunAmadeusVault;
+  amadeusWork?: import('../services/amadeusWorkingCopy.js').AmadeusWorkingCopy;
+  amadeusWorkAccess?: boolean;
   /** P1 · K2:这条 run 自己的来源(= remoteActivity.runCategory(input),只看引擎自写字段;loop 每 run 算一次,子代理随 parentCtx 继承)。
    *  后台进程据此打来源标签;中途被远端染色另由 effectiveRemote(ctx) 现判。 */
   runOrigin?: 'remote' | 'channel' | 'unattended' | 'local';
@@ -154,7 +183,9 @@ export interface ToolContext {
    * loop 会把这类图单独成条、用这句前言标成不可信,视觉转写也圈进围栏(services/toolImages.ts)。
    * ⚠️ 这类图只能进 user 角色消息,不标就等于把屏幕上的注入以用户权威送进上下文。
    */
-  collectImage?: (img: { url: string; name?: string; untrusted?: string }) => void;
+  // The built-in collectors return false when the round's image limit has been reached.
+  // Existing hosts can still use a callback that returns nothing.
+  collectImage?: (img: { url: string; name?: string; untrusted?: string }) => void | boolean;
   /**
    * 「在对话区展示文件」闸(display_file / generate_image / 表情包用):工具把要展示给**用户**的
    * 文件交给 loop,loop 即时 publish 'display_file' 事件(桌面端内联渲染、图片可点击放大),并在
@@ -210,6 +241,10 @@ export interface ToolContext {
    *    手机那边却可能在稍后照样执行(模型以为失败、实际做了)。
    */
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
+  /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
+   *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
+  noteWebSources?: (sources: WebSource[]) => void;
+  noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed' }) => void;
   /**
    * 当前 run 的在存工作消息数组冻结快照(self_brainstorm 用):返回主 loop workingMessages 的浅拷贝。
    * 分身补全的共享前缀**必须**取自这里而非 DB 重建——脚手架消息不落库、运行内折叠、pin 锚定都会让
@@ -281,12 +316,14 @@ export interface ToolCapabilities {
   concurrencyKey?: string;
   /** 默认超时；executeTool 会把它并入 ctx.signal。 */
   defaultTimeoutMs?: number;
-  /** 审批档：'command' = 与 run_bash 同档(readonly/auto-edit 下需批准）。缺省=只读语义、不触发审批。
+  /** 审批档：'edit' = 与 write_file 同档(只有 readonly 下需批准;auto-edit「替我批准」与完全通行直接做)。
+   *  给只改插件自己那份数据、参数里不带路径的写工具用(如 Showcase 存稿 / 出图);不认得它的旧引擎当缺省(不问)处理。
+   *  'command' = 与 run_bash 同档(readonly/auto-edit 下需批准）。缺省=只读语义、不触发审批。
    *  approvals.toolNeedsApproval 经 declaredApproval(name) 读此，插件工具无需核心硬编码工具名。
    *  'always' = 每次都问用户本人:任何档位(含完全通行与云端的空档)、任何执行形态(host / sandbox / 云端)都弹审批,
    *  不进「总允许」,custom 的 allow 规则与 PermissionRequest hook 的 allow 也不放行;没人能当场答的 run
    *  (自动化 / Muse / 远程污点)直接拒。给「花掉用户账号里的东西」这类动作用(approvals.gateToolCall)。 */
-  approval?: 'command' | 'always';
+  approval?: 'edit' | 'command' | 'always';
   /** 正向声明:允许作为自动化 tool_call 动作(不经 LLM 定参直执行)。缺省 false——
    *  插件工具不声明就不进动作目录(declaredAutomationSafe;内置另有 curated 白名单)。 */
   automationSafe?: boolean;

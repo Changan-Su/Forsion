@@ -13,19 +13,21 @@
  * 顺序照旧全局记住(右键卡头有「移到最上 / 最下 / 恢复默认」)。
  * 出现/收起仍是纯 CSS(容器查询 + 过渡,见 chat2.css `.t2-tsum`);窄了整栈收掉,后台进程退到输入框上方那一行。
  */
-import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDownToLine, ArrowUpToLine, CheckCircle2, ChevronRight, CircleStop, FileText, FolderOpen, Globe, GripVertical, LayoutGrid, MinusCircle, Pencil, Plus, RotateCcw, Search, StepForward, X, XCircle } from 'lucide-react'
+import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { AlertTriangle, ArrowDownToLine, ArrowUpToLine, CheckCircle2, ChevronRight, CirclePause, CircleStop, FileText, FolderOpen, Globe, GripVertical, LayoutGrid, MinusCircle, Pencil, Plus, RotateCcw, Search, StepForward, X, XCircle } from 'lucide-react'
 import { createDropIndicator, land, landWhenMoved } from '@lcl/engine'
-import { describeTool, toolVerb } from '../../components/ToolGroup'
+import { describeTool, toolVerb, usePluginToolName } from '../../components/ToolGroup'
+import { useToolLabelOf } from '../../amadeus/plugins/toolResultCards'
 import { ContextMenu, type CtxMenu } from '../../components/RightPanel'
 import { humanizeRunError, ReloginChip } from './EditorialMessage'
 import { registerMessages, useI18n } from '../../i18n'
 import type { DisplayFile, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { findLiveEdit } from '../../stores/deskPlan'
-import { hasFacts, summarizeTask } from './taskFacts'
+import { hasFacts, summarizeTask, type TaskSourceResult } from './taskFacts'
+import { enterCite, leaveCite, useCiteHover } from './citeHover'
 import { ChatWebLink } from '../../components/ChatWikiLink'
-import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs } from './summaryPrefs'
-import { fitCards, setUserOpen, stepOpen, syncOpen, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
+import { fullOrder, moveCard, orderCards, setCardOrder, useSummaryElevation, useSummaryPrefs, withHumanDeskSlot } from './summaryPrefs'
+import { deskPairTight, fitCards, setUserOpen, squeezedDeskCard, stepOpen, syncOpen, useDeskTouch, useSummaryOpen, type CardSig, type FitCard } from './summaryOpen'
 import { flipSiblings, watchStackMotion } from './summaryMotion'
 import { useSummaryCards, type SummaryCardEntry } from '../../amadeus/plugins/summaryCards'
 import { refreshProcesses, useProcessPolling, useSessionProcesses } from './processStore'
@@ -46,6 +48,7 @@ registerMessages({
   'tsum.state.attention': { zh: '等待你处理', en: 'Waiting for you' },
   'tsum.state.error': { zh: '已失败', en: 'Failed' },
   'tsum.state.stopped': { zh: '已停止', en: 'Stopped' },
+  'tsum.state.interrupted': { zh: '被打断', en: 'Interrupted' },
   'tsum.state.done': { zh: '已完成', en: 'Done' },
   'tsum.elapsed': { zh: '已运行 {t}', en: 'Running {t}' },
   'tsum.attention.approval': { zh: '需要批准：{name}', en: 'Approval needed: {name}' },
@@ -64,6 +67,7 @@ registerMessages({
   'tsum.bg.cap': { zh: '后台进程已满 {n} 个，新的会被拒绝', en: '{n} of {n} background processes running; new ones will be refused' },
   'tsum.openFile': { zh: '打开', en: 'Open' },
   'tsum.openWeb': { zh: '在浏览器中打开', en: 'Open in browser' },
+  'tsum.read': { zh: '读过', en: 'Read' },
   'tsum.editing': { zh: '正在编辑', en: 'Editing' },
   'tsum.editingTip': { zh: '在 Agent Desk 中查看', en: 'Show in Agent Desk' },
   'tsum.card.drag': { zh: '拖动调整顺序', en: 'Drag to reorder' },
@@ -82,9 +86,38 @@ const RAIL_WIDGETS_MAX = 3
 /** 来源图标按类别分:文件 / 目录 / 网页 / 搜索。 */
 const SRC_ICON = { file: FileText, dir: FolderOpen, web: Globe, search: Search } as const
 
+/** 「来源」卡里一条可点的网页行,带悬停联动:悬停这行 → 正文里出自它的链接垫底色;悬停正文编号 → 这行垫底色。 */
+function CiteRailLink({ hoverKey, href, title, sub, children }: { hoverKey: string; href: string; title: string; sub?: boolean; children: React.ReactNode }) {
+  const hot = useCiteHover((s) => s.key === hoverKey)
+  return (
+    <ChatWebLink className={`t2-tsum-row act${sub ? ' t2-tsum-sub' : ''}`} href={href} quote="" title={title}
+      data-cite-hot={hot || undefined} onMouseEnter={() => enterCite(hoverKey, 'rail')} onMouseLeave={() => leaveCite(hoverKey)}>
+      {children}
+    </ChatWebLink>
+  )
+}
+
+/** 搜索词下面的一条结果:编号(正文引用过才有)· 站点 · 标题,后来又读过的标「读过」。 */
+function SourceResultRow({ r }: { r: TaskSourceResult }) {
+  const { t } = useI18n()
+  return (
+    <CiteRailLink hoverKey={r.hoverKey} href={r.url} title={`${t('tsum.openWeb')}:${r.url}`} sub>
+      {r.n != null ? <span className="t2-tsum-n">{r.n}</span> : <Globe size={14} />}
+      <span className="t2-tsum-row-tx">{r.label}</span>
+      {r.read && <span className="t2-tsum-hits">{t('tsum.read')}</span>}
+    </CiteRailLink>
+  )
+}
+
 /** 栈里的卡片(含 Desk)向栈要的两样:拖动块按下、卡头右键菜单。 */
 interface RailApi { grip(id: string, e: React.PointerEvent): void; menu(id: string, e: React.MouseEvent): void }
 const RailCtx = createContext<RailApi | null>(null)
+/** 两张 Desk 卡一起开着放不下时被收成卡头的那张('desk' / 'humandesk' / null),见 summaryOpen.squeezedDeskCard。 */
+export const DeskSqueezeContext = createContext<string | null>(null)
+/** 两张 Desk 卡(Human Desk、Agent Desk):卡片自己管开合,栈只量高度、判两张一起开放不放得下。 */
+const isDeskCard = (id: string): boolean => id === 'desk' || id === 'humandesk'
+/** 收着、还没开过的 Desk 卡正文按这么高估(Agent Desk 卡展开固定 380 + 上边距;Human Desk 卡多一行「你在第几节」)。 */
+const DESK_BODY_GUESS = 400
 
 /** 一张卡:原生 <details>(折叠语义、键盘可达、读屏全白拿)。点卡头折叠;卡头里的按钮自己拦住事件,不顺带折叠。
  *  卡头(10-29 用户定):标题 → 紧挨着的折叠箭头;动作 + 计数收在卡头末尾的 .t2-card-end(只有它带 margin-left:auto ——
@@ -298,7 +331,7 @@ function RailWidgetCard({ id, open, onToggle, bodyCap, squeezed }: { id: string;
   )
 }
 
-export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
+export function TaskSummary({ sessionId, desk, humanDesk, messages, running, cwd, hostCwd, onJumpToAttention, onShowEditing, onOpenFile, extraRoots = [], lockedRoots = [], onAddRoot, onRemoveRoot, modelId, teamStatus, onRetry, onContinue }: {
   /** 失败卡的「重试」(同 /retry);只读视图不传。 */
   onRetry?: () => void
   /** 失败卡的「继续生成」(store.continueRun);这一轮有产出才传,传了「重试」就改叫「重新生成」退居次位。 */
@@ -307,6 +340,8 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
   sessionId?: string | null
   /** Agent Desk 卡(DeskCard);栈里的一张,和别的卡一起排序。 */
   desk?: React.ReactNode
+  /** Human Desk 卡(HumanDeskCard);缺省排在 Agent Desk 卡上面。 */
+  humanDesk?: React.ReactNode
   teamStatus?: React.ReactNode
   messages: UiMessage[]
   running: boolean
@@ -329,7 +364,9 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
   onAddRoot?: () => void
   onRemoveRoot?: (path: string) => void
 }) {
-  const { t } = useI18n()
+  const { t, locale } = useI18n()
+  const toolOwnerName = usePluginToolName()
+  const toolLabelFor = useToolLabelOf(locale)
   const f0 = useMemo(() => summarizeTask(messages, running, hostCwd), [messages, running, hostCwd])
   // 「改动」卡(方案 C):引擎给得出真改动时,写盘工具改的文件归它(带增减、能撤销),「产物」只留展示出来的文件和图
   const changes = useChangesCard(sessionId)
@@ -366,10 +403,12 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
 
   const elapsed = running && f.startedAt ? now - f.startedAt : 0
   const done = f.todos.filter((x) => x.status === 'completed').length
-  const act = f.action ? describeTool(f.action) : null
+  // 「正在做」那一行跟过程行同一套写法:插件给了整句就用整句(earlier 取它所在那条回答里更早的调用)
+  const act = f.action ? describeTool(f.action, toolOwnerName, (ev) => toolLabelFor(ev, 'running', messages.find((m) => m.toolEvents?.some((x) => x.id === ev.id))?.toolEvents)) : null
   const StateIcon = f.state === 'attention' ? AlertTriangle
     : f.state === 'error' ? XCircle
     : f.state === 'stopped' ? CircleStop
+    : f.state === 'interrupted' ? CirclePause
     : f.state === 'running' ? null
     : CheckCircle2
   // 助手一句都没回过的会话不报「已完成」:空会话是 idle、只有用户消息的是 done,原先都显示「已完成」(W-03 / Codex r3a-3)
@@ -383,7 +422,9 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
   if (sessionId && procs.length) sigs.push({ id: 'bg', count: procs.length, live: runningProcs > 0, dflt: runningProcs > 0 })
   if (sessionId && changes.show) sigs.push({ id: 'changes', count: changes.files.length, dflt: true })
   if (f.outputs.length > 0) sigs.push({ id: 'outputs', count: f.outputs.length, dflt: true })
-  if (f.sources.length > 0) sigs.push({ id: 'sources', count: f.sources.length, dflt: false })
+  // 卡上的数字把搜索词下面挂的结果也算进去(搜索来源编号)
+  const sourceRows = f.sources.reduce((n, sc) => n + 1 + (sc.results?.length ?? 0), 0)
+  if (f.sources.length > 0) sigs.push({ id: 'sources', count: sourceRows, dflt: false })
   // 只数用户自己加的:笔记库根是系统并进来的(异步加载完才到),不算「来了新东西」
   if (cwd) sigs.push({ id: 'scope', count: 1 + extraRoots.filter((r) => !lockedRoots.includes(r)).length, dflt: false })
   if (sessionId) for (const p of plugins) if (!pluginState[p.key]?.hidden) sigs.push({ id: p.key, count: pluginState[p.key]?.count ?? 0, dflt: !p.defaultCollapsed })
@@ -397,7 +438,8 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
   const [hoverAt, setHover] = useState<{ k: string; id: string } | null>(null)
   const hover = hoverAt?.k === sessKey ? hoverAt.id : null
   const shownOpen = useRef<Record<string, boolean>>({})
-  const [fit, setFit] = useState<{ squeezed: string[]; cap: Record<string, number> }>({ squeezed: [], cap: {} })
+  const [fit, setFit] = useState<{ squeezed: string[]; cap: Record<string, number>; pairTight?: boolean }>({ squeezed: [], cap: {} })
+  const deskTouched = useDeskTouch((st) => st.by[sessKey])
   const isOpen = (id: string, dflt: boolean): boolean =>
     sess.user[id] ?? ((hover === id && !!shownOpen.current[id]) || ((sess.auto[id] ?? dflt) && !fit.squeezed.includes(id)))
   const toggle = (id: string) => (o: boolean) => setUserOpen(sessKey, id, o)
@@ -416,7 +458,7 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
       >
         {teamStatus}
         {elapsed >= 30_000 && <div className="t2-tsum-sub">{t('tsum.elapsed', { t: fmtDur(elapsed) })}</div>}
-        {act && <div className="t2-tsum-sub" title={act.target}>{toolVerb(act, f.action!, t)} {act.target}</div>}
+        {act && <div className="t2-tsum-sub" title={act.sentence ? toolVerb(act, f.action!, t) : act.target}>{toolVerb(act, f.action!, t)}{act.sentence ? null : ` ${act.target}`}</div>}
         {editing && onShowEditing && (
           <button className="t2-tsum-edit" title={`${t('tsum.editingTip')}:${editing.path}`} onClick={() => onShowEditing(editing.path)}>
             <Pencil size={11} />
@@ -490,26 +532,35 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
 
   if (f.sources.length > 0) {
     cards.sources = (
-      <SummaryCard key="sources" id="sources" bodyCap={fit.cap.sources} squeezed={fit.squeezed.includes('sources')} open={isOpen('sources', false)} onToggle={toggle('sources')} head={<span>{t('tsum.sources')}</span>} count={f.sources.length}>
+      <SummaryCard key="sources" id="sources" bodyCap={fit.cap.sources} squeezed={fit.squeezed.includes('sources')} open={isOpen('sources', false)} onToggle={toggle('sources')} head={<span>{t('tsum.sources')}</span>} count={sourceRows}>
         {f.sources.map((sc) => {
           const Icon = SRC_ICON[sc.kind]
           const key = `${sc.kind}:${sc.id}`
           const body = (
             <>
-              <Icon size={14} /><span className="t2-tsum-row-tx">{sc.label}</span>
+              {sc.n != null ? <span className="t2-tsum-n">{sc.n}</span> : <Icon size={14} />}<span className="t2-tsum-row-tx">{sc.label}</span>
               {sc.hits > 1 && <span className="t2-tsum-hits">×{sc.hits}</span>}
             </>
           )
+          // 搜索词下面挂这次搜到的结果,编号与正文一致(citeSources);读过的那页并在结果这一行
+          if (sc.kind === 'search' && sc.results?.length) {
+            return (
+              <Fragment key={key}>
+                <div className="t2-tsum-row" title={sc.id}>{body}</div>
+                {sc.results.map((r) => <SourceResultRow key={r.key} r={r} />)}
+              </Fragment>
+            )
+          }
           // 网页来源与聊天正文里的网页引用**同一条路**:「应用内链接」开关勾着且 Desk 能显示就在 Desk 里开,
           // 否则退回原出口(主区标签 / 系统浏览器,按同一个开关;缺省交给系统浏览器)。
           // ⚠️ 早先这里是 `<a target="_blank">` 直接交给主进程转外链 —— 于是同一张卡里文件来源进
           //    Desk、网页来源开新标签,用户实报「有时候 Desk 有时候新标签」。别改回去。
           // quote 给空串:来源行的标签是**主机名 + ×N 命中数**,拿它当引语搜索纯属噪音。
           if (sc.kind === 'web') {
-            return (
-              <ChatWebLink key={key} className="t2-tsum-row act" href={sc.id} quote=""
+            return sc.hoverKey
+              ? <CiteRailLink key={key} hoverKey={sc.hoverKey} href={sc.id} title={`${t('tsum.openWeb')}:${sc.id}`}>{body}</CiteRailLink>
+              : <ChatWebLink key={key} className="t2-tsum-row act" href={sc.id} quote=""
                 title={`${t('tsum.openWeb')}:${sc.id}`}>{body}</ChatWebLink>
-            )
           }
           // 目录/搜索没有「打开」的对应物,保持纯展示。
           if (sc.kind !== 'file' || !onOpenFile) return <div key={key} className="t2-tsum-row" title={sc.id}>{body}</div>
@@ -561,15 +612,16 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
     const k = `widget:${ref.id}`
     cards[k] = <RailWidgetCard key={k} id={ref.id} open={isOpen(k, true)} onToggle={toggle(k)} bodyCap={fit.cap[k]} squeezed={fit.squeezed.includes(k)} />
   }
+  if (humanDesk) cards.humandesk = humanDesk
   if (desk) cards.desk = desk
 
   const widgetKeys = railWidgets.map((w) => `widget:${w.ref.id}`)
-  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'desk']
+  const defaults = [...BUILTIN, ...(sessionId ? plugins.map((p) => p.key) : []), ...widgetKeys, 'humandesk', 'desk']
   // 小组件之间的先后只认板上的顺序(拖动写回板),和别的卡的相对位置照旧记在本机
   let wi = 0
-  const ordered = orderCards(Object.keys(cards), defaults, prefs.order).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))
+  const ordered = orderCards(Object.keys(cards), defaults, withHumanDeskSlot(prefs.order)).map((k) => (k.startsWith('widget:') ? widgetKeys[wi++] : k))
   // .show = 有 Desk 之外的卡在场(藏起来的插件卡不算);Desk 自己在不在场由 CSS 的 :has(.agent-desk-card:not(.gone)) 判
-  const show = ordered.some((k) => k !== 'desk' && !pluginState[k]?.hidden)
+  const show = ordered.some((k) => !isDeskCard(k) && !pluginState[k]?.hidden)
 
   const stackRef = useRef<HTMLElement>(null)
   const elevation = useSummaryElevation((st) => st.elevation)
@@ -632,13 +684,21 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
       let extra = 0
       if (body && getComputedStyle(body).display !== 'none') {
         const mt = mts[id] = px(getComputedStyle(body).marginTop)
-        if (el.open) bodyH.current[id] = extra = mt + (id === 'desk' ? body.offsetHeight : Math.min(body.scrollHeight, BODY_MAX))
-        else extra = bodyH.current[id] ?? mt + Math.min(BODY_MAX, body.childElementCount * 30)
-      }
-      const want = id === 'desk' ? el.open : (s.user[id] ?? ((hv === id && el.open) || (s.auto[id] ?? el.open)))
-      list.push({ id, open: want, squeezable: id !== 'progress' && id !== 'desk' && s.user[id] === undefined && hv !== id, last: s.last[id] ?? 0, head: headH, body: extra })
+        if (el.open) bodyH.current[id] = extra = mt + (isDeskCard(id) ? body.offsetHeight : Math.min(body.scrollHeight, BODY_MAX))
+        else extra = bodyH.current[id] ?? mt + (isDeskCard(id) ? DESK_BODY_GUESS : Math.min(BODY_MAX, body.childElementCount * 30))
+      } else if (isDeskCard(id)) extra = bodyH.current[id] ?? DESK_BODY_GUESS
+      // Desk 卡:想不想开看卡片自己报的 data-want(被两卡互斥收起时 DOM 是收着的,不能拿它当「不想开」,否则来回翻)
+      const want = isDeskCard(id) ? el.dataset.want === '1' : (s.user[id] ?? ((hv === id && el.open) || (s.auto[id] ?? el.open)))
+      list.push({ id, open: want, squeezable: id !== 'progress' && !isDeskCard(id) && s.user[id] === undefined && hv !== id, last: s.last[id] ?? 0, head: headH, body: extra })
     }
-    const next = fitCards(list, avail, px(scs.rowGap), cur.squeezed)
+    const gap = px(scs.rowGap)
+    // 两张 Desk 卡都想开:先照旧收别的卡;还放不下 → 收掉没碰过的那张 Desk 卡(squeezedDeskCard),别的卡按腾出来的地方再排一次
+    const fitted = fitCards(list, avail, gap, cur.squeezed)
+    const desks = list.filter((c) => isDeskCard(c.id) && c.open)
+    const rest = list.reduce((t, c) => t + c.head + (!isDeskCard(c.id) && c.open && !fitted.squeezed.includes(c.id) ? c.body : 0), 0) + gap * Math.max(0, list.length - 1)
+    const pairTight = desks.length === 2 && deskPairTight(rest, desks[0].body + desks[1].body, avail, !!cur.pairTight)
+    const shut = squeezedDeskCard(pairTight, useDeskTouch.getState().by[sessKey])
+    const next = { ...(shut ? fitCards(list.map((c) => (c.id === shut ? { ...c, open: false } : c)), avail, gap, cur.squeezed) : fitted), ...(pairTight ? { pairTight: true } : {}) }
     for (const id in next.cap) next.cap[id] -= mts[id] ?? 0 // fitCards 按「开着多出来的高度」(含正文上边距)算,封顶写在正文自己的 max-height 上
     if (JSON.stringify(next) !== JSON.stringify(cur)) setFit(next)
   }
@@ -670,7 +730,7 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
   const railScopeRef = useRef<Record<string, 'all' | undefined>>({})
   railScopeRef.current = Object.fromEntries(railWidgets.map((w) => [`widget:${w.ref.id}`, w.ref.scope]))
   const api = useMemo<RailApi>(() => {
-    const seq = (): string[] => fullOrder(defaultsRef.current, useSummaryPrefs.getState().order)
+    const seq = (): string[] => fullOrder(defaultsRef.current, withHumanDeskSlot(useSummaryPrefs.getState().order))
     return {
       grip: (id, e) => {
         dragOff.current?.()
@@ -710,8 +770,10 @@ export function TaskSummary({ sessionId, desk, messages, running, cwd, hostCwd, 
       <aside ref={stackRef} className={`t2-tsum${show ? ' show' : ''}`}
         onPointerOver={(e) => { const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card ?? null; if (id !== hover) setHover(id ? { k: sessKey, id } : null) }}
         onPointerLeave={() => setHover(null)}
-        data-elev={elevation} data-still={still || undefined} aria-hidden={!show && !desk} aria-busy={f.state === 'running'} aria-label={t('tsum.title')}>
-        {ordered.map((k) => cards[k])}
+        data-elev={elevation} data-still={still || undefined} aria-hidden={!show && !desk && !humanDesk} aria-busy={f.state === 'running'} aria-label={t('tsum.title')}>
+        <DeskSqueezeContext.Provider value={squeezedDeskCard(!!fit.pairTight, deskTouched)}>
+          {ordered.map((k) => cards[k])}
+        </DeskSqueezeContext.Provider>
       </aside>
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} autoFocus />}
     </RailCtx.Provider>

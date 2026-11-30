@@ -11,10 +11,11 @@ import { voiceInputPlugin } from './dictation/voiceInputPlugin'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { useQuickFind } from './quickFind'
-import { addCommand, removeCommand } from '@lcl/engine'
-import { pluginDisplayName } from '@amadeus/plugins/display'
-import { currentLocale, translate } from './i18n'
+import { addCommand } from '@lcl/engine'
+import { translate } from './i18n'
+import { installPluginCommandBridge } from './pluginCommandBridge'
 import { followMainWindowSpaceHealth, pluginProblemsForAgent, pluginReportForAgent } from './pluginSpaceHealth'
+import { followHostDenials } from '@amadeus/plugins/hostDenials'
 import { windowKind } from './windowKind'
 import { openSearchView } from './amadeusCommands'
 import { syncPluginViews } from './pluginViews'
@@ -65,6 +66,7 @@ export function installAmadeusPlugins(): void {
   // 发方广播 extensions-changed(announceExtensionsChanged),这里各窗自己对账。
   window.tangu?.onMainAction?.((action, payload) => { if (action === 'extensions-changed') applyExtensionsChanged(payload) })
   if (windowKind() !== 'main') followMainWindowSpaceHealth() // Space 出没出现以主窗为准;必须早于本窗第一遍配方装载
+  followHostDenials({ owner: windowKind() === 'main' }) // 插件请求被宿主拒掉的记录:谁的窗口撞上的都记进同一份,设置浮窗里的插件详情也看得到(hostDenials.ts)
   // agent 面的只读命令:本窗宿主此刻对插件的记录(在不在跑 / 为什么没在跑 / 注册了哪些视图 / 哪个随包 Space 没出现及原因)。
   // 在它之前这些只进渲染端控制台,agent 只能请用户去翻。人从命令面板点它 = 打开插件设置页(同一份信息在卡片上)。
   // ⚠️ description 引擎截在 300 字符,回执截在 200:别往里加长文。
@@ -76,7 +78,7 @@ export function installAmadeusPlugins(): void {
     invoke: {
       description:
         "Read-only: what this window's plugin host recorded about installed plugins — running or not and why, the views each registered, "
-        + 'and bundled Spaces that are hidden with the reason. Call it first when a plugin, its Space or its view is missing, before asking the user for logs.',
+        + 'bundled Spaces that are hidden with the reason, and calls the host refused. Call it first when a plugin, its Space or its view is missing, before asking the user for logs.',
       params: { type: 'object', properties: { id: { type: 'string', description: 'Plugin id from its manifest.json (its name or install folder name usually resolves too). Omit to get whatever is wrong right now.' } } },
       run: (a) => pluginReportForAgent(typeof a.id === 'string' ? a.id.trim() : ''),
       state: pluginProblemsForAgent,
@@ -104,29 +106,8 @@ export function installAmadeusPlugins(): void {
     }
   })
 
-  // 插件 commands → engine 命令面板(**全局可见**,2026-07-18 放开——插件视图可装进任意 Space,
-  // 「打开视图」类命令必须随处可用;量小,整批撤了重加即可。id 前缀 amadeus: 保持稳定,快捷键绑定不破)。
-  let bridged: string[] = []
-  const sync = (): void => {
-    for (const id of bridged) removeCommand(id)
-    bridged = []
-    const { plugins, commands } = usePluginStore.getState()
-    for (const o of commands) {
-      const id = `amadeus:${o.pluginId}:${o.item.id}`
-      bridged.push(id)
-      // 外置插件没有 ribbon 图标、手机上也没有命令区可钉 → 声明 moreGroup,手机「⋯」按插件分节直接列出
-      // (节标题 = 插件展示名,渲染期按当前语言求值)。内置插件(callout / 字数)的命令各有入口,不进「⋯」。
-      const owner = plugins.find((p) => p.id === o.pluginId)
-      const moreGroup = owner && !owner.builtin
-        ? { id: `amadeus:${o.pluginId}`, title: () => pluginDisplayName(owner, currentLocale()) }
-        : undefined
-      // ⚠️ 这里是**逐字段重建**,不是透传 —— 给 CommandContribution 加字段必须同步加到这一行,
-      //    否则插件声明了也永远到不了命令表(2026-09-04 加 invoke 时踩点)。
-      addCommand({ id, title: o.item.title, keywords: o.item.keywords, run: o.item.run, invoke: o.item.invoke, checked: o.item.checked, ...(moreGroup ? { moreGroup } : {}) })
-    }
-  }
-  sync()
-  usePluginStore.subscribe((s, p) => { if (s.commands !== p.commands || s.plugins !== p.plugins) sync() })
+  // 插件 commands → engine 命令面板(全局可见;id 前缀 amadeus:)+ 插件默认键的生效判定。差量同步,见 pluginCommandBridge.ts。
+  installPluginCommandBridge()
 
   // 插件 API 的两个 palette 动作 → 桌面等价物(快切浮层 / 左栏搜索 tab)。
   useUiStore.subscribe((s, p) => {
@@ -189,7 +170,7 @@ export function ensureAmadeusReady(opts?: { attachOnly?: boolean }): void {
   amadeusBooted = true
   installAmadeusPlugins()
   attachToActiveVault = opts?.attachOnly === true
-  trackRestore(usePageStore.getState().restoreVault(opts))
+  if (usePageStore.getState().vaultRoot == null) trackRestore(usePageStore.getState().restoreVault(opts))
   // 云端冷启动断网(GET /vaults、/tree 失败)时库没装上:网络回来自己重开,不用重启 app。
   // 不只靠 online —— 「请求失败但系统仍算在线」时它不会来,所以再进笔记(任一处调 ensureAmadeusReady)、
   // 回到前台也各重试一次。只在上一次 restoreVault 抛错、且至今没有库时才动,装上了的库绝不重开(会顶掉正在看的笔记)。

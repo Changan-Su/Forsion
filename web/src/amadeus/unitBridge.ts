@@ -21,10 +21,11 @@
  */
 import { unifiedPaths } from '@/amadeus/unified/lifecycle'
 import { IPC } from '@amadeus-shared/ipc'
-import type { AmadeusApi } from '@amadeus-shared/ipc'
+import type { AmadeusApi, VaultInfo } from '@amadeus-shared/ipc'
 import { setAssetUrlBuilder } from '@amadeus-shared/assets'
 import { LOCAL_ONLY_CODE, localOnlyMessage } from '@/services/localOnly'
 import { translate } from '@/i18n'
+import { unitAuthHeader } from '@/services/unitToken'
 import '@/amadeus/lib/bridgeMessages' // amxbridge.* 文案(G2-14)
 
 export interface UnitBridgeCfg {
@@ -33,6 +34,7 @@ export interface UnitBridgeCfg {
   /** Published websites keep each visitor's plugin state in their own browser tab. */
   browserStorage?: string
   pluginData?: { read(id: string): Promise<string | null>; write(id: string, data: string): Promise<void> }
+  /** 本页令牌;占位值 / 空串不会被当令牌发出(services/unitToken)。 */
   getToken(): string
   /** 401(配对被回收):由 unitShim 清掉本地令牌并重进配对流。 */
   onAuthError(): void
@@ -41,6 +43,7 @@ export interface UnitBridgeCfg {
 export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<AmadeusApi> {
   let lastLoadedPage: string | null = null
   let assetToken = ''
+  let strictRoot: string | null = null
   /** 本桥身份:随每次 RPC 发出(body.client),B 侧把它标进对应事件的 origin。
    *  ⚠️ T1 是明文 http://<LAN IP>(非安全上下文),crypto.randomUUID 在那里**不存在**——
    *  直接调会在挂桥前抛掉整页(getRandomValues 不限安全上下文,用它兜底)。 */
@@ -86,7 +89,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
       // body 原样过 —— 走头的话隧道页事件 origin 恒 null,自己的回声全被当外部改动回灌。
       res = await fetch(new URL('vault/rpc', cfg.base), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.getToken()}` },
+        headers: { 'Content-Type': 'application/json', ...unitAuthHeader(cfg.getToken()) },
         body: JSON.stringify({ ch, args: args.map(enc), client: clientId }),
         signal: ctrl.signal,
       })
@@ -122,7 +125,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     try {
       const r = await fetch(new URL('vault/asset-token', cfg.base), {
         method: 'POST',
-        headers: { Authorization: `Bearer ${cfg.getToken()}` },
+        headers: { ...unitAuthHeader(cfg.getToken()) },
         signal: ctrl.signal,
       })
       const j = (await r.json()) as { token?: string; ttlSec?: number }
@@ -204,7 +207,11 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
 
   return {
     openVault: async () => null, // 换库是 B 自己的事,远程页不弹对方的目录选择框
-    restoreVault: () => rpc(IPC.restoreVault),
+    restoreVault: async () => {
+      const info = await rpc<VaultInfo | null>(IPC.restoreVault)
+      strictRoot = info?.strictExistingWrites ? info.root : null
+      return info
+    },
     listPages: () => rpc(IPC.listPages),
     listFiles: () => rpc(IPC.listFiles),
     loadPage: async (pagePath) => {
@@ -266,7 +273,7 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     scaffoldSamplePlugin: notSupported(() => translate('amxbridge.op.scaffoldSamplePlugin')),
     uninstallPlugin: notSupported(() => translate('amxbridge.op.uninstallPlugin')),
     revealInFileManager: notSupported(() => translate('amxbridge.op.reveal')),
-    hostCaps: { revealInFileManager: false }, // 远端设备的文件管理器够不着:入口不渲染(G2-13)
+    hostCaps: { revealInFileManager: false, get batchReplace() { return strictRoot !== null } }, // 远端设备的文件管理器够不着:入口不渲染(G2-13)
     readDatabase: (pagePath, ref) => rpc(IPC.dbRead, [pagePath, ref]),
     writeDatabase: (dbPath, data) => rpc(IPC.dbWrite, [dbPath, data]),
     writeDatabaseCas: (dbPath, data, baseVersion) => rpc(IPC.dbWriteCas, [dbPath, data, baseVersion]),
@@ -274,10 +281,15 @@ export async function createUnitAmadeusBridge(cfg: UnitBridgeCfg): Promise<Amade
     writeDrawing: (drawingPath, source, base) => rpc(IPC.drawingWrite, [drawingPath, source, base]),
     readTextFile: (filePath) => rpc(IPC.readTextFile, [filePath]),
     // opts 原样转给本机宿主:base(CAS,G1-01)由桌面主进程比对,冲突结果 { ok:false, current } 原样回来。
-    writeTextFile: (filePath, text, opts) => rpc(IPC.writeTextFile, opts ? [filePath, text, opts] : [filePath, text]),
+    writeTextFile: (filePath, text, opts) => {
+      if (opts?.strictExisting && (!strictRoot || opts.expectedRoot !== strictRoot)) {
+        return Promise.reject(new Error('Unit has not confirmed support for a guarded write to this vault'))
+      }
+      return rpc(IPC.writeTextFile, opts ? [filePath, text, opts] : [filePath, text])
+    },
     listPageProps: (folder) => rpc(IPC.listPageProps, [folder]),
-    setPageFrontmatter: (pagePath, patch) => rpc(IPC.setPageFrontmatter, [pagePath, patch]),
-    renamePageFile: (oldPath, newBaseName) => rpc(IPC.renamePageFile, [oldPath, newBaseName]),
+    setPageFrontmatter: (pagePath, patch, strict) => rpc(IPC.setPageFrontmatter, strict ? [pagePath, patch, strict] : [pagePath, patch]),
+    renamePageFile: (oldPath, newBaseName, rememberOpened) => rpc(IPC.renamePageFile, [oldPath, newBaseName, rememberOpened]),
     renameDbFile: (oldPath, newBaseName) => rpc(IPC.renameDbFile, [oldPath, newBaseName]),
   }
 }

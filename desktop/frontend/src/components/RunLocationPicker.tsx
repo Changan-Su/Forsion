@@ -12,7 +12,8 @@
  * 视觉语汇整段派生项目药丸(.composer-chip.project-pill,同一门「无轮廓中性 pill」)。
  */
 import React, { useEffect, useRef, useState } from 'react'
-import { Check, ChevronDown, Cloud, Laptop, LogIn, Monitor, Server, Settings2 } from 'lucide-react'
+import { useCapsuleDroplet } from '../views/chat2/useCapsuleDroplet'
+import { Check, ChevronDown, Cloud, Laptop, LogIn, Monitor, Server, Settings2, Smartphone } from 'lucide-react'
 import { useEdgeNudge } from '@lcl/engine'
 import { registerMessages, useI18n } from '../i18n'
 import { engineFetch, homeKind, nameOfRef, remoteAccessFetch, targetForRef, useEngineFocus, useRemoteCapability } from '../services/engine/targets'
@@ -23,7 +24,7 @@ import { capsSaysReady, isTrustReason, type DeviceStatus, type RefusalDetail, ty
 import { runOn, type PhoneIssue } from '../services/runOnDevice'
 import { rosterAvailable, runLocationsAvailable } from '../features/runtime'
 import { useApp } from '../stores/appStore'
-import { statusOfUnit, unitById, useDeviceSessions } from '../stores/deviceSessionsStore'
+import { isPhoneDeviceRef, phoneDeviceName, statusOfUnit, unitById, useDeviceSessions, usePhoneOffered } from '../stores/deviceSessionsStore'
 import { setDraftLocation, useRunLocation } from '../stores/runLocationStore'
 import { clampText, deviceStatusText, useDeviceSessionsLive } from '../views/chat2/DeviceSessionSections'
 import type { UnitInfo } from '../types'
@@ -87,8 +88,10 @@ export function runRowNotice(t: T, name: string, d: { status: DeviceStatus; refu
  *  要不要出现那一栏;Work 模式那一栏本来就在,药丸自己判要不要画(桌面恒画)。 */
 export function useRunPickerVisible(): boolean {
   const units = useDeviceSessions((s) => s.units)
+  // 安卓 App 带了本机引擎:就算名下没有电脑,「这台手机」也是一个选项
+  const phone = usePhoneOffered()
   useRemoteCapability((s) => s.epoch)
-  return runLocationsAvailable() && !!units?.length
+  return runLocationsAvailable() && (!!units?.length || phone)
 }
 
 const isDesktop = (): boolean => currentPlatform() === 'desktop'
@@ -127,12 +130,15 @@ export function RunLocationPicker(): React.ReactElement | null {
   }
   const closeRef = useRef(closeMenu)
   closeRef.current = closeMenu
+  // 下拉从芯片里流出来(11-16 Chat Box 水滴方案):点空白 / Esc / 再点芯片 = 倒放,点了一行照旧直接收
+  const flow = useCapsuleDroplet<'menu'>(open ? 'menu' : null, (k) => { if (k) setOpen(true); else closeRef.current() },
+    () => ({ wrap: ref.current, pill: ref.current?.querySelector<HTMLElement>(':scope > .project-pill') ?? null, panel: menuRef.current }))
   useEffect(() => {
     if (!open) return
-    const away = (e: MouseEvent): void => { if (ref.current && !ref.current.contains(e.target as Node)) closeRef.current() }
+    const away = (e: MouseEvent): void => { if (ref.current && !ref.current.contains(e.target as Node)) flow.dismiss() }
     const escape = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape') return
-      closeRef.current()
+      flow.dismiss()
       ref.current?.querySelector<HTMLButtonElement>('.project-pill')?.focus()
     }
     window.addEventListener('mousedown', away)
@@ -163,10 +169,11 @@ export function RunLocationPicker(): React.ReactElement | null {
   const iconOf = (u: Pick<UnitInfo, 'platform'> | null): typeof Laptop => (u?.platform === 'win32' || u?.platform === 'linux' ? Monitor : Laptop)
   const nameOf = (u: UnitInfo): string => clampText(u.name, 60) || t('engine.target.defaultName')
 
-  const unit = focus.kind === 'unit' ? unitById(focus.unitId) : null
+  const phoneFocus = isPhoneDeviceRef(focus)
+  const unit = focus.kind === 'unit' && !phoneFocus ? unitById(focus.unitId) : null
   const status: DeviceStatus | null = unit ? statusOfUnit(unit).status : null
-  const where = focus.kind === 'unit' ? clampText(nameOfRef(focus) || unit?.name, 60) || t('engine.target.defaultName') : homeLabel
-  const Icon = focus.kind === 'home' ? HomeIcon : iconOf(unit)
+  const where = phoneFocus ? phoneDeviceName() : focus.kind === 'unit' ? clampText(nameOfRef(focus) || unit?.name, 60) || t('engine.target.defaultName') : homeLabel
+  const Icon = focus.kind === 'home' ? HomeIcon : phoneFocus ? Smartphone : iconOf(unit)
   const canOpen = desktop || !!chooser
 
   const pick = (u: UnitInfo): void => {
@@ -284,7 +291,7 @@ export function RunLocationPicker(): React.ReactElement | null {
     >
       <button
         type="button"
-        className={`composer-chip project-pill runloc-pill${open ? ' is-open' : ''}`}
+        className={`composer-chip project-pill runloc-pill${canOpen ? ' capsule-pill' : ''}${flow.pillClass('menu')}`}
         title={t('runloc.pillTitle', { where })}
         aria-label={t('runloc.pillTitle', { where })}
         aria-haspopup={desktop ? 'menu' : 'dialog'}
@@ -292,20 +299,23 @@ export function RunLocationPicker(): React.ReactElement | null {
         disabled={!canOpen}
         onClick={() => {
           if (!desktop) { chooser?.(); return }
-          if (open) { closeMenu(); return }
+          if (open) { flow.toggle('menu'); return }
           setOpen(true)
           if (canPickOthers) void useDeviceSessions.getState().refresh().catch(() => {}) // 点开 = 用户动作:终局态的那台也再试一次(R-32)
         }}
       >
         <Icon size={13} />
-        <span className="project-pill-name">{where}</span>
-        {status && status !== 'ready' && <span className="runloc-status" data-tone={status === 'checking' ? 'wait' : 'warn'}>{deviceStatusText(t, status)}</span>}
+        {/* 名字 + 状态说明同在中间一格(.capsule-pill 是三列:图标 / 字 / 箭头),状态不另占第四列 */}
+        <span className="runloc-label">
+          <span className="project-pill-name">{where}</span>
+          {status && status !== 'ready' && <span className="runloc-status" data-tone={status === 'checking' ? 'wait' : 'warn'}>{deviceStatusText(t, status)}</span>}
+        </span>
         {canOpen && <ChevronDown size={12} />}
       </button>
       {open && (
         <div
           ref={(el) => { menuRef.current = el; menuFix.ref.current = el }}
-          className="composer-menu project-menu runloc-menu"
+          className="composer-menu project-menu runloc-menu t2c-pour"
           style={menuFix.style}
           role="menu"
           aria-label={t('runloc.label')}

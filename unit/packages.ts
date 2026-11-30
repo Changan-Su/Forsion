@@ -7,7 +7,11 @@ import { isNativeFeatureId, nativeFeatureSpaceIds, type NativeFeatureId } from '
 import { CORE_BUNDLE_IDS } from '../desktop/shared/corePlugins'
 import bundles from '../desktop/electron/builtinBundles.json'
 import { verifyBundleSignature } from '../desktop/electron/bundleSignature'
+import { readSmallFile } from '../desktop/electron/pluginIcon'
+import { spaceIconDataUrl, spaceIconFileOf } from '../desktop/electron/spaceIcon'
+import { spaceIconMaxBytes } from '../desktop/shared/spaceIcon'
 import { createHash } from 'node:crypto'
+import { cmpVersion } from '../tangu-agent/src/contracts/lenientVersion'
 
 export interface CloudServices {
   amadeus?: { adapter: 'forsion-cloud-v1'; apiBase: string; collaboration?: boolean }
@@ -41,16 +45,16 @@ export interface InstalledPackage {
   backendEntry?: string
   runtimeEntry?: string
   ui?: Record<string, unknown>
-  spaces: Array<{ slug: string; json: string; plugin: string }>
+  spaces: Array<{ slug: string; json: string; plugin: string; iconUrl?: string }>
   spaceIds: Set<string>
 }
 export const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-z][a-z0-9-]*$/.test(id)
+/** 版本序与桌面插件门禁同一份(contracts/lenientVersion.ts):预发布排在正式版之前,2.13.8-beta.3 不满足 2.13.8;+build.N 有序。
+ *  写法仍要是完整的三段(可带前导 v、预发布号、构建号),否则抛错。以前只比前三个数字,beta 版宿主照样放行要正式版的插件。 */
 export function versionAtLeast(actual: string, minimum: string): boolean {
-  const parse = (v: string) => /^\d+\.\d+\.\d+(?:[-+][\w.-]+)?$/.test(v) ? v.split(/[.+-]/).slice(0, 3).map(Number) : null
-  const a = parse(actual), b = parse(minimum)
-  if (!a || !b) throw new Error('Invalid semantic version')
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]
-  return true
+  const valid = (v: string) => typeof v === 'string' && /^v?\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?$/.test(v)
+  if (!valid(actual) || !valid(minimum)) throw new Error('Invalid semantic version')
+  return cmpVersion(actual, minimum) >= 0
 }
 export async function packagePath(root: string, relative: string): Promise<string> {
   if (typeof relative !== 'string' || !relative || isAbsolute(relative) || relative.split(/[\\/]/).includes('..')) throw new Error('Plugin file escapes its package')
@@ -58,6 +62,20 @@ export async function packagePath(root: string, relative: string): Promise<strin
   if (!file.startsWith(root + sep)) throw new Error('Plugin file escapes its package')
   if (!(await stat(file)).isFile()) throw new Error('Plugin entry must be a regular file')
   return file
+}
+
+async function packageSpaceIcon(root: string, slug: string, json: string, signed?: Record<string, string>): Promise<string | undefined> {
+  const name = spaceIconFileOf(json)
+  if (!name) return undefined
+  for (const relative of [`spaces/${slug}/${name}`, name]) {
+    if (signed && !(relative in signed)) continue
+    try {
+      const bytes = await readSmallFile(await packagePath(root, relative), spaceIconMaxBytes(name))
+      if (!bytes || (signed && createHash('sha256').update(bytes).digest('hex') !== signed[relative])) continue
+      const url = spaceIconDataUrl(name, bytes)
+      if (url) return url
+    } catch { /* Missing or unreadable icon: try the package root, then fall back to the built-in glyph. */ }
+  }
 }
 export async function readPackage(dir: string, appVersion?: string): Promise<InstalledPackage> {
   const root = await realpath(dir)
@@ -139,7 +157,8 @@ export async function readPackage(dir: string, appVersion?: string): Promise<Ins
     const spec = JSON.parse(json)
     if (!validId(spec.id) || result.spaceIds.has(spec.id)) throw new Error('Invalid or duplicate Space id')
     result.spaceIds.add(spec.id)
-    result.spaces.push({ slug: entry.name, json, plugin: manifest.id })
+    const iconUrl = await packageSpaceIcon(root, entry.name, json, signed)
+    result.spaces.push({ slug: entry.name, json, plugin: manifest.id, ...(iconUrl ? { iconUrl } : {}) })
   }
   return result
 }

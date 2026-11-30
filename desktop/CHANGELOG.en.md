@@ -2,6 +2,93 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.3 (2026-11-30)
+
+This release includes everything in 2.14.3-beta.1 through beta.4; see the sections below. New since beta.4:
+
+- **Vault sync**: The new vault sync is available with Forsion Extend 0.10.16. In Settings → Sync → Vault sync, turn on sync for each vault and choose what it covers; your existing per-item sync is taken over automatically. You can choose whether to sync ordinary hidden files and folders, and add exclusion rules by path in the vault. Better PDF annotations sync along with their PDF.
+- **Notes and files**: When Tangu reads a PDF, it also reads your Better PDF annotations, listed by page, and searches include annotation text. Attachment uploads count against the vault that is open, and a larger member allowance applies right away. A file over the per-file limit and a full vault now get different messages. Queued folder uploads and retries still go to their original vault after you switch vaults.
+- **Mobile**: "This phone" under "Run on" is still available only in preview builds.
+- Bundles Tangu engine 2.14.12, Computer Use 0.7.7, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.16.
+
+## 2.14.3-beta.4 (2026-11-30)
+
+Preview build, available only to users on the preview channel.
+
+- **Chat** — Click a message avatar or name bar to open the profile card and see the agent's model and skills. Click Message to start a private chat or Mention to tag the agent in the current conversation. Click your own avatar to see your usage limits or open the account panel. The chat shows searches, images, and file edits separately. Click a thumbnail or file name to open it. Failed commands show their last few lines of output. In a local project chat, type `/` in the message box to pick skills from that project. When you connect directly to Bailian's Qwen3-TTS and leave the voice unset, read-aloud uses the default voice, Cherry.
+- **Notes and files** — Click the sync status in the notes sidebar to see where your vault syncs, review items that need your attention, or sync manually. If you sync to a storage provider or folder, you can also see your recent sync history here. In Settings → Sync → Vault sync, click Connect Dropbox and approve the connection in your browser. Syncing is temporarily paused for agents, agent memories, and plugin data. Existing cloud copies are kept. The new vault sync will become available with a later Forsion Extend update.
+- **Computer Use** — Web tasks started on your desktop can run in the background in a tab in Forsion's built-in browser. When a site needs you to sign in, take over the same tab, then click Return to assistant to resume the task. The task waits until the page has readable content or usable controls before continuing. On macOS without the browser extension, opening a URL from Chrome's address bar no longer loops.
+- **Interface** — The command palette lists every command and every search match. The list scrolls with your selection as you use the arrow keys. In windows with a sidebar command area, click the plus beside a command to add it there. The Ribbon opens and closes more smoothly, and the expanded account area shows just your avatar and name. Text in Chat Box's mode, model, project, and device pickers stays in place as they close. Intelligent UI cards in chat lose their outer border. The macOS window buttons stay vertically centered as you change the interface zoom.
+- **Windows** — When you sync selected items, the notes sidebar shows the correct sync status even if the same vault path uses different slashes.
+- **Mobile** — On supported Android preview builds, choose This phone under Run on. After downloading the engine, the agent can run commands and work with files in an environment on your phone, including saving generated images locally. Model requests still go through Forsion cloud.
+- **Device web pages** — If an older tab cannot load part of the interface because the app was updated, it offers a Refresh button so you can reload when you're ready.
+- Bundles Tangu engine 2.14.11, Computer Use 0.7.7, Calendar 0.1.14, and Translation 0.2.0. The default desktop edition includes Forsion Extend 0.10.14.
+
+## 2.14.3-beta.3 (2026-11-26)
+
+Preview build, available only to users on the preview channel.
+
+- **Human Desk and Agent Desk**: Tangu Space adds a Human Desk, a card for what you are working on that you can expand, and the agent never takes your place. Desk items open in a tab, a split, or a new window, the name capsule can be dragged out, and the icon follows the item. Dark web pages no longer show a white screen in Desk and built-in browser previews.
+- **Chat**: Several images sent together form one set, and you can mark them up for the model to edit, one at a time or together. The to-do list at the end shows only this turn's progress and moves with your interjections. When a provider is rate limited, requests wait their turn instead of failing the run, and session settings can turn off child sessions. Arrow keys move line by line through wrapped text in Chat Box, and typing several characters at once no longer drops them.
+- **Models and services**: Providers, the model library, and web search are now one Models and services page in Settings, showing each connection's status, address, and model count at a glance.
+- **Notes and files**: Workspace .md files keep the last keystrokes when you close the tab, quit the app, or reload the window right after typing. Online vaults no longer recreate notes that were deleted on another device. Folder sync lists files held for review and lets you choose which side to keep. The Tangu sidebar always lists the current vault.
+- **Store**: Skills gain a built-in skills.sh source, grouped by source with Forsion first, and collected skills install and update directly.
+- **Local Units**: Under This computer in the account panel, you can add a local Unit, a separate Forsion from the same installation with its own folder, data, and window. You can rename it, change its icon, add it to the desktop, or remove it from the list (the folder and data are kept).
+- **Computer Use**: Approvals are bound to the chat turn that asked for them, so an outdated Always allow no longer applies, and an earlier Allow no longer lets an action through after you send a new message. Foreground tasks return to the chat they came from, and browser tasks share Computer Use's website rules. Web tasks can run in the background in a separate headless browser for each conversation, and on macOS, apps in another Space can be operated.
+- **Updates**: Full updates on the overseas and preview channels download in the background and prompt when ready. The website download source supports differential updates.
+- **Plugin development**: `ctx.storage` keeps plugin data in a plugin data folder outside the vault, and `hostPath` gives the local agent an absolute path. `ctx.secrets` stores keys. Plugins can declare a desktop window, demo stage recordings can pause and resume, and plugin tools gain an Edit approval level. The host explains why it refused to load a plugin. The Translation plugin 0.2.0 adds six machine translation services.
+- **Interface**: Controls are back to an 8px corner radius. Menus that open from a button flip or cap their height at the window edge instead of being cut off, and the agent picker's description area stays one line tall. Adds an official Health Space. In automatic visuals mode, asking what happens when a condition changes gets an interactive diagram or a direct decision threshold, depending on the question.
+- **Windows**: The installed app shows the Forsion icon on the taskbar instead of Electron. Resizing the Mini no longer shows gaps, and its chat layout is fixed. In-progress replies are saved before the engine shuts down. Processes started from Git Bash end with the engine. Fixed the title bar height of remote Units.
+- Bundles Tangu engine 2.14.10, Computer Use 0.7.6, Calendar 0.1.14 (the @ panel in the to-do input and inline formatting in to-do titles), and Translation 0.2.0. The default desktop edition includes Forsion Extend 0.10.14, with the folder sync review list, delete confirmation, rate-limit waiting, and support for forced updates that install only when nobody is using the computer.
+
+## 2.14.3-beta.2 (2026-11-23)
+
+Preview build, available only to users on the preview channel.
+
+- **Chat**: Tasks that stopped for reasons other than you continue after the app restarts, and failed model calls retry based on network conditions. You can interject while the agent runs a long command. Replies that hit the length limit continue automatically, or you can click Continue. Long conversations load around where you are reading, so they open faster. The By the way panel is redesigned, and you can send its answer back to the main chat. Offline local voice now transcribes as you speak, and cloud transcription of long recordings is more reliable.
+- **Notes and whiteboards**: Notes can be organized into sections, and dragging blocks and images feels more direct. The selection bar can hold plugin actions and read text aloud, and translation is now a bundled core plugin. Notes and links support Pinyin search, and replacing across notes lets you confirm each match. Highlights cover inline formulas and keep the text color in dark mode. Whiteboards no longer get stuck in pan and zoom after an interrupted stylus stroke.
+- **Muse and automation**: The automation home shows Muse task suggestions, with unanswered rule cards at the top. Automations can send messages as an agent. Muse explains the evidence behind suggested to-dos and waits a moment after the computer wakes. Upgrades no longer overwrite the built-in Coding and Muse instructions you have edited.
+- **Agent Desk**: Pin, pick content for, split, or focus either of the two cells. When the agent edits a file, the other cell stays put.
+- **Interface and account**: The labeled Ribbon is more compact, and items in the +N overflow can be dragged to reorder. The quota page hides unlimited periods and shows your points balance. Scan to link WeChat directly in Account → Security.
+- **Plugin development**: The new demo stage `ctx.stage` takes screenshots, records video, and replays scripts in an isolated window. Store sources can pin GitHub and Forsion Git packages to a commit. Chat Box offers an @ panel and inline formatting.
+- **Windows**: Fixed bundled engines rejecting compatible hot updates.
+- Bundles Tangu engine 2.14.9, Calendar 0.1.13, and Translation 0.1.0. The default desktop edition includes Forsion Extend 0.10.11.
+
+## 2.14.3-beta.1 (2026-11-19)
+
+This build is available on the preview channel.
+
+- **Mobile**: Simplified Home, Chat, and Notes, and sped up the first open of long conversations. Back works after renaming a note, and edits show up promptly in tags and full-text search. Fixed the calendar header overlapping the top controls or call bar, the cloud vault card overflowing the screen, and the command palette failing to open the keyboard.
+- **Chat**: Send HEIC photos to models. Fixed a case where continuing a response could pick the wrong turn when two responses had the same timestamp. Added support for GPT-6.2 Sol and Astra.
+- **Notes**: The slash menu now offers suggestions. Set callout icons and colors, add or remove table rows and columns, and insert a table of contents that follows your headings. Open a Tangu chat alongside a PDF.
+- **Settings and plugins**: Appearance settings have been reorganized, and plugin settings are now grouped under Extensions. If plugin data cannot be read, the host blocks subsequent writes that could overwrite existing data.
+- **Desktop**: Space shortcuts follow their Dock state. macOS installers are signed with Developer ID and notarized, and signed builds support in-app updates.
+- Bundles Tangu engine 2.14.8 and Calendar 0.1.13. The default desktop distribution includes Forsion Extend 0.10.10, with WeChat and GitHub account linking and a Windows recovery fix for missing local cloud note mirrors.
+
+## 2.14.2 (2026-11-16)
+
+This release includes everything in 2.14.2-beta.1 through beta.4; see the sections below. New since beta.4:
+
+- **Chat**: Sources from a web search are numbered in the reply, open as source cards, and the right sidebar lists every result of that search. Menus on the Chat Box bottom row now unfold from their buttons. The Agent picker no longer jumps on hover, and its descriptions follow the interface language. Tangu can answer questions about Forsion Git, Penzor Cloud, the Store and other Forsion products.
+- **DSH**: Conversations on the DSH engine get their own page in the right sidebar, and screenshot tools handed to DSH include the image.
+- **Note editing**: Brackets and quotes close automatically, and typing one with text selected wraps the selection. Math source uses monospace coloring with a preview above the line; fixed spaces after `$$` and formulas splitting a table. Exposed `![[…]]` embed source is colored like a link and right-click opens the file menu.
+- **Mobile**: Notices appear as a banner below the status bar. View back / forward on Home and Chat no longer sits under the status bar. Native colors are correct again with Reduce motion on.
+- **Other**: Sidebar widths can be reset to their defaults, with undo. Plugin whiteboards render the viewport in the same frame. Plugin icons no longer interrupt the host interface, which fixes system Back getting stuck on mobile. When the same computer is registered more than once, the LAN direct connection picks the right device. Project memory organizing and compaction get enough time to finish. External engine processes only receive allowlisted environment variables.
+- Bundles Tangu engine 2.14.5 and Calendar 0.1.13; the default desktop distribution includes Forsion Extend 0.10.5.
+
+## 2.14.2-beta.4 (2026-11-15)
+
+Preview build: available to people who chose the preview channel.
+
+- **Note editing**: Pausing mid-composition in an input method no longer writes half-typed text into notes or database records. While you type, a local draft is saved at least every 2 seconds, so a crash no longer loses a whole passage. If the cloud copy changed elsewhere, saving first tries to merge both sides and only creates a conflict copy when they cannot be merged. Backslashes in inline code, code blocks and link addresses are no longer removed on save.
+- **Calendar and tasks**: Task lists hold tasks only; dated note lines without a checkbox appear on the calendar. Note tasks marked `@todo` appear under Unscheduled, and the slash menu can add a line to the task list or make it an event. Imported calendars show location, description and link. The now line and today use your accent color.
+- **Quota and models**: When your quota runs out, you can use a reset card or continue with points. The model picker marks models your plan cannot use with the lowest plan that can, and shows models open for a limited time.
+- **Devices (Unit)**: Switch devices from the account panel and the whole window shows that device. Devices can open in a new window or be added to the desktop. Devices shared with you are grouped separately.
+- **External engines**: Agents can run on DSH with Forsion's tools, persona, memory and skills. External engine sessions keep what you said, and a failed turn still shows its reason after reopening. A missing API key now names the current model and the models you can switch to.
+- **Mobile**: New first-run guide with a welcome before sign-in, where to run, appearance and what you want help with, plus starter suggestions on Home. Fixed system Back occasionally stopping half-way and leaving the screen unresponsive. Tapping a notification card on a touch screen no longer keeps it from closing.
+- **Other**: Database gallery cards without a cover use the first image in the row body. Channel runs use the strictest approval level among the channel, the binding and the agent. Background tasks on Claude 5 models leave room for thinking, so project memory organizing no longer fails on the output limit. A plugin notification with the same key replaces the previous one.
+- Bundles Tangu engine 2.14.4 and Calendar 0.1.13; the default desktop distribution includes Forsion Extend 0.10.5.
+
 ## 2.14.2-beta.3 (2026-11-13)
 
 Preview build: available to people who chose the preview channel.

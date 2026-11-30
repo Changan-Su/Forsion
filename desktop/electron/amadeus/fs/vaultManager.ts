@@ -87,7 +87,7 @@ export class VaultManager {
     return this.root
   }
 
-  setRoot(p: string): void {
+  setRoot(p: string | null): void {
     if (this.root !== p) { this.rootGeneration++; this.lastWritten.clear() }
     this.root = p
   }
@@ -269,6 +269,23 @@ export class VaultManager {
   async readVaultBytes(rel: string): Promise<Uint8Array> {
     const abs = this.resolveInVault(rel) // 越界即抛
     return fs.readFile(abs)
+  }
+
+  /** Kind / size / times of a vault-relative path (ctx.app.stat). Missing (ENOENT / ENOTDIR) → null; escaping the
+   *  vault and every other IO error throw — "could not read" must not look like "not there". ctime = birthtime
+   *  (Node's ctimeMs is the inode-change time, not creation); 0 = the file system doesn't record it → null. */
+  async statEntry(rel: string): Promise<{ kind: 'file' | 'folder'; size: number; mtime: number; ctime: number | null } | null> {
+    const abs = this.resolveInVault(rel) // 越界即抛
+    let st: import('node:fs').Stats
+    try {
+      st = await fs.stat(abs)
+    } catch (e: any) {
+      if (e?.code === 'ENOENT' || e?.code === 'ENOTDIR') return null
+      throw e
+    }
+    const folder = st.isDirectory()
+    const born = Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0 ? st.birthtimeMs : null
+    return { kind: folder ? 'folder' : 'file', size: folder ? 0 : st.size, mtime: st.mtimeMs, ctime: born }
   }
 
   /** Write a binary asset under the page's .amadeus/ folder; returns its page-relative path. */
@@ -464,17 +481,31 @@ export class VaultManager {
   }
 
   /** Move/rename a file or folder within the vault (both ends clamped). */
-  moveEntry(srcRel: string, dstRel: string): Promise<void> {
+  moveEntry(srcRel: string, dstRel: string, collisionMessage?: string): Promise<void> {
     return this.structural(() => {
-      const work = this.moveQueue.then(() => this.performMove(srcRel, dstRel))
+      const work = this.moveQueue.then(() => this.performMove(srcRel, dstRel, collisionMessage))
       this.moveQueue = work.catch(() => {})
       return work
     })
   }
 
-  private async performMove(srcRel: string, dstRel: string): Promise<void> {
+  private async performMove(srcRel: string, dstRel: string, collisionMessage?: string): Promise<void> {
     const srcAbs = this.resolveInVault(srcRel)
     const dstAbs = this.resolveInVault(dstRel)
+    let caseAlias = false
+    if (collisionMessage && await this.pathExists(dstRel)) {
+      const sourceParent = path.dirname(srcAbs)
+      const sourceName = path.basename(srcAbs)
+      const targetName = path.basename(dstAbs)
+      // Restrict aliases to a rename within the same directory spelling. On a
+      // case-insensitive volume both paths resolve, but only the source name is listed.
+      // Distinct directory entries still collide, even if they are hard links to the same file.
+      if (sourceParent === path.dirname(dstAbs) && sourceName !== targetName && sourceName.toLowerCase() === targetName.toLowerCase()) {
+        const names = await fs.readdir(sourceParent)
+        caseAlias = names.includes(sourceName) && !names.includes(targetName)
+      }
+      if (!caseAlias) throw new Error(collisionMessage)
+    }
     await fs.mkdir(path.dirname(dstAbs), { recursive: true })
     const movedKind = (await fs.stat(srcAbs)).isDirectory() ? 'folder' : 'file'
     const finishMove = this.onBeforeMove?.(srcRel, dstRel)
@@ -489,7 +520,7 @@ export class VaultManager {
         catch (error) {
           // The local registration failed before cloud mutation was queued.
           // Restore the source so the renderer can safely keep its old path.
-          if (!(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
+          if (caseAlias || !(await this.pathExists(srcRel))) await fs.rename(dstAbs, srcAbs)
           throw error
         }
       }

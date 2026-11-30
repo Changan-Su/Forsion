@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { registerView, useSpaceStore, useWorkspace } from '@lcl/engine'
 import type { ViewDefinition } from '@lcl/engine'
 import { entityParamsSafe, registerDeepLinkOpener, resolveDeepLink } from './deepLinkInstall'
+import { usePageStore } from '@amadeus/store/pageStore'
 import { VIEW_FILE_MATCH } from './viewFileMatch'
 
 /** 造一个只带元数据的 ViewDefinition(factory 不会被调用)。 */
@@ -87,4 +88,19 @@ describe('registerDeepLinkOpener', () => {
     expect(open).not.toHaveBeenCalled()
     off()
   })
+})
+
+it('rejects a mirror-relative note when a same-named note appears in another vault during the refresh', async () => {
+  const previous = usePageStore.getState()
+  const target = 'Shared/Notes.md'
+  const refresh = vi.fn(async () => {
+    usePageStore.setState({ vaultRoot: 'cloud://other', pages: [target] })
+  })
+  usePageStore.setState({ vaultRoot: '/Mirror', pages: [], files: [], refreshStructure: refresh })
+  try {
+    expect(await resolveDeepLink({ kind: 'note', ref: target, params: {} }, '/Mirror')).toBe(false)
+    expect(refresh).toHaveBeenCalledOnce()
+    expect(await resolveDeepLink({ kind: 'note', ref: target, params: {} }, '/Mirror')).toBe(false)
+    expect(refresh).toHaveBeenCalledOnce()
+  } finally { usePageStore.setState(previous) }
 })

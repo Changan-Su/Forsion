@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, rm, symlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startBasicUnit, loadPackages } from '../../unit/host'
+import { signProxyCaller } from './unitCaller'
 
 describe('Basic Unit public projection', () => {
   it('rejects unsigned code claiming the official Extend identity before publication', async () => {
@@ -52,6 +53,55 @@ describe('Basic Unit public projection', () => {
       expect(await fetch(base + '/admin/assets/app.js').then((r) => r.text())).toContain('shared shell')
       expect((await fetch(base + '/admin?q=1', { redirect: 'manual' })).headers.get('location')).toBe('/admin/?q=1')
     } finally { await handle.close(); await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('serves different browser branding for Web and Admin and publishes each Space icon with its owner', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unit-web-branding-'))
+    const admin = join(root, 'server-admin')
+    const web = join(root, 'web')
+    const publicPlugin = join(root, 'public')
+    await mkdir(join(admin, 'spaces/server-admin'), { recursive: true })
+    await mkdir(web)
+    await mkdir(publicPlugin)
+    const defaultIcon = '<link rel="icon" type="image/svg+xml" href="/shared/Forsion-LOGO3.svg" />'
+    await writeFile(join(web, 'index.html'), `<html><head><title>Forsion</title>${defaultIcon}</head><body></body></html>`)
+    for (const [dir, id] of [[admin, 'server-admin'], [publicPlugin, 'public']]) {
+      await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id, version: '1.0.0', apiVersion: 1, main: 'main.js' }))
+      await writeFile(join(dir, 'main.js'), '')
+    }
+    await writeFile(join(admin, 'spaces/server-admin/space.json'), JSON.stringify({ id: 'server-admin', icon: 'server-cog', iconFile: 'icon.svg' }))
+    const localIcon = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+    const packageIcon = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>'
+    await writeFile(join(admin, 'spaces/server-admin/icon.svg'), localIcon)
+    await writeFile(join(admin, 'icon.svg'), packageIcon)
+    const packageIconUrl = 'data:image/svg+xml;base64,' + Buffer.from(packageIcon).toString('base64')
+    const localIconUrl = 'data:image/svg+xml;base64,' + Buffer.from(localIcon).toString('base64')
+    const config = { instanceId: 'branding-fixture', name: 'Forsion Server', version: '3.0.0', port: 0,
+      dataDir: join(root, 'data'), basePath: '/admin/', defaultSpace: 'server-admin', plugins: [admin, publicPlugin], webDist: web,
+      webEntries: [{ basePath: '/web/', plugins: ['public'], inheritWebAccount: true }, { basePath: '/example/', plugins: ['public'] }] }
+    try {
+      const handle = await startBasicUnit(config)
+      const base = `http://127.0.0.1:${handle.port}`
+      try {
+        const adminHtml = await fetch(base + '/admin/usage/today').then((r) => r.text())
+        expect(adminHtml).toContain('<title>Forsion Admin Panel</title>')
+        expect(adminHtml).toContain('href="/shared/ForsionLOFO3-Inverse.svg"')
+        expect(adminHtml).not.toContain(defaultIcon)
+        const webHtml = await fetch(base + '/web/').then((r) => r.text())
+        expect(webHtml).toContain('<title>Forsion</title>')
+        expect(webHtml).toContain(defaultIcon)
+        expect(await fetch(base + '/example/').then((r) => r.text())).toContain('<title>Forsion Server · Forsion</title>')
+        expect((await fetch(base + '/web/unit/meta').then((r) => r.json())).name).toBe('Forsion Server')
+        expect((await fetch(base + '/admin/unit/spaces').then((r) => r.json())).spaces[0].iconUrl).toBe(localIconUrl)
+        expect((await fetch(base + '/web/unit/spaces').then((r) => r.json())).spaces).toEqual([])
+      } finally { await handle.close() }
+      await rm(join(admin, 'spaces/server-admin/icon.svg'))
+      expect((await loadPackages([admin])).spaces[0].iconUrl).toBe(packageIconUrl)
+      await rm(join(admin, 'icon.svg'))
+      await writeFile(join(root, 'outside.svg'), packageIcon)
+      await symlink(join(root, 'outside.svg'), join(admin, 'icon.svg'))
+      expect((await loadPackages([admin])).spaces[0].iconUrl).toBeUndefined()
+    } finally { await rm(root, { recursive: true, force: true }) }
   })
 
   it('installs and uninstalls plugins live without leaving a configuration the next start would reject', async () => {
@@ -109,5 +159,36 @@ describe('Basic Unit public projection', () => {
       await symlink(join(root, 'private.js'), join(root, 'plugin/linked.js'))
       await expect(loadPackages([join(root, 'plugin')])).rejects.toThrow('escapes')
     } finally { await rm(root, { recursive: true, force: true }) }
+  })
+})
+
+describe('Basic Unit delegated admin switch (unit.json cloud.delegatedAdmin)', () => {
+  const start = async (cloud?: { delegatedAdmin?: boolean }) => {
+    const root = await mkdtemp(join(tmpdir(), 'unit-delegated-switch-'))
+    await mkdir(join(root, 'web'), { recursive: true })
+    await writeFile(join(root, 'web/index.html'), '<html><head></head><body></body></html>')
+    const handle = await startBasicUnit({ instanceId: 'delegated-unit', name: 'Unit', version: '3.0.0', dataDir: join(root, 'data'), port: 0,
+      basePath: '/web/', plugins: [], webDist: join(root, 'web'), workspace: { mode: 'local', path: join(root, 'ws') }, ...(cloud ? { cloud } : {}) })
+    const base = `http://127.0.0.1:${handle.port}`
+    let n = 0
+    const asAdmin = (path: string) => fetch(base + path, { headers: { 'x-unit-internal': handle.internalSecret,
+      'x-unit-caller': signProxyCaller(handle.proxyCallerKey, { dispatchId: `d-${++n}`, method: 'GET', target: path, operator: { uid: 'u-1', role: 'admin', name: 'Admin' } }) } })
+    return { asAdmin, close: async () => { await handle.close(); await rm(root, { recursive: true, force: true }) } }
+  }
+  it('on: an admin operator claim gets the deny-by-default tier (session reads refused before the engine)', async () => {
+    const u = await start({ delegatedAdmin: true })
+    try {
+      const r = await u.asAdmin('/web/engine/agent/sessions')
+      expect(r.status).toBe(403)
+      expect((await r.json()).code).toBe('LOCAL_ONLY')
+      expect(await (await u.asAdmin('/web/')).text()).toContain('<base href="./">')
+    } finally { await u.close() }
+  })
+  it('off by default: the same claim is ignored and the request goes the ordinary relay way', async () => {
+    const u = await start()
+    try {
+      const r = await u.asAdmin('/web/engine/agent/sessions')
+      expect(r.status).toBe(503) // no engine in this Unit: it got past the allow list, as any relayed read does today
+    } finally { await u.close() }
   })
 })

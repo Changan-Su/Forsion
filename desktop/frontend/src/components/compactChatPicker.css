@@ -35,12 +35,13 @@
 .chat-pick-section { padding: 6px 8px 4px; font-size: var(--ui-font-meta, 12px); font-weight: 500; color: var(--text-muted); }
 
 /* ─── 浮层:外壳是 .ctx-menu,这里只定宽度与本组件的几件 ─── */
-.ctx-menu.chat-pick-pop { width: 252px; max-width: calc(100vw - 16px); }
+.ctx-menu.chat-pick-pop { display: flex; flex-direction: column; width: 252px; max-width: calc(100vw - 16px); }
 .chat-pick-pop .chat-pick-row { gap: 9px; }
 /* 活动行(悬停 / ↑↓):焦点留在搜索框,行靠 data-active 画高亮,同 .ctx-menu button:hover */
 .chat-pick-pop .chat-pick-row[data-active] { background: var(--menu-hover); color: var(--text); }
 /* 最多显示 8 行,其余滚动(行高跟菜单 token 走,加上外部引擎的小节标题与分隔线留的余量) */
-.chat-pick-pop .ctx-menu-scroll { max-height: calc(8 * var(--menu-item-min-height, 32px) + 8px); }
+.chat-pick-pop .ctx-menu-scroll { min-height: 0; max-height: calc(8 * var(--menu-item-min-height, 32px) + 8px); }
+.chat-pick-pop > .chat-pick-search, .chat-pick-pop > .ctx-separator, .chat-pick-pop > .chat-pick-desc { flex: none; }
 .chat-pick-search {
   display: flex; align-items: center; gap: 7px; margin-bottom: 4px; padding: 6px 8px;
   border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); cursor: text;
@@ -58,6 +59,13 @@
 .chat-pick-direct:hover { background: var(--bg-card); color: var(--text); }
 .chat-pick-desc { min-height: 36px; padding: 4px 8px; font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--text-muted); }
 .chat-pick-desc b { display: block; font-weight: 500; color: var(--text-light); }
+/* 固定一行(用户 11-17 定 1C):平时是状态句,悬停换成「名字 + 简介」,超长省略、全文看行上的悬停提示。
+   高度恒定是为了上方锚定的浮层不跳行;原来按「名字 + 三行」留位,没简介时空出一大块。 */
+.chat-pick-pop .chat-pick-desc {
+  height: calc(1.5em + 8px); min-height: 0; box-sizing: border-box;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.chat-pick-pop .chat-pick-desc b { display: inline; margin-right: 6px; }
 
 /* ─── C 抽屉(触屏):照手机端 .mb-sheet 的几何,不依赖它的样式表 ─── */
 .chat-pick-scrim {
@@ -67,7 +75,7 @@
 .chat-pick-sheet {
   position: relative; display: flex; flex-direction: column; max-height: 76%;
   padding: 6px 10px calc(14px + env(safe-area-inset-bottom)); box-sizing: border-box;
-  border-radius: 16px 16px 0 0; background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0; background: var(--bg-card); color: var(--text); box-shadow: var(--card-shadow);
   animation: chat-pick-up var(--duration-slow) var(--ease-drawer);
 }
 .chat-pick-grip { flex: none; width: 40px; height: 4px; margin: 6px auto 8px; border-radius: 2px; background: var(--border); }

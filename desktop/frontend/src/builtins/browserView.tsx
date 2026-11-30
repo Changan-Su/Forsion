@@ -12,6 +12,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, ExternalLink, GlobeLock, Loader2, MousePointerClick, RotateCw, X } from 'lucide-react'
 import type { ViewProps } from '@lcl/engine'
 import { BROWSER_PARTITION } from '../../../shared/browser'
+import { taskBrowserPartition } from '../../../shared/browserControl'
 import { registerMessages, useI18n } from '../i18n'
 import type { ElementPick } from '@tangu/ui/views/chat2/elementPick'
 import { deliverElementPick, hostOf } from './elementPickDelivery'
@@ -19,6 +20,10 @@ import { EmptyState } from '../components/EmptyState'
 import './browserView.css'
 
 registerMessages({
+  'browser.assistant.handoff': { zh: '助手已暂停，登录后可交还这个标签。', en: 'Assistant paused. You can return this tab after signing in.' },
+  'browser.assistant.tab': { zh: '待接手 · {title}', en: 'Ready for you · {title}' },
+  'browser.assistant.resume': { zh: '交还给助手', en: 'Return to assistant' },
+  'browser.assistant.resumeError': { zh: '请先完成登录并返回原网站。', en: 'Finish signing in and return to the original site first.' },
   'browser.pick': { zh: '点选元素发进对话', en: 'Pick an element to send to chat' },
   'browser.pick.hint': { zh: '点一下要发的元素', en: 'Click the element to send' },
   'browser.pick.keys': { zh: ' · Esc 取消 · {alt} 选上一层', en: ' · Esc cancel · {alt} parent' },
@@ -137,6 +142,31 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
   const [pickMsg, setPickMsg] = useState<string | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLDivElement>(null)
+  const controlId = typeof params.browserControlId === 'string' ? params.browserControlId : undefined
+  const [handoff, setHandoff] = useState(false)
+  const handoffActive = useRef(false)
+  const setTitle = useCallback((title: string) => {
+    leaf.setTitle(handoffActive.current ? t('browser.assistant.tab', { title }) : title)
+  }, [leaf, t])
+  const [resumeError, setResumeError] = useState(false)
+  useEffect(() => {
+    const el = ref.current
+    const control = window.tangu?.browserControl
+    if (!el || !control || !controlId) return
+    const attach = () => {
+      try { void control.attach(controlId, el.getWebContentsId()).catch(() => {}) } catch { /* guest not mounted */ }
+    }
+    const off = control.onChange(event => {
+      if (event.id === controlId && event.phase !== 'open') {
+        setResumeError(false)
+        handoffActive.current = event.phase === 'handoff'
+        setTitle(el.getTitle() || shortTitle(el.getURL()))
+        setHandoff(handoffActive.current)
+      }
+    })
+    el.addEventListener('dom-ready', attach)
+    return () => { el.removeEventListener('dom-ready', attach); off() }
+  }, [controlId, setTitle])
   // 送进输入框那一步可能要等对话面板摆出来:视图卸载了就别再送
   const delivery = useRef<AbortController | null>(null)
   useEffect(() => () => delivery.current?.abort(), [])
@@ -150,15 +180,15 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       const next = (e as Event & { url?: string }).url || el.getURL()
       setUrl(next)
       setAddr(next === HOME_URL ? '' : next)
-      leaf.setParams({ ...leaf.params, url: next })
+      if (!controlId) leaf.setParams({ ...leaf.params, url: next })
       // 真标题优先(锚点内跳转不会再触发 page-title-updated/did-stop-loading,不能把标题打回主机名);
       // 拿不到才用主机名/文件名兜底,好歹让多个浏览器 tab 分得清。
-      leaf.setTitle(el.getTitle() || shortTitle(next))
+      setTitle(el.getTitle() || shortTitle(next))
       sync()
     }
     const onTitle = (e: Event): void => {
       const title = (e as Event & { title?: string }).title
-      if (title) leaf.setTitle(title)
+      if (title) setTitle(title)
     }
     // 失败的空态只在一趟加载**顺利跑完**时才撤:重试时换成加载中,再失败 / 点了停止都原样留着,不闪回空白页。
     // ⚠️ 失败的那趟 Electron 也会补一个 did-finish-load(给错误页),所以要记着这一趟失败过。
@@ -173,7 +203,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       setLoading(false)
       sync()
       const t = el.getTitle()
-      if (t) leaf.setTitle(t)
+      if (t) setTitle(t)
     }
     const onFail = (e: Event): void => {
       const d = e as Event & { errorCode?: number; errorDescription?: string; validatedURL?: string; isMainFrame?: boolean }
@@ -203,7 +233,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       el.removeEventListener('page-title-updated', onTitle)
       el.removeEventListener('did-fail-load', onFail)
     }
-  }, [leaf])
+  }, [leaf, setTitle, controlId])
 
   // 聊天网页引用条:同一页点第二条引语 → 就地跳(不重挂 webview = 不重下整页)。
   // ⚠️ 必须走事件,不能靠 params:Agent Desk 的 DeskShimView 只按 key memo 出 leaf,
@@ -226,9 +256,9 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
   // 外部改 params.url(同一 tab 里被要求导航到别处)→ 跟着走。
   useEffect(() => {
     const want = typeof params.url === 'string' ? params.url : ''
-    if (!want || want === url) return
+    if (controlId || !want || want === url) return
     void ref.current?.loadURL(want).catch(() => {})
-  }, [params.url]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [params.url, controlId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 空白起手 = 用户接下来就是要输地址,别让他再点一下。
   useEffect(() => { if (initial.current === HOME_URL) input.current?.focus() }, [])
@@ -312,11 +342,11 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
           placeholder={t('browser.placeholder')}
           spellCheck={false}
           style={{
-            flex: 1, minWidth: 0, fontSize: 'var(--ui-font-meta, 12px)', padding: '4px 8px', borderRadius: 'var(--radius-sm, 6px)',
+            flex: 1, minWidth: 0, fontSize: 'var(--ui-font-meta, 12px)', padding: '4px 8px', borderRadius: 'var(--radius-sm, 8px)',
             border: 'var(--border-width, 1px) solid var(--border)', background: 'var(--bg)', color: 'inherit',
           }}
         />
-        {pickApi && (
+        {pickApi && !controlId && (
           <button
             className="btn ghost sm"
             data-press="pick"
@@ -332,6 +362,14 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
         )}
         <button className="btn ghost sm" onClick={() => window.tangu?.openExternal?.(err?.url ?? url)} title={t('browser.openExternal')}><ExternalLink size={14} /></button>
       </div>
+      {handoff && controlId && (
+        <div role="status" style={{ ...bar, justifyContent: 'space-between' }}>
+          <span>{t(resumeError ? 'browser.assistant.resumeError' : 'browser.assistant.handoff')}</span>
+          <button className="btn ghost sm" onClick={() => {
+            void window.tangu?.browserControl?.resume(controlId).then(ok => { if (!ok) setResumeError(true) }).catch(() => setResumeError(true))
+          }}>{t('browser.assistant.resume')}</button>
+        </div>
+      )}
       {picking !== null && (
         <div
           className="browser-pick-hint"
@@ -350,7 +388,7 @@ export const BrowserView: React.FC<ViewProps> = ({ leaf, params }) => {
       <Webview
         ref={ref as unknown as React.Ref<HTMLElement>}
         src={initial.current}
-        partition={BROWSER_PARTITION}
+        partition={controlId ? taskBrowserPartition(controlId) : BROWSER_PARTITION}
         // 站点里的 target=_blank 要能触发主进程的 window-open 钩子(它 deny 掉并回投成新的内置浏览器标签);
         // 不加这条则整类链接在 guest 里被静默吞掉。
         allowpopups="true"

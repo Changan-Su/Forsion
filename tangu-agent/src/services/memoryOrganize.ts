@@ -7,9 +7,11 @@
  * 没配后台模型:自动的不排,手点的回 no_model,界面给提示(保留第一步的行为)。
  * 画像的应用在 agents/portraitLayers.ts,Agent 记忆的应用(跨文件事务)在 services/agentMemoryLayers.ts。
  */
+import { currentAccountId, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { scheduleAgentFilesSync } from './agentFileSync.js';
 import { join } from 'node:path';
 import { deps } from '../seams/runtime.js';
+import { thinkingHeadroom } from '../llm/openaiCompat.js';
 import { agentsDir, tanguHome } from '../core/tanguHome.js';
 import { currentRunUserId } from '../seams/runContext.js';
 import { loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
@@ -32,8 +34,16 @@ export interface OrganizeItem { id: string; text: string; by: EntryAuthor; pinne
 export interface OrganizeTopic { key: string; title: string; about: string; count: number }
 export interface OrganizePlan { moves: Array<{ id: string; topic: string }>; topics: Array<{ key: string; title: string; about: string }>; ignored: string[] }
 
-const DEADLINE_MS = 90_000;
+/**
+ * 一次整理调用的截止。不能比输出上限先撞墙:托管 Claude 5 的上限是 12,288 + 16,384 = 28,672,按约 100 tok/s 要 290 秒左右写完。
+ * 原来的 90 秒在思考略超 12k 时就先到(2026-11-15 反馈那次是撞上限,换个慢点的模型就是撞截止)。卡住的流另有空闲看门狗
+ * (托管 360 秒无进展、server 上游 300 秒无字节),截止只管「一直在出字但太慢」。
+ * 桌面手点整理的请求超时跟着它(desktop backendService 的 runPortraitOrganize / runAgentMemoryOrganize),改这里要一起改。
+ */
+export const ORGANIZE_CALL_DEADLINE_MS = 300_000;
+/** 正文上限。思考的 token 另由 thinkingHeadroom 留(托管 Claude 5 不发思考字段也会想,只给这个数会被吃光,11-15 反馈)。 */
 const MAX_OUTPUT_TOKENS = 12_288;
+const THINKING = 'medium';
 const RETRY_AFTER_MS = 30 * 60_000;
 const day = (t = Date.now()): string => { const d = new Date(t); const p = (n: number) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
 
@@ -121,12 +131,12 @@ export async function organizeAvailable(): Promise<boolean> {
 export async function proposeOrganize(userId: string, kind: OrganizeKind, input: object, items: OrganizeItem[], existing: OrganizeTopic[], fallbackModelId?: string): Promise<OrganizePlan | OrganizeOutcome> {
   const modelId = (await resolveBackgroundModelId(loadSpecialAgentsConfig().historian.modelId).catch(() => '')) || fallbackModelId || '';
   if (!modelId) return { status: 'skipped', reason: 'no_model' };
-  const signal = AbortSignal.timeout(DEADLINE_MS);
+  const signal = AbortSignal.timeout(ORGANIZE_CALL_DEADLINE_MS);
   const llm = deps().brain.llm;
   const model = await llm.resolveModelAndKey(modelId);
   const payload = await llm.buildProviderPayload({ model: model.model, apiModelId: model.apiModelId,
     messages: [{ role: 'system', content: ORGANIZE(kind) }, { role: 'user', content: JSON.stringify(input) }],
-    projectSource: '', usageSource: 'tangu', temperature: 0, maxTokens: MAX_OUTPUT_TOKENS, thinkingLevel: 'medium', stream: true, signal });
+    projectSource: '', usageSource: 'tangu', temperature: 0, maxTokens: MAX_OUTPUT_TOKENS + thinkingHeadroom(model, THINKING), thinkingLevel: THINKING, stream: true, signal });
   const result = await llm.streamProviderCompletion({ ...model, payload, provider: (model.model as any)?.provider, signal });
   try {
     const cost = await deps().billing.calculateCost(modelId, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0);
@@ -201,7 +211,8 @@ async function organizeAgent(userId: string, slug: string, manual: boolean): Pro
   }
 }
 
-const keyOf = (t: OrganizeTarget): string => (t.kind === 'portrait' ? 'portrait' : `agent:${t.slug}`);
+// 多账号模式(core/accountScope.ts):键前面带账号,jobs / retryAt / lastRun / timers 各账号一份;单人模式键不变。
+const keyOf = (t: OrganizeTarget): string => (isMultiAccount() ? `${requireAccountId('memory organize')}:` : '') + (t.kind === 'portrait' ? 'portrait' : `agent:${t.slug}`);
 const jobs = new Map<string, Promise<OrganizeOutcome>>();
 const retryAt = new Map<string, number>();
 const lastRun = new Map<string, { at: number; outcome: OrganizeOutcome }>();
@@ -210,8 +221,9 @@ function log(msg: string): void { try { deps().host.log(`[memory-organize] ${msg
 
 /** 整理一次。同一份同时只跑一次(第二个调用方等同一次的结果);自动排的没成,30 分钟内不再自动试(手点的不受限)。 */
 export function runOrganize(target: OrganizeTarget, opts: { userId?: string; manual?: boolean } = {}): Promise<OrganizeOutcome> {
-  const userId = opts.userId ?? currentRunUserId() ?? lastUserId;
-  if (userId) lastUserId = userId;
+  // 多账号模式不借「上一次的用户」:那可能是别的账号
+  const userId = opts.userId ?? currentRunUserId() ?? (isMultiAccount() ? currentAccountId() : lastUserId);
+  if (userId && !isMultiAccount()) lastUserId = userId;
   const key = keyOf(target);
   const running = jobs.get(key);
   if (running) return running;
@@ -235,7 +247,7 @@ export function runOrganize(target: OrganizeTarget, opts: { userId?: string; man
 /** 常驻写过线之后排一次(稍等几秒,让同一轮里接连的几笔写完)。不等结果、不抛。 */
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 export function scheduleOrganize(target: OrganizeTarget, userId?: string): void {
-  if (userId) lastUserId = userId;
+  if (userId && !isMultiAccount()) lastUserId = userId;
   const key = keyOf(target);
   if (timers.has(key) || jobs.has(key)) return;
   const t = setTimeout(() => { timers.delete(key); void runOrganize(target, { userId }); }, 3_000);
@@ -244,4 +256,11 @@ export function scheduleOrganize(target: OrganizeTarget, userId?: string): void 
 }
 export const lastOrganize = (target: OrganizeTarget): { at: number; outcome: OrganizeOutcome } | null => lastRun.get(keyOf(target)) ?? null;
 export const organizeRunning = (target: OrganizeTarget): boolean => jobs.has(keyOf(target));
+/** Multi-account mode: an organize pass of this account is scheduled or running (an account snapshot waits for it). */
+export const organizePendingFor = (accountId: string): boolean => {
+  const prefix = `${accountId}:`;
+  for (const k of timers.keys()) if (k.startsWith(prefix)) return true;
+  for (const k of jobs.keys()) if (k.startsWith(prefix)) return true;
+  return false;
+};
 export function resetMemoryOrganizeForTests(): void { jobs.clear(); retryAt.clear(); lastRun.clear(); for (const t of timers.values()) clearTimeout(t); timers.clear(); lastUserId = undefined; }

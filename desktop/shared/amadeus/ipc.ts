@@ -1,4 +1,7 @@
+import type { OnlineLandingCommit, OnlineLandingDownload, OnlineLandingPrepare, OnlineLandingSeal, OnlineLandingSealOptions, OnlineLandingWait } from './onlineLanding'
 // The IPC contract shared by main (handlers), preload (bridge), and renderer (consumer).
+import type { PluginStorageRequest } from './pluginStorage'
+import { cmpVersion } from '../../../tangu-agent/src/contracts/lenientVersion'
 import type { LoadedPage, PageManifest } from './compiler/types'
 import type { DbFile } from './db/schema'
 import type { MdMark } from './mdMarks'
@@ -9,6 +12,7 @@ export const IPC = {
   restoreVault: 'vault:restore',
   // 本机多智库(第 1 步):清单 / 切换 / 新建 / 移出清单 / 在访达中显示
   listVaults: 'vaults:list',
+  listVaultsForMenu: 'vaults:list-for-menu',
   switchVault: 'vaults:switch',
   createVault: 'vaults:create',
   forgetVault: 'vaults:forget',
@@ -24,6 +28,7 @@ export const IPC = {
   saveAsset: 'asset:save',
   saveVaultBytes: 'vault:save-bytes',
   readVaultBytes: 'vault:read-bytes',
+  statPath: 'vault:stat',
   readExternalPdf: 'pdf:external-read',
   exportExternalPdf: 'pdf:external-export',
   writeExternalPdfAnnotations: 'pdf:external-annotations',
@@ -66,11 +71,19 @@ export const IPC = {
   /** 渲染层的路径广播(改名 / 挪走 / 删除)跨窗口转发:渲染层 invoke 进主进程,主进程转给**其它**窗口。 */
   pathGone: 'vault:path-gone',
   listPlugins: 'plugins:list',
+  pluginFileExtensions: 'plugins:file-extensions',
+  pluginFileExtensionsChanged: 'plugins:file-extensions-changed',
+  switchLegacyMirror: 'vaults:switch-legacy-mirror',
+  calendarLegacyMirrorRoot: 'vaults:calendar-legacy-mirror-root',
   openPluginsFolder: 'plugins:open-folder',
   scaffoldPlugin: 'plugins:scaffold',
   uninstallPlugin: 'plugins:uninstall-forsion',
   trashRestore: 'trash:restore-desktop',
   bundleAgentOwned: 'plugins:bundle-agent-owned',
+  /** ctx.net.request 的主进程代请求(2026-11-16+;electron/pluginNet.ts)。白名单由主进程按插件 id 读磁盘上的 manifest。 */
+  pluginNetRequest: 'plugins:net-request',
+  /** ctx.secrets 的主进程半边(2026-11-24+;electron/pluginSecrets.ts)。一条通道,第一个参数是操作名。 */
+  pluginSecrets: 'plugins:secrets',
   revealInFileManager: 'shell:reveal',
   dbRead: 'db:read',
   dbWrite: 'db:write',
@@ -87,6 +100,8 @@ export const IPC = {
   /** 每插件一份 JSON blob(~/.forsion/plugins-data/<id>.json);ctx.loadData/saveData 的落点。 */
   pluginDataRead: 'plugins:data-read',
   pluginDataWrite: 'plugins:data-write',
+  /** 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/ 的读写、列目录、占用、复制进来。一条通道按 op 分。 */
+  pluginStorage: 'plugins:storage',
   setPageFrontmatter: 'page:set-frontmatter',
   listPageProps: 'vault:page-props',
   renamePageFile: 'page:rename-file',
@@ -421,7 +436,8 @@ export function sanitizeRequiresPlugins(raw: unknown, selfId?: string): PluginDe
     seen.add(id)
     const dep: PluginDependency = { id }
     const minVersion = str(o?.minVersion, 32)
-    if (minVersion && /^v?\d+(\.\d+){0,3}$/.test(minVersion)) dep.minVersion = minVersion
+    // 可带预发布号与 +build.N(2.13.8-beta.3 / 2.13.8+build.1;比较用 cmpVersion,引擎 loader 同口径)。以前只认点分数字,带后缀的最低版本被悄悄丢掉
+    if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) dep.minVersion = minVersion
     const market = str(o?.market, 64)
     if (market && /^[a-z0-9][a-z0-9-]*$/.test(market)) dep.market = market
     const name = str(o?.name, 80)
@@ -450,9 +466,40 @@ export interface PluginBundleInfo {
   spaces: string[]
 }
 
-/** 需要插件在 manifest 里显式声明才注入的宿主敏感能力(default-deny 白名单)。 */
-export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces'
-export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces']
+/** 需要插件在 manifest 里显式声明才注入的宿主敏感能力(default-deny 白名单)。
+ *  `internals` / `internals-raw`(2026-11-16+):明说不稳定的内部口子 `ctx.internals`(只读一级 / 真对象二级),只在本机桌面注入;
+ *  二级要和一级一起声明才生效。见 amadeus/plugins/pluginInternals.ts。
+ *  `agentImport`(2026-11-16+):ctx.tangu.createAgent / importSessions —— 新建 Agent、把外部聊天记录写成会话。
+ *  `stage`(2026-11-20+,实验):`ctx.stage` 演示舞台 —— 起一份装着演示库的隔离 Forsion 来截图、录像;只在桌面版注入,第一次用时问用户,
+ *  官方商店里要过审核才装(electron/marketInternals.ts)。
+ */
+export type PluginCapability = 'activeWindow' | 'databases' | 'noteTasks' | 'calendar' | 'spaces' | 'agentImport' | 'internals' | 'internals-raw' | 'stage' | 'desktopWindow'
+export const PLUGIN_CAPABILITIES: readonly PluginCapability[] = ['activeWindow', 'databases', 'noteTasks', 'calendar', 'spaces', 'agentImport', 'internals', 'internals-raw', 'stage', 'desktopWindow']
+
+/** manifest `internalsVerified`(2026-11-16+):作者在哪几版 Forsion 上验过内部接口,只用于插件页标注,不拦。
+ *  收字符串或字符串数组,每项是 `主.次` 或 `主.次.补丁`(只比到次版本),最多 8 项;不认识的静默丢。 */
+export function sanitizeInternalsVerified(raw: unknown): string[] | undefined {
+  const list = typeof raw === 'string' ? [raw] : Array.isArray(raw) ? raw : []
+  const out: string[] = []
+  for (const v of list) {
+    if (typeof v !== 'string') continue
+    const m = /^\s*(\d{1,4})\.(\d{1,4})(?:\.\d{1,6})?\s*$/.exec(v)
+    if (!m) continue
+    const minor = `${Number(m[1])}.${Number(m[2])}`
+    if (!out.includes(minor)) out.push(minor)
+    if (out.length >= 8) break
+  }
+  return out.length ? out : undefined
+}
+
+/** ctx.net.request 的 init 过 IPC 的样子(主进程再按不可信输入校验一遍)。 */
+export interface PluginNetRequestInit { method?: string; headers?: Record<string, string>; body?: string | Uint8Array; timeoutMs?: number }
+/** 主进程代请求的结果;code 见 electron/pluginNet.ts 的 PluginNetErrorCode。 */
+export type PluginNetIpcResult =
+  | { ok: true; status: number; headers: Record<string, string>; bytes: Uint8Array; url: string }
+  | { ok: false; code: string; message: string }
+/** ctx.secrets 的 IPC 回包(electron/pluginSecrets.ts 的 PluginSecretsResult 同形)。 */
+export type PluginSecretsIpcResult = { ok: true; value: string | null | boolean | string[] } | { ok: false; code: string; message: string }
 
 /** A user (Forsion) plugin discovered under ~/.forsion/plugins/. */
 export interface ExternalPluginSource {
@@ -486,6 +533,9 @@ export interface ExternalPluginSource {
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的
    *  插件注入对应的 ctx 接缝——没声明 = 拿不到,不是「拿到了但没用」。目前只有 'activeWindow'。 */
   capabilities?: PluginCapability[]
+  /** Forsion minor versions the author verified `ctx.internals` against (manifest `internalsVerified`, 2026-11-16+;
+   *  `sanitizeInternalsVerified`). Label only: a mismatch shows a hint on the detail page, it never blocks. */
+  internalsVerified?: string[]
   /** README.md content from the plugin folder (capped), for the settings detail page. */
   readme?: string
   /** CHANGELOG.md content from the plugin folder (capped), shown as the "更新日志" section on the detail page.
@@ -497,6 +547,9 @@ export interface ExternalPluginSource {
   guide?: PluginGuideSpec
   /** Store sources this plugin adds to the store's left column (manifest `storeSources`, 2026-11-08+; `declaredSourcesOf`). */
   storeSources?: import('../storeSources').DeclaredStoreSource[]
+  /** Host patterns the plugin may reach through `ctx.net` (manifest `network`, 2026-11-16+; `sanitizeNetworkPatterns`).
+   *  Display only on this side: the main process re-reads the manifest on disk for every request. */
+  network?: string[]
   /** Home widgets (manifest `widgets`, 2026-11-07+): read from each widget folder by the main process (`pluginWidgetDirs` + `sanitizePluginWidget`). */
   widgets?: PluginWidgetSpec[]
   /** Activity events the plugin declares it emits (manifest `events`, sanitized) — automation builder catalog. */
@@ -543,44 +596,22 @@ export interface ExternalPluginSource {
   devProductId?: string
   /** dev 来源正遮蔽全局 plugins 目录里的同 id 安装版(撤下开发副本后安装版会回来)。 */
   shadowsInstalled?: boolean
+  /** 只在商店安装(market-<uuid>)上:同一个包另有一份普通目录的旧安装,被这份取代、已停用(supersededPlainInstalls)。
+   *  设置页据此给一行注记 + 「旧的本地安装」一节;卸载商店版时对话框带上它(uninstallPlugin 的 withSuperseded)。 */
+  supersedes?: SupersededInstall
 }
 
-/** Release-version order of docs/reference/release-versions.md (contracts/releaseVersion.mjs), but lenient: numeric core
- *  (missing parts = 0, leading v ignored), a prerelease sorts below its release, +build.N breaks ties, other metadata ignored:
- *  2.13.8-beta.1 < 2.13.8-beta.2 < 2.13.8 < 2.13.8+build.1. Copied from lcl/spaces/userSpaces.core.ts (main process has no @lcl alias); change both. */
-export function cmpVersion(a: string, b: string): number {
-  // 数字段按字符串比长度再比字典序:合法 semver 的数字段可以超出 Number 精度
-  const numCmp = (x: string, y: string) => {
-    const [u, w] = [x.replace(/^0+(?=\d)/, ''), y.replace(/^0+(?=\d)/, '')]
-    return u === w ? 0 : u.length !== w.length ? (u.length < w.length ? -1 : 1) : u < w ? -1 : 1
-  }
-  const parse = (v: string) => {
-    const [main, meta = ''] = String(v).trim().replace(/^v/i, '').split(/\+(.*)/s)
-    const [core, pre] = main.split(/-(.*)/s)
-    // 元数据里只有 +build.N 有序(安装包修订号),其余不参与比较
-    const rev = /^build\.(\d+)$/.exec(meta)?.[1] ?? '0'
-    return { core: core.split('.').map((x) => parseInt(x, 10) || 0), pre: pre ? pre.split('.') : [], rev }
-  }
-  const pa = parse(a)
-  const pb = parse(b)
-  for (let i = 0; i < Math.max(pa.core.length, pb.core.length); i++) {
-    const d = (pa.core[i] || 0) - (pb.core[i] || 0)
-    if (d) return d < 0 ? -1 : 1
-  }
-  // 同号:带预发布的排在正式版之前(旧版只认数字段,把 2.13.8-beta.1 当成 2.13.8.1、排到 2.13.8 之上)
-  if (!pa.pre.length !== !pb.pre.length) return pa.pre.length ? -1 : 1
-  for (let i = 0; i < Math.max(pa.pre.length, pb.pre.length); i++) {
-    const x = pa.pre[i]
-    const y = pb.pre[i]
-    if (x === undefined || y === undefined) return x === undefined ? -1 : 1 // 前缀相同,段少的在前
-    const nx = /^\d+$/.test(x)
-    const ny = /^\d+$/.test(y)
-    if (nx && ny) { if (numCmp(x, y)) return numCmp(x, y); continue }
-    if (nx !== ny) return nx ? -1 : 1 // 纯数字段排在字母段之前
-    if (x !== y) return x < y ? -1 : 1
-  }
-  return numCmp(pa.rev, pb.rev) // 2.13.7 < 2.13.7+build.1 < 2.13.7+build.10
+/** 被商店安装取代的那份普通目录(旧的本地安装)。id = 它的生效 id(= manifest id),按它卸载只会动普通目录。 */
+export interface SupersededInstall {
+  id: string
+  dir: string
+  version: string
+  name: string
+  nameEn?: string
 }
+
+/** 宽松的版本序(预发布排在正式版之前、+build.N 有序):本体在引擎契约 contracts/lenientVersion.ts,引擎的插件依赖检查用同一份。 */
+export { cmpVersion }
 
 /** Gate a plugin manifest: apiVersion mismatch → 'api'; app older than minAppVersion → 'minApp'; ok → null. */
 export function gatePluginManifest(
@@ -687,6 +718,16 @@ export type DbReadResult =
  *  ok:false = 盘上已不是调用方的基线(别的实例 / 窗口 / 外部写者刚写过),本次**没写**;current 是盘上现文。
  *  current:null = 文件已经不在了(写发出之后被别处删除 / 挪走):宿主绝不按旧路径重建,由调用方另存 / 提示。
  *  只带 base 的写才会有它;真新建不带 base。 */
+export interface TextWriteOptions {
+  create?: boolean
+  base?: string
+  expectedRoot?: string
+  /** Update only the reviewed path and vault. Never follow moves, recreate, or save a recovery copy. */
+  strictExisting?: boolean
+  /** Stable cloud file row captured at preview, when advertised by the host. */
+  expectedFileId?: string
+}
+
 export type TextWriteResult = { ok: true } | { ok: false; current: string | null }
 
 /** `drawing:read` 的结果:同 DbReadResult 的「错误是数据」约定,但只回原文——
@@ -731,6 +772,14 @@ export interface PageHistoryEntry {
 }
 
 /** 回收站条目:name = .trash 内扁平文件名;original = 删除前的 vault 相对路径。 */
+/** `statPath` result: `size` is 0 for folders; times are ms since epoch. */
+export interface VaultStat {
+  kind: 'file' | 'folder'
+  size: number
+  mtime: number
+  ctime: number | null
+}
+
 export interface TrashEntry {
   name: string
   original: string
@@ -745,6 +794,27 @@ export interface TagCount {
   /** Files carrying this tag or a nested one, deduplicated per file. Absent from older sources (cloud `/tags`,
    *  older hosts): buildTagTree falls back to self + children. */
   total?: number
+}
+
+/** An online library opened in place of a local vault (desktop only; vault sync step 3).
+ *  `account` = sha256 of the Forsion account id (the host's cloudAccountNamespace). */
+export interface OnlineVaultRef {
+  kind: 'online'
+  account: string
+  libraryId: string
+  vaultId: string
+  /** Content prefix: 'Amadeus/' or 'Amadeus/<name>/'. */
+  prefix: string
+  name: string
+}
+/** `ref` null = open the local vault. `fallback` = an online library was saved for another (or no) account. */
+export interface ActiveVaultRead { ref: OnlineVaultRef | null; fallback: null | { reason: 'account'; name: string }; selectionVersion?: number }
+export interface ActiveVaultSelection { ref: OnlineVaultRef; selectionVersion: number }
+/** Shared root for the cloud bridge and the desktop plugin storage gate.
+ *  Preserve the existing identity of default and independent vaults. */
+export function onlineVaultRoot({ vaultId, libraryId }: Pick<OnlineVaultRef, 'vaultId' | 'libraryId'>): string {
+  const root = `cloud://${vaultId}`
+  return libraryId === vaultId ? root : `${root}/${libraryId}`
 }
 
 /** One row of the bottom vault menu. `current` = open on the local side. */
@@ -763,6 +833,8 @@ export interface LocalVaultRow {
 }
 
 export interface VaultInfo {
+  /** Advertised by a Unit host when its write handler supports strict existing-file CAS. */
+  strictExistingWrites?: true
   root: string
   /** Page paths relative to the vault root, e.g. "main.md", "Notes/ideas.md". */
   pages: string[]
@@ -775,6 +847,8 @@ export interface VaultInfo {
 /** The surface exposed on `window.amadeus` by the preload bridge. */
 /** 见 AmadeusApi.hostCaps。false = 这个宿主做不了。 */
 export interface AmadeusHostCaps {
+  /** Remote Units expose this only after negotiating the original-path write contract. */
+  batchReplace?: boolean
   /** 在系统文件管理器里显示(桌面才有文件管理器)。 */
   revealInFileManager?: boolean
   /** 导出 PDF(桌面走主进程 printToPDF;网页走浏览器打印)。 */
@@ -808,12 +882,55 @@ export interface AmadeusApi {
   /** Local vault list (optional: web / mobile hosts have one vault). */
   listVaults?(): Promise<LocalVaultRow[]>
   /** Open a listed local vault; throws when the folder is gone. */
-  switchVault?(root: string): Promise<VaultInfo>
+  switchVault?(root: string, landing?: OnlineLandingCommit): Promise<VaultInfo>
   /** Create `<workspace>/Vaults/<name>` and open it; throws on a bad name or an existing folder. */
   createVault?(name: string): Promise<VaultInfo>
   /** Drop a row from the list (files stay). False for the open vault or the sync vault. */
+  listVaultsForMenu?(): Promise<{ rows: LocalVaultRow[]; degraded: boolean }>
+  vaultCreate?(args: import('./vaultCreate').VaultCreateArgs): Promise<import('./vaultCreate').VaultCreated>
+  vaultSyncActions?(): { download: boolean; create: boolean; unbind: boolean }
+  vaultDefaultParent?(): Promise<import('./vaultCreate').VaultDefaultLocation>
+  vaultEnsureDefaultParent?(): Promise<string>
+  vaultRollback?(operationId: string): Promise<import('./vaultCreate').VaultRollbackResult>
+  vaultFileHashes?(root: string, paths: string[]): Promise<string[]>
+  moveSyncVaultPin?(root: string, check?: import('./vaultCreate').VaultPinCheck): Promise<import('./vaultCreate').MoveVaultPinResult>
   forgetVault?(root: string): Promise<boolean>
+  onlineLandingTrack?(download: OnlineLandingDownload): Promise<void>
+  onOnlineLandingTracked?(callback: (download: OnlineLandingDownload & { ref: OnlineVaultRef }) => void): () => void
+  onlineLandingMounted?(ref: OnlineVaultRef | null): Promise<OnlineLandingWait | void>
+  onlineLandingWait?(id: string): Promise<void>
+  holdLocalVaultForStop?(root: string): Promise<string | null>
+  onlineLandingSeal?(ref: OnlineVaultRef, options?: OnlineLandingSealOptions): Promise<OnlineLandingSeal | null>
+  onlineLandingRelease?(id: string): Promise<void>
+  onlineLandingPrepared?(id: string, ok: boolean): Promise<void>
+  onOnlineLandingPrepare?(callback: (request: OnlineLandingPrepare) => void): () => void
+  onOnlineLandingReleased?(callback: (id: string) => void): () => void
   revealVault?(root: string): Promise<void>
+  /** Online library (desktop host only). Read throws when the config can't be read; open `lastVault` then. */
+  activeVaultGet?(forRestore?: true): Promise<ActiveVaultRead>
+  /** Call after the bridge switched; throws `account_changed` for another account's ref. null = back to local.
+   *  Pass the `requestId` from onOpenOnline when this set answers that request (only then does openLibrary resolve). */
+  activeVaultSet?(ref: OnlineVaultRef | null, requestId?: string): Promise<void>
+  onActiveVaultChanged?(cb: (e: { ref: OnlineVaultRef | null; legacyMirrorRoot?: string }) => void): () => void
+  /** Main window only: the host asks to open this library (CloudHost.openLibrary). */
+  onOpenOnline?(cb: (req: { ref: OnlineVaultRef; requestId: string }) => void): () => void
+  /** Report a failed open-online request; success is the matching activeVaultSet. */
+  openOnlineResult?(r: { requestId: string; ok: boolean; code?: string }): void
+  /** Main window: the forwarding bridge is installed, so the host may ask for online opens. */
+  onlineCapable?(): void
+  /** Main window: which library the forwarding bridge actually has open (null = the local vault). The host gates
+   *  plugin storage on this report, never on the saved activeVault (a fallback keeps that on disk). */
+  onlineOpened?(ref: OnlineVaultRef | null, selectionVersion?: number): Promise<void>
+  /** Main window: migrate a legacy mirror config into activeVault on demand. Resolves the migrated ref, or null when
+   *  there was nothing to migrate; throws when the config can't be read (nothing written). */
+  activeVaultMigrate?: {
+    (): Promise<OnlineVaultRef | null>
+    (forRestore: true): Promise<ActiveVaultSelection | null>
+  }
+  /** Switch to the existing on-disk mirror only. Never creates or opens a cloud library. */
+  switchLegacyMirror?(): Promise<VaultInfo>
+  /** Legacy calendar preference key only. Computes the managed root without opening the mirror. */
+  calendarLegacyMirrorRoot?(expectedAccountId: string): Promise<string | null>
   listPages(): Promise<string[]>
   /** All non-page files (attachments/.db/…), vault-relative — for the vault tree. */
   listFiles(): Promise<string[]>
@@ -850,10 +967,16 @@ export interface AmadeusApi {
   /** Read a vault file's raw bytes by vault-relative path (PDF 阅读器 getDocument({data}) 等;避免自定义
    *  scheme 的跨源 XHR 限制——dev 渲染器是 http://localhost 源,XHR 到 amadeus-asset:// 会被 Chromium 拦)。 */
   readVaultBytes(path: string): Promise<Uint8Array>
+  /** Kind, size and times of a vault-relative path (2026-11-16+, `ctx.app.stat`). null = missing (ENOENT / ENOTDIR) or
+   *  no vault; escaping the vault and other IO errors reject. `ctime` = creation time (birthtime), null when the file
+   *  system does not record it. Optional: hosts whose listing has no times (cloud / Unit RPC / share) leave it out. */
+  statPath?(path: string): Promise<VaultStat | null>
   /** Desktop file-view access; external PDFs are read-only, only their annotation sidecar is writable. */
   readExternalPdf?(path: string, annotations?: boolean): Promise<Uint8Array | null>
   exportExternalPdf?(path: string, name: string, bytes: Uint8Array): Promise<string | null>
   writeExternalPdfAnnotations?(path: string, bytes: Uint8Array, backup?: number): Promise<void>
+  /** Cloud bridge only. Returns the live attachment limit if it would reject this file. */
+  attachmentUploadLimit?(fileName: string, size: number): Promise<number | null>
   /** Import a dragged-in file to the configured attachment location (keeps its name, de-duped).
    *  Returns the page-relative path (for `[name](rel)` links) + final basename (for `![[base]]`). */
   saveAttachment(
@@ -881,6 +1004,8 @@ export interface AmadeusApi {
   onExternalChange(cb: (pagePath: string) => void): () => void
   /** Full-text search across the vault (main-process index). */
   search(query: string): Promise<SearchHit[]>
+  /** All literal body candidates from the local vault index, without the search panel’s result cap. */
+  noteReplaceCandidates?(query: string): Promise<string[]>
   /** Notes that link to `pagePath` via a [[wikilink]]. */
   backlinks(pagePath: string): Promise<BacklinkRef[]>
   /** 只被 `pagePath` 引用的附件(vault 相对路径),删除笔记时可一并清理;缺 = 该端不支持(云端/旧 preload)。 */
@@ -962,23 +1087,42 @@ export interface AmadeusApi {
   onFileExternalChange?(cb: (filePath: string) => void): () => void
   /** 读某插件的私有 JSON blob(不存在 → null)。可选:非桌面宿主缺位,ctx.loadData 降级 null。 */
   readPluginData?(pluginId: string): Promise<string | null>
-  /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。 */
-  writePluginData?(pluginId: string, text: string): Promise<void>
+  /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
+   *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
+   *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */
+  writePluginData?(pluginId: string, text: string, opts?: { backup?: boolean }): Promise<void>
+  /** 插件数据文件夹(ctx.storage,2026-11-26)。可选:桌面主进程 / 手机宿主实现,网页 / 分享页缺位 → ctx.storage 不挂。
+   *  请求与返回形状见 pluginStorage.ts 的 PluginStorageRequest。 */
+  pluginStorage?(req: PluginStorageRequest): Promise<unknown>
+  /** ctx.storage.url 的地址(同步);相对插件数据根的路径(库那一层已带 vaults/<key>/ 前缀)。缺位 → url() 回 null。 */
+  pluginStorageUrl?(pluginId: string, rootRel: string): string | null
   /** Discover user plugins under the vault's .amadeus/plugins/ folder. */
   listPlugins(): Promise<ExternalPluginSource[]>
-  /** Open the vault's plugins folder in the OS file manager (creating it if needed). */
-  openPluginsFolder(): Promise<void>
+  pluginFileExtensions?(): Promise<string[]>
+  onPluginFileExtensionsChanged?(cb: (extensions: string[]) => void): () => void
+  /** Open the plugins folder in the OS file manager (creating it if needed). dir = one plugin's directory name:
+   *  select that folder instead (ignored unless it is a plain child directory of the plugins folder). */
+  openPluginsFolder(dir?: string): Promise<void>
   /** Write a runnable sample plugin into the plugins folder. */
   scaffoldSamplePlugin(): Promise<void>
   /** 卸载 ~/.forsion/plugins 下的一个 Forsion 插件(按 manifest id 定位目录),挪进回收站(30 天可恢复;可选:桌面实现)。
    *  keepSettings:插件设置原地留着;vaultFolder:库里的工作文件夹(相对库根)一起进回收站;prefs:渲染层摘下的 localStorage 偏好,
-   *  恢复时原样交回。旧调用只传 id = 文件 + 设置进回收站。 */
-  uninstallPlugin?(id: string, opts?: { keepSettings?: boolean; vaultFolder?: string; prefs?: Record<string, string>; engineTrash?: string[] }): Promise<{ trashId?: string; dirName?: string } | void>
+   *  恢复时原样交回。旧调用只传 id = 文件 + 设置进回收站。
+   *  withSuperseded:目标是商店安装时,被它取代的旧普通目录(主进程自己判定,渲染层不递目录名)一起进同一条回收站条目,
+   *  否则卸掉商店版后旧副本立刻重新运行。旧副本的设置跟着 keepSettings 走。
+   *  dir:同一个 id 有多份目录时指名卸哪一份(清理旧副本按界面显示的那份);生效 id 对不上就是没找到。 */
+  uninstallPlugin?(id: string, opts?: { keepSettings?: boolean; vaultFolder?: string; prefs?: Record<string, string>; engineTrash?: string[]; withSuperseded?: boolean; dir?: string }): Promise<{ trashId?: string; dirName?: string; superseded?: string[]; secretsLeft?: boolean } | void>
   /** 恢复主进程写的回收站条目(Forsion 插件);extra.prefs 由渲染层写回 localStorage。 */
   trashRestore?(id: string): Promise<{ kind: string; ref: string; extra?: Record<string, unknown> }>
   /** 该 Agent 是不是**这个插件的捆绑包播种的**(引擎新播种时写 agents/<slug>/.bundle-origin = bundle 目录名)。
    *  ctx.tangu.startChat 的 send:true 只认它;可选:只有本机桌面实现,缺席(web / 移动 / Unit / 台架)= 一律降级为预填。 */
   bundleAgentOwned?(pluginId: string, slug: string): Promise<boolean>
+  /** ctx.net 的底座(2026-11-16+):主进程按 pluginId 读**磁盘上**那份 manifest 的 `network` 白名单,只代请求声明过的 https 域名。
+   *  失败不抛,回 `{ ok:false, code }`(invoke 抛出的错误会被包一层,码就丢了)。可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.net。 */
+  pluginNetRequest?(pluginId: string, url: string, init?: PluginNetRequestInit): Promise<PluginNetIpcResult>
+  /** ctx.secrets 的底座(2026-11-24+):系统钥匙串加密存小段机密,按插件 id 分开、不同步。失败不抛,回 `{ ok:false, code }`。
+   *  可选:只有本机桌面实现,缺席 = 插件拿不到 ctx.secrets。 */
+  pluginSecrets?(op: 'get' | 'set' | 'delete' | 'has' | 'keys', pluginId: string, key?: string, value?: string): Promise<PluginSecretsIpcResult>
   /** Reveal a vault-relative file/folder in the OS file manager (Finder/Explorer), selecting it. */
   revealInFileManager(targetPath: string): Promise<void>
   /** 宿主做不了的 OS 动作(评审 G2-13):对应键**不渲染**(留一个点了没反应的按钮比没有更糟,见 platform-parity)。
@@ -997,6 +1141,9 @@ export interface AmadeusApi {
   writeDrawing(drawingPath: string, source: string, base?: string): Promise<void | TextWriteResult>
   /** 读取 vault 内确切相对路径的 UTF-8 文本(供插件文件类型);越界/不存在返回 null。 */
   readTextFile(path: string): Promise<string | null>
+  /** Authorized cloud preview snapshots, in groups of up to 24 paths. */
+  readNoteReplaceSources?(paths: string[]): Promise<Array<{ path: string; source: string; fileId: string }>>
+  readNoteReplaceSource?(path: string): Promise<{ source: string; fileId?: string } | null>
   /** 原子写回 vault 内确切相对路径的 UTF-8 文本(供插件文件类型;记自写账本,同 writeDrawing)。
    *  `create: true` = 新建意图(素文件出生等):云桥据此绕过「本会话见过、现 404 = 别处删了」的重建禁令;
    *  桌面/移动端本地写盘无此区分,忽略。
@@ -1010,13 +1157,13 @@ export interface AmadeusApi {
    *  (调用方按「没建成」处理,绝不当成已存在)。建成 → ok:true。桌面 / Unit 主进程 `wx`,移动桥锁内判存在,云桥 seq 0 的 PUT。 */
   migrateWorkFolder?(request: WorkFolderMigration): Promise<WorkFolderMigrationResult>
   scopedTextWrites?: true
-  writeTextFile(path: string, text: string, opts?: { create?: boolean; base?: string; expectedRoot?: string }): Promise<void | TextWriteResult>
+  writeTextFile(path: string, text: string, opts?: TextWriteOptions): Promise<void | TextWriteResult>
   /** 「笔记视图」:列出 folder 直属子级笔记的 path/title/frontmatter(行的实时数据源)。 */
   listPageProps(folder: string): Promise<PageProps[]>
   /** 外科式写笔记 frontmatter(值 = undefined 删该键):保留 amadeus_* 与正文,原子写。 */
-  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>): Promise<void>
+  setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
-  renamePageFile(oldPath: string, newBaseName: string): Promise<string>
+  renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。
    *  rewrittenPages = 被改写的笔记(主进程已逐页发 externalChange,渲染端对 activePage 仍须显式 reconcile)。 */
   renameDbFile(oldPath: string, newBaseName: string): Promise<{ newPath: string; rewrittenPages: string[] }>
@@ -1025,5 +1172,7 @@ export interface AmadeusApi {
 declare global {
   interface Window {
     amadeus: AmadeusApi
+    /** Desktop preload's local-vault bridge; window.amadeus forwards to it (frontend amadeus/bridgeShell.ts). */
+    amadeusLocal?: AmadeusApi
   }
 }

@@ -621,6 +621,13 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
     }
   }
 
+  /** 镜像变化只取本机独有项，可移植项沿用当前内存。 */
+  function projectMirror(root: string, mirror: VaultCfg | undefined): VaultCfg | undefined {
+    const l = live.get(root)
+    if (!l?.shared) return
+    return projectShared(portableOf(deps.getVc(root)), mirror, l.acct)
+  }
+
   return {
     record,
     tick: (root: string): Promise<void> => tick(root, 'change'),
@@ -639,14 +646,13 @@ export function createCalendarSettingsSync(deps: SettingsSyncDeps) {
     },
     /** 这个库此刻的内存是不是由共享那份投出来的:是的话本机镜像只写不读(别的窗口写的镜像不拿来盖它)。 */
     isShared: (root: string): boolean => !!live.get(root)?.shared,
+    projectMirror,
     /** 别的窗口写了镜像:对随账号走的库,可移植项保持此刻内存里的(不拿上一次读到的旧共享那份重投,也不收镜像里可能更旧的),
      *  只把镜像里的本机独有项叠进来,再去重读(重读在锁里,读到的才投影)。 */
     onMirrorChanged(root: string, mirror: VaultCfg | undefined): void {
-      const l = live.get(root)
-      if (!l?.shared) return
-      const cur = deps.getVc(root)
-      const next = projectShared(portableOf(cur), mirror, l.acct)
-      if (JSON.stringify(next) !== JSON.stringify(cur)) deps.applyVc(root, next)
+      const next = projectMirror(root, mirror)
+      if (!next) return
+      if (JSON.stringify(next) !== JSON.stringify(deps.getVc(root))) deps.applyVc(root, next)
       kick(root, 0)
     },
     /** 单测 / 诊断用。 */

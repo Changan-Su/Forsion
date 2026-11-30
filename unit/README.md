@@ -17,6 +17,55 @@ Each surface publishes only its selected packages; the backend and per-account s
 Hot updates validate every surface before committing. Official Extend packages must pass the pinned publisher signature.
 Legacy same-origin login inheritance is opt-in and never copies unattributed content caches.
 
+### 不和 Server 同进程的公开站点 / Public sites without an in-process Server
+
+公开 Unit 可以不装 Server 插件，改用 `"remoteAccount": { "origin": "https://api.example.com", "loginVia": "https://www.example.com/web/" }` 远程验登录：
+Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确的 401 / 403 才算没登录；超时、5xx、断网回 503，不会让浏览器清掉登录。
+验过的身份缓存 30 秒（吊销最多晚 30 秒生效）。浏览器侧的 `/api` 仍是同源路径，要由站点前面的反向代理转给 `origin`。
+`loginVia` 是同一运营方另一个入口上的登录处：没登录的访客去那里登录（已经登录就直接回来），带回一张一次性交接码，本页用它换令牌；
+本页只认自己这一标签页发起的那次登录（一次性 state），别人发来的带码链接一律丢弃。提供登录的入口要在它的 `webEntries` 项里列出
+`"handoffTargets": ["https://ai.example.com/web/"]`（https 源加入口路径，码只送进这个路径下面，不会落到那个源上会跳转的别的路由），且只把码交给带着 state 回来要的页面。两边拿到的是同一枚令牌，在任一边退出两边一起退出。
+
+`"visitorEngine": { "plugin": "tangu" }` 让公开 Unit 用多账号模式拉起这个包的引擎（`TANGU_MULTI_ACCOUNT=1`，没有主人、没有单一数据库路径）。
+访客经 `<base>/engine/*` 访问：Unit 先用访客自己的令牌验身份，再重建请求头，只带引擎口令和 `X-Forsion-User: <server userId>`；
+入站的同名头、访客令牌都不转发。userId 不合 `^[a-z0-9][a-z0-9_-]{0,63}$`（不做大小写归一）或是受限的管理员令牌 → 403。
+公开 Unit 上只有这一个运行时会启动，智库、主人账号等单主人运行时一律不起。两个开关都只给公开 Unit，本机工作区（`workspace: local`）配了直接拒绝启动。
+
+托管的公开 Unit 可以在 `visitorEngine` 里加 `"deviceCredential": "<相对 dataDir 的路径>"`，指向托管方写进数据目录的设备凭据（`{ "unitId", "unitSecret", "gen" }`，要同时配 `remoteAccount`）。
+配了它，Unit 在验过访客身份之后拿设备凭据 + 访客自己的令牌向 `POST <remoteAccount.origin>/api/units/model-ticket` 换一张短期模型票（按访客、按登录缓存，剩不到 30 分钟就换新的），
+以 `X-Forsion-Model-Ticket` 随请求转给引擎；引擎拿它当这个账号调模型的凭据，没票 / 过期就报错让人重新登录，不回落到任何进程凭据。票不回给浏览器、不进日志；浏览器自己带的同名头不转发。
+设备凭据只有 Unit 主进程读（每次换票前按路径重读，托管方轮换时整份替换文件），不进引擎环境；引擎另收 `TANGU_CLOUD_URL` 和 `TANGU_SCRIPT_ISOLATION=required`（插件脚本换非特权用户跑，读不到这份凭据）。不配就不换票、不开脚本隔离。
+
+配了设备凭据的还可以再加 `"backup": {}`（可调 `intervalMinutes` 缺省 15、`idleMinutes` 缺省 2、`coldAfterDays` 缺省 90），按账号备份到账号服务的备份接口：
+Unit 签地址、搬字节（凭据只在它手里），引擎只做要用到账号库的那几步（一致副本、回灌、清本机），走另一枚只给宿主的口令 `TANGU_HOST_CONTROL_TOKEN`，访客的口令打不开，`<base>/engine/_host*` 一律 404。
+访客用过之后闲 `idleMinutes`、或一直在用每 `intervalMinutes`，Unit 让引擎做一份副本（没变就不传），向 `POST /api/units/backups` 要一次性上传地址、原样流过去、再登记；失败保住上一个恢复点。
+`coldAfterDays` 没来、本机副本自上次备份没变、账号服务核实了最新恢复点，才清掉本机副本。开了备份后引擎不再自己给没见过的账号开户：
+访客的第一次请求前 Unit 先问账号服务（用访客自己的令牌）——有恢复点就先恢复（全 Unit 同一时间一个），确认从没备份过才当新人开户；答不上来回 503，绝不用空账号顶上。
+最近一次使用时间记在数据目录的 `visitor-backups.json`（原子写），读不出来就谁都不清。
+
+A public Unit can verify Forsion logins remotely instead of hosting the Server plugin: `remoteAccount.origin` is asked
+`GET /api/auth/unit-identity` with the visitor's token; only an explicit 401 / 403 means signed out, every other failure is a 503
+that keeps the browser's login. Verified identities are reused for 30 seconds. `/api` stays a same-origin path, so a reverse proxy in
+front of the site forwards it to `origin`. With `loginVia`, visitors sign in on another entry of the same operator and come back with a
+one-time handoff code that only completes a login this tab started; that entry lists the receiving entry URLs (origin plus base path) in `handoffTargets`.
+`visitorEngine` starts the named package's engine in multi-account mode; `<base>/engine/*` resolves the visitor's own token and forwards
+with the engine credential and `X-Forsion-User` only. Both options are refused on a local workspace Unit.
+A hosted public Unit may add `visitorEngine.deviceCredential` (a path relative to the data directory, requires `remoteAccount`) naming the
+device credential its host writes there. After verifying a visitor, the Unit exchanges it plus the visitor's own token for a short-lived model
+ticket (`POST <remoteAccount.origin>/api/units/model-ticket`, cached per sign-in, renewed under 30 minutes left) and forwards it as
+`X-Forsion-Model-Ticket`; the engine uses it as that account's model credential and fails closed without one. Tickets never go back to the
+browser or into logs, and a browser-sent header of that name is not forwarded. Only the Unit process reads the credential (again before each
+exchange, so rotation needs no restart); the engine gets `TANGU_CLOUD_URL` and `TANGU_SCRIPT_ISOLATION=required` instead.
+With the device credential, `visitorEngine.backup` (`{}` or `{ intervalMinutes: 15, idleMinutes: 2, coldAfterDays: 90 }`) backs every visitor's
+account up through the account server's backup service. The Unit signs and moves the bytes; the engine only snapshots, restores and removes local
+copies, behind a second, host-only credential (`TANGU_HOST_CONTROL_TOKEN`) that visitors' requests never carry (`<base>/engine/_host*` is 404).
+Quiet or long-used accounts are snapshotted (unchanged ones are skipped), uploaded to a one-time address from `POST /api/units/backups` and
+registered; a failure keeps the previous restore point. Accounts unused for `coldAfterDays` lose their local copy only when it is unchanged since
+the last backup and the service confirms that restore point. With backups on, the engine no longer creates accounts by itself: before a visitor's
+first request the Unit asks the service (with the visitor's token) and restores, or admits a new account only when there never was a backup; when
+the service cannot answer, the visitor gets a 503, never an empty account. Last-use times live in `visitor-backups.json`; if it cannot be read,
+nothing is archived.
+
 Desktop 基线不再手工维护：构建时由 git 推导，取检出历史里最新的 `v*` 稳定版标签作基线，距它的提交数作 Unit 修订号。同步方向为 Desktop → Unit；共享功能复用源码，Unit 维护宿主适配。本分支不向 Desktop 主线自动回合，也不从商业 Server 仓库同步代码。
 
 The Desktop baseline is no longer hand-maintained: the build derives it from git, taking the newest `v*` stable tag contained in the checkout as the baseline and the number of commits since it as the Unit revision. Synchronization flows from Desktop into Unit. Shared features reuse source code; Unit maintains its host adapters. This branch does not automatically merge back into Desktop or import the commercial Server repository.
@@ -94,9 +143,13 @@ Credentials, the relay pairing and sync state live in `data/cloud/` with mode 06
 
 **Note sync**: a Unit has one vault, so it can mirror exactly one account. The first account to sign in binds it, provided the vault is empty (hidden files count as content, only `.DS_Store` does not) or `unit.json` sets `"cloud": { "syncVault": true }`. Existing notes are never uploaded silently. Without a binding, sync goes to a private mirror under `data/cloud`, which the Web UI and the engine do not see; the same applies to any later account, so one account's notes never reach another's cloud. To unbind, stop the Unit and delete `data/cloud/vault-account.json`.
 
-**设备中转**：登录后默认打开，`"cloud": { "relay": false }` 关闭。中转来的请求算另一台设备，不算工作区主人：引擎只放基础档并盖远端标记，不可逆删除只许本机。进程恢复（SIGCONT，或定时器迟到）和网络地址变化时立刻重连并重启同步，不等 45 秒看门狗。目前经中转能用 `/unit`、`/vault`、`/engine` 这些接口；经中转打开 Unit 自己的网页还不支持。
+**设备中转**：登录后默认打开，`"cloud": { "relay": false }` 关闭。中转来的请求算另一台设备，不算工作区主人：引擎只放基础档并盖远端标记，不可逆删除只许本机。进程恢复（SIGCONT，或定时器迟到）和网络地址变化时立刻重连并重启同步，不等 45 秒看门狗。目前经中转能用 `/unit`、`/vault`、`/engine` 这些接口。经中转打开网页时，`index.html` 的 `<base>` 按请求深度给相对地址（本机与局域网仍是绝对的 `basePath`），资源能经中转找回这台设备；网页里的登录态由打开它的那一端负责。
 
-**Device relay**: on once signed in; `"cloud": { "relay": false }` turns it off. A relayed request is another device, not the workspace owner: the engine allows only the base tier and marks it as remote, and irreversible deletes stay local. When the process resumes (SIGCONT or a late timer) or the network address changes, the Unit redials and restarts sync at once rather than waiting for the 45-second watchdog. Through the relay the `/unit`, `/vault` and `/engine` interfaces work; opening the Unit's own page through the relay is not supported yet.
+**Device relay**: on once signed in; `"cloud": { "relay": false }` turns it off. A relayed request is another device, not the workspace owner: the engine allows only the base tier and marks it as remote, and irreversible deletes stay local. When the process resumes (SIGCONT or a late timer) or the network address changes, the Unit redials and restarts sync at once rather than waiting for the 45-second watchdog. Through the relay the `/unit`, `/vault` and `/engine` interfaces work. A page opened through the relay gets a relative `<base>` in `index.html` that follows the request depth (local and LAN requests keep the absolute `basePath`), so its assets resolve back to this Unit through the relay; signing the page in is up to whoever opens it.
+
+**委托管理员**（缺省关）：`"cloud": { "delegatedAdmin": true }` 打开后，这台 Unit 在中转的能力声明里报 `delegated-admin`，并接收中转签发的操作者声明。带 `role: admin` 声明的中转请求只能管 Agent：名册与人设、建 / 改 / 删、头像、按 Agent 启停技能、查看与删除 Agent 日程，加上网页外壳的几条只读接口与静态资源；其余一律 403（GET 也算），包括新建或修改日程（到点无人值守地运行）、会话与消息、记忆、笔记库、Hooks、MCP、审批规则、插件、`/unit/config` 的写和同步。改 Agent 的审批档照本机引擎的远端审批上限（引擎配置 `remote.maxApprovalMode`，缺省 `auto-edit`）钳，`custom` 不收。每次写在 Unit 的日志里留一行 `delegated admin write`（操作者、方法、路径、结果码、时刻，不含请求体）。开关只在启动时读；关着时操作者声明一律无视，中转请求照上面的普通档走。
+
+**Delegated admin** (off by default): with `"cloud": { "delegatedAdmin": true }` the Unit declares `delegated-admin` in its relay capabilities and accepts operator claims signed by the relay. A relayed request carrying a `role: admin` claim can only manage Agents: the roster and personas, create / edit / delete, avatars, per-Agent skill toggles, and viewing and deleting Agent schedules, plus the page shell's few read-only interfaces and static assets. Everything else is refused with 403, reads included: creating or editing schedules (they run unattended when due), sessions and messages, memory, the vault, Hooks, MCP, approval rules, plugins, writes to `/unit/config`, and sync. Approval modes written to an Agent are clamped to the engine's remote approval cap (engine config `remote.maxApprovalMode`, `auto-edit` by default), and `custom` is not accepted. Every write leaves one `delegated admin write` line in the Unit log (operator, method, path, status, time; never the body). The switch is read at start; while it is off, operator claims are ignored and relayed requests take the ordinary tier above.
 
 `unit/verify-cloud.mjs` 用两台真实 Unit、一个签名包和本机 server 跑完整条链路，只认本机地址。
 

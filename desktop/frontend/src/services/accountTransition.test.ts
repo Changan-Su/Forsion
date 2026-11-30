@@ -1,33 +1,37 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { holdInteraction } from './interactionLock'
+import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 const fixture = vi.hoisted(() => ({
   side: 'cloud',
-  flush: vi.fn(), db: vi.fn(), draw: vi.fn(), reset: vi.fn(), retire: vi.fn(),
+  online: null as OnlineVaultRef | null,
+  flush: vi.fn(), reset: vi.fn(), retire: vi.fn(), restoreOnline: vi.fn(),
   restore: vi.fn(), initSide: vi.fn(), setState: vi.fn(),
 }))
 vi.mock('../amadeus/store/pageStore', () => ({
   flushAllScopes: fixture.flush,
   resetAllScopeDocs: fixture.reset,
   invalidateVaultRestore: vi.fn(),
-  usePageStore: { getState: () => ({ vaultSide: fixture.side, restoreVault: fixture.restore, initVaultSide: fixture.initSide }), setState: fixture.setState },
+  usePageStore: { getState: () => ({ vaultSide: fixture.side, vaultRoot: '/Notes', onlineVault: fixture.online, restoreVault: fixture.restore, initVaultSide: fixture.initSide }), setState: fixture.setState },
 }))
-vi.mock('../amadeus/store/dbStore', () => ({ useDbStore: { getState: () => ({ flushAll: fixture.db }) } }))
-vi.mock('../amadeus/store/drawingStore', () => ({ useDrawStore: { getState: () => ({ flushAll: fixture.draw }) } }))
+vi.mock('../amadeus/desktopOnlineVault', () => ({ restoreDesktopOnlineAfterAccountChange: fixture.restoreOnline }))
 vi.mock('../amadeus/unified/lifecycle', () => ({ retireAllUnifiedScopes: fixture.retire }))
 import { installAccountTransition, onAccountWillChange } from './accountTransition'
 
 let prepare: () => Promise<void>
-let changed: () => void
+let changed: (committed?: boolean) => void
 let dispose: () => void
 beforeEach(() => {
   vi.clearAllMocks()
   fixture.side = 'cloud'
-  for (const fn of [fixture.flush, fixture.db, fixture.draw, fixture.restore, fixture.initSide]) fn.mockResolvedValue(undefined)
+  fixture.online = null
+  document.body.inert = false
+  for (const fn of [fixture.flush, fixture.restore, fixture.initSide, fixture.restoreOnline]) fn.mockResolvedValue(undefined)
   document.body.innerHTML = '<div id="root"></div>'
   window.amadeus = {} as any
   window.tangu = {
     onAuthWillChange: (cb) => { prepare = cb; return () => {} },
-    onAuthChanged: (cb) => { changed = () => cb({ loggedIn: true }); return () => {} },
+    onAuthChanged: (cb) => { changed = (committed) => cb({ loggedIn: true, committed }); return () => {} },
   } as typeof window.tangu
   dispose = installAccountTransition()
 })
@@ -52,13 +56,12 @@ it('flushes every editor before retiring cloud documents and acknowledging the h
   expect(fixture.retire).not.toHaveBeenCalled()
   finish()
   await pending
-  expect(fixture.db).toHaveBeenCalledWith(true)
-  expect(fixture.draw).toHaveBeenCalledWith(true)
+  expect(fixture.retire).not.toHaveBeenCalled()
+  changed() // Old hosts omit the commit flag.
+  await settled()
   expect(fixture.retire).toHaveBeenCalledOnce()
   expect(fixture.reset).toHaveBeenCalledOnce()
   expect(fixture.setState).toHaveBeenCalledWith(expect.objectContaining({ vaultRoot: null, pages: [] }))
-  changed()
-  await settled()
   expect(fixture.restore).toHaveBeenCalledOnce()
   expect(document.body.inert).toBe(false)
 })
@@ -88,7 +91,7 @@ it('does not retire documents after the host cancels a slow preparation', async 
   fixture.flush.mockImplementationOnce(() => new Promise<void>((r) => { finish = r }))
   const pending = prepare()
   await vi.waitFor(() => expect(fixture.flush).toHaveBeenCalled())
-  changed()
+  changed(false)
   finish()
   await pending
   expect(fixture.reset).not.toHaveBeenCalled()
@@ -108,6 +111,43 @@ it('drains a previous vault restore before preparing the next account switch', a
   await next
   expect(fixture.flush).toHaveBeenCalledTimes(2)
   expect(fixture.initSide).toHaveBeenCalledOnce()
-  expect(fixture.reset).toHaveBeenCalledTimes(2)
+  expect(fixture.reset).toHaveBeenCalledOnce()
   expect(document.body.inert).toBe(true)
+})
+
+const online: OnlineVaultRef = { kind: 'online', account: 'A', vaultId: 'v', libraryId: 'v', prefix: 'Amadeus/', name: 'Notes' }
+
+it('keeps a prepared online vault mounted if the account switch did not commit', async () => {
+  fixture.online = online
+  await prepare()
+  changed(false)
+  await settled()
+  expect(fixture.restoreOnline).not.toHaveBeenCalled()
+  expect(fixture.reset).not.toHaveBeenCalled()
+  expect(fixture.setState).not.toHaveBeenCalled()
+  expect(document.body.inert).toBe(false)
+})
+
+it('passes a save acknowledgement only after this window successfully saved the same online vault', async () => {
+  fixture.online = online
+  await prepare()
+  changed(true)
+  await settled()
+  expect(fixture.restoreOnline).toHaveBeenLastCalledWith({ saved: online })
+  fixture.flush.mockRejectedValueOnce(new Error('account_changed'))
+  await expect(prepare()).rejects.toThrow('account_changed')
+  changed(true)
+  await settled()
+  expect(fixture.restoreOnline).toHaveBeenLastCalledWith({ saved: undefined })
+})
+
+it.each([false, true])('shares the interaction lock with a vault switch (initial inert: %s)', async (initial) => {
+  document.body.inert = initial
+  const releaseVaultSwitch = holdInteraction()
+  await prepare()
+  releaseVaultSwitch()
+  expect(document.body.inert).toBe(true)
+  changed(false)
+  await settled()
+  expect(document.body.inert).toBe(initial)
 })

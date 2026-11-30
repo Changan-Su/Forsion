@@ -19,6 +19,8 @@ export interface VaultCfg {
    *  没有这个键 = 这个库还没播种:播种那一次按老规则(排第几个取第几个色)存下当时的一整列,保证升级前后颜色不变。 */
   autoColors?: Record<string, string>
   hidden: string[] // 隐藏的 dbPath
+  shownCloudCalendars?: string[] // 明确恢复显示的云端日历，留本机。
+  retiredMirrorCalendars?: Record<string, string[]> // 本机按账号、旧镜像和云端库记录已迁移的路径。
   defaultDbPath: string | null // 新建事件落入
   members: Record<string, CalMember> // dbPath → 列映射;有键 = 「在日历中」(显式成员制)
   migrated?: boolean // 旧「有 calendarDate 列即入历」数据一次性迁移完成;之后成员全靠显式增删
@@ -181,6 +183,8 @@ export function projectShared(shared: VaultCfg, local: VaultCfg | undefined, own
     colors: { ...shared.colors, ...keep(local?.colors) },
     ...(auto ? { autoColors: auto } : {}),
     hidden: [...shared.hidden, ...(local?.hidden ?? []).filter((p) => !isPortableSource(p) && !shared.hidden.includes(p))],
+    ...(local?.shownCloudCalendars ? { shownCloudCalendars: local.shownCloudCalendars } : {}),
+    ...(local?.retiredMirrorCalendars ? { retiredMirrorCalendars: local.retiredMirrorCalendars } : {}),
     defaultDbPath: localDefault ?? shared.defaultDbPath,
     members: { ...shared.members, ...keep(local?.members) },
     ...(shared.migrated ? { migrated: true } : {}),

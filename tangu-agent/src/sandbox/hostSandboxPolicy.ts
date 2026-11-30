@@ -1,9 +1,13 @@
 /** Trusted instance policy. Request bodies/tool arguments cannot select or weaken it. */
 import { configExists, loadRawConfig } from '../core/config.js';
+import { isMultiAccount } from '../core/accountScope.js';
 import { normalizeHostSandbox, type HostSandboxConfig } from './hostSandbox.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 
 export function resolveHostSandboxPolicy(): HostSandboxConfig {
+  // 多账号模式:不起任何子进程(core/hostSpawn.ts),宿主沙箱的 helper 也起不了 —— 文件工具一律在进程内做,
+  // 隔离靠账号文件夹的读写根(services/accessDomain.ts)。账号自己的 config.json 选不了这一项。
+  if (isMultiAccount()) return normalizeHostSandbox(undefined);
   const config = loadRawConfig();
   if ((config === null && configExists()) || Array.isArray(config)) throw new Error('Invalid config.json: cannot determine local sandbox policy');
   return normalizeHostSandbox(config?.hostSandbox);
@@ -28,6 +32,8 @@ const COVERED_TOOLS = new Set([
   'session_status',
   // 只经 brain 请求 Forsion 云端的几条固定接口(账号额度 / 积分 / 反馈);不收路径、不碰本机文件。
   'forsion_account', 'forsion_account_action',
+  // 只返回编进引擎的一段固定文字(Forsion 自家产品速查);不收路径、不碰本机文件、不联网。
+  'forsion_guide',
   'load_tools', 'ask_user', 'exit_plan_mode', 'todo_read', 'todo_write', 'get_datetime',
 ]);
 

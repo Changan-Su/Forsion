@@ -144,7 +144,8 @@ describe('createSpaceShortcut', () => {
     expect(first).toEqual({ ok: true, path: path.join(desktop, 'Notes.app') })
     expect(second).toEqual({ ok: true, path: path.join(desktop, 'Notes (1).app') })
     const launch = path.join(desktop, 'Notes.app', 'Contents', 'MacOS', 'launch')
-    expect((await fs.stat(launch)).mode & 0o777).toBe(0o755)
+    expect(await fs.readFile(launch, 'utf8')).toContain('forsion://space/amadeus?window=standalone')
+    if (process.platform !== 'win32') expect((await fs.stat(launch)).mode & 0o777).toBe(0o755)
     const icns = await fs.readFile(path.join(desktop, 'Notes.app', 'Contents', 'Resources', 'AppIcon.icns'))
     expect(icns.subarray(0, 4).toString('ascii')).toBe('icns')
     expect(await onDesktop()).toEqual(['Notes (1).app', 'Notes.app'])
@@ -155,6 +156,34 @@ describe('createSpaceShortcut', () => {
     const r = await createSpaceShortcut({ id: 'amadeus', name: 'Notes' }, deps({ platform: 'darwin' }))
     expect(r).toEqual({ ok: true, path: path.join(desktop, 'Notes (1).app') })
     expect(await fs.readFile(path.join(desktop, 'Notes.app'), 'utf8')).toBe('mine')
+  })
+
+  it('creates one automatic shortcut and respects removal across repeat registration', async () => {
+    const space = { id: 'calendar', name: 'Calendar' }
+    const automatic = deps({ platform: 'linux', automatic: true })
+    const [first, second] = await Promise.all([
+      createSpaceShortcut(space, automatic), createSpaceShortcut(space, automatic),
+    ])
+    expect(first).toEqual({ ok: true, path: path.join(desktop, 'Calendar.desktop') })
+    expect(second).toEqual(first)
+    expect(await onDesktop()).toEqual(['Calendar.desktop'])
+    await fs.unlink(path.join(desktop, 'Calendar.desktop'))
+    await createSpaceShortcut({ ...space, name: '日历' }, automatic)
+    expect(await onDesktop()).toEqual([])
+    await createSpaceShortcut(space, { ...automatic, automatic: false })
+    expect(await onDesktop()).toEqual(['Calendar.desktop'])
+  })
+
+  it('recognizes a shortcut created by an older host and leaves a different Space untouched', async () => {
+    const legacy = path.join(desktop, 'Calendar.app')
+    await createSpaceShortcut({ id: 'calendar', name: 'Calendar' }, deps({ platform: 'darwin' }))
+    await fs.rm(path.join(iconDir, 'automatic'), { recursive: true })
+    const renamed = path.join(desktop, 'My old shortcut.app')
+    await fs.rename(legacy, renamed)
+    const automatic = deps({ platform: 'darwin', automatic: true })
+    expect(await createSpaceShortcut({ id: 'calendar', name: 'Calendar' }, automatic)).toEqual({ ok: true, path: renamed })
+    expect(await createSpaceShortcut({ id: 'other', name: 'My old shortcut' }, automatic)).toEqual({ ok: true, path: path.join(desktop, 'My old shortcut (1).app') })
+    expect(await onDesktop()).toEqual(['My old shortcut (1).app', 'My old shortcut.app'])
   })
 
   it('windows: .lnk carries the link, the Space AppUserModelID and the stored .ico; name is recorded for the taskbar', async () => {

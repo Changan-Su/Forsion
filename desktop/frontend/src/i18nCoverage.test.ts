@@ -17,7 +17,7 @@
 // 片段并入下面的 zh / en 映射,A/B/E/F/G 自动覆盖。
 import { describe, expect, it } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative as nativeRelative, sep } from 'node:path'
 import ts from 'typescript'
 import './i18n.generated' // 必须先注册,否则只看到 i18n.tsx 里的基础键
 import { __dictSnapshot } from './i18n'
@@ -28,6 +28,7 @@ import { scanElectronHan } from '../../electron/i18nScan.testutil'
 
 const HAN = /[一-龥]/
 const SRC = __dirname
+const relative = (root: string, file: string): string => nativeRelative(root, file).split(sep).join('/')
 /** 引擎源码:以前只扫 desktop,lcl 里的 t('…') / engineTr('…') 缺键没人管(U-45)。 */
 const LCL_ENGINE = join(__dirname, '../../../lcl/engine')
 /**
@@ -277,8 +278,8 @@ describe('i18n 覆盖', () => {
     for (const must of ['amadeus/unified/linkCard.tsx', 'amadeus/unified/embedLayer.tsx', 'amadeus/blocks/markdown/MarkdownBlock.tsx', 'amadeus/lib/emoji.ts']) {
       expect(rels, `I 的扫描范围漏了 ${must} —— 目录挪了先来改 EDITOR_SCOPE`).toContain(must)
     }
-    expect(BRIDGE_SRC.some((f) => f.endsWith('web/src/amadeus/cloudBridge.ts')), 'web 写通道没扫到').toBe(true)
-    expect(BRIDGE_SRC.some((f) => f.endsWith('mobile/src/amadeus/mobileAmadeusBridge.ts')), '移动端写通道没扫到').toBe(true)
+    expect(rels.some((f) => f.endsWith('web/src/amadeus/cloudBridge.ts')), 'web 写通道没扫到').toBe(true)
+    expect(rels.some((f) => f.endsWith('mobile/src/amadeus/mobileAmadeusBridge.ts')), '移动端写通道没扫到').toBe(true)
     expect(exempted, '一条豁免都没命中 —— hanExempt 失效了,I 断言在空跑').toBeGreaterThan(100)
     expect(bad, `用户可见字面量里有汉字(英文界面会原样显示中文):\n  ${bad.join('\n  ')}`).toEqual([])
   })
@@ -341,6 +342,7 @@ describe('i18n 覆盖', () => {
         allow: {
           'autocompact.hint': '「腾出空间」= 上下文余量,不指 Space',
           'imageStudio.ai.hint.expand': '「留出空间」= 画布四周的空白,不指 Space',
+          'landing.onlineNotice': '「这台电脑的空间」指磁盘容量',
         },
       },
     ]
@@ -350,6 +352,10 @@ describe('i18n 覆盖', () => {
     }
     for (const [k, v] of Object.entries(en)) if (/Agent Space|Agents space/.test(v)) bad.push(`${k}(en) = ${v}  → Agents 这个 Space 写 "Agents" / "the Agents Space"`)
     expect(bad.sort(), `术语没收口:\n  ${bad.join('\n  ')}`).toEqual([])
+  })
+
+  it('在线智库说明使用契约原文', () => {
+    expect(zh['landing.onlineNotice']).toBe('这个库在线打开：改动直接存到云端，不占这台电脑的空间。')
   })
 
   it('F. zh 词条不是纯拉丁文(U-30:中文界面残留英文),品牌 / 专名 / 格式串逐条登记理由', () => {
@@ -370,12 +376,16 @@ describe('i18n 覆盖', () => {
       'websearch.name.duckduckgo': '搜索服务品牌名',
       'websearch.name.deepseek': '搜索服务产品名(DeepSeek 官方叫法)',
       'websearch.key': 'API Key 是服务商控制台里的原词,用户按它去找',
+      'msvc.key': '同 websearch.key:模型与服务页来源浮层里的 API Key 行',
       'settings.theme.visuals': '用户 2026-10-09 指定功能专名 Intelligent UI，中文界面不译',
       'settings.motionTheme.genesis': '动效主题「Genesis」= 桌面产品名 Genesis 的默认那套(方案 A2 2026-11-06),专名不译',
       'achievements.a.first-login.title': '成就标题,化用论文名的英文梗',
       'achievements.a.first-message.title': '成就标题,英文梗',
       'agentProfile.space': 'Space 名「Agents」(与 Spaces 同为专名)',
+      'settings.ribbon.title': 'Space 页「Ribbon」块的标题(设置页规范 v1,2026-11-17):Ribbon 是界面区域专名,中文界面一直写 Ribbon(「Ribbon 滚动后自动归位」),不译',
+      'agentEngine.harness':'Agent 配置页的卡片名:DSH 融合方案 C2-1 定的「Harness」(由谁来跑这个 Agent,Tangu / DSH 并列),专名不译',
       'onboarding.guide.moreAgentsPath': '指向 Space 名「Agents」',
+      'humanDesk.title': 'Human Desk 是功能专名(Human Task 方案第三轮 2026-11-23 定,与 Agent Desk 对称),中文界面不译',
       'approvalRules.allowPh': '工具名示例(代码),不可译',
       'approvalRules.askPh': '工具名示例(代码),不可译',
       'approvalRules.denyPh': '工具名示例(代码),不可译',
@@ -444,7 +454,9 @@ describe('i18n 覆盖', () => {
     const NUMBER_OK: Record<string, [count: number, reason: string]> = {
       'tangu/store/tanguSlice.ts  Math.round(runCost)': [1, '单次运行费用(数字千分位)'],
       'tangu/store/tanguSlice.ts  costLimit': [1, '费用上限(数字)'],
-      'components/AccountCard.tsx  r.balance': [1, '积分余额经数值校验，按当前界面语言格式化'],
+      'components/AccountCard.tsx  n': [1, '积分余额经数值校验，按当前界面语言格式化'],
+      'components/AccountCard.tsx  points': [1, '额度详情里的积分余额(pointsOf 经数值校验)，按当前界面语言格式化'],
+      'components/QuotaAdvisoryBanner.tsx  balance': [1, '积分余额经 pointsBalanceOf 校验为有限数，按当前界面语言格式化'],
       'tangu/store/tanguSlice.ts  (Number(pl.savedChars) || 0)': [2, '压缩省下的字数(数字)'],
       'tangu/store/tanguSlice.ts  (Number(pl.budgetTokens) || 0)': [1, '上下文预算 token 数(数字)'],
       'components/FeedbackModal.tsx  text.trim().length': [1, '反馈字数(数字)'],
@@ -461,6 +473,7 @@ describe('i18n 覆盖', () => {
       'views/chat2/Composer2.tsx  costLimit': [2, '费用上限(数字)'],
       'views/chat2/ContextUsagePop.tsx  Math.round(runCost)': [1, '单次运行费用(数字)'],
       'views/chat2/ContextUsagePop.tsx  costLimit': [1, '费用上限(数字)'],
+      'views/chat2/ContextUsagePop.tsx  points': [1, '积分余额(pointsBalanceOf 经数值校验)'],
       'views/chat2/Composer2.tsx  outgoing.length': [1, '输入字数(数字)'],
       'views/chat2/Composer2.tsx  MAX_INPUT_CHARS': [1, '输入字数上限常量(数字)'],
       'amadeus/blocks/database/DatabaseEmbed.tsx  number': [1, '数字列的纯文本值(前面已判 number !== null)'],
@@ -537,7 +550,6 @@ const ELECTRON_HAN_DEBT: Record<string, [count: number, reason: string]> = {
   'marketInstall.ts': [2, '市场压缩包校验的 Error 文案'],
   'minitar.ts': [2, 'tar 解包的 Error 文案'],
   'remotesync/fsWebdav.ts': [2, 'WebDAV 同步的 Error 文案'],
-  'asr.ts': [1, '云端转写失败的 Error 文案'],
   'pty.ts': [1, '终端不可用的 Error 文案'],
   'remotesync/engine.ts': [1, '同步中止原因(带原因码前缀 remote-empty-suspicious)'],
   'remotesync/fsDropbox.ts': [1, 'OAuth 回调页的双语 HTML 正文'],

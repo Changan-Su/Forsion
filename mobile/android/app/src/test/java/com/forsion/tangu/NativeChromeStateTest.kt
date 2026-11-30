@@ -152,6 +152,25 @@ class NativeChromeStateTest {
         assertEquals(6, s.spaces.size)
     }
 
+    /**
+     * A phone's fixed dock (Home · Chats · Notes · Apps · Me, 2026-11-19): five pinned cells, so every build draws all five and
+     * no "all" cell; the Apps / Me cells are pages, not Spaces, and a launcher behind them sends a "notice" dot (an older
+     * build drops that kind and still draws the cell).
+     */
+    @Test fun aPhonesFixedDockIsFiveCellsWithNoticeDots() {
+        val s = ChromeState.parse(shell("""[
+          {"id":"home","label":"Home","active":true,"pinned":true},
+          {"id":"tangu","label":"Chats","pinned":true,"badge":{"kind":"running","label":"A session is running"}},
+          {"id":"amadeus","label":"Notes","pinned":true},
+          {"id":"@apps","label":"Apps","pinned":true,"badge":{"kind":"unread","label":"Unread"}},
+          {"id":"@me","label":"Me","pinned":true,"badge":{"kind":"notice","label":"1 to claim"}}
+        ]"""))
+        assertEquals(listOf("home", "tangu", "amadeus", "@apps", "@me"), s.dock.map { it.id })
+        assertTrue(s.more.isEmpty()) // no "all" cell
+        assertEquals(ChromeBadge(ChromeBadge.Kind.NOTICE, "1 to claim"), s.spaces[4].badge)
+        assertEquals(ChromeBadge.Kind.UNREAD, s.spaces[3].badge?.kind)
+    }
+
     /** "More" carries a dot only when the page says so; an older page never sends the field. Cosmetic: a bad label
      *  still draws the dot (unannounced) and never refuses the bar. Pages have no "more" button. */
     @Test fun moreDotIsOptionalAndItsLabelIsWhatAReaderSays() {
@@ -162,6 +181,35 @@ class NativeChromeStateTest {
         assertNull(ChromeState.parse(shell(null).put("moreDot", true)).moreDot) // not an object
         val page = JSONObject("""{"mode":"page","title":"Settings","back":"Back","theme":$theme}""").put("moreDot", JSONObject().put("label", "x"))
         assertNull(ChromeState.parse(page).moreDot)
+    }
+
+    /** On a phone "more" is the page's own menu: only an explicit `false` takes the button away. An older page never
+     *  sends the field and keeps the button; a value that is not a boolean keeps it too (never a refused bar). */
+    @Test fun moreButtonStaysUnlessThePageSaysFalse() {
+        assertTrue(ChromeState.parse(shell(null)).moreButton)
+        assertTrue(ChromeState.parse(shell(null).put("more", true)).moreButton)
+        assertTrue(ChromeState.parse(shell(null).put("more", "no")).moreButton)
+        assertFalse(ChromeState.parse(shell(null).put("more", false)).moreButton)
+        // the right capsule is drawn only while something is in it; the shell fixture has two tabs
+        assertTrue(ChromeState.parse(shell(null).put("more", false)).rightCapsule(rail = false))
+        val bare = ChromeState.parse(shell(null).put("more", false).put("tabCount", 1))
+        assertFalse(bare.rightCapsule(rail = false))
+        assertTrue(ChromeState.parse(shell(null).put("more", false).put("tabCount", 1).put("search", "Search")).rightCapsule(rail = false))
+        val withAccount = ChromeState.parse(shell(null).put("more", false).put("tabCount", 1).put("account", JSONObject("""{"label":"Me"}""")))
+        assertTrue(withAccount.rightCapsule(rail = false))
+        assertFalse(withAccount.rightCapsule(rail = true)) // the avatar stands in the rail there
+    }
+
+    /** `allDot`: the dot of the dock's "all" cell when no Space behind it shows one; a Space's own dot wins. */
+    @Test fun allCellShowsAllDotUnlessASpaceBehindItIsMorePressing() {
+        fun nine(extra: (Int) -> String) = (0 until 9).joinToString(",", "[", "]") { """{"id":"s$it","label":"S$it"${extra(it)}}""" }
+        assertNull(ChromeState.parse(shell(nine { "" })).moreBadge)
+        val dotted = ChromeState.parse(shell(nine { "" }).put("allDot", JSONObject().put("label", "1 to claim")))
+        assertEquals(ChromeBadge(ChromeBadge.Kind.NOTICE, "1 to claim"), dotted.moreBadge)
+        assertEquals("", ChromeState.parse(shell(nine { "" }).put("allDot", JSONObject())).allDot)
+        assertNull(ChromeState.parse(shell(nine { "" }).put("allDot", true)).allDot)
+        val pressing = ChromeState.parse(shell(nine { if (it == 7) ""","badge":{"kind":"attention","label":"waiting"}""" else "" }).put("allDot", JSONObject().put("label", "x")))
+        assertEquals(ChromeBadge.Kind.ATTENTION, pressing.moreBadge!!.kind)
     }
 
     @Test fun warningColourFallsBackToDangerWhenThePageDoesNotSendOne() {

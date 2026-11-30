@@ -1,4 +1,6 @@
+import { isMultiAccount } from '../core/accountScope.js';
 import { pluginDependencyIndex } from '../shared/pluginAliases.js';
+import { cmpVersion } from '../contracts/lenientVersion.js';
 import { isHostSandboxRestricted } from '../sandbox/hostSandboxPolicy.js';
 /**
  * 插件发现 + 加载。仅扫描仓库内 `./plugins/`（相对**安装根**解析:`dist/plugins/loader.js`
@@ -38,6 +40,8 @@ const MANIFEST = 'tangu-plugin.json';
  */
 export function resolvePluginsDirs(bundleRoots = bundleEnginePluginRoots()): string[] {
   if (process.env.TANGU_PLUGINS === 'off') return [];
+  // 多账号模式不加载任何插件引擎代码(首方 / 用户装的 / 包内嵌的都不):插件只带人设和技能进来(plugins/bundles.ts)。
+  if (isMultiAccount()) return [];
   const override = process.env.TANGU_PLUGINS_DIR;
   if (override) return [path.resolve(override)];
   const here = path.dirname(fileURLToPath(import.meta.url)); // <pkg>/dist/plugins
@@ -50,6 +54,8 @@ export function resolvePluginsDirs(bundleRoots = bundleEnginePluginRoots()): str
 
 /** 插件 id 字符集(kebab)。settings 存储(sanitizeId)与桌面卸载(isSafeSlug)都只认它;requiresPlugins 同口径。 */
 const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+/** minVersion 的写法(与桌面 sanitizeRequiresPlugins 同口径):点分数字,可带预发布号与 +build.N(2.13.8-beta.3、2.13.8+build.1)。 */
+const MIN_VERSION_RE = /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 /** 单个插件最多声明的前置插件数(与桌面 UI 插件同上限)。 */
 const MAX_REQUIRES = 8;
 
@@ -90,22 +96,15 @@ function sanitizeRequires(raw: unknown, selfId: string): PluginRequirement[] {
     const id = typeof o?.id === 'string' ? o.id.trim() : '';
     if (!PLUGIN_ID_RE.test(id) || id === selfId || out.some((x) => x.id === id)) continue;
     const mv = typeof o?.minVersion === 'string' ? o.minVersion.trim().slice(0, 32) : '';
-    out.push(/^v?\d+(\.\d+){0,3}$/.test(mv) ? { id, minVersion: mv } : { id });
+    out.push(MIN_VERSION_RE.test(mv) ? { id, minVersion: mv } : { id });
   }
   return out;
 }
 
-/** 简单点分数字比较(与桌面同口径):前导 v 忽略、缺的段按 0、非数字段按 0。返回 -1 / 0 / 1。 */
+/** 版本比较(与桌面同一份,contracts/lenientVersion.ts):前导 v 忽略、缺的段按 0、预发布排在正式版之前、+build.N 有序。
+ *  以前只比数字段:装着 2.13.8-beta.3 的依赖被当成满足 minVersion 2.13.8。返回 -1 / 0 / 1。 */
 export function compareVersions(a: string, b: string): number {
-  const parts = (v: string): number[] => String(v ?? '').trim().replace(/^v/i, '').split('.').map((s) => parseInt(s, 10) || 0);
-  const pa = parts(a);
-  const pb = parts(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
-    if (x !== y) return x < y ? -1 : 1;
-  }
-  return 0;
+  return cmpVersion(String(a ?? ''), String(b ?? ''));
 }
 
 const CODE_EXT = new Set(['.js', '.mjs', '.cjs', '.node', '.wasm']);
@@ -370,13 +369,14 @@ export function assertNativePluginsAllowed(): void {
  * `gen > 0` 时给入口 URL 带 `?tangu-gen=<n>` 破 ESM 缓存(原地升级用),同包 ESM 文件经 resolve 钩子带上同一代号(见 cannotHotSwap)。
  * 普通停用→启用**不**重 import(ESM 模块永不卸载,每拨一次 import 一份会泄漏),复用同一模块对象再 activate。
  */
-export async function loadPlugin(d: DiscoveredPlugin, gen = 0): Promise<TanguPlugin> {
+export async function loadPlugin(d: DiscoveredPlugin, gen = 0, signedEntry?: Buffer): Promise<TanguPlugin> {
   assertNativePluginsAllowed();
   if (gen > 0) {
     try { genRoots.set(String(gen), realpathSync(d.dir)); } catch { /* 目录没了:下面的 import 自己报错 */ }
     ensureGraphHooks();
   }
-  const mod = await import(gen > 0 ? `${d.entryUrl}?tangu-gen=${gen}` : d.entryUrl);
+  // The signed Health reader ships as a standalone ESM entry. Import the exact verified bytes.
+  const mod = signedEntry ? await import(`data:text/javascript;base64,${signedEntry.toString('base64')}#${gen}`) : await import(gen > 0 ? `${d.entryUrl}?tangu-gen=${gen}` : d.entryUrl);
   const plugin: TanguPlugin = mod.default ?? mod.plugin;
   if (!plugin || typeof plugin.activate !== 'function') {
     throw new Error(`插件 ${d.manifest.id} 入口未 default-export 合法 TanguPlugin`);

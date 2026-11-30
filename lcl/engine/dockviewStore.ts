@@ -17,13 +17,14 @@ import { alignWorkspaceRegions, captureRegionTree, restoreRegionProportions, typ
 import type { DockviewApi, IDockviewPanel } from 'dockview-react'
 import type { DockSide, Leaf, SidebarDefaults, ViewLocation } from './types'
 import { getView } from './viewRegistry'
+import { aliasViewType } from './viewAlias'
 import { identitySig, label, panelFilePath } from './types'
 import { settleReplayedAnimations } from './keepScroll'
 import { computeSideWidth, computeBottomHeight, computeTransientSideWidth } from './sideWidth'
 import { shouldRecordSideWidth } from './sideCapture'
 import { locOf, type DropTarget } from './dropModel'
 import { isLastPinned, isPinned, missingPinned, type PanelRef, type PinnedViews } from './pinnedViews'
-import { arrangeRight, planRight, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
+import { arrangeRight, baseKeyOf, planRight, rightExtrasFrom, rightGroupFor, RULE_PARAM, RULE_TAG, type RightRef } from './rightRules'
 import { IS_MAIN_WINDOW, IS_MINI_PANEL, IS_VIEW_WINDOW, WINDOW_SPACE_ID } from './uiMode'
 import { mainOpensBeside, noteBesideTarget } from './openBeside'
 import { useNav } from './navStore'
@@ -33,7 +34,7 @@ import { floatPersistence, setFloatLayoutHost } from './floatPersistSeam'
 import { reducedMotion } from './spring'
 import {
   LAYOUT_KEY, saveLayout, loadLayout, clearLayout, saveNamedLayout, loadNamedLayout, listNamedLayouts, layoutIsBlank,
-  type LayoutEnvelopeV4, type PersistedPanel,
+  type LayoutEnvelopeV4, type PersistedPanel, type PersistedFloat,
 } from './layoutPersist'
 
 /** Dockview panel.params 里引擎私有字段(双下划线避免与视图 params 撞名)。 */
@@ -505,6 +506,25 @@ let lastMainGroupId: string | null = null
 /** 主区「当前显示」的 panel:全局 activePanel 若在主区用它;否则(焦点在侧栏,如点了侧栏自己的标签头)
  *  取主区组内的 activePanel,优先**最后聚焦的那一组** —— 分屏时不认它就回落成 panels 里第一组(左组),
  *  树行高亮 / 箭头落到另一半屏(09-16 Codex 评审)。就地导航/前进后退都以它为作用对象。 */
+/** 有标签被**真的关掉**了(closeLeaf:× / 右键关闭 / 关闭其他 / 插件关自己的视图 / 文件删了关标签)。切 Space 换布局、移到新窗口、
+ *  标签里就地换文件都不算 —— 宿主据此认「你关掉了它」(Human Desk:拿到主区的那样东西关掉 = 做完了)。回调时面板还在。 */
+type LeafCloseListener = (leaf: { id: string; type: string; params: Record<string, unknown> }) => void
+const leafCloseListeners = new Set<LeafCloseListener>()
+export function onLeafClose(fn: LeafCloseListener): () => void {
+  leafCloseListeners.add(fn)
+  return () => { leafCloseListeners.delete(fn) }
+}
+let leafCloseMuted = 0
+/** 搬走(移到新窗口 / 拖出窗外)也是经 closeLeaf 把源关掉的,但东西没关、只是换了窗:包在这里面关,不发 onLeafClose(Codex 评审)。 */
+export function withoutLeafClose<T>(fn: () => T): T {
+  leafCloseMuted++
+  try { return fn() } finally { leafCloseMuted-- }
+}
+function emitLeafClose(leaf: { id: string; type: string; params: Record<string, unknown> }): void {
+  if (leafCloseMuted) return
+  for (const fn of leafCloseListeners) { try { fn(leaf) } catch { /* 宿主的回调出错不挡关闭 */ } }
+}
+
 export function activeMainPanel(api: DockviewApi): IDockviewPanel | null {
   const mains = panelsAt(api, 'main')
   const global = api.activePanel
@@ -528,7 +548,7 @@ function rightGroupNow(api: DockviewApi, defaults: readonly Stashed[]): ReturnTy
   // 主视图还是占位(它的插件没就位 / 已关掉):不对账。按缺省组对的话,会把它带 __by:'rule' 的伴随视图当成
   // 「不属于本组」关掉、随即存盘 —— 参数一丢,插件回来也复原不了(Codex 3a 评审)。注册上来后下一次 refreshTabs 再对。
   if (type && !getView(type)) return null
-  return rightGroupFor(type, type ? getView(type)?.rightCompanions : undefined, defaults, usableRight)
+  return rightGroupFor(type, type ? getView(type)?.rightCompanions : undefined, defaults, usableRight, rightExtrasFrom(type ? getView(type)?.rightExtras : undefined, main?.params))
 }
 /** refreshTabs 里发现组变了:推一拍再对账 —— 它本身就在开 / 关 / 激活的半路上,当场再开关面板会重入。 */
 function queueRightRules(): void {
@@ -663,6 +683,7 @@ function envelope(api: DockviewApi, state: Pick<WorkspaceState, 'leftVisible' | 
  *  settleUntil = 重置自身的布局沉降窗口(这段里的回调只刷新 metrics 基线,不判作废),dismiss = 收回那条「撤销」提示。 */
 let layoutUndo: {
   env: LayoutEnvelopeV4; api: DockviewApi; profile: string | null; owner: typeof restoredOwner; stashActive: WorkspaceState['stashActive']
+  sideWidths: WorkspaceState['sideWidths']
   shape: string; metrics: LayoutMetrics; settleUntil: number; dismiss?: () => void
 } | null = null
 /** 重置后多久内的布局回调算「重置自己在沉降」(默认布局建完后 Dockview 异步派发的那批 + 双 raf 钉侧栏宽)。 */
@@ -815,6 +836,9 @@ interface WorkspaceState {
    *  `from` 是固定 View(区内最后一个)时不顶掉它:`to` 作为新标签开在它旁边(收起的侧栏则排进 stash,照旧
    *  保持收起),`from` 原先在前台就让 `to` 顶到前台;计数只算新开出来的 —— `to` 已经在那儿就是 0。 */
   replaceViewsOfType(from: string, to: string, params?: Record<string, unknown>): number
+  /** 屏上还摆着旧名字的视图(宿主的别名规则认得它,见 viewAlias.ts)→ 原样接到新名字上:参数、分栏、收起的侧栏条目、浮层卡
+   *  都不动。新名字至少有一个已注册才动手(否则换了也还是占位);返回接过去的条目数,0 = 什么都没做。 */
+  adoptViewAliases(): number
   /** 按参数改写 / 关掉 leaf,**含没挂载的**:折叠侧栏序列化进 stash 的条目(无 id → 就地改写或摘掉)。
    *  fn 返回 undefined = 不动;null = 关掉(走 closeLeaf 的收尾,不是裸 panel.api.close());对象 = 合并进参数。
    *  引擎不懂参数语义,改哪个键由调用方定(文件改名 / 删除跟随见 frontend views/followPathGone.ts)。 */
@@ -837,7 +861,7 @@ interface WorkspaceState {
    *  见下方 singleton 分支上的注释);主区默认**就地替换**当前活动 leaf(浏览器/Obsidian 式,
    *  opts.newTab 显式新建);侧栏同侧同类型复用。返回 leaf。 */
   /** opts.split(只对主区):开在旁边那半屏,没有就向右分屏(见 besidePanePosition);与 newTab 同给时 newTab 优先。 */
-  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string }): Leaf | null
+  openView(type: string, params?: Record<string, unknown>, loc?: ViewLocation, opts?: { newTab?: boolean; split?: boolean; groupId?: string; background?: boolean }): Leaf | null
   /** 就地把某 leaf 切换为另一视图类型(同 tab 内导航的原语)。旧视图参数全清,不残留。 */
   navigateLeaf(leafId: string, type: string, params?: Record<string, unknown>): Leaf | null
   getActiveLeaf(): Leaf | null
@@ -984,7 +1008,8 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     const defaults = get().sidebarDefaults.right
     const g = rightGroupNow(api, defaults)
     if (!g || g.key === rightKey) return
-    const changed = rightKey !== null
+    // 只有基本组变了才算换组(新组第一项顶到前台);只是补项变了(换到 / 换走跑在引擎上的对话)只开 / 关那一项,前台不动
+    const changed = rightKey !== null && baseKeyOf(rightKey) !== g.base
     rightKey = g.key
     const pinned = get().pinned.right ?? []
     // 单例开在了别的区(用户把侧栏对话拖进主区):不在右栏再开一份。非单例(工作区:左栏会话、右栏文件)两边各一份是常态,不算。
@@ -1125,6 +1150,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     }
     if (panelType(panel) === 'home') return // home 是主区空态占位,不可关(无 close 入口,防御性)
     if (!force && guarded(api, panel)) return // 固定 View:区内最后一个关不掉
+    emitLeafClose({ id, type: panelType(panel), params: makeLeaf(panel).params }) // 真关(这时面板还在):切 Space / 移到新窗口 / 就地换文件都不走这里
     const loc = ((panel.params ?? {}) as PanelMeta).__loc ?? 'main'
     if (!force && loc !== 'main' && layoutCoordinator(api) && !layoutCoordinator(api)!.visible(loc)) {
       const remaining = get().stash[loc].filter(v => v.type !== panelType(panel) || identitySig(v.params) !== identitySig(makeLeaf(panel).params))
@@ -1234,6 +1260,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 这样各区的收尾语义都对:主区最后一个 → 就地换 home;侧栏最后一个 → 回填占位;底部最后一个 → 连 stash 一起清、面板收起。
     for (const p of api.panels.filter((x) => panelType(x) === type)) get().closeLeaf(p.id, force)
     get().refreshTabs()
+  },
+
+  adoptViewAliases() {
+    const api = get().api
+    if (!api) return 0
+    // 先看活的:一个要改名、且新名字已注册的都没有 → 不碰(插件逐个装载,这里每装一个都会被叫一次)
+    const live = [...api.panels.map((p) => panelType(p)), ...(['left', 'right', 'bottom'] as const).flatMap((s) => get().stash[s].map((v) => v.type))]
+    if (!live.some((t) => { const to = t ? aliasViewType(t) : null; return !!to && !!getView(to) })) return 0
+    // 走载入存档的同一条路:拍下这份布局 → 迁移(改名)→ 整份套回去。逐个 leaf 换的 replaceViewsOfType 会拿同一份参数盖掉每个实例。
+    const blob = envelope(api, get())
+    const n = migrateLayoutBlob(blob)
+    if (!n || !get().applyLayout(blob)) return 0
+    get().ensurePinned()
+    get().saveCurrent()
+    return n
   },
 
   replaceViewsOfType(from, to, params = {}) {
@@ -1348,7 +1389,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 只有用户亲手重置才拍;拍不下来就不给撤销,重置照做。自动重置同时作废旧快照。
     let snap: Omit<NonNullable<typeof layoutUndo>, 'shape' | 'metrics' | 'settleUntil' | 'dismiss'> | null = null
     if (opts?.undoable) {
-      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, stashActive: { ...get().stashActive } } } catch { snap = null }
+      try { snap = { env: envelope(api, get()), api, profile: get().sideProfileKey, owner: restoredOwner, stashActive: { ...get().stashActive }, sideWidths: { ...get().sideWidths } } } catch { snap = null }
     }
     dropLayoutUndo() // 旧快照(连同它的提示)先作废:自动重置不给撤销,手动重置换一份新的
     // 用户亲手「恢复默认布局」:这个 Space 浮着的卡也是布局的一部分,一起收(快照里记着,撤销会开回来)。自动重置不碰卡
@@ -1356,6 +1397,13 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     dismissExtensions()
     try { api.clear() } catch { /* ignore */ }
     clearLayout()
+    // A person's explicit reset includes the remembered sidebar widths / bottom height.
+    // Automatic rebuilds preserve preferences; clearing before the builder also covers setSideProfile reloads.
+    if (opts?.undoable) {
+      const profile = get().sideProfileKey
+      if (profile) { try { localStorage.removeItem(`lcl.sideWidth2.${profile}`) } catch { /* private mode */ } }
+      set({ sideWidths: { left: null, right: null, bottom: null } })
+    }
     if (floatOwner) { try { floatPersistence()?.clear(floatOwner) } catch (e) { console.error('[lcl] clear floats failed', e) } }
     restoredOwner = undefined // 默认布局是按当前画像的 Space 建的,不再是启动时还原出来的那份
     useNav.getState().reset() // 布局重建,旧 leaf id 全失效
@@ -1390,12 +1438,21 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
     // 快照只对拍它的那份 api、那个 Space 有效:切过 Space 再点通知里的「撤销」= 静默作废,不把别的 Space 的布局灌进来。
     // 重置后布局结构 / 分屏尺寸已被用户改过(布局回调还没来得及作废它时)同样作废;只拖侧栏宽不算(Codex 第三轮 H1-3)。
     if (!u || !api || u.profile !== get().sideProfileKey || !undoStillMatches(u, api)) return false
+    const currentWidths = get().sideWidths
+    set({ sideWidths: { ...u.sideWidths } }) // Restore targets before applyLayout asks the coordinator to size the groups.
     const ok = get().applyLayout(u.env)
     if (ok) {
+      if (u.profile) {
+        try {
+          const { left, right, bottom } = u.sideWidths
+          if (left == null && right == null && bottom == null) localStorage.removeItem(`lcl.sideWidth2.${u.profile}`)
+          else localStorage.setItem(`lcl.sideWidth2.${u.profile}`, JSON.stringify({ left, right, bottomH: bottom }))
+        } catch { /* private mode */ }
+      }
       restoredOwner = u.owner // 撤回来的是重置前那份:归属也回到拍快照那一刻的(画像没变过,上面刚核过)
       set({ stashActive: u.stashActive }) // 信封不带它:不还原的话,展开收起的侧栏会落到第一个视图而不是原来选中的那个
       scheduleWorkspaceSave()
-    }
+    } else set({ sideWidths: currentWidths })
     return ok
   },
 
@@ -1471,6 +1528,7 @@ export const useWorkspace = create<WorkspaceState>((set, get) => ({
       title,
       params: { ...params, __loc: loc, __type: type },
       position: positionFor(api, loc, opts?.groupId) as never,
+      ...(opts?.background ? { inactive: true, renderer: 'always' as const } : {}),
     })
     if (firstOfSide) {
       alignRegions(api, before)
@@ -1767,7 +1825,8 @@ function retiredTarget(t: string | undefined): { type: string; params: Record<st
 /** 历史布局就地迁移(幂等,载入时跑):①退役视图改名(dockview panels + 侧栏 stash;同侧重复由
  *  openView 的「同侧同类型复用」自然合并);②主区 panel 组件统一为 '__frame' 宿主(params.__type
  *  早已持久化,v3→v4 迁移即为此铺垫)。新代码保存的布局天然已是终态。 */
-export function migrateLayoutBlob(layout: Pick<LayoutEnvelopeV4, 'dockview' | 'sidebars'>): void {
+export function migrateLayoutBlob(layout: Pick<LayoutEnvelopeV4, 'dockview' | 'sidebars'> & { floats?: PersistedFloat[] }): number {
+  let aliased = 0
   const panels = (layout.dockview as { panels?: Record<string, { contentComponent?: string; params?: { __loc?: string; __type?: string } }> } | null)?.panels
   if (panels) {
     for (const p of Object.values(panels)) {
@@ -1780,17 +1839,39 @@ export function migrateLayoutBlob(layout: Pick<LayoutEnvelopeV4, 'dockview' | 's
         const bag = params as Record<string, unknown>
         for (const [k, v] of Object.entries(next.params)) if (bag[k] === undefined) bag[k] = v
       }
+      // ③宿主给的别名(插件换了运行身份,见 viewAlias.ts):参数原样带着。侧栏 / 底部的组件名就是类型名,一起改;
+      // panel id 不动(单例复用按 __type 认,不按 id)。
+      const renamed = params.__type ? aliasViewType(params.__type) : null
+      if (renamed) { params.__type = renamed; p.contentComponent = renamed; aliased++ }
       if ((params.__loc ?? 'main') === 'main') p.contentComponent = '__frame'
     }
+  }
+  const renameStashed = (v: PersistedPanel): PersistedPanel => {
+    const renamed = aliasViewType(v.type)
+    if (!renamed) return v
+    aliased++
+    return { ...v, type: renamed }
   }
   for (const side of ['left', 'right', 'bottom'] as const) {
     const sb = layout.sidebars?.[side]
     if (!sb) continue
     sb.stash = sb.stash.map((v) => {
       const next = retiredTarget(v.type)
-      return next ? { ...v, type: next.type, params: { ...next.params, ...(v.params ?? {}) } } : v
+      return renameStashed(next ? { ...v, type: next.type, params: { ...next.params, ...(v.params ?? {}) } } : v)
     })
   }
+  // 浮层卡(信封可选字段):卡的身份 type、卡里画的 view、「在主面板显示」去的 mainView 各改各的
+  if (Array.isArray(layout.floats)) {
+    layout.floats = layout.floats.map((f) => {
+      if (!f || typeof f !== 'object') return f
+      const type = typeof f.type === 'string' ? aliasViewType(f.type) : null
+      const view = f.view && typeof f.view.type === 'string' ? renameStashed(f.view) : f.view
+      const mainView = f.mainView && typeof f.mainView.type === 'string' ? renameStashed(f.mainView) : f.mainView
+      if (type) aliased++
+      return type || view !== f.view || mainView !== f.mainView ? { ...f, ...(type ? { type } : {}), view, mainView } : f
+    })
+  }
+  return aliased
 }
 
 /** onReady 那次还原的结局:null = 还没跑;false = 落空(没有存档 / 存档引用了当时尚未注册的视图),屏上摆的是默认布局。 */
@@ -2022,14 +2103,16 @@ export const presentDockedExtension: ExtendViewPresenter = (options, dismiss) =>
 /** Install once per real workspace, before restore/build. Mock stores keep their legacy sizing adapter. */
 export function attachLayoutCoordinator(api: DockviewApi, viewport: HTMLElement, canvas: HTMLElement): LayoutCoordinator {
   return new LayoutCoordinator(api, viewport, canvas, {
-    sideSize: (side, size) => {
+    // requested = a size the person is dragging to: clamped exactly as it will be once remembered, so release never snaps.
+    sideSize: (side, size, requested) => {
       const st = useWorkspace.getState()
+      const saved = requested ?? st.sideWidths[side]
       const key = side === 'bottom' ? 'preferredHeight' : 'preferredWidth'
       const preferred = Math.max(0, ...api.panels.filter(p => locOfPanel(p) === side).map(p => getView(panelType(p))?.layout?.[key] ?? 0).filter(n => Number.isFinite(n) && n > 0 && n <= 4096))
-      if (st.sideWidths[side] == null && preferred) return preferred
-      if (side === 'bottom') return computeBottomHeight(size.height, st.sideWidths.bottom)
-      return st.sideWidths[side] == null && extensions[side]?.defaultWidth != null ? extensions[side]!.defaultWidth!
-        : computeSideWidth(size.width, side, { free: st.sideFree[side], saved: st.sideWidths[side], scale: st.sideScale[side] })
+      if (saved == null && preferred) return preferred
+      if (side === 'bottom') return computeBottomHeight(size.height, saved)
+      return saved == null && extensions[side]?.defaultWidth != null ? extensions[side]!.defaultWidth!
+        : computeSideWidth(size.width, side, { free: st.sideFree[side], saved, scale: st.sideScale[side] })
     },
     didResize: (side) => { if (side) captureSideWidths(api, true, side) },
     settled: () => { useWorkspace.getState().syncPanelState(); scheduleWorkspaceSave() },

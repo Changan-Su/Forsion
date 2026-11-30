@@ -48,7 +48,7 @@ import { switchNoteLock } from './amadeus/unified/noteLock'
 import { PageStyleMenuItems, pageStyleAttrs, pageStyleEntries, setNotePageStyle, useNotePageStyle } from './amadeus/unified/pageStyle'
 import { PageHistoryHost } from './amadeus/unified/pageHistory'
 import { canPageHistory } from './amadeus/lib/hostCaps'
-import { OverlayAt } from '@lcl/engine'
+import { OverlayAt, setDetachApi, setEngineI18n } from '@lcl/engine'
 import { NoteFloatingToc } from './amadeus/unified/NoteFloatingToc'
 import { AmxMobileBar, NoteTabIcon, pageStyleSheetActions } from './amadeusViews'
 import { OutlineView, PluginListBody } from './views/WorkspaceView'
@@ -516,6 +516,7 @@ function BoardHarness() {
   // 深色档要能切:网格层在深色下换的是 mix-blend-mode(multiply → screen),而混合的结果只有截图看得见。
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   // 真 App 里写设置是异步的(drawingStore 先 flush、预读盘面再写):lag > 0 模拟那段「props 还是旧值」的窗口
+  const viewport = useRef({ x: 0, y: 0, z: 1 })
   const lag = useRef(0)
   const patches = useRef<Partial<BoardSettings>[]>([])
   const cur = useRef(settings)
@@ -528,6 +529,7 @@ function BoardHarness() {
       setLag: (ms: number) => { lag.current = ms },
       patches: patches.current,
       get: () => cur.current,
+      getViewport: () => viewport.current,
     }
   }, [])
   return (
@@ -544,6 +546,7 @@ function BoardHarness() {
             if (lag.current) setTimeout(apply, lag.current)
             else apply()
           }}
+          onViewportChange={(next) => { viewport.current = next }}
           onSceneChange={(json: string) => {
             ;(window as unknown as { __scene: unknown }).__scene = JSON.parse(json)
           }}
@@ -728,6 +731,27 @@ if (new URLSearchParams(location.search).has('dock')) {
     return (p as unknown as { group?: { api?: { width?: number } } } | undefined)?.group?.api?.width ?? 0
   }
   createRoot(document.getElementById('root')!).render(<DockHarness />)
+} else if (new URLSearchParams(location.search).has('commandpalette')) {
+  // Real Shell plus a command registry large enough to exercise scrolling and Ribbon pinning.
+  const params = new URLSearchParams(location.search)
+  const dark = params.has('dark')
+  setLocaleGlobal(navigator.language.startsWith('zh') ? 'zh' : 'en')
+  setEngineI18n(useI18n, translate)
+  applyRealTheme(resolveInitialLang(), resolveInitialSkin(), resolveInitialBg(), dark ? 'dark' : 'light')
+  void Promise.all([import('@lcl/engine/Shell'), import('@lcl/engine/ribbonRegistry')]).then(([{ Shell }, { setRibbonActions }]) => {
+    if (params.has('readonly')) setRibbonActions({ editable: false })
+    const root = document.getElementById('root')!
+    for (let i = 1; i <= 55; i++) {
+      addCommand({
+        id: `fixture-${i}`,
+        title: i === 55 ? 'Open test console' : `Test command ${i}`,
+        keywords: 'fixture',
+        hotkey: i === 55 ? 'mod+shift+o' : i === 1 ? 'enter' : undefined,
+        run: () => { root.dataset.lastCommand = `fixture-${i}` },
+      })
+    }
+    createRoot(root).render(<HostLocaleProvider><Shell dark={dark} soft={false} noRibbon={params.has('noribbon')} /></HostLocaleProvider>)
+  })
 } else if (new URLSearchParams(location.search).has('qf')) {
   // ⌘P 快切面板裸挂:分类条(全部/笔记/文件/会话)与 ←/→ 切换的真键盘路径 + 一张真截图。
   // 库内容用内存表顶替(pageStore 是同一个 store,setState 即生效);会话表走 appStore。
@@ -921,6 +945,16 @@ if (new URLSearchParams(location.search).has('dock')) {
   for (const n of ['A', 'B', 'C', 'D']) mk(`t${n}`, 'top', `Top ${n}`)
   for (const n of ['A', 'B', 'C']) mk(`b${n}`, 'bottom', `Bot ${n}`)
   useRibbonStore.setState({ order: ['tA', 'tB', 'tC', 'tD'], bottomOrder: ['bA', 'bB', 'bC'] })
+  // &pointer:Windows 那条指针拖拽(ribbonPointerDrag,只给 space: 条目)。上区换成 9 个 Space,撕出开窗记进 __rbTorn
+  // (scripts/ribbon-overflow-drag.e2e.cjs 的指针一组)。
+  if (new URLSearchParams(location.search).has('pointer')) {
+    const torn: string[] = []
+    ;(window as unknown as { __rbTorn: string[] }).__rbTorn = torn
+    setDetachApi({ detach: () => {}, ribbonPointerDrag: true, openSpace: (id) => { torn.push(id) } })
+    const ids = ['s1', 's2', 's3', 's4', 's5', 's6', 's7', 's8', 's9'].map((n) => `space:${n}`)
+    for (const id of ids) mk(id, 'top', id.slice(6).toUpperCase())
+    useRibbonStore.setState({ order: ids })
+  }
   // 开关类命令(Command.checked):钉进命令区后按钮要带 aria-pressed / .is-on(ribbon-dnd.e2e 的 O 组)。
   const toggle = { on: false }
   ;(window as unknown as { __rbToggle: typeof toggle }).__rbToggle = toggle
@@ -948,7 +982,8 @@ if (new URLSearchParams(location.search).has('dock')) {
       // 父开关变了:真主进程经 refreshUnitHost → remoteSessions.notifyChanged 广播,桩在这里补同一拍(P1-K4)
       setConfig: async (patch: Record<string, unknown>) => { const next = Object.assign(cfg, patch); (window as unknown as { __rsPush?: () => unknown }).__rsPush?.(); return next },
       openExternal: async (url: string) => { opened.push(url) }, // openBrowser 在无浏览器视图时的回落口
-      unitsList: async () => ({ status: 200, json: { units } }),
+      // 每次新数组(同真 IPC):名册刷新才看得出变化。&shared:带 { shared: true } 时多回一组「别人共享给当前账号的 Unit」(window.__sharedUnits 可改)
+      unitsList: async (opts?: { shared?: boolean }) => ({ status: 200, json: { units: [...units], ...(opts?.shared === true && (window as unknown as { __sharedUnits?: unknown[] }).__sharedUnits ? { shared: [...(window as unknown as { __sharedUnits: unknown[] }).__sharedUnits] } : {}) } }),
       unitsUpdate: async () => ({ status: 200, json: { ok: true } }),
       unitsRemove: async () => ({ status: 200, json: { ok: true } }),
       unitHostStatus: async () => ({ running: cfg.unitHostEnabled as boolean, connected: false, unitId: null, lastError: null, webPort: 8791, lanUrl: 'http://192.168.1.5:8791' }),
@@ -1012,18 +1047,182 @@ if (new URLSearchParams(location.search).has('dock')) {
       })(),
     }
     w.amadeusSync = { get: async () => ({ state: 'idle', side: 'local' }), onStatus: () => () => {} }
-    void Promise.all([import('./components/UnitSwitcher'), import('./stores/appStore')]).then(([{ UnitSwitcher, UnitRemoteSurface, UnitSettings }, { useApp }]) => {
+    // &unitpanel:再挂账号卡(头像面板上半的 Unit 段,AccountUnitSection;scripts/unit-panel.check.cjs)。
+    // 账号是假的(authStatus 桩,不碰真登录);&many 多塞 18 台在线设备(考「只滚 Unit 段」);
+    // &web = 网页主入口的桥(没有 unitsList / unitHostStatus,带 unitPublicEntry)→ 面板里不许出现 Unit 段;
+    // &dark / &skin=<配色> / &lang=en 拍截图。
+    const panelQ = new URLSearchParams(location.search)
+    const unitPanel = panelQ.has('unitpanel')
+    // &surface=part:远程面按旧形态(盖 .shell-work、Ribbon 留着)跑,验 UNIT_SURFACE_WHOLE=false 那一支(check:unitswitcher 用)
+    if (panelQ.get('surface') === 'part') (window as unknown as { __forsionUnitSurfacePart?: boolean }).__forsionUnitSurfacePart = true
+    if (unitPanel) {
+      if (panelQ.has('many')) {
+        for (let i = 1; i <= 18; i++) units.push({ id: `u-extra-${i}`, name: `Studio ${i}`, platform: i % 2 ? 'linux' : 'darwin', icon: null, online: true, lanUrl: null })
+      }
+      const calls: Array<[string, unknown]> = []
+      ;(window as unknown as { __unitUpdates: typeof calls }).__unitUpdates = calls
+      Object.assign(w.tangu!, {
+        authStatus: async () => ({ loggedIn: true, tokenValid: true, cloudUrl: 'https://cloud.test', tokenSource: 'tangu-login', username: 'Lin', nickname: '林一' }),
+        authAccounts: async () => [{ id: 'lin', cloudUrl: 'https://cloud.test', username: 'Lin', active: true }],
+        forsionLogin: async () => { throw new Error('harness') },
+        forsionLogout: async () => ({ ok: true }),
+        accountQuota: async () => ({ status: 200, json: { dailyPercent: 28, weeklyPercent: 28, dailyLimit: 100, weeklyLimit: 500, weeklyResetAt: '2026-11-16' } }),
+        unitsUpdate: async (id: string, patch: unknown) => { calls.push([id, patch]); return { status: 200, json: { ok: true } } },
+        // 第二包:「在新窗口打开」「添加到桌面」只记下调用(主进程那半由 e2e:unitwindow 真跑)
+        unitsOpenWindow: async (id: string) => { winCalls.push(['window', id]); return { ok: true } },
+        unitsAddToDesktop: async (input: { id: string; fallbackName?: string; iconPng?: string }) => {
+          winCalls.push(['desktop', input.id, Object.keys(input).sort().join(','), typeof input.iconPng === 'string' && input.iconPng.startsWith('data:image/png') ? 'png' : 'no-icon'])
+          return { ok: false, code: 'unpackaged' }
+        },
+      })
+      const winCalls: unknown[][] = []
+      ;(window as unknown as { __unitWinCalls: typeof winCalls }).__unitWinCalls = winCalls
+      // &shared:别人共享给当前账号的 Unit(一组三行:能进且睡着、不能进但要开的插件没装、不能进也没给 open;另一组一行只有英文标题)
+      if (panelQ.has('shared')) {
+        const g = { id: 'group-1', title: { zh: '星河工作室', en: 'Galaxy Studio' } }
+        const role = { zh: '管理员', en: 'Admin' }
+        ;(window as unknown as { __sharedUnits: unknown[] }).__sharedUnits = [
+          { id: 's-studio-0001', name: '工作室 Unit', platform: 'linux', icon: null, online: true, sleeping: true, shared: { group: g, roleLabel: role, enter: 'frame' }, webUrl: 'https://s-studio-0001.units.cloud.test/api/units/s-studio-0001/proxy/web/' },
+          { id: 's-biz-00002', name: '插件那台', platform: 'linux', icon: null, online: true, shared: { group: g, roleLabel: role, enter: 'none', open: { kind: 'space', plugin: 'not-installed' } } },
+          { id: 's-plain-0003', name: '只读那台', platform: 'linux', icon: null, online: false, shared: { group: g, roleLabel: { zh: '成员', en: 'Member' }, enter: 'none' } },
+          { id: 's-other-0004', name: 'Lab box', platform: 'linux', icon: null, online: true, shared: { group: { id: 'group-2', title: { en: 'Lab' } }, roleLabel: { en: 'Admin' }, enter: 'frame' }, webUrl: 'https://s-other-0004.units.cloud.test/api/units/s-other-0004/proxy/web/' },
+          { id: 'bad', name: 'broken row', shared: { enter: 'frame' } }, // 坏行:丢
+        ]
+      }
+      // &self:名册里有本机自己(互联关着,unitId 为 null、selfUnitId 认得出)→ 面板和设置页都不许列它
+      if (panelQ.has('self')) {
+        units.push({ id: 'u-self', name: '本机自己', platform: 'darwin', icon: null, online: true, lanUrl: null })
+        const status = w.tangu!.unitHostStatus as () => Promise<Record<string, unknown>>
+        w.tangu!.unitHostStatus = (async () => ({ ...(await status()), unitId: null, selfUnitId: 'u-self' })) as never
+      }
+      if (panelQ.has('web')) {
+        delete w.tangu!.unitsList
+        delete w.tangu!.unitHostStatus
+        w.tangu!.unitPublicEntry = true
+      }
+      // &local[=self|unreadable|failed]:本机多 Unit 的桥桩(window.tangu.localUnits;主进程那半由 e2e:localunits 真跑)。
+      // 名册四行:跑着的、没跑的(路径很长,考省略)、找不到的、对不上的。self = 当前进程就是第一行那台文件夹 Unit;
+      // unreadable = 名册读不出;failed = list() 抛错。调用记在 window.__localCalls;window.__localExisting 控制「打开已有的」回什么码
+      // (缺省 duplicate_id;'ok' = 加进来);window.__localOpenFail = open 回的错误码。
+      // &noext:没有 Extend(名册 / 账号 / 额度的键都删掉,设备桥也没有)→ 只剩 localUnits,面板照样出来、头像点了开面板。
+      const localQ = panelQ.get('local')
+      if (localQ !== null) {
+        const en = panelQ.get('lang') === 'en'
+        const self = localQ === 'self'
+        const rows = [
+          { id: 'lu-lab', name: en ? 'Experiments' : '实验用', icon: '', path: `/Users/lin/Forsion Units/${en ? 'Experiments' : '实验用'}`, displayPath: `~/Forsion Units/${en ? 'Experiments' : '实验用'}`, state: 'running', current: self },
+          { id: 'lu-demo', name: en ? 'Client demo' : '客户演示', icon: '🎬', path: '/Users/lin/Documents/Clients/2026 Spring Showcase/Forsion Units/demo', displayPath: '~/Documents/Clients/2026 Spring Showcase/Forsion Units/demo', state: 'stopped', current: false },
+          { id: 'lu-old', name: en ? 'Old backup' : '旧备份', icon: '', path: '/Volumes/Backup/Forsion Units/old', displayPath: '/Volumes/Backup/Forsion Units/old', state: 'missing', current: false },
+          { id: 'lu-copy', name: en ? 'Copied over' : '拷来的', icon: '', path: '/Users/lin/Desktop/copied', displayPath: '~/Desktop/copied', state: 'mismatch', current: false },
+        ]
+        const calls: unknown[][] = []
+        const listeners = new Set<() => void>()
+        const emit = (): void => { for (const cb of listeners) cb() }
+        let n = 0
+        const lw = window as unknown as { __localCalls: unknown[][]; __localExisting?: string; __localOpenFail?: string; __localEmit: () => void }
+        lw.__localCalls = calls
+        lw.__localEmit = emit
+        w.tangu!.platform = 'darwin'
+        w.tangu!.localUnits = {
+          list: async () => {
+            calls.push(['list'])
+            if (localQ === 'failed') throw new Error("No handler registered for 'localUnits:list'")
+            return {
+              self: self ? { kind: 'folder', id: rows[0].id, name: rows[0].name, icon: rows[0].icon, path: rows[0].path, displayPath: rows[0].displayPath } : { kind: 'default' },
+              units: localQ === 'unreadable' ? [] : rows.map((r) => ({ ...r })),
+              registry: localQ === 'unreadable' ? 'unreadable' : 'ok',
+              defaultParent: '/Users/lin/Forsion Units', defaultParentDisplay: '~/Forsion Units',
+            }
+          },
+          create: async (input: { name: string; icon: string; parentDir?: string }) => {
+            calls.push(['create', input])
+            if (localQ === 'unreadable') return { ok: false, code: 'registry_unreadable' }
+            if (rows.some((r) => r.name === input.name.trim())) return { ok: false, code: 'path_exists' }
+            const parent = input.parentDir ? input.parentDir.replace('/Users/lin', '~') : '~/Forsion Units'
+            const row = { id: `lu-new-${++n}`, name: input.name.trim(), icon: input.icon, path: `${input.parentDir ?? '/Users/lin/Forsion Units'}/${input.name.trim()}`, displayPath: `${parent}/${input.name.trim()}`, state: 'stopped', current: false }
+            rows.push(row)
+            emit()
+            return { ok: true, unit: { ...row } }
+          },
+          chooseParent: async () => { calls.push(['chooseParent']); return { path: '/Users/lin/Desktop', display: '~/Desktop' } },
+          addExisting: async () => {
+            calls.push(['addExisting'])
+            const code = lw.__localExisting ?? 'duplicate_id'
+            if (code !== 'ok') return { ok: false, code }
+            const row = { id: `lu-found-${++n}`, name: en ? 'Moved in' : '搬来的', icon: '', path: '/Users/lin/Moved', displayPath: '~/Moved', state: 'stopped', current: false }
+            rows.push(row)
+            emit()
+            return { ok: true, unit: { ...row } }
+          },
+          open: async (id: string) => { calls.push(['open', id]); return lw.__localOpenFail ? { ok: false, code: lw.__localOpenFail } : { ok: true } },
+          rename: async (id: string, patch: { name?: string; icon?: string }) => {
+            calls.push(['rename', id, patch])
+            const r = rows.find((x) => x.id === id)
+            if (!r) return { ok: false, code: 'not_found' }
+            Object.assign(r, patch)
+            emit()
+            return { ok: true, unit: { ...r } }
+          },
+          reveal: async (id: string) => { calls.push(['reveal', id]); return { ok: true } },
+          remove: async (id: string) => {
+            calls.push(['remove', id])
+            const i = rows.findIndex((x) => x.id === id)
+            if (i < 0) return { ok: false, code: 'not_found' }
+            if (rows[i].current) return { ok: false, code: 'is_self' }
+            rows.splice(i, 1)
+            emit()
+            return { ok: true }
+          },
+          // 图标在渲染层画好(1024px PNG data URL)跟着 id 一起交;只记有没有、是不是 PNG
+          addToDesktop: async (id: string, opts?: { iconPng?: string; fallbackName?: string }) => { calls.push(['addToDesktop', id, typeof opts?.iconPng === 'string' && opts.iconPng.startsWith('data:image/png') ? 'png' : 'no-icon', opts?.fallbackName ?? null]); return { ok: true } },
+          onChanged: (cb: () => void) => { listeners.add(cb); return () => { listeners.delete(cb) } },
+        }
+      }
+      if (panelQ.has('noext')) {
+        for (const k of ['unitsList', 'unitsUpdate', 'unitsRemove', 'unitHostStatus', 'authStatus', 'authAccounts', 'forsionLogin', 'forsionLogout', 'accountQuota', 'unitsOpenWindow', 'unitsAddToDesktop', 'unitsP2pOpen', 'unitsProbeLan']) delete w.tangu![k]
+      }
+      applyRealTheme(resolveInitialLang(), panelQ.get('skin') || resolveInitialSkin(), panelQ.get('skin') || resolveInitialBg(), panelQ.has('dark') ? 'dark' : 'light')
+      if (panelQ.get('lang') === 'en') setLocaleGlobal('en')
+    }
+    // &unitbind:中转设备页的绑定桩(真主进程那半由 e2e:unitwindow 跑)。裸 Chromium 的 <webview> 是未知元素:
+    // 给它补一个按元素递增的 getWebContentsId;unitsBindFrame 记下调用那一刻那张 webview 的 src,晚一点回 ok。
+    if (panelQ.has('unitbind')) {
+      const ids = new WeakMap<Element, number>()
+      let next = 100
+      Object.defineProperty(HTMLElement.prototype, 'getWebContentsId', {
+        configurable: true,
+        value(this: HTMLElement) { if (this.tagName !== 'WEBVIEW') throw new Error('not a webview'); if (!ids.has(this)) ids.set(this, next++); return ids.get(this) },
+      })
+      const binds: Array<{ webContentsId: number; unitId: string; srcAtCall: string | null }> = []
+      ;(window as unknown as { __unitBinds: typeof binds }).__unitBinds = binds
+      w.tangu!.unitsBindFrame = (async (input: { webContentsId: number; unitId: string }) => {
+        const el = Array.from(document.querySelectorAll('webview')).find((x) => ids.get(x) === input.webContentsId)
+        binds.push({ ...input, srcAtCall: el?.getAttribute('src') ?? null })
+        await new Promise((r) => setTimeout(r, 150))
+        return { ok: true }
+      }) as never
+    }
+    void Promise.all([import('./components/UnitSwitcher'), import('./stores/appStore'), import('./components/AccountCard'), import('./components/unitRoster'), import('./stores/popupQueue')]).then(([{ UnitSwitcher, UnitRemoteSurface, UnitSettings, useUnitRemote, runUnitRoute }, { useApp }, { AccountCard, accountCardWanted }, { useUnitRoster }, { usePopupQueue }]) => {
       useApp.setState({ desktopConfig: { ...cfg } as never })
+      if (panelQ.has('unitbind')) Object.assign(window as unknown as Record<string, unknown>, { __unitRemote: useUnitRemote })
       addRibbonIcon({ id: 'rb-unit', side: 'bottom', component: UnitSwitcher })
+      if (unitPanel) {
+        const toasts: string[] = []
+        Object.assign(window as unknown as Record<string, unknown>, { __unitRemote: useUnitRemote, __runUnitRoute: runUnitRoute, __roster: useUnitRoster, __units: units, __toasts: toasts, __popupQueue: usePopupQueue })
+        // 挂不挂账号卡跟产品同一个判别式(bootstrapEngine 用的 accountCardWanted):&noext 没 Extend 时只靠本机多 Unit 挂上
+        if (accountCardWanted(false)) addRibbonIcon({ id: 'rb-account', side: 'bottom', pinned: true, component: ({ expanded }: { expanded: boolean }) => <AccountCard compact={!expanded} onToast={(text) => { toasts.push(text) }} /> })
+      }
       // 远程面(设备行「整个主区切过去」)也挂上:裸 harness 无 .shell-work → 组件原地渲染,CSS 退化 fixed 覆盖
       const rsHost = document.createElement('div')
+      // 同产品的 Shell 封箱(.shell-host { isolation: isolate }):远程面 z 400 关在箱里,body 一层的账号面板稳压其上
+      rsHost.style.isolation = 'isolate'
       document.body.appendChild(rsHost)
       // 设置 › 设备:胶囊点开走 openSettings('units')(harness 无浮窗 = 窗内设置),这里只挂那一页(真 SettingsModal 太重)。
       const UnitSettingsHost = (): React.ReactElement | null => {
         const open = useApp((s) => s.settingsOpen && s.settingsTab === 'units')
         return open ? <div className="unitset-harness" style={{ position: 'fixed', left: 260, top: 24, width: 560, maxHeight: 'calc(100vh - 48px)', overflow: 'auto', zIndex: 500 }}><UnitSettings /></div> : null
       }
-      createRoot(rsHost).render(<><UnitRemoteSurface /><UnitSettingsHost /></>)
+      createRoot(rsHost).render(<><UnitRemoteSurface /><UnitSettingsHost />{unitPanel && <AskStringHost />}</>)
     })
   }
   installHotkeys() // 裸挂 Ribbon 没有 Shell,热键分发得自己装
@@ -1047,8 +1246,36 @@ if (new URLSearchParams(location.search).has('dock')) {
     { label: 'zhipu', options: [{ id: 'glm-4.7', name: 'GLM-4.7' }, { id: 'glm-4.6', name: 'GLM-4.6' }, { id: 'glm-air', name: 'GLM-4.5-Air' }] },
     { label: 'deepseek', options: [{ id: 'ds-v32', name: 'DeepSeek-V3.2-Exp' }, { id: 'ds-r1', name: 'DeepSeek-R1' }] },
   ]
+  // ?tierlock[=<上限>]:Forsion 云端组带倍率,额度视图下发 modelMultiplierCap(缺省 2.5)→ 倍率更高的变淡带锁;
+  // ?tierlock&current 起步就选着一个用不了的(老会话 / 换了档位),看药丸上的锁
+  const tierLock = modelPillParams.has('tierlock')
+  if (tierLock) {
+    const cap = Number(modelPillParams.get('tierlock') || 2.5)
+    GROUPS.unshift({ label: 'Forsion', source: 'forsion', options: [
+      { id: 'f-luna', name: 'GPT-6 Luna', source: 'forsion', multiplier: 1 },
+      { id: 'f-sol', name: 'GPT-6 Sol', source: 'forsion', multiplier: 2.5 },
+      { id: 'f-opus', name: 'Claude Opus', source: 'forsion', multiplier: 5, ...(modelPillParams.has('trial') ? { tags: [{ text: '限时 Trial', color: 'amber', kind: 'trial' }, { text: 'new', color: 'green' }] } : {}) },
+      { id: 'f-ultra', name: 'Gemini Ultra', source: 'forsion', multiplier: 8 },
+    ] } as never)
+    // ?tierlock&trial[=<剩几小时>]:Claude Opus 限时开放中(缺省还剩 15 天;=3 看最后 24 小时的「今天 HH:mm」),
+    // 带着服务端给旧版补的「限时 Trial」标签(新版不显示它)
+    const trialHours = Number(modelPillParams.get('trial') || 15 * 24)
+    const modelTrials = modelPillParams.has('trial') ? [{ modelId: 'f-opus', endsAt: new Date(Date.now() + trialHours * 3_600_000).toISOString() }] : undefined
+    window.tangu = {
+      ...(window.tangu || {}),
+      accountQuota: async () => ({ status: 200, json: { dailyLimit: 100, weeklyLimit: 100, modelMultiplierCap: cap, ...(modelTrials ? { modelTrials } : {}) } }),
+      // 公开方案的各档上限(同生产形状):锁住的模型写「X 起可用」;?tierlock&nooffer 扮旧服务端 / 拿不到,回落「升级后可用」
+      ...(modelPillParams.has('nooffer') ? {} : { membershipOfferings: async () => ({ status: 200, json: { packages: [], membershipPlans: [
+        { tier: 'plus', name: 'Plus', perks: { modelMultiplierCap: 2.5 } },
+        { tier: 'pro', name: 'Pro', perks: { modelMultiplierCap: 5 } },
+        { tier: 'max', name: 'Max', perks: { modelMultiplierCap: -1 } },
+        { tier: 'ultra', name: 'Ultra', perks: { modelMultiplierCap: -1 } },
+      ] } }) }),
+      openPayCenter: async () => { (window as unknown as { __payOpened?: number }).__payOpened = ((window as unknown as { __payOpened?: number }).__payOpened || 0) + 1; return { ok: true } },
+    } as never
+  }
   const PillHarness = (): React.ReactElement => {
-    const [id, setId] = useState('glm-4.7')
+    const [id, setId] = useState(tierLock && modelPillParams.has('current') ? 'f-opus' : 'glm-4.7')
     const [lv, setLv] = useState<'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>(modelPillParams.has('max') || modelPillParams.has('ultra') ? 'max' : 'high')
     // ?ultra 起步就在 Ultra 档;?allowultra 起步在「深」但滑杆带 Ultra 格(拍切进 Ultra 那一下的冲击波)
     const allowUltra = modelPillParams.has('ultra') || modelPillParams.has('allowultra')
@@ -1094,7 +1321,9 @@ if (new URLSearchParams(location.search).has('dock')) {
       </div>
     )
   }
-  createRoot(document.getElementById('root')!).render(<PillHarness />)
+  // &lang=en:挂真 LocaleProvider 拍英文(不挂时 useI18n 恒回中文,其余用法照旧)
+  if (modelPillParams.get('lang') === 'en') setLocaleGlobal('en')
+  createRoot(document.getElementById('root')!).render(modelPillParams.get('lang') === 'en' ? <LocaleProvider><PillHarness /></LocaleProvider> : <PillHarness />)
 } else if (new URLSearchParams(location.search).has('dashinteractive')) {
   const iso = new Date().toISOString()
   registerView({
@@ -1875,8 +2104,8 @@ if (new URLSearchParams(location.search).has('dock')) {
   let pvStatus: TanguAgentStatus = idleAgentStatus('pv-session')
   const pvStatusSubs = new Set<(s: TanguAgentStatus) => void>()
   const pvChats: TanguStartChatOptions[] = []
-  const withSid = (s: TanguAgentStatus, sid: string | null | undefined): TanguAgentStatus =>
-    (sid === undefined ? s : { ...s, sessionId: sid })
+  const withSid = (s: TanguAgentStatus, sid: unknown): TanguAgentStatus =>
+    (sid === undefined || (sid !== null && typeof sid !== 'string') ? s : { ...s, sessionId: sid as string | null })
   const installPvTangu = (): void => setTanguProbe({
     activeModel: () => pvModel,
     models: () => [pvModel],
@@ -2313,6 +2542,7 @@ if (new URLSearchParams(location.search).has('dock')) {
             key={`${st.path}${locked ? ':locked' : ''}`}
             path={st.path}
             initial={st.initial}
+            onExitCenterLine={pageStyle.centerLine ? () => setNotePageStyle(null, st.path, { centerLine: false }) : undefined}
             diskRaw={st.diskRaw}
             probe={probe}
             filesRef={filesRef}
@@ -2411,9 +2641,11 @@ if (new URLSearchParams(location.search).has('dock')) {
       //   落点线整条偏出一个 View 左上角,而台架全绿(11-02)。仪器 unified-page D3。
       const wb = new URLSearchParams(location.search).has('uwb')
       const pane = (
-        <div ref={paneRef} className="am-app tangu-lovable amx-pane amx-editor" data-mode={new URLSearchParams(location.search).has('udark') ? 'dark' : 'light'} data-flat="0" {...pageStyleAttrs(pageStyle)} style={{ position: wb ? 'absolute' : 'fixed', inset: 0 }}>
-          {new URLSearchParams(location.search).has('utoc') && <NoteFloatingToc host={paneRef} label="toc" scanTrigger={reading} />}
-          <UPageHost onPath={setPath} onReading={setReading} />
+        <>
+          <div ref={paneRef} className="am-app tangu-lovable amx-pane amx-editor" data-mode={new URLSearchParams(location.search).has('udark') ? 'dark' : 'light'} data-flat="0" {...pageStyleAttrs(pageStyle)} style={{ position: wb ? 'absolute' : 'fixed', inset: 0 }}>
+            {new URLSearchParams(location.search).has('utoc') && <NoteFloatingToc host={paneRef} label="toc" scanTrigger={reading} />}
+            <UPageHost onPath={setPath} onReading={setReading} />
+          </div>
           {/* `&umbar`:移动端底栏胶囊 + ⋯ sheet(生产同一个 AmxMobileBar),sheet 里只放页面排版那几行(C-21)。 */}
           {new URLSearchParams(location.search).has('umbar') && (
             <AmxMobileBar
@@ -2427,7 +2659,7 @@ if (new URLSearchParams(location.search).has('dock')) {
               canvas={null}
             />
           )}
-        </div>
+        </>
       )
       return wb ? <div className="wb-view wb-view--main" style={{ position: 'fixed', left: 300, top: 40, width: 'calc(100% - 300px)', height: 'calc(100% - 40px)' }}>{pane}</div> : pane
     }

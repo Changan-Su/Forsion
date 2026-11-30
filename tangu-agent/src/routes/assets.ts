@@ -1,7 +1,9 @@
 /**
  * 技能 / 工具目录(桌面技能·工具面板;handler 自带 authMiddleware)。
- *   GET /agent/skills → { skills: [{ id, name, description, icon?, category? }] }
+ *   GET /agent/skills?agentSlug=&sessionId=|projectPath= → { skills: [{ id, name, description, icon?, category? }] }
  *       brain.assets.listSkills 未实现(旧版云端)/上游 404 → 空列表优雅降级。
+ *       sessionId / projectPath(11-28,输入框 `/`):再叠上那个项目的技能(.claude/skills 等),与 run 里看到的同一份;
+ *       目录只认本人会话行上的,解析不出来就是全局清单(services/projectSkillScope.ts)。
  *   GET /agent/tools  → { builtins: [{ name, description, mode }], custom: [{ id, name, description, executor }],
  *                         mcp: [{ server, transport, status, error, tools }] }
  *       builtins = 本 profile 在 sandbox/host 两种形态下可见工具的并集(mode 标注归属);
@@ -15,9 +17,10 @@ import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegist
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 import type { ToolContext } from '../tools/toolTypes.js';
 
-import { runWithAgentSlug } from '../seams/runContext.js';
+import { runWithAgentSlug, runWithRunCwd } from '../seams/runContext.js';
+import { projectSkillScopeDir } from '../services/projectSkillScope.js';
 import { isValidSlug } from '../agents/agentRegistry.js';
-import { listSharedAgentSkills } from '../skills/localSkills.js';
+import { listSharedAgentSkills, projectSkillStaysIn } from '../skills/localSkills.js';
 import {
   SkillCatalogError, listSkillCatalog, getSkillCatalogDetail, createCatalogSkill,
   updateCatalogSkill, setCatalogSkillDisabled, copyCatalogSkill,
@@ -69,6 +72,8 @@ router.put('/agent/skills/catalog/:key/disabled', authMiddleware, async (req: Au
   if (!localSkillsOnly(res)) return;
   try {
     if (typeof req.body?.disabled !== 'boolean') return res.status(400).json({ detail: 'disabled must be a boolean' });
+    // 远端只能按 Agent 启停:不带 agentSlug = 改全局停用表(影响每个继承它的 Agent),只给本机。
+    if (parseRemoteOrigin(req.headers) && !agentSlugArg(req)) return res.status(400).json({ detail: 'agentSlug is required for a remote change' });
     await setCatalogSkillDisabled(req.params.key, req.body.disabled, agentSlugArg(req));
     res.json({ ok: true });
   } catch (e) { catalogError(res, e); }
@@ -94,7 +99,7 @@ router.post('/agent/skills/catalog/:key/copy', authMiddleware, async (req: AuthR
 });
 
 /** GET /agent/skills 每条的对外形状(单独导出好单测:桌面「自建」徽标只认这里透传的 origin)。 */
-export function skillSummary(s: any): { id: string; name: string; description: string; icon: string | null; category: string | null; source: string; origin: 'agent' | null; builtin: boolean; shared: boolean; readOnly?: boolean; sourcePluginId?: string; sourceProviderId?: string } {
+export function skillSummary(s: any): { id: string; name: string; description: string; icon: string | null; category: string | null; source: string; origin: 'agent' | null; builtin: boolean; shared: boolean; readOnly?: boolean; sourcePluginId?: string; sourceProviderId?: string; project?: true } {
   return {
     id: s.id,
     name: s.name,
@@ -111,6 +116,8 @@ export function skillSummary(s: any): { id: string; name: string; description: s
     // 随包内置(含家目录里没被改过的镜像;用户改过的副本升格为 user 层,不算)。桌面详情页据此把内置技能收进折叠组。
     // category 不能当判据:内置技能的 frontmatter 各写各的分类(写作 / Forsion / 开发流程…)。
     builtin: s.is_builtin === true,
+    // 来自项目目录(.claude/.agents/.tangu/skills):桌面据此把钉选芯片绑在那个项目上,换项目就清掉
+    ...(s.projectScoped === true ? { project: true as const } : {}),
   };
 }
 
@@ -121,8 +128,15 @@ router.get('/agent/skills', authMiddleware, async (req: AuthRequest, res) => {
     let skills: any[] = [];
     if (listSkills) {
       // forUser:进程内实现按其过滤(全局 ∪ 本人上传);httpBrain 由 token 隐含、忽略该字段。
-      const load = () => listSkills({ visibleOnly: true, forUser: req.user!.userId });
+      const remote = !!parseRemoteOrigin(req.headers);
+      const projectDir = await projectSkillScopeDir({
+        userId: req.user!.userId, sessionId: req.query.sessionId, projectPath: req.query.projectPath, remote,
+      }).catch(() => null);
+      const base = () => listSkills({ visibleOnly: true, forUser: req.user!.userId });
+      const load = projectDir ? () => runWithRunCwd(projectDir, base) : base;
       skills = (await (slug ? runWithAgentSlug(slug, load, slug) : load()).catch(() => [])) || [];
+      // 远端设备:项目技能软链指出项目目录(另一个项目 / 受保护目录)的不给,连名字和描述都不出(C8 只判了项目目录本身)
+      if (projectDir && remote) skills = skills.filter((s) => projectSkillStaysIn(s, projectDir));
     }
     // Agent 档案的「自选技能」也要看得到自动模式会借用的共享池，否则从自动切到自选时
     // `local:@owner/name` 消失，保存白名单会悄悄卸掉这些技能。无 agentSlug 的全局目录保持原形。

@@ -8,7 +8,7 @@
  *  - 左面板收起时,指针停在 Space 图标上 → 右侧浮出那个 Space 的左面板(SpacePeek),可直接操作;移开即收。 */
 import { useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronsLeft, ChevronsRight, CircleMinus, Folder as FolderIcon, FolderMinus, FolderOutput, FolderPlus, LayoutGrid, Pencil, Plus, Shapes, Zap } from 'lucide-react'
+import { ChevronsRight, CircleMinus, Folder as FolderIcon, FolderMinus, FolderOutput, FolderPlus, LayoutGrid, Pencil, Plus, Shapes, Zap } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { useRibbonStore, useDotted, rankIds, reorderBase, unionOrder, moveTo, slotIndexAt, ribbonActions, isRibbonAutoHome, recentRoom, type RibbonZone, type RibbonFolder } from './ribbonRegistry'
 import { RIBBON_ICON_NAMES, iconByName } from './ribbonIcons'
@@ -21,6 +21,7 @@ import { beginRibbonPointerDrag } from './ribbonPointerDrag'
 import { effectiveHotkey, formatHotkey, isMacPlatform, useShortcuts } from './shortcutStore'
 import { engineTr, useEngineI18n } from './i18nSeam'
 import { label } from './types'
+import { moreRowLabel } from './moreSheet'
 import type { Command, RibbonItem, RibbonMenuEntry } from './types'
 import { OverlayAt, UI_ZOOM_EVENT, zoomOf } from './menuAnchor'
 import { closeMenu, openMenu, openObjectMenu } from './objectMenu'
@@ -34,6 +35,9 @@ import { type Droplet } from './droplet'
 import { openPanel } from './panelMotion'
 import { PEEK_CLOSE_DELAY, PEEK_OPEN_DELAY, peekShouldClose, peekViews, type PeekZone } from './spacePeekRules'
 import type { PersistedPanel } from './layoutPersist'
+
+/** 宿主声明 Ribbon 只读(ribbonActions.editable === false):不出任何改配置的入口 —— ＋、区 / 空白右键、图标 / 收纳夹右键、拖拽。 */
+const readOnly = (): boolean => ribbonActions.editable === false
 
 type Entry =
   | { kind: 'item'; id: string; item: RibbonItem }
@@ -69,7 +73,8 @@ function slotHint(i: number): string {
   return hk ? formatHotkey(hk, isMacPlatform()) : ''
 }
 
-function RibbonItemView({ item, expanded, dot }: { item: RibbonItem; expanded: boolean; dot?: boolean }) {
+/** compact = 画在 Ribbon 条上的展开行:一行窄,剥掉名字末尾的快捷键括注。收纳夹 / 「+N」浮层里的行也带名字,但不剥(宽、且那是唯一看得到快捷键的地方)。 */
+function RibbonItemView({ item, expanded, dot, compact }: { item: RibbonItem; expanded: boolean; dot?: boolean; compact?: boolean }) {
   if (item.component) {
     const C = item.component
     return <C expanded={expanded} />
@@ -81,12 +86,14 @@ function RibbonItemView({ item, expanded, dot }: { item: RibbonItem; expanded: b
     <button className="rb-btn" aria-label={name || undefined} data-rb-tip={expanded ? undefined : name || undefined} onClick={item.onClick}>
       {Icon && <Icon size={18} />}
       {dot && <span className="rb-badge rb-dot" aria-hidden="true" />}
-      {expanded && <span className="rb-label">{name}</span>}
+      {/* 展开态一行放不下末尾的快捷键括注(「命令面板 (⌘K)」):条上的行剥掉,收起态的浮签照旧带着。 */}
+      {/* 名字常驻(收起时由 CSS 淡掉、裁掉),开合只淡入淡出,不硬挂硬摘 */}
+      <span className="rb-label">{compact ? moreRowLabel(name) : name}</span>
     </button>
   )
 }
 
-function CmdItemView({ cmd, expanded, overrideIcon }: { cmd: Command; expanded: boolean; overrideIcon?: LucideIcon }) {
+function CmdItemView({ cmd, expanded, overrideIcon, compact }: { cmd: Command; expanded: boolean; overrideIcon?: LucideIcon; compact?: boolean }) {
   // 开关类命令(声明了 checked):渲染期读状态。引擎不订阅宿主状态 → 点完、悬停进出时各重读一次。
   const [, recheck] = useReducer((n: number) => n + 1, 0)
   const Icon = overrideIcon ?? cmd.icon ?? Zap
@@ -110,7 +117,7 @@ function CmdItemView({ cmd, expanded, overrideIcon }: { cmd: Command; expanded: 
       }}
     >
       <Icon size={18} />
-      {expanded && <span className="rb-label">{name}</span>}
+      <span className="rb-label">{compact ? moreRowLabel(name) : name}</span>
     </button>
   )
 }
@@ -450,7 +457,9 @@ export function Ribbon() {
   })
 
   // ---- 溢出测算:两区弹性分配,总量不够时各保一半;超配区尾部收进「…」 ----
-  const slotH = (expanded ? 34 : 32) + GAP
+  // 槽高不随展开变(2026-11-26,方案页 docs/ToBeImproved/胶囊收起与Ribbon过渡方案_2026-11-26/):原来展开 34、收起 32,
+  // 一开一合整列图标上下挪(上区往下推、命令区往上顶、最近使用重新居中)。
+  const slotH = 32 + GAP
   useLayoutEffect(() => {
     const el = rootRef.current
     if (!el) return
@@ -650,12 +659,17 @@ export function Ribbon() {
   }, [flyOpen])
   // 「+N」浮层:左键点浮层与「+N」以外的地方就缩回,Esc 也收;点进 iframe / webview 的视图时事件到不了本窗口 → 窗口 blur 兜。
   // 浮层里的条目自带浮层(设备互联胶囊的菜单挂在 body 上,带 data-rb-overlay)、右键菜单、图标选择器:点它们不收。右键不收。
+  // 按在条上不收:那一下可能是要把条上的图标拖进浮层(11-19 用户报拖不进去 —— 按下就开始倒放,浮层没了)。
+  // 条上改在 click 收(根节点的 onClickCapture):原生拖拽不产生 click;指针拖拽松手后合成的 click 在 window 捕获就被吞了,
+  // 到不了 React 的根 —— 所以不能挂在 window 上(先注册的 window 监听会抢在吞之前跑,Codex 评审)。
   useEffect(() => {
     if (!moreFly) return
+    const kept = (t: Element | null): boolean =>
+      !!t?.closest?.('.rb-menu, .rb-iconpick, [data-rb-overlay], [data-rb-more]') || !!(t && moreRef.current?.contains(t))
     const onDown = (e: PointerEvent): void => {
       if (e.button !== 0) return
       const t = e.target as Element | null
-      if (t?.closest?.('.rb-menu, .rb-iconpick, [data-rb-overlay], [data-rb-more]') || (t && moreRef.current?.contains(t))) return
+      if (kept(t) || (t && rootRef.current?.contains(t))) return
       closeMore()
     }
     const onKey = (e: KeyboardEvent): void => { if (e.key === 'Escape') closeMore() }
@@ -728,6 +742,7 @@ export function Ribbon() {
 
   // ---- 拖拽:区内重排 / 拖入收纳夹 / 浮层内重排、拖出;跨区一律拒收 ----
   const startDrag = (e: React.DragEvent, id: string, zone: RibbonZone, from: string | null): void => {
+    if (readOnly()) { e.preventDefault(); return }
     e.dataTransfer.effectAllowed = 'move'
     // 拖影对齐抓取点(与左栏分组拖动同款):默认幽灵图会带整槽留白偏移。
     const r = e.currentTarget.getBoundingClientRect()
@@ -769,6 +784,7 @@ export function Ribbon() {
       if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
       setOver((o) => (o ? null : o)) // 出了条:让位预览收回去(图标回原位 = 「它要走了」)
       setOverFolder((o) => (o ? null : o))
+      setOverId((o) => (o ? null : o))
     }
     const onDrop = (e: DragEvent): void => {
       st.dropped = true
@@ -852,7 +868,70 @@ export function Ribbon() {
     }
   }
 
-  type PointerTarget = { kind: 'bar'; zone: RibbonZone; id: string | null }
+  /** 「+N」浮层里指针对着的顶层行:按 y 取最近的一行,行间缝、标题、底下的提示都有确定落点(同条上 slotIndexAt 的思路)。
+   *  收纳夹标题 / 成员行有自己的落点,不归这里;浮层里一行顶层条目都没有时 = null(收进「+N」)。 */
+  const moreRowAt = (clientY: number): string | null => {
+    let best: string | null = null, dist = Infinity
+    for (const el of moreRef.current?.querySelectorAll<HTMLElement>(':scope > .rb-fly-row[data-id]') ?? []) {
+      const r = el.getBoundingClientRect()
+      const d = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0
+      if (d < dist) { dist = d; best = el.dataset.id ?? null }
+    }
+    return best
+  }
+  /** 落在「+N」浮层里(11-19:原来浮层的顶层行没有落点,拖进 / 拖动全是空操作)。
+   *  - 本来就藏在浮层里:同条上「顶位」—— 挪到目标那一格(下移落在目标之下,线也画在下沿),直接走 dropOnBar。
+   *  - 从条上 / 收纳夹进来:落在目标那一行之前(同收纳夹浮层从外面拖进来)。
+   *  - targetId = null(浮层里没有顶层行):收进「+N」,同拖到「+N」钮上。 */
+  /** 从条上 / 收纳夹拖进浮层,落在目标之前还是之后。缺省之前;但条上的格数是定的 —— 上区插到浮层**第一行**之前,
+   *  被拖项正好补回条上空出的那格、第一行反被挤上条,等于没动(Codex 评审)。按这次的切分(cut)模拟一遍,之前进不了浮层、
+   *  之后进得了就落在之后(线画下沿)。 */
+  const intoMoreAfter = (zone: RibbonZone, d: DragState, targetId: string): boolean => {
+    const moved = byId.get(d.id)
+    if (!moved) return false
+    const rest = (zone === 'top' ? topE : botE).filter((e) => e.id !== d.id)
+    const lands = (after: boolean): boolean => {
+      const list = [...rest]
+      const ti = list.findIndex((e) => e.id === targetId)
+      if (ti < 0) return false
+      list.splice(ti + (after ? 1 : 0), 0, moved)
+      const sim = zone === 'top' ? cut(list, capT, false, scrollOff.top, TOP_VISIBLE) : cut(list, capB, true, scrollOff.bottom, BOTTOM_VISIBLE)
+      return sim.tail.some((e) => e.id === d.id)
+    }
+    return !lands(false) && lands(true)
+  }
+  const dropInMore = (zone: RibbonZone, targetId: string | null, current = drag): void => {
+    const d = current
+    const tail = (zone === 'top' ? top : bot).tail
+    // 浮层已撤(缩放 / 窗口变了)或目标行已不在:旧落点作废(Windows 指针拖拽缓存着最后一发 move 的目标;Codex 评审)
+    if (!d || d.zone !== zone || d.id === targetId || moreFly !== zone || (targetId && !tail.some((e) => e.id === targetId))) { endDrag(); return }
+    const inTail = !d.from && tail.some((e) => e.id === d.id)
+    if (!targetId) {
+      if (inTail) endDrag()
+      else dropOnBar(zone, zone === 'bottom' ? (botE[0]?.id ?? null) : null, d)
+      return
+    }
+    if (inTail) { dropOnBar(zone, targetId, d); return }
+    const after = intoMoreAfter(zone, d, targetId) // 按松手前这一帧的切分算,同落点线
+    endDrag()
+    if (d.from) st().moveOutOfFolder(d.id)
+    const base = reorderBase(zone === 'top' ? st().order : st().bottomOrder, (zone === 'top' ? topE : botE).map((x) => x.id), d.id)
+    const ti = base.indexOf(targetId)
+    base.splice(ti >= 0 ? ti + (after ? 1 : 0) : base.length, 0, d.id)
+    st().setZoneOrder(zone, base)
+  }
+  /** 悬停在「+N」浮层上:标出落点行(或「+N」钮)。返回值同 dropInMore 的 targetId;不收(本来就在浮层里、又没对着行)= undefined。 */
+  const markMore = (zone: RibbonZone, d: DragState, clientY: number): string | null | undefined => {
+    const row = moreRowAt(clientY)
+    setOver(null)
+    if (row) { setOverFolder(null); setOverId(row); return row }
+    setOverId(null)
+    if (!d.from && (zone === 'top' ? top : bot).tail.some((e) => e.id === d.id)) { setOverFolder(null); return undefined }
+    setOverFolder(`more:${zone}`)
+    return null
+  }
+
+  type PointerTarget = { kind: 'bar'; zone: RibbonZone; id: string | null } | { kind: 'more'; zone: RibbonZone; id: string | null }
     | { kind: 'folder'; folder: RibbonFolder; at?: number } | { kind: 'tear' } | { kind: 'cancel' }
   const pointerActions = useRef<{
     target(e: PointerEvent, d: DragState): PointerTarget
@@ -871,9 +950,15 @@ export function Ribbon() {
           if (!row && !moreRef.current?.contains(hit)) openFly(folder.id, folder.zone, hit.closest<HTMLElement>('[data-rb-folder]')!, folder.id)
           return { kind: 'folder', folder, at: row ? Number(row.dataset.rbFolderIndex) : undefined }
         }
+        if (moreRef.current?.contains(hit)) { // 「+N」浮层里(收纳夹标题 / 成员行上面已经接走)
+          // 别区的浮层、收纳夹组里没接住的地方(整夹拖过成员行):不是落点,清掉旧预览
+          if (moreFly !== d.zone || hit.closest('.rb-fly-group')) { setOver(null); setOverFolder(null); setOverId(null); return { kind: 'cancel' } }
+          const id = markMore(d.zone, d, e.clientY)
+          return id === undefined ? { kind: 'cancel' } : { kind: 'more', zone: d.zone, id }
+        }
         const more = hit.closest<HTMLElement>('[data-rb-more]')?.dataset.rbMore
         if (more === d.zone) {
-          setOver(null); setOverFolder(`more:${more}`)
+          setOver(null); setOverId(null); setOverFolder(`more:${more}`)
           return { kind: 'bar', zone: d.zone, id: d.zone === 'bottom' ? (botE[0]?.id ?? null) : null }
         }
         const group = hit.closest<HTMLElement>('.rb-top, .rb-bottom')
@@ -893,6 +978,7 @@ export function Ribbon() {
     },
     drop: (e, d, target) => {
       if (target.kind === 'bar') dropOnBar(target.zone, target.id, d)
+      else if (target.kind === 'more') dropInMore(target.zone, target.id, d)
       else if (target.kind === 'folder') dropIntoFolder(target.folder, target.at, d)
       else {
         endDrag()
@@ -905,7 +991,7 @@ export function Ribbon() {
   }
   /** geo = false:从「+N」浮层拖出来的 —— 别拿浮层的行距当条上的槽距,落点几何到了条上当场量(measure)。 */
   const pointerDown = (e: React.PointerEvent, id: string, zone: RibbonZone, from: string | null, geo = true): void => {
-    if (!getDetachApi()?.ribbonPointerDrag || !spaceIdOf(id) || e.button !== 0 || !e.isPrimary) return
+    if (readOnly() || !getDetachApi()?.ribbonPointerDrag || !spaceIdOf(id) || e.button !== 0 || !e.isPrimary) return
     e.stopPropagation()
     pointerCancel.current?.()
     const source = e.currentTarget as HTMLElement, d = { id, zone, from }
@@ -919,7 +1005,7 @@ export function Ribbon() {
       cancel: endDrag,
     })
   }
-  const nativeDraggable = (id: string): boolean => !(getDetachApi()?.ribbonPointerDrag && spaceIdOf(id))
+  const nativeDraggable = (id: string): boolean => !readOnly() && !(getDetachApi()?.ribbonPointerDrag && spaceIdOf(id))
 
   // ---- 菜单(右键 / + 号共用) ----
   const ask = ribbonActions.prompt ?? ((t: string, i?: string) => Promise.resolve(window.prompt(t, i)))
@@ -938,6 +1024,7 @@ export function Ribbon() {
   const onZoneCtx = (zone: RibbonZone) => (e: React.MouseEvent): void => {
     if (e.defaultPrevented) return // 图标级菜单(用户 Space 删除/收纳夹/命令)优先
     e.preventDefault()
+    if (readOnly()) return
     setMenu({ x: e.clientX, y: e.clientY, entries: zoneMenu(zone), opener: bubbledOpener(e) })
   }
   const bubbledOpener = (e: React.MouseEvent): string | undefined => {
@@ -949,6 +1036,7 @@ export function Ribbon() {
     // 预览卡在 Ribbon 的 React 树里,卡里(含它挂到 body 的菜单)的右键会冒到这儿:那是 View 自己的事,不弹 Ribbon 的区菜单。
     if (e.defaultPrevented || e.nativeEvent === peekCtx.current) return
     e.preventDefault()
+    if (readOnly()) return
     // 两区合起来的菜单里只留一个「新建收纳夹」(建在 Space 区):去掉限定词后两行会一模一样。命令区的收纳夹从命令区的 ＋ / 空白右键建。
     setMenu({ x: e.clientX, y: e.clientY, entries: [...zoneMenu('top'), ...zoneMenu('bottom', false)], opener: bubbledOpener(e) })
   }
@@ -960,6 +1048,7 @@ export function Ribbon() {
   const folderCtx = (f: RibbonFolder) => (e: React.MouseEvent): void => {
     e.preventDefault()
     e.stopPropagation()
+    if (readOnly()) return
     const x = e.clientX, y = e.clientY
     setMenu({
       x, y, opener: f.id, entries: [
@@ -987,6 +1076,7 @@ export function Ribbon() {
   }
   const itemCtx = (item: RibbonItem, opener: string = item.id) => (e: React.MouseEvent): void => {
     if (e.defaultPrevented) return // 组件自己接了右键(主位槽)
+    if (readOnly()) { e.preventDefault(); e.stopPropagation(); return }
     if (!openItemMenu(item, e.clientX, e.clientY, opener)) { ctxOpener.current = { ev: e.nativeEvent, key: opener }; return } // 没有自己的项 → 放它冒泡到区菜单,发起格照记
     e.preventDefault()
     e.stopPropagation()
@@ -994,6 +1084,7 @@ export function Ribbon() {
   const cmdCtx = (cmdId: string, opener: string = `cmd:${cmdId}`) => (e: React.MouseEvent): void => {
     e.preventDefault()
     e.stopPropagation()
+    if (readOnly()) return
     const x = e.clientX, y = e.clientY
     setMenu({ x, y, opener, entries: [
       { label: t('lcl.ribbon.setIcon'), icon: Shapes, onClick: () => pickIcon(x, y, st().commandIcons[cmdId], (name) => st().setCommandIcon(cmdId, name)) },
@@ -1025,7 +1116,7 @@ export function Ribbon() {
       >
         <Icon size={18} />
         {f.items.some((id) => dotted.has(id)) && <span className="rb-badge rb-dot" aria-hidden="true" />}
-        {expanded && <span className="rb-label">{f.name}</span>}
+        <span className="rb-label">{f.name}</span>
       </button>
     )
   }
@@ -1045,21 +1136,22 @@ export function Ribbon() {
         aria-haspopup="true"
         data-rb-tip={expanded || open ? undefined : name}
         onClick={() => toggleMore(zone)}
-        onDragOver={(e) => acceptOver(e, !!drag && drag.zone === zone, () => { setOver(null); setOverFolder(`more:${zone}`) })}
+        onDragOver={(e) => acceptOver(e, !!drag && drag.zone === zone, () => { setOver(null); setOverId(null); setOverFolder(`more:${zone}`) })}
         onDragLeave={() => { if (overFolder === `more:${zone}`) setOverFolder(null) }}
         // 收进「+N」= 挪到它吃的那一端:上区 = 区末尾,命令区 = 区开头。
         onDrop={(e) => { e.preventDefault(); e.stopPropagation(); dropOnBar(zone, zone === 'bottom' ? (botE[0]?.id ?? null) : null) }}
       >
         <span className="rb-more-n" aria-hidden="true">+{tail.length}</span>
         {tail.some((e) => e.kind === 'item' ? dotted.has(e.id) : e.kind === 'folder' && e.folder.items.some((id) => dotted.has(id))) && <span className="rb-badge rb-dot" aria-hidden="true" />}
-        {expanded && <span className="rb-label">{t(zone === 'top' ? 'lcl.ribbon.moreSpaces' : 'lcl.ribbon.moreCommands')}</span>}
+        <span className="rb-label">{t(zone === 'top' ? 'lcl.ribbon.moreSpaces' : 'lcl.ribbon.moreCommands')}</span>
       </button>
     )
   }
   const renderEntry = (e: Entry, forceExpanded?: boolean): React.ReactNode => {
     const ex = forceExpanded ?? expanded
-    if (e.kind === 'item') return <RibbonItemView item={e.item} expanded={ex} dot={dotted.has(e.id)} />
-    if (e.kind === 'cmd') return <CmdItemView cmd={e.cmd} expanded={ex} overrideIcon={iconByName(commandIcons[e.cmd.id])} />
+    const compact = !forceExpanded && expanded
+    if (e.kind === 'item') return <RibbonItemView item={e.item} expanded={ex} dot={dotted.has(e.id)} compact={compact} />
+    if (e.kind === 'cmd') return <CmdItemView cmd={e.cmd} expanded={ex} overrideIcon={iconByName(commandIcons[e.cmd.id])} compact={compact} />
     return renderFolderBtn(e.folder)
   }
   /** i = 当前槽下标,preview = 落点预览后的 id 序;两者之差 = 让位位移(手机桌面那种排斥占位)。
@@ -1089,7 +1181,7 @@ export function Ribbon() {
   }
   // 两个 ＋ 各说各的:上区 = 新建 Space / 收纳夹,命令区 = 添加命令(原来都叫「添加」,分不清)。
   const plusName = (zone: RibbonZone): string => t(zone === 'top' ? 'lcl.ribbon.addSpaceOrFolder' : 'lcl.ribbon.addCommand')
-  const renderPlusBtn = (zone: RibbonZone): React.ReactNode => (
+  const renderPlusBtn = (zone: RibbonZone): React.ReactNode => readOnly() ? null : (
     <button
       className="rb-btn rb-plus"
       data-menu-open={menu?.opener === `plus:${zone}` ? '' : undefined}
@@ -1101,7 +1193,7 @@ export function Ribbon() {
       }}
     >
       <Plus size={16} />
-      {expanded && <span className="rb-label">{plusName(zone)}</span>}
+      <span className="rb-label">{plusName(zone)}</span>
     </button>
   )
   // 命令区靠下贴账号卡,整组 = Spaces 区的镜像:[＋ / 「…」/ 图标…] ↔ [图标… / 「…」/ ＋],
@@ -1118,7 +1210,7 @@ export function Ribbon() {
         /* 下标没变就还回原对象:dragover 每秒几十发,不这么挡会整条 ribbon 每帧重渲一次。 */
         onDragOver={(e) => {
           const ix = indexAt(e.currentTarget, e.clientY, ids.length)
-          acceptOver(e, !!drag && drag.zone === zone, () => { setOverFolder(null); setOver((o) => (o?.zone === zone && o.index === ix ? o : { zone, index: ix })) })
+          acceptOver(e, !!drag && drag.zone === zone, () => { setOverFolder(null); setOverId(null); setOver((o) => (o?.zone === zone && o.index === ix ? o : { zone, index: ix })) })
         }}
         /* 刻意用 over 而不是在 drop 里拿 e.clientY 重算:over 也是让位预览的输入,
          * 「已画出来的那一帧」和提交必然一致。重算能贴指针贴得更紧,但会在最后一发 dragover
@@ -1145,6 +1237,7 @@ export function Ribbon() {
 
   // ---- 浮层内容:收纳夹成员 ----
   //  list = 本行所在的 id 序;下移时落点在该行「之下」,插入线跟着画到下沿(否则线在骗人)。
+  const claims = (id: string, folder: RibbonFolder): boolean => !!drag && drag.zone === folder.zone && drag.id !== id && !drag.id.startsWith('folder:')
   const flyRow = (e: Entry, folder: RibbonFolder, at: number, list: string[]): React.ReactNode => (
     <div
       key={e.id}
@@ -1155,9 +1248,10 @@ export function Ribbon() {
       draggable={nativeDraggable(e.id)}
       onPointerDown={(ev) => pointerDown(ev, e.id, folder.zone, folder.id)}
       onDragStart={(ev) => { ev.stopPropagation(); startDrag(ev, e.id, folder.zone, folder.id) }}
-      onDragOver={(ev) => acceptOver(ev, !!drag && drag.zone === folder.zone && drag.id !== e.id && !drag.id.startsWith('folder:'), () => setOverId(e.id))}
+      onDragOver={(ev) => acceptOver(ev, claims(e.id, folder), () => { setOverId(e.id); setOverFolder((o) => (o?.startsWith('more:') ? null : o)) })}
       onDragLeave={() => { if (overId === e.id) setOverId(null) }}
-      onDrop={(ev) => { ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(folder, at) }}
+      // 认领条件同 dragover:拒了的放它冒泡(不然 dragover 被拒、外层画了预览,drop 却在这儿被吃掉再拒收 = 预览骗人)
+      onDrop={(ev) => { if (!claims(e.id, folder)) return; ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(folder, at) }}
       onDragEnd={finishDrag}
       // 发起格记成收纳夹本身:菜单的遮罩一盖上,指针离开浮层,浮层 150ms 后就收了,留在条上的只有夹图标。
       onContextMenu={e.kind === 'cmd' ? cmdCtx(e.cmd.id, folder.id) : (ev) => {
@@ -1182,11 +1276,11 @@ export function Ribbon() {
           data-id={e.id}
           data-rb-folder={e.folder.id}
           className={`rb-fly-sub rb-fly-folderhead${drag?.id === e.id ? ' dragging' : ''}${overFolder === e.folder.id ? ' drag-into' : ''}`}
-          draggable
+          draggable={!readOnly()}
           onDragStart={(ev) => { ev.stopPropagation(); startDrag(ev, e.id, zone, null) }}
           onDragEnd={finishDrag}
           onContextMenu={folderCtx(e.folder)}
-          onDragOver={(ev) => acceptOver(ev, !!drag && drag.zone === zone && !drag.id.startsWith('folder:'), () => { setOver(null); setOverFolder(e.folder.id) })}
+          onDragOver={(ev) => acceptOver(ev, !!drag && drag.zone === zone && !drag.id.startsWith('folder:'), () => { setOver(null); setOverId(null); setOverFolder(e.folder.id) })}
           onDragLeave={() => { if (overFolder === e.folder.id) setOverFolder(null) }}
           onDrop={(ev) => { if (!drag || drag.id.startsWith('folder:')) return; ev.preventDefault(); ev.stopPropagation(); dropIntoFolder(e.folder) }}
         >{e.folder.name}</div>
@@ -1195,12 +1289,17 @@ export function Ribbon() {
     )
     const at = zone === 'top' ? topE.indexOf(e) : -1
     const hint = at >= 0 ? slotHint(at) : ''
+    // 落点线:同收纳夹浮层的行 —— 浮层里往下挪 = 顶掉目标、落在它之下,线画下沿;从外面进来 = 落在它之前
+    const list = moreTail.map((x) => x.id)
+    const lineHere = !!drag && overId === e.id && drag.id !== e.id
+    const inTailDrag = lineHere && !drag.from && list.indexOf(drag.id) >= 0
+    const below = lineHere && (inTailDrag ? list.indexOf(drag.id) < list.indexOf(e.id) : intoMoreAfter(zone, drag, e.id))
     return (
       <div
         key={e.id}
         data-id={e.id}
         // 也挂 rb-slot:各台架按 `.rb-slot[data-id=…]` 找格子,藏进 +N 的照样找得到(组内量槽只认 .rb-group 里的)
-        className={`rb-slot rb-fly-row${drag?.id === e.id ? ' dragging' : ''}`}
+        className={`rb-slot rb-fly-row${drag?.id === e.id ? ' dragging' : ''}${lineHere ? ` drag-over${below ? ' below' : ''}` : ''}`}
         data-menu-open={menuOpenFor(e)}
         draggable={nativeDraggable(e.id)}
         onPointerDown={(ev) => pointerDown(ev, e.id, zone, null, false)}
@@ -1222,6 +1321,10 @@ export function Ribbon() {
       // rb-open-<zone> 只是标记(无样式):老台架以它判「已展开」、点 `.rb-open-top .rb-more` 收起
       className={`rb${expanded ? ' rb-expanded' : ''}${drag ? ' rb-dragging' : ''}${moreFly ? ` rb-open-${moreFly}` : ''}`}
       onContextMenu={onRootCtx}
+      onClickCapture={(e) => {
+        const t = e.target as Element
+        if (moreFly && e.button === 0 && !t.closest('.rb-menu, .rb-menu-backdrop, .rb-iconpick, [data-rb-overlay], [data-rb-more]') && !moreRef.current?.contains(t)) closeMore()
+      }}
       onMouseOver={onPeekOver}
       onMouseLeave={() => { window.clearTimeout(peekOpenTimer.current); peekFor.current = null }}
       onMouseDownCapture={() => {
@@ -1249,8 +1352,9 @@ export function Ribbon() {
           data-rb-tip={expanded ? undefined : t('lcl.ribbon.showLabels')}
           onClick={() => st().toggleExpanded()}
         >
-          {expanded ? <ChevronsLeft size={18} /> : <ChevronsRight size={18} />}
-          {expanded && <span className="rb-label">{t('lcl.ribbon.iconsOnly')}</span>}
+          {/* 一枚 »,展开时 CSS 转 180° 成 «(两枚换着画是一帧跳) */}
+          <ChevronsRight size={18} className="rb-toggle-ic" />
+          <span className="rb-label">{t('lcl.ribbon.iconsOnly')}</span>
         </button>
         {headItems.map((i) => <RibbonItemView key={i.id} item={i} expanded={expanded} />)}
       </div>
@@ -1298,6 +1402,29 @@ export function Ribbon() {
           data-rb-more-fly={moreFly}
           // 点开一项(普通按钮)就缩回;自带浮层的组件条目(设备互联胶囊)不是 .rb-btn,点它不收。
           onClick={(e) => { if (!drag && (e.target as Element).closest('.rb-btn')) closeMore() }}
+          // 收纳夹标题 / 成员行接得住的已在它们那层截停;到这里的按 y 落到最近的顶层行(markMore)。
+          // dragover 与 drop 用同一份状态:drop 只认已经画出来的那条线 / 亮着的「+N」。
+          onDragOver={(e) => {
+            if (!drag) return
+            // 别区的东西 / 收纳夹组里成员行没接住的(整夹拖过成员行):截停、不放行 —— 不让根兜底拿残留的 over 提交(Codex 评审)
+            if (drag.zone !== moreFly || (e.target as Element).closest('.rb-fly-group')) {
+              e.stopPropagation()
+              setOver(null); setOverFolder(null); setOverId(null)
+              return
+            }
+            acceptOver(e, markMore(moreFly, drag, e.clientY) !== undefined)
+          }}
+          onDrop={(e) => {
+            if (!drag) return
+            e.stopPropagation()
+            if (drag.zone !== moreFly) { e.preventDefault(); endDrag(); return }
+            e.preventDefault()
+            e.stopPropagation()
+            const row = overId && moreTail.some((x) => x.id === overId) ? overId : undefined
+            if (row) dropInMore(moreFly, row)
+            else if (overFolder === `more:${moreFly}`) dropInMore(moreFly, null)
+            else endDrag()
+          }}
         >
           <div className="rb-fly-head">{t('lcl.ribbon.moreCount', { label: t(moreFly === 'top' ? 'lcl.ribbon.moreSpaces' : 'lcl.ribbon.moreCommands'), n: moreTail.length })}</div>
           {moreTail.map((e) => moreRow(e, moreFly))}

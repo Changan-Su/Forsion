@@ -27,6 +27,7 @@ import { NotificationHost } from './components/NotificationHost'
 import { SandboxChrome } from './sandbox/SandboxChrome'
 import { WhatsNewHost } from './components/WhatsNewDialog'
 import { SyncSetupHost } from './components/SyncSetupCard'
+import { SyncQuitCard } from './components/SyncQuitCard'
 import { TermsUpdateHost } from './components/TermsUpdateDialog'
 import { setPopupsBlocked } from './stores/popupQueue'
 import { DesktopStatusBar, installStatusBarItems } from './statusbar/items'
@@ -86,6 +87,8 @@ export function Root() {
       void useApp.getState().refreshAgents()
       window.dispatchEvent(new Event('forsion:agents-changed'))
     }
+    // 浮窗里导入了会话(插件 ctx.tangu.importSessions,2026-11-16):主窗的会话列表各握一份,由主窗自己重拉
+    if (action === 'sessions-changed') { const s = useApp.getState(); if (s.cfg) void s.refreshSessions(s.cfg).catch(() => {}) }
     if (action === 'skills-changed') {
       void listSkills(homeTarget()).then((skillsList) => useApp.setState({ skillsList })).catch(() => {})
       window.dispatchEvent(new Event('forsion:skills-changed'))
@@ -279,6 +282,8 @@ export function Root() {
 
       {/* 首登同步卡片:只在桌面主窗(要本地库远程同步);手机 / 网页没有,组件自己判 */}
       <SyncSetupHost />
+      {/* 退出卡(智库同步第 2 步 5C):主进程退出门禁问到时才出;旧主进程没有 quitGate 就不挂 */}
+      <SyncQuitCard />
 
       <AnimatePresence>
         {pluginFloating?.view && <FloatingPanelFrame key={pluginFloating.id} title={pluginFloating.title} onClose={closeWebFloatingPanel}>
@@ -295,7 +300,7 @@ export function Root() {
           卡片(z 100)压在浮层(z 55)上正常弹 —— 否则浮层开着时「发送测试通知」等于没按(Codex 评审 P1)。
           web 只有一个渲染进程,不存在与别的窗口重复;面板自己的操作结果照旧走面板提示条(panelToast)。 */}
       {!a.onboarding && <NotificationHost />}
-      {window.tangu?.sandbox && <SandboxChrome />}
+      {window.tangu?.sandbox && !window.tangu.sandbox.self.stage && <SandboxChrome />}
     </MobilePreviewFrame>
   )
 }

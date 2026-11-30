@@ -50,6 +50,8 @@ import {
   underlineSchema,
 } from './marks'
 import { obsidianInlinePlugin, toggleObsHighlight } from './obsidianInline'
+import { literalBoldPlugin, toggleLiteralBold } from './literalBold'
+import { literalBoldEnabled } from './literalBoldFlag'
 import { blankLineRemark, softBreakRemark, stripEmptyLineBr } from './softBreak'
 import { tabIndent, tabOutdent } from './tabIndent'
 import { commonmarkWithIndent, setTextAlignment, type TextAlignment } from './paragraphIndent'
@@ -63,7 +65,7 @@ import { listener, listenerCtx } from '@milkdown/kit/plugin/listener'
 import { $prose } from '@milkdown/kit/utils'
 import type { Ctx, MilkdownPlugin } from '@milkdown/kit/ctx'
 import { DOMParser as PmDOMParser, DOMSerializer, Fragment, Slice, type MarkType, type Node as ProseNode } from '@milkdown/kit/prose/model'
-import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@milkdown/kit/prose/state'
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
 import { splitBlock } from '@milkdown/kit/prose/commands'
 import { keymap } from '@milkdown/kit/prose/keymap'
 import { Decoration, DecorationSet, type EditorView } from '@milkdown/kit/prose/view'
@@ -79,7 +81,7 @@ import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
 import { amadeus } from '../../api'
 import { getAttachmentPrefs } from '../../lib/attachments'
-import { usePageStore, useScopedPageStore } from '../../store/pageStore'
+import { birthNavGuard, usePageStore, useScopedPageStore } from '../../store/pageStore'
 import { registerBlockType, type BlockEditorProps, type FocusPlace } from '../registry'
 import { usePluginStore } from '../../plugins/pluginStore'
 import {
@@ -92,17 +94,20 @@ import {
 import { IS_MAC_PLATFORM, wikilinkPlugin } from './wikilink'
 import { codeExitPlugin } from './codeExit'
 import { linkAtCursor, linkFollowPlugin, linkKindOfEvent, type LinkAtCursor } from './linkFollow'
-import { mdImagePlugin } from './mdImage'
+import { captionOf, mdImagePlugin, withImageCaptionSchema } from './mdImage'
+import { EMBED_UNSAFE_RE } from './wikiImageToolbar'
 import { focusStructuralPrefix, structuralSourcePlugin } from './structuralSource'
 import { editContextOf, slashItemApplies, type EditContext } from './menuContext'
 import { blockPickerPlugin, closeBlockPicker } from './blockPicker'
 import { takeMachineSlash } from './machineSlash'
 import { applyTrigger, applyTypedTrigger, canAutoTriggerFromBlock, matchTrigger, posAtTextAnchor, slashRange, splitTail, textBeforeCursor, triggerAtCursor, unwrapAtStart, type Trigger } from './blockTriggers'
-import { fullWidthWikiRule, mentionSuggestPlugin, selectionToolbarPlugin, slashSuggestPlugin, toolbarDismissKey, wikiSuggestPlugin, type SelRect, type WikiQuery } from './wikiAutocomplete'
-import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem } from './InlineToolbar'
-import { Sparkles, Bot, BookOpen, MessageSquare } from 'lucide-react'
+import { fullWidthWikiRule, mentionSuggestPlugin, selectionToolbarPlugin, setSpacedSlashLabels, slashSuggestPlugin, toolbarDismissKey, wikiSuggestPlugin, type SelRect, type WikiQuery } from './wikiAutocomplete'
+import { InlineToolbar, TURN_LABEL_KEYS, type ToolbarAction, type ToolbarAiItem, type ToolbarBarModel } from './InlineToolbar'
+import { Sparkles, Bot, BookOpen, MessageSquare, ListTodo, CalendarDays } from 'lucide-react'
 import { defaultSlashCategory, moveSlash, moveSlashCategory, slashCategory, SLASH_CATEGORIES, type SlashCategory } from './slashNavigation'
 import './slashCategories.css'
+import { hasSlashPreview, SlashPreviewBody, withSuggestedGroup } from './slashSuggested'
+import { zoomOf } from '@lcl/engine'
 import { useCapsuleSlide } from '../../../components/capsuleTabs'
 import { openAppRef } from '../../../components/appRefs'
 import { readTangu } from '../../plugins/tanguSeam'
@@ -119,9 +124,13 @@ import { tagPillPlugin } from './tagPill'
 import { editorFocusPlugin, editorFocused } from './editorFocus'
 import { retargetWikiInner } from './wikiRetarget'
 import { BLANK_BUTTON_BLOCK } from '../button/format'
+import { TOC_FENCE } from '@amadeus-shared/tocBlock'
+import { TableOfContents, LayoutPanelTop } from 'lucide-react'
 import { newDocAgentSpec, serializeDocAgentSpec } from '../documentAgent/format'
 import { emptyTaskRemark, taskCheckboxPlugin } from './taskList'
 import { calloutPlugin, calloutTitleRemark, handleFoldKeyDown, unescapeCalloutToken } from './callout'
+import { bodyPairEarlyPlugin } from './bodyAutoPair'
+import { hasRefDefinition, withLiteralBrackets } from './bracketEscape'
 import { codeBlockPlugin } from './codeBlock'
 import { spellcheckPlugin } from './spellcheck'
 import { ASK_ALT, askString, askStringOrAlt } from '../../components/askString'
@@ -130,7 +139,7 @@ import { droppedTextMarkdown, isPlainMultiline, plainLinesToParagraphs, singleLi
 import { autolinkInputRule, autolinkSerializer } from './autolink'
 import { parseBlockSubpath, splitLinkInner, wikiSafeUrl } from '@amadeus-shared/pdfLink'
 import { useBlockSelection } from '../../store/blockSelection'
-import { unescapeHighlightAtLineStart, unescapeTagAtLineStart } from './tagEscape' // R-25:行首 #标签落盘不带反斜杠;I-17:行首 ==高亮== 同理
+import { unescapeTagAtLineStart } from './tagEscape' // R-25:行首 #标签落盘不带反斜杠(I-17 行首 ==高亮== 在 text handler 里,见 textSafe.ts)
 import { mathLivePreviewPlugin, unescapeMathSource } from './mathLivePreview' // LaTeX 实况预览:公式常驻纯文本,离行才渲染(见该文件）
 import { pluginEditorExtensions } from '../../plugins/editorExtensions'
 import { registerMessages, subscribeLocale, translate, useI18n } from '../../../i18n'
@@ -166,6 +175,27 @@ registerMessages({
   'mdblock.group.list': { zh: '列表', en: 'Lists' },
   'mdblock.group.advanced': { zh: '高级', en: 'Advanced' },
   'mdblock.group.plugin': { zh: '插件', en: 'Plugins' },
+  // 整块颜色(Notion 对齐 A1):只在搜索时出现(searchOnly),浏览时不占菜单
+  'mdblock.group.color': { zh: '颜色', en: 'Color' },
+  'mdblock.slash.colorDefault': { zh: '默认颜色', en: 'Default color' },
+  'mdblock.slash.color.red': { zh: '红色', en: 'Red' },
+  'mdblock.slash.bg.red': { zh: '红色背景', en: 'Red background' },
+  'mdblock.slash.color.orange': { zh: '橙色', en: 'Orange' },
+  'mdblock.slash.bg.orange': { zh: '橙色背景', en: 'Orange background' },
+  'mdblock.slash.color.yellow': { zh: '黄色', en: 'Yellow' },
+  'mdblock.slash.bg.yellow': { zh: '黄色背景', en: 'Yellow background' },
+  'mdblock.slash.color.green': { zh: '绿色', en: 'Green' },
+  'mdblock.slash.bg.green': { zh: '绿色背景', en: 'Green background' },
+  'mdblock.slash.color.teal': { zh: '青色', en: 'Teal' },
+  'mdblock.slash.bg.teal': { zh: '青色背景', en: 'Teal background' },
+  'mdblock.slash.color.blue': { zh: '蓝色', en: 'Blue' },
+  'mdblock.slash.bg.blue': { zh: '蓝色背景', en: 'Blue background' },
+  'mdblock.slash.color.purple': { zh: '紫色', en: 'Purple' },
+  'mdblock.slash.bg.purple': { zh: '紫色背景', en: 'Purple background' },
+  'mdblock.slash.color.magenta': { zh: '品红', en: 'Magenta' },
+  'mdblock.slash.bg.magenta': { zh: '粉色背景', en: 'Pink background' },
+  'mdblock.slash.color.grey': { zh: '灰色', en: 'Gray' },
+  'mdblock.slash.bg.grey': { zh: '灰色背景', en: 'Gray background' },
   // slash 菜单条目名(**唯一真源**,桌面菜单与移动端块面板共用)
   'mdblock.picker.query': { zh: '搜索内容类型', en: 'Search block types' },
   'mdblock.slash.text': { zh: '文本', en: 'Text' },
@@ -178,16 +208,20 @@ registerMessages({
   'mdblock.slash.ul': { zh: '无序列表', en: 'Bulleted list' },
   'mdblock.slash.ol': { zh: '有序列表', en: 'Numbered list' },
   'mdblock.slash.todo': { zh: '待办', en: 'To-do list' },
+  'mdblock.slash.taskList': { zh: '加入待办清单', en: 'Add to task list' },
+  'mdblock.slash.event': { zh: '日程', en: 'Event' },
   'mdblock.slash.card': { zh: '卡片', en: 'Card' },
   'mdblock.slash.quote': { zh: '引用', en: 'Quote' },
   'mdblock.slash.fold': { zh: '折叠', en: 'Toggle' },
   'mdblock.slash.code': { zh: '代码块', en: 'Code block' },
   'mdblock.slash.table': { zh: '表格', en: 'Table' },
   'mdblock.slash.divider': { zh: '分割线', en: 'Divider' },
+  'mdblock.slash.toc': { zh: '目录', en: 'Table of contents' },
   'mdblock.slash.math': { zh: '数学公式', en: 'Equation' },
   'mdblock.slash.wikilink': { zh: '链接笔记', en: 'Link to note' },
   'mdblock.slash.image': { zh: '图片', en: 'Image' },
   'mdblock.slash.columns': { zh: '分栏', en: 'Columns' },
+  'mdblock.slash.section': { zh: '版块', en: 'Section' },
   'mdblock.slash.page': { zh: '页面', en: 'Page' },
   'mdblock.slash.database': { zh: '多维表', en: 'Database' },
   'mdblock.slash.drawing': { zh: '画板', en: 'Drawing' },
@@ -248,27 +282,32 @@ export function stampedFileName(kind: string): string {
  *  新打的 [[链接]] 在重解析成 wikilink 节点前仍是纯文本,remark 会转义成 \[\[(索引抽不到,双链失联);
  *  math 纯文本的 _ * { } 被转义(x_i→x\_i);`> [!note]-` 的 `[` 被转义 Obsidian 不认;空段落落成 <br />。
  *  行首 `#tag` 被转义成 `\#tag`(标签索引与 Obsidian 都不认,R-25;须在 unescapeMathSource 之前,见 tagEscape.ts)。
- *  行首 `==高亮==` 被转义成 `\==`(setext 防护过宽,I-17;同在 tagEscape.ts)。
+ *  (行首 `==高亮==` 的 `\==`(I-17)与成对字面 `[词]` 的 `\[`(K13b)不在这里:在序列化器的 text handler 里去,
+ *   只碰正文文字 —— 整串上分不清 HTML / 图片说明里用户写的反斜杠,见 textSafe.ts。)
  *  markdownUpdated 监听器与 UnifiedPage.serializeNow(flush 前同步快照)都必须走这里 ——
  *  Codex 终审 P0:serializeNow 曾绕过本链,快打字后立刻改名会把 \[\[ 持久化成死链。 */
 export function normalizeSerializedMd(markdown: string): string {
   // restoreEscapeSentinels 必须在最后:用户写的转义(D-11)以占位穿过上面这串反转义,再换回 `\`(见 ./literalEscape)。
-  return restoreEscapeSentinels(stripEmptyLineBr(unescapeCalloutToken(unescapeMathSource(unescapeTagAtLineStart(unescapeHighlightAtLineStart(normalizeUrlLiterals(unescapeWikiOutsideFences(markdown))))))))
+  const urls = normalizeUrlLiterals(unescapeWikiOutsideFences(markdown))
+  return restoreEscapeSentinels(stripEmptyLineBr(unescapeCalloutToken(unescapeMathSource(unescapeTagAtLineStart(urls)))))
 }
 /** v4 整篇落盘(D-18):没被编辑的顶层块逐字写回原文,其余走序列化 + normalizeSerializedMd(见 ./verbatim)。
  *  监听器、UnifiedPage.serializeNow 与 canonical(isPristine 的规范形)**必须同用这一个** —— 口径一分叉,
  *  「只是规范化了一下」就会被判成用户改动,回灌时凭空出冲突副本。 */
 export function serializeUnified(ctx: Ctx, doc: ProseNode): string {
-  return serializeForSave(ctx, doc, normalizeSerializedMd)
+  // 成对字面 `[词]` 不带反斜杠(K13b / K12h,见 ./bracketEscape):要看得见整篇有没有链接定义才安全,所以只在这里打开,
+  // 包住整个 serializeForSave(它的回退路径会再序列化);单块(v3)、剪贴板、片段只是文件的一部分,照旧保留 `\[`。
+  // 逐字回填的块在序列化时只是占位,看不到那里的链接定义 —— 按文档查,有就整篇保留。
+  return withLiteralBrackets(!hasRefDefinition(doc), () => serializeForSave(ctx, doc, normalizeSerializedMd))
 }
 /** 块内片段(切块切出的后半段 / 剪贴板结构化复制)的序列化结果 → markdown。
  *  stripEmptyLineBr:空段落别落成 `<br />`(切块切出的那半段常以空段落打头,否则新块开头凭空多一个);
  *  unescapeCalloutToken:切出来的那半段也可能带 callout 令牌;
- *  unescapeTagAtLineStart:片段行首的 `#tag` 同样别带反斜杠(R-25);
+ *  unescapeTagAtLineStart:片段行首的 `#tag` 同样别带反斜杠(R-25;行首 `==` 在 text handler 里,两条路径共用);
  *  unescapeMathSource:与落盘同一套公式反转义 —— 公式里读时补回的反斜杠(R-01)在 PM 里是字面,
  *  不反转义就成了 `\\{`,切块后的新块再解析一次又翻一倍、剪贴板给外部应用的也是错的。 */
 export function normalizeFragmentMd(markdown: string): string {
-  return restoreEscapeSentinels(stripEmptyLineBr(unescapeCalloutToken(unescapeMathSource(unescapeTagAtLineStart(unescapeHighlightAtLineStart(markdown))))))
+  return restoreEscapeSentinels(stripEmptyLineBr(unescapeCalloutToken(unescapeMathSource(unescapeTagAtLineStart(markdown)))))
 }
 // Sentinel slash scaffold: insert a cross-note embed cell from a copied `![[ ]]` ref.
 const EMBED_SENTINEL = '\u0000__amadeus_embed__'
@@ -281,11 +320,27 @@ const COLUMN_SENTINEL = '\u0000__amadeus_column__'
 const DATABASE_SENTINEL = '\u0000__amadeus_database__'
 const DRAWING_SENTINEL = '\u0000__amadeus_drawing__'
 const CARD_SENTINEL = '\u0000__amadeus_card__'
+/** 版块(方向 B,page/5):只有 v4 统一编辑器认(UnifiedPage.applySlash → sections.insertSection)。 */
+const SECTION_SENTINEL = '\u0000__amadeus_section__'
 /** `/ai`(评审 G3-07):v4 统一实例开正文 AI 面板(UnifiedPage.applySlash 接)。 */
 const AI_SENTINEL = '\u0000__amadeus_ai__'
 const INSTRUCTIONS_SENTINEL = '\u0000__amadeus_instructions__'
 const AGENT_TASK_SENTINEL = '\u0000__amadeus_agent_task__'
 const PROMPT_SENTINEL = '\u0000__amadeus_prompt__'
+// 2026-11-15 方案 ⑤:「加入待办清单」= 转成方框行再弹 @ 面板(选日期写 @日期,选「不设日期」写 @todo);
+// 「日程」= 只插 @ 弹日期面板(这一行只进日历)。只在 v4 统一实例里落地(UnifiedPage.applySlash)。
+const TASK_LIST_SENTINEL = '\u0000__amadeus_task_list__'
+const EVENT_SENTINEL = '\u0000__amadeus_event__'
+/** 整块颜色(Notion 对齐 A1):`<sentinel>bg:blue` / `fg:red` / `clear`。只在 v4 统一实例里落地(UnifiedPage.applySlash)。 */
+const BLOCK_COLOR_SENTINEL = '\u0000__amadeus_block_color__:'
+/** 颜色 slash 项的 scaffold → 要上的颜色;不是颜色项返回 null。clear = 字色与底色一起清。 */
+export function blockColorFromScaffold(scaffold: string): { bg?: string; fg?: string } | null {
+  if (!scaffold.startsWith(BLOCK_COLOR_SENTINEL)) return null
+  const rest = scaffold.slice(BLOCK_COLOR_SENTINEL.length)
+  if (rest === 'clear') return { bg: '', fg: '' }
+  const [ch, v] = rest.split(':')
+  return ch === 'bg' ? { bg: v } : ch === 'fg' ? { fg: v } : null
+}
 
 const NOTEVIEW_SENTINEL = '\u0000__amadeus_noteview__'
 
@@ -358,7 +413,13 @@ export function selectedAttachment(view: EditorView): { reference: string; ref: 
     const src = String(image.attrs.src ?? '')
     const ref = fromAssetUrl(src) ?? src
     if (!ref || /^(?:https?:|data:|blob:)/i.test(ref)) return null
-    return { reference: `![${String(image.attrs.alt ?? '')}](${ref})`, ref }
+    // 图下说明(title)跟着引用走:库内粘回来说明还在。转义同序列化器:`\` `"` 加反斜杠;
+    // 能拼成字符引用的 `&`(`&quot;` `&copy;` `&#169;` …)写成 `\&`,否则粘回来被解码成 `"` `©`。alt 同理。
+    const amp = (t: string): string => t.replace(/&(?=[#A-Za-z])/g, '\\&')
+    const cap = captionOf(image)
+    const title = cap ? ` "${amp(cap.replace(/[\\"]/g, (c) => `\\${c}`))}"` : ''
+    const alt = amp(String(image.attrs.alt ?? '').replace(/\\/g, '\\\\'))
+    return { reference: `![${alt}](${ref}${title})`, ref }
   }
   const wiki = /^!\[\[([^\]\n]+)\]\]$/.exec(reference)
   if (!wiki) return null
@@ -420,9 +481,14 @@ function internalAttachmentReference(dt: DataTransfer | null, raw: string): stri
     file.name === recent.fileName || (/\.(?:png|jpe?g|gif|webp|svg|avif|bmp)$/i.test(recent.fileName) && file.type.startsWith('image/')))
   if (recent && (recent.reference === raw || (!raw && nativeFile && recentFileMatches))) return recent.reference
   if (!raw) return null
-  const attachmentSyntax = /^!\[\[[^\]\n]+\]\]$/.test(raw)
-    || /^!\[[^\]\n]*\]\((?!https?:|data:|blob:)[^)\n]+\)$/i.test(raw)
-  return nativeFile && attachmentSyntax ? raw : null
+  return nativeFile && isAttachmentReferenceText(raw) ? raw : null
+}
+
+/** 一整份库内附件引用的文字形态:`![[x.png|200]]`,或 `![alt](库内路径)` / `![alt](库内路径 "说明")`。
+ *  没说明时路径照旧可以带 `"`(`attachments/a"b.png`);带说明时说明里可以有 `)` 与转义引号。 */
+export function isAttachmentReferenceText(raw: string): boolean {
+  return /^!\[\[[^\]\n]+\]\]$/.test(raw)
+    || /^!\[[^\]\n]*\]\((?!https?:|data:|blob:)(?:[^)\n]+|[^)\n"]+\s+"(?:[^"\\\n]|\\.)*")\)$/i.test(raw)
 }
 
 // 光标是否在本块「首/末视觉行」——决定 ↑↓ 该在块内移行还是跳去邻块。
@@ -588,7 +654,9 @@ export function MilkdownInner({
   /** 选区工具栏的正文 AI(评审 G3-07):宿主能做才传;选中一项交回宿主(带当前 view)开预览面板。
    *  items = 「AI ▾」里的改写动作;translate = 动作区的「翻译」(id 'translate');more = ⋯ 里的插件动作,按选区现算
    *  (插件的 when 要看选了多少)。 */
-  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void }
+  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void
+    /** 动作区整份(2026-11-21):给了就由它画动作区与 ⋯。close = 收起格式栏(动作带走了选区时调)。 */
+    bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
 }) {
   const ready = useRef(false)
   const pagePathRef = useRef(attachmentPagePath)
@@ -1088,6 +1156,14 @@ export function MilkdownInner({
         ctx.set(defaultValueCtx, initial)
         ctx.update(editorViewOptionsCtx, (prev) => ({
           ...prev,
+          // 统一页面的主编辑器接管「点标注图标换图标」(Notion 对齐 A5,UnifiedPage 监听 amadeus:callout-icon)。
+          // 只给它打这个标记:画布卡片、嵌入、行预览、v3 宿主没人接,图标在那里照旧是不可点的装饰(callout.ts)。
+          ...(unified ? {
+            attributes: (state: EditorState) => ({
+              ...(typeof prev.attributes === 'function' ? prev.attributes(state) : prev.attributes ?? {}),
+              'data-callout-icon-pick': '',
+            }),
+          } : {}),
           editable: () => !readOnly,
           handleKeyDown: readOnly ? undefined : handleKeyDown,
           handlePaste: readOnly ? undefined : handlePaste,
@@ -1139,7 +1215,10 @@ export function MilkdownInner({
       // 只能在这儿(ProseMirror 按插件顺序问 handleKeyDown,排在后面永远够不着)。
       // 契约:high 桶的插件不该自己处理的必须返回 false,否则内置行为在它手里静默消失。
       .use(pluginEditorExtensions('high', { pagePath: () => pagePathRef.current }))
-      .use(commonmarkWithIndent)
+      // 加粗字面化(隐藏开关,./literalBold):开关开着才装;⌘B 要排在 preset 的键位之前。
+      // Literal bold (hidden switch): installed only when on; Mod-b must come before the presets' keymaps.
+      .use(literalBoldEnabled() ? literalBoldPlugin() : [])
+      .use(withImageCaptionSchema(commonmarkWithIndent)) // 图片读 DOM 不再拿 alt 顶 title(title = 图下说明,见 mdImage.ts)
       .use(gfmWithAnchoredRules) // gfm 原位替换版:删除线输入规则带锚(I-01,见 ./anchoredMarkRules)
       .use(structuralIndentRemark)
       .use(emptyTaskRemark) // Obsidian 的空待办 `- [ ]`:GFM 读成字面 `[ ]`,这里补认成空待办(R-10b,见 ./taskList)
@@ -1176,22 +1255,47 @@ export function MilkdownInner({
       .use(listener)
       .use(placeholderPlugin(() => translate('mdblock.placeholder')))
       .use(structuralSourcePlugin()) // 当前标题行显示可编辑井号；列表/待办/引用从行首按需进入源码
-      .use(wikilinkPlugin((name, o) => wikiRef.current(name, o), (name) => resolvedRef.current(name), (name) => iconRef.current(name), () => wikiOpenableRef.current))
+      // `![[x.png|200]]` 图片的工具条(2026-11-18):替换走与 `/图片` 同一条 saveAttachment(回库内名,写回 `![[…]]`),
+      // 复制图片同 `![](…)`。整篇宿主存不了图、没有笔记路径 → 这两项不出。
+      .use(wikilinkPlugin((name, o) => wikiRef.current(name, o), (name) => resolvedRef.current(name), (name) => iconRef.current(name), () => wikiOpenableRef.current, standalone ? {} : {
+        saveEmbed: async (f) => {
+          const page = pagePathRef.current
+          if (!page) return null
+          const { opts } = await getAttachmentPrefs()
+          // 文件名里的 wiki 定界符(`[` `]` `|` `#` `^`)换成 `-`:否则写回 `![[…]]` 会把引用写坏
+          const name = (f.name || '').trim().replace(EMBED_UNSAFE_RE, '-') || 'image.png'
+          const { base } = await amadeus.saveAttachment(page, name, new Uint8Array(await f.arrayBuffer()), opts)
+          return base || null
+        },
+        copyImage: (v) => (pagePathRef.current ? copySelectedImage(v, pagePathRef.current) : Promise.resolve(false)),
+      }))
       .use(linkFollowPlugin(openLinkTarget)) // 「打开光标处链接」的记账(命令面板 / 焦点不在正文时用,L-20)
       // 链接的「源笔记」钉在编辑器根上(L-10):全局挂的 WikiHoverPreview 只看得到 DOM,按它就近解析同名笔记 ——
       // 与点击(onOpenWiki 带的 path / embed.owner,即 attachmentPagePath)同一个源,预览 A 打开 B 的错位就没了。
       .use($prose(() => new Plugin({ props: { attributes: (): Record<string, string> => (pagePathRef.current ? { 'data-amx-src': pagePathRef.current } : {}) } })))
       // 编辑器根的 aria-label(P-10):直接写 DOM + 订语言变更 —— PM 只回收自己经 attributes 管过的属性,不会抹掉它;
       // 走 attributes prop 的话切语言要等下一个事务才刷新。
+      // 同一处补 aria-readonly(根上有 role=textbox):只读 / 阅读模式下读屏与插件沙箱里的 agent 都看得出来这里打不进字
       .use($prose(() => new Plugin({
         view: (v) => {
           const label = (): void => { v.dom.setAttribute('aria-label', translate('mdblock.editorLabel')) }
+          const readonly = (): void => {
+            if (v.editable) v.dom.removeAttribute('aria-readonly')
+            else if (v.dom.getAttribute('aria-readonly') !== 'true') v.dom.setAttribute('aria-readonly', 'true')
+          }
           label()
-          return { destroy: subscribeLocale(label) }
+          readonly()
+          return { update: readonly, destroy: subscribeLocale(label) }
         },
       })))
       .use(tagPillPlugin()) // 正文 #标签 → 可点胶囊(光标行露源码;零 schema,L-14)
-      .use(mdImagePlugin()) // `![](path)` 图片(粘贴/上传形态)= 可选中 + 右缘缩放把手,与 `![[x|200]]` 同手感
+      // `![](path)` 图片(粘贴/上传形态)= 可选中 + 两侧缩放把手 + 悬停工具条(对齐 / 说明 / 替换 / 全屏 / 下载 / `</>` / ⋯)。
+      // 替换走与粘贴同一条 saveImage;复制图片 = 块菜单那份 copySelectedImage。都读 ref:换笔记不重建编辑器。
+      // 整篇宿主(PlainMarkdownEditor:工作区文件 / 记录正文 / 插件编辑面)存不了图、没有笔记路径 → 这两项不出。
+      .use(mdImagePlugin(standalone ? {} : {
+        saveImage: (f) => saveImageRef.current(f),
+        copyImage: (v) => (pagePathRef.current ? copySelectedImage(v, pagePathRef.current) : Promise.resolve(false)),
+      }))
       .use(wikiSuggestPlugin((q, blurred) => {
         if (!q) {
           if (!blurred) wikiDismissedFrom.current = null // 失焦只藏面板,Esc 闩锁留着(同 @,L-04)
@@ -1245,6 +1349,9 @@ export function MilkdownInner({
       // 在 editorViewOptionsCtx 上,ProseMirror 先问直接 props 再问插件,故仍然优先。
       .use(clipboard)
       .use(taskCheckboxPlugin())
+      // 正文括号成对的「跨过闭合符 / 成对退格」半边(v4):必须排在 callout 的 handleTextInput 之前,
+      // 先删掉自动补的闭合符,`> [!note]` / 链接 / 脚注照常看到打出来的那个闭合符(见 ./bodyAutoPair)。
+      .use(unified ? bodyPairEarlyPlugin : [])
       .use(calloutPlugin())
       .use(codeBlockPlugin()) // 语法高亮 + 语言/复制/折行工具条(lowlight,base.css .hljs-* 配色)
       .use(spellcheckPlugin) // 拼写检查开关 + 行内代码 / 公式不查(G4-07,见 ./spellcheck)
@@ -1488,9 +1595,12 @@ export function MilkdownInner({
         const { doc } = view.state
         if (w.closeAt !== undefined && doc.textBetween(w.closeAt, Math.min(w.closeAt + 2, doc.content.size)) === ']]') {
           // 在已闭合链接里改目标名(L-02):只替换 [from, closeAt),保留原 `#锚点`/`|别名` 与 `]]`,光标落到 `]]` 之后。
-          const inner = retargetWikiInner(doc.textBetween(w.to, w.closeAt, undefined, '￼'), name)
+          const rest = doc.textBetween(w.to, w.closeAt, undefined, '￼')
+          const inner = retargetWikiInner(rest, name)
           const tr = view.state.tr.insertText(inner, w.from, w.closeAt)
           view.dispatch(tr.setSelection(TextSelection.create(tr.doc, w.from + inner.length + 2)))
+          // 光标正挨着 `]]`(多半是正文括号成对刚补上的那对)= 新写的双链,照旧计数
+          if (!rest) track('note.wikilink')
         } else {
           view.dispatch(view.state.tr.insertText(`${name}]]`, w.from, w.to))
           track('note.wikilink') // 新写一条双链(改已有链接的目标名不算)
@@ -1509,6 +1619,17 @@ export function MilkdownInner({
       focused = ctx.get(editorViewCtx).hasFocus()
     })
     return focused
+  }
+  /** A deferred wiki pick belongs to this editor, document and caret even if another trigger has identical text. */
+  const captureCaret = (to: number): (() => boolean) => {
+    let current = () => false
+    getInstance()?.action((ctx) => {
+      const view = ctx.get(editorViewCtx)
+      const { doc, selection } = view.state
+      current = () => !view.isDestroyed && !view.composing && view.hasFocus() && selection.head === to
+        && view.state.doc === doc && view.state.selection.eq(selection)
+    })
+    return current
   }
   /** 光标后面紧跟着的是不是字(不是空白、`]`、段尾):`[[` 面板据此把 ←/→ 让给移光标(回到查询词中间改错字)。 */
   const caretMidWord = (): boolean => {
@@ -1551,6 +1672,20 @@ export function MilkdownInner({
       view.focus()
     })
     setMention(null)
+  }
+
+  /** 光标在不在任务行(`- [ ]` 的 list_item)里:是的话 @ 面板多一条「不设日期」(写 `@todo`)。 */
+  const mentionInTask = (): boolean => {
+    let inTask = false
+    getInstance()?.action((ctx) => {
+      const { $from } = ctx.get(editorViewCtx).state.selection
+      for (let d = $from.depth; d > 0; d--) {
+        const n = $from.node(d)
+        // 只认任务那一行(列表项的第一段);续段里的 `@todo` 解析器按普通行算,不进清单(Codex 评审 P2)
+        if (n.type.name === 'list_item') { inTask = n.attrs.checked != null && $from.index(d) === 0; break }
+      }
+    })
+    return inTask
   }
 
   /** 日期候选:插入的是字面 `@2026-09-01T14:30`(见 dateQuery / mdMarks),不包 `[[ ]]`。
@@ -1742,7 +1877,15 @@ export function MilkdownInner({
       return
     }
     const map: Partial<Record<ToolbarAction, () => void>> = {
-      bold: () => runCmd(toggleStrongCommand.key),
+      // 加粗字面化开关开着时,工具条 B 与 ⌘B 同一条(两边加 / 去 `**`);the toolbar's B follows Mod-b when the switch is on
+      bold: () => {
+        if (!literalBoldEnabled()) return runCmd(toggleStrongCommand.key)
+        getInstance()?.action((ctx) => {
+          const v = ctx.get(editorViewCtx)
+          toggleLiteralBold(v.state, v.dispatch)
+          v.focus()
+        })
+      },
       italic: () => runCmd(toggleEmphasisCommand.key),
       underline: () => runCmd(toggleUnderlineCommand.key),
       strike: () => runCmd(toggleStrikethroughCommand.key),
@@ -1765,6 +1908,8 @@ export function MilkdownInner({
       {wiki && !readOnly && (
         <WikiSuggest
           query={wiki.query}
+          triggerFrom={wiki.from}
+          captureCaret={() => captureCaret(wiki.to)}
           left={wiki.left}
           top={wiki.top}
           anchorTop={wiki.anchorTop}
@@ -1784,6 +1929,9 @@ export function MilkdownInner({
       {!wiki && mention && !readOnly && (
         <WikiSuggest
           query={mention.query}
+          triggerFrom={mention.from}
+          captureCaret={() => captureCaret(mention.to)}
+          sourcePath={attachmentPagePath}
           left={mention.left}
           top={mention.top}
           anchorTop={mention.anchorTop}
@@ -1791,6 +1939,7 @@ export function MilkdownInner({
           getFiles={getFiles}
           onPick={pickMention}
           onPickRaw={pickMentionRaw}
+          undatedTask={mentionInTask()}
           agents={unified && readTangu()?.submitDocumentTask && readTangu()?.hostExecution?.() !== false ? readTangu()?.agents?.() : undefined}
           onPickAgent={unified && readTangu()?.submitDocumentTask && readTangu()?.hostExecution?.() !== false ? pickMentionAgent : undefined}
           editorFocused={editorFocused}
@@ -1899,6 +2048,7 @@ export function MilkdownInner({
               getInstance()?.action((ctx) => aiMenu.onPick(id, ctx.get(editorViewCtx)))
             },
           } : undefined}
+          bar={aiMenu?.bar ? () => aiMenu.bar!(toolbar.from, toolbar.to, () => setToolbar(null)) : undefined}
         />
       )}
       </OverlayPortal>
@@ -2094,11 +2244,12 @@ export function MarkdownBlock({
       void (async () => {
         try {
           const st = ps.getState()
+          const stay = birthNavGuard() // 出生可能先问插件、等很久:等完用户已去了别处就不跳(链接照插)
           const newPath = await st.createChildNote(pagePath, translate('mdblock.default.childNote'))
           const base = newPath.split('/').pop()!.replace(/\.md$/i, '')
           const md = `[[${base}]]`
           insertAsyncResult(md, emptyBlock) // 见其注释:await 期间可能已换页/删块/用户已输入
-          void st.loadPage(newPath) // loadPage 先 flushSave → 父笔记的 [[链接]]+children 一并落盘
+          if (stay()) void st.loadPage(newPath) // loadPage 先 flushSave → 父笔记的 [[链接]]+children 一并落盘
         } catch { /* 创建失败静默跳过 */ }
       })()
       return
@@ -2281,7 +2432,12 @@ function openVaultWiki(name: string, o?: { newTab?: boolean }): void {
   else ps.openWikiLink(name, undefined, { newTab: o?.newTab, split: !o?.newTab })
 }
 
-export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immediate = false, vault = false }: {
+/** Immediate editors hold emits during IME composition at most this long (a lost compositionend). */
+const COMPOSE_HOLD_MAX_MS = 30_000
+/** After compositionend, wait for ProseMirror to read the committed text (it force-flushes at 20ms). */
+const COMPOSE_SETTLE_MS = 40
+
+export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immediate = false, vault = false, flushRef }: {
   initial: string
   onChange: (md: string) => void
   readOnly?: boolean
@@ -2289,6 +2445,10 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
   vault?: boolean
   /** Record peeks may unmount immediately after typing. Persist transactions before listener's 200ms debounce. */
   immediate?: boolean
+  /** Set to a function that synchronously hands any held edit to onChange (immediate mode: an IME composition;
+   *  debounced mode: whatever the listener's 200ms window still holds). Hosts call it before reading their cached
+   *  value or disposing. Unmount already does it. */
+  flushRef?: { current: (() => void) | null }
 }) {
   const onChangeRef = useRef(onChange)
   onChangeRef.current = onChange
@@ -2307,14 +2467,31 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
   }
   const emitRef = useRef(emit)
   emitRef.current = emit
+  /** Sends an emit held back by IME composition, as the document stands now; the plugin view sets it. */
+  const flushHeld = useRef<(() => void) | null>(null)
   const immediatePlugins = useMemo(() => immediate ? [$prose((ctx) => new Plugin({
     view: (view) => {
+      // IME composition: the document holds the uncommitted romanization while composing. Hold the
+      // emit until the composition ends, so a pause mid-composition never stores or saves it.
+      let pending = false
+      let composeAt = 0
+      let capTimer: ReturnType<typeof setTimeout> | undefined
+      let endTimer: ReturnType<typeof setTimeout> | undefined
+      const send = (): void => { emitRef.current(ctx.get(serializerCtx)(view.state.doc)) }
       const sync = (): void => {
         if (view.isDestroyed || incoming.current === emitted.current) return
         const next = ctx.get(parserCtx)(tabsToEntities(incoming.current))
         // Local edits echoed through the parent must not dispatch a replacement:
         // keeping the same document also keeps its selection and input composition.
-        if (!next || next.eq(view.state.doc)) return
+        if (!next || next.eq(view.state.doc)) {
+          // The store already holds the held document: record it, so the post-composition flush is no echo.
+          if (next && pending) {
+            pending = false
+            receiving.current = true
+            try { send() } finally { receiving.current = false }
+          }
+          return
+        }
         receiving.current = true
         try {
           view.dispatch(view.state.tr.replaceWith(0, view.state.doc.content.size, next.content).setMeta('addToHistory', false))
@@ -2325,15 +2502,122 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
       applyIncoming.current = sync
       // Milkdown initializes asynchronously; props may change before its view exists.
       queueMicrotask(() => { if (applyIncoming.current === sync) sync() })
+      const flush = (force: boolean): void => {
+        clearTimeout(endTimer); endTimer = undefined
+        if (!force && view.composing && Date.now() - composeAt < COMPOSE_HOLD_MAX_MS) return
+        clearTimeout(capTimer); capTimer = undefined
+        if (!pending) return
+        pending = false
+        send()
+      }
+      const onStart = (): void => {
+        composeAt = Date.now()
+        clearTimeout(capTimer)
+        // A lost compositionend must not hold the text back forever.
+        capTimer = setTimeout(() => flush(true), COMPOSE_HOLD_MAX_MS)
+      }
+      // ProseMirror reads the committed text after compositionend (microtask, then a 20ms forced flush),
+      // and the commit may leave the document unchanged. Re-send once that has settled.
+      const onEnd = (): void => { clearTimeout(endTimer); endTimer = setTimeout(() => flush(false), COMPOSE_SETTLE_MS) }
+      view.dom.addEventListener('compositionstart', onStart)
+      view.dom.addEventListener('compositionend', onEnd)
+      // Synchronous read by the host (getValue / dispose / unmount): hand over what is on screen, even
+      // mid-composition. Timers stay armed, so the post-composition send still happens if the editor lives on.
+      const flushNow = (): void => {
+        if (view.isDestroyed) return
+        // Commit text still in pending DOM mutations (just after compositionend) reaches the state first.
+        ;(view as unknown as { domObserver?: { flush?: () => void } }).domObserver?.flush?.()
+        if (!pending) return
+        pending = false
+        send()
+      }
+      flushHeld.current = flushNow
       return {
         update: (current, previous) => {
-          if (!current.state.doc.eq(previous.doc)) emitRef.current(ctx.get(serializerCtx)(current.state.doc))
+          if (current.state.doc.eq(previous.doc)) return
+          // External replacements only record their canonical form; keep them synchronous.
+          if (receiving.current || !current.composing || Date.now() - composeAt >= COMPOSE_HOLD_MAX_MS) {
+            pending = false
+            send()
+            return
+          }
+          pending = true
         },
-        destroy: () => { if (applyIncoming.current === sync) applyIncoming.current = null },
+        destroy: () => {
+          view.dom.removeEventListener('compositionstart', onStart)
+          view.dom.removeEventListener('compositionend', onEnd)
+          if (flushHeld.current === flushNow) flushHeld.current = null
+          // Normally already flushed by the unmount cleanup below; Milkdown tears down asynchronously.
+          try { flush(true) } catch { /* editor context already gone */ }
+          if (applyIncoming.current === sync) applyIncoming.current = null
+        },
       }
     },
   }))] : undefined, [immediate])
+  /** Debounced mode: the listener's emit (`settled`) tells the plugin below that nothing is held any more. */
+  const settled = useRef<(() => void) | null>(null)
+  /** Debounced mode: what a flush handed over, until the next edit; the listener's pending emit of the same text is dropped. */
+  const flushed = useRef<string | null>(null)
+  const readOnlyRef = useRef(readOnly)
+  readOnlyRef.current = readOnly
+  const debouncedPlugins = useMemo(() => immediate ? undefined : [$prose((ctx) => {
+    // Milkdown's listener emits 200ms after the last edit and *cancels* that call when the editor is destroyed, so
+    // closing the host inside the window dropped the last keystrokes (check:wsfileflush). Mirror the listener instead —
+    // same trigger (a doc change not marked addToHistory:false, seen in the same state.apply hook), same document
+    // (the last such transaction's, not the live one) — and hand that over on unmount. Nothing held → nothing handed
+    // over: an untouched document is never re-serialized, so a host that saves on change never rewrites it normalized.
+    let held: ProseNode | null = null // doc of the last edit the listener has not emitted yet
+    // The document as of the last emit, plus changes the listener never emits (addToHistory:false while nothing is
+    // held, e.g. ids filled in after mount), so typing and undoing inside the window counts as no edit.
+    let base: ProseNode | null = null
+    return new Plugin({
+      state: {
+        init: (_config, state) => { base ??= state.doc; return null },
+        apply: (tr, value) => {
+          if (!tr.docChanged) return value
+          if (tr.getMeta('addToHistory') !== false) { held = tr.doc; flushed.current = null }
+          else if (!held) base = tr.doc
+          return value
+        },
+      },
+      view: (view) => {
+        const settle = (): void => { if (held) base = held; held = null }
+        const flushNow = (): void => {
+          if (view.isDestroyed) return
+          // Text still in pending DOM mutations reaches the state (and marks itself held) first.
+          ;(view as unknown as { domObserver?: { flush?: () => void } }).domObserver?.flush?.()
+          const doc = held
+          held = null
+          if (!doc || readOnlyRef.current) return
+          if (base && doc.eq(base)) return // e.g. typed and undone inside the window: the listener would not emit either
+          base = doc
+          // The listener path's chain (MilkdownInner normalizes, the onChange wrapper below converts tabs): same bytes.
+          const stored = entitiesToTabs(normalizeSerializedMd(ctx.get(serializerCtx)(doc)))
+          flushed.current = stored
+          onChangeRef.current(stored)
+        }
+        settled.current = settle
+        flushHeld.current = flushNow
+        return {
+          destroy: () => {
+            if (settled.current === settle) settled.current = null
+            if (flushHeld.current === flushNow) flushHeld.current = null
+          },
+        }
+      },
+    })
+  })], [immediate])
   useLayoutEffect(() => { if (immediate) applyIncoming.current?.() }, [initial, immediate])
+  // Unmount hands over what is held (immediate: a composition; debounced: the listener's window) rather than
+  // dropping it. Layout cleanup: runs before Milkdown's asynchronous destroy, while the view and serializer are
+  // intact, and before any host's passive unmount cleanup reads the value it saves.
+  useLayoutEffect(() => () => flushHeld.current?.(), [])
+  useLayoutEffect(() => {
+    if (!flushRef) return
+    const flushNow = (): void => flushHeld.current?.()
+    flushRef.current = flushNow
+    return () => { if (flushRef.current === flushNow) flushRef.current = null }
+  }, [flushRef])
   const noop = (): void => {}
   const keys: BlockKeys = {
     insertAfter: noop, deleteEmpty: noop, mergePrev: noop, arrow: noop, moveDir: noop, selfFocus: noop,
@@ -2345,8 +2629,13 @@ export function PlainMarkdownEditor({ initial, onChange, readOnly = false, immed
           initial={tabsToEntities(initial)}
           // Immediate mode has one writer. The listener can retain an older local
           // transaction when an external addToHistory=false update supersedes it.
-          onChange={immediate ? noop : (md) => onChange(entitiesToTabs(md))}
-          extraPlugins={immediatePlugins}
+          onChange={immediate ? noop : (md) => {
+            settled.current?.()
+            const stored = entitiesToTabs(md)
+            if (stored === flushed.current) { flushed.current = null; return } // a mid-life flushRef call already handed it over
+            onChange(stored)
+          }}
+          extraPlugins={immediatePlugins ?? debouncedPlugins}
           standalone
           keys={keys}
           saveImage={async () => null}
@@ -2390,6 +2679,8 @@ export interface SlashItem {
   needsAi?: boolean
   category?: SlashCategory
   needsDocumentTask?: boolean
+  /** 只在输入了搜索词时出现(颜色这类一长串的命令:浏览时不占菜单,打 /红色、/blue 才出来)。 */
+  searchOnly?: boolean
 }
 
 /** SLASH_ITEMS 的**表内**形态:名字与分组存 i18n 键,useAllSlashItems 在渲染期取词。
@@ -2417,6 +2708,7 @@ export const SLASH_SENTINELS = {
   template: TEMPLATE_SENTINEL,
   image: IMAGE_SENTINEL,
   column: COLUMN_SENTINEL,
+  section: SECTION_SENTINEL,
   database: DATABASE_SENTINEL,
   drawing: DRAWING_SENTINEL,
   noteview: NOTEVIEW_SENTINEL,
@@ -2426,6 +2718,9 @@ export const SLASH_SENTINELS = {
   instructions: INSTRUCTIONS_SENTINEL,
   agentTask: AGENT_TASK_SENTINEL,
   prompt: PROMPT_SENTINEL,
+  taskList: TASK_LIST_SENTINEL,
+  event: EVENT_SENTINEL,
+  blockColor: BLOCK_COLOR_SENTINEL,
 } as const
 
 // 前缀型 scaffold → 块转换(slash 选中时经 SlashOps.transform 在编辑器内单事务完成,绝不新建块)。
@@ -2462,19 +2757,26 @@ export const SLASH_ITEMS: SlashSeed[] = [
   { key: 'h6', labelKey: 'mdblock.slash.h6', hint: '######', icon: <Heading6Icon />, groupKey: 'mdblock.group.basic', scaffold: '###### ', kw: 'h6 heading 标题 biaoti 六级' },
   { key: 'ul', labelKey: 'mdblock.slash.ul', hint: '-', icon: <BulletedListIcon />, groupKey: 'mdblock.group.list', scaffold: '- ', kw: 'ul bullet list 无序 列表 liebiao' },
   { key: 'ol', labelKey: 'mdblock.slash.ol', hint: '1.', icon: <NumberedListIcon />, groupKey: 'mdblock.group.list', scaffold: '1. ', kw: 'ol number list 有序 列表 编号' },
+  { key: 'task-list', labelKey: 'mdblock.slash.taskList', hint: '[ ] @', icon: <ListTodo size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.list', scaffold: TASK_LIST_SENTINEL, kw: 'todo task list 加入待办清单 待办清单 进清单 daiban qingdan 任务 renwu', unifiedOnly: true },
   { key: 'todo', labelKey: 'mdblock.slash.todo', hint: '[ ]', icon: <CheckBoxCheckLinearIcon />, groupKey: 'mdblock.group.list', scaffold: '- [ ] ', kw: 'todo task check 待办 任务 复选框 daiban renwu' },
+  { key: 'event', labelKey: 'mdblock.slash.event', hint: '@', icon: <CalendarDays size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.list', scaffold: EVENT_SENTINEL, kw: 'event schedule calendar date 日程 richeng 日历 rili 日期 安排', unifiedOnly: true },
   { key: 'card', labelKey: 'mdblock.slash.card', hint: 'Canvas', icon: <PageIcon />, groupKey: 'mdblock.group.basic', scaffold: CARD_SENTINEL, kw: 'card 卡片 node 节点 canvas 画布', unifiedOnly: true },
   { key: 'quote', labelKey: 'mdblock.slash.quote', hint: '|', icon: <QuoteIcon />, groupKey: 'mdblock.group.advanced', scaffold: '| ', kw: 'quote 引用 yinyong blockquote' },
   { key: 'fold', labelKey: 'mdblock.slash.fold', hint: '>', icon: <FoldIcon />, groupKey: 'mdblock.group.advanced', scaffold: '> ', kw: 'fold toggle 折叠 zhedie collapse 展开 详情 details' },
   { key: 'code', labelKey: 'mdblock.slash.code', hint: '```', icon: <CodeBlockIcon />, groupKey: 'mdblock.group.advanced', scaffold: '```\n\n```', kw: 'code 代码 daima codeblock' },
   { key: 'table', labelKey: 'mdblock.slash.table', hint: '⊞', icon: <TableIcon />, groupKey: 'mdblock.group.advanced', scaffold: tableScaffold, kw: 'table 表格 biaoge grid 网格' },
   { key: 'divider', labelKey: 'mdblock.slash.divider', hint: '---', icon: <DividerIcon />, groupKey: 'mdblock.group.advanced', scaffold: '---\n\n', kw: 'divider hr 分割线 分隔 fenge' },
+  // 页内目录块:整块型,插入的就是 ```toc + 两行范围(Obsidian Dynamic Table of Contents 认的写法),嵌入层渲染成本页标题列表。
+  // v3 宿主没有嵌入层(插进去只是一段代码)→ 只给 v4。kw 的 `tableofcontents` 让中文界面打 /table of contents 也能搜到(查询里的空格会被去掉)。
+  { key: 'toc', labelKey: 'mdblock.slash.toc', hint: '```toc', icon: <TableOfContents size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.advanced', scaffold: TOC_FENCE, kw: 'toc tableofcontents table-of-contents contents 目录 mulu ml', unifiedOnly: true },
   // 单行 $$  $$(两 delimiter 同处一个 textblock,填内容即渲染为居中块公式)。旧的 '$$\n\n$$' 会被 commonmark
   // 拆成两个段落、每段只剩一个 $$ → 实况预览永远扫不到成对公式(见 mathLivePreview.scanMath)。
   { key: 'math', labelKey: 'mdblock.slash.math', hint: '$$', icon: <TeXIcon />, groupKey: 'mdblock.group.advanced', scaffold: '$$  $$', kw: 'math latex katex formula 数学 公式 gongshi' },
   { key: 'wikilink', labelKey: 'mdblock.slash.wikilink', hint: '[[', icon: <LinkedPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: '[[', kw: 'link wiki note 链接 笔记 双链 lianjie shuanglian' },
   { key: 'image', labelKey: 'mdblock.slash.image', hint: '', icon: <ImageIcon />, groupKey: 'mdblock.group.advanced', scaffold: IMAGE_SENTINEL, kw: 'image picture photo 图片 tupian 插图' },
   { key: 'columns', labelKey: 'mdblock.slash.columns', hint: '⫿', icon: <LayoutIcon />, groupKey: 'mdblock.group.advanced', scaffold: COLUMN_SENTINEL, kw: 'column split 分栏 分列 fenlan 并排' },
+  // 版块:带底色和留白的区域,里面 1–4 栏卡片(v3 宿主没有版块 → 只给 v4)
+  { key: 'section', labelKey: 'mdblock.slash.section', hint: '', icon: <LayoutPanelTop size="1em" strokeWidth={1.6} />, groupKey: 'mdblock.group.advanced', scaffold: SECTION_SENTINEL, kw: 'section 版块 bankuai bk 区块 区域 分区 卡片组 cards banner hero', unifiedOnly: true },
   { key: 'page', labelKey: 'mdblock.slash.page', hint: '.fd', icon: <NewPageIcon />, groupKey: 'mdblock.group.advanced', scaffold: PAGE_SENTINEL, kw: 'page 页面 子页面 subpage child yemian xinjian 新建页面 notion' },
   { key: 'database', labelKey: 'mdblock.slash.database', hint: '.db', icon: <DatabaseTableViewIcon />, groupKey: 'mdblock.group.advanced', scaffold: DATABASE_SENTINEL, kw: 'database db 多维表 duoweibiao 数据库 shujuku 表格 base notion' },
   { key: 'drawing', labelKey: 'mdblock.slash.drawing', hint: 'Excalidraw', icon: <PenIcon />, groupKey: 'mdblock.group.advanced', scaffold: DRAWING_SENTINEL, kw: 'drawing draw excalidraw 画板 huaban 手绘 白板 whiteboard 草图 sketch 流程图' },
@@ -2487,6 +2789,26 @@ export const SLASH_ITEMS: SlashSeed[] = [
   // hint 是**触发语法**那一列(`.db` / `![[ ]]` / `#`),按钮没有语法就留空(同「图片」)。
   // 原本放的 ⚡ 在 mac 上渲染成彩色 emoji,是整张菜单里唯一一处。
   { key: 'button', labelKey: 'mdblock.slash.button', hint: '', icon: <SelectIcon />, groupKey: 'mdblock.group.advanced', scaffold: BLANK_BUTTON_BLOCK, kw: 'button 按钮 anniu 自动化 automation 一键 yijian 快捷 notion' },
+  // 整块颜色(Notion 对齐 A1):/红色、/蓝色背景、/默认颜色;/red、/blue background;拼音全拼与首字母
+  { key: 'color-default', labelKey: 'mdblock.slash.colorDefault', hint: '', icon: <span className="slash-color-glyph">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'clear', kw: 'default color 默认颜色 默认 moren yanse mrys 清除颜色 qingchu 无颜色 none', unifiedOnly: true, searchOnly: true },
+  { key: 'color-red', labelKey: 'mdblock.slash.color.red', hint: '', icon: <span className="slash-color-glyph" data-fg="red">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:red', kw: 'red red 红色 红 hongse hs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-red', labelKey: 'mdblock.slash.bg.red', hint: '', icon: <span className="slash-color-glyph" data-bg="red">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:red', kw: 'redbackground red-background redbackground 红色背景 红底 hongsebeijing hsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-orange', labelKey: 'mdblock.slash.color.orange', hint: '', icon: <span className="slash-color-glyph" data-fg="orange">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:orange', kw: 'orange orange 橙色 橙 chengse cs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-orange', labelKey: 'mdblock.slash.bg.orange', hint: '', icon: <span className="slash-color-glyph" data-bg="orange">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:orange', kw: 'orangebackground orange-background orangebackground 橙色背景 橙底 chengsebeijing csbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-yellow', labelKey: 'mdblock.slash.color.yellow', hint: '', icon: <span className="slash-color-glyph" data-fg="yellow">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:yellow', kw: 'yellow yellow 黄色 黄 huangse hs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-yellow', labelKey: 'mdblock.slash.bg.yellow', hint: '', icon: <span className="slash-color-glyph" data-bg="yellow">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:yellow', kw: 'yellowbackground yellow-background yellowbackground 黄色背景 黄底 huangsebeijing hsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-green', labelKey: 'mdblock.slash.color.green', hint: '', icon: <span className="slash-color-glyph" data-fg="green">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:green', kw: 'green green 绿色 绿 lvse lyuse lüse ls 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-green', labelKey: 'mdblock.slash.bg.green', hint: '', icon: <span className="slash-color-glyph" data-bg="green">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:green', kw: 'greenbackground green-background greenbackground 绿色背景 绿底 lvsebeijing lyusebeijing lüsebeijing lsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-teal', labelKey: 'mdblock.slash.color.teal', hint: '', icon: <span className="slash-color-glyph" data-fg="teal">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:teal', kw: 'teal teal 青色 青 qingse qs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-teal', labelKey: 'mdblock.slash.bg.teal', hint: '', icon: <span className="slash-color-glyph" data-bg="teal">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:teal', kw: 'tealbackground teal-background tealbackground 青色背景 青底 qingsebeijing qsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-blue', labelKey: 'mdblock.slash.color.blue', hint: '', icon: <span className="slash-color-glyph" data-fg="blue">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:blue', kw: 'blue blue 蓝色 蓝 lanse ls 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-blue', labelKey: 'mdblock.slash.bg.blue', hint: '', icon: <span className="slash-color-glyph" data-bg="blue">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:blue', kw: 'bluebackground blue-background bluebackground 蓝色背景 蓝底 lansebeijing lsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-purple', labelKey: 'mdblock.slash.color.purple', hint: '', icon: <span className="slash-color-glyph" data-fg="purple">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:purple', kw: 'purple purple 紫色 紫 zise zs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-purple', labelKey: 'mdblock.slash.bg.purple', hint: '', icon: <span className="slash-color-glyph" data-bg="purple">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:purple', kw: 'purplebackground purple-background purplebackground 紫色背景 紫底 zisebeijing zsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-magenta', labelKey: 'mdblock.slash.color.magenta', hint: '', icon: <span className="slash-color-glyph" data-fg="magenta">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:magenta', kw: 'magenta magenta 品红 品红 粉 粉色 pink pinhong fense ph fs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-magenta', labelKey: 'mdblock.slash.bg.magenta', hint: '', icon: <span className="slash-color-glyph" data-bg="magenta">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:magenta', kw: 'pinkbackground pink-background magentabackground 粉色背景 品红底 pinhongbeijing fensebeijing phbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
+  { key: 'color-grey', labelKey: 'mdblock.slash.color.grey', hint: '', icon: <span className="slash-color-glyph" data-fg="grey">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'fg:grey', kw: 'grey gray 灰色 灰 gray grey huise hs 字色 文字颜色 text color', unifiedOnly: true, searchOnly: true },
+  { key: 'bg-grey', labelKey: 'mdblock.slash.bg.grey', hint: '', icon: <span className="slash-color-glyph" data-bg="grey">A</span>, groupKey: 'mdblock.group.color', scaffold: BLOCK_COLOR_SENTINEL + 'bg:grey', kw: 'graybackground gray-background greybackground 灰色背景 灰底 huisebeijing hsbj 背景 底色 background highlight', unifiedOnly: true, searchOnly: true },
 ]
 
 /** v4 统一实例里暂不支持的 slash 项(按 key 屏蔽)。**空集不是死代码** —— MarkdownBlock 是
@@ -2718,12 +3040,23 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
   const editorDomRef = useRef(editorDom)
   editorDomRef.current = editorDom
   const all = useAllSlashItems({ unified })
+  // 多词条目名交给 slashSuggestPlugin:`/blue background` 打空格时菜单不关(见 setSpacedSlashLabels)
+  // 多词名 = 带空格的条目名 + 关键词里带连字符的(`blue-background` → `blue background`:中文界面下英文也能带空格搜)
+  useEffect(() => {
+    setSpacedSlashLabels(all.flatMap((it) => [
+      ...(/\s/.test(it.label) ? [it.label.toLowerCase()] : []),
+      ...it.kw.split(/\s+/).filter((k) => /\w-\w/.test(k)).map((k) => k.toLowerCase().replace(/-/g, ' ')),
+    ]))
+  }, [all])
   const allItems = useMemo(
     () => all.filter((it) => !hideKeys?.has(it.key) && (!ctx || slashItemApplies(it.key, ctx))),
     [all, hideKeys, ctx],
   )
 
   const q = query.trim().toLowerCase()
+  // 浏览(没打字)时「常用」一组排最前(A2,slashSuggested.ts);打字搜索照旧只看 allItems 的匹配分。
+  // 只供搜索的项(A1 的 /红色 等整块颜色)浏览时不占菜单,也不进「常用」。
+  const browseItems = useMemo(() => withSuggestedGroup(allItems.filter((it) => !it.searchOnly), t('mdblock.group.suggested'), true), [allItems, t])
   // 有输入 → 按匹配度排序(label 与各关键词取最佳 fuzzy 分,降序);无输入 → 保持分组固定顺序。
   // 修掉「text 恒第一」:此前只 includes 过滤不排序,SLASH_ITEMS 首项 text 永远最靠前。
   const matches = q
@@ -2732,7 +3065,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
         .filter((x): x is { it: SlashItem; s: number } => x.s !== null)
         .sort((a, b) => b.s - a.s)
         .map((x) => x.it)
-    : allItems
+    : browseItems
   const category = categoryChoice?.query === q ? categoryChoice.category : defaultSlashCategory(matches, q)
   const categoryItems = matches.filter((it) => slashCategory(it) === category)
   // Browsing groups share one visual/keyboard order, including late-added built-in and plugin items.
@@ -2748,6 +3081,11 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
     setActive(0)
     setCategoryChoice(null)
   }, [query])
+
+  // 悬停预览卡(A2):只认真鼠标悬停;键盘上下、换页、滚动、打字都收起。手机块面板 / 带搜索框的选择器不出。
+  const [preview, setPreview] = useState<{ key: string; top: number; menu: DOMRect; w: number } | null>(null)
+  useEffect(() => { setPreview(null) }, [query, category])
+  const colorTip = all.some((it) => it.key === 'bg-blue') // 整块颜色的斜杠命令在才提(A1)
 
   // 切类别不许挪菜单:同一个 query 内只长不缩。菜单开在光标上方时底边贴着光标,一缩顶上的类别胶囊
   // 就从鼠标底下滑走(基本 → AI 实测下移 206px)。按 query 记账(同 categoryChoice),换 query 当帧解锁。
@@ -2791,6 +3129,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
         stop(e)
         onClose()
       } else if (bareArrow && e.key.startsWith('Arrow')) {
+        setPreview(null)
         const nextCategory = moveSlashCategory(category, e.key)
         if (nextCategory !== null) { stop(e); chooseCategory(nextCategory) }
         else {
@@ -2803,7 +3142,8 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
         else onClose() // 无匹配:不拦截,让 Enter/Tab 正常落进编辑器(换行/缩进)
       }
       // 其余(字母/空格/退格/Home…)一律放行 → 落进编辑器,slashSuggestPlugin 重算 query。
-      // 空格/换行让 query 含空白 → 插件 report(null) → 菜单自动关、'/…' 留成字面文本(AFFiNE 式)。
+      // 空格/换行让 query 含空白 → 插件 report(null) → 菜单自动关、'/…' 留成字面文本(AFFiNE 式);
+      // 例外:还有多词条目名以它开头(`/blue background`、`/标题 1`)时菜单不关(spacedSlashQueryOk)。
       // 退格删到 '/' 之前 → 无 '/' → 插件 report(null) → 关菜单(Notion 式撤销)。
     }
     window.addEventListener('keydown', onKey, true)
@@ -2821,6 +3161,11 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
       // ↑↓ 走到可视区外的选项要跟着滚(block:'nearest' 已可见时是空操作,鼠标 hover 不会乱跳)。
       ref={i === activeIdx ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
       onMouseEnter={() => setActive(i)}
+      onPointerEnter={(e) => {
+        const menu = menuEl.current?.getBoundingClientRect()
+        setPreview(!onQuery && e.pointerType === 'mouse' && menu && hasSlashPreview(it.key)
+          ? { key: it.key, top: e.currentTarget.getBoundingClientRect().top, menu, w: PREVIEW_W * zoomOf(e.currentTarget) } : null)
+      }}
       // onMouseDown+preventDefault:选项按下时不夺走编辑器焦点(否则 consume/transform 前编辑器已 blur),同 WikiSuggest。
       onMouseDown={(e) => { e.preventDefault(); onPick(it) }}
       role="menuitem"
@@ -2833,6 +3178,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
     </button>
   )
 
+  const previewItem = preview ? items.find((x) => x.key === preview.key) : undefined
   // Browsing (no query) → grouped with section labels; filtering → flat list.
   const grouped: Array<{ name: string; rows: Array<{ it: SlashItem; idx: number }> }> = []
   items.forEach((it, idx) => {
@@ -2849,6 +3195,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
       <div className="slash-backdrop" onMouseDown={onClose} />
       {/* 按下菜单空白/分组标签/滚动条不夺编辑器焦点:失焦即关(L-04)后,不拦这一下菜单会自己关掉。 */}
       <OverlayAt id={menuId} className={`slash-menu${onQuery ? ' slash-menu--picker' : ''}`} x={left} y={top} anchorTop={anchorTop} style={{ minHeight }}
+        onPointerLeave={() => setPreview(null)}
         innerRef={(el) => { menuEl.current = el }} onMouseDown={(e) => { if (!(e.target instanceof HTMLInputElement)) e.preventDefault() }}>
         {onQuery && <input className="slash-query" autoFocus value={query} onChange={(e) => onQuery(e.target.value)} aria-label={t('mdblock.picker.query')} placeholder={t('mdblock.picker.query')} />}
         <div className="slash-category-tabs cap-tabs" role="tablist" aria-label={t('mdblock.category.label')} ref={tabsRef}>
@@ -2862,7 +3209,7 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
         </div>
         <div className="slash-list" id={`${menuId}-panel`} role="tabpanel" data-category={category} aria-labelledby={`${menuId}-tab-${category}`}>
         {items.length === 0 && <div className="slash-empty">{t(q ? 'mdblock.menu.noMatch' : 'mdblock.category.empty')}</div>}
-        <div className="slash-scroll" id={`${menuId}-commands`} role="menu" aria-labelledby={`${menuId}-tab-${category}`}>
+        <div className="slash-scroll" id={`${menuId}-commands`} role="menu" aria-labelledby={`${menuId}-tab-${category}`} onScroll={() => setPreview(null)}>
           {q || grouped.length <= 1
             ? items.map(renderItem)
             : grouped.map((g) => (
@@ -2880,9 +3227,19 @@ function SlashMenu({ query, onQuery, left, top, anchorTop, hideKeys, ctx, unifie
             <span>{t('mdblock.foot.close')}</span>
         </div>
       </OverlayAt>
+      {previewItem && preview && (
+        // 卡片宽 264(CSS px,乘上 body zoom 才是视口宽):右边放得下放右边,放不下翻到菜单左边;纵向由 OverlayAt 夹进视口。
+        // 不吃指针,不挡菜单。
+        <OverlayAt className="slash-preview" aria-hidden y={preview.top - 6}
+          x={preview.menu.right + 8 + preview.w <= window.innerWidth - 8 ? preview.menu.right + 8 : Math.max(8, preview.menu.left - 8 - preview.w)}>
+          <SlashPreviewBody item={previewItem} t={t} colorTip={colorTip} />
+        </OverlayAt>
+      )}
     </>
   )
 }
+
+const PREVIEW_W = 264
 
 /** 「链接数据库」选择器(slash 唤起):列出 vault 全部 .db,可打字过滤;
  *  选中插入 ![[..]] 嵌入 —— 唯一裸名即最短,重名给全 vault 相对路径(resolveAttachment 根回退可解析)。 */

@@ -1,3 +1,4 @@
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 import { deleteAggRow, restoreAggRow, setAggCell, getAggDb, type AggDb, type AggRow } from '../../amadeus/store/dbAggregateStore'
 import { usePageStore } from '../../amadeus/store/pageStore'
 import { useDbStore } from '../../amadeus/store/dbStore'
@@ -65,7 +66,7 @@ export function sameCalendarRow(db: AggDb, a: AggRow | undefined, b: AggRow): bo
   return !!a && a.body === b.body && columns.filter((c) => c.type !== 'updated').every((c) => same(a.cells[c.id], b.cells[c.id]))
 }
 
-const vaultKey = (): string => { const s = usePageStore.getState(); return `${s.vaultSide}:${s.vaultRoot}` }
+const vaultKey = (): string => vaultScopeKey(usePageStore.getState())
 
 /** 撤销只生效一次(⌘Z 与通知条按钮共用),且只在记下它的那个库里生效:
  *  库路径是相对的,换了库再撤会把 A 库的行写进 B 库(Codex 评审 P1)。 */
@@ -91,6 +92,7 @@ export function offerCalendarUndo(text: string, run: () => boolean, redo?: () =>
     level: 'info',
     dedupeKey: UNDO_KEY,
     durationMs: 8000, // U-06:带撤销钮的提示留够反应时间
+    undo: true, // 手机横幅同样停 8 秒、不受节流
     action: { label: translate('calevtact.undo'), run: () => { once() } },
   })
 }

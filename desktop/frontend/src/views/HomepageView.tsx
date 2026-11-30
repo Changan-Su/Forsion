@@ -20,7 +20,7 @@
  * IndexedDB 自定义原图是三个可切换来源;没有图片时也由 Genesis 主题 token 生成可取样的简约舞台。
  * 旧版窗口管理器与账号角仍不搬;浏览器搜索也不再回来。
  */
-import { Fragment, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useMotionPrefs } from '../theme/motionTheme'
 import { flushSync } from 'react-dom'
 import {
@@ -32,9 +32,9 @@ import { SortableContext, rectSortingStrategy, sortableKeyboardCoordinates, useS
 import { CSS as DndCSS } from '@dnd-kit/utilities'
 import {
   ArrowUp, Check, FolderMinus, Grid2X2, Image,
-  Mic, Pencil, Plus, RefreshCw, Upload, X,
+  Mic, Pencil, Plus, RefreshCw, Sparkles, Upload, X,
 } from 'lucide-react'
-import { commandHotkeyText, useSpaceStore, useRibbonStore, label, OverlayAt, useNativeChromeSpaces, useNativeSheetMenu, presentNativeChecklist, openObject, objectContextMenuHandler, type SheetMenuItem, type SheetMenuSection, type Place } from '@lcl/engine'
+import { commandHotkeyText, useSpaceStore, useRibbonStore, label, OverlayAt, useNativeChromeSpaces, useNativeSheetMenu, presentNativeConfirm, openObject, objectContextMenuHandler, type SheetMenuItem, type SheetMenuSection, type Place } from '@lcl/engine'
 import { CtxMenuButtons } from '../components/CtxMenuButtons'
 import { SortableTile, SpaceOrganizer, SWITCH_SPACE_COMMAND, TileVisual, dockCollision, moveOutItem, setHomeOrganizerToggle } from './SpaceOrganizer'
 import { spaceOpensElsewhere, spaceRef } from '../objects/space'
@@ -43,7 +43,7 @@ import type { SpaceDefinition, RibbonItem, ViewProps } from '@lcl/engine'
 import { RIBBON_ACTION_PREFIX } from '../amadeus/plugins/ribbonAction'
 import { askString } from '@amadeus/components/askString'
 import { readTanguDrafts, readTanguNewChat, type TanguNewChatDispatch } from '../amadeus/plugins/tanguSeam'
-import { registerMessages, useI18n, type Locale } from '../i18n'
+import { registerMessages, translationValues, useI18n, type Locale } from '../i18n'
 import { formatLongDate, formatTime } from '../format/time'
 import {
   clearCustomWallpaper, fetchBingWallpapers, loadHomepageWallpaperPrefs, onHomepageWallpaperPrefsChange, readCustomWallpaper,
@@ -51,14 +51,18 @@ import {
   type BingWallpaper, type HomepageThemePreset, type HomepageWallpaperPrefs, type HomepageWallpaperSource,
 } from './homepageWallpaper'
 import { HomeWallpaperArt } from './homepageWallpaperArt'
-import { DeskCardStatus, useCardStatus } from './homeCardStatus'
+import { DeskCardStatus } from './homeCardStatus'
+import { HomeContinue, useHomeSearch } from './homeContinue'
 import { watchAccountName } from '../services/accountName'
 import { DESKTOP_HOME_CARDS_KEY, HOME_CARDS_MAX, loadHomeCards, saveHomeCards, shownHomeCards } from './homeCards'
 import { HOME_PARTS, setHomeEditHandler, useHomeLayout, type HomePart } from './homeWidgets'
 import { HOME_GUIDE_OWNER, HomeRail, HomeRow, PartFrame, PartsLibrary, RAIL_GEOMETRY, WidgetLibrary, centerShift, dragPart, dragWidget, railModes, removePart } from './HomeWidgetParts'
 import { cancelLibraryDrag, forgetLibraryDrop, startLibraryDrag, undoLibraryDrop, type LibItem } from './homeLibraryDrag'
 import { HomeWidgetEnv, useShowableIds } from './homeWidgetKinds'
-import { track } from '../achievements/store'
+import { track, useAchievements } from '../achievements/store'
+import { useApp } from '../stores/appStore'
+import { clearPhoneSuggest, phoneGuide, phoneSuggestPending } from '../components/onboarding/phoneGuide'
+import { HOME_SUGGEST_KEYS, showHomeSuggest, suggestNeedsConfirm, SUGGEST_FITS } from './homeSuggest'
 import type { OrganizerTab } from './SpaceOrganizer'
 import { ComputerHistoryAsk } from '../components/ComputerHistoryAsk'
 import './homepage.css'
@@ -222,61 +226,34 @@ registerMessages({
   // 手机(布局「二」):收起的输入条 + 带一行近况的大卡片
   'home.pill': { zh: '问点什么…', en: 'Ask anything…' },
   'home.cards.editTitle': { zh: '主页卡片', en: 'Home cards' },
-  'home.cards.editHint': { zh: '勾选的显示在主页，1 到 {max} 张，按勾选的先后排。', en: 'Checked ones show on Home (1 to {max}), in the order you check them.' },
-  'home.cards.done': { zh: '完成', en: 'Done' },
+  // 手机:走完手机引导后问候下面那四条起步建议(只填不发,发出第一条消息后收起;views/homeSuggest.ts)
+  'home.suggest.title': { zh: '试试这些 · 点了只填进输入框，不会直接发', en: 'Try these · tap to fill, nothing is sent' },
+  'home.suggest.today': { zh: '理一理今天要做的事', en: 'Sort out what I need to do today' },
+  'home.suggest.remind': { zh: '明早 8 点提醒我开会', en: 'Remind me of my 8 a.m. meeting' },
+  'home.suggest.summarize': { zh: '总结我粘贴的文章', en: 'Summarize the article I paste' },
+  'home.suggest.help': { zh: '你能帮我做什么？', en: 'What can you help me with?' },
+  'home.suggest.replaceTitle': { zh: '替换输入框里的内容？', en: "Replace what's in the input?" },
+  'home.suggest.replace': { zh: '替换', en: 'Replace' },
+  'home.suggest.cancel': { zh: '取消', en: 'Cancel' },
 })
 
-interface HomeCard { id: string; name: string; statusId: string; spaceId?: string; icon?: SpaceDefinition['icon'] | RibbonItem['icon']; open: () => void }
 
-/** 手机主页的大卡片。单独成组件:近况要订阅会话 / 笔记 / 成就 / 插件四份状态,桌面的主页不该为它们多重画。
- *  放哪几张由用户定(长按任意一张,见 homeCards.ts);没改过 = 架子上头两个 Space + 商店、成就。 */
-function HomeCards({ tiles, actions, onLaunch }: { tiles: Tile[]; actions: RibbonItem[]; onLaunch: (spaceId: string) => void }) {
+/** 手机主页的大卡片。单独成组件:近况要订阅会话 / 笔记 / 成就 / 插件四份状态,桌面的主页不该为它们多重画
+ *  (日历、收件箱那一行各是一个组件,摆了那张卡才读日历库 / 未读数)。
+ *  放哪几张由用户定(长按任意一张,见 homeCards.ts);没改过 = 有近况可说的那几个 Space:Tangu、笔记、日历、收件箱。 */
+/** 手机主页的四条起步建议,放在大卡片上面(homepage.css 文末 .hp-suggest)。点哪条由外面接(填草稿 + 展开输入区)。 */
+function HomeSuggest({ onPick }: { onPick: (key: string) => void }) {
   const { t } = useI18n()
-  const status = useCardStatus()
-  const [picked, setPicked] = useState(loadHomeCards)
-  const spaceCard = (sp: SpaceDefinition): HomeCard => ({ id: `space:${sp.id}`, name: label(sp.name), statusId: sp.id, spaceId: sp.id, icon: sp.icon, open: () => onLaunch(sp.id) })
-  const top = tiles.filter((tile): tile is Extract<Tile, { kind: 'space' }> => tile.kind === 'space').map((tile) => spaceCard(tile.space))
-  // 可选的:架子上所有 Space(收纳夹里的也算)+ 商店、成就
-  const all: HomeCard[] = [
-    ...tiles.flatMap((tile) => (tile.kind === 'space' ? [tile.space] : tile.members)).map(spaceCard),
-    ...actions.map((item): HomeCard => ({ id: item.id, name: item.tooltip ? label(item.tooltip) : '', statusId: item.id, icon: item.icon, open: () => item.onClick?.() })),
-  ]
-  const cards = shownHomeCards(picked, all, [...top.slice(0, 2), ...all.filter((c) => !c.spaceId)])
-
-  /** 原生勾选清单:勾的时候半屏不动,关上时(完成 / 下滑 / 返回都算)一起生效;新勾的排在最后,至少留一张(没有卡片就没处长按)。
-   *  没有原生宿主就什么都不出。 */
-  const edit = async (): Promise<void> => {
-    const ids = cards.map((c) => c.id)
-    const out = await presentNativeChecklist({
-      title: t('home.cards.editTitle'),
-      items: all.map((c) => ({ id: `card:${c.id}`, label: c.name, icon: c.icon && 'imageUrl' in c.icon && c.icon.imageUrl ? c.icon.nativeFallback : c.icon })),
-      checked: ids.map((id) => `card:${id}`),
-      footer: t('home.cards.editHint', { max: String(HOME_CARDS_MAX) }),
-      done: t('home.cards.done'),
-      min: 1,
-      max: HOME_CARDS_MAX,
-    })
-    const next = out.handled ? out.value?.checked.map((id) => id.slice('card:'.length)) : undefined
-    // 原样关上 = 不记(没改过的人继续跟着缺省走)
-    if (!next?.length || next.join('\n') === ids.join('\n')) return
-    if (saveHomeCards(next)) setPicked(next)
-  }
-
   return (
-    <section className="hp-cards">
-      {cards.map((c) => (
-        <button
-          key={c.id} type="button" className="hp-card"
-          {...(c.spaceId ? { 'data-space-id': c.spaceId } : { 'data-fixed-id': c.id })}
-          onClick={(event) => { event.stopPropagation(); c.open() }}
-          // 长按(Android WebView 的 contextmenu,自带触感)= 改这几张卡片;松手不再算点击
-          onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); void edit() }}
-        >
-          <span className="hp-card-icon">{c.icon && <c.icon />}</span>
-          <span className="hp-card-name">{c.name}</span>
-          <span className="hp-card-status">{status(c.statusId)}</span>
-        </button>
-      ))}
+    <section className="hp-suggest">
+      <div className="hp-suggest-title"><Sparkles aria-hidden />{t('home.suggest.title')}</div>
+      <div className="hp-suggest-grid">
+        {HOME_SUGGEST_KEYS.map((key) => (
+          <button key={key} type="button" className="hp-suggest-chip" data-suggest={key.slice('home.suggest.'.length)} onClick={(event) => { event.stopPropagation(); onPick(key) }}>
+            <span className="hp-suggest-text">{t(key)}</span>
+          </button>
+        ))}
+      </div>
     </section>
   )
 }
@@ -288,6 +265,7 @@ export function HomepageView(_props: ViewProps) {
   const name = useAccountName()
   // 手机(原生外壳画 Dock):布局「二」—— 问候在上、四张带近况的大卡片在下、输入区收成一条(homepage.css 文末 .hp-phone)。
   const phone = useNativeChromeSpaces()
+  useHomeSearch(phone)
   const spaces = useSpaceStore((s) => s.spaces)
   const ribbonItems = useRibbonStore((s) => s.items)
   const { tiles } = useDockTiles()
@@ -635,6 +613,81 @@ export function HomepageView(_props: ViewProps) {
     if (phone && !composerFocused) setPillDraft(rootRef.current?.querySelector<HTMLTextAreaElement>('.hp-composer .t2c-ta')?.value.trim() ?? '')
   }, [phone, composerFocused])
 
+  // 手机 App 走完完整的手机引导后,问候下面四条起步建议(条件见 homeSuggest.ts)。
+  // 记号是向导关上那一刻写的,主页那时已经挂在浮层底下:引导一收起就重读一次。
+  const onboarding = useApp((s) => s.onboarding)
+  const sentOnce = useAchievements((s) => (s.counters['chat.send'] || 0) > 0)
+  const phoneApp = phoneGuide() !== null
+  const [suggestPending, setSuggestPending] = useState(() => phoneApp && phoneSuggestPending())
+  useEffect(() => {
+    if (phoneApp && !onboarding) setSuggestPending(phoneSuggestPending())
+  }, [phoneApp, onboarding])
+  // 发出过第一条消息:清掉记号,以后不再出
+  useEffect(() => {
+    if (!phoneApp || !sentOnce) return
+    clearPhoneSuggest()
+    setSuggestPending(false)
+  }, [phoneApp, sentOnce])
+  // 放不下就逐级让:四条 + 「继续」三行 → 四条 + 两行 → 两条 + 两行 → 不出(SUGGEST_FITS;样式在 homepage.css 文末)。
+  // 每次都从头判:屏高变了(转屏、分屏)、问候折行、换语言、「继续」长出来或少了都重判,变宽裕了能放回来。
+  // 档位直接写在根的 data-suggest-fit 上、不走 state:同一拍里试完几档才落定,中间不出一帧挤着的样子;
+  // 「继续」只在画的时候藏第三行(CSS :nth-child),HomeContinue 手里那份清单不动。
+  const suggestShown = showHomeSuggest({ phone, tangu: hasTangu, phoneApp, pending: suggestPending, onboarding, sent: sentOnce, composerFocused })
+  useLayoutEffect(() => {
+    if (!suggestShown) return
+    const root = rootRef.current
+    const stack = root?.querySelector<HTMLElement>('.hp-stack')
+    const title = stack?.querySelector<HTMLElement>('.hp-title')
+    const block = stack?.querySelector<HTMLElement>('.hp-suggest')
+    const pill = stack?.querySelector<HTMLElement>('.hp-pill')
+    if (!root || !stack || !title || !block || !pill) return
+    // 放得下 = 输入条没被挤出主页底边,并且问候和这一块之间除了固定间距还剩半个间距(刚好塞满时条和卡会被压扁,不算放得下)
+    const fits = (): boolean => {
+      const box = stack.getBoundingClientRect()
+      // rowGap 是没算缩放的布局 px,外接矩形是画出来的坐标(手机壳的 body zoom、界面缩放):折到同一种坐标再比
+      const zoom = stack.offsetHeight ? box.height / stack.offsetHeight : 1
+      const gap = (parseFloat(getComputedStyle(stack).rowGap) || 0) * zoom
+      return pill.getBoundingClientRect().bottom <= box.bottom + 1
+        && block.getBoundingClientRect().top - title.getBoundingClientRect().bottom >= gap * 1.5 - 0.5
+    }
+    const decide = (): void => {
+      for (const fit of SUGGEST_FITS) {
+        root.dataset.suggestFit = fit
+        if (fit === 'none' || fits()) break
+      }
+    }
+    decide()
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(decide)
+    ro?.observe(root)
+    ro?.observe(title)
+    // 「继续」晚到(会话、笔记读进来)或行数变了也重判;看子节点增减,不看尺寸 —— 那是档位自己会改的
+    const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(decide) : null
+    mo?.observe(stack, { childList: true, subtree: true })
+    // 字体晚到会让建议从一行变两行:这一块自己的尺寸不拿来观察(档位会改它),改听字体装完
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined
+    fonts?.addEventListener?.('loadingdone', decide)
+    return () => { ro?.disconnect(); mo?.disconnect(); fonts?.removeEventListener?.('loadingdone', decide); delete root.dataset.suggestFit }
+  }, [suggestShown, locale])
+  /** 点一条建议 = 填进主页输入框并展开、放光标,不发。输入框里有用户自己写的东西时先问要不要替换。 */
+  const pickSuggest = (key: string): void => {
+    const seam = readTanguDrafts()
+    if (!seam) return
+    const text = t(key)
+    const fill = (): void => { seam.replace('new', { text, pastes: [] }); openComposer(false) }
+    if (!suggestNeedsConfirm(seam.read()['new'], HOME_SUGGEST_KEYS.flatMap((k) => translationValues(k)))) {
+      fill() // 同一次点击里同步做完:键盘只认用户的这一下
+      return
+    }
+    void (async () => {
+      const title = t('home.suggest.replaceTitle')
+      const out = await presentNativeConfirm({ title, confirm: t('home.suggest.replace'), cancel: t('home.suggest.cancel') })
+      // 原生半屏不在(或画不出来)回落系统确认框,同设置页
+      const ok = out.handled ? out.value != null : window.confirm(title)
+      // 确认之后才放光标:这时已经不在用户那一下里了,Android 上键盘可能不自己弹,点一下输入框即可
+      if (ok) fill()
+    })()
+  }
+
   const showOrganizer = (byKey = false, tab: OrganizerTab = 'spaces'): void => {
     setOrganizerTab(tab)
     setOrganizerByKey(byKey)
@@ -767,9 +820,10 @@ export function HomepageView(_props: ViewProps) {
           </button>
         )}
 
-        {/* 手机:大卡片,各带一行近况。默认 = 架子上的头两个 Space + 商店、成就;长按任意一张改成自己要的那几张(见 HomeCards)。
-            其余 Space 在 Dock 上,收纳层照旧长按空白处进。 */}
-        {phone && <HomeCards tiles={tiles} actions={fixedHomeActions} onLaunch={launchSpace} />}
+        {/* 手机(横竖屏一样):「继续」最近三项,点一行直接进那条对话 / 那篇笔记(见 homeContinue.tsx);一项都没有时不画,新用户在这里看到起步建议。
+            原来的近况卡片退场,卡片上放过的 Space 去了 Dock「应用」页的第一排。 */}
+        {suggestShown && <HomeSuggest onPick={pickSuggest} />}
+        {phone && <HomeContinue />}
     </>
   )
   const statusNode = deskCards.length > 0 && (

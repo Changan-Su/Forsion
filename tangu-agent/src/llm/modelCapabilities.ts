@@ -125,7 +125,7 @@ const EFFORT_PRO: LevelMap = {
 /** gpt-5.6 起的公开 API:'max' 是真档(5.5 的档表到 xhigh 为止)。 */
 const EFFORT_FULL_MAX: LevelMap = { ...EFFORT_FULL, max: 'max' };
 
-/** GPT-6 Astra / GPT-6.1 Sol 只支持 low/medium/high/xhigh/max,不可关闭思考,也不支持 minimal(6.1 Terra 不在此列,见 EFFORT_GPT6)。 */
+/** GPT-6 Astra / GPT-6.1 Sol / GPT-6.2 Sol·Astra 只支持 low/medium/high/xhigh/max,不可关闭思考,也不支持 minimal(6.1 Terra 不在此列,见 EFFORT_GPT6)。 */
 const EFFORT_ASTRA: LevelMap = { ...EFFORT_FULL_MAX, off: null, minimal: null };
 
 /**
@@ -316,6 +316,15 @@ const DEFAULT_CAP: Omit<ModelCapability, 'rule'> = {
 const CLAUDE_ADAPTIVE = /(sonnet|opus|haiku|fable|mythos)-([5-9]|\d\d)(?!\d)|opus-4[-.]([7-9]|\d\d)|mythos-preview/i;
 
 /**
+ * 模型 id 属于 Claude 自适应思考族(上面那条正则):思考多长由模型自己定,没有预算可夹。
+ * 只看 id、不看端点:托管行的思考字段由服务端按 reasoning_mode 决定,中转也可能把它换成任意 provider 名,
+ * 引擎侧唯一靠得住的是发给厂商的模型 id。调用方:openaiCompat 的 thinkingHeadroom。
+ */
+export function isClaudeAdaptiveModel(modelId: string | undefined): boolean {
+  return !!modelId && CLAUDE_ADAPTIVE.test(modelId);
+}
+
+/**
  * 其中思考关不掉的那几支:`thinking:{type:'disabled'}` 返回 400(官方 thinking 页的逐模型表)。
  * Opus 5.5 起在此列(Opus 5 还能关);Sonnet 5.5 也在 —— 它的最低档是 `between_tools`(只关开头那段思考),
  * 这里不发那个形态,关一律夹到最弱档(Sonnet 5 还能关)。`(?!\d)` 防 Opus 5 / Sonnet 5 的日期快照
@@ -340,7 +349,8 @@ const CLAUDE_ALWAYS_ON_CAP: Omit<ModelCapability, 'rule'> = { ...CLAUDE_ADAPTIVE
  * 不收(normalizeThinkingLevel 把 ultra 归到 max)。
  */
 const GPT6_ASTRA = /^gpt-6-astra$/i;
-const GPT61_SOL = /^gpt-6\.1-sol$/i;
+// 6.2 Sol / Astra 同表(11-17 后端 400 原文:二者都只认 low/medium/high/xhigh/max,none 与 minimal 均拒;官方模型页也写明拒 none)。
+const GPT61_SOL = /^gpt-6\.(1-sol|2-(sol|astra))$/i;
 const GPT6_SOL_LUNA = /^gpt-6(-(sol|luna)|\.1-terra)$/i; // 含 6.1 Terra:档位与 Sol/Luna 同,不随 6.1 Sol
 
 // 官方迁移指南要求带工具时走 Responses,并移除 temperature/top_p/top_logprobs。
@@ -910,8 +920,11 @@ export function clampThinkingLevel(cap: ModelCapability, level: ThinkingLevel): 
 
 /** Claude 预算思考:留给正文的最小输出额度。 */
 const MIN_OUTPUT_TOKENS = 1024;
-/** 未指定 max_tokens 时,为预算 / 自适应思考补的上限(取所有 Claude 型号都吃得下的保守值)。 */
-const CLAUDE_MAX_TOKENS_CEILING = 32000;
+/**
+ * 未指定 max_tokens 时,为预算 / 自适应思考补的上限(取所有 Claude 型号都吃得下的保守值)。
+ * 服务端 anthropicStream 的 DEFAULT_MAX_TOKENS 同值;openaiCompat 的 CLAUDE_THINKING_HEADROOM 加上后台调用的正文上限也不超过它。
+ */
+export const CLAUDE_MAX_TOKENS_CEILING = 32000;
 
 /** prefix 兜底的系统提示(英文——模型提示一律英文)。 */
 const PREFIX_INSTRUCTIONS: Record<Exclude<ThinkingLevel, 'off'>, string> = {
@@ -1059,7 +1072,7 @@ const NO_VISION_PATTERNS: readonly RegExp[] = [
   // 而后台的 supportsVision=true 不算标注(见 visionOverrideOf),判错 = 图被转给辅助模型、主模型
   // 看不到原图(2026-10-19 用户报)。`deepseek-v4-pro` 仍纯文本。网关上纯文本的开放权重 V4-Flash
   // 判错是「图发过去报错」那个看得见的方向,由 admin 标 false / noVisionModelIds 兜。
-  /^deepseek-(?!vl|.*vision|(v4-)?flash)/i,
+  /^deepseek-(?!vl|.*vision|(?:v4(?:\.1)?-)?flash)/i,
   // GLM-5.3 官方文档明写「目前仅支持处理文本模态信息」。**但 5.3-Flash 是原生多模态**
   // (GLM-5 系首个原生多模态模型,收图片/视频)—— 同族里一支纯文本一支能看图,必须反查排除,
   // 否则把 Flash 判成无视觉 = 白跑辅助模型 + 丢原图(静默劣化,本表最不愿意的方向)。

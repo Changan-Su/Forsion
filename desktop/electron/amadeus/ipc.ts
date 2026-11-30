@@ -1,13 +1,15 @@
-import { contentSyncOwned } from '../contentSyncHost'
+import { contentSyncOwned, contentSyncOwnedStrict, readMaskedAmadeusConfig } from '../contentSyncHost'
+import { onQuitProceeding } from '../syncQuitGate'
 import { readExternalPdf, writeExternalPdfAnnotations, exportExternalPdfCopy } from './externalPdf'
-import { promises as fs, readdirSync, readFileSync } from 'node:fs'
+import { constants as fsConstants, promises as fs, readdirSync, readFileSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, shell } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorage, shell } from 'electron'
 import { declaredSourcesOf } from '../../shared/storeSources'
-import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, PLUGIN_CAPABILITIES, type ExternalPluginSource, type PluginBundleInfo } from '@amadeus-shared/ipc'
+import { IPC, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
+import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
 import { installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -19,22 +21,34 @@ export type { VaultFace } from './fs/vaultHandlers'
 import { VaultWatcher } from './fs/watcher'
 import { VaultIndex } from './fs/vaultIndex'
 import { vaultRel } from './fs/vaultRel'
-import { adoptLegacyCloudState, currentCloudAccountId, readConfig, updateConfig, writeConfig, type AmadeusConfig } from './settings'
+import { adoptLegacyCloudState, currentCloudAccountId, looseConfigReadFailed, quarantineCorruptConfig, readConfig, readSyncOwnershipV2, readVaultMenuRegistry, parseOnlineVaultRef, readActiveVault, selectLegacyMirror, updateConfig, updateLocalVaultConfig, withVaultRegistry, writeConfig, type AmadeusConfig } from './settings'
+import type { createOnlineLandingHost } from './onlineLanding'
+import { registerVaultCreateIpc } from './vaultCreate'
+import { ACTIVE_VAULT_IPC } from './activeVaultKeys'
 import { defaultWorkspaceDir, forsionHomeDir, isDevMode, tanguDataDir } from '../forsionHome'
 import { getProduct } from '../productsRegistry'
 import { externalCreations } from '../productTrust'
 import { effectivePluginId } from '../../shared/products'
+import { supersededPluginDirs } from '../supersededPlugins'
+import { MARKET_INSTALL_DIR } from '../../shared/pluginAliases'
 import { isDevLoaded, readDevLoads } from '../devLoadStore'
 import { builtinPluginIds, bundleOff, bundleRestartPending, lockedPluginIds } from '../builtinPlugins'
 import { logActivity, logNoteEdit } from '../activityLog'
 import { loadTanguCreds } from '../forsionAuth'
 import { fetchLinkMeta, searchImages } from './linkMeta'
 import { cloudVaultDir, isManagedCloudVault, migrateCloudMirrorDir } from './cloudPaths'
-import { forgetPatch, normalizeLocal, samePath, switchPatch, syncVaultRoot, vaultDirName, vaultList } from './vaultList'
-import type { AmadeusSyncFactory } from './cloudSeam'
+import { forgetPatch, normalizeLocal, samePath, switchPatch, syncVaultRoot, vaultDirName, vaultList, type VaultFields } from './vaultList'
+import { cloudSyncLifecycle, type AmadeusSyncFactory } from './cloudSeam'
 import { readPluginIconDataUrl } from '../pluginIcon'
 import { mt } from '../mainI18n'
 import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
+import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
+import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
+import { createPluginStorageHost } from './pluginStorage'
+import { currentOnlineRoot } from './activeVault'
+import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
+import { writePrivateJson } from '../configWrite'
+import { networkOf } from '@amadeus-shared/pluginSource'
 import '../mainMessages' // P1-K5:main.dialog.openVault 在这里登记(main.ts 也 import,重复登记同值无害)
 
 const runFile = promisify(execFile)
@@ -163,7 +177,10 @@ const offTangu = ctx.tangu?.subscribe(() => { /* 重画你的 UI */ })
 return () => { offTangu?.() }
 `
 
-export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null): {
+/** quitHeld:这一次 before-quit 正被同步门禁拦着问用户(main.ts 递 syncGateChain 在不在)。旧引擎的退出钩子那次不停同步,
+ *  放行时才停;「取消退出」= 旧引擎一直在跑(syncQuitGate.onQuitProceeding)。缺省恒假 = 和原来的 app.once 一样。 */
+export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory: AmadeusSyncFactory | null = null, quitHeld: () => boolean = () => false, getSettingsWindow: () => BrowserWindow | null = () => null,
+  landingHost?: Pick<ReturnType<typeof createOnlineLandingHost>, 'commitGuard' | 'committed' | 'localMounted' | 'blocksLocalWrite' | 'waitForLocalMount'>): {
   getVaultRoot: () => string | null
   resolveSharedAsset: (vaultRel: string) => string | null
   restartSync: () => Promise<void>
@@ -171,6 +188,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   readExternalPlugins: () => Promise<ExternalPluginSource[]>
   devPluginRoots: () => Promise<Array<{ id: string; dir: string }>>
   vaultFace: VaultFace
+  drainLocalWrites(): Promise<void>
 } {
   const vault = new VaultManager({
     openDirectory: async () => {
@@ -224,25 +242,40 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // A detached renderer may still hold a document from a previous cloud root.
   // Its late relative-path IPC must fail instead of targeting the new root.
   const rendererRoots = new Map<number, string | null>()
-  const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault])
+  const BINDS_ROOT = new Set<string>([IPC.restoreVault, IPC.openVault, IPC.switchVault, IPC.createVault, IPC.switchLegacyMirror])
   const remoteRoots = new Map<string, string | null>()
   const pendingVaultWrites = new Set<Promise<unknown>>()
+  const drainLocalWrites = async () => {
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+  }
   const writesVault = (channel: string): boolean => !!VAULT_WRITE_EVENTS[channel] ||
     channel === IPC.reconcilePage || channel === IPC.patchMark
   const vaultHandlers = new Map<string, (e: unknown, ...args: any[]) => unknown>()
   const isPagePath = (rel: string): boolean => vault.isPagePath(rel)
-  const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown): void => {
-    vaultHandlers.set(channel, fn)
+  const handle = (channel: string, fn: (e: unknown, ...args: any[]) => unknown, desktopOnly = false): void => {
+    if (!desktopOnly) vaultHandlers.set(channel, fn)
     ipcMain.handle(channel, async (e, ...a) => {
       const mayBind = BINDS_ROOT.has(channel)
       if (!mayBind && rendererRoots.has(e.sender.id) && rendererRoots.get(e.sender.id) !== vault.getRoot()) {
         throw new Error('The active vault changed; reload the current account before editing')
       }
+      if (writesVault(channel) && landingHost?.blocksLocalWrite(vault.getRoot(), e.sender)) throw new Error('vault-scope-changed')
       const operation = Promise.resolve(fn(e, ...a))
       if (writesVault(channel)) pendingVaultWrites.add(operation)
       try {
-        const r = await operation
-        if (mayBind && r) rendererRoots.set(e.sender.id, (r as { root: string }).root)
+        let r = await operation
+        if (channel === IPC.restoreVault) {
+          let waiting: Promise<void> | undefined
+          while (r && (waiting = landingHost?.waitForLocalMount(e, (r as { root: string }).root))) {
+            await waiting
+            r = await fn(e, ...a)
+          }
+        }
+        if (mayBind && r) {
+          const mountedRoot = (r as { root: string }).root
+          rendererRoots.set(e.sender.id, mountedRoot)
+          landingHost?.localMounted(e, mountedRoot)
+        }
         const ev = casRejected(channel, r) ? undefined : VAULT_WRITE_EVENTS[channel]?.(a, isPagePath) // 被拒的 CAS 没写,不叫人回灌
         if (ev) {
           emitRemote(ev[0], ev[1], 'host')
@@ -286,11 +319,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     },
   )
 
+  // registerVaultHandlers 统一捕获并记录 lastPage 写失败;已提交的笔记操作仍然成功。
   const rememberPage = (pagePath: string): Promise<void> => writeConfig({ lastPage: vaultRel(pagePath) })
   const defaultVaultRoot = (): string => path.join(defaultWorkspaceDir(), 'Amadeus')
 
   /** 切到某个根:统一收口(setRoot + watcher + index + 返回渲染端所需载荷)。 */
-  const activateRoot = async (root: string, keepLastPage: boolean): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string }> => {
+  const activateRoot = async (root: string, keepLastPage: boolean): Promise<{ root: string; pages: string[]; folders: string[]; lastPage?: string; strictExistingWrites: true }> => {
     vault.setRoot(root)
     watcher.start(root)
     // 只有默认库是我们种过的;失败不挡开库,下次再试
@@ -304,6 +338,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       root,
       pages,
       folders,
+      strictExistingWrites: true,
       lastPage: keepLastPage && lastPage && pages.includes(lastPage) ? lastPage : undefined,
     }
   }
@@ -313,7 +348,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   const ensureDefaultVault = async (): Promise<{ root: string; pages: string[]; folders: string[] }> => {
     const root = defaultVaultRoot()
     await fs.mkdir(root, { recursive: true })
-    await writeConfig({ lastVault: root, localVault: root, lastPage: undefined })
+    // restoreVault / Extend switchSide 的 IPC 接收 reject:配置没存上就不切根。回落不清在线库。
+    await writeConfig({ lastVault: root, localVault: root, lastPage: undefined }, undefined, { keepActiveVault: true })
     return activateRoot(root, false)
   }
 
@@ -321,23 +357,59 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   /** 本地侧换库:校验 → 记清单、钉同步库(vaultList.ts)→ 等在途写落盘 → 换根。
    *  ⚠️ 等写的循环退出到 activateRoot 里的 setRoot 之间不许有 await:否则旧窗口的写能在空档里通过根校验,
    *  读的是旧库、落盘时根已换成新库(Codex 评审 P0)。setRoot 之后旧窗口的写一律被 handle() 的根校验拒掉。 */
-  const switchLocalVault = async (root: string): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
+  const switchLocalVault = async (root: string, landing?: { ref: OnlineVaultRef; guard(): Promise<(() => boolean) | null>; committed(): void }): Promise<Awaited<ReturnType<typeof activateRoot>>> => {
     if (isManagedCloudVault(root)) throw new Error('cloud-vault-forbidden')
     if (!(await fs.stat(root).then((s) => s.isDirectory(), () => false))) throw new Error('vault-missing')
-    await updateConfig((cfg) => { Object.assign(cfg, switchPatch(normalizeLocal(cfg, isManagedCloudVault), root)) })
+    // 切本机库 = 不再恢复在线库:和 switchPatch 同一次落盘清掉 activeVault(H3 定稿第 2 节)
+    const physicalRoot = await fs.realpath(root)
+    const canCommit = await landing?.guard()
+    if (landing && !canCommit) throw new Error('vault-scope-changed')
+    const leftOnline = await updateLocalVaultConfig((cfg) => {
+      if (landing && !vaultList(normalizeLocal(cfg, isManagedCloudVault)).some((v) => samePath(v.root, root))) throw new Error('vault-not-listed')
+      Object.assign(cfg, switchPatch(normalizeLocal(cfg, isManagedCloudVault), root))
+    }, undefined, landing && canCommit ? { ref: landing.ref, canCommit } : undefined)
+    if (leftOnline) landing?.committed()
+    adoptVaultCreation(physicalRoot)
     while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
-    return activateRoot(root, true) // 同步跑到 vault.setRoot
+    // 换完根再广播:别的窗口收到就 restoreVault(true),拿到的得是新根
+    try { return await activateRoot(root, true) } finally { if (leftOnline) notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null }) } // 同步跑到 vault.setRoot
   }
+
+  handle(IPC.switchLegacyMirror, async () => {
+    const account = currentCloudAccountId()
+    if (!account) throw new Error('legacy-mirror-unavailable')
+    const root = cloudVaultDir(account)
+    await selectLegacyMirror(account, root, isManagedCloudVault)
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+    if (currentCloudAccountId() !== account) throw new Error('account_changed')
+    try { return await activateRoot(root, false) }
+    finally { notifyWindows(ACTIVE_VAULT_IPC.changed, { ref: null, legacyMirrorRoot: root }) }
+  }, true)
 
   handle(IPC.openVault, async () => {
     const root = await vault.openDialog()
     return root ? switchLocalVault(root) : null
   })
 
-  handle(IPC.switchVault, async (_e, root: unknown) => {
+  handle(IPC.switchVault, async (e, root: unknown, rawLanding?: {
+    id?: unknown; ref?: unknown; binding?: { id?: unknown; root?: unknown; generation?: unknown }; round?: unknown,
+  }) => {
     const listed = vaultList(await localConfig()).find((v) => typeof root === 'string' && samePath(v.root, root))
     if (!listed) throw new Error('vault-not-listed')
-    return switchLocalVault(listed.root)
+    const event = e as Electron.IpcMainInvokeEvent
+    if (e && landingHost?.waitForLocalMount(event, listed.root)) throw new Error('vault-scope-changed')
+    if (rawLanding === undefined) return switchLocalVault(listed.root)
+    const ref = parseOnlineVaultRef(rawLanding?.ref)
+    const binding = rawLanding?.binding
+    const id = rawLanding?.id
+    const round = parseOnlineLandingRound(rawLanding?.round)
+    if (!e || !ref || !landingHost || !round || typeof id !== 'string' || typeof binding?.id !== 'string' ||
+      binding.root !== listed.root || typeof binding.generation !== 'number' || !Number.isSafeInteger(binding.generation)) {
+      throw new Error('vault-scope-changed')
+    }
+    const proof = { id: binding.id, root: binding.root, generation: binding.generation }
+    const guard = () => landingHost.commitGuard(event, { id, ref, binding: proof, round })
+    return switchLocalVault(listed.root, { ref, guard, committed: () => landingHost.committed(id) })
   })
 
   // 新建 = <工作区>/Vaults/<名>;同名文件夹已在就报错,不悄悄并进别人的文件夹。
@@ -345,15 +417,24 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     const dir = vaultDirName(name)
     if (!dir) throw new Error('invalid-name')
     const parent = path.join(defaultWorkspaceDir(), 'Vaults')
+    await withVaultRegistry(async () => {})
     await fs.mkdir(parent, { recursive: true })
     const root = path.join(parent, dir)
     await fs.mkdir(root)
     return switchLocalVault(root)
   })
 
+  const adoptVaultCreation = registerVaultCreateIpc(ipcMain, getWindow, getSettingsWindow, async (root) => {
+    while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites])
+    if (samePath(vault.getRoot() ?? undefined, root)) {
+      watcher.stop()
+      vault.setRoot(null)
+    }
+  })
+
   // 清单 / 移出 / 显示不绑根:别的窗口还停在旧库时也要能看菜单。
-  ipcMain.handle(IPC.listVaults, async () => {
-    const cfg = await localConfig()
+  const listVaultRows = async (fields: VaultFields) => {
+    const cfg = normalizeLocal(fields, isManagedCloudVault)
     const pinned = syncVaultRoot(cfg)
     const owned = contentSyncOwned(currentCloudAccountId())
     const home = app.getPath('home')
@@ -366,15 +447,28 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       pinned: samePath(v.root, pinned),
       exists: await fs.stat(v.root).then((s) => s.isDirectory(), () => false),
     })))
+  }
+  ipcMain.handle(IPC.listVaults, async () => listVaultRows(await withVaultRegistry(async (stored) => stored)))
+  ipcMain.handle(IPC.listVaultsForMenu, async () => {
+    const { config, degraded } = await readVaultMenuRegistry()
+    return { rows: await listVaultRows(config), degraded }
   })
   ipcMain.handle(IPC.forgetVault, async (_e, root: unknown) => {
+    if (typeof root !== 'string') return false
     let ok = false
-    if (typeof root === 'string') await updateConfig((cfg) => {
-      const patch = forgetPatch(normalizeLocal(cfg, isManagedCloudVault), root)
-      if (!patch) return false
-      Object.assign(cfg, patch)
-      ok = true
-    })
+    try {
+      const physicalRoot = await fs.realpath(root).catch(() => path.resolve(root))
+      await withVaultRegistry(async (cfg, save) => {
+        const patch = forgetPatch(normalizeLocal(cfg, isManagedCloudVault), root)
+        if (!patch) return
+        await save(patch.vaults)
+        adoptVaultCreation(physicalRoot)
+        ok = true
+      })
+    } catch {
+      console.warn('[amadeus] could not save the vault list')
+      return false
+    }
     return ok
   })
   ipcMain.handle(IPC.revealVault, async (_e, root: unknown) => {
@@ -382,22 +476,41 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     if (listed) shell.showItemInFolder(listed.root)
   })
 
+  let bootRestoreDone = false // 只有启动那一下(第一次真去读配置的 restoreVault)才会把内容坏了的配置挪到一边
   handle(IPC.restoreVault, async (_e, reuseActive?: boolean) => {
     // A new View window shares the mounted vault. Do not switch the global root or restart its watcher.
     const root = reuseActive === true ? vault.getRoot() : null
-    if (root) {
+    const account = currentCloudAccountId()
+    if (root && (!isManagedCloudVault(root) || (account && root === cloudVaultDir(account)))) {
       const [pages, folders] = await Promise.all([vault.listPages(), vault.listFolders()])
-      return { root, pages, folders }
+      return { root, pages, folders, strictExistingWrites: true }
     }
+    const atBoot = !bootRestoreDone
+    bootRestoreDone = true
     let { lastVault } = await readConfig()
-    if (!lastVault) return ensureDefaultVault() // 首启:自带默认工作区(不再落欢迎页)
+    if (!lastVault && looseConfigReadFailed()) ({ lastVault } = await readConfig()) // 配置读失败过:再读一次盘
+    if (!lastVault && looseConfigReadFailed() && atBoot) {
+      // 启动时内容确定坏了(零字节 / 解析不了 / 不是对象):原样挪到一边、从空配置起;I/O 读不了的不挪,照旧拒绝
+      const moved = await quarantineCorruptConfig()
+      if (moved) console.warn(`[amadeus] config at startup was unreadable content; moved aside as ${moved}, starting from an empty config`)
+      ;({ lastVault } = await readConfig())
+    }
+    if (!lastVault) {
+      // 读不出 ≠ 首启:不拿默认库盖掉用户选过的库(写会重读,读得到就以真底稿为底写默认库)
+      if (looseConfigReadFailed()) throw new Error('amadeus-config-unreadable')
+      // An explicit online selection can have no parked local root after a successful stop.
+      // Keep that state across startup and offline fallback.
+      if (Array.isArray((await readConfig()).vaults) && await readActiveVault()) return null
+      return ensureDefaultVault() // 首启:自带默认工作区(不再落欢迎页)
+    }
     // A saved cloud root may belong to a previous account (or the old unowned
     // mirror). Never mount it for a different account, including signed-out boot.
     if (isManagedCloudVault(lastVault) && (!cloud || !currentCloudAccountId() || lastVault !== cloudVaultDir())) {
       const cfg = await readConfig()
       if (!cfg.localVault || isManagedCloudVault(cfg.localVault)) return ensureDefaultVault()
       lastVault = cfg.localVault
-      await writeConfig({ lastVault, lastPage: undefined })
+      // restoreVault 的 IPC 将失败传给渲染层;先确认写成功再切根。回落不清在线库。
+      await writeConfig({ lastVault, lastPage: undefined }, undefined, { keepActiveVault: true })
     }
     try {
       const stat = await fs.stat(lastVault)
@@ -547,6 +660,16 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return [...exts]
   }
 
+  let registeredPluginExts: string[] = []
+  const refreshPluginExts = (): void => {
+    const extensions = collectPluginExts().sort()
+    vault.setPluginFileExtensions(extensions)
+    if (extensions.join('\n') === registeredPluginExts.join('\n')) return
+    registeredPluginExts = extensions
+    notifyWindows(IPC.pluginFileExtensionsChanged, extensions)
+  }
+  ipcMain.handle(IPC.pluginFileExtensions, () => registeredPluginExts)
+
   // 捆绑包(bundle)内嵌内容清点:标志文件识别,manifest 无新增字段。引擎插件取 tangu-plugin.json 的真 id
   // (目录名可与 id 不同;启停级联/引擎列表去重都按 id 对齐),其余三类取目录名 slug。
   const collectBundleInfo = async (pdir: string): Promise<PluginBundleInfo | undefined> => {
@@ -695,6 +818,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       id?: unknown; name?: unknown; nameEn?: unknown; version?: unknown; description?: unknown; descriptionEn?: unknown
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
+      network?: unknown; internalsVerified?: unknown
     }
     for (const product of products) {
       const pdir = product.root
@@ -761,11 +885,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         capabilities: Array.isArray(m?.capabilities)
           ? PLUGIN_CAPABILITIES.filter((c) => (m.capabilities as unknown[]).includes(c))
           : undefined,
+        internalsVerified: sanitizeInternalsVerified(m?.internalsVerified),
         readme,
         changelog,
         onboarding: sanitizeOnboarding(m?.onboarding),
         guide: sanitizeGuide(m?.guide),
         storeSources: declaredSourcesOf(id, m?.storeSources).length ? declaredSourcesOf(id, m?.storeSources) : undefined,
+        network: networkOf(m?.network),
         widgets,
         events: sanitizeEvents(m?.events),
         // fileExtensions 刻意不透出:声明了就已经 blocked,再把它传下去只会让下游误以为这套后缀受保护。
@@ -781,6 +907,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     return out
   }
+
+  /** ctx.net 的白名单从哪个目录读 = 装载器最近一次(桌面 IPC 那条,带开发态来源)实际选中、且没拒载的那一份:
+   *  插件 id → 目录。渲染层每次重载插件都会经 listPlugins 重算它;agent 自建 Space 不在其中(没有「用户点安装」这一步授权)。 */
+  let netSourceDirs: Map<string, string> | null = null
 
   /** 外置插件全量读取(manifest 门禁 + bundle 收集 + 代码/文档)。IPC listPlugins 与
    *  unitHost 的 /__unit/plugins 自服面共用 —— 设备互联把同一份插件面分发给远端渲染器。
@@ -798,8 +928,27 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     } catch {
       // 全局插件目录还不存在(一个插件都没装):开发态来源照样要发出去,不能在这里整条返回。
     }
+    // 同一个包的普通目录 + 商店安装:只列商店那份(引擎扫捆绑包、readSpacesList、手机同一条规则)。
+    const replaced = await supersededPluginDirs(globalPluginsDir(), entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name))
+    // 反过来:商店目录 → 它取代的旧普通目录(设置页的注记 / 「旧的本地安装」一节)。同一个包有两份普通目录时取排在前面的那份,
+    // 清掉它下一份才露出来 —— 和按 id 卸载找目录的顺序一致。
+    const supersededBy = new Map<string, string>()
+    for (const [plain, store] of [...replaced].sort(([a], [b]) => a.localeCompare(b))) if (!supersededBy.has(store)) supersededBy.set(store, plain)
+    const supersededInfo = async (store: string): Promise<SupersededInstall | undefined> => {
+      const plain = supersededBy.get(store)
+      if (!plain) return undefined
+      try {
+        const om = JSON.parse(await fs.readFile(path.join(globalPluginsDir(), plain, 'manifest.json'), 'utf8')) as { id?: unknown; version?: unknown; name?: unknown; nameEn?: unknown }
+        const oid = pluginIdOf(plain, om.id)
+        if (!oid) return undefined
+        const text = (v: unknown, n: number): string | undefined => (typeof v === 'string' && v.trim() ? v.trim().slice(0, n) : undefined)
+        return { id: oid, dir: plain, version: text(om.version, 40) ?? '0.0.0', name: text(om.name, 120) ?? oid, ...(text(om.nameEn, 120) ? { nameEn: text(om.nameEn, 120) } : {}) }
+      } catch {
+        return undefined // 判得出取代就说明读得到 id;这里再读失败只是不给注记
+      }
+    }
     for (const e of entries) {
-      if (!e.isDirectory() || e.name.startsWith('.')) continue
+      if (!e.isDirectory() || e.name.startsWith('.') || replaced.has(e.name)) continue
       const pdir = path.join(globalPluginsDir(), e.name)
       try {
         const m = JSON.parse(await fs.readFile(path.join(pdir, 'manifest.json'), 'utf8')) as InstalledPluginManifest & {
@@ -813,7 +962,9 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         }
         // 开发副本正顶着这个 id:告诉渲染层「你遮住了一份安装版」(Studio 要显示,卸载也要据此拒绝),
         // 必须赶在下面那句 seen 去重之前 —— 开发态 id 已经在 seen 里了,晚一行就永远标不上。
-        const shadowed = devById.get(id)
+        // 商店安装按 market-<UUID> 跑、包 id 记在 manifest 里:开发副本的 id 等于这个包 id 也算遮住它(插件作者开发自己已上架的插件),
+        // 否则两份同跑、随包 Space 同 id 先到先得 —— 和本地包 + 商店版并存是同一个病。
+        const shadowed = devById.get(id) ?? (MARKET_INSTALL_DIR.test(e.name) && typeof m.id === 'string' ? devById.get(m.id) : undefined)
         if (shadowed) { shadowed.shadowsInstalled = true; continue }
         if (seen.has(id)) continue
         // 门禁:apiVersion 不匹配 / 应用太旧 → 列出但不可加载(blocked 徽章),code 不读不发。
@@ -852,6 +1003,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           blocked: blocked ?? undefined,
           bundle,
           preinstalled: builtinPluginIds().has(id) || undefined, // 随 App 播种的捆绑包(electron/builtinPlugins.ts)
+          supersedes: await supersededInfo(e.name),
           // 其中带主进程半身的(Forsion Extend):开关管的是下次开机装不装那一半(桌面配置 disabledBundles),拨了要重启
           ...(lockedPluginIds().has(id) ? { locked: true, bundleOff: bundleOff(id), restartPending: bundleRestartPending(id) } : {}),
         })
@@ -861,15 +1013,25 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
     // 主进程 listPages 排除的扩展名 → 用独立的 manifest 预扫(不依赖各插件 main.js 是否可读,Codex #3),
     // 而非从 out 派生。按 manifest 声明豁免(与启用态无关):禁用/坏掉的插件也不能让其文件掉回笔记被 compiler 改写=毁档。
-    vault.setPluginFileExtensions(collectPluginExts())
+    refreshPluginExts()
+    if (opts.dev) {
+      netSourceDirs = new Map(out.flatMap((s): Array<[string, string]> => (s.blocked ? []
+        : s.dev ? (s.devRoot ? [[s.id, s.devRoot]] : [])
+          : s.dir ? [[s.id, path.join(globalPluginsDir(), s.dir)]] : [])))
+    }
     if (opts.agents) out.push(...(await readAgentSpacePlugins(seen))) // 主根之后:同 id 主根先赢
     return out
   }
   handle(IPC.listPlugins, () => readExternalPlugins({ agents: true, dev: true }))
 
-  handle(IPC.openPluginsFolder, async () => {
+  handle(IPC.openPluginsFolder, async (_e, sub?: unknown) => {
     const dir = globalPluginsDir()
     await fs.mkdir(dir, { recursive: true })
+    // 指名一个插件目录(设置页「旧的本地安装」的「在访达中显示」):只认插件根下一层的真目录,别的一律退回打开根目录
+    if (typeof sub === 'string' && sub && !sub.startsWith('.') && path.basename(sub) === sub && (await fs.lstat(path.join(dir, sub)).catch(() => null))?.isDirectory()) {
+      shell.showItemInFolder(path.join(dir, sub))
+      return
+    }
     await shell.openPath(dir)
   })
 
@@ -896,25 +1058,72 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       ? path.join(forsionHomeDir(), 'plugins-data', `${id}.json`)
       : null
 
+  // 读失败 ≠ 没写过(用户 10-28 定的规矩):只有文件不存在才回 null,其余读错误照实抛给渲染层
+  // (渲染层 pluginLocalData.ts 统一判:读错误 / 不是合法 JSON → ctx.loadData reject,不再当空)。
+  // 读不出来的那份记在 unreadablePluginData 里:插件拿到读失败后若自己决定按默认值继续、再 saveData,
+  // 写之前先把原件另存成 <id>.json.unreadable-<时间>,原件在旁边留着;连原件都拷不出来就拒绝这次写。
+  // 记号只在「另存过原件的那次写」之后才清:别的窗口 / 设备页之后读成功了也不清 —— 拿到读失败的那个插件
+  // 手里仍是默认值,它下一次写照样要先另存(最多多出一份备份)。
+  const unreadablePluginData = new Set<string>()
+  // 同一个文件的写排队:两次写挤在同一毫秒时临时文件 / 备份名会撞,后一次要么写坏前一次的临时文件、要么被拒
+  const pluginDataWrites = new Map<string, Promise<void>>()
+  let pluginDataSeq = 0
   handle(IPC.pluginDataRead, async (_e, id: string): Promise<string | null> => {
     const f = pluginDataFile(id)
     if (!f) return null
+    let text: string
     try {
-      return await fs.readFile(f, 'utf8')
-    } catch {
-      return null // 没写过 = null,与「读失败」同一出口:插件侧只需一条 `?? 默认值`
+      text = await fs.readFile(f, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') { unreadablePluginData.delete(f); return null }
+      unreadablePluginData.add(f)
+      throw e
     }
+    // 不是合法 JSON(零字节、写到一半、被手改坏):原文照回,由渲染层判成读失败;这里只记下来,写之前先另存原件
+    try { JSON.parse(text) } catch { unreadablePluginData.add(f) }
+    return text
   })
 
-  handle(IPC.pluginDataWrite, async (_e, id: string, text: string): Promise<void> => {
+  // opts.backup(渲染层同步拉云端那份、盖「读失败后插件按默认值存下的」本机数据时要):写之前把现有那份另存成
+  // <id>.json.replaced-<时间>,读失败之后用户在默认值上做的修改不随这次覆盖消失;拷不出来同样拒写。
+  handle(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {
     const f = pluginDataFile(id)
     if (!f) throw new Error('非法插件 id')
-    await fs.mkdir(path.dirname(f), { recursive: true })
-    // 原子写:直接覆盖会在崩溃/断电时留下半截 JSON,而这里存的是用户手写的片段库。
-    const tmp = `${f}.tmp-${process.pid}-${Date.now()}`
-    await fs.writeFile(tmp, String(text ?? ''), 'utf8')
-    await fs.rename(tmp, f)
+    const backupFirst = opts?.backup === true
+    const run = async (): Promise<void> => {
+      await fs.mkdir(path.dirname(f), { recursive: true })
+      const n = ++pluginDataSeq
+      const keep = unreadablePluginData.has(f) ? 'unreadable' : backupFirst ? 'replaced' : null
+      if (keep) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+        try {
+          await fs.copyFile(f, `${f}.${keep}-${stamp}-${n}`, fsConstants.COPYFILE_EXCL)
+        } catch (e) {
+          // 原件已经不在了:没有可留的,照常写。其余(仍读不出来……)不写,原件不能被这次写盖掉。
+          if ((e as NodeJS.ErrnoException)?.code !== 'ENOENT') throw new Error(`Saved data of plugin "${id}" could not be read or backed up; not overwriting it`)
+        }
+        unreadablePluginData.delete(f)
+      }
+      // 原子写:直接覆盖会在崩溃/断电时留下半截 JSON,而这里存的是用户手写的片段库。
+      const tmp = `${f}.tmp-${process.pid}-${Date.now()}-${n}`
+      await fs.writeFile(tmp, String(text ?? ''), 'utf8')
+      await fs.rename(tmp, f)
+    }
+    const next = (pluginDataWrites.get(f) ?? Promise.resolve()).then(run, run)
+    pluginDataWrites.set(f, next)
+    try { await next } finally { if (pluginDataWrites.get(f) === next) pluginDataWrites.delete(f) }
   })
+
+  // ── 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/,与同 ID 引擎插件的 paths.dataDir 同一个。
+  // 智库外,不需要打开的库;库那一层(vaults/<库标识>/)按当前库核。实现与纪律见 ./pluginStorage.ts。
+  const pluginStorage = createPluginStorageHost({
+    base: () => path.join(tanguDataDir(), 'plugin-data'),
+    vaultRoot: () => vault.getRoot(),
+    openFolder: (abs) => shell.openPath(abs),
+    // 在线库:只认主窗转发壳实际换好以后报的那个(amadeus:online-opened),不看盘上的 activeVault(回落时它还在)
+    onlineRoot: currentOnlineRoot,
+  })
+  handle(IPC.pluginStorage, (_e, req: PluginStorageRequest) => pluginStorage.handle(req))
 
   handle(IPC.revealInFileManager, async (_e, targetPath: string) => {
     // Clamp to the vault, then select the item in the OS file manager. showItemInFolder
@@ -933,7 +1142,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 卸载 Forsion 插件:按 manifest id 定位目录(id 可与目录名不同;与 listPlugins 同一 pluginIdOf 门禁)整删。
   // 只动 ~/.forsion/plugins;内嵌 agent 已播种进引擎的按「播种一次」语义保留(活体),
   // 内嵌引擎插件需重启引擎后消失(调用方负责提示/重启)。
-  handle(IPC.uninstallPlugin, async (_e, id: string, opts?: { keepSettings?: boolean; vaultFolder?: string; prefs?: Record<string, string>; engineTrash?: string[] }) => {
+  handle(IPC.uninstallPlugin, async (_e, id: string, opts?: { keepSettings?: boolean; vaultFolder?: string; prefs?: Record<string, string>; engineTrash?: string[]; withSuperseded?: boolean; dir?: string }) => {
     if (typeof id !== 'string' || !SAFE_PLUGIN_ID.test(id)) throw new Error('invalid-plugin-id') // 原因码,渲染层 ipcErrorText 译
     // ⚠️开发副本正遮蔽同 id 的安装版时必须拒绝:这里只扫全局目录,删掉的是**安装版**,而跑着的是开发副本 ——
     // 用户看到「已卸载」,插件却还在;等哪天撤下开发副本,它才凭空消失(且没有任何提示)。先撤开发副本再卸载。
@@ -947,8 +1156,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     try {
       entries = await fs.readdir(root, { withFileTypes: true })
     } catch { /* 目录不存在 → 下面按未找到报错 */ }
+    // dir:调用方指名哪一个目录(清理旧副本:同一个 id 可能有两份普通目录,界面上显示的是哪份就清哪份)。
+    // 只是在同 id 的目录里挑一个 —— 生效 id 对不上照样找不到,渲染层借它挪不动别的插件。
+    const wantDir = typeof opts?.dir === 'string' && opts.dir ? opts.dir : null
     for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue
+      if (wantDir && e.name !== wantDir) continue
       let manifestId: unknown
       try {
         manifestId = (JSON.parse(await fs.readFile(path.join(root, e.name, 'manifest.json'), 'utf8')) as { id?: string }).id
@@ -956,21 +1169,53 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       if (pluginIdOf(e.name, manifestId) === id) { target = path.join(root, e.name); break }
     }
     if (!target) throw new Error('plugin-not-found')
-    // 墓碑:声明过的扩展名永久保留豁免(库里数据文件还在,掉回笔记=毁档),再删目录。
-    try {
-      const m = JSON.parse(await fs.readFile(path.join(target, 'manifest.json'), 'utf8')) as { fileExtensions?: unknown }
-      const claimed = Array.isArray(m.fileExtensions)
-        ? m.fileExtensions.filter(isSafePluginExt).map((x) => x.trim().toLowerCase())
-        : []
-      if (claimed.length) {
-        const merged = [...new Set([...readExtTombstones(), ...claimed])].sort()
-        await fs.writeFile(extTombstonesFile(), JSON.stringify(merged, null, 2), 'utf8')
+    // 被这份商店安装取代的旧普通目录(只在 withSuperseded 时):主进程按 supersededPlainInstalls 自己判,不收渲染层递来的目录名。
+    // 不一起挪走的话,卸掉商店版后它不再被取代,下一次列插件就重新运行(方案页 A ③ 实拍过)。
+    const superseded: Array<{ dir: string; id: string }> = []
+    if (opts?.withSuperseded === true) {
+      const names = entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name)
+      for (const [plain, store] of await supersededPluginDirs(root, names)) {
+        if (store !== path.basename(target)) continue
+        const pid = pluginIdOf(plain, await fs.readFile(path.join(root, plain, 'manifest.json'), 'utf8').then((x) => (JSON.parse(x) as { id?: unknown } | null)?.id, () => undefined))
+        if (pid) superseded.push({ dir: plain, id: pid })
       }
-    } catch { /* manifest 坏/缺 → 无可声明 */ }
+    }
+    // 墓碑:声明过的扩展名永久保留豁免(库里数据文件还在,掉回笔记=毁档),再删目录。旧副本声明的一样记。
+    for (const dir of [target, ...superseded.map((x) => path.join(root, x.dir))]) {
+      try {
+        const m = JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8')) as { fileExtensions?: unknown }
+        const claimed = Array.isArray(m.fileExtensions)
+          ? m.fileExtensions.filter(isSafePluginExt).map((x) => x.trim().toLowerCase())
+          : []
+        if (claimed.length) {
+          const merged = [...new Set([...readExtTombstones(), ...claimed])].sort()
+          await fs.writeFile(extTombstonesFile(), JSON.stringify(merged, null, 2), 'utf8')
+        }
+      } catch { /* manifest 坏/缺 → 无可声明 */ }
+    }
     // 进回收站(10-28 手动卸载规范,electron/trashWriter):插件文件 + 设置(勾了「保留设置」就不挪)+ 勾了才挪的库里工作文件夹,
     // 一条恢复。工作文件夹由渲染层按 ctx.app.workFolder() 同口径算出(相对库根),这里只认库里、不是库根的真目录。
     const paths: Array<{ path: string; role: string }> = [{ path: target, role: 'files' }]
     if (!opts?.keepSettings) paths.push({ path: path.join(forsionHomeDir(), 'plugins-data', `${id}.json`), role: 'settings' })
+    // 插件数据文件夹跟着「设置」走(勾了保留就都留着)。带引擎那半、引擎插件同 ID 的,前面引擎自己的卸载已经挪过它
+    // (renderer 先调引擎 takePluginData)—— 这里只挪还在的,别同一路径挪两遍(第二遍 ENOENT 会让整次卸载回滚)。
+    const storageDir = (pid: string): string => path.join(tanguDataDir(), 'plugin-data', pid)
+    const pushStorage = async (pid: string): Promise<void> => {
+      const dir = storageDir(pid)
+      if (paths.some((p) => p.path === dir)) return
+      // 只有「确实没有」才跳过;读不出来(EACCES 等)照抛,别悄悄把数据留下又告诉用户删了
+      const st = await fs.lstat(dir).catch((e: NodeJS.ErrnoException) => { if (e?.code === 'ENOENT') return null; throw e })
+      if (st?.isDirectory()) paths.push({ path: dir, role: 'settings' })
+    }
+    if (!opts?.keepSettings) await pushStorage(id)
+    // 旧副本:文件(role superseded,恢复时同 files 一样查「原处是否又装了」)+ 它自己的设置(跟着 keepSettings)
+    for (const x of superseded) {
+      paths.push({ path: path.join(root, x.dir), role: 'superseded' })
+      // 两份普通目录可能同一个 id:设置文件只记一次(同一路径挪两遍,第二遍 ENOENT 会让整次卸载回滚)
+      const settings = path.join(forsionHomeDir(), 'plugins-data', `${x.id}.json`)
+      if (!opts?.keepSettings && x.id !== id && !paths.some((p) => p.path === settings)) paths.push({ path: settings, role: 'settings' })
+      if (!opts?.keepSettings && x.id !== id) await pushStorage(x.id)
+    }
     const vaultRoot = vault.getRoot()
     const rel = typeof opts?.vaultFolder === 'string' ? opts.vaultFolder.replace(/^\/+|\/+$/g, '') : ''
     if (vaultRoot && rel && !rel.split('/').some((seg) => !seg || seg === '.' || seg === '..')) {
@@ -986,15 +1231,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     try { name = String((JSON.parse(await fs.readFile(path.join(target, 'manifest.json'), 'utf8')) as { name?: unknown }).name || id) } catch { /* 用 id */ }
     // engineTrash:内嵌引擎插件的设置在引擎那边的回收站条目,恢复时渲染层连带放回
     const engineTrash = Array.isArray(opts?.engineTrash) ? opts.engineTrash.filter((x): x is string => typeof x === 'string').slice(0, 50) : []
-    const entry = await moveToDesktopTrash({ ref: id, name, paths, extra: { pluginId: id, dirName: path.basename(target), ...(prefs && Object.keys(prefs).length ? { prefs } : {}), ...(engineTrash.length ? { engineTrash } : {}) } })
-    vault.setPluginFileExtensions(collectPluginExts()) // 重算(含墓碑):保护不随卸载失效
-    return { ...(entry ? { trashId: entry.id } : {}), dirName: path.basename(target) }
+    const entry = await moveToDesktopTrash({ ref: id, name, paths, extra: { pluginId: id, dirName: path.basename(target), ...(superseded.length ? { superseded: superseded.map((x) => x.dir) } : {}), ...(prefs && Object.keys(prefs).length ? { prefs } : {}), ...(engineTrash.length ? { engineTrash } : {}) } })
+    refreshPluginExts() // 重算(含墓碑):保护不随卸载失效
+    // 密钥(ctx.secrets)跟着「设置」走:没勾「保留设置」就删掉;不进回收站(恢复插件后要重新填 —— 密钥不该多躺一处)。
+    // 连带卸掉的旧普通副本(superseded)也各有一份;删不掉就回 secretsLeft,渲染层告诉用户(Codex 评审 #5)。
+    let secretsLeft = false
+    if (!opts?.keepSettings) {
+      for (const pid of new Set([id, ...superseded.map((x) => x.id)])) {
+        if (!(await pluginSecrets().removePlugin(pid).catch(() => false))) secretsLeft = true
+      }
+    }
+    return { ...(entry ? { trashId: entry.id } : {}), ...(secretsLeft ? { secretsLeft: true } : {}), dirName: path.basename(target), ...(superseded.length ? { superseded: superseded.map((x) => x.dir) } : {}) }
   })
 
   // 恢复主进程写的回收站条目(Forsion 插件):文件放回原处,重算扩展名保护;偏好交回渲染层写 localStorage、重载插件。
   handle(IPC.trashRestore, async (_e, id: string) => {
     const entry = await restoreDesktopTrash(String(id))
-    vault.setPluginFileExtensions(collectPluginExts())
+    refreshPluginExts()
     return { kind: entry.kind, ref: entry.ref, ...(entry.extra ? { extra: entry.extra } : {}) }
   })
 
@@ -1037,8 +1290,48 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     }
   })
 
+  // ctx.net(2026-11-16+,electron/pluginNet.ts):主进程代插件请求它在 manifest `network` 里声明过的 https 域名。
+  // 白名单只从磁盘读(插件代码跑在渲染层主世界,能直接调这条通道,渲染层递来的清单一个字都不信);目录 = 装载器选中的那份(netSourceDirs)。
+  // 直接挂 ipcMain:不走 handle() —— 那条带「库换了就拒」的闸,还会进 Unit 设备页的派发表,联网跟库无关、也不给远端。
+  const pluginNetworkPatterns = createManifestPatternLookup({
+    sourceDir: async (id) => {
+      if (!netSourceDirs) await readExternalPlugins({ dev: true }) // 渲染层拿代码之前必经 listPlugins,这里只是兜底
+      return netSourceDirs?.get(id) ?? null
+    },
+    idOf: (dirName, manifestId) => pluginIdOf(dirName, manifestId),
+    warn: (m) => console.warn(m),
+  })
+  ipcMain.handle(IPC.pluginNetRequest, (e, pluginId: unknown, url: unknown, init: unknown) => {
+    // 只认我们自己窗口的顶层页面(同 main.ts isTrustedSender):webview 访客页 / 子 frame 拿不到这条代理
+    const wc = e.sender
+    if (!wc || wc.isDestroyed() || wc.getType() === 'webview' || !BrowserWindow.fromWebContents(wc) || (e.senderFrame && e.senderFrame !== wc.mainFrame)) {
+      return { ok: false, code: 'net_failed', message: 'untrusted sender' }
+    }
+    return pluginNetRequest(pluginId, url, init, { patternsFor: pluginNetworkPatterns, userAgent: `Forsion/${app.getVersion()}` })
+  })
+
+  // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):插件的第三方 API 密钥进 safeStorage,按插件 id 分开、不同步。
+  // 同 ctx.net:直接挂 ipcMain(与库无关、也不给 Unit 设备页远端),只认我们自己窗口的顶层页面。
+  ipcMain.handle(IPC.pluginSecrets, (e, op: unknown, pluginId: unknown, key: unknown, value: unknown) => {
+    const wc = e.sender
+    // 比 ctx.net 严:发送帧已经没了(senderFrame 为 null,排队中的调用在导航后才到)也拒,不放行没核过的写(Codex 评审 #2)。
+    // 顶层页面能是什么由 hardenNav 管(SPA 不整页导航到别的源)。
+    if (!wc || wc.isDestroyed() || wc.getType() === 'webview' || !BrowserWindow.fromWebContents(wc) || !e.senderFrame || e.senderFrame !== wc.mainFrame) {
+      return { ok: false, code: 'secrets_failed', message: 'untrusted sender' }
+    }
+    const s = pluginSecrets()
+    switch (op) {
+      case 'get': return s.get(pluginId, key)
+      case 'set': return s.set(pluginId, key, value)
+      case 'delete': return s.delete(pluginId, key)
+      case 'has': return s.has(pluginId, key)
+      case 'keys': return s.keys(pluginId)
+      default: return { ok: false, code: 'secrets_failed', message: 'unknown operation' }
+    }
+  })
+
   // 启动即同步预扫插件扩展名 → 早于渲染端 restoreVault→listPages,关掉「.mindmap.md 被当页面加载」的启动竞态(Codex #2)。
-  vault.setPluginFileExtensions(collectPluginExts())
+  refreshPluginExts()
 
   // 云同步 + collab(Forsion Extend 0.4 起,cloudSeam.ts):vault / watcher / index 都建好了才递接缝、拿回引擎面并启动。
   // 没装 Extend(缺包 / 验签失败 / 老版本)= 本机没有云同步:11 个通道没人接,preload 不暴露 amadeusSync / amadeusCollab,渲染层自动隐藏。
@@ -1049,7 +1342,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     workspaceDir: defaultWorkspaceDir,
     userDataDir: () => app.getPath('userData'),
     isDevMode,
-    readConfig: async () => { const cfg=await readConfig();return contentSyncOwned(currentCloudAccountId())?{...cfg,cloudSync:{...cfg.cloudSync,enabled:false},entrySync:[]}:cfg },
+    // 认领遮罩(智库同步第 2 步,契约 §3.7):有 syncOwnershipV2 只滤掉接手的根;老的全局认领(.owned)或配置读不了 = 整份遮掉。磁盘上一条不动。
+    // 遮罩依赖的读(这次宽松读的底稿、syncOwnershipV2、新同步状态文件的 .owned)任何一样读不出也整份遮掉(H3 清单第 6 件)
+    readConfig: () => readMaskedAmadeusConfig({
+      readConfig: () => readConfig(),
+      looseReadFailed: looseConfigReadFailed,
+      readV2: readSyncOwnershipV2,
+      legacyOwned: contentSyncOwnedStrict,
+    }),
+    // Extend 取得写入 Promise,由它的 IPC / 引擎调用方处理失败;宿主不吞掉失败。
     writeConfig, updateConfig, adoptLegacyCloudState,
     cloudVaultDir, isManagedCloudVault,
     vaultRoot: () => vault.getRoot(),
@@ -1060,17 +1361,17 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     awaitPendingVaultWrites: async () => { while (pendingVaultWrites.size) await Promise.allSettled([...pendingVaultWrites]) },
     relatedClosure: (rootRel, kind) => index.relatedClosure(rootRel, kind),
     notifyAll,
-    onBeforeQuit: (cb) => { app.once('before-quit', cb); return () => { app.removeListener('before-quit', cb) } },
+    onBeforeQuit: (cb) => onQuitProceeding(app, quitHeld, cb),
     log: (m) => console.warn(m),
   }) ?? null
   cloud?.start() // 云镜像同步独立于活动 vault,应用启动即拉起(未登录/显式停用时安静待命)
 
   return {
     getVaultRoot: () => vault.getRoot(),
+    drainLocalWrites,
     resolveSharedAsset: (vaultRel) => cloud?.resolveSharedAsset?.(vaultRel) ?? null,
     /** 登录成功后由 main 调:重读凭据、拉起云端双向同步(修「已登录仍显示登录提示 + 同步没开」)。 */
-    restartSync: () => cloud?.restartAllSync() ?? Promise.resolve(),
-    stopSync: () => cloud?.stopAllSync() ?? Promise.resolve(),
+    ...cloudSyncLifecycle(cloud),
     readExternalPlugins,
     /** 开发副本(插件沙箱 / 开发态加载)的根目录:Space 清单据此收它们带的 spaces/,并遮住同 id 的安装版。拒载的不算。 */
     devPluginRoots: async (): Promise<Array<{ id: string; dir: string }>> =>
@@ -1085,6 +1386,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         if (!mayBind && remoteRoots.has(key) && remoteRoots.get(key) !== vault.getRoot()) {
           throw new Error('The active vault changed; reload the current account before editing')
         }
+        if (writesVault(channel) && landingHost?.blocksLocalWrite(vault.getRoot())) throw new Error('vault-scope-changed')
         const operation = Promise.resolve(fn(null, ...args))
         if (writesVault(channel)) pendingVaultWrites.add(operation)
         try {
@@ -1104,4 +1406,26 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       root: () => vault.getRoot(),
     },
   }
+}
+
+/** ctx.secrets 的存储单例(第一次用到才建;所有插件都没存过时不碰加密后端)。 */
+let pluginSecretsStore: PluginSecrets | null = null
+function pluginSecrets(): PluginSecrets {
+  return (pluginSecretsStore ??= createPluginSecrets({
+    file: path.join(app.getPath('userData'), 'plugin-secrets.json'),
+    crypto: {
+      available: () => safeStorage.isEncryptionAvailable(),
+      backend: () => (process.platform === 'linux' ? safeStorage.getSelectedStorageBackend() : process.platform === 'darwin' ? 'keychain' : process.platform === 'win32' ? 'dpapi' : 'none'),
+      encrypt: (v) => safeStorage.encryptString(v),
+      decrypt: (b) => safeStorage.decryptString(b),
+    },
+    platform: process.platform,
+    read: async (f) => {
+      try { return await fs.readFile(f, 'utf8') } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null
+        throw e
+      }
+    },
+    write: writePrivateJson,
+  }))
 }

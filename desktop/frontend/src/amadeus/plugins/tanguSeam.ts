@@ -86,6 +86,11 @@ export interface TanguAgentStatus {
 /** Agent 名册的一条(2026-09-20+)。 */
 export interface TanguAgentInfo { slug: string; name: string }
 
+/** `agentStatus` / `subscribeAgentStatus` / `stop` 的会话参数(2026-11-13+ 起可传对象)。
+ *  字符串 / null / 不传 = 会话 id(不传 = 主区活动会话,null = 草稿);
+ *  对象里**只要有 `runId` 这个键**就按 run 找:当前正在跑这个 run 的会话,找不到就当没有(绝不回落到活动会话)。 */
+export type TanguSessionTarget = string | null | undefined | { sessionId?: string | null; runId?: string | null }
+
 /** 「什么都不知道」时的状态:草稿、没有探针的宿主、探针缺 agentStatus 的旧台架都回它。 */
 export const idleAgentStatus = (sessionId: string | null): TanguAgentStatus =>
   ({ phase: 'idle', sessionId, runId: null, since: 0, textChars: 0, reasoningChars: 0 })
@@ -169,10 +174,63 @@ export interface TanguChatMount {
   dispose(): void
 }
 
+/** `ctx.tangu.createAgent` 的入参(2026-11-16+,声明 `"agentImport"` 才有):在本端新建一个 Agent。 */
+export interface TanguCreateAgentInput {
+  /** 显示名;全中文的名字要同时给 `slug`(或 `nameEn`),引擎不转拼音 */
+  name: string
+  nameEn?: string
+  /** Agent id(文件夹名,kebab-case);不给由名字推,撞了自动加后缀,不会盖掉已有的 Agent */
+  slug?: string
+  description?: string
+  /** 系统提示主体(必填) */
+  systemPrompt: string
+  /** 人设(SOUL.md) */
+  soul?: string
+  /** 这个 Agent 缺省用的模型 id(模型目录里的);不给 = 跟随会话 */
+  model?: string
+}
+export type TanguCreateAgentResult = { ok: true; slug: string } | { ok: false; error: string }
+
+/** 一条外部对话。`id` 是来源那边的会话 id:同一来源、同一 id 再导入会被认成「已有」,原会话不动。 */
+export interface TanguImportConversation {
+  id: string
+  title?: string
+  /** 毫秒时间戳;秒级时间戳会被拒(先乘 1000) */
+  createdAt?: number
+  updatedAt?: number
+  messages: Array<{ role: 'user' | 'assistant'; content: string; reasoning?: string; timestamp?: number; model?: string }>
+}
+export interface TanguImportSessionsInput {
+  /** 挂到哪个 Agent 名下(slug) */
+  agent: string
+  /** 来源标识,如 `deepseek`(`^[a-z0-9][a-z0-9-]{0,31}$`) */
+  source: string
+  conversations: TanguImportConversation[]
+  /** 这批会话用的模型;缺省 = 主区聊天此刻用的那个 */
+  modelId?: string
+  /** 每写完一批回调一次(已处理条数 / 总条数) */
+  onProgress?(done: number, total: number): void
+  signal?: AbortSignal
+}
+export interface TanguImportSessionResult {
+  id: string
+  status: 'created' | 'exists' | 'error'
+  sessionId?: string
+  error?: string
+}
+export type TanguImportSessionsResult = { ok: true; results: TanguImportSessionResult[] } | { ok: false; error: string; results: TanguImportSessionResult[] }
+
 export interface TanguProbe {
+  /** 建 Agent / 导入会话(2026-11-16+):写进**本端**的引擎(桌面 = 本机引擎,手机 / 网页 = 云端)。 */
+  createAgent?(input: TanguCreateAgentInput, alive: () => boolean): Promise<TanguCreateAgentResult>
+  importSessions?(input: TanguImportSessionsInput, alive: () => boolean): Promise<TanguImportSessionsResult>
   openSession?(sessionId: string, alive?: () => boolean): Promise<void> | void
   /** True only when the active engine executes against this host filesystem. */
   hostExecution?(): boolean
+  /** hostExecution() 为假时的原因(11-23,插件请求被拒时给开发者留诊断用):
+   *  'external-engine' = 桌面连的是外部引擎;'no-local-engine' = 这个宿主本来就没有本机引擎(网页 / 手机);
+   *  'pending' = 配置还没读到。为真时 null。 */
+  hostExecutionBlock?(): 'external-engine' | 'no-local-engine' | 'pending' | null
   /** 主区聊天此刻**实际会用**的模型;一个都没有 → null。 */
   activeModel(): TanguModelInfo | null
   /** 当前模型目录里的全部对话模型(只含 llm,不混入生图 / 语音模型)。 */
@@ -203,11 +261,14 @@ export interface TanguProbe {
   subscribeReady?(cb: () => void): () => void
   /** 某会话的 agent 状态快照(2026-09-19+)。sessionId 省略 = 全局活动会话(`activeId`);null = 草稿(恒 idle)。
    *  可选:台架假探针 / 旧宿主不给 = 插件那边拿不到状态(按 idle 处理)。 */
-  agentStatus?(sessionId?: string | null): TanguAgentStatus
+  agentStatus?(sessionId?: TanguSessionTarget): TanguAgentStatus
   /** 同一会话口径的**变更过滤**订阅:只在 phase / tool / toolStage / waitingFor / sessionId / agentSlug
    *  变了时回调,done/error 余韵到期那一刻再回调一次(回 idle)。token / 推理增量、改 Agent 展示名**不**回调。
    *  返回退订。 */
-  subscribeAgentStatus?(cb: (s: TanguAgentStatus) => void, sessionId?: string | null): () => void
+  subscribeAgentStatus?(cb: (s: TanguAgentStatus) => void, sessionId?: TanguSessionTarget): () => void
+  /** 停掉某会话正在跑的 run(2026-11-13+),走输入框停止按钮同一条路(appStore.stop)。
+   *  true = 确实对一个在跑的 run 发出了停止且引擎确认;没有在跑的 / `{ runId }` 找不到 → false。 */
+  stop?(target?: TanguSessionTarget): Promise<boolean>
   /** 用指定 Agent 开一个新对话(离开主页 Space → 新对话草稿 → 选 Agent → 预填或送出)。
    *  放行规则(send 只给自家捆绑 Agent、cwd 钳在库内)在 pluginStore 那层,这里只执行。 */
   startChat?(o: TanguStartChatOptions): Promise<TanguStartChatResult>
@@ -237,10 +298,30 @@ export interface TanguProbe {
    *  `action: 'translate'` 没点名模型时先取「翻译」模型槽(设置 → 模型 → 翻译)。
    *  可选:纯 Amadeus 壳 / 台架假探针不给 = 编辑器里没有 AI 入口、插件那边没有 `ctx.tangu.complete`。 */
   complete?(req: TanguCompleteRequest, opts?: TanguCompleteOptions): Promise<TanguCompleteResult>
+  /** 「设置 → 模型 → 默认模型 → 翻译」这一格现在解析到的模型(没设就是自动选的机翻模型或聊天模型)。给 ctx.translation.current()
+   *  和结果卡的服务菜单写「Forsion 模型 · <名字>」。和 complete 同时给。 */
+  translateModelInfo?(): Promise<{ id?: string; name: string }>
   /** 行内补全(FIM,2026-10-26+):引擎 `/agent/inline` 的 `fim` 动作,光标前后文原样交给补全模型,无提示词。
    *  模型:`req.modelId` → 「补全」模型槽(还在目录里)→ 目录 fimModels 第一个 → 都没有 reject `Error('fim_unavailable')`;
    *  引擎 / 云端回 fim_unsupported 也 reject 成 `fim_unavailable`(插件据此落回 `complete`)。只在给得出 `complete` 的宿主上有。 */
   fim?(req: TanguFimRequest, opts?: TanguCompleteOptions): Promise<TanguFimResult>
+  /** 朗读(2026-11-21+):划线条的「朗读」、结果卡里的小喇叭和插件的 `ctx.tts` 都走这一个(全应用一个播放器,和聊天朗读共用)。
+   *  只在能配朗读模型的宿主上给(桌面、手机;网页端没有地方配,不给 → 那里不出朗读按钮、插件拿到 `tts_unavailable`)。 */
+  tts?: TanguTts
+}
+
+export interface TanguTts {
+  /** 此刻配没配朗读模型(按 store 里那份配置算,随登录 / 后台默认走 effectiveTtsConfig)。 */
+  available(): boolean
+  /** 念一段(markdown 会剥成纯文本,上限 4000 字):念完 / 被停 / 被顶掉时兑现。没配模型 reject `Error('tts_no_model')`
+   *  (调用时现读配置,刚在设置里选好的也认)。key 带上自己的前缀(`sel:` / `plugin:<id>:`)。 */
+  speak(key: string, text: string, o?: { signal?: AbortSignal }): Promise<void>
+  /** 停:给了 key 只停它(正念着别的就不动)。 */
+  stop(key?: string): void
+  state(): { key: string; phase: 'loading' | 'playing' } | null
+  subscribe(cb: () => void): () => void
+  /** 打开「设置 → 模型 → 语音」。 */
+  openSettings(): void
 }
 
 export interface TanguFimRequest {
@@ -279,6 +360,8 @@ export interface TanguCompleteRequest {
   language?: string
   /** 不给 = 主区聊天当前模型(translate:先取「翻译」模型槽)。 */
   modelId?: string
+  /** 宿主内部(不给插件):translate 这一次跳过本机选的翻译引擎、直接用 Forsion 模型(结果卡「用 Forsion 模型重试」)。 */
+  noEngine?: boolean
 }
 export interface TanguCompleteOptions {
   signal?: AbortSignal
@@ -291,7 +374,7 @@ export interface TanguCompleteResult {
   /** 模型把工具调用写成了文本(它没有工具,什么都没执行)。 */
   toolCallText: boolean
   /** translate:这次实际是谁译的(结果卡上写出来;mt = 机器翻译模型)。别的动作不给;不随 ctx.tangu 交给插件。 */
-  model?: { id: string; name: string; mt: boolean }
+  model?: { id: string; name: string; mt: boolean; engine?: boolean }
 }
 
 /** agent 自建 Space 读写自家数据(2026-09-27+):`ctx.agent` 的宿主实现。字段都是插件可见的契约,别塞绝对路径。 */
@@ -381,12 +464,16 @@ export function readTanguPrefs(): TanguPrefs | null {
 }
 
 /** 输入框里没发出去的纯文本(手机系统还原用,mobile/src/restoreSnapshot.ts):Tangu 在激活时交出来。**宿主内部接缝**。
- *  只有文字和长粘贴 —— 附件是 base64,不出这道缝。key 同 Composer2 的草稿键(会话 id / 'new')。没交 → 不还原草稿。 */
+ *  只有文字和长粘贴 —— 附件是 base64,读不出这道缝(attach 只往里放)。key 同 Composer2 的草稿键(会话 id / 'new')。没交 → 不还原草稿。 */
 export interface TanguDraftText { text: string; pastes: string[] }
 export interface TanguDrafts {
   read(): Record<string, TanguDraftText>
   /** 只填空着的那份:那个会话里已经有字 / 长粘贴就不动。 */
   fill(key: string, d: TanguDraftText): void
+  /** 整份换掉文字和长粘贴(附件、引用芯片不动)。只给调用方自己先问过用户、或确认里面是它自己填的那句时用;fill 照旧不覆盖。 */
+  replace(key: string, d: TanguDraftText): void
+  /** 往那份草稿的附件末尾加一件(看图器 / 对话缩略条的「用这张继续」,11-23)。只进不出:读还是只给文字。 */
+  attach?(key: string, att: Attachment): void
   subscribe(fn: () => void): () => void
 }
 
@@ -546,6 +633,7 @@ export function readTanguChatViews(): TanguChatViews | null {
 /** Tangu 交给宿主外壳的界面件(界面热更新 3d):宿主不再直引 Tangu 模块,Tangu 激活时交进来。不看档案一律交 ——
  *  这些以前是宿主静态 import 的,任何档案都有。**宿主内部接缝,不进 `ctx.tangu`**。没交(不走激活的台架页)→ 外壳不画旁聊 / 文件树。 */
 export interface TanguShell {
+  GithubSkillImport?: ComponentType<{ source?: string }>
   /** 旁聊:主窗 / 手机挂的宿主(page = 手机全屏页)、设置浮窗式的独立旁聊窗口、浮窗参数 → 种子、把回答投成主区对话的引用 */
   BtwHost: ComponentType<{ page?: boolean }>
   BtwPanel: ComponentType<{ seed: BtwSeed; onClose?: () => void }>
@@ -615,3 +703,8 @@ export function subscribeComposerPrefill(l: () => void): () => void {
 export function claimComposerPrefill(t: ComposerPrefillTarget): ComposerPrefill[] {
   return [...prefillSources].flatMap((src) => src.claim(t) ?? [])
 }
+
+// 外部引擎的 Harness 行与对话右键菜单项(ctx.registerEngineHarness,2026-11-15,DSH 融合插件第 1 档):登记表留在宿主,
+// Tangu 界面(Agent 配置页、对话侧栏)经这条缝读 —— 它在 check:tanguboundary 的基线里,不另开新的宿主依赖。
+export { collectHarnessRows, engineRailViewType, engineSessionActions, subscribeEngineHarness, useEngineHarnessVersion, type HostEngineHarness } from './engineHarness'
+export { pluginText } from './pluginText'

@@ -12,7 +12,7 @@ import { useDbStore } from '../store/dbStore'
 import { usePageStore } from '../store/pageStore'
 import { acquireAgentSchedulePolling, agentScheduleDbs, useAgentSchedules } from '../../stores/agentScheduleStore'
 import { MAX_IMPORT_BYTES, displayName, icsCalDbsNow, startIcsRefresh, useIcsCalendars } from '../../stores/icsCalendarStore'
-import { useOtherSideCal, watchOtherSideCal } from '../../stores/otherVaultCalStore'
+import { otherSideKey, otherVaultDbsNow, useOtherSideCal, watchOtherSideCal } from '../../stores/otherVaultCalStore'
 import { currentLocale, subscribeLocale } from '../../i18n'
 import { normalizeVaultRel } from './pluginAutomation'
 import { toDb, type DataScope } from './pluginData'
@@ -21,6 +21,7 @@ import type { PluginCalendarOverlay, PluginCalendarSnapshot, PluginContext } fro
 type CalendarApi = Omit<Required<NonNullable<PluginContext['calendar']>>, 'ensureMember' | 'events'>
 
 const HEX = /^#[0-9a-f]{6}$/i
+const NO_DATABASES: AggDb[] = []
 
 /** 叠加源,顺序同日历左栏的图例(Agent → 另一侧 → .ics)。颜色是每个来源第一次出现时定下存住的(calendarColors),
  *  不跟这个顺序走;只有这个库还没播种的那一段,才按这个顺序取调色板色(和宿主图例对得上)。 */
@@ -28,7 +29,7 @@ function overlaysNow(): Array<{ db: AggDb; origin: PluginCalendarOverlay['origin
   const agent = useAgentSchedules.getState().schedules
   return [
     ...agentScheduleDbs(Array.isArray(agent) ? agent : []).map((db) => ({ db, origin: 'agent' as const })),
-    ...useOtherSideCal.getState().dbs.map((db) => ({ db, origin: 'otherVault' as const })),
+    ...otherVaultDbsNow().map((db) => ({ db, origin: 'otherVault' as const })),
     ...icsCalDbsNow().map((db) => ({ db, origin: 'ics' as const })),
   ]
 }
@@ -56,7 +57,8 @@ function snapshotOf(dbs: AggDb[], ready: boolean): PluginCalendarSnapshot {
     members: members.map((m) => ({ path: m.db.path, dateCol: m.dateCol, ...(m.checkboxCol ? { checkboxCol: m.checkboxCol } : {}) })),
     overlays: overlays.map(({ db, origin }) => ({ ...toDb(db), origin, ...(db.vaultLabel ? { vaultLabel: db.vaultLabel } : {}) })),
     colors,
-    hidden: [...(byVault[vault]?.hidden ?? [])],
+    hidden: (byVault[vault]?.hidden ?? []).filter((path) =>
+      !path.startsWith('otherside:') || overlays.some(({ db }) => db.path === path)),
     defaultPath: defaultDbPath(vault, byVault) ?? (human ? HUMAN_CAL : null),
     icsSubscriptions: icsSubsNow(),
     myCalendar: myCalendarStatus(),
@@ -84,6 +86,7 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
   const isOverlay = (p: string): boolean => !!p && overlaysNow().some((o) => o.db.path === p)
   // 颜色 / 显隐:库里的表或当前的叠加源(叠加源的路径是 agent:// / ics:// / otherside:,不归一,原样比)
   const legendPath = (raw: unknown): string => {
+    if (typeof raw === 'string' && raw.startsWith('otherside:')) return isOverlay(raw) ? raw : ''
     const p = path(raw)
     if (table(p)) return p
     return typeof raw === 'string' && isOverlay(raw) ? raw : ''
@@ -95,18 +98,22 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
       if (!scope.alive() || typeof cb !== 'function') return () => {}
       let dbs: AggDb[] = []
       let ready = false
+      let dbScope: string | undefined
       let live = false
       let last: unknown[] = []
       const emit = (): void => {
         if (!live || !scope.alive()) return
         // 只在输入真变了时回调:.ics 的 loading 位、另一侧 store 的无关字段变化不该把整份快照推一遍
         // .ics 的列名 / 回退名随语言变 → 语言也进签名
-        const sig = [dbs, ready, currentLocale(), usePageStore.getState().vaultRoot, useCalendarConfig.getState().byVault,
-          useAgentSchedules.getState().schedules, useOtherSideCal.getState().dbs, useIcsCalendars.getState().subs, useIcsCalendars.getState().events,
+        const key = otherSideKey()
+        const currentDbs = dbScope === key ? dbs : NO_DATABASES
+        const currentReady = dbScope === key && ready
+        const sig = [currentDbs, currentReady, currentLocale(), key, useCalendarConfig.getState().byVault,
+          useAgentSchedules.getState().schedules, otherVaultDbsNow(), useIcsCalendars.getState().subs, useIcsCalendars.getState().events,
           useIcsCalendars.getState().errors, myCalendarStatus()]
         if (sig.length === last.length && sig.every((x, i) => x === last[i])) return
         last = sig
-        try { cb(snapshotOf(dbs, ready)) } catch (e) { console.error('[amadeus] ctx.calendar 回调抛错', e) }
+        try { cb(snapshotOf(currentDbs, currentReady)) } catch (e) { console.error('[amadeus] ctx.calendar 回调抛错', e) }
       }
       const offs = [
         // 排第一:来源一变,先由它给新来源定色、再轮到下面的 emit 出快照(snapshotOf 只读不写)
@@ -114,14 +121,14 @@ export function createCalendarApi(scope: DataScope): CalendarApi {
         watchHumanCal(),
         acquireAgentSchedulePolling(), startIcsRefresh(), watchOtherSideCal(),
         watchAllDatabases((d, r) => {
-          dbs = d; ready = r
+          dbs = d; ready = r; dbScope = otherSideKey()
           // 与打开宿主日历同一步一次性迁移(隐式成员 → 显式,解析结果不变):不迁,插件撤掉的成员会被「有日期列即入历」的旧行为补回来
           const v = usePageStore.getState().vaultRoot
           if (r && v && scope.alive() && !isMigrated(v, useCalendarConfig.getState().byVault)) useCalendarConfig.getState().migrate(v, migrationSeeds(d))
           emit()
         }),
         useCalendarConfig.subscribe(emit), useAgentSchedules.subscribe(emit), useIcsCalendars.subscribe(emit), useOtherSideCal.subscribe(emit),
-        subscribeLocale(emit),
+        usePageStore.subscribe(emit), subscribeLocale(emit),
       ]
       live = true
       emit()

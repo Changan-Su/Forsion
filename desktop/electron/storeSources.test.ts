@@ -4,14 +4,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { createStoreSources, packageManifestId, subtreeZip } from './storeSources'
+import { archiveCommit, createStoreSources, packageManifest, packageManifestId, subtreeZip } from './storeSources'
 
 const json = (v: unknown) => new Response(JSON.stringify(v), { status: 200 })
-async function zipOf(files: Record<string, string>): Promise<Buffer> {
+/** `comment` = what `git archive` writes there: the commit id (GitHub and Gitea archives both carry it). */
+async function zipOf(files: Record<string, string>, comment?: string): Promise<Buffer> {
   const z = new JSZip()
   for (const [k, v] of Object.entries(files)) z.file(k, v)
-  return z.generateAsync({ type: 'nodebuffer' })
+  return z.generateAsync({ type: 'nodebuffer', ...(comment ? { comment } : {}) })
 }
+const C1 = '1'.repeat(40), C2 = '2'.repeat(40)
+const statePath = () => join(home, '.store-sources', 'state.json')
 const skill = (name: string, version: string) => `---\nname: ${name}\nversion: ${version}\n---\nbody`
 
 let home: string
@@ -94,6 +97,110 @@ describe('store sources', () => {
     expect(s.updatesPaused(cardId)).toBe(true)
     expect((await s.installs())[0]).toMatchObject({ removed: true, sourceTitle: null })
     await expect(s.lookup(cardId)).rejects.toThrow('resolve: source-removed')
+  })
+
+  it('installs a pinned commit and refuses an archive made from another one', async () => {
+    const files = { 'image-skills-x/skills/poster/SKILL.md': skill('poster', '1.2.0') }
+    routes[CATALOG] = () => json(index([poster('1.2.0', { github: 'pixel-lab/image-skills', ref: 'v1.2.0', commit: C1, path: 'skills/poster' })]))
+    const PINNED = `https://github.com/pixel-lab/image-skills/archive/${C1}.zip`
+    routes[PINNED] = async () => new Response(new Uint8Array(await zipOf(files, C1)))
+    const s = make()
+    const src = await s.add('github:pixel-lab/image-skills')
+    const cardId = `src_${src.id}_poster`
+    const got = await s.download(cardId)
+    // Asked for the commit, not the tag the author can move.
+    expect(hits).toContain(PINNED)
+    expect(hits).not.toContain('https://github.com/pixel-lab/image-skills/archive/v1.2.0.zip')
+    expect(got.commit).toBe(C1)
+    expect(Object.keys((await JSZip.loadAsync(got.buf)).files)).toEqual(['SKILL.md'])
+    // A mirror (or anything else) answering with another commit, or an archive that doesn't say: not installed.
+    routes[PINNED] = async () => new Response(new Uint8Array(await zipOf(files, C2)))
+    await expect(s.download(cardId)).rejects.toThrow('install: package commit mismatch')
+    routes[PINNED] = async () => new Response(new Uint8Array(await zipOf(files)))
+    await expect(s.download(cardId)).rejects.toThrow('install: package commit mismatch')
+  })
+
+  it('records the commit an unpinned package turned out to be, and stops when the same version changes commit', async () => {
+    const files = { 'image-skills-1.2.0/skills/poster/SKILL.md': skill('poster', '1.2.0') }
+    let at = C1
+    routes[CATALOG] = () => json(index([poster()]))
+    routes['https://github.com/pixel-lab/image-skills/archive/v1.2.0.zip'] = async () => new Response(new Uint8Array(await zipOf(files, at)))
+    const s = make()
+    const src = await s.add('github:pixel-lab/image-skills')
+    const cardId = `src_${src.id}_poster`
+    const got = await s.download(cardId)
+    expect(got.commit).toBe(C1)
+    const rec = { cardId, type: 'skill', slug: `src-${src.id}-poster`, name: 'x', version: '1.2.0', origin: got.origin }
+    await s.recordInstall({ ...rec, commit: got.commit })
+    expect(JSON.parse(await readFile(statePath(), 'utf8')).installs[0]).toMatchObject({ cardId, version: '1.2.0', commit: C1 })
+    // Same commit: fine.
+    await expect(s.download(cardId, { auto: true })).resolves.toMatchObject({ commit: C1 })
+    // The author moved the tag: same version number, other code. Not an update the user agreed to.
+    at = C2
+    await expect(s.download(cardId, { auto: true })).rejects.toThrow('resolve: source-package-moved')
+    // By hand it installs (and the new commit is what gets recorded).
+    await expect(s.download(cardId)).resolves.toMatchObject({ commit: C2 })
+    // An install recorded before commits were kept is "not known", not "changed".
+    await s.recordInstall(rec)
+    expect(JSON.parse(await readFile(statePath(), 'utf8')).installs[0].commit).toBeUndefined()
+    await expect(s.download(cardId, { auto: true })).resolves.toMatchObject({ commit: C2 })
+    // A pinned catalog that repins the same version stops before downloading anything.
+    await s.recordInstall({ ...rec, commit: C1 })
+    routes[CATALOG] = () => json(index([poster('1.2.0', { github: 'pixel-lab/image-skills', ref: 'v1.2.0', commit: C2, path: 'skills/poster' })]))
+    await s.catalog(src.id, { refresh: true })
+    const before = hits.length
+    await expect(s.download(cardId, { auto: true })).rejects.toThrow('resolve: source-package-moved')
+    expect(hits.slice(before).some((u) => u.includes('/archive/'))).toBe(false)
+    // A new version from a new commit is an ordinary update.
+    routes[CATALOG] = () => json(index([poster('1.3.0', { github: 'pixel-lab/image-skills', ref: 'v1.3.0', commit: C2, path: 'skills/poster' })]))
+    routes[`https://github.com/pixel-lab/image-skills/archive/${C2}.zip`] = async () => new Response(new Uint8Array(await zipOf(files, C2)))
+    await s.catalog(src.id, { refresh: true })
+    await expect(s.download(cardId, { auto: true })).resolves.toMatchObject({ commit: C2 })
+  })
+
+  it('moves on to the next address when a mirror serves another commit of a pinned package', async () => {
+    const files = { 'image-skills-x/skills/poster/SKILL.md': skill('poster', '1.2.0') }
+    routes[CATALOG] = () => json(index([poster('1.2.0', { github: 'pixel-lab/image-skills', ref: 'v1.2.0', commit: C1, path: 'skills/poster' })]))
+    const DIRECT = `https://github.com/pixel-lab/image-skills/archive/${C1}.zip`
+    const PROXY = 'https://proxy.example'
+    routes[`${PROXY}/${DIRECT}`] = async () => new Response(new Uint8Array(await zipOf(files, C2)))
+    routes[DIRECT] = async () => new Response(new Uint8Array(await zipOf(files, C1)))
+    const s = createStoreSources({
+      home, mirror: async () => 'china', githubProxy: () => PROXY, defaultLocale: () => 'zh',
+      fetchFor: () => async (url) => { hits.push(url); const r = routes[url]; return r ? r() : new Response('nope', { status: 404 }) },
+    })
+    const src = await s.add('github:pixel-lab/image-skills')
+    const got = await s.download(`src_${src.id}_poster`)
+    expect(got.commit).toBe(C1)
+    expect(hits.indexOf(`${PROXY}/${DIRECT}`)).toBeGreaterThanOrEqual(0)
+    expect(hits.at(-1)).toBe(DIRECT)
+    // Nobody has the right commit: the mismatch is what gets reported, not the last 404.
+    routes[DIRECT] = () => new Response('nope', { status: 404 })
+    await expect(s.download(`src_${src.id}_poster`)).rejects.toThrow('install: package commit mismatch')
+  })
+
+  it('remembers the commit an automatic update fetched, so that version changing commit later stops', async () => {
+    const files = { 'image-skills-1.3.0/skills/poster/SKILL.md': skill('poster', '1.3.0') }
+    let at = C1
+    routes[CATALOG] = () => json(index([poster('1.3.0')]))
+    routes['https://github.com/pixel-lab/image-skills/archive/v1.3.0.zip'] = async () => new Response(new Uint8Array(await zipOf(files, at)))
+    const s = make()
+    const src = await s.add('github:pixel-lab/image-skills')
+    const cardId = `src_${src.id}_poster`
+    // Installed 1.2.0 by hand (at C2); the updater fetches 1.3.0 at C1 and notes it.
+    await s.recordInstall({ cardId, type: 'skill', slug: `src-${src.id}-poster`, name: 'x', version: '1.2.0', origin: 'github:pixel-lab/image-skills', commit: C2 })
+    const got = await s.download(cardId, { auto: true })
+    await s.noteCommit(cardId, '1.3.0', got.commit)
+    const rec = JSON.parse(await readFile(statePath(), 'utf8')).installs[0]
+    expect(rec).toMatchObject({ version: '1.2.0', commit: C2, commits: { '1.2.0': C2, '1.3.0': C1 } })
+    at = C2
+    await expect(s.download(cardId, { auto: true })).rejects.toThrow('resolve: source-package-moved')
+    // A broken value in the file is ignored, not trusted and not fatal.
+    await s.noteCommit(cardId, '1.3.0', 'nope')
+    expect(JSON.parse(await readFile(statePath(), 'utf8')).installs[0].commits['1.3.0']).toBe(C1)
+    // Installed by hand from another repository: what the old one served says nothing about the new one.
+    await s.recordInstall({ cardId, type: 'skill', slug: `src-${src.id}-poster`, name: 'x', version: '1.2.0', origin: 'github:pixel-lab/other', commit: C1 })
+    expect(JSON.parse(await readFile(statePath(), 'utf8')).installs[0].commits).toEqual({ '1.2.0': C1 })
   })
 
   it('checks the hash of a package given by address', async () => {
@@ -359,6 +466,28 @@ describe('Forsion Git sources', () => {
     await expect(cached.download(`src_${src.id}_brief`, { auto: true })).rejects.toThrow('forsion-git-signin')
   })
 
+  it('asks the server for the pinned commit and refuses an archive made from another one', async () => {
+    routes[INDEX] = () => json(index([kit({ forsionGit: 'acme/team-kit', ref: 'v1.0.0', commit: C1, path: 'skills/brief' })]))
+    const PINNED = `${BASE}/api/git/store/archive?repo=acme%2Fteam-kit&ref=${C1}`
+    const files = { 'team-kit/skills/brief/SKILL.md': skill('brief', '1.0.0') }
+    let comment: string | undefined = C1
+    routes[PINNED] = async () => new Response(new Uint8Array(await zipOf(files, comment)))
+    const s = makeGit()
+    const src = await s.add('forsion-git:acme/team-kit')
+    const got = await s.download(`src_${src.id}_brief`)
+    expect(got.commit).toBe(C1)
+    expect(got.info.downloadUrl).toBe(`forsion-git:acme/team-kit@${C1}`)
+    expect(hits).not.toContain(ARCHIVE)
+    // Read from our own server by that commit: an archive without the comment is taken; one from another commit is not.
+    comment = undefined
+    await expect(s.download(`src_${src.id}_brief`)).resolves.toMatchObject({ commit: C1 })
+    comment = C2
+    await expect(s.download(`src_${src.id}_brief`)).rejects.toThrow('install: package commit mismatch')
+    // Another commit followed by a stray byte is still another commit, not "no comment" (Codex 11-21).
+    routes[PINNED] = async () => new Response(new Uint8Array(Buffer.concat([await zipOf(files, C2), Buffer.from([0])])))
+    await expect(s.download(`src_${src.id}_brief`)).rejects.toThrow('install: package commit mismatch')
+  })
+
   it('never carries the sign-in through a redirect', async () => {
     const ELSEWHERE = 'https://elsewhere.example/grab'
     const away = () => new Response(null, { status: 302, headers: { location: ELSEWHERE } })
@@ -385,5 +514,177 @@ describe('package helpers', () => {
     // A Windows-style separator is laid out by the installer as `manifest.json` at the root.
     expect(await packageManifestId(await zipOf({ 'pkg\\manifest.json': JSON.stringify({ id: 'victim', version: '1.0.0' }), 'pkg\\main.js': 'x' }), 'amadeus-plugin')).toBe('victim')
     await expect(packageManifestId(await zipOf({ 'manifest.json': JSON.stringify({ id: 'a' }), 'Manifest.json': JSON.stringify({ id: 'b' }) }), 'amadeus-plugin')).rejects.toThrow('install: duplicate path in archive')
+  })
+
+  it('reads a manifest whose name differs only in case (a case-insensitive disk installs it as manifest.json)', async () => {
+    // 负对照(已实跑红):packageManifest 改回按原样大小写找 → 读不到,internals-raw 审核被绕过
+    const m = await packageManifest(await zipOf({ 'Manifest.JSON': JSON.stringify({ id: 'p', version: '1.0.0', capabilities: ['internals', 'internals-raw'] }), 'main.js': 'x' }), 'amadeus-plugin')
+    expect(m?.capabilities).toEqual(['internals', 'internals-raw'])
+  })
+})
+
+describe('archiveCommit', () => {
+  it('reads the commit id git archive leaves in the zip comment', async () => {
+    expect(await archiveCommit(await zipOf({ 'a.txt': 'x' }, C1))).toBe(C1)
+    expect(await archiveCommit(await zipOf({ 'a.txt': 'x' }, C1.toUpperCase()))).toBe(C1)
+    expect(await archiveCommit(await zipOf({ 'a.txt': 'x' }))).toBeNull()
+    expect(await archiveCommit(await zipOf({ 'a.txt': 'x' }, 'not a commit'))).toBeNull()
+    // Bytes after the comment: read the way the installer reads the archive (JSZip), not skipped as "no comment".
+    expect(await archiveCommit(Buffer.concat([await zipOf({ 'a.txt': 'x' }, C2), Buffer.from([0])]))).toBe(C2)
+    await expect(archiveCommit(Buffer.from('tiny'))).rejects.toThrow()
+  })
+})
+
+describe('built-in skills.sh source', () => {
+  const BASE = 'https://forsion.test'
+  const SH_CAT = `${BASE}/api/market/collected/skills-sh/forsion-store.json`
+  const SH = '25aae625'
+  const makeSh = (base: string | (() => Promise<string>) = BASE) => createStoreSources({
+    home, mirror: async () => '', defaultLocale: () => 'zh',
+    marketBase: typeof base === 'string' ? async () => base : base,
+    fetchFor: () => async (url) => { hits.push(url); const r = routes[url]; if (!r) return new Response('nope', { status: 404 }); return r() },
+  })
+  const collected = (over: Record<string, unknown> = {}) => ({
+    installs: 841892, rank: 12, trendingRank: null, audit: { gen: 'safe', socket: 'safe', snyk: 'low' }, override: false, license: 'MIT',
+    scripts: 0, files: 2, requirements: { cli: false, apiKeys: [], desktopOnly: false }, upstreamDeleted: false, pageUrl: null, ...over,
+  })
+  const shItem = (id: string, over: Record<string, unknown> = {}, pkgOver: Record<string, unknown> = {}) => ({
+    id, type: 'skill', name: id, version: '2026.11.20-148210', package: { github: 'lanternworks/skills', ref: 'main', commit: C1, path: `skills/${id}`, ...pkgOver }, collected: collected(), ...over,
+  })
+  const shIndex = (items: unknown[]) => ({ schema: 1, title: 'skills.sh', items })
+  const TRAILMAP = shItem('trailmap', { collected: collected({ adapted: true, adaptCount: 4, writtenFor: ['claude-code'], requires: ['quiz-me', 'not-collected'] }) })
+  const QUIZ = shItem('quiz-me', { collected: collected({ scripts: 2, audit: { gen: 'safe', socket: 'safe', snyk: 'medium' } }) })
+  const ADAPT = (commit = C1) => ({ note: 'Written for Claude Code. In Tangu, "/quiz-me" means use_skill quiz-me.', commit, entries: [], unsupported: [], requires: ['quiz-me'], external: [] })
+
+  it('tells the engine whether Tangu may list collected skills: on by default, off when disabled or unreadable', async () => {
+    expect(await makeSh().collectedOn()).toBe(true)
+    await makeSh().setDisabled(SH, true)
+    expect(await makeSh().collectedOn()).toBe(false)
+    await writeFile(statePath(), '{broken')
+    expect(await makeSh().collectedOn()).toBe(false)
+    expect(await make().collectedOn()).toBe(false) // no market server, no built-in source
+  })
+
+  it('is listed first, trusted, and reads its catalog from the market server', async () => {
+    routes[CATALOG] = () => json(index([poster()]))
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP, QUIZ, shItem('npm-one', {}, { github: undefined, npm: '@x/y', commit: undefined }), { ...shItem('agent-one'), type: 'agent' }, shItem('unpinned', {}, { commit: undefined }), shItem('facts-broken', { collected: collected({ audit: { snyk: 'meh' } }) })]))
+    const s = makeSh()
+    await s.add('github:pixel-lab/image-skills')
+    const list = await s.list()
+    expect(list[0]).toMatchObject({ id: SH, title: 'skills.sh', origin: 'builtin', trusted: true, disabled: false })
+    const cat = await s.catalog(SH)
+    expect(hits).toContain(SH_CAT)
+    // Only skills pinned to a GitHub commit, with facts that parse (they decide the confirmation and the note), are offered.
+    expect(cat.items.map((x) => x.id)).toEqual([`src_${SH}_trailmap`, `src_${SH}_quiz-me`])
+    const wf = cat.items[0]
+    expect(wf).toMatchObject({ downloads: 841892, commit: C1, collected: { adapted: true, requires: ['quiz-me', 'not-collected'] } })
+    expect(wf.prereqs).toEqual([
+      { id: `src_${SH}_quiz-me`, itemId: 'quiz-me', name: 'quiz-me', installSlug: `src-${SH}-quiz-me`, scripts: 2, auditWarn: true },
+      expect.objectContaining({ itemId: 'not-collected', missing: true }),
+    ])
+    // Always trusted, can't be removed or added again under its id.
+    await s.trust(SH)
+    expect((await s.list())[0].trusted).toBe(true)
+  })
+
+  it('a failed or 404 catalog read keeps the last copy and never marks installed items removed, deleted upstream or delisted', async () => {
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP]))
+    const s = makeSh()
+    await s.catalog(SH)
+    await s.recordInstall({ cardId: `src_${SH}_trailmap`, type: 'skill', slug: `src-${SH}-trailmap`, name: 'trailmap', version: '2026.11.20-148210', origin: 'github:lanternworks/skills', commit: C1, path: 'skills/trailmap' })
+    // Installed after the copy on disk was written (e.g. that write failed later): the old copy doesn't list it.
+    await s.recordInstall({ cardId: `src_${SH}_quiz-me`, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '1', origin: 'github:lanternworks/skills' })
+    routes[SH_CAT] = () => new Response('down', { status: 500 })
+    const again = await makeSh().catalog(SH, { refresh: true })
+    expect(again.stale).toBe(true)
+    expect(again.items.map((x) => x.id)).toEqual([`src_${SH}_trailmap`])
+    delete routes[SH_CAT] // 404: an old server without the collected catalog
+    const fresh = makeSh()
+    await fresh.catalog(SH, { refresh: true })
+    const recs = await fresh.installs()
+    expect(recs.map((r) => [r.cardId, r.removed, r.upstreamDeleted, r.delisted])).toEqual([[`src_${SH}_trailmap`, false, undefined, undefined], [`src_${SH}_quiz-me`, false, undefined, undefined]])
+    // No copy at all and nothing read: still nothing said about the installed item.
+    await rm(join(home, '.store-sources', 'cache'), { recursive: true, force: true })
+    const none = makeSh()
+    const empty = await none.catalog(SH, { refresh: true })
+    expect(empty.items).toEqual([])
+    expect(empty.error).toBeTruthy()
+    for (const r of await none.installs()) expect([r.removed, r.upstreamDeleted, r.delisted]).toEqual([false, undefined, undefined])
+  })
+
+  it('a successful read says when an installed item is deleted upstream or no longer listed', async () => {
+    routes[SH_CAT] = () => json(shIndex([shItem('trailmap', { collected: collected({ upstreamDeleted: true }) }), QUIZ]))
+    const s = makeSh()
+    for (const id of ['trailmap', 'quiz-me']) await s.recordInstall({ cardId: `src_${SH}_${id}`, type: 'skill', slug: `src-${SH}-${id}`, name: id, version: '1', origin: 'github:lanternworks/skills' })
+    await s.catalog(SH)
+    expect((await s.installs()).map((x) => [x.slug, !!x.upstreamDeleted, !!x.delisted])).toEqual([[`src-${SH}-trailmap`, true, false], [`src-${SH}-quiz-me`, false, false]])
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP]))
+    await s.catalog(SH, { refresh: true })
+    expect((await s.installs()).find((x) => x.slug === `src-${SH}-quiz-me`)).toMatchObject({ delisted: true, removed: false })
+  })
+
+  it('after switching market servers, the previous server\'s catalog says nothing about installed items', async () => {
+    routes[SH_CAT] = () => json(shIndex([shItem('trailmap', { collected: collected({ upstreamDeleted: true }) })]))
+    let base = BASE
+    const s = makeSh(async () => base)
+    await s.recordInstall({ cardId: `src_${SH}_trailmap`, type: 'skill', slug: `src-${SH}-trailmap`, name: 'trailmap', version: '1', origin: 'github:lanternworks/skills' })
+    await s.catalog(SH)
+    expect((await s.installs())[0].upstreamDeleted).toBe(true)
+    base = 'https://other.test' // its catalog 404s
+    await s.catalog(SH, { refresh: true }).catch(() => {})
+    expect((await s.installs())[0]).toMatchObject({ removed: false })
+    expect((await s.installs())[0].upstreamDeleted).toBeUndefined()
+    expect((await s.installs())[0].delisted).toBeUndefined()
+  })
+
+  it('no market server known: shows the last copy, whatever address it was read from', async () => {
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP]))
+    await makeSh().catalog(SH)
+    const offline = makeSh(async () => '')
+    const cat = await offline.catalog(SH, { refresh: true })
+    expect(cat.stale).toBe(true)
+    expect(cat.items).toHaveLength(1)
+  })
+
+  it('reads the adaptation note for exactly the commit it installs', async () => {
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP]))
+    const DETAIL = `${BASE}/api/market/collected/skills-sh/items/trailmap`
+    routes[DETAIL] = () => json({ ...TRAILMAP, readme: '---\nname: trailmap\ndescription: d\n---\nbody', adapt: ADAPT() })
+    const s = makeSh()
+    expect(await s.adaptNote(`src_${SH}_trailmap`, C1)).toMatch(/use_skill quiz-me/)
+    await expect(s.adaptNote(`src_${SH}_trailmap`, C2)).rejects.toThrow('resolve: collected-adapt-mismatch')
+    const d = await s.detail(`src_${SH}_trailmap`)
+    expect(d.readme).toMatch(/^---\nname: trailmap/)
+    expect(d.adapt?.commit).toBe(C1)
+    // An adaptation made for another commit isn't shown as this item's.
+    routes[DETAIL] = () => json({ readme: 'x', adapt: ADAPT(C2) })
+    expect((await s.detail(`src_${SH}_trailmap`)).adapt).toBeNull()
+    delete routes[DETAIL]
+    await expect(s.adaptNote(`src_${SH}_trailmap`, C1)).rejects.toThrow('resolve: collected-adapt-unavailable')
+    // User sources have no adaptation.
+    await expect(s.adaptNote('src_0a1b2c3d_poster', C1)).rejects.toThrow('resolve: collected-adapt-unavailable')
+  })
+
+  it('downloads the pinned commit, and an automatic update stops when the package moved to another folder', async () => {
+    routes[SH_CAT] = () => json(shIndex([QUIZ]))
+    const PINNED = `https://github.com/lanternworks/skills/archive/${C1}.zip`
+    routes[PINNED] = async () => new Response(new Uint8Array(await zipOf({ 'skills-x/skills/quiz-me/SKILL.md': '---\nname: quiz-me\ndescription: d\n---\n', 'skills-x/skills/other/SKILL.md': 'x' }, C1)))
+    const s = makeSh()
+    const cardId = `src_${SH}_quiz-me`
+    const got = await s.download(cardId)
+    expect(got).toMatchObject({ commit: C1, path: 'skills/quiz-me', collected: { scripts: 2 } })
+    expect(Object.keys((await JSZip.loadAsync(got.buf)).files)).toEqual(['SKILL.md'])
+    await s.recordInstall({ cardId, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '2026.11.19-1', origin: got.origin, commit: C1, path: got.path, ack: { scripts: 2, audit: true }, tree: 'f'.repeat(64) })
+    expect(await s.installRecord(cardId)).toMatchObject({ ack: { scripts: 2, audit: true }, tree: 'f'.repeat(64), type: 'skill' })
+    // An update keeps what the user confirmed unless a new confirmation replaces it.
+    await s.recordInstall({ cardId, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '2026.11.20-148210', origin: got.origin, commit: C1, path: got.path })
+    expect((await s.installRecord(cardId))?.ack).toEqual({ scripts: 2, audit: true })
+    routes[SH_CAT] = () => json(shIndex([shItem('quiz-me', { version: '2026.11.21-100000', collected: QUIZ.collected }, { path: 'skills/renamed' })]))
+    await s.catalog(SH, { refresh: true })
+    await expect(s.download(cardId, { auto: true })).rejects.toThrow('resolve: source-package-moved')
+    expect(s.updatesPaused(cardId)).toBe(false)
+    await s.setDisabled(SH, true)
+    expect(s.updatesPaused(cardId)).toBe(true)
+    await expect(s.item(cardId)).rejects.toThrow('resolve: source-removed')
   })
 })

@@ -1,3 +1,4 @@
+import { vaultRouteSide } from '@amadeus/store/vaultKind'
 /**
  * 互联设备(Forsion Unit)移动端弹层 —— P1-K8 起是「在哪运行」:把这台手机上的会话交给账号名下的某台电脑跑。
  * 规格:docs/ToBeImproved/设备能力MCP_P1规格_2026-09-28/K8-mobile-native.md §3.7;K8 独占本文件(INTEGRATION R-28 / R-29)。
@@ -18,17 +19,21 @@
  */
 import React, { useEffect, useRef, useState } from 'react'
 import { create } from 'zustand'
-import { ArrowRight, Check, ChevronDown, Cloud, Laptop, Monitor, MonitorSmartphone, Smartphone, X } from 'lucide-react'
+import { ArrowRight, Check, ChevronDown, Cloud, Laptop, Monitor, MonitorSmartphone, Smartphone } from 'lucide-react'
 import { addRibbonIcon } from '@lcl/engine'
 import { registerMessages, useI18n } from '@/i18n'
 import { useApp } from '@/stores/appStore'
+import { MobileSheet } from '@/components/MobileSheet'
 import { usePageStore } from '@/amadeus/store/pageStore'
 import type { UnitInfo } from '@/types'
 import { cloudApiBase, focusRef, onFocusChange } from '@/services/engine/targets'
 import { installRunLocationChooser, setDraftLocation } from '@/stores/runLocationStore' // P1-K7a
 import { clearDeviceSticky, noteDeviceProbe, noteDeviceSticky } from '@/services/deviceMarks' // P1-K7a
 import { HOME_REF, type TargetRef } from '@/services/engine/target'
-import { beginAttempt, endAttempts, isRunnableUnit, noteAttempt, NO_MARKS, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RowMarks, type RunRow } from './unitsSheetModel'
+import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
+import { beginAttempt, endAttempts, isRunnableUnit, noteAttempt, NO_MARKS, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RowMarks, type RunOnOutcome, type RunRow } from './unitsSheetModel'
+import { PhoneEngineRow } from './PhoneEngineRow'
+import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
 
 /**
@@ -39,11 +44,58 @@ import './unitsSheet.css'
  * 焦点展示名 = 最近一次拉到的名册里那台的名字(M1B:审批结局行写「在执行的电脑上(名字)」;之前一直没带名字 → 只剩兜底「你的电脑」)。
  */
 export function selectRunLocation(ref: TargetRef): Promise<void> {
-  return setDraftLocation(ref, { explicit: true, name: rosterNameOf(lastRoster, ref) })
+  return setDraftLocation(ref, { explicit: true, name: isPhoneRef(ref) ? phoneEngineName() : rosterNameOf(lastRoster, ref) })
 }
 
 /** 最近一次拉到的名册(只给 selectRunLocation 取展示名;弹层关掉后仍留着 —— 「移除本机」切回云端不需要它)。 */
 let lastRoster: UnitInfo[] = []
+
+/** 手机引导「在哪运行」那屏读的是共享名册(stores/deviceSessionsStore),由它把名册交过来,切到电脑时焦点也带得上名字。
+ *  只收读到的名册:读不到(null)不清掉上一份。 */
+export function setRunRoster(units: UnitInfo[]): void {
+  lastRoster = units
+}
+
+export interface RunOnUnitHooks {
+  /** runOn 的过程(「请在 X 上允许」等)落到调用方自己那一行的标记上。 */
+  progress(p: { probe?: ProbeResult; sticky?: StickyRefusal }): void
+  /** 懒登记刚完成(调用方据此刷新「本机」一行)。 */
+  onSelfRegistered?(): void
+}
+
+/**
+ * 点一台电脑之后的整段流程:懒登记本机 → 问那台电脑认不认这台手机 → 探一次引擎 → 经唯一出口 selectRunLocation 生效;
+ * 结果同步进共享的设备状态表(侧栏「我的电脑」分组与「在哪运行」药丸读它)。
+ * 本弹层和手机引导「在哪运行」那屏共用这一份,两处点电脑的结果不会各走各的(引导那屏不许只切焦点、跳过确认与探针)。
+ * 每行的标记(探针 / 粘滞)仍由调用方自己经 beginAttempt / noteAttempt / endAttempts 管。
+ */
+export function runOnUnit(unitId: string, signal: AbortSignal, hooks: RunOnUnitHooks): Promise<RunOnOutcome> {
+  return runOn(cloudApiBase(), unitId, {
+    // 懒登记一完成就刷新「本机」一行(M1B):runOn 接下来可能在「请在那台电脑上允许」里等上几十秒,
+    // 等它整个结束才刷新 = 这段时间一直写着「尚未登记」,而本机其实已经登记好了
+    ensureSelf: async () => {
+      const r = await (window.tangu?.unitEnsureSelf?.() ?? Promise.resolve({ ok: false as const, code: 'native_only' }))
+      if (r.ok && !signal.aborted) hooks.onSelfRegistered?.()
+      return r
+    },
+    fetchJson: async (url, init) => {
+      const r = await fetch(url, init)
+      let json: unknown = null
+      try { json = await r.json() } catch { /* 空体 / 非 JSON */ }
+      return { status: r.status, json }
+    },
+    select: selectRunLocation,
+    sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
+    now: () => Date.now(),
+    progress: hooks.progress,
+  }, signal).then((out) => {
+    if (signal.aborted || out.kind === 'cancelled') return out
+    // P1-K7a:结果同步进共享的设备状态表
+    if (out.kind === 'selected') { noteDeviceProbe(unitId, { ok: true }); clearDeviceSticky(unitId) }
+    else if (out.kind === 'device') { if (out.probe) noteDeviceProbe(unitId, out.probe); if (out.sticky) noteDeviceSticky(unitId, out.sticky) }
+    return out
+  })
+}
 
 /** 当前运行位置 = 整端焦点(K6-S2)。 */
 function currentRunLocation(): TargetRef {
@@ -157,7 +209,7 @@ const rowIcon = (u: Pick<UnitInfo, 'icon' | 'platform'>): React.ReactNode => {
 
 type Self = { registered: boolean; unitId: string | null; name: string | null; relay?: 'ready' | 'unsupported' | 'native_only' }
 
-/** App 的库桥切换(mobile/src/main.tsx 挂的;web 手机形态没有 → 「智库」一段不画)。选中态读 pageStore.vaultSide:
+/** App 的库桥切换(mobile/src/main.tsx 挂的;web 手机形态没有 → 「智库」一段不画)。选中态读 pageStore 的库类型:
  *  这个对象的 side 是普通属性,变了不触发重渲染(同 VaultSideSwitch 的注释)。 */
 type VaultSide = 'local' | 'cloud'
 const vaultBridge = (): { switch(next: VaultSide): void | Promise<void> } | undefined =>
@@ -187,7 +239,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   const [confirmForget, setConfirmForget] = useState(false)
   const [addr, setAddr] = useState('')
   const flight = useRef<AbortController | null>(null)
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const sideNow = usePageStore(vaultRouteSide)
   const [vaultBusy, setVaultBusy] = useState(false)
 
   const loadSelf = (): void => {
@@ -246,29 +298,9 @@ export function MobileUnitsSheet(): React.ReactElement | null {
       if (ac.signal.aborted) return
       setMarks((m) => noteAttempt(m, row.id, p))
     }
-    void runOn(cloudApiBase(), row.id, {
-      // 懒登记一完成就刷新「本机」一行(M1B):runOn 接下来可能在「请在那台电脑上允许」里等上几十秒,
-      // 等它整个结束才刷新 = 这段时间一直写着「尚未登记」,而本机其实已经登记好了
-      ensureSelf: async () => {
-        const r = await (window.tangu?.unitEnsureSelf?.() ?? Promise.resolve({ ok: false as const, code: 'native_only' }))
-        if (r.ok && !ac.signal.aborted) loadSelf()
-        return r
-      },
-      fetchJson: async (url, init) => {
-        const r = await fetch(url, init)
-        let json: unknown = null
-        try { json = await r.json() } catch { /* 空体 / 非 JSON */ }
-        return { status: r.status, json }
-      },
-      select: selectRunLocation,
-      sleep: (ms) => new Promise((res) => setTimeout(res, ms)),
-      now: () => Date.now(),
-      progress: note,
-    }, ac.signal).then((out) => {
+    // 流程本体(含共享设备状态表的同步)在 runOnUnit,手机引导那屏也走它
+    void runOnUnit(row.id, ac.signal, { progress: note, onSelfRegistered: loadSelf }).then((out) => {
       if (ac.signal.aborted || out.kind === 'cancelled') return
-      // P1-K7a:结果同步进共享的设备状态表(侧栏「我的电脑」分组与「在哪运行」药丸读它)
-      if (out.kind === 'selected') { noteDeviceProbe(row.id, { ok: true }); clearDeviceSticky(row.id) }
-      else if (out.kind === 'device') { if (out.probe) noteDeviceProbe(row.id, out.probe); if (out.sticky) noteDeviceSticky(row.id, out.sticky) }
       if (out.kind === 'phone') setIssue(out.issue)
       else if (out.kind === 'device') note(out)
       loadSelf() // 首次选电脑会顺带登记本机:「本机」段跟着刷新
@@ -283,6 +315,15 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     setBusy(null)
     setMarks(endAttempts)
     void selectRunLocation(HOME_REF)
+  }
+
+  const pickPhone = (): void => {
+    flight.current?.abort()
+    flight.current = null
+    setBusy(null)
+    setMarks(endAttempts)
+    // 与电脑同一个出口;引擎由 testConnection 拉起(先 start 等健康再探),起不来 localEngine.ts 会切回云端
+    void selectRunLocation(PHONE_REF)
   }
 
   // 移除本机:先收掉在途的「点电脑」流程(它可能在移除之后才 select 那台电脑),再切回云端并等它生效,最后才删身份(评审 P2)。
@@ -339,7 +380,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
 
   const vault = vaultBridge()
   const pickVault = (next: VaultSide): void => {
-    if (!vault || vaultBusy || next === vaultSide) return
+    if (!vault || vaultBusy || next === sideNow) return
     setVaultBusy(true)
     void Promise.resolve().then(() => vault.switch(next))
       .catch((e) => useApp.getState().toast(String((e as Error)?.message || e), true))
@@ -347,135 +388,128 @@ export function MobileUnitsSheet(): React.ReactElement | null {
   }
 
   return (
-    <div className="mb-sheet-scrim us-scrim" onClick={() => setOpen(false)} data-units-sheet>
-      <div className="mb-sheet us-sheet" onClick={(e) => e.stopPropagation()}>
-        <div className="mb-sheet-grip" />
-        <div className="us-head">
-          <span className="us-head-title">{t('unit.switcher')}</span>
-          <button className="us-icon-btn" aria-label={t('common.close')} onClick={() => setOpen(false)}><X size={18} /></button>
-        </div>
-        <div className="us-body">
-          {/* ① 智库:本地 / 云端(原左栏顶部的胶囊;只换笔记库)。排最前 = 桌面 Unit 切换器的顺序(用户 2026-10-05 拍板) */}
-          {vault && (
-            <section className="us-section" data-vault-side={vaultSide}>
-              <div className="us-section-title">{t('unitm.vault')}</div>
-              {(['local', 'cloud'] as const).map((side) => (
-                <button key={side} className="mb-sheet-row us-row" data-vault-row={side} aria-pressed={vaultSide === side} aria-busy={vaultBusy || undefined} onClick={() => pickVault(side)}>
-                  <span className="us-row-icon">{side === 'local' ? <Smartphone size={18} /> : <Cloud size={18} />}</span>
-                  <span className="us-row-main">
-                    <span className="us-row-title"><span className="us-row-name">{t(side === 'local' ? 'notes.cloud.local' : 'notes.cloud.cloud')}</span></span>
-                    <span className="us-row-sub">{t(side === 'local' ? 'unitm.vaultLocalDesc' : 'unitm.vaultCloudDesc')}</span>
-                  </span>
-                  <span className="us-row-end">{vaultSide === side && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
-                </button>
-              ))}
-            </section>
-          )}
-
-          {/* ② 在哪运行 */}
-          <section className="us-section" data-run-on>
-            <div className="us-section-title">{t('unitm.runOn')}</div>
-            {issue && <div className="us-banner" role="status" data-phone-issue={issue}>{t(ISSUE_KEY[issue])}</div>}
-            <button className="mb-sheet-row us-row" data-run-row="home" aria-pressed={homeSelected} onClick={pickCloud}>
-              <span className="us-row-icon"><Cloud size={18} /></span>
+    <MobileSheet title={t('unit.switcher')} onClose={() => setOpen(false)} scrimProps={{ 'data-units-sheet': '' }}>
+      {/* ① 智库:本地 / 云端(原左栏顶部的胶囊;只换笔记库)。排最前 = 桌面 Unit 切换器的顺序(用户 2026-10-05 拍板) */}
+      {vault && (
+        <section className="us-section" data-vault-side={sideNow}>
+          <div className="us-section-title">{t('unitm.vault')}</div>
+          {(['local', 'cloud'] as const).map((side) => (
+            <button key={side} className="mb-sheet-row us-row" data-vault-row={side} aria-pressed={sideNow === side} aria-busy={vaultBusy || undefined} onClick={() => pickVault(side)}>
+              <span className="us-row-icon">{side === 'local' ? <Smartphone size={18} /> : <Cloud size={18} />}</span>
               <span className="us-row-main">
-                <span className="us-row-title"><span className="us-row-name">{t('unitm.cloud')}</span></span>
-                <span className="us-row-sub">{t('unitm.cloudDesc')}</span>
+                <span className="us-row-title"><span className="us-row-name">{t(side === 'local' ? 'notes.cloud.local' : 'notes.cloud.cloud')}</span></span>
+                <span className="us-row-sub">{t(side === 'local' ? 'unitm.vaultLocalDesc' : 'unitm.vaultCloudDesc')}</span>
               </span>
-              <span className="us-row-end">{homeSelected && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
+              <span className="us-row-end">{sideNow === side && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
             </button>
-            {units === undefined && <div className="us-empty">…</div>}
-            {units === null && <div className="us-empty">{t('unit.notLoggedIn')}</div>}
-            {units && rows.length === 0 && <div className="us-empty">{t('unit.mobileNone')}</div>}
-            {/* 离线的电脑缺省折起(10-14 用户定:主要看在线的);当前运行位置那台掉线了也不折,「当前」标记不能跟着藏 */}
-            {rows.filter((r) => !isFolded(r)).map(runRowEl)}
-            {rows.some(isFolded) && (
-              <button className="us-section-title us-section-toggle" aria-expanded={offlineOpen} data-offline-fold onClick={() => setOfflineOpen((v) => !v)}>
-                <span style={{ flex: 1 }}>{t('unit.offlineGroup')} · {rows.filter(isFolded).length}</span>
-                <ChevronDown size={14} />
-              </button>
-            )}
-            {offlineOpen && rows.filter(isFolded).map(runRowEl)}
-          </section>
+          ))}
+        </section>
+      )}
 
-          {/* ③ 打开设备界面(次要,缺省折叠;行为同 P0) */}
-          <section className="us-section" data-open-screen>
-            <button className="us-section-title us-section-toggle" aria-expanded={devicesOpen} onClick={() => setDevicesOpen((v) => !v)}>
-              <span style={{ flex: 1 }}>{t('unitm.openScreen')}</span>
-              <ChevronDown size={14} />
-            </button>
-            {devicesOpen && (
-              <>
-                {devices.flatMap((u) => {
-                  const lanUrl = u.lanUrl
-                  const vias: Array<'lan' | 'tunnel'> = lanUrl ? ['lan', 'tunnel'] : ['tunnel']
-                  return vias.map((via) => {
-                    const dim = via === 'tunnel' && !u.online // 中转要 server 通道在;直连与登录态无关
-                    return (
-                      <button
-                        key={`${u.id}:${via}`}
-                        className="mb-sheet-row us-row"
-                        aria-disabled={dim || undefined}
-                        onClick={() => openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))}
-                      >
-                        <span className="us-row-icon">{rowIcon(u)}</span>
-                        <span className="us-row-main">
-                          <span className="us-row-title">
-                            <span className="us-row-name">{u.name}</span>
-                            <em className="us-pill muted">{t(via === 'lan' ? 'unit.viaLan' : 'unit.viaTunnel')}</em>
-                            {dim && <em className="us-pill muted">{t('unit.offline')}</em>}
-                          </span>
-                          <span className="us-row-sub">{t(via === 'lan' ? 'unit.deviceLanDesc' : 'unit.mobileTunnel')}</span>
-                        </span>
-                        <span className="us-row-end"><ArrowRight size={15} /></span>
-                      </button>
-                    )
-                  })
-                })}
-                {/* 手输地址直连(T1):对方切换器脚部可见,如 http://192.168.1.5:8791 */}
-                <div className="us-addr">
-                  <div className="us-addr-desc">{t('unit.byAddressDesc')}</div>
-                  <div className="us-addr-row">
-                    <input
-                      value={addr}
-                      onChange={(e) => setAddr(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === 'Enter') openByAddress() }}
-                      placeholder="http://<ip>:<port>"
-                      inputMode="url"
-                    />
-                    <button className="us-btn" onClick={openByAddress}>{t('unit.byAddress')}</button>
-                  </div>
-                </div>
-              </>
-            )}
-          </section>
+      {/* ② 在哪运行 */}
+      <section className="us-section" data-run-on>
+        <div className="us-section-title">{t('unitm.runOn')}</div>
+        {issue && <div className="us-banner" role="status" data-phone-issue={issue}>{t(ISSUE_KEY[issue])}</div>}
+        <button className="mb-sheet-row us-row" data-run-row="home" aria-pressed={homeSelected} onClick={pickCloud}>
+          <span className="us-row-icon"><Cloud size={18} /></span>
+          <span className="us-row-main">
+            <span className="us-row-title"><span className="us-row-name">{t('unitm.cloud')}</span></span>
+            <span className="us-row-sub">{t('unitm.cloudDesc')}</span>
+          </span>
+          <span className="us-row-end">{homeSelected && <><em className="us-pill">{t('unitm.current')}</em><Check size={16} /></>}</span>
+        </button>
+        {/* 这台手机(本机引擎):云端下面、电脑上面;只在带启动器的安卓包里出现 */}
+        <PhoneEngineRow selected={isPhoneRef(current)} onPick={pickPhone} />
+        {units === undefined && <div className="us-empty">…</div>}
+        {units === null && <div className="us-empty">{t('unit.notLoggedIn')}</div>}
+        {units && rows.length === 0 && <div className="us-empty">{t('unit.mobileNone')}</div>}
+        {/* 离线的电脑缺省折起(10-14 用户定:主要看在线的);当前运行位置那台掉线了也不折,「当前」标记不能跟着藏 */}
+        {rows.filter((r) => !isFolded(r)).map(runRowEl)}
+        {rows.some(isFolded) && (
+          <button className="us-section-title us-section-toggle" aria-expanded={offlineOpen} data-offline-fold onClick={() => setOfflineOpen((v) => !v)}>
+            <span style={{ flex: 1 }}>{t('unit.offlineGroup')} · {rows.filter(isFolded).length}</span>
+            <ChevronDown size={14} />
+          </button>
+        )}
+        {offlineOpen && rows.filter(isFolded).map(runRowEl)}
+      </section>
 
-          {/* ④ 本机 */}
-          <section className="us-section" data-this-phone>
-            <div className="us-section-title">{t('unitm.thisPhone')}</div>
-            <div className="us-self">
-              <span className="us-row-icon"><Smartphone size={18} /></span>
-              <span className="us-self-text">
-                {self?.relay === 'native_only'
-                  ? t('unitm.nativeOnly')
-                  : self?.registered
-                    ? t('unitm.registeredAs', { name: self.name || '' })
-                    : t('unitm.notRegistered')}
-              </span>
-              {self?.registered && !confirmForget && <button className="us-btn danger" onClick={() => setConfirmForget(true)}>{t('unitm.forget')}</button>}
-            </div>
-            {confirmForget && (
-              <div className="us-confirm" role="alertdialog">
-                <span>{t('unitm.forgetConfirm')}</span>
-                <span className="us-confirm-actions">
-                  <button className="us-btn" onClick={() => setConfirmForget(false)}>{t('common.cancel')}</button>
-                  <button className="us-btn danger" onClick={forget}>{t('unitm.forgetDo')}</button>
-                </span>
+      {/* ③ 打开设备界面(次要,缺省折叠;行为同 P0) */}
+      <section className="us-section" data-open-screen>
+        <button className="us-section-title us-section-toggle" aria-expanded={devicesOpen} onClick={() => setDevicesOpen((v) => !v)}>
+          <span style={{ flex: 1 }}>{t('unitm.openScreen')}</span>
+          <ChevronDown size={14} />
+        </button>
+        {devicesOpen && (
+          <>
+            {devices.flatMap((u) => {
+              const lanUrl = u.lanUrl
+              const vias: Array<'lan' | 'tunnel'> = lanUrl ? ['lan', 'tunnel'] : ['tunnel']
+              return vias.map((via) => {
+                const dim = via === 'tunnel' && !u.online // 中转要 server 通道在;直连与登录态无关
+                return (
+                  <button
+                    key={`${u.id}:${via}`}
+                    className="mb-sheet-row us-row"
+                    aria-disabled={dim || undefined}
+                    onClick={() => openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))}
+                  >
+                    <span className="us-row-icon">{rowIcon(u)}</span>
+                    <span className="us-row-main">
+                      <span className="us-row-title">
+                        <span className="us-row-name">{u.name}</span>
+                        <em className="us-pill muted">{t(via === 'lan' ? 'unit.viaLan' : 'unit.viaTunnel')}</em>
+                        {dim && <em className="us-pill muted">{t('unit.offline')}</em>}
+                      </span>
+                      <span className="us-row-sub">{t(via === 'lan' ? 'unit.deviceLanDesc' : 'unit.mobileTunnel')}</span>
+                    </span>
+                    <span className="us-row-end"><ArrowRight size={15} /></span>
+                  </button>
+                )
+              })
+            })}
+            {/* 手输地址直连(T1):对方切换器脚部可见,如 http://192.168.1.5:8791 */}
+            <div className="us-addr">
+              <div className="us-addr-desc">{t('unit.byAddressDesc')}</div>
+              <div className="us-addr-row">
+                <input
+                  value={addr}
+                  onChange={(e) => setAddr(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') openByAddress() }}
+                  placeholder="http://<ip>:<port>"
+                  inputMode="url"
+                />
+                <button className="us-btn" onClick={openByAddress}>{t('unit.byAddress')}</button>
               </div>
-            )}
-          </section>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* ④ 本机 */}
+      <section className="us-section" data-this-phone>
+        <div className="us-section-title">{t('unitm.thisPhone')}</div>
+        <div className="us-self">
+          <span className="us-row-icon"><Smartphone size={18} /></span>
+          <span className="us-self-text">
+            {self?.relay === 'native_only'
+              ? t('unitm.nativeOnly')
+              : self?.registered
+                ? t('unitm.registeredAs', { name: self.name || '' })
+                : t('unitm.notRegistered')}
+          </span>
+          {self?.registered && !confirmForget && <button className="us-btn danger" onClick={() => setConfirmForget(true)}>{t('unitm.forget')}</button>}
         </div>
-      </div>
-    </div>
+        {confirmForget && (
+          <div className="us-confirm" role="alertdialog">
+            <span>{t('unitm.forgetConfirm')}</span>
+            <span className="us-confirm-actions">
+              <button className="us-btn" onClick={() => setConfirmForget(false)}>{t('common.cancel')}</button>
+              <button className="us-btn danger" onClick={forget}>{t('unitm.forgetDo')}</button>
+            </span>
+          </div>
+        )}
+      </section>
+    </MobileSheet>
   )
 }

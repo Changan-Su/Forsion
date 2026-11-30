@@ -32,6 +32,7 @@ interface CalCfgState {
   migrate(vault: string, seeds: Array<{ dbPath: string; dateCol: string; checkboxCol?: string }>): void
   /** .db 文件改名后迁移颜色/自动色/隐藏/默认库/成员五处 dbPath 键,防配置静默丢失。 */
   migratePath(vault: string, oldPath: string, newPath: string): void
+  migrateRetiredCalendarKeys(vault: string, account: string, mirror: string, cloud: string, paths: readonly string[]): void
 }
 
 const KEY = 'amadeus.calendar.cfg'
@@ -95,12 +96,13 @@ const loadAll = (): Cfg => {
   console.warn('[amadeus] 日历设置读不出来,按「不知道」处理', writeBlocked ? '(本次运行不落盘)' : '(原文已另存)')
   return {}
 }
-const writeAll = (m: Cfg): void => {
-  if (writeBlocked) return
+const writeAll = (m: Cfg): boolean => {
+  if (writeBlocked) return false
   try {
     localStorage.setItem(KEY, JSON.stringify(m))
+    return true
   } catch {
-    /* ignore */
+    return false
   }
 }
 /** 整份落盘(用户手势触发的那些写)。别的窗口定下的自动色不在这个窗口的内存里 → 从盘上带过来,不让整份覆盖把它们冲掉。
@@ -229,7 +231,14 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
     tracked(vault, false, (s) => {
       const cur = vc(s.byVault, vault)
       const hidden = cur.hidden.includes(dbPath) ? cur.hidden.filter((x) => x !== dbPath) : [...cur.hidden, dbPath]
-      const next = { ...s.byVault, [vault]: { ...cur, hidden } }
+      const shown = new Set(cur.shownCloudCalendars)
+      if (dbPath.startsWith('otherside:cloud://')) {
+        if (cur.hidden.includes(dbPath)) shown.add(dbPath)
+        else shown.delete(dbPath)
+      }
+      const next = { ...s.byVault, [vault]: {
+        ...cur, hidden, ...(cur.shownCloudCalendars || shown.size ? { shownCloudCalendars: [...shown] } : {}),
+      } }
       persist(next)
       return { byVault: next }
     }),
@@ -299,6 +308,47 @@ export const useCalendarConfig = create<CalCfgState>((set, get) => {
       }
       persist(next, { vault, from: oldPath, to: newPath })
       return { byVault: next }
+    }),
+  migrateRetiredCalendarKeys: (vault, account, mirror, cloud, paths) =>
+    set((s) => {
+      // Only copy confirmed keys from readable preferences. Use the latest disk
+      // values so a setting changed in another window wins over a migration.
+      const disk = readAll()
+      if (!disk.ok || !disk.all[vault]) return s
+      const raw = disk.all[vault]
+      const stringList = (value: unknown): value is string[] => Array.isArray(value) && value.every((item) => typeof item === 'string')
+      if (!isObj(raw) || (raw.hidden !== undefined && !stringList(raw.hidden))
+          || (raw.shownCloudCalendars !== undefined && !stringList(raw.shownCloudCalendars))
+          || (raw.colors !== undefined && !isObj(raw.colors)) || (raw.autoColors !== undefined && !isObj(raw.autoColors))
+          || (raw.retiredMirrorCalendars !== undefined && !isObj(raw.retiredMirrorCalendars))) return s
+      const current = saneVc(raw)!
+      const migration = JSON.stringify([account, mirror, cloud])
+      const recorded = current.retiredMirrorCalendars?.[migration]
+      if (recorded !== undefined && !stringList(recorded)) return s
+      const migrated = new Set(recorded)
+      const count = migrated.size
+      const hidden = new Set(current.hidden)
+      const shown = new Set(current.shownCloudCalendars)
+      const colors = { ...current.colors }
+      const autoColors = current.autoColors && { ...current.autoColors }
+      for (const path of paths) {
+        if (migrated.has(path)) continue
+        const from = `otherside:${mirror}/${path}`
+        const to = `otherside:${cloud}/${path}`
+        if (!hidden.has(from) && !Object.hasOwn(colors, from) && (!autoColors || !Object.hasOwn(autoColors, from))) continue
+        if (hidden.has(from) && !shown.has(to)) hidden.add(to)
+        if (Object.hasOwn(colors, from) && !Object.hasOwn(colors, to)) colors[to] = colors[from]!
+        if (autoColors && Object.hasOwn(autoColors, from) && !Object.hasOwn(autoColors, to)) autoColors[to] = autoColors[from]!
+        migrated.add(path)
+      }
+      if (count === migrated.size) return s
+      const migratedVault = {
+        ...current, colors, hidden: [...hidden], ...(autoColors ? { autoColors } : {}),
+        retiredMirrorCalendars: { ...current.retiredMirrorCalendars, [migration]: [...migrated] },
+      }
+      if (!writeAll({ ...disk.all, [vault]: migratedVault })) return s
+      const next = calendarSettingsSync.projectMirror(vault, migratedVault) ?? migratedVault
+      return { byVault: { ...s.byVault, [vault]: next } }
     }),
   }
 })

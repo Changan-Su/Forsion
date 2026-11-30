@@ -1,3 +1,4 @@
+import { vaultScopeKey } from '@amadeus/store/vaultKind'
 /** ctx.databases / ctx.noteTasks 的宿主实现(manifest 声明了对应 capability 才注入,接线在 pluginStore)。
  *  DTO 刻意不复用宿主内部的 AggDb / MdMark:内部结构以后要改,不该牵动插件 API(同 PluginSearchHit 的口径)。
  *  写口与内置日历 / 待办走同一组函数(setAggCell / addAggRow / patchMark …),所以和打开着的界面一致。 */
@@ -82,7 +83,7 @@ export function pluginDbStep(d: DbFile, fn: (db: DbFile) => DbFile | null): DbFi
   return norm.success && JSON.stringify(norm.data) === JSON.stringify(result) ? d : result
 }
 
-const vaultKey = (): string => { const s = usePageStore.getState(); return `${s.vaultSide}:${s.vaultRoot}` }
+const vaultKey = (): string => vaultScopeKey(usePageStore.getState())
 
 /** Only calendar-capable consumers may address the exact host-owned personal calendar. */
 export const pluginDatabasePath = (path: unknown, includeHumanCalendar = false): string =>
@@ -223,7 +224,8 @@ export function createNoteTasksApi(scope: DataScope): NonNullable<PluginContext[
         p.checked = patch.checked
       }
       if (patch.due !== undefined) {
-        if (typeof patch.due !== 'string' || !isDue(patch.due)) return false
+        // 空串 = 清日期:只给任务行,回写时日期换成 @todo(还在待办清单「未排期」里,撤销排期靠它);普通行清了就哪都不在了。
+        if (typeof patch.due !== 'string' || (patch.due === '' ? !m.isTask : !isDue(patch.due))) return false
         p.due = patch.due
       }
       if (p.checked === undefined && p.due === undefined) return false

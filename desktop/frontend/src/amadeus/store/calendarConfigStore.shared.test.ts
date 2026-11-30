@@ -141,6 +141,39 @@ describe('读到之后', () => {
     expect(st().byVault[V].colors).toEqual({ 'a.db': '#222222', 'ics://x': '#333333' })
     expect(seen).not.toContain('#111111') // 中间也不闪回旧值
   })
+  it('退役镜像迁移保留共享设置、显式恢复显示和本机迁移记录', async () => {
+    const m = await seeded()
+    const st = m.useCalendarConfig.getState
+    const mirror = '/Mirror'
+    const cloud = 'cloud://notes'
+    const from = `otherside:${mirror}/Events.db`
+    const to = `otherside:${cloud}/Events.db`
+    st().setColor(V, 'a.db', '#222222')
+    st().setColor(V, from, '#333333')
+    st().toggleHidden(V, from)
+    st().toggleHidden(V, to)
+    st().toggleHidden(V, to)
+    await settle(m)
+    write.mockClear()
+
+    const d = disk()
+    localStorage.setItem(KEY, JSON.stringify({ ...d, [V]: { ...d[V], colors: { 'a.db': '#111111', [from]: '#333333' } } }))
+    st().migrateRetiredCalendarKeys(V, 'A', mirror, cloud, ['Events.db'])
+    expect(st().byVault[V].colors).toEqual({ 'a.db': '#222222', [from]: '#333333', [to]: '#333333' })
+    expect(st().byVault[V].hidden).toEqual([from])
+
+    const { applySettingOps } = await import('./calendarSettingsDoc')
+    srv.doc = applySettingOps(srv.doc!, [{ t: 'set', k: 'sync|color|a.db', v: '#444444' }])
+    srv.ver++
+    await settle(m)
+    expect(st().byVault[V].colors).toEqual({ 'a.db': '#444444', [from]: '#333333', [to]: '#333333' })
+    expect(st().byVault[V].shownCloudCalendars).toEqual([to])
+    expect(st().byVault[V].retiredMirrorCalendars).toEqual({ [JSON.stringify(['A', mirror, cloud])]: ['Events.db'] })
+    st().clearColor(V, to)
+    st().migrateRetiredCalendarKeys(V, 'A', mirror, cloud, ['Events.db'])
+    expect(st().byVault[V].colors[to]).toBeUndefined()
+    expect(write).not.toHaveBeenCalled()
+  })
 })
 
 describe('留本机的库:和以前一样', () => {

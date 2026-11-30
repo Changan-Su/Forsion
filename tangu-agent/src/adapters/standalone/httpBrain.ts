@@ -1,3 +1,4 @@
+import { bindHttpAmadeusLibrary } from './httpAmadeusLibrary.js';
 /**
  * standalone 接缝②实现:CloudBrainServices over HTTP。
  * 持 forsion_token 调云端 /api/brain/*(契约对端见 server/microserver/brain-api/routes.ts)。
@@ -10,6 +11,7 @@ import type {
   StreamResult,
   FimCompletionOpts,
   DecisionResult,
+  AmadeusNotes,
 } from '../../seams/cloudBrain.js';
 import { fimUnsupportedError, FIM_UNSUPPORTED } from '../../seams/cloudBrain.js';
 import {
@@ -22,10 +24,12 @@ import {
   HumanCalendarConflictError,
 } from '../../seams/cloudBrain.js';
 import { LlmError } from '../../core/types.js';
+import { withRetryAfter } from '../../llm/retry.js';
 import { streamIdleGuard, mapStreamAbort } from '../../llm/streamIdle.js';
 import { friendlyUpstreamError } from './upstreamError.js';
 import { parseAgentConfig } from '../../agents/agentRegistry.js';
-import { currentAgentSlug } from '../../seams/runContext.js';
+import { createHash } from 'node:crypto';
+import { currentAgentSlug, runCloudAccount } from '../../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG } from '../../core/tanguHome.js';
 import { getDeviceId } from '../../core/deviceId.js';
 import { engineVersion } from '../../core/version.js';
@@ -34,6 +38,7 @@ import { assertToolDefinitions } from '../../tools/toolDefinitionValidation.js';
 import { stringifyWellFormed } from '../../llm/wellFormedJson.js';
 import { hostOriginHeaders } from '../../core/hostOrigin.js';
 import { hostedImages } from './hostedImages.js';
+import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
   cloudUrl: string; // 形如 https://host(无尾斜杠)
@@ -42,6 +47,7 @@ export interface HttpBrainConfig {
    * 用户(runContext)铸一枚 per-user JWT,实现一个进程多用户(见 worker/main.ts)。
    */
   token: string | (() => string);
+  amadeusToken?: (() => string) & { accountNamespace?(): string | null | undefined };
 }
 
 /**
@@ -80,8 +86,9 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   const base = cfg.cloudUrl.trim().replace(/\/+$/, '');
   // 宿主客户端与系统:进程级常量,装配时算一次(见 core/hostOrigin.ts)
   const origin = hostOriginHeaders();
-  const authHeaders = (): Record<string, string> => ({
-    Authorization: `Bearer ${typeof cfg.token === 'function' ? cfg.token() : cfg.token}`,
+  const tokenNow = () => typeof cfg.token === 'function' ? cfg.token() : cfg.token;
+  const authHeaders = (token = tokenNow()): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
     'Content-Type': 'application/json',
     ...origin,
   });
@@ -130,11 +137,92 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     const body = bytes > 512 * 1024 ? `,body ${(bytes / 1024 / 1024).toFixed(1)}MB` : '';
     if (e?.name === 'TimeoutError') {
       const secs = Math.round(Math.max(sizedTimeoutMs(bytes), floorMs) / 1000);
-      return new LlmError(504, `云端 ${path} 超时(${secs}s${body}):请求未在时限内完成，可能发生在上传、云端处理或下载阶段`);
+      // 本地计时器判的超时(不是云端回的 504):标 localTransport,重试链按本地传输中断处理
+      return Object.assign(new LlmError(504, `云端 ${path} 超时(${secs}s${body}):请求未在时限内完成，可能发生在上传、云端处理或下载阶段`), { localTransport: true });
     }
     if (e instanceof LlmError) return e;
-    return new LlmError(0, `云端 ${path} 连接失败(${e?.message || e}${body}):检查本机网络与 ${base} 的连通性`);
+    // 原错留在 cause 上:重试链据它的 code(ENOTFOUND / ENETUNREACH …)认出「本机断网」进入等网络(llm/netWait.ts)
+    return Object.assign(new LlmError(0, `云端 ${path} 连接失败(${e?.message || e}${body}):检查本机网络与 ${base} 的连通性`), { cause: e });
   };
+  const amadeusToken = cfg.amadeusToken ?? tokenNow;
+  const amadeusHeaders = (token = amadeusToken()) => ({ ...authHeaders(token), 'X-Amadeus-Client': 'agent' });
+  function amadeusNotes(vaultId: string): AmadeusNotes {
+    const headers = amadeusHeaders;
+    const vaultUrl = `${base}/api/amadeus/vaults/${encodeURIComponent(vaultId)}`;
+    return {
+      list: async () => {
+        const r = await fetch(`${vaultUrl}/tree`, {
+          headers: headers(),
+          signal: reqSignal(),
+        });
+        if (r.status === 404) return []; // 旧云端无 Amadeus API → 空 vault 降级(工具报「无笔记」)
+        if (!r.ok) throw new Error(`amadeus tree ${r.status}: ${await r.text().catch(() => '')}`);
+        const j: any = await r.json();
+        // pages=笔记(markdown 页面)路径;个别实现若省略扩展名则补 .md(页面即 .md 文件,file 端点按路径取)。
+        const pages: Array<{ path: string; size: number }> = Array.isArray(j?.pages)
+          ? j.pages.map((p: any) => ({ path: /\.md$/i.test(String(p)) ? String(p) : `${String(p)}.md`, size: 0 }))
+          : [];
+        const files: Array<{ path: string; size: number }> = Array.isArray(j?.files)
+          ? j.files.map((f: any) => ({ path: String(f?.path ?? ''), size: Number(f?.size) || 0 })).filter((f: any) => f.path)
+          : [];
+        const seen = new Set(pages.map((p) => p.path));
+        return [...pages, ...files.filter((f) => !seen.has(f.path))];
+      },
+      read: async (relPath: string) => {
+        const r = await fetch(
+          `${vaultUrl}/file?path=${encodeURIComponent(relPath)}`,
+          { headers: headers(), signal: reqSignal() },
+        );
+        if (r.status === 404) {
+          throw new AmadeusNotFoundError(relPath);
+        }
+        if (!r.ok) throw new Error(`amadeus read ${r.status}: ${await r.text().catch(() => '')}`);
+        const j: any = await r.json();
+        return { content: String(j?.content ?? ''), seq: Number(j?.seq) || 0 };
+      },
+      write: async (relPath: string, content: string, opts?: { baseSeq?: number; force?: boolean; expectedFileId?: string }) => {
+        if (Buffer.byteLength(content, 'utf-8') > AMADEUS_MAX_FILE_BYTES) throw new AmadeusTooLargeError(relPath);
+        const r = await fetch(`${vaultUrl}/file`, {
+          method: 'PUT',
+          headers: headers(),
+          // force=无条件覆盖时不带 baseSeq(避免陈旧票据反而触发 409);否则带乐观锁票据。
+          body: JSON.stringify({ path: relPath, content,
+            ...(opts?.force ? { force: true } : { baseSeq: opts?.baseSeq }),
+          }),
+          signal: reqSignal(),
+        });
+        if (r.status === 409) {
+          const j: any = await r.json().catch(() => ({}));
+          throw new AmadeusConflictError(Number(j?.seq) || 0, String(j?.content ?? ''));
+        }
+        if (r.status === 413) throw new AmadeusTooLargeError(relPath);
+        if (r.status === 404) throw new AmadeusNotFoundError(relPath);
+        if (!r.ok) throw new Error(`amadeus write ${r.status}: ${await r.text().catch(() => '')}`);
+        const j: any = await r.json().catch(() => null);
+        return { seq: Number(j?.seq) || 0 };
+      },
+    };
+  }
+
+  async function onlineAmadeusLibrary(
+    ref: { libraryId: string; vaultId: string; prefix: string }, account: string, signal?: AbortSignal,
+  ): Promise<AmadeusNotes | null> {
+    const request = (route: string, init: RequestInit = {}, bytes = 0) => {
+      const token = amadeusToken();
+      if (forsionAccountNamespace(base, token) !== account) throw new Error('The Forsion account changed');
+      const headers = new Headers({
+        ...amadeusHeaders(token),
+        'X-Content-Caps': 'delete-guard,vaults,vault-moves',
+      });
+      if (init.body instanceof FormData) headers.delete('Content-Type');
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+      const withRun = signal && init.signal ? AbortSignal.any([signal, init.signal]) : signal ?? init.signal ?? undefined;
+      return fetch(`${base}${route}`, { ...init, headers, signal: init.signal ? withRun : reqSignal(withRun, bytes), redirect: 'error' });
+    };
+    const deadline = AbortSignal.timeout(5_000);
+    return bindHttpAmadeusLibrary(ref, request, deadline);
+  }
+
   const toB64 = (c: Buffer | string): string =>
     (Buffer.isBuffer(c) ? c : Buffer.from(String(c), 'utf-8')).toString('base64');
   // 运行中 agent 的记忆作用域 slug(非默认才带;无 run 上下文 → ''=全局)。
@@ -283,7 +371,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         const detail = await r.text().catch(() => '');
         const special = rejectAs?.(r.status, detail);
         if (special) throw special;
-        throw new LlmError(r.status || 502, friendlyUpstreamError(r.status, detail));
+        throw withRetryAfter(new LlmError(r.status || 502, friendlyUpstreamError(r.status, detail)), r.headers);
       }
 
       const result: StreamResult = {
@@ -359,7 +447,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
 
   const brain: CloudBrainServices = {
     marketplace: {
-      list: async (signal) => (await getJson<{ items: unknown[] }>('/api/market/items', signal))?.items || [],
+      // include=collected: also the skills Forsion collected from skills.sh (older servers ignore the parameter).
+      // Only when the host says it can install them and the built-in source is on (TANGU_MARKET_COLLECTED=1): the engine
+      // hot-updates without the desktop shell, and an older shell's card install rejects src_ ids. No host (CLI, cloud
+      // node) = no local install path = not listed. Read per call so a host restart is the only thing that changes it.
+      list: async (signal) => (await getJson<{ items: unknown[] }>(
+        process.env.TANGU_MARKET_COLLECTED === '1' ? '/api/market/items?include=collected' : '/api/market/items', signal))?.items || [],
       detail: (id, signal) => getJson(`/api/market/items/${encodeURIComponent(id)}`, signal),
     },
     llm: {
@@ -405,6 +498,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       },
     },
     assets: {
+      getSkillPackage: async (_userId, id) => getJson(`/api/brain/skills/${encodeURIComponent(id)}/package`),
       getSkill: async (id: string) => getJson<any>(`/api/brain/skills/${encodeURIComponent(id)}`),
       listCustomTools: async (filter) =>
         getJson<any[]>(`/api/brain/custom-tools?appId=${encodeURIComponent(filter?.appId || '')}&visibleOnly=${filter?.visibleOnly ? 'true' : 'false'}`),
@@ -439,8 +533,10 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       },
     },
     search: {
-      runSearch: async (query: string, maxResults: number) =>
-        postJson('/api/brain/search', { query, maxResults }),
+      runSearch: async (query, maxResults, context) => postJson('/api/brain/search', {
+        query, maxResults, modelId: context?.modelId, appId: context?.appId,
+        client: context?.client,
+      }, context?.signal, 60000),
     },
     models: {
       // 列出云端 admin 配的可用模型(供 TUI 的 /model 浏览);失败降级空列表(不阻断)。
@@ -510,6 +606,35 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
           throw new LlmError(r.status, `cloud decision ${r.status}: ${String(j?.detail || '').slice(0, 200)}`);
         }
         return (await r.json()) as DecisionResult;
+      },
+    },
+    // 云端语音识别(POST /api/brain/transcribe):一次一段;服务端按音频时长扣这枚令牌的额度。网关读超时约 60 秒,单段给 2 分钟。
+    // 上游把「这段没人声」当 400 回、服务端转成 502:那是空文本,不是失败。client 不填:服务端那一列只收端标签,引擎不冒充桌面。
+    asr: {
+      transcribe: async (req) => {
+        const r = await fetch(`${base}/api/brain/transcribe`, {
+          method: 'POST',
+          headers: authHeaders(),
+          body: JSON.stringify({
+            audioBase64: Buffer.from(req.audio).toString('base64'), mime: req.mime,
+            ...(req.language ? { language: req.language } : {}), ...(req.modelId ? { modelId: req.modelId } : {}), projectSource: 'tangu',
+          }),
+          signal: req.signal ? AbortSignal.any([req.signal, AbortSignal.timeout(120_000)]) : AbortSignal.timeout(120_000),
+        });
+        if (!r.ok) {
+          const j: any = await r.json().catch(() => ({}));
+          const detail = String(j?.detail || '');
+          if (/ASR_RESPONSE_HAVE_NO_WORDS/.test(detail)) return { text: '' };
+          throw new LlmError(r.status, `cloud transcription ${r.status}${r.status === 402 ? ' (quota exceeded)' : r.status === 504 ? ' (gateway timeout)' : ''}: ${detail.slice(0, 200)}`);
+        }
+        // 200 之后读体断流 / 被取消 / 不是 JSON:如实报错(取消原样抛出),不能当成「没人声」的空文本
+        let j: any;
+        try { j = await r.json(); } catch (e) {
+          if ((e as Error)?.name === 'AbortError' || req.signal?.aborted) throw e;
+          throw new LlmError(502, 'cloud transcription returned an unreadable response');
+        }
+        if (typeof j?.text !== 'string') throw new LlmError(502, 'cloud transcription returned no text field');
+        return { text: j.text.trim() };
       },
     },
     // 云端音色(GET|POST|DELETE /api/brain/voices):复刻要传样本,境外到百炼的上行很慢,给足 5 分钟。
@@ -616,58 +741,11 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         if (!r.ok) throw new Error(`brain agents/file/delete ${r.status}: ${await r.text().catch(() => '')}`);
       },
     },
-    // ── Amadeus 云笔记库(v1):对端 /api/amadeus/vaults/default/*(契约冻结)。userId 由 token
-    //    隐含(thin worker 的 per-dispatch token 经 cfg.token() 每请求现取)。错误映射:
-    //    404→AmadeusNotFoundError;409→AmadeusConflictError(带最新 seq+content 供调用方重放);
-    //    413/客户端预检→AmadeusTooLargeError;其余透传状态码。──
+    // Keep the Worker's registered default routes and headers.
     amadeus: {
-      list: async () => {
-        const r = await fetch(`${base}/api/amadeus/vaults/default/tree`, {
-          headers: { ...authHeaders(), 'X-Amadeus-Client': 'agent' },
-          signal: reqSignal(),
-        });
-        if (r.status === 404) return []; // 旧云端无 Amadeus API → 空 vault 降级(工具报「无笔记」)
-        if (!r.ok) throw new Error(`amadeus tree ${r.status}: ${await r.text().catch(() => '')}`);
-        const j: any = await r.json();
-        // pages=笔记(markdown 页面)路径;个别实现若省略扩展名则补 .md(页面即 .md 文件,file 端点按路径取)。
-        const pages: Array<{ path: string; size: number }> = Array.isArray(j?.pages)
-          ? j.pages.map((p: any) => ({ path: /\.md$/i.test(String(p)) ? String(p) : `${String(p)}.md`, size: 0 }))
-          : [];
-        const files: Array<{ path: string; size: number }> = Array.isArray(j?.files)
-          ? j.files.map((f: any) => ({ path: String(f?.path ?? ''), size: Number(f?.size) || 0 })).filter((f: any) => f.path)
-          : [];
-        const seen = new Set(pages.map((p) => p.path));
-        return [...pages, ...files.filter((f) => !seen.has(f.path))];
-      },
-      read: async (relPath: string) => {
-        const r = await fetch(
-          `${base}/api/amadeus/vaults/default/file?path=${encodeURIComponent(relPath)}`,
-          { headers: { ...authHeaders(), 'X-Amadeus-Client': 'agent' }, signal: reqSignal() },
-        );
-        if (r.status === 404) throw new AmadeusNotFoundError(relPath);
-        if (!r.ok) throw new Error(`amadeus read ${r.status}: ${await r.text().catch(() => '')}`);
-        const j: any = await r.json();
-        return { content: String(j?.content ?? ''), seq: Number(j?.seq) || 0 };
-      },
-      write: async (relPath: string, content: string, opts?: { baseSeq?: number; force?: boolean }) => {
-        if (Buffer.byteLength(content, 'utf-8') > AMADEUS_MAX_FILE_BYTES) throw new AmadeusTooLargeError(relPath);
-        const r = await fetch(`${base}/api/amadeus/vaults/default/file`, {
-          method: 'PUT',
-          headers: { ...authHeaders(), 'X-Amadeus-Client': 'agent' },
-          // force=无条件覆盖时不带 baseSeq(避免陈旧票据反而触发 409);否则带乐观锁票据。
-          body: JSON.stringify({ path: relPath, content, ...(opts?.force ? { force: true } : { baseSeq: opts?.baseSeq }) }),
-          signal: reqSignal(),
-        });
-        if (r.status === 409) {
-          const j: any = await r.json().catch(() => ({}));
-          throw new AmadeusConflictError(Number(j?.seq) || 0, String(j?.content ?? ''));
-        }
-        if (r.status === 413) throw new AmadeusTooLargeError(relPath);
-        if (r.status === 404) throw new AmadeusNotFoundError(relPath);
-        if (!r.ok) throw new Error(`amadeus write ${r.status}: ${await r.text().catch(() => '')}`);
-        const j: any = await r.json().catch(() => ({}));
-        return { seq: Number(j?.seq) || 0 };
-      },
+      ...amadeusNotes('default'),
+      accountNamespace: cfg.amadeusToken?.accountNamespace ?? (() => forsionAccountNamespace(base, amadeusToken())),
+      library: onlineAmadeusLibrary,
       readHumanCalendar: async () => {
         const r = await fetch(`${base}/api/agent/human/CALENDAR.db`, { headers: authHeaders(), signal: reqSignal() });
         // 401/403/404 = 旧云端(没这条路由、派发票没登记):worker 先于 server 上线那段窗口,退回库里的日历。422 = 文件坏了,同本机跳过
@@ -779,8 +857,10 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   // 账号面的通用出口(forsion_account 两个工具用)。与上面的 postJson / getJson 分开写:那几个按 brain 口径抛 LlmError,
   // 这里要的是「永不抛、状态码原样交回」—— 调用方要分得清没登录、令牌失效、接口没开(404)和网络断。
   const CLOUD_REQUEST_TIMEOUT_MS = 15_000;
-  const tokenNow = (): string => String((typeof cfg.token === 'function' ? cfg.token() : cfg.token) || '').trim();
+  const bindingToken = () => String(tokenNow() || '').trim();
+  const bindingOf = (token: string) => createHash('sha256').update(token).digest('hex');
   brain.cloud = {
+    accountBinding: () => bindingOf(bindingToken()),
     async request(req) {
       if (!base) return { status: 0, error: 'no_cloud_url' };
       const method = req.method ?? 'GET';
@@ -800,18 +880,24 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
         || lower === '/api/git/credential' || lower === '/api/github/credential') {
         return { status: 0, error: 'path_not_allowed' };
       }
-      if (!tokenNow()) return { status: 401, json: null, error: 'not_signed_in' };
+      const token = bindingToken();
+      const health = rawPath === '/api/wellness/agent/summary';
+      const binding = health ? runCloudAccount() : undefined;
+      if (health && binding !== bindingOf(token)) return {status:403, error:'account_changed'};
+      if (!token) return { status: 401, json: null, error: 'not_signed_in' };
       const timeout = AbortSignal.timeout(Math.max(1_000, Number(req.timeoutMs) || CLOUD_REQUEST_TIMEOUT_MS));
       try {
         const r = await fetch(url, {
           method,
-          headers: authHeaders(),
+          headers: { ...origin, 'Content-Type':'application/json', Authorization:'Bearer ' + token },
           ...(req.body === undefined || method === 'GET' ? {} : { body: JSON.stringify(req.body) }),
           // 不跟重定向:同源的 3xx 会带着身份落到路径闸没看过的地址(比如 /api/auth/refresh),3xx 原样交回(Codex 10-10 #4)。
           redirect: 'manual',
           signal: req.signal ? AbortSignal.any([req.signal, timeout]) : timeout,
         });
-        return { status: r.status, json: await r.json().catch(() => null) };
+        const json = await r.json().catch(() => null);
+        if (health && binding !== bindingOf(bindingToken())) return {status:403, error:'account_changed'};
+        return { status: r.status, json };
       } catch (e: any) {
         return { status: 0, error: e?.name === 'TimeoutError' ? 'timeout' : e?.name === 'AbortError' ? 'aborted' : String(e?.message || e) };
       }

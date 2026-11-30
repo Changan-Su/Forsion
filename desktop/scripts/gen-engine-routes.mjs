@@ -48,6 +48,7 @@ const D = 'deny-remote'
 export const CLASSIFICATION = {
   // ── 应用级 ──
   'GET /health': [A, 'unauthenticated liveness probe'],
+  'POST /agent/amadeus/cutover/:action': [D, 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)'],
 
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
@@ -71,6 +72,8 @@ export const CLASSIFICATION = {
   'GET /agent/remote/activity': [D, 'in-flight run registry for the host main process (tray / keep-awake)'],
   'GET /agent/remote/activity/events': [D, 'in-flight run registry feed for the host main process'],
   'GET /agent/remote/restart-status': [D, 'host-only exit checklist (running tasks / background processes) before restarting to update'],
+  'POST /agent/remote/restart-hold': [D, 'host-only: idle check + hold of new runs right before an unattended update stops the engine'],
+  'POST /agent/remote/restart-hold/release': [D, 'host-only: release the restart hold when the unattended update did not go ahead'],
   'POST /agent/remote/estop': [D, 'emergency stop is a host-only action (design §6.5)'],
   'POST /agent/remote/unlock': [D, 'unlocking remote access needs local system auth on the host (design §6.1, D13)'],
 
@@ -137,6 +140,7 @@ export const CLASSIFICATION = {
   'POST /agent/sessions': [A, 'create a session'],
   'GET /agent/sessions/search': [A, 'session search'],
   'POST /agent/sessions/:id/branch': [A, 'branch a session (remote taint propagates, C5)'],
+  'POST /agent/sessions/import': [D, 'plugin import of external chat history (route itself refuses remote origin)'],
   'GET /agent/sessions/:id/background': [A, 'background child sessions'],
   // processes.ts:摘要栏「后台」卡(2026-10-25)。归属按 chat_sessions.user_id 过滤;停止 = 用户点的、只会停(同 runs/:id/abort,基础档)
   'GET /agent/processes': [A, 'list own background processes (read; ownership-filtered)'],
@@ -144,6 +148,7 @@ export const CLASSIFICATION = {
   'POST /agent/sessions/:id/processes/:pid/kill': [A, 'user stops a background process (only stops; base tier like runs/:id/abort)'],
   'POST /agent/sessions/:id/team-members/:slug': [A, 'open a team member child session (taint propagates, C5)'],
   'POST /agent/sessions/:id/children': [A, 'task card starts a visible child session; remote taint is copied onto its first run and stored marker (C5)'],
+  'POST /agent/sessions/:id/children/:childId/retry': [A, 'retry a failed child session from the parent row; the remote origin is passed through like a parent message (C5)'],
   'GET /agent/sessions/:id/detail': [A, 'session detail'],
   'PATCH /agent/sessions/:id': [A, 'rename / archive / model / project of a session (a remote project_path never widens /unit/host* reads: only locally confirmed project roots count)'],
   'DELETE /agent/sessions/:id': [D, 'irreversible hard delete of a local session (runs, messages, code checkpoints); remote uses archive (PATCH archived)'],
@@ -152,6 +157,8 @@ export const CLASSIFICATION = {
   'GET /agent/sessions/:id/config': [A, 'read session config'],
   'PATCH /agent/sessions/:id/config': [A, 'session config patch (field subset + approval ceiling enforced engine-side, P0 ④ / C3)'],
   'PUT /agent/sessions/:id/config': [D, 'whole-config replace; remote uses PATCH'],
+  'GET /agent/sessions/:id/card-marks': [A, 'handled-card records of a session (task / creation cards); the phone hides cards already handled elsewhere'],
+  'POST /agent/sessions/:id/card-marks': [A, 'record a task / creation card as handled (per-key add-only merge); same scope as answering the card in the chat'],
   'GET /agent/sessions/:id/usage': [A, 'session usage'],
   'GET /agent/sessions/:id/status': [A, 'live run status (context / tokens / steps)'],
   'GET /agent/sessions/:id/timeline': [A, 'session timeline'],
@@ -185,6 +192,7 @@ export const CLASSIFICATION = {
   'PUT /agent/engines/:id': [D, 'external engine config'],
   'GET /agent/engines/:id/assets': [D, 'reads host assets of an external engine'],
   'POST /agent/engines/:id/import': [D, 'imports external engine assets'],
+  'POST /agent/engines/:id/hold': [D, 'hands a conversation to the resident engine process for the plugin workbench (local only)'],
 
   // ── providers.ts(provider / 联网搜索配置)—— 整组本机 ──
   'GET /agent/providers': [D, 'provider config (device page uses /unit/providers, keys stripped)'],
@@ -202,6 +210,8 @@ export const CLASSIFICATION = {
   'POST /agent/sync': [D, 'memory sync (design appendix C)'],
   'GET /agent/sync/status': [A, 'memory sync status'],
   'PUT /agent/sync/content-owner': [D, 'local folder-sync ownership; remote devices cannot change upload consent'],
+  'GET /agent/sync/content-owner': [D, 'local folder-sync ownership read-back (human / agents bits); local host only'],
+  'POST /agent/sync/content-touched': [D, 'local content-sync change notice (mirrors legacy human/); local host only'],
   'GET /agent/sync/default': [A, 'account-level agent sync switch (read)'],
   'PUT /agent/sync/default': [D, 'account-level agent sync switch: only this computer decides what it uploads'],
   'GET /agent/agents/:slug/memory/dream': [A, 'read memory maintenance state'],
@@ -234,6 +244,8 @@ export const CLASSIFICATION = {
   'PATCH /agent/agents/:slug': [D, 'update Agent (design appendix C)'],
   'DELETE /agent/agents/:slug': [D, 'delete Agent'],
   'GET /agent/agents/:slug/uninstall-preview': [D, 'uninstall preview (only feeds a local delete)'],
+  'GET /agent/agents/:slug/builtin-update': [D, 'built-in instructions changed while the user edited them (shows both texts; remote callers get no instructions)'],
+  'POST /agent/agents/:slug/builtin-update': [D, 'keep the edited instructions or switch to the new built-in default (local config page only)'],
   'POST /agent/agents/:slug/rename': [D, 'rename Agent'],
   'POST /agent/agents/:slug/avatar': [D, 'update Agent avatar'],
   'GET /agent/agents/:slug/avatar': [A, 'Agent avatar'],
@@ -391,6 +403,8 @@ export const CLASSIFICATION = {
   'GET /agent/special/muse/library': [A, 'Muse library'],
   'GET /agent/special/muse/starters': [A, 'Muse chat starters shown under the new-chat composer (read-only)'],
   'PATCH /agent/special/muse/starters/:id': [D, 'marks a starter used / dismissed and appends [feedback] to Muse LOG (memory write into an autonomous Agent)'],
+  'GET /agent/special/muse/automation-suggestions': [D, 'Muse task suggestions on the Automation home page: absolute file paths, activity-derived reasons and full draft prompts stay on this computer'],
+  'PATCH /agent/special/muse/automation-suggestions/:id': [D, 'marks a suggestion used / dismissed and appends [feedback] to Muse LOG (memory write into an autonomous Agent)'],
   'GET /agent/special/muse/library/file': [A, 'Muse library file (read-only, realpath-bounded to the Library)'],
 
   // ── hooks.ts / wechat.ts / channels.ts —— 整组本机 ──
@@ -434,6 +448,34 @@ export const CLASSIFICATION = {
   'POST /agent/tts/cloud-voices/delete': [D, 'deletes a provider voice on the signed-in account'],
   'POST /agent/tts/cloud-voices/sample': [D, 'voice management stays local, like /agent/tts/voices/*'],
 }
+
+/**
+ * 委托管理员档(独立 Unit 的隧道来路 + 验过的操作者声明 role=admin + 本机打开了 cloud.delegatedAdmin)能用的引擎路由。
+ * 这一档**缺省全拒,GET 也算**,不看上面的 allow / deny-remote:只放这里点名的(命中的每一行都得在这里,unitWeb 才放)。
+ * 范围 = 管 Agent 本身:名册与人设、建 / 改 / 删、头像、按 Agent 启停技能、Agent 日程的读与删;外加壳要的健康探针与两张只读目录。
+ * 日程的新建 / 覆盖写(POST …/entries)不放:到点是无人值守、完全放行的运行,界面也没有这个入口。
+ * 刻意不放:会话与消息、记忆、HARNESS 工作笔记、human/、电脑历史、收件箱、用量、Hooks(读写)、MCP 配置与探测(含 /agent/tools 的
+ * MCP 状态)、审批规则、通道、插件、同步、技能上传 / 导入 / 编辑。
+ * 改审批档的写在引擎里照远端上限钳(routes/agents.ts),这里不放宽任何东西。键必须在 CLASSIFICATION 里(孤儿 = 失败)。
+ */
+export const DELEGATED_ADMIN = new Set([
+  'GET /health',
+  'GET /agent/agents',
+  'GET /agent/agents-meta',
+  'POST /agent/agents',
+  'PATCH /agent/agents/:slug',
+  'DELETE /agent/agents/:slug',
+  'GET /agent/agents/:slug/avatar',
+  'POST /agent/agents/:slug/avatar',
+  'DELETE /agent/agents/:slug/avatar',
+  'GET /agent/tool-catalog',
+  'GET /agent/models',
+  'GET /agent/skills',
+  'GET /agent/skills/catalog',
+  'PUT /agent/skills/catalog/:key/disabled',
+  'GET /agent/special/schedule',
+  'DELETE /agent/special/schedule/:slug/entries/:id',
+])
 
 const METHODS = new Set(['get', 'post', 'put', 'patch', 'delete'])
 const SEGMENT = /^(?:[A-Za-z0-9._~-]+|:[A-Za-z_][A-Za-z0-9_]*)$/
@@ -697,28 +739,31 @@ export function extractEngineRoutes(engineSrc = ENGINE_SRC) {
 /** 合并抽取结果与分类表 → 行;未分类记 'unclassified'(运行时按拒绝处理),分类表里多出的键记为孤儿。 */
 export function buildTable(routes = extractEngineRoutes()) {
   const rows = routes.map((r) => {
-    const c = CLASSIFICATION[`${r.method} ${r.path}`]
-    return { method: r.method, path: r.path, access: c ? c[0] : 'unclassified', src: r.src, why: c ? c[1] : 'NOT CLASSIFIED' }
+    const key = `${r.method} ${r.path}`
+    const c = CLASSIFICATION[key]
+    return { method: r.method, path: r.path, access: c ? c[0] : 'unclassified', ...(c && DELEGATED_ADMIN.has(key) ? { delegatedAdmin: true } : {}), src: r.src, why: c ? c[1] : 'NOT CLASSIFIED' }
   })
   rows.sort((a, b) => a.src.localeCompare(b.src) || a.path.localeCompare(b.path) || a.method.localeCompare(b.method))
   const keys = new Set(routes.map((r) => `${r.method} ${r.path}`))
-  const orphans = Object.keys(CLASSIFICATION).filter((k) => !keys.has(k)).sort()
+  const orphans = [...Object.keys(CLASSIFICATION).filter((k) => !keys.has(k)),
+    ...[...DELEGATED_ADMIN].filter((k) => !keys.has(k) || !CLASSIFICATION[k]).map((k) => `${k} (DELEGATED_ADMIN)`)].sort()
   const unclassified = rows.filter((r) => r.access === 'unclassified').map((r) => `${r.method} ${r.path} (${r.src})`)
   return { rows, orphans, unclassified }
 }
 
 export function renderTs(rows) {
   const q = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`
-  const lines = rows.map((r) => `  { method: ${q(r.method)}, path: ${q(r.path)}, access: ${q(r.access)}, src: ${q(r.src)}, why: ${q(r.why)} },`)
+  const lines = rows.map((r) => `  { method: ${q(r.method)}, path: ${q(r.path)}, access: ${q(r.access)}, ${r.delegatedAdmin ? 'delegatedAdmin: true, ' : ''}src: ${q(r.src)}, why: ${q(r.why)} },`)
   return [
     '/**',
     ' * AUTO-GENERATED by desktop/scripts/gen-engine-routes.mjs — do not edit by hand.',
     ' * Every route the standalone engine mounts, classified for remote reach through unitWeb /engine/*.',
     ' * Change a classification in the generator\'s CLASSIFICATION map, then re-run the script.',
     ' * Routes not listed here (e.g. contributed by engine plugins at runtime) are denied to remote callers.',
+    ' * delegatedAdmin: true = reachable in the delegated admin tier (generator DELEGATED_ADMIN set); that tier denies every other row.',
     ' */',
     "export type EngineRouteAccess = 'allow' | 'deny-remote' | 'unclassified'",
-    'export interface EngineRoute { method: string; path: string; access: EngineRouteAccess; src: string; why: string }',
+    'export interface EngineRoute { method: string; path: string; access: EngineRouteAccess; delegatedAdmin?: true; src: string; why: string }',
     '',
     'export const ENGINE_ROUTES: readonly EngineRoute[] = [',
     ...lines,
@@ -728,8 +773,8 @@ export function renderTs(rows) {
 }
 
 export function renderMarkdown(rows) {
-  const out = ['| Method | Path | Remote | Source | Why |', '|---|---|---|---|---|']
-  for (const r of rows) out.push(`| ${r.method} | \`${r.path}\` | ${r.access} | ${r.src} | ${r.why} |`)
+  const out = ['| Method | Path | Remote | Delegated admin | Source | Why |', '|---|---|---|---|---|---|']
+  for (const r of rows) out.push(`| ${r.method} | \`${r.path}\` | ${r.access} | ${r.delegatedAdmin ? 'yes' : ''} | ${r.src} | ${r.why} |`)
   return out.join('\n')
 }
 
@@ -744,7 +789,7 @@ function main(argv) {
   const next = renderTs(rows)
   let current = ''
   try { current = readFileSync(OUT, 'utf8') } catch { /* 首次生成 */ }
-  const stale = current !== next
+  const stale = current.replace(/\r\n/g, '\n') !== next
   if (check) {
     const report = { ok: !stale && !orphans.length && !unclassified.length, stale, unclassified, orphans, routes: rows.length }
     if (asJson) console.log(JSON.stringify(report))

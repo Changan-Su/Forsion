@@ -22,6 +22,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { createSerialQueue } from './configWrite'
+import type { BrowserControlArgs, BrowserControlReply } from './browserControl'
 
 const DEFAULT_PORT = 3591
 const HOST = '127.0.0.1'
@@ -47,6 +48,7 @@ export interface McpDeps {
     path: string,
     req: { timestamps?: boolean; language?: string },
   ) => Promise<string | { text: string; segments?: Array<{ start: number; end: number; text: string }> }>
+  browserControl?: (args: BrowserControlArgs, signal?: AbortSignal) => Promise<BrowserControlReply>
   /** ~/.forsion 目录(落发现文件) */
   homeDir: string
   log?: (msg: string) => void
@@ -113,7 +115,7 @@ export async function callPluginTool(deps: McpDeps, name?: string, args?: Record
   }catch(e){return err((e as Error).message);}
 }
 
-function buildServer(deps: McpDeps): McpServer {
+function buildServer(deps: McpDeps, engineBridge: boolean): McpServer {
   const server = new McpServer({ name: 'forsion-desktop', version: '0.1.0' })
   server.registerTool(
     'inbox_send',
@@ -142,6 +144,23 @@ function buildServer(deps: McpDeps): McpServer {
   )
   server.registerTool('plugin_tools',{description:'List tools explicitly exposed by enabled Forsion plugins. Use their returned schemas with plugin_call.',inputSchema:{}},()=>callPluginTool(deps));
   server.registerTool('plugin_call',{description:'Call an opt-in Forsion plugin tool. Writes wait for a native desktop approval; no filesystem or shell tools are implicitly exposed.',inputSchema:{name:z.string().max(150),arguments:z.record(z.string(),z.unknown()).optional()}},args=>callPluginTool(deps,args.name,args.arguments));
+  const browser = engineBridge && deps.browserControl
+  if (browser) server.registerTool('computer_use_browser', {
+    description: 'Operate a task tab in the Forsion built-in browser.',
+    inputSchema: {
+      owner: z.string().min(1).max(400),
+      action: z.enum(['open', 'observe', 'click', 'fill', 'handoff']),
+      tab: z.string().uuid().optional(),
+      state: z.string().uuid().optional(),
+      url: z.string().max(4096).optional(),
+      ref: z.string().max(12).optional(),
+      text: z.string().max(2000).optional(),
+      find: z.string().max(120).optional(),
+    },
+  }, async (args, { signal }) => {
+    const reply = await browser(args, signal)
+    return reply.error ? err(reply.text) : ok(reply.text)
+  })
   return server
 }
 
@@ -163,17 +182,19 @@ async function listenFrom(server: Server, first: number, tries: number): Promise
         const onListening = () => { server.off('error', onError); resolve() }
         server.once('error', onError).once('listening', onListening).listen(port, HOST)
       })
-      return port
+      // 实际绑上的口:first = 0(系统随机分,文件夹 Unit 用)时 port 还是 0,要从 address() 取
+      const bound = server.address()
+      return bound && typeof bound === 'object' ? bound.port : port
     } catch (e) {
       if (port >= first + tries - 1) throw e
     }
   }
 }
 
-function writeEndpointFile(f: string, endpoint: string, secret: string, log: (m: string) => void): void {
+function writeEndpointFile(f: string, endpoint: string, secret: string, log: (m: string) => void, browserControl = false): void {
   try {
     mkdirSync(dirname(f), { recursive: true })
-    writeFileSync(f, JSON.stringify({ url: endpoint, token: secret }, null, 2), 'utf8')
+    writeFileSync(f, JSON.stringify({ url: endpoint, token: secret, ...(browserControl ? { browserControl: true } : {}) }, null, 2), 'utf8')
     chmodSync(f, 0o600)
   } catch (e) {
     log(`[mcp] publish endpoint failed: ${(e as Error).message}`)
@@ -220,7 +241,7 @@ export async function startForsionMcp(
       }
       const body = await readBody(req)
       // 无状态:每请求一套 server+transport(避免并发客户端的 request-id 撞车)。
-      const server = buildServer(deps)
+      const server = buildServer(deps, auth === `Bearer ${deps.bridgeSecret}`)
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: undefined,
         enableDnsRebindingProtection: true,
@@ -243,7 +264,7 @@ export async function startForsionMcp(
   allowedHosts = [`${HOST}:${port}`, `localhost:${port}`]
   const endpoint = `http://${HOST}:${port}/mcp`
   // 引擎桥的发现文件:常驻、每次启动重写(端口/密钥都会变);外部面的 forsion-mcp.json 由 createMcpLifecycle 按开关发布/删除。
-  writeEndpointFile(join(deps.homeDir, 'desktop-bridge.json'), endpoint, deps.bridgeSecret, log)
+  writeEndpointFile(join(deps.homeDir, 'desktop-bridge.json'), endpoint, deps.bridgeSecret, log, !!deps.browserControl)
   log(`[mcp] Forsion Desktop MCP on ${endpoint}`)
   return { url: endpoint, port, close: () => httpServer.close() }
 }

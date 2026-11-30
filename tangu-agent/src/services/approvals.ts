@@ -1,4 +1,7 @@
 import { standInOf, type StandInDomain } from './accessDomain.js';
+import { waitingOnUser } from './runAdmission.js';
+
+const passThrough = <T>(_runId: string, p: Promise<T>): Promise<T> => p;
 import { mcpSettingsPreview } from './mcpSettings.js';
 /**
  * 进程内工具审批登记表（host-exec 模式 / TUI 专用）。
@@ -71,6 +74,8 @@ function warnUnknownMode(raw: unknown, source: string): void {
 export type ApprovalAction = 'approve' | 'approve_always' | 'reject';
 export interface ApprovalDecision {
   action: ApprovalAction;
+  /** Set only when the user approves an interactive card. */
+  userConfirmed?: true;
   /** 用户在审批时修改了参数（如改 bash 命令）：用这份覆盖原 call 的 arguments 执行。 */
   argsOverride?: Record<string, any>;
   /** 拒绝原因（仅规则自动拒绝时有）：让模型与用户都看得见是**哪条规则**挡的，否则无从调起。 */
@@ -128,15 +133,18 @@ export function widgetWrite(call: ToolCall): boolean {
   return args?.widget != null || args?.edits != null;
 }
 
-export function toolNeedsApproval(name: string, rawMode: ApprovalMode | undefined, opts?: { userBrowser?: boolean; widgetWrite?: boolean }): boolean {
-  const declared = declaredApproval(name);
+export function toolNeedsApproval(name: string, rawMode: ApprovalMode | undefined, opts?: { userBrowser?: boolean; widgetWrite?: boolean; profile?: Pick<AppProfile, 'toolLoadout'> }): boolean {
+  // 带上会话的 profile:应用 profile 自带的工具(toolLoadout.providers)声明的档也要认,不只全局注册的(Codex 11-26)。
+  const declared = declaredApproval(name, opts?.profile);
   if (declared === 'always') return true; // 每次都问那一档:不看档位(空档 / 完全通行也问)
   let mode = normalizeApprovalMode(rawMode, 'toolNeedsApproval');
   if (mode === 'custom') mode = customRules().base;
   if (!mode || mode === 'full-auto') return false;
   // git_commit 同写文件档:只动本机仓库、可撤回(10-28 用户定「有权限就直接做」;push / pull 经 capabilities.approval:'command' 进跑命令档)
   const writesFiles = name === 'write_file' || name === 'edit_file' || name === 'multi_edit' || name === 'apply_patch' || name === 'git_commit' ||
-    name === 'move_path' || name === 'copy_path' || name === 'delete_path' || opts?.widgetWrite === true;
+    name === 'move_path' || name === 'copy_path' || name === 'delete_path' || opts?.widgetWrite === true ||
+    // 插件工具经 capabilities.approval:'edit' 自声明并入写文件档(只改插件自己那份数据、不带路径的写;如 Showcase 存稿)。
+    declared === 'edit';
   // 跑命令档(auto-edit 也要批):run_bash / kill_process / MCP 任意能力 / 后台起进程 / 给进程喂 stdin。
   // run_background + write_process_input = 启动任意 shell 进程并向其喂输入,危险性同 run_bash,纳入此档。
   // browser_task = 自主 agent 以用户身份操作已登录网站(点按/提交),危险性同档。
@@ -195,7 +203,8 @@ export function controlPlaneCall(
     const writesControl = (agent !== '' && agent !== MUSE_AGENT_SLUG) ||
       (a.actions != null && (!Array.isArray(a.actions) || a.actions.some((s: any) => {
         const t = String(s?.type || '');
-        return t === 'agent_run' || t === 'tool_call';
+        // A limited Muse run can only show a rule card; acceptance is the approval.
+        return t === 'agent_run' || t === 'tool_call' || t === 'send_message' && !opts.museCycle;
       })));
     // 停用(validateTriggerInput:缺席=启用)只在**不写入**控制内容时免批:停用的同时改写 agent_run 链 / 旧式 agent 的 prompt,
     // 用户之后在面板里一键重新启用,跑的就是模型写的那条链(面板不显示改动)。省略 actions 的纯停用照旧免批。
@@ -524,6 +533,10 @@ function rawPreview(call: ToolCall, opts: { keptActions?: unknown[] | null; prof
       const t = String(s?.type || '?');
       const text = (key: 'prompt' | 'body'): string => (raw[i] ? savedText(String(s?.[key] ?? ''), raw[i]?.[key]) : body(s?.[key]));
       if (t === 'agent_run') return labeled(`agent_run "${full(s.agentSlug || s.agent_slug)}" unattended`, text('prompt'));
+      if (t === 'send_message') return labeled(
+        `send_message as "${full(s.agentSlug)}" → ${full(s.delivery)} (${full(s.source)})`,
+        text(s.source === 'agent' ? 'prompt' : 'body'),
+      );
       if (t === 'tool_call') return withArgs(`tool_call ${full(s.tool)}`, s.args);
       if (t === 'notify') return s.body ? labeled(`notify "${full(s.title)}"`, text('body')) : `notify "${full(s.title)}"`;
       const { type: _t, path: p, ...rest } = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
@@ -614,9 +627,9 @@ export function deferredSummary(tool: string, stored: unknown): string {
  *   - 中止(用户停了 run、审批还挂着):ABORTED_REJECT_REASON;
  *   - 用户在审批卡 / 通道里点了拒绝:决定体不带 rejectReason → 消费方回落 USER_REJECT_REASON。
  * 旧文案是写死的中文「用户拒绝了该操作。」,且三种原因共用,模型分不清是被拒、被停还是被规则挡。
+ * 「用户拒绝」那句放在 contracts/toolRejection(桌面的过程行据此认出「已拒绝」,不当失败)。
  */
-export const USER_REJECT_REASON =
-  'The user rejected this tool call, so it was NOT run. Do not retry the same call; ask the user how to proceed or continue with other work.';
+export { USER_REJECT_REASON } from '../contracts/toolRejection.js';
 export const ABORTED_REJECT_REASON =
   'The run was stopped while this tool call was waiting for approval, so it was NOT run.';
 export const UNATTENDED_REJECT_REASON = 'This unattended run cannot ask for approval, so the action was not performed.';
@@ -643,12 +656,14 @@ export function requestApproval(
   reason?: ApprovalReason,
   origin?: RemoteInfo,
   previewI18n?: ApprovalPreviewI18n,
+  /** parked:调用方不等这个决定、这一轮照常往下跑(gateToolCall 带 park)—— 多账号模式的名额不在这里还。 */
+  opts?: { parked?: boolean },
 ): Promise<ApprovalDecision> {
   // 无人值守 run 没人答:当场拒(gateToolCall 的同名分支只管自己那条路;引擎委派中继 / 外部引擎主循环直调这里)。
   if (isUnattendedRun(runId)) return Promise.resolve({ action: 'reject', rejectReason: UNATTENDED_REJECT_REASON });
-  if (trayRuns.has(runId)) return requestApprovalNow(runId, call, preview, signal, reason, origin, previewI18n);
+  if (trayRuns.has(runId)) return requestApprovalNow(runId, call, preview, signal, reason, origin, previewI18n, opts);
   const tail = approvalQueues.get(runId) || Promise.resolve();
-  const mine = tail.then(() => requestApprovalNow(runId, call, preview, signal, reason, origin, previewI18n));
+  const mine = tail.then(() => requestApprovalNow(runId, call, preview, signal, reason, origin, previewI18n, opts));
   const entry = mine.then(() => undefined, () => undefined);
   approvalQueues.set(runId, entry);
   void entry.then(() => { if (approvalQueues.get(runId) === entry) approvalQueues.delete(runId); });
@@ -663,13 +678,16 @@ function requestApprovalNow(
   reason?: ApprovalReason,
   origin?: RemoteInfo,
   previewI18n?: ApprovalPreviewI18n,
+  opts?: { parked?: boolean },
 ): Promise<ApprovalDecision> {
   // 中止 ≠ 用户拒绝:按拒绝兑现,但原因写清(主 loop 随后抛 AbortLikeError 不会读到;子代理等其它消费方会)
   if (signal?.aborted) return Promise.resolve({ action: 'reject', rejectReason: ABORTED_REJECT_REASON });
   const approvalId = nextApprovalId();
   // P1 · K3:受保护路径的审批只在执行设备本机批准 —— 兑现路由 / 异步审批 / 通道据此拒远端「批准」,卡片据此不给远端批准键。
   const localOnly = reason?.kind === 'protected';
-  return new Promise<ApprovalDecision>((resolve) => {
+  // 多账号模式:等用户批准时不占任务名额、不计这一轮的时长(services/runAdmission.ts);单人模式原样。
+  // 挂起的审批不在这里还:这一轮还在跑,真正停下来等的地方是 agentLoop 的 waitForParked。当场等的(含托盘 run 里不挂起的)照常还。
+  return (opts?.parked ? passThrough : waitingOnUser)(runId, new Promise<ApprovalDecision>((resolve) => {
     const onAbort = (): void => {
       pending.delete(approvalId);
       untrackPrompt(approvalId, 'expired'); // 中止分支不发 approval_result:索引(通知 / 角标)要在这里撤,否则残留
@@ -696,7 +714,7 @@ function requestApprovalNow(
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
     trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
-  });
+  }), signal);
 }
 
 /**
@@ -1076,6 +1094,8 @@ export interface GateCtx {
   /** 审批档跟这个会话**此刻**存的设置走(run 中途在输入区切档当场生效;团队成员 = 团队会话);没存才用 approvalMode 快照。
    *  只给「档位本就来自会话设置」的 run(见 agentLoop.approvalModeSessionId),通道 / Muse / 自动化各自定档,不给。 */
   modeSessionId?: string;
+  /** A card from a superseded user turn cannot grant future automatic approvals. */
+  approvalTurnIsCurrent?: () => boolean;
   /** 无人值守 run(Muse ask/agent 档):需要人决定时不 await 订阅者,改走 pendingApprovals(排队 / 代批)。 */
   approvalDeferral?: 'queue' | 'agent'; userId?: string; agentSlug?: string;
   /** 本次调用**此刻真正的执行身份**(具名子代理的展示 slug),与 agentSlug(run 的归属 agent)不同时才给。
@@ -1087,9 +1107,12 @@ export interface GateCtx {
   remote?: RemoteInfo;
   /** 无人值守且无异步审批通道的 run(自动化:强制完全通行、没有订阅者):本该问人的保护路径写入直接拒,不挂死等。 */
   unattended?: boolean;
+  disableHooks?: boolean;
   /** 挂起而不等(托盘客户端的主循环,见 ParkedApproval):要问用户时发出请求就返回凭条。只有自己会在迭代边界
    *  兑现的调用方才能给;子代理 / 引擎中继 / TUI / 通道都是当场要结果的,不给。 */
   park?: boolean;
+  /** 内部:这次审阅属于一张挂起的卡(主循环不等它),多账号模式的名额不在审批这里还。 */
+  parkedWait?: boolean;
 }
 
 /** child 是否在 parent 之内(含相等);两侧都应是 canonicalFuturePath 归一过的绝对路径。 */
@@ -1302,7 +1325,7 @@ export async function gateToolCall(
     // 无人值守 run 本就不接管,也就不因此排队审批
     // 扩展那一路:动的是 Tangu 标签组里它自己开的页 → 不批;动用户自己的标签 → 批
     const userBrowser = mode !== 'full-auto' && USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral && await userBrowserActionGated(ctx.sessionId);
-    if (!toolNeedsApproval(name, mode, { userBrowser, widgetWrite: widgetWrite(call) })) return { action: 'approve' };
+    if (!toolNeedsApproval(name, mode, { userBrowser, widgetWrite: widgetWrite(call), profile: ctx.profile })) return { action: 'approve' };
     // 改参重闸不走「总允许」捷径:同会话另一张卡刚点了总允许,也不能让这次改过的参数跳过下面的 hook(Codex 09-27 复审)。
     // 远程污点 run 也不走:本机在这个会话里点过的「总允许 run_bash」会让远程 run 越过上限档(C3)。
     // 会话互发起的那一轮带了上限档(runApprovalCaps):上限档要问的,本会话以前点过的「总允许」也不代答(Codex 11-08)。
@@ -1319,7 +1342,7 @@ export async function gateToolCall(
   }, {
     profile: ctx.profile,
     execMode: ctx.execMode === 'host' ? 'host' : 'sandbox',
-    cwd: ctx.cwd, sessionId: ctx.sessionId, runId, signal,
+    cwd: ctx.cwd, sessionId: ctx.sessionId, runId, signal, disableHooks: ctx.disableHooks,
   });
   // 诚实性:这是 hook 挡的,不是用户拒的 —— 不写清楚,模型和用户都会以为「用户拒绝了该操作」
   if (permV.block) return { action: 'reject', rejectReason: 'Denied by a PermissionRequest hook.' };
@@ -1360,7 +1383,9 @@ export async function gateToolCall(
     // 而 H1 的约定是这类调用必须由用户本人点头 → 'agent' 档也按 'queue' 排队进收件箱。
     return deferApproval(runId, call, preview, reason, control ? { ...ctx, approvalDeferral: 'queue' } : ctx);
   }
-  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n).then(async (d): Promise<ApprovalDecision> => {
+  // 挂起(park)的这张,以及它兑现途中改参数后的重闸(主循环同样不等它):名额不在审批这里还(services/runAdmission.ts)
+  const parkedWait = !!ctx.park || !!ctx.parkedWait;
+  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, { parked: parkedWait }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };
     if (d.argsOverride) {
@@ -1369,14 +1394,16 @@ export async function gateToolCall(
       // 改成工作区外路径或 deny 规则挡的命令都不再过闸。再次弹卡时批准者可能又改一次 → 取最后一次的参数。
       // 重闸一律当场等(park:false):挂起的那张卡正由这条 decided 兑现,重闸再挂一次就没人兑现了。
       const edited: ToolCall = { ...call, function: { ...call.function, arguments: JSON.stringify(d.argsOverride) } };
-      const again = await gateToolCall(runId, edited, { ...ctx, park: false }, signal, true);
+      const again = await gateToolCall(runId, edited, { ...ctx, park: false, parkedWait }, signal, true);
       if (again.action === 'reject') return again;
       out = { action: 'approve', argsOverride: again.argsOverride ?? d.argsOverride };
     }
     // 「总允许」在重闸**之后**才记:先记的话,重闸那一趟被 isAlwaysAllowed 提前放行,改后的参数就绕过了 PermissionRequest hook(Codex 09-27)。
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
     // 远程污点 run 的「总允许」按单次批准算:记下来就等于远端改了本机会话的审批面(本机 run 随后也吃它)。
-    if (d.action === 'approve_always' && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk) allowAlways(ctx.sessionId, name);
+    if (d.action === 'approve_always' && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
+      && ctx.approvalTurnIsCurrent?.() !== false) allowAlways(ctx.sessionId, name);
+    out.userConfirmed = true;
     return out;
   });
   if (ctx.park) return { action: 'park', decided, preview };
@@ -1399,7 +1426,7 @@ async function gitPreview(call: ToolCall, cwd: string | undefined, profile: AppP
 async function capWouldAsk(
   call: ToolCall,
   cap: CapMode,
-  ctx: { sessionId?: string; execMode?: string; cwd?: string; extraRoots?: string[]; approvalDeferral?: 'queue' | 'agent' },
+  ctx: { sessionId?: string; execMode?: string; cwd?: string; extraRoots?: string[]; approvalDeferral?: 'queue' | 'agent'; profile?: AppProfile },
   remote: RemoteInfo | undefined, // 没有 = 会话消息上限(跨树互发):同样不让 custom allow 越过上限,额外可写根也不认
 ): Promise<boolean> {
   if (cap === 'full-auto') return false;
@@ -1407,5 +1434,5 @@ async function capWouldAsk(
   if (name === 'run_bash' && isKnownSafeBash(bashCommandOf(call), ctx.cwd)) return false;
   if (ctx.execMode === 'host' && writeEscalationNeeded(call, { cwd: ctx.cwd, remote })) return true; // 远程不认额外可写根,也不认 C8 禁用的 cwd
   const userBrowser = USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral && await userBrowserActionGated(ctx.sessionId || '');
-  return toolNeedsApproval(name, cap, { userBrowser, widgetWrite: widgetWrite(call) });
+  return toolNeedsApproval(name, cap, { userBrowser, widgetWrite: widgetWrite(call), profile: ctx.profile });
 }

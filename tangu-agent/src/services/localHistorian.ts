@@ -30,8 +30,9 @@ import { isStandInSlug } from '../agents/standIn.js';
 import { v4 as uuidv4 } from 'uuid';
 import { completeHistorianTask } from './historianSession.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { query } from '../core/db.js';
+import { messageTimeOrder, query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
+import { claudeThinkingHeadroom } from '../llm/openaiCompat.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 import { loadSpecialAgentsConfig, DEFAULT_HISTORIAN_PROMPT, resolveBackgroundModelId, type HistorianConfig } from './specialAgentsConfig.js';
 import { enterRunContext, currentAgentSlug } from '../seams/runContext.js';
@@ -278,9 +279,11 @@ async function enoughNewSinceLastAction(sessionId: string): Promise<boolean> {
   }
 }
 
-async function recentTranscript(sessionId: string, limit = 30, excludeId = ''): Promise<{ text: string; userText: string; anchorMessageId?: string }> {
+// 同一毫秒落库的几行按落库先后排(#762 同类):中止那轮的半截回答与打断标记多半同毫秒,只按 timestamp 取会让判官读到
+// 「先打断、后回答」。anchorMessageId 取成同毫秒里哪一条都不影响 Dream 回放(它按锚点 timestamp <= 取窗),换口径只为一致。
+export async function recentTranscript(sessionId: string, limit = 30, excludeId = ''): Promise<{ text: string; userText: string; anchorMessageId?: string }> {
   const rows = await query<any[]>(
-    `SELECT id, role, content FROM chat_messages WHERE session_id = ? AND id <> ? ORDER BY timestamp DESC LIMIT ?`,
+    `SELECT id, role, content FROM chat_messages WHERE session_id = ? AND id <> ? ORDER BY ${messageTimeOrder('DESC')} LIMIT ?`,
     [sessionId, excludeId, limit],
   );
   const anchorMessageId = rows[0]?.id ? String(rows[0].id) : undefined;
@@ -315,7 +318,7 @@ async function inConversationLanguage(userId: string, modelId: string, text: str
         { role: 'system', content: 'Rewrite the text so it is in the same language as the user\'s own words. Keep its meaning, length and form. Output the rewritten text only.' },
         { role: 'user', content: `[User's own words]\n${userText.slice(-400)}\n\n[Text]\n${text}` },
       ] as ChatMessage[],
-      projectSource: '', usageSource: 'tangu', temperature: 0.2, maxTokens: 600, stream: true, signal,
+      projectSource: '', usageSource: 'tangu', temperature: 0.2, maxTokens: 600 + claudeThinkingHeadroom({ model, apiModelId }), stream: true, signal,
       thinkingLevel: 'low', // 改写的小活,同首帧标题
     } as any);
     const res = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
@@ -393,7 +396,8 @@ async function forkJudge(
       toolChoice: 'auto',
       attachments: [],
       stream: true,
-      maxTokens: FORK_JUDGE_MAX_TOKENS,
+      // Claude 自适应族另留思考余量(max_tokens 不在前缀里,不影响缓存命中);别的模型照旧
+      maxTokens: FORK_JUDGE_MAX_TOKENS + claudeThinkingHeadroom({ model, apiModelId }),
       signal: historianSignal.getStore(),
       // 缓存路由键要和主循环算出同一个(同前缀必须同键;delegate 的 per-subId 分键方向相反)。它缺省按「agent + 模型」取
       // (openaiCompat resolveCacheKey),所以 cacheKey 与 agentId 两个都照主循环给 —— 只给会话键落在另一个桶里:
@@ -484,7 +488,7 @@ export function onUserRunStart(sessionId: string, userId: string, message: strin
           { role: 'system', content: TITLE_SYSTEM },
           { role: 'user', content: `[Current title]\n${current}\n\n[Conversation]\n${transcript}` },
         ] as ChatMessage[],
-        projectSource: '', usageSource: 'tangu', temperature: 0.3, maxTokens: 600, stream: true, signal,
+        projectSource: '', usageSource: 'tangu', temperature: 0.3, maxTokens: 600 + claudeThinkingHeadroom({ model, apiModelId }), stream: true, signal,
         thinkingLevel: 'low', // 抢首帧的小活:不给 = 关思考,给 low 也只是稍微想一下(同代批判官)
       } as any);
       const res = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
@@ -988,7 +992,7 @@ async function startAssistDiscussion(opts: {
       try {
         const r = await query<any[]>(
           `SELECT agent_slug FROM chat_messages WHERE session_id = ? AND role IN ('model', 'assistant')
-             AND agent_slug IS NOT NULL ORDER BY timestamp DESC LIMIT 1`,
+             AND agent_slug IS NOT NULL ORDER BY ${messageTimeOrder('DESC')} LIMIT 1`,
           [sessionId],
         );
         const s2 = r[0]?.agent_slug ? String(r[0].agent_slug) : '';

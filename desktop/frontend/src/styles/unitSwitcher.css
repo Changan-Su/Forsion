@@ -96,7 +96,7 @@
 .unitsw-hosttoggle[data-on] .unitsw-switch { background: var(--signal-mark); }
 .unitsw-hosttoggle[data-on] .unitsw-switch::after { transform: translateX(11px); }
 .unitsw-foot-hint { display: flex; align-items: center; gap: 6px; padding: 0 9px 4px; font-size: var(--ui-font-caption, 11px); color: var(--text-faint); user-select: text; }
-.unitsw-refresh { border: none; background: transparent; color: var(--text-faint); cursor: pointer; display: inline-flex; padding: 2px; border-radius: 4px; }
+.unitsw-refresh { border: none; background: transparent; color: var(--text-faint); cursor: pointer; display: inline-flex; padding: 2px; border-radius: var(--radius-xs); }
 .unitsw-refresh:hover { background: var(--overlay-light); color: var(--text-muted); }
 
 /* P1-K5 设备凭据存储提示(SecretStorageNotice):降级 / 锁定时挂在「允许其他设备连接本机」之下。只用已有 token。 */
@@ -116,7 +116,7 @@
 .unitsw-paired-head { font-size: var(--ui-font-caption, 11px); color: var(--text-ghost); text-transform: uppercase; letter-spacing: 0.04em; padding: 3px 0; }
 .unitsw-paired-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
 .unitsw-paired-name { flex: 1; min-width: 0; font-size: var(--ui-font-caption, 11px); color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.unitsw-paired-x { border: none; background: transparent; color: var(--text-faint); cursor: pointer; display: inline-flex; padding: 2px; border-radius: 4px; }
+.unitsw-paired-x { border: none; background: transparent; color: var(--text-faint); cursor: pointer; display: inline-flex; padding: 2px; border-radius: var(--radius-xs); }
 .unitsw-paired-x:hover { background: var(--danger-light); color: var(--danger); }
 
 /* ── 设备远程面(整个主区切过去)──
@@ -131,6 +131,104 @@
 /* 无 Shell 形态(harness / 极端兜底):没有 .shell-work 可 portal → fixed 覆盖,贴 ribbon 缺省宽。
  * 用「父级不是 .shell-work」判形态,portal 正身(.shell-work > .unitrs)不受此条影响。 */
 :not(.shell-work) > .unitrs { position: fixed; left: 44px; }
+
+/* ── 整窗形态(UNIT_SURFACE_WHOLE):从 Ribbon 到主区都是那台画的;宿主只画标题条 + 胶囊 + 左下角自己的头像 ──
+ * portal 到 .shell 末尾(DOM 晚于被盖的拖窗条),fixed 盖满窗口;在 .shell-host 的层叠封箱里,body 一层的账号面板稳压其上。
+ * 标题条高:mac = Ribbon 顶上的红绿灯留白(--rb-mac-top),红绿灯落在它左端;Windows = 原生按钮区高 32(tabTitleBar.ts 按这条对高),
+ * 右端让出 --windows-caption-width(视口 px,除 --uiz 折回局部 px);Linux 也画,在系统标题栏下面。 */
+.unitrs.unitrs--whole,
+:not(.shell-work) > .unitrs.unitrs--whole { position: fixed; inset: 0; left: 0; flex-direction: column; --unitfr-bar-h: var(--rb-mac-top, 30px); }
+[data-platform='win'] .unitrs.unitrs--whole { --unitfr-bar-h: 32px; }
+.unitfr-bar {
+  flex: none;
+  height: var(--unitfr-bar-h);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 calc(var(--windows-caption-width, 0px) / var(--uiz, 1)) 0 0;
+  background: var(--sidebar-bg);
+  -webkit-app-region: drag;
+}
+.unitfr-pill {
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(560px, calc(100% - 160px));
+  height: calc(var(--unitfr-bar-h) - 8px);
+  padding: 0 3px 0 10px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--overlay-light);
+  color: var(--text);
+  font-size: var(--ui-font-meta, 12px);
+  line-height: 1;
+}
+.unitfr-pill-ic { flex: none; display: inline-flex; align-items: center; color: var(--text-muted); }
+.unitfr-pill-ic .unitsw-emoji { font-size: 12px; }
+.unitfr-pill-text { min-width: 0; display: inline-flex; align-items: center; gap: 6px; overflow: hidden; }
+.unitfr-pill-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.unitfr-pill-kind { flex: none; color: var(--text-muted); white-space: nowrap; }
+.unitfr-pill-kind::before { content: '·'; margin-right: 6px; }
+.unitfr-pill-sep { flex: none; align-self: center; width: var(--border-width, 1px); height: 12px; background: var(--border); }
+.unitfr-back {
+  -webkit-app-region: no-drag;
+  flex: none;
+  height: calc(100% - 4px);
+  padding: 0 9px;
+  border: none;
+  border-radius: var(--radius-pill, 999px);
+  background: transparent;
+  color: var(--accent-ink);
+  font: inherit;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.unitfr-back:hover { background: var(--overlay-medium); }
+/* 窄窗:只留图标 + 「回到这台电脑」 */
+@media (max-width: 559px) { .unitfr-pill-text { display: none; } }
+.unitfr-body { flex: 1; min-height: 0; position: relative; display: flex; }
+.unitfr-fail {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  background: var(--bg);
+  color: var(--text);
+}
+.unitfr-fail-title { font-size: var(--ui-font-heading, 14px); font-weight: 600; }
+.unitfr-fail-hint { margin-top: -8px; color: var(--text-muted); font-size: var(--ui-font-caption, 11px); }
+.unitfr-fail-actions { display: flex; gap: 8px; }
+/* 左下角:Ribbon 折叠态账号槽的几何(宽 --rb-w、底内距 --rb-pad-y,头像本身是 .ribbon-account),盖在远端账号卡的位置上 */
+.unitfr-rail {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: var(--rb-w, 44px);
+  padding-bottom: var(--rb-pad-y, 8px);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.unitfr-avatar { position: relative; pointer-events: auto; }
+.unitfr-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 15px;
+  height: 15px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--bg-card);
+  border: 1.5px solid var(--sidebar-bg);
+  color: var(--text-muted);
+}
+.unitfr-badge .unitsw-emoji { font-size: 9px; }
 
 /* P1-K4 「允许远程会话」子开关(父开关 → K5 提示 → 本行):标签缩进到父开关标签的左缘(9px 内距 + 7px 状态点 + 8px 间距),
  * 开关与父开关的开关右缘对齐,「设置 ›」深链夹在两者之间。设备凭据没加密时置灰(原因在上面的 K5 提示里)。 */
@@ -154,3 +252,47 @@
 .unitset-paired { padding: 2px 8px 8px; }
 .unitset-paired .unitsw-paired-row { padding: 4px 9px; }
 .unitset-page .is-locked .settings-row-control { opacity: .48; }
+
+/* ── Unit 窗(UnitWindowRoot):整扇窗就是设备页的框;账号卡只当头像数据源,不显示 ── */
+.unitwin-account { display: none; }
+.unitwin .unitfr-fail-title.unitwin-dim { color: var(--text-muted); font-weight: inherit; }
+
+/* ── 本机多 Unit(LocalUnitDialogs):「添加 Unit」「改名字和图标」用真对话框的壳(.am-app .dialog),里面按方案图 ⑦ ── */
+.am-app .dialog.lu-dlg { width: min(480px, calc(100vw - 32px)); gap: 14px; }
+.am-app .dialog.lu-dlg--edit { width: min(400px, calc(100vw - 32px)); }
+/* 两种添加方式:两张并排的选择卡(选中那张底色深一档),不描边 */
+.am-app .lu-modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.am-app .lu-mode {
+  display: flex; align-items: flex-start; gap: 8px; min-width: 0;
+  padding: 10px 12px; border: var(--border-width) solid transparent; border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--text) 3%, transparent); color: var(--text-sec);
+  text-align: left; cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-calm), color var(--duration-fast) var(--ease-calm);
+}
+.am-app .lu-mode > svg { flex: none; margin-top: 2px; }
+.am-app .lu-mode:hover { background: var(--menu-hover); color: var(--text); }
+.am-app .lu-mode[aria-checked='true'] { background: var(--menu-hover); color: var(--text); }
+.am-app .lu-mode:focus-visible { outline: var(--focus-ring) solid var(--sel-line); outline-offset: 1px; }
+.am-app .lu-mode-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+/* 长语言(英文)里卡片标题会长:折行,不省略 —— 两张卡按网格等高 */
+.am-app .lu-mode-title { font-size: var(--ui-font-body, 13px); font-weight: 500; overflow-wrap: anywhere; }
+.am-app .lu-mode-sub { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); overflow-wrap: anywhere; }
+.am-app .lu-field { display: flex; flex-direction: column; gap: 6px; }
+.am-app .lu-label { font-size: var(--ui-font-meta, 12px); color: var(--text-sec); }
+.am-app .lu-row { display: flex; align-items: stretch; gap: 8px; }
+.am-app .lu-row > .dialog-input { flex: 1; min-width: 0; }
+.am-app .lu-row > .dialog-btn { flex: none; }
+.am-app .dialog-input.lu-path { color: var(--text-sec); text-overflow: ellipsis; cursor: default; }
+.am-app .dialog-btn.lu-iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 40px; padding: 0; color: var(--text-sec); }
+.am-app .dialog-btn.lu-iconbtn .unitsw-emoji { font-size: 16px; line-height: 1; }
+.am-app .lu-dlg .dialog-btn:disabled { opacity: .5; cursor: default; }
+.am-app .dialog-msg.lu-hint { font-size: var(--ui-font-meta, 12px); }
+.am-app .lu-err { font-size: var(--ui-font-meta, 12px); line-height: 1.5; color: var(--danger); }
+.am-app .lu-other { font-size: var(--ui-font-meta, 12px); color: var(--text-muted); }
+.am-app .lu-link { margin-left: 4px; padding: 0; border: 0; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.am-app .lu-link:hover { text-decoration: underline; }
+/* 名字旁的图标钮点开的 emoji 选择(IconPicker,挂在 body):盖在对话框遮罩之上 —— 从弹窗里开出来的在弹窗之上 */
+.lu-iconlayer { position: fixed; inset: 0; z-index: var(--z-dialog); }
+
+/* 文件夹 Unit 里:左下角自己的头像右下角叠这台 Unit 的图标(同远端 Unit 的 .unitfr-badge;在默认那台不画) */
+.account-avatar-slot { position: relative; display: inline-flex; flex-shrink: 0; }

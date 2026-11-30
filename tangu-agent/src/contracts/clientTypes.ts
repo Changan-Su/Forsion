@@ -7,6 +7,9 @@
  * 宿主照旧从 types.ts 取(那边转出),Tangu 界面直接从这里取。
  */
 
+import type { SendMessageAction } from './automationMessage.js'
+import type { RunErrorKind } from './runErrorKind.js'
+
 /** 运行位置(可持久化、可比较的纯数据)。K7 的 RunLocation ≡ 它(INTEGRATION R-14)。 */
 export type TargetRef = { kind: 'home' } | { kind: 'unit'; unitId: string }
 
@@ -60,6 +63,35 @@ export interface AgentRunEvent {
   payload?: any
 }
 
+/**
+ * agent_runs.status。interrupted(2026-11-20 中断任务续跑方案 B)= 引擎被停下(退出 / 更新 / 改设置重启 / 换账号 / 没打招呼的停 / 崩溃)
+ * 时这一轮还没做完;error 列是 `interrupted:<InterruptReason>`。和 aborted(用户按停 / 急停 / 级联)、failed(出错)分开。
+ * 本机引擎才会写它;云端 worker 照旧只有 aborted。
+ */
+export type AgentRunStatus = 'queued' | 'running' | 'done' | 'failed' | 'aborted' | 'interrupted'
+
+/**
+ * interrupted 的终态 error 事件(在线收尾与 SSE 补发同形):error 固定 'interrupted';aborted 恒 true(老客户端当「已停止」收尾);
+ * interrupted = 原因(contracts/turnResume InterruptReason);content = 已写出的部分正文(补发的那条没有)。
+ */
+export interface RunInterruptedErrorPayload {
+  error: 'interrupted'
+  aborted: true
+  interrupted?: import('./turnResume.js').InterruptReason
+  content?: string
+}
+
+/**
+ * 自动续跑 run 的 input 里多出来的三项(引擎启动恢复时起的那一轮;中断任务续跑方案 B):
+ * trigger 'recovery'、resumeOf = 被续的旧 run id、resumeAttempt = 这一串里第几次自动续(从 1 起)。
+ * 这一轮的「用户消息」是 autoResumeMarker(<原因>) 那一行(contracts/turnResume parseAutoResume 认得),不是用户说的话。
+ */
+export interface RunResumeInput {
+  trigger?: 'recovery'
+  resumeOf?: string
+  resumeAttempt?: number
+}
+
 /** 子聊天(右栏「子聊天」区)的一段内容:发言文本 / 工具调用 / 投票。 */
 export type SubChatSeg =
   | { t: 'text'; speaker?: string; color?: string; text: string }
@@ -83,6 +115,13 @@ export interface SubChat {
 }
 
 // ── M3 数据 API 形状 ──────────────────────────────────────────────────────────
+
+/** 任务卡 / 作品卡的落点(处理记录里的 l):开子会话 / 在这里做 / 新会话执行 / 交给 Muse / 忽略(作品卡:here = 做成了)。 */
+export type CardMarkLanding = 'child' | 'here' | 'new' | 'muse' | 'ignore'
+/** 一张卡的「处理过了」记录(GET / POST /agent/sessions/:id/card-marks,引擎 chat_sessions.card_marks;见 services/cardMarks.ts)。
+ *  t = 记下的时刻(ms);c = 开出的子会话 id(l = 'child' 时)。 */
+export interface CardMarkRecord { l: CardMarkLanding; t: number; c?: string }
+
 
 export interface SessionRecord {
   id: string
@@ -108,6 +147,10 @@ export interface SessionRecord {
   awaiting_user?: boolean
   /** 引擎这会儿有在飞 / 排队的 run(列表接口现算):客户端没订阅的会话(子会话、自动接着做的一轮)也画「在跑」。 */
   busy?: boolean
+  /** 这个会话的模型请求正在通道闸前排队(同一通道撞了限流 / 到了并发上限;列表接口现算,11-23):子会话那行写「排队中」。 */
+  queued?: boolean
+  /** 子会话最近一轮失败了(没在跑;列表接口现算,只给子会话):kind = 类别(contracts/runErrorKind.ts),error = 原文一行。 */
+  last_failure?: { kind: RunErrorKind; error: string }
   created_at: string
   updated_at: string
   // P1-K6
@@ -121,6 +164,12 @@ export interface SessionRecord {
 export function isHomeSession(s: Pick<SessionRecord, 'location'>): boolean {
   return !s.location || s.location.kind === 'home'
 }
+
+/** Muse 待办的一条依据(add_muse_todo 必填 1–3 条,存在 muse_todos.evidence,GET /agent/special/muse/todos/:id 回)。
+ *  kind 只管卡上的图标,认不出的引擎落成 'other';source / quote 是模型写的纯文本,按文本渲染。 */
+export const MUSE_TODO_EVIDENCE_KINDS = ['chat', 'file', 'calendar', 'activity', 'rule', 'web', 'other'] as const
+export type MuseTodoEvidenceKind = (typeof MUSE_TODO_EVIDENCE_KINDS)[number]
+export interface MuseTodoEvidence { kind: MuseTodoEvidenceKind; source: string; quote: string }
 
 /** GET /agent/special/approvals 的一行(引擎 pendingApprovals.PendingApprovalRow 镜像)。 */
 /** Muse 发进私聊、要用户点的卡(services/museCards.ts)。payload 按 kind 各一种形状,只有引擎写得进去。 */
@@ -177,6 +226,7 @@ export type AutomationActionSpec =
   /** 直接提醒:系统通知 + Muse 私聊一行,不叫模型。 */
   | { type: 'remind'; title: string; body?: string }
   | { type: 'agent_run'; agentSlug: string; prompt: string }
+  | SendMessageAction
   | { type: 'tool_call'; tool: string; args: Record<string, unknown> }
   /** Amadeus 多维表写入(cells 键=列 id 或列名;值可含 {{row.X}} / {{= 算术 }} 模板)。
    *  db_row_add.skipIfEmpty = cells 里的一个键:该值展开后为空 → 本步跳过(记 skipped,不算失败)。
@@ -326,9 +376,32 @@ export interface NormalAgentDef {
   standInLibrary?: string[]
   /** 本体这边:分身能不能读 human/AGENT.md(缺省不能)。 */
   standInAgentMd?: boolean
+  /** 由谁来跑(11-14):缺席 = Tangu;'dsh' = 交给本机的 DeepSeek Harness 跑,身份仍在 Forsion。只有本机设置页能改。
+   *  可能是本版本不认识的值(新版本写的):界面照样标「不是 Tangu」,发消息会明确失败。 */
+  engine?: string
+  /** 跑在外部引擎上时缺省用它的哪个模型(引擎自己的模型 id,原样存);会话里在输入框另选的优先。 */
+  engineModel?: string
 }
 
 /** GET /agent/stand-ins、/agent/agents/:slug/stand-ins 的一行。 */
+/** 内置 Agent(Coding / Muse)的指令有新版本、而用户改过(引擎 agents/builtinBaseline.ts):配置页上方「内置指令改了什么」。 */
+export interface BuiltinUpdateField {
+  field: 'systemPrompt' | 'soul'
+  /** 用户现在的文本。 */
+  current: string
+  newDefault: string
+  /** 用户当初是在哪份默认上改的;null = 这台设备没记下(老用户),界面改比「你的版本 vs 新默认」。 */
+  oldDefault: string | null
+  fromVersion?: string
+}
+export interface BuiltinUpdate {
+  slug: string
+  toVersion?: string
+  fields: BuiltinUpdateField[]
+  /** 「保留 / 换新」要带回去的凭据(用户看到的那份现状);对不上引擎回 409。 */
+  token: string
+}
+
 export interface StandInInfo {
   slug: string
   name: string
@@ -383,6 +456,8 @@ export interface AgentConfig {
   /** 额外工作文件夹(host-only,绝对路径):并入引擎可写根 + 写进系统提示,免逐次「越界写」审批。
    *  cwd 仍是默认目录 —— 相对路径只相对 cwd 解析,这些一律绝对路径引用。引擎侧封顶 8 个。 */
   extraRoots?: string[]
+  /** Explicit provenance for roots appended by the host's Amadeus workspace helper. */
+  amadeusExtraRoots?: string[]
   approvalMode?: 'readonly' | 'auto-edit' | 'full-auto' | 'custom'
   /** 团队成员会话的团队段(引擎 teamRuns 写,桌面只读):有 teamSessionId 的 host 会话,审批闸只听那个团队会话此刻的档
    *  (tangu-agent agentLoop.approvalModeSessionId),本会话自己的 approvalMode 不算数。 */
@@ -391,6 +466,9 @@ export interface AgentConfig {
   verifyCommand?: string
   /** 计划模式(类 Claude plan mode):只读工具集,agent 经 exit_plan_mode 提交计划求批准。 */
   planMode?: boolean
+  /** 不开子会话(会话设置,缺省允许;插件开发优化方案 11-23 第四节 A):开着时引擎从这个会话的工具表里拿掉 start_session 和 delegate。
+   *  存在会话配置里:主会话被子会话回报 / 会话消息叫醒、续跑的那几轮读的是存值,同样拿不到这两个工具。 */
+  noChildSessions?: boolean
   /** 工作预设(**会话事实**,与引擎 core/presetTable.ts 同源):'chat'=轻聊天(正向工具面、临时工作区、答完即停、不写笔记)/
    *  'coding'=编码 / 缺省=work。建会话时定,跑过一轮后引擎锁定(run 带别的值只警告不切)—— 换模式 = 新建会话。 */
   preset?: 'coding' | 'chat'
@@ -481,6 +559,8 @@ export const sessionWorkspaceKey = (
 
 export interface MessageRecord {
   id: string
+  /** Same-timestamp order on a paged transcript. */
+  history_order?: number | string
   role: 'user' | 'model' | 'assistant' | string
   content: string | null
   reasoning: string | null
@@ -492,6 +572,17 @@ export interface MessageRecord {
   is_error: boolean
   /** Muse 主动发进私聊的消息:proactive / proactive:todo / proactive:approval / proactive:card;其余为空。 */
   origin?: string | null
+}
+
+/** 消息接口一并带出的失败轮(services/failedRuns.ts):用户那一句还在、run 以 failed 收尾的那几轮。老引擎不带这一项。 */
+export interface FailedRunRecord {
+  /** 这一轮回答的行 id(与在线时的气泡同一个);可能有半截回答落了库,也可能没有。 */
+  assistant_message_id: string
+  user_message_id: string
+  /** agent_runs.error 原样(与在线 error 事件同一串,界面照旧翻译)。 */
+  error: string
+  /** 没有回答行时这一行的排序时间:用户那一句的时间 + 1。 */
+  timestamp: number
 }
 
 export interface ModelInfo {
@@ -784,6 +875,10 @@ export interface SkillInfo {
   readOnly?: boolean
   sourcePluginId?: string
   sourceProviderId?: string
+  /** 来自当前项目的技能目录(.claude/.agents/.tangu/skills;GET /agent/skills?sessionId=|projectPath= 才会有)。 */
+  project?: boolean
+  /** 桌面专用:钉选这个项目技能时所在的项目作用域(useScopedSkills.skillPinScope);换了项目就清掉这枚芯片。全局技能没有。 */
+  pinScope?: string
   /** agent=Agent 用 manage_skill 自建(SKILL.md frontmatter origin);「自建」徽标只认它,不认 category(agent 桶里混着包内置专属技能)。 */
   origin?: 'agent' | null
   /** 随包内置(含家目录里没被改过的镜像;用户改过的副本不算)。Agent 详情据此把内置技能收进折叠组;分类各写各的,不能当判据。 */
@@ -867,6 +962,8 @@ export interface DisplayFile {
   path?: string
   /** 内联数据 URL(data:<mime>;base64,...);无工作区路径的小文件用(表情包 / 沙箱生图)。 */
   dataUrl?: string
+  /** 生图工具自己产出的图才有(同引擎 DisplayFileItem.source);对话里多张成组(主图 + 缩略条)只认它。 */
+  source?: 'generate_image' | 'edit_image'
 }
 
 // ── 聊天流 UI 模型(由历史 + SSE 事件归约) ─────────────────────────────────────
@@ -918,6 +1015,20 @@ export interface ToolEvent {
   parked?: boolean
   /** 发给模型前会被遮住的值(引擎 llm/outboundMask.ts):在 arguments / result 里的位置 + 类型 + 模型收到的占位符,不含原值。 */
   masked?: Array<{ kind: string; ph: string; s: number; e: number; at: 'args' | 'result'; warn?: true }>
+  /** web_search 的结果 / web_fetch 读到的那一页(工具结果 metadata.sources,渲染层只从这两个工具上认)。旧消息没有。 */
+  sources?: WebSource[]
+}
+
+/** 一条网页来源:引擎在工具结果上另存的结构化一份(metadata.sources),**不进模型上下文** —— 模型那份仍是工具返回的文字,
+ *  回放逐字不变。渲染层拿它给正文里指向它的链接编号、出来源卡、在右栏「来源」里列结果。 */
+export interface WebSource {
+  url: string
+  title?: string
+  /** 主机名,去掉 www.。 */
+  site?: string
+  /** 发布日期 YYYY-MM-DD:搜索服务或网页 meta 给了才有。 */
+  date?: string
+  snippet?: string
 }
 
 /** 助手一条消息的「顺序段」(直播归约期填充;新历史消息也可由工具锚点重建):
@@ -1088,6 +1199,14 @@ export interface UiMessage {
   work?: TeamWork
   status?: 'streaming' | 'done' | 'error' | 'stopped'
   error?: string
+  /** 失败的类别(引擎 error 事件带,contracts/runErrorKind.ts):按它出文案,原文收进「看原文」。旧引擎 / 回放的行没有 → 按原文认。 */
+  errorKind?: RunErrorKind
+  /** 收尾那一发写到了输出上限、停在半句(done 的 truncated):画「停在了半句」+「继续生成」。只在本次运行里有,重载即无。 */
+  truncated?: boolean
+  /** 这一轮引擎自动接着写过一次(done 的 lengthResumed):回答下面一行灰字说明。只在本次运行里有。 */
+  lengthResumed?: boolean
+  /** Persisted tie-breaker within the same millisecond (SQLite rowid or PostgreSQL message id). */
+  historyOrder?: number | string
   timestamp: number
   /** 群聊模式:本条发言的发言人(Normal Agent slug;__host__=主持人)。缺省=普通单 agent 消息。 */
   agentId?: string
@@ -1099,6 +1218,8 @@ export interface UiMessage {
   /** 并行团队:这条发言以 DONE 收尾(成员表态「我这边完了」)。正文里的 DONE 已剥掉,气泡上以「已完成」小标记呈现。 */
   teamDone?: boolean
   teamSummary?: boolean
+  /** 这一轮被模型的安全审核拦下(done 的 refused / 落库 origin = refused):正文末尾那句固定文案改画成一行灰字,不给「继续生成」。 */
+  refused?: boolean
   /** Live public team remark; historical messages never replay the reveal animation. */
   revealAt?: number
   /** 群聊投票汇总(role=system 的投票行渲染成投票 chip)。 */
@@ -1205,10 +1326,14 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   quotaFallbackModelId?: string
   /** 换之前先问我(models.quotaFallbackAsk)。 */
   quotaFallbackAsk?: boolean
+  /** 同一通道(提供方 + 密钥)同时在飞的模型请求上限(config.json models.channelConcurrency,1–16;缺省 3)。引擎 llm/channelGate.ts 读。 */
+  channelConcurrency?: number
   /** 上次用的审批档 / 思考档:**新会话据此起步**(模型走 modelId,已是全局键)。
    *  在任意会话里改这三样都会写回这里 —— 用户的口径是「换过一次就一直是它」,不是每建一个会话重设一次。 */
   lastApprovalMode?: 'readonly' | 'auto-edit' | 'full-auto' | 'custom'
   lastThinkingLevel?: ThinkingLevel
+  /** 按 Agent 记的上次思考档(work 会话;插件开发优化方案 11-23 第五节):新对话按这次的 Agent 起步,没记过的 Agent 回落 lastThinkingLevel。 */
+  lastThinkingByAgent?: Record<string, ThinkingLevel>
   /** chat 会话上次用的思考档 —— 与 work 的 lastThinkingLevel **分槽**(D36):chat 缺省「中」(09-19 前是 off);在 chat 里改档不污染下一个 work 会话。 */
   lastChatThinkingLevel?: ThinkingLevel
   /** 上次在 work 会话里停在 Ultra 档(与 lastThinkingLevel='max' 同写;chat 槽没有 Ultra)。 */
@@ -1245,4 +1370,26 @@ export interface UnitInfo {
   capsAt?: string | null
   /** 这份 caps 是不是设备**当前这次连接**里报的。 */
   capsLive?: boolean
+  // ── 别人共享给当前账号的 Unit(名册带 `shared` 时才有;解析与校验在 desktop/shared/sharedUnits.ts)──
+  /** 有这个对象 = 不是当前账号名下的设备,而是别人共享过来的。 */
+  shared?: UnitSharedInfo
+  /** 进这台的地址(只在 shared.enter = 'frame' 时有):这台自己的子域上的 `/api/units/<id>/proxy/…`。 */
+  webUrl?: string
+  /** 睡着了;进的时候云端会叫醒它。 */
+  sleeping?: boolean
+}
+
+/** 按界面语言取的一段文案(至少有一种语言;缺的那种回落到有的)。 */
+export interface UnitSharedLabel { zh?: string; en?: string }
+
+/** 共享过来的 Unit 在名册里多带的那一段。 */
+export interface UnitSharedInfo {
+  /** 面板里按它分组;title = 组标题。 */
+  group: { id: string; title: UnitSharedLabel }
+  /** 行尾的灰字。 */
+  roleLabel: UnitSharedLabel
+  /** frame = 点了整窗切到这台;none = 不能进。 */
+  enter: 'frame' | 'none'
+  /** enter = none 时点了打开什么:某个插件(manifest id)的主 Space。缺省 = 这一行点不动。 */
+  open?: { kind: 'space'; plugin: string }
 }

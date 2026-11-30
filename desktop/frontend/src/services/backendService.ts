@@ -1,10 +1,11 @@
+import { AUTOMATION_COMPOSE_TIMEOUT_MS } from '../../../../tangu-agent/src/contracts/automationMessage'
 /**
  * M3 数据 API 薄封装(sessions/models/memory/skills/tools/workspace)。
  * 统一 Bearer + JSON 错误,错误信息抛 Error(detail)。
  */
 import type {
-  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
-  GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
+  AgentConfig, AgentScheduleEntry, AgentScheduleEntryUpsert, AgentScheduleInfo, AgentsMeta, AutomationActionCatalogItem, AutomationExecutionInfo, AutomationRunInfo, AutomationSessionInfo, ChannelKind, FailedRunRecord, HistorianActivityItem, MessageRecord, ModelsResponse, ProviderQuota, MuseAutomationSuggestion, MuseLibraryEntry, MuseStarter, MuseRoundInfo, MuseSpaceView, MusePlacementOp, MuseStatusInfo, MuseTodo, MuseTriggerInfo, MuseTriggerUpsert, PendingApprovalInfo, TriggerSourceInfo,
+  BuiltinUpdate, GitIdentity, GitSettings, GitSummary, NormalAgentDef, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, ProjectSettings, ProjectSkillInfo, SessionRecord, SkillInfo, SkillCatalogEntry, SpecialAgentsConfig, StandInInfo,
   ToolsResponse, WorkspaceFileMeta, TeamDef } from '../types'
 import { authFetch } from './http'
 import { fetchOpts, type EngineTarget } from './engine/targets'
@@ -17,8 +18,9 @@ import { readInboxChannel, type InboxChannel } from './inboxChannel'
 import { localInbox, localizeInboxMessage } from './localInbox' // Web/mobile 的云端来信走客户端收件箱
 import { registerMessages, translate } from '../i18n'
 import { LOCAL_ONLY_CODE, localOnlyMessage, remoteRefusalMessage } from './localOnly'
+import { noteApprovalCap } from './delegatedAdmin'
 import { saveResponseAs } from './nativeDownload'
-import type { MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
+import type { CardMarkRecord, MuseCardInfo, RelinkInfo, RelinkResult } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { countTelemetry } from '../telemetrySend'
 import { REALTIME_BEARER_PROTOCOL } from '../../../shared/voiceInputStream' // 引擎握手认的子协议名,和听写共用一份
 
@@ -143,7 +145,7 @@ export async function realtimeSocket(t: EngineTarget): Promise<{ url: string; pr
   const u = new URL(`${t.base}/agent/realtime`, location.href)
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:'
   if (t.via === 'cloud') return { url: u.href, protocols: [REALTIME_BEARER_PROTOCOL, token] }
-  u.searchParams.set('token', token)
+  if (token) u.searchParams.set('token', token) // 设备页没有本页令牌时不带(凭据走壳注入 / Cookie)
   return { url: u.href }
 }
 
@@ -179,6 +181,24 @@ export const createSession = (
     method: 'POST',
     body: JSON.stringify({ app_id: AGENT_APP_ID, ...(init || {}) }),
   }).then((r) => r.session)
+
+/** 批量导入外部聊天记录成会话(2026-11-16,引擎 POST /agent/sessions/import):追加不覆盖,同一条再导回 exists。 */
+export interface SessionImportBody {
+  source: string
+  agent_config: AgentConfig
+  model_id?: string
+  conversations: Array<{
+    external_id: string; title?: string; created_at?: number; updated_at?: number
+    messages: Array<{ role: 'user' | 'assistant'; content: string; reasoning?: string; timestamp?: number; model_id?: string }>
+  }>
+}
+export type SessionImportRow = { external_id: string; status: 'created' | 'exists' | 'error'; session_id?: string; messages?: number; error?: string }
+export const importSessions = (t: EngineTarget, body: SessionImportBody, signal?: AbortSignal) =>
+  request<{ results: SessionImportRow[] }>(t, '/agent/sessions/import', {
+    method: 'POST',
+    body: JSON.stringify({ app_id: AGENT_APP_ID, projectless: true, ...body }),
+    ...(signal ? { signal } : {}),
+  }, { timeoutMs: 120_000 }).then((r) => r.results)
 
 /** 私聊(Agent 轨道):该 Agent / 外部引擎的活动私聊会话,没有就建(引擎侧单点,多窗口同击只得一条)。host-only:云端 404。 */
 export const soloOpen = (t: EngineTarget, kind: 'agent' | 'engine', id: string) =>
@@ -252,6 +272,23 @@ export const listAsides = (t: EngineTarget, sessionId: string) =>
 export const deleteAside = (t: EngineTarget, sessionId: string, asideId: string) =>
   request<{ ok: boolean }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/asides/${encodeURIComponent(asideId)}`, { method: 'DELETE' })
 
+/** 任务卡 / 作品卡「处理过了」的记录(引擎 chat_sessions.card_marks,同一台引擎的各端共用;键 = doneKey 去掉「会话 id:」)。
+ *  老引擎没有这两条路由(404 无 error 码 / unitWeb 403)、会话不在(404 session_not_found)→ 抛,调用方回落本机记录。
+ *  响应形状不对也抛:读不出来 ≠ 没有记录,不能当空表。 */
+const cardMarksOf = (r: { marks?: unknown } | null | undefined): Record<string, CardMarkRecord> => {
+  const m = r?.marks
+  if (!m || typeof m !== 'object' || Array.isArray(m)) throw Object.assign(new Error('bad card-marks response'), { status: 0 })
+  return m as Record<string, CardMarkRecord>
+}
+/** 卡住的请求不能一直占着(客户端按会话去重,一条挂死的读会挡住后面所有的读):两条都带超时。 */
+const CARD_MARKS_TIMEOUT_MS = 15_000
+export const getSessionCardMarks = (t: EngineTarget, sessionId: string) =>
+  request<{ marks: Record<string, CardMarkRecord> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/card-marks`, undefined, { timeoutMs: CARD_MARKS_TIMEOUT_MS }).then(cardMarksOf)
+
+/** 按键并进(只加不减),回并好的整表。只发这次要记的几条,不发整表。 */
+export const postSessionCardMarks = (t: EngineTarget, sessionId: string, marks: Record<string, CardMarkRecord>) =>
+  request<{ marks: Record<string, CardMarkRecord> }>(t, `/agent/sessions/${encodeURIComponent(sessionId)}/card-marks`, { method: 'POST', body: JSON.stringify({ marks }) }, { timeoutMs: CARD_MARKS_TIMEOUT_MS }).then(cardMarksOf)
+
 /** 某会话名下的 Background Session(@讨论 / Historian 辅助讨论等隐藏子会话,含最新 run 供回放)。 */
 export interface BackgroundSessionInfo {
   sessionId: string
@@ -278,10 +315,45 @@ export const getBackgroundSessions = (t: EngineTarget, sessionId: string, kind?:
 export const startChildSession = (t: EngineTarget, parentId: string, body: { title: string; message: string; agent?: string; model?: string }) =>
   request<{ sessionId: string; runId: string; title: string }>(t, `/agent/sessions/${encodeURIComponent(parentId)}/children`, { method: 'POST', body: JSON.stringify(body) })
 
+/** 子会话失败后父会话里那一行的「重试」:引擎以主会话的名义给它再发一轮(走 fromParent,做完照常回报)。11-23 起;旧引擎 404。 */
+export const retryChildSession = (t: EngineTarget, parentId: string, childId: string) =>
+  request<{ runId: string; queued: boolean }>(t, `/agent/sessions/${encodeURIComponent(parentId)}/children/${encodeURIComponent(childId)}/retry`, { method: 'POST', body: '{}' })
+
 export const listMessages = (t: EngineTarget, sessionId: string, limit = 200, before?: number) =>
-  request<{ messages: MessageRecord[] }>(
-    t, `/agent/sessions/${encodeURIComponent(sessionId)}/messages?limit=${limit}${before ? `&before=${before}` : ''}`,
-  ).then((r) => r.messages)
+  listHistory(t, sessionId, limit, before).then((r) => r.messages)
+
+/** 同一个接口,连同失败的那几轮一起(引擎 services/failedRuns.ts):重开对话时据此补回失败行。老引擎不带 = 空,不是「没有失败」以外的意思。 */
+export const CHAT_PAGE_SIZE = 24
+export interface ChatPageCursor {
+  cards?: boolean
+  beforeId?: string
+  afterId?: string
+  aroundId?: string
+  known?: Record<string, string>
+}
+export interface ChatPage {
+  removed?: string[]
+  ids: string[]
+  versions: Record<string, string>
+  older: boolean
+  newer: boolean
+  missing: boolean
+}
+
+export async function listHistory(t: EngineTarget, sessionId: string, limit = 200, before?: number, cursor?: ChatPageCursor) {
+  const q = new URLSearchParams({ limit: String(limit) })
+  if (before) q.set('before', String(before))
+  if (cursor) {
+    q.set('view', cursor.cards ? 'cards' : 'page')
+    if (cursor.beforeId) q.set('before_id', cursor.beforeId)
+    if (cursor.afterId) q.set('after_id', cursor.afterId)
+    if (cursor.aroundId) q.set('around_id', cursor.aroundId)
+    if (cursor.known) q.set('known', JSON.stringify(cursor.known))
+  }
+  const r = await request<{ messages: MessageRecord[]; failed_runs?: FailedRunRecord[]; page?: ChatPage }>(
+    t, `/agent/sessions/${encodeURIComponent(sessionId)}/messages?${q}`)
+  return { messages: r.messages, failedRuns: Array.isArray(r.failed_runs) ? r.failed_runs : [], page: r.page }
+}
 
 /**
  * 整段对话:接口单页硬限 500 且只回最近一页,必须用 before 游标向前翻页,否则早期内容静默丢失。
@@ -561,13 +633,13 @@ export const importEngineAsset = (t: EngineTarget, engineId: string, kind: 'skil
     body: JSON.stringify({ kind, name }),
   })
 
-/** 懒探测某引擎能力(模型 + slash 命令);首次会 spawn(慢),后端缓存。失败 → 空。 */
-export const getEngineCapabilities = (t: EngineTarget, engineId: string) =>
+/** 懒探测某引擎能力(模型 + slash 命令);首次会 spawn(慢),后端缓存。fresh = 让后端不用缓存、重新探测。失败 → 空。 */
+export const getEngineCapabilities = (t: EngineTarget, engineId: string, fresh = false) =>
   request<{
     models?: Array<{ id: string; name: string; description?: string }>
     currentModelId?: string
     commands?: Array<{ name: string; description: string; hint?: string }>
-  }>(t, `/agent/engines/${encodeURIComponent(engineId)}/capabilities`, undefined, { timeoutMs: 45000 })
+  }>(t, `/agent/engines/${encodeURIComponent(engineId)}/capabilities${fresh ? '?fresh=1' : ''}`, undefined, { timeoutMs: 45000 })
     .then((r) => ({ models: r.models || [], currentModelId: r.currentModelId, commands: r.commands || [] }))
     .catch(() => ({
       models: [] as Array<{ id: string; name: string; description?: string }>,
@@ -652,8 +724,20 @@ export const fetchProviderModels = (
     signal,
   }, { timeoutMs: 30000 }).then((r) => r.models)
 
-export const listSkills = (t: EngineTarget, agentSlug?: string) =>
-  request<{ skills: SkillInfo[] }>(t, `/agent/skills${agentSlug ? `?agentSlug=${encodeURIComponent(agentSlug)}` : ''}`).then((r) => r.skills)
+/** 叠上某个项目的技能(输入框 `/`):已有会话给 sessionId;新对话页还没有会话给 projectPath(引擎只认本人会话行上出现过的项目)。 */
+export type SkillListScope = { sessionId?: string; projectPath?: string }
+
+export function skillsListPath(agentSlug?: string, scope?: SkillListScope): string {
+  const q = new URLSearchParams()
+  if (agentSlug) q.set('agentSlug', agentSlug)
+  if (scope?.sessionId) q.set('sessionId', scope.sessionId)
+  else if (scope?.projectPath) q.set('projectPath', scope.projectPath)
+  const qs = q.toString()
+  return `/agent/skills${qs ? `?${qs}` : ''}`
+}
+
+export const listSkills = (t: EngineTarget, agentSlug?: string, scope?: SkillListScope) =>
+  request<{ skills: SkillInfo[] }>(t, skillsListPath(agentSlug, scope)).then((r) => r.skills)
 
 /** Host skill catalog: every physical user/agent copy, including shadowed versions. */
 export const listSkillCatalog = (t: EngineTarget, agentSlug?: string) =>
@@ -863,7 +947,7 @@ export const setChannelConnectedSession = (t: EngineTarget, kind: ChannelKind, s
 
 // ── Normal Agent（本地自定义人格;仅本地后端可用,云端返回 404 → 调用方降级空列表）──
 export const listAgents = (t: EngineTarget) =>
-  request<{ agents: NormalAgentDef[] }>(t, '/agent/agents').then((r) => r.agents).catch(() => [] as NormalAgentDef[])
+  request<{ agents: NormalAgentDef[]; approvalCap?: string }>(t, '/agent/agents').then((r) => { noteApprovalCap(r.approvalCap); return r.agents }).catch(() => [] as NormalAgentDef[])
 
 /** 分身清单(本机引擎;旧引擎 / 云端 → 空)。不带 slug = 全部。 */
 export const listStandIns = (t: EngineTarget, slug?: string) =>
@@ -876,6 +960,13 @@ export const saveAgentDef = (t: EngineTarget, def: Omit<Partial<NormalAgentDef>,
     slug ? `/agent/agents/${encodeURIComponent(slug)}` : '/agent/agents',
     { method: slug ? 'PATCH' : 'POST', body: JSON.stringify(def) },
   ).then((r) => r.agent)
+
+/** 内置 Agent 的指令有新版本、而用户改过:配置页上方的提示(引擎 agents/builtinBaseline.ts)。没有 / 旧引擎 / 云端 / 远端 → null。 */
+export const getBuiltinUpdate = (t: EngineTarget, slug: string) =>
+  request<{ update: BuiltinUpdate | null }>(t, `/agent/agents/${encodeURIComponent(slug)}/builtin-update`).then((r) => r.update ?? null).catch(() => null)
+/** 保留我的(keep:只记下看过这版)/ 换成新默认(adopt)。token = 上面那份提示带的;现状变了引擎回 409,调用方重读提示。 */
+export const resolveBuiltinUpdate = (t: EngineTarget, slug: string, action: 'keep' | 'adopt', token: string) =>
+  request<{ agent: NormalAgentDef | null }>(t, `/agent/agents/${encodeURIComponent(slug)}/builtin-update`, { method: 'POST', body: JSON.stringify({ action, token }) }).then((r) => r.agent)
 
 /** 本机引擎:整份进回收站(trashId),私聊缺省归档、deleteChats 连私聊一起删;云端引擎直接删、不回 trashId。 */
 export const deleteAgentDef = (t: EngineTarget, slug: string, opts?: { deleteChats?: boolean }) =>
@@ -996,13 +1087,15 @@ export interface AgentMemoryLayers {
   organize: MemoryOrganizeView
 }
 export const getPortraitOrganize = (t: EngineTarget) => request<MemoryOrganizeView>(t, '/agent/human/SOUL.md/organize')
-export const runPortraitOrganize = (t: EngineTarget) => request<MemoryOrganizeOutcome>(t, '/agent/human/SOUL.md/organize', { method: 'POST' }, { timeoutMs: 150_000 })
+/** 手点整理要等后台模型:时限 = 引擎一次整理调用的截止(memoryOrganize 的 ORGANIZE_CALL_DEADLINE_MS,300 秒)+ 10 秒,两边一起改。 */
+const ORGANIZE_TIMEOUT_MS = 310_000;
+export const runPortraitOrganize = (t: EngineTarget) => request<MemoryOrganizeOutcome>(t, '/agent/human/SOUL.md/organize', { method: 'POST' }, { timeoutMs: ORGANIZE_TIMEOUT_MS })
 export const undoPortraitOrganize = (t: EngineTarget, id: string) => request<{ id: string; undoneAt: number }>(t, `/agent/human/SOUL.md/organize/${encodeURIComponent(id)}/undo`, { method: 'POST' })
 /** 按原句钉住 / 取消;详情里的那条钉住 = 挪回常驻。回来的是整份画像。 */
 export const pinPortraitEntry = (t: EngineTarget, body: { fact: string; pinned: boolean; expectedVersion: string }) =>
   request<{ content: string; version: string }>(t, '/agent/human/SOUL.md/pin', { method: 'POST', body: JSON.stringify(body) })
 export const getAgentMemoryLayers = (t: EngineTarget, slug: string) => request<AgentMemoryLayers>(t, `${agentMemoryPath(slug)}/layers`)
-export const runAgentMemoryOrganize = (t: EngineTarget, slug: string) => request<MemoryOrganizeOutcome>(t, `${agentMemoryPath(slug)}/organize`, { method: 'POST' }, { timeoutMs: 150_000 })
+export const runAgentMemoryOrganize = (t: EngineTarget, slug: string) => request<MemoryOrganizeOutcome>(t, `${agentMemoryPath(slug)}/organize`, { method: 'POST' }, { timeoutMs: ORGANIZE_TIMEOUT_MS })
 export const undoAgentMemoryOrganize = (t: EngineTarget, slug: string, id: string) =>
   request<{ id: string; undoneAt: number; changed: string[] }>(t, `${agentMemoryPath(slug)}/organize/${encodeURIComponent(id)}/undo`, { method: 'POST' })
 export const pinAgentMemoryEntry = (t: EngineTarget, slug: string, body: { id: string; pinned: boolean; expectedVersion?: string }) =>
@@ -1186,7 +1279,7 @@ export const patchMuseTodo = (t: EngineTarget, id: string, status: MuseTodo['sta
 /** 单条 TODO(收件箱任务卡按真状态决定给不给按钮);404 → Error.code = 'todo_not_found'。
  *  12s 超时:authFetch 缺省不超时,挂住的请求会让卡片一直停在「正在确认」—— 超时按读失败处理(给重试)。 */
 export const getMuseTodo = (t: EngineTarget, id: string) =>
-  request<{ todo: Pick<MuseTodo, 'id' | 'title' | 'status'> }>(t, `/agent/special/muse/todos/${encodeURIComponent(id)}`, undefined, { timeoutMs: 12_000 }).then((r) => r.todo)
+  request<{ todo: Pick<MuseTodo, 'id' | 'title' | 'status' | 'evidence'> }>(t, `/agent/special/muse/todos/${encodeURIComponent(id)}`, undefined, { timeoutMs: 12_000 }).then((r) => r.todo)
 
 /** 批准 Muse TODO(收件箱任务卡「交给 Muse 执行」):引擎按 id 读库里的任务书、CAS pending→injected、建一次性 Muse 日程。
  *  409 的 error 码:muse_disabled / todo_not_pending(request() 把它挂在 Error.code 上)。 */
@@ -1225,8 +1318,8 @@ export const decideMuseApproval = (t: EngineTarget, id: string, decision: 'appro
   }, { timeoutMs: 120000 }) // approve 会同步执行工具(写文件通常毫秒级;bash 可能要跑一会)
 
 /** 往 Muse 的 LOG 追加一条 [feedback] 行(任务卡落点回执等;下周期 read_log 即见)。 */
-export const listMuseCards = (t: EngineTarget, status?: string) =>
-  request<{ cards: MuseCardInfo[] }>(t, `/agent/special/muse/cards${status ? `?status=${encodeURIComponent(status)}` : ''}`).then((r) => r.cards)
+export const listMuseCards = (t: EngineTarget, status?: string, opts?: { timeoutMs?: number }) =>
+  request<{ cards: MuseCardInfo[] }>(t, `/agent/special/muse/cards${status ? `?status=${encodeURIComponent(status)}` : ''}`, undefined, opts).then((r) => r.cards)
 
 export const getMuseCard = (t: EngineTarget, id: string) =>
   request<{ card: MuseCardInfo }>(t, `/agent/special/muse/cards/${encodeURIComponent(id)}`).then((r) => r.card)
@@ -1250,6 +1343,14 @@ export const getMuseStarters = (t: EngineTarget) =>
 /** 用户点了 × / 点行发出去了。mute = 右键「别再推这类」。 */
 export const patchMuseStarter = (t: EngineTarget, id: string, status: 'dismissed' | 'used', mute?: boolean) =>
   request<{ ok: boolean }>(t, `/agent/special/muse/starters/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(mute ? { status, mute: true } : { status }) })
+
+/** 自动化首页的 Muse 任务建议(Muse 关着 → 空;旧引擎 / 云端 404 由调用方当「没有」)。 */
+export const getMuseAutomationSuggestions = (t: EngineTarget) =>
+  request<{ suggestions: MuseAutomationSuggestion[] }>(t, '/agent/special/muse/automation-suggestions', undefined, { timeoutMs: 8000 }).then((r) => r.suggestions)
+
+/** 用户点了 × (reason 可选) / 草稿存成了规则。 */
+export const patchMuseAutomationSuggestion = (t: EngineTarget, id: string, status: 'dismissed' | 'used', reason?: string) =>
+  request<{ ok: boolean }>(t, `/agent/special/muse/automation-suggestions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(reason ? { status, reason } : { status }) })
 
 /** Muse Library 目录树(Agent Space 左栏;root=绝对路径,files 为相对路径)。 */
 export const getMuseLibrary = (t: EngineTarget) =>
@@ -1312,6 +1413,7 @@ export const fireAutomationTrigger = (t: EngineTarget, id: string, origin: 'manu
   request<{ ok: boolean; execId?: string; status: string; steps?: AutomationExecutionInfo['steps'] }>(
     t, `/agent/special/automation/triggers/${encodeURIComponent(id)}/fire`,
     { method: 'POST', body: JSON.stringify({ origin }) },
+    { timeoutMs: AUTOMATION_COMPOSE_TIMEOUT_MS + 15_000 },
   )
 
 /** 踢一次巡检:桌面写完一张 .db 后调用,让 db_changed 触发从「最多等一个巡检周期」降到 ~2s。
@@ -1448,8 +1550,8 @@ export const uploadWorkspaceFiles = async (t: EngineTarget, sessionId: string, f
     }, onProgress ? { onUploadProgress: (sent, total) => onProgress(Math.min(1, (doneBytes + (total ? (sent / total) * batchBytes : 0)) / totalBytes)) } : undefined)
       .finally(() => { doneBytes += batchBytes })
   }
-  if (t.via !== 'unit') return post(files)
-  // unit 目标(K6 §3.7):按单次 ≤ 9MB 分批;单个文件本身就超 → 前端直接拒(不白传一趟换个 413)
+  if (t.via !== 'unit' && t.via !== 'phone') return post(files)
+  // unit 目标(K6 §3.7)与这台手机(同一条原生中继,同一个 10MB 请求体上限):按单次 ≤ 9MB 分批;单个文件本身就超 → 前端直接拒(不白传一趟换个 413)
   const tooLarge = (): Error => Object.assign(new Error(translate('engine.target.tooLarge')), { status: 413, code: 'UNIT_BODY_TOO_LARGE' })
   const overhead = uploadBytes({ path: '', content: '' }) + JSON.stringify({ sessionId, files: [] }).length
   const batches: UploadFile[][] = []
@@ -1848,9 +1950,10 @@ export const resolveProjectCandidate = (t: EngineTarget, sessionId: string, id: 
 /** 把写满压缩时合并 / 去掉的一句原样记回项目记忆。404 = 那一句已经不在记录里;放不下 → err.code 'MEMORY_FULL'。 */
 export const restoreProjectMemoryFact = (t: EngineTarget, sessionId: string, id: string) =>
   request<{ memory: ProjectMemoryView }>(t, '/agent/project-context/memory/restore', { method: 'POST', body: JSON.stringify({ sessionId, id }) }).then((r) => r.memory)
-/** 项目记忆分层(11-09 2b):手点「整理」(先挪进详情,再丢过时的;要等后台模型,给长一点的时限)、整次撤销、钉住。只在宿主本机。 */
+/** 项目记忆分层(11-09 2b):手点「整理」(先挪进详情,再丢过时的;要等后台模型,给长一点的时限)、整次撤销、钉住。只在宿主本机。
+ *  时限 = 引擎整理一整次的截止(projectMemoryCompact 的 ORGANIZE_DEADLINE_MS,610 秒)+ 10 秒,两边一起改。 */
 export const organizeProjectMemory = (t: EngineTarget, sessionId: string) =>
-  request<ProjectMemoryOrganizeOutcome>(t, '/agent/project-context/memory/organize', { method: 'POST', body: JSON.stringify({ sessionId }) }, { timeoutMs: 200_000 })
+  request<ProjectMemoryOrganizeOutcome>(t, '/agent/project-context/memory/organize', { method: 'POST', body: JSON.stringify({ sessionId }) }, { timeoutMs: 620_000 })
 export const undoProjectMemoryOrganize = (t: EngineTarget, sessionId: string, id: string) =>
   request<{ memory: ProjectMemoryView; changed: string[] }>(t, '/agent/project-context/memory/organize/undo', { method: 'POST', body: JSON.stringify({ sessionId, id }) })
 export const pinProjectMemoryEntry = (t: EngineTarget, sessionId: string, body: { id: string; pinned: boolean; expectedVersion?: string }) =>

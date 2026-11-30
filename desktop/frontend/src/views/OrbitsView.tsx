@@ -14,6 +14,7 @@
  * 样式全在 `chat2/orbits.css`(`.t2o-` 前缀,不改 `sidebar2.css` 本体);几何见该文件头注。
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { isRosterEngine } from '../tangu/agentEngine'
 import { Archive, Info, MoreHorizontal, Pencil, Pin, PinOff, Plus, Settings, SquarePen, Trash2, UserPlus, Users, UsersRound, FolderPlus, MessageSquarePlus } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { OverlayAt, setActiveSpace, useCommandStore, useListFirst, useNativeChromeExtras, useNativeSheetMenu, useSegDir, useSpaceStore, useSegFlow, type SheetMenuItem } from '@lcl/engine'
@@ -40,9 +41,11 @@ import { usePageStore } from '../amadeus/store/pageStore'
 import { sessionsInMode, workspacesInMode } from './sessionMode'
 import { registerMessages, useI18n } from '../i18n'
 import { isHomeSession, isIndependentOrbitConfig, isTeamImageAvatar, sessionWorkspaceKey, type NormalAgentDef, type SessionRecord, type TeamDef } from '../../../../tangu-agent/src/contracts/clientTypes'
-import { runLocationsAvailable } from '../features/runtime'
+import { amadeusAvailable, runLocationsAvailable } from '../features/runtime'
+import { ensureAmadeusReady } from '../amadeusPlugins'
+import { currentPlatform } from '../services/platform'
 import { DeviceSessionSections, attentionBadge } from './chat2/DeviceSessionSections' // P1-K7a
-import { isOrbitPinned, readOrbitPins, toggleOrbitPin, touchOrbitPin, writeOrbitPins, type OrbitPinTimes } from './chat2/orbitPins'
+import { announceOrbitPins, isOrbitPinned, onOrbitPinsChanged, readOrbitPins, sameOrbitPins, toggleOrbitPin, touchOrbitPin, writeOrbitPins, type OrbitPinTimes } from './chat2/orbitPins'
 import { onProjectRelinked } from './chat2/ProjectRelink'
 import './chat2/orbits.css'
 import { homeTarget, useRemoteCapability } from '../services/engine/targets'
@@ -171,6 +174,11 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const attentionIds = useSessionAttention() // P1-K3「等你处理」点
   const activeSession = s.sessions.find((x) => x.id === s.activeId) || s.archivedSessions.find((x) => x.id === s.activeId) || null
   const amadeusRoot = usePageStore((state) => state.vaultRoot)
+  // 智库是 workspaces() 里的常驻文件夹,但库是懒加载的:冷启动直接进 Tangu、没碰过笔记 / 日历时 vaultRoot 为空,
+  // 列表里就没有这一项(库里有会话时只剩靠会话撑出来的旧名组)。左栏一挂上就唤起(幂等,同 WorkspaceView / AgentDesk)。
+  // 只在桌面:手机本来 1.2 秒后就恢复;网页冷启动常直接落在 Tangu,提前整库恢复会打开上次那篇,
+  // 那篇若已在别处删掉、树快照还是旧的,在线桥会把 404 当新建写回空页(Codex 评审 P2)。
+  useEffect(() => { if (currentPlatform() === 'desktop' && amadeusAvailable()) ensureAmadeusReady() }, [])
   const [plusMenu, setPlusMenu] = useState<MenuAt | null>(null)
   const [rowMenu, setRowMenu] = useState<RowMenu | null>(null)
   const [pinnedEntries, setPinnedEntries] = useState<OrbitPinTimes>(readOrbitPins)
@@ -178,11 +186,14 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const updatePins = (change: (prev: Readonly<OrbitPinTimes>) => OrbitPinTimes): void => {
     setPinnedEntries((prev) => {
       const next = change(prev)
-      if (next !== prev) writeOrbitPins(next)
+      if (next !== prev) { writeOrbitPins(next); announceOrbitPins() }
       return next
     })
   }
   const togglePinned = (entryKey: string): void => updatePins((prev) => toggleOrbitPin(prev, entryKey))
+  // 对话页自己的菜单也能切 Pin(手机的「⋯」,chat2/chatPageMenu):它改的是存的那一份,这里跟着重读;
+  // 这里自己写完也会喊一声(对话页的菜单要跟着换字),重读回来没变就不换状态。
+  useEffect(() => onOrbitPinsChanged(() => setPinnedEntries((prev) => { const next = readOrbitPins(); return sameOrbitPins(prev, next) ? prev : next })), [])
   // 项目重新指向了新文件夹:置顶按分组键存,跟着换键(新键已置顶 = 合并进了一个置顶的项目,留它的)
   useEffect(() => onProjectRelinked((from, to) => updatePins((prev) => {
     const was = prev[`ws:${from}`]
@@ -249,6 +260,9 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const agents = useMemo(() => s.agentDefs.filter((a) => !a.disabled && (a.slug === 'muse' ? (hasMuseSpace || !!a.libraryDir) : a.createdBy !== 'system')), [s.agentDefs, hasMuseSpace])
   const cloudAgent = (slug: string): boolean => !agents.find((a) => a.slug === slug)?.libraryDir
   const installedEngines = useMemo(() => s.engines.filter((e) => e.status !== 'not-installed'), [s.engines])
+  // 名册里有 Agent 形态的引擎(DSH,11-14):它以 Agent 的身份出现在上面那几行里,引擎行不再单列 ——
+  // 只有以前和这个引擎私聊过(还有活动的引擎私聊会话)时留着那一行,不然那几场对话在左栏就找不到了。
+  const engineRows = useMemo(() => installedEngines.filter((e) => !isRosterEngine(e.id) || s.sessions.some((x) => s.configBySession[x.id]?.soloEngineId === e.id)), [installedEngines, s.sessions, s.configBySession])
   /** 幽灵会话(creview 09-16):活动会话里带轨道身份、但对应实体已不在(agent 删了 / 引擎卸了 / 团队删了但会话未归档)——
    *  它们被 inOrbit 从项目区剔除,若不给一行入口,切走之后就再也回不去。每个身份一行「墓碑」,点击直接打开最新那条会话。 */
   const tombstones = useMemo(() => {
@@ -321,7 +335,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   const activeCfg = s.activeId ? s.configBySession[s.activeId] : undefined
   const activeSpaceId = useSpaceStore((st) => st.activeSpaceId)
   // Agent workspaces are local-only; the cloud sidebar does not expose them.
-  const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || installedEngines.length > 0 || teams.length > 0 || tombstones.length > 0)
+  const showOrbitBlock = sideFilter !== 'cloud' && (agents.length > 0 || engineRows.length > 0 || teams.length > 0 || tombstones.length > 0)
 
   const openMuse = (): void => {
     // ⚠️ Muse Space 只在 museAvailable() && 内建插件启用时注册;未注册就切等于点了个死按钮,如实告诉用户。
@@ -422,7 +436,7 @@ export function OrbitsView({ sideFilter }: { sideFilter?: 'local' | 'cloud' } = 
   if (showOrbitBlock) {
     const at = (key: string): number => activityByIdent.get(key) || 0
     for (const a of agents) orbitRows.push({ key: `agent:${a.slug}`, at: at(`agent:${a.slug}`), node: agentRow(a.slug, agentName(a)) })
-    for (const e of installedEngines) {
+    for (const e of engineRows) {
       orbitRows.push({ key: `engine:${e.id}`, at: at(`engine:${e.id}`), node: orbitRow({
         rowKey: `engine:${e.id}`, entryKey: `row:engine:${e.id}`, kind: 'engine', slug: e.id, active: activeCfg?.soloEngineId === e.id,
         tip: rowTip(e.name || e.id, 'agentSelect.direct', `engine:${e.id}`),

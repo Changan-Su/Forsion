@@ -9,14 +9,19 @@ import { acknowledgeSessionRead } from '../services/sessionRead.js';
  *   POST   /agent/sessions/:id/messages/delete { ids }  按 id 截断消息(编辑重发 / 重新生成前清掉该点及之后)
  *   GET    /agent/sessions/:id/config              读 agent_config(enabledSkillIds/execMode/approvalMode/…)
  *   PUT    /agent/sessions/:id/config              整体替换 agent_config
+ *   GET    /agent/sessions/:id/card-marks          任务卡 / 作品卡「处理过了」的记录 { marks }(services/cardMarks.ts)
+ *   POST   /agent/sessions/:id/card-marks { marks }  按键并进(只加不减),回并好的整表 { marks }
  *   POST   /agent/sessions/:id/aside { question, quote?, thread?, attachments?, model_id?, thinking_level?, vision_mode?, vision_model_id? }  旁聊 /btw(SSE;答完存进 chat_asides)
  *   POST   /agent/sessions/:id/suggest { run_id? }  输入建议(JSON { suggestion };空串 = 没有)
  */
 import { Router, type Response } from 'express';
+import { markedAmadeusRoots } from '../contracts/sessionDefaults.js';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
-import { query } from '../core/db.js';
+import { getDbType, messageTimeOrder, query } from '../core/db.js';
 import { liveRunStatus } from '../services/runStatus.js';
+import { chatCardRows, chatHistoryPage } from '../services/chatHistoryPage.js';
+import { failedRunsFor } from '../services/failedRuns.js';
 import { normalizeSessionEmoji } from '../core/sessionEmoji.js';
 import { resolveProfile } from '../seams/appProfile.js';
 import { compactSession, getLatestSummary, rowCoverage, type Checkpoint } from '../services/compaction.js';
@@ -25,10 +30,14 @@ import { estimateTokensRough } from '../services/contextBudget.js';
 import { deps } from '../seams/runtime.js';
 import { bumpHistoryRevision } from '../services/historyRevision.js';
 import { activeSessionIds, sessionHasActiveRun } from '../services/agentLoop.js';
-import { resolveChildModel, startChildSession } from '../services/childSessions.js';
+import { queuedSessionIds } from '../llm/channelGate.js';
+import { CHILD_RETRY_MESSAGE, resolveChildModel, sendToChildSession, startChildSession } from '../services/childSessions.js';
+import { errorKindOfRun } from '../llm/runErrorKind.js';
+import type { RunErrorKind } from '../contracts/runErrorKind.js';
 import { museDmSessionId } from '../services/museDm.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
 import { branchSession } from '../services/sessionBranch.js';
+import { importConversations, validateImportBody } from '../services/sessionImport.js';
 import { listCheckpoints, restoreCodeSince, restoreCodeCheckpoint, CheckpointNotFoundError, listChanges, type ChangeWindow } from '../services/checkpoints.js';
 import { listGitChangesMulti } from '../services/gitChanges.js';
 import { extraRootsOf, listProjectRepos, repoCwd } from '../services/gitRepos.js';
@@ -45,6 +54,7 @@ import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMe
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
 import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
+import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
 
@@ -116,6 +126,29 @@ async function getOwnSession(sessionId: string, userId: string): Promise<any | n
   return s;
 }
 
+/** 这些子会话里最近一轮是失败的那些:{ kind, error }(error 截一行)。读不到当没有,不挡列表。 */
+async function childFailures(ids: string[]): Promise<Map<string, { kind: RunErrorKind; error: string }>> {
+  const out = new Map<string, { kind: RunErrorKind; error: string }>();
+  if (!ids.length) return out;
+  try {
+    const rows = await query<any[]>(
+      `SELECT session_id, status, error, result FROM agent_runs WHERE session_id IN (${ids.map(() => '?').join(', ')})
+       ORDER BY created_at DESC${getDbType() === 'sqlite' ? ', rowid DESC' : ', updated_at DESC'}`,
+      ids,
+    );
+    const seen = new Set<string>();
+    for (const r of rows) {
+      const id = String(r.session_id);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      if (r.status === 'failed') out.set(id, { kind: errorKindOfRun(r), error: String(r.error || '').replace(/\s+/g, ' ').trim().slice(0, 300) });
+    }
+  } catch (e: any) {
+    console.warn('[sessions] child failure lookup failed:', e?.message || e);
+  }
+  return out;
+}
+
 router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -133,7 +166,15 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     );
     // busy = 本进程有在飞 / 排队 run:会话列表行尾的「在跑」要覆盖客户端没订阅的会话(主会话开出的子会话、自动接着做的那一轮)。
     const busy = activeSessionIds();
-    res.json({ sessions: rows.map((r) => ({ ...rowToSession(r), busy: busy.has(r.id) })) });
+    // queued = 这个会话的模型请求正在通道闸前排队(llm/channelGate.ts:同一通道撞了限流 / 到了并发上限),子会话那行写「排队中」。
+    const queued = queuedSessionIds();
+    // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
+    const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
+    res.json({ sessions: rows.map((r) => ({
+      ...rowToSession(r), busy: busy.has(r.id),
+      ...(queued.has(r.id) ? { queued: true } : {}),
+      ...(failures.has(r.id) ? { last_failure: failures.get(r.id) } : {}),
+    })) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'list sessions failed' });
   }
@@ -243,6 +284,39 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
   }
 });
 
+// 导入别处的聊天记录(2026-11-16,DeepSeek 网页导出等):每条外部对话建成一个能接着聊的会话。
+// 初始配置与 POST /agent/sessions 同口径校验;追加不覆盖(同一条再导回 exists)。细节见 services/sessionImport.ts。
+// 远端设备不能往这台导:导入是「把我自己的记录放进我这端」,不是替别的设备写历史。
+router.post('/agent/sessions/import', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    if (parseRemoteOrigin(req.headers)) return res.status(403).json({ detail: 'Import is not available from a remote device', code: 'LOCAL_ONLY' });
+    const userId = req.user!.userId;
+    const { app_id, source, agent_config, model_id, projectless, conversations } = req.body || {};
+    const profile = resolveProfile(app_id);
+    if (!profile) return res.status(400).json({ detail: `unknown app_id: ${app_id}` });
+    const bad = validateImportBody(source, conversations);
+    if (bad) return res.status(400).json({ detail: bad });
+    const rawCfg = agent_config && typeof agent_config === 'object' && !Array.isArray(agent_config) ? agent_config : null;
+    if (rawCfg && Object.prototype.hasOwnProperty.call(rawCfg, 'imported')) return res.status(400).json({ detail: 'agent_config.imported is set by the engine' });
+    const initCfg = rawCfg && settleTeamPlanMode(rawCfg);
+    const factErr = validSessionFacts(initCfg);
+    if (factErr) return res.status(400).json({ detail: factErr });
+    // 私聊轨道是「每个 Agent 一条活动会话」:导入的一批不能都塞进去,挂成普通的 Agent 会话(agentSlug)。
+    if (initCfg && (initCfg.soloAgentSlug != null || initCfg.soloEngineId != null || initCfg.teamSlug != null)) {
+      return res.status(400).json({ detail: 'Imported chats cannot join a private or team track; use agentSlug' });
+    }
+    if (model_id != null && (typeof model_id !== 'string' || model_id.length > 128)) return res.status(400).json({ detail: 'model_id must be a string' });
+    const results = await importConversations({
+      userId, appId: profile.appId, source,
+      agentConfig: initCfg, modelId: (typeof model_id === 'string' && model_id) || profile.defaultModelId || null,
+      projectless: projectless !== false, conversations,
+    });
+    res.json({ results });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'import failed' });
+  }
+});
+
 // 从某条消息(含)处分支出新会话:继承到该点为止的历史(区别于 POST /agent/sessions 的空会话)。
 // message_id 为分支点(通常是某条 AI 回复);title 可选(缺省取源会话标题)。
 // fork_message_id 可选:分叉点记在哪条上(缺省 = message_id)。编辑重发 / 重新生成要把「旧的这一版」整份留成一支 ——
@@ -332,6 +406,26 @@ router.post('/agent/sessions/:id/children', authMiddleware, async (req: AuthRequ
   }
 });
 
+// 子会话失败后,父会话里那一行的「重试」:以主会话的名义给子会话再发一轮(走 fromParent,做完照常回报给主会话)。
+router.post('/agent/sessions/:id/children/:childId/retry', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    if (!deps().profile.capabilities.hostExec) return res.status(404).json({ detail: 'not available in this deployment' });
+    const userId = req.user!.userId;
+    const s = await getOwnSession(req.params.id, userId);
+    if (!s) return res.status(404).json({ detail: 'Session not found' });
+    // 只重试「最近一轮失败、眼下没在跑」的子会话:失败行是列表快照,重试成功后再点(或两台设备各点一次)不能再开一轮重复副作用。
+    // 读不到最近一轮(查询失败)按不知道处理,同样拒绝。
+    if (activeSessionIds().has(req.params.childId) || !(await childFailures([req.params.childId])).has(req.params.childId)) {
+      return res.status(409).json({ detail: 'child session is not in a failed state' });
+    }
+    const remote = parseRemoteOrigin(req.headers);
+    const r = await sendToChildSession({ parentId: s.id, userId, childId: req.params.childId, message: CHILD_RETRY_MESSAGE, ...(remote ? { remote } : {}) });
+    res.json({ runId: r.runId, queued: r.queued });
+  } catch (e: any) {
+    res.status(400).json({ detail: e?.message || 'retry child session failed' });
+  }
+});
+
 // Hidden child sessions can be opened without promoting them into the main session list.
 router.post('/agent/sessions/:id/team-members/:slug', authMiddleware, async (req: AuthRequest, res) => {
   try {
@@ -346,7 +440,7 @@ router.post('/agent/sessions/:id/team-members/:slug', authMiddleware, async (req
     const a = {
       teamSessionId: parent.id, userId: req.user!.userId, appId: parent.app_id, modelId: parent.model_id,
       member, inlineDef: !!inline, teamRunId: '', delta: '', cycle: 0, roster: (cfg.groupAgents || []).join(', '),
-      execMode: cfg.execMode || 'host', cwd: cfg.cwd || parent.project_path || undefined, extraRoots: cfg.extraRoots,
+      execMode: cfg.execMode || 'host', cwd: cfg.cwd || parent.project_path || undefined, extraRoots: cfg.extraRoots, amadeusExtraRoots: cfg.amadeusExtraRoots,
       wsProject: cfg.workspaceProject, approvalMode: cfg.approvalMode, signal: new AbortController().signal,
     };
     const id = await ensureMemberSession(a);
@@ -443,6 +537,20 @@ router.delete('/agent/sessions/:id', authMiddleware, async (req: AuthRequest, re
   }
 });
 
+/** 消息列表的一页(最新的 limit 条,时间正序)。同一毫秒落库的几行按落库先后排(SQLite 带 rowid,#762 同类):只按 timestamp
+ *  DESC 取再翻转时,中止那轮的半截回答和打断标记、一批同毫秒的插话会倒着显示,翻页时新一页接在旧一页前面也会错位。
+ *  before 游标仍是 timestamp < before:客户端 listAllMessages 传「最早一条 +1」再按 id 去重,同毫秒跨页的行在那边补回;
+ *  只有整页都落在同一毫秒时游标走不动(客户端已按「没有新行就停」收住)。PG 先不动(与 #762 同口径)。 */
+export async function listMessagesPage(sessionId: string, limit: number, before = 0): Promise<any[]> {
+  const rows = await query<any[]>(
+    `SELECT id, role, content, reasoning, tool_calls, tool_results, attachments, display_files, agent_slug, origin, timestamp, model_id, is_error
+     FROM chat_messages WHERE session_id = ?${before ? ' AND timestamp < ?' : ''}
+     ORDER BY ${messageTimeOrder('DESC')} LIMIT ${Math.floor(Math.max(1, limit))}`,
+    before ? [sessionId, before] : [sessionId],
+  );
+  return rows.reverse(); // 时间正序
+}
+
 router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthRequest, res) => {
   try {
     const userId = req.user!.userId;
@@ -450,14 +558,22 @@ router.get('/agent/sessions/:id/messages', authMiddleware, async (req: AuthReque
     if (!s) return res.status(404).json({ detail: 'Session not found' });
     const limit = Math.floor(Math.min(Math.max(1, Number(req.query.limit) || 200), 500)); // floor:非整数插进 LIMIT 会成非法 SQL
     const before = Number(req.query.before) || 0;
-    const rows = await query<any[]>(
-      `SELECT id, role, content, reasoning, tool_calls, tool_results, attachments, display_files, agent_slug, origin, timestamp, model_id, is_error
-       FROM chat_messages WHERE session_id = ?${before ? ' AND timestamp < ?' : ''}
-       ORDER BY timestamp DESC LIMIT ${limit}`,
-      before ? [req.params.id, before] : [req.params.id],
-    );
-    rows.reverse(); // 时间正序
+    const idParam = (key: string) => typeof req.query[key] === 'string' ? String(req.query[key]) : undefined;
+    let known: Record<string, string> | undefined;
+    if (req.query.known) {
+      try { known = JSON.parse(String(req.query.known)); } catch { return res.status(400).json({ detail: 'Invalid message versions' }); }
+      if (!known || typeof known !== 'object' || Array.isArray(known) || Object.keys(known).length > 500
+        || Object.entries(known).some(([id, rev]) => !id || id.length > 128 || typeof rev !== 'string')) {
+        return res.status(400).json({ detail: 'Invalid message versions' });
+      }
+    }
+    const window = req.query.view === 'page' ? await chatHistoryPage(req.params.id, limit, {
+      beforeId: idParam('before_id'), afterId: idParam('after_id'), aroundId: idParam('around_id'), known,
+    }) : undefined;
+    const rows = window ? window.rows : req.query.view === 'cards' ? await chatCardRows(req.params.id, limit) : await listMessagesPage(req.params.id, limit, before);
     res.json({
+      ...(window && { page: window.page }),
+      failed_runs: window ? window.failed : await failedRunsFor(req.params.id, rows),
       messages: rows.map((r) => ({
         ...r,
         tool_calls: parseMaybeJson(r.tool_calls),
@@ -481,7 +597,7 @@ router.post('/agent/sessions/:id/messages/delete', authMiddleware, async (req: A
     if (!s) return res.status(404).json({ detail: 'Session not found' });
     const sid = req.params.id;
     const ids: string[] = Array.isArray(req.body?.ids)
-      ? req.body.ids.filter((x: any) => typeof x === 'string' && x).slice(0, 1000)
+      ? req.body.ids.filter((x: any) => typeof x === 'string' && x)
       : [];
     if (!ids.length) return res.json({ ok: true, deleted: 0 });
     // 在飞/排队 run 时拒绝:跨端共享同一会话时,删消息会让在跑的 run hydrate 出残缺历史 → 污染/重复轮次。
@@ -490,16 +606,17 @@ router.post('/agent/sessions/:id/messages/delete', authMiddleware, async (req: A
       [sid],
     );
     if (inflight.length || isDelegateActive(req.params.id)) return res.status(409).json({ detail: 'run in progress' });
-    const placeholders = ids.map(() => '?').join(',');
+    const idQuery = getDbType() === 'sqlite' ? 'SELECT value FROM json_each(?)' : 'SELECT json_array_elements_text(CAST(? AS json))';
+    const idList = JSON.stringify(ids);
     // 删前取被删消息的最早时间戳:若落在某压缩检查点覆盖区内,该检查点摘要会继续叙述已删轮次 → 连带失效。
     const tsRows = await query<any[]>(
-      `SELECT MIN(timestamp) AS mn FROM chat_messages WHERE session_id = ? AND id IN (${placeholders})`,
-      [sid, ...ids],
+      `SELECT MIN(timestamp) AS mn FROM chat_messages WHERE session_id = ? AND id IN (${idQuery})`,
+      [sid, idList],
     );
     const minTs = Number(tsRows[0]?.mn) || 0;
     await query(
-      `DELETE FROM chat_messages WHERE session_id = ? AND id IN (${placeholders})`,
-      [sid, ...ids],
+      `DELETE FROM chat_messages WHERE session_id = ? AND id IN (${idQuery})`,
+      [sid, idList],
     );
     // 失效覆盖到被删区间的压缩检查点(消息已删,摘要不能再吞失败,故吞错保响应)。
     if (minTs) {
@@ -589,10 +706,38 @@ const compactedContextTokens = (summary: string, lastUsage: any): number =>
  * 那条 usage 是压缩前的,下个 run 回放的只剩 摘要 + 固定头(系统提示 + 工具定义,取上次实测的字节数),改报这个粗估。
  * 别把判据放宽成「检查点比 usage 新」:惰性检查点也满足,而它之后整个窗口照样回放,粗估会把 30 万报成 1 万。
  * ponytail: 手动压缩后紧跟一个没产生 usage 的失败 run(配额拒收)→ 多出的行让判据落空,退回压缩前的实测值,下一次成功调用自愈。
+ * tail = 时间戳不早于检查点边界的那几行(rowsFromBoundary);整行覆盖到最后 = 它们全部判 covered,且里面有锚点那一行。
+ * 空 / 查不到 / 缺锚点一律报实测值:空集合「全部已覆盖」恒真,惰性检查点之后的 30 万会被报成 1 万(11-20)。
+ * 传单行也收(只看这一行,#778 的测试这么用)。
  */
-export function sessionContextTokens(lastUsage: any, cp: Checkpoint | null, lastRow: { id: string; timestamp?: number | null } | undefined): number {
-  if (!cp || !lastRow || rowCoverage(lastRow, cp) !== 'covered') return Number(lastUsage?.prompt) || 0;
-  return compactedContextTokens(cp.summary, lastUsage);
+type TailRow = { id: string; timestamp?: number | null };
+export function sessionContextTokens(lastUsage: any, cp: Checkpoint | null, tail: TailRow | TailRow[] | undefined): number {
+  const rows = Array.isArray(tail) ? tail : tail ? [tail] : [];
+  const covered = !!cp && rows.length > 0
+    && (!cp.throughMessageId || rows.some((r) => r.id === cp.throughMessageId))
+    && rows.every((r) => rowCoverage(r, cp) === 'covered');
+  if (!covered) return Number(lastUsage?.prompt) || 0;
+  return compactedContextTokens(cp!.summary, lastUsage);
+}
+
+/** 时间戳不早于检查点边界的行(sessionContextTokens 逐行比检查点)。同一毫秒的几行不论谁先谁后都在里面,
+ *  按 rowCoverage(含 through_peer_ids)逐行判 —— 不再只拿「最后一行」:那一毫秒有两行时只看其中一行判不准(11-20)。
+ *  thin worker 没有本地库 / 查询失败 → undefined(照旧报实测值)。 */
+export async function rowsFromBoundary(sessionId: string, cp: Checkpoint | null): Promise<TailRow[] | undefined> {
+  if (!cp || !(cp.throughTimestamp > 0)) return undefined;
+  return await query<any[]>(
+    // 时间戳缺失 / 非正的行 hydrate 照样回放,rowCoverage 判它没覆盖 → 一并取回,别让它们漏在判据外(Codex 11-20 #8)
+    `SELECT id, timestamp FROM chat_messages WHERE session_id = ? AND (timestamp >= ? OR timestamp IS NULL OR timestamp <= 0)`, [sessionId, cp.throughTimestamp],
+  ).catch(() => undefined);
+}
+
+/** 本会话最后落库的一行。同一毫秒的几行按落库先后取最后那条。/usage 11-20 起改用 rowsFromBoundary,这里留给只要「最后一句」的调用方。
+ *  thin worker 没有本地库 → 查不到就 undefined。 */
+export async function lastMessageRow(sessionId: string): Promise<{ id: string; timestamp?: number | null } | undefined> {
+  const rows = await query<any[]>(
+    `SELECT id, timestamp FROM chat_messages WHERE session_id = ? ORDER BY ${messageTimeOrder('DESC')} LIMIT 1`, [sessionId],
+  ).catch(() => []);
+  return rows[0];
 }
 
 // 本会话累计 token 消耗（跨 run 求和），供客户端「本会话 token」显示。
@@ -612,8 +757,8 @@ router.get('/agent/sessions/:id/usage', authMiddleware, async (req: AuthRequest,
     // 整页都是后台事件就按游标继续往回翻(见 findMainLoopUsage 的上限说明)。
     const last = await lastMainLoopUsage(req.params.id);
     // 手动 /compact 不产生 usage:不看检查点的话,重开应用后环又回到压缩前那个数(09-20)。thin worker 没有本地库 → 查不到就照旧。
-    const lastRow = (await query<any[]>(`SELECT id, timestamp FROM chat_messages WHERE session_id = ? ORDER BY timestamp DESC LIMIT 1`, [req.params.id]).catch(() => []))[0];
-    res.json({ tokensTotal: Number(rows[0]?.total) || 0, contextTokens: sessionContextTokens(last, await getLatestSummary(req.params.id), lastRow) });
+    const cp = await getLatestSummary(req.params.id);
+    res.json({ tokensTotal: Number(rows[0]?.total) || 0, contextTokens: sessionContextTokens(last, cp, await rowsFromBoundary(req.params.id, cp)) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'usage failed' });
   }
@@ -1105,6 +1250,12 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     // 团队模式下没有计划模式(settleTeamPlanMode):在身份锁与远程白名单都合并完的最终值上结算 —— 开团队的那一笔顺手关掉计划模式,
     // 团队会话里开计划模式的那一笔落成关。不报错:客户端不等这个响应就改了本地值,报错只会让两边对不上。
     cfg = settleTeamPlanMode(cfg);
+    if (cfg.amadeusExtraRoots !== undefined || storedObj.amadeusExtraRoots !== undefined) {
+      cfg.amadeusExtraRoots = markedAmadeusRoots({
+        extraRoots: cfg.extraRoots,
+        amadeusExtraRoots: cfg.amadeusExtraRoots ?? storedObj.amadeusExtraRoots,
+      });
+    }
     // 锁合并之后再校验一次:请求体单看合法(只带 soloEngineId),合并回存值的 soloAgentSlug 就成了双身份 —— 这种写整条拒绝(creview 09-16 P0)。
     const mergedErr = validSessionFacts(cfg);
     if (mergedErr) return void res.status(400).json({ detail: mergedErr });
@@ -1128,6 +1279,52 @@ router.patch('/agent/sessions/:id/config', authMiddleware, async (req: AuthReque
     await writeSessionConfig(req, res, req.body, true);
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'patch config failed' });
+  }
+});
+
+// 任务卡 / 作品卡「处理过了」的记录(chat_sessions.card_marks,services/cardMarks.ts):同一台引擎的各端(本机 / 手机 / 网页 /
+// 连过来的电脑)共用,客户端 localStorage 只当缓存。会话不存在 / 不是本人的 → 404 带 error: 'session_not_found'(客户端据此把它和
+// 「老引擎没这条路由」的 404 分开)。存值读不出来 → 500,不当空表,也不往回写。读写都带 user_id(核过归属之后会话被删、
+// 同 id 被别人建回来,也碰不到别人那行)。
+const cardMarksRow = async (id: string, userId: string): Promise<{ card_marks: unknown } | undefined> =>
+  (await query<any[]>(`SELECT card_marks FROM chat_sessions WHERE id = ? AND user_id = ?`, [id, userId]))[0];
+const sessionNotFound = { detail: 'Session not found', error: 'session_not_found' } as const;
+
+router.get('/agent/sessions/:id/card-marks', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const s = await getOwnSession(req.params.id, req.user!.userId);
+    if (!s) return res.status(404).json(sessionNotFound);
+    const row = await cardMarksRow(req.params.id, req.user!.userId);
+    if (!row) return res.status(404).json(sessionNotFound);
+    res.json({ marks: liveCardMarks(parseStoredCardMarks(row.card_marks), Date.now()) });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'get card marks failed' });
+  }
+});
+
+router.post('/agent/sessions/:id/card-marks', authMiddleware, async (req: AuthRequest, res) => {
+  try {
+    const now = Date.now();
+    const userId = req.user!.userId;
+    const incoming = readCardMarksBody(req.body, now);
+    if (typeof incoming === 'string') return res.status(400).json({ detail: incoming });
+    // 读存值 → 合并 → 落库按会话串行(两个客户端同时记不同的卡,谁也不能拿旧表把对方那条盖掉)。只动这一列,不碰 updated_at:
+    // 记一张卡不是消息活动,不该把会话顶到列表最上面。
+    // ponytail: 锁是进程内的(同 writeSessionConfig);多个进程共用一个 PG 时两次写仍可能互相盖掉一条 ——
+    // 被盖掉的那条还在记它的那台客户端本机,下次读成功时补传(pendingTasks reconcile)。要严格再上行锁 / CAS。
+    await withKeyLock(`session:card-marks:${req.params.id}`, async () => {
+      const s = await getOwnSession(req.params.id, userId);
+      if (!s) return void res.status(404).json(sessionNotFound);
+      const row = await cardMarksRow(req.params.id, userId);
+      if (!row) return void res.status(404).json(sessionNotFound);
+      const merged = mergeCardMarks(parseStoredCardMarks(row.card_marks), incoming, now);
+      await query(`UPDATE chat_sessions SET card_marks = ? WHERE id = ? AND user_id = ?`, [JSON.stringify(merged), req.params.id, userId]);
+      res.json({ marks: merged });
+    });
+  } catch (e: any) {
+    if (res.headersSent) return;
+    if (e instanceof CardMarksFullError) return void res.status(413).json({ detail: e.message, error: 'card_marks_full' });
+    res.status(500).json({ detail: e?.message || 'mark cards failed' });
   }
 });
 

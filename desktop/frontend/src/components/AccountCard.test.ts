@@ -10,7 +10,10 @@ const engine = vi.hoisted(() => ({
   presenter: undefined as (() => unknown) | undefined,
   presented: [] as any[],
 }))
-vi.mock('@lcl/engine', () => ({
+// 其余照真的(账号面板的 Unit 段要 Space store、switchSpace 这些;只换掉和宿主形态有关的几个)
+vi.mock('@lcl/engine', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@lcl/engine')>()),
+  UI_MODE: 'desktop',
   OverlayAt: ({ children, className }: any) => React.createElement('div', { className }, children),
   nativeSheetPresenter: () => engine.presenter,
   runNativeSheetMenu: async (menu: any) => { if (!engine.presenter) return false; engine.presented.push(menu); return true },
@@ -227,6 +230,45 @@ it('expands the AI quota row into today, this week, a reset card, upgrade and th
   expect(openSettings).toHaveBeenLastCalledWith('forsion/fx:forsion-extend:account')
 })
 
+// 11-20 用户定:不限的那档不写「不限」,积分跟在额度里
+it('leaves out unlimited periods and shows the points balance in the quota rows', async () => {
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { ...QUOTA, dailyLimit: -1, dailyRemaining: -1, pointsBalance: 1280 } }) as any
+  await mount()
+  await click('Alice')
+  await tick()
+  expect(document.body.textContent).toContain('本周 72%')
+  expect(document.body.textContent).not.toContain('今日')
+  expect(document.body.textContent).not.toContain('不限')
+  await click('AI 额度')
+  const detail = document.querySelector('[data-testid="account-quota-detail"]')!
+  expect(detail.querySelector('[data-row="daily"]')).toBeNull()
+  expect(detail.querySelector('[data-row="weekly"]')!.textContent).toContain('72%')
+  expect(detail.querySelector('[data-row="points"]')!.textContent).toContain('1,280') // 没有背包页:积分补在额度里
+})
+
+it('does not repeat the points in the quota rows when the backpack row already shows them, and keeps a negative balance', async () => {
+  rewardsBridge(-23)
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { ...QUOTA, dailyLimit: -1, weeklyLimit: -1, pointsBalance: 0 } }) as any
+  await mount()
+  await click('Alice')
+  await tick()
+  const row = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('AI 额度'))!
+  expect(row.textContent).toContain('-23 积分') // 背包读到的优先,和背包那行同一个数
+  await click('AI 额度')
+  expect(document.querySelector('[data-testid="account-quota-detail"] [data-row="points"]')).toBeNull()
+  expect(document.querySelector('[data-testid="account-points"]')!.textContent).toContain('-23')
+})
+
+it('falls back to the points balance when every period is unlimited', async () => {
+  window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: { ...QUOTA, dailyLimit: -1, weeklyLimit: -1, pointsBalance: 1280 } }) as any
+  await mount()
+  await click('Alice')
+  await tick()
+  const row = [...document.querySelectorAll('button')].find((b) => b.textContent?.includes('AI 额度'))!
+  expect(row.textContent).toContain('1,280 积分')
+  expect(row.textContent).not.toContain('不限')
+})
+
 it('uses a reset card only on the second click and plays the ceremony', async () => {
   window.tangu!.accountQuota = vi.fn().mockResolvedValue({ status: 200, json: QUOTA }) as any
   window.tangu!.accountUseResetCard = vi.fn().mockResolvedValue({
@@ -243,7 +285,7 @@ it('uses a reset card only on the second click and plays the ceremony', async ()
   expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
   await click('再点一次确认使用')
   await tick()
-  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledWith('both')
+  expect(window.tangu!.accountUseResetCard).toHaveBeenCalledWith('both', 'avatar-menu') // 末位 entry(遥测 v3)
   expect(document.querySelector('.account-pop')).toBeNull() // 用完关菜单
   const dialog = document.querySelector('.reset-ceremony[role="dialog"]')!
   expect(dialog.textContent).toContain('额度已焕新')
@@ -368,6 +410,76 @@ it('still goes straight to sign-in when signed out on a host without those rows'
   expect(document.querySelector('.account-pop')).toBeNull()
 })
 
+// 本机多 Unit:新建的文件夹 Unit 没登录、可能也没有 Extend —— 点头像照样开面板(Unit 段在上、登录是一行),才回得到这台电脑。
+// 负对照:activateOn 去掉 `|| unitPanelForcesMenu()` → 这条红(直接去登录)。
+it('local Units: signed out without Extend, the avatar opens the panel with the Unit section instead of signing in', async () => {
+  const { resetLocalUnitsForTest } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  delete window.tangu!.authAccounts
+  vi.mocked(window.tangu!.authStatus!).mockResolvedValue(signedOut as any)
+  window.tangu!.localUnits = {
+    list: vi.fn().mockResolvedValue({ self: { kind: 'default' }, units: [], registry: 'ok', defaultParent: '/u/Forsion Units', defaultParentDisplay: '~/Forsion Units' }),
+    onChanged: vi.fn(() => () => {}),
+  } as any
+  await mount()
+  await act(async () => { host.querySelector<HTMLElement>('.account-card')!.click() })
+  await tick()
+  expect(window.tangu!.forsionLogin).not.toHaveBeenCalled()
+  expect(document.querySelector('[data-testid="account-units"]')).toBeTruthy()
+  expect(document.querySelector('[data-local-add]')).toBeTruthy()
+  expect(document.querySelector('.account-pop')!.textContent).toContain('登录') // 登录还是面板里的一行
+  expect(document.querySelector('[data-local-badge]')).toBeNull() // 默认那台:头像不带角标
+})
+
+const NO_EXTEND = ['authStatus', 'authAccounts', 'forsionLogin', 'forsionLogout', 'forsionSwitchAccount', 'accountQuota'] as const
+const localOnly = () => ({
+  list: vi.fn().mockResolvedValue({ self: { kind: 'folder', id: 'lab', name: 'Lab', icon: '', path: '/u/Lab', displayPath: '~/Lab' }, units: [], registry: 'ok', defaultParent: '/u/Forsion Units', defaultParentDisplay: '~/Forsion Units' }),
+  onChanged: vi.fn(() => () => {}),
+})
+
+it('local Units: the avatar card is registered without Extend when this computer has local Units (main window only, never for a delegated admin)', async () => {
+  const { accountCardWanted } = await import('./AccountCard')
+  for (const k of NO_EXTEND) delete (window.tangu as any)[k]
+  expect(accountCardWanted(false)).toBe(false) // 没 Extend、也没本机多 Unit:没什么可放
+  window.tangu!.localUnits = localOnly() as any
+  expect(accountCardWanted(false)).toBe(true)
+  expect(accountCardWanted(true)).toBe(false)
+  history.replaceState(null, '', '?window=floating')
+  try { expect(accountCardWanted(false)).toBe(false) } finally { history.replaceState(null, '', location.pathname) }
+})
+
+it('local Units: with no Extend at all the card says "Not signed in" and has no sign-in row that cannot work', async () => {
+  const { resetLocalUnitsForTest } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  for (const k of NO_EXTEND) delete (window.tangu as any)[k]
+  window.tangu!.localUnits = localOnly() as any
+  await mount()
+  const card = host.querySelector<HTMLElement>('.account-card')!
+  expect(card.querySelector('.account-name')!.textContent).toBe('未登录')
+  expect(card.getAttribute('title')).toBe('未登录')
+  expect(card.textContent).not.toContain('点击登录')
+  await act(async () => { card.click() })
+  await tick()
+  const pop = document.querySelector('.account-pop')!
+  expect(pop.querySelector('.ap-name')!.textContent).toBe('未登录')
+  expect(pop.textContent).not.toContain('登录 Forsion')
+  expect(pop.querySelector('[data-local-add]')).toBeTruthy()
+  expect(pop.querySelector('[data-testid="account-units"]')).toBeTruthy()
+})
+
+it('local Units: inside a folder Unit the avatar carries that Unit\'s icon in its corner', async () => {
+  const { resetLocalUnitsForTest } = await import('./localUnits')
+  resetLocalUnitsForTest()
+  window.tangu!.localUnits = {
+    list: vi.fn().mockResolvedValue({ self: { kind: 'folder', id: 'lab', name: 'Lab', icon: '🧪', path: '/u/Lab', displayPath: '~/Lab' }, units: [], registry: 'ok', defaultParent: '/u/Forsion Units', defaultParentDisplay: '~/Forsion Units' }),
+    onChanged: vi.fn(() => () => {}),
+  } as any
+  await mount()
+  await tick()
+  const badge = host.querySelector('.account-card [data-local-badge] .unitfr-badge')
+  expect(badge?.textContent).toBe('🧪')
+})
+
 it('native sheet: the host rows are one section between the account rows and the switcher / sign out', async () => {
   engine.presenter = () => undefined
   engine.rows = hostRows()
@@ -389,4 +501,29 @@ it('desktop / web: no host rows, the popover is exactly the account menu', async
   await click('Alice')
   await tick()
   expect(document.querySelector('.account-pop')!.textContent).not.toContain('Forsion Unit 切换')
+})
+
+it('web entry: the account menu has no Unit section (only real desktop main windows get it)', async () => {
+  window.tangu!.unitPublicEntry = true // 网页主入口:没有 unitsList / unitHostStatus
+  await mount()
+  await click('Alice')
+  await tick()
+  expect(document.querySelector('.account-pop')).toBeTruthy()
+  expect(document.querySelector('[data-testid="account-units"]')).toBeNull()
+  expect(document.querySelector('.account-pop--units')).toBeNull()
+  expect(document.body.textContent).not.toContain('管理 Unit')
+})
+
+// 设备页的框(UnitSwitcher 整窗形态)往对面页面注样式,靠这两个类把远端自己的账号卡藏起来(REMOTE_ACCOUNT_SELECTORS)。
+// AccountCard 改类名要同步那边,否则切到另一台时左下角会叠出两个头像。
+it('renders the two account-card classes the device frame hides on the remote page', async () => {
+  const { REMOTE_ACCOUNT_SELECTORS } = await import('./UnitSwitcher')
+  const classes = REMOTE_ACCOUNT_SELECTORS.map((sel) => sel.replace(/^\.rb\s+\./, ''))
+  expect(classes).toEqual(['ribbon-account', 'account-card'])
+  await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(AccountCard, { onToast, compact: true }) })))
+  await tick()
+  expect(host.querySelector('.ribbon-account')).toBeTruthy()
+  await act(async () => root.render(React.createElement(LocaleProvider, { children: React.createElement(AccountCard, { onToast }) })))
+  await tick()
+  expect(host.querySelector('.account-card')).toBeTruthy()
 })
