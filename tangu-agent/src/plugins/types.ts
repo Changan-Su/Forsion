@@ -83,6 +83,8 @@ export interface PluginCommand {
  * 插件用 `ctx.sdk.*` 调到的全是核心**同一份**模块实例（同一 `als`/`_deps`/registry）。
  */
 export interface TanguSdk {
+  /** Apply the engine browser navigation policy to an explicit HTTP(S) destination. */
+  validateBrowserUrl?(raw: string): Promise<string>;
   automation: ReturnType<typeof import('./automation.js').createPluginAutomation>;
   workspaces: ReturnType<typeof import('./workspaces.js').createPluginWorkspaces>;
   runs: ReturnType<typeof import('./runs.js').createPluginRuns>;
@@ -171,15 +173,24 @@ export interface TanguPluginContext {
   registerChannel(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段。老引擎没有这个键,且会静默忽略 multiPeer —— 依赖它的插件要先判,不然 peer 全被拒。 */
   channelCapabilities: { multiPeer: true; agentPin: true; sendApproval: true };
+  /** 本引擎的工具声明认哪些档。approvalEdit = 认 capabilities.approval:'edit'(2026-11-26 起);老引擎没有这个键,
+   *  会把 'edit' 当缺省(从不问)—— 想在老引擎上也守住「询问我批准」的插件先判它,不认就声明 'command'。 */
+  toolCapabilities: { approvalEdit: true };
   /** 运行时构建块（按引用，见 `TanguSdk`）。 */
   sdk: TanguSdk;
   /** 带插件 id 前缀的日志。 */
   log(msg: string): void;
   /** 路径信息。 */
-  paths: { pluginDir: string; dataDir: string };
+  /**
+   * dataDir = `<TANGU_HOME>/plugin-data/<本引擎插件 id>`。bundleDataDir(2026-11-26+,只有装在 Forsion 插件包里的引擎插件有)=
+   * 这个包的界面那半的插件数据文件夹 `<TANGU_HOME>/plugin-data/<包的生效插件 id>` —— 和桌面 `ctx.storage` 是同一个目录
+   * (生效 id:商店安装 = `market-<uuid>` 目录名,其余 = 包 manifest id)。包里引擎那半要和界面那半共用文件就用它;
+   * 引擎插件 id 与包 id 相同时两者相等。
+   */
+  paths: { pluginDir: string; dataDir: string; bundleDataDir?: string };
   /**
    * 以用户的 Forsion 账号请求云端。**只有官方插件有**(捆绑包 SIGNATURE 用引擎钉的公钥验过,见 ./official.ts),
-   * 其余插件恒为 undefined。路径白名单:`GET /api/market/mine`、`POST /api/market/mine/<id>/update`(可带 `?dryRun=1`),
+   * 其余插件恒为 undefined。健康插件只放行 `POST /api/wellness/agent/summary`。Extend 白名单:`GET /api/market/mine`、`POST /api/market/mine/<id>/update`(可带 `?dryRun=1`),
    * 别的一律 `{ status: 403, error: 'path_not_allowed' }`、不发;没有云端接缝(内嵌引擎 / 没配云端)= `{ status: 0, error: 'no_cloud' }`。
    * 令牌由宿主带,插件拿不到;永不抛。
    */

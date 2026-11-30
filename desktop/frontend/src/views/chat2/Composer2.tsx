@@ -37,6 +37,7 @@ import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { thinkingLabel } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
 import { useUploads } from '../../services/uploads'
+import { imageMimeForFile } from '../../services/fileKinds'
 import { addDraftFile, isInWorkspace, previewOf, release, removeDraftFile, uploadIdOf } from './composerUploads'
 import { commandsFor } from '../../commandCatalog'
 import { getCustomCommands, expandCustomCommand, getModelQuota, listAllMessages, type CustomCommandInfo } from '../../services/backendService'
@@ -51,8 +52,10 @@ import { RefChipView } from './RefChipView'
 import { catOf, moveRefCat, pickerMatches, refCats, type RefCand, type RefCat } from './refPicker'
 import { expandRuns, findRuns, freeRunName, inlineRun, plainRuns, runTouching, trimDraftEnd } from './inlineRefs'
 import { InlineRefMirror } from './InlineRefMirror'
+import { isCaretOnEdgeLine } from './textareaLayout'
 import { findTokens, tokenTouching } from './composerTokens'
 import { APPREF_EVENT, APPREF_TARGET_ATTR, ensureAppRefCommand, type AppRefDelivery } from './appRefCommand'
+import { MENTION_AGENT_EVENT, MENTION_TARGET_ATTR } from './mentionAgent'
 import { appRefToken, type AppRef, type AppRefList } from '../../../../shared/appRefs'
 import { AppRefIcon } from '../../components/appRefs'
 import { useCapsuleSlide } from '../../components/capsuleTabs'
@@ -60,6 +63,7 @@ import { PASTE_TILE_MIN, composePastes, composeQuotes, noteOf } from './quotes'
 import { ElementTile, PasteTile, QuotePreview, QuoteTile } from './QuoteTile'
 import { ELEMENT_EVENT, ELEMENT_TARGET_ATTR, composeElements, elementImages, formatElementBlock, markComposerUsed, type ElementPick } from './elementPick'
 import { NEW_CHAT_DRAFT, clearDraft, moveDraft, setDraftField, useComposerDrafts, useDraftField } from './composerDrafts'
+import { pinWithScope, prunePinsForScope } from './useScopedSkills'
 import { dropSend, fadeOutDraft, noteSend } from './sendFlight'
 import { announceSend } from './freshLayout'
 import { ContextUsagePop } from './ContextUsagePop'
@@ -109,6 +113,9 @@ registerMessages({
   'input.approvalSection.team': { zh: '团队审批档 · 改动对全队生效', en: 'Approval mode for the whole team' },
   // 团队模式下没有计划模式(成员不吃它,10-05 用户定):那一项置灰,原因直接写在项上 —— 触屏没有悬停说明。
   'input.planModeTeamOff': { zh: '团队模式下不可用', en: 'Not available in team mode' },
+  'input.childSection': { zh: '子会话', en: 'Child sessions' },
+  'input.noChildSessions': { zh: '不开子会话', en: 'No child sessions' },
+  'input.noChildSessionsHint': { zh: '开着时这个对话里的 Agent 不能开子会话或派子代理，只在这里串行做', en: 'When on, the Agent in this chat can’t start child sessions or sub-agents; it works here, one step at a time' },
   // /export 导出的 markdown 里,用户那一侧消息的小标题(助手侧固定是品牌名 Tangu,不翻译)。
   'composer2.exportRoleUser': { zh: '我', en: 'Me' },
   // 「跳过了哪些文件」提示里的列表分隔符 —— 中文用顿号,英文用逗号+空格。
@@ -246,8 +253,8 @@ export const fileChip = (path: string): RefChip => ({
 
 /** 拖进来的 OS 文件分两路:放得进附件的图片(与粘贴一致)+ 其余。图片若只给路径芯片,模型只拿到一串路径,
  *  edit_image 只认附件 → 改图 / 合成必失败(2026-10-19 反馈:把脸合成到裙子上连失败 5 次)。 */
-export const splitDroppedFiles = <F extends { type: string; size: number }>(files: F[]): { images: F[]; rest: F[] } => {
-  const images = files.filter((f) => f.type.startsWith('image/') && f.size <= MAX_ATTACH_BYTES)
+export const splitDroppedFiles = <F extends { type: string; size: number; name?: string }>(files: F[]): { images: F[]; rest: F[] } => {
+  const images = files.filter((f) => imageMimeForFile(f) && f.size <= MAX_ATTACH_BYTES)
   return { images, rest: files.filter((f) => !images.includes(f)) }
 }
 
@@ -398,6 +405,9 @@ export const Composer2: React.FC<{
   onVerifyCommandChange?: (cmd: string) => void
   planMode?: boolean
   onPlanModeChange?: (on: boolean) => void
+  /** 不开子会话(会话设置,缺省允许):开着时引擎从工具表里拿掉 start_session 和 delegate。会话进行中也能改。 */
+  noChildSessions?: boolean
+  onNoChildSessionsChange?: (on: boolean) => void
   /** 工作预设(会话事实):'chat' 轻聊天 / 缺省 work。onPresetChange 仅供空态 /chat、/work 命令;可见切换在侧栏胶囊。 */
   preset?: AgentConfig['preset']
   onPresetChange?: (p: 'chat' | 'work') => void
@@ -416,6 +426,10 @@ export const Composer2: React.FC<{
   onNormalWork?: () => void
   onGroupChange?: (patch: Pick<AgentConfig, 'groupChat' | 'groupAgents' | 'groupTempAgents'>) => void
   skills?: SkillInfo[] | null
+  /** 敲出 `/` 时调一下:调用方借机重拉技能清单(项目技能是磁盘上的,刚新建的要能出现)。 */
+  onSkillsWanted?: () => void
+  /** 当前项目作用域(useScopedSkills.skillPinScope):项目技能的芯片钉在它上面,变了就清掉。undefined = 还不知道,不动芯片。 */
+  skillScope?: string | null
   agents?: NormalAgentDef[]
   /** 对话中切换 Agent(拍板 ⑪:入口 = 模式菜单「普通模式 ›」的二级面板,见 NormalModeItem)。给了才渲染;团队模式 / 引擎会话 / chat 预设不渲染。 */
   onAgentSwitch?: (slug: string) => void
@@ -465,6 +479,10 @@ export const Composer2: React.FC<{
   /** 聊天开在侧栏(left/right)时为 true:自动把**主区当前打开的那篇笔记**作为默认引用挂上
    *  「已选择」条(用户可 ×,换一篇即复活)。聊天自己就是主区时无「另一个主区文件」可言,恒 false。 */
   autoRefFromMain?: boolean
+  /** Human Desk 在看的那样东西(11-23 第三轮):挂成「已选择」里的第一枚引用,× 它 = onLiveRefRemove(停止在看)。
+   *  与 autoRefFromMain 同一套芯片和 token,只是来源换成右边那块 Human Desk。 */
+  liveRef?: RefChip | null
+  onLiveRefRemove?: () => void
   /** 侧边拼接面板里:贴着的那扇 App 窗口。挂成默认引用(用户可 ×),优先于主区笔记。 */
   appRef?: { app: string; bundleId?: string; pid: number; windowId: number; title: string } | null
   /** 本会话已发送的用户消息(旧→新);输入框空/首行按 ↑↓ 召回,类 shell / codex / claude code。 */
@@ -491,13 +509,13 @@ export const Composer2: React.FC<{
   defaultModelIds, onDefaultModelChange, onContextWindowChange,
   maxIterations, onMaxIterationsChange,
   verifyCommand, onVerifyCommandChange,
-  preset, onPresetChange, planMode, onPlanModeChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills,
+  preset, onPresetChange, planMode, onPlanModeChange, noChildSessions, onNoChildSessionsChange, voiceMode, onVoiceModeChange, liveOwner, liveSessionKey, prepareLiveSession, skills, onSkillsWanted, skillScope,
   groupChat, groupAgents, groupTempAgents, onGroupChange, onAddAgent, onNormalWork,
   agents, onAgentSwitch, currentAgentSlug, recipientChip, mentionProjects, onNewSession, onBranch, onOpenSettings,
   onExecConfigChange, onSend, onStop,
   quotes = NO_QUOTES, quoteNotes, onRemoveQuote, onClearQuote, onBtw, onQuoteNote,
   contextWindow, ctxTokens, sessionTokens, runCost, costLimit, ctxInfo, onCompact,
-  seedText, onSeedConsumed, seedShare, takeSeedShare, appendRefs, onAppendRefsConsumed, autoRefFromMain, appRef, sentHistory,
+  seedText, onSeedConsumed, seedShare, takeSeedShare, appendRefs, onAppendRefsConsumed, autoRefFromMain, liveRef, onLiveRefRemove, appRef, sentHistory,
   pendingSteer, onCancelSteer, onWithdrawSteer, onSteerNow, steerInline = false, withdrawSteerRequest, onWithdrawSteerRequestDone,
 }) => {
   const { t, locale } = useI18n()
@@ -850,7 +868,7 @@ export const Composer2: React.FC<{
   }
   // 视口兜底:这些菜单是 absolute-in-relative + 固定宽度,窄屏时仍可能被边缘夹住。
   // mode 的外层会先占住 224px 最终宽度,避免胶囊展开时 right:0 锚点横移。见 menuAnchor.useEdgeNudge。
-  const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view' })
+  const modeFix = useEdgeNudge(openMenu === 'mode' && !layout.compact, { boundary: '.t2-chat-view', subPanels: true })
   // 上下文占比的详情浮层:同款 absolute + 固定宽,窄屏也会捅出边缘。
   // 右边缘贴输入卡右边缘,不越出输入卡(走查 5.13):边界 = 输入卡、边距 0。
   const ctxPopFix = useEdgeNudge(openMenu === 'ctx' && !layout.compact, { boundary: '.t2c-card', margin: 0 })
@@ -1162,7 +1180,7 @@ export const Composer2: React.FC<{
         items.push({
           cmd: `/skill:${s.id}`,
           desc: t('input.slash.skillUse', { name: s.name }),
-          run: () => { setPinnedSkills((prev) => (prev.some((p) => p.id === s.id) ? prev : [...prev, s])); close() },
+          run: () => { setPinnedSkills((prev) => (prev.some((p) => p.id === s.id) ? prev : [...prev, pinWithScope(s, skillScope)])); close() },
         })
       }
     }
@@ -1206,6 +1224,10 @@ export const Composer2: React.FC<{
   // 只有真弹出来的菜单才压住 @ / [[ ——「有个斜杠词」还不够:敲 `/Users/me/[[` 时命令词一直在,
   // 但一条都匹配不上,此时该让文件引用菜单出来。
   const slashOpen = !voiceActive && !!slash && slashMatches.length > 0
+  // 换了项目(含切到不选项目):旧项目独有的技能芯片清掉;全局技能的芯片不动(只看芯片记的作用域,不看清单)
+  useEffect(() => { setPinnedSkills((prev) => prunePinsForScope(prev, skillScope)) }, [skillScope]) // eslint-disable-line react-hooks/exhaustive-deps
+  const slashTyped = !!slash
+  useEffect(() => { if (slashTyped) onSkillsWanted?.() }, [slashTyped]) // eslint-disable-line react-hooks/exhaustive-deps
   // 换了个命令词(或改了过滤词)→ 高亮回第一条,与 @ 提及同规矩;光标挪到别处的 `/` 上也不会带着旧下标。
   useEffect(() => { setSlashIndex(0) }, [slash?.start, slash?.token])
 
@@ -1233,11 +1255,12 @@ export const Composer2: React.FC<{
   const mentionActive = !voiceActive && !!mention && mentionMatches.length > 0
   useEffect(() => { setMentionIndex(0) }, [mention?.start, mention?.query])
 
-  const pickMention = (a: NormalAgentDef) => {
-    if (!mention) return
-    const before = draft.slice(0, mention.start)
+  /** 把 [start, end) 换成 `@名字 `,并记下这次 @ 的语义(项目 / 群聊定向 / 派遣)。输入框自己的 @ 选人和资料卡的「@ 它」共用。 */
+  const applyMention = (a: NormalAgentDef, start: number, end: number) => {
+    const head = draft.slice(0, start)
+    const before = head && !/\s$/.test(head) ? `${head} ` : head // 从外面插:前面贴着字就先空一格
     const insert = `@${agentName(a)} `
-    const next = before + insert + draft.slice(cursorPos)
+    const next = before + insert + draft.slice(end)
     setDraft(next)
     if (projectMode) setMentionedProjects((prev) => (prev.some((p) => p.path === a.slug) ? prev : [...prev, { name: agentName(a), path: a.slug }]))
     else if (inGroup) setMentionedSlug(a.slug)
@@ -1248,6 +1271,23 @@ export const Composer2: React.FC<{
       if (ta) { ta.focus(); ta.selectionStart = ta.selectionEnd = caret; setCursorPos(caret) }
       autoGrow()
     })
+  }
+  const pickMention = (a: NormalAgentDef) => {
+    if (!mention) return
+    applyMention(a, mention.start, cursorPos)
+  }
+  // 资料卡的「@ 它」(mentionAgent.ts):只认这张卡的 @ 候选里有的 Agent;私聊里 @ 的是项目,不接
+  const mentionFromCard = useRef<(slug: string) => boolean>(() => false)
+  mentionFromCard.current = (slug) => {
+    if (projectMode || disabled || voiceActive) return false
+    const a = mentionPool.find((x) => x.slug === slug)
+    if (!a) return false
+    if (histPos) setHistPos(0) // 算一次真编辑:退出历史召回,免得 ↓ 回原草稿后 @ 的路由状态还挂着
+    // 正在打 @xx(补全开着)就替换那一段,别留下「@Al @Bob」;否则插在光标处
+    const at = Math.min(cursorPos, draft.length)
+    if (mention) applyMention(a, mention.start, at)
+    else applyMention(a, at, at)
+    return true
   }
 
   // ── [[ 引用:工作区文件(插入相对路径,与拖放/粘贴同契约)+ Amadeus 笔记(插入 [[绝对路径|名字]],
@@ -1380,7 +1420,13 @@ export const Composer2: React.FC<{
     if (refChips.some((c) => c.token === chip.token)) return null // 用户已显式引过同一个 → 不重复挂
     return chip
   }, [appRef, localFs, autoRefFromMain, mainRefKey, mainNote, vaultRoot, autoRefOff, refChips])
-  const rawRefChips = useMemo(() => (autoChip ? [autoChip, ...refChips] : refChips), [autoChip, refChips])
+  // Human Desk 的那枚排最前;与主区自动那枚 / 显式加的是同一个(token 相同)就只留一枚
+  // 同主区自动那枚:只在本机 host 会话挂(别的电脑 / 云端的会话读不到本机路径)
+  const liveChip = useMemo<RefChip | null>(() => (liveRef && localFs ? liveRef : null), [liveRef, localFs])
+  const rawRefChips = useMemo(() => {
+    const auto = autoChip && autoChip.token !== liveChip?.token ? autoChip : null
+    return [...(liveChip ? [liveChip] : []), ...(auto ? [auto] : []), ...refChips]
+  }, [autoChip, liveChip, refChips])
   const runChips = useMemo(() => runChipOwners(refChips), [refChips])
   const inlineRuns = useMemo(() => findRuns(draft, (run) => runChips.has(run)), [draft, runChips])
   // 认得出的斜杠命令 / 选过的 @ 提及:输入框里画成一枚(InlineRefMirror),退格整枚删(见 ./composerTokens)
@@ -1393,8 +1439,10 @@ export const Composer2: React.FC<{
   /** 「已选择」里显示、发送时算数的引用:从 `[[` 选进来的那些,句子里的那段删光了就不算(撤销 / 粘贴回来又算上)。 */
   const allRefChips = useMemo(() => {
     const inText = new Set(inlineRuns.map((r) => runChips.get(r.name)!.token))
-    return rawRefChips.filter((c) => !c.inline || inText.has(c.token))
-  }, [rawRefChips, inlineRuns, runChips])
+    const eff = rawRefChips.filter((c) => !c.inline || inText.has(c.token))
+    // 你自己也引了同一篇(且还算数)→ 只留你那枚;句子里那段删掉了就不算,Human Desk 那枚照旧挂
+    return liveChip && eff.some((c) => c !== liveChip && c.token === liveChip.token) ? eff.filter((c) => c !== liveChip) : eff
+  }, [rawRefChips, inlineRuns, runChips, liveChip])
   /** 把草稿的 [start, end) 换成 piece,光标落在它后面。直接改文本框再把值交给 React(值相同它就不再动 DOM),
    *  光标当场就位;等下一帧再摆光标的话,这一帧里敲的字会落到错的位置(台架连打时把 `[[` 拆散过)。 */
   const spliceDraft = (start: number, end: number, piece: string): void => {
@@ -1644,7 +1692,7 @@ export const Composer2: React.FC<{
     const next: File[] = []
     const skipped: string[] = []
     for (const f of Array.from(files)) {
-      if (!f.type.startsWith('image/')) { skipped.push(t('input.skip.notImage', { name: f.name })); continue }
+      if (!imageMimeForFile(f)) { skipped.push(t('input.skip.notImage', { name: f.name })); continue }
       if (f.size > MAX_ATTACH_BYTES) { skipped.push(t('input.skip.tooBig', { name: f.name, mb: String(Math.round(MAX_ATTACH_BYTES / 1024 / 1024)) })); continue }
       next.push(f)
     }
@@ -1694,8 +1742,8 @@ export const Composer2: React.FC<{
   /** Web / 云端回退：一个系统文件选择动作里，图片仍进 vision 附件，其余文件仍进工作区附件。 */
   const pickMixedFiles = async (files: FileList | null): Promise<void> => {
     if (!files?.length) return
-    const images = Array.from(files).filter((f) => f.type.startsWith('image/'))
-    const others = Array.from(files).filter((f) => !f.type.startsWith('image/'))
+    const images = Array.from(files).filter((f) => imageMimeForFile(f))
+    const others = Array.from(files).filter((f) => !imageMimeForFile(f))
     if (images.length) {
       const dt = new DataTransfer()
       images.forEach((f) => dt.items.add(f))
@@ -1734,8 +1782,9 @@ export const Composer2: React.FC<{
       try {
         const file = await window.tangu?.readHostFile?.(item.path)
         if (!file || file.tooLarge) { nextRefs.push(fileChip(item.path)); continue }
-        const attachment = { name: chipBaseName(item.path), mimeType: file.mimeType, data: file.content, size: file.size }
-        if (file.mimeType.startsWith('image/') && file.size <= MAX_ATTACH_BYTES) nextImages.push(attachment)
+        const mimeType = imageMimeForFile({ name: item.path, type: file.mimeType }) || file.mimeType
+        const attachment = { name: chipBaseName(item.path), mimeType, data: file.content, size: file.size }
+        if (mimeType.startsWith('image/') && file.size <= MAX_ATTACH_BYTES) nextImages.push(attachment)
         else if (file.size <= MAX_WS_BYTES) nextFiles.push(attachment)
         else nextRefs.push(fileChip(item.path))
       } catch {
@@ -1748,6 +1797,15 @@ export const Composer2: React.FC<{
     if (dup.length) setHint(t('input.skip.simple', { items: dup.join(t('composer2.listSep')) }))
     if (nextRefs.length) addRefChips(nextRefs)
   }
+
+  useEffect(() => {
+    const card = cardRef.current
+    if (!card) return
+    card.setAttribute(MENTION_TARGET_ATTR, '')
+    const onMention = (e: Event): void => { if (mentionFromCard.current((e as CustomEvent<{ slug: string }>).detail?.slug || '')) e.preventDefault() }
+    card.addEventListener(MENTION_AGENT_EVENT, onMention)
+    return () => { card.removeEventListener(MENTION_AGENT_EVENT, onMention); card.removeAttribute(MENTION_TARGET_ATTR) }
+  }, [])
 
   // 「引用刚才在用的窗口」(默认左右 ⌘ / Ctrl 同按,可改,见 appRefCommand.ts):命令找到可见的那张输入卡,把引用送到这里挂进「已选择」,截图随后当图片附件。
   useEffect(() => {
@@ -1870,6 +1928,18 @@ export const Composer2: React.FC<{
       run: () => { onPlanModeChange(!planMode); closeModeMenu() },
     }],
   } : null
+  // 「不开子会话」和计划模式放在一起(插件开发优化方案 11-23 第四节 A):开着时引擎从工具表拿掉 start_session / delegate。
+  // 团队模式下成员本来就开不了子会话,这一项置灰。Web 菜单与原生半屏同一份。
+  const childSection: SheetMenuSection | null = onNoChildSessionsChange && !isChat && !isEngine ? {
+    title: t('input.childSection'),
+    items: [{
+      id: 'no-child-sessions', icon: <Split size={14} />,
+      label: groupChat ? `${t('input.noChildSessions')} · ${t('input.planModeTeamOff')}` : t('input.noChildSessions'),
+      detail: t('input.noChildSessionsHint'),
+      checked: !!noChildSessions && !groupChat, disabled: !!groupChat,
+      run: () => { onNoChildSessionsChange(!noChildSessions); closeModeMenu() },
+    }],
+  } : null
   const groupSection: SheetMenuSection | null = onGroupChange && !isEngine && !isChat ? {
     title: t('group.menu.section'),
     items: [{ id: 'group-chat', label: groupActive ? t('group.menu.configured', { n: groupAgents!.length }) : t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }],
@@ -1891,6 +1961,7 @@ export const Composer2: React.FC<{
       sections: [
         { items: normal ? [normal.normal, ...(normal.agentSwitch ? [normal.agentSwitch] : [])] : [] },
         ...(planSection ? [planSection] : []),
+        ...(childSection ? [childSection] : []),
         ...(groupSection ? [groupSection] : []),
         ...(isHost ? [{ title: t(teamApproval ? 'input.approvalSection.team' : 'input.approvalSection'), items: [...approvalItems, ...(editRulesItem ? [editRulesItem] : [])] }] : []),
       ],
@@ -1988,14 +2059,17 @@ export const Composer2: React.FC<{
                 <RefChipView
                   key={c.token}
                   chip={c}
+                  live={c === liveChip}
                   removeTitle={t('input.remove')}
                   inlineTitle={t('input.ref.shiftInline')}
                   onInline={canInline(c) ? () => { const ta = taRef.current; insertInline(c, ta?.selectionStart ?? draft.length, ta?.selectionEnd ?? draft.length, true) } : undefined}
                   onRemove={() => {
                     // 句子里那几段还原成普通文字:话还在,只是不再是引用
                     if (c.run) { const run = c.run; setDraft((d) => plainRuns(d, run)) }
+                    // Human Desk 那枚:× = 停止在看(小眼睛跟着灭,不另记「这一篇先别挂」)
+                    if (c === liveChip) onLiveRefRemove?.()
                     // 自动那条不在 refChips 里,× 它 = 记下「这一篇先别挂」(换篇即复活)。
-                    if (autoChip && c.token === autoChip.token) setAutoRefOff(c.token)
+                    else if (autoChip && c.token === autoChip.token) setAutoRefOff(c.token)
                     else setRefChips((prev) => prev.filter((x) => x.token !== c.token))
                   }}
                 />
@@ -2160,23 +2234,24 @@ export const Composer2: React.FC<{
                 })
                 return
               }
-              // steer 撤回优先于历史召回:等待区有货且未进召回态,空/首行 ↑ 先取回最新一条插话
-              // (prepend 进草稿,类 pi 的 Alt+Up;再按 ↑ 继续取更早的,取完自然落回历史召回)。
-              if (e.key === 'ArrowUp' && pendingSteer?.length && onWithdrawSteer && histPos === 0
-                && e.currentTarget.selectionStart === e.currentTarget.selectionEnd
-                && draft.slice(0, e.currentTarget.selectionStart).indexOf('\n') === -1) {
-                e.preventDefault()
-                withdrawIntoDraft(pendingSteer[pendingSteer.length - 1].id)
-                return
-              }
-              // 历史召回:走到这里说明无浮层消费方向键(菜单激活时已 return)。空/首行 ↑ 取更旧、末行 ↓ 取更新。
-              if (e.key === 'ArrowUp' && e.currentTarget.selectionStart === e.currentTarget.selectionEnd
-                && draft.slice(0, e.currentTarget.selectionStart).indexOf('\n') === -1 && sentHistory?.length) {
-                e.preventDefault(); recallHistory(true); return
-              }
-              if (e.key === 'ArrowDown' && histPos > 0 && e.currentTarget.selectionStart === e.currentTarget.selectionEnd
-                && draft.slice(e.currentTarget.selectionStart).indexOf('\n') === -1) {
-                e.preventDefault(); recallHistory(false); return
+              // 补全菜单已先处理方向键。光标到视觉首 / 末行才允许撤回插话或切换历史。
+              if (!e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                if (e.key === 'ArrowUp') {
+                  // 等待中的插话优先取回，再往前才是已发送消息。
+                  const queued = histPos === 0 && onWithdrawSteer ? pendingSteer?.at(-1) : undefined
+                  const hasOlder = histPos < (sentHistory?.length ?? 0)
+                  if ((queued || hasOlder) && isCaretOnEdgeLine(e.currentTarget, 'first')) {
+                    e.preventDefault()
+                    if (queued) void withdrawIntoDraft(queued.id)
+                    else recallHistory(true)
+                    return
+                  }
+                }
+                if (e.key === 'ArrowDown' && histPos > 0 && isCaretOnEdgeLine(e.currentTarget, 'last')) {
+                  e.preventDefault()
+                  recallHistory(false)
+                  return
+                }
               }
               // 运行中 ⌘/Ctrl+Enter = 另起话题(11-08);没在跑时 ⌘Enter 照旧就是发送
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (running && (isMacPlatform() ? e.metaKey : e.ctrlKey)) sendNewTopic(); else send() }
@@ -2288,7 +2363,7 @@ export const Composer2: React.FC<{
             {showModeChip && !modeMerged && (
               <span ref={modeAnchorRef} className={`mode-pill-wrap t2c-capsule-peer${capsule.expanded('mode') ? ' is-open' : ''}${openMenu === 'mode' ? ' t2c-capsule-held' : ''}`} data-cmenu>
                 <button
-                  className={`t2c-pill mode-pill-btn${capsule.expanded('mode') ? ' is-open' : ''}${capsule.closing === 'mode' ? ' is-retracting' : ''}${planMode && !isChat ? ' active' : ''}`}
+                  className={`t2c-pill mode-pill-btn capsule-pill${capsule.pillClass('mode')}${planMode && !isChat ? ' active' : ''}`}
                   data-danger={dangerPill || undefined}
                   title={dangerPill ? t('input.approval.fullAutoDesc') : t('input.modeChipTitle')}
                   aria-expanded={capsule.expanded('mode')}
@@ -2306,11 +2381,11 @@ export const Composer2: React.FC<{
                   <ComposerMenuSurface portal={layout.compact} anchorRef={modeAnchorRef} innerRef={el => { modeFix.ref.current = el }} className="composer-menu composer-menu--mode t2c-pour" style={modeFix.style}>
                     {layout.compact && <ComposerMenuHeader title={t('input.modeSheetTitle')} onClose={() => { capsule.dismiss(); modeAnchorRef.current?.querySelector('button')?.focus() }} />}
                     {onNormalWork && !isChat && <NormalModeItem {...normalProps} inline={layout.compact} />}
-                    {[planSection, groupSection].map((sec) => sec && (
+                    {[planSection, childSection, groupSection].map((sec) => sec && (
                       <React.Fragment key={sec.items[0].id}>
                         <div className="menu-section">{sec.title}</div>
                         {sec.items.map((it) => (
-                          <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} disabled={it.disabled} onClick={it.run}>
+                          <button key={it.id} className={`menu-item${it.checked ? ' active' : ''}`} disabled={it.disabled} onClick={it.run} title={it.detail} data-menu-item={it.id}>
                             {it.icon}
                             <span className="grow">{it.label}</span>
                             {it.checked && <Check size={13} />}

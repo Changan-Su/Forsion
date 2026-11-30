@@ -44,9 +44,9 @@ Trying a plugin in the sandbox (2026-10-23+, desktop): when you ask the agent to
 
 Since 2026-11-03 the sandbox also works like this: only this plugin is loaded, and of the built-in plugins only those it lists in `requiresPlugins` (list Forsion Extend there if you depend on it). The ribbon shows only this plugin's Spaces and the window opens on its first Space; the window title reads "Forsion sandbox · plugin name". The agent can use the plugin the way a person does: read which buttons and fields are on screen, click, type, press keys, scroll and switch Spaces, looking at a screenshot and at the console lines and toasts after each step. When something needs a file, it prepares test files from the plugin folder first, so clicking **Choose file** does not open the system picker. The chat that started the sandbox also gets a sandbox card in the summary panel on the right: the thumbnail is the agent's latest screenshot (click it to open the sandbox window), with the number of views, the Space, console errors and the last step below it. When the sandbox stops the card turns grey; **Start again** brings it back.
 
-Since 2026-11-15 (with a desktop from the same release): when the agent reads the sandbox window it sees whether a toggle is pressed and whether a field or note is read-only (a note in reading mode, for example), and checks a toggle's state before clicking it; when a notification covers what it wants to click, the notifications are closed first; when a plugin command opens its own dialog and is still running, the agent doesn't run it again but reads the window and carries on in the dialog; and the agent can open this plugin's page in Settings → Plugins (a separate settings window in the sandbox) to fill in settings and press Save.
+Since 2026-11-15 (with a desktop from the same release): when the agent reads the sandbox window it sees whether a toggle is pressed and whether a field or note is read-only (a note in reading mode, for example), and checks a toggle's state before clicking it; when a notification covers what it wants to click, the notifications are closed first; when a plugin command opens its own dialog and is still running, the agent doesn't run it again but reads the window and carries on in the dialog; and the agent can open this plugin's page in Settings (a separate settings window in the sandbox: its page under Settings → Plugin settings when it has settings, otherwise its detail page under Settings → Plugins) to fill in settings and press Save.
 
-An engine plugin tool declares whether the user is asked first with `capabilities.approval`. Leave it out for read-only tools (never asked). `'command'` puts the tool in the same class as running a command: asked every time in "ask me to approve" mode, and no longer asked once the user picks "always allow" or turns on full access. `'always'` means the user confirms every single call on the approval card themselves: full access, "always allow" and the user's own allow rules cannot skip it, chat and cloud sessions show the card as well, and automations, Muse background runs and remote sessions are refused outright. Use `'always'` for actions that spend something the user owns or send something out on their behalf. Split reading and writing into two tool names and declare it only on the writing one. The card shows the arguments of that call, so keep one call to one action.
+An engine plugin tool declares whether the user is asked first with `capabilities.approval`. Leave it out for read-only tools (never asked). `'edit'` (2026-11-26+) puts the tool in the same class as editing a file: asked only in "Ask for approval" mode, and done directly in "Approve for me" and "Full access". Use it for write tools that only change the plugin's own data and take no path (saving a draft, exporting a picture); older engines don't know it and treat it as left out (never asked), so check `ctx.toolCapabilities?.approvalEdit` first and declare `'command'` when it is missing, or the tool writes without asking in "Ask for approval" on an older engine. `'command'` puts the tool in the same class as running a command: asked every time in "Ask for approval" and "Approve for me", and no longer asked once the user picks "always allow" or turns on full access. `'always'` means the user confirms every single call on the approval card themselves: full access, "always allow" and the user's own allow rules cannot skip it, chat and cloud sessions show the card as well, and automations, Muse background runs and remote sessions are refused outright. Use `'always'` for actions that spend something the user owns or send something out on their behalf. Split reading and writing into two tool names and declare it only on the writing one. The card shows the arguments of that call, so keep one call to one action.
 
 Three things are for official plugins only (2026-10-27+): `ctx.cloud` (calls Forsion with the user's Forsion account, limited to two endpoints: the Store's "my listings" and submitting an update), a tool's `capabilities.approvalPreview` (the plugin writes the text on its own approval card), and the tool surface of Chat sessions. Official means the plugin sits in a bundle signed by Forsion: the bundle's root `SIGNATURE` verifies against a public key built into the engine, and the plugin's manifest and entry file are covered by it. For third-party plugins `ctx.cloud` is `undefined`, `approvalPreview` is ignored (the card shows the call's arguments as before), and their tools stay out of Chat sessions.
 
@@ -89,6 +89,104 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 - Plugins written with React or Vue never get the host's components: mount host parts on a ref with `ctx.ui.mount(name, el, props)` (`menu`, `popover`, `dialog`, `segmented`, `select`, `emptyState`, `webCard`, `icon`, with typed props) rather than bundling copies of the host's menus, overlays, dialogs, icons or i18n.
 
 None of these exist on older hosts, so check with optional chaining.
+
+## Where host UI data comes from (2026-11-23)
+
+Before a plugin mounts a host surface or calls a host API, know four things about it. When Tangu writes a plugin it hands in a one-page plan first, and this table is the source for the plan's "host data it depends on" part (the skill carries the same table as `references/host-data-sources.md`). For every host surface or mount your plugin uses, it answers four questions: what it reads, what it does to the user's data or sessions, whether it exists in the plugin sandbox and the demo stage (and how to seed demo data there), and whether it needs the **local managed engine**. Checked against desktop source on 2026-11-23; paths are in the Genesis repo, `FE` = `desktop/frontend/src`, `PS` = `FE/amadeus/plugins/pluginStore.ts`.
+
+Source categories: **vault** (the user's open note library), **engine `human/`** (files in the Tangu engine's home, served by `/agent/human/*`), **plugin data** (`ctx.loadData` / `saveData`, and the plugin data folder `ctx.storage`), **host memory** (state inside the running app, gone on restart), **cloud** (the user's Forsion account).
+
+### The local managed engine gate
+
+The desktop runs the Tangu engine either itself ("managed", the default install) or connects to one started elsewhere ("external"). Some plugin APIs only work with the managed engine on this computer. There are two separate checks:
+
+- **The desktop's gate** `hostExecution()` (`FE/tanguProbe.ts:553`): `window.tangu.executionCapabilities.host ?? (desktopConfig.mode === 'managed')`. On the desktop only the mode decides; web and mobile hosts set `host` themselves (mobile: `false`). The methods below stay present on `ctx`; they are only **callable** when the gate passes.
+- **The engine's own authorization** of some routes (its `hostExec` and whether the request is remote). It applies whatever the desktop's mode, so an engine that is not local refuses even a correct call.
+
+| API | Gate | When refused |
+|---|---|---|
+| `ctx.tangu.request(...)` | desktop gate, then the engine's route check | **throws** `A local engine is required` (before waiting for the engine) or `Local engine is unavailable` after the wait (PS:3003, :3011); the engine itself answers 403 `Local plugin routes only` for a non-local or remote request (`tangu-agent/src/plugins/bootstrap.ts:217-229`) |
+| `ctx.tangu.connectChannel(...)` | desktop gate | returns `{ ok: false, error }` with the same two messages, never throws (PS:3023-3044) |
+| `ctx.app.hostPath(rel)` | desktop gate | returns `null` silently; also `null` with no open vault, a cloud vault, or an absolute / `..` path (`FE/amadeus/plugins/hostPaths.ts:2-9`) |
+| `ctx.storage.hostPath(path)` (2026-11-26+) | desktop gate | resolves `null` (also on mobile and after the plugin is turned off); an invalid path still rejects |
+| `ctx.tangu.startChat({ folder })` | via `hostPath` | the folder is **dropped silently** and the chat gets the normal workspace selection (work mode may still pick a default project) (PS:3131-3132) |
+| `ctx.tangu.mountChat(el, { folder })` | via `hostPath` | with no engine connected: `engine is not connected` first; with an engine but no host path: `folder is not available on this host: <folder>` in `ready.error`, and the mount shows a localized message; no session is made (`FE/views/pluginChat.tsx:48-53`) |
+| personal calendar `human://CALENDAR.db` | the engine (calendar I/O goes straight to the configured engine, not through the desktop gate) | a non-local real engine answers 404 `HUMAN_LOCAL_ONLY` → `myCalendar: 'absent'`; no engine reachable → `'unknown'` (`FE/amadeus/store/humanCalendarIo.ts:44-60`, `tangu-agent/src/routes/human.ts:80-93`). The stage's scripted engine serves it although the stage is in external mode |
+
+**The gate itself logs nothing** (no console line, no diagnostics entry); only an error that escapes your `setup` is recorded, as a setup error. A polling loop that swallows the error leaves only an empty view. So: catch the error, show its message in your view, and say in your plan and README that the engine half needs the local managed engine. `workPath` does not exist; `ctx.app.workFolder()` always returns a string (the user's choice, `Plugins/<id>`, or an existing legacy `Plugins/<display name>` folder), even with no vault, so it is not an availability probe.
+
+### Surfaces and mounts
+
+| API | Reads | Side effects | Sandbox / stage | Managed engine? |
+|---|---|---|---|---|
+| `ctx.tangu.mountChat(el, { agent, folder, title })` | an **engine session**, one per (plugin, absolute working folder). The slot → session id map is in localStorage `tangu.pluginChats`. On mount it resumes that session; if it was deleted (404) or archived it **creates a new real session** (`FE/views/pluginChat.tsx:35-103`) | creates sessions that appear in the user's chat list; writes localStorage. **You cannot inject messages**: the handle only has `quote()` (the app-wide quote slot) and `prefill()` (the draft); the user sends. To write history use `ctx.tangu.importSessions` (capability `agentImport`), which makes separate sessions | sandbox: no engine → after 15 s `engine is not connected`. Stage with `engine: 'scripted'`: works without `folder`; sessions live in the replay engine's memory, and it does not reproduce the deleted-session recovery (an unknown id gets a 200 without a session, not a 404). With `folder` it fails (no host path) | engine: yes; managed engine: only with `folder` |
+| `ctx.tangu.mountComposer` | Tangu's new-chat composer; `prefill` fills the new-chat draft only if empty (`FE/tanguProbe.ts:467-492`) | the host sends, your `draft()` is read-only | unverified | no |
+| `ctx.tangu.startChat` | host app state; opens a visible new chat; `send: true` only for an Agent your plugin seeded, otherwise it prefills (PS:3114-3143) | changes what the user sees in the main area; an allowed `send: true` sends the prompt and **starts a run** (`FE/tanguProbe.ts:405`) | `folder` dropped (see the gate) | only for `folder` |
+| `ctx.ui.mountChatBox` | with `modelPicker: false` it **still subscribes** to the host's default model and the Agent list, then ignores them: the model you get is `options.modelId ?? ''` (`FE/amadeus/plugins/chatBoxSurface.tsx:235-260`). `@page` mentions read the vault's page list | none; `onSubmit` is yours | works wherever there is a DOM | no |
+| `ctx.ui.mountRecord` | a **vault `.db` table**; needs capability `databases` and throws unless the path is a table in the **open vault** (PS:2453-2492). `human://CALENDAR.db` also needs `calendar` | edits the row in the user's table | the table must already be **loaded**, not just written: wait until it shows up in `ctx.databases.subscribe` before mounting. Sandbox: the vault starts empty. Stage: fixture tables, after they load | only for the personal calendar |
+| `ctx.ui.mountMarkdown` (read-only) | the chat Markdown renderer. Every `[[name]]` in prose becomes a link that **subscribes to the vault's page list** to resolve it, and may also point at chat sessions and files (`FE/components/ChatWikiLink.tsx:40-53`); clicking opens the target. Code spans stay inert | none on data; links into the user's notes | links show unresolved with no vault | no |
+| `ctx.ui.mountMarkdownEditor` | default: no vault (no `[[` completion, links inert). `vault: true`: completes and opens links from the current vault (PS:2493-2532) | only `onChange`; you store the text | fine without a vault | no |
+| any plugin view (`registerView` mount) | on mount the host calls `ensureAmadeusReady()`, which **reopens the user's last vault** (`FE/pluginViews.tsx:74-78`, `FE/amadeusPlugins.ts:160-171`) | may open the last vault; it restores asynchronously, so `vaultRoot()` can still be `null` right after mount | sandbox: its own empty `vault/`; stage: the copied fixture vault | no |
+| `ctx.calendar` / "My calendar" | members and colours: host config keyed by vault (`ensureMember` waits for a vault); the personal calendar is **engine `human/CALENDAR.db`** via `GET/PUT /agent/human/CALENDAR.db`, never a vault file (`FE/amadeus/store/humanCalendarIo.ts:15-60`) | `ensureMember` writes calendar config; subscribing starts overlay refreshes and may save default colours and migrate members; `ctx.databases` / `mountRecord` writes to the personal calendar need both `calendar` and `databases`, but `ctx.calendar.events` can remove or reschedule its rows with `calendar` alone (`FE/amadeus/plugins/pluginCalendarEvents.ts:43`); a real engine write may also update the old vault mirror of the calendar | sandbox and stage with `engine: 'none'`: `myCalendar: 'unknown'`. Stage with `engine: 'scripted'`: serves `<fixture>/human/CALENDAR.db` (see "Demo stage: `ctx.stage`" below); absent = empty calendar; edits stay in that stage | the real engine: yes; the stage's replay engine: no gate |
+| `ctx.databases` | every vault `.db` and folder note view; plus the personal calendar when `calendar` is declared. Capability `databases` | writes cells / rows like the UI does | sandbox: empty; stage: fixture tables | only for the personal calendar |
+| `ctx.noteTasks` | `@` task marks in vault Markdown. Capability `noteTasks` | `update` rewrites that line of the note | vault-dependent | no |
+| `ctx.table.mount` | only the spec you pass (read-only rows in memory) | none | works | no |
+| `ctx.dashboard` | `mount`: an in-memory page store, never the vault; layout comes back through `onLayout`. `source`: compiles the recipe (and optional `existingFileText` you pass) into `.dashboard.md` text, no vault I/O; writing that file is up to you | `mount`: none | `mount` works with no vault | no |
+| `ctx.ui.mountBoard` | only your `scene` / `viewport` | none | works | no |
+| `ctx.loadData` / `saveData` | plugin data: `<forsion home>/plugins-data/<id>.json` in the main process; `syncData: true` plugins also sync through the cloud. Unreadable data **rejects** (`plugin-data-unreadable`), never-saved gives `null` (PS:2390-2429) | writes the file; may sync | sandbox: its own empty home; stage: plugin data is **not** copied in | no |
+| `ctx.storage` (2026-11-26+) | the plugin data folder, outside the vault: desktop `~/.forsion/tangu/plugin-data/<plugin ID>/` (the same folder as a same-ID engine plugin's `paths.dataDir`); `vault()` is a per-library subfolder `vaults/<key>/`. Not synced. Missing file → `null` / `[]`, any other read failure **rejects** | writes files there; nothing in the vault | sandbox and stage run with their own home, so the folder starts empty; the user's plugin data is not copied in | no |
+| `ctx.widgets` | rows your plugin provides; cards declared in manifest `widgets` (host memory) | none | works | no |
+| `ctx.home` | only for the plugin that owns the home page; layout in localStorage, widget list from the engine (`GET /agent/widgets`) | writes the home layout | not for normal plugins | engine for the widget list |
+| `ctx.spaces` | host Space and Ribbon state. Capability `spaces` | changes the user's Ribbon | works | no |
+| `ctx.desk` / `ctx.summary` | host memory (registered companions / cards); desktop with Tangu only | adds UI | unverified | no |
+| `ctx.tts` | the voice model the user picked; errors `tts_unavailable` / `tts_no_model` | plays audio | unverified | no |
+| `ctx.account` | **cloud**: the user's Forsion account | sign in / out | signed out in the sandbox and the stage | no |
+| `ctx.agent` | engine Muse endpoints; only for an Agent's own Space plugin (today only Muse) | patches its to-dos | unverified | engine yes |
+| `ctx.internals` | frozen copies of host state; `internals-raw` = live host modules; Electron desktop only | raw: anything | the sandbox counts as desktop | no |
+| `ctx.net` | requests made by the main process, allowed by manifest `network` | network requests | the sandbox reads `network` from your dev manifest | no |
+
+### Identity and routes
+
+- A view's type is `plugin:<plugin id>:<view id>`, where the plugin id is the install folder name for store installs (`market-<UUID>`), otherwise the manifest `id`, and the folder name when the manifest id is missing or invalid (`desktop/shared/products.ts:19-28`).
+- Your bundle's **engine routes** hang off the **install folder name**, not the manifest id. The engine mounts them under the folder's actual spelling and matches case-insensitively; `ctx.tangu.request` calls `/extensions/<folder lowercased>/<engine plugin id>/<path>` (`FE/amadeus/plugins/engineRequest.ts:32-43`). The lowercased folder name must match `^[a-z0-9][a-z0-9-]{0,63}$`, or the call throws.
+
+### Wiki links in rendered text
+
+`mountMarkdown` (and `mountMarkdownEditor` with `vault: true`) treat `[[…]]` as links into the user's vault. The Markdown parser decodes character entities before wiki links are found, so entity-encoded brackets (`&#91;&#91;x&#93;&#93;`) in prose **also become links** (checked 2026-11-23 against the installed parser); a plugin filter that strips literal `[[` does not stop them. If the text is not the user's own note (model output, imported data, demo content) and must not link into the vault, render it as plain text or code rather than filtering `[[` yourself.
+
+### The sandbox and the demo stage
+
+| | Plugin sandbox (`plugin_sandbox`) | Demo stage (`ctx.stage`) |
+|---|---|---|
+| Engine | none (points at a dead port); external mode | `engine: 'none'`: none. `engine: 'scripted'`: a local replay engine from `engine.json`; still **external mode**, so the desktop-gated APIs above are refused (the personal calendar is the exception: the replay engine serves it) |
+| Vault | its own, starts empty, kept between starts, wiped by `reset` | a copy of `<fixture>/vault/`, wiped on every open |
+| Plugin data | its own, starts empty | not copied in |
+| Account | signed out | signed out |
+| Personal calendar | `myCalendar: 'unknown'` | from `<fixture>/human/CALENDAR.db` with `engine: 'scripted'` |
+| Who can use it | the dev copy you are writing | only an **installed** plugin that declares `stage` (the sandbox is refused). A dev copy that shadows an installed plugin with the same id can call it, but the stage loads the **installed** package and its fixtures, not your working copy |
+
+Demo data for the stage:
+
+```
+<plugin>/<fixture>/vault/…              → the stage's vault (notes, .db tables)
+<plugin>/<fixture>/engine.json          → required for engine: 'scripted' ({ "runs": [] } if you only need the calendar)
+<plugin>/<fixture>/human/CALENDAR.db    → "My calendar": a regular database table, ≤ 8 MB
+```
+
+Then `ctx.stage.open({ fixture, engine: 'scripted', clock, plugins, includeSelf })`.
+
+Not verified yet:
+
+- Whether `ctx.tangu`, `ctx.desk` and `ctx.tts` are present at all in the sandbox and the stage.
+- `ctx.account` at runtime in the sandbox (signed out is derived from its isolated home).
+
+## Tool validation errors should name the field (writing advice, from 2026-11-23)
+
+When an engine plugin tool's arguments, or a document your code is about to save, fail validation, put **the field path and what is wrong** into the tool result, for example `data.example: missing "zh"`, instead of one generic line such as "does not match the format". The model can only fix what the error shows it: Showcase's `showcase_save_deck` once answered only "The deck does not match the Showcase v1 schema." The validator knew the problem was `data.example` missing `zh`, yet the agent editing the deck kept getting it wrong.
+
+Keep one negative case in `check.mjs`: break one field on purpose and assert that the error names that field. If someone later turns the error back into a generic line, the check fails.
+
+The host does not need to change for this; it is how the plugin itself is written.
 
 ## Store identity and install folders
 
@@ -133,17 +231,35 @@ Declare it in the manifest (up to 4 per plugin):
       "summary": "Lays out an event poster by size and hierarchy rules.",
       "tags": ["poster", "layout"], "icon": "icons/poster.png", "readme": "# Poster layout\n…",
       "minAppVersion": "2.13.8",
-      "package": { "github": "pixel-lab/image-skills", "ref": "v1.2.0", "path": "skills/poster" }
+      "package": { "github": "pixel-lab/image-skills", "ref": "v1.2.0", "commit": "3b1f0c9e5a7d2e4b6c8a0f1e3d5b7a9c2e4f6a8b", "path": "skills/poster" }
     }
   ]
 }
 ```
 
 - `type` uses the same set as store submissions: `skill` / `amadeus-plugin` / `plugin` / `agent` / `space` / `theme`. `id` is unique within the catalog, `^[a-z0-9][a-z0-9-]{0,47}$`. **Don't change it once published**: the local install folder and updates are both keyed on it.
-- `package` is one of: `{ "github", "ref", "path"? }` downloads the repository archive at that ref, and `path` keeps just one folder of it. `{ "npm", "version", "integrity"? }` must match the item's `version`; without `integrity`, the registry's sha512 for that version is used. `{ "url", "sha256" }` requires the sha256. `{ "forsionGit": "owner/repo", "ref", "path"? }` is a private Forsion Git repository: the server downloads the archive at that ref as the installing user, and `path` keeps just one folder of it. That user must be signed in and able to read the repository. `ref` is a branch, tag or commit; a missing one reports that the branch or tag isn't there.
+- `package` is one of: `{ "github", "ref", "path"? }` downloads the repository archive at that ref, and `path` keeps just one folder of it. `{ "npm", "version", "integrity"? }` must match the item's `version`; without `integrity`, the registry's sha512 for that version is used. `{ "url", "sha256" }` requires the sha256. `{ "forsionGit": "owner/repo", "ref", "path"? }` is a private Forsion Git repository: the server downloads the archive at that ref as the installing user, and `path` keeps just one folder of it. That user must be signed in and able to read the repository. `ref` is a branch, tag or commit; a missing one reports that the branch, tag or commit isn't there.
+- **Pinning a commit (`commit`, 2026-11-21+)**: GitHub and Forsion Git packages can add `commit`, a full 40-character lowercase hex commit id. With it, the app downloads that commit and checks it against the commit id the archive carries (the one `git archive` writes as the zip comment), and doesn't install on a mismatch. A `ref` that is itself a full commit id pins too. Without `commit`, one push to the branch or tag changes what new installs get while the catalog's version stays the same, so write it when you publish. `ref` is still required: older app versions don't know `commit` and install from `ref`. A malformed `commit` (a short id, not a string) skips the item; it never falls back to `ref`. For an unpinned item, the commit actually installed is recorded with where it came from; if the same version number later comes from another commit, automatic updates stop and wait for the user. This check catches "not the commit named", it isn't a checksum against forged archives.
 - A relative `icon` resolves against where the catalog lives. npm sources and private Forsion Git repositories have no public location, so use a full `https://` address there. Up to 1000 items and 64 KB of README per item are read; a broken item is skipped without affecting the rest. Version and platform requirements in the package manifest still apply, the same as for store items.
 - Updates: change the item's `version` and `package` in the catalog. The store updates it according to the user's auto-update settings. **If the package's origin changes (another repository, npm package name or download host), the automatic update stops** and waits for the user to click.
 - The local identity is `src-<source hash>-<item id>`, so the `market` field in `requiresPlugins` can't point at source items. The store asks once in the detail sidebar before the first install from a source, and before each item that runs code (plugins, Agents, Spaces). Source items are marked "Not reviewed by Forsion".
+
+### Collected skills (skills.sh) and Tangu's store results (2026-11-23+)
+
+The store has one built-in source, `skills.sh` (source id `25aae625`): the Forsion server collects popular skills from the skills.sh leaderboard, pins a commit, reads the security audits, and labels them "Collected by Forsion · Not manually reviewed". Card ids are `src_25aae625_<item id>`; the local install folder is `src-25aae625-<item id>`.
+
+Results of Tangu's `search_marketplace` / `get_marketplace_plugin` / `recommend_marketplace_plugin` (the data behind the store card in chat) carry two more fields per entry. Older servers don't send them, so treat both as optional:
+
+| Field | Shape | Meaning |
+|---|---|---|
+| `origin` | `{ kind: 'forsion', publisher: 'official' \| 'developer' }` or `{ kind: 'collected' \| 'source', sourceId, sourceTitle }` | Where the entry comes from. Absent = a Forsion developer submission. `collected` = collected by Forsion (skills.sh), not manually reviewed |
+| `requirements` | `{ cli, apiKeys, desktopOnly, scripts, auditWarn }` | Needs a command-line tool, which API keys (variable names), desktop only, how many scripts, an outside security audit rated it medium |
+
+A malformed `origin` or `requirements` drops just that field, never the entry. At equal search hits, Forsion entries come first. The user still decides on the card whether to install.
+
+Two related conventions for skill authors:
+- `disable-model-invocation: true` in SKILL.md frontmatter (same meaning as in Claude Code) = use only when the user names it: the skill stays out of the skills list Agents see, an Agent's own `use_skill` call is refused, and it loads only in a turn where the user picked it with `/skill`. Settings and the skill picker still list it.
+- `.forsion-adapt.md` in a skill folder is a reserved file name: the "adaptation note" of a collected skill (how the parts written for Claude Code / Codex map to Tangu). The installer writes it and `use_skill` puts it before the instructions in local sessions (up to 1200 characters). It only counts for skills installed from a store source (folder `src-<source id>-…`); a file of that name shipped inside a package is deleted on install, and one in a project or plugin-package skill is ignored.
 
 ## Platform accounts and sign-ins (desktop 2.13.8+)
 
@@ -163,6 +279,25 @@ const cookie = await acc.cookie('bilibili')     // the Cookie header; null if no
 - Only `run_bash` gets `secret_env`; processes started with `run_background` do not. Cookie-style values (`a=b; c=d`) are also redacted item by item. Redaction stops accidental printing. The value still goes to a shell the model can program, so deliberate encoding can get past it: only pass what a script you trust needs.
 - Plugins run inside the host renderer. Per-plugin permission is a consent prompt for the user, not an isolation boundary between plugins.
 - Only send the sign-in to a local engine (`127.0.0.1` / `localhost`), never to an external engine. Check the **real hostname** before handing it over, and have the script send the cookie only to that platform's hosts.
+
+## Plugin settings (from 2026-11-18)
+
+Every installed plugin that has settings is listed under Settings › Extensions › Plugin settings: one item per plugin, sorted by display name. With more than 8, only the 5 most recently opened are shown, followed by "N more…", which opens a list of all of them with a filter. Disabled plugins stay in the list, greyed out; their page is a "Disabled · Enable" card, and their stored values are kept. Settings search finds a plugin by its name and by the keywords you give.
+
+Each plugin's page starts with an identity card the host draws (icon, name, `version · Built-in / Store / Local`, an "Open plugin" button when the plugin has a Space, and the on/off switch). Below it come the plugin's settings, **drawn only with the host's settings parts**. Uninstall and auto-update stay on the Plugins page; the plugin's detail page there no longer draws the settings a second time, it has a "Settings" button that opens this page.
+
+For a new settings page, describe the whole page as data with `ctx.registerSettingsPage` and let the host draw it:
+
+```js
+ctx.registerSettingsPage?.({ title, keywords, mount(page) { page.update({ groups }); return cleanup } })
+```
+
+- `mount` runs when the page opens. Call `page.update({ groups })` (or `{ state }`) in it; the parts and rules are the same as `ctx.ui.mountSettingsPage` (a stable `id` per group and item, `update` replaces the whole description, a rejected switch or select callback flips back, `custom` blocks for anything else). The cleanup you return runs when the page closes or your plugin is disabled or reloaded; callbacks from the old page are not called after that.
+- `title` can be a function so it follows the language; re-call `update` from `ctx.subscribeLocale` for the text on the page. `keywords` are search aliases in either language. `id` defaults to `'main'`; registering the same id again replaces the page.
+- The older interfaces keep working, authors change nothing, and they land on the same page: `ctx.registerSetting` rows go into a "General" group (a switch, a stepper for a number with a small range, a text field otherwise; values stay in localStorage `plugin.<plugin id>.<key>`); each `ctx.registerSettingsView` panel becomes its own group after "General", as a custom block. Engine plugins' manifest `settings.fields` are converted too: a section starts a group, toggle is a switch, select is a select, number is a stepper or a text field, text is a text field (`secret` is a password field), textarea and image-list are custom blocks, note is a line of text, and link is an "Open" button. Switches and selects save at once and text fields save when they lose focus, as before.
+- If your `registerSettingsView` panel only calls `ctx.ui.mountSettingsPage`, switch to `registerSettingsPage`.
+- **Plugins must not imitate the host's `.settings-*` styles**: the parts belong to the host, lay out per device and follow host changes; a copy breaks on phones and drifts. For the host's look inside a `custom` block, mount parts there with `ctx.ui.mountSettingsItem`.
+- Hosts before 2026-11-18 don't have `registerSettingsPage`: feature-detect it and fall back to `registerSettingsView` + `ctx.ui.mountSettingsPage` (the built-in Voice input plugin does exactly this).
 
 ## Secret settings
 
@@ -193,6 +328,7 @@ if (open) {
 |---|---|
 | `{ dock: 'main' \| 'left' \| 'right' \| 'bottom' }` | Docked in the workbench, like `openView`'s `location`; the place sets the look (either side panel is `side`) |
 | `{ float: 'desktop', pin? }` | A small system window: `form: 'mini'` (default) is the Mini Panel (on top by default; `pin: false` keeps it level with other windows and it no longer folds away at the screen edge; several at once, reused by `key`, position and size remembered per entity across restarts); `'main'` is the Floating Panel (not on top unless `pin: true`) |
+| `{ float: 'desktop', pin? }` + `form: 'bare'` (2026-11-26+) | A desktop window: transparent, no frame or title row, floating above other apps, drawn entirely by the view (desktop pets and the like). Declare `desktopWindow` in the manifest; the host asks the person once on first use. When it cannot open one it falls back to a card in the window, also without a title row. See [Desktop window development](./desktop-window-development.en.md) |
 | `{ float: 'space', anchor? }` | A card floating over the current Space; hidden while another Space is shown, back as it was on return |
 | `{ float: 'window', anchor? }` | A card floating over the whole window; stays across Space switches |
 | `{ float: 'view', host, anchor? }` | A card floating inside one element (`host`) of your view |
@@ -210,7 +346,7 @@ Where cards are remembered (2.13.8+):
 ctx.registerView({ id: 'board', title, mount, forms: { main: true, side: true, mini: { view: 'board-mini' } } })
 ```
 
-Without `forms` every look works, as before. With it, anything left out is unsupported. `mini: { view }` names a compact view of this plugin (relative id): whenever `board` opens in the Mini look (desktop Mini, floating card), `board-mini` is what shows, and "Show in main panel" goes back to `board`. This replaces the half of a Space recipe's `mini` that pairs a compact view with its main view; the recipe's `mini` keeps working.
+Without `forms` every look works, as before. With it, anything left out is unsupported. `mini: { view }` names a compact view of this plugin (relative id): whenever `board` opens in the Mini look (desktop Mini, floating card), `board-mini` is what shows, and "Show in main panel" goes back to `board`. This replaces the half of a Space recipe's `mini` that pairs a compact view with its main view; the recipe's `mini` keeps working. `bare: true` (2026-11-26+) says the view can go without the card head and draw everything itself; check `ctx.workspace.forms?.includes('bare')` first, older hosts don't know it.
 
 **Fallback rules** (when the asked-for look is unsupported):
 
@@ -219,10 +355,11 @@ Without `forms` every look works, as before. With it, anything left out is unsup
 3. The Mini look shows `forms.mini.view` (the view itself if that one is not registered, or when `mini` is not an object). Only compact views of your own plugin count. A view without `forms` opened with `openMiniPanel` behaves as in 2.13.7: the Mini shows the view itself.
 4. Web has no Mini window: the Mini look of `{ float: 'desktop' }` becomes a card floating in the window. On phones it is a half-height sheet along the bottom, and the main look docks in the main area (a panel filling the phone screen is the main area). Space cards on phones sit just above the bottom bar.
 5. Windows without a workbench (Mini windows, Floating Panel windows) cannot open the `space` / `window` / `view` layers.
+6. `bare` (2026-11-26+): a view that does not declare `bare` is treated as `mini`. When the desktop layer cannot open a desktop window (no `desktopWindow` capability, the person said no, web, phones) it falls back to a `bare` card on the `window` layer; the three in-window layers open a `bare` card in that layer directly (no card head either way, and `view.surface` is `'floating'`).
 
-The result `{ ok: true, layer, form, close? }` says where the view actually went after the fallback rules (desktop windows have no `close`). When it cannot open you get `{ ok: false, reason }`: `'unknown-view'` (not one of your registered views), `'unsupported'` (none of the declared looks can be used), `'unavailable'` (this window cannot open it), `'limit'` (too many Mini windows; the host already told the person, and `limit` is the cap), or `'disabled'` (your plugin is disabled). Malformed options throw a `TypeError` at once. Plugins can only open their own views. `{ float: 'desktop' }` is only another way to write Mini / Floating Panel; the component float `ctx.ui.float` still has no desktop scope.
+The result `{ ok: true, layer, form, close? }` says where the view actually went after the fallback rules (Mini / Floating Panel system windows have no `close`; `bare` desktop windows do). When it cannot open you get `{ ok: false, reason }`: `'unknown-view'` (not one of your registered views), `'unsupported'` (none of the declared looks can be used), `'unavailable'` (this window cannot open it), `'limit'` (too many Mini windows, which the host already told the person about, or this plugin already has 3 desktop windows open, which it does not; `limit` is the cap), or `'disabled'` (your plugin is disabled). Malformed options throw a `TypeError` at once. Plugins can only open their own views. Apart from `form: 'bare'`, `{ float: 'desktop' }` is only another way to write Mini / Floating Panel; the component float `ctx.ui.float` still has no desktop scope.
 
-When a View needs an input box with model selection, use `ctx.ui.mountChatBox`; it reuses the host component, and the plugin handles submission explicitly. Pass `modelPicker: false` to drop the model selection, `toolbar` for controls in the bottom row, `suggest` for completion such as `#` (since 2026-11-02 it can be a list, for example one for `#` and one for `[[`; pass a list only when `ctx.ui.chatBoxCapabilities` includes `'suggestMany'`; when the box sits in the lower half of the window the suggestions open upward), and call `insertText` to insert at the caret. See [Reusable UI components](./ui-components.md).
+When a View needs an input box with model selection, use `ctx.ui.mountChatBox`; it reuses the host component, and the plugin handles submission explicitly. Pass `modelPicker: false` to drop the model selection, `toolbar` for controls in the bottom row, `suggest` for completion such as `#` (since 2026-11-02 it can be a list, for example one for `#` and one for `[[`; pass a list only when `ctx.ui.chatBoxCapabilities` includes `'suggestMany'`; when the box sits in the lower half of the window the suggestions open upward), and call `insertText` to insert at the caret. For the `@` date / note panel from notes, pass `mentions` and handle picks in `onMention` (since 2026-11-20; check for `'mentions'` in the capabilities first). For bold, lists and other formatting, pass `format: 'inline' | 'basic'`: the value becomes Markdown, and `ctx.ui.parseInlineMarkdown` reads it back for display (since 2026-11-21; capability `'format'`). See [Reusable UI components](./ui-components.md).
 
 Settings-like pages (account, quota and credits, diagnostics, preferences) hand the host a description of the whole page through `ctx.ui.mountSettingsPage(el, { groups })`: each group has an icon, title, description, top-right buttons and items (switch, value, buttons, input, segmented, select, pick-to-run choice, stepper, code with copy, usage meters, empty / loading / error, custom block). The plugin supplies only the text, values and callbacks; the host draws them with its own settings parts and lays them out per device — on phones switches, values and single buttons stay at the right, inputs, steppers and two or more buttons move to the next line, and a pick-to-run choice becomes one button and a half sheet. Put anything outside that list in a `custom` block and mount single parts there with `ctx.ui.mountSettingsItem`. Stop copying the host's settings CSS; hosts before 2026-10-17 lack both methods, so feature-detect and keep your own page there. See [Reusable UI components](./ui-components.md).
 
@@ -232,11 +369,13 @@ A file type that takes over `.pdf` with `override: true` receives every "open th
 
 When a tab goes to the background the host detaches the view's DOM from the document (the view is not unmounted and keeps its state) and re-attaches it when the tab comes back; sizes and scroll positions read as 0 while detached. Desktop versions after 2.13.3 write every scroll container's position in the view back on return, so a plugin does not need to remember it (earlier versions always come back at the top). In the same versions, Cmd / Ctrl + click on the file tree, wikilinks and chat citations opens a file-type view in a new tab, and while the view is shown in the main area the side chat automatically references that file.
 
+To "Ask Tangu" about selected text, call `ctx.tangu.askInChat(text)` first (from 2026-11-15): the quote is attached above the composer of the native side chat, the same panel notes use for Ask Tangu, without sending it or touching the draft. Append the source yourself; write a vault file as `[[path]]` (optionally with `#page=N`). It returns `false` when this window has no side chat (detached windows, Mini, floating panels); then fall back to `file.extendView` + `mountChat` or copy to the clipboard. Older hosts lack the method: `ctx.tangu?.askInChat?.(text)`.
+
 Plugins that need a full, persistent chat inside a view (for example the right panel of a creative Space) use `ctx.tangu.mountChat`; the host pins the native chat to one session per plugin and folder, and files the Agent generates land in that folder. See [Reusable UI components](./ui-components.md).
 
 A plugin that wants a "type here, send to a new Tangu chat" box, as Home has, uses `ctx.tangu.mountComposer`: the host mounts the full new-chat composer from Home (attachments, modes, projects, run location, voice and calls included), and when the user presses Send the host creates the session, switches to Tangu and sends it; the plugin can read the draft (`draft()`) but cannot change what is sent. From 2026-11-09 a plugin can put a sentence into an empty composer and focus it (`prefill(text)`); a half-written draft is left alone, and the user still presses Enter.
 
-When a plugin only needs the model to return a piece of text, use `ctx.tangu.complete` (a one-shot call: no tools, no session, on the current chat model). For translation use `ctx.tangu.translate({ text, language })`: the same channel, but on the model the user picked under Settings → Models → Translation. When none is picked, a machine translation model is used if the account has one, and the chat model otherwise (desktop versions up to 2.13.3 go straight to the chat model when none is picked). High-volume work such as sentence-by-sentence translation belongs here; it returns the translation only. Older versions have no `translate`, so feature-detect and fall back to `complete`.
+When a plugin only needs the model to return a piece of text, use `ctx.tangu.complete` (a one-shot call: no tools, no session, on the current chat model). For translation use `ctx.tangu.translate({ text, language })`: the same channel, but on the model the user picked under Settings → Models → Translation. When none is picked, a machine translation model is used if the account has one, and the chat model otherwise (desktop versions up to 2.13.3 go straight to the chat model when none is picked). High-volume work such as sentence-by-sentence translation belongs here; it returns the translation only. Older versions have no `translate`, so feature-detect and fall back to `complete`. When calling it from a selection action's `run`, pass `cx.signal` through as `signal` (2026-11-22+): the result card then names the model that answered (the first call in that run), like the built-in translate. The same goes for `complete`. The selection's surroundings (the note text before and after it, page instructions) are added only to the host's core translation plugin's `translate` requests, never to other plugins'.
 
 For suggestions at the cursor as the user types (ghost text), use `ctx.tangu.fim({ before, after })` (2026-10-26+): the text before and after the cursor goes verbatim to a completion model (FIM, fill-in-the-middle) with no prompt, and you get the raw model text back (not trimmed) plus the `model` that was used. The model is the one the user picked under Settings → Models → Completion, or the account's first completion model. `maxTokens` is clamped to 1..512 (default 64); `stop` takes up to 4 strings of at most 32 characters. When there is no completion model, or the model or engine cannot do FIM, it rejects with `Error('fim_unavailable')`: fall back to `complete` and remember not to retry for the rest of the session. If the cloud catalog could not be fetched this time it rejects with `Error('fim_catalog_unreachable')` instead: that one is transient, so try `fim` again next time. Together with `complete` and `translate` it is limited to 3 requests in flight per user, so abort the previous request on every keystroke. Older versions have no `fim`; feature-detect it.
 
@@ -254,11 +393,12 @@ ctx.ui?.attachTooltip?.(el, content, { side })
 
 Drag-to-reorder and drag-into indicators use the host's too: `ctx.ui?.dropIndicator?.()` returns `{ line, zone, hide, dispose }` taking viewport coordinates; moving to another drop point fades out and in where they are, in the theme's colour, a `key` keeps a scroll from counting as a new drop point, and the host disposes it on plugin disable. Older hosts lack it, so keep drawing your own there. See [Reusable UI components](./ui-components.md). After a drop, `drop.land?.(row or a function that finds it, release point)` glides the dragged row from where it was let go into its new place (2026-10-25+, 160ms; instant with reduced motion).
 
-The selection bar — the strip that appears over selected text — is open to plugins in two halves. First, adding actions: entries from `ctx.registerSelectionAction` are listed under "⋯ → Plugins" on the bar, and the markdown `run(cx)` returns goes to the host's result card (in a note nothing is written until the user picks Replace or Insert below; elsewhere the card is read-only). Without `scope` an action appears in notes only; `scope: 'all'` lists it in every view that has the bar (notes, chat, plugin views that opted in), `'own'` only in the plugin's own views, and an array names views. `when({ view, editable, length })` filters by view and length, and `output: 'none'` means the plugin handles the result itself. Second, using the bar in your own view: `ctx.ui?.mountSelectionBar` gives the view Ask Tangu, Translate and "⋯" from the host next to the tools the plugin declares (icon buttons or colour swatches); a view that does not call it gets no bar. Both halves exist only in desktop versions after 2.13.3. Earlier versions list actions in notes only (under "AI ▾ → Plugins") and have no `mountSelectionBar`, so feature-detect and keep your own menu there. Since 2026-11-08 the bar and its result card follow the text on scroll and zoom and hide while it is off screen; a `watch: false` view that reports its own selection passes `getRect` to `show()` to get the same. See [Reusable UI components](./ui-components.md).
+The selection bar — the strip that appears over selected text — is open to plugins in two halves. First, adding actions: entries from `ctx.registerSelectionAction` are listed under "⋯ → Plugins" on the bar, and the markdown `run(cx)` returns goes to the host's result card (in a note nothing is written until the user picks Replace or Insert below; elsewhere the card is read-only). Without `scope` an action appears in notes only; `scope: 'all'` lists it in every view that has the bar (notes, chat, plugin views that opted in), `'own'` only in the plugin's own views, and an array names views. `when({ view, editable, length })` filters by view and length, and `output: 'none'` means the plugin handles the result itself. Second, using the bar in your own view: `ctx.ui?.mountSelectionBar` gives the view Ask Tangu, Translate and "⋯" from the host next to the tools the plugin declares (icon buttons or colour swatches); a view that does not call it gets no bar. Both halves exist only in desktop versions after 2.13.3. Earlier versions list actions in notes only (under "AI ▾ → Plugins") and have no `mountSelectionBar`, so feature-detect and keep your own menu there. Since 2026-11-08 the bar and its result card follow the text on scroll and zoom and hide while it is off screen; a `watch: false` view that reports its own selection passes `getRect` to `show()` to get the same. Since 2026-11-21 an action can sit on the bar itself (`placement: 'bar'`; at most three plugin actions fit, and the user's pin / "Move to ⋯" / Settings choice always wins), can declare that it supports running right after a selection (`auto: true`; the switch belongs to the user and starts off; when on, the result card opens as soon as the selection rests and `run` gets `cx.auto`; the switch is a user-facing setting, not a security boundary, since plugins run in the same renderer as the host, so don't flip it yourself; notes never run actions automatically, so an action whose `scope` only reaches notes gets no switch), and can have the host draw a target-language picker (`cx.language`), the original text and speaker buttons on its result card (`card`); `title` also takes `{ zh, en }`. The bar gains **Read aloud**; to read text yourself use `ctx.tts?.speak(text)` (the user's read-aloud model; with none set the host points to Settings, never a system voice). The host's own Translate gives way to a plugin with id `translation` when that plugin is a core plugin the host ships or preinstalls (even while disabled), or when it is enabled and has registered a selection action; it then keeps the placement the user chose for the host's Translate. See [Reusable UI components](./ui-components.md).
 
 ```js
-ctx.registerSelectionAction({ id, title, run })
+ctx.registerSelectionAction({ id, title, run, placement, auto, card })
 ctx.ui?.mountSelectionBar?.(root, { tools, source, ask, watch })
+await ctx.tts?.speak(text, { signal })
 ```
 
 A "hold a tool and work" view (PDF annotation and the like) switches tools with the host's tool island: `ctx.ui?.mountToolIsland?.(root, { tools, active, onPick, slots })` sits centred at the top (docked at the bottom below 520 px), selection is controlled (call `setActive` from `onPick`), and the handle's `row` is the row under the island for you to fill. On older hosts draw your own bar. See "The tool island" in [Reusable UI components](./ui-components.en.md).
@@ -274,6 +414,8 @@ Calendar, to-do and habit plugins need to read and edit the tables in your vault
 A calendar plugin also needs the read-only sources the host calendar layers in: Agent schedules, the .ics subscriptions you added, and tables in the vault on the other side (Local↔Cloud), plus your calendar settings (which tables are in the calendar and which columns they use for the date and the done checkbox, colours, hidden sources, and the table new events go into by default). A plugin gets them only if its manifest declares `calendar`; plugins that do not declare it can still only add their own table to the calendar. Once granted, a plugin changing a colour or adding or removing a table in the calendar changes the same settings as the "Calendars" list in the calendar's left panel, for the current vault only; overlays can be read but not changed. While a plugin is subscribed, the host refreshes these sources on schedule for it (.ics subscriptions go online; the timer is shared with an open calendar, so nothing is fetched twice). The same capability lets a plugin add, remove, rename and immediately refresh .ics subscriptions or import a local .ics text; it is the same list as "Subscriptions" in the calendar settings. The detail page line gains "read Agent schedules, .ics subscriptions and calendars in the vault on the other side, manage .ics subscriptions and change calendar settings". Plugins can also open a note and jump straight to a heading (`ctx.app.openNote(path, { heading })`), put one button (such as Undo) on a notification, and, if they declare `databases`, mount the field list from the host's event card (title, time, properties) into their own card with `ctx.ui.mountRecord`; edits go straight back to the table. Dashboard cards and a plugin's own scheduled reminders are not open yet. Since 2026-11-15, an .ics subscription or imported calendar whose events have a location, description or link gains `location`, `description` and `url` columns (named in the interface language); an event without that item leaves the cell empty. Older hosts only have the name and date columns. API details are in the section on the `calendar` tier of `ctx.calendar` in the plugin development skill.
 
 ### Spaces and the Ribbon shelf
+
+Set `"autoDesktopShortcut": true` in a bundled Space’s `spaces/<slug>/space.json` to create a shortcut on the system desktop when the installed desktop app first registers the Space for an enabled plugin. Moving or deleting the shortcut is respected across plugin reloads, updates, and app restarts. Users can create it again from the Space menu. Older hosts ignore the field.
 
 Launcher and home-style plugins can list your Spaces, open one with a click, show their icons and a status line (continue a chat, the latest note, the next event, unread count), and rearrange the order of Spaces and the shelf folders on the Ribbon from their own view. A plugin gets this only if it declares `spaces`; it changes the Ribbon's own order, so a drag in the plugin moves the Ribbon too, and the other way round. When a Space's icon changes (say its plugin updates), the icon drawn in the plugin changes with it. From 2026-11-09, right-clicking a Space in a plugin opens the same menu as on the Ribbon and Home (`ctx.spaces.contextMenu`, with room for a few items of the plugin's own at the end), a plugin can ask whether clicking a Space opens it in its own window (`opensElsewhere`), and the Store and Achievements tiles are followed by first-party Ribbon entries such as the activity center. The detail page gains "open Spaces and rearrange the order of Spaces and shelf folders on the Ribbon". API details are in the `ctx.spaces` section of the plugin development skill.
 
@@ -298,6 +440,29 @@ See the capability table of the plugin development skill (the `ctx.tangu.createA
 A plugin can ship its own MCP servers (only ones that run on this computer). Once it is installed and enabled, Tangu gains those tools; disabling the plugin stops them. Settings → MCP lists them with the plugin they come from; to turn them off, disable the plugin in plugin settings. Like MCP servers the user adds, these tools load on demand by default: each request carries one catalog line per tool (its name and the first line of its description), and the AI loads a tool before calling it. Make the first line of each description say on its own what the tool does. For a server needed on every turn, set `"deferLoading": false` in its declaration to keep its tools loaded. A plugin can also ship hooks that are notified when a session starts, when a tool has run and when an answer ends, for auditing or archiving. These hooks only watch: they cannot block anything or add to the conversation. Settings → Hooks lists them too, marked "Observe only".
 
 Plugins can also receive file events in your vault: files created, deleted, renamed or moved in Forsion, changed by another program or by Tangu, and switching vaults. Backlink and tidy-up plugins use this to keep up with changes without rescanning the vault again and again. For the API, see the plugin development skill's sections on bundled MCP servers and hooks and on vault file events (`ctx.app.onVaultEvent`); how a plugin command hands query results back to Tangu is in the "`invoke`" section.
+
+## Plugins in multi-account mode (2026-11-21+)
+
+The local engine can run in "multi-account mode": several accounts on one machine share one engine process, and each account's chats, agents, memory, skills and files live in that account's own folder. In this mode the engine takes only two things from a plugin bundle, both read-only: the agent personas in `agents/` and the skills in `skills/`. It does not load the engine code in `tangu-plugins/`, and it does not start the plugin's own MCP servers or hooks. If a plugin should work in this mode, put its core abilities in personas and skills rather than in an engine plugin. The default single-user mode is unchanged and still loads everything.
+
+### Scripts in skills (2026-11-23+)
+
+Multi-account mode has no `run_bash`, so the agent cannot start arbitrary commands. When a skill needs to run code, such as transcribing audio, put the script in the skill folder, for example `skills/<skill>/scripts/transcribe.py`. The agent runs it with the `run_plugin_script` tool and passes three things: the skill name, the script's path inside the skill folder, and a list of arguments. Say in the skill's `SKILL.md` how to fill in all three. The rules:
+
+- **Only the original in the plugin bundle runs.** Copies of the skill in the account folder do not run, and neither do scripts the agent wrote. A file in the bundle that links outside the bundle does not run either. If the agent passes the absolute path of the account copy, the engine runs the bundle original instead.
+- **Supported types:** `.py` (python3), `.js` / `.mjs` / `.cjs` (the engine's own Node), and `.sh` (sh). There is no shell: arguments are passed as a list, exactly as given, with no quoting, globbing or variable expansion.
+- **Where files go:** the script starts in the turn's working directory, which is inside the account folder. Any argument that looks like a path (absolute, or containing `..`) must point inside the account folder. Values that start with `~` are refused; URLs are not checked. Keep input and output files in the account folder.
+- **Environment:** only `PATH` and the language and time zone variables are passed through. `HOME`, `TMPDIR` and `XDG_CACHE_HOME` point to a temporary folder for this run, whose path is also in `FORSION_SCRIPT_SCRATCH`, and that folder is deleted afterwards. Scripts get no sign-in details and no API keys, so do not rely on either. Python does not write `.pyc` files or read the user's site-packages: dependencies must be installed on the machine or shipped in the bundle.
+- **Limits:** only one script runs at a time on the whole engine, and the rest wait in a queue. By default a script may run for 5 minutes, use 2 GB of temporary space and print 1 MB to stdout. A script that goes over is stopped together with any processes it started. What the script writes into the account folder counts toward that account's disk limit.
+- **Afterwards:** symlinks the script left in the account folder are removed. Hard links shared with a file outside the account folder are broken: a name the script created is removed, and an existing file keeps a copy of its own. The model gets back the exit code, stdout and stderr. Any exit code other than 0 counts as a failure.
+- **Only the skill folder counts:** code elsewhere in the bundle, such as `tangu-plugins/`, never runs as a script, not even through a symlink. The tool is not available on Windows hosts.
+- **Scripts may run as a separate user (2026-11-25+):** some deployments run scripts as a separate system user instead of the engine's own. The script can then read and write only this account's folder (except the account database, `state.db*`), the temporary folder for this run, and files on the machine that everyone can read. Other accounts' folders and the engine's own files are out of reach. When the script ends, every process it started ends too, including ones that left its process group. So do not assume the script runs as root, do not write outside the account folder and the temporary folder, and make sure dependencies shipped in the bundle are readable by everyone. If such an engine cannot switch users, it does not run the script and the tool returns an error.
+
+Single-user mode does not have this tool; the agent runs the same script with `run_bash` there. Write both ways into the skill: use `run_plugin_script` when it is available, otherwise `run_bash`.
+
+**Transcribing audio a script hands back** (2026-11-25+): have the agent call `transcribe_audio` with the script's audio path in the same turn. The temporary folder is deleted when the turn ends, so a later turn cannot find the file, and the plugin's UI cannot reach files on that machine either. In multi-account mode the tool only uses Forsion cloud transcription, billed by audio length, and only reads files in the current account folder, including this turn's temporary folder. Cloud transcription takes 16-bit PCM mono WAV (16 kHz) up to 20 minutes and the engine splits it itself; other formats are refused, so convert to that WAV in the script. Single-user mode is unchanged: with the desktop app running, the desktop's speech recognition does it.
+
+**How the UI half knows to use this path:** when the host declares `window.tangu.executionCapabilities.pluginScripts === true` (with `host` false), the engine has no shell and only runs scripts that ship inside the plugin. Switch the task text to `run_plugin_script` and do not save media into the vault (a script can only write the account folder). With `host` true, keep using `run_bash`. With neither, only do work that needs no script. On device pages the token in the config can be an empty string or the placeholder `tunnel`; then send engine requests without `Authorization` and let the page carry the identity.
 
 ## Folders, file times, renaming and moving in the vault (2026-11-16+)
 
@@ -384,6 +549,55 @@ if (res.status === 200) render(res.json())
 
 The web and mobile versions have different CSPs; test there separately.
 
+## Secrets and translation services: `ctx.secrets`, `ctx.registerTranslationEngine` (2026-11-24+)
+
+### Storing API keys: `ctx.secrets`
+
+Desktop only (check `if (ctx.secrets)` first). Values are encrypted with the system keychain and stored on this computer, separately per plugin; they are not synced, not part of plugin data and not in diagnostic snapshots. Uninstalling the plugin without "Keep settings" deletes them.
+
+```js
+await ctx.secrets.set('svc.deepl', JSON.stringify({ key }))
+const saved = JSON.parse(await ctx.secrets.get('svc.deepl') || 'null')
+```
+
+- Methods: `get(key)` (`null` if never set), `set(key, value)`, `delete(key)`, `has(key)`, `keys()`. `has` and `keys` do not decrypt.
+- Keys match `^[a-z0-9][a-z0-9._-]{0,63}$`, values are at most 8192 characters, at most 64 keys per plugin.
+- Failures carry `err.code`: `secrets_bad_key`, `secrets_too_large`, `secrets_too_many`, `secrets_unavailable` (no system encryption on this computer; nothing was stored, never plaintext), `secrets_locked` (stored but cannot be decrypted right now, e.g. a locked keychain; **not** "never set": don't treat it as empty or overwrite it), `secrets_failed`.
+- Never put a saved key back into an input; show "Saved, leave empty to keep it".
+- Plugins share the renderer process with the host: per-plugin separation keeps things tidy, it is not a security boundary.
+
+### Offering a translation service to the whole app: `ctx.registerTranslationEngine`
+
+Same gate as `ctx.tangu.translate`. Once registered, users can pick it in the result card's service menu and in Settings → Models → Default models → Translate; when it is chosen, editor Translate, selection-bar translation and other plugins' `ctx.tangu.translate` calls without a `modelId` all go through it.
+
+```js
+const off = ctx.registerTranslationEngine({
+  id: 'deepl',                       // ^[a-z0-9][a-z0-9-]{0,31}$; registering the same id again replaces it
+  name: 'DeepL',                     // a string or { zh, en }
+  ready: () => hasKey,               // cheap and synchronous; false hides it from the choices
+  translate: async ({ text, to, before, signal }) => callDeepL(text, to, before, signal),
+})
+```
+
+- `to` is an English language name (`'Chinese (Simplified)'`, `'English'`, `'Japanese'`, `'Korean'`, `'French'`, `'German'`, `'Spanish'`, `'Russian'`; more may be added); map it to the vendor's codes yourself.
+- Formulas, code and link targets in `text` have been replaced with markers like `ZXQ1a2b3c4d_0QXZ`; keep them unchanged in the translation. The host restores and checks them; if markers are lost it retries once with the same engine, then fails with `translation_format_lost`.
+- `before` is the passage before the selection, for disambiguation only (e.g. DeepL's `context`); don't translate it into the result.
+- On failure reject with a human-readable message ("DeepL didn't translate: the key was rejected (HTTP 403)"); that is what the user sees on the card, with the code `translation_engine_failed`. If the chosen service's `ready()` is false the call fails with `translation_engine_unavailable`; the host **never switches services silently**, and the card offers "Retry with Forsion models".
+- Disabling or reloading the plugin unregisters it. A choice whose engine is not registered (plugin disabled, web and mobile) counts as no choice and uses Forsion models.
+- The choice is stored on this computer and not synced (the keys stay on this computer too).
+
+### The current choice: `ctx.translation`
+
+- `current()` returns `{ engine: { pluginId, id, name } | null, model: { id?, name } }`; `engine: null` means Forsion models (the Translate slot).
+- `use(id | null)`: switch to one of **your own** engines, or back to Forsion models; other plugins' engines are refused.
+- `subscribe(cb)`: called when the choice or the set of registered engines changes (in any window); returns an unsubscribe function.
+
+### Service menu on the result card: `card.service`
+
+Add `service: true` to `card` in `registerSelectionAction` (only for `output: 'preview'`): the card head's "Machine translation · …" line becomes a small dropdown with the current service, listing every available engine, "Forsion models · <model>" and, when the plugin registered a settings page, "Translation settings…". Picking one changes this computer's choice and reruns immediately. When the action fails the card adds "Retry with Forsion models" (this time only: that run gets `cx.noEngine === true` and its `ctx.tangu.translate` calls skip the engine; if you keep a cache, don't serve this run from the engine's entries or store its result under the engine) and "Open settings". This only matters when `run` translates through `ctx.tangu.translate`.
+
+Write each vendor adapter from the vendor's official API docs, list the API hosts in the manifest's `network`, and call them with `ctx.net.request`.
+
 ## Internal APIs: `ctx.internals` (2026-11-16+)
 
 When the public APIs are missing something and you don't want to wait for a Forsion release, internal APIs let you read Forsion's own state or take its internal modules directly. **They are not stable**: everything in them follows Forsion's internals and can be renamed, reshaped or removed in any version, without notice and without counting as a breaking change. Desktop only: on web, mobile and older hosts `ctx.internals` is `undefined`, so always check before use.
@@ -432,6 +646,47 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 Check it with `node check-plugin.mjs <plugin folder>`: it reports use without declaring, declaring level two alone and reaching into React's internals, and lists the level-two modules the plugin takes.
 
+## Demo stage: `ctx.stage` (2026-11-20+, experimental)
+
+To make demo images or videos of a feature (store screenshots, release notes, promo material), you can ask Forsion to start a **demo stage**: a separate, isolated copy of Forsion that only holds the demo content your plugin package ships and the plugins you name. It is not signed in and never touches the user's vault or plugin data. You drive it step by step, then take full-resolution screenshots or record video. Desktop only; declare it in the manifest:
+
+```json
+{ "capabilities": ["stage"] }
+```
+
+```js
+const stage = await ctx.stage?.open({
+  fixture: 'fixtures/calendar-demo',  // folder in your plugin package: vault/ becomes the stage's vault, engine.json drives chat replay, human/CALENDAR.db is My calendar
+  plugins: ['calendar'],              // installed plugins to bring in (package only, not their data)
+  theme: 'light', locale: 'en',
+  window: [1440, 900, 2],             // 1440×900 content at density 2: captures are 2880×1800 whatever the user's screen
+  clock: '2026-11-20T10:00',          // where "now" starts in the stage (local time), so dates look the same every take
+  engine: 'scripted',                 // optional: replay chats from engine.json, no model quota; default is no engine
+})
+await stage.space('calendar')
+await stage.click('Friday')            // a reference from read (e12), css:<selector>, or the control's visible text
+await stage.type('Launch event'); await stage.press('Enter')
+const { outline } = await stage.read()
+const shot = await stage.capture({ selector: 'main' })   // { bytes, width, height, mime: 'image/png' }
+const rec = await stage.record({ fps: 30 })               // records this window; a pointer moves to each click first
+await stage.click('New event')
+await rec.pause?.(); await stage.press('Mod+P'); await rec.resume?.()   // the paused part is left out of the video
+const video = await rec.stop()                             // { bytes, mime, width, height, durationMs }
+await stage.close()
+```
+
+- **The first `open` asks the user** for permission; once allowed it does not ask again. If they decline → `denied`.
+- There is one stage per computer at a time: while another plugin has it open → `busy`. Opening again from your own plugin closes the previous one first. The host closes it when your plugin is disabled or reloaded; after 5 idle minutes it stops on its own.
+- Every `open` starts fresh from the demo content; tabs and settings from the last run are not carried over.
+- `fixture` only accepts a relative path inside your plugin package, and symlinks in it are not copied. Only installed plugins can open a stage (not the copy running in the plugin sandbox).
+- Screenshot pixels = window size × density; `rect` is in CSS pixels. Recordings are at most 3840 pixels wide and 120 seconds long (they stop on their own at the limit and `stop()` still returns them). The default is mp4; pass `format: 'webm'` for WebM.
+- Recordings can pause (2026-11-26+): what happens between `rec.pause()` and `rec.resume()` is left out of the video, so you can cut setup steps and waits. Paused time counts toward neither `durationMs` nor the 120-second limit. Pausing while paused or resuming while not paused rejects, and calling either after `stop()` rejects with `closed`. `pause()` / `resume()` skip the queue: an action (click, key press) returns only once the window has settled, about 1.5 s later, and you can pause during that time. To keep just the start of each step, start the action without awaiting it, pause a few hundred milliseconds later, and resume once it returns. Older versions don't have these methods: write `rec.pause?.()` or check for them first.
+- `engine.json`: `{ "models": [...], "runs": [{ "match": "text from the user's message (optional)", "events": [{ "type": "token", "payload": { "delta": "…" }, "delay": 40 }] }] }`. Each message sent in the stage replays the first matching entry in `runs`.
+- The personal calendar (My calendar) is not in the vault: the calendar asks the engine for `human/CALENDAR.db`. To film a calendar with events, put `human/CALENDAR.db` in the fixture and use `engine: 'scripted'` (for a calendar-only shot, `engine.json` can be `{ "runs": [] }`). The replay engine serves it in place of the file in the real engine home. The format is the same as the real one, a plain database table up to 8 MB; every column needs `id` / `name` / `type` and every row `id` / `cells`, and in a table with a checkbox column every row is drawn as a to-do with a tick box: `{ "version": 2, "name": "My calendar", "columns": [{ "id": "name", "name": "Name", "type": "text" }, { "id": "date", "name": "Date", "type": "calendarDate" }, { "id": "done", "name": "Done", "type": "checkbox" }], "rows": [{ "id": "ev1", "cells": { "name": "Launch review", "date": "2026-11-20T14:00/2026-11-20T15:00" } }] }`. Edits to the calendar on the stage stay in that stage only. Without the file the stage shows an empty personal calendar; with `engine: 'none'` there is no engine, so the personal calendar can't be loaded. A link, something that is not a file, or a bad format makes `open` fail with `fixture-invalid`.
+- Every failure rejects with an error that has a `code`: `unsupported`, `invalid`, `denied`, `busy`, `fixture-invalid`, `plugin-missing`, `timeout`, `closed`, `error`.
+- **Publishing**: plugins that declare `stage` must pass store review before the official store installs them (the same per-version review as `internals-raw`). Dev loading and manual installs are not affected.
+- ⚠️ `window.tangu.pluginSandbox` and `window.tangu.pluginStage` are internal host channels. Do not call them from a plugin; use `ctx.stage`.
+
 ## Removing commands and default shortcuts
 
 `ctx.registerCommand` returns a function that removes exactly this registration (2026-11-16+). Registering the same `id` again from the same plugin replaces the earlier command in place (title, action and shortcut all updated), and the replaced registration's remover no longer does anything. So a plugin can add and remove commands while it runs (one per enabled template, say) without being reloaded. Disabling the plugin still removes all of its commands. Older hosts return `undefined` and add a duplicate when an `id` is registered again, so write `off?.()` and register each `id` only once there.
@@ -479,9 +734,116 @@ You can only register inside your own namespace: `id` is a key, and the host bui
 - `urgent: true` (since 2026-11-15): someone, a person or an agent, is stopped and waiting for the person (an approval, for example). On a phone it is never throttled and goes ahead of cards that can wait. It is not sticky; it stays as long as any other card.
 - Both only count when they are `true`, and older hosts ignore them, so you can pass them without checking the host version. Give a card that skips the throttle its own `key` (such as `approval:<id>`) instead of sharing one with ordinary cards; otherwise it replaces them.
 
+## When plugin data can't be read
+
+Since 2026-11-17, `ctx.loadData()` tells "never saved" apart from "saved but unreadable". It returns `null` when nothing was ever saved (or when the saved value is `null`). When the data exists but can't be read (a read error, an empty file, a write cut off halfway, a hand edit that broke it), it rejects with an error whose `code` is `plugin-data-unreadable`. Before, the host treated that case as never saved too, so the plugin started from defaults and its next `saveData` overwrote everything the user had.
+
+When you get this error, don't carry on with defaults and save. Turn off the feature that needs the data, tell the user, and try again on the next load. The host never changes the original file. If a plugin catches the error and saves anyway, the desktop and phone apps first copy the original to `<id>.json.unreadable-<time>`, and refuse the save when even the original can't be copied. For a plugin with `"syncData": true`, if the local file's content is broken and there is a copy in the cloud, the host restores the cloud copy and `loadData` returns normally. Data the plugin saves after a failed read is not uploaded and can't replace the cloud copy until the host has checked with the cloud, even if a later read succeeds or the app restarts. Once a read has failed, this applies to every save the plugin makes until it is reloaded. The next time the cloud is reachable, the cloud copy replaces it if there is one, and the local data it replaces is first copied to `<id>.json.replaced-<time>`. If the cloud has no copy, the local data is uploaded, unless another device uploads one first, in which case that copy wins. If you `await` it in `setup` without catching it, the plugin fails to load and the plugin list shows "Failed to load". Older hosts still return `null` when the data can't be read.
+
+Since 2026-11-18, `ctx.saveData()` rejects a value that turns into nothing as JSON (a function, a `toJSON` that returns `undefined`) and writes nothing. Before, such a value was written as empty content, which the next load then couldn't read. A BigInt or a circular reference already made it reject.
+
 ## Plugin data sync across devices
 
 A plugin that sets `"syncData": true` in its manifest has the data it saves with `ctx.saveData` synced to your other computers and phones through your Forsion account. When you are signed out or offline, the data stays on this device as before and is uploaded once you are back online. If two devices both changed it, the later change wins. The plugin's detail page has a "Sync plugin data across devices" switch to turn it off on one device. If someone uninstalls the plugin without ticking "Keep settings", the copy in the cloud is cleared too; restoring from the Trash uploads this device's copy again, and any other device that still has the plugin uploads its copy as well. The web version does not sync yet. For the API, see the `loadData/saveData` notes in the editor section of the plugin development skill.
+
+## Online vaults
+
+- `ctx.app.vaultKind ?? 'local'` reports whether the vault open in this window is local or online. Older hosts may omit the field.
+- `ctx.app.vaultRoot?.()` returns `null` with no open vault. It returns an absolute path for a local vault, `cloud://<vaultId>` for a default or independent online vault, and `cloud://<vaultId>/<libraryId>` for a legacy online library. Online roots identify the vault. Pass vault-relative paths to file APIs and use `ctx.app.hostPath?.(path)` when you need a filesystem path. It returns `null` online.
+- On desktop, the online vault’s `ctx.storage.vault()` layer stays on this computer. That layer’s `hostPath()` returns `null` online. The app layer continues to follow the engine’s host path capability. `importFromVault()` on either layer rejects with `Plugin storage import needs a local vault` online. Keep the migration pending and retry once a local vault is open.
+
+## Plugin data folder: `ctx.storage` (2026-11-26+)
+
+Plugins used to have only the one JSON blob of `ctx.loadData` / `saveData`, so a plugin that stored images, drafts, caches or indexes had to write them into the user's vault under `Plugins/<plugin ID>/`: the vault kept growing, and all of it synced along with the notes. Now every plugin has a **plugin data folder outside the vault**, `ctx.storage`, for text or binary files of any size. The skill carries the same description in `references/plugin-storage.md`.
+
+### What goes in the vault, what goes in plugin data
+
+- **In the vault** (through `ctx.app.workFolder()`): notes the plugin saves for the user (things they open from the file tree), the files those notes embed, and finished exports the user asked to save there.
+- **In `ctx.storage`**: everything that belongs to the plugin itself: settings and state beyond the JSON blob, indexes, caches, drafts, trial versions, intermediate output, logs, job records, undo copies, version snapshots, window captures, renders, bundled scripts and tools.
+- **Self-check**: after uninstalling this plugin, would the user still want this in their vault? Yes → vault. No → `ctx.storage`.
+- **The one exception**: a small index (a few KB) that only makes sense next to the notes, such as "which note was clipped from which URL", may stay a dot-file in the work folder. Anything large or ever-growing (snapshots, undo copies, one sidecar per image, renders, window captures, tool scripts) goes into `ctx.storage`.
+
+| Example | Where |
+|---|---|
+| Clipped articles, meeting minutes, transcripts, quick notes, literature notes, weekly reports, card decks, whiteboards, mind maps, video project files | vault |
+| Images, audio and video embedded in those notes; a PDF or mp4 the user chose to export | vault (beside the note, or where the user chose) |
+| Trial drafts, the image of every render, window captures | `ctx.storage`; give the user a "Save to vault" button for the one they want to keep |
+| Indexes, caches, job records, undo copies, version snapshots, raw output of a failed model call | `ctx.storage` (per-library ones in the `vault()` layer) |
+| Scripts, tools, music and notes the plugin keeps for itself | `ctx.storage`, or ship them in the plugin package |
+| Recordings, imported 3D models, dropped-in reference originals | either: the vault when a note links or embeds it, `ctx.storage` when only the plugin uses it |
+| A few-KB index that matches notes to their sources | may stay a dot-file in the work folder |
+
+The host does not block vault writes. A dev copy that writes a dot-file, or a single non-note file (not `.md` / `.db`) over 5 MB, into the vault gets one console hint; installed plugins get none. The work folder's default is unchanged (`Plugins/<plugin ID>`, and a folder the user set still wins); its meaning narrows to "where the plugin saves notes for the user". A plugin that saves no notes never creates its folder in the vault.
+
+### API
+
+Paths are relative to the layer and `/`-separated; `..`, absolute paths (a leading `/`) and drive letters throw a `TypeError`. After the plugin is turned off, the read and write methods reject (`plugin-disposed`) and `url()` / `vault()` return `null`.
+
+```js
+const store = ctx.storage
+if (store) {
+  await store.write('exports/c1.png', pngBytes)          // atomic, creates parent folders
+  img.src = store.url('exports/c1.png')                   // an address for <img> / <video>
+    ?? URL.createObjectURL(new Blob([await store.readBytes('exports/c1.png')], { type: 'image/png' }))
+  const files = await store.list('exports')               // [{ name, path, kind, size, mtime }]
+}
+```
+
+- `readText(path)` / `readBytes(path)`: `null` when the file does not exist; **any other read failure rejects**. Never treat it as empty and write defaults over it.
+- `write(path, data)`: temp file + rename, replaces an existing file. A plugin's write-type calls (`write` / `append` / `remove` / `move` / `importFromVault`) share one queue and run in call order, so while a long `importFromVault` runs, that plugin's later writes wait for it. `append(path, data)` appends (creating the file when missing), for writing large output such as recordings in chunks; it is not atomic.
+- `list(folder?)`, `stat(path)`: `[]` / `null` when missing. `remove(path)` deletes permanently (this is the plugin's own data: no trash). `move(from, to)` moves within the same layer and rejects when the target exists.
+- `usage()`: bytes of the whole folder (both layers) and of its `cache/` folders.
+- `url(path)`: a synchronous address for `<img>` / `<video>` / `fetch`, read in byte ranges (videos can seek). `null` where the host cannot give one: then read the bytes and make a Blob URL.
+- `hostPath(path?)`: the absolute path of a file or folder in this layer on the computer (omitted = the layer root), for handing to the Agent or a script (a `cwd`, a script path). Async; it has a value only when the engine runs on this computer (the same gate as `ctx.app.hostPath`), and is `null` on mobile and after the plugin is turned off. It only computes the path: it does not create the folder or check that it exists, so write into it first. Older hosts lack it: `await ctx.storage?.hostPath?.('tools')`.
+
+### Two layers
+
+- `ctx.storage` follows the app: it survives switching vaults and works with no vault open.
+- `ctx.storage.vault()` is a layer per library (`vaults/<library key>/` in the same folder), for indexes and caches derived from one vault's notes. `null` with no library open; the methods are the same. It is also `null` while the library is still being restored at startup: call `vault()` when you need it rather than keeping the one you got at startup. The key comes from the library folder's path: a library moved outside Forsion gets a fresh, empty layer, and the old one stays and still counts in `usage()`. After the user switches libraries, operations on the old library's layer reject: call `vault()` again.
+- `cache/` in either layer is the plugin's to rebuild at any time: "Clear cache" in the Data section of the desktop plugin page empties only that.
+- Reserved names (any letter case): the top-level `vaults/` on the app layer and the top-level `.forsion-imports/` (import records) on a vault layer; writes there are refused.
+
+### Where it lives, where it exists
+
+| Host | `ctx.storage` |
+|---|---|
+| Desktop | `~/.forsion/tangu/plugin-data/<plugin ID>/` (dev: `~/.forsion-dev/…`; Store installs use `market-<uuid>` as the plugin ID), the same folder as a same-ID engine plugin's `paths.dataDir` |
+| Mobile app | the app's private data folder (`Data/plugin-data/<plugin ID>/`). `url()` returns `null` until the app has resolved its file address at startup. `importFromVault` rejects on a cloud vault (nothing is written) and works on a local vault; uninstalling keeps this folder (like the JSON blob) |
+| Web, shared pages, older hosts | absent: write `ctx.storage?.…` |
+
+⚠️ Don't confuse it with `~/.forsion/plugins-data/<id>.json` (with an s): that is the `ctx.loadData` / `saveData` blob. Hard-code neither path.
+
+Not synced with the account (`syncData` covers only the JSON blob), not in the vault, no library needed. When the plugin is uninstalled on desktop, its data folder goes to Forsion's trash together with its settings; ticking "Keep settings and data for a reinstall" keeps it.
+
+When the host has no `ctx.storage` (web, older versions), keep doing what you did before (small state in the JSON blob, files in the work folder), or turn the feature off and say why; don't push large data into `localStorage`.
+
+### Old data already in the vault
+
+The host never moves or deletes old files in the vault. For old data the plugin recognises, copy it in with `importFromVault`; the originals stay in the vault for the user to delete or keep (the Data section of the plugin page says how many files the work folder still holds).
+
+```js
+const v = ctx.storage?.vault()                      // needs an open library
+if (v) {
+  const r = await v.importFromVault({
+    id: 'index-v1',                                   // [a-z0-9][a-z0-9._-]{0,63}; once per library
+    from: `${ctx.app.workFolder()}/.my-index.json`,   // vault-relative
+    to: 'index.json',                                 // optional; default: the layer root
+  })
+  // r.status: 'complete' / 'already-done' → read the copy in v from now on
+  //           'missing' → nothing there, nothing recorded; call again later (sync may deliver it)
+  // r.skipped: targets that already existed with different content, left alone
+}
+```
+
+- `from` must be inside your work folder, `Plugins/<plugin ID>` or `Plugins/<display name>` (the default before 2026-10-21); anything else rejects.
+- Copy, never move: every file is checked against its original. A second call with the same `id` returns `already-done`; a completion record that cannot be read or recognised rejects, so don't treat that as "not copied yet".
+- Call `ctx.storage.importFromVault` for data that follows the app and the `vault()` layer's for per-library data; both need an open local library.
+- Don't delete the vault originals yourself after copying; tell the user they can.
+- This is not `ctx.app.migrateWorkFolder`: that one moves **notes** from an old folder into the new English-ID work folder.
+
+### The engine half
+
+`ctx.paths.dataDir` is still `<TANGU_HOME>/plugin-data/<engine plugin ID>/`. An engine plugin inside a Forsion plugin bundle also gets `ctx.paths.bundleDataDir` (2026-11-26+): the bundle's plugin data folder `<TANGU_HOME>/plugin-data/<bundle plugin ID>/`, which is what the desktop half sees as `ctx.storage` (the `market-<uuid>` folder name for Store installs, the bundle manifest `id` otherwise); it equals `dataDir` when the two IDs match. Older engines lack it: `ctx.paths.bundleDataDir ?? ctx.paths.dataDir`. The two halves share one folder only when the engine runs on this computer (the local managed engine); with an engine on another computer they are separate. The engine half also leaves the top-level `vaults/` alone and expects `cache/` to be emptied.
 
 ## Startup and icons
 
@@ -638,7 +1000,7 @@ Since 2026-10-19 (added when Server Admin started flagging the feedback center):
 
 - `ctx.app.setSpaceDot?(spaceId, on)` puts an attention dot on the top-right of your own Space's icon in the Ribbon, in the same red as the inbox unread badge. Pass `true` to show it and `false` to remove it. It only accepts a Space bundled with your plugin; for anyone else's or a built-in Space it returns `false`. If the Space has both a dot and a progress ring, only the dot is drawn; an unread badge is shown first. The host clears the dot for you when your plugin is disabled. While the dot is shown, the icon's accessible name says it has new activity.
 - Unread rows in a list still use `ListItem.unread` (the shared unread dot, drawn in the theme's indicator colour rather than red). To make it noticeable from other Spaces too, pair it with `setSpaceDot`.
-- `ctx.app.sync?` (since 2026-10-20, **first-party built-in bundles only**; used by Penzor Cloud's Sync page) reads and changes this computer's three cloud sync items. `get()` returns a snapshot (whether the vault, agents & memory, and plugin data are each on, first-sync progress, and the pending merge question when the cloud already holds a copy from a second computer); `subscribe(fn)` notifies on change; `refresh()` re-reads; `set(kind, on)` turns one item on or off (`notes` / `agents` / `plugins`); `resolveNotes('merge' | 'cloud' | 'skip')` answers the merge question; `runNow()` syncs once right away. The host owns the switches and the sync engines; the plugin only draws the page. For ordinary plugins, on phones and on the web, the whole member is absent.
+- `ctx.app.sync?` (since 2026-10-20, **first-party built-in bundles only**; used by Penzor Cloud's Sync page) reads and changes this computer's three cloud sync items. `get()` returns a snapshot (whether the vault, agents & memory, and plugin data are each on, first-sync progress, and the pending merge question when the cloud already holds a copy from a second computer); `subscribe(fn)` notifies on change; `refresh()` re-reads; `set(kind, on)` turns one item on or off (`notes` / `agents` / `plugins`); `resolveNotes('merge' | 'cloud' | 'skip')` answers the merge question; `runNow()` syncs once right away. Since 2026-11-27 the snapshot also carries `sealed: { agents, plugins }`: a kind marked `true` is paused and not syncing for now (`agents.on` / `plugins.on` still report the stored choice); `set` on it answers `ok` but writes nothing, and the page should lock it and say "Not syncing for now". Older hosts omit the field, which means nothing is sealed. The host owns the switches and the sync engines; the plugin only draws the page. For ordinary plugins, on phones and on the web, the whole member is absent.
 
 ### Popup queue
 
@@ -727,6 +1089,8 @@ ctx.app.writeFileScoped?.(path, text, expectedRoot, {create:true})
 `ctx.app.migrateWorkFolder?` is a one-time local upgrade migration into the plugin's default `Plugins/<plugin ID>` folder. The plugin owns the schema and path rewrites; the host owns validation, exclusive copying, committing after comparing the index, and recovery from interruptions; the original folder stays as a backup. A request supplies an upgrade `id`, the captured `expectedRoot`, the legacy vault-root or `Plugins/<previous name>` `source`, the default `target`, and an optional `plan`: the exact index text `before`/`after`, source text edits (`path`, `before`, `after`) and the referenced nonempty `requiredFiles`. Without a plan it only queries / reconciles the per-vault journal. The plugin validates its own schema and refuses when both sides hold data; the host validates snapshots, rejects symlinks and path traversal, copies without overwriting, verifies hashes, then publishes the index under the shared text lock. A completed journal never re-imports deleted entries. A manually set work folder rejects automatic migration; unsupported hosts (web, mobile, cloud) omit this method, so the plugin must keep an explicit recovery entry.
 
 Default folders use the stable English plugin ID and don't change with the display name or language. External manifest IDs must match `^[a-z0-9][a-z0-9-]{0,63}$`; use English words for new IDs and keep published IDs stable. Store installs use the immutable `market-<UUID>` as the effective ID, which may differ from the manifest ID or a historical install-folder alias; call `workFolder()` rather than building the identity folder yourself. Plugins without migration support keep reading their existing display-name folders. To migrate, first feature-detect both APIs, get the new default folder with `workFolder({ preferId: true })`, validate your own data, then wait for the migration to finish. A folder the user set manually always takes precedence.
+
+Since 2026-11-26 the work folder holds only the notes the plugin saves for the user (plus the files those notes embed and exports the user asked to save there). The plugin's own indexes, caches, snapshots and drafts go in `ctx.storage`, and old data already in the vault is copied out with `ctx.storage.importFromVault`; see "Plugin data folder: `ctx.storage`" above. `migrateWorkFolder` only moves notes into the new work folder.
 
 A status query without a plan can reconcile the migration journal of the previous display-name folder; write plans for an old target are still rejected, and manual preferences and vault / revocation checks still apply. Before migrating, bare media links are resolved against the original vault as they actually resolve there, keeping user-added attachments where they are (beside notes) instead of assuming an `assets/` location.
 

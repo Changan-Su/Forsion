@@ -8,7 +8,9 @@
  *     三者都走 env,不上进程列表。
  *   - /health 轮询就绪(300ms × 20s 超时)
  *   - stdout/stderr 环形缓冲 200 行(设置页可查看)
- *   - 意外退出指数退避自动重启(≤3 次),before-quit SIGTERM→3s→SIGKILL
+ *   - 意外退出指数退避自动重启(≤3 次),计划内关闭先给引擎 5s 落盘再强杀
+ *   - 停引擎前先把「为什么停」原子写进 <TANGU_HOME>/shutdown-intent.json(中断任务续跑方案 B,contracts/shutdownIntent.ts):
+ *     引擎收到关停请求时读它,把在途任务记成 interrupted(<原因>);意外退出不写(引擎下次启动推定 crash)。
  * dev:包根 dist/ 缺失 → 报错引导先 `npm run build`(回落 external 模式)。
  * 打包:extraResources 的 resources/tangu-server/(dist + node_modules 同级,Node 解析自然命中)。
  *   打包版不直接跑 standalone 入口,而是经引擎自己的启动器 dist/boot/launch.js:它决定跑安装包自带的 dist,
@@ -17,7 +19,7 @@
 import { app } from 'electron'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createServer } from 'node:net'
-import { existsSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync, writeFileSync, mkdirSync, chmodSync, renameSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -28,8 +30,37 @@ import { amadeusConfigPath } from './amadeus/settings'
 import { COMPUTER_HISTORY_DESKTOP_CONFIG_ENV, COMPUTER_HISTORY_DESKTOP_CONFIG_FILE } from '../shared/computerHistory'
 import { REMOTE_LOCK_FILE, REMOTE_LOCK_FILE_ENV } from '../shared/remoteSafety' // P1-K2
 import { composeEnginePath, pathKeyOf, withBundledGit } from './envPath'
+import { SHUTDOWN_INTENT_FILE, type ShutdownIntentReason } from '../../tangu-agent/src/contracts/shutdownIntent'
+import { isFolderUnit } from './hostRole'
+import { FOLDER_UNIT_PATH_ENV } from './localUnits'
+import { pathRelation } from './pathOverlap'
 
 export type BackendState = 'stopped' | 'starting' | 'ready' | 'crashed'
+
+/** 停引擎的原因(写进 shutdown-intent.json,引擎据此把在途任务记成 interrupted(<原因>))。意外退出没有原因、不写。
+ *  engine_stop = 明说「这次停了别续」(只清桌面设置、保留引擎数据:续跑开关随设置一起没了,不能按缺省开去续)。
+ *  契约 ShutdownIntentReason 由引擎那半补上 engine_stop;补上之前这里本地并一下,补上后这个并集就是原样。 */
+export type EngineStopReason = ShutdownIntentReason | 'engine_stop'
+
+/**
+ * 把「为什么停」原子写进 `<dir>/shutdown-intent.json`(先写临时文件再 rename):引擎收到关停请求时同步读一次,
+ * 来不及关停时下次启动按 pid 对上它。必须在请求关停**之前**同步落盘。
+ * 写不进(磁盘满 / 只读)只记日志:没有意图 = 引擎按 engine_stop / crash 算,不当成计划内,不影响停引擎本身。
+ */
+export function writeShutdownIntent(dir: string, reason: EngineStopReason, pid: number, now = Date.now()): boolean {
+  const file = join(dir, SHUTDOWN_INTENT_FILE)
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(tmp, JSON.stringify({ reason, pid, at: now }), 'utf8')
+    renameSync(tmp, file)
+    return true
+  } catch (e) {
+    try { rmSync(tmp, { force: true }) } catch { /* ignore */ }
+    console.warn('[tangu-desktop] shutdown intent not written:', (e as Error)?.message || e)
+    return false
+  }
+}
 
 export interface EngineOverlayControl {
   /** 下一次拉起引擎,启动器会挑中的热更新版本;没有合格的 = null。 */
@@ -143,6 +174,31 @@ export interface BackendStatus {
  * 空 / C / POSIX / C.* 视为未设置。只有四个都不可用才注入:TANGU_LANG 排在最前,用户 shell 里设了 LANG=en_US 而系统界面是中文时,
  * 注入的 zh 会把用户的英文盖掉(Codex 评审 09-25)。「可用」口径必须与引擎那两处一致。
  */
+/** 老版本种在默认笔记库根上的 Calendar.db 交给引擎镜像的条件:家目录和工作区**同进同退** —— 要么都是默认那台的、要么都被挪走了
+ *  (台架的临时目录、文件夹 Unit 的 <文件夹>/home + <文件夹>/Forsion)。一边真一边假就会把台架的日历合进真的 human/ 和账号云端,
+ *  或者反过来。比的是实际生效的目录,不看环境变量(安装版的工作区不认 FORSION_WORKSPACE_DIR,但文件夹 Unit 的认)。 */
+export function defaultCalendarFor(o: { home: string; workspace: string; machineHome: string; machineWorkspace: string; real?: (p: string) => string }): string | null {
+  const real = o.real ?? ((p: string): string => { try { return realpathSync(p) } catch { return p } })
+  const ownHome = real(o.home) === real(o.machineHome)
+  const ownWorkspace = real(o.workspace) === real(o.machineWorkspace)
+  return ownHome === ownWorkspace ? join(o.workspace, 'Amadeus', 'Calendar.db') : null
+}
+
+/**
+ * 按这一份的身份补的引擎环境变量(folderDir = 文件夹 Unit 的文件夹;默认那台 / 插件沙箱 = null):
+ *  · 文件夹 Unit 不开 Forsion Clip / 浏览器扩展桥(47654 / 47655 是默认那台的);
+ *  · 指向文件的几个变量(日历镜像、令牌文件、数据库、笔记库……)必须落在本文件夹里,不在就丢掉(空串 = 关,照留),
+ *    日历随后由宿主按这一份重新算。
+ */
+export function engineRoleEnv(env: NodeJS.ProcessEnv, folderDir: string | null): void {
+  if (folderDir === null) return
+  env.TANGU_BROWSER_EXTENSION = '0'
+  for (const k of FOLDER_UNIT_PATH_ENV) {
+    const v = env[k]
+    if (v && pathRelation(v, folderDir) !== 'inside') delete env[k]
+  }
+}
+
 export function injectEngineLang(env: NodeJS.ProcessEnv, appLocale: string): void {
   const usable = (v: string | undefined): boolean => {
     const s = (v || '').trim()
@@ -180,6 +236,7 @@ export class BackendManager {
   private overlayExits = 0
   /** 最近一次就绪时引擎在 /health 里报的版本号;没报 = null。 */
   private healthVersion: string | null = null
+  private healthHostShutdown = false
   /** 本机引擎令牌(TANGU_LOCAL_TOKEN):每个 App 进程(= 每次启动)一枚,引擎重启沿用 —— 渲染层缓存的
    *  cfg.token 跨 ensureBackend 重启照样有效。与 forsion_token 无关,auth.json 续期 / 换号都不动它。 */
   private readonly localEngineToken = randomBytes(32).toString('hex')
@@ -188,6 +245,21 @@ export class BackendManager {
   /** 电脑历史数据钥匙(hex)。经 stdin 私有通道交给引擎:每次拉起时发一次,钥匙后到(引导里才打开电脑历史)就当场补发 ——
    *  不走 env(要换就得重起引擎,会断掉在跑的会话;env 还会出现在 ps 里),不走 HTTP(本机令牌渲染层 / 设备页反代也有)。 */
   private computerHistoryKeyHex: string | null = null
+  /** 「重启后自动接着做未完成的任务」的内存镜像(真源 = config.autoResumeInterrupted,缺省开)。每次拉起时读它 ——
+   *  包括意外退出后的自动重启 —— 写进 TANGU_AUTO_RESUME;引擎只在启动时读,所以拨开关不用重启引擎(下次启动就按新值)。 */
+  private autoResume = true
+
+  setAutoResume(on: boolean): void {
+    this.autoResume = on
+  }
+
+  /** 内置 skills.sh 来源开着 = 引擎可以把收录技能列给 Tangu(TANGU_MARKET_COLLECTED)。引擎只在启动时读;
+   *  缺省关:没告诉引擎就不列 —— 老外壳里热更上来的新引擎同理,老外壳的卡片安装认不了 src_ 编号。 */
+  private marketCollected = false
+
+  setMarketCollected(on: boolean): void {
+    this.marketCollected = on
+  }
 
   /** 钥匙就绪:记下(之后每次拉起都带上),引擎在跑就当场发。 */
   setComputerHistoryKey(hex: string): void {
@@ -198,10 +270,13 @@ export class BackendManager {
 
   /** 主进程 → 引擎的私有通道(引擎侧 tangu-agent/src/core/hostChannel.ts):一行一条 JSON。写不进(引擎刚退)就算了,
    *  下次拉起会重发。 */
-  private sendHostMessage(child: ChildProcess, msg: Record<string, unknown>): void {
+  private sendHostMessage(child: ChildProcess, msg: Record<string, unknown>): boolean {
     const stdin = child.stdin
-    if (!stdin || stdin.destroyed || !stdin.writable) return
-    try { stdin.write(`${JSON.stringify(msg)}\n`) } catch { /* EPIPE:引擎已退 */ }
+    if (!stdin || stdin.destroyed || !stdin.writable) return false
+    try {
+      stdin.write(`${JSON.stringify(msg)}\n`)
+      return true
+    } catch { return false }
   }
 
   onStatus(cb: (st: BackendStatus) => void): () => void {
@@ -241,6 +316,9 @@ export class BackendManager {
       staleDist: this.isDistStale(),
     }
   }
+
+  /** Identity of this managed child, independent of pid/port reuse. */
+  readyProcess(): object | null { return this.state === 'ready' ? this.child : null }
 
   /** 桌面 ↔ 托管引擎的本机令牌(= spawn 时的 TANGU_LOCAL_TOKEN):渲染层 cfg.token、unitWeb 的 /engine 反代、
    *  MCP 桥、主进程自己打引擎,全都用它。
@@ -343,8 +421,9 @@ export class BackendManager {
     return true
   }
 
-  async start(settings: ManagedBackendSettings): Promise<BackendStatus> {
-    const stopped = this.stop()
+  /** 恒先停再起:正在跑的引擎按 reason 记下「为什么停」(见 stop)。 */
+  async start(settings: ManagedBackendSettings, reason?: EngineStopReason): Promise<BackendStatus> {
+    const stopped = this.stop(reason)
     const gen = this.gen // stop() 同步 +1 之后取;同一 tick 里紧跟的 stop() 会再 +1,作废本次拉起
     await stopped
     if (gen !== this.gen) return this.getStatus()
@@ -409,6 +488,9 @@ export class BackendManager {
       // 没有这个请求方。宿主在 spawn 时把同一个真实 App 版本交给引擎,供通道 run 写入 input.client;
       // 源通道仍单独保留在 input.source.channel,不拿 wechat/telegram/qq 污染「端×版本」维度。
       env.TANGU_HOST_CLIENT = `desktop/${app.getVersion()}`
+      // 中断任务续跑方案 B:引擎启动时读一次,'0' = 被打断的任务不自动接着做(只给「继续生成」)
+      env.TANGU_AUTO_RESUME = this.autoResume ? '1' : '0'
+      env.TANGU_MARKET_COLLECTED = this.marketCollected ? '1' : '0'
       // 通道回复 / TUI 的界面语言:用户 env 里没有任何可用的语言变量才按系统界面语言注入(见 injectEngineLang)
       injectEngineLang(env, app.getLocale?.() || '')
       env.TANGU_BROWSER_ENABLED = s.browserEnabled === false ? '0' : '1'
@@ -421,6 +503,7 @@ export class BackendManager {
       env.TANGU_BROWSER_EXTENSION_PORT = app.isPackaged ? '47654' : (process.env.TANGU_BROWSER_EXTENSION_PORT || '47655')
       // 扩展本体是 Forsion Clip(npm @forsion/clip):安装包里在 tangu-server/browser-extension(引擎自己找得到),dev 指到依赖里那份
       if (!app.isPackaged) env.TANGU_BROWSER_EXTENSION_DIR = clipSourceDir()
+      engineRoleEnv(env, isFolderUnit() ? dirname(forsionHomeDir()) : null) // 文件夹 Unit 的 home = <文件夹>/home
       // 通道(微信/Telegram/QQ)配置改由引擎直接读 config.json channels/wechat 段,不再经 env 注入
       //(旧 TANGU_WECHAT_* env 会压过 config,新设置页写 /agent/channels 后热生效,无需重启后端)。
       // 让后端的微信远程会话落到桌面默认工作区(host 执行 cwd);兜底 ~/Tangu。
@@ -431,11 +514,13 @@ export class BackendManager {
       // 老版本种在默认笔记库根上的 Calendar.db(和 amadeus/ipc.ts defaultVaultRoot 同一个路径),还在就由引擎和 human/CALENDAR.db 双向镜像。
       // 家目录和工作区要么都是默认的、要么都被台架重定向了才给:一边真一边假就会把台架的日历合进真的 human/ 和账号云端,
       // 或者把台架的 human/ 合进真库(打包版的 defaultWorkspaceDir 不认 FORSION_WORKSPACE_DIR)。外面已经给了(含空串 = 关)就照用。
-      const real = (p: string): string => { try { return realpathSync(p) } catch { return p } }
-      const ownHome = real(forsionHomeDir()) === real(join(homedir(), isDevMode() ? '.forsion-dev' : '.forsion'))
-      const ownWorkspace = app.isPackaged || !process.env.FORSION_WORKSPACE_DIR?.trim()
-      if (env.FORSION_DEFAULT_CALENDAR === undefined && ownHome === ownWorkspace)
-        env.FORSION_DEFAULT_CALENDAR = join(defaultWorkspaceDir(), 'Amadeus', 'Calendar.db')
+      if (env.FORSION_DEFAULT_CALENDAR === undefined) {
+        const cal = defaultCalendarFor({
+          home: forsionHomeDir(), workspace: defaultWorkspaceDir(),
+          machineHome: join(homedir(), isDevMode() ? '.forsion-dev' : '.forsion'), machineWorkspace: join(homedir(), isDevMode() ? 'Forsion-Dev' : 'Forsion'),
+        })
+        if (cal) env.FORSION_DEFAULT_CALENDAR = cal
+      }
       // 电脑历史的第二道闸:桌面壳配置(userData,随产品名 / dev 变,引擎猜不到)的绝对路径。引擎除了 state.json 还要求这份
       // 文件里 computerHistoryEnabled === true —— state.json 写不进也删不掉时,已落进这里的「关」照样让引擎按关(见 shared 契约)
       env[COMPUTER_HISTORY_DESKTOP_CONFIG_ENV] = join(app.getPath('userData'), COMPUTER_HISTORY_DESKTOP_CONFIG_FILE)
@@ -495,6 +580,7 @@ export class BackendManager {
       if (this.computerHistoryKeyHex) this.sendHostMessage(child, { computerHistoryKey: this.computerHistoryKeyHex })
       this.spawnedEntry = entry
       this.spawnedAt = Date.now()
+      this.healthHostShutdown = false
       this.child = child
       child.stdout?.on('data', (d) => this.pushLog(String(d)))
       child.stderr?.on('data', (d) => this.pushLog(String(d)))
@@ -533,8 +619,11 @@ export class BackendManager {
       try {
         const r = await fetch(`http://127.0.0.1:${this.port}/health`, { signal: AbortSignal.timeout(1000) })
         if (r.ok) {
-          const version = await r.json().then((b: { version?: unknown }) => b?.version, () => undefined)
+          const health = await r.json().then((b: { version?: unknown; hostShutdown?: unknown }) => b, () => undefined)
+          if (this.child !== child || gen !== this.gen) return false
+          const version = health?.version
           this.healthVersion = typeof version === 'string' && version ? version : null
+          this.healthHostShutdown = health?.hostShutdown === true
           return true
         }
       } catch { /* not yet */ }
@@ -580,7 +669,9 @@ export class BackendManager {
     }, wait)
   }
 
-  async stop(): Promise<void> {
+  /** reason = 为什么停(退出 / 更新 / 引擎重启 / 换账号):手里有引擎进程时,关停**之前**同步写好 shutdown-intent.json。
+   *  不带 = 不写(引擎按 engine_stop 记;清空数据这类之后不会再有续跑的场合)。 */
+  async stop(reason?: EngineStopReason): Promise<void> {
     const gen = ++this.gen // 先作废在途的拉起链(可能正卡在 freePort / waitHealthy,手里还没有 child)
     if (this.restartTimer) {
       clearTimeout(this.restartTimer)
@@ -588,9 +679,14 @@ export class BackendManager {
     }
     const child = this.child
     if (child) {
+      if (reason && child.pid && child.exitCode === null && child.signalCode === null) writeShutdownIntent(tanguDataDir(), reason, child.pid)
       this.stopping = true
       this.child = null
-      this.retiring = Promise.all([this.retiring, terminate(child)])
+      const useHostShutdown = process.platform === 'win32' && this.healthHostShutdown
+      this.retiring = Promise.all([this.retiring, terminate(child, () => {
+        // Windows maps SIGTERM to TerminateProcess. Ask a compatible engine to drain over its private stdin pipe.
+        if (!useHostShutdown || !this.sendHostMessage(child, { shutdown: true })) child.kill('SIGTERM')
+      })])
     }
     // 屏障:哪怕这次手里没有 child,前一个 stop() 摘下的那个也要等它退干净 —— 装更新 / 删库 / 退出 App
     // 都在 stop() 之后动手,提前放行 = 对着还活着的引擎做这些事。
@@ -615,21 +711,21 @@ export class BackendManager {
   }
 }
 
-/** SIGTERM → 3s → SIGKILL,等 exit;SIGKILL 后 2s 仍没有 exit(僵尸 / 句柄卡死)也放行,别让屏障卡住之后所有 stop/start。 */
-function terminate(child: ChildProcess): Promise<void> {
+/** 计划内关停 → 5s → SIGKILL,等 exit;SIGKILL 后 2s 仍没有 exit(僵尸 / 句柄卡死)也放行。
+ *  5s:引擎收到关停请求后有 3s 让在途任务停在安全处并记成 interrupted、4s 硬退出(中断任务续跑方案 B 6.6)。 */
+export const TERMINATE_GRACE_MS = 5000
+function terminate(child: ChildProcess, requestShutdown: () => void): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   return new Promise<void>((resolve) => {
     const killTimer = setTimeout(() => {
       try { child.kill('SIGKILL') } catch { /* ignore */ }
       setTimeout(resolve, 2000)
-    }, 3000)
+    }, TERMINATE_GRACE_MS)
     child.once('exit', () => {
       clearTimeout(killTimer)
       resolve()
     })
-    try { child.kill('SIGTERM') } catch {
-      clearTimeout(killTimer)
-      resolve()
-    }
+    try { requestShutdown() } catch { /* Still use the bounded hard-kill fallback. */ }
   })
 }
 

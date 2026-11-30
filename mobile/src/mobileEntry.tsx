@@ -35,8 +35,10 @@ import { browserChromeInstalled, installBrowserChrome } from './browserChrome'
 import { installNativeFilePicker } from './nativeFiles'
 import { installShareInbox } from './shareInbox'
 import { installPhoneControl } from './phoneControl'
+import { installLocalEngine } from './localEngine'
 import { installPhoneGuideHost } from './phoneGuide'
 import { installTapRipple } from './tapRipple'
+import { installPhonePageViews } from './phonePages'
 import { Capacitor } from '@capacitor/core'
 
 window.addEventListener('error', (e) => { console.error('[tangu-mobile] window error:', e.error || e.message) })
@@ -70,6 +72,8 @@ try {
   if (!Capacitor.isNativePlatform() && !window.tangu?.mobile) installBrowserChrome()
   // 按压反馈:Android App 与网页移动壳里是从落点散开的水波纹(别的端仍是 base.css 那层整块变灰)。
   if (Capacitor.getPlatform() === 'android' || browserChromeInstalled()) installTapRipple()
+  // 手机 Dock 的「应用」「我」两整页(lcl phoneDock.ts):装上之后,画 Dock 的宿主(原生 / 网页)在竖屏单列时是固定五格。
+  installPhonePageViews()
   // 系统文件选择器(window.tangu.pickFiles):原生半屏里点「添加文件」时 WebView 没有用户激活,文件 input 打不开。
   installNativeFilePicker()
   // 丝滑光标:desktop 在 main.tsx 装,移动端走的是本模块 —— 漏装过一轮(用户实报「移动端没生效」)。
@@ -91,6 +95,9 @@ try {
   installShareInbox()
   // 互联设备入口(⋯ 菜单,Forsion Unit):数据桥在才上架 —— App(mobileShim)有 unitsList,
   // 设备页(unitShim)没有(设备页里不套设备页),自然隐藏。
+  // 这台手机(本机引擎,第 1 期):原生 ForsionLocalEngine 在(带启动器的测试渠道包)才装上 window.tangu.localEngine,
+  // 「在哪运行」里的「这台手机」一行与侧栏分组都看它;排在 installUnitsEntry 前,弹层第一次打开就读得到状态。
+  installLocalEngine()
   installUnitsEntry()
   // 灵动岛:agent 在跑时把进度 / 待审批贴到各家的岛上(Android 16 Live Updates),点岛回到那个会话。
   installLiveIsland()

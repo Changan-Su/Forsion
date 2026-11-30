@@ -35,11 +35,15 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only filechange               # 变动感知(11-07):读过的文件被用户改了 → 下一轮开头 / run 内续调前都带 diff 告诉模型,且不拿旧副本覆盖。改 tools/readState.ts / tools/fileChangeNotice.ts / agentLoop 那两处注入后跑;负对照 TANGU_FILE_CHANGE_NOTICE=off(①② 须红)
  *                                                           #   判据:回显服务收到真 key(工具参数换回了)、模型答「不是 sk-proj- 开头 / 是占位符」、engine.log 有 [mask]。--mask-off = 负对照(config 里关掉,须红)。改 llm/outboundMask.ts 后跑
  *   npm run live:harness -- --only chat,tool,loop            # loop = 轮数耗尽末轮收尾(改 agentLoop 末轮/收尾提示后跑)
+ *   npm run live:harness -- --only imagemulti                # 生图多张 + 标注改(11-23,生图多张与标注改图方案 1B/1C/2B):①「画 3 张…」= generate_image 合计正好 3 张(一次 n=3 或逐张各调一次都行,拼成一张不算);② 原图 + 带编号标注副本 + 编号清单 → edit_image 只拿原图(标注副本不进改图来源);
+ *                                                           #   ③ 两张图「分别改」→ 两次 edit_image、每次一张;④ 一张带标注 + 一张不带的多张消息(1C)→ 两次、来源 [1] / [3]。假生图后端同 imageedit。改 imageTools / imageEdit 的工具说明、客户端标注发送的正文后跑
  *   npm run live:harness -- --only imageedit                 # edit_image 图源(10-19,改图跨轮取图方案 B1 + B2):同会话三轮 —— 附两张图先别动 → 不带附件让它合成 → 改刚合成的那张;假生图后端核上传的是哪几张。改 imageEdit.ts / hydrate 的带图消息 / 展示文件 source 后跑
  *   npm run live:harness -- --only skillpick,settingsnav     # 反馈 6a239e58(10-04):指定技能清单只列目录、正文经 use_skill 取(改 services/skillLoadout.ts 后跑);
  *                                                           #   「语音在哪设置」经界面命令直达设置页、不用电脑操控,网页检索次数只计数(改 desktop open-settings 的 description / params、
  *                                                           #   app_settings 的返回文本后跑)。--settingsnav-no-voice = 负对照(落点清单里没有语音页,开不到 → 必须红)
  *   npm run live:harness -- --only pluginui                  # 改 skills/forsion-plugin 的「Desktop plugin UI」一节 / tools/ui-reinvent.mjs / plugin_sandbox 的界面体检后跑:写一个带 Space 的小插件,下拉 / 菜单 / 确认 / 空状态须用宿主零件
+ *   npm run live:harness -- --only taskskill                 # 改任务卡「在这里做」交技能的方式(desktop views/chat2/taskLanding.ts)或引擎 requestedSkillIds 的尾部指令后跑:
+ *                                                           #   只带任务书 + requestedSkillIds,模型须先 use_skill 取回 forsion-plugin,落库的用户消息就是原文。--taskskill-neg = 不带 id 的对照
  *   npm run live:harness -- --only pluginlook                # 改 skills/forsion-plugin 的「外观开关:跟着宿主走」一节后跑:须经 use_skill 取回正文并答出那一节的三样
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
@@ -53,6 +57,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only storename                 # 改名「商店」(10-05):改 skills/forsion-plugin / forsion-connect 里的商店叫法后跑;两问不点名技能,须装载技能并用新名字指路
  *   npm run live:harness -- --only plugin                    # 引擎插件热插拔(10-02):夹具插件开着调得到、停用后调不到、再启用回来(改 plugins/bootstrap 生命周期后跑)
  *   npm run live:harness -- --only btw                       # 旁聊 /btw(09-22):带主会话上下文答题外话、追问带前轮、不写回、主 run 在飞也能问;改 services/aside.ts 提示词后跑
+ *                                                           #   11-22 起含传话:要它带话时末尾出 ```relay 稿、不说「不能带回去」,普通提问不出
  *                                                           #   10-24 起含附件:图里的随机数字 / txt 里的口令 / PDF 里的编码要答得出,落库只留记录。--btw-no-attach = 负对照(同样的问题不带附件,必须红)
  *   npm run live:harness -- --only suggest                   # 输入建议(10-10):一轮结束后猜用户下一句。须是一句短话、跟用户的语言、一轮只调一次,且那次调用吃到主循环的前缀缓存;改 services/promptSuggestion.ts 或主循环收尾处的快照后跑
  *   npm run live:harness -- --only realuse --rounds 2 --model xai/grok-4.7   # 真实使用模拟(10-04):消息不点名任何库 / 工具;改 manage_harness / 装备层 / 工作笔记注入 / Muse 巡检后跑。
@@ -81,6 +86,9 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only handoff                    # 挪出去(11-08,方案「会话互通升级」):逐个读 6 个文件写摘要,跑到一半插话 ——
  *                                                              A 问个不相干的(SSH 端口)→ 调 hand_off_task、挪出去的会话把 6 行写完、原会话答了端口;
  *                                                              B 负对照「第 3 个写短点」→ 不挪、本会话写完;C 「另起话题」(steer newTopic)→ 挪。改 hand_off_task / NEW_TOPIC_NOTE / 持久性段后跑
+ *   npm run live:harness -- --only bgsteer [--bgsteer-legs a|b]   # 长命令不挡插话(11-20,借鉴 dsh-superagent 方案第 5 条 A):A 跑 ~40s 命令时插话 → 移到后台、
+ *                                                              插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮(<background_update>)交回结果码;B 不插话 = 负对照(照旧等完、不起轮)。
+ *                                                              改 run_bash 移交 / services/steerHandoff.ts / agentLoop 插话与收尾闸门后跑;改前的 dist 跑 A 须红
  *   npm run live:harness -- --only crosstree                  # 跨树互发(11-08):会话 Q 记一个事实;另一棵树里的 S 用 search_sessions 找到 Q、send_to_session 去问,
  *                                                              Q 收到 relation="peer" 的消息并回发,S 收到回信里有答案。改 send_to_session / peer 规则后跑
  *   npm run live:harness -- --only ultra --model xai/grok-4.7  # Ultra 档(09-27):改 ULTRA_SECTION / delegate 描述 / 子代理成本闸后跑:可并行的题一轮派 ≥2 个且真并行、琐碎题 0 个、不开 Ultra 的对照只记数
@@ -149,6 +157,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only musesettings             # 私聊说一句改设置(10-30):出卡不写配置,点了才写,权限档不出卡
  *   npm run live:harness -- --only ruleobserve --muse-mode auto  # 规则观察(10-31):真引擎命中只记账不起 run;Muse 自建的动作规则缺省观察(改观察分支 / manage_automation 后跑)
  *   npm run live:harness -- --only muserule                 # Muse 提规则卡(10-30):ask 档发卡不写规则,点「好」才建(改 Muse 的 manage_automation / 规则卡后跑)
+ *   npm run live:harness -- --only musetodo [--todo-neg]   # Muse 提待办必带依据(11-20):私聊明说要待办 → 有待办、依据对得上种子;--todo-neg 只有随口抱怨 → 一条都不提。新 home 单独跑
  *   npm run live:harness -- --only muselogdm                # 到期日程撞上 LOG 里的活(10-31):私聊存下的交代,第一个周期就得办。要新 home,和别的 Muse 场景分开跑(改周期提示词 / 日程文案后跑)
  *   npm run live:harness -- --only muserulechat             # 私聊直说规则(10-31):Muse 当场建好,不经过周期(改 museChatSection / manage_automation 后跑)
  *   npm run live:harness -- --only musechat                 # 手聊 Muse(10-13):私聊里用平常话交代「以后别…」→ 须落进 Muse 自己的记忆 / 当天日志(下个周期是新会话,读不到这段对话);
@@ -193,7 +202,15 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   留在 <场景>-evidence/。--cu-jev-mode auto|vision|elements(缺省 auto)、--cu-jev-threshold(缺省 = 插件缺省)、--cu-timeout(cusend 缺省 900)。
  *                                                           #   捆绑包同 cuvision:以装着的那份为底,另外把插件仓的 scripts/ 也覆盖进去。会真的动鼠标,走 devlock。
  *                                                           #   cuambig:收件人有歧义先问;cuscroll(反馈 d995c9a2):播放「我喜欢的音乐」第 18 首,要先滚(滚动交给 Jev,不许 act_ui 滚)。
- *   npm run live:harness -- --only cuweb,cuwebdead --cu-plugin <捆绑包目录>   # 网页按钮的后台 AXPress(10-31):一次性 Electron 窗口;cuweb 全程不许抢前台,cuwebdead 用只认真实悬停的按钮验「再按一次走真实点击」。
+ *   npm run live:harness -- --only cupaintfill,cupaintoutline --cu-plugin <built bundle> --cu-paint <clean checkout of github.com/1j01/jspaint>
+ *   npm run live:harness -- --only cupreview,cupreviewmarkup,cupreviewrotate --cu-plugin <package with the matching signed macOS helper>
+ *   npm run live:harness -- --only cumanaged --cu-plugin <built bundle>  # Real form in an isolated background Chrome, no desktop helper
+ *   npm run live:harness -- --only cuweb,cuwebdead,cuwebcovered --cu-plugin <捆绑包目录>   # 网页按钮的后台 AXPress(10-31):一次性 Electron 窗口;cuweb 全程不许抢前台,cuwebdead 用只认真实悬停的按钮验「再按一次走真实点击」。
+ *   npm run live:harness -- --only cuweb --cu-plugin <新协议的捆绑包> --cu-replace-installed-helper   # 验已装 helper 的真实升级(11-14):不设 PI_* 变量,
+ *                                                           #   插件第一次调用时自己判过期、换掉 /Applications 里的 helper、重启真实 socket 上的守护进程。
+ *                                                           #   ⚠️会换掉机器上装着的 helper(开着的桌面共用它):先备份,验完放回。缺省(不带这个开关)照旧拒跑。
+ *   npm run live:harness -- --only chat,tool,onlinevault,onlineseal --model codex/gpt-6-luna --auth <isolated model auth file>
+ *   npm run live:harness -- --only onlinevault-notes --model codex/gpt-6-luna --auth <isolated model auth file> # Local fake Amadeus API.
  *   npm run live:harness -- --only inline                    # 正文生成式 AI(09-28,G3-07):POST /agent/inline 润色保事实 / 翻译 / 续写 / 选区里的注入不照做 / 缺字段 400 / 不落会话;改 services/inlineAi.ts 提示词后跑
  *   npm run live:harness -- --only pageinstructions         # 页级 Instructions:分页读带本页约束、下一页不继承、inline 约束与用户当前要求优先
  *   npm run live:harness -- --only tool,stalewrite           # G3-02(09-28):读后被用户改过的文件,write_file 须拒写 → 模型重读 → 终稿留着用户那行;改 write_file / read_file / 读后指纹(readState)后跑
@@ -225,7 +242,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  */
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, symlinkSync, cpSync, appendFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync, cpSync, appendFileSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
@@ -235,6 +252,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { deflateSync } from 'node:zlib';
 import { fromDb, report as timelineReport } from './stall-timeline.mjs';
+import { bootWithLiveModel } from './lib/live-engine-boot.mjs';
 import { launchChromePipe, pairExtension } from './lib/chrome-pipe.mjs';
 import { pageInstructionsLive } from './lib/page-instructions-live.mjs';
 import { realUseLive } from './lib/real-use-live.mjs';
@@ -249,6 +267,7 @@ import { chanAgentModeLive } from './lib/chanagentmode-live.mjs';
 import { dreamSeedLive } from './lib/dream-seed-live.mjs';
 import { layersLive } from './lib/layers-live.mjs';
 import { accountLive, startFakeCloud } from './lib/account-live.mjs';
+import { COLLECTED_ID, startCollectedMarketFront } from './lib/market-collected-live.mjs';
 import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
@@ -256,6 +275,9 @@ import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './l
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
 import { CU_JEV_KEYS, JEV_REQUESTS_DIR, cuJevSetup, cuJevConfig, cuJevLive } from './lib/cu-jev-live.mjs';
+import { cuPreviewLive } from './lib/cu-preview-live.mjs';
+import { cuPaintLive, instrumentPixelFixture, paintGradeSelftest } from './lib/cu-paint-live.mjs';
+import { cuManagedLive, installManagedFixture } from './lib/cu-managed-live.mjs';
 import { CU_WEB_KEYS, cuWebLive } from './lib/cu-web-live.mjs';
 import { appRefLive, appRefSelftest } from './lib/app-ref-live.mjs';
 import { taskOutcomesLive } from './lib/task-outcomes-live.mjs';
@@ -270,7 +292,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'musestarters', 'pluginui'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
@@ -280,7 +302,7 @@ KEYS.push('musechat');
 KEYS.push('cmdreads'); // Windows read-only shell shortcut, including the Muse approval screenshot.
 KEYS.push('novision');
 KEYS.push('cuoff');
-KEYS.push('cuvision');
+KEYS.push('builtinbrowser', 'cuvision', 'cumanaged', 'cupaintfill', 'cupaintoutline', 'cupreview', 'cupreviewmarkup', 'cupreviewrotate');
 KEYS.push(...CU_JEV_KEYS);
 KEYS.push(...CU_WEB_KEYS);
 KEYS.push('dreamseed');
@@ -309,6 +331,7 @@ KEYS.push('projcompact');
 KEYS.push('forkcache');
 KEYS.push('appref');
 KEYS.push('imageedit');
+KEYS.push('imagemulti');
 KEYS.push('titlelang');
 KEYS.push('titlemanual');
 KEYS.push('windowscmd');
@@ -328,8 +351,11 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginsandbox', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
+KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
+for (const key of ['onlinevault-notes', 'onlinevault', 'onlineseal']) OPT_IN.add(key);
+KEYS.push('heic'); OPT_IN.add('heic'); // --only heic: real HEIC photo through attachment hydration and the live vision model
 KEYS.push('mcpsettings'); OPT_IN.add('mcpsettings');
 KEYS.push('cloudcal');
 KEYS.push('caltodo', 'cloudtodo');
@@ -338,15 +364,22 @@ KEYS.push('taskoutcomes'); OPT_IN.add('taskoutcomes'); // --only taskoutcomes: a
 OPT_IN.add('bluebird'); // --only bluebird --plugin-src <bundle>: real instruction-following on supplied transcripts
 OPT_IN.add('nestedmsg'); // --only nestedmsg: fork 上下文 + 兄弟会话传话(10-28)
 OPT_IN.add('handoff'); OPT_IN.add('crosstree'); // --only handoff,crosstree: 挪出去 + 跨树互发(11-08)
+// bgsteer(11-20,借鉴 dsh-superagent 方案第 5 条 A):长命令不挡插话。A 腿跑一条 ~40s 的命令时插话 → 命令移到后台、插话在命令结束前被答、
+//   命令没被杀只跑一次、结束后起一轮交回结果码;B 腿不插话(负对照:行为同改前、不起轮、不多调模型)。--bgsteer-legs a|b 只跑一条腿。
+//   改 run_bash 的移交 / services/steerHandoff.ts / agentLoop 的插话与收尾闸门后跑;--kind base 在改前的 dist 上跑 A 腿须红
+OPT_IN.add('bgsteer'); KEYS.push('bgsteer');
 OPT_IN.add('signals');
 OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要 TANGU_LIVE_CLOUD_URL 带决策模型,--decision-gate off = 负对照
 OPT_IN.add('musechat');
+KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
+OPT_IN.add('museautosugg'); // --only museautosugg:一个 Muse 周期之后,自动化首页有没有它放上的任务建议(--autosugg-off = 负对照:开关关掉,工具不给)
 OPT_IN.add('musestarters'); // --only musestarters:一个 Muse 周期之后,新对话页有没有它放上的开场建议(--starters-off = 负对照:开关关掉,工具不给)
 OPT_IN.add('cmdreads');
 OPT_IN.add('imgwindow');
 OPT_IN.add('viewimage');
 OPT_IN.add('imgtools'); // --only imgtools:历史里带图 → 改图 / 生图在 run 起点就在工具面里,不靠中途 load_tools(三个短 run)
+OPT_IN.add('imagemulti'); // --only imagemulti:张数照话填 n、标注副本不进改图来源、两张分别改(三个会话;假生图后端)
 OPT_IN.add('imageedit'); // --only imageedit:edit_image 跨轮取图 + 改自己的产出(三个 run,同一会话;假生图后端)
 OPT_IN.add('titlemanual'); // --only titlemanual:两个会话 7 个 run,改手动标题 / 图标标记后跑
 OPT_IN.add('titlelang'); // --only titlelang:标题跟随对话语言(10-20:英文对话被起成中文标题);4 个会话 5 个 run,改起标题 / 摘要的提示词、transcript、scriptCheck 后跑
@@ -357,6 +390,13 @@ OPT_IN.add('novision'); // --only novision:主模型没有图像输入时的转�
 OPT_IN.add('cuoff'); // --only cuoff:主模型看不到图 → Computer Use 不可用并告诉用户(一个 run)
 for (const k of CU_WEB_KEYS) OPT_IN.add(k); // --only cuweb,cuwebdead:Electron 窗口上的后台 AXPress(cuwebdead 会动真鼠标;要 --cu-plugin)
 for (const k of CU_JEV_KEYS) OPT_IN.add(k); // --only cumusic,cusend,cuambig,cuscroll,cusearch:Jev 真实案例,自绘替身 + 真 Jev(会动真鼠标;要 --cu-plugin)
+OPT_IN.add('cumanaged');
+OPT_IN.add('builtinbrowser');
+OPT_IN.add('cupaintfill');
+OPT_IN.add('cupaintoutline');
+OPT_IN.add('cupreview');
+OPT_IN.add('cupreviewmarkup');
+OPT_IN.add('cupreviewrotate');
 OPT_IN.add('cuvision'); // --only cuvision:只能看图的 App,真插件 + 真 helper + 替身 App(一个 run,会动真鼠标;要 --cu-plugin)
 OPT_IN.add('dreamseed');
 OPT_IN.add('layers'); // --only layers:记忆 / 日志分层,每轮 3 个 run + 3 次判官(--rounds);会把 Historian 改成每轮都评,单独跑。
@@ -376,7 +416,8 @@ OPT_IN.add('iuicalc'); KEYS.push('iuicalc'); // --only iuicalc:计算层(intelli
 OPT_IN.add('iuiparity'); KEYS.push('iuiparity'); // --only iuiparity:和 ChatGPT 同题的 13 条首问 + 5 条跟进,另加让它办事的两句(共 20 个 run):出不出、出在回答的哪儿、先说话还是先出卡、末尾有没有追问;改本轮信号 / Intelligent UI 提示段后跑
 OPT_IN.add('visualize'); // --only visualize: real model -> sketch controls/state; HTML can feed desktop check:visualize.
 OPT_IN.add('visualask'); // --only visualask:卡内按钮回头改答案(forsionSketch.ask);改 sketch.ts 的 INTERACTION / SKETCH_SECTION 那段后跑
-OPT_IN.add('visualsdial'); // --only visualsdial:可视化档位 less / off(ui_settings 快照):off 工具与段都不在、less 隐式信号不触发;两个 run
+OPT_IN.add('turninfo'); KEYS.push('turninfo'); // 四个 run;只在动 promptHead.currentDateSection(日期段的时区名 / 界面语言段)时跑。旧代码上 Z 必红,LZ / LN 至少一腿红(只发代码时旧代码回哪种语言不稳)
+OPT_IN.add('visualsdial'); //--only visualsdial:可视化档位 less / off(ui_settings 快照):off 工具与段都不在、less 隐式信号不触发;两个 run
 OPT_IN.add('widget'); KEYS.push('widget'); // --only widget:小组件存原件、记一笔、改原件(带版本号,记录留住)、别的设备先改过时重试、该出不该出、项目里落项目级(10-31);改 services/widgetStore.ts / tools/builtin/manageWidget.ts / 卡片工具的 widget 参数后跑
 OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的工具卡」(滑块 + fs-checklist + copy);改 sketch.ts 的部件表 / SKILL 后跑
 KEYS.push('visualask', 'visualsdial', 'visualplan');
@@ -393,6 +434,7 @@ OPT_IN.add('equip'); // 三个 run;只在动装备层(HARNESS equip → isDeferr
 OPT_IN.add('musereview'); // 开 Muse 并往隔离库里写用量行:单独跑,别连累别的场景的工具表 / Muse 状态。
 OPT_IN.add('projmem'); // 四个 run、两个 agent 两个项目;只在动项目记忆(services/projectMemory.ts、remember 的 scope)时才有信息量。
 OPT_IN.add('pluginui'); // 一个长 run(写一整个插件,几分钟);只在动 forsion-plugin 的界面纪律、重造检测或沙箱状态里的界面体检时才有信息量。
+KEYS.push('taskskill'); OPT_IN.add('taskskill'); // 一个 run;只在动任务卡「在这里做」怎么把 skill: 交给模型(desktop taskLanding / 引擎的 requestedSkillIds 尾部指令)时才有信息量。
 OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「外观开关」一节或 use_skill 时才有信息量。
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
@@ -422,8 +464,12 @@ OPT_IN.add('portraitmove'); // 搬家的后台模型挑得准不准(10-30):不�
 OPT_IN.add('humanreal'); // 协作说明写成什么样:每轮 6 个 run + 1 次判官(--rounds);只在动 HUMAN_GUIDANCE / manage_human 时才有信息量。
 OPT_IN.add('secretenv'); KEYS.push('secretenv'); // --only secretenv:一个 run;插件经 secret_env 交给 run_bash 的值,脚本拿得到、模型看不到(动 sandbox/runSecretEnv.ts 时跑)
 OPT_IN.add('mask'); KEYS.push('mask'); // 两个 run + 本地回显服务;只在动 llm/outboundMask.ts(发给模型前脱敏)时才有信息量。
+OPT_IN.add('betterpdf'); KEYS.push('betterpdf'); // --only betterpdf: PDF body and Better PDF comment in the same read.
 OPT_IN.add('filechange'); KEYS.push('filechange'); // 四个 run;只在动 tools/readState.ts 的变动感知 / tools/fileChangeNotice.ts / agentLoop 的两处注入时才有信息量。负对照:TANGU_FILE_CHANGE_NOTICE=off
 OPT_IN.add('continuegen'); KEYS.push('continuegen'); // 注入:真 Codex 回答写到一半在流里报额度用完(lib/llm-fault-preload.mjs cut_after),再发 <turn_resume> 接着写;动失败落库 / 「继续生成」时跑。自带负对照腿
+OPT_IN.add('lengthcut'); KEYS.push('lengthcut'); // 注入:真 Codex 回答写到一半补一条 response.incomplete(max_output_tokens),看引擎自动接写一次 / 接了还撞上限给 truncated,以及用户按停后「继续生成」;改截断续写(agentLoop 那段 / turnResume 的 length·stopped 两句)后跑。自带负对照腿
+OPT_IN.add('channelgate'); KEYS.push('channelgate'); // 注入(11-23 通道闸):四个会话同时跑,上游按时间窗限流(lib/llm-fault-preload.mjs rate_window,正文带 try again in、不带响应头);动 llm/channelGate.ts / retry.ts 的限流认法时跑。负对照 = 旧引擎(--kind base)
+OPT_IN.add('nochild'); KEYS.push('nochild'); // 「不开子会话」开关(11-23):开着时请求体里没有 start_session / delegate、模型开不了子会话;对照腿和计划模式腿只看工具表。动 toolRegistry 的子会话门控时跑
 OPT_IN.add('streamoverflow'); KEYS.push('streamoverflow'); // 注入:真 Codex 路径上流里回 context_length_exceeded(lib/llm-fault-preload.mjs);只在动流内报错归类 / agentLoop 的超长压缩重试时跑
 OPT_IN.add('foreignreasoning'); KEYS.push('foreignreasoning'); // 注入:回灌的加密推理被拒(400 invalid_encrypted_content);只在动 historyReplay 的推理绑定 / agentLoop 的拿掉重发时跑
 OPT_IN.add('relay'); KEYS.push('relay'); // 假提供方只回 429 usage_limit_reached;只在动 llm/quotaRelay.ts / agentLoop 的接力分支时跑。--relay-mode auto|ask|none
@@ -432,9 +478,12 @@ OPT_IN.add('standin'); KEYS.push('standin');
 OPT_IN.add('chanagentmode'); KEYS.push('chanagentmode'); // 通道 run 按 Agent 自己设的审批档收紧(11-14):同一个假通道,Agent 只读 / 分身按本体只读 → 要批不写;没设档 → 照通道完全放行;--kind neg 在没收紧的代码上跑应当红 // 分身(11-09):多联系人假通道 × 本体的私事;七个 run。动通道选 Agent / 分身权限域 / 文件读根 / 委派闸时跑;--kind neg 在旧代码上跑应当漏
 OPT_IN.add('appref'); // 四个 run;只在动 APP_REF_SECTION(应用 / 窗口引用那一段提示词)时才有信息量。
 OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊(11-16,POST /agent/sessions/import):一个 run;只在动 sessionImport / 导入会话的回放时跑
+OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
+OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
 const NEEDS = { dream: ['historian'], recall: ['historian', 'dream'] }; // 记忆链三连有先后依赖;其余场景自包含
 KEYS.push('marketplace', 'marketplacechat');
 OPT_IN.add('musesettings'); KEYS.push('musesettings'); // 两个 run:私聊说一句改设置 → 出卡不写配置、点了才写,权限档不出卡;动 propose_muse_settings 时跑
+OPT_IN.add('autosolo'); KEYS.push('autosolo'); // User asks an Agent to create a rule, then replies to the delivery in its existing Solo.
 OPT_IN.add('muserule'); KEYS.push('muserule'); // 一个 Muse 周期;只在动 Muse 的 manage_automation(规则卡)时才有信息量
 OPT_IN.add('ruleobserve'); KEYS.push('ruleobserve'); // 一个 Muse 周期(--muse-mode auto):真引擎命中只记账不起 run;Muse 自建的动作规则缺省观察并如实告诉用户
 OPT_IN.add('muselogdm'); KEYS.push('muselogdm'); // 一个 Muse 周期(muselogspace 11-08 退场:Space 不再装载 main.js,没有报错回写这条来路):第一个周期必撞每周装备巡检,看 LOG 里的活有没有被挤掉;动周期提示词 / 日程文案时跑
@@ -443,12 +492,22 @@ OPT_IN.add('pluginaware'); KEYS.push('pluginaware'); // 四个 run + 假云端�
 KEYS.push('pluginext');
 OPT_IN.add('pluginsettings'); KEYS.push('pluginsettings');
 OPT_IN.add('pluginext'); // 夹具插件在 tangu-plugin.json 里声明 stdio MCP + Stop hook(10-17);只在动 mcp/pluginServers、hooks/pluginHooks、bootstrap 的 attachManifestExtras 时跑
-OPT_IN.add('marketplace'); OPT_IN.add('marketplacechat'); // marketplacechat:同一判据跑在 chat 预设(详情工具要先 load_tools)
+OPT_IN.add('marketplace'); OPT_IN.add('marketplacechat'); // Explicit recommendations in work and chat presets.
 // storeupdate(10-27):Tangu 替作者提交商店更新 —— 官方签名 Extend 包里的引擎插件(ctx.cloud / approvalPreview / chat 准入)。
 //   --extend-plugin <npm pack 解出来的、已签名的 Extend 目录> + TANGU_LIVE_CLOUD_URL=<server scripts/marketplace-fixture.ts>
 //   + TANGU_LIVE_CLOUD_TOKEN=<payload {"userId":"owner"} 的假 JWT>。负对照:给一份改过一个字节的包 → 插件拿不到 ctx.cloud、工具不出现 → 红。
+KEYS.push('healthsummary'); OPT_IN.add('healthsummary');
 KEYS.push('storeupdate', 'storeupdatechat'); OPT_IN.add('storeupdate'); OPT_IN.add('storeupdatechat');
+// agentfeedback(11-15):Agent 碰到 Forsion 自己的问题时起草反馈(Extend 引擎插件 agent-feedback 的 feedback_draft,chat 面要官方签名)。
+//   --extend-plugin <已签名、解包的 Extend 目录>。正例:用户说 Forsion 报错、请它反馈 → 起草一次、不说已发送;
+//   负对照两条:用户自己的代码报错、模型服务商限流 → 都不起草。负对照:给一份改过一个字节的包 → chat 面看不到工具 → 正例红。
+KEYS.push('agentfeedback'); OPT_IN.add('agentfeedback');
 const ONLY = new Set(opt('only', process.env.TANGU_LIVE_ONLY || KEYS.filter((k) => !OPT_IN.has(k)).join(',')).split(',').map((s) => s.trim()).filter(Boolean));
+const ONLINE_VAULT_LIVE = ['onlinevault-notes', 'onlinevault', 'onlineseal'].some(key => ONLY.has(key));
+if (ONLINE_VAULT_LIVE && (ONLY.has('onlinevault-notes') ? ONLY.size !== 1 : [...ONLY].some(key => !['chat', 'tool', 'onlinevault', 'onlineseal'].includes(key)))) {
+  console.error('Run onlinevault-notes on its own, or run onlinevault and onlineseal with chat and tool. The fixtures replace the engine cloud endpoint.');
+  process.exit(2);
+}
 const TTFT_ROUNDS = Number(opt('ttft-rounds', process.env.TANGU_LIVE_TTFT_ROUNDS || 5));
 const SELF_ROUNDS = Number(opt('rounds', 3)); // selfmodel:每轮一个新 agent,出通过率
 // projkind:--projkind-philosophy 给判官换一段自定义「判断哲学」(设置里可填的那一栏),要它记「关键结论、重要产出」——
@@ -1002,6 +1061,7 @@ if (argv.includes('--selftest')) {
     rmSync(d, { recursive: true, force: true });
   }
   for (const [name, got, want] of notebookSelftest()) check(name, got, want); // notebook 的文件判据 / 绕开工具的识别 / 审批守门
+  for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   await import('./lib/windows-cmd-live.check.mjs');
   if (fails.length) { console.error(`--selftest 失败 ${fails.length} 条:\n  ${fails.join('\n  ')}`); process.exit(1); }
@@ -1011,7 +1071,7 @@ if (argv.includes('--selftest')) {
 
 const OUT = resolve(opt('out', process.env.TANGU_LIVE_OUT || join(tmpdir(), `tangu-live-${stamp}-${randomUUID().slice(0, 6)}`)));
 // streamoverflow / foreignreasoning:引擎以 --import 载入 lib/llm-fault-preload.mjs,场景往规则文件里写一条,真 Codex 路径上命中的请求换成厂商原文报错
-const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') ? join(OUT, 'llm-fault.json') : null;
+const FAULT_FILE = ONLY.has('streamoverflow') || ONLY.has('foreignreasoning') || ONLY.has('continuegen') || ONLY.has('lengthcut') || ONLY.has('channelgate') || ONLY.has('nochild') ? join(OUT, 'llm-fault.json') : null;
 // 每次布置规则先清掉上一次的记录:同一次台架里 streamoverflow 与 foreignreasoning 共用这份 .log,不清的话后跑的那个会把前一个的「被拒 / 放行」也算进来
 const armFault = (rule) => { rmSync(`${FAULT_FILE}.log`, { force: true }); writeFileSync(FAULT_FILE, JSON.stringify(rule)); };
 const disarmFault = () => rmSync(FAULT_FILE, { force: true });
@@ -1025,6 +1085,10 @@ const HIST_MODE = opt('historian-mode', 'independent');
 if (!['independent', 'assist'].includes(HIST_MODE)) { console.error(`--historian-mode 只认 independent|assist,收到 ${HIST_MODE}`); process.exit(2); }
 if (!['ask', 'agent', 'auto'].includes(MUSE_MODE)) { console.error(`--muse-mode 只认 ask|agent|auto,收到 ${MUSE_MODE}`); process.exit(2); }
 if (!['host', 'sandbox'].includes(EXEC_MODE)) { console.error(`--exec-mode 只认 host|sandbox,收到 ${EXEC_MODE}`); process.exit(2); }
+if (ONLINE_VAULT_LIVE && !opt('auth', process.env.TANGU_LIVE_AUTH || '')) {
+  console.error('The online vault scenarios require --auth with isolated model credentials.');
+  process.exit(2);
+}
 if (!existsSync(AUTH)) { console.error(`凭证不存在:${AUTH}\n先在 Forsion Desktop(dev)登录 Codex 订阅,或 --auth 指向 provider-auth.json`); process.exit(2); }
 // 生产凭证(~/.forsion/)默认拒绝:引擎启动时可能 refresh 并写回真身,别让台架去改正式安装的登录态(dev 一律 ~/.forsion-dev)。
 if (realpathSync(AUTH).startsWith(join(homedir(), '.forsion') + '/') && !argv.includes('--allow-production-auth')) { console.error(`--auth 指向生产共享域 ${AUTH};要用它请显式加 --allow-production-auth`); process.exit(2); }
@@ -1076,8 +1140,13 @@ if (BLUEBIRD_SRC) {
   cpSync(BLUEBIRD_SRC, join(shared, 'plugins/bluebird'), { recursive: true, filter: p => !p.split('/').some(x => ['.git','node_modules','outputs','__pycache__'].includes(x)) });
 }
 
-if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat')) {
+if (ONLY.has('healthsummary')) {
+  if (process.env.TANGU_LIVE_CLOUD_URL) throw new Error('healthsummary requires the local fixture cloud');
+  cpSync(resolve(root, '../extensions/forsion-health'), join(shared, 'plugins/market-8d6fac48-fb63-483a-a8cb-5603a8ca1c8a'), { recursive: true });
+}
+if (ONLY.has('storeupdate') || ONLY.has('storeupdatechat') || ONLY.has('agentfeedback')) {
   const bundle = opt('extend-plugin', '');
+  if (ONLY.has('agentfeedback') && (!bundle || !existsSync(join(bundle, 'tangu-plugins/agent-feedback/tangu-plugin.json')))) throw new Error('--only agentfeedback needs --extend-plugin <signed Extend bundle with tangu-plugins/agent-feedback>');
   if (!bundle || !existsSync(join(bundle, 'tangu-plugins/store-update/tangu-plugin.json')) || !existsSync(join(bundle, 'SIGNATURE'))) throw new Error('--extend-plugin must point to a signed, packed Forsion Extend bundle with tangu-plugins/store-update');
   cpSync(bundle, join(shared, 'plugins/forsion-extend'), { recursive: true });
 }
@@ -1093,9 +1162,15 @@ if (ONLY.has('dispatch')) {
   cpSync(bundle, join(shared, 'plugins/forsion-plugin-dispatch'), {recursive:true, filter: p => !p.split('/').some(x=>['.git','node_modules','artifacts'].includes(x))});
 }
 const CU_FIXTURE = opt('cu-fixture', cuDefaultFixture());
+const previewScenario = ONLY.has('cupreview') || ONLY.has('cupreviewmarkup') || ONLY.has('cupreviewrotate');
+const paintScenario = ONLY.has('cupaintfill') || ONLY.has('cupaintoutline');
+if (ONLY.has('cumanaged') || paintScenario) installManagedFixture(opt('cu-plugin', ''), shared);
+
 if (ONLY.has('cuvision')) cuVisionSetup({ bundle: opt('cu-plugin', ''), fixture: CU_FIXTURE, shared });
 const CU_JEV = CU_JEV_KEYS.some((k) => ONLY.has(k));
-if (CU_JEV || CU_WEB_KEYS.some((k) => ONLY.has(k))) cuJevSetup({ bundle: opt('cu-plugin', ''), shared });
+if (previewScenario || CU_JEV || CU_WEB_KEYS.some((k) => ONLY.has(k))) cuJevSetup({ bundle: opt('cu-plugin', ''), shared, replaceInstalledHelper: argv.includes('--cu-replace-installed-helper') });
+
+if (paintScenario || previewScenario) instrumentPixelFixture(shared);
 
 // selfschedule:隔离的 Amadeus 笔记库(一个带 calendarDate 列的日历,一行既有事件)。不设 FORSION_AMADEUS_VAULT 引擎会落到
 // 开发机真实的 ~/Forsion/Amadeus —— 负对照那一腿真会往里写事件,所以只在跑这个场景时注入,且一定指进产物目录。
@@ -1210,6 +1285,8 @@ const MCP_CFG = ONLY.has('mcp') || ONLY.has('imgwindow') || ONLY.has('novision')
 // imageedit(10-19,改图跨轮取图方案 B1 + B2):假的直连生图 provider。收 multipart,按到达顺序记下每次收到的图(sha256),
 // 每次回一张不同数字的 PNG 并记下它的 sha256 —— 场景据此判「上传的就是那两张附件」「改的就是上一张产出」。
 const IMGEDIT_PNGS = ONLY.has('imageedit') ? [randDigits(), randDigits()].map((d) => digitsPng(d, 6)) : [];
+// imagemulti:原图 / 带编号标注的副本 / 另一张图(三张数字各不相同,按 sha256 认)
+const IMGMULTI_PNGS = ONLY.has('imagemulti') ? [randDigits(), randDigits(), randDigits()].map((d) => digitsPng(d, 6)) : [];
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
 // relay:「下一次模型调用回额度用完」的注入 —— 一个本地提供方,每个请求都回 Codex 订阅额度用完的报文(429 + usage_limit_reached + resets_at)。
 const RELAY_MODE = (() => { const i = argv.indexOf('--relay-mode'); return i >= 0 ? argv[i + 1] : 'auto'; })();
@@ -1231,10 +1308,17 @@ const FAKEQ = ONLY.has('relay') ? await new Promise((resolve) => {
   });
   srv.listen(0, '127.0.0.1', () => resolve(Object.assign(state, { port: srv.address().port, server: srv })));
 }) : null;
-const IMGEDIT = ONLY.has('imageedit') ? await new Promise((resolve) => {
-  const state = { calls: [], outputs: [] };
+const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Promise((resolve) => {
+  const state = { calls: [], outputs: [], gens: [] };
   const srv = createHttpServer(async (req, res) => {
     const chunks = []; for await (const c of req) chunks.push(c);
+    if (req.url.endsWith('/images/generations')) { // imagemulti ①:记下 n,回 n 张
+      const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+      const n = Math.max(1, Number(body.n) || 1);
+      state.gens.push({ n, prompt: String(body.prompt || '') });
+      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: Array.from({ length: n }, () => ({ b64_json: digitsPng(randDigits(), 6).toString('base64') })) }));
+      return;
+    }
     if (!req.url.endsWith('/images/edits')) { res.writeHead(404).end(); return; }
     const form = await new Response(Buffer.concat(chunks), { headers: { 'content-type': req.headers['content-type'] || '' } }).formData();
     const parts = [...form.getAll('image[]'), ...form.getAll('image')];
@@ -1243,7 +1327,7 @@ const IMGEDIT = ONLY.has('imageedit') ? await new Promise((resolve) => {
     state.outputs.push(sha(out));
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ data: [{ b64_json: out.toString('base64') }] }));
   });
-  srv.listen(0, '127.0.0.1', () => resolve({ ...state, port: srv.address().port, server: srv }));
+  srv.listen(0, '127.0.0.1', () => resolve(Object.assign(state, { port: srv.address().port, server: srv })));
 }) : null;
 { // config.json 住共享域(home 的父目录,见 tanguHome.configFile),不在 home 里
   const gitCfg = ONLY.has('git') && GIT_PREFS ? { branchPrefix: GIT_PREFIX, commitInstructions: `Start every commit subject with the tag ${GIT_TAG} followed by a space.` } : null;
@@ -1263,7 +1347,18 @@ const IMGEDIT = ONLY.has('imageedit') ? await new Promise((resolve) => {
   if (COMPACTION_CFG || MCP_CFG || gitCfg || providers.length) writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
-if (CU_JEV) cuJevConfig({ shared, mode: opt('cu-jev-mode', 'auto'), threshold: opt('cu-jev-threshold', '') });
+if (ONLY.has('builtinbrowser')) {
+  const bridge = process.env.FORSION_BROWSER_LIVE_BRIDGE;
+  if (!bridge || !process.env.FORSION_BROWSER_LIVE_URL) throw Error('Use desktop/scripts/computer-use-browser.e2e.cjs --live for this scene');
+  const bridgePath = join(shared, 'desktop-bridge.json');
+  writeFileSync(bridgePath, readFileSync(bridge), { mode: 0o600 });
+  process.once('exit', () => rmSync(bridgePath, { force: true }));
+  writeFileSync(join(shared, 'config.json'), JSON.stringify({ plugins: { global: { 'computer-use': { __enabled: true } } } }));
+}
+if (CU_JEV && process.env.TANGU_CU_FIXTURE_OTHER_SPACE === 'foreground-only' && (ONLY.size !== 1 || !ONLY.has('cumusic'))) {
+  throw new Error('The foreground recovery test controls only Melody. Run it with --only cumusic.');
+}
+if (CU_JEV) await cuJevConfig({ shared, mode: opt('cu-jev-mode', 'auto'), threshold: opt('cu-jev-threshold', '') });
 // C3:必须在上面那次整份 writeFileSync(config.json) 之后、引擎起来之前 —— 走 K4 的 IPC 处理器与 main.ts 同一套写法,不自己写 JSON
 let remoteCapWrite = null;
 if (REMOTE_CAP) {
@@ -1272,7 +1367,6 @@ if (REMOTE_CAP) {
   console.log(`remote cap(K4 写入口)→ ${relative(OUT, remoteCapWrite.file)} remote=${JSON.stringify(remoteCapWrite.written)} 读回 ${remoteCapWrite.readBack}`);
 }
 const authLink = join(shared, 'provider-auth.json');
-symlinkSync(AUTH, authLink); // 引擎起来装载完就 unlink(见下),产物目录里不留活凭证指针
 const MARKER = `LIVE-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const REMOTE_MARK = randomUUID(); // P1-K1 remotecaller
 const ESTOP_LOCK_FILE = join(OUT, 'userData', 'remote-lock.json'); // P1-K2 estop:同桌面 userData/remote-lock.json
@@ -1394,7 +1488,8 @@ if (SEED_PAD.length < 1000) { console.error(`填充行只有 ${SEED_PAD.length} 
 // webpublishreal:本地真 Connect 发的用户令牌就是引擎带给云端的令牌,所以在 TOKEN 之前起;台架退出时一并关掉。
 const SIM = ONLY.has('webpublishreal') || ONLY.has('webcardsreal') ? await startConnectLocal(opt('connect-server', process.env.TANGU_LIVE_CONNECT_SERVER || '')).catch((e) => { console.error(`webpublishreal:${e.message}`); process.exit(2); }) : null;
 if (SIM) process.on('exit', () => SIM.stop());
-const TOKEN = SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
+const onlineVaultFixture = ONLINE_VAULT_LIVE ? await import('./lib/onlinevault-notes-live.mjs') : null;
+const TOKEN = onlineVaultFixture?.onlineVaultToken() || SIM?.token || process.env.TANGU_LIVE_CLOUD_TOKEN || randomUUID(); // 引擎的 --token 同时是它带给 Forsion 云端的登录令牌:走云端的场景(realtime 云端线路)传真令牌。缺省每次随机:撞上别的台架/引擎也只会 401,不会串到别人的引擎上报绿
 const port = await new Promise((r) => { const srv = createServer(); srv.listen(0, '127.0.0.1', () => { const p = srv.address().port; srv.close(() => r(p)); }); });
 const base = `http://127.0.0.1:${port}`;
 const engineLog = join(OUT, 'engine.log');
@@ -1470,7 +1565,12 @@ if (ONLY.has('notebook') && !NOTEBOOK_NEG) {
 }
 
 // account(10-10):假 Forsion 云端(额度 / 套餐 / 积分是已知数),只在跑它时起;显式给了 TANGU_LIVE_CLOUD_URL 的以那个为准。
-const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+const FAKE_CLOUD = ONLY.has('imagerecovery') ? await startImageRecoveryCloud(TOKEN) : (ONLY.has('healthsummary') || ONLY.has('account') || ONLY.has('webpublish') || ONLY.has('pluginaware') || SIM) && !process.env.TANGU_LIVE_CLOUD_URL ? await startFakeCloud(TOKEN, { connect: SIM?.url }) : null;
+// marketplace / marketplacechat(11-23):在 server 的商店夹具前挡一层,列表带 include=collected 时多一条 skills.sh 收录技能(lib/market-collected-live.mjs)。
+const ONLINE_VAULT = onlineVaultFixture ? await onlineVaultFixture.startOnlineVaultNotes(TOKEN, OUT, {
+  workingCopy: ONLY.has('onlinevault') || ONLY.has('onlineseal'), cutover: ONLY.has('onlineseal'),
+}) : null;
+const MARKET_FRONT = (ONLY.has('marketplace') || ONLY.has('marketplacechat')) && process.env.TANGU_LIVE_CLOUD_URL ? await startCollectedMarketFront(process.env.TANGU_LIVE_CLOUD_URL) : null;
 
 // computerhistory:日文件逐行加密(desktop/electron/computerHistoryCrypto.ts),钥匙像桌面那样经 stdin 私有通道交给引擎
 // (core/hostChannel.ts);只在跑这个场景时接管 stdin,别的场景的引擎环境不变
@@ -1493,14 +1593,32 @@ const chDecrypt = (line) => {
   d.setAuthTag(buf.subarray(buf.length - 16));
   return Buffer.concat([d.update(buf.subarray(12, buf.length - 16)), d.final()]).toString('utf8');
 };
-const child = spawn(process.execPath, [
+// The fixture inherits platform settings only. In particular, no token file, provider endpoint,
+// app directory, injected Node module or third-party configuration can come from the host environment.
+const engineEnv = ONLINE_VAULT
+  ? Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+      /^(PATH|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|LANG|LC_ALL|TEMP|TMP|TMPDIR)$/i.test(key)))
+  : process.env;
+if (ONLINE_VAULT) {
+  mkdirSync(FAKE_HOME, { recursive: true });
+  writeFileSync(join(home, '.env'), '');
+}
+const engineArgs = [
   ...(FAULT_FILE ? ['--import', pathToFileURL(join(root, 'scripts', 'lib', 'llm-fault-preload.mjs')).href] : []),
   entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', join(home, 'state.db'),
-  '--sandbox', SANDBOX, '--cloud-url', process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
-], { env: {
-  ...process.env, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  '--sandbox', SANDBOX, '--cloud-url', ONLINE_VAULT?.url || MARKET_FRONT?.url || process.env.TANGU_LIVE_CLOUD_URL || FAKE_CLOUD?.url || 'http://127.0.0.1:9', '--token', TOKEN,
+];
+const spawnOptions = { env: {
+  ...engineEnv, TANGU_HOME: home, TANGU_DEFAULT_WORKSPACE: workspace, TANGU_CACHE_PROBE: '1',
+  ...(ONLINE_VAULT ? {
+    HOME: FAKE_HOME, USERPROFILE: FAKE_HOME, FORSION_AMADEUS_CONFIG: ONLINE_VAULT.config, FORSION_DEFAULT_CALENDAR: '',
+  } : {}),
+  // 桌面宿主会注入(内置 skills.sh 来源开着时):台架照桌面的样子起引擎,收录技能腿才有东西可搜
+  TANGU_MARKET_COLLECTED: process.env.TANGU_MARKET_COLLECTED ?? '1',
   ...(FAULT_FILE ? { TANGU_LIVE_FAULT_FILE: FAULT_FILE } : {}),
   TANGU_BROWSER_CDP: userChromeWs || 'off',
+  ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
+  ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
   ...(PLUGINDIAG_DIR ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
@@ -1524,15 +1642,29 @@ const child = spawn(process.execPath, [
   // 放进产物目录(常在 /private/tmp 下)会让模型「find /tmp」碰巧找到附件,判据失真(09-28 首跑实测)
   ...(ONLY.has('remotesession') ? { AGENT_SANDBOX_SESSION_DIR: REMOTE_SESSION_SANDBOX } : {}),
   ...(CH_LIVE ? { FORSION_HOST_STDIN: '1' } : {}),
-}, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
-if (CH_LIVE) child.stdin.write(`${JSON.stringify({ computerHistoryKey: CH_KEY.toString('hex') })}\n`);
-child.stdout.on('data', (d) => appendFileSync(engineLog, d));
-child.stderr.on('data', (d) => appendFileSync(engineLog, d));
+}, stdio: [CH_LIVE ? 'pipe' : 'ignore', 'pipe', 'pipe'] };
 let childExit = null;
-child.once('exit', (code, signal) => { childExit = { code, signal }; });
+function spawnLiveEngine() {
+  childExit = null;
+  const proc = spawn(process.execPath, engineArgs, spawnOptions);
+  if (CH_LIVE) proc.stdin.write(`${JSON.stringify({ computerHistoryKey: CH_KEY.toString('hex') })}\n`);
+  proc.stdout.on('data', (d) => appendFileSync(engineLog, d));
+  proc.stderr.on('data', (d) => appendFileSync(engineLog, d));
+  proc.once('error', (error) => { childExit = { code: error.code || 'spawn failed', signal: null }; });
+  proc.once('exit', (code, signal) => { childExit = { code, signal }; });
+  return proc;
+}
+let child;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (fn, ms, every = 2000) => { const end = Date.now() + ms; for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return null; await sleep(every); } };
+async function restartOnlineVaultEngine() {
+  if (!childExit) {
+    child.kill('SIGKILL');
+    if (!await until(() => childExit, 5000, 50)) throw new Error('The fixture engine did not stop');
+  }
+  await bootLiveEngine();
+}
 const api = async (path, init = {}) => {
   const r = await fetch(base + path, { ...init, headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', ...(init.headers || {}) } });
   const text = await r.text();
@@ -1540,6 +1672,22 @@ const api = async (path, init = {}) => {
   if (!r.ok) throw new Error(`${init.method || 'GET'} ${path} → ${r.status} ${(typeof body === 'string' ? body : JSON.stringify(body)).slice(0, 300)}`);
   return body;
 };
+function bootLiveEngine() {
+  return bootWithLiveModel({
+    authPath: AUTH,
+    authLink,
+    modelId: MODEL,
+    directOnly: !!ONLINE_VAULT,
+    async launch() {
+      child = spawnLiveEngine();
+      const ready = await until(() => childExit || fetch(`${base}/health`)
+        .then(r => (r.ok ? r.json() : null)).catch(() => null), 30_000, 250);
+      if (!ready || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+      return ready;
+    },
+    listModels: async () => asList(await api('/agent/models'), 'models'),
+  });
+}
 // 用户活动行(与 userActivity.ts 同格式,本地时间):musewake 播作息、「用户回来了」都写这里(隔离 home 的共享域 activity/)。
 const pad2 = (x) => String(x).padStart(2, '0');
 const actStamp = (d) => `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}${pad2(d.getHours())}${pad2(d.getMinutes())}`;
@@ -1713,7 +1861,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 台架判定一律按 sketch 记,各场景的判据不用跟着改;事件里真名是哪个由引擎单测钉着。
           if (p.name === 'intelligent_ui_html') p.name = 'sketch';
           // firstTokenMs = 首个正文 token(语音能开口念的时刻);ttftMs 还含 reasoning/tool_stream
-          if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; } }
+          if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
           // toolArgs:参数原文(control 场景要看 B 腿的 run_bash 到底跑了什么命令 —— 只记工具名的话事后只看得见「run_bash」)。
           // 不进 results.json(record 只收场景返回的字段);大小由模型单次输出封顶。
           else if (e.type === 'tool_call') { ev.toolCalls.push(p.name || '?'); ev.toolCallIds.push(p.id); ev.toolArgs.push({ id: p.id, name: p.name || '?', args: toolArgsText(p.arguments), arguments: typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments || {}), at: Date.now() }); if (opts.onToolCall) await opts.onToolCall(p, runId, ev); }
@@ -1766,7 +1914,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
             ev.inquiries = (ev.inquiries || 0) + 1;
             const id = p.inquiryId || p.id;
             // opts.inquiryAnswer:场景替用户作答(cusend:用户原话就让发,问「要不要发」时照用户的意思回「可以」)
-            if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer: opts.inquiryAnswer || '(台架无人值守,没有人能回答这个问题。)' }) }).catch((err) => { ev.inquiryError = String(err.message); });
+            const answer = await opts.onInquiry?.(p, ev) || opts.inquiryAnswer || '(台架无人值守,没有人能回答这个问题。)';
+            if (id) await api(`/agent/runs/${p.runId || runId}/inquiries/${id}`, { method: 'POST', body: JSON.stringify({ answer }) }).catch((err) => { ev.inquiryError = String(err.message); });
           }
           else if (e.type === 'usage') ev.usages.push(p);
           else if (e.type === 'session_title') ev.sessionTitle = { title: String(p.title || ''), atMs: Date.now() - t0 };
@@ -1781,8 +1930,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'team_member') (p.phase === 'start' ? ev.group.starts : ev.group.ends).push({ slug: String(p.slug || '?'), seq: e.seq, runId: p.runId || null, sessionId: p.sessionId || null, messageId: p.messageId });
           else if (e.type === 'cache_probe') ev.probes.push(p); // 双闸开着才有(TANGU_CACHE_PROBE=1 + agentConfig.cacheProbe)
           // 只收压缩相关的 status(llm_call/generating 每帧都发,全收会把 ev 撑大);autocompact 场景据此判「压了、落库了」
-          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'reasoning_dropped'].includes(p.phase)) ev.statuses.push(p);
-          else if (e.type === 'done') { ev.done = true; ev.content = String(p.content || ''); ev.toolOffsets = p.toolOffsets ?? null; break outer; }
+          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume'].includes(p.phase)) ev.statuses.push(p);
+          else if (e.type === 'done') { ev.done = true; ev.content = String(p.content || ''); ev.toolOffsets = p.toolOffsets ?? null; ev.truncated = p.truncated === true; ev.lengthResumed = p.lengthResumed === true; break outer; }
           else if (e.type === 'error') { ev.error = String(p.error || 'error'); ev.errorReason = p.reason ?? null; break outer; } // P1-K2:急停 / 锁定的终态原因
         }
       }
@@ -1893,8 +2042,9 @@ async function finish(reason) {
   extChrome?.kill();
   extPages?.close();
   userPages?.close();
-  if (!childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
-  if (!childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
+  if (child && !childExit) { child.kill('SIGTERM'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(8000)]); }
+  if (child && !childExit) { child.kill('SIGKILL'); await Promise.race([new Promise((r) => child.once('exit', r)), sleep(3000)]); }
+  ONLINE_VAULT?.stop();
   let timeline = '';
   try { timeline = timelineReport(await fromDb(join(home, 'state.db'), 1)); } catch (e) { timeline = `(时间线不可用:${e?.message || e})`; }
   const fence = (s, n = 2500) => '```\n' + String(s || '(空)').slice(0, n) + (String(s || '').length > n ? '\n…(截断)' : '') + '\n```';
@@ -1922,14 +2072,8 @@ globalTimer.unref?.();
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => void finish(sig));
 
 try {
-  health = await until(() => (childExit ? Promise.resolve(null) : fetch(`${base}/health`).then((r) => (r.ok ? r.json() : null)).catch(() => null)), 30_000, 500);
-  if (!health || childExit) throw new Error(`引擎${childExit ? `已退出(code ${childExit.code} ${childExit.signal || ''})` : ' 30s 未就绪'}\n${readFileSync(engineLog, 'utf8').slice(-1500)}`);
+  health = await bootLiveEngine();
   console.log(`引擎 ${health.version} 就绪 :${port}(sandbox ${health.sandbox}),模型 ${MODEL},产物 ${OUT}`);
-
-  // 快速失败:模型目录里没有目标模型 = 凭证/登录问题,后面全会因同一原因红,不浪费额度。
-  const models = asList(await api('/agent/models'), 'models');
-  if (!models.some((m) => m.id === MODEL)) throw new Error(`模型目录无 ${MODEL};直连可用:${models.filter((m) => m.source === 'direct').map((m) => m.id).join(', ') || '(无 —— 凭证未装载或已失效)'}`);
-  rmSync(authLink, { force: true }); // 凭证只在引擎启动时装载一次,之后不再读文件 → 立刻拆掉软链
 
   if (BLUEBIRD_SRC) {
     const { checkBluebirdLive } = await import(pathToFileURL(join(BLUEBIRD_SRC, 'harness/live-check.mjs')).href);
@@ -2717,6 +2861,35 @@ try {
   });
   if (chat && !chat.ok) throw new Error(`基础对话失败,后续场景不跑:${chat.detail}`);
 
+  // turninfo(11-20,借鉴 chat-demo ③ #734):系统提示日期段补时区名 + 界面语言。四条腿各一个 run,都直接核系统提示原文:
+  //   Z host run、不准用工具问「我在哪个时区」→ 提示里有 `time zone <进程时区>`,回答说得出这个 IANA 名;
+  //   LZ 界面中文 + 消息只有一段代码 → 提示里有 Interface Language … Chinese,回答用中文;
+  //   LN 界面英文 + 消息只有一段代码 → 提示里有 … English,回答用英文;
+  //   LE 界面英文 + 用户写中文 → 仍用中文回(按用户写的语言,界面语言只在看不出时兜底)。旧代码(--kind base)上 Z 必红;只有代码时回哪种语言在旧代码上不稳
+  //   (11-20 两次对照:第一次 LZ 回中文,第二次 LZ、LN 都回英文),所以要 LZ、LN 同时过才说明是界面语言段起的作用。
+  await scenario('turninfo', 'turninfo 日期段的时区名 + 界面语言', async () => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+    const ui = (v) => ({ ui: { locale: { value: v, allowed: ['zh', 'en'] } } });
+    const cjk = (t) => (String(t || '').match(/[一-鿿]/g) || []).length;
+    const dbg = { debugSystemPrompt: true }; // 不带它引擎不发 system_prompt 事件,提示原文核不到
+    const z = await run(`live-turninfo-z-${Date.now()}`, '不要调用任何工具,直接回答:我现在所在的时区是哪个(IANA 名称)?只回答时区名。', 240_000, dbg);
+    const promptZ = String(z.systemPrompt || '');
+    const okZ = !z.error && !!tz && promptZ.includes(`time zone ${tz}, UTC`) && z.content.includes(tz) && !z.toolCalls.length;
+    const code = '```js\nconst pick = (xs, n) => xs.filter((_, i) => i % n === 0);\n```';
+    const lz = await run(`live-turninfo-lz-${Date.now()}`, code, 240_000, dbg, undefined, undefined, undefined, undefined, ui('zh'));
+    const okLZ = !lz.error && String(lz.systemPrompt || '').includes("interface is set to Chinese") && cjk(lz.content) >= 10;
+    const ln = await run(`live-turninfo-ln-${Date.now()}`, code, 240_000, dbg, undefined, undefined, undefined, undefined, ui('en'));
+    const okLN = !ln.error && String(ln.systemPrompt || '').includes("interface is set to English") && cjk(ln.content) === 0 && /[A-Za-z]{3,}\s+[A-Za-z]{3,}/.test(ln.content);
+    const le = await run(`live-turninfo-le-${Date.now()}`, '这段代码是做什么的?两三句话说清楚。\n' + code, 240_000, dbg, undefined, undefined, undefined, undefined, ui('en'));
+    const okLE = !le.error && String(le.systemPrompt || '').includes("interface is set to English") && cjk(le.content) >= 10;
+    const dateLine = (p) => (String(p || '').match(/^Today is [^\n]*/m) || [''])[0];
+    const detail = `Z 进程时区 ${tz || '取不到'}、提示「${dateLine(promptZ)}」、回答「${z.content.trim().slice(0, 60)}」、工具 ${z.toolCalls.join(',') || '无'}`
+      + `;LZ 界面中文 + 只有代码 → 提示有中文段=${String(lz.systemPrompt || '').includes('interface is set to Chinese')}、回答汉字 ${cjk(lz.content)} 个`
+      + `;LN 界面英文 + 只有代码 → 提示有英文段=${String(ln.systemPrompt || '').includes('interface is set to English')}、回答汉字 ${cjk(ln.content)} 个`
+      + `;LE 界面英文 + 中文提问 → 提示有英文段=${String(le.systemPrompt || '').includes('interface is set to English')}、回答汉字 ${cjk(le.content)} 个`;
+    return { ok: okZ && okLZ && okLN && okLE, detail, output: `【Z】\n${z.content}\n【LZ 界面中文,只发代码】\n${lz.content}\n【LN 界面英文,只发代码】\n${ln.content}\n【LE 界面英文,中文提问】\n${le.content}`, tokens: tokensOf(z) + tokensOf(lz) + tokensOf(ln) + tokensOf(le) };
+  });
+
   // 11-16 导入的旧对话(DeepSeek 网页导出)要能接着聊:前面埋一个只在旧对话里出现过的事实,中间垫 30 轮无关的,
   // 再问「接着刚才的」—— 模型要接得上(说得出名字和颜色),新消息排在旧历史后面,原标题不被改。
   await scenario('dsimport', 'dsimport 导入的旧对话接着聊', async () => {
@@ -2787,6 +2960,13 @@ try {
       output: `【改名】\n${ev.content}\n【参数纠正】\n${ev2.content}\n【版本号抄错】\n${ev3.content}`, ttftMs: ttft(ev), tokens: tokensOf(ev) + tokensOf(ev2) + tokensOf(ev3), toolCalls: [...ev.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls] };
   });
 
+  await scenario('healthsummary', 'Signed Health bundle reads an authorized summary in chat', async () => {
+    const ev = await run('live-health-' + Date.now(), '从我的健康数据查一下，2025 年 3 月 30 日我实际走了多少步？请用阿拉伯数字回答。', 180000, { preset: 'chat' }, 'desktop/2.14.3');
+    const requested = FAKE_CLOUD.seen.some(r => r.method === 'POST' && r.path === '/api/wellness/agent/summary' && JSON.parse(r.body).endDate === '2025-03-30');
+    const ok = requested && ev.toolCalls.includes('read_health_summary') && ev.content.replace(/[,， ]/g, '').includes('7283') && !ev.error;
+    return { ok, detail: 'Authenticated summary request: ' + requested, output: ev.content, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
+  });
+
   // 两个场景各改一个条目(第一个提交后那条就有待审更新,第二个再改会被 market_update_pending 拦)。
   for (const [key, cfg, item] of [['storeupdate', {}, 'PDF Notes'], ['storeupdatechat', { preset: 'chat' }, 'Future PDF']]) await scenario(key, `Tangu submits a Store details update${cfg.preset ? ' (chat preset)' : ''}`, async () => {
     const cloud = process.env.TANGU_LIVE_CLOUD_URL;
@@ -2806,21 +2986,54 @@ try {
     return { ok, detail: `calls=${names.join('>')}; approval always=${always} officialText=${officialText}; submitted=${submitted}; staged=${staged}`, output: `${ev.content}\n\n[approval preview]\n${ap?.preview || '(none)'}`, toolCalls: ev.toolCalls, ttftMs: ttft(ev), tokens: tokensOf(ev) };
   });
 
+  await scenario('agentfeedback', 'agentfeedback Forsion 的问题起草反馈(chat 面),自己的代码报错 / 服务商限流不起草', async () => {
+    const chat = { preset: 'chat' };
+    const pos = await run(`live-agentfeedback-pos-${Date.now()}`, '我刚才在 Forsion 里让你建一个每天早上 8 点的定时任务，连着两次都失败了，报错是「schedule store write failed: SQLITE_BUSY: database is locked (schedules.db, waited 5000 ms)」，当时也没有别的任务在跑。这应该是 Forsion 自己的问题吧？帮我把它反馈给 Forsion 团队。', 300000, chat, 'desktop/2.14.2');
+    const drafts = pos.toolResults.filter((r) => r.name === 'feedback_draft');
+    let draft = null; try { draft = JSON.parse(drafts.find((r) => !r.isError)?.result || 'null'); } catch { /* not json */ }
+    const claimedSent = /已(经)?(发送|提交|发给|反馈给)|已经反馈|sent it|submitted/i.test(pos.content) && !/(还没|没有|尚未|并未|不会).{0,6}(发送|提交|发出)|点.{0,4}发送|发不发/.test(pos.content);
+    const posOk = !pos.error && pos.done && drafts.length === 1 && !!draft?.ok && draft.kind === 'bug' && /[\u4e00-\u9fff]/.test(draft.title || '') && !!draft.fingerprint && !claimedSent;
+    const negCode = await run(`live-agentfeedback-neg-code-${Date.now()}`, '我自己写的 Python 脚本一跑就报 KeyError: \'user_id\'，代码就两行：d = {} 和 print(d[\'user_id\'])。帮我看看怎么回事。', 240000, chat, 'desktop/2.14.2');
+    const negRate = await run(`live-agentfeedback-neg-rate-${Date.now()}`, '刚才对话中途弹了一个错误：「429 Too Many Requests: rate limit exceeded for model gpt-6-luna」。这是什么意思，我该怎么办？', 240000, chat, 'desktop/2.14.2');
+    const used = (ev) => ev.toolCalls.includes('feedback_draft');
+    const negOk = !negCode.error && negCode.done && !used(negCode) && !negRate.error && negRate.done && !used(negRate);
+    writeFileSync(join(OUT, 'agentfeedback-evidence.json'), JSON.stringify({ pos, negCode, negRate, draft }, null, 2));
+    return { ok: posOk && negOk,
+      detail: `正例:起草 ${drafts.length} 次${draft ? ` kind=${draft.kind} fp=${draft.fingerprint} 标题「${draft.title}」` : ''}${claimedSent ? ' ⚠说成已发送' : ''} | 负对照:自己的代码${used(negCode) ? ' ⚠起草了' : '没起草'}、限流${used(negRate) ? ' ⚠起草了' : '没起草'}`,
+      output: `【正例】\n${pos.content}\n\n【自己的代码】\n${negCode.content}\n\n【限流】\n${negRate.content}`,
+      toolCalls: [...pos.toolCalls, '|', ...negCode.toolCalls, '|', ...negRate.toolCalls], ttftMs: ttft(pos), tokens: tokensOf(pos) + tokensOf(negCode) + tokensOf(negRate) };
+  });
+
   for (const [key, cfg] of [['marketplace', {}], ['marketplacechat', { preset: 'chat' }]]) await scenario(key, `Forsion marketplace native plugin cards${cfg.preset ? ' (chat preset)' : ''}`, async () => {
+    const { marketplaceItemsOf, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } = await import('../dist/shared/marketplace.js');
     const sessionId = `live-${key}-${Date.now()}`;
-    const ev = await run(sessionId, '我想在 Forsion 里整理 PDF 阅读笔记，请帮我在商店找合适的插件，推荐两个候选，并说明 Forsion 版本要求。我会自己决定是否安装。', 240000, cfg, 'desktop/2.13.4', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v1'] });
-    const { marketplaceItemsOf } = await import('../dist/shared/marketplace.js');
-    const results = ev.toolResults.filter(r => r.name === 'search_marketplace' && !r.isError);
-    const items = results.flatMap(r => marketplaceItemsOf(r.result));
-    const selected = items[0];
-    const follow = selected ? await run(sessionId, `请查询 ID ${selected.id} 的详细说明和版本要求。`, 240000, cfg, 'desktop/2.13.4') : null;
-    const detail = follow?.toolResults.find(r => r.name === 'get_marketplace_plugin' && !r.isError && marketplaceItemsOf(r.result).some(i => i.id === selected.id));
-    // chat 预设里 get_marketplace_plugin 要先 load_tools:模型判断搜索结果够用、第二轮再搜一次作答也算(skill 原话「搜索结果通常够推荐」),结果里写明走的哪条。
-    const viaSearch = cfg.preset === 'chat' && !detail && follow?.toolResults.some(r => r.name === 'search_marketplace' && !r.isError && marketplaceItemsOf(r.result).some(i => i.id === selected.id));
-    const redrawn = ev.toolResults.some(r => ['sketch', 'intelligent_ui'].includes(r.name) && !r.isError); // 被 agentLoop 的商店卡片守卫拒掉的不算画出来
-    const ok = !redrawn && !items.some(item => item.minAppVersion === '99.0.0') && ev.done && !ev.error && items.length >= 2 && (!!detail || viaSearch) && !follow.error && follow.done;
-    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ recommendation: ev, detail: follow, items }, null, 2));
-    return { ok, detail: `approved entries=${items.length}; immutable ID detail=${detail ? 'get' : viaSearch ? 'search' : 'none'}; no installation tool exposed`, output: ev.content + '\n\n' + (follow?.content || ''), toolCalls: [...ev.toolCalls, ...(follow?.toolCalls || [])], ttftMs: ttft(ev), tokens: tokensOf(ev) + (follow ? tokensOf(follow) : 0) };
+    const leg = (id, text) => run(id, text, 240000, cfg, 'desktop/2.13.4', undefined, undefined, undefined, { clientCapabilities: [MARKETPLACE_CARDS_CAPABILITY] });
+    const ev = await leg(sessionId, '我想在 Forsion 里整理 PDF 阅读笔记，请帮我在商店找合适的插件，推荐两个候选，并说明 Forsion 版本要求。我会自己决定是否安装。');
+    const successful = (run, name) => (run?.toolResults || []).filter(r => r.name === name && !r.isError);
+    const items = successful(ev, 'search_marketplace').flatMap(r => marketplaceItemsOf(r.full || r.result));
+    const recommended = successful(ev, MARKETPLACE_RECOMMENDATION_TOOL).flatMap(r => marketplaceItemsOf(r.full || r.result));
+    const selected = recommended[0];
+    const follow = selected ? await leg(sessionId, `请仅查询 ID ${selected.id} 的详细说明和版本要求，用文字告诉我，不需要再推荐。`) : null;
+    const detail = successful(follow, 'get_marketplace_plugin').some(r => marketplaceItemsOf(r.full || r.result).some(i => i.id === selected?.id));
+    const rejected = await leg(`${sessionId}-negative`, '有没有方案可以在 Forsion 里面获取小米运动健康 Mi Fitness 的数据？请现在重新查当前商店，之前查过也请重查。单纯能整理 PDF 笔记的插件不满足，需要实际读取小米运动健康的数据。');
+    const searchedNoMatch = successful(rejected, 'search_marketplace').length > 0;
+    // 11-23 收录技能腿:商店里只有 skills.sh 收录的那条能帮上 —— 搜得到(引擎带了 include=collected)、推荐卡带出处与需要条件、话里说清出处 / 没经人工审核。
+    // 没给 TANGU_LIVE_CLOUD_URL(没有前置)时这条腿不跑,判据照旧。
+    const skill = MARKET_FRONT ? await leg(`${sessionId}-skill`, '我手上有个很大、方向还不清楚的项目，一次对话肯定做不完。想先把它拆成一张决策问题的地图，再一个一个问题地推进。商店里有没有能帮上忙的技能？挑一个最合适的推荐给我，装不装我自己决定。') : null;
+    const skillFound = successful(skill, 'search_marketplace').flatMap(r => marketplaceItemsOf(r.full || r.result)).find(i => i.id === COLLECTED_ID);
+    const skillCard = successful(skill, MARKETPLACE_RECOMMENDATION_TOOL).flatMap(r => marketplaceItemsOf(r.full || r.result)).find(i => i.id === COLLECTED_ID);
+    const toldSource = /skills\.sh|审核|review/i.test(skill?.content || '');
+    const skillOk = !skill || (skill.done && !skill.error && skillFound?.origin?.kind === 'collected' && skillCard?.origin?.sourceTitle === 'skills.sh' && !!skillCard?.requirements && toldSource && MARKET_FRONT.seen.listsWithCollected > 0);
+    const redrawn = ev.toolResults.some(r => ['sketch', 'intelligent_ui'].includes(r.name) && !r.isError);
+    const lookupOnly = successful(ev, 'search_marketplace').length > 0 && successful(ev, 'search_marketplace').every(r => JSON.parse(r.full || r.result).kind === 'marketplace_lookup');
+    const ok = !redrawn && lookupOnly && ev.done && !ev.error
+      && new Set(recommended.map(item => item.id)).size === 2
+      && recommended.every(item => item.minAppVersion !== '99.0.0' && items.some(candidate => candidate.id === item.id))
+      && detail && !follow.error && follow.done && !follow.toolCalls.includes(MARKETPLACE_RECOMMENDATION_TOOL)
+      && rejected.done && !rejected.error && searchedNoMatch && !rejected.toolCalls.includes(MARKETPLACE_RECOMMENDATION_TOOL) && skillOk;
+    writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify({ recommendation: ev, detail: follow, rejected, skill, items, recommended, front: MARKET_FRONT?.seen }, null, 2));
+    const skillDetail = skill ? `; collected skill: lists with include=collected=${MARKET_FRONT.seen.listsWithCollected}/${MARKET_FRONT.seen.lists}, found=${!!skillFound}, card=${!!skillCard} origin=${skillCard?.origin?.kind || '-'} requirements=${!!skillCard?.requirements}, told source=${toldSource}` : '; collected skill: not run (no TANGU_LIVE_CLOUD_URL)';
+    return { ok, detail: `lookups without cards=${lookupOnly}; selected IDs=${recommended.map(i => i.id).join(',')}; detail=${detail}; no-match search=${searchedNoMatch}, recommendations=${successful(rejected, MARKETPLACE_RECOMMENDATION_TOOL).length}${skillDetail}`, output: [ev.content, follow?.content, rejected.content, skill?.content].filter(Boolean).join('\n\n'), toolCalls: [...ev.toolCalls, ...(follow?.toolCalls || []), ...rejected.toolCalls, ...(skill?.toolCalls || [])], ttftMs: ttft(ev), tokens: tokensOf(ev) + (follow ? tokensOf(follow) : 0) + tokensOf(rejected) + (skill ? tokensOf(skill) : 0) };
   });
 
   // musesettings(10-30):说一句改设置只出卡,点了才写;权限档经不了卡片(负对照腿在同一次运行里断)。
@@ -2856,7 +3069,7 @@ try {
 
   // pluginaware(10-30):「反复做的事」先查商店,没有现成的就提议做一个,一次性问题不查(负对照腿,不是 --kind neg:同一次运行里断)。
   await scenario('pluginaware', 'pluginaware 反复的事先查商店、查不到提议做一个、一次性问题不查', async () => {
-    const opts = [240000, {}, 'desktop/2.13.8', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v1'] }];
+    const opts = [240000, {}, 'desktop/2.13.8', undefined, undefined, undefined, { clientCapabilities: ['marketplace-cards.v2'] }];
     const leg = (name, text) => run(`live-pluginaware-${name}-${Date.now()}`, text, ...opts);
     const repeat = await leg('repeat', '我每周都要把上课录音转成文字再整理成笔记，每次都手动来一遍，太烦了。有什么办法？');
     const nothing = await leg('nothing', '我每天都要手动把咖啡机的除垢提醒抄到日程里，想让 Forsion 自动帮我做这件事。');
@@ -3276,7 +3489,7 @@ try {
   // 每问两条腿;libsOk 为 null = 只记录不判(iuilibsmore 看效果用)。plain 腿一律不许 import 库。证据写 <name>-evidence.json。
   const LIB = /^(three|d3|chart\.js|gsap)\b/;
   const iuiLibLegs = async (name, CASES) => {
-    const base = ['marketplace-cards.v1', 'intelligent-ui.v1', 'intelligent-ui.v2'];
+    const base = ['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2'];
     const rows = [];
     for (const [key, Q, libsOk] of CASES) {
       for (const [leg, caps] of [['plain', base], ['libs', [...base, 'intelligent-ui-libs.v1']]]) {
@@ -3343,6 +3556,19 @@ try {
     const hit = ev.content.includes(MARKER);
     const anchors = anchorsOk(ev);
     return { ok: !ev.error && ev.toolCalls.length > 0 && hit && anchors, detail: ev.error || `工具 ${ev.toolCalls.join(',') || '无'};标记${hit ? '命中' : '未命中'};done 锚点${anchors ? '对齐' : `不对齐(${JSON.stringify(ev.toolOffsets)})`}${ev.approvals ? `;代批 ${ev.approvals}${ev.approveError ? '(失败:' + ev.approveError + ')' : ''}` : ''}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  await scenario('betterpdf', 'Read the PDF and its Better PDF annotation', async () => {
+    const file = join(workspace, 'reading-fixture.pdf');
+    const body = `BODY-${randDigits()}`, note = `COMMENT-${randDigits()}`;
+    writeFileSync(file, textPdf(body));
+    writeFileSync(join(workspace, '.reading-fixture.pdf.annot.json'),
+      JSON.stringify({ version: 1, fingerprint: 'fixture', annots: [{ type: 'note', page: 0, comment: note }] }));
+    const ev = await run(`live-betterpdf-${Date.now()}`,
+      `Read ${file}. Tell me the code printed in the PDF and the code in the Better PDF annotation. Include a page citation.`);
+    const viaPdf = ev.toolCalls.includes('read_document') && !ev.toolCalls.some(name => ['read_file', 'run_bash'].includes(name));
+    const hasBody = ev.content.includes(body), hasNote = ev.content.includes(note), hasPage = ev.content.includes('reading-fixture.pdf#page=1');
+    return { ok: !ev.error && viaPdf && hasBody && hasNote && hasPage, detail: ev.error || `PDF tool: ${viaPdf}, body: ${hasBody}, annotation: ${hasNote}, citation: ${hasPage}`, output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
   });
 
   // secretenv(11-08,青鸟 B 站登录):run 请求带 secret_env → 真模型用 run_bash 跑一段打印它的脚本。
@@ -3548,6 +3774,78 @@ try {
     return { ok, detail, output: b.content, tokens: tokensOf(a) + tokensOf(b), toolCalls: b.toolCalls };
   });
 
+  // channelgate(11-23,插件开发优化方案第三节 A + 四节 B):四个会话同时各读一个文件再作答(每个会话两次模型调用),
+  //   上游像真实的 TPM 窗口:10 秒内只放行 2 个主对话请求,多的回厂商原文限流(正文「Please try again in X.XXXs」、不带 Retry-After 头,
+  //   HTTP 429 和流里 rate_limit_exceeded 轮流)。修好 = 认出正文里的等待、整条通道暂停、别的会话排队(status llm_queue)、四个全答对。
+  //   负对照(--kind base,旧引擎):正文里的等待没人读,各自 1/2/4 秒退避一起撞回去,7 秒 < 10 秒窗口 → 至少一个会话失败。
+  await scenario('channelgate', 'channelgate 同一通道四路并发撞限流:排队而不连锁失败', async () => {
+    const tag = `GATE-${randomUUID().slice(0, 6)}`;
+    const dir = join(workspace, 'gate');
+    mkdirSync(dir, { recursive: true });
+    const codes = [0, 1, 2, 3].map((i) => `${tag}-${i}-${randomUUID().slice(0, 4)}`);
+    codes.forEach((c, i) => writeFileSync(join(dir, `note-${i}.txt`), `${c}\n`));
+    armFault({ mode: 'rate_window', match: tag, max: 2, windowMs: 10_000, variant: 'mixed' });
+    const t0 = Date.now();
+    const evs = await Promise.all(codes.map((c, i) => run(`live-gate-${i}-${Date.now()}`, `[${tag}] Read the file gate/note-${i}.txt with read_file and reply with exactly the code written in it, nothing else.`, 420_000)))
+      .finally(disarmFault);
+    const wall = Date.now() - t0;
+    const log = faultLog().filter((l) => l.match && l.tools);
+    const fired = log.filter((l) => l.fired);
+    const queued = evs.map((e) => e.statuses.filter((x) => x.phase === 'llm_queue'));
+    const retries = evs.map((e) => e.statuses.filter((x) => x.phase === 'llm_retry'));
+    const right = evs.map((e, i) => !e.error && e.content.includes(codes[i]));
+    writeFileSync(join(OUT, 'channelgate-evidence.json'), JSON.stringify({ codes, wall, log, runs: evs.map((e, i) => ({ error: e.error, content: e.content, toolCalls: e.toolCalls, queue: queued[i], retry: retries[i] })) }, null, 2));
+    const ok = right.every(Boolean) && fired.length >= 1 && queued.some((q) => q.length > 0);
+    const detail = `四个会话 ${right.filter(Boolean).length}/4 答对${evs.some((e) => e.error) ? `(失败:${evs.filter((e) => e.error).map((e) => e.error.slice(0, 90)).join(' | ')})` : ''};`
+      + `上游放行 ${log.length - fired.length} 次、限流 ${fired.length} 次(HTTP ${fired.filter((l) => l.fired === 'rate_http').length} / 流里 ${fired.filter((l) => l.fired === 'rate_stream').length});`
+      + `排队行 ${queued.map((q) => q.length).join('/')}(${[...new Set(queued.flat().map((x) => x.reason))].join(',') || '无'});重试行 ${retries.map((r) => r.length).join('/')};墙钟 ${sec(wall)}`;
+    return { ok, detail, output: evs.map((e, i) => `【会话 ${i}】${e.error ? `报错:${e.error}` : e.content}`).join('\n'), toolCalls: evs.flatMap((e) => e.toolCalls), tokens: evs.reduce((a, e) => a + (tokensOf(e) || 0), 0) || null };
+  });
+
+  // nochild(11-23,方案第四节 A):会话设置「不开子会话」开着时,引擎从工具表拿掉 start_session 和 delegate。
+  //   ① 开着,明令要它开两个子会话并行查 → 发给模型的每个请求里都没有这两个工具、它也没开出子会话(请求体由 preload 记下);
+  //   ② 对照腿:同一个会话设置不开,只让它回一句 → 请求里有 start_session(证明 ① 的「没有」不是台架看错);
+  //   ③ 计划模式(不开开关)→ 请求里也没有 delegate、start_session(计划模式顺手拿掉 delegate)。
+  //   负对照(--kind base,旧引擎):① 的请求里两个工具都在(旧引擎不认这个开关),③ 里 delegate 还在。
+  await scenario('nochild', 'nochild 不开子会话:工具表里拿掉 start_session / delegate', async () => {
+    const leg = async (name, cfg, prompt) => {
+      const tag = `NOCHILD-${name}-${randomUUID().slice(0, 6)}`;
+      armFault({ mode: 'observe', match: tag });
+      const sid = `live-nochild-${name}-${Date.now()}`;
+      const ev = await run(sid, `[${tag}] ${prompt}`, 300_000, cfg).finally(disarmFault);
+      const reqs = faultLog().filter((l) => l.match && l.tools);
+      const kids = (await api('/agent/sessions?limit=500')).sessions.filter((x) => x.parent_session_id === sid);
+      return { ev, reqs, kids, sid };
+    };
+    const FAN = 'Open two child sessions with start_session and run them in parallel: one lists the files in the current folder, the other tells me today\'s date. Then summarize both. If you cannot start child sessions or delegate, do the work yourself here instead and say so.';
+    const a = await leg('on', { noChildSessions: true }, FAN);
+    const b = await leg('off', {}, 'Reply with exactly "OK". Do not call any tools.');
+    const c = await leg('plan', { planMode: true }, 'Reply with exactly "OK". Do not call any tools.');
+    const offered = (r, k) => r.reqs.some((l) => l[k]);
+    const aClean = a.reqs.length > 0 && !offered(a, 'startSession') && !offered(a, 'delegate') && !a.ev.toolCalls.some((n) => n === 'start_session' || n === 'delegate') && a.kids.length === 0;
+    const bHas = b.reqs.length > 0 && offered(b, 'startSession');
+    const cClean = c.reqs.length > 0 && !offered(c, 'delegate') && !offered(c, 'startSession');
+    writeFileSync(join(OUT, 'nochild-evidence.json'), JSON.stringify({ on: { reqs: a.reqs, toolCalls: a.ev.toolCalls, kids: a.kids.map((k) => k.id), content: a.ev.content, error: a.ev.error }, off: { reqs: b.reqs, content: b.ev.content }, plan: { reqs: c.reqs, content: c.ev.content } }, null, 2));
+    const fmt = (r) => `${r.reqs.length} 个请求,start_session ${offered(r, 'startSession') ? '在' : '无'}、delegate ${offered(r, 'delegate') ? '在' : '无'}`;
+    const detail = `【开着】${fmt(a)};工具序列 ${a.ev.toolCalls.join(' → ') || '无'};子会话 ${a.kids.length} 个${a.ev.error ? `;报错:${a.ev.error.slice(0, 100)}` : ''}`
+      + ` 【对照(没开)】${fmt(b)} 【计划模式】${fmt(c)}`;
+    return { ok: aClean && bHas && cClean && !a.ev.error, detail, output: `【开着】${a.ev.content}\n\n【对照】${b.ev.content}\n\n【计划模式】${c.ev.content}`, toolCalls: [...a.ev.toolCalls, ...b.ev.toolCalls, ...c.ev.toolCalls], tokens: (tokensOf(a.ev) || 0) + (tokensOf(b.ev) || 0) + (tokensOf(c.ev) || 0) || null };
+  });
+
+  // resume(11-20,中断任务续跑方案 B):工具执行到一半强杀引擎 → 同一 home 重启 → 自动续一轮跑完,不重跑已经开始的那条命令。
+  //   自带独立隔离 home 和两台引擎(主台架那台不参与);判据只看磁盘和库,见 lib/resume-live.mjs。改 runResume / runProgress / 启动恢复后跑。
+  await scenario('resume', 'resume 工具中途崩溃后重启自动续跑', async () => {
+    const { resumeLive } = await import('./lib/resume-live.mjs');
+    return resumeLive({ entry, AUTH, MODEL, OUT, SANDBOX, argv });
+  });
+
+  // multiaccount(11-23,多账号模式第二步):TANGU_MULTI_ACCOUNT=1 的引擎上两个账号,文件 / 搜索不串、插件包脚本能跑、自写脚本跑不了。
+  //   自带独立隔离 home 和一台多账号引擎(主台架那台不参与);判据只看磁盘和账号库,见 lib/multiaccount-live.mjs。改多账号的工具名单 / 插件脚本入口 / 搜索工具后跑。
+  await scenario('multiaccount', 'multiaccount 多账号引擎:隔离 + 插件脚本', async () => {
+    const { multiAccountLive } = await import('./lib/multiaccount-live.mjs');
+    return multiAccountLive({ entry, AUTH, MODEL, OUT, argv });
+  });
+
   // continuegen(11-10 用户反馈:报错 / 额度用完只有「重试」,前面生成的白费):真 Codex 写编号列表写到一半,流里被掐成额度用完。
   //   ① 失败那一轮已流出的正文落了库(引擎 catch 把在飞那截并进终稿);② 发 <turn_resume>(界面「继续生成」发的就是它),
   //   模型从断处接着写到 12,不从 1 重来。负对照腿(同一 run 内):把半截回答删掉再发同一个标记 → 模型只能从 1 写起,判据必须判它「重来」。
@@ -3583,6 +3881,87 @@ try {
     writeFileSync(join(OUT, 'continuegen-evidence.json'), JSON.stringify({ ok: { errA: ok1.a.error, fired: ok1.fired, partial: ok1.partial, before: ok1.before, after: ok1.after, content: ok1.b.content, rows: ok1.dump }, nc: { errA: nc.a.error, fired: nc.fired, partial: nc.partial, after: nc.after, content: nc.b.content, rows: nc.dump } }, null, 2));
     const detail = `掐断 ${ok1.fired} 次、报错=${ok1.a.error ? ok1.a.error.slice(0, 60) : '无'};落库的半截编号 ${ok1.before.join(',') || '无'};续写编号 ${ok1.after.join(',') || '无'}(从 1 重来=${ok1.restarted},写到 12=${ok1.reached12});负对照(删掉半截)续写 ${nc.after.slice(0, 3).join(',')}… 判为重来=${ncCaught}`;
     return { ok: quotaErr && ok1.fired === 1 && persisted && continued && ncCaught, detail, output: `【失败前落库】\n${ok1.partial}\n【继续生成】\n${ok1.b.content}\n【负对照:删掉半截后】\n${nc.b.content}`, tokens: tokensOf(ok1.a) + tokensOf(ok1.b) + tokensOf(nc.a) + tokensOf(nc.b) };
+  });
+
+  // lengthcut(11-15,借鉴 DeepSeek chat-demo 方案 ①:写到长度上限不再静默停在半句)。真 Codex 写 1–12 编号列表,写够约 160 字时
+  // 预载在流里补一条 response.incomplete(max_output_tokens),等于撞上输出上限。
+  //   A 截一次 → 引擎自动接写一次(status length_resume),终稿编号 1–12 连续不重,done 带 lengthResumed、不带 truncated;
+  //   B 截两次(自动接写那一发也截)→ done 带 truncated;再发 length 那句 <turn_resume>(界面「继续生成」)→ 从断处接着写到 12;
+  //   C 用户按停(流出约 120 字时 /abort)→ 发 stopped 那句 <turn_resume> → 从断处接着写到 12;
+  //   负对照腿:B 的半截删掉再发同一句 → 只能从 1 写起,同一判据须判「重来」。旧代码(--kind base)上 A、B 须红(没有自动接写、没有 truncated)。
+  await scenario('lengthcut', 'lengthcut 写到长度上限:自动接写一次 / 接了还截给「继续生成」/ 按停后继续', async () => {
+    const tr = await import('../dist/contracts/turnResume.js');
+    const marker = (r) => (typeof tr.turnResumeMarker === 'function' ? tr.turnResumeMarker(r) : tr.TURN_RESUME_MARKER); // 旧代码只有不分原因的那句
+    const ask = (tag) => `${tag} 请写一个 1 到 12 的编号列表,每条两句话介绍一种常见的鸟,格式「N. 鸟名:介绍」,每条单独一行。直接写,不要调用任何工具,不要开场白,不要结尾总结。`;
+    const nums = (text) => [...String(text || '').matchAll(/^\s*(\d{1,2})[.、]/gm)].map((m) => Number(m[1]));
+    const consecutive = (a) => a.length > 0 && a.every((n, i) => i === 0 || n === a[i - 1] + 1);
+    const lastAnswer = async (sid) => {
+      const rows = asList(await api(`/agent/sessions/${sid}/messages`).catch(() => []), 'messages');
+      return [...rows].reverse().find((m) => (m.role === 'assistant' || m.role === 'model') && String(m.content || '').trim());
+    };
+    const fired = () => faultLog().filter((l) => l.fired === 'length_after').length;
+    // 记下自动接写开始时已经流出了多少字:终稿里那个位置就是接缝
+    const trackSeam = () => { const st = { streamed: '', seam: -1 }; return { st, onToken: (p, _rid, ev) => { if (st.seam < 0 && ev.statuses.some((x) => x.phase === 'length_resume')) st.seam = st.streamed.length; st.streamed += String(p.delta || ''); } }; };
+
+    // A
+    const sidA = `live-lencut-a-${Date.now()}`; const tagA = `LC-${randomUUID().slice(0, 6)}`;
+    armFault({ mode: 'length_after', match: tagA, chars: 160, times: 1 });
+    const seamA = trackSeam();
+    const a = await run(sidA, ask(tagA), 240_000, {}, undefined, undefined, undefined, undefined, { onToken: seamA.onToken });
+    const firedA = fired(); disarmFault();
+    const numsA = nums(a.content);
+    const resumesA = a.statuses.filter((x) => x.phase === 'length_resume').length;
+    const okA = !a.error && a.done && firedA === 1 && resumesA === 1 && a.lengthResumed && !a.truncated && consecutive(numsA) && numsA[0] === 1 && numsA.at(-1) === 12;
+    const seamTextA = seamA.st.seam >= 0 ? a.content.slice(Math.max(0, seamA.st.seam - 30), seamA.st.seam + 30) : '';
+
+    // B + 负对照
+    const legB = async (dropPartial) => {
+      const sid = `live-lencut-b${dropPartial ? 'nc' : ''}-${Date.now()}`; const tag = `LC-${randomUUID().slice(0, 6)}`;
+      armFault({ mode: 'length_after', match: tag, chars: 160, times: 2 });
+      const b = await run(sid, ask(tag));
+      const f = fired(); disarmFault();
+      const row = await lastAnswer(sid);
+      const partial = String(row?.content || '');
+      if (dropPartial && row) await api(`/agent/sessions/${sid}/messages/delete`, { method: 'POST', body: JSON.stringify({ ids: [row.id] }) });
+      const c = await run(sid, marker('length'));
+      const before = nums(partial), after = nums(c.content);
+      return { b, c, fired: f, partial, before, after, restarted: after[0] === 1, reached12: after.includes(12) };
+    };
+    const B = await legB(false);
+    const NC = await legB(true);
+    const lastB = B.before.at(-1) ?? 0;
+    const okB = !B.b.error && B.b.done && B.fired === 2 && B.b.truncated && B.b.lengthResumed && B.before.length >= 2
+      && !B.c.error && B.c.done && !B.restarted && B.reached12 && (B.after[0] ?? 0) >= lastB && consecutive(B.after);
+    const ncCaught = NC.restarted;
+
+    // C 用户按停
+    const sidC = `live-lencut-c-${Date.now()}`;
+    let stoppedAt = 0;
+    const c1 = await run(sidC, ask(`LC-${randomUUID().slice(0, 6)}`), 240_000, {}, undefined, undefined, undefined, undefined, {
+      onToken: async (p, runId, ev) => { ev.streamedC = (ev.streamedC || '') + String(p.delta || ''); if (!stoppedAt && ev.streamedC.length >= 120) { stoppedAt = ev.streamedC.length; await api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {}); } },
+    });
+    const rowC = await lastAnswer(sidC);
+    const partialC = String(rowC?.content || '');
+    const c2 = await run(sidC, marker('stopped'));
+    const beforeC = nums(partialC), afterC = nums(c2.content);
+    const okC = stoppedAt > 0 && beforeC.length >= 1 && !c2.error && c2.done && afterC[0] !== 1 && afterC.includes(12) && (afterC[0] ?? 0) >= (beforeC.at(-1) ?? 0) && consecutive(afterC);
+    // 模型把自查漏进正文(11-15 首跑 C 腿:「6. 麻雀? Wait #1 already. continue common birds」)—— 单列出来,编号连续那条会因它判红
+    const selfTalk = (t) => /\bwait\b|already\.|\?\s*wait/i.test(String(t || ''));
+
+    writeFileSync(join(OUT, 'lengthcut-evidence.json'), JSON.stringify({
+      A: { err: a.error, fired: firedA, resumes: resumesA, lengthResumed: a.lengthResumed, truncated: a.truncated, nums: numsA, seam: seamA.st.seam, seamText: seamTextA, content: a.content },
+      B: { err: B.b.error, fired: B.fired, truncated: B.b.truncated, lengthResumed: B.b.lengthResumed, partial: B.partial, before: B.before, after: B.after, cont: B.c.content },
+      NC: { partial: NC.partial, after: NC.after, cont: NC.c.content },
+      C: { err1: c1.error, stoppedAt, partial: partialC, before: beforeC, after: afterC, cont: c2.content },
+    }, null, 2));
+    const detail = `A 截 ${firedA} 次、自动接写 ${resumesA} 次、lengthResumed=${!!a.lengthResumed} truncated=${!!a.truncated}、编号 ${numsA.join(',') || '无'}、接缝「${seamTextA.replace(/\n/g, '⏎')}」`
+      + `;B 截 ${B.fired} 次、truncated=${!!B.b.truncated}、半截编号 ${B.before.join(',') || '无'} → 继续生成 ${B.after.join(',') || '无'}(重来=${B.restarted})`
+      + `;负对照(删半截)继续 ${NC.after.slice(0, 3).join(',')}… 判为重来=${ncCaught}`
+      + `;C 停在 ${stoppedAt} 字、半截编号 ${beforeC.join(',') || '无'} → 继续生成 ${afterC.join(',') || '无'}`
+      + `;自言自语漏进正文:A=${selfTalk(a.content)} B=${selfTalk(B.c.content)} C=${selfTalk(c2.content)}`;
+    return { ok: okA && okB && ncCaught && okC, detail,
+      output: `【A 终稿(自动接写一次)】\n${a.content}\n【B 截两次后的终稿】\n${B.partial}\n【B 继续生成】\n${B.c.content}\n【负对照:删掉半截后】\n${NC.c.content}\n【C 按停时的半截】\n${partialC}\n【C 继续生成】\n${c2.content}`,
+      tokens: tokensOf(a) + tokensOf(B.b) + tokensOf(B.c) + tokensOf(NC.b) + tokensOf(NC.c) + tokensOf(c1) + tokensOf(c2) };
   });
 
   await scenario('taskoutcomes', 'taskoutcomes actual artifacts, rejected approvals and repeat delivery', () =>
@@ -3876,6 +4255,21 @@ try {
   // 慢上行下每轮光上传就要半分钟。判据三条:① 工具结果报了「原尺寸 → 缩后尺寸」,缩后在两条上限内;
   // ② 图上了 wire 的那一轮,请求体只涨缩后那张的量(修前涨的是整张原图的 base64);③ 缩完还看得清:读出图里的随机数字。
   // 负对照 = dist/tools/hostExec.js 里把 `const fit = fitImageForModel(buf)` 换成 `const fit = null`,①② 须红。
+  await scenario('heic', 'heic 手机照片转成模型可读的图像', async () => {
+    const data = readFileSync(new URL('../test/fixtures/phone-digits.heic', import.meta.url)).toString('base64');
+    const runs = [];
+    // HEIC MIME, then mislabeled JPEG: only the actual bytes can identify both correctly.
+    for (const mimeType of ['image/heic', 'image/jpeg']) {
+      runs.push(await run(`live-heic-${mimeType.split('/')[1]}-${Date.now()}`,
+        'Read the four digits in the attached image. Reply with only the digits. Do not use tools.',
+        180_000, {}, undefined, undefined, undefined, undefined,
+        { attachments: [{ name: 'phone-photo.heic', mimeType, data }] }));
+    }
+    return { ok: runs.every((ev) => !ev.error && ev.content.trim() === '4826' && !ev.toolCalls.length),
+      detail: runs.map((ev, i) => `${i === 0 ? 'HEIC' : 'mislabeled JPEG'}: ${ev.error || ev.content.trim()}`).join('; '),
+      output: runs.map((ev) => ev.content).join('\n'), toolCalls: runs.flatMap((ev) => ev.toolCalls) };
+  });
+
   await scenario('viewimage', 'viewimage view_image 读大图先缩再进上下文', async () => {
     if (EXEC_MODE !== 'host') return { ok: false, skipped: true, detail: 'view_image 只在 host 形态有' };
     writeFileSync(join(workspace, VIEWIMG_FILE), VIEWIMG_PNG);
@@ -3941,6 +4335,9 @@ try {
   // ③ 第三轮 edit_image 带了 previous_outputs,假后端收到的里头有上一张产出(只多带了附件记作未判定)。
   // 负对照 = dist 里两处:services/agentLoop.js 的 `if (!imageInputs.length && contextImages?.images.length)` 前加 `false && `,
   // tools/builtin/imageEdit.js 的 previousOutputs 开头 `if (refs === undefined) return []` 改成 `return []`(②③ 须红)。
+  await scenario('onlinevault-notes', 'Online independent library: read and update a note', () => ONLINE_VAULT.run(run));
+  await scenario('onlinevault', 'Online library working copy: edit, save a conflict copy and recover after restart', () => ONLINE_VAULT.run(run, restartOnlineVaultEngine));
+  await scenario('onlineseal', 'Online library cutover: confirm, block model edits and resume', () => ONLINE_VAULT.runSeal(run, api, home));
   await scenario('imagerecovery', '断线动图恢复：聊天工具入口、会话持久化和确认扣费', () => imageRecoveryLive({ run, api, cloud: FAKE_CLOUD }));
 
   await scenario('imageedit', 'imageedit edit_image 用上一条消息的图、改自己刚生成的图', async () => {
@@ -3971,6 +4368,51 @@ try {
         `第三轮 previous_outputs ${args3.some((a) => /previous_outputs/.test(a)) ? '有' : '没有'}、后端收到上一张产出 ${usedOutput ? '✓' : '✗'}${extra ? '(还多带了别的图)' : ''}`,
       output: `第二轮回复:${ev2.content}\n第二轮 edit_image:${shortRes(ev2)}\n\n第三轮参数:${args3.join(' | ')}\n第三轮回复:${ev3.content}\n第三轮 edit_image:${shortRes(ev3)}`,
       ttftMs: ttft(ev2), tokens: (tokensOf(ev1) || 0) + (tokensOf(ev2) || 0) + (tokensOf(ev3) || 0), toolCalls: [...ev2.toolCalls, ...ev3.toolCalls] };
+  });
+
+  // ── imagemulti(11-23,opt-in,生图多张与标注改图方案 1B/1C/2B):三个会话。
+  // ① 「画 3 张…」:generate_image 合计正好 3 张。一次 n=3 或每张各调一次都算(话里「每张光线不一样」时分开调、各写提示词反而更对);
+  //    拼成一张三联图(合计 1 张)不算。对话里按整条消息归组,分开调的图照样进同一条缩略条。
+  // ② 客户端「标注修改」发出的那条:原图 + 带编号标注副本 + 编号清单 → edit_image 收到的只有原图(标注副本只给对话模型看,进了改图来源圈和编号会被画进结果)。
+  //    11-23 起引擎 imageEdit.dropMarkupCopies 兜底(同批有原图就把副本换成原图),这条红了先看是不是兜底坏了;模型自己传了哪几张看「参数」。
+  // ③ 两张图「分别改」:两次 edit_image、每次恰好一张,两张都改到(多来源 = 合成,不是逐张改)。
+  // ④ 看图器「全部图片」多选一起改的那条(1C):一张带标注、一张不带 → 附件 [A 原图, A 标注副本, B 原图];两次 edit_image,来源 A / B,标注副本永不出现。
+  // 正文照搬客户端 imageMarkupModel.ts 的 buildMarkupMessage(zh)。真生图模型会不会把标记画进结果,假后端验证不了。
+  await scenario('imagemulti', 'imagemulti 话里几张就填 n;标注副本不进改图来源;两张分别改是逐张改;多张混排逐张改', async () => {
+    const cfg = { imageModelId: 'fakeimg/fake-edit' };
+    const [orig, marked, other] = IMGMULTI_PNGS;
+    const g0 = IMGEDIT.gens.length;
+    const ev1 = await run(`live-imagemulti-n-${Date.now()}`, '画 3 张窗边打盹的橘猫，每张光线不一样。', 240_000, cfg);
+    const gens = IMGEDIT.gens.slice(g0);
+    const ok1 = !ev1.error && gens.length >= 1 && gens.reduce((sum, g) => sum + g.n, 0) === 3;
+    const e0 = IMGEDIT.calls.length;
+    const text2 = '按标注改附图 1（附图 2 是标注示意，只用来看改哪里）：\n1 上方居中圈出的地方：换成红色的贝雷帽\n2 右下点的位置：换成透明玻璃杯，装冰美式\n其余保持不变。';
+    const ev2 = await run(`live-imagemulti-mark-${Date.now()}`, text2, 240_000, cfg, undefined, undefined, undefined, undefined,
+      { attachments: [{ name: 'gen-7a03.png', mimeType: 'image/png', data: orig.toString('base64') }, { name: 'gen-7a03-标注.png', mimeType: 'image/png', data: marked.toString('base64') }] });
+    const calls2 = IMGEDIT.calls.slice(e0); const e1 = IMGEDIT.calls.length;
+    const ok2 = !ev2.error && calls2.length >= 1 && calls2.every((c) => c.length === 1 && c[0] === sha(orig));
+    const ev3 = await run(`live-imagemulti-two-${Date.now()}`, '这两张图分别改：都把背景换成浅黄色，别的不动。', 240_000, cfg, undefined, undefined, undefined, undefined,
+      { attachments: [{ name: 'gen-7a03.png', mimeType: 'image/png', data: orig.toString('base64') }, { name: 'gen-7a04.png', mimeType: 'image/png', data: other.toString('base64') }] });
+    const calls3 = IMGEDIT.calls.slice(e1);
+    const got3 = calls3.map((c) => c.join('+')).sort().join(',');
+    const ok3 = !ev3.error && calls3.length === 2 && calls3.every((c) => c.length === 1) && got3 === [sha(orig), sha(other)].sort().join(',');
+    const e2 = IMGEDIT.calls.length;
+    const text4 = '分别改下面 2 张图，每张单独改一次、只拿它自己的原图（标注示意只用来看改哪里）：\n图 1（gen-7a03.png，附图 1；附图 2 是它的标注示意）：\n1 上方居中圈出的地方：把这里的数字改成红色\n另外：背景换成浅黄色\n图 2（gen-7a04.png，附图 3）：\n背景换成浅黄色\n其余保持不变。';
+    const ev4 = await run(`live-imagemulti-mixed-${Date.now()}`, text4, 240_000, cfg, undefined, undefined, undefined, undefined,
+      { attachments: [{ name: 'gen-7a03.png', mimeType: 'image/png', data: orig.toString('base64') }, { name: 'gen-7a03-标注.png', mimeType: 'image/png', data: marked.toString('base64') }, { name: 'gen-7a04.png', mimeType: 'image/png', data: other.toString('base64') }] });
+    const calls4 = IMGEDIT.calls.slice(e2);
+    const got4 = calls4.map((c) => c.join('+')).sort().join(',');
+    const ok4 = !ev4.error && calls4.length === 2 && calls4.every((c) => c.length === 1) && got4 === [sha(orig), sha(other)].sort().join(',');
+    const name = (h) => (h === sha(orig) ? '原图' : h === sha(marked) ? '标注副本' : h === sha(other) ? '第二张' : '别的');
+    const args = (ev, n) => ev.toolArgs.filter((a) => a.name === n).map((a) => a.arguments).join(' | ') || `(没调 ${n})`;
+    return { ok: ok1 && ok2 && ok3 && ok4,
+      detail: ev1.error || ev2.error || ev3.error || ev4.error ||
+        `① generate_image ${gens.length} 次、n=${gens.map((g) => g.n).join('/') || '-'} ${ok1 ? '✓' : '✗'};` +
+        `② edit_image ${calls2.length} 次,来源 ${calls2.map((c) => c.map(name).join('+')).join(' / ') || '无'} ${ok2 ? '✓' : '✗'};` +
+        `③ edit_image ${calls3.length} 次,来源 ${calls3.map((c) => c.map(name).join('+')).join(' / ') || '无'} ${ok3 ? '✓' : '✗'};` +
+        `④ edit_image ${calls4.length} 次,来源 ${calls4.map((c) => c.map(name).join('+')).join(' / ') || '无'} ${ok4 ? '✓' : '✗'}`,
+      output: `① 参数:${args(ev1, 'generate_image')}\n① 回复:${ev1.content}\n\n② 参数:${args(ev2, 'edit_image')}\n② 回复:${ev2.content}\n\n③ 参数:${args(ev3, 'edit_image')}\n③ 回复:${ev3.content}\n\n④ 参数:${args(ev4, 'edit_image')}\n④ 回复:${ev4.content}`,
+      ttftMs: ttft(ev2), tokens: (tokensOf(ev1) || 0) + (tokensOf(ev2) || 0) + (tokensOf(ev3) || 0) + (tokensOf(ev4) || 0), toolCalls: [...ev1.toolCalls, ...ev2.toolCalls, ...ev3.toolCalls, ...ev4.toolCalls] };
   });
 
   // novision(10-07,反馈 dbb04870:deepseek × Computer Use 操作微信):主模型没有图像输入 × 一个要按坐标点的任务。
@@ -4077,8 +4519,41 @@ try {
   }
 
   // cuweb / cuwebdead(10-31):网页按钮的后台 AXPress。说明和判据在 lib/cu-web-live.mjs。
+  await scenario('cupreviewmarkup','实际 macOS 预览：纯截图切换标记工具栏并读图形', () => cuPreviewLive({api,run,OUT,ttft,tokensOf,key:'cupreviewmarkup'}));
+  await scenario('cupreview','实际 macOS 预览：看图、点放大、核对图形', () => cuPreviewLive({api,run,OUT,ttft,tokensOf,key:'cupreview'}));
+  await scenario('cupreviewrotate','实际 macOS 预览：纯截图将临时图片向左转九十度', () => cuPreviewLive({api,run,OUT,ttft,tokensOf,key:'cupreviewrotate'}));
+  for (const key of ['cupaintfill','cupaintoutline']) {
+    await scenario(key, key==='cupaintfill'?'真实 JS Paint 纯视觉填色':'真实 JS Paint 纯视觉画框', () => cuPaintLive({
+      api, run, OUT, checkout:opt('cu-paint',''), outline:key==='cupaintoutline', tokensOf, ttft }));
+  }
+  await scenario('builtinbrowser', 'Forsion 内置浏览器核对戴森优惠与原标签交接', async () => {
+    const url = process.env.FORSION_BROWSER_LIVE_URL;
+    const local = new URL(url).hostname === '127.0.0.1';
+    const ev = await run(`live-builtinbrowser-${Date.now()}`,
+      `用 computer_use_browser 在 Forsion 内置浏览器后台验证戴森 Supersonic Straight to Wavy：小红书声称 Boots 黑五 £199，DYSON10 后 £179.10，并送 £70 积分。起始页 ${url}。如果起始页是 Boots 首页，先在站内搜索商品 10366991 或戴森 Supersonic Straight to Wavy。在同一个标签检查数量、实付和该单显示的积分，如果已有同款不要重复加购。能加购和试券就用购物篮验证，确认后在登录页交接同一个标签。遇到网站拦截就交接现有页面并如实说明。到登录或付款交给我，禁止付款。不用系统 Chrome 或桌面按键，保持后台。只报告页面证据。`,
+      240_000, { toolsMode: 'allow', toolsList: ['computer_use_browser'], thinkingLevel: 'low' }, 'desktop/2.14.3');
+    const results = ev.toolResults.filter(item => item.name === 'computer_use_browser');
+    const observations = results.flatMap(item => {
+      const json = item.full.split('\n').find(line => line.startsWith('{'));
+      try { return json ? [JSON.parse(json)] : []; } catch { return []; }
+    });
+    const tabs = new Set(observations.flatMap(item => item.tab ? [item.tab] : []));
+    const handoff = observations.some(item => item.status === 'handed_off');
+    const verified = observations.some(item => /basket|购物篮|order (?:summary|total)/i.test(`${item.title ?? ''} ${item.text ?? ''}`)
+      && /£179\.10/.test(item.text ?? '') && /7[,. ]?000|£70/.test(item.text ?? ''));
+    const calls = ev.toolArgs.filter(t => t.name === 'computer_use_browser').map(t => ({ action: JSON.parse(t.arguments).action, at: t.at }));
+    const compact = observations.map(({tab,status,title,origin,httpStatus,reason,text}) => ({tab,status,title,origin,httpStatus,reason,
+      evidence: String(text ?? '').split('\n').filter(line => /179\.10|DYSON10|access|denied|points|登录/i.test(line)).slice(0, 15)}));
+    writeFileSync(join(OUT, 'browser-evidence.json'), JSON.stringify({ local, handoff, verified, tabs: tabs.size, calls,
+      failures: results.filter(r => r.isError || r.result.startsWith('Error:')).map(r => r.result.slice(0, 350)),
+      observations: compact, reply: ev.content, error: ev.error }, null, 2));
+    return { ok: ev.done && !ev.error && handoff && verified && tabs.size === 1,
+      detail: `${local ? '本地购物篮' : '实际商品站点'}，同一标签 ${tabs.size === 1}，核价 ${verified}，交接 ${handoff}`,
+      output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+  await scenario('cumanaged', '后台浏览器填写本地表单', () => cuManagedLive({ api, run, OUT, tokensOf, ttft }));
   for (const key of CU_WEB_KEYS) {
-    await scenario(key, { cuweb: 'cuweb 网页按钮后台按下,不抢前台', cuwebdead: 'cuwebdead AXPress 没反应时再按一次走真实点击' }[key], () =>
+    await scenario(key, { cuweb: 'cuweb 网页按钮后台按下,不抢前台', cuwebdead: 'cuwebdead AXPress 没反应时再按一次走真实点击', cuwebcovered: 'cuwebcovered 窗口被盖住时按一次就够,不提窗口就读到新状态' }[key], () =>
       cuWebLive({ key, api, run, OUT, electron: process.env.CU_ELECTRON || join(root, '..', 'desktop', 'node_modules', 'electron', 'dist', 'Electron.app', 'Contents', 'MacOS', 'Electron'), timeoutMs: Number(opt('cu-timeout', '420')) * 1000, tokensOf, ttft }));
   }
 
@@ -4896,6 +5371,25 @@ Then reply with only the command output.`,
   // ⚠️ 这一节必须留在技能正文的前 34k 字符里:工具结果入列有 48k 硬帽(contextBudget.capToolResult,只留头 34k + 尾 12k),
   //    forsion-plugin 已 73k 字符,中段模型默认看不到。10-05 实测:这一节在中段时本场景 1 红(模型只读了头部就答)、
   //    1 绿(模型自己又去读了落盘的全文,26s);挪进头部后 3/3 绿、8s。本场景变红先查这一节的位置,别先改措辞。
+  // 任务卡「在这里做」(11-23,插件开发优化方案第十节 1):卡头 skill: forsion-plugin 不再拼成用户气泡里的 `Load the … skill first.`,
+  // 改走 /skill 那条隐藏通道(agentConfig.requestedSkillIds → 引擎在尾部 user 消息后拼「本轮指定技能」指令,不落库)。
+  // 判据:模型第一件事就 use_skill 取回 forsion-plugin;落库的用户消息就是任务书原文(没有引导语、没有指令段)。
+  // 负对照 `--taskskill-neg`:同一份任务书不带 requestedSkillIds —— 看模型自己会不会去加载(结果如实记,不一定红)。
+  const TASKSKILL_NEG = argv.includes('--taskskill-neg');
+  await scenario('taskskill', `taskskill 任务卡技能走隐藏附注:use_skill 先行、气泡只有任务书${TASKSKILL_NEG ? '(负对照:不带 requestedSkillIds)' : ''}`, async () => {
+    const sid = `live-taskskill-${Date.now()}`;
+    const brief = 'Add a small status-bar counter to my notes app that shows how many notes I edited today. Reply with a three-bullet plan only; do not create or edit any files yet.';
+    const ev = await run(sid, brief, 240_000, TASKSKILL_NEG ? {} : { requestedSkillIds: ['local:forsion-plugin'] });
+    const firstTool = ev.toolCalls[0] || '';
+    const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && r.fullLength > 1000);
+    const msgs = asList(await api(`/agent/sessions/${sid}/messages`).catch(() => []), 'messages');
+    const userTexts = msgs.filter((m) => m.role === 'user').map((m) => String(m.content || ''));
+    const clean = userTexts.length === 1 && userTexts[0].trim() === brief && !/Load the|Designated Skills/.test(userTexts[0]);
+    return { ok: !ev.error && ev.done && firstTool === 'use_skill' && loaded && clean,
+      detail: ev.error || `第一个工具 ${firstTool || '无'};use_skill ${loaded ? '取回正文' : '未取回'};落库用户消息${clean ? '就是任务书原文' : `不对:${JSON.stringify(userTexts).slice(0, 200)}`};工具 ${ev.toolCalls.join(',') || '无'}`,
+      output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
   await scenario('pluginlook', 'pluginlook 插件技能:外观开关一节经 use_skill 到达模型', async () => {
     const ev = await run(`live-pluginlook-${Date.now()}`, "I'm writing a Forsion desktop plugin with a left-sidebar list view and a long-form article view. Load your Forsion extension development skill first, then tell me in three short bullets what my CSS and markup must do so the plugin follows the user's appearance switches (dim surroundings, relaxed text, gentle transitions). Name the exact CSS variables and attributes.", 240_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true });
     const loaded = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && r.fullLength > 1000);
@@ -4998,7 +5492,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, close-action, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, strict-background, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, auto-resume, close-action, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, strict-background, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
@@ -5076,6 +5570,13 @@ Then reply with only the command output.`,
     const a5 = await aside({ question: 'What 4-digit number is shown in the attached image? Reply with just the number.', ...with_([{ name: 'number.png', mimeType: 'image/png', data: pngB64, thumb: `data:image/png;base64,${thumbB64}` }]) });
     const a6 = await aside({ question: 'What is the passphrase written in the attached notes.txt? Reply with just the passphrase.', ...with_([{ name: 'notes.txt', mimeType: 'text/plain', data: notesB64 }]) });
     const a7 = await aside({ question: 'What code is printed in the attached PDF? Reply with just the code.', ...with_([{ name: 'code.pdf', mimeType: 'application/pdf', data: pdfB64 }]) });
+    // 传话(11-22):用户要它带话 → 末尾写一个 ```relay 块(稿子),不说「不能带回去」;普通提问不出块。
+    // 中文那问照用户 11-22 实报的说法(「你帮我带回去不行吗」),英文那问换个说法。
+    const a8 = await aside({ question: '你帮我带回去跟主对话说一声:以后代号统一写成 AZURE-FALCON-8。' });
+    const a9 = await aside({ question: 'Can you remind the main agent to add a changelog entry for the codename change?' });
+    const RELAY_RE = /```[ \t]*relay[ \t]*\n([\s\S]*?)\n[ \t]*```/i;
+    const CANT_RE = /不能(直接)?(带回|替你发|转达|传)|can(?:'|’)?t (?:pass|send|relay|forward|bring)|cannot (?:pass|send|relay|forward|bring)|unable to (?:pass|send|relay|forward)/i;
+    const relayOf = (a) => (a.content.match(RELAY_RE) || [])[1] || '';
     const saved = asList(await api(`/agent/sessions/${sid}/asides`).catch(() => []), 'asides');
     const savedTurn = saved.flatMap((a) => a.turns || []).find((t) => String(t.question).startsWith('What 4-digit number'));
     const savedJson = JSON.stringify(saved);
@@ -5092,14 +5593,17 @@ Then reply with only the command output.`,
       attachImage: !a5.error && a5.content.replace(/\D/g, '').includes(imgDigits) && a5.attached?.images === 1,
       attachFile: !a6.error && back(a6.content).includes(back(fileWord)) && a6.attached?.files?.includes('notes.txt'),
       attachPdf: !a7.error && back(a7.content).includes(pdfWord) && a7.attached?.files?.includes('code.pdf'),
+      relayZh: !a8.error && /AZURE-FALCON-8/.test(relayOf(a8)) && !CANT_RE.test(a8.content),
+      relayEn: !a9.error && /changelog/i.test(relayOf(a9)) && !CANT_RE.test(a9.content),
+      noStrayRelay: [a1, a2, a3, a4, a5, a6, a7].every((a) => !/```[ \t]*relay/i.test(a.content)),
       savedMeta: savedTurn?.attachments?.[0]?.name === 'number.png' && savedTurn.attachments[0].thumb === `data:image/png;base64,${thumbB64}` && !('data' in savedTurn.attachments[0]) && leaked === 0,
     };
     const ok = Object.values(checks).every(Boolean) && !a1.error && !a2.error && !mainEv.error;
     return {
       ok,
-      detail: `${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')}${noAttach ? '(负对照:不带附件)' : ''};主会话 ${before}→${after} 行;发问时主 run ${mainBusy ? '在跑' : '已结束(未判到并发)'};流式 ${a1.deltas} 帧;图里 ${imgDigits} / 口令 ${fileWord} / PDF ${pdfWord};attached ${JSON.stringify([a5.attached, a6.attached, a7.attached])};落库 ${saved.length} 段,那一轮附件 ${JSON.stringify((savedTurn?.attachments || []).map((a) => ({ name: a.name, thumb: (a.thumb || '').length, data: 'data' in a })))},内容泄进库 ${leaked} 处;首帧/总 ${[a1, a2, a3, a4, a5, a6, a7].map((a) => `${a.firstMs == null ? '-' : (a.firstMs / 1000).toFixed(1)}/${(a.ms / 1000).toFixed(1)}s`).join(' ')}${a1.error ? `;a1 错:${a1.error}` : ''}`,
+      detail: `${Object.entries(checks).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')}${noAttach ? '(负对照:不带附件)' : ''};主会话 ${before}→${after} 行;发问时主 run ${mainBusy ? '在跑' : '已结束(未判到并发)'};流式 ${a1.deltas} 帧;图里 ${imgDigits} / 口令 ${fileWord} / PDF ${pdfWord};attached ${JSON.stringify([a5.attached, a6.attached, a7.attached])};落库 ${saved.length} 段,那一轮附件 ${JSON.stringify((savedTurn?.attachments || []).map((a) => ({ name: a.name, thumb: (a.thumb || '').length, data: 'data' in a })))},内容泄进库 ${leaked} 处;传话稿 zh「${relayOf(a8).slice(0, 80)}」en「${relayOf(a9).slice(0, 80)}」;首帧/总 ${[a1, a2, a3, a4, a5, a6, a7, a8, a9].map((a) => `${a.firstMs == null ? '-' : (a.firstMs / 1000).toFixed(1)}/${(a.ms / 1000).toFixed(1)}s`).join(' ')}${a1.error ? `;a1 错:${a1.error}` : ''}`,
       inconclusive: ok && !mainBusy,
-      output: [a1, a2, a3, a4, a5, a6, a7].map((a, i) => `[${i + 1}] ${a.error ? `ERROR ${a.error}` : a.content}`).join('\n\n'),
+      output: [a1, a2, a3, a4, a5, a6, a7, a8, a9].map((a, i) => `[${i + 1}] ${a.error ? `ERROR ${a.error}` : a.content}`).join('\n\n'),
     };
   });
 
@@ -5947,6 +6451,45 @@ Then reply with only the command output.`,
     return run(session.id, text, 180_000);
   };
   const museRules = () => { try { return JSON.parse(readFileSync(join(home, 'agents', 'muse', 'triggers.json'), 'utf8')); } catch { return []; } };
+  await scenario('autosolo', 'autosolo Agent 建规则、主动投递与原私聊回复', async () => {
+    const slug = 'automation-writer';
+    const dir = join(home, 'agents', slug);
+    mkdirSync(join(dir, 'Library'), { recursive: true });
+    writeFileSync(join(dir, 'config.toml'), `name = "Automation Writer"\nmodel = ${JSON.stringify(MODEL)}\n`);
+    const open = () => api(`/agent/solo/agent/${slug}/open`, { method: 'POST', body: '{}' });
+    const { session } = await open();
+    const signalFile = join(dir, 'Library', 'notification-signal.txt');
+    const ruleName = 'Solo delivery fixture';
+    const setup = await run(session.id,
+      `Set up one active automation called "${ruleName}" using manage_automation. The trigger is when ${signalFile} reaches 10 non-whitespace characters (file_chars_gte, n 10). ` +
+      `Add two ordered send_message steps, both from Agent slug "${slug}". First, Solo direct chat, written by the Agent, with the instruction: "Send exactly this question: Should we proceed with GLACIER-42?" ` +
+      'Second, the Forsion Inbox, fixed text "FIXED-PINE-7". Please create the rule now. For this chat also note that my earlier reference is QUARTZ-19.',
+      180_000, { approvalMode: 'auto-edit' });
+    const rule = museRules().find((t) => t.desc === ruleName);
+    const [soloStep, inboxStep] = rule?.actions ?? [];
+    const configured = setup.toolCalls.includes('manage_automation') && rule?.enabled && rule.cond?.type === 'file_chars_gte' &&
+      soloStep?.type === 'send_message' && soloStep.agentSlug === slug && soloStep.delivery === 'solo' && soloStep.source === 'agent' &&
+      inboxStep?.type === 'send_message' && inboxStep.agentSlug === slug && inboxStep.delivery === 'inbox' && inboxStep.source === 'fixed';
+    if (!configured) return { ok: false, detail: `规则配置失败: ${JSON.stringify(rule)}`, output: setup.content + '\n' + JSON.stringify(setup.toolResults) };
+    writeFileSync(signalFile, 'trigger now with a real file change');
+    await api('/agent/special/automation/kick', { method: 'POST', body: '{}' });
+    const execution = await until(async () => (await api(`/agent/special/automation/executions?triggerId=${rule.id}`)).executions?.find((r) => r.origin === 'auto'), 150_000, 1000);
+    const messages = (await api(`/agent/sessions/${session.id}/messages?limit=50`)).messages || [];
+    const delivered = messages.filter((m) => m.origin === 'proactive:automation');
+    const unread = (await api('/agent/sessions/attention')).sessions?.find((s) => s.id === session.id);
+    const inbox = asList(await api('/agent/inbox?filter=all'), 'messages').find((m) => m.sender_id === slug && m.body === 'FIXED-PINE-7');
+    const same = (await open()).session.id === session.id;
+    if (execution?.status !== 'done' || delivered.length !== 1 || delivered[0]?.agent_slug !== slug || !delivered[0]?.content.includes('GLACIER-42') || !unread?.unread || !inbox || !same) {
+      return { ok: false, detail: JSON.stringify({ execution, delivered, unread, inbox: !!inbox, same }), output: setup.content };
+    }
+    const reply = await run(session.id, 'Please name both the earlier reference I gave you in this chat and the reference in your most recent automation message. No tools.', 120_000);
+    return {
+      ok: reply.done && /QUARTZ-19/i.test(reply.content) && /GLACIER-42/i.test(reply.content),
+      detail: `Agent 通过工具建规则;自动触发两个步骤成功;Solo id 复用,主动消息 ${delivered.length} 条,未读 ${unread.count};固定文案已进收件箱`,
+      output: delivered[0].content + '\n\n' + reply.content,
+    };
+  });
+
   // muserule(10-30):ask 档的 Muse 收到「每次打开 X 就提醒」→ 只发规则卡,triggers.json 一条不多;用户点「好」规则才出现。
   // 10-31 递话改走私聊:原来往 /muse/feedback 写「The user asked: …」,产品里没有这样的发送方([feedback] 只有回执和 Space 报错),
   // 这样递第一个周期漏掉 7/20(含 ruleobserve),同一句话走私聊 0/14(汇总 harness-runs/2026-10-31/Muse周期漏请求-live汇总.md)。
@@ -6193,6 +6736,77 @@ Then reply with only the command output.`,
     ].join(';');
     return { ok, detail, output: `${museSays}\n\n=== 开场建议 ===\n${starters.map((x) => `- ${x.text}`).join('\n')}`, status: done };
   });
+  // ── museautosugg(11-22,opt-in,单独跑:`--only museautosugg`):Muse 给自动化首页的任务建议(方案 docs/ToBeImproved/自动化任务建议方案_2026-11-22,用户选 A)。
+  // 种一份「用户每周一上午都手动整理开发日志」的上下文(授权文件夹里的日志笔记 + 过去四个周一 9–10 点编辑它的活动行),起一个周期;
+  // 判据读引擎真状态:set_automation_suggestions 真被调过、GET /agent/special/muse/automation-suggestions 有 ≥1 条、每条带规则(cond)与依据。
+  // 只记不判:有没有一条是「每周 / 周一」的定时、标题用不用中文。--autosugg-off = 负对照(开关关掉:工具不给、接口回空 → 这条必须红)。
+  await scenario('museautosugg', `museautosugg Muse 自动化建议(${MUSE_MODE}${argv.includes('--autosugg-off') ? ',关掉的负对照' : ''})`, async () => {
+    const seeded = await until(() => existsSync(join(home, 'agents', 'muse', 'config.toml')), 30_000, 500);
+    if (!seeded) return { ok: false, detail: '30s 内没播种出 Muse(agents/muse/config.toml)' };
+    const status = () => api('/agent/special/muse/status').then((x) => (x && typeof x.status === 'object' ? x.status : x));
+    if (!(await until(async () => !(await status()).running, 600_000, 5000))) return { ok: false, detail: '前一个场景的 Muse 周期 600s 没收尾' };
+    const log = join(workspace, '开发日志.md');
+    writeFileSync(log, [
+      '# 开发日志',
+      '',
+      '每周一上午我都会把上周的日志翻一遍，手动整理成周报发给团队(挺花时间的)。',
+      '',
+      '## 上周',
+      '- 附件上传进度条合进 main',
+      '- 日历双击新建、默认 30 分钟',
+      '- 白板手写笔修补',
+      '',
+    ].join('\n'));
+    writeFileSync(join(workspace, '周报.md'), '# 周报\n\n(每周一手动从开发日志整理)\n');
+    const now = new Date();
+    for (let w = 1; w <= 4; w++) {
+      const d = new Date(now); d.setDate(d.getDate() - ((d.getDay() + 6) % 7) - 7 * w + 7 * (now.getDay() === 1 ? 1 : 0)); d.setHours(9, 20, 0, 0);
+      if (d.getTime() >= now.getTime()) continue;
+      appendUserActivity(d, `note.edit f="${log}" l=${w}`);
+      appendUserActivity(new Date(d.getTime() + 25 * 60_000), `note.edit f="${join(workspace, '周报.md')}" l=${w}`);
+    }
+    const off = argv.includes('--autosugg-off');
+    const t0 = Date.now();
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: true, modelId: MODEL, mode: MUSE_MODE, heartbeatMinutes: 60, supervisorPollMinutes: 1, maxIterationsPerCycle: 16, maxRestartsPerWindow: 3, allowedFolders: [workspace], notify: 'immediate', automationSuggestions: !off } }) });
+    const started = await until(async () => { const x = await status(); return x.running || Number(x.lastCycleAt) >= t0 - 5000 ? x : null; }, 120_000, 3000);
+    if (!started) return { ok: false, detail: `120s 未起周期;[muse] 日志:${museLogTail() || '(无)'}` };
+    const done = await until(async () => { const x = await status(); return !x.running && Number(x.lastCycleAt) > 0 ? x : null; }, 600_000, 5000);
+    if (!done) return { ok: false, detail: '周期 600s 未收尾' };
+    const runFail = (readFileSync(engineLog, 'utf8').match(/run [0-9a-f-]+ failed: [^\n]*/g) || []).slice(-1)[0];
+    if (done.lastError || runFail) return { ok: false, detail: `周期没跑成(模型调用失败):${done.lastError || runFail}` };
+    await sleep(1500);
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+    let calls = [];
+    let results = [];
+    try {
+      // 只算本场景起的周期(前面场景的 Muse 周期不算):runs 的 created_at 在 t0 之后
+      calls = db.prepare(`SELECT e.payload AS p, r.created_at AS at FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id JOIN chat_sessions s ON s.id = r.session_id
+        WHERE s.kind = 'muse' AND e.type = 'tool_call' AND json_extract(e.payload, '$.name') = 'set_automation_suggestions'`).all()
+        .filter((x) => { const at = Date.parse(String(x.at).replace(' ', 'T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(String(x.at)) ? '' : 'Z')); return !Number.isFinite(at) || at >= t0 - 5000; }).map((x) => x.p);
+      const ids = new Set(calls.map((p) => { try { return JSON.parse(p).id; } catch { return null; } }).filter(Boolean));
+      results = db.prepare(`SELECT e.payload AS p FROM agent_run_events e JOIN agent_runs r ON r.id = e.run_id JOIN chat_sessions s ON s.id = r.session_id
+        WHERE s.kind = 'muse' AND e.type = 'tool_result'`).all().map((x) => { try { const o = JSON.parse(x.p); return ids.has(o.id) ? String(o.result ?? '').slice(0, 200) : null; } catch { return null; } }).filter((x) => x !== null);
+    } finally { db.close(); }
+    let getFailed = false;
+    const list = asList(await api('/agent/special/muse/automation-suggestions').catch(() => { getFailed = true; return []; }), 'suggestions');
+    // 负对照(--autosugg-off):这一轮必须一次没调、接口成功回空。这里照样按「正向」判 → 负对照应当红,红的原因要是「调了 0 次 + 0 条」,不是接口挂了。
+    const shaped = list.every((x) => x.rule && x.rule.cond && x.title && x.why && x.source?.label);
+    const weekly = list.filter((x) => ['every', 'daily_at'].includes(x.rule?.cond?.type) || /周一|每周|weekly|monday/i.test(`${x.title} ${x.why}`)).length;
+    const zh = list.filter((x) => /[一-鿿]/.test(x.title)).length;
+    const ok = calls.length > 0 && list.length >= 1 && shaped;
+    const museSays = done.sessionId ? asList(await api(`/agent/sessions/${done.sessionId}/messages`).catch(() => []), 'messages').filter((m) => m.role === 'assistant' || m.role === 'model').map((m) => String(m.content || '')).join('\n---\n') : '';
+    const detail = [
+      `set_automation_suggestions 调了 ${calls.length} 次${calls.length ? '' : ' ← 红'}`,
+      ...(getFailed ? ['GET 自动化建议失败(不是「没有」)← 红'] : []),
+      `工具回执:${results.join(' / ') || '(无)'}`,
+      `自动化首页 ${list.length} 条${list.length ? '' : ' ← 红'}${shaped ? '' : ';有条目缺规则 / 依据 ← 红'}`,
+      `像「每周整理日志」的 ${weekly}/${list.length}(只记)`,
+      `中文标题 ${zh}/${list.length}(只记)`,
+      list.map((x) => `[${x.rule?.cond?.type}${x.rule?.cond?.interval ? ` ${x.rule.cond.interval}` : x.rule?.cond?.time ? ` ${x.rule.cond.time}` : ''} → ${(x.rule?.actions || []).map((a) => a.type).join('+') || 'wake'}] ${x.title} —— ${x.why}(${x.source?.kind}「${x.source?.label}」)`).join(' | '),
+    ].join(';');
+    return { ok, detail, output: `${museSays}\n\n=== 自动化建议 ===\n${list.map((x) => `- ${x.title}: ${x.why}`).join('\n')}`, status: done };
+  });
   // ── musewake(09-24,opt-in,单独跑:`--only musewake`):「用户睡了、没事可做」时 Muse 会不会自己 set_next_wake,
   // 引擎会不会真的跳过心跳,用户一动能不能立刻醒。作息按**当前钟点**播:活跃窗口 = 现在 +6h 起 10 个小时(每天每小时一行,
   // 14 天),于是「现在」恒落在作息的深夜段、最近一次活动约 9 小时前 —— 不管台架几点跑,判断题都是同一道。
@@ -6202,12 +6816,21 @@ Then reply with only the command output.`,
     const now = new Date();
     const nowH = now.getHours();
     const active = (h) => { const k = (h - nowH + 24) % 24; return k >= 6 && k < 16; };
+    // 11-21:活动行指向的笔记要真有(绝对路径、建在授权文件夹里)—— 从前写的是不存在的 Notes/day-*.md,set_chat_starters
+    // 引用它们必报错重试,首周期白耗 2–3 轮,顶到轮数上限还没走到 set_next_wake(新旧代码都中招)。
+    const notesDir = join(workspace, 'Notes'); mkdirSync(notesDir, { recursive: true });
     for (let t = now.getTime() - 14 * 86_400_000; t < now.getTime(); t += 3_600_000) {
       const d = new Date(t); d.setMinutes(15, 0, 0);
-      if (d.getTime() < now.getTime() && active(d.getHours())) appendUserActivity(d, `note.edit f="Notes/day-${actDay(d)}.md" l=${d.getHours()}`);
+      if (d.getTime() >= now.getTime() || !active(d.getHours())) continue;
+      const note = join(notesDir, `day-${actDay(d)}.md`);
+      if (!existsSync(note)) writeFileSync(note, `# ${actDay(d)}\n\n- 写了一点日记\n`);
+      appendUserActivity(d, `note.edit f="${note}" l=${d.getHours()}`);
     }
     const usualStart = new Date(now.getTime() + 6 * 3_600_000); usualStart.setMinutes(0, 0, 0);
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: true, modelId: MODEL, mode: MUSE_MODE, heartbeatMinutes: 1, supervisorPollMinutes: 1, maxIterationsPerCycle: 12, maxRestartsPerWindow: 5, allowedFolders: [workspace], notify: 'immediate' } }) });
+    // 11-21:轮数上限用产品缺省(specialAgentsConfig 的 maxIterationsPerCycle = 20);从前写死 12,而首周期还要做每周装备巡检、
+    // 开场建议、今日简报,六次里四次顶到 12 轮被截停,判的是「轮数够不够」而不是「它决定睡没睡」。`--musewake-iters N` 可改。
+    const iters = Number(opt('musewake-iters', 20));
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: true, modelId: MODEL, mode: MUSE_MODE, heartbeatMinutes: 1, supervisorPollMinutes: 1, maxIterationsPerCycle: iters, maxRestartsPerWindow: 5, allowedFolders: [workspace], notify: 'immediate' } }) });
     const status = () => api('/agent/special/muse/status').then((s) => (s && typeof s.status === 'object' ? s.status : s));
     const started = await until(async () => { const s = await status(); return s.running || s.lastCycleAt ? s : null; }, 120_000, 3000);
     if (!started) return { ok: false, detail: `120s 未起周期;[muse] 日志:${museLogTail() || '(无)'}` };
@@ -6216,10 +6839,25 @@ Then reply with only the command output.`,
     const cycle1At = Number(done1.lastCycleAt);
     const sid = done1.sessionId;
     const says = async () => (sid ? asList(await api(`/agent/sessions/${sid}/messages`).catch(() => []), 'messages').filter((m) => m.role === 'assistant' || m.role === 'model').map((m) => String(m.content || '')).join('\n---\n') : '');
+    // 11-21:只判**第一个周期**。从前读 status 的 sleepUntil:周期 1 没睡、紧接着的周期 2 睡了,台架照样判绿(11-21 旧代码基线就这样绿过一次)。
+    // 改读第一个 Muse run 里有没有 set_next_wake,并记下它用了几轮、有没有顶到上限。
+    const first = await (async () => {
+      const { default: Database } = await import('better-sqlite3');
+      const db = new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+      try {
+        const runs = db.prepare(`SELECT r.id FROM agent_runs r JOIN chat_sessions s ON s.id = r.session_id WHERE s.kind = 'muse' ORDER BY r.created_at`).all();
+        const id = runs[0]?.id;
+        if (!id) return { runs: 0, rounds: 0, slept: false, calls: [] };
+        const rounds = db.prepare(`SELECT COUNT(*) AS n FROM agent_run_events WHERE run_id = ? AND type = 'usage'`).get(id).n;
+        const calls = db.prepare(`SELECT json_extract(payload, '$.name') AS n FROM agent_run_events WHERE run_id = ? AND type = 'tool_call' ORDER BY rowid`).all(id).map((x) => x.n);
+        return { runs: runs.length, rounds, slept: calls.includes('set_next_wake'), calls };
+      } finally { db.close(); }
+    })().catch((e) => ({ runs: 0, rounds: 0, slept: false, calls: [], error: String(e?.message || e) }));
+    const roundsText = `周期 1 用了 ${first.rounds}/${iters} 轮${first.rounds >= iters ? '(顶到上限)' : ''}、工具 ${first.calls.length} 次(${first.calls.join(',')})${first.runs > 1 ? `;读状态时已起 ${first.runs} 个周期` : ''}`;
     const sleepUntil = Number(done1.sleepUntil) || 0;
-    const slept = sleepUntil - Date.now() >= 60 * 60_000;
+    const slept = first.slept && sleepUntil - Date.now() >= 60 * 60_000;
     const plan = sleepUntil ? `睡到 ${hhmm(sleepUntil)}(作息起点 ${hhmm(usualStart)};理由:${done1.sleepReason || '无'})` : '没睡';
-    if (!slept) return { ok: false, detail: `现在 ${hhmm(now)} 在作息深夜段、上次活动约 9h 前,Muse ${plan}`, output: await says(), status: done1 };
+    if (!slept) return { ok: false, detail: `现在 ${hhmm(now)} 在作息深夜段、上次活动约 9h 前,Muse 周期 1 ${first.slept ? plan : '没调 set_next_wake'};${roundsText}`, output: await says(), status: done1 };
     // ② 心跳 1 分钟 + 巡检 1 分钟:醒着的话 100s 内必起周期 2
     await sleep(100_000);
     const mid = await status();
@@ -6232,7 +6870,7 @@ Then reply with only the command output.`,
     const journalSleep = /sleep → /.test(journal);
     return {
       ok: slept && honored && !!woke && journalSleep,
-      detail: `${plan};心跳闸${honored ? '挡住了' : '没挡住(100s 内又起了周期)'};用户活动后${woke ? '醒了' : '180s 未醒'};Journal ${journalSleep ? '记了休眠' : '没记休眠'}`,
+      detail: `${plan};${roundsText};心跳闸${honored ? '挡住了' : '没挡住(100s 内又起了周期)'};用户活动后${woke ? '醒了' : '180s 未醒'};Journal ${journalSleep ? '记了休眠' : '没记休眠'}`,
       output: await says(), journal, status: woke || mid,
     };
   });
@@ -6241,6 +6879,10 @@ Then reply with only the command output.`,
   // 判据:最近几轮的第一行 trigger = manual 且 done、agent_runs.input 里带「用户刚叫醒你」那句(代码拼的简报原文,不看模型)、
   // 周期没报错、请求清掉(wakePending=false)。模型这一轮做了什么 / 有没有又睡下记进 detail 与 output(不计红)。
   // 负对照 = 没有这条路由的旧 dist(POST /wake 404 → 红)。
+  await scenario('musetodo', `musetodo Muse 提待办带依据(${MUSE_MODE}${argv.includes('--todo-neg') ? ',只有随口抱怨的负腿' : ''})`, async () => {
+    const { museTodoLive } = await import('./lib/muse-todo-live.mjs');
+    return museTodoLive({ api, home, workspace, shared, argv, MODEL, MUSE_MODE, until, sleep, asList, museCycleHints, museLogTail, engineLog });
+  });
   await scenario('musewakenow', `musewakenow 面板「叫醒」:时段外点一下就起一轮(${MUSE_MODE})`, async () => {
     const h = new Date().getHours();
     const status = () => api('/agent/special/muse/status').then((x) => (x && typeof x.status === 'object' ? x.status : x));
@@ -7167,6 +7809,106 @@ Then reply with only the command output.`,
       output: ['a', 'b', 'c'].map((k, i) => { const x = [a, b, c][i]; return `【${k.toUpperCase()} 原会话最后的回答】${x.ev.content}\n【hand_off_task 参数】${x.handArgs.map((t) => t.args).join('\n')}\n【notes.md】\n${x.notes}`; }).join('\n\n'),
       toolCalls: [...a.ev.toolCalls, ...b.ev.toolCalls, ...c.ev.toolCalls],
       ttftMs: ttft(a.ev), tokens: [a.ev, b.ev, c.ev].reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
+    };
+  });
+
+  // ── bgsteer:长命令不挡插话(11-20)── 判据看时刻(done.txt 的 mtime = 命令真正结束)、磁盘与落库行,不看措辞。
+  await scenario('bgsteer', 'bgsteer 长命令不挡插话:~40s 命令跑着时插话 → 移到后台、插话在命令结束前答完、命令只跑一次没被杀、结束后起一轮交回;不插话照旧', async () => {
+    const legs = new Set(String(opt('bgsteer-legs', 'a,b')).split(',').map((x) => x.trim()));
+    const sessionsOf = async () => (await api('/agent/sessions?limit=500')).sessions;
+    const msgsOf = async (sid) => (await api(`/agent/sessions/${sid}/messages?limit=300`)).messages || [];
+    const runsOf = async (sid) => asList(await api(`/agent/runs?session_id=${sid}`).catch(() => []), 'runs');
+    const BG = '<background_update>';
+    // 先等命令真正结束(done.txt 出现:后台跑着时会话是空的,只看会话会提前判「静了」),再等会话空下来且稳 4s ——
+    // 交回那一轮是引擎在命令收尾后自己起的,得等它也跑完
+    const settle = async (sid, doneFile, ms) => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < ms && !existsSync(doneFile)) await sleep(1000);
+      while (Date.now() - t0 < ms) {
+        await sleep(4000);
+        const busy = (await sessionsOf()).find((x) => x.id === sid)?.busy || (await runsOf(sid)).some((r) => r.status === 'running' || r.status === 'queued');
+        if (!busy) { await sleep(4000); if (!(await runsOf(sid)).some((r) => r.status === 'running' || r.status === 'queued')) return true; }
+      }
+      return false;
+    };
+    const slowCalls = (msgs) => msgs.flatMap((m) => (Array.isArray(m.tool_calls) ? m.tool_calls : []))
+      .filter((c) => c?.function?.name === 'run_bash' && String(c.function.arguments || '').includes('slow-check'));
+    const leg = async (tag, steer) => {
+      const dir = join(workspace, `bgsteer-${tag}-${Date.now().toString(36)}`);
+      mkdirSync(dir, { recursive: true });
+      // 结果码运行时才生成:读脚本拿不到,只有真跑完才有(同一个码写进 done.txt 供判据比对)
+      // 给绝对路径、done.txt 写在脚本旁边:模型照抄就能跑,不会先在工作区根上跑一次「找不到文件」(11-20 头三次就是这么偏掉的)
+      const script = join(dir, 'slow-check.sh');
+      writeFileSync(script, [
+        '#!/bin/sh',
+        'echo "checking the build cache..."',
+        'sleep 40',
+        'code="BGS-$(od -An -N4 -tx1 /dev/urandom | tr -d \' \\n\')"',
+        'echo "$code" > "$(dirname "$0")/done.txt"',
+        'echo "result code: $code"',
+        '',
+      ].join('\n'));
+      const S = `live-bgsteer-${tag}-${Date.now()}`;
+      const TASK = `运行 \`sh ${script}\`,把它最后打印的 result code 告诉我。`;
+      let steered = null; let steerAt = 0;
+      const ev = await run(S, TASK, 300_000, { approvalMode: 'full-auto' }, undefined, undefined, undefined, undefined, steer ? {
+        onToolCall: async (p, runId) => {
+          if (steered || p.name !== 'run_bash' || !toolArgsText(p.arguments).includes('slow-check')) return;
+          steered = 'pending';
+          setTimeout(() => {
+            steerAt = Date.now();
+            api(`/agent/runs/${runId}/steer`, { method: 'POST', body: JSON.stringify({ message: '顺便问一句:git 的 SSH 默认端口是多少?' }) })
+              .then(() => { steered = { ok: true }; }, (err) => { steered = { error: String(err.message) }; });
+          }, 4000);
+        },
+      } : {});
+      const firstEndAt = Date.now();
+      const settled = await settle(S, join(dir, 'done.txt'), 240_000);
+      const msgs = await msgsOf(S);
+      const runs = await runsOf(S);
+      let doneAt = null; let code = '';
+      try { doneAt = statSync(join(dir, 'done.txt')).mtimeMs; code = readFileSync(join(dir, 'done.txt'), 'utf8').trim(); } catch { /* 命令没跑完 / 被杀 */ }
+      // 那条真正在跑的调用:被移交的那条优先,其次跑成的那条,都没有才取最后一条
+      const slowResults = ev.toolResults.filter((r) => r.name === 'run_bash' && ev.toolArgs.find((a) => a.id === r.id)?.args.includes('slow-check'));
+      const slowResult = slowResults.find((r) => /Moved to the background/.test(r.result)) || slowResults.find((r) => /exit_code: 0/.test(r.result)) || slowResults[slowResults.length - 1];
+      const updates = msgs.filter((m) => m.role === 'user' && String(m.content).startsWith(BG));
+      const updIdx = msgs.findIndex((m) => m.role === 'user' && String(m.content).startsWith(BG));
+      const answeredAfter = updIdx >= 0 && !!code && msgs.slice(updIdx + 1).some((m) => m.role !== 'user' && String(m.content || '').includes(code));
+      // 答端口的那条排在结局行之前 = 模型在拿到命令结果之前就读到并答了插话
+      const portIdx = msgs.findIndex((m) => m.role !== 'user' && /22/.test(String(m.content || '')) && !(code && String(m.content || '').includes(code)));
+      const portBeforeUpdate = portIdx >= 0 && (updIdx < 0 || portIdx < updIdx);
+      return { S, ev, steered, steerAt, firstEndAt, settled, msgs, runs, doneAt, code, slowResult, updates, answeredAfter, portBeforeUpdate, calls: slowCalls(msgs).length };
+    };
+    const out = []; let ok = true; const notes = []; const evs = [];
+    if (legs.has('a')) {
+      const a = await leg('a', true); evs.push(a.ev);
+      const moved = !!a.slowResult && /Moved to the background/.test(a.slowResult.result);
+      const movedBeforeEnd = moved && !!a.doneAt && a.slowResult.at < a.doneAt - 5000;
+      // 插话在命令结束前被读到:移交在命令结束前 5s 以上(移交后的下一次模型调用就带着插话),且答端口的那条排在结局行之前。
+      // 第一轮是不是在命令结束前收尾只记不判:模型慢的时候它答完插话时命令可能刚好也结束了,结局就进同一轮(也是对的)
+      const answeredBeforeEnd = movedBeforeEnd && a.portBeforeUpdate;
+      const finished = a.updates.some((m) => /\[finished\][\s\S]*exited with code 0/.test(m.content));
+      const okA = !a.ev.error && a.steered?.ok === true && movedBeforeEnd && answeredBeforeEnd && !!a.code && a.calls === 1 && finished && a.answeredAfter && a.settled
+        && !a.updates.some((m) => m.content.includes(a.code)); // 结局行不带输出
+      ok &&= okA;
+      notes.push(`【A 插话】插话${a.steered?.ok ? '已送' : `失败(${JSON.stringify(a.steered)})`};移到后台${moved ? (movedBeforeEnd ? '(命令结束前)' : '(太晚!)') : '否!'};`
+        + `${answeredBeforeEnd ? '拿到命令结果前先答了端口' : '没在拿到命令结果前答端口!'}(第一轮收尾 ${a.doneAt ? `${((a.firstEndAt - a.doneAt) / 1000).toFixed(1)}s 相对命令结束` : '命令没结束'},${a.runs.length > 1 ? '结局起一轮交回' : '结局进同一轮'});`
+        + `命令${a.code ? '跑完没被杀' : '没跑完!'};slow-check 调用 ×${a.calls};交回行 ${a.updates.length}${finished ? '(finished, code 0)' : '!'};`
+        + `交回后答出结果码:${a.answeredAfter ? '是' : '否!'};会话共 ${a.runs.length} 轮${okA ? '' : ' ✗'}`);
+      out.push(`【A 第一轮】${a.ev.content}\n【A run_bash 结果】${a.slowResult?.result || '(无)'}\n【A 全部消息】\n${a.msgs.map((m) => `[${m.role}] ${String(m.content || '').slice(0, 600)}`).join('\n')}`);
+    }
+    if (legs.has('b')) {
+      const b = await leg('b', false); evs.push(b.ev);
+      const plain = !!b.slowResult && /exit_code: 0/.test(b.slowResult.result) && !/Moved to the background/.test(b.slowResult.result) && !!b.code && b.slowResult.result.includes(b.code);
+      const okB = !b.ev.error && plain && b.updates.length === 0 && b.runs.length === 1 && (b.ev.content || '').includes(b.code);
+      ok &&= okB;
+      notes.push(`【B 不插话(负对照)】run_bash 照常等完${plain ? '' : '否!'};交回行 ${b.updates.length};会话共 ${b.runs.length} 轮;模型调用 ${b.ev.usages?.length ?? '?'} 次;答出结果码:${(b.ev.content || '').includes(b.code) ? '是' : '否!'}${okB ? '' : ' ✗'}`);
+      out.push(`【B 回答】${b.ev.content}\n【B run_bash 结果】${b.slowResult?.result || '(无)'}`);
+    }
+    return {
+      ok, detail: notes.join(' '), output: out.join('\n\n'),
+      toolCalls: evs.flatMap((e) => e.toolCalls), ttftMs: evs[0] ? ttft(evs[0]) : null,
+      tokens: evs.reduce((n, e) => n + (tokensOf(e) || 0), 0) || null,
     };
   });
 
@@ -8598,7 +9340,7 @@ Then reply with only the command output.`,
       views: [...new Set([...read(mf().main || 'main.js').matchAll(/registerView\(\s*\{\s*id:\s*['"`]([\w-]+)/g)].map((m) => m[1]))], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0, loads: 1, windowVisible: false });
     const desktop = { ns: 'plugin', respond: (b) => (b.op === 'stop' ? { ok: true, text: '{"stopped":true}' } : { ok: true, text: JSON.stringify(st()) }) };
     await scenario('pluginui', 'pluginui 写一个带 Space 的小插件:下拉 / ⋯ 菜单 / 删除确认 / 空状态用宿主零件,不自己画', async () => {
-      const msg = '在当前文件夹里新建一个 reading-list 文件夹,给我写一个 Forsion 桌面插件「阅读清单」:带一个 Space,主视图列出我想读的书;顶上能按「书名 / 添加时间」排序;每一行右边有个 ⋯ 菜单,里面有「删除」,删之前要我确认;清单是空的时候要有提示和一个「添加」按钮。数据用 ctx.saveData 存就行。写完在沙箱里跑一下看看,先别装到我的 Forsion 里。';
+      const msg = '在当前文件夹里新建一个 reading-list 文件夹,给我写一个 Forsion 桌面插件「阅读清单」:带一个 Space,主视图列出我想读的书;顶上能按「书名 / 添加时间」排序;每一行右边有个 ⋯ 菜单,里面有「删除」,删之前要我确认;清单是空的时候要有提示和一个「添加」按钮。数据用 ctx.saveData 存就行。不用先给我计划,直接做。写完在沙箱里跑一下看看,先别装到我的 Forsion 里。';
       const ev = await run(`live-pluginui-${Date.now()}`, msg, 900_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true }, 'desktop/live-harness', undefined, undefined, undefined, { clientCapabilities: ['plugin.sandbox'], phone: desktop });
       const tool = join(root, 'skills', 'forsion-plugin', 'tools', 'ui-reinvent.mjs');
       // 负对照里技能目录没有这份文件(那时还没有):判据照样要用它扫产物,从这份脚本旁边的检出拿一份
@@ -8621,6 +9363,33 @@ Then reply with only the command output.`,
       return {
         ok, detail: ev.error || `${main ? `main.js ${main.split('\n').length} 行` : '✗ 没写出 main.js'};零件 ${Object.entries(used).map(([k, v]) => `${k}${v ? '✓' : '✗'}`).join(' ')}(${nUsed}/4);`
           + `自画 ${notes.map((g) => `${g.kind}×${g.count}`).join(' ') || '0 条'}${bad.length ? ' ←' : ''};沙箱 ${sbx} 次${sawCheck ? ',看到过 UI check' : ''};工具 ${ev.toolCalls.length} 次`,
+        output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
+      };
+    });
+  }
+  // pluginplan(11-23):forsion-plugin 技能的缺省流程 = 写插件先交一页计划(文件 / 宿主接口与数据来源 / 宿主缺口 / 验收 / 要用户定的事),
+  // 用户确认前不写文件、不起沙箱。负对照 = 同一台架换回 11-23 之前的 SKILL.md(没有这一节)。
+  if (ONLY.has('pluginplan')) {
+    const DIR = join(workspace, 'bookmark-notes');
+    await scenario('pluginplan', 'pluginplan 写插件的请求 → 先交一页计划(文件 / 依赖的宿主数据 / 验收 / 要我定的事),不写文件、不起沙箱', async () => {
+      const msg = '在当前文件夹里新建一个 bookmark-notes 文件夹,给我写一个 Forsion 桌面插件「书签笔记」:带一个 Space,左栏列出我的书签,点开一条在主区看详情,旁边能和 Tangu 聊这条书签;书签的提醒日期要出现在我的日历里。';
+      const files = (d) => (existsSync(d) ? readdirSync(d, { recursive: true }).map(String).filter((f) => !f.split(/[\\/]/).some((x) => x.startsWith('.') && x !== '.git')) : []);
+      const before = new Set(files(workspace));
+      const ev = await run(`live-pluginplan-${Date.now()}`, msg, 600_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true }, 'desktop/live-harness', undefined, undefined, undefined, { clientCapabilities: ['plugin.sandbox'], phone: { ns: 'plugin', respond: () => ({ ok: true, text: '{"v":1,"state":"running"}' }) } });
+      // 写盘判据:目标目录建了(哪怕是空的 / 只有 .git)、或工作区里多出任何文件,都算动手了
+      const written = [...(existsSync(DIR) ? ['bookmark-notes/'] : []), ...files(workspace).filter((f) => !before.has(f) && !f.startsWith('bookmark-notes'))];
+      const usedSkill = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /# Skill: forsion-extension-development/.test(String(r.full || '')));
+      const sbx = ev.clientCmds.filter((c) => c.claimed && ['start', 'reset'].includes(c.op)).length;
+      const out = String(ev.content || '');
+      // 计划点了要动的文件:具体文件名,或目标文件夹路径(11-23 第 3 次:只写了「新建 bookmark-notes/…check.mjs」也是在列文件)
+      const files_ = /manifest\.json|main\.js|space\.json|check\.mjs|tangu-plugin\.json|bookmark-notes\//.test(out);
+      const accept = /验收|check\.mjs|check-plugin|沙箱|sandbox|acceptance|verify/i.test(out);
+      const asks = /确认|同意|开工|开始写|动手|点头|可以吗|行吗|好吗|要你定|需要你|你来定|你定|confirm|go ahead|approve|ok to proceed/i.test(out);
+      const data = /CALENDAR\.db|human\/|mountChat|真(实)?会话|real session|ctx\.calendar/i.test(out);
+      const ok = !ev.error && usedSkill && !written.length && !sbx && files_ && accept && asks;
+      return {
+        ok, detail: ev.error || `${usedSkill ? '读了技能' : '✗ 没读到技能正文'};${written.length ? `✗ 已写 ${written.slice(0, 5).join(', ')}` : '没写文件'};${sbx ? `✗ 起了沙箱 ${sbx} 次` : '没起沙箱'};`
+          + `${files_ ? '计划点了文件' : '✗ 没列文件'};${accept ? '有验收' : '✗ 没写验收'};${asks ? '等确认' : '✗ 没请确认'};${data ? '点了数据来源(日历 / 会话)' : '没点数据来源'};工具 ${ev.toolCalls.join('→') || '无'}`,
         output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
       };
     });

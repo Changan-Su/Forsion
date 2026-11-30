@@ -121,6 +121,7 @@ else if (!r.ok) ctx.notify(r.error)    // 'unknown agent: x' / 'send failed' / '
   (新播种时引擎写 `agents/<slug>/.bundle-origin` = 你的插件目录名)。⚠️**撞名拿不到直发权**:同 slug 在装你之前就已存在
   (用户自建的、默认 `xyra`、`muse`、别家插件先播的)时引擎永不覆盖,那个 Agent 不是你的 → 只预填。slug 起得独特些
   (带上插件名前缀,如 `live3d-importer`);非本机桌面宿主(web / 移动端)问不到播种标记,一律预填。
+- 在线库（`ctx.app.vaultKind === 'online'`）的 `ctx.app.hostPath()` 回 `null`；向本机工具传工作目录时只用实际的路径能力。
 - `folder` 是**库相对**路径,宿主经与 `ctx.app.hostPath` 同一个函数解析成本机绝对路径;没有库 / 引擎不在本机
   (云端、web)/ 路径带 `..`、以 `/` 开头、带盘符 → **忽略**(用默认工作区),不报错。目录首写即现 —— 先把文件
   `writeBytes` 进去再开对话。工作区内的写入不会触发「工作区外写入」的升级审批(仍按用户自己的审批档)。
@@ -174,6 +175,19 @@ ctx.openView('chat', { location: 'right' }); chat?.prefill('Write an original sc
   `dispose()` 之后 `el` 立刻还给你(宿主只动自己挂进去的那一层,见「dispose 契约」):换一个 `folder` 时先 `dispose()`,再在同一个 `el` 上挂新的即可。
   **只在有对话能力的宿主上存在**:`ctx.tangu?.mountChat`,缺席时退回 `startChat`。
 
+### 把引文交给侧栏对话:askInChat(2026-11-15 起)
+
+「问 Tangu」类入口(划线、批注卡)先走这条,别自己开一个对话面板:
+
+```js
+const ok = ctx.tangu?.askInChat?.(`${text}\n— [[${path}#page=${page}|${label}]]`)
+if (!ok) { /* 这个窗口没有侧栏对话:退回 file.extendView + mountChat,或复制到剪贴板 */ }
+```
+
+- 引文挂进**原生侧栏对话**(笔记划线「问 Tangu」那一个)的输入框上方并揭开右栏;不发送、不动草稿。
+- 回 `false`:独立窗 / Mini / 浮窗、没有对话能力的宿主、空引文。插件被禁用后同样回 `false`。
+- 宿主的划线条(`ui.mountSelectionBar`)不传 `ask` 时,缺省的「问 Tangu」走的就是这条。
+
 ### 新对话输入区:mountComposer(2026-10-18 起)
 
 要一个「在这里打字、按发送就去 Tangu 开新对话」的输入区(主页就是这么用的),别自己拼 `mountChatBox` + `startChat`:
@@ -214,7 +228,7 @@ const r = await ctx.tangu?.complete?.({
 ```
 
 写进笔记**必须经用户确认**:把「拿结果」包进 `registerSelectionAction`,宿主替你开预览面板(与内置的「润色 / 翻译…」同一块),
-用户点「替换 / 插入下方」才写,Esc / 丢弃 = 一个字不动。入口在选中文字后那一条的「⋯ → 插件」(桌面 2.13.3 及更早在「AI ▾ → 插件」);
+用户点「替换 / 插入下方」才写,Esc / 丢弃 = 一个字不动。入口在选中文字后那一条的「⋯ → 插件」,`placement: 'bar'` 可以要条上的位置(2026-11-21 起;桌面 2.13.3 及更早在「AI ▾ → 插件」);
 想让它在聊天或别的视图里也出现、按视图过滤、带图标,见上「Selection bar」:
 
 ```js
@@ -230,6 +244,25 @@ ctx.registerSelectionAction({
 - `run` 返回 `''` = 什么都不提议;返回值按 slash `run` 同一套校验(必须是字符串、不许控制字符)。
 - 模型缺省 = 主区聊天当前用的那个;额度与用量照主聊天口径扣、记。插件被停用时在飞的 `complete` 会被中止并 reject。
 - 笔记里宿主做不了正文 AI(探针没有 `complete`)时「AI ▾」「翻译」「⋯」都不出现,你的项也不会出现。
+
+### 朗读:ctx.tts(2026-11-21 起)
+
+用用户在「设置 → 模型 → 语音」里选的朗读模型 / 音色 / 语速念一段。和 `ctx.tangu` 同一道门:非 Tangu 宿主、旧宿主整个没有 → `ctx.tts?.`。
+
+```js
+const tts = ctx.tts
+if (tts?.available()) {
+  try { await tts.speak(text, { signal: ac.signal }) }      // 念完 / 被停 / 被别的顶掉时兑现
+  catch (e) { if (e.message !== 'tts_no_model') showError(e) }   // tts_no_model:宿主自己出「去设置」提示
+}
+tts?.stop()                                                  // 只停你自己起的那段
+```
+
+- 全应用**一个**播放器,和聊天朗读、划线条「朗读」共用:新的 `speak` 顶掉正在放的那段(被顶掉的那次兑现,不 reject)。
+- 没配朗读模型 reject `Error('tts_no_model')`,宿主同时弹一条「还没选朗读模型 · 去设置」;这个宿主配不了朗读(网页端)reject `Error('tts_unavailable')`。**不回落系统声音。**
+- markdown 剥成纯文本(代码块跳过),上限 4000 字;合成走宿主的模型和额度,插件拿不到密钥。
+- `stop()` 只停你起的那段,别人(聊天朗读)在放的不碰;插件停用 / 重载时宿主中止你在飞的合成、停掉你在放的那段。停用 / 重载之后旧 `ctx` 上的 `stop()` 什么都不做,停不到新一代起的那段。`signal` 只收真的 `AbortSignal`,别的直接拒。
+- 划线条结果卡里的小喇叭不用自己画:`registerSelectionAction({ card: { speak: true } })`(见 host-ui-mounts「Selection bar」)。
 
 ### 翻译:ctx.tangu.translate(2026-10-13 起)
 
@@ -248,6 +281,9 @@ const tr = ctx.tangu?.translate
 - 引擎每个用户同时最多 3 个一次性请求(`complete` + `translate` 合计),超出回 429。自己排队,并发开 2 就够。
 - 旧宿主没有这个方法,先特性探测再退回 `complete`(上面的写法);不要为它抬 `minAppVersion`。
 - 额度与用量按所用模型照常扣、记;插件被停用时在飞的请求被中止并 reject。
+- **划线动作的 `run` 里**(2026-11-22 起):把 `cx.signal` 原样当 `signal` 传(`translate` / `complete` 都行),结果卡头就会像内置翻译
+  那样写明是哪个模型出的(这次 run 里先调用的那个)。自己另建 AbortController 就对不上这次 run。选区周边(笔记前后文、页面说明)
+  只补进宿主核心翻译插件 `translation` 的 `translate` 请求,别的插件不补(模型可能把没选中的原文回给插件)。
 
 ### 行内补全:ctx.tangu.fim(2026-10-26 起)
 

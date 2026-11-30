@@ -12,10 +12,13 @@ import { readFileSync, writeSync } from 'node:fs';
 import { createTanguModule } from '../index.js';
 import { createNoopBilling } from '../adapters/standalone/noopBilling.js';
 import { createTanguProfile } from '../profiles/index.js';
-import { parseConfig, validate, HELP, type StandaloneConfig } from './config.js';
+import { parseConfig, validate, validateMultiAccount, HELP, type StandaloneConfig } from './config.js';
 import { loadCreds } from './credStore.js';
 import { loadOAuthDirectProviders } from '../llm/providerOAuth.js';
-import { resolveSandboxMode, setupHost, buildBrain, fixLegacyAppIds, loadProviders } from './assemble.js';
+import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, fixLegacyAppIds, loadProviders } from './assemble.js';
+import { startMultiAccountServer } from './multiAccount.js';
+import { isMultiAccount } from '../core/accountScope.js';
+import { phoneMode } from '../core/phoneMode.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -30,9 +33,13 @@ import { seedExampleCommand } from '../services/customCommands.js';
 import { seedBuiltinSkills } from '../skills/localSkills.js';
 import { remoteLockGuard } from './remoteLockGuard.js'; // P1-K2
 import { activeRunCount, drainRunsForExit } from '../services/agentLoop.js';
+import { shutdownIntentForSelf } from '../services/shutdownIntentStore.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
+import { amadeusSealRoute } from './amadeusSealRoute.js';
 import { attachRealtimeVoice } from '../services/realtimeVoice.js';
 
 import { printEffectiveConfig } from './diagnostics.js';
+import { announceReady } from './readyLine.js';
 
 /** 引擎版本标识:优先构建注入的 TANGU_WORKER_VERSION(git sha / build id,见 Dockerfile.standalone),
  *  回退 package.json 版本(发版随产品同步 bump,「引擎桌面同版发」)。/health 与 --version 共用。 */
@@ -47,8 +54,30 @@ function engineVersion(): string {
 /** 启动走到哪一步了(见 main 里的 exit 监听);listen 回调里置 'ready'。 */
 let bootPhase = 'config';
 
+/**
+ * 多账号模式(TANGU_MULTI_ACCOUNT=1,真实环境变量):一个进程服务多个账号(standalone/multiAccount.ts)。
+ * 启动时不读 config.json、不读 auth.json、不加载 OAuth provider、不迁移旧配置;引擎配置只来自 env / CLI(含引擎根的 .env)。
+ * 不接桌面私有 stdin 通道、不挂实时语音 ws、不起 MCP / 外部引擎、不加载插件引擎代码。
+ */
+async function mainMultiAccount(): Promise<void> {
+  loadTanguEnv(); // <engineRoot>/.env(引擎级;多账号开关本身不认它)
+  const cfg = parseConfig(process.argv.slice(2), { configFile: false });
+  if (cfg.showHelp) { process.stdout.write(HELP); return; }
+  if (cfg.showVersion) { process.stdout.write(`tangu-server ${engineVersion() || 'unknown'}\n`); return; }
+  const errs = validateMultiAccount(cfg);
+  if (errs.length) {
+    process.stderr.write('配置错误(multi-account):\n  - ' + errs.join('\n  - ') + '\n');
+    process.exit(1);
+  }
+  // 装配、监听、ready 消息、关停都在 standalone/multiAccount.ts(测试走的同一个入口)
+  await startMultiAccountServer({ cfg, brain: buildMultiAccountBaseBrain(cfg), version: engineVersion(), onPhase: (p) => { bootPhase = p; } });
+}
+
 async function main(): Promise<void> {
-  startHostChannel(); // 桌面拉起时的私有 stdin 通道(电脑历史钥匙);先于一切,开关读完即从 env 删掉
+  if (isMultiAccount()) return mainMultiAccount();
+  let shutdownFromHost: (() => void) | undefined;
+  // 桌面私有 stdin 通道:先消费 env 开关,再加载配置和插件。
+  const hostShutdown = startHostChannel(undefined, undefined, () => shutdownFromHost?.());
   loadTanguEnv(); // ~/.tangu/.env → process.env(不覆盖真实环境);须先于 parseConfig
   migrateLegacyConfig(); // 首启把散落 legacy 配置收进 ~/.tangu/config.json(旧文件→.bak);幂等,须先于 parseConfig
   const cfg = parseConfig(process.argv.slice(2));
@@ -93,7 +122,7 @@ async function main(): Promise<void> {
   bootPhase = 'sqlite';
   const { host, runBaseSchema, storage } = await setupHost(cfg);
   await runBaseSchema(); // base schema 先于 runMigration(后者对 chat_sessions 做 ALTER)
-  const { brain, providers } = buildBrain(cfg);
+  const { brain, providers } = buildBrain(cfg, { managedByDesktop: hostShutdown });
 
   // MCP:启动加载;用户配置只在没有活动 run 时重连,每个 run 的工具快照保持冻结。
   const mcp = createMcpManager(undefined, { canReload: () => activeRunCount() === 0 });
@@ -128,6 +157,7 @@ async function main(): Promise<void> {
   await fixLegacyAppIds(); // 修正 runs.ts 硬编码时期误标 'ai-studio' 的本地会话(仅 standalone 本地库)
   mod.startBackgroundTasks();
 
+  let stopping = false;
   const app = express();
   app.use(express.json({ limit: '25mb' }));
   // CORS:桌面 renderer(dev http://localhost:5173 / 打包 file://)跨源直连本服务。
@@ -139,12 +169,20 @@ async function main(): Promise<void> {
     if (req.method === 'OPTIONS') return res.sendStatus(204);
     next();
   });
+  app.use((_req, res, next) => {
+    if (stopping) { res.status(503).json({ detail: 'The engine is shutting down' }); return; }
+    next();
+  });
   // P1-K2:远程锁定的纵深防御 —— 锁定时远程来源的非只读请求(中止除外)一律 423,与 unitWeb 顶层闸同口径。
   app.use((req, res, next) => remoteLockGuard(req, res, next));
   const version = engineVersion();
   const startedAt = new Date().toISOString();
+  // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
+  // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
+  const phone = phoneMode();
   app.get('/health', (_req, res) =>
-    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt }));
+    res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
+  app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);
   app.use('/', mod.userRouter); // /agent/runs、/agent/runs/:id/events、/agent/workspace/*、审批
   app.use('/', mod.dataRouter); // /agent/sessions、/agent/models、/agent/memory、/agent/skills、/agent/tools
 
@@ -155,6 +193,8 @@ async function main(): Promise<void> {
     const port = address && typeof address === 'object' ? address.port : cfg.port;
     // Embedded hosts use port 0 and IPC readiness, avoiding a probe/listen race.
     if (process.send) process.send({ type: 'tangu:ready', host: cfg.host, port, version });
+    // Hosts without IPC (the Android app under PRoot) take the port from this line, never from the wording below.
+    announceReady({ host: cfg.host, port, version });
     console.log(`[tangu] standalone 已启动 http://${cfg.host}:${port}`);
     console.log(`[tangu] cloud=${cfg.cloudUrl} 存储=${storage} sandbox=${sandboxMode} model=${cfg.defaultModelId || '(run 指定)'}`);
     if (providers.length) {
@@ -172,18 +212,29 @@ async function main(): Promise<void> {
 
   attachRealtimeVoice(server); // ws /agent/realtime:实时语音通话中转(brain.realtime 未注入则拒连)
 
-  // 优雅退出(桌面 backendManager 发 SIGTERM,3s 后 SIGKILL):停起新 run 并中止在飞 run、停定时器、杀 MCP stdio 子进程;
-  // 等被中止的 run 落完终态(部分回答 + aborted)再退,有界 1.5s,赶在 2s 硬退出之前。
-  const shutdown = (): void => {
-    const drained = drainRunsForExit(1500);
+  // 优雅退出(桌面先写 shutdown-intent.json,再请求关停):停起新 run 并中止在飞 run、停定时器、杀 MCP stdio 子进程;
+  // 等被中止的 run 落完终态(部分回答 + interrupted(<原因>))再退,有界 3s,赶在 4s 硬退出之前。
+  // 原因(中断任务续跑方案 B):意图文件写的是本进程 pid、且是刚写的 → 用它(app_quit / app_update / engine_restart / account_change);
+  // 否则 engine_stop(没打招呼的停,不自动续)。只处理第一次:退出时常常先 SIGTERM、再 disconnect,第二次不改写原因。
+  const shutdown = (explicit = false): void => {
+    if (stopping) return;
+    stopping = true;
+    const intent = shutdownIntentForSelf();
+    // Stop accepting new work without closing the active event streams that report the interruption.
+    server.close();
+    const drained = drainRunsForExit(3000, intent?.reason ?? 'engine_stop');
+    const flush = (explicit || !!intent) && intent?.reason !== 'account_change';
+    const work = amadeusWorkLifecycle()?.shutdown(drained, flush);
     try { mod.dispose(); } catch { /* ignore */ }
-    void Promise.all([drained, mcp.dispose()]).finally(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref?.();
+    void Promise.allSettled([drained, mcp.dispose(), work]).then(() => process.exit(0));
+    setTimeout(() => process.exit(0), 4000).unref?.();
   };
-  process.on('SIGTERM', shutdown);
-  process.on('SIGINT', shutdown);
+  shutdownFromHost = () => shutdown(true);
+  process.on('SIGTERM', () => shutdown());
+  process.on('SIGINT', () => shutdown(true));
   // A Unit crash must not leave an orphan engine listening with access to its workspace.
-  if (process.send) process.on('disconnect', shutdown);
+  // 宿主没写意图就断开(Unit 崩了)= engine_stop;写了(先断 IPC 再发信号的退出顺序)照意图记。
+  if (process.send) process.on('disconnect', () => shutdown());
 }
 
 main().catch((e) => {

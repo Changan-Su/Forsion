@@ -89,21 +89,22 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
     authTransitions = task.catch(() => {})
     return task
   }
-  const prepareAccountTransition = async (): Promise<void> => {
+  const prepareAccountTransition = async (committed: boolean): Promise<void> => {
     try { d.onWillChange?.() } catch (error) { d.log(`[auth] onWillChange failed: ${(error as Error)?.message || error}`) }
     try { await waitForAccountRenderers(d.renderers(), d.events) } catch (error) {
-      d.broadcast('auth:changed', { loggedIn: !!d.loadCreds().token })
+      d.broadcast('auth:changed', { loggedIn: !!d.loadCreds().token, committed })
       throw error
     }
   }
-  const withPreparedAccount = async <T,>(fn: () => Promise<T>): Promise<T> => {
-    await prepareAccountTransition()
+  const withPreparedAccount = async <T,>(fn: (markCommitted: () => void) => Promise<T>, alreadyCommitted = false): Promise<T> => {
+    let committed = alreadyCommitted
+    await prepareAccountTransition(committed)
     try {
       await d.stopSync()
-      return await fn()
+      return await fn(() => { committed = true })
     } finally {
       try { await d.restartSync() } finally {
-        d.broadcast('auth:changed', { loggedIn: !!d.loadCreds().token })
+        d.broadcast('auth:changed', { loggedIn: !!d.loadCreds().token, committed })
       }
     }
   }
@@ -116,7 +117,7 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
     currentAuthKey,
     async commit(creds, assertCurrent = () => {}, onCommitPoint?: () => void) {
       assertCurrent()
-      await withPreparedAccount(async () => {
+      await withPreparedAccount(async (markCommitted) => {
         assertCurrent()
         // Finish endpoint persistence before committing the new credential. loadConfig
         // keeps using the old active credential's endpoint while this write is pending.
@@ -124,6 +125,7 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
         assertCurrent()
         onCommitPoint?.()
         d.saveCreds({ ...d.loadCreds(), ...creds }, { signIn: true })
+        markCommitted()
         updateLastAuth()
         const stored = await d.loadConfig()
         if (stored.mode === 'managed') await d.ensureBackend()
@@ -134,12 +136,13 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
       // 每道关口连 auth.json 能不能写一起查:握手要等,文件可能在等待期间坏掉,提交点的忘账号 / 吊销不能先做了才被拒。
       const assertReady = (): void => { assertCurrent(); d.assertCredsWritable() }
       assertReady()
-      await withPreparedAccount(async () => {
+      await withPreparedAccount(async (markCommitted) => {
         assertReady()
         onCommitPoint?.()
         const c = d.loadCreds()
         delete c.token // 登出:只清 token(保留 cloudUrl/model 记忆)
         d.saveCreds(c)
+        markCommitted()
         updateLastAuth()
         const stored = await d.loadConfig()
         if (stored.mode === 'managed') await d.ensureBackend()
@@ -168,7 +171,7 @@ export function createAccountCore(d: AccountCoreDeps): AccountCore {
             const stored = await d.loadConfig()
             if (stored.mode === 'managed') await d.ensureBackend()
             void d.refreshUnitHost()
-          })
+          }, true)
         }).catch((e) => d.log(`[auth] external account change failed: ${(e as Error)?.message || e}`))
       }, 300) // 防抖:登录流程对 auth.json 的连续写只触发一次
     },

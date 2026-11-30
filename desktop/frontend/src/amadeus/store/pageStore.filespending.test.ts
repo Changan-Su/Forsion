@@ -47,3 +47,25 @@ describe('pageStore.filesPendingFor', () => {
     expect(noteOwnership('Bio.deck.md', store.getState())).toBe('plugin')
   })
 })
+
+it('P1-7 keeps a new vault structure when an older refresh completes', async () => {
+  const store = await freshStore()
+  store.setState({ vaultRoot: '/Old', filesPendingFor: '/Old' })
+  const previous = store.getState().refreshStructure()
+  store.setState({ vaultRoot: '/New', filesPendingFor: '/New', pages: ['New.md'], files: ['New.db'] })
+  settle.ok(['Old.db'])
+  await previous
+  expect(store.getState()).toMatchObject({ vaultRoot: '/New', filesPendingFor: '/New', pages: ['New.md'], files: ['New.db'] })
+})
+
+it('P1-7 does not replace refreshed files with the older mount list', async () => {
+  const store = await freshStore()
+  await store.getState().restoreVault()
+  const first = settle
+  const refresh = store.getState().refreshStructure()
+  settle.ok(['Current.db'])
+  await refresh
+  first.ok(['Old.db'])
+  await Promise.resolve()
+  expect(store.getState().files).toEqual(['Current.db'])
+})

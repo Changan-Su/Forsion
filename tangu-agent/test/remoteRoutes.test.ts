@@ -32,6 +32,7 @@ import { startBackgroundProcess, disposeAllProcesses, type BackgroundProcess } f
 import { recordRemoteCreated, listRemoteCreated } from '../src/services/remoteCreated.js';
 import { ensureEntry, validateEntryInput, loadSchedule, entriesOf } from '../src/services/agentSchedule.js';
 import { markMuseEntriesFired } from '../src/services/muse.js';
+import { markRecoveryHost } from '../src/services/runProgress.js';
 
 const USER = 'u1';
 const AUTH = { Authorization: 'Bearer x' };
@@ -293,3 +294,90 @@ describe('急停 + 解锁(S5 / S2)', () => {
     expect((await post('/agent/remote/estop', {})).body.locked).toBe(true);
   });
 });
+
+describe('退出清单 restart-status(中断任务续跑评审 D5 / D10)', () => {
+  it('只算本进程持有的任务;resumable = 此刻停机会被自动续跑的那几条;TANGU_AUTO_RESUME=0 → 0', async () => {
+    // 共用 state.db 的另一个进程被强杀留下的 running 行:不算
+    await createRun({ id: 'RS-orphan', sessionId: 'SN', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'RS-orphan-a', input: { message: 'x', userMessageId: 'RS-orphan-u', attachments: [] } });
+    await query(`UPDATE agent_runs SET status = 'running', owner = '1:1700000000' WHERE id = 'RS-orphan'`);
+    expect((await get('/agent/remote/restart-status')).body).toEqual({ tasks: 0, processes: 0, resumable: 0 });
+    markRecoveryHost(true);
+    let stamped: { runId: string };
+    try { stamped = await start('SL', {}); } finally { markRecoveryHost(false); }
+    const tui = await start('SC', {}); // 没有 hostRecovery 戳(TUI 起的):桌面引擎停了也不替它续
+    await vi.waitFor(async () => expect((await get('/agent/remote/activity')).body.runs.length).toBe(2), { timeout: 5000 });
+    expect((await get('/agent/remote/restart-status')).body).toEqual({ tasks: 2, processes: 0, resumable: 1 });
+    process.env.TANGU_AUTO_RESUME = '0';
+    try { expect((await get('/agent/remote/restart-status')).body).toEqual({ tasks: 2, processes: 0, resumable: 0 }); } finally { delete process.env.TANGU_AUTO_RESUME; }
+    abortRun(stamped!.runId); abortRun(tui.runId);
+    await settled(stamped!.runId); await settled(tui.runId);
+    expect((await get('/agent/remote/restart-status')).body).toEqual({ tasks: 0, processes: 0, resumable: 0 });
+  });
+});
+
+describe('restart hold (desktop installIfIdle: no run may start between the last idle check and the stop signal)', () => {
+  const release = (holdId: string) => post('/agent/remote/restart-hold/release', { holdId });
+
+  it('refuses while a task is running (409 busy), and a remote caller gets 403', async () => {
+    const { runId } = await start('SR', {});
+    await vi.waitFor(async () => expect(await statusOf(runId)).toBe('running'), { timeout: 5000 });
+    const r = await post('/agent/remote/restart-hold', { ttlMs: 5000 });
+    expect([r.status, r.body]).toEqual([409, { ok: false, reason: 'busy', tasks: 1, processes: 0 }]);
+    expect((await post('/agent/remote/restart-hold', {}, REMOTE_HDR)).status).toBe(403);
+    abortRun(runId); await settled(runId);
+  });
+
+  it('while held a new run stays queued and a second hold is refused; release starts the held run', async () => {
+    const h = await post('/agent/remote/restart-hold', { ttlMs: 20_000 });
+    expect(h.status).toBe(200);
+    expect(h.body.ok).toBe(true);
+    expect((await post('/agent/remote/restart-hold', {})).body).toEqual({ ok: false, reason: 'held' });
+    const { runId } = await start('SC', {});
+    await new Promise((r) => setTimeout(r, 150));
+    expect(await statusOf(runId)).toBe('queued');
+    // the held run counts as this process's task, so restart-status / another hold see it
+    expect((await get('/agent/remote/restart-status')).body.tasks).toBe(1);
+    expect((await release('not-the-hold')).body).toEqual({ ok: false });
+    expect(await statusOf(runId)).toBe('queued');
+    expect((await release(h.body.holdId)).body).toEqual({ ok: true });
+    await vi.waitFor(async () => expect(await statusOf(runId)).toBe('running'), { timeout: 5000 });
+    expect((await release(h.body.holdId)).body).toEqual({ ok: false }); // already released
+    abortRun(runId); await settled(runId);
+  });
+
+  it('a hold nobody releases lapses after its ttl and the held run starts', async () => {
+    const h = await post('/agent/remote/restart-hold', { ttlMs: 1000 });
+    expect(h.body.ok).toBe(true);
+    const { runId } = await start('SM', {});
+    await new Promise((r) => setTimeout(r, 300));
+    expect(await statusOf(runId)).toBe('queued');
+    await vi.waitFor(async () => expect(await statusOf(runId)).toBe('running'), { timeout: 5000 });
+    abortRun(runId); await settled(runId);
+  });
+
+  it('a run aborted while held frees its session on release (the next run in it starts)', async () => {
+    const h = await post('/agent/remote/restart-hold', { ttlMs: 20_000 });
+    const first = await start('SN', {});
+    await new Promise((r) => setTimeout(r, 100));
+    abortRun(first.runId);
+    await settled(first.runId);
+    expect(await statusOf(first.runId)).toBe('aborted');
+    await release(h.body.holdId);
+    const next = await start('SN', {});
+    await vi.waitFor(async () => expect(await statusOf(next.runId)).toBe('running'), { timeout: 5000 });
+    abortRun(next.runId); await settled(next.runId);
+  });
+});
+
+describe('restart hold lease id (the host can release a hold whose reply it never got)', () => {
+  it('uses the caller-supplied id, and releasing by it frees the engine', async () => {
+    const id = 'host-lease-0123456789'
+    const h = await post('/agent/remote/restart-hold', { ttlMs: 20_000, holdId: id })
+    expect(h.body).toMatchObject({ ok: true, holdId: id })
+    expect((await post('/agent/remote/restart-hold/release', { holdId: id })).body).toEqual({ ok: true })
+    const again = await post('/agent/remote/restart-hold', { ttlMs: 20_000, holdId: 'bad id!' })
+    expect(again.body.ok).toBe(true)
+    expect(again.body.holdId).not.toBe('bad id!') // malformed → a random id
+    await post('/agent/remote/restart-hold/release', { holdId: again.body.holdId })
+  })
+})

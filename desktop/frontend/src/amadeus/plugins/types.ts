@@ -144,11 +144,12 @@ export interface ThemeContribution {
  * 下面**凡走库内路径**的方法都要求一个**已打开**的笔记库 —— `readFile / writeFile / watchFile /
  * openFile / loadPage / createPage / listPages / listFiles / searchVault / reveal / trash / createFolder / stat / renamePath /
  * movePath / workFolder(的落点)`。
- * 没有活动库时:写类方法 reject、只读查询给空数组、`vaultRoot()` 给 null(**用它探测**)。
+ * 没有活动库时:写类方法 reject、只读查询给空数组、`vaultRoot()` 给 null(**用它探测**)。在线的根身份是云端 URI，路径仍是库相对路径。
  * 而且库是**惰性恢复**的:用户这一程没进过 Amadeus 之前 `vaultRoot()` 就是 null,哪怕他有库。插件视图挂载时宿主会
  * 唤醒它(2026-10-02 起),但恢复是异步的:视图刚挂上那一下仍可能是 null,读库前先等 `vaultRoot()` 有值。
  * 结论:与笔记无关的插件功能(仪表盘/远程系统面板/工具面)**不得**建立在这些方法上 ——
- * 用不依赖库的面(`ctx.dashboard.mount` / `ctx.loadData` / `ctx.saveData` / 自己的视图 DOM)。
+ * 用不依赖库的面(`ctx.dashboard.mount` / `ctx.loadData` / `ctx.saveData` / `ctx.storage` / 自己的视图 DOM)。
+ * 插件自己的文件(草稿、缓存、索引、渲染图、快照)一律进 `ctx.storage`(库外),库里只放替用户存的笔记(2026-11-26)。
  * 新增方法时把「需库 / 无需库」写进它的注释,别让下一个人再踩。
  */
 /** showResetCardCeremony 的额度快照(服务端 /token-quota/my 字段;-1 = 不限)。 */
@@ -195,6 +196,8 @@ export interface PlatformAccountsApi {
 }
 
 export interface PluginAppApi extends BlockSurfaceApi {
+  /** Kind of vault actually mounted in this window. Older hosts omit this field; treat them as local. */
+  readonly vaultKind?: 'local' | 'online'
   /** Vault-relative path of the note the active panel is showing (both carriers), or null. */
   getActivePage(): string | null
   /** The active note's whole body as markdown — same value (and same staleness) as `getPage().text`. */
@@ -224,7 +227,7 @@ export interface PluginAppApi extends BlockSurfaceApi {
   readFile(path: string): Promise<string | null>
   /** Browser-safe vault asset URL. Requires an active vault. */
   assetUrl?(path: string): string
-  /** Absolute output path only for a real vault sharing the host engine filesystem; otherwise null. */
+  /** Absolute output path for a vault sharing the host engine filesystem. Returns null for online vaults. */
   hostPath?(path: string): string | null
   /** Atomically write a vault file's UTF-8 text by its exact vault-relative path (self-write ledger →
    *  the app's own saves don't bounce back as external changes). Creates the file if absent.
@@ -278,7 +281,9 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  Paths are vault-relative with `/`, the same strings `readFile` takes. With no library open nothing arrives.
    *  Older hosts lack it: `ctx.app.onVaultEvent?.(cb)`, and fall back to `listFiles` polling. */
   onVaultEvent?(cb: (events: PluginVaultEvent[]) => void): () => void
-  /** The plugin's work folder for file output, vault-relative without leading/trailing slash.
+  /** The plugin's work folder in the vault, vault-relative without leading/trailing slash: where the plugin saves
+   *  **notes for the user** (things opened from the file tree, and files those notes embed). The plugin's own drafts,
+   *  caches, indexes, snapshots and renders belong in `ctx.storage` (outside the vault), not here (2026-11-26).
    *  Every plugin automatically gets a "工作文件夹" setting (key `workFolder`) on its detail page;
    *  this returns that value, defaulting to `Plugins/<plugin ID>` (stable ASCII, independent of display name or locale).
    *  Existing `Plugins/<display name>` folders remain in use for compatibility. A plugin implementing
@@ -381,8 +386,8 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  them or notes whose subnotes do (relation columns in other tables would lose them). Relative Markdown links to a moved attachment are not rewritten (wikilinks resolve
    *  by name and keep working), as in the tree. Older hosts lack it: `ctx.app.movePath?.(…)`. */
   movePath?(path: string, destFolder: string): Promise<string>
-  /** 当前库的**绝对路径**(没打开库时 null)。用途:把路径交给 Agent 的 host 模式工具(view_image /
-   *  run_bash)—— 它们跑在真实文件系统上,只有 vault 相对路径喂不进去。读的是渲染进程已有的
+  /** 当前库的根身份(没打开库时 null)。本机库回绝对路径；在线库回 `cloud://<vaultId>`，
+   *  原位置库回 `cloud://<vaultId>/<libraryId>`。交给 Agent 的真实路径要用 hostPath。读的是渲染进程已有的
    *  pageStore 状态,**不会重开库、无副作用**。
    *  ⚠️**敏感信息**:里面可能有用户名、组织目录、Dropbox/iCloud 路径。插件**不得默认持久化、上报或写进遥测**;
    *  这是「可信插件」契约的一部分,不是最小权限接口。
@@ -439,12 +444,18 @@ export interface PluginAppApi extends BlockSurfaceApi {
    *  插件停用时宿主也收。通道认不出账号时,带 `expectedAccountId` 的调用必须回 `account-changed`、不发。
    *  旧宿主没有:`ctx.app.provideFeedbackChannel?.(…)`。 */
   provideFeedbackChannel?(submit: ((input: { description: string; sessionLogJson?: string; sessionLogName?: string; expectedAccountId?: string }) => Promise<{ ok: boolean; id?: string | null; error?: string; attachmentSkipped?: boolean }>) | null): boolean
+  /** Agent 起草反馈的附件(2026-11-15+,Forsion Extend 的 feedback_draft 结果卡用):按那次工具调用的 id 找到所在会话,
+   *  打一份和反馈窗同口径的附件 JSON(已过凭据过滤);`result` = 那次调用的结果原文(调用 id 撞了时靠它认准;认不准回 null);`errors` = 带上同一条回复里失败的工具调用(参数与结果原文)。
+   *  只对首方内置包生效,别的插件拿到 null;找不到这次调用所在的会话也回 null。旧宿主没有:`ctx.app.buildFeedbackReport?.(…)`。 */
+  buildFeedbackReport?(opts: { callId: string; result?: string; diagnostics?: boolean; conversation?: boolean; errors?: boolean }): Promise<{ json: string; filename: string; bytes: number; missing: string[]; truncated: boolean; errorCount: number } | null>
   /** Official account inbox provider (first-party Forsion Extend only). Cloud IDs use
    * `cloud:`; read/archive/delete and rewards remain server-authoritative. Null revokes
    * this plugin's channel; the host also revokes it on disable/reload. Older hosts omit it. */
   provideInboxChannel?(channel: InboxChannel | null): boolean
   /** 同步总开关(2026-10-20+,蓬洲云「同步」页):笔记库 / Agents 与记忆 / 插件数据三样的开关与状态,宿主
    *  services/syncSetup.ts 是真身。只给首方内置包、只在有本地库远程同步的桌面挂;别的插件 get() 恒 null、set 恒失败。
+   *  2026-11-27 起快照带 `sealed: { agents, plugins }`(先封住、暂不同步的那几类;`agents.on` / `plugins.on` 仍是存着的值):
+   *  封着的那类 set 回 ok 但什么都不写,界面该锁住它、写「暂不同步」。旧宿主没有 sealed = 没封。
    *  旧宿主没有:`ctx.app.sync?.get()`。 */
   sync?: {
     get(): SyncSnapshot | null
@@ -817,8 +828,13 @@ export interface PluginViewContext {
    *  'pip' (2026-11-13+): the host's small always-on-top picture-in-picture window (desktop only). Only the host opens
    *  it, only on an explicit user action, and only for views it knows (today: the Computer Use live view); draw a
    *  compact card there (no workspace chrome, no extendView, no showInMainPanel; `close?.()` closes the window).
-   *  Older hosts never report it, and a plugin must not assume the value set is closed: treat unknown values like 'floating'. */
-  surface?: 'main' | 'mini' | 'floating' | 'pip'
+   *  Older hosts never report it, and a plugin must not assume the value set is closed: treat unknown values like 'floating'.
+   *  'desktop' (2026-11-26+): a desktop window opened with `ctx.workspace.open(view, { layer: { float: 'desktop' }, form: 'bare' })` —
+   *  transparent, no host chrome, above other apps; `desktop` below is its controller. */
+  surface?: 'main' | 'mini' | 'floating' | 'pip' | 'desktop'
+  /** Only in a desktop window (`surface === 'desktop'`, 2026-11-26+): move it, let clicks pass through its empty parts, drag it,
+   *  draw frames. Absent everywhere else, including the in-window fallback. See PluginDesktopWindowController. */
+  desktop?: PluginDesktopWindowController
   /** Current entity/filter params, live for this mount. Keep entity keys identical in mini/main views. */
   getParams?(): Readonly<Record<string, unknown>>
   /** Merge entity/filter changes into this leaf; also updates the host's main-panel target. */
@@ -877,8 +893,46 @@ export interface ViewContribution {
   forms?: PluginViewForms
 }
 
-/** The look a view takes (2.13.8+). Left / right are places, not looks: docked in either side panel is 'side'. */
-export type PluginViewForm = 'main' | 'side' | 'bottom' | 'mini'
+/** The look a view takes (2.13.8+). Left / right are places, not looks: docked in either side panel is 'side'.
+ *  'bare' (2026-11-26+): no card, no title row — the view draws everything. With `{ float: 'desktop' }` it is a desktop window
+ *  (manifest capability `desktopWindow`); otherwise, or when the host cannot, a bare card floating in the window. Check
+ *  `ctx.workspace.forms?.includes('bare')` before using it: older hosts do not know it. */
+export type PluginViewForm = 'main' | 'side' | 'bottom' | 'mini' | 'bare'
+
+/** A screen rectangle in logical pixels (the same units as CSS px at zoom 1). */
+export interface PluginDesktopRect { x: number; y: number; width: number; height: number }
+/** One display: `bounds` is the whole screen, `workArea` leaves out the Dock / taskbar / menu bar. */
+export interface PluginDesktopScreen { id: number; bounds: PluginDesktopRect; workArea: PluginDesktopRect; scaleFactor: number }
+
+/** The controller a view gets in a desktop window (`view.desktop`, 2026-11-26+). Every call after the window closed throws.
+ *  The host keeps the window at least 32 px on a screen and no larger than half the screen's work area; moves and resizes
+ *  outside that are clamped (read the result back with `bounds()`). */
+export interface PluginDesktopWindowController {
+  /** Where the window is now, in screen coordinates. */
+  bounds(): PluginDesktopRect
+  /** The work area of the screen the window is on (where a pet "stands": `workArea().y + workArea().height`). */
+  workArea(): PluginDesktopRect
+  screens(): PluginDesktopScreen[]
+  moveTo(x: number, y: number): void
+  moveBy(dx: number, dy: number): void
+  resize(width: number, height: number): void
+  /** Call from a `pointerdown` handler: the window follows the pointer until it is released. */
+  drag(event: PointerEvent | MouseEvent): void
+  /** 'shape' (default): clicks on the empty parts of the window fall through to the app underneath; the pointer over any
+   *  element you drew is caught. 'none': the whole window catches clicks. 'all': nothing is caught (look, don't touch).
+   *  `clickThrough` is false where the host cannot do this (Linux): the window then always catches clicks — keep it tight. */
+  setClickThrough(mode: 'shape' | 'none' | 'all'): void
+  readonly clickThrough: boolean
+  /** For views drawn on a canvas: decide yourself whether the point (window CSS pixels) is on your drawing. null = by elements. */
+  setHitTest(fn: ((x: number, y: number) => boolean) | null): void
+  /** Animation frames of the desktop window itself. Use this, not the global requestAnimationFrame: the global one belongs to the
+   *  main window and slows down when it is hidden. */
+  requestFrame(cb: (time: number) => void): number
+  cancelFrame(handle: number): void
+  /** The window moved or resized (your calls, dragging, a screen change). Returns unsubscribe. */
+  onBounds(fn: (bounds: Readonly<PluginDesktopRect>) => void): () => void
+  close(): void
+}
 
 /** See ViewContribution.forms. */
 export interface PluginViewForms {
@@ -886,6 +940,8 @@ export interface PluginViewForms {
   side?: boolean
   bottom?: boolean
   mini?: boolean | { view: string; params?: Record<string, unknown> }
+  /** 'bare' (2026-11-26+): desktop window / bare floating card. */
+  bare?: boolean
 }
 
 /** Where `ctx.workspace.open` puts a view (2.13.8+).
@@ -920,6 +976,9 @@ export interface PluginOpenOptions {
   key?: string
   /** Title of the Mini / Floating Panel / floating card; defaults to the view's title. */
   title?: string
+  /** 'bare' only (2026-11-26+): the window / card size in logical pixels; default 160 × 160. A desktop window is clamped to half
+   *  the screen's work area. */
+  size?: { width?: number; height?: number }
 }
 
 /** What `ctx.workspace.open` resolves to. `layer` / `form` say where it actually went after the fallback rules.
@@ -927,6 +986,11 @@ export interface PluginOpenOptions {
 export type PluginOpenResult =
   | { ok: true; layer: { dock: PluginViewLocation } | { float: 'desktop' | 'view' | 'space' | 'window' }; form: PluginViewForm; close?(): void }
   | { ok: false; reason: 'unknown-view' | 'unsupported' | 'unavailable' | 'limit' | 'disabled'; limit?: number }
+/* Desktop windows ('bare' + { float: 'desktop' }, 2026-11-26+): `{ ok: true, layer: { float: 'desktop' }, form: 'bare', close }`.
+ * Falls back to `{ float: 'window' }` (a bare card in the window) on Web / phones, without the `desktopWindow` capability, or when
+ * the person said no. 'limit' = this plugin already has 3 desktop windows. The same key already open = nothing happens (no focus,
+ * no flicker; new params are handed to the view). Only the main window opens them: called from a Mini or a detached window it
+ * resolves ok if the window is open, 'unavailable' if not. */
 
 export interface PluginFloatingPanelOptions {
   title?: string
@@ -1386,8 +1450,10 @@ export interface ToolLabelContribution {
   revision?(): number | string
 }
 
-/** A user-tunable setting a plugin declares. The host renders the form on the plugin's detail
- *  page and persists values to localStorage `plugin.<pluginId>.<key>` — the plugin reads the
+/** A user-tunable setting a plugin declares. The host draws it on the plugin's settings page
+ *  (Settings › Plugin settings › your plugin, 2026-11-18+), in a group named "General", with its own parts: a switch
+ *  for `boolean`, a stepper for a `number` with a small `min`–`max` range (otherwise a text field), a text field for `text`.
+ *  Values persist to localStorage `plugin.<pluginId>.<key>` — the plugin reads the
  *  same key at use time (poll-loop reads pick changes up next round; no change notification). */
 export interface SettingContribution {
   /** Storage key suffix (localStorage `plugin.<pluginId>.<key>`). */
@@ -1424,8 +1490,11 @@ export interface ReadinessContribution {
  *  `registerSetting` 那套「一行一个 number/boolean/text」只够调旋钮;需要列表编辑、多标签页、
  *  内嵌代码编辑器的插件(片段库、规则表)装不下 —— 这里直接给一个裸 DOM 容器,插件自己画。
  *
- *  渲染在插件详情页的声明式设置表**下方**(两者可并存:旋钮交给宿主渲染,复杂面自绘)。
- *  ⚠️宿主主题的 CSS 变量在容器上照常可用,但**没有任何样式重置** —— 自己带样式。 */
+ *  2026-11-18 起画在插件的设置页(设置 › 插件设置 › 你的插件)里,是「通用」组之后的一个自定义块(宿主给一块空 div,
+ *  每个面板一组);插件详情页不再画设置。新写的设置页请用 `ctx.registerSettingsPage`(描述成数据、宿主来画),
+ *  这里只留给零件清单外的内容(列表编辑、内嵌代码编辑器)。
+ *  ⚠️宿主主题的 CSS 变量在容器上照常可用,但**没有任何样式重置** —— 自己带样式;不许仿 `.settings-*` 宿主类名去冒充宿主设置
+ *  (要宿主的样子就在块里用 `ctx.ui.mountSettingsItem`)。 */
 export interface SettingsViewContribution {
   /** 本插件内唯一(同 id 重注册即覆盖)。 */
   id: string
@@ -1446,6 +1515,35 @@ export interface SettingsViewContribution {
   /** 详情页打开时调用。返回的函数在面板关闭 / 插件禁用时执行(定时器、订阅、第三方编辑器实例在此收)。
    *  ⚠️同一插件的面板可能被反复挂载卸载(用户来回进出详情页),别把状态放在闭包外的模块级单例里。 */
   mount(el: HTMLElement, context?: { anchor?: string }): void | (() => void)
+}
+
+/** The handle `SettingsPageContribution.mount` receives. `update(schema)` replaces the whole description
+ *  (same shapes and rules as `ctx.ui.mountSettingsPage`); call it again whenever a value or the language changes. */
+export interface PluginSettingsPageSurface {
+  update(schema: import('../../../../shared/settingsPage').PluginSettingsPageSchema): void
+}
+
+/** Your plugin's settings page, described as data (`ctx.registerSettingsPage`, 2026-11-18+).
+ *
+ *  Every installed plugin with settings appears under Settings › Plugin settings in the sidebar. Its page is an identity
+ *  card the host draws (icon, name, version, source, "Open plugin" when you have a Space, the on/off switch), then your
+ *  page: the host mounts it when the page opens and calls the returned cleanup when the page closes, when your plugin is
+ *  disabled or reloaded. Inside `mount` call `page.update({ groups })` (or `{ state }`) with the host settings parts —
+ *  groups, switch, input, select, segmented, stepper, buttons, meters, states, `custom` blocks. All text comes from you;
+ *  pass functions or re-call `update` from `ctx.subscribeLocale` so the page follows the language.
+ *
+ *  Feature-detect: `ctx.registerSettingsPage?.(…)`; on older hosts keep `registerSettingsView` + `ctx.ui.mountSettingsPage`.
+ *  Don't draw imitations of the host's `.settings-*` styles — the parts are the host's. */
+export interface SettingsPageContribution {
+  /** Unique within your plugin (re-registering the same id replaces it). Default `'main'`. A plugin normally has one. */
+  id?: string
+  /** Shown as the page section's name where the host lists your pages (search results). Functions re-evaluate on locale change. */
+  title: string | (() => string)
+  /** Search aliases in either language, space-separated (Settings search finds your page by them). */
+  keywords?: string
+  /** Called when the page is shown. Return a cleanup: it runs when the page closes, or when your plugin is disabled /
+   *  reloaded (the host also drops the page then). Callbacks you gave in `update` are not called after that. */
+  mount(page: PluginSettingsPageSurface): void | (() => void)
 }
 
 /** 商店左栏里由插件提供的一页(2026-10-05):左栏多一个入口,点开后整页正文归插件画(版式、数据都归插件)。
@@ -1804,6 +1902,83 @@ export interface PluginNetApi {
   }): Promise<PluginNetResponse>
 }
 
+/** Error codes `ctx.secrets` rejects with (on `err.code`). */
+export type PluginSecretsErrorCode =
+  /** Key isn't `^[a-z0-9][a-z0-9._-]{0,63}$`, or the value isn't a string. */
+  | 'secrets_bad_key'
+  /** Value longer than 8192 characters. */
+  | 'secrets_too_large'
+  /** More than 64 keys for this plugin. */
+  | 'secrets_too_many'
+  /** This device has no system encryption for secrets right now (no keychain, Linux basic_text). Nothing was stored —
+   *  the host never writes a secret in plain text. */
+  | 'secrets_unavailable'
+  /** The key exists but can't be decrypted right now (keychain locked, different OS account). It is NOT the same as
+   *  "never set": don't treat it as empty and don't overwrite it. */
+  | 'secrets_locked'
+  /** Anything else (the store file is unreadable, a write failed). */
+  | 'secrets_failed'
+
+/**
+ * Secrets kept per plugin in this computer's system keychain (2026-11-24+, desktop only; `if (ctx.secrets)`).
+ * For third-party API keys and the like — not synced, not in plugin data, not in diagnostics. Removed when the plugin is
+ * uninstalled without "keep settings". Plugins share the app's renderer, so "per plugin" keeps them tidy, it is not a
+ * security boundary between plugins. Rejections carry a {@link PluginSecretsErrorCode} on `err.code`.
+ */
+export interface PluginSecretsApi {
+  /** `null` = never set. A stored key that can't be decrypted rejects with `secrets_locked` (never `null`). */
+  get(key: string): Promise<string | null>
+  set(key: string, value: string): Promise<void>
+  delete(key: string): Promise<void>
+  /** Doesn't decrypt. */
+  has(key: string): Promise<boolean>
+  /** Doesn't decrypt. Sorted. */
+  keys(): Promise<string[]>
+}
+
+/**
+ * A translation service your plugin offers to the whole app (2026-11-24+). Once registered and `ready()`, users can pick it
+ * on the result card (`card.service`), in Settings → Models → Default models → Translate, or from your own settings page
+ * through `ctx.translation.use(id)`. Then the editor's Translate, the selection bar and every plugin's
+ * `ctx.tangu.translate` (without `modelId`) go through it.
+ *
+ * The host wraps every call: formulas, code and link targets are swapped for opaque markers before `translate` sees the
+ * text, and checked and restored afterwards (one retry with your engine if markers go missing, then
+ * `translation_format_lost`). If your `translate` rejects, the user sees your `message` — write it for people
+ * ("DeepL didn't translate: the key was rejected (HTTP 403)"). The host never quietly switches to another service.
+ */
+export interface TranslationEngineContribution {
+  /** Unique within your plugin: `^[a-z0-9][a-z0-9-]{0,31}$`. Registering the same id again replaces it. */
+  id: string
+  /** Shown in menus and settings. */
+  name: PluginText
+  /** `false` = can't translate right now (no key yet, failed check): left out of the lists. If the user had picked it,
+   *  translation reports `translation_engine_unavailable` instead of switching. Called often — keep it cheap and
+   *  synchronous. Default: always ready. */
+  ready?(): boolean
+  /** Translate `text` into `to` and resolve with the translation only. */
+  translate(req: {
+    /** Contains opaque markers like `ZXQ1a2b3c4d_0QXZ` where formulas, code and links were. Leave them exactly as they are. */
+    text: string
+    /** Target language as an English name: 'Chinese (Simplified)', 'English', 'Japanese', 'Korean', 'French', 'German',
+     *  'Spanish', 'Russian' (more may come). */
+    to: string
+    /** The passage just before the selection, for disambiguation only (e.g. DeepL's `context`). Don't translate it. */
+    before?: string
+    signal: AbortSignal
+  }): Promise<string>
+}
+
+/** What translation uses on this device (2026-11-24+). The choice is per device (keys are too) and not synced. */
+export interface PluginTranslationApi {
+  /** `engine: null` = Forsion models (Settings → Models → Default models → Translate); `model` is what that slot resolves to now. */
+  current(): Promise<{ engine: { pluginId: string; id: string; name: string } | null; model: { id?: string; name: string } }>
+  /** Switch to one of **your own** registered engines by id, or `null` for Forsion models. Rejects for anything else. */
+  use(id: string | null): Promise<void>
+  /** Called when the choice or the set of engines changes (any window, the settings page, the card head). */
+  subscribe(cb: () => void): () => void
+}
+
 /** Host-owned account; credentials never form part of this plugin API. */
 export interface PluginAccount {
   status(): Promise<PluginAccountStatus>
@@ -1821,8 +1996,10 @@ export interface PluginAccount {
 /** An action in the selection bar — the strip that appears over selected text (2026-09-28+, review G3-07;
  *  scopes beyond notes 2026-10-13+).
  *
- * Listed behind the bar's "⋯" button under a "Plugins" heading. By default (no `scope`) it only appears in v4 notes,
- * exactly as before; set `scope` to reach other views. `run` receives the selection and returns the markdown to
+ * Where it shows (2026-11-21+): behind the bar's "⋯" button under a "Plugins" heading by default; `placement: 'bar'`
+ * asks for a spot on the bar itself. The user decides in the end (pin in ⋯, right-click "Move to ⋯", Settings →
+ * Appearance → Selection menu) and the host remembers it. Before 2026-11-21 every plugin action sat behind ⋯.
+ * By default (no `scope`) it only appears in v4 notes, exactly as before; set `scope` to reach other views. `run` receives the selection and returns the markdown to
  * show; the host puts it in the **same preview card** as the built-in AI actions. In an editable note the card
  * offers Replace / Insert below / Copy / Discard — nothing is written until the user confirms, so a plugin can never
  * silently rewrite a note. Everywhere else the card is read-only (Copy / Close). Return '' to propose nothing.
@@ -1830,10 +2007,44 @@ export interface PluginAccount {
  * The host validates the return value like slash `run` (string, no control characters). */
 export interface SelectionActionContribution {
   id: string
-  /** Menu label (already in the user's language — pick with `ctx.getLocale?.()` if you ship both). */
-  title: string
+  /** Button / menu label. String, function or `{ zh, en }` (see PluginText, 2026-11-21+ here): the latter two follow a
+   *  language switch. Hosts before 2026-11-21 take a string only and drop the whole action (console warning) when
+   *  `title` is anything else — set `minAppVersion` when you pass a function or `{ zh, en }`. */
+  title: PluginText
   /** A name from the plugin icon vocabulary (same names as commands and panels). Unknown names fall back to none. */
   icon?: string
+  /** Default spot (2026-11-21+). 'bar' = on the bar itself; 'more' (default) = behind ⋯.
+   *  The user's choice (pin in ⋯ / right-click "Move to ⋯" / Settings table) always wins and is remembered.
+   *  At most 3 plugin actions sit on the bar; the rest overflow into ⋯ by install order.
+   *  Core plugins (CORE_BUNDLE_IDS) sit with the host's shared actions and don't use up those 3 slots. */
+  placement?: 'bar' | 'more'
+  /** The action supports running by itself right after the user selects text (2026-11-21+).
+   *  This only declares support. The switch belongs to the user: per action, off by default, flipped in the
+   *  result card head ("Run on select") or the Settings table. Don't flip it yourself: it is a user-facing UI setting,
+   *  not a security boundary (plugins run in the same renderer as the host, and could watch selections on their own
+   *  anyway). Needs output 'preview' and a `scope` that reaches a non-note view: notes never run actions automatically.
+   *  When it runs automatically, `run` gets `auto: true`. Only the first action (in the user's order) with the switch
+   *  on runs; phones don't run actions automatically yet. */
+  auto?: boolean
+  /** Controls the host draws on the result card (2026-11-21+, output 'preview' only). */
+  card?: {
+    /** Target-language picker in the card head. Its value reaches `run` as `cx.language`
+     *  (an English language name such as 'English' / 'Chinese (Simplified)', same list as the built-in translate
+     *  card). Initial value = the host's guess from the selection (into the UI language, or out of it when the
+     *  selection already is in it); the user's last pick for this action is remembered. */
+    language?: boolean
+    /** Show the original selection above the result (collapsed to 3 lines, click to expand). */
+    source?: boolean
+    /** Speaker buttons next to the original and the result. Hidden where read-aloud isn't available (see `ctx.tts`). */
+    speak?: boolean
+    /** (2026-11-24+) A translation-service button in the card head, showing what translation uses on this device
+     *  (an engine from `ctx.registerTranslationEngine`, or "Forsion models"). Its menu lists every ready engine,
+     *  "Forsion models" and — when your plugin has a settings page — "Translation settings…". Picking one switches the
+     *  device's choice and runs the action again. When `run` fails, the card also offers "Retry with Forsion models"
+     *  (just this once: `ctx.tangu.translate` calls carrying this run's `cx.signal` skip the engine) and the settings link.
+     *  Only useful when `run` translates through `ctx.tangu.translate`. */
+    service?: boolean
+  }
   /** Where the action is listed. Default `'note'`.
    *  - `'note'` — v4 notes only.
    *  - `'all'` — every view that shows the selection bar (notes, chat, plugin views that mounted one).
@@ -1862,10 +2073,20 @@ export interface SelectionActionContribution {
     editable?: boolean
     /** Where the text came from, when the view knows (note path, chat session, PDF page…). */
     source?: { title?: string; path?: string; sessionId?: string; page?: number }
-    /** Aborted when the user closes the card or picks another language / retries. */
+    /** Aborted when the user closes the card or picks another language / retries, or (automatic runs) selects
+     *  other text. */
     signal?: AbortSignal
     /** Stream partial text into the card while working (the returned string still wins at the end). */
     onDelta?(chunk: string): void
+    /** Picked target language when `card.language` is set (2026-11-21+). */
+    language?: string
+    /** True when the host ran this action automatically after a selection (the user turned on "Run on select";
+     *  2026-11-21+). */
+    auto?: boolean
+    /** True when the user pressed "Retry with Forsion models" on a failed `card.service` card (2026-11-24+): this run's
+     *  `ctx.tangu.translate` calls skip the chosen translation engine. Don't serve this run from a cache keyed by the
+     *  chosen engine, and don't cache its result under that engine. */
+    noEngine?: boolean
   }): string | void | Promise<string | void>
 }
 
@@ -1893,6 +2114,7 @@ export type PluginIconName =
   | 'video' | 'terminal' | 'layout-grid' | 'sparkles' | 'boxes' | 'list-tree' | 'list-todo' | 'server' | 'server-cog'
   | 'pencil' | 'trash-2' | 'download' | 'upload' | 'search' | 'check' | 'x' | 'settings' | 'external-link'
   | 'eraser' | 'hand' | 'highlighter' | 'mouse-pointer-2' | 'pen-line' | 'shapes' | 'sticky-note' | 'type'
+  | 'languages' | 'volume'
 
 /** One row of `ctx.ui.contextMenu`. Before 2026-10-26 the host kept only `label` / `run` / `checked` / `disabled` /
  *  `danger` and silently dropped every other field. */
@@ -2114,6 +2336,71 @@ export interface PluginUiPartHandle<P> { update(patch: Partial<P>): void; dispos
 
 
 
+/** One entry of `ctx.storage.list()`. `path` is relative to the layer, `/`-separated. Folders report size 0. */
+export interface PluginStorageEntry { name: string; path: string; kind: 'file' | 'folder'; size: number; mtime: number }
+
+/** `ctx.storage.importFromVault` options. */
+export interface PluginStorageImportOptions {
+  /** Migration ID, `[a-z0-9][a-z0-9._-]{0,63}`. Done once per library: a second call returns `already-done`. */
+  id: string
+  /** Vault-relative file or folder to copy. Must be inside your working folder, `Plugins/<plugin ID>` or the
+   *  folder named after your display name (`Plugins/<name>`, pre-2026-10-21 default); anything else rejects. */
+  from: string
+  /** Target inside this layer (file path when `from` is a file; folder otherwise). Default: the layer root. */
+  to?: string
+}
+
+/** Plugin data folder (`ctx.storage`, 2026-11-26+). Paths are relative to the layer and `/`-separated; `..`,
+ *  absolute paths (a leading `/`) and drive letters reject with a TypeError. Reserved names (any letter case): the
+ *  top-level `vaults/` on the app layer, the top-level `.forsion-imports/` on a vault layer. After your plugin is turned
+ *  off the read / write methods reject (`Error('plugin-disposed')`) and `url()` / `vault()` return null. Missing file → `null` / `[]`; any other read failure **rejects** — never treat it
+ *  as "empty" and overwrite (a failed read is not missing data). */
+export interface PluginStorage {
+  /** UTF-8 text, or null when the file does not exist. */
+  readText(path: string): Promise<string | null>
+  /** Raw bytes, or null when the file does not exist. */
+  readBytes(path: string): Promise<Uint8Array | null>
+  /** Atomic write (temp file + rename), creating parent folders; replaces an existing file. Strings are stored as UTF-8.
+   *  All of a plugin's write-type calls (write / append / remove / move / importFromVault) share one queue in call
+   *  order, so a long import holds back later writes. */
+  write(path: string, data: string | Uint8Array | ArrayBuffer): Promise<void>
+  /** Append to a file (created when missing). Use it to stream large output (recordings) in chunks instead of
+   *  holding the whole thing in memory. Not atomic: a crash can leave a partial tail. */
+  append(path: string, data: string | Uint8Array | ArrayBuffer): Promise<void>
+  /** Direct children of a folder ('' or omitted = the layer root), sorted by name. Missing folder → []. */
+  list(folder?: string): Promise<PluginStorageEntry[]>
+  /** Kind, size and modification time, or null when missing. */
+  stat(path: string): Promise<{ kind: 'file' | 'folder'; size: number; mtime: number } | null>
+  /** Delete a file or a whole folder, permanently (it is your own data: no trash). Missing → resolves. */
+  remove(path: string): Promise<void>
+  /** Rename / move inside the same layer. Rejects when the target exists. */
+  move(from: string, to: string): Promise<void>
+  /** Size of your whole data folder (both layers) and of its `cache/` folders, in bytes. */
+  usage(): Promise<{ bytes: number; cacheBytes: number }>
+  /** Synchronous address for `<img src>` / `<video src>` / `fetch`, streamed with byte ranges (videos can seek), the
+   *  same way vault images are served. null where the host cannot serve files (then read bytes and use a Blob URL).
+   *  Throws on an invalid path. Does not check that the file exists. */
+  url(path: string): string | null
+  /** The layer for the library open right now (`vaults/<library key>/` in the same folder), or null with none open —
+   *  including while the library is still being restored at startup, so call it when you need it.
+   *  The key comes from the library folder's path: a library moved outside Forsion gets a fresh, empty layer; the
+   *  old one stays and still counts in usage(). On a vault layer, returns itself. Operations on a vault layer reject
+   *  once the user switches libraries — call `vault()` again. */
+  vault(): PluginStorage | null
+  /** Copy (never move) old data you wrote into the vault into this layer, once per library. Each file is verified
+   *  against its source; the originals stay in the vault for the user to delete. An existing target file with
+   *  different content is left alone and listed in `skipped`. `missing` = the source is not there (nothing recorded,
+   *  so a later call can still copy it, e.g. after sync delivers it). A completion record that cannot be read or recognised rejects.
+   *  Needs an open local library. Online vaults reject with “Plugin storage import needs a local vault”. */
+  importFromVault(opts: PluginStorageImportOptions): Promise<{ status: 'complete' | 'already-done' | 'missing'; copied: number; skipped: string[] }>
+  /** Absolute path of a file or folder in this layer (`''` or omitted = the layer root) on the computer the engine runs
+   *  on — for handing tools or job folders to the Agent / a script (e.g. a `cwd`, a script path). null unless the engine
+   *  runs on this computer (the same gate as `ctx.app.hostPath`). Returns null on mobile, after disable, and for an online vault layer.
+   *  Rejects on an invalid path. Only computes the path: it does not create the folder or check that it exists, so
+   *  write into it first. 2026-11-26+; older hosts lack it: `await ctx.storage?.hostPath?.('tools')`. */
+  hostPath?(path?: string): Promise<string | null>
+}
+
 export interface PluginContext {
   /** Explicit read-only Agent fields; never export a raw settings blob. Revoked on disable/reload. */
   registerAgentSettings?(def: import('../../../../../tangu-agent/src/contracts/agentSettings').AgentSettingsContribution): void
@@ -2125,6 +2412,15 @@ export interface PluginContext {
   /** Host-made HTTPS requests to the domains in manifest `network` (2026-11-16+, desktop only; see {@link PluginNetApi}).
    *  Absent on web, mobile and older hosts. */
   net?: PluginNetApi
+  /** Small secrets (third-party API keys) kept in this computer's system keychain (2026-11-24+, desktop only;
+   *  see {@link PluginSecretsApi}). Absent on web, mobile and older hosts. */
+  secrets?: PluginSecretsApi
+  /** Offer a translation service (DeepL, your own API…) to the whole app (2026-11-24+; same gate as
+   *  `ctx.tangu.translate`). See {@link TranslationEngineContribution}. Returns an unregister function; disabling or
+   *  reloading the plugin unregisters too. */
+  registerTranslationEngine?(def: TranslationEngineContribution): () => void
+  /** What translation uses on this device, and switching it to one of your engines (2026-11-24+; same gate). */
+  translation?: PluginTranslationApi
   app: PluginAppApi
   registerSlashItem(item: SlashContribution): void
   /** Add an action to the selection bar's "⋯" menu (see SelectionActionContribution). The result goes
@@ -2223,6 +2519,8 @@ export interface PluginContext {
    *  Floating cards close with your plugin (disable / reload), and when you call `close()` or the person closes them. */
   workspace?: {
     open(target: string | { view: string; params?: Record<string, unknown> }, opts?: PluginOpenOptions): Promise<PluginOpenResult>
+    /** The looks this host knows (2026-11-26+; older hosts lack it). Check `forms?.includes('bare')` before opening a desktop window. */
+    readonly forms?: readonly PluginViewForm[]
   }
   /** Contribute a list source to the unified workspace sidebar (2026-08-25+). Old hosts lack it:
    *  always call as `ctx.registerListSource?.(…)`. See ListSourceContribution. */
@@ -2263,11 +2561,15 @@ export interface PluginContext {
   /** Add a stylesheet (2026-10-26+) instead of `document.head.append(style)`: the host removes it on disable / reload.
    *  `update(css)` replaces the text. Feature-detect: `ctx.addStyle?.(css)`. */
   addStyle?(css: string): { update(css: string): void; dispose(): void }
-  /** Declare a tunable setting (rendered on the plugin detail page; localStorage-backed). */
+  /** Declare a tunable setting (drawn in the "General" group of your plugin's settings page; localStorage-backed). */
   registerSetting(def: SettingContribution): void
   /** 自绘设置面板(2026-08-15+)。声明式旋钮装不下的复杂设置走这里。见 SettingsViewContribution。
-   *  旧宿主没有:`ctx.registerSettingsView?.(…)`。 */
+   *  2026-11-18 起画在插件设置页上(自定义块),不再画在插件详情页。旧宿主没有:`ctx.registerSettingsView?.(…)`。 */
   registerSettingsView?(def: SettingsViewContribution): void
+  /** Your settings page as data (2026-11-18+): the host lists your plugin under Settings › Plugin settings and draws the
+   *  page with its own settings parts — see SettingsPageContribution. Feature-detect: `ctx.registerSettingsPage?.(…)`;
+   *  older hosts: `registerSettingsView` + `ctx.ui.mountSettingsPage`. */
+  registerSettingsPage?(def: SettingsPageContribution): void
   /** 往商店左栏加一页(2026-10-05+,只认首方内置包,见 StoreViewContribution)。
    *  旧宿主没有,而且**不能**拿 registerSettingsView 顶替(那会把页面画进插件详情页):`ctx.registerStoreView?.(…)`,没有就不注册。 */
   registerStoreView?(def: StoreViewContribution): void
@@ -2292,13 +2594,37 @@ export interface PluginContext {
    *
    *  旧宿主没有:`ctx.registerEditorExtension?.(…)`。 */
   registerEditorExtension?(factory: EditorExtensionFactory, opts?: EditorExtensionOptions): void
-  /** 读本插件的私有 JSON blob(`~/.forsion/plugins-data/<id>.json`)。没写过 / 宿主缺位 → null。
+  /** 读本插件的私有 JSON blob(`~/.forsion/plugins-data/<id>.json`)。没写过 / 宿主缺位 → null(存的就是 `null` 时也读回 null)。
+   *  **存过却读不出来**(读错误、零字节、写到一半、被手改坏)→ reject,`err.code === 'plugin-data-unreadable'`,
+   *  `err.reason` 为 `'read-failed' | 'invalid-json'`(2026-11-17 起;之前宿主把这些也当没写过回 null)。
+   *  接到它别按默认值往下走再 saveData —— 那会把用户原来那份整个盖掉;停用相关功能、提示用户、等下次重试。
+   *  原件宿主不动;插件接住错误后仍然 saveData 时,桌面 / 手机宿主先把原件另存一份(`<id>.json.unreadable-<时间>`),
+   *  拷不出原件就拒绝这次写(saveData reject)。`syncData` 插件:本机内容坏了而云端有一份时,loadData 直接用云端那份恢复;
+   *  读失败后插件仍存的数据,在和云端对上之前都不推、也不在冲突里盖掉云端那份(之后读成功了、重启了也一样;
+   *  插件这次运行里读失败过一次,到重新加载之前它的保存都这样处理);下次连上云端:云端有一份就换成云端那份,
+   *  被换掉的本机数据宿主先另存(`<id>.json.replaced-<时间>`),云端没有才推本机这份(推的时候别的设备刚建了一份就让给它)。
    *  registerSetting 是「一键一个字符串」,存不下片段库这类大块数据,也没有原子性。
-   *  旧宿主没有:`await ctx.loadData?.() ?? 默认值`。 */
+   *  旧宿主没有:`await ctx.loadData?.() ?? 默认值`(旧宿主读不出来时仍回 null)。 */
   loadData?<T = unknown>(): Promise<T | null>
-  /** 原子写本插件的私有 JSON blob(整体覆盖)。宿主缺位时静默 no-op。
+  /** 原子写本插件的私有 JSON blob(整体覆盖)。宿主缺位时静默 no-op。转成 JSON 什么都没有的值(函数、`toJSON` 回
+   *  undefined)→ reject,什么都不写(2026-11-18 起;之前会写进空内容,下次读就成了读不出来)。BigInt、循环引用本来就会 reject。
    *  manifest 写 `"syncData": true` → 登录后这份随账号跨设备同步(本地优先,整份取较新的;单份 ≤512KB)。 */
   saveData?(value: unknown): Promise<void>
+  /** Plugin data folder (2026-11-26+): files that belong to the plugin itself — drafts, renders, caches, indexes,
+   *  snapshots, logs, bundled tools — kept **outside the user's vault**, binary or text, any size. Use it for
+   *  everything the user would not open from the file tree; keep only notes (and files notes embed) in the vault via
+   *  `ctx.app.workFolder()`. Self-check: "after uninstalling this plugin, would the user still want this in the vault?"
+   *
+   *  Location: desktop `~/.forsion/tangu/plugin-data/<plugin ID>/` (dev: `~/.forsion-dev/…`) — the same folder as an
+   *  engine plugin with the same ID (`paths.dataDir`); an engine plugin shipped inside your bundle reaches it through
+   *  `paths.bundleDataDir`. Mobile: the app's private data folder. Not synced with the account, not in the vault, no
+   *  library needed. Web and shared pages: absent (`ctx.storage?.…`), as are older hosts — fall back to your old way.
+   *
+   *  Two layers: `ctx.storage` follows the app (survives switching vaults); `ctx.storage.vault()` is a separate folder
+   *  per library (indexes / caches derived from one vault's notes), `null` with no library open. `cache/` in either
+   *  layer is yours to regenerate: the plugin page's "Clear cache" empties it. Reserved: top-level `vaults/` (app layer), `.forsion-imports/` (vault layer).
+   *  See `PluginStorage` for every method. */
+  storage?: PluginStorage
   /** Host-native UI primitives (2026-09-07+). A plugin keeps ownership of its content DOM and gives
    *  the host a shell to overlay plus its scroll/content roots. Old hosts omit the whole member.
    *  Every mount here renders inside a host-owned layer added to the element you pass (`display:contents`, so
@@ -2357,7 +2683,8 @@ export interface PluginContext {
      *  Feature-detect on older hosts. The host disposes mounts on disable/reload/setup failure.
      *  `modelPicker` / `toolbar` / `suggest` / `insertText` arrived together: older hosts ignore the options, so check
      *  `typeof box.insertText === 'function'` on the returned handle. Later additions that a handle can't reveal
-     *  (an array of `suggest` triggers, the menu opening upward) are listed in `chatBoxCapabilities`. */
+     *  (an array of `suggest` triggers, the menu opening upward, the host's `@` panel via `mentions` / `onMention`) are listed in
+     *  `chatBoxCapabilities`. */
     mountChatBox?(
       el: HTMLElement,
       opts: import('../../../../shared/chatBox').PluginChatBoxOptions,
@@ -2365,6 +2692,10 @@ export interface PluginContext {
     /** What this host's Chat Box does beyond the options it has always taken (2026-11-04+), see `CHAT_BOX_CAPABILITIES`.
      *  Missing field = none of them: e.g. pass `suggest` as an array only when this includes `'suggestMany'`. */
     readonly chatBoxCapabilities?: readonly import('../../../../shared/chatBox').ChatBoxCapability[]
+    /** 2026-11-21+ (with `chatBoxCapabilities` `'format'`): read a `format: 'inline'` value — e.g. a task title written by that
+     *  Chat Box — as runs of text with their marks, in the same grammar the box writes. Synchronous, never throws.
+     *  `[[wiki]]` runs carry `wiki`; join every `text` for the plain reading (labels, tooltips, notifications, sorting). */
+    parseInlineMarkdown?(markdown: string): import('../../../../shared/chatBox').ChatBoxInlineToken[]
     mountFloatingToc(
       shell: HTMLElement,
       opts: PluginFloatingTocOptions,
@@ -2684,6 +3015,11 @@ export interface PluginContext {
     /** True when startChat accepts explicit modelId / thinkingLevel from the native Chat Box. */
     chatSelection?: true
     startChat?(o: { agent?: string; prompt: string; send?: boolean; folder?: string; modelId?: string; thinkingLevel?: import('../../../../shared/chatBox').ChatBoxSelection['thinkingLevel'] }): Promise<import('./tanguSeam').TanguStartChatResult>
+    /** 把一段引用交给**原生侧栏对话**(2026-11-15+):和笔记划线「问 Tangu」同一个面板 —— 挂成输入框上方的引用卡,
+     *  揭开右侧栏的对话,不发送、不动草稿。`text` 是引文本身,出处自己拼在末尾(库里的文件写成 `[[路径]]`,可带 `#page=N`)。
+     *  回 `true` = 已送达;回 `false` = 这里没有侧栏对话(独立窗 / Mini / 浮窗、没有对话能力的宿主),插件自己退回
+     *  `file.extendView` + `mountChat` 或复制到剪贴板。旧宿主没有:`ctx.tangu?.askInChat?.(text)`。 */
+    askInChat?(text: string): boolean
     /** 把**原生对话**挂进你自己的视图(2026-10-04+):同一个输入框、消息流、审批与工具展示,固定在一条会话上
      *  (不跟随主区)。典型用法:注册一个开在右栏的 `chat` 视图,它的 `mount(el)` 里调本方法。
      *  - 会话:一个(插件, `folder`)一条,宿主记在本机;下次挂载接回同一条(历史照常在),用户把它删了 / 归档了就新开。
@@ -2720,7 +3056,11 @@ export interface PluginContext {
      *  `'Simplified Chinese'`);`before` 是原文前面的一段上下文(只供消歧,不翻)。返回 `text` = 译文本身，另可带实际模型回执 `model`。
      *  只做翻译:要模型顺带改错字、按你的格式回话,请用 `complete` 自己写指令。引擎每个用户同时最多 3 个这类请求
      *  (与 `complete` 合计),超出回 429 → 自己排队。停用时在飞的请求被中止并 reject。
-     *  旧宿主没有:`ctx.tangu?.translate ?? 退回 complete`。 */
+     *  旧宿主没有:`ctx.tangu?.translate ?? 退回 complete`。
+     *  In a selection action's `run` (2026-11-22+): pass `cx.signal` through as `signal` and the result card names the model
+     *  that answered (the first call in that run), like the built-in translate; same for `complete`. Only the host's core
+     *  translation plugin also gets the selection's surroundings (note text before / after, page instructions) added to its
+     *  `translate` request; other plugins never do. */
     translate?(req: { text: string; language: string; before?: string; signal?: AbortSignal; modelId?: string; onDelta?: (delta: string) => void }): Promise<{ text: string; model?: { id: string; name: string; mt?: boolean } }>
     /** 行内补全 / Inline completion (FIM, fill-in-the-middle; 2026-10-26+). 光标前后文原样交给**补全模型**,没有提示词、没有指令:
      *  `before` = 光标前的正文(引擎留最后 16k 字符),`after` = 光标后的正文(留前 8k);两者至少一个非空。返回 `text` = 模型原文
@@ -2732,6 +3072,20 @@ export interface PluginContext {
      *  与 `complete` / `translate` 合计每用户同时最多 3 个请求(超出 429);每次按键前请先 abort 上一次(`signal`)。
      *  插件被停用时在飞的请求被中止并 reject。旧宿主 / 非 Tangu 宿主没有:`ctx.tangu?.fim`。 */
     fim?(req: { before: string; after?: string; maxTokens?: number; stop?: string[]; modelId?: string; signal?: AbortSignal; onDelta?: (delta: string) => void }): Promise<{ text: string; model?: { id: string; name: string } }>
+  }
+  /** Read aloud with the user's read-aloud model (Settings → Models → Voice; 2026-11-21+). Same gate as `ctx.tangu`:
+   *  only on Tangu hosts, absent elsewhere and on older hosts (`ctx.tts?.speak`). Synthesis runs through the host's
+   *  model and quota; the plugin never sees a key. There is one player for the whole app (chat read-aloud included):
+   *  a new `speak` stops whatever was playing. Disabling the plugin stops its playback and aborts its requests. */
+  tts?: {
+    /** Read text aloud with the user's read-aloud model. Resolves when playback ends or is stopped.
+     *  Rejects Error('tts_no_model') when none is set (the host shows the "pick a model" prompt itself),
+     *  Error('tts_unavailable') on hosts without read-aloud. Markdown is stripped; capped at 4000 characters. */
+    speak(text: string, o?: { signal?: AbortSignal }): Promise<void>
+    /** Stop playback this plugin started (someone else's playback is left alone). */
+    stop(): void
+    /** Whether a read-aloud model is set right now. */
+    available(): boolean
   }
   /** Agent Desk 伴随面(2026-09-19+,**只在有 Agent Desk 的宿主上存在** —— 桌面 Tangu;web / 移动端 / 纯 Amadeus 壳
    *  整个没有 `ctx.desk`)。往聊天右侧的 Agent Desk 挂一块自绘区域,典型用法是跟着 agent 状态做反应的形象。
@@ -2990,6 +3344,66 @@ export interface PluginContext {
    *  而且只在本机桌面(网页、手机、设备页、旧宿主上是 undefined —— 先判断再用)。里面的东西跟着宿主内部走,
    *  宿主更新时可能改名、改形状或消失,不算破坏性变更。 */
   internals?: PluginInternals
+  /** 演示舞台(2026-11-20+,实验):manifest `capabilities` 声明了 `stage`、且在桌面版里才有(先判断再用)。
+   *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
+   *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
+  stage?: PluginStageApi
+}
+
+/** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /
+ *  `fixture-invalid` / `plugin-missing` / `timeout` / `closed` / `error`。 */
+export interface PluginStageApi {
+  /** 起舞台(同一时间整机只有一个舞台;自己已开着的会先关掉再按新参数起)。插件停用 / 重载时宿主替它关;闲置 5 分钟自停。 */
+  open(options?: PluginStageOptions): Promise<PluginStageHandle>
+}
+export interface PluginStageOptions {
+  /** 插件包里的目录(相对插件根):`vault/` 拷进舞台的智库,`engine.json` 给脚本回放。不给 = 空库。 */
+  fixture?: string
+  /** 一起装进舞台的**已安装**插件 id(只拷插件包,不带插件数据)。随包的内置插件也要点名才有。 */
+  plugins?: string[]
+  /** 调用方插件自己也进舞台(缺省 false:演示插件是导演,不是被拍的)。 */
+  includeSelf?: boolean
+  /** 缺省亮色。可选语言 / 主题色 / 背景色的 id;玻璃在舞台里一律关。 */
+  theme?: 'light' | 'dark' | { mode: 'light' | 'dark'; lang?: string; skin?: string; bg?: string }
+  /** 缺省跟当前界面语言。 */
+  locale?: 'zh' | 'en'
+  /** 内容区尺寸(CSS 像素)与像素密度,缺省 1440×900 @2;宽 640–3840、高 480–2400、密度 1–3。可以比屏幕大。 */
+  window?: { width: number; height: number; scale?: number } | [number, number, number?]
+  /** 舞台里「现在」的起点,本地时间 `YYYY-MM-DDTHH:mm[:ss]`;之后照常往前走。 */
+  clock?: string
+  /** `scripted`:按 fixture 里的 engine.json 回放对话(不花额度、每次一样);缺省 `none`(没有引擎,对话页连不上)。 */
+  engine?: 'none' | 'scripted'
+}
+/** 动手之后:做了什么、点到了谁(元素名是舞台里的字);read 还带页面大纲。 */
+export interface PluginStageAction { did: string; target: string; outline?: string }
+export interface PluginStageImage { bytes: Uint8Array; width: number; height: number; mime: 'image/png' }
+export interface PluginStageVideo { bytes: Uint8Array; mime: string; width: number; height: number; durationMs: number }
+export interface PluginStageHandle {
+  readonly window: { width: number; height: number; scale: number }
+  /** 实际装进舞台的插件 id。 */
+  readonly plugins: string[]
+  readonly engine: 'none' | 'scripted'
+  /** 切到某个 Space(id 或看得见的名字)。 */
+  space(space: string): Promise<PluginStageAction>
+  /** 跑一条命令(命令面板里的 id)。 */
+  command(id: string, args?: unknown): Promise<PluginStageAction>
+  /** target:`read` 给的引用(`e12`)、`css:<选择器>`,或控件上看得见的字。 */
+  click(target: string): Promise<PluginStageAction>
+  /** 缺省替换输入框里原有的字;append 接在后面。字是一下子出来的(录像里不逐字打)。 */
+  type(text: string, opts?: { target?: string; append?: boolean }): Promise<PluginStageAction>
+  /** 键名:Enter、Escape、Tab、ArrowDown、Meta+K、Mod+Enter…;空格隔开按多个。 */
+  press(key: string, opts?: { target?: string }): Promise<PluginStageAction>
+  scroll(target?: string, amount?: number): Promise<PluginStageAction>
+  /** 页面大纲:看得见的控件一行一个、带引用。 */
+  read(target?: string): Promise<{ outline: string }>
+  /** 全分辨率 PNG(像素 = CSS 尺寸 × 密度)。rect 是 CSS 像素;selector 截那个元素所在的矩形。 */
+  capture(opts?: { rect?: { x: number; y: number; width: number; height: number }; selector?: string }): Promise<PluginStageImage>
+  /** 录本窗口(不录屏幕、不要系统录屏权限)。cursor 缺省开:点击前画一个指针挪过去;maxMs 缺省 / 上限 120 秒,到点自己停。
+   *  宽度上限 3840 像素。format 缺省 mp4(H.264),可选 webm。
+   *  pause / resume(2026-11-26+,旧宿主没有,先判断再用):把等待、准备动作剪出成片;暂停的时间不算进 durationMs,也不算进 maxMs。
+   *  已经暂停再 pause、没暂停就 resume、stop 之后再调,都 reject(stop 之后是 `closed`)。 */
+  record(opts?: { fps?: number; cursor?: boolean; maxMs?: number; format?: 'mp4' | 'webm' }): Promise<{ stop(): Promise<PluginStageVideo>; pause?(): Promise<void>; resume?(): Promise<void> }>
+  close(): Promise<void>
 }
 
 /** `ctx.internals`(2026-11-16+)。 */

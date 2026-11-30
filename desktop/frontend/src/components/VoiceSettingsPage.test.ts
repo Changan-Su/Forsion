@@ -8,7 +8,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLocaleGlobal } from '../i18n'
 import '../i18n.generated' // 宿主在入口处注册的那批词条(朗读 / 识别的旧文案在这里)
-import { VoiceSettingsPage } from './VoiceSettingsPage'
+import { VoiceSettingsPage, readVoicesFor, ttsFamilyModel } from './VoiceSettingsPage'
 import type { StoredDesktopConfig } from '../types'
 
 let el: HTMLDivElement
@@ -72,7 +72,7 @@ afterEach(async () => {
 })
 
 describe('语音页(设置卡片)', () => {
-  it('三张卡,每行都声明窄屏排法;没选朗读模型时音色照样能看,「去选模型」/「添加提供方」交给 onOpen', async () => {
+  it('三张卡,每行都声明窄屏排法;没选朗读模型时音色照样能看,「去选模型」/「添加连接」交给 onOpen', async () => {
     installTangu()
     const p = await render({ mode: 'external', backendUrl: 'http://127.0.0.1:1' })
     await flush()
@@ -84,7 +84,7 @@ describe('语音页(设置卡片)', () => {
     expect(read.querySelector('.voice-gallery')).not.toBeNull()
     await click(btn(read, '去选模型'))
     expect(p.onOpen).toHaveBeenLastCalledWith('tts-model')
-    await click(btn(panel('settings-voice-call'), '添加提供方'))
+    await click(btn(panel('settings-voice-call'), '添加连接'))
     expect(p.onOpen).toHaveBeenLastCalledWith('providers')
     expect(read.querySelector('.voice-tile-new')).toBeNull() // 没有百炼提供方:不给新建
   })
@@ -156,5 +156,33 @@ describe('语音页(设置卡片)', () => {
     expect(asr.querySelector('.settings-voice-ready')?.textContent?.trim()).toBe('已下载')
     await click(btn(asr, '使用'))
     expect(setConfig).toHaveBeenCalledWith({ asrBackend: 'local' })
+  })
+
+  it('云端朗读模型(id 是 pr-<hash>)按后台给的上游模型名认音色家族,出系统音色卡片', async () => {
+    installTangu()
+    const cloud = [{ id: 'pr-abc123', name: 'Qwen TTS', apiModelId: 'qwen3-tts-flash' }]
+    await render({ ttsModelId: 'pr-abc123' }, { ttsDefault: { ttsModels: cloud } })
+    await flush()
+    const read = panel('settings-voice-read')
+    expect(read.querySelectorAll('.voice-gallery-grid[role="radiogroup"] .voice-tile[data-voice]').length).toBeGreaterThan(0)
+    expect(read.querySelector('.voice-tile[data-voice="Cherry"]')).not.toBeNull()
+  })
+})
+
+describe('ttsFamilyModel', () => {
+  const cloud = [{ id: 'pr-abc', apiModelId: 'qwen3-tts-flash' }, { id: 'pr-oai', apiModelId: 'gpt-4o-mini-tts' }, { id: 'pr-null', apiModelId: null }]
+  it('云端 id → 上游模型名;直连的 <providerId>/<model> 与没给 apiModelId 的原样返回', () => {
+    expect(ttsFamilyModel('pr-abc', cloud)).toBe('qwen3-tts-flash')
+    expect(ttsFamilyModel('pr-null', cloud)).toBe('pr-null')
+    expect(ttsFamilyModel('bailian/qwen3-tts-flash', cloud)).toBe('bailian/qwen3-tts-flash')
+    expect(ttsFamilyModel('pr-abc', undefined)).toBe('pr-abc')
+  })
+  it('认出家族后给对应的系统音色表', () => {
+    expect(readVoicesFor(ttsFamilyModel('pr-abc', cloud))).toContain('Cherry')
+    expect(readVoicesFor(ttsFamilyModel('pr-oai', cloud))).toContain('alloy')
+    expect(readVoicesFor('pr-abc')).toEqual([])
+    // 复刻 / 设计模型只认自建音色
+    expect(readVoicesFor('qwen3-tts-vc-2026-01-22')).toEqual([])
+    expect(readVoicesFor('bailian/qwen3-tts-vd-2026-01-26')).toEqual([])
   })
 })

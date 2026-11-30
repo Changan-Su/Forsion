@@ -4,8 +4,11 @@
  * 也绝不回流进 agent 上下文 —— 依据《Forsion-Codex Claude 右侧卡片原型》§17.4 / §17.5。
  * 渲染在 TaskSummary.tsx。
  */
+import { isMachineUserRow } from './machineRows'
 import type { DisplayFile, TodoItem, ToolEvent, UiMessage } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { citeEntryOf, citeHoverKey, citeIndexOf, type CiteIndex } from '../../../../../tangu-agent/src/contracts/citeSources'
+import { isInflightTool } from '../../tangu/inflightTool'
+import { isInterruptedRunError } from './continueTurn'
 
 /** 一条「用过的来源」:agent 实际读到/搜到/取到的东西。用户给的附件不算(§7.4 两者不能混)。 */
 export interface TaskSource {
@@ -85,8 +88,8 @@ const hostOf = (u: string): string => { try { return new URL(u).hostname.replace
 const absolutize = (p: string, cwd?: string): string =>
   !cwd || ABS_RE.test(p) ? p : cwd.replace(/[/\\]+$/, '') + '/' + p
 
-/** 已完成且未失败的调用才算数(§17.3):否则「尝试访问过」会被读成「已采信的资料」。 */
-const counts = (ev: ToolEvent): boolean => !!ev.done && !ev.isError
+/** 已完成且未失败的调用才算数(§17.3):否则「尝试访问过」会被读成「已采信的资料」。断在半截的(结果未知)也不算。 */
+const counts = (ev: ToolEvent): boolean => !!ev.done && !ev.isError && !isInflightTool(ev)
 
 function argsOf(ev: ToolEvent): any {
   try { return ev.arguments ? JSON.parse(ev.arguments) : {} } catch { return null }
@@ -121,8 +124,9 @@ function writesOf(ev: ToolEvent, cwd?: string): string[] {
 
 export interface TaskFacts {
   /** 顶部主状态。等待用户永远压过「正在运行」(§17.10 验收:等待审批时不得显示为 Running)。
-   *  stopped 单列一档:用户中途摁停不是成功完成,不许显示「已完成」。 */
-  state: 'attention' | 'running' | 'error' | 'stopped' | 'done' | 'idle'
+   *  stopped 单列一档:用户中途摁停不是成功完成,不许显示「已完成」。
+   *  interrupted:不是用户按停、是退出 / 更新 / 引擎重启打断的(中断任务续跑方案 D1),不说成「已停止」暗示是用户停的。 */
+  state: 'attention' | 'running' | 'error' | 'stopped' | 'interrupted' | 'done' | 'idle'
   /** 待处理的审批/询问。 */
   attention: { kind: 'approval' | 'inquiry'; text: string }[]
   /** 最新一版任务清单(todo 事件整单替换,故后来者覆盖)。 */
@@ -152,12 +156,14 @@ export function summarizeTask(messages: UiMessage[], running: boolean, cwd?: str
   let startedAt: number | null = null
   let error: string | null = null
   let stopped = false
+  let interrupted = false
 
   for (const m of messages) {
     const cites = m.role === 'assistant' ? citeIndexOf(m) : null
     // 新一轮开始:上一轮摁停留下的「未结束」工具不属于这一轮,必须清掉,
     // 否则新 run 刚起步(还没发工具)时会把上一轮那个残留动作重新显示成「正在做」。
-    if (m.role === 'user') { startedAt = m.timestamp; action = null }
+    // 清单同理只看这一轮:这一轮没写清单,右栏「进度」不挂上一轮那份(插话切段时清单随新段走,见 tanguSlice turn_boundary;续跑 / 回执这类机器行不算新一轮)
+    if (m.role === 'user') { startedAt = m.timestamp; action = null; if (!isMachineUserRow(m.content || '')) todos = [] }
     for (const a of m.approvals || []) if (a.status === 'pending') attention.push({ kind: 'approval', text: a.name })
     for (const q of m.inquiries || []) if (q.status === 'pending') attention.push({ kind: 'inquiry', text: q.question })
     // 判存在而非判长度:`todo_write([])` 是合法的「清空清单」,用 ?.length 会把它当没发生、继续显示旧计划。
@@ -195,6 +201,7 @@ export function summarizeTask(messages: UiMessage[], running: boolean, cwd?: str
     if (m.role === 'assistant') {
       error = m.status === 'error' ? (m.error || '') : null
       stopped = m.status === 'stopped'
+      interrupted = stopped && isInterruptedRunError(m.error)
     }
   }
 
@@ -216,6 +223,7 @@ export function summarizeTask(messages: UiMessage[], running: boolean, cwd?: str
     state: attention.length ? 'attention'
       : running ? 'running'
       : error !== null ? 'error'
+      : interrupted ? 'interrupted'
       : stopped ? 'stopped'
       : messages.length ? 'done' : 'idle',
     attention,

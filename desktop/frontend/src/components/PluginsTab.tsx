@@ -1,6 +1,6 @@
 /**
  * 设置 → 插件管理(Obsidian 风):列出所有插件(内置 + 文件夹)+ 启用开关。
- * 启用且有 settings 的插件,其设置页移到左栏「扩展」组下的一级 nav 项(见 SettingsModal),此处给「设置」直达按钮。
+ * 有 settings 的插件(开着关着都算),设置页在左栏「扩展 › 插件设置」下(见 SettingsModal,方案 P4),此处给「设置」直达按钮。
  * 插件清单与 agents 由 SettingsModal 统一持有并下传(避免双拉,启用态变更即时反映到 nav)。仅本地后端可用。
  */
 import React, { useEffect, useMemo, useState } from 'react'
@@ -13,7 +13,7 @@ import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { TanguDesktopConfig } from '../types'
 import { useI18n } from '../i18n'
 import { PluginLogo } from './PluginLogo'
-import { SettingsSwitch } from './SettingsPrimitives'
+import { ReasonSwitch, reportEnginePluginToggle, type LifecycleReason } from './PluginReasons'
 import { homeTarget } from '../services/engine/targets'
 import { dependentsOf, unmetDependencies } from '@amadeus/plugins/pluginDeps'
 
@@ -62,10 +62,14 @@ export const PluginsTab: React.FC<{
   const runningDependents = (p: PluginInfo): PluginInfo[] =>
     dependentsOf(p.id, nodes).map((n) => byId(n.id)!).filter((x) => x && running(x))
 
-  const toggle = async (p: PluginInfo): Promise<void> => {
+  const toggle = async (p: PluginInfo, reason?: LifecycleReason): Promise<void> => {
     const deps = p.enabled ? runningDependents(p) : []
     if (deps.length && !window.confirm(t('settings.plugins.disableDependents', { name: nm(p), list: deps.map(nm).join(sep) }))) return
-    try { await setPluginEnabled(homeTarget(), p.id, !p.enabled); onReload() } catch { /* ignore */ }
+    try {
+      await setPluginEnabled(homeTarget(), p.id, !p.enabled)
+      reportEnginePluginToggle(p, !p.enabled, reason) // 匿名遥测 plugin_lifecycle(v3 补上引擎插件开关的漏报)
+      onReload()
+    } catch { /* ignore */ }
   }
 
   // 运行期重扫:新装 / 更新 / 移除的插件即时生效(引擎 10-02 起热插拔;破不了模块缓存的更新仍要重启,needsRestart 会说)。
@@ -85,7 +89,7 @@ export const PluginsTab: React.FC<{
 
   // 卸载走统一确认框(components/UninstallDialog):插件文件与设置由引擎挪进回收站(?trash=1;可勾「保留设置」),删完 6 秒内可撤销。
   const [asking, setAsking] = useState<PluginInfo | null>(null)
-  const uninstall = async (p: PluginInfo, opts: { keepSettings: boolean }): Promise<void> => {
+  const uninstall = async (p: PluginInfo, opts: { keepSettings: boolean; reason?: string }): Promise<void> => {
     if (await uninstallEnginePlugin(p.id, nm(p), opts)) onReload()
   }
 
@@ -115,7 +119,7 @@ export const PluginsTab: React.FC<{
           {rescanning ? t('settings.plugins.rescanning') : t('settings.plugins.rescan')}
         </button>
       </div>
-      <div style={{ border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 10px)', padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 16px)', padding: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
         <div style={{ fontSize: 'var(--ui-font-meta, 12px)', fontWeight: 600 }}>{t('settings.plugins.npmInstallTitle')}</div>
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
           <input
@@ -143,37 +147,37 @@ export const PluginsTab: React.FC<{
         : !shown.length
           ? <div className="hint">{t('settings.plugins.empty')}</div>
           : shown.map((p) => (
-        <div key={p.id} data-engine-plugin={p.id} style={{ border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 10px)', padding: 12 }}>
+        <div key={p.id} data-engine-plugin={p.id} style={{ border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-lg, 16px)', padding: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <PluginLogo url={p.iconUrl} />
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <b style={{ fontSize: 'var(--ui-font-body, 13px)' }}>{nm(p)}</b>
-                <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--border)', borderRadius: 4, padding: '0 4px' }}>
+                <span style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                   {p.source === 'folder' ? t('settings.plugins.folder') : t('settings.plugins.builtin')}
                 </span>
                 {p.needsRestart && (
-                  <span title={t('settings.plugins.needsRestartHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 4, padding: '0 4px' }}>
+                  <span title={t('settings.plugins.needsRestartHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.needsRestart')}
                   </span>
                 )}
                 {p.enabled && !running(p) && (p.waitingFor?.length ? (
-                  <span data-plugin-waiting title={p.waitingFor.map((w) => label(w.id)).join(sep)} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 4, padding: '0 4px' }}>
+                  <span data-plugin-waiting title={p.waitingFor.map((w) => label(w.id)).join(sep)} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--warn, #b8860b)', border: 'var(--border-width) solid var(--warn, #b8860b)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.waitingDeps')}
                   </span>
                 ) : p.lastError ? (
-                  <span data-plugin-failed title={p.lastError} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--danger, #c0392b)', border: 'var(--border-width) solid var(--danger, #c0392b)', borderRadius: 4, padding: '0 4px' }}>
+                  <span data-plugin-failed title={p.lastError} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--danger, #c0392b)', border: 'var(--border-width) solid var(--danger, #c0392b)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.loadFailed')}
                   </span>
                 ) : p.settling ? (
-                  <span data-plugin-settling title={t('settings.plugins.settlingHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--border)', borderRadius: 4, padding: '0 4px' }}>
+                  <span data-plugin-settling title={t('settings.plugins.settlingHint')} style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', border: 'var(--border-width) solid var(--border)', borderRadius: 'var(--radius-xs)', padding: '0 4px' }}>
                     {t('settings.plugins.settling')}
                   </span>
                 ) : null)}
               </div>
               <div style={{ fontSize: 'var(--ui-font-caption, 11px)', color: 'var(--text-faint)', marginTop: 2 }}>{ds(p)}</div>
             </div>
-            {p.settings && p.enabled && (
+            {p.settings && (
               <button className="btn ghost sm" onClick={() => onOpenSettings(p.id)}>{t('settings.plugins.openSettings')}</button>
             )}
             {p.source === 'folder' && userIds.has(p.id) && (
@@ -185,7 +189,7 @@ export const PluginsTab: React.FC<{
               const blocked = !p.enabled && missingFor(p).length > 0 // 关着、前置又没齐 → 开不了
               return (
                 <span title={blocked ? t('settings.plugins.needsDepsToEnable', { list: missingFor(p).map(label).join(sep) }) : undefined}>
-                  <SettingsSwitch checked={p.enabled} disabled={blocked} label={nm(p)} onChange={() => void toggle(p)} />
+                  <ReasonSwitch checked={p.enabled} disabled={blocked} label={nm(p)} onChange={(_on, reason) => void toggle(p, reason)} />
                 </span>
               )
             })()}

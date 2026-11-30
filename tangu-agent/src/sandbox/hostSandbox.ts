@@ -1,4 +1,5 @@
 /** Local execution policy. The engine stays trusted; model-driven processes enter an OS sandbox. */
+import { assertHostSpawnAllowed } from '../core/hostSpawn.js';
 import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
 import { existsSync, realpathSync, mkdtempSync, rmSync } from 'node:fs';
 import os from 'node:os';
@@ -9,8 +10,11 @@ import { writableRoots } from '../tools/fsPolicy.js';
 import { toolSubprocessEnv } from './credentialEnv.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { remoteShellProfile, RemoteShellProtectionError } from './remoteShellSeatbelt.js';
-import { BASH_EVAL_ARGS, hostShell, windowsBashEnv } from '../tools/hostShell.js';
+import { BASH_EVAL_ARGS, JOB_READY_VAR, hostShell, windowsBashEnv } from '../tools/hostShell.js';
+import { spawnWindowsJob } from '../utils/windowsProcessJob.js';
 import { runSecretEnv } from './runSecretEnv.js';
+import { amadeusWorkLifecycle } from '../services/amadeusWorkLifecycle.js';
+import { VaultCutoverWriteError } from '../core/amadeusWorkProtocol.js';
 
 /** 起进程时要看的 ctx 字段:工作区 / 宿主沙箱策略,加远程污点(起跑时的 remote 或中途被 steer 染上的,按 runId 现查)。 */
 type HostExecContext = Pick<ToolContext, 'cwd' | 'extraRoots' | 'hostSandbox' | 'remote' | 'runId' | 'writeProtectShell'>;
@@ -73,6 +77,13 @@ function safeEnvironment(scratch: string): NodeJS.ProcessEnv {
 }
 
 /** Exposed for policy tests; values are quoted as data, never concatenated shell source. */
+function readOnlySeatbeltRules(roots: string[]): string[] {
+  return [
+    ...roots.map(root => `(deny file-write* (subpath ${JSON.stringify(root)}))`),
+    ...protectedAncestors(roots).map(ancestor => `(deny file-write-unlink (literal ${JSON.stringify(ancestor)}))`),
+  ];
+}
+
 export function seatbeltPolicy(roots: string[], scratch: string, network: HostSandboxConfig['network'], protectedPaths: string[]): string {
   const quote = (s: string): string => JSON.stringify(s);
   return [
@@ -84,8 +95,7 @@ export function seatbeltPolicy(roots: string[], scratch: string, network: HostSa
     '(allow ipc-posix-sem)',
     ...[...roots, scratch].map((r) => `(allow file-write* (subpath ${quote(r)}))`),
     '(deny file-write* (regex #"/[.](git|agents|codex)(/|$)"))',
-    ...protectedPaths.map((p) => `(deny file-write* (subpath ${quote(p)}))`),
-    ...protectedAncestors(protectedPaths).map((p) => `(deny file-write-unlink (literal ${quote(p)}))`),
+    ...readOnlySeatbeltRules(protectedPaths),
     ...(network === 'allow' ? ['(allow network*)'] : []),
   ].join('\n');
 }
@@ -120,32 +130,40 @@ export function shellWriteProtectApplies(ctx: HostExecContext | undefined, platf
 }
 /** 写保护包装。sandbox-exec 缺失 / 名单渲染失败 → 抛 RemoteShellProtectionError,**绝不**退回不包的命令。
  *  sandbox_apply 在子进程里失败(引擎自己跑在别的沙箱里)时 sandbox-exec 不 exec 目标命令、以 71 退出 —— 同样不会裸跑。 */
-function remoteSeatbeltCommand(cwd: string, argv: string[], local: boolean): PreparedHostCommand {
+function remoteSeatbeltCommand(cwd: string, argv: string[], local: boolean, readOnly: string[]): PreparedHostCommand {
   const backend = hostSandboxBackend('darwin');
   if (!backend.available || !backend.executable) throw new RemoteShellProtectionError(backend.reason || 'sandbox-exec is unavailable', local);
-  const profile = remoteShellProfile(local);
+  const profile = [remoteShellProfile(local), ...readOnlySeatbeltRules(readOnly)].join('\n');
   // 环境与本机 run 相同(toolSubprocessEnv:只剥引擎凭据),不换成沙箱开时的白名单 —— 这一层只管写。
   return { file: backend.executable, args: ['-p', profile, '--', ...argv], options: { cwd, env: toolSubprocessEnv(), detached: true }, cleanup() {} };
 }
 /** Prepare a process launch. Restricted modes never fall back to an unrestricted command. */
-export function prepareHostCommand(ctx: HostExecContext, argv: string[]): PreparedHostCommand {
+export function prepareHostCommand(ctx: HostExecContext, argv: string[], cutoverRoots = amadeusWorkLifecycle()?.commandRoots(ctx.runId) ?? []): PreparedHostCommand {
   if (!argv.length || argv.some((a) => typeof a !== 'string' || a.includes('\0'))) throw new Error('Invalid command argv');
   const config = normalizeHostSandbox(ctx.hostSandbox);
   const cwd = path.resolve(ctx.cwd || process.cwd());
-  if (config.mode === 'off' && shellWriteProtectApplies(ctx)) return remoteSeatbeltCommand(cwd, argv, !effectiveRemote(ctx));
+  const readOnly = [...new Set(cutoverRoots.flatMap(root => [path.resolve(root), canonicalFuturePath(root)]))];
+  const cutoverBackend = readOnly.length ? hostSandboxBackend() : undefined;
+  if (cutoverBackend && (!cutoverBackend.available || !cutoverBackend.executable)) throw new VaultCutoverWriteError();
+  if (config.mode === 'off' && shellWriteProtectApplies(ctx)) return remoteSeatbeltCommand(cwd, argv, !effectiveRemote(ctx), readOnly);
+  if (config.mode === 'off' && cutoverBackend?.executable && process.platform === 'darwin') {
+    const args = ['-p', ['(version 1)', '(allow default)', ...readOnlySeatbeltRules(readOnly)].join('\n'), '--', ...argv];
+    return { file: cutoverBackend.executable, args, options: { cwd, env: toolSubprocessEnv(), detached: true }, cleanup() {} };
+  }
   // 沙箱关:照旧继承环境,但剥掉引擎凭据(C2 —— verifyCommand / runGit / 沙箱辅助进程都走这里);沙箱开:safeEnvironment 本就只留白名单。
-  if (config.mode === 'off') return { file: argv[0], args: argv.slice(1), options: { cwd, env: toolSubprocessEnv(), detached: process.platform !== 'win32', windowsHide: true }, cleanup() {} };
+  if (config.mode === 'off' && !readOnly.length) return { file: argv[0], args: argv.slice(1), options: { cwd, env: toolSubprocessEnv(), detached: process.platform !== 'win32', windowsHide: true }, cleanup() {} };
   const backend = hostSandboxBackend();
   if (!backend.available || !backend.executable) throw new Error(`Host sandbox unavailable: ${backend.reason}`);
   const resolvedCwd = canonical(cwd);
-  const roots = localWritableRoots(ctx);
+  const roots = localWritableRoots(config.mode === 'off' ? { ...ctx, hostSandbox: { mode: 'workspace-write', network: 'allow' } } : ctx);
   const scratch = canonical(mkdtempSync(path.join(os.tmpdir(), 'tangu-sandbox-')));
   const cleanup = (): void => { try { rmSync(scratch, { recursive: true, force: true }); } catch { /* retry by OS temp cleanup */ } };
   try {
-    const protectedPaths = protectedHostPaths();
+    const protectedPaths = config.mode === 'off' ? [] : protectedHostPaths();
     const args = process.platform === 'darwin'
-      ? ['-p', seatbeltPolicy(roots, scratch, config.network, protectedPaths), '--', ...argv]
-      : bubblewrapArgs(roots, scratch, resolvedCwd, config.network, protectedPaths, argv);
+      ? ['-p', seatbeltPolicy(roots, scratch, config.network, [...protectedPaths, ...readOnly]), '--', ...argv]
+      : bubblewrapArgs(roots.filter(root => !readOnly.some(dir => inside(root, dir) || inside(dir, root))),
+        scratch, resolvedCwd, config.mode === 'off' ? 'allow' : config.network, protectedPaths, argv);
     return { file: backend.executable, args, options: { cwd: resolvedCwd, env: safeEnvironment(scratch), detached: true }, cleanup };
   } catch (e) { cleanup(); throw e; }
 }
@@ -169,14 +187,27 @@ function bubblewrapArgs(roots: string[], scratch: string, cwd: string, network: 
   return args;
 }
 export function spawnHostCommand(ctx: HostExecContext, argv: string[], options: SpawnOptions = {}, extraEnv: Record<string, string> = {}): ChildProcess {
-  const command = prepareHostCommand(ctx, argv);
+  assertHostSpawnAllowed('host command'); // 多账号模式一律拒(core/hostSpawn.ts)
+  const roots = amadeusWorkLifecycle()?.commandRoots(ctx.runId) ?? [];
+  const command = prepareHostCommand(ctx, argv, roots);
   if (Object.keys(extraEnv).length) command.options = { ...command.options, env: { ...(command.options.env || {}), ...extraEnv } };
   try {
     const child = spawn(command.file, command.args, { ...options, ...command.options });
+    trackHostCommand(child, roots);
     child.once('close', command.cleanup);
     child.once('error', command.cleanup);
     return child;
   } catch (e) { command.cleanup(); throw e; }
+}
+
+const cutoverCommands = new WeakSet<ChildProcess>();
+export const isCutoverCommand = (child: ChildProcess): boolean => cutoverCommands.has(child);
+
+function trackHostCommand(child: ChildProcess, roots: string[]): ChildProcess {
+  if (roots.length) cutoverCommands.add(child);
+  const done = amadeusWorkLifecycle()?.trackCommand(roots);
+  if (done) child.once('close', done);
+  return child;
 }
 
 /** Preserve Node's platform-specific shell quoting in compatibility mode.
@@ -184,18 +215,23 @@ export function spawnHostCommand(ctx: HostExecContext, argv: string[], options: 
  *  Windows 不 detached + windowsHide,两个必须成对:detached 是 DETACHED_PROCESS,cmd.exe 没有控制台,它起的 python.exe
  *  等控制台程序就各自弹一个可见窗口,而单加 windowsHide(CREATE_NO_WINDOW)与它同用时被系统忽略。win32 的终止本来就不靠进程组。 */
 export function spawnHostShell(ctx: HostExecContext, command: string, opts: { runSecrets?: boolean } = {}): ChildProcess {
+  assertHostSpawnAllowed('host shell');
   // 本 run 的秘密变量(runSecretEnv.ts):只给本机 run 的 run_bash(调用方显式要)—— run_background 不给:
   // 后台进程活得比 run 久、输出走 read_process_output 不经打码。远程污点(含 steer 染色)一律不给。
   const secrets = opts.runSecrets && !effectiveRemote(ctx) ? runSecretEnv(ctx) : {};
-  if (!hostSandboxEnabled(ctx) && !shellWriteProtectApplies(ctx)) {
+  if (!hostSandboxEnabled(ctx) && !shellWriteProtectApplies(ctx) && !amadeusWorkLifecycle()?.commandRoots(ctx.runId).length) {
     const shell = hostShell();
-    if (shell.kind === 'bash' && shell.bin) {
+    const bash = shell.bin;
+    if (shell.kind === 'bash' && bash) {
       // Windows + Git for Windows bash(hostShell.ts):argv 是固定字面量,命令走环境变量;bash 不在了就报错,绝不回落 cmd
       //(审批按 bash 规则判过的命令到 cmd 里会先在工作目录找程序)。不 detached 的理由同下面那条注释。
-      if (!existsSync(shell.bin)) throw new Error(`bash not found at ${shell.bin}; the command was not run. Restart the app to pick the shell again.`);
-      return spawn(shell.bin, BASH_EVAL_ARGS, { cwd: ctx.cwd || process.cwd(), windowsHide: true, env: windowsBashEnv({ ...toolSubprocessEnv(), ...secrets }, shell, command) });
+      if (!existsSync(bash)) throw new Error(`bash not found at ${bash}; the command was not run. Restart the app to pick the shell again.`);
+      const env = windowsBashEnv({ ...toolSubprocessEnv(), ...secrets }, shell, command);
+      return trackHostCommand(spawnWindowsJob(ready => spawn(bash, BASH_EVAL_ARGS, {
+        cwd: ctx.cwd || process.cwd(), windowsHide: true, env: { ...env, [JOB_READY_VAR]: ready },
+      })), []);
     }
-    return spawn(command, { cwd: ctx.cwd || process.cwd(), shell: true, detached: process.platform !== 'win32', windowsHide: true, env: { ...toolSubprocessEnv(), ...secrets } });
+    return trackHostCommand(spawn(command, { cwd: ctx.cwd || process.cwd(), shell: true, detached: process.platform !== 'win32', windowsHide: true, env: { ...toolSubprocessEnv(), ...secrets } }), []);
   }
   return spawnHostCommand(ctx, ['/bin/sh', '-c', command], {}, secrets);
 }

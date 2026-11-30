@@ -48,6 +48,7 @@ const D = 'deny-remote'
 export const CLASSIFICATION = {
   // ── 应用级 ──
   'GET /health': [A, 'unauthenticated liveness probe'],
+  'POST /agent/amadeus/cutover/:action': [D, 'seals or unseals desktop online working copies during vault cutover for the local host only (the route itself returns 403 for remote origins)'],
 
   // ── runs.ts:远程会话的主干 ──
   'POST /agent/runs': [A, 'start a run (field / approval-mode clamping is engine-side, P0 ④)'],
@@ -71,6 +72,8 @@ export const CLASSIFICATION = {
   'GET /agent/remote/activity': [D, 'in-flight run registry for the host main process (tray / keep-awake)'],
   'GET /agent/remote/activity/events': [D, 'in-flight run registry feed for the host main process'],
   'GET /agent/remote/restart-status': [D, 'host-only exit checklist (running tasks / background processes) before restarting to update'],
+  'POST /agent/remote/restart-hold': [D, 'host-only: idle check + hold of new runs right before an unattended update stops the engine'],
+  'POST /agent/remote/restart-hold/release': [D, 'host-only: release the restart hold when the unattended update did not go ahead'],
   'POST /agent/remote/estop': [D, 'emergency stop is a host-only action (design §6.5)'],
   'POST /agent/remote/unlock': [D, 'unlocking remote access needs local system auth on the host (design §6.1, D13)'],
 
@@ -145,6 +148,7 @@ export const CLASSIFICATION = {
   'POST /agent/sessions/:id/processes/:pid/kill': [A, 'user stops a background process (only stops; base tier like runs/:id/abort)'],
   'POST /agent/sessions/:id/team-members/:slug': [A, 'open a team member child session (taint propagates, C5)'],
   'POST /agent/sessions/:id/children': [A, 'task card starts a visible child session; remote taint is copied onto its first run and stored marker (C5)'],
+  'POST /agent/sessions/:id/children/:childId/retry': [A, 'retry a failed child session from the parent row; the remote origin is passed through like a parent message (C5)'],
   'GET /agent/sessions/:id/detail': [A, 'session detail'],
   'PATCH /agent/sessions/:id': [A, 'rename / archive / model / project of a session (a remote project_path never widens /unit/host* reads: only locally confirmed project roots count)'],
   'DELETE /agent/sessions/:id': [D, 'irreversible hard delete of a local session (runs, messages, code checkpoints); remote uses archive (PATCH archived)'],
@@ -153,6 +157,8 @@ export const CLASSIFICATION = {
   'GET /agent/sessions/:id/config': [A, 'read session config'],
   'PATCH /agent/sessions/:id/config': [A, 'session config patch (field subset + approval ceiling enforced engine-side, P0 ④ / C3)'],
   'PUT /agent/sessions/:id/config': [D, 'whole-config replace; remote uses PATCH'],
+  'GET /agent/sessions/:id/card-marks': [A, 'handled-card records of a session (task / creation cards); the phone hides cards already handled elsewhere'],
+  'POST /agent/sessions/:id/card-marks': [A, 'record a task / creation card as handled (per-key add-only merge); same scope as answering the card in the chat'],
   'GET /agent/sessions/:id/usage': [A, 'session usage'],
   'GET /agent/sessions/:id/status': [A, 'live run status (context / tokens / steps)'],
   'GET /agent/sessions/:id/timeline': [A, 'session timeline'],
@@ -204,6 +210,8 @@ export const CLASSIFICATION = {
   'POST /agent/sync': [D, 'memory sync (design appendix C)'],
   'GET /agent/sync/status': [A, 'memory sync status'],
   'PUT /agent/sync/content-owner': [D, 'local folder-sync ownership; remote devices cannot change upload consent'],
+  'GET /agent/sync/content-owner': [D, 'local folder-sync ownership read-back (human / agents bits); local host only'],
+  'POST /agent/sync/content-touched': [D, 'local content-sync change notice (mirrors legacy human/); local host only'],
   'GET /agent/sync/default': [A, 'account-level agent sync switch (read)'],
   'PUT /agent/sync/default': [D, 'account-level agent sync switch: only this computer decides what it uploads'],
   'GET /agent/agents/:slug/memory/dream': [A, 'read memory maintenance state'],
@@ -236,6 +244,8 @@ export const CLASSIFICATION = {
   'PATCH /agent/agents/:slug': [D, 'update Agent (design appendix C)'],
   'DELETE /agent/agents/:slug': [D, 'delete Agent'],
   'GET /agent/agents/:slug/uninstall-preview': [D, 'uninstall preview (only feeds a local delete)'],
+  'GET /agent/agents/:slug/builtin-update': [D, 'built-in instructions changed while the user edited them (shows both texts; remote callers get no instructions)'],
+  'POST /agent/agents/:slug/builtin-update': [D, 'keep the edited instructions or switch to the new built-in default (local config page only)'],
   'POST /agent/agents/:slug/rename': [D, 'rename Agent'],
   'POST /agent/agents/:slug/avatar': [D, 'update Agent avatar'],
   'GET /agent/agents/:slug/avatar': [A, 'Agent avatar'],
@@ -393,6 +403,8 @@ export const CLASSIFICATION = {
   'GET /agent/special/muse/library': [A, 'Muse library'],
   'GET /agent/special/muse/starters': [A, 'Muse chat starters shown under the new-chat composer (read-only)'],
   'PATCH /agent/special/muse/starters/:id': [D, 'marks a starter used / dismissed and appends [feedback] to Muse LOG (memory write into an autonomous Agent)'],
+  'GET /agent/special/muse/automation-suggestions': [D, 'Muse task suggestions on the Automation home page: absolute file paths, activity-derived reasons and full draft prompts stay on this computer'],
+  'PATCH /agent/special/muse/automation-suggestions/:id': [D, 'marks a suggestion used / dismissed and appends [feedback] to Muse LOG (memory write into an autonomous Agent)'],
   'GET /agent/special/muse/library/file': [A, 'Muse library file (read-only, realpath-bounded to the Library)'],
 
   // ── hooks.ts / wechat.ts / channels.ts —— 整组本机 ──
@@ -777,7 +789,7 @@ function main(argv) {
   const next = renderTs(rows)
   let current = ''
   try { current = readFileSync(OUT, 'utf8') } catch { /* 首次生成 */ }
-  const stale = current !== next
+  const stale = current.replace(/\r\n/g, '\n') !== next
   if (check) {
     const report = { ok: !stale && !orphans.length && !unclassified.length, stale, unclassified, orphans, routes: rows.length }
     if (asJson) console.log(JSON.stringify(report))

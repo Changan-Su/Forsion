@@ -6,11 +6,13 @@
  *   iOS 手感缓动;容器恒挂载(才有退场动画),内容首开后常驻(保树状态)。
  * - 左抽屉底部常驻:Space 切换条(原全局底栏移入)+ 账号卡 + 设置钮(读 ribbon 注册表,引擎不 import feature)。
  * - 「⋯」菜单:桌面 ribbon 底部功能的手机落点;账号/设置两项已迁去左抽屉底部,此处滤掉。
+ *   手机(宿主画底部导航栏 × 竖屏,见 phoneNow)上它只装这一页自己的事:全局项各有去处(moreSheet.ts 的 MoreSeats),
+ *   这一页没有自己的事就不画这颗钮;也不开新标签页、不画前进后退那一行(系统返回走同一份页内历史)。
  * - 系统返回(Android):MobileRoot 派发可取消的 `forsion:mobile-back`,本壳先接管 tab sheet/「⋯」的关闭。
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
-import { Suspense, createElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { PanelLeft, PanelRight, X, MoreHorizontal, Plus, Zap, SlidersHorizontal } from 'lucide-react'
 import { useSpaceStore, setActiveSpace, getActiveSpace, redirectOpenFromOnePage, landOnMainPage } from './spaceRegistry'
@@ -19,20 +21,21 @@ import { switchSpace } from './spaceTransition'
 import { SpaceFloatLayer } from './SpaceFloatLayer'
 import { useDotted, useRibbonStore } from './ribbonRegistry'
 import { useCommandStore } from './commandRegistry'
-import { accountMenuItems, moreCommandGroups, moreCommandOn, moreCommandTitle, moreItems, moreRowLabel, presentedCommand } from './moreSheet'
+import { accountMenuItems, allSheetItems, moreCommandGroups, moreCommandOn, moreCommandTitle, moreItems, moreRowLabel, phonePageItems, presentedCommand, type MoreCommandGroup, type MoreSeats } from './moreSheet'
+import { PHONE_CHATS_SPACE, closePhonePage, openPhonePage, phoneDockCells, phonePageOfCell, phonePagesInstalled, subscribePhonePagesInstalled, usePhonePage, usePhonePagesRenderer, type PhoneDockNotices } from './phoneDock'
 import { getView } from './viewRegistry'
 import { label, identitySig, type RibbonItem, type SpaceIcon } from './types'
 import { bindNativeSheetMark, nativeSheetPresenter, presentNativeChecklist, presentNativeMenu, type NativeMenuItem } from './nativeSheet'
 import type { SheetMenuItem } from './nativeSheetMenu'
-import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
-import { DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
+import { setNativeChromeShell, useNativeChromeInstalled, useNativeChromeSpaces, nativeChromeDrawsSpaces, nativeChromeExtras, subscribeNativeChromeExtras, type NativeChromePageAction, type NativeChromeShellLabels, type NativeChromeSpace } from './nativeChrome'
+import { DOCK_CELLS, DOCK_PICKS, dockSpaceIds, setDockPicks, subscribeDockPicks } from './spaceDock'
 import { SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
 import { useWorkspace, restoreSingleColumnLayout, presentDrawerExtension, setAfterLayoutHook, setBeforeMainOpenHook } from './singleColumnStore'
 import { listFirstNow } from './listFirst'
-import { installListTrips } from './listTrips'
+import { installListTrips, returnTripOrigin, endReturnTrip } from './listTrips'
 import { onePageLanding } from './pinnedViews'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
 import './singleColumn.css'
@@ -123,6 +126,11 @@ export function LeafHost({ extendable = true }: { extendable?: boolean } = {}) {
   const activeId = useWorkspace((s) => s.activeMainId)
   const activeType = useWorkspace((s) => s.mainLeaves.find((r) => r.id === s.activeMainId)?.type)
   const activeParams = useWorkspace((s) => s.mainLeaves.find((r) => r.id === s.activeMainId)?.params)
+  // 手机上不画前进后退那一行:系统返回 / 胶囊上的返回键走的是同一份页内历史(mobile 的 planBack → useNav)。
+  // 平板横屏、抽屉形态照旧(那里返回键先收左栏,够不着页内历史)。
+  const drawsSpaces = useNativeChromeSpaces()
+  const wideMode = useWorkspace((s) => s.wideMode)
+  const navRow = !(drawsSpaces && !wideMode)
   if (!activeId || !activeType) return null
   const active = useWorkspace.getState().getActiveLeaf()
   const def = active ? getView(active.type) : null
@@ -133,8 +141,9 @@ export function LeafHost({ extendable = true }: { extendable?: boolean } = {}) {
   return (
     // data-view:主区视图默认给浮动胶囊顶栏让出一条 --mb-top 的空位(见 singleColumn.css);
     // 自己想让内容从胶囊底下滚过去的视图(如 amadeus-editor)按 type 单独退订。
-    <div className="mb-view" data-view={active.type} key={`${spaceId}:${active.id}:${active.type}`}>
-      <ViewNavigationFallback leafId={active.id} />
+    // data-navrow:顶上有前进后退那一行(手机上没有)—— 给它让位的样式认这个属性(base.css 的主页 / 对话两条)。
+    <div className="mb-view" data-view={active.type} data-navrow={navRow ? '' : undefined} key={`${spaceId}:${active.id}:${active.type}`}>
+      {navRow && <ViewNavigationFallback leafId={active.id} />}
       <ViewErrorBoundary type={active.type}>
         <Suspense fallback={<Skeleton variant={skeletonVariantOf(active.type)} />}>
           <LateMount>
@@ -228,7 +237,11 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
     return () => window.clearTimeout(timer)
   }, [parked, page, reader])
   const leaves = side === 'left' ? useWorkspace.getState().leftLeaves : useWorkspace.getState().rightLeaves
-  const active = useWorkspace.getState().getActiveSideLeaf(side)
+  // 列表层只画头一个左栏视图的 Space(SpaceDefinition.soleList):不看激活的是哪一个,也不留切换下拉。头一个按 Space
+  // 声明的类型认(桶里的先后是打开的先后,别处存下的布局未必还是声明的顺序),认不出就取桶里第一个。只换画谁,不动 store。
+  const sole = !!page && side === 'left' && !!getActiveSpace()?.soleList
+  const lead = sole ? leaves.find((r) => r.type === getActiveSpace()?.sidebarDefaults.left[0]?.type) ?? leaves[0] : undefined
+  const active = lead ? useWorkspace.getState().leafById(lead.id) : useWorkspace.getState().getActiveSideLeaf(side)
   const def = active ? getView(active.type) : null
   const close = () => useWorkspace.getState().toggleSidebar(side)
   // 「这个抽屉有没有东西可给」:侧栏视图,或(仅左)底部常驻区。见 footAliveOf 上方的注释。
@@ -244,9 +257,9 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
   }, [docking])
   const inner = !alive ? null : (
     <>
-      {/* page = 两级导航的列表层(见 listFirstNow):标题已在原生顶栏上,这里只在该侧有多个视图时留下切换下拉;
-          也没有「关闭」—— 这一层是 Space 的首页,往下走靠点条目。 */}
-      {!(page && leaves.length <= 1) && <div className="mb-drawer-bar">
+      {/* page = 两级导航的列表层(见 listFirstNow):标题已在原生顶栏上,这里只在该侧有多个视图时留下切换下拉
+          (只画头一个的 Space 不留,见上面的 sole);也没有「关闭」—— 这一层是 Space 的首页,往下走靠点条目。 */}
+      {!(page && (sole || leaves.length <= 1)) && <div className="mb-drawer-bar">
         {/* 该侧多个视图 → 下拉切换(原生 select,真机走系统选择器);单个则显示标题。 */}
         {leaves.length > 1 ? (
           <select
@@ -471,7 +484,8 @@ export function useDrawerDrag(
         if (ws.rightVisible && dx > 0) { d.side = 'right'; d.opening = false }
         else if (ws.leftVisible && !env.wide && dx < 0 && !listFirstNow()) { d.side = 'left'; d.opening = false }
         else if (ws.leftVisible || ws.rightVisible) { d = null; return }
-        else if (dx > 0 && env.hasLeft && !env.wide) { d.side = 'left'; d.opening = true }
+        // 从主页「继续」点进来的这一页:返回是回主页,不是这个 Space 的列表 —— 不跟手拖出列表(系统返回手势照旧,见 listTrips)。
+        else if (dx > 0 && env.hasLeft && !env.wide && !returnTripOrigin()) { d.side = 'left'; d.opening = true }
         else if (dx < 0 && env.hasRight) { d.side = 'right'; d.opening = true }
         else { d = null; return }
         if (!arm(d)) { d = null; return } // 面板还没挂上(该侧没有内容)→ 不拖
@@ -587,9 +601,16 @@ function switchSpaceKeepDrawer(id: string): void {
   }, { axis: 'x' })
 }
 
-/** 原生底部导航栏的数据:与抽屉里 Web Space 条同一份列表、同一条「当前项」判据(活动 id 不在表里时落第一格)。 */
-function nativeSpaceList(): NativeChromeSpace[] {
+/** 原生底部导航栏的数据:与抽屉里 Web Space 条同一份列表、同一条「当前项」判据(活动 id 不在表里时落第一格)。
+ *  手机有「应用」「我」两页时是固定的五格(phoneDock.ts);`notices` = 那两页里亮着红点的入口。 */
+function nativeSpaceList(tr: Tr, notices: PhoneDockNotices = {}): NativeChromeSpace[] {
   const { spaces, activeSpaceId } = useSpaceStore.getState()
+  if (phoneDockOn()) {
+    return phoneDockCells(
+      spaces.map((sp) => ({ id: sp.id, label: label(sp.name), iconRev: iconRev(sp.icon) })), activeSpaceId, usePhonePage.getState().page,
+      { chats: tr('lcl.mobile.dock.chats'), apps: tr('lcl.mobile.dock.apps'), me: tr('lcl.mobile.dock.me') }, notices,
+    )
+  }
   const known = spaces.some((x) => x.id === activeSpaceId)
   const inDock = dockSpaceIds(spaces.map((x) => x.id))
   return spaces.map((sp, i) => ({
@@ -636,10 +657,76 @@ function enterSpace(id: string): void {
   // 手机的 Space 横排在底栏:横着推(10-16 起先不播,直接换;见 switchSpace)。同一个也经过 switchSpace(作废还在等下一帧的上一次切换)
   switchSpace(id, id === useSpaceStore.getState().activeSpaceId ? () => { landOnOnePage(); landOnMainPage() } : undefined, { axis: 'x' })
 }
+/** Dock 上点了一格:「应用」「我」开那一页;Space 先收掉开着的那一页再进。 */
+function tapDockCell(id: string): void {
+  const page = phonePageOfCell(id)
+  if (page) { if (phoneDockOn()) openPhonePage(page); return }
+  closePhonePage()
+  enterSpace(id)
+}
+/** 从主页「继续」点进来的这一页返回:回到主页,不经这个 Space 的列表(listTrips.ts 的 return trip)。没有这一趟 = false。 */
+export function returnFromTrip(): boolean {
+  const origin = returnTripOrigin()
+  if (!origin) return false
+  endReturnTrip()
+  enterSpace(origin)
+  return true
+}
+/** Dock 上长按一个 Space:它的对象菜单(手机底栏那一处);「应用」「我」两格不是 Space,没有。 */
+function spaceLongMenu(id: string): void {
+  if (!phonePageOfCell(id)) openObjectMenu({ refs: [{ type: 'space', id }], place: { kind: 'phone-tabbar' }, x: window.innerWidth / 2, y: window.innerHeight * 0.6 })
+}
+/** 「应用」「我」那一页挂上时把焦点交给它(外接键盘 / 读屏从这一页开始;下面那层此时 inert),不滚动。 */
+const focusPhonePage = (el: HTMLDivElement | null): void => { el?.focus({ preventScroll: true }) }
 // 人在一页式 Space 里开别的 Space 的视图:先带到那个 Space 去(见 spaceRegistry.redirectOpenFromOnePage)。
 setBeforeMainOpenHook(redirectOpenFromOnePage)
-/** 这个 Space 里有没有「新建标签页」:一页式 Space 没有(「⋯」、标签页面板两处的那一行都看它)。 */
-const tabsAllowed = (): boolean => !getActiveSpace()?.onePage
+// 换了 Space、主区换了一页:盖在上面的「应用」「我」收起(从那两页点进去的东西得露出来)。
+useSpaceStore.subscribe((s, p) => { if (s.activeSpaceId !== p.activeSpaceId) closePhonePage() })
+useWorkspace.subscribe((s, p) => { if (s.activeMainId !== p.activeMainId) closePhonePage() })
+/** 手机:宿主画底部导航栏 × 竖屏单列。平板横屏(并排左栏)、抽屉形态的网页 / 手机框都不算。 */
+const phoneNow = (): boolean => nativeChromeDrawsSpaces() && !useWorkspace.getState().wideMode
+/** 手机上 Dock 是固定五格(主页 · 对话 · 笔记 · 应用 · 我,phoneDock.ts):平台装了「应用」「我」两页才是。 */
+const phoneDockOn = (): boolean => phoneNow() && phonePagesInstalled()
+/** 「应用」「我」那一页此刻盖在壳上(横过来时不画,不算)。系统返回(mobile 的 planBack)据此先收它。 */
+export const phonePageShown = (): boolean => phoneDockOn() && !!usePhonePage.getState().page
+/** 「⋯」里的全局项此刻各归哪里(moreSheet.ts 的 MoreSeats)。Dock 有没有「全部」那一格 = Space 比它的格数多(同 spaceDock / Kotlin 的 dock)。 */
+const seatsOf = (phone: boolean, spaceCount: number): MoreSeats => ({ phone, allCell: spaceCount > DOCK_CELLS, pages: phone && phonePagesInstalled() })
+const seatsNow = (): MoreSeats => seatsOf(phoneNow(), useSpaceStore.getState().spaces.length)
+/** 这个 Space 里有没有「新建标签页」:一页式 Space 没有;手机上哪儿都没有(一页一件事,已有的多个标签照旧能切、能关,
+ *  只是不再给新开的入口)。「⋯」、标签页面板两处的那一行都看它。 */
+const tabsAllowed = (): boolean => !getActiveSpace()?.onePage && !phoneNow()
+/** 「⋯」此刻装的东西,原生半屏、网页版、「画不画这颗钮」三处同一份。
+ *  page = 屏上那个视图自己声明的(useNativeChromeExtras 的 more),只有手机认;ribbon = 没别处可去的 ribbon 项;
+ *  groups = 命令组(手机上只留这一页自己的,见 moreCommandGroups)。 */
+interface MoreModel { page: NativeChromePageAction[]; ribbon: RibbonItem[]; groups: MoreCommandGroup[] }
+function moreModel(): MoreModel {
+  const seats = seatsNow()
+  const ws = useWorkspace.getState()
+  const where = listFirstNow() && ws.leftVisible ? 'list' : 'main'
+  return {
+    page: seats.phone ? nativeChromeExtras(where)?.more ?? [] : [],
+    ribbon: moreItems(useRibbonStore.getState().items, nativeChromeDrawsSpaces(), seats),
+    groups: moreCommandGroups(useCommandStore.getState().commands, seats.phone),
+  }
+}
+/** 手机上这一页有没有「⋯」:没有自己的事、也没有无处可去的项,就不画(别的形态恒画)。 */
+const moreShown = (): boolean => {
+  if (!phoneNow()) return true
+  const m = moreModel()
+  return m.page.length > 0 || m.ribbon.length > 0 || m.groups.length > 0
+}
+/** 页面自己的菜单项按 section 分节(同号相邻,号小在前;没写的算 0)。 */
+function pageSections(page: readonly NativeChromePageAction[]): NativeChromePageAction[][] {
+  const by = new Map<number, NativeChromePageAction[]>()
+  for (const a of page) { const k = a.section ?? 0; by.set(k, [...(by.get(k) ?? []), a]) }
+  return [...by.entries()].sort((a, b) => a[0] - b[0]).map(([, rows]) => rows)
+}
+const PAGE_ROW = 'page:'
+/** 页面菜单项的图标(网页版那张 sheet 用):元素 / 文字原样,组件按 20px 画。 */
+const pageIcon = (icon: NativeChromePageAction['icon']): ReactNode =>
+  icon == null || typeof icon !== 'function' && (typeof icon !== 'object' || isValidElement(icon) || Array.isArray(icon))
+    ? (icon as ReactNode)
+    : createElement(icon as React.ComponentType<{ size?: number }>, { size: 20 })
 setAfterLayoutHook(landOnEntry)
 // 两级导航里一趟的页内历史:从列表点进去的那一页是起点,返回 = 回列表(见 listTrips.ts)。
 installListTrips()
@@ -717,7 +804,7 @@ function DrawerFoot() {
  *  判据与「⋯」同一份(moreSheet.ts 的 accountMenuItems / moreItems):一项要么在这里、要么在「⋯」,不会两头都没有。
  *  feature 层的账号卡取用(引擎不 import feature);行 id = ribbon id,原生测试锚点 `nativeSheet.item.<id>` 不变。 */
 export function accountMenuRows(): SheetMenuItem[] {
-  return accountMenuItems(useRibbonStore.getState().items, nativeChromeDrawsSpaces()).map((it) => ({
+  return accountMenuItems(useRibbonStore.getState().items, nativeChromeDrawsSpaces(), phoneNow(), phonePagesInstalled()).map((it) => ({
     id: it.id,
     label: it.tooltip ? moreRowLabel(label(it.tooltip)) : it.id,
     ...(it.icon ? { icon: createElement(it.icon, { size: 14 }) } : {}),
@@ -783,19 +870,34 @@ async function presentAllSpaces(tr: Tr): Promise<void> {
   const tile = (sp: (typeof spaces)[number]): NativeMenuItem => ({
     id: `space:${sp.id}`, label: label(sp.name), icon: spaceTileIcon(sp), ...(sp.id === activeSpaceId ? { checked: true } : {}),
   })
+  // 手机:原来「⋯」里的入口(商店、成就、反馈、首方的 Ribbon 入口…)在这里各出现一次,排在 Space 后面一组。
+  // 亮着红点的那格带上红点的意思(detail):原生格子在图标角上画一个点、读屏时念出来;网页那张写成名字下面的一行。
+  const launchers = allSheetItems(useRibbonStore.getState().items, seatsNow())
   const out = await presentNativeMenu({
-    title: tr('lcl.mobile.allSpacesTitle'),
+    title: tr(launchers.length ? 'lcl.mobile.allSpaces' : 'lcl.mobile.allSpacesTitle'),
     sections: [
       { title: tr('lcl.mobile.dock.inDock'), grid: true, items: spaces.filter((x) => inDock.has(x.id)).map(tile) },
       { title: tr('lcl.mobile.dock.others'), grid: true, items: spaces.filter((x) => !inDock.has(x.id)).map(tile) },
+      { title: tr('lcl.mobile.more'), grid: true, items: launchers.map((it): NativeMenuItem => ({
+        id: `${LAUNCHER}${it.id}`, label: it.tooltip ? moreRowLabel(label(it.tooltip)) : it.id, icon: it.icon,
+        ...(it.dot?.get() && it.dot.label ? { detail: it.dot.label() } : {}),
+      })) },
       { items: [{ id: 'dock:edit', label: tr('lcl.mobile.dock.edit'), icon: SlidersHorizontal }] },
     ].filter((s) => s.items.length),
   })
   const id = out.handled ? out.value?.id : undefined
   if (!id) return
   if (id === 'dock:edit') { void presentDockPicks(tr); return }
+  // 只跑呈现时的那一项:半屏开着期间同 id 被换成别的项(插件重载)→ 不执行(同 presentedCommand 的道理)。
+  if (id.startsWith(LAUNCHER)) {
+    const shown = launchers.find((it) => it.id === id.slice(LAUNCHER.length))
+    if (shown && useRibbonStore.getState().items.includes(shown)) shown.onClick?.()
+    return
+  }
   enterSpace(id.slice('space:'.length))
 }
+/** 「全部」半屏里从「⋯」挪来的入口那一组的行 id 前缀(与 `space:` / `dock:` 分开)。 */
+const LAUNCHER = 'go:'
 /** 选哪几个 Space 固定在 Dock:原生勾选清单,勾的时候半屏不动,关上时(完成 / 下滑 / 返回都算)一起生效。
  *  (10-14 之前是每勾一下按新状态重弹一次,半屏落下再升起 = 用户说的「选一个闪一下」。) */
 async function presentDockPicks(tr: Tr): Promise<void> {
@@ -814,13 +916,19 @@ async function presentDockPicks(tr: Tr): Promise<void> {
 }
 
 async function presentNativeMore(tr: Tr): Promise<boolean> {
-  const items = moreItems(useRibbonStore.getState().items, nativeChromeDrawsSpaces())
-  const groups = moreCommandGroups(useCommandStore.getState().commands)
+  const { page, ribbon: items, groups } = moreModel()
   if (items.some((i) => i.component)) return false
   const out = await presentNativeMenu({
-    title: tr('lcl.mobile.more'),
+    // 这一页有自己的事 → 半屏的标题就是这一页(这条对话的名字);否则照旧叫「更多」。
+    title: (page.length ? useWorkspace.getState().mainTabs.find((t) => t.active)?.title : '') || tr('lcl.mobile.more'),
     sections: [
-      // 「新建标签页」:原生顶栏在只有一个标签页时不画计数钮(它本是这个动作的入口),所以这里常驻一行。一页式 Space(主页)没有。
+      ...pageSections(page).map((rows) => ({
+        items: rows.map((a): NativeMenuItem => ({
+          id: `${PAGE_ROW}${a.id}`, label: a.label, ...(a.icon !== undefined ? { icon: a.icon } : {}), ...(a.detail ? { detail: a.detail } : {}),
+          ...(a.on ? { checked: true } : {}), ...(a.danger ? { danger: true } : {}),
+        })),
+      })),
+      // 「新建标签页」:原生顶栏在只有一个标签页时不画计数钮(它本是这个动作的入口),所以这里常驻一行。一页式 Space(主页)和手机没有。
       ...(tabsAllowed() ? [{ items: [{ id: NEW_TAB, label: tr('lcl.tab.new'), icon: Plus }] }] : []),
       // 原生半屏画不了红点:亮着的那行把红点的意思写成副标题(老版本 App 也认 detail,不用等出包)
       ...(items.length ? [{ items: items.map((it) => ({ id: it.id, label: it.tooltip ? moreRowLabel(label(it.tooltip)) : it.id, icon: it.icon, ...(it.dot?.get() && it.dot.label ? { detail: it.dot.label() } : {}) })) }] : []),
@@ -834,6 +942,13 @@ async function presentNativeMore(tr: Tr): Promise<boolean> {
   const id = out.value?.id
   if (!id) return true
   if (id === NEW_TAB) { newMainTab(); return true }
+  // 页面自己的项:只跑呈现时的那一行(半屏开着期间人不会换页;视图重渲换了一份同 id 的行,呈现的这份仍是它当时的处理器)。
+  // 找不到就往下走:没处去的 ribbon 项也在这张半屏里,它的 id 是注册方起的,可能恰好以同样的前缀开头。
+  const row = id.startsWith(PAGE_ROW) ? page.find((a) => a.id === id.slice(PAGE_ROW.length)) : undefined
+  if (row) {
+    try { row.run() } catch (e) { console.error('[lcl] page action failed:', row.id, e) }
+    return true
+  }
   if (id.startsWith('cmd:')) {
     // 只执行呈现时的那条命令:半屏开着期间同 id 被重注册成别的处理器(插件重载)→ 不执行(见 presentedCommand)。
     const cmdId = id.slice('cmd:'.length)
@@ -850,15 +965,27 @@ async function presentNativeMore(tr: Tr): Promise<boolean> {
  *  原生宿主画底栏时它们跟着头像走(见 moreSheet.ts 的 moreItems)。 */
 function MoreSheet({ onClose }: { onClose: () => void }) {
   const all = useRibbonStore((s) => s.items)
-  const items = moreItems(all, nativeChromeDrawsSpaces()) // 宿主形态在这张 sheet 开着时不会变,取一次即可
+  const seats = seatsNow() // 宿主形态与宽窄在这张 sheet 开着时不会变,取一次即可
+  const items = moreItems(all, nativeChromeDrawsSpaces(), seats)
   const dotted = useDotted(all)
-  const groups = moreCommandGroups(useCommandStore((s) => s.commands))
+  const groups = moreCommandGroups(useCommandStore((s) => s.commands), seats.phone)
+  const page = moreModel().page // 手机:这一页自己的项排最前(原生半屏呈现不了才落到这张)
   const nativeChrome = useNativeChromeInstalled()
   const { t: tr } = useEngineI18n()
   return (
     <div className="mb-sheet-scrim" onClick={onClose}>
       <div className="mb-sheet" onClick={(e) => e.stopPropagation()} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
         <div className="mb-sheet-grip" />
+        {pageSections(page).map((rows, i) => (
+          <div key={`page-${i}`} className="mb-sheet-group" data-more-page="">
+            {rows.map((a) => (
+              <button key={a.id} className={`mb-sheet-row${a.danger ? ' danger' : ''}`} data-page-action={a.id} aria-pressed={a.on === undefined ? undefined : a.on} onClick={() => { onClose(); a.run() }}>
+                {pageIcon(a.icon)}
+                <span>{a.label}</span>
+              </button>
+            ))}
+          </div>
+        ))}
         {/* 原生顶栏只有一个标签页时不画计数钮(它本是「新建标签页」的入口)。原生「⋯」呈现不了(有带 component 的项 /
             宿主失败)才落到这张 Web 版,所以这里同样要有这一行;Web 顶栏自己的计数钮常在,不重复给。 */}
         {nativeChrome && tabsAllowed() && (
@@ -980,9 +1107,9 @@ function useWideAspect(enabled: boolean): boolean {
   return enabled && wide
 }
 
-/** React: the shell's wide layout (docked left column; on Android the Space rail), the same line the shell itself follows —
- *  for a chrome host drawn in the page (the browser's, mobile/src/browserChrome.tsx), which has no window of its own to judge. */
-export function useWideLayout(): boolean { return useWideAspect(true) }
+/** React: the shell's wide layout (docked left column; on Android the Space rail). Shared views can opt out of
+ *  watching layout changes when they are outside this shell. */
+export function useWideLayout(enabled = true): boolean { return useWideAspect(enabled) }
 
 export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildDefault?: () => void }> = ({ buildDefault }) => {
   useEffect(() => {
@@ -1015,12 +1142,22 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   // 原生顶栏(Android)的「⋯」同一份判据:随 shell 状态推 moreDot,label 给读屏(NativeChromeBar 画点;老 App 不认这个字段,靠半屏里那行的副标题)
   const ribbonItems = useRibbonStore((s) => s.items)
   const dotted = useDotted(ribbonItems)
-  const moreDotItem = moreItems(ribbonItems, nativeSpaces).find((i) => dotted.has(i.id))
+  const wide = useWideAspect(true)
+  // 手机上全局项不在「⋯」里了(见 moreSheet.ts 的 MoreSeats):挪去「全部」半屏的那些亮了红点,点挂在 Dock「全部」那一格上(allDot)。
+  const seats = seatsOf(nativeSpaces && !wide, useSpaceStore((s) => s.spaces.length))
+  const dotLabel = (it: RibbonItem | undefined): string | null => (it ? String(it.dot?.label?.() ?? '').slice(0, 120) : null) // Kotlin 拒收超过 128 的 label
+  const moreDotItem = moreItems(ribbonItems, nativeSpaces, seats).find((i) => dotted.has(i.id))
   const moreDot = !!moreDotItem
-  const moreDotLabel = moreDotItem ? String(moreDotItem.dot?.label?.() ?? '').slice(0, 120) : null // Kotlin 拒收超过 128 的 label
+  const moreDotLabel = dotLabel(moreDotItem)
+  const allDotLabel = dotLabel(allSheetItems(ribbonItems, seats).find((i) => dotted.has(i.id)))
+  // 手机五格 Dock:「应用」「我」两页里有亮着红点的入口 → 点挂在那一格上(收件箱这类 Space 的点由宿主按 Space 合上去)。
+  const pageItems = phonePageItems(ribbonItems, seats)
+  const appsNotice = dotLabel(pageItems.apps.find((i) => dotted.has(i.id)))
+  const meNotice = dotLabel([...pageItems.me.settings, ...pageItems.me.launchers].find((i) => dotted.has(i.id)))
+  const phonePage = usePhonePage((s) => s.page)
+  const renderPhonePage = usePhonePagesRenderer()
   const activeSpaceId = useSpaceStore((s) => s.activeSpaceId) // 仪器锚点(data-space):原生底栏接管后 DOM 里没有 .mb-tab.on 可查
 
-  const wide = useWideAspect(true)
   const chromeOff = useChromeAutoHide(mainRef, true)
   // 两级导航:判据全在 listFirstNow()(非 React 的调用方也用它);这里只补一条它读而本组件没订阅的输入。
   useWorkspace((s) => s.wideMode)
@@ -1035,6 +1172,8 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     void presentNativeTabs(trRef.current).then((ok) => { if (!ok) setTabsOpen(true) })
   }
   const openMore = (): void => {
+    // 这一页没有东西可列(状态里是 more:false):新宿主不画这颗钮;不认这个字段的旧宿主照旧画着,点了不开一张空半屏。
+    if (!moreShown()) return
     if (!nativeSheetPresenter()) { setMoreOpen(true); return }
     void presentNativeMore(trRef.current).then((ok) => { if (!ok) setMoreOpen(true) })
   }
@@ -1057,44 +1196,65 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
       const drawsSpaces = nativeChromeDrawsSpaces()
       // 两级导航(见 listFirstNow):列表层 = 这个 Space 的首页(标题是 Space 名,没有左钮 / 右栏钮);
       // 进了主区,左钮是「返回列表」,标题才是当前标签页。
+      const dock5 = phoneDockOn()
+      const notices: PhoneDockNotices = { apps: appsNotice, me: meNotice }
+      // 手机五格 Dock 的「应用」「我」:一级页,标题是这一页的名字,只有 Dock,没有左钮、右栏钮、「⋯」和搜索。
+      const page = dock5 ? usePhonePage.getState().page : null
+      if (page) {
+        setNativeChromeShell({
+          title: trRef.current(`lcl.mobile.dock.${page}`), left: false, right: false, tabCount: 1, labels, more: false,
+          spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces'),
+        }, {
+          spacesAll: () => openPhonePage('apps'), space: tapDockCell,
+          spaceLong: spaceLongMenu,
+        })
+        return
+      }
       const listFirst = listFirstNow()
       const atList = listFirst && ws.leftVisible
       const toList = listFirst && !atList
       const extras = nativeChromeExtras(atList ? 'list' : 'main')
       setNativeChromeShell({
-        title: atList ? label(getActiveSpace()?.name ?? '') : ws.mainTabs.find((t) => t.active)?.title ?? '',
+        // 手机五格 Dock 上 Tangu 那格叫「对话」:它的列表层标题也跟着叫「对话」。
+        title: atList ? (dock5 && getActiveSpace()?.id === PHONE_CHATS_SPACE ? trRef.current('lcl.mobile.dock.chats') : label(getActiveSpace()?.name ?? '')) : ws.mainTabs.find((t) => t.active)?.title ?? '',
         left: listFirst ? toList : ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0 || (!drawsSpaces && footAliveNow()),
         ...(toList ? { leftBack: true } : {}),
         right: !atList && (ws.rightLeaves.length > 0 || ws.sidebarDefaults.right.length > 0),
         tabCount: ws.mainTabs.length || 1,
         labels: toList ? { ...labels, left: back } : labels,
         // 底栏只在每个 Space 的第一层:列表层,或没有列表层的 Space(主页 / 日历…)的主区。
-        ...(drawsSpaces && !toList ? { spaces: nativeSpaceList(), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
+        ...(drawsSpaces && !toList ? { spaces: nativeSpaceList(trRef.current, notices), allLabel: trRef.current('lcl.mobile.allSpaces') } : {}),
         // 当前这一层的视图给顶栏加的东西(搜索钮、标题的第二段、左胶囊的宽度上限),见 useNativeChromeExtras。
         ...(extras?.search ? { search: extras.search.label } : {}),
         ...(extras?.title ? { titleSub: extras.title.sub, ...(extras.title.run ? { titleTap: true } : {}) } : {}),
         ...(moreDotLabel !== null ? { moreDot: { label: moreDotLabel } } : {}),
+        // 手机:这一页没有自己的事就没有「⋯」;「全部」半屏里有亮着红点的入口,点挂在 Dock「全部」那一格上(只在画 Dock 的那一层)。
+        ...(moreShown() ? {} : { more: false as const }),
+        ...(drawsSpaces && !toList && allDotLabel !== null ? { allDot: { label: allDotLabel } } : {}),
         ...(sideInset ? { leftInset: sideInset } : {}),
         ...(extras?.capLeftMax ? { capLeftMax: extras.capLeftMax } : {}),
       }, {
-        left: () => useWorkspace.getState().toggleSidebar('left'),
+        // 从主页「继续」点进来的那一页:返回回主页(returnFromTrip);别的照旧回这个 Space 的列表。
+        left: () => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') },
         right: () => useWorkspace.getState().toggleSidebar('right'),
         tabs: () => chromeActions.current.tabs(),
         more: () => chromeActions.current.more(),
         search: () => extras?.search?.run(),
         title: () => extras?.title?.run?.(),
-        spacesAll: () => { void presentAllSpaces(trRef.current) },
-        // 点当前那格不换 Space,只落回它的固定主视图(见 enterSpace);换 Space 后的落点由 afterLayout 钩子负责。
-        space: enterSpace,
-        // 原生底栏的长按:同一份 Space 对象菜单(原生 sheet 不看坐标;万一回落到网页菜单,放在屏幕中下方)
-        spaceLong: (id) => { openObjectMenu({ refs: [{ type: 'space', id }], place: { kind: 'phone-tabbar' }, x: window.innerWidth / 2, y: window.innerHeight * 0.6 }) },
+        // 手机五格 Dock 没有「全部」格;万一收到(老宿主),开「应用」页。
+        spacesAll: () => { if (phoneDockOn()) openPhonePage('apps'); else void presentAllSpaces(trRef.current) },
+        // 点当前那格不换 Space,只落回它的固定主视图(见 enterSpace);换 Space 后的落点由 afterLayout 钩子负责。「应用」「我」开那一页。
+        space: tapDockCell,
+        // 原生底栏的长按:同一份 Space 对象菜单(原生 sheet 不看坐标;万一回落到网页菜单,放在屏幕中下方)。「应用」「我」不是 Space,没有。
+        spaceLong: spaceLongMenu,
       })
     }
     push()
-    const offs = [useWorkspace.subscribe(push), useSpaceStore.subscribe(push), useRibbonStore.subscribe(push), subscribeNativeChromeExtras(push), subscribeDockPicks(push), subscribeSideInset(push)]
+    // 命令表:手机上「⋯」画不画要看这一页有没有自己的命令组(插件启停、看法换了都会变)
+    const offs = [useWorkspace.subscribe(push), useSpaceStore.subscribe(push), useRibbonStore.subscribe(push), useCommandStore.subscribe(push), subscribeNativeChromeExtras(push), subscribeDockPicks(push), subscribeSideInset(push), usePhonePage.subscribe(push), subscribePhonePagesInstalled(push)]
     // 只退订,不清状态:换语言重跑本 effect 时若先清成 null,原生栏会先收起再弹出(WebView 高度跳两下)。
     return () => { offs.forEach((off) => off()) }
-  }, [nativeChrome, chromeLabelsKey, moreDotLabel]) // moreDotLabel:点亮 / 熄灭 / 换语言都重推一次
+  }, [nativeChrome, chromeLabelsKey, moreDotLabel, allDotLabel, appsNotice, meNotice]) // 红点的 label:点亮 / 熄灭 / 换语言都重推一次
   useEffect(() => () => setNativeChromeShell(null), [])
 
   // Android 系统返回:MobileRoot 派发可取消的 forsion:mobile-back,壳先接管最上层的两个 sheet。
@@ -1143,6 +1303,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   }, [])
   // 两级导航的列表层整屏盖住 main,没有「被推开的 main」可罩 —— 遮罩只跟右抽屉。
   const pushed = !wide && ((leftVisible && !listFirst) || rightVisible)
+  const showPhonePage = !!phonePage && !!renderPhonePage && nativeSpaces && !wide
 
   {/* 按钮收成左右两组胶囊(Obsidian 式)。顺序不许动:mobile e2e(note-open)靠
       `.mb-topbar .mb-icon-btn` 的第一个拿左抽屉钮 —— 胶囊只是中间多包了一层 div,后代选择器照命中。 */}
@@ -1182,11 +1343,13 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     // data-native-sheet="open":原生半屏(Compose 画在 WebView 上面,DOM 里看不到)正盖着页面,收起即去掉(shellRef →
     //   nativeSheet.ts bindNativeSheetMark)。和 data-nav 同一类宿主页面属性:判「用户正看着」的代码(插件自己的已读 / 不弹)
     //   遇到它一律算盖着。不是插件 API,也别往它下面挂样式。
-    <div ref={shellRef} className="mb-shell" data-chrome={chromeOff ? 'off' : undefined} data-native-chrome={nativeChrome ? '' : undefined} data-space={activeSpaceId} data-nav={listFirst ? (leftVisible ? 'list' : 'detail') : undefined} data-list-first={listFirst ? '' : undefined} data-wide={wide ? '' : undefined} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+    // data-phone-page:手机五格 Dock 的「应用」「我」那一页正盖在壳上(仪器认它;样式只藏浮层,见 singleColumn.css 末尾)。
+    <div ref={shellRef} className="mb-shell" data-chrome={chromeOff ? 'off' : undefined} data-native-chrome={nativeChrome ? '' : undefined} data-space={activeSpaceId} data-nav={listFirst ? (leftVisible ? 'list' : 'detail') : undefined} data-list-first={listFirst ? '' : undefined} data-wide={wide ? '' : undefined} data-phone-page={showPhonePage ? phonePage : undefined} style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
       {/* push 连贯式:左右抽屉都是 .mb-body 内的绝对定位面板,开侧把 main **原尺寸**推向另一边
           (translate 同一宽度,main 不缩放);dim 层盖在被推开的 main 上,点击/反向横滑收回。
           宽屏:左栏 docked 并排(sidecol),右栏滑入但不推 main。 */}
-      <div ref={bodyRef} className={`mb-body${!wide && leftVisible ? ' push-left' : ''}${!wide && rightVisible ? ' push-right' : ''}`}>
+      {/* 「应用」「我」盖着时下面这层既不给读屏、也不给外接键盘(inert),焦点交给那一页 */}
+      <div ref={bodyRef} className={`mb-body${!wide && leftVisible ? ' push-left' : ''}${!wide && rightVisible ? ' push-right' : ''}`} aria-hidden={showPhonePage || undefined} inert={showPhonePage || undefined}>
         <Drawer side="left" docked={wide} showFoot page={listFirst} />
         <main ref={mainRef} className="mb-main">
           {/* ⚠️ 胶囊顶栏必须住在 .mb-main 里,不能挂在 .mb-shell 上:
@@ -1201,6 +1364,8 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
         <SpaceFloatLayer />
       </div>
 
+      {/* 「应用」「我」:盖在壳的第一层上的一整页,页面由平台画(phoneDock.ts 的 installPhonePages);Dock 和顶栏胶囊照旧在。 */}
+      {showPhonePage && renderPhonePage && phonePage && <div ref={focusPhonePage} className="mb-phonepage" data-phone-page={phonePage} tabIndex={-1}>{renderPhonePage(phonePage)}</div>}
       {tabsOpen && <TabSheet onClose={() => setTabsOpen(false)} />}
       {moreOpen && <MoreSheet onClose={() => setMoreOpen(false)} />}
     </div>

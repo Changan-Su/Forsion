@@ -46,6 +46,12 @@ export interface ToolContext {
   collectImage?: (img: { url: string; name?: string }) => void;
   displayFile?: (item: { name: string; mime?: string; path?: string; dataUrl?: string }) => void;
   /** 本次 run 的 id(一条用户消息引起的那一整轮)。拿来做「每轮只做一次」;缺省时按 sessionId 兜底。 */
+  /** Host-issued scope for this user turn. An incoming steer invalidates the previous scope. */
+  userTurnId?: string;
+  /** Revoked immediately on incoming user input, including during a running tool call. */
+  userTurnSignal?: AbortSignal;
+  /** Set on this call only after its mandatory interactive approval in the same turn. */
+  userConfirmedCall?: boolean;
   runId?: string;
   /** Agent Desk 演出闸(同 desk_present 工具):把文件或已注册的视图(插件视图写 `plugin:<插件 id>:<视图 id>`)
    *  摆到聊天右侧的 Agent Desk。不落库、不回灌上下文;每个 run 有次数上限;用户关掉 Desk 后到下一条用户消息前不再弹。
@@ -96,12 +102,15 @@ export interface ToolCapabilities {
   parallel?: boolean;
   concurrencyKey?: string;
   defaultTimeoutMs?: number;
-  /** 声明本工具的审批档:'command' = 与 run_bash 同档(readonly/auto-edit 下需用户批准)。
+  /** 声明本工具的审批档:'edit' = 与 write_file 同档(只在「询问我批准」下需用户批准,
+   *  「替我批准」与完全通行直接做)。给只改插件自己那份数据、参数里不带路径的写工具用;旧引擎不认得,当缺省(不问)处理,
+   *  先判 ctx.toolCapabilities?.approvalEdit,不认就声明 'command'。
+   *  'command' = 与 run_bash 同档(readonly/auto-edit 下需用户批准)。
    *  缺省=只读语义,不触发审批。核心据此把插件工具并入审批,无需硬编码工具名。
    *  'always' = 每次都问用户本人:任何档位(含完全通行)、任何执行形态都弹审批,不进「总允许」,
    *  用户写的 allow 规则与 PermissionRequest hook 的 allow 也不放行;自动化 / Muse / 远程会话里直接拒。
    *  给花掉用户资产、对外发出内容这类「每次都该本人点头」的动作用;读写要拆成两个工具名。 */
-  approval?: 'command' | 'always';
+  approval?: 'edit' | 'command' | 'always';
   /** 正向声明:允许作为自动化 tool_call 动作(不经 LLM、参数在规则里冻结、full-auto 直执行)。
    *  缺省 false——不声明就不进桌面自动化构建器的动作目录。只给参数可完整预填、
    *  无会话交互依赖、副作用可控的工具声明。 */
@@ -210,6 +219,8 @@ export interface ScopedPluginRouter {
 
 /** 运行时句柄(按引用传入,核心同一模块实例)。只列稳定公开成员。 */
 export interface TanguSdk {
+  /** Apply the engine browser navigation policy to an explicit HTTP(S) destination. */
+  validateBrowserUrl?(raw: string): Promise<string>;
   automation: {
     list(): Promise<Array<{id:string;desc:string;enabled:boolean;nextRunAt:string|null;[key:string]:any}>>;
     save(key:string,input:{description:string;type:'at'|'every'|'daily_at';datetime?:string;interval?:string;time?:string;tool:string;args:Record<string,unknown>;enabled:boolean}):Promise<{id:string;[key:string]:any}>;
@@ -498,9 +509,19 @@ export interface TanguPluginContext {
   registerChannel?(spec: PluginChannelSpec): void;
   /** 本引擎的通道管线认哪些字段;老引擎没有这个键。 */
   channelCapabilities?: { multiPeer: true; agentPin: true; sendApproval: true };
+  /** 本引擎的工具声明认哪些档;老引擎没有这个键。approvalEdit = 认 capabilities.approval:'edit',
+   *  老引擎把 'edit' 当缺省(从不问),要守住「询问我批准」就 `ctx.toolCapabilities?.approvalEdit ? 'edit' : 'command'`。 */
+  toolCapabilities?: { approvalEdit: true };
   sdk: TanguSdk;
   log(msg: string): void;
-  paths: { pluginDir: string; dataDir: string };
+  /**
+   * `dataDir`: `<TANGU_HOME>/plugin-data/<this engine plugin's id>/`, host-owned, never inside the vault.
+   * `bundleDataDir` (2026-11-26+, only for an engine plugin shipped inside a Forsion plugin bundle): the bundle's
+   * plugin data folder `<TANGU_HOME>/plugin-data/<bundle plugin id>/` — the same folder the desktop half sees as
+   * `ctx.storage` (bundle plugin id = the `market-<uuid>` folder for store installs, the bundle manifest id otherwise).
+   * Use it to share files between the two halves. Equal to `dataDir` when the ids match.
+   */
+  paths: { pluginDir: string; dataDir: string; bundleDataDir?: string };
   /**
    * 以用户的 Forsion 账号请求云端。**只有官方签名捆绑包里的插件有**,第三方插件恒为 undefined。
    * 路径白名单:`GET /api/market/mine`、`POST /api/market/mine/<id>/update`(可带 `?dryRun=1`);其余 → `{ status: 403, error: 'path_not_allowed' }`。

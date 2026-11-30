@@ -9,7 +9,7 @@ import { Image as CoverImageIcon, Smile as PageSmileIcon } from 'lucide-react'
 // 外部回灌:等打字静默 → 重读 → fm 侧直接换状态,正文侧走**同实例最小差异事务**;回灌期间冻结保存。
 // 本编辑器刻意不写 pageStore(陈旧快照经 reconcilePage 回写会复活旧内容,数据安全优先);
 // 只读它的标题聚焦请求(新建流)与 pages(wiki 补全),写侧仅 refreshPages(纯刷新)。
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type CSSProperties, type ReactElement, type ReactNode } from 'react'
 import { MilkdownProvider, useInstance } from '@milkdown/react'
 import { editorViewCtx, parserCtx, serializerCtx } from '@milkdown/kit/core'
 import { NodeSelection, TextSelection, type Selection, type Transaction } from '@milkdown/kit/prose/state'
@@ -18,7 +18,7 @@ import { Fragment } from '@milkdown/kit/prose/model'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { undo as pmUndo, redo as pmRedo, closeHistory } from '@milkdown/kit/prose/history'
-import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageSquarePlus, Code2, Info, Link2, FileInput, Check, ChevronRight } from 'lucide-react'
+import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageCircle, Code2, Info, Link2, FileInput, Check, ChevronRight, LayoutPanelTop } from 'lucide-react'
 import { isCoarsePointer } from '../../touch'
 import { joinRel, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { amadeus } from '../api'
@@ -29,7 +29,7 @@ import { awaitTypingQuiet, installTypingGuard, isComposing } from '../store/typi
 import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDraftPlugin, type TypingDraftPacer } from './typingDraft'
 import {
   DbLinkPicker, MilkdownInner, normalizeSerializedMd, serializeUnified, stampedFileName,
-  PREFIX_TRIGGERS, SLASH_SENTINELS, slashTurnFailed, getFocusedBlockApply, setFocusedBlockApply, type SlashItem, type SlashOps,
+  PREFIX_TRIGGERS, SLASH_SENTINELS, blockColorFromScaffold, slashTurnFailed, getFocusedBlockApply, setFocusedBlockApply, type SlashItem, type SlashOps,
   copySelectedImage, selectedImage,
 } from '../blocks/markdown/MarkdownBlock'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
@@ -68,7 +68,7 @@ import { AmadeusPropertiesPanel, PropsDraftFlushContext } from '../../amadeusPro
 import { NoteCover, CoverPicker, IconPicker, randomEmoji, UNTITLED_RE } from '../chrome/pageChrome'
 import { OverlayPortal } from '../lib/overlayPortal'
 import { OverlayAt } from '../lib/clampMenu'
-import { applyTrigger, codeBlockTurnInto, liftOutOfWrappers, type Trigger } from '../blocks/markdown/blockTriggers'
+import { applyTrigger, codeBlockTurnInto, liftOutOfWrappers, slashRange, type Trigger } from '../blocks/markdown/blockTriggers'
 import { blockKindOf, turnBlocksInto, turnCalloutInto, turnIntoCallout, turnRangeIntoCode, type BlockKind } from './blockTurn'
 import { columnRowOf, columnSplitApplies } from '../blocks/markdown/menuContext'
 import { NotePicker, blockLinkOf, canMove, copyLink, moveBlocksTo } from './blockLinks'
@@ -78,11 +78,13 @@ import { hardBreakRemark } from '../blocks/markdown/softBreak'
 import { adoptOrigins } from '../blocks/markdown/verbatim'
 import { createBlockLayer } from './blockLayer'
 import { askDeleteRemovedAssets, refTextOf } from './assetDelete'
-import { columnPlugins, createColumnsFold, parseLayoutJson, deriveLayoutJson, removeEmptyColumnTr, splitToColumn, unsplitRow } from './columns'
+import { columnPlugins, createColumnsFold, parseLayoutJson, deriveLayoutJson, removeEmptyColumnTr, splitToColumn, unsplitRow, isSectionRow } from './columns'
+import { createSectionToolbar, insertSection, wrapInSection, rowToSection, removeSection, canWrapInSection } from './sections'
+import { SectionToolbar } from './SectionToolbar'
 import { canvasPlugins, createCanvasFold, createSelectionClamp, createHistoryTimeline, createCardActiveDeco, createCardDepthDeco, parseCanvasJson, deriveCanvasJson, withElements, withTree, withMain, CARD_W, MAIN_W, type CanvasMain, type UndoTimeline } from './canvas'
 import { CanvasStage, unwrapCard, blockToCard } from './canvasStage'
 import { rawTree, setParent, childrenOf } from './canvasEdit'
-import { createEmbedLayer } from './embedLayer'
+import { caretBelowEmbed, createEmbedLayer } from './embedLayer'
 import { documentAgentFence, newDocAgentSpec, serializeDocAgentSpec } from '../blocks/documentAgent/format'
 import { instructionsOf, pageInstructionContext } from './pageInstructions'
 import { reconcileTr, type ReconcileChange } from './reconcileDiff'
@@ -96,27 +98,35 @@ import { beginPending, createPendingInsert, endPending, insertAtPending, insertI
 import { aiContextOf, aiTargetOf, applyAiResult, clearAiTarget, createInlineAi, setAiTarget, translateTargetOf, type AiApply } from './inlineAi'
 import { aiSpaceTriggerEnabled } from '../lib/aiSpaceTrigger'
 import type { TanguInlineAction } from '../plugins/tanguSeam'
-import type { ToolbarAiItem } from '../blocks/markdown/InlineToolbar'
+import type { ToolbarAiItem, ToolbarBarModel } from '../blocks/markdown/InlineToolbar'
 import { agentEditing, claimAgentWrite, subscribeAgentWrites } from '../../stores/agentWriteLedger'
 import { askTanguQuote } from './askTangu'
 import { replyAnchorPos } from './replyInsert'
 import type { ReplyAnchor } from './lifecycle'
 import { readTangu } from '../plugins/tanguSeam'
 import { usePluginStore } from '../plugins/pluginStore'
-import { listSelectionActions, runSelectionAction, selectionActionKey } from '../../selectionActions'
+import { listSelectionActions, rememberSelectionLanguage, runSelectionAction, selectionActionKey, selectionActionPrefs, selectionActionTitle } from '../../selectionActions'
+import { bindSelectionRun, unbindSelectionRun } from '../plugins/selectionRun'
+import { buildSelectionBarModel, cardOptionsOf, cardServiceOf, speakKeyOf, useSelectionBarLive } from '../../components/selectionBar/barModel'
+import { TtsSetupCard } from '../../components/selectionBar/TtsSetupCard'
 import { resolveIcon } from '../components/icons'
 import { headingFoldPlugins } from './headingFold'
+import { anchorMarksPlugin } from './anchorMarks'
 import { listFoldPlugins } from './listFold'
 import { LinkHoverCard } from './linkCard'
-import { TableMenuSection, isTableSelected, tableCellAtPoint } from './tableMenu'
+import { TableAxisMenu, TableMenuSection, isTableSelected, tableCellAtPoint } from './tableMenu'
 import { ColumnWidthMenu } from './ColumnWidthMenu'
 import { BlockColorMenu } from './BlockColorMenu'
+import { blockColorTr, calloutTokenEditable, colorTargetAtCursor, dispatchBlockColor, setCalloutMeta } from './blockColorCommands'
+import { isCalloutQuote } from '../blocks/markdown/blockColor'
+import { isCalloutIcon } from '../../../../shared/amadeus/calloutToken'
 import { ListNumberingMenu } from './ListNumberingMenu'
 import { hrefKind, normalizeHref, noteLinkTarget } from '../blocks/markdown/linkHref'
 import { ReadingSurface, type ReadingModeControl } from './ReadingSurface'
 import { captureReadingPosition, prepareReadingSnapshot, readingCounterpart, readingSnapshot, restoreReadingPosition, type ReadingPosition } from './readingSnapshot'
 import type { NoteReadingSnapshot } from '../plugins/noteRenderers'
 import { registerReadingToggle } from './readingCommands'
+import { createCenterLine } from './centerLine'
 import { fromDisk, toDisk, type Eol } from './eol'
 import { splitFm, composeFm, patchFm, setForeignFm, foreignFmObject, foreignFmText, setAmadeusStructure, layoutLineOf, canvasLineOf, fixStructKeys } from './fm'
 import { readDocumentScroll, readNoteSurfaceMode, remapNoteViewMemory, writeDocumentScroll, writeNoteSurfaceMode } from './viewMemory'
@@ -127,6 +137,7 @@ import { pmFindProvider } from './findReplace'
 import { claimMoveHandoff, hasMoveHandoff, registerMoveHandoff, type MoveHandoff, type MoveSnapshot } from './moveHandoff'
 
 registerMessages({
+  'selbar.speakFailedNote': { zh: '朗读没有完成：{e}', en: 'Read aloud did not finish: {e}' },
   'unipage.toast.insertPointLost': { zh: '文件已创建，但原插入位置已失效（笔记已切换）', en: 'The file was created, but the original insertion point is gone (the note was switched).' },
   'unipage.plugin.notString': { zh: 'run() 必须返回字符串，实际是 {type}', en: 'run() must return a string, but returned {type}' },
   'unipage.plugin.tooLong': { zh: 'run() 返回内容过长', en: 'run() returned too much content' },
@@ -165,6 +176,8 @@ registerMessages({
   'unipage.menu.callout': { zh: '标注', en: 'Callout' },
   'unipage.menu.code': { zh: '代码块', en: 'Code block' },
   'unipage.menu.card': { zh: '卡片', en: 'Card' },
+  'unipage.menu.section': { zh: '版块', en: 'Section' },
+  'unipage.toast.sectionTopLevelOnly': { zh: '版块只能建在正文顶层，栏里、列表里和卡片里都不行', en: 'Sections can only be added at the top level — not inside a column, list or card.' },
   'unipage.menu.toNewColumn': { zh: '移到新列', en: 'Move to new column' },
   'unipage.menu.unsplit': { zh: '取消分栏', en: 'Unsplit columns' },
   'unipage.menu.aria': { zh: '块操作', en: 'Block actions' },
@@ -441,7 +454,8 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
   /** 选区工具栏「问 Tangu」(G3-04);缺 = 宿主没有侧栏对话,不出按钮。 */
   onAskTangu?: (view: EditorView) => void
   /** 选区工具栏「AI ▾」(G3-07);缺 = 宿主做不了正文 AI。 */
-  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void }
+  aiMenu?: { items: ToolbarAiItem[]; translate?: boolean; more?: (from: number, to: number) => ToolbarAiItem[]; onPick: (id: string, view: EditorView) => void
+    bar?: (from: number, to: number, close: () => void) => ToolbarBarModel }
   /** `/ai`(G3-07):消费掉 '/ai' 之后在光标处开 AI 面板。 */
   onAiPrompt?: (view: EditorView) => void
 }): ReactElement {
@@ -889,6 +903,26 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
       typeAt()
       return
     }
+    // 整块颜色(Notion 对齐 A1):光标所在的块上色;标注 / 表格 / 代码里没有目标 → 一句提示。
+    // 删 `/查询` 与上色同一个事务、一个撤销步;只删查询本身,不连带前面原有的空格(行中上色,Codex 评审 #1)。
+    const color = blockColorFromScaffold(item.scaffold)
+    if (color) {
+      getInstance()?.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        const target = colorTargetAtCursor(view.state)
+        const { $from, empty } = view.state.selection
+        // 行尾的 `字 /红色`:连空格一起删(同别的命令);后面还有字:留着空格,不让前后两个词粘在一起
+        const r = empty ? slashRange($from, { keepSpace: $from.parentOffset < $from.parent.content.size }) : null
+        const base = closeHistory(view.state.tr)
+        if (r) base.delete(r.from, r.to)
+        // 标注只有底色(元数据位,A5):在标注标题行打 /红色(字色)= 做不成,同样给一句提示
+        const calloutFg = !!target && isCalloutQuote(target.node) && !('bg' in color)
+        if (!target || calloutFg) slashTurnFailed(item.label)
+        dispatchBlockColor(view, (target && !calloutFg && blockColorTr(view.state, [target], color, base)) || base)
+        view.focus()
+      })
+      return
+    }
     ops.consume() // 返回值是「整篇是否空」,统一实例用不着:空块判定在 insertMd 里按当前顶层块算
     if (item.scaffold === S.event) {
       typeAt()
@@ -970,6 +1004,18 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
           return
         }
         splitToColumn(view, $from.before(1), $from.after(1), $from.node(1))
+        view.focus()
+      })
+      return
+    }
+    if (item.scaffold === S.section) {
+      getInstance()?.action((ctx) => {
+        const view = ctx.get(editorViewCtx)
+        // 版块只在顶层(与「分栏」同规);'/query' 已被 consume 删掉,不说一句就是「字没了、也没建」
+        if (!insertSection(view)) {
+          window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('unipage.toast.sectionTopLevelOnly') } }))
+          return
+        }
         view.focus()
       })
       return
@@ -1056,7 +1102,9 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
     }
     // 整块型(代码/表格/分隔线/公式/[[/按钮):scaffold 本身就是要插的 markdown。
     // 公式骨架 `$$  $$`:光标落在两对 `$$` 之间(R-17),而不是行尾 —— 否则插完还得往回挪三格才能开写。
-    insertMd(item.scaffold, 'cursor', item.key === 'math' ? { caretBack: 3 } : undefined)
+    const ok = insertMd(item.scaffold, 'cursor', item.key === 'math' ? { caretBack: 3 } : undefined)
+    // 目录块的源码是藏着的:光标别留在里面(接着打字会写进源码 / 并进下一个标题),落到它下面的空行。
+    if (ok && item.key === 'toc') getInstance()?.action((ctx) => caretBelowEmbed(ctx.get(editorViewCtx)))
   }
   applySlashRef.current = applySlash // 交出去的是恒等身份 stableApply,真身逐渲染刷新
 
@@ -1337,7 +1385,9 @@ export function UnifiedPage(props: Parameters<typeof UnifiedPageInner>[0]): Reac
   return <UnifiedPageInner {...props} {...prepared} />
 }
 
-function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret }: {
+function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMode, historyRef, filesRef, mdRef, onUnlock, onExitCenterLine, initialReading = false, onReadingMode, onReadingChange, compact = false, readOnly = false, hardBreaks = false, inheritedMove = false, moveCaret }: {
+  /** Present only while this note has opted into centering the typing line. */
+  onExitCenterLine?: () => void
   initialReading?: boolean
   onReadingMode?: (control: ReadingModeControl | null) => void
   onReadingChange?: (reading: boolean) => void
@@ -1818,10 +1868,19 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // ⚠️ 稳定引用:MilkdownInner 只建一次编辑器。
   const typingDraft = useRef<TypingDraftPacer | null>(null) // 连打期间的草稿节拍(见 typingDraft.ts),装在下面 G2-08 那条 effect 里
   const recoveryOpen = useRef(false) // 「恢复草稿」条还在等用户决定:那份草稿和本实例同一格,连打节拍不许盖掉它
+  // 版块工具条(sections.ts):插件 + 小 store,工具条组件只订阅它。每个实例一份,稳定引用。
+  const sectionTb = useMemo(() => createSectionToolbar(), [])
+  const exitCenterLine = useRef(onExitCenterLine)
+  exitCenterLine.current = onExitCenterLine
+  const centerLine = useMemo(() => createCenterLine(() => exitCenterLine.current?.(), () => segAnchorRef.current), [])
+  const following = !!onExitCenterLine && !readOnly && !reading && !canvasOn && mode === 'wysiwyg'
+  useLayoutEffect(() => { centerLine.setEnabled(following) }, [centerLine, following])
   const editorPlugins = useMemo(
     () => [
+      centerLine.plugin,
       ...layer.plugins,
       ...columnPlugins,
+      sectionTb.plugin,
       ...createColumnsFold(
         () => parseLayoutJson(layoutLineOf(pipe.fm)),
         () => { pipe.sawRows = true }, // parse 折叠成功=真渲染过行(打开即拖散也要能剥 layout)
@@ -1836,7 +1895,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         // 折叠失败时这个回调根本不会被调,清零动作放在它里面就永远等不到。
         (refs) => { for (const r of refs) pipe.ownedCards.add(r) },
       ),
-      ...createEmbedLayer({ path, readOnly,
+      ...createEmbedLayer({ path, readOnly, flash: flashCiteTip,
         // 「打开」键 = 点双链同一口径:没带修饰键时文件类开在旁边那半屏,笔记就地开(见 MarkdownBlock 的 onOpenWiki)。
         open: (target, o) => void scoped.getState().openWikiLink(target, path, o ?? { split: true }),
         alive: () => !pipe.dead && !pipe.retired && !pipe.readOnly && !srcRef.current,
@@ -1866,6 +1925,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       // 正文 AI(G3-07):目标区间随编辑映射 + 空行按空格唤起(缺省关、IME 守卫,见 inlineAi.ts)。
       ...createInlineAi({ spaceTrigger: () => aiSpaceTriggerEnabled() && canAiRef.current, onSpace: aiSpaceRef }),
       ...headingFoldPlugins,
+      anchorMarksPlugin, // 独占一段的锚注释 `<!-- a id -->` 不露原文(落盘照旧;键盘那半在 keyboard.ts)
       ...listFoldPlugins,
       ...createFoldMemory(() => foldWhere.current), // 折叠的本机记忆 + 折叠命令的目标登记(B-13)
       ...createStatsTicker(), // 状态栏字 / 词 / 选区计数的刷新节拍(C-22)
@@ -2035,7 +2095,41 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const length = doc ? doc.textBetween(Math.min(from, doc.content.size), Math.min(to, doc.content.size), '\n', '').length : to - from
     return listSelectionActions(pluginSelActions, { view: 'note', editable: true, length }).map((o) => {
       const icon = resolveIcon(o.item.icon)
-      return { id: selectionActionKey(o), label: o.item.title, icon: icon ? <span className="selbar-ico">{icon}</span> : undefined }
+      return { id: selectionActionKey(o), label: selectionActionTitle(o), icon: icon ? <span className="selbar-ico">{icon}</span> : undefined }
+    })
+  }
+  // 格式栏的动作区整份(2026-11-21 划线插件常驻 / 朗读 / 翻译改插件):和聊天那一条同一份排法(barModel)。
+  // 笔记不做划选后自动(这一张卡能写回笔记,回车 = 替换;自动开的卡会让一下误按变成改稿)。
+  const installedPlugins = usePluginStore((s) => s.plugins)
+  useSelectionBarLive() // 结果卡里小喇叭的三态跟着播放器走
+  const [ttsSetup, setTtsSetup] = useState<{ x: number; y: number; top: number } | null>(null)
+  const selectionBarFor = (from: number, to: number, close: () => void): ToolbarBarModel => {
+    const doc = layer.getView()?.state.doc
+    const text = doc ? doc.textBetween(Math.min(from, doc.content.size), Math.min(to, doc.content.size), '\n', '') : ''
+    const tts = readTangu()?.tts
+    const live = tts?.state()
+    const key = speakKeyOf(text)
+    const withView = (fn: (view: EditorView) => void): void => { const v = layer.getView(); if (v) fn(v) }
+    return buildSelectionBarModel({
+      view: 'note', editable: true, length: text.length, registered: pluginSelActions, installed: installedPlugins,
+      host: {
+        ask: canAskTangu ? [{ id: 'ask', label: t('itb.askTangu'), title: t('itb.askTanguTitle'), icon: <MessageCircle size={14} />, lead: true,
+          onRun: () => { close(); withView((v) => askTangu(v, v.state.selection.from, v.state.selection.to)) } }] : [],
+        translate: canAi ? () => { close(); withView((v) => openAi(v, 'translate')) } : undefined,
+        speak: tts ? {
+          phase: live?.key === key ? live.phase : null,
+          onRun: () => {
+            if (live?.key === key) { tts.stop(key); return }
+            tts.speak(key, text).catch((e: unknown) => {
+              const m = String((e as Error)?.message || e)
+              if (m === 'tts_no_model') {
+                withView((v) => { const a = v.coordsAtPos(from); const b = v.coordsAtPos(to); setTtsSetup({ x: a.left, y: b.bottom + 6, top: a.top - 6 }) })
+              } else if (m !== 'EMPTY') window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('selbar.speakFailedNote', { e: m }) } }))
+            })
+          },
+        } : undefined,
+      },
+      onPlugin: (o) => { close(); withView((v) => openAi(v, selectionActionKey(o))) },
     })
   }
   const noteTitle = path.split('/').pop()!.replace(/\.md$/i, '')
@@ -2054,7 +2148,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     if (owned?.item.output === 'none') {
       const markdown = hostApi.current?.serializeMd(view.state.doc.slice(from, to).content) ?? text
       void runSelectionAction(owned, { text, markdown, pagePath: path, view: 'note', editable: true, source: { path, title: noteTitle } })
-        .catch((e: unknown) => window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('selbar.failed', { title: owned.item.title, e: String((e as Error)?.message || e) }) } })))
+        .catch((e: unknown) => window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('selbar.failed', { title: selectionActionTitle(owned), e: String((e as Error)?.message || e) }) } })))
       return
     }
     setAiTarget(view, from, to)
@@ -2062,9 +2156,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const b = view.coordsAtPos(to)
     const action = (plugin || cursor ? (cursor ? 'prompt' : 'custom') : kind) as TanguInlineAction | 'prompt'
     const title = plugin
-      ? (owned?.item.title ?? t('inlineai.label'))
+      ? (owned ? selectionActionTitle(owned) : t('inlineai.label'))
       : cursor ? t('inlineai.label') : t(`inlineai.action.${kind}`)
-    setAiPanel({ key: Date.now(), x: a.left, y: b.bottom + 6, top: a.top - 6, title, hasSelection: !cursor, askFirst: cursor || kind === 'custom', action, plugin, ...(kind === 'translate' ? { language: translateTargetOf(text) } : {}) })
+    // 插件要卡头的目标语言(card.language):初值 = 这个动作上次选的,没选过按选区猜(同宿主翻译)
+    const pluginLang = owned && cardOptionsOf(owned).language ? (selectionActionPrefs().language[selectionActionKey(owned)] ?? translateTargetOf(text)) : undefined
+    setAiPanel({ key: Date.now(), x: a.left, y: b.bottom + 6, top: a.top - 6, title, hasSelection: !cursor, askFirst: cursor || kind === 'custom', action, plugin,
+      ...(kind === 'translate' ? { language: translateTargetOf(text) } : pluginLang ? { language: pluginLang } : {}) })
   }
   aiSpaceRef.current = (view) => openAi(view, 'prompt')
   /** 可写结果卡跟着目标那段字走(划线菜单方案 B,2026-11-08):目标区间随编辑映射(aiTargetOf),每帧按它现量;
@@ -2088,8 +2185,19 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     })
   }, [aiPanelKey, layer])
   useEffect(() => () => aiAnchor?.dispose(), [aiAnchor])
+  // 插件停用 / 重载:卡上那个插件动作没了就收卡 —— 卸下时中止在飞的请求(插件的 cx.signal 跟着 abort),迟到的结果没人收
+  const aiPluginGone = !!aiPanel?.plugin && !pluginSelActions.some((o) => `${o.pluginId}:${o.item.id}` === aiPanel.plugin)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (aiPluginGone) closeAi() }, [aiPluginGone])
+  // 卡收起 / 换一张:它小喇叭念着的那段停掉
+  const aiSpeakPrefix = aiPanel ? `card:${aiPanel.key}:` : null
+  useEffect(() => () => {
+    const probe = readTangu()?.tts
+    const cur = probe?.state()?.key
+    if (aiSpeakPrefix && cur?.startsWith(aiSpeakPrefix)) probe!.stop(cur)
+  }, [aiSpeakPrefix])
   /** 面板的请求:内置动作走引擎 /agent/inline;插件项走它自己的 run(结果同样只进预览)。目标区间现读(随编辑映射)。 */
-  const runAi = (panel: NonNullable<typeof aiPanel>): InlineAiRun => async (instruction, onDelta, signal) => {
+  const runAi = (panel: NonNullable<typeof aiPanel>): InlineAiRun => async (instruction, onDelta, signal, runOpts) => {
     const view = layer.getView()
     const target = view ? aiTargetOf(view) : null
     if (!view || !target) throw new Error(translate('unipage.toast.insertPointLost'))
@@ -2100,7 +2208,18 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const owned = usePluginStore.getState().selectionActions.find((o) => `${o.pluginId}:${o.item.id}` === panel.plugin)
       if (!owned) throw new Error(translate('selbar.err.gone'))
       // 返回值的校验(字符串、无控制字符)在 runSelectionAction 里:聊天、插件视图里跑同一个动作走的也是它。
-      return { text: await runSelectionAction(owned, { text: target.text, markdown: selMd, pagePath: path, view: 'note', editable: true, source: { path, title: noteTitle }, signal, onDelta: (d) => { if (typeof d === 'string') onDelta(d) } }) }
+      // 宿主侧上下文(selectionRun.ts):插件把 cx.signal 交给 ctx.tangu.translate / complete 时,请求照宿主翻译那样带上
+      // 前后文与页面说明(插件看不到),出结果的模型回来给卡头署名 —— 翻译改由核心插件接管后两样都不丢。
+      const ctxAround = aiContextOf(view.state.doc, target.from, target.to)
+      const ran = bindSelectionRun(signal, {
+        pluginId: owned.pluginId, title: noteTitle, pagePath: path, pageInstructions: instructionsOf(view.state.doc), ...(runOpts?.noEngine ? { noEngine: true } : {}),
+        ...(ctxAround.before ? { before: ctxAround.before } : {}), ...(ctxAround.after ? { after: ctxAround.after } : {}),
+      })
+      let text: string
+      try {
+        text = await runSelectionAction(owned, { text: target.text, markdown: selMd, pagePath: path, view: 'note', editable: true, source: { path, title: noteTitle }, signal, onDelta: (d) => { if (typeof d === 'string') onDelta(d) }, ...(panel.language ? { language: panel.language } : {}), ...(runOpts?.noEngine ? { noEngine: true } : {}) })
+      } finally { unbindSelectionRun(signal) }
+      return { text, ...(text && ran.model ? { model: { name: ran.model.name, mt: !!ran.model.mt } } : {}) }
     }
     const probe = readTangu()
     if (!probe?.complete) throw new Error(translate('inlineai.unavailable'))
@@ -2116,7 +2235,38 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pagePath: path,
       pageInstructions: instructionsOf(view.state.doc),
       ...(action === 'translate' ? { language: panel.language ?? translateTargetOf(target.text) } : {}),
+      ...(runOpts?.noEngine ? { noEngine: true } : {}),
     }, { signal, onDelta })
+  }
+  /** 插件结果卡宿主替它画的几样(card.source / card.speak):原文、原文 / 结果旁的小喇叭。笔记不给「划选后自动」。 */
+  const aiPanelPluginCard = (panel: NonNullable<typeof aiPanel>): { icon?: ReactNode; source?: string; speak?: ComponentProps<typeof InlineAiPanel>['speak']; service?: ComponentProps<typeof InlineAiPanel>['service'] } => {
+    const owned = panel.plugin ? pluginSelActions.find((o) => `${o.pluginId}:${o.item.id}` === panel.plugin) : undefined
+    if (!owned) return {}
+    const opts = cardOptionsOf(owned)
+    const view = layer.getView()
+    const target = view ? aiTargetOf(view) : null
+    const tts = readTangu()?.tts
+    const icon = resolveIcon(owned.item.icon)
+    const service = cardServiceOf(owned, new Set(usePluginStore.getState().settingsPages.map((o) => o.pluginId)))
+    return {
+      ...(icon ? { icon: <span className="selbar-ico">{icon}</span> } : {}),
+      ...(service ? { service } : {}),
+      ...(opts.source && target ? { source: target.text } : {}),
+      ...(opts.speak && tts ? {
+        speak: {
+          phase: (which, body) => { const st = tts.state(); return st?.key === `card:${panel.key}:${which}:${body}` ? st.phase : null },
+          onToggle: (which, body) => {
+            const k = `card:${panel.key}:${which}:${body}`
+            if (tts.state()?.key === k) { tts.stop(k); return }
+            tts.speak(k, body).catch((e: unknown) => {
+              const m = String((e as Error)?.message || e)
+              if (m === 'tts_no_model') setTtsSetup({ x: panel.x, y: panel.y, top: panel.top })
+              else if (m !== 'EMPTY') window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('selbar.speakFailedNote', { e: m }) } }))
+            })
+          },
+        },
+      } : {}),
+    }
   }
   const closeAi = (): void => {
     setAiPanel(null)
@@ -2196,7 +2346,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  在这里归一，再共用 blockToCard 的单事务搬迁与同一套几何/保存链。
    *  **卡里建卡 = 子卡**(2026-08-31 用户拍板:此前 slash 一律 unavailable、块菜单则默默建成顶层卡,
    *  两条入口自相矛盾)。层级写进 fm 的 tree,文档模式立刻呈现为缩进+框,画布模式是父卡右侧一支。 */
-  type TurnItem = { k: BlockKind; icon: typeof Pilcrow; label: string; run: () => void }
+  type TurnItem = { k: BlockKind | 'section'; icon: typeof Pilcrow; label: string; run: () => void }
   /** 「转换为 ›」子菜单的项。文字类转换对整张表静默无效(K-10):表格上不列出;「卡片」对不支持的节点不露入口。 */
   const turnIntoItems = (): TurnItem[] => {
     const view = layer.getView()
@@ -2224,7 +2374,32 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       for (let depth = $at.depth; depth >= 1; depth--) if ($at.node(depth).type.name === 'amadeusColumnCell') inCell = true
       if (!inCell) out.push({ k: 'card', icon: StickyNote, label: t('unipage.menu.card'), run: () => withSelectedNode((current) => { makeCard(current) }) })
     }
+    // 版块(方向 B):顶层块 / 跨块选区 → 装进 1 栏版块;块在普通分栏里 → 整行转成版块;已在版块里不列
+    const sectionTarget = sectionTurnTarget(view)
+    if (sectionTarget) out.push({ k: 'section', icon: LayoutPanelTop, label: t('unipage.menu.section'), run: () => turnIntoSection() })
     return out
+  }
+  /** 「转换为 → 版块」作用在哪:wrap = 一段顶层块;row = 块所在的普通分栏行。 */
+  const sectionTurnTarget = (view: EditorView): { wrap: { from: number; to: number } } | { row: number } | null => {
+    const r = layer.topRangeOf(view)
+    const sel = view.state.selection
+    const range = r ?? (sel instanceof NodeSelection ? { from: sel.from, to: sel.to } : null)
+    if (!range) return null
+    const rowPos = columnRowOf(sel)
+    if (rowPos != null) {
+      const row = view.state.doc.nodeAt(rowPos)
+      return row && !isSectionRow(row) && row.childCount <= 4 ? { row: rowPos } : null
+    }
+    return canWrapInSection(view.state, range.from, range.to) ? { wrap: range } : null
+  }
+  const turnIntoSection = (): void => {
+    setBlockMenu(null)
+    const view = layer.getView()
+    if (!view || !restoreMenuTarget(view)) return
+    const target = sectionTurnTarget(view)
+    const ok = !!target && ('row' in target ? rowToSection(view, target.row) : wrapInSection(view, target.wrap.from, target.wrap.to))
+    if (!ok) window.dispatchEvent(new CustomEvent('amadeus:toast', { detail: { text: translate('mdblock.turn.failed', { kind: translate('unipage.menu.section') }) } }))
+    view.focus()
   }
   /** 当前块的类型(行尾灰字 + 子菜单打勾);跨块选区不止一种类型 → null。 */
   const turnIntoCurrent = (): BlockKind | null => {
@@ -3818,10 +3993,40 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     return el ? registerFindProvider(pmFindProvider(el, () => layer.getView())) : undefined
   }, [readOnly, reading, mode, layer])
 
+  // 标注换图标(Notion 对齐 A5):点标注左上角的图标 → 页面图标那个选择器(.amx-iconpick)→ 写进令牌元数据位 `[!tip|🚀 …]`。
+  // 图标挂件(blocks/markdown/callout.ts)只发事件;这里记下当时的节点,选完时文档变过(节点不是同一个)就不改。
+  const [calloutIconPick, setCalloutIconPick] = useState<{ bqPos: number; node: ProseNode; x: number; y: number; current: string | null } | null>(null)
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el || readOnly || reading || mode === 'source') return
+    const on = (e: Event): void => {
+      const d = (e as CustomEvent<{ bqPos: number; rect: DOMRect; current: string | null }>).detail
+      // 只认本页主编辑器发的:画布卡片 / 嵌入的编辑器也在 bodyRef 里,它们的 bqPos 是另一份文档的位置
+      const view = layer.getView()
+      if (!view || e.target !== view.dom) return
+      const node = view.state.doc.nodeAt(d.bqPos)
+      // 令牌前有 HTML 原子的标注改不了令牌(见 calloutTokenEditable),不开选择器
+      if (node && isCalloutQuote(node) && calloutTokenEditable(node)) setCalloutIconPick({ bqPos: d.bqPos, node, x: d.rect.left, y: d.rect.bottom + 4, current: d.current })
+    }
+    el.addEventListener('amadeus:callout-icon', on)
+    return () => el.removeEventListener('amadeus:callout-icon', on)
+  }, [readOnly, reading, mode, layer])
+  const pickCalloutIcon = (icon: string | null): void => {
+    const pick = calloutIconPick
+    setCalloutIconPick(null)
+    const view = layer.getView()
+    if (!pick || !view?.editable || view.state.doc.nodeAt(pick.bqPos) !== pick.node) return
+    // 只收 emoji(ASCII 词在元数据位里是 Obsidian 的 CSS 片段名);null = 去掉图标、回到按类型的缺省图标
+    if (icon && !isCalloutIcon(icon)) { view.focus(); return }
+    const tr = closeHistory(view.state.tr)
+    if (setCalloutMeta(tr, pick.bqPos, { icon: icon ?? '' })) dispatchBlockColor(view, tr)
+    view.focus()
+  }
+
   return (
     <>
       {/* 顶栏胶囊的锚:恒在场(源码模式也在),只用来 `closest('.amx-pane')` 找本 pane 的插槽。
-          零尺寸、不吃指针 —— 它不参与任何布局。 */}
+          日常零尺寸;输入行居中时也借它在标题上方留出首行需要的滚动余量。 */}
       <span ref={segAnchorRef} className="amx-seg-anchor" aria-hidden />
       {mode === 'source' ? null : (
         <CanvasSegPortal anchor={segAnchor} on={canvasOn} toggle={() => toggleCanvasRef.current()} leafId={scope} />
@@ -3937,8 +4142,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
           if (href.startsWith('#')) {
             let title = href.slice(1)
             try { title = decodeURIComponent(title) } catch { /* malformed escapes remain literal */ }
-            title = title.replace(/-/g, ' ')
-            const heading = [...(readingRoot.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6') ?? [])].find((h) => h.textContent?.toLowerCase() === title.toLowerCase())
+            const heads = [...(readingRoot.current?.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6') ?? [])]
+            // 原文先比(目录块的 `#标题` 是原样编码的,标题里本来就带 `-` 的也要找得到),再按 slug 习惯把 `-` 当空格。
+            const same = (t: string): HTMLElement | undefined => heads.find((h) => h.textContent?.toLowerCase() === t.toLowerCase())
+            const heading = same(title) ?? same(title.replace(/-/g, ' '))
             if (heading) revealBlockAtTop(heading)
           } else if (hrefKind(href) === 'external') window.open(normalizeHref(href)!, '_blank', 'noopener,noreferrer')
           else if (hrefKind(href) === 'note') void scoped.getState().openWikiLink(noteLinkTarget(href, path, scoped.getState().pages), path)
@@ -4013,7 +4220,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 onCard={makeCard}
                 readOnly={readOnly}
                 onAskTangu={canAskTangu ? (view) => askTangu(view, view.state.selection.from, view.state.selection.to) : undefined}
-                aiMenu={canAi ? { items: aiMenuItems, translate: true, more: aiMoreItems, onPick: (id, view) => openAi(view, id) } : undefined}
+                aiMenu={canAi ? { items: aiMenuItems, translate: true, more: aiMoreItems, onPick: (id, view) => openAi(view, id), bar: selectionBarFor } : undefined}
                 onAiPrompt={canAi ? (view) => openAi(view, 'prompt') : undefined}
               />
             </MilkdownProvider>
@@ -4056,9 +4263,15 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             onApply={applyAi}
             onClose={closeAi}
             editorEl={bodyRef.current}
-            // 翻译:卡头能临时换目标语言。换 key = 重开这张卡(在飞的请求随卸载中止),目标区间不动。
-            language={aiPanel.language ? { value: aiPanel.language, onChange: (id) => setAiPanel({ ...aiPanel, key: Date.now(), language: id }) } : undefined}
+            // 翻译:卡头能临时换目标语言。换 key = 重开这张卡(在飞的请求随卸载中止),目标区间不动。插件的(card.language)按动作记住。
+            language={aiPanel.language ? { value: aiPanel.language, onChange: (id) => { if (aiPanel.plugin) rememberSelectionLanguage(`plugin:${aiPanel.plugin}`, id); setAiPanel({ ...aiPanel, key: Date.now(), language: id }) } } : undefined}
+            {...aiPanelPluginCard(aiPanel)}
           />
+        </OverlayPortal>
+      )}
+      {ttsSetup && (
+        <OverlayPortal>
+          <TtsSetupCard x={ttsSetup.x} y={ttsSetup.y} anchorTop={ttsSetup.top} onOpenSettings={() => readTangu()?.tts?.openSettings()} onClose={() => setTtsSetup(null)} />
         </OverlayPortal>
       )}
       {movePick && !readOnly && (
@@ -4082,6 +4295,14 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             }}
           />
       )}
+      {calloutIconPick && !readOnly && (
+        <IconPicker x={calloutIconPick.x} y={calloutIconPick.y} current={calloutIconPick.current}
+          onPick={pickCalloutIcon} onClose={() => { setCalloutIconPick(null); layer.getView()?.focus() }} />
+      )}
+      {/* 表格行首 / 列首把手的菜单(tableHover.ts 打开;只装表格区,不带整表的删除 / 复制)。 */}
+      <TableAxisMenu getView={() => layer.getView()} readOnly={readOnly} />
+      {/* 版块工具条:portal 进选中版块行尾的 widget(sections.ts);只读时插件不挂 widget。 */}
+      {!readOnly && <SectionToolbar store={sectionTb.store} />}
       {/* 只读兜底(B-02):交互层已不在只读下开菜单,这里再挡一层 —— 菜单项全是改文档的动作。 */}
       {blockMenu && !readOnly && (
         <OverlayPortal>
@@ -4100,7 +4321,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                   if (r) askTangu(view, r.from, r.to)
                   else if (sel instanceof NodeSelection) askTangu(view, sel.from, sel.to)
                 }}>
-                  <MessageSquarePlus size={13} /> {t('unipage.menu.askTangu')}
+                  <MessageCircle size={13} /> {t('unipage.menu.askTangu')}
                 </button>
                 <div className="ubm-sep" role="separator" />
               </>
@@ -4128,7 +4349,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             {isTableSelected(layer.getView()) && (
               <TableMenuSection view={layer.getView()!} cell={blockMenu.cell ?? null} onDone={() => setBlockMenu(null)} />
             )}
-            {layer.getView() && <BlockColorMenu view={layer.getView()!} restore={() => restoreMenuTarget(layer.getView()!)} onDone={() => setBlockMenu(null)} />}
+            {layer.getView() && <BlockColorMenu view={layer.getView()!} restore={() => restoreMenuTarget(layer.getView()!)} onDone={() => setBlockMenu(null)} rangeOf={(v) => layer.topRangeOf(v)} />}
             {layer.getView() && <ListNumberingMenu view={layer.getView()!} restore={() => restoreMenuTarget(layer.getView()!)} onDone={() => setBlockMenu(null)} />}
             <div className="ubm-sep" role="separator" />
             {/* 多块选中:置灰 + 说明(B-05:此前点了静默无效)。aria-disabled 而不是 disabled —— 禁用的按钮不出 title 提示。 */}
@@ -4154,10 +4375,13 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 const view = layer.getView()
                 if (!view || !restoreMenuTarget(view)) return
                 const rowPos = columnRowOf(view.state.selection)
-                if (rowPos != null) unsplitRow(view, rowPos)
+                if (rowPos != null) {
+                  if (isSectionRow(view.state.doc.nodeAt(rowPos))) removeSection(view, rowPos)
+                  else unsplitRow(view, rowPos)
+                }
                 view.focus()
               }}>
-                <Rows2 size={13} /> {t('unipage.menu.unsplit')}
+                <Rows2 size={13} /> {t(isSectionRow(layer.getView()!.state.doc.nodeAt(columnRowOf(layer.getView()!.state.selection)!)) ? 'amxsec.remove' : 'unipage.menu.unsplit')}
               </button>
             )}
             {/* 卡片才有:把卡收回自然流(拖回主卡的键鼠等价物 —— 文档模式下没有舞台可拖)。

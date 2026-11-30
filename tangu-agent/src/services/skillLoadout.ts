@@ -14,9 +14,10 @@ import { presetOf } from '../core/presetTable.js';
 import { deps } from '../seams/runtime.js';
 import { materializeSkill } from '../tools/fileWorkspace.js';
 import { listSharedAgentSkills } from '../skills/localSkills.js';
+import { userInvokedOnly } from '../skills/invocation.js';
 import { currentDisplayAgentSlug } from '../seams/runContext.js';
 
-const getSkill = (id: string) => deps().brain.assets.getSkill(id);
+
 
 export interface SkillLoadout {
   enabledSkillIds: string[];
@@ -33,6 +34,8 @@ export interface SkillLoadout {
   catalog: Array<{ id: string; name: string; bytes: number }>;
 }
 
+/** frontmatter `disable-model-invocation: true` 的技能(userInvokedOnly)只许用户点名:不进目录段、不进 catalog,
+ *  但留在 enabledSkillIds 里(准许清单不变),由 use_skill 对照 requested 拒绝模型自己装载。 */
 /** shelved = 本 agent 自己收起的技能 id(HARNESS.md 的 equip 条目):**只从目录里摘掉那一行**,
  *  enabledSkillIds 不动 —— use_skill 按 id 照常放行(笔记段里列着它收起了哪些)。/skill 点名的不受影响。 */
 export async function loadSkillLoadout(
@@ -46,19 +49,19 @@ export async function loadSkillLoadout(
   // 旧客户端的空数组([])按「未配置」处理;skillsConfigured=true 则允许显式卸下全部技能。避免旧客户端传空
   // 列表时把整段技能从 system prompt 抹掉(表现为「装完技能后本轮 agent 不知道有哪些 skills,刷新才好」)。
   const explicit = Array.isArray(agentConfig.enabledSkillIds) && (agentConfig.enabledSkillIds.length > 0 || agentConfig.skillsConfigured === true);
+  const getSkill = (id: string) => deps().brain.assets.getSkill(id, userId);
   let enabledSkillIds: string[] = explicit ? agentConfig.enabledSkillIds : [];
   let deferredSkills: Array<{ id: string; name: string; description: string }> = [];
-  // 未显式配置 + 非云端沙箱 → 默认列出全部本地技能(按需 use_skill 目录)。
-  // 用 `!== 'sandbox'`(而非 `=== 'host'`):execMode 偶发缺失/未回填时仍兜底列出,
-  // 不让单轮配置不完整就清空技能段;真·云端会话(execMode==='sandbox')仍走云端技能、不在此列本地。
-  if (!explicit && agentConfig.execMode !== 'sandbox') {
+  // Automatic loadout follows the execution environment. Explicit selections, including an empty list, win.
+  if (!explicit) {
     // 本机会话未显式配置技能 → 默认启用「全部本地技能」,但只列进按需 use_skill 目录:
     // 不内联、不逐个拉全文,零 prompt 膨胀;调不调用全看 agent(use_skill 读盘按需加载)。
     try {
-      const all = (await (deps().brain.assets.listSkills?.() ?? Promise.resolve([]))) as any[];
-      const local = all.filter((s) => String(s?.id || '').startsWith('local:'));
+      const all = await (deps().brain.assets.listSkills?.({ forUser: userId, visibleOnly: true }) ?? Promise.resolve([]));
+      const prefix = agentConfig.execMode === 'sandbox' ? 'usr_gh_' : 'local:';
+      const local = all.filter((s) => s.id.startsWith(prefix));
       enabledSkillIds = local.map((s) => s.id);
-      deferredSkills = local.map((s) => ({
+      deferredSkills = local.filter((s) => !userInvokedOnly(s)).map((s) => ({
         id: s.id,
         name: s.name,
         description: String(s.description || '').trim(),
@@ -72,8 +75,8 @@ export async function loadSkillLoadout(
     ).filter(Boolean) as any[];
     for (const s of skills) {
       const description = String(s.description || '').trim();
-      if (String(s.content || '').trim() || description) deferredSkills.push({ id: s.id, name: s.name, description });
-      if (s.content) void materializeSkill(userId, appId, s.id, s.content).catch(() => {});
+      if ((String(s.content || '').trim() || description) && !userInvokedOnly(s)) deferredSkills.push({ id: s.id, name: s.name, description });
+      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 
@@ -92,7 +95,7 @@ export async function loadSkillLoadout(
       // 已由尾部「指定技能」强指令点名,从普通目录摘掉避免重复列出。
       deferredSkills = deferredSkills.filter((d) => d.id !== s.id);
       requested.push({ id: s.id, name: s.name, description: String(s.description || '').trim() });
-      if (s.content) void materializeSkill(userId, appId, s.id, s.content).catch(() => {});
+      if (s.content && !s.projectScoped) void materializeSkill(userId, appId, s.id, s.content).catch(() => {}); // 项目技能随仓库来,不进账号云盘
     }
   }
 
@@ -119,11 +122,12 @@ export async function loadSkillLoadout(
   // 借用方的 enabledSkillIds 追加这些 id → use_skill 放行。谁都没开共享时这一段不出现,前面各段字节不变。
   // 用户为该 agent **显式**配过装备(含显式卸空)= 「就这些」,借用池也不塞——委派路径的「卸空全部技能」同样要成立。
   if (!explicit && agentConfig.execMode !== 'sandbox' && hostExecEnabled()) {
-    const shared = await listSharedAgentSkills(currentDisplayAgentSlug() || null).catch(() => []);
+    const allShared = await listSharedAgentSkills(currentDisplayAgentSlug() || null).catch(() => []);
+    const shared = allShared.filter((s) => !userInvokedOnly(s)); // 只许用户点名的不列;准许清单照旧全给(下面 enabledSkillIds 用 allShared)
     const sharedLine = (s: (typeof shared)[number]): string => `- ${s.name} (id: \`${s.id}\`, from ${s.ownerName})${s.description ? ` — ${s.description}` : ''}`;
     for (const s of shared) catalog.push({ id: s.id, name: s.name, bytes: Buffer.byteLength(sharedLine(s)) });
     const listed = shelved?.size ? shared.filter((s) => !shelved.has(s.id)) : shared;
-    enabledSkillIds = [...enabledSkillIds, ...shared.map((s) => s.id)];
+    enabledSkillIds = [...enabledSkillIds, ...allShared.map((s) => s.id)];
     if (listed.length) {
       const lines = listed.map(sharedLine).join('\n');
       sections.push(

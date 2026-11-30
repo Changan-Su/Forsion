@@ -1,7 +1,8 @@
 import { publicMcpUrl } from '../../../shared/mcpConfig'
 import { McpImportDialog, type McpImportDraft } from './McpImportDialog'
 import { PRODUCT } from '../product'
-import { ModelPickerSettings } from './ModelPickerSettings'
+import { ModelPickerSettings, type LibKind } from './ModelPickerSettings'
+import type { CapabilityMenuItem } from './CapabilityMenu'
 import { WebSearchSettings } from './WebSearchSettings'
 import { AutoCompactSetting } from './AutoCompactSetting'
 import { GitSettingsSection } from './GitSettingsSection'
@@ -14,22 +15,19 @@ import { BrowserExtensionPanel } from './BrowserExtensionPanel'
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { X, Droplets, Shapes, ArrowLeft, Undo2, ChevronRight, Loader2, RefreshCw, Sun, Moon, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Image as ImageIcon, Server, Type, Layers3, MousePointer2, CircleUserRound, Scaling, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, SunDim, AlignLeft, Wind, TextSelect, MousePointerClick, FolderInput } from 'lucide-react'
-import { ThemeCard } from './ThemeCard'
-import { ThemeSettingsPanel } from './ThemeSettingsPanel'
-import { StartupAppearanceSettings } from './StartupAppearanceSettings'
-import { backgroundSwatch, listLanguages, listSkins, skinSwatch, forcedSchemeForLanguage, SIGNALS } from '../theme/registry'
-import { customAccentVars } from '../theme/lcl/lovableData'
-import { UI_MODE, UI_ZOOM_EVENT, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
+import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward } from 'lucide-react'
+import { PhoneEngineLicenses } from './PhoneEngineLicenses'
+import { AppearanceSettings } from './AppearanceSettings'
+import { RibbonSettings } from './RibbonSettings'
+import { UI_MODE, useNativeChromeClaim, useNativeChromeInstalled, useWorkspace } from '@lcl/engine' // 工作区引擎:恢复默认布局 + 移动预览模式;原生顶栏(Android 可选宿主)
 import { useApp, defaultModelOf } from '../stores/appStore' // Agent Desk 开关改动即时回流(desktopConfig 平时只在 boot/后端就绪时刷新)
 import { testConnection } from '../services/agentRunService'
 import { listClientSurfaces } from '../services/clientSurfaces'
 import { ConnectorSettingsPage } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import {
-  fetchProviderModels,
   listModels, listTools, mcpLogin, mcpLogout, setModelContextWindow,
-  testProviderConnection, syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
+  syncNow as backendSyncNow, getSyncStatus as backendGetSyncStatus,
   listPlugins, listAgents, type PluginInfo, type SyncStatusResult,
   getLocalWebSearch, type LocalWebSearchRedacted,
 } from '../services/backendService'
@@ -41,21 +39,19 @@ import type {
   NormalAgentDef, SessionRecord, StoredDesktopConfig, TanguDesktopConfig, ToolsResponse, UpdaterStatusInfo,
 } from '../types'
 import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
+import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
-import { isSmoothCaretOn, setSmoothCaret as persistSmoothCaret } from '../smoothCaret'
-import { loadHomepageWallpaperPrefs, onHomepageWallpaperPrefsChange, setHomepageWallpaperMotion } from '../views/homepageWallpaper'
-import { selectionBarOrder, setSelectionBarOrder } from '../selectionActions'
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
-import { isRibbonAutoHome, setRibbonAutoHome, useRibbonStore, RIBBON_RECENT_MAX } from '@lcl/engine/ribbonRegistry'
-import { applyUiFonts, readFont, writeFont, type FontSlot } from '../uiFont'
-import { getUiZoom, setUiZoom } from '../uiZoom'
-import { listFonts, getFont } from '../fontPresets'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
 import { BrandLogo } from './BrandLogo'
-import { ThemePreview } from './ThemePreview'
 import { RemoteSyncSection, openPenzorSync, penzorSyncReady } from './RemoteSyncSection'
+import { SyncSettings } from './SyncSettings'
+import { refreshVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
+import { vaultSync } from '../sync/v2/client'
+import { refreshMirrorRetirement, useMirrorRetirement, useWatchMirrorRetirement } from '../sync/v2/mirrorRetirement'
+import { takePendingSyncFocus, type SyncFocus } from '../sync/v2/openSyncSettings'
 import { APP_VERSION } from '../changelog'
 import { Markdown } from './Markdown'
 import { UpdateActions, UpdateSourceNote } from './UpdateActions'
@@ -63,8 +59,9 @@ import { ChangelogEntries, releaseNotesFor } from '../views/ChangelogView'
 import { openWhatsNew } from './WhatsNewDialog'
 import { DefaultModelsPage } from './DefaultModelsPage'
 import { VoiceSettingsPage } from './VoiceSettingsPage'
-import { PROVIDER_PRESETS, presetProviderId } from './providerPresets'
-import { catalogByKind, FETCH_ENABLE_LIMIT, guessProviderModelKind, mergeFetched, providerFieldsFromRows, rowsFromProvider, type ModelKind, type ProviderModelKind, type ProviderModelRow } from './modelKinds'
+import { catalogByKind, type CatalogItem, type ModelKind } from './modelKinds'
+import { AddConnectionDialog, AddModelsDialog, SourceChips, type ConnectionDraft } from './ModelSources'
+import { bareModelId, canDropLlm, changeModelKind, LIST_KINDS, listKindOf, modelsIn, mutateProvider, removeModel, setTextOnly } from './providerModels'
 import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
@@ -76,8 +73,14 @@ import { PluginsTab } from './PluginsTab'
 import { CorePluginUpdates } from './CorePluginUpdates'
 import { AmadeusPluginsTab, PluginSettingsView, pluginListDetailBack } from './AmadeusPluginsTab'
 import { cloudViewKey, cloudViewTitle, cloudTabTitle, resolveCloudSettingsKey, cloudSettingsParent, cloudSettingsTabs, cloudAccountSearchKey } from './settingsCloudNavigation'
-import { usePluginStore } from '@amadeus/plugins/pluginStore'
+import { pluginWanted, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isPlacedSettingsView, pluginDisplayName, pluginsWithSettingsPanel } from '../amadeus/plugins/display'
+import type { AmadeusPlugin } from '@amadeus/plugins/types'
+import { EnginePluginSettingsHostPage, ForsionPluginSettingsPage, PluginSettingsDirectory, enginePluginSource, forsionPluginSource, pluginMetaLine } from './PluginSettingsHost'
+import {
+  forsionPluginHasSettings, isPluginSettingsTab, matchPluginSettingsEntry, pluginSettingsNavEntries, readKnownPluginSettings,
+  readRecentPluginSettings, sortPluginSettingsEntries, syncKnownPluginSettings, touchRecentPluginSettings, type PluginSettingsEntry,
+} from './pluginSettingsNav'
 import { readTanguPrefs } from '../amadeus/plugins/tanguSeam'
 import { SpacesTab } from './SpacesTab'
 import { PanelNotice } from './PanelNotice'
@@ -96,7 +99,6 @@ import { RemoteSessionsSettings, remoteSessionsApi } from './RemoteSessionsSetti
 import { DELEGATED_SETTINGS_TABS, isDelegatedAdmin } from '../services/delegatedAdmin'
 import { UnitSettings } from './UnitSwitcher'
 import { debugFireToast } from '../achievements/store'
-import { useTheme } from '../stores/themeStore'
 import { setMobileUiCommand, MOBILE_UI_KEY } from '../mobileUiCommand'
 import {
   FORSION_PRIVACY_URL,
@@ -116,14 +118,12 @@ import { canvasDoubleClickFocusEnabled, canvasOverviewZoom, setCanvasDoubleClick
 import { aiSpaceTriggerEnabled, setAiSpaceTriggerEnabled } from '@amadeus/lib/aiSpaceTrigger'
 import { SettingsPanel, SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import { setChatWaitDetailsEnabled, useChatWaitDetailsEnabled } from '../chatWaitDetails'
-import { isCalmOn, setCalmOn, type CalmKey } from '../theme/calm'
 import { ipcErrorText } from '../ipcError'
 import { newReservedMcpNames } from '../../../shared/mcpNames'
-import { resolveSettingsTarget, SETTINGS_TABS } from './settingsTarget'
+import { modelSubAlias, resolveSettingsTarget, SETTINGS_TABS } from './settingsTarget'
 import { SETTINGS_SEARCH_INDEX, matchesSettingsQuery, type SettingsSearchEntry } from './settingsSearchIndex'
 import { dropCommittedEdits, hasDirtyEdits, mergeEdits, pickEdits, withoutKeys, type SettingsEdits } from './settingsDraft'
 import { onRadioGroupKeyDown, radioTabIndex } from './radioGroupKeys'
-import { MotionThemeSection, MotionFadeRow } from './MotionThemeSection'
 import { SettingsSaveBar } from './SettingsSaveBar'
 import { SecretStorageNotice } from './SecretStorageNotice' // P1-K5
 import { MaskingSettingsSection } from './MaskingSettingsSection'
@@ -196,6 +196,11 @@ registerMessages({
     zh: '会话运行期间阻止电脑因闲置自动休眠，全部结束后恢复；屏幕仍会熄灭。合盖、手动睡眠照常生效；Windows 笔记本用电池时，系统仍可能按电源策略休眠。',
     en: 'Keeps your computer from sleeping when idle while sessions are running, and restores normal sleep when they finish. The display can still turn off. Closing the lid or choosing Sleep still works, and Windows laptops on battery may still sleep per power policy.',
   },
+  'settingsmodal.autoResume.title': { zh: '重启后自动接着做未完成的任务', en: 'Resume unfinished tasks after a restart' },
+  'settingsmodal.autoResume.description': {
+    zh: '应用退出、更新或引擎重启时没做完的任务，下次打开会从停下的地方接着做。断在半截的操作会先核对，不会直接重做。',
+    en: 'If the app quits, updates or restarts its engine mid-task, the task picks up where it left off next time. Steps that were cut off are checked first, not simply repeated.',
+  },
   'settingsmodal.closeAction.title': { zh: '关闭窗口时', en: 'When closing the window' },
   'settingsmodal.closeAction.description': {
     zh: '点主窗口的关闭按钮后做什么。在后台运行时会话、Muse 和同步不中断，可从托盘图标重新打开。',
@@ -206,7 +211,15 @@ registerMessages({
   'settingsmodal.closeAction.quit': { zh: '退出 Forsion', en: 'Quit Forsion' },
   'modelsettings.title': { zh: '模型', en: 'Models' },
   'modelsettings.defaults': { zh: '默认模型', en: 'Default models' },
-  'modelsettings.display': { zh: '模型库', en: 'Model library' },
+  'modelsettings.display': { zh: '模型与服务', en: 'Models & services' },
+  'modelsettings.servicesHint': { zh: '你能用的全部模型、自带 Key 的连接和联网搜索都在这一页。', en: 'All your models, your own API connections and web search, on one page.' },
+  'modelsettings.copyId': { zh: '复制模型名', en: 'Copy model name' },
+  'modelsettings.setDefault': { zh: '设为默认对话模型', en: 'Set as default chat model' },
+  'modelsettings.vision': { zh: '能看图', en: 'Can see images' },
+  'modelsettings.kindAs': { zh: '类型：{kind}', en: 'Type: {kind}' },
+  'modelsettings.removeFrom': { zh: '从 {name} 移除', en: 'Remove from {name}' },
+  'modelsettings.keepOne': { zh: '至少留一个，或删除这条连接', en: 'Keep at least one, or delete the connection' },
+  'modelsettings.saveFailed': { zh: '没保存上：{msg}', en: 'Couldn’t save: {msg}' },
   'modelsettings.providers': { zh: '提供方', en: 'Providers' },
   'modelsettings.defaultsHint': { zh: '每个用途调用哪个模型。不选就跟随 Forsion 云端默认；自选的随时可以恢复跟随。', en: 'Which model each purpose uses. Unset ones follow the Forsion Cloud defaults, and any custom choice can go back to the default.' },
   'modelsettings.displayHint': { zh: '你能用的全部模型，分类和后台一致。关掉的不出现在选择菜单里。', en: 'Every model you can use, sorted the same way as the admin console. Models you turn off stay out of the pickers.' },
@@ -298,6 +311,10 @@ registerMessages({
   'settingsmodal.navLabel': { zh: '设置导航', en: 'Settings navigation' },
   'settingsmodal.search.label': { zh: '搜索设置', en: 'Search settings' },
   'settingsmodal.search.results': { zh: '设置项', en: 'Settings' },
+  // 「扩展 › 插件设置」折叠组与它的列表页(方案 P4,2026-11-18)
+  'settings.tab.pluginSettings': { zh: '插件设置', en: 'Plugin settings' },
+  'plugsettings.page.description': { zh: '装了的插件里有设置的都在这里，开着的、关着的都算。', en: 'Every installed plugin that has settings, whether it is on or off.' },
+  'plugsettings.more': { zh: '另外 {n} 个…', en: '{n} more…' },
   'settingsmodal.search.empty': { zh: '没有匹配的设置', en: 'No matching settings' },
   'settingsmodal.backend.change': { zh: '更改', en: 'Change' },
   'settingsmodal.backend.current': { zh: '当前：{mode}', en: 'Current: {mode}' },
@@ -322,10 +339,13 @@ const UPDATE_ERROR_KEYS: Record<string, string> = {
   unreachable: 'about.update.unreachable', 'disk-full': 'about.update.diskFull', 'no-permission': 'about.update.noPermission', 'file-busy': 'about.update.fileBusy',
 }
 
+/** 桌面配置里「重启后自动接着做」那一键(主进程 TanguStoredConfig.autoResumeInterrupted,缺省开)。共享契约 StoredDesktopConfig
+ *  在 tangu-agent/contracts 里、这一轮不动它,先在这里补上类型。 */
+type StoredWithAutoResume = StoredDesktopConfig & { autoResumeInterrupted?: boolean }
 type StaticTab = typeof SETTINGS_TABS[number]
 // 动态插件设置页用 `plugin:<id>`(Tangu 引擎插件)/ `fplugin:<id>`(Forsion 插件),都是 Obsidian 式一级入口。
 // ⚠️ 两套 id 空间会重名(deutschland-reiseglueck 引擎侧与 Forsion 侧各有一份),前缀必须分开。
-export type Tab = StaticTab | `plugin:${string}` | `fplugin:${string}`
+export type Tab = StaticTab | 'plugin-settings' | `plugin:${string}` | `fplugin:${string}`
 /**
  * openSettings 的深链目标:一级页、旧别名(见 settingsTarget.ts)或 `${tab}/${sub}` 二级落点
  * (如 'model/m-providers')。解析只在 resolveSettingsTarget 一处。
@@ -354,6 +374,7 @@ const TAB_ICONS: Partial<Record<Tab, React.ReactNode>> = {
   notes: <NotebookPen size={14} />,
   sync: <RefreshCw size={14} />,
   'amadeus-plugins': <Puzzle size={14} />,
+  'plugin-settings': <SlidersHorizontal size={14} />,
   advanced: <Wrench size={14} />,
   trash: <Trash2 size={14} />,
   permissions: <MonitorCog size={14} />,
@@ -381,13 +402,18 @@ const BACKEND_STATE_LABEL: Record<string, string> = {
   crashed: 'settings.backend.state.crashed',
 }
 
-/** 「呼吸感」开关行(theme/calm.ts):纯本机渲染偏好,行自己持有状态,不进设置草稿;别的窗口经 storage 事件跟上。 */
-function CalmRow({ k, anchor, icon, label, hint }: { k: CalmKey; anchor: string; icon: React.ReactNode; label: string; hint: string }) {
-  const [on, setOn] = useState(() => isCalmOn(k))
+
+/** 先放着的文件引擎也以 reason 'HELD' 列进 skipped(给旧界面看);这里另画 HeldSyncNotice,跳过那行滤掉。 */
+const noteSkipped = (st: AmadeusSyncStatus): AmadeusSyncStatus['skipped'] => st.skipped.filter((x) => x.reason !== 'HELD')
+
+/** 设置页同步那段:云端镜像 + 每个开了条目同步的库,有先放着的文件就各挂一块「N 篇和云端不一样,等你定」。 */
+function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; entries: AmadeusSyncStatus[] }) {
+  const groups = mirror && !mirror.binding ? [mirror, ...entries] : entries
+  const held = groups.filter((st) => st.held?.length)
+  if (!held.length) return null
   return (
-    <div className="settings-control-row" data-setting-anchor={anchor}>
-      <div className="settings-control-copy">{icon}<span><strong>{label}</strong><small>{hint}</small></span></div>
-      <SettingsSwitch checked={on} label={label} onChange={(next) => { setCalmOn(k, next); setOn(next) }} />
+    <div className="settings-row-notes">
+      {held.map((g) => <HeldSyncNotice key={g.binding ?? g.shareKey ?? ''} binding={g.binding ?? null} shareKey={g.shareKey} held={g.held!} />)}
     </div>
   )
 }
@@ -423,6 +449,8 @@ export const SettingsModal: React.FC<{
   initialTab?: SettingsTarget
   /** Open a physical global skill copy when navigating here from an Agent profile. */
   initialSkillKey?: string
+  /** 设置 › 同步的落点(智库同步第 2 步:右键「同步这个文件夹…」、首登卡片),浮窗经 params.syncFocus 带来。 */
+  initialSyncFocus?: SyncFocus
 }> = (p) => {
   const { t, locale } = useI18n()
   const showWaitDetails = useChatWaitDetailsEnabled()
@@ -432,6 +460,8 @@ export const SettingsModal: React.FC<{
   // 深链解析(一级页 + 子页)只在 resolveSettingsTarget 一处:连接/Forsion → 常规(general)的对应子页;
   // Agent CLI → agents/ag-clis;微信 → 通道;`${tab}/${sub}` 直达二级页。旧 normalizeTab 丢 sub = 登录入口全落错页(U-02)。
   const [initialTarget] = useState(() => resolveSettingsTarget(p.initialTab))
+  // 窗内设置(没有浮窗的宿主)走 openSyncSettings 的一次性交接;浮窗由 FloatingRoot 经 props 传
+  const [syncFocus] = useState<SyncFocus | undefined>(() => p.initialSyncFocus ?? (initialTarget.tab === 'sync' ? takePendingSyncFocus() ?? undefined : undefined))
   const [requestedTab, setTab] = useState<Tab>(initialTarget.tab as Tab)
   // 「电脑操作」引擎插件有固定的一级页(AI 组,挨着浏览器):旧的 plugin:computer-use 深链 / 插件列表里的「打开设置」都落到它。
   const rawTab: Tab = requestedTab === `plugin:${COMPUTER_USE_PLUGIN}` ? 'computer-use' : requestedTab
@@ -441,8 +471,8 @@ export const SettingsModal: React.FC<{
   // 商店「已连接 · 管理」深链到 connectors/conn:<server 名>:只在首次挂载时用一次,之后在导航里点「连接器」落列表
   const [initialConnector, setInitialConnector] = useState(() => (initialTarget.tab === 'connectors' && initialTarget.sub?.startsWith('conn:') ? initialTarget.sub.slice(5) : undefined))
   useEffect(() => { if (rawTab !== 'connectors') setInitialConnector(undefined) }, [rawTab])
-  /** 模型库当前的类型标签(默认模型页的「在模型库里管理」带着类型跳过来)。 */
-  const [libKind, setLibKind] = useState<ModelKind>('llm')
+  /** 模型库当前的类型标签(默认模型页的「在模型库里管理」带着类型跳过来)。旧深链 model/m-websearch 落到「联网搜索」标签。 */
+  const [libKind, setLibKind] = useState<LibKind>(() => (initialTarget.tab === 'model' && initialTarget.sub === 'm-websearch' ? 'websearch' : 'llm'))
   // 滑入方向:+1 点了右边的栏目,-1 左边,0 换了一级页(纯淡入)。喂给 .settings-sub[data-dir]。
   const [subDir, setSubDir] = useState(0)
   const [cloudAdvancedOpen, setCloudAdvancedOpen] = useState(false)
@@ -452,14 +482,6 @@ export const SettingsModal: React.FC<{
   // 普通入口先落一级列表;显式 deep link(initialTab)直达对应二级页。
   const [mobileMenuOpen, setMobileMenuOpen] = useState(() => mobileSettings && !p.initialTab)
   const [appVersion, setAppVersion] = useState<string>('')
-  // 背景色轴 + 它的自定义 seed(走 themeStore,不经 props 链;主题色轴仍走 props 的 onThemeChange)。
-  const themeBg = useTheme((s) => s.bg)
-  const setBg = useTheme((s) => s.setBg)
-  const themeBgSeed = useTheme((s) => s.bgSeed)
-  const setBgSeedValue = useTheme((s) => s.setBgSeedValue)
-  const themeSignal = useTheme((s) => s.signal)
-  const setSignal = useTheme((s) => s.setSignal)
-  const ambientOn = useTheme((s) => s.ambient)
   // 应用内自动更新状态(经 window.tangu.onUpdaterStatus 广播驱动;mac 仅检测引导手动下载)。
   const [upd, setUpd] = useState<UpdaterStatusInfo>({ phase: 'idle' })
   // 测试版通道(真源在主进程 config.json 的 updater.beta,这里只是它的镜像;开面板时拉一次)。
@@ -481,24 +503,14 @@ export const SettingsModal: React.FC<{
   const [showSysPrompt, setShowSysPrompt] = useState<boolean>(() => {
     try { return localStorage.getItem(SHOW_SYSTEM_PROMPT_KEY) === '1' } catch { return false }
   })
-  // 丝滑光标(默认关;localStorage,smoothCaret.ts 全局模块即时生效)。
-  const [smoothCaret, setSmoothCaret] = useState<boolean>(isSmoothCaretOn)
-  // 主页壁纸动效:和主页壁纸面板里的开关是同一个值(主页那边听同一份偏好)。
-  const [homeMotion, setHomeMotion] = useState(() => loadHomepageWallpaperPrefs().motion)
-  useEffect(() => onHomepageWallpaperPrefsChange(() => setHomeMotion(loadHomepageWallpaperPrefs().motion)), [])
-  // 划线菜单的排法(缺省视图工具在前;localStorage,条每次出现时现读)。
-  const [selBarOrder, setSelBarOrder] = useState(selectionBarOrder)
   // 聊天头像 / 输入建议是 Tangu 的偏好(核心插件化 2e-2):读写走 Tangu 交出的接缝,没装 Tangu 就不摆这两个开关。
   const tanguPrefs = readTanguPrefs()
   // 输入建议(缺省开;localStorage,promptSuggest.ts 每次现读)。
   const [promptSuggest, setPromptSuggest] = useState<boolean>(() => tanguPrefs?.promptSuggest.get() ?? false)
   // 对话里的可视化卡多少(auto / less / off;localStorage,随下一次 run 的 ui_settings 快照进引擎)。
   const [visualsPref, setVisualsPrefState] = useState<VisualsPref>(getVisualsPref)
-  const [chatAvatars, setChatAvatars] = useState<boolean>(() => tanguPrefs?.chatAvatars.get() ?? true)
-  const [ribbonAutoHome, setRibbonAutoHomeOn] = useState<boolean>(isRibbonAutoHome)
   // 「外围淡出」靠悬停恢复(calm.css 整段关在 hover: hover 里):没有悬停的设备上那一行与它的搜索结果都不出。
   const hoverCapable = !!window.matchMedia?.('(hover: hover)').matches
-  const ribbonRecent = useRibbonStore((s) => s.recentCount)
   // 画布双击聚焦(默认开;纯本机视口偏好，不进笔记/桌面后端配置)。
   const [canvasDoubleClickFocus, setCanvasDoubleClickFocus] = useState<boolean>(canvasDoubleClickFocusEnabled)
   const [aiSpaceTrigger, setAiSpaceTrigger] = useState<boolean>(aiSpaceTriggerEnabled) // 正文 AI 空行空格唤起(G3-07,缺省关,本机)
@@ -506,23 +518,6 @@ export const SettingsModal: React.FC<{
   const bracketAutoPair = useBracketAutoPair() // 正文 + 代码块括号 / 引号自动成对(本机偏好,R-27 的 key)
   const markdownAutoPair = useMarkdownAutoPair() // 选中文字后敲 * _ ~ = $ % 包裹(本机偏好)
   const [canvasOverviewZ, setCanvasOverviewZ] = useState<number>(canvasOverviewZoom)
-  // 界面字体三档(空 = 跟随主题;uiFont.ts 注入 <style> 即刻生效)。
-  const [fonts, setFonts] = useState<Record<FontSlot, string>>(() => ({
-    ui: readFont('ui'), body: readFont('body'), mono: readFont('mono'),
-  }))
-  // 界面缩放与快捷键/命令面板共用 uiZoom 单一真源。设置页只订阅已有的缩放事件，
-  // 以便面板开着时按 ⌘/Ctrl +/- 也能当场刷新百分比与预设选中态。
-  const [uiZoom, setUiZoomState] = useState<number>(getUiZoom)
-  useEffect(() => {
-    const syncUiZoom = (): void => setUiZoomState(getUiZoom())
-    window.addEventListener(UI_ZOOM_EVENT, syncUiZoom)
-    return () => window.removeEventListener(UI_ZOOM_EVENT, syncUiZoom)
-  }, [])
-  const setFont = (slot: FontSlot, v: string): void => {
-    setFonts((f) => ({ ...f, [slot]: v }))
-    writeFont(slot, v)
-    applyUiFonts()
-  }
   // 开发者「摘要栏卡片立体感」(见 SUMMARY_ELEVATION_KEY)。
   const [summaryElevation, setSummaryElevationState] = useState<string>(() => {
     try { const v = localStorage.getItem(SUMMARY_ELEVATION_KEY); return v === 'float' || v === 'flat' ? v : 'half' } catch { return 'half' }
@@ -541,7 +536,6 @@ export const SettingsModal: React.FC<{
     try { return localStorage.getItem(ACTIVITY_VIEW_KEY) === '1' } catch { return false }
   })
   const [draft, setDraft] = useState(p.cfg)
-  const [themesReloading, setThemesReloading] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState('')
   const [models, setModels] = useState<ModelsResponse | null>(null)
@@ -562,7 +556,7 @@ export const SettingsModal: React.FC<{
   const mobileExtend = !!window.tangu?.mobile && !!window.tangu?.extendMobile
   const extendPages = usePluginStore((s) => (publicEntry || mobileExtend) && s.settingsViews.some((o) => o.pluginId === 'forsion-extend' && s.activeIds.includes(o.pluginId)))
   // 插件页(amadeus-plugins)与左栏 fplugin:<id> 直达项的**同一道闸**:桌面 / 设备页 / Android App(2026-10-02 起
-  // 市场能装 Forsion 插件,插件宿主在 mobile/src/plugins)。三处(tabItems、tab 推导、forsionNavItems)必须一致,
+  // 市场能装 Forsion 插件,插件宿主在 mobile/src/plugins)。三处(tabItems、tab 推导、「插件设置」的 Forsion 条目)必须一致,
   // 否则 fplugin: 深链在手机上被推导弹回首页。web 云壳没有插件宿主(listPlugins 恒空),照旧不列。
   const pluginsPage = isDesktop || unitPage || (!!window.tangu?.mobile && !!window.amadeus)
   // 捆绑包级联(内嵌引擎插件随父插件启停)只给本机桌面:设备页的 cfg 指向对方引擎,手机的 cfg 指向云端网关 —— 都不能 PUT。
@@ -572,6 +566,45 @@ export const SettingsModal: React.FC<{
   // 引擎插件清单(异步到);「电脑操作」的一级页跟着它在不在。
   const [plugins, setPlugins] = useState<PluginInfo[] | null>(null)
   const computerUse = (plugins || []).find((pl) => pl.id === COMPUTER_USE_PLUGIN && pl.enabled && pl.settings)
+  const pluginNm = (pl: PluginInfo): string => (locale === 'en' && pl.nameEn ? pl.nameEn : pl.name)
+
+  // ── 「扩展 › 插件设置」折叠组(方案 P4,2026-11-18 用户定)。原来每个有设置的插件各占一个一级项,几十个插件会把左栏冲垮;
+  // 现在收进一个父项:引擎插件 `plugin:<id>` + Forsion 插件 `fplugin:<id>`,开着关着都列(关着的灰),按显示名排;
+  // 超过 8 个只列最近打开的 5 个 + 「另外 N 个…」(列表页 `plugin-settings`)。条目与排序在 pluginSettingsNav.ts。
+  // ⚠️ Forsion 插件那半的闸必须与「插件」页(amadeus-plugins,pluginsPage)一致:window.amadeus 在、那一页却不在(web 云壳),
+  // 只按 amadeus 放行会列出一批点「返回」就被推导弹回首页的条目。
+  // ⚠️ pluginStore.enable() 给每个启用插件自动塞一行 `workFolder`,那行人人都有,不算「有设置」(pluginsWithSettingsPanel)。
+  const asList = <T,>(x: unknown): T[] => (Array.isArray(x) ? x as T[] : [])
+  const amxPlugins = asList<AmadeusPlugin>(usePluginStore((s) => s.plugins))
+  const amxActiveIds = asList<string>(usePluginStore((s) => s.activeIds))
+  const amxDisabledIds = asList<string>(usePluginStore((s) => s.disabledIds))
+  const amxSettings = asList<{ pluginId: string; item: { key: string } }>(usePluginStore((s) => s.settings))
+  const amxSettingsViews = usePluginStore((s) => s.settingsViews)
+  const amxSettingsPages = asList<{ pluginId: string; item: { title: string | (() => string); keywords?: string } }>(usePluginStore((s) => s.settingsPages))
+  const forsionPluginHost = pluginsPage && !!window.amadeus
+  const forsionLive = new Set(forsionPluginHost
+    ? pluginsWithSettingsPanel(amxPlugins, amxActiveIds, amxSettings, asList(amxSettingsViews), amxSettingsPages).map((pl) => pl.id) : [])
+  const forsionLiveSig = [...forsionLive].sort().join('\n')
+  const [knownPluginSettings, setKnownPluginSettings] = useState(readKnownPluginSettings)
+  // 在跑的插件有没有设置记一笔:关掉以后照样列在「插件设置」里(灰的)。读不出原来那份就不写(syncKnown 自己判)。
+  useEffect(() => {
+    if (!forsionPluginHost) return
+    const next = syncKnownPluginSettings(amxActiveIds, forsionLive)
+    if (next) setKnownPluginSettings((prev) => (prev === next ? prev : next))
+  }, [forsionPluginHost, forsionLiveSig, amxActiveIds.join('\n')])
+  const pageTitleOf = (title: string | (() => string)): string => { try { return typeof title === 'function' ? String(title() ?? '') : String(title ?? '') } catch { return '' } }
+  const pluginSettingsEntries: PluginSettingsEntry[] = sortPluginSettingsEntries([
+    ...(isDesktop ? (plugins || []).filter((pl) => pl.settings && pl.id !== COMPUTER_USE_PLUGIN).map((pl): PluginSettingsEntry => ({
+      tab: `plugin:${pl.id}`, kind: 'engine', id: pl.id, name: pluginNm(pl), enabled: !!pl.enabled,
+      keywords: `${pl.id} ${pl.name} ${pl.nameEn ?? ''}`, meta: pluginMetaLine(t, pl.version, enginePluginSource(pl)),
+    })) : []),
+    ...(forsionPluginHost ? amxPlugins.filter((pl) => forsionPluginHasSettings(pl.id, amxActiveIds.includes(pl.id), forsionLive, knownPluginSettings)).map((pl): PluginSettingsEntry => ({
+      tab: `fplugin:${pl.id}`, kind: 'forsion', id: pl.id, name: pluginDisplayName(pl, locale), enabled: pluginWanted(pl, amxDisabledIds),
+      keywords: [pl.id, pl.name, pl.nameEn ?? '', ...amxSettingsPages.filter((o) => o.pluginId === pl.id).map((o) => `${pageTitleOf(o.item.title)} ${o.item.keywords ?? ''}`)].join(' '),
+      meta: pluginMetaLine(t, pl.version, forsionPluginSource(pl)),
+    })) : []),
+  ], locale === 'en' ? 'en' : 'zh')
+  const [recentPluginSettings, setRecentPluginSettings] = useState(readRecentPluginSettings)
   // 委托管理员只管 Agent:设置里只留 Agent 与技能两页(别的页的数据面全在那台设备的白名单外;见 services/delegatedAdmin.ts)。
   const delegatedTabs = DELEGATED_SETTINGS_TABS.map((id) => [id, t(`settings.tab.${id}`)] as [Tab, string])
   const tabItems = isDelegatedAdmin() ? delegatedTabs : [
@@ -590,6 +623,8 @@ export const SettingsModal: React.FC<{
     ...(isDesktop && computerUse ? ([['computer-use', t('settings.tab.computerUse')]] as Array<[Tab, string]>) : []),
     // 插件页设备页也给(插件在 B 端真的装载运行,列表/启停是本页 runtime 行为,不碰对方设备)。
     ...(pluginsPage ? ([['amadeus-plugins', t('settings.tab.amadeusPlugins')]] as Array<[Tab, string]>) : []),
+    // 插件设置(折叠父项 + 列表页):有一个带设置的插件才列
+    ...(pluginSettingsEntries.length ? ([['plugin-settings', t('settings.tab.pluginSettings')]] as Array<[Tab, string]>) : []),
     // Forsion 云端(账号 / 云端地址 / 记忆同步 / 笔记在线同步)整页住在 Extend 的桥键后面:停用或没装 Extend 就没有这一页
     ...(cloudAccount && (isDesktop || extendPages) ? ([['forsion', t('settings.tab.forsionCloud')]] as Array<[Tab, string]>) : []),
     ...(isDesktop && !!window.amadeus ? ([['notes', t('settings.tab.notes')]] as Array<[Tab, string]>) : []),
@@ -622,9 +657,12 @@ export const SettingsModal: React.FC<{
     ? rawTab
     : (tabItems[0]?.[0] ?? rawTab)
   const isPluginTab = tab.startsWith('plugin:') || tab.startsWith('fplugin:')
+  // 记最近打开的插件设置页(折叠时列哪 5 个)
+  useEffect(() => { if (isPluginSettingsTab(tab)) setRecentPluginSettings(touchRecentPluginSettings(tab)) }, [tab])
   // 有天然子页面的设置项改成折叠导航。桌面初次打开时展开当前项；移动端首页从总项开始。
+  // 「插件设置」父项缺省展开(P4)。
   const [expandedTabs, setExpandedTabs] = useState<Set<Tab>>(() => (
-    mobileSettings ? new Set() : new Set([tab])
+    mobileSettings ? new Set<Tab>(['plugin-settings']) : new Set<Tab>([tab, 'plugin-settings'])
   ))
 
   // 桌面正文里的直达入口也要把对应总项带开；移动端返回首页时保留用户刚才的折叠状态。
@@ -726,25 +764,16 @@ export const SettingsModal: React.FC<{
   const [customProviders, setCustomProviders] = useState<DirectProviderConfig[]>([])
   /** 装了 Extend 且登录有效:语音通话的云端模型此时才可选(默认模型页、模型库、语音页三处同一口径)。 */
   const realtimeSignedIn = cloudAccount && !!authSt?.loggedIn && authSt.tokenValid !== false
-  /** 正在编辑的直连连接:rows = 每个模型一行(类型 + 纯文本),保存时再拆回 modelIds / imageModelIds / ttsModelIds / asrModelIds / noVisionModelIds。
-   *  isNew = 「添加连接」(编辑区画在列表下面);否则画在被编辑的那一行下面。base = 打开时的原配置(保存时留住行表示不了的旧归属);
-   *  editId 区分每次打开:拉取回包时编辑区已经换了一条连接,就不往里并。 */
-  const [editProvider, setEditProvider] = useState<(DirectProviderConfig & { rows: ProviderModelRow[]; isNew?: boolean; original?: string; base: Partial<DirectProviderConfig>; editId: number; preset?: string; autoId?: string }) | null>(null)
-  const [manualModel, setManualModel] = useState('')
-  // 语速输入的编辑态缓冲(null=未在编辑,显示已存值):清空/打半截时不反弹,blur 时非法则恢复旧值。
-  const [providerTestMsg, setProviderTestMsg] = useState('')
-  const [providerTesting, setProviderTesting] = useState(false)
-  const providerTestAbort = useRef<AbortController | null>(null) // 供「测试连接」取消用
-  const [providerSaveMsg, setProviderSaveMsg] = useState('')
+  /** 模型与服务(11-26 C2):添加连接 / 添加模型两个弹窗,和模型清单「只看某条连接」。 */
+  const [addConnOpen, setAddConnOpen] = useState(false)
+  const [addModels, setAddModels] = useState<{ draft?: ConnectionDraft; providerId?: string } | null>(null)
+  const [libProvider, setLibProvider] = useState<string | null>(null)
+  const [libMsg, setLibMsg] = useState('')
   // 本地联网搜索(BYO-key;engine /agent/websearch)。wsRed=null 表示端点不可用(云端/旧后端)→ 整段隐藏。
   const [wsRed, setWsRed] = useState<LocalWebSearchRedacted | null>(null)
   // 镜像连通性测试(设置页管理后端)
   const [mirrorTesting, setMirrorTesting] = useState(false)
   const [mirrorTest, setMirrorTest] = useState<MirrorTestResult | null>(null)
-  // 「拉取模型」:后端代拉 baseUrl/models → 并进 editProvider.rows(按模型名猜类型)。
-  const [modelSearch, setModelSearch] = useState('')
-  const [fetchingModels, setFetchingModels] = useState(false)
-  const [fetchModelsMsg, setFetchModelsMsg] = useState('')
   // 高级→导出日志:把当前会话的全部对话 + 后端运行日志打包成一个 JSON,便于开发者排障。
   const [exporting, setExporting] = useState(false)
   const [exportMsg, setExportMsg] = useState('')
@@ -811,12 +840,12 @@ export const SettingsModal: React.FC<{
     reloadPlugins()
     void listAgents(homeTarget()).then(setPluginAgents).catch(() => { /* ignore */ })
   }, [p.open, isDesktop, reloadPlugins, p.cfg])
-  // `plugin:<id>` 只有「启用且声明了设置项」的引擎插件才有页(与引擎插件列表里那颗「打开设置」同一道闸)。
+  // `plugin:<id>` 只有「声明了设置项」的引擎插件才有页(P4 起关着的也有,页上是「已停用 · 启用」);「电脑操作」一级页仍要开着。
   // 商店的「打开设置」、agent 的 open-settings 都可能带来别的 id:清单到了再判,落到引擎插件列表(那一行上有它的开关)。
   useEffect(() => {
     if (!(rawTab.startsWith('plugin:') || rawTab === 'computer-use') || !plugins) return
     const pl = plugins.find((x) => x.id === (rawTab === 'computer-use' ? COMPUTER_USE_PLUGIN : rawTab.slice('plugin:'.length)))
-    if (!(pl?.enabled && pl.settings)) { goTab('amadeus-plugins'); setSub('pl-engine') }
+    if (!(pl?.settings && (pl.enabled || rawTab !== 'computer-use'))) { goTab('amadeus-plugins'); setSub('pl-engine') }
   }, [rawTab, plugins])
 
   // 本地联网搜索配置:进模型 tab 拉取;云端/旧后端 404 → wsRed=null 整段隐藏。
@@ -826,22 +855,8 @@ export const SettingsModal: React.FC<{
       .then(setWsRed)
       .catch(() => setWsRed(null))
   }, [p.open, tab, isDesktop, p.cfg])
-  const pluginNm = (pl: PluginInfo): string => (locale === 'en' && pl.nameEn ? pl.nameEn : pl.name)
-  const pluginNavItems = (plugins || [])
-    .filter((pl) => pl.enabled && pl.settings && pl.id !== COMPUTER_USE_PLUGIN)
-    .map((pl) => [`plugin:${pl.id}`, pluginNm(pl)] as [Tab, string])
-
-  // Forsion 插件同款待遇:有真设置的各成左栏一级项,免得几十个插件全靠进插件页逐张卡点开找。
-  // ⚠️ pluginStore.enable() 给每个启用插件自动塞一行 `workFolder`,那行人人都有,不算「有设置」。
-  const amxPlugins = usePluginStore((s) => s.plugins)
-  const amxActiveIds = usePluginStore((s) => s.activeIds)
-  const amxSettings = usePluginStore((s) => s.settings)
-  const amxSettingsViews = usePluginStore((s) => s.settingsViews)
-  // ⚠️ 闸必须与「插件」页(amadeus-plugins,pluginsPage)一致:window.amadeus 在、那一页却不在(web 云壳),
-  // 只按 amadeus 放行会列出一批点「返回」就被推导弹回首页的条目。
-  const forsionNavItems: Array<[Tab, string]> = !(pluginsPage && window.amadeus) ? []
-    : pluginsWithSettingsPanel(amxPlugins, amxActiveIds, amxSettings, amxSettingsViews)
-      .map((pl) => [`fplugin:${pl.id}`, pluginDisplayName(pl, locale)] as [Tab, string])
+  /** 详情页 / 插件列表里的「设置」直达:落到它在「插件设置」里的那一页。 */
+  const openForsionSettings = (id: string): void => goTab(`fplugin:${id}` as Tab)
   // 首方内置包(Forsion Extend)挂进「Forsion 云端」的自绘子页:插件启用、面板声明了 category。设备页不挂(那边不是本机账号)。
   const cloudViews = cloudAccount && ((isDesktop && !unitPage) || publicEntry || mobileExtend)
     ? amxSettingsViews.filter((o) => amxActiveIds.includes(o.pluginId) && isPlacedSettingsView(amxPlugins.find((pl) => pl.id === o.pluginId), o.item))
@@ -1219,10 +1234,18 @@ export const SettingsModal: React.FC<{
     p.onReconnect(patch)
   }
 
+  /** 插件设置页的标题 = 插件名(不在「插件设置」里的,比如深链到一个没有设置的插件,也按名字)。 */
+  const pluginTabName = (id: Tab): string | undefined => {
+    const hit = pluginSettingsEntries.find((e) => e.tab === id)?.name
+    if (hit) return hit
+    if (id.startsWith('fplugin:')) { const pl = amxPlugins.find((x) => x.id === id.slice('fplugin:'.length)); return pl ? pluginDisplayName(pl, locale) : undefined }
+    if (id.startsWith('plugin:')) { const pl = (plugins || []).find((x) => x.id === id.slice('plugin:'.length)); return pl ? pluginNm(pl) : undefined }
+    return undefined
+  }
   const activeTabLabel = isPluginTab
-    ? ([...forsionNavItems, ...pluginNavItems].find(([id]) => id === tab)?.[1] || t('settings.tab.plugins'))
+    ? (pluginTabName(tab) || t('settings.tab.plugins'))
     : (tabItems.find(([id]) => id === tab)?.[1] || (tab === 'computer-use' ? t('settings.tab.computerUse') : t('settings.title')))
-  const pageDescriptionKey: Partial<Record<StaticTab, string>> = {
+  const pageDescriptionKey: Partial<Record<StaticTab | 'plugin-settings', string>> = {
     forsion: 'settings.page.forsionCloudDescription',
     general: 'settings.page.generalDescription',
     spaces: 'settings.page.spacesDescription',
@@ -1242,6 +1265,7 @@ export const SettingsModal: React.FC<{
     browser: 'settings.page.browserDescription',
     'computer-use': 'settings.page.computerUseDescription',
     'amadeus-plugins': PRODUCT.nativeFeatures !== undefined ? 'settings.amadeusPlugins.unitIntro' : 'settings.page.pluginsDescription',
+    'plugin-settings': 'plugsettings.page.description',
     advanced: 'settings.page.advancedDescription',
     trash: 'trash.page',
     // 手机 App 的同名页是通知 / 操作这台手机 / 麦克风三项,不是电脑的那几项权限
@@ -1281,8 +1305,6 @@ export const SettingsModal: React.FC<{
     model: [
       ['m-models', t('modelsettings.defaults')],
       ['m-display', t('modelsettings.display')],
-      ...(isDesktop ? [['m-providers', t('modelsettings.providers')] as [string, string]] : []),
-      ...(isDesktop && wsRed ? [['m-websearch', t('settings.sub.webSearch')] as [string, string]] : []),
       ...((isDesktop || window.tangu?.mobile) && stored ? [['m-voice', t('settings.sub.voice')] as [string, string]] : []),
     ],
     // 主题**刻意不设中分类**(用户拍板):设计语言/配色/明暗/界面大小/阴影/玻璃/光标 各自一张小卡就够,
@@ -1324,8 +1346,21 @@ export const SettingsModal: React.FC<{
   } as Record<string, Array<[string, string]>>)
   const subItemsForTab = (id: Tab): Array<[string, string]> => subItemsByTab[id] ?? []
   const subItems = subItemsForTab(tab)
-  const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : sub
+  // 提供方、联网搜索 11-26 并进「模型与服务」(m-display):旧的子页 id(深链、插件、设置搜索、Agent 的 open-settings)照样认
+  const resolvedSub = tab === 'forsion' ? resolveCloudSettingsKey(cloudViews, sub) : tab === 'model' ? modelSubAlias(sub) : sub
   const activeSub = subItems.some(([k]) => k === resolvedSub) ? resolvedSub : (subItems[0]?.[0] ?? '')
+  const showCloudSync = tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn'))
+  const legacyEngines = useVaultSyncRaw((s) => showCloudSync ? s.legacy : null)
+  const entries = legacyEngines ? Object.values(legacyEngines).filter((st) => st.binding && st.enabled) : []
+  useWatchMirrorRetirement(p.open && showCloudSync)
+  const showLegacyCloudSync = useMirrorRetirement((s) => s.done !== true)
+  const retryRetirementRead = useMirrorRetirement((s) => s.done === undefined && s.failed)
+  // 退役只停镜像，旧引擎的 enabled 仍可能为 true。
+  const mirrorStatus = showLegacyCloudSync && noteSync?.enabled ? noteSync : null
+  const mirrorError = mirrorStatus?.state !== 'auth-required' ? mirrorStatus?.error : null
+  const mirrorSkipped = mirrorStatus ? noteSkipped(mirrorStatus) : []
+  const entryDeletes = entries.reduce((sum, entry) => sum + (entry.ownPendingDeletions ?? 0), 0)
+  const pendingDeletes = Math.max(entryDeletes, mirrorStatus?.pendingDeletions ?? 0)
   const cloudParentKey = cloudSettingsParent(cloudViews, activeSub)
   const cloudNavKey = groupedCloud && activeSub === 'f-conn' ? 'f-sync' : cloudParentKey
   const cloudTabs = tab === 'forsion' ? cloudSettingsTabs(cloudViews, activeSub) : []
@@ -1337,7 +1372,7 @@ export const SettingsModal: React.FC<{
       : cloudNavKey === 'fx:forsion-extend:feedback' ? 'settingsmodal.cloudHelpDescription'
         : cloudNavKey === 'fx:forsion-extend:privacy' ? 'settingsmodal.cloudPrivacyDescription' : ''
   const activeSubLabel = subItems.find(([k]) => k === activeSub)?.[1] ?? ''
-  const modelSubDescriptions: Record<string, string> = { 'm-models': 'modelsettings.defaultsHint', 'm-display': 'modelsettings.displayHint', 'm-providers': 'modelsettings.providersHint', 'm-websearch': 'modelsettings.searchHint', 'm-voice': 'modelsettings.voiceHint' }
+  const modelSubDescriptions: Record<string, string> = { 'm-models': 'modelsettings.defaultsHint', 'm-display': isDesktop ? 'modelsettings.servicesHint' : 'modelsettings.displayHint', 'm-voice': 'modelsettings.voiceHint' }
   // 换页/换子页面后:①选中项滚到可见；②正文回到顶部 —— ⚠️ 滚动容器是**外层**
   // .settings-body,内层 `key` 重挂不会重置父容器的
   // scrollTop:在技能库往下滚过再切到另一个长分类,会直接落在新页中段(短分类则落到底)。
@@ -1355,6 +1390,7 @@ export const SettingsModal: React.FC<{
   }
   const openSubPage = (id: Tab, key: string): void => {
     if (id === 'forsion' && key === 'f-sync') setCloudAdvancedOpen(false)
+    if (id === 'model' && key === 'm-websearch') setLibKind('websearch')
     if (id === tab) pickSub(key)
     else {
       goTab(id)
@@ -1369,17 +1405,33 @@ export const SettingsModal: React.FC<{
       { key: 'workspace', label: t('settings.group.workspace'), tabs: ['forsion', 'general', 'spaces', 'notes', 'sync'] },
       { key: 'appearance', label: t('settings.group.appearance'), tabs: ['theme', 'shortcuts', 'notifications', 'statusbar'] },
       { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
-      { key: 'extensions', label: t('settings.group.extensions'), tabs: ['amadeus-plugins'] },
+      { key: 'extensions', label: t('settings.group.extensions'), tabs: ['amadeus-plugins', 'plugin-settings'] },
       { key: 'system', label: t('settings.group.system'), tabs: ['trash', 'permissions', 'units', 'remote-sessions', 'computer-history', 'advanced', 'developer', 'about'] },
     ] },
   ]
   const navItemsForGroup = (grp: { key: string; tabs: Tab[] }): Array<[Tab, string]> => {
-    const base = grp.tabs
+    // 插件不再各占一级项:都收在「插件设置」父项下面(navChildrenFor),手机一级列表同一份。
+    return grp.tabs
       .map((id) => tabItems.find(([tid]) => tid === id))
       .filter((x): x is [Tab, string] => !!x)
-    // 「社区插件」组末尾追加已启用且有设置的外置插件,动态项同样进入移动端一级列表。
-    return grp.key === 'extensions' ? [...base, ...forsionNavItems, ...pluginNavItems] : base
   }
+  /** 左栏 / 手机一级列表里一个父项下面的子项。普通父项 = 它的子页;「插件设置」= 各插件的设置页(各是一个一级 tab)。 */
+  type NavChild = { key: string; label: string; active: boolean; open(): void; off?: boolean; more?: boolean }
+  const pluginNavChildren = (ql: string): NavChild[] => {
+    const child = (e: PluginSettingsEntry): NavChild => ({ key: e.tab, label: e.name, active: tab === e.tab, open: () => goTab(e.tab), off: !e.enabled })
+    // 搜索时:父项名本身命中 → 全列;否则只列命中的插件(名字或别名),不折叠
+    if (ql) return t('settings.tab.pluginSettings').toLowerCase().includes(ql) ? pluginSettingsEntries.map(child) : pluginSettingsEntries.filter((e) => matchPluginSettingsEntry(e, ql)).map(child)
+    const { shown, more } = pluginSettingsNavEntries(pluginSettingsEntries, recentPluginSettings, isPluginSettingsTab(tab) ? tab : undefined)
+    return [
+      ...shown.map(child),
+      ...(more ? [{ key: 'plugin-settings', label: t('plugsettings.more', { n: more }), active: tab === 'plugin-settings', open: () => goTab('plugin-settings'), more: true }] : []),
+    ]
+  }
+  const navChildrenFor = (id: Tab, ql = ''): NavChild[] => id === 'plugin-settings'
+    ? pluginNavChildren(ql)
+    : navSubItemsForTab(id).map(([key, label]) => ({ key, label, active: tab === id && (id === 'forsion' ? cloudNavKey : activeSub) === key, open: () => openSubPage(id, key) }))
+  /** 父项「在这一支上」:插件设置父项在任一插件设置页或列表页时都算。 */
+  const navOwns = (id: Tab): boolean => (id === 'plugin-settings' ? isPluginTab || tab === 'plugin-settings' : tab === id)
   const toggleTab = (id: Tab): void => {
     setExpandedTabs((previous) => {
       const next = new Set(previous)
@@ -1388,11 +1440,11 @@ export const SettingsModal: React.FC<{
       return next
     })
   }
-  const toggleDesktopTab = (id: Tab, items: Array<[string, string]>): void => {
+  const toggleDesktopTab = (id: Tab, items: NavChild[]): void => {
     const opening = !expandedTabs.has(id)
     toggleTab(id)
-    // 桌面端总项与右侧内容区联动：展开时默认展示它的第一个具体子页面。
-    if (opening && items[0]) openSubPage(id, items[0][0])
+    // 桌面端总项与右侧内容区联动：展开时默认展示它的第一个具体子页面(「插件设置」只开合:第一个插件不比别的特殊)。
+    if (opening && items[0] && id !== 'plugin-settings') items[0].open()
   }
   const toggleMobileTab = (id: Tab): void => {
     // 移动端仍停留在设置首页；只有点下面的具体子项才进入二级界面。
@@ -1423,7 +1475,11 @@ export const SettingsModal: React.FC<{
   const searchEntryVisible = (e: SettingsSearchEntry): boolean => {
     // 与导航同一套门控:一级页在本端存在、子页在 subItemsByTab 里,再加面板自身的显示条件。
     if (!tabItems.some(([id]) => id === e.tab)) return false
-    if (e.sub && !subItemsForTab(e.tab as Tab).some(([k]) => k === e.sub)) return false
+    const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub // 11-26:提供方 / 联网搜索并进「模型与服务」,旧子页 id 照旧可搜
+    // 并页后这几块只在桌面画(联网搜索还要引擎报了端点),和旧子页的门控一致
+    if (e.id === 'web-search' && !(isDesktop && wsRed)) return false
+    if ((e.id === 'model-providers' || e.id === 'masking') && !isDesktop) return false
+    if (subKey && !subItemsForTab(e.tab as Tab).some(([k]) => k === subKey)) return false
     return (e.needs ?? []).every((need) => need === 'stored' ? !!stored
       : need === 'desktop' ? isDesktop
       : need === 'host' ? isDesktop && !unitPage
@@ -1449,7 +1505,9 @@ export const SettingsModal: React.FC<{
         const items = secHit || grp.label.toLowerCase().includes(navQl)
           ? all
           : all.filter(([id, label]) => label.toLowerCase().includes(navQl)
-            || subItemsForTab(id).some(([, childLabel]) => childLabel.toLowerCase().includes(navQl)))
+            || (id === 'plugin-settings'
+              ? pluginSettingsEntries.some((e) => matchPluginSettingsEntry(e, navQl))
+              : subItemsForTab(id).some(([, childLabel]) => childLabel.toLowerCase().includes(navQl))))
         return { key: grp.key, label: grp.label, items }
       })
       .filter((g) => g.items.length > 0)
@@ -1457,7 +1515,8 @@ export const SettingsModal: React.FC<{
   }).filter((sec) => sec.groups.length > 0)
   const searchPathLabel = (e: SettingsSearchEntry): string => {
     const tabLabel = tabItems.find(([id]) => id === e.tab)?.[1] ?? ''
-    const subLabel = e.sub ? subItemsForTab(e.tab as Tab).find(([k]) => k === e.sub)?.[1] : ''
+    const subKey = e.tab === 'model' && e.sub ? modelSubAlias(e.sub) : e.sub
+    const subLabel = subKey ? subItemsForTab(e.tab as Tab).find(([k]) => k === subKey)?.[1] : ''
     const parent = e.tab === 'forsion' && e.sub ? cloudSettingsParent(cloudViews, e.sub) : ''
     const parentLabel = parent !== e.sub ? subItemsForTab('forsion').find(([key]) => key === parent)?.[1] : ''
     return subLabel ? `${tabLabel} › ${parentLabel ? `${parentLabel} › ` : ''}${subLabel}` : tabLabel
@@ -1547,7 +1606,7 @@ export const SettingsModal: React.FC<{
                 <h2>{grp.label}</h2>
                 <div className="settings-mobile-group-card">
                   {items.map(([id, label]) => {
-                    const children = navSubItemsForTab(id)
+                    const children = navChildrenFor(id)
                     const expandable = children.length > 0
                     const expanded = expandable && expandedTabs.has(id)
                     const childrenId = `settings-mobile-subitems-${id.replace(':', '-')}`
@@ -1574,16 +1633,16 @@ export const SettingsModal: React.FC<{
                         </button>
                         {expanded && (
                           <div className="settings-mobile-subitems" id={childrenId}>
-                            {children.map(([key, childLabel]) => (
+                            {children.map((c) => (
                               <button
                                 type="button"
-                                className="settings-mobile-subrow"
-                                data-settings-sub={key}
-                                key={key}
-                                onClick={() => { openSubPage(id, key); setMobileMenuOpen(false) }}
+                                className={`settings-mobile-subrow${c.off ? ' settings-nav-subitem--off' : ''}${c.more ? ' settings-nav-subitem--more' : ''}`}
+                                data-settings-sub={c.key}
+                                key={c.key}
+                                onClick={() => { c.open(); setMobileMenuOpen(false) }}
                               >
                                 <span className="settings-mobile-subrow-mark" aria-hidden="true" />
-                                <span>{childLabel}</span>
+                                <span>{c.label}</span>
                                 <ChevronRight size={16} aria-hidden="true" />
                               </button>
                             ))}
@@ -1656,7 +1715,7 @@ export const SettingsModal: React.FC<{
                   <div key={grp.key} className="settings-nav-group">
                     <div className="settings-nav-grouphead">{grp.label}</div>
                     {grp.items.map(([id, label]) => {
-                      const children = navSubItemsForTab(id)
+                      const children = navChildrenFor(id, ql)
                       const expandable = children.length > 0
                       // 搜索临时展开命中总项，但不篡改用户原本的折叠选择。
                       const expanded = expandable && (!!ql || expandedTabs.has(id))
@@ -1665,7 +1724,7 @@ export const SettingsModal: React.FC<{
                         <div className="settings-nav-parent" key={id}>
                           <button
                             type="button"
-                            className={tab === id ? (expandable ? 'has-active' : 'active') : ''}
+                            className={navOwns(id) ? (expandable ? 'has-active' : 'active') : ''}
                             aria-current={tab === id ? 'page' : undefined}
                             aria-expanded={expandable ? expanded : undefined}
                             aria-controls={expandable ? childrenId : undefined}
@@ -1676,16 +1735,17 @@ export const SettingsModal: React.FC<{
                           </button>
                           {expanded && (
                             <div className="settings-nav-subitems" id={childrenId}>
-                              {children.map(([key, childLabel]) => (
+                              {children.map((c) => (
                                 <button
                                   type="button"
-                                  className={`settings-nav-subitem${tab === id && (id === 'forsion' ? cloudNavKey : activeSub) === key ? ' active' : ''}`}
-                                  aria-current={tab === id && (id === 'forsion' ? cloudNavKey : activeSub) === key ? 'page' : undefined}
-                                  key={key}
-                                  onClick={() => openSubPage(id, key)}
+                                  className={`settings-nav-subitem${c.active ? ' active' : ''}${c.off ? ' settings-nav-subitem--off' : ''}${c.more ? ' settings-nav-subitem--more' : ''}`}
+                                  aria-current={c.active ? 'page' : undefined}
+                                  data-settings-nav-child={c.key}
+                                  key={c.key}
+                                  onClick={c.open}
                                 >
                                   <span className="settings-nav-subitem-mark" aria-hidden="true" />
-                                  <span>{childLabel}</span>
+                                  <span>{c.label}</span>
                                 </button>
                               ))}
                             </div>
@@ -2185,12 +2245,12 @@ export const SettingsModal: React.FC<{
                 )}
 
                 {/* Forsion 云端 → 同步:与 Extend 画的五页同一套卡片(SettingsPanel / SettingsRow),同一分类里别一半新一半旧 */}
-                {tab === 'forsion' && (activeSub === 'f-sync' || (groupedCloud && activeSub === 'f-conn')) && (
+                {showCloudSync && (
                   <>
-                    {window.amadeusSync && noteSync && (
-                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={t('settings.notes.cloudSyncHint')}>
+                    {window.amadeusSync && ((showLegacyCloudSync && noteSync) || pendingDeletes > 0 || entries.some((st) => st.held?.length)) && (
+                      <SettingsPanel icon={<NotebookPen size={16} />} title={t('settings.notes.cloudSyncLabel')} description={showLegacyCloudSync ? t('settings.notes.cloudSyncHint') : undefined}>
                         <div className="settings-control-list">
-                          <SettingsRow
+                          {showLegacyCloudSync && noteSync && <SettingsRow
                             label={t('settings.forsionCloud.noteSyncOn')}
                             control={(
                               <SettingsSwitch
@@ -2203,50 +2263,58 @@ export const SettingsModal: React.FC<{
                                 }}
                               />
                             )}
-                          />
-                          {noteSync.enabled && (
+                          />}
+                          {retryRetirementRead && (
+                            <div className="settings-row-notes">
+                              <div className="hint" role="status">
+                                {t('ssync.mirrorRetire.loadFailed')}{' '}
+                                <button type="button" className="btn sm" onClick={() => void refreshMirrorRetirement()}>{t('ssync.retry')}</button>
+                              </div>
+                            </div>
+                          )}
+                          {mirrorStatus && (
                             <SettingsRow
-                              label={t(`settings.notes.cloudSyncState.${noteSync.state}`)}
-                              description={`${noteSync.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(noteSync.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
-                                time: noteSync.lastSyncAt ? formatDateTime(noteSync.lastSyncAt) : t('settings.forsion.never'),
+                              label={t(`settings.notes.cloudSyncState.${mirrorStatus.state}`)}
+                              description={`${mirrorStatus.pending > 0 ? `${t('settings.notes.cloudSyncPending', { n: String(mirrorStatus.pending) })} · ` : ''}${t('settings.forsion.lastSynced', {
+                                time: mirrorStatus.lastSyncAt ? formatDateTime(mirrorStatus.lastSyncAt) : t('settings.forsion.never'),
                               })}`}
                               control={(
                                 <div className="settings-inline-row">
                                   {/* 未登录:给登录入口(带到账号页)、禁掉「立即同步」,下面的红字错误行也不再重复同一句话(W-02) */}
-                                  {noteSync.state === 'auth-required' && (
+                                  {mirrorStatus.state === 'auth-required' && (
                                     <button className="btn primary sm" onClick={() => openSubPage('forsion', ACCOUNT_SUB)}>
                                       <LogIn size={12} /> {t('settings.forsion.login')}
                                     </button>
                                   )}
                                   <button
                                     className="btn sm"
-                                    disabled={noteSyncBusy || noteSync.state === 'syncing' || noteSync.state === 'auth-required'}
+                                    disabled={noteSyncBusy || mirrorStatus.state === 'syncing' || mirrorStatus.state === 'auth-required'}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.syncNow().then(setNoteSync).finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
-                                    {noteSync.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
-                                    {noteSync.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
+                                    {mirrorStatus.state === 'syncing' ? <Loader2 size={12} className="spin" /> : <RefreshCw size={12} />}{' '}
+                                    {mirrorStatus.state === 'syncing' ? t('settings.notes.cloudSyncSyncing') : t('settings.notes.cloudSyncNow')}
                                   </button>
                                 </div>
                               )}
                             />
                           )}
                           {/* 行是不换行的 flex:错误 / 待确认删除 / 跳过的文件另起一块放在行下面,别挤到按钮右边 */}
-                          {noteSync.enabled && ((noteSync.error && noteSync.state !== 'auth-required') || (noteSync.pendingDeletions ?? 0) > 0 || noteSync.skipped.length > 0) && (
+                          {(pendingDeletes > 0 || mirrorError || mirrorSkipped.length > 0) && (
                             <div className="settings-row-notes">
-                              {noteSync.error && noteSync.state !== 'auth-required' && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(noteSync.error)}</div>}
-                              {(noteSync.pendingDeletions ?? 0) > 0 && (
+                              {mirrorError && <div className="hint" style={{ color: 'var(--danger, #c00)' }}>{ipcErrorText(mirrorError)}</div>}
+                              {pendingDeletes > 0 && (
                                 <div className="hint" style={{ color: 'var(--danger, #c00)' }}>
-                                  {t('settings.notes.cloudSyncPendingDel', { n: String(noteSync.pendingDeletions) })}{' '}
+                                  {t('settings.notes.cloudSyncPendingDel', { n: String(pendingDeletes) })}{' '}
                                   <button
                                     className="btn sm"
                                     disabled={noteSyncBusy || !window.amadeusSync?.confirmDeletions}
                                     onClick={() => {
                                       setNoteSyncBusy(true)
                                       void window.amadeusSync!.confirmDeletions!()
-                                        .then(setNoteSync)
+                                        .then((status) => { setNoteSync(status); refreshVaultSync() })
                                         .finally(() => setNoteSyncBusy(false))
                                     }}
                                   >
@@ -2254,15 +2322,16 @@ export const SettingsModal: React.FC<{
                                   </button>
                                 </div>
                               )}
-                              {noteSync.skipped.length > 0 && (
+                              {mirrorSkipped.length > 0 && (
                                 <div className="hint">
-                                  {t('settings.notes.cloudSyncSkipped', { n: String(noteSync.skipped.length) })}:{' '}
-                                  {noteSync.skipped.slice(0, 3).map((s) => s.path).join(', ')}
-                                  {noteSync.skipped.length > 3 ? '…' : ''}
+                                  {t('settings.notes.cloudSyncSkipped', { n: String(mirrorSkipped.length) })}:{' '}
+                                  {mirrorSkipped.slice(0, 3).map((s) => s.path).join(', ')}
+                                  {mirrorSkipped.length > 3 ? '…' : ''}
                                 </div>
                               )}
                             </div>
                           )}
+                          <HeldSyncAll mirror={mirrorStatus} entries={entries} />
                         </div>
                       </SettingsPanel>
                     )}
@@ -2337,7 +2406,8 @@ export const SettingsModal: React.FC<{
                   <PluginSettingsView key={activeSub} pluginId={o.pluginId} def={o.item} bare anchor={activeSub === initialTarget.sub ? initialTarget.anchor : undefined} />
                 ))}
 
-                {tab === 'sync' && activeSub === 's-remote' && <RemoteSyncSection />}
+                {/* 完整模式画新的同步页;compat / 老 Extend / Extend 停用时照旧画今天的 RemoteSyncSection(门控在 SyncSettings) */}
+                {tab === 'sync' && activeSub === 's-remote' && <SyncSettings focus={syncFocus} legacy={<RemoteSyncSection />} drive={<RemoteSyncSection embedded />} />}
 
                 {tab === 'model' && activeSub === 'm-models' && (
                   <DefaultModelsPage
@@ -2371,213 +2441,82 @@ export const SettingsModal: React.FC<{
                   </DefaultModelsPage>
                 )}
 
-                {/* 模型库:六类与后台同名同序。自动压缩阈值挨着每个模型的窗口输入框(同一套「窗口」心智),写的是本机引擎的 config.json,与 onContextWindow 同门。 */}
-                {tab === 'model' && activeSub === 'm-display' && <ModelPickerSettings
-                  catalog={catalogByKind(models, isDesktop && stored ? realtimeCandidates(stored, customProviders, models?.realtimeModel, realtimeSignedIn).filter((c) => c.source === 'direct') : [])}
-                  kind={libKind} onKind={setLibKind} subscriptionIds={(providers || []).map((pr) => pr.id)}
-                  onRefresh={() => void loadModels()} loading={modelsLoading}
-                  autoCompact={isDesktop ? <AutoCompactSetting cfg={p.cfg} /> : undefined}
-                  onContextWindow={isDesktop ? async (modelId, tokens) => {
-                  // 只在本机引擎下露出(与「提供方」同门):写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
-                  await setModelContextWindow(homeTarget(), modelId, tokens)
-                  const next = await listModels(homeTarget())
-                  setModels(next)
-                  // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
-                  // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
-                  useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
-                } : undefined} />}
-
-                {tab === 'model' && activeSub === 'm-providers' && isDesktop && (() => {
-                  const hostOf = (url: string) => { try { return new URL(url).host } catch { return url } }
-                  const KINDS: ProviderModelKind[] = ['llm', 'image', 'tts', 'asr', 'off']
-                  const startEdit = (cp: DirectProviderConfig | null) => {
-                    setEditProvider(cp ? { ...cp, rows: rowsFromProvider(cp), original: cp.providerId, base: cp, editId: Date.now() } : { providerId: '', baseUrl: '', apiKey: '', rows: [], isNew: true, base: {}, editId: Date.now() })
-                    setProviderTestMsg(''); setProviderSaveMsg(''); setModelSearch(''); setFetchModelsMsg(''); setManualModel('')
-                  }
-                  const closeEdit = () => { setEditProvider(null); setModelSearch(''); setFetchModelsMsg('') }
-                  const editor = editProvider && (() => {
-                    const ep = editProvider
-                    const mq = modelSearch.trim().toLowerCase()
-                    const rows = mq ? ep.rows.filter((r) => r.id.toLowerCase().includes(mq)) : ep.rows
-                    const setRow = (id: string, patch: Partial<ProviderModelRow>) => setEditProvider({ ...ep, rows: ep.rows.map((r) => (r.id === id ? { ...r, ...patch } : r)) })
-                    // 手填模型名(端点没有 /models、或拉取结果里没有):并成一行,类型照样按名字猜
-                    const addManual = () => {
-                      const id = manualModel.trim()
-                      if (id) setEditProvider({ ...ep, rows: mergeFetched(ep.rows, [id], ep.base.noVisionModelIds) })
-                      setManualModel('')
-                    }
-                    // 选预设:填地址与协议;名称只在空着或还是上一个预设填的时才换(用户自己起的名不动)
-                    const pickPreset = (id: string) => {
-                      const pr = PROVIDER_PRESETS.find((x) => x.id === id)
-                      const autoName = !ep.providerId || ep.providerId === ep.autoId
-                      const nextId = pr ? presetProviderId(pr.id, customProviders) : ''
-                      setEditProvider({ ...ep, preset: id, baseUrl: pr?.baseUrl || '', protocol: pr?.protocol, providerId: autoName ? nextId : ep.providerId, autoId: nextId })
-                    }
-                    // 导入的 openai-responses 等订阅连接不画协议选择,保存时原样留住
-                    const protocolEditable = !ep.protocol || ep.protocol === 'openai' || ep.protocol === 'anthropic-messages'
-                    return (
-                      <div className="provider-editor">
-                        {ep.isNew && <SettingsRow label={t('prov.preset')} description={t('prov.presetHint')} control={
-                          <select aria-label={t('prov.preset')} value={ep.preset || ''} onChange={(e) => pickPreset(e.target.value)}>
-                            <option value="">{t('prov.preset.custom')}</option>
-                            {PROVIDER_PRESETS.map((pr) => <option key={pr.id} value={pr.id}>{pr.name || t(`prov.preset.${pr.id}`)}</option>)}
-                          </select>
-                        } />}
-                        <SettingsRow label={t('prov.name')} description={t('prov.nameHint')} control={
-                          <input type="text" value={ep.providerId} placeholder={t('settings.customProvider.idPlaceholder')} onChange={(e) => setEditProvider({ ...ep, providerId: e.target.value.trim() })} />
-                        } />
-                        <SettingsRow label="Base URL" description={t(ep.protocol === 'anthropic-messages' ? 'prov.baseUrlHintAnthropic' : 'prov.baseUrlHint')} control={
-                          <input type="text" value={ep.baseUrl} placeholder={t('settings.customProvider.baseUrlPlaceholder')} onChange={(e) => setEditProvider({ ...ep, baseUrl: e.target.value.trim() })} />
-                        } />
-                        <SettingsRow label="API Key" description={t('prov.keyHint')} control={
-                          <input type="password" value={ep.apiKey || ''} placeholder="sk-…" onChange={(e) => setEditProvider({ ...ep, apiKey: e.target.value })} />
-                        } />
-                        {protocolEditable && <SettingsRow label={t('prov.protocol')} description={t('prov.protocolHint')} control={
-                          <select aria-label={t('prov.protocol')} value={ep.protocol || 'openai'} onChange={(e) => setEditProvider({ ...ep, protocol: e.target.value as 'openai' | 'anthropic-messages' })}>
-                            <option value="openai">{t('prov.protocol.openai')}</option>
-                            <option value="anthropic-messages">{t('prov.protocol.anthropic-messages')}</option>
-                          </select>
-                        } />}
-                        <div className="provider-editor-models-head">
-                          <strong>{ep.rows.length ? t('prov.fetched', { count: ep.rows.length }) : t('prov.models')}</strong>
-                          <span className="grow" />
-                          <button className="btn ghost sm" disabled={fetchingModels || !ep.baseUrl} onClick={() => {
-                            setFetchingModels(true); setFetchModelsMsg('')
-                            void fetchProviderModels(homeTarget(), { baseUrl: ep.baseUrl, apiKey: ep.apiKey || undefined, protocol: ep.protocol })
-                              .then((ms) => {
-                                setEditProvider((cur) => (cur?.editId === ep.editId ? { ...cur, rows: mergeFetched(cur.rows, ms.map((m) => m.id), cur.base.noVisionModelIds) } : cur))
-                                setModelSearch('')
-                                setFetchModelsMsg(!ms.length ? t('settings.customProvider.fetchEmpty') : ms.length > FETCH_ENABLE_LIMIT ? t('prov.many') : '')
-                              })
-                              .catch((e) => setFetchModelsMsg(`✗ ${e?.message || e}`))
-                              .finally(() => setFetchingModels(false))
-                          }}>
-                            {fetchingModels ? <Loader2 size={12} className="spin" /> : <Download size={12} />} {t('settings.customProvider.fetchModels')}
-                          </button>
-                        </div>
-                        <div className="hint provider-editor-hint">{fetchModelsMsg || (ep.rows.length ? t('prov.modelsHint') : t('prov.noRows'))}</div>
-                        <form className="provider-editor-add" onSubmit={(e) => { e.preventDefault(); addManual() }}>
-                          <input value={manualModel} placeholder={t('prov.addModelPlaceholder')} aria-label={t('prov.addModel')} onChange={(e) => setManualModel(e.target.value)} />
-                          <button className="btn ghost sm" disabled={!manualModel.trim()}><Plus size={12} /> {t('prov.addModel')}</button>
-                        </form>
-                        {ep.rows.length > 8 && <span className="model-search provider-editor-search"><Search size={12} /><input value={modelSearch} placeholder={t('model.searchPlaceholder')} onChange={(e) => setModelSearch(e.target.value)} /></span>}
-                        <div className="provider-editor-rows">
-                          {rows.map((r) => (
-                            <SettingsRow key={r.id} className={r.kind === 'off' ? 'model-lib-row is-hidden' : 'model-lib-row'} label={<span title={r.id}>{r.id}</span>}
-                              description={r.kind !== 'off' && r.kind !== guessProviderModelKind(r.id) ? t('prov.changed') : undefined}
-                              control={<div className="model-lib-controls">
-                                {r.kind === 'llm' && <label className="provider-editor-textonly" title={t('prov.textOnlyHint')}>{t('prov.textOnly')}<SettingsSwitch checked={r.textOnly} label={`${t('prov.textOnly')} · ${r.id}`} onChange={(on) => setRow(r.id, { textOnly: on })} /></label>}
-                                <select aria-label={t('prov.kindFor', { id: r.id })} value={r.kind} onChange={(e) => setRow(r.id, { kind: e.target.value as ProviderModelKind })}>
-                                  {KINDS.map((k) => <option key={k} value={k}>{t(`prov.kind.${k}`)}</option>)}
-                                </select>
-                              </div>} />
-                          ))}
-                        </div>
-                        <div className="provider-editor-actions">
-                          <button className="btn primary sm" disabled={!ep.providerId || !ep.baseUrl} onClick={() => {
-                            void window.tangu!.saveProvider!({
-                              providerId: ep.providerId,
-                              baseUrl: ep.baseUrl.replace(/\/+$/, ''),
-                              apiKey: ep.apiKey || undefined,
-                              ...providerFieldsFromRows(ep.rows, ep.base),
-                              ...(ep.protocol ? { protocol: ep.protocol } : {}), // 预设 / 协议选择写进来;导入的 Responses 连接不画选择,原样留住
-                            }).then((list) => {
-                              // 改了名字 = 另存一条,旧的留着(与旧表单一致):各处存着的「旧名/模型」引用不会一下子全失效
-                              setCustomProviders(list)
-                              closeEdit()
-                              void loadModels() // Provider 保存/后端重启完成后立即刷新显示筛选目录
-                              setProviderSaveMsg(t('settings.customProvider.savedReloading'))
-                            }).catch((e) => setProviderTestMsg(`${t('settings.toast.saveFailed')}${e?.message || e}`))
-                          }}>{t('settings.btn.save')}</button>
-                          <button className="btn ghost sm" disabled={!ep.baseUrl} onClick={() => {
-                            // 已在测试中 → 这个按钮变成「取消」:abort 掉挂起的请求(错误 URL/密钥时不再无限转圈)。
-                            if (providerTesting) { providerTestAbort.current?.abort(); return }
-                            const ac = new AbortController()
-                            providerTestAbort.current = ac
-                            setProviderTesting(true); setProviderTestMsg('')
-                            void testProviderConnection(homeTarget(), { baseUrl: ep.baseUrl, apiKey: ep.apiKey || undefined, protocol: ep.protocol, modelId: ep.rows.find((r) => r.kind === 'llm')?.id }, ac.signal)
-                              .then((r) => setProviderTestMsg(`${r.success ? '✓' : '✗'} ${r.message}`))
-                              .catch((e) => setProviderTestMsg(
-                                e?.name === 'AbortError' ? t('settings.test.canceled')
-                                  : e?.name === 'TimeoutError' ? t('settings.test.timeout')
-                                  : `✗ ${e?.message || e}`))
-                              .finally(() => { setProviderTesting(false); providerTestAbort.current = null })
-                          }}>
-                            {providerTesting ? <Loader2 size={12} className="spin" /> : <Plug size={12} />} {providerTesting ? t('settings.btn.cancel') : t('settings.btn.testConnection')}
-                          </button>
-                          <button className="btn ghost sm" onClick={closeEdit}>{t('settings.btn.cancel')}</button>
-                          <span className="provider-editor-msg">{providerTestMsg}</span>
-                        </div>
-                      </div>
-                    )
-                  })()
+                {/* 模型与服务(11-26 方案 C2,docs/ToBeImproved/自定义模型添加与管理方案_2026-11-26/r2.html):原「模型库」+「提供方」+「联网搜索」三页并成一页。
+                    类型标签与后台同名同序(10-17),桌面末尾多一个「联网搜索」;页顶来源胶囊管连接,⋯ 管单个模型,「添加模型」弹窗挑模型。
+                    自动压缩阈值挨着每个模型的窗口输入框(同一套「窗口」心智),写的是本机引擎的 config.json,与 onContextWindow 同门。 */}
+                {tab === 'model' && activeSub === 'm-display' && (() => {
                   const cloudCount = (models?.models || []).filter((m) => m.source === 'forsion').length
-                  return (
-                    <>
-                      {cloudAccount && (
-                        <SettingsPanel icon={<Cloud size={14} />} title={t('prov.cloud')}>
-                          <SettingsRow label={authSt?.loggedIn ? (authSt.nickname || authSt.username || t('prov.cloud')) : t('prov.cloudOut')}
-                            description={authSt?.loggedIn ? t('prov.cloudIn', { count: cloudCount }) : t('prov.cloudOutHint')}
-                            control={<button className="btn ghost sm" onClick={() => goTab('forsion')}>{t('prov.manageAccount')}</button>} />
-                        </SettingsPanel>
-                      )}
-                      {providers && providers.length > 0 && (
-                        <SettingsPanel icon={<KeyRound size={14} />} title={t('prov.subs')} description={t('modelsettings.loginHint')}>
-                          {providers.map((pr) => (
-                            <SettingsRow key={pr.id} label={pr.id} description={pr.loggedIn ? t('prov.subIn') : t('prov.cloudOut')} control={
-                              <button className="btn ghost sm" disabled={providerBusy === pr.id} onClick={() => void doProviderLogin(pr.id)}>
-                                {providerBusy === pr.id ? <Loader2 size={12} className="spin" /> : <LogIn size={12} />}{t(pr.loggedIn ? 'prov.signInAgain' : 'prov.signIn')}
-                              </button>
-                            } />
-                          ))}
-                          {providerBusy && <div className="hint provider-editor-hint">{t('settings.provider.loginBusy')}</div>}
-                        </SettingsPanel>
-                      )}
-                      <SettingsPanel icon={<Plug size={14} />} title={t('modelsettings.apiProviders')} description={t('modelsettings.providerHint')}>
-                        {customProviders.map((cp) => {
-                          const editing = editProvider && !editProvider.isNew && editProvider.original === cp.providerId
-                          const n = (cp.modelIds?.length || 0) + (cp.imageModelIds?.length || 0) + (cp.ttsModelIds?.length || 0) + (cp.asrModelIds?.length || 0)
-                          return <React.Fragment key={cp.providerId}>
-                            <SettingsRow label={cp.providerId}
-                              description={editing ? t('prov.editing', { host: hostOf(cp.baseUrl) }) : `${hostOf(cp.baseUrl)} · ${n ? t('settings.customProvider.modelCount', { count: n }) : t('settings.customProvider.anyModel')}`}
-                              control={<div className="model-lib-controls">
-                                <button className="btn ghost sm" onClick={() => (editing ? closeEdit() : startEdit(cp))}>{t(editing ? 'prov.collapse' : 'settings.btn.edit')}</button>
-                                <button className="icon-btn" title={t('settings.btn.delete')} aria-label={`${t('settings.btn.delete')} · ${cp.providerId}`} onClick={() => {
-                                  if (!window.confirm(t('settings.customProvider.deleteConfirm', { id: cp.providerId }))) return
-                                  void window.tangu!.deleteProvider!(cp.providerId).then((list) => {
-                                    setCustomProviders(list)
-                                    if (editing) closeEdit()
-                                    void loadModels()
-                                    setProviderSaveMsg(t('settings.customProvider.deletedReloading'))
-                                  })
-                                }}><Trash2 size={13} /></button>
-                              </div>} />
-                            {editing && editor}
-                          </React.Fragment>
-                        })}
-                        {editProvider?.isNew && editor}
-                        {!editProvider?.isNew && <LocalProviderImport providers={customProviders} onManual={() => startEdit(null)} onImported={(list) => {
-                          setCustomProviders(list)
-                          void loadModels()
-                          setProviderSaveMsg(t('settings.customProvider.savedReloading'))
-                        }} />}
-                        {providerSaveMsg && !editProvider && <div className="hint provider-editor-hint">{providerSaveMsg}</div>}
-                      </SettingsPanel>
-                      <MaskingSettingsSection />
-                    {stored?.mode === 'external' && !(stored?.backendUrl || '').includes('localhost') && !(stored?.backendUrl || '').includes('127.0.0.1') && (
-                      <div className="hint" style={{ marginTop: 10 }}>
-                        {t('settings.customProvider.externalWarning')}
-                      </div>
-                    )}
-
-                    </>
-                  )
+                  const subscriptionIds = (providers || []).map((pr) => pr.id)
+                  const providersChanged = (list: DirectProviderConfig[]) => { setCustomProviders(list); void loadModels() }
+                  // 改的是盘上最新那份、排队写(mutateProvider):连点两下不会互相盖掉
+                  const saveCp = (id: string, fn: (cur: DirectProviderConfig) => DirectProviderConfig) => {
+                    setLibMsg('')
+                    void mutateProvider(id, fn).then(providersChanged).catch((e) => {
+                      if (e?.message === 'stale') { refreshCustomProviders(); void loadModels(); return } // 盘上已经变了(连点两次):照盘上重画,不报错
+                      setLibMsg(e?.message === 'last-llm' ? t('modelsettings.keepOne') : t('modelsettings.saveFailed', { msg: e?.message || String(e) }))
+                    })
+                  }
+                  // 每行 ⋯:云端模型只有设默认 / 复制;自带 Key 的(桌面)还能改类型、看图、从连接里移除
+                  const rowActions = (c: CatalogItem, kind: ModelKind): CapabilityMenuItem[] => {
+                    const items: CapabilityMenuItem[] = []
+                    if (kind === 'llm' && c.model) items.push({ id: 'default', label: t('modelsettings.setDefault'), selected: draft.modelId === c.id, onSelect: () => { setDraft((d) => ({ ...d, modelId: c.id })); p.onConfigChange({ modelId: c.id }) } })
+                    items.push({ id: 'copy', label: t('modelsettings.copyId'), onSelect: () => { void navigator.clipboard?.writeText(c.id) } })
+                    const cp = isDesktop && c.source === 'direct' ? customProviders.find((x) => x.providerId === c.provider) : undefined
+                    const lk = listKindOf(kind)
+                    if (!cp || !lk) return items
+                    const bare = bareModelId(cp.providerId, c.id)
+                    if (!modelsIn(cp, lk).includes(bare)) return items
+                    const locked = lk === 'llm' && !canDropLlm(cp, bare)
+                    const pid = cp.providerId
+                    if (lk === 'llm') {
+                      const textOnly = (cp.noVisionModelIds || []).includes(bare)
+                      items.push({ id: 'vision', label: t('modelsettings.vision'), selected: !textOnly, onSelect: () => saveCp(pid, (cur) => setTextOnly(cur, bare, !textOnly)) })
+                    }
+                    for (const k of LIST_KINDS) items.push({ id: `kind:${k}`, label: t('modelsettings.kindAs', { kind: t(`msvc.kind.${k}`) }), selected: k === lk,
+                      onSelect: () => { if (k !== lk) saveCp(pid, (cur) => changeModelKind(cur, bare, lk, k)) } })
+                    items.push({ id: 'remove', danger: true, label: t('modelsettings.removeFrom', { name: pid }), hint: locked ? t('modelsettings.keepOne') : undefined, disabled: locked, onSelect: () => saveCp(pid, (cur) => removeModel(cur, lk, bare)) })
+                    return items
+                  }
+                  return <>
+                    <ModelPickerSettings
+                      catalog={catalogByKind(models, isDesktop && stored ? realtimeCandidates(stored, customProviders, models?.realtimeModel, realtimeSignedIn).filter((c) => c.source === 'direct') : [], isDesktop ? customProviders : [])}
+                      kind={libKind} onKind={setLibKind} subscriptionIds={subscriptionIds}
+                      onRefresh={() => void loadModels()} loading={modelsLoading}
+                      autoCompact={isDesktop ? <AutoCompactSetting cfg={p.cfg} /> : undefined}
+                      defaultChatId={draft.modelId || models?.defaultModelId || undefined}
+                      rowActions={rowActions}
+                      providerFilter={libProvider} onProviderFilter={setLibProvider}
+                      onAddModels={isDesktop ? () => setAddModels({}) : undefined}
+                      sources={isDesktop ? <SourceChips target={homeTarget()} providers={customProviders} onProviders={providersChanged}
+                        cloud={cloudAccount ? { signedIn: !!authSt?.loggedIn, count: cloudCount } : null} onManageCloud={() => goTab('forsion')}
+                        subs={providers || []} subBusy={providerBusy} onSubLogin={(id) => void doProviderLogin(id)}
+                        onAddConnection={() => setAddConnOpen(true)}
+                        onShowModels={(id) => { setLibKind('llm'); setLibProvider(id) }} /> : undefined}
+                      webSearch={isDesktop && wsRed ? <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} /> : undefined}
+                      footer={isDesktop ? <>
+                        {libMsg && <div className="hint model-catalog-error" role="alert">{libMsg}</div>}
+                        <LocalProviderImport foundOnly providers={customProviders} onImported={providersChanged} />
+                        <MaskingSettingsSection />
+                        {stored?.mode === 'external' && !(stored?.backendUrl || '').includes('localhost') && !(stored?.backendUrl || '').includes('127.0.0.1') && (
+                          <div className="hint" style={{ marginTop: 10 }}>{t('settings.customProvider.externalWarning')}</div>
+                        )}
+                      </> : undefined}
+                      onContextWindow={isDesktop ? async (modelId, tokens) => {
+                        // 只在本机引擎下露出:写的是引擎进程的 config.json,云端 worker 是多用户共用的,引擎侧也 404。
+                        await setModelContextWindow(homeTarget(), modelId, tokens)
+                        const next = await listModels(homeTarget())
+                        setModels(next)
+                        // 进度环读的是 store 里启动时装的 modelsResp,且优先上一轮 run 的 context_info(只在切模型时清):
+                        // 两处都刷,否则改完窗口它还显示旧数直到下一条消息。
+                        useApp.setState((s) => ({ modelsResp: next, ctxInfoBySession: Object.fromEntries(Object.entries(s.ctxInfoBySession).filter(([, v]) => v.modelId !== modelId)) }))
+                      } : undefined} />
+                    {addConnOpen && <AddConnectionDialog target={homeTarget()} providers={customProviders} onClose={() => setAddConnOpen(false)}
+                      onNext={(d) => { setAddConnOpen(false); setAddModels({ draft: d }) }} />}
+                    {addModels && <AddModelsDialog target={homeTarget()} providers={customProviders} draft={addModels.draft} initialProviderId={addModels.providerId ?? libProvider}
+                      onClose={() => setAddModels(null)} onSaved={providersChanged}
+                      onAddConnection={() => { setAddModels(null); setAddConnOpen(true) }} />}
+                  </>
                 })()}
-
-                {/* 本地联网搜索(BYO-key):engine /agent/websearch,写 config.json webSearch 段,搜索时即时生效。 */}
-                {tab === 'model' && isDesktop && activeSub === 'm-websearch' && wsRed && (
-                  <WebSearchSettings target={homeTarget()} cfg={wsRed} setCfg={setWsRed} />
-                )}
 
                 {/* 语音页三张卡(10-25 走查续 4.5),各管输入框上的一个键(10-02 用户报「通话音色和朗读混在一起、很误导」):
                     语音通话 = 空输入框的发送键 / 本地语音识别 = 麦克风键 / 朗读 = 回复的朗读(TTS:OpenAI 兼容 /audio/speech)。 */}
@@ -2587,7 +2526,7 @@ export const SettingsModal: React.FC<{
                     cloudModel={models?.realtimeModel} ttsDefault={models} cloudAccount={cloudAccount} signedIn={realtimeSignedIn}
                     edit={edit} commitEdits={commitEdits} commitErrorHint={commitErrorHint}
                     onOpen={(target) => {
-                      if (target === 'providers') { openSubPage('model', 'm-providers'); return }
+                      if (target === 'providers') { openSubPage('model', 'm-display'); setAddConnOpen(true); return }
                       openSubPage('model', 'm-models')
                       setFlashAnchor({ id: target === 'tts-model' ? 'default-tts' : 'default-call', seq: Date.now() })
                     }} />
@@ -2826,16 +2765,27 @@ export const SettingsModal: React.FC<{
                   else openAgentProfile(slug)
                   p.onClose()
                 }} />}
+                {/* 中断任务续跑(方案 B):本机托管引擎的行为,跨 Agent 生效 —— 放在名册页「适用于所有 Agent 的设置」里。缺省开。 */}
+                {tab === 'agents' && activeSub === 'ag-roster' && isDesktop && stored && (
+                  <div data-setting-anchor="auto-resume">
+                    <SettingsPanel
+                      icon={<StepForward size={16} />}
+                      title={t('settingsmodal.autoResume.title')}
+                      description={t('settingsmodal.autoResume.description')}
+                      actions={<SettingsSwitch checked={(stored as StoredWithAutoResume).autoResumeInterrupted !== false} onChange={(on) => void window.tangu!.setConfig({ autoResumeInterrupted: on } as Partial<StoredWithAutoResume>).then(setStored)} label={t('settingsmodal.autoResume.title')} />}
+                    />
+                  </div>
+                )}
                 {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} initialRole={initialTarget.pane === 'muse' ? 'muse' : undefined} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包
                     启停会经代理持久改对方引擎插件(Codex P1)/ 打到云端网关;引擎插件区同因整块桌面专属。 */}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-core' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="core" section="core" {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <AmadeusPluginsTab key="core" section="core" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-forsion' && !!window.amadeus && (
-                  <AmadeusPluginsTab key="installed" section="installed" {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
+                  <AmadeusPluginsTab key="installed" section="installed" onOpenSettings={openForsionSettings} {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})} />
                 )}
                 {tab === 'amadeus-plugins' && activeSub === 'pl-engine' && isDesktop && (
                   <>
@@ -2848,15 +2798,23 @@ export const SettingsModal: React.FC<{
                   </>
                 )}
                 {tab === 'spaces' && <SpacesTab phone={phoneShell} />}
+                {/* Ribbon 两项从外观搬来(设置页规范 v1):改的是左边那条 Space 图标。手机上没有 Ribbon 滚动,不出 */}
+                {tab === 'spaces' && !mobileSettings && <RibbonSettings />}
                 {tab === 'notifications' && <NotificationsTab onOpenInbox={isDesktop && stored ? () => openSubPage('general', 'g-inbox') : undefined} />}
                 {tab === 'statusbar' && <StatusBarTab />}
-                {/* 左栏点进来的 Forsion 插件设置页 = 插件页的详情面,受控于 tab(不再是卡片列表的内部 state)。 */}
-                {tab.startsWith('fplugin:') && (
-                  <AmadeusPluginsTab
-                    {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})}
-                    controlledDetail={{ id: tab.slice('fplugin:'.length), onBack: () => goTab('amadeus-plugins') }}
-                  />
-                )}
+                {/* Forsion 插件的设置页(P4):身份卡 + 宿主零件画的设置。深链到一个没有设置的插件(商店「打开」、沙箱)= 照旧落它的详情面。 */}
+                {tab.startsWith('fplugin:') && (() => {
+                  const id = tab.slice('fplugin:'.length)
+                  const pl = amxPlugins.find((x) => x.id === id)
+                  return pl && pluginSettingsEntries.some((e) => e.tab === tab)
+                    ? <ForsionPluginSettingsPage plugin={pl} onClose={p.onClose} {...(pluginCascade ? { onEngineReload: reloadPlugins } : {})} />
+                    : <AmadeusPluginsTab
+                      {...(pluginCascade ? { cfg: p.cfg, onEngineReload: reloadPlugins, enginePlugins: plugins } : {})}
+                      controlledDetail={{ id, onBack: () => goTab('amadeus-plugins') }}
+                      onOpenSettings={openForsionSettings}
+                    />
+                })()}
+                {tab === 'plugin-settings' && <PluginSettingsDirectory entries={pluginSettingsEntries} onOpen={(x) => goTab(x)} />}
                 {tab === 'computer-use' && (
                   <div data-setting-anchor="computer-use">
                     {computerUse
@@ -2868,8 +2826,8 @@ export const SettingsModal: React.FC<{
                   const pid = tab.slice('plugin:'.length)
                   const pl = (plugins || []).find((x) => x.id === pid)
                   // 桌面上落不到的 id 由上面那个 effect 转去引擎插件列表:清单没到 / 转之前的那一帧都只显示「加载中」。
-                  return pl?.enabled && pl.settings
-                    ? <PluginSettingsPage cfg={p.cfg} plugin={pl} agents={pluginAgents} />
+                  return pl?.settings
+                    ? <EnginePluginSettingsHostPage plugin={pl} plugins={plugins || []} agents={pluginAgents} cfg={p.cfg} onReload={reloadPlugins} />
                     : <div className="hint">{t(isDesktop ? 'common.loading' : 'settings.plugins.empty')}</div>
                 })()}
                 {tab === 'agents' && activeSub === 'ag-clis' && <AgentClisTab cfg={p.cfg} />}
@@ -2940,381 +2898,13 @@ export const SettingsModal: React.FC<{
                   </>
                 )}
 
+                {/* 外观页:整页是一份设置零件描述(AppearanceSettings.tsx;设置页规范 v1 · 方案 B,2026-11-17) */}
                 {tab === 'theme' && (
-                  <>
-                    <ThemePreview tabLabel={activeTabLabel} />
-                    <section className="settings-panel settings-theme-language" data-setting-anchor="theme-language">
-                      <div className="settings-panel-head settings-panel-head--actions">
-                        <span className="settings-panel-icon"><Palette size={16} /></span>
-                        <div><strong>{t('settings.theme.langLabel')}</strong><p>{t('settings.theme.langDescription')}</p></div>
-                        <div className="settings-panel-actions">
-                          <button type="button" className="btn ghost sm" onClick={() => { void window.tangu?.openThemesDir?.() }} title={t('settings.theme.openFolder')}>
-                            <FolderOpen size={13} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn ghost sm settings-panel-btn--text"
-                            title={t('settings.theme.reload')}
-                            disabled={themesReloading}
-                            onClick={async () => {
-                              setThemesReloading(true)
-                              try { await p.onReloadThemes?.() } finally { setThemesReloading(false) }
-                            }}
-                          >
-                            <RefreshCw size={13} className={themesReloading ? 'spin' : ''} /> {t('settings.theme.reload')}
-                          </button>
-                        </div>
-                      </div>
-                      <div className="theme-grid" role="radiogroup" aria-label={t('settings.theme.langLabel')} onKeyDown={onRadioGroupKeyDown}>
-                        {listLanguages().map((th, i, all) => (
-                          <ThemeCard
-                            key={th.manifest.id}
-                            entry={th}
-                            active={th.manifest.id === p.themeLang}
-                            tabIndex={radioTabIndex(th.manifest.id === p.themeLang, i, all.some((x) => x.manifest.id === p.themeLang))}
-                            onSelect={() => {
-                              // 传明暗**偏好**(非落地明暗):换到锁定 colorScheme 的主题时由 setTheme 解析,
-                              // 不在此处先按旧 mode 应用一次(会闪),交给 setTheme 一步到位。
-                              p.onThemeChange(th.manifest.id, p.themeSkin, p.themeModePref)
-                            }}
-                          />
-                        ))}
-                      </div>
-                      {/* 选中主题自曝的可调参数(有才渲染);key 带 lang 使换主题时重挂,存值副本跟着重取。
-                          磁盘主题里写了动效 token 的,收口时已删掉(theme/motionGuard.ts),这里说一句。 */}
-                      {(() => {
-                        const cur = listLanguages().find((th) => th.manifest.id === p.themeLang)
-                        if (!cur) return null
-                        const ignored = cur.motionIgnored?.length ?? 0
-                        return (
-                          <>
-                            <ThemeSettingsPanel key={p.themeLang} entry={cur} />
-                            {cur.cssRejected
-                              ? <div className="hint" data-theme-motion-rejected="" style={{ marginTop: 6 }}>{t('settings.theme.motionRejected')}</div>
-                              : ignored > 0 && <div className="hint" data-theme-motion-ignored={ignored} style={{ marginTop: 6 }}>{t('settings.theme.motionIgnored', { n: ignored })}</div>}
-                          </>
-                        )
-                      })()}
-                      <div className="hint" style={{ marginTop: 6 }}>{t('settings.theme.dropHint')}</div>
-                    </section>
-                    {/* 动效主题(theme/motionTheme.tsx):紧跟设计语言;本机偏好,行自己订阅,不进设置草稿 */}
-                    <MotionThemeSection anchor="motion-theme">
-                      <MotionFadeRow anchor="motion-fade" />
-                    </MotionThemeSection>
-                    <section className="settings-panel settings-theme-palette" data-setting-anchor="palette">
-                      <div className="settings-panel-head">
-                        <span className="settings-panel-icon"><Sparkles size={16} /></span>
-                        <div><strong>{t('settings.theme.skinLabel')}</strong><p>{t('settings.theme.skinDescription')}</p></div>
-                      </div>
-                      {/* 两根**独立**的轴:主题色只换 accent 家族,背景色只换底/文字/边线族(见 theme/skins.css)。
-                          两边选同一个 id = 拆轴前的整套配色。背景轴不走 props 链,直接读写 themeStore(同 bgSeed)。 */}
-                      <div className="settings-palette-axis">
-                        <strong>{t('settings.theme.accentLabel')}</strong>
-                        <div className="skin-row">
-                          {listSkins().map((sk) => (
-                            <button
-                              key={sk.id}
-                              type="button"
-                              className={`skin-chip${sk.id === p.themeSkin ? ' active' : ''}`}
-                              title={t(`settings.theme.skin.${sk.id}`)}
-                              onClick={() => p.onThemeChange(p.themeLang, sk.id, p.themeModePref)}
-                            >
-                              <i className="skin-dot" style={{ background: sk.id === 'custom' ? p.themeSeed : skinSwatch(sk, p.themeMode === 'dark', 'accent') }} />
-                              <span>{t(`settings.theme.skin.${sk.id}`)}</span>
-                            </button>
-                          ))}
-                        </div>
-                        {p.themeSkin === 'custom' && (
-                          <div className="field-row" style={{ alignItems: 'center', gap: 10, marginTop: 11 }}>
-                            <input
-                              type="color"
-                              value={p.themeSeed}
-                              onChange={(e) => p.onSeedChange(e.target.value)}
-                              aria-label={t('settings.theme.customSeedLabel')}
-                              style={{ width: 48, height: 32, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
-                            />
-                            <span className="hint" style={{ fontFamily: 'var(--font-mono)' }}>{p.themeSeed}</span>
-                          </div>
-                        )}
-                      </div>
-                      <div className="settings-palette-axis">
-                        <strong>{t('settings.theme.bgLabel')}</strong>
-                        <div className="skin-row">
-                          {listSkins().map((sk) => (
-                            <button
-                              key={sk.id}
-                              type="button"
-                              className={`skin-chip${sk.id === themeBg ? ' active' : ''}`}
-                              title={t(`settings.theme.skin.${sk.id}`)}
-                              onClick={() => setBg(sk.id)}
-                            >
-                              <i
-                                className="skin-dot skin-dot-background"
-                                style={{ background: backgroundSwatch(sk, p.themeMode === 'dark', sk.id === 'custom' ? (themeBgSeed || p.themeSeed) : sk.bgSeed) }}
-                              />
-                              <span>{t(`settings.theme.skin.${sk.id}`)}</span>
-                            </button>
-                          ))}
-                        </div>
-                        {themeBg === 'custom' && (
-                          <>
-                            <div className="field-row" style={{ alignItems: 'center', gap: 10, marginTop: 11 }}>
-                              <input
-                                type="color"
-                                value={themeBgSeed || '#f8f7f6'}
-                                onChange={(e) => setBgSeedValue(e.target.value)}
-                                aria-label={t('settings.theme.customBgLabel')}
-                                style={{ width: 48, height: 32, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
-                              />
-                              <span className="hint" style={{ fontFamily: 'var(--font-mono)' }}>
-                                {themeBgSeed || t('settings.theme.customBgFollow')}
-                              </span>
-                              {themeBgSeed && (
-                                <button className="btn ghost sm" onClick={() => setBgSeedValue('')}>{t('settings.theme.customBgClear')}</button>
-                              )}
-                            </div>
-                            <div className="hint" style={{ marginTop: 6 }}>{t('settings.theme.customBgHint')}</div>
-                          </>
-                        )}
-                      </div>
-                      {/* 强调色(--signal):指示类元素(落点线 / 开关 / 勾选 / 选中框 / 双链…)的那支色。'' = 跟随主题色,
-                          内置 id 取 SIGNALS,'#hex' 自定义(loader 按明暗收敛可读性)。全局一份,不进 Space 外观。 */}
-                      {(() => {
-                        const dark = p.themeMode === 'dark'
-                        const custom = /^#/.test(themeSignal)
-                        const pair = (id: string) => SIGNALS.find((x) => x.id === id)
-                        const tone = (id: string) => { const x = pair(id); return x ? (dark ? x.dark : x.light) : '' }
-                        const skinInfo = listSkins().find((sk) => sk.id === p.themeSkin)
-                        const accent = p.themeSkin === 'custom' || !skinInfo ? p.themeSeed : skinSwatch(skinInfo, dark, 'accent')
-                        // 「跟随」圆点:左上主题色、右下它带的强调色(单色配色带柔蓝;自定义取 loader 同一个 --signal-skin,近灰也是柔蓝)
-                        const follows = p.themeSkin === 'custom' ? customAccentVars(p.themeSeed, dark)['--signal-skin']
-                          : tone(p.themeSkin === 'cream' || p.themeSkin === 'ink' ? 'blue' : p.themeSkin) || accent
-                        const chips = [
-                          { id: '', label: t('settings.theme.signalFollow'), dot: `linear-gradient(135deg, ${accent} 0 50%, ${follows} 50% 100%)` },
-                          ...SIGNALS.map((x) => ({ id: x.id, label: x.id === 'blue' ? t('settings.theme.signalBlue') : t(`settings.theme.skin.${x.id}`), dot: dark ? x.dark : x.light })),
-                        ]
-                        return (
-                          <div className="settings-palette-axis">
-                            <strong>{t('settings.theme.signalLabel')}</strong>
-                            <div className="skin-row">
-                              {chips.map((c) => (
-                                <button key={c.id || 'follow'} type="button" className={`skin-chip${c.id === themeSignal ? ' active' : ''}`} title={c.label} onClick={() => setSignal(c.id)}>
-                                  <i className="skin-dot" style={{ background: c.dot }} />
-                                  <span>{c.label}</span>
-                                </button>
-                              ))}
-                              <button type="button" className={`skin-chip${custom ? ' active' : ''}`} title={t('settings.theme.skin.custom')} onClick={() => { if (!custom) setSignal('#b4532a') }}>
-                                <i className="skin-dot" style={{ background: custom ? themeSignal : 'conic-gradient(#d9774a, #c9b04a, #5f9a6a, #4f7fb0, #8a6fb0, #d9774a)' }} />
-                                <span>{t('settings.theme.skin.custom')}</span>
-                              </button>
-                            </div>
-                            {custom && (
-                              <div className="field-row" style={{ alignItems: 'center', gap: 10, marginTop: 11 }}>
-                                <input
-                                  type="color"
-                                  value={themeSignal}
-                                  onChange={(e) => setSignal(e.target.value)}
-                                  aria-label={t('settings.theme.customSignalLabel')}
-                                  style={{ width: 48, height: 32, padding: 0, border: 'none', background: 'none', cursor: 'pointer' }}
-                                />
-                                <span className="hint" style={{ fontFamily: 'var(--font-mono)' }}>{themeSignal}</span>
-                                <button className="btn ghost sm" onClick={() => setSignal('')}>{t('settings.theme.customBgClear')}</button>
-                              </div>
-                            )}
-                            <div className="hint" style={{ marginTop: 9 }}>{t('settings.theme.signalHint')}</div>
-                          </div>
-                        )
-                      })()}
-                    </section>
-                    <section className="settings-panel settings-theme-behavior">
-                      <div className="settings-panel-head">
-                        <span className="settings-panel-icon"><Layers3 size={16} /></span>
-                        <div><strong>{t('settings.theme.behaviorTitle')}</strong><p>{t('settings.theme.behaviorDescription')}</p></div>
-                      </div>
-                      <div className="settings-control-list">
-                        <div className="settings-control-row" data-setting-anchor="ui-zoom">
-                          <div className="settings-control-copy"><Scaling size={14} /><span><strong>{t('settings.theme.zoomLabel')}</strong><small>{t('settings.theme.zoomHint', { percent: Math.round(uiZoom * 100) })}</small></span></div>
-                          <div className="seg settings-zoom-presets" role="group" aria-label={t('settings.theme.zoomPresetLabel')}>
-                            {([
-                              [0.8, 'settings.theme.zoomSmall'],
-                              [1, 'settings.theme.zoomStandard'],
-                              [1.2, 'settings.theme.zoomLarge'],
-                            ] as const).map(([value, labelKey]) => (
-                              <button
-                                key={value}
-                                type="button"
-                                className={Math.abs(uiZoom - value) < 0.001 ? 'active' : ''}
-                                aria-pressed={Math.abs(uiZoom - value) < 0.001}
-                                onClick={() => setUiZoom(value)}
-                              >
-                                {t(labelKey)} {Math.round(value * 100)}%
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-                        {(() => {
-                          // 主题若锁定 colorScheme(如 Glass 固定 system),明暗不可手动改:高亮强制值 + 禁用按钮。
-                          // 用校验版(与 store 同一判定):脏 manifest 值(如 "auto")不会让按钮禁用而 store 却没锁。
-                          const forced = forcedSchemeForLanguage(p.themeLang)
-                          const active = forced ?? p.themeModePref
-                          const opts: Array<{ id: 'light' | 'dark' | 'system'; icon: typeof Sun; label: string }> = [
-                            { id: 'light', icon: Sun, label: t('settings.theme.light') },
-                            { id: 'dark', icon: Moon, label: t('settings.theme.dark') },
-                            { id: 'system', icon: MonitorCog, label: t('settings.theme.system') },
-                          ]
-                          return (
-                            <div className="settings-control-row" data-setting-anchor="color-mode">
-                              <div className="settings-control-copy"><MonitorCog size={14} /><span><strong>{t('settings.theme.modeLabel')}</strong>{forced && <small>{t('settings.theme.modeLockedHint')}</small>}</span></div>
-                              <div className="seg" role="group" aria-label={t('settings.theme.modeLabel')}>
-                                {opts.map(({ id, icon: Ic, label }) => (
-                                  <button
-                                    key={id}
-                                    type="button"
-                                    aria-pressed={active === id}
-                                    className={active === id ? 'active' : ''}
-                                    disabled={!!forced}
-                                    title={forced ? t('settings.theme.modeLocked') : undefined}
-                                    onClick={() => p.onThemeChange(p.themeLang, p.themeSkin, id)}
-                                  >
-                                    <Ic size={13} />{label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )
-                        })()}
-                        <div className="settings-control-row">
-                          <div className="settings-control-copy"><Sparkles size={14} /><span><strong>{t('settings.theme.flatLabel')}</strong><small>{t('settings.theme.flatDescription')}</small></span></div>
-                          <div className="seg" role="group" aria-label={t('settings.theme.flatLabel')}>
-                            <button type="button" aria-pressed={!p.flatOn} className={!p.flatOn ? 'active' : ''} onClick={() => p.onFlatChange(false)}>{t('settings.theme.flatOff')}</button>
-                            <button type="button" aria-pressed={p.flatOn} className={p.flatOn ? 'active' : ''} onClick={() => p.onFlatChange(true)}>{t('settings.theme.flatOn')}</button>
-                          </div>
-                        </div>
-                        <div className="settings-control-row" data-setting-anchor="glass">
-                          <div className="settings-control-copy"><Layers3 size={14} /><span><strong>{t('settings.theme.glassLabel')}</strong><small>{t('settings.theme.glassDescription')}</small></span></div>
-                          <div className="seg" role="group" aria-label={t('settings.theme.glassLabel')}>
-                            <button type="button" aria-pressed={p.glassOn} className={p.glassOn ? 'active' : ''} onClick={() => p.onGlassChange(true)}>{t('settings.theme.glassOn')}</button>
-                            <button type="button" aria-pressed={!p.glassOn} className={!p.glassOn ? 'active' : ''} onClick={() => p.onGlassChange(false)}>{t('settings.theme.glassOff')}</button>
-                          </div>
-                        </div>
-                        <div className="settings-control-row" data-setting-anchor="home-motion">
-                          <div className="settings-control-copy"><ImageIcon size={14} /><span><strong>{t('settings.theme.homeMotion')}</strong><small>{t('settings.theme.homeMotionHint')}</small></span></div>
-                          <SettingsSwitch checked={homeMotion} label={t('settings.theme.homeMotion')} onChange={() => { setHomeMotion(!homeMotion); setHomepageWallpaperMotion(!homeMotion) }} />
-                        </div>
-                        {/* 直接读写 themeStore(同背景轴,不走 props 链 → 三端自动到位)。毛玻璃关着时这行照样在:
-                            设置搜索的落点不能时有时无,开关本身只是记下偏好。 */}
-                        <div className="settings-control-row" data-setting-anchor="ambient">
-                          <div className="settings-control-copy"><Droplets size={14} /><span><strong>{t('settings.theme.ambient')}</strong><small>{t('settings.theme.ambientHint')}</small></span></div>
-                          <SettingsSwitch checked={ambientOn} label={t('settings.theme.ambient')} onChange={() => useTheme.getState().setAmbient(!ambientOn)} />
-                        </div>
-                        <div className="settings-control-row" data-setting-anchor="smooth-caret">
-                          <div className="settings-control-copy"><MousePointer2 size={14} /><span><strong>{t('settings.theme.smoothCaret')}</strong><small>{t('settings.theme.smoothCaretHint')}</small></span></div>
-                          <SettingsSwitch checked={smoothCaret} label={t('settings.theme.smoothCaret')} onChange={() => {
-                              const on = !smoothCaret
-                              setSmoothCaret(on)
-                              persistSmoothCaret(on)
-                            }} />
-                        </div>
-                        <div className="settings-control-row" data-setting-anchor="selection-bar">
-                          <div className="settings-control-copy"><TextSelect size={14} /><span><strong>{t('settingsmodal.selectionBar')}</strong><small>{t('settingsmodal.selectionBarHint')}</small></span></div>
-                          <select
-                            aria-label={t('settingsmodal.selectionBar')}
-                            value={selBarOrder}
-                            onChange={(e) => { const v = e.target.value === 'actions' ? 'actions' : 'tools'; setSelBarOrder(v); setSelectionBarOrder(v) }}
-                          >
-                            <option value="tools">{t('settingsmodal.selectionBar.tools')}</option>
-                            <option value="actions">{t('settingsmodal.selectionBar.actions')}</option>
-                          </select>
-                        </div>
-                        {tanguPrefs && <div className="settings-control-row" data-setting-anchor="chat-avatars">
-                          <div className="settings-control-copy"><CircleUserRound size={14} /><span><strong>{t('settings.theme.chatAvatars')}</strong><small>{t('settings.theme.chatAvatarsHint')}</small></span></div>
-                          <SettingsSwitch checked={chatAvatars} label={t('settings.theme.chatAvatars')} onChange={() => {
-                              const on = !chatAvatars
-                              setChatAvatars(on)
-                              tanguPrefs.chatAvatars.set(on)
-                            }} />
-                        </div>}
-                        {/* 「呼吸感」三项(theme/calm.ts)。「外围淡出」靠悬停恢复:没有悬停的设备上样式本来就不生效,开关也不摆出来。 */}
-                        {hoverCapable && (
-                          <CalmRow k="dim" anchor="calm-dim" icon={<SunDim size={14} />} label={t('settings.theme.calmDim')} hint={t('settings.theme.calmDimHint')} />
-                        )}
-                        <CalmRow k="reading" anchor="calm-reading" icon={<AlignLeft size={14} />} label={t('settings.theme.calmReading')} hint={t('settings.theme.calmReadingHint')} />
-                        <CalmRow k="motion" anchor="calm-motion" icon={<Wind size={14} />} label={t('settings.theme.calmMotion')} hint={t('settings.theme.calmMotionHint')} />
-                        {!mobileSettings && (
-                          <div className="settings-control-row" data-setting-anchor="ribbon-auto-home">
-                            <div className="settings-control-copy"><Undo2 size={14} /><span><strong>{t('settings.theme.ribbonAutoHome')}</strong><small>{t('settings.theme.ribbonAutoHomeHint')}</small></span></div>
-                            <SettingsSwitch checked={ribbonAutoHome} label={t('settings.theme.ribbonAutoHome')} onChange={() => {
-                                const on = !ribbonAutoHome
-                                setRibbonAutoHomeOn(on)
-                                setRibbonAutoHome(on)
-                              }} />
-                          </div>
-                        )}
-                        {!mobileSettings && (
-                          <div className="settings-control-row" data-setting-anchor="ribbon-recent">
-                            <div className="settings-control-copy"><History size={14} /><span><strong>{t('settings.theme.ribbonRecent')}</strong><small>{t('settings.theme.ribbonRecentHint')}</small></span></div>
-                            <div className="seg" role="group" aria-label={t('settings.theme.ribbonRecent')}>
-                              {Array.from({ length: RIBBON_RECENT_MAX + 1 }, (_, n) => (
-                                <button
-                                  key={n}
-                                  type="button"
-                                  className={ribbonRecent === n ? 'active' : ''}
-                                  aria-pressed={ribbonRecent === n}
-                                  onClick={() => useRibbonStore.getState().setRecentCount(n)}
-                                >
-                                  {n === 0 ? t('settings.theme.ribbonRecentOff') : n}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </section>
-                    <section className="settings-panel settings-theme-fonts" data-setting-anchor="fonts">
-                      <div className="settings-panel-head">
-                        <span className="settings-panel-icon"><Type size={16} /></span>
-                        <div><strong>{t('settings.theme.typographyTitle')}</strong><p>{t('settings.theme.fontHint')}</p></div>
-                      </div>
-                      <div className="settings-font-list">
-                        {/* 字体三档:空 = 跟随主题(uiFont 一条声明都不出)。**只能选预设** ——
-                            预设字体随包内置(build/gen-fonts.cjs),不再依赖本机装没装;插件注册的字体
-                            与内置项同形,只是分到另一个 optgroup。 */}
-                        {([
-                          ['ui', 'settings.theme.fontUi'],
-                          ['body', 'settings.theme.fontBody'],
-                          ['mono', 'settings.theme.fontMono'],
-                        ] as const).map(([slot, labelKey]) => {
-                          const list = listFonts(slot)
-                          const builtin = list.filter((f) => f.source === 'builtin')
-                          const fromPlugins = list.filter((f) => f.source !== 'builtin')
-                          const nameOf = (f: (typeof list)[number]): string =>
-                            f.labelKey ? t(f.labelKey as Parameters<typeof t>[0]) : (f.label ?? f.id)
-                          return (
-                            <label className="settings-font-row" key={slot} htmlFor={`font-${slot}`}>
-                              <span>{t(labelKey)}</span>
-                              {/* 预览就用选中项的栈本身,选完立刻能看出长什么样 */}
-                              <select
-                                id={`font-${slot}`}
-                                value={fonts[slot]}
-                                onChange={(e) => setFont(slot, e.target.value)}
-                                style={{ fontFamily: getFont(fonts[slot])?.stack || undefined }}>
-                                <option value="">{t('settings.theme.fontFollow')}</option>
-                                <optgroup label={t('settings.theme.fontGroupBuiltin')}>
-                                  {builtin.map((f) => <option key={f.id} value={f.id}>{nameOf(f)}</option>)}
-                                </optgroup>
-                                {fromPlugins.length > 0 && (
-                                  <optgroup label={t('settings.theme.fontGroupPlugin')}>
-                                    {fromPlugins.map((f) => <option key={f.id} value={f.id}>{nameOf(f)}</option>)}
-                                  </optgroup>
-                                )}
-                              </select>
-                            </label>
-                          )
-                        })}
-                      </div>
-                    </section>
-                    <StartupAppearanceSettings />
-                  </>
+                  <AppearanceSettings
+                    tabLabel={activeTabLabel} themeLang={p.themeLang} themeSkin={p.themeSkin} themeMode={p.themeMode} themeModePref={p.themeModePref}
+                    glassOn={p.glassOn} flatOn={p.flatOn} themeSeed={p.themeSeed} onThemeChange={p.onThemeChange} onGlassChange={p.onGlassChange}
+                    onFlatChange={p.onFlatChange} onSeedChange={p.onSeedChange} onReloadThemes={p.onReloadThemes}
+                  />
                 )}
 
                 {aiImportOpen && <ExternalImportSheet engine={homeTarget()} onClose={() => setAiImportOpen(false)} />}
@@ -3806,6 +3396,7 @@ export const SettingsModal: React.FC<{
                             </div>
                             <ChevronRight size={16} aria-hidden="true" />
                           </button>
+                          <PhoneEngineLicenses />
                         </div>
                       </div>
                     ) : null}

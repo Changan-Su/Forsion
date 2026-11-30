@@ -4,7 +4,7 @@
 // (Forsion) plugins are discovered from ~/.forsion/plugins/ and evaluated here.
 //
 import { hostWorkspaceOpen } from '../../workspaceOpenHost'
-import type { OpenLayer, OpenOptions, OpenResult } from '@lcl/engine/workspaceOpen'
+import { WORKSPACE_FORMS, type OpenLayer, type OpenOptions, type OpenResult } from '@lcl/engine/workspaceOpen'
 import { leaseAccountResponse } from './accountResponse'
 import { pushMobileBack } from '../lib/mobileBack'
 import { desktopAccount } from './desktopAccount'
@@ -48,8 +48,8 @@ const hostTangu = (): typeof window.tangu => (typeof window !== 'undefined' ? wi
 const automationHost = (): boolean => !!readTangu()?.waitBackend && hostTangu()?.executionCapabilities?.host !== false
 import { noteOf, usePageStore } from '../store/pageStore'
 import { subscribeVaultEvents } from './vaultEvents'
-import { createPluginFileOps, probeAbsent } from './pluginFileOps'
-import { markPluginCreated } from './pluginCreated'
+import { createPluginFileOps, insideWorkFolder, probeAbsent } from './pluginFileOps'
+import { isPluginCreated, markPluginCreated } from './pluginCreated'
 import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
@@ -68,6 +68,7 @@ import { act } from '../../activity/log'
 import { notifyApp } from '../../stores/notificationStore'
 import { panelToast } from '../../components/PanelNotice'
 import { currentLocale, registerMessages, subscribeLocale, translate } from '../../i18n'
+import { isStaleBuildError } from '../../staleBuild'
 import { idleAgentStatus, readTangu, type TanguAgentStatus, type TanguSessionTarget, type TanguCompleteRequest, type TanguStartChatResult } from './tanguSeam'
 import { registerDeskCompanion, revokeDeskCompanions, type DeskCompanionContribution, type DeskCompanionHandle } from './deskCompanion'
 import { registerSummaryCard, revokeSummaryCards, type SummaryCardContribution, type SummaryCardHandle } from './summaryCards'
@@ -90,7 +91,9 @@ import { MUTATE_DB_RETRIES, mutateDbCas, mutateHumanCalendar } from './pluginDb'
 import { useDbStore } from '../store/dbStore'
 import { HUMAN_CAL } from '../store/humanCalendarIo'
 import { createDatabasesApi, createNoteTasksApi, pluginDatabasePath } from './pluginData'
-import { loadSyncedPluginData, notePluginDataEdit, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
+import { loadSyncedPluginData, notePluginDataEdit, notePluginDataUnverifiedWrite, pluginDataSyncOn, pluginSyncSnapshot, pushPluginData, type LocalData } from './pluginDataSync'
+import { isJsonText, isPluginDataUnreadable, PluginDataUnreadableError, readLocalPluginData } from './pluginLocalData'
+import { createPluginStorage } from './pluginStorageCtx'
 import { createCalendarApi } from './pluginCalendar'
 import { createCalendarEventsApi } from './pluginCalendarEvents'
 import { createSpacesApi } from './pluginSpaces'
@@ -98,7 +101,7 @@ import { createHomeApi } from './pluginHome'
 import { HOST_VIEW_CLAIMS, canClaimHostView } from '../../../../shared/corePlugins'
 import { isFadeOnlyChosen, subscribeMotionTheme, systemReducesMotion } from '../../theme/motionTheme'
 import { clearSpaceProgressOf, setSpaceDot, setSpaceProgress } from '../../stores/spaceProgress'
-import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync } from '../../services/syncSetup'
+import { getSync, markSyncDecided, refreshSync, resolveNotes, runSyncNow, setSync, startSyncSetup, subscribeSync, syncKindSealed } from '../../services/syncSetup'
 import { POPUP_PRIORITY, queuePopup, releasePopupsOf } from '../../stores/popupQueue'
 import { closeSpotlight, showSpotlight } from './guideSpotlight'
 import { registerGuideTips, requestTip, tipState, unregisterGuideTips } from './guideTips'
@@ -122,9 +125,12 @@ import type {
   PlatformAccountStatus,
   PluginContext,
   PluginNetApi,
+  PluginSecretsApi,
+  PluginTranslationApi,
   PropertyTypeContribution,
   SettingContribution,
   SettingsViewContribution,
+  SettingsPageContribution,
   StoreViewContribution,
   ReadinessContribution,
   SlashContribution,
@@ -142,11 +148,13 @@ import type {
 } from './types'
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
+import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
 import { gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, topoOrder, unmetDependencies, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
 import { CHAT_BOX_CAPABILITIES } from '../../../../shared/chatBox'
+import { parseInlineMarkdown } from '../../components/chatbox/chatBoxMarkdown'
 import { isLoopbackHttpUrl, pluginSurfacePartitionFor } from '../../../../shared/pluginSurface'
 import { registerEngineHarness } from './engineHarness'
 import { isElectronHost } from '../unified/writeSafety'
@@ -155,6 +163,7 @@ import { reloadWindow } from '../../reloadWindow'
 import {
   FAULT_LIMIT, createInternalsApi, dropInternalsLive, internalsAvailable, markInternalsLive, nextInternalsSourceUrl, setInternalsTrip, takeRawUsage,
 } from './pluginInternals'
+import { createStageApi } from './stageCtx'
 import { addRibbonAction } from './ribbonAction'
 import { provideFeedbackChannel } from '../../feedbackChannel'
 import { provideInboxChannel } from '../../services/inboxChannel'
@@ -164,14 +173,19 @@ import { connectionTarget, homeTarget } from '../../services/engine/targets'
 import { sendTelemetry } from '../../telemetrySend'
 import { telemetryPluginRef } from '../../telemetryPluginId'
 import { unitAuthHeader } from '../../services/unitToken'
+import { selectionRunOf } from './selectionRun'
+import { chosenEngineKey, ENGINE_ID_RE, engineKey, findTranslationEngine, registerTranslationEngine as hostRegisterEngine, setChosenEngine, subscribeTranslationChoice } from './translationEngines'
+import { TRANSLATION_PLUGIN_ID } from '../../selectionActions'
 
 // 宿主自己产出的用户可见文案(插件贡献的文案由插件自己带双语,见 display.ts 的语言解析单点)。
 // 命名空间 `pluginhost.*` 是本文件专属,别处不要复用。
 registerMessages({
   'pluginhost.workFolder.label': { zh: '工作文件夹', en: 'Working folder' },
+  'pluginhost.ttsNoModel': { zh: '还没选朗读模型：在「设置 → 模型 → 语音」里选一个', en: 'No read-aloud model yet: pick one in Settings → Models → Voice' },
+  'pluginhost.ttsNoModel.action': { zh: '去设置', en: 'Open settings' },
   'pluginhost.workFolder.desc': {
-    zh: '本插件在智库内读写文件的文件夹（相对库根；留空恢复默认 = Plugins/<英文插件 ID>）',
-    en: 'Folder inside the vault where this plugin reads and writes files (relative to the vault root; leave empty to fall back to Plugins/<plugin ID>)',
+    zh: '本插件替你存笔记的文件夹（相对库根；留空恢复默认 = Plugins/<英文插件 ID>）。插件自己的缓存和草稿不放这里',
+    en: 'Folder in your vault where this plugin saves notes for you (relative to the vault root; leave empty to fall back to Plugins/<plugin ID>). The plugin’s own caches and drafts don’t go here',
   },
   'pluginhost.setupFailed': { zh: '插件「{name}」加载失败', en: 'Plugin "{name}" failed to load' },
   'pluginhost.internalsFaulted.title': { zh: '已停用插件「{name}」', en: 'Turned off "{name}"' },
@@ -231,6 +245,12 @@ interface Owned<T> {
   token?: object
 }
 
+/** 登记进宿主的插件设置页:id 补齐了,alive = 注册它的那一代插件上下文还活着。 */
+export interface HostSettingsPage extends Omit<SettingsPageContribution, 'id'> {
+  id: string
+  alive(): boolean
+}
+
 interface PluginState {
   plugins: AmadeusPlugin[]
   /** Persisted preference: ids the user has explicitly turned off (default = enabled). */
@@ -247,6 +267,8 @@ interface PluginState {
   propertyTypes: Owned<PropertyTypeContribution>[]
   settings: Owned<SettingContribution>[]
   settingsViews: Owned<SettingsViewContribution>[]
+  /** ctx.registerSettingsPage(2026-11-18):插件设置页的数据描述;宿主在「设置 › 插件设置」里挂、关页 / 停用 / 重载时收。 */
+  settingsPages: Owned<HostSettingsPage>[]
   /** 商店左栏里由插件提供的页(ctx.registerStoreView)。 */
   storeViews: Owned<StoreViewContribution>[]
   /** 插件自报的就绪检查(manifest onboarding.requires 的 check 那类)。 */
@@ -272,8 +294,10 @@ interface PluginState {
   initialized: boolean
   /** 注册并按偏好启用一组插件;缺省 = 全部 builtins(独立版);桌面壳传自己的选择性子集。 */
   init(plugins?: AmadeusPlugin[]): void
-  enable(id: string): void
-  disable(id: string): void
+  /** opts.quiet:调用方自己报了 plugin_lifecycle(带主进程半身的内置包开关),这里不再报。 */
+  enable(id: string, opts?: { quiet?: boolean }): void
+  /** opts.reason:用户手拨停用时选的理由(遥测 v3,可不选);opts.quiet 同上。熔断等自动停用不带。 */
+  disable(id: string, opts?: { reason?: string; quiet?: boolean }): void
   toggle(id: string): void
   /** Reconcile another window's persisted preference without replaying user-side automation effects. */
   syncDisabledPreferences(): void
@@ -310,14 +334,37 @@ const defaultWorkFolder = (pluginId: string): string => {
   return `${PLUGINS_ROOT}/${id}`
 }
 
+function configuredWorkFolder(pluginId: string): string | null {
+  let path = ''
+  try { path = (localStorage.getItem(`plugin.${pluginId}.workFolder`) || '').trim().replace(/^\/+|\/+$/g, '') } catch { /* no custom setting */ }
+  return path && !path.split('/').some(part => !part.trim() || part === '.' || part === '..') ? path : null
+}
+
+/** Use the actual plugin catalog and ownership ledger. Users may keep ordinary notes alongside plugin folders. */
+export function pluginNoteOwnership(root: string): (path: string) => boolean {
+  const plugins = usePluginStore.getState().plugins
+  const folders = new Set<string>()
+  for (const { id, name } of plugins) {
+    const custom = configuredWorkFolder(id)
+    if (custom) folders.add(custom)
+    else {
+      folders.add(defaultWorkFolder(id))
+      folders.add(`${PLUGINS_ROOT}/${sanitizeFolderName(name, id)}`)
+    }
+  }
+  return raw => {
+    const path = raw.replace(/\\/g, '/')
+    for (const folder of folders) if (insideWorkFolder(path, folder)) return true
+    return !!matchFileType(path) || plugins.some(plugin => isPluginCreated(plugin.id, path, root))
+  }
+}
+
 /** 卸载确认框用(10-28 手动卸载规范):这个插件在库里的工作文件夹(相对库根),与 ctx.app.workFolder() 同口径 ——
  *  用户自定义的优先,否则旧的显示名文件夹或按 id 的缺省;库里没有这个文件夹 → null(确认框就不列那一行)。 */
 export function pluginVaultFolder(pluginId: string, name: string): string | null {
-  let v = ''
-  try { v = (localStorage.getItem(`plugin.${pluginId}.workFolder`) || '').trim().replace(/^\/+|\/+$/g, '') } catch { /* ignore */ }
-  const custom = !!v && !v.split('/').some((seg) => !seg.trim() || seg === '.' || seg === '..')
+  const custom = configuredWorkFolder(pluginId)
   const { folders } = usePageStore.getState()
-  return (custom ? [v] : [`${PLUGINS_ROOT}/${sanitizeFolderName(name, pluginId)}`, defaultWorkFolder(pluginId)]).find((f) => folders.includes(f)) ?? null
+  return (custom ? [custom] : [`${PLUGINS_ROOT}/${sanitizeFolderName(name, pluginId)}`, defaultWorkFolder(pluginId)]).find((f) => folders.includes(f)) ?? null
 }
 
 /** 卸载时插件存在 localStorage 里的偏好(`plugin.<id>.*` + 同步状态与开关)的快照,交给回收站、恢复时原样写回;卸载成功后再 dropPluginPrefs 摘掉。 */
@@ -457,9 +504,10 @@ function syncSeam(pluginId: string, ok: () => boolean): NonNullable<PluginAppApi
     get: () => { if (!firstParty()) return null; startSyncSetup(); return getSync() },
     subscribe: (cb) => { if (!firstParty()) return () => {}; startSyncSetup(); return subscribeSync(cb) },
     refresh: async () => { if (firstParty()) await refreshSync() },
-    // 在同步页里动过开关 / 回答过合并问题 = 点过头了,首登卡片不再弹
+    // 在同步页里动过开关 / 回答过合并问题 = 点过头了,首登卡片不再弹。
+    // 封着的那类(暂不同步,snapshot.sealed)set 是空操作:回 ok、什么都不写,「点过了」也不记
     set: async (kind, on) => (ok() && firstParty() && (kind === 'notes' || kind === 'agents' || kind === 'plugins')
-      ? setSync(kind, !!on).finally(markSyncDecided) : deny),
+      ? (syncKindSealed(kind) ? setSync(kind, !!on) : setSync(kind, !!on).finally(markSyncDecided)) : deny),
     resolveNotes: async (choice) => (ok() && firstParty() && (choice === 'merge' || choice === 'cloud' || choice === 'skip')
       ? resolveNotes(choice, translate('sync.backupFolder')).finally(markSyncDecided) : deny),
     runNow: async () => { if (ok() && firstParty()) await runSyncNow() },
@@ -491,7 +539,21 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
   const noteCreated = async (p: string, fresh: Promise<boolean>, root: string | null): Promise<void> => {
     if ((await fresh) && root && usePageStore.getState().vaultRoot === root) markPluginCreated(pluginId, p, root)
   }
+  // 开发副本往库里写「像插件数据」的东西时提示一次(2026-11-26 插件数据目录方案):点开头的路径(索引 / 缓存的老藏法),
+  // 或单个超过 5 MB、又不是笔记的文件。只在开发副本、只打控制台,不拦;正式安装的插件不提示。
+  let warnedVaultData = false
+  const devVaultDataHint = (p: string, size: number): void => {
+    if (warnedVaultData || !usePluginStore.getState().plugins.find((x) => x.id === pluginId)?.dev) return
+    const path = String(p ?? '').replace(/\\/g, '/')
+    const dotted = path.split('/').some((seg) => seg.startsWith('.') && seg !== '.' && seg !== '..')
+    const bigNonNote = size > 5 * 1024 * 1024 && !/\.(md|db)$/i.test(path)
+    if (!dotted && !bigNonNote) return
+    warnedVaultData = true
+    console.warn(`[amadeus] 插件 ${pluginId} 往智库里写了 ${path}:这像插件自己的数据(${dotted ? '点开头的隐藏文件' : '超过 5 MB 的非笔记文件'})。`
+      + 'Plugin data (caches, drafts, indexes, renders) belongs in ctx.storage, outside the vault; keep only notes for the user in ctx.app.workFolder().')
+  }
   const api: PluginAppApi = {
+    get vaultKind() { return usePageStore.getState().vaultRoot?.startsWith('cloud://') ? 'online' : 'local' },
     // 两条路由通用(v4 不设 activePage;正文也不进 store —— 一律取块表面那份统一派生,别再各写各的)。
     getActivePage: () => noteOf(usePageStore.getState()),
     getActivePageText: () => surface.api.getPage().text,
@@ -520,10 +582,11 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     notify: (m) => useUiStore.getState().notify(m),
     readFile: (p) => amadeus.readTextFile(p),
     assetUrl: (p) => toAssetUrl(p),
-    hostPath: (p) => pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
+    hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
     writeFile: (p, text) => {
       if (!ok()) return Promise.resolve()
+      devVaultDataHint(p, String(text ?? '').length)
       const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
       return amadeus.writeTextFile(p, text).then(() => noteCreated(p, fresh, root)).finally(dropListCache)
     },
@@ -558,6 +621,7 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
             const view = ArrayBuffer.isView(b) ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength)
               : b instanceof ArrayBuffer ? new Uint8Array(b) : null
             if (!view) return Promise.reject(new TypeError('writeBytes expects a Uint8Array or ArrayBuffer'))
+            devVaultDataHint(p, view.byteLength)
             // 子视图(subarray)过 IPC 会把**整块**底层 buffer 结构化克隆过去 → 只拷自己那一段。
             const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
             return amadeus.saveVaultBytes(p, view.byteLength === view.buffer.byteLength ? view : view.slice())
@@ -650,11 +714,8 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     // New defaults use stable ASCII identity; existing display-name folders stay readable
     // until the plugin opts into schema-aware migration. Never persist this as a user override.
     workFolder: (options) => {
-      let v = ''
-      try { v = localStorage.getItem(`plugin.${pluginId}.workFolder`) || '' } catch { /* ignore */ }
-      v = v.trim().replace(/^\/+|\/+$/g, '')
-      const bad = !v || v.split('/').some((seg) => !seg.trim() || seg === '.' || seg === '..')
-      if (!bad) return v
+      const custom = configuredWorkFolder(pluginId)
+      if (custom) return custom
       const legacy = `${PLUGINS_ROOT}/${sanitizeFolderName(getName(), pluginId)}`
       const canonical = defaultWorkFolder(pluginId)
       const { vaultRoot, folders } = usePageStore.getState()
@@ -744,6 +805,13 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
       if (submit === null) return provideFeedbackChannel(pluginId, null)
       if (!ok() || typeof submit !== 'function' || !usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return false
       return provideFeedbackChannel(pluginId, submit)
+    },
+    // Agent 起草反馈的附件(2026-11-15,Forsion Extend 的 feedback_draft 结果卡):同 provideFeedbackChannel 只给首方包。
+    // 按调用 id 找会话,复用反馈窗那份附件 + 「这次运行的报错」(services/agentFeedbackReport;动态 import 避开 appStore 的 import 环)。
+    buildFeedbackReport: async (opts) => {
+      if (!ok() || !opts || !usePluginStore.getState().plugins.find((p) => p.id === pluginId)?.locked) return null
+      const { buildAgentFeedbackReport } = await import('../../services/agentFeedbackReport')
+      return buildAgentFeedbackReport(opts)
     },
     provideInboxChannel: (channel) => {
       if (channel === null) return provideInboxChannel(pluginId, null)
@@ -1400,7 +1468,7 @@ function afterReconcile(): void {
 type OwnedKey = { [K in keyof PluginState]: PluginState[K] extends Owned<unknown>[] ? K : never }[keyof PluginState]
 const SLICE_KEYS = Object.keys({
   slashItems: 1, selectionActions: 1, commands: 1, themes: 1, panels: 1, statusItems: 1, propertyTypes: 1, settings: 1,
-  settingsViews: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, toolLabels: 1, fileCreators: 1,
+  settingsViews: 1, settingsPages: 1, storeViews: 1, readiness: 1, views: 1, listSources: 1, fileTypes: 1, embedRenderers: 1, toolResultRenderers: 1, toolLabels: 1, fileCreators: 1,
 } satisfies Record<OwnedKey, 1>) as OwnedKey[]
 
 /** 摘掉 id 的全部切片贡献;没有它的切片保持原数组身份(订阅者不白白重渲)。 */
@@ -1548,6 +1616,16 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // registerCompanion 不再挂新伴随面、旧 handle 变哑。语言 / 模型 / 账号订阅、仪表盘 / 原生表 / 宿主 UI 挂载、
     // 字体、伴随面……插件自己能撤,但**最终责任人是宿主**:全记在 scope 上,关账统一撤(codex 评审 2026-08-14 起的纪律)。
     const ctxAlive = (): boolean => scope.alive()
+    resetHostDenials(pluginId) // 这一次激活重新开始记「被宿主拒掉」(hostDenials.ts)
+    /** 只有本机托管引擎才放行的接口被拒:报错原样抛给插件(插件可能按这串字判断),宿主另外留一条开发者看得到的记录
+     *  (控制台 + 插件诊断,同一原因只记一次,见 hostDenials.ts)。原因按 tanguProbe 的同一套判定说;等引擎超时另算。 */
+    const hostRefusal = (api: HostDenialApi, message: string, timedOut = false): Error => {
+      const block = readTangu()?.hostExecutionBlock?.()
+      // 'pending' = 启动早期配置还没读到就被拒:一会儿就有答案,不记(记成「引擎没及时就绪」会在托管模式就绪后还挂着,Codex 11-23)
+      const code: HostDenialCode | null = timedOut || !block ? 'engine-unavailable' : block === 'pending' ? null : block
+      if (code && ctxAlive()) noteHostDenial(pluginId, api, code)
+      return new Error(message)
+    }
     /** 模板钩子提示里点名用的插件显示名(当前语言)。 */
     const hookPluginName = (): string => { const p = get().plugins.find((x) => x.id === pluginId); return p ? pluginDisplayName(p, currentLocale()) : pluginId }
     // workspace.open 的插件这一半(第三期):只开自己的视图(类型名宿主拼命名空间)、层级白名单在 pluginLayer。
@@ -1929,8 +2007,17 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
     }
     // 本机那份插件数据(主进程 / 手机宿主各自落盘);两样都有才谈得上同步
+    /** 这个插件实例的 ctx.loadData 读不出来过(之后读成功了也不清,到插件重新加载为止):读失败的那个视图手里
+     *  可能仍是默认值,它之后的保存不能当「本机更新」同步。见 saveData。 */
+    let lastLoadUnreadable = false
     const localData: LocalData | null = amadeus?.readPluginData && amadeus?.writePluginData
-      ? { read: () => Promise.resolve(amadeus.readPluginData!(pluginId)).catch(() => null), write: (text) => amadeus.writePluginData!(pluginId, text) }
+      ? {
+          read: () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId)),
+          // 同步拉下来的云端那份不是合法 JSON(老版本可能把读坏的本机文件推上去过)→ 不写,本机这份不被它盖掉
+          write: (text, opts) => !isJsonText(text)
+            ? Promise.reject(new Error(`Refusing to store non-JSON data for plugin "${pluginId}"`))
+            : opts?.backup ? amadeus.writePluginData!(pluginId, text, { backup: true }) : amadeus.writePluginData!(pluginId, text),
+        }
       : null
     const hostAccount = hostTangu()?.account ?? desktopAccount(hostTangu())
     const scopedAccount: PluginContext['account'] = hostAccount ? {
@@ -1980,14 +2067,79 @@ export const usePluginStore = create<PluginState>((set, get) => {
         return { status: r.status, headers: { ...r.headers }, bytes, url: r.url, text: readText, json: <T,>() => JSON.parse(readText()) as T }
       },
     } : undefined
+    // ctx.secrets(2026-11-24+,electron/pluginSecrets.ts):只有本机桌面(主进程有 safeStorage)。码原样还原(读失败 ≠ 空)。
+    const secretsBridge = amadeus?.pluginSecrets
+    const secrets: PluginSecretsApi | undefined = secretsBridge ? (() => {
+      const call = async <T,>(op: 'get' | 'set' | 'delete' | 'has' | 'keys', key?: unknown, value?: unknown): Promise<T> => {
+        const dead = (): Error => Object.assign(new Error('plugin disabled'), { code: 'secrets_failed' as const })
+        if (!ctxAlive()) throw dead()
+        const r = await secretsBridge(op, pluginId, key as string | undefined, value as string | undefined)
+        if (!ctxAlive()) throw dead()
+        if (!r.ok) throw Object.assign(new Error(r.message || r.code), { name: 'PluginSecretsError', code: r.code })
+        return r.value as T
+      }
+      return {
+        get: (key) => call<string | null>('get', key),
+        set: (key, value) => call<null>('set', key, value).then(() => undefined),
+        delete: (key) => call<null>('delete', key).then(() => undefined),
+        has: (key) => call<boolean>('has', key),
+        keys: () => call<string[]>('keys'),
+      }
+    })() : undefined
+    // 翻译引擎与本机翻译选择(2026-11-24+,translationEngines.ts):和 ctx.tangu.translate 同一道门。停用 / 重载 → 撤销登记、退订。
+    const translationHost = !!readTangu()?.complete
+    // id → 这次登记的令牌:同 id 重登记后,旧的撤销函数不许把新登记的归属也抹掉(Codex 评审 #6)
+    const ownEngines = new Map<string, object>()
+    const translationApi: PluginTranslationApi | undefined = translationHost ? {
+      current: async () => {
+        const key = chosenEngineKey()
+        const e = findTranslationEngine(key)
+        const model = (await readTangu()?.translateModelInfo?.().catch(() => null)) ?? { name: '' }
+        return { engine: e ? { pluginId: e.pluginId, id: e.id, name: e.name() } : null, model }
+      },
+      use: async (id) => {
+        if (!ctxAlive()) throw new Error('plugin disabled')
+        if (id == null) { setChosenEngine(null); return }
+        if (typeof id !== 'string' || !ownEngines.has(id) || !findTranslationEngine(engineKey(pluginId, id))) throw new Error(`ctx.translation.use: "${String(id)}" is not an engine this plugin registered`)
+        setChosenEngine(engineKey(pluginId, id))
+      },
+      subscribe: (cb) => {
+        if (!ctxAlive() || typeof cb !== 'function') return () => {}
+        return scope.own('subscription', subscribeTranslationChoice(() => { if (ctxAlive()) { try { cb() } catch { /* 插件回调抛错不打断别人 */ } } }), 'translation')
+      },
+    } : undefined
+    const registerEngine: PluginContext['registerTranslationEngine'] = translationHost ? (def) => {
+      if (!ctxAlive()) return () => {}
+      if (!def || typeof def !== 'object' || typeof def.id !== 'string' || !ENGINE_ID_RE.test(def.id) || !isPluginText(def.name) || typeof def.translate !== 'function' || (def.ready != null && typeof def.ready !== 'function')) {
+        console.warn(`[amadeus] 插件 ${pluginId} 的 registerTranslationEngine 缺 id(小写字母数字和 -,≤32)/ name / translate,已忽略`)
+        return () => {}
+      }
+      const id = def.id
+      const token = {}
+      ownEngines.set(id, token)
+      const off = hostRegisterEngine(pluginId, {
+        id, name: def.name,
+        ready: def.ready ? () => !!ctxAlive() && def.ready!() !== false : () => !!ctxAlive(),
+        translate: (req) => {
+          if (!ctxAlive()) return Promise.reject(new Error('plugin disabled'))
+          return Promise.resolve(def.translate({ text: req.text, to: req.to, ...(req.before ? { before: req.before } : {}), signal: req.signal }))
+        },
+      })
+      const release = scope.own('subscription', () => { if (ownEngines.get(id) === token) ownEngines.delete(id); off() }, 'translationEngine')
+      return release
+    } : undefined
     const ctx: PluginContext = {
     app: appApi,
     account: scopedAccount,
     ...(net ? { net } : {}),
+    ...(secrets ? { secrets } : {}),
+    ...(translationApi ? { translation: translationApi } : {}),
+    ...(registerEngine ? { registerTranslationEngine: registerEngine } : {}),
     registerSlashItem: (item) => set((s) => ({ slashItems: [...s.slashItems, { pluginId, item }] })),
     registerSelectionAction: (action) => {
       if (!ctxAlive()) return
-      if (!action || typeof action.id !== 'string' || typeof action.title !== 'string' || typeof action.run !== 'function') {
+      // title:字符串 / 函数 / { zh, en }(2026-11-21+,PluginText,画的那一刻求值)
+      if (!action || typeof action.id !== 'string' || !isPluginText(action.title) || typeof action.run !== 'function') {
         console.warn(`[amadeus] 插件 ${pluginId} 的 registerSelectionAction 缺 id / title / run,已忽略`)
         return
       }
@@ -1998,6 +2150,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
       if (when != null && typeof when !== 'function') console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」when 不是函数,已当作没写`)
       if (output != null && output !== 'preview' && output !== 'none') console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」output 只认 'preview' | 'none',已当作 'preview'`)
+      const { placement, auto, card } = action
+      if (placement != null && placement !== 'bar' && placement !== 'more') console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」placement 只认 'bar' | 'more',已当作 'more'`)
+      if (auto != null && typeof auto !== 'boolean') console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」auto 不是布尔,已当作没写`)
+      if (auto === true && output === 'none') console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」auto 要 output 'preview',output: 'none' 的动作不会自动跑`)
+      if (card != null && (typeof card !== 'object' || Array.isArray(card))) console.warn(`[amadeus] 插件 ${pluginId} 的划线动作「${action.id}」card 不是对象,已当作没写`)
       set((s) => ({ selectionActions: [...s.selectionActions.filter((o) => !(o.pluginId === pluginId && o.item.id === action.id)), { pluginId, item: action }] }))
     },
     // 2026-11-16+:回一个只撤这一次登记的 disposer;同插件同 id 再登记 = 原位替换(命令面板一行,不是两行)。
@@ -2231,14 +2388,21 @@ export const usePluginStore = create<PluginState>((set, get) => {
         if (!ctxAlive()) return Promise.resolve({ ok: false as const, reason: 'disabled' as const })
         if (!get().viewOpener) return Promise.resolve({ ok: false as const, reason: 'unavailable' as const })
         const params = t.params && typeof t.params === 'object' && !Array.isArray(t.params) ? t.params : undefined
+        // size 只给 bare(无卡片 / 桌面小窗);只收有限数,别的丢
+        const num = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) ? v : undefined)
+        const rawSize = opts?.size && typeof opts.size === 'object' ? opts.size as { width?: unknown; height?: unknown } : undefined
+        const size = rawSize ? { width: num(rawSize.width), height: num(rawSize.height) } : undefined
         return openOwn(t.view.trim(), params, { layer, form: opts?.form, key: cleanKey(opts?.key),
-          title: typeof opts?.title === 'string' ? opts.title.trim().slice(0, 128) || undefined : undefined }).then((r) => {
+          title: typeof opts?.title === 'string' ? opts.title.trim().slice(0, 128) || undefined : undefined, ...(size ? { size } : {}) }).then((r) => {
           if (!r.ok) return { ok: false as const, reason: r.reason, ...(r.limit != null ? { limit: r.limit } : {}) }
-          // 浮在窗口里的卡归插件管:停用 / 重载一并收掉(视图类型反注册时引擎也会收,这里是两道保险)
-          const close = r.close && 'float' in r.layer && r.layer.float !== 'desktop' ? ownFloat(r.close, r.closed) : r.close
+          // 浮在窗口里的卡、桌面小窗(bare)归插件管:停用 / 重载一并收掉(视图类型反注册时引擎 / 小窗自己也会收,这里是两道保险)
+          const owned = !!r.close && 'float' in r.layer && (r.layer.float !== 'desktop' || r.form === 'bare')
+          const close = owned ? ownFloat(r.close!, r.closed) : r.close
           return { ok: true as const, layer: r.layer, form: r.form, ...(close ? { close: () => { if (ctxAlive()) close() } } : {}) }
         })
       },
+      // 这个宿主认识的样子(2026-11-26+):插件据此判断能不能用 bare(旧宿主没有这一项)
+      forms: WORKSPACE_FORMS,
     },
     // 宿主 UI 当前语言(2026-08-14 起):插件自带双语词表,用它挑。只报变化,初值走 getLocale()。
     getLocale: () => currentLocale(),
@@ -2263,7 +2427,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     // 同 key 重注册即覆盖:宿主自动注册的标准行(如 workFolder)插件可用自己的定义顶掉。
     registerSetting: (def) =>
       set((s) => ({ settings: [...s.settings.filter((o) => !(o.pluginId === pluginId && o.item.key === def.key)), { pluginId, item: def }] })),
-    // 自绘设置面板(Obsidian PluginSettingTab 的对位):同 id 重注册即覆盖,渲染在详情页声明式表单下方。
+    // 自绘设置面板(Obsidian PluginSettingTab 的对位):同 id 重注册即覆盖,画在插件设置页「通用」组之后(自定义块)。
     registerSettingsView: (def) => {
       if (!def?.id || typeof def.mount !== 'function') {
         console.warn(`[plugin:${pluginId}] registerSettingsView 需要 { id, mount }`)
@@ -2275,6 +2439,25 @@ export const usePluginStore = create<PluginState>((set, get) => {
           { pluginId, item: def },
         ],
       }))
+    },
+    // 插件设置页(2026-11-18):数据描述、宿主画。同 id 重注册即覆盖;拆插件时随切片一起摘(dropSlices),页面组件跟着卸、调收尾。
+    // alive 绑这一代上下文:停用 / 重载之后页面里残留的回调一律不再调(SettingsPage 的 Live 闸)。
+    registerSettingsPage: (def) => {
+      if (!ctxAlive()) return
+      const title = def?.title
+      if (!def || typeof def.mount !== 'function' || !(typeof title === 'string' || typeof title === 'function')) {
+        console.warn(`[plugin:${pluginId}] registerSettingsPage 需要 { title, mount }`)
+        return
+      }
+      const id = typeof def.id === 'string' && def.id.trim() ? def.id.trim() : 'main'
+      const item: HostSettingsPage = {
+        id,
+        title,
+        ...(typeof def.keywords === 'string' ? { keywords: def.keywords } : {}),
+        mount: (page) => def.mount(page),
+        alive: ctxAlive,
+      }
+      set((s) => ({ settingsPages: [...s.settingsPages.filter((o) => !(o.pluginId === pluginId && o.item.id === id)), { pluginId, item }] }))
     },
     // 商店左栏的插件页:同 id 重注册即覆盖。显示与否(首方内置包、非设备页)由 MarketModal 把关。
     registerStoreView: (def) => {
@@ -2308,32 +2491,60 @@ export const usePluginStore = create<PluginState>((set, get) => {
       addEditorExtension(pluginId, factory, opts, () => get().plugins.find((p) => p.id === pluginId)?.name || pluginId)
       scope.ownOnce('editorExtension', () => clearEditorExtensions(pluginId))
     },
-    // 插件私有 JSON blob(~/.forsion/plugins-data/<id>.json)。宿主缺位 → 读 null / 写 no-op,
-    // 插件侧一律 `await ctx.loadData?.() ?? 默认值`。坏 JSON 当没写过(用户手改文件改坏了不该让插件起不来)。
-    // manifest `syncData: true` 的插件:本地优先,云端在旁边对账(pluginDataSync.ts)。
+    // 插件私有 JSON blob(~/.forsion/plugins-data/<id>.json)。宿主缺位 → 读 null / 写 no-op。
+    // 没写过 → null(插件 `?? 默认值`);读不出来(读错误、零字节、写到一半、被手改坏)→ reject PluginDataUnreadableError,
+    // err.code === 'plugin-data-unreadable'(2026-11-17 起。以前当没写过回 null:插件按默认值起来,下一次 saveData
+    // 把用户原来那份整个盖掉。读失败 ≠ 空)。原件不动;插件接住错误仍要写时,桌面 / 手机宿主先把原件另存一份。
+    // manifest `syncData: true` 的插件:本地优先,云端在旁边对账(pluginDataSync.ts),本机读不出来时不拉云端盖它。
     loadData: async () => {
-      // ⚠️`amadeus?.readPluginData?.(id).catch(…)` 是错的:方法缺席时 `?.()` 求值成 undefined,
-      //   紧跟着的 `.catch` 就是在 undefined 上取属性 → 同步 TypeError。非桌面宿主必炸。
-      const readLocal = () => Promise.resolve(amadeus?.readPluginData?.(pluginId)).catch(() => null)
-      const raw = pluginDataSyncOn(get().plugins.find((p) => p.id === pluginId)) && localData
-        ? await loadSyncedPluginData(pluginId, localData).catch(readLocal)
-        : await readLocal()
-      if (raw == null) return null
+      if (!amadeus?.readPluginData) return null
+      const readLocal = () => readLocalPluginData(pluginId, () => amadeus.readPluginData!(pluginId))
+      let raw: string | null
       try {
-        return JSON.parse(raw)
+        raw = pluginDataSyncOn(get().plugins.find((p) => p.id === pluginId)) && localData
+          // 同步那边出别的错(云端、状态)→ 退回只读本机;本机读不出来 → 照实抛,不再读一遍
+          ? await loadSyncedPluginData(pluginId, localData).catch((e) => (isPluginDataUnreadable(e) ? Promise.reject(e) : readLocal()))
+          : await readLocal()
+        if (raw != null) JSON.parse(raw)
       } catch (e) {
-        console.error(`[amadeus] 插件 ${pluginId} 的数据文件不是合法 JSON,已当作空`, e)
-        return null
+        lastLoadUnreadable = true
+        throw isPluginDataUnreadable(e) ? e : new PluginDataUnreadableError(pluginId, 'invalid-json', e)
       }
+      return raw == null ? null : JSON.parse(raw)
     },
     saveData: async (value) => {
       if (!amadeus?.writePluginData) return
+      // 先序列化:存不成 JSON 的值(函数、toJSON 回 undefined)以前会写进空内容,下次读就成了「读不出来」
+      const text = JSON.stringify(value ?? null)
+      if (typeof text !== 'string') throw new TypeError(`Plugin "${pluginId}" saveData: the value can't be stored as JSON`)
       const p = get().plugins.find((o) => o.id === pluginId)
+      // 这个实例的 loadData 读不出来过(插件接住错误照样存):这次写不算本机的编辑,不推、不在冲突里赢过云端(见 notePluginDataUnverifiedWrite);
+      // 这个记号落进同步状态,之后的保存(哪怕之后读成功了、重启了)在和云端对上之前都不推
+      const unverified = lastLoadUnreadable
       // 先记这次编辑、再写本机(拉取落盘前核对代号);声明了 syncData 就记,同步关着也记 —— 重新打开时认得出本机更新
-      if (p?.syncData) notePluginDataEdit(pluginId)
-      await amadeus.writePluginData(pluginId, JSON.stringify(value ?? null))
-      if (localData && pluginDataSyncOn(p)) void pushPluginData(pluginId, localData)
+      const undoEdit = p?.syncData ? (unverified ? notePluginDataUnverifiedWrite(pluginId) : notePluginDataEdit(pluginId)) : undefined
+      try {
+        await amadeus.writePluginData(pluginId, text)
+      } catch (e) {
+        undoEdit?.() // 没写成:撤掉这次记下的记号,放回原来的
+        throw e
+      }
+      if (localData && pluginDataSyncOn(p)) void pushPluginData(pluginId, localData) // 本机还没和云端对过时推送自己不推
     },
+    // 插件数据文件夹(2026-11-26):<tanguDataDir>/plugin-data/<id>/,库外、不同步;桥缺位(网页 / 分享页 / 旧壳)→ 不挂。
+    // 「复制进来」的来源只认本插件在库里的文件夹:手设的工作文件夹、Plugins/<id>、Plugins/<旧显示名>。
+    ...(amadeus?.pluginStorage ? { storage: createPluginStorage({
+      pluginId,
+      alive: ctxAlive,
+      call: (req) => amadeus.pluginStorage!(req),
+      url: amadeus.pluginStorageUrl ? (id, rel) => amadeus.pluginStorageUrl!(id, rel) : undefined,
+      vaultRoot: () => usePageStore.getState().vaultRoot,
+      hostExec: () => readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false, // 同 ctx.app.hostPath
+      importRoots: () => {
+        const name = get().plugins.find((o) => o.id === pluginId)?.name || pluginId
+        return [...new Set([configuredWorkFolder(pluginId), defaultWorkFolder(pluginId), `${PLUGINS_ROOT}/${sanitizeFolderName(name, pluginId)}`].filter((f): f is string => !!f))]
+      },
+    }) } : {}),
     // 通用宿主 UI 原语。Floating TOC 是非接管式挂载:插件继续拥有正文 DOM,宿主只在 shell 上叠一层。
     // 与 table/dashboard 一样动态 import 破环;形态错误同步抛,让插件能当场走自己的降级 UI。
     ...(typeof document !== 'undefined' ? { ui: {
@@ -2411,7 +2622,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
           const fail = (e: unknown): void => {
             console.error('[amadeus] Markdown editor mount failed', e)
             if (cancelled || !mine()) return
-            failure = mountHostReact(el, String(e))
+            // 换版后旧页面取不到编辑器文件:给一句能照做的话,不把 TypeError 原样画给用户
+            failure = mountHostReact(el, isStaleBuildError(e) ? translate('app.staleBuild.inline') : String(e))
           }
           void import('./markdownEditorSurface').then(m => {
             // 插件常在自己的浮层 / 卡片进页面之前就挂(宿主 popover 的内容也是异步放进去的):Milkdown 在脱离文档的元素上建起来,
@@ -2479,28 +2691,36 @@ export const usePluginStore = create<PluginState>((set, get) => {
       ...(isElectronHost() ? { mountWebSurface: uiMountWebSurface } : {}),
       setViewHead: uiSetViewHead,
       mount: uiMount as NonNullable<PluginContext['ui']>['mount'],
-      chatBoxCapabilities: CHAT_BOX_CAPABILITIES,
+      // The formatting editor isn't verified on the phone yet (soft keyboard Enter, Gboard composition): the phone keeps the
+      // textarea and doesn't report 'format'. The reader stays, so stored titles still show formatted there (11-21).
+      chatBoxCapabilities: hostTangu()?.mobile ? CHAT_BOX_CAPABILITIES.filter((c) => c !== 'format') : CHAT_BOX_CAPABILITIES,
+      parseInlineMarkdown: (md) => parseInlineMarkdown(String(md ?? '')),
       mountChatBox: (el, opts) => {
         if (!ctxAlive()) return { update() {}, focus() {}, insertText() {}, dispose() {} }
         if (!(el instanceof HTMLElement)) throw new TypeError('mountChatBox needs an HTMLElement')
         if (typeof opts?.onSubmit !== 'function') throw new TypeError('mountChatBox needs onSubmit')
         let mounted: import('../../../../shared/chatBox').PluginChatBoxHandle | null = null
         let cancelled = false, focusPending = false
-        const pending = { ...opts }
+        const noFormat = !!hostTangu()?.mobile // see chatBoxCapabilities: the phone ignores `format`, as an older host would
+        const strip = <T extends { format?: unknown }>(o: T): T => { if (!noFormat || !('format' in o)) return o; const { format: _drop, ...rest } = o; return rest as T }
+        const pending = strip({ ...opts })
+        const early: string[] = [] // format boxes: the value is Markdown, so text typed in before the mount goes in as text
         const dispose = scope.own('mount', () => { cancelled = true; mounted?.dispose(); mounted = null }, 'chatBox')
         const mine = cancelled ? () => false : claimHostMount(el) // 已吊销的上下文不许认领:会把新上下文那次请求挤掉
         void import('./chatBoxSurface').then(m => {
           if (cancelled) return
           if (!mine()) { dispose(); return }
           mounted = m.mountPluginChatBox(el, pending)
+          for (const t of early.splice(0)) mounted.insertText(t)
           if (focusPending) requestAnimationFrame(() => mounted?.focus())
         }).catch(e => { console.error(`[amadeus] plugin "${pluginId}" Chat Box mount failed`, e) })
         return {
-          update(patch) { if (!cancelled) { Object.assign(pending, patch); mounted?.update(patch) } },
+          update(patch) { if (!cancelled) { const p = strip({ ...patch }); Object.assign(pending, p); mounted?.update(p) } },
           focus() { if (!cancelled) { focusPending = true; mounted?.focus() } },
           insertText(text) {
             if (cancelled) return
             if (mounted) mounted.insertText(text)
+            else if (pending.format === 'inline' || pending.format === 'basic') { early.push(String(text)); focusPending = true }
             else { pending.value = (pending.value ?? '') + String(text); focusPending = true }
           },
           dispose,
@@ -2899,7 +3119,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 const route = pluginRequestPath(bundle?.dir ?? pluginId, engineId, path, bundle?.enginePlugins ?? [])
                 const method = opts.method ?? 'GET'
                 if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) throw new Error('Invalid request method')
-                if (!readTangu()?.hostExecution?.()) throw new Error('A local engine is required')
+                if (!readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.request', 'A local engine is required')
                 const ac = new AbortController()
                 const stop = scope.own('request', () => ac.abort(), 'plugin route')
                 const onAbort = (): void => ac.abort()
@@ -2908,12 +3128,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 try {
                   const cfg = await readTangu()?.waitBackend?.(15_000)
                   if (!ctxAlive() || ac.signal.aborted) throw new Error('plugin disabled or request cancelled')
-                  if (!cfg || !readTangu()?.hostExecution?.()) throw new Error('Local engine is unavailable')
+                  if (!cfg || !readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.request', 'Local engine is unavailable', !cfg)
                   const result = await engineJsonRequest(connectionTarget(cfg), route, {
                     method, signal: ac.signal,
                     ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
                   })
                   if (!ctxAlive()) throw new Error('plugin disabled')
+                  if (ctxAlive()) clearHostDenials(pluginId, 'ctx.tangu.request') // 旧一次激活在途的请求成功了,别撤新一次激活的记录
                   return result
                 } finally { opts.signal?.removeEventListener('abort', onAbort); stop.forget() }
               },
@@ -2923,10 +3144,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 try {
                   if (!ctxAlive()) throw new Error('plugin disabled')
                   if (typeof kind !== 'string' || !/^[a-z][a-z0-9-]{1,15}$/.test(kind)) throw new Error('Invalid channel kind')
-                  if (!readTangu()?.hostExecution?.()) throw new Error('A local engine is required')
+                  if (!readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.connectChannel', 'A local engine is required')
                   const cfg = await readTangu()?.waitBackend?.(15_000)
                   if (!ctxAlive()) throw new Error('plugin disabled')
-                  if (!cfg || !readTangu()?.hostExecution?.()) throw new Error('Local engine is unavailable')
+                  if (!cfg || !readTangu()?.hostExecution?.()) throw hostRefusal('ctx.tangu.connectChannel', 'Local engine is unavailable', !cfg)
                   const target = connectionTarget(cfg)
                   const { channels } = await engineJsonRequest<{ channels: ChannelOwnership[] }>(target, '/agent/channels')
                   const bundle = get().plugins.find((p) => p.id === pluginId)?.bundle
@@ -2938,6 +3159,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   await engineJsonRequest(target, `/agent/channels/${kind}/config`, { method: 'PUT', body: JSON.stringify(modelId ? { ...patch, modelId } : patch) })
                   if (!ctxAlive()) throw new Error('plugin disabled')
                   const r = await engineJsonRequest<{ accountId: string; label: string; sessionId: string }>(target, `/agent/channels/${kind}/connect`, { method: 'POST', body: '{}' })
+                  if (ctxAlive()) clearHostDenials(pluginId, 'ctx.tangu.connectChannel') // 旧一次激活在途的请求成功了,别撤新一次激活的记录
                   return { ok: true as const, accountId: r.accountId, label: r.label, sessionId: r.sessionId }
                 } catch (e) { return { ok: false as const, error: String((e as Error)?.message || e) } }
               },
@@ -2970,6 +3192,15 @@ export const usePluginStore = create<PluginState>((set, get) => {
                 await readTangu()?.openSession?.(sessionId, ctxAlive)
               },
             } : {}),
+            // 把一段引用交给原生侧栏对话(同笔记「问 Tangu」):只在主窗口送达 —— 独立窗 / Mini / 浮窗没有侧栏对话,
+            // 回 false 让插件走自己的退路。调用时才读探针(没有 Tangu 对话能力的宿主同样回 false)。
+            askInChat: (text: string): boolean => {
+              if (!ctxAlive() || typeof text !== 'string' || !text.trim() || windowKind() !== 'main') return false
+              const ask = readTangu()?.askInChat
+              if (!ask) return false
+              ask(text.slice(0, 20_000))
+              return true
+            },
             activeModel: () => readTangu()?.activeModel() ?? null,
             models: () => readTangu()?.models() ?? [],
             ...(readTangu()?.modelCatalog ? { modelCatalog: async (kind: import('../../../../shared/pluginModelPicker').PluginModelKind) => { if (!ctxAlive()) throw new Error('plugin disabled'); const catalog = await readTangu()!.modelCatalog!(kind); if (!ctxAlive()) throw new Error('plugin disabled'); return catalog } } : {}),
@@ -3113,8 +3344,27 @@ export const usePluginStore = create<PluginState>((set, get) => {
                   const oneShot = async (what: 'complete' | 'translate', body: TanguCompleteRequest, req: OneShot): Promise<{ text: string; model?: { id: string; name: string; mt?: boolean } }> => {
                     const probe = readTangu()
                     if (!probe?.complete) throw new Error(`${what} is not available on this host`)
-                    const r = await scoped(what, req, (o) => probe.complete!(body, o))
-                    return { text: r.text, ...(r.model ? { model: r.model } : body.modelId ? { model: { id: body.modelId, name: body.modelId } } : {}) }
+                    // 划线动作 run 里原样交回 cx.signal:宿主补上这段的周边(笔记前后文 / 页面说明 / 标题),插件自己给的优先;
+                    // 出结果的模型记回去给结果卡署名(selectionRun.ts)。插件看不到这些字段。
+                    const run = selectionRunOf(req?.signal, pluginId)
+                    // 周边内容只补给核心翻译插件的 translate(宿主的翻译提示词、输出就是选区的译文);第三方插件自写提示词的
+                    // complete 不补 —— 模型可能把没选中的笔记原文回给插件(11-22 Codex 复核)。署名谁都给。
+                    const withContext = !!run && what === 'translate' && pluginId === TRANSLATION_PLUGIN_ID
+                    const full: TanguCompleteRequest = run && withContext
+                      ? {
+                          ...body,
+                          ...(body.before == null && run.before ? { before: run.before } : {}),
+                          ...(body.after == null && run.after ? { after: run.after } : {}),
+                          ...(run.title ? { title: run.title } : {}),
+                          ...(run.pagePath ? { pagePath: run.pagePath } : {}),
+                          ...(run.pageInstructions ? { pageInstructions: run.pageInstructions } : {}),
+                        }
+                      : body
+                    const routed: TanguCompleteRequest = run?.noEngine && what === 'translate' ? { ...full, noEngine: true } : full
+                    const r = await scoped(what, req, (o) => probe.complete!(routed, o))
+                    const model = r.model ?? (body.modelId ? { id: body.modelId, name: body.modelId } : undefined)
+                    if (run && model && !run.model) run.model = model // 一次 run 里先出的那个算(插件再调别的模型做校对不改署名)
+                    return { text: r.text, ...(model ? { model } : {}) }
                   }
                   return {
                     // 行内补全(FIM,2026-10-26+):与 complete 同一道门、同一套关账;模型解析与 fim_unavailable 在探针里。
@@ -3155,6 +3405,55 @@ export const usePluginStore = create<PluginState>((set, get) => {
               : {}),
           },
         }
+      : {}),
+    // 朗读(2026-11-21,ctx.tts):和 ctx.tangu 同一道门(Tangu 宿主)。这个宿主配不了朗读(网页端)→ 探针没有 tts,speak 回
+    // tts_unavailable。插件只停得了自己起的那段;停用 / 重载时中止它在飞的合成、停掉它在放的那段。
+    ...(readTangu()
+      ? (() => {
+          let n = 0
+          // 这一次激活的代际:同一个插件重载后旧 ctx 还被谁拿着,它的 stop 也只认自己这一代起的那段
+          const gen = Math.random().toString(36).slice(2, 10)
+          const prefix = `plugin:${pluginId}:${gen}:`
+          const mine = (k: string | undefined): boolean => !!k && k.startsWith(prefix)
+          return {
+            tts: {
+              speak: async (text: string, o?: { signal?: AbortSignal }): Promise<void> => {
+                if (!ctxAlive()) throw new Error('plugin disabled')
+                const probe = readTangu()?.tts
+                if (!probe) throw new Error('tts_unavailable')
+                if (typeof text !== 'string' || !text.trim()) throw new Error('ctx.tts.speak: text is required')
+                // 先验参数再登记资源:传错了不留一笔清理记录
+                const outer = o?.signal
+                if (outer != null && !(outer instanceof AbortSignal)) throw new Error('ctx.tts.speak: signal must be an AbortSignal')
+                const key = `${prefix}${++n}`
+                const ac = new AbortController()
+                const own = scope.own('request', () => { ac.abort(); probe.stop(key) }, 'tts')
+                const onOuter = (): void => ac.abort()
+                try {
+                  outer?.addEventListener('abort', onOuter)
+                  if (outer?.aborted) ac.abort()
+                  await probe.speak(key, text, { signal: ac.signal })
+                } catch (e) {
+                  // 没配模型:宿主自己出「去设置」的提示(契约),插件照样拿到 tts_no_model 自己决定要不要再说什么
+                  if ((e as Error)?.message === 'tts_no_model' && ctxAlive()) {
+                    notifyApp({ text: translate('pluginhost.ttsNoModel'), level: 'info', inAppOnly: true, dedupeKey: 'tts.noModel',
+                      action: { label: translate('pluginhost.ttsNoModel.action'), run: () => readTangu()?.tts?.openSettings() } })
+                  }
+                  throw e
+                } finally {
+                  try { outer?.removeEventListener('abort', onOuter) } finally { own.forget() }
+                }
+              },
+              stop: (): void => {
+                if (!ctxAlive()) return // 停用 / 重载后的旧 ctx:停不了任何人的
+                const probe = readTangu()?.tts
+                const cur = probe?.state()?.key
+                if (mine(cur)) probe!.stop(cur)
+              },
+              available: (): boolean => !!readTangu()?.tts?.available(),
+            },
+          }
+        })()
       : {}),
     ...agentSurface(),
     // Agent Desk 伴随面(2026-09-19):**只在有 Agent Desk 的宿主上注入** —— 桌面 Tangu。判据与 ChatView 的
@@ -3221,6 +3520,10 @@ export const usePluginStore = create<PluginState>((set, get) => {
           alive: ctxAlive,
           own: (kind, off, label) => scope.own(kind, off, label),
         }) }
+      : {}),
+    // 演示舞台(2026-11-20+,stageCtx.ts):声明了 'stage' 才有,而且只在桌面版(window.tangu.pluginStage 在);停用 / 重载时替它关
+    ...(get().plugins.find((p) => p.id === pluginId)?.capabilities?.includes('stage') && window.tangu?.pluginStage
+      ? { stage: createStageApi({ pluginId, alive: ctxAlive, own: (off) => scope.own('subscription', off, 'stage') }) }
       : {}),
     // 前台窗口采样:**manifest 声明过才注入**(没声明的插件连 ctx.system 都看不到)。
     // 第二道闸在主进程:config.activeWindowEnabled 默认关,关着时下面这个调用恒回 null。
@@ -3489,6 +3792,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     propertyTypes: [],
     settings: [],
     settingsViews: [],
+    settingsPages: [],
     storeViews: [],
     readiness: [],
     views: [],
@@ -3515,13 +3819,13 @@ export const usePluginStore = create<PluginState>((set, get) => {
       reconcile()
     },
 
-    enable(id) {
+    enable(id, opts) {
       const plugin = get().plugins.find((p) => p.id === id)
       if (!plugin || plugin.blocked) return // 门禁挡下的插件(apiVersion/minAppVersion 不符)任何路径都不得激活
       if (unmetPluginDeps(plugin).length) return // 前置没齐:装着但开不了(设置页给原因与「安装 / 启用前置」入口)
       // 注:DISABLED_KEY 是按 id 的单一全局列表;listPlugins 已按 vault 优先去重,每 id 只有一实例,一位开关即正确。
       noteExplicitEnable(id) // 用户重开 = 重试
-      if (get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
+      if (!opts?.quiet && get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'enable' })
       try {
         localStorage.setItem(PLUGIN_ENABLE_STAMP_KEY, JSON.stringify({ id, t: Date.now() })) // 先于偏好:别的窗口先收到戳
       } catch {
@@ -3532,11 +3836,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
       reconcile()
     },
 
-    disable(id) {
+    disable(id, opts) {
       clearNoteRendererReload(id)
       const plugin = get().plugins.find((p) => p.id === id)
       const wasOn = !!plugin && (get().activeIds.includes(id) || pluginWanted(plugin))
-      if (plugin && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable' })
+      if (plugin && !opts?.quiet && !get().disabledIds.includes(id)) sendTelemetry('plugin_lifecycle', { ...telemetryPluginRef(plugin), action: 'disable', ...(opts?.reason ? { reason: opts.reason } : {}) })
       if (!get().disabledIds.includes(id)) set((s) => ({ disabledIds: [...s.disabledIds, id] }))
       writeDisabled(get().disabledIds)
       const before = get().activeIds

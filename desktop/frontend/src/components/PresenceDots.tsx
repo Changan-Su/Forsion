@@ -1,3 +1,4 @@
+import { vaultKindOf } from '@amadeus/store/vaultKind'
 /**
  * presence 头像点(web 专属,window.amadeusCollab 解闸):当前云库在线成员,除自己。
  * 同页的人高亮;挂载期驱动 30s 心跳(页面切换即刻上报)。不落库,TTL 由服务端/汇流器管。
@@ -17,10 +18,11 @@ export function PresenceDots(): React.ReactElement | null {
   const { t } = useI18n()
   const collab = window.amadeusCollab
   const activePage = usePageStore((s) => s.activePage ?? s.activeNotePath) // v4 不设 activePage
-  const vaultSide = usePageStore((s) => s.vaultSide)
+  const kind = usePageStore(vaultKindOf)
+  const desktopOnline = usePageStore((state) => !!state.onlineVault)
   const [list, setList] = useState<P[]>([])
   // 桌面(有 amadeusSync)只在 Cloud 侧渲染/心跳:Local 侧的页面路径对云端无意义。
-  const active = !window.amadeusSync || vaultSide === 'cloud'
+  const active = !desktopOnline && (kind === 'online' || kind === 'legacy-mirror')
 
   useEffect(() => {
     if (!collab || !active) return

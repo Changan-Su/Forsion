@@ -76,7 +76,7 @@ function switchSpace(id: string): 'here' | 'elsewhere' | null {
   return useSpaceStore.getState().activeSpaceId === id ? 'here' : null
 }
 
-export async function resolveDeepLink(intent: DeepLinkIntent): Promise<boolean> {
+export async function resolveDeepLink(intent: DeepLinkIntent, expectedVaultRoot?: string): Promise<boolean> {
   switch (intent.kind) {
     case 'note': {
       // ⚠️ 必须先确认笔记**真的存在**:pageStore.loadPage 是「存在则解析、不存在则新建」语义,
@@ -88,9 +88,11 @@ export async function resolveDeepLink(intent: DeepLinkIntent): Promise<boolean> 
         const ps = usePageStore.getState()
         return [...ps.pages, ...ps.files].some((f) => norm(f) === want)
       }
+      const isExpectedVault = (): boolean => expectedVaultRoot === undefined || usePageStore.getState().vaultRoot === expectedVaultRoot
+      if (!isExpectedVault()) return false
       if (!known()) {
         await usePageStore.getState().refreshStructure().catch(() => {})
-        if (!known()) return false
+        if (!isExpectedVault() || !known()) return false
       }
       await openNote(intent.ref!) // openNote 自带后缀分派(白板/仪表盘/插件文件类型各回各家)
       return true

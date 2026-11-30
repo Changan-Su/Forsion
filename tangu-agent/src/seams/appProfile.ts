@@ -10,7 +10,9 @@ import type { ToolProvider } from '../tools/toolRegistry.js';
 import type { Preset } from '../core/presetTable.js';
 
 export interface PromptSectionCtx {
+  amadeusWorkRoot?: string;
   execMode: 'sandbox' | 'host';
+  amadeusVault?: import('../core/amadeusVault.js').RunAmadeusVault;
   cwd?: string;
   /** host:用户显式添加的额外工作文件夹(绝对路径),已并入可写根,环境段据此告知模型。 */
   extraRoots?: string[];
