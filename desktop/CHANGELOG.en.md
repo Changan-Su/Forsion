@@ -2,6 +2,13 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.4 (2026-12-01)
+
+This release includes everything in 2.14.4-beta.1; see the next section. Also:
+
+- **Mobile**: Starting with this release, stable Android builds include "This phone" under "Run on".
+- Bundles Tangu engine 2.14.13, Computer Use 0.7.8, Calendar 0.1.14 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.17.
+
 ## 2.14.4-beta.1 (2026-11-30)
 
 Preview build, available only to users on the preview channel.
