@@ -112,6 +112,10 @@ let downloadedVersion: string | null = null
 let chosenSource: { version: string; src: UpdateSource } | null = null
 /** switchUpdateSource 在下载前重新钉源:这期间的 update-available 只改来源和大小,不当成新的「有新版」重播一遍 */
 let switching = false
+/** 换源进行中:换完才 resolve(成败都是)。downloadUpdate 等它,不然 electron-updater 还钉在旧的那边、卡片和看门狗已按新源算 */
+let switchInflight: Promise<void> | null = null
+/** 这次运行里估过的差量大小(按版本 + 来源):定时 / 唤醒检查不再每次重取 blockmap(官网那份走 OSS 计费)。开始下载就作废 */
+let sizeEstimate: { key: string; download: number } | null = null
 /**
  * Unattended install (main.ts installIfIdle) pinned this downloaded version: until it is unpinned nothing may replace or drop
  * the package (a channel switch, a re-check, a new download, a source switch), so what quitAndInstall installs is what was checked.
@@ -319,8 +323,9 @@ function ensureWired(): void {
       broadcast({ ...lastStatus, source: feedSource ?? undefined, size, downloadSize: undefined, canSwitch: !!otherSource(), autoDownload: false })
       return
     }
+    // 卡片上手动换过源的这一版:之后的检查也不在后台自动下,和换源那一刻一样等用户点
     announceAvailable(info.version, notesToString(info.releaseNotes),
-      { source: feedSource ?? undefined, size, manualInstall: false, autoDownload: feedSource === 'github', canSwitch: !!otherSource() })
+      { source: feedSource ?? undefined, size, manualInstall: false, autoDownload: feedSource === 'github' && !chosenSource, canSwitch: !!otherSource() })
   })
   // 下载中/下载完仍要带着版本号与更新说明:UI 的「更新内容」区在 available/downloaded 两态都渲染,
   // 只发 phase 会让用户一点「下载」说明就整段消失(Codex 评审实证)。
@@ -450,6 +455,9 @@ async function runCheck(): Promise<UpdaterStatus> {
  * 由主窗照常弹提示、等用户点(用户点的那次照旧能换源)。下载中用户手动换了源,之后就按手动下载处理。
  */
 export async function downloadUpdate(opts: { auto?: boolean; version?: string } = {}): Promise<void> {
+  // 卡片上正在换源(换到 GitHub 要等它的 yml,大陆可能好几秒):等钉好再下。electron-updater 要等新源检查成功才换掉
+  // 它下载用的那份更新信息,这时就下会从旧的那边下,而卡片、看门狗、出错时的换源已经按新的那边算
+  if (switchInflight) await switchInflight
   if (pinned || unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
   let auto = opts.auto === true
   if (auto) {
@@ -462,6 +470,7 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
     if (!autoOk()) return
   }
   ensureWired()
+  sizeEstimate = null // 下载会换掉更新缓存里的旧文件,估过的数不再作数
   // 先把阶段钉成 downloading:第一条进度事件要等一会儿,这段空档里定时 / 唤醒检查会当成「还没下载」
   // 照常去查,查回来晚于下载完成就把 downloaded 盖回 available(Codex 评审 P2)。
   broadcast({ ...lastStatus, phase: 'downloading', percent: 0, transferred: 0, total: lastStatus.size, canSwitch: !!otherSource() })
@@ -544,17 +553,27 @@ export async function switchUpdateSource(): Promise<boolean> {
   if (!next) return false
   const version = target.version
   switching = true
+  let done!: () => void
+  switchInflight = new Promise<void>((resolve) => { done = resolve })
   try {
     if ((await useSource(next)) === 'ok' && target?.version === version) {
       chosenSource = { version, src: next }
       refreshDownloadSize()
       return true
     }
-    if (from && target?.version === version) await useSource(from) // 钉回卡片上写的那一边
+    // 钉回卡片上写的那一边;换源时的回声清掉了差量大小,钉回来再补上
+    if (from && target?.version === version && (await useSource(from)) === 'ok') refreshDownloadSize()
     return false
   } finally {
     switching = false
+    switchInflight = null
+    done()
   }
+}
+
+/** 设置里改了下载来源:卡片上为这一版手动选的那边作废,下次检查按设置走。 */
+export function sourcePrefChanged(): void {
+  chosenSource = null
 }
 
 /**
@@ -565,11 +584,17 @@ function refreshDownloadSize(): void {
   const version = target?.version
   const src = feedSource
   if (!version || !src || autoUpdater.disableDifferentialDownload) return
+  const key = `${version}|${src}`
+  const apply = (download: number): void => {
+    if (lastStatus.phase !== 'available' || lastStatus.version !== version || lastStatus.source !== src || feedSource !== src) return
+    broadcast({ ...lastStatus, downloadSize: download })
+  }
+  if (sizeEstimate?.key === key) { apply(sizeEstimate.download); return }
   void estimateDifferentialDownload(autoUpdater, process.platform, app.getVersion()).then((est) => {
     if (!est || est.download >= est.total) return
-    if (lastStatus.phase !== 'available' || lastStatus.version !== version || lastStatus.source !== src || feedSource !== src) return
+    sizeEstimate = { key, download: est.download }
     console.log(`[updater] differential estimate from ${src}: ${est.download} of ${est.total} bytes`)
-    broadcast({ ...lastStatus, downloadSize: est.download })
+    apply(est.download)
   })
 }
 

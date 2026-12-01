@@ -26,6 +26,7 @@ const fakeUpdater = (over: Record<string, unknown> = {}) => ({
   updateInfoAndProvider: {
     info: { version: '2.0.1', files: [], path: '', sha512: '', releaseDate: '' },
     provider: {
+      isUseMultipleRangeRequest: false, // 和官网 WebsiteUpdateProvider 一样一段一段取
       resolveFiles: () => [
         { url: new URL(NEW_URL.replace('.zip', '.dmg')), info: { url: 'x.dmg', size: 70, sha512: '' } },
         { url: new URL(NEW_URL), info: { url: 'x.zip', size: 65, sha512: '' } },
@@ -73,6 +74,25 @@ it('gives up (null) whenever electron-updater would download the whole package',
   expect(await estimateDifferentialDownload(fakeUpdater(), 'linux', '2.0.0', fetcher)).toBeNull()
   // 还没钉源(没有 updateInfoAndProvider)
   expect(await estimateDifferentialDownload(fakeUpdater({ updateInfoAndProvider: undefined }), 'darwin', '2.0.0', fetcher)).toBeNull()
+})
+
+it('gives up for a source that fetches the changed parts with multi-range requests (GitHub answers those with 501)', async () => {
+  await writeFile(join(dir, 'update.zip'), Buffer.alloc(60))
+  await writeFile(join(dir, 'current.blockmap'), gz(OLD))
+  const fetcher = vi.fn(async () => gz(NEW))
+  const updater = fakeUpdater()
+  ;(updater.updateInfoAndProvider as any).provider.isUseMultipleRangeRequest = true
+  expect(await estimateDifferentialDownload(updater, 'darwin', '2.0.0', fetcher)).toBeNull()
+  expect(fetcher).not.toHaveBeenCalled()
+})
+
+it('gives up where electron-updater itself would refuse the plan: blockmap versions differ, or the plan does not add up to the package', async () => {
+  await writeFile(join(dir, 'update.zip'), Buffer.alloc(60))
+  await writeFile(join(dir, 'current.blockmap'), gz(OLD))
+  expect(await estimateDifferentialDownload(fakeUpdater(), 'darwin', '2.0.0', async () => gz({ ...NEW, version: '1' }))).toBeNull()
+  const updater = fakeUpdater()
+  ;(updater.updateInfoAndProvider as any).provider.resolveFiles = () => [{ url: new URL(NEW_URL), info: { url: 'x.zip', size: 66, sha512: '' } }]
+  expect(await estimateDifferentialDownload(updater, 'darwin', '2.0.0', async () => gz(NEW))).toBeNull()
 })
 
 it('gives up when even the fetched old blockmap does not describe the cached file', async () => {

@@ -20,6 +20,13 @@ const updater = vi.hoisted(() => ({
   sourcePref: 'auto',
   /** 每次钉源时 disableDifferentialDownload 设成了什么 */
   noDiff: [] as boolean[],
+  /** 只让钉这一种 provider 时取 yml 失败('generic' = GitHub) */
+  failProvider: null as string | null,
+  /** 设了就等它放行才答钉源检查(模拟 GitHub 的 yml 慢) */
+  checkGate: null as Promise<void> | null,
+  /** 差量估算答什么、被叫了几次 */
+  estimate: null as null | { download: number; total: number },
+  estimates: 0,
 }))
 const emitNative = (name: string, ...args: any[]) => { for (const cb of [...(updater.native.get(name) ?? [])]) cb(...args) }
 vi.mock('electron', () => ({
@@ -34,6 +41,7 @@ vi.mock('electron', () => ({
   },
 }))
 vi.mock('./macSelfUpdate', () => ({ probeMacSelfInstall: async () => updater.macSelf }))
+vi.mock('./differentialEstimate', () => ({ estimateDifferentialDownload: async () => { updater.estimates++; return updater.estimate } }))
 vi.mock('electron-updater', () => ({ default: { autoUpdater: {
   set disableDifferentialDownload(v: boolean) { updater.noDiff.push(v) },
   get disableDifferentialDownload() { return updater.noDiff.at(-1) ?? false },
@@ -44,8 +52,9 @@ vi.mock('electron-updater', () => ({ default: { autoUpdater: {
   setFeedURL: (feed: any) => updater.feeds.push(feed),
   // 钉在哪个 tag / 官网记录上,就答哪个版本(和真的 generic / WebsiteUpdateProvider 一样)
   checkForUpdates: async () => {
-    if (updater.checkFails) throw new Error('HttpError: 404 latest-mac.yml')
     const feed = updater.feeds.at(-1)
+    if (updater.checkGate) await updater.checkGate
+    if (updater.checkFails || updater.failProvider === feed.provider) throw new Error('HttpError: 404 latest-mac.yml')
     const version = feed.provider === 'custom' ? feed.installer.version : /\/v([^/]+)$/.exec(feed.url)![1]
     if (updater.reject) return { isUpdateAvailable: false, updateInfo: { version } } // 例:minimumSystemVersion 高过本机
     updater.events.get('update-available')?.({ version, files: [{ size: 100 }] })
@@ -72,7 +81,7 @@ beforeEach(() => {
   updater.beta = false; updater.current = '2.13.3'
   updater.macSelf = { ok: false, reason: 'not-developer-id' }; updater.quitAndInstall.mockClear(); updater.native.clear()
   updater.squirrel = 'update-downloaded'; updater.opened.length = 0; updater.checkFails = false; updater.relaunched = 0; updater.sourcePref = 'auto'
-  updater.noDiff.length = 0
+  updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     for (const [k, v] of answers) if (url.includes(k)) return json(v)
@@ -682,4 +691,56 @@ it('offers no switch on the card when only one source carries this version', asy
   const { checkForUpdates, switchUpdateSource } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github', canSwitch: false })
   expect(await switchUpdateSource()).toBe(false)
+})
+
+const flush = () => new Promise((r) => setTimeout(r, 0))
+
+it('a download clicked while the card is still switching waits for the switch and downloads from the new side', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  const { checkForUpdates, switchUpdateSource, downloadUpdate, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ source: 'website' })
+  let release!: () => void
+  updater.checkGate = new Promise<void>((r) => { release = r })
+  let switchedFirst: boolean | null = null
+  let released = false
+  updater.download.push(async () => { switchedFirst = released; updater.events.get('update-downloaded')!({ version: '2.13.4' }) })
+  const switching = switchUpdateSource()
+  const downloading = downloadUpdate() // 用户在 GitHub 的 yml 回来之前就点了「下载」
+  await flush()
+  expect(updater.sent.some((s) => s.phase === 'downloading')).toBe(false)
+  released = true; release()
+  expect(await switching).toBe(true)
+  await downloading
+  expect(switchedFirst).toBe(true) // electron-updater 钉好 GitHub 才开始下
+  expect(updater.sent.find((s) => s.phase === 'downloading')).toMatchObject({ source: 'github' })
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', source: 'github' })
+})
+
+it('shows the differential size once per version and source, and puts it back after a failed switch', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==', blockmap: true }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  updater.estimate = { download: 30, total: 100 }
+  const { checkForUpdates, switchUpdateSource, getUpdaterStatus } = await import('./updater')
+  await checkForUpdates(); await flush()
+  expect(getUpdaterStatus()).toMatchObject({ source: 'website', size: 100, downloadSize: 30 })
+  await checkForUpdates(); await flush() // 定时检查:不再重取 blockmap
+  expect(getUpdaterStatus()).toMatchObject({ downloadSize: 30 })
+  expect(updater.estimates).toBe(1)
+  updater.failProvider = 'generic' // GitHub 钉不上,钉回官网
+  expect(await switchUpdateSource()).toBe(false)
+  await flush()
+  expect(getUpdaterStatus()).toMatchObject({ source: 'website', downloadSize: 30 })
+  expect(updater.estimates).toBe(1)
+})
+
+it('a GitHub source chosen on the card is not downloaded in the background by later checks, and a settings change drops the choice', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  const { checkForUpdates, switchUpdateSource, sourcePrefChanged } = await import('./updater')
+  await checkForUpdates()
+  expect(await switchUpdateSource()).toBe(true)
+  expect(await checkForUpdates()).toMatchObject({ source: 'github', autoDownload: false })
+  sourcePrefChanged() // 设置里改了下载来源
+  expect(await checkForUpdates()).toMatchObject({ source: 'website' })
 })

@@ -14,16 +14,24 @@ import { blockmapCoveredSize, differentialOldFile } from './differentialCache'
  * 新版 blockmap = 下载地址 + `.blockmap`;旧版 blockmap 先读更新缓存里的 `current.blockmap`,读不到才按地址取;
  * 对照的旧文件是缓存里的 `update.zip`(mac)/ `installer.exe`(Windows)。计划里 DOWNLOAD 段的总长就是要下的量。
  *
- * 估不出来(没有旧文件 = 这台第一次应用内更新、blockmap 取不到、旧 blockmap 和旧文件对不上、关着差量)一律返回 null,
+ * 估不出来(没有旧文件 = 这台第一次应用内更新、blockmap 取不到、旧 blockmap 和旧文件对不上、关着差量、源只能多段取)一律返回 null,
  * 卡片照旧显示整包大小 —— 那几种情况 electron-updater 本来也会下整包。只读文件、取两份约 0.5 MB 的 blockmap,不写任何东西。
  */
 
+function planBytes(oldMap: BlockMap, newMap: BlockMap): { download: number; copy: number } {
+  const silent = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
+  let download = 0
+  let copy = 0
+  for (const op of computeOperations(oldMap, newMap, silent)) {
+    if (op.kind === OperationKind.DOWNLOAD) download += op.end - op.start
+    else copy += op.end - op.start
+  }
+  return { download, copy }
+}
+
 /** 计划里要从网上取的字节数(只算 DOWNLOAD 段,COPY 段从旧文件拷)。 */
 export function differentialBytes(oldMap: BlockMap, newMap: BlockMap): number {
-  const silent = { info: () => {}, warn: () => {}, error: () => {}, debug: () => {} }
-  let n = 0
-  for (const op of computeOperations(oldMap, newMap, silent)) if (op.kind === OperationKind.DOWNLOAD) n += op.end - op.start
-  return n
+  return planBytes(oldMap, newMap).download
 }
 
 type Fetcher = (url: URL) => Promise<Buffer>
@@ -48,6 +56,7 @@ interface UpdaterInternals {
   updateInfoAndProvider?: {
     info: UpdateInfo
     provider: {
+      isUseMultipleRangeRequest?: boolean
       resolveFiles(info: UpdateInfo): ResolvedUpdateFileInfo[]
       getBlockMapFiles(baseUrl: URL, oldVersion: string, newVersion: string, oldBlockMapFileBaseUrl?: string | null): URL[] | Promise<URL[]>
     }
@@ -67,6 +76,9 @@ export async function estimateDifferentialDownload(
     const cacheDir = (await u.getOrCreateDownloadHelper?.())?.cacheDir
     const uip = u.updateInfoAndProvider
     if (!cacheDir || !uip) return null
+    // 用多段 Range 取差量的源(GitHub 走 generic 源时 electron-updater 缺省开着):GitHub 的资产地址对多段请求回 501,
+    // 真下的时候差量失败、退回整包,估出来的数是假的。只估一段一段取的源(官网 WebsiteUpdateProvider 关了多段)。
+    if (uip.provider.isUseMultipleRangeRequest !== false) return null
     const oldSize = (await stat(join(cacheDir, oldName))).size
     const files = uip.provider.resolveFiles(uip.info)
     const file = platform === 'darwin' ? findFile(files, 'zip', ['pkg', 'dmg']) : findFile(files, 'exe')
@@ -81,9 +93,13 @@ export async function estimateDifferentialDownload(
     oldBuf ??= await fetcher(oldUrl)
     // 旧 blockmap 描述的不是缓存里那个旧文件:真下的时候拼出来的包 sha512 过不了、退回整包,估了也不准
     if (blockmapCoveredSize(oldBuf) !== oldSize) return null
-    const total = file.info.size ?? newMap.files.reduce((sum, f) => sum + f.sizes.reduce((a, b) => a + b, 0), 0)
-    if (!total) return null
-    return { download: differentialBytes(parseBlockmap(oldBuf), newMap), total }
+    const oldMap = parseBlockmap(oldBuf)
+    // 下面两条和 DifferentialDownloader 自己的核对一样:对不上它就整包下,这里也不估
+    if (oldMap.version !== newMap.version) return null
+    const { download, copy } = planBytes(oldMap, newMap)
+    const total = file.info.size ?? download + copy
+    if (!total || download + copy !== total) return null
+    return { download, total }
   } catch {
     return null
   }
