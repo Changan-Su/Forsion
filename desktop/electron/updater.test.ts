@@ -639,3 +639,47 @@ it('pin: an ad-hoc mac (manual .dmg only) cannot be pinned', async () => {
   await checkForUpdates()
   expect(pinDownloaded('2.13.4')).toBe('unsupported')
 })
+
+it('switches the source from the card before downloading, and the next check stays on it for this version', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  const { checkForUpdates, switchUpdateSource, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'website', canSwitch: true })
+  const announced = updater.sent.length
+
+  expect(await switchUpdateSource()).toBe(true)
+  // 同一版的「有新版」只换来源:不重播成新提示、手动换过去的不在后台自动下
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'github', autoDownload: false, canSwitch: true })
+  expect(updater.sent.slice(announced).every((s) => s.phase === 'available')).toBe(true)
+  expect(updater.feeds.at(-1)).toEqual({ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4' })
+
+  // 定时检查:这一版照样先钉 GitHub(设置里的下载来源没改,仍是自动)
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github' })
+  expect(updater.sourcePref).toBe('auto')
+
+  // 换了版本:手动选的作废,回到按地区的顺序
+  answers.set('/website/config', site({ version: '2.13.5', sha512: 'abc==', filename: 'Forsion-2.13.5-x64.exe' }))
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.5', source: 'website' })
+})
+
+it('keeps the card on the old source when the other one cannot be pinned before downloading', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'CN', mainland_china: true })
+  const { checkForUpdates, switchUpdateSource, getUpdaterStatus } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ source: 'website' })
+  const feeds = updater.feeds.length
+  updater.checkFails = true // GitHub 上这一版的 yml 取不到
+  expect(await switchUpdateSource()).toBe(false)
+  updater.checkFails = false
+  expect(getUpdaterStatus()).toMatchObject({ phase: 'available', source: 'website' })
+  // 试过 GitHub,又钉回官网
+  expect(updater.feeds.slice(feeds).map((f) => f.provider)).toEqual(['generic', 'custom'])
+})
+
+it('offers no switch on the card when only one source carries this version', async () => {
+  answers.set('/website/config', site({ version: '2.13.4' })) // 官网记录没有 sha512:官网给不了
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const { checkForUpdates, switchUpdateSource } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github', canSwitch: false })
+  expect(await switchUpdateSource()).toBe(false)
+})
