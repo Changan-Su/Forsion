@@ -57,11 +57,34 @@ const FONTS = path.join(pkgDir, 'dist', 'prod', 'fonts')
 /** 手写笔补丁的逻辑在 frontend/src/amadeus/blocks/excalidraw/penInput.ts。
  *  钩子按 fork 0.18.122 的压缩原文匹配，每处必须恰好命中一次。升级 fork 时对照上游实现。
  *  修改后增加 PEN_PATCH，确保 postinstall 重建已有副本。 */
-const PEN_PATCH = 4
+const PEN_PATCH = 5
 const PEN_HOOK = 'globalThis.__forsionPenInput'
 const REMOVE_POINTER = 'let o=ve.pointers.size>=2;ve.pointers.delete(t.pointerId),o&&ve.pointers.size<2&&this.state.scrollConstraints&&this.viewport.releaseOverscroll()'
 const FREEDRAW_END = 'let u=He(o,this.state),m=a.points,w=u.x-a.x,b=u.y-a.y;w===m[0][0]&&b===m[0][1]&&(b+=1e-4,w+=1e-4);let D=a.simulatePressure?[]:[...a.pressures,o.pressure];this.scene.mutateElement(a,{points:[...m,k(w,b)],pressures:D})'
 const PEN_PATCHES = [
+  // #12612: only the scheduled RAF move must commit before paint. The
+  // immediate flush() at pointerup keeps the enclosing event's batching.
+  [
+    'Nc=A=>{let e=null,t=null,o=()=>{e=window.requestAnimationFrame(',
+    'Nc=(A,schedule=cb=>window.requestAnimationFrame(cb))=>{let e=null,t=null,o=()=>{e=schedule(',
+  ],
+  [
+    'Ib=A=>Nc(e=>{(0,ZY.unstable_batchedUpdates)(A,e)})',
+    'Ib=A=>Nc(e=>{(0,ZY.unstable_batchedUpdates)(A,e)},cb=>window.requestAnimationFrame(time=>ZY.flushSync(()=>cb(time))))',
+  ],
+  // #12621: the fork generates a plain shape and a separate custom-brush
+  // path. Preserve both contracts (hit testing and SVG export use them too).
+  ['$fA=A=>abA(hv(A))', `$fA=A=>${PEN_HOOK}?.liveSvgPath?.(A,"plain",Qv(A),tbA)??abA(hv(A))`],
+  ['Q0=A=>_fA(WfA(A))', `Q0=A=>${PEN_HOOK}?.liveSvgPath?.(A,"custom",0,tbA,ow)??_fA(WfA(A))`],
+  // Paste, tool changes and unmount can finalize a stroke before pointerup.
+  [
+    'componentDidUpdate(t,o){!this._initialized',
+    `componentDidUpdate(t,o){if(o.newElement&&o.newElement!==this.state.newElement)${PEN_HOOK}?.finishOutline?.(o.newElement);!this._initialized`,
+  ],
+  [
+    'componentWillUnmount(){this.api={...this.api,isDestroyed:!0}',
+    `componentWillUnmount(){if(this.state.newElement)${PEN_HOOK}?.finishOutline?.(this.state.newElement);this.api={...this.api,isDestroyed:!0}`,
+  ],
   // 钩子 1:画布按下的最开头 —— 要赶在 maybeCleanupAfterMissingPointerUp 收掉正在画的那一笔之前。`ve` = 引擎的手势表
   [
     'M(this,"handleCanvasPointerDown",t=>{',

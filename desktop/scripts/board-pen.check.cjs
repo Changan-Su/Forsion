@@ -524,7 +524,7 @@ async function writingSave(browser) {
   for (const patched of [true, false]) {
     const s = await open(browser, patched)
     const tag = patched ? '补丁版' : '原版引擎(负对照)'
-    if (patched && s.marker !== 4) {
+    if (patched && s.marker !== 5) {
       console.log(`FAIL  ${tag}:副本没打补丁(__forsionPenPatch=${s.marker}),先跑 node build/copy-excalidraw-assets.cjs`)
       failed++
     }

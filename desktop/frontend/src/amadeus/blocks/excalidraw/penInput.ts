@@ -18,6 +18,8 @@
  *  笔模式关掉时手指仍可画，②③ 不生效。
  */
 
+import { finishOutline, liveSvgPath, recordAppend } from './ink/liveOutline'
+
 type Ptr = { pointerId: number; pointerType: string }
 /** 已换算成场景坐标的一个采样 */
 type Sample = { x: number; y: number; pressure: number }
@@ -141,7 +143,11 @@ export function freedraw(
     changed = true
   }
   samples.length = 0
-  return changed ? { points, pressures, simulatePressure } : null
+  if (!changed) return null
+  // The fork keeps the old array on pressure-only mutations.
+  const next = { points: points.length === el.points.length ? el.points : points, pressures, simulatePressure }
+  recordAppend(el, next)
+  return next
 }
 
 /** 主指针在同一输入类型中唯一。ID 换了就可以清掉旧主指针，同时保留真正的双指接触。 */
@@ -174,6 +180,7 @@ function endTouches(gesture: Gesture, remove: (id: number) => void): void {
 
 /** undefined 让引擎计算真实抬笔的末点。取消或补收时，已有笔画无需追加点，单点需要补出极短的点状笔迹。 */
 function finishStroke(el: Freedraw, e: PointerEvent, pointerId: number, toScene?: ToScene) {
+  finishOutline(el)
   if (e.type === 'pointerup' && e.pointerId === pointerId) {
     if (e.pointerType === 'pen' && el.points.length > 1 && toScene) {
       const end = toScene(e)
@@ -206,7 +213,7 @@ const release = (e: PointerEvent): void => {
 }
 
 export function installPenInput(): void {
-  ;(globalThis as Record<string, unknown>).__forsionPenInput = { down, wrap, freedraw, trackContact, ownsContact, endTouches, finishStroke }
+  ;(globalThis as Record<string, unknown>).__forsionPenInput = { down, wrap, freedraw, trackContact, ownsContact, endTouches, finishStroke, finishOutline, liveSvgPath }
   window.addEventListener('pointerup', release, true)
   window.addEventListener('pointercancel', release, true)
 }
