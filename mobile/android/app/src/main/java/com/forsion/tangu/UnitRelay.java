@@ -470,7 +470,7 @@ final class UnitRelay {
         return out;
     }
 
-    private static byte[] readUpTo(InputStream in, int cap) throws IOException {
+    static byte[] readUpTo(InputStream in, int cap) throws IOException {
         if (in == null) return new byte[0];
         try (InputStream s = in) {
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -480,7 +480,7 @@ final class UnitRelay {
         }
     }
 
-    private static String codeOf(byte[] body) {
+    static String codeOf(byte[] body) {
         try {
             String c = new JSONObject(new String(body, StandardCharsets.UTF_8)).optString("code", "");
             return c.isEmpty() ? null : c;

@@ -55,6 +55,7 @@ public class UnitPlugin extends Plugin {
     private UnitRegistrar registrar;
     private CallerTokens tokens;
     private UnitRelay relay;
+    private OwnUnitViewer pageViewer;
     /** 页面代数:每次 onPageStarted +1。CallSink 记下出生时的代数,不等就说明它属于已经不在的页面。 */
     private final AtomicInteger pageGen = new AtomicInteger();
     private final ExecutorService identityPool = Executors.newSingleThreadExecutor(r -> {
@@ -122,6 +123,7 @@ public class UnitPlugin extends Plugin {
         new Handler(Looper.getMainLooper()).post(() -> getBridge().addWebViewListener(new WebViewListener() {
             @Override
             public void onPageStarted(WebView webView) {
+                if (pageViewer != null) pageViewer.dismiss();
                 pageGen.incrementAndGet();
                 int n = relay.cancelAll();
                 if (n > 0) Log.i(TAG, "[relay] page (re)load: cancelled " + n + " in-flight relayed request(s)");
@@ -146,6 +148,24 @@ public class UnitPlugin extends Plugin {
                 engine.requestEnded();
             }
         };
+    }
+
+    @PluginMethod
+    public void openOwnPage(PluginCall call) {
+        String id = call.getString("unitId");
+        if (!RelayPaths.isUnitId(id)) { call.reject("Invalid device"); return; }
+        getActivity().runOnUiThread(() -> {
+            if (pageViewer != null) pageViewer.dismiss();
+            pageViewer = new OwnUnitViewer(getActivity(), id, call.getString("name", ""), call.getString("lanUrl"), tokens,
+                    () -> { if (pageViewer != null && !pageViewer.isShowing()) pageViewer = null; });
+            pageViewer.show();
+            call.resolve();
+        });
+    }
+
+    @Override protected void handleOnDestroy() {
+        if (pageViewer != null) pageViewer.dismiss();
+        super.handleOnDestroy();
     }
 
     @PluginMethod
