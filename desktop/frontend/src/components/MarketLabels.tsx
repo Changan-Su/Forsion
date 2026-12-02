@@ -31,7 +31,7 @@ registerMessages({
   'market.adapt.mapped': { zh: '{n} 处写法已对应到 Tangu，没有对应不上的。见左边「适配说明」。', en: 'Mapped to Tangu in {n} places, nothing left over. See "Adaptation" on the left.' },
   'market.adapt.mappedSome': { zh: '{n} 处写法已对应到 Tangu，有 {m} 处 Tangu 不支持。见左边「适配说明」。', en: 'Mapped to Tangu in {n} places; {m} not supported in Tangu. See "Adaptation" on the left.' },
   'market.trust.collected': { zh: 'Forsion 收录 · 未经人工审核', en: 'Collected by Forsion · Not manually reviewed' },
-  'market.trust.collectedHint': { zh: 'Forsion 每天从 skills.sh 收录：已核对能下载、能装、Tangu 读得到；内容本身没人逐条看过。', en: 'Forsion collects it from skills.sh every day and checks that it downloads, installs and loads in Tangu. Nobody has reviewed its content line by line.' },
+  'market.trust.collectedHint': { zh: 'Forsion 核对来自 skills.sh 的技能包，并锁定安装所用的提交。技能内容未经人工审核。', en: 'Forsion checks the package from skills.sh and pins the commit used for installation. Its contents have not been manually reviewed.' },
   'market.fact.audit': { zh: '安全审计', en: 'Security audit' },
   'market.fact.license': { zh: '许可', en: 'License' },
   'market.fact.commit': { zh: '锁定提交', en: 'Pinned commit' },

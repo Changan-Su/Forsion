@@ -453,6 +453,12 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       // node) = no local install path = not listed. Read per call so a host restart is the only thing that changes it.
       list: async (signal) => (await getJson<{ items: unknown[] }>(
         process.env.TANGU_MARKET_COLLECTED === '1' ? '/api/market/items?include=collected' : '/api/market/items', signal))?.items || [],
+      searchSkillsSh: async (query, signal) => process.env.TANGU_MARKET_COLLECTED === '1'
+        ? (await getJson<{ items: unknown[] }>(`/api/market/skills-sh?q=${encodeURIComponent(query)}`, signal))?.items || [] : [],
+      resolveSkillsSh: async (repo, skill, signal) => {
+        if (process.env.TANGU_MARKET_COLLECTED !== '1') throw new Error('skills.sh is disabled');
+        return postJson('/api/market/skills-sh/resolve', { repo, skill }, signal, 60_000);
+      },
       detail: (id, signal) => getJson(`/api/market/items/${encodeURIComponent(id)}`, signal),
     },
     llm: {

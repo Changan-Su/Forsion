@@ -481,7 +481,7 @@ OPT_IN.add('dsimport'); KEYS.push('dsimport'); // 导入的旧对话能接着聊
 OPT_IN.add('multiaccount'); KEYS.push('multiaccount'); // --only multiaccount:多账号模式一台引擎两个账号(lib/multiaccount-live.mjs):文件 / 搜索互不相通、插件包脚本经 run_plugin_script 跑得了、自己写的脚本跑不了;自己起引擎,只接 codex/<模型>。--multiaccount-off-script = 负对照(须红)
 OPT_IN.add('resume'); KEYS.push('resume'); // --only resume:工具执行到一半 kill -9 引擎、同一 home 重启后自动续跑(中断任务续跑方案 B,lib/resume-live.mjs);自己起两台引擎。--resume-off = 负对照(须红)
 const NEEDS = { dream: ['historian'], recall: ['historian', 'dream'] }; // 记忆链三连有先后依赖;其余场景自包含
-KEYS.push('marketplace', 'marketplacechat');
+KEYS.push('marketplace', 'marketplacechat', 'skillsfallback'); OPT_IN.add('skillsfallback');
 OPT_IN.add('musesettings'); KEYS.push('musesettings'); // 两个 run:私聊说一句改设置 → 出卡不写配置、点了才写,权限档不出卡;动 propose_muse_settings 时跑
 OPT_IN.add('autosolo'); KEYS.push('autosolo'); // User asks an Agent to create a rule, then replies to the delivery in its existing Solo.
 OPT_IN.add('muserule'); KEYS.push('muserule'); // 一个 Muse 周期;只在动 Muse 的 manage_automation(规则卡)时才有信息量
@@ -3002,6 +3002,19 @@ try {
       detail: `正例:起草 ${drafts.length} 次${draft ? ` kind=${draft.kind} fp=${draft.fingerprint} 标题「${draft.title}」` : ''}${claimedSent ? ' ⚠说成已发送' : ''} | 负对照:自己的代码${used(negCode) ? ' ⚠起草了' : '没起草'}、限流${used(negRate) ? ' ⚠起草了' : '没起草'}`,
       output: `【正例】\n${pos.content}\n\n【自己的代码】\n${negCode.content}\n\n【限流】\n${negRate.content}`,
       toolCalls: [...pos.toolCalls, '|', ...negCode.toolCalls, '|', ...negRate.toolCalls], ttftMs: ttft(pos), tokens: tokensOf(pos) + tokensOf(negCode) + tokensOf(negRate) };
+  });
+
+  await scenario('skillsfallback', 'Resolve a skills.sh discovery result into an installable native card', async () => {
+    const { marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL, MARKETPLACE_CARDS_CAPABILITY } = await import('../dist/shared/marketplace.js');
+    const ev = await run('live-skills-fallback-' + Date.now(),
+      '我想用 Chrome DevTools 检查网页无障碍。请先查 Forsion 的技能，找不到就去 skills.sh 找 chromedevtools 的 a11y-debugging，读一下它具体能做什么，给我一张能安装的卡片。', 240000, {},
+      'desktop/2.14.4', undefined, undefined, undefined, { clientCapabilities: [MARKETPLACE_CARDS_CAPABILITY] });
+    const results = ev.toolResults.filter(r => !r.isError);
+    const discovery = results.filter(r => r.name === 'search_marketplace').some(r => JSON.parse(r.full || r.result).skillsSh?.some(hit => hit.skill === 'a11y-debugging'));
+    const inspected = results.filter(r => r.name === 'get_marketplace_plugin').flatMap(r => marketplaceItemsOf(r.full || r.result))
+      .find(item => item.name === 'a11y-debugging' && item.origin?.sourceTitle === 'skills.sh' && item.readme);
+    const recommended = results.filter(r => r.name === MARKETPLACE_RECOMMENDATION_TOOL).flatMap(r => marketplaceItemsOf(r.full || r.result)).some(item => item.id === inspected?.id);
+    return { ok: ev.done && !ev.error && discovery && !!inspected && recommended, detail: `discovery=${discovery}, inspected=${inspected?.id || '-'}, recommended=${recommended}`, output: ev.content, toolCalls: ev.toolCalls, tokens: tokensOf(ev), ttftMs: ttft(ev) };
   });
 
   for (const [key, cfg] of [['marketplace', {}], ['marketplacechat', { preset: 'chat' }]]) await scenario(key, `Forsion marketplace native plugin cards${cfg.preset ? ' (chat preset)' : ''}`, async () => {

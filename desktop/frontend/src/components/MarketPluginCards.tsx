@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { Check, Download, Loader2, Puzzle } from 'lucide-react'
 import type { MarketCard, MarketInstallProgress, ToolEvent } from '../types'
 import { marketplaceCompatibility, marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL } from '../../../shared/marketplace'
-import { isSourceCardId, splitSourceCardId, type StoreSourceInfo } from '../../../shared/storeSources'
+import { BUILTIN_SKILLS_SH, isSourceCardId, splitSourceCardId, type StoreSourceInfo } from '../../../shared/storeSources'
 import { installMarket, listInstalled, onInstallProgress, installedMarketItem, type InstalledItem } from '../services/marketService'
 import { ackOf, chatItemExtras, CODE_TYPES, confirmNeededOf, confirmOf, fetchPlanCards, installPlan, isBuiltinCard, publisherOf, type InstallStep } from '../services/marketCollected'
 import { trackMarketInstall } from '../telemetryInstall'
@@ -89,9 +89,9 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
   const sourceOf = (id: string): StoreSourceInfo | undefined => { const p = splitSourceCardId(id); return p ? sources?.find((s) => s.id === p.source) : undefined }
 
   /** One install through main; a source item says the type it expects and what the user confirmed for it. */
-  const installOne = async (card: Pick<MarketCard, 'id' | 'type' | 'installSlug'>, ack: Ack | undefined, choice: SkillAgentChoice | null) => {
+  const installOne = async (card: Pick<MarketCard, 'id' | 'type' | 'installSlug' | 'commit'>, ack: Ack | undefined, choice: SkillAgentChoice | null) => {
     const wasInstalled = !!installedMarketItem(card, installed)
-    const result = await installMarket(card.id, undefined, isSourceCardId(card.id) ? { type: card.type, ...(ack ? { ack } : {}) } : undefined)
+    const result = await installMarket(card.id, undefined, isSourceCardId(card.id) ? { type: card.type, ...(card.commit && splitSourceCardId(card.id)?.source === BUILTIN_SKILLS_SH.id ? { commit: card.commit } : {}), ...(ack ? { ack } : {}) } : undefined)
     // 技能:首次安装按卡上的「装给」写各 Agent;分配失败不算装失败,只提示
     if (result.type === 'skill' && !wasInstalled && skillAgentsSupported()) await applySkillAgentChoice(result.slug || card.installSlug, choice).catch((e) => setError(t('market.skillAgents.applyFailed', { e: e?.message || String(e) })))
     const post = await postInstall()
@@ -117,6 +117,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
         if (!getCard) throw new Error(t('market.cardUnavailable'))
         const fetchCard = (id: string) => getCard(id, locale).then((c) => c as unknown as MarketCard)
         const [full, list] = await Promise.all([fetchCard(item.id), window.tangu?.marketSourcesList?.(locale).catch(() => null) ?? null])
+        if (item.commit && isBuiltinCard(full) && full.commit !== item.commit) throw new Error('resolve: source-item-changed')
         card = full
         if (list) setSources(list)
         src = (list ?? sources ?? undefined)?.find((s) => s.id === splitSourceCardId(item.id)?.source)
@@ -137,7 +138,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
       for (const [i, s] of pre.entries()) {
         current = s.id
         setPrereqRun({ name: s.name, n: i + 1, total: pre.length })
-        await installOne({ id: s.id, type: s.type, installSlug: s.installSlug }, acks[s.id], null)
+        await installOne(extra.get(s.id) ?? { id: s.id, type: s.type, installSlug: s.installSlug }, acks[s.id], null)
       }
       setPrereqRun(null)
       current = item.id
