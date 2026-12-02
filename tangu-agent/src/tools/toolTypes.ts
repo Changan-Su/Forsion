@@ -243,6 +243,8 @@ export interface ToolContext {
   requestClientAction?: (req: ClientActionRequest, opts?: ClientActionOptions) => Promise<ClientActionResult>;
   /** 只在执行 web_search / web_fetch 时由 executeTool 挂上(每次调用一份,并行搜索互不串):工具把结构化来源交给它,
    *  落进 ToolResult.metadata.sources → tool_result 事件与 chat_messages.tool_results,**不进模型那份文字**。 */
+  /** Optional outcome self-report scoped to the registered Computer Use act_ui call. */
+  reportComputerUseOutcome?: (receipt: import('./computerUseOutcome.js').ComputerUseOutcomeReceipt) => void;
   noteWebSources?: (sources: WebSource[]) => void;
   noteToolFailure?: (failure: { reason: 'credential_read_denied'; path: string } | { reason: 'shell_exit_failed' }) => void;
   /**
@@ -301,6 +303,8 @@ export interface ToolResult {
   isError: boolean;
   artifactPath?: string;
   metadata?: Record<string, any>;
+  /** Execution-time origin for act_ui, including results without a receipt. */
+  resolvedToolOrigin?: import('./registry.js').ToolOrigin;
 }
 
 export interface ToolCapabilities {

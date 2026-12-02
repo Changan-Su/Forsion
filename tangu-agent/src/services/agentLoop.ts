@@ -3966,7 +3966,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         elapsedMs,
         outputChars: capped.length,
         parallelGroup,
-        ...originOf(call.function.name),
+        ...(result.resolvedToolOrigin ?? originOf(call.function.name)),
         artifactPath,
         metadata: result.metadata,
         ...(ptc ? { parentCallId: ptc.parentCallId } : {}),

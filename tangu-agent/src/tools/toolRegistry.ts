@@ -390,7 +390,7 @@ export function listToolProviders(): ToolProvider[] {
  * 后者已被 ① 滤掉,故 host 工具按注册序追加在末尾,对齐原「HOST_TOOLS 末尾叠加」行为)。
  */
 /** 插件工具的主人(遥测 v3 契约 §19:tool_call / tool_result 带 pluginId + pluginOfficial)。resolveTools 的 owners 参数按名字填。 */
-export interface ToolPluginOwner { ownerPlugin?: string; official: boolean }
+export interface ToolPluginOwner { ownerPlugin?: string; official: boolean; registered: boolean }
 
 export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Map<string, 'plugin' | 'core'>, owners?: Map<string, ToolPluginOwner>): Map<string, ToolDef> {
   origins?.clear();
@@ -400,7 +400,8 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
   const sandboxRestricted = isHostSandboxRestricted(sandboxCtx);
   // 工具自己的 isEnabledFor 拿不到 run 级 requestClientAction:可见性判定用不着它,而插件在这里存下闭包,
   // 之后就能绕过 executeTool 的按工具收窄(bindClientActionToTool)直调。
-  const enabledForCtx: ToolContext = ctx.requestClientAction ? { ...ctx, requestClientAction: undefined } : ctx;
+  const enabledForCtx: ToolContext = ctx.requestClientAction || ctx.reportComputerUseOutcome
+    ? { ...ctx, requestClientAction: undefined, reportComputerUseOutcome: undefined } : ctx;
   let builtins = profile.toolLoadout.builtins;
   if (builtins !== 'all') builtins = builtins.map(canonicalToolName); // 代码里写死的白名单也可能还写着旧名(sketch)
   // 部署级白名单(TANGU_TOOL_BUILTINS 等)含 deferred 工具却漏列 load_tools → 自动补上:
@@ -471,7 +472,7 @@ export function resolveTools(profile: AppProfile, ctx: ToolContext, origins?: Ma
     }
     out.set(t.name, t);
     origins?.set(t.name, fromPlugin ? 'plugin' : 'core');
-    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official }); else owners.delete(t.name); }
+    if (owners) { if (fromPlugin) owners.set(t.name, { ownerPlugin, official, registered: isBuiltin }); else owners.delete(t.name); }
   };
   for (const p of providers) for (const t of providerTools(p)) add(t, true, p.origin === 'plugin', p.origin === 'plugin' && p.official === true, p.ownerPlugin);
   for (const p of profile.toolLoadout.providers ?? []) for (const t of providerTools(p)) add(t, false, p.origin === 'plugin', false, p.ownerPlugin);
