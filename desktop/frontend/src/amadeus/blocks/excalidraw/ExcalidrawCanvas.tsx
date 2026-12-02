@@ -384,7 +384,7 @@ export default function ExcalidrawCanvas({
       const live = api.getSceneElementsIncludingDeleted() as unknown as SceneElement[]
       const merged = reconcileElements(live, remote.elements ?? [])
       if (sameElements(merged, live)) return // 已收敛:零动作,斩断「合并→onChange→写盘→回声」链
-      const restored = restoreElements(merged as unknown as OrderedExcalidrawElement[], null)
+      const restored: readonly OrderedExcalidrawElement[] = restoreElements(merged as unknown as OrderedExcalidrawElement[], null)
       // The pointer handler mutates the original freedraw until lift. Restoring
       // an unrelated remote edit must keep that same object in the live scene.
       const active = api.getAppState().newElement
