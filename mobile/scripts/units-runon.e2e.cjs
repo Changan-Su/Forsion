@@ -263,7 +263,7 @@ async function simScenario(browser, starting = false) {
     window.__sim.cold = cold
     window.__sim.access = ['trusted']
     window.tangu.unitsList = async () => ({ status: 200, json: { units: roster.units.map(u => u.id === ready
-      ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: 'starting' } } : u) } })
+      ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: cold ? 'ready' : 'starting' } } : u) } })
   }, { roster: ROSTER, ready: READY, cold: starting === 'retry' })
   await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
   await page.waitForTimeout(600)
@@ -275,7 +275,7 @@ async function simScenario(browser, starting = false) {
   await page.waitForTimeout(600)
   if (starting) {
     const row = page.locator(`[data-run-row="${READY}"]`)
-    expect(await row.getAttribute('data-status') === 'starting', 'online device initially reports starting')
+    if (starting !== 'retry') expect(await row.getAttribute('data-status') === 'starting', 'online device initially reports starting')
     await tap(row)
     await page.waitForSelector(`[data-run-row="${READY}"][data-status="ready"]`, { timeout: 5000 })
     if (starting === 'retry') {

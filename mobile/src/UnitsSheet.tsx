@@ -292,10 +292,14 @@ export function MobileUnitsSheet(): React.ReactElement | null {
     let timer: ReturnType<typeof setTimeout>
     const check = async () => {
       for (const u of visibleRoster.current) {
-        if (!isRunnableUnit(u, self.unitId) || !u.online || !u.capsLive || u.caps?.engine !== 'starting' || !u.capsAt) continue
         if (controller.signal.aborted) return
+        if (!isRunnableUnit(u, self.unitId) || !u.online) continue
         const { probes, sticky } = useDeviceMarks.getState()
         const previous = probes[u.id]
+        const engine = u.capsLive ? u.caps?.engine : null
+        if (engine === 'stopped' || engine === 'external') continue
+        const recentlyStarting = previous && !previous.ok && previous.code === 'ENGINE_NOT_READY'
+        if (!(engine === 'starting' && u.capsAt) && !recentlyStarting) continue
         if (sticky[u.id] || (previous?.ok && previous.observedCapsAt === u.capsAt)
           || (previous && !previous.ok && [401, 403, 404].includes(previous.status))) continue
         try {
