@@ -62,6 +62,25 @@ export async function dropStaleBlockmapFor(updater: unknown, platform: string): 
   }
 }
 
+/**
+ * 这次下载 electron-updater 真会先走差量吗:拿来对照的旧文件在不在。NSIS / mac 看更新缓存里的 `installer.exe` / `update.zip`
+ * (mac 从 .dmg 装好后第一次应用内更新没有 `update.zip`,直接整包);Linux AppImage 拿正在跑的那个文件对照,有 APPIMAGE 就算。
+ * 只有确定不在(ENOENT / 没有 APPIMAGE)才答 false;缓存目录取不到、读出别的错都当「在」—— 看门狗那边宁可多等,别把差量开头掐掉。
+ */
+export async function differentialBaseExists(updater: unknown, platform: string): Promise<boolean> {
+  if (platform === 'linux') return !!process.env.APPIMAGE
+  const oldFile = differentialOldFile(platform)
+  if (!oldFile) return false
+  try {
+    const helper = await (updater as { getOrCreateDownloadHelper?: () => Promise<{ cacheDir?: string }> }).getOrCreateDownloadHelper?.()
+    if (!helper?.cacheDir) return true
+    await stat(join(helper.cacheDir, oldFile))
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code !== 'ENOENT'
+  }
+}
+
 /** 差量拿来对照的旧文件名(electron-updater 的约定):NSIS `installer.exe`、mac `update.zip`;别的平台不管。 */
 export function differentialOldFile(platform: string): string | null {
   return platform === 'win32' ? 'installer.exe' : platform === 'darwin' ? 'update.zip' : null

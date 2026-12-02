@@ -27,6 +27,8 @@ const updater = vi.hoisted(() => ({
   /** 差量估算答什么、被叫了几次 */
   estimate: null as null | { download: number; total: number },
   estimates: 0,
+  /** 差量对照的旧文件(mac update.zip / Windows installer.exe)在不在 */
+  diffBase: true,
 }))
 const emitNative = (name: string, ...args: any[]) => { for (const cb of [...(updater.native.get(name) ?? [])]) cb(...args) }
 vi.mock('electron', () => ({
@@ -41,6 +43,10 @@ vi.mock('electron', () => ({
   },
 }))
 vi.mock('./macSelfUpdate', () => ({ probeMacSelfInstall: async () => updater.macSelf }))
+vi.mock('./differentialCache', async importOriginal => ({
+  ...await importOriginal<typeof import('./differentialCache')>(),
+  differentialBaseExists: async () => updater.diffBase,
+}))
 vi.mock('./differentialEstimate', () => ({ estimateDifferentialDownload: async () => { updater.estimates++; return updater.estimate } }))
 vi.mock('electron-updater', () => ({ default: { autoUpdater: {
   set disableDifferentialDownload(v: boolean) { updater.noDiff.push(v) },
@@ -81,7 +87,7 @@ beforeEach(() => {
   updater.beta = false; updater.current = '2.13.3'
   updater.macSelf = { ok: false, reason: 'not-developer-id' }; updater.quitAndInstall.mockClear(); updater.native.clear()
   updater.squirrel = 'update-downloaded'; updater.opened.length = 0; updater.checkFails = false; updater.relaunched = 0; updater.sourcePref = 'auto'
-  updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0
+  updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0; updater.diffBase = true
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     for (const [k, v] of answers) if (url.includes(k)) return json(v)
@@ -99,7 +105,7 @@ it('takes the version from the website even when GitHub has a newer one, and pin
   answers.set('/releases/latest', { tag_name: 'v2.14.0' })
   const { checkForUpdates } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'github' })
-  expect(updater.feeds).toEqual([{ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4' }])
+  expect(updater.feeds).toEqual([{ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4', useMultipleRangeRequest: false }])
 })
 
 it('reports nothing new when the website still has the installed version', async () => {
@@ -285,7 +291,7 @@ it('Developer ID mac abroad: downloads the zip feed from GitHub, stages Squirrel
   answers.set('/auth/region', { country: 'GB', mainland_china: false })
   const { checkForUpdates, downloadUpdate, canInstallUpdate, prepareInstall, installUpdate, openUpdateInstaller, getUpdaterStatus } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github', manualInstall: false })
-  expect(updater.feeds).toEqual([{ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4' }])
+  expect(updater.feeds).toEqual([{ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4', useMultipleRangeRequest: false }])
   expect(await openUpdateInstaller()).toBe(false)
   await downloadUpdate()
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
@@ -420,7 +426,7 @@ it('Developer ID mac in mainland: downloads the website zip in-app, and can stil
 it.each([
   ['a differential website download (blockmaps first, no progress yet) gets 90 seconds', true, 'CN', 60_000, 100_000, 'generic'],
   ['a full website download is still called stalled after 30 seconds without progress', false, 'CN', 25_000, 40_000, 'generic'],
-  ['a GitHub download (differential too) keeps the 30-second watchdog', true, 'GB', 25_000, 40_000, 'custom'],
+  ['a differential GitHub download also gets 90 seconds before its first progress', true, 'GB', 60_000, 100_000, 'custom'],
 ])('stall watchdog: %s', async (_name, blockmap, country, alive, dead, switchedTo) => {
   answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==', ...(blockmap ? { blockmap: true } : {}) }))
   answers.set('/auth/region', { country, mainland_china: country === 'CN' })
@@ -439,6 +445,68 @@ it.each([
     await pending
     expect(updater.feeds.at(-1)).toMatchObject({ provider: switchedTo }) // 下不动就换另一边,和原来一样
   } finally { vi.useRealTimers() }
+})
+
+it('once a GitHub download has progressed, 30 seconds without progress is a stall again', async () => {
+  answers.set('/website/config', site({ version: '2.13.4', sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const { checkForUpdates, downloadUpdate } = await import('./updater')
+  await checkForUpdates()
+  vi.useFakeTimers()
+  try {
+    let token: any
+    updater.download.push((t) => new Promise((_ok, fail) => { token = t; t.onCancel(() => fail(new Error('cancelled'))) }))
+    const pending = downloadUpdate()
+    await vi.advanceTimersByTimeAsync(20_000)
+    updater.events.get('download-progress')!({ percent: 1, transferred: 1, total: 100 })
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(token.cancelled).toBe(false)
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(token.cancelled).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+    expect(updater.feeds.at(-1)).toMatchObject({ provider: 'custom' })
+  } finally { vi.useRealTimers() }
+})
+
+it.each([
+  ['with a cached update.zip the differential start gets 90 seconds', true, 60_000, 100_000],
+  ['without one (first in-app update after a .dmg install) it is a full download, stalled after 30 seconds', false, 25_000, 40_000],
+])('stall watchdog, GitHub on a Developer ID mac: %s', async (_name, base, alive, dead) => {
+  onMac()
+  updater.macSelf = { ok: true, reason: 'developer-id' }
+  answers.set('/website/config', mac({ sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  updater.diffBase = base
+  const { checkForUpdates, downloadUpdate } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ source: 'github', manualInstall: false })
+  vi.useFakeTimers()
+  try {
+    let token: any
+    updater.download.push((t) => new Promise((_ok, fail) => { token = t; t.onCancel(() => fail(new Error('cancelled'))) }))
+    const pending = downloadUpdate()
+    await vi.advanceTimersByTimeAsync(alive)
+    expect(token.cancelled).toBe(false)
+    await vi.advanceTimersByTimeAsync(dead - alive)
+    expect(token.cancelled).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+  } finally { vi.useRealTimers() }
+})
+
+it('the GitHub feed makes electron-updater fetch the changed parts one range at a time (GitHub answers multi-range requests with 501)', async () => {
+  answers.set('/website/config', site({ version: '2.13.4' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const { checkForUpdates } = await import('./updater')
+  await checkForUpdates()
+  const feed = updater.feeds.at(-1)
+  expect(feed).toMatchObject({ provider: 'generic' })
+  // 不是比对象字面量:交给 electron-updater 真的 providerFactory,看它建出来的源用不用多段
+  const { createClient } = await import('electron-updater/out/providerFactory.js')
+  const client = (f: any) => createClient(f, {} as any, { isUseMultipleRangeRequest: true, platform: 'win32', executor: null as any })
+  expect(client(feed).isUseMultipleRangeRequest).toBe(false)
+  const { useMultipleRangeRequest: _drop, ...withoutFlag } = feed
+  expect(client(withoutFlag).isUseMultipleRangeRequest).toBe(true) // 不关就是多段:原来的样子
 })
 
 it('Developer ID mac in mainland: a website zip with a blockmap is fetched from the versioned address with differential download on', async () => {
@@ -660,7 +728,7 @@ it('switches the source from the card before downloading, and the next check sta
   // 同一版的「有新版」只换来源:不重播成新提示、手动换过去的不在后台自动下
   expect(getUpdaterStatus()).toMatchObject({ phase: 'available', version: '2.13.4', source: 'github', autoDownload: false, canSwitch: true })
   expect(updater.sent.slice(announced).every((s) => s.phase === 'available')).toBe(true)
-  expect(updater.feeds.at(-1)).toEqual({ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4' })
+  expect(updater.feeds.at(-1)).toEqual({ provider: 'generic', url: 'https://github.com/Changan-Su/Forsion/releases/download/v2.13.4', useMultipleRangeRequest: false })
 
   // 定时检查:这一版照样先钉 GitHub(设置里的下载来源没改,仍是自动)
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', source: 'github' })

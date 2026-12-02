@@ -5,8 +5,8 @@
  *  - 检查:先拉官网 `/api/website/config` 里本平台安装包的版本;官网答了就以它为准(GitHub 上更新的也不提示),
  *    官网没答上才退回 GitHub API。测试版额外看 GitHub 预发布(官网不放测试版)。
  *  - Windows(NSIS)/ Linux(AppImage):定下版本后,把 electron-updater 的下载源钉到这个版本 ——
- *    GitHub = 该 tag 的 latest*.yml(generic);官网 = WebsiteUpdateProvider(Windows 标准包、官网记录带 sha512 才有)。
- *    一边下不动(出错 / 30 秒没进度)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
+ *    GitHub = 该 tag 的 latest*.yml(generic,差量一段一段取);官网 = WebsiteUpdateProvider(Windows 标准包、官网记录带 sha512 才有)。
+ *    一边下不动(出错 / 30 秒没进度;差量开头取 blockmap 那段放宽到 90 秒)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
  *  - macOS:当前运行的包是 Developer ID 签名、且 .app 所在目录可写(macSelfUpdate.ts 探一次)→ 和 Windows / Linux 一样
  *    electron-updater 下 zip:GitHub = 该 tag 的 latest-mac.yml;官网 = `macos-update` 那条记录(和 dmg 同一版、带 sha512 才用,
  *    没有就说明官网这一版还没收 zip,该先走官网的大陆用户照旧从官网开 .dmg)→「重启并安装」时先让 Squirrel.Mac 取包验签
@@ -26,7 +26,7 @@ import { BUNDLE_EXTEND } from './distribution'
 import { WebsiteUpdateProvider } from './websiteUpdateProvider'
 import { probeMacSelfInstall } from './macSelfUpdate'
 import { checkRevisionUpdate } from './revisionUpdateCheck'
-import { dropStaleBlockmapFor } from './differentialCache'
+import { differentialBaseExists, dropStaleBlockmapFor } from './differentialCache'
 import { estimateDifferentialDownload } from './differentialEstimate'
 import {
   WEBSITE_API, parseMainland, parseSourcePref, parseWebsiteInstallers, sourceOrder,
@@ -43,8 +43,9 @@ const GH_API = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}`
 /** 这么久没有新的下载进度就算「下不动」,换另一边。 */
 const STALL_MS = 30_000
 /**
- * 官网源的差量下载开头要先取新旧两份 blockmap(各约 0.5 MB),这段 electron-updater 不报进度:第一条进度之前多给些时间,
- * 不然慢网上会在取 blockmap 时被当成下不动取消掉 —— 取消令牌一并带走了它自己的整包回落(Codex 评审)。
+ * 差量下载(官网和 GitHub 两边都开)开头要先取新旧两份 blockmap(各约 0.5 MB,GitHub 还要多跳一次地址),再取第一段,
+ * 这段 electron-updater 不报进度:第一条进度之前多给些时间,不然慢网上会在取 blockmap 时被当成下不动取消掉 ——
+ * 取消令牌一并带走了它自己的整包回落(Codex 评审)。
  */
 const FIRST_PROGRESS_DIFF_MS = 90_000
 
@@ -266,7 +267,12 @@ async function findLatest(beta: boolean): Promise<{ version: string; notes?: str
 /** 这一边能不能给这个版本;能就返回 electron-updater 的 feed 配置。 */
 function feedFor(src: UpdateSource): Parameters<typeof autoUpdater.setFeedURL>[0] | null {
   if (!target) return null
-  if (src === 'github') return { provider: 'generic', url: `https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${target.version}` }
+  // GitHub 的资产跳到 release-assets.githubusercontent.com 后,多段 Range 回 501、单段回 206(2026-12-01 实测):
+  // generic 源缺省开多段,差量必然失败、退回整包。和 electron-updater 自带的 GitHubProvider 一样关掉,一段一段取。
+  // 真网核对:scripts/probe-github-differential.cjs(同一份 feed,隔离目录里真下一次,看是差量完成还是退回整包)。
+  if (src === 'github') {
+    return { provider: 'generic', url: `https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${target.version}`, useMultipleRangeRequest: false }
+  }
   // Windows 用官网的 exe;mac 用官网的 `macos-update`(自动更新专用的 zip,Squirrel.Mac 只吃 zip,`macos` 那份 dmg 换不了包)。
   // 官网要正好有这一版、带 sha512、是标准包才用;对不上(还没收 zip / 后台把 dmg 回退了)就当官网给不了。
   const mac = process.platform === 'darwin'
@@ -447,7 +453,7 @@ async function runCheck(): Promise<UpdaterStatus> {
 }
 
 /**
- * 下载:当前这边出错或 30 秒没进度 → 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
+ * 下载:当前这边出错或 30 秒没进度(真走差量时第一条进度前 90 秒)→ 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
  * 换过去还不行就报错,不来回切。手动换源(switchUpdateSource)随时可以,不占这一次。
  *
  * auto = 主窗收到 autoDownload 的「有新版」后自动发起的(用户没点):只在钉的是 GitHub 时才下;出错 / 下不动**不换到官网**
@@ -478,9 +484,12 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
   for (;;) {
     const cur: Download = { token: new CancellationToken(), lastAt: Date.now(), manual: null }
     dl = cur
+    // 开着差量、且旧文件在(真会先取 blockmap)时,第一条进度之前放宽;有了进度以后照旧 30 秒。
+    // mac 第一次应用内更新没有 update.zip,直接整包,照旧 30 秒就换源。查清之前(一次 stat)按会走差量算
+    let diffBase = true
+    void differentialBaseExists(autoUpdater, process.platform).then((v) => { diffBase = v })
     const watchdog = setInterval(() => {
-      // 只给官网源的差量放宽:GitHub 源的看门狗保持原样
-      const limit = !cur.progressed && feedSource === 'website' && !autoUpdater.disableDifferentialDownload ? FIRST_PROGRESS_DIFF_MS : STALL_MS
+      const limit = !cur.progressed && !autoUpdater.disableDifferentialDownload && diffBase ? FIRST_PROGRESS_DIFF_MS : STALL_MS
       if (Date.now() - cur.lastAt > limit) cur.token.cancel()
     }, 5000)
     try {
