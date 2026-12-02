@@ -92,6 +92,26 @@ describe('交接的工具桥', () => {
     await c.close();
   });
 
+  it('preserves the Computer Use receipt in both its event and saved bridge result', async () => {
+    const computerUse = { version: 1, outcome: 'confirmed' };
+    h.exec.mockImplementationOnce(async (call: any) => ({
+      toolCallId: call.id, name: call.function.name, result: 'visible text', isError: false,
+      resolvedToolOrigin: { source: 'plugin', pluginId: 'computer-use', pluginOfficial: false },
+      metadata: { computerUse },
+    }));
+    const b = await agentBridge(2_000);
+    const c = await connect(b);
+    try {
+      const reply = await c.callTool({ name: 'cu_click', arguments: {} });
+      expect(textOf(reply)).toBe('visible text');
+      expect(JSON.stringify(reply)).not.toContain('computerUse');
+      expect(events[1].payload).toMatchObject({ source: 'plugin', pluginId: 'computer-use', metadata: { computerUse } });
+      expect(b.results()[0]).toMatchObject({ metadata: { computerUse } });
+    } finally {
+      await c.close();
+    }
+  });
+
   it('HTML 卡对外叫 sketch(同 runLoop 的线上名)', async () => {
     const c = await connect(await agentBridge(2_000));
     await c.callTool({ name: 'intelligent_ui_html', arguments: {} });
