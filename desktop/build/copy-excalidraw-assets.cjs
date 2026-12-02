@@ -51,6 +51,7 @@ try {
 const SRC = {
   'excalidraw.js': path.join(pkgDir, 'dist', 'obsidian', 'excalidraw.production.min.js'),
   'excalidraw.css': path.join(pkgDir, 'dist', 'prod', 'index.css'),
+  'ink-LICENSE.txt': path.join(__dirname, '../frontend/src/amadeus/blocks/excalidraw/ink/LICENSE.txt'),
 }
 const FONTS = path.join(pkgDir, 'dist', 'prod', 'fonts')
 
@@ -208,7 +209,7 @@ const engine = patchEngine(fs.readFileSync(SRC['excalidraw.js'], 'utf8'))
 fs.rmSync(outDir, { recursive: true, force: true })
 fs.mkdirSync(outDir, { recursive: true })
 fs.cpSync(FONTS, path.join(outDir, 'fonts'), { recursive: true })
-fs.copyFileSync(SRC['excalidraw.css'], path.join(outDir, 'excalidraw.css'))
+for (const name of ['excalidraw.css', 'ink-LICENSE.txt']) fs.copyFileSync(SRC[name], path.join(outDir, name))
 fs.writeFileSync(path.join(outDir, 'excalidraw.js'), engine)
 fs.writeFileSync(stamp, `${version}${STAMP}`)
 console.log('[excalidraw-assets] engine + fonts', version, '->', outDir)
