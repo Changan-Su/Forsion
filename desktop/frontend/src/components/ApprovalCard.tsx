@@ -34,8 +34,8 @@ registerMessages({
   'approval.remote.unknown': { zh: '来自远程会话', en: 'From a remote session' },
   // P1-K3:受保护项只在本机批准 + 收起时「在哪答的」
   'approval.localOnly': {
-    zh: '这项操作涉及受保护的配置，只能在执行它的电脑上批准',
-    en: 'This touches protected configuration and can only be approved on the computer running it',
+    zh: '这项操作只能在执行它的电脑上批准',
+    en: 'This can only be approved on the computer running it',
   },
   'approval.byHost': { zh: '在执行的电脑上', en: 'on the host computer' },
   'approval.byHostNamed': { zh: '在执行的电脑上（{device}）', en: 'on the host computer ({device})' },
@@ -63,6 +63,10 @@ registerMessages({
   'approval.preview.feedback': {
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
     en: 'Forsion account: send this feedback to the Forsion team:\n{message}',
+  },
+  'approval.preview.mail': {
+    zh: '读取已连接的邮箱，并将结果发送给当前对话使用的 AI 模型。\n{details}',
+    en: 'Read from the connected mailbox and send the results to the AI model in this conversation.\n{details}',
   },
 })
 

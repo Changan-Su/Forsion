@@ -14,7 +14,7 @@ import { SettingsPanel, SettingsRow, SettingsState, SettingsSwitch } from './Set
 import { listTools, mcpLogout } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
 import {
-  connectConnector, connectorDescription, connectorName, connectorRows, disconnectConnector, loginConnector, submitConnectorKey,
+  connectConnector, connectorDescription, connectorName, connectorRows, disconnectConnector, isSupportedConnector, loginConnector, submitConnectorKey,
   type ConnectResult, type McpRow,
 } from '../services/connectorService'
 
@@ -135,6 +135,7 @@ export function ConnectorStore({ query, onNotice }: { query: string; onNotice: (
   const [catalog, setCatalog] = useState<ConnectorCatalog | null>(null)
   const [loadError, setLoadError] = useState(false)
   const [rows, setRows] = useState<Map<string, McpRow>>(new Map())
+  const [gmailClientId, setGmailClientId] = useState<string>()
   const [busy, setBusy] = useState<Record<string, true>>({})
   const [askKey, setAskKey] = useState<Record<string, string>>({}) // id → server 名
   const waiting = useRef(new Map<string, string>()) // 等浏览器那头的:id → 名字
@@ -144,13 +145,13 @@ export function ConnectorStore({ query, onNotice }: { query: string; onNotice: (
     setLoadError(false)
     window.tangu!.connectorsList!(true).then(setCatalog).catch(() => setLoadError(true))
   }, [])
-  const refreshRows = useCallback(() => connectorRows().then(setRows).catch(() => {}), [])
+  const refreshRows = useCallback(() => connectorRows(setGmailClientId).then(setRows).catch(() => {}), [])
   useEffect(() => { load(); void refreshRows() }, [load, refreshRows])
   // 等浏览器登录 / 后台连接的期间轮询状态:连上了就换成「已连接」并说一声
   useEffect(() => {
     const timer = setInterval(() => {
       if (!waiting.current.size && !Object.keys(busy).length) return
-      void connectorRows().then((next) => {
+      void connectorRows(setGmailClientId).then((next) => {
         setRows(next)
         for (const [id, label] of waiting.current) {
           if (next.get(id)?.status === 'connected') { waiting.current.delete(id); onNotice({ text: t('connectors.nowConnected', { name: label }), error: false }) }
@@ -183,7 +184,8 @@ export function ConnectorStore({ query, onNotice }: { query: string; onNotice: (
   if (!catalog && !loadError) return <Skeleton variant="list" />
   const needle = query.trim().toLocaleLowerCase()
   const shown = (catalog?.connectors ?? [])
-    .filter((c) => c.status === 'published' && c.kind === 'remote-mcp')
+    .filter((c) => c.status === 'published' && isSupportedConnector(c))
+    .filter((c) => c.kind !== 'builtin' || c.provider !== 'gmail' || c.oauth?.clientId === gmailClientId)
     .filter((c) => !needle || [c.id, c.name.zh, c.name.en, c.description.zh, c.description.en].some((v) => v.toLocaleLowerCase().includes(needle)))
   if (!shown.length) {
     return (

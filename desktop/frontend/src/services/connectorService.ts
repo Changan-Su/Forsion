@@ -5,15 +5,20 @@
 import type { ConnectorEntry, ToolsResponse } from '../types'
 import { listTools, mcpLogin, mcpLogout, mcpSetKey } from './backendService'
 import { homeTarget } from './engine/targets'
+import { isMailClientId, isMailConnectorProvider } from '../../../shared/mcpConfig'
 
 export type McpRow = NonNullable<ToolsResponse['mcp']>[number]
 export const connectorsSupported = (): boolean => !!window.tangu?.connectorsList
 export const connectorName = (c: ConnectorEntry, locale: string): string => (locale === 'zh' ? c.name.zh : c.name.en)
 export const connectorDescription = (c: ConnectorEntry, locale: string): string => (locale === 'zh' ? c.description.zh : c.description.en)
+export function isSupportedConnector(c: ConnectorEntry): boolean {
+  return c.kind === 'remote-mcp' || (isMailConnectorProvider(c.provider) && c.id === c.provider && isMailClientId(c.provider, c.oauth?.clientId))
+}
 
 /** 引擎里带连接器标记的那些行(按目录 id)。 */
-export async function connectorRows(): Promise<Map<string, McpRow>> {
-  const rows = (await listTools(homeTarget())).mcp ?? []
+export async function connectorRows(onGmailClientId?: (clientId: string | undefined) => void): Promise<Map<string, McpRow>> {
+  const { mcp: rows = [], gmailConnectorClientId } = await listTools(homeTarget())
+  onGmailClientId?.(gmailConnectorClientId)
   return new Map(rows.filter((r) => r.connector && !r.origin).map((r) => [r.connector!, r]))
 }
 

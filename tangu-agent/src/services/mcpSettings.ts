@@ -59,6 +59,9 @@ export function writeMcpSettings(action: string, args: Record<string, any>, guar
   // 按工具的审批 / 关闭是用户在连接器设置里定的:Agent 改不了(删掉就等于自己放开限制,完全通行档下还不弹卡)。新加的条目带着只会更严,照收
   if (action === 'update' && args.config && typeof args.config === 'object' && Object.hasOwn(args.config, 'tools')) throw new Error('Per-tool approval settings can only be changed by the user in Settings → Connectors.');
   const incoming = action === 'add' ? parseMcpInput(args.config, name) : undefined;
+  if (Object.values(incoming ?? {}).some(c => c.mail) || Object.hasOwn(args.config ?? {}, 'mail')) {
+    throw new Error('Mail connections are managed in Settings → Connectors.');
+  }
   const pluginNames = new Set((deps().mcp?.listStatus() ?? []).filter(s => s.origin).map(s => s.name));
   const names = incoming ? Object.keys(incoming) : [name];
   if (names.some(n => pluginNames.has(n))) throw new Error('Plugin-owned MCP servers are managed by their plugin, not this tool.');
@@ -72,6 +75,7 @@ export function writeMcpSettings(action: string, args: Record<string, any>, guar
       return changed.length ? { ...sec, mcpServers: result.servers } : undefined;
     }
     if (!Object.hasOwn(current, name)) throw new Error(`MCP server not found: ${name}`);
+    if (current[name].mail) throw new Error('Mail connections are managed in Settings → Connectors.');
     const next = { ...current };
     if (action === 'delete') delete next[name];
     else if (action === 'enable' || action === 'disable') next[name] = { ...current[name], enabled: action === 'enable' };
