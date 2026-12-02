@@ -96,6 +96,20 @@ async function discardPending(fs: PluginFs, id: string): Promise<void> {
   await fs.removeDir(dir)
 }
 
+/** A Space reads the installed version without advancing the main app's crash/rollback counter. */
+export function readActiveCoreUpdates(fs: PluginFs, bundles: readonly CoreBundle[], appVersion: string | null): Promise<Map<string, VerifiedCopy>> {
+  return withPluginDirLock(fs, async () => {
+    const using = new Map<string, VerifiedCopy>()
+    for (const bundle of bundles) {
+      const copy = await inspect(fs, `${PLUGINS_DIR}/${bundle.manifest.id}`, bundle)
+      if (copy.kind === 'ok' && newer(copy.version, bundle.manifest.version) && !gatePluginManifest(copy.manifest, appVersion)) {
+        using.set(bundle.manifest.id, { version: copy.version, files: copy.files })
+      }
+    }
+    return using
+  })
+}
+
 /** 启动标记:`<版本> <连续没确认的启动次数>`。 */
 const parseBoot = (text: string | undefined): { version: string; strikes: number } => {
   const [version = '', n] = (text ?? '').trim().split(/\s+/)

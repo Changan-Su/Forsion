@@ -37,9 +37,17 @@ function enqueueReconcile<T>(job: () => Promise<T>): Promise<T> {
   return next
 }
 
+let mobileExtensionUpdates: BroadcastChannel | undefined
+
 export function installAmadeusPlugins(): void {
   if (installed) return
   installed = true
+  if (window.tangu?.mobile && typeof BroadcastChannel !== 'undefined') {
+    mobileExtensionUpdates = new BroadcastChannel('forsion-mobile-extensions')
+    mobileExtensionUpdates.onmessage = ({ data }) => {
+      if (typeof data === 'string') applyExtensionsChanged(data)
+    }
+  }
   syncPluginViews() // 插件视图桥先就位:随后的 init/loadExternal 里注册的视图第一时间进 LCL 注册表
   // Calendar keeps its native Space and saved layout; CoreViewSlot replaces only its renderers.
   installPluginStatusBridge() // 状态条项桥同理(→ 全局状态栏)
@@ -123,7 +131,9 @@ type ExtensionKind = 'amadeus-plugin' | 'space' | 'theme'
 
 /** 通知其余窗口(主窗 / 分离窗 / mini / 别的浮窗):磁盘上的插件 · Space · 主题变了。ids = 来源有变的插件 id。 */
 export function announceExtensionsChanged(type: ExtensionKind, ids: string[] = []): void {
-  window.tangu?.requestMainAction?.('extensions-changed', JSON.stringify({ type, ids }))
+  const payload = JSON.stringify({ type, ids })
+  mobileExtensionUpdates?.postMessage(payload)
+  window.tangu?.requestMainAction?.('extensions-changed', payload)
 }
 
 /** 本窗全量重载外置插件,并把「新装 / 版本变了 / 没了」的 id 广播出去。同版本换了代码比不出来,所以
