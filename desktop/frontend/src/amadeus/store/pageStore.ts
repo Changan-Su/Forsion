@@ -1,4 +1,5 @@
 import { vaultKindOf } from '@amadeus/store/vaultKind'
+import { holdInteraction } from '../../services/interactionLock'
 import { createContext, useContext } from 'react'
 import { create, useStore } from 'zustand'
 import type { FocusPlace } from '../blocks/registry'
@@ -641,6 +642,19 @@ function makePageStore(opts: PageStoreOptions = {}) {
     else set({ activeNotePath: null }) // 空库:清编辑器,防旧库笔记误存新根
   }
 
+  // Relative writes still address the old vault until the main-process switch completes.
+  // Match online switches: finish pending edits and prevent new UI input until remount.
+  const switchFlushedVault = async (open: () => Promise<VaultInfo | null>, side: 'local' | 'cloud') => {
+    const release = typeof document !== 'undefined' && document.body ? holdInteraction() : undefined
+    try {
+      await flushAllScopes(true)
+      const info = await open()
+      if (info) await mountSwitched(info, side)
+    } finally {
+      release?.()
+    }
+  }
+
   return {
     vaultRoot: null,
     onlineVault: null,
@@ -749,10 +763,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         }
         // 与 switchVaultSide 同理:换根前先把各面板的待存内容写回【旧根】。
         // 这里的 flush 放在弹目录选择框之前,用户取消了也无害(本来就该落盘)。
-        await flushAllScopes(true)
-        const info = await amadeus.openVault()
-        // 用户手选文件夹 = 本地侧(主进程记进智库清单)。
-        if (info) await mountSwitched(info, 'local')
+        await switchFlushedVault(() => amadeus.openVault(), 'local')
       } catch (e) {
         set({ error: String(e) })
       }
@@ -765,8 +776,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       if (!amadeus.switchVault || root === get().vaultRoot) return
-      await flushAllScopes(true) // 同 switchVaultSide:先在【旧根】落盘
-      await mountSwitched(await amadeus.switchVault(root), 'local')
+      await switchFlushedVault(() => amadeus.switchVault!(root), 'local')
     },
 
     async createLocalVault(name) {
@@ -776,8 +786,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         return
       }
       if (!amadeus.createVault) return
-      await flushAllScopes(true)
-      await mountSwitched(await amadeus.createVault(name), 'local')
+      await switchFlushedVault(() => amadeus.createVault!(name), 'local')
     },
 
     async restoreVault(opts) {
@@ -867,9 +876,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
         // 切根前必须先把待存内容在【旧根】落盘并等掉在途写:保存走「相对路径 + 当前根」,
         // 根先换会把旧库活动页原样写进新库(本地页凭空复制进云端库、再被在线同步推上服务器)。
         // **所有面板**都要 flush —— 分屏后隔壁面板各有一份 store 和一个防抖定时器。
-        await flushAllScopes(true)
-        const info = await api.switchSide(side)
-        if (info) await mountSwitched(info, side)
+        await switchFlushedVault(() => api.switchSide!(side), side)
       } catch (e) {
         set({ error: String(e) })
       }

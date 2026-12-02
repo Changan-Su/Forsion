@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { blankDrawing, parseDrawing } from '@amadeus-shared/excalidraw/format'
-import { readBoard } from '@amadeus-shared/excalidraw/board'
+import { readBoard, withToolChanges } from '@amadeus-shared/excalidraw/board'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 
 vi.mock('./pageStore', () => ({ onNotePathGone: () => () => {}, usePageStore: { getState: () => ({ vaultRoot: '/vault' }), subscribe: () => () => {} } }))
@@ -104,4 +104,35 @@ it('merges pending tool changes into the latest file on retry and seeds an immed
   expect(attempts).toBe(2)
   expect(readBoard(source).tools).toEqual({ currentItemOpacity: 25, currentItemStrokeWidthKey: 'thin', locked: false })
   expect(JSON.parse(parseDrawing(source)!.sceneJson).elements[0].id).toBe('A')
+})
+
+it('advances the settings baseline without losing pending ink or replaying acknowledged tool keys', async () => {
+  vi.useFakeTimers()
+  vi.resetModules()
+  let source = blankDrawing(JSON.stringify({ elements: [] }))
+  let store: typeof import('./drawingStore')['useDrawStore']
+  let writes = 0
+  vi.stubGlobal('window', { addEventListener: () => {}, amadeus: {
+    readDrawing: async () => ({ status: 'ok', path: ref, source }),
+    writeDrawing: async (_p: string, next: string, base: string) => {
+      expect(base).toBe(textFingerprint(source))
+      source = next
+      if (++writes === 1) {
+        store.getState().save(ref, scene('local'))
+        await store.getState().setSettings(ref, { tools: { locked: true } })
+      }
+      return { ok: true }
+    },
+  } })
+  store = (await import('./drawingStore')).useDrawStore
+  await store.getState().load(ref, ref)
+  source = blankDrawing(scene('remote'))
+  await store.getState().setSettings(ref, { tools: { currentItemOpacity: 25 } })
+  await store.getState().flush(ref)
+  expect(store.getState().seedFor(ref)?.elements?.map(e => e.id).sort()).toEqual(['local', 'remote'])
+  // A different writer changes the same opacity after the local 25 was acknowledged.
+  source = withToolChanges(source, { currentItemOpacity: 80 })
+  await store.getState().flushAll(true)
+  expect(JSON.parse(parseDrawing(source)!.sceneJson).elements.map((e: { id: string }) => e.id).sort()).toEqual(['local', 'remote'])
+  expect(readBoard(source).tools).toEqual({ currentItemOpacity: 80, locked: true })
 })

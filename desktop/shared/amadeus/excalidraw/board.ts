@@ -6,7 +6,7 @@
  *
  *  纯字符串进出,不引 @excalidraw/excalidraw,与 format.ts 同级(主进程/单测都能用)。 */
 
-import { parse as parseYaml } from 'yaml'
+import { isMap, parseDocument } from 'yaml'
 
 export type PaperId = 'A4' | 'A5' | 'B4' | 'B5'
 
@@ -244,28 +244,39 @@ const KEY_LAST = 'forsion-page-last'
 const KEY_DIR = 'forsion-grid-dir'
 const KEY_TOOLS = 'forsion-drawing-tools'
 
-function readTools(fm: string): Record<string, unknown> | undefined {
-  const block = keyBlockRe(KEY_TOOLS).exec(fm)?.[0]
-  if (!block) return undefined
-  try {
-    const value = parseYaml(block)?.[KEY_TOOLS]
-    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
-  } catch { return undefined }
+// A YAML editor can quote the key or expand the mapping over several lines.
+function toolMapping(fm: string) {
+  const doc = parseDocument(fm)
+  if (doc.errors.length || (doc.contents && !isMap(doc.contents))) throw new Error('Unreadable drawing frontmatter')
+  const node = doc.get(KEY_TOOLS, true)
+  if (node === undefined) return null
+  if (!isMap(node) || !node.range) throw new Error('Unreadable drawing tool settings')
+  return { values: node.toJS(doc) as Record<string, unknown>, range: node.range }
 }
 
-/** Only rewrite this mapping after a local edit; external YAML and unknown keys survive unrelated writes. */
+function readTools(fm: string): Record<string, unknown> | undefined {
+  if (!fm.includes(KEY_TOOLS)) return undefined
+  try { return toolMapping(fm)?.values } catch { return undefined }
+}
+
+/** Splice only our value. Keep the rest of the YAML and the Drawing payload byte-for-byte. */
 export function withToolChanges(source: string, patch: Record<string, unknown>): string {
-  const m = FM_RE.exec(source)
-  if (!m) {
-    if (/^---(?:\r?\n|$)/.test(source)) throw new Error('Unreadable drawing frontmatter')
+  const front = /^---[ \t]*(\r?\n)([\s\S]*?)(?<=\n)---[ \t]*(?=\r?\n|$)/.exec(source)
+  if (!front) {
+    if (/^---[ \t]*(?:\r?\n|$)/.test(source)) throw new Error('Unreadable drawing frontmatter')
     return `---\n${KEY_TOOLS}: ${JSON.stringify(patch)}\n---\n${source}`
   }
-  const fm = m[1]
-  const tools = readTools(fm)
-  if (!tools && keyBlockRe(KEY_TOOLS).test(fm)) throw new Error('Unreadable drawing tool settings')
-  const next = upsert(fm, KEY_TOOLS, JSON.stringify({ ...tools, ...patch }))
-  const start = m[0].indexOf('\n') + 1
-  return source.slice(0, start) + next + source.slice(start + fm.length)
+  const [, nl, fm] = front
+  const mapping = toolMapping(fm)
+  const value = JSON.stringify({ ...mapping?.values, ...patch })
+  const offset = front[0].indexOf('\n') + 1
+  if (!mapping) {
+    const end = offset + fm.length
+    return source.slice(0, end) + KEY_TOOLS + ': ' + value + nl + source.slice(end)
+  }
+  const [start, end] = mapping.range
+  const trailing = fm.slice(start, end).endsWith('\n') ? nl : ''
+  return source.slice(0, offset + start) + value + trailing + source.slice(offset + end)
 }
 /** 手动加页的上限,防手滑按住不放把页带撑到天边。 */
 const MAX_PAGES = 200

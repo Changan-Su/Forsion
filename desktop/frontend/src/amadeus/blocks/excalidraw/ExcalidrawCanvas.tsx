@@ -241,7 +241,7 @@ export default function ExcalidrawCanvas({
   // 笔 / 合并按钮的「最近用过哪个成员」都归**画布**持有:工具栏与属性面板都是 portal 进引擎 DOM 的,
   // 引擎一重挂它们就卸载重建,ref 放在组件里必然归零(上一轮 Codex 抓到的就是这个 bug 类)。
   const [seed] = useState(() => readToolSeed(initialTools, initialData))
-  const penState = useRef(newPenState(seed.pen))
+  const penState = useRef(newPenState(seed.pen, seed.parkedPen))
   const groupState = useRef(seed.group)
   const previousTools = useRef<Record<string, unknown> | null>(null)
   const toolRefs: ToolRefs = useMemo(() => ({ pen: penState, group: groupState }), [])
@@ -775,7 +775,7 @@ export default function ExcalidrawCanvas({
           }
           setUi((cur) => (sameBoardUi(cur, next) ? cur : next))
           if (!viewMode) {
-            const nextTools = captureFileTools(appState, penState.current.active, groupState.current)
+            const nextTools = captureFileTools(appState, penState.current, groupState.current)
             if (previousTools.current) {
               const tools = changedFileTools(previousTools.current, nextTools)
               if (Object.keys(tools).length) onSettings({ tools })

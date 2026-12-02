@@ -208,6 +208,10 @@ async function persistNow(ref: string): Promise<void> {
   }
 }
 
+function uncommittedFields(queued: Record<string, unknown> = {}, written: Record<string, unknown> = {}) {
+  return Object.fromEntries(Object.entries(queued).filter(([key, value]) => written[key] !== value))
+}
+
 async function persistSettings(ref: string): Promise<void> {
   const gen = generation
   const patch = pendingSettings.get(ref)
@@ -220,14 +224,30 @@ async function persistSettings(ref: string): Promise<void> {
       if (fresh.status !== 'ok') return
       const parsed = parseDrawing(fresh.source)
       const scene = parsed ? tryParseScene(parsed.sceneJson) : null
-      if (!scene) return // An external edit may have replaced the drawing since it was opened.
+      if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
       const { tools, ...paper } = patch
       const board = Object.keys(paper).length ? writeBoard(fresh.source, { ...readBoard(fresh.source), ...paper }) : fresh.source
       const source = tools ? withToolChanges(board, tools) : board
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
-      if (pendingSettings.get(ref) === patch) pendingSettings.delete(ref)
+      const queued = pendingSettings.get(ref)
+      if (queued === patch) pendingSettings.delete(ref)
+      else if (queued) {
+        const { tools: queuedTools, ...queuedPaper } = queued
+        const rest = uncommittedFields(queuedPaper, paper)
+        const toolChanges = uncommittedFields(queuedTools, tools)
+        if (Object.keys(toolChanges).length) rest.tools = toolChanges
+        if (Object.keys(rest).length) pendingSettings.set(ref, rest)
+        else pendingSettings.delete(ref)
+      }
+      // A stroke can queue while this settings write awaits IPC. Carry remote ink
+      // into it before advancing its disk baseline, even if the canvas just closed.
+      const queuedScene = pendingScene.get(ref)
+      if (queuedScene && e.source !== fresh.source && parseDrawing(e.source ?? '')?.sceneJson !== parsed.sceneJson) {
+        const mine = tryParseScene(queuedScene)
+        if (mine) pendingScene.set(ref, JSON.stringify(mergeScenes(mine, scene)))
+      }
       updateEntry(ref, { source, settings: readBoard(source), scene: scene as ExcalidrawInitialDataState })
       fanoutRemote(ref, scene)
       return

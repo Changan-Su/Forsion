@@ -58,13 +58,25 @@ export const highlighterPalette = {
   topPicks: { elementStroke: ['#1e1e1e', '#e03131', '#2f9e44', '#1971c2', '#ffd43b'] },
 } as unknown as AppState['colorPalette']
 
-export function applyPen(pen: PenStyle, api: ExcalidrawImperativeAPI): void {
+function penDefaults(st: AppState): ObsidianResetCustomPenState {
+  return {
+    currentItemStrokeWidthKey: st.currentItemStrokeWidthKey ?? null,
+    currentItemStrokeWidth: st.currentItemStrokeWidth ?? null,
+    currentItemStrokeVariability: st.currentItemStrokeVariability ?? null,
+    currentItemBackgroundColor: st.currentItemBackgroundColor ?? null,
+    currentItemStrokeColor: st.currentItemStrokeColor ?? null,
+    currentItemFillStyle: st.currentItemFillStyle ?? null,
+    currentItemRoughness: st.currentItemRoughness ?? null,
+  }
+}
+
+export function applyPen(pen: PenStyle, api: ExcalidrawImperativeAPI, parked?: ObsidianResetCustomPenState | null): void {
   const st = api.getAppState()
   api.updateScene({
     appState: {
       // ⚠️ 必须传**副本**:引擎把 currentStrokeOptions 按引用烘焙进每条笔画的 customData
       //    —— 直接把模块级常量塞进去,以后谁原地改一下 PENS,已经画过的笔全会跟着变。
-      currentStrokeOptions: { ...pen.penOptions, options: { ...pen.penOptions.options } },
+      currentStrokeOptions: (parked && st.currentStrokeOptions) || { ...pen.penOptions, options: { ...pen.penOptions.options } },
       // 只有荧光笔换调色盘;其余笔显式写回 undefined,免得从荧光笔切过去还留着黄。
       colorPalette: pen.type === 'highlighter' ? highlighterPalette : undefined,
       ...(pen.strokeWidth ? widthPatch(pen.strokeWidth) : null),
@@ -73,18 +85,11 @@ export function applyPen(pen: PenStyle, api: ExcalidrawImperativeAPI): void {
       ...(pen.strokeColor ? { currentItemStrokeColor: pen.strokeColor } : null),
       ...(pen.fillStyle ? { currentItemFillStyle: pen.fillStyle } : null),
       ...(pen.roughness !== null ? { currentItemRoughness: pen.roughness } : null),
+      ...parked,
       // 只在**第一次**套笔时记快照 —— 已经有快照说明当前这套是笔的,再记就把笔自己记进去了。
       ...(!st.resetCustomPen
         ? {
-            resetCustomPen: {
-              currentItemStrokeWidthKey: st.currentItemStrokeWidthKey ?? null,
-              currentItemStrokeWidth: st.currentItemStrokeWidth ?? null,
-              currentItemStrokeVariability: st.currentItemStrokeVariability ?? null,
-              currentItemBackgroundColor: st.currentItemBackgroundColor ?? null,
-              currentItemStrokeColor: st.currentItemStrokeColor ?? null,
-              currentItemFillStyle: st.currentItemFillStyle ?? null,
-              currentItemRoughness: st.currentItemRoughness ?? null,
-            },
+            resetCustomPen: penDefaults(st),
           }
         : null),
     } as Partial<AppState> as Pick<AppState, keyof AppState>,
@@ -117,13 +122,15 @@ function resetPen(snapshot: ObsidianResetCustomPenState | null, api: ExcalidrawI
  *  ⚠️ **必须由画布持有,不能是组件自己的 ref**:笔排在面板里,而面板每次换工具都会重挂;
  *  ref 归零而引擎里的 `resetCustomPen`/`currentStrokeOptions` 还在 —— 结果是笔看着没选中、
  *  离开自由画笔也不还原(画个矩形还是荧光黄)。工具栏那颗荧光笔按钮读的也是这一份。 */
-export type PenState = { active: PenType | null; pending: boolean }
-export const newPenState = (active: PenType | null = null): PenState => ({ active, pending: false })
+export type PenState = { active: PenType | null; pending: boolean; parked: ObsidianResetCustomPenState | null }
+export const newPenState = (active: PenType | null = null, parked: PenState['parked'] = null): PenState => ({ active, parked, pending: false })
 
 /** 点一支笔(工具栏的荧光笔按钮和面板里的笔排共用)。再点同一支 = 还原。 */
 export function pickPen(api: ExcalidrawImperativeAPI, state: React.RefObject<PenState>, type: PenType): void {
   const s = state.current
   const st = api.getAppState()
+  const parked = s.active === type ? s.parked : null
+  s.parked = null
   if (s.active === type && st.activeTool.type === 'freedraw') {
     s.active = null
     s.pending = false
@@ -133,7 +140,7 @@ export function pickPen(api: ExcalidrawImperativeAPI, state: React.RefObject<Pen
   s.active = type
   s.pending = true
   // 顺序照插件:先套参数再切工具(两条都是异步落 appState,靠 pending 挡住中间那一拍)。
-  applyPen(PENS[type], api)
+  applyPen(PENS[type], api, parked)
   api.setActiveTool({ type: 'freedraw' })
 }
 
@@ -167,6 +174,7 @@ export function setPenCap(api: ExcalidrawImperativeAPI, round: boolean): void {
 export function clearPen(api: ExcalidrawImperativeAPI, state: React.RefObject<PenState>): void {
   const s = state.current
   if (!s.active) return
+  s.parked = null
   s.active = null
   s.pending = false
   resetPen(api.getAppState().resetCustomPen as ObsidianResetCustomPenState | null, api, true)
@@ -186,8 +194,13 @@ export function usePenRestore(api: ExcalidrawImperativeAPI | null, tool: string,
     if (!api || !cur || s.pending) return
     const pen = PENS[cur]
     if (!pen.freedrawOnly) return
-    if (tool !== 'freedraw' && snapshot) resetPen(snapshot, api, false)
-    else if (tool === 'freedraw' && !snapshot) applyPen(pen, api)
+    if (tool !== 'freedraw' && snapshot) {
+      s.parked = penDefaults(api.getAppState())
+      resetPen(snapshot, api, false)
+    } else if (tool === 'freedraw' && !snapshot) {
+      applyPen(pen, api, s.parked)
+      s.parked = null
+    }
   }, [api, s, tool, snapshot])
 }
 

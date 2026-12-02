@@ -3,6 +3,7 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
+const { setTimeout: delay } = require('node:timers/promises')
 const electron = require('./lib/launch-electron.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const desktop = path.resolve(__dirname, '..')
@@ -52,27 +53,61 @@ async function main() {
     await open('Board A')
     await tool('highlighter').click()
     await board.locator('.amx-panelrow label[title="圆头"], .amx-panelrow label[title="Round cap"]').click()
-    await width('thin').click({ force: true })
+    await board.locator('label:has([data-testid="strokeWidth-thin"])').click()
+    assert.ok(await width('thin').isChecked())
     await close('Board A') // No strokes and no wait for autosave.
     await open('Board B')
     await tool('freedraw').click()
-    await width('extraBold').click({ force: true })
+    await board.locator('label:has([data-testid="strokeWidth-extraBold"])').click()
+    assert.ok(await width('extraBold').isChecked())
     await close('Board B')
     await open('Board A')
     await board.locator('[data-tool="highlighter"][data-on]').waitFor({ timeout: 6000 })
     assert.ok(await width('thin').isChecked(), 'A must reopen at thin')
+    await tool('shape').click()
+    await board.locator('[data-tool="shape"][data-on]').waitFor()
+    await close('Board A')
   })
   // A fresh profile only shares the files. An in-memory or localStorage implementation cannot pass.
+  const strokes = []
   await session('fresh', async ({ page, open, width, close, board }) => {
     await page.evaluate(() => localStorage.setItem('amx.boardUiMode', 'full'))
     for (const [name, pen, size] of [['Board A', 'highlighter', 'thin'], ['Board B', 'freedraw', 'extraBold']]) {
       await open(name)
+      if (name === 'Board A') {
+        await board.locator('[data-tool="shape"][data-on]').waitFor()
+        await board.locator('.excalidraw').focus()
+        await page.keyboard.press('x')
+      }
       await board.locator('[data-tool="' + pen + '"][data-on]').waitFor({ timeout: 6000 })
       assert.ok(await width(size).isChecked(), name + ' must recover its own width')
       if (name === 'Board A') assert.ok(await board.locator('.amx-panelrow label[title="圆头"][data-on], .amx-panelrow label[title="Round cap"][data-on]').count())
+      const canvas = await board.locator('canvas.interactive').boundingBox()
+      assert.ok(canvas)
+      const x = canvas.x + canvas.width * 0.58
+      const y = canvas.y + canvas.height * 0.55
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      await page.mouse.move(x + 45, y + 20, { steps: 6 })
+      await page.mouse.up()
       await close(name)
+      const file = path.join(vault, filename(name))
+      const deadline = Date.now() + 6000
+      let stroke
+      while (!stroke && Date.now() < deadline) {
+        const source = fs.readFileSync(file, 'utf8')
+        const [, json] = source.match(/```json\n([\s\S]*?)\n```/) ?? []
+        stroke = json && JSON.parse(json).elements.find(element => element.type === 'freedraw')
+        if (!stroke) await delay(50)
+      }
+      assert.ok(stroke, name + ' must save the new stroke')
+      strokes.push(stroke)
     }
   })
+  assert.equal(strokes[0].customData.strokeOptions.highlighter, true)
+  assert.equal(strokes[0].customData.strokeOptions.options.start.cap, true)
+  assert.equal(strokes[0].strokeColor.toUpperCase(), '#FFC47C')
+  assert.ok(strokes[1].strokeWidth > strokes[0].strokeWidth, 'the next stroke must use the restored width')
   console.log('PASS two files, settings-only edits, immediate reopen, fresh Electron profile, preset and cap')
 }
 
