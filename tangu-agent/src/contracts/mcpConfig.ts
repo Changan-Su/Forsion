@@ -13,6 +13,8 @@ export interface McpConfigEntry {
   oauth?: { clientId?: string; scopes?: string[] };
   /** 由连接器目录(后台录入)连上的条目:目录 id。宿主据此同步地址、显示「已下线」,引擎据此读目录里的 alwaysAsk。 */
   connector?: string;
+  /** A Forsion-managed desktop mailbox connector. No credentials are stored here. */
+  mail?: MailConnectorProvider;
   /** 按远端工具名收紧(连接器设置页写):off = 不下发给 Agent、调用也拒;ask = 不看审批档每次都问。只能收紧,放不开目录的 alwaysAsk。 */
   tools?: Record<string, McpToolSetting>;
   /** false = 工具定义每次请求整份下发;缺省按需加载(系统提示只列目录,模型 load_tools 装上再调)。 */
@@ -26,9 +28,18 @@ export class McpInputError extends Error {
   }
 }
 const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
-const FIELDS = new Set(['command', 'args', 'env', 'url', 'transport', 'type', 'headers', 'timeoutMs', 'enabled', 'cwd', 'oauth', 'connector', 'tools', 'deferLoading']);
+const FIELDS = new Set(['command', 'args', 'env', 'url', 'transport', 'type', 'headers', 'timeoutMs', 'enabled', 'cwd', 'oauth', 'connector', 'mail', 'tools', 'deferLoading']);
 /** 与 server 连接器模块的 ID_RE 一致。 */
 export const CONNECTOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export type MailConnectorProvider = 'gmail' | 'outlook';
+export function isMailConnectorProvider(value: unknown): value is MailConnectorProvider {
+  return value === 'gmail' || value === 'outlook';
+}
+export function isMailClientId(provider: MailConnectorProvider, clientId: unknown): clientId is string {
+  return typeof clientId === 'string' && (provider === 'gmail'
+    ? /^[a-z0-9-]{1,180}\.apps\.googleusercontent\.com$/.test(clientId)
+    : /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(clientId));
+}
 export const mcpNameKey = (name: string): string => name.replace(/[^a-zA-Z0-9_-]/g, '_');
 export const reservedMcpName = (name: string): boolean => `mcp__${mcpNameKey(name)}__`.toLowerCase().startsWith('mcp__dev_');
 export function validateMcpName(name: string): void {
@@ -45,7 +56,12 @@ export function validateMcpEntry(value: unknown, name: string): McpConfigEntry {
     delete v.type;
   }
   for (const k of ['command', 'url', 'cwd']) if (Object.hasOwn(v, k) && (typeof v[k] !== 'string' || !(v[k] as string).trim())) throw new McpInputError('invalid', `${name}.${k}`);
-  if (!!v.command === !!v.url) throw new McpInputError('invalid', `${name}.command/url`);
+  if (Object.hasOwn(v, 'mail')) {
+    if (!isMailConnectorProvider(v.mail) || v.connector !== v.mail || !object(v.oauth) || !isMailClientId(v.mail, v.oauth.clientId) ||
+        Object.hasOwn(v.oauth, 'scopes') || ['url', 'command', 'args', 'env', 'headers', 'transport', 'cwd'].some(k => Object.hasOwn(v, k))) {
+      throw new McpInputError('invalid', `${name}.mail`);
+    }
+  } else if (!!v.command === !!v.url) throw new McpInputError('invalid', `${name}.command/url`);
   if (v.url) {
     try { if (!['http:', 'https:'].includes(new URL(String(v.url)).protocol)) throw 0; } catch { throw new McpInputError('invalid', `${name}.url`); }
   }
@@ -58,7 +74,7 @@ export function validateMcpEntry(value: unknown, name: string): McpConfigEntry {
     if (Object.hasOwn(o, 'clientId') && (typeof o.clientId !== 'string' || !o.clientId.trim() || o.clientId.length > 512)) throw new McpInputError('invalid', `${name}.oauth.clientId`);
     if (Object.hasOwn(o, 'scopes') && (!Array.isArray(o.scopes) || o.scopes.some(x => typeof x !== 'string' || !x.trim()))) throw new McpInputError('invalid', `${name}.oauth.scopes`);
   }
-  if (Object.hasOwn(v, 'connector') && (typeof v.connector !== 'string' || !CONNECTOR_ID_RE.test(v.connector) || !v.url)) throw new McpInputError('invalid', `${name}.connector`);
+  if (Object.hasOwn(v, 'connector') && (typeof v.connector !== 'string' || !CONNECTOR_ID_RE.test(v.connector) || !(v.url || v.mail))) throw new McpInputError('invalid', `${name}.connector`);
   if (Object.hasOwn(v, 'tools')) {
     const tl = v.tools;
     if (!object(tl) || Object.keys(tl).length > 1000 || Object.entries(tl).some(([k, x]) => !k || k.length > 256 || (x !== 'ask' && x !== 'off'))) throw new McpInputError('invalid', `${name}.tools`);

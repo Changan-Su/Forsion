@@ -14,7 +14,7 @@ import { SettingsPanel, SettingsRow, SettingsState, SettingsSwitch } from './Set
 import { listTools, mcpLogout } from '../services/backendService'
 import { homeTarget } from '../services/engine/targets'
 import {
-  connectConnector, connectorDescription, connectorName, connectorRows, disconnectConnector, loginConnector, submitConnectorKey,
+  connectConnector, connectorDescription, connectorName, connectorRows, disconnectConnector, isSupportedConnector, loginConnector, submitConnectorKey,
   type ConnectResult, type McpRow,
 } from '../services/connectorService'
 
@@ -183,7 +183,7 @@ export function ConnectorStore({ query, onNotice }: { query: string; onNotice: (
   if (!catalog && !loadError) return <Skeleton variant="list" />
   const needle = query.trim().toLocaleLowerCase()
   const shown = (catalog?.connectors ?? [])
-    .filter((c) => c.status === 'published' && c.kind === 'remote-mcp')
+    .filter((c) => c.status === 'published' && isSupportedConnector(c))
     .filter((c) => !needle || [c.id, c.name.zh, c.name.en, c.description.zh, c.description.en].some((v) => v.toLocaleLowerCase().includes(needle)))
   if (!shown.length) {
     return (

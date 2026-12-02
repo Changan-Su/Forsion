@@ -49,11 +49,14 @@ export function connectorToolAlwaysAsk(connectorId: string, remoteNames: Iterabl
   return names.some((n) => list.includes(n));
 }
 
-const lookups = new Set<(bridgedName: string) => 'always' | undefined>();
+type ConnectorApproval = 'always' | 'mail';
+const lookups = new Set<(bridgedName: string) => ConnectorApproval | undefined>();
 /** manager 注册:桥接名 → 'always'(连接器 alwaysAsk)/ undefined。返回注销函数。多个 manager 并存时任一说 always 就算(只收紧)。 */
-export function setMcpApprovalLookup(fn: (bridgedName: string) => 'always' | undefined): () => void {
+export function setMcpApprovalLookup(fn: (bridgedName: string) => ConnectorApproval | undefined): () => void {
   lookups.add(fn);
   return () => { lookups.delete(fn); };
 }
 export const mcpDeclaredApproval = (name: string): 'always' | undefined =>
-  name.startsWith('mcp__') && [...lookups].some((f) => f(name) === 'always') ? 'always' : undefined;
+  name.startsWith('mcp__') && [...lookups].some((f) => f(name) !== undefined) ? 'always' : undefined;
+export const isMailApproval = (name: string): boolean =>
+  name.startsWith('mcp__') && [...lookups].some(f => f(name) === 'mail');

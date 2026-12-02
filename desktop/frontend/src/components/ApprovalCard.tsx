@@ -64,6 +64,10 @@ registerMessages({
     zh: 'Forsion 账号：把这条反馈发给 Forsion 团队：\n{message}',
     en: 'Forsion account: send this feedback to the Forsion team:\n{message}',
   },
+  'approval.preview.mail': {
+    zh: '读取已连接的邮箱，并将结果发送给当前对话使用的 AI 模型。\n{details}',
+    en: 'Read from the connected mailbox and send the results to the AI model in this conversation.\n{details}',
+  },
 })
 
 /** P1-K3:本页点过决定的审批 id(托盘与内嵌两处渲染同一张卡,状态放模块级)。收起后「在哪答的」对答复方自己不写。 */
