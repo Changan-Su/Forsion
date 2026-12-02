@@ -450,11 +450,13 @@ export interface UpdaterStatusInfo {
   source?: 'website' | 'github'
   /** 安装包字节数(知道才有) */
   size?: number
+  /** 差量下载估计要下的字节数(主进程估出来、且比整包小才有);老主进程不带 */
+  downloadSize?: number
   transferred?: number
   total?: number
   /** 自动换过源:原来那边 */
   fallbackFrom?: 'website' | 'github'
-  /** 下载中能手动换到另一边 */
+  /** 能手动换到另一边:下载中,或下载前的「有新版」(新主进程才在 available 时带) */
   canSwitch?: boolean
   /** mac:已在浏览器里开了 .dmg 的下载链接 */
   opened?: boolean

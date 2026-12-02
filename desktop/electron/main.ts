@@ -74,7 +74,7 @@ import { loadTanguCreds, saveTanguCreds, assertTanguCredsWritable, forsionAccoun
 import { createAccountCore } from './accountCore'
 import { importMcp, scanAll } from './discovery'
 import { localProvidersFor, scanLocalProviders, type LocalProviderCandidate } from './discovery/providers'
-import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned } from './updater'
+import { checkForUpdates, downloadUpdate, installUpdate, prepareInstall, canInstallUpdate, betaChannelOn, getUpdaterStatus, updateSourcePref, detectMainland, switchUpdateSource, sourcePrefChanged, openUpdateInstaller, onUpdaterPhase, channelChanged, pinDownloaded, unpinDownloaded, pinStillValid, installPinned } from './updater'
 import { waitForNetwork } from './updaterUtil'
 import type { CorePluginUpdate } from '../shared/corePlugins'
 import { parseSourcePref } from '../shared/updateSource'
@@ -5436,6 +5436,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('updater:getSource', () => updateSourcePref())
   ipcMain.handle('updater:setSource', async (_e, v: unknown) => {
     await saveHomeSection('updater', (sec: any) => ({ ...sec, source: parseSourcePref(v) }))
+    sourcePrefChanged()
     return { ok: true }
   })
   ipcMain.handle('updater:region', () => detectMainland())
