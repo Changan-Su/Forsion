@@ -6,7 +6,7 @@
  *    官网没答上才退回 GitHub API。测试版额外看 GitHub 预发布(官网不放测试版)。
  *  - Windows(NSIS)/ Linux(AppImage):定下版本后,把 electron-updater 的下载源钉到这个版本 ——
  *    GitHub = 该 tag 的 latest*.yml(generic,差量一段一段取);官网 = WebsiteUpdateProvider(Windows 标准包、官网记录带 sha512 才有)。
- *    一边下不动(出错 / 30 秒没进度)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
+ *    一边下不动(出错 / 30 秒没进度;差量开头取 blockmap 那段放宽到 90 秒)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
  *  - macOS:当前运行的包是 Developer ID 签名、且 .app 所在目录可写(macSelfUpdate.ts 探一次)→ 和 Windows / Linux 一样
  *    electron-updater 下 zip:GitHub = 该 tag 的 latest-mac.yml;官网 = `macos-update` 那条记录(和 dmg 同一版、带 sha512 才用,
  *    没有就说明官网这一版还没收 zip,该先走官网的大陆用户照旧从官网开 .dmg)→「重启并安装」时先让 Squirrel.Mac 取包验签
@@ -26,7 +26,7 @@ import { BUNDLE_EXTEND } from './distribution'
 import { WebsiteUpdateProvider } from './websiteUpdateProvider'
 import { probeMacSelfInstall } from './macSelfUpdate'
 import { checkRevisionUpdate } from './revisionUpdateCheck'
-import { dropStaleBlockmapFor } from './differentialCache'
+import { differentialBaseExists, dropStaleBlockmapFor } from './differentialCache'
 import { estimateDifferentialDownload } from './differentialEstimate'
 import {
   WEBSITE_API, parseMainland, parseSourcePref, parseWebsiteInstallers, sourceOrder,
@@ -453,7 +453,7 @@ async function runCheck(): Promise<UpdaterStatus> {
 }
 
 /**
- * 下载:当前这边出错或 30 秒没进度 → 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
+ * 下载:当前这边出错或 30 秒没进度(真走差量时第一条进度前 90 秒)→ 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
  * 换过去还不行就报错,不来回切。手动换源(switchUpdateSource)随时可以,不占这一次。
  *
  * auto = 主窗收到 autoDownload 的「有新版」后自动发起的(用户没点):只在钉的是 GitHub 时才下;出错 / 下不动**不换到官网**
@@ -484,9 +484,12 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
   for (;;) {
     const cur: Download = { token: new CancellationToken(), lastAt: Date.now(), manual: null }
     dl = cur
+    // 开着差量、且旧文件在(真会先取 blockmap)时,第一条进度之前放宽;有了进度以后照旧 30 秒。
+    // mac 第一次应用内更新没有 update.zip,直接整包,照旧 30 秒就换源。查清之前(一次 stat)按会走差量算
+    let diffBase = true
+    void differentialBaseExists(autoUpdater, process.platform).then((v) => { diffBase = v })
     const watchdog = setInterval(() => {
-      // 开着差量(两边都可能)时第一条进度之前放宽;有了进度以后照旧 30 秒
-      const limit = !cur.progressed && !autoUpdater.disableDifferentialDownload ? FIRST_PROGRESS_DIFF_MS : STALL_MS
+      const limit = !cur.progressed && !autoUpdater.disableDifferentialDownload && diffBase ? FIRST_PROGRESS_DIFF_MS : STALL_MS
       if (Date.now() - cur.lastAt > limit) cur.token.cancel()
     }, 5000)
     try {

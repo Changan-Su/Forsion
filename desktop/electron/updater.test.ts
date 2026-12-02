@@ -27,6 +27,8 @@ const updater = vi.hoisted(() => ({
   /** 差量估算答什么、被叫了几次 */
   estimate: null as null | { download: number; total: number },
   estimates: 0,
+  /** electron-updater 的更新缓存目录(差量对照的旧文件放这儿);null = 取不到 */
+  cacheDir: null as string | null,
 }))
 const emitNative = (name: string, ...args: any[]) => { for (const cb of [...(updater.native.get(name) ?? [])]) cb(...args) }
 vi.mock('electron', () => ({
@@ -61,6 +63,7 @@ vi.mock('electron-updater', () => ({ default: { autoUpdater: {
     return { isUpdateAvailable: true, updateInfo: { version } }
   },
   quitAndInstall: updater.quitAndInstall,
+  getOrCreateDownloadHelper: async () => ({ cacheDir: updater.cacheDir ?? undefined }),
   downloadUpdate: (token: any) => (updater.download.shift() ?? (async () => updater.events.get('update-downloaded')!({ version: '2.13.4' })))(token),
 } } }))
 vi.mock('./distribution', () => ({ BUNDLE_EXTEND: true }))
@@ -81,7 +84,7 @@ beforeEach(() => {
   updater.beta = false; updater.current = '2.13.3'
   updater.macSelf = { ok: false, reason: 'not-developer-id' }; updater.quitAndInstall.mockClear(); updater.native.clear()
   updater.squirrel = 'update-downloaded'; updater.opened.length = 0; updater.checkFails = false; updater.relaunched = 0; updater.sourcePref = 'auto'
-  updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0
+  updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0; updater.cacheDir = null
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     for (const [k, v] of answers) if (url.includes(k)) return json(v)
@@ -461,6 +464,38 @@ it('once a GitHub download has progressed, 30 seconds without progress is a stal
     await pending
     expect(updater.feeds.at(-1)).toMatchObject({ provider: 'custom' })
   } finally { vi.useRealTimers() }
+})
+
+it.each([
+  ['with a cached update.zip the differential start gets 90 seconds', true, 60_000, 100_000],
+  ['without one (first in-app update after a .dmg install) it is a full download, stalled after 30 seconds', false, 25_000, 40_000],
+])('stall watchdog, GitHub on a Developer ID mac: %s', async (_name, base, alive, dead) => {
+  onMac()
+  updater.macSelf = { ok: true, reason: 'developer-id' }
+  answers.set('/website/config', mac({ sha512: 'abc==' }))
+  answers.set('/auth/region', { country: 'GB', mainland_china: false })
+  const { mkdtemp, writeFile, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  updater.cacheDir = await mkdtemp(join(tmpdir(), 'forsion-updater-test-'))
+  if (base) await writeFile(join(updater.cacheDir, 'update.zip'), 'old')
+  const { checkForUpdates, downloadUpdate } = await import('./updater')
+  expect(await checkForUpdates()).toMatchObject({ source: 'github', manualInstall: false })
+  vi.useFakeTimers()
+  try {
+    let token: any
+    updater.download.push((t) => new Promise((_ok, fail) => { token = t; t.onCancel(() => fail(new Error('cancelled'))) }))
+    const pending = downloadUpdate()
+    await vi.advanceTimersByTimeAsync(alive)
+    expect(token.cancelled).toBe(false)
+    await vi.advanceTimersByTimeAsync(dead - alive)
+    expect(token.cancelled).toBe(true)
+    await vi.advanceTimersByTimeAsync(1)
+    await pending
+  } finally {
+    vi.useRealTimers()
+    await rm(updater.cacheDir!, { recursive: true, force: true })
+  }
 })
 
 it('the GitHub feed makes electron-updater fetch the changed parts one range at a time (GitHub answers multi-range requests with 501)', async () => {

@@ -138,7 +138,6 @@ async function runMac(log, prog) {
   autoUpdater.setFeedURL(feed)
   const r = await autoUpdater.checkForUpdates()
   if (r?.updateInfo?.version !== args.to || r.isUpdateAvailable === false) return fail(`check answered ${r?.updateInfo?.version} (available=${r?.isUpdateAvailable})`)
-  const zip = r.updateInfo.files.find((f) => /\.zip$/.test(f.url))
   let estimate = null
   if (args.estimate) {
     const { estimateDifferentialDownload } = require(path.resolve(String(args.estimate)))
@@ -150,8 +149,10 @@ async function runMac(log, prog) {
   prog.begin()
   await autoUpdater.downloadUpdate()
   const ms = Date.now() - prog.p.start
-  const ok = !!downloaded && (await sha512(downloaded)) === zip.sha512
-  return { file: zip.url, size: zip.size, ms, sha512ok: ok, estimate }
+  // 按真下到的那个文件(MacUpdater 按架构挑过)对 yml 里的 sha512
+  const zip = downloaded && r.updateInfo.files.find((f) => path.basename(f.url) === path.basename(downloaded))
+  const ok = !!zip && (await sha512(downloaded)) === zip.sha512
+  return { file: zip?.url ?? null, size: zip?.size ?? null, ms, sha512ok: ok, estimate }
 }
 
 async function runAppImage(log, prog) {
@@ -166,7 +167,9 @@ async function runAppImage(log, prog) {
   const file = info.files.find((f) => /\.AppImage$/.test(f.url))
   // 和 AppImageUpdater.downloadDifferential 一样:多段与否取自 feed 建出来的 provider
   const provider = createClient(feed, { channel: 'latest' }, { platform: 'linux', executor: null, isUseMultipleRangeRequest: true })
-  const out = path.join(work, file.url)
+  // 文件名来自远端 yml:只取 basename,且不许和基准文件同一个(下载器会先截断输出文件)
+  const out = path.join(work, path.basename(file.url))
+  if (out === path.resolve(String(args.appimage))) return fail('the output would overwrite --appimage, refusing')
   const opts = {
     newUrl: new URL(`${base}/${file.url}`), oldFile: path.resolve(String(args.appimage)), logger: log.logger, newFile: out,
     isUseMultipleRangeRequest: provider.isUseMultipleRangeRequest, requestHeaders: null, cancellationToken: new CancellationToken(),
