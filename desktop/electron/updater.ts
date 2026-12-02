@@ -269,6 +269,7 @@ function feedFor(src: UpdateSource): Parameters<typeof autoUpdater.setFeedURL>[0
   if (!target) return null
   // GitHub 的资产跳到 release-assets.githubusercontent.com 后,多段 Range 回 501、单段回 206(2026-12-01 实测):
   // generic 源缺省开多段,差量必然失败、退回整包。和 electron-updater 自带的 GitHubProvider 一样关掉,一段一段取。
+  // 真网核对:scripts/probe-github-differential.cjs(同一份 feed,隔离目录里真下一次,看是差量完成还是退回整包)。
   if (src === 'github') {
     return { provider: 'generic', url: `https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${target.version}`, useMultipleRangeRequest: false }
   }
