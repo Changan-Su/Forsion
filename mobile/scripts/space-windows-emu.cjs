@@ -54,16 +54,20 @@ function tasks() {
   return result
 }
 
-async function open(label, id) {
-  await h.tapLauncherShortcut(label)
-  const c = await attach(id)
-  assert.equal(await h.waitPage(c, shellSpace, 30000), id)
+async function waitForDocumentFocus(id) {
   const focus = new RegExp('topResumedActivity=.*SpaceActivity t' + tasks().get(id) + '\\b')
   const limit = Date.now() + 8000
   while (!focus.test(h.adb('shell', 'dumpsys', 'activity', 'activities'))) {
     assert.ok(Date.now() < limit, 'shortcut focused ' + id)
     await h.pause(200)
   }
+}
+
+async function open(label, id) {
+  await h.tapLauncherShortcut(label)
+  const c = await attach(id)
+  assert.equal(await h.waitPage(c, shellSpace, 30000), id)
+  await waitForDocumentFocus(id)
   return c
 }
 
@@ -120,19 +124,26 @@ async function run() {
   // Simulate an old pin which still explicitly addresses the main Activity.
   h.adb('shell', 'am', 'start', '-f', '0x14000000', '-n', pkg + '/com.forsion.tangu.AppActivity',
     '-a', 'android.intent.action.VIEW', '-d', 'tangu://space?id=tangu')
+  await waitForDocumentFocus('tangu')
   const legacy = await attach('tangu')
   assert.equal(await legacy.eval(nav), 'detail')
   assert.equal(tasks().get('tangu'), before.get('tangu'))
   legacy.close()
-  // Swipe just the Space card away in the launcher's overview.
+  // Swipe just the Space card away after the overview transition has settled.
   h.key(187)
+  await h.pause(800)
   const card = await h.waitNodes((l) => l.find((n) => n['resource-id'].endsWith(':id/task') &&
     n['content-desc'].endsWith(a) && n.rect.cx > 150))
   assert.ok(card.hit, 'Tangu card in Recents')
   const { cx, cy } = card.hit.rect
-  h.adb('shell', 'input', 'swipe', String(cx), String(cy), String(cx), '60', '280')
-  await h.pause(700)
-  assert.ok(!tasks().has('tangu') && tasks().get(second) === before.get(second) && tasks().get('main') === before.get('main'))
+  h.adb('shell', 'input', 'swipe', String(cx), String(cy), String(cx), '100', '180')
+  const closedBy = Date.now() + 5000
+  while (tasks().has('tangu')) {
+    assert.ok(Date.now() < closedBy, 'the selected card was dismissed')
+    await h.pause(200)
+  }
+  assert.equal(tasks().get(second), before.get(second))
+  assert.equal(tasks().get('main'), before.get('main'))
   console.log('PASS legacy shortcut and closing only one Space')
 }
 run().then(() => { h.tree.stop(); process.exit(0) }).catch((e) => { console.error(e); h.tree.stop(); process.exit(1) })
