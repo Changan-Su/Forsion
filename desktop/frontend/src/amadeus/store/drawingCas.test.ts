@@ -129,7 +129,7 @@ it('advances the settings baseline without losing pending ink or replaying ackno
   source = blankDrawing(scene('remote'))
   await store.getState().setSettings(ref, { tools: { currentItemOpacity: 25 } })
   await store.getState().flush(ref)
-  expect(store.getState().seedFor(ref)?.elements?.map(e => e.id).sort()).toEqual(['local', 'remote'])
+  expect(store.getState().seedFor(ref)?.elements?.map((e: { id: string }) => e.id).sort()).toEqual(['local', 'remote'])
   // A different writer changes the same opacity after the local 25 was acknowledged.
   source = withToolChanges(source, { currentItemOpacity: 80 })
   await store.getState().flushAll(true)
