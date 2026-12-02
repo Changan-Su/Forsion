@@ -79,3 +79,29 @@ it('CAS conflicts retain new pending strokes and failed settings until a later s
   expect(JSON.parse(parseDrawing(source)!.sceneJson).elements.map((e: any) => e.id).sort()).toEqual(['A', 'later'])
   expect(readBoard(source).paper).toBe('A4')
 })
+
+it('merges pending tool changes into the latest file on retry and seeds an immediate reopen', async () => {
+  vi.useFakeTimers()
+  vi.resetModules()
+  let source = blankDrawing(scene('A'))
+  let attempts = 0
+  vi.stubGlobal('window', { addEventListener: () => {}, amadeus: {
+    readDrawing: async () => ({ status: 'ok', path: ref, source }),
+    writeDrawing: async (_p: string, next: string, base: string) => {
+      if (++attempts === 1) source = source.replace('tags: [excalidraw]', 'tags: [excalidraw]\nforsion-drawing-tools: {"currentItemOpacity":25}')
+      if (base !== textFingerprint(source)) return { ok: false, current: source }
+      source = next
+      return { ok: true }
+    },
+  } })
+  const store = (await import('./drawingStore')).useDrawStore.getState()
+  await store.load(ref, ref)
+  await store.setSettings(ref, { tools: { currentItemStrokeWidthKey: 'thin' } })
+  await store.setSettings(ref, { tools: { locked: false } })
+  expect(store.toolsFor(ref)).toEqual({ currentItemStrokeWidthKey: 'thin', locked: false })
+  expect(attempts).toBe(0)
+  await store.flushAll(true)
+  expect(attempts).toBe(2)
+  expect(readBoard(source).tools).toEqual({ currentItemOpacity: 25, currentItemStrokeWidthKey: 'thin', locked: false })
+  expect(JSON.parse(parseDrawing(source)!.sceneJson).elements[0].id).toBe('A')
+})

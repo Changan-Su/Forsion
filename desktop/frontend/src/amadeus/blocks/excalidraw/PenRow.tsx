@@ -54,7 +54,7 @@ export const widthPatch = (w: number): Partial<AppState> => {
  *     所以它只在**常规档**与紧凑档的「Stroke」合并弹层里露面。
  *  类型上 colorPalette 要求四个键齐全,但引擎读的时候每一层都是 `?.` + `??` 兜底 —— 只给 topPicks
  *  是运行时合法的,故这里带一个断言。 */
-const HL_COLOR_PALETTE = {
+export const highlighterPalette = {
   topPicks: { elementStroke: ['#1e1e1e', '#e03131', '#2f9e44', '#1971c2', '#ffd43b'] },
 } as unknown as AppState['colorPalette']
 
@@ -66,7 +66,7 @@ export function applyPen(pen: PenStyle, api: ExcalidrawImperativeAPI): void {
       //    —— 直接把模块级常量塞进去,以后谁原地改一下 PENS,已经画过的笔全会跟着变。
       currentStrokeOptions: { ...pen.penOptions, options: { ...pen.penOptions.options } },
       // 只有荧光笔换调色盘;其余笔显式写回 undefined,免得从荧光笔切过去还留着黄。
-      colorPalette: pen.type === 'highlighter' ? HL_COLOR_PALETTE : undefined,
+      colorPalette: pen.type === 'highlighter' ? highlighterPalette : undefined,
       ...(pen.strokeWidth ? widthPatch(pen.strokeWidth) : null),
       currentItemStrokeVariability: pen.penOptions?.constantPressure ? 'constant' : 'variable',
       ...(pen.backgroundColor ? { currentItemBackgroundColor: pen.backgroundColor } : null),
@@ -118,7 +118,7 @@ function resetPen(snapshot: ObsidianResetCustomPenState | null, api: ExcalidrawI
  *  ref 归零而引擎里的 `resetCustomPen`/`currentStrokeOptions` 还在 —— 结果是笔看着没选中、
  *  离开自由画笔也不还原(画个矩形还是荧光黄)。工具栏那颗荧光笔按钮读的也是这一份。 */
 export type PenState = { active: PenType | null; pending: boolean }
-export const newPenState = (): PenState => ({ active: null, pending: false })
+export const newPenState = (active: PenType | null = null): PenState => ({ active, pending: false })
 
 /** 点一支笔(工具栏的荧光笔按钮和面板里的笔排共用)。再点同一支 = 还原。 */
 export function pickPen(api: ExcalidrawImperativeAPI, state: React.RefObject<PenState>, type: PenType): void {

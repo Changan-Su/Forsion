@@ -6,6 +6,8 @@
  *
  *  纯字符串进出,不引 @excalidraw/excalidraw,与 format.ts 同级(主进程/单测都能用)。 */
 
+import { parse as parseYaml } from 'yaml'
+
 export type PaperId = 'A4' | 'A5' | 'B4' | 'B5'
 
 /** ISO 216 尺寸(mm)。B 系列取 ISO(176×250)而非 JIS(182×257):国标 GB/T 148 等同采用 ISO 216。 */
@@ -24,6 +26,7 @@ export type PaperFlow = 'v' | 'h'
 export type GridDir = 'both' | 'h' | 'v'
 
 export interface BoardSettings {
+  tools?: Record<string, unknown>
   /** 横线间距(场景 px);**0 = 不画横线** —— 开关与间距合一,UI 侧自己记住关掉前的值。 */
   gridH: number
   /** 竖线间距;0 = 不画竖线。 */
@@ -239,6 +242,31 @@ const KEY_OPACITY = 'forsion-grid-opacity'
 const KEY_FIRST = 'forsion-page-first'
 const KEY_LAST = 'forsion-page-last'
 const KEY_DIR = 'forsion-grid-dir'
+const KEY_TOOLS = 'forsion-drawing-tools'
+
+function readTools(fm: string): Record<string, unknown> | undefined {
+  const block = keyBlockRe(KEY_TOOLS).exec(fm)?.[0]
+  if (!block) return undefined
+  try {
+    const value = parseYaml(block)?.[KEY_TOOLS]
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : undefined
+  } catch { return undefined }
+}
+
+/** Only rewrite this mapping after a local edit; external YAML and unknown keys survive unrelated writes. */
+export function withToolChanges(source: string, patch: Record<string, unknown>): string {
+  const m = FM_RE.exec(source)
+  if (!m) {
+    if (/^---(?:\r?\n|$)/.test(source)) throw new Error('Unreadable drawing frontmatter')
+    return `---\n${KEY_TOOLS}: ${JSON.stringify(patch)}\n---\n${source}`
+  }
+  const fm = m[1]
+  const tools = readTools(fm)
+  if (!tools && keyBlockRe(KEY_TOOLS).test(fm)) throw new Error('Unreadable drawing tool settings')
+  const next = upsert(fm, KEY_TOOLS, JSON.stringify({ ...tools, ...patch }))
+  const start = m[0].indexOf('\n') + 1
+  return source.slice(0, start) + next + source.slice(start + fm.length)
+}
 /** 手动加页的上限,防手滑按住不放把页带撑到天边。 */
 const MAX_PAGES = 200
 
@@ -255,6 +283,7 @@ export function readBoard(source: string): BoardSettings {
   if (!fm) return DEFAULT_BOARD
   const p = lineRe(KEY_PAPER).exec(fm)?.[1]?.trim().toUpperCase()
   return {
+    tools: readTools(fm),
     gridH: step(fm, KEY_H),
     gridV: step(fm, KEY_V),
     paper: p && Object.hasOwn(PAPER_MM, p) ? (p as PaperId) : null,

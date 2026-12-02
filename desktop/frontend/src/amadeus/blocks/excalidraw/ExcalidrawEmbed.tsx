@@ -83,6 +83,7 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
  *  取初次载入的旧 scene 就是「白板关掉重开回到旧内容」,旧种子再画一笔还会盖掉磁盘新内容。 */
 function Board({ target, settings, context, generation, readOnly = false, preview = false }: { target: string; settings: BoardSettings; context: string; generation: number; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
+  const [initialTools] = useState(() => useDrawStore.getState().toolsFor(target))
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
   const memoryKey = fileViewKey('drawing', root, path, context)
@@ -99,6 +100,7 @@ function Board({ target, settings, context, generation, readOnly = false, previe
       <Suspense fallback={<div className="amx-draw-state">{t('drawembed.loadingEditor')}</div>}>
         <ExcalidrawCanvas
           initialData={seed}
+          initialTools={initialTools}
           initialViewport={viewport}
           onViewportChange={(view) => { if (!readOnly && useDrawStore.getState().gen === generation) writeFileView('drawing', memoryKey, view) }}
           theme={mode}

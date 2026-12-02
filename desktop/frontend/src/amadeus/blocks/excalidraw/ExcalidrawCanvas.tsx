@@ -5,8 +5,9 @@
  *  bundle 里,绝不能碰引擎;它只经 registerApplier 拿到一个闭包。 */
 import { Excalidraw, MainMenu, Footer, serializeAsJSON, restoreElements, newElementWith, CaptureUpdateAction, getCommonBounds } from './forkRuntime'
 import { getBoardUiMode, setBoardUiMode, subscribeBoardUiMode, type BoardUiMode } from './boardUiMode'
+import { captureFileTools, changedFileTools, readToolSeed } from './fileTools'
 import { newPenState, usePenRestore } from './PenRow'
-import BoardToolbar, { LINE_MEMBERS, SHAPE_MEMBERS, activateTool, newGroupState, type LineMember, type ShapeMember, type ToolRefs } from './BoardToolbar'
+import BoardToolbar, { LINE_MEMBERS, SHAPE_MEMBERS, activateTool, type LineMember, type ShapeMember, type ToolRefs } from './BoardToolbar'
 import PanelExtras from './PanelExtras'
 import { getToolbarLayout, isDefaultLayout, resetToolbarLayout, subscribeToolbarLayout } from './toolbarOrder'
 import { newBoardUi, sameBoardUi, type BoardUi } from './boardUi'
@@ -191,6 +192,7 @@ function useBoardPortalRoots(zoom: string): void {
 
 export default function ExcalidrawCanvas({
   initialData,
+  initialTools,
   initialViewport,
   onViewportChange,
   theme,
@@ -203,6 +205,7 @@ export default function ExcalidrawCanvas({
   preview = false,
 }: {
   initialData: ExcalidrawInitialDataState
+  initialTools?: Record<string, unknown>
   initialViewport?: { x: number; y: number; z: number } | null
   onViewportChange?: (view: { x: number; y: number; z: number }) => void
   theme: 'light' | 'dark'
@@ -237,8 +240,10 @@ export default function ExcalidrawCanvas({
   const uiMode = useSyncExternalStore(subscribeBoardUiMode, getBoardUiMode, getBoardUiMode)
   // 笔 / 合并按钮的「最近用过哪个成员」都归**画布**持有:工具栏与属性面板都是 portal 进引擎 DOM 的,
   // 引擎一重挂它们就卸载重建,ref 放在组件里必然归零(上一轮 Codex 抓到的就是这个 bug 类)。
-  const penState = useRef(newPenState())
-  const groupState = useRef(newGroupState())
+  const [seed] = useState(() => readToolSeed(initialTools, initialData))
+  const penState = useRef(newPenState(seed.pen))
+  const groupState = useRef(seed.group)
+  const previousTools = useRef<Record<string, unknown> | null>(null)
   const toolRefs: ToolRefs = useMemo(() => ({ pen: penState, group: groupState }), [])
   // 我们自建的 UI 需要的那一小片 appState(为什么不是整份见 boardUi.ts)
   const [ui, setUi] = useState<BoardUi>(newBoardUi)
@@ -713,13 +718,15 @@ export default function ExcalidrawCanvas({
     >
       <Excalidraw
         onExcalidrawAPI={setApi}
-        initialData={initialData}
+        initialData={seed.data}
         theme={theme}
         langCode={langCode}
         // ⚠️ 只在分享页传 true,其余传 undefined:prop 一旦有值(哪怕 false)就是受控,引擎的「查看模式」
         //    动作(Option+R / 右键菜单)predicate 要求 `typeof props.viewModeEnabled === 'undefined'`,整个失效。
         viewModeEnabled={viewMode || undefined}
         onInitialize={(a) => {
+          // Excalidraw intentionally falls back to selection for an imported eraser.
+          if (!viewMode && seed.tool === 'eraser') a.setActiveTool({ type: 'eraser', locked: seed.locked })
           fitState.current = 'pending'
           requestAnimationFrame(() => tryFit(a))
         }}
@@ -767,6 +774,14 @@ export default function ExcalidrawCanvas({
               && !Object.values(appState.selectedElementIds).some(Boolean),
           }
           setUi((cur) => (sameBoardUi(cur, next) ? cur : next))
+          if (!viewMode) {
+            const nextTools = captureFileTools(appState, penState.current.active, groupState.current)
+            if (previousTools.current) {
+              const tools = changedFileTools(previousTools.current, nextTools)
+              if (Object.keys(tools).length) onSettings({ tools })
+            }
+            previousTools.current = nextTools
+          }
           onSceneChange(serializeAsJSON(elements, appState, files, 'local'))
         }}
       >
