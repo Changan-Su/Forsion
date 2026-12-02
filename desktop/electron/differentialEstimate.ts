@@ -76,8 +76,8 @@ export async function estimateDifferentialDownload(
     const cacheDir = (await u.getOrCreateDownloadHelper?.())?.cacheDir
     const uip = u.updateInfoAndProvider
     if (!cacheDir || !uip) return null
-    // 用多段 Range 取差量的源(GitHub 走 generic 源时 electron-updater 缺省开着):GitHub 的资产地址对多段请求回 501,
-    // 真下的时候差量失败、退回整包,估出来的数是假的。只估一段一段取的源(官网 WebsiteUpdateProvider 关了多段)。
+    // 用多段 Range 取差量的源:GitHub 的资产地址对多段请求回 501,真下的时候差量失败、退回整包,估出来的数是假的。
+    // 只估一段一段取的源 —— 官网 WebsiteUpdateProvider 和 GitHub 的 generic 源(feedFor 关了多段)现在都是。
     if (uip.provider.isUseMultipleRangeRequest !== false) return null
     const oldSize = (await stat(join(cacheDir, oldName))).size
     const files = uip.provider.resolveFiles(uip.info)
