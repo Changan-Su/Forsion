@@ -11,6 +11,12 @@ import { Browser } from '@capacitor/browser'
 import { Preferences } from '@capacitor/preferences'
 import { nativeApiOrigin } from './nativeApiBase'
 
+// A credential-free event for sibling WebViews. Token refreshes belong to the same session.
+export const NATIVE_AUTH_CHANGE = 'forsion_native_auth_change'
+function notifyOtherWindows(): void {
+  localStorage.setItem(NATIVE_AUTH_CHANGE, `${Date.now()}-${Math.random()}`)
+}
+
 const TOKEN_KEY = 'forsion_token'
 
 export const isNative = (): boolean => Capacitor.isNativePlatform()
@@ -18,11 +24,24 @@ export const isNative = (): boolean => Capacitor.isNativePlatform()
 export async function getStoredToken(): Promise<string> {
   try { return (await Preferences.get({ key: TOKEN_KEY })).value || '' } catch { return '' }
 }
-export async function storeToken(t: string): Promise<void> {
-  try { await Preferences.set({ key: TOKEN_KEY, value: t }) } catch { /* ignore */ }
+async function withTokenLock<T>(work: () => Promise<T>): Promise<T> {
+  return navigator.locks ? await navigator.locks.request('forsion-mobile-auth', work) : work()
 }
-export async function clearStoredToken(): Promise<void> {
-  try { await Preferences.remove({ key: TOKEN_KEY }) } catch { /* ignore */ }
+
+async function saveLogin(t: string): Promise<void> {
+  await withTokenLock(async () => {
+    await Preferences.set({ key: TOKEN_KEY, value: t })
+    notifyOtherWindows()
+  })
+}
+
+export function clearStoredToken(expected?: string): Promise<boolean> {
+  return withTokenLock(async () => {
+    if (expected !== undefined && await getStoredToken() !== expected) return false
+    await Preferences.remove({ key: TOKEN_KEY })
+    notifyOtherWindows()
+    return true
+  })
 }
 
 /**
@@ -76,7 +95,9 @@ export async function refreshStoredToken(): Promise<void> {
     const j = await r.json().catch(() => null)
     const fresh = typeof j?.token === 'string' ? j.token : ''
     // 竞态防线:换新在途期间深链可能已存进另一枚(换号登录)——绝不拿旧链条换来的盖掉新的。
-    if (fresh && fresh !== token && (await getStoredToken()) === token) await storeToken(fresh)
+    if (fresh && fresh !== token) await withTokenLock(async () => {
+      if (await getStoredToken() === token) await Preferences.set({ key: TOKEN_KEY, value: fresh })
+    })
   } catch { /* 离线:下次启动再说 */ }
 }
 
@@ -87,11 +108,11 @@ export function bindDeepLinkAuth(onToken: (t: string) => void): void {
   bound = true
   void App.addListener('appUrlOpen', async ({ url }) => {
     try {
-      if (!url || url.indexOf('auth-callback') < 0) return
       const u = new URL(url)
+      if (u.protocol !== 'tangu:' || u.host !== 'auth-callback') return
       const tok = u.searchParams.get('token')
       if (tok) {
-        await storeToken(tok)
+        await saveLogin(tok)
         try { await Browser.close() } catch { /* ignore */ }
         onToken(tok)
       }
