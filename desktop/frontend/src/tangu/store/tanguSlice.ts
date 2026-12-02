@@ -76,6 +76,7 @@ registerMessages({
   'approval.sendFail': { zh: '审批没送达：{e}，请重试', en: 'Approval was not delivered: {e} — please retry' },
   // 审批档 PUT 失败:引擎按存值审批,没存上就不能停在新档上
   'appstore.approvalSaveFailed': { zh: '审批档没能保存，已恢复为原来的档（{e}）', en: 'Couldn’t save the approval mode; restored the previous one ({e})' },
+  'appstore.remoteApprovalChanged': { zh: '目标设备的审批设置已变更，已显示当前生效的档位', en: 'The device approval policy changed. The current mode is shown.' },
   'appstore.approvalSaveRaced': { zh: '审批档被更早的一次保存覆盖，已改为实际生效的档', en: 'An earlier save overwrote the approval mode; now showing the one in effect' },
   // agent 经 update_session_settings 改了会话设置(session_config_changed)。*In = 改的不是眼前这个会话(后台会话的 run)。
   // 换模型不进当前 run:回复进行中插的话会并进这一轮(steer),仍用原模型 → 只能说「这轮回复结束后」。
@@ -746,8 +747,23 @@ const markSending = (sid: string, delta: 1 | -1): void => {
   if (n > 0) sendingSessions.set(sid, n); else sendingSessions.delete(sid)
 }
 
+export async function refreshRemoteApproval(sid: string, current: () => boolean): Promise<void> {
+  if (approvalWrites.has(sid)) return
+  const before = store.get().configBySession[sid]
+  const target = targetForSession(sid)
+  const auth = host.authGen()
+  const config = await api.getSessionConfig(target, sid)
+  if (!current() || auth !== host.authGen() || !sameRef(target.ref, refForSession(sid)) || approvalWrites.has(sid)) return
+  store.set(s => s.configBySession[sid] === before
+    ? { configBySession: { ...s.configBySession, [sid]: { ...before, approvalMode: config.approvalMode } } } : {})
+}
+
 function saveSessionConfig(sid: string, patch: Partial<AgentConfig>): Promise<unknown> {
-  return api.patchSessionConfig(targetForSession(sid), sid, patch, () => store.get().configBySession[sid] || {})
+  const target = targetForSession(sid)
+  return api.patchSessionConfig(target, sid, patch, () => {
+    const config = store.get().configBySession[sid] || {}
+    return patch.approvalMode && capsForRef(target.ref).remoteApprover ? { ...config, approvalMode: patch.approvalMode } : config
+  })
 }
 /** 会话自己存的模型(列表 / 归档 / 子聊天缓存;不含全局默认 —— 那是 sendMessage 回退链的后半段,不是会话的值)。 */
 function sessionModelOf(s: Pick<AppState, 'sessions' | 'archivedSessions'>, sid: string): string {
@@ -4142,15 +4158,18 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
   },
 
   setExecConfig: (patch, targetSessionId) => {
-    if (patch.approvalMode) {
+    const sid = targetSessionId === undefined ? get().activeId : targetSessionId
+    const remote = capsForRef(sid ? refForSession(sid) : focusRef()).remoteApprover
+    if (patch.approvalMode && !remote) {
       // 审批档 = 新会话的起步档(lastApprovalMode):真变了才算一次设置改动(匿名遥测 setting_change,键 approval.defaultMode)
       if (patch.approvalMode !== (get().desktopConfig as StoredDesktopConfig | null | undefined)?.lastApprovalMode) tanguSetting('approval.defaultMode', patch.approvalMode)
       rememberDefaults({ lastApprovalMode: patch.approvalMode })
     }
-    const sid = targetSessionId === undefined ? get().activeId : targetSessionId
     if (!sid) { set((s) => ({ newChatCfg: { ...s.newChatCfg, ...patch } })); return } // 空态:落新会话草稿
     const prev = get().configBySession[sid]
     const next = { ...(prev || {}), ...patch }
+    // Remote session modes are authoritative on the target. Show a change only once it is accepted.
+    if (remote && patch.approvalMode) next.approvalMode = prev?.approvalMode
     set((s) => ({ configBySession: { ...s.configBySession, [sid]: next } }))
     // 只发变了的键:Composer2 的 setApproval 顺手带着没变的 execMode / cwd,原样发出去会把别的窗口改过的值写回去。
     // 审批档照发 —— 同档重点在有在途写入时也是这批里的一次写入(见 approvalWrites)。
@@ -4160,7 +4179,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     const mode = patch.approvalMode
     // 其余键随每个 run 的 agentConfig 下发,本地值当场就生效;只有审批档是引擎审批时现读存值 → 只它等结果、失败回滚。
     // 同档重点也算:前一次还在途时,它就是这批里最新的一次。
-    if (!mode || (mode === prev?.approvalMode && !approvalWrites.has(sid))) { void put.catch(() => {}); return }
+    if (!mode || (!remote && mode === prev?.approvalMode && !approvalWrites.has(sid))) { void put.catch(() => {}); return }
     const b = approvalWrites.get(sid) ?? { issued: 0, pending: 0, mode, stored: prev?.approvalMode, err: null }
     approvalWrites.set(sid, b)
     const n = ++b.issued
@@ -4172,11 +4191,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       .then(() => {
         if (--b.pending) return // 这批还有在途的:全部落定再判
         approvalWrites.delete(sid)
-        if (b.stored === b.mode) return // 最后落库的就是最新点的
+        if (!remote && b.stored === b.mode) return // 最后落库的就是最新点的
         const back = b.stored
         set((s) => (s.configBySession[sid] ? { configBySession: { ...s.configBySession, [sid]: { ...s.configBySession[sid], approvalMode: back } } } : {}))
         // 没报错也可能分叉:更早那次比最新那次晚落库(按落定顺序)
-        get().toast(b.err ? translate('appstore.approvalSaveFailed', { e: b.err.message }) : translate('appstore.approvalSaveRaced'), true)
+        if (b.stored === b.mode && !b.err) return
+        get().toast(b.err ? translate('appstore.approvalSaveFailed', { e: b.err.message }) : translate(remote ? 'appstore.remoteApprovalChanged' : 'appstore.approvalSaveRaced'), true)
       })
   },
 

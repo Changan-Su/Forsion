@@ -117,6 +117,10 @@ function sealedLocalBody(b: Record<string, any>, cloud: boolean): Record<string,
 
 router.get('/agent/agents', authMiddleware, async (req: AuthRequest, res) => {
   try {
+    // A lightweight capability read also distinguishes engines predating remote session mode switching.
+    if (req.query.view === 'session-approval') {
+      return void res.json({ sessionApprovalCap: parseRemoteOrigin(req.headers) ? remoteApprovalCap() : null });
+    }
     if (cloudAgentsEnabled()) return void res.json({ agents: await cloudListAgents(req.user!.userId) });
     if (!ensureLocal(res)) return;
     const scope = agentSyncScope(deps().brain.agentFiles, req.user!.userId);

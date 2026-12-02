@@ -33,6 +33,7 @@ import { ensureAmadeusReady } from '../../amadeusPlugins'
 import { noteRefInsert } from '../../components/wikiChat'
 import { refToText, type ChatRef } from '../../components/chatDragRef'
 import { useApp } from '../../stores/appStore'
+import { refreshRemoteApproval } from '../../tangu/store/tanguSlice'
 import { ApprovalRulesModal } from '../../components/ApprovalRulesModal'
 import { thinkingLabel } from '../../components/thinkingLabel'
 import { AttachmentTile, isLeaving, tileKey } from '../../components/AttachmentTile'
@@ -40,7 +41,7 @@ import { useUploads } from '../../services/uploads'
 import { imageMimeForFile } from '../../services/fileKinds'
 import { addDraftFile, isInWorkspace, previewOf, release, removeDraftFile, uploadIdOf } from './composerUploads'
 import { commandsFor } from '../../commandCatalog'
-import { getCustomCommands, expandCustomCommand, getModelQuota, listAllMessages, type CustomCommandInfo } from '../../services/backendService'
+import { request, getCustomCommands, expandCustomCommand, getModelQuota, listAllMessages, type CustomCommandInfo } from '../../services/backendService'
 import { ComposerMenuSurface, ComposerMenuHeader, useComposerLayout } from '../../components/ComposerMenuSurface'
 import { useCapsuleDroplet, useVoiceBarFlow } from './useCapsuleDroplet'
 import { AddContentMenu, type AddContentReference } from './AddContentMenu'
@@ -70,11 +71,16 @@ import { ContextUsagePop } from './ContextUsagePop'
 import { isDirectModelId } from '../chatModelCatalog'
 import { usePromptSuggest } from './promptSuggest'
 import './composer2.css'
+import { capsForRef } from '../../services/engine/targetCaps'
+import { approvalModeSelectable, type ApprovalCap } from '../../tangu/delegatedRole'
 import { focusTarget, homeTarget, targetForSession, targetKeyOf, useComposerRef } from '../../services/engine/targets'
 import { agentName, agentNames } from '../../agentName'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
+  'input.approval.deviceLimit': { zh: '这台设备的上限是「{mode}」', en: 'Device limit: {mode}' },
+  'input.approval.deviceRules': { zh: '自定义规则由目标电脑管理', en: 'Custom rules are managed on the device' },
+  'input.approval.deviceUnavailable': { zh: '未取得审批上限，请检查连接和目标引擎版本', en: 'Approval limit unavailable. Check the connection and device engine version.' },
   'input.fileref.noteApps': { zh: '引用窗口 / 应用 / 笔记 / 文件 / 会话', en: 'Reference a window / app / note / file / session' },
   'input.refcat.label': { zh: '引用分类', en: 'Reference categories' },
   'input.refcat.all': { zh: '全部', en: 'All' },
@@ -423,7 +429,7 @@ export const Composer2: React.FC<{
   groupAgents?: string[]
   groupTempAgents?: NormalAgentDef[]
   onAddAgent?: () => void
-  onNormalWork?: () => void
+  onNormalWork?: (keepApproval: boolean) => void
   onGroupChange?: (patch: Pick<AgentConfig, 'groupChat' | 'groupAgents' | 'groupTempAgents'>) => void
   skills?: SkillInfo[] | null
   /** 敲出 `/` 时调一下:调用方借机重拉技能清单(项目技能是磁盘上的,刚新建的要能出现)。 */
@@ -752,6 +758,28 @@ export const Composer2: React.FC<{
   const shownDraft = joinVoiceText(draft, (voice.preview?.text || '') + pendingVoice)
 
   const composerRef = useComposerRef(activeSessionId)
+  const remoteApproval = capsForRef(composerRef).remoteApprover
+  const policyTarget = remoteApproval ? (activeSessionId ? targetForSession(activeSessionId) : focusTarget()) : null
+  const policyKey = policyTarget ? JSON.stringify([policyTarget.key, policyTarget.base]) : ''
+  const [policy, setPolicy] = useState<{ key: string; cap: ApprovalCap | null; legacy?: boolean } | null>(null)
+  const policyMenuOpen = openMenu === 'mode' || openMenu === 'model'
+  useEffect(() => {
+    if (!policyTarget) return
+    let generation = 0
+    const refresh = () => {
+      const seq = ++generation
+      if (activeSessionId && policyMenuOpen) void refreshRemoteApproval(activeSessionId, () => seq === generation).catch(() => {})
+      void request<{ sessionApprovalCap?: ApprovalCap; agents?: unknown[] }>(policyTarget, '/agent/agents?view=session-approval', { cache: 'no-store' })
+        .then(({ sessionApprovalCap: cap, agents }) => {
+          if (seq === generation) setPolicy({ key: policyKey, legacy: !cap && Array.isArray(agents), cap: cap === 'readonly' || cap === 'auto-edit' || cap === 'full-auto' ? cap : null })
+        }, () => { if (seq === generation) setPolicy({ key: policyKey, cap: null }) })
+    }
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { ++generation; window.removeEventListener('focus', refresh) }
+  }, [policyKey, policyMenuOpen, activeSessionId]) // Target objects can be reissued for the same device.
+  const deviceCap = policy?.key === policyKey ? policy?.cap : null
+
   // 语音通话(对标 GPT Live):电话键只把会话与委派参数算好,通话本体跑在 Mini 卡片里(mini/VoiceCallView)。
   // 双方的话与代跑的 Tangu run 由引擎写进会话,聊天区照常显示。设置 → 语音 → 语音通话 开着才出按钮。
   const liveOwnerResolved = liveOwner ?? sessionId === null // 缺省只有主页输入框是接收方;ChatView 显式传
@@ -836,7 +864,9 @@ export const Composer2: React.FC<{
   // 团队模式:审批档随团队 run 下发给成员(照样套);思考档成员各用自己的(teamRuns.memberRunConfig),不套。
   // 引擎侧口径钉在 tangu-agent test/agentDefaultApproval.test.ts,改一边必须改另一边。
   const agentDef = engineId ? undefined : agents?.find((a) => a.slug === currentAgentSlug)
-  const approval = execConfig.approvalMode || agentDef?.approvalMode || 'auto-edit'
+  const requestedApproval = execConfig.approvalMode || agentDef?.approvalMode || 'auto-edit'
+  const approval = remoteApproval && deviceCap && requestedApproval !== 'custom' && !approvalModeSelectable(requestedApproval, deviceCap)
+    ? deviceCap : requestedApproval
   const thinkingLevel = sessionThinkingLevel || (groupChat ? undefined : agentDef?.thinkingLevel) || undefined
   // 下一 run 的循环上限与来源:会话值 → 引擎上次报的生效值(会话来源的那份可能已被 /loop off 清掉,不认)→ Agent 定义(≥10 才生效,
   // 同引擎 AGENT_MAX_ITERATIONS_MIN)→ 默认不限。session 传 null 用于「刚清掉、状态还没回来」的那一刻。
@@ -1859,7 +1889,20 @@ export const Composer2: React.FC<{
   const [rulesOpen, setRulesOpen] = useState(false)
   // 订阅而非 getState() 快照:cfg(token/backendUrl)刷新时弹层要跟着拿到新的
   const liveCfg = useApp((s) => s.cfg)
+  const blockedApproval = (mode: NonNullable<AgentConfig['approvalMode']>): string | undefined => {
+    if (!remoteApproval) return
+    if (approval === 'custom' || mode === 'custom') return t('input.approval.deviceRules')
+    if (!deviceCap) {
+      if (policy?.key === policyKey && policy.legacy && mode === 'readonly') return
+      return t('input.approval.deviceUnavailable')
+    }
+    if (!approvalModeSelectable(mode, deviceCap)) {
+      const capLabel = APPROVALS.find(item => item.id === deviceCap)!
+      return t('input.approval.deviceLimit', { mode: t(capLabel.key) })
+    }
+  }
   const setApproval = (m: NonNullable<AgentConfig['approvalMode']>) => {
+    if (blockedApproval(m)) return
     onExecConfigChange({ execMode: 'host', approvalMode: m, cwd: execConfig.cwd })
     setOpenMenu(null)
   }
@@ -1914,7 +1957,7 @@ export const Composer2: React.FC<{
     disabled: running,
     agents: (agents || []).filter((a) => !a.disabled || a.slug === currentAgentSlug),
     currentAgentSlug,
-    onNormalWork: onNormalWork || (() => {}),
+    onNormalWork: () => onNormalWork?.(!!blockedApproval('auto-edit')),
     onAgentSwitch: !isEngine && !groupActive ? onAgentSwitch : undefined,
     onClose: closeModeMenu,
   }
@@ -1944,12 +1987,15 @@ export const Composer2: React.FC<{
     title: t('group.menu.section'),
     items: [{ id: 'group-chat', label: groupActive ? t('group.menu.configured', { n: groupAgents!.length }) : t('group.menu.enable'), icon: <Users size={14} />, checked: groupActive, run: () => { setGroupSetupOpen(true); closeModeMenu() } }],
   } : null
-  const approvalItems: Array<SheetMenuItem & { approvalId: (typeof APPROVALS)[number]['id'] }> = isHost ? APPROVALS.map(({ id, Icon, key, desc, ...a }) => ({
-    id: `approval:${id}`, approvalId: id, label: t(key), detail: t(desc), icon: <Icon size={14} className="approval-ic" />,
-    checked: approval === id, danger: 'danger' in a, run: () => setApproval(id),
-  })) : []
+  const approvalItems: Array<SheetMenuItem & { approvalId: (typeof APPROVALS)[number]['id'] }> = isHost ? APPROVALS.map(({ id, Icon, key, desc, ...a }) => {
+    const reason = blockedApproval(id)
+    return {
+      id: `approval:${id}`, approvalId: id, label: t(key), detail: reason || t(desc), icon: <Icon size={14} className="approval-ic" />,
+      disabled: !!reason, checked: approval === id, danger: !reason && 'danger' in a, run: () => setApproval(id),
+    }
+  }) : []
   /** 选了自定义才给编辑入口:没选这一档时打开它没有意义(规则不参与判定) */
-  const editRulesItem: SheetMenuItem | null = isHost && approval === 'custom' ? {
+  const editRulesItem: SheetMenuItem | null = isHost && !remoteApproval && approval === 'custom' ? {
     id: 'approval-rules', label: t('input.approval.editRules'), detail: t('input.approval.editRulesDesc'), icon: <SlidersHorizontal size={14} className="approval-ic" />,
     run: () => { setRulesOpen(true); closeModeMenu() },
   } : null
@@ -2399,14 +2445,16 @@ export const Composer2: React.FC<{
                         {approvalItems.map((it) => (
                           <button
                             key={it.approvalId}
+                            disabled={it.disabled}
+                            title={it.disabled ? it.detail : undefined}
                             className={`menu-item approval-item${it.checked ? ' active' : ''}${it.danger ? ' danger' : ''}`}
                             aria-describedby={`approval-mode-desc-${it.approvalId}`}
                             onClick={it.run}
                           >
                             {it.icon}
-                            <span className="grow approval-title">{it.label}</span>
+                            <span className="grow approval-title">{it.label}{it.disabled && <small id={`approval-mode-desc-${it.approvalId}`} className="approval-limit">{it.detail}</small>}</span>
                             {it.checked && <Check size={13} className="approval-ck" />}
-                            <span id={`approval-mode-desc-${it.approvalId}`} role="tooltip" className="approval-hover-desc">{it.detail}</span>
+                            {!it.disabled && <span id={`approval-mode-desc-${it.approvalId}`} role="tooltip" className="approval-hover-desc">{it.detail}</span>}
                           </button>
                         ))}
                         {editRulesItem && (
@@ -2559,10 +2607,10 @@ export const Composer2: React.FC<{
       {rulesOpen && <ApprovalRulesModal cfg={liveCfg} onClose={() => setRulesOpen(false)} />}
       {ultraAsk && (
         <UltraConfirmDialog
-          offerFullAccess={isHost && !teamApproval && approval !== 'full-auto'}
+          offerFullAccess={isHost && !teamApproval && approval !== 'full-auto' && !blockedApproval('full-auto')}
           onConfirm={({ fullAccess }) => {
             // 不走 setApproval:它会顺手关掉模型菜单,确认后就看不到滑杆原地切进 Ultra
-            if (fullAccess) onExecConfigChange({ execMode: 'host', approvalMode: 'full-auto', cwd: execConfig.cwd })
+            if (fullAccess && !blockedApproval('full-auto')) onExecConfigChange({ execMode: 'host', approvalMode: 'full-auto', cwd: execConfig.cwd })
             onThinkingChange?.('max', true)
           }}
           onClose={() => setUltraAsk(false)}

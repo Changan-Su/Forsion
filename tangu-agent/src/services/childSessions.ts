@@ -33,7 +33,7 @@ import { query } from '../core/db.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, getRun } from './runStore.js';
-import { clampApprovalMode, minCapMode, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
+import { clampApprovalMode, minCapMode, remoteApprovalCap, remoteSessionConfigView, remoteOriginMarker, type RemoteInfo } from './remoteOrigin.js';
 import { sessionRemoteTainted } from './remoteTaint.js';
 import { buildTranscript } from './compaction.js';
 import { modelContextWindow } from './contextBudget.js';
@@ -114,7 +114,12 @@ export async function startChildSession(p: {
   if (kids.filter((k) => busy.has(String(k.id))).length >= MAX_RUNNING_CHILDREN) {
     throw new Error(`${MAX_RUNNING_CHILDREN} child sessions are already running or queued. Wait for them to report back before starting more.`);
   }
-  const cfg = { ...decode(parent.agent_config), ...Object.fromEntries(Object.entries(p.inherit || {}).filter(([, v]) => v !== undefined)) };
+  const parentConfig = await remoteSessionConfigView(decode(parent.agent_config), p.remote ? remoteApprovalCap() : undefined);
+  const cfg = { ...parentConfig, ...Object.fromEntries(Object.entries(p.inherit || {}).filter(([, v]) => v !== undefined)) };
+  if (p.remote && parentConfig?.approvalMode) {
+    const parentMode = parentConfig.approvalMode;
+    cfg.approvalMode = parentMode === 'custom' ? parentMode : clampApprovalMode(cfg.approvalMode, parentMode);
+  }
   const runConfig: Record<string, unknown> = {};
   for (const k of INHERIT_KEYS) if (cfg[k] !== undefined) runConfig[k] = cfg[k];
   if (p.agentSlug) runConfig.agentSlug = p.agentSlug;
@@ -307,7 +312,7 @@ export async function sendSessionMessage(p: { fromId: string; userId: string; to
   // 树外发来的那一轮:审批档不比发方松(发方被网页里的话骗去指挥一个完全放行的会话,也只能拿到发方自己的档)
   // 发方这一轮自己被钳过(它也是被别的会话叫起来的,senderCap)→ 转发出去也不比它松,不能经第二跳放大(Codex 11-08)
   const approvalCap = relation === 'peer'
-    ? minCapMode(capOfMode((await storedApprovalMode(p.fromId).catch(() => undefined)) || p.senderMode), p.senderCap)
+    ? minCapMode(capOfMode((await storedApprovalMode(p.fromId, !!p.remote).catch(() => undefined)) || p.senderMode), p.senderCap)
     : p.senderCap;
   const { activeSessionIds, enqueueRun } = await loop();
   const modelId = String(to.model_id || deps().profile.defaultModelId || '');

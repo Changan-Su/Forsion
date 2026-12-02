@@ -54,7 +54,7 @@ import { settleTeamPlanMode } from '../services/sessionSettings.js';
 import { answerAside, asideAttachmentsTooLarge, asideThinkingLevel, attachmentMetas, deleteAside, listAsides, normalizeAsideInput, saveAside } from '../services/aside.js';
 import { suggestNextPrompt } from '../services/promptSuggestion.js';
 import { normalizeClientTag } from './runs.js';
-import { parseRemoteOrigin, applyRemoteConfigWrite, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
+import { parseRemoteOrigin, applyRemoteConfigWrite, sessionConfigView, remoteSessionConfigView, inheritsCustomApproval, remoteApprovalCap, type CapMode, remoteCwdViolation, remoteCwdErrorBody, remoteOriginMarker } from '../services/remoteOrigin.js';
 import { CardMarksFullError, liveCardMarks, mergeCardMarks, parseStoredCardMarks, readCardMarksBody } from '../services/cardMarks.js';
 
 const router = Router();
@@ -112,8 +112,10 @@ function parseMaybeJson(v: any): any {
   try { return JSON.parse(v); } catch { return null; }
 }
 
-export function rowToSession(r: any): any {
-  return { ...r, agent_config: parseMaybeJson(r.agent_config), projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
+const capForRequest = (req: AuthRequest): CapMode | undefined => parseRemoteOrigin(req.headers) ? remoteApprovalCap() : undefined;
+
+export function rowToSession(r: any, cap?: CapMode): any {
+  return { ...r, agent_config: sessionConfigView(parseMaybeJson(r.agent_config), cap), projectless: !!r.projectless, awaiting_user: !!r.awaiting_user };
 }
 
 /** 取本人会话行(含 app 归属校验);不存在/非本人 → null。 */
@@ -171,8 +173,9 @@ router.get('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => {
     const queued = queuedSessionIds();
     // last_failure = 子会话最近一轮失败了(没在跑):父会话里那一行画「失败」、写原因、给「重试」。只查子会话,一条 SQL。
     const failures = await childFailures(rows.filter((r) => r.parent_session_id && !r.fork_message_id && !busy.has(r.id)).map((r) => String(r.id)));
+    const cap = capForRequest(req);
     res.json({ sessions: rows.map((r) => ({
-      ...rowToSession(r), busy: busy.has(r.id),
+      ...rowToSession(r, cap), busy: busy.has(r.id),
       ...(queued.has(r.id) ? { queued: true } : {}),
       ...(failures.has(r.id) ? { last_failure: failures.get(r.id) } : {}),
     })) });
@@ -279,7 +282,7 @@ router.post('/agent/sessions', authMiddleware, async (req: AuthRequest, res) => 
        initCfg ? JSON.stringify(initCfg) : null],
     );
     const rows = await query<any[]>(`SELECT ${SESSION_COLS} FROM chat_sessions WHERE id = ?`, [id]);
-    res.json({ session: rowToSession(rows[0]) });
+    res.json({ session: rowToSession(rows[0], capForRequest(req)) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'create session failed' });
   }
@@ -344,7 +347,7 @@ router.post('/agent/sessions/:id/branch', authMiddleware, async (req: AuthReques
     });
     if (!r) return res.status(404).json({ detail: 'branch source/message not found' });
     const rows = await query<any[]>(`SELECT ${SESSION_COLS} FROM chat_sessions WHERE id = ?`, [r.id]);
-    res.json({ session: rowToSession(rows[0]), copied: r.copied });
+    res.json({ session: rowToSession(rows[0], capForRequest(req)), copied: r.copied });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'branch session failed' });
   }
@@ -451,7 +454,7 @@ router.post('/agent/sessions/:id/team-members/:slug', authMiddleware, async (req
       await query('UPDATE chat_sessions SET agent_config = ? WHERE id = ?', [JSON.stringify(memberRunConfig(a)), id]);
       session = await getOwnSession(id, req.user!.userId);
     }
-    res.json({ session: rowToSession(session) });
+    res.json({ session: rowToSession(session, capForRequest(req)) });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'Open team member failed' }); }
 });
 
@@ -459,7 +462,7 @@ router.get('/agent/sessions/:id/detail', authMiddleware, async (req: AuthRequest
   try {
     const session = await getOwnSession(req.params.id, req.user!.userId);
     if (!session) return res.status(404).json({ detail: 'Session not found' });
-    res.json({ session: { ...rowToSession(session), delegate_running: isDelegateActive(session.id) } });
+    res.json({ session: { ...rowToSession(session, capForRequest(req)), delegate_running: isDelegateActive(session.id) } });
   } catch (e: any) { res.status(500).json({ detail: e?.message || 'load session failed' }); }
 });
 
@@ -520,7 +523,7 @@ router.patch('/agent/sessions/:id', authMiddleware, async (req: AuthRequest, res
       await query(`UPDATE chat_sessions SET ${sets.join(', ')} WHERE id = ?`, [...params, req.params.id]);
     }
     const rows = await query<any[]>(`SELECT ${SESSION_COLS} FROM chat_sessions WHERE id = ?`, [req.params.id]);
-    res.json({ session: rowToSession(rows[0]) });
+    res.json({ session: rowToSession(rows[0], capForRequest(req)) });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'update session failed' });
   }
@@ -645,7 +648,7 @@ router.get('/agent/sessions/:id/config', authMiddleware, async (req: AuthRequest
     const userId = req.user!.userId;
     const s = await getOwnSession(req.params.id, userId);
     if (!s) return res.status(404).json({ detail: 'Session not found' });
-    res.json({ agent_config: parseMaybeJson(s.agent_config) || {} });
+    res.json({ agent_config: await remoteSessionConfigView(parseMaybeJson(s.agent_config), capForRequest(req)) || {} });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'get config failed' });
   }
@@ -1246,8 +1249,14 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     const storedMarker = storedObj.remoteOrigin;
     // remoteContent(远端改过标题类的键,见上面 PATCH /agent/sessions/:id)同理:本机写抹不掉;远程写走白名单本就保留存值。
     const storedContentMarker = storedObj.remoteContent;
-    let cfg = remote ? applyRemoteConfigWrite(stored, merged)
+    const requestedMode = remote && body.approvalMode && await inheritsCustomApproval(storedObj) ? undefined : body.approvalMode;
+    let cfg = remote ? applyRemoteConfigWrite(stored, { ...merged, approvalMode: requestedMode })
       : { ...merged, ...(storedMarker != null ? { remoteOrigin: storedMarker } : {}), ...(storedContentMarker != null ? { remoteContent: storedContentMarker } : {}) };
+    if (!remote) {
+      delete cfg.remoteApprovalMode;
+      // A local approval edit takes precedence. Unrelated local PATCH/PUT writes retain the remote choice.
+      if (storedObj.remoteApprovalMode && cfg.approvalMode === storedObj.approvalMode) cfg.remoteApprovalMode = storedObj.remoteApprovalMode;
+    }
     // 远端改了配置里的 title / name(白名单里仅有的两个「远端给的串」键)→ 同一次写里盖 remoteContent(已有则保留原值)。
     if (remote && storedContentMarker == null && (['title', 'name'] as const).some((k) => cfg[k] !== storedObj[k])) {
       cfg = { ...cfg, remoteContent: remoteOriginMarker(remote) };
@@ -1272,7 +1281,7 @@ async function writeSessionConfig(req: AuthRequest, res: Response, body: Record<
     if (mergedErr) return void res.status(400).json({ detail: mergedErr });
     // 配置变化不是消息活动:点击会话后的懒加载/补全也可能写配置,绝不能因此刷新列表排序。
     await query(`UPDATE chat_sessions SET agent_config = ? WHERE id = ?`, [JSON.stringify(cfg), id]);
-    res.json({ agent_config: cfg });
+    res.json({ agent_config: await remoteSessionConfigView(cfg, remote ? remoteApprovalCap() : undefined) });
   });
 }
 

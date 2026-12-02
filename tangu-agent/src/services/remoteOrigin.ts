@@ -180,7 +180,7 @@ export function clampApprovalMode(mode: string | undefined, cap: CapMode): CapMo
  * 会话配置的远程**写**走白名单,见 REMOTE_WRITABLE_CONFIG_KEYS。
  */
 export const REMOTE_STRIPPED_CONFIG_KEYS = [
-  'verifyCommand', 'engineId', 'soloEngineId', 'extraRoots', 'amadeusExtraRoots', 'clientCapabilities', 'client_capabilities', 'devices', 'remoteOrigin', 'remoteContent',
+  'verifyCommand', 'engineId', 'soloEngineId', 'extraRoots', 'amadeusExtraRoots', 'clientCapabilities', 'client_capabilities', 'devices', 'remoteOrigin', 'remoteContent', 'remoteApprovalMode',
   'muse', 'activityAccess', 'automationOrigin', 'approvalDeferral', 'delegatedFrom', 'delegatedBy', 'subAgentGrants',
   'systemPrompt', 'soul', 'toolsMode', 'toolsList', 'toolsStrict',
 ] as const;
@@ -235,15 +235,8 @@ export const remoteArgsOverrideBody = {
 /**
  * 远程写会话配置(next = 合并 / 替换之后的整对象;契约 C7):只有白名单键取 next 的值,其余键一律保留存值
  * (远端既设不了、也删不掉 —— PATCH 的 null / PUT 的漏传都算「删」)。
- * 审批档(P0 第三轮 E1)**只许收紧**:存值是本机随后的 run 现读的档(gateToolCall 的 modeSessionId),远端把它放宽 = 远端替本机
- * 放宽审批面(与桌面 lastApprovalMode 对远程只读同一口径)。
- *   · 存值是 custom → 永不改写、永不删除(custom 的 deny / ask 规则是用户写死的约束,换成三档之一它们就不再生效);
- *   · 删键(PATCH null / PUT 漏传)→ 保留存值,永不删键;
- *   · 改成三档之一 → 只收 rank(next) ≤ rank(基线) 的(readonly < auto-edit < full-auto),再钳到上限;更宽的原样丢掉。
- *     基线 = 存值;既有会话没有存值 → 基线按 readonly(本机那一侧的缺省来自各端自己的记忆档,远端看不到,只收最严的);
- *   · 改成 custom → 不收。
- * 新建会话(opts.create:远程 POST /agent/sessions,没有本机存值可放宽)→ 照旧钳到上限。
- * ⚠️ 结果:远端建会话时没带审批档,日后设备页也只能把它设成 readonly;要更宽的档得在本机改。
+ * 已有会话用独立的远程审批档。本机继续使用 approvalMode；本机设置的 custom 规则对两个入口均有效。
+ * 新建会话的初始审批档照旧受上限约束。
  */
 export function applyRemoteConfigWrite(stored: unknown, next: Record<string, any>, cap: CapMode = remoteApprovalCap(), opts: { create?: boolean } = {}): Record<string, any> {
   const prev = stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, any>) : {};
@@ -251,17 +244,39 @@ export function applyRemoteConfigWrite(stored: unknown, next: Record<string, any
   const out: Record<string, any> = {};
   for (const k of Object.keys(prev)) if (!REMOTE_WRITABLE_CONFIG_KEYS.has(k)) out[k] = prev[k];
   for (const k of REMOTE_WRITABLE_CONFIG_KEYS) if (k !== 'approvalMode' && has(next, k)) out[k] = next[k];
+  if (prev.approvalMode !== undefined) out.approvalMode = prev.approvalMode;
   const want = next.approvalMode;
-  const three = (v: unknown): v is CapMode => v === 'readonly' || v === 'auto-edit' || v === 'full-auto';
-  let mode: unknown = prev.approvalMode;
-  if (opts.create) {
-    if (three(want)) mode = clampApprovalMode(want, cap);
-  } else if (prev.approvalMode !== 'custom' && three(want) && want !== prev.approvalMode) {
-    const baseline: CapMode = three(prev.approvalMode) ? prev.approvalMode : 'readonly';
-    if (RANK[want] <= RANK[baseline]) mode = clampApprovalMode(want, cap);
+  if (prev.approvalMode !== 'custom' && (want === 'readonly' || want === 'auto-edit' || want === 'full-auto')) {
+    const mode = clampApprovalMode(want, cap);
+    if (opts.create) out.approvalMode = mode;
+    else if (mode === prev.approvalMode) delete out.remoteApprovalMode;
+    else out.remoteApprovalMode = mode;
   }
-  if (mode !== undefined) out.approvalMode = mode;
   return out;
+}
+
+/** A target Agent can supply custom rules when the session has no explicit local policy. */
+export async function inheritsCustomApproval(cfg: Record<string, any>): Promise<boolean> {
+  if (cfg.approvalMode != null || typeof cfg.agentSlug !== 'string') return false;
+  const { getAgent } = await import('../agents/agentRegistry.js');
+  return (await getAgent(cfg.agentSlug))?.approvalMode === 'custom';
+}
+
+export async function remoteSessionConfigView(cfg: Record<string, any> | null, cap?: CapMode) {
+  if (cap && cfg && await inheritsCustomApproval(cfg)) return sessionConfigView({ ...cfg, approvalMode: 'custom' }, cap);
+  return sessionConfigView(cfg, cap);
+}
+
+/** Keep the remote preference out of local config round trips and apply the current device cap on remote reads. */
+export function sessionConfigView(cfg: Record<string, any> | null, cap?: CapMode) {
+  if (!cfg) return cfg;
+  const { remoteApprovalMode, ...view } = cfg;
+  if (cap && view.approvalMode !== 'custom') {
+    const mode = remoteApprovalMode ?? view.approvalMode;
+    if (mode !== undefined) view.approvalMode = mode === 'readonly' || mode === 'auto-edit' || mode === 'full-auto'
+      ? clampApprovalMode(mode, cap) : 'readonly';
+  }
+  return view;
 }
 
 // ── P0 第三轮 E5 / E6:远程污点 run 不许动的持久化管理面。────────────────────────────────────────

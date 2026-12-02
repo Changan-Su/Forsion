@@ -370,12 +370,28 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     let httpErr = false
     // 绑定之前那张空白页的加载事件不算(见上:中转设备页先挂空白页)
     const onStart = (): void => { if (readyRef.current) failed = false }
+    const connectionFailed = (): void => {
+      failed = true
+      okUrl.current = null
+      if (!useUnitRemote.getState().active) {
+        // 保活在暗处:只记失败,不回落(回落会把远程面重新激活)。用户回到这台时再回落,见下一个 effect。
+        deferredFallback.current = true
+        setFail('unreachable')
+        return
+      }
+      if (!fallBackToRelay(target)) setFail('unreachable')
+    }
     // 共享过来的 Unit:主框架回 503 唤醒中 / 403 / 404 / 其它错误码时宿主自己画状态,服务端回的 JSON 不露出来
     const onFrameNav = (e: Event): void => {
-      if (!target.shared || !readyRef.current) return
+      if (!readyRef.current) return
       const ev = e as Event & { isMainFrame?: boolean; httpResponseCode?: number; url?: string }
       if (!ev.isMainFrame || ev.url === 'about:blank') return
       const status = typeof ev.httpResponseCode === 'number' ? ev.httpResponseCode : -1
+      if (!target.shared) {
+        // Electron commits HTTP error pages and emits did-finish-load without did-fail-load.
+        if (target.unitId && status >= 500 && status < 600) connectionFailed()
+        return
+      }
       httpErr = status >= 400
       if (!httpErr) { wakeTries.current = 0; wakeSince.current = null; return }
       setFail('pending') // 先盖住:错误回包画出来之前就不让它露
@@ -398,15 +414,7 @@ export function UnitRemoteSurface(): React.ReactElement | null {
     const onFail = (e: Event): void => {
       const ev = e as Event & { errorCode?: number; isMainFrame?: boolean }
       if (!readyRef.current || ev.isMainFrame === false || ev.errorCode === -3) return
-      failed = true
-      okUrl.current = null
-      if (!useUnitRemote.getState().active) {
-        // 保活在暗处:只记失败,不回落(回落会把远程面重新激活)。用户回到这台时再回落,见下一个 effect。
-        deferredFallback.current = true
-        setFail('unreachable')
-        return
-      }
-      if (!fallBackToRelay(target)) setFail('unreachable')
+      connectionFailed()
     }
     const onFinish = (): void => {
       if (failed || httpErr || !readyRef.current) return

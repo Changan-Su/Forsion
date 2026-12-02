@@ -1211,8 +1211,8 @@ export function ChatView({ leaf, params }: ViewProps) {
           onGroupChange={params.childSurface || mvCfg.soloAgentSlug || mvCfg.soloEngineId ? undefined : activeId ? (patch) => s.setSessionGroup(patch, activeId) : (patch) => s.setNewChatCfg((c) => ({ ...c, ...patch }))}
           onAddAgent={mvCfg.soloAgentSlug ? () => setRaiseTeam(true) : undefined}
           // 成员会话不给「普通模式」:它连带写的 auto-edit 落在成员会话上,对审批无效。
-          onNormalWork={teamCfg ? undefined : () => {
-            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false, approvalMode: 'auto-edit' }
+          onNormalWork={teamCfg ? undefined : (keepApproval) => {
+            const patch: Partial<AgentConfig> = { planMode: false, groupChat: false, ...(keepApproval ? {} : { approvalMode: 'auto-edit' }) }
             if (mvCfg.teamSlug && !mvCfg.agentSlug) patch.agentSlug = mvCfg.groupAgents?.[0] || s.defaultAgentSlug
             if (activeId) s.setExecConfig(patch, activeId)
             else { s.setSessionMode('work'); s.setNewChatCfg((cfg) => ({ ...cfg, ...patch })) }

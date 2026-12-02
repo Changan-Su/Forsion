@@ -606,3 +606,11 @@
    [role='menu'] 抬到 (0,3,0),压过 base.css 的 .ctx-menu:has(.ctx-detail)(0,2,0),不靠加载先后。 */
 .ctx-menu.t2c-send-menu[role='menu'] { width: 280px; max-width: min(280px, calc(100vw - 16px)); }
 .t2c-send-menu .ctx-text > .ctx-detail { white-space: normal; }
+
+.composer-menu .approval-limit {
+  display: block;
+  margin-top: 2px;
+  font-size: var(--ui-font-caption);
+  white-space: normal;
+}
+.composer-menu .approval-item:disabled { color: var(--text-muted); cursor: default; }
