@@ -4,14 +4,14 @@
  *   POST /agent/runs:input.remote 落库;agent_config 剥 verifyCommand / engineId / extraRoots / 设备能力,审批档钳到上限;
  *                    本机请求原样(负对照)。
  *   POST /agent/sessions:远程建会话的初始配置同样钳 + 记远程标记;分支:远端发起的分支记标记,源会话的标记随 agent_config 照抄。
- *   PATCH / PUT /agent/sessions/:id/config:远程改审批档只许收紧(第三轮 E1)、设不了 / 删不掉受保护键(verifyCommand / devices …)。
+ *   PATCH / PUT /agent/sessions/:id/config:远程审批档独立于本机(第三轮 E1)、设不了 / 删不掉受保护键(verifyCommand / devices …)。
  *   POST /agent/runs/:id/steer:远端 steer 本机 run → 染色(之后按远程钳,闸那半见 remoteClampGate)。
  *   POST /agent/special/muse/todos/inject:注入 run 带污点、照抄的会话配置同样过钳。
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -110,10 +110,10 @@ describe('会话路由', () => {
     expect(l.body.session.agent_config).toEqual(HOSTILE);
   });
 
-  it('PATCH config:远程改档只许收紧(第三轮 E1)、verifyCommand / devices 设不上也删不掉(负对照:本机照改)', async () => {
+  it('PATCH config:远程改档受设备上限约束、verifyCommand / devices 设不上也删不掉(负对照:本机照改)', async () => {
     await addSession('C1', { approvalMode: 'readonly', verifyCommand: 'npm test' });
     expect((await send('PATCH', '/agent/sessions/C1/config', { approvalMode: 'full-auto', verifyCommand: 'echo pwned', devices: ['p'] }, REMOTE)).status).toBe(200);
-    expect(await cfgOf('C1')).toEqual({ approvalMode: 'readonly', verifyCommand: 'npm test' });
+    expect(await cfgOf('C1')).toEqual({ approvalMode: 'readonly', remoteApprovalMode: 'auto-edit', verifyCommand: 'npm test' });
     await send('PATCH', '/agent/sessions/C1/config', { verifyCommand: null }, REMOTE);
     expect((await cfgOf('C1')).verifyCommand).toBe('npm test');
     await send('PATCH', '/agent/sessions/C1/config', { approvalMode: 'full-auto', verifyCommand: 'make' });
@@ -126,10 +126,23 @@ describe('会话路由', () => {
     expect((await cfgOf('C1')).remoteOrigin).toBeUndefined();
   });
 
+  it('继承目标 Agent 的自定义审批规则时，远程选择和配置读取都使用自定义档', async () => {
+    const dir = join(home, 'agents', 'rules-test');
+    mkdirSync(join(dir, 'Library'), { recursive: true });
+    writeFileSync(join(dir, 'config.toml'), 'name = "Rules"\napproval_mode = "custom"\n');
+    writeFileSync(join(dir, 'SOUL.md'), 'Rules');
+    await addSession('inherited-rules', { agentSlug: 'rules-test' });
+    const url = '/agent/sessions/inherited-rules/config';
+    const patch = await send('PATCH', url, { approvalMode: 'auto-edit' }, REMOTE);
+    expect(patch.body.agent_config.approvalMode).toBe('custom');
+    expect((await send('GET', url, undefined, REMOTE)).body.agent_config.approvalMode).toBe('custom');
+    expect(await cfgOf('inherited-rules')).toEqual({ agentSlug: 'rules-test' });
+  });
+
   it('PUT config:远程整对象替换保留受保护键、同值不降档(老客户端回写整对象)', async () => {
     await addSession('C2', { approvalMode: 'full-auto', extraRoots: ['/data'], engineId: 'codex' });
     await send('PUT', '/agent/sessions/C2/config', { approvalMode: 'full-auto', thinkingLevel: 'high' }, REMOTE);
-    expect(await cfgOf('C2')).toEqual({ approvalMode: 'full-auto', thinkingLevel: 'high', extraRoots: ['/data'], engineId: 'codex' });
+    expect(await cfgOf('C2')).toEqual({ approvalMode: 'full-auto', remoteApprovalMode: 'auto-edit', thinkingLevel: 'high', extraRoots: ['/data'], engineId: 'codex' });
     await send('PUT', '/agent/sessions/C2/config', { approvalMode: 'custom' }, REMOTE);
     expect((await cfgOf('C2')).approvalMode).toBe('full-auto');
   });

@@ -10,6 +10,7 @@
 import { v4 as uuidv4 } from 'uuid';
 import { query } from '../core/db.js';
 import { createRun, getRun, updateRunStatus } from './runStore.js';
+import { deps } from '../seams/runtime.js';
 import type { RemoteInfo } from './remoteOrigin.js';
 import { subscribe, type AgentEvent } from './eventBus.js';
 import { storedApprovalMode } from './approvals.js';
@@ -151,11 +152,17 @@ export const activateMember: ActivateMember = async (a) => {
     sessionId = await ensureMemberSession(a);
     // 团队 run 可能已跑了几小时:按团队会话此刻的档下发,子聊天里显示的档 / 成员会话里直接追问用的档才与实际一致(审批闸另外现读)。
     // 只管显示与直接追问的快照,读失败就保留原值(审批闸另外现读、读失败按只读,安全兜底在那边)。
-    if (a.followSessionMode) a = { ...a, approvalMode: (await storedApprovalMode(a.teamSessionId).catch(() => undefined)) || a.approvalMode };
+    if (a.followSessionMode) a = { ...a, approvalMode: (await storedApprovalMode(a.teamSessionId, !!a.remote).catch(() => undefined)) || a.approvalMode };
     // Direct follow-ups in the child Chat View retain its team identity and execution scope.
     // model_id 一起写穿:会话级调档(teamMemberConfigs)让成员模型逐次可变,只在建会话时写一次的话,
     // 子聊天里直接追问会退回上一个模型(建会话那次的值)。
-    await query('UPDATE chat_sessions SET agent_config = ?, model_id = ? WHERE id = ?', [JSON.stringify(memberRunConfig(a)), a.member.model || a.modelId || null, sessionId]);
+    const memberConfig = memberRunConfig(a);
+    const previous = parseJson(await deps().state.getAgentConfig(sessionId)) || {};
+    if (a.remote) {
+      memberConfig.remoteApprovalMode = a.approvalMode;
+      memberConfig.approvalMode = previous.approvalMode;
+    } else if (previous.remoteApprovalMode) memberConfig.remoteApprovalMode = previous.remoteApprovalMode;
+    await query('UPDATE chat_sessions SET agent_config = ?, model_id = ? WHERE id = ?', [JSON.stringify(memberConfig), a.member.model || a.modelId || null, sessionId]);
     runId = uuidv4();
     await createRun({
       id: runId,

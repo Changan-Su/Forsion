@@ -26,7 +26,7 @@ import { isOutsideWorkspace, writableRoots, protectedLocalWrite, protectedRemote
 import { credentialPaths, credentialReadTarget, pathWithin, canonicalFuturePath, procTreeTouched, pluginSettingsTreeTouched } from '../sandbox/hostSandboxProtection.js';
 import { gitDiscovery, repoGitPrograms, type GitDiscovery } from './gitRepoPrograms.js';
 import { hostSandboxBackend } from '../sandbox/hostSandbox.js';
-import { clampApprovalMode, effectiveRemote, minCapMode, remoteApprovalCap, remoteApprovalPayload, remoteManagementDenied, type CapMode, type RemoteInfo } from './remoteOrigin.js';
+import { clampApprovalMode, effectiveRemote, inheritsCustomApproval, minCapMode, remoteApprovalCap, remoteApprovalPayload, remoteManagementDenied, type CapMode, type RemoteInfo } from './remoteOrigin.js';
 import { WRITE_TOOLS, writeTargetsOf } from '../tools/writeTargets.js';
 import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
@@ -940,9 +940,12 @@ export function setRunApprovalCap(runId: string, cap: CapMode): void { runApprov
 export function clearRunApprovalCap(runId: string): void { runApprovalCaps.delete(runId); }
 export function runApprovalCap(runId: string): CapMode | undefined { return runApprovalCaps.get(runId); }
 
-export async function storedApprovalMode(sessionId: string): Promise<ApprovalMode | undefined> {
+export async function storedApprovalMode(sessionId: string, remote = false): Promise<ApprovalMode | undefined> {
   const raw = await deps().state.getAgentConfig(sessionId);
-  const mode = (typeof raw === 'string' ? JSON.parse(raw) : raw)?.approvalMode;
+  const config = typeof raw === 'string' ? JSON.parse(raw) : raw;
+  if (remote && config && await inheritsCustomApproval(config)) return 'custom';
+  const mode = remote && config?.approvalMode !== 'custom'
+    ? config?.remoteApprovalMode ?? config?.approvalMode : config?.approvalMode;
   return normalizeApprovalMode(mode, `session ${sessionId}`);
 }
 
@@ -1276,7 +1279,7 @@ export async function gateToolCall(
   let mode = normalizeApprovalMode(ctx.approvalMode, 'run snapshot');
   let readFailed = false;
   if (ctx.modeSessionId) {
-    try { mode = (await storedApprovalMode(ctx.modeSessionId)) || mode; } catch { readFailed = true; }
+    try { mode = (await storedApprovalMode(ctx.modeSessionId, !!ctx.remote)) || mode; } catch { readFailed = true; }
   }
   // C3:远程污点 run 的**有效**档 = min(档, 上限) —— 钳在现读会话存档之后(本机建成完全通行的会话被手机继续,照样钳);
   // 没设档(undefined 在下面等于免审批)按上限。custom 在下面按规则层钳。
