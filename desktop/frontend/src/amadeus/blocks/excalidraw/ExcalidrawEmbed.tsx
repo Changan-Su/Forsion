@@ -2,7 +2,7 @@ import { fileReferenceKey } from '../../store/fileIdentity'
 /** `![[画板.excalidraw]]` → 可编辑的 Excalidraw 画布(照 DatabaseEmbed 的 `![[x.db]]` 先例)。
  *  文件是 Obsidian Excalidraw 插件(zsviczian)同款的 `.excalidraw.md`,同一个库两边可互开
  *  —— 格式细节见 shared/amadeus/excalidraw/format。 */
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { lazyRetry } from '../../../lazyRetry'
 import { useDrawStore, registerDrawingApplier } from '../../store/drawingStore'
 import { useVisualTheme as useTheme } from '../../../stores/themeStore'
@@ -82,6 +82,7 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
  *  initialData 之后再变它也不看。种子必须取 seedFor(最新落盘态,含防抖窗内的 pending)——
  *  取初次载入的旧 scene 就是「白板关掉重开回到旧内容」,旧种子再画一笔还会盖掉磁盘新内容。 */
 function Board({ target, settings, context, generation, readOnly = false, preview = false }: { target: string; settings: BoardSettings; context: string; generation: number; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+  const owner = useRef({})
   const [seed] = useState(() => useDrawStore.getState().seedFor(target) ?? {})
   const root = usePageStore((s) => s.vaultRoot)
   const path = useDrawStore((s) => s.entries[target]?.path ?? '')
@@ -109,7 +110,10 @@ function Board({ target, settings, context, generation, readOnly = false, previe
           viewMode={readOnly}
           preview={preview}
           onSettings={(patch) => { if (!readOnly && useDrawStore.getState().gen === generation) void useDrawStore.getState().setSettings(target, patch) }}
-          onSceneChange={(sceneJson) => { if (!readOnly && useDrawStore.getState().gen === generation) useDrawStore.getState().save(target, sceneJson) }}
+          onSceneChange={(readScene, penDown) => {
+            const store = useDrawStore.getState()
+            if (!readOnly && store.gen === generation) store.save(target, penDown ? readScene : readScene(), owner.current)
+          }}
           registerApplier={(fn) => useDrawStore.getState().gen === generation ? registerDrawingApplier(target, fn) : () => {}}
         />
       </Suspense>

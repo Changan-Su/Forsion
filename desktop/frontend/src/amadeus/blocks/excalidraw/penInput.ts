@@ -24,6 +24,7 @@ type Sample = { x: number; y: number; pressure: number }
 type BoardState = {
   penMode: boolean
   penDetected: boolean
+  activeTool: { type: string }
   currentStrokeOptions?: { constantPressure?: boolean } | null
 }
 type Contact = Pick<PointerEvent, 'pointerType' | 'isPrimary'> & { editorId: string }
@@ -78,14 +79,17 @@ export function wrap<U extends (e: PointerEvent) => void>(
   if (e.pointerType !== 'pen') return [move, up]
   const pid = (penId = e.pointerId)
   const strict = penRules(st)
-  const buf: Sample[] = (ds.fsSamples = [])
+  const buf: Sample[] | undefined = st.activeTool.type === 'freedraw' ? [] : undefined
+  ds.fsSamples = buf
   let lastPen: PointerEvent | null = null
   const m = ((ev: PointerEvent) => {
     if (ev.pointerId === pid) {
       lastPen = ev
-      const all = ev.getCoalescedEvents?.()
-      // 进缓冲时就换算:同一帧里视口要是动了(滚轮平移),攒到下一帧再算会把前面的点算偏
-      for (const s of all?.length ? all : [ev]) buf.push({ ...toScene(s), pressure: s.pressure })
+      if (buf) {
+        const all = ev.getCoalescedEvents?.()
+        // 进缓冲时就换算:同一帧里视口要是动了(滚轮平移),攒到下一帧再算会把前面的点算偏
+        for (const s of all?.length ? all : [ev]) buf.push({ ...toScene(s), pressure: s.pressure })
+      }
     } else if (strict) return
     move(ev)
   }) as Throttled
@@ -108,25 +112,36 @@ export function freedraw(
   el: Freedraw,
   ds: DownState,
   st: BoardState,
-): { points: [number, number][]; pressures: readonly number[] } | null | undefined {
-  const buf = ds.fsSamples
-  if (!buf) return undefined
-  // 缓冲空 = 这一帧只有别的指针在动(非笔模式才会走到这),不画
-  if (!buf.length) return null
-  const samples = buf.splice(0)
-  const points = el.points.map((p) => [p[0], p[1]] as [number, number])
-  const pressures = [...el.pressures]
+): Pick<Freedraw, 'points' | 'pressures' | 'simulatePressure'> | null | undefined {
+  const samples = ds.fsSamples
+  if (!samples) return undefined
+  if (!samples.length) return null
   const constant = !!st.currentStrokeOptions?.constantPressure
+  // A real pen may start at 0.5, the value also sent by pressureless devices.
+  // Keep the speed fallback until this stroke supplies a hardware pressure reading.
+  const promote = el.simulatePressure && samples.some(s => s.pressure > 0 && s.pressure !== 0.5)
+  const simulatePressure = el.simulatePressure && !promote
+  const points = [...el.points]
+  const pressures = promote ? Array<number>(points.length).fill(0.5) : [...el.pressures]
+  let changed = promote
   for (const s of samples) {
     const dx = s.x - el.x
     const dy = s.y - el.y
     const last = points[points.length - 1]
-    if (last && last[0] === dx && last[1] === dy) continue
+    const pressure = constant ? 1 : s.pressure
+    if (last && last[0] === dx && last[1] === dy) {
+      if (!simulatePressure && pressures[pressures.length - 1] !== pressure) {
+        pressures[pressures.length - 1] = pressure
+        changed = true
+      }
+      continue
+    }
     points.push([dx, dy])
-    pressures.push(constant ? 1 : s.pressure)
+    if (!simulatePressure) pressures.push(pressure)
+    changed = true
   }
-  if (points.length === el.points.length) return null
-  return { points, pressures: el.simulatePressure ? el.pressures : pressures }
+  samples.length = 0
+  return changed ? { points, pressures, simulatePressure } : null
 }
 
 /** 主指针在同一输入类型中唯一。ID 换了就可以清掉旧主指针，同时保留真正的双指接触。 */
@@ -158,8 +173,24 @@ function endTouches(gesture: Gesture, remove: (id: number) => void): void {
 }
 
 /** undefined 让引擎计算真实抬笔的末点。取消或补收时，已有笔画无需追加点，单点需要补出极短的点状笔迹。 */
-function finishStroke(el: Freedraw, e: PointerEvent, pointerId: number) {
-  if (e.type === 'pointerup' && e.pointerId === pointerId) return undefined
+function finishStroke(el: Freedraw, e: PointerEvent, pointerId: number, toScene?: ToScene) {
+  if (e.type === 'pointerup' && e.pointerId === pointerId) {
+    if (e.pointerType === 'pen' && el.points.length > 1 && toScene) {
+      const end = toScene(e)
+      const last = el.points[el.points.length - 1]
+      // A stationary lift reports zero pressure. Duplicating that vertex puts
+      // an artificial pinch at the end of a short hook.
+      if (end.x - el.x === last[0] && end.y - el.y === last[1]) {
+        // The fork expands exactly two points with a 2D interpolation that drops
+        // the second pressure. Give a one-move flick a third, measured sample.
+        if (el.points.length === 2 && !el.simulatePressure) {
+          return { points: [...el.points, last], pressures: [...el.pressures, el.pressures[1]] }
+        }
+        return null
+      }
+    }
+    return undefined
+  }
   if (el.points.length !== 1) return null
   const [x, y] = el.points[0]
   return {

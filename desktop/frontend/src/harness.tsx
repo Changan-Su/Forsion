@@ -21,6 +21,8 @@ import { AmadeusPluginFileView } from './views/AmadeusPluginFileView'
 import { DashboardCanvasView } from './views/DashboardCanvasView'
 import { DashboardGridView } from './views/DashboardGridView'
 import { AmadeusDbView } from './views/AmadeusDbView'
+import { ExcalidrawEmbed } from './amadeus/blocks/excalidraw/ExcalidrawEmbed'
+import { blankDrawing, BLANK_SCENE_JSON } from '@amadeus-shared/excalidraw/format'
 import { DatabaseEmbed } from './amadeus/blocks/database/DatabaseEmbed'
 import { useDbStore } from '@amadeus/store/dbStore'
 import type { DbFile } from '@amadeus-shared/db/schema'
@@ -517,6 +519,7 @@ function BoardHarness() {
   const [theme, setTheme] = useState<'light' | 'dark'>('light')
   // 真 App 里写设置是异步的(drawingStore 先 flush、预读盘面再写):lag > 0 模拟那段「props 还是旧值」的窗口
   const viewport = useRef({ x: 0, y: 0, z: 1 })
+  const remoteApplier = useRef<((remote: import('@amadeus-shared/excalidraw/reconcile').SceneLike) => void) | null>(null)
   const lag = useRef(0)
   const patches = useRef<Partial<BoardSettings>[]>([])
   const cur = useRef(settings)
@@ -530,6 +533,7 @@ function BoardHarness() {
       patches: patches.current,
       get: () => cur.current,
       getViewport: () => viewport.current,
+      applyRemote: (scene: import('@amadeus-shared/excalidraw/reconcile').SceneLike) => remoteApplier.current?.(scene),
     }
   }, [])
   return (
@@ -547,8 +551,9 @@ function BoardHarness() {
             else apply()
           }}
           onViewportChange={(next) => { viewport.current = next }}
-          onSceneChange={(json: string) => {
-            ;(window as unknown as { __scene: unknown }).__scene = JSON.parse(json)
+          registerApplier={(fn) => { remoteApplier.current = fn; return () => { remoteApplier.current = null } }}
+          onSceneChange={(readScene) => {
+            ;(window as unknown as { __scene: unknown }).__scene = JSON.parse(readScene())
           }}
         />
       </div>
@@ -1928,6 +1933,17 @@ if (new URLSearchParams(location.search).has('dock')) {
   // 仪器要按 scope 取「卡片自己那份 store」,验作用域隔离(生产代码不需要这个口子)。
   ;(window as unknown as { __pageStoreFor?: typeof pageStoreFor }).__pageStoreFor = pageStoreFor
   createRoot(document.getElementById('root')!).render(<DashHarness />)
+} else if (new URLSearchParams(location.search).has('board-writing')) {
+  const path = 'Tablet.excalidraw.md'
+  usePageStore.setState({ vaultRoot: '/harness', status: 'ready' })
+  window.amadeus!.readDrawing = async () => ({ status: 'ok', path, source: sessionStorage.getItem(path) ?? blankDrawing(BLANK_SCENE_JSON) })
+  window.amadeus!.writeDrawing = async (_, source) => { sessionStorage.setItem(path, source) }
+  const root = createRoot(document.getElementById('root')!)
+  const mount = () => root.render(<LocaleProvider><div className="am-app amx-pane amx-drawview" style={{ position: 'fixed', inset: 0 }}>
+    <ExcalidrawEmbed target={path} pagePath={path} />
+  </div></LocaleProvider>)
+  Object.assign(window, { closeBoard: () => root.render(null) })
+  mount()
 } else if (new URLSearchParams(location.search).has('board')) {
   // 真 LocaleProvider:没有它 useI18n 恒回中文,英文界面的排版量不到(check:boardlive L31)
   createRoot(document.getElementById('root')!).render(<LocaleProvider><BoardHarness /></LocaleProvider>)

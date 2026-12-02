@@ -6,18 +6,21 @@
  *
  *  与插件的差别(都是有意的):
  *  - 不做 `customPens`(把预设存进 appState 再让用户改参数)—— 那需要一整个 PenSettingsModal(909 行)。
- *    这里是**固定 7 支笔**,改参数请直接用引擎自己的属性面板(线宽/颜色/填充都还在)。
+ *    这里是**七支插件兼容预设与一支本地手写预设**,改参数请直接用引擎自己的属性面板(线宽/颜色/填充都还在)。
  *  - `freedrawOnly` 保留:它决定离开自由画笔时要不要把颜色/填充还回去(见 ExcalidrawCanvas 的还原 effect)。
  */
 import { registerMessages, translate } from '../../../i18n'
 import type { ObsidianPenStyle } from '@excalidraw/excalidraw/obsidianTypes'
 
-export type PenType = ObsidianPenStyle['type']
+export type PenType = ObsidianPenStyle['type'] | 'handwriting'
 export type PenStyle = ObsidianPenStyle
 
-export const PEN_ORDER: PenType[] = ['default', 'finetip', 'fountain', 'marker', 'highlighter', 'thick-thin', 'thin-thick-thin']
+export const PEN_ORDER: ObsidianPenStyle['type'][] = ['default', 'finetip', 'fountain', 'marker', 'highlighter', 'thick-thin', 'thin-thick-thin']
+
+export const BOARD_PEN_ORDER: PenType[] = ['handwriting', ...PEN_ORDER]
 
 registerMessages({
+  'excalipen.handwriting': { zh: '手写', en: 'Handwriting' },
   'excalipen.default': { zh: '默认', en: 'Default' },
   'excalipen.finetip': { zh: '细尖笔', en: 'Fine tip' },
   'excalipen.fountain': { zh: '钢笔', en: 'Fountain pen' },
@@ -34,6 +37,7 @@ registerMessages({
  *  只是静默显示旧语言)。写成 getter,`PEN_LABELS[type]` 每次读取都现查字典,
  *  消费方(PenRow 的 title/aria-label)一行不用改。 */
 export const PEN_LABELS: Record<PenType, string> = {
+  get handwriting() { return translate('excalipen.handwriting') },
   get default() { return translate('excalipen.default') },
   get finetip() { return translate('excalipen.finetip') },
   get fountain() { return translate('excalipen.fountain') },
@@ -44,6 +48,24 @@ export const PEN_LABELS: Record<PenType, string> = {
 }
 
 export const PENS: Record<PenType, PenStyle> = {
+  // Uses the standard variable-pressure stroke format so other Excalidraw readers
+  // can render small handwriting. Keep the user's ink color on selection.
+  handwriting: {
+    type: 'default',
+    freedrawOnly: true,
+    backgroundColor: 'transparent',
+    fillStyle: 'hachure',
+    strokeWidth: 0.5,
+    roughness: 0,
+    penOptions: {
+      highlighter: false, constantPressure: false, hasOutline: false, outlineWidth: 1,
+      options: {
+        thinning: 0.35, smoothing: 0.15, streamline: 0.08, easing: 'linear',
+        start: { cap: true, taper: 0, easing: 'linear' },
+        end: { cap: true, taper: 0, easing: 'linear' },
+      },
+    },
+  },
   default: {
     type: 'default',
     freedrawOnly: false,

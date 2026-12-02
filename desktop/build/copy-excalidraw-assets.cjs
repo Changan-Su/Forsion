@@ -57,7 +57,7 @@ const FONTS = path.join(pkgDir, 'dist', 'prod', 'fonts')
 /** 手写笔补丁的逻辑在 frontend/src/amadeus/blocks/excalidraw/penInput.ts。
  *  钩子按 fork 0.18.122 的压缩原文匹配，每处必须恰好命中一次。升级 fork 时对照上游实现。
  *  修改后增加 PEN_PATCH，确保 postinstall 重建已有副本。 */
-const PEN_PATCH = 3
+const PEN_PATCH = 4
 const PEN_HOOK = 'globalThis.__forsionPenInput'
 const REMOVE_POINTER = 'let o=ve.pointers.size>=2;ve.pointers.delete(t.pointerId),o&&ve.pointers.size<2&&this.state.scrollConstraints&&this.viewport.releaseOverscroll()'
 const FREEDRAW_END = 'let u=He(o,this.state),m=a.points,w=u.x-a.x,b=u.y-a.y;w===m[0][0]&&b===m[0][1]&&(b+=1e-4,w+=1e-4);let D=a.simulatePressure?[]:[...a.pressures,o.pressure];this.scene.mutateElement(a,{points:[...m,k(w,b)],pressures:D})'
@@ -71,6 +71,12 @@ const PEN_PATCHES = [
   [
     'let c=this.onPointerMoveFromPointerDownHandler(l),C=this.onPointerUpFromPointerDownHandler(l),',
     `let[c,C]=(${PEN_HOOK}?.wrap??((a,b)=>[a,b]))(this.onPointerMoveFromPointerDownHandler(l),this.onPointerUpFromPointerDownHandler(l,t.pointerId),l,t,this.state,A=>He(A,this.state)),`,
+  ],
+  // Reduce trailing at tight corners on new plain stylus strokes. Named brushes use
+  // their own stroke options, saved strokes retain their original streamline.
+  [
+    'streamline:t.pointerType!=="mouse"?d3:vc',
+    'streamline:t.pointerType==="pen"&&!g?0.08:t.pointerType!=="mouse"?d3:vc',
   ],
   // 钩子 3:自由画笔每帧追加点。`t` = pointerDownState
   [
@@ -123,7 +129,7 @@ const PEN_PATCHES = [
   ],
   [
     `a?.type==="freedraw"){${FREEDRAW_END},this.actionManager.executeAction(sa);return}`,
-    `a?.type==="freedraw"){let finish=${PEN_HOOK}?.finishStroke?.(a,o,originPointerId);if(finish===void 0){${FREEDRAW_END}}else if(finish)this.scene.mutateElement(a,finish);this.actionManager.executeAction(sa);return}`,
+    `a?.type==="freedraw"){let finish=${PEN_HOOK}?.finishStroke?.(a,o,originPointerId,e=>He(e,this.state));if(finish===void 0){${FREEDRAW_END}}else if(finish)this.scene.mutateElement(a,finish);this.actionManager.executeAction(sa);return}`,
   ],
 ]
 /** 文案补丁(走查续七 7.6):引擎不导出 i18n,语言包是模块私有的。插两个钩子,逻辑在
