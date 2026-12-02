@@ -136,6 +136,7 @@ export function nativeConnectorSession(key: string) {
     },
   };
 }
+export type NativeConnectorSession = ReturnType<typeof nativeConnectorSession>;
 
 class NeedsLoginError extends Error {
   constructor() { super('Sign-in required'); }

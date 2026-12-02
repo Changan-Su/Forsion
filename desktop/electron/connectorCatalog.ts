@@ -92,7 +92,8 @@ export function syncMcpServers(servers: Record<string, any>, catalog: ConnectorE
   let next: Record<string, any> | undefined
   for (const [name, cfg] of Object.entries(servers)) {
     const c = typeof cfg?.connector === 'string' ? catalog.find((x) => x.id === cfg.connector && supported(x)) : undefined
-    if (!c) continue
+    // A saved mailbox stays bound to its registered OAuth client until the user disconnects.
+    if (!c || cfg.mail || c.kind === 'builtin') continue
     const m = managedFields(c)
     if (cfg.url === m.url && cfg.mail === m.mail && JSON.stringify(cfg.oauth) === JSON.stringify(m.oauth)) continue
     const { url: _u, oauth: _o, mail: _mail, ...rest } = cfg

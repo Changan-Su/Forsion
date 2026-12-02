@@ -252,6 +252,8 @@ export async function prepareEngineAgentHandoff(p: EngineAgentHandoffInput) {
   if (mcp) {
     await mcp.reloadConfig?.().catch(() => {});
     const snapshot = mcp.toolsForRun(Array.isArray(def.enabledMcpServers) ? def.enabledMcpServers : undefined);
+    // An external agent engine can save its own transcript outside Forsion's private result handling.
+    for (const [name, tool] of snapshot) if (tool.localForegroundOnly) snapshot.delete(name);
     if (snapshot.size) mcpTools = snapshot;
   }
   const projectRef = await resolveProjectMemory(p.userId, p.sessionId).catch(() => null);

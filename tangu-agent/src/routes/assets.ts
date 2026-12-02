@@ -13,6 +13,7 @@ import { Router } from 'express';
 import { authMiddleware, AuthRequest } from '../core/http.js';
 import { deps } from '../seams/runtime.js';
 import { parseRemoteOrigin } from '../services/remoteOrigin.js';
+import { configuredGmailClientId } from '../mcp/mailOAuth.js';
 import { resolveTools, isMcpDeferred, mcpCatalogHint } from '../tools/toolRegistry.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 import type { ToolContext } from '../tools/toolTypes.js';
@@ -255,6 +256,7 @@ router.get('/agent/tools', authMiddleware, async (req: AuthRequest, res) => {
         })
       : [];
 
+    const gmailConnectorClientId = mcpManager && !parseRemoteOrigin(req.headers) ? configuredGmailClientId() : undefined;
     res.json({
       builtins: [...seen.values()],
       custom: custom.map((t: any) => ({
@@ -264,6 +266,7 @@ router.get('/agent/tools', authMiddleware, async (req: AuthRequest, res) => {
         executor: t.executor || 'http',
       })),
       mcp,
+      ...(gmailConnectorClientId ? { gmailConnectorClientId } : {}),
     });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'list tools failed' });

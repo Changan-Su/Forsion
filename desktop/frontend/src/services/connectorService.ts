@@ -16,8 +16,9 @@ export function isSupportedConnector(c: ConnectorEntry): boolean {
 }
 
 /** 引擎里带连接器标记的那些行(按目录 id)。 */
-export async function connectorRows(): Promise<Map<string, McpRow>> {
-  const rows = (await listTools(homeTarget())).mcp ?? []
+export async function connectorRows(onGmailClientId?: (clientId: string | undefined) => void): Promise<Map<string, McpRow>> {
+  const { mcp: rows = [], gmailConnectorClientId } = await listTools(homeTarget())
+  onGmailClientId?.(gmailConnectorClientId)
   return new Map(rows.filter((r) => r.connector && !r.origin).map((r) => [r.connector!, r]))
 }
 

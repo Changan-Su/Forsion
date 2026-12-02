@@ -1,7 +1,7 @@
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { CallToolRequestSchema, ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import { nativeConnectorSession } from './oauth.js';
+import type { NativeConnectorSession } from './oauth.js';
 import { MailSignInRequired, refreshMail, type MailConnection } from './mailOAuth.js';
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
@@ -92,8 +92,7 @@ async function readJson<T>(response: Response): Promise<T> {
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as T;
 }
 
-function mailReader(connection: MailConnection, signal: AbortSignal) {
-  const session = nativeConnectorSession(connection.key);
+function mailReader(connection: MailConnection, session: NativeConnectorSession, signal: AbortSignal) {
   return async <T>(endpoint: URL): Promise<T> => {
     const get = (token: string) => fetch(endpoint, {
       headers: {
@@ -107,7 +106,7 @@ function mailReader(connection: MailConnection, signal: AbortSignal) {
     let response = await get(token);
     if (response.status === 401) {
       await response.body?.cancel();
-      await refreshMail(connection, token);
+      await refreshMail(connection, session, token);
       const next = session.load()?.access_token;
       if (!next || next === token) throw new MailSignInRequired();
       response = await get(next);
@@ -123,13 +122,13 @@ function mailReader(connection: MailConnection, signal: AbortSignal) {
   };
 }
 
-async function searchMail(connection: MailConnection, args: Record<string, unknown>, signal: AbortSignal) {
+async function searchMail(connection: MailConnection, session: NativeConnectorSession, args: Record<string, unknown>, signal: AbortSignal) {
   const query = args.query ?? '';
   const limit = args.limit ?? 5;
   if (typeof query !== 'string' || query.length > 512 || typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > MAX_RESULTS) {
     throw new Error('Enter a valid mail search and a result limit between 1 and 10.');
   }
-  const get = mailReader(connection, signal);
+  const get = mailReader(connection, session, signal);
   if (connection.provider === 'gmail') {
     const list = new URL(GMAIL);
     list.searchParams.set('maxResults', String(limit));
@@ -157,8 +156,8 @@ function messageUrl(base: string, id: unknown): URL {
   return new URL(`${base}/${encodeURIComponent(id)}`);
 }
 
-async function readMail(connection: MailConnection, args: Record<string, unknown>, signal: AbortSignal) {
-  const get = mailReader(connection, signal);
+async function readMail(connection: MailConnection, session: NativeConnectorSession, args: Record<string, unknown>, signal: AbortSignal) {
+  const get = mailReader(connection, session, signal);
   if (connection.provider === 'gmail') {
     const url = messageUrl(GMAIL, args.id);
     url.searchParams.set('format', 'full');
@@ -182,7 +181,7 @@ async function readMail(connection: MailConnection, args: Record<string, unknown
 }
 
 /** Use the existing tool bridge, result fencing and cancellation without opening a local port. */
-export async function createMailTransport(connection: MailConnection, onSignInRequired: () => void): Promise<InMemoryTransport> {
+export async function createMailTransport(connection: MailConnection, session: NativeConnectorSession, onSignInRequired: () => void): Promise<InMemoryTransport> {
   const [client, serverTransport] = InMemoryTransport.createLinkedPair();
   const server = new Server({ name: connection.provider, version: '1.0.0' }, { capabilities: { tools: {} } });
   server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }));
@@ -190,7 +189,8 @@ export async function createMailTransport(connection: MailConnection, onSignInRe
     try {
       const args = params.arguments ?? {};
       if (params.name !== 'search_mail' && params.name !== 'read_mail') throw new Error('Unknown mail tool.');
-      const result = await (params.name === 'search_mail' ? searchMail : readMail)(connection, args, signal);
+      const result = await (params.name === 'search_mail' ? searchMail : readMail)(connection, session, args, signal);
+      if (!session.active()) throw new MailSignInRequired();
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (error) {
       if (error instanceof MailSignInRequired) onSignInRequired();

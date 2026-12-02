@@ -37,7 +37,7 @@ describe('sanitizeCatalog', () => {
 })
 
 describe('连接 / 对账', () => {
-  it('only prepares known native mailbox connectors and preserves user settings when the client changes', () => {
+  it('keeps a saved mailbox tied to its original client until the user disconnects', () => {
     const outlook = entry({
       id: 'outlook', provider: 'outlook', kind: 'builtin',
       oauth: { clientId: '01234567-89ab-4def-a123-456789abcdef', scopes: ['Mail.Read'] },
@@ -46,7 +46,9 @@ describe('连接 / 对账', () => {
     expect(r.servers.outlook).toEqual({ connector: 'outlook', mail: 'outlook', oauth: { clientId: outlook.oauth?.clientId } })
     r.servers.outlook.enabled = false
     const next = { ...outlook, oauth: { clientId: 'f1234567-89ab-4def-a123-456789abcdef' } }
-    expect(syncMcpServers(r.servers, [next])?.outlook).toMatchObject({ enabled: false, oauth: next.oauth })
+    expect(syncMcpServers(r.servers, [next])).toBeUndefined()
+    expect(r.servers.outlook).toMatchObject({ enabled: false, oauth: { clientId: outlook.oauth?.clientId } })
+    expect(addConnector({}, next).servers.outlook.oauth).toEqual(next.oauth)
     expect(() => addConnector({}, { ...outlook, id: 'unknown' })).toThrow(/newer version/)
   })
 

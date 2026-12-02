@@ -30,7 +30,7 @@ import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/typ
 import { loadRawMcpServers, enabledServers, inferTransport, isReservedServerName, RESERVED_SERVER_ERROR, type McpServerConfig } from './config.js';
 import { bridgeTool, contentToResult, fenceMcpText, sanitizePart, type LoadedMcpTool, type McpImage } from './toolBridge.js';
 import { toolSubprocessEnv } from '../sandbox/credentialEnv.js';
-import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, type AuthHint } from './oauth.js';
+import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, nativeConnectorSession, type AuthHint, type NativeConnectorSession } from './oauth.js';
 import { isUserKeyUrl, fillUserKey, redactKey, connectorToolAlwaysAsk, setMcpApprovalLookup } from './connectors.js';
 import { loginMail, mailConnection } from './mailOAuth.js';
 import { createMailTransport } from './mailTools.js';
@@ -98,6 +98,7 @@ interface ServerEntry {
   authHint?: AuthHint;
   loginUrl?: string; // 登录进行中:授权页地址(再点一次登录 = 重新打开它)
   loginAbort?: AbortController;
+  mailSession?: NativeConnectorSession;
   userKey?: string; // 本次连接填进地址的 Key:只用来连接和脱敏,不出这个对象
   /** 桥接名 → 它在本进程里指过的远端工具名(只增):alwaysAsk 按这份判,工具列表变了旧快照照样拦得住。 */
   boundRemote: Map<string, Set<string>>;
@@ -215,6 +216,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   let configSnapshot = '';
   let reloading: Promise<void> | null = null;
   const snapshotEntries = new WeakMap<LoadedMcpTool, ServerEntry>();
+  const mailboxSnapshots = new WeakMap<LoadedMcpTool, NativeConnectorSession>();
   /** 消毒后的 server 名 → 先到的 server(start 与插件 addServers 共用;插件 server 移出后不让位,同名再加回来照认)。 */
   const bySanitized = new Map<string, string>();
   /**
@@ -415,7 +417,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   async function doConnect(entry: ServerEntry): Promise<void> {
     if (disposed) return;
     const mailbox = mailConnection(entry.cfg);
-    if (mailbox && !hasTokens(mailbox.key)) { markNeedsLogin(entry); return; }
+    const mailSession = mailbox && nativeConnectorSession(mailbox.key);
+    if (mailSession && !mailSession.load()) { markNeedsLogin(entry); return; }
     clearRetry(entry);
     const stale = entry.client;
     entry.client = null;
@@ -433,7 +436,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       if (isHostSandboxRestricted()) throw new Error('MCP servers are unavailable while the local sandbox is enabled');
       let transport: ReturnType<typeof buildTransport> | Awaited<ReturnType<typeof createMailTransport>>;
       try {
-        transport = mailbox ? await createMailTransport(mailbox, () => {
+        transport = mailbox && mailSession ? await createMailTransport(mailbox, mailSession, () => {
           if (entry.client === client) markNeedsLogin(entry);
         }) : buildTransport(entry);
       } catch (e) {
@@ -451,6 +454,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       await Promise.race([c.connect(transport), timeout]);
       if (disposed) throw new Error('disposed');
       entry.client = c;
+      entry.mailSession = mailSession;
       entry.connectedAt = Date.now();
       // 工具列表变更通知:后台刷新(只影响之后开始的 run——toolsForRun 每 run 取快照)
       c.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
@@ -595,6 +599,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
           if (!opts?.includeOff && s.cfg.tools?.[t.remoteName] === 'off') continue; // 用户在连接器设置里关掉的:Agent 看不到
           // 配置 deferLoading:false → 本 run 快照里的这一份标成常驻(副本也要登记归属,callTool 按对象认 server)
           const v: LoadedMcpTool = s.cfg.deferLoading === false ? { ...t, deferLoading: false } : t;
+          if (s.mailSession) mailboxSnapshots.set(v, s.mailSession);
           snapshotEntries.set(v, s); out.set(t.name, v);
         }
       }
@@ -610,8 +615,11 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       if (signal?.aborted) return ABORTED;
       // run 开始后才被关掉的工具:快照里还有,调用这一刻照样拒(关 = 立刻生效,不等下一轮);等完重连再查一次
       const turnedOff = () => entry.cfg.tools?.[bridged.remoteName] === 'off';
+      const mailboxChanged = () => entry.cfg.mail && !mailboxSnapshots.get(bridged)?.active();
+      const changedResult = { text: 'Error: The mailbox authorization changed. Start a new conversation turn to approve the request for the current mailbox.', isError: true };
       const offResult = { text: `Error: the user turned off the MCP tool "${bridged.remoteName}" in settings`, isError: true };
       if (turnedOff()) return offResult;
+      if (mailboxChanged()) return changedResult;
       if (entry.needsLogin) return needsLoginResult(entry.name, isUserKeyUrl(entry.cfg.url));
       // 懒重连:server 断线 / 初次没连上时,调用前按冷却(15s)尝试重连一次(后台重试正在连就搭它的车)——
       // 避免「server 挂了不重连、工具一直 hang 到 timeout」。冷却防对死 server 每调必连。
@@ -626,6 +634,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         }
       }
       if (turnedOff()) return offResult;
+      if (mailboxChanged()) return changedResult;
       const timeoutMs = entry.cfg.timeoutMs && entry.cfg.timeoutMs > 0 ? entry.cfg.timeoutMs : DEFAULT_CALL_TIMEOUT_MS;
       const invoke = (c: Client) => c.callTool(
         { name: bridged.remoteName, arguments: args },

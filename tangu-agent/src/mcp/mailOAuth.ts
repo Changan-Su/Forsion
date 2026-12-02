@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { OAuthTokens } from '@modelcontextprotocol/sdk/shared/auth.js';
 import { isMailClientId, isMailConnectorProvider, type MailConnectorProvider } from '../contracts/mcpConfig.js';
 import type { McpServerConfig } from './config.js';
-import { authFetch, loopbackRedirect, nativeConnectorSession, withOAuthCallback } from './oauth.js';
+import { authFetch, loopbackRedirect, nativeConnectorSession, withOAuthCallback, type NativeConnectorSession } from './oauth.js';
 
 const GMAIL_SCOPE = 'https://www.googleapis.com/auth/gmail.readonly';
 const OUTLOOK_SCOPE = 'https://graph.microsoft.com/Mail.Read';
@@ -40,9 +40,14 @@ export class MailSignInRequired extends Error {
   constructor() { super('Sign in again in Settings → Connectors.'); }
 }
 
+export function configuredGmailClientId(): string | undefined {
+  const clientId = process.env.FORSION_GMAIL_DESKTOP_CLIENT_ID;
+  if (process.env.FORSION_GMAIL_DESKTOP_CLIENT_SECRET && isMailClientId('gmail', clientId)) return clientId;
+}
+
 function gmailClientSecret(connection: MailConnection): string {
   const secret = process.env.FORSION_GMAIL_DESKTOP_CLIENT_SECRET;
-  if (!secret || process.env.FORSION_GMAIL_DESKTOP_CLIENT_ID !== connection.clientId) {
+  if (!secret || configuredGmailClientId() !== connection.clientId) {
     throw new Error('The Gmail desktop OAuth client is not configured for this build.');
   }
   return secret;
@@ -103,10 +108,9 @@ export async function loginMail(connection: MailConnection, onUrl: (url: string)
 const refreshes = new Map<string, Promise<void>>();
 
 /** One refresh per client, with a generation guard against an in-flight logout. */
-export async function refreshMail(connection: MailConnection, rejected: string): Promise<void> {
+export async function refreshMail(connection: MailConnection, session: NativeConnectorSession, rejected: string): Promise<void> {
   let refresh = refreshes.get(connection.key);
   if (!refresh) {
-    const session = nativeConnectorSession(connection.key);
     const current = session.load();
     if (!current) throw new MailSignInRequired();
     if (current.access_token !== rejected) return;

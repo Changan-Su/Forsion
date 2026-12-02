@@ -34,8 +34,8 @@ registerMessages({
   'approval.remote.unknown': { zh: '来自远程会话', en: 'From a remote session' },
   // P1-K3:受保护项只在本机批准 + 收起时「在哪答的」
   'approval.localOnly': {
-    zh: '这项操作涉及受保护的配置，只能在执行它的电脑上批准',
-    en: 'This touches protected configuration and can only be approved on the computer running it',
+    zh: '这项操作只能在执行它的电脑上批准',
+    en: 'This can only be approved on the computer running it',
   },
   'approval.byHost': { zh: '在执行的电脑上', en: 'on the host computer' },
   'approval.byHostNamed': { zh: '在执行的电脑上（{device}）', en: 'on the host computer ({device})' },

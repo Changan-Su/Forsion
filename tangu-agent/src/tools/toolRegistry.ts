@@ -14,7 +14,7 @@ import { presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
-import { mcpDeclaredApproval } from '../mcp/connectors.js';
+import { isMailApproval, mcpDeclaredApproval } from '../mcp/connectors.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 
 /**
@@ -532,6 +532,7 @@ export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolL
  * 按 ctx 解析会解析不到它 → 丢了占位、全文落库 —— 正是「关闭后不留副本」要堵的那一刻。
  */
 export function declaredPersistPlaceholder(name: string): string | undefined {
+  if (isMailApproval(name)) return '[Mail retrieved for the current model response. The raw tool result was not saved.]';
   let found: string | undefined;
   for (const p of providers) {
     for (const t of providerTools(p)) {
