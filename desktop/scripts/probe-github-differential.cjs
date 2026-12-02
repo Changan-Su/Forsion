@@ -3,9 +3,11 @@
  * 看它是真差量完成,还是退回整包。只碰 --work 指定的目录:基准文件 clone 进 <work>/cache,不碰真实的更新缓存。
  *
  * 在 desktop/ 下跑(Electron 主进程脚本):
- *   mac zip(MacUpdater 整条下载路径,Squirrel 交接那一步换成桩):
- *     npx electron scripts/probe-github-differential.cjs --work=<空目录> --base-zip=<旧版 update.zip> \
- *       --base-blockmap=<那份 zip 的 blockmap(current.blockmap 或 GitHub 上的 .zip.blockmap)> --from=<旧版本号> --to=<新版本号>
+ *   mac zip / Windows exe(本机平台的 MacUpdater / NsisUpdater 整条下载路径;mac 交给 Squirrel 那一步换成桩,
+ *   Windows 在 dev 下没有 publisherName、不验签):
+ *     npx electron scripts/probe-github-differential.cjs --work=<空目录> --base-file=<旧版 update.zip / 安装包 exe> \
+ *       --base-blockmap=<那个文件的 blockmap(current.blockmap 或 GitHub 上的 .blockmap)> --from=<旧版本号> --to=<新版本号>
+ *     (基准文件按平台放成缓存里的 update.zip / installer.exe;--base-zip 是 --base-file 的旧名)
  *   Linux AppImage(AppImageUpdater 用的内嵌 blockmap 下载器,在 mac 上直接跑这个类):
  *     npx electron scripts/probe-github-differential.cjs --work=<空目录> --appimage=<旧版 AppImage> --to=<新版本号>
  * 可选:
@@ -108,13 +110,17 @@ function progressTracker() {
   }
 }
 
-async function runMac(log, prog) {
-  for (const k of ['base-zip', 'base-blockmap', 'from']) if (!args[k]) return fail(`mac mode needs --${k}`)
+async function runCached(log, prog) {
+  const baseFile = args['base-file'] || args['base-zip']
+  const oldName = process.platform === 'win32' ? 'installer.exe' : process.platform === 'darwin' ? 'update.zip' : null
+  if (!oldName) return fail('--base-file is for mac / Windows; use --appimage on Linux')
+  if (!baseFile) return fail('needs --base-file')
+  for (const k of ['base-blockmap', 'from']) if (!args[k]) return fail(`needs --${k}`)
   const cacheRoot = path.join(work, 'cache')
   const cacheDir = path.join(cacheRoot, 'forsion-desktop-updater')
   fs.mkdirSync(cacheDir, { recursive: true })
   // APFS 上是 clone,不占空间;基准文件本身只读
-  fs.copyFileSync(path.resolve(String(args['base-zip'])), path.join(cacheDir, 'update.zip'), fs.constants.COPYFILE_FICLONE)
+  fs.copyFileSync(path.resolve(String(baseFile)), path.join(cacheDir, oldName), fs.constants.COPYFILE_FICLONE)
   fs.copyFileSync(path.resolve(String(args['base-blockmap'])), path.join(cacheDir, 'current.blockmap'), fs.constants.COPYFILE_FICLONE)
   const cfg = path.join(work, 'dev-app-update.yml')
   fs.writeFileSync(cfg, 'provider: generic\nurl: https://example.invalid\nupdaterCacheDirName: forsion-desktop-updater\n')
@@ -126,9 +132,9 @@ async function runMac(log, prog) {
   Object.defineProperty(autoUpdater.app, 'baseCachePath', { get: () => cacheRoot })
   autoUpdater.autoDownload = false
   autoUpdater.autoInstallOnAppQuit = false
-  autoUpdater.channel = 'latest' // 和 updater.ts 一样(标准包)
+  autoUpdater.channel = 'latest' // 和 updater.ts 一样(标准包;Windows 的 yml 不带平台后缀)
   autoUpdater.disableDifferentialDownload = false
-  // 下完交给 Squirrel.Mac 验签装包那一步不做:只要下载结果
+  // 下完交给 Squirrel.Mac 验签装包那一步不做(只 mac 有):只要下载结果
   let downloaded = null
   autoUpdater.updateDownloaded = async (_zip, event) => { downloaded = event.downloadedFile; return [event.downloadedFile] }
   autoUpdater.on('download-progress', (i) => prog.on(i))
@@ -142,12 +148,13 @@ async function runMac(log, prog) {
   if (args.estimate) {
     const { estimateDifferentialDownload } = require(path.resolve(String(args.estimate)))
     const t = Date.now()
-    estimate = await estimateDifferentialDownload(autoUpdater, 'darwin', String(args.from))
+    estimate = await estimateDifferentialDownload(autoUpdater, process.platform, String(args.from))
     estimate = estimate && { ...estimate, ms: Date.now() - t }
     console.log(`[probe] estimate: ${JSON.stringify(estimate)}`)
   }
   prog.begin()
-  await autoUpdater.downloadUpdate()
+  const paths = await autoUpdater.downloadUpdate()
+  downloaded ??= paths?.[0] ?? null
   const ms = Date.now() - prog.p.start
   // 按真下到的那个文件(MacUpdater 按架构挑过)对 yml 里的 sha512
   const zip = downloaded && r.updateInfo.files.find((f) => path.basename(f.url) === path.basename(downloaded))
@@ -199,13 +206,13 @@ app.whenReady().then(async () => {
   const prog = progressTracker()
   let result
   try {
-    result = args.appimage ? await runAppImage(log, prog) : await runMac(log, prog)
+    result = args.appimage ? await runAppImage(log, prog) : await runCached(log, prog)
   } catch (e) {
     result = { error: String(e && (e.stack || e)).split('\n')[0] }
   }
   if (!result) return
   const summary = {
-    mode: args.appimage ? 'appimage' : 'mac-zip', to: args.to, from: args.from ?? null,
+    mode: args.appimage ? 'appimage' : process.platform === 'win32' ? 'win-exe' : 'mac-zip', to: args.to, from: args.from ?? null,
     multiRange: !!args['multi-range'], addedRttMs: rtt, ...result,
     differential: !!log.stats.full && !log.stats.fallback, fullLine: log.stats.full, fallback: log.stats.fallback,
     rangeRequests: log.stats.ranges, redirects: log.stats.redirects,
