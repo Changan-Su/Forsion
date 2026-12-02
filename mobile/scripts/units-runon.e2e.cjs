@@ -209,7 +209,7 @@ async function scenario(browser, { lang, mode, shot, full }) {
  * 只为走通 UnitsSheet 的界面流程(等待确认 → 受信 → 探针 → 生效 / 本机已登记 → 移除),不证原生本身 —— 那由
  * unit-relay-emu.cjs(模拟器)与 JVM 单测负责。先断言垫片真的导出了这三件,再覆盖(防「仪器自己把桥补出来」的假绿)。
  */
-async function simScenario(browser) {
+async function simScenario(browser, starting = false) {
   const ctx = await browser.newContext({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true, locale: 'zh-CN', colorScheme: 'light' })
   await ctx.addInitScript(() => {
     try {
@@ -254,10 +254,17 @@ async function simScenario(browser) {
       sim.calls.push(`${(init && init.method) || 'GET'} ${m[2]}`)
       if (m[2] === '/unit/remote-access') return json({ remoteSessions: true, principal: 'unit', caller: sim.access[Math.min(sim.i++, sim.access.length - 1)], maxApprovalMode: 'auto-edit' })
       if (m[2] === '/unit/remote-access/request') return json({ remoteSessions: true, principal: 'unit', caller: 'pending', maxApprovalMode: 'auto-edit' })
-      if (m[2] === '/engine/agent/sessions') return json({ sessions: [] })
+      if (m[2] === '/engine/agent/sessions' && sim.cold) return json({ code: 'ENGINE_NOT_READY' }, 503)
+      if (m[2] === '/engine/agent/sessions' || m[2] === '/engine/agent/sessions?limit=1') return json({ sessions: [] })
       return json({ detail: 'not found' }, 404)
     }
   })
+  if (starting) await page.evaluate(({ roster, ready, cold }) => {
+    window.__sim.cold = cold
+    window.__sim.access = ['trusted']
+    window.tangu.unitsList = async () => ({ status: 200, json: { units: roster.units.map(u => u.id === ready
+      ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: 'starting' } } : u) } })
+  }, { roster: ROSTER, ready: READY, cold: starting === 'retry' })
   await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
   await page.waitForTimeout(600)
   for (const label of UNIT_LABELS) {
@@ -266,6 +273,19 @@ async function simScenario(browser) {
   }
   await page.waitForSelector('[data-units-sheet]', { timeout: 5000 })
   await page.waitForTimeout(600)
+  if (starting) {
+    const row = page.locator(`[data-run-row="${READY}"]`)
+    expect(await row.getAttribute('data-status') === 'starting', 'online device initially reports starting')
+    await tap(row)
+    await page.waitForSelector(`[data-run-row="${READY}"][data-status="ready"]`, { timeout: 5000 })
+    if (starting === 'retry') {
+      expect(await row.getAttribute('aria-pressed') === 'false', 'read-only retry makes the row ready without moving the current session')
+      const calls = await page.evaluate(() => window.__sim.calls)
+      expect(calls.includes('GET /engine/agent/sessions?limit=1') && !calls.some(p => p.startsWith('POST')), 'startup retry issues only a read-only probe', calls)
+    } else expect(await row.getAttribute('aria-pressed') === 'true', 'successful session probe updates the open list and selects the device')
+    await ctx.close()
+    return
+  }
   const pre = await page.evaluate(() => ({ issue: document.querySelector('[data-phone-issue]') ? 1 : 0, phone: document.querySelector('[data-this-phone] .us-self-text')?.textContent || '' }))
   expect(pre.issue === 0 && /尚未登记/.test(pre.phone), '[sim] 中继可用:没有横幅;本机「尚未登记」(懒登记)', JSON.stringify(pre))
   await tap(page.locator(`[data-run-row="${READY}"]`))
@@ -508,6 +528,8 @@ async function main() {
     await scenario(browser, { lang: 'zh', mode: 'dark', shot: 'units-runon-zh-dark.png', full: false })
     await scenario(browser, { lang: 'en', mode: 'light', shot: 'units-runon-en-light.png', full: true })
     await simScenario(browser)
+    await simScenario(browser, true)
+    await simScenario(browser, 'retry')
     await refusalMatrix(browser, 'zh')
     await refusalMatrix(browser, 'en')
   } catch (e) {

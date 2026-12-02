@@ -175,6 +175,7 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
   if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, { sessions: [], loading: false }); return }
   if (u.capsLive && u.caps?.engine && u.caps.engine !== 'ready') { patchEntry(id, { sessions: [], loading: false }); return }
   if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
+  const observedCapsAt = u.capsAt
   const t = targetForRef(unitRef(id))
   if (!t) return
   patchEntry(id, { loading: true })
@@ -196,7 +197,7 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
       console.warn(`[device-sessions] dropped session ${row.id} listed by ${id}: that id already belongs to another location`)
       return false
     })
-    noteDeviceProbe(id, { ok: true })
+    noteDeviceProbe(id, { ok: true, observedCapsAt })
     patchEntry(id, { sessions: rows, fetchedAt: Date.now(), loading: false })
   } catch (e) {
     if (gen !== useDeviceSessions.getState().gen) return
