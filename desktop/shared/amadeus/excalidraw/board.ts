@@ -9,7 +9,15 @@
 import { isMap, parseDocument } from 'yaml'
 
 import { type PaperId, type GridDir, type BoardSettings, DEFAULT_BOARD, MIN_STEP, MAX_STEP, PAPER_IDS } from '@forsion/xuan/geometry'
-export * from '@forsion/xuan/geometry'
+// Named exports also work with Vite's development-time CommonJS interop.
+export {
+  PAPER_IDS, DEFAULT_BOARD, PAGE_GAP, DEFAULT_STEP, MIN_STEP, MAX_STEP, MARGIN,
+  GRID_MIN, GRID_MAX, DEFAULT_MAJOR,
+  paperSize, elementBounds, pageRect, pageIndexAt, pageRange, stripRect, reflowPoint,
+  clampViewport, clampGrid, overlayModel, overlayFields, legacyToEngine, engineDirection, engineGridColor,
+} from '@forsion/xuan/geometry'
+export type { PaperId, PaperFlow, GridDir, BoardSettings, Bounds, Viewport, GridModel } from '@forsion/xuan/geometry'
+
 // ── frontmatter ──────────────────────────────────────────────────────────────
 const FM_RE = /^---\r?\n([\s\S]*?)\r?\n---/
 const KEY_H = 'forsion-grid-h'
