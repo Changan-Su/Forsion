@@ -6,6 +6,8 @@
  *
  *  纯字符串进出,不引 @excalidraw/excalidraw,与 format.ts 同级(主进程/单测都能用)。 */
 
+import { isMap, parseDocument } from 'yaml'
+
 export type PaperId = 'A4' | 'A5' | 'B4' | 'B5'
 
 /** ISO 216 尺寸(mm)。B 系列取 ISO(176×250)而非 JIS(182×257):国标 GB/T 148 等同采用 ISO 216。 */
@@ -24,6 +26,7 @@ export type PaperFlow = 'v' | 'h'
 export type GridDir = 'both' | 'h' | 'v'
 
 export interface BoardSettings {
+  tools?: Record<string, unknown>
   /** 横线间距(场景 px);**0 = 不画横线** —— 开关与间距合一,UI 侧自己记住关掉前的值。 */
   gridH: number
   /** 竖线间距;0 = 不画竖线。 */
@@ -239,6 +242,42 @@ const KEY_OPACITY = 'forsion-grid-opacity'
 const KEY_FIRST = 'forsion-page-first'
 const KEY_LAST = 'forsion-page-last'
 const KEY_DIR = 'forsion-grid-dir'
+const KEY_TOOLS = 'forsion-drawing-tools'
+
+// A YAML editor can quote the key or expand the mapping over several lines.
+function toolMapping(fm: string) {
+  const doc = parseDocument(fm)
+  if (doc.errors.length || (doc.contents && !isMap(doc.contents))) throw new Error('Unreadable drawing frontmatter')
+  const node = doc.get(KEY_TOOLS, true)
+  if (node === undefined) return null
+  if (!isMap(node) || !node.range) throw new Error('Unreadable drawing tool settings')
+  return { values: node.toJS(doc) as Record<string, unknown>, range: node.range }
+}
+
+function readTools(fm: string): Record<string, unknown> | undefined {
+  if (!fm.includes(KEY_TOOLS)) return undefined
+  try { return toolMapping(fm)?.values } catch { return undefined }
+}
+
+/** Splice only our value. Keep the rest of the YAML and the Drawing payload byte-for-byte. */
+export function withToolChanges(source: string, patch: Record<string, unknown>): string {
+  const front = /^---[ \t]*(\r?\n)([\s\S]*?)(?<=\n)---[ \t]*(?=\r?\n|$)/.exec(source)
+  if (!front) {
+    if (/^---[ \t]*(?:\r?\n|$)/.test(source)) throw new Error('Unreadable drawing frontmatter')
+    return `---\n${KEY_TOOLS}: ${JSON.stringify(patch)}\n---\n${source}`
+  }
+  const [, nl, fm] = front
+  const mapping = toolMapping(fm)
+  const value = JSON.stringify({ ...mapping?.values, ...patch })
+  const offset = front[0].indexOf('\n') + 1
+  if (!mapping) {
+    const end = offset + fm.length
+    return source.slice(0, end) + KEY_TOOLS + ': ' + value + nl + source.slice(end)
+  }
+  const [start, end] = mapping.range
+  const trailing = fm.slice(start, end).endsWith('\n') ? nl : ''
+  return source.slice(0, offset + start) + value + trailing + source.slice(offset + end)
+}
 /** 手动加页的上限,防手滑按住不放把页带撑到天边。 */
 const MAX_PAGES = 200
 
@@ -255,6 +294,7 @@ export function readBoard(source: string): BoardSettings {
   if (!fm) return DEFAULT_BOARD
   const p = lineRe(KEY_PAPER).exec(fm)?.[1]?.trim().toUpperCase()
   return {
+    tools: readTools(fm),
     gridH: step(fm, KEY_H),
     gridV: step(fm, KEY_V),
     paper: p && Object.hasOwn(PAPER_MM, p) ? (p as PaperId) : null,

@@ -13,7 +13,7 @@ import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdent
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
-import { readBoard, writeBoard, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
+import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { mergeScenes, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
 import { amadeus } from '../api'
 import { onNotePathGone, usePageStore } from './pageStore'
@@ -52,6 +52,7 @@ interface DrawStoreState {
   /** 改纸张/网格:写 frontmatter,**不碰 Drawing 段**。
    *  收的是**增量**而不是整份快照:面板连点两下(先改纸张、紧接着开网格)时,第二下手里的 settings
    *  还是没落盘的旧值,传整份就会把第一下带回去。增量落在「刚读到的盘面」上合并,两下都留得住。 */
+  toolsFor(ref: string): Record<string, unknown>
   setSettings(ref: string, patch: Partial<BoardSettings>): Promise<void>
 }
 
@@ -225,6 +226,10 @@ async function persistNow(ref: string): Promise<void> {
   }
 }
 
+function uncommittedFields(queued: Record<string, unknown> = {}, written: Record<string, unknown> = {}) {
+  return Object.fromEntries(Object.entries(queued).filter(([key, value]) => written[key] !== value))
+}
+
 async function persistSettings(ref: string): Promise<void> {
   const gen = generation
   const patch = pendingSettings.get(ref)
@@ -235,18 +240,43 @@ async function persistSettings(ref: string): Promise<void> {
       const fresh = await amadeus.readDrawing(e.path, e.path)
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (fresh.status !== 'ok') return
-      const source = writeBoard(fresh.source, { ...readBoard(fresh.source), ...patch })
+      const parsed = parseDrawing(fresh.source)
+      const scene = parsed ? tryParseScene(parsed.sceneJson) : null
+      if (!parsed || !scene) return // An external edit may have replaced the drawing since it was opened.
+      const { tools, ...paper } = patch
+      const board = Object.keys(paper).length ? writeBoard(fresh.source, { ...readBoard(fresh.source), ...paper }) : fresh.source
+      const source = tools ? withToolChanges(board, tools) : board
       const result = source === fresh.source ? undefined : await amadeus.writeDrawing(e.path, source, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
-      if (pendingSettings.get(ref) === patch) pendingSettings.delete(ref)
-      const parsed = parseDrawing(source)
-      const scene = parsed ? tryParseScene(parsed.sceneJson) : null
-      updateEntry(ref, { source, settings: readBoard(source), ...(scene ? { scene: scene as ExcalidrawInitialDataState } : {}) })
-      if (scene) fanoutRemote(ref, scene)
+      const queued = pendingSettings.get(ref)
+      if (queued === patch) pendingSettings.delete(ref)
+      else if (queued) {
+        const { tools: queuedTools, ...queuedPaper } = queued
+        const rest = uncommittedFields(queuedPaper, paper)
+        const toolChanges = uncommittedFields(queuedTools, tools)
+        if (Object.keys(toolChanges).length) rest.tools = toolChanges
+        if (Object.keys(rest).length) pendingSettings.set(ref, rest)
+        else pendingSettings.delete(ref)
+      }
+      // A stroke can queue while this settings write awaits IPC. Carry remote ink
+      // into it before advancing its disk baseline, even if the canvas just closed.
+      captureInk(ref)
+      const queuedScene = pendingScene.get(ref)
+      if (queuedScene && e.source !== fresh.source && parseDrawing(e.source ?? '')?.sceneJson !== parsed.sceneJson) {
+        const mine = tryParseScene(queuedScene)
+        if (mine) pendingScene.set(ref, JSON.stringify(mergeScenes(mine, scene)))
+      }
+      updateEntry(ref, { source, settings: readBoard(source), scene: scene as ExcalidrawInitialDataState })
+      fanoutRemote(ref, scene)
       return
     } catch { return }
   }
+}
+
+function scheduleFlush(ref: string): void {
+  clearTimeout(saveTimers.get(ref))
+  saveTimers.set(ref, setTimeout(() => { void useDrawStore.getState().flush(ref) }, SAVE_DELAY))
 }
 
 export const useDrawStore = create<DrawStoreState>((set, get) => ({
@@ -300,9 +330,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
       inkDrafts.delete(ref)
       if (!rememberScene(ref, scene)) return
     }
-    const t = saveTimers.get(ref)
-    if (t) clearTimeout(t)
-    saveTimers.set(ref, setTimeout(() => { saveTimers.delete(ref); void persist(ref) }, SAVE_DELAY))
+    scheduleFlush(ref)
   },
 
   seedFor(ref) {
@@ -347,10 +375,17 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     }
   },
 
+  toolsFor(ref) {
+    ref = identityOf(ref)
+    return { ...get().entries[ref]?.settings.tools, ...pendingSettings.get(ref)?.tools }
+  },
+
   async setSettings(ref, patch) {
     ref = identityOf(ref)
-    pendingSettings.set(ref, { ...pendingSettings.get(ref), ...patch })
-    await get().flush(ref)
+    const pending = pendingSettings.get(ref)
+    pendingSettings.set(ref, { ...pending, ...patch, ...(patch.tools ? { tools: { ...pending?.tools, ...patch.tools } } : {}) })
+    if (patch.tools) scheduleFlush(ref)
+    else await get().flush(ref)
   },
 }))
 
