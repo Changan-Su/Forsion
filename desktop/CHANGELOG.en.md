@@ -2,6 +2,14 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.5-beta.1 (2026-12-03)
+
+Available to users who opt in to preview updates.
+
+- **Whiteboards** — Each drawing remembers its own stroke width, color and pen tip, even if you close the file immediately after changing a setting. Forsion-Xuan 0.1.0 is included with the app and powers both whiteboards and Better PDF annotations.
+- **Tablet handwriting** — The new Handwriting brush is designed for small lettering. Continuous strokes require less work on large boards, and short strokes retain pen pressure as you lift the tip.
+- **Desktop updates** — Choose a download source before starting an update. The update card shows the differential download size when available. Differential downloads from GitHub also work more reliably.
+
 ## 2.14.4 (2026-12-01)
 
 This release includes everything in 2.14.4-beta.1; see the next section. Also:
