@@ -40,6 +40,7 @@ async function main() {
 
     const cases = [
       { lang: 'lovable', mode: 'light', radius: '12px', name: 'genesis-light' },
+      { lang: 'lovable', mode: 'dark', radius: '12px', name: 'genesis-dark' },
       { lang: 'soft', mode: 'light', radius: '14px', name: 'soft-light' },
       { lang: 'soft', mode: 'dark', radius: '14px', name: 'soft-dark' },
       { lang: 'genesis-glass', mode: 'light', radius: '12px', name: 'glass-light' },
@@ -65,6 +66,8 @@ async function main() {
           lang: root.dataset.theme,
           mode: root.dataset.mode,
           radius: css.getPropertyValue('--radius-md').trim(),
+          fontUi: css.getPropertyValue('--font-ui').trim(),
+          fontBody: css.getPropertyValue('--font-body').trim(),
           shellPad: getComputedStyle(shell).paddingTop,
           ribbonRadius: ribbon ? getComputedStyle(ribbon).borderTopLeftRadius : '',
           overflowX: root.scrollWidth - root.clientWidth,
@@ -73,9 +76,34 @@ async function main() {
       })
       check(`${item.name} theme CSS loaded`, actual.cssEnabled && actual.lang === item.lang && actual.radius === item.radius, actual)
       check(`${item.name} no page overflow`, actual.overflowX <= 1, actual)
+      if (item.lang === 'lovable') check(`${item.name} uses the system font for UI and body`, actual.fontUi === 'system-ui, sans-serif' && actual.fontBody === actual.fontUi, actual)
       if (item.lang === 'soft') check(`${item.name} floating shell geometry`, actual.shellPad === '8px' && actual.ribbonRadius === '18px', actual)
       await main.screenshot({ path: path.join(shots, `${item.name}.png`) })
     }
+
+    // Explicit preferences must keep winning over the Genesis default, including inside note hosts.
+    await main.evaluate(() => {
+      localStorage.setItem('forsion_theme_lang', 'lovable')
+      localStorage.setItem('forsion_tangu_font_ui', 'inter')
+      localStorage.setItem('forsion_tangu_font_body', 'noto-sans')
+    })
+    await main.reload({ waitUntil: 'domcontentloaded' })
+    await skipOnboarding(main)
+    await main.waitForFunction(() => document.documentElement.dataset.theme === 'lovable')
+    const chosenFonts = await main.evaluate(() => {
+      const probe = document.createElement('div')
+      probe.className = 'am-app tangu-lovable'
+      document.body.appendChild(probe)
+      const css = getComputedStyle(probe)
+      const result = { ui: css.getPropertyValue('--font-ui').trim(), body: css.getPropertyValue('--font-body').trim() }
+      probe.remove()
+      return result
+    })
+    check('explicit UI and body fonts override Genesis inside note hosts', chosenFonts.ui.includes('Inter Variable') && chosenFonts.body.includes('Noto Sans SC') && !chosenFonts.body.includes('Inter Variable'), chosenFonts)
+    await main.evaluate(() => {
+      localStorage.removeItem('forsion_tangu_font_ui')
+      localStorage.removeItem('forsion_tangu_font_body')
+    })
 
     const settingsOpened = app.waitForEvent('window', { timeout: 20000 }).catch(() => null)
     await main.keyboard.press('Meta+Comma')
