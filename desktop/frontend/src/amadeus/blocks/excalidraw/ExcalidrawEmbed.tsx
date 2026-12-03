@@ -12,29 +12,20 @@ import type { BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { usePageStore } from '../../store/pageStore'
 import { fileViewKey, readFileView, writeFileView } from '../../lib/fileViewMemory'
 
-// 必须在 @excalidraw/excalidraw 的模块体执行之前设好这两个全局:
-// - ASSET_PATH:它默认去 CDN(esm.sh)现拉字体 —— 本 App 的 CSP 是 default-src 'self',且桌面端要能离线用
-//   → 指向自托管副本(build/copy-excalidraw-assets.cjs 把 dist/prod/fonts 拷进 public/excalidraw/)。
-//   **别照抄官方文档的 '/'**:打包后渲染器是 file://,'/' 会指到文件系统根;而它内部对 './' 开头的值是拿
-//   location.origin 去解析的,file:// 下同样不可靠。用 document.baseURI 拼绝对 URL,dev(http)/prod(file) 通吃。
-// - EXPORT_SOURCE:它在模块初始化时就读(`window.EXCALIDRAW_EXPORT_SOURCE || location.origin`),
-//   不设的话每个文件的 source 字段都会记上 dev 端口/file origin 这种没意义的值。
-// 本模块被 BlockHost 静态 import(应用启动即执行),画布走 lazy → 先后顺序天然成立。
+import { usePluginStore } from '../../plugins/pluginStore'
+import { XUAN_ID } from './xuanSource'
 declare global {
   interface Window {
     EXCALIDRAW_ASSET_PATH?: string
     EXCALIDRAW_EXPORT_SOURCE?: string
   }
 }
-if (typeof window !== 'undefined') {
-  window.EXCALIDRAW_ASSET_PATH = new URL('excalidraw/', document.baseURI).href
-  window.EXCALIDRAW_EXPORT_SOURCE = 'Forsion Amadeus'
-}
 
 const ExcalidrawCanvas = lazyRetry(() => import('./ExcalidrawCanvas'))
 
 // 嵌入层(unified/embedLayer)的独立 React 根也渲染本组件 —— 那里靠 HostLocaleProvider 拿到 useI18n(评审 R-15)。
 registerMessages({
+  'drawembed.disabled': { zh: '在插件设置中启用 Forsion-Xuan 即可打开白板。', en: 'Enable Forsion-Xuan in plugin settings to open this drawing.' },
   'drawembed.loading': { zh: '读取画板…', en: 'Loading drawing…' },
   'drawembed.missing': { zh: '画板文件缺失：', en: 'Drawing file not found: ' },
   'drawembed.corrupt': { zh: '画板文件读不出场景数据，已进入只读保护。', en: "Can't read the drawing's scene data, so it is open read-only." },
@@ -44,6 +35,7 @@ registerMessages({
 
 /** preview:Desk 磁贴的只读缩略(整张适配、引擎界面全收);同样一笔不写。 */
 export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = false }: { target: string; pagePath: string; readOnly?: boolean; preview?: boolean }): React.JSX.Element {
+  const disabled = usePluginStore(s => s.disabledIds.includes(XUAN_ID))
   const entry = useDrawStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   const generation = useDrawStore((s) => s.gen)
   const { t } = useI18n()
@@ -51,6 +43,7 @@ export function ExcalidrawEmbed({ target, pagePath, readOnly = false, preview = 
     void useDrawStore.getState().load(pagePath, target) // 幂等,多处嵌入共用一次载入
   }, [pagePath, target, generation])
 
+  if (disabled) return <div className="amx-draw amx-draw-state">{t('drawembed.disabled')}</div>
   if (!entry || entry.status === 'loading') {
     return <div className="amx-draw amx-draw-state">{t('drawembed.loading')}</div>
   }

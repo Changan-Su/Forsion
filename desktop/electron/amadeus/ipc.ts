@@ -1005,6 +1005,8 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
           widgets,
           blocked: blocked ?? undefined,
           bundle,
+          ...(id === 'forsion-xuan' && builtinPluginIds().has(id)
+            ? { xuanAssetBase: 'forsion-xuan://runtime/' + encodeURIComponent(String(m.version)) + '/' } : {}),
           preinstalled: builtinPluginIds().has(id) || undefined, // 随 App 播种的捆绑包(electron/builtinPlugins.ts)
           supersedes: await supersededInfo(e.name),
           // 其中带主进程半身的(Forsion Extend):开关管的是下次开机装不装那一半(桌面配置 disabledBundles),拨了要重启
