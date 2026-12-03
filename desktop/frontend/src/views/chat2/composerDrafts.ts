@@ -31,6 +31,32 @@ export const NEW_CHAT_DRAFT = 'new'
  *  ponytail: 只放内存 —— 重启即清,多窗口各一份。要跨重启就把 text 落 localStorage(附件是 base64,别落)。 */
 export const useComposerDrafts = create<Record<string, ComposerDraft>>(() => ({}))
 
+// One draft may be shown in more than one composer or remounted during dispatch.
+export const useDraftSends = create<Record<string, true>>(() => ({}))
+
+export function finishDraftSend(key: string): void {
+  useDraftSends.setState(({ [key]: _finished, ...pending }) => pending, true)
+}
+
+/** Keep everything that changed while the outgoing snapshot waited for acknowledgment. */
+export function clearSentDraft(key: string, sent: ComposerDraft | undefined, keepText = false): void {
+  if (!sent) return
+  useComposerDrafts.setState((all) => {
+    const current = all[key]
+    if (!current) return all
+    const next = { ...current }
+    const clearIfSent = <K extends keyof ComposerDraft>(field: K): void => {
+      if (current[field] === sent[field]) next[field] = EMPTY[field]
+    }
+    for (const field of Object.keys(EMPTY) as (keyof ComposerDraft)[]) {
+      if (field !== 'attachments' && field !== 'wsFiles' && (field !== 'text' || !keepText)) clearIfSent(field)
+    }
+    next.attachments = current.attachments.filter((attachment) => !sent.attachments.includes(attachment))
+    next.wsFiles = current.wsFiles.filter((attachment) => !sent.wsFiles.includes(attachment))
+    return { ...all, [key]: next }
+  }, true)
+}
+
 export function setDraftField<K extends keyof ComposerDraft>(key: string, field: K, value: SetStateAction<ComposerDraft[K]>): void {
   useComposerDrafts.setState((all) => {
     const cur = all[key] ?? EMPTY
