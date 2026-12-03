@@ -4773,9 +4773,6 @@ body.amx-marquee-active * {
    排在空格抓手之后:按着空格再右键拖,显示的是「正在拖」。 */
 .am-app .amx-stage[data-panning],
 .am-app .amx-stage[data-panning] * { cursor: grabbing; }
-/* 白板同一手势(blocks/excalidraw/rightPan.ts):引擎把光标写在交互画布的行内 style 上,只有 !important 压得住。 */
-.amx-boardhost[data-rpan],
-.amx-boardhost[data-rpan] * { cursor: grabbing !important; }
 
 /* ── Agent 改动呈现(评审 G3-03)──────────────────────────────────────────────────────
    装饰只在内存(agentChanges.ts),不进序列化。色值一律走语义 token:改动 = --green 的淡底 + 下划线

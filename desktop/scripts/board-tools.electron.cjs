@@ -11,6 +11,11 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-board-tools-'))
 const vault = path.join(temp, 'Vault')
 const filename = name => name + '.excalidraw.md'
 const drawing = '---\nexcalidraw-plugin: parsed\n---\n\n## Drawing\n```json\n{"type":"excalidraw","version":2,"elements":[],"appState":{},"files":{}}\n```\n%%'
+// Exercise the exact plugin API Better PDF uses alongside an open file-backed canvas.
+const consumer = path.join(temp, 'plugins', 'board-consumer')
+fs.mkdirSync(consumer, { recursive: true })
+fs.writeFileSync(path.join(consumer, 'manifest.json'), JSON.stringify({ id: 'board-consumer', name: 'Board consumer', version: '1.0.0', apiVersion: 1, main: 'main.js' }))
+fs.writeFileSync(path.join(consumer, 'main.js'), 'window.testBoardUi = ctx.ui; return () => { delete window.testBoardUi }')
 fs.mkdirSync(vault)
 for (const name of ['Board A', 'Board B']) fs.writeFileSync(path.join(vault, filename(name)), drawing)
 
@@ -51,6 +56,35 @@ async function main() {
   await session('first', async ({ page, open, tool, width, close, board }) => {
     await page.evaluate(() => localStorage.setItem('amx.boardUiMode', 'full'))
     await open('Board A')
+    const runtime = await page.evaluate(async () => {
+      const source = (await window.amadeus.listPlugins()).find(p => p.id === 'forsion-xuan')
+      const scripts = [...document.scripts].map(s => s.src)
+      return { version: window.ForsionXuanRenderer?.version, preinstalled: source?.preinstalled,
+        renderer: scripts.filter(url => url.endsWith('/renderer.js') && url.startsWith('forsion-xuan:')),
+        engines: scripts.filter(url => url.endsWith('/excalidraw.js')) }
+    })
+    const shared = await page.evaluate(async () => {
+      const first = window.ExcalidrawLib
+      const ui = window.testBoardUi
+      const el = document.body.appendChild(document.createElement('div'))
+      el.style.cssText = 'position:absolute;left:-1000px;width:100px;height:100px'
+      const sample = { id: 'line1', type: 'rectangle', x: 0, y: 0, width: 30, height: 15, version: 1 }
+      let ready
+      const initialized = new Promise(r => { ready = r })
+      const h = ui.mountBoard(el, { scene: { elements: [sample] }, viewport: { scrollX: 0, scrollY: 0, zoom: 1 }, onReady: ready })
+      try {
+        await initialized
+        const result = await ui.boardToSvg(h.getScene())
+        return { svg: result?.svg.tagName.toLowerCase(), engine: window.ExcalidrawLib === first,
+          scripts: [...document.scripts].filter(s => s.src.endsWith('/excalidraw.js')).length }
+      } finally { h.dispose(); el.remove() }
+    })
+    assert.deepEqual(shared, { svg: 'svg', engine: true, scripts: 1 })
+    assert.equal(runtime.preinstalled, true)
+    assert.ok(runtime.version)
+    assert.equal(runtime.renderer.length, 1)
+    assert.equal(runtime.engines.length, 1)
+    assert.ok(runtime.engines[0].startsWith('forsion-xuan://runtime/' + runtime.version + '/'))
     await tool('highlighter').click()
     await board.locator('.amx-panelrow label[title="圆头"], .amx-panelrow label[title="Round cap"]').click()
     await board.locator('label:has([data-testid="strokeWidth-thin"])').click()
@@ -108,7 +142,22 @@ async function main() {
   assert.equal(strokes[0].customData.strokeOptions.options.start.cap, true)
   assert.equal(strokes[0].strokeColor.toUpperCase(), '#FFC47C')
   assert.ok(strokes[1].strokeWidth > strokes[0].strokeWidth, 'the next stroke must use the restored width')
-  console.log('PASS two files, settings-only edits, immediate reopen, fresh Electron profile, preset and cap')
+  // A damaged installed update must fall back offline without losing either drawing's tools.
+  const plugin = path.join(temp, 'plugins', 'forsion-xuan')
+  const meta = JSON.parse(fs.readFileSync(path.join(plugin, 'manifest.json')))
+  const bundledVersion = meta.version
+  fs.writeFileSync(path.join(plugin, 'manifest.json'), JSON.stringify({ ...meta, version: '99.1.0' }))
+  fs.renameSync(path.join(plugin, 'assets/renderer.js'), path.join(plugin, 'assets/renderer.broken'))
+  await session('fallback', async ({ page, open }) => {
+    await open('Board A')
+    const recovered = await page.evaluate(() => ({
+      version: window.ForsionXuanRenderer.version,
+      engines: [...document.scripts].filter(s => s.src.endsWith('/excalidraw.js')).map(s => new URL(s.src).protocol),
+    }))
+    assert.equal(recovered.version, bundledVersion)
+    assert.deepEqual(recovered.engines, ['file:'])
+  })
+  console.log('PASS per-file pens, same-window PDF surface and SVG, and offline recovery from an incomplete update')
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -1175,6 +1175,18 @@ const test = async (name, fn) => {
   /** prepareCoreUpdates 的结果 → [[id, 版本]]。 */
   const ver = (m) => [...m].map(([id, c]) => [id, c.version])
 
+  await test('adopting Xuan preserves a pre-existing unmanaged directory', async () => {
+    const fs = memFs()
+    const dir = 'plugins/forsion-xuan'
+    await fs.writeBytes(dir + '/manifest.json', new TextEncoder().encode(JSON.stringify({ id: 'my-other-plugin', version: '3.0.0' })))
+    await fs.writeBytes(dir + '/drawing.json', new TextEncoder().encode('original'))
+    const before = names(fs)
+    const bundle = { pkg: '@forsion/xuan', manifest: { id: 'forsion-xuan', version: '0.1.0' }, preserveUnmanaged: true }
+    assert.equal((await core.prepareCoreUpdates(fs, [bundle], '2.14.4')).size, 0)
+    assert.deepEqual(names(fs), before)
+    assert.equal(new TextDecoder().decode(await fs.readBytes(dir + '/drawing.json')), 'original')
+  })
+
   await test('核心插件更新:npm 有新版 → 核 integrity、解包、写进 .pending-<id>(最后写 .complete);正在用的那份不动', async () => {
     const fs = memFs()
     const r = await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))

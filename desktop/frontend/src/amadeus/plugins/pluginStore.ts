@@ -55,6 +55,7 @@ import { isPluginCreated, markPluginCreated } from './pluginCreated'
 import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
+import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
@@ -1120,6 +1121,7 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
     // 返回值原样交回宿主:disposer、undefined,或 async setup 的 promise —— 落定 / 失败 / 过期的处理在 start() 里,
     // 开发副本与已安装插件同一套(过期判定看这一次激活的那本账还活不活)。
     setup: (ctx) => {
+      if (src === packagedXuan) return activateXuan(src, 1)
       // 已安装插件:求值路径与从前**逐字相同**(一个形参、一个实参)。开发态那条多带一个 console ——
       // new Function 的栈帧是 <anonymous>,不在求值时把按插件记账的 console 塞进作用域,
       // 事后没有任何办法把一行输出归到是哪个插件说的(window.onerror 也归不了)。
@@ -1143,7 +1145,9 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
           code = `${src.code}\n//# sourceURL=${url}`
         }
         const fn = new Function('ctx', code) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
-        const d = fn(ctx)
+        const d = fn(src.id === XUAN_ID && src.preinstalled
+          ? Object.assign({}, ctx, { xuan: { activate: (api: number) => activateXuan(src, api) } })
+          : ctx)
         // 跑成功了才算「正在运行的那一版」:同步 setup 抛错 → 由加载失败那条回写负责,它残留的定时器不再另报(Codex 09-27 三轮)
         if (url) {
           if (internals) markInternalsLive(src.id, url)
@@ -1155,6 +1159,10 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
       return fn(ctx, devConsoleFor(src.id))
     },
   }
+}
+
+export function builtInXuanPlugin(): AmadeusPlugin {
+  return toPlugin(packagedXuan)
 }
 
 /** 插件文件后缀的形态判定(registerFileType 与 viewSurface 的 loadPage 闸共用)。 */
@@ -3781,6 +3789,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
   /** 按来源列表对齐插件表(only = 只动这一个 id):没了的拆掉丢弃;代码与运行身份没变的只刷元数据 —— 不拆不装,
    *  开着的标签页不动(装一个插件不再关掉别的插件的标签页);变了的、或上次加载失败的拆旧换新。最后对齐一轮。 */
   const applySources = (sources: ExternalPluginSource[], only?: string, force = false): void => {
+    if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
+      sources = [...sources.filter(p => p.id !== XUAN_ID), packagedXuan]
+    }
     const s0 = get()
     const keep = (cur: AmadeusPlugin, src: ExternalPluginSource | undefined): src is ExternalPluginSource =>
       !!src && !force && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]

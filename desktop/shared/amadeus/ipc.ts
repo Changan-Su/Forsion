@@ -579,6 +579,8 @@ export interface ExternalPluginSource {
    *  ⚠️ 名字不叫 builtin:渲染层 pluginStore 用 `builtin` 区分「代码里注册的内置插件」与外置来源(reload 时按它筛),
    *  播种来的仍是外置来源,只是不可卸载。 */
   preinstalled?: boolean
+  /** Host-resolved asset root for a verified, independently updated Xuan core package. */
+  xuanAssetBase?: string
   /** 内置且带主进程半身(Forsion Extend):主进程半身开机前装载、不能热卸,设置页的开关改的是下次开机装不装(bundleOff)。 */
   locked?: boolean
   /** locked 包下次开机不装主进程半身(桌面配置 disabledBundles)。 */

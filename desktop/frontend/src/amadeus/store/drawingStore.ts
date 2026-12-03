@@ -11,7 +11,6 @@
 import { create } from 'zustand'
 import { fileReferenceKey, newFileIdentity, publishFileEntry } from './fileIdentity'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
-import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
 import { parseDrawing, withSceneJson, isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { readBoard, writeBoard, withToolChanges, DEFAULT_BOARD, type BoardSettings } from '@amadeus-shared/excalidraw/board'
 import { mergeScenes, type SceneLike } from '@amadeus-shared/excalidraw/reconcile'
@@ -28,7 +27,7 @@ export interface DrawEntry {
   /** 解析好的场景对象 = 新挂载画布的 initialData 种子。载入时产出,**每次落盘后跟进到最新**:
    *  已挂载的画布自持编辑态不看它,但**下一次挂载**全靠它 —— 不跟进就是「白板关掉重开回到旧内容」
    *  (load 对 ok 态幂等跳过),旧种子上再画一笔还会把磁盘上的新内容盖回去。 */
-  scene: ExcalidrawInitialDataState | null
+  scene: SceneLike | null
   /** 纸张 + 网格,来自 frontmatter(见 shared/amadeus/excalidraw/board)。每次 source 推进都跟着重读。 */
   settings: BoardSettings
 }
@@ -44,7 +43,7 @@ interface DrawStoreState {
   /** 记下最新场景并防抖落盘;非 ok 态 no-op(损坏文件绝不回写)。 */
   save(ref: string, scene: string | (() => string), owner?: object): void
   /** 新挂载画布的种子:优先取还没落盘的 pendingScene(关了秒开、防抖窗内的竞态),否则 entry.scene。 */
-  seedFor(ref: string): ExcalidrawInitialDataState | null
+  seedFor(ref: string): SceneLike | null
   /** 立即冲刷单个画板(画布卸载时调):清防抖计时器,pending 场景即刻落盘。 */
   flush(ref: string): Promise<void>
   /** strict is the account-switch barrier: unresolved writes must reject. */
@@ -143,7 +142,7 @@ async function applyExternal(rawPath: string): Promise<void> {
       lastSceneJson.set(ref, parsed.sceneJson)
       // 防抖窗内有未落盘笔画:计划中的那次写升级为合并结果(画布活着时其 onChange 会再覆盖,等价)。
       if (pendingScene.has(ref)) pendingScene.set(ref, JSON.stringify(merged))
-      updateEntry(ref, { source: r.source, scene: merged as ExcalidrawInitialDataState, settings: readBoard(r.source) })
+      updateEntry(ref, { source: r.source, scene: merged as SceneLike, settings: readBoard(r.source) })
       fanoutRemote(ref, remote)
     } catch {
       /* 读失败:保持现状,下次事件再试 */
@@ -217,7 +216,7 @@ async function persistNow(ref: string): Promise<void> {
       const remaining = pendingScene.get(ref)
       const scene = tryParseScene(sceneJson)!
       if (remaining) pendingScene.set(ref, JSON.stringify(mergeScenes(tryParseScene(remaining) ?? {}, scene)))
-      updateEntry(ref, { source: next, scene: scene as ExcalidrawInitialDataState, settings: readBoard(next) })
+      updateEntry(ref, { source: next, scene: scene as SceneLike, settings: readBoard(next) })
       fanoutRemote(ref, scene)
       return
     } catch {
@@ -267,7 +266,7 @@ async function persistSettings(ref: string): Promise<void> {
         const mine = tryParseScene(queuedScene)
         if (mine) pendingScene.set(ref, JSON.stringify(mergeScenes(mine, scene)))
       }
-      updateEntry(ref, { source, settings: readBoard(source), scene: scene as ExcalidrawInitialDataState })
+      updateEntry(ref, { source, settings: readBoard(source), scene: scene as SceneLike })
       fanoutRemote(ref, scene)
       return
     } catch { return }
@@ -305,7 +304,7 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
         if (reuse && existing) entry = existing
         else {
           const parsed = parseDrawing(r.source)
-          const scene = parsed ? tryParseScene(parsed.sceneJson) as ExcalidrawInitialDataState | null : null
+          const scene = parsed ? tryParseScene(parsed.sceneJson) as SceneLike | null : null
           const identity = existing?.identity ?? newFileIdentity()
           entry = { status: scene ? 'ok' : 'corrupt', path: r.path, source: r.source, scene, settings: readBoard(r.source), identity }
           if (scene && parsed) lastSceneJson.set(identity, parsed.sceneJson)
