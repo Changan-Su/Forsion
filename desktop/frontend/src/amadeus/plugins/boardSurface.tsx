@@ -17,7 +17,7 @@ import { flushSync } from 'react-dom'
 import { mountHostReact } from '@lcl/components'
 import { UI_ZOOM_EVENT } from '@lcl/engine'
 import { CaptureUpdateAction, Excalidraw, exportToSvg, getCommonBounds, restoreElements } from '../blocks/excalidraw/forkRuntime'
-import { PENS, PEN_ORDER, type PenType } from '../blocks/excalidraw/pens'
+import { PENS, PEN_ORDER } from '../blocks/excalidraw/pens'
 import { applyPen, widthPatch } from '../blocks/excalidraw/PenRow'
 import type { AppState, BinaryFiles, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import type { PluginBoardHandle, PluginBoardOptions, PluginBoardScene, PluginBoardSvg, PluginBoardTool, PluginBoardViewport } from './types'
@@ -111,7 +111,7 @@ export function mountPluginBoard(el: HTMLElement, initial: PluginBoardOptions): 
   /** 套笔:先套这支笔自己的参数,调用方点名的颜色 / 粗细再盖上去。带填充色的笔(荧光笔、马克笔)填充跟着颜色走。 */
   const pushStyle = (): void => {
     if (!api) return
-    const pen = PENS[PEN_ORDER.includes(o.pen as PenType) ? (o.pen as PenType) : 'default']
+    const pen = PENS[o.pen && PEN_ORDER.includes(o.pen) ? o.pen : 'default']
     applyPen(pen, api)
     const patch = {
       ...(o.strokeColor ? { currentItemStrokeColor: o.strokeColor, ...(pen.backgroundColor && pen.backgroundColor !== 'transparent' ? { currentItemBackgroundColor: o.strokeColor } : null) } : null),

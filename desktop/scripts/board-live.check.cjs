@@ -559,7 +559,7 @@ async function probes(p, pts) {
   await p.waitForTimeout(300)
   const penTitles = await p.evaluate(() =>
     [...document.querySelectorAll('.excalidraw .amx-penrow label')].map((e) => e.title))
-  check('L16 属性面板里挂着 7 支笔', penTitles.length === 7, penTitles.join(' ') || '一支都没有')
+  check('L16 属性面板里含手写与原有七支笔', penTitles.length === 8 && penTitles.includes('手写'), penTitles.join(' ') || '一支都没有')
 
   const clickPen = (name) => p.evaluate((name) => {
     const b = [...document.querySelectorAll('.excalidraw .amx-penrow label')].find((e) => e.title === name)

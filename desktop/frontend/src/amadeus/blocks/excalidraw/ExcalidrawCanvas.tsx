@@ -210,7 +210,7 @@ export default function ExcalidrawCanvas({
   settings: BoardSettings
   /** 只传**改动的字段**:两次点击间设置还没落盘,传整份会把上一次改回去(见 drawingStore.setSettings)。 */
   onSettings: (patch: Partial<BoardSettings>) => void
-  onSceneChange: (sceneJson: string) => void
+  onSceneChange: (readScene: () => string, penDown: boolean) => void
   /** drawingStore 的远端应用器挂钩:外部变更(watcher/SSE)到达时把远端场景元素级合并进活画布。 */
   registerApplier?: (fn: (remote: SceneLike) => void) => () => void
   /** 只读(公开分享页):引擎的 viewModeEnabled —— 能平移缩放看,不能画;onSceneChange 也不会因用户操作而来。 */
@@ -384,8 +384,13 @@ export default function ExcalidrawCanvas({
       const live = api.getSceneElementsIncludingDeleted() as unknown as SceneElement[]
       const merged = reconcileElements(live, remote.elements ?? [])
       if (sameElements(merged, live)) return // 已收敛:零动作,斩断「合并→onChange→写盘→回声」链
+      const restored: readonly OrderedExcalidrawElement[] = restoreElements(merged as unknown as OrderedExcalidrawElement[], null)
+      // The pointer handler mutates the original freedraw until lift. Restoring
+      // an unrelated remote edit must keep that same object in the live scene.
+      const active = api.getAppState().newElement
+      const keepActive = active?.type === 'freedraw' && merged.includes(active as unknown as SceneElement)
       api.updateScene({
-        elements: restoreElements(merged as unknown as OrderedExcalidrawElement[], null),
+        elements: keepActive ? restored.map(el => el.id === active.id ? active : el) : restored,
         captureUpdate: CaptureUpdateAction.NEVER, // 远端笔画不进本端 undo 栈
       })
       const files = Object.values(remote.files ?? {})
@@ -767,7 +772,10 @@ export default function ExcalidrawCanvas({
               && !Object.values(appState.selectedElementIds).some(Boolean),
           }
           setUi((cur) => (sameBoardUi(cur, next) ? cur : next))
-          onSceneChange(serializeAsJSON(elements, appState, files, 'local'))
+          if (!viewMode) {
+            const penDown = appState.newElement?.type === 'freedraw' && appState.lastPointerDownWith === 'pen'
+            onSceneChange(() => serializeAsJSON(elements, appState, files, 'local'), penDown)
+          }
         }}
       >
         {/* 自带菜单从 0.18.1 的 DefaultMainMenu 删减:去掉 Socials 与帮助(上游外链);打开 / 保存到 / 重置画布也去掉 ——
