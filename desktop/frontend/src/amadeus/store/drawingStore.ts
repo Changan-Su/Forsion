@@ -42,7 +42,7 @@ interface DrawStoreState {
   /** 强制重读(missing/corrupt 态「重试」)。 */
   reload(pagePath: string, ref: string, reuse?: boolean): Promise<void>
   /** 记下最新场景并防抖落盘;非 ok 态 no-op(损坏文件绝不回写)。 */
-  save(ref: string, sceneJson: string): void
+  save(ref: string, scene: string | (() => string), owner?: object): void
   /** 新挂载画布的种子:优先取还没落盘的 pendingScene(关了秒开、防抖窗内的竞态),否则 entry.scene。 */
   seedFor(ref: string): ExcalidrawInitialDataState | null
   /** 立即冲刷单个画板(画布卸载时调):清防抖计时器,pending 场景即刻落盘。 */
@@ -68,6 +68,8 @@ function updateEntry(ref: string, patch: Partial<DrawEntry>): void {
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>()
 /** ref → 待落盘的场景 JSON(只留最后一次)。 */
 const pendingScene = new Map<string, string>()
+// While the pen is down, keep the latest scene available for an immediate flush or remount.
+const inkDrafts = new Map<string, { owner?: object; read: () => string }>()
 const sceneRevisions = new Map<string, number>()
 /** ref → 最近一次「与盘面一致」的场景 JSON(load/persist/外部合并时推进)。save 去重基线。 */
 const lastSceneJson = new Map<string, string>()
@@ -169,10 +171,25 @@ function serialize<T>(ref: string, fn: () => Promise<T>): Promise<T> {
   return run
 }
 
+function rememberScene(ref: string, json: string): boolean {
+  if (lastSceneJson.get(ref) === json || pendingScene.get(ref) === json) return false
+  pendingScene.set(ref, json)
+  sceneRevisions.set(ref, (sceneRevisions.get(ref) ?? 0) + 1)
+  return true
+}
+
+function captureInk(ref: string): void {
+  const draft = inkDrafts.get(ref)
+  if (!draft) return
+  rememberScene(ref, draft.read())
+  inkDrafts.delete(ref)
+}
+
 const persist = (ref: string): Promise<void> => { ref = identityOf(ref); return serialize(ref, () => persistNow(ref)) }
 
 async function persistNow(ref: string): Promise<void> {
   const gen = generation
+  captureInk(ref)
   const queued = pendingScene.get(ref)
   const revision = sceneRevisions.get(ref)
   const e = useDrawStore.getState().entries[ref]
@@ -192,6 +209,7 @@ async function persistNow(ref: string): Promise<void> {
       const result = await amadeus.writeDrawing(e.path, next, textFingerprint(fresh.source))
       if (gen !== generation || useDrawStore.getState().entries[ref]?.path !== e.path) return
       if (result?.ok === false) continue
+      captureInk(ref) // Include edits made while the write was in flight in the remote merge.
       lastSceneJson.set(ref, sceneJson)
       if (sceneRevisions.get(ref) === revision) pendingScene.delete(ref)
       // Edits added during CAS remain pending and receive the committed remote
@@ -243,6 +261,7 @@ async function persistSettings(ref: string): Promise<void> {
       }
       // A stroke can queue while this settings write awaits IPC. Carry remote ink
       // into it before advancing its disk baseline, even if the canvas just closed.
+      captureInk(ref)
       const queuedScene = pendingScene.get(ref)
       if (queuedScene && e.source !== fresh.source && parseDrawing(e.source ?? '')?.sceneJson !== parsed.sceneJson) {
         const mine = tryParseScene(queuedScene)
@@ -299,20 +318,24 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     set((s) => ({ entries: publishFileEntry(s.entries, key, entry) }))
   },
 
-  save(ref, sceneJson) {
+  save(ref, scene, owner) {
     ref = identityOf(ref)
-    const e = get().entries[ref]
-    if (!e || e.status !== 'ok') return
-    // 与盘面一致 → 不写。杀掉两类空转:选择/视口级 onChange(serializeAsJSON 会剪掉瞬时态,
-    // 序列化结果不变),以及远端合并应用后画布回声的 onChange(无本地增量时)。
-    if (lastSceneJson.get(ref) === sceneJson || pendingScene.get(ref) === sceneJson) return
-    pendingScene.set(ref, sceneJson)
-    sceneRevisions.set(ref, (sceneRevisions.get(ref) ?? 0) + 1)
+    if (get().entries[ref]?.status !== 'ok') return
+    // A complete snapshot supersedes earlier samples from this canvas. An echo from
+    // a different embed must go through the existing deduplication check independently.
+    if (inkDrafts.has(ref) && inkDrafts.get(ref)?.owner !== owner) captureInk(ref)
+    if (typeof scene === 'function') {
+      inkDrafts.set(ref, { owner, read: scene })
+    } else {
+      inkDrafts.delete(ref)
+      if (!rememberScene(ref, scene)) return
+    }
     scheduleFlush(ref)
   },
 
   seedFor(ref) {
     ref = identityOf(ref)
+    captureInk(ref)
     const pending = pendingScene.get(ref)
     if (pending !== undefined) {
       try {
@@ -341,9 +364,12 @@ export const useDrawStore = create<DrawStoreState>((set, get) => ({
     for (const t of saveTimers.values()) clearTimeout(t)
     saveTimers.clear()
     await Promise.all([...writeChain.values()])
-    const refs = [...pendingScene.keys()]
-    await Promise.all(refs.map((r) => persist(r)))
+    const refs = new Set([...pendingScene.keys(), ...inkDrafts.keys()])
+    await Promise.all([...refs].map((r) => persist(r)))
     await Promise.all([...pendingSettings.keys()].map(ref => serialize(ref, () => persistSettings(ref))))
+    // Applying the committed scene can synchronously report the same pen draft.
+    // Resolve those echoes before treating pending data as a failed account barrier.
+    if (strict) for (const ref of inkDrafts.keys()) captureInk(ref)
     if (strict && (pendingScene.size || pendingSettings.size)) {
       throw new Error(`Drawing changes could not be saved: ${[...pendingScene.keys()].join(', ')}`)
     }
@@ -380,6 +406,7 @@ onNotePathGone((from, kind, to) => {
     for (const ref of refs) {
       clearTimeout(saveTimers.get(ref))
       saveTimers.delete(ref)
+      inkDrafts.delete(ref)
       pendingScene.delete(ref)
       sceneRevisions.delete(ref)
       pendingSettings.delete(ref)
@@ -414,6 +441,7 @@ usePageStore.subscribe((next, previous) => {
   ++generation
   for (const timer of saveTimers.values()) clearTimeout(timer)
   saveTimers.clear()
+  inkDrafts.clear()
   pendingScene.clear()
   sceneRevisions.clear()
   pendingSettings.clear()

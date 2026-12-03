@@ -74,6 +74,60 @@ describe('drawingStore 自动保存', () => {
     expect(store.getState().entries[REF]?.source).toBe(written)
   })
 
+  it('coalesces pen samples until release, idle, or a reader needs the current ink', async () => {
+    const store = await freshStore()
+    const api = store.getState()
+    await api.load(REF, REF)
+    const owner = {}
+    const read = vi.fn(() => SCENE2)
+    for (let i = 0; i < 60; i++) api.save(REF, read, owner)
+    expect(read).not.toHaveBeenCalled()
+    expect(api.seedFor(REF)).toEqual(JSON.parse(SCENE2))
+    expect(read).toHaveBeenCalledTimes(1)
+    api.save(REF, read, owner)
+    api.save(REF, SCENE2, owner)
+    await vi.advanceTimersByTimeAsync(800)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(writeDrawing).toHaveBeenCalledTimes(1)
+  })
+
+  it('flushes an unfinished stroke on account exit and on an idle pen', async () => {
+    const store = await freshStore()
+    const api = store.getState()
+    await api.load(REF, REF)
+    const read = vi.fn(() => SCENE2)
+    api.save(REF, read, {})
+    await vi.advanceTimersByTimeAsync(800)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(writeDrawing).toHaveBeenCalledTimes(1)
+    const next = SCENE2.replace('e1', 'e2')
+    api.save(REF, () => next, {})
+    await api.flushAll(true)
+    expect(writeDrawing).toHaveBeenCalledTimes(2)
+    expect(api.seedFor(REF)?.elements).toEqual(JSON.parse(next).elements)
+  })
+
+  it('retains an unfinished stroke when another embed reports an unchanged scene', async () => {
+    const store = await freshStore()
+    const api = store.getState()
+    await api.load(REF, REF)
+    api.save(REF, () => SCENE2, {})
+    api.save(REF, BLANK_SCENE_JSON, {})
+    await api.flush(REF)
+    expect(api.seedFor(REF)).toEqual(JSON.parse(SCENE2))
+  })
+
+  it('deduplicates the live canvas echo before reporting strict flush failure', async () => {
+    const store = await freshStore()
+    const api = store.getState()
+    await api.load(REF, REF)
+    const owner = {}
+    mod.registerDrawingApplier(REF, () => api.save(REF, () => SCENE2, owner))
+    api.save(REF, () => SCENE2, owner)
+    await expect(api.flushAll(true)).resolves.toBeUndefined()
+    expect(writeDrawing).toHaveBeenCalledTimes(1)
+  })
+
   it('落盘后 scene/seedFor 跟进到最新 —— 重开画布不得回到旧内容(回归)', async () => {
     const store = await freshStore()
     await store.getState().load(REF, REF)

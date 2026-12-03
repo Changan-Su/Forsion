@@ -51,17 +51,41 @@ try {
 const SRC = {
   'excalidraw.js': path.join(pkgDir, 'dist', 'obsidian', 'excalidraw.production.min.js'),
   'excalidraw.css': path.join(pkgDir, 'dist', 'prod', 'index.css'),
+  'ink-LICENSE.txt': path.join(__dirname, '../frontend/src/amadeus/blocks/excalidraw/ink/LICENSE.txt'),
 }
 const FONTS = path.join(pkgDir, 'dist', 'prod', 'fonts')
 
 /** 手写笔补丁的逻辑在 frontend/src/amadeus/blocks/excalidraw/penInput.ts。
  *  钩子按 fork 0.18.122 的压缩原文匹配，每处必须恰好命中一次。升级 fork 时对照上游实现。
  *  修改后增加 PEN_PATCH，确保 postinstall 重建已有副本。 */
-const PEN_PATCH = 3
+const PEN_PATCH = 5
 const PEN_HOOK = 'globalThis.__forsionPenInput'
 const REMOVE_POINTER = 'let o=ve.pointers.size>=2;ve.pointers.delete(t.pointerId),o&&ve.pointers.size<2&&this.state.scrollConstraints&&this.viewport.releaseOverscroll()'
 const FREEDRAW_END = 'let u=He(o,this.state),m=a.points,w=u.x-a.x,b=u.y-a.y;w===m[0][0]&&b===m[0][1]&&(b+=1e-4,w+=1e-4);let D=a.simulatePressure?[]:[...a.pressures,o.pressure];this.scene.mutateElement(a,{points:[...m,k(w,b)],pressures:D})'
 const PEN_PATCHES = [
+  // #12612: only the scheduled RAF move must commit before paint. The
+  // immediate flush() at pointerup keeps the enclosing event's batching.
+  [
+    'Nc=A=>{let e=null,t=null,o=()=>{e=window.requestAnimationFrame(',
+    'Nc=(A,schedule=cb=>window.requestAnimationFrame(cb))=>{let e=null,t=null,o=()=>{e=schedule(',
+  ],
+  [
+    'Ib=A=>Nc(e=>{(0,ZY.unstable_batchedUpdates)(A,e)})',
+    'Ib=A=>Nc(e=>{(0,ZY.unstable_batchedUpdates)(A,e)},cb=>window.requestAnimationFrame(time=>ZY.flushSync(()=>cb(time))))',
+  ],
+  // #12621: the fork generates a plain shape and a separate custom-brush
+  // path. Preserve both contracts (hit testing and SVG export use them too).
+  ['$fA=A=>abA(hv(A))', `$fA=A=>${PEN_HOOK}?.liveSvgPath?.(A,"plain",Qv(A),tbA)??abA(hv(A))`],
+  ['Q0=A=>_fA(WfA(A))', `Q0=A=>${PEN_HOOK}?.liveSvgPath?.(A,"custom",0,tbA,ow)??_fA(WfA(A))`],
+  // Paste, tool changes and unmount can finalize a stroke before pointerup.
+  [
+    'componentDidUpdate(t,o){!this._initialized',
+    `componentDidUpdate(t,o){if(o.newElement&&o.newElement!==this.state.newElement)${PEN_HOOK}?.finishOutline?.(o.newElement);!this._initialized`,
+  ],
+  [
+    'componentWillUnmount(){this.api={...this.api,isDestroyed:!0}',
+    `componentWillUnmount(){if(this.state.newElement)${PEN_HOOK}?.finishOutline?.(this.state.newElement);this.api={...this.api,isDestroyed:!0}`,
+  ],
   // 钩子 1:画布按下的最开头 —— 要赶在 maybeCleanupAfterMissingPointerUp 收掉正在画的那一笔之前。`ve` = 引擎的手势表
   [
     'M(this,"handleCanvasPointerDown",t=>{',
@@ -71,6 +95,12 @@ const PEN_PATCHES = [
   [
     'let c=this.onPointerMoveFromPointerDownHandler(l),C=this.onPointerUpFromPointerDownHandler(l),',
     `let[c,C]=(${PEN_HOOK}?.wrap??((a,b)=>[a,b]))(this.onPointerMoveFromPointerDownHandler(l),this.onPointerUpFromPointerDownHandler(l,t.pointerId),l,t,this.state,A=>He(A,this.state)),`,
+  ],
+  // Reduce trailing at tight corners on new plain stylus strokes. Named brushes use
+  // their own stroke options, saved strokes retain their original streamline.
+  [
+    'streamline:t.pointerType!=="mouse"?d3:vc',
+    'streamline:t.pointerType==="pen"&&!g?0.08:t.pointerType!=="mouse"?d3:vc',
   ],
   // 钩子 3:自由画笔每帧追加点。`t` = pointerDownState
   [
@@ -123,7 +153,7 @@ const PEN_PATCHES = [
   ],
   [
     `a?.type==="freedraw"){${FREEDRAW_END},this.actionManager.executeAction(sa);return}`,
-    `a?.type==="freedraw"){let finish=${PEN_HOOK}?.finishStroke?.(a,o,originPointerId);if(finish===void 0){${FREEDRAW_END}}else if(finish)this.scene.mutateElement(a,finish);this.actionManager.executeAction(sa);return}`,
+    `a?.type==="freedraw"){let finish=${PEN_HOOK}?.finishStroke?.(a,o,originPointerId,e=>He(e,this.state));if(finish===void 0){${FREEDRAW_END}}else if(finish)this.scene.mutateElement(a,finish);this.actionManager.executeAction(sa);return}`,
   ],
 ]
 /** 文案补丁(走查续七 7.6):引擎不导出 i18n,语言包是模块私有的。插两个钩子,逻辑在
@@ -179,7 +209,7 @@ const engine = patchEngine(fs.readFileSync(SRC['excalidraw.js'], 'utf8'))
 fs.rmSync(outDir, { recursive: true, force: true })
 fs.mkdirSync(outDir, { recursive: true })
 fs.cpSync(FONTS, path.join(outDir, 'fonts'), { recursive: true })
-fs.copyFileSync(SRC['excalidraw.css'], path.join(outDir, 'excalidraw.css'))
+for (const name of ['excalidraw.css', 'ink-LICENSE.txt']) fs.copyFileSync(SRC[name], path.join(outDir, name))
 fs.writeFileSync(path.join(outDir, 'excalidraw.js'), engine)
 fs.writeFileSync(stamp, `${version}${STAMP}`)
 console.log('[excalidraw-assets] engine + fonts', version, '->', outDir)

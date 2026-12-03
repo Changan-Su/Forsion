@@ -15,14 +15,15 @@
  *    909 行的 PenSettingsModal。要调参数直接用引擎的属性面板,线宽/颜色/填充一个没少。
  */
 import { useEffect } from 'react'
-import { Brush, Feather, Highlighter, PenLine, PenTool, Pencil, Slash } from 'lucide-react'
+import { Brush, Feather, Highlighter, PenLine, PenTool, Pencil, Signature, Slash } from 'lucide-react'
 import { CaptureUpdateAction } from './forkRuntime'
-import { PENS, PEN_LABELS, PEN_ORDER, type PenStyle, type PenType } from './pens'
+import { PENS, PEN_LABELS, BOARD_PEN_ORDER, type PenStyle, type PenType } from './pens'
 import type { AppState, ExcalidrawImperativeAPI } from '@excalidraw/excalidraw/types'
 import type { ObsidianResetCustomPenState } from '@excalidraw/excalidraw/obsidianTypes'
 import type { BoardUi } from './boardUi'
 
 export const PEN_ICONS: Record<PenType, typeof Brush> = {
+  handwriting: Signature,
   default: Pencil,
   finetip: PenLine,
   fountain: Feather,
@@ -204,7 +205,7 @@ export function usePenRestore(api: ExcalidrawImperativeAPI | null, tool: string,
   }, [api, s, tool, snapshot])
 }
 
-/** 属性面板里的笔排。7 支固定笔,选中态 = penState.active。 */
+/** 属性面板里的笔排。固定笔刷,选中态 = penState.active。 */
 export default function PenRow({
   api,
   ui,
@@ -221,7 +222,7 @@ export default function PenRow({
     // ponytail: 图标一律 currentColor 不染成笔色 —— 「粗到细」两支是 #CECDCC(给深色底用的),
     //   染上去在浅色下几乎看不见,认笔靠 title 就够。
     <div className="amx-penrow buttonList">
-      {PEN_ORDER.map((type) => {
+      {BOARD_PEN_ORDER.map((type) => {
         const Icon = PEN_ICONS[type]
         const on = s.active === type && tool === 'freedraw'
         return (
