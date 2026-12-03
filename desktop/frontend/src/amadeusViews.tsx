@@ -36,6 +36,8 @@ import { PAGE_TOGGLE_ICON, PageStyleMenuItems, pageStyleAttrs, pageStyleEntries,
 import { editorModeOf, useUiOverlay } from './amadeusOverlayStore'
 import { useUiStore } from '@amadeus/store/uiStore'
 import { amadeus } from '@amadeus/api'
+import { CloudFileOpenProgress, downloadPercent, type FileOpenProgress } from '@amadeus/components/CloudFileOpenProgress'
+import { currentPlatform } from './services/platform'
 import { OnlineVaultNotice } from './components/OnlineVaultNotice'
 import { LocalVaultButton } from './amadeusVaultMenu'
 import { UnifiedPage, type UnifiedHistory } from '@amadeus/unified/UnifiedPage'
@@ -2682,6 +2684,8 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
   // route 以 forPath 配对防陈旧:快速切换笔记时,旧文件的分类绝不套在新路径上。
   const [route, setRoute] = useState<{ forPath: string; decision: RouteDecision; root: string | null; unreadable?: boolean } | null>(null)
   const [retryTick, setRetryTick] = useState(0)
+  const cloudPreview = vaultKind === 'online' && currentPlatform() !== 'desktop'
+  const [openProgress, setOpenProgress] = useState<FileOpenProgress>(null)
   /** 已按真实内容(读到了字节)定过案的路径 + 定案时的库根。库根**回填**(null→同一根)靠它挡住二次读,
    *  免得重挂编辑器;库根**换了**(Local↔Cloud、换 vault)则必须重验 —— 同一相对路径在另一棵树里多半
    *  不存在(`X.md` vs `<云名>/X.md`),继续挂着旧库的编辑器 = 它的下一次写盘落进新库。 */
@@ -2727,11 +2731,17 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
     // 库根换了(Local↔Cloud / 换 vault):先退休旧根上这篇的实例 —— 同一相对路径两侧都有时判定仍是 unified,
     // 不退休的话旧实例继续活着,它下一次写盘就把旧库正文落进新库的同名文件(Codex 终审 P0)。
     if (done && done.path === notePath) retireUnifiedPath(notePath)
+    const request = new AbortController()
+    setOpenProgress(null)
+    if (cloudPreview) setRoute((previous) => previous?.unreadable ? null : previous)
     let alive = true
     void (async () => {
       // 读出错(网络 / 限流 / 超时)与「读回 null = 没有这个文件」分开记:出错一律不判 missing(见 readVerdict)。
       let failed = false
-      const read = (): Promise<string | null> => amadeus.readTextFile(notePath).then(
+      const read = (): Promise<string | null> => amadeus.readTextFile(notePath, cloudPreview ? {
+        signal: request.signal,
+        onProgress: (received, total) => { if (alive) setOpenProgress(downloadPercent(received, total)) },
+      } : undefined).then(
         (r) => { failed = false; return r },
         () => { failed = true; return null },
       )
@@ -2752,6 +2762,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
       }
       if (!alive) return
       const decision = routeNote(notePath, raw, upgradeV4Enabled(), new Date().toISOString())
+      if (cloudPreview && decision.editor === 'block') setOpenProgress('preparing')
       if (readVerdict({ raw, failed }, myPs().pages.includes(notePath)) === 'unreadable') {
         // 读出错,或名册里有却读不到 = 瞬时读失败(IPC 未就位 / 网络 / 限流 / 权限),不是「不存在」:不退休任何实例
         // (别的标签可能正编辑着这篇)、不占位成 missing,给一个重试按钮(网络恢复时也自动重试一次)。
@@ -2770,9 +2781,9 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
       }
       setRoute({ forPath: notePath, decision, root: myPs().vaultRoot })
     })()
-    return () => { alive = false }
+    return () => { alive = false; request.abort() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [notePath, vaultRoot, noteKnown, retryTick, ownership])
+  }, [notePath, vaultRoot, noteKnown, retryTick, ownership, cloudPreview])
   const routed = ownership === 'note' && route && route.forPath === notePath ? route.decision : null
   const unifiedRoute = routed?.editor === 'unified' ? routed : null
   const unreadableNote = !!notePath && !!route?.unreadable && route.forPath === notePath
@@ -3231,7 +3242,7 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
           </div>
         </div>
       ) : loadingNote ? (
-        <Skeleton variant="document" />
+        cloudPreview ? <div className="amx-welcome"><CloudFileOpenProgress progress={openProgress} /></div> : <Skeleton variant="document" />
       ) : !activePage ? (
         notePath && loadError ? (
           <div className="amx-welcome">
