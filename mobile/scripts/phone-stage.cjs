@@ -444,6 +444,87 @@ async function seedTags(page) {
 }
 
 const SCENES = {
+  'tablet-layout-a': async (page) => {
+    const title = '登录页验证码不显示'
+    const text = '保留未发送的草稿。\n第二行也要保留。'
+    await openChat(page, title)
+    const input = page.locator('.mb-main .t2c-ta').filter({ visible: true })
+    await input.fill(text)
+    await input.evaluate((node) => {
+      window.__tabletInput = node
+      node.setSelectionRange(4, 8)
+    })
+    // The Android rail takes 76 dp outside the WebView. Make that width unavailable without changing the window query.
+    const railStyle = await page.addStyleTag({ content: '.mb-shell[data-wide] { left: 76px; }' })
+    const list = page.locator('.mb-sidecol, .mb-drawer--left')
+    const main = page.locator('.mb-main')
+    const rows = []
+    const size = async (width, height, wide) => {
+      await page.setViewportSize({ width, height })
+      await page.waitForFunction((want) => document.querySelector('.mb-shell')?.hasAttribute('data-wide') === want, wide)
+      await page.waitForTimeout(450)
+    }
+    const draft = () => input.evaluate((el) => ({
+      same: el === window.__tabletInput, text: el.value, selection: [el.selectionStart, el.selectionEnd],
+    }))
+    try {
+      await size(1194, 820, true)
+      const wide = await draft()
+      const row = list.locator('.t2s-srow[data-sel-id="st-3"]').first()
+      const rowSize = await row.boundingBox()
+      const menu = await row.locator('.t2s-srow-menu').evaluate((el) => ({ opacity: Number(getComputedStyle(el).opacity), h: el.getBoundingClientRect().height }))
+      rows.push(['wide tablet docks a touch-sized list beside the composer', await list.evaluate((el) => el.classList.contains('mb-sidecol')) && rowSize?.height >= 44 && menu.opacity > 0 && menu.h >= 34, JSON.stringify({ row: rowSize?.height, menu })])
+      rows.push(['turning the tablet keeps the active conversation, input node, draft and selection',
+        (await stage.state(page)).title === title && wide.same && wide.text === text && wide.selection.join() === '4,8', JSON.stringify(wide)])
+      await page.screenshot({ path: path.join(OUT, `tablet-a-docked${DARK ? '-dark' : ''}.png`) })
+
+      await stage.action(page, 'right')
+      await size(792, 650, true)
+      rows.push(['shrinking with the right drawer open does not open a second overlay',
+        await page.locator('.mb-drawer--right.open').count() === 1 && await page.locator('.mb-drawer--left.open').count() === 0, ''])
+      await stage.action(page, 'right')
+      const before = await main.boundingBox()
+      rows.push(['a 792 × 650 split starts with the left list closed', !(await list.evaluate((el) => el.classList.contains('open'))) && (await stage.state(page)).left && !((await stage.state(page)).leftInset), ''])
+      await stage.action(page, 'left')
+      const split = await main.boundingBox()
+      const drawer = await list.boundingBox()
+      const open = await list.evaluate((el) => el.classList.contains('open'))
+      rows.push(['the title control opens a sheet over the unchanged main column',
+        open && near(split?.x, before?.x) && near(split?.width, before?.width) &&
+          near(drawer?.x, split?.x) && drawer?.width <= split?.width * 0.8, JSON.stringify({ before, split, drawer })])
+      await page.screenshot({ path: path.join(OUT, `tablet-a-overlay${DARK ? '-dark' : ''}.png`) })
+      await list.locator('.t2s-srow[data-sel-id="st-3"]').first().tap()
+      await page.waitForTimeout(450)
+      rows.push(['selecting the current conversation dismisses the sheet and keeps the draft',
+        !(await list.evaluate((el) => el.classList.contains('open'))) && (await stage.state(page)).title === title && (await draft()).text === text, ''])
+
+      await size(1194, 820, true)
+      rows.push(['leaving split view docks the list again', await list.evaluate((el) => el.classList.contains('mb-sidecol') && !el.hidden), ''])
+      await size(820, 1194, false)
+      await input.focus()
+      await size(820, 570, false)
+      rows.push(['keyboard-only height changes do not enter landscape or switch the conversation',
+        (await stage.nav(page)) === 'detail' && (await stage.state(page)).title === title && (await draft()).text === text, ''])
+
+      await size(820, 1194, false)
+      await size(SCREEN.width, SCREEN.height, false)
+      const returned = await draft()
+      rows.push(['portrait restores the same conversation and composer with both draft lines',
+        (await stage.nav(page)) === 'detail' && (await stage.state(page)).title === title && returned.same && returned.text === text, JSON.stringify(returned)])
+
+      await input.blur()
+      await stage.action(page, 'left')
+      await size(792, 650, true)
+      await input.fill(text + '\n横屏补写。')
+      await size(SCREEN.width, SCREEN.height, false)
+      rows.push(['editing in landscape after leaving the portrait list keeps the composer visible on return',
+        (await stage.nav(page)) === 'detail' && (await stage.state(page)).title === title && (await draft()).text === text + '\n横屏补写。', ''])
+      return rows
+    } finally {
+      await railStyle.evaluate((node) => node.remove())
+      await page.setViewportSize(SCREEN)
+    }
+  },
   home: async (page) => {
     await stage.space(page, 'home')
     await seedNotes(page)
@@ -988,7 +1069,7 @@ const SCENES = {
   // item opened from the docked column while sideways is where it lands; nothing opened from the list = the list.
   'rotate-back': async (page) => {
     const turn = async (wide) => {
-      await page.setViewportSize(wide ? { width: SCREEN.height, height: SCREEN.width } : SCREEN)
+      await page.setViewportSize(wide ? { width: 1180, height: 820 } : SCREEN)
       await page.waitForFunction((w) => document.querySelector('.mb-shell')?.hasAttribute('data-wide') === w, wide, { timeout: 6000 })
       await page.waitForTimeout(700)
     }

@@ -12,7 +12,7 @@
  *   带 `detail.probe` 的那一种只是问「你接不接」:preventDefault 作答,**不许动手**(新加监听方照这个写)。
  * mobile 构建直接渲染它(MobileRoot);desktop/web 由 Shell 在 UI_MODE==='mobile' 时套「手机框」渲染。
  */
-import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
+import { Suspense, createElement, isValidElement, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { flushSync } from 'react-dom'
 import { PanelLeft, PanelRight, X, MoreHorizontal, Plus, Zap, SlidersHorizontal } from 'lucide-react'
 import { useSpaceStore, setActiveSpace, getActiveSpace, redirectOpenFromOnePage, landOnMainPage } from './spaceRegistry'
@@ -33,13 +33,14 @@ import { SPRING_PAGE, springEasing } from './spring'
 import { ExtendViewHost } from './ExtendViewHost'
 import { presentInlineExtension } from './extendView'
 import { NativeExtendView } from './nativeExtendView'
-import { useWorkspace, restoreSingleColumnLayout, presentDrawerExtension, setAfterLayoutHook, setBeforeMainOpenHook, mainOpenCount } from './singleColumnStore'
+import { useWorkspace, restoreSingleColumnLayout, presentDrawerExtension, setAfterLayoutHook, setBeforeMainOpenHook, mainOpenCount, openDockedLeft } from './singleColumnStore'
 import { listFirstNarrow, listFirstNow } from './listFirst'
 import { installListTrips, returnTripOrigin, endReturnTrip } from './listTrips'
 import { onePageLanding } from './pinnedViews'
 import { Skeleton, ViewErrorBoundary, skeletonVariantOf } from './Skeleton'
 import './singleColumn.css'
 import { useEngineI18n } from './i18nSeam'
+import { UI_ZOOM_EVENT } from './menuAnchor'
 import { ViewModeSwitch } from './viewModes'
 import { ViewNavigationFallback } from './viewNavigation'
 // ⚠️ 引擎 chrome 样式。移动端构建把 `Shell.tsx` 换成空壳(mobile/vite.config engineSwap),而
@@ -190,6 +191,7 @@ const watchReader = (fn: () => void): (() => void) => {
 }
 
 function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; docked?: boolean; showFoot?: boolean; page?: boolean }) {
+  const { t } = useEngineI18n()
   const visible = useWorkspace((s) => (side === 'left' ? s.leftVisible : s.rightVisible))
   const footAlive = useFootAlive() // 无条件调用:hooks 不能进条件分支
   const nativeSpaces = useNativeChromeSpaces()
@@ -209,10 +211,10 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
   // 键盘焦点不留在也不落进它里面(点条目的那一下焦点就在条目上)、滑出途中不吃点按(样式里的 ::after)。
   // 外接键盘按 Tab 会走进这些看不见的条目:焦点第一次落进来时才挂 inert,之后 Tab 直接跳过整块。不一上来就挂,
   // 是因为 inert 和那两个属性一样会让整棵子树重算一遍样式 —— 这笔只让真在用键盘走焦点的人付,只用触屏的人从不付。
-  const parkedRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLElement>(null)
   const parked = !!page && !visible
   useEffect(() => {
-    const el = parkedRef.current
+    const el = panelRef.current
     if (!parked || !el) return
     const drop = (): void => { const a = document.activeElement; if (a instanceof HTMLElement && el.contains(a)) a.blur() }
     const onFocusIn = (): void => { drop(); el.inert = true }
@@ -230,7 +232,7 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
   // 仪器:mobile `MODE=trace npm run emu:perf` 每段末尾的「slide … commits」那一行(应该是 none 或个位数)。
   const reader = useSyncExternalStore(watchReader, readerOn)
   useEffect(() => {
-    const el = parkedRef.current
+    const el = panelRef.current
     if (!el) return
     if (!page || !reader) { el.removeAttribute('aria-hidden'); return }
     const timer = window.setTimeout(() => { if (parked) el.setAttribute('aria-hidden', 'true'); else el.removeAttribute('aria-hidden') }, PARK_SETTLE_MS)
@@ -246,12 +248,13 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
   const close = () => useWorkspace.getState().toggleSidebar(side)
   // 「这个抽屉有没有东西可给」:侧栏视图,或(仅左)底部常驻区。见 footAliveOf 上方的注释。
   const alive = leaves.length > 0 || withFoot
-  const sideRef = useRef<HTMLElement>(null)
   const docking = !!docked && visible && alive
-  useEffect(() => {
-    const el = sideRef.current
+  useLayoutEffect(() => {
+    const el = panelRef.current
     if (!docking || !el) return
-    const ro = new ResizeObserver(() => setSideInset(Math.round(el.getBoundingClientRect().right - (el.closest('.mb-shell')?.getBoundingClientRect().left ?? 0))))
+    const measure = () => setSideInset(Math.round(el.getBoundingClientRect().width))
+    const ro = new ResizeObserver(measure)
+    measure()
     ro.observe(el)
     return () => { ro.disconnect(); setSideInset(0) }
   }, [docking])
@@ -275,7 +278,7 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
         ) : (
           <div className="mb-drawer-title">{active?.type === '__extend' ? leaves.find((r) => r.id === active.id)?.title : def ? label(def.displayName) : ''}</div>
         )}
-        {!page && <button className="mb-icon-btn" onClick={close} aria-label="close"><X size={20} /></button>}
+        {!page && <button className="mb-icon-btn" onClick={close} aria-label={t('lcl.mobile.closePanel')}><X size={20} /></button>}
       </div>}
       <div className="mb-drawer-body">
         {active?.type === '__extend' ? <NativeExtendView id={active.id} side={side} /> : def && active ? (
@@ -296,15 +299,11 @@ function Drawer({ side, docked, showFoot, page }: { side: 'left' | 'right'; dock
       {withFoot && <DrawerFoot />}
     </>
   )
-  // 宽屏(>4:3)并排形态:与 main 同排的常驻列(仅左栏用;见 SingleColumnHost)。
-  // docked 也要认 visible(顶栏钮/返回键关左栏后不能还杵在那,Codex 评审 P2)。
-  if (docked) return !visible || !alive ? null : <aside className="mb-sidecol" ref={sideRef}>{inner}</aside>
   return (
-    // 反向横滑关闭(左抽屉左滑/右抽屉右滑)已并进 Host 的 useDrawerDrag —— 三处 fling 判定
-    // (main 呼出 / 抽屉内关 / dim 上关)本来就是同一件事的三个入口,合成一个控制器才有中间态。
-    <div ref={parkedRef} className={`mb-drawer mb-drawer--${side}${visible && alive ? ' open' : ''}`}>
+    // Keep the same panel and scroll container when it changes between a drawer and a docked column.
+    <aside ref={panelRef} hidden={!!docked && !docking} className={docked ? 'mb-sidecol' : `mb-drawer mb-drawer--${side}${visible && alive ? ' open' : ''}`}>
       {warm ? inner : null}
-    </div>
+    </aside>
   )
 }
 
@@ -352,9 +351,10 @@ export function useDrawerDrag(
   wide: boolean,
   hasLeft: boolean,
   hasRight: boolean,
+  leftDocked = wide,
 ): void {
-  const envRef = useRef({ wide, hasLeft, hasRight })
-  envRef.current = { wide, hasLeft, hasRight }
+  const envRef = useRef({ hasLeft, hasRight })
+  envRef.current = { hasLeft, hasRight }
   useEffect(() => {
     const body = bodyRef.current
     if (!body) return
@@ -439,7 +439,7 @@ export function useDrawerDrag(
       clearDrag() // 上一次松手留给下一帧清的内联样式:现在就清,别和这一次的叠在一起
       unspring() // 上一次松手的弹簧还在走:它的内联 transition 会压过 data-drag 的 none,让手指拖着一条过渡
       dr.panel = panel
-      dr.main = envRef.current.wide ? null : body.querySelector<HTMLElement>(':scope > .mb-main') // 宽屏右抽屉不推 main
+      dr.main = wide ? null : body.querySelector<HTMLElement>(':scope > .mb-main')
       dr.dim = body.querySelector<HTMLElement>(':scope > .mb-push-dim')
       dr.nav = !!body.closest('.mb-shell')?.hasAttribute('data-list-first')
       painted = [dr.panel, dr.main, dr.dim].filter((el): el is HTMLElement => !!el)
@@ -482,10 +482,10 @@ export function useDrawerDrag(
         // 开着的那侧优先接管(窄屏一次只开一侧;宽屏左栏是并排常驻的 sidecol,不参与拖拽)。
         // 两级导航的列表层不认「左滑收起」:那等于横着蹭一下列表就被送进主区(进主区只靠点条目)。
         if (ws.rightVisible && dx > 0) { d.side = 'right'; d.opening = false }
-        else if (ws.leftVisible && !env.wide && dx < 0 && !listFirstNow()) { d.side = 'left'; d.opening = false }
+        else if (ws.leftVisible && !leftDocked && dx < 0 && !listFirstNow()) { d.side = 'left'; d.opening = false }
         else if (ws.leftVisible || ws.rightVisible) { d = null; return }
         // 从主页「继续」点进来的这一页:返回是回主页,不是这个 Space 的列表 —— 不跟手拖出列表(系统返回手势照旧,见 listTrips)。
-        else if (dx > 0 && env.hasLeft && !env.wide && !returnTripOrigin()) { d.side = 'left'; d.opening = true }
+        else if (dx > 0 && env.hasLeft && !wide && !returnTripOrigin()) { d.side = 'left'; d.opening = true }
         else if (dx < 0 && env.hasRight) { d.side = 'right'; d.opening = true }
         else { d = null; return }
         if (!arm(d)) { d = null; return } // 面板还没挂上(该侧没有内容)→ 不拖
@@ -529,7 +529,7 @@ export function useDrawerDrag(
       begin(side: 'left' | 'right'): boolean {
         if (d?.side || sys) return false // 页内正拖着,或上一个手势还没收尾
         const ws = useWorkspace.getState()
-        if (side === 'left' && envRef.current.wide) return false // 宽屏左栏是并排的常驻列,不是抽屉
+        if (side === 'left' && leftDocked) return false
         const open = side === 'left' ? ws.leftVisible : ws.rightVisible
         const dr: Drag = { x0: 0, y0: 0, ok: true, side, opening: !open, w: 0, p: open ? 1 : 0, panel: null, main: null, dim: null, nav: false, lastX: 0, lastT: 0, vx: 0, vp: 0, trail: [] }
         if (!arm(dr)) return false
@@ -580,8 +580,7 @@ export function useDrawerDrag(
       clearDrag()
       unspring()
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [bodyRef, wide, leftDocked])
 }
 
 /** 切 Space 但**留在左抽屉里**(用户拍板 2026-08-13:切完接着在面板里找东西,不要被甩回主区)。
@@ -1080,14 +1079,12 @@ function TabSheet({ onClose }: { onClose: () => void }) {
   )
 }
 
-/** 长宽比 > 4:3(横屏手机/平板)→ 左栏与 main 并排推开而非悬浮(用户拍板:默认展开,右栏仍抽屉)。
- *  desktop「手机框」预览是 3:4 竖比,天然不触发。
- *  ⚠️ 还要求宽度 ≥ 520px:竖屏手机弹出键盘后视口只剩一条矮横条(360×260 这种),单看长宽比会被判成「宽屏」,
- *     左栏当场并排弹出、收键盘后还留着(Codex 评审 2026-10-02)。竖屏手机宽 ≤ 480,横屏手机 ≥ 640,520 卡在中间。 */
-const WIDE_QUERY = '(min-aspect-ratio: 4/3) and (min-width: 520px)'
-/** 宿主替我们判过就用它的(`<html data-native-wide="1|0">`):Android 外壳宽屏时在左边立一条竖条(Space 切换),WebView 窄掉
- *  76dp —— 按 WebView 自己的宽判,4:3 的平板会来回翻(竖条出现 → 不够宽 → 竖条收起 → 又够宽)。外壳按整个窗口判,
- *  同一条线(NativeChromePlugin.wideWindow,数字与 WIDE_QUERY 一致),见 mobile/src/nativeChrome.ts。没有宿主照旧看视口。 */
+/** Match NativeChromePlugin.wideWindow. The whole window chooses Space navigation, including narrow landscape splits. */
+const WIDE_QUERY = '(min-aspect-ratio: 6/5) and (min-width: 520px)'
+const LEFT_DOCK_MIN_WIDTH = 820 // Width after the Space rail, side insets and UI zoom.
+const isEditable = (el: EventTarget | null): boolean => el instanceof HTMLElement && (el.isContentEditable || el.matches('textarea, input'))
+
+/** Android reports the whole window's shape before subtracting the rail from the WebView. */
 const wideNow = (): boolean => {
   const host = document.documentElement.dataset.nativeWide
   return host ? host === '1' : window.matchMedia(WIDE_QUERY).matches
@@ -1097,31 +1094,55 @@ function useWideAspect(enabled: boolean): boolean {
   useEffect(() => {
     if (!enabled) return
     const mq = window.matchMedia(WIDE_QUERY)
-    const on = (): void => setWide(wideNow())
-    on() // 旋转/分屏即时跟随
+    const touch = window.matchMedia('(pointer: coarse)')
+    let lastWidth = window.innerWidth
+    let focusFrame = 0
+    const on = (): void => {
+      const width = window.innerWidth
+      const heightOnly = width === lastWidth
+      lastWidth = width
+      // A Web keyboard can resize the layout viewport. Rotation and a width change still take effect.
+      if (!document.documentElement.dataset.nativeWide && touch.matches && isEditable(document.activeElement) && heightOnly) return
+      setWide(wideNow())
+    }
+    const onFocusOut = (event: FocusEvent): void => {
+      if (!isEditable(event.target)) return
+      cancelAnimationFrame(focusFrame)
+      focusFrame = requestAnimationFrame(on)
+    }
+    setWide(wideNow())
+    window.addEventListener('resize', on)
+    document.addEventListener('focusout', onFocusOut)
     mq.addEventListener('change', on)
     const mo = new MutationObserver(on)
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-native-wide'] })
-    return () => { mq.removeEventListener('change', on); mo.disconnect() }
+    return () => {
+      window.removeEventListener('resize', on)
+      document.removeEventListener('focusout', onFocusOut)
+      cancelAnimationFrame(focusFrame)
+      mq.removeEventListener('change', on)
+      mo.disconnect()
+    }
   }, [enabled])
   return enabled && wide
 }
 
-/** React: the shell's wide layout (docked left column; on Android the Space rail). Shared views can opt out of
+/** React: the shell's wide layout (Space rail where supported). Shared views can opt out of
  *  watching layout changes when they are outside this shell. */
 export function useWideLayout(enabled = true): boolean { return useWideAspect(enabled) }
 
 export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildDefault?: () => void }> = ({ buildDefault }) => {
-  useEffect(() => {
-    const ws = useWorkspace.getState()
-    // 宽窄先于还原同步:还原 / 建默认要据此展开并排左栏(dockLeftIfWide);下面 [wide] 那条 effect 排在这条之后才跑
-    ws.setWideMode(wideNow())
-    if (buildDefault) ws.setDefaultBuilder(buildDefault)
-    // 冷启动先还原上次的标签 + 激活项(桌面是 WorkspaceHost.onReady 的 tryRestoreLayout,单列这边
-    // 是三桶 leaf 的序列化);首启 / 整份不可用才构建当前 Space 的默认布局。挂载之前已经摆上了的由它自己认(照用,但发令枪要响)。
-    if (!restoreSingleColumnLayout()) buildDefault?.()
-    landOnEntry() // 冷启动的落点(固定主视图 / 两级导航的列表层);还原成功那条路已由钩子落过,这里幂等
-    ws.refreshTabs()
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const [columnRoom, setColumnRoom] = useState<boolean | null>(null)
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body) return
+    const measure = () => setColumnRoom(body.clientWidth >= LEFT_DOCK_MIN_WIDTH)
+    const observer = new ResizeObserver(measure)
+    measure()
+    observer.observe(body)
+    window.addEventListener(UI_ZOOM_EVENT, measure)
+    return () => { observer.disconnect(); window.removeEventListener(UI_ZOOM_EVENT, measure) }
   }, [])
 
   const mainRef = useRef<HTMLElement | null>(null)
@@ -1143,6 +1164,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   const ribbonItems = useRibbonStore((s) => s.items)
   const dotted = useDotted(ribbonItems)
   const wide = useWideAspect(true)
+  const leftDocked = wide && columnRoom === true
   // 手机上全局项不在「⋯」里了(见 moreSheet.ts 的 MoreSeats):挪去「全部」半屏的那些亮了红点,点挂在 Dock「全部」那一格上(allDot)。
   const seats = seatsOf(nativeSpaces && !wide, useSpaceStore((s) => s.spaces.length))
   const dotLabel = (it: RibbonItem | undefined): string | null => (it ? String(it.dot?.label?.() ?? '').slice(0, 120) : null) // Kotlin 拒收超过 128 的 label
@@ -1235,7 +1257,10 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
         ...(extras?.capLeftMax ? { capLeftMax: extras.capLeftMax } : {}),
       }, {
         // 从主页「继续」点进来的那一页:返回回主页(returnFromTrip);别的照旧回这个 Space 的列表。
-        left: () => { if (!returnFromTrip()) useWorkspace.getState().toggleSidebar('left') },
+        left: () => {
+          const ws = useWorkspace.getState()
+          if (ws.wideMode || !returnFromTrip()) ws.toggleSidebar('left')
+        },
         right: () => useWorkspace.getState().toggleSidebar('right'),
         tabs: () => chromeActions.current.tabs(),
         more: () => chromeActions.current.more(),
@@ -1276,9 +1301,9 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   useEffect(() => { if (leftVisible) lastOpened.current = 'left' }, [leftVisible])
   useEffect(() => { if (rightVisible) lastOpened.current = 'right' }, [rightVisible])
   useEffect(() => {
-    if (wide || !leftVisible || !rightVisible) return
-    useWorkspace.getState().toggleSidebar(lastOpened.current === 'left' ? 'right' : 'left')
-  }, [leftVisible, rightVisible, wide])
+    const ws = useWorkspace.getState()
+    if (!ws.leftDocked && ws.leftVisible && ws.rightVisible) ws.toggleSidebar(lastOpened.current === 'left' ? 'right' : 'left')
+  }, [leftVisible, rightVisible, leftDocked])
   // 进入宽屏布局:左栏默认并排展开(用户拍板);离开宽屏回抽屉形态(visible 状态原样保留)。
   // 手机横过来再转回去(两级导航,走查 2026-11-19 g;用户拍板):回到转之前那一层。并排停靠把左栏打开了,出宽屏后
   // 它还开着 = 列表层,以前一律落在列表。进宽屏时记下「左栏开没开、主区打开过几次」(停靠之前记);出宽屏时横着期间在
@@ -1286,38 +1311,47 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   // ⚠️ 先摆左栏、再公布窄屏:公布的那一下左栏要是还开着,就是列表层 —— 列表行程(listTrips)当场把页内历史截成一页,
   //    回到详情后返回就跳过了这一趟里走过的页(Codex 评审)。
   const wideEntry = useRef<{ list: boolean; opens: number } | null>(null)
-  const wideSeen = useRef(false)
-  useEffect(() => {
+  const initialized = useRef(false)
+  const keepDetail = (): void => { if (wideEntry.current) wideEntry.current.list = false }
+  useLayoutEffect(() => {
+    if (columnRoom === null) return
     const ws = useWorkspace.getState()
-    const cold = !wideSeen.current // 挂载时这一趟:一启动就是横着的,没有「转之前那一层」—— 转回竖屏按进 Space 的落点(列表层)
-    wideSeen.current = true
+    const cold = !initialized.current
     if (wide) {
-      ws.setWideMode(true) // store 据此决定主区导航后是否自动收左抽屉
-      wideEntry.current = { list: cold || ws.leftVisible, opens: mainOpenCount() }
-      if (!ws.leftVisible && (ws.leftLeaves.length > 0 || ws.sidebarDefaults.left.length > 0)) ws.toggleSidebar('left')
-      return
+      const entering = !wideEntry.current
+      if (entering) wideEntry.current = { list: !cold && ws.leftVisible, opens: mainOpenCount() }
+      ws.setWideMode(true, leftDocked)
+      if (!leftDocked && (entering || ws.leftDocked) && ws.leftVisible) ws.toggleSidebar('left')
+      if (leftDocked && (entering || !ws.leftDocked) && !ws.leftVisible && hasLeft) ws.toggleSidebar('left')
+    } else {
+      const entry = wideEntry.current
+      wideEntry.current = null
+      const list = entry && listFirstNarrow() ? mainOpenCount() === entry.opens && entry.list : null
+      if (list === false && ws.leftVisible) ws.toggleSidebar('left')
+      ws.setWideMode(false, false)
+      if (list === true && !useWorkspace.getState().leftVisible) ws.toggleSidebar('left')
     }
-    const entry = wideEntry.current
-    wideEntry.current = null
-    const list = entry && listFirstNarrow() ? mainOpenCount() === entry.opens && entry.list : null
-    if (list === false && ws.leftVisible) ws.toggleSidebar('left')
-    ws.setWideMode(false)
-    if (list === true && !useWorkspace.getState().leftVisible) ws.toggleSidebar('left')
-  }, [wide])
-  // 横着换了 Space:进来时那一层不再作数,从新 Space 的落点(停靠着的列表)重新记。同步订阅、不走 effect:从主页「继续」
-  // 点开一篇笔记是「先切到笔记 Space、再开那篇」一口气做完的,effect 里再记就把那一下开也吞了(Codex 评审)。
+    if (!cold) return
+    // Restore only after the first measurement. Bootstrap may already have populated the workspace.
+    initialized.current = true
+    if (buildDefault) ws.setDefaultBuilder(buildDefault)
+    if (!restoreSingleColumnLayout()) buildDefault?.()
+    openDockedLeft()
+    landOnEntry()
+    ws.refreshTabs()
+  }, [columnRoom, wide, leftDocked, hasLeft, buildDefault])
+  // A Space selected in landscape shows its main view. The previous Space's portrait level no longer applies.
   useEffect(() => useSpaceStore.subscribe((s, p) => {
-    if (s.activeSpaceId !== p.activeSpaceId && wideEntry.current) wideEntry.current = { list: true, opens: mainOpenCount() }
+    if (s.activeSpaceId !== p.activeSpaceId && wideEntry.current) wideEntry.current = { list: false, opens: mainOpenCount() }
   }), [])
 
   // 关抽屉(dim 层点击):窄屏一次只开一侧,右优先(右开着必是最上)。横滑关闭走 useDrawerDrag。
   const closeDrawers = (): void => {
     const ws = useWorkspace.getState()
     if (ws.rightVisible) ws.toggleSidebar('right')
-    else if (ws.leftVisible && !wide) ws.toggleSidebar('left')
+    else if (ws.leftVisible && !leftDocked) ws.toggleSidebar('left')
   }
-  const bodyRef = useRef<HTMLDivElement | null>(null)
-  useDrawerDrag(bodyRef, wide, hasLeft, hasRight)
+  useDrawerDrag(bodyRef, wide, hasLeft, hasRight, leftDocked)
   // data-native-sheet 由 nativeSheet.ts 直接写在壳上(不经 React 状态:开合一次半屏不重画整个壳);挂上就照当前状态写,卸下时撤掉
   const unbindSheetMark = useRef<(() => void) | null>(null)
   const shellRef = useCallback((el: HTMLDivElement | null) => {
@@ -1325,7 +1359,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     unbindSheetMark.current = el ? bindNativeSheetMark(el) : null
   }, [])
   // 两级导航的列表层整屏盖住 main,没有「被推开的 main」可罩 —— 遮罩只跟右抽屉。
-  const pushed = !wide && ((leftVisible && !listFirst) || rightVisible)
+  const dimmed = rightVisible || (leftVisible && !listFirst && !leftDocked)
   const showPhonePage = !!phonePage && !!renderPhonePage && nativeSpaces && !wide
 
   {/* 按钮收成左右两组胶囊(Obsidian 式)。顺序不许动:mobile e2e(note-open)靠
@@ -1334,7 +1368,7 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     <header className="mb-topbar">
       <div className="mb-cap">
         {hasLeft ? (
-          <button className="mb-icon-btn" onClick={() => useWorkspace.getState().toggleSidebar('left')} aria-label="left panel"><PanelLeft size={20} /></button>
+          <button className="mb-icon-btn" onClick={() => useWorkspace.getState().toggleSidebar('left')} aria-label={tr('lcl.mobile.leftPanel')} aria-expanded={leftVisible}><PanelLeft size={20} /></button>
         ) : <span className="mb-icon-btn mb-icon-btn--ghost" />}
       </div>
       {/* 看法胶囊(viewModes):活动视图登记了就画在两颗胶囊中间,随顶栏一起藏;抽屉盖住主区时不画(那会儿看的是列表)。 */}
@@ -1373,15 +1407,15 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
           宽屏:左栏 docked 并排(sidecol),右栏滑入但不推 main。 */}
       {/* 「应用」「我」盖着时下面这层既不给读屏、也不给外接键盘(inert),焦点交给那一页 */}
       <div ref={bodyRef} className={`mb-body${!wide && leftVisible ? ' push-left' : ''}${!wide && rightVisible ? ' push-right' : ''}`} aria-hidden={showPhonePage || undefined} inert={showPhonePage || undefined}>
-        <Drawer side="left" docked={wide} showFoot page={listFirst} />
-        <main ref={mainRef} className="mb-main">
+        <Drawer side="left" docked={leftDocked} showFoot page={listFirst} />
+        <main ref={mainRef} className="mb-main" onFocusCapture={(event) => { if (isEditable(event.target)) keepDetail() }} onInputCapture={keepDetail}>
           {/* ⚠️ 胶囊顶栏必须住在 .mb-main 里,不能挂在 .mb-shell 上:
               ① push 抽屉的 translate 只打在 .mb-main —— 挂外面胶囊就不跟着内容滑,视觉当场穿帮;
               ② 宽屏 docked 形态左栏(.mb-sidecol)与 main 并排,挂外面的 left:0 会盖到左栏头上。 */}
           {!nativeChrome && topbar}
           <LeafHost />
         </main>
-        <div className={`mb-push-dim${pushed || (wide && rightVisible) ? ' on' : ''}`} onClick={closeDrawers} />
+        <div className={`mb-push-dim${dimmed ? ' on' : ''}`} onClick={closeDrawers} />
         <Drawer side="right" />
         {/* Space 作用域的浮层(floatLayer.ts):贴在内容区上,底部锚点让开原生外壳的底栏。 */}
         <SpaceFloatLayer />
