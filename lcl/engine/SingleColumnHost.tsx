@@ -1310,23 +1310,29 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
   // 主区点开过东西就落在它(详情层),否则回到进来时那一层。只管出宽屏后是两级导航的那一头(手机 / 竖屏平板),别的形态照旧。
   // ⚠️ 先摆左栏、再公布窄屏:公布的那一下左栏要是还开着,就是列表层 —— 列表行程(listTrips)当场把页内历史截成一页,
   //    回到详情后返回就跳过了这一趟里走过的页(Codex 评审)。
-  const wideEntry = useRef<{ list: boolean; opens: number } | null>(null)
+  const wideEntry = useRef<{ level: 'list' | 'detail' | 'space'; opens: number } | null>(null)
   const initialized = useRef(false)
-  const keepDetail = (): void => { if (wideEntry.current) wideEntry.current.list = false }
+  const keepDetail = (): void => { if (wideEntry.current) wideEntry.current.level = 'detail' }
   useLayoutEffect(() => {
     if (columnRoom === null) return
     const ws = useWorkspace.getState()
     const cold = !initialized.current
     if (wide) {
       const entering = !wideEntry.current
-      if (entering) wideEntry.current = { list: !cold && ws.leftVisible, opens: mainOpenCount() }
+      if (entering) wideEntry.current = { level: cold ? 'space' : ws.leftVisible ? 'list' : 'detail', opens: mainOpenCount() }
       ws.setWideMode(true, leftDocked)
       if (!leftDocked && (entering || ws.leftDocked) && ws.leftVisible) ws.toggleSidebar('left')
       if (leftDocked && (entering || !ws.leftDocked) && !ws.leftVisible && hasLeft) ws.toggleSidebar('left')
     } else {
       const entry = wideEntry.current
       wideEntry.current = null
-      const list = entry && listFirstNarrow() ? mainOpenCount() === entry.opens && entry.list : null
+      let list: boolean | null = null
+      if (entry && listFirstNarrow()) {
+        const tab = ws.mainTabs.find((view) => view.active)
+        const session = tab && ws.chatSurfaces[tab.id]?.closest('[data-session-id]')
+        const hasDetail = !!(tab?.filePath || tab?.sessionId || session)
+        list = mainOpenCount() === entry.opens && (entry.level === 'list' || (entry.level === 'space' && !hasDetail))
+      }
       if (list === false && ws.leftVisible) ws.toggleSidebar('left')
       ws.setWideMode(false, false)
       if (list === true && !useWorkspace.getState().leftVisible) ws.toggleSidebar('left')
@@ -1340,9 +1346,11 @@ export const SingleColumnHost: React.FC<{ dark?: boolean; soft?: boolean; buildD
     landOnEntry()
     ws.refreshTabs()
   }, [columnRoom, wide, leftDocked, hasLeft, buildDefault])
-  // A Space selected in landscape shows its main view. The previous Space's portrait level no longer applies.
+  // A cold start or a Space change in landscape has no previous portrait level. On rotation a blank main view falls
+  // back to the list; a loaded conversation or file stays visible. The synchronous subscription counts a Home Continue
+  // click's main open after the Space switch.
   useEffect(() => useSpaceStore.subscribe((s, p) => {
-    if (s.activeSpaceId !== p.activeSpaceId && wideEntry.current) wideEntry.current = { list: false, opens: mainOpenCount() }
+    if (s.activeSpaceId !== p.activeSpaceId && wideEntry.current) wideEntry.current = { level: 'space', opens: mainOpenCount() }
   }), [])
 
   // 关抽屉(dim 层点击):窄屏一次只开一侧,右优先(右开着必是最上)。横滑关闭走 useDrawerDrag。
