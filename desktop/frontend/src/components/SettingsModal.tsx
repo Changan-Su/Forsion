@@ -42,6 +42,7 @@ import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
 import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
+import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
@@ -1897,6 +1898,7 @@ export const SettingsModal: React.FC<{
                         </button>
                       )}
                     </section>
+                    {isDesktop && cloudAccount && <CloudRouteSettings external={externalConn} />}
                     {isDesktop && (
                       <section className="settings-panel settings-mode-panel" data-setting-anchor="backend-mode">
                         <div className="settings-panel-head settings-panel-head--actions">

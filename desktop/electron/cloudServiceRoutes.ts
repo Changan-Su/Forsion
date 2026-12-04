@@ -1,0 +1,94 @@
+import { readFile } from 'node:fs/promises'
+import { createSerialQueue, writePrivateJson } from './configWrite'
+import {
+  canonicalCloud, serviceEdge, admittedServiceRelay, serviceIds, validPreference,
+  type ApiService, type CloudService, type RoutePreference, type RouteReading, type ServiceRouteState,
+} from '../../tangu-agent/src/core/cloudServiceRoutes'
+
+const probePaths: Record<ApiService, string> = {
+  chat: '/api/models?type=llm', tts: '/api/models?type=tts', catalog: '/api/models',
+  market: '/api/market/items', connect: '/api/connect/store',
+}
+const median = (values: number[]): number | null => {
+  if (!values.length) return null
+  const v = [...values].sort((a,b) => a-b), half = Math.floor(v.length / 2)
+  return Math.round(v.length % 2 ? v[half] : (v[half-1] + v[half]) / 2)
+}
+
+export class CloudServiceRoutes {
+  private state: ServiceRouteState = { preferences: {}, readings: {}, measuredAt: 0 }
+  private readonly queue = createSerialQueue()
+  private pending?: Promise<void>
+  private readonly loaded: Promise<void>
+  constructor(private readonly file: string, private readonly active: () => boolean | Promise<boolean>, private readonly transport = fetch) {
+    this.loaded = this.load()
+  }
+  private async load() {
+    try {
+      const stored = JSON.parse(await readFile(this.file, 'utf8'))
+      if (Number.isFinite(stored.measuredAt) && stored.measuredAt <= Date.now()) {
+        for (const id of Object.keys(probePaths) as ApiService[]) {
+          const r = stored.readings?.[id]
+          if (r && [r.direct, r.hk].every(n => n === null || (Number.isFinite(n) && n >= 0)) &&
+              Number.isSafeInteger(r.pairs) && Number.isSafeInteger(r.hkWins)) this.state.readings[id] = r
+        }
+        this.state.measuredAt = stored.measuredAt
+      }
+      for (const id of serviceIds) {
+        if (validPreference(stored.preferences?.[id])) this.state.preferences[id] = stored.preferences[id]
+      }
+    } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[cloud-routes] Could not read device preferences') }
+  }
+  async get() { await this.loaded; return this.state }
+  async set(id: CloudService, pref: RoutePreference) {
+    if (!serviceIds.includes(id) || !validPreference(pref)) throw new Error('Invalid route preference')
+    await this.loaded
+    return this.queue(async () => {
+      const next = { ...this.state, preferences: { ...this.state.preferences, [id]:pref } }
+      await writePrivateJson(this.file, next)
+      this.state = next
+      return next
+    })
+  }
+  private async time(origin: string, path: string) {
+    const start = performance.now()
+    try {
+      const r = await this.transport(origin + path, { method:'HEAD', redirect:'error', signal:AbortSignal.timeout(3500) })
+      if (!r.ok || !r.headers.get('content-type')?.includes('application/json') ||
+          (origin === serviceEdge && r.headers.get('X-Forsion-Relay-Edge') !== 'hk-api-v1')) return null
+      return Math.round(performance.now() - start)
+    } catch { return null }
+  }
+  private async measure() {
+    if (!await this.active()) return
+    const available = await admittedServiceRelay(this.transport)
+    const readings: ServiceRouteState['readings'] = {}
+    // One pair at a time. HEAD probes never run inference or duplicate a user request.
+    for (const id of Object.keys(probePaths) as ApiService[]) {
+      const direct: number[] = [], hk: number[] = [], pairedDirect: number[] = [], pairedHk: number[] = []
+      let wins = 0
+      for (let i=0; i<(available ? 6 : 1); i++) {
+        const [a,b] = await Promise.all([this.time(canonicalCloud, probePaths[id]),
+          available ? this.time(serviceEdge, probePaths[id]) : null])
+        if (a !== null) direct.push(a)
+        if (b !== null) hk.push(b)
+        if (a !== null && b !== null) { pairedDirect.push(a); pairedHk.push(b); if (b<a) wins++ }
+        if (i === 1 && (!hk.length || !direct.length)) break
+      }
+      const reading: RouteReading = { direct:median(pairedDirect.length ? pairedDirect : direct),
+        hk:median(pairedHk.length ? pairedHk : hk), pairs:pairedDirect.length, hkWins:wins }
+      readings[id] = reading
+    }
+    await this.queue(async () => {
+      const next = { ...this.state, readings, measuredAt:Date.now() }
+      await writePrivateJson(this.file, next)
+      this.state = next
+    })
+  }
+  async refresh() {
+    await this.loaded
+    this.pending ??= this.measure().finally(() => { this.pending = undefined })
+    await this.pending
+    return this.state
+  }
+}

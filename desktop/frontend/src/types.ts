@@ -629,6 +629,10 @@ declare global {
       clearConfigRecoveryNotice?(): Promise<void>
       documentTasks?: import('../../shared/documentTasks').DocumentTaskClaimsApi
       setConfig(patch: Partial<StoredDesktopConfig>): Promise<StoredDesktopConfig>
+      cloudRoutes?: {
+        get(refresh?: boolean): Promise<import('../../../tangu-agent/src/core/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+        set(service: string, preference: string): Promise<import('../../../tangu-agent/src/core/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+      }
       backendStatus?(): Promise<BackendStatusInfo>
       backendLogs?(): Promise<string[]>
       backendRestart?(): Promise<BackendStatusInfo>
