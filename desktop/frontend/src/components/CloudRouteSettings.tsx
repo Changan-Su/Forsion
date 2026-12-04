@@ -75,15 +75,15 @@ export function CloudRouteSettings({ external }: { external: boolean }) {
         const reading = id === 'vault' || !state || Date.now()-state.measuredAt >= routeLifetime ? undefined : state.readings[id]
         const node = selectNode(pref, reading)
         return <div key={id} className="cloud-service-row">
-          <div><label htmlFor={'cloud-route-'+id}>{t('cloudRoutes.'+id)}</label>
+          <div><label htmlFor={'cloud-route-'+id}>{t(`cloudRoutes.${id}`)}</label>
             <small>{id === 'vault' ? t('cloudRoutes.vaultHelp') : reading
               ? t('cloudRoutes.direct')+' '+fmt(reading.direct)+' · '+t('cloudRoutes.hk')+' '+fmt(reading.hk)
               : t('cloudRoutes.noSample')}</small>
-            {reading && <small aria-live="polite">{t('cloudRoutes.'+node)}{node !== 'offline' && pref !== 'auto' && pref !== node ? ' · '+t('cloudRoutes.fallback') : ''}</small>}
+            {reading && <small aria-live="polite">{t(`cloudRoutes.${node}`)}{node !== 'offline' && pref !== 'auto' && pref !== node ? ' · '+t('cloudRoutes.fallback') : ''}</small>}
           </div>
           <select id={'cloud-route-'+id} value={pref} disabled={!state || busy || (!state.extendReady && (id === 'vault' || id === 'connect')) || (external && (id === 'chat' || id === 'tts'))}
             onChange={e => void update(id, e.target.value as RoutePreference)}>
-            {(['auto','direct','hk'] as const).map(key => <option key={key} value={key}>{t('cloudRoutes.'+key)}</option>)}
+            {(['auto','direct','hk'] as const).map(key => <option key={key} value={key}>{t(`cloudRoutes.${key}`)}</option>)}
           </select>
         </div>
       })}
