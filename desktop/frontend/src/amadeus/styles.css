@@ -3612,7 +3612,8 @@ body.amx-marquee-active * {
 .am-app .unified-block-menu [data-sub].is-open,
 .am-app .unified-block-menu [data-act='blockColor'].is-open { background: var(--menu-hover); color: var(--text); }
 .am-app .unified-block-submenu .ubm-check { color: var(--text-muted); }
-/* 「转换为」子菜单行尾的键位(Notion ⌘⌥ 数字,notionKeys.ts):淡字放末列,打勾那项的勾跟在它后面。 */
+/* 「转换为」子菜单 / 搜索结果行尾的键位(Notion ⌘⌥ 数字,notionKeys.ts):淡字放末列,打勾那项的勾跟在它后面。 */
+.am-app .unified-block-menu .ubm-key,
 .am-app .unified-block-submenu .ubm-key {
   margin-left: auto;
   padding-left: 16px;
@@ -3621,6 +3622,36 @@ body.amx-marquee-active * {
   font-variant-numeric: tabular-nums;
 }
 .am-app .unified-block-submenu .ubm-key + .ubm-check { margin-left: 6px; }
+/* 块菜单顶上的搜索格(BlockMenuSearch.tsx):外观同左栏「搜索笔记」框(sidebar2.css .t2s-search)。
+   搜索时原菜单项藏起 —— 还在 DOM 里,结果里「操作」那组点的就是它们。 */
+.am-app .unified-block-menu .ubm-search {
+  display: flex;
+  align-items: center;
+  gap: 5.5px;
+  margin: 2px 2px 4px;
+  padding: 5px 8.5px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--overlay-light, rgba(127, 127, 127, 0.08));
+  color: var(--text-muted);
+}
+.am-app .unified-block-menu .ubm-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--ui-font-body, 13px);
+}
+.am-app .unified-block-menu.is-searching > :not(.ubm-search):not(.ubm-results) { display: none; }
+.am-app .unified-block-menu .ubm-ic { display: inline-flex; flex: none; }
+.am-app .unified-block-menu .ubm-empty {
+  padding: 6px 8px;
+  color: var(--text-muted);
+  font-size: var(--ui-font-meta, 12px);
+}
 
 
 /* 列表项折叠(unified/listFold.ts,会话态):折起时子列表整只藏起,项上留一个常驻展开箭头。

@@ -2,10 +2,12 @@
 // 写法照全库替换(noteBatchReplace):先冲洗这篇的待存 → 按住旧编辑器的整篇写 → 读 → 改 → 带基线比对写 →
 // 放手并通知同窗开着它的实例回灌。这篇手里还有没落盘的字、被锁定、或期间被改过 → 不写,记进 failed 交给调用方提示。
 import { textFingerprint } from '@amadeus-shared/writeConflict'
-import { restoreMovedAnchors, retargetMovedAnchors, type MovedAnchors } from '@amadeus-shared/movedAnchors'
+import { linkNameFrom, restoreMovedAnchors, retargetMovedAnchors, type MovedAnchors } from '@amadeus-shared/movedAnchors'
 import { amadeus } from '../api'
 import { flushNoteForReplace, holdLegacyForReplace, usePageStore } from '../store/pageStore'
-import { announceUnifiedWrite, hasDirtyUnifiedPath } from './lifecycle'
+import { announceUnifiedWrite, hasDirtyUnifiedPath, hasUnifiedInstance, unifiedInsertMarkdown } from './lifecycle'
+import { appendToNote, endsInsideOpenBlock } from './blockLinks'
+import { fromDisk } from './eol'
 import { readNoteLocked } from './viewMemory'
 
 export interface LinkRewriteResult {
@@ -53,4 +55,15 @@ export async function retargetBacklinks(parent: string, child: string, moved: Mo
 /** 反向(撤销转换):只动正向改过的那几篇,指向 child 的链接改回 parent。pages 要在 child 进回收站之前取。 */
 export function restoreBacklinks(parent: string, child: string, files: readonly string[], pages: readonly string[], titleAnchor: string): Promise<LinkRewriteResult> {
   return rewriteNotes(files, (raw, p) => restoreMovedAnchors(raw, p, parent, child, pages, titleAnchor))
+}
+
+/** 左栏「＋」/ 右键「新建子笔记」之后,父页末尾加一行页面行 `[[子页]]`(方案 more.html 第 3 条)。
+ *  只在新建时调(拖进来变成子页面不改父页正文)。父页锁定 → 不加;父页开着 → 走它的编辑器(进它的撤销栈、它自己存);
+ *  没开(或那份编辑器不收,比如在阅读模式)→ 冲洗 + 带基线写,冲突 / 结尾落在没收口的代码块里 → 不加、不报错。 */
+export async function appendPageRow(parent: string, child: string, pages: readonly string[]): Promise<boolean> {
+  if (readNoteLocked(usePageStore.getState().vaultRoot, parent)) return false
+  const md = `[[${linkNameFrom(child, pages, parent)}]]`
+  if (hasUnifiedInstance(parent) && unifiedInsertMarkdown(parent, md, 'end')) return true
+  const r = await rewriteNotes([parent], (raw) => (endsInsideOpenBlock(fromDisk(raw).text) ? raw : appendToNote(raw, md)))
+  return r.rewritten.length > 0
 }

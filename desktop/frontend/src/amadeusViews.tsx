@@ -23,6 +23,7 @@ import { useVisualTheme as useTheme } from './stores/themeStore'
 import { isMountedLegacyMirror, activePageScope, birthNavGuard, claimTitleFocus, disposePageScope, MAIN_SCOPE, onNotePathGone, pageStoreFor, PageScopeCtx, setActivePageScope, useActivePageScope, usePageScope, usePageStore, useScopedPageStore } from '@amadeus/store/pageStore'
 import { retireUnifiedPath, insertFilesForPath, pathHit, unifiedInsertMarkdown } from '@amadeus/unified/lifecycle'
 import { treeRefBlocks } from '@amadeus/unified/treeRefDrop'
+import { appendPageRow } from '@amadeus/unified/turnPageLinks'
 import { ReadingModeButton, type ReadingModeControl } from '@amadeus/unified/ReadingSurface'
 import { canExportPdf, canRevealInFileManager } from '@amadeus/lib/hostCaps'
 import { noteOwnership } from '@amadeus/lib/noteOwnership'
@@ -1564,6 +1565,8 @@ export function AmadeusPagesView() {
     const stay = birthNavGuard() // 出生可能先问插件、等很久:等完用户已去了别处就不跳
     void ps().createChildNote(p, translate('amadeus.default.note')).then((np) => {
       setExpanded((prev) => new Set([...prev, ...prefixesOf(fdDirOf(p))]))
+      // 父页里也出现一行页面行(Notion 子页面;块转页面方案 more.html 第 3 条)。先于导航:父页开着时走它的编辑器插进去。
+      void appendPageRow(p, np, [...ps().pages].sort()).catch(() => {})
       if (stay()) void openNote(np) // 勿直调 loadPage:那装的是活动 scope,站在主页/聊天上建子笔记同样不跳(见 createPageInFolder 注)
     }, () => { /* 没建成:birthNoteFile 已提示 */ })
   }

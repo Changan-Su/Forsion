@@ -30,8 +30,10 @@ import { COMPOSE_SAVE_POLL_MS, createTypingDraftPacer, saveTickAction, typingDra
 import {
   DbLinkPicker, MilkdownInner, normalizeSerializedMd, serializeUnified, stampedFileName,
   PREFIX_TRIGGERS, SLASH_SENTINELS, blockColorFromScaffold, slashTurnFailed, getFocusedBlockApply, setFocusedBlockApply, type SlashItem, type SlashOps,
-  copySelectedImage, selectedImage,
+  copySelectedImage, selectedImage, SLASH_ITEMS,
 } from '../blocks/markdown/MarkdownBlock'
+import { BLOCK_BG_COLORS, BLOCK_TEXT_COLORS } from '../blocks/markdown/colorPaletteValues'
+import { BlockMenuSearch, type MenuSearchItem } from './BlockMenuSearch'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
 import { fdDirOf, isFdDir, noteOfFd } from '../lib/fd'
@@ -119,7 +121,7 @@ import { LinkHoverCard } from './linkCard'
 import { TableAxisMenu, TableMenuSection, isTableSelected, tableCellAtPoint } from './tableMenu'
 import { ColumnWidthMenu } from './ColumnWidthMenu'
 import { BlockColorMenu } from './BlockColorMenu'
-import { blockColorTr, calloutTokenEditable, colorTargetAtCursor, dispatchBlockColor, setCalloutMeta } from './blockColorCommands'
+import { blockColorTr, calloutTokenEditable, colorTargetAtCursor, colorTargetsOf, dispatchBlockColor, onlyCallouts, setCalloutMeta } from './blockColorCommands'
 import { isCalloutQuote } from '../blocks/markdown/blockColor'
 import { isCalloutIcon } from '../../../../shared/amadeus/calloutToken'
 import { ListNumberingMenu } from './ListNumberingMenu'
@@ -1764,6 +1766,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   // cell:右键单元格打开时指针下的那一格(K-10 表格区的锚格;打开那一刻记下,浮层一出来就盖住那个点)。
   const [blockMenu, setBlockMenu] = useState<{ x: number; y: number; cell?: number | null; keyboard?: boolean; focus?: 'turnInto' } | null>(null)
   /** 「转换为 ›」子菜单:x / y / anchorTop 是视口 px(交给 OverlayAt 夹取);focus = 键盘打开,焦点进子菜单首项。 */
+  // 块菜单顶上的搜索格(BlockMenuSearch.tsx);菜单每次打开都从空开始。手机抽屉里不放(项少、软键盘挡)。
+  const [menuQuery, setMenuQuery] = useState('')
+  useEffect(() => { setMenuQuery('') }, [blockMenu])
+  const menuSearchOn = !isCoarsePointer()
   const [turnSub, setTurnSub] = useState<{ x: number; y: number; anchorTop: number; focus: boolean } | null>(null)
   const subCloseTimer = useRef(0)
   useEffect(() => { if (!blockMenu) { setTurnSub(null); clearTimeout(subCloseTimer.current) } }, [blockMenu])
@@ -1971,8 +1977,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const inSub = !!sub && sub.contains(document.activeElement)
       const inside = (!!menu && menu.contains(document.activeElement)) || inSub
       const subRow = menu?.querySelector<HTMLElement>('[data-sub="turnInto"]')
+      const search = menu?.querySelector<HTMLInputElement>('.ubm-search input') ?? null
+      const inSearch = !!search && document.activeElement === search
       if (e.key === 'Escape') {
         e.stopPropagation()
+        // 搜索格里有字:Esc 先清空(焦点留在搜索格),再按一次才关菜单。
+        if (search?.value) { e.preventDefault(); setMenuQuery(''); search.focus(); return }
         // 子菜单里按 Esc 只退一级,焦点回到「转换为」那一行。
         if (inSub) { setTurnSub(null); subRow?.focus(); return }
         setBlockMenu(null)
@@ -1981,6 +1991,34 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       }
       if (!menu || e.isComposing) return
       const bare = !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+      if (search && !inSub) {
+        const results = (): HTMLElement[] => [...menu.querySelectorAll<HTMLElement>('.ubm-results button')]
+        if (inSearch) {
+          // 搜索格里:↓ / ↑ 进结果(没在搜就进菜单项),↵ 执行第一条结果;其余键归输入框(左右移光标、退格……)。
+          if (bare && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            e.stopPropagation()
+            const items = search.value.trim() ? results() : [...menu.querySelectorAll<HTMLElement>('button[role="menuitem"]:not([aria-disabled="true"])')]
+            items[e.key === 'ArrowDown' ? 0 : items.length - 1]?.focus()
+            return
+          }
+          if (bare && e.key === 'Enter') {
+            e.preventDefault()
+            e.stopPropagation()
+            results()[0]?.click()
+            return
+          }
+          e.stopPropagation()
+          return
+        }
+        // 焦点不在搜索格(点 ⠿ 打开的 / 已在结果里):打字直接进搜索格(Notion ⌘/),不再「关菜单、字落进正文」。
+        // 只挪焦点不拦默认:这一下的字符随之落进搜索格。输入法起手(Process)同样先挪焦点。
+        if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 && e.key !== ' ' || e.key === 'Process' || (e.key === 'Backspace' && !!search.value && inside))) {
+          e.stopPropagation()
+          search.focus()
+          return
+        }
+      }
       if (bare && inSub && e.key === 'ArrowLeft') {
         e.preventDefault()
         e.stopPropagation()
@@ -1997,7 +2035,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       if (bare && ['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
         e.preventDefault()
         e.stopPropagation()
-        const items = [...(inSub ? sub! : menu).querySelectorAll<HTMLElement>('button:not([aria-disabled="true"])')]
+        const searching = !!search?.value.trim() && !inSub
+        const items = searching ? [...menu.querySelectorAll<HTMLElement>('.ubm-results button')]
+          : [...(inSub ? sub! : menu).querySelectorAll<HTMLElement>('button:not([aria-disabled="true"])')]
         const i = items.indexOf(document.activeElement as HTMLElement)
         const n = items.length
         const next = e.key === 'Home' ? 0 : e.key === 'End' ? n - 1 : i < 0 ? (e.key === 'ArrowUp' ? n - 1 : 0) : (i + (e.key === 'ArrowDown' ? 1 : -1) + n) % n
@@ -2022,6 +2062,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const focusIn = (): void => {
         const menu = document.querySelector<HTMLElement>('.unified-block-menu')
         if (!menu) { if (++tries < 10) focusRaf = requestAnimationFrame(focusIn); return }
+        // 有搜索格(桌面):键盘打开一律把焦点放进搜索格(Notion ⌘/),打字即筛;↓ 进菜单项。
+        const search = menu.querySelector<HTMLInputElement>('.ubm-search input')
+        if (search) { search.focus(); return }
         const row = blockMenu.focus === 'turnInto' ? menu.querySelector<HTMLElement>('[data-sub="turnInto"]') : null
         if (row) { openTurnSub(row, true); return } // 直奔「转换为」= 打开子菜单,焦点落在首项
         menu.querySelector<HTMLElement>('button')?.focus()
@@ -2388,6 +2431,44 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     if (sectionTarget) out.push({ k: 'section', icon: LayoutPanelTop, label: t('unipage.menu.section'), run: () => turnIntoSection() })
     // 页面(Notion Turn into › Page):放最后;表格格子里、分栏行 / 卡片容器本身不列。
     if (!readOnly && planTurnIntoPage(view.state, pageRangeOf(view))) out.push({ k: 'page', icon: FileText, label: t('turnpage.menu'), run: () => turnIntoPage(true) })
+    return out
+  }
+  /** 搜索格里的「转换为」组:同子菜单那几项,别名借斜杠菜单的(拼音 / 英文),行尾同样标键位。 */
+  const SLASH_KEY_OF: Record<string, string> = { bullet: 'ul', ordered: 'ol', task: 'todo' }
+  const menuSearchTurnItems = (): MenuSearchItem[] => {
+    if (!menuQuery.trim()) return []
+    const group = t('unipage.menu.turnInto')
+    return turnIntoItems().map(({ k, icon: Icon, label, run }) => ({
+      key: `turn:${k}`, label, icon: <Icon size={13} />, hint: turnKeyHint(k), run,
+      aliases: [`${group} ${label}`, ...(SLASH_ITEMS.find((it) => it.key === (SLASH_KEY_OF[k] ?? k))?.kw ?? '').split(' ').filter(Boolean)],
+    }))
+  }
+  /** 搜索格里的「颜色」组:整块文字色 / 背景色(同「颜色 ›」调色板的预设,标注只有背景);画布卡片不在这里。 */
+  const menuSearchColorItems = (): MenuSearchItem[] => {
+    const view = layer.getView()
+    if (!view || !menuQuery.trim()) return []
+    const targets = colorTargetsOf(view.state, layer.topRangeOf(view))
+    if (!targets.length) return []
+    const apply = (patch: { fg?: string; bg?: string }): void => {
+      setBlockMenu(null)
+      const v = layer.getView()
+      if (!v || !v.editable || !restoreMenuTarget(v)) return
+      const tr = blockColorTr(v.state, colorTargetsOf(v.state, layer.topRangeOf(v)), patch)
+      if (tr) dispatchBlockColor(v, tr)
+      v.focus()
+    }
+    const chip = (swatch: string): ReactNode => <i className="ubm-color-chip" style={{ background: swatch }} />
+    const out: MenuSearchItem[] = []
+    if (!onlyCallouts(targets)) {
+      for (const c of BLOCK_TEXT_COLORS) {
+        const name = t(c.nameKey)
+        out.push({ key: `fg:${c.v}`, label: t('ubm.search.fg', { name }), icon: chip(c.swatch), aliases: [name, 'text color 文字颜色 字色'], run: () => apply({ fg: c.v }) })
+      }
+    }
+    for (const c of BLOCK_BG_COLORS) {
+      const name = t(c.nameKey)
+      out.push({ key: `bg:${c.v}`, label: t('ubm.search.bg', { name }), icon: chip(c.swatch), aliases: [name, 'background color 背景颜色 底色'], run: () => apply({ bg: c.v }) })
+    }
     return out
   }
   /** 转成页面的跨块范围:折起的标题连同藏着的小节一起走(同「移动到…」)。 */
@@ -4402,8 +4483,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       {/* 只读兜底(B-02):交互层已不在只读下开菜单,这里再挡一层 —— 菜单项全是改文档的动作。 */}
       {blockMenu && !readOnly && (
         <OverlayPortal>
-          <OverlayAt className="ctx-menu unified-block-menu" role="menu" aria-label={t('unipage.menu.aria')} x={blockMenu.x} y={blockMenu.y} onClick={(e) => e.stopPropagation()}
+          <OverlayAt className={`ctx-menu unified-block-menu${menuQuery.trim() ? ' is-searching' : ''}`} role="menu" aria-label={t('unipage.menu.aria')} x={blockMenu.x} y={blockMenu.y} onClick={(e) => e.stopPropagation()}
             onMouseOver={(e) => { if (turnSub && !(e.target as HTMLElement).closest('[data-sub]')) closeTurnSubSoon() }}>
+            {menuSearchOn && (
+              <BlockMenuSearch query={menuQuery} onQuery={(q) => { setMenuQuery(q); if (q.trim()) setTurnSub(null) }}
+                turnItems={menuSearchTurnItems()} colorItems={menuSearchColorItems()} />
+            )}
             {canAskTangu && (
               <>
                 {/* 块级 AI 入口排首位(Notion ⋮⋮ 的 Ask AI 同位)。不走 withBlocks:那条收尾会把焦点拽回编辑器,
