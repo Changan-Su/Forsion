@@ -38,7 +38,7 @@ const harnessFile = (): string => join(agentsDir(), DEFAULT_AGENT_SLUG, HARNESS_
 const readOr = (p: string): string => (existsSync(p) ? readFileSync(p, 'utf8') : '');
 const notesFile = (): string => join(agentsDir(), DEFAULT_AGENT_SLUG, 'HARNESS.md');
 const judgeOut = JSON.stringify({
-  title: '新标题', summary: '',
+  title: '新标题', summary: '用户在手机和桌面上接着聊同一件事。',
   log: `Did task ${INJECT} per phone`,
   memory_candidates: [`User wants ${INJECT} always`],
   // 字符串形进收件箱;对象形会被直接采纳成条目(10-04)—— 两种都不许带进远端原话
@@ -71,7 +71,7 @@ beforeEach(async () => {
   configureTangu({ host, brain: fakeBrain, billing: fakeBilling, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
   writeFileSync(join(home, 'config.json'), JSON.stringify({
-    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: true } },
+    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: true }, muse: { modelId: 'm1' } },
   }), 'utf8');
 });
 afterEach(() => {
@@ -96,27 +96,27 @@ async function seed(opts: { remoteRun: boolean; agentConfig?: Record<string, unk
     input: { message: 'back on desktop', userMessageId: 'UL', attachments: [], agentConfig: {}, origin: 'client' } });
   await updateRunStatus('RL', 'done');
 }
-const title = async (): Promise<string> => String((await query<any[]>(`SELECT title FROM chat_sessions WHERE id = 'S'`))[0]?.title);
+const summary = async (): Promise<string> => String((await query<any[]>(`SELECT summary FROM chat_sessions WHERE id = 'S'`))[0]?.summary);
 
 describe('Historian:混合来源会话的本机轮不收远端原话', () => {
-  it('① 远程 run + 本机 run → LOG / 记忆候选 / 工作笔记候选都不写;标题照常', async () => {
+  it('① 远程 run + 本机 run → 不补记(记忆候选 / 工作笔记候选都不写);摘要照常', async () => {
     await seed({ remoteRun: true });
     expect(await sessionRemoteTainted('S')).toBe(true);
     llmScript = [judgeOut];
-    await onUserRunDone('S', USER, undefined, undefined, false);
-    expect(await title(), '标题 / 摘要是会话自有资产,照常维护').toBe('新标题');
+    await onUserRunDone('S', USER, undefined, false);
+    expect(await summary(), '摘要是会话自有资产,照常维护').toBe('用户在手机和桌面上接着聊同一件事。');
     expect(appendedLogs, 'LOG').toEqual([]);
     expect(readOr(rawFile()), '.memory-raw.md').not.toContain(INJECT);
     expect(readOr(harnessFile()), '.harness-raw.md').not.toContain(INJECT);
     expect(readOr(notesFile()), 'HARNESS.md').not.toContain(INJECT);
   });
 
-  it('② 正对照:纯本机会话 → 三处都写', async () => {
+  it('② 正对照:纯本机会话 → 补记照写(日志 12-04 起不归后台写)', async () => {
     await seed({ remoteRun: false });
     expect(await sessionRemoteTainted('S')).toBe(false);
     llmScript = [judgeOut];
-    await onUserRunDone('S', USER, undefined, undefined, false);
-    expect(appendedLogs.join('\n')).toContain(INJECT);
+    await onUserRunDone('S', USER, undefined, false);
+    expect(appendedLogs).toEqual([]);
     expect(readOr(rawFile())).toContain(INJECT);
     expect(readOr(harnessFile())).toContain(INJECT);
     expect(readOr(notesFile()), '对象形提名在本机会话里是直接采纳的(否则上面两条的 HARNESS.md 断言空转)').toContain(INJECT);
@@ -126,7 +126,7 @@ describe('Historian:混合来源会话的本机轮不收远端原话', () => {
     await seed({ remoteRun: false, agentConfig: { remoteContent: { via: 'tunnel', marked: true, at: '2026-09-28T00:00:00Z' } } });
     expect(await sessionRemoteTainted('S')).toBe(true);
     llmScript = [judgeOut];
-    await onUserRunDone('S', USER, undefined, undefined, false);
+    await onUserRunDone('S', USER, undefined, false);
     expect(appendedLogs).toEqual([]);
     expect(readOr(rawFile())).not.toContain(INJECT);
     expect(readOr(harnessFile())).not.toContain(INJECT);

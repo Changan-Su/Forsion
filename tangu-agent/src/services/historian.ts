@@ -1,9 +1,9 @@
 /**
  * 云端 Historian(网关进程跑;worker 恒 historian:false,本地形态由 localHistorian 负责)。两条路:
  * ① AI Studio 会话:周期扫描「空闲超过 idleMinutes 且自上次复盘后有新活动」的会话,有值得留痕的就追加一条日志。
- * ② tangu 会话(web/安卓):与桌面一样**按轮**触发 —— thin worker 跑完一轮经 state-API 把 run 写成 done,
- *    SqlStateStore 的 run-done 监听回调 onCloudRunDone,按用户自己的设置(默认每 3 轮、首轮也触发)维护标题 / LOG / 记忆,
- *    按实际用量扣用户主额度(与桌面 Historian 同一个桶)。
+ * ② tangu 会话(web/安卓):与桌面同一套规则(12-04 方案 B「史官退场」)—— thin worker 跑完一轮经 state-API 把 run 写成 done,
+ *    SqlStateStore 的 run-done 监听回调 onCloudRunDone:第一轮只看用户的话起标题;主模型几轮没记就补记一次(按用户自己的
+ *    「每几轮」,缺省 3,第 1 轮也看)。按实际用量扣用户主额度(补记打 muse/ 标签,但网关这条扣费路还不分桶,见下文)。
  *
  * 触发标记：每趟（含判定为「无内容」）都置 chat_sessions.historian_last_summary_at=NOW()，
  * 配合扫描谓词 `last IS NULL OR last < updated_at`，保证只在会话有**新活动**后才再扫，不重复处理。
@@ -18,7 +18,10 @@ import { runWithUserAgentScope } from '../seams/runContext.js';
 import { loadUserHistorianConfig } from './historianConfig.js';
 import { offScript } from '../core/scriptCheck.js';
 import { setRunDoneListener } from './stateStore/sqlStateStore.js';
-import { isRoundDue } from './localHistorian.js';
+import { isPlaceholderTitle, userTurns } from './localHistorian.js';
+import { fillInCursor, fillInDue, fillInDetail, FILLIN_ACTION } from './memoryFillIn.js';
+import { backgroundClientTag } from '../core/version.js';
+import { v4 as uuidv4 } from 'uuid';
 import { cloudGetAgent } from '../agents/cloudAgentStore.js';
 import { resolveMemorySlug } from '../agents/agentRegistry.js';
 import { redactSecrets } from '../core/redact.js';
@@ -182,16 +185,23 @@ async function summarizeSession(sessionId: string, userId: string, modelId: stri
   await markPass(sessionId); // 无论是否写日志都标记本趟
 }
 
-// ── tangu 云端会话(web/安卓)的按轮 Historian:标题 + 日志 + 长期记忆 ─────────────────────
-// 桌面 localHistorian 挂在引擎的 run-done 钩子上;云端 run 在 thin worker 跑(无库、无持久文件),
-// 所以由网关在 worker 上报 done 时触发,轮次判定与桌面同一个 isRoundDue。
-// 记忆只追加、不改写:候选过与桌面同款的 No-op 门,经 seam 的 appendMemoryEntry(去重 + 软上限)落库;
-// 云端没有桌面的 raw 层 + Dream 整固,所以每趟限 3 条、并把现有记忆尾部喂给判官防重复。
+// ── tangu 云端会话(web/安卓)的按轮那一半:第一轮标题 + 记忆补记(12-04 方案 B,与桌面同一套规则) ─────────────
+// 桌面 localHistorian 挂在引擎的 run 钩子上;云端 run 在 thin worker 跑(无库、无持久文件),所以由网关在 worker 上报 done 时触发。
+//   - 标题:标题还是占位时起一次(缺省第一轮),只看用户发的话(这几轮 run 的输入原话),同一次选图标;太短 / 只有附件等下一句,最多第 3 句。
+//   - 补记:上一次补记或上一次成功的 remember 之后完成了 everyRounds 轮就补一次(第 1 轮也看;游标 memoryFillIn.ts,从库里现算)。
+//     记忆只追加、不改写(云端主模型改删记忆要等逐条接口,方案第 4 步):候选过与桌面同款的 No-op 门,经 seam 的 appendMemoryEntry(去重 + 软上限)落库,
+//     每趟限 3 条、并把现有记忆尾部喂进去防重复。当天日志 12-04 撤掉(主模型 log_event 自己写)。
+// ⚠️ 计费缺口:补记的调用打 muse/ 标签(用量归因),但网关进程内扣费经接缝的两参 consumeTokenPoints,落的仍是主额度(AI 额度)——
+//   server 的接缝不转额度桶,要进后台额度得 server 那边给 consumeTokenPoints 加桶参数(随第 4 步一起做)。标题本来就留在 AI 额度。
 
 const busySessions = new Set<string>();
-// ponytail: 同一会话最后维护过的轮次,防 done 重报(重试的状态 POST)重复写 LOG/记忆;进程内 Map,单网关够用,
+// ponytail: 同一会话最后维护过的轮次,防 done 重报(重试的状态 POST)重复写记忆;进程内 Map,单网关够用,
 // 多网关实例会各跑一次 —— 要跨实例去重得落库(如 special_agent_log 唯一键)。上限到了整表清空,代价是极少数重复一趟。
 const lastRound = new Map<string, number>();
+/** 补记的用量标签(卜算子的 muse/ 族)。 */
+const museTag = (): string => backgroundClientTag('muse');
+const TITLE_MAX_ROUND = 3;
+const TITLE_MIN_CHARS = 4;
 
 /** 模型:用户显式选的 → admin 配的 → tangu 的辅助模型槽 → tangu 对话默认。
  *  不用 resolveBackgroundModelId:网关的 profile.appId 是 ai-studio 基线,查到的是别的 app 的槽。 */
@@ -203,7 +213,11 @@ async function resolveModel(userModel: string, adminModel: string): Promise<stri
   } catch { return ''; }
 }
 
-/** run 落成 done 的回调(SqlStateStore 监听,fire-and-forget,绝不抛)。到点轮才维护。 */
+const logActivity = (userId: string, action: string, detail: string, sessionId: string) =>
+  query(`INSERT INTO special_agent_log (id, user_id, agent, action, detail, session_ref) VALUES (?, ?, 'historian', ?, ?, ?)`,
+    [uuidv4(), userId, action, detail.slice(0, 1000), sessionId]).catch((e: any) => console.warn(`[historian] 写活动记录失败(${action}):`, e?.message || e));
+
+/** run 落成 done 的回调(SqlStateStore 监听,fire-and-forget,绝不抛)。 */
 export async function onCloudRunDone(runId: string): Promise<void> {
   try {
     const admin = historianConfig();
@@ -219,15 +233,22 @@ export async function onCloudRunDone(runId: string): Promise<void> {
       [sessionId, userId],
     ))[0];
     if (!s || s.app_id !== 'tangu' || (s.kind && s.kind !== 'user') || s.archived === true || s.archived === 1) return;
-    const n = await query<any[]>(`SELECT COUNT(*) AS n FROM agent_runs WHERE session_id = ? AND status = 'done'`, [sessionId]);
-    const round = Number(n[0]?.n) || 0;
-    if (!isRoundDue(round, user.everyRounds, user.firstRoundTrigger)) return;
+    const cursor = await fillInCursor(sessionId);
+    const round = cursor.rounds;
+    if (round < 1) return;
     if ((lastRound.get(sessionId) || 0) >= round) return;
+    const titleMaybe = !s.title_manual && round <= TITLE_MAX_ROUND;
+    const fillDue = fillInDue(cursor, user.everyRounds);
+    if (!titleMaybe && !fillDue) return;
     if (busySessions.has(sessionId) || busySessions.size >= MAX_CONCURRENT) return;
     busySessions.add(sessionId);
     try {
       const modelId = await resolveModel(user.modelId, admin.modelId);
-      if (modelId) await summarizeTanguSession({ ...s, user_id: userId }, modelId, user.autoEmoji);
+      if (modelId) {
+        const row = { ...s, user_id: userId };
+        if (titleMaybe) await titleFromUserWords(row, modelId, round, user.autoEmoji);
+        if (fillDue) await fillInTanguSession(row, modelId, cursor.lastDoneRunId);
+      }
       // 跑完才记轮次:超时 / 上游报错的这一轮,done 重报时还能再来(在飞期间的重报由 busySessions 挡)
       if (lastRound.size > 50_000) lastRound.clear();
       lastRound.set(sessionId, round);
@@ -239,141 +260,145 @@ export async function onCloudRunDone(runId: string): Promise<void> {
   }
 }
 
-const TANGU_HISTORIAN_PROMPT =
-  'You are a "historian" maintaining a chat session between a user and an AI assistant. ' +
-  'Based on the recent conversation below, output STRICT JSON (no markdown fence): {"title": string, "log": string, "memory": string[]}\n' +
-  '- "title": a concise session title (no quotes or decoration), in the language the conversation itself is written in — match the user\'s own messages, never translate; ' +
-  'at most 20 characters for Chinese, Japanese or Korean, otherwise at most 6 words. ' +
-  'Output an empty string if the current title already fits the conversation.\n' +
-  '- "log": if the conversation contains facts, conclusions, completed tasks, or clear long-term preferences worth recording, ' +
-  "write ONE concise log entry in the language the conversation itself is written in (at most 60 characters, no pleasantries); otherwise an empty string.\n" +
-  '- "memory": NEW long-term memory entries about the user (usually an empty array). ' +
-  'Include an entry ONLY if a future conversation would plausibly go better because of it: stable facts or preferences the user stated or enforced, ' +
-  'high-leverage procedural knowledge proven to work, landmines to avoid. ' +
-  'Never include: one-off requests, temporary or task-status facts, summaries of what happened (that is the log), restated common knowledge, ' +
-  'or anything already covered by [Existing memory]. ' +
-  "One short self-contained sentence per entry, in the language the conversation itself is written in; replace any token/key/password with [REDACTED]. " +
-  `At most ${MEMORY_MAX_PER_PASS} entries. When in doubt, leave it out — an empty array is the normal outcome.\n` +
-  'Output nothing other than the JSON object.';
-
-/** 容错解析模型 JSON 输出(剥 ``` 围栏;失败 → null)。 */
-function parseJudgement(raw: string): { title: string; log: string; memory: string[]; emoji?: string } | null {
-  let s = String(raw || '').trim();
-  if (s.startsWith('```')) s = s.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
-  try {
-    const j = JSON.parse(s);
-    const memory = (Array.isArray(j?.memory) ? j.memory : [])
-      .map((c: unknown) => redactSecrets(String(c ?? '').replace(/\s*[\r\n]+\s*/g, '; ').trim()))
-      .filter((c: string) => c.length >= 4 && c.length <= REMEMBER_FACT_MAX_CHARS && c.toUpperCase() !== 'NOTHING' && !CREDENTIAL_RE.test(c))
-      .slice(0, MEMORY_MAX_PER_PASS);
-    return { title: String(j?.title ?? '').trim(), log: String(j?.log ?? '').trim(), memory, emoji: j?.emoji };
-  } catch {
-    return null;
-  }
-}
-
-async function summarizeTanguSession(
-  row: { id: string; user_id: string; title: any; title_manual?: any; emoji?: string | null; emoji_manual?: any; agent_config: any },
-  modelId: string,
-  autoEmoji: boolean,
-): Promise<void> {
-  const sessionId = String(row.id);
-  const userId = String(row.user_id);
-  const transcript = await buildTranscript(sessionId);
-  if (!transcript) return;
-
-  // 会话绑定 agent → LOG/记忆落该 agent 的记忆域(cloudGetAgent 含内置预设兜底,resolveMemorySlug 折叠 shareDefaultMemory);
-  // 解析失败/未绑定 → 默认记忆域。seams 的 memory 实现读 runContext 的 currentAgentSlug。
-  // 绑了 agent 却解析不出(删了 / 读库失败)→ 记忆域未知:这一趟不写 LOG / 记忆,免得这段对话的事实落进默认记忆、串给无关会话。
-  let memSlug: string | undefined;
-  let scopeKnown = true;
-  try {
-    const raw = row.agent_config;
-    const cfg0 = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
-    if (cfg0?.agentSlug) {
-      const def = await cloudGetAgent(userId, String(cfg0.agentSlug)).catch(() => null);
-      if (def) memSlug = resolveMemorySlug(def);
-      else scopeKnown = false;
-    }
-  } catch { scopeKnown = false; }
-  // 记忆域用 als.run 包住整段(不用 enterWith):回调跑在上报 done 的请求链上,不能改它的上下文,也不能串给别的会话。
-  await runWithUserAgentScope(userId, memSlug || '', () => judgeAndWrite(row, modelId, transcript, scopeKnown, memSlug, autoEmoji && !row.emoji && !row.emoji_manual));
-}
-
-async function judgeAndWrite(
-  row: { id: string; user_id: string; title: any; title_manual?: any },
-  modelId: string,
-  transcript: string,
-  scopeKnown: boolean,
-  memSlug: string | undefined,
-  wantEmoji = false,
-): Promise<void> {
-  const sessionId = String(row.id);
-  const userId = String(row.user_id);
+/** 额度预检 + 一次调用 + 按实际用量扣用户主额度(不论输出能否用 —— 模型已经跑了)。预检不过 → null(静默跳过这一轮,不报错、不欠费)。 */
+async function chargedCompletion(userId: string, modelId: string, messages: ChatMessage[], maxTokens: number, estChars: number, source: string, client?: string): Promise<string | null> {
   const { model, apiKey, baseUrl, apiModelId } = await resolveModelAndKey(modelId);
-  // 额度预检:刚跑完一轮的用户可能正好用尽 —— 用尽就静默跳过这一轮(不报错、不欠费)。
-  const est = await calculateCost(modelId, (MEMORY_CONTEXT_CHARS + transcript.length + 2000) / 4, 800, model).catch(() => 0);
+  const est = await calculateCost(modelId, (estChars + 2000) / 4, maxTokens, model).catch(() => 0);
   const pre = await canConsumeTokenPoints(userId, est).catch(() => ({ ok: false }));
-  if (!pre.ok) return;
-
-  let existingMemory = '';
-  try { existingMemory = String((await deps().brain.memory.getMemory(userId)).content || '').slice(-MEMORY_CONTEXT_CHARS); } catch { /* 读不到就不给 */ }
-
+  if (!pre.ok) return null;
   const signal = AbortSignal.timeout(JUDGE_TIMEOUT_MS);
-  const sys = `${TANGU_HISTORIAN_PROMPT}${wantEmoji ? `\nAlso include ${HISTORIAN_EMOJI_FIELD}` : ''}\nCurrent session title: ${JSON.stringify(String(row.title || ''))}`;
-  const messages = [
-    { role: 'system', content: sys },
-    { role: 'user', content: `[Existing memory]\n${existingMemory || '(empty)'}\n\n[Conversation]\n${transcript}` },
-  ] as ChatMessage[];
   const payload = await buildProviderPayload({
     model, apiModelId, messages,
     projectSource: '',
     temperature: 0.3,
-    maxTokens: 800 + claudeThinkingHeadroom({ model, apiModelId }), // Claude 自适应族另留思考余量,别的模型照旧
+    maxTokens: maxTokens + claudeThinkingHeadroom({ model, apiModelId }), // Claude 自适应族另留思考余量,别的模型照旧
     stream: true,
     signal,
-    thinkingLevel: 'low', // 不给 = 关思考。只给到 low:DeepSeek 类端点按 high 思考时,推理吃光过这 800 的上限、只剩空正文
+    thinkingLevel: 'low', // 不给 = 关思考。只给到 low:DeepSeek 类端点按 high 思考时,推理吃光上限、只剩空正文
+    ...(client ? { client } : {}),
   });
   const res = await streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
-
-  // 按实际用量扣用户主额度(与桌面 Historian 同一个桶),不论判断能否解析 —— 模型已经跑了。
-  // 端列(client)留空:server 只认 muse/automation 后台标签,不给这里另造一个它解析不了的标签。
   try {
     const cost = await calculateCost(modelId, res.usage.prompt_tokens, res.usage.completion_tokens, model);
     await consumeTokenPoints(userId, cost).catch((e: any) => console.warn(`[historian] tangu 扣费失败 user=${userId} cost=${cost}:`, e?.message || e));
     const user = await getUserById(userId);
     await logApiUsage(
       user?.username || userId, modelId, model.name, model.provider,
-      res.usage.prompt_tokens, res.usage.completion_tokens, true, undefined, 'tangu-historian', cost,
+      res.usage.prompt_tokens, res.usage.completion_tokens, true, undefined, source, cost,
+      ...(client ? [undefined, client] : []),
     );
   } catch { /* 记账失败不阻断维护 */ }
+  return String(res.content || '');
+}
 
-  const j = parseJudgement(String(res.content || ''));
-  if (!j) console.warn(`[historian] tangu session ${sessionId} 判断输出不是 JSON(${String(res.content || '').length} 字,原文不进日志)`);
-  if (j) {
-    if (wantEmoji && (await loadUserHistorianConfig(userId)).autoEmoji) {
-      await applyHistorianEmoji(sessionId, userId, j.emoji)
-        .catch((e: any) => console.warn('[historian] tangu icon update failed:', e?.message || e));
+/** 起标题:只看用户发的话,同一次选图标。起过(哪怕模型给的就是占位)就不再起。 */
+async function titleFromUserWords(row: { id: string; user_id: string; title: any; emoji?: string | null; emoji_manual?: any }, modelId: string, round: number, autoEmoji: boolean): Promise<void> {
+  const sessionId = String(row.id);
+  const userId = String(row.user_id);
+  if ((await query<any[]>(`SELECT 1 AS one FROM special_agent_log WHERE session_ref = ? AND agent = 'historian' AND action = 'title_updated' LIMIT 1`, [sessionId])).length) return;
+  let turns = await userTurns(sessionId);
+  if (!turns.length) {
+    // 老 worker 建的 run 没存输入原话:退回会话里用户的消息(不含 Agent 回复)
+    const rows = await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = ? AND role = 'user' ORDER BY timestamp ASC LIMIT ${TITLE_MAX_ROUND}`, [sessionId]).catch(() => []);
+    turns = rows.map((r) => ({ text: String(r.content || '').trim(), files: [] as string[] })).filter((t) => t.text);
+  }
+  const current = String(row.title || '');
+  if (!turns.length || !isPlaceholderTitle(current, turns[0].text)) return;
+  const used = turns.slice(0, TITLE_MAX_ROUND);
+  const words = used.map((t) => t.text).join('\n');
+  if (words.replace(/\s+/g, '').length < TITLE_MIN_CHARS && round < TITLE_MAX_ROUND) return; // 太短 / 只有附件:等下一句
+  const wantEmoji = autoEmoji && !row.emoji && !row.emoji_manual;
+  const said = used.map((t) => `User: ${t.text}${t.files.length ? `${t.text ? '\n' : ''}[Attachments: ${t.files.join(', ')}]` : ''}`).join('\n').slice(0, 1500);
+  const sys =
+    'Write a title for a chat session from the user\'s own messages below: a short phrase capturing what the user wants, in the language the conversation itself is written in — match the user\'s own messages, never translate; ' +
+    'at most 20 characters for Chinese, Japanese or Korean, otherwise at most 6 words. Only the user\'s words are shown, never the assistant\'s replies. Attachments appear by file name only. ' +
+    `Output STRICT JSON (no markdown fence): {"title": string${wantEmoji ? ', "emoji": string' : ''}}${wantEmoji ? `\n${HISTORIAN_EMOJI_FIELD}` : ''}`;
+  // 起标题留在 AI 额度(不打 muse/),后台额度用完也照样有标题
+  const out = await chargedCompletion(userId, modelId, [{ role: 'system', content: sys }, { role: 'user', content: `[User's messages]\n${said}` }] as ChatMessage[], 200, said.length, 'tangu-historian');
+  if (out == null) return;
+  const j = parseJson(out);
+  if (!j) { console.warn(`[historian] tangu session ${sessionId} 标题输出不是 JSON(${out.length} 字,原文不进日志)`); return; }
+  // 标题也可能把用户贴的令牌复述出来 → 同样脱敏
+  const title = redactSecrets(String(j.title ?? '').trim().replace(/^["'《「]+|["'》」]+$/g, '')).slice(0, 60);
+  // 写成了用户没用过的文字(英文对话出中文标题,见 core/scriptCheck.ts)→ 这次不改名;云端这路没有改写重试,下一轮再来
+  if (!title || title.length < 2 || offScript(title, words)) return;
+  // CAS:扫描到写回之间用户手改过标题就不覆盖。
+  const hit = await query<any[]>(`UPDATE chat_sessions SET title = ? WHERE id = ? AND COALESCE(title, '') = ? AND title_manual = FALSE RETURNING id`, [title, sessionId, current])
+    .catch((e: any) => { console.warn('[historian] tangu 标题更新失败:', e?.message || e); return []; });
+  if (!hit.length) return;
+  await logActivity(userId, 'title_updated', title, sessionId);
+  if (wantEmoji && (await loadUserHistorianConfig(userId)).autoEmoji) {
+    await applyHistorianEmoji(sessionId, userId, j.emoji)
+      .catch((e: any) => console.warn('[historian] tangu icon update failed:', e?.message || e));
+  }
+}
+
+const TANGU_FILLIN_PROMPT =
+  'You work in the background on a chat session between a user and an AI assistant, filling in long-term memory the assistant did not record itself. ' +
+  'Based on the recent conversation below, output STRICT JSON (no markdown fence): {"memory": string[]}\n' +
+  '- "memory": NEW long-term memory entries about the user (usually an empty array). ' +
+  'Include an entry ONLY if a future conversation would plausibly go better because of it: stable facts or preferences the user stated or enforced, ' +
+  'high-leverage procedural knowledge proven to work, landmines to avoid. ' +
+  'Never include: one-off requests, temporary or task-status facts, summaries of what happened, restated common knowledge, ' +
+  'or anything already covered by [Existing memory]. ' +
+  "One short self-contained sentence per entry, in the language the conversation itself is written in; replace any token/key/password with [REDACTED]. " +
+  `At most ${MEMORY_MAX_PER_PASS} entries. When in doubt, leave it out — an empty array is the normal outcome.\n` +
+  'Output nothing other than the JSON object.';
+
+function parseJson(raw: string): any {
+  let s = String(raw || '').trim();
+  if (s.startsWith('```')) s = s.replace(/^```[a-z]*\s*/i, '').replace(/```\s*$/, '').trim();
+  try { const j = JSON.parse(s); return j && typeof j === 'object' ? j : null; } catch { return null; }
+}
+
+/** 补记的候选过闸:≤3 条、超长丢、提到凭据的整条丢、令牌形状脱敏。 */
+function memoryCandidatesOf(j: any): string[] {
+  return (Array.isArray(j?.memory) ? j.memory : [])
+    .map((c: unknown) => redactSecrets(String(c ?? '').replace(/\s*[\r\n]+\s*/g, '; ').trim()))
+    .filter((c: string) => c.length >= 4 && c.length <= REMEMBER_FACT_MAX_CHARS && c.toUpperCase() !== 'NOTHING' && !CREDENTIAL_RE.test(c))
+    .slice(0, MEMORY_MAX_PER_PASS);
+}
+
+async function fillInTanguSession(
+  row: { id: string; user_id: string; agent_config: any },
+  modelId: string,
+  lastDoneRunId: string | undefined,
+): Promise<void> {
+  const sessionId = String(row.id);
+  const userId = String(row.user_id);
+  // 会话绑定 agent → 记忆落该 agent 的记忆域(cloudGetAgent 含内置预设兜底,resolveMemorySlug 折叠 shareDefaultMemory);
+  // 绑了 agent 却解析不出(删了 / 读库失败)→ 记忆域未知:这一趟不补,免得这段对话的事实落进默认记忆、串给无关会话。
+  let memSlug: string | undefined;
+  try {
+    const raw = row.agent_config;
+    const cfg0 = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : null;
+    if (cfg0?.agentSlug) {
+      const def = await cloudGetAgent(userId, String(cfg0.agentSlug)).catch(() => null);
+      if (!def) return;
+      memSlug = resolveMemorySlug(def);
     }
-    // 标题 / LOG 也可能把对话里的令牌复述出来 → 同样脱敏(记忆候选另有整条丢的凭据闸)
-    const title = redactSecrets(j.title.replace(/^["'《「]+|["'》」]+$/g, '')).slice(0, 60);
-    // 写成了用户没用过的文字(英文对话出中文标题,见 core/scriptCheck.ts)→ 这次不改名;云端这路没有改写重试,等下一轮
-    const userSaid = (await query<any[]>(`SELECT content FROM chat_messages WHERE session_id = ? AND role = 'user' ORDER BY timestamp DESC LIMIT 30`, [sessionId])
-      .catch(() => [])).map((m) => String(m.content || '')).join('\n'); // 用户原话(不带标签、不丢多行)
-    if (!row.title_manual && title && title.length >= 2 && !offScript(title, userSaid)) {
-      // CAS:扫描到写回之间用户手改过标题就不覆盖。
-      await query(`UPDATE chat_sessions SET title = ? WHERE id = ? AND COALESCE(title, '') = ? AND title_manual = FALSE`, [title, sessionId, String(row.title || '')])
-        .catch((e: any) => console.warn('[historian] tangu 标题更新失败:', e?.message || e));
-    }
-    const logText = redactSecrets(j.log);
-    if (scopeKnown && logText && logText.length >= 2 && logText.length <= 200) {
-      await appendLogEntry(userId, logText).catch((e: any) => console.warn('[historian] tangu appendLog failed:', e?.message || e));
-    }
-    for (const fact of scopeKnown ? j.memory : []) {
+  } catch { return; }
+  const transcript = await buildTranscript(sessionId);
+  if (!transcript) return;
+  // 记忆域用 als.run 包住整段(不用 enterWith):回调跑在上报 done 的请求链上,不能改它的上下文,也不能串给别的会话。
+  await runWithUserAgentScope(userId, memSlug || '', async () => {
+    let existingMemory = '';
+    try { existingMemory = String((await deps().brain.memory.getMemory(userId)).content || '').slice(-MEMORY_CONTEXT_CHARS); } catch { /* 读不到就不给 */ }
+    const out = await chargedCompletion(userId, modelId, [
+      { role: 'system', content: TANGU_FILLIN_PROMPT },
+      { role: 'user', content: `[Existing memory]\n${existingMemory || '(empty)'}\n\n[Conversation]\n${transcript}` },
+    ] as ChatMessage[], 800, MEMORY_CONTEXT_CHARS + transcript.length, 'tangu-historian', museTag());
+    if (out == null) return;
+    const j = parseJson(out);
+    if (!j) { console.warn(`[historian] tangu session ${sessionId} 补记输出不是 JSON(${out.length} 字,原文不进日志)`); return; }
+    const facts = memoryCandidatesOf(j);
+    for (const fact of facts) {
       const r = await deps().brain.memory.appendMemoryEntry(userId, fact, { dedup: true })
         .catch((e: any) => { console.warn('[historian] tangu appendMemory failed:', e?.message || e); return null; });
-      if (r?.appended) console.log(`[historian] tangu session ${sessionId.slice(0, 8)} 记入长期记忆 1 条(${memSlug || 'default'})`); // 不打原文:记忆内容不进服务端日志
+      if (r?.appended) console.log(`[historian] tangu session ${sessionId.slice(0, 8)} 补记进长期记忆 1 条(${memSlug || 'default'})`); // 不打原文:记忆内容不进服务端日志
       if (r?.reason === 'full') break;
     }
-  }
+    // 补记跑完就落标记(哪怕一条没出):「没记的轮数」从这一轮重新数
+    if (lastDoneRunId) await logActivity(userId, FILLIN_ACTION, fillInDetail(lastDoneRunId, `candidates=${facts.length}`), sessionId);
+  });
 }

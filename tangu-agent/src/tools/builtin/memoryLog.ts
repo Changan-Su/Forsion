@@ -24,6 +24,23 @@ import { join } from 'node:path';
 /** 单条上限与 Historian 候选采集同口径(localHistorian `.slice(0, 300)`)。显式路径此前无闸:09-22 一份终端用户导出里
  *  41 条显式条目最长 1,477 字、21 条带日期、9 条是追加式「更正旧条目」——记忆被日志灌满,而候选路径 12 天只出 8 条一句话。 */
 export const REMEMBER_FACT_MAX_CHARS = 300;
+/** 只追加那一版(云端 / 没有逐条接口的后端)的两句成功回执;rememberWriteSucceeded 认它们。 */
+const APPEND_SAVED = '已记入长期记忆。';
+const APPEND_DUPLICATE = '已存在相同记忆，无需重复记录。';
+
+/**
+ * 这次 remember 的回执是不是「写成了」:增 / 改 / 删成功(含「已经记着、这次没写」的 duplicate —— 主模型尽了记的责任),
+ * 查(list)和任何 Error 都不算。卜算子补记据此从头数(services/memoryFillIn.ts);回执格式改了要一起改这里。
+ */
+export function rememberWriteSucceeded(result: unknown): boolean {
+  const text = String(result ?? '').trim();
+  if (text === APPEND_SAVED || text === APPEND_DUPLICATE) return true;
+  if (!text.startsWith('{')) return false;
+  try {
+    const o = JSON.parse(text);
+    return !!o && o.ok === true && ['add', 'update', 'forget'].includes(String(o.action));
+  } catch { return false; }
+}
 const entryView = (e: MemoryEntry) => ({ id: e.id, content: stripMark(e.content).trim() });
 /** 版本号抄错的判据:与现在的版本相差不超过几处编辑(10-13 那次是 4 处)。两个随机 UUID 之间通常差 25 处以上。 */
 const MISCOPY_MAX_EDITS = 8;
@@ -471,8 +488,8 @@ export const memoryLogProvider: ToolProvider = {
         }
         if (action !== 'add') return 'Error: this memory backend does not support entry management.';
         const r = await appendMemoryEntry(ctx.userId, fact, { dedup: true, signal: ctx.signal });
-        if (r.appended) return '已记入长期记忆。';
-        if (r.reason === 'duplicate') return '已存在相同记忆，无需重复记录。';
+        if (r.appended) return APPEND_SAVED;
+        if (r.reason === 'duplicate') return APPEND_DUPLICATE;
         if (r.reason === 'full') return '长期记忆已接近上限，本条未写入。';
         return 'Error: fact is required';
       }),
