@@ -144,6 +144,12 @@ async function main() {
     await switchTo('Mini 探针'); await mini.getByRole('button', { name: 'Choose item 42', exact: true }).click()
     await mini.waitForFunction(() => document.querySelector('.mini-probe-mini')?.textContent === 'Item: 42')
     check('plugin params change without remount', await mini.evaluate(() => window.__miniProbe.mounts === 1))
+    // 12-04 起任何视图有两条以上历史就露前进后退(非对话视图的内容让到胶囊下面)。插件 Mini 眼下换条目不记出第二条历史、
+    // 不露胶囊;哪天记了,胶囊也不能压住插件内容。
+    const probeNav = await mini.evaluate(() => { const cap = document.querySelector('.mini-card-chat-navigation'), body = document.querySelector('.mini-probe-mini')
+      return { cap: !!cap, overlap: cap && body ? Math.round(cap.getBoundingClientRect().bottom - body.getBoundingClientRect().top) : null } })
+    check('plugin Mini: a Back/Forward capsule, if shown, never covers the plugin content', !probeNav.cap || (probeNav.overlap ?? 1) <= 0, JSON.stringify(probeNav))
+    await mini.screenshot({ path: path.join(shots, 'plugin-history.png') })
     // Mini 与主窗同源共享「最近使用」:紧凑适配器进去 = 主窗启动器把它开进主区(09-16 单列壳记账补丁的 Codex 评审)
     check('compact plugin view stays out of shared recents', await mini.evaluate(() => !JSON.parse(localStorage.getItem('forsion_tangu_recent_views') || '[]').some((i) => i.key.startsWith('view:plugin:mini-probe:mini'))))
     await mini.getByRole('button', { name: '在主面板显示', exact: true }).click()

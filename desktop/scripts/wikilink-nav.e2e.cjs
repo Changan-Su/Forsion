@@ -45,7 +45,12 @@ async function main() {
     '普通的一行文字', '',
     '链到还没建的 [[Forsion]] 页。', '',
     '收在文件夹里的 [[丙笔记]]。', '',
+    '数据在 [[预算.db]]', '',
+    '草图在 [[白板.excalidraw.md]]', '',
   ].join('\n'))
+  fs.writeFileSync(path.join(vault, '预算.db'), JSON.stringify({ version: 1, name: '预算', columns: [{ id: 'name', name: '名称', type: 'text' }], rows: [{ id: 'r1', cells: { name: '咖啡' } }] }))
+  fs.writeFileSync(path.join(vault, '白板.excalidraw.md'), ['---', '', 'excalidraw-plugin: parsed', 'tags: [excalidraw]', '', '---', '', '', '## Drawing', '```json',
+    JSON.stringify({ type: 'excalidraw', version: 2, source: 'Forsion Amadeus', elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} }), '```', '%%'].join('\n'))
   fs.mkdirSync(path.join(vault, '资料'), { recursive: true })
   fs.writeFileSync(path.join(vault, '资料', '丙笔记.md'), '# 丙\n\n收在「资料」文件夹里。\n')
   fs.writeFileSync(path.join(vault, '乙笔记.md'), '# 乙\n\n乙的正文,回到 [[甲笔记]]。\n')
@@ -296,6 +301,27 @@ async function main() {
       const ghostItems = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
       await win.keyboard.press('Escape')
       check('D3 未建的链接右键:没有「重命名」(只有创建 / 编辑)', !ghostItems.includes('rename'), JSON.stringify(ghostItems))
+      // 白板(插件复合后缀):主进程页表里没有它,改名不重写指向它的链接 → 双链菜单不给「重命名」(从这里改,这条链接当场断)
+      await link('白板').click({ button: 'right' })
+      await win.waitForTimeout(400)
+      const boardItems = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
+      await win.keyboard.press('Escape')
+      check('D4 白板链接右键:是解析到的文件(有「在文件管理器中显示」),但没有「重命名」', boardItems.includes('reveal') && !boardItems.includes('rename'), JSON.stringify(boardItems))
+      // 多维表 .db:走 renameDb,文件、内部 name、指向它的链接一起改
+      await link('预算').click({ button: 'right' })
+      await win.waitForSelector('.amx-link-menu [data-act="rename"]', { timeout: 5000 })
+      await win.click('.amx-link-menu [data-act="rename"]')
+      await win.waitForSelector('.dialog .dialog-input', { timeout: 5000 })
+      const dbInitial = await win.inputValue('.dialog .dialog-input')
+      await win.fill('.dialog .dialog-input', '预算改名')
+      await win.press('.dialog .dialog-input', 'Enter')
+      await win.waitForTimeout(2500)
+      const jia5 = fs.readFileSync(path.join(vault, '甲笔记.md'), 'utf8')
+      const db5 = { old: fs.existsSync(path.join(vault, '预算.db')), now: fs.existsSync(path.join(vault, '预算改名.db')) }
+      const dbShown = await win.evaluate(`[...document.querySelectorAll('.amx-pane .wikilink[data-wiki]')].map((e) => e.textContent.trim()).filter((t) => t.includes('预算'))`)
+      check('D5 .db 链接右键改名:初始是「预算」,文件换了名,甲里的链接(盘上和编辑器里)跟着变',
+        dbInitial === '预算' && !db5.old && db5.now && jia5.includes('[[预算改名.db]]') && !jia5.includes('[[预算.db]]') && dbShown.some((t) => t.includes('预算改名')),
+        JSON.stringify({ 初始: dbInitial, 盘: db5, 链接: jia5.split('\n').filter((l) => l.includes('预算')), 编辑器里的链接: dbShown }))
       await win.screenshot({ path: shot('rename') })
     }
     console.log(`\n截图:${shot('tree')} / ${shot('caret')} / ${shot('tabs')}`)

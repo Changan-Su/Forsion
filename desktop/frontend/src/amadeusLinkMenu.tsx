@@ -129,7 +129,10 @@ export function WikiLinkMenuHost(): ReactElement | null {
   const canSplit = asTab && !!useWorkspace.getState().api && !(target.kind === 'file' && extHit(target.path, 'amadeus-image'))
   // 重命名:与文件树同一套分派(lib/entryRename);没有改名流程的文件(PDF / 图片 / 媒体…)不给。改名会把全库链到它的地方
   // (包括这条链接所在的笔记)一起改写,开着的编辑器按外部变更对账 —— 菜单这边不碰正文。
-  const draft = target.kind === 'note' || target.kind === 'file' ? renameDraft(target.path) : null
+  // 只给改名后「这条链接会跟着变」的:普通笔记(note)与 .db(renameDb 自己改全库引用)。插件复合后缀(`x.mindmap.md`、
+  // 白板 `x.excalidraw.md`)不在主进程的页表(listPages)里,改名不重写指向它的链接 —— 从这里改,发起的这条链接当场断掉。
+  // 闸放在菜单这边:renameDraft 树上也用,那里改的是文件本身、不是从某条链接出发。
+  const draft = target.kind === 'note' || (target.kind === 'file' && /\.db$/i.test(target.path)) ? renameDraft(target.path) : null
   const rename = async (path: string, from: string): Promise<void> => {
     const name = await askString(t('linkmenu.renameTitle', { name: from }), from, { confirmLabel: t('linkmenu.renameConfirm') })
     if (name != null) await renameVaultEntry(path, name)
