@@ -32,7 +32,7 @@ import { getAgent, resolveMemorySlug, isValidSlug, agentNotesOff } from '../agen
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
 import { redactSecrets } from '../core/redact.js';
 import { backgroundClientTag } from '../core/version.js';
-import { fillInCursor, fillInDue, fillInDetail, FILLIN_ACTION } from './memoryFillIn.js';
+import { byRunOrder, fillInCursor, fillInDue, fillInDetail, FILLIN_ACTION, RUN_FIRST_EVENT_SQL } from './memoryFillIn.js';
 import { offScript } from '../core/scriptCheck.js';
 import { appendHarnessCandidates, adoptHarnessNomination, autoAdoptable, noteAutoAdoptable, candidateNeedsUser } from '../agents/harnessStore.js';
 import { scheduleAgentFilesSync } from './agentFileSync.js';
@@ -222,12 +222,13 @@ export function isRoundDue(roundN: number, every: number, firstRoundTrigger: boo
 /** 本会话上次写摘要的时刻(没有 = 还没维护过)。游标口径见下面 enoughNewSince 里的注释。 */
 async function lastMaintenanceAt(sessionId: string): Promise<unknown> {
   const last = await query<any[]>(
-      // 游标只认摘要那一路写下的活动(旧版本还有日志 / 图标 / 辅助讨论,留着认老行):
-      //   · 标题在 run 起点写(onUserRunStart),落在本轮用户消息之后:算它做游标,done 时只剩助手回复可数,短回复会把整轮跳掉;
+      // 游标只认摘要那一路写下的活动(旧版本还有日志 / 辅助讨论,留着认老行):
+      //   · 标题和图标在 run 起点写(onUserRunStart;图标 12-04 起跟标题同一次),落在本轮用户消息之后:算它们做游标,
+      //     done 时只剩助手回复可数,长问题配短回复会把第一份摘要整轮跳掉;
       //   · 补记标记和各类候选不算:信号加评(不到点)只做补记,算进来的话它刚写完,下一个摘要到点轮
       //     就会被判成「无实质新增」,而摘要在加评那轮根本没做(Codex 评审 10-05)。只漏不拦:游标偏旧 = 多评一次。
       `SELECT created_at FROM special_agent_log WHERE session_ref = ? AND agent = 'historian'
-         AND action IN ('summary_updated', 'log_appended', 'icon_updated', 'assist_discussion')
+         AND action IN ('summary_updated', 'log_appended', 'assist_discussion')
        ORDER BY created_at DESC LIMIT 1`,
     [sessionId],
   );
@@ -397,14 +398,8 @@ export function isPlaceholderTitle(title: unknown, firstUserText: string): boole
 /** 这个会话里用户发的话:各轮 run 的输入原话(不含 Agent 回复、不含 /branch 继承来的旧消息、不含插话)。
  *  机器写的那几种轮(子会话回报 / 会话消息 / 自动续跑 / 后台更新)不算。附件只取文件名。按开始的先后排。 */
 export async function userTurns(sessionId: string): Promise<Array<{ text: string; files: string[] }>> {
-  const rows = await query<any[]>(
-    `SELECT r.id, r.input, r.created_at,
-       (SELECT e.id FROM agent_run_events e WHERE e.run_id = r.id ORDER BY e.seq ASC LIMIT 1) AS first_ev
-     FROM agent_runs r WHERE r.session_id = ?`,
-    [sessionId],
-  );
-  const key = (r: any): number => (r.first_ev == null ? Number.MAX_SAFE_INTEGER : Number(r.first_ev));
-  rows.sort((a, b) => String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')) || key(a) - key(b) || String(a.id).localeCompare(String(b.id)));
+  const rows = await query<any[]>(`SELECT r.id, r.input, r.created_at, ${RUN_FIRST_EVENT_SQL} FROM agent_runs r WHERE r.session_id = ?`, [sessionId]);
+  rows.sort(byRunOrder);
   const out: Array<{ text: string; files: string[] }> = [];
   for (const r of rows) {
     let input: any = r.input;
@@ -430,14 +425,14 @@ export function onUserRunStart(sessionId: string, userId: string, message: strin
     if (!mem.autoTitle) return;
     const s = (await query<any[]>(`SELECT kind, title, title_manual, emoji, emoji_manual FROM chat_sessions WHERE id = ? AND user_id = ? LIMIT 1`, [sessionId, userId]))[0];
     if (!s || (s.kind && s.kind !== 'user') || s.title_manual) return;
-    const n = await query<any[]>(`SELECT COUNT(*) AS n FROM agent_runs WHERE session_id = ? AND status = 'done'`, [sessionId]);
-    const round = (Number(n[0]?.n) || 0) + 1;
-    if (round > TITLE_MAX_ROUND) return;
     // 起过就不再起(模型给的标题恰好等于占位也算起过)
     const done = await query<any[]>(`SELECT 1 AS one FROM special_agent_log WHERE session_ref = ? AND agent = 'historian' AND action = 'title_updated' LIMIT 1`, [sessionId]);
     if (done.length) return;
     const turns = await userTurns(sessionId);
     if (!turns.length && message.trim()) turns.push({ text: message.trim(), files: [] }); // 本轮的 run 行还没读到(极少)
+    // 第几句按用户发的话数(含本轮),不按完成的 run 数:子会话回报 / 会话消息这些机器轮不占「最多等到第 3 句」的名额
+    const round = Math.max(1, turns.length);
+    if (round > TITLE_MAX_ROUND) return;
     const current = String(s.title || '');
     if (!isPlaceholderTitle(current, turns[0]?.text || message)) return;
     const used = turns.slice(0, TITLE_MAX_ROUND);
@@ -464,9 +459,10 @@ export function onUserRunStart(sessionId: string, userId: string, message: strin
     const res = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
     await recordJudgeUsage(userId, modelId, model, res);
     const parsed = wantIcon ? parseJudgement(String(res?.content || '')) : null;
-    // 有空格的文字按词数卡(提示词给 5 词,英文 5 词常过 40 字),没空格的(中日)照旧按 40 字;超了 = 模型在说话,这次不写,下一轮重试
-    const unusable = (t: string) => t.length < 2 || (/\s/.test(t) ? t.split(/\s+/).length > 8 : t.length > 40) || t.toUpperCase() === 'NOTHING';
-    let title = cleanTitle(parsed && typeof parsed.title === 'string' ? parsed.title : res?.content);
+    // 有空格的文字按词数卡(提示词给 5 词,英文 5 词常过 40 字),没空格的(中日)照旧按 40 字;超了 = 模型在说话,这次不写,下一轮重试。
+    // 像 JSON 的(给了 {} / 没给 title 字段)也算没起成:不然「{}」会当两个字的标题落库,还挡住之后的重试
+    const unusable = (t: string) => t.length < 2 || (/\s/.test(t) ? t.split(/\s+/).length > 8 : t.length > 40) || t.toUpperCase() === 'NOTHING' || /^[{[]/.test(t);
+    let title = cleanTitle(parsed ? (typeof parsed.title === 'string' ? parsed.title : '') : res?.content);
     if (unusable(title)) { log(`第 ${round} 轮起标题:模型没给出能用的标题,下一轮再试`); return; }
     const userText = used.map((t) => t.text).join('\n');
     if (title !== current) title = cleanTitle(await inConversationLanguage(userId, modelId, title, userText || said));
@@ -722,8 +718,14 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
       }
     }
     if (fillDue) await applyFillIn({ userId, sessionId, effectiveSlug, sk, candidates, projectRef, projectFacts, judgeHarness, j, anchorMessageId: transcriptSnapshot.anchorMessageId, modelId });
-    // 补记跑完(哪怕一条没出)就落标记:「没记的轮数」从这一轮重新数。锁忙 / 地板 / 调用失败 / 解析失败都走不到这里。
-    if (fillDue && cursor.lastDoneRunId) await logActivity(userId, FILLIN_ACTION, fillInDetail(cursor.lastDoneRunId, `${signalFill ? 'signal ' : ''}candidates=${candidates.length}`), sessionId);
+    // 补记跑完(哪怕一条没出)就落标记:「没记的轮数」从这一轮重新数。锁忙 / 地板 / 调用失败 / 解析失败都走不到这里;
+    // 回答里根本没有候选字段(只回了摘要)= 补记这一半没答,也不落,下一轮再来。超了 90 秒预算的不落。
+    const fillAnswered = Array.isArray((j as any).memory_candidates) || typeof (j as any).memory === 'string';
+    if (fillDue && !fillAnswered) log(`第 ${roundN} 轮补记:回答里没有候选字段,不落标记,下一轮再来`);
+    if (fillDue && fillAnswered && cursor.lastDoneRunId) {
+      historianSignal.getStore()?.throwIfAborted();
+      await logActivity(userId, FILLIN_ACTION, fillInDetail(cursor.lastDoneRunId, `${signalFill ? 'signal ' : ''}candidates=${candidates.length}`), sessionId);
+    }
 
     // 整固到期检查(每个做过事的轮跑一次;raw 空/未攒够即刻返回,开销一次文件读)。
     if (!remoteRound) await maybeConsolidate(userId, effectiveSlug, modelId, sessionId);

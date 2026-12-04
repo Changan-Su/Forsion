@@ -242,14 +242,17 @@ export async function onCloudRunDone(runId: string): Promise<void> {
     if (!titleMaybe && !fillDue) return;
     if (busySessions.has(sessionId) || busySessions.size >= MAX_CONCURRENT) return;
     busySessions.add(sessionId);
+    let titleFailed = false;
     try {
       const modelId = await resolveModel(user.modelId, admin.modelId);
       if (modelId) {
         const row = { ...s, user_id: userId };
-        if (titleMaybe) await titleFromUserWords(row, modelId, round, user.autoEmoji);
+        // 两样各自兜错:起标题失败(上游报错)不连带跳过这一轮的补记;补记跑完落了标记,重报时游标不再到点,只重试标题
+        if (titleMaybe) await titleFromUserWords(row, modelId, round, user.autoEmoji).catch((e: any) => { titleFailed = true; console.warn(`[historian] tangu session ${sessionId.slice(0, 8)} 起标题失败:`, e?.message || e); });
         if (fillDue) await fillInTanguSession(row, modelId, cursor.lastDoneRunId);
       }
       // 跑完才记轮次:超时 / 上游报错的这一轮,done 重报时还能再来(在飞期间的重报由 busySessions 挡)
+      if (titleFailed) return;
       if (lastRound.size > 50_000) lastRound.clear();
       lastRound.set(sessionId, round);
     } finally {
@@ -398,7 +401,8 @@ async function fillInTanguSession(
       if (r?.appended) console.log(`[historian] tangu session ${sessionId.slice(0, 8)} 补记进长期记忆 1 条(${memSlug || 'default'})`); // 不打原文:记忆内容不进服务端日志
       if (r?.reason === 'full') break;
     }
-    // 补记跑完就落标记(哪怕一条没出):「没记的轮数」从这一轮重新数
+    // 补记跑完就落标记(哪怕一条没出):「没记的轮数」从这一轮重新数。回答里没有 memory 字段 = 没答,不落,下一轮再来
+    if (!Array.isArray((j as any).memory)) { console.warn(`[historian] tangu session ${sessionId.slice(0, 8)} 补记回答里没有 memory 字段,不落标记`); return; }
     if (lastDoneRunId) await logActivity(userId, FILLIN_ACTION, fillInDetail(lastDoneRunId, `candidates=${facts.length}`), sessionId);
   });
 }

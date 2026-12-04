@@ -953,6 +953,9 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     if (input.approvalTray === true) setApprovalTray(runId, true);
     await updateRunStatus(runId, 'running');
     await publish(runId, 'status', { state: 'running' });
+    // 起标题(12-04 起只在 run 起点那一路,done 判官不再兜底):跑在引擎上的 Agent 也要有;引擎私聊照旧不碰(没有 Tangu 记忆那一层)。
+    if (!engineSolo && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
     // 工作区:引擎私聊由引擎身份派生;Agent 私聊由 Agent 身份派生(它的 Library,不信 run 值,同 bindSessionFacts);其余取 run 的 cwd,
     // 由 Agent 来跑、对话又没给目录时落在这个 Agent 的 Library(不落在本进程的当前目录)。
     const runCwd = typeof agentConfig.cwd === 'string' && agentConfig.cwd ? agentConfig.cwd : undefined;

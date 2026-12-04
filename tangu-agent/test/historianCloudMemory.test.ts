@@ -187,7 +187,7 @@ describe('cloud per-round upkeep (tangu sessions)', () => {
     expect(charged).toHaveLength(0);
   });
 
-  it('a failed pass (upstream error) is retried when the same round is re-reported; titles are redacted', async () => {
+  it('a failed title (upstream error) is retried when the same round is re-reported, without holding up the fill-in; titles are redacted', async () => {
     let fail = true;
     const llm = deps().brain.llm as any;
     const orig = llm.streamProviderCompletion;
@@ -195,7 +195,7 @@ describe('cloud per-round upkeep (tangu sessions)', () => {
     reply = JSON.stringify({ title: 'key sk-abcdefghijklmnopqrstuvwx1234', memory: [] });
     await finishRun();
     expect(await titleOf()).toBe('New Chat');
-    expect(await fillMarks()).toBe(0);
+    expect(await fillMarks()).toBe(1); // 标题那次上游报错,补记照跑完
     const run = (await query<any[]>(`SELECT id FROM agent_runs WHERE session_id = ? LIMIT 1`, [sid]))[0];
     await deps().state.updateRunStatus(run.id, 'done');
     await settle();

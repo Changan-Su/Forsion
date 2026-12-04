@@ -6,8 +6,10 @@
  * 这和摘要用的「总轮数取余」(isRoundDue)是两套数法,互不影响。
  *
  * 全部从库里现算,不另存计数器(照 sessionCalledTool 的做法):
- *   - 轮的先后:先按 created_at,同一秒里再按 run 最后一条事件的自增 id(agent_run_events.id 两方言都单调;
- *     created_at 在 SQLite 只到整秒,同一秒里的两轮单靠它排不出先后),都没有就按 id。
+ *   - 轮的先后:先按 created_at 的时刻(PostgreSQL 驱动给 Date、SQLite 给整秒字符串,统一折成毫秒比,别按字符串比:
+ *     String(Date) 以星期名开头),同一秒里再按 run 的第一条非流式事件的自增 id(agent_run_events.id 两方言都单调;
+ *     取第一条而不是最后一条:晚到的事件(异步落的标题帧)不会把旧轮排到新轮后面,保留期删的流式帧也不参与),
+ *     没有事件(还在排队)的排在同一秒的最后,再按 id。
  *   - 主模型记没记:那一轮的 tool_result 事件里 remember 的回执(rememberWriteSucceeded;查不算、出错不算)。
  *     事件表的保留期只删流式帧(runEventRetention),tool_result 一直在。
  *   - 补记:special_agent_log 里的 memory_fillin 行,detail 记着它补的是哪一轮(`run:<id>`)。只在补记真跑完时写,
@@ -53,15 +55,26 @@ async function runsThatRemembered(sessionId: string): Promise<Set<string>> {
   return hit;
 }
 
+/** created_at 折成毫秒:PostgreSQL 驱动给 Date,SQLite 给「YYYY-MM-DD HH:MM:SS」。同一个库里口径一致,只拿来比先后。 */
+export function timeMs(v: unknown): number {
+  if (v instanceof Date) return v.getTime();
+  const t = Date.parse(String(v ?? '').trim().replace(' ', 'T'));
+  return Number.isFinite(t) ? t : 0;
+}
+
+/** 一个会话里 run 的先后(补记游标与起标题共用)。行里要有 id / created_at / first_ev(第一条非流式事件的 id)。 */
+export const RUN_FIRST_EVENT_SQL = `(SELECT MIN(e.id) FROM agent_run_events e WHERE e.run_id = r.id AND e.type NOT IN ('token', 'reasoning', 'tool_stream')) AS first_ev`;
+export function byRunOrder(a: any, b: any): number {
+  const ev = (r: any): number => (r.first_ev == null ? Number.MAX_SAFE_INTEGER : Number(r.first_ev));
+  return timeMs(a.created_at) - timeMs(b.created_at) || ev(a) - ev(b) || String(a.id).localeCompare(String(b.id));
+}
+
 export async function fillInCursor(sessionId: string): Promise<FillInCursor> {
   const runs = await query<any[]>(
-    `SELECT r.id, r.status, r.created_at,
-       (SELECT e.id FROM agent_run_events e WHERE e.run_id = r.id ORDER BY e.seq DESC LIMIT 1) AS last_ev
-     FROM agent_runs r WHERE r.session_id = ?`,
+    `SELECT r.id, r.status, r.created_at, ${RUN_FIRST_EVENT_SQL} FROM agent_runs r WHERE r.session_id = ?`,
     [sessionId],
   );
-  const key = (r: any): number => (r.last_ev == null ? -1 : Number(r.last_ev));
-  runs.sort((a, b) => String(a.created_at ?? '').localeCompare(String(b.created_at ?? '')) || key(a) - key(b) || String(a.id).localeCompare(String(b.id)));
+  runs.sort(byRunOrder);
   const pos = new Map<string, number>(runs.map((r, i) => [String(r.id), i]));
   const remembered = await runsThatRemembered(sessionId);
   const marks = await query<any[]>(

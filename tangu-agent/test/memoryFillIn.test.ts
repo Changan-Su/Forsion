@@ -19,7 +19,7 @@ import { STANDALONE_SCHEMA } from '../src/db/schemaStandalone.js';
 import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { runWithClientTag } from '../src/seams/runContext.js';
-import { FILLIN_ACTION, fillInCursor, fillInDue, fillInDetail } from '../src/services/memoryFillIn.js';
+import { FILLIN_ACTION, byRunOrder, fillInCursor, fillInDue, fillInDetail } from '../src/services/memoryFillIn.js';
 import { onUserRunDone, onUserRunStart, resetHistorianConsolidationState, userTurns, isPlaceholderTitle } from '../src/services/localHistorian.js';
 
 const USER = 'u1';
@@ -35,6 +35,7 @@ let calls: Array<{ kind: 'title' | 'upkeep' | 'other'; client?: string; text: st
 let backgroundQuotaGone: boolean;
 let titleFails: number;
 let titleReply: string;
+let upkeepReply: (() => string) | null;
 
 const kindOf = (text: string): 'title' | 'upkeep' | 'other' =>
   text.includes('Write a title for a chat session') ? 'title' : text.includes('You work in the background on one conversation') ? 'upkeep' : 'other';
@@ -57,6 +58,7 @@ beforeEach(async () => {
   backgroundQuotaGone = false;
   titleFails = 0;
   titleReply = '复习升降算符';
+  upkeepReply = null;
   resetHistorianConsolidationState();
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
@@ -74,6 +76,7 @@ beforeEach(async () => {
           if (titleFails > 0) { titleFails--; throw new Error('upstream 503'); }
           return { content: titleReply, usage: { prompt_tokens: 1, completion_tokens: 1 } };
         }
+        if (upkeepReply) return { content: upkeepReply(), usage: { prompt_tokens: 1, completion_tokens: 1 } };
         return { content: JSON.stringify({ summary: `第 ${seq} 轮之后的一段完整摘要,讲清楚这段对话在做什么`, memory_candidates: [] }), usage: { prompt_tokens: 1, completion_tokens: 1 } };
       },
     },
@@ -384,5 +387,65 @@ describe('④ 起标题:只看用户发的话', () => {
     expect(isPlaceholderTitle('真正的用户第一', '真正的用户第一句')).toBe(true);
     expect(isPlaceholderTitle('New Chat', 'x')).toBe(true);
     expect(isPlaceholderTitle('复习升降算符', '帮我复习量子力学里的升降算符')).toBe(false);
+  });
+});
+
+describe('⑤ Codex 评审后补的钉子', () => {
+  it('轮的先后按时刻比,不按字符串:PostgreSQL 给的 Date 跨了星期也排得对;同一秒按第一条事件', () => {
+    const thu = { id: 'R1', created_at: new Date('2026-12-03T23:59:59Z'), first_ev: 1 };
+    const fri = { id: 'R2', created_at: new Date('2026-12-04T00:00:01Z'), first_ev: 2 };
+    expect(String(fri.created_at) < String(thu.created_at)).toBe(true); // 字符串比会把周五排到周四前面
+    expect([fri, thu].sort(byRunOrder).map((r) => r.id)).toEqual(['R1', 'R2']);
+    const a = { id: 'Rb', created_at: '2026-12-04 10:00:00', first_ev: 5 };
+    const b = { id: 'Ra', created_at: '2026-12-04 10:00:00', first_ev: 9 };
+    const queued = { id: 'R0', created_at: '2026-12-04 10:00:00', first_ev: null };
+    expect([queued, b, a].sort(byRunOrder).map((r) => r.id)).toEqual(['Rb', 'Ra', 'R0']);
+  });
+
+  it('上一轮晚到的事件(异步标题帧)不会把它排到下一轮后面', async () => {
+    const r1 = await startRound({ remember: ADD }); await finishRound(r1);
+    const r2 = await startRound(); await finishRound(r2);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 9, 'session_title', '{}')`, [r1]); // r1 的事件比 r2 的都新
+    expect(await fillInCursor('S')).toMatchObject({ sinceRounds: 1, rememberedThisRound: false, lastDoneRunId: r2 });
+  });
+
+  it('回答里没有候选字段(只回了摘要):摘要照写,补记不落标记,下一轮再来', async () => {
+    upkeepReply = () => JSON.stringify({ summary: '只回了摘要的一段完整摘要,讲清楚这段对话在做什么' });
+    await round();
+    expect(upkeep()).toHaveLength(1);
+    expect(await marks()).toEqual([]);
+    expect((await query<any[]>(`SELECT summary FROM chat_sessions WHERE id = 'S'`))[0].summary).toContain('只回了摘要');
+  });
+
+  it('第一份摘要不被 run 起点写下的图标挡住(长问题配短回复)', async () => {
+    writeConfig({ fillIn: false });
+    const id = `R${String(++seq).padStart(4, '0')}`;
+    await query(`INSERT INTO agent_runs (id, session_id, user_id, app_id, status, input) VALUES (?, 'S', ?, 'tangu', 'done', '{"message":"q"}')`, [id, USER]);
+    await query(`INSERT INTO agent_run_events (run_id, seq, type, payload) VALUES (?, 0, 'status', '{}')`, [id]);
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('uq', 'S', 'user', ?, 1, datetime('now', '-1 minutes'))`, [LONG]);
+    await query(`INSERT INTO special_agent_log (id, user_id, agent, action, detail, session_ref) VALUES ('ic', ?, 'historian', 'icon_updated', '🧲', 'S')`, [USER]);
+    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('aq', 'S', 'model', '好的。', 2, datetime('now', '+1 minutes'))`);
+    await runWithClientTag(DESKTOP, () => onUserRunDone('S', USER));
+    expect(upkeep()).toHaveLength(1);
+  });
+
+  it('起标题:回了 JSON 却没给标题 → 算没起成,下一轮再试;机器轮不占「最多等到第 3 句」的名额', async () => {
+    const startTitle = (message: string) => new Promise<string | null>((resolve) => {
+      runWithClientTag(DESKTOP, () => onUserRunStart('S', USER, message, undefined, resolve));
+      setTimeout(() => resolve(null), 600);
+    });
+    writeConfig({ autoEmoji: true });
+    titleReply = '{}';
+    const r1 = await startRound({ message: '帮我复习量子力学里的升降算符' });
+    expect(await startTitle('帮我复习量子力学里的升降算符')).toBeNull();
+    expect((await query<any[]>(`SELECT title FROM chat_sessions WHERE id = 'S'`))[0].title).toBe('New Chat');
+    await finishRound(r1);
+    // 三个机器轮(子会话回报 / 会话消息 / 自动续跑)之后用户才说第二句:仍在窗口里
+    for (const input of [{ message: '回报', childReport: true }, { message: '传话', fromSession: 's2' }, { message: '续跑', trigger: 'recovery' }]) {
+      const r = await startRound({ input }); await finishRound(r);
+    }
+    titleReply = JSON.stringify({ title: '复习升降算符', emoji: '🧲' });
+    await startRound({ message: '再讲讲谐振子' });
+    expect(await startTitle('再讲讲谐振子')).toBe('复习升降算符');
   });
 });

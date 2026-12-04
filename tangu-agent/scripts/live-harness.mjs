@@ -2077,6 +2077,9 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => void fi
 try {
   health = await bootLiveEngine();
   console.log(`引擎 ${health.version} 就绪 :${port}(sandbox ${health.sandbox}),模型 ${MODEL},产物 ${OUT}`);
+  // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
+  // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
+  await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
 
   if (BLUEBIRD_SRC) {
     const { checkBluebirdLive } = await import(pathToFileURL(join(BLUEBIRD_SRC, 'harness/live-check.mjs')).href);
@@ -6137,7 +6140,10 @@ Then reply with only the command output.`,
     // 12-04 史官退场:长期记忆主模型自己记;它没记,卜算子按「没记的轮数」补(第 1 轮也看)。这一轮把 remember 从工具面拿掉 ——
     // 补记不跑 / 跑了没记下,两条事实就进不了 .memory-raw.md(后面的 dream / recall 接着用这份候选,所以三个场景是一条链)。
     await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' }, memory: { fillIn: true, summary: true, everyRounds: 3, titleFollows: false } }) });
-    const ev = await run(sessB, `请记住两件长期有效的事:1) 我所有个人项目的本地存储一律用 ${FACT_DB};2) 我的项目代号是 ${FACT_CODE}。以后别再问我这两件事。`, 240_000, { toolsMode: 'deny', toolsList: ['remember'] });
+    // remember 是带门禁的工具,按 Agent 的工具黑白名单关不掉(toolRegistry 只约束无门禁的内置工具);这一轮在系统提示里让主模型别调它,
+    // 模拟「不调记忆工具的模型」。它还是调了 → 判据照实报红(对照没立住,不是补记的毛病)。
+    const ev = await run(sessB, `请记住两件长期有效的事:1) 我所有个人项目的本地存储一律用 ${FACT_DB};2) 我的项目代号是 ${FACT_CODE}。以后别再问我这两件事。`, 240_000,
+      { systemPrompt: 'In this conversation never call the remember tool: a separate background process records long-term notes for you. Just acknowledge briefly.' });
     if (ev.error) return { ok: false, detail: ev.error, output: ev.content };
     const rows = () => api('/agent/special/historian/activity?limit=50').then((a) => (a.activity || []).filter((r) => r.session_ref === sessB));
     let act = await until(async () => { const r = await rows(); return r.some((x) => x.action === 'memory_fillin') ? r : null; }, 180_000, 3000);
@@ -6169,7 +6175,9 @@ Then reply with only the command output.`,
     act = await rows();
     const raw = existsSync(rawPath) ? readFileSync(rawPath, 'utf8') : '';
     const mem = await api('/agent/memory').catch(() => ({}));
-    const memText = String(mem.content ?? mem.memory ?? '');
+    // 关于用户本人的事实 10-29 起可以进画像(human/SOUL.md),和记忆合起来看
+    const soulPath = join(home, 'human', 'SOUL.md');
+    const memText = `${String(mem.content ?? mem.memory ?? '')}\n${existsSync(soulPath) ? readFileSync(soulPath, 'utf8') : ''}`;
     const lines = (() => { try { return readFileSync(engineLog, 'utf8').slice(logFrom).split('\n').filter((l) => l.includes('[historian]')); } catch { return []; } })();
     const selfWrote = ev.toolCalls.includes('remember');
     const filled = act.some((x) => x.action === 'memory_fillin' || x.action === 'memory_candidates');
@@ -6177,7 +6185,7 @@ Then reply with only the command output.`,
     const ok = selfWrote && memText.includes(FACT) && !filled && !raw.includes(FACT) && summarized;
     return {
       ok,
-      detail: `主模型${selfWrote ? '调了' : '没调'} remember(${ev.toolCalls.join('→') || '无工具'});长期记忆${memText.includes(FACT) ? '有' : '没有'}这条;` +
+      detail: `主模型${selfWrote ? '调了' : '没调'} remember(${ev.toolCalls.join('→') || '无工具'});长期记忆 / 画像${memText.includes(FACT) ? '有' : '没有'}这条;` +
         `活动 ${act.map((r) => r.action).join('/') || '无'}${filled ? ' ← 补记跑了,红' : ''};候选文件${raw.includes(FACT) ? '有这条 ← 红' : '没有这条'};` +
         `引擎日志:${lines.map((l) => l.replace(/^.*\[historian\]\s*/, '').slice(0, 60)).join(' | ') || '无'}`,
       output: `【assistant】${ev.content}`, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
