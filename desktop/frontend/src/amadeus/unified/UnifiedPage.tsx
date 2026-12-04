@@ -18,7 +18,7 @@ import { Fragment } from '@milkdown/kit/prose/model'
 import type { Node as ProseNode } from '@milkdown/kit/prose/model'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { undo as pmUndo, redo as pmRedo, closeHistory } from '@milkdown/kit/prose/history'
-import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageCircle, Code2, Info, Link2, FileInput, Check, ChevronRight, LayoutPanelTop } from 'lucide-react'
+import { Pilcrow, Heading1, Heading2, Heading3, List, ListOrdered, ListTodo, TextQuote, ChevronsDown, Copy, Columns2, Rows2, Trash2, Undo2, StickyNote, MessageCircle, Code2, Info, Link2, FileInput, Check, ChevronRight, LayoutPanelTop, FileText } from 'lucide-react'
 import { isCoarsePointer } from '../../touch'
 import { joinRel, toAssetUrl, toDisplayMarkdown, toStoredMarkdown } from '@amadeus-shared/assets'
 import { amadeus } from '../api'
@@ -34,12 +34,12 @@ import {
 } from '../blocks/markdown/MarkdownBlock'
 import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
-import { fdDirOf } from '../lib/fd'
+import { fdDirOf, isFdDir, noteOfFd } from '../lib/fd'
 import { askString } from '../components/askString'
 import { resolvePageName } from '@amadeus-shared/links'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
-import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard } from '../store/pageStore'
+import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
@@ -51,7 +51,7 @@ import { unfoldCalloutsForInsert } from '../blocks/markdown/callout'
 import type { TextWriteResult } from '@amadeus-shared/ipc'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { formatDateTime } from '../../format/time'
-import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, type UnsavedDraft } from './writeSafety'
+import { SAVE_RETRY_MS, clearDraft, createCanonicalMemo, isElectronHost, mergeMovedText, mergeUnsavedEdits, peekDraftText, readDraft, stashDraft, toastConflictCopy, toastGoneUnsaved, toastMergedRemote, toastRenameCopy, toastRescued, toastSaveFailed, writeConflictCopy, emitAmadeusToast, type UnsavedDraft } from './writeSafety'
 import { docHeadings } from './outline'
 import { revealBlockAtTop } from './revealScroll'
 import { createStatsReader, createStatsTicker } from './noteStats'
@@ -72,6 +72,8 @@ import { applyTrigger, codeBlockTurnInto, liftOutOfWrappers, slashRange, type Tr
 import { blockKindOf, turnBlocksInto, turnCalloutInto, turnIntoCallout, turnRangeIntoCode, type BlockKind } from './blockTurn'
 import { columnRowOf, columnSplitApplies } from '../blocks/markdown/menuContext'
 import { NotePicker, blockLinkOf, canMove, copyLink, moveBlocksTo } from './blockLinks'
+import { planTurnIntoPage, runTurnIntoPage, turnPageUndoPlugin } from './turnIntoPage'
+import { restoreBacklinks, retargetBacklinks } from './turnPageLinks'
 import { withFoldedSections } from './foldCarry'
 import { caretMarkUsable, inlineAtCaret, landOnCaretMark, markCaret, sameShape, withoutCaretMark } from './insertAt'
 import { hardBreakRemark } from '../blocks/markdown/softBreak'
@@ -130,7 +132,8 @@ import { createCenterLine } from './centerLine'
 import { fromDisk, toDisk, type Eol } from './eol'
 import { splitFm, composeFm, patchFm, setForeignFm, foreignFmObject, foreignFmText, setAmadeusStructure, layoutLineOf, canvasLineOf, fixStructKeys } from './fm'
 import { readDocumentScroll, readNoteSurfaceMode, remapNoteViewMemory, writeDocumentScroll, writeNoteSurfaceMode } from './viewMemory'
-import { createFoldMemory, remapFoldMemory } from './foldActions'
+import { createFoldMemory, foldAllToggleTr, remapFoldMemory } from './foldActions'
+import { createNotionKeys, turnKeyHint, type NotionKeyHooks, type TurnKey } from './notionKeys'
 import { registerMessages, translate, useI18n } from '../../i18n'
 import { registerFindProvider, textareaFindProvider } from '../../findInPage'
 import { pmFindProvider } from './findReplace'
@@ -1877,9 +1880,12 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
   const centerLine = useMemo(() => createCenterLine(() => exitCenterLine.current?.(), () => segAnchorRef.current), [])
   const following = !!onExitCenterLine && !readOnly && !reading && !canvasOn && mode === 'wysiwyg'
   useLayoutEffect(() => { centerLine.setEnabled(following) }, [centerLine, following])
+  // ⌘⌥ 数字 / ⌘⌥T / ⌘⇧U(notionKeys.ts):回调经 ref 现读(editorPlugins 只建一次),赋值在 keyTurn 定义处。
+  const notionKeyHooks = useRef<NotionKeyHooks | null>(null)
   const editorPlugins = useMemo(
     () => [
       centerLine.plugin,
+      createNotionKeys(() => notionKeyHooks.current),
       ...layer.plugins,
       ...columnPlugins,
       sectionTb.plugin,
@@ -1911,6 +1917,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         },
       }),
       touchScrollMarginPlugin(), // 触屏:光标行不滚到悬浮胶囊底下(G2-11)
+      turnPageUndoPlugin, // 转成页面后 ⌘Z / ⌘⇧Z:子页面跟着进回收站 / 建回来(turnIntoPage.ts)
       typingDraftPlugin(() => typingDraft.current?.edit()), // 每个改文档的事务都给草稿节拍报一声
       ...createPendingInsert(), // 异步 slash 项的锚与「进行中」占位(G3-06)
       // 画布模式的两个编辑器侧插件(2026-08-18):跨卡选区夹断 + 统一撤销时间线的 PM 记账。
@@ -2348,7 +2355,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
    *  在这里归一，再共用 blockToCard 的单事务搬迁与同一套几何/保存链。
    *  **卡里建卡 = 子卡**(2026-08-31 用户拍板:此前 slash 一律 unavailable、块菜单则默默建成顶层卡,
    *  两条入口自相矛盾)。层级写进 fm 的 tree,文档模式立刻呈现为缩进+框,画布模式是父卡右侧一支。 */
-  type TurnItem = { k: BlockKind | 'section'; icon: typeof Pilcrow; label: string; run: () => void }
+  type TurnItem = { k: BlockKind | 'section' | 'page'; icon: typeof Pilcrow; label: string; run: () => void }
   /** 「转换为 ›」子菜单的项。文字类转换对整张表静默无效(K-10):表格上不列出;「卡片」对不支持的节点不露入口。 */
   const turnIntoItems = (): TurnItem[] => {
     const view = layer.getView()
@@ -2379,7 +2386,94 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     // 版块(方向 B):顶层块 / 跨块选区 → 装进 1 栏版块;块在普通分栏里 → 整行转成版块;已在版块里不列
     const sectionTarget = sectionTurnTarget(view)
     if (sectionTarget) out.push({ k: 'section', icon: LayoutPanelTop, label: t('unipage.menu.section'), run: () => turnIntoSection() })
+    // 页面(Notion Turn into › Page):放最后;表格格子里、分栏行 / 卡片容器本身不列。
+    if (!readOnly && planTurnIntoPage(view.state, pageRangeOf(view))) out.push({ k: 'page', icon: FileText, label: t('turnpage.menu'), run: () => turnIntoPage(true) })
     return out
+  }
+  /** 转成页面的跨块范围:折起的标题连同藏着的小节一起走(同「移动到…」)。 */
+  const pageRangeOf = (view: EditorView): { from: number; to: number } | null => {
+    const r = layer.topRangeOf(view)
+    return r && { from: r.from, to: withFoldedSections(view.state, r.from, r.to) }
+  }
+  /** 「转换为 › 页面」/ ⌘⌥9:选中的块搬进本笔记 .fd 里的一篇新子页面,原处留一行页面行(turnIntoPage.ts)。
+   *  先建子页面(带内容、仅新建)落盘成功,再换原处;期间原处被改过就只建不删。 */
+  const turnIntoPage = (fromMenu: boolean): void => {
+    if (fromMenu) setBlockMenu(null)
+    const view = layer.getView()
+    if (!view) return
+    if (readOnly || pipe.readOnly || readingRef.current) return
+    if (fromMenu && !restoreMenuTarget(view)) return
+    const plan = planTurnIntoPage(view.state, pageRangeOf(view))
+    if (!plan) {
+      emitAmadeusToast({ text: translate('turnpage.unavailable') })
+      view.focus()
+      return
+    }
+    const store = scoped
+    void runTurnIntoPage({
+      view,
+      plan,
+      parent: path,
+      childDir: fdDirOf(path),
+      serialize: (c) => hostApi.current?.serializeMd(c) ?? null,
+      pages: [...store.getState().pages].sort(),
+      createChild: (name, body) => store.getState().createChildNote(path, name, { body }),
+      readText: async (p) => (await amadeus.readTextFile?.(p)) ?? null,
+      trash: (p) => store.getState().deletePage(p),
+      rebirth: async (p, text) => {
+        if ((await birthNoteFile(p, { initial: text })) === 'created') await store.getState().syncFdChildren(path)
+      },
+      notify: (text, action) => emitAmadeusToast({ text, action }),
+      open: (p) => { void store.getState().loadPage(p) },
+      changed: () => { syncFromEditor(); schedule() },
+      retarget: (child, moved) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort()),
+      restore: (child, files, titleAnchor) => restoreBacklinks(path, child, files, [...store.getState().pages].sort(), titleAnchor),
+    })
+    view.focus()
+  }
+  /** ⌘⌥ 数字(Notion 键位,notionKeys.ts):跨块选区 / 块选中走「转换为」菜单同一条;文字光标转光标所在的块 ——
+   *  文字类同斜杠菜单的转换(applyTrigger,光标留在原处),代码块先选中所在块再走菜单那条。 */
+  const keyTurn = (kind: TurnKey): void => {
+    const view = layer.getView()
+    if (!view || readOnly || pipe.readOnly || readingRef.current) return
+    if (kind === 'page') { turnIntoPage(false); return }
+    const label = translate(`unipage.menu.${kind}`)
+    const sel = view.state.selection
+    const trig: Trigger | null = kind === 'text' ? { kind: 'text' } : kind === 'h1' ? { kind: 'heading', level: 1 } : kind === 'h2' ? { kind: 'heading', level: 2 }
+      : kind === 'h3' ? { kind: 'heading', level: 3 } : kind === 'task' ? { kind: 'task' } : kind === 'bullet' ? { kind: 'bullet' }
+        : kind === 'ordered' ? { kind: 'ordered' } : kind === 'fold' ? { kind: 'fold' } : null
+    if (!layer.topRangeOf(view) && !(sel instanceof NodeSelection)) {
+      if (trig && sel.$from.parent.isTextblock && !sel.$from.parent.type.spec.code) {
+        if (!applyTrigger(view, trig, null)) emitAmadeusToast({ text: translate('mdblock.turn.failed', { kind: label }) })
+        else { syncFromEditor(); schedule() }
+        view.focus()
+        return
+      }
+      const at = layer.caretBlock(view)
+      if (at == null) return
+      view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, at)))
+    }
+    if (trig) turnInto(trig, label)
+    else turnIntoSpecial('code', label)
+  }
+  /** ⌘⇧U:在 `.fd` 子页面里回父页(`甲.fd/乙.md` → `甲.md`)。父页不在了 → 放行。 */
+  const goParentPage = (): boolean => {
+    const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+    if (!isFdDir(dir)) return false
+    const parent = noteOfFd(dir)
+    if (!scoped.getState().pages.includes(parent)) return false
+    void scoped.getState().loadPage(parent)
+    return true
+  }
+  notionKeyHooks.current = {
+    turn: keyTurn,
+    foldAllToggle: () => {
+      const view = layer.getView()
+      if (!view) return
+      const tr = foldAllToggleTr(view.state)
+      if (tr) view.dispatch(tr.scrollIntoView())
+    },
+    goParent: goParentPage,
   }
   /** 「转换为 → 版块」作用在哪:wrap = 一段顶层块;row = 块所在的普通分栏行。 */
   const sectionTurnTarget = (view: EditorView): { wrap: { from: number; to: number } } | { row: number } | null => {
@@ -4488,7 +4582,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 onClick={(e) => e.stopPropagation()} onMouseEnter={() => clearTimeout(subCloseTimer.current)}>
                 {turnIntoItems().map(({ k, icon: Icon, label, run }) => (
                   <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}>
-                    <Icon size={13} /> {label}{k === current && <Check size={13} className="ubm-check" />}
+                    <Icon size={13} /> {label}
+                    {turnKeyHint(k) && <span className="ubm-key">{turnKeyHint(k)}</span>}
+                    {k === current && <Check size={13} className="ubm-check" />}
                   </button>
                 ))}
               </OverlayAt>
