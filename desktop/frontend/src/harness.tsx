@@ -65,7 +65,7 @@ import { PAGE_SCHEMA } from '@amadeus-shared/compiler/types'
 import { compileDashboardRecipe } from '@amadeus-shared/dashboardRecipe'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
-import { parseTags, stripForIndex } from '@amadeus-shared/links'
+import { linkTarget, parseTags, resolvePageName, stripForIndex } from '@amadeus-shared/links'
 import { hasTagFilter, parseSearchQuery, tagCounts, tagDocFromRaw, tagSearch, type TagSearchDoc } from '@amadeus-shared/tagQuery'
 import type { SearchHit } from '@amadeus-shared/ipc'
 import { noteFmMeta } from '@amadeus-shared/linkIndex'
@@ -2377,6 +2377,46 @@ if (new URLSearchParams(location.search).has('dock')) {
       return Promise.resolve(np)
     },
   })
+  // `&utp`:块转页面台架(scripts/turnpage.check.cjs)要的结构面 —— 页表 / 文件夹 / 反链 / 回收站都由同一个内存 vault
+  // 背书(子页面建在 `Unified.fd/` 里、别处链接按反链改写、撤销进回收站)。不默认开:别的 ?upage 仪器里页表是空的,
+  // 双链一律画成未解析,那是它们的基线。`&useed2=<md>` 另放一篇 Other.md(装指向 Unified 的链接)。
+  const utpTrashed: string[] = []
+  if (new URLSearchParams(location.search).has('utp')) {
+    const isNote = (p: string): boolean => p.toLowerCase().endsWith('.md') && !/\.[a-z0-9-]+\.md$/i.test(p)
+    const notes = (): string[] => [...vault.keys()].filter(isNote).sort()
+    const drop = (p: string): void => {
+      utpTrashed.push(p)
+      for (const k of [...vault.keys()]) if (k === p || k.startsWith(`${p}/`)) vault.delete(k)
+    }
+    const other = new URLSearchParams(location.search).get('useed2')
+    if (other != null) vault.set('Other.md', other)
+    Object.assign(g.amadeus!, {
+      listPages: () => Promise.resolve(notes()),
+      listFiles: () => Promise.resolve([...vault.keys()].filter((p) => !isNote(p))),
+      listFolders: () => {
+        const dirs = new Set<string>()
+        for (const k of vault.keys()) {
+          const parts = k.split('/')
+          for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join('/'))
+        }
+        return Promise.resolve([...dirs].sort())
+      },
+      pageIcons: () => Promise.resolve({}),
+      backlinks: (page: string) => {
+        const all = notes()
+        const out: Array<{ path: string; title: string; snippet: string }> = []
+        for (const [p, text] of vault) {
+          if (!isNote(p) || p === page) continue
+          const hit = [...text.matchAll(/!?\[\[([^\]\n]+)\]\]/g)].find((m) => resolvePageName(linkTarget(m[1]), all, p) === page)
+          if (hit) out.push({ path: p, title: p, snippet: hit[0] })
+        }
+        return Promise.resolve(out)
+      },
+      trashEntry: (p: string) => { drop(p); return Promise.resolve() },
+      deletePage: (p: string) => { drop(p); return Promise.resolve() },
+    })
+    void usePageStore.getState().refreshStructure()
+  }
   // 生产里 activeNotePath 由编辑器 leaf 写(v4 不设 activePage,只读面板与插件块表面全靠它取路径)。
   // 台架站它的位 —— 不写的话块表面在 ?upage 下恒报「没打开笔记」,仪器验的就成了另一回事。
   usePageStore.getState().setActiveNotePath('Unified.md')
@@ -2390,6 +2430,8 @@ if (new URLSearchParams(location.search).has('dock')) {
     writes,
     casRejects,
     history,
+    /** `&utp`:进了回收站的路径(按顺序)。 */
+    trashed: utpTrashed,
     failWrites: 0,
     casDelayMs: 0,
     writeLagMs: 0,
