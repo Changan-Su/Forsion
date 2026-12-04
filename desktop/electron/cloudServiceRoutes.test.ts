@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { it, expect, vi } from 'vitest'
 import { CloudServiceRoutes } from './cloudServiceRoutes'
-import { fetchCloudRoute, canonicalCloud, serviceEdge, selectNode, serviceStatus, routedService, type ServiceRouteState } from '../../tangu-agent/src/core/cloudServiceRoutes'
+import { fetchCloudRoute, canonicalCloud, serviceEdge, selectNode, serviceStatus, routedService, type ServiceRouteState } from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 
 const ready = () => Response.json({ node:'hong-kong', ready:true }, {headers:{'X-Forsion-Service-Relay':'hk-api-v1'}})
 const measured = {direct:400,hk:200,pairs:10,hkWins:7}
@@ -60,4 +60,21 @@ it('preserves concurrent preferences across probes and restarts, and sends only 
     expect((await restored.get()).preferences).toEqual(persisted.preferences)
     await expect(restored.set('market','arbitrary' as never)).rejects.toThrow()
   } finally { await rm(dir,{recursive:true,force:true}) }
+})
+
+it('recovers pinned HK after a missed probe and retries only ordinary reads',async()=>{
+  const read=async(): Promise<ServiceRouteState> => ({preferences:{market:'hk'},readings:{market:{...measured,hk:null}},measuredAt:Date.now()})
+  const send=vi.fn<typeof fetch>(async (url,init)=>{
+    if(url===serviceStatus) return ready()
+    if(init?.method==='HEAD') return new Response(null,{headers:{'X-Forsion-Relay-Edge':'hk-api-v1'}})
+    if(String(url).startsWith(serviceEdge)) return new Response(null,{status:503})
+    return Response.json({items:[]})
+  })
+  const list=canonicalCloud+'/api/market/items'
+  expect(await (await fetchCloudRoute(list,{},read,send)).json()).toEqual({items:[]})
+  expect(send.mock.calls.map(([u])=>u)).toEqual([serviceStatus,serviceEdge+'/api/market/items',serviceEdge+'/api/market/items',list])
+  const metadata=list+'/plugin-id/install'
+  const freshSend=vi.fn<typeof fetch>(send.getMockImplementation()!)
+  expect((await fetchCloudRoute(metadata,{},read,freshSend)).status).toBe(503)
+  expect(freshSend.mock.calls.some(([url])=>url===metadata)).toBe(false)
 })

@@ -111,7 +111,7 @@ import { checkBuiltinUpdates, NPM_OFFICIAL, registryOrder } from './builtinUpdat
 import { checkEngineUpdate, setupEngineOverlay, ENGINE_PACKAGE, ENGINE_UPDATE_ID, type EngineOverlayHandle } from './engineUpdates'
 import { createCoreTangu } from './coreTangu'
 import { CloudServiceRoutes } from './cloudServiceRoutes'
-import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/core/cloudServiceRoutes'
+import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'

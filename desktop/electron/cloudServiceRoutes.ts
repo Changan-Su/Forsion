@@ -1,14 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import {
-  canonicalCloud, serviceEdge, admittedServiceRelay, serviceIds, validPreference,
+  canonicalCloud, serviceEdge, admittedServiceRelay, probePaths, serviceIds, validPreference,
   type ApiService, type CloudService, type RoutePreference, type RouteReading, type ServiceRouteState,
-} from '../../tangu-agent/src/core/cloudServiceRoutes'
+} from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 
-const probePaths: Record<ApiService, string> = {
-  chat: '/api/models?type=llm', tts: '/api/models?type=tts', catalog: '/api/models',
-  market: '/api/market/items', connect: '/api/connect/store',
-}
 const median = (values: number[]): number | null => {
   if (!values.length) return null
   const v = [...values].sort((a,b) => a-b), half = Math.floor(v.length / 2)

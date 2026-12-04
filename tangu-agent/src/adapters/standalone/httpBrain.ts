@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { fetchCloudRoute, type ServiceRouteState } from '../../core/cloudServiceRoutes.js';
+import { fetchCloudRoute, type ServiceRouteState } from '../../contracts/cloudServiceRoutes.js';
 import { bindHttpAmadeusLibrary } from './httpAmadeusLibrary.js';
 /**
  * standalone 接缝②实现:CloudBrainServices over HTTP。

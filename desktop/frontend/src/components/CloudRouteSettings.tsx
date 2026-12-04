@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Network, RefreshCw } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
-import { serviceIds, selectNode, routeLifetime, type CloudService, type RoutePreference, type ServiceRouteState } from '../../../../tangu-agent/src/core/cloudServiceRoutes'
+import { serviceIds, selectNode, routeLifetime, type CloudService, type RoutePreference, type ServiceRouteState } from '../../../../tangu-agent/src/contracts/cloudServiceRoutes'
 import './cloudRouteSettings.css'
 
 registerMessages({

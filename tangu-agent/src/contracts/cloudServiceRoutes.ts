@@ -8,6 +8,10 @@ export const canonicalCloud = 'https://api.forsion.net'
 export const hongKongCloud = 'https://ai2.forsion.net'
 export const serviceEdge = hongKongCloud + '/forsion-service-relay/edge'
 export const serviceStatus = hongKongCloud + '/forsion-service-relay/v1/status'
+export const probePaths: Record<ApiService, string> = {
+  chat: '/api/models?type=llm', tts: '/api/models?type=tts', catalog: '/api/models',
+  market: '/api/market/items', connect: '/api/connect/store',
+}
 export const routeLifetime = 180_000
 export interface RouteReading {
   direct: number | null
@@ -41,7 +45,7 @@ export function routedService(url: URL, method: string): ApiService | undefined 
   if (method !== 'GET') return
   if (p === '/api/models' || p === '/api/brain/models') return 'catalog'
   if (p === '/api/connect/store') return 'connect'
-  if (p === '/api/market/items' || /^\/api\/market\/items\/[\w.-]+(?:\/(versions|comments))?$/.test(p)) return 'market'
+  if (p === '/api/market/items' || /^\/api\/market\/items\/[\w.-]+(?:\/(versions|comments|install))?$/.test(p)) return 'market'
 }
 
 // Admission is anonymous, short lived, and shared by simultaneous calls in this process.
@@ -76,19 +80,37 @@ export async function fetchCloudRoute(input: string, init: RequestInit, read: ()
   const state = await read()
   if (!state) return transport(input, init)
   const fresh = Date.now() >= state.measuredAt && Date.now() - state.measuredAt < routeLifetime
-  const node = selectNode(state.preferences[service] ?? 'auto', fresh ? state.readings[service] : undefined)
+  const pref = state.preferences[service] ?? 'auto'
+  const reading = fresh ? state.readings[service] : undefined
+  const node = pref === 'hk' ? 'hk' : selectNode(pref, reading)
   // Even when both anonymous probes failed, let the canonical request try the recovered service.
-  // Never replay a dispatched request, including a paid call whose outcome is unknown.
+  // Paid calls and install receipts are never replayed.
   if (node !== 'hk' || (failures.get(transport)?.get(service) ?? 0) > Date.now()) return transport(input, init)
   const ready = await admittedServiceRelay(transport)
   init.signal?.throwIfAborted()
   if (!ready) return transport(input, init)
+  if (pref === 'hk' && reading?.hk === null) {
+    try {
+      const r = await transport(serviceEdge + probePaths[service], {method:'HEAD',redirect:'error',
+        signal: AbortSignal.any([AbortSignal.timeout(3000), ...(init.signal ? [init.signal] : [])])})
+      if (!r.ok || r.headers.get('X-Forsion-Relay-Edge') !== 'hk-api-v1') return transport(input, init)
+    } catch { init.signal?.throwIfAborted(); return transport(input, init) }
+  }
+  const retryRead = (init.method ?? 'GET').toUpperCase() === 'GET' && !url.pathname.endsWith('/install')
+  let response: Response
   try {
-    const response = await transport(serviceEdge + url.pathname + url.search, { ...init, redirect: 'error' })
-    if (response.status >= 500 || response.status === 408 || response.status === 404) coolDown(transport, service)
-    return response
+    response = await transport(serviceEdge + url.pathname + url.search, { ...init, redirect: 'error' })
   } catch (error) {
     if (!init.signal?.aborted || init.signal.reason?.name === 'TimeoutError') coolDown(transport, service)
-    throw error
+    if (!retryRead || init.signal?.aborted) throw error
+    return transport(input, init)
   }
+  if (response.status >= 500 || response.status === 408) {
+    coolDown(transport, service)
+    if (retryRead && !init.signal?.aborted) {
+      await response.body?.cancel()
+      return transport(input, init)
+    }
+  }
+  return response
 }
