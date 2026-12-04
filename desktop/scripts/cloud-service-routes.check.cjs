@@ -8,35 +8,68 @@ const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 
 async function main() {
-  const root = path.resolve(__dirname, '..')
+  const fixture = process.env.ROUTE_SETTINGS_TEST_APP
+  const root = fixture || path.resolve(__dirname, '..')
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-cloud-route-ui-'))
   const stub = await startStubEngine({ sessions: [], messages: [], agents: [], engines: [] })
   let app
   try {
     const userdata = path.join(home, 'userdata')
-    app = await electron.launch({args:[`--user-data-dir=${userdata}`, '--lang=zh-CN',root], cwd:root,
-      env:{...process.env,TANGU_HOME:home,TANGU_BACKEND_URL:stub.url}})
+    if (fixture) {
+      const devProfile = userdata + '-dev'
+      fs.mkdirSync(devProfile, { recursive: true })
+      fs.writeFileSync(path.join(devProfile, 'tangu-desktop-config.json'),
+        JSON.stringify({ mode: 'managed', backendUrl: stub.url }))
+    }
+    app = await electron.launch({
+      args: [`--user-data-dir=${userdata}`, '--lang=zh-CN', root], cwd: root,
+      env: { ...process.env, TANGU_HOME: home, TANGU_BACKEND_URL: stub.url },
+    })
     const main = await app.firstWindow()
     await main.waitForSelector('#root')
     await skipOnboarding(main)
-    await main.evaluate(() => window.tangu.openFloatingPanel({id:'settings',title:'Settings',builtin:'settings',params:{tab:'connection'}}))
-    let settings = app.windows().find(w => w !== main)
-    if (!settings) settings = await app.waitForEvent('window')
+    await main.evaluate(() => window.tangu.openFloatingPanel({
+      id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'connection' },
+    }))
+    const settings = app.windows().find(w => w !== main) || await app.waitForEvent('window')
     const panel = settings.locator('[data-setting-anchor="cloud-routes"]')
-    await panel.locator('summary').click({timeout:30000})
+    const summary = panel.locator('summary')
+    await summary.waitFor()
+    if (!await panel.evaluate(el => el.open)) await summary.click()
     const menus = panel.locator('select')
-    assert.equal(await menus.count(),6)
-    for (const menu of await menus.all()) assert.equal(await menu.inputValue(),'auto')
-    await panel.locator('#cloud-route-market').selectOption('hk')
-    await settings.waitForFunction(async () => (await window.tangu.cloudRoutes.get()).preferences.market === 'hk')
-    assert.equal(await panel.locator('#cloud-route-connect').inputValue(),'auto')
-    await panel.locator('summary').click()
-    await panel.locator('summary').click()
-    assert.equal(await panel.locator('#cloud-route-market').inputValue(),'hk')
-    const target = process.env.ROUTE_SETTINGS_SHOT || path.join(home,'service-routes.png')
+    await menus.first().waitFor()
+    assert.equal(await menus.count(), 6)
+    for (const menu of await menus.all()) assert.equal(await menu.inputValue(), 'auto')
+
+    async function choose(id, preference) {
+      await panel.locator('#cloud-route-' + id).selectOption(preference)
+      await settings.waitForFunction(async ([service, expected]) =>
+        (await window.tangu.cloudRoutes.get()).preferences[service] === expected, [id, preference])
+    }
+
+    await choose('market', 'hk')
+    assert.equal(await panel.locator('#cloud-route-connect').inputValue(), 'auto')
+    await summary.click()
+    await menus.first().waitFor({ state: 'detached' })
+    await summary.click()
+    assert.equal(await panel.locator('#cloud-route-market').inputValue(), 'hk')
+    if (fixture) {
+      // An isolated application with the companion Extend built and signed for its own test key.
+      const state = await settings.evaluate(() => window.tangu.cloudRoutes.get())
+      assert.equal(state.extendReady, true)
+      for (const id of ['chat', 'tts', 'catalog', 'connect', 'vault']) await choose(id, 'direct')
+      await choose('chat', 'auto')
+      await choose('connect', 'auto')
+      await choose('catalog', 'auto')
+      await choose('vault', 'auto')
+    }
+    const target = process.env.ROUTE_SETTINGS_SHOT || path.join(home, 'service-routes.png')
     await panel.scrollIntoViewIfNeeded()
-    await settings.screenshot({path:target})
-    console.log('Verified six defaults, independent pin, settings re-entry and persisted preference. Screenshot:',target)
-  } finally { await app?.close(); await stub.close() }
+    await settings.screenshot({ path: target })
+    console.log('Verified six defaults, independent route choices and settings re-entry.', target)
+  } finally {
+    await app?.close()
+    await stub.close()
+  }
 }
-main().catch(e=>{ console.error(e); process.exitCode=1 })
+main().catch(err => { console.error(err); process.exitCode = 1 })
