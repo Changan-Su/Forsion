@@ -28,10 +28,13 @@ async function main() {
     const main = await app.firstWindow()
     await main.waitForSelector('#root')
     await skipOnboarding(main)
-    await main.evaluate(() => window.tangu.openFloatingPanel({
-      id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'connection' },
-    }))
+    await main.evaluate(tab => window.tangu.openFloatingPanel({
+      id: 'settings', title: 'Settings', builtin: 'settings', params: { tab },
+    }), fixture ? 'forsion/f-conn' : 'connection')
     const settings = app.windows().find(w => w !== main) || await app.waitForEvent('window')
+    if (fixture) {
+      await settings.getByRole('button', { name: /后端连接|backend connection/i }).click()
+    }
     const panel = settings.locator('[data-setting-anchor="cloud-routes"]')
     const summary = panel.locator('summary')
     await summary.waitFor()
