@@ -1,0 +1,11 @@
+.amx-file-open-progress {
+  display: grid;
+  gap: 8px;
+  width: min(calc(100% - 24px), 12rem);
+  margin-inline: auto;
+  color: var(--text-muted);
+  font-size: var(--ui-font-caption);
+  text-align: center;
+}
+
+.amx-file-open-progress .lcl-upbar { --lcl-up-delay: 0ms; }

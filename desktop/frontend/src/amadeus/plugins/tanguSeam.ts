@@ -539,6 +539,7 @@ export type TanguNewChatDispatch = (
   workspaceFiles?: Attachment[],
   skillIds?: string[],
   mentions?: { priorityAgent?: string; mentionAgents?: string[] },
+  onSessionCreated?: (sessionId: string) => void,
 ) => Promise<boolean>
 
 /** 新对话输入区(核心插件化 2e-3,方案第 5 节 9 号接缝 `mountComposer` 的仓内版):Tangu 在激活时交出来,

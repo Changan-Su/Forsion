@@ -23,6 +23,7 @@
  *     C5 没有快照、打开挂在半路时网络回来:online 先到、挂住的请求随后才失败 —— 失败后自己补一次,库打开。
  *  负对照 = 这份台架对着修复前的代码(重建 dist)跑,C 必须红;E2E_NEGATIVE=1 只是撤掉故障注入。
  *  E2E_COLD_START=1 单跑首屏：以智库为起始 Space，首次树请求迟到时也要能显示笔记。
+ *  E2E_PROGRESS=1 单跑云文件进度：未知总量的笔记、已知总量的 PDF、渲染后移除进度。
  *
  * 种子:缺省是内置的几篇;CLOUD_SEED=<json>(`{ path: { kind, content } }`)可换成真实库的导出,只在本机用,别进仓库。
  */
@@ -32,6 +33,7 @@ const path = require('path')
 const http = require('http')
 const crypto = require('crypto')
 const { startPreview } = require('./lib/preview.cjs')
+const { tinyPdf } = require('../../desktop/scripts/lib/tiny-pdf.cjs')
 const { chromium } = (() => {
   try { return require('playwright-core') } catch { /* 借 desktop 的 */ }
   return require(path.resolve(__dirname, '../../desktop/node_modules/playwright-core'))
@@ -40,6 +42,7 @@ const { chromium } = (() => {
 const SHOTS = process.env.SHOTS_DIR || path.join(os.tmpdir(), 'e2e-cloudnote')
 const NEGATIVE = process.env.E2E_NEGATIVE === '1'
 const COLD_START = process.env.E2E_COLD_START === '1'
+const PROGRESS_ONLY = process.env.E2E_PROGRESS === '1'
 
 function findChromium() {
   if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
@@ -69,6 +72,8 @@ const BUILTIN_SEED = {
   '离线时被删.md': { kind: 'page', content: '这篇在断网期间被别的设备删掉。\n' },
 }
 
+if (PROGRESS_ONLY) BUILTIN_SEED['Slow report.pdf'] = { kind: 'binary', content: tinyPdf(['Cloud PDF loaded successfully.']) }
+
 /** 假云端库 + 限流开关。limit = { file: bool, tree: bool }。 */
 function startFakeCloud(seed) {
   const rows = new Map()
@@ -78,10 +83,17 @@ function startFakeCloud(seed) {
   const kindOf = (p) => (/\.md$/i.test(p) ? 'page' : /\.db$/i.test(p) ? 'db' : 'binary')
   const sha = (b) => crypto.createHash('sha256').update(b).digest('hex')
   for (const [p, v] of Object.entries(seed)) {
-    rows.set(p, { kind: v.kind || kindOf(p), body: Buffer.from(v.content == null ? 'x' : String(v.content), 'utf8'), seq: 1 })
+    const body = Buffer.isBuffer(v.content) ? v.content : Buffer.from(String(v.content ?? 'x'), 'utf8')
+    rows.set(p, { kind: v.kind || kindOf(p), body, seq: 1 })
   }
   const srv = http.createServer(async (req, res) => {
     const json = (status, body, headers) => { res.writeHead(status, { 'content-type': 'application/json', ...(headers || {}) }); res.end(JSON.stringify(body)) }
+    const streamFile = (body, type, known) => {
+      res.writeHead(200, { 'content-type': type, ...(known ? { 'content-length': body.length, 'content-encoding': 'identity' } : {}) })
+      res.write(body.subarray(0, Math.floor(body.length / 2)))
+      const rest = setTimeout(() => res.end(body.subarray(Math.floor(body.length / 2))), 3800)
+      res.once('close', () => clearTimeout(rest))
+    }
     // 生产 express-rate-limit(draft-7)回包同形
     const limited = () => json(429, { detail: '请求过于频繁，请稍后再试', code: 'RATE_LIMITED' }, { ratelimit: 'limit=200, remaining=0, reset=20', 'ratelimit-policy': '200;w=60' })
     try {
@@ -114,7 +126,14 @@ function startFakeCloud(seed) {
           if (!r) return json(404, { detail: 'file not found' })
           if (r.kind === 'binary') return json(400, { code: 'BINARY', detail: 'binary file: use GET /vaults/:v/asset' })
           hits.file200++
-          return json(200, { path: q('path'), kind: r.kind, content: r.body.toString('utf8'), seq: r.seq, hash: sha(r.body), updatedAt: '2026-10-01T00:00:00Z' })
+          const file = { path: q('path'), kind: r.kind, content: r.body.toString('utf8'), seq: r.seq, hash: sha(r.body), updatedAt: '2026-10-01T00:00:00Z' }
+          if (limit.slowPath === q('path')) return streamFile(Buffer.from(JSON.stringify(file)), 'application/json', false)
+          return json(200, file)
+        }
+        case 'GET asset': {
+          const r = rows.get(q('ref').replace(/\/$/, ''))
+          if (!r) return json(404, { detail: 'asset not found' })
+          return streamFile(r.body, 'application/pdf', true)
         }
         case 'PUT file': {
           // 这台仪器只读:任何写都记下来(点开笔记不该写云端)。
@@ -263,6 +282,25 @@ async function main() {
       return
     }
     await enterAmadeus()
+    if (PROGRESS_ONLY) {
+      const progress = page.locator('.mb-main .amx-file-open-progress [role="progressbar"]').filter({ visible: true })
+      const slowNote = '根上笔记.md'
+      fake.limit.slowPath = slowNote
+      await openFromTree(slowNote)
+      check(await progress.getAttribute('aria-valuenow', { timeout: 1800 }).catch(() => 'missing') === null,
+        '云端笔记：未声明总量时显示不确定进度')
+      await page.screenshot({ path: path.join(SHOTS, 'note-download.png') })
+      await openFromTree('Slow report.pdf')
+      const pdfPercent = await progress.getAttribute('aria-valuenow', { timeout: 1800 }).catch(() => null)
+      check(Number(pdfPercent) >= 49 && Number(pdfPercent) <= 50, '云端 PDF：读取一半的真实字节进度', String(pdfPercent))
+      await page.screenshot({ path: path.join(SHOTS, 'pdf-download.png') })
+      const pdf = page.locator('.mb-main .pdfa-root canvas').filter({ visible: true }).first()
+      await pdf.waitFor({ timeout: 8000 })
+      check(await progress.count() === 0, '云端 PDF：渲染就绪后清理进度')
+      fake.limit.slowPath = null
+      if (fails.length || pageErrors.length) throw new Error(fails.concat(pageErrors).join(' | '))
+      return
+    }
     // ---- A. 不限流 ----
     const sample = (process.env.CLOUD_SEED ? pagesInSeed.filter((p) => needleOf(p)).slice(0, Number(process.env.SAMPLE || 6)) : ['根上笔记.md', 'WMOSv11/同步来的.md'])
     for (const p of sample) {

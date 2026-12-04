@@ -22,6 +22,10 @@ import './pdfAnnotator.css'
 import { Minus, PanelLeft, Plus } from 'lucide-react'
 import { isHostPath, buildPdfLink } from '@amadeus-shared/pdfLink'
 import { amadeus } from '../api'
+import { CloudFileOpenProgress, downloadPercent, type FileOpenProgress } from '../components/CloudFileOpenProgress'
+import { usePageStore } from '../store/pageStore'
+import { vaultKindOf } from '../store/vaultKind'
+import { currentPlatform } from '../../services/platform'
 import { registerMessages, useI18n } from '../../i18n'
 import { scrollFileOnShiftWheel } from '../../lib/fileWheel'
 import { paintHlBands } from './hlBand'
@@ -113,9 +117,12 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
   // 「复制本页链接」也不给 —— 笔记链接按库内文件名解析,库外的落不了地。
   const { t } = useI18n()
   const hostPdf = isHostPath(pdfPath)
+  const vaultKind = usePageStore(vaultKindOf)
+  const cloudPreview = !hostPdf && vaultKind === 'online' && currentPlatform() !== 'desktop'
   const containerRef = useRef<HTMLDivElement>(null)
   const eng = useRef<Engine | null>(null)
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [openProgress, setOpenProgress] = useState<FileOpenProgress>(null)
   const [info, setInfo] = useState({ page: initialPage || 1, total: 0 })
   // 待跳页码:amadeus:pdf-goto 可能在文档还没就绪时到(点第二条引用时阅读器正在装载),
   // 当场跳是空操作 —— 记下来,等 pagesinit/pagesloaded 补跳。丢了就停在上一条引用的页(Codex 实证)。
@@ -144,6 +151,8 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
     const container = containerRef.current
     if (!container) return
     let dead = false
+    const request = new AbortController()
+    let pendingDocument: ReturnType<typeof pdfjsLib.getDocument> | null = null
     const saved = readFileView('pdf', memoryKey)
     let remembering = false
     let restoreFrame = 0
@@ -157,6 +166,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       writeFileView('pdf', memoryKey, { page: loc.pageNumber, scale: curScale, top: loc.top, left: loc.left })
     }
     setStatus('loading')
+    setOpenProgress(null)
 
     const eventBus = new EventBus()
     const linkService = new PDFLinkService({ eventBus })
@@ -489,11 +499,17 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       try {
         // 读字节走 IPC 再 getDocument({data}):不能用 {url:'amadeus-asset://…'} —— dev 渲染器是
         // http://localhost 源,XHR 到自定义 scheme 被 Chromium 跨源拦(内联 iframe 走导航才不受限)。
-        const bytes = hostPdf ? await readHostPdfBytes(pdfPath) : await amadeus.readVaultBytes(pdfPath)
+        const bytes = hostPdf ? await readHostPdfBytes(pdfPath) : await amadeus.readVaultBytes(pdfPath, cloudPreview ? {
+          signal: request.signal,
+          onProgress: (received, total) => { if (!dead) setOpenProgress(downloadPercent(received, total)) },
+        } : undefined)
         if (dead) return
+        if (cloudPreview) setOpenProgress('preparing')
         // slice:getDocument 会把 buffer 转移进 worker(detach),原件留给 diskBytes 去重。
-        const doc = await pdfjsLib.getDocument({ data: bytes.slice() }).promise
-        if (dead) { void doc.destroy(); return }
+        pendingDocument = pdfjsLib.getDocument({ data: bytes.slice() })
+        const doc = await pendingDocument.promise
+        pendingDocument = null
+        if (dead) return
         state.doc = doc
         diskBytes = bytes
         attach(doc, { page: initialPage || saved?.page || 1 })
@@ -505,6 +521,8 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
 
     return () => {
       dead = true
+      request.abort()
+      void pendingDocument?.destroy().catch(() => {})
       cancelAnimationFrame(restoreFrame)
       for (const type of ['pointerdown', 'wheel', 'keydown', 'touchstart']) interactionRoot.removeEventListener(type, cancelRestore, { capture: true })
       if (reloadTimer) clearTimeout(reloadTimer)
@@ -518,7 +536,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
       state.doc = null
       if (eng.current === state) eng.current = null
     }
-  }, [pdfPath, reloadNonce, embed, memoryKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pdfPath, reloadNonce, embed, memoryKey, cloudPreview]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 已开着的 tab 被要求跳页:openPdf 激活既有 tab 后广播 amadeus:pdf-goto(避免 remount 重下 PDF)。
   useEffect(() => {
@@ -636,7 +654,7 @@ export function PdfAnnotator({ pdfPath, initialPage, initialQuote, embed, memory
               <button className="pdfa-btn" onClick={() => go(1)} disabled={!info.total || info.page >= info.total} title={t('pdfa.nextPage')}>›</button>
             </div>
           )}
-          {status === 'loading' && <div className="pdfa-state">{t('pdfa.loading')}</div>}
+          {status === 'loading' && <div className="pdfa-state">{cloudPreview ? <CloudFileOpenProgress progress={openProgress} /> : t('pdfa.loading')}</div>}
           {status === 'error' && (
             <div className="pdfa-state pdfa-state-err">
               <span>{t('pdfa.loadError')}</span>
