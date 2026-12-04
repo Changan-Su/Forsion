@@ -247,11 +247,11 @@ function applySCBlobNow(stored: unknown): boolean {
     leftActiveId: pick(raw.leftActiveId, left),
     rightActiveId: pick(raw.rightActiveId, right),
     // ponytail: 抽屉开合不还原,冷启动一律收起 —— 单列的侧栏是全屏浮层不是版面的一部分,
-    // 「上次退出时抽屉开着」还原成开着 = 一进 app 先看到侧栏。宽屏并排的左栏除外,见 dockLeftIfWide。
+    // 「上次退出时抽屉开着」还原成开着 = 一进 app 先看到侧栏。宽屏并排的左栏除外,见 openDockedLeft。
     leftVisible: false, rightVisible: false,
     focusedChatLeafId: main.find((r) => r.type === 'chat')?.id ?? null,
   })
-  dockLeftIfWide()
+  openDockedLeft()
   useWorkspace.getState().refreshTabs()
   afterLayout?.()
   return true
@@ -271,9 +271,9 @@ function rebuild<T>(fn: () => T): T {
 /** 宽屏(横屏平板 / 手机)的左栏是与主区并排的版面,不是抽屉:布局整份换新(切 Space / 冷启动还原 / 重置)之后
  *  这个 Space 有左栏视图就展开 —— Host 里「进宽屏左栏默认展开」那条 effect 只在宽窄变化时跑,换 Space 不跑。
  *  走 toggleSidebar:桶空时按 sidebarDefaults 填。须在 afterLayout 之前:一页式 Space(主页)的落点随后会把面板关掉、左栏收回。 */
-function dockLeftIfWide(): void {
+export function openDockedLeft(): void {
   const s = useWorkspace.getState()
-  if (s.wideMode && !s.leftVisible && (s.leftLeaves.length > 0 || s.sidebarDefaults.left.length > 0)) s.toggleSidebar('left')
+  if (s.leftDocked && !s.leftVisible && (s.leftLeaves.length > 0 || s.sidebarDefaults.left.length > 0)) s.toggleSidebar('left')
 }
 
 function snapshot(): SCBlob {
@@ -375,9 +375,11 @@ interface WS {
   getActiveLeaf(): Leaf | null
   getActiveSideLeaf(side: 'left' | 'right'): Leaf | null
   leafById(id: string): Leaf | null
-  /** 宽屏(≥4:3)并排形态标记(Host 按 useWideAspect 同步)。窄屏抽屉=全屏接管,主区导航时自动收回;宽屏 docked 左栏不收。 */
+  /** The landscape chrome uses a Space rail and always shows the main view. */
   wideMode: boolean
-  setWideMode(v: boolean): void
+  /** The wide shell can still use an overlay when the Space rail leaves too little room for two panes. */
+  leftDocked: boolean
+  setWideMode(wide: boolean, dockLeft: boolean): void
   splitActive(direction: 'right' | 'down', paramsOverride?: Record<string, unknown>): Leaf | null
   toggleSidebar(side: 'left' | 'right'): void
   showSideView(side: 'left' | 'right', type: string): void
@@ -443,12 +445,12 @@ export const useWorkspace = create<WS>((set, get) => {
   }
 
   /** 主区导航/激活后自动收抽屉:窄屏抽屉=全屏接管,选中条目即收回(用户拍板);
-   *  宽屏 docked 左栏不收(wideMode 由 Host 同步),右栏恒浮层恒收。 */
+   *  并排左栏不收，悬浮左栏与右栏收起。 */
   const autoCloseDrawers = (): void => {
     if (!rebuilding && !navSpaceSwitching()) mainOpens++
     const s = get()
     const patch: Partial<WS> = {}
-    if (!s.wideMode && s.leftVisible) patch.leftVisible = false
+    if (!s.leftDocked && s.leftVisible) patch.leftVisible = false
     if (s.rightVisible) patch.rightVisible = false
     if (Object.keys(patch).length) set(patch)
   }
@@ -481,6 +483,7 @@ export const useWorkspace = create<WS>((set, get) => {
     leftVisible: false,
     rightVisible: false,
     wideMode: false,
+    leftDocked: false,
     focusedChatLeafId: null,
     chatSurfaces: {},
     sidebarDefaults: { left: [], right: [] },
@@ -548,7 +551,10 @@ export const useWorkspace = create<WS>((set, get) => {
       get().refreshTabs()
     },
     setApi: () => { /* 移动端无 Dockview api，恒 null */ },
-    setWideMode: (v) => set({ wideMode: v }),
+    setWideMode: (wideMode, leftDocked) => {
+      const s = get()
+      if (s.wideMode !== wideMode || s.leftDocked !== leftDocked) set({ wideMode, leftDocked })
+    },
     setDefaultBuilder: (fn) => set({ defaultBuilder: fn }),
     setSidebarDefaults: (d) => set({ sidebarDefaults: d }),
     // Dockview「可拖宽侧栏画像」:单列无侧栏宽度,只认 key —— 它就是屏上布局的归属(同桌面版:画像重设 = 布局从此归这个 Space,
@@ -811,7 +817,7 @@ export const useWorkspace = create<WS>((set, get) => {
       })
       useNav.getState().reset() // 同桌面版:布局重建,旧 leaf id 的历史全失效;须在重建之前,重建时记下的栈底要留着
       get().defaultBuilder?.() // = getActiveSpace().build()（切 Space 时 spaceRegistry 已先切 id）
-      dockLeftIfWide()
+      openDockedLeft()
       // 壳挂上之前(还没有构建器)要的是默认布局:在用的那份是上一个 Space 的(切走时已原样存进它的槽),留着就会被壳还原到
       // 这个 Space 头上。清掉,挂载时落空 → 按它的默认建。只在它确实原样躺在某个槽里时清:存槽失败(配额满)时清掉就是丢了
       // 仅存的一份,宁可让它这一次穿错 Space(Codex 评审)。
@@ -883,7 +889,7 @@ export const presentDrawerExtension: ExtendViewPresenter = (options, dismiss) =>
   drawerExtensions[side] = lease
   nativeExtendTargets.set(id, element)
   useWorkspace.setState({ [bucket]: [...before[bucket], rec], [activeKey]: id,
-    ...(side === 'left' ? { leftVisible: true, rightVisible: false } : { rightVisible: true, ...(!before.wideMode ? { leftVisible: false } : {}) }) })
+    ...(side === 'left' ? { leftVisible: true, rightVisible: false } : { rightVisible: true, ...(!before.leftDocked ? { leftVisible: false } : {}) }) })
   useWorkspace.getState().refreshTabs()
   unsubscribe = useWorkspace.subscribe((current) => {
     // The drawer was closed, or a navigation / reset replaced its Views: taken with its place, not closed on its own.

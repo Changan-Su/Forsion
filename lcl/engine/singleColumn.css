@@ -410,7 +410,7 @@
 .mb-body { position: relative; display: flex; flex: 1 1 auto; min-height: 0; overflow: clip; }
 .mb-body .mb-main { flex: 1 1 auto; min-width: 0; }
 .mb-sidecol {
-  width: min(320px, 38vw);
+  width: min(300px, 36%);
   flex: 0 0 auto;
   min-height: 0;
   display: flex;
@@ -420,6 +420,7 @@
   border-right: 1px solid var(--border, rgba(0, 0, 0, 0.08));
   background: var(--bg, #fff);
 }
+.mb-sidecol[hidden] { display: none; }
 
 /* ── 移动端全局放大 15%(用户拍板:整体等比)。触屏+窄屏才命中:手机 APK 与手机浏览器吃到,
    桌面(鼠标)与桌面手机框预览不吃。zoom 不影响媒体查询评估与 fixed inset:0 贴边。 ── */
@@ -544,3 +545,13 @@
 .mb-shell[data-phone-page] .mb-body .lcl-float-layer { display: none; }
 /* 挂上时焦点给了这一页(外接键盘从这里开始):程序给的焦点不画框 */
 .mb-phonepage:focus { outline: none; }
+
+/* The native host applies side cutouts to the WebView, while the browser rail only accounts for the left edge. */
+html:not([data-native-wide]) .mb-shell[data-wide] > .mb-body {
+  margin-inline-end: calc(env(safe-area-inset-right) / var(--uiz, 1));
+}
+/* A landscape sheet sits over the main view at its full width. */
+.mb-shell[data-wide] > .mb-body > .mb-drawer--left {
+  width: min(300px, 80%);
+  padding-top: var(--mb-top);
+}
