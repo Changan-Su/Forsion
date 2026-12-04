@@ -399,6 +399,108 @@ async function main() {
       await page.close()
     }
 
+    if (want('T17')) {
+      // 列表里多选两项 → 一页(子页面里是一只列表),原处一项
+      // 列表项上 Esc + Shift+↓ 不往下扩(现有行为);列表里多选靠拖一段文字跨过几项 —— 这里直接放一个跨两项的文字选区
+      const page = await open(browser, '- 甲项\n- 乙项\n- 丙项\n')
+      await page.evaluate(() => {
+        const v = window.__upage.probe.view()
+        const at = (t) => { let h = null; v.state.doc.descendants((n, p) => { if (h == null && n.isTextblock && n.textContent.includes(t)) h = p + 2; return h == null }); return h }
+        v.dispatch(v.state.tr.setSelection(v.state.selection.constructor.create(v.state.doc, at('甲项'), at('乙项'))))
+        v.focus()
+      })
+      await page.waitForTimeout(150)
+      await page.keyboard.press(turnKey(9))
+      await hasKey(page, 'Unified.fd/甲项.md')
+      await waitFor(page, (s) => !document.querySelector(s)?.textContent.includes('乙项'), PM)
+      const child = await vget(page, 'Unified.fd/甲项.md')
+      const sh = await shape(page)
+      check('T17 同一列表里多选两项 → 合成一页(两项原样成列表),原处一项', /- 甲项\n- 乙项/.test(child || '') && sh.includes('paragraph:"[[甲项]]"') && sh.includes('丙项') && !sh.includes('乙项'), JSON.stringify({ child, sh, toasts: await toasts(page), sel: await page.evaluate(() => window.__upage.probe.view().state.selection.toJSON()) }))
+      await page.close()
+    }
+
+    if (want('T18')) {
+      // 当页名会丢东西 → 那一行照样留进正文:超长段落、带双链 / 加粗的标题
+      const long = '这一段话特别长'.repeat(10) + '。'
+      const page = await open(browser, `${long}\n\n## 关于 [[Embedded]] 的 **讨论**\n\n小节正文。\n`)
+      await caretAtText(page, '这一段话')
+      await page.keyboard.press(turnKey(9))
+      const n1 = await waitFor(page, () => [...window.__upage.vault.keys()].find((k) => k.startsWith('Unified.fd/')) ?? null, null)
+      const c1 = n1 ? await vget(page, n1) : null
+      await caretAtText(page, '关于')
+      await page.keyboard.press(turnKey(9))
+      const n2 = await waitFor(page, () => [...window.__upage.vault.keys()].filter((k) => k.startsWith('Unified.fd/')).find((k) => k.includes('讨论')) ?? null, null)
+      const c2 = n2 ? await vget(page, n2) : null
+      check('T18a 超长段落:页名截 60 字,整段留在子页面正文', n1 && [...n1.split('/').pop().replace(/\.md$/, '')].length === 60 && c1 === `${long}\n`, JSON.stringify({ n1, c1 }))
+      check('T18b 标题带双链 / 加粗:页名是纯文字,标题原样留在正文首行', n2 === 'Unified.fd/关于 Embedded 的 讨论.md' && /^## 关于 \[\[Embedded\]\] 的 \*\*讨论\*\*\n\n小节正文。/.test(c2 || ''), JSON.stringify({ n2, c2 }))
+      await page.close()
+    }
+
+    if (want('T19')) {
+      // 连转两次、撤两次:两篇子页面都进回收站
+      const page = await open(browser, '第一段。\n\n第二段。\n\n第三段。\n')
+      await caretAtText(page, '第一段')
+      await page.keyboard.press(turnKey(9))
+      await hasKey(page, 'Unified.fd/第一段。.md')
+      await page.waitForTimeout(300)
+      await caretAtText(page, '第二段')
+      await page.keyboard.press(turnKey(9))
+      await hasKey(page, 'Unified.fd/第二段。.md')
+      await page.waitForTimeout(300)
+      await page.locator(PM).focus()
+      await page.keyboard.press(UNDO)
+      await page.waitForTimeout(500)
+      await page.keyboard.press(UNDO)
+      await hasKey(page, 'Unified.fd/第一段。.md', false)
+      await hasKey(page, 'Unified.fd/第二段。.md', false)
+      const keys = await vkeys(page)
+      const sh = await shape(page)
+      check('T19 连转两次、撤两次:两段都回来、两篇子页面都进回收站', !keys.some((k) => k.startsWith('Unified.fd/')) && sh.includes('paragraph:"第一段。"') && sh.includes('paragraph:"第二段。"'), JSON.stringify({ keys, sh }))
+      await page.close()
+    }
+
+    if (want('T20')) {
+      // 转完紧跟着打字:打字单独一步;撤两次(打字、转换)→ 再重做转换,子页面建回来、页面行回来
+      const page = await open(browser, '要转的段。\n\n另一段。\n')
+      await caretAtText(page, '要转的段')
+      await page.keyboard.press(turnKey(9))
+      await hasKey(page, 'Unified.fd/要转的段。.md')
+      await caretAtText(page, '另一段')
+      await page.keyboard.type('Z')
+      await page.waitForTimeout(100)
+      await page.keyboard.press(UNDO)
+      await page.waitForTimeout(250)
+      const a = await shape(page)
+      await page.keyboard.press(UNDO)
+      await hasKey(page, 'Unified.fd/要转的段。.md', false)
+      await page.keyboard.press(REDO)
+      await hasKey(page, 'Unified.fd/要转的段。.md', true)
+      const b = await shape(page)
+      check('T20 转完紧跟着打字:⌘Z 先撤打字,再撤转换;⌘⇧Z 重做转换时子页面建回来',
+        a.includes('paragraph:"[[要转的段。]]"') && !a.includes('Z') && b.includes('paragraph:"[[要转的段。]]"') && (await vget(page, 'Unified.fd/要转的段。.md')) === '', JSON.stringify({ a, b }))
+      await page.close()
+    }
+
+    if (want('T21')) {
+      // 建子页面期间前面插进一段一模一样的:换的仍是原来那一段(区间跟着映射)
+      const page = await open(browser, '开头。\n\n草稿。\n')
+      await page.evaluate(() => { window.__upage.casDelayMs = 500 })
+      await caretAtText(page, '草稿')
+      await page.keyboard.press(turnKey(9))
+      await page.waitForTimeout(100)
+      await page.evaluate(() => {
+        const v = window.__upage.probe.view()
+        const para = v.state.schema.nodes.paragraph.create(null, v.state.schema.text('草稿。'))
+        v.dispatch(v.state.tr.insert(0, para))
+      })
+      await page.evaluate(() => { window.__upage.casDelayMs = 0 })
+      await hasKey(page, 'Unified.fd/草稿。.md')
+      await waitFor(page, (s) => document.querySelector(`${s} p.amx-pagerow`), PM)
+      const sh = await shape(page)
+      check('T21 建页期间前面插进同样一段:换掉的是原来那段,插进来的留着', sh === 'paragraph:"草稿。" / paragraph:"开头。" / paragraph:"[[草稿。]]"', sh)
+      await page.close()
+    }
+
     if (want('T16')) {
       const page = await open(browser, '前文。\n\n```js\nconst a = 1\n```\n')
       await caretAtText(page, 'const a')

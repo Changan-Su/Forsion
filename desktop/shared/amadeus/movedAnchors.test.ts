@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { restoreMovedAnchors, retargetMovedAnchors, type MovedAnchors } from './movedAnchors'
+import { restoreReplacedTokens, retargetMovedAnchors, type MovedAnchors } from './movedAnchors'
 
 const parent = 'Work/Weekly.md'
 const child = 'Work/Weekly.fd/Research.md'
@@ -28,9 +28,9 @@ describe('retargetMovedAnchors', () => {
     expect(retargetMovedAnchors(src, 'Notes/Other.md', parent, child, pages, moved)).toBe('| a | [[Research#Agenda#competitors\\|x]] |')
   })
 
-  it('leaves fenced code alone', () => {
-    const src = '```\n[[Weekly#Research]]\n```\n[[Weekly#Research]]'
-    expect(retargetMovedAnchors(src, 'Notes/Other.md', parent, child, pages, moved)).toBe('```\n[[Weekly#Research]]\n```\n[[Research]]')
+  it('leaves fenced and inline code alone', () => {
+    const src = '```\n[[Weekly#Research]]\n```\n[[Weekly#Research]] `[[Weekly#Research]]` and ``x [[Weekly#Research]]``'
+    expect(retargetMovedAnchors(src, 'Notes/Other.md', parent, child, pages, moved)).toBe('```\n[[Weekly#Research]]\n```\n[[Research]] `[[Weekly#Research]]` and ``x [[Weekly#Research]]``')
   })
 
   it('uses a path when the bare name would resolve elsewhere', () => {
@@ -39,15 +39,28 @@ describe('retargetMovedAnchors', () => {
   })
 })
 
-describe('restoreMovedAnchors', () => {
-  it('sends links to the new page back to the original anchors', () => {
-    const src = 'See [[Research]] and [[Research#Competitors|rivals]] and ![[Research#^abc123]].'
-    expect(restoreMovedAnchors(src, 'Notes/Other.md', parent, child, pages, 'Research')).toBe(
-      'See [[Weekly#Research]] and [[Weekly#Competitors|rivals]] and ![[Weekly#^abc123]].',
-    )
+describe('restoreReplacedTokens', () => {
+  const src = 'See [[Weekly#Research]] and [[Weekly#Competitors|rivals]] and [[Weekly#^top]].'
+  const record = (): { text: string; pairs: Array<[string, string]> } => {
+    const pairs: Array<[string, string]> = []
+    const text = retargetMovedAnchors(src, 'Notes/Other.md', parent, child, pages, moved, (a, b) => pairs.push([a, b]))
+    return { text, pairs }
+  }
+
+  it('puts back exactly what was replaced, even when two originals collapsed to the same link', () => {
+    const { text, pairs } = record()
+    expect(text).toBe('See [[Research]] and [[Research#Competitors|rivals]] and [[Research]].')
+    expect(restoreReplacedTokens(text, pairs)).toEqual({ text: src, missed: 0 })
   })
 
-  it('round-trips with an empty title anchor', () => {
-    expect(restoreMovedAnchors('[[Research]]', 'Notes/Other.md', parent, child, pages, '')).toBe('[[Weekly]]')
+  it('does not touch links to the new page that were written later', () => {
+    const { text, pairs } = record()
+    const later = `${text}\nNew: [[Research#Later]] [[Research]]`
+    expect(restoreReplacedTokens(later, pairs)).toEqual({ text: `${src}\nNew: [[Research#Later]] [[Research]]`, missed: 0 })
+  })
+
+  it('reports replacements that are gone', () => {
+    const { pairs } = record()
+    expect(restoreReplacedTokens('See [[Research]] only.', pairs)).toEqual({ text: 'See [[Weekly#Research]] only.', missed: 2 })
   })
 })

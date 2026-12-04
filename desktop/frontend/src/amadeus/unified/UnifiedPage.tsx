@@ -45,7 +45,7 @@ import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, casc
 // 模式胶囊复用 `.t2s-vaultseg`(见渲染处):样式真源是侧栏那张表。App 里 amadeusViews 已显式引过,
 // 这里再引是给**独立挂载**兜底(harness / 只挂 UnifiedPage 的场景,不引就是一排裸按钮)。
 import '../../styles/sidebar2.css'
-import { announceUnifiedWrite, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
+import { announceUnifiedWrite, flushUnifiedPath, hasDirtyUnifiedPath, registerUnifiedPipe, retireUnifiedPath, unifiedScopeLive } from './lifecycle'
 import { AlertCircle, History } from 'lucide-react'
 import { Lock as LockIcon } from 'lucide-react'
 import { useNotesSpellcheck } from '../blocks/markdown/spellcheck'
@@ -1979,6 +1979,8 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       const subRow = menu?.querySelector<HTMLElement>('[data-sub="turnInto"]')
       const search = menu?.querySelector<HTMLInputElement>('.ubm-search input') ?? null
       const inSearch = !!search && document.activeElement === search
+      // 输入法组字时的 Esc 是取消组字,不是关菜单 / 清空搜索
+      if (e.key === 'Escape' && (e.isComposing || e.keyCode === 229)) return
       if (e.key === 'Escape') {
         e.stopPropagation()
         // 搜索格里有字:Esc 先清空(焦点留在搜索格),再按一次才关菜单。
@@ -2013,7 +2015,9 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
         }
         // 焦点不在搜索格(点 ⠿ 打开的 / 已在结果里):打字直接进搜索格(Notion ⌘/),不再「关菜单、字落进正文」。
         // 只挪焦点不拦默认:这一下的字符随之落进搜索格。输入法起手(Process)同样先挪焦点。
-        if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 && e.key !== ' ' || e.key === 'Process' || (e.key === 'Backspace' && !!search.value && inside))) {
+        // 只接焦点在菜单里、或还在打开它的那个编辑器里的打字(焦点去了别处的输入框就不抢)
+        const fromHere = inside || !!layer.getView()?.dom.contains(document.activeElement)
+        if (fromHere && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key.length === 1 && e.key !== ' ' || e.key === 'Process' || (e.key === 'Backspace' && !!search.value && inside))) {
           e.stopPropagation()
           search.focus()
           return
@@ -2491,6 +2495,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       return
     }
     const store = scoped
+    const root0 = store.getState().vaultRoot
     void runTurnIntoPage({
       view,
       plan,
@@ -2500,15 +2505,20 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
       pages: [...store.getState().pages].sort(),
       createChild: (name, body) => store.getState().createChildNote(path, name, { body }),
       readText: async (p) => (await amadeus.readTextFile?.(p)) ?? null,
+      flush: (p) => flushUnifiedPath(p, true),
+      dirty: (p) => hasDirtyUnifiedPath(p),
       trash: (p) => store.getState().deletePage(p),
       rebirth: async (p, text) => {
-        if ((await birthNoteFile(p, { initial: text })) === 'created') await store.getState().syncFdChildren(path)
+        if ((await birthNoteFile(p, { initial: text })) !== 'created') return false
+        await store.getState().syncFdChildren(path)
+        return true
       },
       notify: (text, action) => emitAmadeusToast({ text, action }),
       open: (p) => { void store.getState().loadPage(p) },
       changed: () => { syncFromEditor(); schedule() },
-      retarget: (child, moved) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort()),
-      restore: (child, files, titleAnchor) => restoreBacklinks(path, child, files, [...store.getState().pages].sort(), titleAnchor),
+      alive: () => store.getState().vaultRoot === root0,
+      retarget: (child, moved) => retargetBacklinks(path, child, moved, [...store.getState().pages].sort(), root0),
+      restore: (notes) => restoreBacklinks(notes, root0),
     })
     view.focus()
   }
@@ -4668,7 +4678,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 {turnIntoItems().map(({ k, icon: Icon, label, run }) => (
                   <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}>
                     <Icon size={13} /> {label}
-                    {turnKeyHint(k) && <span className="ubm-key">{turnKeyHint(k)}</span>}
+                    {!isCoarsePointer() && turnKeyHint(k) && <span className="ubm-key">{turnKeyHint(k)}</span>}
                     {k === current && <Check size={13} className="ubm-check" />}
                   </button>
                 ))}

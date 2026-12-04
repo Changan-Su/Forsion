@@ -3,7 +3,9 @@
  *  规则:正文里(围栏外)每处 `[[..]]` / `![[..]]`,笔记名按「写这条链接的那篇」就近解析到原页,且锚落在搬走的那几块里 →
  *  改成指新页。成了页名的那个标题(转的是一节 / 以标题打头的多块)→ 去掉锚,直接 `[[新页]]`;其余标题、块 ID 原样带过去。
  *  别名、`!` 嵌入、表格里的 `\|` 原样保留。原页里也有同名标题(搬走的不是唯一那个)的不动 —— 说不清指的是哪一个。
- *  反方向(撤销转换):指向新页的链接改回原页,锚原样;没有锚的回到成了页名的那个标题。
+ *  围栏代码块、行内代码里的不动。
+ *  反方向(撤销转换)不按规则反推:正向改写时逐处记下「原样 → 新样」,撤销只把这几处按出现顺序换回(restoreReplacedTokens)——
+ *  之后用户自己新写的指向新页的链接、两种原样折成同一个新样(`#标题` 与 `#^块` 都成了 `[[新页]]`)都不会被认错。
  */
 import { mapOutsideFences, resolvePageName } from './links'
 
@@ -34,13 +36,29 @@ function splitLink(inner: string): { note: string; anchor: string | null; tail: 
   return hash < 0 ? { note: head, anchor: null, tail } : { note: head.slice(0, hash), anchor: head.slice(hash + 1), tail }
 }
 
+/** 一行里行内代码(`…`)之外的部分交给 fn。 */
+function outsideInlineCode(line: string, fn: (part: string) => string): string {
+  if (!line.includes('`')) return fn(line)
+  let out = ''
+  let last = 0
+  for (const m of line.matchAll(/(`+)[^`\n]*?\1(?!`)/g)) {
+    out += fn(line.slice(last, m.index)) + m[0]
+    last = m.index! + m[0].length
+  }
+  return out + fn(line.slice(last))
+}
+
+const TOKEN_RE = /(!?)\[\[([^\]\n]+)\]\]/g
+
 const eachLink = (source: string, fn: (bang: string, inner: string) => string | null): string =>
   source.includes('[[')
-    ? mapOutsideFences(source, (line) => line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string) => fn(bang, inner) ?? m))
+    ? mapOutsideFences(source, (line) => outsideInlineCode(line, (part) => part.replace(TOKEN_RE, (m, bang: string, inner: string) => fn(bang, inner) ?? m)))
     : source
 
-/** 正向:指向 parent 里被搬走的锚 → 指 child。pages = 转换后的页表(含 child,已排序)。 */
-export function retargetMovedAnchors(source: string, srcPath: string, parent: string, child: string, pages: readonly string[], moved: MovedAnchors): string {
+/** 正向:指向 parent 里被搬走的锚 → 指 child。pages = 转换后的页表(含 child,已排序)。
+ *  onReplace 按出现顺序收到每一处的(原样, 新样),撤销时交给 restoreReplacedTokens。 */
+export function retargetMovedAnchors(source: string, srcPath: string, parent: string, child: string, pages: readonly string[], moved: MovedAnchors,
+  onReplace?: (from: string, to: string) => void): string {
   return eachLink(source, (bang, inner) => {
     const { note, anchor, tail } = splitLink(inner)
     if (anchor == null || !note.trim()) return null // 无锚的整页链接不动;[[#x]] 是写链接那篇自己的锚
@@ -54,18 +72,21 @@ export function retargetMovedAnchors(source: string, srcPath: string, parent: st
     }
     if (keep === undefined) return null
     const name = linkNameFrom(child, pages, srcPath)
-    return `${bang}[[${name}${keep ? `#${anchor}` : ''}${tail}]]`
+    const next = `${bang}[[${name}${keep ? `#${anchor}` : ''}${tail}]]`
+    onReplace?.(`${bang}[[${inner}]]`, next)
+    return next
   })
 }
 
-/** 反向(撤销转换):指向 child 的链接 → 回 parent;没锚的回到 titleAnchor(成了页名的那个标题;空 = 整页)。
- *  pages = 转换后的页表(child 还在表里时解析)。 */
-export function restoreMovedAnchors(source: string, srcPath: string, parent: string, child: string, pages: readonly string[], titleAnchor: string): string {
-  return eachLink(source, (bang, inner) => {
-    const { note, anchor, tail } = splitLink(inner)
-    if (!note.trim() || resolvePageName(note.trim(), pages as string[], srcPath) !== child) return null
-    const name = linkNameFrom(parent, pages, srcPath)
-    const a = anchor ?? titleAnchor
-    return `${bang}[[${name}${a ? `#${a}` : ''}${tail}]]`
+/** 反向(撤销转换):把正向记下的那几处按出现顺序换回原样。只认「下一处该换的新样」:对不上的(用户之后自己写的、
+ *  已经被改掉的)原样留着,不猜。返回换回后的全文与没找到的处数。 */
+export function restoreReplacedTokens(source: string, pairs: ReadonlyArray<readonly [string, string]>): { text: string; missed: number } {
+  let i = 0
+  const text = eachLink(source, (bang, inner) => {
+    if (i >= pairs.length) return null
+    const tok = `${bang}[[${inner}]]`
+    if (tok !== pairs[i][1]) return null
+    return pairs[i++][0]
   })
+  return { text, missed: pairs.length - i }
 }

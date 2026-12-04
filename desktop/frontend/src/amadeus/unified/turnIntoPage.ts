@@ -5,7 +5,7 @@
 //  · 原页 ⌘Z 撤回这一步时,子页面若和刚建时一字不差就进回收站;再 ⌘⇧Z 重做 → 子页面按原内容建回来。
 // 纯 md:子页面就是一篇普通笔记,原处就是一行双链,旧版本 / Obsidian 打开照常。
 import { Fragment, type Node as PMNode } from '@milkdown/kit/prose/model'
-import { NodeSelection, Plugin, PluginKey, type EditorState } from '@milkdown/kit/prose/state'
+import { NodeSelection, Plugin, PluginKey, TextSelection, type EditorState } from '@milkdown/kit/prose/state'
 import type { EditorView } from '@milkdown/kit/prose/view'
 import { closeHistory } from '@milkdown/kit/prose/history'
 import { $prose } from '@milkdown/kit/utils'
@@ -14,6 +14,7 @@ import { sectionEnd } from './headingFold'
 import { carryFolds } from './foldCarry'
 import { movedMarkdown } from './blockLinks'
 import { normAnchor, type MovedAnchors } from '@amadeus-shared/movedAnchors'
+import type { RetargetedNote } from './turnPageLinks'
 import { trailingBlockId } from '@amadeus-shared/pdfLink'
 import { registerMessages, translate } from '../../i18n'
 
@@ -26,6 +27,8 @@ registerMessages({
   'turnpage.childKept': { zh: '子页面「{name}」已改过，留下了', en: 'The subpage “{name}” was edited, so it was kept' },
   'turnpage.unavailable': { zh: '这里不能转成页面', en: 'This can’t be turned into a page here' },
   'turnpage.linksFailed': { zh: '{n} 篇笔记里指向这几块的链接没改成：{names}', en: 'Links in {n} notes still point to the old spot: {names}' },
+  'turnpage.undoLinksFailed': { zh: '{n} 篇笔记里的链接没能改回：{names}，子页面「{name}」先留着', en: 'Links in {n} notes couldn’t be changed back ({names}), so the subpage “{name}” was kept' },
+  'turnpage.redoFailed': { zh: '没能把子页面「{name}」建回来', en: 'Couldn’t recreate the subpage “{name}”' },
 })
 
 /** 结构容器:它们本身不转(要转里面的块);表格单元格里的块不转(搬走会把格子掏空)。 */
@@ -76,26 +79,50 @@ function calloutTitle(node: PMNode): string {
   return (tok ? text.slice(tok.token.length) : text).trim()
 }
 
+/** 页名最长几个字(按字符,CJK 算一个)。 */
+const TITLE_MAX = 60
+
+/** 拿这一行当页名会不会丢东西:带格式 / 行内节点(双链、图片、公式、换行)、或清洗 / 截断改了字 → 丢。
+ *  丢的话这一行照样留进子页面正文(页名只是它的一个纯文字副本),免得「转成页面」吞掉内容。 */
+function titleLossy(line: PMNode | null | undefined): boolean {
+  if (!line) return false
+  let rich = false
+  line.forEach((c) => { if (!c.isText || c.marks.length) rich = true })
+  if (rich) return true
+  const text = lineText(line).trim()
+  return cleanPageTitle(text, TITLE_MAX) !== text
+}
+
+const tail = (node: PMNode): PMNode[] => {
+  const kids: PMNode[] = []
+  node.forEach((c, _o, i) => { if (i > 0) kids.push(c) })
+  return kids
+}
+
 /** 单个块 → 方案。pos = 块的起点。 */
 function planNode(state: EditorState, node: PMNode, pos: number): TurnPagePlan | null {
   const name = node.type.name
-  if (CONTAINER.has(name) || LIST.has(name)) return null
+  if (CONTAINER.has(name)) return null
   const $pos = state.doc.resolve(pos)
   for (let d = $pos.depth; d > 0; d--) if (/^table/.test($pos.node(d).type.name)) return null
+  if (LIST.has(name)) {
+    // 整只列表:原样搬进子页面,页名取第一项前 40 字,原处一段页面行
+    return { kind: 'multi', from: pos, to: pos + node.nodeSize, title: [...lineText(node.firstChild?.firstChild)].slice(0, 40).join(''), body: Fragment.from(node) }
+  }
   if (name === 'heading') {
-    // 标题 = 整节(到下一个同级或更高的标题为止);标题本身变页名,不进正文。
+    // 标题 = 整节(到下一个同级或更高的标题为止);标题本身变页名,不进正文(当页名会丢东西时照样留着)。
     const end = sectionEnd(state.doc, pos) ?? pos + node.nodeSize
-    return { kind: 'heading', from: pos, to: end, title: lineText(node), body: state.doc.slice(pos + node.nodeSize, end).content }
+    const from = titleLossy(node) ? pos : pos + node.nodeSize
+    return { kind: 'heading', from: pos, to: end, title: lineText(node), body: state.doc.slice(from, end).content }
   }
   if (name === 'list_item') {
-    const kids: PMNode[] = []
-    node.forEach((c, _o, i) => { if (i > 0) kids.push(c) })
+    const kids = titleLossy(node.firstChild) ? [node.firstChild!, ...tail(node)] : tail(node)
     return { kind: 'listItem', from: pos, to: pos + node.nodeSize, title: lineText(node.firstChild), body: Fragment.fromArray(kids), inList: { attrs: { ...node.attrs } } }
   }
   if (isFold(node)) {
-    const kids: PMNode[] = []
-    node.forEach((c, _o, i) => { if (i > 0) kids.push(c) })
-    return { kind: 'fold', from: pos, to: pos + node.nodeSize, title: calloutTitle(node), body: Fragment.fromArray(kids) }
+    const title = calloutTitle(node)
+    const lossy = titleLossy(node.firstChild) || cleanPageTitle(title, TITLE_MAX) !== title
+    return { kind: 'fold', from: pos, to: pos + node.nodeSize, title, body: lossy ? Fragment.from(node) : Fragment.fromArray(tail(node)) }
   }
   if (name === 'blockquote') {
     // 标注 / 引用:整块原样进正文;页名取标注标题,没有就取第一行。
@@ -103,8 +130,8 @@ function planNode(state: EditorState, node: PMNode, pos: number): TurnPagePlan |
     return { kind: 'callout', from: pos, to: pos + node.nodeSize, title: [...head].slice(0, 40).join(''), body: Fragment.from(node) }
   }
   if (name === 'paragraph' && !EMBED_ONLY.test(node.textContent) && node.textContent.trim()) {
-    // 一段话转页面 = 用它当页名新开一页,正文空(同 Notion)。
-    return { kind: 'para', from: pos, to: pos + node.nodeSize, title: lineText(node), body: Fragment.empty }
+    // 一段话转页面 = 用它当页名新开一页,正文空(同 Notion);太长 / 带格式时这段照样留进正文。
+    return { kind: 'para', from: pos, to: pos + node.nodeSize, title: lineText(node), body: titleLossy(node) ? Fragment.from(node) : Fragment.empty }
   }
   // 表格、代码、图片、嵌入……:页名用缺省名,整块进正文。
   return { kind: 'block', from: pos, to: pos + node.nodeSize, title: '', body: Fragment.from(node) }
@@ -115,13 +142,21 @@ function planNode(state: EditorState, node: PMNode, pos: number): TurnPagePlan |
  * NodeSelection 转那个节点,文字光标转光标所在的块(在列表项里 = 那一项,在引用 / 折叠里 = 整只)。
  */
 export function planTurnIntoPage(state: EditorState, range: { from: number; to: number } | null): TurnPagePlan | null {
+  // 文字选区拖过同一只列表里的几项:按这几项算(topRangeOf 只认顶层块,给的会是整只列表)
+  const tsel = state.selection
+  if (tsel instanceof TextSelection && !tsel.empty && !tsel.$from.sameParent(tsel.$to)) {
+    const br = tsel.$from.blockRange(tsel.$to, (n) => LIST.has(n.type.name))
+    if (br) range = { from: br.start, to: br.end }
+  }
   if (range && range.to > range.from) {
     const $f = state.doc.resolve(range.from)
     const parent = $f.parent
+    // 直接数同父的子节点(nodesBetween 会先走到它们共同的列表 / 引用上,在那儿就停了)
     const nodes: Array<{ node: PMNode; pos: number }> = []
-    state.doc.nodesBetween(range.from, range.to, (n, p) => {
-      if (p >= range.from && p + n.nodeSize <= range.to && state.doc.resolve(p).parent === parent) nodes.push({ node: n, pos: p })
-      return false
+    const base = $f.start()
+    parent.forEach((n, off) => {
+      const p = base + off
+      if (p >= range.from && p + n.nodeSize <= range.to) nodes.push({ node: n, pos: p })
     })
     if (!nodes.length) return null
     if (nodes.length === 1) return planNode(state, nodes[0].node, nodes[0].pos)
@@ -131,17 +166,20 @@ export function planTurnIntoPage(state: EditorState, range: { from: number; to: 
     const to = nodes[nodes.length - 1].pos + nodes[nodes.length - 1].node.nodeSize
     const first = nodes[0].node
     if (LIST.has(parent.type.name)) {
-      // 列表里的几项:搬成子页面里的一只列表,原处留一项链接(属性跟第一项)。
+      // 列表里的几项:搬成子页面里的一只列表(全部项原样),原处留一项链接(属性跟第一项)。
       const list = parent.type.create(parent.attrs, Fragment.fromArray(nodes.map((x) => x.node)))
       return { kind: 'multi', from, to, title: [...lineText(first.firstChild)].slice(0, 40).join(''), body: Fragment.from(list), inList: { attrs: { ...first.attrs } } }
     }
     const rest = nodes.slice(1).map((x) => x.node)
-    if (first.type.name === 'heading') return { kind: 'multi', from, to, title: lineText(first), body: Fragment.fromArray(rest) }
-    if (isFold(first)) {
-      const kids: PMNode[] = []
-      first.forEach((c, _o, i) => { if (i > 0) kids.push(c) })
-      return { kind: 'multi', from, to, title: calloutTitle(first), body: Fragment.fromArray([...kids, ...rest]) }
+    if (first.type.name === 'heading') {
+      return { kind: 'multi', from, to, title: lineText(first), body: Fragment.fromArray(titleLossy(first) ? [first, ...rest] : rest) }
     }
+    if (isFold(first)) {
+      const title = calloutTitle(first)
+      const lossy = titleLossy(first.firstChild) || cleanPageTitle(title, TITLE_MAX) !== title
+      return { kind: 'multi', from, to, title, body: Fragment.fromArray(lossy ? [first, ...rest] : [...tail(first), ...rest]) }
+    }
+    // 其余:页名取第一块前 40 字,第一块原样留在正文里(不丢)
     const text = first.type.name === 'blockquote' ? calloutTitle(first) || lineText(first.child(Math.min(1, first.childCount - 1))) : EMBED_ONLY.test(first.textContent) ? '' : lineText(first.isTextblock ? first : first.firstChild)
     return { kind: 'multi', from, to, title: [...text].slice(0, 40).join(''), body: Fragment.fromArray(nodes.map((x) => x.node)) }
   }
@@ -210,9 +248,11 @@ export function movedAnchorsOf(doc: PMNode, plan: TurnPagePlan): { moved: MovedA
   return { moved: { headings, ids }, titleAnchor }
 }
 
-// ── 撤销联动 ─────────────────────────────────────────────────────────────────────
-// 记最近一次转换(每个编辑器一份):撤销把文档撤回到转换前那一刻 → 子页面没被改过就进回收站;
-// 重做回到转换后那一刻 → 子页面不在了就按原内容建回来。只在历史事务(undo / redo)后比一次整篇,平时零开销。
+// ── 撤销联动 / 区间追踪 ───────────────────────────────────────────────────────────
+// 每次转换记一条(每个编辑器一串,最近 30 条):撤销把文档撤回到某条转换前那一刻 → 那条的子页面没被改过就进回收站;
+// 重做回到转换后那一刻 → 子页面不在了就按原内容建回来。只在历史事务(undo / redo)后比对,平时零开销。
+// 转换那一笔前后都断开撤销组(closeHistory):前面的打字、后面紧跟着的打字都不和它并成一步,⌘Z / ⌘⇧Z 才能正好落在那两刻。
+// 建子页面那几百毫秒里,原处的区间跟着别的事务映射(前面插了一段 → 区间跟着往后挪),不按旧偏移去换。
 
 export interface TurnRecord {
   before: PMNode
@@ -221,38 +261,65 @@ export interface TurnRecord {
   child: string
   written: string
   state: 'done' | 'undone'
-  /** 别处被改指新页的那几篇(撤销时只改回这几篇)。 */
-  links: string[]
   /** 宿主给的两件事(读盘 / 删 / 建都在宿主那边,这里不碰存储)。 */
   onUndo: (rec: TurnRecord) => void
   onRedo: (rec: TurnRecord) => void
 }
 
-const records = new WeakMap<EditorView, TurnRecord>()
-const histKey = new PluginKey<number>('turnPageHistory')
+const records = new WeakMap<EditorView, TurnRecord[]>()
+
+interface TrackState {
+  hist: number
+  ranges: ReadonlyMap<number, { from: number; to: number }>
+}
+const trackKey = new PluginKey<TrackState>('turnPageTrack')
+let trackSeq = 0
 
 export function rememberTurn(view: EditorView, rec: TurnRecord): void {
-  records.set(view, rec)
+  const list = records.get(view) ?? []
+  list.push(rec)
+  if (list.length > 30) list.shift()
+  records.set(view, list)
 }
 
-/** 盯历史事务的小插件(放进编辑器的插件表)。 */
-export const turnPageUndoPlugin = $prose(() => new Plugin<number>({
-  key: histKey,
+/** 盯历史事务、映射待换区间的小插件(放进编辑器的插件表)。 */
+export const turnPageUndoPlugin = $prose(() => new Plugin<TrackState>({
+  key: trackKey,
   state: {
-    init: () => 0,
-    // prosemirror-history 的 undo / redo 事务带 'history$' 元数据
-    apply: (tr, v) => (tr.getMeta('history$') ? v + 1 : v),
+    init: () => ({ hist: 0, ranges: new Map() }),
+    apply: (tr, v) => {
+      let ranges = v.ranges
+      if (tr.docChanged && ranges.size) {
+        ranges = new Map([...ranges].map(([id, r]) => [id, { from: tr.mapping.map(r.from, 1), to: tr.mapping.map(r.to, -1) }]))
+      }
+      const meta = tr.getMeta(trackKey) as { add?: { id: number; from: number; to: number }; drop?: number } | undefined
+      if (meta?.add) { const m = new Map(ranges); m.set(meta.add.id, { from: meta.add.from, to: meta.add.to }); ranges = m }
+      if (meta?.drop != null) { const m = new Map(ranges); m.delete(meta.drop); ranges = m }
+      // prosemirror-history 的 undo / redo 事务带 'history$' 元数据
+      return { hist: tr.getMeta('history$') ? v.hist + 1 : v.hist, ranges }
+    },
   },
   view: () => ({
     update(view, prev) {
-      if (histKey.getState(view.state) === histKey.getState(prev)) return
-      const rec = records.get(view)
-      if (!rec) return
-      if (rec.state === 'done' && view.state.doc.eq(rec.before)) { rec.state = 'undone'; rec.onUndo(rec) }
-      else if (rec.state === 'undone' && view.state.doc.eq(rec.after)) { rec.state = 'done'; rec.onRedo(rec) }
+      if (trackKey.getState(view.state)?.hist === trackKey.getState(prev)?.hist) return
+      for (const rec of records.get(view) ?? []) {
+        if (rec.state === 'done' && view.state.doc.eq(rec.before)) { rec.state = 'undone'; rec.onUndo(rec) }
+        else if (rec.state === 'undone' && view.state.doc.eq(rec.after)) { rec.state = 'done'; rec.onRedo(rec) }
+      }
     },
   }),
 }))
+
+/** 开始追踪一段区间(之后的事务都映射它);返回取回 / 放掉它的两件事。插件没装 → 取回的永远是原区间。 */
+function trackRange(view: EditorView, from: number, to: number): { get: () => { from: number; to: number } | null; drop: () => void } {
+  const id = ++trackSeq
+  const on = !!trackKey.getState(view.state)
+  if (on) view.dispatch(view.state.tr.setMeta(trackKey, { add: { id, from, to } }).setMeta('addToHistory', false))
+  return {
+    get: () => (on ? trackKey.getState(view.state)?.ranges.get(id) ?? null : { from, to }),
+    drop: () => { if (on && !view.isDestroyed) view.dispatch(view.state.tr.setMeta(trackKey, { drop: id }).setMeta('addToHistory', false)) },
+  }
+}
 
 /** 换上页面行的那一笔事务(折叠锚随内容离开,选中新节点)。返回换上去的节点起点;做不成 null。 */
 export function replaceWithPageLink(view: EditorView, plan: TurnPagePlan, linkName: string): number | null {
@@ -263,8 +330,10 @@ export function replaceWithPageLink(view: EditorView, plan: TurnPagePlan, linkNa
   try {
     tr.setSelection(NodeSelection.create(tr.doc, plan.from))
   } catch { /* 选不中就保持映射后的选区 */ }
-  // 自成一步撤销:⌘Z 恰好撤回到转换前那一刻(撤销联动靠这一刻的文档比对)。
+  // 自成一步撤销:⌘Z 恰好撤回到转换前那一刻(撤销联动靠这一刻的文档比对)……
   view.dispatch(closeHistory(tr).scrollIntoView())
+  // ……之后紧跟着的打字也另起一步,⌘⇧Z 才恰好回到转换后那一刻。
+  view.dispatch(closeHistory(view.state.tr))
   return plan.from
 }
 
@@ -280,21 +349,29 @@ export interface TurnDeps {
   /** 在父笔记的 .fd 里带内容建子页面,返回最终路径(去重后);建不成就抛。 */
   createChild: (name: string, body: string) => Promise<string>
   readText: (path: string) => Promise<string | null>
+  /** 这条路径上开着的编辑器把没落盘的字写下去(严格:写不下去就抛)。 */
+  flush: (path: string) => Promise<void>
+  /** 这条路径上还有没落盘的字。 */
+  dirty: (path: string) => boolean
   trash: (path: string) => Promise<void>
-  rebirth: (path: string, text: string) => Promise<void>
+  /** 按原内容把子页面建回来;建成 true。 */
+  rebirth: (path: string, text: string) => Promise<boolean>
   notify: (text: string, action?: { label: string; run: () => void }) => void
   open: (path: string) => void
   /** 原处换完之后(宿主排保存、拉平派生)。 */
   changed: () => void
-  /** 别处指向搬走锚的链接改指新页 / 改回来(读写在宿主那边,turnPageLinks.ts)。 */
-  retarget: (child: string, moved: MovedAnchors) => Promise<{ rewritten: string[]; failed: string[] }>
-  restore: (child: string, files: string[], titleAnchor: string) => Promise<unknown>
+  /** 还是不是转换时那个库(换了库,撤销 / 重做 / 改链接一律不再碰盘)。 */
+  alive: () => boolean
+  /** 别处指向搬走锚的链接改指新页 / 按记录改回来(读写在宿主那边,turnPageLinks.ts)。 */
+  retarget: (child: string, moved: MovedAnchors) => Promise<{ notes: RetargetedNote[]; failed: string[] }>
+  restore: (notes: RetargetedNote[]) => Promise<{ rewritten: string[]; failed: string[] }>
 }
 
 const baseOf = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
 const sameText = (a: string, b: string): boolean => a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n')
+const namesOf = (paths: string[]): string => paths.slice(0, 3).map(baseOf).join('、') + (paths.length > 3 ? '…' : '')
 
-/** 走一遍:序列化 → 建子页面(带内容)→ 核对原处没变 → 换成页面行 → 记撤销。返回是否换成了。 */
+/** 走一遍:序列化 → 建子页面(带内容)→ 核对原处没变 → 换成页面行 → 记撤销 → 改别处的链接。返回是否换成了。 */
 export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   const { view, plan } = d
   const doc0 = view.state.doc
@@ -308,36 +385,38 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
   }
   const md = display.trim() ? movedMarkdown(display, d.parent, `${d.childDir}/_.md`, d.pages) : ''
   const written = md ? `${md}\n` : ''
-  const name = cleanPageTitle(plan.title, plan.kind === 'multi' ? 40 : 60) || translate('amadeus.default.note')
+  const name = cleanPageTitle(plan.title, TITLE_MAX) || translate('amadeus.default.note')
+  const tracked = trackRange(view, plan.from, plan.to)
   let child: string
   try {
     child = await d.createChild(name, written)
   } catch {
+    tracked.drop()
     d.notify(translate('turnpage.failed'))
     return false
   }
   const linkName = baseOf(child)
-  // 建子页面这段时间(出生排队、刷新结构)原页被改过 → 旧区间不再指向那几块:只建、不删(内容多一份,绝不丢)。
-  if (view.isDestroyed || plan.to > view.state.doc.content.size || !view.state.doc.slice(plan.from, plan.to).content.eq(content0)) {
+  const kept = (): false => {
     d.notify(translate('turnpage.keptSource', { name: linkName }), { label: translate('turnpage.open'), run: () => d.open(child) })
     return false
   }
+  // 建子页面这段时间(出生排队、刷新结构)原处被改过 / 删掉了 → 只建、不删(内容多一份,绝不丢)。区间是映射过的:
+  // 前面插进来一段一模一样的,换的仍是原来那几块。
+  const at = view.isDestroyed ? null : tracked.get()
+  tracked.drop()
+  if (!at || at.to - at.from !== plan.to - plan.from || at.to > view.state.doc.content.size || !view.state.doc.slice(at.from, at.to).content.eq(content0)) return kept()
   const before = view.state.doc
-  if (replaceWithPageLink(view, plan, linkName) == null) {
-    d.notify(translate('turnpage.keptSource', { name: linkName }), { label: translate('turnpage.open'), run: () => d.open(child) })
-    return false
-  }
+  if (replaceWithPageLink(view, { ...plan, from: at.from, to: at.to }, linkName) == null) return kept()
   d.changed()
-  // 撤销 / 重做 / 改链接都是一串异步读写:排成一条队,一件做完才做下一件 —— 改链接还没写完就 ⌘Z,改回时会漏掉没写完的那几篇;
-  // 撤销的「进回收站」还没落定就 ⌘⇧Z,重做会以为子页面还在、不建回来。
+  // 撤销 / 重做 / 改链接都是一串异步读写:排成一条队,一件做完才做下一件。
   let ops: Promise<void> = Promise.resolve()
   const enqueue = (fn: () => Promise<void>): void => { ops = ops.then(fn).catch(() => {}) }
+  let links: RetargetedNote[] = []
   const relink = async (rec: TurnRecord): Promise<void> => {
-    const { rewritten, failed } = await d.retarget(rec.child, anchors.moved)
-    rec.links = rewritten
-    if (failed.length) {
-      d.notify(translate('turnpage.linksFailed', { n: String(failed.length), names: failed.slice(0, 3).map(baseOf).join('、') + (failed.length > 3 ? '…' : '') }))
-    }
+    if (!d.alive()) return
+    const { notes, failed } = await d.retarget(rec.child, anchors.moved)
+    links = notes
+    if (failed.length) d.notify(translate('turnpage.linksFailed', { n: String(failed.length), names: namesOf(failed) }))
   }
   const rec: TurnRecord = {
     before,
@@ -345,20 +424,36 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
     child,
     written,
     state: 'done',
-    links: [],
     onUndo: (rec) => enqueue(async () => {
-      // 先把别处的链接改回原页(子页面还在页表里才解析得到),再决定子页面去留。
-      const files = rec.links
-      rec.links = []
-      if (files.length) await d.restore(rec.child, files, anchors.titleAnchor).catch(() => {})
+      if (!d.alive()) return
+      const keep = (): void => d.notify(translate('turnpage.childKept', { name: baseOf(rec.child) }))
+      // 先把别处的链接改回原页;有改不回去的 → 子页面留着(删了它们就成了断链)。
+      if (links.length) {
+        const r = await d.restore(links).catch(() => ({ rewritten: [], failed: links.map((n) => n.path) }))
+        links = links.filter((n) => r.failed.includes(n.path))
+        if (r.failed.length) {
+          d.notify(translate('turnpage.undoLinksFailed', { n: String(r.failed.length), names: namesOf(r.failed), name: baseOf(rec.child) }))
+          return
+        }
+      }
+      // 子页面开在别处、还有没落盘的字 → 先让它写下去,再按盘上那份判断改没改过。
+      try { await d.flush(rec.child) } catch { keep(); return }
+      if (d.dirty(rec.child)) { keep(); return }
       const cur = await d.readText(rec.child).catch(() => null)
       if (cur == null) return
-      if (sameText(cur, rec.written)) await d.trash(rec.child).catch(() => {})
-      else d.notify(translate('turnpage.childKept', { name: baseOf(rec.child) }))
+      if (!sameText(cur, rec.written)) { keep(); return }
+      // 原页撤回来的那几块先落盘,再删子页面:中途退出也不会只剩一行指向回收站的链接。
+      try { await d.flush(d.parent) } catch { keep(); return }
+      if (!d.alive() || rec.state !== 'undone') return
+      await d.trash(rec.child).catch(() => {})
     }),
     onRedo: (rec) => enqueue(async () => {
+      if (!d.alive()) return
       const cur = await d.readText(rec.child).catch(() => null)
-      if (cur == null) await d.rebirth(rec.child, rec.written).catch(() => {})
+      if (cur == null && !(await d.rebirth(rec.child, rec.written).catch(() => false))) {
+        d.notify(translate('turnpage.redoFailed', { name: baseOf(rec.child) }))
+        return
+      }
       await relink(rec)
     }),
   }
