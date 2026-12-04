@@ -2156,6 +2156,8 @@ body.amx-marquee-active * {
   color: var(--text-muted);
   font-style: italic;
 }
+/* 还没建的笔记(全库别处写过 [[名字]] 却没有这篇):名字黯淡,同正文里未解析的双链;右侧「未创建」。 */
+.am-app .wiki-ghost .wiki-item-name { color: var(--text-muted); }
 /* `:` emoji 短代码补全(I-21):行首一格放 emoji 本身,名字是命中的关键词。 */
 .am-app .emoji-suggest-char {
   flex: none;

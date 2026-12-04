@@ -711,6 +711,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.emptyTrash, async () => vault.emptyTrash())
   handle(IPC.pageIcons, () => index.pageIcons())
   handle(IPC.pageAliases, () => index.pageAliases())
+  handle(IPC.unresolvedLinks, () => index.unresolvedLinks())
   handle(IPC.unlinkedMentions, (_e, pagePath: string) => index.unlinkedMentions(pagePath))
   /** 未链接提及 → `[[inner]]`(L-16):按内容定位(同 patchMark),对不上返回 false 不写;写盘 → 更索引 → externalChange 广播。 */
   handle(IPC.linkMention, async (_e, pagePath: string, hit: { raw: string; occ: number; col: number; match: string }, inner: string) => {

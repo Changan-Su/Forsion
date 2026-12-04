@@ -47,7 +47,6 @@ import { upgradeV4Enabled } from '@amadeus/lib/upgradeV4'
 import { cursorFromSource, setModeCursor, sourceOffsetFor, takeModeCursor } from '@amadeus/lib/modeCursor'
 import { importToPage, importToFolder, pasteImagesToPage, filesFromHostPaths, folderUploadKey, useFolderUploads } from './amadeusImport'
 import { usePluginStore, findFileType, matchFileType, fileTypeBaseName } from '@amadeus/plugins/pluginStore'
-import { normalizePluginRename } from '@amadeus/plugins/pluginExt'
 import { resolveIcon } from '@amadeus/components/icons'
 import { ensureAmadeusReady } from './amadeusPlugins'
 import { AmadeusPropertiesPanel } from './amadeusProperties'
@@ -62,12 +61,12 @@ import { openManual } from './amadeusManual'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { isDashboardPath } from '@amadeus-shared/dashboard'
 import { REF_MIME, PATHS_MIME, setChatRefDrag } from './components/chatDragRef'
-import { newTabOf, useItemSelect } from './views/itemSelect'
+import { newTabOf, useItemSelect, useSelectionFollowsActive } from './views/itemSelect'
 import { AmadeusSearchView, AmadeusTagsView, useSearchSeed } from './amadeusPanels'
 import { loadNotesPhoneTab, saveNotesPhoneTab, type NotesPhoneTab } from './notesPhoneTab'
 import { askString } from '@amadeus/components/askString'
-import { renameDb } from '@amadeus/lib/dbFileOps'
-import { renameNoteFile, retargetEditorLeaves } from '@amadeus/lib/noteRename'
+import { retargetEditorLeaves } from '@amadeus/lib/noteRename'
+import { renameVaultEntry } from '@amadeus/lib/entryRename'
 import { emptyDb, serializeDb } from '@amadeus-shared/db/schema'
 import { useRecentViews } from './recentViews'
 import { buildTree, mergeFdNotes, type TreeNode } from '@amadeus/lib/pageTree'
@@ -125,7 +124,6 @@ import { AnimatedCollapse } from './components/AnimatedUI'
 registerMessages({
   'amxv.upload.retry': { zh: '重试', en: 'Retry' },
   'amxv.upload.remove': { zh: '移除', en: 'Remove' },
-  'amxv.renameFailed': { zh: '重命名失败：{e}', en: 'Rename failed: {e}' },
   'amxv.newBaseFailed': { zh: '新建多维表失败：{e}', en: 'Could not create the database: {e}' },
   'amxv.copyFailed': { zh: '复制失败：{e}', en: 'Copy failed: {e}' },
   'amxv.fileCreatorFailed': { zh: '「{label}」失败：{e}', en: '“{label}” failed: {e}' },
@@ -283,21 +281,15 @@ const prefixesOf = (p: string): string[] => {
   return out
 }
 
-/** 树上行内改名:编排在 amadeus/lib/noteRename(插件 ctx.app.renamePath 共用),这里只管提示与刷新目录。 */
-async function renameAt(path: string, newName: string): Promise<void> {
-  try {
-    await renameNoteFile(path, newName)
-  } catch (e) {
-    window.alert(translate('amxv.renameFailed', { e: e instanceof Error ? e.message : String(e) }))
-  }
-  await ps().refreshStructure()
-}
-
 /** 跨视图定位信号:编辑器面包屑点击 → 左栏笔记库展开 / 滚动 / 高亮该 folder 或 page。n 自增以重触发同路径。 */
 const useAmadeusNav = create<{ locate: { path: string; n: number } | null; requestLocate: (p: string) => void }>((set) => ({
   locate: null,
   requestLocate: (path) => set((s) => ({ locate: { path, n: (s.locate?.n ?? 0) + 1 } })),
 }))
+
+/** Mini 窗里笔记那一格的视图类型(mini/miniViews 注册;编辑器嵌在它里面、拿到的是换了 type 的 leaf 副本)。
+ *  历史复原碰到它只换 notePath:navigateLeaf 成 amadeus-editor 的话,Mini 只认自己那种视图,会落空白页并重建布局。 */
+const MINI_NOTE_VIEW = 'mini-amadeus'
 
 // ── 笔记切换喂 per-tab 导航历史(箭头由引擎在主区左上角渲染,见 WorkspaceHost)。
 //    记入当前活动 editor leaf 的栈;推迟一拍(microtask)等 openView/navigateLeaf 就位(同 chat 订阅,
@@ -328,7 +320,9 @@ usePageStore.subscribe((state, prev) => {
       //    安卓返回键消耗一条历史却什么都不发生(2026-08-05 修)。
       const cur = leafId ? w.leafById(leafId) : null
       if (!cur) throw new Error('The note view is no longer available')
-      if (cur.type !== 'amadeus-editor') w.navigateLeaf(leafId!, 'amadeus-editor', { notePath: p })
+      // Mini 里那一格是 mini-amadeus(编辑器嵌在它里面):只换它的 notePath,别切成 amadeus-editor(见 MINI_NOTE_VIEW)。
+      if (cur.type === MINI_NOTE_VIEW) cur.setParams({ ...cur.params, notePath: p })
+      else if (cur.type !== 'amadeus-editor') w.navigateLeaf(leafId!, 'amadeus-editor', { notePath: p })
       // 对着**这条历史所属的那个面板**装,不能用 usePageStore.getState()(那是「当前活动面板」)——
       // 用户点后退时焦点完全可能已经在另外半屏,笔记就会退到隔壁去。
       return pageStoreFor(leafId!).getState().loadPage(p, context?.signal)
@@ -1296,6 +1290,22 @@ export function AmadeusPagesView() {
     const v = key ? (useWorkspace.getState().leafById(tab!.id)?.params as Record<string, unknown> | undefined)?.[key] : null
     return typeof v === 'string' ? v : null
   }, [mainTabs])
+  // 笔记里点双链 / 后退 / 点标签换了当前这篇:点开上一篇时留下的单选跟过去,不然上一行的选中底色还亮着(12-04 实报)。
+  const currentRow = activeViewFile ?? activePage
+  useSelectionFollowsActive(sel, currentRow)
+  // 同一件事的另一半:新的这篇在树上得看得见才谈得上「高亮跟过去」—— 展开它所在的文件夹、滚到看得见(不闪,闪是面包屑「定位」的)。
+  // 只在当前这篇换了的时候做一次:用户之后自己收起那个文件夹,不会被拽开。
+  const revealedRow = useRef<string | null>(null)
+  useEffect(() => {
+    if (!currentRow || revealedRow.current === currentRow) return
+    revealedRow.current = currentRow
+    const dir = parentOf(currentRow)
+    if (dir) setExpanded((prev) => {
+      const add = prefixesOf(dir).filter((f) => !prev.has(f))
+      return add.length ? new Set([...prev, ...add]) : prev
+    })
+    requestAnimationFrame(() => scrollRef.current?.querySelector<HTMLElement>(`[data-sel-id="${CSS.escape(currentRow)}"]`)?.scrollIntoView({ block: 'nearest' }))
+  }, [currentRow]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // 插件声明的文件类型(如 .mindmap.md):订阅后插件加载即重渲,树行随之显示专属图标 + 点击改道文件类型视图。
   const pluginFileTypes = usePluginStore((s) => s.fileTypes)
@@ -1447,26 +1457,8 @@ export function AmadeusPagesView() {
   const commitRename = (): void => {
     const path = renaming
     setRenaming(null)
-    const name = draft.trim()
-    if (!path || !name) return
-    // 插件复合后缀文件(.canvas.md):树上改名框给的是剥全后缀的基名,提交前把 `.canvas` 段
-    // 补回去(renamePageFile IPC 只补 .md)。归一化与标题入口共用 normalizePluginRename。
-    const ft = findFileType(pluginFileTypes, path)
-    if (ft) {
-      const ext = ft.extensions.find((e) => path.toLowerCase().endsWith(e.toLowerCase()))
-      if (!ext || !/\.md$/i.test(ext)) return // 非 .md 插件后缀:renamePageFile 恒补 .md,走不了
-      const withStem = normalizePluginRename(name, ext)
-      if (withStem !== fileTypeBaseName(path, ft.extensions) + ext.replace(/\.md$/i, '')) void renameAt(path, withStem)
-      return
-    }
-    if (isNotePath(path)) {
-      if (name !== baseName(path)) void renameAt(path, name)
-    } else if (isDbPath(path)) {
-      // .db 改名走 renameDb 编排器:文件+内部 name+全库引用一起动
-      if (name.replace(/\.db$/i, '') !== dbBaseName(path)) {
-        renameDb(path, name).catch((e: unknown) => window.alert(translate('amxv.renameFailed', { e: e instanceof Error ? e.message : String(e) })))
-      }
-    }
+    // 按类型分派(插件复合后缀补回、笔记连带全库反链、多维表 renameDb)在 lib/entryRename,双链右键「重命名」共用这一份。
+    if (path && draft.trim()) void renameVaultEntry(path, draft)
   }
   const startRename = (path: string): void => {
     const ft = findFileType(pluginFileTypes, path) // 插件复合后缀:草稿剥全后缀,提交时补回
@@ -2892,7 +2884,9 @@ function AmadeusEditorViewInner({ leaf }: ViewProps) {
       const w = useWorkspace.getState()
       const cur = w.leafById(leaf.id)
       if (!cur) return
-      w.navigateLeaf(leaf.id, 'amadeus-editor', { ...cur.params, notePath })
+      // Mini:同上面 v3 那条,只换 notePath(编辑器拿到的 leaf 是 Mini 那一格换了 type 的副本,真格子仍是 mini-amadeus)。
+      if (cur.type === MINI_NOTE_VIEW) cur.setParams({ ...cur.params, notePath })
+      else w.navigateLeaf(leaf.id, 'amadeus-editor', { ...cur.params, notePath })
     })
     useRecentViews.getState().record({ key: `note:${notePath}`, kind: 'note', id: notePath, title: baseName(notePath) })
   }, [unifiedRoute, notePath]) // eslint-disable-line react-hooks/exhaustive-deps

@@ -7,12 +7,13 @@
  * 钉在根上的 `data-amx-src`(与点击、悬停预览同一个源:嵌在别的笔记里的内容按它自己的所有者解析),没钉的宿主退回当前活动页。
  * 另管一件:按下双链时把它所在的那一栏设成活动栏(见 activatePaneOf),点击的「开在旁边」和菜单里的两项才有准头。
  *
- * 只放对「一条链接指向的文件」说得通、且现成流程接得住的几项。重命名 / 移动 / 删除不在这里:它们目前只在文件树那一行上有,
- * 各类型有各自的流程(笔记改名连带反链、多维表走 renameDb、PDF 等附件没有改名),别在这儿另写一套。
+ * 只放对「一条链接指向的文件」说得通、且现成流程接得住的几项。重命名(12-04 用户要的)与文件树那一行共用 lib/entryRename 的
+ * 按类型分派(笔记改名连带全库反链、多维表走 renameDb、插件复合后缀补回;PDF 等附件没有改名流程就不给这一项),别在这儿另写一套。
+ * 移动 / 删除仍只在文件树上。
  */
 import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Pencil, Plus } from 'lucide-react'
+import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Pencil, Plus, TextCursorInput } from 'lucide-react'
 import { OverlayAt, useWorkspace } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
@@ -23,6 +24,8 @@ import { openNote, opensAsTab, revealBlockWhenReady, revealHeadingWhenReady } fr
 import { extHit } from './viewFileMatch'
 import { registerMessages, useI18n } from './i18n'
 import { vaultClipboardPath } from './lib/vaultClipboardPath'
+import { renameDraft, renameVaultEntry } from '@amadeus/lib/entryRename'
+import { askString } from '@amadeus/components/askString'
 
 registerMessages({
   'linkmenu.aria': { zh: '链接菜单', en: 'Link menu' },
@@ -36,6 +39,9 @@ registerMessages({
   'linkmenu.create': { zh: '创建笔记', en: 'Create note' },
   'linkmenu.browser': { zh: '在浏览器中打开', en: 'Open in browser' },
   'linkmenu.copyLink': { zh: '复制链接', en: 'Copy link' },
+  'linkmenu.rename': { zh: '重命名…', en: 'Rename…' },
+  'linkmenu.renameTitle': { zh: '重命名「{name}」', en: 'Rename “{name}”' },
+  'linkmenu.renameConfirm': { zh: '重命名', en: 'Rename' },
 })
 
 /** 把 el 所在的那一栏设成活动栏。双链部件吃掉了 mousedown(不落光标),焦点进不了这一栏,Dockview 就不知道用户在这儿:
@@ -121,6 +127,13 @@ export function WikiLinkMenuHost(): ReactElement | null {
   // 「新标签页 / 分屏」只给应用里开得成标签的目标:交系统程序的文件给了也是空话。单列壳(手机)没有分屏;图片不分屏(用户定)。
   const asTab = target.kind === 'note' || (target.kind === 'file' && opensAsTab(target.path))
   const canSplit = asTab && !!useWorkspace.getState().api && !(target.kind === 'file' && extHit(target.path, 'amadeus-image'))
+  // 重命名:与文件树同一套分派(lib/entryRename);没有改名流程的文件(PDF / 图片 / 媒体…)不给。改名会把全库链到它的地方
+  // (包括这条链接所在的笔记)一起改写,开着的编辑器按外部变更对账 —— 菜单这边不碰正文。
+  const draft = target.kind === 'note' || target.kind === 'file' ? renameDraft(target.path) : null
+  const rename = async (path: string, from: string): Promise<void> => {
+    const name = await askString(t('linkmenu.renameTitle', { name: from }), from, { confirmLabel: t('linkmenu.renameConfirm') })
+    if (name != null) await renameVaultEntry(path, name)
+  }
   // 嵌入的附件丢了(`![[设计稿.zip]]` 文件被删):不给「创建笔记」—— 那会建出一篇叫 `设计稿.zip` 的笔记。只剩「编辑链接」。
   const creatable = target.kind === 'missing' && !isPdfLinkInner(inner) && !parseMediaLinkInner(inner) && !menu.attachment
 
@@ -153,6 +166,9 @@ export function WikiLinkMenuHost(): ReactElement | null {
           )}
           {canRevealInFileManager() && (
             <button data-act="reveal" onClick={run(() => void amadeus.revealInFileManager(target.path))}><FolderOpen size={13} /> {t('linkmenu.reveal')}</button>
+          )}
+          {draft != null && (
+            <button data-act="rename" onClick={run(() => void rename(target.path, draft))}><TextCursorInput size={13} /> {t('linkmenu.rename')}</button>
           )}
           <button data-act="copypath" onClick={run(() => void navigator.clipboard?.writeText(target.path).catch(() => {}))}><Copy size={13} /> {t('linkmenu.copyPath')}</button>
           {vaultClipboardPath(menu.vaultRoot, target.path) && (

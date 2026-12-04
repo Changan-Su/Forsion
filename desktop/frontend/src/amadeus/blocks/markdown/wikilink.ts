@@ -503,7 +503,9 @@ function syncPicked(view: EditorView): void {
 }
 
 /** ↑↓ 进入一条独占段双链时,浏览器会因为源码被 display:none 而把整段跳过去。
- *  在相邻文本块边界精确接住这一种形状,把光标送进 `[[…]]`;图片不在此列。 */
+ *  在相邻文本块边界精确接住这一种形状,把光标送到这一行的**行尾**(`]]` 后面),链接保持渲染;图片不在此列。
+ *  ⚠️ 别改回送进 `[[` 后面:那是 09-19 「整行露源码」时代的落点。11-03 起双链只在光标进到它里面时才露源码,
+ *  落在 `[[|名字]]` 就成了「光标跑到最前面、源码突然露出来」(12-04 用户实报;要改链接用 ← 走进去或右键「编辑链接」)。 */
 function adjacentPlainWiki(view: EditorView, dir: 'up' | 'down'): number | null {
   const sel = view.state.selection
   if (!(sel instanceof TextSelection) || !sel.empty || !sel.$head.parent.isTextblock) return null
@@ -514,20 +516,18 @@ function adjacentPlainWiki(view: EditorView, dir: 'up' | 'down'): number | null 
   } catch {
     if (dir === 'up' ? sel.$head.parentOffset !== 0 : sel.$head.parentOffset !== sel.$head.parent.content.size) return null
   }
-  const blocks: Array<{ pos: number; size: number; sourceFrom: number | null }> = []
+  const blocks: Array<{ pos: number; size: number; solo: boolean }> = []
   view.state.doc.descendants((node, pos) => {
     if (!node.isTextblock) return true
     const s = buildBlockString(node)
-    let sourceFrom: number | null = null
     WIKILINK_RE.lastIndex = 0
     const m = WIKILINK_RE.exec(s)
-    if (m && m.index === 0 && m[0].length === s.length) sourceFrom = pos + 1
-    blocks.push({ pos, size: node.nodeSize, sourceFrom })
+    blocks.push({ pos, size: node.nodeSize, solo: !!m && m.index === 0 && m[0].length === s.length })
     return false
   })
   const cur = blocks.findIndex((b) => sel.head > b.pos && sel.head < b.pos + b.size)
   const target = blocks[cur + (dir === 'up' ? -1 : 1)]
-  return target?.sourceFrom == null ? null : target.sourceFrom + 2
+  return target?.solo ? target.pos + target.size - 1 : null
 }
 
 /** ←/→ 贴着一条普通双链:自己走进它的源码一格(`]|]` / `[|[`),不交给浏览器。双链只在光标进到里面时才露源码(11-03),
