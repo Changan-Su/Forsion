@@ -154,7 +154,7 @@ import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
 import { addonOverlayKey, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
-import { addonAppWrite, addonCommandEntry, addonContextBuilt } from './addons/host'
+import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonHeld, attachAddonHost } from './addons/host'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
@@ -1519,7 +1519,8 @@ function afterReconcile(): void {
   if (windowKind() !== 'main' || !automationHost()) return
   const s = usePluginStore.getState()
   for (const p of s.plugins) {
-    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || !unmetPluginDeps(p, s).length) continue
+    // 想开却没在跑:前置没齐,或是被宿主停住的拓展(熔断 / 只跑原版;开关关着 addonHeld 恒 false)—— 它种在引擎里的规则一并停
+    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || (!unmetPluginDeps(p, s).length && !addonHeld(p, s.plugins))) continue
     pendingRulesOff.add(p.id)
     void disablePluginRules(p.id).catch((e) => console.warn(`[amadeus] plugin "${p.id}" 停用自动化规则失败`, e))
   }
@@ -3766,7 +3767,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const s = get()
     const want = new Set<string>()
     for (const p of order) {
-      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id]) continue
+      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id] || addonHeld(p, s.plugins)) continue // 拓展被宿主停住(熔断 / 只跑原版;开关关着恒 false)
       if (!unmetDependencies(p, s.plugins, (x) => want.has(x), () => true).length) want.add(p.id)
     }
     return want
@@ -3870,6 +3871,24 @@ export const usePluginStore = create<PluginState>((set, get) => {
       event: `plugin:${id}`,
       dedupeKey: `internals-fault:${id}`,
     })
+  })
+
+  // 插件拓展第 5 步(addons/control.ts):熔断、只跑原版、体检要读 store、要对齐。只交引用;开关关着时那边一样都不挂。
+  attachAddonHost({
+    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands } },
+    reconcile: () => reconcile(),
+    subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands) fn()
+    }),
+    onSettled: onPluginSetupSettled,
+    settled: pluginSetupSettled,
+    isMain: () => windowKind() === 'main',
+    toast: (n) => { notifyApp({ ...n, level: 'error' }) },
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
+      .then(() => {
+        void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
+        return true
+      }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
   })
 
   return {

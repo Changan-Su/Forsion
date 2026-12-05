@@ -3,7 +3,8 @@
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
 the base's files. Phase 1 is still in progress: an add-on can be installed, starts / stops with its base, can hook the base's
 **commands**, add to its **views, menus and styles**, **listen** to what the base tells the host and **read** its
-data (sections below). The settings page section isn't there yet. Don't build a user-facing feature on it yet.
+data (sections below); the user sees, switches, reorders and pauses add-ons in Settings (last section). Don't build a
+user-facing feature on it yet.
 
 ## Where it runs
 
@@ -178,3 +179,29 @@ that settles one microtask later (same value / reason).
 - `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
   values), for detecting format changes after base updates later (recorded only in this version). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
   `postMessage` / IndexedDB.
+
+## Where the user sees an add-on, and how it gets stopped
+
+- **Settings › Plugins › <base plugin>** has an **Add-ons** section (only while the experimental switch is on): one row
+  per add-on with its name, source (Mine / Subscribed), what it touches, a switch, and a status label only when
+  something is wrong. "What it touches" is read straight from the hook table: it lists what you registered through
+  `ctx.base`, nothing you do around it. The user can drag rows to reorder; when several add-ons hook the same place,
+  their steps run in that order. The base's card in the plugin list says "N add-ons"; your own detail page says which
+  plugin you extend.
+- **Original only** (one switch per base): pauses every add-on on that plugin without touching their own switches, so
+  the user can tell whether a problem comes from the base or an add-on. Turning it off restores each add-on as it was.
+- **Failure cut-off**: errors the host can pin on your add-on count — a step it runs for you through `ctx.base` that
+  throws or rejects. 3 within 60 seconds pause your add-on only (the base and other add-ons keep running). The row says
+  "Paused · kept failing" with the last errors and a "Turn back on" button; the user's switch stays on. The pause is
+  tied to your version, so publishing a fixed version lifts it; so does "Turn back on", or the user switching it off
+  and on again anywhere. Errors in the base itself and in timers you start
+  yourself are not counted. Development copies are never paused (as with `ctx.internals`): errors go to the console, and a pause left by
+  the installed copy of the same id and version does not apply to them.
+- **Checkup after the base restarts or changes version**: the host checks each hook again ("is this command / view /
+  menu still there?"). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's
+  gone is marked "no longer matches". If it's a required hook, your add-on's other hooks on the base pause too (your
+  add-on keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook your add-on can
+  live without: then only that hook is skipped ("1 not matched"). Nothing is saved: when the base comes back to a
+  version that matches (for example, the user rolls it back), the hooks resume. The user gets one inbox message per
+  base version.
+- Pausing can't undo what the add-on already did (files written, requests sent).

@@ -1,0 +1,338 @@
+/**
+ * 设置 › 插件 › 详情页「拓展」一节(插件拓展第 1 期第 5 步,2026-12-05;界面方案图
+ * docs/ToBeImproved/插件二次拓展方案_2026-11-27/ui.html 的「建议的做法 B」)。只在「插件拓展」开着时出现。
+ *
+ *  · 第一行总览「原版 x · N 个拓展」+「只跑原版」开关;下面每个拓展一行:名字 + 来源标签、它碰了什么(直接读挂接表)、
+ *    状态小标签(只在不正常时出)、开关;拖动排序(或 Alt + ↑ / ↓);没有拓展时一行空状态。
+ *  · 详情页顶部的提示(`PluginAddonsNotice`):熔断停住的拓展(看报错 / 重新启用)、体检没对上的拓展。
+ *  · 拓展自己的详情页只说一句「这是谁的拓展」;原插件卡上一行「N 个拓展」(`PluginAddonsCount`)。
+ *
+ * 停住(熔断 / 只跑原版)不拨开关:开关表示用户想不想开,停住写在标签里。停住的拓展没在跑,挂接表里没有它的条目,
+ * 所以那一行写停住的原因,不另记一份「它碰了什么」。没做的(留给后面的步):⋯ 菜单、「让 Tangu 加一个拓展」、
+ * 「看看别人做的」「这个插件能拓展什么」、「让 Tangu 修 / 适配」「退回旧版」(第 6 步与工坊)。
+ */
+import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from 'react'
+import { AlertCircle, GripVertical, Layers } from 'lucide-react'
+import { pluginWanted, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
+import type { AmadeusPlugin } from '@amadeus/plugins/types'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { addonHooks } from '../amadeus/plugins/addons/hookTable'
+import {
+  ADDON_FAULT_LIMIT, addonControlRevision, addonHold, addonHoldReason, addonMismatches, addonsOf, baseOfAddon, originalOnly,
+  reenableAddon, setAddonOrder, setOriginalOnly, subscribeAddonControl,
+} from '../amadeus/plugins/addons/control'
+import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
+import '../amadeus/plugins/addons/messages'
+import { pluginDisplayName } from '../amadeus/plugins/display'
+import { useI18n } from '../i18n'
+import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
+import './pluginManagement.css'
+
+type T = (k: string, vars?: Record<string, string | number>) => string
+
+const isMarketInstall = (p: AmadeusPlugin): boolean => /^market-[0-9a-f-]{36}$/.test(p.id)
+
+/** 挂接表变了 / 停住、排序变了 → 重画。 */
+function useAddonRevisions(): void {
+  useSyncExternalStore((fn) => addonHooks.subscribe(fn), () => addonHooks.revision())
+  useSyncExternalStore(subscribeAddonControl, addonControlRevision)
+}
+
+const titleOf = (x: unknown): string => (typeof x === 'function' ? String((x as () => unknown)()) : typeof x === 'string' ? x : '')
+
+/** 一条信号挂接怎么说:按 `ctx.base.on` 的四路(`activity` / `achievement` / `data` / `file`)各一句;活动名有原插件
+ *  manifest `events` 里的说明就用说明。认不出的路照旧原样写名字。 */
+function signalLine(t: T, base: AmadeusPlugin, h: AddonHookRecord): string {
+  const [route, name = ''] = h.target.name.split(/:(.*)/s)
+  switch (route) {
+    case 'activity': return name
+      ? t('settings.amadeusPlugins.addons.touch.signalActivity', { name: base.events?.find((e) => e.name === name)?.label || name })
+      : t('settings.amadeusPlugins.addons.touch.signalActivityAny')
+    case 'achievement': return name ? t('settings.amadeusPlugins.addons.touch.signalAchievement', { name }) : t('settings.amadeusPlugins.addons.touch.signalAchievementAny')
+    case 'data': return t('settings.amadeusPlugins.addons.touch.signalData')
+    case 'file': return name ? t('settings.amadeusPlugins.addons.touch.signalFile', { name }) : t('settings.amadeusPlugins.addons.touch.signalFileAny')
+    default: return t('settings.amadeusPlugins.addons.touch.signal', { name: h.label || h.target.name })
+  }
+}
+
+/** 「它碰了什么」:按挂接表里登记的,一类一句;界面那几类末尾注明「跟着界面走」。 */
+function touchedLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[], baseName: string): string {
+  const st = usePluginStore.getState()
+  const command = (id: string): string => titleOf(st.commands.find((o) => o.pluginId === base.id && o.item.id === id)?.item.title) || id
+  const view = (id: string): string => titleOf(st.views.find((o) => o.pluginId === base.id && o.item.id === id)?.item.title) || id
+  const plain: string[] = []
+  const ui: string[] = []
+  const add = (list: string[], s: string): void => { if (!list.includes(s)) list.push(s) }
+  for (const h of hooks) {
+    const name = h.target.name
+    switch (h.kind) {
+      case 'command-before': add(plain, t('settings.amadeusPlugins.addons.touch.before', { name: command(name) })); break
+      case 'command-after': add(plain, t('settings.amadeusPlugins.addons.touch.after', { name: command(name) })); break
+      case 'command-overlay': add(plain, t('settings.amadeusPlugins.addons.touch.overlay', { name: command(name) })); break
+      case 'signal': add(plain, signalLine(t, base, h)); break
+      case 'data-read': add(plain, t('settings.amadeusPlugins.addons.touch.data', { base: baseName })); break
+      case 'style': add(plain, t('settings.amadeusPlugins.addons.touch.style')); break
+      case 'view-insert': add(ui, t('settings.amadeusPlugins.addons.touch.viewInsert', { name: view(name) })); break
+      case 'view-on': add(ui, t('settings.amadeusPlugins.addons.touch.viewOn', { name: view(name) })); break
+      case 'view-text': add(ui, t('settings.amadeusPlugins.addons.touch.viewText', { name: view(name) })); break
+      case 'menu-add': add(ui, t('settings.amadeusPlugins.addons.touch.menu', { name })); break
+    }
+  }
+  if (ui.length) ui[ui.length - 1] += t('settings.amadeusPlugins.addons.touch.followsUi')
+  const all = [...plain, ...ui]
+  return all.length ? all.join(' · ') : t('settings.amadeusPlugins.addons.touch.nothing', { base: baseName })
+}
+
+/** 没对上的那几条怎么说(命令单说「它接着的命令」)。 */
+function missingLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[]): string {
+  return hooks.map((h) => t(h.kind.startsWith('command-') ? 'settings.amadeusPlugins.addons.touch.missingCommand' : 'settings.amadeusPlugins.addons.touch.missing',
+    { name: h.label || h.target.name, version: base.version })).join(' · ')
+}
+
+type Tone = 'warn' | 'danger'
+interface RowView { badge?: { text: string; tone: Tone; state: string }; line: string; faded?: boolean }
+
+/** 一行的状态:先看用户的开关,再看宿主为什么停住它,最后看挂接表里有没有没对上的。 */
+function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string): RowView {
+  const s = usePluginStore.getState()
+  if (a.blocked) return { badge: { text: blockedLabel(a), tone: 'warn', state: 'blocked' }, line: a.blockedReason || '', faded: true }
+  if (!pluginWanted(a, s.disabledIds)) return { line: t('settings.amadeusPlugins.addons.touch.off'), faded: true }
+  const held = addonHoldReason(a, s.plugins)
+  if (held === 'original-only') return { line: t('settings.amadeusPlugins.addons.touch.originalOnly'), faded: true }
+  if (held === 'faulted') {
+    const hold = addonHold(a)
+    const last = hold?.errors[hold.errors.length - 1]
+    return { badge: { text: t('settings.amadeusPlugins.addons.badge.faulted'), tone: 'danger', state: 'faulted' }, line: last ? t('settings.amadeusPlugins.addons.touch.faulted', { message: last }) : '' }
+  }
+  const error = s.lastSetupError[a.id]
+  if (error) return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: error }
+  if (!s.activeIds.includes(a.id)) {
+    const unmet = unmetPluginDeps(a, { plugins: s.plugins, activeIds: s.activeIds, disabledIds: s.disabledIds })
+    if (unmet.some((u) => u.reason === 'version')) return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
+    return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
+  }
+  const { required, optional } = addonMismatches(a.id)
+  if (required.length) return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, required) }
+  const hooks = addonHooks.byAddon(a.id)
+  if (optional.length) return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: optional.length }), tone: 'warn', state: 'partial' }, line: missingLine(t, base, optional) }
+  return { line: touchedLine(t, base, hooks, baseName) }
+}
+
+/** 状态小标签:和页头「外部」那枚同一种(细描边、小圆角),只换颜色。 */
+const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }> = ({ tone, state, children }) => (
+  <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
+)
+
+type SectionProps = {
+  base: AmadeusPlugin
+  /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
+  renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
+  blockedLabel: (p: AmadeusPlugin) => string
+}
+
+/** 开关是启动快照(flag.ts),本次运行内不变:关着时外层直接不挂里层,里层的订阅一个不挂,钩子顺序也不会变。 */
+const whenOn = <P extends object>(Inner: React.FC<P>): React.FC<P> => {
+  const Outer: React.FC<P> = (props) => (addonsEnabled() ? <Inner {...props} /> : null)
+  return Outer
+}
+
+/** 详情页「拓展」一节。不是给拓展自己的详情页用的(那边见 `PluginAddonOf`)。 */
+export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, blockedLabel }) => {
+  const { t, locale } = useI18n()
+  useAddonRevisions()
+  usePluginStore((s) => s.plugins)
+  usePluginStore((s) => s.activeIds)
+  usePluginStore((s) => s.disabledIds)
+  usePluginStore((s) => s.lastSetupError)
+  usePluginStore((s) => s.commands)
+  const [drag, setDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null)
+  if (base.extends?.length) return null
+  const plugins = usePluginStore.getState().plugins
+  const addons = addonsOf(base.id, plugins)
+  const baseName = pluginDisplayName(base, locale)
+  const only = originalOnly(base.id)
+
+  const move = (id: string, target: string, after: boolean): void => {
+    const ids = addons.map((a) => a.id).filter((x) => x !== id)
+    const at = ids.indexOf(target)
+    if (at < 0) return
+    ids.splice(after ? at + 1 : at, 0, id)
+    setAddonOrder(base.id, ids)
+  }
+  const onKey = (id: string) => (e: KeyboardEvent<HTMLButtonElement>): void => {
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return
+    e.preventDefault()
+    const i = addons.findIndex((a) => a.id === id)
+    const j = e.key === 'ArrowUp' ? i - 1 : i + 1
+    if (j < 0 || j >= addons.length) return
+    move(id, addons[j].id, e.key === 'ArrowDown')
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-addon-grip="${CSS.escape(id)}"]`)?.focus())
+  }
+  // 行就是 SettingsRow 那个元素(它带 data-setting-anchor="plugin-addon:<id>"),拖到行里任何地方都算
+  const rowOf = (el: EventTarget | null): HTMLElement | null => (el instanceof Element ? el.closest<HTMLElement>('[data-setting-anchor^="plugin-addon:"]') : null)
+  /** 指针此刻在哪一行的上半 / 下半(拖到自己身上、行外 = null)。悬停和松手都按事件当场算,不信上一次悬停记下的。 */
+  const targetOf = (e: DragEvent<HTMLDivElement>): { over: string; after: boolean } | null => {
+    const row = rowOf(e.target)
+    const over = row?.dataset.settingAnchor?.slice('plugin-addon:'.length)
+    if (!drag || !row || !over || over === drag.id || !addons.some((a) => a.id === over)) return null
+    const r = row.getBoundingClientRect()
+    return { over, after: e.clientY > r.top + r.height / 2 }
+  }
+  const onDragOver = (e: DragEvent<HTMLDivElement>): void => {
+    const target = targetOf(e)
+    if (!drag || !target) return
+    e.preventDefault()
+    if (drag.over !== target.over || drag.after !== target.after) setDrag({ ...drag, ...target })
+  }
+  const onDrop = (e: DragEvent<HTMLDivElement>): void => {
+    const target = targetOf(e)
+    if (target && drag) { e.preventDefault(); move(drag.id, target.over, target.after) }
+    setDrag(null)
+  }
+
+  return (
+    <>
+      <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>
+      <div className="plugin-card plugin-addons" data-plugin-addons={base.id} onDragOver={onDragOver} onDrop={onDrop}>
+        {addons.length === 0 ? (
+          <SettingsRow anchor="plugin-addons-empty" label={t('settings.amadeusPlugins.addons.empty')} description={t('settings.amadeusPlugins.addons.emptyHint')} />
+        ) : (
+          <>
+            <SettingsRow anchor="plugin-addons-original-only" fit="inline"
+              label={t(addons.length === 1 ? 'settings.amadeusPlugins.addons.overviewOne' : 'settings.amadeusPlugins.addons.overview', { version: base.version, n: addons.length })}
+              description={t('settings.amadeusPlugins.addons.originalOnlyHint')}
+              control={(
+                <span className="plugin-addons-only">
+                  <span>{t('settings.amadeusPlugins.addons.originalOnly')}</span>
+                  <SettingsSwitch data-addon-original-only="" checked={only} label={t('settings.amadeusPlugins.addons.originalOnly')} onChange={(on) => setOriginalOnly(base.id, on)} />
+                </span>
+              )} />
+            {addons.map((a) => {
+              const view = rowView(t, a, base, baseName, blockedLabel)
+              const name = pluginDisplayName(a, locale)
+              const mark = drag?.over === a.id ? (drag.after ? ' plugin-addon-row--drop-after' : ' plugin-addon-row--drop-before') : ''
+              return (
+                <SettingsRow key={a.id} anchor={`plugin-addon:${a.id}`} fit="inline"
+                  className={`plugin-addon-row${view.faded || only ? ' plugin-addon-row--faded' : ''}${drag?.id === a.id ? ' plugin-addon-row--dragging' : ''}${mark}`}
+                  label={(
+                    <span className="plugin-addon-name" data-addon-name={a.id}>
+                      {addons.length > 1 && (
+                        <button type="button" className="plugin-addon-grip" draggable data-addon-grip={a.id} title={t('settings.amadeusPlugins.addons.grip')}
+                          aria-label={`${t('settings.amadeusPlugins.addons.grip')}: ${name}`}
+                          onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', a.id); setDrag({ id: a.id }) }}
+                          onDragEnd={() => setDrag(null)} onKeyDown={onKey(a.id)}>
+                          <GripVertical size={12} aria-hidden />
+                        </button>
+                      )}
+                      <span>{name}</span>
+                      <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
+                    </span>
+                  )}
+                  description={view.line ? <span data-addon-touched={a.id}>{view.line}</span> : undefined}
+                  control={(
+                    <span className="plugin-addon-controls" data-addon-controls={a.id}>
+                      {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
+                      {renderSwitch(a)}
+                    </span>
+                  )} />
+              )
+            })}
+          </>
+        )}
+      </div>
+    </>
+  )
+})
+
+/** 详情页顶部的提示:熔断停住的拓展(看报错 / 重新启用),体检没对上的拓展(说一句,原插件照常)。 */
+export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => {
+  const { t, locale } = useI18n()
+  useAddonRevisions()
+  usePluginStore((s) => s.plugins)
+  usePluginStore((s) => s.activeIds)
+  const [open, setOpen] = useState<string | null>(null)
+  if (base.extends?.length) return null
+  const plugins = usePluginStore.getState().plugins
+  const activeIds = usePluginStore.getState().activeIds
+  const addons = addonsOf(base.id, plugins)
+  const baseName = pluginDisplayName(base, locale)
+  const faulted = addons.filter((a) => !a.blocked && addonHoldReason(a, plugins) === 'faulted')
+  const items: string[] = []
+  for (const a of addons) {
+    if (!activeIds.includes(a.id)) continue
+    const { required, optional } = addonMismatches(a.id)
+    const name = pluginDisplayName(a, locale)
+    if (required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
+    else if (optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
+  }
+  if (!faulted.length && !items.length) return null
+  return (
+    <div className="plugin-card plugin-addons-notice" data-plugin-addons-notice={base.id}>
+      {faulted.map((a) => {
+        const hold = addonHold(a)
+        return (
+          <div key={a.id} className="plugin-addons-notice-item" data-addon-faulted={a.id}>
+            <div className="plugin-addons-notice-text"><AlertCircle size={14} aria-hidden className="plugin-addons-notice-icon--danger" />
+              <span>{t('settings.amadeusPlugins.addons.notice.faulted', { name: pluginDisplayName(a, locale), count: ADDON_FAULT_LIMIT, base: baseName })}</span>
+            </div>
+            {open === a.id && !!hold?.errors.length && (
+              <pre className="plugin-addons-errors" data-addon-errors={a.id}>{hold.errors.join('\n')}</pre>
+            )}
+            <div className="plugin-addons-notice-actions">
+              {!!hold?.errors.length && (
+                <button type="button" className="btn ghost sm" data-addon-show-errors={a.id} onClick={() => setOpen(open === a.id ? null : a.id)}>
+                  {t(open === a.id ? 'settings.amadeusPlugins.addons.notice.hideErrors' : 'settings.amadeusPlugins.addons.notice.showErrors')}
+                </button>
+              )}
+              <button type="button" className="btn primary sm" data-addon-reenable={a.id} onClick={() => reenableAddon(a.id)}>{t('settings.amadeusPlugins.addons.notice.reenable')}</button>
+            </div>
+          </div>
+        )
+      })}
+      {items.length > 0 && (
+        <div className="plugin-addons-notice-item" data-addon-checkup={base.id}>
+          <div className="plugin-addons-notice-text"><AlertCircle size={14} aria-hidden className="plugin-addons-notice-icon--warn" />
+            <span>{t('settings.amadeusPlugins.addons.notice.checkup', { base: baseName, version: base.version, list: items.join(t('common.listSep')) })}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+})
+
+/** 拓展自己的详情页:说一句它叠在谁上面(排序、只跑原版在原插件那页)。 */
+export const PluginAddonOf = whenOn<{ addon: AmadeusPlugin }>(({ addon }) => {
+  const { t, locale } = useI18n()
+  const plugins = usePluginStore((s) => s.plugins)
+  if (!addon.extends?.length) return null
+  const base = baseOfAddon(addon, plugins)
+  return <div className="hint" data-plugin-addon-of={base?.id ?? addon.extends[0].id}>{t('settings.amadeusPlugins.addons.ofBase', { base: base ? pluginDisplayName(base, locale) : addon.extends[0].id })}</div>
+})
+
+/** 原插件卡上那一行「N 个拓展」(同「旧副本」注记那种灰字)。 */
+export const PluginAddonsCount = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
+  const { t } = useI18n()
+  const plugins = usePluginStore((s) => s.plugins)
+  if (p.extends?.length) return null
+  const n = addonsOf(p.id, plugins).length
+  if (!n) return null
+  return (
+    <div className="plugin-card-note" data-plugin-addons-count={n}>
+      <Layers size={12} strokeWidth={2} aria-hidden />
+      <span>{n === 1 ? t('settings.amadeusPlugins.addons.countOne') : t('settings.amadeusPlugins.addons.count', { n })}</span>
+    </div>
+  )
+})
+
+/** 拓展自己的卡上:宿主停住它时一枚小标签(不在等前置、也不是加载失败)。 */
+export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
+  const { t } = useI18n()
+  useAddonRevisions()
+  const plugins = usePluginStore((s) => s.plugins)
+  const disabledIds = usePluginStore((s) => s.disabledIds)
+  if (!p.extends?.length || p.blocked || !pluginWanted(p, disabledIds)) return null
+  const held = addonHoldReason(p, plugins)
+  if (held === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
+  if (held === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
+  return null
+})

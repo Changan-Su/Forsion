@@ -280,8 +280,8 @@ registerMessages({
   },
   'settingsmodal.advanced.pluginAddons': { zh: '插件拓展', en: 'Plugin add-ons' },
   'settingsmodal.advanced.pluginAddonsHint': {
-    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：目前拓展能装上、跟着原插件启停、接在原插件的命令前后，别的还做不了。',
-    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can be installed, starts and stops with its plugin, and can hook its commands; nothing else yet.',
+    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：拓展能接在原插件的命令前后、在它的界面和菜单上加东西、听它的动静、只读它的数据；在「插件」里原插件的详情页能看到、开关、排序。',
+    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can hook the plugin’s commands, add to its views and menus, listen to it and read its data. See, switch and reorder them on the plugin’s page under Plugins.',
   },
   'settingsmodal.advanced.pluginAddonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
   'settingsmodal.advanced.pluginAddonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },

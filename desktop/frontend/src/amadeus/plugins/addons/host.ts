@@ -16,6 +16,10 @@
  *                                            不给命令补 invoke.run,改在回落处标出这次是 Agent)
  *   新建标签页按插件把视图归到 Space 格子     addonLauncherGroupOf(views/NewTabView.tsx;第 4 步加:
  *                                            拓展自己加的视图归到原插件名下)
+ *
+ * 第 5 步(设置页、熔断、体检)只加了两个入口,上面这些没动:
+ *   pluginStore 创建时交出读 store / 对齐的那一面   attachAddonHost(只存引用;关着时永远用不到)
+ *   desiredIds 判「这一刻该不该跑」               addonHeld(关着:false —— 宿主替用户停住拓展只在开着时有)
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
@@ -24,6 +28,7 @@ import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
+import { addonHoldReason, attachAddonStoreHost, startAddonControl, type AddonStoreHost } from './control'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewGroupOf, viewMounted } from './view'
@@ -87,4 +92,22 @@ export function onAddonCommandRowsChanged(resync: () => void): () => void {
  *  (包装过的 run 被调到时读),返回值原样;关着:就是 `fn()`。 */
 export function addonAgentFallback<R>(fn: () => R): R {
   return addonsEnabled() ? asAgentDispatch(fn) : fn()
+}
+
+/** pluginStore 创建时交出读 store / 对齐 / 发通知的那一面(第 5 步)。只存引用,不订阅、不读写存储:开关关着时永远用不到。 */
+export function attachAddonHost(host: AddonStoreHost): void {
+  attachAddonStoreHost(host)
+}
+
+/** desiredIds:这个拓展此刻被宿主停住了吗(熔断 / 原插件开着「只跑原版」)。停住不拨用户的开关。
+ *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。出错当没停住。 */
+export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
+  if (!addonsEnabled() || !p.extends?.length) return false
+  try {
+    startAddonControl()
+    return addonHoldReason(p, plugins) !== null
+  } catch (e) {
+    console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
+    return false
+  }
 }

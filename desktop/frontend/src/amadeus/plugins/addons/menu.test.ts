@@ -2,7 +2,7 @@
 // 插件拓展第 4 步:往原插件请宿主弹的菜单里加一项(按条目文字认菜单,唯一对上才加;检查第 12 条:换了界面语言不加到别的菜单上)。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 const i18n = vi.hoisted(() => ({ locale: 'zh' as 'zh' | 'en' }))
-vi.mock('../../../i18n', () => ({ currentLocale: () => i18n.locale }))
+vi.mock('../../../i18n', async (orig) => ({ ...await orig<object>(), currentLocale: () => i18n.locale })) // 只换语言;其余照原样(host → control 会登记文案)
 import { createEffectScope } from '../effectScope'
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { addonHooks } from './hookTable'
