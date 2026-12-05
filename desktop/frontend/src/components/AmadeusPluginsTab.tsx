@@ -58,7 +58,7 @@ import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
-import { reenableAddon } from '../amadeus/plugins/addons/control'
+import { addonUserEnabled } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -274,7 +274,10 @@ function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void, re
   }
   // 同 toggle(按意图翻),停用时带上用户选的理由(遥测 v3 plugin_lifecycle.reason)
   if (wasOn) usePluginStore.getState().disable(p.id, reason ? { reason } : undefined)
-  else usePluginStore.getState().enable(p.id)
+  else {
+    addonUserEnabled(p) // 被熔断停住的拓展:用户亲手打开 = 想让它跑,一并解开(插件拓展;开关关着 / 不是拓展什么都不做)
+    usePluginStore.getState().enable(p.id)
+  }
   const st = usePluginStore.getState()
   if (!wasOn && !st.isActive(p.id) && st.lastSetupError[p.id]) panelToast(t('pluginhost.setupFailed', { name }), true)
   if (!wasOn) void promptIfPending(p.id) // 手动启用 = 注意力在场:实测(连 check),确有未满足才弹检查卡
@@ -1107,10 +1110,7 @@ const PluginDetail: React.FC<{
       {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
       <PluginAddonOf addon={p} />
       <PluginAddonsSection base={p} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
-        <PluginSwitch p={a} onFlip={(reason, want) => {
-          if (want) reenableAddon(a.id) // 用户亲手打开 = 想让它跑:熔断那条一并解开
-          flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)
-        }} />
+        <PluginSwitch p={a} onFlip={(reason, want) => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)} />
       )} />
       <SupersededSection p={p} />
       {p.bundle && (

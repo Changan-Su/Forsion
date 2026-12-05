@@ -108,13 +108,21 @@ const Badge: React.FC<{ tone?: Tone; state?: string; children: React.ReactNode }
   <span className={`plugin-addon-badge${tone ? ` plugin-addon-badge--${tone}` : ''}`} data-addon-state={state}>{children}</span>
 )
 
-/** 详情页「拓展」一节。不是给拓展自己的详情页用的(那边见 `PluginAddonOf`)。 */
-export const PluginAddonsSection: React.FC<{
+type SectionProps = {
   base: AmadeusPlugin
-  /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻)。 */
+  /** 拓展的开关:和插件卡同一颗(停用先问理由、按意图翻、亲手打开时解开熔断)。 */
   renderSwitch: (addon: AmadeusPlugin) => React.ReactNode
   blockedLabel: (p: AmadeusPlugin) => string
-}> = ({ base, renderSwitch, blockedLabel }) => {
+}
+
+/** 开关是启动快照(flag.ts),本次运行内不变:关着时外层直接不挂里层,里层的订阅一个不挂,钩子顺序也不会变。 */
+const whenOn = <P extends object>(Inner: React.FC<P>): React.FC<P> => {
+  const Outer: React.FC<P> = (props) => (addonsEnabled() ? <Inner {...props} /> : null)
+  return Outer
+}
+
+/** 详情页「拓展」一节。不是给拓展自己的详情页用的(那边见 `PluginAddonOf`)。 */
+export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, blockedLabel }) => {
   const { t, locale } = useI18n()
   useAddonRevisions()
   usePluginStore((s) => s.plugins)
@@ -123,7 +131,7 @@ export const PluginAddonsSection: React.FC<{
   usePluginStore((s) => s.lastSetupError)
   usePluginStore((s) => s.commands)
   const [drag, setDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null)
-  if (!addonsEnabled() || base.extends?.length) return null
+  if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const addons = addonsOf(base.id, plugins)
   const baseName = pluginDisplayName(base, locale)
@@ -147,19 +155,23 @@ export const PluginAddonsSection: React.FC<{
   }
   // 行就是 SettingsRow 那个元素(它带 data-setting-anchor="plugin-addon:<id>"),拖到行里任何地方都算
   const rowOf = (el: EventTarget | null): HTMLElement | null => (el instanceof Element ? el.closest<HTMLElement>('[data-setting-anchor^="plugin-addon:"]') : null)
-  const onDragOver = (e: DragEvent<HTMLDivElement>): void => {
-    if (!drag) return
+  /** 指针此刻在哪一行的上半 / 下半(拖到自己身上、行外 = null)。悬停和松手都按事件当场算,不信上一次悬停记下的。 */
+  const targetOf = (e: DragEvent<HTMLDivElement>): { over: string; after: boolean } | null => {
     const row = rowOf(e.target)
     const over = row?.dataset.settingAnchor?.slice('plugin-addon:'.length)
-    if (!row || !over || over === drag.id) return
-    e.preventDefault()
+    if (!drag || !row || !over || over === drag.id || !addons.some((a) => a.id === over)) return null
     const r = row.getBoundingClientRect()
-    const after = e.clientY > r.top + r.height / 2
-    if (drag.over !== over || drag.after !== after) setDrag({ ...drag, over, after })
+    return { over, after: e.clientY > r.top + r.height / 2 }
+  }
+  const onDragOver = (e: DragEvent<HTMLDivElement>): void => {
+    const target = targetOf(e)
+    if (!drag || !target) return
+    e.preventDefault()
+    if (drag.over !== target.over || drag.after !== target.after) setDrag({ ...drag, ...target })
   }
   const onDrop = (e: DragEvent<HTMLDivElement>): void => {
-    e.preventDefault()
-    if (drag?.over) move(drag.id, drag.over, !!drag.after)
+    const target = targetOf(e)
+    if (target && drag) { e.preventDefault(); move(drag.id, target.over, target.after) }
     setDrag(null)
   }
 
@@ -215,16 +227,16 @@ export const PluginAddonsSection: React.FC<{
       </div>
     </>
   )
-}
+})
 
 /** 详情页顶部的提示:熔断停住的拓展(看报错 / 重新启用),体检没对上的拓展(说一句,原插件照常)。 */
-export const PluginAddonsNotice: React.FC<{ base: AmadeusPlugin }> = ({ base }) => {
+export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => {
   const { t, locale } = useI18n()
   useAddonRevisions()
   usePluginStore((s) => s.plugins)
   usePluginStore((s) => s.activeIds)
   const [open, setOpen] = useState<string | null>(null)
-  if (!addonsEnabled() || base.extends?.length) return null
+  if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const activeIds = usePluginStore.getState().activeIds
   const addons = addonsOf(base.id, plugins)
@@ -271,22 +283,22 @@ export const PluginAddonsNotice: React.FC<{ base: AmadeusPlugin }> = ({ base }) 
       )}
     </div>
   )
-}
+})
 
 /** 拓展自己的详情页:说一句它叠在谁上面(排序、只跑原版在原插件那页)。 */
-export const PluginAddonOf: React.FC<{ addon: AmadeusPlugin }> = ({ addon }) => {
+export const PluginAddonOf = whenOn<{ addon: AmadeusPlugin }>(({ addon }) => {
   const { t, locale } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
-  if (!addonsEnabled() || !addon.extends?.length) return null
+  if (!addon.extends?.length) return null
   const base = baseOfAddon(addon, plugins)
   return <div className="hint" data-plugin-addon-of={base?.id ?? addon.extends[0].id}>{t('settings.amadeusPlugins.addons.ofBase', { base: base ? pluginDisplayName(base, locale) : addon.extends[0].id })}</div>
-}
+})
 
 /** 原插件卡上那一行「N 个拓展」(同「旧副本」注记那种灰字)。 */
-export const PluginAddonsCount: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
+export const PluginAddonsCount = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   const { t } = useI18n()
   const plugins = usePluginStore((s) => s.plugins)
-  if (!addonsEnabled() || p.extends?.length) return null
+  if (p.extends?.length) return null
   const n = addonsOf(p.id, plugins).length
   if (!n) return null
   return (
@@ -295,17 +307,17 @@ export const PluginAddonsCount: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
       <span>{n === 1 ? t('settings.amadeusPlugins.addons.countOne') : t('settings.amadeusPlugins.addons.count', { n })}</span>
     </div>
   )
-}
+})
 
 /** 拓展自己的卡上:宿主停住它时一枚小标签(不在等前置、也不是加载失败)。 */
-export const PluginAddonHeldBadge: React.FC<{ p: AmadeusPlugin }> = ({ p }) => {
+export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   const { t } = useI18n()
   useAddonRevisions()
   const plugins = usePluginStore((s) => s.plugins)
   const disabledIds = usePluginStore((s) => s.disabledIds)
-  if (!addonsEnabled() || !p.extends?.length || p.blocked || !pluginWanted(p, disabledIds)) return null
+  if (!p.extends?.length || p.blocked || !pluginWanted(p, disabledIds)) return null
   const held = addonHoldReason(p, plugins)
   if (held === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (held === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
   return null
-}
+})

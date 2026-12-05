@@ -1517,7 +1517,8 @@ function afterReconcile(): void {
   if (windowKind() !== 'main' || !automationHost()) return
   const s = usePluginStore.getState()
   for (const p of s.plugins) {
-    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || !unmetPluginDeps(p, s).length) continue
+    // 想开却没在跑:前置没齐,或是被宿主停住的拓展(熔断 / 只跑原版;开关关着 addonHeld 恒 false)—— 它种在引擎里的规则一并停
+    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || (!unmetPluginDeps(p, s).length && !addonHeld(p, s.plugins))) continue
     pendingRulesOff.add(p.id)
     void disablePluginRules(p.id).catch((e) => console.warn(`[amadeus] plugin "${p.id}" 停用自动化规则失败`, e))
   }
@@ -3881,11 +3882,11 @@ export const usePluginStore = create<PluginState>((set, get) => {
     settled: pluginSetupSettled,
     isMain: () => windowKind() === 'main',
     toast: (n) => { notifyApp({ ...n, level: 'error' }) },
-    inbox: (pluginId, title, body) => {
-      void postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
-        .then(() => import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() }))
-        .catch(() => { /* 后端不在(纯网页)就安静放弃:设置页的标签照样在 */ })
-    },
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
+      .then(() => {
+        void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
+        return true
+      }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
   })
 
   return {

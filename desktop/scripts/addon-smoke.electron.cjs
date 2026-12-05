@@ -18,7 +18,7 @@
  *   设置 › 高级 › 测试性功能里「插件拓展」那一行在、开着,拨掉后开关灭、说明末尾换成「已更改，重启 Forsion 后生效。」、配置落盘;
  *   重启(同一份配置,界面切英文):拓展被挡下(拨掉的生效了),那一行英文在,拨开提示 "Restart Forsion to apply."。
  *
- * 第 5 步(设置页,S*;2026-12-05):关着那半 O9 = 闪卡详情页里没有「拓展」一节、卡上没有「N 个拓展」(--nc=switch-on 时必须红)。
+ * 第 5 步(设置页,S*;2026-12-05):关着那半 SO = 闪卡详情页里没有「拓展」一节、卡上没有「N 个拓展」(--nc=switch-on 时必须红)。
  *   开着那半(在 N8 之后):闪卡卡上「2 个拓展」;详情页「拓展」一节两行、它碰了什么;一行里关掉 / 打开;「只跑原版」停两个、
  *   开关不动、关掉回来;Alt+↑ 和拖动排序、落盘;别的窗口熔断写下的停住记录 → 设置里「已暂停 · 连续出错」、看报错、重新启用;
  *   探针(没有拓展)的空状态;拓展自己的页说它叠在谁上面;亮 / 暗 / 青绿三张截图。真的连错三次(S7)要第 2 步的
@@ -265,7 +265,7 @@ function judgeOff(s) {
   const card = s.cards.find((c) => c.id === ADDON)
   check('O7 设置 › 插件:拓展那张卡挡下、写着与当前应用不兼容;闪卡那张开着', card && card.blocked && /不兼容|incompatible/.test(card.text) && s.cards.find((c) => c.id === 'flashcards')?.switch === 'true',
     card && card.text)
-  check('O9 关着(负对照):闪卡详情页里没有「拓展」一节和提示,插件卡上没有「N 个拓展」', s.detailShown && s.addonsSection === 0 && s.countLines === 0,
+  check('SO 关着(负对照):闪卡详情页里没有「拓展」一节和提示,插件卡上没有「N 个拓展」', s.detailShown && s.addonsSection === 0 && s.countLines === 0,
     JSON.stringify({ detail: s.detailShown, section: s.addonsSection, countLines: s.countLines }))
   const pluginErrors = s.errors.filter((e) => /plugin|插件|addon|flashcard|smoke|extends/i.test(e))
   check('O8 主窗口没有跟插件有关的报错', pluginErrors.length === 0, pluginErrors.join(' / ') || `(其余报错 ${s.errors.length} 条)`)
@@ -389,7 +389,8 @@ async function onHalf(root) {
 }
 
 // ───────────────────────────── 第 5 步:设置页 ─────────────────────────────
-const KEY = 'forsion.pluginAddons.v1'
+const KEY = 'forsion.pluginAddons.v1' // 只跑原版、排序
+const HOLD_PREFIX = 'forsion.pluginAddons.hold.' // 熔断停住:一个拓展一条
 async function settingsSection(app, win, fl) {
   const up = async (id) => (await smoke(win)).up[id] || 0
   const down = async (id) => (await smoke(win)).down[id] || 0
@@ -471,11 +472,9 @@ async function settingsSection(app, win, fl) {
   // 熔断停住的样子:主窗写下停住记录(熔断写的就是这一份)并按 storage 事件对齐 → 主窗里它停了;设置里标签、提示、看报错、重新启用
   const dh = await down(ADDON), uh = await up(ADDON), d2 = await down(ADDON2)
   await win.evaluate(([k, id]) => {
-    const st = JSON.parse(localStorage.getItem(k) || '{"originalOnly":[],"holds":{},"order":{},"notified":{}}')
-    st.holds[id] = { reason: 'faulted', version: '0.0.1', at: Date.now(), errors: ['smoke boom (1)', 'smoke boom (2)', 'smoke boom (3)'] }
-    localStorage.setItem(k, JSON.stringify(st))
+    localStorage.setItem(k, JSON.stringify({ reason: 'faulted', version: '0.0.1', at: Date.now(), errors: ['smoke boom (1)', 'smoke boom (2)', 'smoke boom (3)'] }))
     window.dispatchEvent(new StorageEvent('storage', { key: k })) // 写的那个窗口自己收不到 storage 事件:替主窗补一次(熔断时它自己当场对齐)
-  }, [KEY, ADDON])
+  }, [`${HOLD_PREFIX}${ADDON}`, ADDON])
   const heldDown = await waitFor(async () => (await down(ADDON)) === dh + 1)
   const badgeOk = await waitFor(async () => (await row(ADDON).locator('[data-addon-state="faulted"]').count()) === 1, 6000)
   const badgeText = badgeOk ? (await row(ADDON).locator('[data-addon-state="faulted"]').innerText()).trim() : ''

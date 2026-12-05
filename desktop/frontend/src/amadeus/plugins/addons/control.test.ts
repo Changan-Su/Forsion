@@ -10,7 +10,9 @@
  *  ⑤ 体检(检查第 6 条除样例那半句):四种核对结果各管什么;必需的没对上 → 其余挂接跟着停,可有可无的只停那一条;
  *     对上了自动复原;别的步设的状态不碰;原插件换版把命令改名 → 只有挂在它上面的拓展停,退回旧版恢复,只改标题的放行;
  *     主窗发一封收件箱信,同一结果不重发,非主窗不发;
- *  ⑥ 读不出来的记录:不停住谁,写之前先另存原文。
+ *  ⑥ 读不出来的记录:不停住谁,写之前先另存原文;
+ *  ⑦ Codex 评审(12-05)补的几条:用户在插件卡上打开即解开(在 ②)、开发副本不吃安装版的停住记录、
+ *     错账按版本数、收件箱信发失败不记「发过」。
  * 负对照(实跑过,见 PR):control.ts 的熔断不判 `p.dev` → ② 开发副本那条红;checkup 不认 'not-yet' 为「不知道」(当成没了)→ ⑤ 第一条红;
  *  desiredIds 那行去掉 addonHeld → ②③ 全红。
  */
@@ -92,11 +94,13 @@ describe('① 开关关着', () => {
   beforeEach(() => setAddonsEnabledForTest(false))
 
   it('addonHeld 恒 false;不挂订阅、不写任何 key;只跑原版的记录在也不生效', async () => {
-    localStorage.setItem(control.ADDON_CONTROL_KEY, JSON.stringify({ originalOnly: ['flashcards'], holds: {}, order: {}, notified: {} }))
+    localStorage.setItem(control.ADDON_CONTROL_KEY, JSON.stringify({ originalOnly: ['flashcards'], order: {} }))
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: 1, errors: [] }))
     const before = { ...localStorage }
     env.sources = [BASE(), ADDON('anki', { blocked: 'api' })]
     await st().loadExternal()
     expect(host.addonHeld({ id: 'anki', name: 'a', version: '0.1.0', setup() {}, extends: [{ id: 'flashcards' }] }, st().plugins)).toBe(false)
+    control.addonUserEnabled(st().plugins.find((p) => p.id === 'anki')!) // 插件卡上打开:关着时不读不写
     expect(control.addonControlStartedForTest()).toBe(false)
     expect({ ...localStorage }).toEqual(before)
   })
@@ -119,6 +123,7 @@ describe('② 熔断(检查第 5 条)', () => {
   it('60 秒内 3 次异步里的错 → 只停责任拓展,开关不动;别的拓展、原插件照常;通知一次', async () => {
     await load()
     for (let i = 0; i < 3; i++) { vi.setSystemTime(Date.now() + 15_000); await asyncFault('anki') }
+    await tick() // 熔断后的对齐推到这一轮之后(免得在起停当中重入)
     expect(st().activeIds).toEqual(['flashcards', 'speak'])
     expect(st().disabledIds).toEqual([]) // 开关表示用户想不想开:没拨
     expect(control.addonHoldReason(st().plugins.find((p) => p.id === 'anki')!, st().plugins)).toBe('faulted')
@@ -127,7 +132,8 @@ describe('② 熔断(检查第 5 条)', () => {
     expect(addonHooks.byAddon('speak')).toHaveLength(1)
     expect(env.toasts).toHaveLength(1)
     // 停住记进各窗口共用的记录(设置浮窗据此画「已暂停 · 连续出错」)
-    expect(JSON.parse(localStorage.getItem(control.ADDON_CONTROL_KEY)!).holds.anki).toMatchObject({ reason: 'faulted', version: '0.1.0' })
+    expect(JSON.parse(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)!)).toMatchObject({ reason: 'faulted', version: '0.1.0' })
+    expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBeNull() // 熔断不碰「只跑原版 / 排序」那份
   })
 
   it('同步抛错(界面回调那一路)也算;第 3 次在 60 秒外不熔断', async () => {
@@ -140,6 +146,7 @@ describe('② 熔断(检查第 5 条)', () => {
     expect(st().activeIds).toContain('anki')
     vi.setSystemTime(Date.now() + 1_000)
     await asyncFault('anki') // 60 秒内第 3 次(第 2、3、4 次)
+    await tick()
     expect(st().activeIds).not.toContain('anki')
   })
 
@@ -155,19 +162,31 @@ describe('② 熔断(检查第 5 条)', () => {
   it('开发副本不熔断(照 ctx.internals 的口径),只在控制台说一句', async () => {
     await load({ dev: true })
     for (let i = 0; i < 4; i++) await asyncFault('anki')
+    await tick()
     expect(st().activeIds).toContain('anki')
     expect(control.addonHoldReason(st().plugins.find((p) => p.id === 'anki')!, st().plugins)).toBeNull()
     expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/development copies are not paused/))
   })
 
-  it('重新启用 → 解开、清错账、跑起来;用户亲手关了再开也解开;拓展换了版本自动解开', async () => {
+  it('重新启用 → 解开、清错账、跑起来;用户在插件卡上亲手打开也解开;拓展换了版本自动解开', async () => {
     await load()
     for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
     control.reenableAddon('anki')
     expect(st().activeIds).toContain('anki')
     expect(addonFaults('anki')).toEqual([])
+    // 插件卡 / 详情页的开关走 flipPlugin:关了再开 → 先 addonUserEnabled 再 enable
+    for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).not.toContain('anki')
+    st().disable('anki')
+    const anki = st().plugins.find((p) => p.id === 'anki')!
+    control.addonUserEnabled(anki); st().enable('anki')
+    expect(st().activeIds).toContain('anki')
+    expect(control.addonHold(anki)).toBeUndefined()
     // 换版本:旧版的停住记录不作用于新版
     for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
     expect(st().activeIds).not.toContain('anki')
     env.sources = [env.sources[0], ADDON('anki', { version: '0.2.0' }), env.sources[2]]
     await st().reloadOne('anki')
@@ -176,13 +195,11 @@ describe('② 熔断(检查第 5 条)', () => {
 
   it('别的窗口点了重新启用(storage 事件)→ 本窗清掉错账、对齐', async () => {
     await load()
-    await asyncFault('anki'); await asyncFault('anki')
-    for (let i = 0; i < 1; i++) await asyncFault('anki')
+    await asyncFault('anki'); await asyncFault('anki'); await asyncFault('anki')
+    await tick()
     expect(st().activeIds).not.toContain('anki')
-    const s = JSON.parse(localStorage.getItem(control.ADDON_CONTROL_KEY)!)
-    delete s.holds.anki
-    localStorage.setItem(control.ADDON_CONTROL_KEY, JSON.stringify(s))
-    window.dispatchEvent(new StorageEvent('storage', { key: control.ADDON_CONTROL_KEY }))
+    localStorage.removeItem(`${control.ADDON_HOLD_PREFIX}anki`)
+    window.dispatchEvent(new StorageEvent('storage', { key: `${control.ADDON_HOLD_PREFIX}anki` }))
     expect(st().activeIds).toContain('anki')
     expect(addonFaults('anki')).toEqual([])
     await asyncFault('anki'); await asyncFault('anki') // 清了账:两次不够
@@ -322,7 +339,74 @@ describe('⑥ 记录读不出来', () => {
     await st().loadExternal()
     expect(st().activeIds).toEqual(['flashcards', 'anki'])
     control.setOriginalOnly('flashcards', true)
-    expect(localStorage.getItem(`${control.ADDON_CONTROL_KEY}.unreadable`)).toBe('{not json')
+    const aside = Object.keys(localStorage).filter((k) => k.startsWith(`${control.ADDON_CONTROL_KEY}.unreadable.`))
+    expect(aside).toHaveLength(1)
+    expect(localStorage.getItem(aside[0])).toBe('{not json')
     expect(st().activeIds).toEqual(['flashcards'])
+  })
+
+  it('读不出来的停住记录 = 没停住;另存不成就不写(不拿空的覆盖原文)', async () => {
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, '{broken')
+    localStorage.setItem(control.ADDON_CONTROL_KEY, '{broken')
+    env.sources = [BASE(), ADDON('anki')]
+    await st().loadExternal()
+    expect(st().activeIds).toEqual(['flashcards', 'anki'])
+    const setItem = localStorage.setItem.bind(localStorage)
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k.includes('.unreadable.')) throw new Error('quota')
+      return setItem(k, v)
+    })
+    try {
+      control.setOriginalOnly('flashcards', true)
+    } finally {
+      spy.mockRestore()
+    }
+    expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBe('{broken')
+  })
+})
+
+describe('⑦ 评审补的几条', () => {
+  beforeEach(() => {
+    setAddonsEnabledForTest(true)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-12-05T10:00:00Z'))
+  })
+
+  it('开发副本不吃同 id 同版本安装版留下的停住记录', async () => {
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, JSON.stringify({ reason: 'faulted', version: '0.1.0', at: 1, errors: ['x'] }))
+    env.sources = [BASE(), ADDON('anki', { dev: true })]
+    await st().loadExternal()
+    expect(st().activeIds).toEqual(['flashcards', 'anki'])
+  })
+
+  it('错账按版本数:旧版记的两次不算到新版头上', async () => {
+    env.sources = [BASE(), ADDON('anki')]
+    await st().loadExternal()
+    await asyncFault('anki'); await asyncFault('anki')
+    env.sources = [env.sources[0], ADDON('anki', { version: '0.2.0' })]
+    await st().reloadOne('anki')
+    await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).toContain('anki')
+  })
+
+  it('收件箱信发失败:不记「发过」(下次运行还会发),这次运行不反复敲', async () => {
+    const { postInboxMessage } = await import('../../../services/backendService')
+    const post = vi.mocked(postInboxMessage)
+    post.mockClear()
+    post.mockRejectedValueOnce(new Error('offline'))
+    control.resetAddonControlForTest({ check: () => 'absent' })
+    env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [BASE(), ADDON('backup')]
+    await st().loadExternal()
+    control.runAddonCheckup(); await tick()
+    control.runAddonCheckup(); await tick()
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem('forsion.pluginAddons.notified')).toBeNull()
+    // 「下次运行」:这次运行的尝试记号清掉,再核一遍 → 发出去、记下
+    control.resetAddonControlForTest({ check: () => 'absent' })
+    control.runAddonCheckup(); await tick()
+    expect(env.inbox).toHaveLength(1)
+    expect(JSON.parse(localStorage.getItem('forsion.pluginAddons.notified')!).flashcards).toMatchObject({ version: '1.4.2' })
   })
 })

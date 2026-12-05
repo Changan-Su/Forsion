@@ -1,9 +1,10 @@
 /**
  * 拓展的宿主控制(插件拓展第 1 期第 5 步,2026-12-05):设置 › 插件 › 详情页「拓展」一节背后的四件事。
  *
- *  · 熔断:一个拓展 60 秒内明确算到它头上的错(attribution.ts 记的账)满 3 次 → 宿主**停住**这个拓展(不拨用户的开关,
- *    设置里写「已暂停 · 连续出错」),发一条通知;「重新启用」解开。停住按拓展版本记:拓展换了版本自动解开。
- *    开发副本照 `ctx.internals` 的口径**不熔断**(作者正对着它调,调到一半被宿主停掉反而碍事),只在控制台说一句。
+ *  · 熔断:一个拓展(这一版)60 秒内明确算到它头上的错(attribution.ts 记的账)满 3 次 → 宿主**停住**这个拓展(不拨用户的开关,
+ *    设置里写「已暂停 · 连续出错」),发一条通知;「重新启用」或用户亲手把它打开(flipPlugin)解开。停住按拓展版本记:
+ *    拓展换了版本自动解开,错账也按版本数。开发副本照 `ctx.internals` 的口径**不熔断**(作者正对着它调,调到一半被宿主停掉
+ *    反而碍事),只在控制台说一句;同 id 同版本的安装版留下的停住记录也不作用于开发副本。
  *    原插件自己的错不经 attribution,不会算到拓展头上;拓展自己起的定时器里的错归属说不清,也不计数(4.4)。
  *  · 「只跑原版」:按原插件记。打开 = 宿主停住它上面的全部拓展;关掉 = 各自回到原来的开关状态(开关一个没动过)。
  *  · 排序:按原插件记拓展的先后。挂接表的 byBase 按它排(派发、听事、详情页都读 byBase),改了顺序不用重起谁。
@@ -11,22 +12,27 @@
  *    只认确定的结果:'present' / 'absent';'not-yet'、'unknown' 一律不动(读不到 ≠ 没有)。没对上的那条记 'mismatch';
  *    它是必需的那条(没标 optional)→ 这个拓展的其余挂接记 'paused'(只停它对原插件的挂接,不拆它)。只改自己设过的状态,
  *    别的步设的('waiting' / 'not-shown' / 'faulted' …)不碰。结果**不落盘**:对上了自动复原,退回旧版自然恢复。
- *    主窗发一封收件箱信(同一原插件版本、同一结果只发一次)。
+ *    主窗发一封收件箱信(同一原插件版本、同一结果只发一次;发成功了才记下)。
  *
- * 停住 / 只跑原版 / 排序 / 发过信的记号存在 localStorage(各窗口共用,storage 事件跟上),设置浮窗看得到主窗里熔断的结果。
+ * 存在 localStorage(各窗口共用,storage 事件跟上),设置浮窗看得到主窗里熔断的结果。分三处存,谁写谁的,互不覆盖
+ * (Codex 评审 12-05:合成一份时,设置里拖一下排序和主窗熔断同时写,后写的会把停住记录盖掉):
+ *    `forsion.pluginAddons.v1`              只跑原版、排序(用户在设置里改)
+ *    `forsion.pluginAddons.hold.<拓展 id>`  熔断停住(一个拓展一条:写 / 删都不用先读整份)
+ *    `forsion.pluginAddons.notified`        体检发过信的记号(只主窗写)
  * 体检结果每个窗口自己算(各窗口有各自的插件实例和挂接表)。
  *
- * 读失败:那份记录读不出来时当「不知道」—— 不停住任何拓展(停住是宿主替用户做的临时决定,不是用户的数据),
- * 也不拿空的去覆盖:下次要写之前先把读不出来的原文另存到 `<key>.unreadable`。
+ * 读失败:某一份读不出来时当「不知道」—— 不停住任何拓展(停住是宿主替用户做的临时决定,不是用户的数据),也不拿空的覆盖:
+ * 要写之前先把读不出来的原文原样另存到 `<key>.unreadable.<时间>`,另存不成就不写。
  *
  * ⚠️ 开关关着:这里一个 key 不写、一个监听不挂。pluginStore 只在创建时 `attachAddonStoreHost` 存一个引用,
- * 真正订阅要等开关开着时第一次走到 host.ts 的入口(`startAddonControl`)。
+ * 真正订阅要等开关开着时第一次走到 host.ts 的入口(`startAddonControl`);设置页的组件开关关着时不挂载订阅的那一层。
  */
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { currentLocale, translate } from '../../../i18n'
 import { pluginDisplayName } from '../display'
 import type { AmadeusPlugin } from '../types'
 import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './attribution'
+import { addonsEnabled } from './flag'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
@@ -34,7 +40,12 @@ import './messages'
 
 export const ADDON_FAULT_WINDOW_MS = 60_000
 export const ADDON_FAULT_LIMIT = 3
-export const ADDON_CONTROL_KEY = 'forsion.pluginAddons.v1'
+const PREFIX = 'forsion.pluginAddons.'
+/** 只跑原版、排序。 */
+export const ADDON_CONTROL_KEY = `${PREFIX}v1`
+/** 一个拓展一条的熔断停住记录。 */
+export const ADDON_HOLD_PREFIX = `${PREFIX}hold.`
+const NOTIFIED_KEY = `${PREFIX}notified`
 
 /** 熔断停住的记录。 */
 export interface AddonHold {
@@ -53,9 +64,10 @@ export interface AddonControlState {
   holds: Record<string, AddonHold>
   /** 原插件(运行身份)→ 拓展的先后(运行身份)。 */
   order: Record<string, string[]>
-  /** 体检发过信的记号:原插件(运行身份)→ 「版本|结果」。 */
-  notified: Record<string, string>
 }
+
+/** 体检发过信的记号:原插件(运行身份)→ 这一版发过的那几种结果。 */
+type Notified = Record<string, { version: string; sent: string[] }>
 
 /** pluginStore 交来的那一面:读快照、对齐、发通知。这里不 import store(store 经 host.ts import 这里,别成环)。 */
 export interface AddonStoreHost {
@@ -74,49 +86,67 @@ export interface AddonStoreHost {
   /** 主窗(收件箱信只主窗发)。 */
   isMain(): boolean
   toast(input: { title: string; text: string; event: string; dedupeKey: string }): void
-  inbox(senderPluginId: string, title: string, body: string): void
+  /** 发一封收件箱信;发成功了才 resolve true。 */
+  inbox(senderPluginId: string, title: string, body: string): Promise<boolean>
 }
 
 const isStr = (x: unknown): x is string => typeof x === 'string'
 const strList = (x: unknown): string[] => (Array.isArray(x) ? x.filter(isStr) : [])
 const record = (x: unknown): Record<string, unknown> => (x && typeof x === 'object' && !Array.isArray(x) ? x as Record<string, unknown> : {})
-const emptyState = (): AddonControlState => ({ originalOnly: [], holds: {}, order: {}, notified: {} })
+const parseJson = (raw: string): unknown => { try { return JSON.parse(raw) } catch { return undefined } }
 
-/** 解析存着的那份;null = 读不出来(不是「没有」)。没存过 = 空。 */
-function parseState(raw: string | null): AddonControlState | null {
-  if (raw == null) return emptyState()
-  let v: unknown
-  try { v = JSON.parse(raw) } catch { return null }
+type Prefs = Pick<AddonControlState, 'originalOnly' | 'order'>
+const emptyPrefs = (): Prefs => ({ originalOnly: [], order: {} })
+/** null = 读不出来(不是「没有」)。 */
+function parsePrefs(raw: string): Prefs | null {
+  const v = parseJson(raw)
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null
   const o = v as Record<string, unknown>
-  const holds: Record<string, AddonHold> = {}
-  for (const [id, h] of Object.entries(record(o.holds))) {
-    const r = record(h)
-    if (r.reason === 'faulted' && isStr(r.version)) holds[id] = { reason: 'faulted', version: r.version, at: typeof r.at === 'number' ? r.at : 0, errors: strList(r.errors).slice(-ADDON_FAULT_LIMIT) }
-  }
   const order: Record<string, string[]> = {}
   for (const [id, list] of Object.entries(record(o.order))) order[id] = strList(list)
-  const notified: Record<string, string> = {}
-  for (const [id, key] of Object.entries(record(o.notified))) if (isStr(key)) notified[id] = key
-  return { originalOnly: strList(o.originalOnly), holds, order, notified }
+  return { originalOnly: strList(o.originalOnly), order }
+}
+function parseHold(raw: string): AddonHold | null {
+  const r = record(parseJson(raw))
+  return r.reason === 'faulted' && isStr(r.version)
+    ? { reason: 'faulted', version: r.version, at: typeof r.at === 'number' ? r.at : 0, errors: strList(r.errors).slice(-ADDON_FAULT_LIMIT) }
+    : null
+}
+function parseNotified(raw: string): Notified | null {
+  const v = parseJson(raw)
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null
+  const out: Notified = {}
+  for (const [id, x] of Object.entries(v as Record<string, unknown>)) {
+    const r = record(x)
+    if (isStr(r.version)) out[id] = { version: r.version, sent: strList(r.sent) }
+  }
+  return out
 }
 
 let cache: AddonControlState | null = null
 let rev = 0
 const viewListeners = new Set<() => void>()
 
-function readStored(): { raw: string | null; state: AddonControlState | null } | null {
+/** 从存储读一遍(读不出来的那份当没有:不停住任何拓展)。存储本身用不了 = 全空。 */
+function readAll(): AddonControlState {
+  const out: AddonControlState = { ...emptyPrefs(), holds: {} }
   try {
     const raw = localStorage.getItem(ADDON_CONTROL_KEY)
-    return { raw, state: parseState(raw) }
-  } catch {
-    return null // 存储本身用不了
-  }
+    const prefs = raw == null ? null : parsePrefs(raw)
+    if (prefs) Object.assign(out, prefs)
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (!key?.startsWith(ADDON_HOLD_PREFIX)) continue
+      const hold = parseHold(localStorage.getItem(key) ?? '')
+      if (hold) out.holds[key.slice(ADDON_HOLD_PREFIX.length)] = hold
+    }
+  } catch { /* 存储用不了:什么都不停住 */ }
+  return out
 }
 
-/** 此刻的记录(读不出来时是空的那份,见文件头「读失败」)。 */
+/** 此刻的记录。 */
 export function addonControlState(): AddonControlState {
-  if (!cache) cache = readStored()?.state ?? emptyState()
+  if (!cache) cache = readAll()
   return cache
 }
 
@@ -131,6 +161,7 @@ export function subscribeAddonControl(listener: () => void): () => void {
 }
 
 function changed(): void {
+  cache = null
   rev++
   addonHooks.orderChanged()
   for (const l of [...viewListeners]) {
@@ -138,24 +169,37 @@ function changed(): void {
   }
 }
 
-/** 读新的、改、写回(别的窗口刚写过的照样保留)。读不出来的原文先另存一份再写,不拿空的盖掉。 */
-function update(mutate: (s: AddonControlState) => void): void {
-  const stored = readStored()
-  if (!stored) return
-  const next = stored.state ?? emptyState()
-  if (!stored.state && stored.raw != null) {
+/** 读新的、改、写回一份 JSON。读不出来的原文先原样另存到 `<key>.unreadable.<时间>`,另存不成就不写(返回 false)。 */
+function updateJson<T>(key: string, parse: (raw: string) => T | null, empty: () => T, mutate: (v: T) => void): boolean {
+  let raw: string | null
+  try { raw = localStorage.getItem(key) } catch { return false }
+  const cur = raw == null ? empty() : parse(raw)
+  if (cur == null) {
     try {
-      if (localStorage.getItem(`${ADDON_CONTROL_KEY}.unreadable`) == null) localStorage.setItem(`${ADDON_CONTROL_KEY}.unreadable`, stored.raw)
-    } catch { /* 备份不了也照写:读不出来的那份本来就没在起作用 */ }
+      localStorage.setItem(`${key}.unreadable.${Date.now()}`, raw!)
+    } catch (e) {
+      console.warn(`[amadeus] ${key} is unreadable and could not be backed up; left as it is`, e)
+      return false
+    }
   }
+  const next = cur ?? empty()
   mutate(next)
   try {
-    localStorage.setItem(ADDON_CONTROL_KEY, JSON.stringify(next))
+    localStorage.setItem(key, JSON.stringify(next))
+    return true
   } catch (e) {
-    console.warn('[amadeus] add-on control state not saved', e)
+    console.warn(`[amadeus] ${key} not saved`, e)
+    return false
   }
-  cache = next
-  changed()
+}
+
+function setHold(addonId: string, hold: AddonHold | null): void {
+  try {
+    if (hold) localStorage.setItem(`${ADDON_HOLD_PREFIX}${addonId}`, JSON.stringify(hold))
+    else localStorage.removeItem(`${ADDON_HOLD_PREFIX}${addonId}`)
+  } catch (e) {
+    console.warn('[amadeus] add-on hold not saved', e)
+  }
 }
 
 // ── 谁是谁的拓展 ───────────────────────────────────────────────────────────────
@@ -185,20 +229,19 @@ export function addonsOf(baseId: string, plugins: readonly AmadeusPlugin[]): Ama
   return sortByAddonOrder(list, addonControlState().order[baseId], (p) => p.id)
 }
 
+/** 熔断那条记录(只认这一版的;开发副本不熔断,同 id 同版本的安装版留下的记录也不算)。 */
+export function addonHold(p: AmadeusPlugin): AddonHold | undefined {
+  if (p.dev) return undefined
+  const hold = addonControlState().holds[p.id]
+  return hold && hold.version === p.version ? hold : undefined
+}
+
 /** 宿主此刻为什么停住这个拓展:'original-only'(原插件开着只跑原版)/ 'faulted'(熔断)/ null(没停住)。 */
 export function addonHoldReason(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): 'original-only' | 'faulted' | null {
   if (!p.extends?.length) return null
-  const st = addonControlState()
   const base = baseOfAddon(p, plugins)
-  if (base && st.originalOnly.includes(base.id)) return 'original-only'
-  const hold = st.holds[p.id]
-  return hold && hold.version === p.version ? 'faulted' : null
-}
-
-/** 熔断那条记录(只认这一版的)。 */
-export function addonHold(p: AmadeusPlugin): AddonHold | undefined {
-  const hold = addonControlState().holds[p.id]
-  return hold && hold.version === p.version ? hold : undefined
+  if (base && addonControlState().originalOnly.includes(base.id)) return 'original-only'
+  return addonHold(p) ? 'faulted' : null
 }
 
 export function originalOnly(baseId: string): boolean {
@@ -209,32 +252,53 @@ export function originalOnly(baseId: string): boolean {
 
 /** 「只跑原版」:开 = 停住 `baseId` 上的全部拓展;关 = 各自回到原来的开关状态。 */
 export function setOriginalOnly(baseId: string, on: boolean): void {
-  update((s) => {
+  updateJson(ADDON_CONTROL_KEY, parsePrefs, emptyPrefs, (s) => {
     s.originalOnly = s.originalOnly.filter((x) => x !== baseId)
     if (on) s.originalOnly.push(baseId)
   })
+  changed()
   host?.reconcile()
 }
 
 /** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。 */
 export function reenableAddon(addonId: string): void {
-  if (addonControlState().holds[addonId]) update((s) => { delete s.holds[addonId] })
+  if (addonControlState().holds[addonId]) {
+    setHold(addonId, null)
+    changed()
+  }
   forgetFaults(addonId)
   host?.reconcile()
 }
 
+/** 用户亲手打开一个插件(插件卡、详情页、「拓展」一节的开关都走 flipPlugin):是被熔断停住的拓展就一并解开。
+ *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
+export function addonUserEnabled(p: AmadeusPlugin): void {
+  if (!addonsEnabled() || !p.extends?.length) return
+  if (addonControlState().holds[p.id]) reenableAddon(p.id)
+}
+
 /** 拖动排序之后:`ids` 是 `baseId` 上拓展的新先后。 */
 export function setAddonOrder(baseId: string, ids: readonly string[]): void {
-  update((s) => { s.order[baseId] = [...ids] })
+  updateJson(ADDON_CONTROL_KEY, parsePrefs, emptyPrefs, (s) => { s.order[baseId] = [...ids] })
+  changed()
 }
 
 // ── 熔断 ──────────────────────────────────────────────────────────────────────
 
-const strikes = new Map<string, number[]>()
+/** 错账按拓展的这一版数:换了版本(或换成开发副本)从头数。 */
+const strikes = new Map<string, { version: string; times: number[] }>()
+let reconcileQueued = false
 
 function forgetFaults(addonId: string): void {
   strikes.delete(addonId)
   clearAddonFaults(addonId)
+}
+
+/** 熔断后的对齐推到这一轮之后:错可能是在插件起停当中(比如 disposer 里)记下的,当场对齐会重入。 */
+function reconcileSoon(): void {
+  if (reconcileQueued) return
+  reconcileQueued = true
+  queueMicrotask(() => { reconcileQueued = false; host?.reconcile() })
 }
 
 function onFault(fault: AddonFault): void {
@@ -242,18 +306,20 @@ function onFault(fault: AddonFault): void {
   const snap = host.snapshot()
   const p = snap.plugins.find((x) => x.id === fault.addonId)
   if (!p?.extends?.length || !snap.activeIds.includes(p.id)) return // 已经停了的迟到账不算
-  const recent = (strikes.get(p.id) ?? []).filter((t) => fault.at - t < ADDON_FAULT_WINDOW_MS)
+  const prev = strikes.get(p.id)
+  const recent = (prev && prev.version === p.version ? prev.times : []).filter((t) => fault.at - t < ADDON_FAULT_WINDOW_MS)
   recent.push(fault.at)
-  if (recent.length < ADDON_FAULT_LIMIT) { strikes.set(p.id, recent); return }
+  if (recent.length < ADDON_FAULT_LIMIT) { strikes.set(p.id, { version: p.version, times: recent }); return }
   strikes.delete(p.id)
   if (p.dev) {
     console.warn(`[amadeus] add-on "${p.id}" failed ${ADDON_FAULT_LIMIT} times within a minute; development copies are not paused automatically`)
     return
   }
   const errors = addonFaults(p.id).slice(-ADDON_FAULT_LIMIT).map((f) => f.message)
-  update((s) => { s.holds[p.id] = { reason: 'faulted', version: p.version, at: fault.at, errors } })
+  setHold(p.id, { reason: 'faulted', version: p.version, at: fault.at, errors })
+  changed()
   console.error(`[amadeus] add-on "${p.id}" failed ${ADDON_FAULT_LIMIT} times within a minute; paused`)
-  host.reconcile()
+  reconcileSoon()
   const locale = currentLocale()
   const base = baseOfAddon(p, snap.plugins)
   const baseName = base ? pluginDisplayName(base, locale) : p.extends[0].id
@@ -272,6 +338,8 @@ let checker: Checker = checkHookTarget
 /** 这里设过的状态(只复原自己设的,别的步设的不碰)。 */
 let mine = new WeakMap<AddonHookRecord, AddonHookStatus>()
 let queued = false
+/** 这个窗口这次运行里发过 / 正在发的信(发失败的这次运行不再重试,免得每次对齐都去敲一遍不在的后端)。 */
+const inboxTried = new Set<string>()
 
 const claim = (h: AddonHookRecord, status: AddonHookStatus): void => { mine.set(h, status); addonHooks.setStatus(h.id, status) }
 const release = (h: AddonHookRecord): void => { mine.delete(h); addonHooks.setStatus(h.id, 'ok') }
@@ -323,7 +391,7 @@ export function runAddonCheckup(): void {
   }
 }
 
-/** 主窗:这个原插件上有拓展没对上 → 收件箱一封信。同一原插件版本、同一结果只发一次。 */
+/** 主窗:这个原插件上有拓展没对上 → 收件箱一封信。同一原插件版本、同一结果只发一次;发成功了才记下。 */
 function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord[]>, plugins: readonly AmadeusPlugin[]): void {
   const locale = currentLocale()
   const items: string[] = []
@@ -340,14 +408,27 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
     }
   }
   if (!items.length) return
-  const key = `${base.version}|${keys.sort().join(',')}`
-  if (addonControlState().notified[base.id] === key) return
-  update((s) => { s.notified[base.id] = key })
+  const result = keys.sort().join(',')
+  const tried = `${base.id}@${base.version}|${result}`
+  if (inboxTried.has(tried)) return
+  let stored: Notified = {}
+  try { stored = parseNotified(localStorage.getItem(NOTIFIED_KEY) ?? '{}') ?? {} } catch { /* 读不出来:当没发过 */ }
+  const mark = stored[base.id]
+  if (mark?.version === base.version && mark.sent.includes(result)) return
+  inboxTried.add(tried)
   const baseName = pluginDisplayName(base, locale)
   const list = items.join(translate('common.listSep'))
-  host?.inbox(base.id,
+  void host!.inbox(base.id,
     translate('pluginhost.addonCheckup.title', { base: baseName }),
     translate('pluginhost.addonCheckup.body', { base: baseName, version: base.version, list }))
+    .then((ok) => {
+      if (!ok) return
+      updateJson<Notified>(NOTIFIED_KEY, parseNotified, () => ({}), (n) => {
+        const cur = n[base.id]?.version === base.version ? n[base.id] : { version: base.version, sent: [] }
+        if (!cur.sent.includes(result)) cur.sent = [...cur.sent, result].slice(-20)
+        n[base.id] = cur
+      })
+    }, () => { /* 发不出去:这次运行不再试 */ })
 }
 
 // ── 接上 / 起动 ────────────────────────────────────────────────────────────────
@@ -357,11 +438,12 @@ let started = false
 let offs: (() => void)[] = []
 
 function onStorage(e: StorageEvent): void {
-  if (e.key !== null && e.key !== ADDON_CONTROL_KEY) return
+  if (e.key !== null && !e.key.startsWith(PREFIX)) return
+  if (e.key === NOTIFIED_KEY) return
   const prev = addonControlState()
-  cache = readStored()?.state ?? emptyState()
-  for (const id of Object.keys(prev.holds)) if (!cache.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
   changed()
+  const next = addonControlState()
+  for (const id of Object.keys(prev.holds)) if (!next.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
   host?.reconcile()
 }
 
@@ -386,6 +468,8 @@ export function startAddonControl(): void {
     window.addEventListener('storage', onStorage)
     offs.push(() => window.removeEventListener('storage', onStorage))
   }
+  // 挂上监听之前读到的那份可能已经旧了(设置页的卡片先读过,别的窗口随后熔断):挂上之后重读,再回答 desiredIds
+  cache = null
   scheduleCheckup()
 }
 
@@ -396,8 +480,10 @@ export function resetAddonControlForTest(opts?: { check?: Checker }): void {
   started = false
   cache = null
   strikes.clear()
+  inboxTried.clear()
   mine = new WeakMap()
   queued = false
+  reconcileQueued = false
   checker = opts?.check ?? checkHookTarget
 }
 
