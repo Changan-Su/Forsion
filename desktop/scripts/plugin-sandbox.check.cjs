@@ -651,6 +651,8 @@ const shelf = ctx.base.view('shelf')
 const btn = document.createElement('button'); btn.textContent = 'Badge on'; btn.onclick = () => console.log('BADGE_CLICKED')
 shelf.insert('.base-hdr', btn, { id: 'badge' })
 ctx.base.commands.after('base-ping', () => console.log('AFTER_PING'))
+// 沙箱里的拓展算本机做的:读原插件另存的 JSON 不被拒(沙箱没拷它的数据,所以是 null)
+ctx.base.data.read().then((d) => console.log('BASE_DATA ' + JSON.stringify(d)), (e) => console.log('BASE_DATA_ERR ' + (e && e.code) + ':' + (e && e.reason)))
 return () => {}
 `)
     const addonPids = () => { try { return execFileSync('pgrep', ['-f', path.join(ADDON_SBX, 'userdata')], { encoding: 'utf8' }).trim().split('\n').filter(Boolean) } catch { return [] } }
@@ -667,10 +669,15 @@ return () => {}
       && addonCfg.pluginAddonsEnabled === true,
       JSON.stringify({ copied: listTree(copied), cfg: addonCfg }))
     // 状态的 spaces 只列被测插件(拓展)自己的,原插件的不算进去
+    const madeHere = await until(async () => { const t = ((await status())?.logs || []).map((l) => l.text); return t.find((x) => x.startsWith('BASE_DATA')) }, 10_000)
+    check('15c2 沙箱里的拓展算本机做的:读原插件另存的 JSON 不被拒,回 null(数据没拷进来)', madeHere === 'BASE_DATA null', String(madeHere))
+    // 用户在右栏看到的那张卡(只记下文字给人看,不断言):拓展自己没有视图,卡上照样有「安装到我的 Forsion」
+    console.log('ADDON_RAIL_CARD ' + (await win.locator(railSel).first().textContent().catch(() => 'no card')))
     const landedBase = await until(async () => { const s = await status(); return s && s.spaces.length === 0 && s.activeSpace === 'base-shelf' && s }, 20_000)
     check('15d 拓展自己没有 Space → 落在原插件的 Space 上', !!landedBase, JSON.stringify({ spaces: (await status())?.spaces, active: (await status())?.activeSpace }))
     const addonRead = await until(async () => { const r = await exec('read', {}); const t = r.ok ? JSON.parse(r.text).action?.outline || '' : ''; return /Base shelf view/.test(t) && /\] button "Badge on"/.test(t) && t }, 20_000)
     check('15e 拓展在原插件的视图里插的按钮在(大纲里读得到)', !!addonRead, String(addonRead || JSON.stringify(await exec('read', {}))).slice(0, 800))
+    if (SHOT_DIR) { const sh = await exec('screenshot'); saveShot('sandbox-addon-window.jpg', sh.image); await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-addon-rail.png') }).catch(() => {}) }
     const badgeRef = ((addonRead || '').match(/\[(e\d+)\] button "Badge on"/) || [])[1]
     const badgeClick = badgeRef ? await exec('click', { target: badgeRef }) : { ok: false, error: 'no ref' }
     const badgeAct = badgeClick.ok ? JSON.parse(badgeClick.text).action : null
