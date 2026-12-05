@@ -2,14 +2,16 @@
 // 顺序有讲究:flush 在 IPC 前(防 pending 防抖把数据写回旧路径复活文件),
 // dropByPath 在 IPC 后(防 stale entry 重挂 timer 再写旧路径)。
 import { amadeus } from '../api'
-import { remapScopePaths, usePageStore } from '../store/pageStore'
+import { flushAllScopes, remapScopePaths, usePageStore } from '../store/pageStore'
 import { useDbStore } from '../store/dbStore'
 import { useCalendarConfig } from '../store/calendarConfigStore'
 
 /** 同目录重命名 .db(含内部 name 同步 + 全库引用重写),返回新 vault 相对路径。失败原样抛(调用方提示)。 */
 export async function renameDb(oldPath: string, newBase: string): Promise<string> {
-  await usePageStore.getState().flushSave()
-  await useDbStore.getState().flushAll()
+  // 全部落盘再动(同 noteRename.renameNoteFile):主进程要改写全库里指向这张表的引用,读的是盘上的正文。
+  // 原先只冲活动面板 + dbStore —— 开着引用页的 v4 统一编辑器(写盘管线不在 scope store 里)和别的 v3 面板
+  // 待写的字在改写之后才落盘,CAS 拒写后同一行的冲突按「本地胜」把旧链接写回(12-05)。dbStore / 白板的防抖写也在里面。
+  await flushAllScopes()
   const { newPath, rewrittenPages } = await amadeus.renameDbFile(oldPath, newBase)
   if (newPath === oldPath) return newPath
   useDbStore.getState().dropByPath(oldPath)

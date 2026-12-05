@@ -1,0 +1,150 @@
+/**
+ * 多维表 .db 改名时的全库引用重写:只改「改名前确实指向被改名那份」的引用,改完每条引用仍指向原来那份(2026-12-05)。
+ * 真 registerIpc(IPC.renameDbFile / dbRead / listFiles)+ 临时目录里的真库。
+ *
+ * 「指向哪份」按各自的现行解析:
+ *   · 双链 `[[x.db]]`:渲染端 resolveFileLink → resolveVaultPath(同目录优先,再字典序首个;大小写不敏感);
+ *   · 嵌入 `![[x.db]]`:主进程 dbRead → resolveAttachment(裸名 = findByBasename 遍历序首个,**不看源笔记**)。
+ *     两套裸名规则本就不一致(另记后续),这里只要求改名不改变任何一条引用的去向。
+ *
+ * 改之前(实跑过):原 rewriteDbRefs 按裸名一律改写 —— 同名两夹改 B 那份,A 里的 `[[Budget.db]]` 被改成 B 的新名,
+ * 嵌入则两边一起换成 B 那张表;新名与别处同名时裸名写回会落到别处那份;新出现的同名文件抢走别人的裸链接也没人管。
+ */
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+
+const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>() }))
+vi.mock('electron', () => ({
+  app: { getPath: () => env.root, once: vi.fn(), removeListener: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [] }, dialog: {}, shell: { openPath: async () => '' },
+  ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
+  protocol: { registerSchemesAsPrivileged: vi.fn(), handle: vi.fn() },
+}))
+vi.mock('../forsionHome', () => ({
+  isDevMode: () => false, forsionHomeDir: () => path.join(env.root, 'app-data'), defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
+  tanguDataDir: () => path.join(env.root, 'tangu-data'),
+}))
+vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
+vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
+vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
+
+const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
+let stop: (() => Promise<void>) | undefined
+let vault = ''
+let IPC: typeof import('@amadeus-shared/ipc').IPC
+
+const db = (name: string): string => JSON.stringify({ version: 1, name, columns: [{ id: 'name', name: 'Name', type: 'text' }], rows: [] })
+
+beforeEach(async () => {
+  vi.resetModules()
+  env.root = await fs.mkdtemp(path.join(os.tmpdir(), 'amadeus-db-rename-'))
+  env.handlers.clear()
+  vault = path.join(env.root, 'vault')
+  await fs.mkdir(vault, { recursive: true })
+  const { writeConfig } = await import('./settings')
+  await writeConfig({ localVault: vault, lastVault: vault })
+  const { registerIpc } = await import('./ipc')
+  ;({ IPC } = await import('@amadeus-shared/ipc'))
+  stop = registerIpc(() => null).stopSync
+  await invoke(IPC.restoreVault)
+})
+afterEach(async () => { await stop?.(); await fs.rm(env.root, { recursive: true, force: true }) })
+
+async function seed(files: Record<string, string>): Promise<void> {
+  for (const [p, body] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(vault, p)), { recursive: true })
+    await fs.writeFile(path.join(vault, p), body)
+  }
+}
+const read = (p: string): Promise<string> => fs.readFile(path.join(vault, p), 'utf8')
+/** 这篇笔记里的 `![[ref]]` 嵌入,编辑器实际读到的是哪份表(主进程 dbRead 的答案)。 */
+const embedOf = async (page: string, ref: string): Promise<string | null> => {
+  const r = await invoke(IPC.dbRead, page, ref)
+  return r.status === 'missing' ? null : r.path
+}
+
+/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份:嵌入问主进程 dbRead,双链按渲染端同款 resolveVaultPath。 */
+async function targets(page: string): Promise<Array<[string, string | null]>> {
+  const { resolveVaultPath } = await import('@amadeus-shared/vaultPath')
+  const files: string[] = await invoke(IPC.listFiles)
+  const out: Array<[string, string | null]> = []
+  let fence = false
+  for (const line of (await read(page)).split('\n')) {
+    if (/^\s*```/.test(line)) { fence = !fence; continue }
+    if (fence) continue
+    for (const m of line.matchAll(/(!?)\[\[([^\]|\n]+?\.db)(?:\|[^\]\n]*)?\]\]/gi)) {
+      out.push([m[0], m[1] ? await embedOf(page, m[2]) : resolveVaultPath(m[2], files, page)])
+    }
+  }
+  return out
+}
+/** 改名前后每条引用的去向:改名前指向旧文件的,改名后必须指向新文件;其余的去向一律不变。 */
+async function expectFollows(pages: string[], oldRel: string, newName: string, newRel: string): Promise<void> {
+  const before = new Map<string, Array<string | null>>()
+  for (const p of pages) before.set(p, (await targets(p)).map(([, t]) => (t === oldRel ? newRel : t)))
+  expect(await invoke(IPC.renameDbFile, oldRel, newName)).toMatchObject({ newPath: newRel })
+  for (const p of pages) expect((await targets(p)).map(([, t]) => t), `${p}:\n${await read(p)}`).toEqual(before.get(p))
+}
+
+it('同名两夹:从 B 改名只改指向 B 那份的双链,A 里的不动', async () => {
+  await seed({
+    'A/Budget.db': db('Budget'), 'B/Budget.db': db('Budget'),
+    'A/Notes.md': '见 [[Budget.db]] 与 [[BUDGET.db|大写]]\n', 'B/Notes.md': '见 [[Budget.db]] 与 [[budget.db|小写]]\n',
+    'C/Notes.md': '裸名落在字典序首个(A):[[Budget.db]];带路径的:[[B/Budget.db]] [[A/Budget.db]]\n',
+  })
+  await expectFollows(['A/Notes.md', 'B/Notes.md', 'C/Notes.md'], 'B/Budget.db', 'Report', 'B/Report.db')
+  expect(await read('A/Notes.md')).toBe('见 [[Budget.db]] 与 [[BUDGET.db|大写]]\n')
+  expect(await read('B/Notes.md')).toBe('见 [[Report.db]] 与 [[Report.db|小写]]\n')
+  expect(await read('C/Notes.md')).toBe('裸名落在字典序首个(A):[[Budget.db]];带路径的:[[B/Report.db]] [[A/Budget.db]]\n')
+  expect(JSON.parse(await read('B/Report.db')).name).toBe('Report')
+  expect(JSON.parse(await read('A/Budget.db')).name).toBe('Budget')
+})
+
+it('同名两夹:改 A 那份时,第三个文件夹里落到 A 的裸链接跟着改', async () => {
+  await seed({
+    'A/Budget.db': db('Budget'), 'B/Budget.db': db('Budget'),
+    'A/Notes.md': '[[Budget.db]]\n', 'B/Notes.md': '[[Budget.db]]\n', 'C/Notes.md': '[[Budget.db]]\n',
+  })
+  await expectFollows(['A/Notes.md', 'B/Notes.md', 'C/Notes.md'], 'A/Budget.db', 'Report', 'A/Report.db')
+  expect(await read('B/Notes.md')).toBe('[[Budget.db]]\n')
+  // C 的裸名改成新名还落不落得到 A:新名全库唯一,裸名够用
+  expect(await read('C/Notes.md')).toBe('[[Report.db]]\n')
+})
+
+it('嵌入:裸名嵌入按主进程实际读到的那份判,改名后每个嵌入显示的还是原来那张表', async () => {
+  await seed({
+    'A/Budget.db': db('Budget'), 'B/Budget.db': db('Budget'),
+    'A/Notes.md': '![[Budget.db]]\n', 'B/Notes.md': '![[Budget.db]]\n[[Budget.db]]\n', 'C/Notes.md': '![[Budget.db|表格]]\n![[B/Budget.db]]\n',
+  })
+  const pages = ['A/Notes.md', 'B/Notes.md', 'C/Notes.md']
+  const first = (await embedOf('A/Notes.md', 'Budget.db'))! // 裸名嵌入跟源笔记无关:库里遍历序首个
+  expect(await embedOf('B/Notes.md', 'Budget.db')).toBe(first) // 防空过:两篇的嵌入确实读同一份
+  const other = first === 'A/Budget.db' ? 'B/Budget.db' : 'A/Budget.db'
+  // 改的不是嵌入读到的那份(双链右键从 B 改):嵌入一个都不该动
+  await expectFollows(pages, other, 'Other', other.replace('Budget', 'Other'))
+  // 改的正是嵌入读到的那份(从嵌入标题改):嵌入跟着改,还是那张表
+  await expectFollows(pages, first, 'First', first.replace('Budget', 'First'))
+})
+
+it('新名与别处同名:裸名写回会落到别处时写全路径;新文件抢走的别人的裸链接钉住原来那份', async () => {
+  await seed({
+    'A/Report.db': db('Report'), 'B/Budget.db': db('Budget'),
+    'C/Notes.md': '[[Budget.db]]\n', // 唯一一份 Budget 在 B;改名后裸名 Report.db 从 C 看落到 A(字典序首个)
+    'B/Notes.md': '[[Budget.db]]\n', // 同目录:裸名 Report.db 落到 B 自己,裸名就够
+    'B/Other.md': '[[Report.db]]\n', // 原来指 A/Report.db(唯一);改名后 B/Report.db 同目录优先会抢走它
+    'A/Notes.md': '[[Report.db]]\n', // 同目录 A,不受影响
+  })
+  await expectFollows(['C/Notes.md', 'B/Notes.md', 'B/Other.md', 'A/Notes.md'], 'B/Budget.db', 'Report', 'B/Report.db')
+  expect(await read('C/Notes.md')).toBe('[[B/Report.db]]\n')
+  expect(await read('B/Notes.md')).toBe('[[Report.db]]\n')
+  expect(await read('B/Other.md')).toBe('[[A/Report.db]]\n')
+  expect(await read('A/Notes.md')).toBe('[[Report.db]]\n')
+})
+
+it('代码块里的不是引用,不改', async () => {
+  await seed({ 'Budget.db': db('Budget'), 'Notes.md': '[[Budget.db]]\n\n```\n[[Budget.db]]\n```\n' })
+  expect(await invoke(IPC.renameDbFile, 'Budget.db', 'Report')).toMatchObject({ newPath: 'Report.db', rewrittenPages: ['Notes.md'] })
+  expect(await read('Notes.md')).toBe('[[Report.db]]\n\n```\n[[Budget.db]]\n```\n')
+})
