@@ -1085,7 +1085,8 @@ async function pauseRound(app, win) {
   const upOf = async (id) => (await sm()).up[id] || 0
   const ids = ['flashcards', UI_BASE, 'local-backup', UI_LB]
   const kept0 = JSON.stringify(await Promise.all(ids.map(async (id) => [await upOf(id), await downOf(id)])))
-  const d0 = { fc: await downOf(UI_FC), react: await downOf(UI_REACT) }
+  // 界面拓展的夹具不返回卸载函数(down 不涨):被停住看熔断写下的停住记录(各窗口共用的那一条)
+  const heldBy = (id) => win.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null')?.reason ?? null, `${HOLD_PREFIX}${id}`)
   const u0 = { fc: await upOf(UI_FC), react: await upOf(UI_REACT) }
   const openReview = async () => (await runPalette(win, 'Open review desk', async () => win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false)))
     || runPalette(win, '打开复习台', async () => win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false))
@@ -1108,13 +1109,13 @@ async function pauseRound(app, win) {
     await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
     await win.waitForTimeout(150)
   }
-  r.fcTripped = await waitFor(async () => (await downOf(UI_FC)) === d0.fc + 1, 8000)
+  r.fcTripped = await waitFor(async () => (await heldBy(UI_FC)) === 'faulted', 8000)
   await win.waitForTimeout(400)
   r.goneFc = await fcState()
   // React 视图:点三次「下一个」→ UI_REACT 的 boom 回调抛三次
   r.boardOpen = await openBoard()
   for (let i = 0; i < 3; i++) { await win.locator(`${RB_HOST} .ub-next`).first().click().catch(() => {}); await win.waitForTimeout(120) }
-  r.reactTripped = await waitFor(async () => (await downOf(UI_REACT)) === d0.react + 1, 8000)
+  r.reactTripped = await waitFor(async () => (await heldBy(UI_REACT)) === 'faulted', 8000)
   await win.evaluate(() => { globalThis.__uiBoom = false })
   await win.waitForTimeout(400)
   // 熔断各通知一次(错误样式,不会自己消失):记下文字后关掉,免得挡住后面的点击
@@ -1142,6 +1143,7 @@ async function pauseRound(app, win) {
   }
   await st.close().catch(() => {})
   r.reup = await waitFor(async () => (await upOf(UI_FC)) === u0.fc + 1 && (await upOf(UI_REACT)) === u0.react + 1, 8000)
+  r.holdsCleared = (await heldBy(UI_FC)) === null && (await heldBy(UI_REACT)) === null
   await win.bringToFront().catch(() => {})
   await win.waitForTimeout(400)
   r.backBoard = (await openBoard()) && await waitFor(async () => { const b = await boardState(); return b.speak === 1 && b.tail === 1 }, 6000) ? await boardState() : await boardState()
@@ -1169,7 +1171,7 @@ function judgeUiPause(s) {
       && p.toasts.some((x) => x.includes('UI add-on (flashcards)') && /paused/i.test(x)) && p.toasts.some((x) => x.includes('UI add-on (React view)') && /paused/i.test(x)),
     JSON.stringify({ fc: p.goneFc, board: p.goneBoard, menu: p.goneMenu, tripped: [p.fcTripped, p.reactTripped], baseKept: p.baseKept, badges: p.badges, toasts: p.toasts }))
   check('S13 在设置里点「重新启用」:两个拓展起来,复习台按钮恰好一个、样式回到 7px,React 视图两个挂件各一个,菜单里「Export to Anki」回来;原插件仍没重起',
-    p.reup && p.badges[`${UI_FC}:cleared`] && p.badges[`${UI_REACT}:cleared`] && p.backFc.speak === 1 && p.backFc.style === '7px' && p.backFc.tags === 1
+    p.reup && p.holdsCleared && p.badges[`${UI_FC}:cleared`] && p.badges[`${UI_REACT}:cleared`] && p.backFc.speak === 1 && p.backFc.style === '7px' && p.backFc.tags === 1
       && p.backBoard.speak === 1 && p.backBoard.tail === 1 && Array.isArray(p.backMenu) && p.backMenu.includes('Export to Anki') && p.baseKeptAfter,
     JSON.stringify({ reup: p.reup, fc: p.backFc, board: p.backBoard, menu: p.backMenu, baseKept: p.baseKeptAfter }))
 }
