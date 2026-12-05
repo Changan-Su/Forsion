@@ -322,7 +322,8 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
         let pending = false
         if (name && activityProbe) { try { pending = activityProbe.pending(pluginId, name) === true } catch { pending = false } }
         if (!pending && !listening(pluginId, 'activity')) return log.apply(this, args)
-        const live = alive()
+        let live = false
+        try { live = alive() } catch { live = false } // 和原来一样:活性判不出来当不算,不往原插件那边抛
         let accepted: { name: string; detail?: Record<string, string> } | false = false
         try { accepted = live && acceptActivity(pluginId, event, detail) } catch { accepted = false }
         const out = log.apply(this, args)
