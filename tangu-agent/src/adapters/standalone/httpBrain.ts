@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import { fetchCloudRoute, type ServiceRouteState } from '../../contracts/cloudServiceRoutes.js';
 import { bindHttpAmadeusLibrary } from './httpAmadeusLibrary.js';
 /**
  * standalone 接缝②实现:CloudBrainServices over HTTP。
@@ -41,6 +43,7 @@ import { hostedImages } from './hostedImages.js';
 import { forsionAccountNamespace } from '../../core/forsionAccountNamespace.js';
 
 export interface HttpBrainConfig {
+  desktopRouteFile?: string;
   cloudUrl: string; // 形如 https://host(无尾斜杠)
   /**
    * forsion_token。standalone 传固定字符串(单用户);分离式 worker 传函数 —— 每次按当前 run 的
@@ -83,6 +86,11 @@ function normalizeHostedUsage(u: any): StreamResult['usage'] {
 const combinedUnsupported = new Set<string>();
 
 export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
+  // Only the local desktop-managed engine receives this file. Hosted workers and external engines retain their own routing.
+  const routeFile = cfg.desktopRouteFile;
+  const serviceFetch = (url: string, init: RequestInit) => routeFile ? fetchCloudRoute(url, init, async () => {
+    try { return JSON.parse(await readFile(routeFile, 'utf8')) as ServiceRouteState; } catch { return undefined; }
+  }) : fetch(url, init);
   const base = cfg.cloudUrl.trim().replace(/\/+$/, '');
   // 宿主客户端与系统:进程级常量,装配时算一次(见 core/hostOrigin.ts)
   const origin = hostOriginHeaders();
@@ -231,7 +239,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   async function postJson<T>(path: string, body: any, signal?: AbortSignal, floorMs = 0): Promise<T> {
     const raw = stringifyWellFormed(body);
     const bytes = Buffer.byteLength(raw, 'utf-8'); // 不是 raw.length:JSON 不转义非 ASCII,中文按 UTF-16 数会低估 3 倍
-    const r = await fetch(`${base}${path}`, {
+    const r = await serviceFetch(`${base}${path}`, {
       method: 'POST',
       headers: authHeaders(),
       body: raw,
@@ -245,7 +253,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   }
 
   async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
-    const r = await fetch(`${base}${path}`, { headers: authHeaders(), signal: reqSignal(signal) })
+    const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(), signal: reqSignal(signal) })
       .catch((e) => { throw netError(e, path, 0); });
     if (r.status === 404) return null as unknown as T;
     if (!r.ok) throw new Error(`brain ${path} ${r.status}`);
@@ -253,7 +261,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   }
 
   async function deleteJson<T>(path: string): Promise<T> {
-    const r = await fetch(`${base}${path}`, { method: 'DELETE', headers: authHeaders(), signal: reqSignal() });
+    const r = await serviceFetch(`${base}${path}`, { method: 'DELETE', headers: authHeaders(), signal: reqSignal() });
     if (!r.ok) {
       const detail = await r.text().catch(() => '');
       throw new LlmError(r.status, detail || `brain ${path} ${r.status}`);
@@ -264,7 +272,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
   async function putJson<T>(path: string, body: any, signal?: AbortSignal): Promise<T> {
     const raw = JSON.stringify(body);
     const bytes = Buffer.byteLength(raw, 'utf-8');
-    const r = await fetch(`${base}${path}`, {
+    const r = await serviceFetch(`${base}${path}`, {
       method: 'PUT',
       headers: authHeaders(),
       body: raw,
@@ -357,7 +365,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       sizedTimeoutMs(bytes),
     );
     try {
-      const r = await fetch(`${base}${path}`, {
+      const r = await serviceFetch(`${base}${path}`, {
         method: 'POST',
         headers: authHeaders(),
         body: raw,
@@ -579,7 +587,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
     // 朗读走云端(POST /api/brain/tts):key 住云端、按字符计费;回的是音频字节,Content-Type 照上游。
     tts: {
       synthesize: async (req) => {
-        const r = await fetch(`${base}/api/brain/tts`, {
+        const r = await serviceFetch(`${base}/api/brain/tts`, {
           method: 'POST',
           headers: { ...authHeaders(), 'Content-Type': 'application/json' },
           body: JSON.stringify({ modelId: req.model, text: req.text, voice: req.voice, speed: req.speed, format: req.format, projectSource: 'tangu' }),
@@ -797,7 +805,7 @@ export function createHttpBrain(cfg: HttpBrainConfig): CloudBrainServices {
       orgs: async (opts?: { signal?: AbortSignal }) => {
         const signal = opts?.signal ? AbortSignal.any([opts.signal, AbortSignal.timeout(GIT_INFO_TIMEOUT_MS)]) : AbortSignal.timeout(GIT_INFO_TIMEOUT_MS);
         const get = async (path: string): Promise<any> => {
-          const r = await fetch(`${base}${path}`, { headers: authHeaders(), signal }).catch(() => { throw new GitHostingError(0, 'NETWORK'); });
+          const r = await serviceFetch(`${base}${path}`, { headers: authHeaders(), signal }).catch(() => { throw new GitHostingError(0, 'NETWORK'); });
           if (r.status === 404 || r.status === 503) return null;
           if (!r.ok) throw new GitHostingError(r.status, '');
           const j = await r.json().catch(() => undefined);

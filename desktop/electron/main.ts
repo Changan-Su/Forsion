@@ -110,6 +110,8 @@ import { BUILTIN_BUNDLES } from './builtinPlugins'
 import { checkBuiltinUpdates, NPM_OFFICIAL, registryOrder } from './builtinUpdates'
 import { checkEngineUpdate, setupEngineOverlay, ENGINE_PACKAGE, ENGINE_UPDATE_ID, type EngineOverlayHandle } from './engineUpdates'
 import { createCoreTangu } from './coreTangu'
+import { CloudServiceRoutes } from './cloudServiceRoutes'
+import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts/cloudServiceRoutes'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
@@ -3549,6 +3551,10 @@ const marketBase = async (): Promise<string> => {
   if (!base) throw new Error('未配置 Forsion 云端地址')
   return base
 }
+let extendServiceRoutesReady = false
+let deviceRoutes: CloudServiceRoutes
+const desktopServiceFetch = (url: string, init: RequestInit) =>
+  fetchCloudRoute(url, init, () => deviceRoutes.get())
 const MARKET_UA = 'Forsion-Tangu'
 const marketPlatform = () => process.platform === 'darwin' ? 'macos' : process.platform === 'win32' ? 'windows' : 'linux'
 
@@ -3587,7 +3593,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   const base = await marketBase()
   // 服务端解析 github 源时要问 api.github.com(服务端在大陆,也会慢);没有超时 = 按钮一直转。
   // 错误消息只放语言中立的原因码(`resolve: …`),界面层自己套中英文案(frontend/src/services/marketService.ts 的 unwrapIpcError)。
-  const infoRes = await fetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+  const infoRes = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/install?identity=uuid-v1&appVersion=${encodeURIComponent(app.getVersion())}&platform=${marketPlatform()}${version ? `&version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
     .catch((err: any) => { throw new Error(`resolve: ${err?.name === 'TimeoutError' ? 'timeout' : err?.cause?.code || err?.message || err}`) })
   if (!infoRes.ok) throw new Error(`resolve: HTTP ${infoRes.status}`)
   const info = (await infoRes.json()) as { type: string; installSlug: string; downloadUrl: string; source: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & NpmInstallSnapshot
@@ -3607,7 +3613,7 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
   // 装指定的旧版本时问那一版的详情(服务端按版本快照回 rawApprovedVersion),不拿最新版的放行比。
   if (effType === 'amadeus-plugin') {
     await assertInternalsRawApproved(await packageManifest(buf, effType), async () => {
-      const r = await fetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}${version ? `?version=${encodeURIComponent(version)}` : ''}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       return r.ok ? ((await r.json()) as { rawApprovedVersion?: string | null }).rawApprovedVersion : null
     })
   }
@@ -3615,6 +3621,17 @@ async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'do
 }
 
 app.whenReady().then(async () => {
+  deviceRoutes = new CloudServiceRoutes(join(app.getPath('userData'), 'cloud-service-routes.json'),
+    async () => ((await loadConfig()).cloudUrl || loadTanguCreds().cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, '') === canonicalCloud)
+  const refreshRoutes = () => deviceRoutes.refresh().catch(err => console.warn('[cloud-routes]', String(err)))
+  ipcMain.handle('cloudRoutes:get', (event, refresh) => {
+    if (!isTrustedSender(event)) throw new Error('forbidden')
+    return (refresh === true ? deviceRoutes.refresh() : deviceRoutes.get()).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
+  })
+  ipcMain.handle('cloudRoutes:set', (event, service, preference) => {
+    if (!isTrustedSender(event)) throw new Error('forbidden')
+    return deviceRoutes.set(service, preference).then(state => ({ ...state, extendReady: extendServiceRoutesReady }))
+  })
   if (nativeSpaceLauncher) {
     macSpaceLaunchers = startMacSpaceLaunchers(nativeSpaceLauncher.socket, nativeSpaceLauncher.binary, {
       exists: (space) => detachedWindows.has(`sp_${space}`),
@@ -3855,14 +3872,14 @@ app.whenReady().then(async () => {
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
-      const r = await fetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       return await r.json() as MarketUpdateItem
     },
     // 默认自动更新(11-06):旧版装上、还没记进 state.json 的商店插件按安装目录名认领(撞名的不认)。
     catalog: async () => {
       const base = await marketBase()
-      const r = await fetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
+      const r = await desktopServiceFetch(`${base}/api/market/items`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(30_000) })
       if (!r.ok) throw new Error(`resolve: HTTP ${r.status}`)
       const data = await r.json() as { items?: MarketUpdateItem[] }
       return Array.isArray(data.items) ? data.items : []
@@ -3999,10 +4016,12 @@ app.whenReady().then(async () => {
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
     const host: CloudHost = {
+      serviceRoutesReady: () => { extendServiceRoutesReady = true },
+      vaultRoutePreference: async () => (await deviceRoutes.get()).preferences.vault || 'auto',
       getCloud: async () => {
         const stored = await loadConfig()
         const creds = loadTanguCreds()
-        return { base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
+        return { routeFetch: desktopServiceFetch, base: (stored.cloudUrl || creds.cloudUrl || DEFAULT_CLOUD_URL).replace(/\/+$/, ''), token: creds.token || '' }
       },
       handle: (channel, fn) => { ipcMain.handle(channel, onlineLandingHost.wrap(channel, fn)); cloudChannels.add(channel); if (channel === 'units:list') unitsListHandler = fn },
       openExternal: (url) => shell.openExternal(url),
@@ -5607,7 +5626,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:list', async (_e, type?: string) => {
     const base = await marketBase()
     const q = type ? `?type=${encodeURIComponent(type)}` : ''
-    const r = await fetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
+    const r = await desktopServiceFetch(`${base}/api/market/items${q}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
     const data = (await r.json()) as { items?: Array<{ iconUrl?: string | null }> }
     for (const it of data.items || []) absIcon(base, it)
@@ -5619,7 +5638,7 @@ app.whenReady().then(async () => {
     // 来源条目没有评论,也只列一个版本:别把它的 id 拿去问 Forsion 服务器。
     if (isSourceCardId(id)) return { comments: [], versions: [], items: [], total: 0 }
     const base = await marketBase()
-    const r = await fetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
+    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}/${resource}?offset=${Math.max(0, Math.min(100000, Number(offset) || 0))}`, { signal: AbortSignal.timeout(15000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   })
@@ -5627,7 +5646,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('market:detail', async (_e, id: string) => {
     if (isSourceCardId(id)) return storeSources!.detail(id, mainLocale())
     const base = await marketBase()
-    const r = await fetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
+    const r = await desktopServiceFetch(`${base}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA } })
     if (!r.ok) throw new Error(`加载失败 HTTP ${r.status}`)
     return absIcon(base, (await r.json()) as { iconUrl?: string | null })
   })
@@ -5729,7 +5748,7 @@ app.whenReady().then(async () => {
     if (effType === 'plugin' || effType === 'amadeus-plugin') {
       // 从版本页装了比最新版旧的 = 固定在这一版(自动更新对它关掉,「恢复自动更新」解除)。查不到最新版时按用户点名的版本算固定。
       // 解析失败(网络 / JSON)也不能跳过登记:文件已经覆盖了,登记才会清掉旧的待换版本、按需固定。
-      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await fetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
+      const latest = isSourceCardId(id) ? await storeSources!.lookup(id).catch(() => null) : await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) })
         .then(async (r) => r.ok ? await r.json() as MarketUpdateItem : null).catch(() => null)
       const pinned = !!version && (compareMarketVersions(version, latest?.latestVersion) ?? -1) < 0
       await marketPluginUpdater.recordInstall({ id, name: latest?.name, type: effType, slug: info.installSlug, pinned })
@@ -6571,6 +6590,12 @@ app.whenReady().then(async () => {
   registerIuiLibProtocol()
   registerRemoteSync() // 本地库远程同步(remotely-save 式;隔离层见 electron/remotesync/)
   registerSyncTargetsIpc() // 「同步到哪」的网盘列表(设置 › 同步;凭据只进主进程,见 syncTargets.ts)
+  if (cloudChannels.has('cloud:fetch')) {
+    void refreshRoutes()
+    const timer = setInterval(refreshRoutes, 120_000)
+    timer.unref()
+    app.once('will-quit', () => clearInterval(timer))
+  }
   registerSyncRecordsIpc() // 同步记录(同步面板 / 全部记录读;Extend 经 cloudHost.syncRecords 写)
   app.on('activate', () => showMainWindow()) // dock/tray 唤起:隐藏则显示,销毁则重建
   // GPU 进程崩溃(Windows 驱动 TDR / 睡眠恢复常见)会级联拖垮渲染器 → 白屏。监听并自愈。
