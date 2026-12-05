@@ -550,6 +550,14 @@ export function sanitizeAddonOverlay(raw: unknown): AddonManifestOverlay | undef
   return n ? { commands: out } : undefined
 }
 
+/** overlay 的内容键:和书写顺序无关(manifest 里只是换了键的顺序,不算改了,不重起拓展、不改它和别的拓展谁后登记)。 */
+export function addonOverlayKey(o: AddonManifestOverlay | undefined): string {
+  const norm = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, norm((v as Record<string, unknown>)[k])]))
+    : v)
+  return JSON.stringify(norm(o ?? null))
+}
+
 /** 引擎那一半的标志(引擎扫包认的就是这三样,见 tangu-agent src/plugins/bundles.ts)。spaces/ 由主进程读,不算。 */
 /** 引擎那一半落在插件包的这三个顶层文件夹里(引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/)。 */
 export const ENGINE_HALF_DIRS: readonly string[] = ['tangu-plugins', 'skills', 'agents']

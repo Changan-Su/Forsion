@@ -153,7 +153,7 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
-import { gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { addonOverlayKey, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
 import { addonAppWrite, addonCommandEntry, addonContextBuilt } from './addons/host'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
 import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
@@ -1113,7 +1113,7 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
     && JSON.stringify(p.extends ?? null) === JSON.stringify(src.extends ?? null) // 叠在谁上面决定了 setup 那一刻的 ctx.base
-    && JSON.stringify(p.overlay ?? null) === JSON.stringify(src.overlay ?? null) // manifest 的 overlay 在 setup 那一刻登记进挂接表
+    && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */

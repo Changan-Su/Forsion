@@ -13,9 +13,12 @@
  *    (同一步只记一次:超时之后它再抛错不再记)。取消时:人点的回 `undefined`;Agent 调的抛 `AddonCommandCancelledError`
  *    (回执写明被谁取消,不能让 Agent 以为做成了)。
  *  · 原动作最多跑一次,出错不重放,错原样交给调用方,后面那一步不跑。
+ *  · 原插件在等「前面问一句」期间停了 / 重载了(这条命令跟着没了):不再调它(人点的回 undefined,Agent 的报「命令没了」)。
  *  · 后面接一步(各拓展依次):只在原动作成功之后跑,拿到原动作的回执;**调用方不等它**(回执在原动作做完那一刻就交回),
- *    它出错只记账。一步超过 5 秒不再等它、接着跑下一个拓展的那一步(慢不算错;它之后真出错照样记)。
- *  · 拓展拿到的参数和回执是冻结的副本:问一句不是改一句(改参数 / 接管原动作不在第 1 期)。
+ *    它出错只记账。一步超过 5 秒不再等它(不看确认框)、接着跑下一个拓展的那一步(慢不算错;它之后真出错照样记)。
+ *  · 拓展拿到的参数和回执是冻结的副本(普通对象和数组逐层复制,认得出环;getter 不调):问一句不是改一句
+ *    (改参数 / 接管原动作不在第 1 期)。复制失败算宿主的事:这一次跳过拓展那几步,不记到拓展头上。
+ *  · Agent 发起的派发,原动作在「Agent」标记下调:它里面再经 runCommand 跑的命令也按 Agent 算(哪怕前面问了一句、隔了一拍)。
  *  · Agent 调用(`invoke.run`,或没给 `invoke.run` 时经 `addonAgentFallback` 回落到 `run`):只跑声明了 `{ agent: true }`
  *    的那几步 —— 原作者同意 Agent 调原命令,不等于同意拓展那一步也跟着跑。沙箱 / 台架按人点算。
  *
@@ -29,6 +32,7 @@ import type { AddonManifestOverlay } from '@amadeus-shared/ipc'
 import type { EffectScope } from '../effectScope'
 import type { CommandContribution, PluginContext, PluginText } from '../types'
 import { isPluginText, pluginText } from '../pluginText'
+import { pluginDefaultHotkey } from '../../../shortcutUsage'
 import { recordAddonFault, runAddonStep, type AddonStepRef } from './attribution'
 import { addonHooks } from './hookTable'
 import type { AddonFacadeEnv, AddonHookKind, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
@@ -108,7 +112,10 @@ function cleanOverlay(patch: unknown): AddonCommandOverlay {
   if (!patch || typeof patch !== 'object') throw new TypeError('ctx.base.commands.overlay needs { title?, hotkey?, hidden? }')
   const p = patch as Record<string, unknown>
   if (p.title !== undefined && !isPluginText(p.title)) throw new TypeError('overlay title must be a string, () => string or { zh, en }')
-  if (p.hotkey !== undefined && p.hotkey !== null && typeof p.hotkey !== 'string') throw new TypeError('overlay hotkey must be a string or null')
+  if (p.hotkey !== undefined && p.hotkey !== null && (typeof p.hotkey !== 'string' || !pluginDefaultHotkey(p.hotkey))) {
+    // 不收不能生效的键:收了会把原插件能用的默认键换成一个按不出来的(要去掉默认键写 null)
+    throw new TypeError(`overlay hotkey must be null or a key with Mod, like "Mod+Shift+E" (got ${JSON.stringify(p.hotkey)})`)
+  }
   if (p.hidden !== undefined && typeof p.hidden !== 'boolean') throw new TypeError('overlay hidden must be a boolean')
   return {
     ...(p.title !== undefined ? { title: p.title as PluginText } : {}),
@@ -141,11 +148,17 @@ export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers
  *  (停用 / 重载自动撤)。没有 main.js 的拓展也走到这里(代码为空,setup 什么都不做)。 */
 export function registerManifestOverlay(addonId: string, baseId: string, overlay: AddonManifestOverlay | undefined, scope: EffectScope): void {
   const env: AddonFacadeEnv = { addonId, base: { id: baseId, packageId: '', version: '' }, scope }
-  for (const [commandId, spec] of Object.entries(overlay?.commands ?? {})) {
+  for (const [commandId, raw] of Object.entries(overlay?.commands ?? {})) {
+    const spec: Record<string, unknown> = { ...raw }
+    if (typeof spec.hotkey === 'string' && !pluginDefaultHotkey(spec.hotkey)) {
+      // 主进程只核了形状;按不出来的键只丢这一项(原插件的默认键照旧),标题 / 隐藏照登,记一笔给作者看
+      recordAddonFault({ addonId }, new TypeError(`manifest overlay: "${commandId}" hotkey ${JSON.stringify(spec.hotkey)} needs Mod (e.g. "Mod+Shift+E"); ignored`))
+      delete spec.hotkey
+    }
     try {
       register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(spec) })
     } catch (e) {
-      recordAddonFault({ addonId }, e) // 主进程已消毒过,到这里还不对就是宿主自己的事:记一笔,别的照登
+      recordAddonFault({ addonId }, e)
     }
   }
 }
@@ -153,15 +166,22 @@ export function registerManifestOverlay(addonId: string, baseId: string, overlay
 // ───────────────────────────── 等确认框时停表 ─────────────────────────────
 
 const openConfirms = new Map<string, number>()
-const confirmWaiters = new Map<string, Set<() => void>>()
+/** 每个拓展的确认框「开了 / 全关了」的订阅者(前面问一句的计时器)。 */
+const confirmWatchers = new Map<string, Set<(open: boolean) => void>>()
 
+function confirmChanged(addonId: string, open: boolean): void {
+  for (const w of [...(confirmWatchers.get(addonId) ?? [])]) w(open)
+}
+function confirmOpened(addonId: string): void {
+  const n = (openConfirms.get(addonId) ?? 0) + 1
+  openConfirms.set(addonId, n)
+  if (n === 1) confirmChanged(addonId, true)
+}
 function confirmClosed(addonId: string): void {
   const n = (openConfirms.get(addonId) ?? 1) - 1
   if (n > 0) { openConfirms.set(addonId, n); return }
   openConfirms.delete(addonId)
-  const waiters = confirmWaiters.get(addonId)
-  confirmWaiters.delete(addonId)
-  for (const w of waiters ?? []) w()
+  confirmChanged(addonId, false)
 }
 
 /** 拓展的 ctx(context.ts decorateAddonContext):把 `ctx.ui.confirm` 换成「开着的时候记一笔」的版本,
@@ -173,7 +193,7 @@ export function trackAddonConfirm(ctx: PluginContext, addonId: string): void {
   ctx.ui = {
     ...ui,
     confirm(opts) {
-      openConfirms.set(addonId, (openConfirms.get(addonId) ?? 0) + 1)
+      confirmOpened(addonId)
       let answer: Promise<boolean>
       try {
         answer = confirm.call(ui, opts)
@@ -186,33 +206,26 @@ export function trackAddonConfirm(ctx: PluginContext, addonId: string): void {
   }
 }
 
-/** `ms` 之后调 `onExpire`;到点时这个拓展开着宿主确认框 → 等框都关了再给 `ms`。返回取消函数。 */
-function deadline(addonId: string, ms: number, onExpire: () => void): () => void {
+/** 前面问一句的计时:`ms` 之后调 `onExpire`。这个拓展开着宿主确认框时停表,框全关了重新给满 `ms`。返回取消函数。 */
+function askDeadline(addonId: string, ms: number, onExpire: () => void): () => void {
   let done = false
   let timer: ReturnType<typeof setTimeout> | undefined
-  let unwait: (() => void) | undefined
-  const arm = (): void => { timer = setTimeout(fire, ms) }
-  const fire = (): void => {
-    timer = undefined
-    if (done) return
-    if (openConfirms.get(addonId)) {
-      const waiter = (): void => { unwait = undefined; if (!done) arm() }
-      let set = confirmWaiters.get(addonId)
-      if (!set) confirmWaiters.set(addonId, (set = new Set()))
-      set.add(waiter)
-      const mine = set
-      unwait = () => { mine.delete(waiter) }
-      return
-    }
-    done = true
-    onExpire()
+  const stopTimer = (): void => { if (timer !== undefined) clearTimeout(timer); timer = undefined }
+  const arm = (): void => {
+    stopTimer()
+    timer = setTimeout(() => { timer = undefined; if (!done) { done = true; off(); onExpire() } }, ms)
   }
-  arm()
-  return () => {
-    done = true
-    if (timer !== undefined) clearTimeout(timer)
-    unwait?.()
+  const watcher = (open: boolean): void => { if (done) return; if (open) stopTimer(); else arm() }
+  let set = confirmWatchers.get(addonId)
+  if (!set) confirmWatchers.set(addonId, (set = new Set()))
+  set.add(watcher)
+  const mine = set
+  const off = (): void => {
+    mine.delete(watcher)
+    if (!mine.size && confirmWatchers.get(addonId) === mine) confirmWatchers.delete(addonId)
   }
+  if (!openConfirms.get(addonId)) arm()
+  return () => { done = true; stopTimer(); off() }
 }
 
 // ───────────────────────────── 派发 ─────────────────────────────
@@ -232,15 +245,31 @@ export function asAgentDispatch<R>(fn: () => R): R {
 
 const isThenable = (v: unknown): v is PromiseLike<unknown> => !!v && typeof (v as { then?: unknown }).then === 'function'
 
-/** 给拓展看的副本:普通对象和数组逐层复制并冻结,别的(函数、类实例)原样。拓展改不到原动作要用的那一份。 */
-function readonlyCopy<V>(v: V, depth = 0): V {
-  if (!v || typeof v !== 'object' || depth > 8) return v
-  if (Array.isArray(v)) return Object.freeze(v.map((x) => readonlyCopy(x, depth + 1))) as V
+/** 给拓展看的副本:普通对象和数组逐层复制并冻结(认得出环,不限层数;只抄自有的可枚举数据属性,getter 不调),
+ *  别的(函数、类实例、Map 等)原样。拓展改不到原动作要用的那一份普通数据。可能抛错(Proxy 之类),调用处兜住。 */
+function readonlyCopy<V>(v: V, seen = new Map<object, unknown>()): V {
+  if (!v || typeof v !== 'object') return v
+  if (seen.has(v)) return seen.get(v) as V
+  const isArray = Array.isArray(v)
   const proto = Object.getPrototypeOf(v)
-  if (proto !== Object.prototype && proto !== null) return v
-  const out: Record<string, unknown> = {}
-  for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = readonlyCopy(x, depth + 1)
+  if (!isArray && proto !== Object.prototype && proto !== null) return v
+  const out = (isArray ? [] : {}) as Record<string | number, unknown>
+  seen.set(v, out)
+  for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(v))) {
+    if (!d.enumerable || !('value' in d)) continue
+    out[k] = readonlyCopy(d.value, seen)
+  }
   return Object.freeze(out) as V
+}
+
+/** 复制一份给拓展;复制失败是宿主这边的事(参数 / 回执本身读不了):记宿主日志,回 `skip`,这一次跳过拓展那几步、不记到拓展头上。 */
+function snapshot<V>(v: V, what: string): { ok: true; value: V } | { ok: false } {
+  try {
+    return { ok: true, value: readonlyCopy(v) }
+  } catch (e) {
+    console.error(`[amadeus] add-on command steps skipped: could not copy the ${what}`, e)
+    return { ok: false }
+  }
 }
 
 const stepRef = (h: AddonHookRecord, extra: () => boolean = () => true): AddonStepRef =>
@@ -253,7 +282,7 @@ function hooksFor(pluginId: string, commandId: string, kind: 'command-before' | 
 }
 
 /** 问一句:'cancel' 只在它明确答 false 时;出错 / 超时(记一笔)/ 这一条中途没了(不记)都是 'go'。 */
-function askBefore(h: AddonHookRecord, args: Record<string, unknown> | undefined): Promise<'go' | 'cancel'> {
+function askBefore(h: AddonHookRecord, args: Readonly<Record<string, unknown>> | undefined): Promise<'go' | 'cancel'> {
   const payload = payloads.get(h)
   if (payload?.kind !== 'before') return Promise.resolve('go')
   return new Promise((resolve) => {
@@ -269,59 +298,87 @@ function askBefore(h: AddonHookRecord, args: Record<string, unknown> | undefined
     }
     // 拓展停用 / 撤了这一条 / 被停:不再等,当它没装(迟到的回答作废,不记错)
     off = addonHooks.subscribe((c) => { if (c.hook === h && (c.type === 'remove' || !active(c.hook))) finish('go') })
-    stop = deadline(h.addonId, ADDON_STEP_TIMEOUT_MS, () => {
+    stop = askDeadline(h.addonId, ADDON_STEP_TIMEOUT_MS, () => {
       if (decided) return
       recordAddonFault({ addonId: h.addonId, hookId: h.id }, new Error(`before-step on "${h.target.name}" did not answer within ${ADDON_STEP_TIMEOUT_MS / 1000}s`))
       finish('go')
     })
     // 定了之后(超时 / 中途没了)它再答、再抛都作废:alive 跟着 decided 一起翻,同一步只记一次错
-    void runAddonStep(stepRef(h, () => !decided), () => payload.step(readonlyCopy(args)))
-      .then((r) => finish(r.ok && r.value === false ? 'cancel' : 'go'))
+    void runAddonStep(stepRef(h, () => !decided), () => payload.step(args as Record<string, unknown> | undefined))
+      .then((r) => finish(r.ok && r.value === false ? 'cancel' : 'go'), () => finish('go'))
   })
 }
 
 /** 后面接的那几步,依次跑;每一步最多等 5 秒(不算错)就接着跑下一个。 */
 async function runAfterSteps(hooks: readonly AddonHookRecord[], args: Record<string, unknown> | undefined, receipt: unknown): Promise<void> {
-  const a = readonlyCopy(args)
-  const r = readonlyCopy(receipt)
+  const a = snapshot(args, 'command arguments')
+  const r = snapshot(receipt, 'command result')
+  if (!a.ok || !r.ok) return
   for (const h of hooks) {
     const payload = payloads.get(h)
     if (payload?.kind !== 'after' || !live(h)) continue
-    const done = runAddonStep(stepRef(h), () => payload.step(a, r))
+    const done = runAddonStep(stepRef(h), () => payload.step(a.value, r.value))
     await new Promise<void>((resolve) => {
-      const stop = deadline(h.addonId, ADDON_STEP_TIMEOUT_MS, resolve)
-      void done.then(() => { stop(); resolve() })
+      // 调用方本来就不等这一步,确认框不停表:5 秒后接着跑下一个拓展的那一步
+      const timer = setTimeout(resolve, ADDON_STEP_TIMEOUT_MS)
+      void done.then(() => { clearTimeout(timer); resolve() }, () => { clearTimeout(timer); resolve() })
     })
   }
 }
+const startAfterSteps = (hooks: readonly AddonHookRecord[], args: Record<string, unknown> | undefined, receipt: unknown): void => {
+  runAfterSteps(hooks, args, receipt).catch((e) => console.error('[amadeus] add-on after-steps failed', e))
+}
 
-/** 原动作跑一次;成功了(同步值或 promise 兑现)再放后面那几步出去。返回值原样交回调用方,不等后面那几步。 */
+/** 原动作跑一次;成功了(同步值或 promise 兑现)再放后面那几步出去。返回值交回调用方,不等后面那几步。 */
 function runThenAfter<A extends Record<string, unknown> | undefined, R>(original: (args: A) => R, args: A, after: readonly AddonHookRecord[]): R {
   const value = original(args) // 同步抛错原样往外抛,后面那几步不跑
   if (!after.length) return value
-  if (isThenable(value)) Promise.resolve(value).then((v) => runAfterSteps(after, args, v), () => {}) // 原动作出错:错归调用方,后面不跑
-  else queueMicrotask(() => { void runAfterSteps(after, args, value) })
-  return value
+  if (!isThenable(value)) {
+    queueMicrotask(() => startAfterSteps(after, args, value))
+    return value
+  }
+  // 交回的是接在原 promise 上的那一个:原动作出错 → 它带着同一个错 reject(后面那几步不跑),调用方没接住照样报
+  // 「未处理」—— 不在原 promise 上挂一个吞错的处理,免得没接错的入口(快捷键分发、台架)把原动作的错悄悄吃掉。
+  return Promise.resolve(value).then((v) => {
+    startAfterSteps(after, args, v)
+    return v
+  }) as unknown as R
 }
 
-/** 派发那一刻的合成:前面问一句 → 原动作最多一次 → 后面接一步。没有生效的挂接 → 就是 `original(args)`。 */
+/** 派发那一刻的合成:前面问一句 → 原动作最多一次 → 后面接一步。没有生效的挂接 → 就是 `original(args)`
+ *  (Agent 发起的照旧在「Agent」标记下调)。`baseAlive` = 登记这条命令的那次装载还在不在(等问一句期间原插件停了就不再调)。 */
 export function composeCommandRun<A extends Record<string, unknown> | undefined, R>(
   pluginId: string, commandId: string, source: CommandDispatchSource,
-  original: (args: A) => R, args: A,
+  original: (args: A) => R, args: A, baseAlive?: () => boolean,
 ): R {
+  const call = (a: A): R => (source === 'agent' ? asAgentDispatch(() => original(a)) : original(a))
   const before = hooksFor(pluginId, commandId, 'command-before', source)
   const after = hooksFor(pluginId, commandId, 'command-after', source)
-  if (!before.length && !after.length) return original(args)
-  if (!before.length) return runThenAfter(original, args, after)
+  if (!before.length && !after.length) return call(args)
+  if (!before.length) return runThenAfter(call, args, after)
+  const copy = snapshot(args, 'command arguments')
+  if (!copy.ok) return call(args) // 参数复制不了:这一次当拓展没装
   return (async () => {
     for (const h of before) {
-      if ((await askBefore(h, args)) === 'cancel') {
+      if ((await askBefore(h, copy.value)) === 'cancel') {
         if (source === 'agent') throw new AddonCommandCancelledError(commandId, h.addonId)
         return undefined
       }
     }
-    return runThenAfter(original, args, after)
+    if (baseAlive && !baseAlive()) {
+      // 原插件在等的这段时间里停了 / 重载了:它登记的这条命令已经撤了,不再调它的旧处理函数
+      if (source === 'agent') throw new Error(`command "${commandId}" is no longer available: its plugin stopped`)
+      return undefined
+    }
+    return runThenAfter(call, args, after)
   })() as unknown as R
+}
+
+/** 每个插件这一次装载的那本账(host.ts addonContextBuilt 对每个插件都记一笔,开关开着才有):
+ *  命令登记时按它认「登记这条命令的那次装载还在不在」。 */
+const commandScopes = new Map<string, EffectScope>()
+export function noteCommandScope(pluginId: string, scope: EffectScope): void {
+  commandScopes.set(pluginId, scope)
 }
 
 /**
@@ -332,10 +389,12 @@ export function composeCommandRun<A extends Record<string, unknown> | undefined,
  */
 export function wrapCommandEntry<T extends CommandContribution>(pluginId: string, command: T): T {
   const run = command.run
+  const scope = commandScopes.get(pluginId)
+  const baseAlive = scope ? () => scope.alive() : undefined
   const wrapped: T = {
     ...command,
     run(this: unknown, args?: Record<string, unknown>) {
-      return composeCommandRun(pluginId, command.id, agentFallbackDepth > 0 ? 'agent' : 'human', (a) => run.call(this, a), args)
+      return composeCommandRun(pluginId, command.id, agentFallbackDepth > 0 ? 'agent' : 'human', (a) => run.call(this, a), args, baseAlive)
     },
   }
   const invoke = command.invoke
@@ -344,7 +403,7 @@ export function wrapCommandEntry<T extends CommandContribution>(pluginId: string
     wrapped.invoke = {
       ...invoke,
       run(this: unknown, args: Record<string, unknown>) {
-        return composeCommandRun(pluginId, command.id, 'agent', (a) => agentRun.call(this, a), args)
+        return composeCommandRun(pluginId, command.id, 'agent', (a) => agentRun.call(this, a), args, baseAlive)
       },
     }
   }
@@ -362,7 +421,7 @@ function patchItem(orig: CommandContribution, patch: AddonCommandOverlay): Comma
   if (typeof title === 'string') item.title = title
   else if (title !== undefined) item.title = () => pluginText(title, pluginText(orig.title)) // { zh, en } / 函数:渲染期按当前语言求值,出错回原标题
   if (patch.hotkey === null) delete item.hotkey
-  else if (typeof patch.hotkey === 'string') item.hotkey = patch.hotkey // 用户设过的键照旧优先(命令桥按用户覆盖判)
+  else if (typeof patch.hotkey === 'string' && pluginDefaultHotkey(patch.hotkey)) item.hotkey = patch.hotkey // 用户设过的键照旧优先(命令桥按用户覆盖判)
   return item
 }
 
@@ -413,5 +472,5 @@ export function checkCommandTarget(hook: AddonHookRecord, commands: readonly { p
 /** 只给测试用:清空确认框计数。 */
 export function resetAddonCommandsForTest(): void {
   openConfirms.clear()
-  confirmWaiters.clear()
+  confirmWatchers.clear()
 }

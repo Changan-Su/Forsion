@@ -20,7 +20,7 @@ import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
-import { asAgentDispatch, commandRows, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
+import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -40,6 +40,7 @@ export function addonCommandEntry<T extends CommandContribution>(pluginId: strin
  */
 export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: EffectScope, plugins: readonly AmadeusPlugin[]): void {
   if (!addonsEnabled()) return
+  noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
   const ext = self?.extends?.[0]

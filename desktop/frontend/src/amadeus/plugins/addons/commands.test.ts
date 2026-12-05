@@ -12,8 +12,13 @@
  *  E 改样子:manifest `overlay`(没有 main.js 的拓展)和 `ctx.base.commands.overlay` 改标题 / 默认键 / 隐藏;用户设过的键优先;
  *    命令表只在改法变了时才重写;开关关着时 manifest 的改法不生效。
  *  F 等宿主确认框时 5 秒钟停表。 G 「命令还在不在」与 manifest 消毒。
+ *  H Codex 评审后补的:等问一句时原插件停了不再调它的旧处理函数;Agent 标记跟到嵌套命令;深层 / 成环参数也冻结;
+ *    确认框真停表(4.9 秒关框后答 false 仍算取消);后面那一步不被确认框卡住;复制失败 / 抛怪值不连累;不收按不出来的默认键;
+ *    manifest 里只换键的顺序不重起拓展。
  * 负对照(实跑过,见 PR):composeCommandRun 不看 agent 标记 → D 红;askBefore 不设 5 秒 → A「一直不返回」与 F 红;
- *  runThenAfter 改成等后面那一步再回 → B「调用方不等」红;commandRows 每次新造 item → E「命令表只在改法变了时才重写」红。
+ *  runThenAfter 改成等后面那一步再回 → B「调用方不等」红;commandRows 每次新造 item → E「命令表只在改法变了时才重写」红;
+ *  不跟踪确认框 → F 红;不查原插件那次装载 / 不带 Agent 标记 / 复制限 8 层 / 确认框不停表 / 后面那一步跟着确认框停表 /
+ *  不核默认键 / overlay 按书写顺序比 → H 对应那条红。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AddonManifestOverlay, ExternalPluginSource } from '@amadeus-shared/ipc'
@@ -76,14 +81,17 @@ const BASE_BODY = `
     invoke: { description: 'Open the desk' } })
   ctx.registerCommand({ id: 'write', title: 'Write', run: async () => {
     await ctx.app.writeFile('Plugins/forsion-extend/out.md', 'x'); globalThis.__ran.push({ via: 'write' }); throw new Error('failed after writing') } })
-  ctx.registerCommand({ id: 'later', title: 'Later', run: async () => { await null; globalThis.__ran.push({ via: 'later' }); return 'later' } })`
+  ctx.registerCommand({ id: 'later', title: 'Later', run: async () => { await null; globalThis.__ran.push({ via: 'later' }); return 'later' } })
+  ctx.registerCommand({ id: 'outer', title: 'Outer', run: () => { globalThis.__ran.push({ via: 'outer' }); ctx.app.runCommand('amadeus:forsion-extend:inner') },
+    invoke: { description: 'Run inner' } })
+  ctx.registerCommand({ id: 'inner', title: 'Inner', run: () => { globalThis.__ran.push({ via: 'inner' }) } })`
 const ADDON_BODY = `globalThis.__ctx[${JSON.stringify(ADDON)}] = ctx; globalThis.__onAddon && globalThis.__onAddon(ctx)`
 const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })
 const addonSrc = (over: Partial<ExternalPluginSource> = {}): ExternalPluginSource =>
   src(ADDON, ADDON_BODY, { apiVersion: 2, version: '0.1.0', extends: [{ id: EXT }], ...over })
 
-async function load(opts: { overlay?: AddonManifestOverlay; code?: string; addon?: boolean } = {}) {
-  env.sources = [src(EXT, BASE_BODY, { locked: true }), ...(opts.addon === false ? [] : [addonSrc({ overlay: opts.overlay, code: opts.code ?? ADDON_BODY })])]
+async function load(opts: { overlay?: AddonManifestOverlay; code?: string; addon?: boolean; locked?: boolean } = {}) {
+  env.sources = [src(EXT, BASE_BODY, { locked: opts.locked ?? true }), ...(opts.addon === false ? [] : [addonSrc({ overlay: opts.overlay, code: opts.code ?? ADDON_BODY })])]
   await st().loadExternal()
   await flush()
   return g.__ctx[ADDON]?.base
@@ -502,5 +510,129 @@ describe('G 「命令还在不在」与 manifest 消毒', () => {
     expect(addonOverlayOf({ apiVersion: 2, extends: { id: 'fc' }, overlay })).toEqual(overlay)
     expect(addonOverlayOf({ apiVersion: 1, overlay })).toBeUndefined()
     expect(addonOverlayOf({ apiVersion: 1, extends: { id: 'fc' }, overlay })).toBeUndefined()
+  })
+})
+
+// ───────────────────────────── H Codex 评审后补的 ─────────────────────────────
+
+describe('H 评审后补的边界', () => {
+  it('等前面那一步时原插件停了:不再调它已经撤掉的处理函数(人点回 undefined);只停拓展时原插件照跑', async () => {
+    const base = (await load({ locked: false }))! // 锁着的首方包停不掉
+    let answer!: (v: boolean) => void
+    base.commands.before(CMD, () => new Promise<boolean>((r) => { answer = r }))
+    const p = row()!.run()
+    await flush()
+    st().disable(EXT) // 连带先停拓展(它那一条撤了 → 不再等),再停原插件
+    expect(await p).toBeUndefined()
+    answer(true)
+    await flush()
+    expect(g.__ran).toEqual([])
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('Agent 发起、隔了一拍才跑的原动作里再经 runCommand 跑的命令,也按 Agent 算(只在人点时跑的那一步不跑)', async () => {
+    const base = (await load())!
+    base.commands.before('outer', async () => { await null; return true }, { agent: true })
+    const humanOnly = vi.fn()
+    base.commands.before('inner', humanOnly)
+    expect(await runAgentCommand(`amadeus:${EXT}:outer`)).toEqual({ ok: true })
+    await flush()
+    expect(g.__ran.map((r) => r.via)).toEqual(['outer', 'inner'])
+    expect(humanOnly).not.toHaveBeenCalled()
+  })
+
+  it('参数再深、成环也是冻结的副本:改不到原动作收到的那一份', async () => {
+    const base = (await load())!
+    const deep: Record<string, unknown> = {}
+    let node = deep
+    for (let i = 0; i < 12; i++) { const next: Record<string, unknown> = {}; node.next = next; node = next }
+    node.leaf = 'original'
+    const cyclic: Record<string, unknown> = { deep }
+    cyclic.self = cyclic
+    base.commands.before(CMD, (a) => {
+      let n = (a as { deep: Record<string, unknown> }).deep
+      while (n.next) n = n.next as Record<string, unknown>
+      try { n.leaf = 'changed' } catch { /* 冻结的 */ }
+      expect((a as { self: unknown }).self).toBe(a)
+    })
+    await row()!.run(cyclic)
+    expect(node.leaf).toBe('original')
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('确认框在 4.9 秒关上、0.2 秒后答 false:仍算取消(框关了重新给满 5 秒),不记错', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const base = (await load())!
+    let answer!: (v: boolean) => void
+    env.confirm = () => new Promise<boolean>((r) => { answer = r })
+    const ui = g.__ctx[ADDON].ui!
+    base.commands.before(CMD, async () => {
+      await ui.confirm!({ title: 'Sure?' })
+      await new Promise((r) => setTimeout(r, 200))
+      return false
+    })
+    const p = row()!.run()
+    await vi.advanceTimersByTimeAsync(4900)
+    answer(true)
+    await vi.advanceTimersByTimeAsync(200)
+    await p
+    await flush()
+    expect(g.__ran).toEqual([])
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('后面那一步开着确认框不关:不卡住下一个拓展的那一步(5 秒后接着跑)', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const base = (await load())!
+    env.confirm = () => new Promise<boolean>(() => {})
+    const ui = g.__ctx[ADDON].ui!
+    const next = vi.fn()
+    base.commands.after(CMD, () => ui.confirm!({ title: 'Back up?' }).then(() => {}))
+    base.commands.after(CMD, next)
+    expect(row()!.run()).toBe('ran')
+    await vi.advanceTimersByTimeAsync(ADDON_STEP_TIMEOUT_MS)
+    await flush()
+    expect(next).toHaveBeenCalledTimes(1)
+  })
+
+  it('参数 / 回执复制不了(Proxy)或带抛错的 getter:不调 getter;复制不了就跳过拓展那几步,不记到拓展头上', async () => {
+    const base = (await load())!
+    const step = vi.fn()
+    base.commands.before(CMD, step)
+    const nasty = new Proxy({}, { ownKeys() { throw new Error('no keys') } })
+    expect(await row()!.run(nasty as Record<string, unknown>)).toBe('ran')
+    expect(step).not.toHaveBeenCalled()
+    const getter = Object.defineProperty({ ok: 1 }, 'boom', { enumerable: true, get() { throw new Error('getter') } })
+    await row()!.run(getter)
+    expect(step).toHaveBeenCalledWith({ ok: 1 })
+    expect(addonFaults(ADDON)).toEqual([])
+  })
+
+  it('拓展抛出的东西变不成文字(Object.create(null)):照样当出错记一笔,不等到超时', async () => {
+    const base = (await load())!
+    base.commands.before(CMD, () => { throw Object.create(null) })
+    expect(await row()!.run()).toBe('ran')
+    await flush()
+    expect(addonFaults(ADDON).map((f) => f.message)).toEqual(['(an error that cannot be shown as text)'])
+  })
+
+  it('按不出来的默认键不收:代码那扇门报 TypeError;manifest 里的只丢这一项、原插件的键照旧、记一笔', async () => {
+    const base = (await load({ overlay: { commands: { [CMD]: { title: 'Renamed', hotkey: 'Shift+E' } } } }))!
+    expect(title(row()!.title)).toBe('Renamed')
+    expect(row()!.hotkey).toBe('mod+shift+y')
+    expect(addonFaults(ADDON).map((f) => f.message)).toEqual([expect.stringContaining('needs Mod')])
+    expect(() => base.commands.overlay(CMD, { hotkey: 'Shift+E' })).toThrow(TypeError)
+  })
+
+  it('manifest 里只换了键的顺序:不重起拓展(setup 只跑一次)', async () => {
+    let setups = 0
+    g.__onAddon = () => { setups++ }
+    const a: AddonManifestOverlay = { commands: { [CMD]: { title: 'T', hotkey: 'Mod+Shift+J' }, open: { hidden: true } } }
+    const b: AddonManifestOverlay = { commands: { open: { hidden: true }, [CMD]: { hotkey: 'Mod+Shift+J', title: 'T' } } }
+    await load({ overlay: a })
+    env.sources = [env.sources[0], addonSrc({ overlay: b })]
+    await st().reloadExternal()
+    await flush()
+    expect(setups).toBe(1)
   })
 })

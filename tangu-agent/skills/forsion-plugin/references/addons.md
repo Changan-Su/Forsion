@@ -80,7 +80,7 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
 - `after(id, step, opts?)`: runs only after the action succeeded; `receipt` is what the action returned (the Agent
   receipt on an Agent call). The caller does not wait for it; a throw is booked, the action's result is unchanged.
   After 5 seconds the host moves on to the next add-on's step (slow is not a fault). Not run when the action failed.
-- Order: add-ons run in install order. The action runs at most once and is never replayed. `args` and `receipt` are
+- Order: add-ons run in the order they registered (started). The action runs at most once and is never replayed. `args` and `receipt` are
   frozen copies: you can't change what the action receives. No "replace the action" in this phase.
 - Agent: your steps do **not** inherit the base's Agent opt-in. Default = only when a person starts the command.
   `{ agent: true }` also runs it on Agent calls. `{ optional: true }` = if a later base version drops this command,
