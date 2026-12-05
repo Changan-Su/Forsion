@@ -339,7 +339,7 @@ describe('⑤ 挂接表 / 出错记账 / 目标在不在', () => {
     expect(addonFaults('addon-a')).toHaveLength(3)
   })
 
-  it('目标在不在的缺省实现:命令看此刻登记没有(没登记 = 还没出现);活动对 manifest events;界面 / 菜单 / 数据 / 样式判不了', () => {
+  it('目标在不在的缺省实现:命令看此刻登记没有(没登记 = 还没出现);活动对 manifest events + 本机见过的;界面 / 菜单 / 数据 / 样式判不了', () => {
     const scope = createEffectScope('addon-a')
     const t = createAddonHookTable()
     const mk = (kind: Parameters<typeof t.register>[0]['kind'], name: string) => t.register({ addonId: 'addon-a', baseId: 'fc', kind, target: { name } }, scope).hook
@@ -347,7 +347,15 @@ describe('⑤ 挂接表 / 出错记账 / 目标在不在', () => {
     expect(checkHookTarget(mk('command-before', 'export'), env)).toBe('present')
     expect(checkHookTarget(mk('command-overlay', 'gone'), env)).toBe('not-yet')
     expect(checkHookTarget(mk('signal', 'activity:review'), env)).toBe('present')
-    expect(checkHookTarget(mk('signal', 'activity:renamed'), env)).toBe('absent')
+    // 活动信号四条(12-05 补判法):没声明本身不算没了(activity.log 不查声明),以前见它声明过才算
+    expect(checkHookTarget(mk('signal', 'activity:renamed'), env)).toBe('unknown')
+    expect(checkHookTarget(mk('signal', 'activity:renamed'), { ...env, declaredBefore: ['review', 'renamed'] })).toBe('absent')
+    expect(checkHookTarget(mk('signal', 'activity:renamed'), { ...env, declaredBefore: ['renamed'], loggedThisVersion: ['renamed'] })).toBe('present')
+    expect(checkHookTarget(mk('signal', 'activity:renamed'), { commands: [], declaredBefore: ['renamed'] })).toBe('absent') // 新版整个 events 删了
+    expect(checkHookTarget(mk('signal', 'activity:review'), { ...env, declaredBefore: [] })).toBe('present')
+    for (const name of ['achievement:renamed', 'file:renamed', 'data', 'activity']) {
+      expect(checkHookTarget(mk('signal', name), { commands: [], declaredBefore: ['renamed'], loggedThisVersion: [] }), name).toBe('unknown')
+    }
     expect(checkHookTarget(mk('signal', 'data'), env)).toBe('unknown')
     for (const kind of ['view-insert', 'view-on', 'view-text', 'menu-add', 'data-read', 'style'] as const) expect(checkHookTarget(mk(kind, 'x'), env)).toBe('unknown')
   })

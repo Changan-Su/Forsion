@@ -240,7 +240,9 @@ that settles one microtask later (same value / reason).
   add-on keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook your add-on can
   live without: then only that hook is skipped ("1 not matched"). Nothing is saved: when the base comes back to a
   version that matches (for example, the user rolls it back), the hooks resume. The user gets one inbox message per
-  base version.
+  base version. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
+  event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event
+  the base never declared is never treated as gone and is still delivered.
 - Pausing can't undo what the add-on already did (files written, requests sent).
 
 ## Testing an add-on in the plugin sandbox

@@ -55,6 +55,8 @@ registerMessages({
   'settings.amadeusPlugins.addons.touch.faulted': { zh: '最近的错：{message}', en: 'Last error: {message}' },
   'settings.amadeusPlugins.addons.touch.missing': { zh: '它挂着的「{name}」在 {version} 里没有了', en: '“{name}”, which it hooks into, is gone in {version}' },
   'settings.amadeusPlugins.addons.touch.missingCommand': { zh: '它接着的命令「{name}」在 {version} 里没有了', en: 'The “{name}” command it hooks into is gone in {version}' },
+  // 点名听的活动:这一版清单没声明、也还没见它记过(原插件真记一次就自动恢复,所以不说死「没有了」)
+  'settings.amadeusPlugins.addons.touch.missingActivity': { zh: '它听的活动「{name}」在 {version} 里没有声明，也还没记过', en: 'The “{name}” activity it listens for isn’t declared in {version} and hasn’t been logged yet' },
   // 状态小标签(正常运行时不显示)
   'settings.amadeusPlugins.addons.badge.faulted': { zh: '已暂停 · 连续出错', en: 'Paused · kept failing' },
   'settings.amadeusPlugins.addons.badge.mismatch': { zh: '已暂停 · 没对上', en: 'Paused · no longer matches' },
