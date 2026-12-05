@@ -2439,7 +2439,7 @@ export const SettingsModal: React.FC<{
                         </div>
                         {commitErrorHint('cloudUrl')}
                       </SettingsRow>
-                      {isDesktop && cloudAccount && <SettingsRow label={t('cloudRoutes.title')}>
+                      {isDesktop && cloudAccount && <SettingsRow anchor="cloud-routes-link" label={t('cloudRoutes.title')}>
                         <button type="button" className="btn ghost sm" onClick={() => {
                           openSubPage('general', 'g-conn')
                           setFlashAnchor({ id: 'cloud-routes', seq: Date.now() })
