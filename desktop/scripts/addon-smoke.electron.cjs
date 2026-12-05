@@ -39,8 +39,17 @@
  *   亮 / 暗 / 青绿三张截图。界面那次(开着)再加 S12 / S13:两个界面拓展真连错三次(on() 回调、菜单项)被停 →
  *   复习台的按钮和样式、React 视图的挂件、菜单里加的项都没了,原插件不重起;设置里点「重新启用」→ 全回来。
  *
- * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off] [--keep]
+ * Tangu 写拓展(第 6 步,T* / TO*,2026-12-05;另起两次:同一份夹具关着一次、开着一次):真闪卡 + 三个拓展 ——
+ *   朗读按钮是真模型台架(addonwrite)写出来的原样产物(fixtures/addon-read-aloud,来历见 SOURCE.md),走造物真流程装上
+ *   (productsCreate → productsEnsure → productsUpdate devLoad);导出到 Anki、复习轮次直接取技能 references/addons.md
+ *   「Complete examples」例子 2 / 3 的代码(文档里的例子坏了这里就红)。开着(T):复习台头部恰好一个「朗读」、点了读的是此刻显示的字
+ *   (翻面前题面、翻面后题面 + 答案;speechSynthesis.speak 截住不出声)、评完重画后仍恰好一个;复习一张就关掉 → 闪卡记一次活动、
+ *   轮次拓展不记;再开做完剩下那张 → 正好记一条;「导出卡组到 Anki」→ 两张卡的正面 / 背面和卡组逐字对上。
+ *   关着(TO):三个都挡下、头部没有拓展的东西、做完一轮不记、没有导出命令。
+ *
+ * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
+ *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红。
  *   --nc=ui-off 让界面那次「开着」其实写成关 —— U1–U11 必须红(证明界面检查认得出拓展在不在);S12 / S13 要拓展在跑,这时不跑(打一行 SKIP)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
  */
@@ -1176,6 +1185,164 @@ function judgeUiPause(s) {
     JSON.stringify({ reup: p.reup, fc: p.backFc, board: p.backBoard, menu: p.backMenu, baseKept: p.baseKeptAfter }))
 }
 
+// ───────────────────────────── 第 6 步:Tangu 写的拓展 + 技能里的例子(T* / TO*)─────────────────────────────
+/** 真模型台架写出来的朗读拓展(原样,来历见 fixtures/addon-read-aloud/SOURCE.md)。 */
+const READ_ALOUD = path.join(__dirname, 'fixtures', 'addon-read-aloud')
+/** 技能 references/addons.md「Complete examples」里的例子 2 / 3:直接从文档里取代码,文档里的例子坏了这里就红。 */
+const ADDON_DOC = path.join(__dirname, '../../tangu-agent/skills/forsion-plugin/references/addons.md')
+function docExample(heading) {
+  const doc = fs.readFileSync(ADDON_DOC, 'utf8')
+  const at = doc.indexOf(heading)
+  if (at < 0) throw new Error(`references/addons.md 里没有「${heading}」`)
+  const m = /```js\n([\s\S]*?)\n```/.exec(doc.slice(at))
+  const id = m && /"id": "([a-z0-9-]+)"/.exec(m[1])
+  if (!m || !id) throw new Error(`「${heading}」下面没有带 manifest 注释的 js 代码块`)
+  return { id: id[1], code: m[1] }
+}
+/** 两张真卡(第二张的答案有两行:导出成 Anki 时换成 <br>)。 */
+const T_CARDS = [['¿Dónde está la biblioteca?', 'Where is the library?'], ['Hasta mañana', 'See you tomorrow\n(literally: until tomorrow)']]
+const T_DECK = 'Plugins/flashcards/Spanish.deck.md'
+function writeTanguFixture(home) {
+  const plugins = path.join(home, 'plugins')
+  const fc = path.join(plugins, 'flashcards')
+  fs.mkdirSync(fc, { recursive: true })
+  for (const f of ['manifest.json', 'main.js', 'icon.png', 'README.md', 'CHANGELOG.md']) {
+    if (fs.existsSync(path.join(PLUGIN_SRC, f))) fs.copyFileSync(path.join(PLUGIN_SRC, f), path.join(fc, f))
+  }
+  for (const d of ['skills', 'spaces']) if (fs.existsSync(path.join(PLUGIN_SRC, d))) fs.cpSync(path.join(PLUGIN_SRC, d), path.join(fc, d), { recursive: true })
+  const examples = [docExample('### 2. Export to Anki'), docExample('### 3. Note each finished review round')]
+  for (const ex of examples) {
+    fs.mkdirSync(path.join(plugins, ex.id), { recursive: true })
+    fs.writeFileSync(path.join(plugins, ex.id, 'manifest.json'), JSON.stringify({ id: ex.id, name: ex.id, version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' } }))
+    fs.writeFileSync(path.join(plugins, ex.id, 'main.js'), ex.code + '\n')
+  }
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(path.join(vault, 'Plugins', 'flashcards'), { recursive: true })
+  const lines = ['---', 'deck: Spanish', 'fsrs: {}', '---', '']
+  T_CARDS.forEach(([q, a], i) => lines.push(`<!-- card:s${i + 1} -->`, `Q: ${q}`, `A: ${a}`, ''))
+  fs.writeFileSync(path.join(vault, T_DECK), lines.join('\n'))
+  fs.writeFileSync(path.join(vault, 'Plugins', 'flashcards', '.deck-index.json'), JSON.stringify({ decks: [{ path: T_DECK, name: 'Spanish', cards: 2, due: 0, fresh: 2, nextDue: null, touched: Date.now() }] }, null, 2))
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  return { vault, udDev, anki: examples[0].id, rounds: examples[1].id }
+}
+const T_HDR_ADDON = `${FC_HOST} .fc-hdr > [data-forsion-addon]`
+/** 复习台头部拓展加的东西:几个、文字。 */
+const hdrAddons = (win) => win.evaluate((sel) => [...document.querySelectorAll(sel)].map((el) => (el.textContent || '').trim()), T_HDR_ADDON)
+/** 翻面、评「简单」一张(评完闪卡整块重画)。 */
+async function gradeOne(win) {
+  const flip = win.locator(`${FC_HOST} .fc-flip .fc-btn`)
+  if (!(await waitFor(async () => (await flip.count()) > 0, 10000))) return false
+  await flip.first().click()
+  await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
+  await win.locator(`${FC_HOST} .fc-root`).first().press('4')
+  return waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
+}
+const closeReviewTab = (win) => win.evaluate(() => [...document.querySelectorAll('.wb-tab')]
+  .find((t) => /记忆闪卡|Flashcards/.test(t.querySelector('.wb-tab-name')?.textContent || ''))?.querySelector('.wb-tab-close')?.click())
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) } catch { return null } }
+
+async function tanguHalf(root, addonsOn, label) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  const fx = writeTanguFixture(home)
+  const stub = await startStubEngine({ sessions: [], messages: [] })
+  writeShellConfig(fx.udDev, stub.url, addonsOn)
+  // 判哪一套看 label(on = 开着那套断言);addonsOn 只管配置里写什么 —— 负对照 --nc=switch-on 写成开、仍按关着那套判
+  const expectOn = label === 'on'
+  const P = expectOn ? 'T' : 'TO'
+  const roundsFile = path.join(home, 'plugins-data', `${fx.rounds}.json`)
+  const ankiFile = path.join(fx.vault, 'Plugins', fx.anki, 'Spanish.anki.txt')
+  let app
+  try {
+    const run = await launch(root, home, stub)
+    app = run.app
+    const { win } = run
+    // 朗读拓展走造物的真流程:建作品(文件夹名照台架里模型起的「闪卡朗读」)→ 拷进模型写的两个文件 → 在 Forsion 中加载
+    const made = await win.evaluate(() => window.tangu.productsCreate('闪卡朗读'))
+    for (const f of ['manifest.json', 'main.js']) fs.copyFileSync(path.join(READ_ALOUD, f), path.join(made.dir, f))
+    const prod = await win.evaluate((dir) => window.tangu.productsEnsure(dir), made.dir)
+    await win.evaluate((id) => window.tangu.productsUpdate(id, { devLoad: true }), prod.id)
+    const ids = ['flashcards-read-aloud', fx.anki, fx.rounds]
+    let list = []
+    await waitFor(async () => { list = await listPlugins(win); return ids.every((id) => list.some((p) => p.id === id)) }, 20000)
+    const mine = ids.map((id) => list.find((p) => p.id === id) || { id, missing: true })
+    if (expectOn) check(`${P}1 三个拓展都装上(没挡、发了代码):Tangu 写的朗读(造物里「在 Forsion 中加载」)、技能例子里的 Anki 导出与复习轮次`,
+      mine.every((p) => !p.missing && !p.blocked && p.hasCode), JSON.stringify(mine))
+    else check(`${P}1 开关关着:三个拓展都列成不兼容(blocked api),代码没发`, mine.every((p) => !p.missing && p.blocked === 'api' && !p.hasCode), JSON.stringify(mine))
+
+    const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+    await win.waitForTimeout(800)
+    const first = await hdrAddons(win)
+    if (expectOn) {
+      check(`${P}2 复习台头部恰好一个拓展加的按钮,写着「朗读」`, opened && first.length === 1 && first[0] === '朗读', JSON.stringify({ opened, first }))
+      // 截住朗读(不真出声):点一下读题面;翻面后再点读题面 + 答案
+      await win.evaluate(() => { window.__spoken = []; window.speechSynthesis.speak = (u) => { window.__spoken.push(u.text) } })
+      // 闪卡打开时弹的「今天有 N 张卡到期」通知盖在头部右侧(按钮所在):先关掉,不强点
+      for (const x of await win.locator('.ntf-close').all()) await x.click().catch(() => {})
+      await win.waitForTimeout(400)
+      const btn = win.locator(`${T_HDR_ADDON} button`)
+      const q = ((await win.locator(`${FC_HOST} .fc-card .fc-face`).first().textContent()) || '').trim()
+      await btn.first().click()
+      await win.locator(`${FC_HOST} .fc-flip .fc-btn`).first().click()
+      await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
+      const a = ((await win.locator(`${FC_HOST} .fc-divider + .fc-face`).first().textContent().catch(() => '')) || '').trim()
+      // 翻面后真鼠标点不到它(老问题,与拓展无关):宿主看图器的全局 `.iv { position: fixed; inset: 0; z-index: 10000 }`
+      // (components/imageViewer.css)撞上闪卡评分按钮里同名的 `.iv` 小字,翻面后四个 .iv 各自铺满整个窗口,点哪儿都落在「简单 4」上。
+      // 这里只验拓展读的字对不对,所以派发 DOM 点击;那个问题另案修。
+      await btn.first().dispatchEvent('click')
+      const spoken = await win.evaluate(() => window.__spoken)
+      check(`${P}3 点「朗读」读的是卡片此刻显示的字:翻面前只有题面,翻面后题面 + 答案`,
+        !!q && !!a && spoken.length === 2 && spoken[0] === q && spoken[1].includes(q) && spoken[1].includes(a), JSON.stringify({ q, a, spoken }))
+      // 评完这张,闪卡整块重画:按钮还是恰好一个
+      await win.locator(`${FC_HOST} .fc-root`).first().press('4')
+      await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
+      await win.waitForTimeout(500)
+      const after = await hdrAddons(win)
+      check(`${P}4 评完一张、复习台重画之后,按钮还在、仍恰好一个`, after.length === 1 && after[0] === '朗读', JSON.stringify(after))
+      await win.screenshot({ path: path.join(OUT, 'tangu-read-aloud.png') }).catch(() => {})
+      // 复习了一张就关掉复习台:闪卡照样记一次 review 活动,复习轮次拓展不记
+      await closeReviewTab(win)
+      const line = await waitFor(() => reviewLines(home).length === 1, 10000)
+      await win.waitForTimeout(1500)
+      const midway = readJson(roundsFile)
+      check(`${P}5 复习了一张就关掉复习台:闪卡记了一次 review 活动,复习轮次拓展一条都没记`,
+        line && (!midway || (midway.rounds || []).length === 0), JSON.stringify({ lines: reviewLines(home), midway }))
+      // 再打开,把剩下那张做完:这一轮记一条(1 张)
+      await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+      const graded = await gradeOne(win)
+      const done = await waitFor(async () => (await win.locator(`${FC_HOST} .fc-cele`).count()) === 1, 8000)
+      await waitFor(() => (readJson(roundsFile)?.rounds || []).length >= 1, 10000)
+      await win.waitForTimeout(800)
+      const rounds = readJson(roundsFile)?.rounds || []
+      check(`${P}6 把剩下那张做完(复习台出现完成块):复习轮次拓展正好记一条,1 张`,
+        graded && done && rounds.length === 1 && rounds[0].cards === 1 && reviewLines(home).length === 2, JSON.stringify({ graded, done, rounds, lines: reviewLines(home).length }))
+      // 导出到 Anki:两张卡,正面 / 背面和卡组里一字不差(答案里的换行成了 <br>)
+      const exported = await runPalette(win, '导出卡组到 Anki', async () => fs.existsSync(ankiFile))
+      const rows = exported ? fs.readFileSync(ankiFile, 'utf8').split('\n').filter(Boolean).map((l) => l.split('\t')) : []
+      const want = T_CARDS.map(([q2, a2]) => [q2, a2.replace(/\n/g, '<br>')])
+      check(`${P}7 命令面板「导出卡组到 Anki」:工作文件夹里出现 Spanish.anki.txt,两行,正面 / 背面和卡组逐字对上`,
+        exported && JSON.stringify(rows) === JSON.stringify(want), JSON.stringify({ exported, rows, want }))
+    } else {
+      check(`${P}2 开关关着:复习台头部没有拓展加的东西`, opened && first.length === 0 && (await win.locator(`${FC_HOST} [data-forsion-addon]`).count()) === 0, JSON.stringify({ opened, first }))
+      const g1 = await gradeOne(win), g2 = await gradeOne(win)
+      const done = await waitFor(async () => (await win.locator(`${FC_HOST} .fc-cele`).count()) === 1, 8000)
+      await waitFor(() => reviewLines(home).length === 1, 10000)
+      await win.waitForTimeout(1500)
+      check(`${P}3 开关关着做完一轮:闪卡照样记了 review 活动,复习轮次拓展没有任何数据`, g1 && g2 && done && reviewLines(home).length === 1 && !fs.existsSync(roundsFile),
+        JSON.stringify({ g1, g2, done, lines: reviewLines(home).length, rounds: readJson(roundsFile) }))
+      const exported = await runPalette(win, '导出卡组到 Anki', async () => fs.existsSync(ankiFile))
+      check(`${P}4 开关关着:命令面板里没有「导出卡组到 Anki」,也没有导出文件`, !exported && !fs.existsSync(ankiFile), JSON.stringify({ exported }))
+    }
+    const pluginErrors = run.errors.filter((e) => /plugin|addon|拓展|flashcards/i.test(e))
+    check(`${P}8 主窗口没有提到插件 / 拓展的报错`, pluginErrors.length === 0, pluginErrors.slice(0, 3).join(' / '))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    try { stub.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+}
+
 async function main() {
   for (const r of [ROOT, BASELINE].filter(Boolean)) {
     if (!fs.existsSync(path.join(r, 'out/main/main.js'))) { console.error(`缺 ${r}/out/main/main.js —— 先在那边 npm run build`); process.exit(1) }
@@ -1183,7 +1350,8 @@ async function main() {
   if (!PLUGIN_SRC) { console.error('找不到闪卡插件源(Forsion-Instrumentality-Project/forsion-plugin-flashcards),或设 FLASHCARDS_PLUGIN'); process.exit(1) }
   const report = { nc: NC, root: ROOT, baseline: BASELINE, flashcards: JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'manifest.json'), 'utf8')).version }
   try {
-    if (ONLY !== 'on' && ONLY !== 'ui' && NC !== 'ui-off') {
+    const want = (k) => !ONLY || ONLY === k
+    if (want('off') && NC !== 'ui-off') {
       const cur = await offHalf(ROOT, 'branch')
       report.off = cur
       judgeOff(cur)
@@ -1193,8 +1361,8 @@ async function main() {
         compareBaseline(base, cur)
       }
     }
-    if (ONLY !== 'off' && ONLY !== 'ui' && !NC) await onHalf(ROOT)
-    if ((!ONLY || ONLY === 'ui') && (!NC || NC === 'ui-off')) {
+    if (want('on') && !NC) await onHalf(ROOT)
+    if (want('ui') && (!NC || NC === 'ui-off')) {
       if (!LB_SRC) throw new Error('找不到本地备份插件源(Forsion-Instrumentality-Project/forsion-plugin-local-backup),或设 LOCAL_BACKUP_PLUGIN')
       const uiOff = NC ? null : await uiHalf(ROOT, false, 'off')
       if (uiOff) { report.uiOff = uiOff; judgeUiOff(uiOff) }
@@ -1202,6 +1370,11 @@ async function main() {
       report.uiOn = uiOn
       judgeUiOn(uiOn, uiOff)
       judgeUiPause(uiOn)
+    }
+    // 第 6 步:关着那次(TO;--nc=switch-on 时其实写成开,TO 必须红)+ 开着那次(T)
+    if (want('tangu') && (!NC || NC === 'switch-on')) {
+      await tanguHalf(ROOT, NC === 'switch-on', NC ? 'nc' : 'off')
+      if (!NC) await tanguHalf(ROOT, true, 'on')
     }
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)

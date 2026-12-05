@@ -247,7 +247,8 @@ the sandbox (only when the plugin under test is an add-on), and lands on the bas
 base's commands as well as the add-on's; `screenshot` with `view` opens the base's view by its id. The status line says
 whether the base was found and whether Plugin add-ons is on in the user's own Forsion (off = tell them to turn it on).
 No base installed in the user's Forsion = the add-on has nothing to sit on and doesn't start: check `extends.id` is the
-base's manifest id. Inside the sandbox the add-on counts as made on this device, like "Load into Forsion".
+base's manifest id. Inside the sandbox the add-on counts as made on this device, like "Load into Forsion". The status
+`logs` hold the add-on's own console output only, not the base's.
 
 ## Complete examples
 

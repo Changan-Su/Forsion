@@ -666,13 +666,35 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 Check it with `node check-plugin.mjs <plugin folder>`: it reports use without declaring, declaring level two alone and reaching into React's internals, and lists the level-two modules the plugin takes.
 
-## Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
+## Plugin add-ons: adding features to an installed plugin (`extends` and `ctx.base`, 2026-12-05+, experimental)
 
-An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **It is not finished yet**: an add-on can be installed, starts and stops with its base, can hook the base's commands (see "Hooking the base's commands" below), can add to the base's views and menus and add CSS scoped to its views (see "Adding to the base plugin's UI" below), and can listen to what the base tells the host and read its data (see "Listening to what the base tells the host" and "Reading the base's data" below). The user sees, switches, reorders and pauses add-ons in Settings (see "Where the user sees it, and how it gets stopped" below). Don't build a user-facing feature on it yet.
+An add-on is an ordinary plugin that sits on top of another installed plugin (its base): it doesn't change a single file of the base, the base keeps getting its updates, and the add-on starts and stops with it. To add a button to someone else's plugin, run a step after one of its actions or export its data, write an add-on instead of copying the base and editing it.
+
+What an add-on can do comes in three rings:
+
+1. **The steady ring**: run steps before or after the base's commands, listen to what it tells the host, read its data, and bring commands and views of its own. These keep working when the base changes its UI.
+2. **The UI ring**: add to the base's views, add items to its menus, style its views. These follow the base's UI: when its author changes that block, the add-on needs adapting (the host marks that hook "no longer matches" and pauses it).
+3. **Changing how the base works inside** (how it calculates, a step in the middle of a command, replacing an action): not possible in this version. Either do something close with the first two rings (for example, compute your own value after the command and show it next to theirs), or make your own copy of the base under a new id (which no longer gets the base's updates).
 
 **Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (off by default; takes effect after restarting Forsion). With the switch off, and on Android, the device page, the web app, older Forsion versions and store updates, an add-on package is listed as "incompatible API version" and its code is never read.
 
-**Manifest**:
+### Have Tangu write an add-on
+
+The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.155.0+):
+
+1. finds the base among your installed plugins (under `~/.forsion/plugins/`; a store install's folder is `market-<UUID>`, matched by the id and name in its manifest), reads its manifest and code, and finds its command ids, view ids, what it reports to the host and the class names it draws. **It only reads; it never edits the base's files**: the next update or reinstall of an installed plugin overwrites them, and a built-in plugin fails its signature check after an edit.
+2. picks hooks as in "Choosing hooks" below and shows you a plan, ending with a "New creation" card. When you click the card, it creates the add-on in Creations (`~/Forsion/Project/<creation name>`) and the conversation's working folder moves there.
+3. writes `manifest.json` (a new English id such as `flashcards-read-aloud`; `"apiVersion": 2`; `extends` with the base's id and the version you have installed) and `main.js`.
+4. tries it in the plugin sandbox when it has one (see "Trying an add-on in the plugin sandbox").
+5. tells you in plain words where it hooks, which of those hooks follow the base's UI, which of the base's data it reads, how to turn it on and how to turn it off.
+
+**Turning it on**: Settings › Advanced › Experimental features › turn on "Plugin add-ons" and restart Forsion, then click "Load into Forsion" in this creation's Sandbox panel in Coding Studio. An add-on running this way counts as "made on this device" and may read the base's saved JSON and data folder. Don't use "Install in my Forsion" for an add-on: an installed copy doesn't count as made on this device, so those reads are refused. **Turning it off**: Settings › Plugins › the base › "Add-ons", switch off its row, or turn on "Original only".
+
+When something can't be done (the third ring), Tangu says why first, then offers two ways: something close built from the first two rings, or your own copy of the base under a new id. You choose; neither way edits the installed base.
+
+Writing one yourself works the same way: follow the manifest and examples below, keep it in a creation in Creations, and run it with "Load into Forsion".
+
+### Manifest
 
 ```json
 {
@@ -692,11 +714,35 @@ An add-on is an ordinary plugin that sits on top of another installed plugin (it
 - No engine half: no top-level `tangu-plugins/`, `skills/` or `agents/` folder (any case, anything inside). The desktop refuses it, the store refuses it before unpacking, and the engine skips every package whose manifest has `extends`.
 - The store won't turn an installed ordinary plugin into an add-on in place (files from the old version would survive the unpack): publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
 
+### Lifecycle and the add-on's ctx
+
 **Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
 
-**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described next, `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described in "Hooking the base's commands", `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
 
-**Hooking the base's commands (`ctx.base.commands`, step 2)**: name a command by the base's own short id (the `id` it passed to `registerCommand`, e.g. `flashcards-open` for Flashcards), without the `amadeus:<plugin>:` prefix. Every call returns an undo function; the host undoes them all when the add-on stops. Wherever the command is started from (command palette, shortcut, Ribbon, the phone "⋯" menu, the plugin's settings page, the Agent, Coding Studio's Publish, the sandbox), the same rules apply.
+### Choosing hooks
+
+Start from what the user wants to happen, then take the first row that does it. The first five rows talk to the host and keep working when the base redraws or restyles its UI; the last three follow the base's UI, so tell the user.
+
+| The user wants… | Hook | Follows the base's UI? |
+|---|---|---|
+| something to happen before / after one of its actions (confirm, back up, log, chain another step) | `ctx.base.commands.before` / `.after('<command id>', …)` | no |
+| a command renamed, given another default key, or hidden | manifest `overlay.commands` (no code) or `ctx.base.commands.overlay` | no |
+| to react when the base did something (a round ended, a file was saved, settings changed) | `ctx.base.on('activity:<event>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | no |
+| to use the base's data (export, statistics, search) | `ctx.base.files(glob)` + `ctx.app.readFile`; `ctx.base.data.read()`, `ctx.base.storage.*` (made-on-this-device add-ons only) | no |
+| a new action or a panel of its own | the add-on's own `ctx.registerCommand` / `ctx.registerView` (grouped under the base on the New tab page) | no |
+| a button, badge or line **inside** one of the base's views | `ctx.base.view('<view id>').insert(selector, el)`; `.on()` to listen to its clicks, `.text()` to read what it shows | **yes** |
+| an item in a menu the base opens | `ctx.base.menu({ has: '<an existing item's text>' }).add(…)` | **yes** |
+| its views to look different | `ctx.base.style(css)` | **yes** |
+
+- Find the ids in the base's `main.js`: `registerCommand({ id })`, `registerView({ id })`, `ctx.activity.log('<event>')` (also listed in its manifest `events`), `ctx.achievements.track('<id>')`. Use the short ids, never `amadeus:<plugin>:<id>`. A bundled `main.js` (very long lines) still carries these as strings: search it for `registerCommand`, `registerView`, `class="`, `className`.
+- Selectors: the base's own stable class names and `data-*` attributes, not positions (`:nth-child`) or generated names. Several narrow hooks beat one broad one: each can stop matching on its own.
+- A signal isn't always the moment you think it is: read the code around the `ctx.activity.log` call. Flashcards logs `review` when a round ends **and** when the review page closes midway after some cards were graded, so "a round finished" = `'activity:review'` while its done block (`.fc-cele`) is on screen (example 3).
+- Pass `{ optional: true }` for a hook the add-on can live without, so a later base version that drops it skips just that hook instead of pausing the whole add-on.
+
+### Hooking the base's commands: `ctx.base.commands`
+
+Name a command by the base's own short id (the `id` it passed to `registerCommand`, e.g. `flashcards-open` for Flashcards), without the `amadeus:<plugin>:` prefix. Every call returns an undo function; the host undoes them all when the add-on stops. Wherever the command is started from (command palette, shortcut, Ribbon, the phone "⋯" menu, the plugin's settings page, the Agent, Coding Studio's Publish, the sandbox), the same rules apply.
 
 ```js
 const base = ctx.base
@@ -724,9 +770,7 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
 }
 ```
 
-### Adding to the base plugin's UI: anchors, menus, styles (since step 4)
-
-`ctx.base.view`, `ctx.base.style` and `ctx.base.menu` work now; they are still behind the "Plugin add-ons" switch.
+### Adding to the base plugin's UI: anchors, menus, styles
 
 **View anchors, `ctx.base.view(viewId)`**: point at a block that already exists in one of the base plugin's views and say "put it here". `viewId` is the short id the base passed to `registerView` (the flashcards review desk is `review`). Registering while the view is closed is fine; the host attaches when it opens. Only the base's own views count; there is no window-wide anchor.
 
@@ -766,7 +810,7 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 
 **Views of your own**: views the add-on registers with `ctx.registerView`, like any plugin, are grouped under the base plugin's tile on the New tab page.
 
-### Listening to what the base tells the host: `ctx.base.on` (step 3+)
+### Listening to what the base tells the host: `ctx.base.on`
 
 The host is present every time the base calls a host API, so an add-on can hear what the base got done without the base's author sending anything. There are four routes, and **you name the route you listen to**; there is no "listen to everything":
 
@@ -787,7 +831,7 @@ ctx.base.on('file:**/*.deck.md', (e) => { /* e.name was just written */ })
 - Events are delivered in a later task, after the base's call has settled: if your listener throws or is slow, the base's write result and timing don't change, and the error is recorded against the add-on. `on` returns an unsubscribe function; the host removes everything when the add-on stops.
 - While some add-on listens on a route, the promise the base's `saveData` / `writeFile` returns is a different object that settles one microtask later (same value, same failure reason). With nobody listening on that route, nothing changes.
 
-### Reading the base's data, read-only (step 3+)
+### Reading the base's data, read-only
 
 ```js
 const decks = await ctx.base.files('**/*.deck.md')   // files in the vault: vault-relative paths
@@ -805,7 +849,112 @@ const entries = await ctx.base.storage.list()          // its data folder (the a
 - Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
 - `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), to warn you later when the base's data format changes after an update (this version only records; it doesn't warn yet). It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
 
-**Where the user sees it, and how it gets stopped** (only while the experimental switch is on):
+### Trying an add-on in the plugin sandbox
+
+When the plugin sandbox (the Sandbox panel in Coding Studio, or Tangu's `plugin_sandbox` tool) tests an add-on:
+
+- it copies the base from your Forsion into the sandbox: the package only, keeping its `market-<UUID>` folder name, none of its data (the sandbox's vault and the base's saved JSON start empty, so create the data the base needs first, e.g. a `.deck.md` deck for Flashcards);
+- it turns "Plugin add-ons" on inside the sandbox, only when the plugin under test is an add-on; the switch in your own Forsion is left alone;
+- it lands on the base's Space or view, and running commands in the sandbox reaches the base's commands too;
+- its status says whether the base was found and whether "Plugin add-ons" is on in your own Forsion. With no base installed in your Forsion, the add-on has nothing to sit on and doesn't start: check that `extends.id` is the id in the base's manifest;
+- the add-on counts as made on this device there (as with "Load into Forsion"), so it may read the base's saved data, which is empty in the sandbox;
+- the sandbox's logs hold the add-on's own console output only, not the base's.
+
+The sandbox for an ordinary plugin is unchanged: only that plugin (plus the built-in plugins it names in `requiresPlugins`), and no add-on switch written.
+
+### Complete examples
+
+Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review desk view is `review`: header `.fc-hdr`, card `.fc-card` with the question in the first `.fc-face` and, after flipping, the answer in `.fc-divider + .fc-face`, and `.fc-cele` when the round is done. Decks are `*.deck.md` vault files: each card is a `<!-- card:ID -->` line followed by a `Q:` block and an `A:` block.
+
+**1. A read-aloud button on the review desk (UI ring)**
+
+`manifest.json`:
+
+```json
+{
+  "id": "flashcards-read-aloud",
+  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
+  "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
+  "extends": { "id": "flashcards", "minVersion": "1.3.0" }
+}
+```
+
+`main.js` (the file is the body of `setup(ctx)`; the returned function runs when the add-on stops):
+
+```js
+const review = ctx.base.view('review')
+const en = () => ctx.getLocale?.() === 'en'
+const btn = document.createElement('button')
+btn.className = 'fc-btn ghost sm'                 // the base's own button classes: it looks like theirs
+btn.textContent = en() ? 'Read aloud' : '朗读'
+btn.addEventListener('click', () => {
+  const synth = window.speechSynthesis
+  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
+  if (synth.speaking) { synth.cancel(); return }  // a second click stops it
+  // text() = what the card shows now (null when no card is on screen); the answer only after flipping
+  const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
+  if (!text) return
+  const u = new SpeechSynthesisUtterance(text)
+  u.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US'
+  synth.speak(u)
+})
+review.insert('.fc-hdr', btn, { id: 'read-aloud' })  // the host puts it back after every redraw, exactly once
+return () => window.speechSynthesis?.cancel()
+```
+
+What to tell the user: one hook, a button in the review desk header (`.fc-hdr`), which follows the base's UI; it reads only what the card shows on screen, no data files.
+
+**2. Export to Anki (steady ring: read-only data + its own command)**
+
+```js
+// manifest: "id": "flashcards-anki", "extends": { "id": "flashcards" }, "apiVersion": 2
+const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap((block) => {
+  const m = /^Q:\s?([\s\S]*?)^A:\s?([\s\S]*)$/m.exec(block.trim())
+  return m ? [[m[1].trim(), m[2].trim()]] : []
+})
+// Anki "Import": one note per line, front<TAB>back, HTML allowed
+const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
+ctx.registerCommand({
+  id: 'anki-export',
+  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
+  async run() {
+    const out = []
+    for (const path of await ctx.base.files('**/*.deck.md')) {
+      const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
+      const name = path.split('/').pop().replace(/\.deck\.md$/, '')
+      if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
+    }
+    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
+  },
+})
+```
+
+What to tell the user: no hook on the base's UI; it reads the deck files in the vault (never writes them) and writes `<deck>.anki.txt` into its own working folder `Plugins/flashcards-anki`. In Anki, "Import" that file with two fields, Front and Back.
+
+**3. Note each finished review round (steady ring + one UI check)**
+
+```js
+// manifest: "id": "flashcards-rounds", "extends": { "id": "flashcards" }, "apiVersion": 2
+const review = ctx.base.view('review')
+ctx.base.on('activity:review', async (e) => {
+  // Flashcards also logs `review` when the page closes midway: only a round whose done block is showing counts
+  if (review.text('.fc-cele') == null) return
+  const saved = (await ctx.loadData()) || {}
+  const rounds = Array.isArray(saved.rounds) ? saved.rounds : []
+  rounds.push({ at: new Date().toISOString(), cards: Number(e.detail?.count) || 0 })
+  await ctx.saveData({ ...saved, rounds })
+})
+```
+
+What to tell the user: it listens to the "review" activity Flashcards reports (steady) and checks the review desk's done block (follows the UI); it keeps its own list in its own data, not the base's.
+
+### Where the user sees it, and how it gets stopped
+
+Only while the experimental switch is on:
 
 - **Settings › Plugins › the base plugin's page** has an **Add-ons** section: one row per add-on with its name, source (Mine / Subscribed), what it touches and a switch, plus a status label only when something is wrong. "What it touches" is read straight from the hook table: it lists what you registered through `ctx.base`, nothing you do around it. The user can drag rows to reorder; when several add-ons hook the same place, they run in that order. The base's card in the plugin list says "N add-ons", and your own page says which plugin you extend.
 - **Original only** (one switch per base): pauses every add-on on that plugin without touching their own switches, so the user can tell whether a problem comes from the base or an add-on. Turning it off restores each add-on as it was.
