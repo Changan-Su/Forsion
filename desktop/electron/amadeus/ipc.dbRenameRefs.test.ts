@@ -65,12 +65,13 @@ const embedOf = async (page: string, ref: string): Promise<string | null> => {
   return r.status === 'missing' ? null : r.path
 }
 
-/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份(照编辑器读):独占一段的 `![[x.db]]` 是表格嵌入,
- *  问主进程 dbRead;双链与混在正文 / 表格格里的 `![[..]]` 渲染成链接,先按笔记名(同名笔记优先)、再按渲染端同款
+/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份(照编辑器读):独占一段 / 一软行 / 一个表格格的
+ *  `![[x.db]]` 是表格嵌入,问主进程 dbRead;双链与混在文字里的 `![[..]]` 渲染成链接,先按笔记名(同名笔记优先)、再按渲染端同款
  *  resolveVaultPath。笔记链接记作 `note:路径`,也必须原样保持。 */
 async function targets(page: string): Promise<Array<[string, string | null]>> {
   const { resolveVaultPath } = await import('@amadeus-shared/vaultPath')
   const { resolvePageName } = await import('@amadeus-shared/links')
+  const { isBlockEmbedAt } = await import('@amadeus-shared/db/rewriteDbRefs')
   const files: string[] = await invoke(IPC.listFiles)
   const pages: string[] = await invoke(IPC.listPages)
   const out: Array<[string, string | null]> = []
@@ -79,9 +80,9 @@ async function targets(page: string): Promise<Array<[string, string | null]>> {
     if (/^\s*```/.test(line)) { fence = !fence; continue }
     if (fence) continue
     for (const m of line.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)) {
-      const block = !!m[1] && /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*$/.test(line.slice(0, m.index)) && !line.slice(m.index! + m[0].length).trim()
+      const block = !!m[1] && isBlockEmbedAt(line, m.index!, m[0].length) // 判据与编辑器的对照见 unified/dbRefEmbedParity.test
       if (block) {
-        const name = m[2].split('|')[0].trim()
+        const name = m[2].split(/\\\||\|/)[0].trim()
         if (!name.includes('#') && /\.db$/i.test(name)) out.push([m[0], await embedOf(page, name)])
         continue
       }

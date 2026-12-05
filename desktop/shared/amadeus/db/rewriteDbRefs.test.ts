@@ -77,11 +77,12 @@ describe('rewriteDbRefs:只改确实指向被改名那份的(12-05)', () => {
     expect(rewriteDbRefs('![[Budget.db|视图]]', 'A/N.md', q)).toBe('![[Report.db|视图]]')
   })
 
-  it('只有独占一段的 ![[x.db]] 是嵌入;混在正文 / 表格格里的渲染成链接,按双链判', () => {
+  it('独占一段 / 一软行 / 一个表格格的 ![[x.db]] 是嵌入;混在文字里的渲染成链接,按双链判', () => {
     const p = plan('B/Budget.db', 'B/Report.db', files, ['A/Budget.db', 'B/Budget.db']) // 裸名嵌入读 A 那份
-    expect(rewriteDbRefs('- [ ] ![[Budget.db]]\n> ![[Budget.db]]', 'B/N.md', p)).toBe('- [ ] ![[Budget.db]]\n> ![[Budget.db]]')
+    const embeds = '- [ ] ![[Budget.db]]\n> ![[Budget.db]]\n**![[Budget.db]]**\n| ![[Budget.db\\|视图]] | x |'
+    expect(rewriteDbRefs(embeds, 'B/N.md', p)).toBe(embeds)
     expect(rewriteDbRefs('见 ![[Budget.db]] 行内', 'B/N.md', p)).toBe('见 ![[Report.db]] 行内')
-    expect(rewriteDbRefs('| ![[Budget.db\\|视图]] | x |', 'B/N.md', p)).toBe('| ![[Report.db\\|视图]] | x |')
+    expect(rewriteDbRefs('| a | x ![[Budget.db\\|视图]] |', 'B/N.md', p)).toBe('| a | x ![[Report.db\\|视图]] |')
   })
 
   it('新名与别处同名:裸名写回会落到别处 → 写全路径', () => {

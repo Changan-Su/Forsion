@@ -11,9 +11,9 @@
  *  「现行解析」按语法分两套,和编辑器里实际发生的一致(两套裸名规则本身不一致,是已知的另一件事):
  *   · 双链 `[[x.db]]` / `[[x.db#锚]]`:渲染端 resolveWikiTarget —— 先按笔记名(`x.db.md` 这篇笔记存在就是笔记链接,
  *     不归本函数管),再 resolveVaultPath(同目录优先,再字典序首个;大小写不敏感);
- *   · 嵌入 `![[x.db]]`(独占一段,列表项 / 引用里的段落也算 —— 同 unified/embedLayer 的 EMBED_RE):主进程
+ *   · 嵌入 `![[x.db]]`(独占一段或一软行,列表项 / 引用 / 表格格里的也算 —— 同 unified/embedLayer,见 isBlockEmbedAt):主进程
  *     dbRead → resolveAttachment —— 带路径的先按页相对、再按库根;裸名走 findByBasename(库里遍历序首个,
- *     与源笔记无关,只有文件系统知道顺序)→ 由调用方问好放进快照。和正文混排、在表格格里的 `![[x.db]]`
+ *     与源笔记无关,只有文件系统知道顺序)→ 由调用方问好放进快照。和正文混排的 `![[x.db]]`
  *     不是嵌入,渲染成链接、点开走 resolveWikiTarget → 按双链判。
  *
  *  只有旧名、新名这两个文件名的引用去向可能变,其余一律不看。围栏代码块里的不是引用,跳过。
@@ -47,11 +47,32 @@ const lower = (s: string): string => s.toLowerCase()
 const baseOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1)
 const dirOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
-/** `![[..]]` 前面只有列表 / 任务 / 引用标记、后面只剩空白 = 独占一段 → 编辑器把它渲染成表格嵌入。 */
-const BLOCK_PREFIX = /^\s*(?:(?:>\s?)|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*$/
-const isBlockEmbed = (line: string, at: number, len: number): boolean =>
-  BLOCK_PREFIX.test(line.slice(0, at)) && !line.slice(at + len).trim()
-
+/** 这条 `![[..]]` 在编辑器里是不是表格嵌入(unified/embedLayer:doc.descendants 里每个段落、段落里每一软行,
+ *  去掉强调等标记后的文字恰好是 `![[..]]`)。按行近似:前面只有列表 / 任务 / 引用标记,GFM 表格行里看它所在的那一格;
+ *  两侧可以包着成对的强调符号(`**![[x.db]]**`)。和编辑器的对照钉在 unified/dbRefEmbedParity.test.ts。 */
+const BLOCK_PREFIX = /^\s*(?:(?:>\s?)|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*([*_~=]*)$/
+export function isBlockEmbedAt(line: string, at: number, len: number): boolean {
+  let before = line.slice(0, at)
+  let after = line.slice(at + len)
+  if (/^\s*\|/.test(line)) {
+    // 表格行:只看这一格(未转义的 `|` 是格界)
+    const bars = (t: string): number[] => {
+      const out: number[] = []
+      for (let i = 0; i < t.length; i++) if (t[i] === '|' && t[i - 1] !== '\\') out.push(i)
+      return out
+    }
+    const lastBar = bars(before).pop() ?? -1
+    const nextBar = bars(after)[0] ?? after.length
+    before = before.slice(lastBar + 1)
+    after = after.slice(0, nextBar)
+    const open = /^\s*([*_~=]*)$/.exec(before)
+    const close = /^([*_~=]*)\s*$/.exec(after)
+    return !!open && !!close && open[1] === [...close[1]].reverse().join('')
+  }
+  const open = BLOCK_PREFIX.exec(before)
+  const close = /^([*_~=]*)\s*$/.exec(after)
+  return !!open && !!close && open[1] === [...close[1]].reverse().join('')
+}
 /** dir + rel 拼成库相对路径(消 '.'/'..');越出库根 → null(resolveAttachment 同样拒绝库外)。 */
 const joinRel = (dir: string, rel: string): string | null => {
   const out: string[] = []
@@ -123,7 +144,7 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
   const pageDir = dirOf(norm(pageRel))
   return mapOutsideFences(source, (line) =>
     line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
-      const embed = bang === '!' && isBlockEmbed(line, at, m.length)
+      const embed = bang === '!' && isBlockEmbedAt(line, at, m.length)
       // 名字止于第一个 `|`、表格里的 `\|`,双链还止于 `#`(同 rewriteNoteRefs.splitInner / resolveWikiTarget):
       // 尾巴(别名 / 视图 / 锚点)原样接回。带 `#` 的独占一段的 `![[..]]` 编辑器不当表格嵌入,不管。
       const cut = inner.search(embed ? /\\\||\|/ : /\\\||[#|]/)
