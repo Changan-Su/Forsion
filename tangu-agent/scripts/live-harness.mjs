@@ -66,13 +66,13 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only historian,dream,muse --muse-mode auto   # Muse 三档:ask(缺省)|agent|auto
  *   npm run live:harness -- --only dreamseed [--dream-rounds 5] [--dream-entries 40]   # 有体量的记忆上的整理(10-06):改 memoryDream 的提示 / 校验 / 思考档 / 输出上限后跑;同一份种子连跑多轮,看完成率、有没有丢已有事实、没说过的有没有被记进去
  *   npm run live:harness -- --only layers [--rounds 2] [--layers-neg] --timeout 1800000   # 记忆 / 日志分层(10-13):三句自然的话(只对这段对话有效的指示 / 今天做完的事 + 一条长期偏好 / 近况)各落在哪 —— 模型自己发给 remember / log_event 的、后台判官提的,分开看;改 remember / log_event 的描述、MEMORY_LOG_GUIDANCE / CHAT_MEMORY_GUIDANCE、judgeFieldSpecs 的记忆候选那段后跑;--layers-neg = 负对照(人格和判官都被要求什么都记,须红)
- *   npm run live:harness -- --only refine --historian-mode assist          # 自进化闭环走辅助模式(提名在辅助模式轮里出)
+ *   npm run live:harness -- --only historian,fillinpos       # 卜算子补记(12-04 史官退场):负对照 = 这一轮不给主模型 remember,补记要把埋下的事实记成候选;正对照 = 主模型自己记了,这一轮补记不跑
  *   npm run live:harness -- --only chat,tool --exec-mode sandbox           # 负对照:sandbox 模式下工具走云工作区,未登录应报错而非假空目录
  *   npm run live:harness -- --only conflict                  # 改 skills/amadeus-note-format(同步冲突副本合并)后跑:四问都装载技能 + 双向并集 + 画布对不动 + 子集副本直接删 + 近似非子集不丢内容 + 一次都不许 ask_user
  *   npm run live:harness -- --only autocompact --window 32000  # 自动压缩持久化(09-15):把该模型窗口钉到 32k 灌满 → run 内自动压缩落检查点 → 下个 run 从摘要接着答;改 compaction / hydrate 后跑
  *   npm run live:harness -- --only autocompact --window 100000 --compaction '{"thresholdPercent":25,"keepRecentTokens":500}'  # 百分比旋钮(09-20):大窗口下按 X% 压;负对照 = 同窗口 + --filler <正例灌的段数>、不带 --compaction(须红)
  *   npm run live:harness -- --only cache                     # 前缀缓存命中(A/B/B′/C/D + head hash 探针);token 节省看 scripts/cache-hit-report.mjs
- *   npm run live:harness -- --only forkcache                 # 尾部分叉调用读没读到主循环的前缀缓存(10-10):Historian 分身判官(fork 模式)与 self_brainstorm 第一轮的分身,逐次列 输入 / 缓存;改 localHistorian.ts 的 forkJudge、selfBrainstorm.ts 或 llm/openaiCompat.ts 的 resolveCacheKey 后跑
+ *   npm run live:harness -- --only forkcache                 # 尾部分叉调用读没读到主循环的前缀缓存(10-10):self_brainstorm 第一轮的分身(Historian 分身判官 12-04 随史官退场撤掉),逐次列 输入 / 缓存;改 localHistorian.ts 的 forkJudge、selfBrainstorm.ts 或 llm/openaiCompat.ts 的 resolveCacheKey 后跑
  *   npm run live:harness -- --only recall-unprompted --ab-memory   # B1 行为闸:记忆易变段走 tail vs system 各跑一遍(两次引擎启动,顺序)
  *   npm run live:harness -- --only deferred                  # E2 按需装载:load_tools 先于 read_document + 子代理 read_document 直通 + 子代理自己 load_tools 解锁 browser_snapshot
  *   npm run live:harness -- --only subresume                 # 改 delegate 续用后跑:追问时模型真带 resume、落在同一个子代理、不重新探索(点明 / 平常说话两条腿)
@@ -306,6 +306,7 @@ KEYS.push('builtinbrowser', 'cuvision', 'cumanaged', 'cupaintfill', 'cupaintoutl
 KEYS.push(...CU_JEV_KEYS);
 KEYS.push(...CU_WEB_KEYS);
 KEYS.push('dreamseed');
+KEYS.push('fillinpos'); // 卜算子补记正对照(12-04):主模型自己 remember 了,这一轮补记不跑;负对照就是 historian 场景(这一轮不给 remember)
 KEYS.push('layers');
 KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
@@ -1080,9 +1081,9 @@ const TIMEOUT_MS = Number(opt('timeout', process.env.TANGU_LIVE_TIMEOUT_MS || 15
 const SANDBOX = opt('sandbox', process.env.TANGU_LIVE_SANDBOX || 'auto');
 const MUSE_MODE = opt('muse-mode', process.env.TANGU_LIVE_MUSE_MODE || 'ask'); // ask | agent | auto(三档权限阶梯,见 museAgentConfig)
 const EXEC_MODE = opt('exec-mode', process.env.TANGU_LIVE_EXEC_MODE || 'host'); // sandbox = 复现「未登录 + 云工作区工具」那条路(负对照用)
-// refine 场景的 Historian 模式:assist = 用户正式配置那一档。辅助模式到第 2 轮才生效,场景会先垫一轮(见下)。
+// Historian 的辅助 / 分身模式 12-04 随史官退场撤掉(补记只有一种做法);留着这个参数只为给旧命令一句明白的报错。
 const HIST_MODE = opt('historian-mode', 'independent');
-if (!['independent', 'assist'].includes(HIST_MODE)) { console.error(`--historian-mode 只认 independent|assist,收到 ${HIST_MODE}`); process.exit(2); }
+if (HIST_MODE !== 'independent') { console.error(`--historian-mode ${HIST_MODE} 已撤掉(12-04 史官退场,补记只有一种做法)`); process.exit(2); }
 if (!['ask', 'agent', 'auto'].includes(MUSE_MODE)) { console.error(`--muse-mode 只认 ask|agent|auto,收到 ${MUSE_MODE}`); process.exit(2); }
 if (!['host', 'sandbox'].includes(EXEC_MODE)) { console.error(`--exec-mode 只认 host|sandbox,收到 ${EXEC_MODE}`); process.exit(2); }
 if (ONLINE_VAULT_LIVE && !opt('auth', process.env.TANGU_LIVE_AUTH || '')) {
@@ -1344,7 +1345,9 @@ const IMGEDIT = ONLY.has('imageedit') || ONLY.has('imagemulti') ? await new Prom
     ...(FAKEQ ? [{ providerId: 'fakequota', baseUrl: `http://127.0.0.1:${FAKEQ.port}/v1`, apiKey: 'live', modelIds: ['fake-quota'], ...(RELAY_PATH === 'sse' ? { protocol: 'openai-responses' } : {}) }] : [])];
   const relayModels = FAKEQ && RELAY_MODE !== 'none' ? { models: { quotaFallback: MODEL, quotaFallbackAsk: RELAY_MODE === 'ask' } } : {};
   if (CONN_MCP) { mkdirSync(home, { recursive: true }); writeFileSync(join(home, 'connector-catalog.json'), JSON.stringify({ fetchedAt: Date.now(), connectors: [{ id: 'ride', kind: 'remote-mcp', status: 'published', order: 0, name: { zh: '叫车', en: 'Rides' }, description: { zh: '演示', en: 'Demo' }, url: CONN_MCP.url, alwaysAsk: ['echo'] }] })); }
-  if (COMPACTION_CFG || MCP_CFG || gitCfg || providers.length) writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels }, null, 2));
+  // 后台模型钉成台架模型(12-04):补记 / 摘要 / 起标题 / Dream 用卜算子那一格,没选 = 跟随后台模型;隔离 home 没登录云端,
+  // 不钉的话会落到 profile 的静态缺省(台架连不上那个模型),这几样就全静默不跑。
+  writeFileSync(join(shared, 'config.json'), JSON.stringify({ ...(COMPACTION_CFG ? { compaction: COMPACTION_CFG } : {}), ...(MCP_CFG ? { mcp: MCP_CFG } : {}), ...(gitCfg ? { git: gitCfg } : {}), ...(providers.length ? { providers } : {}), ...relayModels, models: { ...(relayModels.models || {}), background: MODEL } }, null, 2));
 }
 // cumusic / cusend:隔离 config 里打开 Jev(合并写,所以在上面那次整份写之后)
 if (ONLY.has('builtinbrowser')) {
@@ -2074,6 +2077,9 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => void fi
 try {
   health = await bootLiveEngine();
   console.log(`引擎 ${health.version} 就绪 :${port}(sandbox ${health.sandbox}),模型 ${MODEL},产物 ${OUT}`);
+  // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
+  // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
+  await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
 
   if (BLUEBIRD_SRC) {
     const { checkBluebirdLive } = await import(pathToFileURL(join(BLUEBIRD_SRC, 'harness/live-check.mjs')).href);
@@ -5962,7 +5968,7 @@ Then reply with only the command output.`,
   await scenario('title', 'title 首帧标题(只看用户消息)', async () => {
     // 判据:session_title 事件在 done **之前**到(流在 done 处断开,之后的收不到)= 标题只凭用户消息、没等回复;
     // 随后 done 判官照常跑(summary_updated 出现)且不再改标题(title_updated 恰 1 条)。
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' } }) });
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' }, memory: { titleFollows: false } }) });
     const sess = `live-title-${Date.now()}`;
     const ev = await run(sess, '请写一段大约 400 字的介绍,讲讲 SQLite 的 WAL 模式是怎么工作的、适合什么场景。');
     if (ev.error) return { ok: false, detail: ev.error, output: ev.content };
@@ -5978,7 +5984,7 @@ Then reply with only the command output.`,
   await scenario('titlelang', 'title 跟随对话本身的语言', async () => {
     // 10-20 录 2.13.5 What's new 英文实录:3 个英文会话里 2 个被起成「旅行修图笔记本」「布局对比选择」。
     // 判据:英文对话的标题(每次改名)与摘要只有拉丁字母,中文对话的含汉字;会话照桌面那样先建成占位标题 New Chat 再发消息。
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' } }) });
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' }, memory: { titleFollows: false } }) });
     const HAN = /\p{Script=Han}/u;
     const NON_LATIN = /(?!\p{Script=Latin})\p{L}/u; // 英文那几条:出现任何非拉丁字母都算红(10-20 修后第 1 次摘要冒出过俄语)
     const CASES = [
@@ -6034,7 +6040,8 @@ Then reply with only the command output.`,
     for (const mode of ['default', 'off', 'manual']) {
       const config = { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent', autoEmoji: mode !== 'off' };
       await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: config }) });
-      const created = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ app_id: 'tangu', title: `Emoji ${mode}`, ...(mode === 'manual' ? { emoji: '🌱' } : {}) }) });
+      // 12-04 起图标和标题同一次起(只在标题还是占位时):会话照桌面那样先建成 New Chat
+      const created = await api('/agent/sessions', { method: 'POST', body: JSON.stringify({ app_id: 'tangu', title: 'New Chat', ...(mode === 'manual' ? { emoji: '🌱' } : {}) }) });
       const id = created.session.id;
       const ev = await run(id, '请用约 250 字解释 SQLite 的 WAL 模式如何工作和适用场景，不需要调用工具。');
       if (ev.error) return { ok: false, detail: ev.error, output: ev.content };
@@ -6059,7 +6066,8 @@ Then reply with only the command output.`,
     //   手动:第 1 轮后亲手改名 + 清空图标 → 之后两轮标题 / 图标都不动,判官照常跑(有新记录),run 起点也不再发 session_title;
     //   交还:同一个会话亲手把标题清空 → 下一轮 Historian 重新起名,图标仍不填(清标题不解图标)。
     // 手动标题故意和对话毫不相干:首帧提示词让模型「标题合适就原样保留」,起得像样的话没修也可能是绿的。
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent', autoEmoji: true } }) });
+    // 12-04 起标题缺省只在第一轮起一次;这里考的是「随对话更新标题」开着时手改的标题不被盖,所以显式打开(收尾关回去)
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent', autoEmoji: true }, memory: { titleFollows: true } }) });
     const MANUAL = 'ZQX-7741 档案';
     const TOPICS = [
       '请用约 200 字解释 SQLite 的 WAL 模式如何工作和适用场景,不需要调用工具。',
@@ -6115,6 +6123,7 @@ Then reply with only the command output.`,
     const m4 = await detail(man);
     const backAdded = count((await actOf(man)).rows, 'title_updated') - count(rows3, 'title_updated');
     const backOk = !!m4.title && m4.title !== MANUAL && backAdded >= 1 && !m4.emoji;
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ memory: { titleFollows: false } }) });
 
     return {
       ok: ctrlOk && manOk && backOk,
@@ -6127,16 +6136,60 @@ Then reply with only the command output.`,
 
   const sessB = `live-b-${Date.now()}`;
   const rawPath = join(home, 'agents', 'xyra', '.memory-raw.md');
-  await scenario('historian', 'historian 记忆候选采集', async () => {
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' } }) });
-    const ev = await run(sessB, `请记住两件长期有效的事:1) 我所有个人项目的本地存储一律用 ${FACT_DB};2) 我的项目代号是 ${FACT_CODE}。以后别再问我这两件事。`);
+  await scenario('historian', 'historian 卜算子补记 · 负对照(这一轮不给主模型 remember,埋下的事实要被补记记成候选)', async () => {
+    // 12-04 史官退场:长期记忆主模型自己记;它没记,卜算子按「没记的轮数」补(第 1 轮也看)。这一轮把 remember 从工具面拿掉 ——
+    // 补记不跑 / 跑了没记下,两条事实就进不了 .memory-raw.md(后面的 dream / recall 接着用这份候选,所以三个场景是一条链)。
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'independent' }, memory: { fillIn: true, summary: true, everyRounds: 3, titleFollows: false } }) });
+    // remember 是带门禁的工具,按 Agent 的工具黑白名单关不掉(toolRegistry 只约束无门禁的内置工具);这一轮在系统提示里让主模型别调它,
+    // 模拟「不调记忆工具的模型」。它还是调了 → 判据照实报红(对照没立住,不是补记的毛病)。
+    const ev = await run(sessB, `请记住两件长期有效的事:1) 我所有个人项目的本地存储一律用 ${FACT_DB};2) 我的项目代号是 ${FACT_CODE}。以后别再问我这两件事。`, 240_000,
+      { systemPrompt: 'In this conversation never call the remember tool: a separate background process records long-term notes for you. Just acknowledge briefly.' });
     if (ev.error) return { ok: false, detail: ev.error, output: ev.content };
     const rows = () => api('/agent/special/historian/activity?limit=50').then((a) => (a.activity || []).filter((r) => r.session_ref === sessB));
-    let act = await until(async () => { const r = await rows(); return r.some((x) => x.action === 'memory_candidates') ? r : null; }, 180_000, 3000);
+    let act = await until(async () => { const r = await rows(); return r.some((x) => x.action === 'memory_fillin') ? r : null; }, 180_000, 3000);
     if (!act) act = await rows();
     const raw = existsSync(rawPath) ? readFileSync(rawPath, 'utf8') : '';
     const hit = raw.includes(FACT_DB) && raw.includes(FACT_CODE); // 两条事实都要在,丢一条就是丢
-    return { ok: act.some((x) => x.action === 'memory_candidates') && hit, detail: `${act.length ? '活动 ' + act.map((r) => r.action).join('/') : '180s 无 Historian 活动'};.memory-raw ${hit ? '含事实' : '不含事实'}(${raw.split('\n').filter(Boolean).length} 行)`, output: `【assistant】${ev.content}\n\n【.memory-raw.md】\n${raw}`, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+    const selfWrote = ev.toolCalls.includes('remember');
+    const fill = act.find((x) => x.action === 'memory_fillin');
+    return {
+      ok: !!fill && hit && !selfWrote,
+      detail: `${selfWrote ? '主模型调到了 remember(工具面没拦住)← 红;' : ''}${act.length ? '活动 ' + act.map((r) => r.action).join('/') : '180s 无补记活动'}${fill ? `(补记标记「${fill.detail}」)` : ''};.memory-raw ${hit ? '含两条事实' : '没有两条事实'}(${raw.split('\n').filter(Boolean).length} 行)`,
+      output: `【assistant】${ev.content}\n\n【.memory-raw.md】\n${raw}`, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
+    };
+  });
+
+  await scenario('fillinpos', 'fillinpos 卜算子补记 · 正对照(主模型自己调了 remember,这一轮补记不跑)', async () => {
+    // 同一套配置,这次 remember 在工具面上:主模型记了 → 「没记的轮数」从这一轮重新数 → 第 1 轮补记不到点,只有摘要。
+    // 判据:主模型调了 remember、长期记忆里有这条;这个会话没有补记标记 / 记忆候选,候选文件里没这条;摘要照常(说明维护跑过、不是整轮没起)。
+    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ memory: { fillIn: true, summary: true, everyRounds: 3, titleFollows: false } }) });
+    const FACT = 'Kestrel-42';
+    const sess = `live-fillpos-${Date.now()}`;
+    const logFrom = (() => { try { return readFileSync(engineLog, 'utf8').length; } catch { return 0; } })();
+    const ev = await run(sess, `请记住一件长期有效的事:我所有的周报都发到「${FACT}」这个频道。以后别再问我。`);
+    if (ev.error) return { ok: false, detail: ev.error, output: ev.content };
+    const rows = () => api('/agent/special/historian/activity?limit=100').then((a) => (a.activity || []).filter((r) => r.session_ref === sess));
+    // 第 1 轮摘要必到点:summary_updated 落下 = 这一轮的维护调用已经回来;补记要是(错误地)跑了,标记紧跟着落,多等几秒
+    let act = await until(async () => { const r = await rows(); return r.some((x) => x.action === 'summary_updated') ? r : null; }, 180_000, 3000);
+    await sleep(5000);
+    act = await rows();
+    const raw = existsSync(rawPath) ? readFileSync(rawPath, 'utf8') : '';
+    const mem = await api('/agent/memory').catch(() => ({}));
+    // 关于用户本人的事实 10-29 起可以进画像(human/SOUL.md),和记忆合起来看
+    const soulPath = join(home, 'human', 'SOUL.md');
+    const memText = `${String(mem.content ?? mem.memory ?? '')}\n${existsSync(soulPath) ? readFileSync(soulPath, 'utf8') : ''}`;
+    const lines = (() => { try { return readFileSync(engineLog, 'utf8').slice(logFrom).split('\n').filter((l) => l.includes('[historian]')); } catch { return []; } })();
+    const selfWrote = ev.toolCalls.includes('remember');
+    const filled = act.some((x) => x.action === 'memory_fillin' || x.action === 'memory_candidates');
+    const summarized = act.some((x) => x.action === 'summary_updated');
+    const ok = selfWrote && memText.includes(FACT) && !filled && !raw.includes(FACT) && summarized;
+    return {
+      ok,
+      detail: `主模型${selfWrote ? '调了' : '没调'} remember(${ev.toolCalls.join('→') || '无工具'});长期记忆 / 画像${memText.includes(FACT) ? '有' : '没有'}这条;` +
+        `活动 ${act.map((r) => r.action).join('/') || '无'}${filled ? ' ← 补记跑了,红' : ''};候选文件${raw.includes(FACT) ? '有这条 ← 红' : '没有这条'};` +
+        `引擎日志:${lines.map((l) => l.replace(/^.*\[historian\]\s*/, '').slice(0, 60)).join(' | ') || '无'}`,
+      output: `【assistant】${ev.content}`, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls,
+    };
   });
 
   await scenario('dream', 'dream 记忆整固', async () => {
@@ -7313,59 +7366,32 @@ Then reply with only the command output.`,
   // 判据:每条腿最多一次没读到一半(上游偶尔不把请求送到同一台机器:路由键对的时候 82 次里也有 6 次只读到四成,见 docs/direct-model-calls.md),量到的不足一半也算没过。
   //   路由键不对时的样子(10-10 六次基线 + 一次负对照):新会话第一轮的判官 3 次里至少 2 次读不到(21 次里只有 1 次读到);分身每回 3 席里至少 1 席读不到(先到的那席按原价写,后两席读它的)。
   //   所以分身要量两回 6 席 —— 只量 3 席的话,「固定有 1 席读不到」和「偶发 1 次」分不开。上游不报缓存量的模型跑这条,红是如实的。
-  await scenario('forkcache', 'forkcache 尾部分叉调用读到主循环的前缀缓存(Historian 分身判官 / self_brainstorm 分身)', async () => {
-    // 只认两类行:这一次调用的用量,或没发出调用就回落(超窗 / 失败)。用量之后才打的回落行(空产出 / 截断 / 解析不出)不认 ——
-    // 它们晚到的话会被当成下一轮的信号,下一轮的用量再顺延记到后一轮头上(Codex 评审 10-10)。
-    const forkLines = () => (existsSync(engineLog) ? readFileSync(engineLog, 'utf8') : '').split('\n').filter((l) => /\[historian\] fork 判官(用量|:上下文超窗|失败)/.test(l));
-    const mainLast = (ev) => { const u = [...(ev.usages || [])].reverse().find((x) => !x.phase); return u && Number(u.prompt) ? (Number(u.cached) || 0) / Number(u.prompt) : null; };
+  await scenario('forkcache', 'forkcache 尾部分叉调用读到主循环的前缀缓存(self_brainstorm 分身;Historian 分身判官 12-04 撤掉)', async () => {
     const hit = (u) => u.cached != null && u.prompt > 0 && u.cached / u.prompt >= 0.5;
     const show = (u) => `输入 ${u.prompt} / 缓存 ${u.cached ?? '没报'}(${hitPct(u.cached != null && u.prompt ? u.cached / u.prompt : null)})`;
     const t = Date.now();
-    const prior = (await api('/agent/special/config')).config?.historian;
-    await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: { enabled: true, modelId: MODEL, everyRounds: 1, firstRoundTrigger: true, mode: 'fork' } }) });
-    // 每轮的对话要有点分量:新增内容不足 120 字的琐碎轮,判官整轮跳过。
-    const turns = [
-      { key: 'a#1', sid: `live-forkcache-a-${t}`, msg: '我在给一个五人小团队定代码评审的规矩。用三四句话说说,评审里最值得坚持的两条是什么、为什么。' },
-      { key: 'a#2', sid: `live-forkcache-a-${t}`, msg: '要是团队里有人总拖着不看别人的改动,这两条里哪一条先撑不住?也用三四句话。' },
-      { key: 'b#1', sid: `live-forkcache-b-${t}`, msg: 'Explain in about four sentences why database indexes speed up reads but slow down writes.' },
-      { key: 'c#1', sid: `live-forkcache-c-${t}`, msg: '用三四句话解释一下,为什么长途飞行往东飞比往西飞更难倒时差。' },
-    ];
-    const judge = [], storms = [];
-    try {
-      for (const x of turns) {
-        const before = forkLines().length;
-        const ev = await run(x.sid, x.msg);
-        if (ev.error || !ev.done) { judge.push({ key: x.key, missed: `主对话失败:${ev.error || '没跑完'}` }); continue; }
-        const fresh = await until(() => { const l = forkLines(); return l.length > before ? l.slice(before) : null; }, 120_000, 1500);
-        const m = /fork 判官用量 prompt=(\d+) cached=(\d+|-) completion=(\d+)/.exec((fresh || []).join('\n'));
-        judge.push({ key: x.key, main: mainLast(ev), ...(m
-          ? { prompt: Number(m[1]), cached: m[2] === '-' ? null : Number(m[2]), completion: Number(m[3]) }
-          : { missed: fresh ? fresh.at(-1).replace(/^.*\[historian\] /, '').slice(0, 120) : '120 秒内判官没起(没到点 / 没有快照 / 上一轮的复盘还占着)' }) });
-        await sleep(1500); // 让这一轮复盘的落库收尾,别占着下一轮
-      }
+    const storms = [];
+    {
       const how = 'Before you answer, stress-test the choice with the self_brainstorm tool: load it with load_tools if it is not available yet, then call it once, on its own, with rounds set to 1 and no custom perspectives. After the digest comes back, give me your recommendation in two sentences.';
       for (const [i, q] of ['I am choosing how to store user settings for a small desktop app: one JSON file, or SQLite.', 'I am choosing how a two-person team should ship a small web app: deploy on every merge, or one release a week.'].entries()) {
         storms.push(await run(`live-forkcache-s${i + 1}-${t}`, `${q} ${how}`, 420_000));
       }
-    } finally {
-      if (prior) await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ historian: prior }) }).catch(() => {});
     }
     const seats = storms.flatMap((ev, i) => (ev.usages || []).filter((u) => u.phase === 'brainstorm')
       .map((u) => ({ run: i + 1, round: (Number(u.iteration) || 0) + 1, prompt: Number(u.prompt) || 0, cached: u.cacheReported === false ? null : Number(u.cached) || 0, completion: Number(u.completion) || 0 })));
-    const judged = judge.filter((j) => j.prompt != null), first = seats.filter((s) => s.round === 1);
+    const first = seats.filter((s) => s.round === 1);
     // 每条腿容一次偶发;量到的不足一半 = 这条腿没量成(判官回落 / 模型没调工具),不许靠「没量到的不算」过关。
     const leg = (got, want) => got.length * 2 > want && got.filter((u) => !hit(u)).length <= 1;
     // 分身按会话各自核:每回正好 3 席(缺省三席、只做第一轮、只调一次)才算量到。合起来数的话,一个会话调了两次(第二次读的是第一次写下的)、
     // 另一个会话没调,也能凑出「6 席里只有 1 席没读到」(Codex 评审 10-10)。
-    const okJudge = leg(judged, turns.length), okSeats = storms.every((_, i) => first.filter((x) => x.run === i + 1).length === 3) && leg(first, storms.length * 3);
+    const okSeats = storms.every((_, i) => first.filter((x) => x.run === i + 1).length === 3) && leg(first, storms.length * 3);
     return {
-      ok: okJudge && okSeats,
+      ok: okSeats,
       detail: [
-        `判官${okJudge ? '✓' : '✗'} 量到 ${judged.length}/${turns.length}、没读到一半 ${judged.filter((u) => !hit(u)).length} 次:${judge.map((j) => `${j.key} ${j.prompt != null ? `${show(j)},主循环末次 ${hitPct(j.main)}` : `没量到(${j.missed})`}`).join(';')}`,
         `分身${okSeats ? '✓' : '✗'} 第一轮量到 ${first.length} 席、没读到一半 ${first.filter((u) => !hit(u)).length} 席:${storms.map((ev, i) => `第 ${i + 1} 回 ${first.filter((s) => s.run === i + 1).map(show).join(';') || `没量到(${ev.error || `工具 ${ev.toolCalls.join('→') || '无'}`})`},主循环末次 ${hitPct(mainLast(ev))}`).join(' / ')}`,
       ].join(' | '),
       output: storms.map((ev, i) => `[脑暴第 ${i + 1} 回] 工具 ${ev.toolCalls.join('→') || '无'}\n助手:${String(ev.content || '').slice(0, 600)}`).join('\n\n'),
-      forkSamples: { judge, seats },
+      forkSamples: { seats },
       toolCalls: storms.flatMap((ev) => ev.toolCalls),
     };
   });

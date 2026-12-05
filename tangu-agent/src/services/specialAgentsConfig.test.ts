@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -127,7 +127,7 @@ describe('special-agent enable migration', () => {
     expect(migrated.historian.harnessCandidates).toBe(true);
     expect(migrated.muse.enabled).toBe(false); // 两个标记互不牵连:第一步没有重跑
     const raw = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
-    expect(raw.specialAgentMigrations).toEqual({ enableByDefaultVersion: 1, harnessCandidatesVersion: 1, museBudgetVersion: 1 });
+    expect(raw.specialAgentMigrations).toEqual({ enableByDefaultVersion: 1, harnessCandidatesVersion: 1, museBudgetVersion: 1, memoryUpkeepVersion: 1 });
     saveSpecialAgentsConfig({ historian: { harnessCandidates: false } });
     expect(applySpecialAgentEnableMigration().historian.harnessCandidates).toBe(false); // 迁移后手动关 = 永久
   }));
@@ -136,7 +136,7 @@ describe('special-agent enable migration', () => {
     expect(SPECIAL_AGENTS_DEFAULTS.historian.harnessCandidates).toBe(true);
     expect(applySpecialAgentEnableMigration().historian.harnessCandidates).toBe(true);
     const raw = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
-    expect(raw.specialAgentMigrations).toEqual({ enableByDefaultVersion: 1, harnessCandidatesVersion: 1, museBudgetVersion: 1 });
+    expect(raw.specialAgentMigrations).toEqual({ enableByDefaultVersion: 1, harnessCandidatesVersion: 1, museBudgetVersion: 1, memoryUpkeepVersion: 1 });
   }));
 
   it('Muse token 预算:落盘的旧默认 100k 翻成 1M 一次;用户填过的别的数字、迁移后的手动改动都保留', () => isolated((home) => {
@@ -148,7 +148,7 @@ describe('special-agent enable migration', () => {
     expect(migrated.muse.maxTokensPerWindow).toBe(1_000_000);
     expect(migrated.muse.enabled).toBe(false);              // 别的标记没被牵动
     expect(migrated.muse.maxIterationsPerCycle).toBe(60);   // 段内其余字段原样
-    expect(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')).specialAgentMigrations).toEqual({ ...prior, museBudgetVersion: 1 });
+    expect(JSON.parse(readFileSync(join(home, 'config.json'), 'utf8')).specialAgentMigrations).toEqual({ ...prior, museBudgetVersion: 1, memoryUpkeepVersion: 1 });
     // 迁移之后用户特意调回 100k:不再翻。
     saveSpecialAgentsConfig({ muse: { maxTokensPerWindow: 100_000 } });
     expect(applySpecialAgentEnableMigration().muse.maxTokensPerWindow).toBe(100_000);
@@ -158,6 +158,60 @@ describe('special-agent enable migration', () => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { muse: { maxTokensPerWindow: 250_000 } }, specialAgentMigrations: { enableByDefaultVersion: 1, harnessCandidatesVersion: 1 } }));
     expect(applySpecialAgentEnableMigration().muse.maxTokensPerWindow).toBe(250_000);
   }));
+
+  // ── ④ 记忆补记(12-04 史官退场)─────────────────────────────────────────────
+  const migrated4 = { enableByDefaultVersion: 1, harnessCandidatesVersion: 1, museBudgetVersion: 1 };
+  it('④ 史官开着:补记 / 摘要 / 第一轮标题都开,轮数搬过来,随对话更新标题关;不看卜算子开没开', () => isolated((home) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({
+      specialAgents: { historian: { enabled: true, everyRounds: 5, autoEmoji: false, harnessCandidates: false, mode: 'fork', prompt: 'my judge' }, muse: { enabled: false } },
+      specialAgentMigrations: migrated4,
+    }));
+    const said = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const c = applySpecialAgentEnableMigration();
+    expect(said.mock.calls.map((a) => String(a[0])).filter((l) => l.includes('historian retired'))).toEqual([
+      '[specialAgents] historian retired (12-04): mode=fork, prompt(8 chars) kept in config.json but no longer used',
+    ]);
+    said.mockRestore();
+    expect(c.memory).toEqual({ fillIn: true, everyRounds: 5, summary: true, autoTitle: true, titleFollows: false, autoEmoji: false, harnessCandidates: false });
+    expect(c.muse.enabled).toBe(false);
+    const raw = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+    expect(raw.specialAgentMigrations.memoryUpkeepVersion).toBe(1);
+    expect(raw.specialAgents.memory.fillIn).toBe(true);
+    // 撤掉的模式 / 自定义提示词留在文件里不用(第 2 步之前保存设置也不抹掉)
+    saveSpecialAgentsConfig({ muse: { enabled: true } });
+    const after = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
+    expect(after.specialAgents.historian.mode).toBe('fork');
+    expect(after.specialAgents.historian.prompt).toBe('my judge');
+  }));
+  it('④ 史官关着:三样都关;史官轮数超过 20 的按 20', () => isolated((home) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: false, everyRounds: 50 }, muse: { enabled: true } }, specialAgentMigrations: migrated4 }));
+    const c = applySpecialAgentEnableMigration();
+    expect(c.memory).toMatchObject({ fillIn: false, summary: false, autoTitle: false, titleFollows: false, everyRounds: 20 });
+  }));
+  it('④ 全新安装:同一次启动里 ① 先把史官打开,④ 按「开着」算', () => isolated(() => {
+    const c = applySpecialAgentEnableMigration();
+    expect(c.memory).toMatchObject({ fillIn: true, summary: true, autoTitle: true, titleFollows: false, everyRounds: 3, autoEmoji: true, harnessCandidates: true });
+  }));
+  it('④ 只跑一次:迁移后手动关掉补记不会被重启改回;已落盘的 memory 键原样保留', () => isolated((home) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true }, memory: { titleFollows: true } }, specialAgentMigrations: migrated4 }));
+    expect(applySpecialAgentEnableMigration().memory).toMatchObject({ fillIn: true, titleFollows: true });
+    saveSpecialAgentsConfig({ memory: { fillIn: false } });
+    expect(applySpecialAgentEnableMigration().memory.fillIn).toBe(false);
+  }));
+  it('旧设置页的史官开关 / 轮数 / 图标 / 自进化改了就照样落到 memory 段;同一次显式给 memory 的以它为准', () => isolated((home) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true } }, specialAgentMigrations: { ...migrated4, memoryUpkeepVersion: 1 } }));
+    expect(saveSpecialAgentsConfig({ historian: { enabled: false } }).memory).toMatchObject({ fillIn: false, summary: false, autoTitle: false });
+    expect(saveSpecialAgentsConfig({ historian: { enabled: true, everyRounds: 4, autoEmoji: false } }).memory).toMatchObject({ fillIn: true, summary: true, autoTitle: true, everyRounds: 4, autoEmoji: false });
+    expect(saveSpecialAgentsConfig({ historian: { enabled: false }, memory: { fillIn: true } }).memory).toMatchObject({ fillIn: true, summary: false });
+    // 不带史官键的保存(改卜算子)不动 memory
+    expect(saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 30 } }).memory).toMatchObject({ fillIn: true, summary: false });
+  }));
+  it('memory 段缺失(还没迁移)时跟随史官;静态缺省 = 关', () => {
+    expect(normalizeConfig(undefined).memory).toEqual(SPECIAL_AGENTS_DEFAULTS.memory);
+    expect(normalizeConfig({ historian: { enabled: true, everyRounds: 7 } }).memory).toMatchObject({ fillIn: true, summary: true, autoTitle: true, titleFollows: false, everyRounds: 7 });
+    expect(normalizeConfig({ memory: { everyRounds: 0 } }).memory.everyRounds).toBe(1);
+    expect(normalizeConfig({ memory: { everyRounds: 99 } }).memory.everyRounds).toBe(20);
+  });
 
   it('config.json 坏了不抛、不改写，引擎照常起（下次启动重试）', () => isolated((home) => {
     writeFileSync(join(home, 'config.json'), '{ broken');
