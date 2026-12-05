@@ -10,7 +10,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorag
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
-import { extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
+import { addonOverlayOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -834,7 +834,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       id?: unknown; name?: unknown; nameEn?: unknown; version?: unknown; description?: unknown; descriptionEn?: unknown
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
-      network?: unknown; internalsVerified?: unknown; extends?: unknown
+      network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
     }
     for (const product of products) {
       const pdir = product.root
@@ -907,6 +907,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         requiresApp: str(m?.requiresApp, 120),
         requiresPlugins: sanitizeRequiresPlugins(m?.requiresPlugins, id),
         extends: m ? extendsOf(m, id) : undefined,
+        overlay: m ? addonOverlayOf(m) : undefined,
         capabilities: Array.isArray(m?.capabilities)
           ? PLUGIN_CAPABILITIES.filter((c) => (m.capabilities as unknown[]).includes(c))
           : undefined,

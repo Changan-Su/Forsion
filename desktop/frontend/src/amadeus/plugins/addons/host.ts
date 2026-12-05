@@ -14,17 +14,19 @@
  *   命令桥写命令表之前 / 跟着挂接表重新同步     addonCommandRows / onAddonCommandRowsChanged
  *   Agent 调用回落到 run(args) 那一行          addonAgentFallback(agentCommands.ts;12-05 评审后加:
  *                                            不给命令补 invoke.run,改在回落处标出这次是 Agent)
+ *   新建标签页按插件把视图归到 Space 格子     addonLauncherGroupOf(views/NewTabView.tsx;第 4 步加:
+ *                                            拓展自己加的视图归到原插件名下)
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
-import { asAgentDispatch, commandRows, onCommandRowsChanged, wrapCommandEntry } from './commands'
+import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
-import { viewMounted } from './view'
+import { viewGroupOf, viewMounted } from './view'
 
 const NOOP = (): void => {}
 
@@ -40,12 +42,14 @@ export function addonCommandEntry<T extends CommandContribution>(pluginId: strin
  */
 export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: EffectScope, plugins: readonly AmadeusPlugin[]): void {
   if (!addonsEnabled()) return
+  noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
   const ext = self?.extends?.[0]
   if (!self || !ext || self.blocked) return
   const base = pluginDependencyIndex(plugins).get(ext.id)
   decorateAddonContext(ctx, pluginId, { id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }, scope)
+  registerManifestOverlay(pluginId, base?.id ?? ext.id, self.overlay, scope) // 不写代码的改动(manifest overlay.commands,第 2 步)
 }
 
 /** ctx.app.writeFile。关着:原样返回 `write`。 */
@@ -56,6 +60,12 @@ export function addonAppWrite<F extends (path: string, text: string) => Promise<
 /** 插件视图要画之前;返回视图卸下时调的函数。关着(或不是插件的视图):返回空操作,什么都不挂。 */
 export function addonViewMounted(pluginId: string | undefined, viewId: string, root: HTMLElement): () => void {
   return pluginId && addonsEnabled() ? viewMounted(pluginId, viewId, root) : NOOP
+}
+
+/** 新建标签页把插件视图按插件归到 Space 格子里:拓展自己加的视图归到原插件名下。关着:返回 undefined(按插件自己的 id 归,
+ *  launcherTiles 原样)。 */
+export function addonLauncherGroupOf(plugins: readonly AmadeusPlugin[]): ((pluginId: string) => string) | undefined {
+  return addonsEnabled() ? viewGroupOf(plugins) : undefined
 }
 
 /** 右键菜单打开那一刻。只管插件开的(`owner` 有值);关着或宿主自己开的:`open(items)` 原样打开。 */

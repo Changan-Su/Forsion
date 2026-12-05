@@ -2,7 +2,7 @@
  * 每种挂接「目标还在不在」的核对入口(方案 4.5 体检)。第 5 步的最小体检在原插件换版 / 重起后逐条调 `checkHookTarget`,
  * 对不上的只停那一条。各种类的核对住在各自的文件里(第 2–4 步各改各的),这里只按种类分派。
  *
- * 缺省:命令 → 原插件此刻登记着没有(没登记 = 还没出现,不算错);活动信号 → 对 manifest `events`;
+ * 缺省:命令 → 原插件此刻登记着没有(没登记 = 还没出现,不算错;原插件已落定(`settledBases`)还没登记 = 没了);活动信号 → 对 manifest `events`;
  * 数据、界面锚点、菜单 → 这一刻判不了('unknown');样式 → 没法自动检查('unknown',状态记 'unchecked')。
  */
 import { checkCommandTarget } from './commands'
@@ -18,14 +18,17 @@ export interface AddonPresenceEnv {
   commands: readonly { pluginId: string; item: { id: string } }[]
   /** 原插件 manifest 声明的活动事件(没声明 = 查不了)。 */
   events?: readonly { name: string }[]
+  /** 这次起来已经落定的原插件(运行身份;第 2 步加,可选):在里面的原插件此刻没登记的命令算「没了」('absent'),
+   *  不在里面 / 不给 = 还没出现('not-yet',运行中才登记的命令先不算错)。第 5 步的体检在「这次启动结束」时给。 */
+  settledBases?: readonly string[]
 }
 
 type Check = (hook: AddonHookRecord, env: AddonPresenceEnv) => AddonPresence
 
 const CHECKS: Record<AddonHookKind, Check> = {
-  'command-before': (h, env) => checkCommandTarget(h, env.commands),
-  'command-after': (h, env) => checkCommandTarget(h, env.commands),
-  'command-overlay': (h, env) => checkCommandTarget(h, env.commands),
+  'command-before': (h, env) => checkCommandTarget(h, env.commands, !!env.settledBases?.includes(h.baseId)),
+  'command-after': (h, env) => checkCommandTarget(h, env.commands, !!env.settledBases?.includes(h.baseId)),
+  'command-overlay': (h, env) => checkCommandTarget(h, env.commands, !!env.settledBases?.includes(h.baseId)),
   signal: (h, env) => checkSignalTarget(h, env.events),
   'data-read': (h) => checkDataTarget(h),
   'view-insert': (h) => checkViewTarget(h),
