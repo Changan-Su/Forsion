@@ -599,9 +599,10 @@ async function settingsSection(app, win, fl) {
   // 它碰了什么:直接读挂接表(第 2 步的命令前后、第 3 步的听事都登记在里面)
   const touched = (await fl.locator(`[data-addon-touched="${ADDON}"]`).innerText().catch(() => '')).trim()
   const touched2 = (await fl.locator(`[data-addon-touched="${ADDON2}"]`).innerText().catch(() => '')).trim()
-  check('S5 它碰了什么(读挂接表):拓展一「打开复习台」前面问一句、后面多做一步、听原插件的事;拓展二「从当前笔记生成卡组」后面多做一步',
-    touched.includes('接在命令「打开复习台」前面问一句') && touched.includes('接在命令「打开复习台」后面多做一步') && touched.includes('听「')
-      && /接在命令「[^」]+」后面多做一步/.test(touched2) && !touched2.includes('打开复习台'),
+  check('S5 它碰了什么(读挂接表):拓展一「打开复习台」前面问一句、后面多做一步、听它记下「完成一轮复习」(闪卡 manifest 里的说明)、听成就、听写卡组;拓展二「从当前笔记生成卡组」后面多做一步;不露出信号的原名',
+    /接在命令「[^」]*打开复习台」前面问一句/.test(touched) && /接在命令「[^」]*打开复习台」后面多做一步/.test(touched) && touched.includes('听它记下「完成一轮复习」')
+      && touched.includes('听成就「review」') && touched.includes('听它写「**/*.deck.md」') && !/activity:|achievement:|file:/.test(touched)
+      && /接在命令「[^」]*从当前笔记生成卡组」后面多做一步/.test(touched2),
     JSON.stringify({ touched, touched2 }))
   await fl.waitForTimeout(400)
   await fl.screenshot({ path: path.join(OUT, 'on-addons-light.png') }).catch(() => {})
@@ -1116,10 +1117,13 @@ async function pauseRound(app, win) {
   r.reactTripped = await waitFor(async () => (await downOf(UI_REACT)) === d0.react + 1, 8000)
   await win.evaluate(() => { globalThis.__uiBoom = false })
   await win.waitForTimeout(400)
+  // 熔断各通知一次(错误样式,不会自己消失):记下文字后关掉,免得挡住后面的点击
+  r.toasts = await win.evaluate(() => [...document.querySelectorAll('.ntf')].map((n) => (n.textContent || '').replace(/\s+/g, ' ').trim()))
   r.goneBoard = await boardState()
   r.goneMenu = await openMenu(win, 'UI base deck menu')
   await closeMenu(win)
   await win.screenshot({ path: path.join(OUT, 'ui-on-paused-board.png') }).catch(() => {})
+  for (const b of await win.locator('.ntf-close').all()) await b.click().catch(() => {})
   r.baseKept = JSON.stringify(await Promise.all(ids.map(async (id) => [await upOf(id), await downOf(id)]))) === kept0
   // 设置 › 插件:两个原插件的详情页里各自一行「已暂停 · 连续出错」→ 点「重新启用」
   const st = await openSettings(app, win, 'amadeus-plugins')
@@ -1147,6 +1151,9 @@ async function pauseRound(app, win) {
   await waitFor(async () => (await fcState()).speak === 1, 6000)
   r.backFc = await fcState()
   r.baseKeptAfter = JSON.stringify(await Promise.all(ids.map(async (id) => [await upOf(id), await downOf(id)]))) === kept0
+  await win.keyboard.press('Escape').catch(() => {})
+  for (const b of await win.locator('.ntf-close').all()) await b.click().catch(() => {})
+  await win.waitForTimeout(300)
   await win.screenshot({ path: path.join(OUT, 'ui-on-reenabled-review.png') }).catch(() => {})
   return r
 }
@@ -1155,11 +1162,12 @@ function judgeUiPause(s) {
   if (!s.addonsOn) { console.log('SKIP  S12 / S13 要界面拓展在跑(这次开关写成关),不跑'); return }
   const p = s.pause
   if (!p) { check('S12 停住的界面拓展:锚点、菜单项、样式都不生效', false, '没走到这一步'); check('S13 点「重新启用」后界面上加的都回来', false, '没走到这一步'); return }
-  check('S12 两个界面拓展真连错三次(on() 回调抛错)被停:复习台的按钮和样式、React 视图的两个挂件、菜单里加的「Export to Anki」都没了;原插件和别的拓展没重起;设置里两行都是「已暂停 · 连续出错」、开关仍开着',
+  check('S12 两个界面拓展真连错三次(on() 回调抛错)被停、各通知一次:复习台的按钮和样式、React 视图的两个挂件、菜单里加的「Export to Anki」都没了;原插件和别的拓展没重起;设置里两行都是「已暂停 · 连续出错」、开关仍开着',
     p.reviewOpen && p.fcTripped && p.reactTripped && p.goneFc.speak === 0 && p.goneFc.nodes === 0 && p.goneFc.style === '0px' && p.goneFc.tags === 0
       && p.boardOpen && p.goneBoard.speak === 0 && p.goneBoard.tail === 0 && Array.isArray(p.goneMenu) && !p.goneMenu.includes('Export to Anki') && p.baseKept
-      && p.badges[UI_FC] && p.badges[UI_REACT] && p.badges[`${UI_FC}:switch`] === 'true' && p.badges[`${UI_REACT}:switch`] === 'true',
-    JSON.stringify({ fc: p.goneFc, board: p.goneBoard, menu: p.goneMenu, tripped: [p.fcTripped, p.reactTripped], baseKept: p.baseKept, badges: p.badges }))
+      && p.badges[UI_FC] && p.badges[UI_REACT] && p.badges[`${UI_FC}:switch`] === 'true' && p.badges[`${UI_REACT}:switch`] === 'true'
+      && p.toasts.some((x) => x.includes('UI add-on (flashcards)') && /paused/i.test(x)) && p.toasts.some((x) => x.includes('UI add-on (React view)') && /paused/i.test(x)),
+    JSON.stringify({ fc: p.goneFc, board: p.goneBoard, menu: p.goneMenu, tripped: [p.fcTripped, p.reactTripped], baseKept: p.baseKept, badges: p.badges, toasts: p.toasts }))
   check('S13 在设置里点「重新启用」:两个拓展起来,复习台按钮恰好一个、样式回到 7px,React 视图两个挂件各一个,菜单里「Export to Anki」回来;原插件仍没重起',
     p.reup && p.badges[`${UI_FC}:cleared`] && p.badges[`${UI_REACT}:cleared`] && p.backFc.speak === 1 && p.backFc.style === '7px' && p.backFc.tags === 1
       && p.backBoard.speak === 1 && p.backBoard.tail === 1 && Array.isArray(p.backMenu) && p.backMenu.includes('Export to Anki') && p.baseKeptAfter,

@@ -40,6 +40,21 @@ function useAddonRevisions(): void {
 
 const titleOf = (x: unknown): string => (typeof x === 'function' ? String((x as () => unknown)()) : typeof x === 'string' ? x : '')
 
+/** 一条信号挂接怎么说:按 `ctx.base.on` 的四路(`activity` / `achievement` / `data` / `file`)各一句;活动名有原插件
+ *  manifest `events` 里的说明就用说明。认不出的路照旧原样写名字。 */
+function signalLine(t: T, base: AmadeusPlugin, h: AddonHookRecord): string {
+  const [route, name = ''] = h.target.name.split(/:(.*)/s)
+  switch (route) {
+    case 'activity': return name
+      ? t('settings.amadeusPlugins.addons.touch.signalActivity', { name: base.events?.find((e) => e.name === name)?.label || name })
+      : t('settings.amadeusPlugins.addons.touch.signalActivityAny')
+    case 'achievement': return name ? t('settings.amadeusPlugins.addons.touch.signalAchievement', { name }) : t('settings.amadeusPlugins.addons.touch.signalAchievementAny')
+    case 'data': return t('settings.amadeusPlugins.addons.touch.signalData')
+    case 'file': return name ? t('settings.amadeusPlugins.addons.touch.signalFile', { name }) : t('settings.amadeusPlugins.addons.touch.signalFileAny')
+    default: return t('settings.amadeusPlugins.addons.touch.signal', { name: h.label || h.target.name })
+  }
+}
+
 /** 「它碰了什么」:按挂接表里登记的,一类一句;界面那几类末尾注明「跟着界面走」。 */
 function touchedLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[], baseName: string): string {
   const st = usePluginStore.getState()
@@ -54,7 +69,7 @@ function touchedLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[
       case 'command-before': add(plain, t('settings.amadeusPlugins.addons.touch.before', { name: command(name) })); break
       case 'command-after': add(plain, t('settings.amadeusPlugins.addons.touch.after', { name: command(name) })); break
       case 'command-overlay': add(plain, t('settings.amadeusPlugins.addons.touch.overlay', { name: command(name) })); break
-      case 'signal': add(plain, t('settings.amadeusPlugins.addons.touch.signal', { name: h.label || name })); break
+      case 'signal': add(plain, signalLine(t, base, h)); break
       case 'data-read': add(plain, t('settings.amadeusPlugins.addons.touch.data', { base: baseName })); break
       case 'style': add(plain, t('settings.amadeusPlugins.addons.touch.style')); break
       case 'view-insert': add(ui, t('settings.amadeusPlugins.addons.touch.viewInsert', { name: view(name) })); break
