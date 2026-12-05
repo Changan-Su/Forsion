@@ -63,6 +63,13 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
     ws.navigateLeaf(miniChat.id, 'chat', { ...miniChat.params, sessionId: id, followActive: false, miniSurface: true })
     return
   }
+  if (miniChat?.type === 'mini-tangu') {
+    // 对话 Space 的 Mini 那一格(12-04):同会话下拉的「选一个」(mini/miniViews MiniTangu.select)—— 就地换成它并钉住。
+    // 只改活动会话不够:按会话打开的 Mini 本来就是钉住的,链接点了不换;钉住还让前进后退能逐个会话复原(mainTabs 记账)。
+    useApp.getState().setActiveId(id)
+    miniChat.setParams({ ...miniChat.params, sessionId: id, followActive: false })
+    return
+  }
   // 悬停预览里点了 Tangu 的会话(人在别的 Space):开在当前标签旁边(已经开着就切过去,见引擎 openBeside.ts),
   // 不动本 Space 的跟随聊天,也不改活动会话 —— 那是 Tangu 自己的状态,真切过去才算数。
   if (mainOpensBeside()) { ws.openView('chat', { sessionId: id, followActive: false }, 'main', { newTab: true }); return }

@@ -1,0 +1,135 @@
+// 带双链的那一行:光标进到行尾后面的空白里,落在行尾,不是行首 / 链接里面(2026-12-04 用户报)。
+// 真 Chromium × 生产 UnifiedPage 台架(harness.html?upage)。两种走法都量:
+//   · 鼠标点在行尾后面的空白(紧贴、往右、正文右缘);
+//   · 方向键从上一行 / 下一行走进来(目标列在这一行的行尾右边)。
+// 双链渲染后源码被藏起来(display:none),浏览器原生的光标落点会掉进藏起的 `[[` 后面 —— 用户看到的就是「跑到最前面」,
+// 而且链接当场露出源码。行的形态逐一列开:只有一条链接、链接收尾、链接在中间、未建的链接、带别名、列表、任务、引用、标题。
+// 用法:npm run check:wikicaret(自带起停 vite);或已起 vite 后 HARNESS_URL=… node scripts/wikilink-caret.check.cjs
+const fs = require('fs')
+const os = require('os')
+const path = require('path')
+const { chromium } = require('playwright-core')
+
+function findChromium() {
+  if (process.env.CHROMIUM_EXE) return process.env.CHROMIUM_EXE
+  const root = path.join(os.homedir(), 'Library/Caches/ms-playwright')
+  for (const d of fs.readdirSync(root).filter((x) => x.startsWith('chromium-')).sort().reverse())
+    for (const app of ['Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing', 'Chromium.app/Contents/MacOS/Chromium']) {
+      const p = path.join(root, d, 'chrome-mac-arm64', app)
+      if (fs.existsSync(p)) return p
+    }
+  throw new Error('找不到 chromium,设 CHROMIUM_EXE 环境变量')
+}
+
+const BASE = process.env.HARNESS_URL || 'http://localhost:5173/harness.html'
+const PM = '.unified-body .ProseMirror'
+const results = []
+function check(name, ok, detail) {
+  results.push({ name, ok })
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  | ' + detail : ''}`)
+}
+
+// 每一行前后各夹一行更长的普通文字:方向键从它们的行尾走进来时,目标列一定在这一行的行尾右边。
+const LONG = '这一行普通文字故意写得比较长一些,好让方向键的目标列落在下一行的行尾右边'
+const SHAPES = [
+  { key: 'only', md: '[[乙笔记]]', end: '乙笔记' },
+  { key: 'tail', md: '另见 [[乙笔记]]', end: '乙笔记' },
+  { key: 'mid', md: '参见 [[乙笔记]] 的说明', end: '的说明' },
+  { key: 'ghost', md: '[[Forsion]]', end: 'Forsion' },
+  { key: 'alias', md: '另见 [[乙笔记|别名]]', end: '别名' },
+  { key: 'two', md: '[[甲笔记]] [[乙笔记]]', end: '乙笔记' },
+  { key: 'list', md: '- 列表项 [[乙笔记]]', end: '乙笔记' },
+  { key: 'task', md: '- [ ] 任务 [[乙笔记]]', end: '乙笔记' },
+  { key: 'quote', md: '> 引用 [[乙笔记]]', end: '乙笔记' },
+  { key: 'heading', md: '## 标题 [[乙笔记]]', end: '乙笔记' },
+]
+const ONLY = process.env.ONLY ? process.env.ONLY.split(',') : null
+
+/** 光标所在的那一行:光标后面还剩什么(藏起的源码不算可见字)、光标在不在链接源码里。 */
+const caretInfo = (page) => page.evaluate(() => {
+  const v = window.__upage.probe.view()
+  const { head, empty } = v.state.selection
+  const $h = v.state.doc.resolve(head)
+  const block = $h.parent
+  const text = block.textContent
+  const off = head - $h.start()
+  const before = text.slice(0, off), after = text.slice(off)
+  // 光标是否落在一条 [[…]] 的里面(两端之间)
+  let inside = false
+  const re = /\[\[[^\]]*\]\]/g
+  let m
+  while ((m = re.exec(text))) if (off > m.index && off < m.index + m[0].length) inside = true
+  return { empty, text, before, after, inside, revealed: !!document.querySelector(`${'.unified-body .ProseMirror'} .wikilink-src`) }
+})
+
+async function main() {
+  const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
+  const zooms = (process.env.ZOOMS || '1,1.1').split(',').map(Number)
+  for (const shape of SHAPES) {
+    if (ONLY && !ONLY.includes(shape.key)) continue
+    const md = `# 测试\n\n${LONG}\n\n${shape.md}\n\n${LONG}\n`
+    for (const zoom of zooms) {
+      const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1100, height: 800 }, deviceScaleFactor: 2 })
+      page.on('pageerror', (e) => console.log('  [pageerror]', e.message))
+      await page.goto(`${BASE}?upage&useed=${encodeURIComponent(md)}`, { waitUntil: 'domcontentloaded', timeout: 120000 })
+      await page.waitForSelector(PM, { timeout: 120000 })
+      await page.evaluate(() => window.__pageStore.setState({ pages: ['甲笔记.md', '乙笔记.md'], files: [] }))
+      if (zoom !== 1) await page.evaluate((z) => { document.querySelector('.unified-body').closest('.upage-host, .unified-page, body').style.zoom = String(z) }, zoom)
+      await page.waitForTimeout(500)
+      // 目标行:顶层第 3 个块(标题、长行之后)
+      const geom = () => page.evaluate((pm) => {
+        const root = document.querySelector(pm)
+        const blocks = [...root.children]
+        const g = (el) => {
+          const range = document.createRange(); range.selectNodeContents(el)
+          const rects = [...range.getClientRects()].filter((x) => x.width > 0 && x.height > 0)
+          const last = rects.reduce((a, b) => (b.bottom > a.bottom + 1 || (Math.abs(b.bottom - a.bottom) <= 1 && b.right > a.right) ? b : a), rects[0])
+          return { right: last.right, y: last.top + last.height / 2 }
+        }
+        const pr = root.getBoundingClientRect()
+        return { target: g(blocks[2]), above: g(blocks[1]), below: g(blocks[3]), pmRight: pr.right }
+      }, PM)
+      const tag = `${shape.key}@${zoom}`
+      const atEnd = (c) => c.empty && !c.inside && c.after.trim() === '' && c.text.trim().length > 0
+      // 先点到上面的长行,再点目标行行尾后面
+      const reset = async () => { const g = await geom(); await page.mouse.click(g.above.right - 2, g.above.y); await page.waitForTimeout(150) }
+      let g = await geom()
+      for (const [label, dx] of [['紧贴行尾', 10], ['往右', 160], ['正文右缘', null]]) {
+        await reset()
+        g = await geom()
+        const x = dx === null ? g.pmRight - 3 : Math.min(g.pmRight - 3, g.target.right + dx)
+        await page.mouse.click(x, g.target.y)
+        await page.waitForTimeout(250)
+        const c = await caretInfo(page)
+        check(`${tag} 点行尾后面(${label})`, atEnd(c), JSON.stringify(c))
+      }
+      for (const [from, keyName] of [['above', 'ArrowDown'], ['below', 'ArrowUp']]) {
+        g = await geom()
+        await page.mouse.click(g[from].right - 2, g[from].y)
+        await page.keyboard.press('End')
+        await page.waitForTimeout(150)
+        await page.keyboard.press(keyName)
+        await page.waitForTimeout(250)
+        const c = await caretInfo(page)
+        check(`${tag} 从${from === 'above' ? '上一行' : '下一行'}行尾按 ${keyName} 走进来`, atEnd(c), JSON.stringify(c))
+      }
+      // ←/→ 从行尾往左一格:照旧走进链接里、露出源码(这是编辑链接的入口,别被上面的修正吃掉)
+      if (shape.md.trimEnd().endsWith(']]')) {
+        await reset()
+        g = await geom()
+        await page.mouse.click(g.target.right + 10, g.target.y)
+        await page.waitForTimeout(150)
+        await page.keyboard.press('ArrowLeft')
+        await page.waitForTimeout(250)
+        const c = await caretInfo(page)
+        check(`${tag} 行尾按 ← 一格:走进链接、露出源码(编辑入口不变)`, c.inside && c.revealed, JSON.stringify(c))
+      }
+      await page.close()
+    }
+  }
+  await browser.close()
+  const ok = results.filter((r) => r.ok).length
+  console.log(`\n${ok}/${results.length} 通过`)
+  process.exit(ok === results.length ? 0 : 1)
+}
+main().catch((e) => { console.error(e); process.exit(1) })

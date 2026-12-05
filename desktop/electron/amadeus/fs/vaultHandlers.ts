@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { IPC, type DbReadResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
-import { rewriteDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import { rewriteNoteRefs } from '@amadeus-shared/rewriteNoteRefs'
 import { rebaseFileRefs } from '@amadeus-shared/assets'
 import { createStructureQueue, movedUnder, STRUCTURE_OPS } from '@amadeus-shared/propagateNoteRenames'
@@ -527,6 +527,18 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const newPath = dir === '.' ? `${base}.db` : `${dir}/${base}.db`
     if (newPath === oldRel) return { newPath, rewrittenPages: [] }
     if (await vault.pathExists(newPath)) throw new Error('目标文件已存在')
+    // 引用重写按「每条引用改名前指向哪份」判(同名不同文件夹只改确实指向这份的):去向快照须在移动前取,
+    // 同 propagateRenames 的 pagesBefore。裸名嵌入的去向只有 resolveAttachment 自己知道(遍历序),照问。
+    const bareNames = dbRenameBareNames(oldRel, newPath)
+    const refIo = {
+      listFiles: () => vault.listFiles(),
+      listPages: () => vault.listPages(),
+      resolveBare: async (n: string): Promise<string | null> => {
+        const abs = await vault.resolveAttachment('', n)
+        return abs ? vaultRel(path.relative(vault.getRoot()!, abs)) : null
+      },
+    }
+    const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
     await vault.moveEntry(oldRel, newPath)
 
     // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
@@ -539,13 +551,14 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
 
     // 引用重写(纯函数 rewriteDbRefs,规则见其注释)。
     // ponytail: 朴素全库扫描,个人 vault 规模足够;[名](rel.db) 形式的 md 链接 v1 不重写。
+    const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
     const rewrittenPages: string[] = []
     for (const p of await vault.listPages()) {
       const pRel = norm(p)
       const changed = await withPathLock(p, async () => {
         let raw: string
         try { raw = await fs.readFile(vault.absPath(p), 'utf8') } catch { return false }
-        const next = rewriteDbRefs(raw, { oldRel, newBase: `${base}.db`, pageDir: path.posix.dirname(pRel) })
+        const next = rewriteDbRefs(raw, pRel, plan)
         if (next === raw) return false
         await vault.writeTextFile(p, next)
         await index.update(p)
@@ -711,6 +724,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.emptyTrash, async () => vault.emptyTrash())
   handle(IPC.pageIcons, () => index.pageIcons())
   handle(IPC.pageAliases, () => index.pageAliases())
+  handle(IPC.unresolvedLinks, () => index.unresolvedLinks())
   handle(IPC.unlinkedMentions, (_e, pagePath: string) => index.unlinkedMentions(pagePath))
   /** 未链接提及 → `[[inner]]`(L-16):按内容定位(同 patchMark),对不上返回 false 不写;写盘 → 更索引 → externalChange 广播。 */
   handle(IPC.linkMention, async (_e, pagePath: string, hit: { raw: string; occ: number; col: number; match: string }, inner: string) => {
