@@ -131,8 +131,9 @@ async function main() {
     }
     await p.close()
   }
-  // v4 是整篇单实例,隐藏双链源码会让 Chromium 原生 ↑↓ 把整段跳过。两向都必须落进双链
-  // 并露出可编辑源码;图片/附件不走这条(它们是难源码编辑块)。
+  // v4 是整篇单实例,隐藏双链源码会让 Chromium 原生 ↑↓ 把整段跳过。两向都必须落进这一行,且落在**行尾**、
+  // 链接保持渲染(12-04 用户:「会到最前面而不是末尾」;此前落在 `[[` 后面并露出源码,那是整行露源码时代的规则)。
+  // 图片/附件不走这条(它们是难源码编辑块)。
   {
     const p = await browser.newPage({ locale: 'zh-CN' })
     await p.goto(`${URL}?upage&useed=${encodeURIComponent('正文甲\n\n[[某笔记]]\n\n正文乙\n')}`, { waitUntil: 'domcontentloaded' })
@@ -150,7 +151,8 @@ async function main() {
     }, which)
     const snapWiki = () => p.evaluate(() => {
       const view = window.__upage.probe.view()
-      return { parent: view.state.selection.$head.parent.textContent, rendered: document.querySelectorAll('.unified-body .wikilink').length }
+      const $h = view.state.selection.$head
+      return { parent: $h.parent.textContent, atEnd: $h.parentOffset === $h.parent.content.size, rendered: document.querySelectorAll('.unified-body .wikilink').length }
     })
     await place('first-end')
     await p.keyboard.press('ArrowDown')
@@ -160,9 +162,9 @@ async function main() {
     await p.keyboard.press('ArrowUp')
     await p.waitForTimeout(250)
     const up = await snapWiki()
-    const ok = down.parent === '[[某笔记]]' && up.parent === '[[某笔记]]' && down.rendered === 0 && up.rendered === 0
+    const ok = down.parent === '[[某笔记]]' && up.parent === '[[某笔记]]' && down.atEnd && up.atEnd && down.rendered === 1 && up.rendered === 1
     results.push(ok)
-    console.log(`${ok ? 'PASS' : 'FAIL'}  v4 独占段双链        ↑ ${up.parent}   ↓ ${down.parent}`)
+    console.log(`${ok ? 'PASS' : 'FAIL'}  v4 独占段双链(落行尾、链接照旧渲染)  ↑ ${JSON.stringify(up)}   ↓ ${JSON.stringify(down)}`)
     await p.close()
   }
   await browser.close()

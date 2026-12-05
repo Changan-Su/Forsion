@@ -280,6 +280,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     listTags: async () => { await ensureVault(); return index.listTags() },
     pagesByTag: async (tag) => { await ensureVault(); return index.pagesByTag(tag) },
     pageAliases: async () => { await ensureVault(); return index.pageAliases() },
+    unresolvedLinks: async () => { await ensureVault(); return index.unresolvedLinks() },
     unlinkedMentions: async (pagePath) => { await ensureVault(); return index.unlinkedMentions(pagePath) },
     resolveEmbed: async (target, sourcePath) => {
       await ensureVault()

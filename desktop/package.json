@@ -438,6 +438,8 @@
     "test:ics-tz": "for tz in Europe/London America/New_York Asia/Shanghai Australia/Lord_Howe UTC; do echo \"== $tz\"; TZ=$tz vitest run frontend/src/views/calendar/ics.test.ts || exit 1; done",
     "check:arrowtrap": "node scripts/arrow-trap.check.cjs",
     "check:wikisuggest": "node scripts/e2e-editor.cjs --check=wiki-suggest",
+    "check:wikicaret": "node scripts/e2e-editor.cjs --check=wikilink-caret",
+    "e2e:wikinav": "node scripts/wikilink-nav.e2e.cjs",
     "check:tagtree": "node scripts/e2e-editor.cjs --check=tag-tree",
     "check:qfentry": "node scripts/e2e-editor.cjs --check=quickfind-entry",
     "check:commandpalette": "node scripts/e2e-editor.cjs --check=command-palette",
