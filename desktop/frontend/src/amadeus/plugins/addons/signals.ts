@@ -10,7 +10,8 @@
  *  · `ctx.app.writeFile`(`tapAppWrite`):写文件那一路。这一层在 ctx 建好之前造,那一次装载的活性在 `tapBaseContext` 里补上。
  *
  * ⚠️ 原插件的写入语义一点不能变(检查:听的人抛错 / 很慢,原插件那次写入的结果不变、不变慢):
- *  · 这一刻没有拓展在听这一路(挂接表里没有状态 ok 的这一路):原样调、原样返回,和不包一样(同一个返回值)。
+ *  · 这一刻没有拓展在听这一路(挂接表里没有状态 ok 的这一路;活动那一路另算体检标成没对上的,见 listening):
+ *    原样调、原样返回,和不包一样(同一个返回值)。
  *  · 有人听:同步抛错原样往外抛(不包 async);返回 promise 的,返回它 `.then(成功时排一次通知, 原样交回值)` 派生出来的那个
  *    —— **只挂成功那一支**:失败照原因原样往外传,调用方接没接住、全局 unhandledrejection 报不报,都和不包时一样
  *    (挂了失败那一支,原插件没 await 的写入失败就从遥测 / 出错归因里消失了)。代价:返回的不是同一个 promise 对象、晚一个微任务落定。
@@ -100,9 +101,21 @@ addonHooks.subscribe((c) => {
   if (c.type === 'remove' && c.hook.kind === 'signal') { listeners.delete(c.hook); scopes.delete(c.hook) }
 })
 
-/** 此刻有没有拓展在听这个原插件的这一路(只算状态 ok 的)。没有 → 调用点走原样那条路。 */
+/** 此刻有没有拓展在听这个原插件的这一路(只算状态 ok 的)。没有 → 调用点走原样那条路。
+ *  活动那一路另算被体检标成没对上的('mismatch'):原插件这一版没声明、却真在记这个名字时,要靠这一次上报的证据
+ *  (onBaseActivity)让体检复原它;只数 ok 的话证据永远来不了。发信照旧只发 ok 的(flush)。 */
 function listening(baseId: string, route: AddonSignalRoute): boolean {
-  return addonHooks.byBase(baseId, 'signal').some((h) => h.status === 'ok' && h.target.name.split(':')[0] === route)
+  return addonHooks.byBase(baseId, 'signal').some((h) =>
+    (h.status === 'ok' || (route === 'activity' && h.status === 'mismatch')) && h.target.name.split(':')[0] === route)
+}
+
+/** 原插件成功记了一条活动(宿主收得下的那种)时同步告诉谁(control.ts 的体检记「这一版记过它」)。 */
+const activityTaps = new Set<(baseId: string, name: string) => void>()
+
+/** 听原插件成功记下的活动名(只在有拓展听活动那一路时报,同 listening)。返回退订。开关开着、体检起来时才挂。 */
+export function onBaseActivity(listener: (baseId: string, name: string) => void): () => void {
+  activityTaps.add(listener)
+  return () => { activityTaps.delete(listener) }
 }
 
 interface Pending { baseId: string; event: AddonSignalEvent }
@@ -306,7 +319,13 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
         let accepted: { name: string; detail?: Record<string, string> } | false = false
         try { accepted = alive() && acceptActivity(pluginId, event, detail) } catch { accepted = false }
         const out = log.apply(this, args)
-        if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
+        if (accepted) {
+          emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
+          // 同步记证据、排体检(微任务):被误判没对上的挂接在 flush(宏任务)之前复原,这一次的事件也送得到
+          for (const tap of [...activityTaps]) {
+            try { tap(pluginId, accepted.name) } catch (e) { console.error('[amadeus] add-on activity tap failed', e) }
+          }
+        }
         return out
       },
     }.tappedLog)
@@ -340,11 +359,25 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
   }
 }
 
-/** 「信号还在不在」:活动名要在原插件 manifest `events` 里声明过才查得了;别的路换版前查不了。 */
-export function checkSignalTarget(hook: AddonHookRecord, declaredEvents?: readonly { name: string }[]): AddonPresence {
+/**
+ * 「信号还在不在」:只判点了名的活动(`activity:<名字>`);成就、存数据、写文件和不点名的活动换版前查不了('unknown')。
+ * `ctx.activity.log` 不查声明,没声明的名字照样记、照样送达,所以「没声明」本身不算没了:
+ *  ① 这一版 manifest `events` 声明了 → 'present';
+ *  ② 没声明,但本机见过这一版真的记成功过(`loggedThisVersion`)→ 'present'(实际在用胜过清单);
+ *  ③ 没声明、这一版也没记过,但以前见它声明过(`declaredBefore`)→ 'absent'(换版删掉了一个声明过的事件);
+ *  ④ 其余(从没见它声明过;本机记录没有 / 读不出来,即不给)→ 'unknown'。
+ */
+export function checkSignalTarget(
+  hook: AddonHookRecord,
+  declaredEvents?: readonly { name: string }[],
+  declaredBefore?: readonly string[],
+  loggedThisVersion?: readonly string[],
+): AddonPresence {
   const [route, name] = hook.target.name.split(/:(.*)/s)
-  if (route !== 'activity' || !name || !declaredEvents) return 'unknown'
-  return declaredEvents.some((e) => e.name === name) ? 'present' : 'absent'
+  if (route !== 'activity' || !name) return 'unknown'
+  if (declaredEvents?.some((e) => e.name === name)) return 'present'
+  if (loggedThisVersion?.includes(name)) return 'present'
+  return declaredBefore?.includes(name) ? 'absent' : 'unknown'
 }
 
 /** 只给测试用:清掉还没发的信。 */
