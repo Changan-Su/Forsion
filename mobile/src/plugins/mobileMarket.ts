@@ -28,6 +28,7 @@ import {
 } from '../../../desktop/shared/marketPackage'
 import { effectivePluginId } from '../../../desktop/shared/products'
 import { KNOWN_APPS } from '../../../desktop/shared/knownApps'
+import { declaresExtends } from '../../../desktop/shared/amadeus/ipc'
 import { PLUGINS_DIR, commitStagedDir, mainRelOf, pluginDirNames, readManifest, recoverPluginDirs, requiredDesktopApp, stagingDirOf, tombstoneExtensions } from './pluginHost'
 import { withPluginDirLock, type PluginFs } from './pluginFs'
 import { UnpackLimitError, countCentralHeaders, unpackCapped } from './zipUnpack'
@@ -385,6 +386,8 @@ export function createMobileMarket(deps: MobileMarketDeps): MobileMarket {
       // isDesktopOnly 先判:assertRequirements 也会把它算作平台不符,但那边报的是笼统的「不支持手机」,
       // 这里给更具体的「声明了仅桌面端」(e2e:plugins 第 4 步钉着这句)。
       if (manifest.isDesktopOnly === true) throw new MarketUserError(deps.t('mobilemarket.desktopOnlyPlugin'))
+      // 插件拓展(manifest extends,2026-12-05+)手机不收:装上也会被门禁拒载,还白白顶掉能用的旧版。在动磁盘之前拒。
+      if (declaresExtends(manifest)) throw new MarketUserError(deps.t('mobilemarket.addonUnsupported'))
       assertRequirements(manifest)
       const needsApp = requiredDesktopApp(manifest)
       if (needsApp) throw new MarketUserError(deps.t('mobilemarket.requiresDesktopApp', { app: KNOWN_APPS[needsApp]?.name ?? needsApp }))

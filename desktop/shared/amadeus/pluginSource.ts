@@ -4,7 +4,7 @@
  * 应用私有目录 plugins/(mobile/src/plugins/pluginHost.ts)共用这一份 —— 两端列出来的插件长同一个样,
  * 新加 manifest 字段只改这里。I/O(读 main / README / 图标、bundle 清点、门禁所需的宿主版本)各端自理。
  */
-import { PLUGIN_CAPABILITIES, sanitizeEvents, sanitizeGuide, sanitizeInternalsVerified, sanitizeOnboarding, sanitizeRequiresPlugins,type ExternalPluginSource } from './ipc'
+import { AMADEUS_ADDON_API, PLUGIN_CAPABILITIES, declaresExtends, sanitizeEvents, sanitizeExtends, sanitizeGuide, sanitizeInternalsVerified, sanitizeOnboarding, sanitizeRequiresPlugins,type ExternalPluginSource } from './ipc'
 import { parseManifestRequires } from './manifestRequires'
 import { declaredSourcesOf } from '../storeSources'
 import { sanitizeNetworkPatterns } from '../pluginNetwork'
@@ -26,6 +26,8 @@ export interface InstalledPluginManifest {
   minAppVersion?: unknown
   requiresApp?: unknown
   requiresPlugins?: unknown
+  /** 拓展包(2026-12-05+):叠在哪个原插件上。只和 apiVersion 2 一起才算数,见 ipc.ts 的 sanitizeExtends / gatePluginManifest。 */
+  extends?: unknown
   /** 数组或 { plugins?, entitlement? }。这里只取 entitlement;plugins 是 Unit 的包 id,见 manifestRequires.ts。 */
   requires?: unknown
   capabilities?: unknown
@@ -49,7 +51,14 @@ export interface InstalledPluginManifest {
  *  ⚠️ name / version / description 沿用桌面原有的宽松取值(`m.name || 目录名`),别在这里顺手收紧 —— 两端同时变。 */
 export type InstalledPluginFields = Pick<ExternalPluginSource,
   'name' | 'version' | 'description' | 'nameEn' | 'descriptionEn' | 'apiVersion' | 'minAppVersion' | 'requiresApp' | 'packageId'
-  | 'requiresPlugins' | 'entitlement' | 'capabilities' | 'internalsVerified' | 'onboarding' | 'guide' | 'events' | 'fileExtensions' | 'isDesktopOnly' | 'syncData' | 'storeSources' | 'network'>
+  | 'requiresPlugins' | 'extends' | 'entitlement' | 'capabilities' | 'internalsVerified' | 'onboarding' | 'guide' | 'events' | 'fileExtensions' | 'isDesktopOnly' | 'syncData' | 'storeSources' | 'network'>
+
+/** manifest 的 extends → 原插件清单(只认 apiVersion 2;写成 1 的拓展由门禁拒,不当拓展)。解析不出任何一个 → undefined。 */
+export function extendsOf(m: { id?: unknown; apiVersion?: unknown; extends?: unknown }, id?: string): ExternalPluginSource['extends'] {
+  if (!declaresExtends(m) || m.apiVersion !== AMADEUS_ADDON_API) return undefined
+  const { bases } = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : id)
+  return bases.length ? bases : undefined
+}
 
 export function installedPluginFields(m: InstalledPluginManifest, dirName: string, id?: string): InstalledPluginFields {
   return {
@@ -64,6 +73,8 @@ export function installedPluginFields(m: InstalledPluginManifest, dirName: strin
     minAppVersion: typeof m.minAppVersion === 'string' ? m.minAppVersion : undefined,
     requiresApp: typeof m.requiresApp === 'string' ? m.requiresApp : undefined,
     requiresPlugins: sanitizeRequiresPlugins(m.requiresPlugins, id)?.filter(dep => dep.id !== (m as any).id), // id = 自己(依赖自己的条目丢掉)
+    // 拓展包:解析出来的原插件照样带上(被拒的也带,设置页要把它列在原插件名下);能不能装由各端的门禁定。
+    extends: extendsOf(m, id),
     entitlement: parseManifestRequires(m.requires)?.entitlement,
     // 敏感能力:只认白名单里的字符串,别的静默丢(插件写什么都不能凭空造出接缝)。
     capabilities: Array.isArray(m.capabilities)

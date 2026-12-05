@@ -9,6 +9,7 @@ import { OverlayAt, nativeSheetPresenter, runNativeSheetMenu, type SheetMenuSect
 import { pluginText } from './pluginText'
 import { markPluginSurface } from './pluginSurfaces'
 import { vocabIcon } from './pluginIcon'
+import { addonMenuOpen } from './addons/host'
 import './pluginParts.css'
 
 export type PluginMenuEntry =
@@ -55,6 +56,13 @@ function toSheet(list: readonly PluginMenuEntry[], guard: (run: () => void) => v
 
 export function openPluginContextMenu(
   at: PluginMenuAt, items: readonly PluginMenuEntry[], guard: (run: () => void) => void, onClosed?: () => void, opts: PluginMenuOptions = {},
+): PluginMenuHandle {
+  // 插件拓展「菜单加一项」:插件开的菜单在打开那一刻按挂接表加项、包住 update(addons/;关着 / 宿主自己开的原样打开)
+  return addonMenuOpen(opts.owner, items, (list) => openMenuNow(at, list, guard, onClosed, opts))
+}
+
+function openMenuNow(
+  at: PluginMenuAt, items: readonly PluginMenuEntry[], guard: (run: () => void) => void, onClosed: (() => void) | undefined, opts: PluginMenuOptions,
 ): PluginMenuHandle {
   current?.()
   if (nativeSheetPresenter()) {

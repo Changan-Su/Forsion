@@ -12,6 +12,7 @@ import type { PluginOnboardingSpec } from '@amadeus-shared/ipc'
 import type { ExtendViewController } from '@lcl/engine/extendView'
 import type { CommandInvoke } from '@lcl/engine/types'
 import type { FloatingTocOptions } from '@lcl/engine/FloatingToc'
+import type { AddonBase } from './addons/types'
 
 /** A custom multi-dimensional-table (Database) property/column type a plugin can register.
  *  Provides render+edit + a primitive baseType for storage; see blocks/database/propertyTypes. */
@@ -3489,6 +3490,11 @@ export interface PluginContext {
    *  起一份装着演示库的隔离 Forsion,按步骤操作它、拍全分辨率截图、录视频;不碰用户的笔记库和插件数据。
    *  每个插件第一次 open 时宿主问用户一次。官方商店里声明了 `stage` 的插件要过审核才装。 */
   stage?: PluginStageApi
+  /** Plugin add-ons (2026-12-05+, experimental): only on an add-on's ctx (manifest `extends` + `apiVersion: 2`), only on the
+   *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
+   *  Members throw `addon-not-implemented` until the later steps land. An add-on's `ctx.account` has no `request`.
+   *  Types and files live in `./addons/` (see addons/types.ts). */
+  base?: AddonBase
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /
@@ -3837,6 +3843,9 @@ export interface AmadeusPlugin {
   /** 前置插件(manifest `requiresPlugins`,宿主已消毒):缺任何一个,本插件装着但不运行;前置没了自动暂停、回来自动恢复。
    *  判定与原因见 pluginDeps.ts;代码内注册的内置插件也可以直接写这个字段。 */
   requiresPlugins?: import('@amadeus-shared/ipc').PluginDependency[]
+  /** 插件拓展(manifest `extends`,apiVersion 2,2026-12-05+):叠在哪个原插件上。宿主已并进 `requiresPlugins`(原插件先起、
+   *  原插件停 / 卸 / 换代拓展跟着),这里留原样给设置页归组、给 ctx.base 认原插件。被拒的拓展也带。 */
+  extends?: import('@amadeus-shared/ipc').PluginExtendsBase[]
   /** 声明的账号权益(manifest `requires.entitlement`)。不挡激活:插件自己画引导页,真正的闸在服务端。 */
   entitlement?: string
   /** 声明要用的宿主敏感能力(manifest `capabilities`,主进程已按白名单过滤)。没声明的能力宿主不注入。 */

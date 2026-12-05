@@ -1286,6 +1286,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   mcpEnabled?: boolean
   /** 前台窗口采样接缝:开=插件可读「现在焦点在哪个 app」。默认关,入口只在开发者选项。 */
   activeWindowEnabled?: boolean
+  /** 插件拓展(带 extends 的插件包,测试性):默认关;主进程启动时读一次,拨了要重启才生效(桌面专属)。 */
+  pluginAddonsEnabled?: boolean
   /** Agent Desk 演出面板:聊天右侧 agent 展示区。默认开,设置→高级可关。 */
   agentDeskEnabled?: boolean
   /** 有会话运行时阻止电脑闲置休眠(桌面专属,默认关)。 */

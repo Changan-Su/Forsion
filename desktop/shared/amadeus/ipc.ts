@@ -449,6 +449,81 @@ export function sanitizeRequiresPlugins(raw: unknown, selfId?: string): PluginDe
   return out.length ? out : undefined
 }
 
+/** Plugin API version an add-on package declares (manifest `extends`, 2026-12-05+, plugin add-ons phase 1).
+ *  Hosts that don't know add-ons gate it as `'api'` and never run its code; the desktop host accepts it only while
+ *  the "Plugin add-ons" switch is on (see `gatePluginManifest`). */
+export const AMADEUS_ADDON_API = 2
+
+/** One plugin an add-on sits on (manifest `extends`). The host treats it as a prerequisite (`requiresPlugins`):
+ *  the base starts first, and stopping / uninstalling / replacing the base stops the add-on with it. */
+export interface PluginExtendsBase {
+  /** The base plugin's manifest id (its package name, not the market slug). The host resolves it to the runtime id
+   *  (`market-<UUID>` for a store install) through the same alias index as `requiresPlugins`. */
+  id: string
+  /** Market install slug of the base, when the author knows it (one-click install of the base from the store). */
+  market?: string
+  /** Lowest acceptable base version, compared with cmpVersion. */
+  minVersion?: string
+}
+
+/** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
+export function declaresExtends(m: { extends?: unknown } | null | undefined): boolean {
+  return !!m && typeof m === 'object' && m.extends !== undefined && m.extends !== null
+}
+
+/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个。 */
+export const ADDON_MAX_BASES = 2
+export const ADDON_ACCEPTED_BASES = 1
+
+/** Parse manifest `extends`: one object `{ id, market?, minVersion? }`, or an array of up to two of them.
+ *  `bases` = what parsed (also returned for a package that is then refused, so the settings page can still file it
+ *  under its base); `problem` = why the host can't accept it as written (English: shown to developers and to Tangu as
+ *  `blockedReason`). Two bases parse but are refused in phase 1. */
+export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginExtendsBase[]; problem?: string } {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : null
+  if (!list) return { bases: [], problem: 'extends must be { "id": "<plugin id>" } or an array of them' }
+  if (!list.length) return { bases: [], problem: 'extends lists no plugin' }
+  if (list.length > ADDON_MAX_BASES) return { bases: [], problem: `extends lists more than ${ADDON_MAX_BASES} plugins` }
+  const bases: PluginExtendsBase[] = []
+  for (let i = 0; i < list.length; i++) {
+    const o = list[i] && typeof list[i] === 'object' && !Array.isArray(list[i]) ? (list[i] as Record<string, unknown>) : null
+    const id = typeof o?.id === 'string' ? o.id.trim() : ''
+    if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) return { bases, problem: `extends${Array.isArray(raw) ? `[${i}]` : ''}.id must be a plugin id (lowercase letters, digits and dashes)` }
+    if (id === selfId) return { bases, problem: 'an add-on cannot extend itself' }
+    if (bases.some((b) => b.id === id)) return { bases, problem: `extends lists "${id}" twice` }
+    const base: PluginExtendsBase = { id }
+    const market = str(o?.market, 64)
+    if (market && /^[a-z0-9][a-z0-9-]*$/.test(market)) base.market = market
+    const minVersion = str(o?.minVersion, 32)
+    if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
+    bases.push(base)
+  }
+  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: 'add-ons on two plugins are not supported yet: list one plugin in "extends"' }
+  return { bases }
+}
+
+/** 引擎那一半的标志(引擎扫包认的就是这三样,见 tangu-agent src/plugins/bundles.ts)。spaces/ 由主进程读,不算。 */
+/** 引擎那一半落在插件包的这三个顶层文件夹里(引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/)。 */
+export const ENGINE_HALF_DIRS: readonly string[] = ['tangu-plugins', 'skills', 'agents']
+/** 包内相对路径里有没有引擎那一半。拓展第 1 期从严:这三个顶层文件夹下**有任何文件**就算,名字不分大小写
+ *  (大小写不敏感的盘上 `Skills/s/skill.md` 引擎照样认)、不看里面摆成什么样(引擎认点开头的技能目录、跟符号链接)。
+ *  商店安装在解包前用它拒收带引擎半身的拓展;装好的拓展主进程按目录顶层名判(electron/amadeus/ipc.ts engineHalfIn)。 */
+export function hasEngineHalf(relPaths: readonly string[]): boolean {
+  return relPaths.some((rel) => {
+    const parts = rel.replace(/\\/g, '/').split('/').filter(Boolean)
+    return parts.length >= 2 && ENGINE_HALF_DIRS.includes(parts[0].toLowerCase())
+  })
+}
+/** 拓展包第 1 期不带引擎那一半:已发布的旧引擎扫包不看 extends,装上就会跑它的引擎代码(方案 4.10、检查第 9 条)。 */
+export const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet'
+
+/** 门禁挡下的拓展包说一句为什么(blocked 'api' 时;界面那行仍是「接口版本不兼容」,这句给开发者、沙箱和 Tangu 看)。 */
+export function addonGateReason(m: { apiVersion?: unknown }, addonsOn: boolean): string {
+  return m.apiVersion !== AMADEUS_ADDON_API
+    ? `add-ons must declare "apiVersion": ${AMADEUS_ADDON_API}`
+    : addonsOn ? 'add-ons are not supported on this host' : 'plugin add-ons are turned off on this computer'
+}
+
 /** Engine-side / cross-domain content embedded in a Forsion plugin folder (捆绑包 bundle)。
  *  识别全靠标志文件(tangu-plugin.json / config.toml / SKILL.md / space.json),manifest 无新增字段。
  *  引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/(见 tangu-agent src/plugins/bundles.ts);
@@ -530,6 +605,9 @@ export interface ExternalPluginSource {
   requiresApp?: string
   /** Prerequisite Forsion plugins (manifest `requiresPlugins`, sanitized by the main process). */
   requiresPlugins?: PluginDependency[]
+  /** This package is an add-on on these plugins (manifest `extends` with `apiVersion: 2`, 2026-12-05+; `sanitizeExtends`).
+   *  The renderer folds them into `requiresPlugins`. Present on refused add-ons too (blocked 'api' / 'invalid'). */
+  extends?: PluginExtendsBase[]
   /** Account entitlement this plugin declares (manifest `requires.entitlement`). Informational: the plugin still activates. */
   entitlement?: string
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的
@@ -617,15 +695,39 @@ export interface SupersededInstall {
 /** 宽松的版本序(预发布排在正式版之前、+build.N 有序):本体在引擎契约 contracts/lenientVersion.ts,引擎的插件依赖检查用同一份。 */
 export { cmpVersion }
 
-/** Gate a plugin manifest: apiVersion mismatch → 'api'; app older than minAppVersion → 'minApp'; ok → null. */
+/** Gate a plugin manifest: apiVersion mismatch → 'api'; app older than minAppVersion → 'minApp'; ok → null.
+ *  Add-on packages (manifest `extends`, 2026-12-05+) pass only with `apiVersion: 2` **and** `opts.addons` — which only
+ *  the desktop main process's plugin readers pass, while the "Plugin add-ons" switch is on. Every other caller (Android,
+ *  the device page, store updates, built-in seeding, callers that hand in only `{ apiVersion, minAppVersion }`) gets
+ *  'api' for them: code never read, never run. An `extends` with apiVersion ≠ 2 is refused everywhere: old hosts would
+ *  run it as an ordinary plugin, so the host doesn't give that spelling a second meaning. */
 export function gatePluginManifest(
-  m: { apiVersion?: unknown; minAppVersion?: unknown },
+  m: { apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown },
   appVersion: string | null,
+  opts?: { addons?: boolean },
 ): 'api' | 'minApp' | null {
   const api = m.apiVersion === undefined ? 1 : m.apiVersion
-  if (api !== AMADEUS_PLUGIN_API) return 'api'
+  if (declaresExtends(m)) {
+    if (api !== AMADEUS_ADDON_API || opts?.addons !== true) return 'api'
+  } else if (api !== AMADEUS_PLUGIN_API) return 'api'
   if (typeof m.minAppVersion === 'string' && m.minAppVersion && appVersion && cmpVersion(appVersion, m.minAppVersion) < 0) return 'minApp'
   return null
+}
+
+/** 桌面主进程插件装载器(已安装 + 开发副本)对一份 manifest 的门禁结论:`gatePluginManifest` 之外再判拓展包那几条 ——
+ *  extends 写得对、第 1 期只叠一个原插件、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)。
+ *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。 */
+export function gateDesktopPlugin(
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown },
+  appVersion: string | null,
+  opts: { addons: boolean; selfId?: string; engineHalf?: boolean },
+): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
+  const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
+  if (!declaresExtends(m)) return { blocked: gate }
+  if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
+  const problem = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId).problem
+    ?? (opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
+  return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
 }
 
 /** A full-text search hit (computed by the main-process vault index). */

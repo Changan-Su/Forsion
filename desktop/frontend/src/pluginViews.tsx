@@ -28,6 +28,7 @@ import { EmptyState } from './components/EmptyState'
 import { noteViewOpen } from '@amadeus/plugins/guideTips'
 import { openDockedView } from './workspaceOpenHost'
 import { dockTrace } from '@lcl/engine/dockviewStore'
+import { addonViewMounted } from '@amadeus/plugins/addons/host'
 
 registerMessages({
   'pluginview.mountFailed': { zh: '插件视图加载失败', en: 'Plugin view failed to load' },
@@ -135,6 +136,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
         queueMicrotask(run)
       })
     }
+    const detachAddons = addonViewMounted(pluginId, def.id, el) // 插件拓展的界面锚点:插件画之前接上,重画后重新挂(addons/,关着空操作)
     try {
       const mounted = def.mount(el, {
         getLayout: () => { check(); return geometry.getSnapshot() },
@@ -180,6 +182,7 @@ export const PluginViewHost: React.FC<ViewProps & { def: ViewContribution; plugi
       layoutSubscriptions.forEach(off => off()); layoutSubscriptions.clear(); detachLayout?.()
       for (const t of gestureEvents) el.removeEventListener(t, onGesture, true)
       unmarkSurface?.()
+      detachAddons()
       if (typeof cleanup === 'function') runCleanup(cleanup)
       el.replaceChildren()
     }

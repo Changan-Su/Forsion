@@ -113,7 +113,7 @@ import { createCoreTangu } from './coreTangu'
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, checkMarketPackage, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -167,6 +167,7 @@ import { flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './sync
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
+import { initPluginAddons, pluginAddonsEnabled } from './pluginAddonsFlag'
 import { KNOWN_APPS } from '../shared/knownApps'
 import { bindRecipeToPlugin, effectivePluginId } from '../shared/products'
 import { supersededPluginDirs } from './supersededPlugins'
@@ -711,6 +712,9 @@ interface TanguStoredConfig {
   /** 前台窗口采样接缝(electron/activeWindow.ts):开=插件可读「现在焦点在哪个 app」。
    *  默认关,且入口只在开发者选项 —— 同 mcpEnabled 的信任边界纪律,必须用户显式开启。 */
   activeWindowEnabled: boolean
+  /** 「插件拓展」(2026-12-05+,测试性):开 = 收带 `extends` 的拓展包(apiVersion 2)。缺省关,关着时拓展包按接口不兼容处理、代码不读。
+   *  主进程启动时读一次(pluginAddonsFlag.ts),拨了要重启才生效 —— 插件门禁与每个窗口的命令登记处必须看同一个值。 */
+  pluginAddonsEnabled: boolean
   /** 有会话运行时阻止电脑闲置休眠(electron/keepAwake.ts)。默认关。 */
   keepAwakeWhileRunning: boolean
   /** 应用退出 / 更新 / 引擎重启时没做完的任务,下次引擎启动时自动接着做(中断任务续跑方案 B;经 TANGU_AUTO_RESUME 交给引擎)。默认开。 */
@@ -794,6 +798,7 @@ const DEFAULT_CONFIG: TanguStoredConfig = {
   computerHistoryExclude: { apps: [], domains: [] },
   mcpEnabled: false,
   activeWindowEnabled: false,
+  pluginAddonsEnabled: false,
   keepAwakeWhileRunning: false,
   autoResumeInterrupted: true,
   closeAction: 'ask',
@@ -836,6 +841,7 @@ const SHELL_KEYS: Array<keyof TanguStoredConfig> = [
   'computerHistoryEnabled', 'computerHistoryPausedUntil', 'computerHistoryExclude', // 桌面专属(电脑历史由 main 订阅 helper 并落盘)
   'mcpEnabled', // 桌面专属(对外 MCP 端点由 main 起停)
   'activeWindowEnabled', // 桌面专属(前台窗口采样由 main 探)
+  'pluginAddonsEnabled', // 桌面专属(插件拓展的门禁在 main 的插件装载器,启动时读一次)
   'keepAwakeWhileRunning', // 桌面专属(powerSaveBlocker 由 main 持有)
   'autoResumeInterrupted', // 桌面专属(拉起托管引擎时经 TANGU_AUTO_RESUME 注入;CLI / TUI 自己的引擎不读这里)
   'closeAction', // 桌面专属(主窗关闭钮由 main 拦)
@@ -4226,6 +4232,7 @@ app.whenReady().then(async () => {
     const startCfg = await loadConfig()
     setActivityLogEnabled(startCfg.activityLogEnabled !== false)
     activeWindowOn = startCfg.activeWindowEnabled === true
+    initPluginAddons(startCfg.pluginAddonsEnabled) // 启动时定一次,拨开关要重启(pluginAddonsFlag.ts);须在开窗之前
     keepAwakeOn = startCfg.keepAwakeWhileRunning === true
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
@@ -5677,6 +5684,7 @@ app.whenReady().then(async () => {
       const incoming = effectivePluginId(info.installSlug, await packageManifestId(buf, effType))
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
+    if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
     if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
     // 解压是原地覆盖:先删掉上一版留下的适配说明(这一版没有就不该再被读到;是符号链接也只删链接,不写穿到别处)。
@@ -6580,6 +6588,8 @@ app.whenReady().then(async () => {
 ipcMain.on('pluginSandbox:self', (e) => { e.returnValue = SANDBOX ? { ...SANDBOX, appVersion: app.getVersion() } : null })
 // 角色(hostRole.ts):preload 同步问一次,收掉不归这一份管的桥键(Clip 安装只归默认那台;文件夹 Unit 不录电脑历史)。
 ipcMain.on('host:role', (e) => { e.returnValue = { machineOwner: MACHINE_OWNER, folderUnit: !!LOCAL_UNIT } })
+// 「插件拓展」本次启动的值(同步:渲染层登记第一条插件命令之前就要知道包不包一层)。拨开关不改它,重启才生效。
+ipcMain.on('plugins:addonsEnabled', (e) => { e.returnValue = pluginAddonsEnabled() })
 /** 父进程渲染层最近一次带来的主题键(起沙箱时随 exec 报上来)。 */
 let sandboxStorage: Record<string, string> = {}
 /** 开发夹具可替换系统命令。Windows PowerShell 走环境变量传参，隐藏控制台。 */

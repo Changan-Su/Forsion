@@ -1,0 +1,80 @@
+/**
+ * 宿主里各调用点的入口(插件拓展第 1 期第 1 步)。每个调用点在宿主源码里只有一行,转到这里。
+ *
+ * ⚠️ 不变式:「插件拓展」开关关着时,这里的每个函数**原样返回传进来的那个东西**(同一个对象、同一个函数),什么都不登记、
+ * 不订阅 —— 对现有插件零影响。addons.test.ts 钉着:关着时登记进 store 的命令就是插件交来的那个对象,ctx.app.writeFile /
+ * ctx.saveData 等是不加这一层时的同一个引用。开关在本次启动内不变(flag.ts),所以开着时包过的、关着时没包的不会混在一起。
+ *
+ *   调用点                                   入口
+ *   registerCommand 存进 store 之前          addonCommandEntry
+ *   ctx 建好后、register 活性闸之前           addonContextBuilt
+ *   ctx.app.writeFile                        addonAppWrite
+ *   插件视图要画之前 / 卸下                    addonViewMounted(返回卸下时调的函数)
+ *   插件开的右键菜单打开那一刻                 addonMenuOpen
+ *   命令桥写命令表之前 / 跟着挂接表重新同步     addonCommandRows / onAddonCommandRowsChanged
+ *   Agent 调用回落到 run(args) 那一行          addonAgentFallback(agentCommands.ts;12-05 评审后加:
+ *                                            不给命令补 invoke.run,改在回落处标出这次是 Agent)
+ */
+import type { EffectScope } from '../effectScope'
+import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
+import type { PluginMenuEntry } from '../contextMenuSurface'
+import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
+import { addonsEnabled } from './flag'
+import { asAgentDispatch, commandRows, onCommandRowsChanged, wrapCommandEntry } from './commands'
+import { decorateAddonContext } from './context'
+import { menuOpen } from './menu'
+import { tapAppWrite, tapBaseContext } from './signals'
+import { viewMounted } from './view'
+
+const NOOP = (): void => {}
+
+/** registerCommand 存进 store 之前。关着:原样返回 `command`(同一个对象)。 */
+export function addonCommandEntry<T extends CommandContribution>(pluginId: string, command: T): T {
+  return addonsEnabled() ? wrapCommandEntry(pluginId, command) : command
+}
+
+/**
+ * ctx 建好后、register 活性闸循环之前。**每个**插件都过(原插件先起,它那一侧的信号要在那一刻接出来);
+ * 是拓展的(带 extends、不在门禁外)再装上 `ctx.base`、收走 `account.request`。关着:什么都不做。
+ * `plugins` = 此刻的插件表(按别名表把 extends.id 对到原插件的运行身份)。
+ */
+export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: EffectScope, plugins: readonly AmadeusPlugin[]): void {
+  if (!addonsEnabled()) return
+  tapBaseContext(pluginId, ctx, scope)
+  const self = plugins.find((p) => p.id === pluginId)
+  const ext = self?.extends?.[0]
+  if (!self || !ext || self.blocked) return
+  const base = pluginDependencyIndex(plugins).get(ext.id)
+  decorateAddonContext(ctx, pluginId, { id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }, scope)
+}
+
+/** ctx.app.writeFile。关着:原样返回 `write`。 */
+export function addonAppWrite<F extends (path: string, text: string) => Promise<void>>(pluginId: string, write: F): F {
+  return addonsEnabled() ? tapAppWrite(pluginId, write) : write
+}
+
+/** 插件视图要画之前;返回视图卸下时调的函数。关着(或不是插件的视图):返回空操作,什么都不挂。 */
+export function addonViewMounted(pluginId: string | undefined, viewId: string, root: HTMLElement): () => void {
+  return pluginId && addonsEnabled() ? viewMounted(pluginId, viewId, root) : NOOP
+}
+
+/** 右键菜单打开那一刻。只管插件开的(`owner` 有值);关着或宿主自己开的:`open(items)` 原样打开。 */
+export function addonMenuOpen<H>(owner: string | undefined, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
+  return owner && addonsEnabled() ? menuOpen(owner, items, open) : open(items)
+}
+
+/** 命令桥写命令表之前(改标题 / 换键 / 隐藏)。关着:原样返回 `rows`。 */
+export function addonCommandRows<T extends { pluginId: string; item: CommandContribution }>(rows: readonly T[]): readonly T[] {
+  return addonsEnabled() ? commandRows(rows) : rows
+}
+
+/** 挂接表里改命令样子的那几条变了 → 命令桥重新同步。关着:不订阅,返回空操作。 */
+export function onAddonCommandRowsChanged(resync: () => void): () => void {
+  return addonsEnabled() ? onCommandRowsChanged(resync) : NOOP
+}
+
+/** agentCommands.ts:命令声明了 invoke 却没给 invoke.run,Agent 调用回落到 `run(args)` 那一行。开着:同步标出这次是 Agent
+ *  (包装过的 run 被调到时读),返回值原样;关着:就是 `fn()`。 */
+export function addonAgentFallback<R>(fn: () => R): R {
+  return addonsEnabled() ? asAgentDispatch(fn) : fn()
+}

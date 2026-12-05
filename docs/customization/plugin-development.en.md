@@ -666,6 +666,36 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 Check it with `node check-plugin.mjs <plugin folder>`: it reports use without declaring, declaring level two alone and reaching into React's internals, and lists the level-two modules the plugin takes.
 
+## Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
+
+An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **Only the first step is in place**: an add-on can be installed and starts and stops with its base, but it cannot do anything yet — every `ctx.base` member throws `addon-not-implemented`. The full API (steps before and after the base's commands, listening to what the base does, reading its data, adding to its views and menus, styles) arrives with the next steps. Don't build a user-facing feature on it yet.
+
+**Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (off by default; takes effect after restarting Forsion). With the switch off, and on Android, the device page, the web app, older Forsion versions and store updates, an add-on package is listed as "incompatible API version" and its code is never read.
+
+**Manifest**:
+
+```json
+{
+  "id": "flashcards-anki",
+  "name": "导出到 Anki", "nameEn": "Export to Anki",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "extends": { "id": "flashcards", "market": "market-…", "minVersion": "1.3.0" }
+}
+```
+
+- `extends` requires `"apiVersion": 2`: older Forsion versions block 2 as incompatible. An add-on written with apiVersion 1 is refused everywhere (older versions would run it as an ordinary plugin).
+- `extends.id` is the base's package name (manifest id). A base installed from the store (runtime id `market-<UUID>`) is recognised too. `market` and `minVersion` are optional.
+- One base only for now. A two-item array parses but is refused with a reason. An add-on cannot extend another add-on.
+- A data-only add-on without `main.js` may leave out `main`; it loads with empty code.
+- No engine half: no top-level `tangu-plugins/`, `skills/` or `agents/` folder (any case, anything inside). The desktop refuses it, the store refuses it before unpacking, and the engine skips every package whose manifest has `extends`.
+- The store won't turn an installed ordinary plugin into an add-on in place (files from the old version would survive the unpack): publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
+
+**Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
+
+**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, and the members the later steps fill in: `commands` / `on` / `files` / `data` / `storage` / `view` / `style` / `menu`, placeholders for now). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+
 ## Demo stage: `ctx.stage` (2026-11-20+, experimental)
 
 To make demo images or videos of a feature (store screenshots, release notes, promo material), you can ask Forsion to start a **demo stage**: a separate, isolated copy of Forsion that only holds the demo content your plugin package ships and the plugins you name. It is not signed in and never touches the user's vault or plugin data. You drive it step by step, then take full-resolution screenshots or record video. Desktop only; declare it in the manifest:
