@@ -3492,7 +3492,7 @@ export interface PluginContext {
   stage?: PluginStageApi
   /** Plugin add-ons (2026-12-05+, experimental): only on an add-on's ctx (manifest `extends` + `apiVersion: 2`), only on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
-   *  Members throw `addon-not-implemented` until the later steps land. An add-on's `ctx.account` has no `request`.
+   *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
    *  Types and files live in `./addons/` (see addons/types.ts). */
   base?: AddonBase
 }
@@ -3846,6 +3846,8 @@ export interface AmadeusPlugin {
   /** 插件拓展(manifest `extends`,apiVersion 2,2026-12-05+):叠在哪个原插件上。宿主已并进 `requiresPlugins`(原插件先起、
    *  原插件停 / 卸 / 换代拓展跟着),这里留原样给设置页归组、给 ctx.base 认原插件。被拒的拓展也带。 */
   extends?: import('@amadeus-shared/ipc').PluginExtendsBase[]
+  /** 拓展不写代码就做的改动(manifest `overlay`,2026-12-05+ 第 2 步;只有拓展带)。宿主在拓展起来时把它登记进挂接表。 */
+  overlay?: import('@amadeus-shared/ipc').AddonManifestOverlay
   /** 声明的账号权益(manifest `requires.entitlement`)。不挡激活:插件自己画引导页,真正的闸在服务端。 */
   entitlement?: string
   /** 声明要用的宿主敏感能力(manifest `capabilities`,主进程已按白名单过滤)。没声明的能力宿主不注入。 */

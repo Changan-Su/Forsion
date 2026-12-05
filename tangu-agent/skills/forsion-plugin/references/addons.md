@@ -1,9 +1,9 @@
 # Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
 
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
-the base's files. Phase 1, step 1 only: an add-on can be installed and starts / stops with its base, but **cannot do
-anything to the base yet** — every `ctx.base` member throws `addon-not-implemented`. The full chapter (commands,
-signals, data, view anchors, menus, styles) lands with the later steps. Don't build a user-facing feature on it yet.
+the base's files. Phase 1 is still in progress: an add-on can be installed, starts / stops with its base, and can
+hook the base's **commands** (below); every other `ctx.base` member still throws `addon-not-implemented`. Signals,
+data, view anchors, menus and styles land with the later steps. Don't build a user-facing feature on it yet.
 
 ## Where it runs
 
@@ -49,8 +49,54 @@ re-runs the base's setup and never closes the base's open tabs.
 - `ctx.base`: `{ id, packageId, version }` of the base (runtime id, package id, installed version) plus the hook
   members `commands` (`before` / `after` / `overlay`), `on(signal, fn)`, `files(glob)`, `data.read()`,
   `storage.readText` / `storage.list`, `view(viewId)` (`insert` / `on` / `text`), `style(css)`, `menu(match).add(item)`.
-  All of them throw `addon-not-implemented` in this version. `ctx.base` is `undefined` on a non-add-on plugin.
+  `commands` works (next section); the others throw `addon-not-implemented` in this version. `ctx.base` is `undefined`
+  on a non-add-on plugin.
 - `ctx.account` has **no `request`** in an add-on (status, login / logout, subscribe and entitlements stay). An add-on
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
   list, its own working folder `Plugins/<add-on id>`. It never inherits the base's capabilities.
+
+## Commands: `ctx.base.commands` (step 2)
+
+Name a command by the base's own short id (the `id` it passed to `registerCommand`, e.g. `flashcards-open`), never the
+`amadeus:<plugin>:<id>` engine id. Read the base's `main.js` for its `registerCommand` calls. Every call returns an
+undo function; the host undoes everything when the add-on stops. The host composes at dispatch time, so the same rules
+hold for every entry: command palette, shortcuts, Ribbon, phone "⋯", the plugin's settings page, Agent calls, Coding
+Studio's Publish, the sandbox.
+
+```js
+const base = ctx.base
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
+base.commands.after('export', async (args, receipt) => { /* back up */ })
+base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+```
+
+- `before(id, step, opts?)`: only an explicit `false` (or a promise of `false`) cancels the run; the base's action and
+  every `after` step are skipped. Human run → ends quietly (resolves `undefined`); Agent run → the Agent gets an error
+  `command "<id>" was cancelled by add-on "<add-on id>"`. Anything else lets the action run. Throwing, or not answering
+  within **5 seconds**, counts as "not installed": the action runs once and a fault is booked to the add-on. While the
+  add-on has `ctx.ui.confirm` open the clock stops; 5 seconds start again when the dialog closes. Need the user's
+  answer? Use `ctx.ui.confirm`, never a hand-made dialog (that one is timed).
+- `after(id, step, opts?)`: runs only after the action succeeded; `receipt` is what the action returned (the Agent
+  receipt on an Agent call). The caller does not wait for it; a throw is booked, the action's result is unchanged.
+  After 5 seconds the host moves on to the next add-on's step (slow is not a fault). Not run when the action failed.
+- Order: add-ons run in the order they registered (started). The action runs at most once and is never replayed. `args` and `receipt` are
+  frozen copies: you can't change what the action receives. No "replace the action" in this phase.
+- Agent: your steps do **not** inherit the base's Agent opt-in. Default = only when a person starts the command.
+  `{ agent: true }` also runs it on Agent calls. `{ optional: true }` = if a later base version drops this command,
+  skip just this hook instead of pausing the add-on.
+- `overlay(id, { title?, hotkey?, hidden? })`: `title` = string, `{ zh, en }` or `() => string`; `hotkey` = new default
+  key in `registerCommand`'s spelling and must include `Mod` (`Mod+Shift+E`; a bad key throws `TypeError` in code, is
+  dropped with a console warning in the manifest), `null` removes the base's default, and a key the user bound
+  always wins; `hidden: true` keeps the command out of the palette, shortcuts, Ribbon, phone "⋯" and the Agent's
+  command list (the base's own buttons still call it). Same field twice → the later overlay wins. Undo restores the
+  original exactly.
+- Code-free: the same overlay in the manifest, no `main.js` needed (leave out `main`). Invalid entries are dropped one
+  by one; `hidden` counts only as `true`; `{ zh }` alone is used for both languages.
+
+```json
+"overlay": { "commands": {
+  "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+  "start-review": { "hidden": true }
+} }
+```
