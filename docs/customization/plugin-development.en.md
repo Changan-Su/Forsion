@@ -668,7 +668,7 @@ Check it with `node check-plugin.mjs <plugin folder>`: it reports use without de
 
 ## Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
 
-An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **Only the first step is in place**: an add-on can be installed and starts and stops with its base, but it cannot do anything yet — every `ctx.base` member throws `addon-not-implemented`. The full API (steps before and after the base's commands, listening to what the base does, reading its data, adding to its views and menus, styles) arrives with the next steps. Don't build a user-facing feature on it yet.
+An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **It is not finished yet**: an add-on can be installed, starts and stops with its base, can hook the base's commands (see "Hooking the base's commands" below), and can add to the base's views and menus and add CSS scoped to its views (see "Adding to the base plugin's UI" below); every other `ctx.base` member throws `addon-not-implemented`. The rest (listening to what the base does, reading its data) arrives with the next steps. Don't build a user-facing feature on it yet.
 
 **Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (off by default; takes effect after restarting Forsion). With the switch off, and on Android, the device page, the web app, older Forsion versions and store updates, an add-on package is listed as "incompatible API version" and its code is never read.
 
@@ -694,11 +694,39 @@ An add-on is an ordinary plugin that sits on top of another installed plugin (it
 
 **Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
 
-**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, and the members the later steps fill in: `commands` / `on` / `files` / `data` / `storage` / `view` / `style` / `menu`, placeholders for now). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described next, `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and the members the later steps fill in: `on` / `files` / `data` / `storage`, placeholders for now). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+
+**Hooking the base's commands (`ctx.base.commands`, step 2)**: name a command by the base's own short id (the `id` it passed to `registerCommand`, e.g. `flashcards-open` for Flashcards), without the `amadeus:<plugin>:` prefix. Every call returns an undo function; the host undoes them all when the add-on stops. Wherever the command is started from (command palette, shortcut, Ribbon, the phone "⋯" menu, the plugin's settings page, the Agent, Coding Studio's Publish, the sandbox), the same rules apply.
+
+```js
+const base = ctx.base
+// Ask first: only an explicit false cancels this run. To wait for the user, use the host's confirm dialog.
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
+// Add a step after: runs only when the base's action succeeded, with what it returned
+base.commands.after('export', (args, receipt) => { /* back up */ })
+// Change how it looks: title, default key, hidden
+base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+```
+
+- `before`: returning `false` (or resolving to `false`) cancels this run: neither the base's action nor any `after` step runs. A cancelled run started by a person ends quietly; an Agent call gets an error naming the add-on that cancelled it. Anything else (`true`, nothing) lets the action run. If your step throws or hasn't answered within 5 seconds, the host treats it as not installed: the action runs once and the error is booked to your add-on. Time spent waiting on `ctx.ui.confirm` doesn't count; the 5 seconds start again when the dialog closes.
+- `after`: runs only after the base's action finished successfully; the second argument is what the action returned (for an Agent call, its receipt). The caller doesn't wait for it; if it fails, the error is booked and the action's result is unchanged. After 5 seconds the host stops waiting and moves on to the next add-on's step. It doesn't run when the action failed.
+- Several add-ons on one command run in the order they started (registered their hooks). The base's action runs at most once per run and is never retried. The arguments and receipt you get are frozen copies: asking is not changing. Changing arguments or replacing the action is not part of this phase.
+- Agent: the base allowing the Agent to run its command doesn't mean your step runs too. By default your step runs only when a person starts the command; pass `{ agent: true }` to run it on Agent calls as well. `{ optional: true }` means: if a new version of the base drops this command, skip only this hook instead of pausing the whole add-on.
+- `overlay`: `title` is a string, `{ zh, en }` or a function returning a string; `hotkey` changes the default key (same spelling as `registerCommand`'s `hotkey`), `null` removes the base's default; it must include `Mod` (in code a bad key throws `TypeError`, in the manifest only that field is dropped with a console warning), and a key the user set always wins; `hidden: true` keeps the command out of the command palette, shortcuts, the Ribbon, the phone "⋯" menu and the Agent's command list (buttons in the base's own UI still work). For the same field, the overlay registered last wins. Undoing it brings the title and key back exactly.
+- Changing only how commands look needs no code: put it under `overlay` in the manifest; such an add-on installs without `main.js`.
+
+```json
+"overlay": {
+  "commands": {
+    "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+    "start-review": { "hidden": true }
+  }
+}
+```
 
 ### Adding to the base plugin's UI: anchors, menus, styles (since step 4)
 
-`ctx.base.view`, `ctx.base.style` and `ctx.base.menu` work now (they no longer throw `addon-not-implemented`); they are still behind the "Plugin add-ons" switch.
+`ctx.base.view`, `ctx.base.style` and `ctx.base.menu` work now; they are still behind the "Plugin add-ons" switch.
 
 **View anchors, `ctx.base.view(viewId)`**: point at a block that already exists in one of the base plugin's views and say "put it here". `viewId` is the short id the base passed to `registerView` (the flashcards review desk is `review`). Registering while the view is closed is fine; the host attaches when it opens. Only the base's own views count; there is no window-wide anchor.
 

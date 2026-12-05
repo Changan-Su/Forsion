@@ -12,7 +12,7 @@
  *   命令面板跑探针的命令弹插件右键菜单、点一项、菜单收起;设置 › 插件里拓展那张卡挂着「不兼容」;主窗口没有提到插件的报错。
  *   带 --baseline <另一个 desktop 目录>(先在那边 npm run build,比如 main 的检出)时,同一份夹具先在那边跑一遍,
  *   插件列表(id / blocked / 版本 / 有没有代码)、设置页插件卡(id / 是否挡下 / 开关 / 文字)、setup 次数、主窗口报错逐项比对。
- * 开着(启动前把配置写好,N*):拓展排在闪卡之后装上;ctx.base 认得闪卡,`ctx.base.commands.before` 抛 addon-not-implemented,
+ * 开着(启动前把配置写好,N*):拓展排在闪卡之后装上;ctx.base 认得闪卡,`ctx.base.commands.before / after` 接得上,
  *   ctx.account 上没有 request;复习台开着时停用 / 重新启用拓展,闪卡 setup 次数不变、复习台还是原来那个(同一个元素);
  *   停用闪卡 → 拓展跟着停(先问一句、点名拓展),重新启用 → 闪卡先起、拓展跟着起;
  *   设置 › 高级 › 测试性功能里「插件拓展」那一行在、开着,拨掉后开关灭、说明末尾换成「已更改，重启 Forsion 后生效。」、配置落盘;
@@ -22,8 +22,13 @@
  *   打包过的首方插件(本地备份,Forsion-Instrumentality-Project/forsion-plugin-local-backup);菜单按文字认、界面实时切英文后
  *   不加到别的菜单上;停用后界面和关着那次相同。亮 / 暗两张复习台截图。草稿 PR #1034 的 check:view-anchors 并在这里。
  *
+ * 命令(第 2 步,C*;O9 是它关着那半的负对照):拓展在闪卡的「打开复习台」前面问一句、后面接一步;另一个只有 manifest 的拓展
+ *   (没有 main.js)把这条命令改名、换默认键、把「从当前笔记生成卡组」藏起来。开着:命令面板里看到的是改过的样子,命令面板和
+ *   新默认键各跑一次,前后两步各跑一次;停用接前后步的拓展 → 再跑不经过它;停用改样子的拓展 → 标题、默认键、藏起来的那条都回到原样。
+ *   关着(O9):命令面板里那条命令是原名、没有拓展给的键、藏起来的那条在;跑一次也没有经过拓展。
+ *
  * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off] [--keep]
- *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 必须红(证明关着那半认得出拓展在跑)。
+ *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=ui-off 让界面那次「开着」其实写成关 —— U1–U11 必须红(证明界面检查认得出拓展在不在)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
  */
@@ -65,9 +70,18 @@ const waitFor = async (fn, timeout = 10000, step = 200) => {
 }
 
 const ADDON = 'addon-smoke'
+/** 只有 manifest、没有 main.js 的拓展:改闪卡命令的样子(第 2 步「不写代码」那扇门)。 */
+const OVERLAY_ADDON = 'addon-smoke-overlay'
+const OPEN_CMD = 'amadeus:flashcards:flashcards-open'
+const NOTE_CMD = 'amadeus:flashcards:flashcards-from-note'
+const RENAMED = { zh: '打开复习台(拓展改名)', en: 'Open review desk (renamed by add-on)' }
+/** 命令面板里「打开复习台」是闪卡自己的样子:闪卡给的标题(「记忆闪卡:打开复习台」)、没有拓展给的 ⌘⇧F9。 */
+const originalOpen = (r) => !!r && /打开复习台$/.test(r.title) && !r.title.includes('拓展改名') && !/F9/.test(r.hotkey)
 const PROBE = 'smoke-probe'
 const VIEW_HOST = '[data-plugin-view-host][data-guide-owner="flashcards"]'
 /** 各插件 setup 时记一笔(主窗口那一份 globalThis;设置浮窗是另一个进程,各记各的)。 */
+/** 闪卡那一份另加:数「打开复习台」的原动作真跑了几次(包住它交给 registerCommand 的 run,行为不变),C2–C4 / O9 用。 */
+const OPEN_RUNS = `;(() => { const s = globalThis.__addonSmoke; const reg = ctx.registerCommand; if (reg) ctx.registerCommand = (c) => reg.call(ctx, c && c.id === 'flashcards-open' ? { ...c, run: (...a) => { s.openRuns = (s.openRuns || 0) + 1; return c.run(...a) } } : c) })();\n`
 const COUNTER = (id) => `;(() => { const s = globalThis.__addonSmoke || (globalThis.__addonSmoke = { up: {}, down: {}, order: [] }); s.up[${JSON.stringify(id)}] = (s.up[${JSON.stringify(id)}] || 0) + 1; s.order.push('up:' + ${JSON.stringify(id)}) })();\n`
 
 function writeFixture(home) {
@@ -78,7 +92,7 @@ function writeFixture(home) {
   for (const f of ['manifest.json', 'icon.png', 'README.md', 'CHANGELOG.md']) {
     if (fs.existsSync(path.join(PLUGIN_SRC, f))) fs.copyFileSync(path.join(PLUGIN_SRC, f), path.join(fc, f))
   }
-  fs.writeFileSync(path.join(fc, 'main.js'), COUNTER('flashcards') + fs.readFileSync(path.join(PLUGIN_SRC, 'main.js'), 'utf8'))
+  fs.writeFileSync(path.join(fc, 'main.js'), COUNTER('flashcards') + OPEN_RUNS + fs.readFileSync(path.join(PLUGIN_SRC, 'main.js'), 'utf8'))
   for (const d of ['skills', 'spaces']) if (fs.existsSync(path.join(PLUGIN_SRC, d))) fs.cpSync(path.join(PLUGIN_SRC, d), path.join(fc, d), { recursive: true })
   // 探针:普通插件,一条命令弹插件右键菜单
   const probe = path.join(plugins, PROBE)
@@ -99,10 +113,22 @@ ctx.registerCommand({ id: 'smoke-menu', title: 'Smoke probe menu', run() {
 const s = globalThis.__addonSmoke
 const info = { hasBase: !!ctx.base, packageId: ctx.base && ctx.base.packageId, baseId: ctx.base && ctx.base.id, version: ctx.base && ctx.base.version,
   hasAccount: !!ctx.account, accountRequest: !!(ctx.account && 'request' in ctx.account) }
-try { ctx.base.commands.before('flashcards-open', () => {}); info.code = 'no-throw' } catch (e) { info.code = e && e.code; info.message = String(e && e.message) }
+const cmd = s.cmd || (s.cmd = { before: 0, after: 0, receipts: [] })
+try {
+  ctx.base.commands.before('flashcards-open', () => { cmd.before++ })
+  ctx.base.commands.after('flashcards-open', (args, receipt) => { cmd.after++; cmd.receipts.push(receipt === undefined ? 'undefined' : typeof receipt) })
+  info.code = 'ok'
+} catch (e) { info.code = e && e.code; info.message = String(e && e.message) }
 s.addon = info
 return () => { s.down[${JSON.stringify(ADDON)}] = (s.down[${JSON.stringify(ADDON)}] || 0) + 1; s.order.push('down:${ADDON}') }
 `)
+  // 只有 manifest 的拓展:改名、换默认键、藏一条(没有 main.js,不写 main)
+  const overlay = path.join(plugins, OVERLAY_ADDON)
+  fs.mkdirSync(overlay, { recursive: true })
+  fs.writeFileSync(path.join(overlay, 'manifest.json'), JSON.stringify({
+    id: OVERLAY_ADDON, name: 'Add-on overlay smoke', version: '0.0.1', apiVersion: 2, extends: { id: 'flashcards' }, description: 'addon-smoke fixture (no code)',
+    overlay: { commands: { 'flashcards-open': { title: RENAMED, hotkey: 'Mod+Shift+F9' }, 'flashcards-from-note': { hidden: true } } },
+  }))
   // 智库:一个卡组(闪卡评分时把进度写回这个文件)
   const vault = path.join(home, 'vault')
   const work = path.join(vault, 'Plugins', 'flashcards')
@@ -159,6 +185,26 @@ async function runPalette(win, query, until) {
   return false
 }
 
+/** 命令面板里闪卡的那几行(按关键词 flashcards 搜):engine id → { 标题, 键 }。读完关掉面板。 */
+async function paletteRows(win) {
+  await win.keyboard.press('Escape').catch(() => {})
+  let rows = null
+  for (let attempt = 0; attempt < 3 && !rows; attempt++) {
+    await win.keyboard.press('Meta+K')
+    await win.waitForTimeout(500)
+    await win.keyboard.type('flashcards', { delay: 20 })
+    await win.waitForTimeout(700)
+    const got = await win.evaluate(() => Object.fromEntries([...document.querySelectorAll('.cmd-item[data-command-id^="amadeus:flashcards:"]')].map((el) => [
+      el.getAttribute('data-command-id'),
+      { title: el.querySelector('.cmd-title-text')?.textContent ?? '', hotkey: el.querySelector('.cmd-hotkey')?.textContent ?? '' },
+    ])))
+    await win.keyboard.press('Escape').catch(() => {})
+    await win.waitForTimeout(300)
+    if (got[OPEN_CMD]) rows = got
+  }
+  return rows || {}
+}
+
 async function openSettings(app, win, tab) {
   await win.evaluate((tab) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab, n: Date.now() } }), tab)
   let fl
@@ -197,6 +243,7 @@ async function offHalf(root, label) {
     snap.onboarded = run.onboarded
     snap.list = await listPlugins(win)
     snap.smoke0 = await smoke(win)
+    snap.palette = await paletteRows(win) // O9:拓展的改法没生效
     // 复习台(命令面板跑闪卡命令 → 插件视图)
     snap.viewOpened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} .fc-root .fc-hdr`).count()) === 1)
     // 翻面 + 评分 → 闪卡经 ctx.app.writeFile 写回卡组文件
@@ -243,6 +290,10 @@ function judgeOff(s) {
     card && card.text)
   const pluginErrors = s.errors.filter((e) => /plugin|插件|addon|flashcard|smoke|extends/i.test(e))
   check('O8 主窗口没有跟插件有关的报错', pluginErrors.length === 0, pluginErrors.join(' / ') || `(其余报错 ${s.errors.length} 条)`)
+  const ov = by(OVERLAY_ADDON), open = s.palette[OPEN_CMD]
+  check('O9 关着(命令拓展的负对照):只有 manifest 的拓展也列成不兼容;命令面板里「打开复习台」是原名、没有拓展给的键,「从当前笔记生成卡组」还在;跑过一次也没经过拓展',
+    ov && ov.blocked === 'api' && !ov.hasCode && originalOpen(open) && !!s.palette[NOTE_CMD] && s.smoke1.openRuns >= 1 && !s.smoke1.cmd,
+    JSON.stringify({ overlayAddon: ov && [ov.blocked, ov.hasCode], palette: s.palette, openRuns: s.smoke1.openRuns, cmd: s.smoke1.cmd ?? null }))
 }
 
 function compareBaseline(base, cur) {
@@ -276,9 +327,25 @@ async function onHalf(root) {
     let s = await smoke(win)
     const iFc = s.order.indexOf('up:flashcards'), iAd = s.order.indexOf(`up:${ADDON}`)
     check('N2 拓展排在闪卡之后装上;两者各 setup 一次', iFc >= 0 && iAd > iFc && s.up.flashcards === 1 && s.up[ADDON] === 1, JSON.stringify(s.order))
-    check('N3 ctx.base 认得闪卡(包名 / 运行身份 / 版本);ctx.base.commands.before 抛 addon-not-implemented;ctx.account 上没有 request',
-      s.addon && s.addon.hasBase && s.addon.packageId === 'flashcards' && s.addon.baseId === 'flashcards' && s.addon.version && s.addon.code === 'addon-not-implemented' && !s.addon.accountRequest,
+    check('N3 ctx.base 认得闪卡(包名 / 运行身份 / 版本);ctx.base.commands.before / after 接得上;ctx.account 上没有 request',
+      s.addon && s.addon.hasBase && s.addon.packageId === 'flashcards' && s.addon.baseId === 'flashcards' && s.addon.version && s.addon.code === 'ok' && !s.addon.accountRequest,
       JSON.stringify(s.addon))
+    // ── 命令(第 2 步)──
+    const ov = list.find((p) => p.id === OVERLAY_ADDON)
+    let pal = await paletteRows(win)
+    check('C1 只有 manifest 的拓展装上(代码为空);命令面板里「打开复习台」改了名、默认键换成 ⌘⇧F9,「从当前笔记生成卡组」藏起来了',
+      ov && !ov.blocked && !ov.hasCode && pal[OPEN_CMD]?.title === RENAMED.zh && /F9/.test(pal[OPEN_CMD]?.hotkey || '') && !pal[NOTE_CMD],
+      JSON.stringify({ overlayAddon: ov && [ov.blocked, ov.hasCode], palette: pal }))
+    const viewOpen = async () => (await win.locator(`${VIEW_HOST} .fc-root`).count()) === 1
+    const byPalette = await runPalette(win, RENAMED.zh, viewOpen)
+    const afterPalette = await waitFor(async () => (await smoke(win)).cmd?.after === 1, 5000)
+    s = await smoke(win)
+    check('C2 命令面板按新名字跑:复习台打开,前面问了一句、原动作跑一次、后面接了一步(回执交到后面那一步)',
+      byPalette && afterPalette && s.cmd.before === 1 && s.openRuns === 1 && s.cmd.after === 1 && s.cmd.receipts[0] === 'undefined', JSON.stringify({ ...s.cmd, openRuns: s.openRuns }))
+    await win.keyboard.press('Meta+Shift+F9')
+    const afterKey = await waitFor(async () => (await smoke(win)).cmd?.after === 2, 5000)
+    s = await smoke(win)
+    check('C3 按新默认键 ⌘⇧F9 跑同一条命令:原动作和前后两步再各跑一次', afterKey && s.cmd.before === 2 && s.openRuns === 2 && s.cmd.after === 2, JSON.stringify({ ...s.cmd, openRuns: s.openRuns }))
     // 复习台开着,给它的元素做个记号:拓展开关之后还是同一个元素 = 标签页没被关掉重开
     const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} .fc-root`).count()) === 1)
     if (opened) await win.evaluate((sel) => { document.querySelector(sel).dataset.smokeMark = 'kept' }, VIEW_HOST)
@@ -296,11 +363,28 @@ async function onHalf(root) {
     const addonDown = await waitFor(async () => (await smoke(win)).down[ADDON] === 1)
     s = await smoke(win)
     check('N5 停用拓展:它停了;闪卡 setup 次数不变、复习台还是原来那个', addonDown && s.up.flashcards === 1 && await kept(), JSON.stringify({ up: s.up, down: s.down, kept: await kept() }))
+    const s4 = await smoke(win)
+    const cmdBefore = JSON.stringify(s4.cmd)
+    await win.bringToFront().catch(() => {})
+    await win.keyboard.press('Meta+Shift+F9') // 改样子的拓展还开着,新默认键还在
+    const ranAgain = await waitFor(async () => (await smoke(win)).openRuns === s4.openRuns + 1, 5000)
+    await win.waitForTimeout(800)
+    const cmdAfter = JSON.stringify((await smoke(win)).cmd)
+    check('C4 停用接前后步的拓展后再跑这条命令:原动作照跑一次,不再经过它(前后两步的次数不变)', ranAgain && cmdBefore === cmdAfter && s4.cmd?.before >= 2,
+      `${cmdBefore} → ${cmdAfter}, openRuns ${s4.openRuns} → ${(await smoke(win)).openRuns}`)
     // 拓展重新启用 → 只有它起
     await sw(ADDON).click()
     const addonUp = await waitFor(async () => (await smoke(win)).up[ADDON] === 2)
     s = await smoke(win)
     check('N6 重新启用拓展:它起了;闪卡 setup 次数不变、复习台还是原来那个', addonUp && s.up.flashcards === 1 && await kept(), JSON.stringify({ up: s.up, kept: await kept() }))
+    await sw(OVERLAY_ADDON).click()
+    await skipDisableReason(fl)
+    await win.bringToFront().catch(() => {})
+    let back = false
+    await waitFor(async () => { pal = await paletteRows(win); back = originalOpen(pal[OPEN_CMD]) && !!pal[NOTE_CMD]; return back }, 10000, 800)
+    s = await smoke(win)
+    check('C5 停用改样子的拓展:「打开复习台」回到原名、没有拓展给的键、藏起来的那条回来了;闪卡 setup 次数不变',
+      back && s.up.flashcards === 1, JSON.stringify({ palette: pal, up: s.up }))
     // 停用闪卡 → 先问(点名拓展),拓展跟着停
     await sw('flashcards').click()
     await skipDisableReason(fl)

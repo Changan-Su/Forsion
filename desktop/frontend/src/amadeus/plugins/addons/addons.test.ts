@@ -203,7 +203,7 @@ describe('③ 拓展的 ctx', () => {
     await st().loadExternal()
     const base = g.__ctx['flashcards-anki'].base!
     expect({ id: base.id, packageId: base.packageId, version: base.version }).toEqual({ id: market, packageId: 'flashcards', version: '1.3.0' })
-    expect(() => base.commands.before('export', () => {})).toThrow(AddonNotImplementedError)
+    expect(typeof base.commands.before('export', () => {})).toBe('function') // 第 2 步起命令那三个是真的(commands.test.ts)
     expect(() => base.on('activity:review', () => {})).toThrow(/not available yet/)
     expect(typeof base.view('review').insert).toBe('function') // 第 4 步:界面锚点 / 菜单已实现
     expect(typeof base.menu({ has: 'CSV' }).add).toBe('function')

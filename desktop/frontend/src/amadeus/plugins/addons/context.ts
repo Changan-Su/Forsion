@@ -7,7 +7,7 @@
  */
 import type { EffectScope } from '../effectScope'
 import type { PluginAccount, PluginContext } from '../types'
-import { createCommandsMembers } from './commands'
+import { createCommandsMembers, trackAddonConfirm } from './commands'
 import { createDataMembers } from './data'
 import { createMenuMembers } from './menu'
 import { createSignalsMembers } from './signals'
@@ -40,4 +40,5 @@ export function addonAccount(account: PluginAccount | undefined): PluginAccount 
 export function decorateAddonContext(ctx: PluginContext, addonId: string, base: AddonBaseInfo, scope: EffectScope): void {
   ctx.base = createAddonBase({ addonId, base, scope })
   if (ctx.account) ctx.account = addonAccount(ctx.account)
+  trackAddonConfirm(ctx, addonId) // 命令前面问一句:拓展开着宿主确认框时 5 秒钟停表(commands.ts)
 }

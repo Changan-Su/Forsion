@@ -33,7 +33,13 @@ const MAX_KEPT = 20
 const faults = new Map<string, AddonFault[]>()
 const listeners = new Set<(fault: AddonFault) => void>()
 
-const messageOf = (e: unknown): string => String((e as { message?: unknown } | null)?.message ?? e).slice(0, 300)
+const messageOf = (e: unknown): string => {
+  try {
+    return String((e as { message?: unknown } | null)?.message ?? e).slice(0, 300)
+  } catch {
+    return '(an error that cannot be shown as text)' // 抛出的是 Object.create(null) 之类:记账本身不能再抛
+  }
+}
 
 /** 记一次明确算到这个拓展头上的错(只留最近 20 条),并通知订阅者(第 5 步的熔断)。 */
 export function recordAddonFault(ref: Pick<AddonStepRef, 'addonId' | 'hookId'>, error: unknown): AddonFault {

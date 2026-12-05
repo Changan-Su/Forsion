@@ -22,7 +22,7 @@ import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
-import { asAgentDispatch, commandRows, onCommandRowsChanged, wrapCommandEntry } from './commands'
+import { asAgentDispatch, commandRows, noteCommandScope, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -42,12 +42,14 @@ export function addonCommandEntry<T extends CommandContribution>(pluginId: strin
  */
 export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: EffectScope, plugins: readonly AmadeusPlugin[]): void {
   if (!addonsEnabled()) return
+  noteCommandScope(pluginId, scope) // 命令:登记这条命令的那次装载还在不在(第 2 步)
   tapBaseContext(pluginId, ctx, scope)
   const self = plugins.find((p) => p.id === pluginId)
   const ext = self?.extends?.[0]
   if (!self || !ext || self.blocked) return
   const base = pluginDependencyIndex(plugins).get(ext.id)
   decorateAddonContext(ctx, pluginId, { id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }, scope)
+  registerManifestOverlay(pluginId, base?.id ?? ext.id, self.overlay, scope) // 不写代码的改动(manifest overlay.commands,第 2 步)
 }
 
 /** ctx.app.writeFile。关着:原样返回 `write`。 */
