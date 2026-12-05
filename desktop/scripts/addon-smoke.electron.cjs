@@ -18,6 +18,11 @@
  *   设置 › 高级 › 测试性功能里「插件拓展」那一行在、开着,拨掉后开关灭、说明末尾换成「已更改，重启 Forsion 后生效。」、配置落盘;
  *   重启(同一份配置,界面切英文):拓展被挡下(拨掉的生效了),那一行英文在,拨开提示 "Restart Forsion to apply."。
  *
+ * 第 5 步(设置页,S*;2026-12-05):关着那半 O9 = 闪卡详情页里没有「拓展」一节、卡上没有「N 个拓展」(--nc=switch-on 时必须红)。
+ *   开着那半(在 N8 之后):闪卡卡上「2 个拓展」;详情页「拓展」一节两行、它碰了什么;一行里关掉 / 打开;「只跑原版」停两个、
+ *   开关不动、关掉回来;Alt+↑ 和拖动排序、落盘;别的窗口熔断写下的停住记录 → 设置里「已暂停 · 连续出错」、看报错、重新启用;
+ *   探针(没有拓展)的空状态;拓展自己的页说它叠在谁上面;亮 / 暗 / 青绿三张截图。真的连错三次(S7)要第 2 步的
+ *   ctx.base.commands.after:没有它时记 PEND(没验证),不算过。
  * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 必须红(证明关着那半认得出拓展在跑)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
@@ -50,6 +55,11 @@ const check = (name, ok, detail) => {
   results.push({ name, ok: !!ok, detail: detail == null ? undefined : String(detail) })
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail != null ? '  | ' + String(detail).slice(0, 300) : ''}`)
 }
+/** 要别的步先合进来才验得了的:记成 PEND(不算过,也不算红),回报里写成「没验证」。 */
+const pending = (name, why) => {
+  results.push({ name, ok: null, pending: true, detail: why })
+  console.log(`PEND  ${name}  | ${why}`)
+}
 const waitFor = async (fn, timeout = 10000, step = 200) => {
   const end = Date.now() + timeout
   for (;;) {
@@ -60,6 +70,7 @@ const waitFor = async (fn, timeout = 10000, step = 200) => {
 }
 
 const ADDON = 'addon-smoke'
+const ADDON2 = 'addon-smoke-2'
 const PROBE = 'smoke-probe'
 const VIEW_HOST = '[data-plugin-view-host][data-guide-owner="flashcards"]'
 /** 各插件 setup 时记一笔(主窗口那一份 globalThis;设置浮窗是另一个进程,各记各的)。 */
@@ -96,7 +107,18 @@ const info = { hasBase: !!ctx.base, packageId: ctx.base && ctx.base.packageId, b
   hasAccount: !!ctx.account, accountRequest: !!(ctx.account && 'request' in ctx.account) }
 try { ctx.base.commands.before('flashcards-open', () => {}); info.code = 'no-throw' } catch (e) { info.code = e && e.code; info.message = String(e && e.message) }
 s.addon = info
+// 第 5 步:接在「打开复习台」后面一步(第 2 步的 ctx.base.commands.after);globalThis.__addonSmokeBoom 开着时异步抛错,熔断用
+try { ctx.base.commands.after('flashcards-open', async () => { s.afterRan = (s.afterRan || 0) + 1; if (globalThis.__addonSmokeBoom) throw new Error('smoke boom') }); s.addonAfter = 'ok' } catch (e) { s.addonAfter = e && e.code || String(e) }
 return () => { s.down[${JSON.stringify(ADDON)}] = (s.down[${JSON.stringify(ADDON)}] || 0) + 1; s.order.push('down:${ADDON}') }
+`)
+  // 第二个拓展(第 5 步:排序、只跑原版停两个、熔断只停责任拓展)
+  const addon2 = path.join(plugins, ADDON2)
+  fs.mkdirSync(addon2, { recursive: true })
+  fs.writeFileSync(path.join(addon2, 'manifest.json'), JSON.stringify({ id: ADDON2, name: 'Add-on smoke two', version: '0.0.1', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' }, description: 'addon-smoke fixture' }))
+  fs.writeFileSync(path.join(addon2, 'main.js'), `${COUNTER(ADDON2)}
+const s = globalThis.__addonSmoke
+try { ctx.base.commands.after('flashcards-from-note', () => {}); s.addon2After = 'ok' } catch (e) { s.addon2After = e && e.code || String(e) }
+return () => { s.down[${JSON.stringify(ADDON2)}] = (s.down[${JSON.stringify(ADDON2)}] || 0) + 1; s.order.push('down:${ADDON2}') }
 `)
   // 智库:一个卡组(闪卡评分时把进度写回这个文件)
   const vault = path.join(home, 'vault')
@@ -212,6 +234,13 @@ async function offHalf(root, label) {
     const fl = await openSettings(app, win, 'amadeus-plugins')
     snap.cards = await pluginCards(fl)
     await fl.screenshot({ path: path.join(OUT, `${label}-off-plugins.png`) }).catch(() => {})
+    // 第 5 步的负对照:关着时闪卡详情页没有「拓展」一节、没有顶部提示,卡上没有「N 个拓展」
+    snap.countLines = await fl.locator('[data-plugin-addons-count]').count()
+    await fl.locator('.plugin-card[data-plugin-id="flashcards"] b').first().click()
+    snap.detailShown = await waitFor(async () => (await fl.locator('[data-plugin-detail="flashcards"]').count()) === 1, 8000)
+    await fl.waitForTimeout(400)
+    snap.addonsSection = await fl.locator('[data-plugin-addons], [data-plugin-addons-notice], [data-plugin-addon-of]').count()
+    await fl.screenshot({ path: path.join(OUT, `${label}-off-detail.png`) }).catch(() => {})
     snap.errors = [...new Set(run.errors.map(norm))]
   } finally {
     if (app) await app.close().catch(() => {})
@@ -236,6 +265,8 @@ function judgeOff(s) {
   const card = s.cards.find((c) => c.id === ADDON)
   check('O7 设置 › 插件:拓展那张卡挡下、写着与当前应用不兼容;闪卡那张开着', card && card.blocked && /不兼容|incompatible/.test(card.text) && s.cards.find((c) => c.id === 'flashcards')?.switch === 'true',
     card && card.text)
+  check('O9 关着(负对照):闪卡详情页里没有「拓展」一节和提示,插件卡上没有「N 个拓展」', s.detailShown && s.addonsSection === 0 && s.countLines === 0,
+    JSON.stringify({ detail: s.detailShown, section: s.addonsSection, countLines: s.countLines }))
   const pluginErrors = s.errors.filter((e) => /plugin|插件|addon|flashcard|smoke|extends/i.test(e))
   check('O8 主窗口没有跟插件有关的报错', pluginErrors.length === 0, pluginErrors.join(' / ') || `(其余报错 ${s.errors.length} 条)`)
 }
@@ -307,6 +338,7 @@ async function onHalf(root) {
     s = await smoke(win)
     const tail = s.order.filter((e) => e.startsWith('up:flashcards') || e === `up:${ADDON}`).slice(-2)
     check('N8 重新启用闪卡:闪卡先起、拓展跟着起', followUp && JSON.stringify(tail) === JSON.stringify(['up:flashcards', `up:${ADDON}`]), JSON.stringify(s.order))
+    await settingsSection(app, win, fl)
     await fl.close().catch(() => {})
 
     // 设置 › 高级 › 测试性功能:那一行(中文)在、开着;拨掉 → 提示重启生效、配置落盘
@@ -356,6 +388,132 @@ async function onHalf(root) {
   }
 }
 
+// ───────────────────────────── 第 5 步:设置页 ─────────────────────────────
+const KEY = 'forsion.pluginAddons.v1'
+async function settingsSection(app, win, fl) {
+  const up = async (id) => (await smoke(win)).up[id] || 0
+  const down = async (id) => (await smoke(win)).down[id] || 0
+  const row = (id) => fl.locator(`[data-setting-anchor="plugin-addon:${id}"]`)
+  const rowSwitch = (id) => row(id).locator('[data-plugin-switch]')
+  const rowText = async (id) => ((await row(id).innerText().catch(() => '')) || '').replace(/\s+/g, ' ')
+  const s0 = await smoke(win)
+  const stepTwo = s0.addonAfter === 'ok'
+  // S1 原插件卡上「2 个拓展」
+  await pluginCards(fl)
+  const countLine = fl.locator('.plugin-card[data-plugin-id="flashcards"] [data-plugin-addons-count]')
+  const countText = (await countLine.count()) ? (await countLine.innerText()).trim() : ''
+  check('S1 原插件卡上一行「2 个拓展」;拓展自己的卡上没有', countText === '2 个拓展'
+    && (await fl.locator(`.plugin-card[data-plugin-id="${ADDON}"] [data-plugin-addons-count]`).count()) === 0, countText)
+  // 拓展自己的详情页:说它叠在谁上面,没有「拓展」一节
+  await fl.locator(`.plugin-card[data-plugin-id="${ADDON}"] b`).first().click()
+  await waitFor(async () => (await fl.locator(`[data-plugin-detail="${ADDON}"]`).count()) === 1, 8000)
+  const ofText = (await fl.locator('[data-plugin-addon-of]').innerText().catch(() => '')).trim()
+  check('S2 拓展自己的页:写明是「记忆闪卡」的拓展,没有「拓展」一节', ofText.includes('记忆闪卡') && (await fl.locator('[data-plugin-addons]').count()) === 0, ofText)
+  await fl.locator('[data-plugin-back]').click()
+  // 探针(没有拓展)的空状态
+  await waitFor(async () => (await fl.locator(`.plugin-card[data-plugin-id="${PROBE}"]`).count()) === 1, 8000)
+  await fl.locator(`.plugin-card[data-plugin-id="${PROBE}"] b`).first().click()
+  const emptyOk = await waitFor(async () => (await fl.locator(`[data-plugin-addons="${PROBE}"] [data-setting-anchor="plugin-addons-empty"]`).count()) === 1, 8000)
+  const emptyText = emptyOk ? (await fl.locator(`[data-plugin-addons="${PROBE}"]`).innerText()).replace(/\s+/g, ' ') : ''
+  check('S3 没有拓展的插件:「拓展」一节是空状态', emptyOk && emptyText.includes('还没有拓展') && !(await fl.locator('[data-addon-original-only]').count()), emptyText)
+  await fl.locator('[data-plugin-back]').click()
+  // 闪卡详情页
+  await waitFor(async () => (await fl.locator('.plugin-card[data-plugin-id="flashcards"]').count()) === 1, 8000)
+  await fl.locator('.plugin-card[data-plugin-id="flashcards"] b').first().click()
+  const sectionOk = await waitFor(async () => (await row(ADDON).count()) === 1 && (await row(ADDON2).count()) === 1, 8000)
+  const overview = sectionOk ? (await fl.locator('[data-setting-anchor="plugin-addons-original-only"]').innerText()).replace(/\s+/g, ' ') : ''
+  const t1 = await rowText(ADDON), t2 = await rowText(ADDON2)
+  check('S4 闪卡详情页「拓展」一节:总览「原版 1.3.0 · 2 个拓展」+ 只跑原版;每行名字、来源「我做的」、开关开着,正常时没有状态标签',
+    sectionOk && overview.includes('原版 1.3.0 · 2 个拓展') && overview.includes('只跑原版') && t1.includes('Add-on smoke') && t1.includes('我做的') && t2.includes('Add-on smoke two')
+      && await rowSwitch(ADDON).getAttribute('aria-checked') === 'true' && (await fl.locator('[data-plugin-addons] [data-addon-state]').count()) === 0,
+    JSON.stringify({ overview, t1, t2 }))
+  // 它碰了什么:直接读挂接表。第 2 步没合进来时 ctx.base 登记不上,表里没有它的条目
+  const touched = (await fl.locator(`[data-addon-touched="${ADDON}"]`).innerText().catch(() => '')).trim()
+  if (stepTwo) check('S5 它碰了什么(读挂接表):「接在命令「打开复习台」后面多做一步」', touched.includes('接在命令「打开复习台」后面多做一步'), touched)
+  else {
+    check('S5a 它碰了什么(读挂接表;这一版 ctx.base 还登记不上):写「还没在记忆闪卡上登记任何东西」', touched === '还没在记忆闪卡上登记任何东西', `${touched} | addonAfter=${s0.addonAfter}`)
+    pending('S5 它碰了什么列出真登记的挂接', `要第 2 步的 ctx.base.commands.after(这一版:${s0.addonAfter})`)
+  }
+  await fl.waitForTimeout(400)
+  await fl.screenshot({ path: path.join(OUT, 'on-addons-light.png') }).catch(() => {})
+  // 一行里关掉 / 打开:只有它停 / 起,原插件不重跑
+  const fcUp = await up('flashcards'), d1 = await down(ADDON), u1 = await up(ADDON)
+  await rowSwitch(ADDON).click()
+  await skipDisableReason(fl)
+  const offOk = await waitFor(async () => (await down(ADDON)) === d1 + 1)
+  const offText = await rowText(ADDON)
+  await rowSwitch(ADDON).click()
+  const onOk = await waitFor(async () => (await up(ADDON)) === u1 + 1)
+  check('S6 在「拓展」一节里关掉拓展:它停了、那一行写「关着」;再打开:它起了;闪卡没重跑',
+    offOk && offText.includes('关着') && onOk && (await up('flashcards')) === fcUp, JSON.stringify({ offOk, offText, onOk, fc: await up('flashcards') }))
+  // 只跑原版:两个都停(主窗经 storage 事件跟上),开关一个不动;关掉两个都回来
+  const da = await down(ADDON), db = await down(ADDON2), ua = await up(ADDON), ub = await up(ADDON2)
+  await fl.locator('[data-addon-original-only]').click()
+  const onlyDown = await waitFor(async () => (await down(ADDON)) === da + 1 && (await down(ADDON2)) === db + 1)
+  const switchesKept = await rowSwitch(ADDON).getAttribute('aria-checked') === 'true' && await rowSwitch(ADDON2).getAttribute('aria-checked') === 'true'
+  const faded = await fl.locator('.plugin-addon-row--faded').count()
+  await fl.waitForTimeout(300)
+  await fl.screenshot({ path: path.join(OUT, 'on-addons-original-only.png') }).catch(() => {})
+  await fl.locator('[data-addon-original-only]').click()
+  const onlyUp = await waitFor(async () => (await up(ADDON)) === ua + 1 && (await up(ADDON2)) === ub + 1)
+  check('S7 只跑原版:两个拓展都停了(主窗里也停了)、开关都没动、两行变灰;关掉:两个都回来;闪卡没重跑',
+    onlyDown && switchesKept && faded === 2 && onlyUp && (await up('flashcards')) === fcUp, JSON.stringify({ onlyDown, switchesKept, faded, onlyUp }))
+  // 排序:Alt+↑ 把第二个挪到前面;再拖回去。顺序落盘(各窗口共用)
+  const order = () => fl.evaluate(() => [...document.querySelectorAll('[data-setting-anchor^="plugin-addon:"]')].map((el) => el.getAttribute('data-setting-anchor').slice('plugin-addon:'.length)))
+  await fl.locator(`[data-addon-grip="${ADDON2}"]`).focus()
+  await fl.keyboard.press('Alt+ArrowUp')
+  const keyed = await waitFor(async () => JSON.stringify(await order()) === JSON.stringify([ADDON2, ADDON]), 4000)
+  const savedKeyed = await win.evaluate((k) => JSON.parse(localStorage.getItem(k) || '{}').order?.flashcards, KEY)
+  await fl.locator(`[data-addon-grip="${ADDON2}"]`).dragTo(row(ADDON), { targetPosition: { x: 40, y: 40 } })
+  const dragged = await waitFor(async () => JSON.stringify(await order()) === JSON.stringify([ADDON, ADDON2]), 4000)
+  check('S8 排序:Alt+↑ 挪到前面、拖动挪回去;顺序存进各窗口共用的记录', keyed && dragged && JSON.stringify(savedKeyed) === JSON.stringify([ADDON2, ADDON]),
+    JSON.stringify({ keyed, dragged, savedKeyed, now: await order() }))
+  // 熔断停住的样子:主窗写下停住记录(熔断写的就是这一份)并按 storage 事件对齐 → 主窗里它停了;设置里标签、提示、看报错、重新启用
+  const dh = await down(ADDON), uh = await up(ADDON), d2 = await down(ADDON2)
+  await win.evaluate(([k, id]) => {
+    const st = JSON.parse(localStorage.getItem(k) || '{"originalOnly":[],"holds":{},"order":{},"notified":{}}')
+    st.holds[id] = { reason: 'faulted', version: '0.0.1', at: Date.now(), errors: ['smoke boom (1)', 'smoke boom (2)', 'smoke boom (3)'] }
+    localStorage.setItem(k, JSON.stringify(st))
+    window.dispatchEvent(new StorageEvent('storage', { key: k })) // 写的那个窗口自己收不到 storage 事件:替主窗补一次(熔断时它自己当场对齐)
+  }, [KEY, ADDON])
+  const heldDown = await waitFor(async () => (await down(ADDON)) === dh + 1)
+  const badgeOk = await waitFor(async () => (await row(ADDON).locator('[data-addon-state="faulted"]').count()) === 1, 6000)
+  const badgeText = badgeOk ? (await row(ADDON).locator('[data-addon-state="faulted"]').innerText()).trim() : ''
+  const heldSwitch = await rowSwitch(ADDON).getAttribute('aria-checked')
+  const notice = (await fl.locator('[data-plugin-addons-notice]').innerText().catch(() => '')).replace(/\s+/g, ' ')
+  await fl.locator(`[data-addon-show-errors="${ADDON}"]`).click().catch(() => {})
+  const errorsShown = (await fl.locator(`[data-addon-errors="${ADDON}"]`).innerText().catch(() => '')).includes('smoke boom (3)')
+  await fl.waitForTimeout(300)
+  await fl.screenshot({ path: path.join(OUT, 'on-addons-faulted-light.png') }).catch(() => {})
+  check('S9 停住记录(各窗口共用)→ 主窗里拓展停了、另一个照常;设置里「已暂停 · 连续出错」、开关仍开着、顶部提示、看报错',
+    heldDown && (await down(ADDON2)) === d2 && badgeText === '已暂停 · 连续出错' && heldSwitch === 'true' && notice.includes('1 分钟内出错 3 次') && notice.includes('记忆闪卡本身不受影响') && errorsShown,
+    JSON.stringify({ heldDown, badgeText, heldSwitch, notice, errorsShown }))
+  await fl.locator(`[data-addon-reenable="${ADDON}"]`).click()
+  const reup = await waitFor(async () => (await up(ADDON)) === uh + 1)
+  const cleared = await waitFor(async () => (await row(ADDON).locator('[data-addon-state]').count()) === 0 && (await fl.locator('[data-plugin-addons-notice]').count()) === 0, 4000)
+  check('S10 点「重新启用」:主窗里它起来了,标签和提示没了', reup && cleared, JSON.stringify({ reup, cleared }))
+  // 真的连错三次(第 2 步的 commands.after 在时)
+  if (stepTwo) {
+    const fc0 = await up('flashcards'), a0 = await down(ADDON), b0 = await down(ADDON2)
+    await win.evaluate(() => { globalThis.__addonSmokeBoom = true })
+    for (let i = 0; i < 3; i++) await runPalette(win, '打开复习台', async () => ((await smoke(win)).afterRan || 0) >= i + 1)
+    const tripped = await waitFor(async () => (await down(ADDON)) === a0 + 1, 8000)
+    const badge = await waitFor(async () => (await row(ADDON).locator('[data-addon-state="faulted"]').count()) === 1, 6000)
+    await win.evaluate(() => { globalThis.__addonSmokeBoom = false })
+    check('S11 真的连错三次:只停责任拓展(另一个、闪卡照常),设置里标签出现', tripped && badge && (await down(ADDON2)) === b0 && (await up('flashcards')) === fc0,
+      JSON.stringify({ tripped, badge, afterRan: (await smoke(win)).afterRan }))
+    await fl.locator(`[data-addon-reenable="${ADDON}"]`).click().catch(() => {})
+  } else {
+    pending('S11 真的连错三次 → 只停责任拓展', `要第 2 步的 ctx.base.commands.after 派发时经 attribution 记账(这一版:${s0.addonAfter})`)
+  }
+  // 暗色、青绿(非缺省主题色)两张
+  for (const [name, set] of [['dark', { mode: 'dark' }], ['teal', { mode: 'light', skin: 'teal' }]]) {
+    await fl.evaluate((x) => { const el = document.documentElement; el.dataset.mode = x.mode; el.classList.toggle('dark', x.mode === 'dark'); if (x.skin) el.dataset.skin = x.skin }, set) // 明暗 = data-mode + .dark(theme/loader.ts)
+    await fl.waitForTimeout(400)
+    await fl.screenshot({ path: path.join(OUT, `on-addons-${name}.png`) }).catch(() => {})
+  }
+}
+
 async function main() {
   for (const r of [ROOT, BASELINE].filter(Boolean)) {
     if (!fs.existsSync(path.join(r, 'out/main/main.js'))) { console.error(`缺 ${r}/out/main/main.js —— 先在那边 npm run build`); process.exit(1) }
@@ -381,8 +539,10 @@ async function main() {
     report.results = results
     fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(report, null, 2))
   }
-  const failed = results.filter((r) => !r.ok)
-  console.log(`\n${results.length - failed.length}/${results.length} PASS${NC ? `  (负对照 --nc=${NC})` : ''}  → ${path.join(OUT, 'result.json')}`)
+  const failed = results.filter((r) => r.ok === false)
+  const pend = results.filter((r) => r.pending)
+  const ran = results.length - pend.length
+  console.log(`\n${ran - failed.length}/${ran} PASS${pend.length ? `,${pend.length} PEND(没验证)` : ''}${NC ? `  (负对照 --nc=${NC})` : ''}  → ${path.join(OUT, 'result.json')}`)
   process.exit(failed.length ? 1 : 0)
 }
 

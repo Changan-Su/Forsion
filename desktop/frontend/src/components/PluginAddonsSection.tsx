@@ -257,7 +257,7 @@ export const PluginAddonsNotice: React.FC<{ base: AmadeusPlugin }> = ({ base }) 
                   {t(open === a.id ? 'settings.amadeusPlugins.addons.notice.hideErrors' : 'settings.amadeusPlugins.addons.notice.showErrors')}
                 </button>
               )}
-              <button type="button" className="btn sm" data-addon-reenable={a.id} onClick={() => reenableAddon(a.id)}>{t('settings.amadeusPlugins.addons.notice.reenable')}</button>
+              <button type="button" className="btn primary sm" data-addon-reenable={a.id} onClick={() => reenableAddon(a.id)}>{t('settings.amadeusPlugins.addons.notice.reenable')}</button>
             </div>
           </div>
         )
