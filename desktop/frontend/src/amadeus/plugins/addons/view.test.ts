@@ -288,6 +288,108 @@ describe('一个视图开着两份;回调出错;只听不拦;硬闸', () => {
   })
 })
 
+describe('评审补的边角(Codex 12-05 第 4 步)', () => {
+  it('那次装载关了之后迟到的 insert:什么都不做,不顶掉新那次装载里同 id 的登记', async () => {
+    const old = facade('speak')
+    const oldView = old.view('review')
+    old.scope.close()
+    const now = facade('speak')
+    now.view('review').insert('.fc-hdr', button('New'), { id: 'speak' })
+    expect(oldView.insert('.fc-hdr', button('Stale'), { id: 'speak' })()).toBeUndefined()
+    const o = open(); await micro()
+    expect(Array.from(o.el.querySelectorAll('.speak')).map((b) => b.textContent)).toEqual(['New'])
+    expect(addonHooks.byAddon('speak')).toHaveLength(1)
+    o.close()
+  })
+
+  it('insert 和 on 用同一个 id 不会互相顶掉', async () => {
+    const a = facade('speak')
+    const heard: string[] = []
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'toolbar' })
+    a.view('review').on('[data-refresh]', 'click', () => { heard.push('click') }, { id: 'toolbar' })
+    const o = open(); await micro()
+    ;(o.el.querySelector('[data-refresh]') as HTMLElement).click()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(1)
+    expect(heard).toEqual(['click'])
+    expect(addonHooks.byAddon('speak').map((h) => [h.kind, h.status])).toEqual([['view-insert', 'ok'], ['view-on', 'ok']])
+    o.close()
+  })
+
+  it('放进去那一刻(自定义元素的 connectedCallback)拓展就被停了:不留没人管的节点', async () => {
+    const a = facade('speak')
+    let connected = 0
+    class Revoker extends HTMLElement { connectedCallback(): void { connected++; a.scope.close() } }
+    customElements.define('addon-revoker-test', Revoker)
+    const o = open(); await micro()
+    a.view('review').insert('.fc-hdr', document.createElement('addon-revoker-test'), { id: 'boom' })
+    await micro()
+    expect(connected).toBe(1)
+    expect(addonNodes(o.el)).toEqual([])
+    expect(addonHooks.byAddon('speak')).toEqual([])
+    o.close()
+  })
+
+  it('只收拓展自己的新元素:原插件的节点、带 <style> / <link> / <script> 的,当场拒', async () => {
+    const a = facade('speak')
+    const o = open(); await micro()
+    expect(() => a.view('review').insert('.fc-body', o.el.querySelector('[data-refresh]')!, { id: 'steal' })).toThrow(/new element/)
+    const withStyle = document.createElement('div'); withStyle.innerHTML = '<style>body{color:red}</style>'
+    expect(() => a.view('review').insert('.fc-body', withStyle, { id: 'css' })).toThrow(/style/)
+    expect(addonHooks.byAddon('speak')).toEqual([])
+    // 已经挂过的拓展元素再登记一次(换位置)是可以的
+    const b = button('Move')
+    a.view('review').insert('.fc-hdr', b, { id: 'move' }); await micro()
+    a.view('review').insert('.fc-body', b, { id: 'move2', position: 'start' }); await micro()
+    expect(o.el.querySelector('.fc-body')!.firstElementChild!.getAttribute(ANCHOR_ATTR)).toBe('speak/move2')
+    o.close()
+  })
+
+  it('同一个视图开着两份:放不下元素的那几份照样数「见没见到」(打开次数不漏记)', async () => {
+    const a = facade('speak')
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'speak' })
+    const st = () => addonHooks.get(hookOf('speak', 'speak').id)!.status
+    const home = open({ hdr: 'fc-head' }) // 先开的那份一直开着(元素在它那里),作者把头部改了名
+    await micro()
+    for (let i = 0; i < 3; i++) { const b = open({ hdr: 'fc-head' }); await micro(); b.close() }
+    expect(st()).toBe('mismatch') // 后开的三份各算一次打开
+    const seen = open() // 这一份里见到了:当场恢复
+    await micro()
+    expect(st()).toBe('ok')
+    expect(seen.el.querySelectorAll('.speak')).toHaveLength(0) // 元素仍在先开的那份(它那里没有这一块,所以不显示)
+    seen.close(); home.close()
+  })
+
+  it('关之前那一刻才画出来的那一块(观察器还没回调)也算见到', () => {
+    const a = facade('speak')
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'speak' })
+    const el = viewHost()
+    const detach = viewMounted('flashcards', 'review', el)
+    fakeFlashcards(el) // 同步画完立刻关,不等微任务
+    detach()
+    const saved = JSON.parse(localStorage.getItem(ANCHOR_HISTORY_KEY)!)
+    expect(Object.values(saved.entries)).toEqual([expect.objectContaining({ streak: 0, confirmed: ['1.3.0'] })])
+  })
+
+  it('记账里有一条坏的:整份当读不出来,不覆盖', async () => {
+    const bad = JSON.stringify({ v: 1, entries: { other: { streak: 'x', confirmed: [], at: 1 } } })
+    localStorage.setItem(ANCHOR_HISTORY_KEY, bad)
+    const a = facade('speak')
+    a.view('review').insert('.fc-nowhere', button('x'), { id: 'x' })
+    const o = open(); await micro(); o.close()
+    expect(localStorage.getItem(ANCHOR_HISTORY_KEY)).toBe(bad)
+  })
+
+  it('只读字的那一条:重开视图后不用再调 text(),核对就看得到在不在', async () => {
+    const a = facade('speak')
+    let o = open(); await micro()
+    expect(a.view('review').text('.fc-face')).toBe('Question 1')
+    o.close()
+    o = open(); await micro()
+    expect(checkViewTarget(addonHooks.byAddon('speak', 'view-text')[0])).toBe('present')
+    o.close()
+  })
+})
+
 describe('text() / React 画的视图', () => {
   it('text():读显示的字(不含拓展加的),视图没开着 → null;一个选择器只记一条挂接', async () => {
     const a = facade('speak')

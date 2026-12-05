@@ -110,13 +110,17 @@ describe('认菜单:整条文字相等、唯一对上才加', () => {
     expect(addonHooks.byAddon('precise')[0].status).toBe('ok')
   })
 
-  it('同一个菜单里动态的那几条变了(条目集合重合过半):仍认作同一个菜单', () => {
+  it('「同一个菜单」= 条目集合完全一样:两个只差一项的菜单是两个菜单(第二个不加、认不准);条目变了也宁可不加', () => {
     const a = facade('anki')
-    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    a.menu({ has: 'Export' }).add({ id: 'x', label: 'X', run() {} })
     const f = fakeOpen()
-    menuOpen('flashcards', [item('Rename'), item('Export deck'), item('Move to A'), item('Delete')], f.open)
-    menuOpen('flashcards', [item('Rename'), item('Export deck'), item('Move to B'), item('Delete')], f.open)
+    menuOpen('flashcards', [item('Export'), item('Copy'), item('Rename'), item('Delete')], f.open)
     expect(labels(f.last()).slice(-1)).toEqual(['X'])
+    menuOpen('flashcards', [item('Export'), item('Copy'), item('Rename'), item('Archive')], f.open)
+    expect(labels(f.last())).toEqual(['Export', 'Copy', 'Rename', 'Archive'])
+    expect(menuHookInfo(addonHooks.byAddon('anki')[0].id)?.outcome).toBe('ambiguous-menus')
+    menuOpen('flashcards', [item('Export'), item('Copy'), item('Rename'), item('Delete')], f.open)
+    expect(labels(f.last())).not.toContain('X') // 认不准之后哪个都不加
   })
 })
 
@@ -164,13 +168,18 @@ describe('检查第 12 条:切换界面语言后,要么仍加在对的菜单上,
 })
 
 describe('update / 回调 / 停用', () => {
-  it('菜单 update 换行时再加一遍;拓展停用 → 开着的那份当场去掉它那一项;迟到的点击作废', () => {
+  it('菜单 update 换行时再加一遍(同一个菜单);update 只判断不记账;拓展停用 → 开着的那份当场去掉它那一项;迟到的点击作废', () => {
     const a = facade('anki')
     const run = vi.fn()
     a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run })
     const f = fakeOpen()
-    const handle = menuOpen('flashcards', [item('Export deck')], f.open)
-    const stale = f.last()[2] as Item
+    const handle = menuOpen('flashcards', [item('Export deck'), item('Rename')], f.open)
+    const stale = f.last()[3] as Item
+    handle.update([item('Export deck'), { ...item('Rename'), checked: true }]) // 同一批条目(勾了一项):照样加
+    expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'X'])
+    handle.update([item('Export deck'), item('Rename'), item('Other')]) // 换成了别的样子:这一次不加,也不记成认不准
+    expect(labels(f.last())).toEqual(['Export deck', 'Rename', 'Other'])
+    expect(addonHooks.byAddon('anki')[0].status).toBe('ok')
     handle.update([item('Export deck'), item('Rename')])
     expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'X'])
     a.scope.close()
@@ -180,6 +189,34 @@ describe('update / 回调 / 停用', () => {
     handle()
     handle.update([item('Export deck')]) // 关了之后是空操作
     expect(labels(f.last())).toEqual(['Export deck', 'Rename'])
+  })
+
+  it('label 是函数:画的那一刻经 callAddonStep 求值,抛错记到拓展头上、那一行是空字,不外抛', () => {
+    const a = facade('anki')
+    let n = 0
+    a.menu({ has: 'Export deck' }).add({ id: 'dyn', label: () => `Anki ${++n}`, run() {} })
+    a.menu({ has: 'Export deck' }).add({ id: 'bad', label: () => { throw new Error('label boom') }, run() {} })
+    const f = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], f.open)
+    const rows = f.last()
+    const text = (r: PluginMenuEntry) => (r.kind === 'item' && typeof r.label === 'function' ? (r.label as () => unknown)() : null)
+    expect(text(rows[2])).toBe('Anki 1')
+    let bad: unknown
+    expect(() => { bad = text(rows[3]) }).not.toThrow()
+    expect(bad).toBe('')
+    expect(addonFaults('anki').map((x) => x.message)).toEqual(['label boom'])
+  })
+
+  it('那次装载关了之后迟到的 add:什么都不做,不顶掉新那次装载里同 id 的那一项', () => {
+    const old = facade('anki')
+    const oldMenu = old.menu({ has: 'Export deck' })
+    old.scope.close()
+    const now = facade('anki')
+    now.menu({ has: 'Export deck' }).add({ id: 'x', label: 'New', run() {} })
+    expect(oldMenu.add({ id: 'x', label: 'Stale', run() {} })()).toBeUndefined()
+    const f = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], f.open)
+    expect(labels(f.last())).toEqual(['Export deck', '—', 'New'])
   })
 
   it('点了拓展那一项:同步抛错 / async 拒绝都记到这个拓展这一条头上,不外抛', async () => {

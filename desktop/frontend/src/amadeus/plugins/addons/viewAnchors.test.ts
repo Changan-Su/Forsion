@@ -258,7 +258,9 @@ describe('on():根上委托、回调包住、只听不拦', () => {
     const va = make()
     const hits: string[] = []
     va.scope('log').on('[data-flip]', 'click', (_e, m) => hits.push(m.textContent ?? ''), { id: 'flip' })
-    va.scope('log').on('.fc-rate .fc-btn', 'click', (_e, m) => hits.push('grade ' + (m as HTMLElement).dataset.grade), { id: 'grade' })
+    va.scope('log').on('.fc-rate .fc-btn[data-grade="3"]', 'click', (_e, m) => hits.push('grade ' + (m as HTMLElement).dataset.grade), { id: 'grade' })
+    // 指到多处只认第一处(和 insert 一样):.fc-rate .fc-btn 指的是 1 分那个,点 3 分不算
+    va.scope('log').on('.fc-rate .fc-btn', 'click', (_e, m) => hits.push('first ' + (m as HTMLElement).dataset.grade), { id: 'first' })
     ;(view.querySelector('[data-flip]') as HTMLElement).click() // 原插件的处理器同步重画,按钮被冲掉
     await micro()
     ;(view.querySelector('[data-grade="3"]') as HTMLElement).click()

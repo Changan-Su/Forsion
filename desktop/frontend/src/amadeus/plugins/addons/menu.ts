@@ -7,11 +7,16 @@
  *  - 中英两种都认:条目是 `{ zh, en }` 的,按语言逐对比(zh 对 zh、en 对 en),和当前界面语言无关;
  *    条目是插件自己按语言给的纯文字的,和 `has` 的 zh、en 都比。
  *  - **唯一对上才加**:`has` 的每一段都要在这个菜单里恰好对上一条;有一段对上两条以上 = 认不准,不加。
- *    同一条挂接在同一种界面语言下先后对上过两个样子明显不同的菜单(条目集合重合不到一半)= 认不准(两个菜单都有
- *    这几个字):从那一刻起这次装载里哪个菜单都不加,状态标 'mismatch'。要认得更准,`has` 给几段。
- *  - 换了界面语言:菜单要和第一次对上的那个样子重合过半才加,不重合就这一次不加(不算认不准,换回来照常)。条目是
- *    `{ zh, en }` 的,样子和语言无关,照样加在原来那个菜单上;插件自己按语言给纯文字的那种,换了语言样子全变、不加 ——
+ *    「同一个菜单」= 条目(和小节标题)的文字集合和第一次对上的那个**完全一样**(不按「大部分一样」:两个只差一项的菜单
+ *    也是两个菜单)。同一种界面语言下先后对上过两个不一样的 = 认不准(两个菜单都有这几个字):从那一刻起这次装载里
+ *    哪个菜单都不加,状态标 'mismatch'。条目会变的菜单(列着卡组名之类)变了之后也会认成「不一样」、不再加 —— 宁可不加,
+ *    不加错。要认得更准,`has` 给几段。
+ *  - 换了界面语言:和第一次对上的那个完全一样才加,不一样就这一次不加(不算认不准,换回来照常)。条目是 `{ zh, en }` 的,
+ *    样子和语言无关,照样加在原来那个菜单上;插件自己按语言给纯文字的那种,换了语言样子全变、不加 ——
  *    要么仍加在对的菜单上,要么不加,不会加到别的菜单上(检查第 12 条)。
+ *  - 菜单 `update(items)` 换行时只按已经认定的那个菜单判断加不加,不再学新样子、不标认不准(菜单关了之后迟到的
+ *    update 不会把一条好好的挂接弄坏)。
+ *  - 拓展的 label 是函数的,宿主画的那一刻经 `callAddonStep` 求值,抛错记到拓展头上、那一行显示空。
  *  - 加在菜单最后,前面补一条分隔线;原插件那几条的位置和顺序不动。菜单 `update(items)` 换行时再加一遍。
  *  - 点了拓展那一项经 `callAddonStep` 调(出错记到拓展与那一条头上,拓展已停用的作废)。拓展停用时,
  *    开着的那份菜单当场重画、去掉它那一项。
@@ -117,15 +122,11 @@ function fingerprint(entries: readonly PluginMenuEntry[]): Set<string> {
   return out
 }
 
-const similar = (a: Set<string>, b: Set<string>): boolean => {
-  let inter = 0
-  for (const k of a) if (b.has(k)) inter++
-  const union = a.size + b.size - inter
-  return union > 0 && inter / union >= 0.5
-}
+const sameMenu = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every((k) => b.has(k))
 
-/** 这个菜单要不要加这一条。会改 reg 的记账(第一次对上记下样子;认不准标状态)。 */
-function decide(reg: MenuReg, list: readonly PluginMenuEntry[]): boolean {
+/** 这个菜单要不要加这一条。`learn`(新打开的菜单)才改记账:第一次对上记下样子、认不准标状态;
+ *  `update` 换行时只按已经认定的样子判断,什么都不记。 */
+function decide(reg: MenuReg, list: readonly PluginMenuEntry[], learn: boolean): boolean {
   if (reg.info.outcome === 'ambiguous-menus') return false
   const entries = list.filter((e) => e.kind === 'item' || e.kind === 'head')
   let worst = 1
@@ -135,17 +136,19 @@ function decide(reg: MenuReg, list: readonly PluginMenuEntry[]): boolean {
     worst = Math.max(worst, n)
   }
   if (worst > 1) {
+    if (!learn) return false
     reg.info = { ...reg.info, outcome: 'ambiguous-in-menu', matches: worst }
     addonHooks.setStatus(reg.hookId, 'mismatch')
     return false
   }
   const fp = fingerprint(list)
+  if (!learn) return !!reg.pinned && sameMenu(reg.pinned, fp)
   const locale = currentLocale()
   if (!reg.pinned) {
     reg.pinned = fp
     reg.pinnedLocale = locale
     reg.info = { outcome: 'added', menus: 1 }
-  } else if (similar(reg.pinned, fp)) {
+  } else if (sameMenu(reg.pinned, fp)) {
     reg.info = { outcome: 'added', menus: reg.info.menus }
   } else if (locale !== reg.pinnedLocale) {
     reg.info = { ...reg.info, outcome: 'other-locale' }
@@ -159,18 +162,21 @@ function decide(reg: MenuReg, list: readonly PluginMenuEntry[]): boolean {
   return true
 }
 
-function augment(owner: string, list: readonly PluginMenuEntry[]): readonly PluginMenuEntry[] {
+function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean): readonly PluginMenuEntry[] {
   const adds: MenuReg[] = []
-  for (const reg of regs.values()) if (reg.baseId === owner && addonHooks.get(reg.hookId) && decide(reg, list)) adds.push(reg)
+  for (const reg of regs.values()) if (reg.baseId === owner && addonHooks.get(reg.hookId) && decide(reg, list, learn)) adds.push(reg)
   if (!adds.length) return list
   const out: PluginMenuEntry[] = [...list]
   if (out.length && out[out.length - 1].kind !== 'sep') out.push({ kind: 'sep' })
   for (const reg of adds) {
     const ref = { addonId: reg.addonId, hookId: reg.hookId, alive: () => addonHooks.get(reg.hookId) !== undefined }
     const item = reg.item
+    const label = typeof item.label === 'function'
+      ? () => { const r = callAddonStep(ref, () => (item.label as () => unknown)()); return r.ok ? r.value : '' }
+      : item.label
     out.push({
       kind: 'item',
-      label: item.label,
+      label,
       ...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
       run: () => { callAddonStep(ref, () => item.run()) },
     })
@@ -188,7 +194,7 @@ function ensureSubscribed(): void {
     revokers.delete(change.hook.id)
     // 开着的那份菜单当场去掉它那一项(关了的 update 是空操作)
     if (lastOpen && lastOpen.owner === reg.baseId) {
-      try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
+      try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
     }
   })
 }
@@ -210,6 +216,8 @@ export function createMenuMembers(env: AddonFacadeEnv): AddonMenuMembers {
       const texts = asTexts(match?.has)
       return {
         add(item, opts = {}) {
+          // 那次装载已经关了(重载后迟到的续体):什么都不做,尤其不能顶掉新那次装载里同 id 的那一项
+          if (!scope.alive()) return NOOP
           if (!item || typeof item.id !== 'string' || !item.id) throw new TypeError('ctx.base.menu().add(): item.id is required')
           if (typeof item.run !== 'function') throw new TypeError('ctx.base.menu().add(): item.run must be a function')
           if (item.label == null) throw new TypeError('ctx.base.menu().add(): item.label is required')
@@ -235,12 +243,12 @@ export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], op
   let hasRegs = false
   for (const reg of regs.values()) if (reg.baseId === owner) { hasRegs = true; break }
   if (!hasRegs) return open(items)
-  const handle = open(augment(owner, items))
+  const handle = open(augment(owner, items, true))
   const h = handle as unknown as { update?: (next: readonly PluginMenuEntry[]) => void }
   if (h && (typeof h === 'function' || typeof h === 'object') && typeof h.update === 'function') {
     const orig = h.update.bind(h)
     const entry = { owner, items, repaint: orig }
-    h.update = (next) => { entry.items = next; orig(augment(owner, next)) }
+    h.update = (next) => { entry.items = next; orig(augment(owner, next, false)) }
     lastOpen = entry
   }
   return handle

@@ -21,7 +21,9 @@
  *  - 这一次打开里没出现 = 「还没出现」,不算错。「没对上」按「打开次数」算,不按处理轮数(12-05 用户定):翻面才出现的
  *    评分区在每次没翻面的重画里都不在,按轮数数必然误报。在当前原插件版本下见到过一次的锚点,以后不再算「没对上」。
  *  - 原插件把容器复制了一份(innerHTML += …、cloneNode)时,副本不是宿主管的,每轮摘掉。
- *  - on() 的匹配和 insert 同一套(:scope 指视图根,视图根自己不算);async 回调的错也报。
+ *  - on() 的匹配和 insert 同一套(:scope 指视图根,视图根自己不算,指到多处只认第一处);async 回调的错也报。
+ *  - watch 只看那一块在不在:同一视图开着两份时 insert 的元素只能在一份里,别的几份靠它数「见没见到」。
+ *  - close() 记账前再看一眼此刻的 DOM(原插件刚画出来、观察器还没回调的也算见到)。
  *  - 硬闸:同一(拓展, 挂件 id)在一个任务里被重新挂超过 loopLimit 次 = 跟原插件打起来了(原插件一看到外来节点就重画),
  *    只停这一条并报错,不连累原插件和别的挂件;这一次打开里再登记同一个 id 仍是停着的。
  *  - onError 在一轮处理完之后才回调(回调里 close / 撤销不会和这一轮打架)。
@@ -45,7 +47,8 @@ export interface AnchorError {
 export interface AnchorHookStatus {
   owner: string
   id: string
-  kind: 'insert' | 'on'
+  /** watch = 只看那一块在不在(同一视图开着两份时,insert 的元素只能放进一份,别的几份用它数「见没见到」) */
+  kind: 'insert' | 'on' | 'watch'
   selector: string
   state: AnchorState
   /** 视图里现在匹配到几处(insert 只挂第一处,按文档顺序) */
@@ -108,6 +111,8 @@ export interface AnchorScope {
   insert(selector: string, el: Element, opts: { id: string; position?: AnchorPosition }): () => void
   /** 听 selector 那一块里的事件(根上委托,重画后不用重挂)。返回撤销函数。 */
   on(selector: string, event: string, fn: (e: Event, match: Element) => void, opts?: { id?: string }): () => void
+  /** 只看 selector 那一块在不在(不放东西、不听事件),「见没见到」和同 id 的 insert 记在同一笔账上。返回撤销函数。 */
+  watch(selector: string, opts: { id: string }): () => void
   /** 读 selector 那一块显示的字(不含拓展加的东西)。没有这一块 → null。 */
   text(selector: string): string | null
   /** 撤掉这个拓展在这个视图里的全部挂件 */
@@ -134,7 +139,7 @@ interface Hook {
   key: string
   owner: string
   id: string
-  kind: 'insert' | 'on'
+  kind: 'insert' | 'on' | 'watch'
   selector: string
   rank: number
   scopeSeq: number
@@ -207,13 +212,6 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     const out: Element[] = []
     for (const el of Array.from(root.querySelectorAll(selector))) if (!isAddonNode(el)) out.push(el)
     return out
-  }
-
-  /** 和 findAll 同一套匹配(:scope 指视图根、拓展的东西不算),再从事件目标往上找到视图根为止 */
-  const closestWithin = (start: Element, selector: string): Element | null => {
-    const hit = new Set(findAll(selector))
-    for (let x: Element | null = start; x && x !== root; x = x.parentElement) if (hit.has(x)) return x
-    return null
   }
 
   /** 原插件把带记号的容器复制了一份(innerHTML += …、cloneNode、outerHTML 拼接):副本不是宿主管的,摘掉 */
@@ -364,8 +362,9 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     for (const h of ordered()) {
       // 前一个回调可能刚把它撤掉(快照里还在):已撤的不再调
       if (h.kind !== 'on' || h.event !== type || h.stopped || !h.fn || hooks.get(h.key) !== h) continue
+      // 指到多处只认第一处(和 insert / text 同一条):点在第二处上不算
       let match: Element | null
-      try { match = closestWithin(start, h.selector) } catch (err) { stop(h, 'selector', err); continue }
+      try { const first = findAll(h.selector)[0]; match = first && first.contains(start) ? first : null } catch (err) { stop(h, 'selector', err); continue }
       if (!match) continue
       const guarded = new Proxy(e, {
         get(target, prop) {
@@ -434,7 +433,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       const seq = scopeSeq++
       const rank = scopeOpts.order ?? Number.MAX_SAFE_INTEGER
       const scopeVersion = scopeOpts.version ?? version
-      const base = (id: string, selector: string, kind: 'insert' | 'on'): Hook => ({
+      const base = (id: string, selector: string, kind: 'insert' | 'on' | 'watch'): Hook => ({
         key: `${owner}\u0000${id}`, owner, id, kind, selector, rank, scopeSeq: seq, seq: hookSeq++,
         position: 'end', wrapper: null, event: '', fn: null, stopped: null,
         matches: 0, placements: 0, missRun: 0, maxMissRun: 0,
@@ -465,6 +464,11 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           h.event = event
           h.fn = fn
           return add(h)
+        },
+        watch(selector, { id }) {
+          if (closed) throw new Error('View anchors are closed')
+          if (!id) throw new Error('watch needs an id')
+          return add(base(id, selector, 'watch'))
         },
         text(selector) {
           const el = findAll(selector)[0]
@@ -513,6 +517,8 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       try {
         for (const h of closeOpts.countOpen === false ? [] : hooks.values()) {
           if (h.stopped) continue
+          // 关之前看一眼此刻的 DOM:原插件刚画出来、观察器还没来得及回调的那一块也算见到
+          if (!seenKeys.has(h.historyKey)) { try { if (findAll(h.selector).length) seenKeys.add(h.historyKey) } catch { /* 写错的选择器早停了 */ } }
           try {
             const rec = recordOf(h)
             if (seenKeys.has(h.historyKey)) {

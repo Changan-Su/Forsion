@@ -12,7 +12,10 @@
  *  - 指到多处只挂第一处,`viewHookInfo()` 写明匹配到几处。能听不能拦:`on()` 在视图根上捕获阶段委托,
  *    `stopPropagation` / `preventDefault` 对它不起作用(只记一行警告,不算拓展出错,不进熔断)。
  *  - 同一个视图在一个窗口里开着两份时:`insert` 的节点只放在先开的那一份里(一个节点只能在一处),那份关了挪到下一份;
- *    `on()` 和样式两份都生效;`text()` 读先开的那一份里找得到的。
+ *    别的几份 watch 着照样数「见没见到」;`on()` 和样式两份都生效;`text()` 读先开的那一份里找得到的。
+ *  - `insert` 只收拓展自己的新元素(已经在页面上的不许拿来挪)、里面不许有 <style> / <link> / <script>(样式走 style())。
+ *    这是防误用,不是沙箱:拓展和原插件同一个 JS 环境。
+ *  - 那次装载已经关了的迟到调用(重载后的续体)什么都不做,不会顶掉新那次装载里同 id 的登记。
  *  - 回调都经 attribution.ts 的 `callAddonStep`(出错记到拓展与那一条头上,迟到的作废);选择器写错、跟原插件打起来
  *    (硬闸)记一次错并把那一条标 'faulted',这次装载里不再挂(拓展重新登记一条才再试)。
  *  - 挂接表是唯一的账:撤销 = 表里那条被删(拓展停用时宿主关账也走这里),DOM 和样式跟着表的 'remove' 摘,两边不会对不上。
@@ -71,7 +74,12 @@ function createHistoryStore(): AnchorHistory & { reset(): void } {
     const raw = ls.getItem(ANCHOR_HISTORY_KEY)
     if (raw == null) return { v: 1, entries: {} }
     const parsed = JSON.parse(raw) as StoredHistory
-    if (!parsed || parsed.v !== 1 || typeof parsed.entries !== 'object' || parsed.entries === null) throw new Error('unexpected shape')
+    if (!parsed || parsed.v !== 1 || typeof parsed.entries !== 'object' || parsed.entries === null || Array.isArray(parsed.entries)) throw new Error('unexpected shape')
+    // 整份都要是这个形状:有一条坏的就当整份读不出来(不拿它当空账、不覆盖它)
+    for (const e of Object.values(parsed.entries)) {
+      if (!e || typeof e !== 'object' || !Number.isInteger(e.streak) || e.streak < 0 || !Array.isArray(e.confirmed)
+        || !e.confirmed.every((v) => typeof v === 'string') || typeof e.at !== 'number') throw new Error('unexpected entry')
+    }
     return parsed
   }
   const fallback = (): Map<string, AnchorHistoryRecord> => {
@@ -86,7 +94,7 @@ function createHistoryStore(): AnchorHistory & { reset(): void } {
       if (memory) return memory.get(key)
       try {
         const e = read()?.entries[key]
-        return e && typeof e.streak === 'number' && Array.isArray(e.confirmed) ? { streak: e.streak, confirmed: [...e.confirmed] } : undefined
+        return e ? { streak: e.streak, confirmed: [...e.confirmed] } : undefined
       } catch { return fallback().get(key) }
     },
     set(key, rec) {
@@ -116,8 +124,10 @@ interface AnchorReg {
   baseId: string
   viewId: string
   kind: 'insert' | 'on'
-  /** 引擎里的挂件 id(insert 的 opts.id;on 的 opts.id 或自动生成) */
+  /** 拓展给的 id(insert 的 opts.id;on 的 opts.id 或自动生成) */
   id: string
+  /** 引擎里的挂件 id:insert 用原样的 id,on 前面加一段,同一个 id 的 insert 和 on 不会互相顶掉 */
+  engineId: string
   selector: string
   el?: Element
   position?: AddonAnchorPosition
@@ -129,6 +139,8 @@ interface AnchorReg {
   warnedBlocked: boolean
 }
 
+interface Attachment { undo: () => void; mode: 'insert' | 'watch' | 'on' }
+
 interface Mount {
   seq: number
   pluginId: string
@@ -136,9 +148,8 @@ interface Mount {
   root: HTMLElement
   va: ViewAnchors | null
   scopes: Map<string, AnchorScope>
-  /** 挂在这一份上的登记(hookId → 引擎里的撤销函数) */
-  attached: Map<string, () => void>
-  /** 引擎上次报的各挂件状态(按 hookId),用于只在变化时改表 */
+  /** 挂在这一份上的登记(hookId → 引擎里的撤销函数 + 怎么挂的:insert 只在一份里,别的几份 watch 着数「见没见到」) */
+  attached: Map<string, Attachment>
   closed: boolean
 }
 
@@ -156,6 +167,7 @@ let mountSeq = 0
 let subscribed = false
 
 const regKey = (addonId: string, viewId: string, kind: string, id: string): string => `${addonId}\u0000${viewId}\u0000${kind}\u0000${id}`
+const engineIdOf = (kind: 'insert' | 'on', id: string): string => (kind === 'on' ? `\u0000on\u0000${id}` : id)
 const historyKeyOf = (baseId: string, viewId: string): ((k: string) => string) => (k) => `${baseId}\u0000${viewId}\u0000${k}`
 
 /** 某个(原插件, 视图)的历史账,键前面加上原插件和视图,同一拓展在两个视图里用同一个挂件 id 也不串。 */
@@ -210,7 +222,7 @@ function scopeOf(m: Mount, reg: AnchorReg): AnchorScope {
 
 /** 引擎报错带的是(拓展, 挂件 id):对回登记。不只查已挂上的 —— 第一轮处理就在 insert / on 里,那时还没记进 attached。 */
 const regOfEngineHook = (m: Mount, owner: string, id: string): AnchorReg | undefined => {
-  for (const r of regs.values()) if (r.addonId === owner && r.id === id && r.baseId === m.pluginId && r.viewId === m.viewId) return r
+  for (const r of regs.values()) if (r.addonId === owner && r.engineId === id && r.baseId === m.pluginId && r.viewId === m.viewId) return r
   return undefined
 }
 
@@ -225,45 +237,50 @@ function onEngineError(m: Mount, e: AnchorError): void {
   recordAddonFault({ addonId: reg.addonId, hookId: reg.hookId }, e.error)
   if (e.kind === 'selector' || e.kind === 'loop') {
     reg.faulted = true
-    for (const mm of mounts) { const undo = mm.attached.get(reg.hookId); if (undo) { mm.attached.delete(reg.hookId); undo() } }
+    detachEverywhere(reg)
     addonHooks.setStatus(reg.hookId, 'faulted')
   }
 }
 
-/** insert 的节点只能在一处:放进第一个开着、还没挂它的那一份。on 每一份都挂。 */
+/** insert 的元素只能在一处:放进先开的那一份(已经放在某一份里就留在那),别的几份 watch 着数「见没见到」;on 每一份都挂。 */
 function attachEverywhere(reg: AnchorReg): void {
   if (reg.faulted) return
   const live = liveMounts(reg.baseId, reg.viewId)
-  const targets = reg.kind === 'insert' ? live.slice(0, 1) : live
-  for (const m of targets) attach(m, reg)
+  if (reg.kind === 'on') { for (const m of live) attach(m, reg, 'on'); return }
+  const home = live.find((m) => m.attached.get(reg.hookId)?.mode === 'insert') ?? live[0]
+  for (const m of live) attach(m, reg, m === home ? 'insert' : 'watch')
 }
 
-function attach(m: Mount, reg: AnchorReg): void {
-  if (m.closed || m.attached.has(reg.hookId) || reg.faulted) return
+function attach(m: Mount, reg: AnchorReg, mode: Attachment['mode']): void {
+  if (m.closed || reg.faulted) return
+  const cur = m.attached.get(reg.hookId)
+  if (cur?.mode === mode) return
+  if (cur) { m.attached.delete(reg.hookId); cur.undo() }
   const s = scopeOf(m, reg)
   let undo: () => void
   try {
-    undo = reg.kind === 'insert'
-      ? s.insert(reg.selector, reg.el!, { id: reg.id, position: reg.position })
-      : s.on(reg.selector, reg.event!, reg.listener!, { id: reg.id })
+    undo = mode === 'insert' ? s.insert(reg.selector, reg.el!, { id: reg.engineId, position: reg.position })
+      : mode === 'watch' ? s.watch(reg.selector, { id: reg.engineId })
+        : s.on(reg.selector, reg.event!, reg.listener!, { id: reg.engineId })
   } catch (e) {
     recordAddonFault({ addonId: reg.addonId, hookId: reg.hookId }, e)
     reg.faulted = true
     addonHooks.setStatus(reg.hookId, 'faulted')
     return
   }
-  // 引擎当场处理了一轮(可能因选择器错把它停了、已经报过错)
-  if (reg.faulted) { undo(); return }
-  m.attached.set(reg.hookId, undo)
+  // 引擎当场处理了一轮:可能因选择器错把它停了;也可能放进去那一刻(自定义元素的 connectedCallback)拓展就撤了这一条 ——
+  // 表里已经没有它了,当场撤掉,别留下没人管的节点
+  if (reg.faulted || regs.get(reg.hookId) !== reg || m.closed) { undo(); return }
+  m.attached.set(reg.hookId, { undo, mode })
   refreshStatuses(reg.baseId, reg.viewId)
 }
 
 function detachEverywhere(reg: AnchorReg): void {
   for (const m of mounts) {
-    const undo = m.attached.get(reg.hookId)
-    if (!undo) continue
+    const a = m.attached.get(reg.hookId)
+    if (!a) continue
     m.attached.delete(reg.hookId)
-    undo()
+    a.undo()
   }
 }
 
@@ -288,7 +305,7 @@ function engineStatus(reg: AnchorReg, cache?: Map<Mount, AnchorHookStatus[]>): {
     if (m.closed || !m.attached.has(reg.hookId) || !m.va) continue
     let list = cache?.get(m)
     if (!list) { list = m.va.hooks(); cache?.set(m, list) }
-    const info = list.find((h) => h.owner === reg.addonId && h.id === reg.id)
+    const info = list.find((h) => h.owner === reg.addonId && h.id === reg.engineId)
     if (!info) continue
     const status = STATE_TO_STATUS[info.state]
     if (!best || RANK[status] > RANK[best.status]) best = { status, info }
@@ -298,7 +315,7 @@ function engineStatus(reg: AnchorReg, cache?: Map<Mount, AnchorHookStatus[]>): {
 
 function statusOf(reg: AnchorReg, cache?: Map<Mount, AnchorHookStatus[]>): AddonHookStatus {
   if (reg.faulted) return 'faulted'
-  return engineStatus(reg, cache)?.status ?? statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.id, reg.selector, reg.version)
+  return engineStatus(reg, cache)?.status ?? statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.engineId, reg.selector, reg.version)
 }
 
 /** 只在变化时改表(setStatus 没变不通知)。每轮处理完、挂上 / 摘下、视图开关时调。 */
@@ -327,11 +344,13 @@ export function viewHookInfo(hookId: string): AddonViewHookInfo | undefined {
   const reg = regs.get(hookId)
   if (!reg) return undefined
   const e = engineStatus(reg)
+  const home = mounts.find((m) => !m.closed && m.attached.get(hookId)?.mode === 'insert')
+  const placed = home?.va?.hooks().find((h) => h.owner === reg.addonId && h.id === reg.engineId)
   return {
     status: statusOf(reg),
     state: e ? e.info.state : 'closed',
     matches: e?.info.matches ?? 0,
-    placements: e?.info.placements ?? 0,
+    placements: placed?.placements ?? 0,
     openViews: liveMounts(reg.baseId, reg.viewId).length,
   }
 }
@@ -371,7 +390,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
 
   const add = (reg: AnchorReg): () => void => {
     regs.set(reg.hookId, reg)
-    addonHooks.setStatus(reg.hookId, statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.id, reg.selector, reg.version))
+    addonHooks.setStatus(reg.hookId, statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.engineId, reg.selector, reg.version))
     attachEverywhere(reg)
     return () => revokeHook(reg.hookId)
   }
@@ -381,18 +400,25 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
       if (typeof viewId !== 'string' || !viewId) throw new TypeError('ctx.base.view(viewId): viewId must be the base plugin\'s view id')
       return {
         insert(selector, el, opts) {
+          // 那次装载已经关了(重载后迟到的续体):什么都不做 —— 尤其不能先把新那次装载同 id 的登记换掉
+          if (!scope.alive()) return NOOP
           assertSelector(selector)
           const id = opts?.id
           if (typeof id !== 'string' || !id) throw new TypeError('ctx.base.view().insert(): opts.id is required')
           const position = opts.position ?? 'end'
           if (!POSITIONS.includes(position)) throw new TypeError(`ctx.base.view().insert(): unknown position "${String(position)}"`)
           if (!el || (el as Node).nodeType !== 1) throw new TypeError('ctx.base.view().insert(): el must be an element')
+          // 只收拓展自己的东西:已经在页面上的元素(原插件的、别的视图的)不许拿来挪,拓展自己挂过的除外
+          if (el.isConnected && !el.parentElement?.closest(`[${ANCHOR_ATTR}]`)) throw new TypeError('ctx.base.view().insert(): el must be a new element (not one already on the page)')
+          // 样式走 ctx.base.style(圈在原插件视图里);<style> / <link> 塞进界面会作用到整个窗口
+          if (el.matches('style, link, script') || el.querySelector('style, link, script')) throw new TypeError('ctx.base.view().insert(): no <style>, <link> or <script> inside el; use ctx.base.style() for CSS')
           replaceOld(viewId, 'insert', id)
           const hook = register('view-insert', viewId, selector, id, opts.optional)
           if (!hook) return NOOP
-          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'insert', id, selector, el, position, version: base.version, faulted: false, warnedBlocked: false })
+          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'insert', id, engineId: engineIdOf('insert', id), selector, el, position, version: base.version, faulted: false, warnedBlocked: false })
         },
         on(selector, event, listener, opts = {}) {
+          if (!scope.alive()) return NOOP
           assertSelector(selector)
           if (typeof event !== 'string' || !event) throw new TypeError('ctx.base.view().on(): event must be a non-empty string')
           if (typeof listener !== 'function') throw new TypeError('ctx.base.view().on(): listener must be a function')
@@ -403,7 +429,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
           const ref = stepRef({ addonId, hookId: hook.id })
           // 经 callAddonStep 调:出错记到这一条头上;回给引擎的是 undefined,同一个错不会两层各记一次
           const wrapped = (e: Event, match: Element): void => { callAddonStep(ref, () => listener(e, match)) }
-          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'on', id, selector, event, listener: wrapped, version: base.version, faulted: false, warnedBlocked: false })
+          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'on', id, engineId: engineIdOf('on', id), selector, event, listener: wrapped, version: base.version, faulted: false, warnedBlocked: false })
         },
         text(selector) {
           assertSelector(selector)
@@ -429,6 +455,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
       }
     },
     style(css) {
+      if (!scope.alive()) return NOOP
       const rules = scopedStyleRules(css)
       const hook = register('style', `style:${styles.size + 1}`, undefined, undefined)
       if (!hook) return NOOP
@@ -558,18 +585,18 @@ const painted = (root: Element): boolean => {
 export function viewMounted(pluginId: string, viewId: string, root: HTMLElement): () => void {
   const m: Mount = { seq: ++mountSeq, pluginId, viewId, root, va: null, scopes: new Map(), attached: new Map(), closed: false }
   mounts.push(m)
-  for (const reg of regs.values()) {
+  for (const reg of [...regs.values()]) {
     if (reg.baseId !== pluginId || reg.viewId !== viewId || reg.faulted) continue
-    // insert 的节点只在先开的那一份里:已经挂在别的开着的那份上就不动
-    if (reg.kind === 'insert' && mounts.some((x) => x !== m && !x.closed && x.attached.has(reg.hookId))) continue
-    attach(m, reg)
+    // insert 的元素只在先开的那一份里:已经放在别的开着的那份上,这一份只 watch(照样数「见没见到」)
+    const elsewhere = reg.kind === 'insert' && mounts.some((x) => x !== m && !x.closed && x.attached.get(reg.hookId)?.mode === 'insert')
+    attach(m, reg, reg.kind === 'on' ? 'on' : elsewhere ? 'watch' : 'insert')
   }
   return () => {
     if (m.closed) return
     // 原插件什么都没画出来(挂载失败被宿主清空、立刻关掉)不算一次打开
     const countOpen = painted(m.root)
     m.closed = true
-    const moved = [...m.attached.keys()].map((id) => regs.get(id)).filter((r): r is AnchorReg => !!r && r.kind === 'insert')
+    const moved = [...m.attached].filter(([, a]) => a.mode === 'insert').map(([id]) => regs.get(id)).filter((r): r is AnchorReg => !!r)
     m.attached.clear()
     try { m.va?.close({ countOpen }) } catch (e) { console.error('[amadeus] add-on anchors close failed', e) }
     const at = mounts.indexOf(m)
@@ -587,12 +614,16 @@ export function checkViewTarget(hook: AddonHookRecord): AddonPresence {
     if (reg.faulted) return 'unknown'
     const e = engineStatus(reg)
     if (e) return e.info.state === 'attached' ? 'present' : e.info.state === 'unmatched' ? 'absent' : 'not-yet'
-    return statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.id, reg.selector, reg.version) === 'mismatch' ? 'absent' : 'unknown'
+    return statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.engineId, reg.selector, reg.version) === 'mismatch' ? 'absent' : 'unknown'
   }
   if (hook.kind === 'view-text') {
     for (const t of textRegs.values()) {
       if (t.hookId !== hook.id) continue
-      for (const m of liveMounts(t.baseId, t.viewId)) if (m.scopes.get(t.addonId)?.text(t.selector) != null) return 'present'
+      for (const m of liveMounts(t.baseId, t.viewId)) {
+        const sc = m.scopes.get(t.addonId) ?? engineOf(m).scope(t.addonId, { order: addonRanks.get(t.addonId), version: t.version })
+        m.scopes.set(t.addonId, sc)
+        if (sc.text(t.selector) != null) return 'present'
+      }
       return liveMounts(t.baseId, t.viewId).length ? 'not-yet' : 'unknown'
     }
   }
