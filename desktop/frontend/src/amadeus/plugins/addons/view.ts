@@ -572,7 +572,8 @@ export function viewMounted(pluginId: string, viewId: string, root: HTMLElement)
     const moved = [...m.attached.keys()].map((id) => regs.get(id)).filter((r): r is AnchorReg => !!r && r.kind === 'insert')
     m.attached.clear()
     try { m.va?.close({ countOpen }) } catch (e) { console.error('[amadeus] add-on anchors close failed', e) }
-    mounts.splice(mounts.indexOf(m), 1)
+    const at = mounts.indexOf(m)
+    if (at >= 0) mounts.splice(at, 1)
     // 先开的那份关了:它上面的 insert 挪到下一份开着的
     for (const reg of moved) attachEverywhere(reg)
     refreshStatuses(pluginId, viewId)

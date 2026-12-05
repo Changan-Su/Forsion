@@ -54,3 +54,38 @@ re-runs the base's setup and never closes the base's open tabs.
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
   list, its own working folder `Plugins/<add-on id>`. It never inherits the base's capabilities.
+
+## UI: view anchors, styles, menus (step 4; these members work now)
+
+`ctx.base.view`, `ctx.base.style` and `ctx.base.menu` no longer throw `addon-not-implemented`.
+
+```js
+const review = ctx.base.view('review')            // the base's registerView id
+review.insert('.fc-hdr', el, { id: 'speak', position: 'end' })   // start | end | before | after; returns undo
+review.on('.fc-flip .fc-btn', 'click', (e, match) => { /* listen only */ }, { id: 'flip' })
+review.text('.fc-card .fc-face')                  // visible text, add-on nodes excluded; null if closed / absent
+ctx.base.style('.fc-hdr [data-x] { margin-left: 4px }')          // scoped to the base's view root; returns undo
+ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })     // or an array: all must be present
+  .add({ id: 'anki', label: { zh: '导出到 Anki', en: 'Export to Anki' }, run() {} })
+```
+
+How to pick anchors: read the base's source (or, for a bundled `main.js`, the class names and strings in it) and anchor
+on the base's own stable classes (`.fc-hdr`, `.lb-view`), not on positions or generated names. `:scope` is the view root.
+
+Rules the host enforces (don't fight them):
+- Selectors only match inside the base's view root; the host re-attaches after every redraw, so each anchor exists once.
+  First match only (document order). Elements are wrapped in a `display: contents` container with `data-forsion-addon`.
+- `on()` listens in the capture phase on the view root; `stopPropagation` / `preventDefault` are ignored (listen, don't
+  block). Callback errors are charged to the add-on, never thrown into the base.
+- "Not shown yet" is normal (blocks that appear after a click). Mismatch = 3 opens of the view in a row without the
+  block and never seen under the base's current version; an open where the base drew nothing doesn't count.
+- Same view open twice in one window: `insert` goes into the first one only; `on()` works in both.
+- Loop guard: more than 200 re-attachments of one anchor in one task stops that anchor (the base redraws whenever it
+  sees a foreign node). Re-register with a different anchor to retry.
+- Styles: plain rules plus `@media` / `@supports` / `@container` only; `url()` only `data:`; no `image-set()`, `@import`,
+  `@font-face`, `@keyframes`; backslash escapes only inside strings. Violations throw `addon-style-rejected`.
+- Menus: matched by the **whole text** of an existing item or section title (trimmed, case-insensitive, trailing "…"
+  ignored), `{ zh, en }` compared language by language. Added (at the end, after a separator) only when every text in
+  `has` matches exactly one entry and the menu looks like the one first matched; otherwise nothing is added and the
+  hook is marked mismatch. After a UI language switch it is still added to the right menu or skipped, never elsewhere.
+- Views the add-on registers itself are grouped under the base on the New tab page.
