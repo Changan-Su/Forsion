@@ -286,7 +286,7 @@ describe('② 原插件的写入语义不变', () => {
 
   it('同步抛错原样外抛;没有拓展在听:原样调、原样返回同一个值', async () => {
     const p = Promise.resolve()
-    const inner = vi.fn(() => p)
+    const inner = vi.fn((_p: string, _t: string) => p)
     const tapped = tapAppWrite('nobody', inner)
     expect(tapped('a.md', 'x')).toBe(p)
     expect(inner).toHaveBeenCalledWith('a.md', 'x')
