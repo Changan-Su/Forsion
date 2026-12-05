@@ -680,7 +680,7 @@ What an add-on can do comes in three rings:
 
 ### Have Tangu write an add-on
 
-The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.155.0+):
+The quickest way is to say it in a conversation, for example "Add a read-aloud button to Flashcards". Tangu (built-in skill forsion-plugin 1.156.0+):
 
 1. finds the base among your installed plugins (under `~/.forsion/plugins/`; a store install's folder is `market-<UUID>`, matched by the id and name in its manifest), reads its manifest and code, and finds its command ids, view ids, what it reports to the host and the class names it draws. **It only reads; it never edits the base's files**: the next update or reinstall of an installed plugin overwrites them, and a built-in plugin fails its signature check after an edit.
 2. picks hooks as in "Choosing hooks" below and shows you a plan, ending with a "New creation" card. When you click the card, it creates the add-on in Creations (`~/Forsion/Project/<creation name>`) and the conversation's working folder moves there.
