@@ -76,6 +76,41 @@ export async function skipLinks(src: string): Promise<boolean> {
   try { return !(await fs.lstat(src)).isSymbolicLink(); } catch { return false; }
 }
 
+/**
+ * 插件拓展包(manifest 写了 `extends`,2026-12-05+,桌面插件二次拓展):引擎一律不装它的任何东西(引擎插件、技能、agent)。
+ * 拓展第 1 期不带引擎那一半;桌面装载器和商店安装会拒收带了的包,但手放进插件目录的、以及别的途径落盘的照样会被扫到,
+ * 所以引擎这边自己再跳一道。
+ * 返回 true = 是拓展;false = 不是(清单不存在、或写坏了解析不了 —— 写坏的桌面列成 invalid,引擎照旧,不替桌面判清单好坏);
+ * null = 不知道:清单在、却读不出来(权限、I/O 错)。读失败 ≠ 空,不知道的这次不装(12-05 评审)。
+ */
+export function isAddonPackage(dir: string): boolean | null {
+  let raw: string;
+  try {
+    raw = readFileSync(path.join(dir, 'manifest.json'), 'utf8');
+  } catch (e) {
+    return (e as NodeJS.ErrnoException | null)?.code === 'ENOENT' ? false : null;
+  }
+  try {
+    const m = JSON.parse(raw) as { extends?: unknown } | null;
+    return !!m && typeof m === 'object' && m.extends !== undefined && m.extends !== null;
+  } catch {
+    return false;
+  }
+}
+
+const warnedAddon = new Set<string>();
+function notAddon(dir: string): boolean {
+  const addon = isAddonPackage(dir);
+  if (addon === false) return true;
+  if (!warnedAddon.has(dir)) {
+    warnedAddon.add(dir);
+    console.warn(addon
+      ? `[tangu] bundle ${path.basename(dir)} is a plugin add-on (manifest "extends"); the engine does not load its contents`
+      : `[tangu] bundle ${path.basename(dir)}: manifest.json exists but could not be read; skipping its contents this time`);
+  }
+  return false;
+}
+
 export function bundleDirs(opts?: { keepOverlapping?: boolean }): string[] {
   if (process.env.TANGU_PLUGINS === 'off') return [];
   if (isMultiAccount()) {
@@ -89,6 +124,7 @@ export function bundleDirs(opts?: { keepOverlapping?: boolean }): string[] {
     return [...new Set(roots)]
       .filter((root) => isRealDir(root) && existsSync(path.join(root, 'manifest.json')))
       .filter((root) => opts?.keepOverlapping || !bundleOverlapsAccounts(root)) // 运行期也不把重叠的当只读根
+      .filter(notAddon)
       .sort();
   }
   if (process.env.TANGU_PLUGINS_DIR) return []; // 显式覆盖 = 只认那一个目录(云端/docker 形态)
@@ -102,7 +138,7 @@ export function bundleDirs(opts?: { keepOverlapping?: boolean }): string[] {
     if (!Array.isArray(roots) || roots.some((root) => typeof root !== 'string' || !path.isAbsolute(root))) {
       throw new Error('TANGU_BUNDLE_DIRS must be a JSON array of absolute package paths');
     }
-    return [...new Set(roots as string[])].filter((root) => isRealDir(root) && existsSync(path.join(root, 'manifest.json'))).sort();
+    return [...new Set(roots as string[])].filter((root) => isRealDir(root) && existsSync(path.join(root, 'manifest.json'))).filter(notAddon).sort();
   }
   const root = path.join(forsionSharedDir(), 'plugins');
   let names: string[];
@@ -125,7 +161,7 @@ export function bundleDirs(opts?: { keepOverlapping?: boolean }): string[] {
     warnedSuperseded.add(`${plain}>${store}`);
     console.warn(`[tangu] bundle ${plain} 与商店安装的 ${store} 是同一个包,只装载商店那份`);
   }
-  return dirs.filter((dir) => !replaced.has(path.basename(dir))).sort(); // 确定性顺序(与 loader 的排序纪律一致)
+  return dirs.filter((dir) => !replaced.has(path.basename(dir))).filter(notAddon).sort(); // 确定性顺序(与 loader 的排序纪律一致)
 }
 
 const warnedSuperseded = new Set<string>();

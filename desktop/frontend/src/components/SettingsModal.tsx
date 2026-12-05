@@ -133,6 +133,7 @@ import './settingsModal.css'
 import { LocalProviderImport } from './LocalProviderImport'
 import { connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
 import { countTelemetry } from '../telemetrySend'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
 // 本文件自带的文案片段(命名空间 `settingsmodal.*`,不与 i18n.generated.ts 的 `settings.*` 相交)。
 registerMessages({
@@ -277,6 +278,13 @@ registerMessages({
     zh: '这些功能仍在测试中，可能随版本调整或移除；所有选项默认关闭。',
     en: 'These features are still being tested and may change or be removed. All options are off by default.',
   },
+  'settingsmodal.advanced.pluginAddons': { zh: '插件拓展', en: 'Plugin add-ons' },
+  'settingsmodal.advanced.pluginAddonsHint': {
+    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：目前拓展能装上、跟着原插件启停，但还做不了任何事。',
+    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can be installed and starts and stops with its plugin, but cannot do anything yet.',
+  },
+  'settingsmodal.advanced.pluginAddonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
+  'settingsmodal.advanced.pluginAddonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
   'settingsmodal.advanced.waitDetails': { zh: 'Agent 响应等待详情', en: 'Agent response wait details' },
   'settingsmodal.advanced.waitDetailsHint': {
     zh: '在 Agent 消息末尾显示发送上下文、等待模型首帧和已等待时间，用于诊断模型响应延迟。',
@@ -3139,6 +3147,26 @@ export const SettingsModal: React.FC<{
                         />
                       )}
                     />
+                    {/* 插件拓展(2026-12-05+):真源在主进程配置,主进程启动时读一次 —— 门禁和每个窗口的命令登记处要看同一个值,
+                        所以拨了重启才生效;和本次启动的值不一样时就地写一句。只在桌面壳(有那座同步桥)上露出。 */}
+                    {window.tangu?.pluginAddonsEnabled && (
+                      <SettingsRow
+                        fit="inline"
+                        anchor="plugin-addons"
+                        label={t('settingsmodal.advanced.pluginAddons')}
+                        description={`${t('settingsmodal.advanced.pluginAddonsHint')}${locale === 'zh' ? '' : ' '}${savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
+                          ? t('settingsmodal.advanced.pluginAddonsRestart')
+                          : t('settingsmodal.advanced.pluginAddonsRestartNote')}`}
+                        control={(
+                          <SettingsSwitch
+                            checked={stored?.pluginAddonsEnabled === true}
+                            onChange={(on) => void window.tangu!.setConfig({ pluginAddonsEnabled: on }).then(setStored)}
+                            label={t('settingsmodal.advanced.pluginAddons')}
+                            data-plugin-addons-switch=""
+                          />
+                        )}
+                      />
+                    )}
                     {/* 客户端能力面自带的设置行(手机操控等,见 services/clientSurfaces.ts):数据驱动,
                         desktop/web 没注册就什么都不出,这里不写任何平台判断。 */}
                     {listClientSurfaces().map(({ ns, surface: { SettingsRow: Row } }) => Row && <Row key={ns} />)}

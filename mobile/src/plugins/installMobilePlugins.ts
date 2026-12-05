@@ -32,6 +32,10 @@ registerMessages({
     zh: '这个插件声明了「仅支持桌面端」，无法安装到手机上',
     en: 'This plugin is marked "Desktop only" and can’t be installed on a phone',
   },
+  'mobilemarket.addonUnsupported': {
+    zh: '这是一个插件拓展，手机上暂不支持，无法安装',
+    en: 'This is a plugin add-on. Add-ons aren’t supported on phones yet, so it can’t be installed',
+  },
   'mobilemarket.unsupportedPlatform': {
     zh: '这个插件不支持安卓手机，无法安装到手机上',
     en: 'This plugin doesn’t support Android and can’t be installed on a phone',
