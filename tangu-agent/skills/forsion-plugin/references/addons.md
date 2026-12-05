@@ -86,7 +86,8 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
   `{ agent: true }` also runs it on Agent calls. `{ optional: true }` = if a later base version drops this command,
   skip just this hook instead of pausing the add-on.
 - `overlay(id, { title?, hotkey?, hidden? })`: `title` = string, `{ zh, en }` or `() => string`; `hotkey` = new default
-  key in `registerCommand`'s spelling (`Mod+Shift+E`), `null` removes the base's default, and a key the user bound
+  key in `registerCommand`'s spelling and must include `Mod` (`Mod+Shift+E`; a bad key throws `TypeError` in code, is
+  dropped with a console warning in the manifest), `null` removes the base's default, and a key the user bound
   always wins; `hidden: true` keeps the command out of the palette, shortcuts, Ribbon, phone "⋯" and the Agent's
   command list (the base's own buttons still call it). Same field twice → the later overlay wins. Undo restores the
   original exactly.

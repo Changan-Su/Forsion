@@ -151,14 +151,15 @@ export function registerManifestOverlay(addonId: string, baseId: string, overlay
   for (const [commandId, raw] of Object.entries(overlay?.commands ?? {})) {
     const spec: Record<string, unknown> = { ...raw }
     if (typeof spec.hotkey === 'string' && !pluginDefaultHotkey(spec.hotkey)) {
-      // 主进程只核了形状;按不出来的键只丢这一项(原插件的默认键照旧),标题 / 隐藏照登,记一笔给作者看
-      recordAddonFault({ addonId }, new TypeError(`manifest overlay: "${commandId}" hotkey ${JSON.stringify(spec.hotkey)} needs Mod (e.g. "Mod+Shift+E"); ignored`))
+      // 主进程只核了形状;按不出来的键只丢这一项(原插件的默认键照旧),标题 / 隐藏照登。只警告、不记错:
+      // 清单写错不是运行时出错,记进错账会让熔断(60 秒 3 次)在每次启动时把拓展停掉(原插件写错默认键也只是警告)
+      console.warn(`[amadeus] add-on "${addonId}": manifest overlay "${commandId}" hotkey ${JSON.stringify(spec.hotkey)} needs Mod (e.g. "Mod+Shift+E"); ignored`)
       delete spec.hotkey
     }
     try {
       register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(spec) })
     } catch (e) {
-      recordAddonFault({ addonId }, e)
+      console.warn(`[amadeus] add-on "${addonId}": manifest overlay "${commandId}" ignored`, e)
     }
   }
 }

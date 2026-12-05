@@ -616,11 +616,12 @@ describe('H 评审后补的边界', () => {
     expect(addonFaults(ADDON).map((f) => f.message)).toEqual(['(an error that cannot be shown as text)'])
   })
 
-  it('按不出来的默认键不收:代码那扇门报 TypeError;manifest 里的只丢这一项、原插件的键照旧、记一笔', async () => {
+  it('按不出来的默认键不收:代码那扇门报 TypeError;manifest 里的只丢这一项、原插件的键照旧、只警告不记错(不进熔断)', async () => {
     const base = (await load({ overlay: { commands: { [CMD]: { title: 'Renamed', hotkey: 'Shift+E' } } } }))!
     expect(title(row()!.title)).toBe('Renamed')
     expect(row()!.hotkey).toBe('mod+shift+y')
-    expect(addonFaults(ADDON).map((f) => f.message)).toEqual([expect.stringContaining('needs Mod')])
+    expect(addonFaults(ADDON)).toEqual([])
+    expect(vi.mocked(console.warn).mock.calls.some((c) => String(c[0]).includes('needs Mod'))).toBe(true)
     expect(() => base.commands.overlay(CMD, { hotkey: 'Shift+E' })).toThrow(TypeError)
   })
 
