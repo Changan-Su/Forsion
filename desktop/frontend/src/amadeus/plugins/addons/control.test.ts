@@ -17,7 +17,8 @@
  *     而且在发信前复原、这一次的事件送到;记录没有 / 读不出来 = 不知道;只在变了才写,别的窗口写了 → 重新体检但不再写;200 个封顶。
  *     ⑧ 的负对照(12-05 实跑):checkSignalTarget 不查「以前声明过」→ ⑧ 五条 + addons.test 判法那条红;「没声明」直接当 'absent'
  *     → ⑤ 护栏那条、⑧「记录没有」「读不出来」两条 + addons.test / signals.test 各一条红;signals.ts listening 不算 'mismatch'
- *     → ⑧「真记过」那条 + signals.test 对应那条红;updateJson 不认「没改」→ ⑧「只在变了才写」那条红。
+ *     → ⑧「真记过」那条 + signals.test 对应那条红;updateJson 不认「没改」→ ⑧「只在变了才写」那条红;updateJson 先另存再判改没改
+ *     → ⑧「没什么可并的」那条红;体检不认内存里的「这一版记过」→ ⑧「写不进本机记录」那条红。
  * 负对照(12-05 在最终代码上实跑过,见 PR):addonHold 不判 `p.dev` → ⑦ 开发副本两条红;checkup 不认 'not-yet' 为「不知道」→ ⑤ 第一条红;
  *  desiredIds 那行去掉 addonHeld → 11 条红(②③④⑥⑦ 和 ⑤ 换版那条:控制是从 addonHeld 懒启动的,去掉就起不来);
  *  错账不分开发副本 / 停住存不下不记内存 / 开发副本打开照解 / 坏的停住记录不另存 → 各自只红 ⑦ 对应那条。
@@ -582,7 +583,7 @@ describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律
     const aside = Object.keys(localStorage).filter((k) => k.startsWith(`${control.ADDON_EVENTS_KEY}.unreadable.`))
     expect(aside.map((k) => localStorage.getItem(k))).toEqual([broken])
     expect(seenRecord()).toEqual({ flashcards: { declared: ['other'], logged: {} } })
-    // 另存不成:原文原样留着,体检和记活动都不写;这个窗口照样认「这一版记过」
+    // 另存不成:原文原样留着,体检和记活动都不写;照常送达
     localStorage.setItem(control.ADDON_EVENTS_KEY, '{broken')
     const setItem = localStorage.setItem.bind(localStorage)
     const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
@@ -599,6 +600,37 @@ describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律
     expect(localStorage.getItem(control.ADDON_EVENTS_KEY)).toBe('{broken')
     expect(statuses('anki')).toEqual(OK)
     expect(g.__heard).toEqual(['review'])
+  })
+
+  it('记录读不出来、原插件又没什么可并的:多次体检一份都不另存、原文不动(没改就不写,不在两个窗口间来回另存)', async () => {
+    localStorage.setItem(control.ADDON_EVENTS_KEY, '{broken')
+    await load(FC('1.1.0'))
+    control.runAddonCheckup(); control.runAddonCheckup(); control.runAddonCheckup()
+    expect(statuses('anki')).toEqual(OK)
+    expect(Object.keys(localStorage).filter((k) => k.includes('.unreadable.'))).toEqual([])
+    expect(localStorage.getItem(control.ADDON_EVENTS_KEY)).toBe('{broken')
+  })
+
+  it('「这一版记过」写不进本机记录(存储满)时,这个窗口照样认:没对上的挂接复原、事件送到', async () => {
+    await load(FC('1.0.0', ['review']))
+    await swapBase(FC('1.1.0'))
+    expect(statuses('anki')).toEqual(BROKEN)
+    const raw = localStorage.getItem(control.ADDON_EVENTS_KEY)
+    const setItem = localStorage.setItem.bind(localStorage)
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k.startsWith(control.ADDON_EVENTS_KEY)) throw new Error('quota')
+      return setItem(k, v)
+    })
+    try {
+      g.__fc.activity.log('review')
+      await tick()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(statuses('anki')).toEqual(OK)
+    expect(g.__heard).toEqual(['review'])
+    expect(localStorage.getItem(control.ADDON_EVENTS_KEY)).toBe(raw)
+    expect(seenRecord().flashcards.logged).toEqual({})
   })
 
   it('只在内容变了才写;别的窗口写了这把 key → 重新体检一次,这次体检不再写', async () => {
