@@ -486,6 +486,81 @@ describe('样式:圈在原插件的视图里、不许引外部资源、停用时
   })
 })
 
+describe('别处标「停住」(paused,第 5 步的体检 / 熔断):这一条不生效、状态不顶掉;标回来重新挂上', () => {
+  it('insert / on / style / text 停住:摘掉、不听、样式撤下、读不到;重画、重开视图都不回来,状态仍是 paused;标回来恰好一个', async () => {
+    const a = facade('speak')
+    const other = facade('other') // 同一视图里另一个拓展照常:它的每一轮处理都会重算这个视图上的状态
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'speak' })
+    const heard: string[] = []
+    a.view('review').on('[data-refresh]', 'click', () => { heard.push('refresh') }, { id: 'listen' })
+    a.style('.fc-btn { scroll-margin-top: 7px }')
+    const ob = button('Other'); ob.className = 'other'
+    other.view('review').insert('.fc-body', ob, { id: 'other' })
+    let o = open()
+    await micro()
+    expect(a.view('review').text('.fc-face')).toBe('Question 1')
+    const mine = addonHooks.byAddon('speak')
+    expect(mine.map((h) => h.kind).sort()).toEqual(['style', 'view-insert', 'view-on', 'view-text'])
+    const tags = () => document.head.querySelectorAll('style[data-forsion-addon-style]').length
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(1)
+    expect(tags()).toBe(1)
+
+    for (const h of mine) addonHooks.setStatus(h.id, 'paused')
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
+    expect(tags()).toBe(0)
+    ;(o.el.querySelector('[data-refresh]') as HTMLElement).click()
+    await micro()
+    expect(heard).toEqual([])
+    expect(a.view('review').text('.fc-face')).toBeNull()
+    for (let i = 0; i < 5; i++) { o.fc.render(); await micro() }
+    o.close()
+    o = open()
+    await micro()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
+    expect(o.el.querySelectorAll('.other')).toHaveLength(1) // 别的拓展照常
+    expect(addonHooks.byAddon('speak').map((h) => h.status)).toEqual(['paused', 'paused', 'paused', 'paused'])
+
+    // 标回来(标它的那一步复原成别的状态):重新挂上、重算状态
+    for (const h of mine) addonHooks.setStatus(h.id, 'unchecked')
+    await micro()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(1)
+    expect(tags()).toBe(1)
+    expect(addonHooks.get(mine.find((h) => h.kind === 'view-insert')!.id)!.status).toBe('ok')
+    ;(o.el.querySelector('[data-refresh]') as HTMLElement).click()
+    await micro()
+    expect(heard).toEqual(['refresh'])
+    expect(a.view('review').text('.fc-face')).toMatch(/^Question /)
+    for (let i = 0; i < 5; i++) { o.fc.render(); await micro(); expect(o.el.querySelectorAll('.speak')).toHaveLength(1) }
+    o.close()
+  })
+
+  it('登记时就已停住(拓展整个被停着):不挂、样式不进文档;\'mismatch\' 不摘(没对上的还得接着找)', async () => {
+    const a = facade('speak')
+    // 模仿第 5 步在登记那一刻(表的 add 通知里)就标停住
+    const off = addonHooks.subscribe((c) => { if (c.type === 'add' && c.hook.addonId === 'speak') addonHooks.setStatus(c.hook.id, 'paused') })
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'speak' })
+    a.style('.fc-btn { scroll-margin-top: 7px }')
+    off()
+    const o = open()
+    await micro()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
+    expect(document.head.querySelectorAll('style[data-forsion-addon-style]')).toHaveLength(0)
+    expect(addonHooks.byAddon('speak').map((h) => h.status)).toEqual(['paused', 'paused'])
+    // 'mismatch' 只是状态:节点照样挂着、照样找
+    const b = facade('tail')
+    const tb = button('Tail'); tb.className = 'tail'
+    b.view('review').insert('.fc-body', tb, { id: 'tail' })
+    await micro()
+    const tail = hookOf('tail', 'tail')
+    addonHooks.setStatus(tail.id, 'mismatch')
+    o.fc.render(); await micro()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
+    expect(o.el.querySelectorAll('.fc-body > [data-forsion-addon] > .tail')).toHaveLength(1)
+    expect(addonHooks.get(tail.id)!.status).toBe('ok') // 见到了:这里照常重算(不是停住)
+    o.close()
+  })
+})
+
 describe('拓展自己加的视图归到原插件名下(新建标签页);开关关着原样', () => {
   const plugins = [
     { id: 'flashcards', name: 'Flashcards', version: '1.3.0', setup() {} },

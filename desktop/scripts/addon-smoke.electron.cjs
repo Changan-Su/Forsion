@@ -589,7 +589,10 @@ async function uiHalf(root, addonsOn, label) {
         if (await tab.count()) await tab.click().catch(() => {})
         if (!(await win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false))) await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
         await win.waitForTimeout(600)
-        return win.evaluate((sel) => ({ n: document.querySelector(sel)?.querySelectorAll('.fc-hdr > [data-forsion-addon] > [data-addon-speak]').length ?? -1,
+        // 闪卡重载后弹的「今天有 N 张卡到期」通知会盖住头部右侧(朗读按钮所在),截图前关掉
+        for (const b of await win.locator('.ntf-close').all()) await b.click().catch(() => {})
+        await win.waitForTimeout(400)
+        return win.evaluate((sel) => ({ toasts: document.querySelectorAll('.ntf-close').length, n: document.querySelector(sel)?.querySelectorAll('.fc-hdr > [data-forsion-addon] > [data-addon-speak]').length ?? -1,
           visible: !!document.querySelector(sel)?.offsetParent, bg: getComputedStyle(document.body).backgroundColor }), FC_HOST)
       }
       snap.dark = await reloadAs('dark')

@@ -20,6 +20,8 @@
  *  - 加在菜单最后,前面补一条分隔线;原插件那几条的位置和顺序不动。菜单 `update(items)` 换行时再加一遍。
  *  - 点了拓展那一项经 `callAddonStep` 调(出错记到拓展与那一条头上,拓展已停用的作废)。拓展停用时,
  *    开着的那份菜单当场重画、去掉它那一项。
+ *  - 别处(第 5 步的体检 / 熔断)标成 'paused' 的 = 不生效:不加、不认菜单、状态不由这里改;开着的菜单跟着重画。
+ *    换了语言没对上(other-locale)体检判不了(`unknown`),不拿它停掉拓展的其余挂接。几个拓展的项按挂接表 byBase 的先后。
  *
  * 调用点(host.ts 经开关转到这里):`contextMenuSurface.tsx` 打开菜单那一刻(`menuOpen`);只管插件开的菜单(`owner` 有值)。
  */
@@ -28,7 +30,7 @@ import type { PluginText } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { addonHooks } from './hookTable'
 import { callAddonStep } from './attribution'
-import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
+import type { AddonFacadeEnv, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 
 /** 认菜单用的一段文字:纯文字(各种语言都比),或 `{ zh, en }`(中文比中文、英文比英文)。 */
 export type AddonMenuText = string | { zh: string; en: string }
@@ -78,6 +80,12 @@ const NOOP = (): void => {}
 const regs = new Map<string, MenuReg>()
 const revokers = new Map<string, () => void>()
 let subscribed = false
+/** 被别处(第 5 步的体检 / 熔断)标成 'paused' 的:这一条不生效 —— 不加、不认菜单、不改它的状态,标回别的状态时开着的菜单重画。 */
+const pausedIds = new Set<string>()
+const isPaused = (hookId: string): boolean => addonHooks.get(hookId)?.status === 'paused'
+const writeStatus = (hookId: string, status: AddonHookStatus): void => {
+  if (!isPaused(hookId)) addonHooks.setStatus(hookId, status)
+}
 /** 同一时刻只开一份宿主菜单(contextMenuSurface 的 current):记下最后打开的那份,拓展停用时让它重画。 */
 let lastOpen: { owner: string; items: readonly PluginMenuEntry[]; repaint(items: readonly PluginMenuEntry[]): void } | null = null
 
@@ -138,7 +146,7 @@ function decide(reg: MenuReg, list: readonly PluginMenuEntry[], learn: boolean):
   if (worst > 1) {
     if (!learn) return false
     reg.info = { ...reg.info, outcome: 'ambiguous-in-menu', matches: worst }
-    addonHooks.setStatus(reg.hookId, 'mismatch')
+    writeStatus(reg.hookId, 'mismatch')
     return false
   }
   const fp = fingerprint(list)
@@ -155,16 +163,20 @@ function decide(reg: MenuReg, list: readonly PluginMenuEntry[], learn: boolean):
     return false
   } else {
     reg.info = { outcome: 'ambiguous-menus', menus: reg.info.menus + 1 }
-    addonHooks.setStatus(reg.hookId, 'mismatch')
+    writeStatus(reg.hookId, 'mismatch')
     return false
   }
-  addonHooks.setStatus(reg.hookId, 'ok')
+  writeStatus(reg.hookId, 'ok')
   return true
 }
 
 function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean): readonly PluginMenuEntry[] {
   const adds: MenuReg[] = []
-  for (const reg of regs.values()) if (reg.baseId === owner && addonHooks.get(reg.hookId) && decide(reg, list, learn)) adds.push(reg)
+  // 按挂接表 byBase 的先后(第 5 步设了用户排序后跟着它)
+  for (const hook of addonHooks.byBase(owner, 'menu-add')) {
+    const reg = regs.get(hook.id)
+    if (reg && hook.status !== 'paused' && decide(reg, list, learn)) adds.push(reg)
+  }
   if (!adds.length) return list
   const out: PluginMenuEntry[] = [...list]
   if (out.length && out[out.length - 1].kind !== 'sep') out.push({ kind: 'sep' })
@@ -188,11 +200,20 @@ function ensureSubscribed(): void {
   if (subscribed) return
   subscribed = true
   addonHooks.subscribe((change) => {
-    if (change.type !== 'remove' || !regs.has(change.hook.id)) return
-    const reg = regs.get(change.hook.id)!
-    regs.delete(change.hook.id)
-    revokers.delete(change.hook.id)
-    // 开着的那份菜单当场去掉它那一项(关了的 update 是空操作)
+    const reg = regs.get(change.hook.id)
+    if (!reg) return
+    if (change.type === 'status') {
+      // 只在跨过 'paused' 那道线时重画(自己改状态也经这里回来)
+      const paused = change.hook.status === 'paused'
+      if (paused === pausedIds.has(reg.hookId)) return
+      if (paused) pausedIds.add(reg.hookId)
+      else pausedIds.delete(reg.hookId)
+    } else if (change.type === 'remove') {
+      regs.delete(reg.hookId)
+      revokers.delete(reg.hookId)
+      pausedIds.delete(reg.hookId)
+    } else return
+    // 开着的那份菜单当场去掉 / 放回它那一项(关了的 update 是空操作)
     if (lastOpen && lastOpen.owner === reg.baseId) {
       try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
     }
@@ -254,10 +275,11 @@ export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], op
   return handle
 }
 
-/** 「菜单还在不在」:菜单要原插件弹出来才看得见。上次对上了 = present;认不准 = absent;还没见过 = 判不了。 */
+/** 「菜单还在不在」:菜单要原插件弹出来才看得见。上次对上了 = present;认不准 = absent;还没见过 = 判不了。
+ *  换了界面语言后原插件的条目没跟着换(other-locale)也判不了:切回去就又对得上,不能拿它停掉拓展的其余挂接。 */
 export function checkMenuTarget(hook: AddonHookRecord): AddonPresence {
   const reg = regs.get(hook.id)
-  if (!reg || reg.info.outcome === 'never') return 'unknown'
+  if (!reg || reg.info.outcome === 'never' || reg.info.outcome === 'other-locale') return 'unknown'
   return reg.info.outcome === 'added' ? 'present' : 'absent'
 }
 
@@ -271,5 +293,6 @@ export function menuHookInfo(hookId: string): AddonMenuHookInfo | undefined {
 export function resetMenuAddonsForTest(): void {
   regs.clear()
   revokers.clear()
+  pausedIds.clear()
   lastOpen = null
 }

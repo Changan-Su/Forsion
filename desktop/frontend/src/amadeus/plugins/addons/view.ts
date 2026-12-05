@@ -19,6 +19,8 @@
  *  - 回调都经 attribution.ts 的 `callAddonStep`(出错记到拓展与那一条头上,迟到的作废);选择器写错、跟原插件打起来
  *    (硬闸)记一次错并把那一条标 'faulted',这次装载里不再挂(拓展重新登记一条才再试)。
  *  - 挂接表是唯一的账:撤销 = 表里那条被删(拓展停用时宿主关账也走这里),DOM 和样式跟着表的 'remove' 摘,两边不会对不上。
+ *  - 别处(第 5 步的体检 / 熔断)把一条标成 'paused' = 这一条不生效:摘掉节点、不听、样式撤下、text() 读不到;
+ *    这里不改它的状态(不拿自己算的 ok 顶掉),标回别的状态时重新挂上并重算。'mismatch' 不摘:没对上的锚点还得接着找。
  *  - 样式只认 `@media` / `@supports` / `@container` 和普通规则,不许反斜杠转义(字符串里可以)、不许引外部资源
  *    (只有 `url(data:…)`);交给浏览器解析后用它序列化出来的规则包进 `@scope (原插件的视图根)`,不用拓展原样的那段字。
  *
@@ -165,6 +167,14 @@ const mounts: Mount[] = []
 const addonRanks = new Map<string, number>()
 let mountSeq = 0
 let subscribed = false
+/** 被别处标成 'paused' 的挂接(只在跨过这道线时动 DOM:自己改状态也会经同一个订阅回来)。 */
+const pausedIds = new Set<string>()
+
+const isPaused = (hookId: string): boolean => addonHooks.get(hookId)?.status === 'paused'
+/** 这里改状态都走它:停着的那条不动(停 / 复原归标它的那一步)。 */
+const writeStatus = (hookId: string, status: AddonHookStatus): void => {
+  if (!isPaused(hookId)) addonHooks.setStatus(hookId, status)
+}
 
 const regKey = (addonId: string, viewId: string, kind: string, id: string): string => `${addonId}\u0000${viewId}\u0000${kind}\u0000${id}`
 const engineIdOf = (kind: 'insert' | 'on', id: string): string => (kind === 'on' ? `\u0000on\u0000${id}` : id)
@@ -183,8 +193,10 @@ function ensureSubscribed(): void {
   if (subscribed) return
   subscribed = true
   addonHooks.subscribe((change) => {
+    if (change.type === 'status') { onStatusChange(change.hook); return }
     if (change.type !== 'remove') return
     const id = change.hook.id
+    pausedIds.delete(id)
     revokers.delete(id)
     const reg = regs.get(id)
     if (reg) { regs.delete(id); detachEverywhere(reg); return }
@@ -192,6 +204,25 @@ function ensureSubscribed(): void {
     if (st) { styles.delete(id); st.remove(); return }
     for (const [k, t] of textRegs) if (t.hookId === id) textRegs.delete(k)
   })
+}
+
+/** 跨进 / 跨出 'paused':进 = 摘掉(节点、监听、样式);出 = 重新挂上、重算状态。 */
+function onStatusChange(hook: AddonHookRecord): void {
+  const paused = hook.status === 'paused'
+  if (paused === pausedIds.has(hook.id)) return
+  if (paused) pausedIds.add(hook.id)
+  else pausedIds.delete(hook.id)
+  const reg = regs.get(hook.id)
+  if (reg) {
+    if (paused) detachEverywhere(reg)
+    else { attachEverywhere(reg); refreshStatuses(reg.baseId, reg.viewId) }
+    return
+  }
+  const st = styles.get(hook.id)
+  if (st) {
+    if (paused) st.remove()
+    else if (!st.isConnected && typeof document !== 'undefined') document.head.append(st)
+  }
 }
 
 const stepRef = (reg: { addonId: string; hookId: string }): AddonStepRef => ({
@@ -238,7 +269,7 @@ function onEngineError(m: Mount, e: AnchorError): void {
   if (e.kind === 'selector' || e.kind === 'loop') {
     reg.faulted = true
     detachEverywhere(reg)
-    addonHooks.setStatus(reg.hookId, 'faulted')
+    writeStatus(reg.hookId, 'faulted')
   }
 }
 
@@ -252,7 +283,7 @@ function attachEverywhere(reg: AnchorReg): void {
 }
 
 function attach(m: Mount, reg: AnchorReg, mode: Attachment['mode']): void {
-  if (m.closed || reg.faulted) return
+  if (m.closed || reg.faulted || isPaused(reg.hookId)) return
   const cur = m.attached.get(reg.hookId)
   if (cur?.mode === mode) return
   if (cur) { m.attached.delete(reg.hookId); cur.undo() }
@@ -265,12 +296,12 @@ function attach(m: Mount, reg: AnchorReg, mode: Attachment['mode']): void {
   } catch (e) {
     recordAddonFault({ addonId: reg.addonId, hookId: reg.hookId }, e)
     reg.faulted = true
-    addonHooks.setStatus(reg.hookId, 'faulted')
+    writeStatus(reg.hookId, 'faulted')
     return
   }
   // 引擎当场处理了一轮:可能因选择器错把它停了;也可能放进去那一刻(自定义元素的 connectedCallback)拓展就撤了这一条 ——
   // 表里已经没有它了,当场撤掉,别留下没人管的节点
-  if (reg.faulted || regs.get(reg.hookId) !== reg || m.closed) { undo(); return }
+  if (reg.faulted || regs.get(reg.hookId) !== reg || m.closed || isPaused(reg.hookId)) { undo(); return }
   m.attached.set(reg.hookId, { undo, mode })
   refreshStatuses(reg.baseId, reg.viewId)
 }
@@ -323,7 +354,7 @@ function refreshStatuses(baseId: string, viewId: string): void {
   const cache = new Map<Mount, AnchorHookStatus[]>()
   for (const reg of [...regs.values()]) {
     if (reg.baseId !== baseId || reg.viewId !== viewId || !addonHooks.get(reg.hookId)) continue
-    addonHooks.setStatus(reg.hookId, statusOf(reg, cache))
+    writeStatus(reg.hookId, statusOf(reg, cache))
   }
 }
 
@@ -390,7 +421,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
 
   const add = (reg: AnchorReg): () => void => {
     regs.set(reg.hookId, reg)
-    addonHooks.setStatus(reg.hookId, statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.engineId, reg.selector, reg.version))
+    writeStatus(reg.hookId, statusFromHistory(reg.baseId, reg.viewId, reg.addonId, reg.engineId, reg.selector, reg.version))
     attachEverywhere(reg)
     return () => revokeHook(reg.hookId)
   }
@@ -442,14 +473,15 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
             t = { hookId: hook.id, addonId, baseId: base.id, viewId, selector, version: base.version }
             textRegs.set(key, t)
           }
+          if (isPaused(t.hookId)) return null
           const live = liveMounts(base.id, viewId)
           for (const m of live) {
             const s = m.scopes.get(addonId) ?? engineOf(m).scope(addonId, { order: addonRanks.get(addonId), version: base.version })
             m.scopes.set(addonId, s)
             const v = s.text(selector)
-            if (v !== null) { addonHooks.setStatus(t.hookId, 'ok'); return v }
+            if (v !== null) { writeStatus(t.hookId, 'ok'); return v }
           }
-          if (live.length) addonHooks.setStatus(t.hookId, 'not-shown')
+          if (live.length) writeStatus(t.hookId, 'not-shown')
           return null
         },
       }
@@ -463,7 +495,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
         const el = document.createElement('style')
         el.setAttribute('data-forsion-addon-style', addonId)
         el.textContent = `@scope (${baseRootSelector(base.id)}) {\n${rules}\n}`
-        document.head.append(el)
+        if (!isPaused(hook.id)) document.head.append(el)
         styles.set(hook.id, el)
       }
       return () => revokeHook(hook.id)
@@ -649,6 +681,7 @@ export function resetViewAddonsForTest(): void {
   mounts.length = 0
   regs.clear()
   textRegs.clear()
+  pausedIds.clear()
   for (const el of styles.values()) el.remove()
   styles.clear()
   revokers.clear()

@@ -191,6 +191,62 @@ describe('update / 回调 / 停用', () => {
     expect(labels(f.last())).toEqual(['Export deck', 'Rename'])
   })
 
+  it('别处标「停住」(paused,第 5 步):开着的菜单当场去掉那一项、新开的不加、不认菜单、状态不顶掉;标回来开着的那份放回', () => {
+    const a = facade('anki')
+    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const b = facade('other')
+    b.menu({ has: 'Export deck' }).add({ id: 'y', label: 'Y', run() {} })
+    const f = fakeOpen()
+    menuOpen('flashcards', [item('Export deck'), item('Rename')], f.open)
+    expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'X', 'Y'])
+    const x = addonHooks.byAddon('anki')[0]
+    addonHooks.setStatus(x.id, 'paused')
+    expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'Y'])
+    // 停着时:新开的菜单不加它;连两个不一样的菜单都对上也不记成认不准(停着的不认菜单),状态仍 paused
+    const g = fakeOpen()
+    menuOpen('flashcards', [item('Export deck'), item('Rename')], g.open)
+    menuOpen('flashcards', [item('Export deck'), item('Delete')], g.open)
+    expect(labels(g.painted[0])).toEqual(['Export deck', 'Rename', '—', 'Y'])
+    expect(labels(g.painted[1])).toEqual(['Export deck', 'Delete'])
+    expect(addonHooks.get(x.id)!.status).toBe('paused')
+    expect(menuHookInfo(x.id)).toMatchObject({ outcome: 'added', menus: 1 }) // 停着的没学
+    const y = addonHooks.byAddon('other')[0]
+    expect(menuHookInfo(y.id)?.outcome).toBe('ambiguous-menus') // 没停的照常判成认不准
+    expect(addonHooks.get(y.id)!.status).toBe('mismatch')
+    // 标回来:最后开着的那份放回(update 只按认定的菜单判断)
+    menuOpen('flashcards', [item('Export deck'), item('Rename')], g.open)
+    expect(labels(g.last())).toEqual(['Export deck', 'Rename'])
+    addonHooks.setStatus(x.id, 'unchecked')
+    expect(labels(g.last())).toEqual(['Export deck', 'Rename', '—', 'X'])
+    expect(addonHooks.get(x.id)!.status).toBe('unchecked') // 放回不改状态(下一次打开才重新判)
+  })
+
+  it('换了语言对不上(other-locale)体检判不了;几个拓展的项按挂接表 byBase 的先后', () => {
+    const a = facade('anki')
+    a.menu({ has: '暂停' }).add({ id: 'x', label: 'X', run() {} })
+    const f = fakeOpen()
+    menuOpen('flashcards', cardMenu('zh'), f.open)
+    const x = addonHooks.byAddon('anki')[0]
+    expect(checkMenuTarget(x)).toBe('present')
+    i18n.locale = 'en'
+    menuOpen('flashcards', cardMenu('en'), f.open)
+    menuOpen('flashcards', [item('暂停'), item('Other')], f.open) // 英文界面里一个带「暂停」的别的菜单
+    expect(menuHookInfo(x.id)?.outcome).toBe('other-locale')
+    expect(checkMenuTarget(x)).toBe('unknown')
+    expect(addonHooks.get(x.id)!.status).toBe('ok')
+    // 先后:byBase 给什么顺序就按什么顺序(这里换掉 byBase 模仿第 5 步的用户排序)
+    const b = facade('first')
+    b.menu({ has: 'Export deck' }).add({ id: 'f', label: 'F', run() {} })
+    const c = facade('second')
+    c.menu({ has: 'Export deck' }).add({ id: 's', label: 'S', run() {} })
+    const real = addonHooks.byBase
+    const spy = vi.spyOn(addonHooks, 'byBase').mockImplementation((base, kind) => real(base, kind).slice().reverse())
+    const g = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], g.open)
+    expect(labels(g.last())).toEqual(['Export deck', '—', 'S', 'F'])
+    spy.mockRestore()
+  })
+
   it('label 是函数:画的那一刻经 callAddonStep 求值,抛错记到拓展头上、那一行是空字,不外抛', () => {
     const a = facade('anki')
     let n = 0
