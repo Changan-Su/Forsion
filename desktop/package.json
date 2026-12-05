@@ -302,6 +302,7 @@
     "check:settings-lint": "vitest run frontend/src/components/settingsLint.test.ts",
     "check:agentmemory": "node scripts/agent-memory.check.cjs",
     "check:settingsmode": "node scripts/settings-mode.check.cjs",
+    "check:memorysettings": "node scripts/memory-settings.check.cjs",
     "check:settingspolish": "node scripts/settings-polish.check.cjs",
     "check:modelservices": "node scripts/model-services.check.cjs",
     "check:providerpresets": "node scripts/model-services.check.cjs",
