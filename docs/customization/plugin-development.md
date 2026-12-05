@@ -657,7 +657,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 ## 插件拓展 `extends` 与 `ctx.base`（2026-12-05 起，测试性）
 
-拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在只做到第一步**：拓展能装上、跟着原插件起停，但还做不了任何事，`ctx.base` 的成员一调就报 `addon-not-implemented`。完整的写法（接在命令前后、听原插件的事、读它的数据、在它的界面上加东西、往它的菜单里加项、样式）后面几步一起补上，现在别拿它做给用户用的功能。
+拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在还没做完**：拓展能装上、跟着原插件起停、能接在原插件的命令前后（见下面「接在命令上」）、能在它的界面上加东西、往它的菜单里加项、加圈在它视图里的样式（见下面「在原插件的界面上加东西」）、能听原插件告诉宿主的事、只读它的数据（见下面「听原插件告诉宿主的事」「只读原插件的数据」）。用户在设置里看得到、能开关、排序和暂停拓展（见下面「用户在哪看到、怎么停」）。现在别拿它做给用户用的功能。
 
 **在哪能跑**：只在桌面版，而且要在 设置 › 高级 › 测试性功能 里打开「插件拓展」（缺省关，重启 Forsion 后生效）。开关关着、手机、设备页、网页版、旧版 Forsion、商店更新，都把拓展包列成「接口版本不兼容」，代码一行不读。
 
@@ -683,7 +683,116 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 **起停**：`extends` 算一条前置（同 `requiresPlugins`）。原插件先起；原插件停用、卸载、换版本，拓展先停，原插件回来后它跟着回来。拓展自己开、关、出错，原插件的 setup 不重跑，它开着的标签页还在。
 
-**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，以及之后各步要用的 `commands` / `on` / `files` / `data` / `storage` / `view` / `style` / `menu`，现在都是空壳）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见下一段，`view` / `style` / `menu` 见「在原插件的界面上加东西」，`on` / `files` / `data` / `storage` 见「听原插件告诉宿主的事」「只读原插件的数据」）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+
+**接在命令上（`ctx.base.commands`，第 2 步）**：命令名写原插件自己的短名（它 `registerCommand` 的 `id`，比如闪卡的 `flashcards-open`），不带 `amadeus:<插件>:` 前缀。每个调用都返回撤销函数；拓展停用时宿主一并撤。命令从哪里被点（命令面板、快捷键、Ribbon、手机「⋯」、设置详情页、Agent、编码工作室的发布、沙箱）都按同一套规矩合成。
+
+```js
+const base = ctx.base
+// 前面问一句：明确返回 false 才取消这一次；要等用户回答就用宿主的确认框
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
+// 后面接一步：只在原动作成功之后跑，拿到原动作的返回值
+base.commands.after('export', (args, receipt) => { /* 备份 */ })
+// 改样子：标题、默认键、隐藏
+base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+```
+
+- 前面问一句：明确返回 `false`（或 resolve 成 `false`）= 取消这一次，原动作和后面接的都不跑。人点的取消安静结束；Agent 调用被取消时，它拿到一条写明被哪个拓展取消的错误。返回别的（`true`、什么都不返回）原动作照跑。抛错、或超过 5 秒没回，按没装处理：原动作照跑一次，记一次错到你的拓展头上。开着 `ctx.ui.confirm` 等用户回答时不计时，框关了再算 5 秒。
+- 后面接一步：只在原动作成功做完之后跑，第二个参数是原动作的返回值（Agent 调用时是它的回执）。调用方不等它；它出错只记账，不影响原动作的结果。超过 5 秒宿主不再等它，接着跑下一个拓展的那一步。原动作出错时它不跑。
+- 同一条命令上的几个拓展按它们起来（登记）的先后依次跑。原动作每次最多跑一次，出错不重放。你拿到的参数和回执是冻结的副本：问一句不是改一句，改参数、接管原动作这一期都不做。
+- Agent：原插件同意 Agent 调它的命令，不等于你这一步也跟着跑。缺省只在人点的时候跑；写 `{ agent: true }` 才在 Agent 调用时也跑。`{ optional: true }` = 原插件新版没了这条命令时只跳过这一条，不停整个拓展。
+- 改样子（`overlay`）：`title` 写字符串、`{ zh, en }` 或返回字符串的函数；`hotkey` 改的是默认键（写法同 `registerCommand` 的 `hotkey`），`null` 去掉原插件的默认键，必须带 `Mod`（代码里写错直接抛 `TypeError`，清单里写错只丢这一项、控制台警告），用户自己设过的键永远优先；`hidden: true` 让这条命令不出现在命令面板、快捷键、Ribbon、手机「⋯」和 Agent 的命令目录里，原插件自己界面上的按钮照常能用。同一字段有几条改法时以后登记的为准；撤了之后标题和键都回到原样。
+- 只改样子不用写代码：写在清单的 `overlay` 里，没有 `main.js` 也能装。
+
+```json
+"overlay": {
+  "commands": {
+    "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+    "start-review": { "hidden": true }
+  }
+}
+```
+
+### 在原插件的界面上加东西：锚点、菜单、样式（第 4 步起能用）
+
+`ctx.base.view` / `ctx.base.style` / `ctx.base.menu` 这三样已经能用，仍在「插件拓展」开关后面。
+
+**界面锚点 `ctx.base.view(viewId)`**：指着原插件视图里现成的一块，说「放在这一块里」。`viewId` 是原插件 `registerView` 登记的那个短名（闪卡的复习台是 `review`）；视图没开着时登记照样成立，开了就挂。只认原插件自己的视图，宿主不给整个窗口级的锚点。
+
+```js
+const review = ctx.base.view('review')
+const btn = document.createElement('button')
+btn.className = 'fc-btn ghost sm'          // 用原插件自己的类名，看起来像它的按钮
+btn.textContent = '朗读'
+review.insert('.fc-hdr', btn, { id: 'speak' })            // 放在头部那一条的末尾；position 还可以是 start / before / after
+review.on('.fc-flip .fc-btn', 'click', (e, match) => {    // 听「显示答案」的点击
+  speak(review.text('.fc-card .fc-face'))                 // 读那张卡此刻显示的字（拓展自己加的不算）
+})
+```
+
+- 宿主替你做四件事：圈在原插件的视图里（选择器只在视图根里找，`:scope` = 视图根）；原插件整块重画后重新挂上，同一个锚点始终只有一个；回调出错记到你的拓展头上，不连累原插件；拓展停用时摘干净（节点、监听、样式）。都返回撤销函数；同一个 `id` 再登记一次 = 换掉旧的。
+- 指到多处时只挂第一处（按文档顺序），`on()` 也只听第一处里的事件。宿主给你的元素包一层 `display: contents` 的容器（带 `data-forsion-addon`）。同一处挂着几个拓展时，先后按设置里拓展的排序，这次打开里固定。
+- `insert` 只收你自己新建的元素（页面上已有的元素不许拿来挪），里面不能有 `<style>` / `<link>` / `<script>`（样式用下面的 `ctx.base.style`）。这是防误用，不是沙箱：拓展和原插件在同一个 JS 环境里。
+- 能听不能拦：`on()` 在视图根上捕获阶段委托，`stopPropagation` / `preventDefault` 对它不起作用，原插件自己的反应照常。
+- 要点进去才出现的位置（比如翻面后才有的评分区），没出现时记「还没出现」，出现了就挂。**连着 3 次打开这个视图都没见到**、而且原插件当前版本下从没见到过，才标「没对上」（原插件改了类名或结构，要重新适配）；原插件什么都没画出来的那次不算一次打开。见到一次就恢复。
+- 同一个视图在一个窗口里开着两份时，`insert` 的元素只放在先开的那一份里（一个元素只能在一处），那份关了挪到下一份；`on()` 两份都听。
+- 原插件一看到外来节点就重画、和宿主打起来时，宿主在一个任务里重新挂到 200 次就停下那一条、记一次错。
+- 选择器写错、缺 `id`、位置不认识：当场抛给你，不登记。
+
+**样式 `ctx.base.style(css)`**：一段只在原插件视图里生效的样式，返回撤销函数，拓展停用时撤掉。宿主交给浏览器解析，把解析出来的规则包进 `@scope`（原插件的视图根）。只认普通规则和 `@media` / `@supports` / `@container`；不许引外部资源（`url()` 只能是 `data:`，`image-set()` 等一律不行）；反斜杠转义只能写在字符串里。不合规矩当场抛 `addon-style-rejected`。
+
+**菜单 `ctx.base.menu({ has }).add(item)`**：往原插件请宿主弹的菜单（`ctx.ui.contextMenu`）里加一项，加在最后、前面补一条分隔线。
+
+```js
+ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
+  .add({ id: 'anki', label: { zh: '导出到 Anki', en: 'Export to Anki' }, run: () => exportToAnki() })
+```
+
+- 菜单条目没有固定的名字，所以按菜单里已有条目（或小节标题）的**整条文字**认：「导出」认不成「导出卡组」；首尾空白、末尾的「…」和大小写不算。`{ zh, en }` 两种都认。
+- 唯一对上才加：一段字在一个菜单里对上两条、或者同一段字先后出现在两个样子不同的菜单里（重名），就是认不准，什么都不加，状态里写明。「同一个菜单」= 条目（和小节标题）的文字和第一次对上的那个**完全一样**：条目会变的菜单（比如列着卡组名）变了之后就不再加 —— 宁可不加，不加错。`has` 给一个数组（这几段都要有）能认得更准。
+- 换了界面语言：要么仍加在对的菜单上，要么不加，不会加到别的菜单上。原插件的条目写成 `{ zh, en }` 的，换语言照样加；原插件自己按语言给纯文字的，换了语言这一次不加，换回来照常。
+- 菜单换行（`update`）时再加一遍；点了你那一项出错记到你头上；拓展停用时，开着的菜单当场去掉它那一项。
+
+**自己另加的视图**：拓展照普通插件那样 `ctx.registerView` 加的视图，在新建标签页里归到原插件那一格。
+
+### 听原插件告诉宿主的事 `ctx.base.on`（第 3 步起可用）
+
+原插件每次调宿主接口宿主都在场，所以拓展能听到它做成的事，不用原作者另外发通知。一共四路，**要点名听哪一路**，没有「全都听」：
+
+| 写法 | 什么时候收到 | 事件里有什么 |
+|---|---|---|
+| `'activity'` / `'activity:<名字>'` | 原插件 `ctx.activity.log(名字, detail)` 被宿主收下 | `name`；`detail` 是消毒后的副本（同活动日志：键名合法的才留，值转成字符串截 80 字，`text` 截 40 字） |
+| `'achievement'` / `'achievement:<id>'` | 原插件 `ctx.achievements.track(id, n)` 让计数真涨了 | `name`；`count` = 这次涨了多少 |
+| `'data'` | 原插件 `ctx.saveData(…)` 落盘成功 | 不带值，要看内容用 `ctx.base.data.read()` |
+| `'file'` / `'file:<库内路径或 glob>'` | 原插件 `ctx.app.writeFile(path, …)` 落盘成功 | `name` = 规整后的库内路径 |
+
+```js
+const off = ctx.base.on('activity:review', (e) => { /* 复习完一轮：e.detail.count 张 */ })
+ctx.base.on('file:**/*.deck.md', (e) => { /* e.name 刚写完 */ })
+```
+
+- **只报经过宿主、而且做成了的**：写失败、原插件已停用、活动被宿主丢掉（事件名不合法、detail 不是纯数据：带 getter、函数、`Date` 之类的不报）、计数没涨（`n` ≤ 0、封顶），都不报。宿主这一侧看不到的不算在内：活动日志在设置里关掉了、落盘失败，照样会报。原插件自己的事件总线、按钮直接调的函数听不到，只能从界面上看。
+- 闪卡这类插件一轮复习按批记一次活动、每张卡记一次成就：点名 `'activity:review'` 一轮只收一次，不点名就会收几十次 —— 所以必须点名。`'<路>:'` 后面空着、`'*'`、不认得的路、`'data:…'` 当场抛 `TypeError`。
+- 通知在原插件那次调用落定之后、下一个任务里发：你的回调抛错或很慢，原插件那次写入的结果和快慢都不变，错记在拓展头上。返回撤销函数；拓展停用时宿主一并撤。
+- 有拓展在听时，原插件 `saveData` / `writeFile` 返回的 promise 不再是同一个对象、晚一个微任务落定（值和失败原因不变）；没人听这一路时原样。
+
+### 只读原插件的数据（第 3 步起可用）
+
+```js
+const decks = await ctx.base.files('**/*.deck.md')   // 库里的文件：库相对路径
+const text = await ctx.app.readFile(decks[0])          // 内容照常用 ctx.app.readFile 读
+const saved = await ctx.base.data.read()               // 它 ctx.saveData 存的那份 JSON
+const cache = await ctx.base.storage.readText('cache/index.json')
+const entries = await ctx.base.storage.list()          // 它的数据文件夹（ctx.storage 跟应用那一层）
+```
+
+- **读的是磁盘上那一刻的快照**，不走原插件自己的读取路径：声明了 `syncData` 的那份 JSON，原插件自己读会触发跨设备对账，拓展读不会。
+- **读失败会 reject，不当空**：没存过 `data.read()` 回 `null`、数据文件夹里没有那个文件 `readText` 回 `null`、文件夹不存在 `list()` 回 `[]`；读错误照实报错，`data.read()` 读不出来 / JSON 坏了是 `err.code === 'plugin-data-unreadable'`。
+- **不给写**：原插件把数据放在内存里整份写回，外面写进去会被它盖掉或盖掉它没存的改动。要改它的数据，改它放在智库里的文件，或调它的命令。
+- `files(glob)` 列的是库里的文件（笔记 + 文件树里的其他文件，点开头的文件 / 文件夹不列），`**` 跨目录、`*` 一段、`?` 一个字符、`{a,b}`。清单本身读不出来（比如没有打开的库）会 reject；库里某个文件夹读不出来时和文件树一样会少它。
+- **谁能读另存的 JSON 和数据文件夹**（这一期还没有安装卡上的勾选）：只有在本机造物里做、用「在 Forsion 中加载」跑起来的拓展（开发副本）。商店装的、手放进插件文件夹的，读这两样会被拒（`err.code === 'addon-data-denied'`，`err.reason === 'not-local'`）；开发副本遮住了一份装着的同名插件、或本机还装着同一个包的商店版时，也按不是本机做的算。智库里的文件谁都能读。
+- 已知把令牌存进 JSON 的原插件（后台管理、健康、Obsidian 桥，以及 Extend、商业版），宿主按插件身份封住这两样（`err.reason === 'sealed'`）。钥匙串（`ctx.secrets`）和宿主拿着的账号通道一律不给。
+- `data.read()` 交出的是一层记录访问的视图：宿主在本机记下你读过哪些字段（只记路径和类型，不记值），以后用来在原插件升级时提示「数据格式变了」（这一期只记，还不提示）。它不能直接 `postMessage` / 存进 IndexedDB，要传出去先 `JSON.parse(JSON.stringify(x))`。
 
 **用户在哪看到、怎么停**（只在测试性开关开着时有）：
 

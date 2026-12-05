@@ -21,6 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import type { PluginContext } from '../types'
 import type { AddonHookInput, AddonPresence } from './types'
+import { checkHookTarget } from './presence'
 
 const env = vi.hoisted(() => ({
   sources: [] as ExternalPluginSource[],
@@ -278,14 +279,8 @@ describe('⑤ 体检(检查第 6 条)', () => {
   })
 
   it('原插件换版把命令改名:只有挂在它上面的拓展停,另一个照常;只改标题的放行;退回旧版自动恢复', async () => {
-    // 第 2 步的命令核对口径:原插件落定后还没登记 = 没了(settledBases);没落定 = 还没出现
-    control.resetAddonControlForTest({
-      check: (h, e) => {
-        const has = e.commands.some((o) => o.pluginId === h.baseId && o.item.id === h.target.name)
-        if (has) return 'present'
-        return (e as { settledBases?: readonly string[] }).settledBases?.includes(h.baseId) ? 'absent' : 'not-yet'
-      },
-    })
+    // 用第 2 步真的命令核对(presence.ts 的 checkHookTarget,不换假的):原插件落定后还没登记 = 没了(settledBases);没落定 = 还没出现
+    control.resetAddonControlForTest({ check: checkHookTarget })
     env.hooksFor = {
       backup: [{ kind: 'command-after', target: { name: 'export' } }],
       rename: [{ kind: 'command-overlay', target: { name: 'start-review' } }],

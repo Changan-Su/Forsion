@@ -10,7 +10,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorag
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
-import { extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
+import { addonOverlayOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -834,7 +834,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       id?: unknown; name?: unknown; nameEn?: unknown; version?: unknown; description?: unknown; descriptionEn?: unknown
       main?: unknown; apiVersion?: unknown; minAppVersion?: unknown; requiresApp?: unknown; requiresPlugins?: unknown
       capabilities?: unknown; onboarding?: unknown; guide?: unknown; events?: unknown; fileExtensions?: unknown; widgets?: unknown; storeSources?: unknown
-      network?: unknown; internalsVerified?: unknown; extends?: unknown
+      network?: unknown; internalsVerified?: unknown; extends?: unknown; overlay?: unknown
     }
     for (const product of products) {
       const pdir = product.root
@@ -907,6 +907,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         requiresApp: str(m?.requiresApp, 120),
         requiresPlugins: sanitizeRequiresPlugins(m?.requiresPlugins, id),
         extends: m ? extendsOf(m, id) : undefined,
+        overlay: m ? addonOverlayOf(m) : undefined,
         capabilities: Array.isArray(m?.capabilities)
           ? PLUGIN_CAPABILITIES.filter((c) => (m.capabilities as unknown[]).includes(c))
           : undefined,
@@ -1118,6 +1119,23 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     try { JSON.parse(text) } catch { unreadablePluginData.add(f) }
     return text
   })
+
+  // 插件拓展读原插件那份(addons/data.ts,2026-12-05):只读快照,**不碰 unreadablePluginData** —— 拓展读到坏文件不该让
+  // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
+  // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到),只在「插件拓展」开着时(启动快照)。
+  // 那份文件是符号链接的不读(12-05 Codex 终审:别让一份能读的 JSON 指到封存插件那份上)。
+  handle(IPC.pluginDataPeek, async (_e, id: string): Promise<string | null> => {
+    if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
+    const f = pluginDataFile(id)
+    if (!f) return null
+    try {
+      if ((await fs.lstat(f)).isSymbolicLink()) throw new Error('Plugin data is a symbolic link')
+      return await fs.readFile(f, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw e
+    }
+  }, true)
 
   // opts.backup(渲染层同步拉云端那份、盖「读失败后插件按默认值存下的」本机数据时要):写之前把现有那份另存成
   // <id>.json.replaced-<时间>,读失败之后用户在默认值上做的修改不随这次覆盖消失;拷不出来同样拒写。

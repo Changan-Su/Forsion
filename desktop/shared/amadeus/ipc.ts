@@ -103,6 +103,8 @@ export const IPC = {
   /** 每插件一份 JSON blob(~/.forsion/plugins-data/<id>.json);ctx.loadData/saveData 的落点。 */
   pluginDataRead: 'plugins:data-read',
   pluginDataWrite: 'plugins:data-write',
+  /** 插件拓展只读原插件那份 JSON(2026-12-05,addons/data.ts):同 pluginDataRead,但不记「读不出来」,不影响原插件下一次保存。只在本机桌面。 */
+  pluginDataPeek: 'plugins:data-peek',
   /** 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/ 的读写、列目录、占用、复制进来。一条通道按 op 分。 */
   pluginStorage: 'plugins:storage',
   setPageFrontmatter: 'page:set-frontmatter',
@@ -503,6 +505,61 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
   return { bases }
 }
 
+/** How an add-on changes one of its base's commands without code (manifest `overlay.commands`, 2026-12-05+, plugin
+ *  add-ons step 2). Same shape as `ctx.base.commands.overlay(id, patch)` in an add-on's main.js. */
+export interface AddonCommandOverlaySpec {
+  /** New title: a string, or `{ zh, en }` (follows the interface language). */
+  title?: string | { zh: string; en: string }
+  /** New default key (same spelling as a command's `hotkey`); `null` removes the base's default. A key the user set for
+   *  this command always wins: this only changes the default. */
+  hotkey?: string | null
+  /** Take the command out of the command palette, its keys, the Ribbon, the phone "⋯" and the Agent's command list. */
+  hidden?: boolean
+}
+/** What an add-on changes without code (manifest `overlay`). Step 2 reads `commands`; the plan's `style` file belongs in
+ *  this same object when it lands (don't add a second top-level field). */
+export interface AddonManifestOverlay {
+  commands?: Record<string, AddonCommandOverlaySpec>
+}
+const ADDON_OVERLAY_MAX_COMMANDS = 64
+const ADDON_OVERLAY_COMMAND_ID = /^[A-Za-z0-9][\w.:-]{0,127}$/
+
+/** Validate + cap manifest `overlay` (add-ons only; the caller checks that). Malformed entries are dropped one by one,
+ *  never the whole add-on: nothing renderable → undefined. `hidden` counts only as literal `true`. */
+export function sanitizeAddonOverlay(raw: unknown): AddonManifestOverlay | undefined {
+  const cmds = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as { commands?: unknown }).commands : undefined
+  if (!cmds || typeof cmds !== 'object' || Array.isArray(cmds)) return undefined
+  const out: Record<string, AddonCommandOverlaySpec> = {}
+  let n = 0
+  for (const [id, v] of Object.entries(cmds as Record<string, unknown>)) {
+    if (n >= ADDON_OVERLAY_MAX_COMMANDS) break
+    if (!ADDON_OVERLAY_COMMAND_ID.test(id) || !v || typeof v !== 'object' || Array.isArray(v)) continue
+    const o = v as Record<string, unknown>
+    const spec: AddonCommandOverlaySpec = {}
+    const plain = str(o.title, 120)
+    if (plain) spec.title = plain
+    else if (o.title && typeof o.title === 'object') {
+      const zh = str((o.title as Record<string, unknown>).zh, 120), en = str((o.title as Record<string, unknown>).en, 120)
+      if (zh || en) spec.title = { zh: zh ?? en!, en: en ?? zh! }
+    }
+    if (o.hotkey === null) spec.hotkey = null
+    else { const hk = str(o.hotkey, 64); if (hk) spec.hotkey = hk }
+    if (o.hidden === true) spec.hidden = true
+    if (!Object.keys(spec).length) continue
+    out[id] = spec
+    n++
+  }
+  return n ? { commands: out } : undefined
+}
+
+/** overlay 的内容键:和书写顺序无关(manifest 里只是换了键的顺序,不算改了,不重起拓展、不改它和别的拓展谁后登记)。 */
+export function addonOverlayKey(o: AddonManifestOverlay | undefined): string {
+  const norm = (v: unknown): unknown => (v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, norm((v as Record<string, unknown>)[k])]))
+    : v)
+  return JSON.stringify(norm(o ?? null))
+}
+
 /** 引擎那一半的标志(引擎扫包认的就是这三样,见 tangu-agent src/plugins/bundles.ts)。spaces/ 由主进程读,不算。 */
 /** 引擎那一半落在插件包的这三个顶层文件夹里(引擎原地加载 tangu-plugins/ 与 skills/、播种 agents/)。 */
 export const ENGINE_HALF_DIRS: readonly string[] = ['tangu-plugins', 'skills', 'agents']
@@ -609,6 +666,8 @@ export interface ExternalPluginSource {
   /** This package is an add-on on these plugins (manifest `extends` with `apiVersion: 2`, 2026-12-05+; `sanitizeExtends`).
    *  The renderer folds them into `requiresPlugins`. Present on refused add-ons too (blocked 'api' / 'invalid'). */
   extends?: PluginExtendsBase[]
+  /** An add-on's code-free changes to its base (manifest `overlay`, add-ons only; `sanitizeAddonOverlay`). */
+  overlay?: AddonManifestOverlay
   /** Account entitlement this plugin declares (manifest `requires.entitlement`). Informational: the plugin still activates. */
   entitlement?: string
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的
@@ -1206,6 +1265,9 @@ export interface AmadeusApi {
   onFileExternalChange?(cb: (filePath: string) => void): () => void
   /** 读某插件的私有 JSON blob(不存在 → null)。可选:非桌面宿主缺位,ctx.loadData 降级 null。 */
   readPluginData?(pluginId: string): Promise<string | null>
+  /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
+   *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
+  peekPluginData?(pluginId: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */
