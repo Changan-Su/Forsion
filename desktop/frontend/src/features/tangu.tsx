@@ -32,6 +32,7 @@ import { NewChatComposer, mountNewChatComposer, sendFromNewChat, startNewChatCal
 import { openAgentPicker } from '../components/AgentSelectStrip'
 import { OrbitsView } from '../views/OrbitsView'
 import { SessionsView } from '../views/SessionsView'
+import { showDetails } from '../stores/detailsSubject'
 import '../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 import { startQuotaReminders } from '../views/chat2/quotaReminderScheduler'
 import { windowKind } from '../windowKind'
@@ -119,6 +120,7 @@ export function activateTangu(host: TanguHost): void {
     closeBtwPage: () => useBtw.getState().closeWeb(),
     subscribeBtw: (cb) => useBtw.subscribe(cb),
     FilesPanel, bumpDir, openSpecial, GithubSkillImport,
+    openProjectMemory: (path) => showDetails({ kind: 'project', path, records: { at: Date.now(), texts: [] } }),
   })
   registerTanguViews()
   if (tanguProbeAvailable()) {

@@ -67,7 +67,6 @@ import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
 import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
-import { showDetails } from '../stores/detailsSubject'
 import { SpecialAgentsTab } from './SpecialAgentsTab'
 import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
@@ -83,7 +82,7 @@ import {
   forsionPluginHasSettings, isPluginSettingsTab, matchPluginSettingsEntry, pluginSettingsNavEntries, readKnownPluginSettings,
   readRecentPluginSettings, sortPluginSettingsEntries, syncKnownPluginSettings, touchRecentPluginSettings, type PluginSettingsEntry,
 } from './pluginSettingsNav'
-import { readTanguPrefs } from '../amadeus/plugins/tanguSeam'
+import { readTanguPrefs, readTanguShell } from '../amadeus/plugins/tanguSeam'
 import { SpacesTab } from './SpacesTab'
 import { PanelNotice } from './PanelNotice'
 import { NotificationsTab, StatusBarTab } from './NotificationsTab'
@@ -1417,7 +1416,7 @@ export const SettingsModal: React.FC<{
   const memoryNav: MemorySettingsNav = {
     openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
     openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
-    openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => showDetails({ kind: 'project', path, records: { at: Date.now(), texts: [] } })) : undefined,
+    openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => readTanguShell()?.openProjectMemory?.(path)) : undefined,
     openMuse: isDesktop && !isDelegatedAdmin() ? () => openSubPage('agents', 'ag-special') : undefined,
   }
 
