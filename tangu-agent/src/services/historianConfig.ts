@@ -4,7 +4,9 @@
  * 仿 sandbox/sandboxConfig.ts，但值有 bool/num/str 三类（global_settings.value 是 TEXT）。
  */
 import { query } from '../core/db.js';
-import { MEMORY_EVERY_ROUNDS_MAX, SPECIAL_AGENTS_DEFAULTS } from './specialAgentsConfig.js';
+import { SPECIAL_AGENTS_DEFAULTS } from './specialAgentsConfig.js';
+
+const CLOUD_EVERY_ROUNDS_MAX = 100;
 
 const K_ENABLED = 'agent_historian.enabled';
 const K_IDLE_MINUTES = 'agent_historian.idle_minutes';
@@ -118,7 +120,8 @@ function normalizeUser(raw: any): UserHistorianConfig {
   return {
     enabled: fillIn || autoTitle,
     modelId: typeof raw?.modelId === 'string' ? raw.modelId.trim().slice(0, 200) : d.modelId,
-    everyRounds: raw?.everyRounds == null ? d.everyRounds : clampInt(Number(raw.everyRounds), 1, MEMORY_EVERY_ROUNDS_MAX),
+    // 云端每用户那份照旧收 1–100(以前存过 50 的,别悄悄改成每 20 轮、多跑多扣);新设置页的步进器上限 20,只在用户改时才落到 20 以内
+    everyRounds: raw?.everyRounds == null ? d.everyRounds : clampInt(Number(raw.everyRounds), 1, CLOUD_EVERY_ROUNDS_MAX),
     firstRoundTrigger: typeof raw?.firstRoundTrigger === 'boolean' ? raw.firstRoundTrigger : d.firstRoundTrigger,
     autoEmoji: typeof raw?.autoEmoji === 'boolean' ? raw.autoEmoji : d.autoEmoji,
     fillIn,

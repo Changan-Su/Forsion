@@ -17,7 +17,7 @@ import { postMuseDm } from './museDm.js';
 import { ObservationEnableRefused, loadTriggers, updateObservation, upsertTrigger, validateTriggerInput, type MuseTrigger, type TriggerInput } from './museTriggers.js';
 import { amadeusVaultPath } from '../tools/builtin/amadeus.js';
 import { MUSE_DISMISS_REASONS, type MuseCardInfo, type MuseCardKind, type MuseDismissReason } from '../contracts/clientTypes.js';
-import { loadSpecialAgentsConfig, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, updateMuseConfig, type MuseConfig } from './specialAgentsConfig.js';
 import { MUSE_ONBOARDING_MS, ensureMuseOnboarding, patchMuseOnboarding } from './museState.js';
 import { normalizeMemoryFact } from './memoryRepository.js';
 import { AUTO_READ_CATEGORIES, NEEDS_USER, inboxCategory, unclaimedAttachment, type InboxCategory } from './inboxCategory.js';
@@ -45,8 +45,10 @@ export async function appendMuseFeedback(userId: string, line: string): Promise<
   } catch { /* 反馈写失败不阻断主流程 */ }
 }
 
-/** 写进 Muse 自己的长期记忆(英文)。Muse 每个周期都是新会话,拒过的东西只有落到这里下个周期才还记得。绝不抛。 */
+/** 写进 Muse 自己的长期记忆(英文)。Muse 每个周期都是新会话,拒过的东西只有落到这里下个周期才还记得。绝不抛。
+ *  设置 › 记忆「让 Agent 记住你」关着时不写(小结 / 引导答案 / 不感兴趣都走这里;不再推荐靠 target_key 那道闸,不靠记忆)。 */
 export async function rememberForMuse(userId: string, fact: string): Promise<void> {
+  if (!memoryUse().remember) return;
   try {
     await runWithAgentSlug(MUSE_AGENT_SLUG, () => deps().brain.memory.appendMemoryEntry(userId, fact, { dedup: true }));
   } catch { /* 记忆写失败不阻断;target_key 那道闸仍挡得住重复推荐 */ }
@@ -247,7 +249,7 @@ async function editMuseMemory(userId: string, oldText: string, newText: string |
     const m = deps().brain.memory;
     const entry = (await m.getMemorySnapshot?.(userId))?.entries.find((e) => normalizeMemoryFact(e.content) === normalizeMemoryFact(oldText));
     if (entry && m.mutateMemory) await m.mutateMemory(userId, newText ? { action: 'update', id: entry.id, fact: newText } : { action: 'forget', id: entry.id });
-    else if (newText) await m.appendMemoryEntry(userId, newText, { dedup: true });
+    else if (newText && memoryUse().remember) await m.appendMemoryEntry(userId, newText, { dedup: true }); // 记住你关着:只改卡
   });
 }
 
@@ -338,7 +340,9 @@ export async function postSummaryCard(userId: string, text: string, lines: unkno
     if (proposals.askUpgrade) ledger.inc('daily_muse', 'summaryAskUpgrade');
   }
   await patchMuseOnboarding({ summaryAt: Date.now() });
-  return 'Sent. Each line is now in your memory; the user can correct or delete them, and your memory follows.';
+  return memoryUse().remember
+    ? 'Sent. Each line is now in your memory; the user can correct or delete them, and your memory follows.'
+    : 'Sent. The user turned memory off in settings, so these lines were not saved to your memory.';
 }
 
 /** 主动消息下面的「有用 / 少来点这种」:一条 [feedback] 进 Muse 的 LOG,下个周期 read_log 读得到。只认这个用户的主动消息,行文引擎自己拼。 */

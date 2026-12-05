@@ -279,8 +279,9 @@ describe('GET/POST /agent/special/config on cloud (per-user)', () => {
     const p = await call('POST', { memory: { fillIn: false, everyRounds: 99, autoEmoji: false }, historian: { modelId: 'my-model' } });
     expect(p.status).toBe(200);
     expect(p.body.cloud).toBe(true);
-    expect(p.body.config.memory).toMatchObject({ fillIn: false, autoTitle: true, everyRounds: 20, autoEmoji: false, dailyTidy: false });
-    expect(p.body.config.historian).toMatchObject({ modelId: 'my-model', enabled: true, everyRounds: 20, autoEmoji: false });
+    // 云端每用户那份照旧收 1–100(旧接口的范围;别把存过的大值悄悄压到 20)
+    expect(p.body.config.memory).toMatchObject({ fillIn: false, autoTitle: true, everyRounds: 99, autoEmoji: false, dailyTidy: false });
+    expect(p.body.config.historian).toMatchObject({ modelId: 'my-model', enabled: true, everyRounds: 99, autoEmoji: false });
     expect((await call('GET')).body.config.memory.fillIn).toBe(false);
   });
 
@@ -304,7 +305,7 @@ describe('GET/POST /agent/special/config on cloud (per-user)', () => {
   it('an old stored record without the new keys follows its enabled at read time (not rewritten)', async () => {
     await query(`INSERT INTO global_settings ("key", value) VALUES (?, ?)`, [`agent_historian.user.${U}`, JSON.stringify({ enabled: false, modelId: '', everyRounds: 50, firstRoundTrigger: true, autoEmoji: true })]);
     const g = await call('GET');
-    expect(g.body.config.memory).toMatchObject({ fillIn: false, autoTitle: false, everyRounds: 20 });
+    expect(g.body.config.memory).toMatchObject({ fillIn: false, autoTitle: false, everyRounds: 50 });
     const raw = (await query<any[]>(`SELECT value FROM global_settings WHERE "key" = ?`, [`agent_historian.user.${U}`]))[0].value;
     expect(JSON.parse(raw)).not.toHaveProperty('fillIn');
   });

@@ -132,7 +132,7 @@ export const memoryOf = (config: Partial<SpecialAgentsConfig> | null | undefined
 export function cloudMemoryOf(config: SpecialAgentsConfig): MemoryUpkeepConfig {
   if (config.memory && 'remember' in config.memory) return memoryOf(config)
   const h = config.historian
-  return { ...memoryOf(config), fillIn: !!h?.enabled, autoTitle: !!h?.enabled, everyRounds: Math.min(20, Math.max(1, Number(h?.everyRounds) || 3)), autoEmoji: h?.autoEmoji !== false,
+  return { ...memoryOf(config), fillIn: !!h?.enabled, autoTitle: !!h?.enabled, everyRounds: Math.min(100, Math.max(1, Number(h?.everyRounds) || 3)), autoEmoji: h?.autoEmoji !== false,
     summary: false, titleFollows: false, dailyTidy: false, harnessCandidates: false }
 }
 
