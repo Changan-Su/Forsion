@@ -19,8 +19,10 @@
  *  - 回调都经 attribution.ts 的 `callAddonStep`(出错记到拓展与那一条头上,迟到的作废);选择器写错、跟原插件打起来
  *    (硬闸)记一次错并把那一条标 'faulted',这次装载里不再挂(拓展重新登记一条才再试)。
  *  - 挂接表是唯一的账:撤销 = 表里那条被删(拓展停用时宿主关账也走这里),DOM 和样式跟着表的 'remove' 摘,两边不会对不上。
- *  - 别处(第 5 步的体检 / 熔断)把一条标成 'paused' = 这一条不生效:摘掉节点、不听、样式撤下、text() 读不到;
- *    这里不改它的状态(不拿自己算的 ok 顶掉),标回别的状态时重新挂上并重算。'mismatch' 不摘:没对上的锚点还得接着找。
+ *  - 别处(第 5 步的体检 / 熔断)把一条标成 'paused' = 这一条不生效:摘掉节点、不听、样式失效(留在原位,次序不变)、
+ *    text() 读不到;这里不改它的状态(不拿自己算的 ok 顶掉),标回别的状态时重新挂上(排回原来的位置)并重算。
+ *    状态通知里**不当场动 DOM**,只排一次微任务按表里此刻的状态对齐:别处的订阅会在通知当中同步改状态,当场挂 / 摘会重入。
+ *    回调在调用那一刻再看一眼状态。'mismatch' 不摘:没对上的锚点还得接着找。
  *  - 样式只认 `@media` / `@supports` / `@container` 和普通规则,不许反斜杠转义(字符串里可以)、不许引外部资源
  *    (只有 `url(data:…)`);交给浏览器解析后用它序列化出来的规则包进 `@scope (原插件的视图根)`,不用拓展原样的那段字。
  *
@@ -136,6 +138,8 @@ interface AnchorReg {
   event?: string
   listener?: (e: Event, match: Element) => void
   version: string
+  /** 登记先后:同一拓展同一位置上几个 insert 的次序,撤下再挂回去也排回原位 */
+  order: number
   /** 出过不可恢复的错(选择器写错 / 跟原插件打转):这次装载里不再挂 */
   faulted: boolean
   warnedBlocked: boolean
@@ -163,12 +167,19 @@ const textRegs = new Map<string, { hookId: string; addonId: string; baseId: stri
 const styles = new Map<string, HTMLStyleElement>()
 /** 开着的视图,按挂上的先后。 */
 const mounts: Mount[] = []
-/** 同一位置上几个拓展的先后:按它在这个窗口里第一次登记锚点的先后,重开视图也不变。 */
-const addonRanks = new Map<string, number>()
+/** 同一位置上几个拓展的先后:按挂接表 `byBase` 的先后(第 5 步设了详情页里的用户排序就跟着它),
+ *  在视图这一次打开、这个拓展第一次挂上时定下,不随重画变;改了顺序下次打开生效。 */
+const rankOf = (baseId: string, addonId: string): number | undefined => {
+  const i = addonHooks.byBase(baseId).findIndex((h) => h.addonId === addonId)
+  return i < 0 ? undefined : i
+}
 let mountSeq = 0
 let subscribed = false
-/** 被别处标成 'paused' 的挂接(只在跨过这道线时动 DOM:自己改状态也会经同一个订阅回来)。 */
+/** 上一次看到是 'paused' 的挂接:只在跨过这道线时排对齐(自己改状态也会经同一个订阅回来)。 */
 const pausedIds = new Set<string>()
+/** 登记先后(insert 撤下再挂回去时排回原位)。 */
+let regSeq = 0
+let reconcileQueued = false
 
 const isPaused = (hookId: string): boolean => addonHooks.get(hookId)?.status === 'paused'
 /** 这里改状态都走它:停着的那条不动(停 / 复原归标它的那一步)。 */
@@ -194,6 +205,7 @@ function ensureSubscribed(): void {
   subscribed = true
   addonHooks.subscribe((change) => {
     if (change.type === 'status') { onStatusChange(change.hook); return }
+    // (remove 照旧当场摘:撤销只会让东西变少,不会在通知当中再挂上什么)
     if (change.type !== 'remove') return
     const id = change.hook.id
     pausedIds.delete(id)
@@ -206,23 +218,38 @@ function ensureSubscribed(): void {
   })
 }
 
-/** 跨进 / 跨出 'paused':进 = 摘掉(节点、监听、样式);出 = 重新挂上、重算状态。 */
+/** 状态通知:跨进 / 跨出 'paused' 时排一次对齐(微任务,几次通知合成一次)。 */
 function onStatusChange(hook: AddonHookRecord): void {
   const paused = hook.status === 'paused'
   if (paused === pausedIds.has(hook.id)) return
   if (paused) pausedIds.add(hook.id)
   else pausedIds.delete(hook.id)
-  const reg = regs.get(hook.id)
-  if (reg) {
-    if (paused) detachEverywhere(reg)
-    else { attachEverywhere(reg); refreshStatuses(reg.baseId, reg.viewId) }
-    return
+  if (reconcileQueued) return
+  reconcileQueued = true
+  queueMicrotask(() => { reconcileQueued = false; reconcilePaused() })
+}
+
+/** 按表里此刻的状态对齐:停住的摘掉,没停住的(没出过错的)挂上,样式切到对应的生效与否;再重算动过的视图的状态。
+ *  做几次结果都一样;中途又有通知会再排一次。 */
+function reconcilePaused(): void {
+  const views = new Map<string, { baseId: string; viewId: string }>()
+  for (const reg of [...regs.values()]) {
+    if (regs.get(reg.hookId) !== reg || !addonHooks.get(reg.hookId)) continue
+    const live = liveMounts(reg.baseId, reg.viewId)
+    if (!live.length) continue
+    if (isPaused(reg.hookId)) {
+      if (live.some((m) => m.attached.has(reg.hookId))) detachEverywhere(reg)
+    } else if (!reg.faulted) attachEverywhere(reg)
+    views.set(`${reg.baseId}\u0000${reg.viewId}`, { baseId: reg.baseId, viewId: reg.viewId })
   }
-  const st = styles.get(hook.id)
-  if (st) {
-    if (paused) st.remove()
-    else if (!st.isConnected && typeof document !== 'undefined') document.head.append(st)
-  }
+  for (const [id, el] of styles) applyStyleState(id, el)
+  for (const v of views.values()) refreshStatuses(v.baseId, v.viewId)
+}
+
+/** 停住的样式留在原位、只是不生效(media 设成 not all),标回来去掉 —— 不拔出来再插回去,几段样式的先后不变。 */
+function applyStyleState(hookId: string, el: HTMLStyleElement): void {
+  if (isPaused(hookId)) { if (el.getAttribute('media') !== 'not all') el.setAttribute('media', 'not all') }
+  else if (el.hasAttribute('media')) el.removeAttribute('media')
 }
 
 const stepRef = (reg: { addonId: string; hookId: string }): AddonStepRef => ({
@@ -245,7 +272,7 @@ function engineOf(m: Mount): ViewAnchors {
 function scopeOf(m: Mount, reg: AnchorReg): AnchorScope {
   let s = m.scopes.get(reg.addonId)
   if (!s) {
-    s = engineOf(m).scope(reg.addonId, { order: addonRanks.get(reg.addonId), version: reg.version })
+    s = engineOf(m).scope(reg.addonId, { order: rankOf(m.pluginId, reg.addonId), version: reg.version })
     m.scopes.set(reg.addonId, s)
   }
   return s
@@ -290,7 +317,7 @@ function attach(m: Mount, reg: AnchorReg, mode: Attachment['mode']): void {
   const s = scopeOf(m, reg)
   let undo: () => void
   try {
-    undo = mode === 'insert' ? s.insert(reg.selector, reg.el!, { id: reg.engineId, position: reg.position })
+    undo = mode === 'insert' ? s.insert(reg.selector, reg.el!, { id: reg.engineId, position: reg.position, sortKey: reg.order })
       : mode === 'watch' ? s.watch(reg.selector, { id: reg.engineId })
         : s.on(reg.selector, reg.event!, reg.listener!, { id: reg.engineId })
   } catch (e) {
@@ -397,7 +424,6 @@ const assertSelector = (selector: unknown): string => {
 
 export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
   const { addonId, base, scope } = env
-  if (!addonRanks.has(addonId)) addonRanks.set(addonId, addonRanks.size)
 
   /** 落一条挂接;那次装载已经关了(过期续体)就什么都不登记,返回 null。 */
   const register = (kind: AddonHookKind, viewId: string, selector: string | undefined, label: string | undefined, optional?: boolean): AddonHookRecord | null => {
@@ -446,7 +472,7 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
           replaceOld(viewId, 'insert', id)
           const hook = register('view-insert', viewId, selector, id, opts.optional)
           if (!hook) return NOOP
-          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'insert', id, engineId: engineIdOf('insert', id), selector, el, position, version: base.version, faulted: false, warnedBlocked: false })
+          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'insert', id, engineId: engineIdOf('insert', id), selector, el, position, version: base.version, order: ++regSeq, faulted: false, warnedBlocked: false })
         },
         on(selector, event, listener, opts = {}) {
           if (!scope.alive()) return NOOP
@@ -459,8 +485,9 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
           if (!hook) return NOOP
           const ref = stepRef({ addonId, hookId: hook.id })
           // 经 callAddonStep 调:出错记到这一条头上;回给引擎的是 undefined,同一个错不会两层各记一次
-          const wrapped = (e: Event, match: Element): void => { callAddonStep(ref, () => listener(e, match)) }
-          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'on', id, engineId: engineIdOf('on', id), selector, event, listener: wrapped, version: base.version, faulted: false, warnedBlocked: false })
+          // 停住的那一刻到对齐摘掉之间(同一个任务里)不调拓展
+          const wrapped = (e: Event, match: Element): void => { if (!isPaused(hook.id)) callAddonStep(ref, () => listener(e, match)) }
+          return add({ hookId: hook.id, addonId, baseId: base.id, viewId, kind: 'on', id, engineId: engineIdOf('on', id), selector, event, listener: wrapped, version: base.version, order: ++regSeq, faulted: false, warnedBlocked: false })
         },
         text(selector) {
           assertSelector(selector)
@@ -476,10 +503,13 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
           if (isPaused(t.hookId)) return null
           const live = liveMounts(base.id, viewId)
           for (const m of live) {
-            const s = m.scopes.get(addonId) ?? engineOf(m).scope(addonId, { order: addonRanks.get(addonId), version: base.version })
+            const s = m.scopes.get(addonId) ?? engineOf(m).scope(addonId, { order: rankOf(base.id, addonId), version: base.version })
             m.scopes.set(addonId, s)
             const v = s.text(selector)
-            if (v !== null) { writeStatus(t.hookId, 'ok'); return v }
+            if (v !== null) {
+              writeStatus(t.hookId, 'ok')
+              return isPaused(t.hookId) ? null : v // 改状态的通知里可能被别处当场停住
+            }
           }
           if (live.length) writeStatus(t.hookId, 'not-shown')
           return null
@@ -495,7 +525,8 @@ export function createViewMembers(env: AddonFacadeEnv): AddonViewMembers {
         const el = document.createElement('style')
         el.setAttribute('data-forsion-addon-style', addonId)
         el.textContent = `@scope (${baseRootSelector(base.id)}) {\n${rules}\n}`
-        if (!isPaused(hook.id)) document.head.append(el)
+        applyStyleState(hook.id, el)
+        document.head.append(el)
         styles.set(hook.id, el)
       }
       return () => revokeHook(hook.id)
@@ -652,7 +683,7 @@ export function checkViewTarget(hook: AddonHookRecord): AddonPresence {
     for (const t of textRegs.values()) {
       if (t.hookId !== hook.id) continue
       for (const m of liveMounts(t.baseId, t.viewId)) {
-        const sc = m.scopes.get(t.addonId) ?? engineOf(m).scope(t.addonId, { order: addonRanks.get(t.addonId), version: t.version })
+        const sc = m.scopes.get(t.addonId) ?? engineOf(m).scope(t.addonId, { order: rankOf(t.baseId, t.addonId), version: t.version })
         m.scopes.set(t.addonId, sc)
         if (sc.text(t.selector) != null) return 'present'
       }
@@ -685,6 +716,5 @@ export function resetViewAddonsForTest(): void {
   for (const el of styles.values()) el.remove()
   styles.clear()
   revokers.clear()
-  addonRanks.clear()
   history.reset()
 }

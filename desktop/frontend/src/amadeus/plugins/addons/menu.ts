@@ -20,7 +20,9 @@
  *  - 加在菜单最后,前面补一条分隔线;原插件那几条的位置和顺序不动。菜单 `update(items)` 换行时再加一遍。
  *  - 点了拓展那一项经 `callAddonStep` 调(出错记到拓展与那一条头上,拓展已停用的作废)。拓展停用时,
  *    开着的那份菜单当场重画、去掉它那一项。
- *  - 别处(第 5 步的体检 / 熔断)标成 'paused' 的 = 不生效:不加、不认菜单、状态不由这里改;开着的菜单跟着重画。
+ *  - 别处(第 5 步的体检 / 熔断)标成 'paused' 的 = 不生效:不加、不认菜单、状态不由这里改;开着的菜单在下一个微任务里
+ *    跟着重画(只按认定过的菜单放回:从没认定过的等下次打开);已画出来的那一项点了 / 求 label 时再看一眼状态。
+ *    换行(update / 重画)时别处标了 'mismatch' 的也不加,新打开的菜单照样重新判。
  *    换了语言没对上(other-locale)体检判不了(`unknown`),不拿它停掉拓展的其余挂接。几个拓展的项按挂接表 byBase 的先后。
  *
  * 调用点(host.ts 经开关转到这里):`contextMenuSurface.tsx` 打开菜单那一刻(`menuOpen`);只管插件开的菜单(`owner` 有值)。
@@ -170,13 +172,21 @@ function decide(reg: MenuReg, list: readonly PluginMenuEntry[], learn: boolean):
   return true
 }
 
+/** 这一条此刻生效吗:停住的不算;换行(不学)时别处标了 'mismatch' 的也不算(新打开的菜单照样重新判)。 */
+const inEffect = (hookId: string, learn: boolean): boolean => {
+  const st = addonHooks.get(hookId)?.status
+  return st !== undefined && st !== 'paused' && (learn || st !== 'mismatch')
+}
+
 function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean): readonly PluginMenuEntry[] {
-  const adds: MenuReg[] = []
+  let adds: MenuReg[] = []
   // 按挂接表 byBase 的先后(第 5 步设了用户排序后跟着它)
   for (const hook of addonHooks.byBase(owner, 'menu-add')) {
     const reg = regs.get(hook.id)
-    if (reg && hook.status !== 'paused' && decide(reg, list, learn)) adds.push(reg)
+    if (reg && inEffect(hook.id, learn) && decide(reg, list, learn)) adds.push(reg)
   }
+  // 学的时候改了状态,别处的订阅可能当场停了前面已经收下的那条:按此刻的状态再筛一遍
+  adds = adds.filter((reg) => regs.get(reg.hookId) === reg && addonHooks.get(reg.hookId)?.status !== 'paused')
   if (!adds.length) return list
   const out: PluginMenuEntry[] = [...list]
   if (out.length && out[out.length - 1].kind !== 'sep') out.push({ kind: 'sep' })
@@ -184,39 +194,59 @@ function augment(owner: string, list: readonly PluginMenuEntry[], learn: boolean
     const ref = { addonId: reg.addonId, hookId: reg.hookId, alive: () => addonHooks.get(reg.hookId) !== undefined }
     const item = reg.item
     const label = typeof item.label === 'function'
-      ? () => { const r = callAddonStep(ref, () => (item.label as () => unknown)()); return r.ok ? r.value : '' }
+      ? () => {
+        if (addonHooks.get(reg.hookId)?.status === 'paused') return ''
+        const r = callAddonStep(ref, () => (item.label as () => unknown)())
+        return r.ok ? r.value : ''
+      }
       : item.label
     out.push({
       kind: 'item',
       label,
       ...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
-      run: () => { callAddonStep(ref, () => item.run()) },
+      // 菜单画出来之后才被停住的(还没来得及重画):点了也不调
+      run: () => { if (addonHooks.get(reg.hookId)?.status !== 'paused') callAddonStep(ref, () => item.run()) },
     })
   }
   return out
+}
+
+let repaintQueued = false
+
+/** 最后打开的那份菜单是 owner 的就重画(换行规则:只按认定的菜单判断,不学)。 */
+function repaintOpen(owner: string): void {
+  if (!lastOpen || lastOpen.owner !== owner) return
+  try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
 }
 
 function ensureSubscribed(): void {
   if (subscribed) return
   subscribed = true
   addonHooks.subscribe((change) => {
-    const reg = regs.get(change.hook.id)
-    if (!reg) return
+    const id = change.hook.id
+    if (change.hook.kind !== 'menu-add') return
     if (change.type === 'status') {
-      // 只在跨过 'paused' 那道线时重画(自己改状态也经这里回来)
+      // 只在跨过 'paused' 那道线时重画(自己改状态也经这里回来)。登记那一刻(表的 add 通知里)就被标停住的,
+      // 这时还没进 regs:照样记下。重画排到微任务里:通知当中别处可能还在改状态,当场重画会用到一半的结果
       const paused = change.hook.status === 'paused'
-      if (paused === pausedIds.has(reg.hookId)) return
-      if (paused) pausedIds.add(reg.hookId)
-      else pausedIds.delete(reg.hookId)
-    } else if (change.type === 'remove') {
-      regs.delete(reg.hookId)
-      revokers.delete(reg.hookId)
-      pausedIds.delete(reg.hookId)
-    } else return
-    // 开着的那份菜单当场去掉 / 放回它那一项(关了的 update 是空操作)
-    if (lastOpen && lastOpen.owner === reg.baseId) {
-      try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items, false)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
+      if (paused === pausedIds.has(id)) return
+      if (paused) pausedIds.add(id)
+      else pausedIds.delete(id)
+      if (!repaintQueued) {
+        repaintQueued = true
+        // 同一时刻只开一份菜单:到时候开着的是谁的就重画谁的(几次通知合成一次)
+        queueMicrotask(() => { repaintQueued = false; if (lastOpen) repaintOpen(lastOpen.owner) })
+      }
+      return
     }
+    if (change.type !== 'remove') return
+    pausedIds.delete(id)
+    revokers.delete(id)
+    const reg = regs.get(id)
+    if (!reg) return
+    regs.delete(id)
+    // 撤销:开着的那份菜单当场去掉它那一项(只会变少;关了的 update 是空操作)
+    repaintOpen(reg.baseId)
   })
 }
 

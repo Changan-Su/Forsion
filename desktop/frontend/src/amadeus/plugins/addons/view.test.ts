@@ -501,13 +501,19 @@ describe('别处标「停住」(paused,第 5 步的体检 / 熔断):这一条不
     expect(a.view('review').text('.fc-face')).toBe('Question 1')
     const mine = addonHooks.byAddon('speak')
     expect(mine.map((h) => h.kind).sort()).toEqual(['style', 'view-insert', 'view-on', 'view-text'])
-    const tags = () => document.head.querySelectorAll('style[data-forsion-addon-style]').length
+    // 生效的样式:停住的那段留在原位、media = not all
+    const tags = () => document.head.querySelectorAll('style[data-forsion-addon-style]:not([media])').length
     expect(o.el.querySelectorAll('.speak')).toHaveLength(1)
     expect(tags()).toBe(1)
 
     for (const h of mine) addonHooks.setStatus(h.id, 'paused')
+    // 同一个任务里(对齐还没到):节点还在,但点了不调拓展
+    ;(o.el.querySelector('[data-refresh]') as HTMLElement).click()
+    expect(heard).toEqual([])
+    await micro()
     expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
     expect(tags()).toBe(0)
+    expect(document.head.querySelectorAll('style[data-forsion-addon-style]')).toHaveLength(1)
     ;(o.el.querySelector('[data-refresh]') as HTMLElement).click()
     await micro()
     expect(heard).toEqual([])
@@ -534,7 +540,7 @@ describe('别处标「停住」(paused,第 5 步的体检 / 熔断):这一条不
     o.close()
   })
 
-  it('登记时就已停住(拓展整个被停着):不挂、样式不进文档;\'mismatch\' 不摘(没对上的还得接着找)', async () => {
+  it('登记时就已停住(拓展整个被停着):不挂、样式不生效;\'mismatch\' 不摘(没对上的还得接着找)', async () => {
     const a = facade('speak')
     // 模仿第 5 步在登记那一刻(表的 add 通知里)就标停住
     const off = addonHooks.subscribe((c) => { if (c.type === 'add' && c.hook.addonId === 'speak') addonHooks.setStatus(c.hook.id, 'paused') })
@@ -544,7 +550,7 @@ describe('别处标「停住」(paused,第 5 步的体检 / 熔断):这一条不
     const o = open()
     await micro()
     expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
-    expect(document.head.querySelectorAll('style[data-forsion-addon-style]')).toHaveLength(0)
+    expect(document.head.querySelectorAll('style[data-forsion-addon-style]:not([media])')).toHaveLength(0)
     expect(addonHooks.byAddon('speak').map((h) => h.status)).toEqual(['paused', 'paused'])
     // 'mismatch' 只是状态:节点照样挂着、照样找
     const b = facade('tail')
@@ -557,6 +563,155 @@ describe('别处标「停住」(paused,第 5 步的体检 / 熔断):这一条不
     expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
     expect(o.el.querySelectorAll('.fc-body > [data-forsion-addon] > .tail')).toHaveLength(1)
     expect(addonHooks.get(tail.id)!.status).toBe('ok') // 见到了:这里照常重算(不是停住)
+    o.close()
+  })
+})
+
+describe('停住 / 标回来发生在状态通知当中(别处的订阅同步改状态,Codex 12-05 第二轮)', () => {
+  it('必需的那块重新出现 → 它的 ok 通知里别处当场把另一条标回来:那条挂上、状态是 ok(不被旧快照顶成 not-shown)', async () => {
+    const a = facade('pair')
+    const rb = button('Rate'); rb.className = 'rate-x'
+    a.view('review').insert('.fc-rate', rb, { id: 'rate' })
+    a.view('review').insert('.fc-hdr', button('Speak'), { id: 'speak' })
+    const rate = hookOf('pair', 'rate'), speak = hookOf('pair', 'speak')
+    addonHooks.setStatus(speak.id, 'paused')
+    // 模仿第 5 步:rate 见到了 → 当场把 speak 标回来;没见到 → 当场停住 speak
+    const off = addonHooks.subscribe((c) => {
+      if (c.type !== 'status' || c.hook.id !== rate.id) return
+      addonHooks.setStatus(speak.id, c.hook.status === 'ok' ? 'unchecked' : 'paused')
+    })
+    const o = open()
+    await micro()
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(0)
+    o.fc.flip()
+    await micro(); await micro()
+    expect(o.el.querySelectorAll('.rate-x')).toHaveLength(1)
+    expect(o.el.querySelectorAll('.speak')).toHaveLength(1)
+    expect(addonHooks.get(speak.id)!.status).toBe('ok')
+    off()
+    o.close()
+  })
+
+  it('第一次放进去那一刻(connectedCallback,还在 attach 里)拓展把自己停住又标回来:最后恰好一个;再停住 → 0;撤销 → 0', async () => {
+    const a = facade('flip')
+    let armed = true
+    class Flicker extends HTMLElement {
+      connectedCallback(): void {
+        const h = addonHooks.byAddon('flip', 'view-insert')[0]
+        if (!armed || !h) return
+        armed = false
+        addonHooks.setStatus(h.id, 'paused')
+        addonHooks.setStatus(h.id, 'unchecked')
+      }
+    }
+    customElements.define('addon-flicker-x', Flicker)
+    const o = open()
+    await micro()
+    const off = a.view('review').insert('.fc-hdr', document.createElement('addon-flicker-x'), { id: 'flick' })
+    expect(armed).toBe(false) // 确实在第一次放进去时触发了
+    await micro(); await micro()
+    const hookId = hookOf('flip', 'flick').id
+    expect(addonNodes(o.el)).toHaveLength(1)
+    for (let i = 0; i < 3; i++) { o.fc.render(); await micro() }
+    expect(addonNodes(o.el)).toHaveLength(1)
+    addonHooks.setStatus(hookId, 'paused')
+    await micro()
+    expect(addonNodes(o.el)).toHaveLength(0)
+    o.fc.render(); await micro()
+    expect(addonNodes(o.el)).toHaveLength(0)
+    off()
+    addonHooks.setStatus(hookId, 'unchecked') // 撤掉之后再改状态:表里已没有它,什么都不发生
+    await micro()
+    o.fc.render(); await micro()
+    expect(addonNodes(o.el)).toHaveLength(0)
+    o.close()
+  })
+
+  it('一个视图开着两份时停住:两份都不调拓展(停住那一刻起)、都摘干净;标回来两份各听一次', async () => {
+    const a = facade('two')
+    const heard: string[] = []
+    a.view('review').on('[data-refresh]', 'click', () => { heard.push('x') }, { id: 'listen' })
+    const o1 = open(), o2 = open()
+    await micro()
+    const h = hookOf('two', 'listen')
+    const click = (o: { el: HTMLElement }) => (o.el.querySelector('[data-refresh]') as HTMLElement).click()
+    click(o1); click(o2)
+    expect(heard).toHaveLength(2)
+    addonHooks.setStatus(h.id, 'paused')
+    click(o2); click(o1)
+    await micro()
+    click(o1); click(o2)
+    expect(heard).toHaveLength(2)
+    addonHooks.setStatus(h.id, 'unchecked')
+    await micro()
+    click(o1); click(o2)
+    expect(heard).toHaveLength(4)
+    o1.close(); o2.close()
+  })
+
+  it('读字那一刻改状态的通知里被停住:text() 给 null', async () => {
+    const a = facade('reader')
+    const o = open()
+    await micro()
+    expect(a.view('review').text('.fc-face')).toBe('Question 1')
+    const t = addonHooks.byAddon('reader', 'view-text')[0]
+    addonHooks.setStatus(t.id, 'not-shown')
+    const off = addonHooks.subscribe((c) => { if (c.type === 'status' && c.hook.id === t.id && c.hook.status === 'ok') addonHooks.setStatus(t.id, 'paused') })
+    expect(a.view('review').text('.fc-face')).toBeNull()
+    expect(addonHooks.get(t.id)!.status).toBe('paused')
+    off()
+    o.close()
+  })
+
+  it('标回来排回原位:同一拓展同一位置的两个 insert、两段样式,次序和停住之前一样', async () => {
+    const a = facade('order')
+    const one = button('One'); one.className = 'one'
+    const two = button('Two'); two.className = 'two'
+    a.view('review').insert('.fc-hdr', one, { id: 'one' })
+    a.view('review').insert('.fc-hdr', two, { id: 'two' })
+    a.style('.fc-btn { color: red }')
+    a.style('.fc-btn { color: blue }')
+    const o = open()
+    await micro()
+    const order = () => Array.from(o.el.querySelectorAll('.fc-hdr > [data-forsion-addon]')).map((n) => n.getAttribute(ANCHOR_ATTR))
+    const styleOrder = () => Array.from(document.head.querySelectorAll('style[data-forsion-addon-style]')).map((t) => (t.textContent!.includes('red') ? 'red' : 'blue'))
+    expect(order()).toEqual(['order/one', 'order/two'])
+    expect(styleOrder()).toEqual(['red', 'blue'])
+    const first = hookOf('order', 'one')
+    const red = addonHooks.byAddon('order', 'style')[0]
+    addonHooks.setStatus(first.id, 'paused'); addonHooks.setStatus(red.id, 'paused')
+    await micro()
+    expect(order()).toEqual(['order/two'])
+    addonHooks.setStatus(first.id, 'unchecked'); addonHooks.setStatus(red.id, 'unchecked')
+    await micro()
+    expect(order()).toEqual(['order/one', 'order/two'])
+    expect(styleOrder()).toEqual(['red', 'blue'])
+    expect(document.head.querySelectorAll('style[data-forsion-addon-style][media]')).toHaveLength(0)
+    o.close()
+  })
+})
+
+describe('同一位置上几个拓展的先后:按挂接表 byBase(第 5 步的详情页排序),这次打开里固定、改了下次打开生效', () => {
+  it('两个拓展挂在同一处:顺序跟 byBase;重画不变;byBase 换了顺序,重开视图才换', async () => {
+    const a = facade('first')
+    const b = facade('second')
+    const ab = button('A'); ab.className = 'a'
+    const bb = button('B'); bb.className = 'b'
+    a.view('review').insert('.fc-hdr', ab, { id: 'a' })
+    b.view('review').insert('.fc-hdr', bb, { id: 'b' })
+    const order = (el: Element) => Array.from(el.querySelectorAll('.fc-hdr > [data-forsion-addon]')).map((n) => n.getAttribute(ANCHOR_ATTR))
+    let o = open()
+    await micro()
+    expect(order(o.el)).toEqual(['first/a', 'second/b'])
+    const real = addonHooks.byBase
+    const spy = vi.spyOn(addonHooks, 'byBase').mockImplementation((base, kind) => real(base, kind).slice().reverse())
+    for (let i = 0; i < 3; i++) { o.fc.render(); await micro() }
+    expect(order(o.el)).toEqual(['first/a', 'second/b']) // 这次打开里不变
+    o.close()
+    o = open()
+    await micro()
+    expect(order(o.el)).toEqual(['second/b', 'first/a'])
+    spy.mockRestore()
     o.close()
   })
 })

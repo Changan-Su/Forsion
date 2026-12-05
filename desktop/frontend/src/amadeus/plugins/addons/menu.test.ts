@@ -191,16 +191,21 @@ describe('update / 回调 / 停用', () => {
     expect(labels(f.last())).toEqual(['Export deck', 'Rename'])
   })
 
-  it('别处标「停住」(paused,第 5 步):开着的菜单当场去掉那一项、新开的不加、不认菜单、状态不顶掉;标回来开着的那份放回', () => {
+  it('别处标「停住」(paused,第 5 步):开着的菜单(下一个微任务里)去掉那一项、点了也不调、新开的不加、不认菜单、状态不顶掉;标回来放回', async () => {
     const a = facade('anki')
-    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const xRun = vi.fn()
+    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run: xRun })
     const b = facade('other')
     b.menu({ has: 'Export deck' }).add({ id: 'y', label: 'Y', run() {} })
     const f = fakeOpen()
     menuOpen('flashcards', [item('Export deck'), item('Rename')], f.open)
     expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'X', 'Y'])
     const x = addonHooks.byAddon('anki')[0]
+    const shown = f.last()[3] as Item
     addonHooks.setStatus(x.id, 'paused')
+    shown.run() // 还没重画:点了也不调
+    expect(xRun).not.toHaveBeenCalled()
+    await Promise.resolve()
     expect(labels(f.last())).toEqual(['Export deck', 'Rename', '—', 'Y'])
     // 停着时:新开的菜单不加它;连两个不一样的菜单都对上也不记成认不准(停着的不认菜单),状态仍 paused
     const g = fakeOpen()
@@ -217,8 +222,64 @@ describe('update / 回调 / 停用', () => {
     menuOpen('flashcards', [item('Export deck'), item('Rename')], g.open)
     expect(labels(g.last())).toEqual(['Export deck', 'Rename'])
     addonHooks.setStatus(x.id, 'unchecked')
+    await Promise.resolve()
     expect(labels(g.last())).toEqual(['Export deck', 'Rename', '—', 'X'])
     expect(addonHooks.get(x.id)!.status).toBe('unchecked') // 放回不改状态(下一次打开才重新判)
+  })
+
+  it('登记那一刻就被标停住(表的 add 通知里):不加;标回来后没认定过菜单的等下次打开', async () => {
+    const a = facade('anki')
+    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const f = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], f.open)
+    expect(labels(f.last())).toEqual(['Export deck', '—', 'X'])
+    const b = facade('late')
+    const off = addonHooks.subscribe((c) => { if (c.type === 'add' && c.hook.addonId === 'late') addonHooks.setStatus(c.hook.id, 'paused') })
+    b.menu({ has: 'Export deck' }).add({ id: 'y', label: 'Y', run() {} })
+    off()
+    const y = addonHooks.byAddon('late')[0]
+    expect(y.status).toBe('paused')
+    const g = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], g.open)
+    expect(labels(g.last())).toEqual(['Export deck', '—', 'X'])
+    addonHooks.setStatus(y.id, 'unchecked')
+    await Promise.resolve()
+    // 放回要先认定过菜单:没认定过的,这一次不加(重画只按认定过的判断,不从可能已关掉的菜单学)—— 下一次打开才判
+    expect(labels(g.last())).toEqual(['Export deck', '—', 'X'])
+    const h = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], h.open)
+    expect(labels(h.last())).toEqual(['Export deck', '—', 'X', 'Y'])
+  })
+
+  it('打开菜单学的时候,另一条改状态的通知里别处当场停住了前面已收下的那条:这份菜单不画它', () => {
+    const a = facade('anki')
+    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const b = facade('dup')
+    b.menu({ has: 'Rename' }).add({ id: 'y', label: 'Y', run() {} })
+    const x = addonHooks.byAddon('anki')[0], y = addonHooks.byAddon('dup')[0]
+    const off = addonHooks.subscribe((c) => { if (c.type === 'status' && c.hook.id === y.id && c.hook.status === 'mismatch') addonHooks.setStatus(x.id, 'paused') })
+    const f = fakeOpen()
+    menuOpen('flashcards', [item('Export deck'), item('Rename'), item('Rename')], f.open) // Rename 两条:y 认不准 → mismatch
+    off()
+    expect(addonHooks.get(y.id)!.status).toBe('mismatch')
+    expect(addonHooks.get(x.id)!.status).toBe('paused')
+    expect(labels(f.last())).toEqual(['Export deck', 'Rename', 'Rename'])
+  })
+
+  it('别处标了 mismatch 的:换行重画不加;新打开的菜单重新判,对上了照加、状态回到 ok', async () => {
+    const a = facade('anki')
+    a.menu({ has: 'Export deck' }).add({ id: 'x', label: 'X', run() {} })
+    const x = addonHooks.byAddon('anki')[0]
+    const f = fakeOpen()
+    const handle = menuOpen('flashcards', [item('Export deck')], f.open)
+    expect(labels(f.last())).toEqual(['Export deck', '—', 'X'])
+    addonHooks.setStatus(x.id, 'mismatch')
+    handle.update([item('Export deck')])
+    expect(labels(f.last())).toEqual(['Export deck'])
+    const g = fakeOpen()
+    menuOpen('flashcards', [item('Export deck')], g.open)
+    expect(labels(g.last())).toEqual(['Export deck', '—', 'X'])
+    expect(addonHooks.get(x.id)!.status).toBe('ok')
   })
 
   it('换了语言对不上(other-locale)体检判不了;几个拓展的项按挂接表 byBase 的先后', () => {

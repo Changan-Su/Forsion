@@ -13,7 +13,8 @@
  *    隐藏窗口里还会被节流)。
  *  - 摆对了的一轮零写入。按「同一目标 + 同一位置」整组比对,不逐个问「我是不是最后一个」——
  *    那样两个挂在末尾的会互相抢位、永远打转。
- *  - 同一位置上几个挂件按 (order, 拓展登记先后, 挂件登记先后) 排,重画多少次都不变。
+ *  - 同一位置上几个挂件按 (order, 拓展登记先后, 挂件的 sortKey —— 缺省是登记先后) 排,重画多少次都不变;
+ *    宿主给 insert 传 sortKey(它那边的登记先后),撤下再挂回去也排回原位。
  *  - 指到多处只挂第一处(文档顺序),hooks() 里写明匹配到几处。
  *  - on() 的回调由宿主调用并 try/catch,出错带着拓展 id 和挂件 id 报出来;只听不拦:
  *    stopPropagation / preventDefault 换成空操作(在捕获阶段先于原插件拿到事件,不拦的话拓展能掐掉原插件自己的处理)。
@@ -108,7 +109,7 @@ export interface ViewAnchorsOptions {
 export interface AnchorScope {
   readonly owner: string
   /** 把 el 放进 selector 匹配到的第一块里(start / end)或旁边(before / after)。返回撤销函数。 */
-  insert(selector: string, el: Element, opts: { id: string; position?: AnchorPosition }): () => void
+  insert(selector: string, el: Element, opts: { id: string; position?: AnchorPosition; sortKey?: number }): () => void
   /** 听 selector 那一块里的事件(根上委托,重画后不用重挂)。返回撤销函数。 */
   on(selector: string, event: string, fn: (e: Event, match: Element) => void, opts?: { id?: string }): () => void
   /** 只看 selector 那一块在不在(不放东西、不听事件),「见没见到」和同 id 的 insert 记在同一笔账上。返回撤销函数。 */
@@ -144,6 +145,8 @@ interface Hook {
   rank: number
   scopeSeq: number
   seq: number
+  /** 同一拓展、同一位置上几个挂件的先后(缺省 = seq;宿主传登记先后,撤下再挂回去也排回原位) */
+  sortKey: number
   position: AnchorPosition
   wrapper: HTMLElement | null
   event: string
@@ -228,7 +231,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     }
   }
 
-  const ordered = (): Hook[] => [...hooks.values()].sort((a, b) => a.rank - b.rank || a.scopeSeq - b.scopeSeq || a.seq - b.seq)
+  const ordered = (): Hook[] => [...hooks.values()].sort((a, b) => a.rank - b.rank || a.scopeSeq - b.scopeSeq || a.sortKey - b.sortKey || a.seq - b.seq)
 
   /** 这一组容器在 target 的这个位置上是不是正好按顺序排着 */
   const inPlace = (target: Element, pos: AnchorPosition, list: Hook[]): boolean => {
@@ -434,7 +437,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       const rank = scopeOpts.order ?? Number.MAX_SAFE_INTEGER
       const scopeVersion = scopeOpts.version ?? version
       const base = (id: string, selector: string, kind: 'insert' | 'on' | 'watch'): Hook => ({
-        key: `${owner}\u0000${id}`, owner, id, kind, selector, rank, scopeSeq: seq, seq: hookSeq++,
+        key: `${owner}\u0000${id}`, owner, id, kind, selector, rank, scopeSeq: seq, seq: hookSeq, sortKey: hookSeq++,
         position: 'end', wrapper: null, event: '', fn: null, stopped: null,
         matches: 0, placements: 0, missRun: 0, maxMissRun: 0,
         historyKey: `${owner}\u0000${id}\u0000${selector}`,
@@ -442,7 +445,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       })
       return {
         owner,
-        insert(selector, el, { id, position = 'end' }) {
+        insert(selector, el, { id, position = 'end', sortKey }) {
           if (closed) throw new Error('View anchors are closed')
           if (!id) throw new Error('insert needs an id')
           if (!POSITIONS.includes(position)) throw new Error(`Unknown position: ${position}`)
@@ -450,6 +453,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           if (el === root || el.contains(root)) throw new Error('Cannot insert the view root')
           const h = base(id, selector, 'insert')
           h.position = position
+          if (typeof sortKey === 'number' && Number.isFinite(sortKey)) h.sortKey = sortKey
           const w = doc.createElement('span')
           w.setAttribute(ANCHOR_ATTR, `${owner}/${id}`)
           w.style.display = 'contents'
