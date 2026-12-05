@@ -1,22 +1,42 @@
 /**
- * `ctx.base.commands`:接在原插件的命令上(方案 4.3「接在命令上的动作,语义写死」)。第 2 步实现;第 1 步只定形状与调用点。
+ * `ctx.base.commands`:接在原插件的命令上(方案 4.3「接在命令上的动作,语义写死」)。第 2 步(2026-12-05)。
  *
  * 合成发生在派发的那一刻:命令登记进 store 之前包一层(`wrapCommandEntry`,宿主 registerCommand 处唯一调用点),
- * 六个入口(命令面板 / 快捷键 / Ribbon / 手机「⋯」、设置详情页、Agent 调用、编码工作室发布、沙箱 / 台架)读的都是
- * 登记时存下的那个函数,所以不逐个改入口。拓展开、关、出错只是挂接表多一条少一条,下一次派发按新的合成;
- * 原插件的 setup 不重跑。
+ * 六个入口(命令面板 / 快捷键 / Ribbon / 手机「⋯」/ 首方 runCommand、设置详情页、Agent 调用、编码工作室发布、
+ * 沙箱 / 台架)读的都是登记时存下的那个函数,所以不逐个改入口。拓展开、关、出错只是挂接表多一条少一条,
+ * 下一次派发按新的合成;原插件的 setup 不重跑。
+ *
+ * 派发一次(`composeCommandRun`):
+ *  · 这条命令上没有生效的挂接 → 原样调原函数(同步返回、同步抛错都和没装拓展一样)。
+ *  · 前面问一句(各拓展依次):只有明确返回 `false` 才取消这一次(后面接的那些也不跑)。出错、超过 5 秒没回
+ *    (拓展开着宿主确认框时停表,框关了再给 5 秒)、拓展中途被停 → 当它没装,原动作照跑;出错和超时记到这个拓展头上
+ *    (同一步只记一次:超时之后它再抛错不再记)。取消时:人点的回 `undefined`;Agent 调的抛 `AddonCommandCancelledError`
+ *    (回执写明被谁取消,不能让 Agent 以为做成了)。
+ *  · 原动作最多跑一次,出错不重放,错原样交给调用方,后面那一步不跑。
+ *  · 后面接一步(各拓展依次):只在原动作成功之后跑,拿到原动作的回执;**调用方不等它**(回执在原动作做完那一刻就交回),
+ *    它出错只记账。一步超过 5 秒不再等它、接着跑下一个拓展的那一步(慢不算错;它之后真出错照样记)。
+ *  · 拓展拿到的参数和回执是冻结的副本:问一句不是改一句(改参数 / 接管原动作不在第 1 期)。
+ *  · Agent 调用(`invoke.run`,或没给 `invoke.run` 时经 `addonAgentFallback` 回落到 `run`):只跑声明了 `{ agent: true }`
+ *    的那几步 —— 原作者同意 Agent 调原命令,不等于同意拓展那一步也跟着跑。沙箱 / 台架按人点算。
  *
  * 改标题、换默认键、隐藏不走派发,走命令桥写命令表那条路(`commandRows` + `onCommandRowsChanged`,
- * pluginCommandBridge.ts 里的调用点)。
+ * pluginCommandBridge.ts 里的调用点)。两扇门落成同一种挂接('command-overlay'):拓展 main.js 里的
+ * `ctx.base.commands.overlay(id, patch)`,和不写代码的 manifest `overlay.commands`(`registerManifestOverlay`,
+ * 拓展起来那一刻登记,记在拓展那本账上)。用户自己给这条命令设的键永远优先,这里改的只是默认键。隐藏 = 不进命令表
+ * (命令面板、快捷键、Ribbon、手机「⋯」、Agent 的命令目录都看不到);原插件自己的按钮直接调 run,不受影响。
  */
-import type { CommandContribution, PluginText } from '../types'
+import type { AddonManifestOverlay } from '@amadeus-shared/ipc'
+import type { EffectScope } from '../effectScope'
+import type { CommandContribution, PluginContext, PluginText } from '../types'
+import { isPluginText, pluginText } from '../pluginText'
+import { recordAddonFault, runAddonStep, type AddonStepRef } from './attribution'
 import { addonHooks } from './hookTable'
-import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookRecord, type AddonPresence } from './types'
+import type { AddonFacadeEnv, AddonHookKind, AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 
 /** 前面问一句。返回 `false`(或 resolve 成 false)= 取消这一次,后面接的那些也不跑;其它情况原动作照跑。
- *  出错 / 超过 5 秒没回(没在等宿主确认框)按没装处理:原动作照跑一次,记一次错。 */
+ *  出错 / 超过 5 秒没回(没在等宿主确认框)按没装处理:原动作照跑一次,记一次错。参数是冻结的副本。 */
 export type AddonBeforeStep = (args: Record<string, unknown> | undefined) => boolean | void | Promise<boolean | void>
-/** 后面接一步:只在原动作成功做完之后跑,拿到原动作的回执;出错不影响原动作已经做完的结果和回给调用方的回执。 */
+/** 后面接一步:只在原动作成功做完之后跑,拿到原动作的回执(冻结的副本);调用方不等它,出错不影响原动作的结果和回执。 */
 export type AddonAfterStep = (args: Record<string, unknown> | undefined, receipt: unknown) => void | Promise<void>
 
 export interface AddonCommandStepOptions {
@@ -46,15 +66,156 @@ export interface AddonCommandsMembers {
   commands: AddonCommandsApi
 }
 
-export function createCommandsMembers(_env: AddonFacadeEnv): AddonCommandsMembers {
+/** 前面问一句等多久、后面接一步等多久再接着往下走(拓展开着宿主确认框时不计)。 */
+export const ADDON_STEP_TIMEOUT_MS = 5000
+
+/** Agent 调的命令被拓展「前面问一句」取消了(人点的取消不抛,回 undefined)。 */
+export class AddonCommandCancelledError extends Error {
+  readonly code = 'addon-cancelled'
+  constructor(readonly commandId: string, readonly addonId: string) {
+    super(`command "${commandId}" was cancelled by add-on "${addonId}"`)
+    this.name = 'AddonCommandCancelledError'
+  }
+}
+
+// ───────────────────────────── 挂接:登记 ─────────────────────────────
+
+type StepPayload =
+  | { kind: 'before'; step: AddonBeforeStep }
+  | { kind: 'after'; step: AddonAfterStep }
+  | { kind: 'overlay'; patch: AddonCommandOverlay }
+/** 每条挂接带的东西(函数、改法)。挂接表只记「谁对哪条命令做了哪一类」,函数不进表;记录撤了这份跟着被回收。 */
+const payloads = new WeakMap<AddonHookRecord, StepPayload>()
+
+/** 这些状态下这一条不生效:被熔断、整体停着、原插件换版后没对上。 */
+const INACTIVE: ReadonlySet<AddonHookStatus> = new Set<AddonHookStatus>(['faulted', 'paused', 'mismatch'])
+const active = (h: AddonHookRecord): boolean => !INACTIVE.has(h.status)
+/** 这一条此刻还在表里、还生效(拓展停用 / 撤销 / 熔断之后迟到的回调按它作废)。 */
+const live = (h: AddonHookRecord): boolean => addonHooks.get(h.id) === h && active(h)
+
+function register(env: AddonFacadeEnv, kind: AddonHookKind, commandId: unknown, opts: AddonCommandStepOptions | undefined, payload: StepPayload): () => void {
+  if (typeof commandId !== 'string' || !commandId.trim()) throw new TypeError(`ctx.base.commands: the command id must be the base plugin's own command id (got ${typeof commandId})`)
+  const { hook, revoke } = addonHooks.register({
+    addonId: env.addonId, baseId: env.base.id, kind, target: { name: commandId },
+    ...(opts?.agent === true ? { agent: true } : {}),
+    ...(opts?.optional === true ? { optional: true } : {}),
+  }, env.scope)
+  payloads.set(hook, payload)
+  return revoke
+}
+
+function cleanOverlay(patch: unknown): AddonCommandOverlay {
+  if (!patch || typeof patch !== 'object') throw new TypeError('ctx.base.commands.overlay needs { title?, hotkey?, hidden? }')
+  const p = patch as Record<string, unknown>
+  if (p.title !== undefined && !isPluginText(p.title)) throw new TypeError('overlay title must be a string, () => string or { zh, en }')
+  if (p.hotkey !== undefined && p.hotkey !== null && typeof p.hotkey !== 'string') throw new TypeError('overlay hotkey must be a string or null')
+  if (p.hidden !== undefined && typeof p.hidden !== 'boolean') throw new TypeError('overlay hidden must be a boolean')
   return {
-    commands: {
-      before: () => { throw new AddonNotImplementedError('commands.before') },
-      after: () => { throw new AddonNotImplementedError('commands.after') },
-      overlay: () => { throw new AddonNotImplementedError('commands.overlay') },
+    ...(p.title !== undefined ? { title: p.title as PluginText } : {}),
+    ...(p.hotkey !== undefined ? { hotkey: p.hotkey as string | null } : {}),
+    ...(p.hidden !== undefined ? { hidden: p.hidden as boolean } : {}),
+  }
+}
+
+export function createCommandsMembers(env: AddonFacadeEnv): AddonCommandsMembers {
+  const fn = (name: string, step: unknown): void => {
+    if (typeof step !== 'function') throw new TypeError(`ctx.base.commands.${name} needs a function`)
+  }
+  const commands: AddonCommandsApi = {
+    before(commandId, step, opts) {
+      fn('before', step)
+      return register(env, 'command-before', commandId, opts, { kind: 'before', step })
+    },
+    after(commandId, step, opts) {
+      fn('after', step)
+      return register(env, 'command-after', commandId, opts, { kind: 'after', step })
+    },
+    overlay(commandId, patch) {
+      return register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(patch) })
+    },
+  }
+  return { commands: Object.freeze(commands) }
+}
+
+/** 拓展起来那一刻(host.ts addonContextBuilt):manifest `overlay.commands` 不写代码的改动登记进挂接表,记在拓展那本账上
+ *  (停用 / 重载自动撤)。没有 main.js 的拓展也走到这里(代码为空,setup 什么都不做)。 */
+export function registerManifestOverlay(addonId: string, baseId: string, overlay: AddonManifestOverlay | undefined, scope: EffectScope): void {
+  const env: AddonFacadeEnv = { addonId, base: { id: baseId, packageId: '', version: '' }, scope }
+  for (const [commandId, spec] of Object.entries(overlay?.commands ?? {})) {
+    try {
+      register(env, 'command-overlay', commandId, undefined, { kind: 'overlay', patch: cleanOverlay(spec) })
+    } catch (e) {
+      recordAddonFault({ addonId }, e) // 主进程已消毒过,到这里还不对就是宿主自己的事:记一笔,别的照登
+    }
+  }
+}
+
+// ───────────────────────────── 等确认框时停表 ─────────────────────────────
+
+const openConfirms = new Map<string, number>()
+const confirmWaiters = new Map<string, Set<() => void>>()
+
+function confirmClosed(addonId: string): void {
+  const n = (openConfirms.get(addonId) ?? 1) - 1
+  if (n > 0) { openConfirms.set(addonId, n); return }
+  openConfirms.delete(addonId)
+  const waiters = confirmWaiters.get(addonId)
+  confirmWaiters.delete(addonId)
+  for (const w of waiters ?? []) w()
+}
+
+/** 拓展的 ctx(context.ts decorateAddonContext):把 `ctx.ui.confirm` 换成「开着的时候记一笔」的版本,
+ *  前面问一句的 5 秒钟据此停表(方案 4.3:要等用户回答就用宿主的确认框,等多久都行)。换的是新对象,原插件的 ctx 不动。 */
+export function trackAddonConfirm(ctx: PluginContext, addonId: string): void {
+  const ui = ctx.ui
+  const confirm = ui?.confirm
+  if (!ui || typeof confirm !== 'function') return
+  ctx.ui = {
+    ...ui,
+    confirm(opts) {
+      openConfirms.set(addonId, (openConfirms.get(addonId) ?? 0) + 1)
+      let answer: Promise<boolean>
+      try {
+        answer = confirm.call(ui, opts)
+      } catch (e) {
+        confirmClosed(addonId)
+        throw e
+      }
+      return Promise.resolve(answer).finally(() => confirmClosed(addonId))
     },
   }
 }
+
+/** `ms` 之后调 `onExpire`;到点时这个拓展开着宿主确认框 → 等框都关了再给 `ms`。返回取消函数。 */
+function deadline(addonId: string, ms: number, onExpire: () => void): () => void {
+  let done = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let unwait: (() => void) | undefined
+  const arm = (): void => { timer = setTimeout(fire, ms) }
+  const fire = (): void => {
+    timer = undefined
+    if (done) return
+    if (openConfirms.get(addonId)) {
+      const waiter = (): void => { unwait = undefined; if (!done) arm() }
+      let set = confirmWaiters.get(addonId)
+      if (!set) confirmWaiters.set(addonId, (set = new Set()))
+      set.add(waiter)
+      const mine = set
+      unwait = () => { mine.delete(waiter) }
+      return
+    }
+    done = true
+    onExpire()
+  }
+  arm()
+  return () => {
+    done = true
+    if (timer !== undefined) clearTimeout(timer)
+    unwait?.()
+  }
+}
+
+// ───────────────────────────── 派发 ─────────────────────────────
 
 /** 这一次派发是谁发起的:人(面板 / 快捷键 / Ribbon / 按钮)还是 Agent(`invoke.run`,或没给 `invoke.run` 时的回落)。 */
 export type CommandDispatchSource = 'human' | 'agent'
@@ -69,12 +230,98 @@ export function asAgentDispatch<R>(fn: () => R): R {
   try { return fn() } finally { agentFallbackDepth-- }
 }
 
-/** 派发那一刻的合成(第 2 步实现「前面问一句 → 原动作最多一次 → 后面接一步」)。现在:原样调原动作,返回值、同步与否都不变。 */
+const isThenable = (v: unknown): v is PromiseLike<unknown> => !!v && typeof (v as { then?: unknown }).then === 'function'
+
+/** 给拓展看的副本:普通对象和数组逐层复制并冻结,别的(函数、类实例)原样。拓展改不到原动作要用的那一份。 */
+function readonlyCopy<V>(v: V, depth = 0): V {
+  if (!v || typeof v !== 'object' || depth > 8) return v
+  if (Array.isArray(v)) return Object.freeze(v.map((x) => readonlyCopy(x, depth + 1))) as V
+  const proto = Object.getPrototypeOf(v)
+  if (proto !== Object.prototype && proto !== null) return v
+  const out: Record<string, unknown> = {}
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = readonlyCopy(x, depth + 1)
+  return Object.freeze(out) as V
+}
+
+const stepRef = (h: AddonHookRecord, extra: () => boolean = () => true): AddonStepRef =>
+  ({ addonId: h.addonId, hookId: h.id, alive: () => extra() && live(h) })
+
+/** 此刻对这条命令生效的那几条(按登记先后)。 */
+function hooksFor(pluginId: string, commandId: string, kind: 'command-before' | 'command-after', source: CommandDispatchSource): AddonHookRecord[] {
+  return addonHooks.byBase(pluginId, kind).filter((h) =>
+    h.target.name === commandId && active(h) && (source === 'human' || h.agent === true) && payloads.get(h)?.kind === (kind === 'command-before' ? 'before' : 'after'))
+}
+
+/** 问一句:'cancel' 只在它明确答 false 时;出错 / 超时(记一笔)/ 这一条中途没了(不记)都是 'go'。 */
+function askBefore(h: AddonHookRecord, args: Record<string, unknown> | undefined): Promise<'go' | 'cancel'> {
+  const payload = payloads.get(h)
+  if (payload?.kind !== 'before') return Promise.resolve('go')
+  return new Promise((resolve) => {
+    let decided = false
+    let stop = (): void => {}
+    let off = (): void => {}
+    const finish = (verdict: 'go' | 'cancel'): void => {
+      if (decided) return
+      decided = true
+      stop()
+      off()
+      resolve(verdict)
+    }
+    // 拓展停用 / 撤了这一条 / 被停:不再等,当它没装(迟到的回答作废,不记错)
+    off = addonHooks.subscribe((c) => { if (c.hook === h && (c.type === 'remove' || !active(c.hook))) finish('go') })
+    stop = deadline(h.addonId, ADDON_STEP_TIMEOUT_MS, () => {
+      if (decided) return
+      recordAddonFault({ addonId: h.addonId, hookId: h.id }, new Error(`before-step on "${h.target.name}" did not answer within ${ADDON_STEP_TIMEOUT_MS / 1000}s`))
+      finish('go')
+    })
+    // 定了之后(超时 / 中途没了)它再答、再抛都作废:alive 跟着 decided 一起翻,同一步只记一次错
+    void runAddonStep(stepRef(h, () => !decided), () => payload.step(readonlyCopy(args)))
+      .then((r) => finish(r.ok && r.value === false ? 'cancel' : 'go'))
+  })
+}
+
+/** 后面接的那几步,依次跑;每一步最多等 5 秒(不算错)就接着跑下一个。 */
+async function runAfterSteps(hooks: readonly AddonHookRecord[], args: Record<string, unknown> | undefined, receipt: unknown): Promise<void> {
+  const a = readonlyCopy(args)
+  const r = readonlyCopy(receipt)
+  for (const h of hooks) {
+    const payload = payloads.get(h)
+    if (payload?.kind !== 'after' || !live(h)) continue
+    const done = runAddonStep(stepRef(h), () => payload.step(a, r))
+    await new Promise<void>((resolve) => {
+      const stop = deadline(h.addonId, ADDON_STEP_TIMEOUT_MS, resolve)
+      void done.then(() => { stop(); resolve() })
+    })
+  }
+}
+
+/** 原动作跑一次;成功了(同步值或 promise 兑现)再放后面那几步出去。返回值原样交回调用方,不等后面那几步。 */
+function runThenAfter<A extends Record<string, unknown> | undefined, R>(original: (args: A) => R, args: A, after: readonly AddonHookRecord[]): R {
+  const value = original(args) // 同步抛错原样往外抛,后面那几步不跑
+  if (!after.length) return value
+  if (isThenable(value)) Promise.resolve(value).then((v) => runAfterSteps(after, args, v), () => {}) // 原动作出错:错归调用方,后面不跑
+  else queueMicrotask(() => { void runAfterSteps(after, args, value) })
+  return value
+}
+
+/** 派发那一刻的合成:前面问一句 → 原动作最多一次 → 后面接一步。没有生效的挂接 → 就是 `original(args)`。 */
 export function composeCommandRun<A extends Record<string, unknown> | undefined, R>(
-  _pluginId: string, _commandId: string, _source: CommandDispatchSource,
+  pluginId: string, commandId: string, source: CommandDispatchSource,
   original: (args: A) => R, args: A,
 ): R {
-  return original(args)
+  const before = hooksFor(pluginId, commandId, 'command-before', source)
+  const after = hooksFor(pluginId, commandId, 'command-after', source)
+  if (!before.length && !after.length) return original(args)
+  if (!before.length) return runThenAfter(original, args, after)
+  return (async () => {
+    for (const h of before) {
+      if ((await askBefore(h, args)) === 'cancel') {
+        if (source === 'agent') throw new AddonCommandCancelledError(commandId, h.addonId)
+        return undefined
+      }
+    }
+    return runThenAfter(original, args, after)
+  })() as unknown as R
 }
 
 /**
@@ -104,18 +351,67 @@ export function wrapCommandEntry<T extends CommandContribution>(pluginId: string
   return wrapped
 }
 
-/** 命令桥写命令表之前那一处调用点:按挂接表套上改标题 / 换键 / 隐藏(第 2 步实现)。
- *  约定:表没变时必须原样返回同一批对象(桥按 `item` 引用判「没变就不碰命令表」),现在恒原样返回。 */
+// ───────────────────────────── 改样子(命令表) ─────────────────────────────
+
+/** 原命令对象 → 套过改法的那一份(改法那几条没变就复用同一个对象:命令桥按 `item` 引用判「没变就不碰命令表」)。 */
+const derived = new WeakMap<CommandContribution, { sig: string; item: CommandContribution }>()
+
+function patchItem(orig: CommandContribution, patch: AddonCommandOverlay): CommandContribution {
+  const item: CommandContribution = { ...orig } // run / invoke 还是包过的那一份,派发照样合成
+  const title = patch.title
+  if (typeof title === 'string') item.title = title
+  else if (title !== undefined) item.title = () => pluginText(title, pluginText(orig.title)) // { zh, en } / 函数:渲染期按当前语言求值,出错回原标题
+  if (patch.hotkey === null) delete item.hotkey
+  else if (typeof patch.hotkey === 'string') item.hotkey = patch.hotkey // 用户设过的键照旧优先(命令桥按用户覆盖判)
+  return item
+}
+
+/** 命令桥写命令表之前那一处调用点:按挂接表套上改标题 / 换键 / 隐藏。同一条命令上几条改法按登记先后,后来的覆盖同一字段。
+ *  约定:表没变时原样返回同一批对象(没有一条改法 → 就是 `rows`;没被改的行原样;被改的行 `item` 是缓存的同一个)。 */
 export function commandRows<T extends { pluginId: string; item: CommandContribution }>(rows: readonly T[]): readonly T[] {
-  return rows
+  const overlays = new Map<string, AddonHookRecord[]>()
+  for (const pluginId of new Set(rows.map((o) => o.pluginId))) {
+    const list = addonHooks.byBase(pluginId, 'command-overlay').filter((h) => active(h) && payloads.get(h)?.kind === 'overlay')
+    if (list.length) overlays.set(pluginId, list)
+  }
+  if (!overlays.size) return rows
+  const out: T[] = []
+  for (const row of rows) {
+    const mine = overlays.get(row.pluginId)?.filter((h) => h.target.name === row.item.id)
+    if (!mine?.length) { out.push(row); continue }
+    const patch: AddonCommandOverlay = {}
+    for (const h of mine) Object.assign(patch, (payloads.get(h) as { patch: AddonCommandOverlay }).patch)
+    if (patch.hidden) continue
+    const sig = mine.map((h) => h.id).join(',')
+    let d = derived.get(row.item)
+    if (!d || d.sig !== sig) derived.set(row.item, (d = { sig, item: patchItem(row.item, patch) }))
+    out.push({ ...row, item: d.item })
+  }
+  return out
 }
 
-/** 挂接表里改命令样子的那几条变了 → 叫命令桥重新同步。返回退订。 */
+/** 挂接表里改命令样子的那几条变了 → 叫命令桥重新同步(同一轮里的几条变化并成一次;登记那一刻改法还没挂上,推一拍才齐)。返回退订。 */
 export function onCommandRowsChanged(resync: () => void): () => void {
-  return addonHooks.subscribe((change) => { if (change.hook.kind === 'command-overlay') resync() })
+  let queued = false
+  let on = true
+  const off = addonHooks.subscribe((change) => {
+    if (change.hook.kind !== 'command-overlay' || queued) return
+    queued = true
+    queueMicrotask(() => { queued = false; if (on) resync() })
+  })
+  return () => { on = false; off() }
 }
 
-/** 「命令还在不在」:原插件此刻登记着这条命令吗。没登记 = 还没出现(运行中才登记的命令先不算错,方案 4.5「等它登记」)。 */
-export function checkCommandTarget(hook: AddonHookRecord, commands: readonly { pluginId: string; item: { id: string } }[]): AddonPresence {
-  return commands.some((o) => o.pluginId === hook.baseId && o.item.id === hook.target.name) ? 'present' : 'not-yet'
+/** 「命令还在不在」:原插件此刻登记着这条命令吗。没登记:原插件这次起来已经落定(`settled`,第 5 步体检给)→ 没了;
+ *  否则 = 还没出现(运行中才登记的命令先不算错,方案 4.5「等它登记」)。没了的那条带 `optional` 时只跳过这一条,
+ *  不带才停整个拓展(第 5 步按 `hook.optional` 判)。派发时没登记的命令本来就不会被调到,不用另外跳。 */
+export function checkCommandTarget(hook: AddonHookRecord, commands: readonly { pluginId: string; item: { id: string } }[], settled = false): AddonPresence {
+  if (commands.some((o) => o.pluginId === hook.baseId && o.item.id === hook.target.name)) return 'present'
+  return settled ? 'absent' : 'not-yet'
+}
+
+/** 只给测试用:清空确认框计数。 */
+export function resetAddonCommandsForTest(): void {
+  openConfirms.clear()
+  confirmWaiters.clear()
 }

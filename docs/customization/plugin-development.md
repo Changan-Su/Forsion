@@ -657,7 +657,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 ## 插件拓展 `extends` 与 `ctx.base`（2026-12-05 起，测试性）
 
-拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在只做到第一步**：拓展能装上、跟着原插件起停，但还做不了任何事，`ctx.base` 的成员一调就报 `addon-not-implemented`。完整的写法（接在命令前后、听原插件的事、读它的数据、在它的界面上加东西、往它的菜单里加项、样式）后面几步一起补上，现在别拿它做给用户用的功能。
+拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在还没做完**：拓展能装上、跟着原插件起停、能接在原插件的命令前后（见下面「接在命令上」）；`ctx.base` 的其余成员一调就报 `addon-not-implemented`。其余写法（听原插件的事、读它的数据、在它的界面上加东西、往它的菜单里加项、样式）后面几步补上，现在别拿它做给用户用的功能。
 
 **在哪能跑**：只在桌面版，而且要在 设置 › 高级 › 测试性功能 里打开「插件拓展」（缺省关，重启 Forsion 后生效）。开关关着、手机、设备页、网页版、旧版 Forsion、商店更新，都把拓展包列成「接口版本不兼容」，代码一行不读。
 
@@ -683,7 +683,35 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 **起停**：`extends` 算一条前置（同 `requiresPlugins`）。原插件先起；原插件停用、卸载、换版本，拓展先停，原插件回来后它跟着回来。拓展自己开、关、出错，原插件的 setup 不重跑，它开着的标签页还在。
 
-**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，以及之后各步要用的 `commands` / `on` / `files` / `data` / `storage` / `view` / `style` / `menu`，现在都是空壳）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见下一段；之后各步要用的 `on` / `files` / `data` / `storage` / `view` / `style` / `menu` 现在还是空壳）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+
+**接在命令上（`ctx.base.commands`，第 2 步）**：命令名写原插件自己的短名（它 `registerCommand` 的 `id`，比如闪卡的 `flashcards-open`），不带 `amadeus:<插件>:` 前缀。每个调用都返回撤销函数；拓展停用时宿主一并撤。命令从哪里被点（命令面板、快捷键、Ribbon、手机「⋯」、设置详情页、Agent、编码工作室的发布、沙箱）都按同一套规矩合成。
+
+```js
+const base = ctx.base
+// 前面问一句：明确返回 false 才取消这一次；要等用户回答就用宿主的确认框
+base.commands.before('export', () => ctx.ui.confirm({ title: { zh: '导出前先备份？', en: 'Back up before exporting?' } }))
+// 后面接一步：只在原动作成功之后跑，拿到原动作的返回值
+base.commands.after('export', (args, receipt) => { /* 备份 */ })
+// 改样子：标题、默认键、隐藏
+base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck' }, hotkey: 'Mod+Shift+E' })
+```
+
+- 前面问一句：明确返回 `false`（或 resolve 成 `false`）= 取消这一次，原动作和后面接的都不跑。人点的取消安静结束；Agent 调用被取消时，它拿到一条写明被哪个拓展取消的错误。返回别的（`true`、什么都不返回）原动作照跑。抛错、或超过 5 秒没回，按没装处理：原动作照跑一次，记一次错到你的拓展头上。开着 `ctx.ui.confirm` 等用户回答时不计时，框关了再算 5 秒。
+- 后面接一步：只在原动作成功做完之后跑，第二个参数是原动作的返回值（Agent 调用时是它的回执）。调用方不等它；它出错只记账，不影响原动作的结果。超过 5 秒宿主不再等它，接着跑下一个拓展的那一步。原动作出错时它不跑。
+- 同一条命令上的几个拓展按装上的先后依次跑。原动作每次最多跑一次，出错不重放。你拿到的参数和回执是冻结的副本：问一句不是改一句，改参数、接管原动作这一期都不做。
+- Agent：原插件同意 Agent 调它的命令，不等于你这一步也跟着跑。缺省只在人点的时候跑；写 `{ agent: true }` 才在 Agent 调用时也跑。`{ optional: true }` = 原插件新版没了这条命令时只跳过这一条，不停整个拓展。
+- 改样子（`overlay`）：`title` 写字符串、`{ zh, en }` 或返回字符串的函数；`hotkey` 改的是默认键（写法同 `registerCommand` 的 `hotkey`），`null` 去掉原插件的默认键，用户自己设过的键永远优先；`hidden: true` 让这条命令不出现在命令面板、快捷键、Ribbon、手机「⋯」和 Agent 的命令目录里，原插件自己界面上的按钮照常能用。同一字段有几条改法时以后登记的为准；撤了之后标题和键都回到原样。
+- 只改样子不用写代码：写在清单的 `overlay` 里，没有 `main.js` 也能装。
+
+```json
+"overlay": {
+  "commands": {
+    "export": { "title": { "zh": "导出卡组", "en": "Export deck" }, "hotkey": "Mod+Shift+E" },
+    "start-review": { "hidden": true }
+  }
+}
+```
 
 ## 演示舞台 `ctx.stage`（2026-11-20 起，实验）
 

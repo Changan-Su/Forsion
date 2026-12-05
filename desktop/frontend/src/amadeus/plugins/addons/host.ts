@@ -20,7 +20,7 @@ import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types
 import type { PluginMenuEntry } from '../contextMenuSurface'
 import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
-import { asAgentDispatch, commandRows, onCommandRowsChanged, wrapCommandEntry } from './commands'
+import { asAgentDispatch, commandRows, onCommandRowsChanged, registerManifestOverlay, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
@@ -46,6 +46,7 @@ export function addonContextBuilt(pluginId: string, ctx: PluginContext, scope: E
   if (!self || !ext || self.blocked) return
   const base = pluginDependencyIndex(plugins).get(ext.id)
   decorateAddonContext(ctx, pluginId, { id: base?.id ?? ext.id, packageId: ext.id, version: base?.version ?? '' }, scope)
+  registerManifestOverlay(pluginId, base?.id ?? ext.id, self.overlay, scope) // 不写代码的改动(manifest overlay.commands,第 2 步)
 }
 
 /** ctx.app.writeFile。关着:原样返回 `write`。 */

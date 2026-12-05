@@ -151,7 +151,7 @@ export interface AddonBaseInfo {
 
 /**
  * 拓展拿到的 `ctx.base`(只有拓展的 ctx 上有,而且只在「插件拓展」开着的桌面上)。每次调用都落成挂接表里的一条,
- * 都返回撤销函数;拓展停用时宿主一并撤。第 1 期第 1 步只定形状,成员调用会抛「还没实现」(code `addon-not-implemented`)。
+ * 都返回撤销函数;拓展停用时宿主一并撤。还没轮到的那几步,成员调用会抛「还没实现」(code `addon-not-implemented`)。
  */
 export interface AddonBase extends AddonBaseInfo, AddonCommandsMembers, AddonSignalsMembers, AddonDataMembers, AddonViewMembers, AddonMenuMembers {}
 
