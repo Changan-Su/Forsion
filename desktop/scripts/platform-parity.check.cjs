@@ -113,6 +113,8 @@ const SKIP = {
   forgetUserSpace: '设置浮窗卸载用户 Space 后经 onMainAction 让主窗撤注册 / ribbon(09-21)。移动端没有用户自建 Space(spacesList 只给插件包里带的,生命周期随插件、不可单独删)、也没有卫星窗',
   listSkills: 'Root 里仅用于接收设置浮窗的 skills-changed 广播后重读主窗技能清单；移动端设置与 Agent 档案共用一个渲染进程，改动后在原窗口刷新',
   openAgentProfile: 'Root 里仅用于接收设置浮窗的 open-agent 请求并切回主窗 Agent Space；移动端没有卫星窗，设置内直接导航到 Agent 档案',
+  openHumanProfile: 'Root 里仅用于接收设置浮窗「设置 › 记忆 › 画像 · 管理」的 open-me 请求；移动端没有卫星窗，设置在窗里直接跳(且画像只在本机引擎有，手机上那一行不画)',
+  showDetails: 'Root 里仅用于接收设置浮窗「设置 › 记忆 › 项目记忆」的 open-project-memory 请求；移动端没有卫星窗，项目记忆只在本机引擎有，手机上那一行不画',
   getLanguage: 'soft 主题的 panelGap 只喂给 Dockview Shell;单列壳不消费',
   UnitRemoteSurface: '设备远程面(整个主区切过去)是 <webview>+Electron 分区注入,纯 host 概念;移动端拍板不做被连方/内嵌面,App 互联入口 = UnitsSheet 开外部浏览器引导页(2026-08-25)',
   runUnitRoutePayload: 'Root 里只接设置浮窗(设置 › 设备)发来的 unit-route 去处,在主窗开远程面 / 切 vaultSide;移动端没有卫星窗也没有远程面(见上一条)',

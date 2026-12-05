@@ -66,8 +66,10 @@ import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
-import { openAgentProfile } from '../views/agentProfileNav'
+import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
+import { showDetails } from '../stores/detailsSubject'
 import { SpecialAgentsTab } from './SpecialAgentsTab'
+import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
 import { CorePluginUpdates } from './CorePluginUpdates'
@@ -616,6 +618,8 @@ export const SettingsModal: React.FC<{
     ...(!isDesktop && cloudWeb ? [] : ([['general', t('settings.tab.general')]] as Array<[Tab, string]>)),
     ['model', t('modelsettings.title')],
     ...(isDesktop ? ([['agents', t('settings.tab.agents')]] as Array<[Tab, string]>) : []),
+    // 记忆(12-05,史官退场第 2 步):三端都有 —— 网页 / 手机连云端引擎时页里只画云端做得到的几行;设备页(远程来源)只读一句。
+    ['memory', t('settings.tab.memory')],
     // 技能云端可用:desktop 或 Tangu Web 都显示(保持 desktop 原有顺序:agents→skills→mcp…)。
     ...((isDesktop || cloudWeb) ? ([['skills', t('settings.tab.skills')]] as Array<[Tab, string]>) : []),
     // 统一插件页(amadeus-plugins):Forsion 插件(含捆绑包)+ Tangu 引擎插件两区一页;旧 'plugins' 入口已并入(settingsTarget 的别名表)。
@@ -1260,6 +1264,7 @@ export const SettingsModal: React.FC<{
     statusbar: 'settings.page.statusbarDescription',
     model: 'settings.page.modelDescription',
     agents: isDelegatedAdmin() ? 'delegatedAdmin.agentsDescription' : 'settings.page.agentsDescription',
+    memory: 'settings.page.memoryDescription',
     skills: 'globalSkills.intro',
     connectors: 'connectors.pageHint',
     mcp: 'settings.page.mcpDescription',
@@ -1401,13 +1406,28 @@ export const SettingsModal: React.FC<{
     }
   }
 
+  // 「设置 › 记忆」的去处:桌面设置是浮窗,工作台上的跳转由主窗代办(requestMainAction);网页 / 手机设置在窗里,直接跳。
+  // 画像、项目记忆只在本机引擎有(云端 404),设备页那台的资料页也不在这里 → 只给桌面宿主本机。
+  const viaMain = (action: 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
+    if (window.tangu?.requestMainAction) window.tangu.requestMainAction(action, payload)
+    else here()
+    p.onClose()
+  }
+  const hostLocal = isDesktop && !unitPage
+  const memoryNav: MemorySettingsNav = {
+    openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
+    openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
+    openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => showDetails({ kind: 'project', path, records: { at: Date.now(), texts: [] } })) : undefined,
+    openMuse: isDesktop && !isDelegatedAdmin() ? () => openSubPage('agents', 'ag-special') : undefined,
+  }
+
   // 一级入口一个不少,但按用户目标而不是技术归属分组:先找工作区与外观,再找 AI 能力和扩展。
   // Forsion 品牌独立放在导航顶部,不再用一个额外的大类标题重复占据滚动区。
   const navSections: Array<{ key: string; label: string; groups: Array<{ key: string; label: string; tabs: Tab[] }> }> = [
     { key: 'settings', label: '', groups: [
       { key: 'workspace', label: t('settings.group.workspace'), tabs: ['forsion', 'general', 'spaces', 'notes', 'sync'] },
       { key: 'appearance', label: t('settings.group.appearance'), tabs: ['theme', 'shortcuts', 'notifications', 'statusbar'] },
-      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
+      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'memory', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
       { key: 'extensions', label: t('settings.group.extensions'), tabs: ['amadeus-plugins', 'plugin-settings'] },
       { key: 'system', label: t('settings.group.system'), tabs: ['trash', 'permissions', 'units', 'remote-sessions', 'computer-history', 'advanced', 'developer', 'about'] },
     ] },
@@ -2786,7 +2806,8 @@ export const SettingsModal: React.FC<{
                     />
                   </div>
                 )}
-                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} initialRole={initialTarget.pane === 'muse' ? 'muse' : undefined} />}
+                {tab === 'memory' && <MemorySettings cfg={p.cfg} nav={memoryNav} activeSession={p.activeSession} />}
+                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} onOpenMemory={() => goTab('memory')} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包

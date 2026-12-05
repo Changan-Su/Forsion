@@ -110,6 +110,10 @@ export interface ToolContext {
   planMode?: boolean;
   /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
   noChildSessions?: boolean;
+  /** 用户在「设置 › 记忆」关了「让 Agent 记住你」(本机引擎在 run 起点读一次,run 内冻结):remember 不进工具表,直调它的 execute 也拒。 */
+  memoryOff?: boolean;
+  /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
+  pastSessionsOff?: boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */

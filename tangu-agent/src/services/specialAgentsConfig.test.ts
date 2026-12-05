@@ -3,8 +3,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  applySpecialAgentEnableMigration, legacyMusePrompt, normalizeConfig, isWithinActiveHours, buildTodoDedupHint, saveSpecialAgentsConfig, SPECIAL_AGENTS_DEFAULTS, type MuseConfig,
+  applySpecialAgentEnableMigration, legacyMusePrompt, normalizeConfig, isWithinActiveHours, buildTodoDedupHint, saveSpecialAgentsConfig, SPECIAL_AGENTS_DEFAULTS, memoryUse, type MuseConfig,
 } from './specialAgentsConfig.js';
+import { configureTangu } from '../seams/runtime.js';
+import { createAiStudioProfile, createTanguProfile } from '../profiles/index.js';
 import { isRoundDue } from './localHistorian.js';
 
 describe('normalizeConfig', () => {
@@ -172,7 +174,7 @@ describe('special-agent enable migration', () => {
       '[specialAgents] historian retired (12-04): mode=fork, prompt(8 chars) kept in config.json but no longer used',
     ]);
     said.mockRestore();
-    expect(c.memory).toEqual({ fillIn: true, everyRounds: 5, summary: true, autoTitle: true, titleFollows: false, autoEmoji: false, harnessCandidates: false });
+    expect(c.memory).toEqual({ fillIn: true, everyRounds: 5, summary: true, autoTitle: true, titleFollows: false, autoEmoji: false, harnessCandidates: false, remember: true, pastSessions: true, dailyTidy: true });
     expect(c.muse.enabled).toBe(false);
     const raw = JSON.parse(readFileSync(join(home, 'config.json'), 'utf8'));
     expect(raw.specialAgentMigrations.memoryUpkeepVersion).toBe(1);
@@ -205,6 +207,33 @@ describe('special-agent enable migration', () => {
     expect(saveSpecialAgentsConfig({ historian: { enabled: false }, memory: { fillIn: true } }).memory).toMatchObject({ fillIn: true, summary: false });
     // 不带史官键的保存(改卜算子)不动 memory
     expect(saveSpecialAgentsConfig({ muse: { heartbeatMinutes: 30 } }).memory).toMatchObject({ fillIn: true, summary: false });
+  }));
+  it('第 2 步三项(记住你 / 过去的对话 / 每天整理)缺省一律开、不跟史官走;显式 false 保留;旧设置页的史官开关不碰它们', () => isolated((home) => {
+    expect(SPECIAL_AGENTS_DEFAULTS.memory).toMatchObject({ remember: true, pastSessions: true, dailyTidy: true });
+    expect(normalizeConfig({ historian: { enabled: false } }).memory).toMatchObject({ fillIn: false, remember: true, pastSessions: true, dailyTidy: true });
+    expect(normalizeConfig({ memory: { remember: false, pastSessions: false, dailyTidy: false } }).memory).toMatchObject({ remember: false, pastSessions: false, dailyTidy: false });
+    expect(normalizeConfig({ memory: { remember: 'no', pastSessions: 0 } }).memory).toMatchObject({ remember: true, pastSessions: true });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true } }, specialAgentMigrations: { ...migrated4, memoryUpkeepVersion: 1 } }));
+    expect(saveSpecialAgentsConfig({ memory: { remember: false } }).memory).toMatchObject({ remember: false, pastSessions: true, dailyTidy: true, fillIn: true });
+    expect(saveSpecialAgentsConfig({ historian: { enabled: false } }).memory).toMatchObject({ remember: false, fillIn: false }); // 史官开关只镜像补记那几样
+    expect(saveSpecialAgentsConfig({ memory: { pastSessions: false, dailyTidy: false } }).memory).toMatchObject({ remember: false, pastSessions: false, dailyTidy: false });
+    // 重启跑迁移不改回
+    expect(applySpecialAgentEnableMigration().memory).toMatchObject({ remember: false, pastSessions: false, dailyTidy: false });
+  }));
+  it('memoryUse:本机引擎读 memory 段;非本机形态(云端)恒全开', () => isolated((home) => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { memory: { remember: false, pastSessions: true, dailyTidy: false } } }));
+    configureTangu({ host: {} as any, brain: {} as any, billing: {} as any, profile: createTanguProfile({ sandboxMode: 'none' }) });
+    expect(memoryUse()).toEqual({ remember: false, pastSessions: true, dailyTidy: false });
+    // 没有 config.json(新装机)= 缺省全开
+    rmSync(join(home, 'config.json'));
+    expect(memoryUse()).toEqual({ remember: true, pastSessions: true, dailyTidy: true });
+    // config.json 在却读不出来(坏了、没有备份可恢复)= 不知道用户关没关 → 按关(读失败 ≠ 缺省)
+    writeFileSync(join(home, 'config.json'), '{"specialAgents": {"memory": {"remember": fal');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(memoryUse()).toEqual({ remember: false, pastSessions: false, dailyTidy: false });
+    warn.mockRestore();
+    configureTangu({ host: {} as any, brain: {} as any, billing: {} as any, profile: createAiStudioProfile({ sandboxMode: 'none' }) });
+    expect(memoryUse()).toEqual({ remember: true, pastSessions: true, dailyTidy: true });
   }));
   it('memory 段缺失(还没迁移)时跟随史官;静态缺省 = 关', () => {
     expect(normalizeConfig(undefined).memory).toEqual(SPECIAL_AGENTS_DEFAULTS.memory);
