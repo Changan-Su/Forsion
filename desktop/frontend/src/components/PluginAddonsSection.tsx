@@ -83,10 +83,16 @@ function touchedLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[
   return all.length ? all.join(' · ') : t('settings.amadeusPlugins.addons.touch.nothing', { base: baseName })
 }
 
-/** 没对上的那几条怎么说(命令单说「它接着的命令」)。 */
+/** 没对上的那几条怎么说(命令单说「它接着的命令」;点名听的活动单说「它听的活动」,不把 `activity:<名字>` 原样露出来)。 */
 function missingLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[]): string {
-  return hooks.map((h) => t(h.kind.startsWith('command-') ? 'settings.amadeusPlugins.addons.touch.missingCommand' : 'settings.amadeusPlugins.addons.touch.missing',
-    { name: h.label || h.target.name, version: base.version })).join(' · ')
+  return hooks.map((h) => {
+    if (h.kind === 'signal') {
+      const [route, name = ''] = h.target.name.split(/:(.*)/s)
+      if (route === 'activity' && name) return t('settings.amadeusPlugins.addons.touch.missingActivity', { name, version: base.version })
+    }
+    return t(h.kind.startsWith('command-') ? 'settings.amadeusPlugins.addons.touch.missingCommand' : 'settings.amadeusPlugins.addons.touch.missing',
+      { name: h.label || h.target.name, version: base.version })
+  }).join(' · ')
 }
 
 type Tone = 'warn' | 'danger'

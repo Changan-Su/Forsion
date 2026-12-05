@@ -11,6 +11,7 @@
  *
  * ⚠️ 原插件的写入语义一点不能变(检查:听的人抛错 / 很慢,原插件那次写入的结果不变、不变慢):
  *  · 这一刻没有拓展在听这一路(挂接表里没有状态 ok 的这一路):原样调、原样返回,和不包一样(同一个返回值)。
+ *    活动那一路另有一种例外:control.ts 的探针说这个活动名「待证实」(体检要这一版真记过它的证据,见 AddonActivityProbe)。
  *  · 有人听:同步抛错原样往外抛(不包 async);返回 promise 的,返回它 `.then(成功时排一次通知, 原样交回值)` 派生出来的那个
  *    —— **只挂成功那一支**:失败照原因原样往外传,调用方接没接住、全局 unhandledrejection 报不报,都和不包时一样
  *    (挂了失败那一支,原插件没 await 的写入失败就从遥测 / 出错归因里消失了)。代价:返回的不是同一个 promise 对象、晚一个微任务落定。
@@ -103,6 +104,20 @@ addonHooks.subscribe((c) => {
 /** 此刻有没有拓展在听这个原插件的这一路(只算状态 ok 的)。没有 → 调用点走原样那条路。 */
 function listening(baseId: string, route: AddonSignalRoute): boolean {
   return addonHooks.byBase(baseId, 'signal').some((h) => h.status === 'ok' && h.target.name.split(':')[0] === route)
+}
+
+/** 体检要的证据(control.ts 注入):哪些 (原插件, 活动名) 还「待证实」—— 以前见它声明过、这一版没声明、这一版也还没见它记过。 */
+export interface AddonActivityProbe {
+  /** 这个名字待证实吗。只拿到名字(不碰 detail);答否 + 没有 ok 的听众 → 原样那条路。 */
+  pending(baseId: string, name: string): boolean
+  /** 原插件记这个待证实的名字成功了(原函数没同步抛错、那一次装载还活着):记证据、排体检。 */
+  logged(baseId: string, name: string): void
+}
+let activityProbe: AddonActivityProbe | null = null
+
+/** 开关开着、体检起来时由 control.ts 挂上;撤掉传 null。 */
+export function setActivityProbe(probe: AddonActivityProbe | null): void {
+  activityProbe = probe
 }
 
 interface Pending { baseId: string; event: AddonSignalEvent }
@@ -301,12 +316,23 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
     const log = activity.log as (event: string, detail?: Record<string, unknown>) => void
     activity.log = shaped(log, {
       tappedLog(this: unknown, ...args: [string, Record<string, unknown>?]): void {
-        if (!listening(pluginId, 'activity')) return log.apply(this, args)
         const [event, detail] = args
+        // 体检的证据:只看事件名(字符串;尾部空白同主进程那样不算),问 control 这个名字待不待证实,不碰 detail
+        const name = typeof event === 'string' ? event.trimEnd() : ''
+        let pending = false
+        if (name && activityProbe) { try { pending = activityProbe.pending(pluginId, name) === true } catch { pending = false } }
+        if (!pending && !listening(pluginId, 'activity')) return log.apply(this, args)
+        let live = false
+        try { live = alive() } catch { live = false } // 和原来一样:活性判不出来当不算,不往原插件那边抛
         let accepted: { name: string; detail?: Record<string, string> } | false = false
-        try { accepted = alive() && acceptActivity(pluginId, event, detail) } catch { accepted = false }
+        try { accepted = live && acceptActivity(pluginId, event, detail) } catch { accepted = false }
         const out = log.apply(this, args)
         if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
+        // 证据按名字认(detail 过不过得了 IPC 不管):同步记下、排体检(微任务),被判没对上的挂接在 flush(宏任务)前复原,
+        // 这一次的事件(收得下的话)也送得到
+        if (pending && live) {
+          try { activityProbe?.logged(pluginId, name) } catch (e) { console.error('[amadeus] add-on activity probe failed', e) }
+        }
         return out
       },
     }.tappedLog)
@@ -340,11 +366,30 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
   }
 }
 
-/** 「信号还在不在」:活动名要在原插件 manifest `events` 里声明过才查得了;别的路换版前查不了。 */
-export function checkSignalTarget(hook: AddonHookRecord, declaredEvents?: readonly { name: string }[]): AddonPresence {
+/**
+ * 「信号还在不在」:只判点了名的活动(`activity:<名字>`);成就、存数据、写文件和不点名的活动换版前查不了('unknown')。
+ * `ctx.activity.log` 不查声明,没声明的名字照样记、照样送达,所以「没声明」本身不算没了:
+ *  ① 这一版 manifest `events` 声明了 → 'present';
+ *  ② 没声明,但本机见过这一版真的记成功过(`loggedThisVersion`)→ 'present'(实际在用胜过清单);
+ *  ③ 没声明、这一版也没记过,但以前见它声明过(`declaredBefore`)→ 'absent'(换版删掉了一个声明过的事件);
+ *  ④ 其余(从没见它声明过;本机记录没有 / 读不出来,即不给)→ 'unknown'。
+ */
+export function checkSignalTarget(
+  hook: AddonHookRecord,
+  declaredEvents?: readonly { name: string }[],
+  declaredBefore?: readonly string[],
+  loggedThisVersion?: readonly string[],
+): AddonPresence {
   const [route, name] = hook.target.name.split(/:(.*)/s)
-  if (route !== 'activity' || !name || !declaredEvents) return 'unknown'
-  return declaredEvents.some((e) => e.name === name) ? 'present' : 'absent'
+  if (route !== 'activity' || !name) return 'unknown'
+  if (declaredEvents?.some((e) => e.name === name)) return 'present'
+  if (loggedThisVersion?.includes(name)) return 'present'
+  return declaredBefore?.includes(name) ? 'absent' : 'unknown'
+}
+
+/** 只给测试用:排着还没发的信有几封。 */
+export function queuedSignalsForTest(): number {
+  return queue.length
 }
 
 /** 只给测试用:清掉还没发的信。 */
