@@ -65,7 +65,8 @@ const embedOf = async (page: string, ref: string): Promise<string | null> => {
   return r.status === 'missing' ? null : r.path
 }
 
-/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份:嵌入问主进程 dbRead,双链按渲染端同款 resolveVaultPath。 */
+/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份:独占一段的嵌入问主进程 dbRead(编辑器的表格嵌入),
+ *  双链与混在正文 / 表格格里的 `![[..]]`(渲染成链接)按渲染端同款 resolveVaultPath。 */
 async function targets(page: string): Promise<Array<[string, string | null]>> {
   const { resolveVaultPath } = await import('@amadeus-shared/vaultPath')
   const files: string[] = await invoke(IPC.listFiles)
@@ -74,8 +75,9 @@ async function targets(page: string): Promise<Array<[string, string | null]>> {
   for (const line of (await read(page)).split('\n')) {
     if (/^\s*```/.test(line)) { fence = !fence; continue }
     if (fence) continue
-    for (const m of line.matchAll(/(!?)\[\[([^\]|\n]+?\.db)(?:\|[^\]\n]*)?\]\]/gi)) {
-      out.push([m[0], m[1] ? await embedOf(page, m[2]) : resolveVaultPath(m[2], files, page)])
+    for (const m of line.matchAll(/(!?)\[\[([^\]|\\\n]+?\.db)(?:\\?\|[^\]\n]*)?\]\]/gi)) {
+      const block = m[1] && /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*$/.test(line.slice(0, m.index)) && !line.slice(m.index! + m[0].length).trim()
+      out.push([m[0], block ? await embedOf(page, m[2]) : resolveVaultPath(m[2], files, page)])
     }
   }
   return out
@@ -116,7 +118,8 @@ it('同名两夹:改 A 那份时,第三个文件夹里落到 A 的裸链接跟�
 it('嵌入:裸名嵌入按主进程实际读到的那份判,改名后每个嵌入显示的还是原来那张表', async () => {
   await seed({
     'A/Budget.db': db('Budget'), 'B/Budget.db': db('Budget'),
-    'A/Notes.md': '![[Budget.db]]\n', 'B/Notes.md': '![[Budget.db]]\n[[Budget.db]]\n', 'C/Notes.md': '![[Budget.db|表格]]\n![[B/Budget.db]]\n',
+    'A/Notes.md': '![[Budget.db]]\n', 'B/Notes.md': '![[Budget.db]]\n[[Budget.db]]\n- ![[Budget.db]]\n行内的 ![[Budget.db]] 是链接\n| ![[Budget.db\\|视图]] |\n',
+    'C/Notes.md': '![[Budget.db|表格]]\n![[B/Budget.db]]\n',
   })
   const pages = ['A/Notes.md', 'B/Notes.md', 'C/Notes.md']
   const first = (await embedOf('A/Notes.md', 'Budget.db'))! // 裸名嵌入跟源笔记无关:库里遍历序首个

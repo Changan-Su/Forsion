@@ -10,8 +10,10 @@
  *
  *  「现行解析」按语法分两套,和编辑器里实际发生的一致(两套裸名规则本身不一致,是已知的另一件事):
  *   · 双链 `[[x.db]]`:渲染端 resolveFileLink → resolveVaultPath(同目录优先,再字典序首个;大小写不敏感);
- *   · 嵌入 `![[x.db]]`:主进程 dbRead → resolveAttachment —— 带路径的先按页相对、再按库根;
- *     裸名走 findByBasename(库里遍历序首个,与源笔记无关,只有文件系统知道顺序)→ 由调用方问好放进快照。
+ *   · 嵌入 `![[x.db]]`(独占一段,列表项 / 引用里的段落也算 —— 同 unified/embedLayer 的 EMBED_RE):主进程
+ *     dbRead → resolveAttachment —— 带路径的先按页相对、再按库根;裸名走 findByBasename(库里遍历序首个,
+ *     与源笔记无关,只有文件系统知道顺序)→ 由调用方问好放进快照。和正文混排、在表格格里的 `![[x.db]]`
+ *     不是嵌入,渲染成链接、点开走 resolveWikiTarget → 按双链判。
  *
  *  只有旧名、新名这两个文件名的引用去向可能变,其余一律不看。围栏代码块里的不是引用,跳过。
  *  已知缺口:`[名](rel.db)` markdown 链接不重写(v1)。 */
@@ -39,6 +41,10 @@ const lower = (s: string): string => s.toLowerCase()
 const baseOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1)
 const same = (a: string | null | undefined, b: string): boolean => a != null && lower(norm(a)) === lower(norm(b))
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
+/** `![[..]]` 前面只有列表 / 任务 / 引用标记、后面只剩空白 = 独占一段 → 编辑器把它渲染成表格嵌入。 */
+const BLOCK_PREFIX = /^\s*(?:(?:>\s?)|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*$/
+const isBlockEmbed = (line: string, at: number, len: number): boolean =>
+  BLOCK_PREFIX.test(line.slice(0, at)) && !line.slice(at + len).trim()
 
 /** dir + rel 拼成库相对路径(消 '.'/'..');越出库根 → null(resolveAttachment 同样拒绝库外)。 */
 const joinRel = (dir: string, rel: string): string | null => {
@@ -91,13 +97,13 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
   const newRel = norm(plan.newRel)
   const names = new Set(dbRenameBareNames(oldRel, newRel).map(lower))
   return mapOutsideFences(source, (line) =>
-    line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string) => {
+    line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
       // 名字止于第一个 `|` 或表格里的 `\|`(同 rewriteNoteRefs.splitInner):尾巴(别名 / 视图)原样接回。
       const cut = inner.search(/\\\||\|/)
       const t = norm((cut < 0 ? inner : inner.slice(0, cut)).trim())
       const suffix = cut < 0 ? '' : inner.slice(cut)
       if (!/\.db$/i.test(t) || !names.has(lower(baseOf(t)))) return m
-      const embed = bang === '!'
+      const embed = bang === '!' && isBlockEmbed(line, at, m.length)
       const was = resolveDbRef(t, embed, pageRel, plan.before)
       if (!was) return m // 本来就是断的:不接手,断的保持断
       const toOld = same(was, oldRel)
