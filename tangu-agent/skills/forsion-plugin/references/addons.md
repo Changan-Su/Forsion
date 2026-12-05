@@ -74,7 +74,10 @@ on the base's own stable classes (`.fc-hdr`, `.lb-view`), not on positions or ge
 
 Rules the host enforces (don't fight them):
 - Selectors only match inside the base's view root; the host re-attaches after every redraw, so each anchor exists once.
-  First match only (document order). Elements are wrapped in a `display: contents` container with `data-forsion-addon`.
+  First match only (document order), for `on()` too. Elements are wrapped in a `display: contents` container with
+  `data-forsion-addon`. Several add-ons at one place follow the add-on order in Settings (fixed while the view is open).
+- `insert` takes a new element you created (not one already on the page), with no `<style>` / `<link>` / `<script>`
+  inside; use `ctx.base.style()` for CSS. A guard against mistakes, not a sandbox.
 - `on()` listens in the capture phase on the view root; `stopPropagation` / `preventDefault` are ignored (listen, don't
   block). Callback errors are charged to the add-on, never thrown into the base.
 - "Not shown yet" is normal (blocks that appear after a click). Mismatch = 3 opens of the view in a row without the
@@ -86,6 +89,6 @@ Rules the host enforces (don't fight them):
   `@font-face`, `@keyframes`; backslash escapes only inside strings. Violations throw `addon-style-rejected`.
 - Menus: matched by the **whole text** of an existing item or section title (trimmed, case-insensitive, trailing "…"
   ignored), `{ zh, en }` compared language by language. Added (at the end, after a separator) only when every text in
-  `has` matches exactly one entry and the menu looks like the one first matched; otherwise nothing is added and the
-  hook is marked mismatch. After a UI language switch it is still added to the right menu or skipped, never elsewhere.
+  `has` matches exactly one entry and the menu has exactly the entries of the one first matched (a menu whose entries
+  change, e.g. one listing deck names, stops getting the item); otherwise nothing is added and the hook is marked mismatch. After a UI language switch it is still added to the right menu or skipped, never elsewhere.
 - Views the add-on registers itself are grouped under the base on the New tab page.
