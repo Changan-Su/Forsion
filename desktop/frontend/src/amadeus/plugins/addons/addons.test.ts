@@ -204,10 +204,10 @@ describe('③ 拓展的 ctx', () => {
     const base = g.__ctx['flashcards-anki'].base!
     expect({ id: base.id, packageId: base.packageId, version: base.version }).toEqual({ id: market, packageId: 'flashcards', version: '1.3.0' })
     expect(() => base.commands.before('export', () => {})).toThrow(AddonNotImplementedError)
-    expect(() => base.on('activity:review', () => {})).toThrow(/not available yet/)
+    expect(typeof base.on('activity:review', () => {})).toBe('function') // 第 3 步已实现(signals.test.ts)
     expect(() => base.view('review')).toThrow(AddonNotImplementedError)
     expect(() => base.menu({ has: 'CSV' })).toThrow(AddonNotImplementedError)
-    expect(() => base.files('**/*.deck.md')).toThrow(AddonNotImplementedError)
+    await expect(base.files('**/*.deck.md')).resolves.toEqual([]) // 第 3 步已实现(data.test.ts)
     expect(g.__ctx.flashcards.base).toBeUndefined() // 原插件(它的体把 ctx 记在 flashcards 名下)
   })
 

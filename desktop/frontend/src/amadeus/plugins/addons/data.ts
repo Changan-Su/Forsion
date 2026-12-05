@@ -1,38 +1,283 @@
 /**
- * `ctx.base` 的只读数据(方案 4.9)。第 3 步实现;第 1 步只定形状。
+ * `ctx.base` 的只读数据(方案 4.9,第 1 期第 3 步)。
  *
- * 读的是磁盘上那一刻的快照,不走原插件自己的读取路径(开了跨设备同步的那份 JSON 走原路径会触发拉取 / 上传,
- * 「只读」就变成了写)。读失败报错,不当成空的往下走。不给写:原插件把数据放在内存里整份写回,外面写进去要么被盖掉、
- * 要么盖掉它没存的改动。系统钥匙串(`ctx.secrets`)和宿主拿着的账号通道一律不给。
- * 第 1 期:不是本机做的拓展读不到另存的那份 JSON 和数据文件夹(还没有安装卡上的勾选),智库里的文件照常。
- * 宿主按插件 id 封住已知把令牌存进 JSON 的插件。读过哪些字段由宿主记下(第 2 期判「数据格式变了」)。
+ * 三样,都只读:
+ *  · `files(glob)`:库里的文件(笔记 + 文件树里的其他文件,点开头的文件 / 文件夹不列,同文件树),按 glob 筛库相对路径。
+ *    库里的文件普通插件本来就读得到,这里不设门槛;内容用 `ctx.app.readFile` 读。
+ *  · `data.read()`:原插件 `ctx.saveData` 存的那份 JSON。
+ *  · `storage.readText / list`:原插件的数据文件夹(`ctx.storage` 跟应用那一层)。
+ *
+ * ⚠️ 读的是磁盘上那一刻的快照,不走原插件自己的读取路径:开了跨设备同步的那份 JSON 走 `ctx.loadData` 会触发拉取 / 上传,
+ *    「只读」就成了写。这里直接走主进程的读口(pluginDataRead / pluginStorage readText·list / listPages·listFiles),
+ *    都不建文件夹、不改文件。已知的一处旁效:读到一份**坏的** JSON 时,主进程照它一贯的规矩记下「这份读不出来」,
+ *    原插件下一次 saveData 会先把坏的原件另存一份再写(只多一份备份,写入结果不变)—— 和原插件自己读到坏文件时一样。
+ * ⚠️ 读失败报错(reject),不当成空的往下走;没存过才是 null(数据文件夹里的文件同样:不存在 = null)。不给写。
+ * ⚠️ 系统钥匙串(`ctx.secrets`)和宿主拿着的账号通道一律不给(ctx.base 上根本没有这两样)。
+ *
+ * 谁能读另存的 JSON 和数据文件夹(第 1 期,还没有安装卡上的勾选):
+ *  · 只有「本机做的」拓展(addonMadeHere):它此刻是从本机造物里加载的开发副本 —— 「在 Forsion 中加载」的授权只由宿主写
+ *    (主进程 dev-plugins.json,钉在产物 id + 目录身份上;复制出来的项目会被重铸 id,授权不跟过去)。商店装的、手放进插件文件夹的、
+ *    Agent Space 都不算。本机还装着同一个包的商店版(market-<UUID>,包名相同)时,这份开发副本按商店来的算(把商店的包复制成本地副本)。
+ *  · 原插件在封存名单里的(SEALED_BASES,按插件身份封,不按字段名遮):谁都读不到它的 JSON 和数据文件夹。库里的文件照常。
+ *
+ * 读过哪些字段(第 2 期判「数据格式变了」用,这一期只记不判):`data.read()` 交出去的是一层记录访问的只读视图(Proxy),
+ * 拓展实际读到的每个字段按「路径 + 类型」记下(数组下标并成 `[]`,不记值),按拓展、按原插件版本存在本机(localStorage)。
+ * 视图不能直接结构化克隆(postMessage / IndexedDB):要传出去先 `JSON.parse(JSON.stringify(x))`。
+ *
+ * 测试:data.test.ts。
  */
-import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookRecord, type AddonPresence } from './types'
+import { amadeus } from '../../api'
+import { readLocalPluginData } from '../pluginLocalData'
+import type { AmadeusPlugin } from '../types'
+import type { PluginStorageEntry } from '@amadeus-shared/pluginStorage'
+import { normalizeStoragePath } from '@amadeus-shared/pluginStorage'
+import { addonHooks } from './hookTable'
+import { globToRegExp, normalizeVaultPath } from './glob'
+import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 
 export interface AddonDataMembers {
-  /** 原插件放在智库里的文件:按 glob 列出库内相对路径(如 `'**\/*.deck.md'`)。内容用 `ctx.app.readFile` 读。 */
+  /** 库里的文件:按 glob 列出库相对路径(如 `'**\/*.deck.md'`;笔记 + 文件树里的其他文件,点开头的不列)。内容用 `ctx.app.readFile` 读。 */
   files(glob: string): Promise<string[]>
   /** 原插件 `ctx.saveData` 存的那份 JSON(只读快照)。没存过 → null;读不出来 → reject(不是 null)。 */
   data: { read<T = unknown>(): Promise<T | null> }
-  /** 原插件的数据文件夹(`ctx.storage`,在智库外面;只读)。 */
+  /** 原插件的数据文件夹(`ctx.storage` 跟应用那一层,在智库外面;只读)。 */
   storage: {
-    readText(path: string): Promise<string>
-    list(path?: string): Promise<Array<{ name: string; isDir: boolean }>>
+    /** 文件不存在 → null;读错误 → reject。 */
+    readText(path: string): Promise<string | null>
+    /** 文件夹不存在 → []。条目同 `ctx.storage.list`,另带 `isDir`。 */
+    list(path?: string): Promise<Array<PluginStorageEntry & { isDir: boolean }>>
   }
 }
 
-export function createDataMembers(_env: AddonFacadeEnv): AddonDataMembers {
+/**
+ * 封存名单:已知把令牌 / 密钥存进 `saveData` 那份 JSON(或数据文件夹)的原插件,按包名(manifest id)封,拓展读不到这两样。
+ * 令牌搬进 `ctx.secrets` 之后再拿掉。依据写在每一条后面(12-05 在仓里逐个查过首方插件的 saveData;只从 localStorage 读登录令牌、不存的不算,如 zotero)。
+ */
+export const SEALED_BASES: ReadonlySet<string> = new Set([
+  // 后台管理:登录后把服务器管理员会话令牌存进 JSON(forsion-plugin-server-admin main.js:631 saveCfg → ctx.saveData)
+  'server-admin',
+  // 健康:小米健康授权的访问密钥 spaceKey 存进 JSON(Genesis extensions/forsion-health main.js:252)
+  'forsion-health',
+  // Obsidian 桥:替它托管的每个 Obsidian 插件存设置,用户从社区目录装的插件常把 API key 放在设置里(src/runtime.js:270 → persist)
+  'forsion-plugin-obsidian-bridge',
+  // 方案 4.9 定的首方敏感插件:今天都不调 saveData(账号令牌在主进程 / localStorage),按敏感先封,以后用了也不漏
+  'forsion-extend',
+  'forsion-business',
+])
+
+/** 读被拒 / 读不到时的错误。`reason`:not-local = 不是本机做的拓展;sealed = 原插件在封存名单上;
+ *  base-missing = 原插件没装着;unavailable = 这个宿主没有那座桥(不是「没存过」);paused = 这一条挂接被停了;disposed = 拓展已停用。 */
+export class AddonDataError extends Error {
+  readonly code = 'addon-data-denied'
+  constructor(readonly reason: 'not-local' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed', detail: string) {
+    super(detail)
+    this.name = 'AddonDataError'
+  }
+}
+
+/** 「本机做的」:见文件头。纯函数(拿此刻的插件表判),设置页和第 6 步也用它。 */
+export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[]): boolean {
+  if (!self || self.dev !== true) return false
+  const pkg = self.packageId ?? self.id
+  return !plugins.some((p) => p.id !== self.id && p.id.startsWith('market-') && p.packageId === pkg)
+}
+
+/** 原插件封没封(按它的包名,也认运行身份)。 */
+export const baseSealed = (base: Pick<AmadeusPlugin, 'id' | 'packageId'>): boolean =>
+  SEALED_BASES.has(base.packageId ?? base.id) || SEALED_BASES.has(base.id)
+
+// ── 读过哪些字段 ──────────────────────────────────────────────────────────────────
+
+export type AddonFieldType = 'string' | 'number' | 'boolean' | 'null' | 'object' | 'array'
+/** 一个拓展读过的字段:按原插件版本分开记(路径 → 类型;同一路径见过几种类型就用 `|` 连起来)。 */
+export interface AddonFieldRecord {
+  /** 原插件的包名。 */
+  base: string
+  versions: Record<string, Record<string, string>>
+}
+
+const FIELD_KEY = (addonId: string): string => `amadeus.addon.dataFields.${addonId}`
+const MAX_FIELDS = 500
+const MAX_VERSIONS = 3
+const fieldRecords = new Map<string, { rec: AddonFieldRecord; writable: boolean }>()
+const dirty = new Set<string>()
+let flushTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 读本机记下的那份;读不出来(坏 JSON / 存储不可用)→ 不知道:这次运行只记在内存里,不写回去盖掉原来那份。 */
+function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord; writable: boolean } {
+  const hit = fieldRecords.get(addonId)
+  if (hit) return hit
+  let entry: { rec: AddonFieldRecord; writable: boolean }
+  try {
+    const raw = localStorage.getItem(FIELD_KEY(addonId))
+    if (raw == null) entry = { rec: { base, versions: {} }, writable: true }
+    else {
+      const parsed = JSON.parse(raw) as AddonFieldRecord
+      if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
+      entry = { rec: { base: typeof parsed.base === 'string' ? parsed.base : base, versions: parsed.versions }, writable: true }
+    }
+  } catch {
+    entry = { rec: { base, versions: {} }, writable: false }
+  }
+  fieldRecords.set(addonId, entry)
+  return entry
+}
+
+function persistFields(): void {
+  flushTimer = null
+  for (const addonId of dirty) {
+    const entry = fieldRecords.get(addonId)
+    if (!entry?.writable) continue
+    try { localStorage.setItem(FIELD_KEY(addonId), JSON.stringify(entry.rec)) } catch { /* 存不下:只留在内存里 */ }
+  }
+  dirty.clear()
+}
+
+function noteField(addonId: string, base: string, version: string, path: string, type: AddonFieldType): void {
+  const entry = loadFieldRecord(addonId, base)
+  const versions = entry.rec.versions
+  if (!versions[version]) {
+    versions[version] = {}
+    const keys = Object.keys(versions)
+    for (const k of keys.slice(0, Math.max(0, keys.length - MAX_VERSIONS))) delete versions[k]
+  }
+  const fields = versions[version]
+  const had = fields[path]
+  if (had === undefined && Object.keys(fields).length >= MAX_FIELDS) return
+  const next = had === undefined ? type : had.split('|').includes(type) ? had : [...had.split('|'), type].sort().join('|')
+  if (next === had) return
+  fields[path] = next
+  dirty.add(addonId)
+  if (!flushTimer) flushTimer = setTimeout(persistFields, 0)
+}
+
+const typeOf = (v: unknown): AddonFieldType =>
+  v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'object' ? 'object'
+    : typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'string'
+
+/** 包一层记录访问的视图:读到一个自有字段就记「路径 + 类型」,对象 / 数组接着包。同一个对象回同一个视图(`x.a === x.a`)。 */
+function recordingView<T>(value: T, note: (path: string, type: AddonFieldType) => void): T {
+  const views = new WeakMap<object, object>()
+  const wrap = (target: object, path: string): object => {
+    const hit = views.get(target)
+    if (hit) return hit
+    const isArr = Array.isArray(target)
+    const view = new Proxy(target, {
+      get(t, key, receiver) {
+        const v = Reflect.get(t, key, receiver)
+        if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(t, key) || (isArr && key === 'length')) return v
+        const child = isArr ? `${path}[]` : `${path}.${key}`
+        note(child, typeOf(v))
+        return v && typeof v === 'object' ? wrap(v, child) : v
+      },
+    })
+    views.set(target, view)
+    return view
+  }
+  note('$', typeOf(value))
+  return value && typeof value === 'object' ? (wrap(value as object, '$') as T) : value
+}
+
+/** 一个拓展读过的字段(第 2 期用;没读过 → undefined)。 */
+export function addonDataFields(addonId: string): AddonFieldRecord | undefined {
+  const hit = fieldRecords.get(addonId)
+  if (hit) return hit.rec
+  try {
+    const raw = localStorage.getItem(FIELD_KEY(addonId))
+    return raw == null ? undefined : (JSON.parse(raw) as AddonFieldRecord)
+  } catch { return undefined }
+}
+
+// ── ctx.base 的成员 ───────────────────────────────────────────────────────────────
+
+const pluginCatalog = async (): Promise<readonly AmadeusPlugin[]> => (await import('../pluginStore')).usePluginStore.getState().plugins
+
+const PAUSED: ReadonlySet<string> = new Set(['paused', 'faulted', 'mismatch', 'data-changed'])
+
+export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
+  const alive = (): boolean => env.scope.alive()
+  const disposed = (): AddonDataError => new AddonDataError('disposed', 'The add-on was turned off')
+  // 每种读一条挂接(同一处读多少次都只一条;被宿主停了的这一处就不给读)
+  const hooks = new Map<string, AddonHookRecord>()
+  const touch = (name: string): void => {
+    const had = hooks.get(name)
+    if (had && addonHooks.get(had.id) === had) {
+      if (PAUSED.has(had.status)) throw new AddonDataError('paused', `Reading ${name} is paused for this add-on`)
+      return
+    }
+    const { hook } = addonHooks.register({ addonId: env.addonId, baseId: env.base.id, kind: 'data-read', target: { name } }, env.scope)
+    hooks.set(name, hook)
+  }
+
+  /** 读另存的 JSON / 数据文件夹之前:拓展还在、原插件装着、没封、拓展是本机做的。返回此刻的原插件。 */
+  const privateRead = async (what: string): Promise<AmadeusPlugin> => {
+    if (!alive()) throw disposed()
+    const plugins = await pluginCatalog()
+    const base = plugins.find((p) => p.id === env.base.id)
+    if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
+    if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
+    if (!addonMadeHere(plugins.find((p) => p.id === env.addonId), plugins)) {
+      throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
+    }
+    touch(what)
+    return base
+  }
+  const settled = <T>(v: T): T => { if (!alive()) throw disposed(); return v }
+
+  const storageCall = async <T>(op: 'readText' | 'list', path: string, allowRoot: boolean): Promise<T> => {
+    const rel = normalizeStoragePath(path, { allowRoot, appLayer: true }) // 不合法的路径当场拒(和 ctx.storage 同一条规则)
+    const base = await privateRead('storage')
+    const bridge = amadeus?.pluginStorage
+    if (!bridge) throw new AddonDataError('unavailable', 'Plugin storage is not available on this host')
+    return settled(await bridge.call(amadeus, { id: base.id, op, path: rel } as never) as T)
+  }
+
   return {
-    files: () => { throw new AddonNotImplementedError('files') },
-    data: { read: () => { throw new AddonNotImplementedError('data.read') } },
+    async files(glob) {
+      if (typeof glob !== 'string' || !normalizeVaultPath(glob)) throw new TypeError('ctx.base.files needs a glob such as "**/*.deck.md"')
+      const re = globToRegExp(glob)
+      if (!alive()) throw disposed()
+      if (typeof amadeus?.listPages !== 'function' || typeof amadeus?.listFiles !== 'function') {
+        throw new AddonDataError('unavailable', 'Vault listing is not available on this host')
+      }
+      touch(`files:${normalizeVaultPath(glob)}`)
+      // 直接走桥(不用 ctx.app.listFiles 那份 1.5 秒缓存、读失败当空的清单):读失败照实 reject
+      const [pages, files] = await Promise.all([amadeus.listPages(), amadeus.listFiles()])
+      const all = new Set([...(pages ?? []), ...(files ?? [])].map((p) => String(p).replace(/\\/g, '/')))
+      return settled([...all].filter((p) => re.test(p)).sort())
+    },
+    data: {
+      async read<T>(): Promise<T | null> {
+        const base = await privateRead('data')
+        const bridge = amadeus?.readPluginData
+        if (!bridge) throw new AddonDataError('unavailable', 'Plugin data is not available on this host')
+        // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步
+        const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
+        settled(null)
+        if (raw == null) return null
+        const pkg = base.packageId ?? base.id
+        return recordingView(JSON.parse(raw) as T, (path, type) => noteField(env.addonId, pkg, base.version || '', path, type))
+      },
+    },
     storage: {
-      readText: () => { throw new AddonNotImplementedError('storage.readText') },
-      list: () => { throw new AddonNotImplementedError('storage.list') },
+      readText: (path) => storageCall<string | null>('readText', path, false),
+      async list(path) {
+        const entries = await storageCall<PluginStorageEntry[]>('list', path ?? '', true)
+        return (entries ?? []).map((e) => ({ ...e, isDir: e.kind === 'folder' }))
+      },
     },
   }
 }
 
-/** 「数据还在不在」:换版前查不了(字段级的判断在第 2 期)。 */
+/** 「数据还在不在」:换版前查不了(字段级的判断在第 2 期,用 addonDataFields 记下的那份)。 */
 export function checkDataTarget(_hook: AddonHookRecord): AddonPresence {
   return 'unknown'
+}
+
+/** 只给测试用:清掉内存里的字段记录与待写。 */
+export function resetAddonDataForTest(): void {
+  fieldRecords.clear()
+  dirty.clear()
+  if (flushTimer) clearTimeout(flushTimer)
+  flushTimer = null
 }
