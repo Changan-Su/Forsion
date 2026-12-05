@@ -68,8 +68,10 @@ re-runs the base's setup and never closes the base's open tabs.
 - **Failure cut-off**: errors the host can pin on your add-on count — a step it runs for you through `ctx.base` that
   throws or rejects. 3 within 60 seconds pause your add-on only (the base and other add-ons keep running). The row says
   "Paused · kept failing" with the last errors and a "Turn back on" button; the user's switch stays on. The pause is
-  tied to your version, so publishing a fixed version lifts it. Errors in the base itself and in timers you start
-  yourself are not counted. Development copies are never paused (as with `ctx.internals`): errors go to the console.
+  tied to your version, so publishing a fixed version lifts it; so does "Turn back on", or the user switching it off
+  and on again anywhere. Errors in the base itself and in timers you start
+  yourself are not counted. Development copies are never paused (as with `ctx.internals`): errors go to the console, and a pause left by
+  the installed copy of the same id and version does not apply to them.
 - **Checkup after the base restarts or changes version**: the host checks each hook again ("is this command / view /
   menu still there?"). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's
   gone is marked "no longer matches". If it's a required hook, your add-on's other hooks on the base pause too (your
