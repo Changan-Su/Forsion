@@ -277,9 +277,10 @@ registerMessages({
   },
   'settingsmodal.advanced.pluginAddons': { zh: '插件拓展', en: 'Plugin add-ons' },
   'settingsmodal.advanced.pluginAddonsHint': {
-    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：目前拓展能装上、跟着原插件启停，但还做不了任何事。重启 Forsion 后生效。',
-    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can be installed and starts and stops with its plugin, but cannot do anything yet. Takes effect after you restart Forsion.',
+    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：目前拓展能装上、跟着原插件启停，但还做不了任何事。',
+    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can be installed and starts and stops with its plugin, but cannot do anything yet.',
   },
+  'settingsmodal.advanced.pluginAddonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
   'settingsmodal.advanced.pluginAddonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
   'settingsmodal.advanced.waitDetails': { zh: 'Agent 响应等待详情', en: 'Agent response wait details' },
   'settingsmodal.advanced.waitDetailsHint': {
@@ -3122,9 +3123,9 @@ export const SettingsModal: React.FC<{
                         fit="inline"
                         anchor="plugin-addons"
                         label={t('settingsmodal.advanced.pluginAddons')}
-                        description={savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
-                          ? `${t('settingsmodal.advanced.pluginAddonsHint')} ${t('settingsmodal.advanced.pluginAddonsRestart')}`
-                          : t('settingsmodal.advanced.pluginAddonsHint')}
+                        description={`${t('settingsmodal.advanced.pluginAddonsHint')}${locale === 'zh' ? '' : ' '}${savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
+                          ? t('settingsmodal.advanced.pluginAddonsRestart')
+                          : t('settingsmodal.advanced.pluginAddonsRestartNote')}`}
                         control={(
                           <SettingsSwitch
                             checked={stored?.pluginAddonsEnabled === true}

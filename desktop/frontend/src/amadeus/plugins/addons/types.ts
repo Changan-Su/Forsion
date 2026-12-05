@@ -18,6 +18,9 @@
  *   menu.ts       往原插件请宿主弹的菜单里加一项(第 4 步)
  *
  * 后面各步各改各的文件;`types.ts`(插件契约那一份)只在第 1 步加了 `ctx.base` 一个成员,类型从这里 import。
+ *
+ * 真 Electron 冒烟(开关关着 / 开着两半,第 7 步的总检查在它上面接着加):`npm run build && npm run check:addons`;
+ * 加 `-- --baseline <main 检出>/desktop`(那边先 build)把关着那半和主线逐项比。见 scripts/addon-smoke.electron.cjs。
  */
 import type { AddonCommandsMembers } from './commands'
 import type { AddonSignalsMembers } from './signals'
