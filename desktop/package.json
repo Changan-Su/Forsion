@@ -210,6 +210,8 @@
     "check:canvascaret": "node scripts/e2e-editor.cjs --check=canvas-caret",
     "check:unifiedro": "node scripts/e2e-editor.cjs --check=unified-readonly",
     "check:unifiedcas": "node scripts/e2e-editor.cjs --check=unifiedcas",
+    "check:turnpage": "node scripts/e2e-editor.cjs --check=turnpage",
+    "e2e:turnpage": "node scripts/turnpage.electron.cjs",
     "check:spellctx": "node scripts/e2e-editor.cjs --check=unified-spellctx",
     "check:unifiedkeys": "node scripts/e2e-editor.cjs --check=unified-keys",
     "check:obsfeel": "node scripts/e2e-editor.cjs --check=obsidian-feel",

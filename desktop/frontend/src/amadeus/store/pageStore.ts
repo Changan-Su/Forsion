@@ -351,7 +351,9 @@ interface PageState {
   birthAndOpen(path: string): Promise<void>
   /** 在 parentPath 的 .fd 里建子笔记(名字对全库 pageKey 与 .fd 内文件双重去重,同步父 children),
    *  返回新 vault 相对路径;不导航。「在笔记内创建文件」的统一落点。 */
-  createChildNote(parentPath: string, name: string): Promise<string>
+  /** 在父笔记的 .fd 里建子笔记(斜杠「页面」、左栏 ＋、块菜单「转换为 › 页面」共用一个落点)。
+   *  opts.body 给了 = 带内容出生(块转页面):不问插件出生钩子、不抢标题焦点。 */
+  createChildNote(parentPath: string, name: string, opts?: { body?: string }): Promise<string>
   /** 重算并写回 parent 的 frontmatter children(= .fd 直接子文件清单;父笔记开着时走内存路径)。 */
   syncFdChildren(parentNotePath: string): Promise<void>
   /** 对一批路径,找各自所属 .fd 的父笔记并同步 children(去重)。 */
@@ -1277,7 +1279,7 @@ function makePageStore(opts: PageStoreOptions = {}) {
       set({ pendingWikiCreate: null })
     },
 
-    async createChildNote(parentPath, name) {
+    async createChildNote(parentPath, name, opts) {
       await get().flushSave() // 父笔记先落盘(正文与新子文件同批可见)
       const fd = fdDirOf(parentPath)
       const stem = name.trim().replace(/[\\/]/g, '').replace(/\.md$/i, '') || translate('amadeus.default.note')
@@ -1292,9 +1294,12 @@ function makePageStore(opts: PageStoreOptions = {}) {
       const path = `${fd}/${base}.md`
       // 素文件出生(G4-12);mkdir -p 语义:desktop atomicWrite / cloud materializeParents / mobile recursive。
       // 没建成(已提示)→ 抛:调用方都会拿这个路径去插链接 / 打开,不许交出一篇不存在的笔记。
-      if ((await birthNoteFile(path, { ask: true })) === 'failed') throw new Error(`create failed: ${path}`)
+      const withBody = opts?.body != null
+      // 带内容出生只认「真由这一次建出来」:'exists' 说明去重之后仍被别人抢先占了这个名字,不能把块写进别人的笔记。
+      const born = await birthNoteFile(path, withBody ? { initial: opts!.body } : { ask: true })
+      if (born === 'failed' || (withBody && born !== 'created')) throw new Error(`create failed: ${path}`)
       await get().syncFdChildren(parentPath) // 内含 refreshStructure
-      requestTitleFocus(path) // 打开后落光标到标题栏(调用方负责导航)
+      if (!withBody) requestTitleFocus(path) // 打开后落光标到标题栏(调用方负责导航)
       return path
     },
 
@@ -1978,7 +1983,7 @@ export function navigateToNote(path: string): boolean {
  *  (birthAndOpen / createChildNote / 没有日记模板的日记)。笔记视图加行不问:调用方随后写属性或整份复制内容进去。
  *  同一路径的出生排成一条队:问插件可能要等用户回答,等的途中别处(插件在 initial 里调 createPage、用户又点一次新建)
  *  按陈旧的 pages 挑中同一个 untitled.md —— 等前一个落定再判,它就看到「已存在」。 */
-export function birthNoteFile(path: string, opts?: { ask?: boolean }): Promise<'created' | 'exists' | 'failed'> {
+export function birthNoteFile(path: string, opts?: { ask?: boolean; initial?: string }): Promise<'created' | 'exists' | 'failed'> {
   // 发起时的库根跟着这一单走(Codex 复核 P1):排在前一单后面的这一单,轮到它时库若已换,就不建 —— 否则落进新库。
   const root = usePageStore.getState().vaultRoot
   const key = `${root ?? ''}\u0000${path}`
@@ -1998,7 +2003,7 @@ function notePluginCreated(pluginId: string, path: string, root: string | null):
   else markPluginCreated(pluginId, path)
 }
 
-async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?: boolean }): Promise<'created' | 'exists' | 'failed'> {
+async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?: boolean; initial?: string }): Promise<'created' | 'exists' | 'failed'> {
   const failed = (reason: string): 'failed' => {
     const name = (path.split('/').pop() ?? path).replace(/\.md$/i, '')
     if (typeof window !== 'undefined') {
@@ -2011,7 +2016,7 @@ async function birthNoteFileNow(path: string, root: string | null, opts?: { ask?
   if (!sameVault()) return failed(translate('pagestore.birth.vaultChanged'))
   const cur = await amadeus.readTextFile?.(path)?.catch(() => null)
   if (cur != null) return 'exists'
-  let initial = ''
+  let initial = opts?.initial ?? '' // 块转页面:内容随出生这一写落盘(仍是仅新建,不覆盖已有文件)
   let filledBy: string | null = null
   let expectedRoot: string | null = null
   if (opts?.ask && hasNoteBirthProviders()) {

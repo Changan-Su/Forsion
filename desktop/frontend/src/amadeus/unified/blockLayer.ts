@@ -108,6 +108,8 @@ export interface BlockLayer {
   duplicate: (view: EditorView) => boolean
   /** 缩进 / 提升一档,与 Tab / Shift-Tab 同一条阶梯(含列表折叠钩子)。移动端胶囊用(G2-06:软键盘没有 Tab)。 */
   indent: (view: EditorView, dir: 1 | -1) => boolean
+  /** 文字光标所在的块(按 Esc 选中的那个单位:引用 / 折叠整只、列表项、顶层块);⌘⌥ 键位转换用。 */
+  caretBlock: (view: EditorView) => number | null
 }
 
 /** 元素的**累计视觉缩放**(CSS zoom × 全部祖先的 transform scale)。`rect` 是视口 px、`offsetWidth`
@@ -3310,5 +3312,6 @@ export function createBlockLayer(hooks: BlockLayerHooks): BlockLayer {
     topRangeOf,
     duplicate: (view) => duplicateBlocks(view.state, view.dispatch.bind(view), view),
     indent: (view, dir) => (dir > 0 ? tabIndent(view.state, view.dispatch.bind(view), view, tabFoldHooks) : tabOutdent(view.state, view.dispatch.bind(view))),
+    caretBlock: (view) => escTargetPos(view.state),
   }
 }
