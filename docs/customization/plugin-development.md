@@ -727,6 +727,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 - 名字从原插件的 `main.js` 里找：`registerCommand({ id })`、`registerView({ id })`、`ctx.activity.log('<名字>')`（清单的 `events` 里也列着）、`ctx.achievements.track('<id>')`。写短名，不带 `amadeus:<插件>:`。打包过的 `main.js`（一行很长）里这些照样是字符串，搜 `registerCommand`、`registerView`、`class="`、`className` 就能找到。
 - 选择器用原插件自己的稳定类名和 `data-*` 属性，不用位置（`:nth-child`）和打包生成的名字。几条窄的挂接好过一条宽的：各自失配、各自停。
 - 信号未必是你以为的那个时刻，读一读 `ctx.activity.log` 前后的代码。闪卡在复习完一轮时、**以及**复习了几张后中途关掉复习页时，都会记一次 `review`，所以「复习完一轮」= 收到 `'activity:review'` 时完成块（`.fc-cele`）在屏幕上（例子 3）。
+- 优先听原插件在清单 `events` 里**声明过**的活动名（闪卡声明了 `review`）。原插件更新后，宿主的体检只判这些：声明了的、或者这一版实际记过的，算在；以前声明过、这一版既没声明也没记过的，标「没对上」。从没声明过的名字不判：原插件哪天不再记它，这条挂接只是不再响，没有人会知道。
 - 拓展没有它也能用的挂接，传 `{ optional: true }`：原插件新版没了它，只跳过这一条，不停整个拓展。
 
 ### 接在命令上：`ctx.base.commands`

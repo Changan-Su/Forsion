@@ -82,6 +82,10 @@ keep working when the base redraws or restyles its UI; the last three follow the
 - A signal isn't always the moment you think it is: read the code around the `ctx.activity.log` call. Flashcards logs
   `review` when a round ends **and** when the review page closes midway after some cards were graded, so "a round
   finished" = `'activity:review'` while its done block (`.fc-cele`) is on screen (example 3).
+- Prefer activity names the base **declares** in its manifest `events` (Flashcards declares `review`). After the base
+  updates, the host's checkup only judges those: a declared name, or one this version actually logged, still matches; a
+  name it used to declare and this version neither declares nor logs is marked "no longer matches". A name it never
+  declared is not judged at all: if the base stops logging it, the hook just goes quiet and nobody is told.
 - Pass `{ optional: true }` for a hook the add-on can live without, so a later base version that drops it pauses just
   that hook.
 - Nothing fits (the change is inside how the base calculates or carries out an action)? That's not an add-on: see
