@@ -67,7 +67,9 @@ an unknown route or `'data:<x>'` throws `TypeError`. Returns an unsubscribe func
 - `'data'`: the base's `ctx.saveData` reached disk. No value: read it with `ctx.base.data.read()`.
 - `'file'` / `'file:<vault path or glob>'`: the base's `ctx.app.writeFile` reached disk. Event: `name` (vault path).
 
-Only calls that went through the host **and succeeded** are reported (no failed / dropped / no-op calls). Things the
+Only calls that went through the host **and succeeded** are reported (no failed / dropped / no-op calls; an activity
+detail that isn't plain data — getters, functions, `Date` — is not reported). Not visible from this side: the activity
+log turned off in Settings or failing to write (still reported). Things the
 base does without the host (its own event bus, functions its buttons call) are invisible. Flashcards logs `review` once
 per round but tracks an achievement per card: listen to `'activity:review'` for "a round ended". Delivery is in a later
 task, after the base's call settled; a throwing or slow listener never affects the base, and its error is recorded
@@ -77,7 +79,8 @@ that settles one microtask later (same value / reason).
 ## Reading the base's data: read-only snapshots (step 3+)
 
 - `ctx.base.files(glob)` → vault-relative paths (notes + other files in the file tree; dot files skipped). Glob:
-  `**`, `*`, `?`, `{a,b}`. Read contents with `ctx.app.readFile`. Everyone can read vault files.
+  `**`, `*`, `?`, `{a,b}`. Read contents with `ctx.app.readFile`. Everyone can read vault files. The listing rejects
+  when it can't be read at all; a vault folder that can't be read is missing from it (as in the file tree).
 - `ctx.base.data.read()` → the base's `saveData` JSON as stored on disk, **not** through the base's `loadData` (no cloud
   reconciliation for `syncData` blobs). `null` = never saved; unreadable / broken JSON rejects
   (`code: 'plugin-data-unreadable'`). Never treat a rejection as empty.
@@ -85,10 +88,10 @@ that settles one microtask later (same value / reason).
   entries like `ctx.storage.list` plus `isDir`): the base's data folder, app layer only (no `vault()` layer yet).
 - No writes. To change the base's data, edit its vault files or run its commands.
 - Saved JSON and the data folder: only **add-ons made on this device** can read them in phase 1 — a project in the
-  Creations folder run with "Load into Forsion" (development copy), and no store install of the same package on this
-  device. Others reject with `code: 'addon-data-denied'`, `reason: 'not-local'`. Bases that keep tokens in their JSON
+  Creations folder run with "Load into Forsion" (development copy) that doesn't shadow an installed plugin, and no store
+  install of the same package on this device. Others reject with `code: 'addon-data-denied'`, `reason: 'not-local'`. Bases that keep tokens in their JSON
   (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`, `forsion-business`) reject
   with `reason: 'sealed'`. `ctx.secrets` and host-held account channels are never available.
-- `data.read()` returns a recording view: the host keeps which fields you read (path + type, no values) to detect
-  format changes after base updates. It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
+- `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
+  values), for detecting format changes after base updates later (recorded only in this version). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
   `postMessage` / IndexedDB.

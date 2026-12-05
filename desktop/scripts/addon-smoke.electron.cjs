@@ -214,7 +214,7 @@ async function reviewRound(win, max = 8) {
 const reviewLines = (home) => {
   const dir = path.join(home, 'activity')
   if (!fs.existsSync(dir)) return []
-  return fs.readdirSync(dir).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n')).filter((l) => / plugin:flashcards:review\b/.test(l))
+  return fs.readdirSync(dir).flatMap((f) => fs.readFileSync(path.join(dir, f), 'utf8').split('\n')).filter((l) => / plugin:flashcards:review(\s|$)/.test(l))
 }
 
 /** 报错里跟插件有关的(一行一条,去掉数字,便于和基线比)。 */
@@ -242,7 +242,9 @@ async function offHalf(root, label) {
     snap.rated = await reviewRound(win) // 做完一轮(第 3 步:闪卡记一次活动;关着时拓展什么都收不到)
     snap.flipped = snap.rated > 0
     snap.wrote = await waitFor(() => fs.readFileSync(fx.deck, 'utf8') !== before, 10000)
-    snap.reviewLines = (await waitFor(() => reviewLines(home).length > 0, 5000), reviewLines(home).length)
+    await waitFor(() => reviewLines(home).length > 0, 5000)
+    snap.reviewLines = reviewLines(home).length
+    snap.reviewCount = (reviewLines(home)[0] || '').match(/ count=(\d+)/)?.[1] ?? null // 这一行记的是几张(= 评成功、落了盘的张数)
     // 插件右键菜单(探针命令 → ctx.ui.contextMenu → 点一项)
     snap.menuShown = await runPalette(win, 'Smoke probe menu', async () => (await win.locator('.plugin-menu', { hasText: 'Smoke probe item' }).count()) > 0)
     if (snap.menuShown) await win.locator('.plugin-menu', { hasText: 'Smoke probe item' }).getByText('Smoke probe item').click()
@@ -279,7 +281,7 @@ function judgeOff(s) {
   const pluginErrors = s.errors.filter((e) => /plugin|插件|addon|flashcard|smoke|extends/i.test(e))
   check('O8 主窗口没有跟插件有关的报错', pluginErrors.length === 0, pluginErrors.join(' / ') || `(其余报错 ${s.errors.length} 条)`)
   check('LO 关着(第 3 步的负对照):同样做完一轮复习,闪卡照样记了一行活动,拓展没起来、什么都没收到也没读',
-    s.rated >= 5 && s.reviewLines === 1 && !s.smoke1.heard && !s.smoke1.read, JSON.stringify({ rated: s.rated, reviewLines: s.reviewLines, heard: s.smoke1.heard, read: s.smoke1.read }))
+    s.rated === 5 && s.reviewLines === 1 && s.reviewCount === '5' && !s.smoke1.heard && !s.smoke1.read, JSON.stringify({ rated: s.rated, reviewLines: s.reviewLines, reviewCount: s.reviewCount, heard: s.smoke1.heard, read: s.smoke1.read }))
 }
 
 function compareBaseline(base, cur) {
@@ -331,10 +333,10 @@ async function onHalf(root) {
     const acts = by('activity:review'), achs = by('achievement:review'), files = by('file:**/*.deck.md')
     check('L1 点名听三路都登记上了(ctx.base.on 不抛)', s.addon && s.addon.listen === 'ok', s.addon && s.addon.listen)
     check(`L2 做完一轮(${rated} 张):活动「review」恰好收到一次(按批记、detail 是消毒后的 count),活动日志里也正好一行`,
-      rated >= 5 && acts.length === 1 && acts[0].route === 'activity' && acts[0].name === 'review' && acts[0].detail && acts[0].detail.count === String(rated) && reviewLines(home).length === 1,
+      rated === 5 && acts.length === 1 && acts[0].route === 'activity' && acts[0].name === 'review' && acts[0].detail && acts[0].detail.count === '5' && reviewLines(home).length === 1 && / count=5(\s|$)/.test(reviewLines(home)[0]),
       JSON.stringify({ rated, acts, logLines: reviewLines(home).length }))
     check('L3 成就「review」每张卡一次(每次涨 1,点了名的只收 review);卡组文件每张卡写一次,名字是库内路径',
-      achs.length === rated && achs.every((h) => h.name === 'review' && h.count === 1) && files.length >= rated && files.every((h) => h.name === 'Plugins/flashcards/Smoke.deck.md') ,
+      achs.length === rated && achs.every((h) => h.name === 'review' && h.count === 1) && files.length === rated && files.every((h) => h.name === 'Plugins/flashcards/Smoke.deck.md') ,
       JSON.stringify({ achs: achs.length, files: files.length, total: (s.heard || []).length, names: [...new Set(files.map((h) => h.name))] }))
     check('L4 听到活动时读原插件的数据:ctx.base.files 找到卡组、读得到卡片;不是本机做的 → 另存的 JSON 被拒(addon-data-denied:not-local)',
       gotRead && s.read && JSON.stringify(s.read.decks) === JSON.stringify(['Plugins/flashcards/Smoke.deck.md']) && s.read.hasCard === true && s.read.data === 'addon-data-denied:not-local',

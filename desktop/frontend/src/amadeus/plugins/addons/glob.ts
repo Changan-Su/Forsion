@@ -5,10 +5,10 @@
  */
 
 /** 插件给的库内路径 → `/` 分隔,去掉开头的 `/`、空段和 `.`,`a/../b` 折成 `b`(和主进程落盘的路径同一个口径;
- *  开头多出来的 `..` 留着,那种路径主进程会拒写,不会报)。 */
+ *  开头多出来的 `..` 留着,那种路径主进程会拒写,不会报)。不 trim:首尾空格在 mac 上是文件名的一部分(12-05 Codex 终审)。 */
 export function normalizeVaultPath(raw: string): string {
   const out: string[] = []
-  for (const part of String(raw).trim().replace(/\\/g, '/').split('/')) {
+  for (const part of String(raw).replace(/\\/g, '/').split('/')) {
     if (!part || part === '.') continue
     if (part === '..' && out.length && out[out.length - 1] !== '..') out.pop()
     else out.push(part)

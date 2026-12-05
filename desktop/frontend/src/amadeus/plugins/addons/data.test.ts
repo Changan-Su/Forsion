@@ -138,6 +138,8 @@ describe('② 谁能读另存的 JSON 和数据文件夹', () => {
     expect(addonMadeHere({ id: 'flashcards-anki', dev: true }, plugins)).toBe(false)
     expect(addonMadeHere({ id: 'flashcards-anki', dev: true }, plugins.slice(0, 1))).toBe(true)
     expect(addonMadeHere({ id: 'flashcards-anki' }, plugins.slice(0, 1))).toBe(false)
+    // 开发副本遮住了一份装着的(主进程这时把那份从清单里拿掉了):看不出那份是不是商店装的,按不是本机做的算
+    expect(addonMadeHere({ id: 'flashcards-anki', dev: true, shadowsInstalled: true }, plugins.slice(0, 1))).toBe(false)
     expect(addonMadeHere({ id: 'market-22222222-2222-4222-8222-222222222222', packageId: 'flashcards-anki' }, plugins)).toBe(false)
     env.data.set('flashcards', '{"a":1}')
     await load(BASE(), ADDON(), src('market-22222222-2222-4222-8222-222222222222', '', { packageId: 'flashcards-anki', apiVersion: 2, extends: [{ id: 'flashcards' }], blocked: 'invalid' }))
@@ -212,6 +214,16 @@ describe('⑤ 读过的字段 / 挂接表', () => {
     void (await addon().data.read<{ a: number }>())!.a
     expect(({} as Record<string, unknown>).$).toBeUndefined()
     expect(Object.keys(addonDataFields('flashcards-anki')!.versions)).toEqual(['__proto__'])
+  })
+
+  it('本机那份格式不对(类型那一格不是字符串):当读不出来,只记在内存里,读原插件的数据照常', async () => {
+    const bad = JSON.stringify({ base: 'flashcards', versions: { '1.3.0': { '$.a': 7 } } })
+    localStorage.setItem('amadeus.addon.dataFields.flashcards-anki', bad)
+    env.data.set('flashcards', '{"a":1}')
+    await load(BASE(), ADDON())
+    expect((await addon().data.read<{ a: number }>())!.a).toBe(1)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(localStorage.getItem('amadeus.addon.dataFields.flashcards-anki')).toBe(bad)
   })
 
   it('本机那份读不出来:这次只记在内存里,不写回去盖掉', async () => {

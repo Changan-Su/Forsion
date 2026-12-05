@@ -20,8 +20,8 @@
  *    存数据 = 有写盘的桥且落定(saveData 不看活性,旧实例的续体也真写盘);活动 = 活着 + 有桥 + 事件名合法 + detail 过得了 IPC
  *    (主进程丢掉的不报);成就 = 它自己那份计数确实涨了(停用、n ≤ 0、封顶、委托管理员都不涨;同步重入时各报各涨的那一截)。
  *  · 不替原插件多调任何东西(12-05 Codex 复核):判活动时只看纯数据(属性全是数据属性、没有 getter / 函数 / 类实例),看不清的宁可不报;
- *    返回值的 `.then` 只取一次;事件名 / 路径不是原始值的不报(不替它多调 toString)。
- *  · 已知不覆盖(写进回报):主进程里活动日志被关掉、追加失败,这边看不到,照报;旧一代原插件在重载前发起、重载后才落定的写,
+ *    返回值的 `.then` 只取一次;事件名 / 路径不是原始值的不报(不替它多调 toString);换上去的成员 length / name 照旧、不能 new。
+ *  · 已知不覆盖(写进回报):主进程里活动日志被关掉、追加失败,IPC 发送本身出错(act 吞掉),这边都看不到,照报;旧一代原插件在重载前发起、重载后才落定的写,
  *    报给新起来的那份拓展(写是真落了盘);听的人同步卡住,卡的是之后的渲染进程。
  *
  * 测试:signals.test.ts。
@@ -75,8 +75,8 @@ export function parseSignal(signal: unknown): ParsedSignal {
   }
   if (i < 0) return { route }
   const raw = signal.slice(i + 1)
+  if (!raw.trim()) throw new TypeError(`ctx.base.on: "${signal}" has an empty name`)
   const name = route === 'file' ? normalizeVaultPath(raw) : raw.trim()
-  if (!name) throw new TypeError(`ctx.base.on: "${signal}" has an empty name`)
   if (route === 'data') throw new TypeError(`ctx.base.on: 'data' takes no name (the plugin has one saved blob); got "${signal}"`)
   return { route, name }
 }
@@ -170,6 +170,15 @@ function observeFulfilled<R>(out: R, onFulfilled: () => void): R {
   }
 }
 
+/** 换上去的成员保持原来的样子:同样的 length / name,不能 new(方法简写);调用时的 this 原样转。 */
+function shaped<F extends (...args: never[]) => unknown>(original: Function, impl: F): F {
+  try {
+    Object.defineProperty(impl, 'length', { value: original.length })
+    Object.defineProperty(impl, 'name', { value: original.name })
+  } catch { /* 改不了就算了 */ }
+  return impl
+}
+
 /** 事件名、路径只认原始值(对象的 toString 不替原插件多调一次)。 */
 const primitive = (v: unknown): v is string | number | boolean => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
 
@@ -184,15 +193,17 @@ function tapAsync<A extends unknown[], R>(
   gate: () => boolean,
   describe: (args: A) => Partial<AddonSignalEvent>,
 ): (...args: A) => R {
-  return function tapped(this: unknown, ...args: A): R {
-    if (!listening(baseId, route)) return fn.apply(this, args)
-    let info: Partial<AddonSignalEvent> | null = null
-    try { if (gate()) info = describe(args) } catch { info = null } // 判断本身出错:不报,写入照常
-    const out = fn.apply(this, args)
-    if (!info) return out
-    const facts = info
-    return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now() }))
-  }
+  return shaped(fn, {
+    tapped(this: unknown, ...args: A): R {
+      if (!listening(baseId, route)) return fn.apply(this, args)
+      let info: Partial<AddonSignalEvent> | null = null
+      try { if (gate()) info = describe(args) } catch { info = null } // 判断本身出错:不报,写入照常
+      const out = fn.apply(this, args)
+      if (!info) return out
+      const facts = info
+      return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now() }))
+    },
+  }.tapped)
 }
 
 /** `ctx.app.writeFile` 包装 → 它那一次装载的活性(tapBaseContext 里补上;补不上就当没写成,不报)。 */
@@ -244,7 +255,7 @@ function plainData(v: unknown, seen: Set<object>, depth: number): boolean {
   if (seen.has(o)) return true
   if (depth > 32) return false
   seen.add(o)
-  if (o instanceof Date) return true
+  // Date 也不收:转字符串会调到它自己的转换钩子(12-05 Codex 终审)
   const proto = Object.getPrototypeOf(o)
   if (Array.isArray(o) ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return false
   for (const d of Object.values(Object.getOwnPropertyDescriptors(o))) {
@@ -288,15 +299,17 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
   const activity = ctx.activity as { log?: unknown } | undefined
   if (activity && typeof activity.log === 'function') {
     const log = activity.log as (event: string, detail?: Record<string, unknown>) => void
-    activity.log = function tappedLog(this: unknown, ...args: [string, Record<string, unknown>?]): void {
-      if (!listening(pluginId, 'activity')) return log.apply(this, args)
-      const [event, detail] = args
-      let accepted: { name: string; detail?: Record<string, string> } | false = false
-      try { accepted = alive() && acceptActivity(pluginId, event, detail) } catch { accepted = false }
-      const out = log.apply(this, args)
-      if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
-      return out
-    }
+    activity.log = shaped(log, {
+      tappedLog(this: unknown, ...args: [string, Record<string, unknown>?]): void {
+        if (!listening(pluginId, 'activity')) return log.apply(this, args)
+        const [event, detail] = args
+        let accepted: { name: string; detail?: Record<string, string> } | false = false
+        try { accepted = alive() && acceptActivity(pluginId, event, detail) } catch { accepted = false }
+        const out = log.apply(this, args)
+        if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
+        return out
+      },
+    }.tappedLog)
   }
 
   const ach = ctx.achievements as { track?: unknown; count?: unknown } | undefined
@@ -308,20 +321,22 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
     }
     // 同步重入(原插件订阅成就变化、在回调里又 track 同一个):里层报它涨的那一截,外层扣掉里层的,合起来等于真涨的
     const frames: Array<{ event: string; inner: number }> = []
-    ach.track = function tappedTrack(this: unknown, ...args: [string, number?]): void {
-      const event = args[0]
-      if (!listening(pluginId, 'achievement') || !primitive(event)) return track.apply(this, args)
-      const frame = { event: String(event), inner: 0 }
-      const before = own(event)
-      frames.push(frame)
-      let out: void
-      try { out = track.apply(this, args) } finally { frames.pop() }
-      const span = own(event) - before
-      for (let i = frames.length - 1; i >= 0; i--) if (frames[i].event === frame.event) { frames[i].inner += span; break }
-      const mine = span - frame.inner
-      if (mine > 0) emit(pluginId, { route: 'achievement', name: frame.event, count: mine, at: Date.now() })
-      return out
-    }
+    ach.track = shaped(track, {
+      tappedTrack(this: unknown, ...args: [string, number?]): void {
+        const event = args[0]
+        if (!listening(pluginId, 'achievement') || !primitive(event)) return track.apply(this, args)
+        const frame = { event: String(event), inner: 0 }
+        const before = own(event)
+        frames.push(frame)
+        let out: void
+        try { out = track.apply(this, args) } finally { frames.pop() }
+        const span = own(event) - before
+        for (let i = frames.length - 1; i >= 0; i--) if (frames[i].event === frame.event) { frames[i].inner += span; break }
+        const mine = span - frame.inner
+        if (mine > 0) emit(pluginId, { route: 'achievement', name: frame.event, count: mine, at: Date.now() })
+        return out
+      },
+    }.tappedTrack)
   }
 }
 

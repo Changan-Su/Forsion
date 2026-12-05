@@ -1121,11 +1121,14 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
 
   // 插件拓展读原插件那份(addons/data.ts,2026-12-05):只读快照,**不碰 unreadablePluginData** —— 拓展读到坏文件不该让
   // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
-  // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到)。
+  // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到),只在「插件拓展」开着时(启动快照)。
+  // 那份文件是符号链接的不读(12-05 Codex 终审:别让一份能读的 JSON 指到封存插件那份上)。
   handle(IPC.pluginDataPeek, async (_e, id: string): Promise<string | null> => {
+    if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
     const f = pluginDataFile(id)
     if (!f) return null
     try {
+      if ((await fs.lstat(f)).isSymbolicLink()) throw new Error('Plugin data is a symbolic link')
       return await fs.readFile(f, 'utf8')
     } catch (e) {
       if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null

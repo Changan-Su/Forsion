@@ -208,9 +208,14 @@ describe('①b 12-05 Codex 复核补的', () => {
     let reads = 0
     const detail = { get count() { reads++; return 3 } }
     base().activity.log('review', detail)
+    const when = new Date(0)
+    let coerced = 0
+    Object.defineProperty(when, Symbol.toPrimitive, { value: () => { coerced++; return 'x' } })
+    base().activity.log('review', { when }) // Date 不收(转字符串会调到它的钩子)
     base().activity.log('review ' as string)
     await drain()
     expect(reads).toBe(0) // act 是假桥(不克隆);真桥里 ipcRenderer.send 照样只调它那一次
+    expect(coerced).toBe(0)
     expect(heard()).toEqual([{ as: 'activity:review', route: 'activity', name: 'review' }])
   })
 
@@ -227,14 +232,15 @@ describe('①b 12-05 Codex 复核补的', () => {
   })
 
   it('写文件的名字按落盘口径折好(sub/../deck.md → deck.md);没有写盘的桥时 saveData「成功」却没写,不报', async () => {
-    await load('file:deck.md', 'data')
+    await load('file:deck.md', 'data', 'file:a.md ')
     await base().app.writeFile('sub/../deck.md', 'x')
+    await base().app.writeFile('a.md ', 'x') // 末尾空格是文件名的一部分(mac):不当成 a.md
     const api = (await import('../../api')).amadeus as unknown as Record<string, unknown>
     const write = api.writePluginData
     delete api.writePluginData
     try { await base().saveData({ a: 1 }) } finally { api.writePluginData = write }
     await drain()
-    expect(heard()).toEqual([{ as: 'file:deck.md', route: 'file', name: 'deck.md' }])
+    expect(heard()).toEqual([{ as: 'file:deck.md', route: 'file', name: 'deck.md' }, { as: 'file:a.md ', route: 'file', name: 'a.md ' }])
   })
 })
 
@@ -282,6 +288,16 @@ describe('② 原插件的写入语义不变', () => {
     expect(await count(true, false)).toEqual(['same-reason'])
     expect(await count(false, true)).toEqual([])
     expect(await count(true, true)).toEqual([])
+  })
+
+  it('换上去的成员样子照旧:length / name 和原来一样、不能 new', async () => {
+    await load()
+    const ctx = base()
+    for (const fn of [ctx.saveData, ctx.app.writeFile, ctx.activity.log, ctx.achievements.track] as unknown as Array<new () => unknown>) {
+      expect(() => new fn()).toThrow(TypeError)
+    }
+    expect(ctx.app.writeFile.length).toBe(2)
+    expect(ctx.activity.log.length).toBe(2)
   })
 
   it('同步抛错原样外抛;没有拓展在听:原样调、原样返回同一个值', async () => {

@@ -3,6 +3,7 @@
  *
  * 三样,都只读:
  *  · `files(glob)`:库里的文件(笔记 + 文件树里的其他文件,点开头的文件 / 文件夹不列,同文件树),按 glob 筛库相对路径。
+ *    清单本身读不出来(没有打开的库等)reject;库里某个文件夹读不出来时主进程的遍历跳过它(同文件树),清单里就少它。
  *    库里的文件普通插件本来就读得到,这里不设门槛;内容用 `ctx.app.readFile` 读。
  *  · `data.read()`:原插件 `ctx.saveData` 存的那份 JSON。
  *  · `storage.readText / list`:原插件的数据文件夹(`ctx.storage` 跟应用那一层)。
@@ -76,8 +77,9 @@ export class AddonDataError extends Error {
 }
 
 /** 「本机做的」:见文件头。纯函数(拿此刻的插件表判),设置页和第 6 步也用它。 */
-export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[]): boolean {
-  if (!self || self.dev !== true) return false
+export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[]): boolean {
+  // 开发副本遮住了一份装着的(主进程这时把那份从清单里拿掉了,看不出它是不是商店装的):按不是本机做的算(12-05 Codex 终审)
+  if (!self || self.dev !== true || self.shadowsInstalled) return false
   const pkg = self.packageId ?? self.id
   return !plugins.some((p) => p.id !== self.id && p.id.startsWith('market-') && p.packageId === pkg)
 }
@@ -122,7 +124,7 @@ function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord
       if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
       const versions = dict<Record<string, string>>()
       for (const [v, fields] of Object.entries(parsed.versions)) {
-        if (!fields || typeof fields !== 'object') throw new Error('bad record')
+        if (!fields || typeof fields !== 'object' || Object.values(fields).some((t) => typeof t !== 'string')) throw new Error('bad record')
         versions[v] = dict(fields as Record<string, string>)
       }
       entry = { rec: { base: typeof parsed.base === 'string' ? parsed.base : base, versions }, writable: true }
@@ -178,14 +180,14 @@ function recordingView<T>(value: T, note: (path: string, type: AddonFieldType) =
         const v = Reflect.get(t, key, receiver)
         if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(t, key) || (isArr && key === 'length')) return v
         const child = isArr ? `${path}[]` : `${path}.${key}`
-        note(child, typeOf(v))
+        try { note(child, typeOf(v)) } catch { /* 记账出错不挡读 */ }
         return v && typeof v === 'object' ? wrap(v, child) : v
       },
     })
     views.set(target, view)
     return view
   }
-  note('$', typeOf(value))
+  try { note('$', typeOf(value)) } catch { /* 同上 */ }
   return value && typeof value === 'object' ? (wrap(value as object, '$') as T) : value
 }
 
@@ -245,7 +247,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
 
   return {
     async files(glob) {
-      if (typeof glob !== 'string' || !normalizeVaultPath(glob)) throw new TypeError('ctx.base.files needs a glob such as "**/*.deck.md"')
+      if (typeof glob !== 'string' || !normalizeVaultPath(glob).trim()) throw new TypeError('ctx.base.files needs a glob such as "**/*.deck.md"')
       const re = globToRegExp(glob)
       if (!alive()) throw disposed()
       if (typeof amadeus?.listPages !== 'function' || typeof amadeus?.listFiles !== 'function') {
