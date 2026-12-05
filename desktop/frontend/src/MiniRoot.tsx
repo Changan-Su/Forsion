@@ -1,7 +1,7 @@
 import { flushAllScopes } from './amadeus/store/pageStore'
 /** Mini boot connects shared data and a single opt-in Space surface. */
 import { useEffect, useState } from 'react'
-import { MiniColumnHost, getActiveSpace, isMacPlatform, getView, setActiveSpace, setMiniMainHandler, setMiniViewRouter, showInMainPanel, supportsMiniPanel, subscribeViews, useSpaceStore, useWorkspace } from '@lcl/engine'
+import { MiniColumnHost, getActiveSpace, isMacPlatform, getView, setActiveSpace, setMiniMainHandler, setMiniViewRouter, showInMainPanel, supportsMiniPanel, subscribeViews, useNav, useSpaceStore, useWorkspace } from '@lcl/engine'
 import { useApp } from './stores/appStore'
 import { useI18n } from './i18n'
 import { installFileDropGuard } from './fileDropGuard'
@@ -152,12 +152,27 @@ function MiniPanelRoot() {
   useEffect(() => { if (window.amadeus) ensureAmadeusReady() }, [])
   useEffect(() => installFileDropGuard(), [])
   // 文件搜索 = 主窗那份快速查找(11-03 用户)。Mini 不装全局热键(installHotkeys 只在 Shell,装了会把主窗专属命令一起武装),
-  // 只认 ⌘P / Ctrl+P 这一个。选中的笔记 / 会话照 setMiniViewRouter 走:本 Space 的视图就地开,别的进主面板。
+  // 只认 ⌘P / Ctrl+P 与下面的前进后退。选中的笔记 / 会话照 setMiniViewRouter 走:本 Space 的视图就地开,别的进主面板。
+  // 前进后退(12-04):顶栏那颗前进后退胶囊的快捷键,与主窗同一组 —— ⌘/Ctrl+⇧+[ / ](主窗的 nav-back / nav-forward 缺省键)
+  // 与 ⌘/Ctrl+⌥+← / →(主窗 WorkspaceHost 那组)。只作用于这扇 Mini 当前那一格的历史。
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key.toLowerCase() !== 'p' || !(isMacPlatform() ? e.metaKey : e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing) return
-      e.preventDefault()
-      useQuickFind.getState().openPalette()
+      if (e.isComposing) return
+      const mod = isMacPlatform() ? e.metaKey : e.ctrlKey
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault()
+        useQuickFind.getState().openPalette()
+        return
+      }
+      const dir = !mod ? null
+        : e.shiftKey && !e.altKey && (e.code === 'BracketLeft' || e.key === '[' || e.key === '{') ? 'back'
+          : e.shiftKey && !e.altKey && (e.code === 'BracketRight' || e.key === ']' || e.key === '}') ? 'forward'
+            : e.altKey && !e.shiftKey && e.key === 'ArrowLeft' ? 'back'
+              : e.altKey && !e.shiftKey && e.key === 'ArrowRight' ? 'forward' : null
+      const id = dir && useWorkspace.getState().getActiveLeaf()?.id
+      if (!dir || !id) return
+      e.preventDefault(); e.stopPropagation()
+      useNav.getState()[dir](id)
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)

@@ -4,7 +4,7 @@
  *  再全库字典序首个。刻意住渲染层不进 shared/links.ts(免动 server vendor):
  *  反链/图谱仍是页面级,这里只服务编辑器的补全/点击/装饰。 */
 
-const norm = (p: string): string => p.replace(/\\/g, '/')
+import { resolveVaultPath } from '@amadeus-shared/vaultPath'
 
 const WIN_ABS = /^[a-zA-Z]:[\\/]|^[\\/]{2}/
 /** 库根是 Windows 路径(`C:\…` / `\\server\…`):这种库里,库内相对路径的 `\` 只能是分隔符。 */
@@ -41,19 +41,9 @@ export function resolveFileName(name: string, files: string[], sourcePath?: stri
 
 /** resolveFileName 去掉「文件命名空间」闸的版本:调用方已经确定这是个文件引用时用。
  *  复合后缀类型(内置的 `.excalidraw.md`、插件声明的 `.mindmap.md` 一类)非用不可 —— 它们以 `.md` 结尾,
- *  被 isFileRef 一律挡在门外,过 resolveFileName 永远返回 null(Codex)。 */
-export function resolveVaultPath(name: string, files: string[], sourcePath?: string): string | null {
-  const want = norm(name).toLowerCase()
-  const key = (p: string): string => norm(p).toLowerCase()
-  if (want.includes('/')) return files.find((f) => key(f) === want) ?? null
-  const cands = files.filter((f) => key(f).split('/').pop() === want).sort()
-  if (cands.length > 1 && sourcePath) {
-    const dir = norm(sourcePath).toLowerCase().split('/').slice(0, -1).join('/')
-    const same = cands.find((f) => key(f).split('/').slice(0, -1).join('/') === dir)
-    if (same) return same
-  }
-  return cands[0] ?? null
-}
+ *  被 isFileRef 一律挡在门外,过 resolveFileName 永远返回 null(Codex)。
+ *  本体住 shared(主进程 / 移动端改 .db 名时按同一口径判「这条链接指向哪份」,别各抄一份)。 */
+export { resolveVaultPath }
 
 /** 裸文件名在库里撞了多份同名吗?(带 `/` 的路径是精确的,恒 false)
  *  用途:`amadeus:media-goto` 的认领判据 —— resolveVaultPath 撞名时取**字典序首项**,

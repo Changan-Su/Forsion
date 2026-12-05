@@ -1266,7 +1266,7 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
-export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']> }) =>
+export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
   request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */

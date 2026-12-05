@@ -290,3 +290,70 @@ describe('memory layers in recall', () => {
     expect(c.stable).toContain('LONG_FIRST'); expect(c.truncated).toBe(true);
   });
 });
+
+// 12-05 记忆页第 2 步:「让 Agent 记住你」关 → 记忆的几段(常驻 / 索引 / 召回 / 画像详情)都不给、不记用量,但遗忘墓碑照读去滤历史片段;
+// 「搜索和引用过去的对话」关 → 不查历史片段。两项都关 → 一样都不读。
+describe('recall × 设置 › 记忆的两个开关', () => {
+  const at = (agentSlug: string, extra: Record<string, unknown>, query = '插件 AlphaProject') => runWithAgentSlug(agentSlug, () => buildAgentMemoryContext({
+    userId: 'u1', appId: 'tangu', agentSlug, query, excludeSessionId: 'current', portrait: true, ...extra,
+  }));
+  const excerpt = (snippet: string, messageId = 'm1') => [{ id: 's1', title: '', summary: '', updated_at: '', archived: false,
+    hit: { messageId, role: 'user', timestamp: 1000, snippet } }];
+
+  it('memory:false 不给任何记忆段(含画像详情)、不记用量;历史片段照给,已忘掉的仍被墓碑挡住', async () => {
+    configure();
+    const dir = join(temporaryHome, 'agents', 'alpha');
+    const repository = createMemoryRepository(dir);
+    repository.mutate({ action: 'add', fact: '插件 AlphaProject KEEP_OUT_OF_PROMPT' });
+    const gone = repository.mutate({ action: 'add', fact: '插件 AlphaProject FORGOTTEN_FACT' });
+    repository.mutate({ action: 'forget', id: gone.entries.at(-1)!.id, expectedVersion: gone.version });
+    mkdirSync(join(temporaryHome, 'human'), { recursive: true });
+    writeFileSync(join(temporaryHome, 'human', 'SOUL.md'), '- 你叫林夏。\n\n## 工作 <!--tg topic=work-->\n\n项目\n\n- 你在维护 AlphaProject 插件 PORTRAIT_FACT。 <!--tg by=user-->\n');
+    vi.mocked(searchSessions).mockResolvedValue([
+      ...excerpt('以前说过 插件 AlphaProject HISTORY_OK', 'm-ok'),
+      { ...excerpt('以前说过 插件 AlphaProject FORGOTTEN_FACT', 'm-gone')[0], id: 's2' },
+    ]);
+    // 正对照:开着时记忆和画像都在
+    const on = await at('alpha', {});
+    expect(on.content).toContain('KEEP_OUT_OF_PROMPT'); expect(on.content).toContain('PORTRAIT_FACT');
+    await flushMemoryUseForTests();
+    const usesOn = readMemoryUse(dir, '.memory-usage.json')('插件 AlphaProject KEEP_OUT_OF_PROMPT').uses30;
+    const off = await at('alpha', { memory: false });
+    expect(off.content).not.toContain('KEEP_OUT_OF_PROMPT');
+    expect(off.content).not.toContain('PORTRAIT_FACT');
+    expect(off.content).not.toContain('Agent memory');
+    expect(off.entryIds).toEqual([]);
+    expect(off.content).toContain('HISTORY_OK');
+    expect(off.content).not.toContain('FORGOTTEN_FACT');
+    expect(off.historyMessageIds).toEqual(['m-ok']);
+    await flushMemoryUseForTests();
+    expect(readMemoryUse(dir, '.memory-usage.json')('插件 AlphaProject KEEP_OUT_OF_PROMPT').uses30).toBe(usesOn); // 关着不记用量
+  });
+
+  it('memory:false 时墓碑读不出来 → 历史片段整段不给(不当「没忘过」)', async () => {
+    const brain = createLocalMemoryBrain({ deviceId: 'test' });
+    configure({ ...brain, getMemorySnapshot: async () => { throw new Error('disk gone'); } } as any);
+    vi.mocked(searchSessions).mockResolvedValue(excerpt('插件 AlphaProject 片段'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const off = await at('alpha', { memory: false });
+    warn.mockRestore();
+    expect(off.content).toBe('');
+    expect(searchSessions).not.toHaveBeenCalled();
+  });
+
+  it('history:false 不查历史片段,记忆照给;两项都关一样都不读', async () => {
+    configure();
+    createMemoryRepository(join(temporaryHome, 'agents', 'alpha')).mutate({ action: 'add', fact: '插件 AlphaProject STAYS' });
+    vi.mocked(searchSessions).mockResolvedValue(excerpt('插件 AlphaProject PAST_EXCERPT'));
+    const noHistory = await at('alpha', { history: false });
+    expect(noHistory.content).toContain('STAYS');
+    expect(noHistory.content).not.toContain('PAST_EXCERPT');
+    expect(noHistory.content).not.toContain('Related past-message excerpts');
+    expect(searchSessions).not.toHaveBeenCalled();
+    const getMemory = vi.fn(); const getMemorySnapshot = vi.fn();
+    configure({ getMemory, getMemorySnapshot } as any);
+    const none = await at('alpha', { memory: false, history: false });
+    expect(none).toEqual({ content: '', stable: '', volatile: '', entryIds: [], historyMessageIds: [], truncated: false });
+    expect(getMemory).not.toHaveBeenCalled(); expect(getMemorySnapshot).not.toHaveBeenCalled();
+  });
+});

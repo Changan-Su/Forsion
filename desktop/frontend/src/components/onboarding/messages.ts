@@ -152,8 +152,6 @@ registerMessages({
   'ob3.roster.off': { zh: '已停用', en: 'Off' },
   'ob3.roster.manage': { zh: '在 Agents 里管理', en: 'Manage in Agents' },
   'ob3.roster.manageQueued': { zh: '引导结束后打开 Agents', en: 'Opens Agents after setup' },
-  'ob3.historian.name': { zh: '史官', en: 'Historian' },
-  'ob3.historian.desc': { zh: '后台给会话起标题、写摘要、整理记忆', en: 'Titles chats, writes summaries and tidies memory in the background' },
   'ob3.ch.title': { zh: '电脑历史', en: 'Computer history' },
   'ob3.ch.lead': { zh: '开了它，{muse}才看得到你在 Forsion 之外做的事。默认开启，可随时暂停或清除。', en: 'With this on, {muse} can see what you do outside Forsion. On by default; pause or clear it any time.' },
   'ob3.ch.leadOff': { zh: '开了它，{muse}才看得到你在 Forsion 之外做的事。可随时暂停或清除。', en: 'With this on, {muse} can see what you do outside Forsion. Pause or clear it any time.' },

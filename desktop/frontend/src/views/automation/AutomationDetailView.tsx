@@ -258,8 +258,10 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
   const sel = st.sel
   if (!sel) return <div className="auto-detail"><AutomationHome /></div>
 
-  if (sel.kind === 'muse') {
+  // 12-05 史官退场:记忆补记归卜算子 —— 「史官记忆维护」并进这张卡(旧的 historian 选中项也落在这里),补记的活动接在卜算子的记录下面
+  if (sel.kind === 'muse' || sel.kind === 'historian') {
     const muse = st.specialCfg?.muse
+    const mem = (st.specialCfg as { memory?: { fillIn?: boolean; everyRounds?: number } } | null)?.memory
     return (
       <div className="auto-detail">
         <div className="auto-card">
@@ -267,7 +269,7 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
             <Sparkles size={17} />
             <div className="auto-card-title">{t('automation.muse.title')}</div>
             <button className="btn ghost sm" onClick={onRuns}><History size={13} />{t('automation.ux.runResults')}</button>
-            <button className="btn ghost sm" onClick={() => useApp.getState().openSettings('agents')}>
+            <button className="btn ghost sm" onClick={() => useApp.getState().openSettings('agents/ag-special')}>
               <Settings size={12} /> {t('automation.deepConfig')}
             </button>
           </div>
@@ -275,35 +277,14 @@ const AutomationDetailContent: React.FC<Pick<ViewProps, 'extendView'> & { onRuns
             <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{muse ? t('automation.muse.trigger', { min: String(muse.supervisorPollMinutes) }) : '—'}</span>
             <span className="auto-fact"><b>{t('automation.fact.action')}</b>{t('automation.muse.action')}</span>
             <span className="auto-fact"><b>{t('automation.fact.lastRun')}</b>{fmtTime(st.museStatus?.lastCycleAt)}</span>
+            {mem && <span className="auto-fact"><b>{t('automation.muse.fillIn')}</b>{mem.fillIn ? t('automation.muse.fillInEvery', { n: String(mem.everyRounds ?? 3) }) : t('automation.ux.off')}</span>}
           </div>
         </div>
         <div className="auto-transcript-head">{t('automation.detail.latest')}</div>
         {st.museStatus?.sessionId
           ? <SessionTranscript sessionId={st.museStatus.sessionId} />
           : <div className="auto-runs-empty">{t('automation.transcript.empty')}</div>}
-      </div>
-    )
-  }
-
-  if (sel.kind === 'historian') {
-    const h = st.specialCfg?.historian
-    return (
-      <div className="auto-detail">
-        <div className="auto-card">
-          <div className="auto-card-head">
-            <History size={17} />
-            <div className="auto-card-title">{t('automation.historian.title')}</div>
-            <button className="btn ghost sm" onClick={onRuns}><History size={13} />{t('automation.ux.runResults')}</button>
-            <button className="btn ghost sm" onClick={() => useApp.getState().openSettings('agents')}>
-              <Settings size={12} /> {t('automation.deepConfig')}
-            </button>
-          </div>
-          <div className="auto-facts">
-            <span className="auto-fact"><b>{t('automation.fact.trigger')}</b>{h ? t('automation.historian.trigger', { n: String(h.everyRounds) }) : '—'}</span>
-            <span className="auto-fact"><b>{t('automation.fact.action')}</b>{t('automation.historian.action')}</span>
-          </div>
-        </div>
-        <div className="auto-transcript-head">{t('automation.detail.recent')}</div>
+        <div className="auto-transcript-head">{t('automation.muse.fillInRecent')}</div>
         <HistorianFeed />
       </div>
     )

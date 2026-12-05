@@ -65,6 +65,7 @@ export const IPC = {
   emptyTrash: 'trash:empty',
   pageIcons: 'vault:page-icons',
   pageAliases: 'vault:page-aliases',
+  unresolvedLinks: 'vault:unresolved-links',
   unlinkedMentions: 'vault:unlinked-mentions',
   linkMention: 'vault:link-mention',
   fetchLinkMeta: 'web:link-meta',
@@ -1079,6 +1080,8 @@ export interface AmadeusApi {
   pageIcons?(): Promise<Record<string, string>>
   /** fm `aliases:` 表(path → 别名;只含设置了的)。`[[` 补全用(L-13);可选:缺位端补全不含别名。 */
   pageAliases?(): Promise<Record<string, string[]>>
+  /** 全库指向还没建的笔记的双链名(`[[` 补全把它们列成「未创建」候选,Obsidian 同款);可选:缺位端补全不含它们。 */
+  unresolvedLinks?(): Promise<import('./linkIndex').UnresolvedLink[]>
   /** 提到 pagePath 的标题 / 别名、却没加 [[ ]] 的笔记(L-16);可选:缺位端反链面板不出这一区。 */
   unlinkedMentions?(pagePath: string): Promise<UnlinkedMention[]>
   /** 把一处未链接提及改写成 `[[inner]]`(按 raw+occ 定位行、再核 col/match,对不上 = false 不写;同 patchMark 的

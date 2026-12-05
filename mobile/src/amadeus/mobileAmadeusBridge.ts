@@ -13,7 +13,7 @@ import type { PageManifest } from '@amadeus-shared/compiler'
 import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import { extractFrontmatterExtra } from '@amadeus-shared/compiler/split'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
-import { rewriteDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
 import type { DbFile } from '@amadeus-shared/db/schema'
 import type { AmadeusApi, DbReadResult, LinkMeta, PageProps, TextWriteResult, VaultInfo } from '@amadeus-shared/ipc'
 import { VaultManager } from './vaultManager'
@@ -280,6 +280,7 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     listTags: async () => { await ensureVault(); return index.listTags() },
     pagesByTag: async (tag) => { await ensureVault(); return index.pagesByTag(tag) },
     pageAliases: async () => { await ensureVault(); return index.pageAliases() },
+    unresolvedLinks: async () => { await ensureVault(); return index.unresolvedLinks() },
     unlinkedMentions: async (pagePath) => { await ensureVault(); return index.unlinkedMentions(pagePath) },
     resolveEmbed: async (target, sourcePath) => {
       await ensureVault()
@@ -404,6 +405,18 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       const newPath = dir === '.' ? `${base}.db` : `${dir}/${base}.db`
       if (newPath === oldRel) return { newPath, rewrittenPages: [] }
       if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.fileExists'))
+      // 引用去向快照须在移动前取(desktop vaultHandlers renameDbFile 同款,规则见 rewriteDbRefs 注释)
+      const bareNames = dbRenameBareNames(oldRel, newPath)
+      const refIo = {
+        listFiles: () => vault.listFiles(),
+        listPages: () => vault.listPages(),
+        resolveBare: async (n: string): Promise<string | null> => {
+          const abs = await vault.resolveAttachment('', n)
+          const root = vault.getRoot()
+          return abs && root ? path.relative(root, abs) : null
+        },
+      }
+      const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
       await vault.moveEntry(oldRel, newPath)
       // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
       try {
@@ -413,18 +426,31 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
         }
       } catch { /* corrupt: 跳过 name 同步 */ }
       // 引用重写(纯函数 rewriteDbRefs;desktop 同款朴素全库扫描,个人 vault 规模足够)
+      const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
+      // 写走带锁的比对交换写(同 propagateRenames):读完到写下之间编辑器存了一版 → 拒写、重读重算,不拿旧正文盖掉它。
+      // 改写过的通知开着的编辑器回灌(本地库没有 watcher);三轮都没写成的提示,不静默吞。
       const rewrittenPages: string[] = []
+      const failed: string[] = []
       for (const p of await vault.listPages()) {
         const pRel = norm(p)
-        let raw: string
-        try { raw = await vault.readTextAbs(vault.absPath(p)) } catch { continue }
-        const next = rewriteDbRefs(raw, { oldRel, newBase: `${base}.db`, pageDir: path.dirname(pRel) })
-        if (next !== raw) {
-          await vault.writeTextFile(p, next)
-          await index.update(p)
-          rewrittenPages.push(p)
+        let settled = false
+        for (let i = 0; i < 3 && !settled; i++) {
+          let raw: string
+          try { raw = await vault.readTextAbs(vault.absPath(p)) } catch { settled = true; break }
+          const next = rewriteDbRefs(raw, pRel, plan)
+          if (next === raw) { settled = true; break }
+          const r = await writeText(p, next, { base: textFingerprint(raw), existingOnly: true })
+          if (r === 'gone') { settled = true; break }
+          if (r && r.ok) {
+            await index.update(p)
+            rewrittenPages.push(p)
+            settled = true
+          }
         }
+        if (!settled) failed.push(p)
       }
+      for (const p of rewrittenPages) for (const cb of [...extCbs]) { try { cb(p) } catch { /* 单回调失败不断链 */ } }
+      toastRenameRewriteFailed(failed)
       return { newPath, rewrittenPages }
     },
 

@@ -34,7 +34,7 @@ import { query, getOlderThanSql } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { createRun, setRunTerminalListener } from './runStore.js';
 import { enqueueRun } from './agentLoop.js';
-import { loadSpecialAgentsConfig, legacyMusePrompt, isWithinActiveHours, buildTodoDedupHint, resolveBackgroundModelId, type MuseConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, legacyMusePrompt, isWithinActiveHours, buildTodoDedupHint, resolveBackgroundModelId, memoryUse, type MuseConfig } from './specialAgentsConfig.js';
 import { MAX_STARTERS, starterHint } from './museStarters.js';
 import { suggestionHint } from './museAutomationSuggestions.js';
 import { MUSE_AGENT_SLUG, ensureMuseAgent, getAgent, listAgents, resolveMemorySlug } from '../agents/agentRegistry.js';
@@ -612,6 +612,7 @@ export async function recentSessionTitles(userId: string): Promise<string> {
  *  是 Muse 自己的,故用户画像须在此显式带入(runWithAgentSlug 临时切域读取)。
  *  human/ 的画像(SOUL.md)和人的本子不在这里拼:周期 run 走 agentLoop,系统提示里已有「About the Human」那一段,再拼一份就是每个周期重复两千字。 */
 async function userMemoryHint(userId: string): Promise<string> {
+  if (!memoryUse().remember) return ''; // 「设置 › 记忆」关了「让 Agent 记住你」:周期简报里也不带用户的长期记忆
   try {
     const m = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => deps().brain.memory.getMemory(userId));
     const content = textForThisDevice(String(m?.content || '').trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
@@ -732,12 +733,14 @@ async function spaceUpgradeNote(hadCycle: boolean, now = Date.now()): Promise<st
  * Space 契约在周期里随 kickoff 来,聊天里没有 kickoff,所以一并带上(用户多半正对着 Desk 里的 Space 说话);
  * 用户要挪 / 拿掉卡时它动不了,得告诉用户在页上自己改。
  */
-export function museChatSection(): string {
+export function museChatSection(opts: { memoryOff?: boolean } = {}): string {
   return '## Talking with the user\n' +
     'This is a direct conversation with the user, not one of your background cycles: no kickoff brief arrives here and the user is reading your replies, so answer them, and ask when something is unclear. ' +
     `What you did in your cycles is in your log (read_log) and your journal (${path.join(museLibraryDir(), 'Journal', '<date>.md')}). ` +
     'Your next cycle starts in a fresh session and will not see this conversation. So when the user tells you how to work in the background ' +
-    '(what to watch, what to stop suggesting, when to stay quiet), save it before you reply: remember for a lasting preference, log_event for a one-off request. ' +
+    (opts.memoryOff
+      ? '(what to watch, what to stop suggesting, when to stay quiet), save it with log_event before you reply. '
+      : '(what to watch, what to stop suggesting, when to stay quiet), save it before you reply: remember for a lasting preference, log_event for a one-off request. ') +
     'Actions here follow this conversation\'s approval setting, with the user present to confirm; your background permission tier applies to your cycles only. ' +
     'When they want to change when or how often you work, use propose_muse_settings; they confirm on a card. ' +
     // 11-08:Space 换成布局后,聊天里不再先装 forsion-plugin 技能(从前 10-14 实测要先装才写得对 main.js)。
@@ -768,6 +771,7 @@ export const MUSE_DELIVERY_GUIDANCE =
 export function buildCycleMessages(
   cfg: MuseConfig,
   dyn: { extraKickoff?: string; hint?: string; pending?: number; quietSince?: boolean; sleepNote?: string; onboardingNote?: string; spaceNote?: string },
+  opts: { memoryOff?: boolean } = {},
 ): { message: string; ephemeralHint: string } {
   const message =
     'Start this round: first use read_log to review your own recent cycles, the [feedback] entries showing how the user handled your previous todos, and any [approval] entries about actions you deferred earlier. ' +
@@ -796,7 +800,9 @@ export function buildCycleMessages(
     // 10-30 live:写在节奏规矩前面时,Muse 有一半周期收尾忘了 set_next_wake(同代码去掉这句 4/4 睡,带着 2/4),所以放在「怎么找用户」之后。
     'A rule that should fire on a condition (they open an app, an event nears): call manage_automation set' +
     (cfg.mode === 'auto' ? ' and tell the user. ' : ', which only shows the user a rule card to accept; do not ask in text first. ') +
-    'You may use remember for durable insights: what the user values, accepts or dismisses goes to your memory, facts about them as a person to scope "person". When done, briefly say what you did and what you deferred.';
+    // 「设置 › 记忆」关了「让 Agent 记住你」:这一周期没有 remember,别教它去调(开着时逐字不变)
+    (opts.memoryOff ? '' : 'You may use remember for durable insights: what the user values, accepts or dismisses goes to your memory, facts about them as a person to scope "person". ') +
+    'When done, briefly say what you did and what you deferred.';
   const ephemeralHint =
     (dyn.quietSince ? '\n\n(No new user messages or in-app activity since your last cycle — this is a heartbeat; maintenance, preparation or simply "nothing to do" are all fine answers, and so is set_next_wake.)' : '') +
     (dyn.sleepNote || '') +
@@ -859,7 +865,8 @@ async function startCycle(cfg: MuseConfig, extraKickoff = '', trigger = 'heartbe
     (await rhythmHint());
   const pending = await countPendingApprovals(userId).catch(() => 0);
   const sleep = await getMuseSleep().catch(() => null);
-  const { message, ephemeralHint } = buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) });
+  const { message, ephemeralHint } = buildCycleMessages(cfg, { extraKickoff, hint, pending, quietSince, sleepNote: sleepNote(sleep, trigger), onboardingNote: await onboardingTurn(userId, hadCycle), spaceNote: await spaceUpgradeNote(hadCycle) },
+    { memoryOff: !memoryUse().remember });
   const agentThinking = (await getAgent(MUSE_AGENT_SLUG).catch(() => null))?.thinkingLevel;
   const runId = uuidv4();
   await createRun({
