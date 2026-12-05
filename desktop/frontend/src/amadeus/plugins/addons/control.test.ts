@@ -19,6 +19,12 @@
  *     → ⑤ 护栏那条、⑧「记录没有」「读不出来」两条 + addons.test / signals.test 各一条红;signals.ts listening 不算 'mismatch'
  *     → ⑧「真记过」那条 + signals.test 对应那条红;updateJson 不认「没改」→ ⑧「只在变了才写」那条红;updateJson 先另存再判改没改
  *     → ⑧「没什么可并的」那条红;体检不认内存里的「这一版记过」→ ⑧「写不进本机记录」那条红。
+ *     评审后返修(12-05):证据只为「待证实」的名字收(探针由 control 说了算):setup 里记的也算、别的名字走原样那条路、
+ *     detail 收不下照记证据不发信、从没声明过的不写;信号没对上之后记录坏了 / 清了就放开;另存原文的 storage 事件不触发;
+ *     同一份原文只另存一次。负对照(实跑):探针恒答是 → ⑧「log(other) 走原样那条路」+ signals.test ③ 对应那条红;
+ *     去掉「unknown 放开信号」→ ⑧「写坏 / 清掉」那条红;storage 事件按前缀认 → ⑧「另存原文」那条红;
+ *     不记「已另存」→ ⑧「只另存一次」那条红;起动时不读记录 → ⑧「setup 里」「log(other)」两条红;
+ *     unknown / not-yet 对所有种类都放开 → ⑧「写坏 / 清掉」那条红(命令的 not-yet 被放开)。
  * 负对照(12-05 在最终代码上实跑过,见 PR):addonHold 不判 `p.dev` → ⑦ 开发副本两条红;checkup 不认 'not-yet' 为「不知道」→ ⑤ 第一条红;
  *  desiredIds 那行去掉 addonHeld → 11 条红(②③④⑥⑦ 和 ⑤ 换版那条:控制是从 addonHeld 懒启动的,去掉就起不来);
  *  错账不分开发副本 / 停住存不下不记内存 / 开发副本打开照解 / 坏的停住记录不另存 → 各自只红 ⑦ 对应那条。
@@ -66,6 +72,8 @@ const host = await import('./host')
 const { addonHooks } = await import('./hookTable')
 const { callAddonStep, runAddonStep, addonFaults, resetAddonFaultsForTest } = await import('./attribution')
 const control = await import('./control')
+const signals = await import('./signals')
+const { createEffectScope } = await import('../effectScope')
 
 const st = () => usePluginStore.getState()
 const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })
@@ -77,6 +85,11 @@ const ADDON = (id: string, over: Partial<ExternalPluginSource> = {}): ExternalPl
 /** 原插件:把 ctx 留给测试(要它记活动),`events` 不给 = manifest 里整个没有这一项。 */
 const FC = (version: string, events?: string[]) => src('flashcards', `globalThis.__fc = ctx
   ctx.registerCommand({ id: 'export', title: 'Export', run: () => 'exported' })`, { version, ...(events ? { events: events.map((name) => ({ name })) } : {}) })
+/** 原插件:setup 里就记一次 review(这时拓展还没起来、挂接还没登记)。代码带上版本号:代码一样的换版宿主不重起它。 */
+const FC_SETUP_LOG = (version: string) => src('flashcards', `// ${version}
+  globalThis.__fc = ctx
+  ctx.registerCommand({ id: 'export', title: 'Export', run: () => 'exported' })
+  ctx.activity.log('review')`, { version })
 /** 拓展:真的 ctx.base.on 点名听 activity:review(收到的名字记进 __heard)。 */
 const LISTENER = (over: Partial<ExternalPluginSource> = {}) => ADDON('anki', { code: `ctx.base.on('activity:review', (e) => globalThis.__heard.push(e.name))`, ...over })
 const g = globalThis as unknown as { __fc: PluginContext & { activity: { log(e: string, d?: Record<string, unknown>): void } }; __heard: string[] }
@@ -662,6 +675,159 @@ describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律
     } finally {
       spy.mockRestore()
     }
+  })
+
+  // ── 12-05 评审后返修:证据只为「待证实」的名字收(control 的探针说了算) ──
+
+  it('待证实的名字在原插件 setup 里(拓展的挂接还没登记)就记成功 → 拓展登记后体检不判没对上(起动、换版都是)', async () => {
+    localStorage.setItem(control.ADDON_EVENTS_KEY, JSON.stringify({ flashcards: { declared: ['review'], logged: {} } }))
+    await load(FC_SETUP_LOG('1.1.0')) // 以前见它声明过 review;这一版没声明、在 setup 里记
+    expect(statuses('anki')).toEqual(OK)
+    expect(seenRecord().flashcards.logged).toEqual({ review: '1.1.0' })
+    await swapBase(FC_SETUP_LOG('1.2.0')) // 换版:新版的 setup 在体检(微任务)之前就跑了,待证实按此刻装着的版本现算
+    expect(statuses('anki')).toEqual(OK)
+    expect(seenRecord().flashcards.logged).toEqual({ review: '1.2.0' })
+    expect(env.inbox).toHaveLength(0)
+  })
+
+  it('只有 review 待证实时:log(other) 走原样那条路(同一个返回值、不入队、不碰 detail);review 记成一次后同一版再记也回到原样那条路', async () => {
+    localStorage.setItem(control.ADDON_EVENTS_KEY, JSON.stringify({ flashcards: { declared: ['review'], logged: {} } }))
+    env.sources = [FC('1.1.0')]
+    await st().loadExternal()
+    control.startAddonControl() // 没有拓展时控制不会自己起来;手动起,探针挂上
+    const sentinel = { same: true }
+    const inner = vi.fn((_e: string, _d?: unknown) => sentinel)
+    const ctx = { activity: { log: inner } } as unknown as PluginContext
+    signals.tapBaseContext('flashcards', ctx, createEffectScope('flashcards'))
+    const log = (ctx.activity as unknown as { log(e: string, d?: unknown): unknown }).log
+    let touched = 0
+    const count = <T extends unknown[], R>(f: (...a: T) => R) => (...a: T): R => { touched++; return f(...a) }
+    const watched = () => new Proxy({}, {
+      ownKeys: count((t: object) => Reflect.ownKeys(t)),
+      get: count((t: object, k: PropertyKey) => Reflect.get(t, k)),
+      getOwnPropertyDescriptor: count((t: object, k: PropertyKey) => Reflect.getOwnPropertyDescriptor(t, k)),
+      getPrototypeOf: count((t: object) => Reflect.getPrototypeOf(t)),
+    })
+    try {
+      const d1 = watched()
+      expect(log('other', d1)).toBe(sentinel)
+      expect(touched).toBe(0) // 先看计数:下面的断言比较参数时自己会碰到它
+      expect(inner.mock.lastCall?.[0]).toBe('other')
+      expect(inner.mock.lastCall?.[1]).toBe(d1)
+      expect(signals.queuedSignalsForTest()).toBe(0)
+      log('review') // 待证实:记下证据
+      expect(seenRecord().flashcards.logged).toEqual({ review: '1.1.0' })
+      await tick()
+      const d2 = watched()
+      expect(log('review', d2)).toBe(sentinel) // 同一版再记:不再待证实,也没有 ok 的听众
+      expect(touched).toBe(0)
+      expect(signals.queuedSignalsForTest()).toBe(0)
+    } finally {
+      signals.resetAddonSignalsForTest()
+    }
+  })
+
+  it('detail 过不了 IPC(收不下)时:证据照记、挂接复原,但这一次不发信', async () => {
+    await load(FC('1.0.0', ['review']))
+    await swapBase(FC('1.1.0'))
+    expect(statuses('anki')).toEqual(BROKEN)
+    g.__fc.activity.log('review', { fn: () => 1 } as never)
+    await tick()
+    expect(statuses('anki')).toEqual(OK)
+    expect(seenRecord().flashcards.logged).toEqual({ review: '1.1.0' })
+    expect(g.__heard).toEqual([])
+    g.__fc.activity.log('review')
+    await tick()
+    expect(g.__heard).toEqual(['review'])
+  })
+
+  it('从没声明过的名字(有拓展点名听着)记多少次、换几版都不写记录', async () => {
+    const writes: string[] = []
+    const setItem = localStorage.setItem.bind(localStorage)
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k.startsWith(control.ADDON_EVENTS_KEY)) writes.push(k)
+      return setItem(k, v)
+    })
+    try {
+      env.sources = [FC('1.0.0', ['review']), LISTENER({ code: `ctx.base.on('activity:never', (e) => globalThis.__heard.push(e.name))` })]
+      await st().loadExternal()
+      await tick()
+      const before = writes.length
+      for (let i = 0; i < 5; i++) g.__fc.activity.log('never')
+      await tick()
+      await swapBase(FC('1.1.0', ['review']))
+      for (let i = 0; i < 5; i++) g.__fc.activity.log('never')
+      await tick()
+      expect(writes).toHaveLength(before)
+      expect(seenRecord().flashcards.logged).toEqual({})
+      expect(g.__heard).toHaveLength(10) // 照常送达
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('没对上之后记录被写坏 / 被清掉(storage 事件)→ 信号那条放开、兄弟挂接跟着恢复;命令类的 not-yet 不受影响', async () => {
+    const answers: Record<string, AddonPresence> = { gone: 'absent' }
+    control.resetAddonControlForTest({ check: (h, e) => (h.kind === 'signal' ? checkHookTarget(h, e) : answers[h.target.name] ?? 'present') })
+    env.hooksFor = { anki: [{ kind: 'command-after', target: { name: 'export' } }], backup: [{ kind: 'command-after', target: { name: 'gone' } }] }
+    env.sources = [FC('1.0.0', ['review']), LISTENER(), ADDON('backup')]
+    await st().loadExternal()
+    await tick()
+    await swapBase(FC('1.1.0'))
+    expect(statuses('anki')).toEqual(BROKEN)
+    expect(statuses('backup')).toEqual(['gone:mismatch'])
+    answers.gone = 'not-yet'
+    // 别的窗口把记录写坏了
+    Storage.prototype.setItem.call(localStorage, control.ADDON_EVENTS_KEY, '{broken')
+    window.dispatchEvent(new StorageEvent('storage', { key: control.ADDON_EVENTS_KEY }))
+    await tick()
+    expect(statuses('anki')).toEqual(OK)
+    expect(statuses('backup')).toEqual(['gone:mismatch'])
+    // 记录又对了(又判得出没了)→ 再被清掉
+    Storage.prototype.setItem.call(localStorage, control.ADDON_EVENTS_KEY, JSON.stringify({ flashcards: { declared: ['review'], logged: {} } }))
+    window.dispatchEvent(new StorageEvent('storage', { key: control.ADDON_EVENTS_KEY }))
+    await tick()
+    expect(statuses('anki')).toEqual(BROKEN)
+    localStorage.clear()
+    window.dispatchEvent(new StorageEvent('storage', { key: null }))
+    await tick()
+    expect(statuses('anki')).toEqual(OK)
+    expect(statuses('backup')).toEqual(['gone:mismatch'])
+  })
+
+  it('另存原文(.unreadable.*)的 storage 事件不触发体检;主记录的才触发', async () => {
+    await load(FC('1.0.0', ['review']))
+    await swapBase(FC('1.1.0'))
+    expect(statuses('anki')).toEqual(BROKEN)
+    Storage.prototype.setItem.call(localStorage, control.ADDON_EVENTS_KEY, JSON.stringify({ flashcards: { declared: ['review'], logged: { review: '1.1.0' } } }))
+    window.dispatchEvent(new StorageEvent('storage', { key: `${control.ADDON_EVENTS_KEY}.unreadable.1` }))
+    await tick()
+    expect(statuses('anki')).toEqual(BROKEN)
+    window.dispatchEvent(new StorageEvent('storage', { key: control.ADDON_EVENTS_KEY }))
+    await tick()
+    expect(statuses('anki')).toEqual(OK)
+  })
+
+  it('读不出来的同一份原文只另存一次:主记录一直写不进去(存储满)时,每次体检照样试着写,不再多存一份', async () => {
+    localStorage.setItem(control.ADDON_EVENTS_KEY, '{broken')
+    let backups = 0
+    let mainTries = 0
+    const setItem = localStorage.setItem.bind(localStorage)
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k === control.ADDON_EVENTS_KEY) { mainTries++; throw new Error('quota') }
+      if (k.startsWith(`${control.ADDON_EVENTS_KEY}.unreadable.`)) backups++
+      return setItem(k, v)
+    })
+    try {
+      await load(FC('1.1.0', ['other']))
+      control.runAddonCheckup(); control.runAddonCheckup(); control.runAddonCheckup()
+    } finally {
+      spy.mockRestore()
+    }
+    expect(backups).toBe(1)
+    expect(mainTries).toBeGreaterThanOrEqual(3)
+    expect(localStorage.getItem(control.ADDON_EVENTS_KEY)).toBe('{broken')
+    expect(statuses('anki')).toEqual(OK)
   })
 
   it('每个原插件最多记 200 个声明过的名字,满了不再加(也不再写)', async () => {

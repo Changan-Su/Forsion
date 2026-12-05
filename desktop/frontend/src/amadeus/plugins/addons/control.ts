@@ -15,8 +15,12 @@
  *    主窗发一封收件箱信(同一原插件版本、同一结果只发一次;发成功了才记下)。
  *    点名的活动信号(`ctx.base.on('activity:<名字>')`)的判法见 signals.ts checkSignalTarget:`ctx.activity.log` 不查声明,
  *    所以只有「这一版没声明、本机也没见这一版记过、以前却见它声明过」才算没了;要用的两样本机记录(以前声明过的名字、
- *    这一版记过的名字)由这里在体检时传进去。核对前先把原插件这一版声明的名字并进记录;原插件成功记一条有拓展点名听、
- *    这一版又没声明的活动时(signals.ts onBaseActivity)同步记下「这一版记过」、排一次体检,被误判的挂接在发信(宏任务)前复原。
+ *    这一版记过的名字)由这里在体检时传进去。核对前先把原插件这一版声明的名字并进记录。
+ *    证据只为「判得出结论的名字」收,由这里说了算(signals.ts 的探针 AddonActivityProbe):「待证实」= 记录里以前见它声明过、
+ *    这一版没声明、这一版也还没见它记过。原插件记一条待证实的名字(原函数没同步抛错就算,不看 detail)→ 同步记下「这一版记过」
+ *    (内存 + 本机记录)、排一次体检,被判没对上的挂接在发信(宏任务)前复原;别的名字一概不记,原插件记活动照旧走原样那条路。
+ *    待证实按此刻装着的版本现算(记录在内存里留一份,体检、storage 事件、起动时刷新),所以原插件换版后在 setup 里记的、
+ *    拓展的挂接还没登记时记的也算。信号挂接没对上之后记录读不出来 / 被清掉(核对变成 'unknown')→ 放开这一条(只信号这一类)。
  *
  * 存在 localStorage(各窗口共用,storage 事件跟上),设置浮窗看得到主窗里熔断的结果。分四处存,谁写谁的,互不覆盖
  * (Codex 评审 12-05:合成一份时,设置里拖一下排序和主窗熔断同时写,后写的会把停住记录盖掉):
@@ -25,8 +29,9 @@
  *    `forsion.pluginAddons.notified`        体检发过信的记号(只主窗写)
  *    `forsion.pluginAddons.events`          见过的活动名:原插件(运行身份)→ `{ declared: 见它声明过的名字(只增不删,
  *                                           满 200 个不再加), logged: { 名字: 最近一次记成功时的原插件版本 } }`
- *                                           (体检和原插件记活动时写,只在集合长了 / 某个名字的版本变了才写:
- *                                           别的窗口收到 storage 事件会重新体检,无条件写就是跨窗口死循环)
+ *                                           (体检和原插件记待证实的名字时写,只在集合长了 / 某个名字的版本变了才写:
+ *                                           别的窗口收到 storage 事件会重新体检,无条件写就是跨窗口死循环;
+ *                                           读不出来的同一份原文只另存一次)
  * 体检结果每个窗口自己算(各窗口有各自的插件实例和挂接表)。
  *
  * 读失败:某一份读不出来时当「不知道」—— 不停住任何拓展(停住是宿主替用户做的临时决定,不是用户的数据),也不拿空的覆盖:
@@ -45,7 +50,7 @@ import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './
 import { addonsEnabled } from './flag'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
-import { onBaseActivity } from './signals'
+import { setActivityProbe } from './signals'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import './messages'
 
@@ -204,17 +209,22 @@ function changed(): void {
   }
 }
 
+/** `backupOnce` 时记下的「这份原文已经另存成功过」(key → 原文)。 */
+const backedUp = new Map<string, string>()
+
 /** 读新的、改、写回一份 JSON。读不出来的原文先原样另存到 `<key>.unreadable.<时间>`,另存不成就不写(返回 false)。
- *  `mutate` 回 false = 没改:什么都不写(不另存、不写回;读不出来的原文也原样留着),返回 true。 */
-function updateJson<T>(key: string, parse: (raw: string) => T | null, empty: () => T, mutate: (v: T) => void | boolean): boolean {
+ *  `mutate` 回 false = 没改:什么都不写(不另存、不写回;读不出来的原文也原样留着),返回 true。
+ *  `backupOnce`:同一份读不出来的原文另存成功过一次就不再另存(主记录一直写不进去时,不是每次都多存一份),照样试着写回。 */
+function updateJson<T>(key: string, parse: (raw: string) => T | null, empty: () => T, mutate: (v: T) => void | boolean, opts?: { backupOnce?: boolean }): boolean {
   let raw: string | null
   try { raw = localStorage.getItem(key) } catch { return false }
   const cur = raw == null ? empty() : parse(raw)
   const next = cur ?? empty()
   if (mutate(next) === false) return true
-  if (cur == null) {
+  if (cur == null && !(opts?.backupOnce && backedUp.get(key) === raw)) {
     try {
       localStorage.setItem(`${key}.unreadable.${Date.now()}`, raw!)
+      if (opts?.backupOnce) backedUp.set(key, raw!)
     } catch (e) {
       console.warn(`[amadeus] ${key} is unreadable and could not be backed up; left as it is`, e)
       return false
@@ -415,12 +425,28 @@ const memLogged = new Map<string, Map<string, string>>()
 const hasOwn = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
 const declaredNames = (p: AmadeusPlugin): string[] => (p.events ?? []).map((e) => e?.name).filter(isStr)
 
+/** 本机记录在内存里的一份,给探针现算「待证实」:起动时(只读)、每次体检并完声明后、storage 事件时刷新,记证据时跟着改。
+ *  null = 没有记录可用(读不出来 / 存储用不了):什么都不待证实。 */
+let seenCache: SeenEvents | null = null
+
+/** 只读地读一遍本机记录:没有 = 空的;读不出来 / 存储用不了 = null。 */
+function readSeenEvents(): SeenEvents | null {
+  try {
+    const raw = localStorage.getItem(ADDON_EVENTS_KEY)
+    return raw == null ? {} : parseSeenEvents(raw)
+  } catch {
+    return null
+  }
+}
+
 /** 体检核对前:把这几个原插件这一版声明的活动名并进本机记录(只增;满了不再加;集合长了才写)。
- *  回并好的那份;存储用不了 = null。读不出来的那份按空的并(写之前 updateJson 先另存原文),结果和「不知道」一样:
- *  里面只有这一版声明的名字,没声明的一个都判不成没了。 */
+ *  回并好的那份;存储用不了 = null。读不出来的那份按空的并(写之前 updateJson 先另存原文,同一份原文只另存一次),
+ *  结果和「不知道」一样:里面只有这一版声明的名字,没声明的一个都判不成没了;这时也什么都不待证实。 */
 function noteDeclaredEvents(bases: readonly AmadeusPlugin[]): SeenEvents | null {
   let seen: SeenEvents | null = null
-  updateJson<SeenEvents>(ADDON_EVENTS_KEY, parseSeenEvents, () => ({}), (rec) => {
+  let readable = true
+  const parse = (raw: string): SeenEvents | null => { const v = parseSeenEvents(raw); readable = v !== null; return v }
+  updateJson<SeenEvents>(ADDON_EVENTS_KEY, parse, () => ({}), (rec) => {
     seen = rec
     let grew = false
     for (const base of bases) {
@@ -433,7 +459,8 @@ function noteDeclaredEvents(bases: readonly AmadeusPlugin[]): SeenEvents | null 
       if (added) { rec[base.id] = entry; grew = true }
     }
     return grew
-  })
+  }, { backupOnce: true })
+  seenCache = readable ? seen : null
   return seen
 }
 
@@ -446,23 +473,33 @@ function loggedThisVersion(base: AmadeusPlugin, seen: SeenEvents | null): string
   return [...out]
 }
 
-/** signals.ts 报来:原插件成功记了活动 `name`。有拓展点名听它、这一版又没声明它时记下「这一版记过」(内存一份、本机记录一份,
- *  变了才写),排一次体检(微任务:被判没对上的挂接在发信的宏任务之前复原,这一次的事件也送得到)。 */
-function onActivityLogged(baseId: string, name: string): void {
-  if (!host) return
-  if (!addonHooks.byBase(baseId, 'signal').some((h) => h.target.name === `activity:${name}`)) return
+/** 探针(signals.ts AddonActivityProbe.pending):这个名字待证实吗 —— 记录里以前见它声明过、此刻装着的这一版没声明、
+ *  这一版也还没见它记过。按此刻装着的版本现算(原插件换版后在 setup 里记的也对得上;不要求此刻有挂接)。 */
+function pendingEvidence(baseId: string, name: string): boolean {
+  const entry = seenCache && hasOwn(seenCache, baseId) ? seenCache[baseId] : undefined
+  if (!entry || !entry.declared.includes(name) || !host) return false
   const base = host.snapshot().plugins.find((p) => p.id === baseId)
-  if (!base || declaredNames(base).includes(name)) return // 声明了就用不着证据
+  if (!base || declaredNames(base).includes(name)) return false
+  if (hasOwn(entry.logged, name) && entry.logged[name] === base.version) return false
+  return memLogged.get(baseId)?.get(name) !== base.version
+}
+
+/** 探针(AddonActivityProbe.logged):原插件记成了一个待证实的名字 → 记下「这一版记过」(内存一份、本机记录一份,变了才写),
+ *  排一次体检(微任务:被判没对上的挂接在发信的宏任务之前复原,这一次的事件也送得到)。别的名字一概不记。 */
+function onActivityLogged(baseId: string, name: string): void {
+  if (!pendingEvidence(baseId, name)) return
+  const base = host!.snapshot().plugins.find((p) => p.id === baseId)!
   const mem = memLogged.get(baseId) ?? new Map<string, string>()
-  const fresh = mem.get(name) !== base.version
-  if (fresh) { mem.set(name, base.version); memLogged.set(baseId, mem) }
+  mem.set(name, base.version)
+  memLogged.set(baseId, mem)
+  if (seenCache && hasOwn(seenCache, baseId)) seenCache[baseId].logged[name] = base.version
   updateJson<SeenEvents>(ADDON_EVENTS_KEY, parseSeenEvents, () => ({}), (rec) => {
     const entry = hasOwn(rec, baseId) ? rec[baseId] : { declared: [], logged: {} }
-    if (hasOwn(entry.logged, name) ? entry.logged[name] === base.version : Object.keys(entry.logged).length >= ADDON_EVENTS_CAP) return false
+    if (hasOwn(entry.logged, name) && entry.logged[name] === base.version) return false
     entry.logged[name] = base.version
     rec[baseId] = entry
-  })
-  if (fresh) scheduleCheckup()
+  }, { backupOnce: true })
+  scheduleCheckup()
 }
 
 /** 逐条核对一遍(见文件头「最小体检」)。幂等:结果没变就什么都不改、不通知(见过的活动名也只在集合长了才写)。 */
@@ -488,8 +525,11 @@ export function runAddonCheckup(): void {
         if (mine.get(h) === 'mismatch' && h.status === 'mismatch') release(h)
       } else if (presence === 'absent') {
         if (h.status === 'ok' || (mine.has(h) && mine.get(h) === h.status)) claim(h, 'mismatch')
+      } else if (presence === 'unknown' && h.kind === 'signal') {
+        // 信号:没对上之后本机记录读不出来 / 被清掉,不再判得出「没了」→ 放开体检自己设的那条(照常送达)
+        if (mine.get(h) === 'mismatch' && h.status === 'mismatch') release(h)
       }
-      // 'not-yet' / 'unknown':不知道,不动
+      // 其余('not-yet' / 别的种类的 'unknown'):不知道,不动
     }
     const byAddon = new Map<string, AddonHookRecord[]>()
     for (const h of hooks) byAddon.set(h.addonId, [...(byAddon.get(h.addonId) ?? []), h])
@@ -554,13 +594,14 @@ function onStorage(e: StorageEvent): void {
   if (e.key !== null && !e.key.startsWith(PREFIX)) return
   if (e.key === NOTIFIED_KEY) return
   // 见过的活动名:别的窗口记下了声明 / 「这一版记过」→ 重新体检一次(体检只在集合长了才写,不会两个窗口来回写)
-  if (e.key !== null && e.key.startsWith(ADDON_EVENTS_KEY)) { scheduleCheckup(); return }
+  if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
+  if (e.key?.startsWith(`${ADDON_EVENTS_KEY}.`)) return // 另存的原文:什么都不触发
   const prev = addonControlState()
   changed()
   const next = addonControlState()
   for (const id of Object.keys(prev.holds)) if (!next.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
   host?.reconcile()
-  if (e.key === null) scheduleCheckup() // 整个存储被清了:见过的活动名也在里面
+  if (e.key === null) { seenCache = readSeenEvents(); scheduleCheckup() } // 整个存储被清了:见过的活动名也在里面
 }
 
 /** pluginStore 创建时交来那一面。只存引用,不订阅、不读写存储。 */
@@ -578,9 +619,12 @@ export function startAddonControl(): void {
     addonHooks.subscribe(() => scheduleCheckup()),
     host.subscribe(() => scheduleCheckup()),
     host.onSettled(() => scheduleCheckup()),
-    onBaseActivity(onActivityLogged),
     () => addonHooks.setOrder(null),
+    () => setActivityProbe(null),
   ]
+  // 待证实的名字:在原插件 setup 之前就要问得到(desiredIds 先于起插件走到这里),所以这里先只读地读一遍记录
+  seenCache = readSeenEvents()
+  setActivityProbe({ pending: pendingEvidence, logged: onActivityLogged })
   if (typeof window !== 'undefined') {
     window.addEventListener('storage', onStorage)
     offs.push(() => window.removeEventListener('storage', onStorage))
@@ -599,6 +643,8 @@ export function resetAddonControlForTest(opts?: { check?: Checker }): void {
   strikes.clear()
   memHolds.clear()
   memLogged.clear()
+  seenCache = null
+  backedUp.clear()
   inboxTried.clear()
   mine = new WeakMap()
   queued = false

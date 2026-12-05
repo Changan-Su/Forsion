@@ -6,7 +6,7 @@
  *  ② 原插件的写入语义不变:听的人抛错 / 很慢,原插件的返回值、拒绝原因、unhandledrejection 次数都和不听时相同;
  *     原插件 await 之后的那段先跑,通知后到;没有拓展在听时原样调、原样返回(同一个返回值);
  *  ③ 撤销 / 拓展停用 / 挂接被停(状态不是 ok)之后不再收;发信按发信那一刻的挂接表查;
- *     活动那一路的听众被体检标成没对上时,原插件记活动照样上报证据(12-05,给体检复原用),别的路 / 别的状态照旧原样那条路。
+ *     听众只剩没对上的、名字又不待证实时照旧原样那条路(12-05;待证实的那几条在 control.test.ts ⑧)。
  * 负对照(12-05 实跑过,各只红对应那一条):tapAsync 改成同时挂失败那一支、返回原 promise → ② unhandledrejection 那条;
  *  flush 改成微任务 → ② 先后那条;tapAppWrite 的活性不看 → ① 写文件那条。
  */
@@ -35,7 +35,7 @@ const { usePluginStore } = await import('../pluginStore')
 const { setAddonsEnabledForTest } = await import('./flag')
 const { addonHooks } = await import('./hookTable')
 const { addonFaults, resetAddonFaultsForTest } = await import('./attribution')
-const { parseSignal, sanitizeActivityDetail, tapAppWrite, onBaseActivity, resetAddonSignalsForTest } = await import('./signals')
+const { parseSignal, sanitizeActivityDetail, tapAppWrite, queuedSignalsForTest, resetAddonSignalsForTest } = await import('./signals')
 const { formatActivityLine } = await import('../../../../../electron/activityLog')
 
 type Heard = { as: string; route: string; name?: string; detail?: Record<string, string>; count?: number }
@@ -339,27 +339,16 @@ describe('③ 撤销、停用、被停', () => {
     expect(addonHooks.byAddon('flashcards-anki')).toEqual([])
   })
 
-  it('体检标成没对上的(12-05 补):活动那一路照样上报成功记下的名字(体检要这份证据),不发信;别的路、别的状态照旧原样那条路', async () => {
+  it('听众只剩没对上的(mismatch)、名字又不待证实(12-05):活动、写文件都走原样那条路,不入队、不发信', async () => {
     await load('activity:review', 'file')
-    const taps: string[] = []
-    const off = onBaseActivity((baseId, name) => taps.push(`${baseId}:${name}`))
-    try {
-      for (const h of addonHooks.byAddon('flashcards-anki', 'signal')) addonHooks.setStatus(h.id, 'mismatch')
-      base().activity.log('review')
-      await drain()
-      expect(taps).toEqual(['flashcards:review'])
-      expect(heard()).toEqual([]) // 没对上的不发
-      // 写文件那一路只有没对上的听众:原样调、原样返回同一个值
-      const p = Promise.resolve()
-      const inner = vi.fn((_p: string, _t: string) => p)
-      expect(tapAppWrite('flashcards', inner)('a.md', 'x')).toBe(p)
-      // 活动那一路的听众是别的状态(被停):原样那条路,不上报
-      for (const h of addonHooks.byAddon('flashcards-anki', 'signal')) addonHooks.setStatus(h.id, 'paused')
-      base().activity.log('review')
-      expect(taps).toEqual(['flashcards:review'])
-    } finally {
-      off()
-    }
+    for (const h of addonHooks.byAddon('flashcards-anki', 'signal')) addonHooks.setStatus(h.id, 'mismatch')
+    base().activity.log('review') // 这一版声明着 review:不待证实
+    expect(queuedSignalsForTest()).toBe(0)
+    const p = Promise.resolve()
+    const inner = vi.fn((_p: string, _t: string) => p)
+    expect(tapAppWrite('flashcards', inner)('a.md', 'x')).toBe(p) // 写文件:原样调、原样返回同一个值
+    await drain()
+    expect(heard()).toEqual([])
   })
 
   it('开关关着:拓展不装,原插件的 saveData / activity.log / track 照常、没人收', async () => {
