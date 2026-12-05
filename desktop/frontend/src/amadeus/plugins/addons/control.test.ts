@@ -303,6 +303,19 @@ describe('⑤ 体检(检查第 6 条)', () => {
     expect(st().activeIds).toEqual(['flashcards', 'backup', 'rename'])
   })
 
+  it('听原插件没声明的活动名不算没对上:体检不停它、不连带停别的挂接、不发信(活动日志不查声明,照样送得到)', async () => {
+    // 用真的 checkHookTarget:它按 manifest events 答「activity:other」= absent;体检对信号不当真
+    control.resetAddonControlForTest({ check: checkHookTarget })
+    env.hooksFor = { anki: [{ kind: 'signal', target: { name: 'activity:other' } }, { kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [{ ...BASE(), events: [{ name: 'review' }] }, ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    control.runAddonCheckup()
+    expect(statuses('anki')).toEqual(['activity:other:ok', 'export:ok'])
+    expect(env.inbox).toHaveLength(0)
+    // 负对照(NC-e):去掉 control.ts 的 decisive(信号也按 presence 当真)→ 这里是 ['activity:other:mismatch', 'export:paused'] 且发一封信
+  })
+
   it('收件箱信:同一原插件版本同一结果只发一次;非主窗不发', async () => {
     const answers: Record<string, AddonPresence> = { export: 'absent' }
     feed(answers)

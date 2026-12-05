@@ -351,6 +351,12 @@ function onFault(fault: AddonFault): void {
 // ── 体检 ──────────────────────────────────────────────────────────────────────
 
 type Checker = (hook: AddonHookRecord, env: AddonPresenceEnv) => AddonPresence
+/**
+ * 信号挂接(`ctx.base.on`)体检不下结论:`ctx.activity.log` 不查 manifest `events`,没声明的活动名照样记、照样送到听的拓展
+ * (signals.ts 发信只看挂接状态和名字),所以 presence 按声明答的「没了」在这里不算确定 —— 按它停住会让一个正常收信的
+ * 拓展哑掉,还连带停住它的其余挂接。代价:原插件换版删掉一个声明过的事件,暂时查不出来(12-05 合入第 3 步时定,见日志)。
+ */
+const decisive = (h: AddonHookRecord, p: AddonPresence): AddonPresence => (h.kind === 'signal' ? 'unknown' : p)
 let checker: Checker = checkHookTarget
 /** 这里设过的状态(只复原自己设的,别的步设的不碰)。 */
 let mine = new WeakMap<AddonHookRecord, AddonHookStatus>()
@@ -387,7 +393,7 @@ export function runAddonCheckup(): void {
     if (!hooks.length) continue
     const env: AddonPresenceEnv & { settledBases: readonly string[] } = { commands: snap.commands, events: base.events, settledBases }
     for (const h of hooks) {
-      const presence = checker(h, env)
+      const presence = decisive(h, checker(h, env))
       if (presence === 'present') {
         if (mine.get(h) === 'mismatch' && h.status === 'mismatch') release(h)
       } else if (presence === 'absent') {
