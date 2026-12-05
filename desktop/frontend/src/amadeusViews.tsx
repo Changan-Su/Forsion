@@ -10,7 +10,7 @@ import { forgetUpload, retryUpload, uploadFraction, useUploads } from './service
  *  左 笔记库 / 主 编辑器 / 右 大纲·反链。除编辑器(块组件用 Amadeus 契约 token,需 .am-app+bridge)外,
  *  外壳直接用 Tangu token/类 → 与 Tangu Desktop 一致,并随其换肤/明暗同步。 */
 import { Fragment, type ReactNode, type CSSProperties, type RefObject, type DragEvent as RDragEvent, type MouseEvent as RMouseEvent, type ClipboardEvent as RClipboardEvent, useEffect, useMemo, useRef, useState } from 'react'
-import { create } from 'zustand'
+import { handledLocate, useTreeLocate } from './amadeusLocate' // 跨视图定位信号(面包屑 / 双链右键「在左栏中定位」)
 import {
   SquarePen, FolderOpen, Folder, FolderPlus, Plus, MoreHorizontal, Pencil, Trash2, BookOpen, BookMarked,
   ChevronRight, Search, Code2, Eye, Star, StarOff, Paperclip, FileDown, FileImage,
@@ -281,11 +281,6 @@ const prefixesOf = (p: string): string[] => {
   return out
 }
 
-/** 跨视图定位信号:编辑器面包屑点击 → 左栏笔记库展开 / 滚动 / 高亮该 folder 或 page。n 自增以重触发同路径。 */
-const useAmadeusNav = create<{ locate: { path: string; n: number } | null; requestLocate: (p: string) => void }>((set) => ({
-  locate: null,
-  requestLocate: (path) => set((s) => ({ locate: { path, n: (s.locate?.n ?? 0) + 1 } })),
-}))
 
 /** Mini 窗里笔记那一格的视图类型(mini/miniViews 注册;编辑器嵌在它里面、拿到的是换了 type 的 leaf 副本)。
  *  历史复原碰到它只换 notePath:navigateLeaf 成 amadeus-editor 的话,Mini 只认自己那种视图,会落空白页并重建布局。 */
@@ -337,7 +332,7 @@ usePageStore.subscribe((state, prev) => {
  *  父级超过 3 段压缩为「首2 + … + 末1」,当前标题永远完整。点任意段在左栏定位高亮。 */
 export function Breadcrumb({ path, hideLoneLeaf }: { path?: string; hideLoneLeaf?: boolean } = {}) {
   const storePage = usePageStore((s) => s.activePage)
-  const requestLocate = useAmadeusNav((s) => s.requestLocate)
+  const requestLocate = useTreeLocate((s) => s.requestLocate)
   const activePage = path ?? storePage // unified 笔记不设 activePage,显式传路径
   if (!activePage) return null
   // 标题只说一次(10-02 用户拍板 v6):页面自己有大标题、又在智库根(没有父级可展开)时,中间这枚与标签、正文标题三重复。
@@ -1179,7 +1174,7 @@ export function AmadeusPagesView() {
   const [renaming, setRenaming] = useState<string | null>(null)
   const [draft, setDraft] = useState('')
   const renameRef = useRef<HTMLInputElement>(null)
-  const nav = useAmadeusNav((s) => s.locate)
+  const nav = useTreeLocate((s) => s.locate)
   const [flash, setFlash] = useState<string | null>(null)
   const flashRef = useRef<HTMLElement | null>(null)
 
@@ -1217,7 +1212,11 @@ export function AmadeusPagesView() {
   }, [menu])
   // 面包屑定位:逐级展开目标 folder(或 page 的父 folder)的所有祖先 → 滚动到目标行 → 短暂高亮。
   useEffect(() => {
-    if (!nav) return
+    if (!nav || nav.n <= handledLocate.n) return
+    handledLocate.n = nav.n
+    // 双链右键「在左栏中定位」(12-04)要真落到那一行:「库」分区收着先打开;筛选框里有字、目标又不在筛出来的结果里 → 清掉筛选
+    if (!vaultOpen) toggleVault()
+    if (query.trim() && !baseName(nav.path).toLowerCase().includes(query.trim().toLowerCase())) setQuery('')
     const open = folders.includes(nav.path) ? nav.path : parentOf(nav.path)
     if (open) setExpanded((prev) => new Set([...prev, ...prefixesOf(open)]))
     setFlash(nav.path)

@@ -5,6 +5,7 @@
  *   B 打开一篇已经开着的笔记(自动跳到那个标签):标签栏把那个标签滚进看得见的地方
  *   C 光标点在「带双链的那一行」行尾后面的空白里 / 方向键走进只有一条双链的那一行:落在行尾,不是行首
  *   D 双链右键「重命名…」:文件改了名、这条链接(所在笔记正开着)跟着变;再在这篇里打字落盘,盘上仍是新名
+ *   E 双链右键的「在 Mini Panel 中打开 / 在左栏中定位 / 复制为双链」(定位:左栏开着 / 收起 / 搜索页签在前 × 目标在收起的文件夹里)
  *   M Mini Panel(笔记 Space)里点双链跳转进历史:顶上露前进后退,点它 / 快捷键回得去,且一直是 Mini 那一格
  *
  * ⚠️ 量的是 out/ 里的产物,源码改了没 `npm run build` 就是白测。库是临时夹具,不碰本机真实库。
@@ -47,7 +48,10 @@ async function main() {
     '收在文件夹里的 [[丙笔记]]。', '',
     '数据在 [[预算.db]]', '',
     '草图在 [[白板.excalidraw.md]]', '',
+    '归档的 [[丁笔记]]', '',
   ].join('\n'))
+  fs.mkdirSync(path.join(vault, '档案'), { recursive: true })
+  fs.writeFileSync(path.join(vault, '档案', '丁笔记.md'), '# 丁\n\n收在「档案」文件夹里。\n')
   fs.writeFileSync(path.join(vault, '预算.db'), JSON.stringify({ version: 1, name: '预算', columns: [{ id: 'name', name: '名称', type: 'text' }], rows: [{ id: 'r1', cells: { name: '咖啡' } }] }))
   fs.writeFileSync(path.join(vault, '白板.excalidraw.md'), ['---', '', 'excalidraw-plugin: parsed', 'tags: [excalidraw]', '', '---', '', '', '## Drawing', '```json',
     JSON.stringify({ type: 'excalidraw', version: 2, source: 'Forsion Amadeus', elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} }), '```', '%%'].join('\n'))
@@ -207,6 +211,118 @@ async function main() {
       const s3 = await win.evaluate(STRIP)
       check('B3 点中间那篇:看得见', !!s3 && s3.visible, JSON.stringify(s3))
       await win.screenshot({ path: shot('tabs') })
+    }
+    // ── E 双链右键:在 Mini Panel 中打开 / 在左栏中定位 / 复制为双链 ─────────────────────
+    if (want('E')) {
+      await openFromTree('甲笔记')
+      await win.waitForSelector('.amx-pane .wikilink[data-wiki]', { timeout: 20_000 })
+      await win.waitForTimeout(600)
+      const menuOf = async (text) => {
+        await link(text).click({ button: 'right' })
+        await win.waitForSelector('.amx-link-menu', { timeout: 5000 })
+        return win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
+      }
+      /** 树上「丁笔记」那一行:在不在、真看得见(中心点没被别的东西盖住)、在不在闪;树上亮着的行;活动标签;树有没有挂着。 */
+      const E_STATE = `(() => {
+        const rows = [...document.querySelectorAll('.t2s-srow')]
+        const row = rows.find((r) => (r.querySelector('.t2s-srow-title')?.textContent || '').trim() === '丁笔记')
+        let visible = false
+        if (row) { const r = row.getBoundingClientRect(); const el = document.elementFromPoint(r.left + Math.min(40, r.width / 2), r.top + r.height / 2); visible = r.height > 0 && !!el && row.contains(el) }
+        const lit = rows.filter((r) => r.classList.contains('active') || r.classList.contains('sel'))
+          .map((r) => (r.querySelector('.t2s-srow-title')?.textContent || '').trim() + ':' + [...r.classList].filter((c) => c === 'active' || c === 'sel').join('+'))
+        const tab = [...document.querySelectorAll('.dv-active-tab .wb-tab-name')].map((e) => e.textContent.trim()).filter(Boolean)
+        return { tree: rows.filter((r) => r.offsetParent).length, row: !!row, visible, flash: !!row?.classList.contains('amx-flash'), lit, tab }
+      })()`
+      const estate = () => win.evaluate(E_STATE)
+      const locate = async () => {
+        const items = await menuOf('丁笔记')
+        await win.click('.amx-link-menu [data-act="locate"]')
+        let st
+        for (let i = 0; i < 20; i++) { st = await estate(); if (st.visible && st.flash) break; await win.waitForTimeout(80) }
+        return { items, st }
+      }
+      // E1 左栏开着、树在前:定位后树仍开着,丁所在的「档案」(收着)展开、丁那一行滚到看得见并闪一下;活动标签和树上的亮行都不变
+      const before = await estate()
+      const e1 = await locate()
+      await win.waitForTimeout(300)
+      const after1 = await estate()
+      check('E1 左栏开着时「在左栏中定位」:树仍开着,收着的文件夹展开、丁那一行看得见并闪一下;活动标签与树上亮着的行不变',
+        e1.items.includes('locate') && e1.st.visible && e1.st.flash && after1.tree > 0 && JSON.stringify(after1.lit) === JSON.stringify(before.lit) && JSON.stringify(after1.tab) === JSON.stringify(before.tab),
+        JSON.stringify({ 菜单: e1.items, 之前: before, 定位后: e1.st, 稍后: after1 }))
+      await win.screenshot({ path: shot('locate') })
+      // E2 左栏收起:定位把它展开再落到丁
+      await win.click('.dv-edge-toggle:not(.dv-edge-right)')
+      await win.waitForTimeout(900)
+      const collapsed = await estate()
+      const e2 = await locate()
+      check('E2 左栏收着时「在左栏中定位」:左栏展开,丁那一行看得见并闪一下', collapsed.tree === 0 && e2.st.tree > 0 && e2.st.visible && e2.st.flash,
+        JSON.stringify({ 收起后: collapsed, 定位后: e2.st }))
+      // E3 左栏开着但前面是「搜索」页签:定位把笔记树页签切回前面
+      const LEFT_TABS = `(() => { const tree = document.querySelector('.t2s-srow')?.closest('.dv-groupview'); const box = (tree || document.querySelector('.dv-groupview'))?.getBoundingClientRect();
+        return [...document.querySelectorAll('.dv-tab')].filter((t) => { const r = t.getBoundingClientRect(); return box && r.left >= box.left - 2 && r.right <= box.right + 2 && r.height > 0 })
+          .map((t) => { const r = t.getBoundingClientRect(); return { text: (t.textContent || '').trim(), label: t.getAttribute('aria-label') || t.getAttribute('title') || t.querySelector('[title]')?.getAttribute('title') || '', active: t.classList.contains('dv-active-tab'), x: r.left + r.width / 2, y: r.top + r.height / 2 } }) })()`
+      const leftTabs = await win.evaluate(LEFT_TABS)
+      const searchIdx = leftTabs.findIndex((t) => /搜索|Search/.test(t.text + t.label))
+      if (searchIdx >= 0) {
+        await win.mouse.click(leftTabs[searchIdx].x, leftTabs[searchIdx].y)
+        await win.waitForTimeout(600)
+      }
+      const searchFront = await estate()
+      const e3 = await locate()
+      check('E3 左栏前面是「搜索」页签时「在左栏中定位」:切回笔记树,丁那一行看得见并闪一下', searchIdx >= 0 && searchFront.tree === 0 && e3.st.tree > 0 && e3.st.visible && e3.st.flash,
+        JSON.stringify({ 左栏页签: leftTabs, 切到搜索后: searchFront, 定位后: e3.st }))
+      // E3b「库」分区收着:定位把它打开再落到丁
+      const vaultHead = win.locator('.amx-prefs-group > .t2s-group-toggle').first()
+      await vaultHead.click()
+      await win.waitForTimeout(500)
+      const vaultClosed = await estate()
+      const e3b = await locate()
+      check('E3b「库」分区收着时「在左栏中定位」:分区打开,丁那一行看得见并闪一下', vaultClosed.tree < 3 && e3b.st.visible && e3b.st.flash, JSON.stringify({ 收起分区后: vaultClosed, 定位后: e3b.st }))
+      // E3c 筛选框里有字、丁不在筛出来的结果里:定位清掉筛选再落到丁
+      await win.fill('.t2s-search input', '乙')
+      await win.waitForTimeout(500)
+      const filtered = await estate()
+      const e3c = await locate()
+      const q3c = await win.inputValue('.t2s-search input')
+      check('E3c 筛选框挡住了丁时「在左栏中定位」:筛选清空,丁那一行看得见并闪一下', !filtered.row && q3c === '' && e3c.st.visible && e3c.st.flash, JSON.stringify({ 筛选后: filtered, 定位后: e3c.st, 筛选框: q3c }))
+      // E4 复制为双链:按目标生成;不碰系统剪贴板(页面里替换 writeText,只记下传进来的字)
+      await win.evaluate(() => { window.__copied = []; Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: (t) => { window.__copied.push(t); return Promise.resolve() } }) })
+      const copyFrom = async (text) => { await menuOf(text); await win.click('.amx-link-menu [data-act="copywikilink"]'); await win.waitForTimeout(150); return win.evaluate(() => window.__copied.at(-1)) }
+      const c1 = await copyFrom('丙笔记'), c2 = await copyFrom('Forsion'), c3 = await copyFrom('预算')
+      check('E4「复制为双链」:笔记 [[丙笔记]]、未创建的 [[Forsion]]、多维表 [[预算.db]]', c1 === '[[丙笔记]]' && c2 === '[[Forsion]]' && c3 === '[[预算.db]]', JSON.stringify({ c1, c2, c3 }))
+      // E5 在 Mini Panel 中打开:有一扇 Mini 显示丙(同一篇已开时主进程会复用那一扇,所以不数窗口)
+      const e5items = await menuOf('丙笔记')
+      await win.click('.amx-link-menu [data-act="mini"]')
+      let mini5 = null
+      for (let i = 0; i < 200 && !mini5; i++) {
+        for (const w of app.windows().filter((x) => !x.isClosed() && x.url().includes('window=mini'))) {
+          if (await w.evaluate(() => (document.querySelector('.mini-panel-view .ProseMirror')?.textContent || '').includes('收在「资料」')).catch(() => false)) { mini5 = w; break }
+        }
+        if (!mini5) await win.waitForTimeout(100)
+      }
+      const view5 = mini5 ? await mini5.evaluate(() => document.querySelector('.mini-panel-view')?.getAttribute('data-view')) : null
+      check('E5「在 Mini Panel 中打开」:开出一扇 Mini,里面是丙(Mini 的笔记那一格)', e5items.includes('mini') && view5 === 'mini-amadeus', JSON.stringify({ 菜单: e5items, view: view5 }))
+      // E5b Mini 已开着(丙)时再从菜单开乙:笔记 Mini 按 Space 认同一扇(miniEntityKey 刻意窄),那一扇换成乙;丙用后退回得去
+      if (mini5) {
+        await menuOf('乙笔记')
+        await win.click('.amx-link-menu [data-act="mini"]')
+        let yi = false
+        for (let i = 0; i < 100 && !yi; i++) { yi = await mini5.evaluate(() => (document.querySelector('.mini-panel-view .ProseMirror')?.textContent || '').includes('乙的正文')).catch(() => false); if (!yi) await win.waitForTimeout(100) }
+        const minis = app.windows().filter((x) => !x.isClosed() && x.url().includes('window=mini')).length
+        await mini5.click('.mini-card-chat-navigation [data-press="back"]').catch(() => {})
+        let bing = false
+        for (let i = 0; i < 60 && !bing; i++) { bing = await mini5.evaluate(() => (document.querySelector('.mini-panel-view .ProseMirror')?.textContent || '').includes('收在「资料」')).catch(() => false); if (!bing) await win.waitForTimeout(100) }
+        check('E5b Mini 开着丙时再从菜单开乙:同一扇换成乙,后退回到丙', yi && minis === 1 && bing, JSON.stringify({ 换成乙: yi, Mini窗数: minis, 后退回丙: bing }))
+        await mini5.getByRole('button', { name: '关闭 Mini Panel', exact: true }).click().catch(() => {}); for (let i = 0; i < 100 && !mini5.isClosed(); i++) await win.waitForTimeout(50)
+      }
+      // E6 菜单在窗口底部弹出也不出界(菜单变长了):照部件派事件的口径,在贴底的位置派一次
+      await win.evaluate(() => { const el = document.querySelector('.amx-pane .wikilink[data-wiki]'); el.dispatchEvent(new CustomEvent('amadeus:wikilink-menu', { bubbles: true, cancelable: true, detail: { inner: '乙笔记', x: innerWidth - 40, y: innerHeight - 12 } })) })
+      await win.waitForSelector('.amx-link-menu', { timeout: 5000 })
+      const box6 = await win.evaluate(() => { const r = document.querySelector('.amx-link-menu').getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), vw: innerWidth, vh: innerHeight, items: document.querySelectorAll('.amx-link-menu button').length } })
+      await win.waitForTimeout(350) // 等淡入走完再截,不然截到的是半透明的字
+      await win.screenshot({ path: shot('menu-bottom') })
+      await win.keyboard.press('Escape')
+      check('E6 菜单贴着窗口右下角弹出:整块在窗口里', box6.top >= 0 && box6.left >= 0 && box6.bottom <= box6.vh && box6.right <= box6.vw, JSON.stringify(box6))
     }
     // ── M Mini Panel 里的前进后退(笔记 Space 的 Mini 那一格:点双链 / 下拉换笔记都进历史,胶囊与快捷键可回)──
     if (want('M')) {
