@@ -657,7 +657,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 ## 插件拓展 `extends` 与 `ctx.base`（2026-12-05 起，测试性）
 
-拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在还没做完**：拓展能装上、跟着原插件起停、能接在原插件的命令前后（见下面「接在命令上」）、能在它的界面上加东西、往它的菜单里加项、加圈在它视图里的样式（见下面「在原插件的界面上加东西」）；`ctx.base` 的其余成员一调就报 `addon-not-implemented`。其余写法（听原插件的事、读它的数据）后面几步补上，现在别拿它做给用户用的功能。
+拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在还没做完**：拓展能装上、跟着原插件起停、能接在原插件的命令前后（见下面「接在命令上」）、能在它的界面上加东西、往它的菜单里加项、加圈在它视图里的样式（见下面「在原插件的界面上加东西」）、能听原插件告诉宿主的事、只读它的数据（见下面「听原插件告诉宿主的事」「只读原插件的数据」）。设置页上的「拓展」一节还没做，现在别拿它做给用户用的功能。
 
 **在哪能跑**：只在桌面版，而且要在 设置 › 高级 › 测试性功能 里打开「插件拓展」（缺省关，重启 Forsion 后生效）。开关关着、手机、设备页、网页版、旧版 Forsion、商店更新，都把拓展包列成「接口版本不兼容」，代码一行不读。
 
@@ -683,7 +683,7 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 **起停**：`extends` 算一条前置（同 `requiresPlugins`）。原插件先起；原插件停用、卸载、换版本，拓展先停，原插件回来后它跟着回来。拓展自己开、关、出错，原插件的 setup 不重跑，它开着的标签页还在。
 
-**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见下一段，`view` / `style` / `menu` 见「在原插件的界面上加东西」；之后各步要用的 `on` / `files` / `data` / `storage` 现在还是空壳）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见下一段，`view` / `style` / `menu` 见「在原插件的界面上加东西」，`on` / `files` / `data` / `storage` 见「听原插件告诉宿主的事」「只读原插件的数据」）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
 
 **接在命令上（`ctx.base.commands`，第 2 步）**：命令名写原插件自己的短名（它 `registerCommand` 的 `id`，比如闪卡的 `flashcards-open`），不带 `amadeus:<插件>:` 前缀。每个调用都返回撤销函数；拓展停用时宿主一并撤。命令从哪里被点（命令面板、快捷键、Ribbon、手机「⋯」、设置详情页、Agent、编码工作室的发布、沙箱）都按同一套规矩合成。
 
@@ -754,6 +754,45 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 - 菜单换行（`update`）时再加一遍；点了你那一项出错记到你头上；拓展停用时，开着的菜单当场去掉它那一项。
 
 **自己另加的视图**：拓展照普通插件那样 `ctx.registerView` 加的视图，在新建标签页里归到原插件那一格。
+
+### 听原插件告诉宿主的事 `ctx.base.on`（第 3 步起可用）
+
+原插件每次调宿主接口宿主都在场，所以拓展能听到它做成的事，不用原作者另外发通知。一共四路，**要点名听哪一路**，没有「全都听」：
+
+| 写法 | 什么时候收到 | 事件里有什么 |
+|---|---|---|
+| `'activity'` / `'activity:<名字>'` | 原插件 `ctx.activity.log(名字, detail)` 被宿主收下 | `name`；`detail` 是消毒后的副本（同活动日志：键名合法的才留，值转成字符串截 80 字，`text` 截 40 字） |
+| `'achievement'` / `'achievement:<id>'` | 原插件 `ctx.achievements.track(id, n)` 让计数真涨了 | `name`；`count` = 这次涨了多少 |
+| `'data'` | 原插件 `ctx.saveData(…)` 落盘成功 | 不带值，要看内容用 `ctx.base.data.read()` |
+| `'file'` / `'file:<库内路径或 glob>'` | 原插件 `ctx.app.writeFile(path, …)` 落盘成功 | `name` = 规整后的库内路径 |
+
+```js
+const off = ctx.base.on('activity:review', (e) => { /* 复习完一轮：e.detail.count 张 */ })
+ctx.base.on('file:**/*.deck.md', (e) => { /* e.name 刚写完 */ })
+```
+
+- **只报经过宿主、而且做成了的**：写失败、原插件已停用、活动被宿主丢掉（事件名不合法、detail 不是纯数据：带 getter、函数、`Date` 之类的不报）、计数没涨（`n` ≤ 0、封顶），都不报。宿主这一侧看不到的不算在内：活动日志在设置里关掉了、落盘失败，照样会报。原插件自己的事件总线、按钮直接调的函数听不到，只能从界面上看。
+- 闪卡这类插件一轮复习按批记一次活动、每张卡记一次成就：点名 `'activity:review'` 一轮只收一次，不点名就会收几十次 —— 所以必须点名。`'<路>:'` 后面空着、`'*'`、不认得的路、`'data:…'` 当场抛 `TypeError`。
+- 通知在原插件那次调用落定之后、下一个任务里发：你的回调抛错或很慢，原插件那次写入的结果和快慢都不变，错记在拓展头上。返回撤销函数；拓展停用时宿主一并撤。
+- 有拓展在听时，原插件 `saveData` / `writeFile` 返回的 promise 不再是同一个对象、晚一个微任务落定（值和失败原因不变）；没人听这一路时原样。
+
+### 只读原插件的数据（第 3 步起可用）
+
+```js
+const decks = await ctx.base.files('**/*.deck.md')   // 库里的文件：库相对路径
+const text = await ctx.app.readFile(decks[0])          // 内容照常用 ctx.app.readFile 读
+const saved = await ctx.base.data.read()               // 它 ctx.saveData 存的那份 JSON
+const cache = await ctx.base.storage.readText('cache/index.json')
+const entries = await ctx.base.storage.list()          // 它的数据文件夹（ctx.storage 跟应用那一层）
+```
+
+- **读的是磁盘上那一刻的快照**，不走原插件自己的读取路径：声明了 `syncData` 的那份 JSON，原插件自己读会触发跨设备对账，拓展读不会。
+- **读失败会 reject，不当空**：没存过 `data.read()` 回 `null`、数据文件夹里没有那个文件 `readText` 回 `null`、文件夹不存在 `list()` 回 `[]`；读错误照实报错，`data.read()` 读不出来 / JSON 坏了是 `err.code === 'plugin-data-unreadable'`。
+- **不给写**：原插件把数据放在内存里整份写回，外面写进去会被它盖掉或盖掉它没存的改动。要改它的数据，改它放在智库里的文件，或调它的命令。
+- `files(glob)` 列的是库里的文件（笔记 + 文件树里的其他文件，点开头的文件 / 文件夹不列），`**` 跨目录、`*` 一段、`?` 一个字符、`{a,b}`。清单本身读不出来（比如没有打开的库）会 reject；库里某个文件夹读不出来时和文件树一样会少它。
+- **谁能读另存的 JSON 和数据文件夹**（这一期还没有安装卡上的勾选）：只有在本机造物里做、用「在 Forsion 中加载」跑起来的拓展（开发副本）。商店装的、手放进插件文件夹的，读这两样会被拒（`err.code === 'addon-data-denied'`，`err.reason === 'not-local'`）；开发副本遮住了一份装着的同名插件、或本机还装着同一个包的商店版时，也按不是本机做的算。智库里的文件谁都能读。
+- 已知把令牌存进 JSON 的原插件（后台管理、健康、Obsidian 桥，以及 Extend、商业版），宿主按插件身份封住这两样（`err.reason === 'sealed'`）。钥匙串（`ctx.secrets`）和宿主拿着的账号通道一律不给。
+- `data.read()` 交出的是一层记录访问的视图：宿主在本机记下你读过哪些字段（只记路径和类型，不记值），以后用来在原插件升级时提示「数据格式变了」（这一期只记，还不提示）。它不能直接 `postMessage` / 存进 IndexedDB，要传出去先 `JSON.parse(JSON.stringify(x))`。
 
 ## 演示舞台 `ctx.stage`（2026-11-20 起，实验）
 

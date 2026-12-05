@@ -197,17 +197,17 @@ describe('② 开着:extends 算一条前置', () => {
 describe('③ 拓展的 ctx', () => {
   beforeEach(() => setAddonsEnabledForTest(true))
 
-  it('ctx.base 认得原插件(商店装的按包名对到 market-<UUID>);成员是空壳;原插件自己没有 ctx.base', async () => {
+  it('ctx.base 认得原插件(商店装的按包名对到 market-<UUID>);成员都已接上(第 2–4 步);原插件自己没有 ctx.base', async () => {
     const market = 'market-11111111-1111-4111-8111-111111111111'
     env.sources = [src(market, BASE_BODY, { packageId: 'flashcards', version: '1.3.0' }), ADDON()]
     await st().loadExternal()
     const base = g.__ctx['flashcards-anki'].base!
     expect({ id: base.id, packageId: base.packageId, version: base.version }).toEqual({ id: market, packageId: 'flashcards', version: '1.3.0' })
     expect(typeof base.commands.before('export', () => {})).toBe('function') // 第 2 步起命令那三个是真的(commands.test.ts)
-    expect(() => base.on('activity:review', () => {})).toThrow(/not available yet/)
+    expect(typeof base.on('activity:review', () => {})).toBe('function') // 第 3 步已实现(signals.test.ts)
     expect(typeof base.view('review').insert).toBe('function') // 第 4 步:界面锚点 / 菜单已实现
     expect(typeof base.menu({ has: 'CSV' }).add).toBe('function')
-    expect(() => base.files('**/*.deck.md')).toThrow(AddonNotImplementedError)
+    await expect(base.files('**/*.deck.md')).resolves.toEqual([]) // 第 3 步已实现(data.test.ts)
     expect(g.__ctx.flashcards.base).toBeUndefined() // 原插件(它的体把 ctx 记在 flashcards 名下)
   })
 

@@ -668,7 +668,7 @@ Check it with `node check-plugin.mjs <plugin folder>`: it reports use without de
 
 ## Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
 
-An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **It is not finished yet**: an add-on can be installed, starts and stops with its base, can hook the base's commands (see "Hooking the base's commands" below), and can add to the base's views and menus and add CSS scoped to its views (see "Adding to the base plugin's UI" below); every other `ctx.base` member throws `addon-not-implemented`. The rest (listening to what the base does, reading its data) arrives with the next steps. Don't build a user-facing feature on it yet.
+An add-on is an ordinary plugin that sits on top of another installed plugin (its base) without changing the base's files. **It is not finished yet**: an add-on can be installed, starts and stops with its base, can hook the base's commands (see "Hooking the base's commands" below), can add to the base's views and menus and add CSS scoped to its views (see "Adding to the base plugin's UI" below), and can listen to what the base tells the host and read its data (see "Listening to what the base tells the host" and "Reading the base's data" below). The add-ons section of the settings page isn't there yet. Don't build a user-facing feature on it yet.
 
 **Where it runs**: the desktop app only, with Settings › Advanced › Experimental features › "Plugin add-ons" turned on (off by default; takes effect after restarting Forsion). With the switch off, and on Android, the device page, the web app, older Forsion versions and store updates, an add-on package is listed as "incompatible API version" and its code is never read.
 
@@ -694,7 +694,7 @@ An add-on is an ordinary plugin that sits on top of another installed plugin (it
 
 **Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
 
-**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described next, `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and the members the later steps fill in: `on` / `files` / `data` / `storage`, placeholders for now). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described next, `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
 
 **Hooking the base's commands (`ctx.base.commands`, step 2)**: name a command by the base's own short id (the `id` it passed to `registerCommand`, e.g. `flashcards-open` for Flashcards), without the `amadeus:<plugin>:` prefix. Every call returns an undo function; the host undoes them all when the add-on stops. Wherever the command is started from (command palette, shortcut, Ribbon, the phone "⋯" menu, the plugin's settings page, the Agent, Coding Studio's Publish, the sandbox), the same rules apply.
 
@@ -765,6 +765,45 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 - The item is added again when the menu's rows change (`update`); errors in your item's `run` are charged to your add-on; when the add-on stops, an open menu drops its item at once.
 
 **Views of your own**: views the add-on registers with `ctx.registerView`, like any plugin, are grouped under the base plugin's tile on the New tab page.
+
+### Listening to what the base tells the host: `ctx.base.on` (step 3+)
+
+The host is present every time the base calls a host API, so an add-on can hear what the base got done without the base's author sending anything. There are four routes, and **you name the route you listen to**; there is no "listen to everything":
+
+| Signal | When it fires | What the event carries |
+|---|---|---|
+| `'activity'` / `'activity:<name>'` | the host accepted the base's `ctx.activity.log(name, detail)` | `name`; `detail` is a sanitised copy (same rules as the activity log: valid keys only, values as strings cut to 80 characters, `text` cut to 40) |
+| `'achievement'` / `'achievement:<id>'` | the base's `ctx.achievements.track(id, n)` actually raised the counter | `name`; `count` = how much it went up |
+| `'data'` | the base's `ctx.saveData(…)` reached disk | no value; read it with `ctx.base.data.read()` |
+| `'file'` / `'file:<vault path or glob>'` | the base's `ctx.app.writeFile(path, …)` reached disk | `name` = the normalised vault-relative path |
+
+```js
+const off = ctx.base.on('activity:review', (e) => { /* a review round ended: e.detail.count cards */ })
+ctx.base.on('file:**/*.deck.md', (e) => { /* e.name was just written */ })
+```
+
+- **Only calls that went through the host and succeeded**: a failed write, a base that was already turned off, an activity the host drops (invalid event name; a detail that isn't plain data — getters, functions, `Date` and the like are not reported) or a counter that didn't move (`n` ≤ 0, capped) are not reported. What this side of the host can't see is not checked: if the activity log is turned off in Settings or fails to write, the event is still reported. The base's own event bus and functions its buttons call directly are invisible; watch its view instead.
+- Plugins like Flashcards log one activity per review round but track one achievement per card: `'activity:review'` fires once per round, while listening to everything would fire dozens of times — so naming is required. An empty name after `'<route>:'`, `'*'`, an unknown route or `'data:…'` throws `TypeError` right away.
+- Events are delivered in a later task, after the base's call has settled: if your listener throws or is slow, the base's write result and timing don't change, and the error is recorded against the add-on. `on` returns an unsubscribe function; the host removes everything when the add-on stops.
+- While some add-on listens on a route, the promise the base's `saveData` / `writeFile` returns is a different object that settles one microtask later (same value, same failure reason). With nobody listening on that route, nothing changes.
+
+### Reading the base's data, read-only (step 3+)
+
+```js
+const decks = await ctx.base.files('**/*.deck.md')   // files in the vault: vault-relative paths
+const text = await ctx.app.readFile(decks[0])          // read contents with ctx.app.readFile as usual
+const saved = await ctx.base.data.read()               // the JSON the base stored with ctx.saveData
+const cache = await ctx.base.storage.readText('cache/index.json')
+const entries = await ctx.base.storage.list()          // its data folder (the app layer of ctx.storage)
+```
+
+- **A snapshot of what is on disk right now**, not the base's own read path: for a blob declared `syncData`, the base's own read reconciles with the cloud; the add-on's read doesn't.
+- **A failed read rejects; it is never "empty"**: `data.read()` returns `null` when nothing was ever saved, `readText` returns `null` for a missing file, `list()` returns `[]` for a missing folder; read errors reject, and for `data.read()` an unreadable file or broken JSON has `err.code === 'plugin-data-unreadable'`.
+- **No writes**: the base keeps its data in memory and writes the whole blob back, so an outside write would be overwritten or would overwrite its unsaved changes. To change its data, edit the files it keeps in the vault, or run its commands.
+- `files(glob)` lists files in the vault (notes plus the other files the file tree shows; dot files and dot folders are skipped): `**` crosses folders, `*` matches within one segment, `?` one character, `{a,b}` alternatives. If the listing itself can't be read (no vault open, for example) it rejects; a folder in the vault that can't be read is missing from the list, as in the file tree.
+- **Who can read the saved JSON and the data folder** (there is no checkbox on the install card yet): only add-ons made on this device — a project in your Creations, run with "Load into Forsion" (a development copy). Add-ons installed from the store or dropped into the plugins folder get `err.code === 'addon-data-denied'` with `err.reason === 'not-local'`; a development copy that shadows an installed plugin of the same id, or whose package is also installed from the store, counts as not made on this device. Files in the vault are readable by everyone.
+- Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
+- `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), to warn you later when the base's data format changes after an update (this version only records; it doesn't warn yet). It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
 
 ## Demo stage: `ctx.stage` (2026-11-20+, experimental)
 

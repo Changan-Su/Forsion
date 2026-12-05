@@ -173,6 +173,7 @@ const api: AmadeusApi = {
     }
   },
   readPluginData: (pluginId) => ipcRenderer.invoke(IPC.pluginDataRead, pluginId),
+  peekPluginData: (pluginId) => ipcRenderer.invoke(IPC.pluginDataPeek, pluginId),
   pluginStorage: (req) => ipcRenderer.invoke(IPC.pluginStorage, req),
   // 地址同步拼(img / video 直接用),主进程资源协议按同一格式解:amadeus-asset://plugin-data/<id>/<逐段编码的路径>
   pluginStorageUrl: (pluginId, rootRel) => `${ASSET_SCHEME}://plugin-data/${encodeURIComponent(pluginId)}/${String(rootRel).split('/').map(encodeURIComponent).join('/')}`,

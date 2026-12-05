@@ -1,9 +1,9 @@
 # Plugin add-ons: `extends` and `ctx.base` (2026-12-05+, experimental)
 
 An add-on is an ordinary Forsion plugin that sits on top of another installed plugin (its **base**) without changing
-the base's files. Phase 1 is still in progress: an add-on can be installed, starts / stops with its base, and can
-hook the base's **commands** (below); every other `ctx.base` member still throws `addon-not-implemented`. Signals,
-data, view anchors, menus and styles land with the later steps. Don't build a user-facing feature on it yet.
+the base's files. Phase 1 is still in progress: an add-on can be installed, starts / stops with its base, can hook the base's
+**commands**, add to its **views, menus and styles**, **listen** to what the base tells the host and **read** its
+data (sections below). The settings page section isn't there yet. Don't build a user-facing feature on it yet.
 
 ## Where it runs
 
@@ -49,8 +49,7 @@ re-runs the base's setup and never closes the base's open tabs.
 - `ctx.base`: `{ id, packageId, version }` of the base (runtime id, package id, installed version) plus the hook
   members `commands` (`before` / `after` / `overlay`), `on(signal, fn)`, `files(glob)`, `data.read()`,
   `storage.readText` / `storage.list`, `view(viewId)` (`insert` / `on` / `text`), `style(css)`, `menu(match).add(item)`.
-  `commands`, `view`, `style` and `menu` work (sections below); the others throw `addon-not-implemented` in this version. `ctx.base` is `undefined`
-  on a non-add-on plugin.
+  All of them work now (sections below). `ctx.base` is `undefined` on a non-add-on plugin.
 - `ctx.account` has **no `request`** in an add-on (status, login / logout, subscribe and entitlements stay). An add-on
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
@@ -138,3 +137,44 @@ Rules the host enforces (don't fight them):
   `has` matches exactly one entry and the menu has exactly the entries of the one first matched (a menu whose entries
   change, e.g. one listing deck names, stops getting the item); otherwise nothing is added and the hook is marked mismatch. After a UI language switch it is still added to the right menu or skipped, never elsewhere.
 - Views the add-on registers itself are grouped under the base on the New tab page.
+
+## Listening: `ctx.base.on(signal, fn)` (step 3+)
+
+Four routes; **name the route** (`'<route>'` or `'<route>:<name>'`). There is no catch-all: `'*'`, an empty name,
+an unknown route or `'data:<x>'` throws `TypeError`. Returns an unsubscribe function.
+
+- `'activity'` / `'activity:<event>'`: the host accepted the base's `ctx.activity.log(event, detail)`. Event: `name`,
+  `detail` (sanitised copy, same rules as the activity log: valid keys, string values ≤ 80 chars, `text` ≤ 40).
+- `'achievement'` / `'achievement:<id>'`: the base's `ctx.achievements.track(id, n)` raised the counter. Event: `name`,
+  `count` (the increase).
+- `'data'`: the base's `ctx.saveData` reached disk. No value: read it with `ctx.base.data.read()`.
+- `'file'` / `'file:<vault path or glob>'`: the base's `ctx.app.writeFile` reached disk. Event: `name` (vault path).
+
+Only calls that went through the host **and succeeded** are reported (no failed / dropped / no-op calls; an activity
+detail that isn't plain data — getters, functions, `Date` — is not reported). Not visible from this side: the activity
+log turned off in Settings or failing to write (still reported). Things the
+base does without the host (its own event bus, functions its buttons call) are invisible. Flashcards logs `review` once
+per round but tracks an achievement per card: listen to `'activity:review'` for "a round ended". Delivery is in a later
+task, after the base's call settled; a throwing or slow listener never affects the base, and its error is recorded
+against the add-on. While a route has a listener, the base's `saveData` / `writeFile` promise is a different object
+that settles one microtask later (same value / reason).
+
+## Reading the base's data: read-only snapshots (step 3+)
+
+- `ctx.base.files(glob)` → vault-relative paths (notes + other files in the file tree; dot files skipped). Glob:
+  `**`, `*`, `?`, `{a,b}`. Read contents with `ctx.app.readFile`. Everyone can read vault files. The listing rejects
+  when it can't be read at all; a vault folder that can't be read is missing from it (as in the file tree).
+- `ctx.base.data.read()` → the base's `saveData` JSON as stored on disk, **not** through the base's `loadData` (no cloud
+  reconciliation for `syncData` blobs). `null` = never saved; unreadable / broken JSON rejects
+  (`code: 'plugin-data-unreadable'`). Never treat a rejection as empty.
+- `ctx.base.storage.readText(path)` (missing file → `null`) and `ctx.base.storage.list(path?)` (missing folder → `[]`;
+  entries like `ctx.storage.list` plus `isDir`): the base's data folder, app layer only (no `vault()` layer yet).
+- No writes. To change the base's data, edit its vault files or run its commands.
+- Saved JSON and the data folder: only **add-ons made on this device** can read them in phase 1 — a project in the
+  Creations folder run with "Load into Forsion" (development copy) that doesn't shadow an installed plugin, and no store
+  install of the same package on this device. Others reject with `code: 'addon-data-denied'`, `reason: 'not-local'`. Bases that keep tokens in their JSON
+  (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`, `forsion-business`) reject
+  with `reason: 'sealed'`. `ctx.secrets` and host-held account channels are never available.
+- `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
+  values), for detecting format changes after base updates later (recorded only in this version). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
+  `postMessage` / IndexedDB.
