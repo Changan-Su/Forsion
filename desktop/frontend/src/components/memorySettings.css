@@ -1,0 +1,9 @@
+/* 设置 › AI › 记忆(MemorySettings.tsx)。面板与行都是设置零件画的,这里只有零件外的两小样。 */
+.memory-settings-error {
+  margin: 0 0 12px;
+  color: var(--danger);
+  font-size: var(--ui-font-meta);
+  overflow-wrap: anywhere;
+}
+/* 「用的模型」行说明里的后台额度小标签:和文字同一行,别撑高行距 */
+.memory-settings .settings-control-copy .bgq-tag { vertical-align: 1px; }

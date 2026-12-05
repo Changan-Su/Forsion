@@ -230,6 +230,26 @@ describe('cloud per-round upkeep (tangu sessions)', () => {
     expect(models).toEqual(['tangu-bg']); // 只有补记
     expect(await titleOf()).toBe('我起的名字');
   });
+
+  // 12-05 记忆页第 2 步:一个开关拆成「补记」和「第一轮起标题」两样,各管各的;都关才整轮不做
+  it('fill-in off → title only; title off → fill-in only; both off → nothing', async () => {
+    await saveUserHistorianConfig(U, { fillIn: false });
+    await finishRun();
+    expect(models).toEqual(['tangu-bg']);
+    expect(await titleOf()).toBe('新标题');
+    expect(await fillMarks()).toBe(0);
+    expect(mem).toHaveLength(0);
+    await saveUserHistorianConfig(U, { fillIn: true, autoTitle: false });
+    sid = await newSession();
+    await finishRun();
+    expect(models).toHaveLength(2);
+    expect(await titleOf()).toBe('New Chat');
+    expect(await fillMarks()).toBe(1);
+    await saveUserHistorianConfig(U, { fillIn: false, autoTitle: false });
+    sid = await newSession();
+    await finishRun();
+    expect(models).toHaveLength(2);
+  });
 });
 
 describe('GET/POST /agent/special/config on cloud (per-user)', () => {
@@ -247,6 +267,48 @@ describe('GET/POST /agent/special/config on cloud (per-user)', () => {
     const r = await fetch(`${base}/agent/special/config`, { method, headers: { Authorization: 'Bearer x', 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
     return { status: r.status, body: await r.json() };
   };
+
+  it('GET derives config.memory from the per-user record (not the desktop static defaults); historian.modelId is the fill-in / title model', async () => {
+    const g = await call('GET');
+    expect(g.body.config.memory).toEqual({
+      fillIn: true, everyRounds: 3, autoTitle: true, autoEmoji: true,
+      summary: false, titleFollows: false, remember: true, pastSessions: true, dailyTidy: false, harnessCandidates: false,
+    });
+    expect(g.body.config.historian.modelId).toBe('');
+    expect(g.body.config.historian).not.toHaveProperty('fillIn');
+    const p = await call('POST', { memory: { fillIn: false, everyRounds: 99, autoEmoji: false }, historian: { modelId: 'my-model' } });
+    expect(p.status).toBe(200);
+    expect(p.body.cloud).toBe(true);
+    // 云端每用户那份照旧收 1–100(旧接口的范围;别把存过的大值悄悄压到 20)
+    expect(p.body.config.memory).toMatchObject({ fillIn: false, autoTitle: true, everyRounds: 99, autoEmoji: false, dailyTidy: false });
+    expect(p.body.config.historian).toMatchObject({ modelId: 'my-model', enabled: true, everyRounds: 99, autoEmoji: false });
+    expect((await call('GET')).body.config.memory.fillIn).toBe(false);
+  });
+
+  it('legacy historian.enabled maps onto both, but only when the old UI really flipped it; an explicit memory key wins', async () => {
+    // 新界面单独关了补记;旧界面整包保存(带回它读到的 enabled:true)不能把补记又打开
+    await call('POST', { memory: { fillIn: false } });
+    const stale = await call('POST', { historian: { enabled: true, everyRounds: 4, modelId: '', firstRoundTrigger: true, autoEmoji: true } });
+    expect(stale.body.config.memory).toMatchObject({ fillIn: false, autoTitle: true, everyRounds: 4 });
+    // 旧界面真的把总开关关掉 → 两样都关,老字段跟着
+    const off = await call('POST', { historian: { enabled: false } });
+    expect(off.body.config.memory).toMatchObject({ fillIn: false, autoTitle: false });
+    expect(off.body.config.historian.enabled).toBe(false);
+    // 再打开 → 两样都开
+    expect((await call('POST', { historian: { enabled: true } })).body.config.memory).toMatchObject({ fillIn: true, autoTitle: true });
+    // 同一次显式给了 memory 的以它为准
+    const mixed = await call('POST', { historian: { enabled: false }, memory: { fillIn: true } });
+    expect(mixed.body.config.memory).toMatchObject({ fillIn: true, autoTitle: false });
+    expect(mixed.body.config.historian.enabled).toBe(true); // enabled = fillIn || autoTitle,老读者照旧对
+  });
+
+  it('an old stored record without the new keys follows its enabled at read time (not rewritten)', async () => {
+    await query(`INSERT INTO global_settings ("key", value) VALUES (?, ?)`, [`agent_historian.user.${U}`, JSON.stringify({ enabled: false, modelId: '', everyRounds: 50, firstRoundTrigger: true, autoEmoji: true })]);
+    const g = await call('GET');
+    expect(g.body.config.memory).toMatchObject({ fillIn: false, autoTitle: false, everyRounds: 50 });
+    const raw = (await query<any[]>(`SELECT value FROM global_settings WHERE "key" = ?`, [`agent_historian.user.${U}`]))[0].value;
+    expect(JSON.parse(raw)).not.toHaveProperty('fillIn');
+  });
 
   it('returns desktop defaults with cloud:true; POST keeps the user-configurable historian keys', async () => {
     const g = await call('GET');

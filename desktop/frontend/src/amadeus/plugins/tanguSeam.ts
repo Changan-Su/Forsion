@@ -648,6 +648,8 @@ export interface TanguShell {
   bumpDir(dir: string): void
   /** 打开 Agents / 项目详情这类特殊视图(新建标签页里的入口) */
   openSpecial(kind: SpecialKind, wsKey?: string): void
+  /** 项目详情 › 配置 › 项目记忆(设置 › 记忆「项目记忆」那行;桌面设置浮窗经主窗代办) */
+  openProjectMemory?(path: string): void
 }
 
 let shell: TanguShell | null = null

@@ -118,7 +118,7 @@ import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
 import { RepeatedToolFailureGuard, MAX_REPEATED_TOOL_FAILURES } from './repeatedToolFailure.js';
 import { CORRECTION_SIGNAL, NUDGE_SIGNAL, correctionVerdict, looksLikeCorrection, noteRunSignals, noteUserStop, takePendingStop, toolLoopSignal, verdictLine } from './judgeSignals.js';
-import { loadSpecialAgentsConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, MEMORY_USE_ALL_ON } from './specialAgentsConfig.js';
 import { runGroupChat, sanitizeTempAgents, teamMemberSection } from './groupChat.js';
 import { AUTOMATION_DM_ORIGIN } from '../contracts/automationMessage.js';
 import { query, getDbType } from '../core/db.js';
@@ -2756,7 +2756,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     const amadeusWorkRoot = preset !== 'chat' && !amadeusWorkStartError && amadeusVault?.kind === 'online' &&
       (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
-    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox });
+    // 「设置 › 记忆」的两项开关:本机引擎在这里读一次,整个 run 冻结(提示词、召回、工具面同一份);云端读不到每人的本机设置 → 全开。
+    const memUse = profile.capabilities.hostExec ? memoryUse() : MEMORY_USE_ALL_ON;
+    const memoryOff = !memUse.remember;
+    const pastSessionsOff = !memUse.pastSessions;
+    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox,
+      ...(memoryOff ? { memoryOff: true } : {}), ...(pastSessionsOff ? { pastSessionsOff: true } : {}) });
     if (amadeusWork?.retainedPaths.length) {
       systemParts.push('The online library working copy contains unpublished changes from a previous turn. ' +
         'These paths will not be published automatically. Decide what to do with them together with the user. ' +
@@ -2774,7 +2779,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (agentProfile && !suppressCompanionPersona) systemParts.push(agentIdentitySection(agentProfile));
     // 2'') 手聊 Muse:人格写的是周期口径(「每个周期你会收到简报」),这里补聊天口径 + Space 契约(周期里它随 kickoff 来)。
     //      动态 import:muse.ts 静态依赖本文件(enqueueRun)。
-    if (museChat) systemParts.push((await import('./muse.js')).museChatSection());
+    if (museChat) systemParts.push((await import('./muse.js')).museChatSection({ memoryOff }));
     // 2a) 团队段(成员子 run;全员共识、逐字不变 → 稳定区)
     if (isTeamMember) {
       systemParts.push(teamMemberSection(
@@ -2871,7 +2876,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //    连着聊天通道的会话(别人也可能在读)不注入人的本子和画像,只留 AGENT.md 那段要求(10-29 画像写入方案 细节 5)。
     try {
       // 分身:human/ 全不给,只有本体那边开了开关才留 AGENT.md(按身份判,不看会话此刻连没连通道)
-      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false });
+      // 「让 Agent 记住你」关着:人的本子和画像都不给,只留人写给所有 Agent 的 AGENT.md(那是要求,不是记忆)
+      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
       if (aboutHuman) systemParts.push(aboutHuman);
     } catch { /* ignore */ }
     ctxMark('profile');
@@ -2894,7 +2900,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       let folderBlock =
         '## Your Personal Folder\n' +
         `You have a personal folder that persists across sessions: \`${home}\`, containing:\n` +
-        '- `MEMORY.md` — your long-term memory (written with the remember tool; the same memory that is quoted for you under "My Long-Term Memory and Relevant Evidence")\n' +
+        (memoryOff ? '' : '- `MEMORY.md` — your long-term memory (written with the remember tool; the same memory that is quoted for you under "My Long-Term Memory and Relevant Evidence")\n') +
         '- `LOG/<date>.md` — your daily logs (written with log_event, read with read_log)\n' +
         '- `SOUL.md` — your persona\n' +
         `- \`Library/\` (\`${libDir}\`) — your reference library: use the file read/write tools (read_file/write_file/list_dir, etc.; this directory is already writable and needs no approval) to **store and retrieve long-term reference material** (character settings, tool manuals, knowledge documents, etc.). Proactively write down material worth keeping long-term, and read it back when needed.\n` +
@@ -2948,7 +2954,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       : Promise.resolve('');
     // ponytail:system 档(A/B 基线)整块一次 push,拆不出两段 → 这一档 memoryStable 覆盖整块记忆。
     segAt('system:memoryStable');
-    try {
+    if (!memoryOff || !pastSessionsOff) try {
       // 跨会话历史段:本 run 过不了电脑历史门禁 → 藏起调过 read_computer_history 的会话(否则关掉功能后、或在通道会话里,
       // 召回会把别的会话里模型复述过的电脑历史原样注入)。门禁字段与下面 toolGateCtx 同源,改一处须两处同改。
       const hideSessionsWithTool = computerHistoryRecallHide(profile, {
@@ -2962,7 +2968,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const hideRemoteSessions = profile.capabilities.hostExec && !effectiveRemote({ remote, runId });
       // portrait:画像的详情也按这句话召回(11-09 分层),和上面画像注入同一道门(本机、不连通道);分身按身份不给(不看此刻连没连通道)
       const memoryContext = await buildAgentMemoryContext({ userId, appId, agentSlug: activeAgentSlug, deviceTags: tagCtx, portrait: !standIn && channelBinding === false && !!profile.capabilities.hostExec,
-        query: recallQuery, excludeSessionId: sessionId, hideSessionsWithTool, hideRemoteSessions, signal: ac.signal });
+        query: recallQuery, excludeSessionId: sessionId, hideSessionsWithTool, hideRemoteSessions, signal: ac.signal,
+        ...(memoryOff ? { memory: false } : {}), ...(pastSessionsOff ? { history: false } : {}) });
       recallStats = { recallEntries: memoryContext.entryIds.length, recallHistory: memoryContext.historyMessageIds.length, recallTruncated: !!memoryContext.truncated };
       if (volatilePlacement === 'system') {
         if (memoryContext.content) systemParts.push(MEMORY_BLOCK_HEADER + memoryContext.content);
@@ -2973,12 +2980,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     } catch (e) {
       ac.signal.throwIfAborted();
       console.warn('[agent-core] load agent memory failed:', e);
-      systemParts.push('Agent memory is currently unreadable. Do not claim it is empty or that anything was saved; explicit memory tools may be retried.');
+      if (!memoryOff) systemParts.push('Agent memory is currently unreadable. Do not claim it is empty or that anything was saved; explicit memory tools may be retried.');
     }
     // 6b) 项目级记忆:只在本项目成立的事实,本项目里的 agent 共用(services/projectMemory.ts)。常驻 + 详情索引同一项目的会话之间不变 → 稳定区;
     //     按这句话从详情里召回的几条(11-09 分层)每条消息都变 → 和上面 agent 记忆的易变段同一处落位,不破前缀缓存。
     //     只在本机有(存用户目录、按会话存档的项目路径索引);无项目会话不注入。读不到只丢这一段,不影响上面的 agent 记忆。
-    if (profile.capabilities.hostExec && !standIn) { // 分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体)
+    if (profile.capabilities.hostExec && !standIn && !memoryOff) { // 分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体);记忆关着也不给
       try {
         const projectMemory = await buildProjectMemoryLayers(userId, sessionId, recallQuery);
         if (projectMemory.stable) systemParts.push(volatilePlacement === 'system' && projectMemory.volatile ? `${projectMemory.stable}\n\n${projectMemory.volatile}` : projectMemory.stable);
@@ -3054,6 +3061,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       hostSandbox: runHostSandbox,
       enabledSkillIds, execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
       noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
+      memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
+      pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
       userInvokedSkillIds: skillLoadout.requested.map((s) => s.id),
       remote,
       muse: !!agentConfig.muse,
@@ -3244,7 +3253,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 纯只读文本,无 host 访问 → cloud/standalone/desktop 同一路径安全;前缀缓存不受影响(不改 workingMessages)。
     // recalled:尾部通道那段召回(缺省不在系统提示里,稍后拼到最后一条用户消息)—— 台架要看的是「模型这一轮到底被喂了什么」。
     if (agentConfig.debugSystemPrompt && systemParts.length) {
-      await publish(runId, 'system_prompt', { content: systemParts.join('\n\n'), ...(volatilePlacement === 'tail' && volatileMemory ? { recalled: volatileMemory } : {}) });
+      // tools:本 run 的工具面(常驻 + 按需目录,同 resolveTools 一个判定源)的名字 —— 台架据此核「某个工具给没给」,不靠模型试调。
+      await publish(runId, 'system_prompt', { content: systemParts.join('\n\n'), ...(volatilePlacement === 'tail' && volatileMemory ? { recalled: volatileMemory } : {}),
+        tools: [...resolveTools(profile, toolGateCtx as ToolContext).keys()] });
     }
     ctxMark('plan');
     workingMessages.push(...history);

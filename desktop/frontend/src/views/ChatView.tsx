@@ -1299,6 +1299,8 @@ export function ChatView({ leaf, params }: ViewProps) {
         * 够宽才显示(容器查询),见 chat2.css .t2-rail */}
       {/* 画布模式下右侧车道收起,舞台铺满(刚切过去那 450ms 留着播卡片往右收);切回对话原样回来 */}
       {!params.childSurface && (!canvasOn || railOut) && <div className="t2-rail" data-off={canvasOn ? '' : undefined}>
+        {/* 后台记忆维护的观察者(12-05 起没有界面:状态条撤掉,提醒 / 留痕 / 图标回流照旧) */}
+        {activeId && s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
         <TaskSummary
           sessionId={activeId}
           onRetry={params.readOnly ? undefined : () => retryOnce(activeId)}
@@ -1308,7 +1310,6 @@ export function ChatView({ leaf, params }: ViewProps) {
           teamStatus={activeId ? <>
             {teamDesk && <TeamStatus sessionId={activeId} />}
             <SubChatStatus sessionId={activeId} />
-            {s.historianEnabled && <HistorianStatus key={activeId} sessionId={activeId} />}
           </> : undefined}
           messages={activeMessages}
           running={running}

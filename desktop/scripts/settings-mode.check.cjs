@@ -49,7 +49,16 @@ async function main() {
     console.error('缺 out/main/main.js —— 先跑 npx electron-vite build')
     process.exit(2)
   }
-  const stub = await startStubEngine({ sessions: [], messages: [], agents: [], engines: [] })
+  // 设置 › 记忆(12-05)读引擎的 /agent/special/config:给一份本机的,搜索结果 memory-* 才落得到行上
+  const special = {
+    historian: { enabled: true, modelId: '', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', prompt: '', harnessCandidates: true, autoEmoji: true },
+    muse: { enabled: true, modelId: '', restartWindowHours: 1, maxRestartsPerWindow: 3, maxIterationsPerCycle: 20, maxTodosPerWindow: 5, supervisorPollMinutes: 5, activeHours: null, allowedFolders: [], mode: 'ask', heartbeatMinutes: 120, notify: 'immediate', escalateTo: '' },
+    memory: { remember: true, pastSessions: true, dailyTidy: true, fillIn: true, everyRounds: 3, summary: true, autoTitle: true, titleFollows: false, autoEmoji: true, harnessCandidates: true },
+  }
+  const stub = await startStubEngine({
+    sessions: [], messages: [], agents: [], engines: [],
+    override: async ({ path: p, method }) => (p === '/agent/special/config' && method === 'GET' ? { config: special, defaults: { historianPrompt: '' } } : undefined),
+  })
   const userdata = path.join(home, 'userdata')
   for (const dir of [userdata, `${userdata}-dev`]) {
     fs.mkdirSync(dir, { recursive: true })

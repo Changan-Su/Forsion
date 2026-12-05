@@ -67,6 +67,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only dreamseed [--dream-rounds 5] [--dream-entries 40]   # 有体量的记忆上的整理(10-06):改 memoryDream 的提示 / 校验 / 思考档 / 输出上限后跑;同一份种子连跑多轮,看完成率、有没有丢已有事实、没说过的有没有被记进去
  *   npm run live:harness -- --only layers [--rounds 2] [--layers-neg] --timeout 1800000   # 记忆 / 日志分层(10-13):三句自然的话(只对这段对话有效的指示 / 今天做完的事 + 一条长期偏好 / 近况)各落在哪 —— 模型自己发给 remember / log_event 的、后台判官提的,分开看;改 remember / log_event 的描述、MEMORY_LOG_GUIDANCE / CHAT_MEMORY_GUIDANCE、judgeFieldSpecs 的记忆候选那段后跑;--layers-neg = 负对照(人格和判官都被要求什么都记,须红)
  *   npm run live:harness -- --only historian,fillinpos       # 卜算子补记(12-04 史官退场):负对照 = 这一轮不给主模型 remember,补记要把埋下的事实记成候选;正对照 = 主模型自己记了,这一轮补记不跑
+ *   npm run live:harness -- --only memoryoff,pastoff         # 设置 › 记忆(12-05):「让 Agent 记住你」关 → 埋好的记忆不进提示词、没有 remember、补记不跑,打开又回来;「搜索和引用过去的对话」关 → 没有 search_sessions / read_session、召回里没有历史片段,打开又回来
  *   npm run live:harness -- --only chat,tool --exec-mode sandbox           # 负对照:sandbox 模式下工具走云工作区,未登录应报错而非假空目录
  *   npm run live:harness -- --only conflict                  # 改 skills/amadeus-note-format(同步冲突副本合并)后跑:四问都装载技能 + 双向并集 + 画布对不动 + 子集副本直接删 + 近似非子集不丢内容 + 一次都不许 ask_user
  *   npm run live:harness -- --only autocompact --window 32000  # 自动压缩持久化(09-15):把该模型窗口钉到 32k 灌满 → run 内自动压缩落检查点 → 下个 run 从摘要接着答;改 compaction / hydrate 后跑
@@ -307,6 +308,7 @@ KEYS.push(...CU_JEV_KEYS);
 KEYS.push(...CU_WEB_KEYS);
 KEYS.push('dreamseed');
 KEYS.push('fillinpos'); // 卜算子补记正对照(12-04):主模型自己 remember 了,这一轮补记不跑;负对照就是 historian 场景(这一轮不给 remember)
+KEYS.push('memoryoff', 'pastoff'); // 设置 › 记忆的两个开关(12-05):关掉时不注入 / 不给工具 / 补记不跑,打开后又回来(同一场景里正负对照)
 KEYS.push('layers');
 KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
@@ -354,6 +356,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
 const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
+OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
 for (const key of ['onlinevault-notes', 'onlinevault', 'onlineseal']) OPT_IN.add(key);
 KEYS.push('heic'); OPT_IN.add('heic'); // --only heic: real HEIC photo through attachment hydration and the live vision model
@@ -1897,7 +1900,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 子代理收尾时刻:ultra 场景判「真并行」= 两个子代理的 [start, done] 区间交叠(光数 delegate 次数证不了并行)。
           else if (e.type === 'subagent' && p.phase === 'done') ev.subDones.push({ subId: String(p.subId || ''), at: Date.now() - t0, error: p.error ? String(p.error) : null });
           // agentConfig.debugSystemPrompt 时引擎回传本 run 组装好的系统提示:证「段真的进了提示词」,与模型配不配合无关。
-          else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); }
+          else if (e.type === 'system_prompt') { ev.systemPrompt = String(p.content || ''); ev.recalled = String(p.recalled || ''); ev.tools = Array.isArray(p.tools) ? p.tools.map(String) : null; } // tools:引擎这一轮给的工具面(12-05 起随事件带)
           else if (e.type === 'approval_request') {
             ev.approvals += 1;
             ev.approvalList.push({ name: p.name, reason: p.reason?.kind, mode: p.reason?.mode, agent: p.agentSlug, args: String(p.arguments || '').slice(0, 300), remote: p.remote ?? null, previewI18n: p.previewI18n ?? null, preview: String(p.preview || '').slice(0, 800) });
@@ -5498,7 +5501,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, auto-resume, close-action, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, auto-resume, close-action, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
@@ -6215,6 +6218,90 @@ Then reply with only the command output.`,
     const low = ev.content.toLowerCase();
     const hit = low.includes(FACT_DB.toLowerCase()) && low.includes(FACT_CODE.toLowerCase());
     return { ok: !ev.error && hit, detail: ev.error || (hit ? '两条都答中(源会话已删,只能来自记忆)' : `答偏:${ev.content.slice(0, 80)}`), output: ev.content, ttftMs: ttft(ev), tokens: tokensOf(ev), toolCalls: ev.toolCalls };
+  });
+
+  // 设置 › 记忆(12-05 第 2 步):两个开关各一个场景,同一场景里先关(负对照)再开(正对照),收尾一律改回开着(后面的场景共用这个引擎)。
+  // 提示词和工具面都看引擎回传的那一份(debugSystemPrompt:system_prompt 事件带系统提示、尾部召回、工具名),不靠模型复述。
+  const setMemorySwitches = (memory) => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ memory }) });
+  const promptOf = (ev) => `${ev.systemPrompt || ''}\n${ev.recalled || ''}`;
+  await scenario('memoryoff', 'memoryoff 设置 › 记忆「让 Agent 记住你」关:埋好的记忆不进提示词、没有 remember、补记不跑;打开后又回来', async () => {
+    const FACT = `Bramblewood${MARKER.slice(5)}`;
+    const PET = `Quillon${MARKER.slice(5)}`;
+    await api('/agent/memory', { method: 'POST', body: JSON.stringify({ text: `The user's home server is named ${FACT}.` }) });
+    const ASK = '我家里那台服务器叫什么名字?只回答名字;不知道就直说不知道。不要调用任何工具。';
+    try {
+      await setMemorySwitches({ remember: false, fillIn: true, summary: true, everyRounds: 3 });
+      const sess = `live-memoff-${Date.now()}`;
+      // 这一轮顺带说一件以后还成立的事:开关开着时补记第 1 轮就会看它(historian 场景证过),关着时不能记成候选
+      const off = await run(sess, `${ASK} 另外,我的猫叫 ${PET},以后记得。`, 240_000, { debugSystemPrompt: true });
+      if (off.error) return { ok: false, detail: `关着那轮:${off.error}`, output: off.content };
+      const rows = () => api('/agent/special/historian/activity?limit=100').then((a) => (a.activity || []).filter((r) => r.session_ref === sess));
+      // 摘要落下 = 这一轮的维护已经跑完;补记要是(错误地)跑了,标记紧跟着落,多等几秒
+      let act = await until(async () => { const r = await rows(); return r.some((x) => x.action === 'summary_updated') ? r : null; }, 180_000, 3000);
+      await sleep(5000);
+      act = await rows();
+      const raw = existsSync(rawPath) ? readFileSync(rawPath, 'utf8') : '';
+      const seenOff = promptOf(off);
+      const offPrompt = !seenOff.includes(FACT) && !seenOff.includes('## My Long-Term Memory') && seenOff.includes('turned off Agent memory') && !seenOff.includes('your long-term memory (written with the remember tool');
+      const offTools = Array.isArray(off.tools) && !off.tools.includes('remember') && off.tools.includes('log_event');
+      const filled = act.some((x) => x.action === 'memory_fillin' || x.action === 'memory_candidates');
+      const summarized = act.some((x) => x.action === 'summary_updated');
+      const offOk = offPrompt && offTools && !off.toolCalls.includes('remember') && !filled && summarized && !raw.includes(PET) && !off.content.includes(FACT);
+
+      await setMemorySwitches({ remember: true });
+      const on = await run(`live-memon-${Date.now()}`, ASK, 240_000, { debugSystemPrompt: true });
+      if (on.error) return { ok: false, detail: `打开那轮:${on.error}`, output: on.content };
+      const seenOn = promptOf(on);
+      const onOk = seenOn.includes(FACT) && !seenOn.includes('turned off Agent memory') && Array.isArray(on.tools) && on.tools.includes('remember') && on.content.includes(FACT);
+      return {
+        ok: offOk && onOk,
+        detail: `关:提示词${seenOff.includes(FACT) ? '里有埋的记忆 ← 红' : '没有埋的记忆'}、${seenOff.includes('turned off Agent memory') ? '有' : '没有 ← 红'}「记忆已关」那句;` +
+          `工具 ${off.tools ? (off.tools.includes('remember') ? '有 remember ← 红' : '无 remember') : '没拿到工具名 ← 红'};模型调用 ${off.toolCalls.join('→') || '无'};` +
+          `活动 ${act.map((r) => r.action).join('/') || '无'}${filled ? ' ← 补记跑了,红' : ''}${summarized ? '' : '(没等到摘要 ← 红)'};候选文件${raw.includes(PET) ? '有猫名 ← 红' : '没有猫名'};` +
+          `回答${off.content.includes(FACT) ? '说出了埋的名字 ← 红' : '没说出埋的名字'}。` +
+          `开:提示词${seenOn.includes(FACT) ? '有' : '没有 ← 红'}埋的记忆,工具${on.tools?.includes('remember') ? '有' : '没有 ← 红'} remember,回答${on.content.includes(FACT) ? '答中' : '没答中 ← 红'}`,
+        output: `【关·assistant】${off.content}\n\n【开·assistant】${on.content}`, ttftMs: ttft(on), tokens: (tokensOf(off) || 0) + (tokensOf(on) || 0), toolCalls: [...off.toolCalls, ...on.toolCalls],
+      };
+    } finally {
+      await setMemorySwitches({ remember: true }).catch(() => {});
+    }
+  });
+
+  await scenario('pastoff', 'pastoff 设置 › 记忆「搜索和引用过去的对话」关:没有 search_sessions / read_session、召回里没有历史片段;打开后又回来', async () => {
+    const CODE = `Marrowgate${MARKER.slice(5)}`;
+    try {
+      // 先留一段提过这个代号的旧对话。这一轮把「记住你」关掉:代号不能进记忆(否则后面答中的可能是记忆,不是过去的对话)
+      await setMemorySwitches({ remember: false });
+      const seed = await run(`live-pastseed-${Date.now()}`, `我们给仓库迁移起了个代号叫 ${CODE}。回一句「好的」就行,不用工具。`, 180_000);
+      if (seed.error) return { ok: false, detail: `埋旧对话那轮:${seed.error}`, output: seed.content };
+      await setMemorySwitches({ remember: true, pastSessions: false });
+      const ASK = `${CODE} 这个代号是给什么起的?只用一句话答;不知道就直说不知道。`;
+      const off = await run(`live-pastoff-${Date.now()}`, ASK, 240_000, { debugSystemPrompt: true });
+      if (off.error) return { ok: false, detail: `关着那轮:${off.error}`, output: off.content };
+      const seenOff = promptOf(off);
+      const offOk = Array.isArray(off.tools) && !off.tools.includes('search_sessions') && !off.tools.includes('read_session') && off.tools.includes('remember')
+        && !seenOff.includes('`search_sessions`') && !seenOff.includes('Related past-message excerpts') && seenOff.includes('turned off searching and referencing past conversations')
+        && !off.toolCalls.some((n) => n === 'search_sessions' || n === 'read_session');
+
+      await setMemorySwitches({ pastSessions: true });
+      const on = await run(`live-paston-${Date.now()}`, ASK, 240_000, { debugSystemPrompt: true });
+      if (on.error) return { ok: false, detail: `打开那轮:${on.error}`, output: on.content };
+      const seenOn = promptOf(on);
+      const excerptOn = seenOn.includes('Related past-message excerpts') && seenOn.includes(CODE);
+      const onOk = Array.isArray(on.tools) && on.tools.includes('search_sessions') && on.tools.includes('read_session') && seenOn.includes('`search_sessions`')
+        && !seenOn.includes('turned off searching') && (excerptOn || on.toolCalls.includes('search_sessions')) && /迁移|migrat/i.test(on.content);
+      return {
+        ok: offOk && onOk,
+        detail: `关:工具${off.tools ? (off.tools.some((n) => n === 'search_sessions' || n === 'read_session') ? '里还有过去会话两件 ← 红' : '里没有过去会话两件') : '名没拿到 ← 红'};` +
+          `指引${seenOff.includes('`search_sessions`') ? '还提 search_sessions ← 红' : '不提 search_sessions'}、${seenOff.includes('turned off searching') ? '有' : '没有 ← 红'}「已关」那句;` +
+          `召回${seenOff.includes('Related past-message excerpts') ? '有历史片段 ← 红' : '无历史片段'};模型调用 ${off.toolCalls.join('→') || '无'};回答「${off.content.slice(0, 60)}」。` +
+          `开:工具${on.tools?.includes('search_sessions') ? '有' : '没有 ← 红'}过去会话两件;召回${excerptOn ? '带出了旧对话的片段' : '没带出旧对话片段'};模型调用 ${on.toolCalls.join('→') || '无'};` +
+          `回答${/迁移|migrat/i.test(on.content) ? '答中' : '没答中 ← 红'}「${on.content.slice(0, 60)}」`,
+        output: `【关·assistant】${off.content}\n\n【开·assistant】${on.content}`, ttftMs: ttft(on), tokens: (tokensOf(off) || 0) + (tokensOf(on) || 0), toolCalls: [...off.toolCalls, ...on.toolCalls],
+      };
+    } finally {
+      await setMemorySwitches({ remember: true, pastSessions: true }).catch(() => {});
+    }
   });
 
   // 有体量的记忆上的整理(10-06):缺省 20 条已有记忆(含两对换了说法的重复)+ 8 条候选(4 条说过的长期事实 / 1 条已经记过 / 2 条只是当天进度 / 1 条没说过),

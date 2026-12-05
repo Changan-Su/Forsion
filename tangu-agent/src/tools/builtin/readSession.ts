@@ -39,6 +39,7 @@ export const readSessionProvider: ToolProvider = {
     {
       name: 'read_session',
       mode: 'both',
+      isEnabledFor: (_profile, ctx) => !ctx.pastSessionsOff, // 同 search_sessions(LOADOUT_GATED)
       capabilities: { sideEffect: 'read', parallel: true, defaultTimeoutMs: 15_000 },
       definition: {
         type: 'function',
