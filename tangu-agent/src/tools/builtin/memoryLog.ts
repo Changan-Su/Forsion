@@ -327,12 +327,15 @@ export const memoryLogProvider: ToolProvider = {
       name: 'remember',
       // 临时成员(团队 / 讨论里现写的一次性人设)不给:它没有自己的身份,不该留下记忆,更不该往项目记忆里写。
       // 以前照给,agent 级的一写就落在 agents/<临时名>/ 里。(读的那几条路仍会建出这个空目录,那是原有行为,这里没动。)
-      isEnabledFor: (profile, ctx) => profile.capabilities.memory && !ctx.ephemeral,
+      // 用户在「设置 › 记忆」关了「让 Agent 记住你」(ctx.memoryOff,run 起点冻结)同样不给。
+      isEnabledFor: (profile, ctx) => profile.capabilities.memory && !ctx.ephemeral && !ctx.memoryOff,
       definition: REMEMBER_BASE,
       definitionFor: rememberDefinitionFor,
       execute: (args, ctx) => countRemember(writerSlug(ctx), args, async () => {
         ctx.signal?.throwIfAborted();
         if (ctx.ephemeral) return 'Error: Memory is unavailable to a temporary team member.';
+        // manage_human 直调这里(绕过工具表),所以开关在执行处再拦一次;Error 开头,manage_human 据此按「没记上」处理
+        if (ctx.memoryOff) return 'Error: Memory is turned off by the user in Settings › Memory. Nothing was saved; do not claim it was.';
         const action = String(args.action ?? 'add');
         const brain = deps().brain.memory;
         if (!['add', 'list', 'update', 'forget'].includes(action)) return 'Error: unknown memory action';

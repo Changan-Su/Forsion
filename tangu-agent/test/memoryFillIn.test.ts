@@ -7,7 +7,7 @@
  *   ④ 起标题只看用户发的话(不读回复、不读 /branch 继承的旧消息),太短等下一句,失败下一轮再试,最多到第 3 句,起过就不再起。
  * 真 SQLite(内存)+ TANGU_HOME 临时目录 + 脚本化模型。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,7 +20,15 @@ import { runMigration } from '../src/db/migrate.js';
 import { query } from '../src/core/db.js';
 import { runWithClientTag } from '../src/seams/runContext.js';
 import { FILLIN_ACTION, byRunOrder, fillInCursor, fillInDue, fillInDetail } from '../src/services/memoryFillIn.js';
-import { onUserRunDone, onUserRunStart, resetHistorianConsolidationState, userTurns, isPlaceholderTitle } from '../src/services/localHistorian.js';
+import { onUserRunDone, onUserRunStart, resetHistorianConsolidationState, userTurns, isPlaceholderTitle, forceHistorianForSession } from '../src/services/localHistorian.js';
+import { appendCandidates } from '../src/services/memoryCandidates.js';
+
+// 自动整理(Dream)只记下「起了没有、带什么参数」,不真跑(真跑要模型 + 记忆后端,和这里要证的开关无关)
+const dream = vi.hoisted(() => ({ starts: [] as Array<{ slug: string; opts: any }> }));
+vi.mock('../src/services/memoryDream.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/services/memoryDream.js')>()),
+  startMemoryDream: (_userId: string, slug: string, opts: any = {}) => { dream.starts.push({ slug, opts }); return { state: 'idle', running: false }; },
+}));
 
 const USER = 'u1';
 const DESKTOP = 'desktop/9.9.9';
@@ -59,6 +67,7 @@ beforeEach(async () => {
   titleFails = 0;
   titleReply = '复习升降算符';
   upkeepReply = null;
+  dream.starts = [];
   resetHistorianConsolidationState();
   const { host, db } = createSqliteHost({ dataDir: 'memory', localToken: 'x', userId: USER });
   db.exec(toSqliteDDL(STANDALONE_SCHEMA));
@@ -447,5 +456,52 @@ describe('⑤ Codex 评审后补的钉子', () => {
     titleReply = JSON.stringify({ title: '复习升降算符', emoji: '🧲' });
     await startRound({ message: '再讲讲谐振子' });
     expect(await startTitle('再讲讲谐振子')).toBe('复习升降算符');
+  });
+});
+
+// 12-05 记忆页第 2 步:「让 Agent 记住你」关 → 补记(含项目记忆 / 工作方法提名)和自动整理都停,摘要照常;
+// 「每天整理一次」关 → 只有自动整理不起(补记照跑);私聊「新会话(先总结记忆)」的强制补记也看「记住你」。
+describe('⑥ 设置 › 记忆:记住你 / 每天整理', () => {
+  /** 收件箱里攒够 5 条候选 → 每个做过事的轮都会去看要不要自动整理。 */
+  const seedInbox = () => appendCandidates('xyra', 'S', ['用户住在杭州', '用户喜欢喝茶', '用户用 Vim', '用户每周五发版', '用户的猫叫团子']);
+
+  it('正对照:都开着 → 补记 + 摘要一次调用,攒够候选后起自动整理(automatic)', async () => {
+    seedInbox();
+    await round();
+    expect(upkeep()).toHaveLength(1);
+    expect(wantsMemory(upkeep()[0]) && wantsSummary(upkeep()[0])).toBe(true);
+    expect(dream.starts).toEqual([{ slug: 'xyra', opts: expect.objectContaining({ automatic: true }) }]);
+  });
+
+  it('记住你关:补记不跑、不落标记,摘要照写;自动整理不起;强制补记也不起', async () => {
+    writeConfig({ remember: false });
+    seedInbox();
+    await round();
+    expect(upkeep()).toHaveLength(1);
+    expect(wantsMemory(upkeep()[0])).toBe(false);
+    expect(wantsSummary(upkeep()[0])).toBe(true);
+    expect(await marks()).toEqual([]);
+    expect(dream.starts).toEqual([]);
+    expect(forceHistorianForSession('S', USER)).toBeNull();
+    // 补记和摘要都关着的那条路(只看要不要整理)同样不起
+    writeConfig({ remember: false, fillIn: false, summary: false });
+    await round();
+    expect(dream.starts).toEqual([]);
+  });
+
+  it('每天整理关:补记照跑,只有自动整理不起;补记和摘要都关着的那条路也不起', async () => {
+    writeConfig({ dailyTidy: false });
+    seedInbox();
+    await round();
+    expect(upkeep().filter(wantsMemory)).toHaveLength(1);
+    expect(await marks()).toHaveLength(1);
+    expect(dream.starts).toEqual([]);
+    writeConfig({ dailyTidy: false, fillIn: false, summary: false });
+    await round();
+    expect(dream.starts).toEqual([]);
+    // 对照:同一条路在每天整理开着时会起
+    writeConfig({ fillIn: false, summary: false });
+    await round();
+    expect(dream.starts).toHaveLength(1);
   });
 });

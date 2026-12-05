@@ -227,7 +227,8 @@ export async function onCloudRunDone(runId: string): Promise<void> {
     const sessionId = String(run.session_id);
     const userId = String(run.user_id);
     const user = await loadUserHistorianConfig(userId);
-    if (!user.enabled) return;
+    // 两样各自的开关(12-05):起标题看 autoTitle,补记看 fillIn;都关才整轮不做
+    if (!user.fillIn && !user.autoTitle) return;
     const s = (await query<any[]>(
       `SELECT id, title, title_manual, emoji, emoji_manual, agent_config, kind, app_id, archived FROM chat_sessions WHERE id = ? AND user_id = ? LIMIT 1`,
       [sessionId, userId],
@@ -237,8 +238,8 @@ export async function onCloudRunDone(runId: string): Promise<void> {
     const round = cursor.rounds;
     if (round < 1) return;
     if ((lastRound.get(sessionId) || 0) >= round) return;
-    const titleMaybe = !s.title_manual && round <= TITLE_MAX_ROUND;
-    const fillDue = fillInDue(cursor, user.everyRounds);
+    const titleMaybe = user.autoTitle && !s.title_manual && round <= TITLE_MAX_ROUND;
+    const fillDue = user.fillIn && fillInDue(cursor, user.everyRounds);
     if (!titleMaybe && !fillDue) return;
     if (busySessions.has(sessionId) || busySessions.size >= MAX_CONCURRENT) return;
     busySessions.add(sessionId);

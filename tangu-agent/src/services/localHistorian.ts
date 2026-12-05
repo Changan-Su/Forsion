@@ -26,7 +26,7 @@ import { messageTimeOrder, query } from '../core/db.js';
 import { deps } from '../seams/runtime.js';
 import { claudeThinkingHeadroom } from '../llm/openaiCompat.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
-import { loadSpecialAgentsConfig, memoryUpkeepModelId, type MemoryUpkeepConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUpkeepModelId, memoryUse, type MemoryUpkeepConfig } from './specialAgentsConfig.js';
 import { enterRunContext, currentAgentSlug, runWithClientTag } from '../seams/runContext.js';
 import { getAgent, resolveMemorySlug, isValidSlug, agentNotesOff } from '../agents/agentRegistry.js';
 import { DEFAULT_AGENT_SLUG } from '../core/tanguHome.js';
@@ -181,9 +181,12 @@ function buildJudgeSystem(wantTitle: boolean, wantMemory: boolean, wantSummary: 
 
 export { redactSecrets }; // 实现已挪 core/redact.ts(harnessStore 共用,免拖依赖树);此处 re-export 保住旧引用面
 
-/** Candidate collection stays cheap; Dream (default-on, per-Agent opt-out) is scheduled outside the run. */
-async function maybeConsolidate(userId: string, slug: string | undefined, modelId: string, _sessionRef: string): Promise<void> {
+/** Candidate collection stays cheap; Dream (default-on, per-Agent opt-out) is scheduled outside the run.
+ *  自动整理要两道开关都开:「设置 › 记忆」的「每天整理一次」(dailyTidy,同时「让 Agent 记住你」开着)+ 各 Agent 自己的 Dream 开关。
+ *  手动「立即整理」不走这里,照样能用。 */
+async function maybeConsolidate(userId: string, slug: string | undefined, modelId: string, _sessionRef: string, mem: Pick<MemoryUpkeepConfig, 'remember' | 'dailyTidy'>): Promise<void> {
   historianSignal.getStore()?.throwIfAborted();
+  if (!mem.remember || !mem.dailyTidy) return;
   const key = slug || currentAgentSlug() || DEFAULT_AGENT_SLUG;
   const raw = readRaw(key);
   if (!raw.length) return;
@@ -514,7 +517,7 @@ export async function onUserRunDone(sessionId: string, userId: string, memScopeS
  *  返回 null = 没起来(非本地 / 该会话上一轮维护还在飞 / 并发已满 / 补记关着),否则是「本次结束(true=跑完,false=中途失败)」的 Promise。 */
 export function forceHistorianForSession(sessionId: string, userId: string, memScopeSlug?: string): Promise<boolean> | null {
   if (!isLocal()) return null;
-  try { if (!loadSpecialAgentsConfig().memory.fillIn) return null; } catch { return null; }
+  try { if (!loadSpecialAgentsConfig().memory.fillIn || !memoryUse().remember) return null; } catch { return null; }
   if (historianBusySessions.has(sessionId) || historianBusySessions.size >= 2) return null;
   return runHistorianSlot(sessionId, () => runMemoryUpkeep(sessionId, userId, memScopeSlug, { force: true }));
 }
@@ -562,11 +565,12 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
   if (!isValidSlug(effectiveSlug)) return;
   enterRunContext(userId, undefined, effectiveSlug);
   let mem: MemoryUpkeepConfig;
-  try { mem = loadSpecialAgentsConfig().memory; } catch { return; }
+  // 「记住你」「每天整理」走 memoryUse(和 run 里同一个判据:config.json 读不出来按关)
+  try { const use = memoryUse(); mem = { ...loadSpecialAgentsConfig().memory, remember: use.remember, dailyTidy: use.dailyTidy }; } catch { return; }
   if (!mem.fillIn && !mem.summary) {
     // 补记和摘要都关着 = 用户不要后台模型开销。Dream 默认开之后(09-19),这里不能再无条件拉起它。只处理收件箱里攒够 / 放久了的旧候选
     // (与开着时同一道阈值);只有显式记忆、没有候选的整理交给面板上的「立即整理」。远程一轮不触发自动整固。
-    if (!opts?.runRemote) await maybeConsolidate(userId, effectiveSlug, '', sessionId).catch(() => {});
+    if (!opts?.runRemote) await maybeConsolidate(userId, effectiveSlug, '', sessionId, mem).catch(() => {});
     return;
   }
 
@@ -601,7 +605,8 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     );
     // 分身(Stand-in,11-09)不补记:它的记忆只由它自己在对话里写(12-04 方案「照旧不补记」)。
     const standIn = await isStandInSlug(effectiveSlug).catch(() => true);
-    const fillBlocked = remoteRound || chIsolated || standIn;
+    // 「让 Agent 记住你」关着:补记(含项目记忆 / 工作方法提名)整个不跑;摘要照常
+    const fillBlocked = remoteRound || chIsolated || standIn || !mem.remember;
 
     // 摘要:按总轮数自己的节奏(第 1 轮也写),不受补记从头数影响。force(私聊 rotate)不看节奏。
     let summaryDue = mem.summary && (!!opts?.force || isRoundDue(roundN, mem.everyRounds, true));
@@ -728,7 +733,7 @@ async function runMemoryUpkeep(sessionId: string, userId: string, memScopeSlug?:
     }
 
     // 整固到期检查(每个做过事的轮跑一次;raw 空/未攒够即刻返回,开销一次文件读)。
-    if (!remoteRound) await maybeConsolidate(userId, effectiveSlug, modelId, sessionId);
+    if (!remoteRound) await maybeConsolidate(userId, effectiveSlug, modelId, sessionId, mem);
   } catch (e: any) {
     log(`onUserRunDone 异常: ${e?.message || e}`);
   }

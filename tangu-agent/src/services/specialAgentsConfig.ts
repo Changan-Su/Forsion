@@ -12,7 +12,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { specialAgentsConfigFile } from '../core/tanguHome.js';
-import { getRawSection, updateConfigFile, updateSection } from '../core/config.js';
+import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
 
@@ -130,6 +130,15 @@ export interface MemoryUpkeepConfig {
   autoEmoji: boolean;
   /** 补记时一并提名工作方法(进化记录;09-18 起缺省开)。 */
   harnessCandidates: boolean;
+  /**
+   * 「让 Agent 记住你」(第 2 步,缺省开,不跟史官走):关掉 = 哪儿都不注入记忆(Agent 记忆、项目记忆、人的本子和画像;
+   * 人写的 AGENT.md 要求照给)、不给 remember、补记和自动整理都停;已有的文件不动。标题 / 摘要 / 当天日志不受影响。
+   */
+  remember: boolean;
+  /** 「搜索和引用过去的对话」(缺省开):关掉 = 不给 search_sessions / read_session,召回里也没有「相关历史片段」。 */
+  pastSessions: boolean;
+  /** 「每天整理一次」(缺省开):关掉 = 自动整理(Dream)不起;面板上的「立即整理」照样能用。各 Agent 的 Dream 开关照旧也要开着。 */
+  dailyTidy: boolean;
 }
 
 export interface SpecialAgentsConfig {
@@ -208,6 +217,10 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     titleFollows: false,
     autoEmoji: true,
     harnessCandidates: true,
+    // 第 2 步的三项缺省一律开,不跟史官走(没人设过 = 和今天一样)
+    remember: true,
+    pastSessions: true,
+    dailyTidy: true,
   },
 };
 
@@ -287,8 +300,32 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
       titleFollows: asBool(k.titleFollows, d.memory.titleFollows),
       autoEmoji: asBool(k.autoEmoji, asBool(h.autoEmoji, d.memory.autoEmoji)),
       harnessCandidates: asBool(k.harnessCandidates, asBool(h.harnessCandidates, d.memory.harnessCandidates)),
+      remember: asBool(k.remember, d.memory.remember),
+      pastSessions: asBool(k.pastSessions, d.memory.pastSessions),
+      dailyTidy: asBool(k.dailyTidy, d.memory.dailyTidy),
     },
   };
+}
+
+/** 一次 run 冻结的三项记忆开关(设置 › 记忆)。 */
+export interface MemoryUse { remember: boolean; pastSessions: boolean; dailyTidy: boolean }
+export const MEMORY_USE_ALL_ON: Readonly<MemoryUse> = Object.freeze({ remember: true, pastSessions: true, dailyTidy: true });
+
+/**
+ * 本机引擎(hostExec)读本机 config.json 的 memory 段;别的形态(云端 thin worker / 网关)读不到每个用户的本机设置 → 全开
+ * (云端设置页不露这两行,是已知的限制)。多账号引擎同一份 config.json:这里是机主的设置,对所有账号生效。
+ * 调用方在 run 起点读一次、整个 run 用同一份(工具面 / 提示词不在 run 中途变)。
+ * config.json 在、却读不出来(坏了且没能从备份恢复)= 不知道用户关没关 → 按关处理(读失败 ≠ 缺省;隐私开关宁可少给)。
+ */
+export function memoryUse(): MemoryUse {
+  try {
+    if (!deps().profile?.capabilities?.hostExec) return { ...MEMORY_USE_ALL_ON };
+    if (configExists() && loadRawConfig() === null) return { remember: false, pastSessions: false, dailyTidy: false };
+    const m = loadSpecialAgentsConfig().memory;
+    return { remember: m.remember, pastSessions: m.pastSessions, dailyTidy: m.dailyTidy };
+  } catch {
+    return { ...MEMORY_USE_ALL_ON };
+  }
 }
 
 /**
