@@ -206,6 +206,7 @@ async function main() {
       }
     }, { nc: NC, version: manifest.version })
 
+    const listenersDuring = await hostListeners(cdp)
     let st = await pageState(win)
     check('T1 挂上:头部末尾恰好一个按钮', st.speak === 1 && st.speakInHdr === 1, JSON.stringify({ speak: st.speak, inHdr: st.speakInHdr }))
     const rateHook = () => st.hooks.find((h) => h.id === 'rate')
@@ -213,35 +214,39 @@ async function main() {
 
     // ── 翻 FLIPS 张卡:翻面 → 看评分区挂上 → 评分 → 等下一张
     const perFlip = []
+    const fronts = []
     let flips = 0
     for (; flips < FLIPS; flips++) {
       const front = await win.waitForSelector('.fc-root .fc-flip .fc-btn', { timeout: 10000 }).then(() => true, () => false)
       if (!front) break
       st = await pageState(win)
-      const beforeFlip = { speak: st.speak, rate: rateHook().state }
+      const beforeFlip = { speak: st.speak, inHdr: st.speakInHdr, rate: rateHook().state, rateMarks: st.rateMarks }
+      fronts.push(await win.locator('.fc-root .fc-card .fc-face').first().textContent())
       await win.locator('.fc-root .fc-flip .fc-btn').first().click()
       await win.waitForSelector('.fc-root .fc-rate', { timeout: 5000 })
       st = await pageState(win)
-      const afterFlip = { speak: st.speak, rate: rateHook().state, rateMarks: st.rateMarks, rateFirst: st.rateFirst }
+      const afterFlip = { speak: st.speak, inHdr: st.speakInHdr, rate: rateHook().state, rateMarks: st.rateMarks, rateFirst: st.rateFirst }
       const setsBefore = st.sets
       // 评分用插件自己的键(1-4,键盘监听在 .fc-root 上);鼠标点评分键会被相邻按钮的间隔字挡住,Playwright 判不稳
       await win.locator('.fc-root').first().press('3')
       // 评分是异步落盘(rateBusy),等到 .fc-root 至少再重画一次、且评分区没了
       await win.waitForFunction((n) => window.__va.log.sets.length > n && !document.querySelector('[data-plugin-view-host][data-guide-owner="flashcards"] .fc-rate'), setsBefore, { timeout: 10000 })
       st = await pageState(win)
-      perFlip.push({ beforeFlip, afterFlip, afterRate: { speak: st.speak, rate: rateHook().state } })
+      perFlip.push({ beforeFlip, afterFlip, afterRate: { speak: st.speak, inHdr: st.speakInHdr, rate: rateHook().state, rateMarks: st.rateMarks } })
     }
     await win.waitForTimeout(300)
     st = await pageState(win)
     check(`T3 翻了 ${flips} 张卡`, flips === FLIPS, `${flips}/${FLIPS}`)
-    const allOne = perFlip.every((p) => p.beforeFlip.speak === 1 && p.afterFlip.speak === 1 && p.afterRate.speak === 1) && st.speak === 1
-    check('T4 每一步之后头部按钮都恰好一个', allOne, JSON.stringify(perFlip.find((p) => !(p.beforeFlip.speak === 1 && p.afterFlip.speak === 1 && p.afterRate.speak === 1)) || { final: st.speak }))
+    const one = (x) => x.speak === 1 && x.inHdr === 1
+    const allOne = perFlip.every((p) => one(p.beforeFlip) && one(p.afterFlip) && one(p.afterRate)) && st.speak === 1 && st.speakInHdr === 1
+    check('T4 每一步之后头部按钮都恰好一个,且就在 .fc-hdr 里', allOne, JSON.stringify(perFlip.find((p) => !(one(p.beforeFlip) && one(p.afterFlip) && one(p.afterRate))) || { final: st.speak, inHdr: st.speakInHdr }))
     const speakHook = st.hooks.find((h) => h.id === 'speak')
     check('T5 宿主放回次数 = 重画次数 + 第一次挂上', speakHook.placements === st.sets + 1, `placements=${speakHook.placements} innerHTML 重画=${st.sets}`)
-    const rateOk = perFlip.every((p) => p.beforeFlip.rate === 'pending' && p.afterFlip.rate === 'attached' && p.afterFlip.rateMarks === 1 && p.afterFlip.rateFirst && p.afterRate.rate === 'pending')
+    const rateOk = perFlip.every((p) => p.beforeFlip.rate === 'pending' && p.beforeFlip.rateMarks === 0 && p.afterFlip.rate === 'attached' && p.afterFlip.rateMarks === 1 && p.afterFlip.rateFirst && p.afterRate.rate === 'pending' && p.afterRate.rateMarks === 0)
     check('T6 评分区挂件:翻面前「还没出现」→ 翻面后挂在开头 → 评分后又「还没出现」,每张都如此', rateOk, JSON.stringify(perFlip.find((p) => !(p.beforeFlip.rate === 'pending' && p.afterFlip.rate === 'attached')) || ''))
     const clicks = await win.evaluate(() => window.__va.log.clicks)
-    check('T7 on():每次点「显示答案」都听到,回调里读到卡片正面的字', clicks.length === flips && clicks.every((t) => /^Question \d+$/.test((t || '').trim())), `${clicks.length} 次,例 ${JSON.stringify(clicks.slice(0, 3))}`)
+    check('T7 on():每次点「显示答案」都听到,回调里读到的正是那张卡的正面', clicks.length === flips && clicks.every((t, i) => (t || '').trim() === (fronts[i] || '').trim() && /^Question \d+$/.test((t || '').trim())) && new Set(fronts).size > 1,
+      `${clicks.length} 次,例 ${JSON.stringify(clicks.slice(0, 3))} / DOM ${JSON.stringify(fronts.slice(0, 3))}`)
 
     // ── 不翻面,点「刷新」硬重画若干次:评分区挂件仍「还没出现」,不报错
     const setsBeforeRefresh = st.sets
@@ -251,11 +256,11 @@ async function main() {
       if (!front) break
       const n = (await pageState(win)).sets
       await win.locator('.fc-root [data-refresh]').first().click()
-      await win.waitForFunction((k) => window.__va.log.sets.length >= k + 2 && !!document.querySelector('[data-plugin-view-host][data-guide-owner="flashcards"] .fc-flip .fc-btn, [data-plugin-view-host][data-guide-owner="flashcards"] .fc-empty'), n, { timeout: 10000 }).catch(() => {})
-      refreshed++
+      const ok = await win.waitForFunction((k) => window.__va.log.sets.length >= k + 2 && !!document.querySelector('[data-plugin-view-host][data-guide-owner="flashcards"] .fc-flip .fc-btn, [data-plugin-view-host][data-guide-owner="flashcards"] .fc-empty'), n, { timeout: 10000 }).then(() => true, () => false)
+      if (ok) refreshed++
     }
     st = await pageState(win)
-    check(`T8 不翻面硬刷新 ${refreshed} 次(重画 ${st.sets - setsBeforeRefresh} 次):评分区仍「还没出现」、无错误`, rateHook().state === 'pending' && st.errors === 0 && st.speak === 1,
+    check(`T8 不翻面硬刷新 ${refreshed} 次(重画 ${st.sets - setsBeforeRefresh} 次):评分区仍「还没出现」、无错误`, refreshed === REFRESHES && rateHook().state === 'pending' && st.rateMarks === 0 && st.errors === 0 && st.speak === 1,
       `state=${rateHook().state} maxMissRun=${rateHook().maxMissRun} errors=${st.errors}`)
 
     // ── 没打转、延迟、闪烁
@@ -273,7 +278,7 @@ async function main() {
     report.frames = { sampled: log.frames, withoutExactlyOneButton: log.badFrames, samples: log.badSamples, redrawNextFrames: log.nextFrame, redrawNextFramesBad: log.nextFrameBad }
     report.errors = log.errors
     const ratio = s.callbacks / Math.max(1, log.sets.length)
-    check('T9 没打转:观察回调次数 ≤ 重画次数 × 1.25 + 5(--nc=noignore 时翻倍,应红)', s.callbacks <= log.sets.length * 1.25 + 5, `回调=${s.callbacks} 处理=${s.passes} 忽略=${s.ignored} 重画=${log.sets.length} 比=${ratio.toFixed(2)}`)
+    check('T9 没打转:重画 ≥ 20 次时,观察回调次数 ≤ 重画次数 × 1.25 + 5(--nc=noignore 时翻倍,应红)', log.sets.length >= 20 && s.callbacks <= log.sets.length * 1.25 + 5, `回调=${s.callbacks} 处理=${s.passes} 忽略=${s.ignored} 重画=${log.sets.length} 比=${ratio.toFixed(2)}`)
     check('T10 逐帧采样:按钮数 ≠ 1 的帧 = 0;每次重画后的下一帧都恰好一个', log.badFrames === 0 && log.nextFrameBad === 0 && log.nextFrame === log.sets.length,
       `连续采样 ${log.frames} 帧坏 ${log.badFrames};重画后下一帧 ${log.nextFrame}/${log.sets.length} 次,坏 ${log.nextFrameBad}`)
     check('T11 没有报错', log.errors.length === 0, JSON.stringify(log.errors.slice(0, 3)))
@@ -285,15 +290,18 @@ async function main() {
     const afterClose = await win.evaluate(() => ({ stats: window.__va.va.stats(), markers: document.querySelectorAll('[data-forsion-addon]').length, speak: document.querySelectorAll('[data-test-speak]').length }))
     const listenersAfter = await hostListeners(cdp)
     check('T12a 撤销后文档里没有拓展节点', afterClose.markers === 0 && afterClose.speak === 0, JSON.stringify({ markers: afterClose.markers, speak: afterClose.speak }))
-    check('T12b 撤销后视图根上的监听与挂之前逐条相同', JSON.stringify(listenersBefore) === JSON.stringify(listenersAfter), `前 ${listenersBefore?.length} 条 / 后 ${listenersAfter?.length} 条`)
+    const added = (listenersDuring || []).filter((l) => !(listenersBefore || []).includes(l))
+    check('T12b 挂着时视图根上多一条捕获阶段的 click 监听;撤销后与挂之前逐条相同',
+      added.length === 1 && added[0].startsWith('click:capture') && JSON.stringify(listenersBefore) === JSON.stringify(listenersAfter),
+      `前 ${listenersBefore?.length} 条 / 挂着 ${listenersDuring?.length} 条(多出 ${added.join(',')}) / 撤销后 ${listenersAfter?.length} 条`)
     const nBefore = (await win.evaluate(() => window.__va.log.sets.length))
     await win.locator('.fc-root [data-refresh]').first().click()
     await win.waitForFunction((k) => window.__va.log.sets.length >= k + 2, nBefore, { timeout: 10000 }).catch(() => {})
     const front = await win.locator('.fc-root .fc-flip .fc-btn').count()
     if (front) { await win.locator('.fc-root .fc-flip .fc-btn').first().click(); await win.waitForTimeout(400) }
     const later = await win.evaluate(() => ({ stats: window.__va.va.stats(), markers: document.querySelectorAll('[data-forsion-addon]').length, clicks: window.__va.log.clicks.length, sets: window.__va.log.sets.length }))
-    check('T12c 撤销后再重画:计数不动、没有节点、点击不再回调', JSON.stringify(later.stats) === JSON.stringify(afterClose.stats) && later.markers === 0 && later.clicks === clicks.length && later.sets > nBefore,
-      `重画 +${later.sets - nBefore} 回调 ${afterClose.stats.callbacks}→${later.stats.callbacks}`)
+    check('T12c 撤销后再重画、再点「显示答案」:计数不动、没有节点、点击不再回调', front > 0 && JSON.stringify(later.stats) === JSON.stringify(afterClose.stats) && later.markers === 0 && later.clicks === clicks.length && later.sets > nBefore,
+      `重画 +${later.sets - nBefore} 点了 ${front ? 1 : 0} 次 回调 ${afterClose.stats.callbacks}→${later.stats.callbacks}`)
     await win.screenshot({ path: path.join(OUT, 'review-after-close.png') }).catch(() => {})
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)

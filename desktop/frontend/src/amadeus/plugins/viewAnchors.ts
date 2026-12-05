@@ -19,8 +19,14 @@
  *  - 撤销摘干净:容器、根上的监听、观察器。
  *  - 这一次打开里没出现 = 「还没出现」,不算错。「没对上」按「打开次数」算,不按处理轮数:翻面才出现的评分区
  *    在每次没翻面的重画里都不在,按轮数数必然误报。在当前原插件版本下见到过一次的锚点,以后不再算「没对上」。
- *  - 硬闸:同一挂件在一个任务里被重新挂超过 loopLimit 次 = 跟原插件打起来了(原插件一看到外来节点就重画),
- *    只停这一条并报错,不连累原插件和别的挂件。
+ *  - 原插件把容器复制了一份(innerHTML += …、cloneNode)时,副本不是宿主管的,每轮摘掉。
+ *  - on() 的匹配和 insert 同一套(:scope 指视图根,视图根自己不算);async 回调的错也报。
+ *  - 硬闸:同一(拓展, 挂件 id)在一个任务里被重新挂超过 loopLimit 次 = 跟原插件打起来了(原插件一看到外来节点就重画),
+ *    只停这一条并报错,不连累原插件和别的挂件;这一次打开里再登记同一个 id 仍是停着的。
+ *  - onError 在一轮处理完之后才回调(回调里 close / 撤销不会和这一轮打架)。
+ *
+ * 已知做不到(见 PR):`:has()` 这类选择器会拿拓展的节点参与匹配;只听不拦只是防误用,不是沙箱
+ * (拓展和原插件同一个 JS 环境);硬闸分不清是哪个挂件招的,只停超限里最后登记的那个。
  */
 
 export type AnchorPosition = 'start' | 'end' | 'before' | 'after'
@@ -137,10 +143,8 @@ interface Hook {
   stopped: AnchorErrorKind | null
   matches: number
   placements: number
-  seen: boolean
   missRun: number
   maxMissRun: number
-  burst: number
   historyKey: string
 }
 
@@ -168,9 +172,22 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
   let observing = false
   let closed = false
   let resetScheduled = false
+  /** 这一次打开里见到过的锚点(按 history 的键记:同一挂件撤了再登记也算见过) */
+  const seenKeys = new Set<string>()
+  /** 硬闸计数按(拓展, 挂件 id)记,不挂在挂件对象上:拓展每次重画都重新登记同一个 id 也逃不掉 */
+  const bursts = new Map<string, number>()
+  /** 这一次打开里因为打转被停的(拓展, 挂件 id):再登记直接是停着的 */
+  const loopStopped = new Set<string>()
+  /** 处理一轮的过程中不回调 onError(回调里可能 close / 撤销,会和这一轮打架),处理完再报 */
+  let passDepth = 0
+  const queuedReports: AnchorError[] = []
 
+  const emit = (e: AnchorError): void => {
+    try { options.onError?.(e) } catch { /* 报错的回调自己炸了不能连累处理 */ }
+  }
   const report = (h: Hook, kind: AnchorErrorKind, error: unknown): void => {
-    try { options.onError?.({ owner: h.owner, id: h.id, kind, error }) } catch { /* 报错的回调自己炸了不能连累处理 */ }
+    const e = { owner: h.owner, id: h.id, kind, error }
+    if (passDepth) queuedReports.push(e); else emit(e)
   }
 
   /** 拓展的容器本身,或在容器里面 */
@@ -188,9 +205,25 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     return out
   }
 
+  /** 和 findAll 同一套匹配(:scope 指视图根、拓展的东西不算),再从事件目标往上找到视图根为止 */
   const closestWithin = (start: Element, selector: string): Element | null => {
-    for (let x: Element | null = start; x && x !== root; x = x.parentElement) if (x.matches(selector)) return x
+    const hit = new Set(findAll(selector))
+    for (let x: Element | null = start; x && x !== root; x = x.parentElement) if (hit.has(x)) return x
     return null
+  }
+
+  /** 原插件把带记号的容器复制了一份(innerHTML += …、cloneNode、outerHTML 拼接):副本不是宿主管的,摘掉 */
+  const sweepStrays = (): void => {
+    const live = new Set<Element>()
+    for (const h of hooks.values()) if (h.wrapper) live.add(h.wrapper)
+    for (const el of Array.from(root.querySelectorAll(`[${ANCHOR_ATTR}]`))) {
+      if (live.has(el) || !root.contains(el)) continue
+      let inLive = false
+      for (let x = el.parentElement; x && x !== root; x = x.parentElement) if (live.has(x)) { inLive = true; break }
+      if (inLive) continue
+      el.remove()
+      stats.writes++
+    }
   }
 
   const ordered = (): Hook[] => [...hooks.values()].sort((a, b) => a.rank - b.rank || a.scopeSeq - b.scopeSeq || a.seq - b.seq)
@@ -223,7 +256,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
   const scheduleBurstReset = (): void => {
     if (resetScheduled) return
     resetScheduled = true
-    nextTask(() => { resetScheduled = false; for (const h of hooks.values()) h.burst = 0 })
+    nextTask(() => { resetScheduled = false; bursts.clear() })
   }
 
   /** 摘掉容器;只有它在视图里的那次才算一次写入(从已经被原插件丢掉的旧节点上拿下来,视图看不见) */
@@ -245,9 +278,10 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
    *  只停超限里最后登记的那一个(新装的拓展最可能是起因),其余清零重来 —— 还在打转就下一轮再停下一个。 */
   const breakLoop = (): void => {
     let culprit: Hook | null = null
-    for (const h of hooks.values()) if (!h.stopped && h.burst > loopLimit && (!culprit || h.seq > culprit.seq)) culprit = h
+    for (const h of hooks.values()) if (!h.stopped && (bursts.get(h.key) ?? 0) > loopLimit && (!culprit || h.seq > culprit.seq)) culprit = h
     if (!culprit) return
-    for (const h of hooks.values()) h.burst = 0
+    bursts.clear()
+    loopStopped.add(culprit.key)
     stop(culprit, 'loop', new Error(`Re-attached more than ${loopLimit} times in one task; the plugin keeps redrawing when this node appears`))
   }
 
@@ -256,6 +290,14 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
   }
 
   function reconcile(): void {
+    passDepth++
+    try { reconcilePass() } finally {
+      passDepth--
+      if (!passDepth) for (const e of queuedReports.splice(0)) emit(e)
+    }
+  }
+
+  function reconcilePass(): void {
     stats.passes++
     let placed = 0
     const groups = new Map<Element, Map<AnchorPosition, Hook[]>>()
@@ -265,7 +307,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       try { found = findAll(h.selector) } catch (e) { stop(h, 'selector', e); continue }
       h.matches = found.length
       const target = found[0] ?? null
-      if (target) { h.seen = true; h.missRun = 0 } else { h.missRun++; if (h.missRun > h.maxMissRun) h.maxMissRun = h.missRun }
+      if (target) { seenKeys.add(h.historyKey); h.missRun = 0 } else { h.missRun++; if (h.missRun > h.maxMissRun) h.maxMissRun = h.missRun }
       if (h.kind !== 'insert') continue
       if (!target) { unmount(h); continue }
       if (faults.noRemount && h.placements > 0) continue
@@ -282,12 +324,13 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           h.placements++
           stats.writes++
           placed++
-          h.burst++
+          bursts.set(h.key, (bursts.get(h.key) ?? 0) + 1)
         }
         scheduleBurstReset()
       }
     }
     breakLoop()
+    sweepStrays()
     dropOwnRecords()
     options.onPass?.({ at: typeof performance !== 'undefined' ? performance.now() : Date.now(), placed })
   }
@@ -300,8 +343,8 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
 
   const syncObserver = (): void => {
     if (hooks.size && !observing) {
-      // class / id 也看:原插件只换类名把一块显示出来时没有 childList 变化
-      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] })
+      // 属性也看:原插件只换类名 / data-* 把一块显示出来时没有 childList 变化
+      observer.observe(root, { childList: true, subtree: true, attributes: true })
       observing = true
     } else if (!hooks.size && observing) {
       observer.takeRecords()
@@ -315,7 +358,8 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     const start = t instanceof Element ? t : t?.parentElement ?? null
     if (!start || !root.contains(start) || isAddonNode(start)) return
     for (const h of ordered()) {
-      if (h.kind !== 'on' || h.event !== type || h.stopped || !h.fn) continue
+      // 前一个回调可能刚把它撤掉(快照里还在):已撤的不再调
+      if (h.kind !== 'on' || h.event !== type || h.stopped || !h.fn || hooks.get(h.key) !== h) continue
       let match: Element | null
       try { match = closestWithin(start, h.selector) } catch (err) { stop(h, 'selector', err); continue }
       if (!match) continue
@@ -326,7 +370,10 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           return typeof v === 'function' ? v.bind(target) : v
         },
       })
-      try { h.fn(guarded, match) } catch (err) { report(h, 'callback', err) }
+      try {
+        const r = h.fn(guarded, match) as unknown
+        if (r && typeof (r as PromiseLike<unknown>).then === 'function') (r as PromiseLike<unknown>).then(undefined, (err) => report(h, 'callback', err))
+      } catch (err) { report(h, 'callback', err) }
     }
   }
 
@@ -347,10 +394,14 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
 
   const remove = (h: Hook): void => {
     if (hooks.get(h.key) !== h) return
+    // 原插件刚重画、观察器还没来得及回调就撤销:先把待处理的记录拿出来,有原插件的变化就当场补一轮,
+    // 不能和自家的摘除记录一起丢掉(否则留下来的挂件停在旧节点上)
+    const pending = observing && !faults.noIgnoreOwn ? observer.takeRecords() : []
     hooks.delete(h.key)
     unmount(h)
-    dropOwnRecords()
     syncListeners()
+    if (hooks.size && pending.some((r) => !isAddonNode(r.target))) reconcile()
+    else { sweepStrays(); dropOwnRecords() }
     syncObserver()
   }
 
@@ -358,6 +409,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
     if (closed) throw new Error('View anchors are closed')
     const old = hooks.get(h.key)
     if (old) remove(old)
+    if (loopStopped.has(h.key)) h.stopped = 'loop'
     hooks.set(h.key, h)
     syncListeners()
     syncObserver()
@@ -380,12 +432,13 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
       const base = (id: string, selector: string, kind: 'insert' | 'on'): Hook => ({
         key: `${owner}\u0000${id}`, owner, id, kind, selector, rank, scopeSeq: seq, seq: hookSeq++,
         position: 'end', wrapper: null, event: '', fn: null, stopped: null,
-        matches: 0, placements: 0, seen: false, missRun: 0, maxMissRun: 0, burst: 0,
+        matches: 0, placements: 0, missRun: 0, maxMissRun: 0,
         historyKey: `${owner}\u0000${id}\u0000${selector}`,
       })
       return {
         owner,
         insert(selector, el, { id, position = 'end' }) {
+          if (closed) throw new Error('View anchors are closed')
           if (!id) throw new Error('insert needs an id')
           if (!POSITIONS.includes(position)) throw new Error(`Unknown position: ${position}`)
           if (!el || el.nodeType !== 1) throw new Error('insert needs an element')
@@ -400,6 +453,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
           return add(h)
         },
         on(selector, event, fn, onOpts = {}) {
+          if (closed) throw new Error('View anchors are closed')
           if (typeof fn !== 'function') throw new Error('on needs a function')
           const h = base(onOpts.id ?? `on:${event}:${selector}`, selector, 'on')
           h.event = event
@@ -435,7 +489,7 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
         const rec = recordOf(h)
         const state: AnchorState = h.stopped ? 'stopped'
           : mounted ? 'attached'
-          : !target && !h.seen && rec.streak >= missLimit && !rec.confirmed.includes(version) ? 'unmatched'
+          : !target && !seenKeys.has(h.historyKey) && rec.streak >= missLimit && !rec.confirmed.includes(version) ? 'unmatched'
           : 'pending'
         return {
           owner: h.owner, id: h.id, kind: h.kind, selector: h.selector, state,
@@ -449,14 +503,19 @@ export function createViewAnchors(root: Element, options: ViewAnchorsOptions = {
 
     close() {
       if (closed) return
-      for (const h of hooks.values()) {
-        if (h.stopped) continue
-        const rec = recordOf(h)
-        if (h.seen) history.set(h.historyKey, { streak: 0, confirmed: rec.confirmed.includes(version) ? rec.confirmed : [...rec.confirmed, version] })
-        else if (!rec.confirmed.includes(version)) history.set(h.historyKey, { streak: rec.streak + 1, confirmed: rec.confirmed })
-      }
-      for (const h of [...hooks.values()]) remove(h)
       closed = true
+      try {
+        for (const h of hooks.values()) {
+          if (h.stopped) continue
+          try {
+            const rec = recordOf(h)
+            if (seenKeys.has(h.historyKey)) history.set(h.historyKey, { streak: 0, confirmed: rec.confirmed.includes(version) ? rec.confirmed : [...rec.confirmed, version] })
+            else if (!rec.confirmed.includes(version)) history.set(h.historyKey, { streak: rec.streak + 1, confirmed: rec.confirmed })
+          } catch { /* 记账失败不能拦住摘除 */ }
+        }
+      } finally {
+        for (const h of [...hooks.values()]) remove(h)
+      }
     },
   }
 }

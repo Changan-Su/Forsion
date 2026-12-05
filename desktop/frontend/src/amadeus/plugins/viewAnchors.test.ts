@@ -82,10 +82,10 @@ describe('只在视图根里找', () => {
     va.close()
   })
 
-  it('拓展加进去的东西不算锚点:另一个拓展指 button 也挂不到它上面', () => {
+  it('拓展加进去的东西不算锚点:另一个拓展指 button 也挂不到它上面(它在文档里排在原插件按钮前面)', () => {
     fakeFlashcards(view)
     const va = make()
-    va.scope('a').insert('.fc-hdr', button('A'), { id: 'a' })
+    va.scope('a').insert('.fc-hdr', button('A'), { id: 'a', position: 'start' })
     va.scope('b').insert('.fc-hdr button', button('B'), { id: 'b', position: 'after' })
     const b = view.querySelector(`[${ANCHOR_ATTR}="b/b"]`)!
     expect(b.previousElementSibling!.hasAttribute('data-refresh')).toBe(true)
@@ -134,12 +134,14 @@ describe('重画后重新挂,恰好一个', () => {
     const writes0 = va.stats().writes
     const seen: MutationRecord[] = []
     const spy = new MutationObserver((r) => seen.push(...r))
-    spy.observe(view, { childList: true, subtree: true })
+    spy.observe(view, { childList: true, subtree: true, attributes: true, characterData: true })
     view.querySelector('[data-count]')!.textContent = '99'
     view.querySelector('[data-main]')!.append(document.createElement('hr'))
     await micro()
     expect(va.stats().passes).toBe(2)
     expect(va.stats().writes).toBe(writes0)
+    expect(seen.length).toBeGreaterThan(0) // 独立观察者确实看到了原插件那两处
+    expect(seen.every((r) => !(r.target instanceof Element && r.target.hasAttribute(ANCHOR_ATTR)))).toBe(true)
     // 独立观察者只看到原插件那两处改动,没有宿主的写入
     expect(seen.every((r) => !Array.from(r.addedNodes).concat(Array.from(r.removedNodes)).some((n) => n instanceof Element && n.hasAttribute(ANCHOR_ATTR)))).toBe(true)
     spy.disconnect()
@@ -268,18 +270,30 @@ describe('on():根上委托、回调包住、只听不拦', () => {
     va.close()
   })
 
-  it('拓展自己加的节点上的点击不触发别的 on();closest 不越过视图根', () => {
+  it('拓展自己加的节点上的点击不触发别的 on()', () => {
     fakeFlashcards(view)
-    view.classList.add('fc-hdr') // 视图根自己带同名类:不该被当成匹配
     const va = make()
     const hits: string[] = []
     const mine = button('Read')
     va.scope('speak').insert('.fc-body', mine, { id: 'speak' })
-    va.scope('log').on('.fc-hdr', 'click', () => hits.push('hdr'))
-    va.scope('log2').on('.fc-body', 'click', () => hits.push('body'))
+    va.scope('log').on('.fc-body', 'click', () => hits.push('body'))
     mine.click()
+    expect(hits).toEqual([])
+    ;(view.querySelector('[data-main]') as HTMLElement).click()
+    expect(hits).toEqual(['body'])
+    va.close()
+  })
+
+  it('匹配和 insert 同一套:视图根自己不算(closest 不越过根),:scope 指视图根', () => {
+    fakeFlashcards(view)
+    view.classList.add('zone')
+    const va = make()
+    const hits: string[] = []
+    va.scope('log').on('.zone', 'click', () => hits.push('zone'))
+    va.scope('log2').on(':scope > .fc-root', 'click', () => hits.push('scope'))
     ;(view.querySelector('[data-title]') as HTMLElement).click()
-    expect(hits).toEqual(['hdr'])
+    expect(hits).toEqual(['scope'])
+    expect(va.hooks().map((h) => [h.selector, h.state])).toEqual([['.zone', 'pending'], [':scope > .fc-root', 'attached']])
     va.close()
   })
 
@@ -301,7 +315,8 @@ describe('on():根上委托、回调包住、只听不拦', () => {
     const fc = fakeFlashcards(view)
     const va = make()
     va.scope('rude').on('[data-flip]', 'click', (e) => { e.stopPropagation(); e.stopImmediatePropagation(); e.preventDefault(); expect(e.type).toBe('click') }, { id: 'stop' })
-    ;(view.querySelector('[data-flip]') as HTMLElement).click()
+    const notCanceled = view.querySelector('[data-flip]')!.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+    expect(notCanceled).toBe(true)
     expect(fc.renders).toBe(2)
     expect(errors.map((e) => [e.owner, e.kind])).toEqual([['rude', 'blocked'], ['rude', 'blocked'], ['rude', 'blocked']])
     va.close()
@@ -333,8 +348,9 @@ describe('撤销摘干净', () => {
     const removed: string[] = []
     const add = view.addEventListener.bind(view)
     const rem = view.removeEventListener.bind(view)
-    vi.spyOn(view, 'addEventListener').mockImplementation((t, l, o) => { added.push(t); add(t, l, o) })
-    vi.spyOn(view, 'removeEventListener').mockImplementation((t, l, o) => { removed.push(t); rem(t, l, o) })
+    const flag = (o: unknown) => (typeof o === 'boolean' ? o : !!(o as { capture?: boolean } | undefined)?.capture)
+    vi.spyOn(view, 'addEventListener').mockImplementation((t, l, o) => { added.push(`${t}:${flag(o)}`); add(t, l, o) })
+    vi.spyOn(view, 'removeEventListener').mockImplementation((t, l, o) => { removed.push(`${t}:${flag(o)}`); rem(t, l, o) })
     const va = make()
     const s = va.scope('speak')
     const undo1 = s.insert('.fc-hdr', button('Read'), { id: 'speak' })
@@ -343,8 +359,8 @@ describe('撤销摘干净', () => {
     for (let i = 0; i < 5; i++) { fc.render(); await micro() }
     undo1(); undo2(); undo3()
     expect(addonNodes(view)).toHaveLength(0)
-    expect(added).toEqual(['click'])
-    expect(removed).toEqual(['click'])
+    expect(added).toEqual(['click:true'])
+    expect(removed).toEqual(['click:true'])
     const c = va.stats().callbacks
     for (let i = 0; i < 5; i++) { fc.render(); await micro() }
     expect(va.stats().callbacks).toBe(c)
@@ -510,6 +526,118 @@ describe('出错只停那一条', () => {
     for (let i = 0; i < 40; i++) { fc.render(); await macro() }
     expect(va.hooks()[0].state).toBe('attached')
     expect(errors).toEqual([])
+    va.close()
+  })
+})
+
+describe('评审补的边角(Codex 12-05)', () => {
+  it('原插件刚重画、观察器还没回调就撤掉另一个挂件:留下的挂件照样放回', async () => {
+    const fc = fakeFlashcards(view)
+    const va = make()
+    va.scope('a').insert('.fc-hdr', button('A'), { id: 'a' })
+    const undoB = va.scope('b').insert('.fc-body', button('B'), { id: 'b' })
+    fc.render()
+    undoB()
+    await micro()
+    expect(addonNodes(view).map((n) => n.getAttribute(ANCHOR_ATTR))).toEqual(['a/a'])
+    expect(addonNodes(view)[0].parentElement).toBe(view.querySelector('.fc-hdr'))
+    va.close()
+  })
+
+  it('原插件用 innerHTML += 重画(把容器复制了一份):副本摘掉,仍恰好一个;撤销后不留副本', async () => {
+    const fc = fakeFlashcards(view)
+    const va = make()
+    const undo = va.scope('speak').insert('.fc-hdr', button('Read'), { id: 'speak' })
+    fc.root.innerHTML += '<footer></footer>'
+    await micro()
+    expect(addonNodes(view)).toHaveLength(1)
+    undo()
+    expect(addonNodes(view)).toHaveLength(0)
+    va.close()
+  })
+
+  it('只改 data-* 属性让那一块出现也挂得上', async () => {
+    fakeFlashcards(view)
+    const va = make()
+    va.scope('speak').insert('[data-ready] .fc-hdr', button('R'), { id: 'r' })
+    expect(va.hooks()[0].state).toBe('pending')
+    view.querySelector('.fc-root')!.setAttribute('data-ready', '')
+    await micro()
+    expect(va.hooks()[0].state).toBe('attached')
+    va.close()
+  })
+
+  it('async 回调里的错也报到拓展 + 挂件头上', async () => {
+    fakeFlashcards(view)
+    const va = make()
+    va.scope('bad').on('[data-flip]', 'click', async () => { await Promise.resolve(); throw new Error('later') }, { id: 'async' })
+    ;(view.querySelector('[data-flip]') as HTMLElement).click()
+    await micro()
+    expect(errors.map((e) => [e.owner, e.id, e.kind])).toEqual([['bad', 'async', 'callback']])
+    va.close()
+  })
+
+  it('onError 里关掉整个视图的锚点:这一轮处理完才报,不会把挂件又放回去', () => {
+    fakeFlashcards(view)
+    let va: ReturnType<typeof make> | null = null
+    va = make({ onError: () => va!.close() })
+    va.scope('good').insert('.fc-hdr', button('ok'), { id: 'fine' })
+    va.scope('bad').insert('.fc-hdr[', button('x'), { id: 'broken' })
+    expect(addonNodes(view)).toHaveLength(0)
+    expect(va.hooks()).toEqual([])
+  })
+
+  it('见到过之后撤了又登记同一个挂件:这一次打开仍算见过,不记一次「没见到」', () => {
+    const store = new Map<string, AnchorHistoryRecord>()
+    const history: AnchorHistory = { get: (k) => store.get(k), set: (k, v) => { store.set(k, v) } }
+    fakeFlashcards(view)
+    const va = make({ history, version: '1.0' })
+    const s = va.scope('speak')
+    s.insert('.fc-hdr', button('R'), { id: 'x' })
+    view.querySelector('.fc-root')!.innerHTML = ''
+    s.insert('.fc-hdr', button('R'), { id: 'x' })
+    va.close()
+    expect([...store.values()]).toEqual([{ streak: 0, confirmed: ['1.0'] }])
+  })
+
+  it('history 写失败:close 照样摘干净', () => {
+    fakeFlashcards(view)
+    const va = make({ history: { get: () => undefined, set: () => { throw new Error('disk full') } } })
+    va.scope('speak').insert('.fc-hdr', button('R'), { id: 'x' })
+    va.scope('speak').on('.fc-card', 'click', () => {})
+    expect(() => va.close()).not.toThrow()
+    expect(addonNodes(view)).toHaveLength(0)
+    expect(va.hooks()).toEqual([])
+  })
+
+  it('close 之后再 insert:报错,但不把拓展的元素从原处摘走', () => {
+    fakeFlashcards(view)
+    const va = make()
+    va.close()
+    const holder = document.createElement('div')
+    const b = button('R')
+    holder.append(b)
+    expect(() => va.scope('speak').insert('.fc-hdr', b, { id: 'x' })).toThrow()
+    expect(b.parentElement).toBe(holder)
+  })
+
+  it('因为打转被停的挂件,这一次打开里重新登记同一个 id 仍是停着的', async () => {
+    const fc = fakeFlashcards(view)
+    const hostile = new MutationObserver(() => {
+      if (view.querySelector(`.fc-hdr [${ANCHOR_ATTR}="loop/fight"]`)) fc.render()
+    })
+    hostile.observe(view, { childList: true, subtree: true })
+    const va = make({ loopLimit: 10, nextTask: () => {} })
+    const s = va.scope('loop')
+    s.insert('.fc-hdr', button('fight'), { id: 'fight' })
+    for (let i = 0; i < 30; i++) await micro()
+    expect(va.hooks()[0].state).toBe('stopped')
+    const r = fc.renders
+    s.insert('.fc-hdr', button('fight again'), { id: 'fight' })
+    for (let i = 0; i < 30; i++) await micro()
+    expect(va.hooks()[0]).toMatchObject({ state: 'stopped', reason: 'loop' })
+    expect(fc.renders).toBe(r)
+    hostile.disconnect()
     va.close()
   })
 })
