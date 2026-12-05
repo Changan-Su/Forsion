@@ -12,9 +12,10 @@
  *     主窗发一封收件箱信,同一结果不重发,非主窗不发;
  *  ⑥ 读不出来的记录:不停住谁,写之前先另存原文;
  *  ⑦ Codex 评审(12-05)补的几条:用户在插件卡上打开即解开(在 ②)、开发副本不吃安装版的停住记录、
- *     错账按版本数、收件箱信发失败不记「发过」。
- * 负对照(实跑过,见 PR):control.ts 的熔断不判 `p.dev` → ② 开发副本那条红;checkup 不认 'not-yet' 为「不知道」(当成没了)→ ⑤ 第一条红;
- *  desiredIds 那行去掉 addonHeld → ②③ 全红。
+ *     错账按版本数(开发副本和安装版分开数)、停住记录读不出来先另存 / 存不下照样停住、收件箱信发失败不记「发过」。
+ * 负对照(12-05 在最终代码上实跑过,见 PR):addonHold 不判 `p.dev` → ⑦ 开发副本两条红;checkup 不认 'not-yet' 为「不知道」→ ⑤ 第一条红;
+ *  desiredIds 那行去掉 addonHeld → 11 条红(②③④⑥⑦ 和 ⑤ 换版那条:控制是从 addonHeld 懒启动的,去掉就起不来);
+ *  错账不分开发副本 / 停住存不下不记内存 / 开发副本打开照解 / 坏的停住记录不另存 → 各自只红 ⑦ 对应那条。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
@@ -388,6 +389,53 @@ describe('⑦ 评审补的几条', () => {
     await asyncFault('anki')
     await tick()
     expect(st().activeIds).toContain('anki')
+  })
+
+  it('开发副本的错账不算到同版本的安装版头上;开发副本亲手打开不解安装版的停住记录', async () => {
+    env.sources = [BASE(), ADDON('anki', { dev: true })]
+    await st().loadExternal()
+    await asyncFault('anki'); await asyncFault('anki')
+    env.sources = [env.sources[0], ADDON('anki')]
+    await st().reloadOne('anki')
+    await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).toContain('anki')
+    // 安装版被停住;换成开发副本、在插件卡上亲手打开:那条记录留着(换回安装版仍停住)
+    await asyncFault('anki'); await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).not.toContain('anki')
+    env.sources = [env.sources[0], ADDON('anki', { dev: true })]
+    await st().reloadOne('anki')
+    control.addonUserEnabled(st().plugins.find((p) => p.id === 'anki')!)
+    expect(st().activeIds).toContain('anki')
+    expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}anki`)).not.toBeNull()
+  })
+
+  it('停住记录读不出来时:熔断写之前先另存原文;存不下也照样在这个窗口停住', async () => {
+    localStorage.setItem(`${control.ADDON_HOLD_PREFIX}anki`, '{broken')
+    env.sources = [BASE(), ADDON('anki'), ADDON('speak')]
+    await st().loadExternal()
+    for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).not.toContain('anki')
+    const aside = Object.keys(localStorage).filter((k) => k.startsWith(`${control.ADDON_HOLD_PREFIX}anki.unreadable.`))
+    expect(aside.map((k) => localStorage.getItem(k))).toEqual(['{broken'])
+    // 存储写不进去:speak 照样停住(只在这个窗口),重新启用照样解开
+    const setItem = localStorage.setItem.bind(localStorage)
+    const spy = vi.spyOn(localStorage, 'setItem').mockImplementation((k: string, v: string) => {
+      if (k.startsWith(control.ADDON_HOLD_PREFIX)) throw new Error('quota')
+      return setItem(k, v)
+    })
+    try {
+      for (let i = 0; i < 3; i++) await asyncFault('speak')
+      await tick()
+      expect(st().activeIds).not.toContain('speak')
+      expect(localStorage.getItem(`${control.ADDON_HOLD_PREFIX}speak`)).toBeNull()
+    } finally {
+      spy.mockRestore()
+    }
+    control.reenableAddon('speak')
+    expect(st().activeIds).toContain('speak')
   })
 
   it('收件箱信发失败:不记「发过」(下次运行还会发),这次运行不反复敲', async () => {

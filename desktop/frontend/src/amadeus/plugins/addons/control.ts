@@ -22,7 +22,8 @@
  * 体检结果每个窗口自己算(各窗口有各自的插件实例和挂接表)。
  *
  * 读失败:某一份读不出来时当「不知道」—— 不停住任何拓展(停住是宿主替用户做的临时决定,不是用户的数据),也不拿空的覆盖:
- * 要写之前先把读不出来的原文原样另存到 `<key>.unreadable.<时间>`,另存不成就不写。
+ * 要写之前先把读不出来的原文原样另存到 `<key>.unreadable.<时间>`,另存不成就不写。停住记录写不进去(存储满)时,
+ * 这个窗口照样停住它(只记在内存,别的窗口看不到)。
  *
  * ⚠️ 开关关着:这里一个 key 不写、一个监听不挂。pluginStore 只在创建时 `attachAddonStoreHost` 存一个引用,
  * 真正订阅要等开关开着时第一次走到 host.ts 的入口(`startAddonControl`);设置页的组件开关关着时不挂载订阅的那一层。
@@ -125,6 +126,8 @@ function parseNotified(raw: string): Notified | null {
 
 let cache: AddonControlState | null = null
 let rev = 0
+/** 这个窗口停住了、但没能写进存储的(存储满 / 用不了):照样停住,只在这个窗口。重新启用时一并清。 */
+const memHolds = new Map<string, AddonHold>()
 const viewListeners = new Set<() => void>()
 
 /** 从存储读一遍(读不出来的那份当没有:不停住任何拓展)。存储本身用不了 = 全空。 */
@@ -140,7 +143,8 @@ function readAll(): AddonControlState {
       const hold = parseHold(localStorage.getItem(key) ?? '')
       if (hold) out.holds[key.slice(ADDON_HOLD_PREFIX.length)] = hold
     }
-  } catch { /* 存储用不了:什么都不停住 */ }
+  } catch { /* 存储用不了:只认这个窗口自己记下的 */ }
+  for (const [id, hold] of memHolds) out.holds[id] ??= hold
   return out
 }
 
@@ -193,12 +197,18 @@ function updateJson<T>(key: string, parse: (raw: string) => T | null, empty: () 
   }
 }
 
-function setHold(addonId: string, hold: AddonHold | null): void {
+/** 写 / 删一条停住记录。原来那条读不出来时先原样另存(同 updateJson),另存不成就不动它。写成了回 true。 */
+function setHold(addonId: string, hold: AddonHold | null): boolean {
+  const key = `${ADDON_HOLD_PREFIX}${addonId}`
   try {
-    if (hold) localStorage.setItem(`${ADDON_HOLD_PREFIX}${addonId}`, JSON.stringify(hold))
-    else localStorage.removeItem(`${ADDON_HOLD_PREFIX}${addonId}`)
+    const raw = localStorage.getItem(key)
+    if (raw != null && !parseHold(raw)) localStorage.setItem(`${key}.unreadable.${Date.now()}`, raw)
+    if (hold) localStorage.setItem(key, JSON.stringify(hold))
+    else localStorage.removeItem(key)
+    return true
   } catch (e) {
     console.warn('[amadeus] add-on hold not saved', e)
+    return false
   }
 }
 
@@ -263,6 +273,7 @@ export function setOriginalOnly(baseId: string, on: boolean): void {
 /** 「重新启用」:解开熔断,清掉它的错账(这个窗口的;别的窗口经 storage 事件各自清)。 */
 export function reenableAddon(addonId: string): void {
   if (addonControlState().holds[addonId]) {
+    memHolds.delete(addonId)
     setHold(addonId, null)
     changed()
   }
@@ -274,6 +285,9 @@ export function reenableAddon(addonId: string): void {
  *  开关关着 / 不是拓展:什么都不做(不读不写存储)。 */
 export function addonUserEnabled(p: AmadeusPlugin): void {
   if (!addonsEnabled() || !p.extends?.length) return
+  forgetFaults(p.id)
+  if (p.dev) return // 开发副本本来就不吃停住记录;别替它把同 id 安装版的那条解了
+  cache = null // 别的窗口可能刚写下停住、storage 事件还没到:重读一遍再判
   if (addonControlState().holds[p.id]) reenableAddon(p.id)
 }
 
@@ -285,8 +299,9 @@ export function setAddonOrder(baseId: string, ids: readonly string[]): void {
 
 // ── 熔断 ──────────────────────────────────────────────────────────────────────
 
-/** 错账按拓展的这一版数:换了版本(或换成开发副本)从头数。 */
-const strikes = new Map<string, { version: string; times: number[] }>()
+/** 错账按拓展的这一版数:换了版本、开发副本和安装版互换,都从头数。 */
+const strikes = new Map<string, { tag: string; times: number[] }>()
+const strikeTag = (p: AmadeusPlugin): string => `${p.version}${p.dev ? '+dev' : ''}`
 let reconcileQueued = false
 
 function forgetFaults(addonId: string): void {
@@ -307,16 +322,18 @@ function onFault(fault: AddonFault): void {
   const p = snap.plugins.find((x) => x.id === fault.addonId)
   if (!p?.extends?.length || !snap.activeIds.includes(p.id)) return // 已经停了的迟到账不算
   const prev = strikes.get(p.id)
-  const recent = (prev && prev.version === p.version ? prev.times : []).filter((t) => fault.at - t < ADDON_FAULT_WINDOW_MS)
+  const tag = strikeTag(p)
+  const recent = (prev && prev.tag === tag ? prev.times : []).filter((t) => fault.at - t < ADDON_FAULT_WINDOW_MS)
   recent.push(fault.at)
-  if (recent.length < ADDON_FAULT_LIMIT) { strikes.set(p.id, { version: p.version, times: recent }); return }
+  if (recent.length < ADDON_FAULT_LIMIT) { strikes.set(p.id, { tag, times: recent }); return }
   strikes.delete(p.id)
   if (p.dev) {
     console.warn(`[amadeus] add-on "${p.id}" failed ${ADDON_FAULT_LIMIT} times within a minute; development copies are not paused automatically`)
     return
   }
   const errors = addonFaults(p.id).slice(-ADDON_FAULT_LIMIT).map((f) => f.message)
-  setHold(p.id, { reason: 'faulted', version: p.version, at: fault.at, errors })
+  const hold: AddonHold = { reason: 'faulted', version: p.version, at: fault.at, errors }
+  if (!setHold(p.id, hold)) memHolds.set(p.id, hold) // 存不下:这个窗口照样停住它
   changed()
   console.error(`[amadeus] add-on "${p.id}" failed ${ADDON_FAULT_LIMIT} times within a minute; paused`)
   reconcileSoon()
@@ -480,6 +497,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker }): void {
   started = false
   cache = null
   strikes.clear()
+  memHolds.clear()
   inboxTried.clear()
   mine = new WeakMap()
   queued = false
