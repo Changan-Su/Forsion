@@ -1,18 +1,36 @@
 /**
- * `ctx.base.menu(…)`:往原插件请宿主弹的菜单里加一项(方案 4.2 第二圈)。第 4 步实现;第 1 步只定形状与调用点。
+ * `ctx.base.menu(…)`:往原插件请宿主弹的菜单里加一项(方案 4.2 第二圈;第 1 期第 4 步)。
  *
- * 菜单条目今天只有文字和回调,没有固定的名字,所以按菜单里已有的条目文字认菜单;认不准(重名、对不上)就不加。
- * 换了界面语言要么仍加在对的菜单上,要么不加,不会加到别的菜单上(检查第 12 条)。
+ * 菜单条目今天只有文字和回调,没有固定的名字,所以按菜单里已有的条目文字认菜单。定下来的(别改回):
+ *  - **整条文字相等**才算对上(去掉首尾空白、连续空白并成一个、末尾的 … / ... 不算、不分大小写),不按「含有」:
+ *    「导出」不会认成「导出设置」。条目和小节标题都算。
+ *  - 中英两种都认:条目是 `{ zh, en }` 的,按语言逐对比(zh 对 zh、en 对 en),和当前界面语言无关;
+ *    条目是插件自己按语言给的纯文字的,和 `has` 的 zh、en 都比。
+ *  - **唯一对上才加**:`has` 的每一段都要在这个菜单里恰好对上一条;有一段对上两条以上 = 认不准,不加。
+ *    同一条挂接在同一种界面语言下先后对上过两个样子明显不同的菜单(条目集合重合不到一半)= 认不准(两个菜单都有
+ *    这几个字):从那一刻起这次装载里哪个菜单都不加,状态标 'mismatch'。要认得更准,`has` 给几段。
+ *  - 换了界面语言:菜单要和第一次对上的那个样子重合过半才加,不重合就这一次不加(不算认不准,换回来照常)。条目是
+ *    `{ zh, en }` 的,样子和语言无关,照样加在原来那个菜单上;插件自己按语言给纯文字的那种,换了语言样子全变、不加 ——
+ *    要么仍加在对的菜单上,要么不加,不会加到别的菜单上(检查第 12 条)。
+ *  - 加在菜单最后,前面补一条分隔线;原插件那几条的位置和顺序不动。菜单 `update(items)` 换行时再加一遍。
+ *  - 点了拓展那一项经 `callAddonStep` 调(出错记到拓展与那一条头上,拓展已停用的作废)。拓展停用时,
+ *    开着的那份菜单当场重画、去掉它那一项。
  *
  * 调用点(host.ts 经开关转到这里):`contextMenuSurface.tsx` 打开菜单那一刻(`menuOpen`);只管插件开的菜单(`owner` 有值)。
  */
+import { currentLocale } from '../../../i18n'
 import type { PluginText } from '../types'
 import type { PluginMenuEntry } from '../contextMenuSurface'
-import { AddonNotImplementedError, type AddonFacadeEnv, type AddonHookRecord, type AddonPresence } from './types'
+import { addonHooks } from './hookTable'
+import { callAddonStep } from './attribution'
+import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 
-/** 认菜单:菜单里有一项的文字含 `has`(按当前语言比;给 `{ zh, en }` 两种都认)。 */
+/** 认菜单用的一段文字:纯文字(各种语言都比),或 `{ zh, en }`(中文比中文、英文比英文)。 */
+export type AddonMenuText = string | { zh: string; en: string }
+
+/** 认菜单:菜单里有条目(或小节标题)的整条文字就是 `has`;给一个数组 = 这几段都要有、各恰好一条。 */
 export interface AddonMenuMatch {
-  has: string | { zh: string; en: string }
+  has: AddonMenuText | readonly AddonMenuText[]
 }
 
 export interface AddonMenuItem {
@@ -27,18 +45,223 @@ export interface AddonMenuMembers {
   menu(match: AddonMenuMatch): { add(item: AddonMenuItem, opts?: { optional?: boolean }): () => void }
 }
 
-export function createMenuMembers(_env: AddonFacadeEnv): AddonMenuMembers {
+/** 一条挂接最近一次的结果(设置页第 5 步看)。 */
+export interface AddonMenuHookInfo {
+  /** never = 还没见过对得上的菜单;added = 上次对上并加了;ambiguous-in-menu = 一段字在一个菜单里对上了几条;
+   *  ambiguous-menus = 同一种界面语言下对上过两个样子不同的菜单(这次装载里不再加);
+   *  other-locale = 换了界面语言,菜单的样子和第一次对上的那个对不上,这一次没加 */
+  outcome: 'never' | 'added' | 'ambiguous-in-menu' | 'ambiguous-menus' | 'other-locale'
+  /** 对上过几个样子不同的菜单 */
+  menus: number
+  /** 上次认不准时,那段字在菜单里对上了几条 */
+  matches?: number
+}
+
+interface MenuReg {
+  hookId: string
+  addonId: string
+  baseId: string
+  texts: AddonMenuText[]
+  item: AddonMenuItem
+  /** 第一次对上的那个菜单的样子(条目文字集合)和当时的界面语言;之后对上的要和它重合过半才算同一个菜单 */
+  pinned: Set<string> | null
+  pinnedLocale: string
+  info: AddonMenuHookInfo
+}
+
+const NOOP = (): void => {}
+const regs = new Map<string, MenuReg>()
+const revokers = new Map<string, () => void>()
+let subscribed = false
+/** 同一时刻只开一份宿主菜单(contextMenuSurface 的 current):记下最后打开的那份,拓展停用时让它重画。 */
+let lastOpen: { owner: string; items: readonly PluginMenuEntry[]; repaint(items: readonly PluginMenuEntry[]): void } | null = null
+
+const norm = (s: string): string => s.normalize('NFKC').replace(/\s+/g, ' ').trim().replace(/(…|\.\.\.)$/, '').trim().toLowerCase()
+
+const isZhEn = (v: unknown): v is { zh?: unknown; en?: unknown } => !!v && typeof v === 'object'
+
+/** 条目的文字:函数先求值;`{ zh, en }` 留着两种;纯文字一种。读不出来 → null。 */
+function labelForms(label: unknown): { zh?: string; en?: string; plain?: string } | null {
+  let v = label
+  try { if (typeof v === 'function') v = (v as () => unknown)() } catch { return null }
+  if (typeof v === 'string') return { plain: norm(v) }
+  if (isZhEn(v)) {
+    const zh = typeof v.zh === 'string' ? norm(v.zh) : undefined
+    const en = typeof v.en === 'string' ? norm(v.en) : undefined
+    return zh || en ? { zh, en } : null
+  }
+  return null
+}
+
+function textMatches(has: AddonMenuText, label: unknown): boolean {
+  const f = labelForms(label)
+  if (!f) return false
+  if (typeof has === 'string') {
+    const h = norm(has)
+    return !!h && (f.plain === h || f.zh === h || f.en === h)
+  }
+  const hz = norm(has.zh ?? ''), he = norm(has.en ?? '')
+  if (f.plain !== undefined) return (!!hz && f.plain === hz) || (!!he && f.plain === he)
+  return (!!hz && f.zh === hz) || (!!he && f.en === he)
+}
+
+/** 菜单的样子:条目与小节标题的文字集合。`{ zh, en }` 的按两种合成一个键(和当前语言无关)。 */
+function fingerprint(entries: readonly PluginMenuEntry[]): Set<string> {
+  const out = new Set<string>()
+  for (const e of entries) {
+    if (e.kind === 'sep') continue
+    const f = labelForms(e.label)
+    if (!f) continue
+    out.add(f.plain !== undefined ? `s:${f.plain}` : `o:${f.zh ?? ''}\u0001${f.en ?? ''}`)
+  }
+  return out
+}
+
+const similar = (a: Set<string>, b: Set<string>): boolean => {
+  let inter = 0
+  for (const k of a) if (b.has(k)) inter++
+  const union = a.size + b.size - inter
+  return union > 0 && inter / union >= 0.5
+}
+
+/** 这个菜单要不要加这一条。会改 reg 的记账(第一次对上记下样子;认不准标状态)。 */
+function decide(reg: MenuReg, list: readonly PluginMenuEntry[]): boolean {
+  if (reg.info.outcome === 'ambiguous-menus') return false
+  const entries = list.filter((e) => e.kind === 'item' || e.kind === 'head')
+  let worst = 1
+  for (const t of reg.texts) {
+    const n = entries.filter((e) => textMatches(t, (e as { label: unknown }).label)).length
+    if (n === 0) return false // 不是这个菜单
+    worst = Math.max(worst, n)
+  }
+  if (worst > 1) {
+    reg.info = { ...reg.info, outcome: 'ambiguous-in-menu', matches: worst }
+    addonHooks.setStatus(reg.hookId, 'mismatch')
+    return false
+  }
+  const fp = fingerprint(list)
+  const locale = currentLocale()
+  if (!reg.pinned) {
+    reg.pinned = fp
+    reg.pinnedLocale = locale
+    reg.info = { outcome: 'added', menus: 1 }
+  } else if (similar(reg.pinned, fp)) {
+    reg.info = { outcome: 'added', menus: reg.info.menus }
+  } else if (locale !== reg.pinnedLocale) {
+    reg.info = { ...reg.info, outcome: 'other-locale' }
+    return false
+  } else {
+    reg.info = { outcome: 'ambiguous-menus', menus: reg.info.menus + 1 }
+    addonHooks.setStatus(reg.hookId, 'mismatch')
+    return false
+  }
+  addonHooks.setStatus(reg.hookId, 'ok')
+  return true
+}
+
+function augment(owner: string, list: readonly PluginMenuEntry[]): readonly PluginMenuEntry[] {
+  const adds: MenuReg[] = []
+  for (const reg of regs.values()) if (reg.baseId === owner && addonHooks.get(reg.hookId) && decide(reg, list)) adds.push(reg)
+  if (!adds.length) return list
+  const out: PluginMenuEntry[] = [...list]
+  if (out.length && out[out.length - 1].kind !== 'sep') out.push({ kind: 'sep' })
+  for (const reg of adds) {
+    const ref = { addonId: reg.addonId, hookId: reg.hookId, alive: () => addonHooks.get(reg.hookId) !== undefined }
+    const item = reg.item
+    out.push({
+      kind: 'item',
+      label: item.label,
+      ...(typeof item.icon === 'string' ? { icon: item.icon } : {}),
+      run: () => { callAddonStep(ref, () => item.run()) },
+    })
+  }
+  return out
+}
+
+function ensureSubscribed(): void {
+  if (subscribed) return
+  subscribed = true
+  addonHooks.subscribe((change) => {
+    if (change.type !== 'remove' || !regs.has(change.hook.id)) return
+    const reg = regs.get(change.hook.id)!
+    regs.delete(change.hook.id)
+    revokers.delete(change.hook.id)
+    // 开着的那份菜单当场去掉它那一项(关了的 update 是空操作)
+    if (lastOpen && lastOpen.owner === reg.baseId) {
+      try { lastOpen.repaint(augment(lastOpen.owner, lastOpen.items)) } catch (e) { console.error('[amadeus] add-on menu repaint failed', e) }
+    }
+  })
+}
+
+const asTexts = (has: unknown): AddonMenuText[] => {
+  const list = Array.isArray(has) ? has : [has]
+  const ok = list.filter((t): t is AddonMenuText => (typeof t === 'string' && !!t.trim())
+    || (isZhEn(t) && ((typeof t.zh === 'string' && !!t.zh.trim()) || (typeof t.en === 'string' && !!t.en.trim()))))
+  if (!ok.length || ok.length !== list.length) throw new TypeError('ctx.base.menu(): `has` must be a text, { zh, en }, or a list of them')
+  return ok
+}
+
+const describe = (texts: readonly AddonMenuText[]): string => texts.map((t) => (typeof t === 'string' ? t : [t.zh, t.en].filter(Boolean).join(' / '))).join(' + ')
+
+export function createMenuMembers(env: AddonFacadeEnv): AddonMenuMembers {
+  const { addonId, base, scope } = env
   return {
-    menu: () => { throw new AddonNotImplementedError('menu') },
+    menu(match) {
+      const texts = asTexts(match?.has)
+      return {
+        add(item, opts = {}) {
+          if (!item || typeof item.id !== 'string' || !item.id) throw new TypeError('ctx.base.menu().add(): item.id is required')
+          if (typeof item.run !== 'function') throw new TypeError('ctx.base.menu().add(): item.run must be a function')
+          if (item.label == null) throw new TypeError('ctx.base.menu().add(): item.label is required')
+          ensureSubscribed()
+          // 同一个拓展、同一个 id 再加一次 = 换掉旧的
+          for (const r of [...regs.values()]) if (r.addonId === addonId && r.item.id === item.id) revokers.get(r.hookId)?.()
+          const { hook, revoke } = addonHooks.register({
+            addonId, baseId: base.id, kind: 'menu-add', target: { name: describe(texts) }, label: item.id,
+            ...(opts.optional ? { optional: true } : {}),
+          }, scope)
+          if (addonHooks.get(hook.id) !== hook) return NOOP
+          regs.set(hook.id, { hookId: hook.id, addonId, baseId: base.id, texts, item: { ...item }, pinned: null, pinnedLocale: '', info: { outcome: 'never', menus: 0 } })
+          revokers.set(hook.id, revoke)
+          return () => { revokers.get(hook.id)?.() }
+        },
+      }
+    },
   }
 }
 
-/** 打开菜单那一刻:按挂接表往 `owner` 的菜单里加项,并包住返回的句柄(`update` 换行时也要再加一遍)。第 4 步实现;现在原样打开。 */
-export function menuOpen<H>(_owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
-  return open(items)
+/** 打开菜单那一刻:按挂接表往 `owner` 的菜单里加项,并包住返回的句柄(`update` 换行时也要再加一遍)。 */
+export function menuOpen<H>(owner: string, items: readonly PluginMenuEntry[], open: (items: readonly PluginMenuEntry[]) => H): H {
+  let hasRegs = false
+  for (const reg of regs.values()) if (reg.baseId === owner) { hasRegs = true; break }
+  if (!hasRegs) return open(items)
+  const handle = open(augment(owner, items))
+  const h = handle as unknown as { update?: (next: readonly PluginMenuEntry[]) => void }
+  if (h && (typeof h === 'function' || typeof h === 'object') && typeof h.update === 'function') {
+    const orig = h.update.bind(h)
+    const entry = { owner, items, repaint: orig }
+    h.update = (next) => { entry.items = next; orig(augment(owner, next)) }
+    lastOpen = entry
+  }
+  return handle
 }
 
-/** 「菜单还在不在」:菜单要原插件弹出来才看得见,这一刻判不了。 */
-export function checkMenuTarget(_hook: AddonHookRecord): AddonPresence {
-  return 'unknown'
+/** 「菜单还在不在」:菜单要原插件弹出来才看得见。上次对上了 = present;认不准 = absent;还没见过 = 判不了。 */
+export function checkMenuTarget(hook: AddonHookRecord): AddonPresence {
+  const reg = regs.get(hook.id)
+  if (!reg || reg.info.outcome === 'never') return 'unknown'
+  return reg.info.outcome === 'added' ? 'present' : 'absent'
+}
+
+/** 设置页(第 5 步)看的细节。 */
+export function menuHookInfo(hookId: string): AddonMenuHookInfo | undefined {
+  const reg = regs.get(hookId)
+  return reg ? { ...reg.info } : undefined
+}
+
+/** 只给测试用。 */
+export function resetMenuAddonsForTest(): void {
+  regs.clear()
+  revokers.clear()
+  lastOpen = null
 }
