@@ -424,7 +424,11 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
     child,
     written,
     state: 'done',
-    onUndo: (rec) => enqueue(async () => {
+    // 撤销 / 重做一认出来就先把编辑器此刻的正文交给保存链(同前向那句 d.changed()):Milkdown 监听器 200ms 防抖、
+    // 只跟「上次报出去的 doc」比 —— 撤销后这边冲洗过父页(正文副本已是撤销后的),200ms 内又重做回来,监听器看
+    // 「之后 → 之前 → 之后」没变化一声不吭,正文副本就一直停在撤销后的样子,不再自动存(真 Electron 台架实测)。
+    // 同步做:后面出生子页面时补 children 那一笔 frontmatter 写盘,带的也得是此刻的正文。
+    onUndo: (rec) => { d.changed(); enqueue(async () => {
       if (!d.alive()) return
       const keep = (): void => d.notify(translate('turnpage.childKept', { name: baseOf(rec.child) }))
       // 先把别处的链接改回原页;有改不回去的 → 子页面留着(删了它们就成了断链)。
@@ -446,8 +450,8 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
       try { await d.flush(d.parent) } catch { keep(); return }
       if (!d.alive() || rec.state !== 'undone') return
       await d.trash(rec.child).catch(() => {})
-    }),
-    onRedo: (rec) => enqueue(async () => {
+    }) },
+    onRedo: (rec) => { d.changed(); enqueue(async () => {
       if (!d.alive()) return
       const cur = await d.readText(rec.child).catch(() => null)
       if (cur == null && !(await d.rebirth(rec.child, rec.written).catch(() => false))) {
@@ -455,7 +459,7 @@ export async function runTurnIntoPage(d: TurnDeps): Promise<boolean> {
         return
       }
       await relink(rec)
-    }),
+    }) },
   }
   rememberTurn(view, rec)
   enqueue(() => relink(rec))
