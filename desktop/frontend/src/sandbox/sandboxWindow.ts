@@ -6,6 +6,8 @@
  *    以及 agent 动手用的 read(页面大纲 + 引用)/ locate(找元素给坐标,主进程发真鼠标事件)/ scroll / space / settle;
  *  · 插件第一次装好时落到它带的第一个 Space(没带 Space 就开它的第一个视图),之后每次装载落定都报一次给主进程(父进程那边的卡片跟着变);
  *  · Ribbon 上只放这个插件自己的 Space(pureRibbon),内置 Space 照旧注册、只是不上条。
+ *  · 被测的是插件拓展(manifest `extends`,12-05 起)时,父进程把原插件从用户那份拷了进来:原插件的 Space / 视图 / 命令也算「这个插件的」
+ *    (落脚、Ribbon、space / command / screenshot 的 view 都认),好让人和 agent 走到拓展挂上去的地方;状态 / 视图 / 报错仍只报拓展自己的。
  *  · 11-15 起设置窗口(独立的浮动面板)里也装这个钩子:agent 经 settings 动作打开「设置 → 插件 → 本插件」,再按 window 选窗口动手。
  *    主窗的引用叫 e12,设置窗口的叫 s12:引用只在给出它的那扇窗里有效,前缀不对就报错,不去点另一扇窗里同号的元素。
  *
@@ -20,6 +22,7 @@ import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
+import { baseOfAddon } from '../amadeus/plugins/addons/control'
 import { SANDBOX_OUTLINE_BUDGET, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 
 export const sandboxSelf = () => window.tangu?.sandbox?.self ?? null
@@ -27,7 +30,7 @@ export const sandboxSelf = () => window.tangu?.sandbox?.self ?? null
 let loads = 0
 let settled = false
 
-type HostFields = 'windowVisible' | 'vault' | 'dialog' | 'filesArmed' | 'installed'
+type HostFields = 'windowVisible' | 'vault' | 'dialog' | 'filesArmed' | 'installed' | 'addon'
 /** 一份状态(形状 = SandboxStatus,主进程补 HostFields,父进程再过一道 parseSandboxStatus)。 */
 function status(pluginId: string): Omit<SandboxStatus, HostFields> {
   const self = sandboxSelf()!
@@ -38,6 +41,11 @@ function status(pluginId: string): Omit<SandboxStatus, HostFields> {
   const views = s.views.filter((v) => v.pluginId === pluginId).map((v) => v.item.id)
   const hidden = hiddenSpacesOf(pluginId)
   const notListed = settled && !p ? 'the host did not list this plugin (manifest.json id changed, or the folder is no longer a plugin)' : null
+  // 拓展:原插件没拷进来(用户那份没装这个包名)= 没东西可叠,拓展一直等着;说清楚,别只报一个光秃秃的 failed
+  const ext = p?.extends?.[0]
+  const baseMissing = settled && ext && !dev.blocked && !baseIdOf(pluginId)
+    ? `this add-on extends "${ext.id}", but no plugin with that id is installed in the sandbox (the user's own Forsion has none to copy), so it has nothing to sit on and does not start`
+    : null
   const state: SandboxStatus['state'] = !settled ? 'starting'
     : dev.blocked ? 'blocked'
       : dev.active ? 'running'
@@ -52,7 +60,7 @@ function status(pluginId: string): Omit<SandboxStatus, HostFields> {
     views,
     spaces: [...pluginSpaceOwner].filter(([, owner]) => owner === pluginId).map(([id]) => id),
     hiddenSpaces: hidden.map((h) => ({ slug: h.slug, reason: hiddenSpaceForAgent(pluginId, h) })),
-    setupError: dev.setupError || notListed,
+    setupError: dev.setupError || notListed || baseMissing,
     blocked: dev.blocked ? `${dev.blocked}${dev.blockedReason ? `: ${dev.blockedReason}` : ''}` : null,
     mountErrors: dev.mountErrors.map((m) => ({ view: m.viewId, message: m.message })),
     logs: dev.logs.slice(-40).map((l) => ({ level: l.level, text: l.text })),
@@ -456,7 +464,7 @@ function scroll(target: string, amount: number): { did: string; label: string } 
 /** space:切到插件带的那个 Space(按 id 或名字)。 */
 function space(pluginId: string, want: string): { did: string; label: string } | { error: string } {
   // 舞台:哪个 Space 都能切(内置的 Tangu / 笔记 / 日历,和点名插件带的);开发沙箱只切被测插件自己的
-  const own = sandboxSelf()?.stage ? useSpaceStore.getState().spaces.map((x) => x.id) : ownSpaces(pluginId)
+  const own = sandboxSelf()?.stage ? useSpaceStore.getState().spaces.map((x) => x.id) : focusSpaces(pluginId)
   // 配方的名字注册成按语言求值的函数:String() 出来是函数源码(Codex 评审),按引擎的 label() 取
   const sp = useSpaceStore.getState().spaces.find((x) => own.includes(x.id) && (x.id === want || spaceLabel(x.name).toLowerCase() === want.trim().toLowerCase()))
   if (!sp) return { error: sandboxSelf()?.stage ? `no Space "${want}" on the stage; Spaces: ${own.join(', ') || 'none'}` : `this plugin has no Space "${want}"; its Spaces: ${own.join(', ') || 'none'}` }
@@ -511,9 +519,20 @@ function openView(pluginId: string, view?: string): boolean {
   const s = usePluginStore.getState()
   const own = s.views.filter((v) => v.pluginId === pluginId).map((v) => v.item.id)
   const id = view ? own.find((v) => v === view || `plugin:${pluginId}:${v}` === view) : own[0]
-  if (!id || !s.viewOpener) return false
+  if (!id || !s.viewOpener) {
+    // 拓展:点名的是原插件的视图(或拓展自己没有视图)→ 开原插件的
+    const base = baseIdOf(pluginId)
+    return !!base && base !== pluginId && openView(base, view)
+  }
   s.viewOpener(`plugin:${pluginId}:${id}`, undefined, {})
   return true
+}
+
+/** 被测的是拓展时它叠的原插件的运行身份(沙箱从用户那份拷进来的那份);不是拓展 / 原插件不在 = undefined。 */
+function baseIdOf(pluginId: string): string | undefined {
+  const s = usePluginStore.getState()
+  const p = s.plugins.find((x) => x.id === pluginId)
+  return p?.extends?.length ? baseOfAddon(p, s.plugins)?.id : undefined
 }
 
 /** 命令跑了这么久还没完,先回「开始了、还在跑」:多半是它弹了自己的选择框 / 对话框在等人点(11-15 反馈:等满主进程的
@@ -523,10 +542,15 @@ const COMMAND_SETTLE_MS = 1500
 /** 插件命令 = ctx.registerCommand 注册的那些;按命令 id(不带插件前缀)找。
  *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。 */
 async function command(pluginId: string, id: string, args: unknown, allowPending = false): Promise<{ ok: boolean; error?: string; pending?: boolean }> {
-  const cmd = usePluginStore.getState().commands.find((c) => c.pluginId === pluginId && (c.item.id === id || `amadeus:${pluginId}:${c.item.id}` === id))
+  // 拓展:原插件的命令也能跑(拓展接在它前后的那几步就是这样验的);先找拓展自己的
+  const base = baseIdOf(pluginId)
+  const owners = base ? [pluginId, base] : [pluginId]
+  const all = usePluginStore.getState().commands
+  const cmd = owners.map((o) => all.find((c) => c.pluginId === o && (c.item.id === id || `amadeus:${o}:${c.item.id}` === id))).find(Boolean)
   if (!cmd) {
-    const have = usePluginStore.getState().commands.filter((c) => c.pluginId === pluginId).map((c) => c.item.id)
-    return { ok: false, error: `no command "${id}"; this plugin registered: ${have.join(', ') || 'none'}` }
+    const have = all.filter((c) => c.pluginId === pluginId).map((c) => c.item.id)
+    const baseHave = base ? all.filter((c) => c.pluginId === base).map((c) => c.item.id) : []
+    return { ok: false, error: `no command "${id}"; this plugin registered: ${have.join(', ') || 'none'}${base ? `; its base plugin registered: ${baseHave.join(', ') || 'none'}` : ''}` }
   }
   const run: Promise<{ ok: boolean; error?: string }> = (async () => { await (cmd.item.run as (a?: unknown) => unknown)(args && typeof args === 'object' ? args : undefined) })()
     .then(() => ({ ok: true }), (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
@@ -547,10 +571,15 @@ async function openSettings(pluginId: string): Promise<{ ok: true } | { error: s
 }
 
 const ownSpaces = (pluginId: string): string[] => [...pluginSpaceOwner].filter(([, owner]) => owner === pluginId).map(([id]) => id)
+/** 沙箱里算「这个插件的」Space:它自己的;被测的是拓展时再加原插件的(拓展多半没有 Space,挂在原插件的视图里)。 */
+const focusSpaces = (pluginId: string): string[] => {
+  const base = baseIdOf(pluginId)
+  return [...ownSpaces(pluginId), ...(base && base !== pluginId ? ownSpaces(base) : [])]
+}
 
-/** 落脚:插件带了 Space 就进它的第一个,否则把它的第一个视图开出来。 */
+/** 落脚:插件带了 Space 就进它的第一个,否则把它的第一个视图开出来(拓展:原插件的 Space / 视图也算)。 */
 function land(pluginId: string): void {
-  const sp = ownSpaces(pluginId)[0]
+  const sp = focusSpaces(pluginId)[0]
   if (sp) setActiveSpace(sp)
   else openView(pluginId)
 }
@@ -559,7 +588,7 @@ function land(pluginId: string): void {
 const stashed = new Map<string, RibbonItem>()
 /** 沙箱的 Ribbon 只放被测插件自己的 Space;它一个 Space 都没带就留主位那一格,好歹有地方落脚(11-03 反馈:内置的六七个 Space 挤满了条)。 */
 function pureRibbon(pluginId: string): void {
-  const mine = new Set(ownSpaces(pluginId))
+  const mine = new Set(focusSpaces(pluginId))
   const keep = (it: RibbonItem): boolean => !it.id.startsWith('space:') || mine.has(it.id.slice('space:'.length)) || (mine.size === 0 && it.side === 'home')
   for (const it of useRibbonStore.getState().items) if (!keep(it)) { stashed.set(it.id, it); removeRibbonIcon(it.id) }
   for (const [id, it] of stashed) if (keep(it)) { stashed.delete(id); addRibbonIcon(it) }
@@ -638,16 +667,16 @@ export function installSandboxHook(): void {
     reload: async () => {
       if (self.stage) return // 舞台没有开发副本可重载
       const before = usePluginStore.getState().views.some((v) => v.pluginId === pid)
-      const hadSpace = ownSpaces(pid).length > 0
+      const hadSpace = focusSpaces(pid).length > 0
       const wasOn = useSpaceStore.getState().activeSpaceId
-      const onMine = ownSpaces(pid).includes(wasOn)
+      const onMine = focusSpaces(pid).includes(wasOn)
       await reloadDevPlugin(pid).catch((e) => console.warn('[sandbox] reload failed', e))
       await rescanSpaces().catch((e) => console.warn('[sandbox] space rescan failed', e))
       loads += 1
       // 换配方时旧的那份先注销、活动 Space 被挪回 tangu(Codex 评审):还在就回到原来那个插件 Space
-      if (onMine && ownSpaces(pid).includes(wasOn) && useSpaceStore.getState().activeSpaceId !== wasOn) setActiveSpace(wasOn)
+      if (onMine && focusSpaces(pid).includes(wasOn) && useSpaceStore.getState().activeSpaceId !== wasOn) setActiveSpace(wasOn)
       // 第一次没装上、这次装上了(或这次才带上 Space):落过去(reloadDevPlugin 只恢复「之前开着的」)
-      else if (!before || (!hadSpace && ownSpaces(pid).length)) land(pid)
+      else if (!before || (!hadSpace && focusSpaces(pid).length)) land(pid)
       else refocusPluginView(pid)
       // 插件 Space 的归属是撤完图标之后才删的,订阅那一刻还算它在:扫完再对一遍,最后一个 Space 没了主位要回来(Codex 评审)
       pureRibbon(pid)

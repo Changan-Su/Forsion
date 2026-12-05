@@ -20,7 +20,7 @@ const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
   v: 1, state: 'running', pluginId: 'reading-log', name: 'Reading log', version: '0.1.0', dir: '/work/proj/reading-log',
   views: ['shelf'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [],
   logs: [{ level: 'warn', text: 'workFolder() not granted' }], warnCount: 1, errorCount: 0, loads: 1, windowVisible: false,
-  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, ...over,
+  vault: '/home/sandbox/reading-log/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null, installed: null, addon: null, ...over,
 });
 
 const call = (name: string, args: Record<string, unknown>, ctx: ToolContext) =>
@@ -149,6 +149,23 @@ describe('插件说的话圈成数据区', () => {
     expect(describeStatus(status({ installed: { state: 'older', version: '0.1.0', changed: 3, folder: '' } }))).toMatch(/older install 0\.1\.0; 3 file\(s\) differ/);
     expect(describeStatus(status({ installed: { state: 'store', version: '0.0.9', changed: 0, folder: 'market-3f2a' } }))).toMatch(/plugins\/market-3f2a.*uninstalled first/);
     expect(describeStatus(status({ installed: { state: 'unknown', version: '', changed: 0, folder: '' } }))).not.toMatch(/own Forsion/);
+  });
+
+  it('an add-on: says the base was copied in (or is missing), the user\'s switch, and not to send them to Install (12-05)', () => {
+    const addon = { base: 'flashcards', found: true, folder: 'market-7c1f', version: '1.3.0', hostSwitch: true };
+    const on = describeStatus(status({ addon, installed: { state: 'none', version: '', changed: 0, folder: '' } }));
+    expect(on).toMatch(/add-on on "flashcards": the sandbox also loaded that base plugin.*plugins\/market-7c1f, version 1\.3\.0.*"command" also runs the base's commands/);
+    expect(on).toMatch(/Plugin add-ons is on in the user's own Forsion/);
+    expect(on).toMatch(/Load into Forsion in Coding Studio's Sandbox panel.*not count as made on this device/);
+    expect(on).not.toMatch(/installs it with Install/);
+    expect(describeStatus(status({ addon: { ...addon, hostSwitch: false } }))).toMatch(/Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features/);
+    const missing = describeStatus(status({ addon: { base: 'flashcards', found: false, folder: '', version: '', hostSwitch: null } }));
+    expect(missing).toMatch(/no installed plugin with that id.*does not start/);
+    expect(missing).not.toMatch(/Plugin add-ons is (on|OFF)/);
+    // 负对照:普通插件(addon null)一个字都不多,安装那句照旧
+    const plain = describeStatus(status({ installed: { state: 'none', version: '', changed: 0, folder: '' } }));
+    expect(plain).not.toMatch(/add-on|Plugin add-ons|Load into Forsion/);
+    expect(plain).toMatch(/installs it with Install/);
   });
 });
 
@@ -312,6 +329,11 @@ describe('契约', () => {
     expect(parseSandboxStatus(old)?.installed).toBeNull();
     expect(parseSandboxStatus({ ...old, installed: { state: 'nope' } })?.installed).toBeNull();
     expect(parseSandboxStatus({ ...old, installed: { state: 'store', version: '1', changed: -2, folder: '../x' } })?.installed).toEqual({ state: 'store', version: '1', changed: 0, folder: '' });
+    // addon(12-05):老桌面 / 普通插件不报 = null;包名不合规整条丢掉,目录名带分隔符的丢掉,开关只认布尔
+    expect(parseSandboxStatus(old)?.addon).toBeNull();
+    expect(parseSandboxStatus({ ...old, addon: { base: 'Bad Id', found: true } })?.addon).toBeNull();
+    expect(parseSandboxStatus({ ...old, addon: { base: 'flashcards', found: 1, folder: 'a/b', version: '1.3.0', hostSwitch: 'yes' } })?.addon)
+      .toEqual({ base: 'flashcards', found: false, folder: '', version: '1.3.0', hostSwitch: null });
     expect(parseSandboxAction({ outline: 'x' })).toBeNull();
     expect(parseSandboxAction({ did: 'clicked', newLogs: Array.from({ length: 60 }, (_, i) => ({ level: 'x', text: `${i}` })) })!.newLogs).toHaveLength(40);
   });

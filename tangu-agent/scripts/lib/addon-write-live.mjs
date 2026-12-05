@@ -187,7 +187,8 @@ export async function addonWriteLive({ run, setup, shared, OUT, workspace, token
     onTurn?.(turn);
     if (ev.error) break;
     found = findAddons(roots);
-    if (found.length) break;
+    // 写出拓展、或者已经改了闪卡包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
+    if (found.length || hashDiff(before, fileHashes(baseDir)).length) break;
     if (card && !creation) {
       const name = (/^\s*name\s*:\s*(.+)$/m.exec(card[1])?.[1] || '').trim();
       creation = makeCreation(projects, name);

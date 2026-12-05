@@ -69,6 +69,33 @@ export interface SandboxStatus {
   // ── 11-28 起:父进程比对用户那份 Forsion 的插件文件夹后填上(子进程不报;老桌面 = null)──
   /** 这份开发副本装没装进用户自己的 Forsion,装的是不是同一份。 */
   installed: SandboxInstalled | null
+  // ── 12-05 起:被测的是插件拓展(manifest `extends`)时父进程填上(普通插件 / 老桌面 = null)──
+  /** 沙箱从用户那份 Forsion 拷进来的原插件,和用户那份的「插件拓展」开关。 */
+  addon: SandboxAddon | null
+}
+
+/**
+ * 被测插件是拓展时:沙箱同时装上原插件(从用户那份 Forsion 的 plugins/ 里按包名找、只拷包),沙箱自己的「插件拓展」开关打开。
+ * found = 用户那份装着原插件(folder = 它在 plugins/ 下的目录名,商店装的是 market-…;version = 装着的版本);没装 = false,拓展在沙箱里没有原插件可叠。
+ * hostSwitch = 用户那份 Forsion 的「插件拓展」开关(设置 › 高级 › 测试性功能,改了要重启):关着时拓展在用户那份里不会跑;null = 不知道。
+ */
+export interface SandboxAddon {
+  base: string
+  found: boolean
+  folder: string
+  version: string
+  hostSwitch: boolean | null
+}
+export function parseSandboxAddon(v: unknown): SandboxAddon | null {
+  const r = v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null
+  if (!r || typeof r.base !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(r.base)) return null
+  return {
+    base: r.base,
+    found: r.found === true,
+    folder: typeof r.folder === 'string' && /^[^/\\]{1,120}$/.test(r.folder) ? r.folder : '',
+    version: typeof r.version === 'string' ? r.version.slice(0, 40) : '',
+    hostSwitch: typeof r.hostSwitch === 'boolean' ? r.hostSwitch : null,
+  }
 }
 
 /**
@@ -177,6 +204,7 @@ export function parseSandboxStatus(raw: unknown): SandboxStatus | null {
     dialog: dialogOf(o.dialog),
     filesArmed: (ARMED as readonly string[]).includes(o.filesArmed as string) ? (o.filesArmed as SandboxStatus['filesArmed']) : null,
     installed: parseSandboxInstalled(o.installed),
+    addon: parseSandboxAddon(o.addon),
   })
 }
 
