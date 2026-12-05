@@ -14,6 +14,10 @@
  *   命令桥写命令表之前 / 跟着挂接表重新同步     addonCommandRows / onAddonCommandRowsChanged
  *   Agent 调用回落到 run(args) 那一行          addonAgentFallback(agentCommands.ts;12-05 评审后加:
  *                                            不给命令补 invoke.run,改在回落处标出这次是 Agent)
+ *
+ * 第 5 步(设置页、熔断、体检)只加了两个入口,上面七个没动:
+ *   pluginStore 创建时交出读 store / 对齐的那一面   attachAddonHost(只存引用;关着时永远用不到)
+ *   desiredIds 判「这一刻该不该跑」               addonHeld(关着:false —— 宿主替用户停住拓展只在开着时有)
  */
 import type { EffectScope } from '../effectScope'
 import type { AmadeusPlugin, CommandContribution, PluginContext } from '../types'
@@ -22,6 +26,7 @@ import { pluginDependencyIndex } from '../../../../../shared/pluginAliases'
 import { addonsEnabled } from './flag'
 import { asAgentDispatch, commandRows, onCommandRowsChanged, wrapCommandEntry } from './commands'
 import { decorateAddonContext } from './context'
+import { addonHoldReason, attachAddonStoreHost, startAddonControl, type AddonStoreHost } from './control'
 import { menuOpen } from './menu'
 import { tapAppWrite, tapBaseContext } from './signals'
 import { viewMounted } from './view'
@@ -77,4 +82,22 @@ export function onAddonCommandRowsChanged(resync: () => void): () => void {
  *  (包装过的 run 被调到时读),返回值原样;关着:就是 `fn()`。 */
 export function addonAgentFallback<R>(fn: () => R): R {
   return addonsEnabled() ? asAgentDispatch(fn) : fn()
+}
+
+/** pluginStore 创建时交出读 store / 对齐 / 发通知的那一面(第 5 步)。只存引用,不订阅、不读写存储:开关关着时永远用不到。 */
+export function attachAddonHost(host: AddonStoreHost): void {
+  attachAddonStoreHost(host)
+}
+
+/** desiredIds:这个拓展此刻被宿主停住了吗(熔断 / 原插件开着「只跑原版」)。停住不拨用户的开关。
+ *  关着:false(什么都不读、不挂)。开着时第一次走到这里挂上熔断、体检和跨窗口同步(control.ts)。出错当没停住。 */
+export function addonHeld(p: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): boolean {
+  if (!addonsEnabled() || !p.extends?.length) return false
+  try {
+    startAddonControl()
+    return addonHoldReason(p, plugins) !== null
+  } catch (e) {
+    console.error(`[amadeus] add-on hold check failed (${p.id})`, e)
+    return false
+  }
 }

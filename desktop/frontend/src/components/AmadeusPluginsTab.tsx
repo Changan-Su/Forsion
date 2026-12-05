@@ -56,6 +56,9 @@ import { FileOpenersPanel } from './FileOpenersPanel'
 import { homeTarget } from '../services/engine/targets'
 import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
+import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
+import { addonCommandRows } from '../amadeus/plugins/addons/host'
+import { reenableAddon } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -969,7 +972,7 @@ const PluginDetail: React.FC<{
 }> = ({ plugin: p, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
   const { t, locale } = useI18n()
   const activeIds = usePluginStore((s) => s.activeIds)
-  const commands = usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)
+  const commands = addonCommandRows(usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)) // 拓展改了标题 / 隐藏的命令这里也跟着(插件拓展;关着原样)
   // 设置只住一处(方案 P4,2026-11-18):插件的设置页在「设置 › 插件设置」,详情页只给一颗「设置」直达,不再画第二份。
   // 判据与左栏同一条(在跑看它注册了什么,关着看以前见过没有),挂进「Forsion 云端」的面板不算。
   const hasSettings = usePluginStore((s) => forsionPluginHasSettings(p.id, s.activeIds.includes(p.id),
@@ -1010,6 +1013,7 @@ const PluginDetail: React.FC<{
           <ArrowLeft size={13} /> {t('settings.amadeusPlugins.back')}
         </button>
       </div>
+      <PluginAddonsNotice base={p} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <PluginLogo url={p.iconUrl} size={52} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -1026,6 +1030,7 @@ const PluginDetail: React.FC<{
               <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
             )}
             <RunBadge p={p} />
+            <PluginAddonHeldBadge p={p} />
             <BundleChips p={p} />
           </div>
           {pluginDisplayDescription(p, locale) && <div style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-faint)', marginTop: 3 }}>{pluginDisplayDescription(p, locale)}</div>}
@@ -1099,6 +1104,14 @@ const PluginDetail: React.FC<{
           {p.shadowsInstalled && <div style={{ color: 'var(--warn, #b8860b)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devShadows')}</div>}
         </div>
       )}
+      {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
+      <PluginAddonOf addon={p} />
+      <PluginAddonsSection base={p} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
+        <PluginSwitch p={a} onFlip={(reason, want) => {
+          if (want) reenableAddon(a.id) // 用户亲手打开 = 想让它跑:熔断那条一并解开
+          flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)
+        }} />
+      )} />
       <SupersededSection p={p} />
       {p.bundle && (
         <>
@@ -1241,10 +1254,12 @@ export const AmadeusPluginsTab: React.FC<{
                 <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
               )}
               <RunBadge p={p} />
+              <PluginAddonHeldBadge p={p} />
               <BundleChips p={p} />
             </div>
             {pluginDisplayDescription(p, locale) && <div className="plugin-card-description">{isCorePlugin(p) ? t(CORE_DESCRIPTIONS[p.id] ?? 'plugins.core.computerUse') : pluginDisplayDescription(p, locale)}</div>}
             <SupersededNote p={p} t={t} />
+            <PluginAddonsCount p={p} />
             {p.locked && <RestartPending p={p} />}
           </div>
           {/* 带主进程半身的内置包:同详情页,开关管下次开机装不装那一半 */}

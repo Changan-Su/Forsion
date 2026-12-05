@@ -24,6 +24,11 @@ export interface AddonHookTable {
   subscribe(listener: (change: AddonHookChange) => void): () => void
   /** 每次变化加一:订阅者用它做记忆化(没变就复用上一次算出来的东西)。 */
   revision(): number
+  /** 同一原插件上几个拓展的先后(第 5 步,设置页拖动排序):给了以后 byBase 按它排(没排过的跟在后面,保持登记先后)。
+   *  null = 撤掉,回到登记先后。派发、听事都读 byBase,所以改了顺序不用重起谁。 */
+  setOrder(order: ((baseId: string) => readonly string[] | undefined) | null): void
+  /** 先后变了:只加 revision(记忆化的订阅者下次重算),不发变化通知(变化通知只说「某一条」)。 */
+  orderChanged(): void
 }
 
 export function createAddonHookTable(): AddonHookTable {
@@ -31,6 +36,7 @@ export function createAddonHookTable(): AddonHookTable {
   const listeners = new Set<(change: AddonHookChange) => void>()
   let seq = 0
   let rev = 0
+  let order: ((baseId: string) => readonly string[] | undefined) | null = null
   const emit = (change: AddonHookChange): void => {
     rev++
     for (const l of [...listeners]) {
@@ -62,7 +68,13 @@ export function createAddonHookTable(): AddonHookTable {
       emit({ type: 'add', hook })
       return { hook, revoke: () => handle() }
     },
-    byBase: (baseId, kind) => list((h) => h.baseId === baseId && (!kind || h.kind === kind)),
+    byBase(baseId, kind) {
+      const out = list((h) => h.baseId === baseId && (!kind || h.kind === kind))
+      const ids = order?.(baseId)
+      if (!ids?.length || out.length < 2) return out
+      const at = (h: AddonHookRecord): number => { const i = ids.indexOf(h.addonId); return i < 0 ? ids.length : i }
+      return out.map((h, i) => [h, i] as const).sort((a, b) => at(a[0]) - at(b[0]) || a[1] - b[1]).map(([h]) => h)
+    },
     byAddon: (addonId, kind) => list((h) => h.addonId === addonId && (!kind || h.kind === kind)),
     get: (id) => hooks.get(id),
     setStatus(id, status) {
@@ -76,6 +88,8 @@ export function createAddonHookTable(): AddonHookTable {
       return () => { listeners.delete(listener) }
     },
     revision: () => rev,
+    setOrder(fn) { order = fn; rev++ },
+    orderChanged() { rev++ },
   }
 }
 
