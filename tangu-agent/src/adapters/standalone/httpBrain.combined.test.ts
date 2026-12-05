@@ -296,3 +296,30 @@ it('passes the selected model with a search request and uses only the authentica
   expect(new Headers(req.headers).get('authorization')).toBe('Bearer search-token');
   expect(JSON.parse(String(req.body))).toEqual({ query: 'weather', maxResults: 5, modelId: 'gpt-config', appId: 'tangu', client: 'web/2.14.2' });
 });
+
+it('uses the desktop route for one combined stream and reads a changed preference on the next request', async () => {
+  const fs = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = await fs.mkdtemp(join(tmpdir(),'forsion-brain-routes-'));
+  const file = join(dir,'state.json');
+  const cloud = 'https://api.forsion.net', hk = 'https://ai2.forsion.net';
+  const route = '/api/brain/llm/build-and-stream';
+  const calls: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    calls.push(url);
+    if (url === hk+'/forsion-service-relay/v1/status') return Response.json({node:'hong-kong',ready:true},
+      {headers:{'X-Forsion-Service-Relay':'hk-api-v1'}});
+    return sse();
+  });
+  try {
+    const brain = createHttpBrain({cloudUrl:cloud,token:'fixture',desktopRouteFile:file});
+    for (const preference of ['hk','direct']) {
+      await fs.writeFile(file,JSON.stringify({preferences:{chat:preference},measuredAt:0,readings:{}}));
+      const payload = await brain.llm.buildProviderPayload(opts);
+      const result = await brain.llm.streamProviderCompletion({apiKey:'',baseUrl:'',payload});
+      expect(result.content).toBe('hi');
+    }
+    expect(calls).toEqual([hk+'/forsion-service-relay/v1/status', hk+'/forsion-service-relay/edge'+route, cloud+route]);
+  } finally { await fs.rm(dir,{recursive:true,force:true}); }
+});

@@ -42,6 +42,7 @@ import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
 import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
+import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
@@ -177,6 +178,7 @@ registerMessages({
   'settingsmodal.cloudMembershipDescription': { zh: 'Forsion 云端 · 查看会员、额度、积分与用量记录。', en: 'Forsion Cloud · Membership, quota, points and usage.' },
   'settingsmodal.cloudHelpDescription': { zh: 'Forsion 云端 · 提交反馈、查看回复。', en: 'Forsion Cloud · Feedback and replies.' },
   'settingsmodal.cloudPrivacyDescription': { zh: 'Forsion 云端 · 帮助改进 Forsion，管理诊断数据。', en: 'Forsion Cloud · Help improve Forsion and manage diagnostic data.' },
+  'settingsmodal.openBackendConnection': { zh: '后端连接', en: 'Backend connection' },
   'settingsmodal.cloudAdvancedConnection': { zh: '高级连接', en: 'Advanced connection' },
   'settings.forsionCloud.noteSyncOn': { zh: '与云端智库同步', en: 'Sync with the cloud vault' },
   'settings.forsionCloud.address': { zh: '地址', en: 'Address' },
@@ -1566,6 +1568,7 @@ export const SettingsModal: React.FC<{
       const body = document.querySelector<HTMLElement>('.settings-body')
       const el = body?.querySelector<HTMLElement>(`[data-setting-anchor="${flashAnchor.id}"]`)
       if (body && el && el.getBoundingClientRect().height > 0) {
+        if (flashAnchor.id === 'cloud-routes' && el instanceof HTMLDetailsElement) el.open = true
         const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
         body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
         el.classList.remove('is-anchor-flash')
@@ -1917,6 +1920,7 @@ export const SettingsModal: React.FC<{
                         </button>
                       )}
                     </section>
+                    {isDesktop && cloudAccount && <CloudRouteSettings external={externalConn} />}
                     {isDesktop && (
                       <section className="settings-panel settings-mode-panel" data-setting-anchor="backend-mode">
                         <div className="settings-panel-head settings-panel-head--actions">
@@ -2427,6 +2431,12 @@ export const SettingsModal: React.FC<{
                         </div>
                         {commitErrorHint('cloudUrl')}
                       </SettingsRow>
+                      {isDesktop && cloudAccount && <SettingsRow label={t('cloudRoutes.title')}>
+                        <button type="button" className="btn ghost sm" onClick={() => {
+                          openSubPage('general', 'g-conn')
+                          setFlashAnchor({ id: 'cloud-routes', seq: Date.now() })
+                        }}>{t('settingsmodal.openBackendConnection')}</button>
+                      </SettingsRow>}
                     </div>
                   </SettingsPanel></div>}
                   </>

@@ -119,6 +119,10 @@ const api = {
     release: (key, token) => ipcRenderer.invoke('documentTasks:release', key, token),
   } satisfies DocumentTaskClaimsApi,
   setConfig: (patch: Record<string, any>): Promise<any> => ipcRenderer.invoke('config:set', patch),
+  cloudRoutes: {
+    get: (refresh = false) => ipcRenderer.invoke('cloudRoutes:get', refresh),
+    set: (service: string, preference: string) => ipcRenderer.invoke('cloudRoutes:set', service, preference),
+  },
   backendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('backend:getStatus'),
   backendLogs: (): Promise<string[]> => ipcRenderer.invoke('backend:getLogs'),
   backendRestart: (): Promise<BackendStatus> => ipcRenderer.invoke('backend:restart'),
@@ -960,7 +964,7 @@ const api = {
 const AGENT_KEYS = [
   'documentTasks',
   'clipExtension', // Chrome 扩展连的是本机引擎
-  'backendStatus', 'backendLogs', 'backendRestart', 'onBackendStatus',
+  'cloudRoutes', 'backendStatus', 'backendLogs', 'backendRestart', 'onBackendStatus',
   'notifyInbox', 'notify', 'setInboxBadge', 'onInboxOpen',
   'authStatus', 'forsionLogin', 'forsionLogout', 'authProviders', 'providerLogin', 'openAccountCenter', 'onAuthDevice', 'onAuthChanged',
   'authAccounts', 'forsionSwitchAccount', 'onAuthWillChange', // 多账号面也只在有 agent 后端的产品里有 UI
