@@ -8,9 +8,9 @@
  *  · `storage.readText / list`:原插件的数据文件夹(`ctx.storage` 跟应用那一层)。
  *
  * ⚠️ 读的是磁盘上那一刻的快照,不走原插件自己的读取路径:开了跨设备同步的那份 JSON 走 `ctx.loadData` 会触发拉取 / 上传,
- *    「只读」就成了写。这里直接走主进程的读口(pluginDataRead / pluginStorage readText·list / listPages·listFiles),
- *    都不建文件夹、不改文件。已知的一处旁效:读到一份**坏的** JSON 时,主进程照它一贯的规矩记下「这份读不出来」,
- *    原插件下一次 saveData 会先把坏的原件另存一份再写(只多一份备份,写入结果不变)—— 和原插件自己读到坏文件时一样。
+ *    「只读」就成了写。这里直接走主进程的读口(pluginDataPeek / pluginStorage readText·list / listPages·listFiles),
+ *    都不建文件夹、不改文件。JSON 走专门的 pluginDataPeek,不走 pluginDataRead:后者读到坏文件会记账,原插件下一次 saveData
+ *    就得先另存原件、另存不成被拒(12-05 Codex 复核 P1:拓展读一下,原插件本来能成的保存可能失败)。
  * ⚠️ 读失败报错(reject),不当成空的往下走;没存过才是 null(数据文件夹里的文件同样:不存在 = null)。不给写。
  * ⚠️ 系统钥匙串(`ctx.secrets`)和宿主拿着的账号通道一律不给(ctx.base 上根本没有这两样)。
  *
@@ -100,6 +100,12 @@ const FIELD_KEY = (addonId: string): string => `amadeus.addon.dataFields.${addon
 const MAX_FIELDS = 500
 const MAX_VERSIONS = 3
 const fieldRecords = new Map<string, { rec: AddonFieldRecord; writable: boolean }>()
+/** 没有原型的字典:版本号、路径是外来的字符串(版本写成 `__proto__` 也只是一个键,不碰 Object.prototype)。 */
+const dict = <T>(from?: Record<string, T>): Record<string, T> => {
+  const out = Object.create(null) as Record<string, T>
+  if (from && typeof from === 'object') for (const k of Object.keys(from)) out[k] = from[k]
+  return out
+}
 const dirty = new Set<string>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -110,14 +116,19 @@ function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord
   let entry: { rec: AddonFieldRecord; writable: boolean }
   try {
     const raw = localStorage.getItem(FIELD_KEY(addonId))
-    if (raw == null) entry = { rec: { base, versions: {} }, writable: true }
+    if (raw == null) entry = { rec: { base, versions: dict() }, writable: true }
     else {
       const parsed = JSON.parse(raw) as AddonFieldRecord
       if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
-      entry = { rec: { base: typeof parsed.base === 'string' ? parsed.base : base, versions: parsed.versions }, writable: true }
+      const versions = dict<Record<string, string>>()
+      for (const [v, fields] of Object.entries(parsed.versions)) {
+        if (!fields || typeof fields !== 'object') throw new Error('bad record')
+        versions[v] = dict(fields as Record<string, string>)
+      }
+      entry = { rec: { base: typeof parsed.base === 'string' ? parsed.base : base, versions }, writable: true }
     }
   } catch {
-    entry = { rec: { base, versions: {} }, writable: false }
+    entry = { rec: { base, versions: dict() }, writable: false }
   }
   fieldRecords.set(addonId, entry)
   return entry
@@ -136,13 +147,13 @@ function persistFields(): void {
 function noteField(addonId: string, base: string, version: string, path: string, type: AddonFieldType): void {
   const entry = loadFieldRecord(addonId, base)
   const versions = entry.rec.versions
-  if (!versions[version]) {
-    versions[version] = {}
+  if (!Object.prototype.hasOwnProperty.call(versions, version)) {
+    versions[version] = dict()
     const keys = Object.keys(versions)
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_VERSIONS))) delete versions[k]
   }
   const fields = versions[version]
-  const had = fields[path]
+  const had = Object.prototype.hasOwnProperty.call(fields, path) ? fields[path] : undefined
   if (had === undefined && Object.keys(fields).length >= MAX_FIELDS) return
   const next = had === undefined ? type : had.split('|').includes(type) ? had : [...had.split('|'), type].sort().join('|')
   if (next === had) return
@@ -249,9 +260,9 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     data: {
       async read<T>(): Promise<T | null> {
         const base = await privateRead('data')
-        const bridge = amadeus?.readPluginData
+        const bridge = amadeus?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
         if (!bridge) throw new AddonDataError('unavailable', 'Plugin data is not available on this host')
-        // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步
+        // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步、不记账
         const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
         settled(null)
         if (raw == null) return null

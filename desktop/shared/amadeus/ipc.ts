@@ -103,6 +103,8 @@ export const IPC = {
   /** 每插件一份 JSON blob(~/.forsion/plugins-data/<id>.json);ctx.loadData/saveData 的落点。 */
   pluginDataRead: 'plugins:data-read',
   pluginDataWrite: 'plugins:data-write',
+  /** 插件拓展只读原插件那份 JSON(2026-12-05,addons/data.ts):同 pluginDataRead,但不记「读不出来」,不影响原插件下一次保存。只在本机桌面。 */
+  pluginDataPeek: 'plugins:data-peek',
   /** 插件数据文件夹(ctx.storage,2026-11-26):<tanguDataDir>/plugin-data/<id>/ 的读写、列目录、占用、复制进来。一条通道按 op 分。 */
   pluginStorage: 'plugins:storage',
   setPageFrontmatter: 'page:set-frontmatter',
@@ -1206,6 +1208,9 @@ export interface AmadeusApi {
   onFileExternalChange?(cb: (filePath: string) => void): () => void
   /** 读某插件的私有 JSON blob(不存在 → null)。可选:非桌面宿主缺位,ctx.loadData 降级 null。 */
   readPluginData?(pluginId: string): Promise<string | null>
+  /** 只读快照(插件拓展读原插件那份,2026-12-05):不存在 → null,读错误照实抛;和 readPluginData 不同,读到坏文件不记账
+   *  (那份记账会让原插件下一次 saveData 先另存原件、另存不成就拒写)。可选:只有本机桌面。 */
+  peekPluginData?(pluginId: string): Promise<string | null>
   /** 原子写某插件的私有 JSON blob。可选:非桌面宿主缺位,ctx.saveData 静默 no-op。
    *  opts.backup:写之前先把现有那份另存成 <id>.json.replaced-<时间>(拷不出来就不写、抛出去);
    *  同步拉云端那份盖「读失败后按默认值存下的」本机数据时用。 */

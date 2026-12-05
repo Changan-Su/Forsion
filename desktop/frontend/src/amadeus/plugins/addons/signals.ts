@@ -17,11 +17,16 @@
  *  · 通知排进宏任务(setTimeout)再发:原插件 await 之后的那段先跑完;听的人同步卡住也只卡在那之后。收信人按发信那一刻的挂接表查
  *    (中间被撤 / 熔断的就不发),每个回调都经 attribution.ts 调,抛错 / 拒绝记到拓展头上,不外抛。
  *  · 「做成了」按各路自己的口径判:写文件 = 那一次装载还活着且写入落定(停用后 ctx.app 变哑、写入当场「成功」却没写);
- *    存数据 = 落定(saveData 不看活性,旧实例的续体也真写盘);活动 = 活着 + 有桥 + 事件名合法 + detail 过得了 IPC(主进程丢掉的不报);
- *    成就 = 它自己那份计数确实涨了(停用、n ≤ 0、封顶、委托管理员都不涨)。
+ *    存数据 = 有写盘的桥且落定(saveData 不看活性,旧实例的续体也真写盘);活动 = 活着 + 有桥 + 事件名合法 + detail 过得了 IPC
+ *    (主进程丢掉的不报);成就 = 它自己那份计数确实涨了(停用、n ≤ 0、封顶、委托管理员都不涨;同步重入时各报各涨的那一截)。
+ *  · 不替原插件多调任何东西(12-05 Codex 复核):判活动时只看纯数据(属性全是数据属性、没有 getter / 函数 / 类实例),看不清的宁可不报;
+ *    返回值的 `.then` 只取一次;事件名 / 路径不是原始值的不报(不替它多调 toString)。
+ *  · 已知不覆盖(写进回报):主进程里活动日志被关掉、追加失败,这边看不到,照报;旧一代原插件在重载前发起、重载后才落定的写,
+ *    报给新起来的那份拓展(写是真落了盘);听的人同步卡住,卡的是之后的渲染进程。
  *
  * 测试:signals.test.ts。
  */
+import { amadeus } from '../../api'
 import type { EffectScope } from '../effectScope'
 import type { PluginContext } from '../types'
 import { callAddonStep } from './attribution'
@@ -90,6 +95,10 @@ function wants(hook: AddonHookRecord, route: AddonSignalRoute, name: string | un
 
 const listeners = new WeakMap<AddonHookRecord, (event: AddonSignalEvent) => void>()
 const scopes = new WeakMap<AddonHookRecord, EffectScope>()
+// 挂接撤了就放掉回调(拓展手里还留着撤销函数时,不靠它把回调一直拽在内存里)
+addonHooks.subscribe((c) => {
+  if (c.type === 'remove' && c.hook.kind === 'signal') { listeners.delete(c.hook); scopes.delete(c.hook) }
+})
 
 /** 此刻有没有拓展在听这个原插件的这一路(只算状态 ok 的)。没有 → 调用点走原样那条路。 */
 function listening(baseId: string, route: AddonSignalRoute): boolean {
@@ -115,7 +124,11 @@ function flush(): void {
       const scope = scopes.get(hook)
       if (!listener || !scope) continue
       const copy: AddonSignalEvent = { ...event, ...(event.detail ? { detail: { ...event.detail } } : {}) }
-      callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook }, () => listener(copy))
+      try {
+        callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook }, () => listener(copy))
+      } catch (e) {
+        console.error('[amadeus] add-on signal delivery failed', e) // 记账本身出错也不拦后面的收信人
+      }
     }
   }
 }
@@ -141,8 +154,24 @@ export function createSignalsMembers(env: AddonFacadeEnv): AddonSignalsMembers {
 
 // ── 原插件那一侧 ─────────────────────────────────────────────────────────────────
 
-const isThenable = (v: unknown): v is PromiseLike<unknown> =>
-  !!v && (typeof v === 'object' || typeof v === 'function') && typeof (v as { then?: unknown }).then === 'function'
+/** 在返回值上只挂成功那一支(`.then` 只取一次);挂不上就原样交回。成功那一支里排通知,排不上也照样交回原值。 */
+function observeFulfilled<R>(out: R, onFulfilled: () => void): R {
+  if (!out || (typeof out !== 'object' && typeof out !== 'function')) return out
+  let then: unknown
+  try { then = (out as { then?: unknown }).then } catch { return out }
+  if (typeof then !== 'function') return out
+  try {
+    return (then as (f: (v: unknown) => unknown) => unknown).call(out, (v: unknown) => {
+      try { onFulfilled() } catch { /* 通知排不上不改原插件的结果 */ }
+      return v
+    }) as R
+  } catch {
+    return out
+  }
+}
+
+/** 事件名、路径只认原始值(对象的 toString 不替原插件多调一次)。 */
+const primitive = (v: unknown): v is string | number | boolean => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean'
 
 /**
  * 包一个返回 promise 的写入:没人听原样调原样回;有人听且「做成了」(调用那一刻 gate 通过、promise 兑现)排一次通知。
@@ -160,9 +189,9 @@ function tapAsync<A extends unknown[], R>(
     let info: Partial<AddonSignalEvent> | null = null
     try { if (gate()) info = describe(args) } catch { info = null } // 判断本身出错:不报,写入照常
     const out = fn.apply(this, args)
-    if (!info || !isThenable(out)) return out
+    if (!info) return out
     const facts = info
-    return out.then((v) => { emit(baseId, { ...facts, route, at: Date.now() }); return v }) as unknown as R
+    return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now() }))
   }
 }
 
@@ -174,7 +203,10 @@ export function tapAppWrite<F extends (path: string, text: string) => Promise<vo
   const slot: { alive?: () => boolean } = {}
   const tapped = tapAsync(pluginId, 'file', write as (path: string, text: string) => Promise<void>,
     () => slot.alive?.() === true,
-    ([p]) => ({ name: normalizeVaultPath(String(p ?? '')) }))
+    ([p]) => {
+      if (typeof p !== 'string') throw new TypeError('not a path') // 不报
+      return { name: normalizeVaultPath(p) }
+    })
   writeLiveness.set(tapped, slot)
   return tapped as F
 }
@@ -201,16 +233,39 @@ export function sanitizeActivityDetail(detail: unknown): Record<string, string> 
   return Object.keys(out).length ? out : undefined
 }
 
-/** 这一条活动宿主收不收得下(收不下的主进程丢掉 = 没做成):有桥、事件名合法、detail 过得了 IPC 的结构化克隆。
- *  返回消毒后的 detail(收得下)或 false。 */
-function acceptActivity(pluginId: string, event: unknown, detail: unknown): { detail?: Record<string, string> } | false {
+/** 纯数据:原始值、Date、原型是 Object / Array(或空)且属性全是数据属性的对象 / 数组(递归)。看它不调用任何 getter;
+ *  有 getter / 函数 / 类实例的当「说不准过不过得了 IPC」,不报(12-05 Codex 复核 P1:不替原插件多调一次 getter)。 */
+function plainData(v: unknown, seen: Set<object>, depth: number): boolean {
+  if (v === null || v === undefined) return true
+  const t = typeof v
+  if (t === 'string' || t === 'number' || t === 'boolean' || t === 'bigint') return true
+  if (t !== 'object') return false
+  const o = v as object
+  if (seen.has(o)) return true
+  if (depth > 32) return false
+  seen.add(o)
+  if (o instanceof Date) return true
+  const proto = Object.getPrototypeOf(o)
+  if (Array.isArray(o) ? proto !== Array.prototype : proto !== Object.prototype && proto !== null) return false
+  for (const d of Object.values(Object.getOwnPropertyDescriptors(o))) {
+    if (!('value' in d) || !plainData(d.value, seen, depth + 1)) return false
+  }
+  return true
+}
+
+/** 这一条活动宿主收不收得下(收不下的主进程丢掉 = 没做成):有桥、事件名合法(和主进程一样整条 trim 后比)、detail 是纯数据。
+ *  返回规整后的名字和消毒后的 detail(收得下)或 false。 */
+function acceptActivity(pluginId: string, event: unknown, detail: unknown): { name: string; detail?: Record<string, string> } | false {
   const bridge = typeof window !== 'undefined' ? (window as { tangu?: { act?: unknown } }).tangu?.act : undefined
-  if (typeof bridge !== 'function') return false
-  if (!ACTIVITY_EVENT_RE.test(`plugin:${pluginId}:${String(event)}`.trim())) return false
-  if (detail === undefined || detail === null) return {}
-  const cloned = structuredClone(detail) // 过不了 IPC 的(函数等)ipcRenderer.send 会抛、act 吞掉 → 没记上
-  const clean = cloned && typeof cloned === 'object' ? sanitizeActivityDetail(cloned) : undefined
-  return clean ? { detail: clean } : {}
+  if (typeof bridge !== 'function' || !primitive(event)) return false
+  const prefix = `plugin:${pluginId}:`
+  const full = `${prefix}${event}`.trim()
+  if (!full.startsWith(prefix) || !ACTIVITY_EVENT_RE.test(full)) return false
+  const name = full.slice(prefix.length)
+  if (detail === undefined || detail === null) return { name }
+  if (!plainData(detail, new Set(), 0)) return false
+  const clean = typeof detail === 'object' ? sanitizeActivityDetail(detail) : undefined
+  return clean ? { name, detail: clean } : { name }
 }
 
 /**
@@ -224,8 +279,10 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
   if (slot) slot.alive = alive
 
   const c = ctx as unknown as Record<string, unknown>
-  if (typeof c.saveData === 'function') {
-    c.saveData = tapAsync(pluginId, 'data', c.saveData as (value: unknown) => Promise<void>, () => true, () => ({}))
+  const save = c.saveData
+  if (typeof save === 'function') {
+    // 没有写盘的桥时 saveData 当场「成功」却什么都没写:不报
+    c.saveData = tapAsync(pluginId, 'data', save as (value: unknown) => Promise<void>, () => typeof amadeus?.writePluginData === 'function', () => ({}))
   }
 
   const activity = ctx.activity as { log?: unknown } | undefined
@@ -234,10 +291,10 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
     activity.log = function tappedLog(this: unknown, ...args: [string, Record<string, unknown>?]): void {
       if (!listening(pluginId, 'activity')) return log.apply(this, args)
       const [event, detail] = args
-      let accepted: { detail?: Record<string, string> } | false = false
+      let accepted: { name: string; detail?: Record<string, string> } | false = false
       try { accepted = alive() && acceptActivity(pluginId, event, detail) } catch { accepted = false }
       const out = log.apply(this, args)
-      if (accepted) emit(pluginId, { route: 'activity', name: String(event), ...accepted, at: Date.now() })
+      if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
       return out
     }
   }
@@ -249,13 +306,20 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
     const own = (event: string): number => {
       try { const n = count(event, { own: true }); return typeof n === 'number' && Number.isFinite(n) ? n : NaN } catch { return NaN }
     }
+    // 同步重入(原插件订阅成就变化、在回调里又 track 同一个):里层报它涨的那一截,外层扣掉里层的,合起来等于真涨的
+    const frames: Array<{ event: string; inner: number }> = []
     ach.track = function tappedTrack(this: unknown, ...args: [string, number?]): void {
-      if (!listening(pluginId, 'achievement')) return track.apply(this, args)
       const event = args[0]
+      if (!listening(pluginId, 'achievement') || !primitive(event)) return track.apply(this, args)
+      const frame = { event: String(event), inner: 0 }
       const before = own(event)
-      const out = track.apply(this, args)
-      const after = own(event)
-      if (after > before) emit(pluginId, { route: 'achievement', name: String(event), count: after - before, at: Date.now() })
+      frames.push(frame)
+      let out: void
+      try { out = track.apply(this, args) } finally { frames.pop() }
+      const span = own(event) - before
+      for (let i = frames.length - 1; i >= 0; i--) if (frames[i].event === frame.event) { frames[i].inner += span; break }
+      const mine = span - frame.inner
+      if (mine > 0) emit(pluginId, { route: 'achievement', name: frame.event, count: mine, at: Date.now() })
       return out
     }
   }

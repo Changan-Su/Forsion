@@ -1119,6 +1119,20 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     return text
   })
 
+  // 插件拓展读原插件那份(addons/data.ts,2026-12-05):只读快照,**不碰 unreadablePluginData** —— 拓展读到坏文件不该让
+  // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
+  // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到)。
+  handle(IPC.pluginDataPeek, async (_e, id: string): Promise<string | null> => {
+    const f = pluginDataFile(id)
+    if (!f) return null
+    try {
+      return await fs.readFile(f, 'utf8')
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null
+      throw e
+    }
+  }, true)
+
   // opts.backup(渲染层同步拉云端那份、盖「读失败后插件按默认值存下的」本机数据时要):写之前把现有那份另存成
   // <id>.json.replaced-<时间>,读失败之后用户在默认值上做的修改不随这次覆盖消失;拷不出来同样拒写。
   handle(IPC.pluginDataWrite, async (_e, id: string, text: string, opts?: { backup?: boolean }): Promise<void> => {

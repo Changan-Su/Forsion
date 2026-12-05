@@ -4,9 +4,16 @@
  * 比的是 `/` 分隔的库相对路径,整条匹配、区分大小写(和主进程给的清单同一个口径)。
  */
 
-/** 插件给的库内路径 → `/` 分隔、去掉开头的 `./` 与 `/`。 */
+/** 插件给的库内路径 → `/` 分隔,去掉开头的 `/`、空段和 `.`,`a/../b` 折成 `b`(和主进程落盘的路径同一个口径;
+ *  开头多出来的 `..` 留着,那种路径主进程会拒写,不会报)。 */
 export function normalizeVaultPath(raw: string): string {
-  return String(raw).trim().replace(/\\/g, '/').replace(/^(?:\.\/)+/, '').replace(/^\/+/, '')
+  const out: string[] = []
+  for (const part of String(raw).trim().replace(/\\/g, '/').split('/')) {
+    if (!part || part === '.') continue
+    if (part === '..' && out.length && out[out.length - 1] !== '..') out.pop()
+    else out.push(part)
+  }
+  return out.join('/')
 }
 
 const ESCAPE = /[.+^$()|[\]\\]/g

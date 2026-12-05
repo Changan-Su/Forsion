@@ -696,6 +696,45 @@ An add-on is an ordinary plugin that sits on top of another installed plugin (it
 
 **The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, and the members the later steps fill in: `commands` / `on` / `files` / `data` / `storage` / `view` / `style` / `menu`, placeholders for now). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
 
+### Listening to what the base tells the host: `ctx.base.on` (step 3+)
+
+The host is present every time the base calls a host API, so an add-on can hear what the base got done without the base's author sending anything. There are four routes, and **you name the route you listen to**; there is no "listen to everything":
+
+| Signal | When it fires | What the event carries |
+|---|---|---|
+| `'activity'` / `'activity:<name>'` | the host accepted the base's `ctx.activity.log(name, detail)` | `name`; `detail` is a sanitised copy (same rules as the activity log: valid keys only, values as strings cut to 80 characters, `text` cut to 40) |
+| `'achievement'` / `'achievement:<id>'` | the base's `ctx.achievements.track(id, n)` actually raised the counter | `name`; `count` = how much it went up |
+| `'data'` | the base's `ctx.saveData(…)` reached disk | no value; read it with `ctx.base.data.read()` |
+| `'file'` / `'file:<vault path or glob>'` | the base's `ctx.app.writeFile(path, …)` reached disk | `name` = the normalised vault-relative path |
+
+```js
+const off = ctx.base.on('activity:review', (e) => { /* a review round ended: e.detail.count cards */ })
+ctx.base.on('file:**/*.deck.md', (e) => { /* e.name was just written */ })
+```
+
+- **Only calls that went through the host and succeeded**: a failed write, a base that was already turned off, an activity the host drops (invalid event name, a detail that can't cross processes) or a counter that didn't move (`n` ≤ 0, capped) are not reported. The base's own event bus and functions its buttons call directly are invisible; watch its view instead.
+- Plugins like Flashcards log one activity per review round but track one achievement per card: `'activity:review'` fires once per round, while listening to everything would fire dozens of times — so naming is required. An empty name after `'<route>:'`, `'*'`, an unknown route or `'data:…'` throws `TypeError` right away.
+- Events are delivered in a later task, after the base's call has settled: if your listener throws or is slow, the base's write result and timing don't change, and the error is recorded against the add-on. `on` returns an unsubscribe function; the host removes everything when the add-on stops.
+- While some add-on listens on a route, the promise the base's `saveData` / `writeFile` returns is a different object that settles one microtask later (same value, same failure reason). With nobody listening on that route, nothing changes.
+
+### Reading the base's data, read-only (step 3+)
+
+```js
+const decks = await ctx.base.files('**/*.deck.md')   // files in the vault: vault-relative paths
+const text = await ctx.app.readFile(decks[0])          // read contents with ctx.app.readFile as usual
+const saved = await ctx.base.data.read()               // the JSON the base stored with ctx.saveData
+const cache = await ctx.base.storage.readText('cache/index.json')
+const entries = await ctx.base.storage.list()          // its data folder (the app layer of ctx.storage)
+```
+
+- **A snapshot of what is on disk right now**, not the base's own read path: for a blob declared `syncData`, the base's own read reconciles with the cloud; the add-on's read doesn't.
+- **A failed read rejects; it is never "empty"**: `data.read()` returns `null` when nothing was ever saved, `readText` returns `null` for a missing file, `list()` returns `[]` for a missing folder; read errors and broken JSON reject (`err.code === 'plugin-data-unreadable'`).
+- **No writes**: the base keeps its data in memory and writes the whole blob back, so an outside write would be overwritten or would overwrite its unsaved changes. To change its data, edit the files it keeps in the vault, or run its commands.
+- `files(glob)` lists files in the vault (notes plus the other files the file tree shows; dot files and dot folders are skipped): `**` crosses folders, `*` matches within one segment, `?` one character, `{a,b}` alternatives.
+- **Who can read the saved JSON and the data folder** (there is no checkbox on the install card yet): only add-ons made on this device — a project in your Creations, run with "Load into Forsion" (a development copy). Add-ons installed from the store or dropped into the plugins folder get `err.code === 'addon-data-denied'` with `err.reason === 'not-local'`; a development copy of a package whose store version is also installed counts as from the store. Files in the vault are readable by everyone.
+- Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
+- `data.read()` hands out a view that records access: the host notes which fields you read (paths and types only, no values) to warn you when the base's data format changes after an update. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
+
 ## Demo stage: `ctx.stage` (2026-11-20+, experimental)
 
 To make demo images or videos of a feature (store screenshots, release notes, promo material), you can ask Forsion to start a **demo stage**: a separate, isolated copy of Forsion that only holds the demo content your plugin package ships and the plugins you name. It is not signed in and never touches the user's vault or plugin data. You drive it step by step, then take full-resolution screenshots or record video. Desktop only; declare it in the manifest:

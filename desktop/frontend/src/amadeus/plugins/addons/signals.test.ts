@@ -52,7 +52,7 @@ const ADDON = (signals: string[], id = 'flashcards-anki'): ExternalPluginSource 
 type Ctx = PluginContext & {
   saveData(v: unknown): Promise<void>
   activity: { log(e: string, d?: Record<string, unknown>): void }
-  achievements: { track(e: string, n?: number): void }
+  achievements: { track(e: string, n?: number): void; subscribe(cb: () => void): () => void; count(e: string, o?: { own?: boolean }): number }
 }
 const base = (): Ctx => g.__ctx.flashcards as Ctx
 /** 原插件停一下再起来:旧 ctx 变哑,拓展跟着停、跟着起(新的一份接着听)。 */
@@ -199,6 +199,42 @@ describe('① 四路:做成了才报、失败不报、不点名不给', () => {
     expect(parseSignal('activity:review')).toEqual({ route: 'activity', name: 'review' })
     expect(parseSignal('file:./a\\b.md')).toEqual({ route: 'file', name: 'a/b.md' })
     expect(addonHooks.byAddon('flashcards-anki')).toEqual([])
+  })
+})
+
+describe('①b 12-05 Codex 复核补的', () => {
+  it('活动:detail 带 getter 的不替原插件多调(getter 调用次数和没人听时一样)、不报;事件名按主进程那样整条 trim', async () => {
+    await load('activity:review')
+    let reads = 0
+    const detail = { get count() { reads++; return 3 } }
+    base().activity.log('review', detail)
+    base().activity.log('review ' as string)
+    await drain()
+    expect(reads).toBe(0) // act 是假桥(不克隆);真桥里 ipcRenderer.send 照样只调它那一次
+    expect(heard()).toEqual([{ as: 'activity:review', route: 'activity', name: 'review' }])
+  })
+
+  it('成就同步重入:原插件在成就变化的回调里又 track 同一个,两次各报涨的那一截,合起来等于真涨的', async () => {
+    await load('achievement:card')
+    const ctx = base()
+    const start = ctx.achievements.count('card', { own: true }) // 成就计数是全局 store,前面的用例也加过
+    let again = true
+    ctx.achievements.subscribe(() => { if (again) { again = false; ctx.achievements.track('card', 2) } })
+    ctx.achievements.track('card', 1)
+    await drain()
+    expect(heard().map((h) => h.count)).toEqual([2, 1])
+    expect(ctx.achievements.count('card', { own: true }) - start).toBe(3)
+  })
+
+  it('写文件的名字按落盘口径折好(sub/../deck.md → deck.md);没有写盘的桥时 saveData「成功」却没写,不报', async () => {
+    await load('file:deck.md', 'data')
+    await base().app.writeFile('sub/../deck.md', 'x')
+    const api = (await import('../../api')).amadeus as unknown as Record<string, unknown>
+    const write = api.writePluginData
+    delete api.writePluginData
+    try { await base().saveData({ a: 1 }) } finally { api.writePluginData = write }
+    await drain()
+    expect(heard()).toEqual([{ as: 'file:deck.md', route: 'file', name: 'deck.md' }])
   })
 })
 

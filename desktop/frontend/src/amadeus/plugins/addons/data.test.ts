@@ -32,7 +32,8 @@ vi.mock('../../api', () => ({
     listPages: async () => { env.calls.push('listPages'); return env.pages },
     listFiles: async () => { env.calls.push('listFiles'); if (env.failList) throw env.failList; return env.files },
     readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => { env.calls.push('writeTextFile') },
-    readPluginData: async (id: string) => { env.calls.push(`readPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
+    readPluginData: async (id: string) => { env.calls.push(`readPluginData:${id}`); return env.data.get(id) ?? null },
+    peekPluginData: async (id: string) => { env.calls.push(`peekPluginData:${id}`); if (env.failRead) throw env.failRead; return env.data.get(id) ?? null },
     writePluginData: async (id: string) => { env.calls.push(`writePluginData:${id}`) },
     pluginStorage: async (req: { id: string; op: string; path: string }) => {
       env.calls.push(`storage:${req.op}:${req.id}:${req.path}`)
@@ -95,7 +96,7 @@ describe('① 快照读', () => {
     expect(saved!.remindedOn).toBe('2026-12-05')
     expect(saved!.deck.cards.map((c) => c.due)).toEqual([1, 2])
     expect(JSON.parse(JSON.stringify(saved))).toEqual(JSON.parse(stored))
-    expect(env.calls).toEqual(['readPluginData:flashcards'])
+    expect(env.calls).toEqual(['peekPluginData:flashcards']) // 只读口;不走 readPluginData(那条读到坏文件会记账)
     expect(fetchSpy).not.toHaveBeenCalled()
     expect(env.data.get('flashcards')).toBe(stored)
   })
@@ -116,7 +117,7 @@ describe('① 快照读', () => {
     env.data.set(market, '{"a":1}')
     await load(src(market, keep(market), { packageId: 'flashcards', version: '1.3.0' }), ADDON())
     await expect(addon().data.read()).resolves.toEqual({ a: 1 })
-    expect(env.calls).toContain(`readPluginData:${market}`)
+    expect(env.calls).toContain(`peekPluginData:${market}`)
   })
 })
 
@@ -129,7 +130,7 @@ describe('② 谁能读另存的 JSON 和数据文件夹', () => {
     expect(await reason(addon().storage.readText('cache.txt'))).toBe('denied:not-local')
     expect(await reason(addon().storage.list())).toBe('denied:not-local')
     await expect(addon().files('**/*.deck.md')).resolves.toEqual(['Decks/Smoke.deck.md', 'Decks/sub/Two.deck.md'])
-    expect(env.calls.filter((c: string) => c.startsWith('readPluginData') || c.startsWith('storage:'))).toEqual([])
+    expect(env.calls.filter((c: string) => c.startsWith('peekPluginData') || c.startsWith('readPluginData') || c.startsWith('storage:'))).toEqual([])
   })
 
   it('把商店的包复制成本地副本:本机还装着同一个包的商店版时,这份开发副本按商店来的算', async () => {
@@ -203,6 +204,14 @@ describe('⑤ 读过的字段 / 挂接表', () => {
     expect(JSON.stringify(rec)).not.toContain('not read')
     expect(JSON.stringify(rec)).not.toContain('"S"')
     expect(JSON.parse(localStorage.getItem('amadeus.addon.dataFields.flashcards-anki')!)).toEqual(rec)
+  })
+
+  it('原插件的版本号是 __proto__ 也只是一个键,不碰 Object.prototype', async () => {
+    env.data.set('flashcards', '{"a":1}')
+    await load(BASE('flashcards', { version: '__proto__' }), ADDON())
+    void (await addon().data.read<{ a: number }>())!.a
+    expect(({} as Record<string, unknown>).$).toBeUndefined()
+    expect(Object.keys(addonDataFields('flashcards-anki')!.versions)).toEqual(['__proto__'])
   })
 
   it('本机那份读不出来:这次只记在内存里,不写回去盖掉', async () => {

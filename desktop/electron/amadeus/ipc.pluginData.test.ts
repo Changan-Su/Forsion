@@ -147,3 +147,17 @@ it('⑨ 要求先另存 → 现有那份另存成 .replaced-<时间> 再写;没�
   } finally { spy.mockRestore() }
   expect(await read('demo')).toBe('{"from":"cloud"}')
 })
+
+// 插件拓展读原插件那份(2026-12-05,addons/data.ts):只读口 plugins:data-peek 和 read 回的一样,但读到坏内容不记账 ——
+// 原插件之后那次写照常、不另存(记了账的话另存不成就会拒写)。负对照:peek 改成走 read 的记账 → 这条红。
+it('⑩ 只读口 peek:不存在 → null、读出错照抛、坏内容原文照回;读到坏内容不记账,原插件之后的写不另存', async () => {
+  const peek = (id: string) => invoke('plugins:data-peek', id) as Promise<string | null>
+  expect(await peek('demo')).toBeNull()
+  await fs.writeFile(path.join(dataDir(), 'demo.json'), '{"half":')
+  expect(await peek('demo')).toBe('{"half":')
+  await write('demo', '{"a":1}')
+  expect(await backups('demo')).toEqual([])
+  expect(await peek('demo')).toBe('{"a":1}')
+  await fs.mkdir(path.join(dataDir(), 'dir.json'))
+  await expect(peek('dir')).rejects.toThrow()
+})
