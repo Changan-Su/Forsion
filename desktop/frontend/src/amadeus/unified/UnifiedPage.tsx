@@ -4676,9 +4676,10 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
                 x={turnSub.x} y={turnSub.y} anchorTop={turnSub.anchorTop}
                 onClick={(e) => e.stopPropagation()} onMouseEnter={() => clearTimeout(subCloseTimer.current)}>
                 {turnIntoItems().map(({ k, icon: Icon, label, run }) => (
-                  <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}>
+                  // 键位画在 ::after(data-key)里:不进按钮的文字,读菜单文字的地方(台架、读屏的名字)照旧只有「正文」「标题 1」
+                  <button key={k} role="menuitemradio" aria-checked={k === current} tabIndex={-1} data-kind={k} onClick={run}
+                    data-key={!isCoarsePointer() ? turnKeyHint(k) ?? undefined : undefined}>
                     <Icon size={13} /> {label}
-                    {!isCoarsePointer() && turnKeyHint(k) && <span className="ubm-key">{turnKeyHint(k)}</span>}
                     {k === current && <Check size={13} className="ubm-check" />}
                   </button>
                 ))}

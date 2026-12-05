@@ -80,10 +80,9 @@ export function BlockMenuSearch({ query, onQuery, turnItems, colorItems }: {
             <div key={g.id} role="group" aria-label={g.label}>
               <div className="ubm-label">{g.label}</div>
               {g.items.map((it) => (
-                <button key={it.key} role="menuitem" tabIndex={-1} onClick={it.run}>
+                <button key={it.key} role="menuitem" tabIndex={-1} onClick={it.run} data-key={it.hint ?? undefined}>
                   {it.svg ? <span className="ubm-ic" dangerouslySetInnerHTML={{ __html: it.svg }} /> : it.icon}
                   {it.label}
-                  {it.hint && <span className="ubm-key">{it.hint}</span>}
                 </button>
               ))}
             </div>
