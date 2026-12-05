@@ -532,12 +532,13 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const bareNames = dbRenameBareNames(oldRel, newPath)
     const refIo = {
       listFiles: () => vault.listFiles(),
+      listPages: () => vault.listPages(),
       resolveBare: async (n: string): Promise<string | null> => {
         const abs = await vault.resolveAttachment('', n)
         return abs ? vaultRel(path.relative(vault.getRoot()!, abs)) : null
       },
     }
-    const refsBefore = await snapshotDbRefs(bareNames, refIo)
+    const refsBefore = await snapshotDbRefs(bareNames, refIo, oldRel)
     await vault.moveEntry(oldRel, newPath)
 
     // title 同步:name = 新 basename。parseDb 失败(损坏文件)只移动不动内容。
@@ -550,7 +551,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
 
     // 引用重写(纯函数 rewriteDbRefs,规则见其注释)。
     // ponytail: 朴素全库扫描,个人 vault 规模足够;[名](rel.db) 形式的 md 链接 v1 不重写。
-    const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo) }
+    const plan = { oldRel, newRel: newPath, before: refsBefore, after: await snapshotDbRefs(bareNames, refIo, newPath) }
     const rewrittenPages: string[] = []
     for (const p of await vault.listPages()) {
       const pRel = norm(p)

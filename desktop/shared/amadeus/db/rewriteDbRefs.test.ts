@@ -2,18 +2,20 @@ import { describe, expect, it } from 'vitest'
 import { dbRenameBareNames, resolveDbRef, rewriteDbRefs, type DbRefSnapshot, type DbRenamePlan } from './rewriteDbRefs'
 
 /** 快照:裸名嵌入的去向按给定顺序取第一个同名文件(模拟主进程 findByBasename 的遍历序)。 */
-const snap = (files: string[], order: string[] = files): DbRefSnapshot => {
+const snap = (files: string[], order: string[] = files, pages: string[] = [], also: string[] = []): DbRefSnapshot => {
   const bareEmbeds = new Map<string, string | null>()
   for (const f of files) {
     const k = f.slice(f.lastIndexOf('/') + 1).toLowerCase()
     if (!bareEmbeds.has(k)) bareEmbeds.set(k, order.find((o) => o.slice(o.lastIndexOf('/') + 1).toLowerCase() === k) ?? null)
   }
-  return { files, bareEmbeds }
+  return { files, pages, bareEmbeds, also }
 }
 /** 一次同目录改名:after 的文件表 = before 里把旧路径换成新路径。order = 遍历序(缺省 = 文件表顺序)。 */
-const plan = (oldRel: string, newRel: string, files: string[], order?: string[]): DbRenamePlan => {
+const plan = (oldRel: string, newRel: string, files: string[], order?: string[], pages: string[] = []): DbRenamePlan => {
   const swap = (l: string[]): string[] => l.map((f) => (f === oldRel ? newRel : f))
-  const p: DbRenamePlan = { oldRel, newRel, before: snap(files, order), after: snap(swap(files), order && swap(order)) }
+  const p: DbRenamePlan = {
+    oldRel, newRel, before: snap(files, order, pages, [oldRel]), after: snap(swap(files), order && swap(order), pages, [newRel]),
+  }
   // 改名后才出现的新名字也要有一份去向(快照只问 dbRenameBareNames 给的那几个)
   for (const n of dbRenameBareNames(oldRel, newRel)) {
     for (const s of [p.before, p.after]) {
@@ -109,14 +111,46 @@ describe('rewriteDbRefs:只改确实指向被改名那份的(12-05)', () => {
     expect(rewriteDbRefs('[[A/Budget.db]] ![[x/Budget.db]]', 'C/N.md', p)).toBe('[[A/Budget.db]] ![[x/Budget.db]]')
   })
 
-  it('库根文件被同名裸名遮蔽、写不出精确形态:原本指它的照旧换成新名', () => {
-    const p = plan('Budget.db', 'Report.db', ['A/Report.db', 'Budget.db'])
+  it('库根文件被同名裸名遮蔽:嵌入写页相对路径钉住;双链没有库根写法,照旧换成新名', () => {
+    const p = plan('Budget.db', 'Report.db', ['A/Report.db', 'Budget.db']) // 遍历序 A 在前
+    expect(rewriteDbRefs('![[Budget.db]]', 'N.md', p)).toBe('![[./Report.db]]')
+    expect(rewriteDbRefs('- ![[Budget.db|v]]', 'S/N.md', p)).toBe('- ![[../Report.db|v]]')
     expect(rewriteDbRefs('[[Budget.db]]', 'C/N.md', p)).toBe('[[Report.db]]')
+  })
+
+  it('同名笔记优先:`x.db.md` 这篇笔记存在时 [[x.db]] 是笔记链接,不碰', () => {
+    const p = plan('B/Budget.db', 'B/Report.db', ['A/Report.db', 'B/Budget.db'], undefined, ['C/Report.db.md'])
+    expect(rewriteDbRefs('[[Report.db]]', 'B/N.md', p)).toBe('[[Report.db]]')
+    // 指向表的照改;候选写法若会落到同名笔记上就换下一个
+    const q = plan('B/Budget.db', 'B/Report.db', ['B/Budget.db'], undefined, ['Report.db.md'])
+    expect(rewriteDbRefs('[[Budget.db]]', 'C/N.md', q)).toBe('[[B/Report.db]]')
+  })
+
+  it('双链的 #锚点 尾巴原样接回;带 # 的独占一段的嵌入编辑器不当表格,不碰', () => {
+    const p = plan('a.db', 'b.db', ['a.db'])
+    expect(rewriteDbRefs('[[a.db#视图]] 和 [[a.db#x|别名]]', 'p.md', p)).toBe('[[b.db#视图]] 和 [[b.db#x|别名]]')
+    expect(rewriteDbRefs('![[a.db#x]]', 'p.md', p)).toBe('![[a.db#x]]')
+  })
+
+  it('带路径的嵌入按 %XX 解码后的名字判', () => {
+    const p = plan('A/Plan Q.db', 'A/Plan R.db', ['A/Plan Q.db'])
+    expect(rewriteDbRefs('![[A/Plan%20Q.db]]', 'N.md', p)).toBe('![[A/Plan R.db]]')
+  })
+
+  it('点开头文件夹里的表(listFiles 看不到,dbRead 读得到):带路径的嵌入照样跟着改', () => {
+    const p = plan('.private/Budget.db', '.private/Report.db', [])
+    expect(rewriteDbRefs('![[.private/Budget.db]]', 'N.md', p)).toBe('![[.private/Report.db]]')
+  })
+
+  it('大小写敏感的卷上同目录两份只差大小写:按精确的那份判', () => {
+    const p = plan('A/Budget.db', 'A/Report.db', ['A/Budget.db', 'A/budget.db'])
+    expect(rewriteDbRefs('![[./budget.db]]', 'A/N.md', p)).toBe('![[./budget.db]]')
+    expect(rewriteDbRefs('![[./Budget.db]]', 'A/N.md', p)).toBe('![[./Report.db]]')
   })
 })
 
 describe('resolveDbRef', () => {
-  const s = snap(['notes/sub/a.db', 'sub/a.db', 'x y.db'])
+  const s = snap(['notes/sub/a.db', 'sub/a.db', 'x y.db'], undefined, ['note.db.md'])
   it('带路径的嵌入:页相对优先,再库根;解码 %20;越出库根 → null', () => {
     expect(resolveDbRef('sub/a.db', true, 'notes/p.md', s)).toBe('notes/sub/a.db')
     expect(resolveDbRef('sub/a.db', true, 'other/p.md', s)).toBe('sub/a.db')
@@ -126,5 +160,6 @@ describe('resolveDbRef', () => {
   it('带路径的双链:只认库根精确(同渲染端 resolveVaultPath)', () => {
     expect(resolveDbRef('sub/a.db', false, 'notes/p.md', s)).toBe('sub/a.db')
     expect(resolveDbRef('SUB/A.db', false, 'notes/p.md', s)).toBe('sub/a.db')
+    expect(resolveDbRef('note.db', false, 'p.md', s)).toBeNull() // 笔记链接
   })
 })

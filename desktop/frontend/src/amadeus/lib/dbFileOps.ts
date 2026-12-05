@@ -12,6 +12,9 @@ export async function renameDb(oldPath: string, newBase: string): Promise<string
   // 原先只冲活动面板 + dbStore —— 开着引用页的 v4 统一编辑器(写盘管线不在 scope store 里)和别的 v3 面板
   // 待写的字在改写之后才落盘,CAS 拒写后同一行的冲突按「本地胜」把旧链接写回(12-05)。dbStore / 白板的防抖写也在里面。
   await flushAllScopes()
+  // 表的防抖写紧挨着 IPC 再冲一次(同原先「先笔记、后表」的顺序):上面并行冲刷等笔记 I/O 时别处改的单元格,
+  // 否则 IPC 回来 dropByPath(oldPath) 会连计时器一起扔掉(Codex 复核)。
+  await useDbStore.getState().flushAll()
   const { newPath, rewrittenPages } = await amadeus.renameDbFile(oldPath, newBase)
   if (newPath === oldPath) return newPath
   useDbStore.getState().dropByPath(oldPath)

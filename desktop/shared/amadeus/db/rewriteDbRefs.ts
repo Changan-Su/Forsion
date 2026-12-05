@@ -9,7 +9,8 @@
  *   · 遮蔽:新名字抢走了别人原本的裸名引用(同目录优先 / 遍历序)→ 被抢的钉成全路径。
  *
  *  「现行解析」按语法分两套,和编辑器里实际发生的一致(两套裸名规则本身不一致,是已知的另一件事):
- *   · 双链 `[[x.db]]`:渲染端 resolveFileLink → resolveVaultPath(同目录优先,再字典序首个;大小写不敏感);
+ *   · 双链 `[[x.db]]` / `[[x.db#锚]]`:渲染端 resolveWikiTarget —— 先按笔记名(`x.db.md` 这篇笔记存在就是笔记链接,
+ *     不归本函数管),再 resolveVaultPath(同目录优先,再字典序首个;大小写不敏感);
  *   · 嵌入 `![[x.db]]`(独占一段,列表项 / 引用里的段落也算 —— 同 unified/embedLayer 的 EMBED_RE):主进程
  *     dbRead → resolveAttachment —— 带路径的先按页相对、再按库根;裸名走 findByBasename(库里遍历序首个,
  *     与源笔记无关,只有文件系统知道顺序)→ 由调用方问好放进快照。和正文混排、在表格格里的 `![[x.db]]`
@@ -17,14 +18,19 @@
  *
  *  只有旧名、新名这两个文件名的引用去向可能变,其余一律不看。围栏代码块里的不是引用,跳过。
  *  已知缺口:`[名](rel.db)` markdown 链接不重写(v1)。 */
-import { mapOutsideFences } from '../links'
+import { mapOutsideFences, resolvePageName } from '../links'
 import { resolveVaultPath } from '../vaultPath'
 
 export interface DbRefSnapshot {
   /** 库里的非笔记文件(listFiles,渲染端 pageStore.files 同源):双链解析、带路径嵌入判存在用。 */
   files: readonly string[]
+  /** 库里的笔记(listPages,已排序):`[[x.db]]` 先按笔记名解析(笔记优先于文件,同 resolveWikiTarget)。 */
+  pages: readonly string[]
   /** 裸名嵌入的实际去向(主进程 resolveAttachment 的答案),键 = 小写文件名,只含 dbRenameBareNames 给的那几个。 */
   bareEmbeds: ReadonlyMap<string, string | null>
+  /** 带路径嵌入判存在时 files 之外还算的文件:这次改名的那份。它在点开头的文件夹里时 listFiles 看不到,
+   *  主进程的 fs.access 却读得到(只从表格嵌入的标题改得到名)。 */
+  also: readonly string[]
 }
 
 export interface DbRenamePlan {
@@ -39,7 +45,7 @@ export interface DbRenamePlan {
 const norm = (s: string): string => s.replace(/\\/g, '/')
 const lower = (s: string): string => s.toLowerCase()
 const baseOf = (p: string): string => p.slice(p.lastIndexOf('/') + 1)
-const same = (a: string | null | undefined, b: string): boolean => a != null && lower(norm(a)) === lower(norm(b))
+const dirOf = (p: string): string => p.slice(0, Math.max(0, p.lastIndexOf('/')))
 const safeDecode = (s: string): string => { try { return decodeURIComponent(s) } catch { return s } }
 /** `![[..]]` 前面只有列表 / 任务 / 引用标记、后面只剩空白 = 独占一段 → 编辑器把它渲染成表格嵌入。 */
 const BLOCK_PREFIX = /^\s*(?:(?:>\s?)|(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)*$/
@@ -59,10 +65,22 @@ const joinRel = (dir: string, rel: string): string | null => {
   return out.join('/')
 }
 
+/** 从 dir 指到库相对路径 to 的页相对写法(总带 `/`,好让嵌入走路径解析):`./x.db`、`../A/x.db`。 */
+const relFrom = (dir: string, to: string): string => {
+  const a = dir ? dir.split('/') : []
+  const b = to.split('/')
+  let i = 0
+  while (i < a.length && i < b.length - 1 && a[i] === b[i]) i++
+  const up = a.length - i
+  return `${up ? '../'.repeat(up) : './'}${b.slice(i).join('/')}`
+}
+
 /** 库里有没有这个文件(精确优先,再大小写不敏感 —— mac / Windows 的 fs.access 不分大小写)→ 库里的原样写法。 */
-const findFile = (files: readonly string[], rel: string | null): string | null => {
+const findFile = (lists: ReadonlyArray<readonly string[]>, rel: string | null): string | null => {
   if (!rel) return null
-  return files.find((f) => norm(f) === rel) ?? files.find((f) => lower(norm(f)) === lower(rel)) ?? null
+  for (const l of lists) { const hit = l.find((f) => f === rel); if (hit) return hit }
+  for (const l of lists) { const hit = l.find((f) => lower(f) === lower(rel)); if (hit) return hit }
+  return null
 }
 
 /** 这次改名要问调用方「裸名嵌入落在哪份」的文件名:旧名与新名(去向只可能在这两个名字上变)。 */
@@ -70,52 +88,66 @@ export function dbRenameBareNames(oldRel: string, newRel: string): string[] {
   return [...new Set([baseOf(norm(oldRel)), baseOf(norm(newRel))])]
 }
 
-/** 取一份快照:files = listFiles();resolveBare(名) = 主进程对裸名 `![[名]]` 的解析(库相对路径 / null)。 */
+/** 取一份快照:files / pages = listFiles() / listPages();resolveBare(名) = 主进程对裸名 `![[名]]` 的解析
+ *  (库相对路径 / null);also = 这次改名的那份(移动前给旧路径,移动后给新路径)。 */
 export async function snapshotDbRefs(
   names: readonly string[],
-  io: { listFiles(): Promise<string[]>; resolveBare(name: string): Promise<string | null> },
+  io: { listFiles(): Promise<string[]>; listPages(): Promise<string[]>; resolveBare(name: string): Promise<string | null> },
+  also: string,
 ): Promise<DbRefSnapshot> {
   const files = (await io.listFiles()).map(norm)
+  const pages = (await io.listPages()).map(norm).sort()
   const bare = await Promise.all(names.map(async (n) => [lower(n), await io.resolveBare(n)] as const))
-  return { files, bareEmbeds: new Map(bare.map(([n, p]) => [n, p == null ? null : norm(p)])) }
+  return { files, pages, bareEmbeds: new Map(bare.map(([n, p]) => [n, p == null ? null : norm(p)])), also: [norm(also)] }
 }
 
-/** 一条 `.db` 引用在这份快照下指向哪份(库相对路径;指不到 = null)。target 不含 `|` 尾巴。 */
+/** 一条 `.db` 引用在这份快照下指向哪份(库相对路径;指不到 / 是笔记链接 = null)。target 不含 `|` / `#` 尾巴。 */
 export function resolveDbRef(target: string, embed: boolean, pageRel: string, snap: DbRefSnapshot): string | null {
   const t = norm(target.trim())
-  if (!embed) return resolveVaultPath(t, snap.files, pageRel)
+  if (!embed) return resolvePageName(t, snap.pages as string[], pageRel) ? null : resolveVaultPath(t, snap.files, pageRel)
   if (!t.includes('/')) return snap.bareEmbeds.get(lower(t)) ?? null
   const dec = safeDecode(t.replace(/^<|>$/g, ''))
   if (dec.startsWith('/')) return null // 绝对路径:resolveAttachment 解到库外 → 拒绝
-  const page = norm(pageRel)
-  return findFile(snap.files, joinRel(page.slice(0, Math.max(0, page.lastIndexOf('/'))), dec)) ?? findFile(snap.files, joinRel('', dec))
+  const lists = [snap.files, snap.also]
+  return findFile(lists, joinRel(dirOf(norm(pageRel)), dec)) ?? findFile(lists, joinRel('', dec))
 }
+
+/** 改名的那份在快照里的原样写法(调用方给的路径大小写可能跟盘上不一样)。 */
+const canon = (rel: string, snap: DbRefSnapshot): string => findFile([snap.files], norm(rel)) ?? norm(rel)
 
 export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePlan): string {
   if (!source.includes('[[')) return source
-  const oldRel = norm(plan.oldRel)
-  const newRel = norm(plan.newRel)
+  const oldRel = canon(plan.oldRel, plan.before)
+  const newRel = canon(plan.newRel, plan.after)
   const names = new Set(dbRenameBareNames(oldRel, newRel).map(lower))
+  const pageDir = dirOf(norm(pageRel))
   return mapOutsideFences(source, (line) =>
     line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
-      // 名字止于第一个 `|` 或表格里的 `\|`(同 rewriteNoteRefs.splitInner):尾巴(别名 / 视图)原样接回。
-      const cut = inner.search(/\\\||\|/)
+      const embed = bang === '!' && isBlockEmbed(line, at, m.length)
+      // 名字止于第一个 `|`、表格里的 `\|`,双链还止于 `#`(同 rewriteNoteRefs.splitInner / resolveWikiTarget):
+      // 尾巴(别名 / 视图 / 锚点)原样接回。带 `#` 的独占一段的 `![[..]]` 编辑器不当表格嵌入,不管。
+      const cut = inner.search(embed ? /\\\||\|/ : /\\\||[#|]/)
       const t = norm((cut < 0 ? inner : inner.slice(0, cut)).trim())
       const suffix = cut < 0 ? '' : inner.slice(cut)
-      if (!/\.db$/i.test(t) || !names.has(lower(baseOf(t)))) return m
-      const embed = bang === '!' && isBlockEmbed(line, at, m.length)
+      if (embed && t.includes('#')) return m
+      // 带路径的嵌入按 %XX 解码后的名字解析(普通双链和裸名嵌入不解码)。
+      const shown = embed && t.includes('/') ? safeDecode(t) : t
+      if (!/\.db$/i.test(shown) || !names.has(lower(baseOf(shown)))) return m
       const was = resolveDbRef(t, embed, pageRel, plan.before)
-      if (!was) return m // 本来就是断的:不接手,断的保持断
-      const toOld = same(was, oldRel)
+      if (!was) return m // 本来就是断的(或是笔记链接):不接手,断的保持断
+      const toOld = was === oldRel
       const want = toOld ? newRel : was
-      if (same(resolveDbRef(t, embed, pageRel, plan.after), want)) return m // 现在的写法仍准确
+      const points = (c: string): boolean => resolveDbRef(c, embed, pageRel, plan.after) === want
+      if (points(t)) return m // 现在的写法仍准确
       const wantBase = baseOf(want)
-      // 原文带路径 → 保持带路径(只换最后一段),不替用户降级成裸名;都指不准再写库根全路径。
-      const cands = t.includes('/') ? [t.slice(0, t.lastIndexOf('/') + 1) + wantBase, want] : [wantBase, want]
-      const hit = cands.find((c) => same(resolveDbRef(c, embed, pageRel, plan.after), want))
+      // 原文带路径 → 保持带路径(只换最后一段),不替用户降级成裸名;再试库根全路径;嵌入还能写页相对路径
+      // (`./Report.db` 能钉住库根那份,双链没有这种写法)。
+      const cands = [t.includes('/') ? t.slice(0, t.lastIndexOf('/') + 1) + wantBase : wantBase, want]
+      if (embed) cands.push(relFrom(pageDir, want))
+      const hit = cands.find(points)
       if (hit) return `${bang}[[${hit}${suffix}]]`
-      // 写不出精确指得到它的形态(如库根文件被别处同名裸名遮蔽):原本指旧文件的,旧名已不再指它,换成新名
-      // (至少名字对,同改前的行为);只是被遮蔽的那些不动,不比原样更好。
+      // 写不出精确指得到它的形态(只剩双链指库根文件、被别处同名文件遮蔽这一种):原本指旧文件的,旧名已不再指它,
+      // 换成新名(至少名字对,同改前的行为);只是被遮蔽的那些不动,不比原样更好。
       return toOld ? `${bang}[[${cands[0]}${suffix}]]` : m
     }),
   )

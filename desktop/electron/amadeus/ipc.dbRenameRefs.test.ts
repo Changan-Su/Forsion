@@ -65,19 +65,30 @@ const embedOf = async (page: string, ref: string): Promise<string | null> => {
   return r.status === 'missing' ? null : r.path
 }
 
-/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份:独占一段的嵌入问主进程 dbRead(编辑器的表格嵌入),
- *  双链与混在正文 / 表格格里的 `![[..]]`(渲染成链接)按渲染端同款 resolveVaultPath。 */
+/** 这篇笔记里每条 `.db` 引用(围栏代码块外)此刻指向库里哪份(照编辑器读):独占一段的 `![[x.db]]` 是表格嵌入,
+ *  问主进程 dbRead;双链与混在正文 / 表格格里的 `![[..]]` 渲染成链接,先按笔记名(同名笔记优先)、再按渲染端同款
+ *  resolveVaultPath。笔记链接记作 `note:路径`,也必须原样保持。 */
 async function targets(page: string): Promise<Array<[string, string | null]>> {
   const { resolveVaultPath } = await import('@amadeus-shared/vaultPath')
+  const { resolvePageName } = await import('@amadeus-shared/links')
   const files: string[] = await invoke(IPC.listFiles)
+  const pages: string[] = await invoke(IPC.listPages)
   const out: Array<[string, string | null]> = []
   let fence = false
   for (const line of (await read(page)).split('\n')) {
     if (/^\s*```/.test(line)) { fence = !fence; continue }
     if (fence) continue
-    for (const m of line.matchAll(/(!?)\[\[([^\]|\\\n]+?\.db)(?:\\?\|[^\]\n]*)?\]\]/gi)) {
-      const block = m[1] && /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*$/.test(line.slice(0, m.index)) && !line.slice(m.index! + m[0].length).trim()
-      out.push([m[0], block ? await embedOf(page, m[2]) : resolveVaultPath(m[2], files, page)])
+    for (const m of line.matchAll(/(!?)\[\[([^\]\n]+)\]\]/g)) {
+      const block = !!m[1] && /^(?:\s*(?:>|[-*+]|\d+[.)]))*\s*$/.test(line.slice(0, m.index)) && !line.slice(m.index! + m[0].length).trim()
+      if (block) {
+        const name = m[2].split('|')[0].trim()
+        if (!name.includes('#') && /\.db$/i.test(name)) out.push([m[0], await embedOf(page, name)])
+        continue
+      }
+      const name = m[2].split(/\\\||[#|]/)[0].trim()
+      if (!/\.db$/i.test(name)) continue
+      const note = resolvePageName(name, pages, page)
+      out.push([m[0], note ? `note:${note}` : resolveVaultPath(name, files, page)])
     }
   }
   return out
@@ -144,6 +155,23 @@ it('新名与别处同名:裸名写回会落到别处时写全路径;新文件�
   expect(await read('B/Notes.md')).toBe('[[Report.db]]\n')
   expect(await read('B/Other.md')).toBe('[[A/Report.db]]\n')
   expect(await read('A/Notes.md')).toBe('[[Report.db]]\n')
+})
+
+it('同名笔记优先:有 Report.db.md 这篇笔记时 [[Report.db]] 是笔记链接,改名不碰它', async () => {
+  await seed({
+    'A/Report.db': db('Report'), 'B/Budget.db': db('Budget'), 'C/Report.db.md': '# 笔记\n',
+    'B/N.md': '[[Report.db]] [[Budget.db#视图]]\n', 'B/Other.md': '[[Budget.db]]\n',
+  })
+  await expectFollows(['B/N.md', 'B/Other.md'], 'B/Budget.db', 'Report', 'B/Report.db')
+  expect(await read('B/N.md')).toBe('[[Report.db]] [[B/Report.db#视图]]\n')
+})
+
+it('点开头文件夹里的表(树上看不到,嵌入读得到):从嵌入标题改名,带路径的嵌入跟着改', async () => {
+  await seed({ '.private/Budget.db': db('Budget'), 'N.md': '![[.private/Budget.db]]\n' })
+  expect(await embedOf('N.md', '.private/Budget.db')).toBe('.private/Budget.db') // 防空过:改名前读得到
+  expect(await invoke(IPC.renameDbFile, '.private/Budget.db', 'Report')).toMatchObject({ newPath: '.private/Report.db', rewrittenPages: ['N.md'] })
+  expect(await read('N.md')).toBe('![[.private/Report.db]]\n')
+  expect(await embedOf('N.md', '.private/Report.db')).toBe('.private/Report.db')
 })
 
 it('代码块里的不是引用,不改', async () => {
