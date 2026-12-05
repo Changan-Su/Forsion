@@ -205,8 +205,8 @@ describe('③ 拓展的 ctx', () => {
     expect({ id: base.id, packageId: base.packageId, version: base.version }).toEqual({ id: market, packageId: 'flashcards', version: '1.3.0' })
     expect(typeof base.commands.before('export', () => {})).toBe('function') // 第 2 步起命令那三个是真的(commands.test.ts)
     expect(() => base.on('activity:review', () => {})).toThrow(/not available yet/)
-    expect(() => base.view('review')).toThrow(AddonNotImplementedError)
-    expect(() => base.menu({ has: 'CSV' })).toThrow(AddonNotImplementedError)
+    expect(typeof base.view('review').insert).toBe('function') // 第 4 步:界面锚点 / 菜单已实现
+    expect(typeof base.menu({ has: 'CSV' }).add).toBe('function')
     expect(() => base.files('**/*.deck.md')).toThrow(AddonNotImplementedError)
     expect(g.__ctx.flashcards.base).toBeUndefined() // 原插件(它的体把 ctx 记在 flashcards 名下)
   })
