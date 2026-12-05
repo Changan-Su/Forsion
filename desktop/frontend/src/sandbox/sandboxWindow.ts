@@ -528,11 +528,13 @@ function openView(pluginId: string, view?: string): boolean {
   return true
 }
 
-/** 被测的是拓展时它叠的原插件的运行身份(沙箱从用户那份拷进来的那份);不是拓展 / 原插件不在 = undefined。 */
+/** 被测的是拓展时它叠的原插件的运行身份(沙箱从用户那份拷进来的那份);不是拓展 / 原插件不在 = undefined。
+ *  只认一层:原插件自己又是拓展(装载器本来就拒这种链)时也当没有,免得 A → B → A 来回找视图找到爆栈(Codex 12-05)。 */
 function baseIdOf(pluginId: string): string | undefined {
   const s = usePluginStore.getState()
   const p = s.plugins.find((x) => x.id === pluginId)
-  return p?.extends?.length ? baseOfAddon(p, s.plugins)?.id : undefined
+  const base = p?.extends?.length ? baseOfAddon(p, s.plugins) : undefined
+  return base && !base.extends?.length ? base.id : undefined
 }
 
 /** 命令跑了这么久还没完,先回「开始了、还在跑」:多半是它弹了自己的选择框 / 对话框在等人点(11-15 反馈:等满主进程的

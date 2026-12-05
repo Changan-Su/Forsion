@@ -251,7 +251,8 @@ the sandbox (only when the plugin under test is an add-on), and lands on the bas
 base's commands as well as the add-on's; `screenshot` with `view` opens the base's view by its id. The status line says
 whether the base was found and whether Plugin add-ons is on in the user's own Forsion (off = tell them to turn it on).
 No base installed in the user's Forsion = the add-on has nothing to sit on and doesn't start: check `extends.id` is the
-base's manifest id. Inside the sandbox the add-on counts as made on this device, like "Load into Forsion". The status
+base's manifest id (the base also counts as missing when two store installs declare that id and no plain folder has it,
+or when the base is itself an add-on). Inside the sandbox the add-on counts as made on this device, like "Load into Forsion". The status
 `logs` hold the add-on's own console output only, not the base's.
 
 ## Complete examples
@@ -320,7 +321,9 @@ ctx.registerCommand({
     const out = []
     for (const path of await ctx.base.files('**/*.deck.md')) {
       const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
-      const name = path.split('/').pop().replace(/\.deck\.md$/, '')
+      const stem = path.split('/').pop().replace(/\.deck\.md$/, '')
+      let name = stem
+      for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // two folders can each hold a deck with this name
       if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
     }
     ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)

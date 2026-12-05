@@ -928,7 +928,9 @@ ctx.registerCommand({
     const out = []
     for (const path of await ctx.base.files('**/*.deck.md')) {
       const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
-      const name = path.split('/').pop().replace(/\.deck\.md$/, '')
+      const stem = path.split('/').pop().replace(/\.deck\.md$/, '')
+      let name = stem
+      for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // two folders can each hold a deck with this name
       if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
     }
     ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)

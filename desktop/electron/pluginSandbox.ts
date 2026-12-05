@@ -136,29 +136,34 @@ export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> 
   return out
 }
 
-/** 用户那份 Forsion 里装着的原插件(拓展的 `extends.id` = 原插件的包名):商店装的 market-<uuid> 按清单里的 id 认、优先(装载器会拿它
- *  顶掉同包名的普通目录),否则按生效 id 认普通目录。找不到 = null。 */
+/** 用户那份 Forsion 里装着的原插件(拓展的 `extends.id` = 原插件的包名),认法和宿主一样(shared/pluginAliases):
+ *  正好一个商店目录 market-<uuid> 的清单 id 是它 → 就是那个(它顶掉同包名的普通目录);两个以上商店目录都声明它 → 认不准,
+ *  只在有生效 id 正好是它的普通目录时用那个,否则当没装;没有商店目录 → 普通目录。软链目录不认(装载器也不认)。
+ *  原插件自己又是拓展(清单带 extends)→ 当没装:装载器不收拓展的拓展。找不到 = null。 */
 export async function findSandboxBase(forsionHome: string, packageId: string): Promise<{ dir: string; folder: string; version: string } | null> {
   if (!PKG_ID.test(packageId)) return null
   const root = join(forsionHome, 'plugins')
   let plain: { dir: string; folder: string; version: string } | null = null
+  const store: { dir: string; folder: string; version: string }[] = []
   for (const e of (await readdir(root, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
-    if (e.name.startsWith('.') || INSTALL_TEMP.test(e.name)) continue
+    if (!e.isDirectory() || !safeFolder(e.name) || INSTALL_TEMP.test(e.name)) continue
     const dir = join(root, e.name)
-    if (!(await stat(dir).catch(() => null))?.isDirectory()) continue
     let m: Record<string, unknown> | null = null
     try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { continue }
-    if (!m || typeof m !== 'object') continue
+    if (!m || typeof m !== 'object' || m.extends != null) continue
     const version = typeof m.version === 'string' ? m.version.trim().slice(0, 40) : ''
-    if (MARKET_DIR.test(e.name) && m.id === packageId) return { dir: await realpath(dir), folder: e.name, version }
-    if (!plain && effectivePluginId(e.name, m.id) === packageId) plain = { dir: await realpath(dir), folder: e.name, version }
+    if (MARKET_DIR.test(e.name)) { if (m.id === packageId) store.push({ dir, folder: e.name, version }) }
+    else if (!plain && effectivePluginId(e.name, m.id) === packageId) plain = { dir, folder: e.name, version }
   }
-  return plain
+  const pick = store.length === 1 ? store[0] : plain
+  return pick ? { ...pick, dir: await realpath(pick.dir) } : null
 }
+
+/** 能当插件文件夹名、也能安全拼进 <沙箱>/home/plugins/ 的名字(删和拷用同一条):不含路径分隔、不是 . / ..、不以点开头。 */
+const safeFolder = (name: string): boolean => !!name && name.length <= 200 && !name.startsWith('.') && !/[\\/\0]/.test(name)
 
 /** 父进程拷进沙箱插件文件夹的那份原插件,记在 <沙箱根>/addon-base.json:下次起沙箱先删掉它再按需重拷(原插件换了版本 / 拓展换了原插件)。 */
 const BASE_MARK = 'addon-base.json'
-const FOLDER_NAME = /^(?:[a-z0-9][a-z0-9-]{0,63}|market-[0-9a-f-]{36})$/
 
 /**
  * 拓展的原插件拷进沙箱(<沙箱根>/home/plugins/<目录名>,保留 market-<uuid> 身份,不带它的数据:数据在用户那份的 plugins-data / storage 里)。
@@ -169,15 +174,18 @@ export async function copySandboxBase(forsionHome: string, paths: ReturnType<typ
   const plugins = join(paths.home, 'plugins')
   await mkdir(plugins, { recursive: true })
   const markFile = join(paths.root, BASE_MARK)
-  const prev = await readFile(markFile, 'utf8').then((t) => JSON.parse(t) as { folder?: unknown }, () => null)
-  if (prev && typeof prev.folder === 'string' && FOLDER_NAME.test(prev.folder)) await rm(join(plugins, prev.folder), { recursive: true, force: true })
+  // 标记坏了(断电写了一半)不挡沙箱起来:当没有,删掉它(Codex 12-05:原先 JSON.parse 抛错连普通插件都起不来)
+  let prev: { folder?: unknown } | null = null
+  try { prev = JSON.parse(await readFile(markFile, 'utf8')) as { folder?: unknown } } catch { prev = null }
+  if (prev && typeof prev.folder === 'string' && safeFolder(prev.folder)) await rm(join(plugins, prev.folder), { recursive: true, force: true })
   await rm(markFile, { force: true })
   if (!extendsId) return null
   const found = await findSandboxBase(forsionHome, extendsId)
   if (!found) return { base: extendsId, found: false, folder: '', version: '', hostSwitch: null }
+  // 先记再拷:拷到一半失败,下次起照样认得出、删得掉
+  await writeFile(markFile, JSON.stringify({ folder: found.folder }))
   await rm(join(plugins, found.folder), { recursive: true, force: true })
   await copy(found, plugins)
-  await writeFile(markFile, JSON.stringify({ folder: found.folder }))
   return { base: extendsId, found: true, folder: found.folder, version: found.version, hostSwitch: null }
 }
 
@@ -658,7 +666,8 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const manifest = await readSandboxManifest(dir)
     let c = child && !child.exited ? child : null
     // 改了 requiresPlugins:内置包只在子进程启动时播种,就地重载装不上新点名的那个,得重起(Codex 评审)
-    const needs = [...await sandboxRequiredPlugins(dir)].sort().join(',')
+    // 拓展叠在谁上面也算进去:普通插件(requiresPlugins 里已点名原插件)改成它的拓展,点名集合不变,但要重起才拷原插件、开开关(Codex 12-05)
+    const needs = [...await sandboxRequiredPlugins(dir)].sort().join(',') + `|extends:${manifest.extendsId ?? ''}`
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口

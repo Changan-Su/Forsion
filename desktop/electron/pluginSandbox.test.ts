@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { connect } from 'node:net'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
@@ -319,6 +319,54 @@ describe('控制通道', () => {
     expect([...await sandboxRequiredPlugins(d)]).toEqual(['forsion-calendar'])
     expect((await readSandboxManifest(d)).extendsId).toBe('forsion-calendar')
     expect((await readSandboxManifest(pluginDir())).extendsId).toBeUndefined()
+  })
+
+  it('原插件认法和宿主一样(Codex 12-05):两个商店目录都声明它 → 认不准,只用生效 id 正好是它的普通目录;软链目录不认;原插件自己是拓展不认', async () => {
+    const home = tmp()
+    const other = 'market-0a0b0c0d-1111-4222-8333-444455556666'
+    installBase(home); installBase(home, other)
+    expect(await findSandboxBase(home, 'flashcards')).toBeNull()
+    installBase(home, 'Flashcards Local', 'flashcards', '0.9.0')
+    expect(await findSandboxBase(home, 'flashcards')).toMatchObject({ folder: 'Flashcards Local', version: '0.9.0' })
+    // 软链进来的目录(比如链到一份本地检出):装载器不认,这里也不认
+    const linked = tmp(); installBase(linked, 'reading-log', 'reading-log')
+    symlinkSync(join(linked, 'plugins', 'reading-log'), join(home, 'plugins', 'reading-log'))
+    expect(await findSandboxBase(home, 'reading-log')).toBeNull()
+    // 原插件自己又是拓展 → 当没装
+    const chain = join(home, 'plugins', 'chain-base'); mkdirSync(chain, { recursive: true })
+    writeFileSync(join(chain, 'manifest.json'), JSON.stringify({ id: 'chain-base', version: '1.0.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' } }))
+    expect(await findSandboxBase(home, 'chain-base')).toBeNull()
+  })
+
+  it('标记坏了不挡沙箱起来,目录名带空格的原插件拷得进也删得掉;普通插件改成拓展(点名集合不变)→ 重起、拷原插件、开开关(Codex 12-05)', async () => {
+    const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { addonsEnabled: () => false })
+    // 普通插件,requiresPlugins 里已点名 flashcards;沙箱根里留着一份写坏的标记
+    installBase(home, 'Flashcards Local', 'flashcards', '0.9.0')
+    const dir = pluginDir('flashcards-read-aloud')
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 1, requiresPlugins: ['flashcards'] }))
+    mkdirSync(join(home, 'sandbox', 'flashcards-read-aloud'), { recursive: true })
+    writeFileSync(join(home, 'sandbox', 'flashcards-read-aloud', 'addon-base.json'), '{"fold')
+    const r1 = await sbx.exec('start', { dir })
+    expect(r1.ok).toBe(true)
+    expect(JSON.parse(r1.text!).addon).toBeNull()
+    expect(existsSync(join(home, 'sandbox', 'flashcards-read-aloud', 'addon-base.json'))).toBe(false)
+    // 改成拓展:extends 原插件 → 重起,原插件(目录名带空格)拷进来、开关写开
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' } }))
+    const r2 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    const plugins = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins')
+    expect(readdirSync(plugins)).toEqual(['Flashcards Local'])
+    expect(JSON.parse(r2.text!).addon).toMatchObject({ found: true, folder: 'Flashcards Local' })
+    expect(cfgOf(home, 'flashcards-read-aloud')).toMatchObject({ pluginAddonsEnabled: true })
+    // 改回普通插件 → 重起,拷进来的那份删掉、开关不写
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 1, requiresPlugins: ['flashcards'] }))
+    const r3 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(readdirSync(plugins)).toEqual([])
+    expect(JSON.parse(r3.text!).addon).toBeNull()
+    expect('pluginAddonsEnabled' in cfgOf(home, 'flashcards-read-aloud')).toBe(false)
+    await sbx.dispose()
   })
 
   it('没在跑时看状态 → no_sandbox', async () => {

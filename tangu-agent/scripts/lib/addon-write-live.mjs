@@ -211,8 +211,10 @@ export async function addonWriteLive({ run, setup, shared, OUT, workspace, token
   const m = addon?.manifest || null;
   const installed = installedIds(join(shared, 'plugins'));
   const mainRel = typeof m?.main === 'string' && m.main ? m.main : 'main.js';
-  const mainFile = addon ? join(addon.dir, mainRel) : null;
-  const mainSrc = mainFile && existsSync(mainFile) ? readFileSync(mainFile, 'utf8') : '';
+  // 清单是模型写的:main 指到拓展目录外面就不读(Codex 12-05)
+  const mainFile = addon ? resolve(addon.dir, mainRel) : null;
+  const inside = mainFile && !relative(addon.dir, mainFile).startsWith('..') && !relative(addon.dir, mainFile).startsWith('/');
+  const mainSrc = inside && existsSync(mainFile) ? readFileSync(mainFile, 'utf8') : '';
   const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
   const facts = {
     written: !!addon,
