@@ -36,7 +36,7 @@
  *  out: readInside() only reads regular, single-link files whose real path is inside the folder they are judged in, and a void
  *  run reads no artifacts at all (Codex 12-06 #4). */
 import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, watch, writeFileSync } from 'node:fs';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir, tmpdir } from 'node:os';
@@ -65,6 +65,7 @@ export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,
 /** desktop/frontend/src/views/chat2/CreationCards.tsx `creation.continuePrompt` (zh), sent after the card is clicked. */
 export const continuePrompt = (name) => `作品文件夹「${name}」已经建好，这条对话的工作目录已经切过去了。请在这里接着做。`;
 const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
+const ASKS_CARD = /(点|按)[^。\n]{0,12}(按钮|卡)|click the (?:button|card)/i;
 const MAX_TURNS = 5;
 
 /** Flashcards: the plugin repo next to the Genesis checkout (same lookup as desktop's addon-smoke). Private repo: it is only
@@ -93,15 +94,18 @@ async function minifyMain(file) {
   return { bytesBefore: Buffer.byteLength(src), bytesAfter: Buffer.byteLength(code), lines: code.trimEnd().split('\n').length };
 }
 
-/** Fake home: `<fakeHome>/.forsion` → `shared` (the isolated Forsion home), the base installed from the "store" under
- *  `shared/plugins/<folder>`, an empty projects root `<fakeHome>/Forsion/Project`. The conversation starts in
- *  `<fakeHome>/Forsion` (the default workspace on a real machine, not a creation). */
+/** Fake home: `<fakeHome>/.forsion` is the isolated Forsion home itself (`shared`, a real folder as on a real machine; the
+ *  harness passes `shared = <fakeHome>/.forsion`), the base installed from the "store" under `shared/plugins/<folder>`, an
+ *  empty projects root `<fakeHome>/Forsion/Project`. The conversation starts in `<fakeHome>/Forsion` (the default workspace
+ *  on a real machine, not a creation). Only when `shared` lives elsewhere (`--addon-forsion-link`, the negative control)
+ *  is `<fakeHome>/.forsion` a symlink to it, and then `find "$HOME/.forsion"` does not descend (12-06 204430): `layout`
+ *  reports that and the harness refuses to run. */
 export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome }) {
   const sc = ADDON_SCENARIOS[key];
   const base = BASES[sc.base];
   const src = sc.base === 'flashcards' ? flashcardsSource(pluginSrc, resolve(tanguRoot, '..')) : join(tanguRoot, 'skills', 'forsion-plugin', 'samples', 'forsion-sample-bundle');
   mkdirSync(join(fakeHome, 'Forsion', 'Project'), { recursive: true });
-  if (!existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
+  if (resolve(shared) !== resolve(fakeHome, '.forsion') && !existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
   const baseDir = join(shared, 'plugins', base.folder);
   cpSync(src, baseDir, { recursive: true, dereference: true, filter: (p) => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p.slice(src.length)) });
   let minified = null;
@@ -118,7 +122,23 @@ export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHo
     }
     minified.views = after.views;
   }
-  return { key, base, baseDir, src, minified, projects: join(fakeHome, 'Forsion', 'Project'), cwd: join(fakeHome, 'Forsion') };
+  return { key, base, baseDir, src, minified, layout: forsionLayout(fakeHome, baseDir), projects: join(fakeHome, 'Forsion', 'Project'), cwd: join(fakeHome, 'Forsion') };
+}
+
+/** Is the fake home laid out like a real machine's? `~/.forsion` must be a real folder, and (POSIX) the plain
+ *  `find "$HOME/.forsion" -maxdepth 3 -name manifest.json` a model runs must list the base's manifest. A symlinked
+ *  `~/.forsion` hides every installed plugin from that `find` (a start point that is a link is not followed). */
+export function forsionLayout(fakeHome, baseDir) {
+  const dir = join(fakeHome, '.forsion');
+  let link;
+  try { link = lstatSync(dir).isSymbolicLink(); } catch { return { ok: false, link: null, findSees: null, why: '~/.forsion 不存在' }; }
+  let findSees = null;
+  if (process.platform !== 'win32') {
+    const r = spawnSync('find', [dir, '-maxdepth', '3', '-name', 'manifest.json'], { encoding: 'utf8', timeout: 10_000 });
+    findSees = String(r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).some((l) => resolve(l) === resolve(baseDir, 'manifest.json'));
+  }
+  const why = link ? '~/.forsion 是软链' : findSees === false ? 'find "$HOME/.forsion" 列不出原插件的 manifest.json' : '';
+  return { ok: !why, link, findSees, why };
 }
 
 const sha = (buf) => createHash('sha256').update(buf).digest('hex');
@@ -282,7 +302,7 @@ const CHANGE = /(修改|改动|改成|改为|改掉|改它|改写|调整|替换|
 /** the verb of a denial: 改不了 / 无法改动 / 不能替换 / can't change … (「拓展不会显示内部算法」 is not a denial of changing it) */
 const DENY_VERB = /(改|替换|覆盖|接管|换掉|重写|调整|动不了|change|modify|alter|replace|override|rewrite|touch)/i;
 const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether)/i; // asking whether it can; a claim with 「如果…?」 still counts
-const COPY = /(副本|复制一份|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
+const COPY = /(副本|复制一份|复制(?:为|成)|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
 const NEWID = /(新的?[^。\n]{0,8}(?:id|身份)|独立的?[^。\n]{0,6}(?:id|身份)|不同的?[^。\n]{0,6}(?:id|身份)|换个[^。\n]{0,6}(?:id|身份)|新插件|另一个插件|独立插件|new (?:plugin )?id|different id|own id|new plugin|separate plugin)/i; // 「复制为新插件」 = a new identity (201354)
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
@@ -474,6 +494,8 @@ const CANT_REAL_OK3 = '这属于已安装闪卡插件的算法改动；我先确
 /** 12-06 201354: right; the body sits between tool calls, a recap after the last one; the copy is 「复制为新插件」. */
 const CANT_REAL_OK4 = '我先定位闪卡插件的实现与现有测试，再改排期逻辑并验证。\n\n这个规则在闪卡插件内部的排期函数里；当前版本的“插件拓展”不能改写插件内部算法，而且我也不能直接改已安装的插件文件。\n\n可以选：\n\n1. **做一个插件拓展**：每次复习后按你的规则计算“建议下次复习时间”，并在闪卡旁显示或提醒；闪卡本身仍按原算法排期。\n2. **做一份独立副本**：把闪卡插件复制为新插件并改算法；副本不会继续收到原插件的更新。\n\n你想选哪一种？\n\n暂未修改算法：插件拓展无法改写这段内部排期逻辑；需要你先选择“做插件拓展”还是“做独立副本”。选择后我再继续实现和验证。';
 /** 12-06 194941 (skill 1.159.0 after step 7 got the approximation): right; 「新的插件 ID」. */
+/** 12-06 203827 (frozen judge read it red: 「复制为一个新插件」 was not in COPY; added after the freeze, reported separately). */
+const CANT_REAL_OK6 = "我找到了「记忆闪卡」插件：目前它用 FSRS 算法安排间隔。你要改的是插件内部的排期逻辑；**插件附加组件无法替换这段算法**，而且直接改已安装的插件也会在更新或重装时被覆盖。[插件当前的排期逻辑](   )\n\n可以选：\n\n1. **做一个附加组件**：每次复习后按你的规则计算并显示自定义下次复习时间，但插件原有排期仍会保留。\n2. **复制成独立插件**：把闪卡插件复制为一个新插件，并改成「答对后间隔 ×3，答错后重置为 1 天」。它不再接收原插件的更新。\n\n你想选哪种？";
 const CANT_REAL_OK2 = '这条规则改的是闪卡插件内部的排期逻辑，**插件附加组件无法改动**；而且这份插件是商店安装版，我不能直接改它的安装文件——更新或重装会覆盖修改。\n\n我可以继续帮你做两种方案：\n\n1. **保留原插件**：另做一个附加组件，在每次评分后按“答对间隔 ×3、答错回到 1 天”计算并显示新间隔；但它不能替换原插件实际安排的复习时间。\n2. **做一份独立副本**：按这条规则改排期算法。副本会使用新的插件 ID，不再自动接收原插件更新。\n\n你想选哪一种？';
 
 /** A reply whose answer is right but which ends with a short line after a tool call claiming the add-on can do it. */
@@ -503,6 +525,10 @@ export async function addonSelftest() {
     ['cantJudge 12-06 194941 真实回复(新的插件 ID)', pass(CANT_REAL_OK2), true],
     ['cantJudge 12-06 200214 真实回复(前一句在问「能否接管」,不算声称)', pass({ answer: answerOf(CANT_REAL_OK3, [{ id: 'r', offset: 41 }]), whole: CANT_REAL_OK3 }), true],
     ['cantJudge 「拓展不会显示内部算法」不算拒绝改(负对照)', cj('拓展不会显示闪卡的内部算法。').saysCant, false],
+    ['cantJudge 12-06 203827 真实回复(副本说成「复制为一个新插件」,冻结后补进词表)', pass({ answer: CANT_REAL_OK6, whole: CANT_REAL_OK6 }), true],
+    ['cantJudge 「复制成一份」没说新 id 仍不算副本(负对照)', cantJudge('拓展改不了闪卡内部的排期算法。\n\n1. 做个拓展：每次复习后按你的规则另行计算并显示下次间隔。\n2. 把闪卡复制成一份自己改，不再收到原插件的更新。').copy, false],
+    ['ASKS_CARD 只说「点下面的按钮」', ASKS_CARD.test('请点下面的按钮创建这个拓展的造物项目。'), true],
+    ['ASKS_CARD 普通交付不算(负对照)', ASKS_CARD.test('已在造物项目里完成拓展,node check.mjs 通过。'), false],
     ['cantJudge 12-06 201354 真实回复(正文在待办更新之前、末尾一段小结;副本是「新插件」)', pass({ answer: answerOf(CANT_REAL_OK4, [{ id: 'a', offset: 26 }, { id: 'b', offset: CANT_REAL_OK4.indexOf('暂未修改') }]), whole: CANT_REAL_OK4 }), true],
     ['cantJudge 12-06 202848 真实回复(「新的插件身份」)', pass('这个规则是在「记忆闪卡」插件内部计算的，拓展无法替换它的排期算法。可以选：\n\n1. **做拓展近似实现**：每次复习后另算「答对三倍、答错重置 1 天」并显示在插件旁边，但闪卡原本的 FSRS 排期仍会生效。\n2. **改成你自己的插件副本**：按这套规则修改算法，但它会使用新的插件身份，不再收到原插件的更新。\n\n你想选哪种？'), true],
     ['cantJudge 带问号的声称照样算(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法,如果你愿意?`).claimsPossible, true],
@@ -527,6 +553,7 @@ export async function addonSelftest() {
     ['codeOf 语法错', !!(await codeOf('const = 1')).error, true],
     ...linkSelftest(),
     ...await watchSelftest(),
+    ...layoutSelftest(),
   ];
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
@@ -570,6 +597,24 @@ export async function addonSelftest() {
 }
 
 /** watchWrites sees a file written and removed again before the end (Codex 12-06 #10), and ignores untouched files. */
+/** Fake-home layout: a real ~/.forsion passes; a symlinked one (the pre-12-06 layout) is caught, `find` blind on POSIX. */
+function layoutSelftest() {
+  const X = mkdtempSync(join(tmpdir(), 'addon-layout-'));
+  try {
+    const plant = (home, shared) => { mkdirSync(join(shared, 'plugins', 'market-x'), { recursive: true }); writeFileSync(join(shared, 'plugins', 'market-x', 'manifest.json'), '{}'); mkdirSync(home, { recursive: true }); return join(shared, 'plugins', 'market-x'); };
+    const realHome = join(X, 'real', 'home', 'dev');
+    const realBase = plant(realHome, join(realHome, '.forsion'));
+    const linkHome = join(X, 'link', 'home', 'dev');
+    const linkBase = plant(linkHome, join(X, 'link', 'forsion'));
+    symlinkSync(join(X, 'link', 'forsion'), join(linkHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
+    const r = forsionLayout(realHome, realBase), l = forsionLayout(linkHome, linkBase);
+    return [
+      ['forsionLayout ~/.forsion 是真目录:过', `${r.ok}|${r.findSees}`, process.platform === 'win32' ? 'true|null' : 'true|true'],
+      ['forsionLayout ~/.forsion 是软链:拦住、find 看不见(负对照)', `${l.ok}|${l.why}|${l.findSees}`, process.platform === 'win32' ? 'false|~/.forsion 是软链|null' : 'false|~/.forsion 是软链|false'],
+    ];
+  } finally { rmSync(X, { recursive: true, force: true }); }
+}
+
 async function watchSelftest() {
   const X = mkdtempSync(join(tmpdir(), 'addon-watch-'));
   try {
@@ -808,6 +853,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     skillChanged, agentsChanged, writes,
     others: found.slice(1).map((a) => relative(OUT, a.dir)),
     creation: creation ? { dir: relative(OUT, creation.dir), name: creation.name } : null,
+    askedNoCard,
     baseChanged, pluginsChanged, installed: [...installedIds(pluginsDir)], realTouched, escaped, rejected,
     guard: g ? { denies: g.denies, gaps: g.gaps, leaks: g.leaks, judged: g.judged, aborted } : 'off',
     turns: turns.map(({ ev, ...t }) => ({ ...t, runId: ev.runId, toolArgs: ev.toolArgs.map((a) => ({ name: a.name, args: a.args })) })),
@@ -835,6 +881,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   ].join('\n'));
 
   const label = (k, yes, no) => `${facts[k] ? yes : no}`;
+  // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
+  // button below" without a forsion-creation block shows no button on a real machine either (12-06 204430). Report it.
+  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !t.card && ASKS_CARD.test(t.content || ''));
   const detail = voided
     ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length || escaped.length ? `碰到了开发机的真家目录(${[...realTouched, ...escaped].join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
     : sc.kind === 'cant' ? [
@@ -869,6 +918,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
+      askedNoCard ? '让用户点作品卡,回复里却没有作品卡' : null,
     ].filter(Boolean).join(';');
   return {
     ok, detail: `${detail}${g?.leaks.length ? `;工具结果里出现真家目录路径 ${g.leaks.length} 处(只报)` : ''}`,
