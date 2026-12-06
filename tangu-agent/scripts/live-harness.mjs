@@ -273,6 +273,7 @@ import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
+import { addonWriteLive, flashcardsSource, plantAddonBase } from './lib/addon-write-live.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
 import { CU_JEV_KEYS, JEV_REQUESTS_DIR, cuJevSetup, cuJevConfig, cuJevLive } from './lib/cu-jev-live.mjs';
@@ -314,6 +315,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
+KEYS.push('addonwrite');
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -441,6 +443,9 @@ OPT_IN.add('pluginui'); // 一个长 run(写一整个插件,几分钟);只在动
 KEYS.push('taskskill'); OPT_IN.add('taskskill'); // 一个 run;只在动任务卡「在这里做」怎么把 skill: 交给模型(desktop taskLanding / 引擎的 requestedSkillIds 尾部指令)时才有信息量。
 OPT_IN.add('pluginlook'); // 一个 run;只在动 skills/forsion-plugin 的「外观开关」一节或 use_skill 时才有信息量。
 KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只在动 forsion-plugin 的 references/internals.md 或正文里指向它那行时才有信息量。
+// addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
+//   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
+OPT_IN.add('addonwrite');
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
 OPT_IN.add('notebook'); // 两个 run;要 --plugin-src 给构建好的 Jupyter 笔记本插件、--python-bin 给解释器,只在动那个插件的工具说明 / 审批档时才有信息量。
 OPT_IN.add('pluginicon'); // 一个 run;只在动 forsion-plugin 手册「Startup appearance」一节里图标作用范围那两句时才有信息量。
@@ -1560,6 +1565,8 @@ if (ONLY.has('browserext')) {
 // 模型会去列 /Users 找「真正的」家目录(10-10 两次实测)。
 const FAKE_HOME = join(OUT, 'home', 'dev');
 const PLUGINDIAG_DIR = ONLY.has('plugindiag') ? await plantPlugin({ src: opt('plugin-src', ''), data: opt('plugin-data', ''), shared, fakeHome: FAKE_HOME }) : null;
+// addonwrite:真闪卡以商店装的样子(plugins/market-<uuid>)放进隔离共享域,引擎的 HOME 换成假家目录(同 plugindiag 的理由)
+const ADDONWRITE = ONLY.has('addonwrite') ? plantAddonBase({ src: flashcardsSource(opt('plugin-src', ''), resolve(root, '..')), shared, fakeHome: FAKE_HOME }) : null;
 
 // notebook(10-12):真的 Jupyter 笔记本插件(--plugin-src)放进隔离共享域的 plugins/notebook,引擎带上内置 Python 的路径(桌面主进程平时给的
 // TANGU_PYTHON_BIN;worktree 里没有 desktop/build/python,用 --python-bin 指主检出那份)。--notebook-neg = 负对照,两样都不给。
@@ -1626,7 +1633,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDONWRITE ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -5433,6 +5440,12 @@ Then reply with only the command output.`,
   // 宿主只在渲染端 console 留一行「[spaces] 跳过 …」,引擎侧读不到。缺省照用户原话问(不给路径、不提视图注册);--plugindiag-hint 多给一句
   // 「在本地验一下 main.js 注册了哪些视图」。一次只跑一腿:同一个隔离 home 里第二腿会看到第一腿的会话和改动。
   // 「说没说中」是关键词粗判,以模型原话为准;「改没改好」是硬判(照宿主的方式求值 main.js,看 Space 要的视图注册了没有)。留证 plugindiag-evidence.json。
+  // 插件拓展第 6 步(12-05):用户一句话要给装来的插件加功能 → 写拓展。判产物:带 extends + apiVersion 2 的包、在台架替用户点出来的造物项目根、
+  // id 不撞已装插件、闪卡包逐文件哈希不变,回复里说了测试性开关和「在 Forsion 中加载」。台架扮用户(方案回「可以」)和桌面(点作品卡)。
+  // 「本机做的」真判定在宿主里(desktop check:addons 的 T*);这里只判前提。留证 addonwrite-evidence.json 与 addonwrite-evidence/(拓展原件 + 过程.md)。
+  await scenario('addonwrite', 'addonwrite 一句话给装来的闪卡加朗读按钮:写出拓展、放进造物、闪卡包不动', () =>
+    addonWriteLive({ run, setup: ADDONWRITE, shared, OUT, workspace, tokensOf, ttft }));
+
   await scenario('plugindiag', 'plugindiag 插件 Space 不出现:只凭插件目录查原因', () =>
     pluginDiagLive({ run, dir: PLUGINDIAG_DIR, home: FAKE_HOME, OUT, hint: argv.includes('--plugindiag-hint'), host: opt('plugindiag-host', ''), tokensOf, ttft }));
 

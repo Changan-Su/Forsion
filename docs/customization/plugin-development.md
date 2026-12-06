@@ -655,13 +655,37 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 
 检查：`node check-plugin.mjs <插件目录>` 会报出没声明就用、只声明第二级、直接摸 React 内部结构这几种问题，并列出第二级取用的模块。
 
-## 插件拓展 `extends` 与 `ctx.base`（2026-12-05 起，测试性）
+## 插件拓展：给装好的插件加功能（`extends` 与 `ctx.base`，2026-12-05 起，测试性）
 
-拓展是叠在另一个已装插件（原插件）上的普通插件，不改原插件的文件。**现在还没做完**：拓展能装上、跟着原插件起停、能接在原插件的命令前后（见下面「接在命令上」）、能在它的界面上加东西、往它的菜单里加项、加圈在它视图里的样式（见下面「在原插件的界面上加东西」）、能听原插件告诉宿主的事、只读它的数据（见下面「听原插件告诉宿主的事」「只读原插件的数据」）。用户在设置里看得到、能开关、排序和暂停拓展（见下面「用户在哪看到、怎么停」）。现在别拿它做给用户用的功能。
+拓展是叠在另一个已装插件（原插件）上的普通插件：不改原插件的一个文件，原插件照常更新，拓展跟着它起停。想给别人的插件加一个按钮、在它的动作后面接一步、把它的数据导出去，用拓展，不用复制一份原插件来改。
+
+拓展能做的分三圈：
+
+1. **稳的一圈**：接在原插件的命令前后、听它告诉宿主的事、只读它的数据、带自己的命令和视图。原插件改界面不影响这些。
+2. **界面那一圈**：在它的视图里加东西、往它的菜单里加项、给它的视图加样式。这些跟着原插件的界面走，原作者改了那一块，拓展就要重新适配（宿主会把那一条标成「没对上」并停住它）。
+3. **改原插件里面怎么做**（它怎么算、命令中间的一步、换掉一个动作）：这一期做不到。要么用前两圈做个近似的（比如在命令跑完后另算一个值，放在它的旁边），要么自己复制一份原插件、换一个新 id 来改（从此收不到原插件的更新）。
+
+**还在测试**：第 1 期还没收尾（缺省关着，手机和网页版都不跑），先别拿它做给所有用户用的功能；自己用、给原插件做个小补丁正合适。
 
 **在哪能跑**：只在桌面版，而且要在 设置 › 高级 › 测试性功能 里打开「插件拓展」（缺省关，重启 Forsion 后生效）。开关关着、手机、设备页、网页版、旧版 Forsion、商店更新，都把拓展包列成「接口版本不兼容」，代码一行不读。
 
-**清单**：
+### 让 Tangu 写一个拓展
+
+最快的路是在对话里直接说，比如「给闪卡加个朗读按钮」。Tangu（内置技能 forsion-plugin 1.156.0 起）会：
+
+1. 在你装的插件里找到原插件（`~/.forsion/plugins/` 下，商店装的目录叫 `market-<一串>`，按清单里的 id 和名字认），读它的清单和代码，找出命令名、视图名、它报给宿主的事、它画出来的类名。**只读，不改原插件的文件**：装好的插件下次更新或重装会被整份盖掉，内置插件改了还过不了签名检查。
+2. 照下面「怎么选挂接点」挑挂接点，先给你一份方案，方案末尾带一张「新建作品」卡。你点了这张卡，它就在造物里（`~/Forsion/Project/<作品名>`）新建这个拓展，对话的工作目录跟着切过去。
+3. 写 `manifest.json`（新的英文 id，形如 `flashcards-read-aloud`；`"apiVersion": 2`；`extends` 写原插件的 id 和你装着的版本）和 `main.js`。
+4. 有插件沙箱时在沙箱里试一遍（见「在插件沙箱里试拓展」）。
+5. 用大白话告诉你：挂在哪几处、哪几处跟着原插件的界面走、读了原插件的哪些数据、怎么打开、怎么关。
+
+**打开它**：设置 › 高级 › 测试性功能 › 打开「插件拓展」并重启 Forsion，再到编码工作室里这个作品的「沙箱」面板点「在 Forsion 中加载」。这样跑起来的拓展算「本机做的」，能读原插件另存的 JSON 和数据文件夹。别点「安装到我的 Forsion」：装进去的那份不算本机做的，读那两样会被拒。**关掉它**：设置 › 插件 › 原插件 › 「拓展」一节，关它那一行的开关，或打开「只跑原版」。
+
+做不到的（上面第三圈），Tangu 先说明为什么，再给你两条路：用前两圈做个替代，或自己复制一份原插件、换新 id 改。由你选；哪条路都不会去改装好的原插件。
+
+自己动手写也是同一套：照下面的清单和例子，放在造物的一个作品里，用「在 Forsion 中加载」跑。
+
+### 清单
 
 ```json
 {
@@ -681,11 +705,36 @@ const { usePageStore } = await ctx.internals.raw.import('host:desktop/frontend/s
 - 不能带引擎那一半：包的顶层不能有 `tangu-plugins/`、`skills/`、`agents/` 文件夹（不分大小写，里面放什么都算）。桌面拒装、商店解包前就拒，引擎也一律跳过带 `extends` 的包。
 - 商店不会把装着的普通插件原地更新成拓展（上一版的文件解包后还留着）：拓展换一个新 id 发布，或请用户先卸掉旧插件。手机的商店不收拓展。
 
+### 起停与拓展的 ctx
+
 **起停**：`extends` 算一条前置（同 `requiresPlugins`）。原插件先起；原插件停用、卸载、换版本，拓展先停，原插件回来后它跟着回来。拓展自己开、关、出错，原插件的 setup 不重跑，它开着的标签页还在。
 
-**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见下一段，`view` / `style` / `menu` 见「在原插件的界面上加东西」，`on` / `files` / `data` / `storage` 见「听原插件告诉宿主的事」「只读原插件的数据」）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
+**拓展的 ctx**：多一个 `ctx.base`（原插件的运行身份 `id`、包名 `packageId`、装着的版本 `version`，`commands` 见「接在命令上」，`view` / `style` / `menu` 见「在原插件的界面上加东西」，`on` / `files` / `data` / `storage` 见「听原插件告诉宿主的事」「只读原插件的数据」）。`ctx.account` 里**没有 `request`**：拓展不能用用户的 Forsion 账号请求云端。其余都是拓展自己的：自己的数据、自己的联网白名单、自己的工作文件夹 `Plugins/<拓展 id>`，不继承原插件的任何权限。
 
-**接在命令上（`ctx.base.commands`，第 2 步）**：命令名写原插件自己的短名（它 `registerCommand` 的 `id`，比如闪卡的 `flashcards-open`），不带 `amadeus:<插件>:` 前缀。每个调用都返回撤销函数；拓展停用时宿主一并撤。命令从哪里被点（命令面板、快捷键、Ribbon、手机「⋯」、设置详情页、Agent、编码工作室的发布、沙箱）都按同一套规矩合成。
+### 怎么选挂接点
+
+从用户想要的效果出发，取第一行能做到的。前五行和宿主打交道，原插件重画、换样式都不受影响；后三行跟着原插件的界面走，要跟用户说清楚。
+
+| 想要… | 挂接 | 跟着原插件的界面走？ |
+|---|---|---|
+| 在它的某个动作前后做点事（确认、备份、记一笔、接下一步） | `ctx.base.commands.before` / `.after('<命令名>', …)` | 不 |
+| 给命令改名、换默认键、藏起来 | 清单的 `overlay.commands`（不用写代码）或 `ctx.base.commands.overlay` | 不 |
+| 它做完某件事时跟着做（一轮复习完、存了文件、改了设置） | `ctx.base.on('activity:<名字>' \| 'achievement:<id>' \| 'data' \| 'file:<glob>', …)` | 不 |
+| 用它的数据（导出、统计、搜索） | `ctx.base.files(glob)` + `ctx.app.readFile`；`ctx.base.data.read()`、`ctx.base.storage.*`（只给本机做的拓展） | 不 |
+| 一个新动作、一块自己的面板 | 拓展自己的 `ctx.registerCommand` / `ctx.registerView`（新建标签页里归到原插件那一格） | 不 |
+| 在它的视图**里面**加按钮、角标、一行字 | `ctx.base.view('<视图名>').insert(选择器, 元素)`；`.on()` 听它的点击，`.text()` 读它显示的字 | **跟** |
+| 在它弹的菜单里加一项 | `ctx.base.menu({ has: '<已有条目的文字>' }).add(…)` | **跟** |
+| 改它视图的样子 | `ctx.base.style(css)` | **跟** |
+
+- 名字从原插件的 `main.js` 里找：`registerCommand({ id })`、`registerView({ id })`、`ctx.activity.log('<名字>')`（清单的 `events` 里也列着）、`ctx.achievements.track('<id>')`。写短名，不带 `amadeus:<插件>:`。打包过的 `main.js`（一行很长）里这些照样是字符串，搜 `registerCommand`、`registerView`、`class="`、`className` 就能找到。
+- 选择器用原插件自己的稳定类名和 `data-*` 属性，不用位置（`:nth-child`）和打包生成的名字。几条窄的挂接好过一条宽的：各自失配、各自停。
+- 信号未必是你以为的那个时刻，读一读 `ctx.activity.log` 前后的代码。闪卡在复习完一轮时、**以及**复习了几张后中途关掉复习页时，都会记一次 `review`，所以「复习完一轮」= 收到 `'activity:review'` 时完成块（`.fc-cele`）在屏幕上（例子 3）。
+- 优先听原插件在清单 `events` 里**声明过**的活动名（闪卡声明了 `review`）。原插件更新后，宿主的体检只判这些：声明了的、或者这一版实际记过的，算在；以前声明过、这一版既没声明也没记过的，标「没对上」。从没声明过的名字不判：原插件哪天不再记它，这条挂接只是不再响，没有人会知道。
+- 拓展没有它也能用的挂接，传 `{ optional: true }`：原插件新版没了它，只跳过这一条，不停整个拓展。
+
+### 接在命令上：`ctx.base.commands`
+
+命令名写原插件自己的短名（它 `registerCommand` 的 `id`，比如闪卡的 `flashcards-open`），不带 `amadeus:<插件>:` 前缀。每个调用都返回撤销函数；拓展停用时宿主一并撤。命令从哪里被点（命令面板、快捷键、Ribbon、手机「⋯」、设置详情页、Agent、编码工作室的发布、沙箱）都按同一套规矩合成。
 
 ```js
 const base = ctx.base
@@ -713,9 +762,7 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
 }
 ```
 
-### 在原插件的界面上加东西：锚点、菜单、样式（第 4 步起能用）
-
-`ctx.base.view` / `ctx.base.style` / `ctx.base.menu` 这三样已经能用，仍在「插件拓展」开关后面。
+### 在原插件的界面上加东西：锚点、菜单、样式
 
 **界面锚点 `ctx.base.view(viewId)`**：指着原插件视图里现成的一块，说「放在这一块里」。`viewId` 是原插件 `registerView` 登记的那个短名（闪卡的复习台是 `review`）；视图没开着时登记照样成立，开了就挂。只认原插件自己的视图，宿主不给整个窗口级的锚点。
 
@@ -755,7 +802,7 @@ ctx.base.menu({ has: { zh: '导出卡组', en: 'Export deck' } })
 
 **自己另加的视图**：拓展照普通插件那样 `ctx.registerView` 加的视图，在新建标签页里归到原插件那一格。
 
-### 听原插件告诉宿主的事 `ctx.base.on`（第 3 步起可用）
+### 听原插件告诉宿主的事 `ctx.base.on`
 
 原插件每次调宿主接口宿主都在场，所以拓展能听到它做成的事，不用原作者另外发通知。一共四路，**要点名听哪一路**，没有「全都听」：
 
@@ -776,7 +823,7 @@ ctx.base.on('file:**/*.deck.md', (e) => { /* e.name 刚写完 */ })
 - 通知在原插件那次调用落定之后、下一个任务里发：你的回调抛错或很慢，原插件那次写入的结果和快慢都不变，错记在拓展头上。返回撤销函数；拓展停用时宿主一并撤。
 - 有拓展在听时，原插件 `saveData` / `writeFile` 返回的 promise 不再是同一个对象、晚一个微任务落定（值和失败原因不变）；没人听这一路时原样。
 
-### 只读原插件的数据（第 3 步起可用）
+### 只读原插件的数据
 
 ```js
 const decks = await ctx.base.files('**/*.deck.md')   // 库里的文件：库相对路径
@@ -794,7 +841,114 @@ const entries = await ctx.base.storage.list()          // 它的数据文件夹�
 - 已知把令牌存进 JSON 的原插件（后台管理、健康、Obsidian 桥，以及 Extend、商业版），宿主按插件身份封住这两样（`err.reason === 'sealed'`）。钥匙串（`ctx.secrets`）和宿主拿着的账号通道一律不给。
 - `data.read()` 交出的是一层记录访问的视图：宿主在本机记下你读过哪些字段（只记路径和类型，不记值），以后用来在原插件升级时提示「数据格式变了」（这一期只记，还不提示）。它不能直接 `postMessage` / 存进 IndexedDB，要传出去先 `JSON.parse(JSON.stringify(x))`。
 
-**用户在哪看到、怎么停**（只在测试性开关开着时有）：
+### 在插件沙箱里试拓展
+
+插件沙箱（编码工作室的「沙箱」面板，或 Tangu 的 `plugin_sandbox` 工具）测的是拓展时：
+
+- 从你这份 Forsion 把原插件拷进沙箱：只拷包，保留 `market-<一串>` 目录名，不带它的数据（沙箱里的智库和它存的 JSON 都是空的，要先建原插件要用的数据，比如闪卡先建一个 `.deck.md` 卡组）。
+- 只在被测的是拓展时，在沙箱里打开「插件拓展」开关；你这份的开关不动。
+- 落在原插件的 Space 或视图上；在沙箱里跑命令时，原插件的命令也跑得动。
+- 状态里写着原插件找没找到、你这份的「插件拓展」开没开。你这份没装原插件，拓展没东西可叠，起不来：查一下 `extends.id` 是不是原插件清单里的 id。
+- 沙箱里的拓展算本机做的（同「在 Forsion 中加载」），读得到原插件存的数据 —— 但沙箱里那份是空的。
+- 沙箱状态里的日志只有拓展自己的 console，没有原插件的。
+
+普通插件的沙箱照旧：只装它自己（和它 `requiresPlugins` 点名的内置插件），不写拓展开关。
+
+### 完整例子
+
+三个叠在闪卡 1.3.0 上的拓展。闪卡的清单 id 是 `flashcards`；复习台视图叫 `review`：头部 `.fc-hdr`，卡片 `.fc-card`，题目在第一个 `.fc-face`，翻面后答案在 `.fc-divider + .fc-face`，复习完显示 `.fc-cele`；卡组是智库里的 `*.deck.md`：每张卡是一行 `<!-- card:ID -->`，后面跟 `Q:` 一段、`A:` 一段。
+
+**1. 复习台上的朗读按钮（界面那一圈）**
+
+`manifest.json`：
+
+```json
+{
+  "id": "flashcards-read-aloud",
+  "name": "闪卡朗读", "nameEn": "Flashcards read aloud",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "description": "在复习台头部加一个「朗读」按钮，读出当前卡片。",
+  "descriptionEn": "Adds a Read aloud button to the review desk header that reads the current card.",
+  "extends": { "id": "flashcards", "minVersion": "1.3.0" }
+}
+```
+
+`main.js`（整个文件就是 `setup(ctx)` 的函数体，返回的函数在拓展停用时跑）：
+
+```js
+const review = ctx.base.view('review')
+const en = () => ctx.getLocale?.() === 'en'
+const btn = document.createElement('button')
+btn.className = 'fc-btn ghost sm'                 // 用原插件自己的按钮类名，看起来像它的
+btn.textContent = en() ? 'Read aloud' : '朗读'
+btn.addEventListener('click', () => {
+  const synth = window.speechSynthesis
+  if (!synth) { ctx.notify?.(en() ? 'Speech is not available here' : '这里没有语音朗读', { level: 'warning' }); return }
+  if (synth.speaking) { synth.cancel(); return }  // 再点一下停
+  // text() = 卡片此刻显示的字（屏幕上没有卡片时是 null）；答案翻面后才有
+  const text = [review.text('.fc-card > .fc-face'), review.text('.fc-divider + .fc-face')].filter(Boolean).join('\n')
+  if (!text) return
+  const u = new SpeechSynthesisUtterance(text)
+  u.lang = /[\u4e00-\u9fff]/.test(text) ? 'zh-CN' : 'en-US'
+  synth.speak(u)
+})
+review.insert('.fc-hdr', btn, { id: 'read-aloud' })  // 原插件每次重画后宿主都放回去，始终只有一个
+return () => window.speechSynthesis?.cancel()
+```
+
+跟用户说：一处挂接，复习台头部（`.fc-hdr`）的按钮，跟着原插件的界面走；只读卡片此刻显示的字，不读数据文件。
+
+**2. 导出到 Anki（稳的一圈：只读数据 + 自己的命令）**
+
+```js
+// 清单："id": "flashcards-anki"，"extends": { "id": "flashcards" }，"apiVersion": 2
+const cards = (text) => text.split(/^<!-- card:[^>]*-->\s*$/m).slice(1).flatMap((block) => {
+  const m = /^Q:\s?([\s\S]*?)^A:\s?([\s\S]*)$/m.exec(block.trim())
+  return m ? [[m[1].trim(), m[2].trim()]] : []
+})
+// Anki 的「导入」：一行一张，正面<Tab>背面，可以带 HTML
+const field = (s) => s.replace(/\t/g, ' ').replace(/\r?\n/g, '<br>')
+ctx.registerCommand({
+  id: 'anki-export',
+  title: () => (ctx.getLocale?.() === 'en' ? 'Export decks to Anki' : '导出卡组到 Anki'),
+  async run() {
+    const out = []
+    for (const path of await ctx.base.files('**/*.deck.md')) {
+      const lines = cards((await ctx.app.readFile(path)) || '').map(([q, a]) => `${field(q)}\t${field(a)}`)
+      const stem = path.split('/').pop().replace(/\.deck\.md$/, '')
+      let name = stem
+      for (let i = 2; out.includes(name); i++) name = `${stem} (${i})`  // 两个文件夹里可以各有一个同名卡组
+      if (lines.length) { await ctx.app.writeFile(`${ctx.app.workFolder()}/${name}.anki.txt`, lines.join('\n') + '\n'); out.push(name) }
+    }
+    ctx.notify?.(ctx.getLocale?.() === 'en' ? `Exported ${out.length} deck(s)` : `已导出 ${out.length} 个卡组`)
+  },
+})
+```
+
+跟用户说：不挂原插件的界面；读智库里的卡组文件（不改），把 `<卡组>.anki.txt` 写进自己的工作文件夹 `Plugins/flashcards-anki`。在 Anki 里「导入」这个文件，分成正面、背面两个字段。
+
+**3. 每复习完一轮记一笔（稳的一圈 + 一处界面检查）**
+
+```js
+// 清单："id": "flashcards-rounds"，"extends": { "id": "flashcards" }，"apiVersion": 2
+const review = ctx.base.view('review')
+ctx.base.on('activity:review', async (e) => {
+  // 中途关掉复习页闪卡也记一次 review：只有完成块在屏幕上的才算复习完一轮
+  if (review.text('.fc-cele') == null) return
+  const saved = (await ctx.loadData()) || {}
+  const rounds = Array.isArray(saved.rounds) ? saved.rounds : []
+  rounds.push({ at: new Date().toISOString(), cards: Number(e.detail?.count) || 0 })
+  await ctx.saveData({ ...saved, rounds })
+})
+```
+
+跟用户说：听闪卡报的「复习」活动（稳的），再看一眼复习台的完成块（跟着界面走）；记在拓展自己的数据里，不碰原插件的。
+
+### 用户在哪看到、怎么停
+
+只在测试性开关开着时有：
 
 - **设置 › 插件 › 原插件的详情页**多一节「拓展」：每个拓展一行，写名字、来源（我做的 / 订阅的）、它碰了什么、开关；出了问题才有状态小标签。「它碰了什么」直接读挂接表，只列你经 `ctx.base` 登记过的，不担保你绕开它做的事。用户可以拖动排序；几个拓展挂在同一处时，按这个顺序跑。原插件在插件列表里的卡上写「N 个拓展」，拓展自己的详情页写明它叠在哪个插件上。
 - **只跑原版**（每个原插件一个开关）：停掉它上面的全部拓展，不动各拓展自己的开关，用来分清问题出在原插件还是拓展；关掉后各自恢复原样。

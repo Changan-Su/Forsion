@@ -12,6 +12,9 @@
  *
  * ⚠️ 本模块不 import electron(单测直跑);窗口、对话框、IPC 都在 main.ts 接线。
  * ⚠️ 同一时刻只有一个沙箱:起另一个插件先停前一个。
+ *
+ * 被测的是插件拓展(manifest `extends`,2026-12-05 起)时多两件:把用户那份 Forsion 里装着的原插件(只拷包,不带它的数据)拷进
+ * 沙箱的插件文件夹,沙箱自己的「插件拓展」开关打开(只在这时写;被测的是普通插件时配置和以前逐项相同)。拓展在里面跟着原插件起停。
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
@@ -22,7 +25,7 @@ import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
 import { sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
 import { sanitizeNetworkPatterns } from '../shared/pluginNetwork'
-import { parseSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
+import { parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
 
@@ -47,8 +50,18 @@ export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
 /** 带给沙箱首屏的界面状态:语言 + 父进程渲染层的主题那几把 localStorage 键(子进程只收 forsion_theme* / forsion_glass*)。 */
 export interface PluginSandboxUiSeed { locale: 'zh' | 'en'; storage: Record<string, string> }
 
-/** network:manifest `network` 里认得出的主机名模式(装好后 ctx.net 只许访问这些);没声明就没有这一项。 */
-export interface SandboxManifest { pluginId: string; name: string; version: string; network?: string[] }
+/** network:manifest `network` 里认得出的主机名模式(装好后 ctx.net 只许访问这些);没声明就没有这一项。
+ *  extendsId:被测的是拓展时,原插件的包名(manifest `extends` 的 id);普通插件没有这一项。 */
+export interface SandboxManifest { pluginId: string; name: string; version: string; network?: string[]; extendsId?: string }
+
+const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+/** manifest `extends` → 原插件的包名:字符串、`{ id }`、数组取第一项(第 1 期只放开一个原插件);写坏的 / 没写 = ''。 */
+export function sandboxExtendsId(m: { extends?: unknown } | null | undefined): string {
+  const e = m?.extends
+  const first = Array.isArray(e) ? e[0] : e
+  const id = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as { id?: unknown }).id : undefined
+  return typeof id === 'string' && PKG_ID.test(id.trim()) ? id.trim() : ''
+}
 
 /** 给模型 / 卡片的失败:code 走 clientAck 的结果码字符集。 */
 export interface SandboxResult { ok: boolean; code?: string; error?: string; text?: string; image?: string }
@@ -72,7 +85,8 @@ export async function readSandboxManifest(dir: string): Promise<SandboxManifest>
   if (!pluginId || pluginId.startsWith('market-')) throw new SandboxError('invalid_args', 'manifest.json needs an "id" in kebab-case (a-z, 0-9, -)')
   const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   const { patterns: network } = sanitizeNetworkPatterns(m.network)
-  return { pluginId, name: str(m.name, 120) || pluginId, version: str(m.version, 40), ...(network.length ? { network } : {}) }
+  const extendsId = sandboxExtendsId(m)
+  return { pluginId, name: str(m.name, 120) || pluginId, version: str(m.version, 40), ...(network.length ? { network } : {}), ...(extendsId ? { extendsId } : {}) }
 }
 
 /** 两种槽位各占一个父目录:开发沙箱在 sandbox/<插件 id>,演示舞台在 stages/<插件 id>(分开放:id 以 stage- 开头的插件不会撞上舞台)。 */
@@ -111,11 +125,68 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, p: ReturnType<typeof sandbox
   }
 }
 
-/** 沙箱子进程只播种被测插件 requiresPlugins 点名的内置包;清单读不出就一个也不要(沙箱会把它报成拒载)。 */
+/** 沙箱子进程只播种被测插件 requiresPlugins 点名的内置包;清单读不出就一个也不要(沙箱会把它报成拒载)。
+ *  拓展的原插件(`extends`)也算点名:原插件是随包的内置插件时照样播种;不是内置的,由父进程从用户那份拷进来(copySandboxBase)。 */
 export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> {
-  let m: { id?: unknown; requiresPlugins?: unknown } = {}
+  let m: { id?: unknown; requiresPlugins?: unknown; extends?: unknown } = {}
   try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) } catch { /* 缺 / 坏 */ }
-  return new Set((sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? []).map((d) => d.id))
+  const out = new Set((sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? []).map((d) => d.id))
+  const base = sandboxExtendsId(m)
+  if (base) out.add(base)
+  return out
+}
+
+/** 用户那份 Forsion 里装着的原插件(拓展的 `extends.id` = 原插件的包名),认法和宿主一样(shared/pluginAliases):
+ *  正好一个商店目录 market-<uuid> 的清单 id 是它 → 就是那个(它顶掉同包名的普通目录);两个以上商店目录都声明它 → 认不准,
+ *  只在有生效 id 正好是它的普通目录时用那个,否则当没装;没有商店目录 → 普通目录。软链目录不认(装载器也不认)。
+ *  原插件自己又是拓展(清单带 extends)→ 当没装:装载器不收拓展的拓展。找不到 = null。 */
+export async function findSandboxBase(forsionHome: string, packageId: string): Promise<{ dir: string; folder: string; version: string } | null> {
+  if (!PKG_ID.test(packageId)) return null
+  const root = join(forsionHome, 'plugins')
+  let plain: { dir: string; folder: string; version: string } | null = null
+  const store: { dir: string; folder: string; version: string }[] = []
+  for (const e of (await readdir(root, { withFileTypes: true }).catch(() => [])).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!e.isDirectory() || !safeFolder(e.name) || INSTALL_TEMP.test(e.name)) continue
+    const dir = join(root, e.name)
+    let m: Record<string, unknown> | null = null
+    try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { continue }
+    if (!m || typeof m !== 'object' || m.extends != null) continue
+    const version = typeof m.version === 'string' ? m.version.trim().slice(0, 40) : ''
+    if (MARKET_DIR.test(e.name)) { if (m.id === packageId) store.push({ dir, folder: e.name, version }) }
+    else if (!plain && effectivePluginId(e.name, m.id) === packageId) plain = { dir, folder: e.name, version }
+  }
+  const pick = store.length === 1 ? store[0] : plain
+  return pick ? { ...pick, dir: await realpath(pick.dir) } : null
+}
+
+/** 能当插件文件夹名、也能安全拼进 <沙箱>/home/plugins/ 的名字(删和拷用同一条):不含路径分隔、不是 . / ..、不以点开头。 */
+const safeFolder = (name: string): boolean => !!name && name.length <= 200 && !name.startsWith('.') && !/[\\/\0]/.test(name)
+
+/** 父进程拷进沙箱插件文件夹的那份原插件,记在 <沙箱根>/addon-base.json:下次起沙箱先删掉它再按需重拷(原插件换了版本 / 拓展换了原插件)。 */
+const BASE_MARK = 'addon-base.json'
+
+/**
+ * 拓展的原插件拷进沙箱(<沙箱根>/home/plugins/<目录名>,保留 market-<uuid> 身份,不带它的数据:数据在用户那份的 plugins-data / storage 里)。
+ * 先删上一次拷进来的那份。被测的不是拓展 / 用户那份没装原插件:只删不拷。copy 由调用方给(pluginStage.copyPluginPackage:里面的软链不跟)。
+ */
+export async function copySandboxBase(forsionHome: string, paths: ReturnType<typeof sandboxPaths>, extendsId: string | undefined,
+  copy: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>): Promise<SandboxAddon | null> {
+  const plugins = join(paths.home, 'plugins')
+  await mkdir(plugins, { recursive: true })
+  const markFile = join(paths.root, BASE_MARK)
+  // 标记坏了(断电写了一半)不挡沙箱起来:当没有,删掉它(Codex 12-05:原先 JSON.parse 抛错连普通插件都起不来)
+  let prev: { folder?: unknown } | null = null
+  try { prev = JSON.parse(await readFile(markFile, 'utf8')) as { folder?: unknown } } catch { prev = null }
+  if (prev && typeof prev.folder === 'string' && safeFolder(prev.folder)) await rm(join(plugins, prev.folder), { recursive: true, force: true })
+  await rm(markFile, { force: true })
+  if (!extendsId) return null
+  const found = await findSandboxBase(forsionHome, extendsId)
+  if (!found) return { base: extendsId, found: false, folder: '', version: '', hostSwitch: null }
+  // 先记再拷:拷到一半失败,下次起照样认得出、删得掉
+  await writeFile(markFile, JSON.stringify({ folder: found.folder }))
+  await rm(join(plugins, found.folder), { recursive: true, force: true })
+  await copy(found, plugins)
+  return { base: extendsId, found: true, folder: found.folder, version: found.version, hostSwitch: null }
 }
 
 /** 删沙箱目录前的最后一道:只删 <forsionHome>/sandbox/<合法 id>(舞台:stages/<合法 id>)。 */
@@ -237,6 +308,10 @@ export interface SandboxDeps {
   idleTickMs?: number
   /** 槽位的父目录(缺省 sandbox = 开发沙箱;演示舞台另起一个实例,用 stages)。 */
   base?: SandboxBase
+  /** 用户这份 Forsion 的「插件拓展」开关(启动快照,pluginAddonsFlag.ts):被测的是拓展时报给 agent。没给 = 不知道。 */
+  addonsEnabled?(): boolean
+  /** 拓展的原插件拷进沙箱用的(缺省 pluginStage.copyPluginPackage;单测注入)。 */
+  copyPackage?(src: { dir: string; folder: string }, pluginsDir: string): Promise<void>
 }
 
 /** 演示舞台(pluginStage.ts)起子进程时额外带的:写进 FORSION_SANDBOX_INFO 的 stage 段、起进程前的准备(拷演示库 / 插件包)、
@@ -316,6 +391,8 @@ interface Child {
   idleWarnAt?: number
   /** 第几个沙箱(进程级递增):确认框 / 安装 / 回执都绑在点按钮那一刻的这一个上,重置换了一个就不算数。 */
   gen: number
+  /** 被测的是拓展:原插件拷进来没有、用户那份的开关(状态里的 addon)。普通插件 = null。 */
+  addon?: SandboxAddon | null
 }
 let sandboxGen = 0
 
@@ -370,7 +447,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
   async function readStatus(c: Child): Promise<SandboxStatus | null> {
     const r = await request(c, 'status')
     const st = parseSandboxStatus(r.status)
-    if (st) { st.installed = c.installed ?? null; c.status = st; changed() }
+    if (st) { st.installed = c.installed ?? null; st.addon = c.addon ?? null; c.status = st; changed() }
     return st
   }
 
@@ -397,7 +474,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
         if (child !== c || c.exited) return
         const same = JSON.stringify(next) === JSON.stringify(c.installed ?? null)
         c.installed = next
-        if (c.status) c.status = { ...c.status, installed: next }
+        if (c.status) c.status = { ...c.status, installed: next, addon: c.addon ?? null }
         if (!same) { changed(); push(c, 'installed', { installed: next }) }
       } while (c.again)
     })().finally(() => { c.refreshing = null })
@@ -442,6 +519,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
         // 保存即重载过(loads 变了):插件文件变了,「已安装」可能变成「更新」
         const reloaded = !!c.status && st.loads !== c.status.loads
         st.installed = c.installed ?? null
+        st.addon = c.addon ?? null
         c.status = st
         if (st.windowVisible || was) touch(c)
         changed()
@@ -468,11 +546,24 @@ export function createPluginSandbox(deps: SandboxDeps) {
     for (const d of dirs) await mkdir(d, { recursive: true })
     if (!(await insideSandbox(home, paths, dirs, folder))) throw new SandboxError('error', `refusing to use ${paths.root}: it links outside the sandbox folder`)
     if (stage) await stage.prepare(paths)
+    // 拓展:原插件从用户那份拷进来(上一次拷的先删);插件文件夹也得在沙箱里面(不是软链出去的)
+    let addon: SandboxAddon | null = null
+    if (!stage) {
+      await mkdir(join(paths.home, 'plugins'), { recursive: true })
+      if (!(await insideSandbox(home, paths, [join(paths.home, 'plugins')], folder))) throw new SandboxError('error', `refusing to use ${paths.root}: its plugins folder links outside the sandbox folder`)
+      const copy = deps.copyPackage ?? (async (src: { dir: string; folder: string }, to: string) => {
+        const { copyPluginPackage } = await import('./pluginStage')
+        await copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, to)
+      })
+      addon = await copySandboxBase(home, paths, manifest.extendsId, copy)
+      if (addon) { let on: boolean | null = null; try { on = deps.addonsEnabled ? deps.addonsEnabled() === true : null } catch { /* 不知道 */ } addon.hostSwitch = on }
+    }
     // 先删再写:配置文件若是软链,写穿到别处
     const put = async (f: string, data: unknown): Promise<void> => { await rm(f, { force: true }); await writeFile(f, JSON.stringify(data)) }
     // 两份 userData 都写:dev 态的 Electron 会给 --user-data-dir 再挂一个 -dev(main.ts)
+    // 「插件拓展」开关(启动快照):只在被测的是拓展时写开;普通插件的配置和以前逐项相同(不写这个键 = 缺省关)
     for (const d of [paths.userData, `${paths.userData}-dev`]) {
-      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox' })
+      await put(join(d, 'tangu-desktop-config.json'), { mode: 'external', backendUrl: stage?.backendUrl ?? 'http://127.0.0.1:1', token: stage?.backendToken ?? 'sandbox', ...(addon ? { pluginAddonsEnabled: true } : {}) })
       for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) await put(join(d, f), { localVault: paths.vault, lastVault: paths.vault })
       // 不放开屏:沙箱窗口压在普通窗口之下,开屏等不到「窗口已显示」会一直盖到 10 秒上限,第一张截图拍到的全是它
       await put(join(d, 'startup-appearance.json'), { ...DEFAULT_APPEARANCE, showSplash: false })
@@ -494,7 +585,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
       throw new SandboxError('error', `could not start the sandbox: ${e instanceof Error ? e.message : String(e)}`)
     }
     let markDone!: () => void
-    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen }
+    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon }
     let helloFail: (e: Error) => void = () => {}
     // 正常退出 / 被杀 / 根本没起来(spawn 失败只发 error + close,不发 exit)都走这一条,只收拾一次
     const finish = (why: string): void => {
@@ -575,7 +666,8 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const manifest = await readSandboxManifest(dir)
     let c = child && !child.exited ? child : null
     // 改了 requiresPlugins:内置包只在子进程启动时播种,就地重载装不上新点名的那个,得重起(Codex 评审)
-    const needs = [...await sandboxRequiredPlugins(dir)].sort().join(',')
+    // 拓展叠在谁上面也算进去:普通插件(requiresPlugins 里已点名原插件)改成它的拓展,点名集合不变,但要重起才拷原插件、开开关(Codex 12-05)
+    const needs = [...await sandboxRequiredPlugins(dir)].sort().join(',') + `|extends:${manifest.extendsId ?? ''}`
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口
