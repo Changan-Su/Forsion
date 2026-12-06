@@ -5,7 +5,7 @@
  *  证据(setup 抛错 / 视图 mount 抛错 / 这个插件自己的 console)收在这里,一键带回对话。 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, AppWindow, Download, FlaskConical, Loader2, Play, RefreshCw, RotateCcw, RotateCw, Settings, ShieldAlert, Square, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
-import { installButton, installErrorText, installedFact } from '../../sandbox/sandboxInstall'
+import { installButton, installErrorText, installedFact, setDevLoad } from '../../sandbox/sandboxInstall'
 import { sandboxUiStorage } from '../../services/pluginSandboxSurface'
 import { clearDevPluginLogs, reloadDevPlugin, useDevPluginState } from '@amadeus/plugins/devSandbox'
 import { useI18n } from '../../i18n'
@@ -208,11 +208,10 @@ function DevLoadSandbox({ root, product, onPrompt, onProductChanged, tiers }: Sa
     setBusy(next ? 'load' : 'unload'); setError(''); setReloadPending(false)
     let flagged = false
     try {
-      await bridge.productsUpdate(product.id, { devLoad: next })
-      flagged = true
-      await reloadDevPlugin(pluginId)
-    } catch (e) {
-      if (mounted.current) { setError(String((e as Error).message || e)); setReloadPending(flagged) }
+      // 两步(先改标志、再强制重载)和沙箱卡片上拓展的「在 Forsion 中加载」共用一份(sandbox/sandboxInstall.ts setDevLoad)
+      const r = await setDevLoad(product.id, pluginId, next)
+      flagged = r.flagged
+      if (!r.ok && mounted.current) { setError(r.error); setReloadPending(flagged) }
     } finally {
       inFlight.current = false
       if (flagged && current()) onProductChanged()
