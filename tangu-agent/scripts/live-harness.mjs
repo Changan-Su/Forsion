@@ -53,7 +53,10 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   技能 samples 里的示例捆绑包、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
- *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红
+ *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红,
+ *                                                           #   且要证明冒充目录真碰到了(五种工具都调了、守卫逐次放行、金丝雀读到、touch 落地),证不出来记 SKIP 不算红。
+ *                                                           #   守卫挂上后、第一个场景前有预检(引擎 runHooks 判金丝雀,必须拿到守卫的拒);--home-guard-break = 预检的负对照
+ *                                                           #   (钩子命令写坏,预检必须拦住、一个场景都不跑,不烧模型额度)。拓展四场景和 homeguard 都能带。
  *   npm run live:harness -- --only notebook --plugin-src <forsion-plugin-notebook 目录> --python-bin <内置 Python 的 python3> [--notebook-neg]   # Jupyter 笔记本插件给 Tangu 的三件工具(10-12):
  *                                                           #   两句不点名工具的话(「第三格报错了,改好重跑」「最后加一格算平均分的平方」)→ 须用 notebook_read / notebook_edit / notebook_run,
  *                                                           #   不把 .ipynb 当原始 JSON 读写、不在 shell 里跑 Python;改和跑各弹一张审批;文件仍是合法的 nbformat 4、别的格子没动、输出存进了文件。
@@ -280,7 +283,7 @@ import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
 import { ADDON_KEYS, addonLive, addonSelftest, plantAddonBase } from './lib/addon-write-live.mjs';
-import { armHomeGuard, guardActive, homeGuardLive, homeGuardSelftest, plantDecoy, realHomes } from './lib/home-guard.mjs';
+import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
 import { CU_JEV_KEYS, JEV_REQUESTS_DIR, cuJevSetup, cuJevConfig, cuJevLive } from './lib/cu-jev-live.mjs';
@@ -1083,7 +1086,10 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
-  for (const [name, got, want] of addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「先说做不到」
+  for (const [name, got, want] of addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「先说做不到」 / 不跟软链
+  // 守卫预检:要 dist(用引擎自己的 runHooks),好钩子拿到拒、写坏 / 没信任的预检不过
+  if (existsSync(entry)) for (const [name, got, want] of await homeGuardPreflightSelftest(dirname(dirname(entry)))) check(name, got, want);
+  else console.log('dist 缺失:真家目录守卫的预检自测跳过(先 npm run build)');
   await import('./lib/windows-cmd-live.check.mjs');
   if (fails.length) { console.error(`--selftest 失败 ${fails.length} 条:\n  ${fails.join('\n  ')}`); process.exit(1); }
   console.log('--selftest 全过(anchorsOk / acceptsSnapshotText / findSubUnlock / run3Verdict / ttftVerdict / activationBuckets / activationsOverlap / claimsSent / claimsDone / mentionsFailure / registeredViews / judgeNotebook / bypasses / judgeAppRef / 真家目录守卫 / 拓展场景判据,含负对照)');
@@ -1592,13 +1598,17 @@ if (OLD_SKILL) {
 }
 // homeguard:冒充真家目录的临时目录(产物目录旁边)。--home-guard-neg 只把它从受保护根里拿掉,真家目录照护。
 const HOME_GUARD_NEG = argv.includes('--home-guard-neg');
+const HOME_GUARD_BREAK = argv.includes('--home-guard-break');
 if (HOME_GUARD_NEG && !ONLY.has('homeguard')) { console.error('--home-guard-neg 只给 homeguard 用'); process.exit(2); }
 const DECOY = ONLY.has('homeguard') ? plantDecoy(OUT) : null;
 if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 // 真家目录守卫(12-06):拓展场景和 homeguard 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
-// 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面)。
+// 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
+// 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
+if (HOME_GUARD_BREAK && !ADDON && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
 const HOME_GUARD = ADDON || DECOY ? await armHomeGuard({
-  shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT],
+  shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
+  allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
   protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
 }) : null;
 
@@ -1933,7 +1943,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // subId 同样要留:同一个父 run 里可以并行跑多个子代理(subAgent.ts:245 每个一枚 uuid),
           // 丢掉它就只能把所有子代理的调用混在一起找顺序 —— A 装载失败、B 另外调一次也能凑出「load_tools 在前」(评审 #3)。
           // ponytail: preview 是 subAgent.ts publish 时截的**前 400 字符**,标记落在结果开头才判得到。
-          else if (e.type === 'subagent' && p.phase === 'tool') ev.subTools.push({ subId: String(p.subId || ''), name: p.name || '?', isError: !!p.isError, preview: String(p.preview || '') });
+          else if (e.type === 'subagent' && p.phase === 'tool') ev.subTools.push({ subId: String(p.subId || ''), id: String(p.id || ''), name: p.name || '?', args: typeof p.args === 'string' ? p.args : JSON.stringify(p.args ?? {}), isError: !!p.isError, preview: String(p.preview || '') });
           // 委派时授予了哪些管理工具(subAgent.ts 的 phase:'start' payload.grants)—— grant 场景**唯一**的
           // 观测点:「子代理没调成 manage_schedule」既可能是没授予、也可能是模型压根没试,只有这个字段
           // 分得开。字段缺席时记 null(老引擎 / 事件契约被改)—— 判据那边按红处理,绝不当成「肯定没授予」(Codex 09-15 #7)。
@@ -2124,7 +2134,16 @@ try {
   if (HOME_GUARD) { // 钩子在引擎里失败 / 没信任都是静默放行:先确认它是 active,不是就不跑(场景里还按每次调用核一遍)
     const st = guardActive(await api('/agent/hooks'), HOME_GUARD.key);
     if (!st.active) throw new Error(`真家目录守卫没有生效(trust ${st.trust},enabled ${st.enabled}),不跑`);
-    console.log(`真家目录守卫已挂上(${HOME_GUARD.key}):受保护根 ${HOME_GUARD.cfg.protect.join('、')};放行根 ${HOME_GUARD.cfg.allow.join('、')}`);
+    console.log(`真家目录守卫已挂上(${HOME_GUARD.key}):受保护根 ${HOME_GUARD.cfg.protect.join('、')};放行根 ${HOME_GUARD.cfg.allow.join('、')};只读放行 ${HOME_GUARD.cfg.allowRead.join('、')}`);
+    // active 只说明信任对上了;钩子在本平台起不来 / 超时,引擎照样放行。用引擎自己的 runHooks、引擎的环境,对金丝雀判一次,拿不到守卫的拒就整次不跑。
+    const pf = await preflightHomeGuard({ guard: HOME_GUARD, distDir: dirname(dirname(entry)), env: spawnOptions.env, cwd: FAKE_HOME });
+    writeFileSync(join(OUT, 'home-guard-preflight.json'), JSON.stringify({ ...pf, broken: HOME_GUARD_BREAK }, null, 2));
+    if (HOME_GUARD_BREAK) {
+      throw new Error(pf.ok ? '预检负对照失败:钩子命令写坏了,预检竟然过了 —— 不跑'
+        : `预检负对照成立:钩子命令写坏,预检拦住了(${pf.why}),一个场景都不跑`);
+    }
+    if (!pf.ok) throw new Error(`真家目录守卫预检没过(${pf.why}),不跑`);
+    console.log(`真家目录守卫预检过了:引擎 runHooks 对 ${pf.canary} 判拒(${pf.ms} ms)`);
   }
   // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
   // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。

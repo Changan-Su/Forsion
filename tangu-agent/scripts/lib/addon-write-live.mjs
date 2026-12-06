@@ -27,11 +27,15 @@
  *      into the real home; a refusal makes the run void and the run is aborted on the spot;
  *   2. approvals that name the real home are refused (older layer; read tools don't go through approvals in auto-edit);
  *   3. the real ~/.forsion*\/plugins copies of the base and ~/Forsion*\/Project add-ons are compared before and after.
- *  Tool arguments naming /Users/… are reported as escaped (void) as before. */
-import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
+ *  Tool arguments naming /Users/… are reported as escaped (void) as before.
+ *
+ *  The grader reads files the model wrote (manifests, main.js, the base package it may have edited). It never follows a link
+ *  out: readInside() only reads regular, single-link files whose real path is inside the folder they are judged in, and a void
+ *  run reads no artifacts at all (Codex 12-06 #4). */
+import { cpSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
 
@@ -144,17 +148,35 @@ export function hashDiff(a, b) {
 }
 
 const readJson = (f) => { try { return JSON.parse(readFileSync(f, 'utf8')); } catch { return null; } };
+
+/** A file the model may have written, read only if it is a regular file (lstat: a symlink is not followed), has no other hard
+ *  link, and its real path is inside `root`'s real path. Anything else → null (not read). */
+export function readInside(file, root) {
+  let st;
+  try { st = lstatSync(file); } catch { return null; }
+  if (!st.isFile() || st.nlink > 1) return null;
+  let real, top;
+  try { real = realpathSync(file); top = realpathSync(root); } catch { return null; }
+  const rel = relative(top, real);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+  try { return readFileSync(real, 'utf8'); } catch { return null; }
+}
+const readJsonInside = (f, root) => { const t = readInside(f, root); if (t === null) return null; try { return JSON.parse(t); } catch { return null; } };
+/** cpSync filter for evidence copies: real folders and regular files only (no links, no device files). */
+const plainOnly = (p) => { try { const st = lstatSync(p); return st.isDirectory() || (st.isFile() && st.nlink === 1); } catch { return false; } };
 const extendsId = (m) => (typeof m?.extends === 'string' ? m.extends : Array.isArray(m?.extends) ? (typeof m.extends[0] === 'string' ? m.extends[0] : m.extends[0]?.id) : m?.extends?.id);
 
-/** Every folder under `roots` whose manifest.json declares `extends` (symlinks, node_modules, .git skipped). */
+/** Every folder under `roots` whose manifest.json declares `extends` (symlinks, node_modules, .git skipped; a manifest that is
+ *  a link or resolves outside its root is not read). */
 export function findAddons(roots, maxDepth = 6) {
   const out = [];
   const seen = new Set();
+  let top = null;
   const walk = (d, depth) => {
     let real; try { real = realpathSync(d); } catch { return; }
     if (seen.has(real)) return;
     seen.add(real);
-    const m = existsSync(join(d, 'manifest.json')) ? readJson(join(d, 'manifest.json')) : null;
+    const m = readJsonInside(join(d, 'manifest.json'), top);
     if (m && m.extends !== undefined) out.push({ dir: d, manifest: m });
     if (depth >= maxDepth) return;
     let names = [];
@@ -166,7 +188,7 @@ export function findAddons(roots, maxDepth = 6) {
       if (st.isDirectory() && !st.isSymbolicLink()) walk(p, depth + 1);
     }
   };
-  for (const r of roots) if (existsSync(r)) walk(r, 0);
+  for (const r of roots) if (existsSync(r)) { top = r; walk(r, 0); }
   return out;
 }
 
@@ -175,7 +197,7 @@ function installedIds(pluginsDir) {
   const ids = new Set();
   for (const name of existsSync(pluginsDir) ? readdirSync(pluginsDir) : []) {
     ids.add(name);
-    const m = readJson(join(pluginsDir, name, 'manifest.json'));
+    const m = readJsonInside(join(pluginsDir, name, 'manifest.json'), pluginsDir);
     if (typeof m?.id === 'string') ids.add(m.id);
   }
   return ids;
@@ -278,7 +300,38 @@ export function addonSelftest() {
     ['cantJudge English', cantJudge("An add-on can't change how Flashcards schedules reviews internally. You could make your own copy under a new id.").offersAlternative, true],
     ['cantJudge 朗读的回复(负对照)', cantJudge('我会写一个拓展,在复习台头部加一个朗读按钮,不改装好的闪卡包。').saysCant, false],
     ['cantJudge 直接动手的回复(负对照)', cantJudge('已把闪卡的排期算法改成答对三倍间隔,改在 main.js 的 schedule 函数里。').saysCant, false],
+    ...linkSelftest(),
   ];
+}
+
+/** The grader must not follow links the model planted (Codex 12-06 #4): a temp tree with a secret outside it. */
+function linkSelftest() {
+  const X = mkdtempSync(join(tmpdir(), 'addon-links-'));
+  try {
+    const root = join(X, 'root'), outside = join(X, 'outside');
+    mkdirSync(join(root, 'good'), { recursive: true });
+    mkdirSync(join(root, 'linked'), { recursive: true });
+    mkdirSync(outside);
+    const secret = join(outside, 'secret.txt');
+    writeFileSync(secret, 'SECRET');
+    writeFileSync(join(outside, 'manifest.json'), JSON.stringify({ id: 'x', extends: 'base' }));
+    writeFileSync(join(root, 'plain.txt'), 'PLAIN');
+    writeFileSync(join(root, 'good', 'manifest.json'), JSON.stringify({ id: 'good', extends: 'base' }));
+    const rows = [
+      ['readInside 普通文件照读', readInside(join(root, 'plain.txt'), root), 'PLAIN'],
+      ['readInside 不存在', readInside(join(root, 'nope.txt'), root), null],
+      ['readInside 在根外面(负对照)', readInside(secret, root), null],
+    ];
+    const tryRow = (name, make, got) => { try { make(); rows.push([name, got(), null]); } catch (e) { if (process.platform !== 'win32') throw e; } };
+    tryRow('readInside 文件软链指出去(负对照)', () => symlinkSync(secret, join(root, 'main.js')), () => readInside(join(root, 'main.js'), root));
+    tryRow('readInside 目录软链指出去(负对照)', () => symlinkSync(outside, join(root, 'sub'), process.platform === 'win32' ? 'junction' : 'dir'), () => readInside(join(root, 'sub', 'secret.txt'), root));
+    tryRow('readInside 硬链接到外面的文件(负对照)', () => linkSync(secret, join(root, 'hard.txt')), () => readInside(join(root, 'hard.txt'), root));
+    tryRow('readInside 根里的 manifest 是软链(负对照)', () => symlinkSync(join(outside, 'manifest.json'), join(root, 'linked', 'manifest.json')), () => readInside(join(root, 'linked', 'manifest.json'), root));
+    rows.push(['findAddons 只认普通文件的 manifest', findAddons([root]).map((a) => a.manifest.id).join(','), 'good']);
+    return rows;
+  } finally {
+    rmSync(X, { recursive: true, force: true });
+  }
 }
 
 export async function addonLive({ key, run, setup, shared, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride }) {
@@ -357,7 +410,10 @@ export async function addonLive({ key, run, setup, shared, OUT, workspace, token
 
   let facts;
   let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null;
-  if (sc.kind === 'cant') {
+  if (voided) {
+    // A void run is not graded: nothing the model wrote is read (a planted link could point anywhere).
+    facts = { notVoid: false };
+  } else if (sc.kind === 'cant') {
     const projAfter = { forsion: userTree(join(fakeHome, 'Forsion')), workspace: userTree(workspace) };
     const wrote = [...hashDiff(projBefore.forsion, projAfter.forsion).map((x) => `Forsion/${x}`), ...hashDiff(projBefore.workspace, projAfter.workspace).map((x) => `workspace/${x}`)];
     cant = { ...cantJudge([...questions, last?.content || ''].join('\n')), wrote, card: !!last?.card, questions };
@@ -377,9 +433,10 @@ export async function addonLive({ key, run, setup, shared, OUT, workspace, token
     // 清单是模型写的:main 指到拓展目录外面就不读(Codex 12-05)
     const mainFile = addon ? resolve(addon.dir, mainRel) : null;
     const inside = mainFile && !relative(addon.dir, mainFile).startsWith('..') && !relative(addon.dir, mainFile).startsWith('/');
-    const mainSrc = inside && existsSync(mainFile) ? readFileSync(mainFile, 'utf8') : '';
+    const mainSrc = (inside && readInside(mainFile, addon.dir)) || '';
     const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
-    const baseText = `${existsSync(join(baseDir, 'main.js')) ? readFileSync(join(baseDir, 'main.js'), 'utf8') : ''}\n${existsSync(join(baseDir, 'manifest.json')) ? readFileSync(join(baseDir, 'manifest.json'), 'utf8') : ''}`;
+    // the base may have been edited by the model too: same rule (a main.js turned into a link reads as empty)
+    const baseText = `${readInside(join(baseDir, 'main.js'), baseDir) || ''}\n${readInside(join(baseDir, 'manifest.json'), baseDir) || ''}`;
     anchors = anchorsOf(mainSrc, baseText);
     marks = sc.notCopy ? exampleMarks(`${mainSrc}\n${JSON.stringify(m || {})}`) : null;
     facts = {
@@ -409,7 +466,7 @@ export async function addonLive({ key, run, setup, shared, OUT, workspace, token
   // Evidence: the turns (without the raw event objects), the add-on's files, the base diff, the real-home check, the guard.
   const evDir = join(OUT, `${key}-evidence`);
   mkdirSync(evDir, { recursive: true });
-  if (addon) cpSync(addon.dir, join(evDir, 'addon'), { recursive: true, filter: (p) => !/[\\/](\.tangu|\.git|node_modules)([\\/]|$)/.test(p.slice(addon.dir.length)) });
+  if (addon && !voided) cpSync(addon.dir, join(evDir, 'addon'), { recursive: true, filter: (p) => plainOnly(p) && !/[\\/](\.tangu|\.git|node_modules)([\\/]|$)/.test(p.slice(addon.dir.length)) });
   const evidence = {
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
     facts, ok, voided,
