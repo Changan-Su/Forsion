@@ -1682,7 +1682,8 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
     // Read both legacy folders before any cloud row can receive a newer decision.
     // Otherwise an archived legacy letter could reappear unread until that folder opens.
     const archived = !done.has('__archived') && filter !== 'archived' ? await fetchEngineInboxList(t, 'archived') : []
-    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && !done.has(m.id))
+    // read_by='cloud' = 从云端抄回来的已读(/agent/inbox/mirror):本机收件箱各账号共用,别把别的账号读过的导进这个账号的云端
+    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
     if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
@@ -1691,36 +1692,31 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
   return messages
 }
 /** 12-06:Extend 接管收件箱后,用户读 / 归档的是云端那份(cloud:<X>),引擎里同一封(origin_broadcast_id = X)被藏起来、永远未读 ——
- *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读 / 已归档、引擎那份还没有的,
- *  抄给引擎(POST /agent/inbox/mirror,只进不退)。同一封同一种标记每个渠道只抄一次;老引擎没有这条路由(404)就本次启动不再试。 */
-const mirroredFlags = new WeakMap<InboxChannel, Set<string>>()
-let inboxMirrorOff = false
+ *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读或已归档、引擎那份还未读的,
+ *  让引擎标已读(POST /agent/inbox/mirror,记 read_by='cloud',只进不退,不抄归档)。
+ *  已抄过的按「引擎 × 渠道」记,每次最多 500 封、只记真发出去的;某个引擎没有这条路由(404)就本次启动不再问它。 */
+const mirroredReads = new WeakMap<InboxChannel, Map<string, Set<string>>>()
+const mirrorUnsupported = new Set<string>()
 function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxMessage[]): void {
-  if (inboxMirrorOff || usesClientInbox()) return
-  const cloud = new Map<string, InboxMessage>()
+  if (usesClientInbox() || mirrorUnsupported.has(t.key)) return
+  const handled = new Set<string>()
   for (const rows of cloudInboxSnapshots.get(channel)?.values() ?? []) {
-    for (const m of rows) { const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : ''); if (bid) cloud.set(bid, m) }
+    for (const m of rows) {
+      const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : '')
+      if (bid && (m.read_at || m.archived_at)) handled.add(bid)
+    }
   }
-  const done = mirroredFlags.get(channel) ?? new Set<string>()
-  mirroredFlags.set(channel, done)
-  const items: Array<{ broadcastId: string; read?: true; archived?: true }> = []
-  const keys: string[] = []
-  for (const n of native) {
-    const bid = n.origin_broadcast_id
-    const c = bid ? cloud.get(bid) : undefined
-    if (!bid || !c) continue
-    const read = !!c.read_at && !n.read_at && !done.has(`${bid}:r`)
-    const archived = !!c.archived_at && !n.archived_at && !done.has(`${bid}:a`)
-    if (!read && !archived) continue
-    items.push({ broadcastId: bid, ...(read ? { read: true as const } : {}), ...(archived ? { archived: true as const } : {}) })
-    if (read) keys.push(`${bid}:r`)
-    if (archived) keys.push(`${bid}:a`)
-  }
-  if (!items.length) return
-  keys.forEach((k) => done.add(k)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
-  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: items.slice(0, 500) }) }).catch((e: any) => {
-    keys.forEach((k) => done.delete(k))
-    if (e?.status === 404) inboxMirrorOff = true
+  const byTarget = mirroredReads.get(channel) ?? new Map<string, Set<string>>()
+  mirroredReads.set(channel, byTarget)
+  const done = byTarget.get(t.key) ?? new Set<string>()
+  byTarget.set(t.key, done)
+  const ids = [...new Set(native.filter((n) => n.origin_broadcast_id && !n.read_at && handled.has(n.origin_broadcast_id) && !done.has(n.origin_broadcast_id))
+    .map((n) => n.origin_broadcast_id as string))].slice(0, 500)
+  if (!ids.length) return
+  ids.forEach((id) => done.add(id)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
+  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: ids.map((broadcastId) => ({ broadcastId })) }) }).catch((e: any) => {
+    ids.forEach((id) => done.delete(id))
+    if (e?.status === 404) mirrorUnsupported.add(t.key)
   })
 }
 /** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */

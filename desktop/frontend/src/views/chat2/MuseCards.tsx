@@ -355,8 +355,8 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
     void decide(card, 'item', { messageId: i.id })
     setActiveSpace('inbox')
     const alias = shown(i)
-    // 打开云端那份(界面上的);引擎那份也标已读 —— 卜算子读的是它(12-06)
-    if (alias) void patchInboxMessage(homeTarget(), i.id, { read: true }).catch(() => {})
+    // 打开云端那份(界面上的);引擎那份也标已读 —— 卜算子读的是它(12-06)。写到这张卡所在的引擎(远端设备上的卜算子不在本机)
+    if (alias && sessionId) void patchInboxMessage(targetForSession(sessionId), i.id, { read: true }).catch(() => {})
     useInbox.getState().select(alias ?? i.id)
     useWorkspace.getState().openView('inbox-reader', {}, 'main')
   }

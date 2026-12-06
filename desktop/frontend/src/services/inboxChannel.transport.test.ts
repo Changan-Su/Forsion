@@ -64,9 +64,34 @@ describe('cloud read state mirrors onto the engine copy', () => {
     await listInbox(target)
     expect(mirrorCalls()).toHaveLength(1)
     const [, init] = mirrorCalls()[0]
-    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ items: [{ broadcastId: 'b1', read: true }, { broadcastId: 'b3', read: true, archived: true }] })
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ items: [{ broadcastId: 'b1' }, { broadcastId: 'b3' }] })
     await listInbox(target)
     expect(mirrorCalls()).toHaveLength(1)
+  })
+  it('rows marked read from the cloud (read_by=cloud) are never imported into a cloud account as legacy state', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    const cloud = channel(); provideInboxChannel('test', cloud)
+    h.fetch.mockImplementation(async () => new Response(JSON.stringify({ messages: [
+      { ...native('own', 'o1', true), read_by: null }, { ...native('mirrored', 'm1', true), read_by: 'cloud' },
+    ] })))
+    await listInbox(target)
+    // 夹具对 all / archived 两次拉取回同一批行,own 会出现两次;要钉的是 mirrored 一次都不进
+    expect([...new Set(vi.mocked(cloud.importLegacy!).mock.calls.flatMap(([rows]) => (rows as any[]).map((m) => m.id)))]).toEqual(['own'])
+  })
+  it('more than 500 at once: sends 500, the rest go out on the next refresh', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    const cloud = channel()
+    const n = 501
+    vi.mocked(cloud.list).mockResolvedValue(Array.from({ length: n }, (_, i) => cloudRow(`x${i}`, { read_at: '2026-12-06 09:00:00' })))
+    provideInboxChannel('test', cloud)
+    const t2 = { ...target, key: 'home-batch' }
+    // 引擎列表按 200 一页往下翻:第一页给全部,后面的页给空(不然翻不完)
+    h.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(String(url).includes('/mirror') ? { ok: true }
+      : { messages: /offset=[1-9]/.test(String(url)) ? [] : Array.from({ length: n }, (_, i) => native(`l${i}`, `x${i}`)) })))
+    await listInbox(t2)
+    await listInbox(t2)
+    const sent = mirrorCalls().map(([, init]) => JSON.parse(String((init as RequestInit).body)).items.length)
+    expect(sent).toEqual([500, 1])
   })
   it('an old engine without the route (404) is not asked again this session', async () => {
     vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
