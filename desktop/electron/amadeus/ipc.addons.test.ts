@@ -113,6 +113,33 @@ it('③ 开着也拒:带引擎那一半 / 叠两个原插件 / apiVersion 1 / �
   expect(p['lost-main']).toBeUndefined() // 显式声明的 main 读不到:与普通插件同口径,整个不列
 })
 
+it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件的 manifest.json 坏了或读不了 → 整个不列、代码不读(当不知道,不当成别的什么装上)', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('broken-json', { ...ADDON, id: 'broken-json' })
+  await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
+  await installed('no-read', { ...ADDON, id: 'no-read' })
+  const noRead = path.join(env.root, 'app-data', 'plugins', 'no-read', 'manifest.json')
+  await fs.chmod(noRead, 0o000)
+  const canChmod = await fs.readFile(noRead).then(() => false, () => true) // root / Windows 上 chmod 拦不住读:那一半不判
+  try {
+    const p = await list()
+    expect(p['broken-json']).toBeUndefined()
+    if (canChmod) expect(p['no-read']).toBeUndefined()
+    expect(Object.values(p).some((x) => /broken_json|no_read/.test(x.code ?? ''))).toBe(false)
+    expect(p.flashcards).toMatchObject({ code: 'ctx.flashcards = 1' })
+    // 原插件的清单读不了:原插件不列,拓展照常列出(渲染层把它当前置没齐、等着,不起;control.test ⑥ 同名那条)
+    await fs.chmod(noRead, 0o644)
+    await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'flashcards', 'manifest.json'), '{ broken')
+    const q = await list()
+    expect(q.flashcards).toBeUndefined()
+    expect(q['no-read']).toMatchObject({ extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+    expect(q['no-read'].blocked).toBeUndefined()
+  } finally {
+    await fs.chmod(noRead, 0o644).catch(() => {})
+  }
+})
+
 it('③b 引擎那一半按顶层文件夹名认:不分大小写、点开头的技能目录也算;没写 main 的 main.js 只有「不存在」才算没有', async () => {
   env.addons = true
   const { main: _main, ...noMain } = ADDON

@@ -416,6 +416,57 @@ describe('⑥ 记录读不出来', () => {
     }
     expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBe('{broken')
   })
+
+  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名几份记录逐字不变', async () => {
+    control.resetAddonControlForTest({ check: checkHookTarget })
+    env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    // 先让几份记录都有内容:排序、anki 熔断停住、原插件声明过的活动名
+    control.setAddonOrder('flashcards', ['anki', 'backup'])
+    for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    const snap = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.')).sort().map((k) => [k, localStorage.getItem(k)]))
+    const before = snap()
+    expect(Object.keys(before).length).toBeGreaterThanOrEqual(2)
+    const inbox = env.inbox.length
+    // 拓展的 manifest.json 读不出来:主进程整条不列(ipc.addons.test ③e)→ 它不起,别人照常。
+    // 两个都试:被停住的那个(停住记录不能因为这次没列出来就被当成没了、清掉)和没停住的那个
+    const [fc, backup, anki] = env.sources
+    env.sources = [fc, backup]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    expect(snap()).toEqual(before)
+    env.sources = [fc, anki]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards'])
+    expect(snap()).toEqual(before)
+    // 原插件的 manifest.json 读不出来:拓展等它、不起,不发「没对上」的信
+    env.sources = [ADDON('backup'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual([])
+    expect(snap()).toEqual(before)
+    expect(env.inbox).toHaveLength(inbox)
+    // 整份清单读失败(不是「都没了」):保持现状,也不写
+    env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    const api = await import('../../api')
+    const spy = vi.spyOn(api.amadeus, 'listPlugins').mockRejectedValueOnce(new Error('EACCES'))
+    try { await st().loadExternal() } finally { spy.mockRestore() }
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    // 读回来以后照原样:anki 仍停住、排序仍是用户排的
+    expect(snap()).toEqual(before)
+    expect(addonHooks.byBase('flashcards').map((h) => h.addonId)).toEqual(['backup'])
+    expect(env.inbox).toHaveLength(inbox)
+  })
 })
 
 describe('⑦ 评审补的几条', () => {
