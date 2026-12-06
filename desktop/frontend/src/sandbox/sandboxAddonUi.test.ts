@@ -419,3 +419,38 @@ describe('评审返修(Codex 12-06)', () => {
     expect(host.querySelector('[data-testid="sandbox-chrome"]')!.textContent).toContain('安装')
   })
 })
+
+// ── 编码工作室 Sandbox 面板「隔离沙箱」那一档(12-06 第二轮)──
+const { SandboxPanel } = await import('../views/coding/SandboxPanel')
+const { useCodeStudio } = await import('../stores/codeStudioStore')
+const studioChanged = vi.fn()
+const prod = (over: Record<string, unknown> = {}) => ({ id: 'p1', kind: 'plugin', name: 'Demo plug', root: DIR, entry: null, createdAt: 1, updatedAt: 2, published: false, pluginId: 'demo-plug', devLoad: false, ...over })
+async function studio(live: PluginSandboxState, installedOf: SandboxInstalled | null = NONE): Promise<string> {
+  stubHost(live, installedOf)
+  useCodeStudio.setState({ activeProject: DIR })
+  studioChanged.mockReset()
+  await act(async () => root.render(React.createElement(SandboxPanel, { root: DIR, product: prod() as never, onPrompt: () => {}, onProductChanged: studioChanged })))
+  await flush()
+  return host.innerHTML
+}
+
+describe('负对照:编码工作室隔离沙箱那一档,普通插件和改动前逐字相同', () => {
+  it('隔离档:在跑、没装 → 安装到我的 Forsion', async () => {
+    const st = status()
+    expect(await studio(liveOf(st, NONE))).toMatchSnapshot()
+    expect(host.querySelector('[data-action="sandbox-iso-install"]')).not.toBeNull()
+    expect(products.productsIsCreation).not.toHaveBeenCalled()
+  })
+  it('隔离档:在跑、装了旧版 → 更新', async () => {
+    const st = status()
+    expect(await studio(liveOf(st, OLDER))).toMatchSnapshot()
+  })
+  it('隔离档:在跑、装了同一版 → 打开我的 Forsion 里的', async () => {
+    const st = status()
+    expect(await studio(liveOf(st, SAME))).toMatchSnapshot()
+  })
+  it('隔离档:没在跑 → 启动', async () => {
+    expect(await studio(liveOf(null))).toMatchSnapshot()
+    expect(products.productsIsCreation).not.toHaveBeenCalled()
+  })
+})
