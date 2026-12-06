@@ -1723,6 +1723,8 @@ function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxM
     if (e?.status === 404) inboxMirrorOff = true
   })
 }
+/** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
+export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
 export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
   const native = await engineInboxList(t, filter)

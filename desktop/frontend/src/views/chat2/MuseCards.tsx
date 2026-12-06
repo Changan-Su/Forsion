@@ -10,8 +10,7 @@ import { AlarmClock, ArrowDown, CircleCheck, CircleX, Eye, Gift, Inbox, MessageC
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { useAttention } from '../../stores/attentionStore'
-import { claimOnEngine, decideMuseCard, editMuseSummary, getMuseCard, getMuseStatus, listMuseCards, museMessageFeedback, patchInboxMessage } from '../../services/backendService'
-import { readInboxChannel } from '../../services/inboxChannel'
+import { claimOnEngine, cloudInboxIdFor, decideMuseCard, editMuseSummary, getMuseCard, getMuseStatus, listMuseCards, museMessageFeedback, patchInboxMessage } from '../../services/backendService'
 import { currentClientId } from '../../services/agentRunService'
 import { useInbox } from '../../stores/inboxStore'
 import { setActiveSpace, useWorkspace } from '@lcl/engine'
@@ -339,7 +338,7 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
   const { busy, decide } = useDecide(sessionId)
   const items: Array<{ id: string; title: string; note?: string; claimable?: boolean; expires?: string; handled?: boolean; broadcastId?: string }> = card.payload.items || []
   /** Extend 接管收件箱时界面上是云端那份(cloud:<broadcastId>),引擎里那份藏着;没接管就是引擎那份本身。 */
-  const shown = (i: { id: string; broadcastId?: string }): string | null => (i.broadcastId && readInboxChannel() ? `cloud:${i.broadcastId}` : null)
+  const shown = (i: { id: string; broadcastId?: string }): string | null => cloudInboxIdFor(i.broadcastId)
   const claim = async (id: string): Promise<void> => {
     if (!sessionId) return
     const app = useApp.getState()
