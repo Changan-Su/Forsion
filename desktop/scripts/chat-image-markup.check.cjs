@@ -95,7 +95,7 @@ async function main() {
 
     // 点主图 = 看图器,列表按缩略图收(3 张生图 + 2 张截图),从第 2 张开
     await win.locator('#tocmsg-a1 .inline-set-main img').click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     const iv = await win.evaluate(() => ({ count: document.querySelector('.iv-title span')?.textContent, acts: [...document.querySelectorAll('.iv-act')].map((b) => b.textContent) }))
     check('看图器从主图打开:2 / 5,顶栏有「标注修改」「用这张继续」', iv.count === '2 / 5' && iv.acts.join('|') === '标注修改|用这张继续', iv)
@@ -113,7 +113,7 @@ async function main() {
     await win.waitForTimeout(400)
     const head = await win.evaluate(() => ({
       title: document.querySelector('.imk-bar .iv-title span')?.textContent,
-      ivBarHidden: getComputedStyle(document.querySelector('.iv > .iv-bar')).visibility,
+      ivBarHidden: getComputedStyle(document.querySelector('.forsion-image-viewer > .iv-bar')).visibility,
       imkBarShown: getComputedStyle(document.querySelector('.imk-bar')).visibility,
       tools: [...document.querySelectorAll('.imk-tool[aria-pressed]')].map((b) => b.getAttribute('aria-pressed')),
     }))
@@ -150,7 +150,7 @@ async function main() {
     await win.keyboard.press('ArrowRight'); await win.waitForTimeout(150)
     const box = await win.locator('.imk-body').boundingBox()
     await win.mouse.click(box.x + 30, box.y + box.height - 40); await win.waitForTimeout(250)
-    const still = await win.evaluate(() => ({ imk: !!document.querySelector('.imk'), iv: !!document.querySelector('.iv'), title: document.querySelector('.imk-bar .iv-title span')?.textContent, marks: document.querySelectorAll('.imk-notes .imk-note:not(.is-add)').length }))
+    const still = await win.evaluate(() => ({ imk: !!document.querySelector('.imk'), iv: !!document.querySelector('.forsion-image-viewer'), title: document.querySelector('.imk-bar .iv-title span')?.textContent, marks: document.querySelectorAll('.imk-notes .imk-note:not(.is-add)').length }))
     check('标注态:← 不切图、点空白不关看图器、也不落标记', still.imk && still.iv && still.title === 'image-7a03-2.png' && still.marks === 2, still)
     // 滚轮缩放
     await win.mouse.move(...at(0.5, 0.5)); await win.mouse.wheel(0, -300); await win.waitForTimeout(150)
@@ -173,7 +173,7 @@ async function main() {
     await win.locator('.imk-overall').fill('光线别动')
     const n0 = stub.seen.runs.length
     await win.locator('.imk-send').click()
-    await win.locator('.iv').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+    await win.locator('.forsion-image-viewer').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
     await win.waitForTimeout(800)
     const run = stub.seen.runs.length > n0 ? lastRun() : null
     const lines = String(run?.message || '').split('\n')
@@ -181,13 +181,13 @@ async function main() {
       && /^1 .*圈出的地方：换成红色的贝雷帽$/.test(lines[1] || '') && /^2 右下点的位置：换成透明玻璃杯，装冰美式$/.test(lines[2] || '') && lines.includes('另外：光线别动'), lines)
     check('附件两件:原图 PNG 在前、标注副本 JPEG 在后', run?.attachments?.length === 2 && run.attachments[0].name === 'image-7a03-2.png' && run.attachments[0].mimeType === 'image/png'
       && run.attachments[1].name === 'image-7a03-2-标注.jpg' && run.attachments[1].mimeType === 'image/jpeg', run?.attachments?.map((a) => [a.name, a.mimeType, a.dataLen]))
-    check('发出去以后看图器关掉', (await win.locator('.iv').count()) === 0)
+    check('发出去以后看图器关掉', (await win.locator('.forsion-image-viewer').count()) === 0)
 
     // ── 1C:全部图片
     await win.locator('#tocmsg-a1 .inline-set-main img').click()
-    await win.locator('.iv').waitFor(); await win.waitForTimeout(400)
+    await win.locator('.forsion-image-viewer').waitFor(); await win.waitForTimeout(400)
     await win.keyboard.press('g'); await win.waitForTimeout(300)
-    const g0 = await win.evaluate(() => ({ cells: document.querySelectorAll('.ivg-cell').length, checks: document.querySelectorAll('.ivg-check').length, title: document.querySelector('.ivg-bar .iv-title b')?.textContent, ivHidden: getComputedStyle(document.querySelector('.iv > .iv-bar')).visibility }))
+    const g0 = await win.evaluate(() => ({ cells: document.querySelectorAll('.ivg-cell').length, checks: document.querySelectorAll('.ivg-check').length, title: document.querySelector('.ivg-bar .iv-title b')?.textContent, ivHidden: getComputedStyle(document.querySelector('.forsion-image-viewer > .iv-bar')).visibility }))
     // 7 格 = 3 张生图 + 2 张截图 + 上面 2B 发出去那条用户消息里的两件附件(用户附件不带 edit,不能选)
     check('1C 按 G 进「全部图片」:对话流里 7 张、能改的 5 张有选择钮,看图器顶栏藏起', g0.cells === 7 && g0.checks === 5 && g0.title === '全部图片' && g0.ivHidden === 'hidden', g0)
     await win.locator('.ivg-cell').nth(0).hover(); await win.locator('.ivg-cell').nth(0).locator('.ivg-check').click()
@@ -208,7 +208,7 @@ async function main() {
     await win.locator('.ivg-dock .imk-overall').fill('背景换成浅黄色')
     const n2 = stub.seen.runs.length
     await win.locator('.ivg-dock .imk-send').click()
-    await win.locator('.iv').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
+    await win.locator('.forsion-image-viewer').waitFor({ state: 'detached', timeout: 15_000 }).catch(() => {})
     await win.waitForTimeout(800)
     const run2 = stub.seen.runs.length > n2 ? lastRun() : null
     const l2 = String(run2?.message || '').split('\n')
@@ -218,9 +218,9 @@ async function main() {
     check('1C 附件三件、按图序:原图 1、原图 1 的标注副本、原图 3', (run2?.attachments || []).map((a) => a.name).join('|') === 'image-7a03-1.png|image-7a03-1-标注.jpg|image-7a03-3.png', run2?.attachments?.map((a) => a.name))
     // Esc 从网格回单张
     await win.locator('#tocmsg-a1 .inline-set-main img').click()
-    await win.locator('.iv').waitFor(); await win.waitForTimeout(400)
+    await win.locator('.forsion-image-viewer').waitFor(); await win.waitForTimeout(400)
     await win.keyboard.press('g'); await win.waitForTimeout(250); await win.keyboard.press('Escape'); await win.waitForTimeout(250)
-    check('1C 网格里 Esc 回单张(看图器还开着)', (await win.locator('.ivg').count()) === 0 && (await win.locator('.iv').count()) === 1)
+    check('1C 网格里 Esc 回单张(看图器还开着)', (await win.locator('.ivg').count()) === 0 && (await win.locator('.forsion-image-viewer').count()) === 1)
     await win.keyboard.press('Escape'); await win.waitForTimeout(600)
 
     // 用这张继续 / 再来 N 张

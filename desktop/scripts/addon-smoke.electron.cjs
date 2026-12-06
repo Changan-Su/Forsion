@@ -1304,16 +1304,42 @@ async function tanguHalf(root, addonsOn, label) {
       await win.locator(`${FC_HOST} .fc-flip .fc-btn`).first().click()
       await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
       const a = ((await win.locator(`${FC_HOST} .fc-divider + .fc-face`).first().textContent().catch(() => '')) || '').trim()
-      // 翻面后真鼠标点不到它(老问题,与拓展无关):宿主看图器的全局 `.iv { position: fixed; inset: 0; z-index: 10000 }`
-      // (components/imageViewer.css)撞上闪卡评分按钮里同名的 `.iv` 小字,翻面后四个 .iv 各自铺满整个窗口,点哪儿都落在「简单 4」上。
-      // 这里只验拓展读的字对不对,所以派发 DOM 点击;那个问题另案修。
-      await btn.first().dispatchEvent('click')
+      // 翻面后照样用真鼠标点(按坐标发鼠标事件,先做命中检查)。以前点不中:宿主看图器的样式是全局的
+      // `.iv { position: fixed; inset: 0; z-index: 10000 }`,撞上闪卡评分按钮里同名的 `.iv` 小字,翻面后四个 .iv 各自铺满整个窗口,
+      // 点哪儿都落在「简单 4」上。看图器的规则收进它自己的根(components/imageViewer.css)之后才点得中;点不中时把截走点击的元素记进 detail。
+      const blocked = await btn.first().click({ timeout: 5000 }).then(() => null,
+        (e) => { const msg = String((e && e.message) || e); return (msg.split('\n').find((l) => /intercepts pointer events/.test(l)) || msg.split('\n')[0]).trim() })
       const spoken = await win.evaluate(() => window.__spoken)
-      check(`${P}3 点「朗读」读的是卡片此刻显示的字:翻面前只有题面,翻面后题面 + 答案`,
-        !!q && !!a && spoken.length === 2 && spoken[0] === q && spoken[1].includes(q) && spoken[1].includes(a), JSON.stringify({ q, a, spoken }))
+      check(`${P}3 翻面后真鼠标点「朗读」:点得中,读的是卡片此刻显示的字(翻面前只有题面,翻面后题面 + 答案)`,
+        !blocked && !!q && !!a && spoken.length === 2 && spoken[0] === q && spoken[1].includes(q) && spoken[1].includes(a), JSON.stringify({ q, a, spoken, blocked }))
+      // 评分也用真鼠标点,点第三个(3 = 记得):以前按下总落在最后一个按钮「简单 4」的 .iv 上,按住时闪卡给按钮加 transform,
+      // 那层 .iv 缩回按钮里,松手落到别的 .iv 上,click 就落到两个按钮共同的父级 —— 没反应;点「简单」本身测不出来。
+      // 记下按下 / 点击各落在哪(元素 + 所在评分按钮),再看卡组文件里存的是不是 3(新卡评 3 = 正好一天后到期;评简单是好几天后)。
+      await win.evaluate((sel) => {
+        window.__rateHits = []
+        const host = document.querySelector(sel)
+        for (const type of ['mousedown', 'click']) host.addEventListener(type, (e) => {
+          const el = e.target instanceof Element ? e.target : null
+          const b = el && el.closest('.fc-rate .fc-btn')
+          window.__rateHits.push({ type, target: el ? `${el.tagName.toLowerCase()}.${el.className}` : String(e.target), btn: b ? (b.firstChild && b.firstChild.textContent || '').trim() : null })
+        }, true)
+      }, FC_HOST)
+      const good = win.locator(`${FC_HOST} .fc-rate .fc-btn`).nth(2)
+      const goodLabel = ((await good.locator('span').first().textContent().catch(() => '')) || '').trim()
+      const box = await good.boundingBox()
+      if (box) await win.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+      const rated = await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
+      const deckFile = path.join(fx.vault, T_DECK)
+      const savedFsrs = () => { try { return JSON.parse((fs.readFileSync(deckFile, 'utf8').match(/^fsrs: (.*)$/m) || [])[1] || '{}') } catch { return {} } }
+      await waitFor(() => Object.keys(savedFsrs()).length > 0, 5000)
+      const saved = Object.entries(savedFsrs()).map(([id, s]) => ({ id, state: s.state, days: (Date.parse(s.due) - Date.parse(s.last)) / 86400000 }))
+      const hits = await win.evaluate(() => window.__rateHits)
+      const clicks = hits.filter((h) => h.type === 'click')
+      check(`${P}3b 翻面后真鼠标点评分第三个(3):按下和点击都落在这个按钮上,这张评完,卡组里存的是 3(一天后到期)`,
+        rated && / 3$/.test(goodLabel) && hits.length === 2 && hits.every((h) => h.btn === goodLabel) && clicks.length === 1
+          && saved.length === 1 && saved[0].state === 2 && saved[0].days === 1,
+        JSON.stringify({ goodLabel, hits, rated, saved }))
       // 评完这张,闪卡整块重画:按钮还是恰好一个
-      await win.locator(`${FC_HOST} .fc-root`).first().press('4')
-      await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
       await win.waitForTimeout(500)
       const after = await hdrAddons(win)
       check(`${P}4 评完一张、复习台重画之后,按钮还在、仍恰好一个`, after.length === 1 && after[0] === '朗读', JSON.stringify(after))
