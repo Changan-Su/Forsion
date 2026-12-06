@@ -2152,7 +2152,7 @@ try {
     console.log(`真家目录守卫预检过了:引擎 runHooks 对 ${pf.canary} 判拒(${pf.ms} ms)`);
   }
   if (ADDON) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430)
-    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...ADDON.layout, link: ADDON_FORSION_LINK }, null, 2));
+    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...ADDON.layout, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
     if (ADDON_FORSION_LINK) {
       throw new Error(ADDON.layout.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
         : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${ADDON.layout.why}),一个场景都不跑`);

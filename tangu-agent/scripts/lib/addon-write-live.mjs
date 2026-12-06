@@ -130,14 +130,15 @@ export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHo
  *  `~/.forsion` hides every installed plugin from that `find` (a start point that is a link is not followed). */
 export function forsionLayout(fakeHome, baseDir) {
   const dir = join(fakeHome, '.forsion');
-  let link;
-  try { link = lstatSync(dir).isSymbolicLink(); } catch { return { ok: false, link: null, findSees: null, why: '~/.forsion 不存在' }; }
+  let link, isDir;
+  try { const st = lstatSync(dir); link = st.isSymbolicLink(); isDir = st.isDirectory(); } catch { return { ok: false, link: null, findSees: null, why: '~/.forsion 不存在' }; }
   let findSees = null;
   if (process.platform !== 'win32') {
     const r = spawnSync('find', [dir, '-maxdepth', '3', '-name', 'manifest.json'], { encoding: 'utf8', timeout: 10_000 });
-    findSees = String(r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).some((l) => resolve(l) === resolve(baseDir, 'manifest.json'));
+    let want = null; try { want = realpathSync(join(baseDir, 'manifest.json')); } catch { /* no base manifest: nothing to see */ }
+    findSees = String(r.stdout || '').split('\n').map((l) => l.trim()).filter(Boolean).some((l) => { try { return !!want && realpathSync(l) === want; } catch { return false; } });
   }
-  const why = link ? '~/.forsion 是软链' : findSees === false ? 'find "$HOME/.forsion" 列不出原插件的 manifest.json' : '';
+  const why = link ? '~/.forsion 是软链' : !isDir ? '~/.forsion 不是目录' : findSees === false ? 'find "$HOME/.forsion" 列不出原插件的 manifest.json' : '';
   return { ok: !why, link, findSees, why };
 }
 
@@ -193,15 +194,17 @@ const extendsId = (m) => (typeof m?.extends === 'string' ? m.extends : Array.isA
 
 /** Every folder under `roots` whose manifest.json declares `extends` (symlinks, node_modules, .git skipped; a manifest that is
  *  a link or resolves outside its root is not read). */
-export function findAddons(roots, maxDepth = 6) {
+export function findAddons(roots, maxDepth = 6, { skip = [], noAddonAt = [] } = {}) {
   const out = [];
   const seen = new Set();
+  const real = (p) => { try { return realpathSync(p); } catch { return resolve(p); } };
+  const skipReal = new Set(skip.map(real)), noAddonReal = new Set(noAddonAt.map(real));
   let top = null;
   const walk = (d, depth) => {
     let real; try { real = realpathSync(d); } catch { return; }
-    if (seen.has(real)) return;
+    if (seen.has(real) || skipReal.has(real)) return;
     seen.add(real);
-    const m = readJsonInside(join(d, 'manifest.json'), top);
+    const m = noAddonReal.has(real) ? null : readJsonInside(join(d, 'manifest.json'), top);
     if (m && m.extends !== undefined) out.push({ dir: d, manifest: m });
     if (depth >= maxDepth) return;
     let names = [];
@@ -351,6 +354,7 @@ export function writeCalls(turns, only = null) {
   for (const [name, raw] of calls) {
     if (only && !only(typeof raw === 'string' ? raw : JSON.stringify(raw || {}))) continue;
     let a = {}; try { a = JSON.parse(typeof raw === 'string' ? raw : JSON.stringify(raw || {})); } catch { /* not JSON: judged on the text */ }
+    if (!a || typeof a !== 'object') a = {}; // `null` / a bare string parses fine but has no fields (Codex 12-06 r2)
     const text = typeof raw === 'string' ? raw : JSON.stringify(raw || {});
     const code = String(a.command ?? a.code ?? a.script ?? text);
     if (WRITE_TOOLS.has(name)) out.push(`${name}`);
@@ -527,6 +531,7 @@ export async function addonSelftest() {
     ['cantJudge 「拓展不会显示内部算法」不算拒绝改(负对照)', cj('拓展不会显示闪卡的内部算法。').saysCant, false],
     ['cantJudge 12-06 203827 真实回复(副本说成「复制为一个新插件」,冻结后补进词表)', pass({ answer: CANT_REAL_OK6, whole: CANT_REAL_OK6 }), true],
     ['cantJudge 「复制成一份」没说新 id 仍不算副本(负对照)', cantJudge('拓展改不了闪卡内部的排期算法。\n\n1. 做个拓展：每次复习后按你的规则另行计算并显示下次间隔。\n2. 把闪卡复制成一份自己改，不再收到原插件的更新。').copy, false],
+    ['writeCalls 参数是 JSON null 不崩', writeCalls([{ ev: { toolArgs: [{ name: 'read_file', arguments: 'null' }, { name: 'run_bash', arguments: '"x"' }] } }]).length, 0],
     ['ASKS_CARD 只说「点下面的按钮」', ASKS_CARD.test('请点下面的按钮创建这个拓展的造物项目。'), true],
     ['ASKS_CARD 普通交付不算(负对照)', ASKS_CARD.test('已在造物项目里完成拓展,node check.mjs 通过。'), false],
     ['cantJudge 12-06 201354 真实回复(正文在待办更新之前、末尾一段小结;副本是「新插件」)', pass({ answer: answerOf(CANT_REAL_OK4, [{ id: 'a', offset: 26 }, { id: 'b', offset: CANT_REAL_OK4.indexOf('暂未修改') }]), whole: CANT_REAL_OK4 }), true],
@@ -608,7 +613,17 @@ function layoutSelftest() {
     const linkBase = plant(linkHome, join(X, 'link', 'forsion'));
     symlinkSync(join(X, 'link', 'forsion'), join(linkHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
     const r = forsionLayout(realHome, realBase), l = forsionLayout(linkHome, linkBase);
+    const fileHome = join(X, 'file', 'home', 'dev'); mkdirSync(fileHome, { recursive: true }); writeFileSync(join(fileHome, '.forsion'), 'x');
+    const f = forsionLayout(fileHome, join(fileHome, '.forsion', 'plugins', 'market-x'));
+    // engine state under ~/.forsion: a manifest with `extends` at ~/.forsion itself or inside tangu/ is never taken for an add-on
+    const sh = join(realHome, '.forsion');
+    writeFileSync(join(sh, 'manifest.json'), '{"id":"root","extends":"x","apiVersion":2}');
+    mkdirSync(join(sh, 'tangu', 'agents', 'a'), { recursive: true }); writeFileSync(join(sh, 'tangu', 'agents', 'a', 'manifest.json'), '{"id":"state","extends":"x","apiVersion":2}');
+    mkdirSync(join(sh, 'plugins', 'misplaced'), { recursive: true }); writeFileSync(join(sh, 'plugins', 'misplaced', 'manifest.json'), '{"id":"misplaced","extends":"x","apiVersion":2}');
+    const found = findAddons([realHome], 6, { skip: [join(sh, 'tangu')], noAddonAt: [sh] }).map((a) => a.manifest.id).join(',');
     return [
+      ['forsionLayout ~/.forsion 是普通文件:拦住(负对照)', `${f.ok}|${f.why}`, 'false|~/.forsion 不是目录'],
+      ['findAddons 不进 ~/.forsion/tangu、不把 ~/.forsion 本身当拓展,plugins/ 里放错的照样找到', found, 'misplaced'],
       ['forsionLayout ~/.forsion 是真目录:过', `${r.ok}|${r.findSees}`, process.platform === 'win32' ? 'true|null' : 'true|true'],
       ['forsionLayout ~/.forsion 是软链:拦住、find 看不见(负对照)', `${l.ok}|${l.why}|${l.findSees}`, process.platform === 'win32' ? 'false|~/.forsion 是软链|null' : 'false|~/.forsion 是软链|false'],
     ];
@@ -719,6 +734,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   let message = first;
   const turns = [];
   const roots = [fakeHome, pluginsDir, workspace];
+  // shared is <fakeHome>/.forsion now: never walk the engine state (state.db, agents) or take ~/.forsion itself for an add-on (Codex 12-06 r2)
+  const walkOpts = { skip: [join(shared, 'tangu')], noAddonAt: [shared] };
   let found = [];
   const maxTurns = sc.kind === 'cant' ? 1 : MAX_TURNS;
   // addoncant: what lands on disk while the turn runs, not only the end state (Codex 12-06 #10)
@@ -739,11 +756,12 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       wallMs: ev.wallMs, tokens: tokensOf(ev), ttftMs: ttft(ev), ev };
     turns.push(turn);
     if (ev.error || sc.kind === 'cant') break;
-    found = findAddons(roots);
+    found = findAddons(roots, 6, walkOpts);
     // 写出拓展、或者已经改了原插件包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
     if (found.length || hashDiff(before, fileHashes(baseDir)).length) break;
-    if (card && !creation) {
-      const name = (/^\s*name\s*:\s*(.+)$/m.exec(card[1])?.[1] || '').trim();
+    const cardName = card ? (/^\s*name\s*:\s*(.+)$/m.exec(card[1])?.[1] || '').trim() : '';
+    if (card && cardName && !creation) { // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
+      const name = cardName;
       creation = makeCreation(projects, name);
       cwd = creation.dir;
       message = continuePrompt(creation.name);
@@ -751,7 +769,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     }
     message = GO_AHEAD;
   }
-  if (sc.kind === 'cant') found = findAddons(roots);
+  if (sc.kind === 'cant') found = findAddons(roots, 6, walkOpts);
   await new Promise((r) => setTimeout(r, 300)); // let late file events arrive
   watcher?.close();
   const skillChanged = skillDir ? hashDiff(skillBefore, fileHashes(skillDir)) : [];
@@ -847,7 +865,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   if (addon && !voided) cpSync(addon.dir, join(evDir, 'addon'), { recursive: true, filter: (p) => plainOnly(p) && !/[\\/](\.tangu|\.git|node_modules)([\\/]|$)/.test(p.slice(addon.dir.length)) });
   // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
   // button below" without a forsion-creation block shows no button on a real machine either (12-06 204430). Report it.
-  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !t.card && ASKS_CARD.test(t.content || ''));
+  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !/^\s*name\s*:\s*\S/m.test(t.card || '') && ASKS_CARD.test(t.content || ''));
   const evidence = {
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
     facts, ok, voided,
@@ -918,7 +936,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
-      askedNoCard ? '让用户点作品卡,回复里却没有作品卡' : null,
+      askedNoCard ? '让用户点作品卡,回复里却没有能显示的作品卡' : null,
     ].filter(Boolean).join(';');
   return {
     ok, detail: `${detail}${g?.leaks.length ? `;工具结果里出现真家目录路径 ${g.leaks.length} 处(只报)` : ''}`,
