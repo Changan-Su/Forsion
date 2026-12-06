@@ -6,8 +6,9 @@ styles**, **listen** to what the base tells the host and **read** its data (sect
 reorders and pauses add-ons in Settings (last sections). Still experimental: off by default (see "Where it runs").
 
 When the user asks you to change a plugin they installed, the workflow (find the base, read it, where the project goes,
-the sandbox, what to tell the user, what an add-on can't do) is in SKILL.md, "Extending a plugin the user installed".
-This file has the rules of each hook, **Choosing hooks**, and **Complete examples** at the end.
+the sandbox, what to tell the user, what an add-on can't do) is in SKILL.md, "Extending a plugin the user installed";
+the details of its steps are in **Writing an add-on for the user: step details** below. This file also has the rules
+of each hook, **Choosing hooks**, and **Complete examples** at the end.
 
 ## Where it runs
 
@@ -58,6 +59,54 @@ re-runs the base's setup and never closes the base's open tabs.
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
   list, its own working folder `Plugins/<add-on id>`. It never inherits the base's capabilities.
+
+## Writing an add-on for the user: step details
+
+The workflow is in SKILL.md, "Extending a plugin the user installed" (steps 1–7); this section has the details of
+its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Export", "note each finished review round".
+
+- **Why never the installed package.** **Never edit the installed package** in `~/.forsion/plugins/<folder>/`: the next
+  store update or reinstall overwrites it without a word, and a built-in plugin's signature check rejects it. Edit a
+  plugin's own files only when it is the user's own project (a Creations project or a folder they develop). If they
+  still want the installed one changed, the way is their own copy under a new id (step 7), never the installed folder.
+- **Step 2, read it before planning.** `manifest.json`: `id` (what `extends.id` must say), `version`, `events`.
+  `main.js`: the `registerCommand` ids, the `registerView` ids, what it reports to the host (`ctx.activity.log`,
+  `ctx.achievements.track`, `ctx.saveData`, `ctx.app.writeFile`), the class names and texts its views draw, and its
+  data (vault files, the JSON it saves, `ctx.storage`). A bundled `main.js` (long minified lines) still carries these
+  as strings: search it for `registerCommand`, `registerView`, `class="`, `className`, the CSS it injects. What the
+  code can't tell you, the sandbox shows (step 5).
+- **Step 4, the Creations project.** Only an add-on made on this device — a Creations project the user runs with "Load
+  into Forsion" — may read the base's saved JSON and data folder (others get `addon-data-denied`), so this is where it
+  always goes. Clicking the `forsion-creation` card is the go-ahead. Write `manifest.json` and `main.js` at the project
+  root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"): a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
+  in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
+  "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
+  folder (refused for add-ons, "Where it runs" above).
+- **Step 5, the sandbox check.** What the sandbox does with an add-on and its base is in "Testing an add-on in the
+  plugin sandbox" below. Check with `read` / `screenshot` that each hook appears (the button is in the header), use it,
+  and read `logs`. Its vault starts empty: create the data the base needs first (for Flashcards a `.deck.md` file,
+  opened once so it joins the queue). No line about the base and Plugin add-ons in the status for an add-on means
+  either the manifest isn't a valid add-on there (check `extends.id` and `"apiVersion": 2`) or their Forsion predates
+  add-ons (the base isn't loaded); in the second case skip the sandbox check and tell them add-ons need an update of
+  Forsion first.
+- **Step 6, what to tell the user, in full.**
+  - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
+    changes that block, that hook stops matching and is paused, and the add-on needs adapting.
+  - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
+  - How to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons** (off by default; restart
+    Forsion; a Forsion without that switch has to be updated first), then **Load into Forsion** in Coding Studio's
+    Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
+    Don't point them at "Install in my Forsion" for an add-on: an installed copy doesn't count as made on this device,
+    so its reads of the base's saved data are refused.
+  - How to turn it off: Settings › Plugins › <the base> › Add-ons (its switch, or "Original only").
+- **Step 7, what an add-on can't do.** An add-on can run steps before or after the base's commands, rename, rekey or
+  hide them, react to what the base reports, read its data, add to its views, menus and styles, and bring its own
+  commands and views. It can't change how the base works inside — how it calculates (a scheduling algorithm, a
+  parser), the middle of a command, or replace an action. When the request needs that, say it means rewriting the
+  base's code, which add-ons can't do in this version; offer what the first two rings can do instead (for example:
+  compute your own value after the command and show it next to theirs), and, as the other option, the user's own copy
+  of the plugin under a new id, which no longer gets the original's updates. Let the user choose. Don't edit the
+  installed package either way.
 
 ## Choosing hooks
 
