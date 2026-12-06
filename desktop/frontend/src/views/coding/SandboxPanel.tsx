@@ -5,7 +5,7 @@
  *  证据(setup 抛错 / 视图 mount 抛错 / 这个插件自己的 console)收在这里,一键带回对话。 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, AppWindow, Download, FlaskConical, Loader2, Play, RefreshCw, RotateCcw, RotateCw, Settings, ShieldAlert, Square, SquareArrowOutUpRight, Trash2 } from 'lucide-react'
-import { installButton, installErrorText, installedFact, setDevLoad } from '../../sandbox/sandboxInstall'
+import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, setDevLoad, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { sandboxUiStorage } from '../../services/pluginSandboxSurface'
 import { clearDevPluginLogs, reloadDevPlugin, useDevPluginState } from '@amadeus/plugins/devSandbox'
 import { useI18n } from '../../i18n'
@@ -62,7 +62,7 @@ export function SandboxPanel(props: SandboxPanelProps) {
   return tier === 'isolated' && iso ? <IsolatedSandbox {...props} tiers={tiers} /> : <DevLoadSandbox {...props} tiers={tiers} />
 }
 
-function IsolatedSandbox({ root, product, onPrompt, tiers }: SandboxPanelProps & { tiers: ReactNode }) {
+function IsolatedSandbox({ root, product, onPrompt, onProductChanged, tiers }: SandboxPanelProps & { tiers: ReactNode }) {
   const { t } = useI18n()
   const api = window.tangu!.pluginSandbox!
   const live = useLiveSandbox()
@@ -70,12 +70,21 @@ function IsolatedSandbox({ root, product, onPrompt, tiers }: SandboxPanelProps &
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
   const pluginId = product?.kind === 'plugin' ? product.pluginId ?? null : null
+  const mine = !!live?.running && normPath(live.dir || '') === normPath(root)
+  // 被测的是插件拓展(状态 addon 不为空):装进 plugins/ 的拓展读不了原插件的数据,所以不给安装 / 更新,
+  // 给「在 Forsion 中加载」—— 和沙箱卡片同一份 useAddonLoad / setDevLoad(= 「我的 Forsion」那一档的加载)。
+  // 找不到原插件:那一行已经说了不会启动,加载这一整块都不摆。
+  const addon = mine ? live?.status?.addon ?? null : null
+  const load = useAddonLoad(root, pluginId ?? '', !!addon && addon.found, t)
+  const loadAddon = async () => {
+    await load.load()
+    if (normPath(useCodeStudio.getState().activeProject || '') === normPath(root)) onProductChanged()
+  }
   if (!pluginId) {
     return <div className="csu-panel-body csu-sandbox" data-sandbox-state="unavailable">
       {tiers}<p className="csu-hint" role="status">{t('studio.sandbox.notPlugin')}</p>
     </div>
   }
-  const mine = !!live?.running && normPath(live.dir || '') === normPath(root)
   const st = mine ? live?.status ?? null : null
   const other = live?.running && !mine ? live.name || live.pluginId || '' : ''
   const state = !mine ? 'unloaded' : !st || st.state === 'starting' ? 'starting' : st.state === 'running' ? 'active' : st.state === 'blocked' ? 'blocked' : 'failed'
@@ -94,7 +103,7 @@ function IsolatedSandbox({ root, product, onPrompt, tiers }: SandboxPanelProps &
   }
   const spin = (k: typeof busy, icon: ReactNode) => (busy === k ? <Loader2 size={13} className="csx-spin" /> : icon)
   // 用户那份 Forsion 里装没装这一份(11-28):已安装就不给再装,改过了叫「更新」,另装着一份就指到插件设置
-  const inst = mine ? (live?.installed ?? st?.installed ?? null) : null
+  const inst = mine && !addon ? (live?.installed ?? st?.installed ?? null) : null
   const ib = installButton(inst)
   const instFact = installedFact(inst, live?.name || pluginId, t)
   return <div className="csu-panel-body csu-sandbox" data-sandbox-tier="isolated" data-sandbox-state={state} data-plugin-id={pluginId}>
@@ -102,12 +111,17 @@ function IsolatedSandbox({ root, product, onPrompt, tiers }: SandboxPanelProps &
       {tiers}
       <p className="csu-sandbox-status" role="status"><strong data-sandbox-state-label><FlaskConical size={12} /> {label}</strong>
         <span>{other ? t('studio.sandbox.isoOther', { name: other }) : t(mine ? 'studio.sandbox.isoRunningHint' : 'studio.sandbox.isoIdleHint')}</span></p>
-      {state === 'active' && st && <p className="csu-hint" role="status" data-sandbox-views={st.views.length}>
+      {addon && addonFacts(addon, t).map((f) => <p key={f.kind} className={f.kind === 'bad' ? 'csu-error' : 'csu-hint'} role="status" data-sandbox-addon={f.kind === 'ok' ? 'base' : f.kind === 'bad' ? 'no-base' : 'switch'}>{f.text}</p>)}
+      {state === 'active' && st && (!addon || st.views.length > 0) && <p className="csu-hint" role="status" data-sandbox-views={st.views.length}>
         {st.views.length ? t('plugins.registeredViews', { list: st.views.join(t('common.listSep')) }) : t('plugins.registeredViewsNone')}
       </p>}
       {st?.hiddenSpaces.map((h) => <p key={h.slug} className="csu-hint" role="status" data-sandbox-space-hidden>{t('plugins.spaceHidden.badge')} · {h.slug}: {h.reason}</p>)}
       {st?.blocked && <p className="csu-hint" role="status">{t('studio.sandbox.blockedOther', { reason: st.blocked })}</p>}
       {instFact && <p className="csu-hint" role="status" data-sandbox-installed={inst?.state}>{instFact.text}</p>}
+      {load.creation === false && <p className="csu-hint" role="status" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</p>}
+      {load.creation && load.loaded && !load.error && <p className="csu-hint" role="status" data-sandbox-addon="loaded">{t('sandbox.addon.loaded')}</p>}
+      {/* 按下「在 Forsion 中加载」之前必须读到(「我的 Forsion」那一档长段的短版;长段开头是「这不是隔离沙箱」,放在这一档里自相矛盾) */}
+      {load.creation && (!load.loaded || !!load.error) && <p className="csu-sandbox-trust" data-sandbox-trust><ShieldAlert size={14} aria-hidden="true" /><span>{t('sandbox.addon.trust')}</span></p>}
       <div className="csu-sandbox-actions">
         {!mine
           ? <button type="button" className="csu-primary" data-action="sandbox-iso-start" disabled={busy !== null} onClick={() => void act('start')}>
@@ -117,12 +131,16 @@ function IsolatedSandbox({ root, product, onPrompt, tiers }: SandboxPanelProps &
             <button type="button" className="csu-primary" data-action="sandbox-iso-open" onClick={() => void api.show()}><AppWindow size={13} />{t('sandbox.card.open')}</button>
             <button type="button" data-action="sandbox-iso-reset" disabled={busy !== null} onClick={() => void act('reset')}>{spin('reset', <RotateCcw size={13} />)}{t('sandbox.card.reset')}</button>
             <button type="button" data-action="sandbox-iso-stop" disabled={busy !== null} onClick={() => void act('stop')}>{spin('stop', <Square size={13} />)}{t('studio.sandbox.isoStop')}</button>
-            {ib === 'done' ? <button type="button" data-action="sandbox-iso-open-mine" onClick={() => void api.openInstalled(pluginId)}><SquareArrowOutUpRight size={13} />{t('sandbox.inst.open')}</button>
+            {addon ? (load.creation && (!load.loaded || !!load.error)
+              ? <button type="button" data-action="sandbox-iso-addon-load" disabled={load.busy} onClick={() => void loadAddon()}>{load.busy ? <Loader2 size={13} className="csx-spin" /> : <Play size={13} />}{t(load.busy ? 'studio.sandbox.loading' : 'studio.sandbox.load')}</button>
+              : null)
+              : ib === 'done' ? <button type="button" data-action="sandbox-iso-open-mine" onClick={() => void api.openInstalled(pluginId)}><SquareArrowOutUpRight size={13} />{t('sandbox.inst.open')}</button>
               : ib === 'blocked' ? <button type="button" data-action="sandbox-iso-plugin-settings" onClick={() => void api.openInstalled(pluginId, true)}><Settings size={13} />{t('sandbox.inst.openSettings')}</button>
                 : <button type="button" data-action="sandbox-iso-install" disabled={busy !== null} onClick={() => void act('install')}>{spin('install', ib === 'update' ? <RefreshCw size={13} /> : <Download size={13} />)}{t(ib === 'update' ? 'sandbox.inst.update' : 'sandbox.card.install')}</button>}
           </>}
       </div>
       {!!error && <p className="csu-error" role="alert" data-sandbox-error="action">{error}</p>}
+      {!!load.error && <p className="csu-error" role="alert" data-sandbox-error="addon-load">{load.error}</p>}
     </section>
 
     <section className="csu-sandbox-evidence">

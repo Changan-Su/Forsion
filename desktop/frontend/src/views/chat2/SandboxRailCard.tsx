@@ -87,7 +87,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
   const bad = state === 'failed' || state === 'blocked'
   // 被测的是拓展(12-06):「N 个视图」换成叠在谁上面,不给「安装」;造物项目给「在 Forsion 中加载」(和造物那颗同一条路)
   const addon = st?.addon ?? null
-  const load = useAddonLoad(dir ?? '', live.pluginId ?? '', !!api && !!addon && state === 'running', t)
+  const load = useAddonLoad(dir ?? '', live.pluginId ?? '', !!api && !!addon && addon.found && state === 'running', t)
   const tag = state === 'running' ? t('sandbox.card.running') : state === 'starting' ? t('sandbox.card.starting')
     : state === 'failed' ? t('sandbox.card.failed') : state === 'blocked' ? t('sandbox.card.blocked') : t('sandbox.card.stopped')
   const ago = (at: number): string => {

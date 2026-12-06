@@ -85,7 +85,8 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   // 被测的是拓展(12-06):不给「安装到我的 Forsion」、也不看装没装 —— 装进 plugins/ 的拓展不算本机做的,读原插件的数据会被拒;
   // 只对此刻在跑的这一个沙箱(mine)问一次「是不是造物」,是就给「在 Forsion 中加载」(和造物那颗同一条路);历史卡不问
   const addon = st?.addon ?? null
-  const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && mine && state !== 'stopped', t)
+  // 找不到原插件:那一行已经说了不会启动和原因,不再给「在 Forsion 中加载」(两个相反的信号),加载这一整块都不摆
+  const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && addon.found && mine && state !== 'stopped', t)
   if (!saved || !st || !state) return null
   const inst = addon ? null : mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
   const done = installButton(inst) === 'done'
