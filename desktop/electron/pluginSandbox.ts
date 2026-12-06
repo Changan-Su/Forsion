@@ -128,7 +128,7 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, p: ReturnType<typeof sandbox
 /** 沙箱子进程只播种被测插件 requiresPlugins 点名的内置包;清单读不出就一个也不要(沙箱会把它报成拒载)。
  *  拓展的原插件(`extends`)也算点名:原插件是随包的内置插件时照样播种;不是内置的,由父进程从用户那份拷进来(copySandboxBase)。 */
 export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> {
-  const m = await manifestOf(dir)
+  const m = await readRequiresManifest(dir)
   const out = new Set(requiresOf(m))
   const base = sandboxExtendsId(m)
   if (base) out.add(base)
@@ -137,7 +137,7 @@ export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> 
 
 type RequiresManifest = { id?: unknown; requiresPlugins?: unknown; extends?: unknown } | null
 /** 清单读不出 / 写坏 = 空对象(调用方当「什么都没点名」)。 */
-async function manifestOf(dir: string): Promise<RequiresManifest> {
+async function readRequiresManifest(dir: string): Promise<RequiresManifest> {
   try { return JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as RequiresManifest } catch { return {} }
 }
 /** requiresPlugins 点名的包名,口径同 sanitizeRequiresPlugins(点名自己的去掉、写坏的不认)。 */
@@ -147,7 +147,7 @@ const requiresOf = (m: RequiresManifest): string[] =>
 /** 原插件自己 requiresPlugins 点名的(12-06 第 7 步):拓展的沙箱里原插件要跑起来,它依赖的随包内置包也得播种。
  *  baseDir = 原插件的包目录(父进程:用户那份,findSandboxBase;子进程:拷进沙箱的那份,sandboxCopiedBase)。读不出 = 空。 */
 export async function sandboxBaseRequires(baseDir: string): Promise<string[]> {
-  return requiresOf(await manifestOf(baseDir))
+  return requiresOf(await readRequiresManifest(baseDir))
 }
 
 /** 子进程这侧:父进程拷进沙箱的那份原插件(<沙箱根>/addon-base.json 记的目录名,在 <沙箱 home>/plugins/ 下)。
@@ -166,7 +166,7 @@ export async function sandboxCopiedBase(sandboxHome: string): Promise<string | n
  */
 export async function sandboxSeedPlugins(dir: string, sandboxHome: string): Promise<Set<string>> {
   const out = await sandboxRequiredPlugins(dir)
-  if (!sandboxExtendsId(await manifestOf(dir))) return out
+  if (!sandboxExtendsId(await readRequiresManifest(dir))) return out
   const base = await sandboxCopiedBase(sandboxHome)
   if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
   return out
