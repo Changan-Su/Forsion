@@ -1,8 +1,8 @@
 ---
 name: forsion-extension-development
-description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour or look of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"): that is done with an add-on, never by editing the installed package.
+description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or one of its parts (a counter, a view) without saying "plugin": installed desktop plugins are the folders in ~/.forsion/plugins/, so look there before taking it for something else (an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.157.0
+  version: 1.159.0
   author: Forsion
   category: Forsion
 ---
@@ -40,11 +40,11 @@ Write code only after the user confirms. When the user says to go straight ahead
 
 ## Extending a plugin the user installed: write an add-on (2026-12-05+, experimental, desktop)
 
-When the user wants a plugin they **installed** to do more or look different ("给闪卡加个朗读按钮"), the default is an **add-on**: a new plugin with `extends` and `"apiVersion": 2`, in its own Creations project. **Never edit the installed package**: the next store update or reinstall overwrites it. If they still want the installed one changed, the way is their own copy under a new id (step 7). Step details: [references/addons.md](references/addons.md), "Writing an add-on for the user".
+When the user wants a plugin they **installed** to do more, look or work different ("给闪卡加个朗读按钮"), the default is an **add-on**: a new plugin with `extends` and `"apiVersion": 2`, in its own Creations project. **Never edit the installed package** (the next store update or reinstall overwrites it), nor this skill's `samples/` (templates to copy; a sample and a store plugin can share a name: the user means the installed one). Before your first plan or reply, read [references/addons.md](references/addons.md): "Can an add-on do it?", then "Writing an add-on for the user" (step details).
 
-1. **Find the base.** Installed desktop plugins are the folders in `<Home>/.forsion/plugins/` (development builds of Forsion: `<Home>/.forsion-dev/plugins/`), where `<Home>` is the Home path in your environment section. File tools don't expand `~`: build the absolute path from that Home (or use `$HOME` in `run_bash`), and don't go looking under `/Users` or other people's folders. A store install's folder is `market-<UUID>`: match the plugin by the `id`, `name` / `nameEn` in each `manifest.json`, not by the folder name. Read only; never write there.
+1. **Find the base.** Installed desktop plugins are the folders in `<Home>/.forsion/plugins/` (development builds of Forsion: `<Home>/.forsion-dev/plugins/`), where `<Home>` is the Home path in your environment section. File tools don't expand `~`: build the absolute path from that Home (or use `$HOME` in `run_bash`), and don't go looking under `/Users` or other people's folders. A store install's folder is `market-<UUID>`: match the plugin by the `id`, `name` / `nameEn` in each `manifest.json`, not by the folder name (users give the display name, or a part of it: its counter, a view). Read only; never write there.
 2. **Read its `manifest.json` and `main.js` before planning** (what to look for: step details).
-3. **Pick the hooks** with "Choosing hooks" in addons.md, and read that file before writing code (it has a complete example: a read-aloud button on Flashcards). Prefer the steady ring (commands, signals, read-only data, the add-on's own commands and views); use the UI ring (view anchors, menus, styles) only for what only the UI can do.
+3. **Pick the hooks** with "Choosing hooks" in addons.md (complete examples at its end). Prefer the steady ring (commands, signals, read-only data, the add-on's own commands and views); use the UI ring (view anchors, menus, styles) only for what only the UI can do.
 4. **Always a Creations project**: only an add-on made on this device — a Creations project run with "Load into Forsion" — may read the base's saved data. If this conversation's working folder is not a Creations project, end your plan with the `forsion-creation` card (forsion-creations skill). Never make folders in `~/Forsion/Project/` or `~/.forsion/plugins/` yourself. `manifest.json` and `main.js` go at the project root (step details).
 5. **Check it in the sandbox** when `plugin_sandbox` is in your tools (step details).
 6. **Tell the user**, in plain words, every time:
@@ -52,7 +52,7 @@ When the user wants a plugin they **installed** to do more or look different ("�
    - which of the base's data it reads (never writes);
    - how to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons**, restart, then **Load into Forsion** in Coding Studio's Sandbox panel (not "Install in my Forsion"; desktop only);
    - how to turn it off: Settings › Plugins › <the base> › Add-ons.
-7. **Can't be done as an add-on** (it changes how the base works inside)? Say so first; offer what an add-on can do instead and the user's own copy under a new id. Let the user choose; never edit the installed package.
+7. **Can't be done as an add-on** (it changes how the base works inside: how it calculates, the middle of an action)? Open your reply with that: an add-on can't change it in this version. Then a concrete thing an add-on can do instead and, as the other option, the user's own copy under a new id (it stops getting the original's updates). Let the user choose; write nothing before they do; never edit the installed package.
 
 ## Reference files (read the one you need)
 

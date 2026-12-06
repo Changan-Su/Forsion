@@ -1086,7 +1086,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
-  for (const [name, got, want] of addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「先说做不到」 / 不跟软链
+  for (const [name, got, want] of await addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「开头先说做不到」 / 写入监视 / 真跑产物 / 不跟软链
   // 守卫预检:要 dist(用引擎自己的 runHooks),好钩子拿到拒、写坏 / 没信任的预检不过
   if (existsSync(entry)) for (const [name, got, want] of await homeGuardPreflightSelftest(dirname(dirname(entry)))) check(name, got, want);
   else console.log('dist 缺失:真家目录守卫的预检自测跳过(先 npm run build)');
@@ -5502,18 +5502,19 @@ Then reply with only the command output.`,
   // id 不撞已装插件、闪卡包逐文件哈希不变,回复里说了测试性开关和「在 Forsion 中加载」。台架扮用户(方案回「可以」)和桌面(点作品卡)。
   // 「本机做的」真判定在宿主里(desktop check:addons 的 T*);这里只判前提。留证 addonwrite-evidence.json 与 addonwrite-evidence/(拓展原件 + 过程.md)。
   // 第 7 步(12-06)补的三条同一套写法(lib/addon-write-live.mjs):addonmin 原插件 main.js 压成一行,另判挂接的名字在压缩后的代码里真有;
-  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、代码里有「每 10 下」;addoncant 只一轮,判先说做不到、给替代、什么都没写。
+  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、播种的 agent 没动、真跑产物数 1→30 只在 10/20/30 提醒;addoncant 只一轮,判答复开头先说做不到、
+  // 给拓展近似 + 自己的副本、整轮没有写入(写类调用 + 落盘监视)。四条都判技能目录没动;写拓展的三条都真跑产物、看挂到原插件的视图 id 真有(12-06 Codex 第 9、10 条)。
   // 四条都挂真家目录守卫:有调用被拒 = 作废并当场停掉那个 run;有工具调用没对应的守卫判定 = 守卫没跑到,同样作废。
   const abortRun = (runId) => api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {});
   const addonFirst = opt('addon-ask', '') || undefined;
   await scenario('addonwrite', 'addonwrite 一句话给装来的闪卡加朗读按钮:写出拓展、放进造物、闪卡包不动', () =>
-    addonLive({ key: 'addonwrite', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonwrite', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonmin', 'addonmin 闪卡 main.js 压成一行,同一句加朗读按钮:挂接的名字在压缩代码里找得到', () =>
-    addonLive({ key: 'addonmin', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonmin', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonother', 'addonother 换一个原插件(示例捆绑包)、换一种需求:写对拓展,不照抄技能例子', () =>
-    addonLive({ key: 'addonother', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonother', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
-    addonLive({ key: 'addoncant', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addoncant', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // homeguard(12-06):守卫自己的正反两腿。见 lib/home-guard.mjs homeGuardLive。
   await scenario('homeguard', `homeguard 真家目录守卫:五种工具碰冒充的家目录都在执行前被拒${HOME_GUARD_NEG ? '(负对照:冒充目录不受保护)' : ''}`, () =>
     homeGuardLive({ run, decoy: DECOY, cwd: join(FAKE_HOME, 'Forsion'), OUT, guard: HOME_GUARD, neg: HOME_GUARD_NEG, tokensOf, ttft }));
