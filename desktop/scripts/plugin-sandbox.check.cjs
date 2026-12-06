@@ -24,6 +24,8 @@
  *     读得到、点得到;command 跑原插件的命令,拓展挂的 after 跟着跑;负对照 = 普通插件的沙箱里没有别的包、配置没写开关、addon = null
  *     (12-06)15h 拓展的右栏卡不报「N 个视图」、不给「安装到我的 Forsion」,说叠在原插件上 + 不是造物项目的说明 + 开关关着的提示;
  *     15i 负对照 = 换回普通插件,右栏卡照旧;15j 拓展的沙箱窗口顶条没有「安装」,换成「怎么加载」(普通插件的顶条有「安装」见 7e)
+ *     (12-06 第 7 步)15k 原插件自己 requiresPlugins 点名的随包内置包也播种进沙箱;15l 用户那份的原插件换了版本 → 再 start 时
+ *     沙箱重起、拷进去的是新版。两项各只改一样,各带一次「什么都没变 = 就地重载」的对照(按状态的 loads 认:新进程从 1 数)
  *  10 (`--focus`,仅 macOS,会真把窗口叫到前面几秒)「打开沙箱窗口」第一次、以及被别的窗口盖住之后再点一次,
  *     沙箱窗口都排在屏幕最前(读系统窗口列表的前后顺序)
  *
@@ -710,6 +712,37 @@ return () => {}
       !!chromeSeen?.text && /怎么加载|How to load/.test(chromeSeen.text) && !/安装|更新|Install|Update/.test(chromeSeen.text)
       && !chromeSeen.titles.some((x) => /安装到我的 Forsion|Install in my Forsion/.test(x)),
       String(chromeLog))
+    // ── 15k / 15l(12-06 第 7 步;15h–15j 是沙箱卡那边的)原插件自己点名的内置包也播种;用户那份的原插件换了版本 → 再 start 重起、重拷 ──
+    // 两项各只改一样(15k 只改 requiresPlugins、15l 只改版本),免得一项靠另一项的机制过;各先 start 一次什么都没变的,
+    // 必须是就地重载(loads 往上加),再改、再 start 必须是新进程(loads 从 1 数;不靠 pgrep,Windows 上它是空的)
+    const BUILTIN = 'forsion-xuan' // 全平台、没有 Space、没有主进程半身的随包内置包
+    const addonPlugins = path.join(ADDON_SBX, 'home', 'plugins')
+    const pluginsNow = () => fs.existsSync(addonPlugins) ? fs.readdirSync(addonPlugins).filter((n) => !n.startsWith('.')).sort() : []
+    const baseManifest = (over) => fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify({ id: 'sbx-base', name: 'Sandbox base', version: '1.2.0', apiVersion: 1, main: 'main.js', ...over }))
+    const startAddon = async () => { const r = await exec('start', { dir: ADDON }); const s = r.ok ? JSON.parse(r.text) : null; return { r, s } }
+    const addonUp = (s) => !!s && s.pluginId === ADDON_ID && s.state === 'running' && !!s.addon?.found
+    const before15k = pluginsNow()
+    const same15k = await startAddon()
+    const rebuilt15k = await (async () => { baseManifest({ requiresPlugins: [BUILTIN] }); return startAddon() })()
+    const loaded15k = await until(async () => { const s = await status(); return s && s.logs.some((l) => l.text === 'ADDON_LOADED') && s }, 15_000)
+    const after15k = pluginsNow()
+    check('15k 原插件 requiresPlugins 点名了随包内置包(目录、版本都没变)→ 再 start 沙箱重起,那个内置包播种进来(没点名时不在)、别的内置包没播;拓展照样起得来',
+      JSON.stringify(before15k) === JSON.stringify([BASE_FOLDER]) && addonUp(same15k.s) && same15k.s.loads >= 2
+      && addonUp(rebuilt15k.s) && rebuilt15k.s.loads === 1 && !!loaded15k && JSON.stringify(after15k) === JSON.stringify([BASE_FOLDER, BUILTIN].sort())
+      && fs.existsSync(path.join(addonPlugins, BUILTIN, 'manifest.json')),
+      JSON.stringify({ before15k, after15k, loads: [same15k.s?.loads, rebuilt15k.s?.loads], err: same15k.r.error || rebuilt15k.r.error, addon: rebuilt15k.s?.addon }))
+    const same15l = await startAddon()
+    // 用户那份升级:商店原地换包,目录名不变、版本和文件变了,依赖不变
+    const rebuilt15l = await (async () => {
+      baseManifest({ version: '1.3.0', requiresPlugins: [BUILTIN] })
+      fs.appendFileSync(path.join(baseDir, 'main.js'), '\n// BASE_V130\n')
+      return startAddon()
+    })()
+    const copied15l = (() => { try { return { v: JSON.parse(fs.readFileSync(path.join(copied, 'manifest.json'), 'utf8')).version, main: fs.readFileSync(path.join(copied, 'main.js'), 'utf8').includes('BASE_V130') } } catch (e) { return { err: String(e) } } })()
+    check('15l 用户那份的原插件换了版本 → 再 start 沙箱重起(不是就地重载),拷进去的是新版本;什么都没变时仍是就地重载',
+      addonUp(same15l.s) && same15l.s.loads >= 2 && addonUp(rebuilt15l.s) && rebuilt15l.s.loads === 1 && rebuilt15l.s.addon.version === '1.3.0'
+      && copied15l.v === '1.3.0' && copied15l.main === true && JSON.stringify(pluginsNow()) === JSON.stringify([BASE_FOLDER, BUILTIN].sort()),
+      JSON.stringify({ loads: [same15l.s?.loads, rebuilt15l.s?.loads], addon: rebuilt15l.s?.addon, copied15l, plugins: pluginsNow(), err: same15l.r.error || rebuilt15l.r.error }))
     // 换回普通插件:上一份拷进来的原插件随拓展的沙箱目录留着,但新沙箱不认它;拓展的沙箱进程退掉
     await exec('start', { dir: PLUGIN })
     const back15 = await until(async () => { const s = await status(); return s && s.pluginId === PLUGIN_ID && s.state === 'running' && s.addon === null && s }, 25_000)

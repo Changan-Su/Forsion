@@ -416,6 +416,94 @@ describe('⑥ 记录读不出来', () => {
     }
     expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBe('{broken')
   })
+
+  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名四份记录逐项不变(先让四份都有内容,发信记录也非空)', async () => {
+    control.resetAddonControlForTest({ check: checkHookTarget })
+    env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
+    const [fc, backup, anki] = env.sources
+    await st().loadExternal()
+    await tick()
+    // 先让几份记录都有内容:排序、anki 熔断停住、原插件声明过的活动名
+    control.setAddonOrder('flashcards', ['anki', 'backup'])
+    for (let i = 0; i < 3; i++) await asyncFault('anki')
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    // 发信记录(Codex 12-06 第 13 条:以前这份一直是空的,读失败时把它清掉也看不出来):原插件 1.5.0 把 export 改名 →
+    // backup 没对上 → 主窗发一封信、记下发过;再换回 1.4.2,backup 复原,发信记录留着
+    const renamed = src('flashcards', `globalThis.__fc = ctx
+  ctx.registerCommand({ id: 'export-deck', title: 'Export', run: () => 'exported' })`, { version: '1.5.0', events: [{ name: 'review' }] })
+    env.sources = [renamed, backup, anki]
+    await st().reloadOne('flashcards')
+    await tick(); await tick()
+    expect(statuses('backup')).toEqual(['export:mismatch'])
+    expect(env.inbox).toHaveLength(1)
+    env.sources = [fc, backup, anki]
+    await st().reloadOne('flashcards')
+    await tick()
+    expect(statuses('backup')).toEqual(['export:ok'])
+    const KEYS = {
+      hold: `${control.ADDON_HOLD_PREFIX}anki`, // 停住记录
+      prefs: control.ADDON_CONTROL_KEY, // 只跑原版 + 排序
+      notified: 'forsion.pluginAddons.notified', // 发信记录
+      events: control.ADDON_EVENTS_KEY, // 见过的活动名
+    } as const
+    const records = () => Object.fromEntries(Object.entries(KEYS).map(([k, key]) => [k, localStorage.getItem(key)])) as Record<keyof typeof KEYS, string | null>
+    const held = records()
+    expect(JSON.parse(held.hold ?? 'null')).toMatchObject({ reason: 'faulted', version: '0.1.0' })
+    expect(JSON.parse(held.prefs ?? 'null')).toMatchObject({ order: { flashcards: ['anki', 'backup'] } })
+    expect(JSON.parse(held.notified ?? 'null')).toEqual({ flashcards: { version: '1.5.0', sent: ['backup:mismatch'] } })
+    expect(JSON.parse(held.events ?? 'null')).toMatchObject({ flashcards: { declared: ['review'] } })
+    const snap = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.')).sort().map((k) => [k, localStorage.getItem(k)]))
+    const before = snap()
+    expect(Object.keys(before).sort()).toEqual(Object.values(KEYS).slice().sort())
+    const inbox = env.inbox.length
+    /** 逐项比(哪一份变了一眼看出来),再整体比(没有多出别的 key)。 */
+    const unchanged = (step: string) => {
+      const now = records()
+      expect(now.hold, `${step}:停住记录`).toBe(held.hold)
+      expect(now.prefs, `${step}:排序`).toBe(held.prefs)
+      expect(now.notified, `${step}:发信记录`).toBe(held.notified)
+      expect(now.events, `${step}:见过的活动名`).toBe(held.events)
+      expect(snap(), step).toEqual(before)
+    }
+    // 拓展的 manifest.json 读不出来:主进程整条不列(ipc.addons.test ③e)→ 它不起,别人照常。
+    // 两个都试:被停住的那个(停住记录不能因为这次没列出来就被当成没了、清掉)和没停住的那个
+    env.sources = [fc, backup]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    unchanged('少了 anki')
+    env.sources = [fc, anki]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards'])
+    unchanged('少了 backup')
+    // 原插件的 manifest.json 读不出来:拓展等它、不起,不发「没对上」的信
+    env.sources = [ADDON('backup'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual([])
+    unchanged('少了原插件')
+    expect(env.inbox).toHaveLength(inbox)
+    // 整份清单读失败(不是「都没了」):保持现状,也不写
+    env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    unchanged('读回来')
+    const api = await import('../../api')
+    const spy = vi.spyOn(api.amadeus, 'listPlugins').mockRejectedValueOnce(new Error('EACCES'))
+    try { await st().loadExternal() } finally { spy.mockRestore() }
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'backup'])
+    // 读回来以后照原样:anki 仍停住、排序仍是用户排的、发信记录还是那一条
+    unchanged('整份读失败')
+    expect(addonHooks.byBase('flashcards').map((h) => h.addonId)).toEqual(['backup'])
+    expect(env.inbox).toHaveLength(inbox)
+    // 负对照(12-06 实跑):runAddonCheckup 里临时加「原插件这次没列出来就清掉发信记录」→ 这条在「少了原插件:发信记录」红;
+    // 同一改动下,改之前的这条(发信记录一直是空的)照样绿
+  })
 })
 
 describe('⑦ 评审补的几条', () => {
