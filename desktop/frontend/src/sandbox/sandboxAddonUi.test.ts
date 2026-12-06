@@ -12,16 +12,24 @@ import '../i18n.generated'
 import { embedSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import type { PluginSandboxState } from '../types'
 
-const mocks = vi.hoisted(() => ({ accessory: null as unknown }))
+const mocks = vi.hoisted(() => ({ accessory: null as unknown, reload: null as unknown as ReturnType<typeof import('vitest').vi.fn> }))
 vi.mock('@lcl/engine', async (orig) => ({
   ...(await orig<Record<string, unknown>>()),
   UI_MODE: 'desktop',
   setEdgeAccessory: (node: unknown) => { mocks.accessory = node },
 }))
+// 「在 Forsion 中加载」的第二步(强制重载开发副本):只看调没调、调给谁
+vi.mock('../amadeus/plugins/devSandbox', async (orig) => {
+  const { vi: v } = await import('vitest')
+  mocks.reload = v.fn(async () => {})
+  return { ...(await orig<Record<string, unknown>>()), reloadDevPlugin: (id: string) => mocks.reload(id) }
+})
 
 const { PluginSandboxCard } = await import('../views/chat2/PluginSandboxCard')
 const { SandboxRailCard } = await import('../views/chat2/SandboxRailCard')
 const { SandboxChrome } = await import('./SandboxChrome')
+const { addonBaseMissingText } = await import('./sandboxInstall')
+const { usePluginStore } = await import('../amadeus/plugins/pluginStore')
 
 const DIR = '/w/projects/demo-plug'
 const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
@@ -41,12 +49,14 @@ let host: HTMLDivElement
 let root: Root
 let products: { productsIsCreation: ReturnType<typeof vi.fn>; productsEnsure: ReturnType<typeof vi.fn>; productsUpdate: ReturnType<typeof vi.fn> }
 
-/** 用户那份 Forsion 的桥:沙箱控制面 + 造物(普通插件的卡片一次都不该问造物)。 */
+/** 用户那份 Forsion 的桥:沙箱控制面 + 造物(普通插件的卡片一次都不该问造物)。creation / devLoad = 被测文件夹在用户那份里的样子。 */
+let hostOpts: { creation: boolean; devLoad: boolean } = { creation: true, devLoad: false }
 function stubHost(live: PluginSandboxState, installedOf: SandboxInstalled | null = NONE): void {
+  let devLoad = hostOpts.devLoad
   products = {
-    productsIsCreation: vi.fn(async () => true),
-    productsEnsure: vi.fn(async () => ({ id: 'p1', kind: 'plugin', pluginId: 'demo-plug', devLoad: false })),
-    productsUpdate: vi.fn(async () => ({ id: 'p1', kind: 'plugin', pluginId: 'demo-plug', devLoad: true })),
+    productsIsCreation: vi.fn(async () => hostOpts.creation),
+    productsEnsure: vi.fn(async () => (hostOpts.creation ? { id: 'p1', kind: 'plugin', pluginId: 'demo-plug', devLoad } : null)),
+    productsUpdate: vi.fn(async (_id: string, patch: { devLoad?: boolean }) => { devLoad = patch.devLoad === true; return { id: 'p1', kind: 'plugin', pluginId: 'demo-plug', devLoad } }),
   }
   ;(window as unknown as { tangu: unknown }).tangu = {
     pluginSandbox: {
@@ -96,11 +106,14 @@ async function chrome(installed: SandboxInstalled | null): Promise<string> {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  hostOpts = { creation: true, devLoad: false }
+  mocks.reload.mockReset(); mocks.reload.mockImplementation(async () => {})
   localStorage.setItem('forsion_sandbox_note_seen', '1') // 首次说明卡要量胶囊位置,happy-dom 量不出,先当看过
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(async () => {
   await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals()
+  usePluginStore.setState({ plugins: [] })
   delete (window as unknown as { tangu?: unknown }).tangu
 })
 
@@ -155,5 +168,145 @@ describe('负对照:普通插件(addon = null)的三处界面和改动前逐字�
   })
   it('顶条:装的就是这一份 → 已安装', async () => {
     expect(await chrome(SAME)).toMatchSnapshot()
+  })
+})
+
+// ── 被测的是拓展(状态 addon 不为空)──
+const FOUND = { base: 'sbx-base', found: true, folder: 'market-0f0e', version: '1.2.0', hostSwitch: true }
+const addonSt = (over: Partial<SandboxStatus> = {}) => status({ views: [], addon: FOUND, ...over })
+const MISSING = () => addonSt({ state: 'failed', setupError: addonBaseMissingText('sbx-base'), addon: { ...FOUND, found: false, folder: '', version: '' } })
+const text = () => host.textContent || ''
+const btn = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes(label))
+
+describe('对话卡:被测的是拓展', () => {
+  it('拓展:不报「一个视图也没注册」,说叠在谁上面;不给安装;造物项目给「在 Forsion 中加载」,点了走 devLoad 那条路', async () => {
+    const st = addonSt()
+    await card(st, liveOf(st, NONE))
+    expect(text()).toContain('拓展，叠在 sbx-base 1.2.0 上')
+    expect(text()).not.toContain('一个视图也没注册')
+    expect(text()).not.toContain('安装到我的 Forsion')
+    expect(text()).not.toContain('更新到我的 Forsion')
+    expect(text()).not.toContain('插件拓展」，加载了也不会跑') // 开关开着不提
+    expect(host.querySelector('[data-sandbox-addon="trust"]')?.textContent).toContain('真智库')
+    expect(products.productsIsCreation).toHaveBeenCalledWith(DIR)
+    await act(async () => btn('在 Forsion 中加载')!.click())
+    await flush()
+    expect(products.productsUpdate).toHaveBeenCalledWith('p1', { devLoad: true })
+    expect(mocks.reload).toHaveBeenCalledWith('demo-plug')
+    expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+  })
+  it('拓展装过一份进 plugins/(installed older):照样不给「更新」,也不报装没装', async () => {
+    const st = addonSt({ installed: OLDER })
+    await card(st, liveOf(st, OLDER))
+    expect(text()).not.toMatch(/更新到我的 Forsion|旧的一份|安装到我的 Forsion/)
+  })
+  it('不是造物项目:不给按钮,写一行「要从造物项目里加载」;不取产物', async () => {
+    hostOpts.creation = false
+    const st = addonSt()
+    await card(st, liveOf(st, NONE))
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+    expect(host.querySelector('[data-sandbox-addon="not-creation"]')?.textContent).toContain('要从造物项目里加载')
+    expect(products.productsEnsure).not.toHaveBeenCalled()
+  })
+  it('已经加载过(造物的 devLoad 在):说已加载,不再摆按钮', async () => {
+    hostOpts.devLoad = true
+    const st = addonSt()
+    await card(st, liveOf(st, NONE))
+    expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+  })
+  it('标志写上了、重载没成功:说只加载了一半,按钮留着当重试', async () => {
+    mocks.reload.mockImplementation(async () => { throw new Error('setup threw') })
+    const st = addonSt()
+    await card(st, liveOf(st, NONE))
+    await act(async () => btn('在 Forsion 中加载')!.click())
+    await flush()
+    expect(host.querySelector('[data-sandbox-addon="error"]')?.textContent).toContain('setup threw')
+    expect(btn('在 Forsion 中加载')).toBeDefined()
+  })
+  it('找不到原插件:只说一句人话「没找到原插件 <id>」,不摆子进程给模型的英文;不给安装', async () => {
+    const st = MISSING()
+    await card(st, liveOf(st, NONE))
+    expect(host.querySelector('.sbx-fact.bad')?.textContent).toContain('没找到原插件 sbx-base')
+    expect(text()).not.toContain('this add-on extends')
+    expect(text()).not.toContain('拓展，叠在')
+    expect(text()).not.toContain('安装到我的 Forsion')
+  })
+  it('用户那份没开「插件拓展」:多一行警告,说去哪打开、要重启', async () => {
+    const st = addonSt({ addon: { ...FOUND, hostSwitch: false } })
+    await card(st, liveOf(st, NONE))
+    expect(host.querySelector('.sbx-fact.warn')?.textContent).toBe('你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion')
+  })
+  it('开关不知道(hostSwitch null):不乱报', async () => {
+    const st = addonSt({ addon: { ...FOUND, hostSwitch: null } })
+    await card(st, liveOf(st, NONE))
+    expect(host.querySelector('.sbx-fact.warn')).toBeNull()
+  })
+  it('停了(历史卡):只给重新启动,说叠在谁上面,不问造物', async () => {
+    const st = addonSt()
+    await card(st, liveOf(null), NONE)
+    expect(btn('重新启动')).toBeDefined()
+    expect(text()).toContain('拓展，叠在 sbx-base 1.2.0 上')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+    expect(products.productsIsCreation).not.toHaveBeenCalled()
+  })
+})
+
+describe('右栏卡:被测的是拓展', () => {
+  it('拓展:「N 个视图」换成叠在谁上面(不是 ⚠);不给安装;造物给「在 Forsion 中加载」', async () => {
+    await rail(liveOf(addonSt()))
+    expect(text()).not.toContain('个视图')
+    expect(host.querySelector('[data-sandbox-addon="base"]')?.textContent).toBe('叠在 sbx-base 1.2.0 上 · 控制台 0 错')
+    expect(host.querySelector('.sbx-fact.warn')).toBeNull()
+    expect(text()).not.toContain('安装到我的 Forsion')
+    await act(async () => btn('在 Forsion 中加载')!.click())
+    await flush()
+    expect(products.productsUpdate).toHaveBeenCalledWith('p1', { devLoad: true })
+    expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+  })
+  it('不是造物项目:没有按钮,一行说明', async () => {
+    hostOpts.creation = false
+    await rail(liveOf(addonSt()))
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+    expect(host.querySelector('[data-sandbox-addon="not-creation"]')?.textContent).toContain('要从造物项目里加载')
+  })
+  it('找不到原插件:坏的那一行说人话,不摆英文', async () => {
+    await rail(liveOf(MISSING()))
+    expect(host.querySelector('.sbx-fact.bad')?.textContent).toBe('没找到原插件 sbx-base：你的 Forsion 里没装它，拓展没有东西可叠，不会启动')
+    expect(text()).not.toContain('this add-on extends')
+    expect(text()).not.toContain('安装到我的 Forsion')
+  })
+  it('用户那份没开「插件拓展」:多一行警告', async () => {
+    await rail(liveOf(addonSt({ addon: { ...FOUND, hostSwitch: false } })))
+    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toContain('在「设置 › 高级 › 测试性功能」里打开')
+  })
+})
+
+describe('顶条(沙箱窗口里):被测的是拓展', () => {
+  /** 沙箱自己装载的那份清单:拓展写了 extends(原插件拷没拷进来、用户那份开关开没开,子进程都不知道,顶条一律只说怎么加载)。 */
+  const asAddon = () => usePluginStore.setState({ plugins: [{ id: 'demo-plug', name: 'Demo plug', version: '1.0.0', extends: [{ id: 'sbx-base' }] }] as never })
+  const bar = () => host.querySelector('[data-testid="sandbox-chrome"]')!
+  for (const [name, installed] of [['没装', NONE], ['装过旧的(older)', OLDER], ['装的就是这一份(same)', SAME]] as const) {
+    it(`拓展 · ${name}:不给「安装 / 更新 / 已安装」,换成「怎么加载」;点开说去造物里「在 Forsion 中加载」`, async () => {
+      asAddon()
+      await chrome(installed)
+      expect(bar().textContent).not.toMatch(/安装|更新/)
+      expect(bar().querySelector('[title="安装到我的 Forsion"]')).toBeNull()
+      const how = bar().querySelector<HTMLButtonElement>('[data-sandbox-addon="how"]')!
+      expect(how.textContent).toBe('怎么加载')
+      await act(async () => how.click())
+      await flush()
+      await act(async () => root.render(React.createElement(React.Fragment, null, React.createElement(SandboxChrome), mocks.accessory as React.ReactNode)))
+      expect(document.body.textContent).toContain('它叠在 sbx-base 上')
+      expect(document.body.textContent).toContain('在 Forsion 中加载')
+      expect((window as unknown as { tangu: { sandbox: { action: ReturnType<typeof vi.fn> } } }).tangu.sandbox.action).not.toHaveBeenCalled()
+    })
+  }
+  it('普通插件(清单没写 extends)照旧给「安装」(负对照的快照见上)', async () => {
+    usePluginStore.setState({ plugins: [{ id: 'demo-plug', name: 'Demo plug', version: '1.0.0' }] as never })
+    await chrome(NONE)
+    expect(bar().querySelector('[data-sandbox-addon]')).toBeNull()
+    expect(bar().textContent).toContain('安装')
   })
 })

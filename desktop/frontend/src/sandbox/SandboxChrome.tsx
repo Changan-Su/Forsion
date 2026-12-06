@@ -8,11 +8,12 @@
  * 同一个位置垂「继续用 / 停掉」(细节页第 4 条)。按钮只把意图转给父进程(window.tangu.sandbox.action),决定与确认框都在父进程那边。
  */
 import { useEffect, useRef, useState } from 'react'
-import { Check, CircleAlert, CircleCheck, Download, Flag, FlaskConical, Play, RefreshCw, RotateCcw, Settings, SquareArrowOutUpRight, Timer } from 'lucide-react'
+import { Check, CircleAlert, CircleCheck, Download, Flag, FlaskConical, Info, Play, RefreshCw, RotateCcw, Settings, SquareArrowOutUpRight, Timer } from 'lucide-react'
 import type { SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import type { PluginSandboxIdleWarn, PluginSandboxInstallResult } from '../types'
 import { installButton, installErrorText } from './sandboxInstall'
 import { OverlayAt, UI_MODE, setEdgeAccessory } from '@lcl/engine'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { registerMessages, useI18n } from '../i18n'
 import { SANDBOX_NOTE_COLLAPSE, sandboxSelf } from './sandboxWindow'
 import './sandbox.css'
@@ -39,6 +40,14 @@ registerMessages({
   },
   'sandbox.idle.stop': { zh: '停掉', en: 'Stop now' },
   'sandbox.idle.keep': { zh: '继续用', en: 'Keep using' },
+  // 被测的是插件拓展(12-06):顶条不给「安装」,换成「怎么加载」
+  'sandbox.addonHow': { zh: '怎么加载', en: 'How to load' },
+  'sandbox.addonHowTip': { zh: '这是插件拓展：不用安装，从造物项目里加载', en: 'This is a plugin add-on: load it from a Creations project instead of installing it' },
+  'sandbox.addonHowTitle': { zh: '这是插件拓展，不用安装', en: 'This is a plugin add-on, so there is nothing to install' },
+  'sandbox.addonHowBody': {
+    zh: '它叠在 {base} 上。装进插件文件夹的拓展不算本机做的，读不到 {base} 的数据；要放进你的 Forsion，在造物里打开它的项目，点「在 Forsion 中加载」（对话里的沙箱卡片上也有这颗按钮）。',
+    en: 'It sits on top of {base}. An add-on installed into the plugins folder does not count as made on this device and cannot read {base} data. To put it into your Forsion, open its project in Creations and choose Load into Forsion (the sandbox card in the chat has the same button).',
+  },
 })
 
 const NOTE_KEY = 'forsion_sandbox_note_seen'
@@ -57,7 +66,7 @@ export function SandboxChrome() {
   const [pillAt, setPillAt] = useState<{ x: number; y: number } | null>(null)
   // 用户那份 Forsion 里装没装这一份(父进程推);回执卡:done = 刚装好 / 点了「已安装」,fail = 没装上
   const [inst, setInst] = useState<SandboxInstalled | null>(null)
-  const [pop, setPop] = useState<null | { kind: 'done'; again: boolean; same: boolean } | { kind: 'fail'; text: string; store: boolean }>(null)
+  const [pop, setPop] = useState<null | { kind: 'done'; again: boolean; same: boolean } | { kind: 'fail'; text: string; store: boolean } | { kind: 'addon' }>(null)
   const [popAt, setPopAt] = useState({ x: 0, y: 0 })
   const installRef = useRef<HTMLButtonElement | null>(null)
   const popRef = useRef<HTMLDivElement | null>(null)
@@ -95,6 +104,10 @@ export function SandboxChrome() {
     return () => { window.removeEventListener('pointerdown', down, true); window.removeEventListener('keydown', key) }
   }, [pop])
   const btn = installButton(inst)
+  // 被测的是插件拓展(这份沙箱自己装载的清单写了 extends):不给「安装」—— 装进插件文件夹的拓展不算本机做的,读原插件的数据会被拒。
+  // 「在 Forsion 中加载」要父进程替它做(是不是造物、用户那份的开关都只有父进程知道),沙箱通道还没有这个动作:这里只说怎么加载。
+  const addonBase = usePluginStore((s) => (self ? s.plugins.find((p) => p.id === self.pluginId)?.extends?.[0]?.id ?? null : null))
+  const onAddonHow = (): void => { anchorPop(); setPop((p) => (p ? null : { kind: 'addon' })) }
   const onInstall = (): void => {
     if (btn === 'done') { anchorPop(); setPop((p) => (p ? null : { kind: 'done', again: true, same: true })); return }
     // 另装着一份:不用问父进程也知道装不了,直接说怎么办
@@ -114,14 +127,16 @@ export function SandboxChrome() {
       <button type="button" className="sbx-ibtn" title={t('sandbox.resetTip')} aria-label={t('sandbox.reset')} onClick={() => act('reset')}><RotateCcw size={14} /></button>
       <button type="button" className={`sbx-ibtn${reporting ? ' is-on' : ''}`} title={t('sandbox.reportTip')} aria-label={t('sandbox.report')} aria-expanded={reporting}
         onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt({ x: r.right, y: r.bottom + 6 }); setReporting((v) => !v) }}><Flag size={14} /></button>
-      {btn === 'done'
+      {addonBase
+        ? <button ref={installRef} type="button" className={`sbx-cbtn${pop ? ' is-on' : ''}`} title={t('sandbox.addonHowTip')} aria-expanded={!!pop} data-sandbox-addon="how" onClick={onAddonHow}><Info size={12} />{t('sandbox.addonHow')}</button>
+        : btn === 'done'
         ? <button ref={installRef} type="button" className={`sbx-cbtn${pop ? ' is-on' : ''}`} title={t('sandbox.inst.installedTip')} aria-expanded={!!pop} onClick={onInstall}><Check size={12} />{t('sandbox.inst.installedShort')}</button>
         : <button ref={installRef} type="button" className="sbx-cbtn primary" title={t(btn === 'update' ? 'sandbox.inst.update' : 'sandbox.install')} onClick={onInstall}>
           {btn === 'update' ? <RefreshCw size={12} /> : <Download size={12} />}{t(btn === 'update' ? 'sandbox.inst.updateShort' : 'sandbox.installShort')}
         </button>}
     </div>
   )
-  useEffect(() => { if (docked) setEdgeAccessory(row) }, [self, t, reporting, btn, !!pop, !!idle]) // eslint-disable-line react-hooks/exhaustive-deps -- row 由这几样决定
+  useEffect(() => { if (docked) setEdgeAccessory(row) }, [self, t, reporting, btn, !!pop, !!idle, addonBase]) // eslint-disable-line react-hooks/exhaustive-deps -- row 由这几样决定
   useEffect(() => () => setEdgeAccessory(null), [])
   const closeNote = () => { setNote(false); try { localStorage.setItem(NOTE_KEY, '1') } catch { /* 下次再提示 */ } }
   // agent 在沙箱里点的东西正好压在说明条底下 → sandboxWindow 先让它收起再点(同通知;11-23)
@@ -158,7 +173,11 @@ export function SandboxChrome() {
       )}
       {pop && (
         <OverlayAt x={popAt.x} y={popAt.y} alignEnd className="sbx-pop sbx-rcpt ui-popover" data-sbx-host="" data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
-          {pop.kind === 'done' ? <>
+          {pop.kind === 'addon' ? <>
+            <div className="sbx-rcpt-head"><Info size={15} />{t('sandbox.addonHowTitle')}</div>
+            <div className="sbx-rcpt-body">{t('sandbox.addonHowBody', { base: addonBase ?? '' })}</div>
+            <div className="sbx-pop-actions"><button type="button" className="sbx-cbtn" onClick={() => setPop(null)}>{t('sandbox.rcpt.ok')}</button></div>
+          </> : pop.kind === 'done' ? <>
             <div className="sbx-rcpt-head"><CircleCheck size={15} className="ok" />{t('sandbox.rcpt.doneTitle')}</div>
             <div className="sbx-rcpt-body">{t(pop.same ? 'sandbox.rcpt.doneBody' : 'sandbox.rcpt.doneBodyPlain', { name: self.name, version: inst?.version || self.version })}</div>
             <div className="sbx-pop-actions">
