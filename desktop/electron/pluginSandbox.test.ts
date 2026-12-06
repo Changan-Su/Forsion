@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { _resetBuiltinIdsForTest, installedDirFor, seedBuiltinBundles } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
 function pluginDir(id = 'reading-log'): string {
@@ -473,6 +474,62 @@ describe('控制通道', () => {
     expect(f.seen).toHaveLength(3)
     expect(reloads()).toBe(3)
     await sbx.dispose()
+  })
+
+  it('拓展(Codex 12-06 第 6 条):原插件本身是随包内置包 —— 子进程先用真播种器只播原插件,读胜出那份点名的:随包那份更新 → 读随包的;拷进来的更新 → 读拷进来的;不是内置包 / 播种出错 → 读拷进来的', async () => {
+    // 随包来源:同 id 的原插件,依赖和用户那份不一样
+    const bundled = (version: string, requires: string[]): string => {
+      const d = join(tmp(), 'bundled-flashcards')
+      mkdirSync(d, { recursive: true })
+      writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'flashcards', name: 'Flashcards', version, main: 'main.js', apiVersion: 1, requiresPlugins: requires }))
+      writeFileSync(join(d, 'main.js'), `// bundled ${version}`)
+      return d
+    }
+    const run = async (userVersion: string, bundledVersion: string) => {
+      const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+      // 内置包在用户那份里落在 plugins/<id>(播种器的目录名)
+      installBase(home, 'flashcards', 'flashcards', userVersion, { requiresPlugins: ['forsion-calendar'] })
+      const dir = addonDir()
+      const sbx = sandbox(home, f)
+      await sbx.exec('start', { dir })
+      await sbx.dispose()
+      const sbxHome = join(home, 'sandbox', 'flashcards-read-aloud', 'home')
+      const src = bundled(bundledVersion, ['forsion-xuan'])
+      const seeded: string[] = []
+      const seedBase = async (id: string): Promise<string | null> => {
+        seeded.push(id)
+        if (id !== 'flashcards') return null
+        const root = join(sbxHome, 'plugins')
+        await seedBuiltinBundles(root, [src], { log: () => {} })
+        return installedDirFor(root, id)
+      }
+      return { home, dir, sbxHome, seedBase, seeded }
+    }
+    try {
+      // 随包那份更新(1.4.0 > 拷进来的 1.3.0):播种器把拷进来的换掉,沙箱里跑的是随包那份 → 播种它点名的 forsion-xuan,不是旧的日历
+      const a = await run('1.3.0', '1.4.0')
+      expect([...await sandboxSeedPlugins(a.dir, a.sbxHome)].sort()).toEqual(['flashcards', 'forsion-calendar']) // 不给 seedBase = 改之前的读法(读的是被换掉的那份)
+      expect([...await sandboxSeedPlugins(a.dir, a.sbxHome, { seedBase: a.seedBase })].sort()).toEqual(['flashcards', 'forsion-xuan'])
+      expect(a.seeded).toEqual(['flashcards'])
+      expect(JSON.parse(readFileSync(join(a.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.4.0')
+      // 用户那份没被动过(换的是沙箱里那份)
+      expect(JSON.parse(readFileSync(join(a.home, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.3.0')
+      // 拷进来的更新(1.5.0 > 随包 1.4.0):不降级,读拷进来的那份
+      const b = await run('1.5.0', '1.4.0')
+      expect([...await sandboxSeedPlugins(b.dir, b.sbxHome, { seedBase: b.seedBase })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      expect(JSON.parse(readFileSync(join(b.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.5.0')
+      // 不是内置包(seedBase 回 null)/ 播种出错:读拷进来的那份
+      const c = await run('1.3.0', '1.4.0')
+      expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => null })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => { throw new Error('seed failed') } })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      // 被测的是普通插件:seedBase 一次都不调
+      const plain = pluginDir()
+      const calls: string[] = []
+      expect([...await sandboxSeedPlugins(plain, c.sbxHome, { seedBase: async (id) => { calls.push(id); return null } })]).toEqual([])
+      expect(calls).toEqual([])
+    } finally {
+      _resetBuiltinIdsForTest()
+    }
   })
 
   it('拓展(Codex 12-06 第 5 条):重起键记的是这次真正拷进沙箱的那份 —— 拷的那一刻用户那份正好变了,之后又改回去,再 start 照样重起重拷', async () => {

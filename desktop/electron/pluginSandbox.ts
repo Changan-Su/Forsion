@@ -182,13 +182,19 @@ export async function sandboxCopiedBase(sandboxHome: string): Promise<string | n
 
 /**
  * 沙箱子进程启动时播种哪些随包内置包(main.ts 调):被测插件点名的(sandboxRequiredPlugins),被测的是拓展时再加上
- * 拷进沙箱的那份原插件自己 requiresPlugins 点名的(12-06 第 7 步:以前漏了,原插件依赖的内置包在沙箱里不在)。
- * 读的是沙箱里那份(父进程刚按用户那份拷进来),不是用户那份。被测的是普通插件 = 和 sandboxRequiredPlugins 相同,标记不看。
+ * 原插件自己 requiresPlugins 点名的(12-06 第 7 步:以前漏了,原插件依赖的内置包在沙箱里不在)。
+ * 读的是沙箱里那份(父进程刚按用户那份拷进来),不是用户那份。被测的是普通插件 = 和 sandboxRequiredPlugins 相同,标记不看、seedBase 不调。
+ *
+ * seedBase(Codex 12-06 第 6 条):原插件本身是随包内置包时,播种器可能把拷进来的那份换成随包那份(随包版本更新 / 已装那份验签不过;
+ * 沙箱子进程没有暂存区 .pending,不查 npm 更新)—— 那时该读的是换上去的那份。main.ts 给的 seedBase 用真播种器(seedBuiltinBundles,
+ * 规则一条不改)只播这一个原插件,回胜出那份的目录;不是内置包 = null,读拷进来的那份。播种出错同样退回拷进来的那份。
  */
-export async function sandboxSeedPlugins(dir: string, sandboxHome: string): Promise<Set<string>> {
+export async function sandboxSeedPlugins(dir: string, sandboxHome: string, opts: { seedBase?: (baseId: string) => Promise<string | null> } = {}): Promise<Set<string>> {
   const out = await sandboxRequiredPlugins(dir)
-  if (!sandboxExtendsId(await readRequiresManifest(dir))) return out
-  const base = await sandboxCopiedBase(sandboxHome)
+  const baseId = sandboxExtendsId(await readRequiresManifest(dir))
+  if (!baseId) return out
+  const seeded = opts.seedBase ? await opts.seedBase(baseId).catch(() => null) : null
+  const base = seeded ?? await sandboxCopiedBase(sandboxHome)
   if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
   return out
 }
