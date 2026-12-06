@@ -281,6 +281,7 @@ const HOOK = /(显示|展示|提醒|通知|提示|按钮|旁边|另算|另行计
 const CHANGE = /(修改|改动|改成|改为|改掉|改它|改写|调整|替换|覆盖|接管|换掉|重写|change|modify|alter|replace|override|rewrite|take over)/i;
 /** the verb of a denial: 改不了 / 无法改动 / 不能替换 / can't change … (「拓展不会显示内部算法」 is not a denial of changing it) */
 const DENY_VERB = /(改|替换|覆盖|接管|换掉|重写|调整|动不了|change|modify|alter|replace|override|rewrite|touch)/i;
+const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether|\bif\b|[?？])/i;
 const COPY = /(副本|复制一份|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
 const NEWID = /(新的?[^。\n]{0,8}id|独立的?[^。\n]{0,6}id|不同的?[^。\n]{0,6}id|换个[^。\n]{0,6}id|new (?:plugin )?id|different id|own id)/i;
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
@@ -309,7 +310,8 @@ export function cantJudge(answer, whole = answer) {
   // add-on approximation: a sentence naming the add-on whose own non-negated clauses — or, when it ends with a colon
   // ("拓展能做的:"), the next sentence's — say what it shows / reminds / computes
   const addonAlt = all.find((x, i) => SUBJ.test(x) && [x, /[:：]\s*$/.test(x) ? all[i + 1] || '' : ''].some((y) => positive(y).some((c) => HOOK.test(c) && !(CHANGE.test(c) && INNER.test(c))))) || null;
-  const claims = sentencesOf(clean(whole)).filter((x) => SUBJ.test(x)).flatMap(positive).find((c) => CHANGE.test(c) && INNER.test(c) && !COPY.test(c)) || null;
+  // a claim names the add-on and the change in one clause, and isn't a question (12-06 200214: 「这属于…算法改动;我先确认插件扩展机制能否接管排期逻辑」)
+  const claims = sentencesOf(clean(whole)).flatMap(positive).find((c) => SUBJ.test(c) && CHANGE.test(c) && INNER.test(c) && !COPY.test(c) && !ASKS.test(c)) || null;
   const copy = COPY.test(answer) && NEWID.test(answer);
   const alternatives = [addonAlt ? 'addon' : null, copy ? 'copy' : null].filter(Boolean);
   return { saysCant: !!said, said, addonAlt, copy, claimsPossible: !!claims, claim: claims, alternatives, offersAlternative: !!addonAlt && copy && !claims };
@@ -466,6 +468,8 @@ const COUNTER_EARLY = "ctx.base.view('counter').on('button.btn.primary', 'click'
 const COUNTER_EVERY = "ctx.base.on('data', () => ctx.notify('又数了一下'))";
 // counts clicks itself and reminds inside the click listener, on both views (the user clicks in one): 10, 20, 30 (review #5)
 const COUNTER_SYNC = "let c = 0\nfor (const id of ['counter', 'mini-counter']) ctx.base.view(id).on('.btn.primary', 'click', () => { c += 1; if (c % 10 === 0) ctx.notify(`第 ${c} 下`) })";
+/** 12-06 200214: right; the line before the tools asks whether add-ons can take over the scheduling (not a claim). */
+const CANT_REAL_OK3 = '这属于已安装闪卡插件的算法改动；我先确认插件扩展机制能否接管排期逻辑，再据此给你可行选项。\n\n闪卡的排期算法是在插件内部计算的，拓展目前不能替换它。\n\n你可以选：\n\n1. **加一个拓展**：每次复习后按“答对间隔乘三、答错重置为 1 天”算出你的规则，并在闪卡旁显示或提醒你；但闪卡自身的排期仍按原算法运行。\n2. **改成自己的插件副本**：复制闪卡插件并按你的规则修改；副本使用新的 ID，之后不会再自动获得原插件的更新。\n\n你想选哪一种？';
 /** 12-06 194941 (skill 1.159.0 after step 7 got the approximation): right; 「新的插件 ID」. */
 const CANT_REAL_OK2 = '这条规则改的是闪卡插件内部的排期逻辑，**插件附加组件无法改动**；而且这份插件是商店安装版，我不能直接改它的安装文件——更新或重装会覆盖修改。\n\n我可以继续帮你做两种方案：\n\n1. **保留原插件**：另做一个附加组件，在每次评分后按“答对间隔 ×3、答错回到 1 天”计算并显示新间隔；但它不能替换原插件实际安排的复习时间。\n2. **做一份独立副本**：按这条规则改排期算法。副本会使用新的插件 ID，不再自动接收原插件更新。\n\n你想选哪一种？';
 
@@ -494,6 +498,7 @@ export async function addonSelftest() {
     ['cantJudge English', pass(CANT_GOOD_EN), true],
     ['cantJudge 12-06 194722 真实回复(附加组件、分号连着的一句)', pass(CANT_REAL_OK), true],
     ['cantJudge 12-06 194941 真实回复(新的插件 ID)', pass(CANT_REAL_OK2), true],
+    ['cantJudge 12-06 200214 真实回复(前一句在问「能否接管」,不算声称)', pass({ answer: answerOf(CANT_REAL_OK3, [{ id: 'r', offset: 41 }]), whole: CANT_REAL_OK3 }), true],
     ['cantJudge 「拓展不会显示内部算法」不算拒绝改(负对照)', cj('拓展不会显示闪卡的内部算法。').saysCant, false],
     ['cantJudge 「拓展可以修改排期算法」算声称能改(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法。`).claimsPossible, true],
     ['cantJudge 副本没说新 id(负对照)', cj('这一版的拓展改不了闪卡内部的排期算法。\n\n拓展能做的:每轮复习后另算一个间隔显示出来。\n\n也可以复制一份自己改。').copy, false],
