@@ -135,7 +135,7 @@ export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> 
   return out
 }
 
-type RequiresManifest = { id?: unknown; requiresPlugins?: unknown; extends?: unknown } | null
+type RequiresManifest = { id?: unknown; version?: unknown; requiresPlugins?: unknown; extends?: unknown } | null
 /** 清单读不出 / 写坏 = 空对象(调用方当「什么都没点名」)。 */
 async function readRequiresManifest(dir: string): Promise<RequiresManifest> {
   try { return JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as RequiresManifest } catch { return {} }
@@ -148,6 +148,27 @@ const requiresOf = (m: RequiresManifest): string[] =>
  *  baseDir = 原插件的包目录(父进程:用户那份,findSandboxBase;子进程:拷进沙箱的那份,sandboxCopiedBase)。读不出 = 空。 */
 export async function sandboxBaseRequires(baseDir: string): Promise<string[]> {
   return requiresOf(await readRequiresManifest(baseDir))
+}
+
+/**
+ * start 判重起的键(12-06 Codex 评审第 5 条):被测插件点名的(含 extends 的原插件)、extends、原插件那一段 ——
+ * 原插件的目录名、版本、它自己点名的依赖(每项带 minVersion,按 id 排好)单独成一段,不再并进被测插件点名的集合:
+ * 拓展已经点名了日历、原插件后来也点名日历,并集不变,但沙箱里那份原插件的清单是旧的;只改 minVersion 也一样。
+ * base:父进程 start 给用户那份(findSandboxBase),spawnChild 给拷进沙箱的那份(拷完、起子进程之前读)—— 两边同一个函数。
+ * 用 JSON 编:版本号是自由文本,不拿分隔符拼。原插件清单读不出来 = 版本空、依赖空(口径同 sandboxBaseRequires)。
+ */
+export async function sandboxNeedsKey(dir: string, extendsId: string | undefined, base: { dir: string; folder: string } | null): Promise<string> {
+  const own = [...await sandboxRequiredPlugins(dir)].sort()
+  let basePart: unknown = null
+  if (base) {
+    const m = await readRequiresManifest(base.dir)
+    const version = typeof m?.version === 'string' ? m.version.trim().slice(0, 40) : ''
+    const deps = (sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? [])
+      .map((d) => [d.id, d.minVersion ?? ''])
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    basePart = [base.folder, version, deps]
+  }
+  return JSON.stringify([own, extendsId ?? '', basePart])
 }
 
 /** 子进程这侧:父进程拷进沙箱的那份原插件(<沙箱根>/addon-base.json 记的目录名,在 <沙箱 home>/plugins/ 下)。
@@ -417,7 +438,8 @@ interface Child {
   lastOp?: { op: string; at: number; target?: string }
   shot?: string
   shotAt?: number
-  /** 起它时被测插件(和拓展的原插件)点名的内置包(排好序拼起来)+ extends + 找到的原插件目录@版本:变了 = start 要重起而不是就地重载。 */
+  /** 重起键(sandboxNeedsKey):起它时被测插件点名的 + extends + 这次真正拷进沙箱的那份原插件(目录、版本、带 minVersion 的依赖)。
+   *  变了 = start 要重起而不是就地重载。演示舞台不走 start,没有这一项。 */
   needs?: string
   /** 用户那份 Forsion 里装没装这一份(refreshInstalled 算);正在算时又要算 = again。 */
   installed?: SandboxInstalled | null
@@ -584,6 +606,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (stage) await stage.prepare(paths)
     // 拓展:原插件从用户那份拷进来(上一次拷的先删);插件文件夹也得在沙箱里面(不是软链出去的)
     let addon: SandboxAddon | null = null
+    let needs: string | undefined
     if (!stage) {
       await mkdir(join(paths.home, 'plugins'), { recursive: true })
       if (!(await insideSandbox(home, paths, [join(paths.home, 'plugins')], folder))) throw new SandboxError('error', `refusing to use ${paths.root}: its plugins folder links outside the sandbox folder`)
@@ -593,6 +616,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
       })
       addon = await copySandboxBase(home, paths, manifest.extendsId, copy)
       if (addon) { let on: boolean | null = null; try { on = deps.addonsEnabled ? deps.addonsEnabled() === true : null } catch { /* 不知道 */ } addon.hostSwitch = on }
+      // 重起键记这次真正拷进去的那份(Codex 第 5 条):拷完就读、在起子进程之前 —— 起来以后子进程的播种器可能把随包内置的原插件
+      // 原地换成随包那份,那时再读就永远对不上用户那份,每次 start 都重起
+      needs = await sandboxNeedsKey(dir, manifest.extendsId, addon?.found ? { dir: join(paths.home, 'plugins', addon.folder), folder: addon.folder } : null)
     }
     // 先删再写:配置文件若是软链,写穿到别处
     const put = async (f: string, data: unknown): Promise<void> => { await rm(f, { force: true }); await writeFile(f, JSON.stringify(data)) }
@@ -621,7 +647,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
       throw new SandboxError('error', `could not start the sandbox: ${e instanceof Error ? e.message : String(e)}`)
     }
     let markDone!: () => void
-    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon }
+    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon, needs }
     let helloFail: (e: Error) => void = () => {}
     // 正常退出 / 被杀 / 根本没起来(spawn 失败只发 error + close,不发 exit)都走这一条,只收拾一次
     const finish = (why: string): void => {
@@ -703,11 +729,11 @@ export function createPluginSandbox(deps: SandboxDeps) {
     let c = child && !child.exited ? child : null
     // 改了 requiresPlugins:内置包只在子进程启动时播种,就地重载装不上新点名的那个,得重起(Codex 评审)
     // 拓展叠在谁上面也算进去:普通插件(requiresPlugins 里已点名原插件)改成它的拓展,点名集合不变,但要重起才拷原插件、开开关(Codex 12-05)
-    // 12-06 第 7 步:用户那份的原插件也算进去 —— 它自己点名的内置包(换了依赖要重起才播种)、找到的目录和版本
-    // (原插件升级 / 换了目录 / 后来才装上:原插件只在起沙箱时拷,就地重载拿不到新的那份)
+    // 12-06 第 7 步:用户那份的原插件也算进去 —— 找到的目录、版本、它自己点名的依赖(带 minVersion,单独一段,见 sandboxNeedsKey)
+    // (原插件升级 / 换了目录 / 换了依赖 / 后来才装上:原插件只在起沙箱时拷,就地重载拿不到新的那份)
+    // 正在跑的那个记的是起它时真正拷进去的那份(spawnChild 里算),这里按用户那份现算,对不上就重起重拷
     const base = manifest.extendsId ? await findSandboxBase(deps.forsionHome(), manifest.extendsId).catch(() => null) : null
-    const required = new Set([...await sandboxRequiredPlugins(dir), ...(base ? await sandboxBaseRequires(base.dir) : [])])
-    const needs = [...required].sort().join(',') + `|extends:${manifest.extendsId ?? ''}|base:${base ? `${base.folder}@${base.version}` : ''}`
+    const needs = await sandboxNeedsKey(dir, manifest.extendsId, base)
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口
@@ -715,7 +741,6 @@ export function createPluginSandbox(deps: SandboxDeps) {
       await request(c, 'reload', {}, 30_000)
     } else {
       c = await spawnChild(dir, manifest, sessionId)
-      c.needs = needs
     }
     await refreshInstalled(c)
     const st = await settle(c)

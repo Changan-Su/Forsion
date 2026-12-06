@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { connect } from 'node:net'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
@@ -63,7 +63,7 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[] }
   return { spawn, seen, ops, reqs }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean } = {}) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void> } = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
     ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
@@ -438,6 +438,63 @@ describe('控制通道', () => {
     await sbx.exec('start', { dir })
     expect(f.seen).toHaveLength(3)
     expect(readdirSync(plugins)).toEqual(['flashcards'])
+    await sbx.dispose()
+  })
+
+  it('拓展(Codex 12-06 第 5 条):原插件只改了自己的依赖(版本、目录都没变)也重起 —— 多点名一个拓展已点名的包(并集不变)、只改 minVersion;重起之后什么都没变 = 就地重载', async () => {
+    const home = tmp(); installBase(home); const f = fakeSpawn({ states: ['running'] })
+    // 拓展自己已经点名日历
+    const dir = addonDir()
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'Read aloud', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards', minVersion: '1.3.0' }, requiresPlugins: ['forsion-calendar'] }))
+    const sbx = sandbox(home, f)
+    await sbx.exec('start', { dir })
+    const copied = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins', MARKET, 'manifest.json')
+    const reloads = () => f.ops.filter((o) => o === 'reload').length
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toBeUndefined()
+    // 原插件也点名日历:被测插件点名的 ∪ 原插件点名的 = {flashcards, forsion-calendar},和之前一样;但沙箱里那份原插件的清单是旧的
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar'] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual(['forsion-calendar'])
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2) // 不会每次都重起
+    expect(reloads()).toBe(1)
+    // 只改依赖的 minVersion
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: [{ id: 'forsion-calendar', minVersion: '0.2.0' }] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual([{ id: 'forsion-calendar', minVersion: '0.2.0' }])
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(reloads()).toBe(2)
+    // 只多写一个展示用的 name:规范化之后 id + minVersion 一样 = 就地重载(键只认会影响装载的那两项)
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: [{ id: 'forsion-calendar', minVersion: '0.2.0', name: 'Calendar' }] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(reloads()).toBe(3)
+    await sbx.dispose()
+  })
+
+  it('拓展(Codex 12-06 第 5 条):重起键记的是这次真正拷进沙箱的那份 —— 拷的那一刻用户那份正好变了,之后又改回去,再 start 照样重起重拷', async () => {
+    const home = tmp(); installBase(home); const dir = addonDir(); const f = fakeSpawn({ states: ['running'] })
+    let changeDuringCopy = true
+    const sbx = sandbox(home, f, {
+      copyPackage: async (src, pluginsDir) => {
+        // start 已经按「没有依赖」那份算过键;拷之前用户那份换成点名日历的(同版本、同目录)
+        if (changeDuringCopy) { changeDuringCopy = false; installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar'] }) }
+        cpSync(src.dir, join(pluginsDir, src.folder), { recursive: true })
+      },
+    })
+    await sbx.exec('start', { dir })
+    const copied = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins', MARKET, 'manifest.json')
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual(['forsion-calendar'])
+    // 用户那份又改回没有依赖:和 start 当时算的键一样,但沙箱里拷的是点名日历的那份 → 要重起重拷
+    installBase(home)
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toBeUndefined()
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
     await sbx.dispose()
   })
 
