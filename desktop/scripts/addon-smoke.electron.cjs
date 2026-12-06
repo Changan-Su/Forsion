@@ -1310,6 +1310,7 @@ async function tanguHalf(root, addonsOn, label) {
       const blocked = await btn.first().click({ timeout: 5000 }).then(() => null,
         (e) => { const msg = String((e && e.message) || e); return (msg.split('\n').find((l) => /intercepts pointer events/.test(l)) || msg.split('\n')[0]).trim() })
       const spoken = await win.evaluate(() => window.__spoken)
+      await win.screenshot({ path: path.join(OUT, 'tangu-flipped.png') }).catch(() => {}) // 翻面后的四个评分按钮(间隔小字在按钮里)
       check(`${P}3 翻面后真鼠标点「朗读」:点得中,读的是卡片此刻显示的字(翻面前只有题面,翻面后题面 + 答案)`,
         !blocked && !!q && !!a && spoken.length === 2 && spoken[0] === q && spoken[1].includes(q) && spoken[1].includes(a), JSON.stringify({ q, a, spoken, blocked }))
       // 评分也用真鼠标点,点第三个(3 = 记得):以前按下总落在最后一个按钮「简单 4」的 .iv 上,按住时闪卡给按钮加 transform,
@@ -1625,7 +1626,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       const d = (k) => cnt(a.open, k) - cnt(b.open, k)
       return { opened, openRuns: ((await sm()).openRuns || 0) - r0, rename: d(UPG.RENAME), title: d(UPG.TITLE), sigReq: d(UPG.SIG_REQ) }
     }
-    // 关复习台:DOM 派发点标签页的关闭(翻面后宿主看图器的全局 .iv 铺满窗口,真鼠标会点到「简单 4」上,见 T3 的注释)
+    // 关复习台:DOM 派发点标签页的关闭(当初是为了绕开宿主看图器全局 .iv 截走鼠标;那个已修,见 T3 / T3b,这里没改回真鼠标)
     const closeReview = async () => { await closeReviewTab(win); return waitFor(async () => (await win.locator(FC_HOST).count()) === 0, 6000) }
     /** 翻面:回两个视图拓展的翻面监听各响了几次、评分区里的挂件有几个。 */
     const flip = async () => {
