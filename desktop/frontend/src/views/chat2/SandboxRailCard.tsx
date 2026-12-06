@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react'
 import { AppWindow, Camera, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, PackageCheck, Play, RefreshCw, RotateCcw, Settings, TriangleAlert } from 'lucide-react'
-import { addonBaseMissingText, installButton, installErrorText, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonBaseMissingText, addonNotCreationText, installButton, installErrorText, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { registerMessages, useI18n } from '../../i18n'
 import { SummaryCard } from './TaskSummary'
 import type { PluginSandboxState } from '../../types'
@@ -151,7 +151,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
       {bad && row('open', <AppWindow size={14} />, t('sandbox.card.open'), st?.errorCount ? String(st.errorCount) : '', () => void api?.show())}
       {bad && row('reset', spin('reset', <RotateCcw size={14} />), t('sandbox.card.reset'), '', () => void run('reset'), !!busy)}
       {state === 'running' && addon && (load.creation === false
-        ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{t('sandbox.addon.notCreation')}</div>
+        ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
         : load.creation && (load.loaded && !load.error
           ? row('loaded', <PackageCheck size={14} />, t('sandbox.addon.loaded'), '')
           : <>

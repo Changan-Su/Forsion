@@ -45,8 +45,8 @@ registerMessages({
   'sandbox.addonHowTip': { zh: '这是插件拓展：不用安装，从造物项目里加载', en: 'This is a plugin add-on: load it from a Creations project instead of installing it' },
   'sandbox.addonHowTitle': { zh: '这是插件拓展，不用安装', en: 'This is a plugin add-on, so there is nothing to install' },
   'sandbox.addonHowBody': {
-    zh: '它叠在 {base} 上。装进插件文件夹的拓展不算本机做的，读不到 {base} 的数据；要放进你的 Forsion，在造物里打开它的项目，点「在 Forsion 中加载」（对话里的沙箱卡片上也有这颗按钮）。',
-    en: 'It sits on top of {base}. An add-on installed into the plugins folder does not count as made on this device and cannot read {base} data. To put it into your Forsion, open its project in Creations and choose Load into Forsion (the sandbox card in the chat has the same button).',
+    zh: '它叠在 {base} 上。装进插件文件夹的拓展不算本机做的，读不到 {base} 的数据；要放进你的 Forsion，在造物里打开它的项目，点「{load}」（对话里的沙箱卡片上也有这颗按钮）。',
+    en: 'It sits on top of {base}. An add-on installed into the plugins folder does not count as made on this device and cannot read {base} data. To put it into your Forsion, open its project in Creations and choose {load} (the sandbox card in the chat has the same button).',
   },
 })
 
@@ -175,7 +175,7 @@ export function SandboxChrome() {
         <OverlayAt x={popAt.x} y={popAt.y} alignEnd className="sbx-pop sbx-rcpt ui-popover" data-sbx-host="" data-testid="sandbox-install-receipt" innerRef={(el: HTMLDivElement | null) => { popRef.current = el }}>
           {pop.kind === 'addon' ? <>
             <div className="sbx-rcpt-head"><Info size={15} />{t('sandbox.addonHowTitle')}</div>
-            <div className="sbx-rcpt-body">{t('sandbox.addonHowBody', { base: addonBase ?? '' })}</div>
+            <div className="sbx-rcpt-body">{t('sandbox.addonHowBody', { base: addonBase ?? '', load: t('studio.sandbox.load') })}</div>
             <div className="sbx-pop-actions"><button type="button" className="sbx-cbtn" onClick={() => setPop(null)}>{t('sandbox.rcpt.ok')}</button></div>
           </> : pop.kind === 'done' ? <>
             <div className="sbx-rcpt-head"><CircleCheck size={15} className="ok" />{t('sandbox.rcpt.doneTitle')}</div>

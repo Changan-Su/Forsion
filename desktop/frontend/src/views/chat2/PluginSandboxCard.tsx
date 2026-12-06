@@ -8,7 +8,7 @@ import { AppWindow, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, P
 import type { ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
 import { extractSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../../tangu-agent/src/contracts/pluginSandbox'
-import { addonBaseMissingText, addonFacts, installButton, installErrorText, installedFact, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonBaseMissingText, addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, useAddonLoad } from '../../sandbox/sandboxInstall'
 import './pluginSandboxCard.css'
 
 registerMessages({
@@ -145,7 +145,7 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
         <div className="t2-taskcard-tldr">{!api ? t('sandbox.card.elsewhere') : done ? t(state === 'stopped' ? 'sandbox.inst.after.closed' : 'sandbox.inst.after.open') : t('sandbox.card.about')}</div>
         {!!note && <div className="t2-taskcard-note">{note}</div>}
         {api && addon && mine && state !== 'stopped' && (load.creation === false
-          ? <div className="t2-taskcard-note" data-sandbox-addon="not-creation">{t('sandbox.addon.notCreation')}</div>
+          ? <div className="t2-taskcard-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
           : load.creation && (!load.loaded || !!load.error) && <div className="t2-taskcard-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>)}
         {!!load.error && <div className="t2-taskcard-note" data-sandbox-addon="error">{load.error}</div>}
         {api && (

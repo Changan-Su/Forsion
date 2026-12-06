@@ -59,8 +59,8 @@ registerMessages({
     en: 'Plugin add-ons is off in your Forsion, so the add-on will not run even after loading. Turn it on in Settings › Advanced › Experimental features, then restart Forsion',
   },
   'sandbox.addon.notCreation': {
-    zh: '拓展不用安装，要从造物项目里加载：在造物里打开它的项目，点「在 Forsion 中加载」',
-    en: 'Add-ons are not installed; load them from a Creations project: open its project in Creations and choose Load into Forsion',
+    zh: '拓展不用安装，要从造物项目里加载：在造物里打开它的项目，点「{load}」',
+    en: 'Add-ons are not installed; load them from a Creations project: open its project in Creations and choose {load}',
   },
   'sandbox.addon.trust': {
     zh: '加载 = 把这份开发副本放进你正在用的 Forsion：跑在你的真智库上，和已安装插件同权。',
@@ -105,6 +105,9 @@ export function installErrorText(r: { ok: boolean; code?: string; error?: string
 }
 
 // ── 被测的是插件拓展(12-06)──
+
+/** 「拓展要从造物项目里加载」:按钮名插造物那颗按钮的词条(studio.sandbox.load),不另写一份。 */
+export const addonNotCreationText = (t: T): string => t('sandbox.addon.notCreation', { load: t('studio.sandbox.load') })
 
 /** 沙箱子进程在「原插件没装」时写进 setupError 的那句(英文,给模型读;sandboxWindow.ts 用它拼)。
  *  卡片对拓展另说一句人话(sandbox.addon.noBase),认出这句就不再原样摆一遍。 */
