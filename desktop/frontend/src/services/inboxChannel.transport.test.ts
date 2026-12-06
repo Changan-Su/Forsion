@@ -49,3 +49,39 @@ describe('official/native inbox transport', () => {
   })
 
 })
+
+/** 12-06:Extend 接管收件箱后,用户读的是云端那份,引擎里同一封永远未读,卜算子就一遍遍提。拉列表时把云端的已读 / 归档抄给引擎。 */
+describe('cloud read state mirrors onto the engine copy', () => {
+  const native = (id: string, bid: string, read = false): any => ({ ...message(id), sender_kind: 'server', origin_broadcast_id: bid, read_at: read ? '2026-12-01 00:00:00' : null })
+  const cloudRow = (bid: string, m: Record<string, unknown> = {}): any => ({ ...message(`cloud:${bid}`, true), origin_broadcast_id: bid, ...m })
+  const mirrorCalls = () => h.fetch.mock.calls.filter(([url]) => String(url).includes('/agent/inbox/mirror'))
+  it('cloud read / archived and engine still unread → one POST per mail and flag; already-mirrored ones are not resent', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    const cloud = channel()
+    vi.mocked(cloud.list).mockResolvedValue([cloudRow('b1', { read_at: '2026-12-06 09:00:00' }), cloudRow('b2'), cloudRow('b3', { read_at: '2026-12-06 09:00:00', archived_at: '2026-12-06 09:00:00' })])
+    provideInboxChannel('test', cloud)
+    h.fetch.mockImplementation(async (url: string) => new Response(JSON.stringify(String(url).includes('/mirror') ? { ok: true } : { messages: [native('l1', 'b1'), native('l2', 'b2'), native('l3', 'b3'), native('l4', 'b4')] })))
+    await listInbox(target)
+    expect(mirrorCalls()).toHaveLength(1)
+    const [, init] = mirrorCalls()[0]
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ items: [{ broadcastId: 'b1', read: true }, { broadcastId: 'b3', read: true, archived: true }] })
+    await listInbox(target)
+    expect(mirrorCalls()).toHaveLength(1)
+  })
+  it('an old engine without the route (404) is not asked again this session', async () => {
+    vi.stubGlobal('window', { tangu: { backendStatus: async () => ({}) } })
+    const cloud = channel()
+    vi.mocked(cloud.list).mockResolvedValue([cloudRow('c1', { read_at: '2026-12-06 09:00:00' }), cloudRow('c2', { read_at: '2026-12-06 09:00:00' })])
+    provideInboxChannel('test', cloud)
+    let rows = [native('n1', 'c1')]
+    h.fetch.mockImplementation(async (url: string) => String(url).includes('/mirror')
+      ? new Response(JSON.stringify({ detail: 'not found' }), { status: 404 })
+      : new Response(JSON.stringify({ messages: rows })))
+    await listInbox(target)
+    await vi.waitFor(() => expect(mirrorCalls()).toHaveLength(1))
+    await new Promise((r) => setTimeout(r, 0))
+    rows = [native('n1', 'c1'), native('n2', 'c2')]
+    await listInbox(target)
+    expect(mirrorCalls()).toHaveLength(1)
+  })
+})

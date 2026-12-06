@@ -188,3 +188,30 @@ describe('/agent/inbox 领取条件', () => {
     expect(claimBroadcast).toHaveBeenLastCalledWith('b-c1', undefined);
   });
 });
+
+describe('POST /agent/inbox/mirror(12-06:云端那份的已读 / 归档抄到本机那份)', () => {
+  const row = async (id: string) => (await query<any[]>(`SELECT read_at, read_by, archived_at FROM inbox_messages WHERE id = ?`, [id]))[0];
+  it('按 origin_broadcast_id 标已读 / 归档;只进不退;别的用户、软删的不碰;脏 id 跳过', async () => {
+    await seed('mr1', { origin: 'bc-1' });
+    await seed('mr2', { origin: 'bc-2' });
+    await seed('mr3', { origin: 'bc-3', read_at: utc(-60_000) });
+    await seed('mr4', { origin: 'bc-4', deleted_at: utc(-60_000) });
+    await query(`INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id) VALUES ('mr5', 'other', 't', '', 'server', 'forsion', 'bc-1')`);
+    const r = await api('/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: [
+      { broadcastId: 'bc-1', read: true }, { broadcastId: 'bc-2', archived: true }, { broadcastId: 'bc-3', read: true },
+      { broadcastId: 'bc-4', read: true }, { broadcastId: "x' OR 1=1 --", read: true }, { broadcastId: 'bc-2', read: false },
+    ] }) });
+    expect(r).toMatchObject({ ok: true });
+    expect((await row('mr1')).read_at).toBeTruthy();
+    expect((await row('mr2')).read_at).toBeNull();
+    expect((await row('mr2')).archived_at).toBeTruthy();
+    expect((await row('mr3')).read_at).toBe(utc(-60_000).slice(0, 19)); // 早读过的不改时刻
+    expect((await row('mr4')).read_at).toBeNull();
+    expect((await row('mr5')).read_at).toBeNull();
+    for (const id of ['mr1', 'mr2', 'mr3', 'mr4', 'mr5']) await query(`DELETE FROM inbox_messages WHERE id = ?`, [id]);
+  });
+  it('没带 items → 400', async () => {
+    const r = await fetch(`${base}/agent/inbox/mirror`, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer x' }, body: '{}' });
+    expect(r.status).toBe(400);
+  });
+});

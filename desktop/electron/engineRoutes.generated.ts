@@ -127,6 +127,7 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'DELETE', path: '/agent/inbox/:id', access: 'allow', src: 'routes/inbox.ts', why: 'soft-delete an inbox message' },
   { method: 'PATCH', path: '/agent/inbox/:id', access: 'allow', src: 'routes/inbox.ts', why: 'mark read / star' },
   { method: 'POST', path: '/agent/inbox/:id/claim', access: 'allow', src: 'routes/inbox.ts', why: 'claim a reward for the same account' },
+  { method: 'POST', path: '/agent/inbox/mirror', access: 'allow', src: 'routes/inbox.ts', why: 'copy cloud inbox read / archived flags onto the local copies (only ever marks read / archived)' },
   { method: 'POST', path: '/agent/inbox/pull', access: 'allow', src: 'routes/inbox.ts', why: 'pull cloud broadcasts' },
   { method: 'POST', path: '/agent/inbox/read-all', access: 'allow', src: 'routes/inbox.ts', why: 'mark all read' },
   { method: 'GET', path: '/agent/inbox/unread-count', access: 'allow', src: 'routes/inbox.ts', why: 'inbox badge' },

@@ -10,11 +10,12 @@ import { AlarmClock, ArrowDown, CircleCheck, CircleX, Eye, Gift, Inbox, MessageC
 import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { useAttention } from '../../stores/attentionStore'
-import { claimOnEngine, decideMuseCard, editMuseSummary, getMuseCard, getMuseStatus, listMuseCards, museMessageFeedback } from '../../services/backendService'
+import { claimOnEngine, decideMuseCard, editMuseSummary, getMuseCard, getMuseStatus, listMuseCards, museMessageFeedback, patchInboxMessage } from '../../services/backendService'
+import { readInboxChannel } from '../../services/inboxChannel'
 import { currentClientId } from '../../services/agentRunService'
 import { useInbox } from '../../stores/inboxStore'
 import { setActiveSpace, useWorkspace } from '@lcl/engine'
-import { HOME_REF, sameRef, targetForSession } from '../../services/engine/targets'
+import { HOME_REF, homeTarget, sameRef, targetForSession } from '../../services/engine/targets'
 import type { MuseCardInfo, MuseDismissReason, ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { MUSE_DISMISS_REASONS } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { ReasonPrompt, canShareOriginal, sendOriginal, type ShareConsent } from './FeedbackReasons'
@@ -336,7 +337,9 @@ export function MuseDeckCard({ card, sessionId }: { card: MuseCardInfo; sessionI
 function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: string }) {
   const { t } = useI18n()
   const { busy, decide } = useDecide(sessionId)
-  const items: Array<{ id: string; title: string; note?: string; claimable?: boolean; expires?: string; handled?: boolean }> = card.payload.items || []
+  const items: Array<{ id: string; title: string; note?: string; claimable?: boolean; expires?: string; handled?: boolean; broadcastId?: string }> = card.payload.items || []
+  /** Extend 接管收件箱时界面上是云端那份(cloud:<broadcastId>),引擎里那份藏着;没接管就是引擎那份本身。 */
+  const shown = (i: { id: string; broadcastId?: string }): string | null => (i.broadcastId && readInboxChannel() ? `cloud:${i.broadcastId}` : null)
   const claim = async (id: string): Promise<void> => {
     if (!sessionId) return
     const app = useApp.getState()
@@ -349,11 +352,23 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
       app.toast(e?.code === 'claim_requirements_unmet' ? app.tr('inbox.claim.unmet') : e?.message || app.tr('inbox.claim.fail'), true)
     }
   }
-  const open = (id: string): void => {
-    void decide(card, 'item', { messageId: id })
+  const open = (i: { id: string; broadcastId?: string }): void => {
+    void decide(card, 'item', { messageId: i.id })
     setActiveSpace('inbox')
-    useInbox.getState().select(id)
+    const alias = shown(i)
+    // 打开云端那份(界面上的);引擎那份也标已读 —— 卜算子读的是它(12-06)
+    if (alias) void patchInboxMessage(homeTarget(), i.id, { read: true }).catch(() => {})
+    useInbox.getState().select(alias ?? i.id)
     useWorkspace.getState().openView('inbox-reader', {}, 'main')
+  }
+  /** 「知道了」:引擎把卡上没处理、不是待领奖励的信标已读;Extend 接管时云端那份也标上,红点才会少。 */
+  const ack = (): void => {
+    void decide(card, 'ack').then(async (ok) => {
+      if (!ok) return
+      await Promise.allSettled(items.filter((i) => !i.handled && !i.claimable).map((i) => shown(i)).filter((x): x is string => !!x)
+        .map((alias) => patchInboxMessage(homeTarget(), alias, { read: true })))
+      void useInbox.getState().refreshList(); void useInbox.getState().refreshUnread()
+    })
   }
   return (
     <div className="t2-tasks"><div className="t2-taskcard" data-muse-card="inbox-list">
@@ -364,10 +379,10 @@ function InboxListCard({ card, sessionId }: { card: MuseCardInfo; sessionId?: st
           <div><b>{i.title}</b>{(i.note || i.expires) && <span>{[i.note, i.expires && t('museCard.expires', { date: i.expires })].filter(Boolean).join(' · ')}</span>}</div>
           {i.handled ? <CircleCheck size={14} /> : <div className="t2-taskcard-actions">{i.claimable
             ? <button type="button" className="primary" disabled={busy} onClick={() => void claim(i.id)}><Gift size={13} />{t('museCard.claim')}</button>
-            : !window.tangu?.mobile && <button type="button" disabled={busy} onClick={() => open(i.id)}>{t('museCard.openMail')}</button>}</div>}
+            : !window.tangu?.mobile && <button type="button" disabled={busy} onClick={() => open(i)}>{t('museCard.openMail')}</button>}</div>}
         </div>
       ))}
-      <div className="t2-taskcard-actions"><button type="button" disabled={busy} onClick={() => void decide(card, 'ack')}>{t('museCard.gotIt')}</button></div>
+      <div className="t2-taskcard-actions"><button type="button" disabled={busy} onClick={ack}>{t('museCard.gotIt')}</button></div>
     </div></div>
   )
 }

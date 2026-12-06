@@ -1690,6 +1690,39 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
   }
   return messages
 }
+/** 12-06:Extend 接管收件箱后,用户读 / 归档的是云端那份(cloud:<X>),引擎里同一封(origin_broadcast_id = X)被藏起来、永远未读 ——
+ *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读 / 已归档、引擎那份还没有的,
+ *  抄给引擎(POST /agent/inbox/mirror,只进不退)。同一封同一种标记每个渠道只抄一次;老引擎没有这条路由(404)就本次启动不再试。 */
+const mirroredFlags = new WeakMap<InboxChannel, Set<string>>()
+let inboxMirrorOff = false
+function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxMessage[]): void {
+  if (inboxMirrorOff || usesClientInbox()) return
+  const cloud = new Map<string, InboxMessage>()
+  for (const rows of cloudInboxSnapshots.get(channel)?.values() ?? []) {
+    for (const m of rows) { const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : ''); if (bid) cloud.set(bid, m) }
+  }
+  const done = mirroredFlags.get(channel) ?? new Set<string>()
+  mirroredFlags.set(channel, done)
+  const items: Array<{ broadcastId: string; read?: true; archived?: true }> = []
+  const keys: string[] = []
+  for (const n of native) {
+    const bid = n.origin_broadcast_id
+    const c = bid ? cloud.get(bid) : undefined
+    if (!bid || !c) continue
+    const read = !!c.read_at && !n.read_at && !done.has(`${bid}:r`)
+    const archived = !!c.archived_at && !n.archived_at && !done.has(`${bid}:a`)
+    if (!read && !archived) continue
+    items.push({ broadcastId: bid, ...(read ? { read: true as const } : {}), ...(archived ? { archived: true as const } : {}) })
+    if (read) keys.push(`${bid}:r`)
+    if (archived) keys.push(`${bid}:a`)
+  }
+  if (!items.length) return
+  keys.forEach((k) => done.add(k)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
+  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: items.slice(0, 500) }) }).catch((e: any) => {
+    keys.forEach((k) => done.delete(k))
+    if (e?.status === 404) inboxMirrorOff = true
+  })
+}
 export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
   const native = await engineInboxList(t, filter)
@@ -1704,6 +1737,7 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): P
       if (usesClientInbox()) throw error
       cloud = cloudInboxSnapshots.get(channel)?.get(filter) ?? []
     }
+    mirrorCloudFlags(t, channel, native)
   }
   return [...localMessages(native, !!channel), ...cloud].map((m) => localizeInboxMessage(m))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
