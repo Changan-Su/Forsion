@@ -162,7 +162,8 @@ export function useAddonLoad(dir: string, pluginId: string, active: boolean, t: 
     return tg.onDevPluginsChanged((c) => { if (Array.isArray(c?.pluginIds) && c.pluginIds.includes(pluginId)) setNonce((n) => n + 1) })
   }, [active, pluginId, tg])
   useEffect(() => {
-    if (!active || !dir || !tg?.productsIsCreation) { setCreation(null); return }
+    // 不再是在跑的这一个(换了插件 / 停了):不再跟踪别处的加载 / 卸载,也就不再说「已加载」,免得过时
+    if (!active || !dir || !tg?.productsIsCreation) { setCreation(null); setLoaded(false); setError(''); return }
     let alive = true
     void (async () => {
       const yes = await tg.productsIsCreation!(dir).catch(() => false)

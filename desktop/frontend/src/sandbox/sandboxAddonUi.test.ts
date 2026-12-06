@@ -51,6 +51,8 @@ let products: { productsIsCreation: ReturnType<typeof vi.fn>; productsEnsure: Re
 
 /** 用户那份 Forsion 的桥:沙箱控制面 + 造物(普通插件的卡片一次都不该问造物)。creation / devLoad = 被测文件夹在用户那份里的样子。 */
 let hostOpts: { creation: boolean; devLoad: boolean } = { creation: true, devLoad: false }
+/** 主进程推实时状态(pluginSandbox:changed)的那一路:测试里拿它换掉在跑的沙箱。 */
+let pushLive: ((s: PluginSandboxState) => void) | null = null
 function stubHost(live: PluginSandboxState, installedOf: SandboxInstalled | null = NONE): void {
   let devLoad = hostOpts.devLoad
   products = {
@@ -60,7 +62,7 @@ function stubHost(live: PluginSandboxState, installedOf: SandboxInstalled | null
   }
   ;(window as unknown as { tangu: unknown }).tangu = {
     pluginSandbox: {
-      state: async () => live, onChanged: () => () => {}, installedOf: async () => installedOf, lastShot: async () => null,
+      state: async () => live, onChanged: (cb: (s: PluginSandboxState) => void) => { pushLive = cb; return () => { pushLive = null } }, installedOf: async () => installedOf, lastShot: async () => null,
       show: vi.fn(async () => true), stop: vi.fn(async () => {}), reset: vi.fn(async () => ({ ok: true })), install: vi.fn(async () => ({ ok: true })),
       exec: vi.fn(async () => ({ ok: true })), openInstalled: vi.fn(async () => {}), onReport: () => () => {},
     },
@@ -214,6 +216,17 @@ describe('对话卡:被测的是拓展', () => {
     const st = addonSt()
     await card(st, liveOf(st, NONE))
     expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+  })
+  it('沙箱换成了别的插件(这张卡停了):不再说「已加载」,也不摆加载按钮', async () => {
+    hostOpts.devLoad = true
+    const st = addonSt()
+    await card(st, liveOf(st, NONE))
+    expect(text()).toContain('已在你的 Forsion 中加载这份开发副本')
+    await act(async () => pushLive!({ running: true, pluginId: 'other-plug', name: 'Other', version: '1.0.0', dir: '/w/projects/other-plug', status: status({ pluginId: 'other-plug', dir: '/w/projects/other-plug' }) }))
+    await flush()
+    expect(btn('重新启动')).toBeDefined()
+    expect(text()).not.toContain('已在你的 Forsion 中加载')
     expect(btn('在 Forsion 中加载')).toBeUndefined()
   })
   it('标志写上了、重载没成功:说只加载了一半,按钮留着当重试', async () => {
