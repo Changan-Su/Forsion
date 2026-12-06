@@ -1032,6 +1032,7 @@ declare global {
       }
       /** 侧边拼接(App Dock,仅 macOS):对话面板贴在别的 App 窗口旁边。open 任何窗口可调(打开面板,先挑窗口);
        *  其余只在面板窗口自己里调得通,别处调回空结果。 */
+      appDockSupported?: boolean
       appDockOpen?(): Promise<{ ok: boolean; error?: string }>
       appDockReady?(): Promise<import('../../shared/appDock').DockState>
       appDockCandidates?(): Promise<{ windows: import('../../shared/appDock').DockCandidate[]; error?: string }>

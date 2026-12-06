@@ -21,6 +21,7 @@ import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
+import { WindowsCuLink } from './windowsCuLink'
 import { createDesktopFloat } from './desktopFloat'
 import { createPluginDesktopWindows, type PluginDesktopWindows } from './pluginDesktopWindows'
 import { confirmDesktopWindow } from './pluginDesktopDialog'
@@ -2935,9 +2936,20 @@ async function returnToConversation(sessionId: string, targetPid: number): Promi
   const origin = computerChat
   const owner = origin?.window ?? mainWindow
   if (!owner || owner.isDestroyed()) return
+  const ready = () => origin === computerChat && !owner.isDestroyed() && owner.isVisible()
+    && computerSession().sessionId === sessionId && !computerSession().runId
+  if (process.platform === 'win32') {
+    if (!ready() || BrowserWindow.getFocusedWindow()) return
+    const handle = owner.getNativeWindowHandle()
+    const windowId = handle.length === 8 ? Number(handle.readBigUInt64LE()) : handle.readUInt32LE()
+    const link = new WindowsCuLink(800)
+    const reply = await link.request({ cmd: 'focusDesktopWindow', pid: process.pid, windowId, expectedForegroundPid: targetPid })
+      .catch(() => null).finally(() => link.close()) as { focused?: boolean } | null
+    if (reply?.focused && ready()) owner.webContents.send('window:computerUseReturn', sessionId)
+    return
+  }
   const front = await askHelper(helperSocketPath(), { cmd: 'getFrontmost', pidOnly: true }, 800).catch(() => null) as { pid?: number } | null
-  if (front?.pid !== targetPid || origin !== computerChat || owner.isDestroyed() || !owner.isVisible()
-    || computerSession().sessionId !== sessionId || computerSession().runId || BrowserWindow.getFocusedWindow()) return
+  if (front?.pid !== targetPid || !ready() || BrowserWindow.getFocusedWindow()) return
   owner.webContents.send('window:computerUseReturn', sessionId)
   if (!QUIET_WINDOWS) app.focus({ steal: true })
   present(owner)
@@ -3158,13 +3170,37 @@ function saveOpenMiniWindows(): void {
 
 // ══ 侧边拼接(App Dock):对话面板贴在别的 App 窗口旁边,像一个窗口那样一起动(跟随见 electron/appDock.ts)══
 // 面板本身是一扇 Mini 形态的窗口(?window=mini&dock=1):先列出屏上的窗口让用户挑,挑中后贴过去、里面开一段新对话,
-// 默认引用这个 App。全程经 CU helper(本机辅助 App)看位置、挪窗口、读划线;只支持 macOS(Windows 的 helper 桌面够不着)。
+// 默认引用这个 App。全程经 CU helper 看位置、挪窗口、读划线。Windows 单独启动仅供宿主窗口操作的 stdio 模式。
 let dockWindow: BrowserWindow | null = null
 let dockTarget: DockWindow | null = null
 let stopDockFollow: (() => void) | null = null
-let dockLink: HelperLink | null = null
+let dockLink: HelperLink | WindowsCuLink | null = null
 /** 每次贴 / 撤都 +1。attach 每个 await 之后核一次:连点两行、或贴到一半关了面板,旧的那次就地作废,不会留下第二个跟随器。 */
 let dockGen = 0
+
+function getDockLink(): HelperLink | WindowsCuLink {
+  return dockLink ??= process.platform === 'win32' ? new WindowsCuLink() : new HelperLink(helperSocketPath())
+}
+
+function dockProbeInDip(raw: unknown): unknown {
+  if (process.platform !== 'win32') return raw
+  const probe = normalizeProbe(raw)
+  if (!probe.exists) return raw
+  const rect = screen.screenToDipRect(null, probe.rect)
+  return { ...raw as Record<string, unknown>, x: rect.x, y: rect.y, w: rect.width, h: rect.height }
+}
+
+async function requestDock(link: HelperLink | WindowsCuLink, input: Record<string, unknown>): Promise<unknown> {
+  if (process.platform !== 'win32') return link.request(input)
+  if (input.cmd === 'dockProbe') return dockProbeInDip(await link.request(input))
+  if (input.cmd === 'focusWindow') return link.request({ ...input, cmd: 'focusDesktopWindow' })
+  if (input.cmd !== 'setWindowFrame' || typeof input.x !== 'number' || typeof input.y !== 'number') return link.request(input)
+  if (typeof input.width !== 'number' || typeof input.height !== 'number') {
+    return link.request({ ...input, ...screen.dipToScreenPoint({ x: input.x, y: input.y }) })
+  }
+  const rect = screen.dipToScreenRect(null, { x: input.x, y: input.y, width: input.width, height: input.height })
+  return link.request({ ...input, ...rect })
+}
 /** 最近一次列给用户挑的窗口(pid:windowId)。attach 只认这里面的 —— dock 窗里也跑插件代码,不能让它绕过挑选,
  *  随手报一个 pid 就贴过去、再读那个 App 的选区。 */
 let dockOffered = new Set<string>()
@@ -3186,20 +3222,22 @@ function openDockWindow(): void {
   const win = new BrowserWindow({
     width, height, x: Math.round(wa.x + (wa.width - width) / 2), y: Math.round(wa.y + (wa.height - height) / 2),
     minWidth: DOCK_PANEL_MIN_WIDTH, minHeight: DOCK_PANEL_MIN_HEIGHT,
-    frame: false, transparent: true, resizable: true, hasShadow: true, skipTaskbar: true,
+    frame: false, transparent: process.platform !== 'win32', resizable: true, hasShadow: true, skipTaskbar: true,
     minimizable: false, maximizable: false, fullscreenable: false,
     // 目标 App 在前台时第一下点面板就要能拖 / 能点进输入框(见 miniForeground 那轮实测)
     acceptFirstMouse: true,
-    backgroundColor: '#00000000', show: !QUIET_WINDOWS,
+    backgroundColor: process.platform === 'win32' ? '#fbf8f5' : '#00000000',
+    show: !QUIET_WINDOWS,
     webPreferences: satelliteWebPreferences(),
   })
   dockWindow = win
+  dockOffered.clear()
   if (QUIET_WINDOWS) win.showInactive()
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
   win.on('closed', () => {
     if (dockWindow !== win) return
-    detachDock(); dockWindow = null
+    detachDock(); dockWindow = null; dockOffered.clear()
     dockLink?.close(); dockLink = null
   })
   console.log('[win] dock open')
@@ -3212,9 +3250,10 @@ async function attachDock(target: DockWindow): Promise<{ ok: boolean; error?: st
   detachDock()
   const gen = dockGen
   const superseded = (): boolean => gen !== dockGen || win.isDestroyed()
-  dockLink ??= new HelperLink(helperSocketPath())
-  const link = dockLink
-  let probe = normalizeProbe(await link.request({ cmd: 'dockProbe', windowId: target.windowId }).catch(() => null))
+  const link = getDockLink()
+  const request = (payload: Record<string, unknown>) => requestDock(link, payload)
+  const readTarget = async () => normalizeProbe(await request({ cmd: 'dockProbe', pid: target.pid, windowId: target.windowId }))
+  let probe = await readTarget()
   if (superseded()) return { ok: false, error: 'superseded' }
   if (!probe.exists) return { ok: false, error: 'window_gone' }
   const panelWidth = Math.max(DOCK_PANEL_MIN_WIDTH, win.getBounds().width)
@@ -3222,18 +3261,23 @@ async function attachDock(target: DockWindow): Promise<{ ok: boolean; error?: st
   const side = chooseSide(probe.rect, panelWidth, wa)
   const room = makeRoom(probe.rect, panelWidth, wa)
   if (room && side === 'right') {
-    await link.request({ cmd: 'setWindowFrame', pid: target.pid, windowId: target.windowId, x: room.x, y: room.y, width: room.width, height: room.height }).catch(() => {})
-    probe = normalizeProbe(await link.request({ cmd: 'dockProbe', windowId: target.windowId }).catch(() => null))
+    await request({ cmd: 'setWindowFrame', pid: target.pid, windowId: target.windowId, x: room.x, y: room.y, width: room.width, height: room.height }).catch(() => {})
+    probe = await readTarget()
     if (superseded()) return { ok: false, error: 'superseded' }
+    if (!probe.exists) return { ok: false, error: 'window_gone' }
   }
   win.setBounds(panelRectFor(probe.rect, side, panelWidth))
   dockTarget = target
   // 把这一对一起带到前面:目标拿前台(用户接着就要在里面干活),面板随后由跟随循环提上来。
-  await link.request({ cmd: 'focusWindow', pid: target.pid, windowId: target.windowId }).catch(() => {})
+  await request({ cmd: 'focusWindow', pid: target.pid, windowId: target.windowId,
+    ...(process.platform === 'win32' && { expectedForegroundPid: process.pid }) }).catch(() => {})
   if (superseded()) return { ok: false, error: 'superseded' }
   stopDockFollow = startDockFollow({
     win, target, side,
-    request: (payload) => link.request(payload),
+    request,
+    raiseInactive: process.platform === 'win32' ? () => win.moveTop() : undefined,
+    // Electron rounds HWND bounds back to DIP at fractional display scales.
+    boundsTolerance: process.platform === 'win32' ? 2 : undefined,
     displayBoundsOf: (rect) => screen.getDisplayMatching(rect).bounds,
     onGone: () => { if (!win.isDestroyed()) win.close() }, // 目标关了:对话已在会话列表里,面板一并收起
     intervalMs: Number(process.env.DOCK_FOLLOW_MS) || undefined, // 只给台架负对照用(e2e:appdock --nc=nofollow)
@@ -5254,7 +5298,7 @@ app.whenReady().then(async () => {
   // ── 侧边拼接(App Dock):open 谁都能调(命令面板入口);候选 / 贴靠 / 读划线只认面板窗口自己 ──
   ipcMain.handle('appDock:open', (e) => {
     if (!isTrustedSender(e)) return { ok: false }
-    if (process.platform !== 'darwin') return { ok: false, error: 'unsupported_platform' }
+    if (process.platform !== 'darwin' && process.platform !== 'win32') return { ok: false, error: 'unsupported_platform' }
     openDockWindow()
     return { ok: true }
   })
@@ -5262,13 +5306,18 @@ app.whenReady().then(async () => {
   ipcMain.handle('appDock:candidates', async (e) => {
     if (!dockSender(e)) return { windows: [] }
     try {
-      await ensureHelperRunning()
-      const windows = normalizeDockCandidates(await askHelper(helperSocketPath(), { cmd: 'dockCandidates', excludePids: [process.pid] }, 5_000))
+      const request = { cmd: 'dockCandidates', excludePids: [process.pid] }
+      if (process.platform === 'darwin') await ensureHelperRunning()
+      const raw = process.platform === 'win32' ? await getDockLink().request(request) : await askHelper(helperSocketPath(), request, 5_000)
+      if (!dockSender(e)) return { windows: [] }
+      const windows = normalizeDockCandidates(raw).map((candidate) => process.platform === 'win32'
+        ? { ...candidate, ...screen.screenToDipRect(null, candidate) } : candidate)
       dockOffered = new Set(windows.map((w) => `${w.pid}:${w.windowId}`))
       return { windows }
     } catch (err) {
       const code = (err as { code?: string }).code
-      return { windows: [], error: code === 'unknown_command' ? 'unsupported_helper' : code || 'unavailable' }
+      if (code === 'ENOENT') return { windows: [], error: 'helper_not_installed' }
+      return { windows: [], error: code === 'unknown_command' || code === 'unsupported_command' ? 'unsupported_helper' : code || 'unavailable' }
     }
   })
   ipcMain.handle('appDock:attach', async (e, raw: unknown) => {
@@ -5285,7 +5334,11 @@ app.whenReady().then(async () => {
     if (!dockSender(e) || !dockTarget) return {}
     try {
       // 单独一条连接:读 AX 最慢要 1s,走跟随那条长连接会把这 1s 的位置更新全堵在后面。
-      return normalizeDockSelection(await askHelper(helperSocketPath(), { cmd: 'selection', pid: dockTarget.pid, windowId: dockTarget.windowId }, 3_000))
+      const target = dockTarget
+      const request = { cmd: 'selection', pid: target.pid, windowId: target.windowId }
+      const link = process.platform === 'win32' ? new WindowsCuLink() : null
+      const raw = await (link ? link.request(request) : askHelper(helperSocketPath(), request, 3_000)).finally(() => link?.close())
+      return dockTarget === target && dockSender(e) ? normalizeDockSelection(raw) : {}
     } catch (err) {
       return { error: (err as { code?: string }).code || 'unavailable' }
     }
@@ -6498,7 +6551,7 @@ app.whenReady().then(async () => {
   // ⚠️必须**先于** createWindow / restoreDetachedWindows:恢复的终端 tab 一挂载就 pty:spawn,
   // 那时 handler 还没注册的话 IPC 直接「No handler registered」,视图落进已退出态且不会重试。
   registerPtyIpc(isTrustedSender)
-  if (PRODUCT.agentBackend && process.platform === 'darwin' && MACHINE_OWNER) {
+  if (PRODUCT.agentBackend && (process.platform === 'darwin' || process.platform === 'win32') && MACHINE_OWNER) {
     miniAutoPanel = startMiniAutoPanel({
       readForeground: readChatForeground,
       // 用户按住自动 Mini 拖走时焦点落在它自己身上 —— 不算「回到 Forsion」,否则一拖就收起。
