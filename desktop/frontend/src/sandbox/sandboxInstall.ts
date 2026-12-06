@@ -5,7 +5,7 @@
  * 12-06 起也管被测的是插件拓展(状态 addon 不为空)时怎么说:拓展不给「安装」(装进 plugins/ 的不算本机做的,读原插件的数据会被拒),
  * 被测文件夹是造物项目就给「在 Forsion 中加载」—— 和造物 Sandbox 面板「我的 Forsion」那一档同一条路(setDevLoad)。
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { SandboxAddon, SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 import { reloadDevPlugin } from '../amadeus/plugins/devSandbox'
 import { registerMessages } from '../i18n'
@@ -151,44 +151,60 @@ export interface AddonLoad {
   load(): Promise<void>
 }
 
+/** 一个目标(插件 id + 目录)上的加载状态。目标一换(卡片换了沙箱 / 停了),上一个目标的状态一概不算 —— 渲染时按 target 对不上就当空的。 */
+interface LoadState {
+  target: string
+  creation: boolean | null
+  loaded: boolean
+  busy: boolean
+  /** 存词条键和原文,渲染时再翻:中途切了界面语言也跟着变。 */
+  err: { key: 'sandbox.addon.loadErr' | 'sandbox.addon.halfDone'; detail: string } | null
+}
+const blank = (target: string): LoadState => ({ target, creation: null, loaded: false, busy: false, err: null })
+
 /** 拓展的「在 Forsion 中加载」。active = 卡片此刻要摆这颗按钮(被测的是拓展、沙箱没停):这时才只读地问一次「是不是造物」,
- *  是造物才取产物看 devLoad(products:ensure 对造物是幂等的读,不是造物的目录它不铸身份)。别处加载 / 卸载了(主进程向每个窗口广播)重问。 */
+ *  是造物才取产物看 devLoad(products:ensure 对造物是幂等的读,不是造物的目录它不铸身份)。别处加载 / 卸载了(主进程向每个窗口广播)重问;
+ *  加载做完也重问一次,以那时的授权为准(做的工夫里别处卸载了,不拿这次的结果盖回去)。
+ *  ponytail: 只加载了一半(授权写上、重载失败)只有点的那张卡知道;另一张卡读到授权在,会说「已加载」—— 两张卡共用一份状态再改。 */
 export function useAddonLoad(dir: string, pluginId: string, active: boolean, t: T): AddonLoad {
   const tg = typeof window !== 'undefined' ? window.tangu : undefined
-  const [creation, setCreation] = useState<boolean | null>(null)
-  const [loaded, setLoaded] = useState(false)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const target = active && dir && pluginId ? `${pluginId}\n${dir}` : ''
+  const [state, setState] = useState<LoadState>(() => blank(''))
   const [nonce, setNonce] = useState(0)
+  const targetRef = useRef(target)
+  targetRef.current = target
+  const cur = state.target === target ? state : blank(target)
+  // 只写属于 at 的那份;状态还是上一个目标的、而 at 就是当前目标时换成 at 的。过时目标回来的结果(换走之后才做完的加载)一律丢掉
+  const on = (at: string, patch: Partial<LoadState>) => setState((s) => (s.target === at ? { ...s, ...patch } : at === targetRef.current ? { ...blank(at), ...patch } : s))
   useEffect(() => {
-    if (!active || !tg?.onDevPluginsChanged) return
+    if (!target || !tg?.onDevPluginsChanged) return
     return tg.onDevPluginsChanged((c) => { if (Array.isArray(c?.pluginIds) && c.pluginIds.includes(pluginId)) setNonce((n) => n + 1) })
-  }, [active, pluginId, tg])
+  }, [target, pluginId, tg])
   useEffect(() => {
-    // 不再是在跑的这一个(换了插件 / 停了):不再跟踪别处的加载 / 卸载,也就不再说「已加载」,免得过时
-    if (!active || !dir || !tg?.productsIsCreation) { setCreation(null); setLoaded(false); setError(''); return }
+    if (!target || !tg?.productsIsCreation) return
     let alive = true
     void (async () => {
       const yes = await tg.productsIsCreation!(dir).catch(() => false)
-      if (!alive) return
-      setCreation(yes)
       const p = yes && tg.productsEnsure ? await tg.productsEnsure(dir).catch(() => null) : null
-      if (alive) setLoaded(p?.devLoad === true)
+      if (alive) on(target, { creation: yes, loaded: p?.devLoad === true })
     })()
     return () => { alive = false }
-  }, [active, dir, tg, nonce])
+  }, [target, tg, nonce]) // eslint-disable-line react-hooks/exhaustive-deps -- dir 已在 target 里
   const load = async (): Promise<void> => {
-    if (busy || !tg?.productsEnsure) return
-    setBusy(true); setError('')
+    const at = target
+    if (!at || cur.busy || cur.creation !== true || !tg?.productsEnsure) return
+    on(at, { busy: true, err: null })
+    let err: LoadState['err'] = null
     try {
       const p = await tg.productsEnsure(dir)
-      if (!p) { setCreation(false); return }
+      if (!p) { on(at, { busy: false, creation: false }); return }
       const r = await setDevLoad(p.id, p.pluginId ?? pluginId, true)
-      setLoaded(r.flagged)
-      if (!r.ok) setError(t(r.flagged ? 'sandbox.addon.halfDone' : 'sandbox.addon.loadErr', { error: r.error.slice(0, 300) }))
+      if (!r.ok) err = { key: r.flagged ? 'sandbox.addon.halfDone' : 'sandbox.addon.loadErr', detail: r.error.slice(0, 300) }
     } catch (e) {
-      setError(t('sandbox.addon.loadErr', { error: String((e as Error)?.message || e).slice(0, 300) }))
-    } finally { setBusy(false) }
+      err = { key: 'sandbox.addon.loadErr', detail: String((e as Error)?.message || e).slice(0, 300) }
+    }
+    on(at, { busy: false, err })
+    if (targetRef.current === at) setNonce((n) => n + 1)
   }
-  return { creation, loaded, busy, error, load }
+  return { creation: cur.creation, loaded: cur.loaded, busy: cur.busy, error: cur.err ? t(cur.err.key, { error: cur.err.detail }) : '', load }
 }

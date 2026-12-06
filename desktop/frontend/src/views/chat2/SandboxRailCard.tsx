@@ -127,7 +127,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
           <img src={shot} alt="" />
         </button>
       )}
-      {state === 'running' && st && addon && (
+      {st && addon && (state === 'running' || (bad && addon.found)) && (
         <div className={`sbx-fact ${st.errorCount || !addon.found ? 'bad' : 'ok'} sbx-rail-fact`} data-sandbox-addon="base">
           {st.errorCount || !addon.found ? <CircleAlert size={13} /> : <CircleCheck size={13} />}
           <span>{addon.found
