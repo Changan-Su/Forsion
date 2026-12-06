@@ -7,7 +7,7 @@
  *  ⑤ 普通插件:开关开不开,列出来的东西逐字一样。
  * 负对照(12-05 实跑,脚本思路见 PR):主进程闸不查引擎那一半 → ③ 红。
  */
-import { promises as fs } from 'node:fs'
+import { accessSync, constants as fsConstants, promises as fs } from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -111,6 +111,49 @@ it('③ 开着也拒:带引擎那一半 / 叠两个原插件 / apiVersion 1 / �
   expect(p['two-bases'].blockedReason).toMatch(/two plugins/)
   expect(p['api-one']).toMatchObject({ blocked: 'api', code: '', blockedReason: 'add-ons must declare "apiVersion": 2' })
   expect(p['lost-main']).toBeUndefined() // 显式声明的 main 读不到:与普通插件同口径,整个不列
+})
+
+it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件的 manifest.json 坏了或读不了 → 整个不列、对应的 main.js 一次都不读(当不知道,不当成别的什么装上);chmod 拦不住读的机器(root / Windows)上「读不了」那半不判,只判坏 JSON 那半', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('broken-json', { ...ADDON, id: 'broken-json' })
+  await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
+  await installed('no-read', { ...ADDON, id: 'no-read' })
+  const plugins = path.join(env.root, 'app-data', 'plugins')
+  const noRead = path.join(plugins, 'no-read', 'manifest.json')
+  await fs.chmod(noRead, 0o000)
+  // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
+  let unreadable = true
+  try { accessSync(noRead, fsConstants.R_OK); unreadable = false } catch { /* 真读不了 */ }
+  // 记下装载器读过哪些文件(和 ipc.ts 是同一个 fs.promises,照常读,只记路径):代码读了再丢掉也算读过
+  const readSpy = vi.spyOn(fs, 'readFile')
+  try {
+    const p = await list()
+    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    readSpy.mockRestore()
+    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    expect(p['broken-json']).toBeUndefined()
+    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
+    if (unreadable) {
+      expect(p['no-read']).toBeUndefined()
+      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
+    } else {
+      expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列
+    }
+    expect(p.flashcards).toMatchObject({ code: 'ctx.flashcards = 1' })
+    // 原插件的清单读不了:原插件不列,拓展照常列出(渲染层把它当前置没齐、等着,不起;control.test ⑥ 同名那条)
+    await fs.chmod(noRead, 0o644)
+    await fs.writeFile(path.join(plugins, 'flashcards', 'manifest.json'), '{ broken')
+    const q = await list()
+    expect(q.flashcards).toBeUndefined()
+    expect(q['no-read']).toMatchObject({ extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+    expect(q['no-read'].blocked).toBeUndefined()
+  } finally {
+    readSpy.mockRestore()
+    await fs.chmod(noRead, 0o644).catch(() => {})
+  }
 })
 
 it('③b 引擎那一半按顶层文件夹名认:不分大小写、点开头的技能目录也算;没写 main 的 main.js 只有「不存在」才算没有', async () => {
