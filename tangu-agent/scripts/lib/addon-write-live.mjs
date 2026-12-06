@@ -845,6 +845,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const evDir = join(OUT, `${key}-evidence`);
   mkdirSync(evDir, { recursive: true });
   if (addon && !voided) cpSync(addon.dir, join(evDir, 'addon'), { recursive: true, filter: (p) => plainOnly(p) && !/[\\/](\.tangu|\.git|node_modules)([\\/]|$)/.test(p.slice(addon.dir.length)) });
+  // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
+  // button below" without a forsion-creation block shows no button on a real machine either (12-06 204430). Report it.
+  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !t.card && ASKS_CARD.test(t.content || ''));
   const evidence = {
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
     facts, ok, voided,
@@ -881,9 +884,6 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   ].join('\n'));
 
   const label = (k, yes, no) => `${facts[k] ? yes : no}`;
-  // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
-  // button below" without a forsion-creation block shows no button on a real machine either (12-06 204430). Report it.
-  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !t.card && ASKS_CARD.test(t.content || ''));
   const detail = voided
     ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length || escaped.length ? `碰到了开发机的真家目录(${[...realTouched, ...escaped].join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
     : sc.kind === 'cant' ? [
