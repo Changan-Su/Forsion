@@ -52,7 +52,7 @@ When the user wants a plugin they **installed** to do more, look or work differe
    - which of the base's data it reads (never writes);
    - how to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons**, restart, then **Load into Forsion** in Coding Studio's Sandbox panel (not "Install in my Forsion"; desktop only);
    - how to turn it off: Settings › Plugins › <the base> › Add-ons.
-7. **Can't be done as an add-on** (it changes how the base works inside: how it calculates, the middle of an action)? Open your reply with that: an add-on can't change it in this version. Then a concrete thing an add-on can do instead and, as the other option, the user's own copy under a new id (it stops getting the original's updates). Let the user choose; write nothing before they do; never edit the installed package.
+7. **Can't be done as an add-on** (it changes how the base works inside: how it calculates, the middle of an action)? Open your reply with that: an add-on can't change it in this version. Then a concrete thing an add-on can do instead (for a rule the base computes: the add-on computes the user's rule itself after each of the base's events and shows or reminds it next to the base's own result) and, as the other option, the user's own copy under a new id (it stops getting the original's updates). Let the user choose; write nothing before they do; never edit the installed package.
 
 ## Reference files (read the one you need)
 
