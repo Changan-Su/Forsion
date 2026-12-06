@@ -45,6 +45,8 @@
  *     这里跑的是私有仓里受信的闪卡原件(及我们自己压缩后的版本),不是模型写的代码。
  *   - search_files 的 pattern 只是正则,却也按路径判:pattern 里带真家目录路径会被拒(误拦)。方向是安全侧:这次运行被判作废,
  *     不会放过越界。
+ *   - 预检只证明「这台机器上钩子起得来、判得对」。跑的过程中某一次钩子超时(15 秒)或被杀,那一次在引擎里照样放行;
+ *     事后按缺行判作废,但那次调用已经跑了。引擎侧「守卫运行时必须拿到明确放行」要改 src/hooks,不在台架这层。
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
