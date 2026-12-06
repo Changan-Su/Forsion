@@ -301,7 +301,11 @@ describe('右栏卡:被测的是拓展', () => {
   })
   it('用户那份没开「插件拓展」:多一行警告', async () => {
     await rail(liveOf(addonSt({ addon: { ...FOUND, hostSwitch: false } })))
-    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toContain('在「设置 › 高级 › 测试性功能」里打开')
+    expect(host.querySelector('[data-sandbox-addon="switch"]')?.textContent).toBe('没开「插件拓展」：设置 › 高级 › 测试性功能，打开后重启')
+    // 右栏卡身有高度上限:拓展的动作排在开关提示前面,别被压到折线以下
+    const order = [...host.querySelectorAll('[data-sandbox-addon]')].map((n) => n.getAttribute('data-sandbox-addon'))
+    expect(order.slice(0, 2)).toEqual(['base', 'trust'])
+    expect(order.indexOf('switch')).toBeGreaterThan(order.indexOf('trust'))
   })
 })
 

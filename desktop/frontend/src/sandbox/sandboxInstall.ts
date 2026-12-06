@@ -58,6 +58,7 @@ registerMessages({
     zh: '你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion',
     en: 'Plugin add-ons is off in your Forsion, so the add-on will not run even after loading. Turn it on in Settings › Advanced › Experimental features, then restart Forsion',
   },
+  'sandbox.addon.railSwitchOff': { zh: '没开「插件拓展」：设置 › 高级 › 测试性功能，打开后重启', en: 'Plugin add-ons is off: turn it on in Settings › Advanced › Experimental features, then restart' },
   'sandbox.addon.notCreation': {
     zh: '拓展不用安装，要从造物项目里加载：在造物里打开它的项目，点「{load}」',
     en: 'Add-ons are not installed; load them from a Creations project: open its project in Creations and choose {load}',

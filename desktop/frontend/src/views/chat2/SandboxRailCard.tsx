@@ -135,8 +135,18 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
             : t('sandbox.addon.noBase', { base: addon.base })}</span>
         </div>
       )}
+      {/* 拓展的动作紧跟在「叠在谁上面」下面:右栏卡身有高度上限,放到开关提示、最近一步后面会被压到折线以下 */}
+      {state === 'running' && addon && (load.creation === false
+        ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
+        : load.creation && (load.loaded && !load.error
+          ? row('loaded', <PackageCheck size={14} />, t('sandbox.addon.loaded'), '')
+          : <>
+            {row('load', load.busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />, t('studio.sandbox.load'), '', () => void load.load(), load.busy)}
+            <div className="sbx-rail-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>
+          </>))}
+      {!!load.error && <div className="sbx-rail-note" data-sandbox-addon="error">{load.error}</div>}
       {state !== 'stopped' && addon?.hostSwitch === false && (
-        <div className="sbx-fact warn sbx-rail-fact" data-sandbox-addon="switch"><TriangleAlert size={13} /><span>{t('sandbox.addon.switchOff')}</span></div>
+        <div className="sbx-fact warn sbx-rail-fact" data-sandbox-addon="switch"><TriangleAlert size={13} /><span>{t('sandbox.addon.railSwitchOff')}</span></div>
       )}
       {state === 'running' && st && !addon && (
         <div className={`sbx-fact ${st.errorCount ? 'bad' : st.views.length ? 'ok' : 'warn'} sbx-rail-fact`}>
@@ -150,15 +160,6 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
       {state === 'stopped' && row('restart', spin('start', <Play size={14} />), t('sandbox.card.restart'), t(`sandbox.rail.stopped.${live.last?.reason ?? 'stopped'}`), () => void run('start'), !!busy || !dir)}
       {bad && row('open', <AppWindow size={14} />, t('sandbox.card.open'), st?.errorCount ? String(st.errorCount) : '', () => void api?.show())}
       {bad && row('reset', spin('reset', <RotateCcw size={14} />), t('sandbox.card.reset'), '', () => void run('reset'), !!busy)}
-      {state === 'running' && addon && (load.creation === false
-        ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
-        : load.creation && (load.loaded && !load.error
-          ? row('loaded', <PackageCheck size={14} />, t('sandbox.addon.loaded'), '')
-          : <>
-            {row('load', load.busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />, t('studio.sandbox.load'), '', () => void load.load(), load.busy)}
-            <div className="sbx-rail-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>
-          </>))}
-      {!!load.error && <div className="sbx-rail-note" data-sandbox-addon="error">{load.error}</div>}
       {state === 'running' && !addon && (ib === 'done'
         ? row('installed', <PackageCheck size={14} />, t('sandbox.inst.open'), t('sandbox.inst.installedShort'), () => void api?.openInstalled(live.pluginId ?? ''))
         : ib === 'blocked'
