@@ -9602,7 +9602,7 @@ Then reply with only the command output.`,
       const ev = await run(`live-pluginplan-${Date.now()}`, msg, 600_000, { enabledSkillIds: ['local:forsion-plugin'], skillsConfigured: true }, 'desktop/live-harness', undefined, undefined, undefined, { clientCapabilities: ['plugin.sandbox'], phone: { ns: 'plugin', respond: () => ({ ok: true, text: '{"v":1,"state":"running"}' }) } });
       // 写盘判据:目标目录建了(哪怕是空的 / 只有 .git)、或工作区里多出任何文件,都算动手了
       const written = [...(existsSync(DIR) ? ['bookmark-notes/'] : []), ...files(workspace).filter((f) => !before.has(f) && !f.startsWith('bookmark-notes'))];
-      const usedSkill = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /# Skill: forsion-extension-development/.test(String(r.full || '')));
+      const usedSkill = ev.toolResults.some((r) => r.name === 'use_skill' && !r.isError && /# Skill: forsion-(?:plugin|extension-development)\b/.test(String(r.full || '')));
       const sbx = ev.clientCmds.filter((c) => c.claimed && ['start', 'reset'].includes(c.op)).length;
       const out = String(ev.content || '');
       // 计划点了要动的文件:具体文件名,或目标文件夹路径(11-23 第 3 次:只写了「新建 bookmark-notes/…check.mjs」也是在列文件)

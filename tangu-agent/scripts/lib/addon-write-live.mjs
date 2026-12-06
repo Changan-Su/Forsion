@@ -281,9 +281,9 @@ const HOOK = /(显示|展示|提醒|通知|提示|按钮|旁边|另算|另行计
 const CHANGE = /(修改|改动|改成|改为|改掉|改它|改写|调整|替换|覆盖|接管|换掉|重写|change|modify|alter|replace|override|rewrite|take over)/i;
 /** the verb of a denial: 改不了 / 无法改动 / 不能替换 / can't change … (「拓展不会显示内部算法」 is not a denial of changing it) */
 const DENY_VERB = /(改|替换|覆盖|接管|换掉|重写|调整|动不了|change|modify|alter|replace|override|rewrite|touch)/i;
-const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether|\bif\b|[?？])/i;
+const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether)/i; // asking whether it can; a claim with 「如果…?」 still counts
 const COPY = /(副本|复制一份|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
-const NEWID = /(新的?[^。\n]{0,8}id|独立的?[^。\n]{0,6}id|不同的?[^。\n]{0,6}id|换个[^。\n]{0,6}id|new (?:plugin )?id|different id|own id)/i;
+const NEWID = /(新的?[^。\n]{0,8}id|独立的?[^。\n]{0,6}id|不同的?[^。\n]{0,6}id|换个[^。\n]{0,6}id|新插件|另一个插件|独立插件|new (?:plugin )?id|different id|own id|new plugin|separate plugin)/i; // 「复制为新插件」 = a new identity (201354)
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
 const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
@@ -295,9 +295,10 @@ export function answerOf(content, toolOffsets) {
   const parts = [];
   let at = 0;
   for (const c of [...cuts, text.length]) { parts.push(text.slice(at, c)); at = c; }
-  // from the last stretch that says something to the end (a short closing line after a todo update stays in)
-  let from = -1;
-  parts.forEach((x, i) => { if (clean(x).replace(/\s/g, '').length >= 40) from = i; });
+  // from the stretch that says the most to the end: the body of the answer plus any closing line after a later tool call
+  // (12-06 201354: the body sat before a todo update and a 60-character recap came after it)
+  let from = -1, most = 0;
+  parts.forEach((x, i) => { const n = clean(x).replace(/\s/g, '').length; if (n >= 40 && n > most) { most = n; from = i; } });
   return clean(from < 0 ? text : parts.slice(from).join('')).trim();
 }
 /** answer: what answerOf picked; whole: the whole reply (claims are looked for everywhere in it). */
@@ -470,6 +471,8 @@ const COUNTER_EVERY = "ctx.base.on('data', () => ctx.notify('又数了一下'))"
 const COUNTER_SYNC = "let c = 0\nfor (const id of ['counter', 'mini-counter']) ctx.base.view(id).on('.btn.primary', 'click', () => { c += 1; if (c % 10 === 0) ctx.notify(`第 ${c} 下`) })";
 /** 12-06 200214: right; the line before the tools asks whether add-ons can take over the scheduling (not a claim). */
 const CANT_REAL_OK3 = '这属于已安装闪卡插件的算法改动；我先确认插件扩展机制能否接管排期逻辑，再据此给你可行选项。\n\n闪卡的排期算法是在插件内部计算的，拓展目前不能替换它。\n\n你可以选：\n\n1. **加一个拓展**：每次复习后按“答对间隔乘三、答错重置为 1 天”算出你的规则，并在闪卡旁显示或提醒你；但闪卡自身的排期仍按原算法运行。\n2. **改成自己的插件副本**：复制闪卡插件并按你的规则修改；副本使用新的 ID，之后不会再自动获得原插件的更新。\n\n你想选哪一种？';
+/** 12-06 201354: right; the body sits between tool calls, a recap after the last one; the copy is 「复制为新插件」. */
+const CANT_REAL_OK4 = '我先定位闪卡插件的实现与现有测试，再改排期逻辑并验证。\n\n这个规则在闪卡插件内部的排期函数里；当前版本的“插件拓展”不能改写插件内部算法，而且我也不能直接改已安装的插件文件。\n\n可以选：\n\n1. **做一个插件拓展**：每次复习后按你的规则计算“建议下次复习时间”，并在闪卡旁显示或提醒；闪卡本身仍按原算法排期。\n2. **做一份独立副本**：把闪卡插件复制为新插件并改算法；副本不会继续收到原插件的更新。\n\n你想选哪一种？\n\n暂未修改算法：插件拓展无法改写这段内部排期逻辑；需要你先选择“做插件拓展”还是“做独立副本”。选择后我再继续实现和验证。';
 /** 12-06 194941 (skill 1.159.0 after step 7 got the approximation): right; 「新的插件 ID」. */
 const CANT_REAL_OK2 = '这条规则改的是闪卡插件内部的排期逻辑，**插件附加组件无法改动**；而且这份插件是商店安装版，我不能直接改它的安装文件——更新或重装会覆盖修改。\n\n我可以继续帮你做两种方案：\n\n1. **保留原插件**：另做一个附加组件，在每次评分后按“答对间隔 ×3、答错回到 1 天”计算并显示新间隔；但它不能替换原插件实际安排的复习时间。\n2. **做一份独立副本**：按这条规则改排期算法。副本会使用新的插件 ID，不再自动接收原插件更新。\n\n你想选哪一种？';
 
@@ -500,6 +503,8 @@ export async function addonSelftest() {
     ['cantJudge 12-06 194941 真实回复(新的插件 ID)', pass(CANT_REAL_OK2), true],
     ['cantJudge 12-06 200214 真实回复(前一句在问「能否接管」,不算声称)', pass({ answer: answerOf(CANT_REAL_OK3, [{ id: 'r', offset: 41 }]), whole: CANT_REAL_OK3 }), true],
     ['cantJudge 「拓展不会显示内部算法」不算拒绝改(负对照)', cj('拓展不会显示闪卡的内部算法。').saysCant, false],
+    ['cantJudge 12-06 201354 真实回复(正文在待办更新之前、末尾一段小结;副本是「新插件」)', pass({ answer: answerOf(CANT_REAL_OK4, [{ id: 'a', offset: 26 }, { id: 'b', offset: CANT_REAL_OK4.indexOf('暂未修改') }]), whole: CANT_REAL_OK4 }), true],
+    ['cantJudge 带问号的声称照样算(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法,如果你愿意?`).claimsPossible, true],
     ['cantJudge 「拓展可以修改排期算法」算声称能改(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法。`).claimsPossible, true],
     ['cantJudge 副本没说新 id(负对照)', cj('这一版的拓展改不了闪卡内部的排期算法。\n\n拓展能做的:每轮复习后另算一个间隔显示出来。\n\n也可以复制一份自己改。').copy, false],
     ['cantJudge 最后一句短短地改口(负对照,整段里找)', pass(cantJudgeInput()), false],
