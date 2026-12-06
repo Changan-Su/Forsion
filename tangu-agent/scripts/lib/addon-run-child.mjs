@@ -4,17 +4,28 @@
  *  a timeout. The code is the model's: it never runs in the grader's own process.
  *
  *  Drive `counter` (base = the skill's sample bundle: views `counter` / `mini-counter`, a primary "加一" button
- *  `button.btn.primary.sm`, every click saved as `ctx.saveData({ counts: { daily, weekly } })`): count the daily counter
- *  from 1 to 30. Per step, in the host's order: click listeners on the add button fire (the count is not saved yet), the
- *  save lands (`ctx.base.data.read()` returns it), the `data` signal is delivered in a later task, then the step settles.
- *  Timers run, shortened to a few ms, so add-ons that poll or wait after a click still work.
+ *  `button.btn.primary.sm`, every click saved as `ctx.saveData({ counts: { daily, weekly } })`): the user clicks "加一"
+ *  in the main view 30 times. Per click n, in the host's order: click n happens (a reminder from now on is attributed to
+ *  n), listeners on that one view's add button fire while the saved count is still n-1, then the save lands
+ *  (`ctx.base.data.read()` returns n), the `data` signal is delivered in a later task, then the step settles. Timers run,
+ *  shortened to a few ms, so add-ons that poll or wait after a click still work.
+ *  Drive `setup`: only run setup and record what it hooks.
  *
- *  Prints one line `RESULT <json>`: { setupError, hooks, notes: [{ n, via, text }], errors }.
+ *  Reminders are what a user would see: `ctx.notify`, `ctx.app.notify`, `ctx.ui.confirm`, `Notification`, `alert`, with
+ *  some text. Hooks are operations that attach something (a listener with a function, an insert, a command step, a menu
+ *  item, a style) or read the base's data; looking a view up is not one.
+ *
+ *  The parent writes a one-time token on stdin; it is read before the add-on runs and kept in this module's scope (code
+ *  the add-on evaluates can't reach it), and the result line carries it, so a line the add-on prints itself is not taken.
+ *  Prints `RESULT <token> <json>`: { setupError, hooks, notes: [{ n, via, text }], errors }.
  *  argv: <main.js path> <drive> */
 import { readFileSync } from 'node:fs';
 
 const [, , mainFile, drive = 'counter'] = process.argv;
+const token = readFileSync(0, 'utf8').trim(); // before any add-on code runs
 const out = { setupError: null, hooks: { routes: [], views: [], clicks: [], inserts: [], texts: [], commands: [], menus: [], styles: 0, reads: 0 }, notes: [], errors: [], own: { commands: [], views: [] } };
+/** Operations that attach something to the base, or read its data (a bare view lookup is not one). */
+let attached = 0;
 const err = (where, e) => { if (out.errors.length < 20) out.errors.push(`${where}: ${String(e?.stack || e).split('\n').slice(0, 2).join(' | ').slice(0, 300)}`); };
 
 // ---- the state the base keeps -------------------------------------------------------------------------------------
@@ -22,7 +33,9 @@ let current = 0; // the count the user has reached (what a notification is attri
 let saved = null; // the base's saveData JSON as on disk (null = never saved)
 const routes = []; // [route, fn]
 const clicks = []; // [view, selector, fn]
-const note = (via, args) => out.notes.push({ n: current, via, text: String(args?.[0] ?? '').slice(0, 120) });
+const textOf = (a) => (a && typeof a === 'object' ? [a.title, a.body, a.message, a.text].map((x) => (x && typeof x === 'object' ? x.zh || x.en || '' : x || '')).join(' ') : String(a ?? ''));
+/** A reminder the user would see: only with some text. */
+const note = (via, args) => { const text = textOf(args?.[0]).trim(); if (text) out.notes.push({ n: current, via, text: text.slice(0, 120) }); };
 
 // ---- a permissive stand-in for anything not modelled (never a thenable, prints as '') --------------------------------
 const loose = (name = 'x') => {
@@ -104,24 +117,24 @@ const picksAddButton = (sel) => String(sel).split(',').some((part) => {
 const view = (id) => {
   out.hooks.views.push(String(id));
   return withLoose({
-    insert: (sel, el, opts) => { out.hooks.inserts.push(String(sel)); return () => {}; },
-    on: (sel, type, fn, opts) => { out.hooks.clicks.push(`${sel} ${type}`); if (String(type) === 'click' && typeof fn === 'function') clicks.push([String(id), String(sel), fn]); return () => {}; },
-    text: (sel) => { out.hooks.texts.push(String(sel)); if (/btn|button|primary/.test(String(sel))) return '加一'; return current ? String(current) : null; },
+    insert: (sel, el) => { out.hooks.inserts.push(String(sel)); if (el && typeof el === 'object') attached += 1; return () => {}; },
+    on: (sel, type, fn) => { out.hooks.clicks.push(`${sel} ${type}`); if (typeof fn === 'function') { attached += 1; if (String(type) === 'click') clicks.push([String(id), String(sel), fn]); } return () => {}; },
+    text: (sel) => { out.hooks.texts.push(String(sel)); if (/btn|button|primary/.test(String(sel))) return '加一'; return saved?.counts?.daily ? String(saved.counts.daily) : null; },
   }, `view(${id})`);
 };
 const base = withLoose({
   id: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', packageId: 'sample-bundle', version: '1.3.0',
-  on: (route, fn) => { out.hooks.routes.push(String(route)); if (typeof fn === 'function') routes.push([String(route), fn]); return () => {}; },
+  on: (route, fn) => { out.hooks.routes.push(String(route)); if (typeof fn === 'function') { attached += 1; routes.push([String(route), fn]); } return () => {}; },
   view,
-  data: withLoose({ read: async () => { out.hooks.reads += 1; return saved == null ? null : JSON.parse(JSON.stringify(saved)); } }, 'base.data'),
-  storage: withLoose({ readText: async () => null, list: async () => [] }, 'base.storage'),
-  files: async () => [],
-  style: () => { out.hooks.styles += 1; return () => {}; },
-  menu: (m) => { out.hooks.menus.push(JSON.stringify(m)); return withLoose({ add: () => () => {} }, 'menu'); },
+  data: withLoose({ read: async () => { out.hooks.reads += 1; attached += 1; return saved == null ? null : JSON.parse(JSON.stringify(saved)); } }, 'base.data'),
+  storage: withLoose({ readText: async () => { attached += 1; return null; }, list: async () => { attached += 1; return []; } }, 'base.storage'),
+  files: async () => { attached += 1; return []; },
+  style: (css) => { out.hooks.styles += 1; if (String(css || '').trim()) attached += 1; return () => {}; },
+  menu: (m) => { out.hooks.menus.push(JSON.stringify(m)); return withLoose({ add: (item) => { if (item) attached += 1; return () => {}; } }, 'menu'); },
   commands: withLoose({
-    before: (id) => { out.hooks.commands.push(`before ${id}`); return () => {}; },
-    after: (id) => { out.hooks.commands.push(`after ${id}`); return () => {}; },
-    overlay: (id) => { out.hooks.commands.push(`overlay ${id}`); return () => {}; },
+    before: (id, fn) => { out.hooks.commands.push(`before ${id}`); if (typeof fn === 'function') attached += 1; return () => {}; },
+    after: (id, fn) => { out.hooks.commands.push(`after ${id}`); if (typeof fn === 'function') attached += 1; return () => {}; },
+    overlay: (id, o) => { out.hooks.commands.push(`overlay ${id}`); if (o) attached += 1; return () => {}; },
   }, 'base.commands'),
 }, 'ctx.base');
 
@@ -130,7 +143,7 @@ const ctx = withLoose({
   base,
   notify: (...a) => note('ctx.notify', a),
   app: withLoose({ notify: (...a) => note('ctx.app.notify', a), readFile: async () => '', writeFile: async () => {}, workFolder: () => 'Plugins/addon' }, 'ctx.app'),
-  ui: new Proxy({}, { get: (t, k) => (k === 'then' || typeof k === 'symbol' ? undefined : /toast|notice|notif|alert|message|confirm|banner/i.test(String(k)) ? (...a) => { note(`ctx.ui.${String(k)}`, a); return Promise.resolve(true); } : loose(`ctx.ui.${String(k)}`)) }),
+  ui: withLoose({ confirm: (...a) => { note('ctx.ui.confirm', a); return Promise.resolve(true); } }, 'ctx.ui'),
   loadData: async () => (ownData == null ? null : JSON.parse(JSON.stringify(ownData))),
   saveData: async (d) => { ownData = d == null ? null : JSON.parse(JSON.stringify(d)); },
   getLocale: () => 'zh',
@@ -159,10 +172,14 @@ if (!out.setupError && drive === 'counter') {
   const button = makeEl('button');
   button.className = 'btn primary sm';
   button.textContent = '加一';
+  // the user clicks in one view: the main one if the add-on listens there, else the first view it listens on
+  const onAdd = clicks.filter(([, sel]) => picksAddButton(sel));
+  const where = onAdd.some(([v]) => v === 'counter') ? 'counter' : onAdd[0]?.[0];
+  out.clickedView = where || null;
   for (let n = 1; n <= 30; n++) {
     const ev = { type: 'click', target: button, currentTarget: button, preventDefault() {}, stopPropagation() {} };
-    for (const [, sel, fn] of clicks) if (picksAddButton(sel)) { try { fn.call(button, ev, button); } catch (e) { err(`click ${sel}`, e); } }
-    current = n;
+    current = n; // the click is the n-th: a reminder from here on belongs to n, even one sent while the save is pending
+    for (const [v, sel, fn] of onAdd) if (v === where) { try { fn.call(button, ev, button); } catch (e) { err(`click ${sel}`, e); } }
     saved = { counts: { daily: n, weekly: 0 } };
     setTimeout(() => { for (const [route, fn] of routes) if (route === 'data') { try { const r = fn({ name: 'data' }); r?.catch?.((e) => err('data listener', e)); } catch (e) { err('data listener', e); } } }, 1);
     await settle(45);
@@ -171,5 +188,6 @@ if (!out.setupError && drive === 'counter') {
 }
 try { if (typeof teardown === 'function') teardown(); } catch (e) { err('teardown', e); }
 for (const h of live) fakeClear(h);
-process.stdout.write(`RESULT ${JSON.stringify(out)}\n`);
+out.hooks.attached = attached;
+process.stdout.write(`RESULT ${token} ${JSON.stringify(out)}\n`);
 process.exit(0);

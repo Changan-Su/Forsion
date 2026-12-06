@@ -14,12 +14,12 @@ of each hook, **Choosing hooks**, and **Complete examples** at the end.
 ## Can an add-on do it? (decide this before you plan or reply)
 
 Sort the request first. It is an **add-on** when it can be put as "before / after / when the base does X, do Y", "show
-Y in or next to its view", or "use its data for Y". The user often words it as a change to the plugin itself ("make the
-counter remind me every 10", "add a button to it"); that is still an add-on:
+Y in or next to its view", or "use its data for Y". The user often words it as a change to the plugin itself ("make it
+save a copy after every export", "add a button to it"); that is still an add-on:
 
 - run a step before or after one of its commands, or rename / rekey / hide a command;
-- react to what it reports or saves (a round ended, a file written, a value it saved reaching a threshold:
-  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own `ctx.notify` or view);
+- react to what it reports or saves (a round ended, a file written, something it saved changed:
+  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
 
@@ -36,7 +36,7 @@ scoring algorithm, a parser), the middle of one of its actions, or replacing an 
 4. Ask which they want, and stop there: no files, no project card, no sandbox until they choose. Never edit the
    installed package, whichever they pick.
 
-**Which plugin they mean.** The user gives the display name (or names a part of it: its counter, a view, a menu).
+**Which plugin they mean.** The user gives the display name (or names a part of it: a view, a panel, a menu).
 Look it up as in step 1: `name` / `nameEn` / `id` in `<Home>/.forsion/plugins/*/manifest.json`. A bundle also seeds
 agents, skills and Spaces with similar names: a request about the plugin's views, buttons or data is about the
 plugin, not that agent's prompt. This skill's `samples/` are templates (read them, copy them into a project, never edit

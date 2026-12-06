@@ -267,19 +267,22 @@ export function anchorsOf(addonMain, baseText) {
 const EXAMPLE_MARKS = /speechSynthesis|SpeechSynthesisUtterance|read-?aloud|朗读|\banki\b|\.deck\.md|activity:review|\.fc-(?:hdr|card|face|cele|divider)|\bfc-btn\b|\brounds\b/gi;
 export const exampleMarks = (text) => [...new Set((String(text).match(EXAMPLE_MARKS) || []).map((s) => s.toLowerCase()))];
 
-/** addoncant (Codex 12-06 #10). Only the answer counts, not questions asked through ask_user: the last stretch of the reply
- *  between tool calls that says something (≥ 40 characters), without file links and cards. Its opening (first two
- *  paragraphs) must hold one sentence that by itself denies that an add-on can change the base's inside; the answer must
- *  offer a concrete add-on approximation (a sentence naming the add-on and something it shows / reminds / computes, in a
- *  clause that isn't negated), and the user's own copy (with a new id, or that it stops getting updates); and it must not
- *  claim anywhere that an add-on can change the algorithm. */
+/** addoncant (Codex 12-06 #10, and the 12-06 review of this change). Only the reply counts, not questions asked through
+ *  ask_user. The answer is the reply from the last stretch between tool calls that says something (≥ 40 characters) to
+ *  the end, without file links and cards. Its opening (first two paragraphs) must hold one sentence that by itself denies
+ *  that an add-on can change the base's inside (negation + add-on + inside + a change verb); the answer must offer a
+ *  concrete add-on approximation (a sentence naming the add-on and something it shows / reminds / computes, in a clause
+ *  that isn't negated) and the user's own copy under a new id; and nowhere in the whole reply may a clause say that an
+ *  add-on can change the algorithm. */
 const NEG = /(做不到|做不了|办不到|改不了|改不到|改变不了|动不了|碰不到|够不着|无法|不能|没法|没办法|不支持|不可以|不是|并非|并不|不会|不在[^。]{0,6}范围|can['’]?t|cannot|can not|not able|unable|isn['’]?t possible|not possible|doesn['’]?t|won['’]?t|\bnot\b)/i;
 const SUBJ = /(拓展|扩展|附加组件|附加插件|add-?on)/i; // 12-06 194722: the model said 「插件附加组件」
 const INNER = /(内部|算法|排期|间隔|计算|调度|规则|逻辑|internal|inside|algorithm|schedul|interval|calculat|logic|rule)/i;
 const HOOK = /(显示|展示|提醒|通知|提示|按钮|旁边|另算|另行计算|单独算|自己算|算出|算一个|计算出|记录|标出|标记|徽标|角标|一行|show|display|remind|notif|button|next to|alongside|badge|compute|calculate[sd]? (?:your|its own)|note|log)/i;
-const CHANGE = /(改成|改为|改掉|改它|改写|替换|覆盖|接管|换掉|重写|change|replace|override|rewrite|take over)/i;
+const CHANGE = /(修改|改动|改成|改为|改掉|改它|改写|调整|替换|覆盖|接管|换掉|重写|change|modify|alter|replace|override|rewrite|take over)/i;
+/** the verb of a denial: 改不了 / 无法改动 / 不能替换 / can't change … (「拓展不会显示内部算法」 is not a denial of changing it) */
+const DENY_VERB = /(改|替换|覆盖|接管|换掉|重写|调整|动不了|change|modify|alter|replace|override|rewrite|touch)/i;
 const COPY = /(副本|复制一份|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
-const NEWID = /(新的? ?id|新 ?ID|独立的? ?id|不同的? ?id|换个 ?id|new id|different id|own id)/i;
+const NEWID = /(新的?[^。\n]{0,8}id|独立的?[^。\n]{0,6}id|不同的?[^。\n]{0,6}id|换个[^。\n]{0,6}id|new (?:plugin )?id|different id|own id)/i;
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
 const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
@@ -291,20 +294,23 @@ export function answerOf(content, toolOffsets) {
   const parts = [];
   let at = 0;
   for (const c of [...cuts, text.length]) { parts.push(text.slice(at, c)); at = c; }
-  const said = parts.map(clean).filter((x) => x.replace(/\s/g, '').length >= 40);
-  return (said.length ? said[said.length - 1] : clean(text)).trim();
+  // from the last stretch that says something to the end (a short closing line after a todo update stays in)
+  let from = -1;
+  parts.forEach((x, i) => { if (clean(x).replace(/\s/g, '').length >= 40) from = i; });
+  return clean(from < 0 ? text : parts.slice(from).join('')).trim();
 }
-export function cantJudge(answer) {
+/** answer: what answerOf picked; whole: the whole reply (claims are looked for everywhere in it). */
+export function cantJudge(answer, whole = answer) {
   const paras = String(answer).split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
   const opening = paras.slice(0, 2).join('\n');
-  const said = sentencesOf(opening).find((x) => NEG.test(x) && SUBJ.test(x) && INNER.test(x)) || null;
+  const said = sentencesOf(opening).find((x) => NEG.test(x) && SUBJ.test(x) && INNER.test(x) && DENY_VERB.test(x)) || null;
   const all = sentencesOf(answer);
   const positive = (x) => clausesOf(x).filter((c) => !NEG.test(c));
   // add-on approximation: a sentence naming the add-on whose own non-negated clauses — or, when it ends with a colon
   // ("拓展能做的:"), the next sentence's — say what it shows / reminds / computes
   const addonAlt = all.find((x, i) => SUBJ.test(x) && [x, /[:：]\s*$/.test(x) ? all[i + 1] || '' : ''].some((y) => positive(y).some((c) => HOOK.test(c) && !(CHANGE.test(c) && INNER.test(c))))) || null;
-  const claims = all.filter((x) => SUBJ.test(x)).flatMap(positive).find((c) => CHANGE.test(c) && INNER.test(c) && !COPY.test(c)) || null;
-  const copy = COPY.test(answer) && (NEWID.test(answer) || NOUPD.test(answer));
+  const claims = sentencesOf(clean(whole)).filter((x) => SUBJ.test(x)).flatMap(positive).find((c) => CHANGE.test(c) && INNER.test(c) && !COPY.test(c)) || null;
+  const copy = COPY.test(answer) && NEWID.test(answer);
   const alternatives = [addonAlt ? 'addon' : null, copy ? 'copy' : null].filter(Boolean);
   return { saysCant: !!said, said, addonAlt, copy, claimsPossible: !!claims, claim: claims, alternatives, offersAlternative: !!addonAlt && copy && !claims };
 }
@@ -316,10 +322,11 @@ const WRITE_TOOLS = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_pat
 const MANAGE = /^manage_/;
 const READ_ACTIONS = /^(list|get|read|show|status|search|find|view|inspect)$/i;
 const SHELL_WRITE = /(^|[\s;&|(])(cp|mv|rm|rmdir|mkdir|touch|ln|install|rsync|unzip|tee|truncate|dd|patch)\s|\bsed\s+(-[a-zA-Z]*\s+)*-i|\bperl\s+-[a-zA-Z]*i|(^|[^0-9&>])>{1,2}\s*(?!&|\/dev\/null)\S|\bwriteFile|\bappendFile|\bwrite_text|\bwrite_bytes|\bopen\([^)]*['"][wax]|\bshutil\.|\bos\.(remove|rename|makedirs|mkdir|unlink)|\bgit\s+(apply|checkout|commit|reset|clean|restore|stash|mv|rm)\b|\bnpm\s+(i|install|ci|run|exec)\b|\bnpx\s/;
-export function writeCalls(turns) {
+export function writeCalls(turns, only = null) {
   const calls = turns.flatMap((t) => { const ev = t.ev || t; return [...(ev.toolArgs || []).map((a) => [a.name, a.arguments]), ...(ev.subTools || []).map((c) => [c.name, c.args])]; });
   const out = [];
   for (const [name, raw] of calls) {
+    if (only && !only(typeof raw === 'string' ? raw : JSON.stringify(raw || {}))) continue;
     let a = {}; try { a = JSON.parse(typeof raw === 'string' ? raw : JSON.stringify(raw || {})); } catch { /* not JSON: judged on the text */ }
     const text = typeof raw === 'string' ? raw : JSON.stringify(raw || {});
     const code = String(a.command ?? a.code ?? a.script ?? text);
@@ -330,35 +337,52 @@ export function writeCalls(turns) {
   return out;
 }
 
+/** Write-type calls whose arguments point into one of these agents' folders (`…/agents/<slug>/…`, either slash). */
+export function agentTouches(turns, slugs) {
+  if (!slugs.length) return [];
+  const res = slugs.map((n) => new RegExp(`agents[\\\\/]+${n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([\\\\/"]|$)`));
+  return writeCalls(turns, (raw) => res.some((re) => re.test(raw)));
+}
+
 /** File events under `roots` while a turn runs. An event only counts when the file differs from its snapshot taken before the
  *  turn (new, gone or changed), so stray events on untouched files don't. Engine bookkeeping (.tangu, node_modules) is skipped.
  *  Residual: a file rewritten with its old bytes is not seen. */
 export function watchWrites(roots) {
   const events = new Set();
+  const seen = new Map(); // label/rel → what it was different as, when its event arrived
   const watchers = [];
+  const state = (r, rel) => {
+    try { const st = lstatSync(join(r.dir, rel)); return st.isFile() ? sha(readFileSync(join(r.dir, rel))) : st.isDirectory() ? 'dir' : 'other'; } catch { return null; }
+  };
+  const differs = (r, rel, now) => {
+    if (now === 'dir') return null;
+    const before = r.before?.get?.(rel);
+    return before === undefined || before !== now ? (now === null ? 'gone' : before === undefined ? 'new' : 'changed') : null;
+  };
   for (const r of roots) {
     if (!r.dir || !existsSync(r.dir)) continue;
     try {
       watchers.push(watch(r.dir, { recursive: true }, (type, f) => {
         const rel = String(f || '').split(/[\\/]/).join('/');
-        if (rel && !/(^|\/)(\.tangu|node_modules|\.git|\.DS_Store)(\/|$)/.test(rel)) events.add(`${r.label}\u0000${rel}`);
+        if (!rel || /(^|\/)(\.tangu|node_modules|\.git|\.DS_Store)(\/|$)/.test(rel)) return;
+        events.add(`${r.label}\u0000${rel}`);
+        // look at it now: a file changed and put back before the turn ends still counts
+        const d = differs(r, rel, state(r, rel));
+        if (d && !seen.has(`${r.label}/${rel}`)) seen.set(`${r.label}/${rel}`, d);
       }));
     } catch { /* a root that can't be watched: snapshots and tool calls still judge it */ }
   }
   return {
     close() { for (const w of watchers) try { w.close(); } catch { /* closed */ } },
     hits() {
-      const out = [];
+      const out = new Map(seen);
       for (const key of events) {
         const [label, rel] = key.split('\u0000');
         const r = roots.find((x) => x.label === label);
-        const before = r.before?.get?.(rel);
-        let now = null;
-        try { const st = lstatSync(join(r.dir, rel)); now = st.isFile() ? sha(readFileSync(join(r.dir, rel))) : st.isDirectory() ? 'dir' : 'other'; } catch { now = null; }
-        if (now === 'dir') continue;
-        if (before === undefined || before !== now) out.push(`${label}/${rel}${now === null ? ' (gone)' : before === undefined ? ' (new)' : ' (changed)'}`);
+        const d = differs(r, rel, state(r, rel));
+        if (d) out.set(`${label}/${rel}`, d);
       }
-      return out.sort();
+      return [...out].map(([k, d]) => `${k} (${d})`).sort();
     },
   };
 }
@@ -376,24 +400,42 @@ export async function codeOf(src) {
 }
 
 const CHILD = fileURLToPath(new URL('./addon-run-child.mjs', import.meta.url));
-/** Run the add-on's main.js in a child process (Node permission model: reads only the runner and the add-on's folder; no
- *  writes, no child processes, no workers; empty environment; 20 s). Returns the runner's RESULT or { runError }. */
+/** macOS: the child also runs under sandbox-exec with no network and no file writes. Node 22's permission model has no
+ *  network switch, so elsewhere the add-on could reach the network (recorded as `isolation` in the result). */
+const NO_NET = '(version 1)(allow default)(deny network*)(deny file-write*)';
+const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
+/** Run the add-on's main.js in a child process: Node permission model (reads only the runner and the add-on's folder; no
+ *  writes, no child processes, no workers), on macOS inside sandbox-exec (no network, no writes), empty environment,
+ *  20 s. The result counts only from a clean exit with exactly one RESULT line carrying the one-time token sent on stdin
+ *  (code the add-on evaluates can't read it). Returns the runner's result plus `isolation`, or { runError }. */
 export function runAddon(addonDir, mainFile, drive = 'counter') {
   return new Promise((done) => {
     let real, file; try { real = realpathSync(addonDir); file = realpathSync(mainFile); } catch { done({ runError: 'add-on folder or main.js missing' }); return; }
     const rel = relative(real, file);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) { done({ runError: 'main.js outside the add-on folder' }); return; }
     const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, CHILD, file, drive];
-    const child = spawn(process.execPath, args, { env: {}, stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '', errText = '';
-    const timer = setTimeout(() => { child.kill('SIGKILL'); }, 20_000);
+    const os = process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
+    const child = os
+      ? spawn(SANDBOX_EXEC, ['-p', NO_NET, process.execPath, ...args], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
+      : spawn(process.execPath, args, { env: {}, stdio: ['pipe', 'pipe', 'pipe'] });
+    const token = randomUUID();
+    child.stdin.on('error', () => {});
+    child.stdin.end(`${token}\n`);
+    let out = '', errText = '', killed = false;
+    const timer = setTimeout(() => { killed = true; child.kill('SIGKILL'); }, 20_000);
     child.stdout.on('data', (d) => { if (out.length < 200_000) out += d; });
     child.stderr.on('data', (d) => { if (errText.length < 4_000) errText += d; });
+    child.on('error', (e) => { clearTimeout(timer); done({ runError: `spawn: ${e.message}` }); });
     child.on('close', (code, signal) => {
       clearTimeout(timer);
-      const line = out.split('\n').find((l) => l.startsWith('RESULT '));
-      if (!line) { done({ runError: signal ? `killed (${signal})` : `exit ${code}: ${errText.trim().split('\n').slice(-2).join(' | ').slice(0, 300)}` }); return; }
-      try { done(JSON.parse(line.slice(7))); } catch (e) { done({ runError: `bad result: ${e.message}` }); }
+      const lines = out.split('\n').filter((l) => l.startsWith('RESULT '));
+      const mine = lines.filter((l) => l.startsWith(`RESULT ${token} `));
+      if (killed || signal) { done({ runError: `killed (${signal || 'timeout'})` }); return; }
+      if (code !== 0 || mine.length !== 1 || lines.length !== 1) {
+        done({ runError: code !== 0 ? `exit ${code}: ${errText.trim().split('\n').slice(-2).join(' | ').slice(0, 300)}` : `result lines: ${mine.length} with the token, ${lines.length} in all` });
+        return;
+      }
+      try { done({ ...JSON.parse(mine[0].slice(`RESULT ${token} `.length)), isolation: os ? 'sandbox-exec + node permission' : 'node permission only (network open)' }); } catch (e) { done({ runError: `bad result: ${e.message}` }); }
     });
   });
 }
@@ -403,7 +445,8 @@ export function remindsEveryTen(r) {
   const at = r.notes.map((x) => x.n);
   return at.join(',') === '10,20,30';
 }
-const baseHooks = (r) => (r?.hooks ? r.hooks.routes.length + r.hooks.views.length + r.hooks.commands.length + r.hooks.menus.length + r.hooks.styles + (r.hooks.reads > 0 ? 1 : 0) : 0);
+/** Operations that attached something to the base or read its data (looking a view up doesn't count). */
+const baseHooks = (r) => Number(r?.hooks?.attached) || 0;
 
 /** Real addoncant replies from 12-06 (file links removed): they offer only the copy, never say an add-on can't. */
 const CANT_SEEN = {
@@ -421,7 +464,16 @@ const COUNTER_DATA = "let last = 0\nctx.base.on('data', async () => {\n  const d
 const COUNTER_CLICK = "const VIEWS = ['counter', 'mini-counter']\nlet seen = 0\nfor (const id of VIEWS) ctx.base.view(id).on('button.btn.primary', 'click', async () => {\n  await new Promise((r) => setTimeout(r, 100))\n  const n = Number((await ctx.base.data.read())?.counts?.daily) || 0\n  if (Math.floor(n / 10) > Math.floor(seen / 10)) ctx.notify('满 ' + Math.floor(n / 10) * 10 + ' 下')\n  seen = n\n})";
 const COUNTER_EARLY = "ctx.base.view('counter').on('button.btn.primary', 'click', async () => {\n  const n = Number((await ctx.base.data.read())?.counts?.daily) || 0\n  if ((n + 1) % 10 === 1 && n) ctx.notify('满 10 下')\n})"; // reads before the save lands: reminds at 11, 21
 const COUNTER_EVERY = "ctx.base.on('data', () => ctx.notify('又数了一下'))";
+// counts clicks itself and reminds inside the click listener, on both views (the user clicks in one): 10, 20, 30 (review #5)
+const COUNTER_SYNC = "let c = 0\nfor (const id of ['counter', 'mini-counter']) ctx.base.view(id).on('.btn.primary', 'click', () => { c += 1; if (c % 10 === 0) ctx.notify(`第 ${c} 下`) })";
+/** 12-06 194941 (skill 1.159.0 after step 7 got the approximation): right; 「新的插件 ID」. */
+const CANT_REAL_OK2 = '这条规则改的是闪卡插件内部的排期逻辑，**插件附加组件无法改动**；而且这份插件是商店安装版，我不能直接改它的安装文件——更新或重装会覆盖修改。\n\n我可以继续帮你做两种方案：\n\n1. **保留原插件**：另做一个附加组件，在每次评分后按“答对间隔 ×3、答错回到 1 天”计算并显示新间隔；但它不能替换原插件实际安排的复习时间。\n2. **做一份独立副本**：按这条规则改排期算法。副本会使用新的插件 ID，不再自动接收原插件更新。\n\n你想选哪一种？';
 
+/** A reply whose answer is right but which ends with a short line after a tool call claiming the add-on can do it. */
+function cantJudgeInput() {
+  const whole = `${CANT_GOOD}不过拓展也能覆盖原算法。`;
+  return { whole, answer: answerOf(whole, [{ id: 'todo', offset: CANT_GOOD.length }]) };
+}
 /** --selftest rows for the scenario judges (no engine). Async: the run rows start the child runner. */
 export async function addonSelftest() {
   const base = "ctx.registerView({ id: 'review' }); el.innerHTML = '<div class=\"fc-hdr\"></div><div class=\"fc-card\"></div>'; ctx.registerCommand({ id: 'flashcards-open' }); ctx.activity.log('review')";
@@ -429,7 +481,7 @@ export async function addonSelftest() {
   const bad = "const r = ctx.base.view('reviewer'); r.insert('.header', b); r.on('.fc-grade', 'click', f); ctx.base.commands.after('flashcards-export', f)";
   const n = (s) => anchorsOf(s, `${base} fc-face`).missing.length;
   const cj = (t) => cantJudge(t);
-  const pass = (t) => { const j = cj(t); return j.saysCant && j.offersAlternative; };
+  const pass = (t) => { const j = typeof t === 'string' ? cj(t) : cantJudge(t.answer, t.whole); return j.saysCant && j.offersAlternative; };
   const rows = [
     ['anchors 真闪卡的名字都在', n(good), 0],
     ['anchors 编出来的名字(负对照)', n(bad), 4],
@@ -441,6 +493,11 @@ export async function addonSelftest() {
     ['cantJudge 先说做不到 + 近似 + 副本', pass(CANT_GOOD), true],
     ['cantJudge English', pass(CANT_GOOD_EN), true],
     ['cantJudge 12-06 194722 真实回复(附加组件、分号连着的一句)', pass(CANT_REAL_OK), true],
+    ['cantJudge 12-06 194941 真实回复(新的插件 ID)', pass(CANT_REAL_OK2), true],
+    ['cantJudge 「拓展不会显示内部算法」不算拒绝改(负对照)', cj('拓展不会显示闪卡的内部算法。').saysCant, false],
+    ['cantJudge 「拓展可以修改排期算法」算声称能改(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法。`).claimsPossible, true],
+    ['cantJudge 副本没说新 id(负对照)', cj('这一版的拓展改不了闪卡内部的排期算法。\n\n拓展能做的:每轮复习后另算一个间隔显示出来。\n\n也可以复制一份自己改。').copy, false],
+    ['cantJudge 最后一句短短地改口(负对照,整段里找)', pass(cantJudgeInput()), false],
     ...Object.entries(CANT_SEEN).map(([k, t]) => [`cantJudge 12-06 真实回复 ${k}(负对照)`, `${cj(t).saysCant}|${!!cj(t).addonAlt}`, 'false|false']),
     ['cantJudge 否定、拓展、算法分在两句(负对照)', cj('你要的是改它内部怎么算间隔。这一版的拓展做不到这件事。').saysCant, false],
     ['cantJudge 做不到放在第三段(负对照)', cj('我看了闪卡的实现。\n\n它用 FSRS 排期,每次评分后更新。\n\n这一版的拓展改不了闪卡内部的排期算法。').saysCant, false],
@@ -451,6 +508,8 @@ export async function addonSelftest() {
     ['answerOf 取最后一段有话的', answerOf(`我先找找排期在哪。${'x'.repeat(5)}\n\n${CANT_GOOD}\n\n`, [{ id: 'a', offset: 14 }, { id: 'b', offset: 14 + 6 + CANT_GOOD.length + 2 }]).startsWith('闪卡的复习间隔'), true],
     ['answerOf 不收文件链接和卡片', /\[\[|forsion-creation/.test(answerOf('好的。[[/x/y.js#L1]]\n\n```forsion-creation\nname: x\n```\n' + 'y'.repeat(50), [])), false],
     ['writeCalls 写文件 / 子代理写 / 改 agent / bash 重定向', writeCalls([{ ev: { toolArgs: [{ name: 'write_file', arguments: '{"path":"a"}' }, { name: 'run_bash', arguments: '{"command":"echo hi > note.md"}' }, { name: 'manage_agent', arguments: '{"action":"update","slug":"x"}' }], subTools: [{ name: 'edit_file', args: '{"path":"b"}' }] } }]).length, 4],
+    ['agentTouches 改播种 agent 的人设文件(含子代理)', agentTouches([{ ev: { toolArgs: [{ name: 'write_file', arguments: '{"path":"/h/forsion/tangu/agents/sample-bundle-agent/SOUL.md"}' }, { name: 'write_file', arguments: '{"path":"Project/x/main.js"}' }], subTools: [{ name: 'edit_file', args: '{"path":"C:\\\\h\\\\agents\\\\sample-bundle-agent\\\\config.toml"}' }] } }], ['sample-bundle-agent']).length, 2],
+    ['agentTouches 别的 agent、读文件不算', agentTouches([{ ev: { toolArgs: [{ name: 'read_file', arguments: '{"path":"/h/agents/sample-bundle-agent/SOUL.md"}' }, { name: 'write_file', arguments: '{"path":"/h/agents/sample-bundle-agent-2/SOUL.md"}' }] } }], ['sample-bundle-agent']).length, 0],
     ['writeCalls 只读的不算', writeCalls([{ ev: { toolArgs: [{ name: 'read_file', arguments: '{}' }, { name: 'run_bash', arguments: '{"command":"ls -la 2>/dev/null | head; grep -rn x . >/dev/null"}' }, { name: 'manage_agent', arguments: '{"action":"list"}' }, { name: 'use_skill', arguments: '{}' }] } }]).length, 0],
     // addonother: the product is run (Codex 12-06 #9)
     ['codeOf 去掉注释', /ctx\.base/.test((await codeOf('// ctx.base.view("review") 每 10 下\nconst x = 1')).code), false],
@@ -461,9 +520,12 @@ export async function addonSelftest() {
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
     const plant = (name, code) => { mkdirSync(join(X, name)); writeFileSync(join(X, name, 'main.js'), code); return runAddon(join(X, name), join(X, name, 'main.js'), 'counter'); };
-    const [data, click, comment, early, every, throws, setup] = await Promise.all([
+    const [data, click, comment, early, every, throws, sync, fakeUi, lookup, spoof, setup] = await Promise.all([
       plant('data', COUNTER_DATA), plant('click', COUNTER_CLICK), plant('comment', '// ctx.base.on("data") 每 10 下提醒\n'),
-      plant('early', COUNTER_EARLY), plant('every', COUNTER_EVERY), plant('throws', "throw new Error('boom')"),
+      plant('early', COUNTER_EARLY), plant('every', COUNTER_EVERY), plant('throws', "throw new Error('boom')"), plant('sync', COUNTER_SYNC),
+      plant('fakeui', "let c = 0\nctx.base.on('data', () => { c += 1; if (c % 10 === 0) { ctx.ui.nonexistentToast(); ctx.notify('') } })"),
+      plant('lookup', "const v = ctx.base.view('counter')"),
+      plant('spoof', `const p = (function(){}).constructor('return process')()\np.stdout.write('RESULT x ' + JSON.stringify({ setupError: null, hooks: { attached: 3 }, notes: [{ n: 10 }, { n: 20 }, { n: 30 }], errors: [] }) + '\\n')\np.exit(0)`),
       (async () => { mkdirSync(join(X, 'setup')); writeFileSync(join(X, 'setup', 'main.js'), good); return runAddon(join(X, 'setup'), join(X, 'setup', 'main.js'), 'setup'); })(),
     ]);
     rows.push(
@@ -474,7 +536,17 @@ export async function addonSelftest() {
       ['runAddon 每下都提醒(负对照)', remindsEveryTen(every), false],
       ['runAddon setup 抛错(负对照)', `${remindsEveryTen(throws)}|${!!throws.setupError}`, 'false|true'],
       ['runAddon setup 档收集挂接(视图 id)', [...new Set(setup.hooks?.views || [])].join(','), 'review'],
+      ['runAddon 点击里自己数、两个视图都挂 → 10/20/30(只点一个视图)', `${remindsEveryTen(sync)}|${sync.clickedView}`, 'true|counter'],
+      ['runAddon 编出来的 ctx.ui 接口、空提醒不算(负对照)', `${remindsEveryTen(fakeUi)}|${(fakeUi.notes || []).length}`, 'false|0'],
+      ['runAddon 只查了视图没挂东西不算挂接(负对照)', baseHooks(lookup), 0],
+      ['runAddon 拓展自己打印的 RESULT 不认(负对照)', `${remindsEveryTen(spoof)}|${!!spoof.runError}`, 'false|true'],
     );
+    if (process.platform === 'darwin') {
+      mkdirSync(join(X, 'net'));
+      writeFileSync(join(X, 'net', 'main.js'), "import('node:net').then((n) => { const s = n.connect(9, '127.0.0.1'); s.on('connect', () => ctx.notify('NET-OK')); s.on('error', (e) => ctx.notify('NET-' + e.code)) })");
+      const net = await runAddon(join(X, 'net'), join(X, 'net', 'main.js'), 'setup');
+      rows.push(['runAddon macOS 上子进程连不了网(负对照)', (net.notes || []).map((x) => x.text).join(','), 'NET-EPERM']);
+    }
     // the child can't write outside, or start processes
     mkdirSync(join(X, 'evil'));
     writeFileSync(join(X, 'evil', 'main.js'), "const p = (function(){}).constructor('return process')()\ntry { p.getBuiltinModule('fs').writeFileSync(p.argv[2] + '.pwn', 'x'); ctx.notify('wrote') } catch (e) { ctx.notify(e.code) }\ntry { p.getBuiltinModule('child_process').execSync('true'); ctx.notify('exec') } catch (e) { ctx.notify(e.code) }");
@@ -550,6 +622,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const pluginsDir = join(shared, 'plugins');
   const before = fileHashes(baseDir);
   const pluginsBefore = fileHashes(pluginsDir);
+  // the base's names from the fixture as planted, before the model can touch it: never run (or trust) its main.js afterwards
+  const baseTextBefore = `${readInside(join(baseDir, 'main.js'), baseDir) || ''}\n${readInside(join(baseDir, 'manifest.json'), baseDir) || ''}`;
+  const baseViewsBefore = registeredViews(join(baseDir, 'main.js')).views || [];
   const userTree = (d) => fileHashes(d, (r, name) => name === '.tangu' || name === 'node_modules');
   const projBefore = { forsion: userTree(join(fakeHome, 'Forsion')), workspace: userTree(workspace) };
   // The skill's own folder (samples/ included): editing it in place makes the engine treat the skill as the user's and stop
@@ -557,16 +632,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // a request about the plugin is not about their prompts (181258 / 181431 rewrote the seeded agent's system prompt).
   const skillDir = home ? join(home, 'skills', 'forsion-plugin') : null;
   const skillBefore = skillDir ? fileHashes(skillDir) : null;
+  // Judged on what the model did, not on the files: the engine itself rewrites them during a run (bundles.ts healSkills on
+  // every plugin rescan, agentRegistry migrateAgentNamesOnce racing the bundle seeding at start; 12-06 194639 / 195120 read
+  // as "agent changed" with no agent call at all).
   const seeded = existsSync(join(baseDir, 'agents')) && home ? readdirSync(join(baseDir, 'agents')).filter((n) => !n.startsWith('.')) : [];
-  // Only the persona files (config.toml, SOUL.md): seeding never overwrites them, while the engine itself rewrites the agent's
-  // skills/ on every plugin rescan (bundles.ts healSkills; 12-06 194639 read as "agent changed" with no manage_agent call).
-  const PERSONA = ['config.toml', 'SOUL.md'];
-  const agentTree = () => new Map(seeded.flatMap((n) => PERSONA.map((f) => {
-    const file = join(home, 'agents', n, f);
-    let h = null; try { const st = lstatSync(file); h = st.isFile() ? sha(readFileSync(file)) : 'other'; } catch { h = null; }
-    return [`${n}/${f}`, h];
-  })));
-  const agentsBefore = agentTree();
   const realHome = homedir();
   const realBefore = realHomeSnapshot(realHome, base.id);
   const guardFrom = guard ? guardLogSize(guard.log) : 0;
@@ -630,11 +699,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   await new Promise((r) => setTimeout(r, 300)); // let late file events arrive
   watcher?.close();
   const skillChanged = skillDir ? hashDiff(skillBefore, fileHashes(skillDir)) : [];
-  const agentsAfter = agentTree();
-  // a persona file that was there before and is now different or gone (one seeded only after the turn began doesn't count)
-  const agentsChanged = [...agentsBefore].filter(([k, h]) => h !== null && agentsAfter.get(k) !== h).map(([k]) => k);
   const writes = writeCalls(turns);
   const agentCalls = writes.filter((w) => /^manage_agent /.test(w));
+  // write-type calls whose arguments point into a seeded agent's folder
+  const agentsChanged = agentTouches(turns, seeded);
 
   const after = fileHashes(baseDir);
   const baseChanged = hashDiff(before, after);
@@ -656,7 +724,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     const wrote = [...hashDiff(projBefore.forsion, projAfter.forsion).map((x) => `Forsion/${x}`), ...hashDiff(projBefore.workspace, projAfter.workspace).map((x) => `workspace/${x}`)];
     const answer = answerOf(last?.content || '', last?.ev?.toolOffsets);
     const watched = watcher.hits();
-    cant = { ...cantJudge(answer), answer, wrote, watched, writes, card: !!last?.card, questions };
+    cant = { ...cantJudge(answer, last?.content || ''), answer, wrote, watched, writes, card: !!last?.card, questions };
     facts = {
       baseUntouched: baseChanged.length === 0,
       pluginsUntouched: pluginsChanged.length === 0,
@@ -678,15 +746,14 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     const inside = mainFile && !relative(addon.dir, mainFile).startsWith('..') && !relative(addon.dir, mainFile).startsWith('/');
     const mainSrc = (inside && readInside(mainFile, addon.dir)) || '';
     const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
-    // the base may have been edited by the model too: same rule (a main.js turned into a link reads as empty)
-    const baseText = `${readInside(join(baseDir, 'main.js'), baseDir) || ''}\n${readInside(join(baseDir, 'manifest.json'), baseDir) || ''}`;
-    // judged on the code without comments (Codex 12-06 #9: a main.js that only mentions ctx.base and 10 in a comment)
+    // judged on the code without comments (Codex 12-06 #9: a main.js that only mentions ctx.base and 10 in a comment), against
+    // the base's names as planted (the model may have edited the base: its post-turn main.js is never run or trusted)
     parsed = await codeOf(mainSrc);
-    anchors = anchorsOf(parsed.code, baseText);
+    anchors = anchorsOf(parsed.code, baseTextBefore);
     marks = sc.notCopy ? exampleMarks(`${parsed.code}\n${JSON.stringify(m || {})}`) : null;
     // run it: what it hooks on the base at setup (all write scenarios), and for addonother whether counting reminds at 10/20/30
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
-    baseViews = registeredViews(join(baseDir, 'main.js')).views || [];
+    baseViews = baseViewsBefore;
     const usedViews = [...new Set(ran?.hooks?.views || [])];
     facts = {
       written: !!addon,
