@@ -20,7 +20,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
 import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join, normalize, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
 import { sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
@@ -128,11 +128,47 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, p: ReturnType<typeof sandbox
 /** 沙箱子进程只播种被测插件 requiresPlugins 点名的内置包;清单读不出就一个也不要(沙箱会把它报成拒载)。
  *  拓展的原插件(`extends`)也算点名:原插件是随包的内置插件时照样播种;不是内置的,由父进程从用户那份拷进来(copySandboxBase)。 */
 export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> {
-  let m: { id?: unknown; requiresPlugins?: unknown; extends?: unknown } = {}
-  try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) } catch { /* 缺 / 坏 */ }
-  const out = new Set((sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? []).map((d) => d.id))
+  const m = await manifestOf(dir)
+  const out = new Set(requiresOf(m))
   const base = sandboxExtendsId(m)
   if (base) out.add(base)
+  return out
+}
+
+type RequiresManifest = { id?: unknown; requiresPlugins?: unknown; extends?: unknown } | null
+/** 清单读不出 / 写坏 = 空对象(调用方当「什么都没点名」)。 */
+async function manifestOf(dir: string): Promise<RequiresManifest> {
+  try { return JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as RequiresManifest } catch { return {} }
+}
+/** requiresPlugins 点名的包名,口径同 sanitizeRequiresPlugins(点名自己的去掉、写坏的不认)。 */
+const requiresOf = (m: RequiresManifest): string[] =>
+  (sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? []).map((d) => d.id)
+
+/** 原插件自己 requiresPlugins 点名的(12-06 第 7 步):拓展的沙箱里原插件要跑起来,它依赖的随包内置包也得播种。
+ *  baseDir = 原插件的包目录(父进程:用户那份,findSandboxBase;子进程:拷进沙箱的那份,sandboxCopiedBase)。读不出 = 空。 */
+export async function sandboxBaseRequires(baseDir: string): Promise<string[]> {
+  return requiresOf(await manifestOf(baseDir))
+}
+
+/** 子进程这侧:父进程拷进沙箱的那份原插件(<沙箱根>/addon-base.json 记的目录名,在 <沙箱 home>/plugins/ 下)。
+ *  sandboxHome = 沙箱子进程的 forsionHomeDir()(= <沙箱根>/home)。没有标记 / 标记坏了 / 目录名不安全 = null。只读,不删不写。 */
+export async function sandboxCopiedBase(sandboxHome: string): Promise<string | null> {
+  if (!sandboxHome || !isAbsolute(sandboxHome)) return null
+  let mark: { folder?: unknown } | null = null
+  try { mark = JSON.parse(await readFile(join(dirname(sandboxHome), BASE_MARK), 'utf8')) as { folder?: unknown } | null } catch { return null }
+  return mark && typeof mark.folder === 'string' && safeFolder(mark.folder) ? join(sandboxHome, 'plugins', mark.folder) : null
+}
+
+/**
+ * 沙箱子进程启动时播种哪些随包内置包(main.ts 调):被测插件点名的(sandboxRequiredPlugins),被测的是拓展时再加上
+ * 拷进沙箱的那份原插件自己 requiresPlugins 点名的(12-06 第 7 步:以前漏了,原插件依赖的内置包在沙箱里不在)。
+ * 读的是沙箱里那份(父进程刚按用户那份拷进来),不是用户那份。被测的是普通插件 = 和 sandboxRequiredPlugins 相同,标记不看。
+ */
+export async function sandboxSeedPlugins(dir: string, sandboxHome: string): Promise<Set<string>> {
+  const out = await sandboxRequiredPlugins(dir)
+  if (!sandboxExtendsId(await manifestOf(dir))) return out
+  const base = await sandboxCopiedBase(sandboxHome)
+  if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
   return out
 }
 
@@ -381,7 +417,7 @@ interface Child {
   lastOp?: { op: string; at: number; target?: string }
   shot?: string
   shotAt?: number
-  /** 起它时被测插件点名的内置包(排好序拼起来):变了 = start 要重起而不是就地重载。 */
+  /** 起它时被测插件(和拓展的原插件)点名的内置包(排好序拼起来)+ extends + 找到的原插件目录@版本:变了 = start 要重起而不是就地重载。 */
   needs?: string
   /** 用户那份 Forsion 里装没装这一份(refreshInstalled 算);正在算时又要算 = again。 */
   installed?: SandboxInstalled | null
@@ -667,7 +703,11 @@ export function createPluginSandbox(deps: SandboxDeps) {
     let c = child && !child.exited ? child : null
     // 改了 requiresPlugins:内置包只在子进程启动时播种,就地重载装不上新点名的那个,得重起(Codex 评审)
     // 拓展叠在谁上面也算进去:普通插件(requiresPlugins 里已点名原插件)改成它的拓展,点名集合不变,但要重起才拷原插件、开开关(Codex 12-05)
-    const needs = [...await sandboxRequiredPlugins(dir)].sort().join(',') + `|extends:${manifest.extendsId ?? ''}`
+    // 12-06 第 7 步:用户那份的原插件也算进去 —— 它自己点名的内置包(换了依赖要重起才播种)、找到的目录和版本
+    // (原插件升级 / 换了目录 / 后来才装上:原插件只在起沙箱时拷,就地重载拿不到新的那份)
+    const base = manifest.extendsId ? await findSandboxBase(deps.forsionHome(), manifest.extendsId).catch(() => null) : null
+    const required = new Set([...await sandboxRequiredPlugins(dir), ...(base ? await sandboxBaseRequires(base.dir) : [])])
+    const needs = [...required].sort().join(',') + `|extends:${manifest.extendsId ?? ''}|base:${base ? `${base.folder}@${base.version}` : ''}`
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口
