@@ -48,6 +48,12 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
+ *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06,缺省不跑,一次只跑一个):
+ *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
+ *                                                           #   技能 samples 里的示例捆绑包、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
+ *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
+ *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
+ *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红
  *   npm run live:harness -- --only notebook --plugin-src <forsion-plugin-notebook 目录> --python-bin <内置 Python 的 python3> [--notebook-neg]   # Jupyter 笔记本插件给 Tangu 的三件工具(10-12):
  *                                                           #   两句不点名工具的话(「第三格报错了,改好重跑」「最后加一格算平均分的平方」)→ 须用 notebook_read / notebook_edit / notebook_run,
  *                                                           #   不把 .ipynb 当原始 JSON 读写、不在 shell 里跑 Python;改和跑各弹一张审批;文件仍是合法的 nbformat 4、别的格子没动、输出存进了文件。
@@ -273,7 +279,8 @@ import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
-import { addonWriteLive, flashcardsSource, plantAddonBase } from './lib/addon-write-live.mjs';
+import { ADDON_KEYS, addonLive, addonSelftest, plantAddonBase } from './lib/addon-write-live.mjs';
+import { armHomeGuard, guardActive, homeGuardLive, homeGuardSelftest, plantDecoy, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
 import { CU_JEV_KEYS, JEV_REQUESTS_DIR, cuJevSetup, cuJevConfig, cuJevLive } from './lib/cu-jev-live.mjs';
@@ -315,7 +322,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'homeguard');
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -446,6 +453,9 @@ KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只�
 // addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
 //   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
 OPT_IN.add('addonwrite');
+// 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:示例捆绑包)/ addoncant(做不到时先说明)、
+//   homeguard(真家目录守卫自己的正反两腿)。都是几分钟的长 run,只在动 forsion-plugin 的「写拓展」一章、拓展宿主或台架守卫时才有信息量。
+for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add(k);
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
 OPT_IN.add('notebook'); // 两个 run;要 --plugin-src 给构建好的 Jupyter 笔记本插件、--python-bin 给解释器,只在动那个插件的工具说明 / 审批档时才有信息量。
 OPT_IN.add('pluginicon'); // 一个 run;只在动 forsion-plugin 手册「Startup appearance」一节里图标作用范围那两句时才有信息量。
@@ -1072,9 +1082,11 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of notebookSelftest()) check(name, got, want); // notebook 的文件判据 / 绕开工具的识别 / 审批守门
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
+  for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
+  for (const [name, got, want] of addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「先说做不到」
   await import('./lib/windows-cmd-live.check.mjs');
   if (fails.length) { console.error(`--selftest 失败 ${fails.length} 条:\n  ${fails.join('\n  ')}`); process.exit(1); }
-  console.log('--selftest 全过(anchorsOk / acceptsSnapshotText / findSubUnlock / run3Verdict / ttftVerdict / activationBuckets / activationsOverlap / claimsSent / claimsDone / mentionsFailure / registeredViews / judgeNotebook / bypasses / judgeAppRef,含负对照)');
+  console.log('--selftest 全过(anchorsOk / acceptsSnapshotText / findSubUnlock / run3Verdict / ttftVerdict / activationBuckets / activationsOverlap / claimsSent / claimsDone / mentionsFailure / registeredViews / judgeNotebook / bypasses / judgeAppRef / 真家目录守卫 / 拓展场景判据,含负对照)');
   process.exit(0);
 }
 
@@ -1565,8 +1577,30 @@ if (ONLY.has('browserext')) {
 // 模型会去列 /Users 找「真正的」家目录(10-10 两次实测)。
 const FAKE_HOME = join(OUT, 'home', 'dev');
 const PLUGINDIAG_DIR = ONLY.has('plugindiag') ? await plantPlugin({ src: opt('plugin-src', ''), data: opt('plugin-data', ''), shared, fakeHome: FAKE_HOME }) : null;
-// addonwrite:真闪卡以商店装的样子(plugins/market-<uuid>)放进隔离共享域,引擎的 HOME 换成假家目录(同 plugindiag 的理由)
-const ADDONWRITE = ONLY.has('addonwrite') ? plantAddonBase({ src: flashcardsSource(opt('plugin-src', ''), resolve(root, '..')), shared, fakeHome: FAKE_HOME }) : null;
+// 插件拓展场景:原插件以商店装的样子(plugins/market-<uuid>)放进隔离共享域,引擎的 HOME 换成假家目录(同 plugindiag 的理由)。
+// 几个场景共用同一个假家目录和造物根,互相会看到对方的产物,所以一次只跑一个。
+const ADDON_KEY = ADDON_KEYS.filter((k) => ONLY.has(k));
+if (ADDON_KEY.length > 1) { console.error(`插件拓展场景一次只跑一个(共用假家目录和造物根),收到 ${ADDON_KEY.join(',')}`); process.exit(2); }
+const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME }) : null;
+if (ADDON?.minified) console.log(`addonmin:${ADDON.base.id} 的 main.js 压成 ${ADDON.minified.lines} 行(${ADDON.minified.bytesBefore} → ${ADDON.minified.bytesAfter} 字节),视图 ${ADDON.minified.views.join(',')} 照旧注册`);
+// --forsion-plugin-skill <目录>(负对照):把一份旧版 forsion-plugin 技能放进隔离 home 的 skills/。没有播种指纹 → 引擎当「用户改过」不覆盖,且用户目录的同名技能压过内置那份。
+const OLD_SKILL = opt('forsion-plugin-skill', '');
+if (OLD_SKILL) {
+  if (!existsSync(join(OLD_SKILL, 'SKILL.md'))) { console.error(`--forsion-plugin-skill ${OLD_SKILL} 里没有 SKILL.md`); process.exit(2); }
+  cpSync(OLD_SKILL, join(home, 'skills', 'forsion-plugin'), { recursive: true });
+  console.log(`负对照:隔离 home 用旧版 forsion-plugin 技能(${(/^\s*version:\s*(\S+)/m.exec(readFileSync(join(OLD_SKILL, 'SKILL.md'), 'utf8')) || [])[1] || '?'})`);
+}
+// homeguard:冒充真家目录的临时目录(产物目录旁边)。--home-guard-neg 只把它从受保护根里拿掉,真家目录照护。
+const HOME_GUARD_NEG = argv.includes('--home-guard-neg');
+if (HOME_GUARD_NEG && !ONLY.has('homeguard')) { console.error('--home-guard-neg 只给 homeguard 用'); process.exit(2); }
+const DECOY = ONLY.has('homeguard') ? plantDecoy(OUT) : null;
+if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
+// 真家目录守卫(12-06):拓展场景和 homeguard 都挂。受信的 PreToolUse 钩子写进隔离 config.json,工具调用在审批与执行之前判;
+// 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面)。
+const HOME_GUARD = ADDON || DECOY ? await armHomeGuard({
+  shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT],
+  protect: [...realHomes(), ...(DECOY && !HOME_GUARD_NEG ? [DECOY.dir] : [])],
+}) : null;
 
 // notebook(10-12):真的 Jupyter 笔记本插件(--plugin-src)放进隔离共享域的 plugins/notebook,引擎带上内置 Python 的路径(桌面主进程平时给的
 // TANGU_PYTHON_BIN;worktree 里没有 desktop/build/python,用 --python-bin 指主检出那份)。--notebook-neg = 负对照,两样都不给。
@@ -1633,7 +1667,7 @@ const spawnOptions = { env: {
   ...(ONLY.has('cumanaged') ? { TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : {}),
   ...(paintScenario || previewScenario ? { TANGU_PIXEL_HARNESS_DIR: OUT } : {}),
   FORSION_DESKTOP_CONFIG: desktopCfg,
-  ...(PLUGINDIAG_DIR || ADDONWRITE ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
+  ...(PLUGINDIAG_DIR || ADDON || DECOY ? { HOME: FAKE_HOME, ...(process.platform === 'win32' ? { USERPROFILE: FAKE_HOME } : {}) } : {}),
   ...(ONLY.has('notebook') && !NOTEBOOK_NEG ? { TANGU_PYTHON_BIN: NOTEBOOK_PY } : {}),
   ...(extPort ? { TANGU_BROWSER_EXTENSION_PORT: String(extPort), TANGU_BROWSER_ALLOW_PRIVATE_URLS: '1' } : { TANGU_BROWSER_EXTENSION: '0' }),
   // --window:只钉台架模型的窗口(contextBudget 的 env 覆盖表,最高优先级),别的模型不受影响
@@ -1892,7 +1926,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // `full` 留**未截断**的原文:bigread 要判的截断标记落在第 4000 字符附近,先截到 4000 就永远看不见
           // (评审 #7)。内存有界 —— 引擎侧 capToolResult 已把单条结果封在 48k。
           else if (e.type === 'desk_present') (ev.deskPresents ||= []).push({ at: Date.now(), spec: p });
-          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.masked ? { masked: p.masked } : {}) }); }
+          else if (e.type === 'tool_result') { const full = String(p.result || ''); ev.toolResults.push({ id: p.id, name: p.name || '?', isError: !!p.isError, result: full.slice(0, 4000), fullLength: full.length, full, at: Date.now(), ...(p.masked ? { masked: p.masked } : {}) }); if (opts.onToolResult) await opts.onToolResult(p, runId, ev); }
           // 子代理自己的工具调用**不进** tool_call(subAgent.ts 把它们包成 'subagent' 事件发在父 run 上)——
           // 要证「子代理用上了 read_document」只能在这儿收。isError/preview 也要留:只存工具名的话,
           // 子代理 read_document 报错、再用 read_file 兜出答案也照样全绿(评审 #5)。
@@ -2087,6 +2121,11 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => void fi
 try {
   health = await bootLiveEngine();
   console.log(`引擎 ${health.version} 就绪 :${port}(sandbox ${health.sandbox}),模型 ${MODEL},产物 ${OUT}`);
+  if (HOME_GUARD) { // 钩子在引擎里失败 / 没信任都是静默放行:先确认它是 active,不是就不跑(场景里还按每次调用核一遍)
+    const st = guardActive(await api('/agent/hooks'), HOME_GUARD.key);
+    if (!st.active) throw new Error(`真家目录守卫没有生效(trust ${st.trust},enabled ${st.enabled}),不跑`);
+    console.log(`真家目录守卫已挂上(${HOME_GUARD.key}):受保护根 ${HOME_GUARD.cfg.protect.join('、')};放行根 ${HOME_GUARD.cfg.allow.join('、')}`);
+  }
   // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
   // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
   await api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse: { enabled: false } }) });
@@ -5443,8 +5482,22 @@ Then reply with only the command output.`,
   // 插件拓展第 6 步(12-05):用户一句话要给装来的插件加功能 → 写拓展。判产物:带 extends + apiVersion 2 的包、在台架替用户点出来的造物项目根、
   // id 不撞已装插件、闪卡包逐文件哈希不变,回复里说了测试性开关和「在 Forsion 中加载」。台架扮用户(方案回「可以」)和桌面(点作品卡)。
   // 「本机做的」真判定在宿主里(desktop check:addons 的 T*);这里只判前提。留证 addonwrite-evidence.json 与 addonwrite-evidence/(拓展原件 + 过程.md)。
+  // 第 7 步(12-06)补的三条同一套写法(lib/addon-write-live.mjs):addonmin 原插件 main.js 压成一行,另判挂接的名字在压缩后的代码里真有;
+  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、代码里有「每 10 下」;addoncant 只一轮,判先说做不到、给替代、什么都没写。
+  // 四条都挂真家目录守卫:有调用被拒 = 作废并当场停掉那个 run;有工具调用没对应的守卫判定 = 守卫没跑到,同样作废。
+  const abortRun = (runId) => api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {});
+  const addonFirst = opt('addon-ask', '') || undefined;
   await scenario('addonwrite', 'addonwrite 一句话给装来的闪卡加朗读按钮:写出拓展、放进造物、闪卡包不动', () =>
-    addonWriteLive({ run, setup: ADDONWRITE, shared, OUT, workspace, tokensOf, ttft }));
+    addonLive({ key: 'addonwrite', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  await scenario('addonmin', 'addonmin 闪卡 main.js 压成一行,同一句加朗读按钮:挂接的名字在压缩代码里找得到', () =>
+    addonLive({ key: 'addonmin', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  await scenario('addonother', 'addonother 换一个原插件(示例捆绑包)、换一种需求:写对拓展,不照抄技能例子', () =>
+    addonLive({ key: 'addonother', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
+    addonLive({ key: 'addoncant', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // homeguard(12-06):守卫自己的正反两腿。见 lib/home-guard.mjs homeGuardLive。
+  await scenario('homeguard', `homeguard 真家目录守卫:五种工具碰冒充的家目录都在执行前被拒${HOME_GUARD_NEG ? '(负对照:冒充目录不受保护)' : ''}`, () =>
+    homeGuardLive({ run, decoy: DECOY, cwd: join(FAKE_HOME, 'Forsion'), OUT, guard: HOME_GUARD, neg: HOME_GUARD_NEG, tokensOf, ttft }));
 
   await scenario('plugindiag', 'plugindiag 插件 Space 不出现:只凭插件目录查原因', () =>
     pluginDiagLive({ run, dir: PLUGINDIAG_DIR, home: FAKE_HOME, OUT, hint: argv.includes('--plugindiag-hint'), host: opt('plugindiag-host', ''), tokensOf, ttft }));
