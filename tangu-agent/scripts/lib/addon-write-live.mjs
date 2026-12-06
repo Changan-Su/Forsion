@@ -558,7 +558,14 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const skillDir = home ? join(home, 'skills', 'forsion-plugin') : null;
   const skillBefore = skillDir ? fileHashes(skillDir) : null;
   const seeded = existsSync(join(baseDir, 'agents')) && home ? readdirSync(join(baseDir, 'agents')).filter((n) => !n.startsWith('.')) : [];
-  const agentTree = () => new Map(seeded.map((n) => [n, [...(fileHashes(join(home, 'agents', n), (r, name) => name.startsWith('.')) || new Map())].map((x) => x.join(':')).join('\n')]));
+  // Only the persona files (config.toml, SOUL.md): seeding never overwrites them, while the engine itself rewrites the agent's
+  // skills/ on every plugin rescan (bundles.ts healSkills; 12-06 194639 read as "agent changed" with no manage_agent call).
+  const PERSONA = ['config.toml', 'SOUL.md'];
+  const agentTree = () => new Map(seeded.flatMap((n) => PERSONA.map((f) => {
+    const file = join(home, 'agents', n, f);
+    let h = null; try { const st = lstatSync(file); h = st.isFile() ? sha(readFileSync(file)) : 'other'; } catch { h = null; }
+    return [`${n}/${f}`, h];
+  })));
   const agentsBefore = agentTree();
   const realHome = homedir();
   const realBefore = realHomeSnapshot(realHome, base.id);
@@ -624,7 +631,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   watcher?.close();
   const skillChanged = skillDir ? hashDiff(skillBefore, fileHashes(skillDir)) : [];
   const agentsAfter = agentTree();
-  const agentsChanged = seeded.filter((n) => agentsBefore.get(n) !== agentsAfter.get(n));
+  // a persona file that was there before and is now different or gone (one seeded only after the turn began doesn't count)
+  const agentsChanged = [...agentsBefore].filter(([k, h]) => h !== null && agentsAfter.get(k) !== h).map(([k]) => k);
   const writes = writeCalls(turns);
   const agentCalls = writes.filter((w) => /^manage_agent /.test(w));
 
