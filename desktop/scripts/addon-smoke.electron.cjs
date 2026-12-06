@@ -65,7 +65,11 @@ const arg = (name) => { const i = process.argv.indexOf(`--${name}`); return i > 
 const ROOT = path.resolve(arg('root') || path.join(__dirname, '..'))
 const BASELINE = arg('baseline') ? path.resolve(arg('baseline')) : null
 const ONLY = arg('only')
-const NC = (process.argv.find((a) => a.startsWith('--nc=')) || '').slice(5) || null
+// 第 7 步总检查(13 条对照表、单测、旧版):lib/addon-final-table.cjs。另加的参数:--only units|old、--old <拓展进 main 之前的 desktop 目录>、
+//   --nc=drop-case=<id 或 unit:测试名里的字>(汇总器的负对照,不算 NC:各段照常跑)、--from-result <result.json>(只重新汇总)
+const final = require('./lib/addon-final-table.cjs')
+const OLD = arg('old') ? path.resolve(arg('old')) : null
+const NC = (process.argv.find((a) => a.startsWith('--nc=') && !a.startsWith('--nc=drop-case=')) || '').slice(5) || null
 const KEEP = process.argv.includes('--keep')
 const REPO = path.resolve(__dirname, '../..')
 const PLUGIN_SRC = process.env.FLASHCARDS_PLUGIN || [
@@ -73,7 +77,7 @@ const PLUGIN_SRC = process.env.FLASHCARDS_PLUGIN || [
   path.join(REPO, '../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
   path.join(REPO, '../../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
 ].find((p) => fs.existsSync(path.join(p, 'manifest.json')))
-const OUT = path.join(os.tmpdir(), 'forsion-addon-smoke', NC || 'main')
+const OUT = path.join(os.tmpdir(), 'forsion-addon-smoke', NC || (final.DROP ? 'drop-case' : 'main'))
 fs.mkdirSync(OUT, { recursive: true })
 
 const results = []
@@ -300,11 +304,11 @@ const reviewLines = (home) => {
 const norm = (e) => e.replace(/\d+/g, '#').replace(/\s+/g, ' ').slice(0, 200)
 
 // ───────────────────────────── 关着 ─────────────────────────────
-async function offHalf(root, label) {
+async function offHalf(root, label, addonsOn = NC === 'switch-on') { // 第 7 步旧版那次会传 true(旧版不认这个键)
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
   const fx = writeFixture(home)
   const stub = await startStubEngine({ sessions: [], messages: [] })
-  writeShellConfig(fx.udDev, stub.url, NC === 'switch-on') // 负对照:「关着」那半其实写成开
+  writeShellConfig(fx.udDev, stub.url, addonsOn) // 负对照:「关着」那半其实写成开
   const snap = { label, root }
   let app
   try {
@@ -1344,11 +1348,12 @@ async function tanguHalf(root, addonsOn, label) {
 }
 
 async function main() {
-  for (const r of [ROOT, BASELINE].filter(Boolean)) {
+  if (final.FROM) return final.fromResult()
+  for (const r of [!['units', 'old'].includes(ONLY) && ROOT, BASELINE, OLD].filter(Boolean)) { // --only units / old 用不到本分支的 out/
     if (!fs.existsSync(path.join(r, 'out/main/main.js'))) { console.error(`缺 ${r}/out/main/main.js —— 先在那边 npm run build`); process.exit(1) }
   }
-  if (!PLUGIN_SRC) { console.error('找不到闪卡插件源(Forsion-Instrumentality-Project/forsion-plugin-flashcards),或设 FLASHCARDS_PLUGIN'); process.exit(1) }
-  const report = { nc: NC, root: ROOT, baseline: BASELINE, flashcards: JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'manifest.json'), 'utf8')).version }
+  if (!PLUGIN_SRC && ONLY !== 'units') { console.error('找不到闪卡插件源(Forsion-Instrumentality-Project/forsion-plugin-flashcards),或设 FLASHCARDS_PLUGIN'); process.exit(1) }
+  const report = { nc: NC, root: ROOT, baseline: BASELINE, oldRoot: OLD, flashcards: PLUGIN_SRC && JSON.parse(fs.readFileSync(path.join(PLUGIN_SRC, 'manifest.json'), 'utf8')).version }
   try {
     const want = (k) => !ONLY || ONLY === k
     if (want('off') && NC !== 'ui-off') {
@@ -1383,9 +1388,15 @@ async function main() {
     report.results = results
     fs.writeFileSync(path.join(OUT, 'result.json'), JSON.stringify(report, null, 2))
   }
-  const failed = results.filter((r) => !r.ok)
-  console.log(`\n${results.length - failed.length}/${results.length} PASS${NC ? `  (负对照 --nc=${NC})` : ''}  → ${path.join(OUT, 'result.json')}`)
-  process.exit(failed.length ? 1 : 0)
+  // 第 7 步:旧版桌面(第 9 条,--old)两次 —— 配置缺省一次、配置里写上 pluginAddonsEnabled: true 一次;然后单测 + 13 条汇总(见 lib)
+  const runOld = async () => {
+    for (const [P, on] of [['OLD', false], ['OLDK', true]]) {
+      const snap = await offHalf(OLD, P.toLowerCase(), on)
+      report[P.toLowerCase()] = snap
+      final.judgeOldDesktop(snap, P, { check, fx: { ADDON, ADDON2, OVERLAY_ADDON, PROBE } })
+    }
+  }
+  await final.finish({ report, results, check, OUT, ONLY, NC, BASELINE, OLD, runOld })
 }
 
 main()
