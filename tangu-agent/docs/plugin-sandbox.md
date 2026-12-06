@@ -23,7 +23,9 @@ Forsion 进程**,只装这一个插件的开发副本:
 - **拓展**(12-05,插件拓展第 6 步):被测的清单带 `extends` 时,父进程在起子进程前把用户那份 Forsion 里装着的原插件(`findSandboxBase`:
   按包名找,商店的 `market-<uuid>` 优先;只拷包、里面的软链不跟,不带 `plugins-data` / `ctx.storage`)拷进 `<沙箱>/home/plugins/<原目录名>`,
   记在 `<沙箱根>/addon-base.json`,下次起先删掉再拷;沙箱自己的 `tangu-desktop-config.json` 写 `pluginAddonsEnabled: true`(**只在被测的是拓展时写**,
-  普通插件的配置和以前逐项相同)。原插件是内置包时经 `sandboxRequiredPlugins`(它把 `extends.id` 算进点名)照常播种。`extends` 变了 = 重起。
+  普通插件的配置和以前逐项相同)。原插件是内置包时经 `sandboxRequiredPlugins`(它把 `extends.id` 算进点名)照常播种;原插件自己 `requiresPlugins`
+  点名的随包内置包也播种(12-06,第 7 步:子进程用 `sandboxSeedPlugins`,经 `addon-base.json` 读拷进沙箱的那份,不读用户那份)。
+  `extends`、原插件点名的内置包、找到的原插件目录或版本,任一变了,再 start 就重起重拷;都没变 = 就地重载。
   渲染层把原插件的 Space / 视图 / 命令算进「这个插件的」(落脚、Ribbon、`space`、`command`、`screenshot` 的 `view`),状态 / 视图 / 报错仍只报拓展自己的;
   原插件没拷进来时 `setupError` 说清楚。沙箱里的开发副本照样算「本机做的」(读得到原插件另存的 JSON)。
 - 窗口标题「Forsion 沙箱 · 名字」/「Forsion sandbox · name」,页面自己的 `<title>` 盖不掉;
@@ -219,14 +221,16 @@ console 与最后的挂载报错 —— client_cmd 结果 text 与工具结果�
 - 引擎:`src/tools/builtin/pluginSandbox.test.ts`、`src/tools/clientCapabilityGate.test.ts`(plugin.* 只给桌面);
 - 桌面主进程:`desktop/electron/pluginSandbox.test.ts`(假子进程走真 socket:握手 / 令牌负对照 / 就地重载 / 闲置自动停 / 安装与同意绑定 /
   起停排队 / spawn 失败马上报;11-28 起:装没装 none → same → 不覆盖(same)/ force → older、store、临时目录与 node_modules 不算、超上限 unknown;
-  12-05 起:拓展的原插件拷进来、开关只在拓展时写、原插件没装、换原插件重起删旧的、普通插件逐项不变的负对照);
+  12-05 起:拓展的原插件拷进来、开关只在拓展时写、原插件没装、换原插件重起删旧的、普通插件逐项不变的负对照;
+  12-06 起:原插件点名的内置包播种(子进程读拷进来的那份)、原插件换版 / 换目录 / 换依赖 / 后来才装上时重起重拷);
 - 子进程纯函数:`desktop/electron/sandboxChild.test.ts`(按键映射、files 路径门禁:软链 / `../` / 沙箱外);
 - 演示舞台:`desktop/electron/pluginStage.test.ts`(参数清洗、目录守卫、找插件、fixture 软链、只拷普通文件、同意记录、主人与互斥);
   真 Electron `npm run check:pluginstage`(确认框两次、2560×1600 PNG、Space、时钟、隔离、selector 截图、录像能解码、脚本回放、busy、负对照、close);
 - 真 Electron:`desktop` 的 `npm run check:pluginsandbox`(父进程 + 它真起的沙箱:claim 电文、主题色跟随、隔离、保存即重载、命令、报告问题、
   对话卡、setup 抛错、安装、停止与不留孤儿、负对照;11-03 起加:插件 Space 列出来并落在上面、Ribbon 没有内置 Space、没播种内置插件、
   read → type → click → press 拿到插件的 console 与提示且截图是新的、files + `<input type=file>`、沙箱外路径负对照、右栏卡运行 / 停止两态;
-  12-05 起第 15 项:拓展和它的原插件一起装上、落到原插件的视图、拓展加的按钮在、原插件的命令跑得动;负对照 = 普通插件的沙箱里没有别的包、开关没写);
+  12-05 起第 15 项:拓展和它的原插件一起装上、落到原插件的视图、拓展加的按钮在、原插件的命令跑得动;负对照 = 普通插件的沙箱里没有别的包、开关没写;
+  12-06 起 15h 原插件点名的随包内置包也在沙箱里、15i 用户那份原插件换版后再 start 沙箱重起、拷进去的是新版本);
   `SHOT_DIR=<目录>` 落沙箱窗口、点完之后、对话卡、右栏卡截图;
 - 真模型:live 台架 `--only pluginsandbox`(台架扮桌面应答 `plugin.*`,含无能力 / 手机端两个负对照;⑤ 在沙箱里 read → type → click 并转述点完冒出的报错;
   ⑥ settings 打开设置窗口、在那扇窗里填字点保存;⑦ 命令回 pending 时不重跑、读窗口在框里选)。
