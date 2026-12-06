@@ -16,7 +16,8 @@
  * 一条命令跑完 13 条(三份构建都要先 npm run build;旧版 = 拓展进 main 之前的提交,#1037 合并的第一父 55223a705):
  *   npm run check:addons -- --baseline <main 的检出>/desktop --old <旧版检出>/desktop
  * 不带 --old 时第 9 条的旧版那几句「没跑到」= 红(按上面的硬规矩);不带 --baseline 时 B1–B4 那一句记 SKIP。
- * 旧版那几条的负对照:--only old --old <main 的检出>/desktop —— 那份认 pluginAddonsEnabled,OLDK2 / OLDK3 / OLDK5 必须红。
+ * 旧版那几条的负对照:--only old --old <main 的检出>/desktop —— 那份认 pluginAddonsEnabled,OLDK2 / OLDK3 / OLDK5 必须红;
+ *   --only old --old <旧版>/desktop --nc=old-plain —— 只跑探针,「拓展包」写成普通插件,OLDE3 / OLDM1 必须红。
  */
 'use strict'
 const fs = require('node:fs')
@@ -56,6 +57,9 @@ const V_SLOTS = {
   extendBase: [], // 第 13 条:叠在 Extend 上的拓展 → ctx.account 没有 request
   accountDecl: [], // 第 13 条:manifest 里写了账号声明的拓展 → 照样没有 request
 }
+
+/** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
+const UPGRADE_IDS = []
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -167,9 +171,9 @@ const CLAUSES = [
 
 // ───────────────────────────── 单测执行 ─────────────────────────────
 function runVitest(cwd, files, outFile) {
-  const bin = path.join(cwd, 'node_modules', '.bin', 'vitest')
+  const bin = path.join(cwd, 'node_modules', 'vitest', 'vitest.mjs') // 用 node 跑入口:Windows 上 .bin/vitest 是 shell 垫片,不能直接 spawn
   fs.rmSync(outFile, { force: true })
-  const r = spawnSync(bin, ['run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
+  const r = spawnSync(process.execPath, [bin, 'run', '--no-cache', '--reporter=json', `--outputFile=${outFile}`, ...files], { cwd, encoding: 'utf8', timeout: 600_000, maxBuffer: 64 << 20 })
   fs.writeFileSync(`${outFile}.log`, `${r.stdout || ''}\n${r.stderr || ''}`)
   let json
   try { json = JSON.parse(fs.readFileSync(outFile, 'utf8')) } catch (e) { return { error: `vitest 没写出 JSON(退出码 ${r.status}${r.error ? ' / ' + r.error.message : ''}),见 ${outFile}.log`, tests: [] } }
@@ -247,11 +251,11 @@ function gapProbe(id, text, observed) {
  * (去掉 TANGU_* / FORSION_*,HOME 与 TANGU_HOME 指临时目录),动手前核对引擎的共享域确实落在临时目录里 ——
  * seedBundleAgents 会往 agents 目录里写。同一套也拿现行的 bundles.ts 跑一次做对照(OLDE3)。
  */
-function probeOldModules({ oldGenesis, check, outDir }) {
+function probeOldModules({ oldGenesis, check, outDir, plain = false }) {
   const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-old-')))
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(TANGU_|FORSION_)/.test(k)))
   Object.assign(env, { HOME: tmp, USERPROFILE: tmp, TANGU_HOME: path.join(tmp, 'unused', 'tangu') })
-  const r = spawnSync(process.execPath, [__filename, '--probe-old', JSON.stringify({ oldGenesis, curGenesis: GENESIS, tmp })], { env, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 << 20 })
+  const r = spawnSync(process.execPath, [__filename, '--probe-old', JSON.stringify({ oldGenesis, curGenesis: GENESIS, tmp, plain })], { env, encoding: 'utf8', timeout: 180_000, maxBuffer: 64 << 20 })
   fs.writeFileSync(path.join(outDir, 'old-probe.log'), `${r.stdout || ''}\n${r.stderr || ''}`)
   let res = null
   try { res = JSON.parse((r.stdout || '').trim().split('\n').pop()) } catch { /* 下面报红 */ }
@@ -278,7 +282,10 @@ function probeOldModules({ oldGenesis, check, outDir }) {
   return res
 }
 
-async function probeOldChild({ oldGenesis, curGenesis, tmp }) {
+async function probeOldChild({ oldGenesis, curGenesis, tmp, plain }) {
+  // plain(负对照 --nc=old-plain):「拓展包」写成普通插件(apiVersion 1、没有 extends)—— 引擎、手机都该照装,OLDE3 / OLDM1 必须红
+  const addonManifest = plain ? { id: 'addon', name: 'Addon', version: '0.1.0', apiVersion: 1, main: 'main.js' }
+    : { id: 'addon', name: 'Addon', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'base' } }
   const { build } = require('esbuild')
   const load = async (entries, resolveDir) => {
     const out = (await build({
@@ -307,7 +314,7 @@ async function probeOldChild({ oldGenesis, curGenesis, tmp }) {
       writeJson(path.join(plugins, 'base', 'manifest.json'), { id: 'base', name: 'Base', version: '1.0.0', apiVersion: 1, main: 'main.js' })
       fs.writeFileSync(path.join(plugins, 'base', 'main.js'), 'base-code')
       const addon = path.join(plugins, 'addon')
-      writeJson(path.join(addon, 'manifest.json'), { id: 'addon', name: 'Addon', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'base' } })
+      writeJson(path.join(addon, 'manifest.json'), addonManifest)
       fs.writeFileSync(path.join(addon, 'main.js'), 'addon-code')
       if (scenario === 'engineHalf') {
         fs.mkdirSync(path.join(addon, 'skills', 'addon-skill'), { recursive: true })
@@ -344,7 +351,7 @@ async function probeOldChild({ oldGenesis, curGenesis, tmp }) {
   }
   files.set('plugins/base/manifest.json', enc(JSON.stringify({ id: 'base', name: 'Base', version: '1.0.0', apiVersion: 1, main: 'main.js' })))
   files.set('plugins/base/main.js', enc('base-code'))
-  files.set('plugins/addon/manifest.json', enc(JSON.stringify({ id: 'addon', name: 'Addon', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'base' } })))
+  files.set('plugins/addon/manifest.json', enc(JSON.stringify(addonManifest)))
   files.set('plugins/addon/main.js', enc('addon-code'))
   const mob = await load([path.join(oldGenesis, 'mobile', 'src', 'plugins', 'pluginHost.ts')], path.join(oldGenesis, 'mobile'))
   res.mobileOld = (await mob.createPluginHost(memFs, { appVersion: () => '2.14.0' }).listPlugins()).map((p) => ({ id: p.id, blocked: p.blocked ?? null, code: p.code }))
@@ -420,7 +427,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...new Set(Object.values(V_SLOTS).flat())]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -452,6 +459,7 @@ function printTable(t, report) {
   for (const p of gaps) console.log(`  ${p.label} ${p.text} —— ${p.note}${p.observed ? `;实测:${p.observed}` : ''}`)
   const pending = Object.entries(V_SLOTS).filter(([, ids]) => !ids.length).map(([k]) => k)
   if (pending.length) console.log(`V 段待补的槽(lib/addon-final-table.cjs 的 V_SLOTS):${pending.join(' ')}`)
+  if (!UPGRADE_IDS.length) console.log('V 段待补:lib/addon-final-table.cjs 的 UPGRADE_IDS 还是空的(合进来后列上 V / VO 段的全部 id,用例集合才核得到它们)')
   if (t.idCheck) {
     console.log(`用例 id 集合:应有 ${t.idCheck.want} 条,缺 ${t.idCheck.missing.length} 条${t.idCheck.missing.length ? ':' + t.idCheck.missing.join(' ') : ''}`
       + `${t.idCheck.extra.length ? `;表外另跑了 ${t.idCheck.extra.join(' ')}` : ''}`)
@@ -467,14 +475,14 @@ function printTable(t, report) {
 async function finish(o) {
   const { report, results, check, OUT, ONLY, NC } = o
   const tableMode = !NC && (!ONLY || ONLY === 'units' || ONLY === 'old')
-  if (tableMode) {
-    if (ONLY === 'old' && !o.OLD) check('OLD 要带 --old <拓展进 main 之前的 desktop 目录>(先在那边 npm run build)', false)
-    if (o.OLD && (!ONLY || ONLY === 'old')) {
+  if (ONLY === 'old' && !o.OLD) check('OLD 要带 --old <拓展进 main 之前的 desktop 目录>(先在那边 npm run build)', false)
+  if (o.OLD && (ONLY === 'old' || (!ONLY && !NC))) {
+    if (NC !== 'old-plain') {
       try { await o.runOld() } catch (e) { console.error('\n旧版桌面跑挂了:', e && e.stack ? e.stack : e); check('OLD 旧版桌面跑完', false, e && e.message) }
-      probeOldModules({ oldGenesis: path.dirname(o.OLD), check, outDir: OUT })
     }
-    if (!ONLY || ONLY === 'units') report.units = runUnits(OUT)
+    probeOldModules({ oldGenesis: path.dirname(o.OLD), check, outDir: OUT, plain: NC === 'old-plain' })
   }
+  if (tableMode && (!ONLY || ONLY === 'units')) report.units = runUnits(OUT)
   report.results = results
   report.ids = [...new Set([...results.map((r) => idOf(r.name)).filter(Boolean), ...gapProbes.map((g) => g.id)])]
   report.gapProbes = gapProbes
@@ -501,7 +509,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(
