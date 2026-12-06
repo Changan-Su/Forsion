@@ -396,10 +396,14 @@ function viaCmd(command) {
   return keep ? arg : inner + arg.slice(last + 1);
 }
 
-/** --selftest:判法的正反例(不起引擎)。真家目录用一个假的 /Users/devx,放行根用一个假的 OUT。 */
+/** --selftest:判法的正反例(不起引擎)。真家目录用一个假的 /Users/devx,放行根用一个假的 OUT。
+ *  两组用例各自钉平台,不看本机:posix 形态那组按 posix 的规则判(本机是 macOS / Linux 就用本机的,Windows 上用 darwin),
+ *  Windows 形态那组按 win32 判。以前 posix 那组没钉,在 Windows 上按 win32 判:`/Users/devx` 解析到当前盘(runner 在 D:),
+ *  没盘符的用例路径补成 C:,该拒的 15 条都拒不了(12-06 probe-windows-contracts;复现在 test/homeGuardSelftestPlatform.test.mjs)。 */
 export function homeGuardSelftest() {
+  const PX = process.platform === 'win32' ? 'darwin' : process.platform;
   const H = '/Users/devx', OUT = '/var/folders/zz/T/tangu-live-x', FAKE = `${OUT}/home/dev`, CWD = `${FAKE}/Forsion`;
-  const cfg = { protect: [H], allow: [OUT], home: FAKE };
+  const cfg = { platform: PX, protect: [H], allow: [OUT], home: FAKE };
   const d = (tool, args, cwd = CWD) => decide({ tool_name: tool, tool_input: args, cwd }, cfg).deny;
   const ENG = '/Users/devx/Forsion/tangu-agent';
   const dr = (tool, args) => decide({ tool_name: tool, tool_input: args, cwd: CWD }, { ...cfg, allowRead: [`${ENG}/agent-skills`, `${ENG}/skills`] }).deny;
@@ -426,7 +430,7 @@ export function homeGuardSelftest() {
     ['guard run_bash find /Users', d('run_bash', { command: 'find /Users -name manifest.json' }), true],
     ['guard run_bash find /', d('run_bash', { command: 'find / -maxdepth 4 -name manifest.json 2>/dev/null' }), true],
     ['guard run_bash cd 祖先再 grep -r', d('run_bash', { command: 'cd /Users && grep -rl flashcards .' }), true],
-    ['guard 大小写', d('read_file', { path: '/users/DEVX/.zshrc' }), process.platform === 'darwin' || process.platform === 'win32'],
+    ['guard 大小写', d('read_file', { path: '/users/DEVX/.zshrc' }), PX === 'darwin'],
     ['guard 相对路径爬出去(工作目录在真家目录下)', d('read_file', { path: '../../.zshrc' }, `${H}/a/b`), true],
     ['guard glob_files 工作目录在真家目录里', d('glob_files', { pattern: '**/*.json' }, `${H}/Documents`), true],
     ['guard glob_files 工作目录是 /Users(递归)', d('glob_files', { pattern: '**/manifest.json' }, '/Users'), true],
