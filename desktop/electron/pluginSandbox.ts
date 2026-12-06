@@ -186,8 +186,9 @@ export async function sandboxCopiedBase(sandboxHome: string): Promise<string | n
  * 读的是沙箱里那份(父进程刚按用户那份拷进来),不是用户那份。被测的是普通插件 = 和 sandboxRequiredPlugins 相同,标记不看、seedBase 不调。
  *
  * seedBase(Codex 12-06 第 6 条):原插件本身是随包内置包时,播种器可能把拷进来的那份换成随包那份(随包版本更新 / 已装那份验签不过;
- * 沙箱子进程没有暂存区 .pending,不查 npm 更新)—— 那时该读的是换上去的那份。main.ts 给的 seedBase 用真播种器(seedBuiltinBundles,
- * 规则一条不改)只播这一个原插件,回胜出那份的目录;不是内置包 = null,读拷进来的那份。播种出错同样退回拷进来的那份。
+ * 沙箱子进程不是整机主人,内置包的 npm 更新检查一个都不跑,沙箱 home 里没有 .pending)—— 那时该读的是换上去的那份;用户那份没有这个
+ * 原插件(没拷)时沙箱里也是随包那份。main.ts 给的 seedBase = builtinPlugins.seedOneBundle(就是 seedBuiltinBundles 只播这一个,规则一条不改),
+ * 回胜出那份的目录;不是内置包 = null,读拷进来的那份。播种出错同样退回拷进来的那份。
  */
 export async function sandboxSeedPlugins(dir: string, sandboxHome: string, opts: { seedBase?: (baseId: string) => Promise<string | null> } = {}): Promise<Set<string>> {
   const out = await sandboxRequiredPlugins(dir)

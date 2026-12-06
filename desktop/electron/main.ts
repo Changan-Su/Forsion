@@ -97,7 +97,7 @@ import './editContextMenu' // 编辑区系统右键菜单(评审 G4-08):导入�
 import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
-import { builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, installedDirFor, lockedPluginIds, seedBuiltinBundles, setBundleOff } from './builtinPlugins'
+import { builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
@@ -3929,15 +3929,9 @@ app.whenReady().then(async () => {
   // 沙箱里看到的就不是「只有这一个插件」(11-03 反馈)。旧版沙箱播种过的也撤掉 —— 删的是沙箱自己的 home。
   // 演示舞台:点名的插件就是要的那几个(父进程已把用户装的那份包拷进来;随包的更新才替换、不降级)
   // 被测的是拓展:拷进沙箱的那份原插件自己点名的内置包也播种(12-06;读的是沙箱 home 里那份,见 sandboxSeedPlugins)。
-  // 原插件本身是随包内置包:先用同一个播种器只播它(随包更新才替换、不降级、验签,规则不变),读胜出那份点名的(Codex 12-06 第 6 条);
-  // 下面整批播种再碰到它就是「已是这一版」不动
-  const seedSandboxBase = async (id: string): Promise<string | null> => {
-    const s = allBundleSources.find((x) => x.id === id)
-    if (!s) return null
-    const root = join(forsionHomeDir(), 'plugins')
-    await seedBuiltinBundles(root, [s], { appVersion: app.getVersion() })
-    return installedDirFor(root, id)
-  }
+  // 原插件本身是随包内置包:先用同一个播种器只播它(随包更新才替换、不降级、验签,规则不变),读胜出那份点名的(Codex 12-06 第 6 条,
+  // seedOneBundle);下面整批播种再碰到它就是「已是这一版」不动
+  const seedSandboxBase = (id: string): Promise<string | null> => seedOneBundle(join(forsionHomeDir(), 'plugins'), allBundleSources, id, { appVersion: app.getVersion() })
   const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })) : null
   if (sandboxNeeds && /[\\/](sandbox|stages)[\\/][a-z0-9-]+[\\/]home$/.test(forsionHomeDir())) for (const s of allBundleSources) if (!sandboxNeeds.has(s.id)) await rm(join(forsionHomeDir(), 'plugins', s.id), { recursive: true, force: true }).catch(() => {})
   const bundleSources = sandboxNeeds ? allBundleSources.filter((s) => sandboxNeeds.has(s.id)) : allBundleSources

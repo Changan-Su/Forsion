@@ -24,8 +24,11 @@ Forsion 进程**,只装这一个插件的开发副本:
   按包名找,商店的 `market-<uuid>` 优先;只拷包、里面的软链不跟,不带 `plugins-data` / `ctx.storage`)拷进 `<沙箱>/home/plugins/<原目录名>`,
   记在 `<沙箱根>/addon-base.json`,下次起先删掉再拷;沙箱自己的 `tangu-desktop-config.json` 写 `pluginAddonsEnabled: true`(**只在被测的是拓展时写**,
   普通插件的配置和以前逐项相同)。原插件是内置包时经 `sandboxRequiredPlugins`(它把 `extends.id` 算进点名)照常播种;原插件自己 `requiresPlugins`
-  点名的随包内置包也播种(12-06,第 7 步:子进程用 `sandboxSeedPlugins`,经 `addon-base.json` 读拷进沙箱的那份,不读用户那份)。
-  `extends`、原插件点名的内置包、找到的原插件目录或版本,任一变了,再 start 就重起重拷;都没变 = 就地重载。
+  点名的随包内置包也播种(12-06,第 7 步:子进程用 `sandboxSeedPlugins`,经 `addon-base.json` 读拷进沙箱的那份,不读用户那份;
+  原插件本身是内置包时先用同一个播种器只播它(`seedOneBundle`,随包更新才替换、不降级、验签),读胜出那份点名的)。
+  重起键(`sandboxNeedsKey`):被测插件点名的、`extends`、原插件那一段(目录名、版本、它自己点名的依赖连同各自的 `minVersion`,单独一段,
+  不并进被测插件点名的集合),任一变了再 start 就重起重拷;都没变 = 就地重载。正在跑的那个记的是拷完、起子进程之前按沙箱里那份算的键。
+  原插件依赖的最低版本只有用户那份 npm 更新过的内置包满足时,沙箱里照旧只有随包那份(和普通插件一样,沙箱不拷用户那份的依赖包)。
   渲染层把原插件的 Space / 视图 / 命令算进「这个插件的」(落脚、Ribbon、`space`、`command`、`screenshot` 的 `view`),状态 / 视图 / 报错仍只报拓展自己的;
   原插件没拷进来时 `setupError` 说清楚。沙箱里的开发副本照样算「本机做的」(读得到原插件另存的 JSON)。
 - 窗口标题「Forsion 沙箱 · 名字」/「Forsion sandbox · name」,页面自己的 `<title>` 盖不掉;

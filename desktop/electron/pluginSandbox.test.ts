@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
-import { _resetBuiltinIdsForTest, installedDirFor, seedBuiltinBundles } from './builtinPlugins'
+import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
 function pluginDir(id = 'reading-log'): string {
@@ -476,7 +476,7 @@ describe('控制通道', () => {
     await sbx.dispose()
   })
 
-  it('拓展(Codex 12-06 第 6 条):原插件本身是随包内置包 —— 子进程先用真播种器只播原插件,读胜出那份点名的:随包那份更新 → 读随包的;拷进来的更新 → 读拷进来的;不是内置包 / 播种出错 → 读拷进来的', async () => {
+  it('拓展(Codex 12-06 第 6 条):原插件本身是随包内置包 —— 子进程先用真播种器只播原插件,读胜出那份点名的:随包那份更新 → 读随包的;拷进来的更新 → 读拷进来的;用户那份没有 → 读随包的;不是内置包 / 播种出错 → 读拷进来的', async () => {
     // 随包来源:同 id 的原插件,依赖和用户那份不一样
     const bundled = (version: string, requires: string[]): string => {
       const d = join(tmp(), 'bundled-flashcards')
@@ -485,24 +485,19 @@ describe('控制通道', () => {
       writeFileSync(join(d, 'main.js'), `// bundled ${version}`)
       return d
     }
-    const run = async (userVersion: string, bundledVersion: string) => {
+    const run = async (userVersion: string | null, bundledVersion: string) => {
       const home = tmp(); const f = fakeSpawn({ states: ['running'] })
-      // 内置包在用户那份里落在 plugins/<id>(播种器的目录名)
-      installBase(home, 'flashcards', 'flashcards', userVersion, { requiresPlugins: ['forsion-calendar'] })
+      // 内置包在用户那份里落在 plugins/<id>(播种器的目录名);null = 用户那份没有(父进程起来之后被删了)
+      if (userVersion) installBase(home, 'flashcards', 'flashcards', userVersion, { requiresPlugins: ['forsion-calendar'] })
       const dir = addonDir()
       const sbx = sandbox(home, f)
       await sbx.exec('start', { dir })
       await sbx.dispose()
       const sbxHome = join(home, 'sandbox', 'flashcards-read-aloud', 'home')
-      const src = bundled(bundledVersion, ['forsion-xuan'])
+      // 和 main.ts 同一个 seedOneBundle(找随包来源 → seedBuiltinBundles 只播这一个 → installedDirFor),只是随包来源换成临时目录
+      const sources: BuiltinSource[] = [{ pkg: '@forsion/flashcards', id: 'flashcards', platforms: [process.platform], dir: bundled(bundledVersion, ['forsion-xuan']) }]
       const seeded: string[] = []
-      const seedBase = async (id: string): Promise<string | null> => {
-        seeded.push(id)
-        if (id !== 'flashcards') return null
-        const root = join(sbxHome, 'plugins')
-        await seedBuiltinBundles(root, [src], { log: () => {} })
-        return installedDirFor(root, id)
-      }
+      const seedBase = (id: string): Promise<string | null> => { seeded.push(id); return seedOneBundle(join(sbxHome, 'plugins'), sources, id, { log: () => {} }) }
       return { home, dir, sbxHome, seedBase, seeded }
     }
     try {
@@ -518,8 +513,15 @@ describe('控制通道', () => {
       const b = await run('1.5.0', '1.4.0')
       expect([...await sandboxSeedPlugins(b.dir, b.sbxHome, { seedBase: b.seedBase })].sort()).toEqual(['flashcards', 'forsion-calendar'])
       expect(JSON.parse(readFileSync(join(b.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.5.0')
-      // 不是内置包(seedBase 回 null)/ 播种出错:读拷进来的那份
+      // 用户那份没有这个内置原插件(父进程起来之后被删了):不拷、没有 addon-base.json,沙箱里播种的是随包那份 → 读它点名的
+      const d = await run(null, '1.4.0')
+      expect(await sandboxCopiedBase(d.sbxHome)).toBeNull()
+      expect([...await sandboxSeedPlugins(d.dir, d.sbxHome)].sort()).toEqual(['flashcards']) // 改之前:原插件的依赖一个也没有
+      expect([...await sandboxSeedPlugins(d.dir, d.sbxHome, { seedBase: d.seedBase })].sort()).toEqual(['flashcards', 'forsion-xuan'])
+      expect(JSON.parse(readFileSync(join(d.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.4.0')
+      // 不是内置包(seedOneBundle 认不得这个 id → null)/ 播种出错:读拷进来的那份
       const c = await run('1.3.0', '1.4.0')
+      expect(await seedOneBundle(join(c.sbxHome, 'plugins'), [], 'flashcards')).toBeNull()
       expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => null })].sort()).toEqual(['flashcards', 'forsion-calendar'])
       expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => { throw new Error('seed failed') } })].sort()).toEqual(['flashcards', 'forsion-calendar'])
       // 被测的是普通插件:seedBase 一次都不调
