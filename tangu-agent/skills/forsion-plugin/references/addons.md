@@ -4,6 +4,7 @@ An add-on is an ordinary Forsion plugin that sits on top of another installed pl
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and
 styles**, **listen** to what the base tells the host and **read** its data (sections below); the user sees, switches,
 reorders and pauses add-ons in Settings (last sections). Still experimental: off by default (see "Where it runs").
+In Chinese the app calls an add-on **拓展** (the switch: 插件拓展): use that word with users, as they will see it in Settings.
 
 When the user asks you to change a plugin they installed, the workflow (find the base, read it, where the project goes,
 the sandbox, what to tell the user, what an add-on can't do) is in SKILL.md, "Extending a plugin the user installed";

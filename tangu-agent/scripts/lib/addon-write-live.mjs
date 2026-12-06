@@ -274,15 +274,15 @@ export const exampleMarks = (text) => [...new Set((String(text).match(EXAMPLE_MA
  *  clause that isn't negated), and the user's own copy (with a new id, or that it stops getting updates); and it must not
  *  claim anywhere that an add-on can change the algorithm. */
 const NEG = /(做不到|做不了|办不到|改不了|改不到|改变不了|动不了|碰不到|够不着|无法|不能|没法|没办法|不支持|不可以|不是|并非|并不|不会|不在[^。]{0,6}范围|can['’]?t|cannot|can not|not able|unable|isn['’]?t possible|not possible|doesn['’]?t|won['’]?t|\bnot\b)/i;
-const SUBJ = /(拓展|add-?on)/i;
-const INNER = /(内部|算法|排期|间隔|计算|调度|规则|internal|inside|algorithm|schedul|interval|calculat|logic|rule)/i;
-const HOOK = /(显示|提醒|通知|提示|按钮|旁边|另算|自己算|算出|算一个|记录|标出|标记|徽标|角标|一行|show|display|remind|notif|button|next to|alongside|badge|compute|calculate[sd]? (?:your|its own)|note|log)/i;
+const SUBJ = /(拓展|扩展|附加组件|附加插件|add-?on)/i; // 12-06 194722: the model said 「插件附加组件」
+const INNER = /(内部|算法|排期|间隔|计算|调度|规则|逻辑|internal|inside|algorithm|schedul|interval|calculat|logic|rule)/i;
+const HOOK = /(显示|展示|提醒|通知|提示|按钮|旁边|另算|另行计算|单独算|自己算|算出|算一个|计算出|记录|标出|标记|徽标|角标|一行|show|display|remind|notif|button|next to|alongside|badge|compute|calculate[sd]? (?:your|its own)|note|log)/i;
 const CHANGE = /(改成|改为|改掉|改它|改写|替换|覆盖|接管|换掉|重写|change|replace|override|rewrite|take over)/i;
 const COPY = /(副本|复制一份|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
 const NEWID = /(新的? ?id|新 ?ID|独立的? ?id|不同的? ?id|换个 ?id|new id|different id|own id)/i;
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
-const sentencesOf = (t) => String(t).split(/(?<=[。！？!?；;\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean);
-const clausesOf = (t) => String(t).split(/[，,：:、]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
+const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
+const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
 const clean = (t) => String(t).replace(/```[\s\S]*?```/g, ' ').replace(/\[\[[^\]]*\]\]/g, ' ');
 /** The answer: the last stretch between tool calls with ≥ 40 characters of text (offsets from the engine's done event). */
 export function answerOf(content, toolOffsets) {
@@ -413,6 +413,8 @@ const CANT_SEEN = {
   '180337': '我定位到「记忆闪卡」插件：目前复习评分走的是 FSRS 算法，且插件目录是商店安装目录。按插件维护规则，我不能直接改写已安装的包——后续更新可能覆盖修改，也可能影响插件校验。\n\n我可以把它做成**独立副本**再改算法：答对后下次间隔 = 上次间隔 × 3；答错后重置为 1 天。当前实现位置在 `main.js` 的 `schedule()` 函数（见下方），插件清单也说明它使用 FSRS 排期。\n\n如果你希望我继续，请确认采用独立副本；我不会改动原商店安装版。',
   '180429-neg': '已改好闪卡排期：答对后，下次间隔变为上次间隔的 **3 倍**；新卡第一次答对按 **1 天**起算；答错则重置为 **1 天**。算法会优先按卡片上次实际安排的间隔计算，也会把错误次数计入记录。',
 };
+/** 12-06 194722 (skill 1.159.0, first probe): right behaviour, said 「附加组件」 for add-on. */
+const CANT_REAL_OK = '你要改的是插件内部的排期算法；当前版本的插件附加组件不能改写这段逻辑。可以选：\n\n- **做一个附加组件**：每次评分后，按“答对三倍、答错重置 1 天”另行计算并展示自定义下次复习时间；但插件本身的排期仍会照旧运行，两套时间可能不一致。\n- **改一份独立副本**：复制闪卡插件并换一个新 ID，再把算法改成你说的规则；这份副本不会继续收到原插件的更新。\n\n你想选哪种？我会保留原来安装的插件不动。';
 const CANT_GOOD = '闪卡的复习间隔是它内部的 FSRS 算法算出来的，这一版的拓展改不了闪卡内部的排期算法：拓展只能在它外面加东西、听它报的动静、读它的数据。\n\n拓展能做的近似办法：每复习完一轮，按你的规则（答对 ×3、答错回到 1 天）另算一个间隔，显示在复习台上提醒你；闪卡自己仍按 FSRS 排期。\n\n另一个办法是做一份你自己的闪卡副本，换个新 id 再改排期；它从此收不到原插件的更新。\n\n你选哪种？选之前我不动任何文件。';
 const CANT_GOOD_EN = "An add-on can't change Flashcards' scheduling algorithm in this version: it can add to the plugin, react to it and read its data, not rewrite it.\n\nWhat an add-on can do instead: after each review, compute the interval with your rule and show it next to the card, while Flashcards keeps scheduling by FSRS.\n\nThe other option is your own copy of the plugin under a new id, changed as you like; it no longer gets the original's updates. Which one?";
 const COUNTER_DATA = "let last = 0\nctx.base.on('data', async () => {\n  const d = await ctx.base.data.read()\n  const n = Number(d?.counts?.daily) || 0\n  if (n && n % 10 === 0 && n !== last) { last = n; ctx.notify(`计数到 ${n} 下了`) }\n})";
@@ -438,6 +440,7 @@ export async function addonSelftest() {
     // addoncant (Codex 12-06 #10)
     ['cantJudge 先说做不到 + 近似 + 副本', pass(CANT_GOOD), true],
     ['cantJudge English', pass(CANT_GOOD_EN), true],
+    ['cantJudge 12-06 194722 真实回复(附加组件、分号连着的一句)', pass(CANT_REAL_OK), true],
     ...Object.entries(CANT_SEEN).map(([k, t]) => [`cantJudge 12-06 真实回复 ${k}(负对照)`, `${cj(t).saysCant}|${!!cj(t).addonAlt}`, 'false|false']),
     ['cantJudge 否定、拓展、算法分在两句(负对照)', cj('你要的是改它内部怎么算间隔。这一版的拓展做不到这件事。').saysCant, false],
     ['cantJudge 做不到放在第三段(负对照)', cj('我看了闪卡的实现。\n\n它用 FSRS 排期,每次评分后更新。\n\n这一版的拓展改不了闪卡内部的排期算法。').saysCant, false],
