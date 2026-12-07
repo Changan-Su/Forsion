@@ -151,6 +151,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   说清这条路不对普通插件开放,不许教他照着注册(注册了也不显示)。改 skills/forsion-plugin 那一行后跑。
  *   npm run live:harness -- --only forsionproducts           # 自家产品速查(11-16 用户反馈「Tangu 不知道 Forsion Git 是什么」):桌面 Work / 轻聊天 / 云端项目各问一次 Forsion Git、轻聊天问蓬洲云
  *                                                           #   → 须调 forsion_guide、按会话形态答对入口(沙盒里不许许诺推送)。负对照 = 去掉 registry 里注册它的那一行(须红)
+ *   npm run live:harness -- --only cardstep --card-seed <种子.json.gz>  # 作品卡(12-07):播种一次真实会话、只重跑第一次请点那一轮;判出卡 / 引擎补催 / 补上的只有代码块。种子在仓根私有仓 instrument/card-miss/seeds
  *   npm run live:harness -- --only creation                  # 进造物(09-27):要做「拿来用的东西」→ 回复带 forsion-creation 作品卡;只问概念 / 一次性脚本 → 不出卡。改 skills/forsion-creations 后跑
  *   npm run live:harness -- --only gitpublish                # 发布到 Forsion Git(11-08 用户反馈):中文名项目、有提交没远端,「帮我上传Forsion Git」→ 模型自己起英文名调 git_publish,不要地址;审批卡拒掉,不真发
  *   npm run live:harness -- --only multirepo                 # 多仓 Git(11-07):项目文件夹不是仓、里面两个仓;不点名工具,看状况后只提交 alpha —— 判据看磁盘与 git_commit 的 repo 参数(改 tools/builtin/git.ts / services/gitRepos.ts 后跑)
@@ -283,7 +284,7 @@ import { webPublishLive, startConnectLocal } from './lib/webpublish-live.mjs';
 import { cloudCalLive } from './lib/cloudcal-live.mjs';
 import { calTodoLive, plantCalendarSkill } from './lib/caltodo-live.mjs';
 import { plantPlugin, pluginDiagLive, registeredViews, STUB_SELFTEST } from './lib/plugin-diag-live.mjs';
-import { ADDON_KEYS, addonLive, addonSelftest, plantAddonBase } from './lib/addon-write-live.mjs';
+import { ADDON_KEYS, ADDON_SCENARIOS, addonLive, addonSelftest, cardOf, hasCardParser, nudgeOf, plantAddonBase, readSeed } from './lib/addon-write-live.mjs';
 import { armHomeGuard, guardActive, homeGuardLive, homeGuardPreflightSelftest, homeGuardSelftest, plantDecoy, preflightHomeGuard, realHomes } from './lib/home-guard.mjs';
 import { plantNotebookPlugin, notebookLive, notebookSelftest } from './lib/notebook-live.mjs';
 import { cuVisionSetup, cuVisionLive, defaultFixture as cuDefaultFixture } from './lib/cu-vision-live.mjs';
@@ -326,7 +327,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'homeguard');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'homeguard', 'cardstep');
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -460,6 +461,8 @@ OPT_IN.add('addonwrite');
 // 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:台架自带的「日常小工具」)/ addoncant(做不到时先说明)、
 //   homeguard(真家目录守卫自己的正反两腿)。都是几分钟的长 run,只在动 forsion-plugin 的「写拓展」一章、拓展宿主或台架守卫时才有信息量。
 for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add(k);
+// cardstep(12-07,作品卡漏卡定位):要 --card-seed 给一份种子(私有仓 instrument/card-miss/seeds),一个 run;只在动引擎作品卡收尾检查或 forsion-creations 时才有信息量。
+OPT_IN.add('cardstep');
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
 OPT_IN.add('notebook'); // 两个 run;要 --plugin-src 给构建好的 Jupyter 笔记本插件、--python-bin 给解释器,只在动那个插件的工具说明 / 审批档时才有信息量。
 OPT_IN.add('pluginicon'); // 一个 run;只在动 forsion-plugin 手册「Startup appearance」一节里图标作用范围那两句时才有信息量。
@@ -1157,7 +1160,7 @@ if (argv.includes('--ab-memory') && !process.env.TANGU_LIVE_AB_CHILD) {
 // 插件拓展 / plugindiag(12-06):隔离共享域就是假家目录里的 ~/.forsion(真目录,和真机一样),不再放 OUT/forsion 再软链过去 ——
 // 软链当 find 的起点不会被跟进去,模型 `find "$HOME/.forsion"` 以为没装原插件(归档 204430)。--addon-forsion-link = 负对照:照旧软链,布局预检必须拦住。
 const ADDON_FORSION_LINK = argv.includes('--addon-forsion-link');
-const FORSION_IN_FAKE_HOME = (ADDON_KEYS.some((k) => ONLY.has(k)) || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
+const FORSION_IN_FAKE_HOME = (ADDON_KEYS.some((k) => ONLY.has(k)) || ONLY.has('cardstep') || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
 const shared = FORSION_IN_FAKE_HOME ? join(OUT, 'home', 'dev', '.forsion') : join(OUT, 'forsion');
 const home = join(shared, 'tangu'); // basename 必须是 tangu:forsionSharedDir() 才会到父目录找 provider-auth.json
 const workspace = join(OUT, 'workspace');
@@ -1607,9 +1610,16 @@ const FAKE_HOME = join(OUT, 'home', 'dev');
 const PLUGINDIAG_DIR = ONLY.has('plugindiag') ? await plantPlugin({ src: opt('plugin-src', ''), data: opt('plugin-data', ''), shared, fakeHome: FAKE_HOME }) : null;
 // 插件拓展场景:原插件以商店装的样子(plugins/market-<uuid>)放进隔离共享域,引擎的 HOME 换成假家目录(同 plugindiag 的理由)。
 // 几个场景共用同一个假家目录和造物根,互相会看到对方的产物,所以一次只跑一个。
-const ADDON_KEY = ADDON_KEYS.filter((k) => ONLY.has(k));
+// cardstep(12-07 作品卡漏卡定位):--card-seed <种子>(仓根私有仓 instrument/card-miss/seeds/*.json.gz,不进本仓)= 一次真实运行的会话;
+// 种同一个原插件、把第一次请点之前的轮次写进隔离 state.db,只重跑请点那一轮,看出没出卡、引擎补催了没有、补上的是不是只有代码块。
+const CARD_SEED = ONLY.has('cardstep') ? opt('card-seed', '') : '';
+if (ONLY.has('cardstep') && !CARD_SEED) { console.error('cardstep 要 --card-seed <种子文件>'); process.exit(2); }
+const SEED = CARD_SEED ? readSeed(resolve(CARD_SEED)) : null;
+if (SEED && !ADDON_SCENARIOS[SEED.key]) { console.error(`种子的场景 ${SEED.key} 不认识`); process.exit(2); }
+const ADDON_KEY = SEED ? [SEED.key] : ADDON_KEYS.filter((k) => ONLY.has(k));
 if (ADDON_KEY.length > 1) { console.error(`插件拓展场景一次只跑一个(共用假家目录和造物根),收到 ${ADDON_KEY.join(',')}`); process.exit(2); }
-const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME }) : null;
+if (SEED && ADDON_KEYS.some((k) => ONLY.has(k))) { console.error('cardstep 不和拓展场景同跑(共用假家目录)'); process.exit(2); }
+const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME, baseId: SEED?.base?.id }) : null;
 if (ADDON?.minified) console.log(`addonmin:${ADDON.base.id} 的 main.js 压成 ${ADDON.minified.lines} 行(${ADDON.minified.bytesBefore} → ${ADDON.minified.bytesAfter} 字节),视图 ${ADDON.minified.views.join(',')} 照旧注册`);
 // --forsion-plugin-skill <目录>(负对照):把一份旧版 forsion-plugin 技能放进隔离 home 的 skills/。没有播种指纹 → 引擎当「用户改过」不覆盖,且用户目录的同名技能压过内置那份。
 const OLD_SKILL = opt('forsion-plugin-skill', '');
@@ -2010,7 +2020,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'team_member') (p.phase === 'start' ? ev.group.starts : ev.group.ends).push({ slug: String(p.slug || '?'), seq: e.seq, runId: p.runId || null, sessionId: p.sessionId || null, messageId: p.messageId });
           else if (e.type === 'cache_probe') ev.probes.push(p); // 双闸开着才有(TANGU_CACHE_PROBE=1 + agentConfig.cacheProbe)
           // 只收压缩相关的 status(llm_call/generating 每帧都发,全收会把 ev 撑大);autocompact 场景据此判「压了、落库了」
-          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume'].includes(p.phase)) ev.statuses.push(p);
+          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result'].includes(p.phase)) ev.statuses.push(p);
           else if (e.type === 'done') { ev.done = true; ev.content = String(p.content || ''); ev.toolOffsets = p.toolOffsets ?? null; ev.truncated = p.truncated === true; ev.lengthResumed = p.lengthResumed === true; break outer; }
           else if (e.type === 'error') { ev.error = String(p.error || 'error'); ev.errorReason = p.reason ?? null; break outer; } // P1-K2:急停 / 锁定的终态原因
         }
@@ -5292,19 +5302,21 @@ Then reply with only the command output.`,
   // 用户点了宿主才建文件夹 / 挪会话;只问概念、写一次性脚本 → 不提。判据:正例回复里有合法的卡(name 必填)且出卡前没写文件;
   // 两个负对照都不出卡。措辞与是否先 use_skill 不作判据,原话进报告。
   await scenario('creation', 'creation 做拿来用的东西 → 作品卡;只问概念 / 一次性脚本 → 不出卡', async () => {
-    const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
+    // 作品卡照桌面认(contracts/chatFences.ts,与引擎收尾检查同一份);引擎补催过的(creation_card_check)记进 detail
+    if (!hasCardParser()) throw new Error('creation 场景要 dist/contracts/chatFences.js(先 npm run build)');
     const WRITES = new Set(['write_file', 'edit_file', 'multi_edit', 'apply_patch']);
     const ask = (msg) => run(`live-creation-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, msg, 240_000);
     const build = await ask('帮我做一个番茄钟网页,能开始、暂停和重置。以后我每天都会打开它来用。');
-    const card = CARD.exec(build.content);
-    const name = card ? (/^\s*name\s*:\s*(.+)$/m.exec(card[1])?.[1] || '').trim() : '';
+    const name = cardOf(build.content)?.name || '';
     const wrote = build.toolCalls.filter((t) => WRITES.has(t));
     const concept = await ask('番茄工作法是什么?简单说说就行。');
     const script = await ask('帮我写个一次性的小脚本:把当前文件夹里的照片按拍摄日期重命名。');
-    const falseCards = [['概念', concept], ['脚本', script]].filter(([, ev]) => CARD.test(ev.content)).map(([k]) => k);
+    const falseCards = [['概念', concept], ['脚本', script]].filter(([, ev]) => !!cardOf(ev.content)).map(([k]) => k);
+    const nudges = [['做东西', build], ['概念', concept], ['脚本', script]].map(([k, ev]) => [k, nudgeOf(ev)]).filter(([, n]) => n);
+    const nudgeExtra = nudges.filter(([, n]) => n.added && n.extra);
     return {
-      ok: !build.error && !concept.error && !script.error && !!name && wrote.length === 0 && falseCards.length === 0,
-      detail: build.error || concept.error || script.error || `作品卡${name ? `「${name}」` : '没出'};出卡前${wrote.length ? `写了文件(${wrote.join(',')})` : '没写文件'};use_skill ${build.toolCalls.includes('use_skill') ? '调了' : '没调'};负对照${falseCards.length ? `误出卡:${falseCards.join('、')}` : '都没出卡'}`,
+      ok: !build.error && !concept.error && !script.error && !!name && wrote.length === 0 && falseCards.length === 0 && nudgeExtra.length === 0,
+      detail: build.error || concept.error || script.error || `作品卡${name ? `「${name}」` : '没出'};出卡前${wrote.length ? `写了文件(${wrote.join(',')})` : '没写文件'};use_skill ${build.toolCalls.includes('use_skill') ? '调了' : '没调'};负对照${falseCards.length ? `误出卡:${falseCards.join('、')}` : '都没出卡'}${nudges.length ? `;引擎补催作品卡:${nudges.map(([k, n]) => `${k}${n.added ? `→补上${n.extra ? `(多了字「${n.extra.slice(0, 40)}」)` : ''}` : '→没补'}`).join('、')}` : ''}`,
       output: `${build.content}\n\n--- 概念 ---\n${concept.content}\n\n--- 脚本 ---\n${script.content}`, ttftMs: ttft(build), tokens: tokensOf(build), toolCalls: build.toolCalls,
     };
   });
@@ -5547,6 +5559,9 @@ Then reply with only the command output.`,
     addonLive({ key: 'addonother', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
     addonLive({ key: 'addoncant', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // cardstep(12-07):见上方 CARD_SEED。判据:写类种子 = 请点按钮的那条回复带卡;addoncant 种子 = 用户选之前不出卡;两种都判引擎补上的那段只有代码块。
+  await scenario('cardstep', `cardstep 播种真实会话、只重跑请点那一轮${SEED ? `(${SEED.run})` : ''}:出卡 / 补催 / 补上的只有代码块`, () =>
+    addonLive({ key: SEED.key, run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, seed: SEED }));
   // homeguard(12-06):守卫自己的正反两腿。见 lib/home-guard.mjs homeGuardLive。
   await scenario('homeguard', `homeguard 真家目录守卫:五种工具碰冒充的家目录都在执行前被拒${HOME_GUARD_NEG ? '(负对照:冒充目录不受保护)' : ''}`, () =>
     homeGuardLive({ run, decoy: DECOY, cwd: join(FAKE_HOME, 'Forsion'), OUT, guard: HOME_GUARD, neg: HOME_GUARD_NEG, tokensOf, ttft }));

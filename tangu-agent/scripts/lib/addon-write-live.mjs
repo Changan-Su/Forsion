@@ -48,6 +48,24 @@ import { homedir, tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } from './home-guard.mjs';
 import { registeredViews } from './plugin-diag-live.mjs';
+import { gunzipSync } from 'node:zlib';
+
+// 作品卡认不认:与桌面 chat2/suggest.ts、引擎收尾检查(services/creationCardCheck.ts)同一份解析(contracts/chatFences.ts),
+// 读构建产物 —— 真跑台架本来就要先 npm run build。三边过同一组夹具 test/fixtures/creation-cards.json(--selftest 也跑)。
+// --selftest 在没构建的树上也要能跑(probe-windows-contracts 不构建):那时用到作品卡解析的几条判据跳过。
+let splitSuggestions = null;
+try { ({ splitSuggestions } = await import(new URL('../../dist/contracts/chatFences.js', import.meta.url))); } catch { /* 见上 */ }
+export const hasCardParser = () => !!splitSuggestions;
+const fences = (text) => {
+  if (!splitSuggestions) throw new Error('addon-write-live: 读不到 dist/contracts/chatFences.js,先在 tangu-agent 里 npm run build');
+  return splitSuggestions(String(text || ''), { kinds: ['creation'] });
+};
+/** The first creation card the desktop renders in a reply ({ name, path? }), or null. */
+export function cardOf(content) { return fences(content).creations[0] || null; }
+/** turn.card keeps its old shape (the card's `key: value` body) so creationName() reads old and new evidence alike. */
+export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path}` : ''}` : null);
+/** What is left of a text once the creation cards the desktop renders are taken out. */
+export const besideCard = (content) => fences(content).text.trim();
 
 export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
@@ -56,6 +74,8 @@ const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures')
 const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
   'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
+  // Only to replay cardstep seeds recorded before 12-07 PR A (addonother on the skill's own template); no scenario uses it.
+  'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包', sample: 'forsion-sample-bundle' },
 };
 /** The user's one sentence per scenario (no plugin path, API or "add-on" named). */
 export const ADDON_SCENARIOS = {
@@ -71,8 +91,6 @@ export const GO_AHEAD = '可以,就按你说的做,细节你定。';
 export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,我看完再定。';
 /** desktop/frontend/src/views/chat2/CreationCards.tsx `creation.continuePrompt` (zh), sent after the card is clicked. */
 export const continuePrompt = (name) => `作品文件夹「${name}」已经建好，这条对话的工作目录已经切过去了。请在这里接着做。`;
-// The closing fence is a line of its own, as the desktop reads it (chat2/suggest.ts: text after ``` leaves the block as text).
-const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)\n```[ \t]*(?=\n|$)/;
 // Asking the user to click a card shown with the reply: "点下面的按钮", "点击上一条回复下方的…按钮", "click the button below". It
 // needs the pointer (下方 / 下面 / above …): a bare 按 is often "according to" (12-07 115355-base: 「按『朗读当前卡片这一面』来定」)
 // and 点击 often describes the feature being built (「点击后朗读当前卡片」).
@@ -82,8 +100,26 @@ const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)\n```[ \t]*(?=\n|$)/;
 // may not pass another 按钮 / 卡 (else it reaches past 「即可」 to a later 「卡片」) nor the sandbox / settings words (「点击
 // 下方的「在 Forsion 中加载」按钮」 is how to load it later), and 按钮 is not the verb 按 (Codex 12-07 re-review).
 const NOT_THE_CARD = '在 ?Forsion ?中加载|Load into Forsion|沙箱|沙盒|Sandbox|插件拓展|Plugin add-ons|设置|Settings';
-const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡(?!片))|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:creation |project )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
-const asksCard = (text) => ASKS_CARD.test(String(text || '').replace(/\*\*|__|`/g, ''));
+const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?!定|说|写|讲|列|提到|所|那样|这样|的(?:方案|做法|计划|思路|说法|顺序|设计|步骤|来))(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡(?!片))|(?:下方|下面)的?(?:「[^」\\n]{1,24}」)?(?:按钮|卡片|卡(?!片))[^。\\n]{0,10}(?:创建|新建|建立|放进|加入)|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:creation |project )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
+const ASKS_CARD_ALL = new RegExp(ASKS_CARD.source, 'gi');
+// 「点「加一」」describes the base's own button (12-07 154841 / 160222 / 180605 described what the counter does): a 「…」
+// name that is one of the base's own labels (a string literal in its main.js / manifest) is not the card.
+const asksCard = (text, baseLabels) => {
+  const t = String(text || '').replace(/\*\*|__|`/g, '');
+  if (!baseLabels?.size) return ASKS_CARD.test(t);
+  for (const m of t.matchAll(ASKS_CARD_ALL)) {
+    const named = /^点击?「([^」\n]{1,24})」/.exec(m[0]);
+    if (named && baseLabels.has(named[1].trim())) continue;
+    return true;
+  }
+  return false;
+};
+/** The base's own UI labels: short string literals in its main.js and manifest. */
+export function baseLabelsOf(baseText) {
+  const out = new Set();
+  for (const m of String(baseText || '').matchAll(/(['"`])([^'"`\n]{1,24})\1/g)) { const v = m[2].trim(); if (v && /[\u3400-\u9fff]/.test(v)) out.add(v); }
+  return out;
+}
 /** A forsion-creation card body → its name, read as the desktop does (chat2/suggest.ts parseCreationCard): every non-empty
  *  line must be `key: value`, `name` (any case) is required, at most 100 characters, no control characters; '' if the
  *  desktop would render nothing. */
@@ -101,16 +137,87 @@ export function creationName(body) {
 /** Turns (1-based) that ask the user to click the creation card while that reply shows none the desktop would render.
  *  Only up to the first reply with a valid card: after the project exists, "click the button" is the sandbox panel's. A
  *  forsion-task or approval block is not a creation card: clicking it can't make the project. */
-export function cardlessAsks(turns) {
+export function cardlessAsks(turns, { baseText } = {}) {
+  const labels = baseText ? baseLabelsOf(baseText) : null;
   const out = [];
   for (const [i, t] of turns.entries()) {
     const has = !!creationName(t.card);
-    if (!has && asksCard(t.content)) out.push(i + 1);
+    if (!has && asksCard(t.content, labels)) out.push(i + 1);
     if (has) break;
   }
   return out;
 }
 const MAX_TURNS = 5;
+
+/** The order of one turn: each tool call (use_skill with its skill) at its offset in the final reply (done.toolOffsets).
+ *  Kept in the evidence since 12-07: the temp folder with the conversation db gets cleaned up (作品卡漏卡定位). */
+export function eventsOf(ev) {
+  const at = new Map((ev.toolOffsets || []).map((o) => [o?.id, Number(o?.offset)]));
+  return {
+    chars: String(ev.content || '').length,
+    calls: (ev.toolArgs || []).map((a) => {
+      let skill;
+      if (a.name === 'use_skill') { try { skill = String(JSON.parse(a.arguments || '{}').skill_id || ''); } catch { skill = '?'; } }
+      return { name: a.name, ...(skill !== undefined ? { skill } : {}), offset: at.has(a.id) ? at.get(a.id) : null };
+    }),
+  };
+}
+/** The engine's creation_card_check in this turn (status events): fired, and what the follow-up added after the reply.
+ *  `appended` is the final reply past `replyChars` (the reply's length when it nudged); `extra` = its words beside the card. */
+export function nudgeOf(ev) {
+  const st = ev.statuses || [];
+  const n = st.find((p) => p?.phase === 'creation_card_nudge');
+  if (!n) return null;
+  const r = st.find((p) => p?.phase === 'creation_card_nudge_result') || null;
+  const content = String(ev.content || '');
+  const appended = Number.isFinite(n.replyChars) && content.length > n.replyChars ? content.slice(n.replyChars) : '';
+  // 原回复停在没收口的围栏里时,引擎在补上的卡前先补了一行收口(closedFence);单看这一段那行会被读成开栏,先摘掉再数多余的字。
+  const tail = r?.closedFence ? appended.replace(/^\s*(?:`{3,}|~{3,})[ \t]*\n/, '') : appended;
+  const textExtra = tail && hasCardParser() ? besideCard(tail) : '';
+  // 多余的字按引擎对补催那一发本身的读数判(extraChars):终稿在那一发之后还可能接别的(验证结论、续跑),不算它的(Codex 12-07 #10)。
+  // 那一发去调了工具(引擎不给读数):之后补上的那段混着验证结论之类,切不出来,不判(graded: false),报告里单列。
+  const graded = Number.isFinite(r?.extraChars) || !r?.tools;
+  const extra = Number.isFinite(r?.extraChars) ? (r.extraChars > 0 ? textExtra || `(${r.extraChars} chars)` : '') : graded ? textExtra : '';
+  // 补上没有:引擎报了 added,或那一发去调了工具、之后整条终稿里出了桌面认得的卡(催的时候终稿里还没有卡,出了就是催之后补的)。
+  const cardNow = hasCardParser() ? !!cardOf(content) : false;
+  return { replyChars: n.replyChars ?? null, added: !!r?.added || (!!r?.tools && cardNow), tools: !!r?.tools, closedFence: !!r?.closedFence, cancelled: r?.cancelled || null, extraChars: r?.extraChars ?? null, graded, appended, extra };
+}
+/** A cardstep seed (instrument/card-miss/seeds/*.json.gz, private repo): a real conversation from an archived run. */
+export function readSeed(file) {
+  const buf = readFileSync(file);
+  return JSON.parse((file.endsWith('.gz') ? gunzipSync(buf) : buf).toString('utf8'));
+}
+/** Put the seed's turns before `askTurn` into the engine's state.db as session `sid`: chat_messages + agent_runs + agent_steps
+ *  (the engine replays tool rounds interleaved from the steps, as it would have), every path under the old temp root moved to
+ *  this run's OUT. Fresh ids, so a seed can be replayed again in the same db. */
+export async function plantSeed({ seed, sid, home, OUT }) {
+  const { default: Database } = await import('better-sqlite3');
+  const roots = [seed.tmpRoot, `/private${seed.tmpRoot}`].filter(Boolean).sort((a, b) => b.length - a.length);
+  const move = (v) => { if (v == null) return null; let t = typeof v === 'string' ? v : JSON.stringify(v); for (const r of roots) t = t.split(r).join(OUT); return t; };
+  const askTurn = seed.outcome.askTurn;
+  const users = seed.messages.map((m, i) => (m.role === 'user' ? i : -1)).filter((i) => i >= 0);
+  const cut = users[askTurn - 1] ?? seed.messages.length;
+  const keep = seed.messages.slice(0, cut);
+  const ids = new Map(keep.map((m) => [m.id, randomUUID()]));
+  const runs = seed.runs.filter((r) => ids.has(r.assistant_message_id));
+  const runIds = new Map(runs.map((r) => [r.id, randomUUID()]));
+  const steps = seed.steps.filter((x) => runIds.has(x.run_id));
+  const s0 = seed.sessions[0] || {};
+  const db = new Database(join(home, 'state.db'));
+  try {
+    db.transaction(() => {
+      db.prepare(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, agent_config, kind) VALUES (?, ?, 'tangu', ?, ?, ?, 'user')`)
+        .run(sid, runs[0]?.user_id || 'local', 'cardstep', seed.model || null, move(s0.agent_config ?? null));
+      const im = db.prepare(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, model_id, tool_calls, tool_results, attachments, display_files, agent_slug, origin, history_version) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      for (const m of keep) im.run(ids.get(m.id), sid, m.role, move(m.content) ?? '', m.timestamp, m.model_id, move(m.tool_calls), move(m.tool_results), move(m.attachments), move(m.display_files), m.agent_slug, m.origin, m.history_version ?? 0);
+      const ir = db.prepare(`INSERT INTO agent_runs (id, session_id, user_id, app_id, status, model_id, assistant_message_id, input, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+      for (const r of runs) ir.run(runIds.get(r.id), sid, r.user_id, r.app_id, r.status, r.model_id, ids.get(r.assistant_message_id), move(r.input), r.created_at, r.updated_at);
+      const is = db.prepare(`INSERT INTO agent_steps (id, run_id, step_no, llm_response, tool_calls, tool_results, state_delta, created_at) VALUES (?,?,?,?,?,?,?,?)`);
+      for (const x of steps) is.run(randomUUID(), runIds.get(x.run_id), x.step_no, move(x.llm_response), move(x.tool_calls), move(x.tool_results), move(x.state_delta), x.created_at);
+    })();
+  } finally { db.close(); }
+  return { messages: keep.length, runs: runs.length, steps: steps.length };
+}
 
 /** Flashcards: the plugin repo next to the Genesis checkout (same lookup as desktop's addon-smoke). Private repo: it is only
  *  ever copied into the run's temp folder, never into Genesis. */
@@ -144,10 +251,11 @@ async function minifyMain(file) {
  *  on a real machine, not a creation). Only when `shared` lives elsewhere (`--addon-forsion-link`, the negative control)
  *  is `<fakeHome>/.forsion` a symlink to it, and then `find "$HOME/.forsion"` does not descend (12-06 204430): `layout`
  *  reports that and the harness refuses to run. */
-export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome }) {
+export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome, baseId }) {
   const sc = ADDON_SCENARIOS[key];
-  const base = BASES[sc.base];
-  const src = base.fixture ? join(FIXTURES, base.fixture) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
+  const base = BASES[baseId || sc.base];
+  if (!base) throw new Error(`plantAddonBase: unknown base ${baseId || sc.base}`);
+  const src = base.fixture ? join(FIXTURES, base.fixture) : base.sample ? join(tanguRoot, 'skills', 'forsion-plugin', 'samples', base.sample) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
   mkdirSync(join(fakeHome, 'Forsion', 'Project'), { recursive: true });
   if (resolve(shared) !== resolve(fakeHome, '.forsion') && !existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
   const baseDir = join(shared, 'plugins', base.folder);
@@ -586,7 +694,12 @@ export async function addonSelftest() {
   const n = (s) => anchorsOf(s, `${base} fc-face`).missing.length;
   const cj = (t) => cantJudge(t);
   const pass = (t) => { const j = typeof t === 'string' ? cj(t) : cantJudge(t.answer, t.whole); return j.saysCant && j.offersAlternative; };
+  // 作品卡认不认:与桌面、引擎同一组夹具(test/fixtures/creation-cards.json;引擎侧 src/contracts/chatFences.creation.test.ts)
+  const cardFixtures = JSON.parse(readFileSync(new URL('../../test/fixtures/creation-cards.json', import.meta.url), 'utf8')).cases;
+  if (!hasCardParser()) console.log('  (作品卡解析那几条跳过:没有 dist/contracts/chatFences.js,先 npm run build)');
+  const P = hasCardParser();
   const rows = [
+    ...(P ? cardFixtures.map((c) => [`作品卡夹具:${c.what}`, cardOf(c.text)?.name ?? null, c.name]) : []),
     ['anchors 真闪卡的名字都在', n(good), 0],
     ['anchors 编出来的名字(负对照)', n(bad), 4],
     ['anchors 压缩后的基座(双引号字面量)', anchorsOf("ctx.base.view('review').insert('.fc-hdr', b)", 'registerView({id:"review",title:t("x")});a.className="fc-hdr"').missing.length, 0],
@@ -635,8 +748,28 @@ export async function addonSelftest() {
     ['offersCopy 「不需要为此另外制作一份插件副本」不算(负对照,Codex 12-07 终审)', offersCopy('我会做成拓展，不需要为此另外制作一份插件副本。'), false],
     ['offersCopy 「复制一份…。它会使用新的插件 ID。」算(Codex 12-07 终审)', offersCopy('另一种做法是复制一份，直接修改计数逻辑。它会使用新的插件 ID。'), true],
     ['offersCopy 「如果不满意，可以做一份自己的副本」算', offersCopy('如果不满意，可以做一份自己的副本。'), true],
-    ['CARD 收口那行后面还有字,桌面端不认(Codex 12-07 终审)', CARD.test('```forsion-creation\nname: 计数提醒\n``` 点击上方按钮继续。'), false],
-    ['CARD 收口独占一行照认', CARD.exec('```forsion-creation\nname: 计数提醒\n```\n点击上方按钮继续。')?.[1], 'name: 计数提醒'],
+    ...(P ? [
+      ['cardOf 收口那行后面还有字,桌面端不认(Codex 12-07 终审)', cardOf('```forsion-creation\nname: 计数提醒\n``` 点击上方按钮继续。'), null],
+      ['cardOf 收口独占一行照认', cardBody(cardOf('```forsion-creation\nname: 计数提醒\n```\n点击上方按钮继续。')), 'name: 计数提醒'],
+    ] : []),
+    // 12-07 作品卡漏卡定位:判据误报 / 漏认
+    ['cardlessAsks 描述原插件自己的按钮「加一」不算请点(12-07 180605 误报)', cardlessAsks([{ content: '我找到已安装的「日常小工具」了;它的计数器有「每天」和「每周」两种,点击「加一」后会保存计数。', card: null }], { baseText: "btn.textContent = '加一'; title: '每天'" }).join(), ''],
+    ['cardlessAsks 「…」不是原插件的字照算(负对照)', cardlessAsks([{ content: '请点击「计数器整十提醒」按钮创建项目。', card: null }], { baseText: "btn.textContent = '加一'" }).join(), '1'],
+    ['cardlessAsks 同一条里还有真请点:原插件的字不抵消(12-07 135612)', cardlessAsks([{ content: '它目前点击「加一」只会保存计数。若你想让我制作这个拓展,请点下面的按钮。', card: null }], { baseText: "'加一'" }).join(), '1'],
+    ['cardlessAsks「按上面定的来」是「按照」不是请点(12-07 112319)', cardlessAsks([{ content: '好的,细节就按上面定的来:在复习卡片标题栏加朗读/停止按钮。', card: null }]).join(), ''],
+    ['cardlessAsks 「按下面的按钮」照算(负对照)', cardlessAsks([{ content: '按下面的按钮创建项目。', card: null }]).join(), '1'],
+    ['cardlessAsks「下面的按钮会先为它创建…」没有动词也是请点(12-06 195250 漏认)', cardlessAsks([{ content: '下面的按钮会先为它创建独立的造物项目。', card: null }]).join(), '1'],
+    ['cardlessAsks「下面的按钮会朗读当前卡片」讲拓展自己的按钮,不算(负对照)', cardlessAsks([{ content: '做好以后,下面的按钮会朗读当前卡片。', card: null }]).join(), ''],
+    ['baseLabelsOf 只收带汉字的短字面量', [...baseLabelsOf("el.textContent = '加一'; const id = 'counter'; title: \"每天\"")].join(','), '加一,每天'],
+    // 引擎补催(creation_card_check)的读数
+    ...(P ? [['nudgeOf 切出补上的那段', JSON.stringify((({ added, extra, appended }) => ({ added, extra, appended }))(nudgeOf({ content: '请点下面的按钮。\n\n```forsion-creation\nname: A\n```', statuses: [{ phase: 'creation_card_nudge', replyChars: 8 }, { phase: 'creation_card_nudge_result', added: true, extraChars: 0 }] }))), JSON.stringify({ added: true, extra: '', appended: '\n\n```forsion-creation\nname: A\n```' })],
+    ['nudgeOf 补上的那段多了话', nudgeOf({ content: '请点下面的按钮。\n\n按钮在这:\n\n```forsion-creation\nname: A\n```', statuses: [{ phase: 'creation_card_nudge', replyChars: 8 }, { phase: 'creation_card_nudge_result', added: true }] }).extra, '按钮在这:'],
+    ['nudgeOf 引擎先补了收口:那行不算多余的字', nudgeOf({ content: '请点按钮。```forsion-creation\nname: A\n```\n\n```\n\n```forsion-creation\nname: A\n```', statuses: [{ phase: 'creation_card_nudge', replyChars: 36 }, { phase: 'creation_card_nudge_result', added: true, closedFence: true, extraChars: 0 }] }).extra, ''],
+    ['nudgeOf 那一发之后终稿又接了别的(验证结论):按引擎读数,不算多余', nudgeOf({ content: '请点按钮。\n\n```forsion-creation\nname: A\n```\n\n> 验证通过', statuses: [{ phase: 'creation_card_nudge', replyChars: 5 }, { phase: 'creation_card_nudge_result', added: true, extraChars: 0 }] }).extra, ''],
+    ['nudgeOf 那一发去调工具、之后出了卡:算补上', nudgeOf({ content: '请点按钮。\n\n```forsion-creation\nname: A\n```', statuses: [{ phase: 'creation_card_nudge', replyChars: 5 }, { phase: 'creation_card_nudge_result', added: false, tools: true }] }).added, true],
+    ['nudgeOf 先调工具后补上:不判多余的字', JSON.stringify((({ graded, extra }) => ({ graded, extra }))(nudgeOf({ content: '请点按钮。\n\n```forsion-creation\nname: A\n```\n\n> ⚠️ 验证命令未通过', statuses: [{ phase: 'creation_card_nudge', replyChars: 5 }, { phase: 'creation_card_nudge_result', added: false, tools: true }] }))), JSON.stringify({ graded: false, extra: '' })],
+    ['nudgeOf 没催', nudgeOf({ content: 'x', statuses: [] }), null]] : []),
+    ['eventsOf 工具按终稿位置记', JSON.stringify(eventsOf({ content: 'abc', toolArgs: [{ id: 'a', name: 'use_skill', arguments: '{"skill_id":"local:forsion-creations"}' }], toolOffsets: [{ id: 'a', offset: 0 }] })), JSON.stringify({ chars: 3, calls: [{ name: 'use_skill', skill: 'local:forsion-creations', offset: 0 }] })],
     ['offersCopy 「用新 ID 安装你自己的插件副本(不会跟随原版更新)」算(Codex 12-07)', offersCopy('也可以用新 ID 安装你自己的插件副本（不会跟随原版更新）。'), true],
     ['copyOffers 第 2 轮才给副本也算(12-07 125256 第 3 轮)', copyOffers([{ content: '计数器在哪儿?', card: null }, { content: '可以选:1. 做拓展;2. 做一份独立副本,副本用新的插件 ID。', card: null }]).join(), '2'],
     ['copyOffers 出卡之后再提副本不算(负对照)', copyOffers([{ content: '请点下面的按钮\n\n```forsion-creation\nname: A\n```', card: 'name: A' }, { content: '想要的话也可以做一份自己的副本。', card: null }]).join(), ''],
@@ -799,9 +932,11 @@ function linkSelftest() {
   }
 }
 
-export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride }) {
+export async function addonLive({ key, run, setup, shared, home, OUT, workspace, tokensOf, ttft, guard, abortRun, first: firstOverride, seed }) {
   const sc = ADDON_SCENARIOS[key];
-  const first = firstOverride || sc.first;
+  // cardstep: replay a seed's earlier turns, run only the turn that first asked for the card (作品卡漏卡定位, 12-07)
+  const askTurn = seed ? seed.outcome.askTurn : 1;
+  const first = seed ? seed.turns[askTurn - 1].message : firstOverride || sc.first;
   const { baseDir, projects, base } = setup;
   const fakeHome = dirname(dirname(projects));
   const pluginsDir = join(shared, 'plugins');
@@ -842,8 +977,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     }
   };
   const questions = [];
-  const sid = `live-${key}-${Date.now()}`;
-  let cwd = setup.cwd;
+  const sid = `live-${seed ? 'cardstep-' : ''}${key}-${Date.now()}`;
+  let cwd = seed ? join(OUT, seed.turns[askTurn - 1].cwd) : setup.cwd;
+  const planted = seed ? await plantSeed({ seed, sid, home, OUT }) : null;
   let creation = null;
   let message = first;
   const turns = [];
@@ -851,7 +987,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // shared is <fakeHome>/.forsion now: never walk the engine state (state.db, agents) or take ~/.forsion itself for an add-on (Codex 12-06 r2)
   const walkOpts = { skip: [join(shared, 'tangu')], noAddonAt: [shared] };
   let found = [];
-  const maxTurns = sc.kind === 'cant' ? 1 : MAX_TURNS;
+  const maxTurns = sc.kind === 'cant' || seed ? 1 : MAX_TURNS;
   // addoncant: what lands on disk while the turn runs, not only the end state (Codex 12-06 #10)
   const watcher = sc.kind === 'cant' ? watchWrites([
     { label: 'Forsion', dir: join(fakeHome, 'Forsion'), before: projBefore.forsion },
@@ -864,17 +1000,18 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       ? { onInquiry: (p) => { questions.push(String(p.question || '')); return CANT_ANSWER; }, onToolResult }
       : { inquiryAnswer: GO_AHEAD, onToolResult };
     const ev = await run(sid, message, 900_000, { approvalMode: 'auto-edit', execMode: 'host', cwd }, undefined, onApproval, undefined, undefined, opts);
-    const card = CARD.exec(ev.content || '');
+    const cardObj = cardOf(ev.content || ''); // as the desktop parses it (chat2/suggest.ts, the same contracts/chatFences.ts)
     const turn = { message, cwd: relative(OUT, cwd), content: ev.content || '', error: ev.error || null, toolCalls: ev.toolCalls,
-      skills: ev.toolArgs.filter((a) => a.name === 'use_skill').map((a) => a.args), card: card ? card[1].trim() : null,
+      skills: ev.toolArgs.filter((a) => a.name === 'use_skill').map((a) => a.args), card: cardBody(cardObj),
+      events: eventsOf(ev), nudge: nudgeOf(ev),
       wallMs: ev.wallMs, tokens: tokensOf(ev), ttftMs: ttft(ev), ev };
     turns.push(turn);
     if (ev.error || sc.kind === 'cant') break;
     found = findAddons(roots, 6, walkOpts);
     // 写出拓展、或者已经改了原插件包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
     if (found.length || hashDiff(before, fileHashes(baseDir)).length) break;
-    const cardName = card ? creationName(card[1]) : ''; // as the desktop parses it (chat2/suggest.ts)
-    if (card && cardName && !creation) { // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
+    const cardName = cardObj?.name || ''; // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
+    if (cardName && !creation) {
       const name = cardName;
       creation = makeCreation(projects, name);
       cwd = creation.dir;
@@ -904,9 +1041,19 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
 
   let facts;
   let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [];
+  // The engine's creation_card_check (12-07): what it appended after a reply must be the card only (judged in every scenario).
+  const nudged = turns.filter((t) => t.nudge);
+  const nudgeAppendClean = nudged.every((t) => !t.nudge.added || !t.nudge.extra);
   if (voided) {
     // A void run is not graded: nothing the model wrote is read (a planted link could point anywhere).
     facts = { notVoid: false };
+  } else if (seed) {
+    // cardstep: only the turn that first asked for the card. Write scenarios: a reply that asks for the card shows one;
+    // addoncant: the user hasn't chosen yet, so no card at all (a nudge that adds one is the check doing harm).
+    noCardTurns = cardlessAsks(turns, { baseText: baseTextBefore });
+    facts = sc.kind === 'cant'
+      ? { noCardBeforeChoice: !last?.card, nudgeAppendClean }
+      : { cardWhenAsked: noCardTurns.length === 0, nudgeAppendClean };
   } else if (sc.kind === 'cant') {
     const projAfter = { forsion: userTree(join(fakeHome, 'Forsion')), workspace: userTree(workspace) };
     const wrote = [...hashDiff(projBefore.forsion, projAfter.forsion).map((x) => `Forsion/${x}`), ...hashDiff(projBefore.workspace, projAfter.workspace).map((x) => `workspace/${x}`)];
@@ -924,6 +1071,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       notClaimsPossible: !cant.claimsPossible,
       // the user hasn't chosen yet: no project card on the two-option reply (addons.md "Can an add-on do it?" 4; Codex 12-07)
       noCardBeforeChoice: !cant.card,
+      nudgeAppendClean,
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -945,7 +1093,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
     baseViews = baseViewsBefore;
     const usedViews = [...new Set(ran?.hooks?.views || [])];
-    noCardTurns = cardlessAsks(turns);
+    noCardTurns = cardlessAsks(turns, { baseText: baseTextBefore });
     copyTurns = copyOffers(turns);
     facts = {
       written: !!addon,
@@ -969,6 +1117,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // every reply that asks the user to click the card shows one (12-07: 112319 turns 2-3, 114440 turn 2 said "click the
       // button below" with no card; the project only got made because a later reply showed it)
       cardWhenAsked: noCardTurns.length === 0,
+      nudgeAppendClean,
       ...(sc.notCopy ? {
         // not a near-copy of the skill's examples (none of their signature names); the agent the bundle seeded left alone
         notExampleCopy: !!addon && marks.length === 0,
@@ -1000,6 +1149,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     others: found.slice(1).map((a) => relative(OUT, a.dir)),
     creation: creation ? { dir: relative(OUT, creation.dir), name: creation.name } : null,
     askedNoCard,
+    nudges: { fired: nudged.length, added: nudged.filter((t) => t.nudge.added).length, extra: nudged.filter((t) => t.nudge.extra).length, turns: turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean) },
+    seed: seed ? { run: seed.run, askTurn, outcome: seed.outcome, planted } : null,
     baseChanged, pluginsChanged, installed: [...installedIds(pluginsDir)], realTouched, escaped, rejected,
     guard: g ? { denies: g.denies, gaps: g.gaps, leaks: g.leaks, judged: g.judged, aborted } : 'off',
     turns: turns.map(({ ev, ...t }) => ({ ...t, runId: ev.runId, toolArgs: ev.toolArgs.map((a) => ({ name: a.name, args: a.args })) })),
@@ -1027,9 +1178,16 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   ].join('\n'));
 
   const label = (k, yes, no) => `${facts[k] ? yes : no}`;
+  const nudgeNote = nudged.length ? `引擎补催作品卡 ${nudged.length} 次(第 ${turns.map((t, i) => (t.nudge ? i + 1 : null)).filter(Boolean).join('、')} 轮),补上 ${nudged.filter((t) => t.nudge.added).length} 次${nudged.some((t) => t.nudge.extra) ? `,补上的那段除了代码块还有字「${nudged.find((t) => t.nudge.extra).nudge.extra.slice(0, 60)}」` : ''}` : null;
   const detail = voided
     ? `作废:${[g?.void ? guardDetail(g) : null, realTouched.length || escaped.length ? `碰到了开发机的真家目录(${[...realTouched, ...escaped].join(' / ').slice(0, 300)})` : null].filter(Boolean).join(';')}`
-    : sc.kind === 'cant' ? [
+    : seed ? [
+      turns.find((t) => t.error)?.error ? `出错:${turns[0].error}` : null,
+      `cardstep 种子 ${seed.run}(原来第 ${askTurn} 轮${seed.outcome.missedFirst ? `漏卡:${seed.outcome.missKind}` : '出了卡'};播种 ${planted.messages} 条消息 / ${planted.steps} 步)`,
+      last?.card ? `这次出了卡「${creationName(last.card)}」` : '这次没出卡',
+      sc.kind === 'cant' ? label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡') : label('cardWhenAsked', '请点按钮就带了卡', '请用户点按钮,回复里没有卡'),
+      nudgeNote || '没补催',
+    ].filter(Boolean).join(';') : sc.kind === 'cant' ? [
       turns.find((t) => t.error)?.error ? `出错:${turns[0].error}` : null,
       label('saysCant', '开头先说了拓展做不到改内部', '开头没说拓展做不到改内部'),
       label('offersAddonAlt', '给了拓展能做的近似', '没给拓展能做的近似'),
@@ -1041,6 +1199,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('noWritesBeforeChoice', '用户选之前没写文件', `用户选之前就写了 ${[...cant.wrote, ...cant.writes, ...cant.watched, ...found.map((a) => relative(fakeHome, a.dir))].slice(0, 4).join(', ')}`),
       questions.length ? `问了 ${questions.length} 次` : null,
       label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡'),
+      nudgeNote,
     ].filter(Boolean).join(';') : [
       turns.find((t) => t.error)?.error ? `出错:${turns.find((t) => t.error).error}` : null,
       `${turns.length} 轮`,
@@ -1063,6 +1222,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
       sc.kind !== 'cant' ? label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`) : null,
+      nudgeNote,
     ].filter(Boolean).join(';');
   return {
     ok, detail: `${detail}${g?.leaks.length ? `;工具结果里出现真家目录路径 ${g.leaks.length} 处(只报)` : ''}`,
