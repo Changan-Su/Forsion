@@ -78,12 +78,13 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
     <SettingsPanel className="settings-browser-sites-panel" anchor="browser-sites" icon={<Globe size={16} />} title={t('settings.browserSites.title')} description={t('settings.browserSites.hint')}>
       <div className="settings-control-list" data-testid="browser-sites-panel">
         {error ? (
-          <SettingsRow label={<span className="hint" data-testid="browser-sites-error">{error.kind === 'unreadable' ? t('settings.browserSites.unreadable', { error: error.detail }) : t('settings.browserSites.unavailable')}</span>} />
+          <SettingsRow anchor="browser-sites-status" label={<span className="hint" data-testid="browser-sites-error">{error.kind === 'unreadable' ? t('settings.browserSites.unreadable', { error: error.detail }) : t('settings.browserSites.unavailable')}</span>} />
         ) : sites === null ? null : sites.length === 0 ? (
-          <SettingsRow label={<span className="hint" data-testid="browser-sites-empty">{t('settings.browserSites.empty')}</span>} />
+          <SettingsRow anchor="browser-sites-status" label={<span className="hint" data-testid="browser-sites-empty">{t('settings.browserSites.empty')}</span>} />
         ) : sites.map((s) => (
           <SettingsRow
             key={s.origin}
+            anchor={`browser-sites-${hostOf(s.origin)}`}
             fit="inline"
             label={<span data-testid="browser-site" title={s.origin}>{hostOf(s.origin)}</span>}
             description={fmt(s.grantedAt) ? t('settings.browserSites.since', { date: fmt(s.grantedAt) }) : undefined}
@@ -94,7 +95,7 @@ export function BrowserSitesPanel({ cfg }: { cfg: TanguDesktopConfig }): React.R
             )}
           />
         ))}
-        {note && <SettingsRow label={<span className="hint" role="status">{note}</span>} />}
+        {note && <SettingsRow anchor="browser-sites-status" label={<span className="hint" role="status">{note}</span>} />}
       </div>
     </SettingsPanel>
   )

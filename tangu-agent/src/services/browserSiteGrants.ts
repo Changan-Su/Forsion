@@ -70,8 +70,8 @@ function update<T>(mutate: (store: Store) => { next?: Store; result: T }): T {
     const { next, result } = mutate(r.store);
     if (!next) return result;
     const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
     try {
+      writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 }); // 写到一半磁盘满:下面一并删掉半截的临时文件
       if (!stillMine()) throw new Error(`${FILE} lock was taken over; nothing was written`);
       renameSync(tmp, file);
     } catch (e) { rmSync(tmp, { force: true }); throw e; }

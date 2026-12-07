@@ -304,26 +304,11 @@ async function cdpBoundSite(sessionId: string, b: BoundTab): Promise<string | nu
   return tab ? siteOf(tab.url) : null;
 }
 
-/**
- * 审批闸认定这一次动作落在哪个网站(卡上写给用户看的那个 / 放行名单认的那个),按工具调用 id 记下;
- * 执行前在同一个标签上现读一次,网站变了(用户自己点走了、页面跳走了、另一个工具换了标签)就不动手 ——
- * 否则「允许 A」的批准会落到 B 上(Codex 12-07)。同一网站里换页不拦。没记的调用照旧执行。
- */
-const approvedSites = new Map<string, { site: string; at: number }>();
-const APPROVED_SITE_TTL_MS = 6 * 60 * 60_000; // 批了却没执行(被打断)的条目,过期清掉
-export function expectUserTabSite(callId: string | undefined, site: string): void {
-  if (!callId) return;
-  const now = Date.now();
-  for (const [k, v] of approvedSites) if (now - v.at > APPROVED_SITE_TTL_MS) approvedSites.delete(k);
-  approvedSites.set(callId, { site, at: now });
-}
-function takeExpectedSite(ctx: ToolContext): string | undefined {
-  if (!ctx.toolCallId) return undefined;
-  const e = approvedSites.get(ctx.toolCallId);
-  approvedSites.delete(ctx.toolCallId);
-  return e?.site;
-}
+const USER_BROWSER_GONE = "The user's browser is no longer connected, so this approved action was not done anywhere. "
+  + 'Tell the user; once it is connected again, pick the tab with browser_tabs and try again.';
 const hostOf = (site: string | null): string => { try { return site ? new URL(site).host : ''; } catch { return ''; } };
+/** 审批闸认定了网站(ctx.expectSite)的动作:动手前在同一个标签上现读一次,换了网站(用户自己点走了、页面跳走了、
+ *  另一个工具换了标签)就不动手 —— 否则「允许 A」的批准会落到 B 上(Codex 12-07)。同一网站里换页不拦。 */
 const siteMovedError = (expected: string, now: string | null): string =>
   `This tab is now ${now ? `on ${hostOf(now)}` : 'on a page whose site could not be read'}, not ${hostOf(expected)} where this action was approved. ` +
   'Nothing was done. Take a new snapshot and try again; the approval is checked again for the current site.';
@@ -339,6 +324,8 @@ function onOwnTab(t: ToolDef): ToolDef {
       const cdp = await userBrowserEndpoint(ctx);
       const scoped: ToolContext = { ...ctx };
       pinnedEndpoint.set(scoped, cdp);
+      // 批的是用户浏览器里某个网站上的动作,可这会儿扩展断了、也没接管用户的 Chrome:别落到 Tangu 自己的后台浏览器上去
+      if (!cdp && ctx.expectSite) return pageResult({ success: false, error: USER_BROWSER_GONE });
       if (!cdp) return t.execute(args, scoped);
       return withAttachLock(async () => {
         if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' });
@@ -346,10 +333,11 @@ function onOwnTab(t: ToolDef): ToolDef {
           const err = await rebindTab(scoped, cdp);
           if (err) return pageResult({ success: false, attached: true, error: err });
         }
-        const expected = takeExpectedSite(ctx);
-        const bound = expected ? boundTabs.get(`${cdp}|${ctx.sessionId}`) : undefined;
+        const expected = ctx.expectSite;
         if (expected) {
+          const bound = boundTabs.get(`${cdp}|${ctx.sessionId}`);
           const now = bound ? await withinTimeout(cdpBoundSite(ctx.sessionId, bound)) : null;
+          if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' });
           if (now !== expected) return pageResult({ success: false, attached: true, error: siteMovedError(expected, now) });
         }
         return t.execute(args, scoped);
@@ -1070,9 +1058,10 @@ async function extensionExecute(name: string, args: Record<string, any>, ctx: To
     const bound = extBound.get(ctx.sessionId);
     if (!bound || !extensionClientAlive(bound.clientId)) return pageResult({ success: false, error: NO_TAB_BOUND });
     const { tabId, clientId } = bound;
-    const expected = takeExpectedSite(ctx);
+    const expected = ctx.expectSite;
     if (expected) {
       const now = await extensionTabSite(clientId, tabId);
+      if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' }); // 现读途中用户点了停止
       if (now !== expected) return pageResult({ success: false, error: siteMovedError(expected, now) });
     }
     const call = <T = any>(method: string, params: Record<string, unknown>): Promise<T> => extensionCall<T>(method, params, undefined, clientId);

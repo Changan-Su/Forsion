@@ -225,6 +225,12 @@ describe('ApprovalPrompt on the user\'s own browser tab', () => {
       io.stdin.write('A');
       await new Promise((r) => setTimeout(r, 80));
       expect(decisions).toEqual([]);
+      // Ctrl+S / Alt+S:Ink 也报成 input 's'(带修饰键标记),不能误记一条永久放行。分开写:同一块里 Ink 会当成一次输入
+      for (const seq of ['\x13', '\x1bs']) {
+        io.stdin.write(seq);
+        await new Promise((r) => setTimeout(r, 80));
+        expect(decisions, JSON.stringify(seq)).toEqual([]);
+      }
       io.stdin.write('s');
       await until(() => decisions.length === 1, 's allows the site');
       expect(decisions[0]).toEqual({ action: 'approve_site' });
