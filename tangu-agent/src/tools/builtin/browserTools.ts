@@ -515,14 +515,17 @@ async function navigate(ctx: ToolContext, rawUrl: string): Promise<Record<string
 }
 
 // 网页能写的字段(标题、地址、快照、正文、refs、标签列表、页面里求值的结果与异常、控制台…)进不可信围栏(webFence.ts);
-// success / note / warning / 报错 / 计数这些引擎的话留在围栏外。agent-browser 那一路的原始回包在 data / raw 里,整块进围栏。
-const PAGE_KEYS: ReadonlySet<string> = new Set(['title', 'url', 'snapshot', 'text', 'refs', 'tabs', 'result', 'exception', 'console', 'errors', 'data', 'raw', 'value']);
+// success / note / warning / 报错 / 计数这些引擎的话留在围栏外。agent-browser 那一路的原始回包在 data / raw / stderr 里,整块进围栏。
+const PAGE_KEYS: ReadonlySet<string> = new Set(['title', 'url', 'snapshot', 'text', 'refs', 'tabs', 'result', 'exception', 'console', 'errors', 'data', 'raw', 'stderr', 'value']);
 const PAGE_SOURCE = 'content from web pages in the browser';
 
 /** 浏览器工具的结果:没有网页字段时与原来的 JSON 一字不差。 */
 function pageResult(value: Record<string, any>): string {
   return fencedJson(value, PAGE_KEYS, { source: PAGE_SOURCE });
 }
+
+/** runBrowserCommand 自己写的报错(没起、连不上、冷却中):eval 失败时据此分出「不是页面抛的」。 */
+const ENGINE_BROWSER_ERROR_RE = /^(Browser tools are disabled|Could not connect to the user's Chrome|agent-browser (returned no output|exited -?\d+$|CLI not found)|browser command timed out|aborted$)/;
 
 /** 页面里求值抛的异常是页面写的(throw new Error('…')):挪进围栏,不当引擎报错。 */
 function evalFailure(error: unknown, rest: Record<string, any> = {}): Record<string, any> {
@@ -750,7 +753,12 @@ export const browserToolsProvider: ToolProvider = {
         },
       },
       execute: async (args, ctx) => {
-        if (args.expression != null) return pageResult(await runBrowserCommand(ctx, 'eval', [String(args.expression)], commandTimeout()));
+        if (args.expression != null) {
+          const r = await runBrowserCommand(ctx, 'eval', [String(args.expression)], commandTimeout());
+          // 求值失败的报错多半是页面抛的异常原文;引擎自己的报错(连不上、被关掉)照旧留在外面
+          if (r.success || ENGINE_BROWSER_ERROR_RE.test(r.error || '')) return pageResult(r);
+          return pageResult(evalFailure(r.error, { ...r, error: undefined }));
+        }
         const flag = args.clear ? ['--clear'] : [];
         const consoleOut = await runBrowserCommand(ctx, 'console', flag, commandTimeout());
         const errors = await runBrowserCommand(ctx, 'errors', flag, commandTimeout());

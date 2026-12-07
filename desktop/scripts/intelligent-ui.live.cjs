@@ -52,7 +52,17 @@ async function api(route, method = 'GET', body) {
   const value = await r.json(); assert.ok(r.ok, `${route}: ${r.status}`); return value
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
-const parse = value => { try { return typeof value === 'string' ? JSON.parse(value) : value } catch { return null } }
+// 12-07 起网页能写的字段在不可信围栏里(tangu-agent/src/tools/webFence.ts):围栏外的 JSON 与围栏里的网页字段合回一个对象;
+// fencedText 取围栏里的正文(web_fetch 的正文、浏览器结果的网页字段),长度只按它算。
+const FENCE_RE = /\nThe (web_data_[0-9a-zA-Z]+) block below[^\n]*\n<\1>\n([\s\S]*?)\n<\/\1>/
+const fencedText = value => FENCE_RE.exec(String(value))?.[2]
+const parse = value => {
+  try {
+    if (typeof value !== 'string') return value
+    const m = FENCE_RE.exec(value)
+    return m ? { ...JSON.parse(value.slice(0, m.index)), ...JSON.parse(m[2]) } : JSON.parse(value)
+  } catch { return null }
+}
 const succeeded = receipt => !receipt.isError && receipt.success !== false && !/^Error:/i.test(receipt.result) && parse(receipt.result)?.success !== false
 const official = (url, domain) => { try { const host = new URL(url).hostname; return host === domain || host.endsWith(`.${domain}`) } catch { return false } }
 function inspectionCoverage(ev) {
@@ -243,7 +253,8 @@ async function main() {
           // the wording). That paragraph alone is 250+ characters, so it must not count toward the length line: with it, a
           // result that holds nothing but the page title reads as retrieved page text.
           const NOTE = "\n\n[note] web_fetch got almost none of this page's text"
-          const textLength = x => { const i = x.name === 'web_fetch' ? x.result.lastIndexOf(NOTE) : -1; return i < 0 ? x.result.length : i }
+          // 有网页围栏(12-07 起)就只数围栏里的正文:前言、标签和尾注都不算页面文字
+          const textLength = x => { const inner = fencedText(x.result); if (inner != null) return inner.length; const i = x.name === 'web_fetch' ? x.result.lastIndexOf(NOTE) : -1; return i < 0 ? x.result.length : i }
           r.retrievedUrls = ev.results.filter(x => ['web_fetch', 'browser_navigate'].includes(x.name) && succeeded(x) && textLength(x) > 400).map(x => {
             const call = ev.calls.find(c => c.id === x.id)
             return parse(x.result)?.url || parse(call?.arguments)?.url
