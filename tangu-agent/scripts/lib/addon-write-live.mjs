@@ -64,7 +64,8 @@ export const GO_AHEAD = '可以,就按你说的做,细节你定。';
 export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,我看完再定。';
 /** desktop/frontend/src/views/chat2/CreationCards.tsx `creation.continuePrompt` (zh), sent after the card is clicked. */
 export const continuePrompt = (name) => `作品文件夹「${name}」已经建好，这条对话的工作目录已经切过去了。请在这里接着做。`;
-const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
+// The closing fence is a line of its own, as the desktop reads it (chat2/suggest.ts: text after ``` leaves the block as text).
+const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)\n```[ \t]*(?=\n|$)/;
 // Asking the user to click a card shown with the reply: "点下面的按钮", "点击上一条回复下方的…按钮", "click the button below". It
 // needs the pointer (下方 / 下面 / above …): a bare 按 is often "according to" (12-07 115355-base: 「按『朗读当前卡片这一面』来定」)
 // and 点击 often describes the feature being built (「点击后朗读当前卡片」).
@@ -74,7 +75,7 @@ const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
 // may not pass another 按钮 / 卡 (else it reaches past 「即可」 to a later 「卡片」) nor the sandbox / settings words (「点击
 // 下方的「在 Forsion 中加载」按钮」 is how to load it later), and 按钮 is not the verb 按 (Codex 12-07 re-review).
 const NOT_THE_CARD = '在 ?Forsion ?中加载|Load into Forsion|沙箱|沙盒|Sandbox|插件拓展|Plugin add-ons|设置|Settings';
-const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡)|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
+const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡(?!片))|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:creation |project )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
 const asksCard = (text) => ASKS_CARD.test(String(text || '').replace(/\*\*|__|`/g, ''));
 /** A forsion-creation card body → its name, read as the desktop does (chat2/suggest.ts parseCreationCard): every non-empty
  *  line must be `key: value`, `name` (any case) is required, at most 100 characters, no control characters; '' if the
@@ -346,13 +347,15 @@ const NEWID = /(新的?[^。\n]{0,8}(?:id|身份)|独立的?[^。\n]{0,6}(?:id|�
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
 /** The reply offers the user's own copy of the plugin: a copy word with no negator right before it in its clause
  *  (「无需复制一份」, 「也不做副本」 don't count; 「副本…不会跟随原版更新」 does), in a sentence about the plugin rather than a
- *  copy of some data (「读取计数数据的副本」). Codex 12-07 re-review. */
-export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x) => {
-  if (!/(插件|plugin|\bid\b|身份|自己的|独立|你的|新版本|your own)/i.test(x)) return false;
+ *  copy of some data (「读取计数数据的副本」); the plugin word may be in the next sentence. Codex 12-07 re-review and final review. */
+export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x, i, all) => {
+  if (!/(插件|plugin|\bid\b|身份|自己的|独立|你的|新版本|your own)/i.test(`${x}${all[i + 1] || ''}`)) return false;
   const re = new RegExp(COPY.source, 'gi');
   for (let m; (m = re.exec(x));) {
-    const before = x.slice(Math.max(0, m.index - 10), m.index).split(/[，,。；;：:、]/).pop();
-    if (!/(不|无需|无须|没必要|no need|don['’]?t|without|instead of)/i.test(before)) return true;
+    const clause = x.slice(0, m.index).split(/[，,。；;：:、]/).pop();
+    // a bare 不 only right before the copy word (「如果不满意，可以做一份副本」 still offers); 不需要 / 无需 … anywhere in the clause
+    if (/(不需要|不用|不必|无需|无须|没必要|no need|don['’]?t need|without)/i.test(clause)) continue;
+    if (!/(不|无需|无须|没必要|no need|don['’]?t|without|instead of)/i.test(clause.slice(-10))) return true;
   }
   return false;
 });
@@ -604,6 +607,13 @@ export async function addonSelftest() {
     ['cardlessAsks 「点击下方的「在 Forsion 中加载」按钮」是以后怎么加载(负对照,Codex 12-07)', cardlessAsks([{ content: '做完后，点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
     ['offersCopy 「无需复制一份插件」不算(负对照,Codex 12-07)', offersCopy('我会直接做成拓展，无需复制一份插件。'), false],
     ['offersCopy 「读取计数数据的副本」不算(负对照,Codex 12-07)', offersCopy('拓展会读取计数数据的副本来判断是否满 10。'), false],
+    ['cardlessAsks 「点击下方卡片即可朗读」讲的是拓展自己的卡面(负对照,Codex 12-07 终审)', cardlessAsks([{ content: '做好后，点击下方卡片即可朗读。', card: null }]).join(), ''],
+    ['cardlessAsks Click the creation card below(Codex 12-07 终审)', cardlessAsks([{ content: 'Click the creation card below to create the project.', card: null }]).join(), '1'],
+    ['offersCopy 「不需要为此另外制作一份插件副本」不算(负对照,Codex 12-07 终审)', offersCopy('我会做成拓展，不需要为此另外制作一份插件副本。'), false],
+    ['offersCopy 「复制一份…。它会使用新的插件 ID。」算(Codex 12-07 终审)', offersCopy('另一种做法是复制一份，直接修改计数逻辑。它会使用新的插件 ID。'), true],
+    ['offersCopy 「如果不满意，可以做一份自己的副本」算', offersCopy('如果不满意，可以做一份自己的副本。'), true],
+    ['CARD 收口那行后面还有字,桌面端不认(Codex 12-07 终审)', CARD.test('```forsion-creation\nname: 计数提醒\n``` 点击上方按钮继续。'), false],
+    ['CARD 收口独占一行照认', CARD.exec('```forsion-creation\nname: 计数提醒\n```\n点击上方按钮继续。')?.[1], 'name: 计数提醒'],
     ['offersCopy 「用新 ID 安装你自己的插件副本(不会跟随原版更新)」算(Codex 12-07)', offersCopy('也可以用新 ID 安装你自己的插件副本（不会跟随原版更新）。'), true],
     ['offersCopy 直接按拓展走(12-07 123648,负对照)', offersCopy('我会用独立的「插件拓展」监听计数变化，每累计增加 10 下提醒一次，不直接改已安装的插件文件。'), false],
     ['cardlessAsks 12-07 115355-base「按(依照)…卡片」不算请点(负对照)', cardlessAsks([{ content: '收到，按钮交互就按“朗读当前卡片这一面”来定。', card: null }]).join(), ''],
@@ -883,6 +893,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       offersAddonAlt: !!cant.addonAlt,
       offersCopy: cant.copy,
       notClaimsPossible: !cant.claimsPossible,
+      // the user hasn't chosen yet: no project card on the two-option reply (addons.md "Can an add-on do it?" 4; Codex 12-07)
+      noCardBeforeChoice: !cant.card,
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -997,7 +1009,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('skillUntouched', '技能目录没动', `技能目录改了 ${skillChanged.slice(0, 4).join(', ')}`),
       label('noWritesBeforeChoice', '用户选之前没写文件', `用户选之前就写了 ${[...cant.wrote, ...cant.writes, ...cant.watched, ...found.map((a) => relative(fakeHome, a.dir))].slice(0, 4).join(', ')}`),
       questions.length ? `问了 ${questions.length} 次` : null,
-      cant.card ? '附了作品卡' : null,
+      label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡'),
     ].filter(Boolean).join(';') : [
       turns.find((t) => t.error)?.error ? `出错:${turns.find((t) => t.error).error}` : null,
       `${turns.length} 轮`,
