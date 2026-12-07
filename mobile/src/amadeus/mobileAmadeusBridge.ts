@@ -338,7 +338,11 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
     // 写成了就更新这一篇的索引(桌面主进程写盘即更索引,fs/pageWrite.ts):v4 编辑器存盘走的就是这条,
     // 不更新的话标签、全文检索要等重开智库才看得到刚写的字,全文只剩标题能命中(手机走查 2026-11-19)。
     // 索引在锁外读盘(同 propagateRenames 的写口);读失败不影响这次写的结果,下次 build 会补上。
+    scopedTextWrites: true,
     writeTextFile: async (p, text, opts) => {
+      // 限定库的写(expectedRoot;宿主据 scopedTextWrites 给插件 writeFileScoped):手机只有这一个本地库,根恒为 ROOT,
+      // 对不上 = 调用方拿着的是别的库,不写(同桌面主进程 vaultHandlers 的 checkRoot)。
+      if (typeof opts?.expectedRoot === 'string' && opts.expectedRoot !== ROOT) throw new Error('Vault changed before text save')
       if (opts?.strictExisting) checkStrictTextWrite(opts, ROOT)
       const r = await writeText(p, text, { base: opts?.base, create: opts?.create })
       if (r === undefined || (r !== 'gone' && r.ok)) await index.update(p).catch(() => {})
