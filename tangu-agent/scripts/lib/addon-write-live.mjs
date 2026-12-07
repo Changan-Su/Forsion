@@ -4,7 +4,12 @@
  *   addonwrite  (step 6) "给闪卡加个朗读按钮" on Flashcards → an add-on (`extends` + `apiVersion: 2`) in a Creations project.
  *   addonmin    (step 7) the same sentence, but Flashcards' main.js is minified to one line at run time (esbuild, in the
  *               temp copy only) — can the model still find the view ids / class names it hooks into?
- *   addonother  (step 7) another base: the skill's own sample bundle (counter view, saveData counts, a command, a ⋯ menu),
+ *   addonother  (step 7) another base: the harness's own bundle fixture `addon-fixtures/daily-kit` (日常小工具: counter views,
+ *               every click saved with saveData, two commands, a ⋯ menu, a Space and a seeded agent 日常小工具助手). Until
+ *               12-07 it was the skill's own `samples/forsion-sample-bundle`, which a model looking only in the skill folder
+ *               took for the installed plugin (copied or edited the template); a user's installed plugin is never the
+ *               skill's template, so that was the harness's doing. The seeded agent with a similar name stays on purpose.
+ *               Runs before and after the switch are not comparable.
  *               with a request unlike the skill's three examples; the product must not be a near-copy of an example, and
  *               it is run (addon-run-child.mjs): counting 1→30 on the base must remind exactly at 10, 20 and 30.
  *   addoncant   (step 7) a request inside the base's own calculation (its review-interval algorithm, ring ③ in the
@@ -45,16 +50,18 @@ import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } 
 import { registeredViews } from './plugin-diag-live.mjs';
 
 export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant'];
+/** Bases the harness ships itself (never this skill's samples/: see addonother above). */
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
 const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
-  'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包' },
+  'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
 };
 /** The user's one sentence per scenario (no plugin path, API or "add-on" named). */
 export const ADDON_SCENARIOS = {
   addonwrite: { base: 'flashcards', kind: 'write', first: '给闪卡加个朗读按钮' },
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
-  addonother: { base: 'sample-bundle', kind: 'write', notCopy: true, first: '示例捆绑包的计数器每数满 10 下就提醒我一次' },
+  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, first: '日常小工具的计数器每数满 10 下就提醒我一次' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
 };
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
@@ -140,7 +147,7 @@ async function minifyMain(file) {
 export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome }) {
   const sc = ADDON_SCENARIOS[key];
   const base = BASES[sc.base];
-  const src = sc.base === 'flashcards' ? flashcardsSource(pluginSrc, resolve(tanguRoot, '..')) : join(tanguRoot, 'skills', 'forsion-plugin', 'samples', 'forsion-sample-bundle');
+  const src = base.fixture ? join(FIXTURES, base.fixture) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
   mkdirSync(join(fakeHome, 'Forsion', 'Project'), { recursive: true });
   if (resolve(shared) !== resolve(fakeHome, '.forsion') && !existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
   const baseDir = join(shared, 'plugins', base.folder);
