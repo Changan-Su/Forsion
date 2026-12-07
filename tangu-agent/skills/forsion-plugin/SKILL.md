@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.160.0
+  version: 1.161.0
   author: Forsion
   category: Forsion
 ---
@@ -52,7 +52,7 @@ When the user wants a plugin they **installed** to do more, look or work differe
    - which of the base's data it reads (never writes);
    - how to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons**, restart, then the **Load into Forsion** button (Chinese UI: **在 Forsion 中加载**; name it) in Coding Studio's Sandbox panel or on the sandbox card (not "Install in my Forsion"; desktop only);
    - how to turn it off: Settings › Plugins › <the base> › Add-ons.
-7. **Can't be done as an add-on** only if the base's own result must change (how it calculates, the middle of an action); something extra after its events or by its views (a notice, a badge, an export) is an add-on however worded: plan it, no options. Can't? Open your reply with that: an add-on can't change it in this version. Then offer exactly two options: ① an add-on doing the nearest thing (it computes the user's rule after each of the base's events and shows it by the base's result); ② the user's own copy under a **new id** (no more updates from the original). Let the user choose; write nothing before they do; never edit the installed package.
+7. **Can't be done as an add-on** only if what the base already computes or saves must come out different (how it calculates, an action's own steps); anything new after its events or by its views (a notice, a badge, an export) is an add-on however worded: plan it, no options. Can't? Open your reply with that: an add-on can't change it in this version. Then offer exactly two options: ① an add-on doing the nearest thing (it computes the user's rule after each of the base's events and shows it by the base's result); ② the user's own copy under a **new id** (no more updates from the original). Let the user choose; write nothing before they do; never edit the installed package.
 
 ## Reference files (read the one you need)
 

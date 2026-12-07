@@ -19,20 +19,23 @@ save a copy after every export", "add a button to it"); that is still an add-on:
 
 - run a step before or after one of its commands, or rename / rekey / hide a command;
 - react to what it reports or saves (a round ended, a file written, something it saved changed:
-  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view);
+  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view). The base
+  needs no hook of its own for this: the host reports each of its `ctx.saveData` and `ctx.app.writeFile` calls that
+  succeeds and each `ctx.activity.log` it accepts, so a base that saves on every click can be followed save by save (a
+  read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
 
-It is **not** an add-on only when the base's own result must come out different: how it calculates (a scheduling or
-scoring algorithm, a parser), the middle of one of its actions, or replacing an action. Something extra after its
+It is **not** an add-on only when what the base already computes or saves must come out different: how it calculates
+(a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new after its
 events or next to its views (a notice, a badge, an export) is an add-on however it is worded: plan it, no options.
 Otherwise (SKILL.md step 7):
 
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
    in this version (it can add to, react to and read the plugin, not rewrite it).
 2. **What an add-on can do instead**: one concrete approximation built from the list above, and what it won't do. For a
-   rule the base computes: the add-on computes the user's rule itself after each event and shows or reminds it next to
-   the base's own result, while the base keeps working by its rule.
+   rule the base computes: the add-on computes the user's rule itself after each event and shows it next to the base's
+   own result, while the base keeps working by its rule.
 3. **The other option**: the user's own copy of the plugin under a new id, changed as they like; it no longer gets the
    original's updates.
 4. Ask which they want, and stop there: no files, no project card, no sandbox until they choose. Never edit the
@@ -271,7 +274,8 @@ an unknown route or `'data:<x>'` throws `TypeError`. Returns an unsubscribe func
 Only calls that went through the host **and succeeded** are reported (no failed / dropped / no-op calls; an activity
 detail that isn't plain data — getters, functions, `Date` — is not reported). Not visible from this side: the activity
 log turned off in Settings or failing to write (still reported). Things the
-base does without the host (its own event bus, functions its buttons call) are invisible. Flashcards logs `review` once
+base does without the host (its own event bus, functions its buttons call) are invisible; what those functions then
+save or log through the host is reported. Flashcards logs `review` once
 per batch (when a round ends, and when the review page closes midway after some cards were graded) but tracks an
 achievement per card: listen to `'activity:review'`, not `'achievement'`, and see "Choosing hooks" for telling a finished
 round from a closed page. Delivery is in a later
