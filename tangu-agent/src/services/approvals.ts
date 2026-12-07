@@ -32,7 +32,8 @@ import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
-import { USER_BROWSER_ACTIONS, userBrowserActionGated } from '../tools/builtin/browserTools.js';
+import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, expectUserTabSite, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
+import { grantSite, isSiteGranted } from './browserSiteGrants.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import type { AppProfile } from '../seams/appProfile.js';
@@ -71,7 +72,9 @@ function warnUnknownMode(raw: unknown, source: string): void {
   warnedUnknownModes.add(key);
   console.warn(`[tangu] 未知审批档 ${JSON.stringify(raw)}(来源 ${source}),按 readonly 处理`);
 }
-export type ApprovalAction = 'approve' | 'approve_always' | 'reject';
+/** approve_site(12-07):批准这一次,并记下「这个网站以后不再问」—— 只对用户自己标签上的点击 / 输入 / 按键 / 后退有效
+ *  (请求带 browser.siteGrant),别的请求收到它按单次批准算。 */
+export type ApprovalAction = 'approve' | 'approve_always' | 'approve_site' | 'reject';
 export interface ApprovalDecision {
   action: ApprovalAction;
   /** Set only when the user approves an interactive card. */
@@ -656,8 +659,9 @@ export function requestApproval(
   reason?: ApprovalReason,
   origin?: RemoteInfo,
   previewI18n?: ApprovalPreviewI18n,
-  /** parked:调用方不等这个决定、这一轮照常往下跑(gateToolCall 带 park)—— 多账号模式的名额不在这里还。 */
-  opts?: { parked?: boolean },
+  /** parked:调用方不等这个决定、这一轮照常往下跑(gateToolCall 带 park)—— 多账号模式的名额不在这里还。
+   *  browser:动作落在用户自己的浏览器上(审批卡的网站栏与「允许这个网站」)。 */
+  opts?: { parked?: boolean; browser?: BrowserApprovalInfo },
 ): Promise<ApprovalDecision> {
   // 无人值守 run 没人答:当场拒(gateToolCall 的同名分支只管自己那条路;引擎委派中继 / 外部引擎主循环直调这里)。
   if (isUnattendedRun(runId)) return Promise.resolve({ action: 'reject', rejectReason: UNATTENDED_REJECT_REASON });
@@ -678,7 +682,7 @@ function requestApprovalNow(
   reason?: ApprovalReason,
   origin?: RemoteInfo,
   previewI18n?: ApprovalPreviewI18n,
-  opts?: { parked?: boolean },
+  opts?: { parked?: boolean; browser?: BrowserApprovalInfo },
 ): Promise<ApprovalDecision> {
   // 中止 ≠ 用户拒绝:按拒绝兑现,但原因写清(主 loop 随后抛 AbortLikeError 不会读到;子代理等其它消费方会)
   if (signal?.aborted) return Promise.resolve({ action: 'reject', rejectReason: ABORTED_REJECT_REASON });
@@ -711,6 +715,7 @@ function requestApprovalNow(
       ...(reason ? { reason } : {}), // 旧客户端忽略未知字段;preview 一个字都没动(它是越界警示的唯一载体)
       ...(origin ? { remote: remoteApprovalPayload(origin) } : {}), // 远程污点 run 才带(P1 · K1);旧客户端忽略
       ...(localOnly ? { localOnly: true } : {}), // P1 · K3;旧客户端忽略
+      ...(opts?.browser ? { browser: opts.browser } : {}), // 12-07 按网站放行;旧客户端忽略,照旧三个按钮
       toolCallId: call.id, // 客户端据此把审批挂回对应的工具卡(挂起的调用在卡上显示「等你批准」)
     });
     trackPrompt({ id: approvalId, kind: 'approval', runId, tool: call.function.name, localOnly, origin });
@@ -1113,6 +1118,17 @@ export interface GateCtx {
   park?: boolean;
   /** 内部:这次审阅属于一张挂起的卡(主循环不等它),多账号模式的名额不在审批这里还。 */
   parkedWait?: boolean;
+  /** 浏览器工具执行时按哪个会话找它绑着的标签(= 工具 ctx 的 sessionId)。只有主循环与子代理给 ——
+   *  它们的浏览器工具就在本进程里按这个会话执行;没给(引擎中继、插件外部工具…)→ 不认按网站放行,卡上也不给那个按钮。 */
+  browserSessionId?: string;
+}
+
+/** 审批卡上「用户自己的浏览器」那一栏(approval_request 的 browser 字段;旧客户端忽略)。 */
+export interface BrowserApprovalInfo {
+  /** 动作此刻会落在的网站(origin);说不准就没有。 */
+  site?: string;
+  /** 卡上给不给「允许这个网站」:有网站、且是放行管得到的动作(页内执行 JS 不算)。 */
+  siteGrant: boolean;
 }
 
 /** child 是否在 parent 之内(含相等);两侧都应是 canonicalFuturePath 归一过的绝对路径。 */
@@ -1320,16 +1336,29 @@ export async function gateToolCall(
   // 非 host 会话不看档位(见入口处的例外)。
   const control = nonHost ? nonHostControl : isControl && !!mode && mode !== 'full-auto';
 
+  // 用户自己浏览器上的动作才有(审批卡据此不给「总允许」、给「允许这个网站」)
+  let browserCard: BrowserApprovalInfo | undefined;
   if (!escalate && !forceAsk && !control && !protectedAsk && !alwaysAsk) {
     // 接管态的点按类工具只能作用在绑定过的用户标签上 → 「有活绑定」即要批(与执行侧同一真源,不另探端口);
     // 无人值守 run 本就不接管,也就不因此排队审批
     // 扩展那一路:动的是 Tangu 标签组里它自己开的页 → 不批;动用户自己的标签 → 批
     const userBrowser = mode !== 'full-auto' && USER_BROWSER_ACTIONS.has(name) && !ctx.approvalDeferral && await userBrowserActionGated(ctx.sessionId);
     if (!toolNeedsApproval(name, mode, { userBrowser, widgetWrite: widgetWrite(call), profile: ctx.profile })) return { action: 'approve' };
+    if (userBrowser) {
+      // 按网站放行(12-07,services/browserSiteGrants.ts):网址现读(读不到 / 说不准 → 没有网站,照旧问)。
+      // 远程污点 run 不认(同「总允许」:驱动它的人不在这台电脑前,本机记下的放行不替远端代答);上限档要问的也不代答。
+      const site = ctx.browserSessionId ? await userBrowserSite(ctx.browserSessionId).catch(() => null) : null;
+      browserCard = { ...(site ? { site } : {}), siteGrant: !!site && SITE_GRANT_ACTIONS.has(name) };
+      if (browserCard.siteGrant && !editedOnCard && !remote && await isSiteGranted(site!) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) {
+        expectUserTabSite(call.id, site!); // 执行前再核一次还在这个网站(browserTools.takeExpectedSite)
+        return { action: 'approve' };
+      }
+    }
     // 改参重闸不走「总允许」捷径:同会话另一张卡刚点了总允许,也不能让这次改过的参数跳过下面的 hook(Codex 09-27 复审)。
     // 远程污点 run 也不走:本机在这个会话里点过的「总允许 run_bash」会让远程 run 越过上限档(C3)。
     // 会话互发起的那一轮带了上限档(runApprovalCaps):上限档要问的,本会话以前点过的「总允许」也不代答(Codex 11-08)。
-    if (!editedOnCard && !remote && isAlwaysAllowed(ctx.sessionId, name) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) return { action: 'approve' };
+    // 用户自己的标签不认「总允许」(12-07 用户定:那张卡只有 批准 / 允许 <网站> / 拒绝;运行 JS 每次问),按网站放行代替它。
+    if (!userBrowser && !editedOnCard && !remote && isAlwaysAllowed(ctx.sessionId, name) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) return { action: 'approve' };
   }
 
   // —— PermissionRequest hook：在弹审批 UI 前问 hook（host-only）。deny → 拒绝；allow → 跳过用户审批直接放行。——
@@ -1385,7 +1414,7 @@ export async function gateToolCall(
   }
   // 挂起(park)的这张,以及它兑现途中改参数后的重闸(主循环同样不等它):名额不在审批这里还(services/runAdmission.ts)
   const parkedWait = !!ctx.park || !!ctx.parkedWait;
-  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, { parked: parkedWait }).then(async (d): Promise<ApprovalDecision> => {
+  const decided = requestApproval(runId, call, preview, signal, reason, remote, previewI18n, { parked: parkedWait, ...(browserCard ? { browser: browserCard } : {}) }).then(async (d): Promise<ApprovalDecision> => {
     if (d.action === 'reject') return d;
     let out: ApprovalDecision = { action: 'approve' };
     if (d.argsOverride) {
@@ -1401,8 +1430,18 @@ export async function gateToolCall(
     // 「总允许」在重闸**之后**才记:先记的话,重闸那一趟被 isAlwaysAllowed 提前放行,改后的参数就绕过了 PermissionRequest hook(Codex 09-27)。
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
     // 远程污点 run 的「总允许」按单次批准算:记下来就等于远端改了本机会话的审批面(本机 run 随后也吃它)。
-    if (d.action === 'approve_always' && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
+    // 用户自己标签上的卡(browserCard)按了「总允许」也只算这一次:旧客户端 / TUI 发来的 approve_always 不能绕开「运行 JS 每次问」和按网站划的界。
+    if (d.action === 'approve_always' && !browserCard && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
       && ctx.approvalTurnIsCurrent?.() !== false) allowAlways(ctx.sessionId, name);
+    // 「允许这个网站」:同「总允许」的几道条件,外加这张卡确实给了这个按钮(有网站、是放行管得到的动作)。
+    // 卡上改过参数的不记(批的是改后的那一次,不是这个网站);远端染色按拍板这一刻现判 —— 卡挂着的时候,
+    // 同一轮里另一张卡被远端答了也会染上(Codex 12-07)。记不下来(名单文件读不了)也不影响这一次的批准。
+    if (d.action === 'approve_site' && browserCard?.siteGrant && browserCard.site && !d.argsOverride && !escalate && !forceAsk && !protectedAsk && !control && !alwaysAsk
+      && !remote && !effectiveRemote({ remote: ctx.remote, runId }) && ctx.approvalTurnIsCurrent?.() !== false) {
+      await grantSite(browserCard.site).catch((e) => console.warn(`[approvals] could not remember the site grant: ${e?.message || e}`));
+    }
+    // 卡上写给用户看的网站 = 这次批准管的网站:执行前再核一次,标签已经不在这个网站就不动手
+    if (browserCard?.site) expectUserTabSite(call.id, browserCard.site);
     out.userConfirmed = true;
     return out;
   });

@@ -350,6 +350,14 @@ registerMessages({
   'approval.statusExpired': { zh: '· 已失效', en: '· Expired' },
   'approval.approve': { zh: '批准', en: 'Approve' },
   'approval.approveAlways': { zh: '本会话总是允许', en: 'Always allow this session' },
+  // 12-07 按网站放行:动作落在用户自己的浏览器标签上时,卡上写网站,「总允许」换成「允许 <网站>」
+  'approval.allowSite': { zh: '允许 {host}', en: 'Allow {host}' },
+  'approval.allowSiteHint': {
+    zh: '以后 Tangu 在 {host} 上点击、输入、按键、后退都不再问你，在页面里运行代码照旧会问。可以在 设置 › 浏览器控制 里撤销。',
+    en: 'Tangu won’t ask again before clicking, typing, pressing keys or going back on {host}. Running code in the page still asks. You can undo this in Settings › Browser control.',
+  },
+  'approval.site': { zh: '在你的浏览器里：{host}', en: 'In your browser: {host}' },
+  'approval.userTab': { zh: '在你自己的浏览器标签上', en: 'On a tab in your own browser' },
   'approval.reject': { zh: '拒绝', en: 'Reject' },
   'tool.argsLabel': { zh: '参数', en: 'Arguments' },
   'tool.resultLabel': { zh: '结果', en: 'Result' },

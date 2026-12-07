@@ -10,6 +10,7 @@ import { GitAccountsSection } from './GitAccountsSection'
 import { HostSandboxSettings } from './HostSandboxSettings'
 import { ErrorBoundary } from './ErrorBoundary'
 import { BrowserExtensionPanel } from './BrowserExtensionPanel'
+import { BrowserSitesPanel } from './BrowserSitesPanel'
 /**
  * 设置页:连接 / 模型 / MCP / Browser / WeChat / 主题 / 高级。
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
@@ -2939,6 +2940,7 @@ export const SettingsModal: React.FC<{
                       ) : null}
                     </SettingsPanel>
                     {isDesktop && !unitPage && <BrowserExtensionPanel cfg={p.cfg} managed={stored.mode !== 'external'} />}
+                    {isDesktop && !unitPage && <BrowserSitesPanel cfg={p.cfg} />}
                   </>
                 )}
 
