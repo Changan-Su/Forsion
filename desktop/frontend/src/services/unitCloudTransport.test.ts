@@ -216,19 +216,25 @@ describe('Unit cloud services share the verified visitor transport', () => {
       }
       if (url.pathname === '/web/engine/agent/models') {
         catalog(new Headers(init?.headers).get('Authorization'), url.searchParams.get('app_id'))
-        return json({ models: [], defaultModelId: 'catalog-default' })
+        // The engine answers 200 with no default while its upstream catalog is unavailable.
+        return json({ models: [], defaultModelId: catalog.mock.calls.length === 1 ? null : 'catalog-default' })
       }
       return reply(input, init)
     })
     sessionStorage.setItem('unit:engine-model:account', 'token-a')
     browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-model', name: 'Genesis', version: '1', projection: 'public', account, capabilities, visitorEngine: true }
     await expect(installUnitShim()).resolves.toBe(true)
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ modelId: '', token: 'token-a' })
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ modelId: 'catalog-default', token: 'token-a' })
     await expect(window.tangu!.setConfig!({ ttsVoice: 'calm' })).resolves.toMatchObject({ modelId: 'catalog-default' })
-    expect(prefs).toEqual({ ttsVoice: 'calm' })
+    // Writing the whole config back (a plugin round trip) must not turn the filled default into a choice.
+    await window.tangu!.setConfig!({ ...(await window.tangu!.getConfig!()) })
+    expect(prefs).not.toHaveProperty('modelId')
+    expect(prefs).toMatchObject({ ttsVoice: 'calm' })
     await window.tangu!.setConfig!({ modelId: 'picked' })
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ modelId: 'picked' })
-    expect(catalog.mock.calls).toEqual([['Bearer token-a', 'tangu']])
+    // Two catalog reads (the empty answer was not cached), none once the visitor has a choice.
+    expect(catalog.mock.calls).toEqual([['Bearer token-a', 'tangu'], ['Bearer token-a', 'tangu']])
     await window.tangu!.account!.logout()
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ token: '', modelId: '' })
   })
