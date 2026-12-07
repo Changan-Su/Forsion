@@ -7,7 +7,7 @@ import type { BackendAccount } from './backendTypes'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 class AccountChanged extends Error {}
-import { UNIT_PREFERENCE_KEYS } from '../desktop/shared/unitPreferences'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, UNIT_PREFERENCE_KEYS } from '../desktop/shared/unitPreferences'
 const preferences = new Set<string>(UNIT_PREFERENCE_KEYS)
 
 export function createAccountHttp(options: {
@@ -69,7 +69,9 @@ export function createAccountHttp(options: {
       const chunks: Buffer[] = []
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk)
-        if (size > 1024 * 1024) { json(res, 413, { error: 'Data exceeds 1 MB' }); return true }
+        if (size > UNIT_ACCOUNT_DATA_LIMIT_BYTES) {
+          json(res, 413, { error: 'Data exceeds the 1 MB limit', code: 'data_too_large', limitBytes: UNIT_ACCOUNT_DATA_LIMIT_BYTES }); return true
+        }
         chunks.push(Buffer.from(chunk))
       }
       let input: any
