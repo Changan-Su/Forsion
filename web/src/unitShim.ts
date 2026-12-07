@@ -6,6 +6,7 @@
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
+import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
@@ -248,11 +249,10 @@ export async function installUnitShim(): Promise<boolean> {
   const engineDefaultModel = (): Promise<string> => {
     const token = currentCfg().token
     if (!visitorEngineReady || !token) return Promise.resolve('')
-    // app_id 同 AGENT_APP_ID(那个模块太重,不拉进这里)
-    catalogDefault ??= fetch(`${engineBase}/agent/models?app_id=tangu`, { headers: { Authorization: `Bearer ${token}` } })
-      .then(async (r) => {
-        if (!r.ok) throw new Error(`Models HTTP ${r.status}`)
-        const id = ((await r.json()) as { defaultModelId?: unknown }).defaultModelId
+    // 引擎地址由解析层拼(engineTargetGuard R2):按垫片手上这份连接发,不读 store
+    catalogDefault ??= listModelsVia({ backendUrl: engineBase, token })
+      .then((models) => {
+        const id: unknown = models.defaultModelId
         if (typeof id !== 'string' || !id) throw new Error('No default model yet') // 目录暂时给不出(上游没回):不缓存空值
         return id
       })
