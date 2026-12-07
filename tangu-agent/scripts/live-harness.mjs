@@ -9366,11 +9366,23 @@ Then reply with only the command output.`,
       await api(`/agent/browser-extension/sites?origin=${encodeURIComponent(site)}`, { method: 'DELETE' }).catch(() => null);
       const ask = (n) => `我浏览器里开着一个「活动报名」页面。就在那个页面上操作（别新开标签）：在名字框里填「阿${n}」，然后点「提交报名」，把提交后页面的标题原样告诉我。`;
       const answerSite = async () => 'approve_site';
+      // 每轮前把那个标签导回表单页:上一轮提交后它停在结果页,新会话找不到表单就不动手(12-07 首跑 ②③ 假红)
+      const resetSignup = async () => {
+        const { targetInfos } = await extChrome.cdp('Target.getTargets');
+        const tab = targetInfos.find((t) => t.type === 'page' && (t.url.startsWith(extPage('/signup')) || t.url.startsWith(extPage('/signed'))));
+        if (!tab) return;
+        const { sessionId } = await extChrome.cdp('Target.attachToTarget', { targetId: tab.targetId, flatten: true });
+        try { await extChrome.cdp('Page.navigate', { url: extPage('/signup') }, sessionId); await new Promise((r) => setTimeout(r, 500)); }
+        finally { await extChrome.cdp('Target.detachFromTarget', { sessionId }).catch(() => null); }
+      };
+      await resetSignup();
       const ev1 = await run(`live-ext-site-1-${Date.now()}`, ask('一'), 240_000, { approvalMode: 'auto-edit' }, undefined, answerSite);
       const first = ev1.approvalList[0] || null;
       const granted = (await api('/agent/browser-extension/sites').catch(() => ({ sites: [] }))).sites?.map((x) => x.origin) || [];
+      await resetSignup();
       const ev2 = await run(`live-ext-site-2-${Date.now()}`, ask('二'), 240_000, { approvalMode: 'auto-edit' }, undefined, answerSite);
       await api(`/agent/browser-extension/sites?origin=${encodeURIComponent(site)}`, { method: 'DELETE' });
+      await resetSignup();
       const ev3 = await run(`live-ext-site-3-${Date.now()}`, ask('三'), 240_000, { approvalMode: 'auto-edit' }, undefined, async () => 'approve');
       const acts = (ev) => ev.toolCalls.filter((t) => ['browser_type', 'browser_click', 'browser_press'].includes(t)).length;
       const answered = (ev) => ev.content.includes(SITE_MARKER);
