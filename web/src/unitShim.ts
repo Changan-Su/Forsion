@@ -253,7 +253,8 @@ export async function installUnitShim(): Promise<boolean> {
       .then(async (r) => {
         if (!r.ok) throw new Error(`Models HTTP ${r.status}`)
         const id = ((await r.json()) as { defaultModelId?: unknown }).defaultModelId
-        return typeof id === 'string' ? id : ''
+        if (typeof id !== 'string' || !id) throw new Error('No default model yet') // 目录暂时给不出(上游没回):不缓存空值
+        return id
       })
       .catch(() => { catalogDefault = null; return '' }) // 下次再取
     return catalogDefault
@@ -281,7 +282,19 @@ export async function installUnitShim(): Promise<boolean> {
     const merged: Record<string, unknown> = { modelId: '', ...remotePrefs, ...currentCfg() }
     return !merged.modelId && fallbackModel && merged.token ? { ...merged, modelId: fallbackModel } : merged
   }
-  const liveConfig = async (): Promise<Record<string, unknown>> => mergedConfig(await engineDefaultModel())
+  /** 选过模型(或没登录)就不等目录这一趟。 */
+  const liveConfig = async (): Promise<Record<string, unknown>> => {
+    const merged = mergedConfig()
+    return merged.modelId || !merged.token ? merged : mergedConfig(await engineDefaultModel())
+  }
+  /** 页面填进去的缺省不是访客的选择:整份配置回写(setConfig(await getConfig()))时把它剥掉,免得从此钉在当时的缺省上。 */
+  const ownPatch = async (patch: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (!patch || typeof patch.modelId !== 'string' || !patch.modelId || remotePrefs.modelId || !catalogDefault) return patch
+    if (patch.modelId !== await catalogDefault) return patch
+    const rest = { ...patch }
+    delete rest.modelId
+    return rest
+  }
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
@@ -323,6 +336,7 @@ export async function installUnitShim(): Promise<boolean> {
     setConfig: async (patch: Record<string, unknown>) => {
       if (visitor) {
         if (!visitor.account.getIdentity()) return liveConfig()
+        patch = await ownPatch(patch)
         const response = await visitor.request('unit/config', {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
         })
