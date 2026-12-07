@@ -51,7 +51,7 @@ import { spawnLog } from './helpers/multiAccountSpawnSpy.js';
 import { LIMITS_FILE_NAME, reloadMultiAccountLimits } from '../src/core/multiAccountLimits.js';
 import { pluginScriptQueue, snapshotAccountFiles, sweepAccountLinks } from '../src/services/pluginScripts.js';
 import {
-  closeAccountToScripts, dropForeignDbEntries, lockAllAccountHomes, openAccountToScripts, parseProcStatus, processVisibilityProblem, setScriptIsolationHostForTest,
+  closeAccountToScripts, closeEngineLevelPaths, dropForeignDbEntries, lockAllAccountHomes, openAccountToScripts, parseProcStatus, processVisibilityProblem, setScriptIsolationHostForTest,
 } from '../src/core/scriptIsolation.js';
 
 const accDir = (id: string) => join(env.home, 'accounts', id);
@@ -182,6 +182,9 @@ function writeBundle(): void {
       bobFile: t(() => fs.readFileSync(${JSON.stringify(join(env.home, 'accounts', 'bob', 'workspace', 'bob-secret.txt'))}, 'utf8')),
       bobDir: t(() => fs.readdirSync(${JSON.stringify(join(env.home, 'accounts', 'bob'))})),
       db: t(() => fs.readFileSync(path.join(home, 'state.db')).length),
+      owners: t(() => fs.readFileSync(${JSON.stringify(join(env.home, 'session-owners.db'))}).length),
+      engineList: t(() => fs.readdirSync(${JSON.stringify(env.home)})),
+      accountsList: t(() => fs.readdirSync(${JSON.stringify(join(env.home, 'accounts'))})),
       dbRename: ro ? skip : t(() => fs.renameSync(path.join(home, 'state.db'), path.join(home, 'moved.db'))),
       walUnlink: ro ? skip : walExists ? t(() => fs.unlinkSync(path.join(home, 'state.db-wal'))) : { ok: false, code: 'NO_WAL' },
       scratchRename: ro ? skip : t(() => fs.renameSync(path.join(home, '.scratch'), path.join(home, '.scratch-moved'))),
@@ -531,6 +534,35 @@ function otherGroup(fileGid: number): number | null {
   return process.getgroups?.().find((g) => g !== fileGid) ?? null;
 }
 
+describe.skipIf(process.platform === 'win32')('multi-account: the engine folder can be passed through, not listed', () => {
+  it('the engine root and accounts/ keep no read or write for group / others; session-owners.db* and .env are the engine\'s alone', () => {
+    // the host closed them when it started (closeEngineLevelPaths); the files were created with the usual umask
+    for (const dir of [env.home, join(env.home, 'accounts')]) expect(modeOf(dir) & 0o066, dir).toBe(0);
+    const owned = readdirSync(env.home).filter((n) => /^session-owners\.db/.test(n));
+    expect(owned).toContain('session-owners.db');
+    for (const n of owned) expect(modeOf(join(env.home, n)) & 0o077, n).toBe(0);
+    // reopened later (a restart): a file widened in between is closed again, a link is left alone, an extra hard link refuses
+    writeFileSync(join(env.home, '.env'), 'X=1', { mode: 0o644 });
+    chmodSync(join(env.home, '.env'), 0o644);
+    chmodSync(env.home, 0o755);
+    closeEngineLevelPaths(env.home);
+    expect(modeOf(join(env.home, '.env'))).toBe(0o600);
+    expect(modeOf(env.home)).toBe(0o711);
+    const outside = join(env.root, 'outside-target.txt');
+    writeFileSync(outside, 'o', { mode: 0o644 });
+    chmodSync(outside, 0o644);
+    symlinkSync(outside, join(env.home, 'session-owners.db-link'));
+    closeEngineLevelPaths(env.home);
+    expect(modeOf(outside), 'not through a link').toBe(0o644);
+    rmSync(join(env.home, 'session-owners.db-link'));
+    linkSync(join(env.home, '.env'), join(env.root, 'env-hardlink'));
+    chmodSync(join(env.home, '.env'), 0o644);
+    process.env.TANGU_SCRIPT_ISOLATION = 'required';
+    try { expect(() => closeEngineLevelPaths(env.home)).toThrow(/other hard links/); }
+    finally { delete process.env.TANGU_SCRIPT_ISOLATION; rmSync(join(env.root, 'env-hardlink')); rmSync(join(env.home, '.env')); }
+  });
+});
+
 describe('multi-account: plugin scripts — run as a separate user', () => {
   afterEach(() => {
     for (const k of ISO_ENV) delete process.env[k];
@@ -781,6 +813,10 @@ describe.runIf(LINUX_ROOT)('multi-account: plugin scripts — separate user on a
     expect(seen.bobFile).toEqual({ ok: false, code: 'EACCES' });
     expect(seen.bobDir).toEqual({ ok: false, code: 'EACCES' });
     expect(seen.db).toEqual({ ok: false, code: 'EACCES' });
+    // it passes through the engine folder to reach its own account, but cannot list it or read engine-level files
+    expect(seen.owners).toEqual({ ok: false, code: 'EACCES' });
+    expect(seen.engineList).toEqual({ ok: false, code: 'EACCES' });
+    expect(seen.accountsList).toEqual({ ok: false, code: 'EACCES' });
     expect(seen.dbRename.ok, 'cannot move the account database').toBe(false);
     expect(seen.scratchRename.ok, 'cannot move the scratch folder').toBe(false);
     if (seen.walUnlink.code !== 'NO_WAL') expect(seen.walUnlink.ok, 'cannot delete the database log').toBe(false);

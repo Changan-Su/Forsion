@@ -14,7 +14,7 @@ import Database from 'better-sqlite3';
 import type { HostServices } from '../../seams/hostServices.js';
 import { accountHome, currentAccountId, engineRoot, isValidAccountId, runWithAccount } from '../../core/accountScope.js';
 import { toSqliteDDL } from '../../core/dialectDDL.js';
-import { lockAccountHome } from '../../core/scriptIsolation.js';
+import { closeEngineLevelPaths, lockAccountHome } from '../../core/scriptIsolation.js';
 import { STANDALONE_SCHEMA } from '../../db/schemaStandalone.js';
 import { applyWalWithFallback, sanitize } from './sqliteHost.js';
 
@@ -129,6 +129,8 @@ export function createMultiAccountSqliteHost(cfg: MultiAccountHostConfig): Multi
   mkdirSync(engineRoot(), { recursive: true });
   const owners = new Database(join(engineRoot(), 'session-owners.db'));
   applyWalWithFallback(owners);
+  // 插件脚本换用户跑时要穿过引擎根:根和 accounts/ 不能被列出,session-owners.db* 只给引擎读
+  closeEngineLevelPaths();
   owners.pragma('busy_timeout = 5000');
   owners.exec(`CREATE TABLE IF NOT EXISTS session_owners (session_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
   const ownerOf = owners.prepare('SELECT account_id FROM session_owners WHERE session_id = ?').pluck();
