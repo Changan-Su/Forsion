@@ -197,7 +197,8 @@ function withAttachLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // `${端点}|${会话}` → 本会话选中 / 打开的标签 + 当时的守护进程 pid(守护进程闲置退出重开后标签 id 重新编号,旧 id 会指到别的标签)。
-const boundTabs = new Map<string, { endpoint: string; tab: string; kind: 'id' | 'label'; daemon: string }>();
+type BoundTab = { endpoint: string; tab: string; kind: 'id' | 'label'; daemon: string };
+const boundTabs = new Map<string, BoundTab>();
 const MAX_BOUND_TABS = 200; // ponytail: 按插入序淘汰最老的;长跑引擎里每个用过接管的会话一条,够用
 /** 守护进程 pid;pid 文件不在、或进程已死(崩溃会留下旧文件)→ ''。 */
 async function daemonPid(endpoint: string): Promise<string> {
@@ -282,19 +283,50 @@ export async function userBrowserSite(sessionId: string): Promise<string | null>
   if (extensionConnected()) {
     const own = extBound.get(sessionId);
     if (!own || own.sandbox || !extensionClientAlive(own.clientId)) return null;
-    const r = await withinTimeout(extensionCall<{ tabs: any[] }>('tabs.list', {}, undefined, own.clientId));
-    const tab = Array.isArray(r?.tabs) ? r!.tabs.find((t) => t?.id === own.tabId) : undefined;
-    return tab ? siteOf(tab.url) : null;
+    return extensionTabSite(own.clientId, own.tabId);
   }
   const mine = [...boundTabs.entries()].filter(([k]) => k.endsWith(`|${sessionId}`)).map(([, b]) => b);
   if (mine.length !== 1) return null;
   const b = mine[0];
+  return withinTimeout(withAttachLock(() => cdpBoundSite(sessionId, b)));
+}
+async function extensionTabSite(clientId: number, tabId: number): Promise<string | null> {
+  const r = await withinTimeout(extensionCall<{ tabs: any[] }>('tabs.list', {}, undefined, clientId));
+  const tab = Array.isArray(r?.tabs) ? r!.tabs.find((t) => t?.id === tabId) : undefined;
+  return tab ? siteOf(tab.url) : null;
+}
+/** CDP 那一路:绑着的这个标签此刻在哪个网站(守护进程换过 = 绑定作废 → null)。调用方持 attach 锁。 */
+async function cdpBoundSite(sessionId: string, b: BoundTab): Promise<string | null> {
   if (!b.daemon || b.daemon !== await daemonPid(b.endpoint)) return null;
-  const list = await withinTimeout(withAttachLock(() => runBrowserCommand({ sessionId } as ToolContext, 'tab', ['list'], SITE_LOOKUP_TIMEOUT_MS, b.endpoint)));
+  const list = await runBrowserCommand({ sessionId } as ToolContext, 'tab', ['list'], SITE_LOOKUP_TIMEOUT_MS, b.endpoint);
   if (!list?.success || !Array.isArray(list.data?.tabs) || b.daemon !== await daemonPid(b.endpoint)) return null;
   const tab = list.data.tabs.find((t: any) => (b.kind === 'id' ? String(t?.tabId) === b.tab : t?.label === b.tab));
   return tab ? siteOf(tab.url) : null;
 }
+
+/**
+ * 审批闸认定这一次动作落在哪个网站(卡上写给用户看的那个 / 放行名单认的那个),按工具调用 id 记下;
+ * 执行前在同一个标签上现读一次,网站变了(用户自己点走了、页面跳走了、另一个工具换了标签)就不动手 ——
+ * 否则「允许 A」的批准会落到 B 上(Codex 12-07)。同一网站里换页不拦。没记的调用照旧执行。
+ */
+const approvedSites = new Map<string, { site: string; at: number }>();
+const APPROVED_SITE_TTL_MS = 6 * 60 * 60_000; // 批了却没执行(被打断)的条目,过期清掉
+export function expectUserTabSite(callId: string | undefined, site: string): void {
+  if (!callId) return;
+  const now = Date.now();
+  for (const [k, v] of approvedSites) if (now - v.at > APPROVED_SITE_TTL_MS) approvedSites.delete(k);
+  approvedSites.set(callId, { site, at: now });
+}
+function takeExpectedSite(ctx: ToolContext): string | undefined {
+  if (!ctx.toolCallId) return undefined;
+  const e = approvedSites.get(ctx.toolCallId);
+  approvedSites.delete(ctx.toolCallId);
+  return e?.site;
+}
+const hostOf = (site: string | null): string => { try { return site ? new URL(site).host : ''; } catch { return ''; } };
+const siteMovedError = (expected: string, now: string | null): string =>
+  `This tab is now ${now ? `on ${hostOf(now)}` : 'on a page whose site could not be read'}, not ${hostOf(expected)} where this action was approved. ` +
+  'Nothing was done. Take a new snapshot and try again; the approval is checked again for the current site.';
 
 // browser_search / browser_navigate 自己切到本会话的 Tangu 标签(navigate);其余都只作用在本会话选中 / 打开的标签上。
 const OPENS_OWN_TAB = new Set(['browser_search', 'browser_navigate']);
@@ -313,6 +345,12 @@ function onOwnTab(t: ToolDef): ToolDef {
         if (!OPENS_OWN_TAB.has(t.name)) {
           const err = await rebindTab(scoped, cdp);
           if (err) return pageResult({ success: false, attached: true, error: err });
+        }
+        const expected = takeExpectedSite(ctx);
+        const bound = expected ? boundTabs.get(`${cdp}|${ctx.sessionId}`) : undefined;
+        if (expected) {
+          const now = bound ? await withinTimeout(cdpBoundSite(ctx.sessionId, bound)) : null;
+          if (now !== expected) return pageResult({ success: false, attached: true, error: siteMovedError(expected, now) });
         }
         return t.execute(args, scoped);
       });
@@ -1032,6 +1070,11 @@ async function extensionExecute(name: string, args: Record<string, any>, ctx: To
     const bound = extBound.get(ctx.sessionId);
     if (!bound || !extensionClientAlive(bound.clientId)) return pageResult({ success: false, error: NO_TAB_BOUND });
     const { tabId, clientId } = bound;
+    const expected = takeExpectedSite(ctx);
+    if (expected) {
+      const now = await extensionTabSite(clientId, tabId);
+      if (now !== expected) return pageResult({ success: false, error: siteMovedError(expected, now) });
+    }
     const call = <T = any>(method: string, params: Record<string, unknown>): Promise<T> => extensionCall<T>(method, params, undefined, clientId);
     switch (name) {
       case 'browser_snapshot': {

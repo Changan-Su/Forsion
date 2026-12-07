@@ -32,7 +32,7 @@ import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
-import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
+import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, expectUserTabSite, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
@@ -1349,12 +1349,16 @@ export async function gateToolCall(
       // 远程污点 run 不认(同「总允许」:驱动它的人不在这台电脑前,本机记下的放行不替远端代答);上限档要问的也不代答。
       const site = ctx.browserSessionId ? await userBrowserSite(ctx.browserSessionId).catch(() => null) : null;
       browserCard = { ...(site ? { site } : {}), siteGrant: !!site && SITE_GRANT_ACTIONS.has(name) };
-      if (browserCard.siteGrant && !editedOnCard && !remote && await isSiteGranted(site!) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) return { action: 'approve' };
+      if (browserCard.siteGrant && !editedOnCard && !remote && await isSiteGranted(site!) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) {
+        expectUserTabSite(call.id, site!); // 执行前再核一次还在这个网站(browserTools.takeExpectedSite)
+        return { action: 'approve' };
+      }
     }
     // 改参重闸不走「总允许」捷径:同会话另一张卡刚点了总允许,也不能让这次改过的参数跳过下面的 hook(Codex 09-27 复审)。
     // 远程污点 run 也不走:本机在这个会话里点过的「总允许 run_bash」会让远程 run 越过上限档(C3)。
     // 会话互发起的那一轮带了上限档(runApprovalCaps):上限档要问的,本会话以前点过的「总允许」也不代答(Codex 11-08)。
-    if (!editedOnCard && !remote && isAlwaysAllowed(ctx.sessionId, name) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) return { action: 'approve' };
+    // 用户自己的标签不认「总允许」(12-07 用户定:那张卡只有 批准 / 允许 <网站> / 拒绝;运行 JS 每次问),按网站放行代替它。
+    if (!userBrowser && !editedOnCard && !remote && isAlwaysAllowed(ctx.sessionId, name) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) return { action: 'approve' };
   }
 
   // —— PermissionRequest hook：在弹审批 UI 前问 hook（host-only）。deny → 拒绝；allow → 跳过用户审批直接放行。——
@@ -1426,14 +1430,18 @@ export async function gateToolCall(
     // 「总允许」在重闸**之后**才记:先记的话,重闸那一趟被 isAlwaysAllowed 提前放行,改后的参数就绕过了 PermissionRequest hook(Codex 09-27)。
     // 越界写、custom 的 ask 规则都不进「总允许」:前者每次都确认,后者是用户写死的「永远问我」。
     // 远程污点 run 的「总允许」按单次批准算:记下来就等于远端改了本机会话的审批面(本机 run 随后也吃它)。
-    if (d.action === 'approve_always' && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
+    // 用户自己标签上的卡(browserCard)按了「总允许」也只算这一次:旧客户端 / TUI 发来的 approve_always 不能绕开「运行 JS 每次问」和按网站划的界。
+    if (d.action === 'approve_always' && !browserCard && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
       && ctx.approvalTurnIsCurrent?.() !== false) allowAlways(ctx.sessionId, name);
     // 「允许这个网站」:同「总允许」的几道条件,外加这张卡确实给了这个按钮(有网站、是放行管得到的动作)。
-    // 记不下来(名单文件读不了)也不影响这一次的批准。
-    if (d.action === 'approve_site' && browserCard?.siteGrant && browserCard.site && !escalate && !forceAsk && !protectedAsk && !control && !remote && !alwaysAsk
-      && ctx.approvalTurnIsCurrent?.() !== false) {
+    // 卡上改过参数的不记(批的是改后的那一次,不是这个网站);远端染色按拍板这一刻现判 —— 卡挂着的时候,
+    // 同一轮里另一张卡被远端答了也会染上(Codex 12-07)。记不下来(名单文件读不了)也不影响这一次的批准。
+    if (d.action === 'approve_site' && browserCard?.siteGrant && browserCard.site && !d.argsOverride && !escalate && !forceAsk && !protectedAsk && !control && !alwaysAsk
+      && !remote && !effectiveRemote({ remote: ctx.remote, runId }) && ctx.approvalTurnIsCurrent?.() !== false) {
       await grantSite(browserCard.site).catch((e) => console.warn(`[approvals] could not remember the site grant: ${e?.message || e}`));
     }
+    // 卡上写给用户看的网站 = 这次批准管的网站:执行前再核一次,标签已经不在这个网站就不动手
+    if (browserCard?.site) expectUserTabSite(call.id, browserCard.site);
     out.userConfirmed = true;
     return out;
   });

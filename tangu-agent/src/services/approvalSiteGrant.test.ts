@@ -11,7 +11,7 @@ vi.mock('./eventBus.js', () => ({ publish: state.publish }));
 vi.mock('../hooks/index.js', () => ({ runHooks: vi.fn(async () => ({})) }));
 
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,7 +19,8 @@ import { WebSocket } from 'ws';
 import { gateToolCall, resolveApproval } from './approvals.js';
 import { EXTENSION_ID, extensionStatus, extensionToken, startBrowserExtensionBridge, stopBrowserExtensionBridge } from './browserExtension.js';
 import { grantSite, isSiteGranted, listSiteGrants, revokeSite, siteOf } from './browserSiteGrants.js';
-import { browserTabsProvider } from '../tools/builtin/browserTools.js';
+import { browserTabsProvider, browserToolsProvider } from '../tools/builtin/browserTools.js';
+import { forsionConfigPaths, protectedHostPaths } from '../sandbox/hostSandboxProtection.js';
 import { createTanguProfile } from '../profiles/index.js';
 import type { ToolCall } from '../core/types.js';
 import type { ToolContext } from '../tools/toolTypes.js';
@@ -32,6 +33,8 @@ let ws: WebSocket | null = null;
 let home = '';
 /** 用户的标签 2 此刻的网址(测试中途改它 = 用户自己把那个标签点到了别的网站)。 */
 let tab2Url = 'https://www.bilibili.com/video/BV1';
+/** 扩展真正收到的点击(执行前核网站对不上时不该有)。 */
+const clicks: number[] = [];
 
 function handle(m: any): any {
   switch (m.method) {
@@ -41,6 +44,7 @@ function handle(m: any): any {
         { id: 2, title: 'Video', url: tab2Url, active: false, focused: false, tangu: false },
       ] };
     case 'page.read': return { ok: true, title: 'Video', url: tab2Url, text: 'x', snapshot: '- button "Like" [ref=e1]', refCount: 1 };
+    case 'page.click': clicks.push(m.params?.tabId); return { url: tab2Url, title: 'Video' };
     default: throw new Error(`unexpected ${m.method}`);
   }
 }
@@ -70,6 +74,7 @@ beforeEach(async () => {
   for (let i = 0; i < 50 && !extensionStatus().listening; i++) await new Promise((r) => setTimeout(r, 20));
   ws = await connectFake();
   tab2Url = 'https://www.bilibili.com/video/BV1';
+  clicks.length = 0;
   state.publish.mockClear();
 });
 afterEach(() => {
@@ -186,5 +191,49 @@ describe('按网站放行 × 审批闸', () => {
   it("Tangu's own tab never asks, so it carries no browser info", async () => {
     const ctx: ToolContext = { userId: 'u1', sessionId: `s-${Math.random()}`, appId: profile.appId, profile, execMode: 'host', approvalMode: 'auto-edit' };
     expect((await gate('sg12', call('browser_click'), gateCtx(ctx))).card).toBeNull(); // 没选标签 = 执行侧会拒,闸门也不问
+  });
+
+  it('"always allow" on a user-tab card counts once: the engine does not remember it (the card offers "Allow <site>" instead)', async () => {
+    const ctx = await pickUserTab();
+    const first = await gate('sg13', call('browser_console', { expression: '1' }), gateCtx(ctx), 'approve_always' as any);
+    expect(first.decision.action).toBe('approve');
+    expect((await gate('sg14', call('browser_console', { expression: '2' }), gateCtx(ctx))).card).not.toBeNull(); // 运行 JS 照旧每次问
+  });
+
+  it('an approval edited on the card does not remember the site', async () => {
+    const ctx = await pickUserTab();
+    state.publish.mockClear();
+    const c = call('browser_click');
+    const pending = gateToolCall('sg15', c, gateCtx(ctx));
+    const card: any = await vi.waitFor(() => { const hit = state.publish.mock.calls.find((a: any[]) => a[0] === 'sg15' && a[1] === 'approval_request'); if (!hit) throw new Error('not yet'); return hit[2]; });
+    resolveApproval(card.approvalId, { action: 'approve_site', argsOverride: { ref: 'e1' } } as any);
+    expect((await pending).action).toBe('approve');
+    expect(await isSiteGranted('https://www.bilibili.com')).toBe(false);
+  });
+
+  it('the approved site is checked again right before acting: if the tab moved to another site, nothing is clicked', async () => {
+    const ctx = await pickUserTab();
+    await grantSite('https://www.bilibili.com');
+    const click = browserToolsProvider.tools().find((t) => t.name === 'browser_click')!;
+    const c1 = call('browser_click');
+    expect((await gate('sg16', c1, gateCtx(ctx))).card).toBeNull();
+    expect(String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: c1.id }))).not.toMatch(/Nothing was done/);
+    expect(clicks).toHaveLength(1);
+    const c2 = call('browser_click');
+    expect((await gate('sg17', c2, gateCtx(ctx))).card).toBeNull(); // 过闸时还在 bilibili
+    tab2Url = 'https://bank.example/transfer'; // 执行前用户把标签点到了别的网站
+    const out = String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: c2.id }));
+    expect(out).toMatch(/now on bank\.example.*Nothing was done/s);
+    expect(clicks).toHaveLength(1);
+  });
+
+  it('the grant file is a protected config path, and a link to a missing file reads as "unknown", not empty', async () => {
+    const file = join(home, 'browser-sites.json');
+    expect(protectedHostPaths()).toContain(file);
+    expect(forsionConfigPaths()).toContain(file);
+    symlinkSync(join(home, 'gone', 'sites.json'), file);
+    expect(await listSiteGrants()).toMatchObject({ ok: false });
+    await expect(grantSite('https://www.bilibili.com')).rejects.toThrow(/missing file/);
+    await expect(revokeSite('https://www.bilibili.com')).rejects.toThrow(/missing file/);
   });
 });

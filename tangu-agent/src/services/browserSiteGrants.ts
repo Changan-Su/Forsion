@@ -9,10 +9,11 @@
  * - 读失败 ≠ 空:文件在、但读不了或格式不对 → 当「不知道」:一律不放行(白名单读失败按拒绝),也不写回覆盖
  *   (CLAUDE.md「读写用户数据」)。
  */
-import { promises as fs } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { tanguHome } from '../core/tanguHome.js';
+import { withConfigLock } from '../core/config.js';
 
 const FILE = 'browser-sites.json';
 
@@ -33,12 +34,19 @@ export function siteOf(url: unknown): string | null {
 
 type Read = { ok: true; store: Store } | { ok: false; error: string };
 
-async function readStore(): Promise<Read> {
+/** 同步读(文件很小;写的时候要在跨进程锁里一口气读改写)。
+ *  不存在 = 空名单;存在但读不了 / 是断开的软链 / 格式不对 = 不知道(读失败 ≠ 空)。 */
+function readStore(): Read {
+  const file = filePath();
   let raw: string;
   try {
-    raw = await fs.readFile(filePath(), 'utf8');
+    raw = readFileSync(file, 'utf8');
   } catch (e: any) {
-    if (e?.code === 'ENOENT') return { ok: true, store: { version: 1, sites: [] } };
+    if (e?.code === 'ENOENT') {
+      // 软链指向的地方暂时不在(外接盘没挂上等)也报 ENOENT:那不是「没放行过」,当读不了
+      try { lstatSync(file); return { ok: false, error: `cannot read ${FILE}: it is a link to a missing file` }; } catch { /* 真不存在 */ }
+      return { ok: true, store: { version: 1, sites: [] } };
+    }
     return { ok: false, error: `cannot read ${FILE}: ${e?.code || e?.message || e}` };
   }
   try {
@@ -52,53 +60,49 @@ async function readStore(): Promise<Read> {
   }
 }
 
-/** 同一进程里的写一个接一个(读改写不交错)。 */
-let chain: Promise<unknown> = Promise.resolve();
-function serial<T>(fn: () => Promise<T>): Promise<T> {
-  const next = chain.then(fn, fn);
-  chain = next.catch(() => undefined);
-  return next;
-}
-
-async function writeStore(store: Store): Promise<void> {
+/** 读改写:持跨进程写锁(与 config.json 同一协议,`browser-sites.json.lock`),桌面设置里撤销和另一个引擎进程放行不会互相盖掉。
+ *  mutate 返回 undefined = 不写。读不了就抛,绝不拿空名单盖掉它。 */
+function update<T>(mutate: (store: Store) => { next?: Store; result: T }): T {
   const file = filePath();
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
-  await fs.writeFile(tmp, `${JSON.stringify(store, null, 2)}\n`, { mode: 0o600 });
-  try { await fs.rename(tmp, file); } catch (e) { await fs.rm(tmp, { force: true }); throw e; }
+  return withConfigLock(file, (stillMine) => {
+    const r = readStore();
+    if (!r.ok) throw new Error(r.error);
+    const { next, result } = mutate(r.store);
+    if (!next) return result;
+    const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+    writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+    try {
+      if (!stillMine()) throw new Error(`${FILE} lock was taken over; nothing was written`);
+      renameSync(tmp, file);
+    } catch (e) { rmSync(tmp, { force: true }); throw e; }
+    return result;
+  });
 }
 
 /** 这个网站放行过没有。读不了 → false(问用户)。 */
 export async function isSiteGranted(origin: string): Promise<boolean> {
-  const r = await readStore();
+  const r = readStore();
   if (!r.ok) { console.warn(`[browser-sites] ${r.error}; treating no site as allowed`); return false; }
   return r.store.sites.some((s) => s.origin === origin);
 }
 
 export async function listSiteGrants(): Promise<{ ok: true; sites: SiteGrant[] } | { ok: false; error: string }> {
-  const r = await readStore();
+  const r = readStore();
   return r.ok ? { ok: true, sites: r.store.sites } : r;
 }
 
 /** 记下放行。文件读不了时不写(不能拿空列表盖掉它),抛错由调用方记日志 —— 这一次的批准照样有效。 */
-export function grantSite(origin: string, now: Date = new Date()): Promise<void> {
-  return serial(async () => {
-    if (siteOf(origin) !== origin) throw new Error(`not a site origin: ${origin}`);
-    const r = await readStore();
-    if (!r.ok) throw new Error(r.error);
-    if (r.store.sites.some((s) => s.origin === origin)) return;
-    await writeStore({ version: 1, sites: [...r.store.sites, { origin, grantedAt: now.toISOString() }] });
-  });
+export async function grantSite(origin: string, now: Date = new Date()): Promise<void> {
+  if (siteOf(origin) !== origin) throw new Error(`not a site origin: ${origin}`);
+  update((store) => (store.sites.some((s) => s.origin === origin)
+    ? { result: undefined }
+    : { next: { version: 1, sites: [...store.sites, { origin, grantedAt: now.toISOString() }] }, result: undefined }));
 }
 
 /** 撤销。返回撤掉了没有(本来就不在 → false)。文件读不了 → 抛错。 */
-export function revokeSite(origin: string): Promise<boolean> {
-  return serial(async () => {
-    const r = await readStore();
-    if (!r.ok) throw new Error(r.error);
-    const rest = r.store.sites.filter((s) => s.origin !== origin);
-    if (rest.length === r.store.sites.length) return false;
-    await writeStore({ version: 1, sites: rest });
-    return true;
+export async function revokeSite(origin: string): Promise<boolean> {
+  return update((store) => {
+    const rest = store.sites.filter((s) => s.origin !== origin);
+    return rest.length === store.sites.length ? { result: false } : { next: { version: 1, sites: rest }, result: true };
   });
 }

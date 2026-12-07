@@ -4,6 +4,7 @@ import { theme } from '../theme.js';
 import type { PendingApproval } from '../types.js';
 import type { ApprovalDecision } from '../../services/approvals.js';
 import { L } from '../i18n.js';
+import { siteOf } from '../../services/browserSiteGrants.js';
 
 export interface ApprovalPromptProps {
   approval: PendingApproval;
@@ -28,15 +29,25 @@ export function approvalReasonKind(reason: unknown): ReasonKind | undefined {
   return typeof k === 'string' && REASON_KINDS.includes(k) ? (k as ReasonKind) : undefined;
 }
 
+/** approval_request.browser → 清洗:site 只认 http(s) 的 origin;siteGrant 要有 site(与桌面 sanitizeApprovalBrowser 同口径)。 */
+export function approvalBrowser(raw: unknown): PendingApproval['browser'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const r = raw as { site?: unknown; siteGrant?: unknown };
+  const site = typeof r.site === 'string' && siteOf(r.site) === r.site ? r.site : undefined;
+  return { ...(site ? { site } : {}), siteGrant: r.siteGrant === true && !!site };
+}
+
 /** approval_request 事件载荷 → 弹窗状态(app.tsx 的唯一入口;reason 在这里白名单清洗)。 */
 export function pendingApprovalFromEvent(p: any): PendingApproval {
   const reasonKind = approvalReasonKind(p?.reason);
+  const browser = approvalBrowser(p?.browser);
   return {
     approvalId: p?.approvalId,
     name: p?.name,
     args: p?.arguments || '',
     preview: p?.preview || '',
     ...(reasonKind ? { reasonKind } : {}),
+    ...(browser ? { browser } : {}),
   };
 }
 
@@ -52,12 +63,17 @@ function noAlwaysNote(kind: PendingApproval['reasonKind']): string {
   return '';
 }
 
-/** 审批弹窗：[a]同意 [A]总是(控制面 / 越界写 / ask 规则不给) [e]编辑(仅 run_bash) [n]拒绝；Ctrl+C 中止。 */
+const hostOf = (site: string): string => { try { return new URL(site).host; } catch { return site; } };
+
+/** 审批弹窗：[a]同意 [A]总是(控制面 / 越界写 / ask 规则 / 用户自己的浏览器标签不给) [s]允许这个网站(用户标签上的点击 / 输入 / 按键 / 后退)
+ *  [e]编辑(仅 run_bash) [n]拒绝；Ctrl+C 中止。 */
 export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPromptProps): ReactElement {
   const args = useMemo(() => parseArgs(approval.args), [approval.args]);
   const editable = approval.name === 'run_bash';
   const note = noAlwaysNote(approval.reasonKind);
-  const alwaysOk = !note;
+  const browser = approval.browser;
+  const alwaysOk = !note && !browser; // 用户标签上引擎不记「总允许」(approvals.ts),选项照显 = 说一套做一套
+  const siteHost = !note && browser?.siteGrant && browser.site ? hostOf(browser.site) : '';
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState('');
 
@@ -90,6 +106,10 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
       onDecision({ action: 'approve_always' });
       return;
     }
+    if (input === 's' && siteHost) {
+      onDecision({ action: 'approve_site' });
+      return;
+    }
     if (input === 'e' && editable) {
       setEditValue(String(args.command ?? ''));
       setEditing(true);
@@ -109,6 +129,7 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
       </Text>
       <Text color={theme.dim}>{approval.preview}</Text>
       {note ? <Text color={theme.warn}>{note}</Text> : null}
+      {browser ? <Text color={theme.dim}>{browser.site ? L(`在你的浏览器里：${hostOf(browser.site)}`, `In your browser: ${hostOf(browser.site)}`) : L('在你自己的浏览器标签上', 'On a tab in your own browser')}</Text> : null}
       {editing ? (
         <Box marginTop={1}>
           <Text color={theme.accent}>{L('编辑命令 › ', 'Edit command › ')}</Text>
@@ -124,6 +145,12 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
             <>
               <Text color={theme.success}>[A]</Text>
               <Text color={theme.dim}>{L('本会话总允许 ', 'always allow this session ')}</Text>
+            </>
+          ) : null}
+          {siteHost ? (
+            <>
+              <Text color={theme.success}>[s]</Text>
+              <Text color={theme.dim}>{L(`允许 ${siteHost} `, `allow ${siteHost} `)}</Text>
             </>
           ) : null}
           {editable ? (
