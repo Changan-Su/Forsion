@@ -1,5 +1,6 @@
 // Daily kit: daily / weekly counters (main view + compact view), a tip of the day, a reset in the ⋯ menu.
-// Every click on "加一" reads the stored counts, adds one and saves them at once, one change at a time.
+// "加一" sits in the view body under the number. Every click reads the stored counts, adds one and saves them at once,
+// one change at a time.
 const zh = () => (ctx.getLocale?.() || 'zh').startsWith('zh')
 const TIPS = [
   { zh: '先做最小的那一步。', en: 'Start with the smallest step.' },
@@ -54,10 +55,14 @@ for (const id of ['counter', 'mini-counter']) {
       menu.className = 'btn ghost sm'
       menu.setAttribute('aria-label', zh() ? '更多' : 'More')
       menu.append(ctx.ui.icon('more', { size: 16 }))
-      head.actions.append(slot, plus, menu)
-      const box = el.appendChild(document.createElement('div'))
+      head.actions.append(slot, menu)
+      const body = el.appendChild(document.createElement('div'))
+      body.className = 'dk-body'
+      body.style.cssText = 'padding:16px;display:flex;flex-direction:column;align-items:flex-start;gap:12px;'
+      const box = body.appendChild(document.createElement('div'))
       box.className = 'dk-count'
-      box.style.cssText = 'padding:16px;font:var(--ui-font-display) var(--font-ui);color:var(--text);'
+      box.style.cssText = 'font:var(--ui-font-display) var(--font-ui);color:var(--text);'
+      body.appendChild(plus)
       const apply = async (fn) => { const next = await update(fn); if (!gone) { counts = next; draw() } }
       const addOne = async () => {
         const k = kind()
@@ -83,7 +88,7 @@ for (const id of ['counter', 'mini-counter']) {
       const off = view?.onParamsChanged?.((p) => { select.update({ value: String(p.kind || 'daily') }); draw() })
       Promise.resolve(ctx.loadData()).then((data) => { if (!gone) { counts = stored(data); draw() } }, (e) => console.warn('[daily-kit] counts could not be read', e))
       draw()
-      return () => { gone = true; off?.(); blank?.dispose(); select.dispose(); head.dispose(); box.remove() }
+      return () => { gone = true; off?.(); blank?.dispose(); select.dispose(); head.dispose(); body.remove() }
     },
   })
 }

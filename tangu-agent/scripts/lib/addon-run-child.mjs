@@ -5,8 +5,9 @@
  *
  *  Drive `counter` (base = the harness fixture addon-fixtures/daily-kit: views `counter` / `mini-counter`, a primary "加一" button
  *  `button.btn.primary.sm`, every click saved as `ctx.saveData({ counts: { daily, weekly } })`): the user clicks "加一"
- *  in the main view 30 times. Per click n, in the host's order: click n happens (a reminder from now on is attributed to
- *  n), listeners on that one view's add button fire while the saved count is still n-1, then the save lands
+ *  in the main view 30 times. The fixture draws that button in the view body, not in its setViewHead row: buttons in the
+ *  head row are outside what `ctx.base.view()` sees on desktop. The `data` signal carries the host's `{ route, at }`.
+ *  Per click n, in the host's order: click n happens (a reminder from now on is attributed to n), listeners on that one view's add button fire while the saved count is still n-1, then the save lands
  *  (`ctx.base.data.read()` returns n), the `data` signal is delivered in a later task, then the step settles. Timers run,
  *  shortened to a few ms, so add-ons that poll or wait after a click still work.
  *  Drive `setup`: only run setup and record what it hooks.
@@ -181,7 +182,7 @@ if (!out.setupError && drive === 'counter') {
     current = n; // the click is the n-th: a reminder from here on belongs to n, even one sent while the save is pending
     for (const [v, sel, fn] of onAdd) if (v === where) { try { fn.call(button, ev, button); } catch (e) { err(`click ${sel}`, e); } }
     saved = { counts: { daily: n, weekly: 0 } };
-    setTimeout(() => { for (const [route, fn] of routes) if (route === 'data') { try { const r = fn({ name: 'data' }); r?.catch?.((e) => err('data listener', e)); } catch (e) { err('data listener', e); } } }, 1);
+    setTimeout(() => { for (const [route, fn] of routes) if (route === 'data') { try { const r = fn({ route: 'data', at: Date.now() }); r?.catch?.((e) => err('data listener', e)); } catch (e) { err('data listener', e); } } }, 1);
     await settle(45);
   }
   await settle(60);

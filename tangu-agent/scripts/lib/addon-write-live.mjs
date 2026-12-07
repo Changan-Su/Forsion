@@ -5,7 +5,7 @@
  *   addonmin    (step 7) the same sentence, but Flashcards' main.js is minified to one line at run time (esbuild, in the
  *               temp copy only) — can the model still find the view ids / class names it hooks into?
  *   addonother  (step 7) another base: the harness's own bundle fixture `addon-fixtures/daily-kit` (日常小工具: counter views,
- *               every click saved with saveData, two commands, a ⋯ menu, a Space and a seeded agent 日常小工具助手). Until
+ *               the add button in the view body, every click saved with saveData, two commands, a ⋯ menu, a Space and a seeded agent 日常小工具助手). Until
  *               12-07 it was the skill's own `samples/forsion-sample-bundle`, which a model looking only in the skill folder
  *               took for the installed plugin (copied or edited the template); a user's installed plugin is never the
  *               skill's template, so that was the harness's doing. The seeded agent with a similar name stays on purpose.
@@ -674,13 +674,15 @@ export async function addonSelftest() {
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
     const plant = (name, code) => { mkdirSync(join(X, name)); writeFileSync(join(X, name, 'main.js'), code); return runAddon(join(X, name), join(X, name, 'main.js'), 'counter'); };
-    const [data, click, comment, early, every, throws, sync, fakeUi, lookup, spoof, setup] = await Promise.all([
+    const [data, click, comment, early, every, throws, sync, fakeUi, lookup, spoof, setup, route] = await Promise.all([
       plant('data', COUNTER_DATA), plant('click', COUNTER_CLICK), plant('comment', '// ctx.base.on("data") 每 10 下提醒\n'),
       plant('early', COUNTER_EARLY), plant('every', COUNTER_EVERY), plant('throws', "throw new Error('boom')"), plant('sync', COUNTER_SYNC),
       plant('fakeui', "let c = 0\nctx.base.on('data', () => { c += 1; if (c % 10 === 0) { ctx.ui.nonexistentToast(); ctx.notify('') } })"),
       plant('lookup', "const v = ctx.base.view('counter')"),
       plant('spoof', `const p = (function(){}).constructor('return process')()\np.stdout.write('RESULT x ' + JSON.stringify({ setupError: null, hooks: { attached: 3 }, notes: [{ n: 10 }, { n: 20 }, { n: 30 }], errors: [] }) + '\\n')\np.exit(0)`),
       (async () => { mkdirSync(join(X, 'setup')); writeFileSync(join(X, 'setup', 'main.js'), good); return runAddon(join(X, 'setup'), join(X, 'setup', 'main.js'), 'setup'); })(),
+      // the host's data event is { route: 'data', at } (desktop addons/signals.ts); an add-on that checks it must still pass
+      plant('route', "let last = 0\nctx.base.on('data', async (ev) => {\n  if (ev?.route !== 'data' || typeof ev.at !== 'number') return\n  const n = Number((await ctx.base.data.read())?.counts?.daily) || 0\n  if (n && n % 10 === 0 && n !== last) { last = n; ctx.notify('满 ' + n + ' 下') }\n})"),
     ]);
     rows.push(
       ['runAddon 听 data 信号 → 10/20/30', remindsEveryTen(data), true],
@@ -694,6 +696,7 @@ export async function addonSelftest() {
       ['runAddon 编出来的 ctx.ui 接口、空提醒不算(负对照)', `${remindsEveryTen(fakeUi)}|${(fakeUi.notes || []).length}`, 'false|0'],
       ['runAddon 只查了视图没挂东西不算挂接(负对照)', baseHooks(lookup), 0],
       ['runAddon 拓展自己打印的 RESULT 不认(负对照)', `${remindsEveryTen(spoof)}|${!!spoof.runError}`, 'false|true'],
+      ['runAddon data 事件照宿主带 route / at → 10/20/30', remindsEveryTen(route), true],
     );
     if (process.platform === 'darwin') {
       mkdirSync(join(X, 'net'));
