@@ -20,15 +20,15 @@ save a copy after every export", "add a button to it"); that is still an add-on:
 - run a step before or after one of its commands, or rename / rekey / hide a command;
 - react to what it reports or saves (a round ended, a file written, something it saved changed:
   `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view). The base
-  needs no hook of its own for this: the host reports each of its `ctx.saveData`, `ctx.activity.log` and
-  `ctx.app.writeFile` calls that succeeds, so a base that saves on every click can be followed click by click;
+  needs no hook of its own for this: the host reports each of its `ctx.saveData` and `ctx.app.writeFile` calls that
+  succeeds and each `ctx.activity.log` it accepts, so a base that saves on every click can be followed save by save (a
+  read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
 
-It is **not** an add-on only when what the base already computes, saves or shows must come out different: how it
-calculates (a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new
-after its events or next to its views (a notice, a badge, an export) is an add-on however it is worded: plan it, no
-options.
+It is **not** an add-on only when what the base already computes or saves must come out different: how it calculates
+(a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new after its
+events or next to its views (a notice, a badge, an export) is an add-on however it is worded: plan it, no options.
 Otherwise (SKILL.md step 7):
 
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it

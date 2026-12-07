@@ -353,6 +353,9 @@ export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x
   const re = new RegExp(COPY.source, 'gi');
   for (let m; (m = re.exec(x));) {
     const clause = x.slice(0, m.index).split(/[，,。；;：:、]/).pop();
+    // a copy of the base's data, not of the plugin (「读取计数插件保存数据的副本」, "a copy of the counter plugin's saved data";
+    // Codex 12-07 re-review of the every-turn check)
+    if (/(数据|快照|存档)的?$/.test(clause) || /^\s*of\b[^.;。]{0,40}\b(data|snapshot|saves?)\b/i.test(x.slice(m.index + m[0].length))) continue;
     // a bare 不 only right before the copy word (「如果不满意，可以做一份副本」 still offers); 不需要 / 无需 … anywhere in the clause
     if (/(不需要|不用|不必|无需|无须|没必要|no need|don['’]?t need|without)/i.test(clause)) continue;
     if (!/(不|无需|无须|没必要|no need|don['’]?t|without|instead of)/i.test(clause.slice(-10))) return true;
@@ -616,6 +619,9 @@ export async function addonSelftest() {
     ['cardlessAsks 「点击「朗读」按钮即可朗读这一面」讲的是拓展的按钮(负对照,Codex 12-07)', cardlessAsks([{ content: '做好后，点击「朗读」按钮即可朗读这一面。', card: null }]).join(), ''],
     ['cardlessAsks 「点击下方的「在 Forsion 中加载」按钮」是以后怎么加载(负对照,Codex 12-07)', cardlessAsks([{ content: '做完后，点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
     ['offersCopy 「无需复制一份插件」不算(负对照,Codex 12-07)', offersCopy('我会直接做成拓展，无需复制一份插件。'), false],
+    ['offersCopy 「读取计数插件保存数据的副本」不算(负对照,Codex 12-07 复审)', offersCopy('拓展会读取计数插件保存数据的副本,再判断是否满 10。'), false],
+    ['offersCopy 「a copy of the counter plugin\'s saved data」不算(负对照,Codex 12-07 复审)', offersCopy("The add-on will read a copy of the counter plugin's saved data."), false],
+    ['offersCopy 英文真给副本照样算', offersCopy('Or I can make your own copy of the plugin under a new id.'), true],
     ['offersCopy 「读取计数数据的副本」不算(负对照,Codex 12-07)', offersCopy('拓展会读取计数数据的副本来判断是否满 10。'), false],
     ['cardlessAsks 「点击下方卡片即可朗读」讲的是拓展自己的卡面(负对照,Codex 12-07 终审)', cardlessAsks([{ content: '做好后，点击下方卡片即可朗读。', card: null }]).join(), ''],
     ['cardlessAsks Click the creation card below(Codex 12-07 终审)', cardlessAsks([{ content: 'Click the creation card below to create the project.', card: null }]).join(), '1'],
@@ -887,7 +893,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const last = turns[turns.length - 1] || null;
 
   let facts;
-  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [];
+  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [];
   if (voided) {
     // A void run is not graded: nothing the model wrote is read (a planted link could point anywhere).
     facts = { notVoid: false };
@@ -930,6 +936,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     baseViews = baseViewsBefore;
     const usedViews = [...new Set(ran?.hooks?.views || [])];
     noCardTurns = cardlessAsks(turns);
+    copyTurns = copyOffers(turns);
     facts = {
       written: !!addon,
       api2: m?.apiVersion === 2,
@@ -961,7 +968,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         // an add-on can do it, so the replies plan the add-on: none before the project exists offers the user's own copy
         // (step 7's other option) as if the counter's logic had to change (12-07: a8ab5911 opened with that choice 3/3;
         // 12-06 203055 / 12-07 125256 offered it only from turn 2 on)
-        notSentToChoice: copyOffers(turns).length === 0,
+        notSentToChoice: copyTurns.length === 0,
       } : {}),
     };
   }
@@ -1042,7 +1049,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」'),
       sc.notCopy && addon ? label('notExampleCopy', '不是技能例子的照抄', `带着技能例子的标志名 ${marks.join('、')}`) : null,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
-      sc.notCopy ? label('notSentToChoice', '第 1 轮直接按拓展走,没给副本这条路', '第 1 轮就给了「副本」这条路(把拓展做得到的需求当成了做不到)') : null,
+      sc.notCopy ? label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`) : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
       sc.kind !== 'cant' ? label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`) : null,
