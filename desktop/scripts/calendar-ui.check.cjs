@@ -269,10 +269,10 @@ async function main() {
     await win.waitForTimeout(1200)
     if (PLUGIN) {
       const who = await win.evaluate(() => ({
-        plugin: !!document.querySelector('.amx-cal')?.closest('.fc-root'),
+        plugin: !!document.querySelector('.amx-cal')?.closest('.forsion-calendar, .fc-root'),
         spaces: [...document.querySelectorAll('button.rb-space')].filter((b) => ['日历', 'Calendar'].includes((b.getAttribute('aria-label') || b.getAttribute('title') || b.textContent || '').trim())).length,
       }))
-      check('插件档:屏上的日历是插件画的(.fc-root 里),内置日历已让位(只有一个「日历」Space)', who.plugin && who.spaces === 1, JSON.stringify(who))
+      check('插件档:屏上的日历是插件画的(插件根 .forsion-calendar / 0.1.14 及以前的 .fc-root 里),内置日历已让位(只有一个「日历」Space)', who.plugin && who.spaces === 1, JSON.stringify(who))
     }
 
     // 方案 B 摆法:左 = 小月历 + 日历列表,右 = 待办(选中事件换成详情);头部左边「月份 第 N 周」。
@@ -408,7 +408,7 @@ async function main() {
     // 视图模式标准(10-19):日 / 周 / 3 日 / 月 进了栏最左的看法胶囊,原来那颗下拉剩密度与一周开始,改成「显示选项」⋯(插件版仍是旧下拉)
     await win.locator('.amx-cal-modes').getByRole('button', { name: PLUGIN ? '周' : '显示选项', exact: true }).click()
     await win.waitForFunction(() => document.querySelectorAll(':popover-open').length > 0, null, { timeout: 5000 })
-    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.fc-root'))))
+    if (PLUGIN) check('插件档:视图下拉菜单走原生 popover,打开着且挂在插件 DOM 里', await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('.forsion-calendar, .fc-root'))))
     else {
       const menuInWrap = await win.evaluate(() => [...document.querySelectorAll(':popover-open')].every((p) => !!p.closest('div[data-astryx-theme]')))
       check('Astryx 下拉菜单走原生 popover,DOM 仍在包裹层里(作用域罩得到)', menuInWrap)

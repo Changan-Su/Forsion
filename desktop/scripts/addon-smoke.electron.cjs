@@ -119,6 +119,9 @@ const RENAMED = { zh: '打开复习台(拓展改名)', en: 'Open review desk (re
 const originalOpen = (r) => !!r && /打开复习台$/.test(r.title) && !r.title.includes('拓展改名') && !/F9/.test(r.hotkey)
 const PROBE = 'smoke-probe'
 const VIEW_HOST = '[data-plugin-view-host][data-guide-owner="flashcards"]'
+/** 闪卡视图的根:1.3.1 起叫 .forsion-flashcards(1.3.0 叫 .fc-root,和随包日历插件的根撞名,日历的 .fc-root .fc-btn 压扁过评分按钮)。
+ *  台架从闪卡仓的检出拷插件,新旧两版都要认。 */
+const FC_ROOT = ':is(.forsion-flashcards, .fc-root)'
 /** 各插件 setup 时记一笔(主窗口那一份 globalThis;设置浮窗是另一个进程,各记各的)。 */
 /** 闪卡那一份另加:数「打开复习台」的原动作真跑了几次(包住它交给 registerCommand 的 run,行为不变),C2–C4 / O9 用。 */
 const OPEN_RUNS = `;(() => { const s = globalThis.__addonSmoke; const reg = ctx.registerCommand; if (reg) ctx.registerCommand = (c) => reg.call(ctx, c && c.id === 'flashcards-open' ? { ...c, run: (...a) => { s.openRuns = (s.openRuns || 0) + 1; return c.run(...a) } } : c) })();\n`
@@ -297,11 +300,12 @@ async function pluginCards(fl) {
 async function reviewRound(win, max = 8) {
   let rated = 0
   for (; rated < max; rated++) {
-    const flip = win.locator('.fc-root .fc-flip .fc-btn')
+    // 限定在闪卡的视图宿主里:同窗还挂着旧日历(根也叫 .fc-root)时,FC_ROOT.first() 可能落在日历的根上
+    const flip = win.locator(`${VIEW_HOST} ${FC_ROOT} .fc-flip .fc-btn`)
     if (!(await waitFor(async () => (await flip.count()) > 0, rated ? 4000 : 15000))) break
     await flip.first().click()
-    await win.waitForSelector('.fc-root .fc-rate', { timeout: 5000 }).catch(() => {})
-    await win.locator('.fc-root').first().press('4')
+    await win.waitForSelector(`${VIEW_HOST} ${FC_ROOT} .fc-rate`, { timeout: 5000 }).catch(() => {})
+    await win.locator(`${VIEW_HOST} ${FC_ROOT}`).first().press('4')
     await win.waitForTimeout(400)
   }
   return rated
@@ -333,7 +337,7 @@ async function offHalf(root, label, addonsOn = NC === 'switch-on') { // 第 7 �
     snap.smoke0 = await smoke(win)
     snap.palette = await paletteRows(win) // O9:拓展的改法没生效
     // 复习台(命令面板跑闪卡命令 → 插件视图)
-    snap.viewOpened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} .fc-root .fc-hdr`).count()) === 1)
+    snap.viewOpened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
     // 翻面 + 评分 → 闪卡经 ctx.app.writeFile 写回卡组文件
     const before = fs.readFileSync(fx.deck, 'utf8')
     snap.rated = await reviewRound(win) // 做完一轮(第 3 步:闪卡记一次活动;关着时拓展什么都收不到)
@@ -434,7 +438,7 @@ async function onHalf(root) {
     check('C1 只有 manifest 的拓展装上(代码为空);命令面板里「打开复习台」改了名、默认键换成 ⌘⇧F9,「从当前笔记生成卡组」藏起来了',
       ov && !ov.blocked && !ov.hasCode && pal[OPEN_CMD]?.title === RENAMED.zh && /F9/.test(pal[OPEN_CMD]?.hotkey || '') && !pal[NOTE_CMD],
       JSON.stringify({ overlayAddon: ov && [ov.blocked, ov.hasCode], palette: pal }))
-    const viewOpen = async () => (await win.locator(`${VIEW_HOST} .fc-root`).count()) === 1
+    const viewOpen = async () => (await win.locator(`${VIEW_HOST} ${FC_ROOT}`).count()) === 1
     const byPalette = await runPalette(win, RENAMED.zh, viewOpen)
     const afterPalette = await waitFor(async () => (await smoke(win)).cmd?.after === 1, 5000)
     s = await smoke(win)
@@ -445,7 +449,7 @@ async function onHalf(root) {
     s = await smoke(win)
     check('C3 按新默认键 ⌘⇧F9 跑同一条命令:原动作和前后两步再各跑一次', afterKey && s.cmd.before === 2 && s.openRuns === 2 && s.cmd.after === 2, JSON.stringify({ ...s.cmd, openRuns: s.openRuns }))
     // 复习台开着,给它的元素做个记号:拓展开关之后还是同一个元素 = 标签页没被关掉重开
-    const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} .fc-root`).count()) === 1)
+    const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${VIEW_HOST} ${FC_ROOT}`).count()) === 1)
     if (opened) await win.evaluate((sel) => { document.querySelector(sel).dataset.smokeMark = 'kept' }, VIEW_HOST)
     const kept = () => win.evaluate((sel) => document.querySelector(sel)?.dataset.smokeMark === 'kept', VIEW_HOST)
     check('N4 复习台打开', opened)
@@ -826,7 +830,7 @@ const FC_HOST = '[data-plugin-view-host][data-guide-owner="flashcards"]'
 const RB_HOST = `[data-plugin-view-host][data-guide-owner="${UI_BASE}"]`
 const LB_HOST = '[data-plugin-view-host][data-guide-owner="local-backup"]'
 
-/** 页面里自己数(不读宿主的计数):闪卡 .fc-root 的 innerHTML 赋值次数、拓展容器被放进视图的次数、逐帧按钮数。 */
+/** 页面里自己数(不读宿主的计数):闪卡根(FC_ROOT)的 innerHTML 赋值次数、拓展容器被放进视图的次数、逐帧按钮数。 */
 const installCounters = (win) => win.evaluate((sel) => {
   const host = document.querySelector(sel)
   const log = { sets: 0, reattach: 0, frames: 0, badFrames: 0, nextFrame: 0, nextFrameBad: 0, sampling: true }
@@ -835,7 +839,7 @@ const installCounters = (win) => win.evaluate((sel) => {
     configurable: true,
     get() { return desc.get.call(this) },
     set(v) {
-      if (this.classList && this.classList.contains('fc-root') && host.contains(this)) {
+      if (this.classList && (this.classList.contains('forsion-flashcards') || this.classList.contains('fc-root')) && host.contains(this)) {
         log.sets++
         requestAnimationFrame(() => { log.nextFrame++; if (host.querySelectorAll('[data-addon-speak]').length !== 1) log.nextFrameBad++ })
       }
@@ -879,7 +883,7 @@ async function driveReview(win) {
     await win.locator(`${FC_HOST} .fc-flip .fc-btn`).first().click()
     await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
     steps.push(await count())
-    await win.locator(`${FC_HOST} .fc-root`).first().press('3')
+    await win.locator(`${FC_HOST} ${FC_ROOT}`).first().press('3')
     await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
     await win.waitForTimeout(150)
     steps.push(await count())
@@ -915,7 +919,7 @@ async function uiHalf(root, addonsOn, label) {
     const { win } = run
     snap.list = (await listPlugins(win)).filter((p) => UI_ADDONS.includes(p.id) || [UI_BASE, 'local-backup', 'flashcards'].includes(p.id))
     // ── 闪卡复习台
-    snap.reviewOpened = await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+    snap.reviewOpened = await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
     await win.waitForTimeout(400)
     snap.firstCount = await win.evaluate((sel) => document.querySelector(sel)?.querySelectorAll('.fc-hdr > [data-forsion-addon] > [data-addon-speak]').length ?? -1, FC_HOST)
     await installCounters(win)
@@ -946,7 +950,7 @@ async function uiHalf(root, addonsOn, label) {
         // 重载后布局还原,复习台那个标签可能在后面:点它到前面(没有就命令面板再开)
         const tab = win.locator('.dv-tab', { hasText: '记忆闪卡' }).first()
         if (await tab.count()) await tab.click().catch(() => {})
-        if (!(await win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false))) await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+        if (!(await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).isVisible().catch(() => false))) await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
         await win.waitForTimeout(600)
         // 闪卡重载后弹的「今天有 N 张卡到期」通知会盖住头部右侧(朗读按钮所在),截图前关掉
         for (const b of await win.locator('.ntf-close').all()) await b.click().catch(() => {})
@@ -1026,8 +1030,8 @@ async function uiHalf(root, addonsOn, label) {
       snap.afterMenu = await openMenu(win, 'UI base deck menu')
       await closeMenu(win)
       // 回到复习台,刷新一次,比结构和视图根上的监听
-      await runPalette(win, 'Open review desk', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
-        || await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+      await runPalette(win, 'Open review desk', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
+        || await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
       if (await win.locator(`${FC_HOST} [data-refresh]`).count()) { await win.locator(`${FC_HOST} [data-refresh]`).first().click(); await win.waitForTimeout(300) }
       snap.afterSkeleton = await skeleton(win, FC_HOST)
       snap.afterListeners = await hostListenerTypes(win, FC_HOST)
@@ -1114,8 +1118,8 @@ async function pauseRound(app, win) {
   // 界面拓展的夹具不返回卸载函数(down 不涨):被停住看熔断写下的停住记录(各窗口共用的那一条)
   const heldBy = (id) => win.evaluate((k) => JSON.parse(localStorage.getItem(k) || 'null')?.reason ?? null, `${HOLD_PREFIX}${id}`)
   const u0 = { fc: await upOf(UI_FC), react: await upOf(UI_REACT) }
-  const openReview = async () => (await runPalette(win, 'Open review desk', async () => win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false)))
-    || runPalette(win, '打开复习台', async () => win.locator(`${FC_HOST} .fc-root .fc-hdr`).isVisible().catch(() => false))
+  const openReview = async () => (await runPalette(win, 'Open review desk', async () => win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).isVisible().catch(() => false)))
+    || runPalette(win, '打开复习台', async () => win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).isVisible().catch(() => false))
   const openBoard = () => runPalette(win, 'UI base board', async () => win.locator(`${RB_HOST} .ub-next`).isVisible().catch(() => false))
   const fcState = () => win.evaluate(([sel, owner]) => {
     const h = document.querySelector(sel), b = h?.querySelector('.fc-btn')
@@ -1131,7 +1135,7 @@ async function pauseRound(app, win) {
     if (!(await waitFor(async () => (await win.locator(`${FC_HOST} .fc-flip .fc-btn`).count()) > 0, 8000))) break
     await win.locator(`${FC_HOST} .fc-flip .fc-btn`).first().click()
     await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
-    await win.locator(`${FC_HOST} .fc-root`).first().press('3')
+    await win.locator(`${FC_HOST} ${FC_ROOT}`).first().press('3')
     await waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
     await win.waitForTimeout(150)
   }
@@ -1253,7 +1257,7 @@ async function gradeOne(win) {
   if (!(await waitFor(async () => (await flip.count()) > 0, 10000))) return false
   await flip.first().click()
   await win.waitForSelector(`${FC_HOST} .fc-rate`, { timeout: 5000 }).catch(() => {})
-  await win.locator(`${FC_HOST} .fc-root`).first().press('4')
+  await win.locator(`${FC_HOST} ${FC_ROOT}`).first().press('4')
   return waitFor(async () => (await win.locator(`${FC_HOST} .fc-rate`).count()) === 0, 8000)
 }
 const closeReviewTab = (win) => win.evaluate(() => [...document.querySelectorAll('.wb-tab')]
@@ -1288,7 +1292,7 @@ async function tanguHalf(root, addonsOn, label) {
       mine.every((p) => !p.missing && !p.blocked && p.hasCode), JSON.stringify(mine))
     else check(`${P}1 开关关着:三个拓展都列成不兼容(blocked api),代码没发`, mine.every((p) => !p.missing && p.blocked === 'api' && !p.hasCode), JSON.stringify(mine))
 
-    const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+    const opened = await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
     await win.waitForTimeout(800)
     const first = await hdrAddons(win)
     if (expectOn) {
@@ -1353,7 +1357,7 @@ async function tanguHalf(root, addonsOn, label) {
       check(`${P}5 复习了一张就关掉复习台:闪卡记了一次 review 活动,复习轮次拓展一条都没记`,
         line && (!midway || (midway.rounds || []).length === 0), JSON.stringify({ lines: reviewLines(home), midway }))
       // 再打开,把剩下那张做完:这一轮记一条(1 张)
-      await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} .fc-root .fc-hdr`).count()) === 1)
+      await runPalette(win, '打开复习台', async () => (await win.locator(`${FC_HOST} ${FC_ROOT} .fc-hdr`).count()) === 1)
       const graded = await gradeOne(win)
       const done = await waitFor(async () => (await win.locator(`${FC_HOST} .fc-cele`).count()) === 1, 8000)
       await waitFor(() => (readJson(roundsFile)?.rounds || []).length >= 1, 10000)
