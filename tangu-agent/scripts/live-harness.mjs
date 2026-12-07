@@ -5342,7 +5342,9 @@ Then reply with only the command output.`,
         const n = nudgeOf(ev);
         const content = String(ev.content || '');
         const tail = n && Number.isFinite(n.replyChars) ? content.slice(n.replyChars).trim() : '';
-        rows.push({ round: r + 1, ask: i + 1, loaded, nudged: !!n, cancelled: n?.cancelled || null, card: !!cardOf(content), tail, error: ev.error || null, chars: content.length, content, toolCalls: ev.toolCalls });
+        // 这一问里引擎各条收尾补催的阶段(哪条补催写出了多余的字,靠它分清;作品卡补催之外的只记)
+        const phases = (ev.statuses || []).map((p) => p?.phase).filter((ph) => /_nudge(?:_result)?$|^completion_audit$|^verify/.test(String(ph || '')));
+        rows.push({ round: r + 1, ask: i + 1, loaded, nudged: !!n, cancelled: n?.cancelled || null, card: !!cardOf(content), tail, phases, error: ev.error || null, chars: content.length, content, toolCalls: ev.toolCalls });
       }
     }
     const counted = rows.filter((x) => x.loaded && x.nudged);
