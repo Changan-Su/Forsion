@@ -26,11 +26,11 @@
  * 同一时刻只有一个账号对脚本用户开着(脚本整个引擎一次一个)。
  *
  * 部署要求:脚本用户得能穿过引擎根目录与它的上级(o+x),读得到插件包(目录 o+rx、文件 o+r);这个 uid 不能给别的服务用
- * 引擎根和 accounts/ 只给它「穿过」:多账号宿主启动时收掉组和其他人的读写、引擎级文件收成 0600(closeEngineLevelPaths)。
+ * 引擎根和 accounts/ 只给它「穿过」,根里别的东西对组和其他人全关(closeEngineLevelPaths:宿主启动时、每次跑脚本前)。
  * (每次跑脚本前后都会结束它名下的所有进程)。
  * ⚠️ 残余:所有账号共用一个脚本用户,/tmp 这类谁都能写的地方仍是两次运行之间的通道(脚本在一个账号里读到的东西可以留到下一个账号的运行里)。
  */
-import { closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, type Stats, unlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmdirSync, type Stats, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountHome, engineRoot, isValidAccountId } from './accountScope.js';
 
@@ -318,37 +318,53 @@ export function lockAccountHome(id: string): void {
   }
 }
 
-const ENGINE_FILES = /^(?:session-owners\.db(?:-.+)?|\.env)$/;
+/** 引擎根里必须是普通文件的名字:这里出现软链 → 拒绝(SQLite / dotenv 会跟着它走)。 */
+const PRIVATE_FILES = /^(?:session-owners\.db(?:-.+)?|\.env)$/;
 
 /**
- * 引擎级的路径(core/accountScope.ts 头注释那份清单):脚本用户要穿过引擎根和 accounts/ 才能进自己的账号文件夹,
- * 所以这两层对组和其他人只留「穿过」(去掉读写,不能列出有哪些账号),引擎自己的文件(session-owners.db*、.env)
- * 收成只有属主能读写。多账号宿主启动时调一次,放在打开 session-owners.db 之后(它的 -wal / -shm 也在,
- * 之后 SQLite 新建它们时照库文件的权限)。只改权限、不改属主,不跟随软链;有别的硬链接的文件 → 抛。Windows 不管。
- * 失败:开关开着(或值不对)时抛(引擎不带着能被列出的根往下走);关着只记一条警告。
+ * 引擎根(core/accountScope.ts 头注释那份清单)在脚本换用户跑时的样子:脚本用户要穿过引擎根和 accounts/ 才能进自己的账号文件夹,
+ * 所以这两层对组和其他人只留「穿过」(去掉读写、补上 x —— umask 077 建出来的 0700 也能穿过),根里其余的一切
+ * (session-owners.db*、.env、account-state/、.host-backup/、单人模式留下的 state.db…)对组和其他人全关。
+ * 宿主启动时(打开 session-owners.db 之前和之后各一次)、每次跑脚本之前调。只改权限、不改属主;按 O_NOFOLLOW 打开的 fd 改,
+ * 不跟随软链(PRIVATE_FILES 名下是软链 → 抛),有别的硬链接的文件 → 抛。TANGU_HOME 本身是软链(管理员指到别处)是支持的:按真实路径收。
+ * 隔离关着(没有单独的脚本用户)或 Windows:什么都不做。开着时失败就抛(启动失败 / 这次不跑脚本),不带着能被列出的根往下走。
  */
 export function closeEngineLevelPaths(root: string = engineRoot()): void {
-  if (process.platform === 'win32') return;
+  if (process.platform === 'win32' || scriptIsolationMode() === 'off') return;
   try {
-    mkdirSync(join(root, 'accounts'), { recursive: true, mode: 0o711 });
-    for (const dir of [root, join(root, 'accounts')]) {
+    const top = realpathSync(root);
+    mkdirSync(join(top, 'accounts'), { recursive: true, mode: 0o711 });
+    for (const dir of [top, join(top, 'accounts')]) {
       const seen = lstatSync(dir);
       if (!seen.isDirectory()) throw new Error(`${dir} is not a directory`);
-      withEntry(dir, seen, (fd, st) => { const mode = st.mode & 0o7777; if (mode & 0o066) fchmodSync(fd, mode & ~0o066); });
+      withEntry(dir, seen, (fd, st) => { const mode = st.mode & 0o7777, next = (mode & ~0o066) | 0o001; if (next !== mode) fchmodSync(fd, next); });
     }
-    for (const name of readdirSync(root)) {
-      if (!ENGINE_FILES.test(name)) continue;
-      const p = join(root, name);
+    for (const name of readdirSync(top)) {
+      if (name === 'accounts') continue;
+      const p = join(top, name);
       let seen: Stats;
       try { seen = lstatSync(p); } catch (e) { if (codeOf(e) === 'ENOENT') continue; throw e; }
-      if (!seen.isFile()) continue;
-      if (seen.nlink > 1) throw new Error(`${p} has other hard links`);
-      withEntry(p, seen, (fd, st) => { const mode = st.mode & 0o7777; if (mode & 0o077) fchmodSync(fd, mode & 0o700); });
+      if (seen.isSymbolicLink()) { if (PRIVATE_FILES.test(name)) throw new Error(`${p} is a link`); continue; }
+      if (!seen.isFile() && !seen.isDirectory()) continue;
+      if (seen.isFile() && seen.nlink > 1) throw new Error(`${p} has other hard links`);
+      withEntry(p, seen, (fd, st) => { const mode = st.mode & 0o7777; if (mode & 0o077) fchmodSync(fd, mode & ~0o077); });
     }
   } catch (e) {
-    const msg = `multi-account: cannot close the engine folder to plugin scripts: ${(e as Error)?.message || e}`;
-    if (scriptIsolationMode() !== 'off') throw new Error(msg);
-    console.warn(`[tangu] ${msg}`);
+    throw new Error(`multi-account: cannot close the engine folder to plugin scripts: ${(e as Error)?.message || e}`);
+  }
+}
+
+/** 引擎级的私有文件(session-owners.db)在 SQLite 打开之前以 0600 建好:不是普通文件(软链…)/ 有别的硬链接 → 抛。隔离关着 / Windows:不管。 */
+export function preparePrivateFile(p: string): void {
+  if (process.platform === 'win32' || scriptIsolationMode() === 'off') return;
+  const fd = openSync(p, constants.O_RDWR | constants.O_CREAT | O_NOFOLLOW | O_NONBLOCK, 0o600);
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) throw new Error(`${p} is not a regular file`);
+    if (st.nlink > 1) throw new Error(`${p} has other hard links`);
+    if (st.mode & 0o077) fchmodSync(fd, st.mode & 0o7777 & ~0o077);
+  } finally {
+    closeSync(fd);
   }
 }
 

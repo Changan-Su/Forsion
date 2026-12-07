@@ -38,6 +38,21 @@ describe.skipIf(process.platform === 'win32')('Unit: path from the data folder t
     expect(await modeOf(join(data, 'plugins'))).toBe(0o701)
   })
 
+  it('closes to others whatever else sits directly in the two folders it opens, without following links', async () => {
+    await chmod(join(data, 'plugins', 'other'), 0o755)
+    await writeFile(join(data, 'plugins', 'loose.json'), '{}', { mode: 0o644 }); await chmod(join(data, 'plugins', 'loose.json'), 0o644)
+    await writeFile(join(data, 'plugins', 'tangu', 'state.db'), '', { mode: 0o644 }); await chmod(join(data, 'plugins', 'tangu', 'state.db'), 0o644)
+    const target = join(root, 'linked-target')
+    await writeFile(target, ''); await chmod(target, 0o644)
+    await symlink(target, join(data, 'plugins', 'linked'))
+    await openEnginePathToScripts(data, 'tangu', () => {})
+    expect(await modeOf(join(data, 'plugins', 'other'))).toBe(0o750)
+    expect(await modeOf(join(data, 'plugins', 'loose.json'))).toBe(0o640)
+    expect(await modeOf(join(data, 'plugins', 'tangu', 'state.db'))).toBe(0o640)
+    expect(await modeOf(target), 'not through a link').toBe(0o644)
+    expect(await modeOf(join(data, 'plugins', 'tangu'))).toBe(0o701)
+  })
+
   it('refuses a link where the engine folder should be, and never follows it', async () => {
     const target = join(root, 'elsewhere')
     await mkdir(target); await chmod(target, 0o700)

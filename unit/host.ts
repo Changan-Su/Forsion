@@ -1,6 +1,6 @@
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -77,6 +77,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     : deviceCredentialPath(dataDir, config.visitorEngine.deviceCredential)
   if (deviceCredentialFile && !remoteAccountConfig) throw new Error('visitorEngine.deviceCredential requires remoteAccount (the server that issues model tickets)')
   const scriptIsolation = !!deviceCredentialFile
+  // Plugin scripts pass through <data>/plugins to reach their account folders: the credential must not sit under it.
+  if (deviceCredentialFile && !relative(resolve(dataDir, 'plugins'), deviceCredentialFile).startsWith('..')) {
+    throw new Error('visitorEngine.deviceCredential must stay outside the plugins folder, which plugin scripts pass through')
+  }
   const modelTickets: ModelTickets | undefined = deviceCredentialFile && remoteAccountConfig ? await (async () => {
     const initial = await readDeviceCredential(deviceCredentialFile)
     if (initial.state === 'ok') console.log('[unit] Hosted unit device credential loaded')
