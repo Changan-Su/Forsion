@@ -300,11 +300,12 @@ async function pluginCards(fl) {
 async function reviewRound(win, max = 8) {
   let rated = 0
   for (; rated < max; rated++) {
-    const flip = win.locator(`${FC_ROOT} .fc-flip .fc-btn`)
+    // 限定在闪卡的视图宿主里:同窗还挂着旧日历(根也叫 .fc-root)时,FC_ROOT.first() 可能落在日历的根上
+    const flip = win.locator(`${VIEW_HOST} ${FC_ROOT} .fc-flip .fc-btn`)
     if (!(await waitFor(async () => (await flip.count()) > 0, rated ? 4000 : 15000))) break
     await flip.first().click()
-    await win.waitForSelector(`${FC_ROOT} .fc-rate`, { timeout: 5000 }).catch(() => {})
-    await win.locator(FC_ROOT).first().press('4')
+    await win.waitForSelector(`${VIEW_HOST} ${FC_ROOT} .fc-rate`, { timeout: 5000 }).catch(() => {})
+    await win.locator(`${VIEW_HOST} ${FC_ROOT}`).first().press('4')
     await win.waitForTimeout(400)
   }
   return rated
