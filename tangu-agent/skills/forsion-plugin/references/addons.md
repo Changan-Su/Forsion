@@ -31,8 +31,8 @@ Otherwise (SKILL.md step 7):
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
    in this version (it can add to, react to and read the plugin, not rewrite it).
 2. **What an add-on can do instead**: one concrete approximation built from the list above, and what it won't do. For a
-   rule the base computes: the add-on computes the user's rule itself after each event and shows or reminds it next to
-   the base's own result, while the base keeps working by its rule.
+   rule the base computes: the add-on computes the user's rule itself after each event and shows it next to the base's
+   own result, while the base keeps working by its rule.
 3. **The other option**: the user's own copy of the plugin under a new id, changed as they like; it no longer gets the
    original's updates.
 4. Ask which they want, and stop there: no files, no project card, no sandbox until they choose. Never edit the
