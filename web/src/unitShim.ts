@@ -6,6 +6,7 @@
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
+import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
@@ -248,9 +249,8 @@ export async function installUnitShim(): Promise<boolean> {
   const engineDefaultModel = (): Promise<string> => {
     const token = currentCfg().token
     if (!visitorEngineReady || !token) return Promise.resolve('')
-    // 引擎地址由服务层拼(engineTargetGuard R2);那几个模块用到时才动态取,垫片阶段不拉进来
-    catalogDefault ??= import('@/services/engine/connectionModels')
-      .then(({ listModelsVia }) => listModelsVia({ backendUrl: engineBase, token }))
+    // 引擎地址由解析层拼(engineTargetGuard R2):按垫片手上这份连接发,不读 store
+    catalogDefault ??= listModelsVia({ backendUrl: engineBase, token })
       .then((models) => {
         const id: unknown = models.defaultModelId
         if (typeof id !== 'string' || !id) throw new Error('No default model yet') // 目录暂时给不出(上游没回):不缓存空值
