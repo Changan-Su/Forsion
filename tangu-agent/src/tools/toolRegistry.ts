@@ -14,7 +14,7 @@ import { presetOf } from '../core/presetTable.js';
 import { isHostSandboxRestricted, isHostSandboxToolAllowed, resolveHostSandboxPolicy } from '../sandbox/hostSandboxPolicy.js';
 import { effectiveRemote } from '../services/remoteOrigin.js';
 import { toolDefinitionIssue, warnInvalidTool, usableToolDefinition } from './toolDefinitionValidation.js';
-import { mcpDeclaredApproval } from '../mcp/connectors.js';
+import { isMailApproval, mcpDeclaredApproval } from '../mcp/connectors.js';
 import type { LoadedMcpTool } from '../mcp/toolBridge.js';
 
 /**
@@ -96,6 +96,13 @@ export function isMcpDeferred(t: Pick<LoadedMcpTool, 'deferLoading'>): boolean {
   return t.deferLoading !== false;
 }
 
+export function mcpToolAllowedInContext(tool: LoadedMcpTool, ctx: ToolContext): boolean {
+  return !tool.localForegroundOnly || !(
+    effectiveRemote(ctx) || ctx.runOrigin === 'channel' || ctx.muse || ctx.automationOrigin || ctx.ephemeral ||
+    ctx.inDiscussion || (ctx.subAgentDepth ?? 0) > 0
+  );
+}
+
 /** 本 run 工具面里看得见的 MCP 工具(外部工具闸、严格名单、定义校验、与内置 / 自定义撞名,全与 defs 同一判定)。
  *  目录(listDeferredTools)、defs(getToolDefinitions)、解锁(load_tools)三处共用,别各写一份 —— 三处一分叉,
  *  就会出现「目录里有、装不上」或「装上了、defs 里没有」。taken = 本 ctx 的内置 + 自定义工具名(调用方现算,本层拿不到 profile)。 */
@@ -105,6 +112,7 @@ export function visibleMcpTools(ctx: ToolContext, taken: ReadonlySet<string>): L
   if (!presetOf(ctx.preset).externalTools || isHostSandboxRestricted(ctx)) return [];
   const out: LoadedMcpTool[] = [];
   for (const t of ctx.mcpTools.values()) {
+    if (!mcpToolAllowedInContext(t, ctx)) continue;
     if (ctx.toolsStrict && !ctx.toolsList?.includes(t.name)) continue;
     if (!usableToolDefinition(t?.definition, `mcp:${t?.serverName || '(unknown)'}`, t?.name)) continue;
     if (taken.has(t.name)) continue; // mcp__ 前缀理论上不冲突,保险跳过
@@ -525,6 +533,7 @@ export function declaredApproval(name: string, profile?: Pick<AppProfile, 'toolL
  * 按 ctx 解析会解析不到它 → 丢了占位、全文落库 —— 正是「关闭后不留副本」要堵的那一刻。
  */
 export function declaredPersistPlaceholder(name: string): string | undefined {
+  if (isMailApproval(name)) return '[Mail retrieved for the current model response. The raw tool result was not saved.]';
   let found: string | undefined;
   for (const p of providers) {
     for (const t of providerTools(p)) {

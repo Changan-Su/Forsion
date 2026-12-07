@@ -46,6 +46,8 @@ async function main() {
     { id: 'demo', kind: 'remote-mcp', status: 'published', order: 10, name: pair('演示文档', 'Demo docs'), description: pair('搜索和编辑演示文档', 'Search and edit demo docs'), url: demo.url, oauth: { scopes: ['docs.read', 'docs.write'] }, alwaysAsk: ['echo'] },
     { id: 'amap', kind: 'remote-mcp', status: 'published', order: 20, name: pair('演示地图', 'Demo maps'), description: pair('地点搜索与路线规划', 'Place search and routes'), url: `${amap.url}?key={userKey}`, auth: { type: 'user-key', applyUrl: 'https://console.example.com/key' } },
     { id: 'gone', kind: 'remote-mcp', status: 'retired', order: 30, name: pair('旧服务', 'Old service'), description: pair('已经下线', 'Retired'), url: plain.url },
+    { id: 'gmail', kind: 'builtin', status: 'published', order: 40, provider: 'gmail', name: pair('Gmail', 'Gmail'), description: pair('搜索和读取邮件', 'Search and read email'), oauth: { clientId: 'preview.apps.googleusercontent.com' } },
+    { id: 'outlook', kind: 'builtin', status: 'published', order: 50, provider: 'outlook', name: pair('Outlook', 'Outlook'), description: pair('搜索和读取邮件', 'Search and read email'), oauth: { clientId: '01234567-89ab-4def-a123-456789abcdef' } },
   ] }
   let catalogHits = 0
   const cat = http.createServer((req, res) => {
@@ -61,7 +63,11 @@ async function main() {
   const engineLogFile = path.join(home, 'engine.log')
   const engineLog = fs.openSync(engineLogFile, 'a')
   const engine = spawn(process.execPath, [entry, '--port', String(port), '--host', '127.0.0.1', '--data-dir', path.join(home, 'state.db'), '--cloud-url', 'http://127.0.0.1:9', '--token', TOKEN], {
-    env: { ...process.env, TANGU_HOME: engineHome, TANGU_MCP_OAUTH_PORT: String(await freePort()), TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION: '0' },
+    env: {
+      ...process.env, TANGU_HOME: engineHome, TANGU_MCP_OAUTH_PORT: String(await freePort()), TANGU_BROWSER_CDP: 'off', TANGU_BROWSER_EXTENSION: '0',
+      FORSION_GMAIL_DESKTOP_CLIENT_ID: 'preview.apps.googleusercontent.com',
+      FORSION_GMAIL_DESKTOP_CLIENT_SECRET: 'preview-only-no-real-access',
+    },
     stdio: ['ignore', engineLog, engineLog],
   })
   const engineUrl = `http://127.0.0.1:${port}`
@@ -101,8 +107,19 @@ async function main() {
     check('Connectors category is selected in the nav', await win.locator('.settings-nav button.active', { hasText: '连接器' }).count() === 1)
     await shot(win, 'A-store-light')
 
+    for (const [provider, host] of [['gmail', 'accounts.google.com'], ['outlook', 'login.microsoftonline.com']]) {
+      await win.locator(`[data-connector="${provider}"] [data-connector-action="connect"]`).click()
+      const url = new URL(await until(() => app.evaluate((_electron, hostname) => globalThis.__opened.find(u => new URL(u).hostname === hostname), host), 20000, provider + ' sign-in page'))
+      check(provider + ' opens the official sign-in and saves only the client reference', cfg()[provider]?.mail === provider && !cfg()[provider]?.url && url.searchParams.get('code_challenge_method') === 'S256')
+      const callback = new URL(url.searchParams.get('redirect_uri'))
+      callback.searchParams.set('state', url.searchParams.get('state'))
+      callback.searchParams.set('error', 'access_denied')
+      await fetch(callback)
+      await until(async () => (await rowOf(provider))?.status === 'needs-login', 10000, provider + ' cancellation')
+    }
+
     await win.locator('[data-connector="demo"] [data-connector-action="connect"]').click()
-    const opened = await until(() => app.evaluate(() => globalThis.__opened.find(u => u.includes('/authorize'))), 40000, 'openExternal')
+    const opened = await until(() => app.evaluate((_electron, base) => globalThis.__opened.find(u => u.startsWith(base + '/authorize')), as.url), 40000, 'openExternal')
     check('sign-in page opened in the browser', opened.startsWith(`${as.url}/authorize`))
     check('entry written with the connector marker', cfg().demo?.connector === 'demo' && cfg().demo.url === demo.url && cfg().demo.oauth?.scopes?.length === 2)
     await win.getByText('已在浏览器打开「演示文档」的登录页', { exact: false }).waitFor({ timeout: 5000 })
@@ -114,7 +131,7 @@ async function main() {
 
     await win.locator('[data-connector="amap"] [data-connector-action="connect"]').click()
     await win.locator('[data-connector-keyform="amap"]').waitFor({ timeout: 40000 })
-    check('user-key connector asks for a key, never opens a browser', !(await app.evaluate(() => globalThis.__opened.some(u => !u.includes('/authorize')))))
+    check('user-key connector asks for a key, never opens a browser', await app.evaluate(() => globalThis.__opened.length) === 3)
     await shot(win, 'B-store-keyform-light')
     await win.locator('[data-connector-keyform="amap"] input').fill('wrong-key')
     await win.locator('[data-connector-keyform="amap"] button[type="submit"]').click()
@@ -185,7 +202,7 @@ async function main() {
     await main.evaluate(() => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: 'mcp', n: Date.now() } }))
     win = await floating('[data-connector-entry]')
     await win.locator('.file-row b', { hasText: /^mine$/ }).waitFor({ timeout: 10000 })
-    check('MCP page keeps one entry row, no connector rows', await win.locator('[data-connector-entry]').getByText('连接器 · 3 个').count() === 1 && await win.locator('.file-row b', { hasText: /^amap$/ }).count() === 0)
+    check('MCP page keeps one entry row, no connector rows', await win.locator('[data-connector-entry]').getByText('连接器 · 5 个').count() === 1 && await win.locator('.file-row b', { hasText: /^(amap|gmail|outlook)$/ }).count() === 0)
     await shot(win, 'E-mcp-entry-light')
     await win.locator('[data-connector-entry]').click()
     await win.locator('[data-connector-row="demo"]').waitFor({ timeout: 10000 })

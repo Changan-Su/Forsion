@@ -30,8 +30,10 @@ import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/typ
 import { loadRawMcpServers, enabledServers, inferTransport, isReservedServerName, RESERVED_SERVER_ERROR, type McpServerConfig } from './config.js';
 import { bridgeTool, contentToResult, fenceMcpText, sanitizePart, type LoadedMcpTool, type McpImage } from './toolBridge.js';
 import { toolSubprocessEnv } from '../sandbox/credentialEnv.js';
-import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, type AuthHint } from './oauth.js';
+import { withBearer, loginServer, forgetServer, hasTokens, serverKey, loadUserKey, saveUserKey, nativeConnectorSession, type AuthHint, type NativeConnectorSession } from './oauth.js';
 import { isUserKeyUrl, fillUserKey, redactKey, connectorToolAlwaysAsk, setMcpApprovalLookup } from './connectors.js';
+import { loginMail, mailConnection } from './mailOAuth.js';
+import { createMailTransport } from './mailTools.js';
 
 const DEFAULT_CALL_TIMEOUT_MS = 60_000;
 const CONNECT_TIMEOUT_MS = 30_000;
@@ -95,6 +97,8 @@ interface ServerEntry {
   needsLogin: boolean; // 401 且刷新救不回:不连接、不重试,等用户登录
   authHint?: AuthHint;
   loginUrl?: string; // 登录进行中:授权页地址(再点一次登录 = 重新打开它)
+  loginAbort?: AbortController;
+  mailSession?: NativeConnectorSession;
   userKey?: string; // 本次连接填进地址的 Key:只用来连接和脱敏,不出这个对象
   /** 桥接名 → 它在本进程里指过的远端工具名(只增):alwaysAsk 按这份判,工具列表变了旧快照照样拦得住。 */
   boundRemote: Map<string, Set<string>>;
@@ -212,6 +216,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
   let configSnapshot = '';
   let reloading: Promise<void> | null = null;
   const snapshotEntries = new WeakMap<LoadedMcpTool, ServerEntry>();
+  const mailboxSnapshots = new WeakMap<LoadedMcpTool, NativeConnectorSession>();
   /** 消毒后的 server 名 → 先到的 server(start 与插件 addServers 共用;插件 server 移出后不让位,同名再加回来照认)。 */
   const bySanitized = new Map<string, string>();
   /**
@@ -235,6 +240,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     const serverName = owner.get(bridged);
     const entry = serverName === undefined ? undefined : servers.find((s) => s.name === serverName && !s.origin);
     if (!entry) return undefined;
+    if (entry.cfg.mail) return 'mail';
     const remotes = entry.boundRemote.get(bridged);
     // 用户按工具设的「每次都问」:任一指过的远端名被设了就算(只收紧);目录的 alwaysAsk 照样在下面兜着
     if (remotes && [...remotes].some((r) => entry.cfg.tools?.[r] === 'ask')) return 'always';
@@ -253,6 +259,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     const held = nameOwner.get(name);
     if (isReservedServerName(name)) rejected = RESERVED_SERVER_ERROR;
     else if (servers.some((s) => s.name === name)) rejected = `a server named "${name}" already exists`;
+    else if (c.mail && (origin || !mailConnection(c))) rejected = 'Invalid managed mail connector';
     else if (held !== undefined && held !== who) rejected = held ? `the name "${name}" belongs to plugin ${held} for this process` : `a server named "${name}" is in your MCP config`;
     else {
       nameOwner.set(name, who);
@@ -281,6 +288,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
 
   async function closeEntry(s: ServerEntry): Promise<void> {
     clearRetry(s);
+    if (s.cfg.mail) s.loginAbort?.abort();
     s.configError = true; // 在飞的连接失败后也别再排重试
     await Promise.all([s.client, s.pendingClient].map((c) => c?.close().catch(() => {})));
     s.client = null;
@@ -349,6 +357,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       for (const t of sorted) {
         const bridged = bridgeTool(entry.name, t as any, used);
         if (!bridged) continue;
+        if (entry.cfg.mail) bridged.localForegroundOnly = true;
         // 工具描述 / 参数 schema 也是喂给模型的:server 回显了带 Key 的地址也要换回模板
         if (entry.userKey) bridged.definition = JSON.parse(red(entry, JSON.stringify(bridged.definition)));
         let seen = entry.boundRemote.get(bridged.name);
@@ -407,6 +416,9 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
 
   async function doConnect(entry: ServerEntry): Promise<void> {
     if (disposed) return;
+    const mailbox = mailConnection(entry.cfg);
+    const mailSession = mailbox && nativeConnectorSession(mailbox.key);
+    if (mailSession && !mailSession.load()) { markNeedsLogin(entry); return; }
     clearRetry(entry);
     const stale = entry.client;
     entry.client = null;
@@ -422,9 +434,11 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (isHostSandboxRestricted()) throw new Error('MCP servers are unavailable while the local sandbox is enabled');
-      let transport: ReturnType<typeof buildTransport>;
+      let transport: ReturnType<typeof buildTransport> | Awaited<ReturnType<typeof createMailTransport>>;
       try {
-        transport = buildTransport(entry);
+        transport = mailbox && mailSession ? await createMailTransport(mailbox, mailSession, () => {
+          if (entry.client === client) markNeedsLogin(entry);
+        }) : buildTransport(entry);
       } catch (e) {
         entry.configError = true;
         throw e;
@@ -440,6 +454,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       await Promise.race([c.connect(transport), timeout]);
       if (disposed) throw new Error('disposed');
       entry.client = c;
+      entry.mailSession = mailSession;
       entry.connectedAt = Date.now();
       // 工具列表变更通知:后台刷新(只影响之后开始的 run——toolsForRun 每 run 取快照)
       c.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
@@ -537,7 +552,12 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       for (const s of gone) { servers.splice(servers.indexOf(s), 1); s.configError = true; }
       // 连接器的地址被目录改了(同名、同标记、换了地址):旧地址的令牌 / Key 作废,不留在本机
       // ponytail: 引擎没在跑时发生的改动看不见,旧记录留到用户断开 / 重新登录;要补就让宿主对账时一并记下旧地址
-      for (const s of gone) if (!s.origin && s.cfg.connector && s.cfg.url && raw[s.name]?.connector === s.cfg.connector && raw[s.name]?.url && raw[s.name].url !== s.cfg.url) forgetServer(s.cfg.url);
+      for (const s of gone) {
+        if (s.origin || !s.cfg.connector || raw[s.name]?.connector !== s.cfg.connector) continue;
+        const previous = mailConnection(s.cfg)?.key ?? s.cfg.url;
+        const next = mailConnection(raw[s.name])?.key ?? raw[s.name].url;
+        if (previous && next && previous !== next) forgetServer(previous);
+      }
       reloading = (async () => {
         await Promise.all(gone.map(closeEntry));
         if (disposed) return;
@@ -579,6 +599,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
           if (!opts?.includeOff && s.cfg.tools?.[t.remoteName] === 'off') continue; // 用户在连接器设置里关掉的:Agent 看不到
           // 配置 deferLoading:false → 本 run 快照里的这一份标成常驻(副本也要登记归属,callTool 按对象认 server)
           const v: LoadedMcpTool = s.cfg.deferLoading === false ? { ...t, deferLoading: false } : t;
+          if (s.mailSession) mailboxSnapshots.set(v, s.mailSession);
           snapshotEntries.set(v, s); out.set(t.name, v);
         }
       }
@@ -594,8 +615,11 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       if (signal?.aborted) return ABORTED;
       // run 开始后才被关掉的工具:快照里还有,调用这一刻照样拒(关 = 立刻生效,不等下一轮);等完重连再查一次
       const turnedOff = () => entry.cfg.tools?.[bridged.remoteName] === 'off';
+      const mailboxChanged = () => entry.cfg.mail && !mailboxSnapshots.get(bridged)?.active();
+      const changedResult = { text: 'Error: The mailbox authorization changed. Start a new conversation turn to approve the request for the current mailbox.', isError: true };
       const offResult = { text: `Error: the user turned off the MCP tool "${bridged.remoteName}" in settings`, isError: true };
       if (turnedOff()) return offResult;
+      if (mailboxChanged()) return changedResult;
       if (entry.needsLogin) return needsLoginResult(entry.name, isUserKeyUrl(entry.cfg.url));
       // 懒重连:server 断线 / 初次没连上时,调用前按冷却(15s)尝试重连一次(后台重试正在连就搭它的车)——
       // 避免「server 挂了不重连、工具一直 hang 到 timeout」。冷却防对死 server 每调必连。
@@ -610,6 +634,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         }
       }
       if (turnedOff()) return offResult;
+      if (mailboxChanged()) return changedResult;
       const timeoutMs = entry.cfg.timeoutMs && entry.cfg.timeoutMs > 0 ? entry.cfg.timeoutMs : DEFAULT_CALL_TIMEOUT_MS;
       const invoke = (c: Client) => c.callTool(
         { name: bridged.remoteName, arguments: args },
@@ -645,20 +670,30 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
 
     login(name) {
       const entry = servers.find((s) => s.name === name && !s.origin);
-      if (!entry || entry.transport === 'stdio' || !entry.cfg.url || entry.configError) return Promise.reject(new Error(`"${name}" is not a remote MCP server in your MCP config`));
+      const mailbox = entry && mailConnection(entry.cfg);
+      const url = mailbox?.key ?? entry?.cfg.url;
+      if (!entry || entry.transport === 'stdio' || !url || entry.configError) return Promise.reject(new Error(`"${name}" is not a remote MCP server in your MCP config`));
       if (isUserKeyUrl(entry.cfg.url)) return Promise.reject(new Error(`"${name}" uses a key instead of a sign-in. Enter the key in Settings → MCP servers.`));
       if (entry.loginUrl) return Promise.resolve({ url: entry.loginUrl }); // 登录进行中:重开授权页
-      const url = entry.cfg.url;
+      if (entry.loginAbort) return Promise.reject(new Error('Sign-in is already starting.'));
+      const attempt = new AbortController();
+      entry.loginAbort = attempt;
+      const signal = AbortSignal.any([logins.signal, attempt.signal]);
       return new Promise((resolve, reject) => {
         entry.status = 'logging-in';
         entry.error = undefined;
-        loginServer(url, entry.cfg.oauth, entry.authHint, (u) => { entry.loginUrl = u; resolve({ url: u }); }, logins.signal)
+        const onUrl = (u: string) => { entry.loginUrl = u; resolve({ url: u }); };
+        (mailbox ? loginMail(mailbox, onUrl, signal) : loginServer(url, entry.cfg.oauth, entry.authHint, onUrl, signal))
           .then(async () => {
             entry.loginUrl = undefined;
             resolve({});
             // 令牌按 URL 存:同一地址的条目都放出来重连(等回调期间配置改了,换上来的新条目也算)
             const key = serverKey(url);
-            const same = servers.filter((s) => !s.origin && s.cfg.url && s.needsLogin && serverKey(s.cfg.url) === key);
+            const same = servers.filter((s) => {
+              if (s.origin || (!s.needsLogin && !(s === entry && mailbox))) return false;
+              const authKey = mailConnection(s.cfg)?.key ?? s.cfg.url;
+              return authKey && serverKey(authKey) === key;
+            });
             for (const s of same) { s.needsLogin = false; s.authHint = undefined; s.retryAttempt = 0; }
             if (servers.includes(entry) && !same.includes(entry) && entry.status === 'logging-in') entry.status = entry.client ? 'connected' : 'error';
             await Promise.all(same.map((s) => connect(s)));
@@ -670,7 +705,7 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
               entry.error = String(e?.message || e).slice(0, ERROR_CAP_CHARS);
             }
             reject(e);
-          });
+          }).finally(() => { entry.loginAbort = undefined; });
       });
     },
 
@@ -679,12 +714,16 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
       if (!entry) {
         // 停用的条目不在运行表里:按保存的配置删令牌 / Key(不然断开后配置删了、凭据还在)
         const saved = loadRawMcpServers(configFile)[name];
-        if (!saved?.url || nameOwner.get(name)) throw new Error(`"${name}" is not a remote MCP server in your MCP config`);
-        forgetServer(saved.url);
+        const key = saved && (mailConnection(saved)?.key ?? saved.url);
+        if (!key || nameOwner.get(name)) throw new Error(`"${name}" is not a remote MCP server in your MCP config`);
+        forgetServer(key);
         return;
       }
-      if (!entry.cfg.url) throw new Error(`"${name}" is not a remote MCP server in your MCP config`);
-      forgetServer(entry.cfg.url);
+      const key = mailConnection(entry.cfg)?.key ?? entry.cfg.url;
+      if (!key) throw new Error(`"${name}" is not a remote MCP server in your MCP config`);
+      entry.loginAbort?.abort();
+      entry.loginUrl = undefined;
+      forgetServer(key);
       clearRetry(entry);
       markNeedsLogin(entry);
       entry.userKey = undefined;
@@ -711,7 +750,8 @@ export function createMcpManager(configFile?: string, opts: McpManagerOptions = 
         status: s.status,
         toolCount: s.tools.length,
         error: s.error,
-        ...(s.cfg.url && s.transport !== 'stdio' && (isUserKeyUrl(s.cfg.url) ? !!loadUserKey(s.cfg.url) : hasTokens(s.cfg.url)) ? { signedIn: true } : {}),
+        ...((s.cfg.url && s.transport !== 'stdio' && (isUserKeyUrl(s.cfg.url) ? !!loadUserKey(s.cfg.url) : hasTokens(s.cfg.url)) ||
+          (s.cfg.mail && hasTokens(mailConnection(s.cfg)?.key ?? ''))) ? { signedIn: true } : {}),
         ...(s.transport !== 'stdio' && isUserKeyUrl(s.cfg.url) ? { auth: 'user-key' as const } : {}),
         ...(!s.origin && s.cfg.connector ? { connector: s.cfg.connector } : {}),
         ...(s.origin ? { origin: s.origin } : {}),

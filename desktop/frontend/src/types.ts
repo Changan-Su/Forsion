@@ -449,6 +449,7 @@ export interface ConnectorEntry {
   url?: string
   oauth?: { clientId?: string; scopes?: string[] }
   auth?: { type: 'user-key'; applyUrl: string }
+  provider?: string
   alwaysAsk?: string[]
   iconUrl?: string
 }

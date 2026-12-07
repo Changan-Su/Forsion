@@ -37,6 +37,21 @@ describe('sanitizeCatalog', () => {
 })
 
 describe('连接 / 对账', () => {
+  it('keeps a saved mailbox tied to its original client until the user disconnects', () => {
+    const outlook = entry({
+      id: 'outlook', provider: 'outlook', kind: 'builtin',
+      oauth: { clientId: '01234567-89ab-4def-a123-456789abcdef', scopes: ['Mail.Read'] },
+    })
+    const r = addConnector({}, outlook)
+    expect(r.servers.outlook).toEqual({ connector: 'outlook', mail: 'outlook', oauth: { clientId: outlook.oauth?.clientId } })
+    r.servers.outlook.enabled = false
+    const next = { ...outlook, oauth: { clientId: 'f1234567-89ab-4def-a123-456789abcdef' } }
+    expect(syncMcpServers(r.servers, [next])).toBeUndefined()
+    expect(r.servers.outlook).toMatchObject({ enabled: false, oauth: { clientId: outlook.oauth?.clientId } })
+    expect(addConnector({}, next).servers.outlook.oauth).toEqual(next.oauth)
+    expect(() => addConnector({}, { ...outlook, id: 'unknown' })).toThrow(/newer version/)
+  })
+
   it('连接写模板与标记;同名用户条目不覆盖;已连着原样返回', () => {
     const amap = entry({ id: 'amap', url: 'https://mcp.amap.com/mcp?key={userKey}' })
     const r = addConnector({}, amap)

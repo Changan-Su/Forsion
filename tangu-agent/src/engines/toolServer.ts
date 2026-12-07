@@ -178,7 +178,7 @@ export async function createRunToolServer(ctx: ToolContext & { runId: string }, 
   const allowed = (): Map<string, Listed> => {
     const builtin = resolveTools(deps().profile, toolCtx);
     const out = new Map<string, Listed>([...builtin].filter(([n]) => names.includes(n)));
-    for (const t of visibleMcpTools(toolCtx, new Set(builtin.keys()))) if (names.includes(t.name) && !out.has(t.name)) out.set(t.name, t);
+    for (const t of visibleMcpTools(toolCtx, new Set(builtin.keys()))) if (!t.localForegroundOnly && names.includes(t.name) && !out.has(t.name)) out.set(t.name, t);
     return out;
   };
   const open = new Set<Server>();

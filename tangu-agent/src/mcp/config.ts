@@ -13,6 +13,7 @@ import { readFileSync } from 'node:fs';
 import { mcpConfigFile } from '../core/tanguHome.js';
 import { getRawSection } from '../core/config.js';
 import { sanitizePart } from './toolBridge.js';
+import type { MailConnectorProvider } from '../contracts/mcpConfig.js';
 
 export interface McpServerConfig {
   /** stdio:子进程命令(如 npx);与 url 二选一。 */
@@ -31,6 +32,7 @@ export interface McpServerConfig {
   oauth?: { clientId?: string; scopes?: string[] };
   /** 连接器目录 id(宿主从商店连上时写):alwaysAsk 只认带这个标记的条目(mcp/connectors.ts)。 */
   connector?: string;
+  mail?: MailConnectorProvider;
   /** 按远端工具名收紧:off 不下发、调用也拒;ask 每次都问。改它不重连(manager.reloadConfig 原地换)。 */
   tools?: Record<string, 'ask' | 'off'>;
   /** stdio 子进程的工作目录。只由插件自带的 server 设(= 插件目录,见 pluginServers.ts);mcp.json 里写了也照用。 */

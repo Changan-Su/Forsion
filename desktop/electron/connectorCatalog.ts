@@ -5,11 +5,11 @@
  *   - 拉到后对账:mcp 段里带 `connector` 标记的条目,地址 / oauth 跟着目录走(令牌和 Key 按地址绑定,地址一变自然作废、要重新登录);
  *     下线(retired)的不动、不远程删,设置页标「已下线」,等用户自己断开。
  *   - 连接 = 把目录条目写进 mcp 段(名字取 id,带标记);登录 / 填 Key 由渲染层接着调引擎的 login / key 路由。
- * ponytail: 内置工具型(kind: builtin)要等 P3 的引擎 provider,这里只收下来不让连。
+ * 内置邮箱和远端 MCP 共用目录与连接状态，邮箱服务地址由引擎固定。
  */
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import { checkMcpNames, validateMcpEntry, CONNECTOR_ID_RE } from '../shared/mcpConfig'
+import { checkMcpNames, validateMcpEntry, CONNECTOR_ID_RE, isMailClientId, isMailConnectorProvider } from '../shared/mcpConfig'
 
 export interface ConnectorText { zh: string; en: string }
 export interface ConnectorEntry {
@@ -78,19 +78,25 @@ export function sanitizeCatalog(raw: unknown): ConnectorEntry[] {
 
 /** 目录条目 → mcp 段条目里归目录管的那几个字段。 */
 function managedFields(c: ConnectorEntry): Record<string, unknown> {
+  if (c.kind === 'builtin') return { mail: c.provider, oauth: { clientId: c.oauth?.clientId } }
   const oauth = c.oauth && (c.oauth.clientId || c.oauth.scopes?.length) ? c.oauth : undefined
   return { url: c.url, ...(oauth ? { oauth } : {}) }
 }
 
-/** 对账:带标记、目录里有(已发布或已下线)的 remote-mcp 条目,地址 / oauth 跟目录走;enabled 等用户设的原样留。没变 = undefined。 */
+function supported(c: ConnectorEntry): boolean {
+  return c.kind === 'remote-mcp' ? !!c.url : isMailConnectorProvider(c.provider) && c.provider === c.id && isMailClientId(c.provider, c.oauth?.clientId)
+}
+
+/** Reconcile connection details while preserving per-user settings. */
 export function syncMcpServers(servers: Record<string, any>, catalog: ConnectorEntry[]): Record<string, any> | undefined {
   let next: Record<string, any> | undefined
   for (const [name, cfg] of Object.entries(servers)) {
-    const c = typeof cfg?.connector === 'string' ? catalog.find((x) => x.id === cfg.connector && x.kind === 'remote-mcp') : undefined
-    if (!c) continue
+    const c = typeof cfg?.connector === 'string' ? catalog.find((x) => x.id === cfg.connector && supported(x)) : undefined
+    // A saved mailbox stays bound to its registered OAuth client until the user disconnects.
+    if (!c || cfg.mail || c.kind === 'builtin') continue
     const m = managedFields(c)
-    if (cfg.url === m.url && JSON.stringify(cfg.oauth) === JSON.stringify(m.oauth)) continue
-    const { url: _u, oauth: _o, ...rest } = cfg
+    if (cfg.url === m.url && cfg.mail === m.mail && JSON.stringify(cfg.oauth) === JSON.stringify(m.oauth)) continue
+    const { url: _u, oauth: _o, mail: _mail, ...rest } = cfg
     next ??= { ...servers }
     next[name] = validateMcpEntry({ ...m, ...rest }, name)
   }
@@ -99,7 +105,7 @@ export function syncMcpServers(servers: Record<string, any>, catalog: ConnectorE
 
 /** 连接:已连着(带同一标记)就原样返回;名字被用户自己的条目或插件自带的 server(taken,引擎报来的)占了就换 `<id>-connector`,再撞就报错(绝不覆盖用户的)。 */
 export function addConnector(servers: Record<string, any>, c: ConnectorEntry, taken: string[] = []): { servers: Record<string, any>; name: string; added: boolean } {
-  if (c.kind !== 'remote-mcp' || !c.url) throw new Error('This connector needs a newer version of Forsion.')
+  if (!supported(c)) throw new Error('This connector needs a newer version of Forsion.')
   const existing = Object.entries(servers).find(([, cfg]) => cfg?.connector === c.id)
   if (existing) return { servers, name: existing[0], added: false }
   if (c.status !== 'published') throw new Error('This connector is no longer available.')

@@ -916,6 +916,8 @@ export interface SkillCatalogEntry {
 export interface ToolsResponse {
   builtins: Array<{ name: string; description: string; mode: 'sandbox' | 'host' | 'both' }>
   custom: Array<{ id: string; name: string; description: string; executor: string }>
+  /** The public OAuth client ID provisioned in this local engine, when available. */
+  gmailConnectorClientId?: string
   /** MCP 分区(仅本地后端;云端恒 [] / 旧后端缺省)。 */
   mcp?: Array<{
     server: string

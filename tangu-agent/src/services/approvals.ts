@@ -32,6 +32,7 @@ import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
+import { isMailApproval } from '../mcp/connectors.js';
 import { USER_BROWSER_ACTIONS, userBrowserActionGated } from '../tools/builtin/browserTools.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
@@ -389,14 +390,18 @@ function savedAgentFields(args: any): NormalAgentDef | undefined {
  *  opts.keptActions:manage_automation 更新且省略 actions 时,闸门读到的旧动作链(undefined = 没读 / 读不到;
  *  null 或 [] = 旧规则没有动作链)。 */
 export function approvalPreview(call: ToolCall, opts: { keptActions?: unknown[] | null; profile?: AppProfile } = {}): string {
-  return previewText(rawPreview(call, opts));
+  const details = rawPreview(call, opts);
+  return previewText(isMailApproval(call.function.name)
+    ? `Read from the connected mailbox and send the results to the AI model in this conversation.\n${details}`
+    : details);
 }
 
 /** approvalPreview 的结构化版(只有散文类预览有;命令 / 路径类原样就是对的,不翻)。串值与英文那份同一道 previewText。 */
 export function approvalPreviewI18n(call: ToolCall): ApprovalPreviewI18n | undefined {
   const args = parseCallArgs(call);
   const name = call.function.name;
-  const p = name === 'forsion_account_action' ? accountActionPreviewI18n(args) : name === 'publish_web_page' ? webPublishPreviewI18n(args) : undefined;
+  const p = isMailApproval(name) ? { key: 'approval.preview.mail', vars: { details: rawPreview(call) } }
+    : name === 'forsion_account_action' ? accountActionPreviewI18n(args) : name === 'publish_web_page' ? webPublishPreviewI18n(args) : undefined;
   if (!p?.vars) return p;
   return { key: p.key, vars: Object.fromEntries(Object.entries(p.vars).map(([k, v]) => [k, typeof v === 'number' ? v : previewText(v)])) };
 }
@@ -684,7 +689,7 @@ function requestApprovalNow(
   if (signal?.aborted) return Promise.resolve({ action: 'reject', rejectReason: ABORTED_REJECT_REASON });
   const approvalId = nextApprovalId();
   // P1 · K3:受保护路径的审批只在执行设备本机批准 —— 兑现路由 / 异步审批 / 通道据此拒远端「批准」,卡片据此不给远端批准键。
-  const localOnly = reason?.kind === 'protected';
+  const localOnly = reason?.kind === 'protected' || isMailApproval(call.function.name);
   // 多账号模式:等用户批准时不占任务名额、不计这一轮的时长(services/runAdmission.ts);单人模式原样。
   // 挂起的审批不在这里还:这一轮还在跑,真正停下来等的地方是 agentLoop 的 waitForParked。当场等的(含托盘 run 里不挂起的)照常还。
   return (opts?.parked ? passThrough : waitingOnUser)(runId, new Promise<ApprovalDecision>((resolve) => {

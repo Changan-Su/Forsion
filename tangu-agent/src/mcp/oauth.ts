@@ -37,6 +37,8 @@ interface AuthRecord {
   discovery?: OAuthDiscoveryState;
   /** 「用户自带 Key」型连接器的 Key(按地址模板存:模板一变就对不上 = 作废,同令牌)。 */
   userKey?: string;
+  /** Durable generation for a native account. Refresh keeps it, login and disconnect advance it. */
+  nativeEpoch?: string;
 }
 
 export const CALLBACK_PATH = '/mcp/callback';
@@ -65,8 +67,15 @@ const genOf = (key: string): number => generation.get(key) ?? 0;
 function updateAll(f: string, mutate: (all: Record<string, AuthRecord>) => Record<string, AuthRecord> | undefined): void {
   withConfigLock(f, (stillMine) => {
     const read = readLockedJson(f, stillMine, 'connector-auth.json', 'empty');
-    const next = mutate((read.cur ?? {}) as Record<string, AuthRecord>);
-    if (next !== undefined) commitLockedJson(f, next, read, stillMine);
+    const current = (read.cur ?? {}) as Record<string, AuthRecord>;
+    const next = mutate(current);
+    if (next !== undefined) {
+      // Recover remote MCP credentials as before. A backup cannot restore a disconnected mailbox.
+      const raw = read.raw && Object.keys(current).some(key => key.startsWith('mail:'))
+        ? JSON.stringify(Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith('mail:'))), null, 2)
+        : read.raw;
+      commitLockedJson(f, next, { ...read, raw }, stillMine);
+    }
   });
 }
 // ponytail: 每个 MCP 请求读一次文件(几 KB);真成了瓶颈再按 mtime 缓存。
@@ -99,8 +108,35 @@ export function saveUserKey(templateUrl: string, userKey: string): void {
 export function forgetServer(serverUrl: string): void {
   const key = serverKey(serverUrl);
   generation.set(key, genOf(key) + 1);
-  updateRecord(key, (cur) => (cur ? null : undefined));
+  updateRecord(key, (cur) => key.startsWith('mail:')
+    ? { nativeEpoch: randomBytes(16).toString('base64url') }
+    : (cur ? null : undefined));
 }
+
+/** Compare account epochs under the existing cross-process vault lock. */
+export function nativeConnectorSession(key: string) {
+  const epoch = loadRecord(key)?.nativeEpoch;
+  const current = () => loadRecord(key);
+  return {
+    active: () => current()?.nativeEpoch === epoch,
+    load() {
+      const record = current();
+      return record?.nativeEpoch === epoch ? record?.tokens : undefined;
+    },
+    save(tokens: OAuthTokens | undefined, expectedAccess?: string) {
+      let saved = false;
+      updateRecord(key, (record) => {
+        if (record?.nativeEpoch !== epoch || (expectedAccess !== undefined && record?.tokens?.access_token !== expectedAccess)) return;
+        saved = true;
+        // An interactive login or invalidation switches account generations. A refresh stays in the same one.
+        const nativeEpoch = tokens && expectedAccess !== undefined ? epoch : randomBytes(16).toString('base64url');
+        return { nativeEpoch, ...(tokens ? { tokens } : {}) };
+      });
+      return saved;
+    },
+  };
+}
+export type NativeConnectorSession = ReturnType<typeof nativeConnectorSession>;
 
 class NeedsLoginError extends Error {
   constructor() { super('Sign-in required'); }
@@ -116,7 +152,7 @@ class Provider implements OAuthClientProvider {
     if (genOf(this.key) === this.gen) updateRecord(this.key, fn);
   }
   // 非交互(刷新)也必须给 redirectUrl:SDK 见没有 redirectUrl 就走 client_credentials,刷新失败会变成一次无码的 token 请求。
-  get redirectUrl(): string { return `http://127.0.0.1:${callbackPort()}${CALLBACK_PATH}`; }
+  get redirectUrl(): string { return loopbackRedirect(); }
   get clientMetadata(): OAuthClientMetadata {
     const scopes = this.cfg?.scopes; // mcp.json 是手写的:形状不对就当没写
     const scope = Array.isArray(scopes) ? scopes.filter((x) => typeof x === 'string').join(' ') : '';
@@ -238,16 +274,18 @@ export function withBearer(base: typeof fetch, serverUrl: string, cfg: McpOAuthC
 
 const PAGE = (ok: boolean) => `<!doctype html><meta charset="utf-8"><title>Forsion</title>
 <body style="font:15px system-ui;margin:48px;color:#333">${ok
-  ? '<p>登录完成，可以关掉这个页面，回到 Forsion。</p><p>Signed in. You can close this tab and return to Forsion.</p>'
+  ? '<p>已收到授权响应，请回到 Forsion 查看连接状态。</p><p>Authorization response received. Return to Forsion to check the connection.</p>'
   : '<p>登录没有完成，请回到 Forsion 重试。</p><p>Sign-in was not completed. Return to Forsion and try again.</p>'}</body>`;
 
 let loginBusy = false;
-/**
- * 走一遍交互登录:起回环 → auth()(发现、登记、PKCE、resource)→ onUrl(授权页地址,交给宿主开浏览器)→ 等回调 → 换令牌。
- * 有 refresh_token 且刷新成功的,auth() 直接返回、不开浏览器(onUrl 不会被调)。signal = 引擎退出时放掉回环端口。
- */
-export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undefined, hint: AuthHint | undefined, onUrl: (url: string) => void, signal?: AbortSignal): Promise<void> {
-  if (!oauthCapable(serverUrl)) throw new Error('Sign-in needs an HTTPS server address (plain HTTP would send the token unencrypted).');
+export function loopbackRedirect(): string { return `http://127.0.0.1:${callbackPort()}${CALLBACK_PATH}`; }
+
+/** Share the single loopback listener between MCP and installed-app OAuth. */
+export async function withOAuthCallback(
+  state: string,
+  signal: AbortSignal | undefined,
+  run: (callback: Promise<URLSearchParams>, loginSignal: AbortSignal) => Promise<void>,
+): Promise<void> {
   if (loginBusy) throw new Error('Another MCP sign-in is in progress. Finish it in the browser or wait a few minutes.');
   loginBusy = true;
   let srv: Server | undefined;
@@ -259,7 +297,6 @@ export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undef
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
     if (signal?.aborted) onAbort();
-    const provider = new Provider(serverKey(serverUrl), cfg, (u) => onUrl(u.href));
     let settle!: (q: URLSearchParams) => void;
     const callback = new Promise<URLSearchParams>((resolve, reject) => {
       settle = resolve;
@@ -268,11 +305,13 @@ export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undef
     });
     callback.catch(() => {}); // auth() 就失败 / 刷新就成了时没人等它:超时别成未处理的拒绝
     srv = createServer((req, res) => {
-      const q = new URL(req.url ?? '/', 'http://127.0.0.1').searchParams;
+      if (req.method !== 'GET' || req.url?.split('?', 1)[0] !== CALLBACK_PATH) { res.writeHead(404).end(); return; }
+      const callbackUrl = new URL(req.url, 'http://127.0.0.1');
+      const q = callbackUrl.searchParams;
       // 只认这一次登录的 state:别的请求(扫描、旧标签页)不打断等待
-      if (!req.url?.startsWith(CALLBACK_PATH) || q.get('state') !== provider.nonce) { res.writeHead(404).end(); return; }
+      if (q.get('state') !== state) { res.writeHead(404).end(); return; }
       const ok = !!q.get('code') && !q.get('error');
-      res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8' }).end(PAGE(ok));
+      res.writeHead(ok ? 200 : 400, { 'content-type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' }).end(PAGE(ok));
       settle(q);
     });
     await new Promise<void>((resolve, reject) => {
@@ -281,17 +320,31 @@ export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undef
       srv!.listen(callbackPort(), '127.0.0.1', () => resolve());
     });
     srv.unref(); // 等回调不该撑住进程
+    await run(callback, ac.signal);
+  } finally {
+    loginBusy = false;
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    if (srv) { srv.closeAllConnections?.(); srv.close(); }
+  }
+}
+
+/** Discover, register and authorize a remote MCP server using the shared callback. */
+export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undefined, hint: AuthHint | undefined, onUrl: (url: string) => void, signal?: AbortSignal): Promise<void> {
+  if (!oauthCapable(serverUrl)) throw new Error('Sign-in needs an HTTPS server address (plain HTTP would send the token unencrypted).');
+  const provider = new Provider(serverKey(serverUrl), cfg, (u) => onUrl(u.href));
+  await withOAuthCallback(provider.nonce, signal, async (callback, loginSignal) => {
     const opts = {
       serverUrl,
       ...(hint?.resourceMetadataUrl ? { resourceMetadataUrl: new URL(hint.resourceMetadataUrl) } : {}),
       ...(hint?.scope ? { scope: hint.scope } : {}),
-      fetchFn: authFetch(ac.signal),
+      fetchFn: authFetch(loginSignal),
     };
     let first: string;
     try {
       first = await auth(provider, opts);
     } catch (e: any) {
-      if (ac.signal.aborted) throw ac.signal.reason;
+      if (loginSignal.aborted) throw loginSignal.reason;
       if (/dynamic client registration/i.test(String(e?.message))) {
         throw new Error('This server does not allow automatic client registration. Add "oauth": { "clientId": "…" } to its entry in mcp.json.');
       }
@@ -304,12 +357,7 @@ export async function loginServer(serverUrl: string, cfg: McpOAuthConfig | undef
     try {
       await auth(provider, { ...opts, authorizationCode: code });
     } catch (e) {
-      throw ac.signal.aborted ? ac.signal.reason : e;
+      throw loginSignal.aborted ? loginSignal.reason : e;
     }
-  } finally {
-    loginBusy = false;
-    clearTimeout(timer);
-    signal?.removeEventListener('abort', onAbort);
-    if (srv) { srv.closeAllConnections?.(); srv.close(); }
-  }
+  });
 }
