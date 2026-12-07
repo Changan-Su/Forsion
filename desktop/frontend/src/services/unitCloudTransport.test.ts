@@ -239,6 +239,42 @@ describe('Unit cloud services share the verified visitor transport', () => {
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ token: '', modelId: '' })
   })
 
+  it('refuses plugin data over the page limit before uploading it, and passes the limit on from a refusing Unit', async () => {
+    const puts: number[] = []
+    let refuse = false
+    const reply = nativeFetch.getMockImplementation()!
+    nativeFetch.mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/web/unit/plugin-data/bluebird' && init?.method === 'PUT') {
+        puts.push(new TextEncoder().encode(String(init.body)).length)
+        return refuse ? json({ error: 'Data exceeds the 1 MB limit', code: 'data_too_large', limitBytes: 512 * 1024 }, 413) : json({ ok: true })
+      }
+      return reply(input, init)
+    })
+    sessionStorage.setItem('unit:plugin-limit:account', 'token-a')
+    browser.__FORSION_UNIT_PAGE__ = { instanceId: 'plugin-limit', name: 'Genesis', version: '1', projection: 'public', account, capabilities, visitorEngine: true }
+    await expect(installUnitShim()).resolves.toBe(true)
+    const write = window.amadeus!.writePluginData!
+    await expect(write('bluebird', '{"small":true}')).resolves.toBeUndefined()
+    expect(puts).toHaveLength(1)
+    // 400,000 CJK characters are about 1.2 MB as sent: refused here, nothing uploaded.
+    const big = JSON.stringify({ log: '扶'.repeat(400_000) })
+    await expect(write('bluebird', big)).rejects.toMatchObject({
+      code: 'plugin-data-too-large', limitBytes: 1024 * 1024, message: expect.stringMatching(/^Plugin data is 1\.\d+ MB, over the 1 MB limit on this page$/) })
+    expect(puts).toHaveLength(1)
+    // Counted on the wire, escapes included: {"data":"…"} is 11 bytes plus the escaped string. 524,000 quotes escape to
+    // 1,048,000 bytes, so 565 more letters make exactly 1 MiB (sent), and one more is refused here.
+    const atLimit = '"'.repeat(524_000) + 'a'.repeat(565)
+    await expect(write('bluebird', atLimit)).resolves.toBeUndefined()
+    expect(puts).toEqual([puts[0], 1024 * 1024])
+    await expect(write('bluebird', atLimit + 'a')).rejects.toMatchObject({ code: 'plugin-data-too-large', bytes: 1024 * 1024 + 1 })
+    expect(puts).toHaveLength(2)
+    // A Unit with a smaller limit refuses: the plugin learns that limit, not the page's.
+    refuse = true
+    await expect(write('bluebird', '{"medium":true}')).rejects.toMatchObject({ code: 'plugin-data-too-large', limitBytes: 512 * 1024, bytes: puts[0] + 1 })
+    expect(puts).toHaveLength(3)
+  })
+
   it('also reaches the visitor engine on a public Unit without cloud services, and stays off for a signed-out visitor', async () => {
     browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-only', name: 'Genesis', version: '1', projection: 'public', account, visitorEngine: true }
     sessionStorage.setItem('unit:engine-only:account', 'token-b')
