@@ -19,6 +19,7 @@ import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
 import { createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
+import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
 export { loadPackages } from './packages'
 
@@ -225,6 +226,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
         const factory: RuntimeFactory = module.createRuntime || module.default
         if (typeof factory !== 'function') throw new Error('Local runtime has no factory')
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
+        // Scripts run as a separate user that has to reach its account folder below this engine's folder.
+        if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
           ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })

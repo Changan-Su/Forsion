@@ -26,10 +26,11 @@
  * 同一时刻只有一个账号对脚本用户开着(脚本整个引擎一次一个)。
  *
  * 部署要求:脚本用户得能穿过引擎根目录与它的上级(o+x),读得到插件包(目录 o+rx、文件 o+r);这个 uid 不能给别的服务用
+ * 引擎根和 accounts/ 只给它「穿过」:多账号宿主启动时收掉组和其他人的读写、引擎级文件收成 0600(closeEngineLevelPaths)。
  * (每次跑脚本前后都会结束它名下的所有进程)。
  * ⚠️ 残余:所有账号共用一个脚本用户,/tmp 这类谁都能写的地方仍是两次运行之间的通道(脚本在一个账号里读到的东西可以留到下一个账号的运行里)。
  */
-import { closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, openSync, readdirSync, readFileSync, rmdirSync, type Stats, unlinkSync } from 'node:fs';
+import { closeSync, constants, fchmodSync, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmdirSync, type Stats, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { accountHome, engineRoot, isValidAccountId } from './accountScope.js';
 
@@ -312,6 +313,40 @@ export function lockAccountHome(id: string): void {
     if (setDir(home, engineIds().gid, TOP_CLOSED)) secureDbFiles(home);
   } catch (e) {
     const msg = `multi-account: cannot close the folder of account ${id} to plugin scripts: ${(e as Error)?.message || e}`;
+    if (scriptIsolationMode() !== 'off') throw new Error(msg);
+    console.warn(`[tangu] ${msg}`);
+  }
+}
+
+const ENGINE_FILES = /^(?:session-owners\.db(?:-.+)?|\.env)$/;
+
+/**
+ * 引擎级的路径(core/accountScope.ts 头注释那份清单):脚本用户要穿过引擎根和 accounts/ 才能进自己的账号文件夹,
+ * 所以这两层对组和其他人只留「穿过」(去掉读写,不能列出有哪些账号),引擎自己的文件(session-owners.db*、.env)
+ * 收成只有属主能读写。多账号宿主启动时调一次,放在打开 session-owners.db 之后(它的 -wal / -shm 也在,
+ * 之后 SQLite 新建它们时照库文件的权限)。只改权限、不改属主,不跟随软链;有别的硬链接的文件 → 抛。Windows 不管。
+ * 失败:开关开着(或值不对)时抛(引擎不带着能被列出的根往下走);关着只记一条警告。
+ */
+export function closeEngineLevelPaths(root: string = engineRoot()): void {
+  if (process.platform === 'win32') return;
+  try {
+    mkdirSync(join(root, 'accounts'), { recursive: true, mode: 0o711 });
+    for (const dir of [root, join(root, 'accounts')]) {
+      const seen = lstatSync(dir);
+      if (!seen.isDirectory()) throw new Error(`${dir} is not a directory`);
+      withEntry(dir, seen, (fd, st) => { const mode = st.mode & 0o7777; if (mode & 0o066) fchmodSync(fd, mode & ~0o066); });
+    }
+    for (const name of readdirSync(root)) {
+      if (!ENGINE_FILES.test(name)) continue;
+      const p = join(root, name);
+      let seen: Stats;
+      try { seen = lstatSync(p); } catch (e) { if (codeOf(e) === 'ENOENT') continue; throw e; }
+      if (!seen.isFile()) continue;
+      if (seen.nlink > 1) throw new Error(`${p} has other hard links`);
+      withEntry(p, seen, (fd, st) => { const mode = st.mode & 0o7777; if (mode & 0o077) fchmodSync(fd, mode & 0o700); });
+    }
+  } catch (e) {
+    const msg = `multi-account: cannot close the engine folder to plugin scripts: ${(e as Error)?.message || e}`;
     if (scriptIsolationMode() !== 'off') throw new Error(msg);
     console.warn(`[tangu] ${msg}`);
   }
