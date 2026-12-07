@@ -1,6 +1,6 @@
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -19,6 +19,7 @@ import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
 import { createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
+import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
 export { loadPackages } from './packages'
 
@@ -76,6 +77,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     : deviceCredentialPath(dataDir, config.visitorEngine.deviceCredential)
   if (deviceCredentialFile && !remoteAccountConfig) throw new Error('visitorEngine.deviceCredential requires remoteAccount (the server that issues model tickets)')
   const scriptIsolation = !!deviceCredentialFile
+  // Plugin scripts pass through <data>/plugins to reach their account folders: the credential must not sit under it.
+  if (deviceCredentialFile && !relative(resolve(dataDir, 'plugins'), deviceCredentialFile).startsWith('..')) {
+    throw new Error('visitorEngine.deviceCredential must stay outside the plugins folder, which plugin scripts pass through')
+  }
   const modelTickets: ModelTickets | undefined = deviceCredentialFile && remoteAccountConfig ? await (async () => {
     const initial = await readDeviceCredential(deviceCredentialFile)
     if (initial.state === 'ok') console.log('[unit] Hosted unit device credential loaded')
@@ -225,6 +230,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
         const factory: RuntimeFactory = module.createRuntime || module.default
         if (typeof factory !== 'function') throw new Error('Local runtime has no factory')
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
+        // Scripts run as a separate user that has to reach its account folder below this engine's folder.
+        if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
           ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
