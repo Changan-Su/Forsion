@@ -202,6 +202,37 @@ describe('Unit cloud services share the verified visitor transport', () => {
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ backendUrl: 'https://unit.test/web/engine', token: '' })
   })
 
+  it('fills the engine catalog default for a visitor who never picked a model, without storing it as their choice', async () => {
+    // The multi-account engine has no default model of its own: a run created without model_id is refused,
+    // and plugins create runs with getConfig().modelId.
+    let prefs: Record<string, unknown> = {}
+    const catalog = vi.fn()
+    const reply = nativeFetch.getMockImplementation()!
+    nativeFetch.mockImplementation(async (input, init) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/web/unit/config') {
+        if (init?.method === 'PUT') prefs = { ...prefs, ...JSON.parse(String(init.body)) }
+        return json({ config: prefs })
+      }
+      if (url.pathname === '/web/engine/agent/models') {
+        catalog(new Headers(init?.headers).get('Authorization'), url.searchParams.get('app_id'))
+        return json({ models: [], defaultModelId: 'catalog-default' })
+      }
+      return reply(input, init)
+    })
+    sessionStorage.setItem('unit:engine-model:account', 'token-a')
+    browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-model', name: 'Genesis', version: '1', projection: 'public', account, capabilities, visitorEngine: true }
+    await expect(installUnitShim()).resolves.toBe(true)
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ modelId: 'catalog-default', token: 'token-a' })
+    await expect(window.tangu!.setConfig!({ ttsVoice: 'calm' })).resolves.toMatchObject({ modelId: 'catalog-default' })
+    expect(prefs).toEqual({ ttsVoice: 'calm' })
+    await window.tangu!.setConfig!({ modelId: 'picked' })
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ modelId: 'picked' })
+    expect(catalog.mock.calls).toEqual([['Bearer token-a', 'tangu']])
+    await window.tangu!.account!.logout()
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ token: '', modelId: '' })
+  })
+
   it('also reaches the visitor engine on a public Unit without cloud services, and stays off for a signed-out visitor', async () => {
     browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-only', name: 'Genesis', version: '1', projection: 'public', account, visitorEngine: true }
     sessionStorage.setItem('unit:engine-only:account', 'token-b')

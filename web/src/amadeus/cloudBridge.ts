@@ -1214,11 +1214,17 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
    *  带 baseSeq 写 —— 取 seq 之后别处又写了一版,服务端 409 → 不写、交回现文,不盖掉没见过的内容。
    *  ponytail: 文件的 seq 在「删了又新建」后从 1 重新数;取 seq 与写之间别处删掉并重建、恰好落回同一个 seq 时这层比对
    *  挡不住(文本端点的 baseSeq 同此)。要堵死得服务端给不复用的版本号 / 行身份。今天没有调用方对非 .md / .db 路径带 base。 */
-  const writeBinaryText = (p: string, text: string, opts?: { base?: string; create?: boolean }): Promise<void | TextWriteResult> => {
+  /** 限定库的写(`expectedRoot`;宿主据 scopedTextWrites 给插件 writeFileScoped):出队时、每次发写之前,这个桥报给上层的根
+   *  必须还是调用方那一个,不是就不写、抛错(同桌面主进程 vaultHandlers 的 checkRoot)。分库跟随照旧由 toWire 负责。 */
+  const checkWriteRoot = (expectedRoot: string | undefined): void => {
+    if (typeof expectedRoot === 'string' && expectedRoot !== rootId()) throw new Error('Vault changed before text save')
+  }
+  const writeBinaryText = (p: string, text: string, opts?: { base?: string; create?: boolean; expectedRoot?: string }): Promise<void | TextWriteResult> => {
     const norm = normalizePosix(p.replace(/\\/g, '/'))?.normalize('NFC') // 服务端存的是 NFC:下面按路径对 tree 的行
     if (!norm) return Promise.reject(new Error(translate('amxbridge.pathOutsideVault')))
     return enqueue([norm], async (): Promise<void | TextWriteResult> => {
       await ensureVault()
+      checkWriteRoot(opts?.expectedRoot)
       const bytes = new TextEncoder().encode(text)
       const name = basenamePosix(norm)
       const refused = async (e: unknown, code: 'EXISTS' | 'CONFLICT'): Promise<TextWriteResult> => {
@@ -1230,6 +1236,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       const seq = (await fetchTree(true)).entries?.find((e) => e.path === norm)?.seq ?? 0
       const current = await readBinaryText(norm)
       if (textFingerprint(current ?? '') !== opts.base) return { ok: false, current }
+      checkWriteRoot(opts.expectedRoot)
       return postBinary(norm, name, bytes, false, undefined, seq).then(() => ({ ok: true }), (e) => refused(e, seq === 0 ? 'EXISTS' : 'CONFLICT'))
     })
   }
@@ -2261,6 +2268,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         throw e
       }
     },
+    scopedTextWrites: true,
     writeTextFile: (p, text, opts) => {
       if (opts?.strictExisting) {
         if (!isCloudTextPath(p) || typeof opts.base !== 'string') throw new Error('Expected an existing text file and base')
@@ -2273,8 +2281,10 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       // 已有的拒写路径接管(回灌 / 冲突副本);不带 base 的调用方(插件文件类型等)下面那条老路一字不变。
       const casBase = typeof opts?.base === 'string' ? opts.base : null
       const done = (): void | TextWriteResult => (casBase != null ? { ok: true } : undefined)
+      const guard = (): void => checkWriteRoot(opts?.expectedRoot)
       return enqueue(held, async (): Promise<void | TextWriteResult> => {
         await ensureVault()
+        guard()
         if (opts?.create) {
           // 新建意图(素文件出生 / 模板 / 种子笔记 / 冲突副本):按新文件创建,绕过「本会话见过、现 404 = 别处删了」的
           // 重建禁令 —— 别处删了 untitled.md 后本端再新建一篇同名是合法的。
@@ -2303,7 +2313,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         try {
           ({ target, base } = await writeTargetFor(p))
         } catch (e) {
-          if (e instanceof VanishedError) { await recoverVanished(p, text, meaningful); return done() }
+          if (e instanceof VanishedError) { guard(); await recoverVanished(p, text, meaningful); return done() }
           throw e
         }
         if (casBase != null) {
@@ -2324,19 +2334,20 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
             // seq 是本端自己推进的)。稳态(上一发就是本实例自己写的)指纹对得上,零额外请求。base 0 = 服务端没有 = 无冲突。
             if (base > 0 && knownFp(target, base) !== cas) {
               const r = await recheck()
-              if (r === 'vanished') { await recoverVanished(p, text, meaningful); return done() }
+              if (r === 'vanished') { guard(); await recoverVanished(p, text, meaningful); return done() }
               if (typeof r !== 'number') return r
               base = r
             }
             for (let attempt = 0; ; attempt++) {
               try {
+                guard()
                 await putFile(target, text, base)
                 return { ok: true }
               } catch (e) {
                 // 409 = 预读之后别处抢先写了:内容变了就拒写(绝不强写);内容恰好还是基线(别处写了同样的字)→ 按新 seq 重试。
                 if (!isConflict409(e, base === 0 ? 'EXISTS' : 'CONFLICT')) throw e // VAULT_MOVED:putFile 已换路由重发过,照抛(调用方保留草稿)
                 const r = await recheck()
-                if (r === 'vanished') { await recoverVanished(p, text, meaningful); return done() }
+                if (r === 'vanished') { guard(); await recoverVanished(p, text, meaningful); return done() }
                 if (typeof r !== 'number') return r
                 if (attempt >= 2) throw e // seq 一直在跳、内容却一直是基线:按写失败交给渲染层退避,不空转
                 base = r
@@ -2346,6 +2357,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         }
         await underTarget(held, target, async () => {
         try {
+          guard()
           await putFile(target, text, base)
         } catch (e) {
           // 409 = 预读 seq 后被别人抢先写了。纯文本没有 drawing 那种元素级可合并结构,
@@ -2356,9 +2368,10 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           try {
             f = await getFile(target) // 顺带对齐 noteSeq
           } catch (e2) {
-            if (is404(e2)) { await recoverVanished(p, text, meaningful); return } // 基线在、文件没了 = 别处删掉
+            if (is404(e2)) { guard(); await recoverVanished(p, text, meaningful); return } // 基线在、文件没了 = 别处删掉
             throw e2
           }
+          guard()
           await putFile(target, text, f.seq, true)
         }
         })

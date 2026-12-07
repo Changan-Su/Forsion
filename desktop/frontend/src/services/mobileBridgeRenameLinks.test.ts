@@ -196,3 +196,16 @@ it('serializes an existing-file batch edit with a folder rename and checks the o
   expect(await bridge.writeTextFile('sub/A.md', 'stale', options)).toEqual({ ok: false, current: null })
   expect([...disk]).toEqual([['moved/A.md', 'new']])
 })
+
+describe('mobile bridge: vault-scoped writes for plugins', () => {
+  // 宿主据 scopedTextWrites 给插件 writeFileScoped;手机只有一个本地库,根恒为 /vault。
+  // 负对照(实跑过):去掉桥里 expectedRoot 那一行判断 → 这条红。
+  it('declares scopedTextWrites; a write scoped to another vault is refused before touching disk', async () => {
+    const { bridge } = await boot({})
+    expect(bridge.scopedTextWrites).toBe(true)
+    await bridge.writeTextFile('Plugins/p/a.json', '{}', { expectedRoot: '/vault', create: true })
+    expect(disk.get('Plugins/p/a.json')).toBe('{}')
+    await expect(bridge.writeTextFile('Plugins/p/b.json', '{}', { expectedRoot: '/other', create: true })).rejects.toThrow('Vault changed before text save')
+    expect(disk.has('Plugins/p/b.json')).toBe(false)
+  })
+})
