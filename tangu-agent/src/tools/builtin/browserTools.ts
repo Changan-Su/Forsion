@@ -17,6 +17,7 @@ import { validateBrowserUrl as validateUrl } from '../../core/browserUrl.js';
 import { tanguHome } from '../../core/tanguHome.js';
 import { getRawSection } from '../../core/config.js';
 import { formatToolOutput } from '../outputPersist.js';
+import { siteOf } from '../../services/browserSiteGrants.js';
 import { fencedJson } from '../webFence.js';
 import { currentExtensionClient, extensionCall, extensionClientAlive, extensionConnected } from '../../services/browserExtension.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
@@ -259,6 +260,40 @@ export async function userBrowserBound(): Promise<boolean> {
   // pid 未知的绑定执行侧会拒,这里仍算上:宁可多问一次(安全侧)
   for (const b of boundTabs.values()) if (!b.daemon || b.daemon === await daemonPid(b.endpoint)) return true;
   return false;
+}
+
+/** 按网站放行管得到的动作(approvals.ts / services/browserSiteGrants.ts):点击、输入、按键、后退。
+ *  页内执行 JS(browser_console)不在内 —— 用户 12-07 定照旧每次问。 */
+export const SITE_GRANT_ACTIONS: ReadonlySet<string> = new Set(['browser_click', 'browser_type', 'browser_press', 'browser_back']);
+
+const SITE_LOOKUP_TIMEOUT_MS = 3_000;
+function withinTimeout<T>(p: Promise<T>): Promise<T | null> {
+  return Promise.race([p.catch(() => null), new Promise<null>((r) => { setTimeout(() => r(null), SITE_LOOKUP_TIMEOUT_MS).unref?.(); })]);
+}
+
+/**
+ * 审批闸用:这个会话的点按类动作此刻会落在哪个网站上(origin,见 browserSiteGrants.siteOf)。只在答得准时回答,
+ * 网址一律**现读**(用户可能自己把那个标签点到别的网站去了,绑定时的网址不能用):
+ * - 扩展连着(执行侧这时只走扩展):本会话绑的是用户的标签 → 问扩展这个标签现在的网址;
+ * - 扩展没连:本会话在远程调试那一路恰有一个活绑定(守护进程还是绑定时那一个)→ 现读标签列表;
+ * - 其余(没绑定、绑的是 Tangu 自己的页、读不到、超时、说不准)→ null:卡上不给「允许这个网站」,放行也不认。
+ */
+export async function userBrowserSite(sessionId: string): Promise<string | null> {
+  if (extensionConnected()) {
+    const own = extBound.get(sessionId);
+    if (!own || own.sandbox || !extensionClientAlive(own.clientId)) return null;
+    const r = await withinTimeout(extensionCall<{ tabs: any[] }>('tabs.list', {}, undefined, own.clientId));
+    const tab = Array.isArray(r?.tabs) ? r!.tabs.find((t) => t?.id === own.tabId) : undefined;
+    return tab ? siteOf(tab.url) : null;
+  }
+  const mine = [...boundTabs.entries()].filter(([k]) => k.endsWith(`|${sessionId}`)).map(([, b]) => b);
+  if (mine.length !== 1) return null;
+  const b = mine[0];
+  if (!b.daemon || b.daemon !== await daemonPid(b.endpoint)) return null;
+  const list = await withinTimeout(withAttachLock(() => runBrowserCommand({ sessionId } as ToolContext, 'tab', ['list'], SITE_LOOKUP_TIMEOUT_MS, b.endpoint)));
+  if (!list?.success || !Array.isArray(list.data?.tabs) || b.daemon !== await daemonPid(b.endpoint)) return null;
+  const tab = list.data.tabs.find((t: any) => (b.kind === 'id' ? String(t?.tabId) === b.tab : t?.label === b.tab));
+  return tab ? siteOf(tab.url) : null;
 }
 
 // browser_search / browser_navigate 自己切到本会话的 Tangu 标签(navigate);其余都只作用在本会话选中 / 打开的标签上。

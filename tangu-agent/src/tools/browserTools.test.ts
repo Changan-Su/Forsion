@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTanguProfile } from '../profiles/index.js';
-import { __browserToolInternals, browserTabsProvider, browserToolsProvider, userBrowserEndpoint } from './builtin/browserTools.js';
+import { __browserToolInternals, browserTabsProvider, browserToolsProvider, userBrowserEndpoint, userBrowserSite } from './builtin/browserTools.js';
 import { toolNeedsApproval } from '../services/approvals.js';
 import { getToolCapabilities, getToolDefinitions } from './registry.js';
 import type { ToolContext } from './toolTypes.js';
@@ -289,6 +289,18 @@ const exec = async (name: string, args: any, ctx: ToolContext): Promise<any> => 
     const read = await exec('browser_tabs', { select: 'bilibili' }, ctxOf());
     expect(read).toMatchObject({ success: true, tab: 't2', url: 'https://www.bilibili.com/video/BV1', text: 'Best pick: No. 3' });
     expect(read.refs).toContain('ref=e1');
+  });
+
+  it.skipIf(process.platform === 'win32')('site lookup for approvals (12-07): the selected tab\'s site, read live; nothing for other sessions or a restarted daemon', async () => {
+    fakeBin(false);
+    await exec('browser_tabs', { select: 'bilibili' }, ctxOf());
+    expect(await userBrowserSite('s-attach')).toBe('https://www.bilibili.com');
+    expect(await userBrowserSite('s-nobody')).toBeNull();
+    process.env.PID_FILE_VALUE = '1'; // 守护进程换了(闲置退出重开):绑定时的标签 id 可能指到别的标签 → 说不准
+    await new Promise((r) => setTimeout(r, 0));
+    const { writeFileSync: w } = await import('node:fs');
+    w(join(process.env.TANGU_BROWSER_SOCKET_DIR!, `${(__browserToolInternals as any).attachSessionName(process.env.TANGU_BROWSER_CDP!)}.pid`), '1');
+    expect(await userBrowserSite('s-attach')).toBeNull();
   });
 
   it.skipIf(process.platform === 'win32')('control tools act only on the tab this conversation selected, without re-switching (refs survive)', async () => {

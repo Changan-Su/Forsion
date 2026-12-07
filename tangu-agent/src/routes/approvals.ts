@@ -4,7 +4,7 @@
  * 审批登记表是进程内的(approvals.ts),与 loop 同进程——fleet 模式下本路由按 session 亲和
  * 代理到对应 worker(见 fleetDispatch)。
  *
- *   POST /agent/runs/:runId/approvals/:approvalId { action: 'approve'|'approve_always'|'reject', argsOverride? }
+ *   POST /agent/runs/:runId/approvals/:approvalId { action: 'approve'|'approve_always'|'approve_site'|'reject', argsOverride? }
  *     → 200 { ok: true } | 400 非法 action | 404 run 不存在/非本人 | 410 该审批已不在等待(过期/重复/已被 TUI 处理)
  *       或不属于 URL 里这条 run(与「不在等待」同一回包,不泄露存在性)
  *
@@ -27,7 +27,7 @@ import { resolveClientAction } from '../services/clientAck.js';
 
 const router = Router();
 
-const ACTIONS: ApprovalAction[] = ['approve', 'approve_always', 'reject'];
+const ACTIONS: ApprovalAction[] = ['approve', 'approve_always', 'approve_site', 'reject'];
 
 // ── custom 档规则的读写(H2:此前只能手写 config.json)。────────────────────────────────
 //   GET  /agent/approval-rules → { base, allow[], ask[], deny[] }
@@ -176,7 +176,8 @@ router.post('/agent/runs/:runId/approvals/:approvalId', authMiddleware, async (r
     if (remoteArgsOverrideRejected(req.headers, req.body)) return res.status(400).json(remoteArgsOverrideBody);
     const remote = parseRemoteOrigin(req.headers);
     const remoteAnswer = !!remote;
-    const effective: ApprovalAction = remoteAnswer && action === 'approve_always' ? 'approve' : action;
+    // 「允许这个网站」同理(12-07):远端答的只算这一次,不写本机的网站放行名单。
+    const effective: ApprovalAction = remoteAnswer && (action === 'approve_always' || action === 'approve_site') ? 'approve' : action;
     // P1 · K3(方案 §6.3):受保护路径(凭据 / ~/.forsion 配置)的审批只在执行设备本机批准 —— 远端的批准(含降级后的总允许)
     // 一律 403,条目照旧在等;拒绝照收。不在等 / 不属于这条 run(null)落到下面的 410,不在这里泄露存在性。
     if (remoteAnswer && effective !== 'reject' && approvalLocalOnly(req.params.approvalId, req.params.runId) === true) {

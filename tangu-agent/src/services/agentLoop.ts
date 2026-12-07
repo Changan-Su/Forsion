@@ -3879,6 +3879,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (cutoverError) return mkRejected(call, startedAt, parallelGroup, cutoverError, ptc?.parentCallId);
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
+        browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。

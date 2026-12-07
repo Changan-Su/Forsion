@@ -395,7 +395,7 @@ export async function resolveApproval(
   t: EngineTarget,
   runId: string,
   approvalId: string,
-  action: 'approve' | 'approve_always' | 'reject',
+  action: 'approve' | 'approve_always' | 'approve_site' | 'reject',
   argsOverride?: Record<string, any>,
 ): Promise<{ ok: boolean; gone: boolean; message?: string; code?: string }> {
   const r = await engineRequest(
