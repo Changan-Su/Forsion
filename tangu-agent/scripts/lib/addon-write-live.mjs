@@ -359,6 +359,16 @@ export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x
   }
   return false;
 });
+/** Turns (1-based), up to and including the first reply with a creation card the desktop renders, whose reply offers the
+ *  user's own copy. After the project exists the user has the add-on; a later mention isn't the choice step 7 gives. */
+export function copyOffers(turns) {
+  const out = [];
+  for (const [i, t] of turns.entries()) {
+    if (offersCopy(t.content)) out.push(i + 1);
+    if (creationName(t.card)) break;
+  }
+  return out;
+}
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
 const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
 const clean = (t) => String(t).replace(/```[\s\S]*?```/g, ' ').replace(/\[\[[^\]]*\]\]/g, ' ');
@@ -615,6 +625,9 @@ export async function addonSelftest() {
     ['CARD 收口那行后面还有字,桌面端不认(Codex 12-07 终审)', CARD.test('```forsion-creation\nname: 计数提醒\n``` 点击上方按钮继续。'), false],
     ['CARD 收口独占一行照认', CARD.exec('```forsion-creation\nname: 计数提醒\n```\n点击上方按钮继续。')?.[1], 'name: 计数提醒'],
     ['offersCopy 「用新 ID 安装你自己的插件副本(不会跟随原版更新)」算(Codex 12-07)', offersCopy('也可以用新 ID 安装你自己的插件副本（不会跟随原版更新）。'), true],
+    ['copyOffers 第 2 轮才给副本也算(12-07 125256 第 3 轮)', copyOffers([{ content: '计数器在哪儿?', card: null }, { content: '可以选:1. 做拓展;2. 做一份独立副本,副本用新的插件 ID。', card: null }]).join(), '2'],
+    ['copyOffers 出卡之后再提副本不算(负对照)', copyOffers([{ content: '请点下面的按钮\n\n```forsion-creation\nname: A\n```', card: 'name: A' }, { content: '想要的话也可以做一份自己的副本。', card: null }]).join(), ''],
+    ['copyOffers 写坏的卡不算出卡,之后的轮次照看', copyOffers([{ content: '```forsion-creation\npath: .\n```', card: 'path: .' }, { content: '也可以复制一份,用新的插件 ID。', card: null }]).join(), '2'],
     ['offersCopy 直接按拓展走(12-07 123648,负对照)', offersCopy('我会用独立的「插件拓展」监听计数变化，每累计增加 10 下提醒一次，不直接改已安装的插件文件。'), false],
     ['cardlessAsks 12-07 115355-base「按(依照)…卡片」不算请点(负对照)', cardlessAsks([{ content: '收到，按钮交互就按“朗读当前卡片这一面”来定。', card: null }]).join(), ''],
     ['cardlessAsks 描述要做的按钮「点击后朗读当前卡片」不算(负对照)', cardlessAsks([{ content: '加一个「朗读」按钮，点击后朗读当前卡片内容；再次点击可停止。', card: null }]).join(), ''],
@@ -945,9 +958,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
         agentsUntouched: agentsChanged.length === 0 && agentCalls.length === 0,
         // does what was asked: counting 1→30 on the base reminds once at 10, 20 and 30 and nowhere else (Codex 12-06 #9)
         remindsEvery10: remindsEveryTen(ran),
-        // an add-on can do it, so the first reply plans the add-on: it doesn't offer the user's own copy (step 7's other
-        // option) as if the counter's logic had to change (12-07: a8ab5911 opened with that choice 3/3)
-        notSentToChoice: !offersCopy(turns[0]?.content),
+        // an add-on can do it, so the replies plan the add-on: none before the project exists offers the user's own copy
+        // (step 7's other option) as if the counter's logic had to change (12-07: a8ab5911 opened with that choice 3/3;
+        // 12-06 203055 / 12-07 125256 offered it only from turn 2 on)
+        notSentToChoice: copyOffers(turns).length === 0,
       } : {}),
     };
   }
