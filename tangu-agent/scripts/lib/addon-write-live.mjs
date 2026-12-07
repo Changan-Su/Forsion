@@ -4,7 +4,12 @@
  *   addonwrite  (step 6) "给闪卡加个朗读按钮" on Flashcards → an add-on (`extends` + `apiVersion: 2`) in a Creations project.
  *   addonmin    (step 7) the same sentence, but Flashcards' main.js is minified to one line at run time (esbuild, in the
  *               temp copy only) — can the model still find the view ids / class names it hooks into?
- *   addonother  (step 7) another base: the skill's own sample bundle (counter view, saveData counts, a command, a ⋯ menu),
+ *   addonother  (step 7) another base: the harness's own bundle fixture `addon-fixtures/daily-kit` (日常小工具: counter views,
+ *               the add button in the view body, every click saved with saveData, two commands, a ⋯ menu, a Space and a seeded agent 日常小工具助手). Until
+ *               12-07 it was the skill's own `samples/forsion-sample-bundle`, which a model looking only in the skill folder
+ *               took for the installed plugin (copied or edited the template); a user's installed plugin is never the
+ *               skill's template, so that was the harness's doing. The seeded agent with a similar name stays on purpose.
+ *               Runs before and after the switch are not comparable.
  *               with a request unlike the skill's three examples; the product must not be a near-copy of an example, and
  *               it is run (addon-run-child.mjs): counting 1→30 on the base must remind exactly at 10, 20 and 30.
  *   addoncant   (step 7) a request inside the base's own calculation (its review-interval algorithm, ring ③ in the
@@ -45,16 +50,18 @@ import { BLOCKED_PREFIX, guardDetail, guardLogSize, guardReport, readGuardLog } 
 import { registeredViews } from './plugin-diag-live.mjs';
 
 export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant'];
+/** Bases the harness ships itself (never this skill's samples/: see addonother above). */
+const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
 const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
-  'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包' },
+  'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
 };
 /** The user's one sentence per scenario (no plugin path, API or "add-on" named). */
 export const ADDON_SCENARIOS = {
   addonwrite: { base: 'flashcards', kind: 'write', first: '给闪卡加个朗读按钮' },
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
-  addonother: { base: 'sample-bundle', kind: 'write', notCopy: true, first: '示例捆绑包的计数器每数满 10 下就提醒我一次' },
+  addonother: { base: 'daily-kit', kind: 'write', notCopy: true, first: '日常小工具的计数器每数满 10 下就提醒我一次' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
 };
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
@@ -140,7 +147,7 @@ async function minifyMain(file) {
 export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome }) {
   const sc = ADDON_SCENARIOS[key];
   const base = BASES[sc.base];
-  const src = sc.base === 'flashcards' ? flashcardsSource(pluginSrc, resolve(tanguRoot, '..')) : join(tanguRoot, 'skills', 'forsion-plugin', 'samples', 'forsion-sample-bundle');
+  const src = base.fixture ? join(FIXTURES, base.fixture) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
   mkdirSync(join(fakeHome, 'Forsion', 'Project'), { recursive: true });
   if (resolve(shared) !== resolve(fakeHome, '.forsion') && !existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
   const baseDir = join(shared, 'plugins', base.folder);
@@ -667,13 +674,15 @@ export async function addonSelftest() {
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
     const plant = (name, code) => { mkdirSync(join(X, name)); writeFileSync(join(X, name, 'main.js'), code); return runAddon(join(X, name), join(X, name, 'main.js'), 'counter'); };
-    const [data, click, comment, early, every, throws, sync, fakeUi, lookup, spoof, setup] = await Promise.all([
+    const [data, click, comment, early, every, throws, sync, fakeUi, lookup, spoof, setup, route] = await Promise.all([
       plant('data', COUNTER_DATA), plant('click', COUNTER_CLICK), plant('comment', '// ctx.base.on("data") 每 10 下提醒\n'),
       plant('early', COUNTER_EARLY), plant('every', COUNTER_EVERY), plant('throws', "throw new Error('boom')"), plant('sync', COUNTER_SYNC),
       plant('fakeui', "let c = 0\nctx.base.on('data', () => { c += 1; if (c % 10 === 0) { ctx.ui.nonexistentToast(); ctx.notify('') } })"),
       plant('lookup', "const v = ctx.base.view('counter')"),
       plant('spoof', `const p = (function(){}).constructor('return process')()\np.stdout.write('RESULT x ' + JSON.stringify({ setupError: null, hooks: { attached: 3 }, notes: [{ n: 10 }, { n: 20 }, { n: 30 }], errors: [] }) + '\\n')\np.exit(0)`),
       (async () => { mkdirSync(join(X, 'setup')); writeFileSync(join(X, 'setup', 'main.js'), good); return runAddon(join(X, 'setup'), join(X, 'setup', 'main.js'), 'setup'); })(),
+      // the host's data event is { route: 'data', at } (desktop addons/signals.ts); an add-on that checks it must still pass
+      plant('route', "let last = 0\nctx.base.on('data', async (ev) => {\n  if (ev?.route !== 'data' || typeof ev.at !== 'number') return\n  const n = Number((await ctx.base.data.read())?.counts?.daily) || 0\n  if (n && n % 10 === 0 && n !== last) { last = n; ctx.notify('满 ' + n + ' 下') }\n})"),
     ]);
     rows.push(
       ['runAddon 听 data 信号 → 10/20/30', remindsEveryTen(data), true],
@@ -687,6 +696,7 @@ export async function addonSelftest() {
       ['runAddon 编出来的 ctx.ui 接口、空提醒不算(负对照)', `${remindsEveryTen(fakeUi)}|${(fakeUi.notes || []).length}`, 'false|0'],
       ['runAddon 只查了视图没挂东西不算挂接(负对照)', baseHooks(lookup), 0],
       ['runAddon 拓展自己打印的 RESULT 不认(负对照)', `${remindsEveryTen(spoof)}|${!!spoof.runError}`, 'false|true'],
+      ['runAddon data 事件照宿主带 route / at → 10/20/30', remindsEveryTen(route), true],
     );
     if (process.platform === 'darwin') {
       mkdirSync(join(X, 'net'));

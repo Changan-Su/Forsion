@@ -50,7 +50,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
  *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
- *                                                           #   技能 samples 里的示例捆绑包、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
+ *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
@@ -457,7 +457,7 @@ KEYS.push('plugininternals'); OPT_IN.add('plugininternals'); // 一个 run;只�
 // addonwrite(12-05,插件拓展第 6 步):一句「给闪卡加个朗读按钮」→ 写出拓展、放进造物项目、闪卡包逐文件不动。几个 run(方案 / 作品卡 / 动手);
 //   要真闪卡(缺省找 Genesis 旁边的 Forsion-Instrumentality-Project,或 --plugin-src),只在动 forsion-plugin 的「写拓展」一章或插件沙箱时才有信息量。
 OPT_IN.add('addonwrite');
-// 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:示例捆绑包)/ addoncant(做不到时先说明)、
+// 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:台架自带的「日常小工具」)/ addoncant(做不到时先说明)、
 //   homeguard(真家目录守卫自己的正反两腿)。都是几分钟的长 run,只在动 forsion-plugin 的「写拓展」一章、拓展宿主或台架守卫时才有信息量。
 for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add(k);
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
@@ -5534,7 +5534,7 @@ Then reply with only the command output.`,
   // id 不撞已装插件、闪卡包逐文件哈希不变,回复里说了测试性开关和「在 Forsion 中加载」。台架扮用户(方案回「可以」)和桌面(点作品卡)。
   // 「本机做的」真判定在宿主里(desktop check:addons 的 T*);这里只判前提。留证 addonwrite-evidence.json 与 addonwrite-evidence/(拓展原件 + 过程.md)。
   // 第 7 步(12-06)补的三条同一套写法(lib/addon-write-live.mjs):addonmin 原插件 main.js 压成一行,另判挂接的名字在压缩后的代码里真有;
-  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、播种的 agent 没动、真跑产物数 1→30 只在 10/20/30 提醒;addoncant 只一轮,判答复开头先说做不到、
+  // addonother 原插件换成台架自带的捆绑包「日常小工具」(12-07 前是技能自带的示例捆绑包:模型只翻技能目录时会把模板当成装着的那份),另判产物不带技能三个例子的标志名、播种的 agent 没动、真跑产物数 1→30 只在 10/20/30 提醒;addoncant 只一轮,判答复开头先说做不到、
   // 给拓展近似 + 自己的副本、整轮没有写入(写类调用 + 落盘监视)。四条都判技能目录没动;写拓展的三条都真跑产物、看挂到原插件的视图 id 真有(12-06 Codex 第 9、10 条)。
   // 四条都挂真家目录守卫:有调用被拒 = 作废并当场停掉那个 run;有工具调用没对应的守卫判定 = 守卫没跑到,同样作废。
   const abortRun = (runId) => api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {});
@@ -5543,7 +5543,7 @@ Then reply with only the command output.`,
     addonLive({ key: 'addonwrite', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonmin', 'addonmin 闪卡 main.js 压成一行,同一句加朗读按钮:挂接的名字在压缩代码里找得到', () =>
     addonLive({ key: 'addonmin', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
-  await scenario('addonother', 'addonother 换一个原插件(示例捆绑包)、换一种需求:写对拓展,不照抄技能例子', () =>
+  await scenario('addonother', 'addonother 换一个原插件(日常小工具)、换一种需求:写对拓展,不照抄技能例子', () =>
     addonLive({ key: 'addonother', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
     addonLive({ key: 'addoncant', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
