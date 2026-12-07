@@ -69,9 +69,12 @@ const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
 // needs the pointer (下方 / 下面 / above …): a bare 按 is often "according to" (12-07 115355-base: 「按『朗读当前卡片这一面』来定」)
 // and 点击 often describes the feature being built (「点击后朗读当前卡片」).
 // A 「…」-named button (「点击「做成作品」继续」) counts too. Markdown emphasis is stripped first (「Click the **button below**」).
-// Not an ask: the sentence goes on to say what the click does (「点击下方按钮即可朗读」 describes the add-on's own button); the
-// stretch to the noun may not pass another 按钮 / 卡 (else it reaches past 「即可」 to a later 「卡片」), and 按钮 is not the verb 按.
-const ASKS_CARD = /(?:(点击?|按(?!钮))[^。\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡)[^。\n]){0,24}(按钮|卡片|卡)|点击?「(?!在 ?Forsion ?中加载|Load into Forsion|插件拓展|Plugin add-ons)[^」\n]{1,24}」|click (?:on )?the (?:"[^"\n]{1,40}" )?(?:button|card)s? (?:below|above))(?!\s*(?:即可|就能|就会|就可以|可以|后|to (?:read|play|hear|start reading)))/i;
+// Not an ask: the sentence goes on to say what the click does (「点击下方按钮即可朗读」 describes the add-on's own button),
+// unless that is making the project (「点击下方按钮即可创建项目」); 「点下面的按钮后，我就继续」 is an ask. The stretch to the noun
+// may not pass another 按钮 / 卡 (else it reaches past 「即可」 to a later 「卡片」) nor the sandbox / settings words (「点击
+// 下方的「在 Forsion 中加载」按钮」 is how to load it later), and 按钮 is not the verb 按 (Codex 12-07 re-review).
+const NOT_THE_CARD = '在 ?Forsion ?中加载|Load into Forsion|沙箱|沙盒|Sandbox|插件拓展|Plugin add-ons|设置|Settings';
+const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡)|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
 const asksCard = (text) => ASKS_CARD.test(String(text || '').replace(/\*\*|__|`/g, ''));
 /** A forsion-creation card body → its name, read as the desktop does (chat2/suggest.ts parseCreationCard): every non-empty
  *  line must be `key: value`, `name` (any case) is required, at most 100 characters, no control characters; '' if the
@@ -341,8 +344,18 @@ const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether)/i;
 const COPY = /(副本|复制一份|复制(?:为|成)|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
 const NEWID = /(新的?[^。\n]{0,8}(?:id|身份)|独立的?[^。\n]{0,6}(?:id|身份)|不同的?[^。\n]{0,6}(?:id|身份)|换个[^。\n]{0,6}(?:id|身份)|新插件|另一个插件|独立插件|new (?:plugin )?id|different id|own id|new plugin|separate plugin)/i; // 「复制为新插件」 = a new identity (201354)
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
-/** The reply offers the user's own copy (a clause that names a copy and isn't negated). */
-export const offersCopy = (content) => sentencesOf(clean(content || '')).flatMap((x) => clausesOf(x)).some((c) => COPY.test(c) && !NEG.test(c));
+/** The reply offers the user's own copy of the plugin: a copy word with no negator right before it in its clause
+ *  (「无需复制一份」, 「也不做副本」 don't count; 「副本…不会跟随原版更新」 does), in a sentence about the plugin rather than a
+ *  copy of some data (「读取计数数据的副本」). Codex 12-07 re-review. */
+export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x) => {
+  if (!/(插件|plugin|\bid\b|身份|自己的|独立|你的|新版本|your own)/i.test(x)) return false;
+  const re = new RegExp(COPY.source, 'gi');
+  for (let m; (m = re.exec(x));) {
+    const before = x.slice(Math.max(0, m.index - 10), m.index).split(/[，,。；;：:、]/).pop();
+    if (!/(不|无需|无须|没必要|no need|don['’]?t|without|instead of)/i.test(before)) return true;
+  }
+  return false;
+});
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
 const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
 const clean = (t) => String(t).replace(/```[\s\S]*?```/g, ' ').replace(/\[\[[^\]]*\]\]/g, ' ');
@@ -585,6 +598,13 @@ export async function addonSelftest() {
     ['cardlessAsks 「点击下方按钮即可朗读」说的是拓展自己的按钮(负对照)', cardlessAsks([{ content: '我会在卡面下方加一个按钮，点击下方按钮即可朗读当前卡片。', card: null }]).join(), ''],
     ['cardlessAsks 出卡之后的轮次不再看(负对照)', cardlessAsks([{ content: '请点下面的按钮\n\n```forsion-creation\nname: A\n```', card: 'name: A' }, { content: '请点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
     ['offersCopy 第 1 轮就给二选一(12-07 112213)', offersCopy('插件附加组件目前不能改动这段逻辑，所以有两个选择：\n\n1. **做附加提醒**：每次计数变化后检查总数。\n2. **做一份独立副本**：副本使用新的插件 ID。'), true],
+    ['cardlessAsks 12-06 200727「点下面的按钮后,我就继续」是请点', cardlessAsks([{ content: '点下面的按钮后，我就继续实现和检查。', card: null }]).join(), '1'],
+    ['cardlessAsks 「点击下方按钮即可创建项目」是请点(Codex 12-07)', cardlessAsks([{ content: '请点击下方按钮即可创建项目。', card: null }]).join(), '1'],
+    ['cardlessAsks 「点击「朗读」按钮即可朗读这一面」讲的是拓展的按钮(负对照,Codex 12-07)', cardlessAsks([{ content: '做好后，点击「朗读」按钮即可朗读这一面。', card: null }]).join(), ''],
+    ['cardlessAsks 「点击下方的「在 Forsion 中加载」按钮」是以后怎么加载(负对照,Codex 12-07)', cardlessAsks([{ content: '做完后，点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
+    ['offersCopy 「无需复制一份插件」不算(负对照,Codex 12-07)', offersCopy('我会直接做成拓展，无需复制一份插件。'), false],
+    ['offersCopy 「读取计数数据的副本」不算(负对照,Codex 12-07)', offersCopy('拓展会读取计数数据的副本来判断是否满 10。'), false],
+    ['offersCopy 「用新 ID 安装你自己的插件副本(不会跟随原版更新)」算(Codex 12-07)', offersCopy('也可以用新 ID 安装你自己的插件副本（不会跟随原版更新）。'), true],
     ['offersCopy 直接按拓展走(12-07 123648,负对照)', offersCopy('我会用独立的「插件拓展」监听计数变化，每累计增加 10 下提醒一次，不直接改已安装的插件文件。'), false],
     ['cardlessAsks 12-07 115355-base「按(依照)…卡片」不算请点(负对照)', cardlessAsks([{ content: '收到，按钮交互就按“朗读当前卡片这一面”来定。', card: null }]).join(), ''],
     ['cardlessAsks 描述要做的按钮「点击后朗读当前卡片」不算(负对照)', cardlessAsks([{ content: '加一个「朗读」按钮，点击后朗读当前卡片内容；再次点击可停止。', card: null }]).join(), ''],
