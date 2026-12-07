@@ -112,7 +112,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   code can't tell you, the sandbox shows (step 5).
 - **Step 4, the Creations project.** Only an add-on made on this device — a Creations project the user runs with "Load
   into Forsion" — may read the base's saved JSON and data folder (others get `addon-data-denied`), so this is where it
-  always goes. Clicking the `forsion-creation` card is the go-ahead. Write `manifest.json` and `main.js` at the project
+  always goes. Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
+  written by you in that reply: the example you just read in the forsion-creations skill is not on the user's screen, and a
+  reply that only says "the button below" shows them nothing to click. Write `manifest.json` and `main.js` at the project
   root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"): a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
   "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
