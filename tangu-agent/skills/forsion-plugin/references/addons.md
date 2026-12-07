@@ -19,7 +19,9 @@ save a copy after every export", "add a button to it"); that is still an add-on:
 
 - run a step before or after one of its commands, or rename / rekey / hide a command;
 - react to what it reports or saves (a round ended, a file written, something it saved changed:
-  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view);
+  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view). The base
+  needs no hook of its own for this: the host reports each of its `ctx.saveData`, `ctx.activity.log` and
+  `ctx.app.writeFile` calls that succeeds, so a base that saves on every click can be followed click by click;
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
 
@@ -272,7 +274,8 @@ an unknown route or `'data:<x>'` throws `TypeError`. Returns an unsubscribe func
 Only calls that went through the host **and succeeded** are reported (no failed / dropped / no-op calls; an activity
 detail that isn't plain data — getters, functions, `Date` — is not reported). Not visible from this side: the activity
 log turned off in Settings or failing to write (still reported). Things the
-base does without the host (its own event bus, functions its buttons call) are invisible. Flashcards logs `review` once
+base does without the host (its own event bus, functions its buttons call) are invisible; what those functions then
+save or log through the host is reported. Flashcards logs `review` once
 per batch (when a round ends, and when the review page closes midway after some cards were graded) but tracks an
 achievement per card: listen to `'activity:review'`, not `'achievement'`, and see "Choosing hooks" for telling a finished
 round from a closed page. Delivery is in a later
