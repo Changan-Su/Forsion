@@ -128,12 +128,12 @@ describe('按网站放行 × 审批闸', () => {
     const ctx = await pickUserTab();
     const first = await gate('sg1', call('browser_click'), gateCtx(ctx), 'approve_site');
     expect(first.card.browser).toEqual({ site: 'https://www.bilibili.com', siteGrant: true });
-    expect(first.decision).toMatchObject({ action: 'approve', userConfirmed: true });
+    expect(first.decision).toMatchObject({ action: 'approve', userConfirmed: true, expectSite: 'https://www.bilibili.com' }); // 执行前要再核的网站跟着决定走
     expect(await isSiteGranted('https://www.bilibili.com')).toBe(true);
     for (const name of ['browser_click', 'browser_type', 'browser_press', 'browser_back']) {
       const again = await gate(`sg2-${name}`, call(name, name === 'browser_type' ? { ref: 'e1', text: 'hi' } : name === 'browser_press' ? { key: 'Enter' } : { ref: 'e1' }), gateCtx(ctx));
       expect(again.card).toBeNull();
-      expect(again.decision).toEqual({ action: 'approve' });
+      expect(again.decision).toEqual({ action: 'approve', expectSite: 'https://www.bilibili.com' });
     }
     // 另一个会话选中同一个网站的标签:放行是按网站记的,一样不问
     const other = await pickUserTab();
@@ -216,24 +216,26 @@ describe('按网站放行 × 审批闸', () => {
     const ctx = await pickUserTab();
     await grantSite('https://www.bilibili.com');
     const click = browserToolsProvider.tools().find((t) => t.name === 'browser_click')!;
-    const c1 = call('browser_click');
-    expect((await gate('sg16', c1, gateCtx(ctx))).card).toBeNull();
-    expect(String(await click.execute({ ref: 'e1' }, { ...ctx, gateCallId: c1.id }))).not.toMatch(/Nothing was done/);
+    const d1 = await gate('sg16', call('browser_click'), gateCtx(ctx));
+    expect(d1.card).toBeNull();
+    expect(String(await click.execute({ ref: 'e1' }, { ...ctx, expectSite: d1.decision.expectSite }))).not.toMatch(/Nothing was done/);
     expect(clicks).toHaveLength(1);
-    const c2 = call('browser_click');
-    expect((await gate('sg17', c2, gateCtx(ctx))).card).toBeNull(); // 过闸时还在 bilibili
+    const d2 = await gate('sg17', call('browser_click'), gateCtx(ctx));
+    expect(d2.card).toBeNull(); // 过闸时还在 bilibili
     tab2Url = 'https://bank.example/transfer'; // 执行前用户把标签点到了别的网站
-    // 子代理里 toolCallId 是父 run 那次调用的,闸门记的是这次调用的 id(gateCallId):按 gateCallId 对,不按 toolCallId
-    const out = String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: 'parent-call', gateCallId: c2.id }));
+    const out = String(await click.execute({ ref: 'e1' }, { ...ctx, expectSite: d2.decision.expectSite }));
     expect(out).toMatch(/now on bank\.example.*Nothing was done/s);
     expect(clicks).toHaveLength(1);
   });
 
-  it('the main loop and sub-agents both hand the gate\'s call id to the tool (gateCallId), so the re-check is not skipped', () => {
+  it('the main loop (both the direct and the parked path) and sub-agents hand the decision\'s site to the tool, so the re-check is not skipped', () => {
     const src = (f: string): string => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8');
-    // 主循环(含托盘兑现,同走 runApprovedCall)与子代理的执行上下文;少了这一项,执行前现核在那一路就静默跳过
-    expect(src('./agentLoop.ts')).toMatch(/const executionContext = \{[^\n]*gateCallId: call\.id/);
-    expect(src('./subAgent.ts')).toMatch(/const execCtx = \{\s*\.\.\.subCtx,\s*gateCallId: call\.id/);
+    // 少了哪一处,执行前现核在那一路就静默跳过(子代理的 ctx 从父 run 展开而来,不能靠继承)
+    const loop = src('./agentLoop.ts');
+    expect(loop).toMatch(/const executionContext = \{[^\n]*\bexpectSite\b/);
+    expect(loop).toMatch(/return runApprovedCall\([^\n]*decision\.expectSite\);/);
+    expect(loop).toMatch(/done = await runApprovedCall\([^\n]*d\.expectSite\);/);
+    expect(src('./subAgent.ts')).toMatch(/const execCtx = \{\s*\.\.\.subCtx,\s*expectSite: decision\?\.expectSite,/);
   });
 
   it('the grant file is a protected config path, and a link to a missing file reads as "unknown", not empty', async () => {

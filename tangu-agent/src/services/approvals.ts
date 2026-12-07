@@ -32,7 +32,7 @@ import type { ToolCall } from '../core/types.js';
 import { runHooks } from '../hooks/index.js';
 import { currentAgentSlug } from '../seams/runContext.js';
 import { canonicalToolName, declaredApproval, declaredApprovalPreview, toolNameSpellings } from '../tools/toolRegistry.js';
-import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, expectUserTabSite, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
+import { SITE_GRANT_ACTIONS, USER_BROWSER_ACTIONS, userBrowserActionGated, userBrowserSite } from '../tools/builtin/browserTools.js';
 import { grantSite, isSiteGranted } from './browserSiteGrants.js';
 import { getRawSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
@@ -86,6 +86,10 @@ export interface ApprovalDecision {
   /** G5 方案 B:这次放行只因为它是 known-safe 的 `git` 读命令(没人看过卡)→ 执行时套写拒绝 profile(macOS、宿主沙箱关;
    *  本机 run 也套)。用户亲手批的命令不带它,照旧不包。 */
   writeProtect?: boolean;
+  /** 按网站放行(12-07):这次批准管的是用户标签上的哪个网站(卡上写的 / 放行名单认的)。调用方把它放进执行上下文
+   *  (ToolContext.expectSite),浏览器工具动手前现读标签的网站,对不上就不动手。跟着这一次决定走,不进全局表 ——
+   *  按调用 id 记的话,不同 run 的 call_0 会互相覆盖(Codex 12-07 复审)。 */
+  expectSite?: string;
 }
 
 /** 挂起的审批(gateToolCall 带 park):审批请求已发出、**不等**用户,调用方先给模型一个占位结果继续干活,
@@ -1350,8 +1354,7 @@ export async function gateToolCall(
       const site = ctx.browserSessionId ? await userBrowserSite(ctx.browserSessionId).catch(() => null) : null;
       browserCard = { ...(site ? { site } : {}), siteGrant: !!site && SITE_GRANT_ACTIONS.has(name) };
       if (browserCard.siteGrant && !editedOnCard && !remote && await isSiteGranted(site!) && !(cap && (await capWouldAsk(call, cap, ctx, remote)))) {
-        expectUserTabSite(call.id, site!); // 执行前再核一次还在这个网站(browserTools.takeExpectedSite)
-        return { action: 'approve' };
+        return { action: 'approve', expectSite: site! }; // 执行前再核一次还在这个网站(ToolContext.expectSite)
       }
     }
     // 改参重闸不走「总允许」捷径:同会话另一张卡刚点了总允许,也不能让这次改过的参数跳过下面的 hook(Codex 09-27 复审)。
@@ -1441,7 +1444,7 @@ export async function gateToolCall(
       await grantSite(browserCard.site).catch((e) => console.warn(`[approvals] could not remember the site grant: ${e?.message || e}`));
     }
     // 卡上写给用户看的网站 = 这次批准管的网站:执行前再核一次,标签已经不在这个网站就不动手
-    if (browserCard?.site) expectUserTabSite(call.id, browserCard.site);
+    if (browserCard?.site) out.expectSite = browserCard.site;
     out.userConfirmed = true;
     return out;
   });

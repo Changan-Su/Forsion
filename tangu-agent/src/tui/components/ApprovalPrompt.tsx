@@ -106,7 +106,7 @@ export function ApprovalPrompt({ approval, onDecision, onAbort }: ApprovalPrompt
       onDecision({ action: 'approve_always' });
       return;
     }
-    if (input === 's' && siteHost) {
+    if (input === 's' && siteHost && !key.ctrl && !key.meta) { // Ctrl+S / Alt+S 也报 input 's':别让它们误记一条永久放行
       onDecision({ action: 'approve_site' });
       return;
     }
