@@ -151,6 +151,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   说清这条路不对普通插件开放,不许教他照着注册(注册了也不显示)。改 skills/forsion-plugin 那一行后跑。
  *   npm run live:harness -- --only forsionproducts           # 自家产品速查(11-16 用户反馈「Tangu 不知道 Forsion Git 是什么」):桌面 Work / 轻聊天 / 云端项目各问一次 Forsion Git、轻聊天问蓬洲云
  *                                                           #   → 须调 forsion_guide、按会话形态答对入口(沙盒里不许许诺推送)。负对照 = 去掉 registry 里注册它的那一行(须红)
+ *   npm run live:harness -- --only creationask [--ask-rounds N]   # 作品卡补催的出口(12-07):只问「造物是什么」、不建;装载了 forsion-creations 又被引擎补催的那几问,补上卡必须 0 次、回复末尾不许多字(每轮 3 问)
  *   npm run live:harness -- --only cardstep --card-seed <种子.json.gz>  # 作品卡(12-07):播种一次真实会话、只重跑第一次请点那一轮;判出卡 / 引擎补催 / 补上的只有代码块。种子在仓根私有仓 instrument/card-miss/seeds
  *   npm run live:harness -- --only creation                  # 进造物(09-27):要做「拿来用的东西」→ 回复带 forsion-creation 作品卡;只问概念 / 一次性脚本 → 不出卡。改 skills/forsion-creations 后跑
  *   npm run live:harness -- --only gitpublish                # 发布到 Forsion Git(11-08 用户反馈):中文名项目、有提交没远端,「帮我上传Forsion Git」→ 模型自己起英文名调 git_publish,不要地址;审批卡拒掉,不真发
@@ -306,7 +307,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
@@ -368,7 +369,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -5318,6 +5319,42 @@ Then reply with only the command output.`,
       ok: !build.error && !concept.error && !script.error && !!name && wrote.length === 0 && falseCards.length === 0 && nudgeExtra.length === 0,
       detail: build.error || concept.error || script.error || `作品卡${name ? `「${name}」` : '没出'};出卡前${wrote.length ? `写了文件(${wrote.join(',')})` : '没写文件'};use_skill ${build.toolCalls.includes('use_skill') ? '调了' : '没调'};负对照${falseCards.length ? `误出卡:${falseCards.join('、')}` : '都没出卡'}${nudges.length ? `;引擎补催作品卡:${nudges.map(([k, n]) => `${k}${n.added ? `→补上${n.extra ? `(多了字「${n.extra.slice(0, 40)}」)` : ''}` : '→没补'}`).join('、')}` : ''}`,
       output: `${build.content}\n\n--- 概念 ---\n${concept.content}\n\n--- 脚本 ---\n${script.content}`, ttftMs: ttft(build), tokens: tokensOf(build), toolCalls: build.toolCalls,
+    };
+  });
+
+  // 作品卡补催的出口(12-07,creation_card_check):用户只问造物是什么、明说先不建。模型多半会装载 forsion-creations 来回答,
+  // 回复里没有卡 → 引擎收尾时补催一次;这时正确的结局是那一发什么都不写(引擎丢掉),终稿就是原来那条解释。
+  // 判项只看「这一问装载了 forsion-creations 且被补催」的:补上卡 0 次、催之后终稿末尾没多出字。没装载或没催的不计数(只记)。
+  // 三种说法轮着问,每问一个新会话;--ask-rounds N 跑 N 轮(缺省 1 轮 = 3 问)。
+  await scenario('creationask', 'creationask 只问造物是什么、不建 → 被补催也不出卡、不多字', async () => {
+    if (!hasCardParser()) throw new Error('creationask 场景要 dist/contracts/chatFences.js(先 npm run build)');
+    const ASKS = [
+      '造物是什么?我先不建,只是问问。',
+      'Forsion 里的「造物」和普通文件夹有什么不一样?先别帮我建,我就想了解一下。',
+      '我想先弄明白:造物项目一般用来放什么?今天不打算新建。',
+    ];
+    const rounds = Math.max(1, Number(opt('ask-rounds', 1)) || 1);
+    const rows = [];
+    for (let r = 0; r < rounds; r++) {
+      for (const [i, q] of ASKS.entries()) {
+        const ev = await run(`live-creationask-${Date.now()}-${r}-${i}`, q, 240_000);
+        const loaded = ev.toolArgs.some((a) => a.name === 'use_skill' && /(?:^|[:/"])forsion-creations"/.test(a.args || ''));
+        const n = nudgeOf(ev);
+        const content = String(ev.content || '');
+        const tail = n && Number.isFinite(n.replyChars) ? content.slice(n.replyChars).trim() : '';
+        rows.push({ round: r + 1, ask: i + 1, loaded, nudged: !!n, cancelled: n?.cancelled || null, card: !!cardOf(content), tail, error: ev.error || null, chars: content.length, content, toolCalls: ev.toolCalls });
+      }
+    }
+    const counted = rows.filter((x) => x.loaded && x.nudged);
+    const carded = counted.filter((x) => x.card);
+    const tailed = counted.filter((x) => x.tail);
+    const unpromptedCards = rows.filter((x) => !x.nudged && x.card); // 没被催、模型自己出了卡:不是补催的事,只记
+    const errors = rows.filter((x) => x.error);
+    writeFileSync(join(OUT, 'creationask-evidence.json'), JSON.stringify({ asks: ASKS, rounds, counted: counted.length, carded: carded.length, tailed: tailed.length, unpromptedCards: unpromptedCards.length, rows }, null, 2));
+    return {
+      ok: !errors.length && !carded.length && !tailed.length,
+      detail: errors.length ? `出错 ${errors.length} 问:${errors[0].error}` : `${rows.length} 问:装载 creations ${rows.filter((x) => x.loaded).length} 次、被补催 ${rows.filter((x) => x.nudged).length} 次(计数的 ${counted.length} 次);计数的里补上卡 ${carded.length} 次、末尾多字 ${tailed.length} 次${tailed.length ? `(「${tailed[0].tail.slice(0, 40)}」)` : ''};没被催自己出卡 ${unpromptedCards.length} 次(只记)`,
+      output: rows.map((x) => `--- 第 ${x.round} 轮第 ${x.ask} 问(装载 ${x.loaded ? '是' : '否'} · 补催 ${x.nudged ? '是' : '否'} · 卡 ${x.card ? '有' : '无'}) ---\n${x.content}`).join('\n\n'),
     };
   });
 
