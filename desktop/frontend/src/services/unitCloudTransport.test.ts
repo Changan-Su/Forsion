@@ -188,6 +188,36 @@ describe('Unit cloud services share the verified visitor transport', () => {
     await window.tangu!.account!.logout()
   })
 
+  it('connects Tangu to this page\'s visitor engine with the visitor\'s own token when the Unit runs one', async () => {
+    sessionStorage.setItem('unit:engine-web:account', 'token-a')
+    browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-web', name: 'Genesis', version: '1', projection: 'public', account, capabilities, visitorEngine: true }
+    await expect(installUnitShim()).resolves.toBe(true)
+    // The fleet declaration loses to the visitor engine; notes and other cloud readers keep the account API.
+    expect(window.tangu).toMatchObject({ unitPage: true, cloudWeb: true, hostFiles: false,
+      executionCapabilities: { host: false, pluginScripts: true },
+      initialConfig: { token: 'token-a', mode: 'external', backendUrl: 'https://unit.test/web/engine', cloudUrl: 'https://unit.test/api', cloudApiBase: 'https://unit.test/api' } })
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ backendUrl: 'https://unit.test/web/engine', token: 'token-a' })
+    await window.tangu!.account!.logout()
+    // Until the page reloads, a reconnect must not carry the signed-out visitor's token into the engine.
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ backendUrl: 'https://unit.test/web/engine', token: '' })
+  })
+
+  it('also reaches the visitor engine on a public Unit without cloud services, and stays off for a signed-out visitor', async () => {
+    browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-only', name: 'Genesis', version: '1', projection: 'public', account, visitorEngine: true }
+    sessionStorage.setItem('unit:engine-only:account', 'token-b')
+    await expect(installUnitShim()).resolves.toBe(true)
+    expect(window.tangu).toMatchObject({ executionCapabilities: { host: false, pluginScripts: true },
+      initialConfig: { token: 'token-b', backendUrl: 'https://unit.test/web/engine', cloudApiBase: '' } })
+    expect(window.tangu!.cloudWeb).toBeUndefined()
+    await window.tangu!.account!.logout()
+
+    delete browser.tangu
+    browser.__FORSION_UNIT_PAGE__ = { instanceId: 'engine-guest', name: 'Genesis', version: '1', projection: 'public', account, visitorEngine: true }
+    await expect(installUnitShim()).resolves.toBe(true)
+    expect(window.tangu!.executionCapabilities).toEqual({ host: false })
+    expect(window.tangu!.initialConfig).toMatchObject({ token: '', backendUrl: 'https://unit.test/web/engine' })
+  })
+
   it('keeps the same user on separate Unit instances in separate local content scopes', async () => {
     const first = await install('a', 'first-unit')
     await first.cloud.amadeus!.restoreVault()

@@ -224,7 +224,20 @@ export async function installUnitShim(): Promise<boolean> {
   const engineBase = new URL('engine', base()).href
   // 连接键恒为本页值(对方的 mode/backendUrl/token 绝不进来 —— 服务端白名单也不会下发它们)。
   // cloudApiBase 显式置空(P1-K6 S1):局域网直连的设备页没有云端 API;连接键压在对方偏好之后,对方也写不进来。
-  const cfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  const baseCfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  // 公开入口带访客引擎(meta.visitorEngine)时,Tangu 一律连本页的 /engine,带访客自己的账号令牌:Unit 先用它验身份,
+  // 再换成引擎口令 + X-Forsion-User 转给多账号引擎,对话存在这台 Unit 上。同一页同时声明了云端 Tangu(fleet)也以访客引擎为准;
+  // 笔记等其余云端服务照旧走 cloudApiBase。没登录(拿不到令牌)就保持原样,不连引擎。
+  const visitorToken = published && meta.visitorEngine === true && !delegated && visitor?.account.getIdentity()
+    ? (cloud ? cloud.getToken() : visitor.account.getToken() || '') : ''
+  const cfg = visitorToken ? { ...baseCfg, backendUrl: engineBase, token: visitorToken } : baseCfg
+  /** 每次取配置时按访客账号当下的状态给令牌:退出 / 换号之后(页面重载前)不再交出旧令牌,免得重连带着它进引擎。 */
+  const currentCfg = (): typeof cfg => {
+    if (!visitorToken) return cfg
+    let live = ''
+    try { live = (cloud ? cloud.getToken() : visitor!.account.getToken()) || '' } catch { /* 账号已换代 */ }
+    return live === visitorToken && visitor!.account.getIdentity() ? cfg : { ...cfg, token: '' }
+  }
   const authHeaders = (): Record<string, string> | undefined => unitAuthHeader(fixedToken)
   /** 公开入口带访客引擎(多账号模式):引擎没有 shell,只跑插件包里自带的脚本(run_plugin_script),插件据 executionCapabilities.pluginScripts
    *  换做法。只在连接配置真的指着本页的 /engine、并且带着访客自己的令牌时才声明 —— 访客引擎只认 Bearer 令牌,没令牌的请求一律 401。 */
@@ -248,7 +261,7 @@ export async function installUnitShim(): Promise<boolean> {
     if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || {}
   }
   try { await pullConfig() } catch { /* 首拉失败:偏好按缺省,连接面不受影响 */ }
-  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...cfg })
+  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...currentCfg() })
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
