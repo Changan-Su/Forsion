@@ -23,8 +23,10 @@ save a copy after every export", "add a button to it"); that is still an add-on:
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
 - add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
 
-It is **not** an add-on when the request changes how the base works inside: how it calculates (a scheduling or
-scoring algorithm, a parser), the middle of one of its actions, or replacing an action. Then (SKILL.md step 7):
+It is **not** an add-on only when the base's own result must come out different: how it calculates (a scheduling or
+scoring algorithm, a parser), the middle of one of its actions, or replacing an action. Something extra after its
+events or next to its views (a notice, a badge, an export) is an add-on however it is worded: plan it, no options.
+Otherwise (SKILL.md step 7):
 
 1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
    in this version (it can add to, react to and read the plugin, not rewrite it).
