@@ -10,6 +10,7 @@ import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES } from '../../desktop/shared/unitPreferences'
 
 interface UnitMeta { instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
@@ -124,6 +125,13 @@ async function fetchWhoami(token: string): Promise<{ probe: Response | null; sta
 }
 
 /** 装载设备页垫片。false = 用户中止(不挂载应用)。 */
+const megabytes = (n: number): string => `${Number((n / 1048576).toFixed(n % 1048576 ? 2 : 0))} MB`
+/** ctx.saveData rejects with this on a Unit page: `code`, the limit and the size are for the plugin to shrink and retry. */
+function pluginDataTooLarge(bytes: number, limitBytes: number): Error & { code: string; bytes: number; limitBytes: number } {
+  return Object.assign(new Error(`Plugin data is ${megabytes(bytes)}, over the ${megabytes(limitBytes)} limit on this page`),
+    { code: 'plugin-data-too-large', bytes, limitBytes })
+}
+
 export async function installUnitShim(): Promise<boolean> {
   const meta = (window as unknown as { __FORSION_UNIT_PAGE__?: UnitMeta }).__FORSION_UNIT_PAGE__
   if (!meta) return false
@@ -186,9 +194,17 @@ export async function installUnitShim(): Promise<boolean> {
     },
     write: async (id: string, data: string) => {
       if (!visitor.account.getIdentity()) throw new Error('Sign in to save plugin data')
+      // The Unit keeps at most UNIT_ACCOUNT_DATA_LIMIT_BYTES per plugin, counted as sent. Check here so an oversized
+      // copy is never uploaded only to be refused, and tell the plugin both sizes (ctx.saveData rejects with this error).
+      const body = JSON.stringify({ data }), bytes = new TextEncoder().encode(body).length
+      if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
       const response = await visitor.request(`unit/plugin-data/${encodeURIComponent(id)}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body,
       })
+      if (response.status === 413) {
+        const limit = Number(((await response.json().catch(() => null)) as { limitBytes?: unknown } | null)?.limitBytes)
+        throw pluginDataTooLarge(bytes, limit > 0 ? limit : UNIT_ACCOUNT_DATA_LIMIT_BYTES)
+      }
       if (!response.ok) throw new Error(`Plugin data HTTP ${response.status}`)
       await response.json()
     },

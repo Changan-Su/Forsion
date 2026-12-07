@@ -2481,7 +2481,10 @@ export interface PluginContext {
   loadData?<T = unknown>(): Promise<T | null>
   /** 原子写本插件的私有 JSON blob(整体覆盖)。宿主缺位时静默 no-op。转成 JSON 什么都没有的值(函数、`toJSON` 回
    *  undefined)→ reject,什么都不写(2026-11-18 起;之前会写进空内容,下次读就成了读不出来)。BigInt、循环引用本来就会 reject。
-   *  manifest 写 `"syncData": true` → 登录后这份随账号跨设备同步(本地优先,整份取较新的;单份 ≤512KB)。 */
+   *  manifest 写 `"syncData": true` → 登录后这份随账号跨设备同步(本地优先,整份取较新的;单份 ≤512KB)。
+   *  网页设备页(Unit)上整份按发出去的 UTF-8 JSON 计,上限 1 MB:超了 reject,`err.code === 'plugin-data-too-large'`、
+   *  `err.limitBytes` / `err.bytes` 是上限和这次的大小,什么都不传(2026-12-08 起;之前上传完才被拒,只报 `Plugin data HTTP 413`)。
+   *  会一直长的东西(运行日志、历史)自己封顶,收到这个错误就缩小再存,别拿同一份重试。 */
   saveData?(value: unknown): Promise<void>
   /** Host-native UI primitives (2026-09-07+). A plugin keeps ownership of its content DOM and gives
    *  the host a shell to overlay plus its scroll/content roots. Old hosts omit the whole member.
