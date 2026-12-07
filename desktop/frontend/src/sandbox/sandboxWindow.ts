@@ -23,6 +23,7 @@ import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
 import { baseOfAddon } from '../amadeus/plugins/addons/control'
+import { addonBaseMissingText } from './sandboxInstall'
 import { SANDBOX_OUTLINE_BUDGET, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 
 export const sandboxSelf = () => window.tangu?.sandbox?.self ?? null
@@ -44,7 +45,7 @@ function status(pluginId: string): Omit<SandboxStatus, HostFields> {
   // 拓展:原插件没拷进来(用户那份没装这个包名)= 没东西可叠,拓展一直等着;说清楚,别只报一个光秃秃的 failed
   const ext = p?.extends?.[0]
   const baseMissing = settled && ext && !dev.blocked && !baseIdOf(pluginId)
-    ? `this add-on extends "${ext.id}", but no plugin with that id is installed in the sandbox (the user's own Forsion has none to copy), so it has nothing to sit on and does not start`
+    ? addonBaseMissingText(ext.id)
     : null
   const state: SandboxStatus['state'] = !settled ? 'starting'
     : dev.blocked ? 'blocked'
