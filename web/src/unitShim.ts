@@ -242,6 +242,22 @@ export async function installUnitShim(): Promise<boolean> {
   /** 公开入口带访客引擎(多账号模式):引擎没有 shell,只跑插件包里自带的脚本(run_plugin_script),插件据 executionCapabilities.pluginScripts
    *  换做法。只在连接配置真的指着本页的 /engine、并且带着访客自己的令牌时才声明 —— 访客引擎只认 Bearer 令牌,没令牌的请求一律 401。 */
   const visitorEngineReady = published && meta.visitorEngine === true && !delegated && cfg.backendUrl === engineBase && !!cfg.token
+  /** 多账号引擎没有缺省模型:建 run 不带 model_id 就 400。访客没选过模型时,读配置用引擎模型目录给的缺省填上
+   *  (插件直接拿 getConfig().modelId 建 run)。只在读出时填、不写回偏好:后台换了缺省,重载页面就跟上。 */
+  let catalogDefault: Promise<string> | null = null
+  const engineDefaultModel = (): Promise<string> => {
+    const token = currentCfg().token
+    if (!visitorEngineReady || !token) return Promise.resolve('')
+    // app_id 同 AGENT_APP_ID(那个模块太重,不拉进这里)
+    catalogDefault ??= fetch(`${engineBase}/agent/models?app_id=tangu`, { headers: { Authorization: `Bearer ${token}` } })
+      .then(async (r) => {
+        if (!r.ok) throw new Error(`Models HTTP ${r.status}`)
+        const id = ((await r.json()) as { defaultModelId?: unknown }).defaultModelId
+        return typeof id === 'string' ? id : ''
+      })
+      .catch(() => { catalogDefault = null; return '' }) // 下次再取
+    return catalogDefault
+  }
   /** 对方设备的 UI 偏好(unit/config 白名单子集):Agent Desk/朗读/笔记偏好等按 desktopConfig
    *  门控的功能靠它长出来 —— 体验跟随对方设置(2026-08-24 拍板);写回走同一张白名单。 */
   let remotePrefs: Record<string, unknown> = {}
@@ -261,7 +277,11 @@ export async function installUnitShim(): Promise<boolean> {
     if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || {}
   }
   try { await pullConfig() } catch { /* 首拉失败:偏好按缺省,连接面不受影响 */ }
-  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...currentCfg() })
+  const mergedConfig = (fallbackModel = ''): Record<string, unknown> => {
+    const merged: Record<string, unknown> = { modelId: '', ...remotePrefs, ...currentCfg() }
+    return !merged.modelId && fallbackModel && merged.token ? { ...merged, modelId: fallbackModel } : merged
+  }
+  const liveConfig = async (): Promise<Record<string, unknown>> => mergedConfig(await engineDefaultModel())
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
@@ -298,25 +318,25 @@ export async function installUnitShim(): Promise<boolean> {
     platform: undefined,
     getConfig: async () => {
       try { await pullConfig() } catch { /* 掉线用上次值 */ }
-      return mergedConfig()
+      return liveConfig()
     },
     setConfig: async (patch: Record<string, unknown>) => {
       if (visitor) {
-        if (!visitor.account.getIdentity()) return mergedConfig()
+        if (!visitor.account.getIdentity()) return liveConfig()
         const response = await visitor.request('unit/config', {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
         })
         if (!response.ok) throw new Error(`Preferences HTTP ${response.status}`)
         remotePrefs = (await response.json()).config || {}
-        return mergedConfig()
+        return liveConfig()
       }
       if (published) {
         remotePrefs = { ...remotePrefs, ...patch }
         sessionStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
-        return mergedConfig()
+        return liveConfig()
       }
       // 委托管理员只读得到 unit/config(写在白名单外):偏好改动只留在这一页。
-      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return mergedConfig() }
+      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return liveConfig() }
       try {
         const r = await fetch(new URL('unit/config', base()), {
           method: 'PUT',
@@ -325,7 +345,7 @@ export async function installUnitShim(): Promise<boolean> {
         })
         if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || remotePrefs
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
-      return mergedConfig()
+      return liveConfig()
     },
     authStatus: visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
     ...visitor?.accountPresentation,
