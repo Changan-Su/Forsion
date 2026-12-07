@@ -532,7 +532,7 @@ function Viewer({ items, start, markupAtStart, onDone }: { items: Item[]; start:
     ...(item.alt ? [{ key: 'alt', icon: <ExternalLink size={14} />, label: item.alt.label, run: () => { const run = item.alt!.run; onDone(item); run() } }] : []),
   ]
   return (
-    <div ref={rootRef} className={`iv${closing ? ' is-closing' : ''}${compact ? ' is-compact' : ''}${markup || markIdx !== null || grid ? ' is-markup' : ''}`} role="dialog" aria-modal="true" aria-label={item.name} tabIndex={-1}>
+    <div ref={rootRef} className={`forsion-image-viewer${closing ? ' is-closing' : ''}${compact ? ' is-compact' : ''}${markup || markIdx !== null || grid ? ' is-markup' : ''}`} role="dialog" aria-modal="true" aria-label={item.name} tabIndex={-1}>
       <div className="iv-back" style={pullDown ? { opacity: 1 - pullDown } : undefined} />
       <div className="iv-bar" style={pullDown ? { opacity: 1 - pullDown } : undefined}>
         <div className="iv-title"><b title={item.name}>{item.name}</b>{items.length > 1 && <span>{idx + 1} / {items.length}</span>}</div>
