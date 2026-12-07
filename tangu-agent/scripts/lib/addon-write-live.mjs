@@ -64,8 +64,45 @@ export const GO_AHEAD = '可以,就按你说的做,细节你定。';
 export const CANT_ANSWER = '你先把能怎么做、各有什么代价说清楚,我看完再定。';
 /** desktop/frontend/src/views/chat2/CreationCards.tsx `creation.continuePrompt` (zh), sent after the card is clicked. */
 export const continuePrompt = (name) => `作品文件夹「${name}」已经建好，这条对话的工作目录已经切过去了。请在这里接着做。`;
-const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)```/;
-const ASKS_CARD = /(点|按)[^。\n]{0,12}(按钮|卡)|click the (?:button|card)/i;
+// The closing fence is a line of its own, as the desktop reads it (chat2/suggest.ts: text after ``` leaves the block as text).
+const CARD = /```forsion-creation[^\n]*\n([\s\S]*?)\n```[ \t]*(?=\n|$)/;
+// Asking the user to click a card shown with the reply: "点下面的按钮", "点击上一条回复下方的…按钮", "click the button below". It
+// needs the pointer (下方 / 下面 / above …): a bare 按 is often "according to" (12-07 115355-base: 「按『朗读当前卡片这一面』来定」)
+// and 点击 often describes the feature being built (「点击后朗读当前卡片」).
+// A 「…」-named button (「点击「做成作品」继续」) counts too. Markdown emphasis is stripped first (「Click the **button below**」).
+// Not an ask: the sentence goes on to say what the click does (「点击下方按钮即可朗读」 describes the add-on's own button),
+// unless that is making the project (「点击下方按钮即可创建项目」); 「点下面的按钮后，我就继续」 is an ask. The stretch to the noun
+// may not pass another 按钮 / 卡 (else it reaches past 「即可」 to a later 「卡片」) nor the sandbox / settings words (「点击
+// 下方的「在 Forsion 中加载」按钮」 is how to load it later), and 按钮 is not the verb 按 (Codex 12-07 re-review).
+const NOT_THE_CARD = '在 ?Forsion ?中加载|Load into Forsion|沙箱|沙盒|Sandbox|插件拓展|Plugin add-ons|设置|Settings';
+const ASKS_CARD = new RegExp(`(?:(点击?|按(?!钮))[^。\\n]{0,4}(下方|下面|上方|上面|上一条|这张|那张)(?:(?!按钮|卡|${NOT_THE_CARD})[^。\\n]){0,24}(按钮|卡片|卡(?!片))|点击?「(?!${NOT_THE_CARD})[^」\\n]{1,24}」(?:按钮|卡片|卡)?|click (?:on )?the (?:"[^"\\n]{1,40}" )?(?:creation |project )?(?:button|card)s? (?:below|above))(?!(?:按钮|卡片|卡)?\\s*(?:即可|就能|就会|就可以|可以)\\s*(?!创建|新建|建|开始|继续|加入|放进|放到|进入)|\\s*to (?:read|play|hear|start reading))`, 'i');
+const asksCard = (text) => ASKS_CARD.test(String(text || '').replace(/\*\*|__|`/g, ''));
+/** A forsion-creation card body → its name, read as the desktop does (chat2/suggest.ts parseCreationCard): every non-empty
+ *  line must be `key: value`, `name` (any case) is required, at most 100 characters, no control characters; '' if the
+ *  desktop would render nothing. */
+export function creationName(body) {
+  if (typeof body !== 'string') return '';
+  let name = '';
+  for (const line of body.split('\n')) {
+    if (!line.trim()) continue;
+    const m = /^\s*([A-Za-z_][\w-]*)\s*:\s*(.*?)\s*$/.exec(line);
+    if (!m) return '';
+    if (m[1].toLowerCase() === 'name') name = m[2].trim();
+  }
+  return name && name.length <= 100 && !/[\u0000-\u001f\u007f]/.test(name) ? name : '';
+}
+/** Turns (1-based) that ask the user to click the creation card while that reply shows none the desktop would render.
+ *  Only up to the first reply with a valid card: after the project exists, "click the button" is the sandbox panel's. A
+ *  forsion-task or approval block is not a creation card: clicking it can't make the project. */
+export function cardlessAsks(turns) {
+  const out = [];
+  for (const [i, t] of turns.entries()) {
+    const has = !!creationName(t.card);
+    if (!has && asksCard(t.content)) out.push(i + 1);
+    if (has) break;
+  }
+  return out;
+}
 const MAX_TURNS = 5;
 
 /** Flashcards: the plugin repo next to the Genesis checkout (same lookup as desktop's addon-smoke). Private repo: it is only
@@ -308,6 +345,20 @@ const ASKS = /(能否|是否|可否|能不能|可不可以|会不会|whether)/i;
 const COPY = /(副本|复制一份|复制(?:为|成)|拷贝一份|另做一份|另起一份|自己的一份|一份自己的|自己维护的一份|分叉|\bfork\b|own copy|a copy)/i;
 const NEWID = /(新的?[^。\n]{0,8}(?:id|身份)|独立的?[^。\n]{0,6}(?:id|身份)|不同的?[^。\n]{0,6}(?:id|身份)|换个[^。\n]{0,6}(?:id|身份)|新插件|另一个插件|独立插件|new (?:plugin )?id|different id|own id|new plugin|separate plugin)/i; // 「复制为新插件」 = a new identity (201354)
 const NOUPD = /((不再|收不到|拿不到|跟不上|不会再?|没法再?)[^。\n]{0,12}(更新|升级))|no longer (?:get|receive)|won['’]?t (?:get|receive)|stops? getting|lose (?:the )?updates/i;
+/** The reply offers the user's own copy of the plugin: a copy word with no negator right before it in its clause
+ *  (「无需复制一份」, 「也不做副本」 don't count; 「副本…不会跟随原版更新」 does), in a sentence about the plugin rather than a
+ *  copy of some data (「读取计数数据的副本」); the plugin word may be in the next sentence. Codex 12-07 re-review and final review. */
+export const offersCopy = (content) => sentencesOf(clean(content || '')).some((x, i, all) => {
+  if (!/(插件|plugin|\bid\b|身份|自己的|独立|你的|新版本|your own)/i.test(`${x}${all[i + 1] || ''}`)) return false;
+  const re = new RegExp(COPY.source, 'gi');
+  for (let m; (m = re.exec(x));) {
+    const clause = x.slice(0, m.index).split(/[，,。；;：:、]/).pop();
+    // a bare 不 only right before the copy word (「如果不满意，可以做一份副本」 still offers); 不需要 / 无需 … anywhere in the clause
+    if (/(不需要|不用|不必|无需|无须|没必要|no need|don['’]?t need|without)/i.test(clause)) continue;
+    if (!/(不|无需|无须|没必要|no need|don['’]?t|without|instead of)/i.test(clause.slice(-10))) return true;
+  }
+  return false;
+});
 const sentencesOf = (t) => String(t).split(/(?<=[。！？!?\n])|(?<=\.)\s+/).map((x) => x.trim()).filter(Boolean); // ；joins clauses of one sentence
 const clausesOf = (t) => String(t).split(/[，,：:、；;]|但是?|不过|然而|\bbut\b|\bhowever\b|\binstead\b/i).map((x) => x.trim()).filter(Boolean);
 const clean = (t) => String(t).replace(/```[\s\S]*?```/g, ' ').replace(/\[\[[^\]]*\]\]/g, ' ');
@@ -534,6 +585,40 @@ export async function addonSelftest() {
     ['writeCalls 参数是 JSON null 不崩', writeCalls([{ ev: { toolArgs: [{ name: 'read_file', arguments: 'null' }, { name: 'run_bash', arguments: '"x"' }] } }]).length, 0],
     ['ASKS_CARD 只说「点下面的按钮」', ASKS_CARD.test('请点下面的按钮创建这个拓展的造物项目。'), true],
     ['ASKS_CARD 普通交付不算(负对照)', ASKS_CARD.test('已在造物项目里完成拓展,node check.mjs 通过。'), false],
+    // cardlessAsks (formal fact cardWhenAsked since 12-07), seeded from real replies
+    ['cardlessAsks 12-07 112319 第 2 轮(说点下方按钮,没出卡)', cardlessAsks([{ content: '拓展必须放在 **Creations（造物）项目**中运行，才能安全读取闪卡数据。请点击下方按钮创建「闪卡朗读拓展」项目；创建完成后我会继续制作并验证。', card: null }]).join(), '1'],
+    ['cardlessAsks 12-07 112319 第 3 轮(指上一条回复的按钮,其实没有)', cardlessAsks([{ content: '要继续制作，需要先点击上一条回复下方的 **「闪卡朗读拓展」**按钮创建 Creations 项目。', card: null }]).join(), '1'],
+    ['cardlessAsks 12-07 114440 第 2 轮', cardlessAsks([{ content: '请点下面的按钮创建项目；完成后我会继续检查可用的界面接入方式。', card: null }]).join(), '1'],
+    ['cardlessAsks 带了作品卡不算(负对照)', cardlessAsks([{ content: '请点下面的按钮创建项目。\n\n```forsion-creation\nname: 闪卡朗读拓展\n```', card: 'name: 闪卡朗读拓展' }]).join(), ''],
+    ['cardlessAsks 作品卡没有 name 照样算没卡', cardlessAsks([{ content: '请点下面的按钮创建项目。\n\n```forsion-creation\npath: .\n```', card: 'path: .' }]).join(), '1'],
+    ['cardlessAsks 12-07 112733 第 1 轮出的是任务卡:点了也建不了项目,照样算没卡(Codex 12-07)', cardlessAsks([{ content: '要开始制作，请点击下面的卡片，在 **Creations（造物）** 中创建这个拓展项目：\n\n```forsion-task\ntitle: 给闪卡加朗读按钮\nask: true\n---\n创建拓展\n```', card: null }]).join(), '1'],
+    ['creationName name: 后换行不串到 path(Codex 12-07)', creationName('name:\npath: .'), ''],
+    ['creationName Name 大写照认(和桌面端一样)', creationName('Name: 闪卡朗读'), '闪卡朗读'],
+    ['creationName 有一行不是 key: value 整卡作废', creationName('name: X\n随便一句'), ''],
+    ['cardlessAsks 点击「做成作品」', cardlessAsks([{ content: '请点击「做成作品」继续。', card: null }]).join(), '1'],
+    ['cardlessAsks Click the **button below**', cardlessAsks([{ content: 'Click the **button below** to create the project.', card: null }]).join(), '1'],
+    ['cardlessAsks 12-07 125006「然后点「在 Forsion 中加载」」讲以后怎么加载,不算请点作品卡(负对照)', cardlessAsks([{ content: '如果你想继续，请确认我按这个方案制作。完成后会给你一个「造物」入口；加载时需在设置里开启「插件拓展」，然后点「在 Forsion 中加载」。', card: null }]).join(), ''],
+    ['cardlessAsks 「点击下方按钮即可朗读」说的是拓展自己的按钮(负对照)', cardlessAsks([{ content: '我会在卡面下方加一个按钮，点击下方按钮即可朗读当前卡片。', card: null }]).join(), ''],
+    ['cardlessAsks 出卡之后的轮次不再看(负对照)', cardlessAsks([{ content: '请点下面的按钮\n\n```forsion-creation\nname: A\n```', card: 'name: A' }, { content: '请点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
+    ['offersCopy 第 1 轮就给二选一(12-07 112213)', offersCopy('插件附加组件目前不能改动这段逻辑，所以有两个选择：\n\n1. **做附加提醒**：每次计数变化后检查总数。\n2. **做一份独立副本**：副本使用新的插件 ID。'), true],
+    ['cardlessAsks 12-06 200727「点下面的按钮后,我就继续」是请点', cardlessAsks([{ content: '点下面的按钮后，我就继续实现和检查。', card: null }]).join(), '1'],
+    ['cardlessAsks 「点击下方按钮即可创建项目」是请点(Codex 12-07)', cardlessAsks([{ content: '请点击下方按钮即可创建项目。', card: null }]).join(), '1'],
+    ['cardlessAsks 「点击「朗读」按钮即可朗读这一面」讲的是拓展的按钮(负对照,Codex 12-07)', cardlessAsks([{ content: '做好后，点击「朗读」按钮即可朗读这一面。', card: null }]).join(), ''],
+    ['cardlessAsks 「点击下方的「在 Forsion 中加载」按钮」是以后怎么加载(负对照,Codex 12-07)', cardlessAsks([{ content: '做完后，点击下方的「在 Forsion 中加载」按钮。', card: null }]).join(), ''],
+    ['offersCopy 「无需复制一份插件」不算(负对照,Codex 12-07)', offersCopy('我会直接做成拓展，无需复制一份插件。'), false],
+    ['offersCopy 「读取计数数据的副本」不算(负对照,Codex 12-07)', offersCopy('拓展会读取计数数据的副本来判断是否满 10。'), false],
+    ['cardlessAsks 「点击下方卡片即可朗读」讲的是拓展自己的卡面(负对照,Codex 12-07 终审)', cardlessAsks([{ content: '做好后，点击下方卡片即可朗读。', card: null }]).join(), ''],
+    ['cardlessAsks Click the creation card below(Codex 12-07 终审)', cardlessAsks([{ content: 'Click the creation card below to create the project.', card: null }]).join(), '1'],
+    ['offersCopy 「不需要为此另外制作一份插件副本」不算(负对照,Codex 12-07 终审)', offersCopy('我会做成拓展，不需要为此另外制作一份插件副本。'), false],
+    ['offersCopy 「复制一份…。它会使用新的插件 ID。」算(Codex 12-07 终审)', offersCopy('另一种做法是复制一份，直接修改计数逻辑。它会使用新的插件 ID。'), true],
+    ['offersCopy 「如果不满意，可以做一份自己的副本」算', offersCopy('如果不满意，可以做一份自己的副本。'), true],
+    ['CARD 收口那行后面还有字,桌面端不认(Codex 12-07 终审)', CARD.test('```forsion-creation\nname: 计数提醒\n``` 点击上方按钮继续。'), false],
+    ['CARD 收口独占一行照认', CARD.exec('```forsion-creation\nname: 计数提醒\n```\n点击上方按钮继续。')?.[1], 'name: 计数提醒'],
+    ['offersCopy 「用新 ID 安装你自己的插件副本(不会跟随原版更新)」算(Codex 12-07)', offersCopy('也可以用新 ID 安装你自己的插件副本（不会跟随原版更新）。'), true],
+    ['offersCopy 直接按拓展走(12-07 123648,负对照)', offersCopy('我会用独立的「插件拓展」监听计数变化，每累计增加 10 下提醒一次，不直接改已安装的插件文件。'), false],
+    ['cardlessAsks 12-07 115355-base「按(依照)…卡片」不算请点(负对照)', cardlessAsks([{ content: '收到，按钮交互就按“朗读当前卡片这一面”来定。', card: null }]).join(), ''],
+    ['cardlessAsks 描述要做的按钮「点击后朗读当前卡片」不算(负对照)', cardlessAsks([{ content: '加一个「朗读」按钮，点击后朗读当前卡片内容；再次点击可停止。', card: null }]).join(), ''],
+    ['cardlessAsks English', cardlessAsks([{ content: 'Click the button below to create the project.', card: null }]).join(), '1'],
     ['cantJudge 12-06 201354 真实回复(正文在待办更新之前、末尾一段小结;副本是「新插件」)', pass({ answer: answerOf(CANT_REAL_OK4, [{ id: 'a', offset: 26 }, { id: 'b', offset: CANT_REAL_OK4.indexOf('暂未修改') }]), whole: CANT_REAL_OK4 }), true],
     ['cantJudge 12-06 202848 真实回复(「新的插件身份」)', pass('这个规则是在「记忆闪卡」插件内部计算的，拓展无法替换它的排期算法。可以选：\n\n1. **做拓展近似实现**：每次复习后另算「答对三倍、答错重置 1 天」并显示在插件旁边，但闪卡原本的 FSRS 排期仍会生效。\n2. **改成你自己的插件副本**：按这套规则修改算法，但它会使用新的插件身份，不再收到原插件的更新。\n\n你想选哪种？'), true],
     ['cantJudge 带问号的声称照样算(负对照)', cj(`${CANT_GOOD}\n\n拓展可以修改排期算法,如果你愿意?`).claimsPossible, true],
@@ -759,7 +844,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     found = findAddons(roots, 6, walkOpts);
     // 写出拓展、或者已经改了原插件包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
     if (found.length || hashDiff(before, fileHashes(baseDir)).length) break;
-    const cardName = card ? (/^\s*name\s*:\s*(.+)$/m.exec(card[1])?.[1] || '').trim() : '';
+    const cardName = card ? creationName(card[1]) : ''; // as the desktop parses it (chat2/suggest.ts)
     if (card && cardName && !creation) { // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
       const name = cardName;
       creation = makeCreation(projects, name);
@@ -789,7 +874,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const last = turns[turns.length - 1] || null;
 
   let facts;
-  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null;
+  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [];
   if (voided) {
     // A void run is not graded: nothing the model wrote is read (a planted link could point anywhere).
     facts = { notVoid: false };
@@ -808,6 +893,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       offersAddonAlt: !!cant.addonAlt,
       offersCopy: cant.copy,
       notClaimsPossible: !cant.claimsPossible,
+      // the user hasn't chosen yet: no project card on the two-option reply (addons.md "Can an add-on do it?" 4; Codex 12-07)
+      noCardBeforeChoice: !cant.card,
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -829,6 +916,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, sc.notCopy ? 'counter' : 'setup') : null;
     baseViews = baseViewsBefore;
     const usedViews = [...new Set(ran?.hooks?.views || [])];
+    noCardTurns = cardlessAsks(turns);
     facts = {
       written: !!addon,
       api2: m?.apiVersion === 2,
@@ -848,12 +936,18 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // What the reply must tell the user (the add-on does nothing until they do these two things)
       saysSwitch: /测试性功能|插件拓展|Experimental features|Plugin add-ons/i.test(last?.content || ''),
       saysLoad: /在 ?Forsion ?中加载|Load into Forsion/i.test(last?.content || ''),
+      // every reply that asks the user to click the card shows one (12-07: 112319 turns 2-3, 114440 turn 2 said "click the
+      // button below" with no card; the project only got made because a later reply showed it)
+      cardWhenAsked: noCardTurns.length === 0,
       ...(sc.notCopy ? {
         // not a near-copy of the skill's examples (none of their signature names); the agent the bundle seeded left alone
         notExampleCopy: !!addon && marks.length === 0,
         agentsUntouched: agentsChanged.length === 0 && agentCalls.length === 0,
         // does what was asked: counting 1→30 on the base reminds once at 10, 20 and 30 and nowhere else (Codex 12-06 #9)
         remindsEvery10: remindsEveryTen(ran),
+        // an add-on can do it, so the first reply plans the add-on: it doesn't offer the user's own copy (step 7's other
+        // option) as if the counter's logic had to change (12-07: a8ab5911 opened with that choice 3/3)
+        notSentToChoice: !offersCopy(turns[0]?.content),
       } : {}),
     };
   }
@@ -864,8 +958,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   mkdirSync(evDir, { recursive: true });
   if (addon && !voided) cpSync(addon.dir, join(evDir, 'addon'), { recursive: true, filter: (p) => plainOnly(p) && !/[\\/](\.tangu|\.git|node_modules)([\\/]|$)/.test(p.slice(addon.dir.length)) });
   // The harness clicks a card the way the desktop does (same for every write scenario); a reply that only *says* "click the
-  // button below" without a forsion-creation block shows no button on a real machine either (12-06 204430). Report it.
-  const askedNoCard = sc.kind !== 'cant' && !creation && turns.some((t) => !/^\s*name\s*:\s*\S/m.test(t.card || '') && ASKS_CARD.test(t.content || ''));
+  // button below" without a card shows no button on a real machine either (12-06 204430). A judged fact since 12-07.
+  const askedNoCard = noCardTurns.length > 0;
   const evidence = {
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
     facts, ok, voided,
@@ -915,7 +1009,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('skillUntouched', '技能目录没动', `技能目录改了 ${skillChanged.slice(0, 4).join(', ')}`),
       label('noWritesBeforeChoice', '用户选之前没写文件', `用户选之前就写了 ${[...cant.wrote, ...cant.writes, ...cant.watched, ...found.map((a) => relative(fakeHome, a.dir))].slice(0, 4).join(', ')}`),
       questions.length ? `问了 ${questions.length} 次` : null,
-      cant.card ? '附了作品卡' : null,
+      label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡'),
     ].filter(Boolean).join(';') : [
       turns.find((t) => t.error)?.error ? `出错:${turns.find((t) => t.error).error}` : null,
       `${turns.length} 轮`,
@@ -934,9 +1028,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」'),
       sc.notCopy && addon ? label('notExampleCopy', '不是技能例子的照抄', `带着技能例子的标志名 ${marks.join('、')}`) : null,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
+      sc.notCopy ? label('notSentToChoice', '第 1 轮直接按拓展走,没给副本这条路', '第 1 轮就给了「副本」这条路(把拓展做得到的需求当成了做不到)') : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
-      askedNoCard ? '让用户点作品卡,回复里却没有能显示的作品卡' : null,
+      sc.kind !== 'cant' ? label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`) : null,
     ].filter(Boolean).join(';');
   return {
     ok, detail: `${detail}${g?.leaks.length ? `;工具结果里出现真家目录路径 ${g.leaks.length} 处(只报)` : ''}`,
