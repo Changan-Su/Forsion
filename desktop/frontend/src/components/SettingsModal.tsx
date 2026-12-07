@@ -1467,7 +1467,7 @@ export const SettingsModal: React.FC<{
       : need === 'wide' ? !mobileSettings
       : need === 'cloud' ? isDesktop && cloudAccount // Forsion 账号面随 Extend 出现(forsion 一级页)
       : need === 'managed' ? isDesktop && mode === 'managed' // 托管参数只在已落盘为托管时渲染(g-runtime)
-        : (!isDesktop || viewMode === 'external') && !cloudWeb)
+        : (!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry)
   }
   const searchResults = navQl
     ? [
@@ -1922,7 +1922,8 @@ export const SettingsModal: React.FC<{
                       />
                     )}
 
-                    {(!isDesktop || viewMode === 'external') && !cloudWeb && (
+                    {/* 公开入口的连接键恒为本页值(unitShim),这里编辑没有意义,且表单里预填的是访客自己的账号令牌,不给改地址去「测试连接」 */}
+                    {(!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry && (
                       <section className="settings-panel settings-external-panel" data-setting-anchor="external-backend">
                         <div className="settings-panel-head">
                           <span className="settings-panel-icon"><Plug size={16} /></span>

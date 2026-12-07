@@ -195,6 +195,8 @@ describe('Unit cloud services share the verified visitor transport', () => {
       initialConfig: { token: 'token-a', mode: 'external', backendUrl: 'https://unit.test/web/engine', cloudUrl: 'https://unit.test/api', cloudApiBase: 'https://unit.test/api' } })
     await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ backendUrl: 'https://unit.test/web/engine', token: 'token-a' })
     await window.tangu!.account!.logout()
+    // Until the page reloads, a reconnect must not carry the signed-out visitor's token into the engine.
+    await expect(window.tangu!.getConfig!()).resolves.toMatchObject({ backendUrl: 'https://unit.test/web/engine', token: '' })
   })
 
   it('also reaches the visitor engine on a public Unit without cloud services, and stays off for a signed-out visitor', async () => {

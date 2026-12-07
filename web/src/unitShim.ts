@@ -231,6 +231,13 @@ export async function installUnitShim(): Promise<boolean> {
   const visitorToken = published && meta.visitorEngine === true && !delegated && visitor?.account.getIdentity()
     ? (cloud ? cloud.getToken() : visitor.account.getToken() || '') : ''
   const cfg = visitorToken ? { ...baseCfg, backendUrl: engineBase, token: visitorToken } : baseCfg
+  /** 每次取配置时按访客账号当下的状态给令牌:退出 / 换号之后(页面重载前)不再交出旧令牌,免得重连带着它进引擎。 */
+  const currentCfg = (): typeof cfg => {
+    if (!visitorToken) return cfg
+    let live = ''
+    try { live = (cloud ? cloud.getToken() : visitor!.account.getToken()) || '' } catch { /* 账号已换代 */ }
+    return live === visitorToken && visitor!.account.getIdentity() ? cfg : { ...cfg, token: '' }
+  }
   const authHeaders = (): Record<string, string> | undefined => unitAuthHeader(fixedToken)
   /** 公开入口带访客引擎(多账号模式):引擎没有 shell,只跑插件包里自带的脚本(run_plugin_script),插件据 executionCapabilities.pluginScripts
    *  换做法。只在连接配置真的指着本页的 /engine、并且带着访客自己的令牌时才声明 —— 访客引擎只认 Bearer 令牌,没令牌的请求一律 401。 */
@@ -254,7 +261,7 @@ export async function installUnitShim(): Promise<boolean> {
     if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || {}
   }
   try { await pullConfig() } catch { /* 首拉失败:偏好按缺省,连接面不受影响 */ }
-  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...cfg })
+  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...currentCfg() })
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
