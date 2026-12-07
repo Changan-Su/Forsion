@@ -3928,7 +3928,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // however, cannot inherit the next turn's live signal when a parked call resumes.
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
-      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, gateCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&

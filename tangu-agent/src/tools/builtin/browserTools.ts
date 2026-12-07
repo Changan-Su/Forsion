@@ -318,9 +318,9 @@ export function expectUserTabSite(callId: string | undefined, site: string): voi
   approvedSites.set(callId, { site, at: now });
 }
 function takeExpectedSite(ctx: ToolContext): string | undefined {
-  if (!ctx.toolCallId) return undefined;
-  const e = approvedSites.get(ctx.toolCallId);
-  approvedSites.delete(ctx.toolCallId);
+  if (!ctx.gateCallId) return undefined; // 不认 toolCallId:子代理里它是父 run 那次调用的
+  const e = approvedSites.get(ctx.gateCallId);
+  approvedSites.delete(ctx.gateCallId);
   return e?.site;
 }
 const hostOf = (site: string | null): string => { try { return site ? new URL(site).host : ''; } catch { return ''; } };

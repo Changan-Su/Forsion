@@ -4,7 +4,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createTanguProfile } from '../profiles/index.js';
-import { __browserToolInternals, browserTabsProvider, browserToolsProvider, userBrowserEndpoint, userBrowserSite } from './builtin/browserTools.js';
+import { __browserToolInternals, browserTabsProvider, browserToolsProvider, expectUserTabSite, userBrowserEndpoint, userBrowserSite } from './builtin/browserTools.js';
 import { toolNeedsApproval } from '../services/approvals.js';
 import { getToolCapabilities, getToolDefinitions } from './registry.js';
 import type { ToolContext } from './toolTypes.js';
@@ -234,7 +234,8 @@ describe('user browser attach (Chrome remote debugging)', () => {
       `  *"tab tangu-"*) ${hasOwnTab ? `echo '{"success":true,"data":{"tabId":"t9","label":"tangu-x"}}'` : `echo '{"success":false,"error":"No tab with label \`tangu-x\`; run \`agent-browser tab\` to list open tabs"}'`};;`,
       `  *"tab new"*) echo '{"success":true,"data":{"tabId":"t9","label":"tangu-x","url":"http://127.0.0.1/x"}}';;`,
       `  *" open "*) echo '{"success":true,"data":{"url":"http://127.0.0.1/x","title":"X"}}';;`,
-      `  *"tab list"*) CUR=$(cat "$AGENT_BROWSER_SOCKET_DIR/current" 2>/dev/null || echo t1); A1=false; A2=false; [ "$CUR" = t1 ] && A1=true; [ "$CUR" = t2 ] && A2=true; echo '{"success":true,"data":{"tabs":[{"tabId":"t1","active":'$A1',"title":"GitHub","url":"https://github.com/"},{"tabId":"t2","active":'$A2',"title":"Video - bilibili","url":"https://www.bilibili.com/video/BV1"}]}}';;`,
+      // t2 的网址可由测试改写(url2 文件 = 用户把那个标签点到了别的网站)
+      `  *"tab list"*) CUR=$(cat "$AGENT_BROWSER_SOCKET_DIR/current" 2>/dev/null || echo t1); U2=$(cat "$AGENT_BROWSER_SOCKET_DIR/url2" 2>/dev/null || echo https://www.bilibili.com/video/BV1); A1=false; A2=false; [ "$CUR" = t1 ] && A1=true; [ "$CUR" = t2 ] && A2=true; echo '{"success":true,"data":{"tabs":[{"tabId":"t1","active":'$A1',"title":"GitHub","url":"https://github.com/"},{"tabId":"t2","active":'$A2',"title":"Video - bilibili","url":"'$U2'"}]}}';;`,
       `  *"tab t2"*) echo t2 > "$AGENT_BROWSER_SOCKET_DIR/current"; echo '{"success":true,"data":{"tabId":"t2","title":"Video - bilibili","url":"https://www.bilibili.com/video/BV1"}}';;`,
       `  *"get text"*) echo '{"success":true,"data":{"text":"Best pick: No. 3"}}';;`,
       `  *snapshot*) echo '{"success":true,"data":{"snapshot":"- link \\"No. 3\\" [ref=e1]","refs":{"e1":{}}}}';;`,
@@ -301,6 +302,22 @@ const exec = async (name: string, args: any, ctx: ToolContext): Promise<any> => 
     const { writeFileSync: w } = await import('node:fs');
     w(join(process.env.TANGU_BROWSER_SOCKET_DIR!, `${(__browserToolInternals as any).attachSessionName(process.env.TANGU_BROWSER_CDP!)}.pid`), '1');
     expect(await userBrowserSite('s-attach')).toBeNull();
+  });
+
+  it.skipIf(process.platform === 'win32')('CDP: the site the gate approved is read again right before acting; a tab that moved to another site is not clicked (12-07)', async () => {
+    const { log } = fakeBin(false);
+    await exec('browser_tabs', { select: 'bilibili' }, ctxOf());
+    const clicks = (): number => readFileSync(log, 'utf8').split('\n').filter((l) => / click /.test(l)).length;
+    expectUserTabSite('gate-1', 'https://www.bilibili.com');
+    expect(await exec('browser_click', { ref: 'e1' }, ctxOf({ gateCallId: 'gate-1' }))).toMatchObject({ success: true });
+    expect(clicks()).toBe(1);
+    const { writeFileSync: w } = await import('node:fs');
+    w(join(process.env.TANGU_BROWSER_SOCKET_DIR!, 'url2'), 'https://bank.example/transfer');
+    expectUserTabSite('gate-2', 'https://www.bilibili.com'); // 过闸时还在 bilibili,执行前用户点走了
+    const moved = await exec('browser_click', { ref: 'e1' }, ctxOf({ gateCallId: 'gate-2' }));
+    expect(moved.success).toBe(false);
+    expect(String(moved.error)).toMatch(/now on bank\.example.*Nothing was done/s);
+    expect(clicks()).toBe(1);
   });
 
   it.skipIf(process.platform === 'win32')('control tools act only on the tab this conversation selected, without re-switching (refs survive)', async () => {

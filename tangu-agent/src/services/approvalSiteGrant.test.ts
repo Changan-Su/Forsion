@@ -12,6 +12,7 @@ vi.mock('../hooks/index.js', () => ({ runHooks: vi.fn(async () => ({})) }));
 
 import { createHmac } from 'node:crypto';
 import { mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -217,14 +218,22 @@ describe('按网站放行 × 审批闸', () => {
     const click = browserToolsProvider.tools().find((t) => t.name === 'browser_click')!;
     const c1 = call('browser_click');
     expect((await gate('sg16', c1, gateCtx(ctx))).card).toBeNull();
-    expect(String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: c1.id }))).not.toMatch(/Nothing was done/);
+    expect(String(await click.execute({ ref: 'e1' }, { ...ctx, gateCallId: c1.id }))).not.toMatch(/Nothing was done/);
     expect(clicks).toHaveLength(1);
     const c2 = call('browser_click');
     expect((await gate('sg17', c2, gateCtx(ctx))).card).toBeNull(); // 过闸时还在 bilibili
     tab2Url = 'https://bank.example/transfer'; // 执行前用户把标签点到了别的网站
-    const out = String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: c2.id }));
+    // 子代理里 toolCallId 是父 run 那次调用的,闸门记的是这次调用的 id(gateCallId):按 gateCallId 对,不按 toolCallId
+    const out = String(await click.execute({ ref: 'e1' }, { ...ctx, toolCallId: 'parent-call', gateCallId: c2.id }));
     expect(out).toMatch(/now on bank\.example.*Nothing was done/s);
     expect(clicks).toHaveLength(1);
+  });
+
+  it('the main loop and sub-agents both hand the gate\'s call id to the tool (gateCallId), so the re-check is not skipped', () => {
+    const src = (f: string): string => readFileSync(fileURLToPath(new URL(f, import.meta.url)), 'utf8');
+    // 主循环(含托盘兑现,同走 runApprovedCall)与子代理的执行上下文;少了这一项,执行前现核在那一路就静默跳过
+    expect(src('./agentLoop.ts')).toMatch(/const executionContext = \{[^\n]*gateCallId: call\.id/);
+    expect(src('./subAgent.ts')).toMatch(/const execCtx = \{\s*\.\.\.subCtx,\s*gateCallId: call\.id/);
   });
 
   it('the grant file is a protected config path, and a link to a missing file reads as "unknown", not empty', async () => {

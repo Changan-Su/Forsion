@@ -675,6 +675,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         // known-safe git 读命令(闸门 writeProtect)在写拒绝 profile 里跑,与主循环同口径(G5 方案 B)
         const execCtx = {
           ...subCtx,
+          gateCallId: call.id, // 闸门按这次调用的 id 记了认定的网站;subCtx 的 toolCallId 是父 run 那次的(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };

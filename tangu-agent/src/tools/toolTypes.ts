@@ -15,6 +15,9 @@ export interface ToolContext {
   canReadToolOutput?: boolean;
   runReadOnlyTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, parentCallId: string) => Promise<string>;
   toolCallId?: string;
+  /** 审批闸看到的这次调用的 id(主循环与子代理执行时显式给)。浏览器工具按它取闸门认定的网站、执行前再核一次
+   *  (browserTools.takeExpectedSite)。子代理的 toolCallId 继承自父 run 那次调用,不能拿来对。 */
+  gateCallId?: string;
   /** Nested reads return raw text to the isolated reducer, not directly to the model. */
   ptcRead?: boolean;
   userId: string;
