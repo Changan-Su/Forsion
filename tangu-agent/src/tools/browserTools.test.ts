@@ -8,6 +8,7 @@ import { __browserToolInternals, browserTabsProvider, browserToolsProvider, user
 import { toolNeedsApproval } from '../services/approvals.js';
 import { getToolCapabilities, getToolDefinitions } from './registry.js';
 import type { ToolContext } from './toolTypes.js';
+import { readFencedJson } from './webFence.js';
 
 describe('browser tool URL safety', () => {
   const originalAllowPrivate = process.env.TANGU_BROWSER_ALLOW_PRIVATE_URLS;
@@ -214,7 +215,13 @@ describe('user browser attach (Chrome remote debugging)', () => {
   };
   const calls = (log: string): string[] => { try { return readFileSync(log, 'utf8').trim().split('\n').filter(Boolean); } catch { return []; } };
   const tool = (name: string): any => [...browserToolsProvider.tools(), ...browserTabsProvider.tools()].find((t) => t.name === name);
-  const exec = async (name: string, args: any, ctx: ToolContext): Promise<any> => JSON.parse(String(await tool(name).execute(args, ctx)));
+  // 12-07:网页能写的字段一律在不可信围栏里(webFence.ts),围栏外只剩引擎的话;合回一个对象给下面的断言用。
+const PAGE_FIELDS = ['title', 'url', 'snapshot', 'text', 'refs', 'tabs', 'result', 'exception', 'console', 'errors', 'data', 'raw', 'value'];
+const exec = async (name: string, args: any, ctx: ToolContext): Promise<any> => {
+  const { value, fenced } = readFencedJson(String(await tool(name).execute(args, ctx)));
+  expect(Object.keys(value).filter((k) => PAGE_FIELDS.includes(k) && !(fenced && k in fenced))).toEqual([]);
+  return value;
+};
 
   it.skipIf(process.platform === 'win32')('navigate opens a per-conversation Tangu tab instead of replacing the user\'s tab', async () => {
     const { log } = fakeBin(false);

@@ -15,6 +15,7 @@ import { resolveTools, isDeferredIn, type ToolProvider } from '../toolRegistry.j
 import type { ToolContext } from '../toolTypes.js';
 import { deps } from '../../seams/runtime.js';
 import { toWebSource } from '../webSources.js';
+import { fenceWebText } from '../webFence.js';
 
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -403,15 +404,18 @@ export const webFetchProvider: ToolProvider = {
             // 引用锚点:与 read_file/read_document 同款「把可复制的具体形态印出来」——光在 description 里
             // 教格式,模型会把 URL 缩写掉。引语放**链接文字**位,那里天生能有空格(URL 里得 %20,模型必忘)。
             + `Cite for the user: [<a short phrase copied verbatim from the text below>](${finalUrl.href}) — the link text is the exact sentence the reader gets scrolled to.\n`;
-          let clipped = text.length > maxChars ? text.slice(0, maxChars) + `\n…[truncated at ${maxChars} chars,需更多内容可调大 max_chars 或分段抓取]` : text;
-          if (conv && isLikelyJsShell(conv)) clipped += `\n\n${jsShellNote(browserReach(ctx))}`;
+          // 网页正文进不可信围栏(webFence.ts);截断标记与 JS 空壳说明是引擎的话,放在围栏后面。
+          const over = text.length > maxChars;
+          const fenced = fenceWebText(over ? text.slice(0, maxChars) : text, { source: 'the text of the fetched web page', url: finalUrl.href });
+          let tail = over ? `\n…[truncated at ${maxChars} chars,需更多内容可调大 max_chars 或分段抓取]` : '';
+          if (conv && isLikelyJsShell(conv)) tail += `\n\n${jsShellNote(browserReach(ctx))}`;
           // 读到的这一页另存一份给界面(正文链接编号、来源卡):走 metadata,给模型的文字一字不动。
           const meta = isHtml ? pageMeta(body) : {};
           const src = toWebSource({ url: finalUrl.href, title: meta.title, snippet: meta.description, date: meta.date });
           if (src) ctx.noteWebSources?.([src]);
           // 大输出落盘工作区(模型拿摘要 + 文件路径),小输出原样返回
           const label = `web_fetch-${finalUrl.hostname.replace(/[^a-zA-Z0-9.-]/g, '_')}`;
-          return await formatToolOutput(ctx, label, header + clipped);
+          return await formatToolOutput(ctx, label, header + fenced + tail);
         } catch (e: any) {
           if (deadline.timedOut()) return `Error: 抓取超时(${FETCH_TIMEOUT_MS / 1000}s)`;
           return `Error: ${e?.message || e}`;
