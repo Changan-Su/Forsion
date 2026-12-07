@@ -262,10 +262,17 @@ describe('Unit cloud services share the verified visitor transport', () => {
     await expect(write('bluebird', big)).rejects.toMatchObject({
       code: 'plugin-data-too-large', limitBytes: 1024 * 1024, message: expect.stringMatching(/^Plugin data is 1\.\d+ MB, over the 1 MB limit on this page$/) })
     expect(puts).toHaveLength(1)
+    // Counted on the wire, escapes included: {"data":"…"} is 11 bytes plus the escaped string. 524,000 quotes escape to
+    // 1,048,000 bytes, so 565 more letters make exactly 1 MiB (sent), and one more is refused here.
+    const atLimit = '"'.repeat(524_000) + 'a'.repeat(565)
+    await expect(write('bluebird', atLimit)).resolves.toBeUndefined()
+    expect(puts).toEqual([puts[0], 1024 * 1024])
+    await expect(write('bluebird', atLimit + 'a')).rejects.toMatchObject({ code: 'plugin-data-too-large', bytes: 1024 * 1024 + 1 })
+    expect(puts).toHaveLength(2)
     // A Unit with a smaller limit refuses: the plugin learns that limit, not the page's.
     refuse = true
     await expect(write('bluebird', '{"medium":true}')).rejects.toMatchObject({ code: 'plugin-data-too-large', limitBytes: 512 * 1024, bytes: puts[0] + 1 })
-    expect(puts).toHaveLength(2)
+    expect(puts).toHaveLength(3)
   })
 
   it('also reaches the visitor engine on a public Unit without cloud services, and stays off for a signed-out visitor', async () => {

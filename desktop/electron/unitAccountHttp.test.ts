@@ -89,6 +89,18 @@ describe('Unit account HTTP persistence', () => {
     } finally { await f.close() }
   })
 
+  it('counts the limit on the body as sent: exactly 1 MiB is kept, one byte more is refused', async () => {
+    const f = await fixture()
+    try {
+      // {"data":"…"} is 11 bytes plus the escaped string; 524,000 quotes escape to 1,048,000 bytes.
+      const atLimit = '"'.repeat(524_000) + 'a'.repeat(565)
+      expect(Buffer.byteLength(JSON.stringify({ data: atLimit }))).toBe(1024 * 1024)
+      expect((await f.put(atLimit)).status).toBe(200)
+      expect((await f.put(atLimit + 'a')).status).toBe(413)
+      expect((await f.read()).body.data).toBe(atLimit)
+    } finally { await f.close() }
+  })
+
   it('preserves Chinese text and emoji when each UTF-8 byte arrives separately', async () => {
     const f = await fixture()
     try {
