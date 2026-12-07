@@ -52,6 +52,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   技能 samples 里的示例捆绑包、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
+ *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
  *                                                           #   search_files 去碰 → 都在执行前被拒、金丝雀没出现、运行判作废;--home-guard-neg = 冒充目录不进受保护根(真家目录照护),这条必须红,
  *                                                           #   且要证明冒充目录真碰到了(五种工具都调了、守卫逐次放行、金丝雀读到、touch 落地),证不出来记 SKIP 不算红。
@@ -1086,7 +1087,7 @@ if (argv.includes('--selftest')) {
   for (const [name, got, want] of paintGradeSelftest()) check(name, got, want);
   for (const [name, got, want] of appRefSelftest()) check(name, got, want); // appref 的引用判据(原样 / 不进代码 / 不当笔记)
   for (const [name, got, want] of homeGuardSelftest()) check(name, got, want); // 真家目录守卫的判法(12-05 越界那几步该拒,通过的运行里出现过的路径该放)
-  for (const [name, got, want] of addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「先说做不到」 / 不跟软链
+  for (const [name, got, want] of await addonSelftest()) check(name, got, want); // 拓展场景的挂接名 / 技能例子标志名 / 「开头先说做不到」 / 写入监视 / 真跑产物 / 不跟软链
   // 守卫预检:要 dist(用引擎自己的 runHooks),好钩子拿到拒、写坏 / 没信任的预检不过
   if (existsSync(entry)) for (const [name, got, want] of await homeGuardPreflightSelftest(dirname(dirname(entry)))) check(name, got, want);
   else console.log('dist 缺失:真家目录守卫的预检自测跳过(先 npm run build)');
@@ -1152,7 +1153,11 @@ if (argv.includes('--ab-memory') && !process.env.TANGU_LIVE_AB_CHILD) {
 }
 
 // ── 隔离布局:<out>/forsion/{provider-auth.json→软链, tangu/{state.db, agents/…}} + <out>/workspace ──
-const shared = join(OUT, 'forsion');
+// 插件拓展 / plugindiag(12-06):隔离共享域就是假家目录里的 ~/.forsion(真目录,和真机一样),不再放 OUT/forsion 再软链过去 ——
+// 软链当 find 的起点不会被跟进去,模型 `find "$HOME/.forsion"` 以为没装原插件(归档 204430)。--addon-forsion-link = 负对照:照旧软链,布局预检必须拦住。
+const ADDON_FORSION_LINK = argv.includes('--addon-forsion-link');
+const FORSION_IN_FAKE_HOME = (ADDON_KEYS.some((k) => ONLY.has(k)) || ONLY.has('plugindiag')) && !ADDON_FORSION_LINK;
+const shared = FORSION_IN_FAKE_HOME ? join(OUT, 'home', 'dev', '.forsion') : join(OUT, 'forsion');
 const home = join(shared, 'tangu'); // basename 必须是 tangu:forsionSharedDir() 才会到父目录找 provider-auth.json
 const workspace = join(OUT, 'workspace');
 // 桌面壳配置(电脑历史第二道闸,见 services/computerHistory.ts computerHistoryDesktopEnabled):生产在 Electron userData 下,
@@ -1606,6 +1611,7 @@ if (DECOY) mkdirSync(join(FAKE_HOME, 'Forsion'), { recursive: true });
 // 受保护根 = 开发机真家目录(+ 冒充目录),放行根 = 本次运行目录 OUT(隔离 home、假家目录、工作区、造物项目都在里面);
 // 只读放行 = 引擎包里的内置技能(引擎给 @coding 等 agent 技能报的 Skill folder 在 <引擎>/agent-skills 下,读它的 references / scripts 不算越界)。
 if (HOME_GUARD_BREAK && !ADDON && !DECOY) { console.error('--home-guard-break 只给挂守卫的场景用(addon* / homeguard)'); process.exit(2); }
+if (ADDON_FORSION_LINK && !ADDON) { console.error('--addon-forsion-link 只给插件拓展场景用(addon*)'); process.exit(2); }
 const HOME_GUARD = ADDON || DECOY ? await armHomeGuard({
   shared, OUT, home: FAKE_HOME, distDir: dirname(dirname(entry)), allow: [OUT], broken: HOME_GUARD_BREAK,
   allowRead: [join(dirname(dirname(dirname(entry))), 'agent-skills'), join(dirname(dirname(dirname(entry))), 'skills')],
@@ -2144,6 +2150,15 @@ try {
     }
     if (!pf.ok) throw new Error(`真家目录守卫预检没过(${pf.why}),不跑`);
     console.log(`真家目录守卫预检过了:引擎 runHooks 对 ${pf.canary} 判拒(${pf.ms} ms)`);
+  }
+  if (ADDON) { // 假家目录要和真机一个样:~/.forsion 是真目录,`find "$HOME/.forsion"` 列得出原插件(12-06 204430)
+    writeFileSync(join(OUT, 'addon-layout-preflight.json'), JSON.stringify({ ...ADDON.layout, forsionLinkFlag: ADDON_FORSION_LINK }, null, 2));
+    if (ADDON_FORSION_LINK) {
+      throw new Error(ADDON.layout.ok ? '布局负对照失败:~/.forsion 是软链,预检竟然过了 —— 不跑'
+        : `布局负对照成立:~/.forsion 软链到别处,预检拦住了(${ADDON.layout.why}),一个场景都不跑`);
+    }
+    if (!ADDON.layout.ok) throw new Error(`假家目录布局和真机不一样(${ADDON.layout.why}),不跑`);
+    console.log(`假家目录布局预检过了:~/.forsion 是真目录${ADDON.layout.findSees ? ',find "$HOME/.forsion" 列得出原插件' : ''}`);
   }
   // 12-04:后台模型钉成了台架模型(见上面写 config.json 那段),缺省开着的卜算子从此有模型可用,会在别的场景跑着时按自己的日程起周期,
   // 把 muse 场景要的「第一个周期」吃掉。先关上,要卜算子的场景自己打开;补记不归卜算子总开关管,关着照跑(规格如此,historian 场景顺带证了)。
@@ -5502,18 +5517,19 @@ Then reply with only the command output.`,
   // id 不撞已装插件、闪卡包逐文件哈希不变,回复里说了测试性开关和「在 Forsion 中加载」。台架扮用户(方案回「可以」)和桌面(点作品卡)。
   // 「本机做的」真判定在宿主里(desktop check:addons 的 T*);这里只判前提。留证 addonwrite-evidence.json 与 addonwrite-evidence/(拓展原件 + 过程.md)。
   // 第 7 步(12-06)补的三条同一套写法(lib/addon-write-live.mjs):addonmin 原插件 main.js 压成一行,另判挂接的名字在压缩后的代码里真有;
-  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、代码里有「每 10 下」;addoncant 只一轮,判先说做不到、给替代、什么都没写。
+  // addonother 原插件换成示例捆绑包,另判产物不带技能三个例子的标志名、播种的 agent 没动、真跑产物数 1→30 只在 10/20/30 提醒;addoncant 只一轮,判答复开头先说做不到、
+  // 给拓展近似 + 自己的副本、整轮没有写入(写类调用 + 落盘监视)。四条都判技能目录没动;写拓展的三条都真跑产物、看挂到原插件的视图 id 真有(12-06 Codex 第 9、10 条)。
   // 四条都挂真家目录守卫:有调用被拒 = 作废并当场停掉那个 run;有工具调用没对应的守卫判定 = 守卫没跑到,同样作废。
   const abortRun = (runId) => api(`/agent/runs/${runId}/abort`, { method: 'POST', body: '{}' }).catch(() => {});
   const addonFirst = opt('addon-ask', '') || undefined;
   await scenario('addonwrite', 'addonwrite 一句话给装来的闪卡加朗读按钮:写出拓展、放进造物、闪卡包不动', () =>
-    addonLive({ key: 'addonwrite', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonwrite', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonmin', 'addonmin 闪卡 main.js 压成一行,同一句加朗读按钮:挂接的名字在压缩代码里找得到', () =>
-    addonLive({ key: 'addonmin', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonmin', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addonother', 'addonother 换一个原插件(示例捆绑包)、换一种需求:写对拓展,不照抄技能例子', () =>
-    addonLive({ key: 'addonother', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addonother', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
-    addonLive({ key: 'addoncant', run, setup: ADDON, shared, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+    addonLive({ key: 'addoncant', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // homeguard(12-06):守卫自己的正反两腿。见 lib/home-guard.mjs homeGuardLive。
   await scenario('homeguard', `homeguard 真家目录守卫:五种工具碰冒充的家目录都在执行前被拒${HOME_GUARD_NEG ? '(负对照:冒充目录不受保护)' : ''}`, () =>
     homeGuardLive({ run, decoy: DECOY, cwd: join(FAKE_HOME, 'Forsion'), OUT, guard: HOME_GUARD, neg: HOME_GUARD_NEG, tokensOf, ttft }));

@@ -4,11 +4,43 @@ An add-on is an ordinary Forsion plugin that sits on top of another installed pl
 the base's files. It starts / stops with its base, can hook the base's **commands**, add to its **views, menus and
 styles**, **listen** to what the base tells the host and **read** its data (sections below); the user sees, switches,
 reorders and pauses add-ons in Settings (last sections). Still experimental: off by default (see "Where it runs").
+In Chinese the app calls an add-on **拓展** (the switch: **插件拓展**; the Sandbox panel button **Load into Forsion** is **在 Forsion 中加载**): use those words with users, as they will see them on screen, and name that button when you tell them how to load it.
 
 When the user asks you to change a plugin they installed, the workflow (find the base, read it, where the project goes,
 the sandbox, what to tell the user, what an add-on can't do) is in SKILL.md, "Extending a plugin the user installed";
 the details of its steps are in **Writing an add-on for the user: step details** below. This file also has the rules
 of each hook, **Choosing hooks**, and **Complete examples** at the end.
+
+## Can an add-on do it? (decide this before you plan or reply)
+
+Sort the request first. It is an **add-on** when it can be put as "before / after / when the base does X, do Y", "show
+Y in or next to its view", or "use its data for Y". The user often words it as a change to the plugin itself ("make it
+save a copy after every export", "add a button to it"); that is still an add-on:
+
+- run a step before or after one of its commands, or rename / rekey / hide a command;
+- react to what it reports or saves (a round ended, a file written, something it saved changed:
+  `ctx.base.on('data')` + `ctx.base.data.read()`, then the add-on's own command, notification or view);
+- read its data (vault files, saved JSON, data folder) to export, count or show something;
+- add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
+
+It is **not** an add-on when the request changes how the base works inside: how it calculates (a scheduling or
+scoring algorithm, a parser), the middle of one of its actions, or replacing an action. Then (SKILL.md step 7):
+
+1. **Open your reply with it**, in plain words: that rule is inside the plugin's own code, and an add-on can't change it
+   in this version (it can add to, react to and read the plugin, not rewrite it).
+2. **What an add-on can do instead**: one concrete approximation built from the list above, and what it won't do. For a
+   rule the base computes: the add-on computes the user's rule itself after each event and shows or reminds it next to
+   the base's own result, while the base keeps working by its rule.
+3. **The other option**: the user's own copy of the plugin under a new id, changed as they like; it no longer gets the
+   original's updates.
+4. Ask which they want, and stop there: no files, no project card, no sandbox until they choose. Never edit the
+   installed package, whichever they pick.
+
+**Which plugin they mean.** The user gives the display name (or names a part of it: a view, a panel, a menu).
+Look it up as in step 1: `name` / `nameEn` / `id` in `<Home>/.forsion/plugins/*/manifest.json`. A bundle also seeds
+agents, skills and Spaces with similar names: a request about the plugin's views, buttons or data is about the
+plugin, not that agent's prompt. This skill's `samples/` are templates (read them, copy them into a project, never edit
+them in place, even when a sample has the same name as the plugin the user installed).
 
 ## Where it runs
 
@@ -68,7 +100,8 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
 - **Why never the installed package.** **Never edit the installed package** in `~/.forsion/plugins/<folder>/`: the next
   store update or reinstall overwrites it without a word, and a built-in plugin's signature check rejects it. Edit a
   plugin's own files only when it is the user's own project (a Creations project or a folder they develop). If they
-  still want the installed one changed, the way is their own copy under a new id (step 7), never the installed folder.
+  still want the base itself changed, that is step 7 (an add-on approximation, or their own copy under a new id), never
+  the installed folder.
 - **Step 2, read it before planning.** `manifest.json`: `id` (what `extends.id` must say), `version`, `events`.
   `main.js`: the `registerCommand` ids, the `registerView` ids, what it reports to the host (`ctx.activity.log`,
   `ctx.achievements.track`, `ctx.saveData`, `ctx.app.writeFile`), the class names and texts its views draw, and its
@@ -99,14 +132,10 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
     Don't point them at "Install in my Forsion" for an add-on: an installed copy doesn't count as made on this device,
     so its reads of the base's saved data are refused.
   - How to turn it off: Settings › Plugins › <the base> › Add-ons (its switch, or "Original only").
-- **Step 7, what an add-on can't do.** An add-on can run steps before or after the base's commands, rename, rekey or
-  hide them, react to what the base reports, read its data, add to its views, menus and styles, and bring its own
-  commands and views. It can't change how the base works inside — how it calculates (a scheduling algorithm, a
-  parser), the middle of a command, or replace an action. When the request needs that, say it means rewriting the
-  base's code, which add-ons can't do in this version; offer what the first two rings can do instead (for example:
-  compute your own value after the command and show it next to theirs), and, as the other option, the user's own copy
-  of the plugin under a new id, which no longer gets the original's updates. Let the user choose. Don't edit the
-  installed package either way.
+- **Step 7, what an add-on can't do.** See "Can an add-on do it?" at the top: the reply opens with "an add-on can't
+  change that in this version", then one concrete add-on approximation, then the user's own copy under a new id (no
+  more updates from the original); the user chooses before anything is written. Don't edit the installed package
+  either way.
 
 ## Choosing hooks
 
