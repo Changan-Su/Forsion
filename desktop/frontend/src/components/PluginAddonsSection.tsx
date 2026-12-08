@@ -4,6 +4,7 @@
  *
  *  · 第一行总览「原版 x · N 个拓展」+「只跑原版」开关;下面每个拓展一行:名字 + 来源标签、它碰了什么(直接读挂接表)、
  *    状态小标签(只在不正常时出)、开关;拖动排序(或 Alt + ↑ / ↓);没有拓展时一行空状态。
+ *    标签、提示、卡上的「已暂停」都读拓展的整体状态(control.ts `addonStatus`,第 2 期第 1 步;以前这里自己从挂接表拼)。
  *  · 详情页顶部的提示(`PluginAddonsNotice`):熔断停住的拓展(看报错 / 重新启用)、体检没对上的拓展。
  *  · 拓展自己的详情页只说一句「这是谁的拓展」;原插件卡上一行「N 个拓展」(`PluginAddonsCount`)。
  *
@@ -13,12 +14,12 @@
  */
 import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
-import { pluginWanted, unmetPluginDeps, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
-  ADDON_FAULT_LIMIT, addonControlRevision, addonHold, addonHoldReason, addonMismatches, addonsOf, baseOfAddon, originalOnly,
+  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, originalOnly,
   reenableAddon, setAddonOrder, setOriginalOnly, subscribeAddonControl,
 } from '../amadeus/plugins/addons/control'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
@@ -98,30 +99,27 @@ function missingLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[
 type Tone = 'warn' | 'danger'
 interface RowView { badge?: { text: string; tone: Tone; state: string }; line: string; faded?: boolean }
 
-/** 一行的状态:先看用户的开关,再看宿主为什么停住它,最后看挂接表里有没有没对上的。 */
+/** 一行怎么画:读拓展的整体状态(control.ts `addonStatus`,优先级表在 addons/state.ts),这里只管每种状态的标签和那行字。
+ *  正常(照常 / 等它登记 / 还没出现 / 没法自动检查)不出标签,写它碰了什么。`data-addon-state` 的取值同第 1 期(冒烟按它判)。 */
 function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string): RowView {
-  const s = usePluginStore.getState()
-  if (a.blocked) return { badge: { text: blockedLabel(a), tone: 'warn', state: 'blocked' }, line: a.blockedReason || '', faded: true }
-  if (!pluginWanted(a, s.disabledIds)) return { line: t('settings.amadeusPlugins.addons.touch.off'), faded: true }
-  const held = addonHoldReason(a, s.plugins)
-  if (held === 'original-only') return { line: t('settings.amadeusPlugins.addons.touch.originalOnly'), faded: true }
-  if (held === 'faulted') {
-    const hold = addonHold(a)
-    const last = hold?.errors[hold.errors.length - 1]
-    return { badge: { text: t('settings.amadeusPlugins.addons.badge.faulted'), tone: 'danger', state: 'faulted' }, line: last ? t('settings.amadeusPlugins.addons.touch.faulted', { message: last }) : '' }
+  const s = addonStatus(a)
+  switch (s.state) {
+    case 'unreadable': return { badge: { text: t('settings.amadeusPlugins.addons.badge.unreadable'), tone: 'warn', state: 'unreadable' }, line: t('settings.amadeusPlugins.addons.touch.unreadable'), faded: true }
+    case 'blocked': return { badge: { text: blockedLabel(a), tone: 'warn', state: 'blocked' }, line: a.blockedReason || '', faded: true }
+    case 'off': return { line: t('settings.amadeusPlugins.addons.touch.off'), faded: true }
+    case 'original-only': return { line: t('settings.amadeusPlugins.addons.touch.originalOnly'), faded: true }
+    case 'faulted': {
+      const last = s.hold?.errors[s.hold.errors.length - 1]
+      return { badge: { text: t('settings.amadeusPlugins.addons.badge.faulted'), tone: 'danger', state: 'faulted' }, line: last ? t('settings.amadeusPlugins.addons.touch.faulted', { message: last }) : '' }
+    }
+    case 'failed': return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
+    case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
+    case 'base-missing':
+    case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
+    case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required) }
+    case 'partial': return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: s.mismatched.optional.length }), tone: 'warn', state: 'partial' }, line: missingLine(t, base, s.mismatched.optional) }
+    default: return { line: touchedLine(t, base, addonHooks.byAddon(a.id), baseName) }
   }
-  const error = s.lastSetupError[a.id]
-  if (error) return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: error }
-  if (!s.activeIds.includes(a.id)) {
-    const unmet = unmetPluginDeps(a, { plugins: s.plugins, activeIds: s.activeIds, disabledIds: s.disabledIds })
-    if (unmet.some((u) => u.reason === 'version')) return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
-    return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
-  }
-  const { required, optional } = addonMismatches(a.id)
-  if (required.length) return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, required) }
-  const hooks = addonHooks.byAddon(a.id)
-  if (optional.length) return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: optional.length }), tone: 'warn', state: 'partial' }, line: missingLine(t, base, optional) }
-  return { line: touchedLine(t, base, hooks, baseName) }
 }
 
 /** 状态小标签:和页头「外部」那枚同一种(细描边、小圆角),只换颜色。 */
@@ -262,20 +260,22 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
   const activeIds = usePluginStore.getState().activeIds
   const addons = addonsOf(base.id, plugins)
   const baseName = pluginDisplayName(base, locale)
-  const faulted = addons.filter((a) => !a.blocked && addonHoldReason(a, plugins) === 'faulted')
+  const status = new Map(addons.map((a) => [a.id, addonStatus(a)]))
+  // 熔断停住的:看宿主停住它的原因(同第 1 期:不看用户的开关,关着的也列出来好「重新启用」)
+  const faulted = addons.filter((a) => !a.blocked && status.get(a.id)!.holdReason === 'faulted')
   const items: string[] = []
   for (const a of addons) {
     if (!activeIds.includes(a.id)) continue
-    const { required, optional } = addonMismatches(a.id)
+    const { mismatched } = status.get(a.id)! // 在跑的拓展这一次核对的结论(同第 1 期:不让「已停住」盖过去)
     const name = pluginDisplayName(a, locale)
-    if (required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
-    else if (optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
+    if (mismatched.required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
+    else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
   }
   if (!faulted.length && !items.length) return null
   return (
     <div className="plugin-card plugin-addons-notice" data-plugin-addons-notice={base.id}>
       {faulted.map((a) => {
-        const hold = addonHold(a)
+        const hold = status.get(a.id)!.hold
         return (
           <div key={a.id} className="plugin-addons-notice-item" data-addon-faulted={a.id}>
             <div className="plugin-addons-notice-text"><AlertCircle size={14} aria-hidden className="plugin-addons-notice-icon--danger" />
@@ -330,15 +330,15 @@ export const PluginAddonsCount = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   )
 })
 
-/** 拓展自己的卡上:宿主停住它时一枚小标签(不在等前置、也不是加载失败)。 */
+/** 拓展自己的卡上:宿主停住它时一枚小标签(读整体状态:挡下 / 关着时不出,不在等前置、也不是加载失败)。 */
 export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   const { t } = useI18n()
   useAddonRevisions()
-  const plugins = usePluginStore((s) => s.plugins)
-  const disabledIds = usePluginStore((s) => s.disabledIds)
-  if (!p.extends?.length || p.blocked || !pluginWanted(p, disabledIds)) return null
-  const held = addonHoldReason(p, plugins)
-  if (held === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
-  if (held === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
+  usePluginStore((s) => s.plugins)
+  usePluginStore((s) => s.disabledIds)
+  if (!p.extends?.length) return null
+  const { state } = addonStatus(p)
+  if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
+  if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
   return null
 })

@@ -1,0 +1,121 @@
+/**
+ * 一个拓展整体此刻是什么状态(插件拓展第 2 期第 1 步「地基」,2026-12-08)。纯函数,不碰 store、不碰存储:
+ * 宿主那一面(control.ts 的 `addonStatus`)把开关、停住、前置、挂接表的事实收齐交进来,这里按一张优先级表推出一个状态。
+ * 设置页那一行的标签、详情页顶部的提示、体检的信、上次体检的记录都读这一处(以前设置页自己从挂接表拼标签)。
+ *
+ * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
+ *
+ *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 原插件没在跑
+ *   > 已暂停 · 没对上 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
+ *
+ * 为什么这样排:
+ *  · 读不到最先:判断要用的东西都读不出来,后面每一条都无从谈起(当「不知道」:不启用、不改记录)。
+ *  · 门禁、用户的开关、只跑原版、熔断、加载失败、前置没齐都是「拓展没在跑」的原因,先说为什么没在跑;它们之间沿用设置页原来的先后
+ *    (门禁挡下时别的都无从谈起;用户自己关的先于宿主替他停的 —— 用户把它打开时熔断就解开了,所以关着时不提熔断;
+ *    只跑原版是用户在原插件上的选择,先于熔断;版本太低先于没装 / 没在跑,与设置页原来只认「版本」那一条一致)。
+ *  · 拓展在跑时才看挂接:必需的没对上(整个拓展停了)> 可有可无的没对上(少一处)> 三种「不算错」的(等它登记、还没出现、
+ *    没法自动检查;今天都不出标签)> 照常。不算错的三种里,命令运行中才登记那种排最前:这次启动结束还没出现就会改判没对上。
+ *
+ * 留位不计算(类型里有,这一步没有规则):数据格式变了(第 2 步)、不稳定改法等确认(第 4 期)、已并入原版(第 3 期)。
+ * 单条挂接被硬闸标 'faulted'(界面锚点选择器写错 / 跟原插件打起来,view.ts):那一条这次装载里不再挂,不改整体状态
+ * (第 1 期的设置页就不给它标签),只算进 `counts`。
+ */
+import type { AddonHookStatus, AddonState } from './types'
+
+/** 推导用到的那一面挂接:状态 + 是否可有可无。`status` 是调用方给的「有效状态」:挂接表里 'ok' 的那些,
+ *  命令还没登记的给 'waiting'、样式给 'unchecked'(见 control.ts `addonStatus`;挂接表本身不写这两种)。 */
+export interface AddonStateHook {
+  status: AddonHookStatus
+  optional?: boolean
+}
+
+/** 一个拓展此刻的事实(宿主收齐)。 */
+export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
+  /** 拓展或原插件的声明、或判断要用的记录读不出来(今天的实时输入里没有能触发它的,第 2、3 步接上读失败的那几处)。 */
+  unreadable?: boolean
+  /** 门禁挡下(不兼容 / 清单有问题:extends 写错、带引擎那一半、入口读不了)。 */
+  blocked?: boolean
+  /** 用户的开关开着。 */
+  enabled: boolean
+  /** 原插件开着「只跑原版」。 */
+  originalOnly?: boolean
+  /** 被熔断停住(这一版;开发副本不熔断)。 */
+  faulted?: boolean
+  /** 这次装载 setup 出错。 */
+  setupFailed?: boolean
+  /** 拓展此刻在跑。 */
+  active: boolean
+  /** 没在跑时前置为什么没齐:原插件(或别的前置)版本太低 / 没装 / 没在跑。齐了 = undefined。 */
+  deps?: 'too-old' | 'missing' | 'off'
+  /** 它登记的挂接(没在跑时挂接表里没有它的条目)。 */
+  hooks: readonly H[]
+}
+
+export interface AddonStateResult<H extends AddonStateHook = AddonStateHook> {
+  state: AddonState
+  /** 让它落到这个状态的那几条:mismatch = 必需的没对上那几条;partial = 可有可无的没对上那几条;
+   *  waiting / not-shown / unchecked = 那几条;别的状态 = 空。 */
+  hooks: H[]
+  /** 没对上的挂接,按必需 / 可有可无分开(设置页那一行写明哪几处、信里说「没对上 / 少一处」)。 */
+  mismatched: { required: H[]; optional: H[] }
+  /** 各有效状态的挂接条数(第 2 步的汇总通知用)。 */
+  counts: Partial<Record<AddonHookStatus, number>>
+}
+
+/** 一条规则:`when` 成立 → 状态就是 `state`;`pick` 挑出让它成立的那几条挂接。 */
+export interface AddonStateRule {
+  state: AddonState
+  when(input: AddonStateInput): boolean
+  pick?(hooks: readonly AddonStateHook[]): AddonStateHook[]
+}
+
+const withStatus = (status: AddonHookStatus) => (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === status)
+const requiredMismatch = (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === 'mismatch' && !h.optional)
+const optionalMismatch = (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === 'mismatch' && !!h.optional)
+const any = (pick: (hooks: readonly AddonStateHook[]) => AddonStateHook[]) => (i: AddonStateInput): boolean => i.active && pick(i.hooks).length > 0
+
+/** 优先级表:从上往下第一条成立的就是这个拓展的状态。改顺序 = 改产品口径,state.test.ts 会红。 */
+export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
+  { state: 'unreadable', when: (i) => !!i.unreadable },
+  { state: 'blocked', when: (i) => !!i.blocked },
+  { state: 'off', when: (i) => !i.enabled },
+  { state: 'original-only', when: (i) => !!i.originalOnly },
+  { state: 'faulted', when: (i) => !!i.faulted },
+  { state: 'failed', when: (i) => !!i.setupFailed },
+  { state: 'base-too-old', when: (i) => !i.active && i.deps === 'too-old' },
+  { state: 'base-missing', when: (i) => !i.active && i.deps === 'missing' },
+  { state: 'base-off', when: (i) => !i.active },
+  { state: 'mismatch', when: any(requiredMismatch), pick: requiredMismatch },
+  { state: 'partial', when: any(optionalMismatch), pick: optionalMismatch },
+  { state: 'waiting', when: any(withStatus('waiting')), pick: withStatus('waiting') },
+  { state: 'not-shown', when: any(withStatus('not-shown')), pick: withStatus('not-shown') },
+  { state: 'unchecked', when: any(withStatus('unchecked')), pick: withStatus('unchecked') },
+  { state: 'running', when: () => true },
+]
+
+/** 全部状态(含留位的三种):读记录时认得出来的取值。 */
+export const ADDON_STATES: readonly AddonState[] = [
+  ...ADDON_STATE_RULES.map((r) => r.state),
+  'data-changed', 'confirm', 'merged',
+]
+
+/** 这几种状态里拓展在跑(挂接在挂着)。 */
+export const ADDON_RUNNING_STATES: ReadonlySet<AddonState> = new Set<AddonState>(['partial', 'waiting', 'not-shown', 'unchecked', 'running'])
+
+/** 没对上的挂接,按必需 / 可有可无分开(只看挂接表里的状态,不看拓展在不在跑)。 */
+export function splitMismatches<H extends AddonStateHook>(hooks: readonly H[]): { required: H[]; optional: H[] } {
+  return { required: requiredMismatch(hooks) as H[], optional: optionalMismatch(hooks) as H[] }
+}
+
+/** 推出一个拓展的整体状态。 */
+export function deriveAddonState<H extends AddonStateHook>(input: AddonStateInput<H>): AddonStateResult<H> {
+  const counts: Partial<Record<AddonHookStatus, number>> = {}
+  for (const h of input.hooks) counts[h.status] = (counts[h.status] ?? 0) + 1
+  const rule = ADDON_STATE_RULES.find((r) => r.when(input as AddonStateInput))!
+  return {
+    state: rule.state,
+    hooks: (rule.pick ? rule.pick(input.hooks) : []) as H[],
+    mismatched: input.active ? splitMismatches(input.hooks) : { required: [], optional: [] },
+    counts,
+  }
+}

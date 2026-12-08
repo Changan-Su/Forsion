@@ -3875,10 +3875,12 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
   // 插件拓展第 5 步(addons/control.ts):熔断、只跑原版、体检要读 store、要对齐。只交引用;开关关着时那边一样都不挂。
   attachAddonHost({
-    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands } },
+    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
+    wanted: (p) => pluginWanted(p, get().disabledIds),
+    unmet: (p) => unmetPluginDeps(p, get()),
     reconcile: () => reconcile(),
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
-      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands) fn()
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views) fn()
     }),
     onSettled: onPluginSetupSettled,
     settled: pluginSetupSettled,

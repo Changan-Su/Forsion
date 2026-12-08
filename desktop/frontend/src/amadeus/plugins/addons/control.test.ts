@@ -417,7 +417,7 @@ describe('⑥ 记录读不出来', () => {
     expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBe('{broken')
   })
 
-  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名四份记录逐项不变(先让四份都有内容,发信记录也非空)', async () => {
+  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名、拓展面快照、上次体检几份记录逐项不变(先让几份都有内容,发信记录也非空)', async () => {
     control.resetAddonControlForTest({ check: checkHookTarget })
     env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
     env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
@@ -447,6 +447,10 @@ describe('⑥ 记录读不出来', () => {
       prefs: control.ADDON_CONTROL_KEY, // 只跑原版 + 排序
       notified: 'forsion.pluginAddons.notified', // 发信记录
       events: control.ADDON_EVENTS_KEY, // 见过的活动名
+      // 第 2 期第 1 步加的两份:原插件拓展面的快照(1.4.2 / 1.5.0 两版)、两个拓展上次体检的记录
+      surface: 'forsion.pluginAddons.surface.v1.flashcards',
+      checkedBackup: 'forsion.pluginAddons.checked.v1.backup',
+      checkedAnki: 'forsion.pluginAddons.checked.v1.anki',
     } as const
     const records = () => Object.fromEntries(Object.entries(KEYS).map(([k, key]) => [k, localStorage.getItem(key)])) as Record<keyof typeof KEYS, string | null>
     const held = records()
@@ -454,6 +458,9 @@ describe('⑥ 记录读不出来', () => {
     expect(JSON.parse(held.prefs ?? 'null')).toMatchObject({ order: { flashcards: ['anki', 'backup'] } })
     expect(JSON.parse(held.notified ?? 'null')).toEqual({ flashcards: { version: '1.5.0', sent: ['backup:mismatch'] } })
     expect(JSON.parse(held.events ?? 'null')).toMatchObject({ flashcards: { declared: ['review'] } })
+    expect(JSON.parse(held.surface ?? 'null').versions.map((x: { version: string }) => x.version)).toEqual(['1.5.0', '1.4.2'])
+    expect(JSON.parse(held.checkedBackup ?? 'null')).toMatchObject({ base: 'flashcards', baseVersion: '1.4.2', state: 'running' })
+    expect(JSON.parse(held.checkedAnki ?? 'null')).toMatchObject({ base: 'flashcards', baseVersion: '1.4.2' })
     const snap = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.')).sort().map((k) => [k, localStorage.getItem(k)]))
     const before = snap()
     expect(Object.keys(before).sort()).toEqual(Object.values(KEYS).slice().sort())
@@ -465,6 +472,9 @@ describe('⑥ 记录读不出来', () => {
       expect(now.prefs, `${step}:排序`).toBe(held.prefs)
       expect(now.notified, `${step}:发信记录`).toBe(held.notified)
       expect(now.events, `${step}:见过的活动名`).toBe(held.events)
+      expect(now.surface, `${step}:拓展面快照`).toBe(held.surface)
+      expect(now.checkedBackup, `${step}:上次体检(backup)`).toBe(held.checkedBackup)
+      expect(now.checkedAnki, `${step}:上次体检(anki)`).toBe(held.checkedAnki)
       expect(snap(), step).toEqual(before)
     }
     // 拓展的 manifest.json 读不出来:主进程整条不列(ipc.addons.test ③e)→ 它不起,别人照常。

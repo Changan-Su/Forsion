@@ -63,6 +63,12 @@ registerMessages({
   'settings.amadeusPlugins.addons.badge.partial': { zh: '{n} 处没对上', en: '{n} not matched' },
   'settings.amadeusPlugins.addons.badge.tooOld': { zh: '原插件版本太低', en: 'Base plugin too old' },
   'settings.amadeusPlugins.addons.badge.originalOnly': { zh: '只跑原版中', en: 'Original only' },
+  // 读不到(第 2 期第 1 步:整体状态里有这一格;拓展或原插件的声明、判断要用的记录读不出来 → 当不知道,先不启用)
+  'settings.amadeusPlugins.addons.badge.unreadable': { zh: '读不到', en: 'Can’t read' },
+  'settings.amadeusPlugins.addons.touch.unreadable': {
+    zh: '读不出它或原插件的声明，先不启用，记录也不动。',
+    en: 'Couldn’t read this add-on or its base plugin, so it stays off and nothing is changed.',
+  },
   // 详情页顶部的提示
   'settings.amadeusPlugins.addons.notice.faulted': {
     zh: '「{name}」1 分钟内出错 {count} 次，已暂停。{base}本身不受影响。',

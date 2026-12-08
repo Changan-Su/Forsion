@@ -54,12 +54,14 @@
  *   活动:那一条标没对上,原插件再记一次就复原、那一次的事件送到,退回旧版也复原;菜单里拓展加的那一项连错三次只停它(第 5 条
  *   菜单那一路);叠在 Forsion Extend 上的、写了账号声明的拓展 ctx.account 都没有 request,普通插件有(第 13 条)。
  *   关着(VO):同样的换版和操作,拓展都挡下、什么都没发生。细节见 upgradeHalf 上面的注释。
+ *   第 2 期第 1 步(V15 / V16,2026-12-08):同一轮换版里读主窗 localStorage —— 闪卡「拓展面」按版本的快照(两版都在、比得出改名、
+ *   退回旧版挪到最新、最多 3 版、这一版记过的活动名并进来)和每个拓展「上次体检」的原插件版本 + 整体状态。
  *
  * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
- *   V2–V14 必须红(证明换版那几条判的是真的改动、不是版本号),V1 照绿。
+ *   V2–V16 必须红(证明换版那几条判的是真的改动、不是版本号),V1 照绿。
  *   结尾打一行 `IDS: …`(这次实际跑过的用例 id,按出现顺序),result.json 的 ids 同一份。
  *   --nc=ui-off 让界面那次「开着」其实写成关 —— U1–U11 必须红(证明界面检查认得出拓展在不在);S12 / S13 要拓展在跑,这时不跑(打一行 SKIP)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
@@ -588,6 +590,9 @@ ctx.base.data.read().then((d) => { s.local.data = d && d.smoke }, (e) => { s.loc
 // ───────────────────────────── 第 5 步:设置页 ─────────────────────────────
 const KEY = 'forsion.pluginAddons.v1' // 只跑原版、排序
 const HOLD_PREFIX = 'forsion.pluginAddons.hold.' // 熔断停住:一个拓展一条
+/** 第 2 期第 1 步(addons/surface.ts):原插件「拓展面」按版本的快照、拓展上次体检的记录。 */
+const SURFACE_KEY = 'forsion.pluginAddons.surface.v1.flashcards'
+const CHECKED_PREFIX = 'forsion.pluginAddons.checked.v1.'
 /** 在 N8 之后跑:闪卡上挂着 ADDON(接命令前后 + 听事)、ADDON2、OVERLAY_ADDON(C5 停用了,开关关着)。 */
 async function settingsSection(app, win, fl) {
   const up = async (id) => (await smoke(win)).up[id] || 0
@@ -1644,6 +1649,11 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       return { flipped, view: cnt(f1.flip, UPG.VIEW) - cnt(f0.flip, UPG.VIEW), req: cnt(f1.flip, UPG.VIEW_REQ) - cnt(f0.flip, UPG.VIEW_REQ), rate: await inView(`[data-v-rate="${UPG.VIEW}"]`) }
     }
     const hdrs = async () => ({ view: await inView(`[data-v-hdr="${UPG.VIEW}"]`), req: await inView(`[data-v-hdr="${UPG.VIEW_REQ}"]`), fcHdr: await inView('.fc-hdr'), fcHead: await inView('.fc-head') })
+    /** 第 2 期第 1 步:主窗 localStorage 里闪卡「拓展面」的快照、几个拓展「上次体检」的记录(原样 JSON;读不出来 = 'unreadable')。 */
+    const records = () => win.evaluate(([surfaceKey, checkedPrefix, ids]) => {
+      const read = (k) => { const raw = localStorage.getItem(k); if (raw == null) return null; try { return JSON.parse(raw) } catch { return 'unreadable' } }
+      return { surface: read(surfaceKey), checked: Object.fromEntries(ids.map((id) => [id, read(checkedPrefix + id)])) }
+    }, [SURFACE_KEY, CHECKED_PREFIX, UPG_ON_FC])
     // 设置浮窗:同一个一直开着(点「重新加载」用);fresh = 关掉重开(锚点的打开次数记在 localStorage,浮窗不跟着重新体检)
     const settings = async (fresh = false) => {
       if (fl && fresh) { await fl.close().catch(() => {}); fl = null; await win.waitForTimeout(400) }
@@ -1694,6 +1704,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     snap.p0.rows = await rows('flashcards', UPG_ON_FC)
     snap.p0.letters = letters.length
+    snap.p0.rec = await records()
 
     // ── cmd:命令改名 + 只改标题(检查第 6 条)
     const A = snap.A = { reload: await reloadTo('cmd') }
@@ -1706,8 +1717,10 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     await win.waitForTimeout(1500) // 再等一等:有第二封就数得到
     A.letters = lettersFor(vers.cmd.version)
+    A.rec = await records()
     A.back = { reload: await reloadTo('base') }
     A.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || !r[UPG.RENAME]?.state)
+    A.back.rec = await records()
     A.back.open = await runOpen()
     await closeReview()
     A.back.letters = letters.length
@@ -1756,6 +1769,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await closeReview()
     await win.waitForTimeout(1000)
     B.letters = lettersFor(vers.event.version).length
+    B.rec = await records()
     B.back = { reload: await reloadTo('base') }
     B.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || (!r[UPG.SIG_OPT]?.state && !r[UPG.SIG_REQ]?.state))
     B.back.open = await runOpen()
@@ -1782,8 +1796,10 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     G.open = await runOpen()
     await closeReview()
     G.letters = lettersFor(vers.event.version).length
+    G.rec = await records()
     B.final = { reload: await reloadTo('base') }
     B.final.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || UPG_ON_FC.every((id) => !r[id]?.state))
+    B.final.rec = await records()
 
     // ── 菜单(检查第 5 条菜单那一路):拓展加的那一项点了异步出错,1 分钟内 3 次
     const M = snap.menu = { menus: [] }
@@ -1932,6 +1948,42 @@ function judgeUpgradeOn(s) {
       && acct[UPG.ACCT_DECL]?.hasBase && acct[UPG.ACCT_DECL].hasAccount && acct[UPG.ACCT_DECL].request === false
       && acct[UPG.MENU_BASE]?.hasAccount === true && acct[UPG.MENU_BASE].request === true,
     JSON.stringify({ extend: ext && [ext.version, ext.blocked, ext.hasCode], acct }))
+  judgeRecordsOn(s)
+}
+
+/** 第 2 期第 1 步(V15 / V16):主窗 localStorage 里按版本落盘的那两份。 */
+function judgeRecordsOn(s) {
+  const { base, cmd, cls, event } = s.versions
+  const ver = (rec, v) => (rec?.surface?.versions || []).find((x) => x.version === v) || null
+  const order = (rec) => (rec?.surface?.versions || []).map((x) => x.version)
+  const has = (snap, kind, name) => !!snap && Array.isArray(snap[kind]) && snap[kind].includes(name)
+  const names = (snap) => snap && { commands: snap.commands, views: snap.views, events: snap.events, logged: snap.logged }
+  const SHAPE = ['commands', 'events', 'first', 'incomplete', 'late', 'logged', 'seen', 'version', 'views']
+  const strs = (list) => Array.isArray(list) && list.every((n) => typeof n === 'string' && n.length < 80)
+  const namesOnly = (rec) => rec?.surface?.v === 1 && rec.surface.packageId === 'flashcards' && (rec.surface.versions || []).every((x) =>
+    JSON.stringify(Object.keys(x).sort()) === JSON.stringify(SHAPE) && ['commands', 'views', 'events', 'logged'].every((k) => strs(x[k]))
+      && strs(x.late?.commands) && strs(x.late?.views) && x.incomplete.length === 0)
+  const p0 = s.p0.rec, A = s.A.rec, Ab = s.A.back.rec, B = s.B.rec, G = s.B.again.rec, F = s.B.final.rec
+  const b0 = ver(p0, base), aBase = ver(A, base), aCmd = ver(A, cmd), eBase = ver(B, base), eEvent = ver(B, event), gEvent = ver(G, event)
+  check(`V15 第 2 期第 1 步:原插件的「拓展面」按版本落盘(只记名字)—— 旧版 ${base} 起来就有一份(命令 flashcards-open / flashcards-from-note、视图 review、声明的活动 review);换到 ${cmd} 后两版都在:新版是 flashcards-generate、没有 flashcards-from-note,旧版那份没被改;退回旧版那一版挪到最新;${event} 那份没有声明 review,做完一轮复习后「这一版记过」里有 review;全程最多 3 个版本(最久没见过的 ${cmd} 被丢掉)`,
+    namesOnly(p0) && namesOnly(A) && namesOnly(F)
+      && JSON.stringify(order(p0)) === JSON.stringify([base]) && has(b0, 'commands', 'flashcards-open') && has(b0, 'commands', 'flashcards-from-note') && has(b0, 'views', 'review') && has(b0, 'events', 'review')
+      && JSON.stringify(order(A)) === JSON.stringify([base, cmd]) && JSON.stringify(names(aBase)) === JSON.stringify(names(b0))
+      && has(aCmd, 'commands', 'flashcards-generate') && has(aCmd, 'commands', 'flashcards-open') && !has(aCmd, 'commands', 'flashcards-from-note') && has(aCmd, 'views', 'review')
+      && JSON.stringify(order(Ab)) === JSON.stringify([cmd, base])
+      && has(eBase, 'events', 'review') && !!eEvent && !has(eEvent, 'events', 'review') && !has(eEvent, 'logged', 'review')
+      && has(gEvent, 'logged', 'review') && !has(gEvent, 'events', 'review')
+      && order(F).length === 3 && order(F)[2] === base && !order(F).includes(cmd) && order(F).includes(cls) && order(F).includes(event),
+    JSON.stringify({ p0: p0?.surface, cmd: order(A), cmdSnap: aCmd && { commands: aCmd.commands, views: aCmd.views }, back: order(Ab), event: eEvent && { events: eEvent.events, logged: eEvent.logged }, again: gEvent && { logged: gEvent.logged }, final: order(F) }).slice(0, 1500))
+  const ck = (rec, id) => rec?.checked?.[id] || null
+  const is = (c, v, state) => !!c && c.v === 1 && c.base === 'flashcards' && c.baseVersion === v && c.addonVersion === '0.1.0' && c.state === state
+  check(`V16 第 2 期第 1 步:每个拓展「上次体检」记下原插件的版本和整体状态(主窗写)—— 旧版 ${base} 下「${UPG_NAME[UPG.RENAME]}」running;换到 ${cmd} 后它记 mismatch、只改标题那个记 running;退回旧版又是 ${base} · running;换到 ${event} 后可有可无的那个 partial、必需的 mismatch,做完一轮复习两个都回到 running`,
+    is(ck(p0, UPG.RENAME), base, 'running') && is(ck(p0, UPG.TITLE), base, 'running')
+      && is(ck(A, UPG.RENAME), cmd, 'mismatch') && is(ck(A, UPG.TITLE), cmd, 'running')
+      && is(ck(Ab, UPG.RENAME), base, 'running')
+      && is(ck(B, UPG.SIG_OPT), event, 'partial') && is(ck(B, UPG.SIG_REQ), event, 'mismatch')
+      && is(ck(G, UPG.SIG_OPT), event, 'running') && is(ck(G, UPG.SIG_REQ), event, 'running'),
+    JSON.stringify({ p0: p0?.checked, cmd: A?.checked && [ck(A, UPG.RENAME), ck(A, UPG.TITLE)], back: ck(Ab, UPG.RENAME), event: B?.checked && [ck(B, UPG.SIG_OPT), ck(B, UPG.SIG_REQ)], again: G?.checked && [ck(G, UPG.SIG_OPT), ck(G, UPG.SIG_REQ)] }).slice(0, 1500))
 }
 
 function judgeUpgradeOff(s) {
@@ -1960,7 +2012,7 @@ function judgeUpgradeOff(s) {
   check('VO5 关着:原插件的菜单原样(只有它自己那一项),点了照跑;没有停住的记录',
     M.menus.length === 3 && M.menus.every((t) => JSON.stringify(t) === JSON.stringify([UPG_MENU_ITEM])) && M.base === 1 && M.badRuns === 0 && M.hold == null,
     JSON.stringify({ menus: M.menus, base: M.base, badRuns: M.badRuns, hold: M.hold }))
-  check('VO6 关着:全程收件箱一封信都没有;localStorage 里没有拓展的记录(forsion.pluginAddons.* / forsion.addonAnchors.*);闪卡详情页没有「拓展」一节',
+  check('VO6 关着:全程收件箱一封信都没有;localStorage 里没有拓展的记录(forsion.pluginAddons.* / forsion.addonAnchors.*,含第 2 期的拓展面快照、上次体检);闪卡详情页没有「拓展」一节',
     s.letters.length === 0 && s.lsKeys.length === 0 && s.section === 0,
     JSON.stringify({ letters: s.letters.length, lsKeys: s.lsKeys, section: s.section }))
 }

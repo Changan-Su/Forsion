@@ -32,7 +32,11 @@
  *                                           (体检和原插件记待证实的名字时写,只在集合长了 / 某个名字的版本变了才写:
  *                                           别的窗口收到 storage 事件会重新体检,无条件写就是跨窗口死循环;
  *                                           读不出来的同一份原文只另存一次)
- * 体检结果每个窗口自己算(各窗口有各自的插件实例和挂接表)。
+ *    `forsion.pluginAddons.surface.v1.<原插件>`  原插件「拓展面」按版本的快照(第 2 期第 1 步,surface.ts;体检核对前并,只增不减)
+ *    `forsion.pluginAddons.checked.v1.<拓展>`    拓展上次体检时原插件的版本和整体状态(第 2 期第 1 步,surface.ts;只主窗写)
+ *                                           这两份读不出来 = 不知道:不写、不覆盖,只报一条开发日志(不另存原文)。
+ * 体检结果每个窗口自己算(各窗口有各自的插件实例和挂接表)。整体状态(拓展照常 / 少一处 / 没对上 / 停住 …)由 `addonStatus`
+ * 按 state.ts 的优先级表推,设置页、提示、信、上次体检的记录都读它。
  *
  * 读失败:某一份读不出来时当「不知道」—— 不停住任何拓展(停住是宿主替用户做的临时决定,不是用户的数据),也不拿空的覆盖:
  * 要写之前先把读不出来的原文原样另存到 `<key>.unreadable.<时间>`,另存不成就不写。停住记录写不进去(存储满)时,
@@ -48,9 +52,12 @@ import { pluginDisplayName } from '../display'
 import type { AmadeusPlugin } from '../types'
 import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './attribution'
 import { addonsEnabled } from './flag'
+import { checkCommandTarget } from './commands'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
 import { setActivityProbe } from './signals'
+import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
+import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, noteAddonCheckup, noteAddonSurface, resetAddonSurfaceForTest } from './surface'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import './messages'
 
@@ -98,7 +105,15 @@ export interface AddonStoreHost {
     plugins: readonly AmadeusPlugin[]
     activeIds: readonly string[]
     commands: readonly { pluginId: string; item: { id: string } }[]
+    /** 第 2 期第 1 步加:拓展面快照记原插件登记的视图。 */
+    views: readonly { pluginId: string; item: { id: string } }[]
+    /** 第 2 期第 1 步加:整体状态的「加载失败」。 */
+    lastSetupError: Readonly<Record<string, string | undefined>>
   }
+  /** 用户的开关开着吗(pluginWanted;第 2 期第 1 步加)。 */
+  wanted(p: AmadeusPlugin): boolean
+  /** 还差哪些前置(unmetPluginDeps;第 2 期第 1 步加)。 */
+  unmet(p: AmadeusPlugin): readonly { reason: string }[]
   /** 重新对齐「哪些插件该跑」(desiredIds 会经 host.ts 的 addonHeld 问这里)。 */
   reconcile(): void
   /** 插件表 / 在跑的 / 命令表变了。返回退订。 */
@@ -403,10 +418,64 @@ const inboxTried = new Set<string>()
 const claim = (h: AddonHookRecord, status: AddonHookStatus): void => { mine.set(h, status); addonHooks.setStatus(h.id, status) }
 const release = (h: AddonHookRecord): void => { mine.delete(h); addonHooks.setStatus(h.id, 'ok') }
 
-/** 挂接没对上、拓展因此停住的那几条(给设置页和信)。 */
+/** 挂接没对上的那几条,按必需 / 可有可无分开(同 `addonStatus().mismatched`,只看挂接表)。 */
 export function addonMismatches(addonId: string): { required: AddonHookRecord[]; optional: AddonHookRecord[] } {
-  const hooks = addonHooks.byAddon(addonId).filter((h) => h.status === 'mismatch')
-  return { required: hooks.filter((h) => !h.optional), optional: hooks.filter((h) => h.optional) }
+  return splitMismatches(addonHooks.byAddon(addonId))
+}
+
+// ── 整体状态(第 2 期第 1 步:设置页、提示、信、上次体检的记录都读这一处) ─────────────
+
+/** 推导时交给 state.ts 的一条挂接:有效状态 + 挂接表里那一条。 */
+interface StatusHook { status: AddonHookStatus; optional?: boolean; record: AddonHookRecord }
+
+/** 一个拓展此刻的整体状态,连同推出它的事实。 */
+export interface AddonStatus extends AddonStateResult<AddonHookRecord> {
+  /** 宿主为什么停住它(addonHoldReason 的结论:只跑原版先于熔断)。不看用户的开关。 */
+  holdReason: 'original-only' | 'faulted' | null
+  /** 熔断那条记录(看报错用)。 */
+  hold?: AddonHold
+  /** 加载失败的报错。 */
+  setupError?: string
+}
+
+/** 挂接表里状态是 'ok' 的那几条再细分:命令这次还没登记(原插件还没落定)= 'waiting',样式 = 'unchecked'。
+ *  只在这里推,不写进挂接表(signals / 体检 / view.ts 都按 status === 'ok' 判,写了就是行为变更)。 */
+function effectiveStatus(h: AddonHookRecord, commands: readonly { pluginId: string; item: { id: string } }[]): AddonHookStatus {
+  if (h.status !== 'ok') return h.status
+  if (h.kind === 'style') return 'unchecked'
+  if (h.kind.startsWith('command-') && checkCommandTarget(h, commands, !!host?.settled(h.baseId)) === 'not-yet') return 'waiting'
+  return 'ok'
+}
+
+/** 一个拓展此刻的整体状态(state.ts 的优先级表)。宿主还没接上 = 读不到。 */
+export function addonStatus(a: AmadeusPlugin): AddonStatus {
+  if (!host) return { state: 'unreadable', hooks: [], mismatched: { required: [], optional: [] }, counts: {}, holdReason: null }
+  const snap = host.snapshot()
+  const holdReason = addonHoldReason(a, snap.plugins)
+  const hold = addonHold(a)
+  const setupError = snap.lastSetupError[a.id] || undefined
+  const unmet = host.unmet(a)
+  const hooks: StatusHook[] = addonHooks.byAddon(a.id).map((h) => ({ status: effectiveStatus(h, snap.commands), optional: h.optional, record: h }))
+  const r = deriveAddonState<StatusHook>({
+    blocked: !!a.blocked,
+    enabled: host.wanted(a),
+    originalOnly: holdReason === 'original-only',
+    faulted: holdReason === 'faulted',
+    setupFailed: !!setupError,
+    active: snap.activeIds.includes(a.id),
+    deps: unmet.some((u) => u.reason === 'version') ? 'too-old' : unmet.some((u) => u.reason === 'missing') ? 'missing' : unmet.length ? 'off' : undefined,
+    hooks,
+  })
+  const rec = (list: StatusHook[]): AddonHookRecord[] => list.map((h) => h.record)
+  return {
+    state: r.state,
+    hooks: rec(r.hooks),
+    mismatched: { required: rec(r.mismatched.required), optional: rec(r.mismatched.optional) },
+    counts: r.counts,
+    holdReason,
+    ...(hold ? { hold } : {}),
+    ...(setupError ? { setupError } : {}),
+  }
 }
 
 function scheduleCheckup(): void {
@@ -509,6 +578,8 @@ export function runAddonCheckup(): void {
   // 这次起来已经落定的原插件:第 2 步的命令核对据此把「没登记」从「还没出现」改判成「没了」(AddonPresenceEnv.settledBases)。
   const settledBases = snap.plugins.filter((p) => snap.activeIds.includes(p.id) && host!.settled(p.id)).map((p) => p.id)
   const seen = noteDeclaredEvents(snap.plugins.filter((p) => addonHooks.byBase(p.id).length))
+  // 记录这一步出什么错(插件登记了坏条目之类)都不能拦下后面第 1 期的核对和发信
+  if (host.isMain()) { try { noteSurfaces(snap, settledBases, seen) } catch (e) { console.warn('[amadeus] add-on surface snapshot skipped', e) } }
   for (const base of snap.plugins) {
     const hooks = addonHooks.byBase(base.id)
     if (!hooks.length) continue
@@ -542,9 +613,80 @@ export function runAddonCheckup(): void {
     }
     if (host.isMain()) notifyCheckup(base, byAddon, snap.plugins)
   }
+  if (host.isMain()) { try { noteCheckups(snap, settledBases) } catch (e) { console.warn('[amadeus] add-on checkup record skipped', e) } }
 }
 
-/** 主窗:这个原插件上有拓展没对上 → 收件箱一封信。同一原插件版本、同一结果只发一次;发成功了才记下。 */
+// ── 按版本落盘的记录(第 2 期第 1 步,surface.ts) ────────────────────────────────
+
+/** 主窗最近一次记成的那一版(原插件 → 版本):变了 = 主窗见它换版(含起动后第一次见),快照里把这一版挪到最新、
+ *  这一次的名字算「落定时就有的」。只在记成(写了 / 没变)之后才更新:没记成的下次体检照样当换版再试。 */
+const surfaceVersion = new Map<string, string>()
+/** 主窗最近一次并进去的那份(原插件 → 签名):一样就不读不写。快照那把 key 被外面改了 / 整个存储被清 → 清掉,下次体检重新并。 */
+const surfaceSig = new Map<string, string>()
+/** 主窗最近一次记下的上次体检(拓展 → 签名)。 */
+const checkedSig = new Map<string, string>()
+
+/** 这个插件登记的命令 / 视图的 id(去重、排序);没有字符串 id 的坏条目跳过(没名字可记,也不该拦下体检)。 */
+function idsOf(list: readonly { pluginId: string; item: unknown }[], pluginId: string): string[] {
+  const out = new Set<string>()
+  for (const x of list) {
+    if (x?.pluginId !== pluginId) continue
+    const id = (x.item as { id?: unknown } | null | undefined)?.id
+    if (isStr(id) && id) out.add(id)
+  }
+  return [...out].sort()
+}
+
+/** 主窗,体检核对前:装着拓展的原插件(在跑、这一版落定了、不是开发副本)把此刻的拓展面并进按版本的快照(只增不减,变了才写)。
+ *  只主窗写(surface.ts 文件头:唯一的写者,不会跨窗口互相盖掉、来回淘汰)。 */
+function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[], seen: SeenEvents | null): void {
+  const loggedUnknown = seenCache === null // 体检的证据(见过的活动名)这一刻读不出来:这一次的 logged 不全
+  for (const base of snap.plugins) {
+    if (base.extends?.length || base.dev || !base.version || !settledBases.includes(base.id)) continue
+    if (!addonsOf(base.id, snap.plugins).length) continue
+    const declared = declaredNames(base)
+    const obs = {
+      baseId: base.id,
+      packageId: base.packageId ?? base.id,
+      version: base.version,
+      commands: idsOf(snap.commands, base.id),
+      views: idsOf(snap.views, base.id),
+      events: [...new Set(declared)].sort(),
+      logged: loggedThisVersion(base, seen).filter((n) => !declared.includes(n)).sort(),
+      loggedUnknown,
+    }
+    const sig = JSON.stringify([obs.packageId, obs.version, obs.commands, obs.views, obs.events, obs.logged, loggedUnknown])
+    const transition = surfaceVersion.get(base.id) !== base.version
+    if (!transition && surfaceSig.get(base.id) === sig) continue
+    const r = noteAddonSurface(obs, { transition })
+    if (r === 'wrote' || r === 'same') { surfaceVersion.set(base.id, base.version); surfaceSig.set(base.id, sig) }
+    else surfaceSig.delete(base.id) // 读不出来 / 写不进去:下次体检再试(读不出来的那份不覆盖,只报一次)
+  }
+}
+
+/** 主窗,体检之后:在跑的拓展记下「上次体检时原插件是哪一版、当时的整体状态」(拓展和原插件都落定、两边都不是开发副本;
+ *  结果变了才写)。拓展自己也要落定:async setup 还在等时记下「照常」,随后失败就没机会改了。
+ *  只记在跑(含挂接没对上、整个拓展暂停的「没对上」)的状态:熔断立了记录、还没真拆掉的那一瞬(体检微任务排在拆卸前面),
+ *  整体状态已是「出错被停」—— 这时不写,留着上一次真在跑时的那份(surface.ts 文件头)。
+ *  开发副本的拓展遮住同一身份的安装版时也不写,免得盖掉安装版那份。 */
+function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[]): void {
+  for (const a of snap.plugins) {
+    if (!a.extends?.length || a.dev || !settledBases.includes(a.id)) continue
+    const base = baseOfAddon(a, snap.plugins)
+    if (!base || base.dev || !base.version || !settledBases.includes(base.id)) continue
+    const { state } = addonStatus(a)
+    if (!ADDON_RUNNING_STATES.has(state) && state !== 'mismatch') continue
+    const next = { base: base.id, baseVersion: base.version, addonVersion: a.version, state }
+    const sig = JSON.stringify(next)
+    if (checkedSig.get(a.id) === sig) continue
+    const { result } = noteAddonCheckup(a.id, next)
+    if (result === 'wrote' || result === 'same') checkedSig.set(a.id, sig)
+  }
+}
+
+/** 主窗:这个原插件上有拓展没对上 → 收件箱一封信。同一原插件版本、同一结果只发一次;发成功了才记下。
+ *  「没对上 / 少一处」按这一次核对的挂接判(state.ts 的 splitMismatches,和整体状态推「没对上 / 少一处」是同一个函数),
+ *  文案和触发条件同第 1 期 —— 不让「已停住」之类的整体状态盖过去(熔断后到真拆掉之间那一瞬也照发)。 */
 function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord[]>, plugins: readonly AmadeusPlugin[]): void {
   const locale = currentLocale()
   const items: string[] = []
@@ -552,10 +694,12 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
   for (const [addonId, list] of byAddon) {
     const addon = plugins.find((p) => p.id === addonId)
     const name = addon ? pluginDisplayName(addon, locale) : addonId
-    if (list.some((h) => h.status === 'mismatch' && !h.optional)) {
+    const m = splitMismatches(list) // 这一次核对的、挂在这个原插件上的那几条(state.ts 推「没对上 / 少一处」用的同一个函数)
+    const state = m.required.length ? 'mismatch' : m.optional.length ? 'partial' : null
+    if (state === 'mismatch') {
       items.push(translate('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
       keys.push(`${addonId}:mismatch`)
-    } else if (list.some((h) => h.status === 'mismatch')) {
+    } else if (state === 'partial') {
       items.push(translate('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
       keys.push(`${addonId}:partial`)
     }
@@ -596,12 +740,23 @@ function onStorage(e: StorageEvent): void {
   // 见过的活动名:别的窗口记下了声明 / 「这一版记过」→ 重新体检一次(体检只在集合长了才写,不会两个窗口来回写)
   if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
   if (e.key?.startsWith(`${ADDON_EVENTS_KEY}.`)) return // 另存的原文:什么都不触发
+  // 拓展面快照:只主窗写;被外面改了(开发者工具、旧版本的主窗)→ 重新体检时再并一次(内容没长就不写)
+  if (e.key?.startsWith(ADDON_SURFACE_PREFIX)) { // 非主窗不记快照:什么都不触发(不多跑一次体检)
+    if (host?.isMain()) { surfaceSig.delete(e.key.slice(ADDON_SURFACE_PREFIX.length)); scheduleCheckup() }
+    return
+  }
+  if (e.key?.startsWith(ADDON_CHECKED_PREFIX)) { checkedSig.delete(e.key.slice(ADDON_CHECKED_PREFIX.length)); return } // 上次体检:只主窗写;被外面改了下次重新核一遍
   const prev = addonControlState()
   changed()
   const next = addonControlState()
   for (const id of Object.keys(prev.holds)) if (!next.holds[id]) forgetFaults(id) // 别的窗口点了「重新启用」
   host?.reconcile()
-  if (e.key === null) { seenCache = readSeenEvents(); scheduleCheckup() } // 整个存储被清了:见过的活动名也在里面
+  if (e.key === null) { // 整个存储被清了:见过的活动名、拓展面快照、上次体检也在里面
+    seenCache = readSeenEvents()
+    surfaceSig.clear()
+    checkedSig.clear()
+    scheduleCheckup()
+  }
 }
 
 /** pluginStore 创建时交来那一面。只存引用,不订阅、不读写存储。 */
@@ -646,6 +801,10 @@ export function resetAddonControlForTest(opts?: { check?: Checker }): void {
   seenCache = null
   backedUp.clear()
   inboxTried.clear()
+  resetAddonSurfaceForTest()
+  surfaceVersion.clear()
+  surfaceSig.clear()
+  checkedSig.clear()
   mine = new WeakMap()
   queued = false
   reconcileQueued = false
