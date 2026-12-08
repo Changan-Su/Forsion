@@ -14,7 +14,7 @@ import { amadeus } from '@amadeus/api'
 import type { LocalVaultRow } from '@amadeus-shared/ipc'
 import { useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
-import { SettingsPage, type HostSettingsGroup } from './SettingsPage'
+import { SettingsPage, type HostSettingsGroup, type HostSettingsItem } from './SettingsPage'
 import { SettingsSwitch } from './SettingsPrimitives'
 import { Mark } from '../sync/VaultSyncChip'
 import { ensureVaultSyncSubscribed, refreshVaultSync, useVaultSync, useVaultSyncRaw } from '../sync/vaultSyncStore'
@@ -26,6 +26,7 @@ import { K4_CODES, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, parseSyncIgnorePaths, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
+import { CADENCE_PRESETS, CUSTOM_MAX_MINUTES, CUSTOM_MIN_MINUTES, defaultCadenceOf, defaultFloorText, durationText, effectiveCadenceOf, everyText, minutesText, presetValue, raisedText, settingOfMinutes, settingOfPreset } from '../sync/v2/cadence'
 import { canOpenDesktopCloudVault, openDesktopCloudVault } from '../sync/v2/openCloudVault'
 import { cloudOnlyRows, folderHost, type CloudRow } from '../sync/v2/vaultSurfaces'
 import { DownloadVaultDialog } from './DownloadVaultDialog'
@@ -38,7 +39,7 @@ import { panelToast } from './PanelNotice'
 import { addFolderTarget, canAuth, cancelAuth, currentTargetKey, finishAuth, hasTargets, listTargets, onAuth, isUnsupportedKind, previewTargetOf, startAuth, targetErrorKey, targetIdentity, type AuthEvent, type AuthKind } from '../sync/v2/targets'
 import type { SyncTargetSummary } from '../types'
 import type {
-  BindingScope, BindingView, Cadence, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
+  BindingScope, BindingView, Cadence, CadenceSetting, PreviewTarget, ResolveCandidate, ResolveNameResult, ScopeItem, VaultSyncCompatReason,
   VaultSyncGet, VaultSyncPreview, LibrariesValue,
 } from '../sync/v2/types'
 import { ExtendOffNotice, HandoverCard, HeldReview, MirrorRetireNotice, RecordsBlock, RecoveryList, SummaryCard } from './SyncSettingsParts'
@@ -313,6 +314,8 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
   const canDownloadRow = (row: CloudRow): boolean => canDownload && !!currentLibraries && !currentLibraries.stale && !!row.libraryId && row.kind !== 'default'
 
   const [busy, setBusy] = useState(false)
+  /** 默认间隔的下拉选了「自定义」:出分钟步进(存的值这时可能还是某个预设档,先别跳回去) */
+  const [customDefault, setCustomDefault] = useState(false)
   const [expanded, setExpanded] = useState<string | null>(null)
   // 范围清单按库根记:切库后旧库的清单不拿来用;读失败 = 不知道(failed),范围不许写(Codex P1-3)
   const [entries, setEntries] = useState<{ root: string; items: ScopeItem[] | null; failed?: boolean } | null>(null)
@@ -646,6 +649,66 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
   useEffect(() => { if (pending) sumRef.current?.scrollIntoView({ block: 'nearest' }) }, [pending?.preview, pending?.candidates]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const cadenceValue = data.cadence.kind === 'manual' ? 'manual' : String(data.cadence.minutes)
+  // 默认间隔(2026-12-08):新版 Extend(get().cadenceV2 在)= 下拉 + 自定义分钟;老 Extend = 原来的四档分段,只发旧形状
+  /** 存整机间隔:失败就提示、重读,再抛错让下拉 / 分段控件退回存着的那档(不然控件停在没存上的那档;Codex 复核)。 */
+  const saveDefaultCadence = async (c: Cadence | CadenceSetting): Promise<void> => {
+    const r = await vaultSync.setCadence(c)
+    await reload()
+    if (!r.ok) { panelToast(syncErrorText(r.error, t), true); throw Error(r.error) }
+  }
+  const cadenceItems = (): HostSettingsItem[] => {
+    if (!data.cadenceV2) {
+      return [{
+        type: 'segmented', id: 'cadence', anchor: 'ssync-cadence-row', title: t('ssync.cadenceRow'),
+        desc: data.cadence.kind === 'manual' ? t('ssync.cadenceManualDesc') : t('ssync.cadenceDesc'),
+        value: cadenceValue,
+        options: [
+          { value: '5', label: t('ssync.cadence.5') }, { value: '10', label: t('ssync.cadence.10') },
+          { value: '30', label: t('ssync.cadence.30') }, { value: 'manual', label: t('ssync.cadence.manual') },
+        ],
+        onChange: async (v: string) => {
+          const c: Cadence = v === 'manual' ? { kind: 'manual' } : { kind: 'interval', minutes: Number(v) as 5 | 10 | 30 }
+          await saveDefaultCadence(c)
+        },
+      }]
+    }
+    const d = defaultCadenceOf(data)
+    // 选了「自定义」就出分钟那一行,存着的是只手动也一样(初值给 5;Codex 评审 P2-8)
+    const value = customDefault ? 'custom' : presetValue(d)
+    const floor = defaultFloorText(data, t)
+    const desc = d.kind === 'manual' ? t('ssync.cadenceManualDesc') : t('ssync.cadenceDescV2')
+    const labels: Record<number, string> = { 300: t('ssync.cadence.5min'), 600: t('ssync.cadence.10min'), 1800: t('ssync.cadence.30min') }
+    return [
+      {
+        // 预设档低于后台下限(后台把下限调到 5 分钟以上时)也照实说一句;自定义时这句挂在分钟那一行
+        type: 'select', id: 'cadence', anchor: 'ssync-cadence-row', title: t('ssync.cadenceRow'), desc: floor && value !== 'custom' ? `${desc} ${floor}` : desc, value,
+        options: [...CADENCE_PRESETS.map((s) => ({ value: String(s), label: labels[s]! })), { value: 'manual', label: t('ssync.cadence.manual') }, { value: 'custom', label: t('ssync.cadence.custom') }],
+        onChange: async (v: string) => {
+          if (v === 'custom') { setCustomDefault(true); return }
+          setCustomDefault(false)
+          const c = settingOfPreset(v)
+          if (!c) return
+          await saveDefaultCadence(c)
+        },
+      },
+      // 自定义:填分钟 + 保存(1–1440 用步进器要点上千下,不合适;值随打随改、点保存才写)
+      ...(value === 'custom' ? [{
+        type: 'input' as const, id: 'cadence-custom', anchor: 'ssync-cadence-custom', child: true, title: t('ssync.cadence.customRow'),
+        desc: floor ? `${t('ssync.cadence.customDesc')} ${floor}` : t('ssync.cadence.customDesc'),
+        value: minutesText(d), placeholder: String(CUSTOM_MIN_MINUTES),
+        button: {
+          label: t('ssync.cadence.save'), kind: 'primary' as const,
+          onClick: async (text: string) => {
+            const c = settingOfMinutes(text, d)
+            if (!c) { panelToast(t('ssync.cadence.invalid'), true); return }
+            const r = await vaultSync.setCadence(c)
+            if (!r.ok) panelToast(syncErrorText(r.error, t), true)
+            await reload()
+          },
+        },
+      }] : []),
+    ]
+  }
 
   const groups: HostSettingsGroup[] = [
     {
@@ -737,20 +800,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
     }] : []),
     {
       id: 'ssync-cadence', anchor: 'ssync-cadence', title: t('ssync.cadence'),
-      items: [{
-        type: 'segmented', id: 'cadence', anchor: 'ssync-cadence-row', title: t('ssync.cadenceRow'),
-        desc: data.cadence.kind === 'manual' ? t('ssync.cadenceManualDesc') : t('ssync.cadenceDesc'),
-        value: cadenceValue,
-        options: [
-          { value: '5', label: t('ssync.cadence.5') }, { value: '10', label: t('ssync.cadence.10') },
-          { value: '30', label: t('ssync.cadence.30') }, { value: 'manual', label: t('ssync.cadence.manual') },
-        ],
-        onChange: async (v: string) => {
-          const c: Cadence = v === 'manual' ? { kind: 'manual' } : { kind: 'interval', minutes: Number(v) as 5 | 10 | 30 }
-          await vaultSync.setCadence(c)
-          await reload()
-        },
-      }],
+      items: cadenceItems(),
     },
     {
       id: 'ssync-backup', anchor: 'ssync-backup', title: t('ssync.backup'), desc: t('ssync.backupDesc'),
@@ -857,7 +907,20 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   const view = useVaultSync({ root: row.root, side: 'local' })
   const words = vaultSyncWords(view, view.now, t)
   const [toggling, setToggling] = useState(false)
+  /** 这个库的间隔选了「自定义」:行下出分钟输入(草稿) */
+  const [cadenceDraft, setCadenceDraft] = useState<string | null>(null)
   const on = !!b?.enabled
+  const cadence = data.cadenceV2 && b?.cadence ? b.cadence : null
+  const raised = cadence ? raisedText(cadence, data, t) : null
+  /** 自定义输入框的初值来自它:单独设过的用存的,跟默认的用实际值;输入框里还是这串就原样存它(Codex 复核:跟默认 30 秒的库预填 0.5 也能存) */
+  const cadenceSeed = cadence ? cadence.setting ?? cadence.effective : null
+  const setCadence = async (c: CadenceSetting | null): Promise<void> => {
+    if (!b) return
+    const r = await vaultSync.setBindingCadence(b.id, c)
+    say(r.ok ? null : syncErrorText(r.error, t, row.name))
+    if (r.ok) setCadenceDraft(null)
+    await reload()
+  }
   // 没绑定、名字云端不收(保留名 / 非法 / 老服务端):开关灰掉,写明原因;云端没有同名的照样能开(新建库)
   const blocked = !b && names && 'candidates' in names && names.error ? syncErrorText(names.error, t, row.name) : null
   const take = data.takeover.find((x) => x.root === row.root)
@@ -896,6 +959,13 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
                 <button type="button" className="ssync-scope-btn" aria-expanded={expanded} onClick={onExpand}>
                   {scopeLabel}<ChevronDown size={12} aria-hidden="true" />
                 </button>
+                {cadence && (
+                  <>
+                    <span className="ssync-dot" aria-hidden="true">·</span>
+                    <CadencePicker binding={b} cadence={cadence} data={data} disabled={busy}
+                      onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed ?? cadence.effective))} />
+                  </>
+                )}
                 {on && (
                   <>
                     <span className="ssync-dot" aria-hidden="true">·</span>
@@ -914,6 +984,24 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
       )}
       {b?.target.kind === 'remote' && !b.target.conditionalWrites && <div className="ssync-note ssync-faint">{t(b.target.backend === 'folder' ? 'ssync.target.noCasFolder' : 'ssync.target.noCas')}</div>}
       {blocked && !on && <div className="ssync-note ssync-faint">{blocked}</div>}
+      {/* 实际间隔被下限抬高了(蓬洲云后台下限 / 网盘 60 秒):照实写实际多久一轮、为什么 */}
+      {raised && <div className="ssync-note ssync-faint" data-ssync-cadence-raised={cadence!.raisedBy}>{raised}</div>}
+      {b && cadence && cadenceDraft !== null && (
+        <div className="ssync-note ssync-cadence-edit" data-ssync-cadence-edit={b.id}>
+          <span>{t('ssync.cadence.customPre')}</span>
+          <input className="ssync-cadence-input" type="number" inputMode="decimal" min={CUSTOM_MIN_MINUTES} max={CUSTOM_MAX_MINUTES} step="any" autoFocus
+            value={cadenceDraft} aria-label={t('ssync.cadence.customRow')} onChange={(e) => setCadenceDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setCadenceDraft(null)
+              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }
+            }} />
+          <span>{t('ssync.cadence.customUnit')}</span>
+          <span className="ssync-grow" />
+          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadenceSeed)} title={settingOfMinutes(cadenceDraft, cadenceSeed) ? undefined : t('ssync.cadence.invalid')}
+            onClick={() => { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
+          <button type="button" className="btn sm" onClick={() => setCadenceDraft(null)}>{t('ssync.cadence.cancel')}</button>
+        </div>
+      )}
       {message && <div className="ssync-note" role="status">{message}</div>}
       {auth && <AuthPanel auth={auth} onCancel={onAuthCancel} onCode={onAuthCode} />}
       {dHold && (
@@ -1014,7 +1102,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
         </div>
       )}
       {b?.takeoverCard && (
-        <HandoverCard bindingId={b.id} items={b.scope.mode === 'some' ? b.scope.items.length : 1} cadence={data.cadence} card={b.takeoverCard} remoteLabel={b.target.kind === 'remote' ? b.target.label : undefined} onDismissed={() => void reload()} />
+        <HandoverCard bindingId={b.id} items={b.scope.mode === 'some' ? b.scope.items.length : 1} cadence={effectiveCadenceOf(b, data)} card={b.takeoverCard} remoteLabel={b.target.kind === 'remote' ? b.target.label : undefined} onDismissed={() => void reload()} />
       )}
       {b && on && heldCount > 0 && <HeldReview bindingId={b.id} count={heldCount} items={held} token={v2?.review?.differsToken} direction={b.target.kind === 'remote' ? b.target.direction : undefined} onDone={() => { onRecovery(); void reload() }} />}
       {b && on && (b.status.deletesPending > 0 || deletes) && (
@@ -1166,6 +1254,67 @@ function AuthPanel({ auth, onCancel, onCode }: { auth: AuthState; onCancel: () =
 /** 同步到:蓬洲云 · 已有的网盘 / 本地文件夹去处 · 加一个本地文件夹 · 连接 Dropbox(宿主做授权,H-9)。
  *  Google Drive 这一版不支持(H-10):不给连接;存档里已有的 gdrive 去处照列,但点不了。
  *  换去处先出汇总卡(引擎状态按新去处从零开始,不删任何一边,契约 E-4 第 54 行)。旧主进程没有去处接缝:网盘项灰掉、写还用原来的方式。 */
+/** 「· 每 5 分钟 ⌄」:这个库多久同步一次(2026-12-08,新版 Extend 才有)。跟默认 / 三个预设档 / 只手动 / 自定义…(自定义在行下填分钟)。
+ *  按钮上写实际间隔(被下限抬高了就是抬高后的,原因写在行下)。 */
+function CadencePicker({ binding: b, cadence, data, disabled, onPick, onCustom }: {
+  binding: BindingView
+  cadence: NonNullable<BindingView['cadence']>
+  data: VaultSyncGet
+  disabled: boolean
+  onPick: (c: CadenceSetting | null) => void
+  onCustom: () => void
+}) {
+  const { t } = useI18n()
+  const [at, setAt] = useState<{ x: number; y: number; top: number } | null>(null)
+  const btn = useRef<HTMLButtonElement>(null)
+  const menu = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (!at) return
+    const off = (e: PointerEvent): void => { if (!menu.current?.contains(e.target as Node) && !btn.current?.contains(e.target as Node)) setAt(null) }
+    const esc = (e: KeyboardEvent): void => { if (e.key === 'Escape') setAt(null) }
+    document.addEventListener('pointerdown', off, true)
+    document.addEventListener('keydown', esc)
+    return () => { document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', esc) }
+  }, [at])
+  const def = defaultCadenceOf(data)
+  const cur = cadence.setting === null ? 'follow' : presetValue(cadence.setting)
+  const lower = def.kind === 'manual' ? t('ssync.handover.manual') : t('ssync.everyLower', { d: durationText(def.seconds, t) })
+  const labels: Record<string, string> = { 300: t('ssync.cadence.5min'), 600: t('ssync.cadence.10min'), 1800: t('ssync.cadence.30min') }
+  const options: Array<{ key: string; label: string; hint?: string }> = [
+    { key: 'follow', label: t('ssync.cadence.follow', { every: lower }) },
+    ...CADENCE_PRESETS.map((s) => ({ key: String(s), label: labels[s]! })),
+    { key: 'manual', label: t('ssync.cadence.manual') },
+    { key: 'custom', label: t('ssync.cadence.custom'), ...(cur === 'custom' && cadence.setting ? { hint: everyText(cadence.setting, t) } : {}) },
+  ]
+  const choose = (key: string): void => {
+    setAt(null)
+    if (key === 'custom') { onCustom(); return }
+    if (key === 'follow') { onPick(null); return }
+    const c = settingOfPreset(key)
+    if (c) onPick(c)
+  }
+  const Radio = ({ on }: { on: boolean }) => <Check size={14} aria-hidden="true" style={{ visibility: on ? 'visible' : 'hidden' }} />
+  return (
+    <>
+      <button ref={btn} type="button" className="ssync-target-btn" aria-haspopup="menu" aria-expanded={!!at} title={t('ssync.cadence.chip')} disabled={disabled} data-ssync-cadence={b.id}
+        onClick={() => { const r = btn.current!.getBoundingClientRect(); setAt((v) => (v ? null : { x: r.left, y: r.bottom + 4, top: r.top })) }}>
+        {/* 按钮写用户选的那个(存的值);被下限抬高时实际值和原因写在行下那句 */}
+        <b>{cadence.setting === null ? options[0]!.label : everyText(cadence.setting, t)}</b> <ChevronDown size={12} aria-hidden="true" />
+      </button>
+      {at && (
+        <OverlayAt className="ctx-menu ssync-target-menu" role="menu" x={at.x} y={at.y} anchorTop={at.top} innerRef={(el: HTMLDivElement | null) => { menu.current = el }}>
+          {options.map((o) => (
+            <button key={o.key} type="button" role="menuitemradio" aria-checked={cur === o.key} data-ssync-cadence-opt={o.key} onClick={() => choose(o.key)}>
+              <Radio on={cur === o.key} />
+              <span className="ssync-target-opt"><span>{o.label}</span>{o.hint && <span className="ssync-faint">{o.hint}</span>}</span>
+            </button>
+          ))}
+        </OverlayAt>
+      )}
+    </>
+  )
+}
+
 function TargetPicker({ binding: b, targets, disabled, onPick, onAddFolder, onConnect }: {
   binding: BindingView
   targets: SyncTargetSummary[] | null

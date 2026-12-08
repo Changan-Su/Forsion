@@ -21,7 +21,10 @@ export const VAULT_SYNC_CHANNELS = {
   deletesAbandon: 'vaultsync:deletes:abandon',
   renameAnswer: 'vaultsync:rename:answer',
   choose: 'vaultsync:choose',
+  /** 整机缺省间隔:旧形状 { kind:'interval', minutes: 5|10|30 } / { kind:'manual' };新版 Extend 另收 { kind:'interval', seconds }(看 get().cadenceV2 在不在)。 */
   setCadence: 'vaultsync:setCadence',
+  /** 一个库单独设间隔(2026-12-08):{ bindingId, cadence: CadenceSetting | null },null = 跟默认的。老 Extend 没有这个通道,界面只在 cadenceV2 在时调。 */
+  setBindingCadence: 'vaultsync:setBindingCadence',
   recoveryList: 'vaultsync:recovery:list',
   recoveryRestore: 'vaultsync:recovery:restore',
   takeoverRevert: 'vaultsync:takeover:revert',
@@ -44,6 +47,19 @@ export type VaultSyncMode = 'full' | 'compat'
 export type VaultSyncCompatReason =
   | 'host-missing-ownership' | 'host-missing-sync-targets' | 'host-missing-sync-records' | 'state-unreadable' | 'content-sync-active'
 export type Cadence = { kind: 'interval'; minutes: 5 | 10 | 30 } | { kind: 'manual' }
+/** 间隔设定(2026-12-08,Extend core/vaultSyncCadence.ts):秒或只手动。 */
+export type CadenceSetting = { kind: 'interval'; seconds: number } | { kind: 'manual' }
+/** 一个库的间隔:setting = 单独设的(null = 跟默认);effective = 实际按它跑;raisedBy = 被后台下限(蓬洲云)/ 技术下限(网盘)抬高了。 */
+export interface BindingCadenceView { setting: CadenceSetting | null; effective: CadenceSetting; raisedBy?: 'server_floor' | 'technical_floor' }
+/** get().cadenceV2:在 = 这台 Extend 支持自定义间隔和按库设;老 Extend 没有。 */
+export interface VaultSyncCadenceInfo {
+  default: CadenceSetting
+  /** 蓬洲云同步最低间隔(后台定):server = 刚读到;cached = 没读到、用上次的;fallback = 从没读到过(60 秒)。 */
+  penzorFloor: { seconds: number; source: 'server' | 'cached' | 'fallback' }
+  remoteFloorSeconds: number
+  minSeconds: number
+  maxSeconds: number
+}
 
 export type ScopeItemKind = 'folder' | 'file' | 'page'
 export interface ScopeItem { path: string; kind: ScopeItemKind }
@@ -106,6 +122,8 @@ export interface BindingView {
   firstRound?: 'pair' | 'scope' | 'takeover'
   /** 最近跑完的那一轮(这次启动以来;没跑过 = null)。§3.6 的切换条件照它判(E4-7、E4-15)。 */
   lastRound?: LastRoundView | null
+  /** 这个库的间隔(新版 Extend,和 get().cadenceV2 一起出现)。 */
+  cadence?: BindingCadenceView
 }
 /** failures = 单文件出错的;skipped = 扫不到的和太大被拒的;held = 等你定的(-1 = 读不出,当有)。三个都是 0 才算这一轮干净(E4-15)。 */
 export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number }
@@ -144,7 +162,9 @@ export interface VaultSyncGet {
   /** 这台电脑(E-6 第 2 条):id = 设备登记里的那个,name = 心跳用的名字;兼容模式不给。 */
   device?: { id: string; name: string }
   compatReason?: VaultSyncCompatReason
+  /** 默认间隔的旧形状(老 Extend 只有它;新版里自定义值就近落到 5 / 10 / 30 分钟,准的值看 cadenceV2.default)。 */
   cadence: Cadence
+  cadenceV2?: VaultSyncCadenceInfo
   scopeIgnorePaths?: true
   bindings: BindingView[]
   /** libraryId(E 已承诺、还没合):Extend 拿服务端 nameKey 对本机文件夹名算出来的那个云端库;不在 = 不知道,null = 清单里没有同名的。
