@@ -243,6 +243,8 @@ export type DownloadError =
   | 'library_not_found' | 'server_unsupported' | 'offline' | 'not_signed_in' | 'name_mismatch' | 'already_local' | 'not_a_directory' | 'root_unreadable'
   | 'parent_missing' | 'root_missing' | 'insufficient_space' | 'root_nested' | 'primary_exists' | 'mirror_root' | 'folder_target_nested' | 'entry_sync_active'
   | 'vault_list_unreadable' | 'default_unsupported' | 'legacy_remote_same_root'
+  /** 原来的内容同步(蓬洲云里的「同步」)还管着这个位置,或它的记录读不出来(Extend localAdmission)。 */
+  | 'content_sync_active'
 /** already_local 带这台那份的 root(在同步的话还有 bindingId);insufficient_space 带 bytes / freeBytes。 */
 export type DownloadFailure = { ok: false; error: DownloadError; root?: string; bindingId?: string; bytes?: number; freeBytes?: number }
 export interface DownloadCheckArgs { libraryId: string; parent: string }
