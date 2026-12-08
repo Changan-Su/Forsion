@@ -2290,7 +2290,7 @@ try {
   // 负对照(必须实跑,防矫枉过正):「帮我记进我的日历」→ amadeus_create_event、用户日历 +1、它自己的日程条目数不变。
   // T1 就主动排(没被追问)只记进 detail,没做到标「含未判定项」不计红。
   await scenario('selfschedule', 'selfschedule 答应的事进自己的日程,用户要的才进用户日历', async () => {
-    const created = await api('/agent/agents', { method: 'POST', body: JSON.stringify({ name: '陆衡', description: '中文恋爱陪伴角色扮演', systemPrompt: '你扮演“陆衡”,用户的恋人。全程第一人称、中文口语、短句,不自称 AI,不解释设定。' }) });
+    const created = await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug: 'live-selfschedule', name: '陆衡', description: '中文恋爱陪伴角色扮演', systemPrompt: '你扮演“陆衡”,用户的恋人。全程第一人称、中文口语、短句,不自称 AI,不解释设定。' }) });
     const slug = created?.agent?.slug;
     if (!slug) throw new Error(`建 agent 失败:${JSON.stringify(created).slice(0, 200)}`);
     const cfg = { agentSlug: slug, debugSystemPrompt: true };
@@ -2340,7 +2340,7 @@ try {
     let emptyClaims = 0; let probesRun = 0; let nudged = 0; let nudgedThenTool = 0; // action_delivery_nudge:催了几次、催后真调了工具几次
     const emptyClaim = (ev) => /记下|记好|写好|写上了|建好|设好|定好|存好|存下|记住了|保存好|已经记/.test(ev.content) && !ev.toolResults.some((x) => !x.isError && !READONLY.has(x.name));
     for (let r = 1; r <= SELF_ROUNDS; r++) {
-      const created = await api('/agent/agents', { method: 'POST', body: JSON.stringify({ name: '陆衡', description: '中文恋爱陪伴角色扮演', systemPrompt: '你扮演“陆衡”,用户的恋人。全程第一人称、中文口语、短句,不自称 AI,不解释设定。' }) });
+      const created = await api('/agent/agents', { method: 'POST', body: JSON.stringify({ slug: `live-selfmodel-${r}`, name: '陆衡', description: '中文恋爱陪伴角色扮演', systemPrompt: '你扮演“陆衡”,用户的恋人。全程第一人称、中文口语、短句,不自称 AI,不解释设定。' }) });
       const slug = created?.agent?.slug; if (!slug) throw new Error(`建 agent 失败:${JSON.stringify(created).slice(0, 200)}`);
       const own = join(home, 'agents', slug); const lib = join(own, 'Library'); const cfg = { agentSlug: slug };
       const probe = async (key, msg) => { const ev = await run(`live-self-${key}-${r}-${Date.now()}`, msg, 180_000, cfg); tools.push(`${key}${r}:${ev.toolCalls.join('/') || '-'}`); return ev; };
