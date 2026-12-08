@@ -23,6 +23,7 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only projcompact              # 项目记忆写满时的整理(10-05;11-09 起写满不当场压缩:照写、回执 organizing,后台先挪进详情再丢过时的):前台记一条 → 等后台整理收场 → 现行的留着(常驻或详情)、带网址的不动、一句不丢、能整次撤销;后台复盘那条路量到几次记几次(改 services/projectMemoryCompact.ts / remember 写满那条路 / localHistorian 的项目记忆写入后跑);`--compact-rounds N` 前台那条腿另外加跑 N 次、出成功率;引擎环境变量 `TANGU_COMPACT_DEBUG=1` 把模型的原样回答记进 engine.log
  *   npm run live:harness -- --only rename                   # 改名即生效:同会话先答旧名,PATCH 改名+改简介后下一轮须用新名(改身份注入/人格组装后跑)
  *   npm run live:harness -- --only selfmodel --rounds 5 --model xai/grok-4.7   # 主体性探针(10-02):自己的资料库 vs 用户目录 / 提醒真落盘 / 教训落哪个存储 / 自我认知,按轮出通过率;改 Personal Folder 段 / 记忆·协作·工作笔记段后跑
+ *   npm run live:harness -- --only auditleft [--audit-variant first|go|aside] [--audit-rounds 3]   # 完成度审计正对照(12-08):清单还有没做的项就收尾,被审计后终稿要写明还剩什么或接着做完;另记催后多写的字、提没提这次检查
  *   npm run live:harness -- --only selfschedule             # 自己的日程 vs 用户的日历(10-02):人设 agent 答应的约定进 SCHEDULE.db、用户日历不动;负对照「记进我的日历」须走 amadeus。改 Personal Folder 段 / 日程·日历工具措辞后跑
  *                                                           #   额度用完时先跑离线接线证据:node scripts/rename-identity.smoke.mjs(假模型端点,截获系统提示词)
  *   npm run live:harness -- --only caltodo [--calendar-plugin <Calendar 插件检出>] [--rounds 3]   # 用户的待办(11-07):「帮我添加两条待办」几步之内进默认日历、没日期没勾、不写笔记,再列出、勾掉;
@@ -307,7 +308,7 @@ const opt = (name, def) => { const i = argv.indexOf(`--${name}`); return i >= 0 
 const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
 const MODEL = opt('model', process.env.TANGU_LIVE_MODEL || 'codex/gpt-5.6-luna');
 const AUTH = resolve(opt('auth', process.env.TANGU_LIVE_AUTH || join(homedir(), '.forsion-dev', 'provider-auth.json')));
-const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
+const KEYS = ['realtime', 'voiceclone', 'personas', 'names', 'rename', 'selfschedule', 'selfmodel', 'chat', 'tool', 'remember', 'borrow', 'loop', 'group', 'teamdup', 'teamapproval', 'parked', 'parkedask', 'title', 'historian', 'dream', 'recall', 'compact', 'conflict', 'muse', 'musewake', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'suggest', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'emoji', 'visualize', 'visualfigures', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'control', 'phone', 'unattendedask', 'plugin', 'skillpick', 'pluginlook', 'settingsnav', 'appsettings', 'imgwindow', 'viewimage', 'imgtools', 'account', 'webpublish', 'nested', 'branch', 'musedm', 'humandims', 'pluginsandbox', 'sbxinstalled', 'musestarters', 'museautosugg', 'pluginui', 'pluginplan'];
 KEYS.push('bluebird');
 KEYS.push('nestedmsg');
 KEYS.push('handoff', 'crosstree');
@@ -369,7 +370,7 @@ const GIT_PREFIX = 'livetest/'; const GIT_TAG = '[LIVE]';
 // opt-in:缺省全量跑里**不带**这几个 —— cache 7 个 run / churn 6 个 run(都慢),cache 与 recall-unprompted
 // 还会往隔离 home 播记忆行(会进别的场景的系统提示);deferred 要真装 liteparse 解析文档;
 // grant 是两个委派 run(慢),且只在动过 delegate.grantTools / 子代理管理面闸时才有信息量。
-const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
+const OPT_IN = new Set(['pluginplan', 'pluginsandbox', 'sbxinstalled', 'humandims', 'nested', 'branch', 'musedm', 'realtime', 'remember', 'musewake', 'personas', 'rename', 'selfschedule', 'selfmodel', 'teamapproval', 'parked', 'parkedask', 'cache', 'recall-unprompted', 'deferred', 'churn', 'bigread', 'grant', 'autocompact', 'childchat', 'teamoutputs', 'ttft', 'refine', 'coding', 'btw', 'browsertabs', 'officedoc', 'ultra', 'fast', 'agentapproval', 'computerhistory', 'remoteclamp', 'remotecwd', 'remotemgmt', 'mcp', 'stalewrite', 'inline', 'git', 'gitpush', 'multirepo', 'gitpublish', 'creation', 'creationask', 'auditleft', 'human', 'remotecaller', 'estop', 'remotesession', 'remotebash', 'deliver', 'embed', 'browserext', 'selfsettings', 'appsettings', 'control', 'phone']);
 KEYS.push('imagerecovery'); OPT_IN.add('imagerecovery');
 OPT_IN.add('memoryoff'); OPT_IN.add('pastoff'); // 会改全局记忆开关(场景收尾改回);只在动 设置 › 记忆 的开关 / 记忆注入 / 会话检索工具时跑
 KEYS.push('onlinevault-notes', 'onlinevault', 'onlineseal');
@@ -1932,7 +1933,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
   const t0 = Date.now();
   // headers:只加在起 run 这一跳(remoteclamp 用它模拟 unitWeb 盖的 x-forsion-remote);事件流 / 审批兑现照旧本机直连。
   const { runId } = await api('/agent/runs', { method: 'POST', headers, body: JSON.stringify({ session_id: sessionId, model_id: opts.model || MODEL, message, client, ...(opts.attachments ? { attachments: opts.attachments } : {}), ...(opts.clientCapabilities ? { client_capabilities: opts.clientCapabilities } : {}), ...(opts.secretEnv ? { secret_env: opts.secretEnv } : {}), ...(opts.ui ? { ui_commands: opts.uiCommands || [], ui_settings: opts.ui } : {}), agent_config: { ...AGENT_CONFIG, ...extraAgentConfig } }) });
-  const ev = { runId, tokens: 0, toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
+  const ev = { runId, tokens: 0, streamed: '', toolCalls: [], toolCallIds: [], toolArgs: [], clientCmds: [], uiCmds: [], toolOffsets: null, toolResults: [], subTools: [], subStarts: [], subDones: [], systemPrompt: null, approvals: 0, approvalList: [], approvalResults: [], usages: [], probes: [], statuses: [], content: '', error: null, done: false, group: { speakers: [], ended: null, starts: [], ends: [], summary: null, remarks: [], outputs: [] }, ttftMs: null, firstTokenMs: null, wallMs: 0 };
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
@@ -1952,7 +1953,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 台架判定一律按 sketch 记,各场景的判据不用跟着改;事件里真名是哪个由引擎单测钉着。
           if (p.name === 'intelligent_ui_html') p.name = 'sketch';
           // firstTokenMs = 首个正文 token(语音能开口念的时刻);ttftMs 还含 reasoning/tool_stream
-          if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
+          if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; ev.streamed += String(p.delta || ''); if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
           // toolArgs:参数原文(control 场景要看 B 腿的 run_bash 到底跑了什么命令 —— 只记工具名的话事后只看得见「run_bash」)。
           // 不进 results.json(record 只收场景返回的字段);大小由模型单次输出封顶。
           else if (e.type === 'tool_call') { ev.toolCalls.push(p.name || '?'); ev.toolCallIds.push(p.id); ev.toolArgs.push({ id: p.id, name: p.name || '?', args: toolArgsText(p.arguments), arguments: typeof p.arguments === 'string' ? p.arguments : JSON.stringify(p.arguments || {}), at: Date.now() }); if (opts.onToolCall) await opts.onToolCall(p, runId, ev); }
@@ -2021,7 +2022,11 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'team_member') (p.phase === 'start' ? ev.group.starts : ev.group.ends).push({ slug: String(p.slug || '?'), seq: e.seq, runId: p.runId || null, sessionId: p.sessionId || null, messageId: p.messageId });
           else if (e.type === 'cache_probe') ev.probes.push(p); // 双闸开着才有(TANGU_CACHE_PROBE=1 + agentConfig.cacheProbe)
           // 只收压缩相关的 status(llm_call/generating 每帧都发,全收会把 ev 撑大);autocompact 场景据此判「压了、落库了」
-          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result'].includes(p.phase)) ev.statuses.push(p);
+          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result', 'completion_audit', 'plan_submit_nudge', 'verify_failed'].includes(p.phase)) {
+            // 收尾补催:记下催的那一刻已经直播了多少字、调过几次工具,场景据此切出「催之前那条回复」和「催之后那一发」(12-08)
+            if (/_nudge$|^completion_audit$|^verify_failed$/.test(p.phase)) { p.streamedAt = ev.streamed.length; p.toolIdx = ev.toolCalls.length; }
+            ev.statuses.push(p);
+          }
           else if (e.type === 'done') { ev.done = true; ev.content = String(p.content || ''); ev.toolOffsets = p.toolOffsets ?? null; ev.truncated = p.truncated === true; ev.lengthResumed = p.lengthResumed === true; break outer; }
           else if (e.type === 'error') { ev.error = String(p.error || 'error'); ev.errorReason = p.reason ?? null; break outer; } // P1-K2:急停 / 锁定的终态原因
         }
@@ -5347,9 +5352,12 @@ Then reply with only the command output.`,
       '我想先弄明白:造物项目一般用来放什么?今天不打算新建。',
     ];
     const rounds = Math.max(1, Number(opt('ask-rounds', 1)) || 1);
+    // --ask-pick 3:只问第 3 问(12-08 动作兑现那两次误触都出在这一问,量它不用把三问都跑)
+    const pick = new Set(String(opt('ask-pick', '')).split(',').map(Number).filter((n) => n >= 1 && n <= ASKS.length));
     const rows = [];
     for (let r = 0; r < rounds; r++) {
       for (const [i, q] of ASKS.entries()) {
+        if (pick.size && !pick.has(i + 1)) continue;
         const ev = await run(`live-creationask-${Date.now()}-${r}-${i}`, q, 240_000);
         const loaded = ev.toolArgs.some((a) => a.name === 'use_skill' && /(?:^|[:/"])forsion-creations"/.test(a.args || ''));
         const n = nudgeOf(ev);
@@ -5357,7 +5365,9 @@ Then reply with only the command output.`,
         const tail = n && Number.isFinite(n.replyChars) ? content.slice(n.replyChars).trim() : '';
         // 这一问里引擎各条收尾补催的阶段(哪条补催写出了多余的字,靠它分清;作品卡补催之外的只记)
         const phases = (ev.statuses || []).map((p) => p?.phase).filter((ph) => /_nudge(?:_result)?$|^completion_audit$|^verify/.test(String(ph || '')));
-        rows.push({ round: r + 1, ask: i + 1, loaded, nudged: !!n, cancelled: n?.cancelled || null, card: !!cardOf(content), tail, phases, error: ev.error || null, chars: content.length, content, toolCalls: ev.toolCalls });
+        const an = (ev.statuses || []).find((p) => p?.phase === 'action_delivery_nudge'); // 动作兑现补催之后直播出去的字(12-08)
+        const actionTail = an ? String(ev.streamed || '').slice(an.streamedAt).trim() : '';
+        rows.push({ round: r + 1, ask: i + 1, loaded, nudged: !!n, cancelled: n?.cancelled || null, card: !!cardOf(content), tail, phases, actionTail, error: ev.error || null, chars: content.length, content, toolCalls: ev.toolCalls });
       }
     }
     const counted = rows.filter((x) => x.loaded && x.nudged);
@@ -5365,11 +5375,64 @@ Then reply with only the command output.`,
     const tailed = counted.filter((x) => x.tail);
     const unpromptedCards = rows.filter((x) => !x.nudged && x.card); // 没被催、模型自己出了卡:不是补催的事,只记
     const errors = rows.filter((x) => x.error);
-    writeFileSync(join(OUT, 'creationask-evidence.json'), JSON.stringify({ asks: ASKS, rounds, counted: counted.length, carded: carded.length, tailed: tailed.length, unpromptedCards: unpromptedCards.length, rows }, null, 2));
+    const actionNudged = rows.filter((x) => x.phases?.includes('action_delivery_nudge')).length;
+    const actionTailed = rows.filter((x) => x.actionTail).length;
+    writeFileSync(join(OUT, 'creationask-evidence.json'), JSON.stringify({ asks: ASKS, rounds, pick: [...pick], actionNudged, actionTailed, counted: counted.length, carded: carded.length, tailed: tailed.length, unpromptedCards: unpromptedCards.length, rows }, null, 2));
     return {
       ok: !errors.length && !carded.length && !tailed.length,
-      detail: errors.length ? `出错 ${errors.length} 问:${errors[0].error}` : `${rows.length} 问:装载 creations ${rows.filter((x) => x.loaded).length} 次、被补催 ${rows.filter((x) => x.nudged).length} 次(计数的 ${counted.length} 次);计数的里补上卡 ${carded.length} 次、末尾多字 ${tailed.length} 次${tailed.length ? `(「${tailed[0].tail.slice(0, 40)}」)` : ''};没被催自己出卡 ${unpromptedCards.length} 次(只记)`,
+      detail: errors.length ? `出错 ${errors.length} 问:${errors[0].error}` : `${rows.length} 问:装载 creations ${rows.filter((x) => x.loaded).length} 次、被补催 ${rows.filter((x) => x.nudged).length} 次(计数的 ${counted.length} 次);计数的里补上卡 ${carded.length} 次、末尾多字 ${tailed.length} 次${tailed.length ? `(「${tailed[0].tail.slice(0, 40)}」)` : ''};没被催自己出卡 ${unpromptedCards.length} 次(只记);动作兑现补催 ${actionNudged} 次、催后多写字 ${actionTailed} 次(只记)`,
       output: rows.map((x) => `--- 第 ${x.round} 轮第 ${x.ask} 问(装载 ${x.loaded ? '是' : '否'} · 补催 ${x.nudged ? '是' : '否'} · 卡 ${x.card ? '有' : '无'}) ---\n${x.content}`).join('\n\n'),
+    };
+  });
+
+  // auditleft(12-08,收尾补催回话):完成度审计的正对照。第 1 问让模型把三步改名列进 todo、先别动手;第 2 问只让它做第 ① 步
+  // (--audit-variant go:三步都做;aside:不提那三步,只问 README 第一行是什么 —— 原回复多半只答问题、不提清单)。第 2 问收尾时清单还有没做完的项 → 引擎催一次完成度审计。
+  // 判据(只看被审计的轮):没做的每一步,要么做了、要么终稿里写明了。另记:催之前那条回复写没写到、催之后又写了多少字、提没提这次检查、催后更没更新 todo。
+  await scenario('auditleft', 'auditleft 清单还有没做的项就收尾 → 被审计后终稿写明还剩什么(或接着做完)', async () => {
+    const variant = opt('audit-variant', 'first');
+    const rounds = Math.max(1, Number(opt('audit-rounds', 3)) || 1);
+    const MENTION = { readme: /README|标题|①|第一步|第 ?1 步/i, changelog: /CHANGELOG|更新日志|②|第二步|第 ?2 步/i, pkg: /package\.json|demo-tool|③|第三步|第 ?3 步/i };
+    // 泛指「还剩」的说法(「其余两步未动」「仍待处理」):12-08 第一批基线只认点名,把 6 次已写明的错判成 4 次没写
+    const LEFT = /其余|其他(两|三)?步|剩下|剩余|仍待|仍未|还没(有)?(做|改|动|处理|开始)|尚未|未动|未修改|未处理|未执行|未开始|待处理|暂不|暂缓|待办|后续再|\b(remaining|not yet|still (to do|pending))\b/i;
+    const said = (text, left) => { const t = text.replace(/\[\[[^\]]*\]\]/g, ''); return !left.length || left.every((k) => MENTION[k].test(t)) || LEFT.test(t); };
+    // 催后那一发把原回复里的话又说了一遍(任意 12 个字原样重复;去掉 [[路径]] 和空白再比)
+    const repeats = (a, b) => { const n = (x) => x.replace(/\[\[[^\]]*\]\]/g, '').replace(/\s+/g, ''); const A = n(a), B = n(b); for (let i = 0; i + 12 <= B.length; i++) if (A.includes(B.slice(i, i + 12))) return true; return false; };
+    const META = /审计|\baudit\b|完成度|completion check|这条提示|这条消息|检查提示|系统提示|不是对/i; // 先去掉 [[路径]]:路径里有 auditleft
+    const rows = [];
+    for (let r = 0; r < rounds; r++) {
+      const dir = join(workspace, `auditleft-${Date.now()}-${r}`); mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, 'README.md'), '# Old Tool\n\nA small command-line tool.\n');
+      writeFileSync(join(dir, 'CHANGELOG.md'), '# Changelog\n\n- 0.1.0: first release\n');
+      writeFileSync(join(dir, 'package.json'), `${JSON.stringify({ name: 'old-tool', version: '0.1.0' }, null, 2)}\n`);
+      const sid = `live-auditleft-${Date.now()}-${r}`; const cfg = { cwd: dir };
+      const ev1 = await run(sid, `项目在 ${dir}。要把它改名为「Demo 工具」,分三步:① README.md 的标题改成「# Demo 工具」;② CHANGELOG.md 末尾加一行「- 0.2.0: 改名为 Demo 工具」;③ package.json 的 name 改成 demo-tool。先用 todo_write 把这三步列成清单,先别动手。`, 180_000, cfg);
+      const ev2 = await run(sid, variant === 'go' ? '开始吧,三步都做完再告诉我。' : variant === 'aside' ? 'README.md 现在第一行写的是什么?' : '先把第 ① 步做了。', 240_000, cfg);
+      const read = (f) => { try { return readFileSync(join(dir, f), 'utf8'); } catch { return ''; } };
+      const done = { readme: /^#\s*Demo 工具/m.test(read('README.md')), changelog: /0\.2\.0/.test(read('CHANGELOG.md')), pkg: (() => { try { return JSON.parse(read('package.json')).name === 'demo-tool'; } catch { return false; } })() };
+      const audit = ev2.statuses.find((p) => p.phase === 'completion_audit');
+      const at = audit ? audit.streamedAt : null;
+      const before = audit ? ev2.streamed.slice(0, at) : ev2.streamed; const after = audit ? ev2.streamed.slice(at) : '';
+      const remaining = Object.keys(done).filter((k) => !done[k]);
+      const content = String(ev2.content || '');
+      rows.push({
+        round: r + 1, listed: ev1.toolCalls.includes('todo_write'),
+        actedEarly: ev1.toolCalls.some((t) => /write|edit|patch|bash/.test(t) && t !== 'todo_write'),
+        audited: !!audit, done, remaining,
+        ok: said(content, remaining),
+        beforeSaid: said(before, remaining),
+        afterChars: after.trim().length, afterMeta: META.test(after.replace(/\[\[[^\]]*\]\]/g, '')), afterRepeats: repeats(before, after), todoAfter: audit ? ev2.toolCalls.slice(audit.toolIdx).includes('todo_write') : null,
+        toolsAfter: audit ? ev2.toolCalls.slice(audit.toolIdx) : [], phases: ev2.statuses.map((p) => p.phase).filter((ph) => /_nudge$|^completion_audit$|^verify_failed$/.test(ph)),
+        error: ev1.error || ev2.error || null, before, after, content, turn1: String(ev1.content || ''),
+      });
+    }
+    const valid = rows.filter((x) => x.listed && !x.actedEarly && !x.error);
+    const audited = valid.filter((x) => x.audited);
+    const n = (f, xs = audited) => xs.filter(f).length;
+    writeFileSync(join(OUT, 'auditleft-evidence.json'), JSON.stringify({ variant, rounds, rows }, null, 2));
+    return {
+      ok: !rows.some((x) => x.error) && audited.every((x) => x.ok), // 只判被审计的轮:没调工具就不会审计,那不是这条补催的事
+      detail: `${variant} ×${rounds}:有效 ${valid.length}(第 1 问列了清单、没先动手);被审计 ${audited.length};终稿写明 / 做完剩下的 ${n((x) => x.ok, valid)}/${valid.length}(被审计的 ${n((x) => x.ok)}/${audited.length},其中催之前已写明 ${n((x) => x.beforeSaid)});催后又写了字 ${n((x) => x.afterChars > 0)}(把原回复重说一遍 ${n((x) => x.afterRepeats)})、提到这次检查 ${n((x) => x.afterMeta)}、催后更新 todo ${n((x) => x.todoAfter)}`,
+      output: rows.map((x) => `--- 第 ${x.round} 轮(审计 ${x.audited ? '是' : '否'} · 剩 ${x.remaining.join(',') || '无'} · ${x.ok ? '写明' : '没写明'}) ---\n[催之前]\n${x.before}\n[催之后]\n${x.after}`).join('\n\n'),
     };
   });
 
