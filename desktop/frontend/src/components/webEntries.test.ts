@@ -17,6 +17,9 @@ describe('parseWebEntries', () => {
       entry('no-base', 'https://x.example.com'),
       entry('http', 'http://x.example.com/web/'),
       entry('dup', HOME),
+      // An empty query or fragment survives URL parsing and would make one entry look like two
+      entry('empty-query', HOME + '?'),
+      entry('empty-hash', HOME + '#'),
       { id: 'no-name', url: 'https://y.example.com/web/' },
       null,
     ]))
@@ -40,12 +43,24 @@ describe('parseWebEntries', () => {
   })
 })
 
+describe('parseWebEntries, unreadable lists', () => {
+  it('a list where no row holds up is unreadable (null), not an empty directory', () => {
+    expect(parseWebEntries(reply([entry('bad', 'javascript:alert(1)'), { id: 'no-name', url: HOME }]))).toBeNull()
+    expect(parseWebEntries(reply([]))).toEqual([])
+  })
+})
+
 describe('webEntryRows / webEntriesShown', () => {
   const entries = parseWebEntries(reply([entry('home', HOME), entry('other', OTHER, { status: 'online', place: { zh: '远方', en: 'Far' } })]))!
   it('marks the entry this page is inside, deep links included', () => {
     const rows = webEntryRows(entries, `${OTHER}some/deep/path?x=1#y`, 'en')
     expect(rows.map((r) => r.current)).toEqual([false, true])
     expect(rows[1]).toMatchObject({ name: 'Entry other', place: 'Far', status: 'online' })
+  })
+  it('nested entries on one origin: only the deepest one the page is inside is current', () => {
+    const nested = parseWebEntries(reply([entry('root', HOME), entry('beta', `${HOME}beta/`), entry('other', OTHER)]))!
+    expect(webEntryRows(nested, `${HOME}beta/notes`, 'en').map((r) => r.current)).toEqual([false, true, false])
+    expect(webEntryRows(nested, `${HOME}notes`, 'en').map((r) => r.current)).toEqual([true, false, false])
   })
   it('shown only with somewhere else to go and this page listed', () => {
     expect(webEntriesShown(webEntryRows(entries, HOME, 'zh'))).toBe(true)
@@ -69,7 +84,7 @@ describe('webEntryRows / webEntriesShown', () => {
 describe('useWebEntries', () => {
   const t = window as unknown as { tangu?: Record<string, unknown> }
   let saved: Record<string, unknown> | undefined
-  beforeEach(() => { saved = t.tangu; localStorage.clear(); useWebEntries.setState({ entries: null }) })
+  beforeEach(() => { saved = t.tangu; localStorage.clear(); useWebEntries.setState({ entries: null, fresh: false }) })
   afterEach(() => { t.tangu = saved })
 
   it('a failed refresh keeps the last list (read failure is not empty)', async () => {
@@ -84,6 +99,26 @@ describe('useWebEntries', () => {
     for (let i = 0; i < 3; i++) await useWebEntries.getState().refresh()
     expect(read).toHaveBeenCalledTimes(4)
     expect(useWebEntries.getState().entries?.length).toBe(2)
+  })
+  it('a reply whose rows all fail to hold up keeps the last list and its cache', async () => {
+    t.tangu = { ...saved, unitWebEntries: vi.fn()
+      .mockResolvedValueOnce({ status: 200, json: reply([entry('home', HOME), entry('other', OTHER)]) })
+      .mockResolvedValueOnce({ status: 200, json: reply([entry('bad', 'https://x.example.com')]) }) }
+    await useWebEntries.getState().refresh()
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().entries?.length).toBe(2)
+    useWebEntries.setState({ entries: null })
+    primeWebEntries()
+    expect(useWebEntries.getState().entries?.length).toBe(2)
+  })
+  it('only a list read from the service during this page counts as fresh', async () => {
+    t.tangu = { ...saved, unitWebEntries: vi.fn().mockResolvedValueOnce({ status: 200, json: reply([entry('home', HOME), entry('other', OTHER)]) }).mockResolvedValueOnce({ status: 500, json: null }) }
+    await useWebEntries.getState().refresh()
+    useWebEntries.setState({ entries: null, fresh: false })
+    primeWebEntries()
+    expect(useWebEntries.getState().fresh).toBe(false)
+    await useWebEntries.getState().refresh()
+    expect(useWebEntries.getState().fresh).toBe(false)
   })
   it('an empty list from the service clears it', async () => {
     t.tangu = { ...saved, unitWebEntries: vi.fn().mockResolvedValueOnce({ status: 200, json: reply([entry('home', HOME), entry('other', OTHER)]) }).mockResolvedValueOnce({ status: 200, json: reply([]) }) }

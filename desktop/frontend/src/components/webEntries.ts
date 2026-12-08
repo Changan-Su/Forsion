@@ -44,7 +44,8 @@ const pair = (v: unknown): { zh: string; en: string } | null => {
 }
 
 /** The reply's entries, or null when the reply is not a directory at all (wrong shape = unknown, not empty).
- *  Rows that do not hold up (bad URL, no name, duplicate URL) are dropped one by one. */
+ *  Rows that do not hold up (bad URL, no name, duplicate URL) are dropped one by one; a list where none holds up
+ *  is unreadable too (only a list sent empty clears the directory). */
 export function parseWebEntries(json: unknown): WebEntry[] | null {
   const list = (json as { entries?: unknown } | null)?.entries
   if (!Array.isArray(list)) return null
@@ -60,14 +61,16 @@ export function parseWebEntries(json: unknown): WebEntry[] | null {
     const status = r.status === null || r.status === undefined ? null : STATUSES.has(r.status as WebEntryStatus) ? r.status as WebEntryStatus : 'unknown'
     out.push({ id, url: r.url, name, place: pair(r.place), status })
   }
-  return out
+  return list.length && !out.length ? null : out
 }
 
-/** Rows for the panel. `here` = this page's address. */
+/** Rows for the panel. `here` = this page's address. At most one row is current: when listed entries nest
+ *  (/web/ and /web/beta/ on one origin), the page belongs to the deepest one it is inside. */
 export function webEntryRows(entries: readonly WebEntry[], here: string, lang: 'zh' | 'en'): WebEntryRow[] {
+  const current = entries.filter((e) => insideEntry(here, e.url)).sort((a, b) => b.url.length - a.url.length)[0]
   return entries.map((e) => ({
     id: e.id, url: e.url, name: e.name[lang], place: e.place ? e.place[lang] : null, status: e.status,
-    current: insideEntry(here, e.url),
+    current: e === current,
   }))
 }
 
@@ -97,12 +100,15 @@ export function webEntriesAvailable(): boolean {
 interface WebEntriesState {
   /** null = never read (nothing cached either). */
   entries: WebEntry[] | null
+  /** The list (and its statuses) came from the service during this page, not only from the cache. */
+  fresh: boolean
   refresh(): Promise<void>
 }
 
 let inflight: Promise<void> | null = null
 export const useWebEntries = create<WebEntriesState>((set) => ({
   entries: null,
+  fresh: false,
   refresh: () => {
     const read = window.tangu?.unitWebEntries
     if (!read) return Promise.resolve()
@@ -112,7 +118,7 @@ export const useWebEntries = create<WebEntriesState>((set) => ({
         const r = await read()
         const entries = r && r.status === 200 ? parseWebEntries(r.json) : null
         // 404 / 5xx / wrong shape: keep what we had (read failure ≠ empty)
-        if (entries) { set({ entries }); writeCache(entries) }
+        if (entries) { set({ entries, fresh: true }); writeCache(entries) }
       } catch { /* network: keep what we had */ }
       finally { inflight = null }
     })()
