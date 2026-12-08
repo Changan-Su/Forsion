@@ -11,11 +11,13 @@
  *  ④ 上次体检的记录:变了才写、读不出来不写、写之前读到的那份交回(第 2 步判「版本变了」用);
  *  ⑤ 体检里(真 store):只给装着拓展的原插件记、落定之后才记;运行中才登记的命令并进同一版(记进 late);换版后两版都在、
  *     比得出改名;开发副本的原插件不记;两份都只主窗写;快照被外面改了 → 再并一次补回来,没变就不写;证据读不出来 → logged 记不完整;
- *     快照读不出来时照常体检、照常起拓展(读不到 ≠ 没有,也不当成拓展出错)。
+ *     快照读不出来时照常体检、照常起拓展(读不到 ≠ 没有,也不当成拓展出错);上次体检只记真在跑时的样子(拓展自己没落定 / 加载失败 /
+ *     熔断已立还没拆都不写)、开发副本的拓展不盖安装版那份、被外面改了下次体检重记;原插件登记了坏视图也不拦第 1 期的核对和发信。
  * 负对照(实跑,见 PR):noteAddonSurface 不认「读不出来」直接当空的写 → ①「坏数据」「存储用不了」、⑤「读不出来」三条红;
  *  新来的一版不保证排最新 → ①「3 个版本」红;diffAddonSurface 不看 incomplete → ②「判不了」红;noteSurfaces 去掉「落定」那道 →
  *  ⑤「落定之后才记」红;去掉「开发副本不记」→ ⑤「开发副本」红;noteSurfaces 不限主窗 → ⑤「非主窗」红;
- *  证据读不出来时不标不完整 → ⑤「证据读不出来」红。
+ *  证据读不出来时不标不完整 → ⑤「证据读不出来」红。评审返修那几条(各自一红):开发副本的拓展也写 / 不按整体状态筛 /
+ *  拓展不等自己落定 / storage 事件不清 checkedSig / 视图直取 item.id(再去掉隔离 → 第 1 期的挂接核对也停在 ok)/ late 不查子集。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
@@ -56,6 +58,7 @@ const { setAddonsEnabledForTest } = await import('./flag')
 const control = await import('./control')
 const surface = await import('./surface')
 const { addonHooks } = await import('./hookTable')
+const { recordAddonFault } = await import('./attribution')
 
 const st = () => usePluginStore.getState()
 const tick = () => new Promise<void>((r) => setTimeout(r, 0))
@@ -136,10 +139,12 @@ describe('① 存取', () => {
     expect(stored().versions.map((x: { version: string }) => x.version)).toEqual(['1.0.0', '1.3.0', '1.4.0'])
   })
 
-  it('坏数据(整份坏 / 一条坏)= 不知道:不写、不覆盖原值,开发日志同一份原文只报一次', () => {
+  it('坏数据(整份坏 / 一条坏 / late 不在名单里)= 不知道:不写、不覆盖原值,开发日志同一份原文只报一次', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const entry = { version: '1.0.0', commands: [1], views: [], events: [], logged: [], late: { commands: [], views: [] }, incomplete: [], first: 1, seen: 1 }
-    for (const raw of ['{ broken', JSON.stringify({ v: 1, packageId: 'flashcards', versions: [entry] }), JSON.stringify({ v: 1, packageId: 'flashcards', versions: [{ ...entry, commands: [], late: null }] })]) {
+    for (const raw of ['{ broken', JSON.stringify({ v: 1, packageId: 'flashcards', versions: [entry] }), JSON.stringify({ v: 1, packageId: 'flashcards', versions: [{ ...entry, commands: [], late: null }] }),
+      // late 必须是同一类名单的一部分:不是的话下一次并进去会越过上限、把整份写成读不出来
+      JSON.stringify({ v: 1, packageId: 'flashcards', versions: [{ ...entry, commands: ['export'], late: { commands: ['ghost'], views: [] } }] })]) {
       warn.mockClear()
       surface.resetAddonSurfaceForTest()
       localStorage.setItem(KEY, raw)
@@ -398,5 +403,85 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     expect(addonHooks.byAddon('anki').map((h) => h.status)).toEqual(['ok'])
     expect(localStorage.getItem(KEY)).toBe('{ broken')
     expect(localStorage.getItem(`${surface.ADDON_CHECKED_PREFIX}anki`)).toBe('{ broken')
+  })
+
+  it('拓展自己的 async setup:还在等时不记上次体检;兑现后记「照常」;失败了不记(留着上一次真在跑的那份)', async () => {
+    const CHECKED = `${surface.ADDON_CHECKED_PREFIX}anki`
+    // 拓展的 setup 每次都交出一个等着的 promise,兑现 / 拒绝的把手留在全局(原插件换版时拓展跟着重起,把手换新的)
+    const handle = () => (globalThis as unknown as { __anki: { ok: () => void; no: (e: Error) => void } }).__anki
+    env.sources = [FC('1.0.0'), ADDON('anki', { code: `return new Promise((ok, no) => { globalThis.__anki = { ok, no } })` })]
+    await st().loadExternal()
+    await tick()
+    expect(localStorage.getItem(CHECKED)).toBeNull()
+    handle().ok()
+    await tick(); await tick()
+    expect(surface.addonLastCheckup('anki')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0', state: 'running' } })
+    const before = localStorage.getItem(CHECKED)
+    // 原插件换版、拓展这一次的 setup 失败:不写「加载失败」盖掉上一次在跑的那份
+    const first = handle()
+    env.sources = [FC('1.1.0'), env.sources[1]]
+    await st().reloadOne('flashcards')
+    await tick()
+    expect(handle()).not.toBe(first) // 拓展跟着重起了,这一代还在等
+    expect(localStorage.getItem(CHECKED)).toBe(before)
+    handle().no(new Error('setup broke'))
+    await tick(); await tick()
+    expect(control.addonStatus(st().plugins.find((p) => p.id === 'anki')!).state).toBe('failed')
+    expect(localStorage.getItem(CHECKED)).toBe(before)
+  })
+
+  it('熔断立了、还没拆掉时先跑的那次体检:不把「出错被停」写进上次体检(留着上一次在跑的那份)', async () => {
+    env.hooksFor = { anki: [{ kind: 'command-after', target: { name: 'export' } }] }
+    env.sources = [FC('1.0.0'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    const CHECKED = `${surface.ADDON_CHECKED_PREFIX}anki`
+    const before = localStorage.getItem(CHECKED)
+    expect(JSON.parse(before!)).toMatchObject({ state: 'running' })
+    g.__fc.registerCommand({ id: 'queued', title: 'Q', run() {} }) // 先排一次体检(微任务)
+    for (let i = 0; i < 3; i++) recordAddonFault({ addonId: 'anki' }, new Error('anki broke')) // 再立熔断(拆卸排在后面)
+    expect(control.addonStatus(st().plugins.find((p) => p.id === 'anki')!).state).toBe('faulted')
+    await tick(); await tick()
+    expect(st().activeIds).toEqual(['flashcards'])
+    expect(localStorage.getItem(CHECKED)).toBe(before)
+  })
+
+  it('开发副本的拓展遮住同一身份的安装版:不盖掉安装版的上次体检(原插件的快照照记)', async () => {
+    const CHECKED = `${surface.ADDON_CHECKED_PREFIX}anki`
+    const installed = JSON.stringify({ v: 1, base: 'flashcards', baseVersion: '0.9.0', addonVersion: '0.1.0', state: 'running', at: 1 })
+    localStorage.setItem(CHECKED, installed)
+    env.sources = [FC('1.0.0'), ADDON('anki', { dev: true, version: '0.2.0-dev' })]
+    await st().loadExternal()
+    await tick()
+    expect(st().activeIds).toEqual(['flashcards', 'anki'])
+    expect(localStorage.getItem(CHECKED)).toBe(installed)
+    expect(stored()?.versions?.[0]?.commands).toEqual(['export', 'start-review'])
+  })
+
+  it('原插件登记了坏视图(null / 没有 id):快照跳过它,第 1 期的核对和发信照常', async () => {
+    env.hooksFor = { anki: [{ kind: 'command-after', target: { name: 'gone' } }] }
+    env.sources = [src('flashcards', `ctx.registerCommand({ id: 'export', title: 'E', run() {} })
+      ctx.registerView(null)
+      ctx.registerView({ title: 'no id', mount() {} })
+      ctx.registerView({ id: 'review', title: 'Review', mount() {} })`, { version: '1.0.0' }), ADDON('anki')]
+    await st().loadExternal()
+    await tick(); await tick()
+    // 先看第 1 期的核对和发信(记录那一步出错也拦不下它们),再看快照
+    expect(addonHooks.byAddon('anki').map((h) => h.status)).toEqual(['mismatch'])
+    expect(env.inbox).toHaveLength(1)
+    expect(stored()?.versions?.[0]?.views).toEqual(['review'])
+  })
+
+  it('上次体检被外面改了:收到 storage 事件后下一次体检按实况重新记', async () => {
+    env.sources = [FC('1.0.0'), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    const CHECKED = `${surface.ADDON_CHECKED_PREFIX}anki`
+    const good = localStorage.getItem(CHECKED)!
+    localStorage.setItem(CHECKED, JSON.stringify({ ...JSON.parse(good), baseVersion: '0.0.1', state: 'mismatch' }))
+    window.dispatchEvent(new StorageEvent('storage', { key: CHECKED }))
+    g.__fc.registerCommand({ id: 'again', title: 'A', run() {} }) // 随便一次体检
+    await tick()
+    expect(surface.addonLastCheckup('anki')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0', state: 'running' } })
   })
 })

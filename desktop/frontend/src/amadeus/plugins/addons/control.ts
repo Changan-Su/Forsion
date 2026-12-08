@@ -56,7 +56,7 @@ import { checkCommandTarget } from './commands'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
 import { setActivityProbe } from './signals'
-import { deriveAddonState, splitMismatches, type AddonStateResult } from './state'
+import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
 import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, noteAddonCheckup, noteAddonSurface, resetAddonSurfaceForTest } from './surface'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import './messages'
@@ -578,7 +578,8 @@ export function runAddonCheckup(): void {
   // 这次起来已经落定的原插件:第 2 步的命令核对据此把「没登记」从「还没出现」改判成「没了」(AddonPresenceEnv.settledBases)。
   const settledBases = snap.plugins.filter((p) => snap.activeIds.includes(p.id) && host!.settled(p.id)).map((p) => p.id)
   const seen = noteDeclaredEvents(snap.plugins.filter((p) => addonHooks.byBase(p.id).length))
-  if (host.isMain()) noteSurfaces(snap, settledBases, seen)
+  // 记录这一步出什么错(插件登记了坏条目之类)都不能拦下后面第 1 期的核对和发信
+  if (host.isMain()) { try { noteSurfaces(snap, settledBases, seen) } catch (e) { console.warn('[amadeus] add-on surface snapshot skipped', e) } }
   for (const base of snap.plugins) {
     const hooks = addonHooks.byBase(base.id)
     if (!hooks.length) continue
@@ -612,7 +613,7 @@ export function runAddonCheckup(): void {
     }
     if (host.isMain()) notifyCheckup(base, byAddon, snap.plugins)
   }
-  if (host.isMain()) noteCheckups(snap, settledBases)
+  if (host.isMain()) { try { noteCheckups(snap, settledBases) } catch (e) { console.warn('[amadeus] add-on checkup record skipped', e) } }
 }
 
 // ── 按版本落盘的记录(第 2 期第 1 步,surface.ts) ────────────────────────────────
@@ -624,6 +625,17 @@ const surfaceVersion = new Map<string, string>()
 const surfaceSig = new Map<string, string>()
 /** 主窗最近一次记下的上次体检(拓展 → 签名)。 */
 const checkedSig = new Map<string, string>()
+
+/** 这个插件登记的命令 / 视图的 id(去重、排序);没有字符串 id 的坏条目跳过(没名字可记,也不该拦下体检)。 */
+function idsOf(list: readonly { pluginId: string; item: unknown }[], pluginId: string): string[] {
+  const out = new Set<string>()
+  for (const x of list) {
+    if (x?.pluginId !== pluginId) continue
+    const id = (x.item as { id?: unknown } | null | undefined)?.id
+    if (isStr(id) && id) out.add(id)
+  }
+  return [...out].sort()
+}
 
 /** 主窗,体检核对前:装着拓展的原插件(在跑、这一版落定了、不是开发副本)把此刻的拓展面并进按版本的快照(只增不减,变了才写)。
  *  只主窗写(surface.ts 文件头:唯一的写者,不会跨窗口互相盖掉、来回淘汰)。 */
@@ -637,8 +649,8 @@ function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
       baseId: base.id,
       packageId: base.packageId ?? base.id,
       version: base.version,
-      commands: [...new Set(snap.commands.filter((c) => c.pluginId === base.id).map((c) => c.item.id))].sort(),
-      views: [...new Set(snap.views.filter((v) => v.pluginId === base.id).map((v) => v.item.id))].sort(),
+      commands: idsOf(snap.commands, base.id),
+      views: idsOf(snap.views, base.id),
       events: [...new Set(declared)].sort(),
       logged: loggedThisVersion(base, seen).filter((n) => !declared.includes(n)).sort(),
       loggedUnknown,
@@ -652,14 +664,18 @@ function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
   }
 }
 
-/** 主窗,体检之后:在跑的拓展记下「上次体检时原插件是哪一版、当时的整体状态」(拓展和原插件都落定、原插件不是开发副本;
- *  结果变了才写)。拓展自己也要落定:async setup 还在等时记下「照常」,随后失败就没机会改了。 */
+/** 主窗,体检之后:在跑的拓展记下「上次体检时原插件是哪一版、当时的整体状态」(拓展和原插件都落定、两边都不是开发副本;
+ *  结果变了才写)。拓展自己也要落定:async setup 还在等时记下「照常」,随后失败就没机会改了。
+ *  只记在跑(含挂接没对上、整个拓展暂停的「没对上」)的状态:熔断立了记录、还没真拆掉的那一瞬(体检微任务排在拆卸前面),
+ *  整体状态已是「出错被停」—— 这时不写,留着上一次真在跑时的那份(surface.ts 文件头)。
+ *  开发副本的拓展遮住同一身份的安装版时也不写,免得盖掉安装版那份。 */
 function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[]): void {
   for (const a of snap.plugins) {
-    if (!a.extends?.length || !settledBases.includes(a.id)) continue
+    if (!a.extends?.length || a.dev || !settledBases.includes(a.id)) continue
     const base = baseOfAddon(a, snap.plugins)
     if (!base || base.dev || !base.version || !settledBases.includes(base.id)) continue
     const { state } = addonStatus(a)
+    if (!ADDON_RUNNING_STATES.has(state) && state !== 'mismatch') continue
     const next = { base: base.id, baseVersion: base.version, addonVersion: a.version, state }
     const sig = JSON.stringify(next)
     if (checkedSig.get(a.id) === sig) continue
@@ -725,7 +741,10 @@ function onStorage(e: StorageEvent): void {
   if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
   if (e.key?.startsWith(`${ADDON_EVENTS_KEY}.`)) return // 另存的原文:什么都不触发
   // 拓展面快照:只主窗写;被外面改了(开发者工具、旧版本的主窗)→ 重新体检时再并一次(内容没长就不写)
-  if (e.key?.startsWith(ADDON_SURFACE_PREFIX)) { surfaceSig.delete(e.key.slice(ADDON_SURFACE_PREFIX.length)); scheduleCheckup(); return }
+  if (e.key?.startsWith(ADDON_SURFACE_PREFIX)) { // 非主窗不记快照:什么都不触发(不多跑一次体检)
+    if (host?.isMain()) { surfaceSig.delete(e.key.slice(ADDON_SURFACE_PREFIX.length)); scheduleCheckup() }
+    return
+  }
   if (e.key?.startsWith(ADDON_CHECKED_PREFIX)) { checkedSig.delete(e.key.slice(ADDON_CHECKED_PREFIX.length)); return } // 上次体检:只主窗写;被外面改了下次重新核一遍
   const prev = addonControlState()
   changed()
