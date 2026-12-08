@@ -506,6 +506,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     const id = api ? activeMainPanel(api)?.id : ws().getActiveLeaf()?.id
     if (id) useNav.getState()[dir](id)
   }
+  window.tangu?.onViewNavigation?.(navGo)
   addCommand({ id: 'nav-back', title: () => app().tr('command.navBack'), keywords: 'back history 后退 历史', hotkey: 'mod+shift+[', run: () => navGo('back') })
   addCommand({ id: 'nav-forward', title: () => app().tr('command.navForward'), keywords: 'forward history 前进 历史', hotkey: 'mod+shift+]', run: () => navGo('forward') })
   addCommand({ id: 'reset-layout', title: () => app().tr('command.resetLayout'), keywords: 'layout reset default 布局 默认 黄金分割', run: () => ws().resetLayout({ undoable: true }) })

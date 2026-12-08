@@ -25,6 +25,7 @@ async function main() {
       fs.writeFileSync(path.join(vault, 'Reading reference.pdf'), bytes)
       fs.writeFileSync(path.join(vault, 'Reading notes.md'), '# Reading notes\n\nFirst page of the navigation check.\n\n[[Research index]]\n')
       fs.writeFileSync(path.join(vault, 'Research index.md'), '# Research index\n\nSecond page of the navigation check.\n\n[[Reading notes]]\n')
+      fs.writeFileSync(path.join(vault, 'Reference appendix.md'), '# Reference appendix\n\nThird page of the navigation check.\n')
     } })
     const { app, win } = env
     win.on('pageerror', e => errors.push(e.message))
@@ -45,11 +46,50 @@ async function main() {
     report.check('Note forward restores the next note', await win.locator('.wb-view--main').filter({ hasText: 'Second page of the navigation check.' }).count() > 0)
     report.check('Note toolbar has no duplicate navigation', await win.locator('.wb-view .lcl-viewnav, .wb-view .lcl-viewnav-fallback').count() === 0)
     await win.screenshot({ path: path.join(out, 'notes.png') })
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+    await win.keyboard.press(`${mod}+Backslash`)
+    await win.locator('.dv-prefix .lcl-viewnav').nth(1).waitFor()
+    const panes = win.locator('.dv-groupview:has(.dv-prefix .lcl-viewnav)')
+    await panes.nth(1).locator('.dv-active-tab').click()
+    await open('Reading notes')
+    await open('Reference appendix')
+    const cdp = await win.context().newCDPSession(win)
+    const sidebar = await win.locator('.t2s-srow').first().boundingBox()
+    const command = (name) => app.evaluate(({ BrowserWindow }, { url, name }) => {
+      BrowserWindow.getAllWindows().find(w => w.webContents.getURL() === url)
+        .emit('app-command', { preventDefault() {} }, name)
+    }, { url: win.url(), name })
+    const sideClick = async (button, buttons) => {
+      const point = { x: sidebar.x + sidebar.width / 2, y: sidebar.y + sidebar.height / 2, button, clickCount: 1 }
+      // CDP bypasses Linux's window-level mouse press, which normally emits app-command first.
+      if (process.platform === 'linux') await command(button === 'back' ? 'browser-backward' : 'browser-forward')
+      await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', buttons })
+      await cdp.send('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', buttons: 0 })
+    }
+    const checkPanes = async (name, rightTitle) => {
+      const right = panes.nth(1).locator('.dv-active-tab').getByText(rightTitle, { exact: true })
+      const left = panes.nth(0).locator('.dv-active-tab').getByText('Research index', { exact: true })
+      await right.waitFor({ timeout: 5000 }).catch(() => {})
+      const restored = await right.isVisible() && await left.isVisible()
+      report.check(name, restored, restored ? undefined : JSON.stringify(await panes.locator('.dv-active-tab').allTextContents()))
+    }
+    await checkPanes('Right split opens the third note', 'Reference appendix')
+    await sideClick('back', 8)
+    await checkPanes('Mouse back moves the right split one entry', 'Reading notes')
+    await sideClick('forward', 16)
+    await checkPanes('Mouse forward moves the right split one entry', 'Reference appendix')
+    const rightNav = panes.nth(1).locator('.lcl-viewnav')
+    await rightNav.locator('[data-press="back"]').click()
+    await checkPanes('Tab strip arrow uses the same history', 'Reading notes')
+    await command('browser-forward')
+    await checkPanes('System forward command uses the same history', 'Reference appendix')
+    await panes.nth(1).locator('.dv-active-tab .wb-tab-close').click()
+
     await open('Reading reference')
     if (plugin) await win.waitForSelector('.pr-root .page', { timeout: 30000 })
     else await win.waitForTimeout(1000)
     await win.locator('.wb-view--main').filter({ visible: true }).last().click({ position: { x: 330, y: 200 } })
-    await win.keyboard.press('Meta+Backslash')
+    await win.keyboard.press(`${mod}+Backslash`)
     await win.waitForTimeout(700)
     await app.evaluate(({ BrowserWindow }, url) => BrowserWindow.getAllWindows()[0].webContents.send('app:open-url', url, true), origin + '/reading')
     await win.waitForSelector('webview', { timeout: 20000 })
@@ -76,6 +116,12 @@ async function main() {
     fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({ results: report.results, geometry, errors, betterPdf: !!plugin }, null, 2))
     process.exitCode = report.summary() ? 1 : 0
   } catch (e) { if (env) await env.win.screenshot({ path: path.join(out, 'failure.png') }).catch(() => {}); throw e }
-  finally { if (env) await env.close(); await new Promise(r => server.close(r)) }
+  finally {
+    if (env) await env.close()
+    await new Promise(resolve => {
+      server.close(resolve)
+      server.closeAllConnections()
+    })
+  }
 }
 main().catch(e => { console.error(e); process.exitCode = 1 })
