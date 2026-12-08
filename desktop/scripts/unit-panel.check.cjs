@@ -478,9 +478,16 @@ async function main() {
         await page.waitForSelector(POP, { timeout: 5000 })
         await page.waitForTimeout(450)
         rows = await readUnits(page)
-        const anchored = await page.evaluate(() => { const p = document.querySelector('.account-pop').getBoundingClientRect(); const a = document.querySelector('.unitfr-avatar').getBoundingClientRect(); return { gap: +(a.top - p.bottom).toFixed(2) } })
+        const anchored = await page.evaluate(() => {
+          const el = document.querySelector('.account-pop'), p = el.getBoundingClientRect(), a = document.querySelector('.unitfr-avatar').getBoundingClientRect()
+          return { gap: +(a.top - p.bottom).toFixed(2), h: +p.height.toFixed(2), offsetH: el.offsetHeight }
+        })
         const mbaN = rows.find((r) => r.name === 'MacBook Air')
-        check('N 点宿主头像 → 本机账号面板,锚在这枚头像上、打勾的是那台', mbaN?.check && !rows.find((r) => !r.sec && r.name === '这台电脑').check && anchored.gap >= -0.5 && anchored.gap < 2, JSON.stringify({ anchored, mbaN }))
+        // 缝:不压头像(≥ -0.5),也不离开头像(≤ 12 = DESIGN §3「液滴展开」源与面板的缝上限)。
+        // 账号面板 11-28 改成跟随锚点后,往上开也留 OverlayAt 的 gap(AccountCard 传 4,同往下开的那 4px),
+        // 本机头像那边早就是这样;这里原来按贴边写的 < 2,从那时起一直红。落位按取整的 offsetHeight 算、矩形按真实高度量,
+        // 会差零点几像素(实测 3.7),所以别把缝钉成一个常数。
+        check('N 点宿主头像 → 本机账号面板,锚在这枚头像上、打勾的是那台', mbaN?.check && !rows.find((r) => !r.sec && r.name === '这台电脑').check && anchored.gap >= -0.5 && anchored.gap <= 12, JSON.stringify({ anchored, mbaN }))
         shots.push(await shot(page, 'frame-panel'))
         await page.click('.unitfr-avatar')
         check('N 再点宿主头像 → 面板收起', await closedSoon(page))
