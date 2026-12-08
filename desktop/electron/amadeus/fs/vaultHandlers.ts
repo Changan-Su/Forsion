@@ -7,6 +7,7 @@ import path from 'node:path'
 import { IPC, type DbReadResult, type DrawingReadResult, type PageProps, type TextWriteOptions } from '@amadeus-shared/ipc'
 import { dbFileSchema, parseDb, serializeDb } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, rewriteDbRefs, snapshotDbRefs } from '@amadeus-shared/db/rewriteDbRefs'
+import { fileRenameTargets } from '@amadeus-shared/fileRenameTargets'
 import { rewriteNoteRefs } from '@amadeus-shared/rewriteNoteRefs'
 import { rebaseFileRefs } from '@amadeus-shared/assets'
 import { createStructureQueue, movedUnder, STRUCTURE_OPS } from '@amadeus-shared/propagateNoteRenames'
@@ -194,7 +195,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
    *  夹里没有笔记(只装附件)也照样扫 —— 别的笔记里指向它的引用要跟着改;空文件夹不扫。
    *  仪器:electron/amadeus/ipc.moveFileRefs.test.ts。
    *  ponytail: 朴素全库读扫,与 backlinks 同一量级,个人 vault 规模足够。 */
-  const propagateRenames = async (pairsIn: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string]): Promise<void> => {
+  const propagateRenames = async (pairsIn: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string], filesBefore?: string[]): Promise<void> => {
     const norm = (p: string): string => p.replace(/\\/g, '/')
     const pairs = new Map(Object.entries(pairsIn).map(([o, n]) => [norm(o), norm(n)]))
     if (!pairs.size && !(folder && (await fs.readdir(vault.absPath(folder[1])).catch(() => [])).length)) return
@@ -203,6 +204,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const before = pagesBefore.map(norm).sort()
     const after = before.map((p) => pairs.get(p) ?? p).sort()
     const moved = folder ? movedUnder(folder) : null
+    const fileTarget = filesBefore && fileRenameTargets(filesBefore, moved ?? (p => pairs.get(p) ?? p))
     for (const p of after) {
       const changed = await withPathLock(p, async () => {
         let raw: string
@@ -212,7 +214,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
           return false
         }
         const src = backMap.get(p) ?? p
-        const links = rewriteNoteRefs(raw, src, p, { pairs, pagesBefore: before, pagesAfter: after })
+        const links = rewriteNoteRefs(raw, src, p, { pairs, pagesBefore: before, pagesAfter: after, fileTarget })
         const next = await rebaseFileRefs(links, src, p, moved, (f) => vault.pathExists(f))
         if (next === raw) return false
         await vault.writeTextFile(p, next)
@@ -505,6 +507,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const newPath = dir === '.' ? `${base}.md` : `${dir}/${base}.md`
     if (newPath === oldPath) return oldPath
     const pagesBefore = await vault.listPages()
+    const filesBefore = !pagesBefore.includes(oldPath) ? await vault.listFiles() : undefined
     // 物理改名持旧 / 新两条路径的写锁(Codex 复核返修 P0-3):与同篇的 CAS 保存互斥 —— 否则保存「读到基线 → 写」之间文件被挪走,
     // 原子写照样落到旧路径 = 旧名复活成一篇幽灵笔记。引用重写在锁外(它按页自己拿锁,新路径也在其中,锁不可重入)。
     await withPathLocks([oldPath, newPath], async () => {
@@ -513,7 +516,7 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       await index.update(newPath)
     })
     if (rememberOpened) await rememberPage(newPath)
-    await propagateRenames({ [oldPath]: newPath }, pagesBefore)
+    await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
     return newPath
   })
 
@@ -644,7 +647,8 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     const newPath = dstRel ? `${dstRel}/${fileName}` : fileName
     if (newPath === pagePath) return pagePath
     if (await vault.pathExists(newPath)) throw new Error('目标位置已存在同名文件')
-    const pagesBefore = newPath.endsWith('.md') ? await vault.listPages() : []
+    const pagesBefore = await vault.listPages()
+    const filesBefore = !pagesBefore.includes(pagePath) ? await vault.listFiles() : undefined
     const tl = Date.now()
     await withPathLocks([pagePath, newPath], () => vault.moveEntry(pagePath, newPath)) // 锁同改名(P0-3)
     const t1 = Date.now()
@@ -653,13 +657,13 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
       index.remove(pagePath)
       await index.update(newPath)
       await rememberPage(newPath)
-      const t2 = Date.now()
-      await propagateRenames({ [pagePath]: newPath }, pagesBefore)
-      // 仪器(2026-10-19):这段期间渲染层按住着这篇的编辑器(holdUnifiedPath)。慢到人会在中途打字时记一笔各段耗时 ——
-      // Windows CI 上一个 4 篇的库挪了 >12s,原因没查明(e2e:notemove 会把这行转印到台架输出)。
-      const t3 = Date.now()
-      if (t3 - t0 > 1500) console.warn(`[amadeus] movePage slow: list ${tl - t0}ms, move+hook ${t1 - tl}ms, index ${t2 - t1}ms, propagate ${t3 - t2}ms`)
     }
+    const t2 = Date.now()
+    await propagateRenames({ [pagePath]: newPath }, pagesBefore, undefined, filesBefore)
+    // 仪器(2026-10-19):这段期间渲染层按住着这篇的编辑器(holdUnifiedPath)。慢到人会在中途打字时记一笔各段耗时 ——
+    // Windows CI 上一个 4 篇的库挪了 >12s,原因没查明(e2e:notemove 会把这行转印到台架输出)。
+    const t3 = Date.now()
+    if (t3 - t0 > 1500) console.warn(`[amadeus] movePage slow: list ${tl - t0}ms, move+hook ${t1 - tl}ms, index ${t2 - t1}ms, propagate ${t3 - t2}ms`)
     return newPath
   })
 
@@ -682,9 +686,10 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     if (newPath === folderPath) return folderPath
     if (await vault.pathExists(newPath)) throw new Error('同名文件夹已存在')
     const pagesBefore = await vault.listPages()
+    const filesBefore = await vault.listFiles()
     await vault.moveEntry(folderPath, newPath)
     await index.build()
-    await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath])
+    await propagateRenames(folderPairs(pagesBefore, folderPath, newPath), pagesBefore, [folderPath, newPath], filesBefore)
     return newPath
   })
 
@@ -703,9 +708,10 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
     if (dst === src || dst.startsWith(`${src}/`)) throw new Error('不能移动到自身内部')
     if (await vault.pathExists(newPath)) throw new Error('目标位置已存在同名文件夹')
     const pagesBefore = await vault.listPages()
+    const filesBefore = await vault.listFiles()
     await vault.moveEntry(src, newPath)
     await index.build()
-    await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath])
+    await propagateRenames(folderPairs(pagesBefore, src, newPath), pagesBefore, [src, newPath], filesBefore)
     return newPath
   })
 

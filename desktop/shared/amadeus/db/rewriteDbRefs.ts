@@ -18,10 +18,12 @@
  *
  *  只有旧名、新名这两个文件名的引用去向可能变,其余一律不看。围栏代码块里的不是引用,跳过。
  *  已知缺口:`[名](rel.db)` markdown 链接不重写(v1)。 */
-import { mapOutsideFences, resolvePageName } from '../links'
+import { CODE_MASK, mapOutsideFences, outsideCodeSpans, resolvePageName } from '../links'
 import { resolveVaultPath } from '../vaultPath'
 
 export interface DbRefSnapshot {
+  /** Cloud GET matches path-qualified references exactly. */
+  exactPaths?: boolean
   /** 库里的非笔记文件(listFiles,渲染端 pageStore.files 同源):双链解析、带路径嵌入判存在用。 */
   files: readonly string[]
   /** 库里的笔记(listPages,已排序):`[[x.db]]` 先按笔记名解析(笔记优先于文件,同 resolveWikiTarget)。 */
@@ -97,9 +99,10 @@ const relFrom = (dir: string, to: string): string => {
 }
 
 /** 库里有没有这个文件(精确优先,再大小写不敏感 —— mac / Windows 的 fs.access 不分大小写)→ 库里的原样写法。 */
-const findFile = (lists: ReadonlyArray<readonly string[]>, rel: string | null): string | null => {
+const findFile = (lists: ReadonlyArray<readonly string[]>, rel: string | null, exact = false): string | null => {
   if (!rel) return null
   for (const l of lists) { const hit = l.find((f) => f === rel); if (hit) return hit }
+  if (exact) return null
   for (const l of lists) { const hit = l.find((f) => lower(f) === lower(rel)); if (hit) return hit }
   return null
 }
@@ -130,7 +133,7 @@ export function resolveDbRef(target: string, embed: boolean, pageRel: string, sn
   const dec = safeDecode(t.replace(/^<|>$/g, ''))
   if (dec.startsWith('/')) return null // 绝对路径:resolveAttachment 解到库外 → 拒绝
   const lists = [snap.files, snap.also]
-  return findFile(lists, joinRel(dirOf(norm(pageRel)), dec)) ?? findFile(lists, joinRel('', dec))
+  return findFile(lists, joinRel(dirOf(norm(pageRel)), dec), snap.exactPaths) ?? findFile(lists, joinRel('', dec), snap.exactPaths)
 }
 
 /** 改名的那份在快照里的原样写法(调用方给的路径大小写可能跟盘上不一样)。 */
@@ -142,8 +145,10 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
   const newRel = canon(plan.newRel, plan.after)
   const names = new Set(dbRenameBareNames(oldRel, newRel).map(lower))
   const pageDir = dirOf(norm(pageRel))
-  return mapOutsideFences(source, (line) =>
-    line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
+  return mapOutsideFences(source, (line) => {
+    const masked = line.includes('`') ? outsideCodeSpans(line, s => s, code => CODE_MASK.repeat(code.length)) : line
+    return line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string, at: number) => {
+      if (masked[at] === CODE_MASK) return m
       const embed = bang === '!' && isBlockEmbedAt(line, at, m.length)
       // 名字止于第一个 `|`、表格里的 `\|`,双链还止于 `#`(同 rewriteNoteRefs.splitInner / resolveWikiTarget):
       // 尾巴(别名 / 视图 / 锚点)原样接回。带 `#` 的独占一段的 `![[..]]` 编辑器不当表格嵌入,不管。
@@ -170,6 +175,6 @@ export function rewriteDbRefs(source: string, pageRel: string, plan: DbRenamePla
       // 写不出精确指得到它的形态(只剩双链指库根文件、被别处同名文件遮蔽这一种):原本指旧文件的,旧名已不再指它,
       // 换成新名(至少名字对,同改前的行为);只是被遮蔽的那些不动,不比原样更好。
       return toOld ? `${bang}[[${cands[0]}${suffix}]]` : m
-    }),
-  )
+    })
+  })
 }

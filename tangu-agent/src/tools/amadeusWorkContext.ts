@@ -81,7 +81,8 @@ export async function prepareAmadeusTool(ctx: ToolContext, call: ToolCall, args:
     throw new Error('The Amadeus working copy is unavailable in this session.');
   }
   if (call.function.name === 'run_background') throw new Error('Use run_bash for commands in the Amadeus working copy.');
-  await ctx.amadeusWork.prepare();
+  // list_dir can read a fresh online directory from its scoped metadata tree.
+  if (call.function.name !== 'list_dir') await ctx.amadeusWork.prepare();
   const root = ctx.amadeusWork.root;
   for (const p of toolPaths(call, args)) {
     const abs = path.resolve(ctx.cwd || process.cwd(), p);
