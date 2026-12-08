@@ -235,7 +235,7 @@ ctx.ui.mountWebCard(el, { name, status, address, note, thumbnail, actions, menu 
 
 ### 收录的技能（skills.sh）与 Tangu 的商店结果（2026-11-23 起）
 
-商店内置一个来源 `skills.sh`（来源 id `25aae625`）：Forsion 服务端从 skills.sh 的排行榜收录热门技能，锁定提交、读安全审计，标着「Forsion 收录 · 未经人工审核」。卡片 id 是 `src_25aae625_<条目 id>`，装进本机的文件夹是 `src-25aae625-<条目 id>`。
+商店内置一个来源 `skills.sh`（来源 id `25aae625`）：来源页展示榜单并支持实时搜索。选中技能后，服务端核对仓库、锁定提交并读取安全审计，详情标着「Forsion 收录 · 未经人工审核」。卡片 id 是 `src_25aae625_<条目 id>`，装进本机的文件夹是 `src-25aae625-<条目 id>`。
 
 Tangu 的 `search_marketplace` / `get_marketplace_plugin` / `recommend_marketplace_plugin` 结果（也就是对话里那张商店卡片的数据）每条在原有字段之外多两项，老服务端不发、读的一方要按可选处理：
 
@@ -244,7 +244,7 @@ Tangu 的 `search_marketplace` / `get_marketplace_plugin` / `recommend_marketpla
 | `origin` | `{ kind: 'forsion', publisher: 'official' \| 'developer' }` 或 `{ kind: 'collected' \| 'source', sourceId, sourceTitle }` | 出处。没有 = Forsion 开发者投稿。`collected` = Forsion 收录（skills.sh），没经人工审核 |
 | `requirements` | `{ cli, apiKeys, desktopOnly, scripts, auditWarn }` | 要装命令行工具、要哪些 API Key（变量名）、只能在桌面用、带几个脚本、外部安全审计给了中风险 |
 
-坏掉的 `origin` / `requirements` 只丢这一项，条目照常。搜索时同样命中的 Forsion 条目排在前面。装不装仍然由用户在卡片上点。
+坏掉的 `origin` / `requirements` 只丢这一项，条目照常。商店和 Tangu 优先搜索 Forsion 技能。未命中时，Tangu 在 `skillsSh` 中返回候选的仓库、技能名和目录 ID（`skills.sh/owner/repo/skill`）。用 `get_marketplace_plugin` 读取该 ID 的详情，随后可用返回的商店卡片 ID 推荐安装。装不装仍然由用户在卡片上点。
 
 写技能时两条相关约定：
 - SKILL.md frontmatter 写 `disable-model-invocation: true`（和 Claude Code 同义）= 只在用户点名时用：它不进 Agent 看到的技能目录，Agent 自己 `use_skill` 会被拒；用户在对话里用 `/skill` 点了它的那一轮才放行。设置和技能选择器里照常列出。

@@ -71,7 +71,7 @@ registerMessages({
   'market.sources.factSource': { zh: '{name} · {kind}', en: '{name} · {kind}' },
   // 内置来源 skills.sh(2026-11-23):Forsion 运营,不能移除、能停用,不用「信任这个来源」
   'market.sources.builtinTail': { zh: '内置', en: 'Built-in' },
-  'market.sources.builtinSubtitle': { zh: 'Forsion 每天从 skills.sh 收录 · 共 {n} 项内容', en: 'Collected by Forsion from skills.sh every day · {n} items' },
+  'market.sources.builtinSubtitle': { zh: 'skills.sh 技能 · {n} 项结果', en: 'Skills from skills.sh · {n} results' },
   'market.sources.builtinFlag': { zh: 'Forsion 收录 · 未经人工审核', en: 'Collected by Forsion · Not manually reviewed' },
   'market.sources.builtinUnavailable': { zh: 'skills.sh 的收录暂时读不到，稍后再试。', en: 'Couldn\'t load the skills.sh collection. Try again later.' },
   'market.sources.builtinOffHint': { zh: '停用后，技能分类和搜索里不再列出它的技能，对话里推荐到的也装不了；已经装的保留。', en: 'While it\'s off, its skills don\'t show in the skills category or search and can\'t be installed from chat. Installed skills stay.' },

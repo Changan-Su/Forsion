@@ -246,7 +246,7 @@ Declare it in the manifest (up to 4 per plugin):
 
 ### Collected skills (skills.sh) and Tangu's store results (2026-11-23+)
 
-The store has one built-in source, `skills.sh` (source id `25aae625`): the Forsion server collects popular skills from the skills.sh leaderboard, pins a commit, reads the security audits, and labels them "Collected by Forsion · Not manually reviewed". Card ids are `src_25aae625_<item id>`; the local install folder is `src-25aae625-<item id>`.
+The store has one built-in source, `skills.sh` (source id `25aae625`): the source page shows the leaderboard and supports live search. Selecting a skill verifies its repository, pins the commit, reads the security audits, and labels the result "Collected by Forsion · Not manually reviewed". Card ids are `src_25aae625_<item id>`; the local install folder is `src-25aae625-<item id>`.
 
 Results of Tangu's `search_marketplace` / `get_marketplace_plugin` / `recommend_marketplace_plugin` (the data behind the store card in chat) carry two more fields per entry. Older servers don't send them, so treat both as optional:
 
@@ -255,7 +255,7 @@ Results of Tangu's `search_marketplace` / `get_marketplace_plugin` / `recommend_
 | `origin` | `{ kind: 'forsion', publisher: 'official' \| 'developer' }` or `{ kind: 'collected' \| 'source', sourceId, sourceTitle }` | Where the entry comes from. Absent = a Forsion developer submission. `collected` = collected by Forsion (skills.sh), not manually reviewed |
 | `requirements` | `{ cli, apiKeys, desktopOnly, scripts, auditWarn }` | Needs a command-line tool, which API keys (variable names), desktop only, how many scripts, an outside security audit rated it medium |
 
-A malformed `origin` or `requirements` drops just that field, never the entry. At equal search hits, Forsion entries come first. The user still decides on the card whether to install.
+A malformed `origin` or `requirements` drops just that field, never the entry. The store and Tangu search Forsion skills first. On a miss Tangu returns candidates in `skillsSh` with their repository, skill name, and directory ID (`skills.sh/owner/repo/skill`). Pass that ID to `get_marketplace_plugin` for details, then use the returned store card ID to recommend installation. The user still decides on the card whether to install.
 
 Two related conventions for skill authors:
 - `disable-model-invocation: true` in SKILL.md frontmatter (same meaning as in Claude Code) = use only when the user names it: the skill stays out of the skills list Agents see, an Agent's own `use_skill` call is refused, and it loads only in a turn where the user picked it with `/skill`. Settings and the skill picker still list it.
