@@ -35,6 +35,7 @@ Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确�
 配了它，Unit 在验过访客身份之后拿设备凭据 + 访客自己的令牌向 `POST <remoteAccount.origin>/api/units/model-ticket` 换一张短期模型票（按访客、按登录缓存，剩不到 30 分钟就换新的），
 以 `X-Forsion-Model-Ticket` 随请求转给引擎；引擎拿它当这个账号调模型的凭据，没票 / 过期就报错让人重新登录，不回落到任何进程凭据。票不回给浏览器、不进日志；浏览器自己带的同名头不转发。
 设备凭据只有 Unit 主进程读（每次换票前按路径重读，托管方轮换时整份替换文件），不进引擎环境；引擎另收 `TANGU_CLOUD_URL` 和 `TANGU_SCRIPT_ISOLATION=required`（插件脚本换非特权用户跑，读不到这份凭据）。不配就不换票、不开脚本隔离。
+脚本用户要一路穿过数据目录走到自己的账号文件夹：Unit 自己建的 `plugins/` 和 `plugins/<引擎>/` 会给其他人「穿过」（o+x，不能列出），这两层里其余的东西对其他人一律关掉；引擎把自己的根和 `accounts/` 收成只能穿过，根里其余的（`session-owners.db*`、`.env`…）只给引擎自己。数据目录和它的上级归部署方，哪一层别人穿不过，Unit 启动时会点名报出来（不开就跑不了脚本）；部署方给数据目录开了穿过，直接放在里面的文件就能按名字够到，所以数据目录里的文件自己要关好，设备凭据也不能放在 `plugins/` 下（Unit 会拒绝启动）。
 
 配了设备凭据的还可以再加 `"backup": {}`（可调 `intervalMinutes` 缺省 15、`idleMinutes` 缺省 2、`coldAfterDays` 缺省 90），按账号备份到账号服务的备份接口：
 Unit 签地址、搬字节（凭据只在它手里），引擎只做要用到账号库的那几步（一致副本、回灌、清本机），走另一枚只给宿主的口令 `TANGU_HOST_CONTROL_TOKEN`，访客的口令打不开，`<base>/engine/_host*` 一律 404。
@@ -56,6 +57,11 @@ ticket (`POST <remoteAccount.origin>/api/units/model-ticket`, cached per sign-in
 `X-Forsion-Model-Ticket`; the engine uses it as that account's model credential and fails closed without one. Tickets never go back to the
 browser or into logs, and a browser-sent header of that name is not forwarded. Only the Unit process reads the credential (again before each
 exchange, so rotation needs no restart); the engine gets `TANGU_CLOUD_URL` and `TANGU_SCRIPT_ISOLATION=required` instead.
+The script user has to pass through every folder down to its account folder: the Unit lets others pass through (o+x, no listing) the
+`plugins/` and `plugins/<engine>/` folders it creates and closes everything else in them to others, and the engine keeps its own root
+and `accounts/` pass-through only and everything else in its root (`session-owners.db*`, `.env`…) to itself. The data folder and its
+parents belong to the deployment; the Unit names any of them others cannot pass. Once others can pass the data folder, files directly
+in it can be reached by name, so keep them closed; the device credential must not sit under `plugins/` (the Unit refuses to start).
 With the device credential, `visitorEngine.backup` (`{}` or `{ intervalMinutes: 15, idleMinutes: 2, coldAfterDays: 90 }`) backs every visitor's
 account up through the account server's backup service. The Unit signs and moves the bytes; the engine only snapshots, restores and removes local
 copies, behind a second, host-only credential (`TANGU_HOST_CONTROL_TOKEN`) that visitors' requests never carry (`<base>/engine/_host*` is 404).

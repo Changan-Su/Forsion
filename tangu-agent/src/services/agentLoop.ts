@@ -59,6 +59,7 @@ import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import { getToolDefinitions, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
+import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
@@ -118,7 +119,7 @@ import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
 import { RepeatedToolFailureGuard, MAX_REPEATED_TOOL_FAILURES } from './repeatedToolFailure.js';
 import { CORRECTION_SIGNAL, NUDGE_SIGNAL, correctionVerdict, looksLikeCorrection, noteRunSignals, noteUserStop, takePendingStop, toolLoopSignal, verdictLine } from './judgeSignals.js';
-import { loadSpecialAgentsConfig } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, MEMORY_USE_ALL_ON } from './specialAgentsConfig.js';
 import { runGroupChat, sanitizeTempAgents, teamMemberSection } from './groupChat.js';
 import { AUTOMATION_DM_ORIGIN } from '../contracts/automationMessage.js';
 import { query, getDbType } from '../core/db.js';
@@ -155,8 +156,8 @@ const consumeTokenPoints = (userId: string, amount: number) => deps().billing.co
 const calculateCost = (modelId: string, tin: number, tout: number, model?: any, cached?: number, cacheWrite?: CacheWriteUsage) =>
   deps().billing.calculateCost(modelId, tin, tout, model, cached, ...cacheWriteArg(cacheWrite));
 const logApiUsage = (...args: any[]) => (deps().billing.logApiUsage as any)(...args);
-/** 决策闸(beta):Historian 开着、开发者选项里打开了 historian.decisionGate。读配置失败 = 关。 */
-const decisionGateOn = (): boolean => { try { const h = loadSpecialAgentsConfig().historian; return h.enabled && !!h.decisionGate; } catch { return false; } };
+/** 决策闸(beta):记忆补记开着(12-04 起史官退场,纠正信号交给卜算子补记)、开发者选项里打开了 historian.decisionGate。读配置失败 = 关。 */
+const decisionGateOn = (): boolean => { try { const c = loadSpecialAgentsConfig(); return c.memory.fillIn && !!c.historian.decisionGate; } catch { return false; } };
 const getUserById = (id: string) => deps().brain.users.getUserById(id);
 
 const abortControllers = new Map<string, AbortController>();
@@ -953,6 +954,9 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     if (input.approvalTray === true) setApprovalTray(runId, true);
     await updateRunStatus(runId, 'running');
     await publish(runId, 'status', { state: 'running' });
+    // 起标题(12-04 起只在 run 起点那一路,done 判官不再兜底):跑在引擎上的 Agent 也要有;引擎私聊照旧不碰(没有 Tangu 记忆那一层)。
+    if (!engineSolo && !input.childReport && !input.fromSession && input.trigger !== 'recovery' && !input.backgroundUpdate) onUserRunStart(sessionId, userId, String(input.message || ''), input.userMessageId,
+      (title) => { void publish(runId, 'session_title', { sessionId, title }).catch(() => {}); });
     // 工作区:引擎私聊由引擎身份派生;Agent 私聊由 Agent 身份派生(它的 Library,不信 run 值,同 bindSessionFacts);其余取 run 的 cwd,
     // 由 Agent 来跑、对话又没给目录时落在这个 Agent 的 Library(不落在本进程的当前目录)。
     const runCwd = typeof agentConfig.cwd === 'string' && agentConfig.cwd ? agentConfig.cwd : undefined;
@@ -1083,7 +1087,7 @@ async function externalEngineLoop(runId: string, ac: AbortController, run: any, 
     // 引擎私聊没有 Tangu 记忆:不跑 Historian(它找不到会话 Agent 会回落默认 Agent,把 Codex/PI 的对话写进 Xyra 的 LOG/MEMORY),也不同步 Agent 文件。
     // 跑在引擎上的 Agent:记忆域显式按它算(会话存的 agentSlug 不进锁集,不能靠它兜底),写进它自己的 MEMORY / LOG。
     const memScope = engineAgent ? resolveMemorySlug(engineAgent.def) : undefined;
-    if (!engineSolo) void onUserRunDone(sessionId, userId, memScope, undefined, !!(remoteOf(run.input) || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, displayAgentSlug));
+    if (!engineSolo) void onUserRunDone(sessionId, userId, memScope, !!(remoteOf(run.input) || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, displayAgentSlug));
   } catch (err: any) {
     const aborted = err?.name === 'AbortError' || ac.signal.aborted;
     const status = aborted ? 'aborted' : 'failed';
@@ -2493,7 +2497,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       });
       // 群聊 run 也按轮触发 Historian(标题/LOG 维护)——原先此分支提前 return,群聊会话永远没有标题维护。
       // Historian 内部只数 done run 且有实质增量地板,失败/中止场景自然无害。
-      void onUserRunDone(sessionId, userId, memScopeSlug, undefined, !!(remote || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, activeAgentSlug));
+      void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => scheduleAgentFilesSync(userId, activeAgentSlug));
       return;
     }
 
@@ -2753,7 +2757,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     }
     const amadeusWorkRoot = preset !== 'chat' && !amadeusWorkStartError && amadeusVault?.kind === 'online' &&
       (amadeusVault.notes?.work?.bytes ?? 0) <= VAULT_WORK_MAX_BYTES ? amadeusWork?.root : undefined;
-    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox });
+    // 「设置 › 记忆」的两项开关:本机引擎在这里读一次,整个 run 冻结(提示词、召回、工具面同一份);云端读不到每人的本机设置 → 全开。
+    const memUse = profile.capabilities.hostExec ? memoryUse() : MEMORY_USE_ALL_ON;
+    const memoryOff = !memUse.remember;
+    const pastSessionsOff = !memUse.pastSessions;
+    const promptSections = profile.promptSections({ execMode, cwd, extraRoots, amadeusVault, amadeusWorkRoot, channelSession, preset, sandboxExec: profile.features.sandbox,
+      ...(memoryOff ? { memoryOff: true } : {}), ...(pastSessionsOff ? { pastSessionsOff: true } : {}) });
     if (amadeusWork?.retainedPaths.length) {
       systemParts.push('The online library working copy contains unpublished changes from a previous turn. ' +
         'These paths will not be published automatically. Decide what to do with them together with the user. ' +
@@ -2771,7 +2780,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     if (agentProfile && !suppressCompanionPersona) systemParts.push(agentIdentitySection(agentProfile));
     // 2'') 手聊 Muse:人格写的是周期口径(「每个周期你会收到简报」),这里补聊天口径 + Space 契约(周期里它随 kickoff 来)。
     //      动态 import:muse.ts 静态依赖本文件(enqueueRun)。
-    if (museChat) systemParts.push((await import('./muse.js')).museChatSection());
+    if (museChat) systemParts.push((await import('./muse.js')).museChatSection({ memoryOff }));
     // 2a) 团队段(成员子 run;全员共识、逐字不变 → 稳定区)
     if (isTeamMember) {
       systemParts.push(teamMemberSection(
@@ -2868,7 +2877,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     //    连着聊天通道的会话(别人也可能在读)不注入人的本子和画像,只留 AGENT.md 那段要求(10-29 画像写入方案 细节 5)。
     try {
       // 分身:human/ 全不给,只有本体那边开了开关才留 AGENT.md(按身份判,不看会话此刻连没连通道)
-      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false });
+      // 「让 Agent 记住你」关着:人的本子和画像都不给,只留人写给所有 Agent 的 AGENT.md(那是要求,不是记忆)
+      const aboutHuman = standIn ? (standIn.agentMd ? renderAboutHuman({ private: false }) : '') : renderAboutHuman({ private: channelBinding === false && !memoryOff });
       if (aboutHuman) systemParts.push(aboutHuman);
     } catch { /* ignore */ }
     ctxMark('profile');
@@ -2891,7 +2901,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       let folderBlock =
         '## Your Personal Folder\n' +
         `You have a personal folder that persists across sessions: \`${home}\`, containing:\n` +
-        '- `MEMORY.md` — your long-term memory (written with the remember tool; the same memory that is quoted for you under "My Long-Term Memory and Relevant Evidence")\n' +
+        (memoryOff ? '' : '- `MEMORY.md` — your long-term memory (written with the remember tool; the same memory that is quoted for you under "My Long-Term Memory and Relevant Evidence")\n') +
         '- `LOG/<date>.md` — your daily logs (written with log_event, read with read_log)\n' +
         '- `SOUL.md` — your persona\n' +
         `- \`Library/\` (\`${libDir}\`) — your reference library: use the file read/write tools (read_file/write_file/list_dir, etc.; this directory is already writable and needs no approval) to **store and retrieve long-term reference material** (character settings, tool manuals, knowledge documents, etc.). Proactively write down material worth keeping long-term, and read it back when needed.\n` +
@@ -2945,7 +2955,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       : Promise.resolve('');
     // ponytail:system 档(A/B 基线)整块一次 push,拆不出两段 → 这一档 memoryStable 覆盖整块记忆。
     segAt('system:memoryStable');
-    try {
+    if (!memoryOff || !pastSessionsOff) try {
       // 跨会话历史段:本 run 过不了电脑历史门禁 → 藏起调过 read_computer_history 的会话(否则关掉功能后、或在通道会话里,
       // 召回会把别的会话里模型复述过的电脑历史原样注入)。门禁字段与下面 toolGateCtx 同源,改一处须两处同改。
       const hideSessionsWithTool = computerHistoryRecallHide(profile, {
@@ -2959,7 +2969,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const hideRemoteSessions = profile.capabilities.hostExec && !effectiveRemote({ remote, runId });
       // portrait:画像的详情也按这句话召回(11-09 分层),和上面画像注入同一道门(本机、不连通道);分身按身份不给(不看此刻连没连通道)
       const memoryContext = await buildAgentMemoryContext({ userId, appId, agentSlug: activeAgentSlug, deviceTags: tagCtx, portrait: !standIn && channelBinding === false && !!profile.capabilities.hostExec,
-        query: recallQuery, excludeSessionId: sessionId, hideSessionsWithTool, hideRemoteSessions, signal: ac.signal });
+        query: recallQuery, excludeSessionId: sessionId, hideSessionsWithTool, hideRemoteSessions, signal: ac.signal,
+        ...(memoryOff ? { memory: false } : {}), ...(pastSessionsOff ? { history: false } : {}) });
       recallStats = { recallEntries: memoryContext.entryIds.length, recallHistory: memoryContext.historyMessageIds.length, recallTruncated: !!memoryContext.truncated };
       if (volatilePlacement === 'system') {
         if (memoryContext.content) systemParts.push(MEMORY_BLOCK_HEADER + memoryContext.content);
@@ -2970,12 +2981,12 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     } catch (e) {
       ac.signal.throwIfAborted();
       console.warn('[agent-core] load agent memory failed:', e);
-      systemParts.push('Agent memory is currently unreadable. Do not claim it is empty or that anything was saved; explicit memory tools may be retried.');
+      if (!memoryOff) systemParts.push('Agent memory is currently unreadable. Do not claim it is empty or that anything was saved; explicit memory tools may be retried.');
     }
     // 6b) 项目级记忆:只在本项目成立的事实,本项目里的 agent 共用(services/projectMemory.ts)。常驻 + 详情索引同一项目的会话之间不变 → 稳定区;
     //     按这句话从详情里召回的几条(11-09 分层)每条消息都变 → 和上面 agent 记忆的易变段同一处落位,不破前缀缓存。
     //     只在本机有(存用户目录、按会话存档的项目路径索引);无项目会话不注入。读不到只丢这一段,不影响上面的 agent 记忆。
-    if (profile.capabilities.hostExec && !standIn) { // 分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体)
+    if (profile.capabilities.hostExec && !standIn && !memoryOff) { // 分身没有项目记忆(常驻、详情、召回都不给:那份给这个项目里所有 Agent,含本体);记忆关着也不给
       try {
         const projectMemory = await buildProjectMemoryLayers(userId, sessionId, recallQuery);
         if (projectMemory.stable) systemParts.push(volatilePlacement === 'system' && projectMemory.volatile ? `${projectMemory.stable}\n\n${projectMemory.volatile}` : projectMemory.stable);
@@ -3051,6 +3062,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       hostSandbox: runHostSandbox,
       enabledSkillIds, execMode, cwd, extraRoots, approvalMode, approvalModeSessionId: modeSessionId, profile, modelId, planMode, wsProject,
       noChildSessions: agentConfig.noChildSessions === true || undefined, // 会话设置「不开子会话」:start_session / delegate 不进工具表
+      memoryOff: memoryOff || undefined, // 设置 › 记忆「让 Agent 记住你」关着:remember 不进工具表(run 起点冻结的那一份)
+      pastSessionsOff: pastSessionsOff || undefined, // 「搜索和引用过去的对话」关着:search_sessions / read_session 不进工具表
       userInvokedSkillIds: skillLoadout.requested.map((s) => s.id),
       remote,
       muse: !!agentConfig.muse,
@@ -3192,7 +3205,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           await updateRunStatus(runId, 'done', { result: { content: reason } });
           doneRecorded = true;
         }
-        void onUserRunDone(sessionId, userId, memScopeSlug, undefined, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+        void onUserRunDone(sessionId, userId, memScopeSlug, !!(remote || effectiveRemote({ runId }))).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
         return;
       }
       const ut = hookContextText(uv);
@@ -3241,7 +3254,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     // 纯只读文本,无 host 访问 → cloud/standalone/desktop 同一路径安全;前缀缓存不受影响(不改 workingMessages)。
     // recalled:尾部通道那段召回(缺省不在系统提示里,稍后拼到最后一条用户消息)—— 台架要看的是「模型这一轮到底被喂了什么」。
     if (agentConfig.debugSystemPrompt && systemParts.length) {
-      await publish(runId, 'system_prompt', { content: systemParts.join('\n\n'), ...(volatilePlacement === 'tail' && volatileMemory ? { recalled: volatileMemory } : {}) });
+      // tools:本 run 的工具面(常驻 + 按需目录,同 resolveTools 一个判定源)的名字 —— 台架据此核「某个工具给没给」,不靠模型试调。
+      await publish(runId, 'system_prompt', { content: systemParts.join('\n\n'), ...(volatilePlacement === 'tail' && volatileMemory ? { recalled: volatileMemory } : {}),
+        tools: [...resolveTools(profile, toolGateCtx as ToolContext).keys()] });
     }
     ctxMark('plan');
     workingMessages.push(...history);
@@ -3501,6 +3516,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const scope = userTurnScope(ac);
     const activeUserTurn = () => scope.pending.size ? undefined : scope.id;
     const applySteering = async (msgs: SteerMsg[]): Promise<void> => {
+      // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
+      if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
@@ -3865,6 +3882,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (cutoverError) return mkRejected(call, startedAt, parallelGroup, cutoverError, ptc?.parentCallId);
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
+        browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
@@ -3890,7 +3908,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 没带 = 用户在审批卡或通道里点了拒绝(中止在上一行已抛 AbortLikeError,不会走到这里)。
         return mkRejected(call, startedAt, parallelGroup, decision.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
       }
-      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, decision.writeProtect, ptc, decision.userConfirmed ? approvalTurn ?? null : undefined);
+      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, decision.writeProtect, ptc, decision.userConfirmed ? approvalTurn ?? null : undefined, decision.expectSite);
     };
     // 审批时用户改了参数（如修订 bash 命令）→ 用覆盖后的参数执行。
     const withArgsOverride = (effCall: ToolCall, d: ApprovalDecision): ToolCall => (d.argsOverride
@@ -3898,7 +3916,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       : effCall);
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
-    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null): Promise<ExecutedToolCall> => {
+    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null, expectSite?: string): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
@@ -3913,7 +3931,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // however, cannot inherit the next turn's live signal when a parked call resumes.
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
-      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
@@ -4100,7 +4118,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           done = await mkRejected(e.call, Date.now(), e.parallelGroup, d.rejectReason || PARKED_USER_REJECT_REASON);
         } else {
           try {
-            done = await runApprovedCall(e.call, withArgsOverride(e.effCall, d), Date.now(), e.parallelGroup, e.preCtxText, undefined, undefined, d.userConfirmed ? e.approvalTurn ?? null : undefined);
+            done = await runApprovedCall(e.call, withArgsOverride(e.effCall, d), Date.now(), e.parallelGroup, e.preCtxText, undefined, undefined, d.userConfirmed ? e.approvalTurn ?? null : undefined, d.expectSite);
             status = done.toolResult.isError ? 'failed' : 'approved';
             // 「已开始」没落上库 → 没执行(评审 #4):别说成「跑了、失败了」
             notStarted = done.toolResult.content === CALL_NOT_STARTED_RESULT;
@@ -4190,6 +4208,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
     let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行
     let actionNudged = false; // 零工具调用却在承诺 / 声称动作:收尾前只催一次(services/actionDeliveryCheck.ts)
+    let creationNudged = false; // 装载了 forsion-creations、回复里没作品卡:收尾前只催一次(services/creationCardCheck.ts)
+    // 刚催过作品卡、紧接着那一发还没回来:这一发是「试探」—— 不直播(token / 思考都不发,也不算屏上看过的半截),
+    // 拼进终稿后桌面认得出卡才一次性发出去;认不出就整段丢掉。replyMsg / nudgeMsg = 催的时候推进上下文的两条(按身份撤,
+    // 不按长度回退:中间可能压缩过、或追加了文件改动提示);replyText = 催之前那条回复(丢掉时还原成真收尾正文)。
+    // 插话 / 审批结局 / 后台结局在这一发之前到了 → 试探作废(只撤催的那条),照常答新消息(Codex 12-07 #1)。
+    let creationFollowUp: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string } | null = null;
+    const dropWorking = (m: ChatMessage | null | undefined): void => { const i = m ? workingMessages.lastIndexOf(m) : -1; if (i >= 0) workingMessages.splice(i, 1); };
+    const cancelCreationProbe = (why: string, iteration?: number): void => {
+      if (!creationFollowUp) return;
+      dropWorking(creationFollowUp.nudgeMsg);
+      creationFollowUp = null;
+      void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, cancelled: why });
+    };
     let actionAskText = String(input.message || ''); // 兑现兜底看的「用户要了什么」:原话 + 运行中插话(applySteering 追加;Codex 10-02)
     let verifyRounds = 0; // 验证回路已跑次数(整 run 上限 VERIFY_MAX_ROUNDS,最后一次仍红则如实标注收尾)
     let tokensTotal = 0;
@@ -4505,8 +4536,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); partialText += d; inflightText += d; void publish(runId, 'token', { delta: d }); },
-            onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); void publish(runId, 'reasoning', { delta: d }); },
+            onToken: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
+            onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
             onNotice: (n) => {
               if (n.kind === 'model_fallback' && n.to) searchModelId = n.to;
@@ -4521,7 +4552,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               markFrame();
               // Stream the raw arg delta so the client can render a live "writing
               // file" preview (it reassembles per tool-call id and extracts path/content).
-              if (info.argsDelta) {
+              if (info.argsDelta && !creationFollowUp) { // 作品卡试探那一发的工具预览也不直播:开场白要先于工具发出,断流重问时不留没执行的预览
                 void publish(runId, 'tool_stream', { id: info.id, name: wireToolName(info.name), delta: info.argsDelta });
               }
               // Keep the throttled generic "生成中…(N 字符)" status for the status bar.
@@ -4555,10 +4586,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           }
           if (sampling.signal.aborted && immediateSteers.has(runId)) {
             inflightText = '';
-            if (partialText.trim()) {
+            if (partialText.trim() && !creationFollowUp) {
               appendFinal(partialText);
               workingMessages.push({ role: 'assistant', content: partialText });
             }
+            // 作品卡试探那一发没上屏:半截不并、不进上下文(试探本身在 applySteering 里作废)
             await applySteering(drainSteer(runId));
             void publish(runId, 'status', { phase: 'steering_applied', iteration });
             resumedMidstream = true;
@@ -4615,13 +4647,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const canFree = steered || ((pre === 'down' || pre === 'woke') && runNetLedger.freeResumes < MIDSTREAM_MAX_FREE_RESUMES);
           if (midRa.kind !== 'refuse' && (canFree || midstreamResumes < MIDSTREAM_MAX_RESUMES)) {
             inflightText = '';
-            if (partialText.trim()) {
+            // 作品卡试探那一发断了:屏上什么都没出,半截不并、不切段、不让它「接着写」,原样再问一次(下一发照旧按试探收)
+            const probing = !!creationFollowUp;
+            if (partialText.trim() && !probing) {
               appendFinal(partialText);
               workingMessages.push({ role: 'assistant', content: partialText } as ChatMessage);
             }
-            if (finalContent.trim() || allToolCalls.length) midstreamSegmentPersisted = true;
-            await applySteering([]); // 空注入=纯段切分:半截段收尾落库,客户端关旧段开新段(无用户气泡)
-            workingMessages.push({
+            if (!probing && (finalContent.trim() || allToolCalls.length)) midstreamSegmentPersisted = true;
+            if (!probing) await applySteering([]); // 空注入=纯段切分:半截段收尾落库,客户端关旧段开新段(无用户气泡)
+            if (!probing) workingMessages.push({
               role: 'user',
               content:
                 '<stream_resume>\nYour previous message was cut off mid-stream by a transient network error. Anything you already produced was kept and shown to the user. Continue exactly where you left off — do not repeat content you already wrote; if a tool call was cut off, issue it again in full.\n</stream_resume>',
@@ -4808,7 +4842,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       costTotal += cost;
       if (runCostClosed()) {
         const answer = res.content || partialText;
-        if (!isSafetyStop(res.finishReason) && !looksLikeToolCallText(answer)) inflightText = answer;
+        if (!creationFollowUp && !isSafetyStop(res.finishReason) && !looksLikeToolCallText(answer)) inflightText = answer; // 试探那一发没上屏,不并
         throw runCostError();
       }
       if (automationDraft && res.streamEndedEarly) throw new Error('The model stream ended before it completed the automation message.');
@@ -4818,6 +4852,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (uiLeakRollback !== null) {
         if (res.content || res.toolCalls?.length) finalContent = uiLeakRollback;
         uiLeakRollback = null;
+      }
+      // 作品卡补催的后半:只认紧接着的这一发(试探,没直播)。它去调工具了(接着干活)→ 照常走,不再丢字,先把没直播的
+      // 那段开场白按终稿的拼法补发出去;收尾时见下方 creationDrop。被安全审核拦下 / 整条写成工具标记 → 当作什么都没写
+      // (丢掉,不接固定文案、不接「该段已丢弃」提示:用户本来就没看到这一发)。
+      const creationFollowUpNow = creationFollowUp;
+      creationFollowUp = null;
+      // 没带卡就当场清空(不等后面各道纠错 / 续跑闸,它们碰不到这一发的字:文档 JSON 纠正、截断续写都不会因它而起,Codex 12-07)
+      if (creationFollowUpNow && (isSafetyStop(res.finishReason) || (!res.toolCalls?.length && !hasCreationCard(res.content || '')))) {
+        res = { ...res, content: '', reasoning: '', outputItems: undefined, toolCalls: [], finishReason: 'stop' };
+      }
+      if (creationFollowUpNow && res.toolCalls?.length) {
+        const pre = String(res.content || '').trim();
+        if (pre) void publish(runId, 'token', { delta: finalContent.trim() ? `\n\n${pre}` : pre });
+        void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, tools: true });
       }
       // 被模型的安全审核拦下(借鉴 chat-demo ④,contracts/safetyStop.ts):这一发流出的正文 / 思考丢掉、工具调用不执行,
       // 终稿在此前各轮已成形的正文后面接一句固定文案;不进 workingMessages / Historian 尾巴,步骤只记用量(agent_steps 也是回放源)。
@@ -4904,7 +4952,21 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // (Codex 09-13 #5);末轮被文本兜底解析出来又因不带 tools 而丢弃的调用同理。改成一句可读的停止说明 + 耗尽提示(下方)。
         const leakedText = looksLikeToolCallText(res.content || '');
         const droppedCalls = lastIter && !!res.toolCalls?.length;
-        appendFinal(leakedText ? '' : (res.content || ''));
+        // 作品卡补催之后的那一发:带了卡才并进终稿;没带(模型说「不是在提议」之类)→ 丢掉,终稿还是催之前那条回复。
+        //    认没认上按拼进终稿后的整段判;原回复停在没收口的围栏里时,creationOutcome.text 已先补了一行收口。
+        //    留下:这一发没直播过,按终稿实际追加的那段(空行 + 可能补的收口 + 代码块)一次发出去,直播与终稿逐字对得上
+        //    (桌面 done 时去空白比对,对得上就留直播段 —— 直播里少了那个空行,开栏就粘在句尾、卡出不来,Codex 12-07 #3)。
+        //    丢掉:这一发的正文 / 输出项清空,后面的续跑闸(Stop hook、审计、验证)不会把它推进上下文;催的那条现在就撤。
+        const creationOutcome = creationFollowUpNow && !leakedText ? followUpOutcome(finalContent, res.content || '') : null;
+        const creationDrop = !!creationOutcome && !creationOutcome.keep;
+        if (creationOutcome) void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: creationOutcome.added, extraChars: creationOutcome.extraChars, ...(creationOutcome.closedFence ? { closedFence: true } : {}) });
+        if (creationDrop && creationFollowUpNow) {
+          dropWorking(creationFollowUpNow.nudgeMsg);
+          res = { ...res, content: '', reasoning: '', outputItems: undefined };
+        }
+        const finalBefore = finalContent.trimEnd();
+        appendFinal(leakedText || creationDrop ? '' : creationOutcome ? creationOutcome.text : (res.content || ''));
+        if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) void publish(runId, 'token', { delta: finalContent.slice(finalBefore.length) });
         finalReasoning = res.reasoning || finalReasoning;
         // 运行时转向:模型本想收尾,但用户在这一轮里发了消息 → 续跑而非结束(末轮也必须答复已接受的输入)。先把刚
         // 产出的最终文本作为助手轮并入上下文(只灌本轮文本——preamble 已在 workingMessages 里,
@@ -4946,7 +5008,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const cutRaw = String(res.content || '');
         if (
           !automationDraft && res.finishReason === 'length' && !res.toolCalls?.length && !!cutRaw.trim() && !lastIter && iteration < maxIterations - 2 && !leakedText &&
-          !lengthResumed && !(consumed && consumed.ok === false)
+          !lengthResumed && !(consumed && consumed.ok === false) && !creationFollowUpNow // 作品卡试探那一发不续写:截断了就按认没认上卡收(Codex 12-07 #4)
         ) {
           lengthResumed = true;
           pendingGlue = cutRaw.slice(cutRaw.trimEnd().length);
@@ -5041,6 +5103,32 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           continue;
         }
 
+        // —— 作品卡兑现兜底(12-07):本轮装载了 forsion-creations、整条终稿里却没有桌面认得的 ```forsion-creation 块 →
+        //    收尾前补催一次,只要那个代码块;不是在提议就让它什么都不写(那一发的正文见上方 creationDrop,不进终稿)。
+        //    放在其他补催之后、验证回路之前:补上的块落在整条回复的最后,验证命令也只跑一遍。
+        //    触发只看事实(装载过技能 + 没有卡 + 不在造物项目里),排除项见 services/creationCardCheck.ts。
+        if (!creationNudged && creationCardNudgeNeeded({
+          calls: allToolCalls, finalContent, cwd,
+          channel: channelSession || channelUnknown, planMode, background: !!input.background,
+          muse: !!agentConfig.muse || activeAgentSlug === MUSE_AGENT_SLUG, automation: !!agentConfig.automationOrigin || automationDraft,
+          // 这次 run 会跑验证命令(同下方验证回路的条件):补催那一发收尾时才第一次验证,没过还要一轮带工具的修、一轮能再验的收尾,
+          // 所以比不催时多留两轮(Codex 12-07 #5)
+          delegated: !!agentConfig.delegatedFrom,
+          roomForFollowUp: !lastIter && iteration < maxIterations - (
+            !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) &&
+            typeof agentConfig.verifyCommand === 'string' && agentConfig.verifyCommand.trim() ? 4 : 2),
+        })) {
+          creationNudged = true;
+          const replyMsg = res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null;
+          const nudgeMsg = { role: 'user', content: CREATION_CARD_CHECK } as ChatMessage; // 不落库不上屏:harness 脚手架
+          if (replyMsg) workingMessages.push(replyMsg);
+          workingMessages.push(nudgeMsg);
+          creationFollowUp = { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || '') };
+          // replyChars:催之前终稿的长度,台架据此切出「补上的那段」
+          void publish(runId, 'status', { phase: 'creation_card_nudge', iteration, replyChars: finalContent.length });
+          continue;
+        }
+
         // —— 验证回路(收尾闸门,机械强制「跑绿才算完」):会话配了 /verify 命令且本 run 动过工具 →
         //    收尾前跑一遍;失败把输出尾巴回灌(不落库)逼模型修完再收。顺序刻意在完成度审计之后:
         //    先干完活(审计),再证明干对了(验证)。VERIFY_MAX_ROUNDS 兜底:最后一次仍红 → 在终稿
@@ -5080,6 +5168,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 绝不能在闸门之前赋值:续跑路径会把本轮正文 push 进 workingMessages,提前赋值会让
         // Historian fork 快照在配额/截断等异常出口重复追加同一段(Codex 评审 08-03 Major)。
         finalTurnText = leakedText ? '' : String(res.content || '');
+        // 作品卡补催的那一发被丢掉:上下文与「真收尾正文」都还原成催之前那条回复(Historian 快照、发布判断照旧)
+        if (creationDrop && creationFollowUpNow) {
+          dropWorking(creationFollowUpNow.replyMsg); // 那条回复改由 finalTurnText 当真收尾正文补进快照,别留两份
+          finalTurnText = creationFollowUpNow.replyText;
+        }
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
         amadeusWorkMayPublish = res.finishReason === 'stop' && !res.streamEndedEarly &&
@@ -5310,7 +5403,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     noteRunSignals(judgeSignals, !!correctionCheck);
     if (pendingStop) judgeSignals.unshift(pendingStop);
     const runRemote = !!(remote || effectiveRemote({ runId }));
-    void onUserRunDone(sessionId, userId, memScopeSlug, historianSeed, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
+    void onUserRunDone(sessionId, userId, memScopeSlug, runRemote, correctionCheck ? correctionCheck.then(() => judgeSignals) : judgeSignals).finally(() => { if (!inlineMemberDef) scheduleAgentFilesSync(userId, activeAgentSlug); });
     // 惰性检查点:下个 run 的 hydrate 窗口之外若还有未被摘要覆盖的老行,现在(不占下个 run 首帧)做一份。
     // 登记在飞:下个 run(排队中的可能立刻起跑)hydrate 前先等它,别让窗口起点越过还没落检查点的老行。
     {

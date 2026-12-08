@@ -352,7 +352,9 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
       if (!owner) continue
       const snapshot = navigationParams(owner.params)
       const field = RECENT_FILE_PARAM[owner.type]
-      const sid = owner.type === 'chat' ? (snapshot.followActive === false ? snapshot.sessionId : app().activeId) : undefined
+      // 对话 Space 的 Mini 那一格(mini-tangu)也按会话记:Mini 里换会话(下拉 / 对话里的会话链接)前进后退得回得去(12-04)。
+      const miniChat = owner.type === 'mini-tangu' && windowKind() === 'mini'
+      const sid = owner.type === 'chat' || miniChat ? (snapshot.followActive === false ? snapshot.sessionId : app().activeId) : undefined
       const key = sid ? `chat:${String(sid)}`
         : field && typeof snapshot[field] === 'string' ? `file:${owner.type}:${String(snapshot[field])}`
           : RECENT_VIEW_TYPES.has(owner.type) || owner.type.startsWith('plugin:') ? `view:${owner.type}:${navigationSig(snapshot)}` : null
@@ -362,6 +364,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         if (context && !context.isCurrent()) return
         if (!ws().leafById(targetId)) throw new Error('Navigation View no longer exists')
         ws().navigateLeaf(targetId, targetType, sid ? { ...snapshot, sessionId: sid, followActive: false } : snapshot)
+        if (miniChat && sid) app().setActiveId(String(sid)) // 同 Mini 会话下拉:活动会话跟着换(发消息、标题都读它)
       }, tab.title)
     }
     if (fileParam && typeof params[fileParam] === 'string') {

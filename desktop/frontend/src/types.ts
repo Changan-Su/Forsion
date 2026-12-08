@@ -10,7 +10,7 @@ import type { LocalUnitsApi } from '../../shared/localUnits'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
@@ -106,7 +106,28 @@ export interface MuseConfig {
 
 /** GET /agent/special/muse/library 的一项(Library 相对路径;dir=目录)。 */
 export interface MuseLibraryEntry { path: string; size: number; mtime: number; dir: boolean }
-export interface SpecialAgentsConfig { historian: HistorianConfig; muse: MuseConfig }
+/** 记忆补记与会话整理(12-04 方案 B,引擎 specialAgentsConfig.ts 的 MemoryUpkeepConfig;设置 › AI › 记忆 写它)。旧引擎没有这一段。 */
+export interface MemoryUpkeepConfig {
+  /** 让 Agent 记住你:关 = 不注入记忆、不给 remember、补记和自动整理都停,已有内容不动。 */
+  remember: boolean
+  /** 搜索和引用过去的对话:关 = 不给 search_sessions / read_session,召回不带过去对话的片段。 */
+  pastSessions: boolean
+  /** 自动整理(补记候选核对来源后写进记忆);各 Agent 的「立即整理」不受它管。 */
+  dailyTidy: boolean
+  /** Agent 没记时帮它补(卜算子关着也照跑)。 */
+  fillIn: boolean
+  /** 每几轮看一次(1–20):补记数没记的轮数,摘要数总轮数。 */
+  everyRounds: number
+  summary: boolean
+  /** 第一轮起标题(只看用户的话)。 */
+  autoTitle: boolean
+  /** 随对话更新标题(写摘要时顺带改,缺省关)。 */
+  titleFollows: boolean
+  autoEmoji: boolean
+  /** 补记时一并提名工作方法。 */
+  harnessCandidates: boolean
+}
+export interface SpecialAgentsConfig { historian: HistorianConfig; muse: MuseConfig; memory?: MemoryUpkeepConfig }
 // P1-K10b
 /** 引擎给**远程来源**(手机经隧道 / 设备页 / 局域网 / P2P)的 GET /agent/special/config 投影(`remote: true`):只有开关与两个节奏值,
  *  提示词、授权文件夹、模型、活跃时段、预算、通知 / 升级对象这条路由都不回(Muse 的权限档 / 心跳另经 muse/status 可读)。
@@ -629,6 +650,10 @@ declare global {
       clearConfigRecoveryNotice?(): Promise<void>
       documentTasks?: import('../../shared/documentTasks').DocumentTaskClaimsApi
       setConfig(patch: Partial<StoredDesktopConfig>): Promise<StoredDesktopConfig>
+      cloudRoutes?: {
+        get(refresh?: boolean): Promise<import('../../../tangu-agent/src/contracts/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+        set(service: string, preference: string): Promise<import('../../../tangu-agent/src/contracts/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+      }
       backendStatus?(): Promise<BackendStatusInfo>
       backendLogs?(): Promise<string[]>
       backendRestart?(): Promise<BackendStatusInfo>
@@ -824,6 +849,8 @@ declare global {
       exportActivity?(days?: number): Promise<string>
       /** 前台窗口采样(host-only 接缝)。主进程 activeWindowEnabled 关着时恒 null —— 默认拒。 */
       activeWindow?(): Promise<ActiveWindowSample | null>
+      /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
+      pluginAddonsEnabled?(): boolean
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */

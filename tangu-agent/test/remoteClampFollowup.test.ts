@@ -36,6 +36,7 @@ import { checkWritePath } from '../src/tools/fsPolicy.js';
 import { registerToolProvider, resolveTools } from '../src/tools/toolRegistry.js';
 import { userBrowserEndpoint } from '../src/tools/builtin/browserTools.js';
 import { browserUseProvider } from '../src/tools/builtin/browserUse.js';
+import { readFencedJson } from '../src/tools/webFence.js';
 import type { ToolCall } from '../src/core/types.js';
 import type { ToolContext } from '../src/tools/toolTypes.js';
 
@@ -196,7 +197,7 @@ describe('#5 远程 = 不接管用户浏览器、没有 Computer Use', () => {
     Object.assign(process.env, env);
     try {
       const tool = browserUseProvider.tools().find((t) => t.name === 'browser_task')!;
-      const profileOf = async (ctx: ToolContext): Promise<string> => JSON.parse(await tool.execute({ task: 'open example.com' }, ctx) as string).result;
+      const profileOf = async (ctx: ToolContext): Promise<string> => readFencedJson(await tool.execute({ task: 'open example.com' }, ctx) as string).value.result; // 结论在网页围栏里(webFence.ts)
       expect(await profileOf(toolCtx())).toBe('system');
       expect(await profileOf(toolCtx({ remote: REMOTE }))).toBe('dedicated');
       taintRunRemote('F-steer-bu', REMOTE);

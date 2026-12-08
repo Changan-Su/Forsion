@@ -1,0 +1,91 @@
+/**
+ * 插件拓展第 5 步(设置页、熔断、体检)的界面文案。放在 addons/ 里而不是设置组件里:熔断和体检的通知在主窗发,
+ * 主窗不一定 import 过设置组件,词条得跟着 control.ts 一起进字典。
+ */
+import { registerMessages } from '../../../i18n'
+
+registerMessages({
+  // 设置 › 插件 › 详情页「拓展」一节
+  'settings.amadeusPlugins.addons.head': { zh: '拓展', en: 'Add-ons' },
+  'settings.amadeusPlugins.addons.overview': { zh: '原版 {version} · {n} 个拓展', en: 'Original {version} · {n} add-ons' },
+  'settings.amadeusPlugins.addons.overviewOne': { zh: '原版 {version} · 1 个拓展', en: 'Original {version} · 1 add-on' },
+  'settings.amadeusPlugins.addons.originalOnly': { zh: '只跑原版', en: 'Original only' },
+  'settings.amadeusPlugins.addons.originalOnlyHint': {
+    zh: '暂时停掉这个插件上的全部拓展，用来分清问题出在原插件还是拓展。',
+    en: 'Pause every add-on on this plugin to tell whether a problem comes from the plugin or an add-on.',
+  },
+  'settings.amadeusPlugins.addons.empty': { zh: '还没有拓展', en: 'No add-ons yet' },
+  'settings.amadeusPlugins.addons.emptyHint': {
+    zh: '拓展叠在这个插件上，不改它的文件；哪个拓展出错，只停那一个。',
+    en: 'Add-ons sit on top of this plugin without changing its files. If one breaks, only that one stops.',
+  },
+  'settings.amadeusPlugins.addons.ofBase': {
+    zh: '这是「{base}」的拓展。排序和「只跑原版」在「{base}」的详情页里。',
+    en: 'This is an add-on for “{base}”. Reorder it or switch to Original only on the “{base}” page.',
+  },
+  'settings.amadeusPlugins.addons.count': { zh: '{n} 个拓展', en: '{n} add-ons' },
+  'settings.amadeusPlugins.addons.countOne': { zh: '1 个拓展', en: '1 add-on' },
+  'settings.amadeusPlugins.addons.source.mine': { zh: '我做的', en: 'Mine' },
+  'settings.amadeusPlugins.addons.source.subscribed': { zh: '订阅的', en: 'Subscribed' },
+  'settings.amadeusPlugins.addons.grip': { zh: '拖动排序（也可以按 Alt + ↑ / ↓）', en: 'Drag to reorder (or press Alt + ↑ / ↓)' },
+  // 「它碰了什么」:直接读挂接表
+  'settings.amadeusPlugins.addons.touch.before': { zh: '接在命令「{name}」前面问一句', en: 'Asks before the “{name}” command' },
+  'settings.amadeusPlugins.addons.touch.after': { zh: '接在命令「{name}」后面多做一步', en: 'Adds a step after the “{name}” command' },
+  'settings.amadeusPlugins.addons.touch.overlay': { zh: '改了命令「{name}」的标题、快捷键或显示', en: 'Changes the title, shortcut or visibility of “{name}”' },
+  'settings.amadeusPlugins.addons.touch.signal': { zh: '听「{name}」', en: 'Listens for “{name}”' },
+  // 信号按路说人话(ctx.base.on 的四路;名字是原插件 manifest events 里声明的说明,没有就用事件名)
+  'settings.amadeusPlugins.addons.touch.signalActivity': { zh: '听它记下「{name}」', en: 'Listens when it logs “{name}”' },
+  'settings.amadeusPlugins.addons.touch.signalActivityAny': { zh: '听它记的活动', en: 'Listens to its activity' },
+  'settings.amadeusPlugins.addons.touch.signalAchievement': { zh: '听成就「{name}」', en: 'Listens for the “{name}” achievement' },
+  'settings.amadeusPlugins.addons.touch.signalAchievementAny': { zh: '听它的成就', en: 'Listens to its achievements' },
+  'settings.amadeusPlugins.addons.touch.signalData': { zh: '听它存数据', en: 'Listens when it saves data' },
+  'settings.amadeusPlugins.addons.touch.signalFile': { zh: '听它写「{name}」', en: 'Listens when it writes “{name}”' },
+  'settings.amadeusPlugins.addons.touch.signalFileAny': { zh: '听它写文件', en: 'Listens when it writes files' },
+  'settings.amadeusPlugins.addons.touch.data': { zh: '读{base}的数据（只读）', en: 'Reads {base}’s data (read-only)' },
+  'settings.amadeusPlugins.addons.touch.viewInsert': { zh: '在「{name}」里加了东西', en: 'Adds to the “{name}” view' },
+  'settings.amadeusPlugins.addons.touch.viewOn': { zh: '听「{name}」里的点击', en: 'Listens to clicks in the “{name}” view' },
+  'settings.amadeusPlugins.addons.touch.viewText': { zh: '读「{name}」上的字', en: 'Reads text in the “{name}” view' },
+  'settings.amadeusPlugins.addons.touch.menu': { zh: '往「{name}」菜单里加了一项', en: 'Adds an item to the “{name}” menu' },
+  'settings.amadeusPlugins.addons.touch.style': { zh: '改了样式', en: 'Restyles it' },
+  'settings.amadeusPlugins.addons.touch.followsUi': { zh: '（跟着界面走）', en: ' (follows its UI)' },
+  'settings.amadeusPlugins.addons.touch.nothing': { zh: '还没在{base}上登记任何东西', en: 'Hasn’t hooked into {base} yet' },
+  'settings.amadeusPlugins.addons.touch.off': { zh: '关着', en: 'Off' },
+  'settings.amadeusPlugins.addons.touch.originalOnly': { zh: '「只跑原版」开着，暂时没在跑', en: 'Paused while Original only is on' },
+  'settings.amadeusPlugins.addons.touch.baseOff': { zh: '{base}没在跑，拓展跟着停', en: '{base} isn’t running, so this add-on is stopped too' },
+  'settings.amadeusPlugins.addons.touch.faulted': { zh: '最近的错：{message}', en: 'Last error: {message}' },
+  'settings.amadeusPlugins.addons.touch.missing': { zh: '它挂着的「{name}」在 {version} 里没有了', en: '“{name}”, which it hooks into, is gone in {version}' },
+  'settings.amadeusPlugins.addons.touch.missingCommand': { zh: '它接着的命令「{name}」在 {version} 里没有了', en: 'The “{name}” command it hooks into is gone in {version}' },
+  // 点名听的活动:这一版清单没声明、也还没见它记过(原插件真记一次就自动恢复,所以不说死「没有了」)
+  'settings.amadeusPlugins.addons.touch.missingActivity': { zh: '它听的活动「{name}」在 {version} 里没有声明，也还没记过', en: 'The “{name}” activity it listens for isn’t declared in {version} and hasn’t been logged yet' },
+  // 状态小标签(正常运行时不显示)
+  'settings.amadeusPlugins.addons.badge.faulted': { zh: '已暂停 · 连续出错', en: 'Paused · kept failing' },
+  'settings.amadeusPlugins.addons.badge.mismatch': { zh: '已暂停 · 没对上', en: 'Paused · no longer matches' },
+  'settings.amadeusPlugins.addons.badge.partial': { zh: '{n} 处没对上', en: '{n} not matched' },
+  'settings.amadeusPlugins.addons.badge.tooOld': { zh: '原插件版本太低', en: 'Base plugin too old' },
+  'settings.amadeusPlugins.addons.badge.originalOnly': { zh: '只跑原版中', en: 'Original only' },
+  // 详情页顶部的提示
+  'settings.amadeusPlugins.addons.notice.faulted': {
+    zh: '「{name}」1 分钟内出错 {count} 次，已暂停。{base}本身不受影响。',
+    en: '“{name}” failed {count} times within a minute and was paused. {base} itself isn’t affected.',
+  },
+  'settings.amadeusPlugins.addons.notice.showErrors': { zh: '看报错', en: 'Show errors' },
+  'settings.amadeusPlugins.addons.notice.hideErrors': { zh: '收起报错', en: 'Hide errors' },
+  'settings.amadeusPlugins.addons.notice.reenable': { zh: '重新启用', en: 'Turn back on' },
+  'settings.amadeusPlugins.addons.notice.checkup': {
+    zh: '{base} {version} 起来后核对了上面的拓展：{list}。{base}本身照常。',
+    en: 'Forsion checked the add-ons on {base} {version}: {list}. {base} itself works as usual.',
+  },
+  'settings.amadeusPlugins.addons.notice.itemMismatch': { zh: '「{name}」没对上，已暂停', en: '“{name}” no longer matches and is paused' },
+  'settings.amadeusPlugins.addons.notice.itemPartial': { zh: '「{name}」少了一处', en: '“{name}” lost part of what it hooks into' },
+  // 通知与收件箱(熔断在出事的那个窗口发;体检只主窗发,同一原插件版本同一结果只发一次)
+  'pluginhost.addonFaulted.title': { zh: '拓展「{name}」已暂停', en: 'Add-on “{name}” paused' },
+  'pluginhost.addonFaulted': {
+    zh: '它 1 分钟内出错 {count} 次。{base}本身不受影响；在 设置 › 插件 › {base} 里可以重新启用。',
+    en: 'It failed {count} times within a minute. {base} itself isn’t affected; turn it back on in Settings › Plugins › {base}.',
+  },
+  'pluginhost.addonCheckup.title': { zh: '{base}：有拓展对不上', en: '{base}: some add-ons no longer match' },
+  'pluginhost.addonCheckup.body': {
+    zh: '{base} {version} 起来后核对了上面的拓展：{list}。{base}本身照常；在 设置 › 插件 › {base} 里能看到是哪几处。',
+    en: 'Forsion checked the add-ons on {base} {version}: {list}. {base} itself works as usual; see which hooks in Settings › Plugins › {base}.',
+  },
+})

@@ -1,10 +1,11 @@
+import { setXuanDiscovery } from '@amadeus/blocks/excalidraw/xuanSource'
 import { amadeusAvailable } from './features/runtime'
 /** 桌面壳的 Amadeus 插件装载(vendored pluginStore 保持与独立版同构,桌面差异全部收在这里):
  *  - 选择性安装 builtins:callout 标注 + 字数统计。跳过 core-commands(指向未挂载的 Amadeus 面板/与壳重复)、
  *    outline(壳有原生大纲视图)、extra-themes(其 [data-theme=…] 选择器在桌面 EditorScope 下永不命中)。
  *  - 插件贡献的 commands 桥进 engine 命令面板(全局可见,id 前缀 amadeus:)。
  *  - 插件 API 的 openSearch/openSwitcher(uiStore.palette)映射到桌面等价物,外部插件不改也能用。 */
-import { applyPluginEnableStamp, FILE_OPENERS_KEY, PLUGIN_ENABLE_STAMP_KEY, syncFileOpeners, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { builtInXuanPlugin, applyPluginEnableStamp, FILE_OPENERS_KEY, PLUGIN_ENABLE_STAMP_KEY, syncFileOpeners, usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { calloutBlocks, wordCount } from '@amadeus/plugins/builtins'
 import { voiceInputPlugin } from './dictation/voiceInputPlugin'
@@ -86,7 +87,7 @@ export function installAmadeusPlugins(): void {
   })
   const store = usePluginStore.getState()
   // 官方「语音输入」(全局听写):只在主进程给了 window.tangu.dictation 的桌面(macOS / Windows)注册,与 Amadeus 在不在无关。
-  store.init([...(amadeusAvailable() ? [calloutBlocks, wordCount] : []), ...(window.tangu?.dictation ? [voiceInputPlugin] : [])])
+  store.init([builtInXuanPlugin(), ...(amadeusAvailable() ? [calloutBlocks, wordCount] : []), ...(window.tangu?.dictation ? [voiceInputPlugin] : [])])
   pluginsReady = enqueueReconcile(() => store.loadExternal()).then(() => {
     // 捆绑包内嵌的 Space 引用插件自己的视图,必须等插件装完(视图已注册)才过得了 parseSpaceJson 的
     // isViewRegistered 闸 —— bootstrapEngine 那次 loadUserSpaces 跑在插件之前,注定被「未注册视图」跳过。
@@ -105,6 +106,7 @@ export function installAmadeusPlugins(): void {
       void spacesLoaded.catch(() => {}).then(() => import('./sandbox/sandboxWindow')).then((m) => m.sandboxPluginsLoaded())
     }
   })
+  setXuanDiscovery(pluginsReady)
 
   // 插件 commands → engine 命令面板(全局可见;id 前缀 amadeus:)+ 插件默认键的生效判定。差量同步,见 pluginCommandBridge.ts。
   installPluginCommandBridge()

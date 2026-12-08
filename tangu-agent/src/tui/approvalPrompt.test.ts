@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createElement } from 'react';
 import { render } from 'ink';
-import { ApprovalPrompt, approvalReasonKind, pendingApprovalFromEvent } from './components/ApprovalPrompt.js';
+import { ApprovalPrompt, approvalBrowser, approvalReasonKind, pendingApprovalFromEvent } from './components/ApprovalPrompt.js';
 import { setUiLocale } from './i18n.js';
 import type { PendingApproval } from './types.js';
 import type { ApprovalDecision } from '../services/approvals.js';
@@ -200,3 +200,58 @@ describe('app.tsx wiring', () => {
     expect(body).not.toMatch(/approvalId:\s*p\.approvalId/);
   });
 });
+
+// 12-07 按网站放行:用户自己浏览器标签上的卡没有 [A](引擎不记),点击 / 输入类给 [s] 允许这个网站;运行 JS(siteGrant:false)只有 a / n。
+describe('ApprovalPrompt on the user\'s own browser tab', () => {
+  afterEach(() => setUiLocale(null));
+  const tab: PendingApproval = { approvalId: 'b1', name: 'browser_click', args: '{"ref":"e5"}', preview: 'browser_click {"ref":"e5"}' };
+
+  it('approvalBrowser keeps only an http(s) origin; siteGrant needs a site', () => {
+    expect(approvalBrowser({ site: 'https://mail.example.com', siteGrant: true })).toEqual({ site: 'https://mail.example.com', siteGrant: true });
+    expect(approvalBrowser({ site: 'https://mail.example.com/inbox', siteGrant: true })).toEqual({ siteGrant: false });
+    expect(approvalBrowser({ siteGrant: true })).toEqual({ siteGrant: false });
+    expect(approvalBrowser(null)).toBeUndefined();
+    expect(pendingApprovalFromEvent({ approvalId: 'x', name: 'browser_click', browser: { site: 'https://a.example', siteGrant: true } }).browser).toEqual({ site: 'https://a.example', siteGrant: true });
+  });
+
+  it('click on a known site: names the site, no [A], [s] sends approve_site', async () => {
+    setUiLocale('zh');
+    const { io, decisions, app } = await mount({ ...tab, browser: { site: 'https://mail.example.com', siteGrant: true } });
+    try {
+      expect(io.last()).toContain('在你的浏览器里：mail.example.com');
+      expect(io.last()).not.toContain('[A]');
+      expect(io.last()).toContain('[s]');
+      expect(io.last()).toContain('允许 mail.example.com');
+      io.stdin.write('A');
+      await new Promise((r) => setTimeout(r, 80));
+      expect(decisions).toEqual([]);
+      // Ctrl+S / Alt+S:Ink 也报成 input 's'(带修饰键标记),不能误记一条永久放行。分开写:同一块里 Ink 会当成一次输入
+      for (const seq of ['\x13', '\x1bs']) {
+        io.stdin.write(seq);
+        await new Promise((r) => setTimeout(r, 80));
+        expect(decisions, JSON.stringify(seq)).toEqual([]);
+      }
+      io.stdin.write('s');
+      await until(() => decisions.length === 1, 's allows the site');
+      expect(decisions[0]).toEqual({ action: 'approve_site' });
+    } finally {
+      app.unmount();
+    }
+  });
+
+  it('running JS in the page: only approve / reject', async () => {
+    setUiLocale('en');
+    const { io, decisions, app } = await mount({ ...tab, name: 'browser_console', browser: { site: 'https://mail.example.com', siteGrant: false } });
+    try {
+      expect(io.last()).toContain('In your browser: mail.example.com');
+      expect(io.last()).not.toContain('[A]');
+      expect(io.last()).not.toContain('[s]');
+      io.stdin.write('s');
+      await new Promise((r) => setTimeout(r, 80));
+      expect(decisions).toEqual([]);
+    } finally {
+      app.unmount();
+    }
+  });
+});
+

@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { EventEmitter } from 'node:events'
 import { connect } from 'node:net'
-import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
-import { createPluginSandbox, isSandboxRoot, pluginDigest, readSandboxManifest, sandboxEnv, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins } from './pluginSandbox'
+import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
 function pluginDir(id = 'reading-log'): string {
@@ -63,12 +64,34 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[] }
   return { spawn, seen, ops, reqs }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void> } = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
-    ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {},
+    ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
   })
 }
+
+const MARKET = 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41'
+/** 用户那份 Forsion 里装着的原插件:商店装的 market-<uuid>(清单 id = flashcards),外加它的数据(不该被拷进沙箱)。 */
+function installBase(home: string, folder = MARKET, id = 'flashcards', version = '1.3.0', extra: Record<string, unknown> = {}): string {
+  const d = join(home, 'plugins', folder)
+  mkdirSync(join(d, 'spaces', 'review'), { recursive: true })
+  writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id, name: '记忆闪卡', version, main: 'main.js', apiVersion: 1, ...extra }))
+  writeFileSync(join(d, 'main.js'), 'ctx.registerView({ id: "review" })')
+  writeFileSync(join(d, 'spaces', 'review', 'space.json'), '{}')
+  mkdirSync(join(home, 'plugins-data'), { recursive: true })
+  writeFileSync(join(home, 'plugins-data', `${folder}.json`), '{"secret":"user data"}')
+  return d
+}
+/** 被测的拓展项目(extends 原插件的包名)。 */
+function addonDir(ext: unknown = { id: 'flashcards', minVersion: '1.3.0' }, id = 'flashcards-read-aloud'): string {
+  const d = join(tmp(), id)
+  mkdirSync(d, { recursive: true })
+  writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id, name: 'Read aloud', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: ext }))
+  writeFileSync(join(d, 'main.js'), 'ctx.base.view("review")')
+  return d
+}
+const cfgOf = (home: string, id: string, ud = 'userdata') => JSON.parse(readFileSync(join(home, 'sandbox', id, ud, 'tangu-desktop-config.json'), 'utf8'))
 
 describe('子进程环境与目录', () => {
   it('父进程自己的 TANGU_HOME / 工作区 / 电脑操作 socket 一律换成沙箱的', () => {
@@ -233,6 +256,305 @@ describe('控制通道', () => {
     writeFileSync(join(d, 'manifest.json'), '{ broken')
     expect(await sandboxRequiredPlugins(d)).toEqual(new Set())
     expect(await sandboxRequiredPlugins(join(d, 'missing'))).toEqual(new Set())
+  })
+
+  it('拓展(12-05):原插件从用户那份拷进沙箱(商店目录名原样、只拷包不带数据),沙箱的「插件拓展」开关写开,状态带 addon 与用户那份的开关', async () => {
+    const home = tmp(); installBase(home); const dir = addonDir(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { addonsEnabled: () => false })
+    const r = await sbx.exec('start', { dir })
+    expect(r.ok).toBe(true)
+    const plugins = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins')
+    expect(readdirSync(plugins)).toEqual([MARKET])
+    expect(JSON.parse(readFileSync(join(plugins, MARKET, 'manifest.json'), 'utf8')).id).toBe('flashcards')
+    expect(existsSync(join(plugins, MARKET, 'spaces', 'review', 'space.json'))).toBe(true)
+    // 原插件的数据不跟过去
+    expect(existsSync(join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins-data'))).toBe(false)
+    for (const ud of ['userdata', 'userdata-dev']) expect(cfgOf(home, 'flashcards-read-aloud', ud)).toMatchObject({ mode: 'external', pluginAddonsEnabled: true })
+    expect(JSON.parse(r.text!).addon).toEqual({ base: 'flashcards', found: true, folder: MARKET, version: '1.3.0', hostSwitch: false })
+    // 用户那份的原插件一个字节没动
+    expect(JSON.parse(readFileSync(join(home, 'plugins', MARKET, 'manifest.json'), 'utf8')).version).toBe('1.3.0')
+    await sbx.dispose()
+  })
+
+  it('拓展:用户那份没装原插件 → 不拷、状态说找不到;换了原插件(extends 变了)→ 重起,上一次拷进来的那份删掉', async () => {
+    const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { addonsEnabled: () => true })
+    const dir = addonDir()
+    const r = await sbx.exec('start', { dir })
+    expect(JSON.parse(r.text!).addon).toEqual({ base: 'flashcards', found: false, folder: '', version: '', hostSwitch: true })
+    expect(readdirSync(join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins'))).toEqual([])
+    installBase(home); installBase(home, 'reading-log', 'reading-log', '2.0.0')
+    // 12-06 第 7 步改了预期:原插件后来装上了(找到的目录 / 版本变了)→ 重起、这回拷进来。以前 extends 没变就就地重载,
+    // 原插件只在起沙箱时拷,这个沙箱里就一直没有原插件
+    const r1 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(readdirSync(join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins'))).toEqual([MARKET])
+    expect(JSON.parse(r1.text!).addon).toMatchObject({ found: true, folder: MARKET, version: '1.3.0' })
+    // 什么都没变再 start = 就地重载,不起新进程
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(f.ops.filter((o) => o === 'reload')).toHaveLength(1)
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: 'reading-log' }))
+    const r2 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(readdirSync(join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins'))).toEqual(['reading-log'])
+    expect(JSON.parse(r2.text!).addon).toMatchObject({ base: 'reading-log', found: true, folder: 'reading-log', version: '2.0.0' })
+    await sbx.dispose()
+  })
+
+  it('负对照:被测的是普通插件 → 配置和以前逐项相同(没有 pluginAddonsEnabled 这个键)、沙箱插件文件夹里没有别的包、状态 addon = null', async () => {
+    const home = tmp(); installBase(home); const dir = pluginDir(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { addonsEnabled: () => true })
+    const r = await sbx.exec('start', { dir })
+    for (const ud of ['userdata', 'userdata-dev']) expect(cfgOf(home, 'reading-log', ud)).toEqual({ mode: 'external', backendUrl: 'http://127.0.0.1:1', token: 'sandbox' })
+    expect(readdirSync(join(home, 'sandbox', 'reading-log', 'home', 'plugins'))).toEqual([])
+    expect(JSON.parse(r.text!).addon).toBeNull()
+    // 子进程播种的和以前一样:普通插件不看 addon-base.json(就算留着一份标记、指着一个点名了内置包的原插件也不看)
+    const sbxHome = join(home, 'sandbox', 'reading-log', 'home')
+    installBase(sbxHome, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar'] })
+    writeFileSync(join(home, 'sandbox', 'reading-log', 'addon-base.json'), JSON.stringify({ folder: MARKET }))
+    expect(await sandboxCopiedBase(sbxHome)).toBe(join(sbxHome, 'plugins', MARKET))
+    expect(await sandboxSeedPlugins(dir, sbxHome)).toEqual(new Set())
+    await sbx.dispose()
+  })
+
+  it('拓展的原插件:extends 的三种写法都认、写坏的不认;商店目录优先于同包名的普通目录;requiresPlugins 里带上原插件(内置包照样播种)', async () => {
+    expect(sandboxExtendsId({ extends: 'flashcards' })).toBe('flashcards')
+    expect(sandboxExtendsId({ extends: { id: 'flashcards' } })).toBe('flashcards')
+    expect(sandboxExtendsId({ extends: [{ id: 'flashcards' }, { id: 'other' }] })).toBe('flashcards')
+    for (const bad of [undefined, null, '', 'Bad Id', { id: 3 }, [], ['../x']]) expect(sandboxExtendsId({ extends: bad })).toBe('')
+    const home = tmp()
+    installBase(home, 'flashcards', 'flashcards', '1.0.0')
+    expect(await findSandboxBase(home, 'flashcards')).toMatchObject({ folder: 'flashcards', version: '1.0.0' })
+    installBase(home)
+    expect(await findSandboxBase(home, 'flashcards')).toMatchObject({ folder: MARKET, version: '1.3.0' })
+    expect(await findSandboxBase(home, 'missing')).toBeNull()
+    expect(await findSandboxBase(home, '../plugins')).toBeNull()
+    const d = addonDir({ id: 'forsion-calendar' })
+    expect([...await sandboxRequiredPlugins(d)]).toEqual(['forsion-calendar'])
+    expect((await readSandboxManifest(d)).extendsId).toBe('forsion-calendar')
+    expect((await readSandboxManifest(pluginDir())).extendsId).toBeUndefined()
+  })
+
+  it('原插件认法和宿主一样(Codex 12-05):两个商店目录都声明它 → 认不准,只用生效 id 正好是它的普通目录;软链目录不认;原插件自己是拓展不认', async () => {
+    const home = tmp()
+    const other = 'market-0a0b0c0d-1111-4222-8333-444455556666'
+    installBase(home); installBase(home, other)
+    expect(await findSandboxBase(home, 'flashcards')).toBeNull()
+    installBase(home, 'Flashcards Local', 'flashcards', '0.9.0')
+    expect(await findSandboxBase(home, 'flashcards')).toMatchObject({ folder: 'Flashcards Local', version: '0.9.0' })
+    // 软链进来的目录(比如链到一份本地检出):装载器不认,这里也不认
+    const linked = tmp(); installBase(linked, 'reading-log', 'reading-log')
+    symlinkSync(join(linked, 'plugins', 'reading-log'), join(home, 'plugins', 'reading-log'))
+    expect(await findSandboxBase(home, 'reading-log')).toBeNull()
+    // 原插件自己又是拓展 → 当没装
+    const chain = join(home, 'plugins', 'chain-base'); mkdirSync(chain, { recursive: true })
+    writeFileSync(join(chain, 'manifest.json'), JSON.stringify({ id: 'chain-base', version: '1.0.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' } }))
+    expect(await findSandboxBase(home, 'chain-base')).toBeNull()
+  })
+
+  it('标记坏了不挡沙箱起来,目录名带空格的原插件拷得进也删得掉;普通插件改成拓展(点名集合不变)→ 重起、拷原插件、开开关(Codex 12-05)', async () => {
+    const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { addonsEnabled: () => false })
+    // 普通插件,requiresPlugins 里已点名 flashcards;沙箱根里留着一份写坏的标记
+    installBase(home, 'Flashcards Local', 'flashcards', '0.9.0')
+    const dir = pluginDir('flashcards-read-aloud')
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 1, requiresPlugins: ['flashcards'] }))
+    mkdirSync(join(home, 'sandbox', 'flashcards-read-aloud'), { recursive: true })
+    writeFileSync(join(home, 'sandbox', 'flashcards-read-aloud', 'addon-base.json'), '{"fold')
+    const r1 = await sbx.exec('start', { dir })
+    expect(r1.ok).toBe(true)
+    expect(JSON.parse(r1.text!).addon).toBeNull()
+    expect(existsSync(join(home, 'sandbox', 'flashcards-read-aloud', 'addon-base.json'))).toBe(false)
+    // 改成拓展:extends 原插件 → 重起,原插件(目录名带空格)拷进来、开关写开
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' } }))
+    const r2 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    const plugins = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins')
+    expect(readdirSync(plugins)).toEqual(['Flashcards Local'])
+    expect(JSON.parse(r2.text!).addon).toMatchObject({ found: true, folder: 'Flashcards Local' })
+    expect(cfgOf(home, 'flashcards-read-aloud')).toMatchObject({ pluginAddonsEnabled: true })
+    // 改回普通插件 → 重起,拷进来的那份删掉、开关不写
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'x', version: '0.1.0', main: 'main.js', apiVersion: 1, requiresPlugins: ['flashcards'] }))
+    const r3 = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(readdirSync(plugins)).toEqual([])
+    expect(JSON.parse(r3.text!).addon).toBeNull()
+    expect('pluginAddonsEnabled' in cfgOf(home, 'flashcards-read-aloud')).toBe(false)
+    await sbx.dispose()
+  })
+
+  it('拓展(12-06 第 7 步):原插件自己 requiresPlugins 点名的内置包也播种 —— 子进程读拷进沙箱的那份(经 addon-base.json),父进程 needs 带上,原插件换了依赖 → 重起', async () => {
+    const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+    // 原插件点名一个随包内置包,外加点名自己 / 写坏的(口径同 sanitizeRequiresPlugins:不认)
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar', { id: 'flashcards' }, 'Bad Id'] })
+    const dir = addonDir()
+    const sbx = sandbox(home, f)
+    await sbx.exec('start', { dir })
+    const root = join(home, 'sandbox', 'flashcards-read-aloud'); const sbxHome = join(root, 'home')
+    // 子进程那边 forsionHomeDir() = 环境里的 TANGU_HOME = 沙箱 home
+    expect(f.seen[0].env.TANGU_HOME).toBe(sbxHome)
+    expect(await sandboxCopiedBase(sbxHome)).toBe(join(sbxHome, 'plugins', MARKET))
+    expect([...await sandboxSeedPlugins(dir, sbxHome)].sort()).toEqual(['flashcards', 'forsion-calendar'])
+    // 被测插件自己点名的不变(只有 extends 的原插件)
+    expect([...await sandboxRequiredPlugins(dir)]).toEqual(['flashcards'])
+    // 读的是沙箱里那份:用户那份换了依赖(版本、目录都没变),没重拷之前子进程那边还是旧的
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-xuan'] })
+    expect([...await sandboxSeedPlugins(dir, sbxHome)].sort()).toEqual(['flashcards', 'forsion-calendar'])
+    // 父进程的 needs 带上原插件点名的:原插件换了依赖 → 重起、重拷,子进程那边读到新的
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect([...await sandboxSeedPlugins(dir, sbxHome)].sort()).toEqual(['flashcards', 'forsion-xuan'])
+    // 依赖没再变 = 就地重载
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    // 标记指到沙箱外 / 写坏 / 没有沙箱 home → 不认,只剩被测插件自己点名的
+    for (const bad of [JSON.stringify({ folder: '..' }), JSON.stringify({ folder: '../../plugins' }), '{"fold']) {
+      writeFileSync(join(root, 'addon-base.json'), bad)
+      expect(await sandboxCopiedBase(sbxHome), bad).toBeNull()
+      expect([...await sandboxSeedPlugins(dir, sbxHome)], bad).toEqual(['flashcards'])
+    }
+    expect([...await sandboxSeedPlugins(dir, '')]).toEqual(['flashcards'])
+    await sbx.dispose()
+  })
+
+  it('拓展(12-06 第 7 步):用户那份的原插件换了版本 → 再 start 重起、重拷新版本;换了目录也重起;什么都没变 → 就地重载', async () => {
+    const home = tmp(); installBase(home); const dir = addonDir(); const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f)
+    await sbx.exec('start', { dir })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(1) // 什么都没变 = 就地重载
+    expect(f.ops.filter((o) => o === 'reload')).toHaveLength(1)
+    // 用户那份升级(商店原地换包:目录名不变,版本和文件变了;依赖没变)
+    installBase(home, MARKET, 'flashcards', '1.4.0')
+    writeFileSync(join(home, 'plugins', MARKET, 'main.js'), 'ctx.registerView({ id: "review" }) // v1.4.0')
+    const r = await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    const plugins = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins')
+    expect(JSON.parse(readFileSync(join(plugins, MARKET, 'manifest.json'), 'utf8')).version).toBe('1.4.0')
+    expect(readFileSync(join(plugins, MARKET, 'main.js'), 'utf8')).toMatch(/v1\.4\.0/)
+    expect(JSON.parse(r.text!).addon).toMatchObject({ found: true, folder: MARKET, version: '1.4.0' })
+    // 换了目录(卸了商店那份,换成本地装的同包名、同版本)→ 重起,上一次拷进来的那份删掉
+    rmSync(join(home, 'plugins', MARKET), { recursive: true }); installBase(home, 'flashcards', 'flashcards', '1.4.0')
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(readdirSync(plugins)).toEqual(['flashcards'])
+    await sbx.dispose()
+  })
+
+  it('拓展(Codex 12-06 第 5 条):原插件只改了自己的依赖(版本、目录都没变)也重起 —— 多点名一个拓展已点名的包(并集不变)、只改 minVersion;重起之后什么都没变 = 就地重载', async () => {
+    const home = tmp(); installBase(home); const f = fakeSpawn({ states: ['running'] })
+    // 拓展自己已经点名日历
+    const dir = addonDir()
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ id: 'flashcards-read-aloud', name: 'Read aloud', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards', minVersion: '1.3.0' }, requiresPlugins: ['forsion-calendar'] }))
+    const sbx = sandbox(home, f)
+    await sbx.exec('start', { dir })
+    const copied = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins', MARKET, 'manifest.json')
+    const reloads = () => f.ops.filter((o) => o === 'reload').length
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toBeUndefined()
+    // 原插件也点名日历:被测插件点名的 ∪ 原插件点名的 = {flashcards, forsion-calendar},和之前一样;但沙箱里那份原插件的清单是旧的
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar'] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual(['forsion-calendar'])
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2) // 不会每次都重起
+    expect(reloads()).toBe(1)
+    // 只改依赖的 minVersion
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: [{ id: 'forsion-calendar', minVersion: '0.2.0' }] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual([{ id: 'forsion-calendar', minVersion: '0.2.0' }])
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(reloads()).toBe(2)
+    // 只多写一个展示用的 name:规范化之后 id + minVersion 一样 = 就地重载(键只认会影响装载的那两项)
+    installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: [{ id: 'forsion-calendar', minVersion: '0.2.0', name: 'Calendar' }] })
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(3)
+    expect(reloads()).toBe(3)
+    await sbx.dispose()
+  })
+
+  it('拓展(Codex 12-06 第 6 条):原插件本身是随包内置包 —— 子进程先用真播种器只播原插件,读胜出那份点名的:随包那份更新 → 读随包的;拷进来的更新 → 读拷进来的;用户那份没有 → 读随包的;不是内置包 / 播种出错 → 读拷进来的', async () => {
+    // 随包来源:同 id 的原插件,依赖和用户那份不一样
+    const bundled = (version: string, requires: string[]): string => {
+      const d = join(tmp(), 'bundled-flashcards')
+      mkdirSync(d, { recursive: true })
+      writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'flashcards', name: 'Flashcards', version, main: 'main.js', apiVersion: 1, requiresPlugins: requires }))
+      writeFileSync(join(d, 'main.js'), `// bundled ${version}`)
+      return d
+    }
+    const run = async (userVersion: string | null, bundledVersion: string) => {
+      const home = tmp(); const f = fakeSpawn({ states: ['running'] })
+      // 内置包在用户那份里落在 plugins/<id>(播种器的目录名);null = 用户那份没有(父进程起来之后被删了)
+      if (userVersion) installBase(home, 'flashcards', 'flashcards', userVersion, { requiresPlugins: ['forsion-calendar'] })
+      const dir = addonDir()
+      const sbx = sandbox(home, f)
+      await sbx.exec('start', { dir })
+      await sbx.dispose()
+      const sbxHome = join(home, 'sandbox', 'flashcards-read-aloud', 'home')
+      // 和 main.ts 同一个 seedOneBundle(找随包来源 → seedBuiltinBundles 只播这一个 → installedDirFor),只是随包来源换成临时目录
+      const sources: BuiltinSource[] = [{ pkg: '@forsion/flashcards', id: 'flashcards', platforms: [process.platform], dir: bundled(bundledVersion, ['forsion-xuan']) }]
+      const seeded: string[] = []
+      const seedBase = (id: string): Promise<string | null> => { seeded.push(id); return seedOneBundle(join(sbxHome, 'plugins'), sources, id, { log: () => {} }) }
+      return { home, dir, sbxHome, seedBase, seeded }
+    }
+    try {
+      // 随包那份更新(1.4.0 > 拷进来的 1.3.0):播种器把拷进来的换掉,沙箱里跑的是随包那份 → 播种它点名的 forsion-xuan,不是旧的日历
+      const a = await run('1.3.0', '1.4.0')
+      expect([...await sandboxSeedPlugins(a.dir, a.sbxHome)].sort()).toEqual(['flashcards', 'forsion-calendar']) // 不给 seedBase = 改之前的读法(读的是被换掉的那份)
+      expect([...await sandboxSeedPlugins(a.dir, a.sbxHome, { seedBase: a.seedBase })].sort()).toEqual(['flashcards', 'forsion-xuan'])
+      expect(a.seeded).toEqual(['flashcards'])
+      expect(JSON.parse(readFileSync(join(a.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.4.0')
+      // 用户那份没被动过(换的是沙箱里那份)
+      expect(JSON.parse(readFileSync(join(a.home, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.3.0')
+      // 拷进来的更新(1.5.0 > 随包 1.4.0):不降级,读拷进来的那份
+      const b = await run('1.5.0', '1.4.0')
+      expect([...await sandboxSeedPlugins(b.dir, b.sbxHome, { seedBase: b.seedBase })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      expect(JSON.parse(readFileSync(join(b.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.5.0')
+      // 用户那份没有这个内置原插件(父进程起来之后被删了):不拷、没有 addon-base.json,沙箱里播种的是随包那份 → 读它点名的
+      const d = await run(null, '1.4.0')
+      expect(await sandboxCopiedBase(d.sbxHome)).toBeNull()
+      expect([...await sandboxSeedPlugins(d.dir, d.sbxHome)].sort()).toEqual(['flashcards']) // 改之前:原插件的依赖一个也没有
+      expect([...await sandboxSeedPlugins(d.dir, d.sbxHome, { seedBase: d.seedBase })].sort()).toEqual(['flashcards', 'forsion-xuan'])
+      expect(JSON.parse(readFileSync(join(d.sbxHome, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version).toBe('1.4.0')
+      // 不是内置包(seedOneBundle 认不得这个 id → null)/ 播种出错:读拷进来的那份
+      const c = await run('1.3.0', '1.4.0')
+      expect(await seedOneBundle(join(c.sbxHome, 'plugins'), [], 'flashcards')).toBeNull()
+      expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => null })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      expect([...await sandboxSeedPlugins(c.dir, c.sbxHome, { seedBase: async () => { throw new Error('seed failed') } })].sort()).toEqual(['flashcards', 'forsion-calendar'])
+      // 被测的是普通插件:seedBase 一次都不调
+      const plain = pluginDir()
+      const calls: string[] = []
+      expect([...await sandboxSeedPlugins(plain, c.sbxHome, { seedBase: async (id) => { calls.push(id); return null } })]).toEqual([])
+      expect(calls).toEqual([])
+    } finally {
+      _resetBuiltinIdsForTest()
+    }
+  })
+
+  it('拓展(Codex 12-06 第 5 条):重起键记的是这次真正拷进沙箱的那份 —— 拷的那一刻用户那份正好变了,之后又改回去,再 start 照样重起重拷', async () => {
+    const home = tmp(); installBase(home); const dir = addonDir(); const f = fakeSpawn({ states: ['running'] })
+    let changeDuringCopy = true
+    const sbx = sandbox(home, f, {
+      copyPackage: async (src, pluginsDir) => {
+        // start 已经按「没有依赖」那份算过键;拷之前用户那份换成点名日历的(同版本、同目录)
+        if (changeDuringCopy) { changeDuringCopy = false; installBase(home, MARKET, 'flashcards', '1.3.0', { requiresPlugins: ['forsion-calendar'] }) }
+        cpSync(src.dir, join(pluginsDir, src.folder), { recursive: true })
+      },
+    })
+    await sbx.exec('start', { dir })
+    const copied = join(home, 'sandbox', 'flashcards-read-aloud', 'home', 'plugins', MARKET, 'manifest.json')
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toEqual(['forsion-calendar'])
+    // 用户那份又改回没有依赖:和 start 当时算的键一样,但沙箱里拷的是点名日历的那份 → 要重起重拷
+    installBase(home)
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    expect(JSON.parse(readFileSync(copied, 'utf8')).requiresPlugins).toBeUndefined()
+    await sbx.exec('start', { dir })
+    expect(f.seen).toHaveLength(2)
+    await sbx.dispose()
   })
 
   it('没在跑时看状态 → no_sandbox', async () => {

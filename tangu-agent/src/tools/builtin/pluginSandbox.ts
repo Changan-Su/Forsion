@@ -73,6 +73,7 @@ export function describeStatus(st: SandboxStatus): string {
     `Console: ${st.errorCount} error(s), ${st.warnCount} warning(s); loads so far: ${st.loads}. The user ${st.windowVisible ? 'can see' : 'cannot see'} the sandbox window right now.`,
     st.dialog ? `A native ${st.dialog.kind} dialog is open in the sandbox right now; it blocks the window and does not show in screenshots.` : '',
     st.filesArmed ? `The next file dialog will be answered automatically (${st.filesArmed === 'cancel' ? 'cancelled' : 'with the paths you armed'}).` : '',
+    addonLine(st),
     installedLine(st),
   ].filter(Boolean);
   const data: string[] = [];
@@ -85,11 +86,28 @@ export function describeStatus(st: SandboxStatus): string {
   return lines.join('\n') + dataBlock(data.join('\n'));
 }
 
+/** 被测的是插件拓展(12-05 起桌面填;普通插件 / 老桌面 = null,不说):原插件拷进来没有、用户那份的「插件拓展」开关。 */
+function addonLine(st: SandboxStatus): string {
+  const a = st.addon;
+  if (!a) return '';
+  const head = a.found
+    ? `This is an add-on on "${a.base}": the sandbox also loaded that base plugin, copied from the user's own Forsion (plugins/${fenceSafe(a.folder)}${a.version ? `, version ${fenceSafe(a.version)}` : ''}; its package only, none of its data), `
+      + 'with Plugin add-ons switched on inside the sandbox. Open the base\'s Space or views to see your hooks; "command" also runs the base\'s commands.'
+    : `This is an add-on on "${a.base}", but the user's own Forsion has no installed plugin with that id, so the sandbox has no base for it and it does not start. `
+      + 'extends.id must be the base\'s manifest id (store installs live in plugins/market-<UUID>/: read the id in their manifest.json).';
+  const sw = a.hostSwitch === false
+    ? ' In the user\'s own Forsion, Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features and restart Forsion, or the add-on will not run there.'
+    : a.hostSwitch === true ? ' Plugin add-ons is on in the user\'s own Forsion.' : '';
+  return head + sw;
+}
+
 /** 用户自己那份 Forsion 里装没装这一份(11-28 起桌面填;老桌面 = null,不说)。 */
 function installedLine(st: SandboxStatus): string {
   const i = st.installed;
   if (!i) return '';
   const v = i.version ? ` ${fenceSafe(i.version)}` : '';
+  // 拓展:「安装」拷进 plugins/ 的那份不算本机做的(读原插件另存的数据会被拒),该走造物里的「在 Forsion 中加载」
+  if (i.state === 'none' && st.addon) return 'Not in the user\'s own Forsion yet. For an add-on, the way there is Load into Forsion in Coding Studio\'s Sandbox panel on its Creations project (Install would put a copy in plugins/, which does not count as made on this device, so reading the base\'s saved data is refused there).';
   if (i.state === 'none') return 'Not installed in the user\'s own Forsion yet; the user installs it with Install in the sandbox window or on the chat card.';
   if (i.state === 'same') return `Already installed in the user's own Forsion${v}, with exactly these files. Do not ask them to install it again.`;
   if (i.state === 'older') return `The user's own Forsion has an older install${v}; ${i.changed} file(s) differ from this copy. They can update it with Update in the sandbox window or on the chat card.`;
@@ -216,6 +234,7 @@ const controlTool: ToolDef = {
         + 'Use it to verify a plugin before telling the user it works or installing it: start it, then look with plugin_sandbox_inspect '
         + '(screenshot, logs, status, or run one of its commands), fix what you see, and look again. '
         + 'Only one sandbox runs at a time; starting another plugin replaces it. The user can open the window and try it themselves.\n'
+        + 'For an add-on (manifest "extends"), the sandbox also loads its base plugin, copied from the user\'s Forsion, with Plugin add-ons on inside the sandbox.\n'
         + 'action "start" (path = the plugin folder containing manifest.json) starts it or reloads it, and returns its status plus a screenshot; '
         + '"stop" closes it; "reset" wipes the sandbox\'s data (vault, plugin data) and starts it fresh.',
       parameters: {

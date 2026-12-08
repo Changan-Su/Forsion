@@ -6,10 +6,12 @@
 
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 import { UNIT_TOKEN_PLACEHOLDER, unitAuthHeader } from '@/services/unitToken'
+import { listModelsVia } from '@/services/engine/targets'
 import { createUnitAuthErrorHandler } from './unitAuthReload'
 import { setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import { installScopedStorage } from './scopedStorage'
 import { parseRelayUrl } from '../../mobile/src/relayPaths'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES } from '../../desktop/shared/unitPreferences'
 
 interface UnitMeta { instanceId: string; name: string; version: string; projection?: 'public' | 'local'; inheritWebAccount?: boolean; localCapabilities?: { vault: boolean; engine: boolean; host: boolean }; visitorEngine?: boolean; browserStorage?: boolean; account?: { apiBase: string; loginPath: string; loginVia?: string; handoffTargets?: string[] }; capabilities?: UnitCloudCapabilities }
 
@@ -124,6 +126,13 @@ async function fetchWhoami(token: string): Promise<{ probe: Response | null; sta
 }
 
 /** 装载设备页垫片。false = 用户中止(不挂载应用)。 */
+const megabytes = (n: number): string => `${Number((n / 1048576).toFixed(n % 1048576 ? 2 : 0))} MB`
+/** ctx.saveData rejects with this on a Unit page: `code`, the limit and the size are for the plugin to shrink and retry. */
+function pluginDataTooLarge(bytes: number, limitBytes: number): Error & { code: string; bytes: number; limitBytes: number } {
+  return Object.assign(new Error(`Plugin data is ${megabytes(bytes)}, over the ${megabytes(limitBytes)} limit on this page`),
+    { code: 'plugin-data-too-large', bytes, limitBytes })
+}
+
 export async function installUnitShim(): Promise<boolean> {
   const meta = (window as unknown as { __FORSION_UNIT_PAGE__?: UnitMeta }).__FORSION_UNIT_PAGE__
   if (!meta) return false
@@ -186,9 +195,17 @@ export async function installUnitShim(): Promise<boolean> {
     },
     write: async (id: string, data: string) => {
       if (!visitor.account.getIdentity()) throw new Error('Sign in to save plugin data')
+      // The Unit keeps at most UNIT_ACCOUNT_DATA_LIMIT_BYTES per plugin, counted as sent. Check here so an oversized
+      // copy is never uploaded only to be refused, and tell the plugin both sizes (ctx.saveData rejects with this error).
+      const body = JSON.stringify({ data }), bytes = new TextEncoder().encode(body).length
+      if (bytes > UNIT_ACCOUNT_DATA_LIMIT_BYTES) throw pluginDataTooLarge(bytes, UNIT_ACCOUNT_DATA_LIMIT_BYTES)
       const response = await visitor.request(`unit/plugin-data/${encodeURIComponent(id)}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body,
       })
+      if (response.status === 413) {
+        const limit = Number(((await response.json().catch(() => null)) as { limitBytes?: unknown } | null)?.limitBytes)
+        throw pluginDataTooLarge(bytes, limit > 0 ? limit : UNIT_ACCOUNT_DATA_LIMIT_BYTES)
+      }
       if (!response.ok) throw new Error(`Plugin data HTTP ${response.status}`)
       await response.json()
     },
@@ -224,11 +241,40 @@ export async function installUnitShim(): Promise<boolean> {
   const engineBase = new URL('engine', base()).href
   // 连接键恒为本页值(对方的 mode/backendUrl/token 绝不进来 —— 服务端白名单也不会下发它们)。
   // cloudApiBase 显式置空(P1-K6 S1):局域网直连的设备页没有云端 API;连接键压在对方偏好之后,对方也写不进来。
-  const cfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  const baseCfg = cloud?.config ?? { mode: 'external' as const, backendUrl: engineBase, token: published ? '' : token, cloudUrl: '', cloudApiBase: '', sandbox: 'none' as const }
+  // 公开入口带访客引擎(meta.visitorEngine)时,Tangu 一律连本页的 /engine,带访客自己的账号令牌:Unit 先用它验身份,
+  // 再换成引擎口令 + X-Forsion-User 转给多账号引擎,对话存在这台 Unit 上。同一页同时声明了云端 Tangu(fleet)也以访客引擎为准;
+  // 笔记等其余云端服务照旧走 cloudApiBase。没登录(拿不到令牌)就保持原样,不连引擎。
+  const visitorToken = published && meta.visitorEngine === true && !delegated && visitor?.account.getIdentity()
+    ? (cloud ? cloud.getToken() : visitor.account.getToken() || '') : ''
+  const cfg = visitorToken ? { ...baseCfg, backendUrl: engineBase, token: visitorToken } : baseCfg
+  /** 每次取配置时按访客账号当下的状态给令牌:退出 / 换号之后(页面重载前)不再交出旧令牌,免得重连带着它进引擎。 */
+  const currentCfg = (): typeof cfg => {
+    if (!visitorToken) return cfg
+    let live = ''
+    try { live = (cloud ? cloud.getToken() : visitor!.account.getToken()) || '' } catch { /* 账号已换代 */ }
+    return live === visitorToken && visitor!.account.getIdentity() ? cfg : { ...cfg, token: '' }
+  }
   const authHeaders = (): Record<string, string> | undefined => unitAuthHeader(fixedToken)
   /** 公开入口带访客引擎(多账号模式):引擎没有 shell,只跑插件包里自带的脚本(run_plugin_script),插件据 executionCapabilities.pluginScripts
    *  换做法。只在连接配置真的指着本页的 /engine、并且带着访客自己的令牌时才声明 —— 访客引擎只认 Bearer 令牌,没令牌的请求一律 401。 */
   const visitorEngineReady = published && meta.visitorEngine === true && !delegated && cfg.backendUrl === engineBase && !!cfg.token
+  /** 多账号引擎没有缺省模型:建 run 不带 model_id 就 400。访客没选过模型时,读配置用引擎模型目录给的缺省填上
+   *  (插件直接拿 getConfig().modelId 建 run)。只在读出时填、不写回偏好:后台换了缺省,重载页面就跟上。 */
+  let catalogDefault: Promise<string> | null = null
+  const engineDefaultModel = (): Promise<string> => {
+    const token = currentCfg().token
+    if (!visitorEngineReady || !token) return Promise.resolve('')
+    // 引擎地址由解析层拼(engineTargetGuard R2):按垫片手上这份连接发,不读 store
+    catalogDefault ??= listModelsVia({ backendUrl: engineBase, token })
+      .then((models) => {
+        const id: unknown = models.defaultModelId
+        if (typeof id !== 'string' || !id) throw new Error('No default model yet') // 目录暂时给不出(上游没回):不缓存空值
+        return id
+      })
+      .catch(() => { catalogDefault = null; return '' }) // 下次再取
+    return catalogDefault
+  }
   /** 对方设备的 UI 偏好(unit/config 白名单子集):Agent Desk/朗读/笔记偏好等按 desktopConfig
    *  门控的功能靠它长出来 —— 体验跟随对方设置(2026-08-24 拍板);写回走同一张白名单。 */
   let remotePrefs: Record<string, unknown> = {}
@@ -248,7 +294,23 @@ export async function installUnitShim(): Promise<boolean> {
     if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || {}
   }
   try { await pullConfig() } catch { /* 首拉失败:偏好按缺省,连接面不受影响 */ }
-  const mergedConfig = (): Record<string, unknown> => ({ modelId: '', ...remotePrefs, ...cfg })
+  const mergedConfig = (fallbackModel = ''): Record<string, unknown> => {
+    const merged: Record<string, unknown> = { modelId: '', ...remotePrefs, ...currentCfg() }
+    return !merged.modelId && fallbackModel && merged.token ? { ...merged, modelId: fallbackModel } : merged
+  }
+  /** 选过模型(或没登录)就不等目录这一趟。 */
+  const liveConfig = async (): Promise<Record<string, unknown>> => {
+    const merged = mergedConfig()
+    return merged.modelId || !merged.token ? merged : mergedConfig(await engineDefaultModel())
+  }
+  /** 页面填进去的缺省不是访客的选择:整份配置回写(setConfig(await getConfig()))时把它剥掉,免得从此钉在当时的缺省上。 */
+  const ownPatch = async (patch: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    if (!patch || typeof patch.modelId !== 'string' || !patch.modelId || remotePrefs.modelId || !catalogDefault) return patch
+    if (patch.modelId !== await catalogDefault) return patch
+    const rest = { ...patch }
+    delete rest.modelId
+    return rest
+  }
   const w = window as unknown as { tangu?: Record<string, unknown>; __FORSION_PRODUCT_RUNTIME__?: { market?: boolean } }
   // 服务器 Unit 装了首方包(Forsion Extend)才有商店可开(host.ts refreshProduct 按已装的包写 market)
   const storePages = !!visitor && w.__FORSION_PRODUCT_RUNTIME__?.market === true
@@ -285,25 +347,26 @@ export async function installUnitShim(): Promise<boolean> {
     platform: undefined,
     getConfig: async () => {
       try { await pullConfig() } catch { /* 掉线用上次值 */ }
-      return mergedConfig()
+      return liveConfig()
     },
     setConfig: async (patch: Record<string, unknown>) => {
       if (visitor) {
-        if (!visitor.account.getIdentity()) return mergedConfig()
+        if (!visitor.account.getIdentity()) return liveConfig()
+        patch = await ownPatch(patch)
         const response = await visitor.request('unit/config', {
           method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(patch),
         })
         if (!response.ok) throw new Error(`Preferences HTTP ${response.status}`)
         remotePrefs = (await response.json()).config || {}
-        return mergedConfig()
+        return liveConfig()
       }
       if (published) {
         remotePrefs = { ...remotePrefs, ...patch }
         sessionStorage.setItem(`unit:${meta.instanceId}:preferences`, JSON.stringify(remotePrefs))
-        return mergedConfig()
+        return liveConfig()
       }
       // 委托管理员只读得到 unit/config(写在白名单外):偏好改动只留在这一页。
-      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return mergedConfig() }
+      if (delegated) { remotePrefs = { ...remotePrefs, ...patch }; return liveConfig() }
       try {
         const r = await fetch(new URL('unit/config', base()), {
           method: 'PUT',
@@ -312,7 +375,7 @@ export async function installUnitShim(): Promise<boolean> {
         })
         if (r.ok) remotePrefs = ((await r.json()) as { config?: Record<string, unknown> }).config || remotePrefs
       } catch { remotePrefs = { ...remotePrefs, ...patch } } // 掉线:本地先并,下次 getConfig 对齐
-      return mergedConfig()
+      return liveConfig()
     },
     authStatus: visitor?.account.authStatus || (async () => ({ loggedIn: false, cloudUrl: '', username: meta.name, nickname: meta.name, tokenSource: null })),
     ...visitor?.accountPresentation,

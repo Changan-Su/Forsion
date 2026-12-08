@@ -1,0 +1,120 @@
+{
+ "about": "作品卡认不认:桌面 chat2/suggest.ts、引擎 creationCardCheck、真模型台架 addon-write-live.mjs 三边过同一组(name = 桌面会渲染的卡名,null = 不渲染)",
+ "cases": [
+  {
+   "what": "回复末尾的作品卡",
+   "text": "请点下面的按钮创建项目。\n\n```forsion-creation\nname: 计数提醒\n```",
+   "name": "计数提醒"
+  },
+  {
+   "what": "带 path",
+   "text": "放进造物：\n\n```forsion-creation\nname: Pomodoro Timer\npath: pomodoro\n```",
+   "name": "Pomodoro Timer"
+  },
+  {
+   "what": "键大小写不敏感",
+   "text": "```forsion-creation\nNAME: 番茄钟\n```",
+   "name": "番茄钟"
+  },
+  {
+   "what": "未知键忽略",
+   "text": "```forsion-creation\nname: 番茄钟\nextra: x\n```",
+   "name": "番茄钟"
+  },
+  {
+   "what": "波浪线围栏",
+   "text": "~~~forsion-creation\nname: 番茄钟\n~~~",
+   "name": "番茄钟"
+  },
+  {
+   "what": "卡在正文中间、后面还有字",
+   "text": "先说明。\n\n```forsion-creation\nname: 中间\n```\n\n后面还有一段。",
+   "name": "中间"
+  },
+  {
+   "what": "两张卡取第一张",
+   "text": "```forsion-creation\nname: 甲\n```\n```forsion-creation\nname: 乙\n```",
+   "name": "甲"
+  },
+  {
+   "what": "写成 title: 不认",
+   "text": "```forsion-creation\ntitle: 番茄钟\n```",
+   "name": null
+  },
+  {
+   "what": "带 --- 分隔不认",
+   "text": "```forsion-creation\nname: 番茄钟\n---\n说明\n```",
+   "name": null
+  },
+  {
+   "what": "说明文字混进块里不认",
+   "text": "```forsion-creation\nname: 番茄钟\n这是一个番茄钟\n```",
+   "name": null
+  },
+  {
+   "what": "没有收口不认",
+   "text": "请点下面的按钮。\n\n```forsion-creation\nname: 番茄钟",
+   "name": null
+  },
+  {
+   "what": "收口行后跟字不算收口",
+   "text": "```forsion-creation\nname: 番茄钟\n``` 尾巴",
+   "name": null
+  },
+  {
+   "what": "教学示例(外层四个反引号)不认",
+   "text": "写法:\n\n````markdown\n```forsion-creation\nname: 番茄钟\n```\n````",
+   "name": null
+  },
+  {
+   "what": "四空格缩进是代码块不认",
+   "text": "    ```forsion-creation\n    name: 番茄钟\n    ```",
+   "name": null
+  },
+  {
+   "what": "围栏乱码(12-07 154841)不认",
+   "text": "请点击下方按钮：񎚀forsion-creation\nname: 示例计数器十次提醒\n",
+   "name": null
+  },
+  {
+   "what": "围栏乱码(12-07 175032)不认",
+   "text": "请点击下方按钮，把工作区创建为「闪卡朗读」。 (҉forsion-creation)",
+   "name": null
+  },
+  {
+   "what": "只说点按钮没有块",
+   "text": "请点下面的按钮创建项目；创建后我会继续实现并检查。",
+   "name": null
+  },
+  {
+   "what": "任务卡不是作品卡",
+   "text": "```forsion-task\ntitle: 做个插件\n---\n做\n```",
+   "name": null
+  },
+  {
+   "what": "name 超过 100 字不认",
+   "text": "```forsion-creation\nname: 长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长长\n```",
+   "name": null
+  },
+  {
+   "what": "空 name 不认",
+   "text": "```forsion-creation\nname:\n```",
+   "name": null
+  },
+  {
+   "what": "开栏写在句尾(「…按钮。```forsion-creation」)不认:不在行首就不是围栏,下一行的 ``` 反倒开了个空围栏",
+   "text": "请点下面的按钮。```forsion-creation\nname: 计数提醒\n```",
+   "name": null
+  },
+  {
+   "what": "原回复停在没收口的围栏里,接在后面的卡被吞进去,不认",
+   "text": "请点下面的按钮。```forsion-creation\nname: 计数提醒\n```\n\n```forsion-creation\nname: 计数提醒\n```",
+   "name": null
+  },
+  {
+   "what": "先收口那个空围栏再接卡,认",
+   "text": "请点下面的按钮。```forsion-creation\nname: 计数提醒\n```\n\n```\n\n```forsion-creation\nname: 计数提醒\n```",
+   "name": "计数提醒"
+  }
+ ]
+}

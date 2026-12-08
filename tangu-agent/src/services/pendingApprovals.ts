@@ -34,7 +34,7 @@ import { runWithAgentSlug } from '../seams/runContext.js';
 import { DEFAULT_AGENT_SLUG, readHumanFile, readUserMdForPrompt } from '../core/tanguHome.js';
 import { ABOUT_HUMAN_LIMITS, clipWholeLines } from '../contracts/promptClip.js';
 import { getAgent, MUSE_AGENT_SLUG } from '../agents/agentRegistry.js';
-import { loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, resolveBackgroundModelId } from './specialAgentsConfig.js';
 import { sendInboxMessage } from '../tools/builtin/inboxSend.js';
 import { forwardInboxToChannels } from '../channels/forward.js';
 import { postMuseDm } from './museDm.js';
@@ -308,6 +308,8 @@ async function executeApproved(row: PendingApprovalRow): Promise<{ result: strin
     muse: agentSlug === MUSE_AGENT_SLUG,
     // 活动行 o=muse:Muse 盯 agent.edit 的规则不被自己(经用户批准)的写入唤醒。
     automationOrigin: agentSlug === MUSE_AGENT_SLUG ? MUSE_AGENT_SLUG : undefined,
+    // 批准时的记忆开关(用户批准那一刻读):关着的话补执行一条 remember 也照样拒
+    ...((use) => ({ ...(use.remember ? {} : { memoryOff: true }), ...(use.pastSessions ? {} : { pastSessionsOff: true }) }))(memoryUse()),
   };
   const { executeTool } = await import('../tools/registry.js');
   return runWithAgentSlug(agentSlug, async () => {
@@ -421,13 +423,15 @@ export async function judgeApproval(input: {
     const modelId = def?.model || (await resolveBackgroundModelId(loadSpecialAgentsConfig().muse.modelId));
     if (!modelId) return { approve: false, reason: 'no model available for the approving agent' };
     let memory = '';
-    try {
+    // 「设置 › 记忆」关了「让 Agent 记住你」:代批也不看用户的长期记忆、本子和画像(同 runLoop 的 renderAboutHuman({ private: false }))
+    const memoryOff = !memoryUse().remember;
+    if (!memoryOff) try {
       const m = await runWithAgentSlug(DEFAULT_AGENT_SLUG, () => deps().brain.memory.getMemory(input.userId));
       memory = textForThisDevice(String(m?.content || '').trim(), runTagContext(!!deps().profile.capabilities.hostExec), 'entry').slice(0, 3000); // 别台的条目折成一行(11-06)
     } catch { /* 无记忆也能判 */ }
-    const userMd = clipWholeLines(readUserMdForPrompt(), ABOUT_HUMAN_LIMITS['MEMORY.md']).kept;
+    const userMd = memoryOff ? '' : clipWholeLines(readUserMdForPrompt(), ABOUT_HUMAN_LIMITS['MEMORY.md']).kept;
     // 画像(human/SOUL.md,Agent 们对这个人的认识;同 renderAboutHuman 按整条截前 2000 字):只当背景,不是批准的依据
-    const portrait = clipWholeLines(readHumanFile('SOUL.md'), ABOUT_HUMAN_LIMITS['SOUL.md']).kept;
+    const portrait = memoryOff ? '' : clipWholeLines(readHumanFile('SOUL.md'), ABOUT_HUMAN_LIMITS['SOUL.md']).kept;
     const system =
       `You are ${def?.name || 'the user\'s default agent'}, deciding ON BEHALF OF THE USER whether a background agent may perform one action. ` +
       'The user is not present; you get exactly one chance. Approve ONLY if the action is clearly aligned with the user\'s known goals and preferences, ' +

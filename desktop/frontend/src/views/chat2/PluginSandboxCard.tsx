@@ -8,7 +8,7 @@ import { AppWindow, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, P
 import type { ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
 import { extractSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../../tangu-agent/src/contracts/pluginSandbox'
-import { installButton, installErrorText, installedFact } from '../../sandbox/sandboxInstall'
+import { addonBaseMissingText, addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, useAddonLoad } from '../../sandbox/sandboxInstall'
 import './pluginSandboxCard.css'
 
 registerMessages({
@@ -80,10 +80,15 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   const mine = !!saved && !!live?.running && live.pluginId === saved.pluginId && live.dir === saved.dir
   // 装没装:在跑的那份看实时状态;停了的问主进程;手机 / 网页只有工具结果里存的那份
   const asked = useInstalledOf(saved?.dir ?? '', !!api && !mine, live)
-  if (!saved) return null
-  const st: SandboxStatus = (mine && live?.status) || saved
-  const state = api && live && !mine ? 'stopped' : st.state
-  const inst = mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
+  const st: SandboxStatus | null = (mine && live?.status) || saved
+  const state = api && live && !mine ? 'stopped' : st?.state
+  // 被测的是拓展(12-06):不给「安装到我的 Forsion」、也不看装没装 —— 装进 plugins/ 的拓展不算本机做的,读原插件的数据会被拒;
+  // 只对此刻在跑的这一个沙箱(mine)问一次「是不是造物」,是就给「在 Forsion 中加载」(和造物那颗同一条路);历史卡不问
+  const addon = st?.addon ?? null
+  // 找不到原插件:那一行已经说了不会启动和原因,不再给「在 Forsion 中加载」(两个相反的信号),加载这一整块都不摆
+  const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && addon.found && mine && state !== 'stopped', t)
+  if (!saved || !st || !state) return null
+  const inst = addon ? null : mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
   const done = installButton(inst) === 'done'
   const tag = done ? (state === 'stopped' ? t('sandbox.inst.tag') : t('sandbox.inst.tagOpen'))
     : { starting: t('sandbox.card.starting'), running: t('sandbox.card.running'), failed: t('sandbox.card.failed'), blocked: t('sandbox.card.blocked'), stopped: t('sandbox.card.stopped') }[state]
@@ -107,9 +112,15 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   const instFact = installedFact(inst, st.name, t)
   if (instFact) facts.push(instFact)
   if (st.blocked) facts.push({ kind: 'bad', text: st.blocked })
-  if (st.setupError) facts.push({ kind: 'bad', text: st.setupError })
+  // 拓展没找到原插件:子进程写进 setupError 的那句英文是给模型的,卡片下面另说一句人话(addonFacts),这里不重复
+  if (st.setupError && !(addon && !addon.found && st.setupError === addonBaseMissingText(addon.base))) facts.push({ kind: 'bad', text: st.setupError })
   for (const m of st.mountErrors.slice(0, 2)) facts.push({ kind: 'bad', text: `${m.view}: ${m.message}` })
-  if (!st.blocked && !st.setupError && state !== 'starting') {
+  if (addon) {
+    // 拓展没有自己的视图是正常的:视图那一行换成「叠在谁上面」;有自己的视图才照旧列出来
+    facts.push(...addonFacts(addon, t))
+    if (st.views.length && !st.blocked && !st.setupError && state !== 'starting') facts.push({ kind: 'ok', text: t('sandbox.card.views', { list: st.views.join(', ') }) })
+    if (load.loaded && !load.error) facts.push({ kind: 'ok', text: t('sandbox.addon.loaded') })
+  } else if (!st.blocked && !st.setupError && state !== 'starting') {
     facts.push(st.views.length ? { kind: 'ok', text: t('sandbox.card.views', { list: st.views.join(', ') }) } : { kind: 'warn', text: t('sandbox.card.noViews') })
   }
   for (const h of st.hiddenSpaces.slice(0, 2)) facts.push({ kind: 'warn', text: t('sandbox.card.hidden', { slug: h.slug }) })
@@ -134,6 +145,10 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
         )}
         <div className="t2-taskcard-tldr">{!api ? t('sandbox.card.elsewhere') : done ? t(state === 'stopped' ? 'sandbox.inst.after.closed' : 'sandbox.inst.after.open') : t('sandbox.card.about')}</div>
         {!!note && <div className="t2-taskcard-note">{note}</div>}
+        {api && addon && mine && state !== 'stopped' && (load.creation === false
+          ? <div className="t2-taskcard-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
+          : load.creation && (!load.loaded || !!load.error) && <div className="t2-taskcard-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>)}
+        {!!load.error && <div className="t2-taskcard-note" data-sandbox-addon="error">{load.error}</div>}
         {api && (
           <div className="t2-taskcard-actions">
             {done && state === 'stopped' ? <>
@@ -148,7 +163,10 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
               : <>
                 <button type="button" className="primary" onClick={() => void api.show()}><AppWindow size={13} />{t('sandbox.card.open')}</button>
                 <button type="button" disabled={!!busy} onClick={() => void run('reset')}>{spin('reset', <RotateCcw size={13} />)}{t('sandbox.card.reset')}</button>
-                {btn === 'blocked'
+                {addon ? (load.creation && (!load.loaded || !!load.error)
+                  ? <button type="button" data-action="sandbox-addon-load" disabled={load.busy} onClick={() => void load.load()}>{load.busy ? <Loader2 size={13} className="spin" /> : <Play size={13} />}{t('studio.sandbox.load')}</button>
+                  : null)
+                  : btn === 'blocked'
                   ? <button type="button" onClick={() => void api.openInstalled(st.pluginId, true)}><Settings size={13} />{t('sandbox.inst.openSettings')}</button>
                   : <button type="button" disabled={!!busy} onClick={() => void run('install')}>{spin('install', btn === 'update' ? <RefreshCw size={13} /> : <Download size={13} />)}{t(btn === 'update' ? 'sandbox.inst.update' : 'sandbox.card.install')}</button>}
               </>}

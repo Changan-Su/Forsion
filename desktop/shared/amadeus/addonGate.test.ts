@@ -1,0 +1,97 @@
+/**
+ * 插件拓展(manifest `extends`,2026-12-05+)的门禁,三端共用的那一份(检查第 9 条的桌面 / 手机两半;引擎那半在
+ * tangu-agent bundles.test.ts)。钉:
+ *  ① 不传 opts 的调用方(手机、设备页、商店更新、内置播种、旧调用方)一律 'api' —— 默认拒,只有桌面装载器显式放行;
+ *  ② apiVersion 不是 2 的 extends 在任何宿主上都拒(旧宿主会把它当普通插件跑,新宿主不给这个写法第二种意思);
+ *  ③ 开关开着也只收「一个原插件、不带引擎那一半、extends 写得对」的;被拒的都带一句原因;
+ *  ④ 不带 extends 的插件不论开关开不开,结论逐字不变。
+ * 负对照(实跑过):gatePluginManifest 里去掉 `opts?.addons !== true` → ① 红;去掉 api !== 2 那半 → ② 红。
+ */
+import { describe, expect, it } from 'vitest'
+import { ADDON_ENGINE_HALF_REASON, gateDesktopPlugin, gatePluginManifest, hasEngineHalf, sanitizeExtends } from './ipc'
+import { installedPluginFields } from './pluginSource'
+
+const ADDON = { id: 'flashcards-anki', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
+
+describe('gatePluginManifest:拓展包', () => {
+  it('① 默认拒:不传 opts / addons 关 → api;只有 addons: true 才放行', () => {
+    expect(gatePluginManifest(ADDON, '2.15.0')).toBe('api')
+    expect(gatePluginManifest(ADDON, '2.15.0', {})).toBe('api')
+    expect(gatePluginManifest(ADDON, '2.15.0', { addons: false })).toBe('api')
+    expect(gatePluginManifest(ADDON, '2.15.0', { addons: true })).toBeNull()
+    expect(gatePluginManifest({ ...ADDON, minAppVersion: '99.0.0' }, '2.15.0', { addons: true })).toBe('minApp')
+  })
+  it('② extends 配 apiVersion 1(或缺省)→ 任何宿主都 api', () => {
+    expect(gatePluginManifest({ ...ADDON, apiVersion: 1 }, '2.15.0', { addons: true })).toBe('api')
+    expect(gatePluginManifest({ extends: { id: 'flashcards' } }, '2.15.0', { addons: true })).toBe('api')
+  })
+  it('④ 不带 extends:开关开不开结论一样;apiVersion 2 没有 extends 照旧 api;extends: null 当没写', () => {
+    for (const opts of [undefined, { addons: false }, { addons: true }]) {
+      expect(gatePluginManifest({}, '2.15.0', opts)).toBeNull()
+      expect(gatePluginManifest({ apiVersion: 1 }, '2.15.0', opts)).toBeNull()
+      expect(gatePluginManifest({ apiVersion: 2 }, '2.15.0', opts)).toBe('api')
+      expect(gatePluginManifest({ apiVersion: 1, extends: null }, '2.15.0', opts)).toBeNull()
+    }
+  })
+})
+
+describe('sanitizeExtends', () => {
+  it('一个对象 → 一个原插件;market / minVersion 按规矩收,坏的丢', () => {
+    expect(sanitizeExtends({ id: 'flashcards', market: 'market-7c1e', minVersion: '1.4.0' })).toEqual({ bases: [{ id: 'flashcards', market: 'market-7c1e', minVersion: '1.4.0' }] })
+    expect(sanitizeExtends({ id: 'flashcards', market: 'Bad Slug', minVersion: '1.x' })).toEqual({ bases: [{ id: 'flashcards' }] })
+  })
+  it('两项的数组能解析,但这一期拒收并说明', () => {
+    const r = sanitizeExtends([{ id: 'flashcards' }, { id: 'calendar', minVersion: '0.2.0' }])
+    expect(r.bases).toEqual([{ id: 'flashcards' }, { id: 'calendar', minVersion: '0.2.0' }])
+    expect(r.problem).toMatch(/two plugins/)
+  })
+  it('写坏的一律有原因:不是对象、空、超过两个、id 非法、叠在自己上、重复', () => {
+    expect(sanitizeExtends('flashcards').problem).toMatch(/must be/)
+    expect(sanitizeExtends([]).problem).toMatch(/no plugin/)
+    expect(sanitizeExtends([{ id: 'a' }, { id: 'b' }, { id: 'c' }]).problem).toMatch(/more than 2/)
+    expect(sanitizeExtends({ id: 'Bad_Id' }).problem).toMatch(/plugin id/)
+    expect(sanitizeExtends({ id: 'me' }, 'me').problem).toMatch(/itself/)
+    expect(sanitizeExtends([{ id: 'a' }, { id: 'a' }]).problem).toMatch(/twice/)
+  })
+})
+
+describe('gateDesktopPlugin(桌面装载器的结论)', () => {
+  const on = { addons: true, selfId: 'flashcards-anki' }
+  it('开关关 → api,并说是开关关着;apiVersion 不对 → api,并说要写 2', () => {
+    expect(gateDesktopPlugin(ADDON, '2.15.0', { ...on, addons: false })).toEqual({ blocked: 'api', reason: 'plugin add-ons are turned off on this computer' })
+    expect(gateDesktopPlugin({ ...ADDON, apiVersion: 1 }, '2.15.0', on)).toEqual({ blocked: 'api', reason: 'add-ons must declare "apiVersion": 2' })
+  })
+  it('③ 开着:合规 → 放行;两个原插件 / 带引擎那一半 / extends 写坏 → invalid + 原因', () => {
+    expect(gateDesktopPlugin(ADDON, '2.15.0', on)).toEqual({ blocked: null })
+    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }] }, '2.15.0', on).blocked).toBe('invalid')
+    expect(gateDesktopPlugin(ADDON, '2.15.0', { ...on, engineHalf: true })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_HALF_REASON })
+    expect(gateDesktopPlugin({ ...ADDON, extends: { id: 'flashcards-anki' } }, '2.15.0', on).reason).toMatch(/itself/)
+  })
+  it('④ 普通插件:和 gatePluginManifest 同一个结论,没有原因', () => {
+    expect(gateDesktopPlugin({ apiVersion: 1 }, '2.15.0', on)).toEqual({ blocked: null })
+    expect(gateDesktopPlugin({ apiVersion: 3 }, '2.15.0', on)).toEqual({ blocked: 'api' })
+    expect(gateDesktopPlugin({ minAppVersion: '99.0.0' }, '2.15.0', on)).toEqual({ blocked: 'minApp' })
+  })
+})
+
+describe('hasEngineHalf / installedPluginFields', () => {
+  it('引擎那一半 = 顶层 tangu-plugins/、skills/、agents/ 下的任何文件(不分大小写);spaces 不算', () => {
+    expect(hasEngineHalf(['manifest.json', 'main.js', 'spaces/s/space.json'])).toBe(false)
+    expect(hasEngineHalf(['manifest.json', 'tangu-plugins/x/tangu-plugin.json'])).toBe(true)
+    expect(hasEngineHalf(['skills/s/SKILL.md'])).toBe(true)
+    expect(hasEngineHalf(['agents\\a\\config.toml'])).toBe(true)
+    // 从严:顶层这三个文件夹下有任何文件都算,不分大小写,不看摆法(点开头的技能目录、深一层的也算)
+    expect(hasEngineHalf(['skills/SKILL.md', 'skills/s/x/SKILL.md'])).toBe(true)
+    expect(hasEngineHalf(['Skills/s/skill.md'])).toBe(true)
+    expect(hasEngineHalf(['TANGU-PLUGINS/x/index.mjs'])).toBe(true)
+    expect(hasEngineHalf(['skills/.hidden/SKILL.md'])).toBe(true)
+    // 顶层同名文件(不是文件夹)、更深处同名文件夹不算
+    expect(hasEngineHalf(['skills', 'assets/skills/s/SKILL.md', 'notes/agents/a/config.toml'])).toBe(false)
+  })
+  it('extends 只在 apiVersion 2 时带出来(被拒的也带,设置页归组用);普通插件没有这个字段', () => {
+    expect(installedPluginFields(ADDON, 'flashcards-anki', 'flashcards-anki').extends).toEqual([{ id: 'flashcards', minVersion: '1.3.0' }])
+    expect(installedPluginFields({ ...ADDON, extends: [{ id: 'a' }, { id: 'b' }] }, 'x', 'x').extends).toEqual([{ id: 'a' }, { id: 'b' }])
+    expect(installedPluginFields({ ...ADDON, apiVersion: 1 }, 'x', 'x').extends).toBeUndefined()
+    expect('extends' in installedPluginFields({ id: 'plain', apiVersion: 1 }, 'plain', 'plain') && installedPluginFields({ id: 'plain', apiVersion: 1 }, 'plain', 'plain').extends).toBeFalsy()
+  })
+})

@@ -20,6 +20,17 @@ Forsion 进程**,只装这一个插件的开发副本:
 - **纯净**(11-03):内置插件只播种被测插件 `requiresPlugins` 点名的那几个(`sandboxRequiredPlugins`;旧版沙箱播种过的一并撤掉,
   删前核路径确在 `<forsionHome>/sandbox/<id>/home` 下);Ribbon 只放被测插件自己的 Space,一个都没带时留主位那一格
   (`sandboxWindow.ts pureRibbon`,内置 Space 照旧注册、只是不上条);装载落定、Space 配方扫完后落到插件的第一个 Space,没带 Space 就开它的第一个视图;
+- **拓展**(12-05,插件拓展第 6 步):被测的清单带 `extends` 时,父进程在起子进程前把用户那份 Forsion 里装着的原插件(`findSandboxBase`:
+  按包名找,商店的 `market-<uuid>` 优先;只拷包、里面的软链不跟,不带 `plugins-data` / `ctx.storage`)拷进 `<沙箱>/home/plugins/<原目录名>`,
+  记在 `<沙箱根>/addon-base.json`,下次起先删掉再拷;沙箱自己的 `tangu-desktop-config.json` 写 `pluginAddonsEnabled: true`(**只在被测的是拓展时写**,
+  普通插件的配置和以前逐项相同)。原插件是内置包时经 `sandboxRequiredPlugins`(它把 `extends.id` 算进点名)照常播种;原插件自己 `requiresPlugins`
+  点名的随包内置包也播种(12-06,第 7 步:子进程用 `sandboxSeedPlugins`,经 `addon-base.json` 读拷进沙箱的那份,不读用户那份;
+  原插件本身是内置包时先用同一个播种器只播它(`seedOneBundle`,随包更新才替换、不降级、验签),读胜出那份点名的)。
+  重起键(`sandboxNeedsKey`):被测插件点名的、`extends`、原插件那一段(目录名、版本、它自己点名的依赖连同各自的 `minVersion`,单独一段,
+  不并进被测插件点名的集合),任一变了再 start 就重起重拷;都没变 = 就地重载。正在跑的那个记的是拷完、起子进程之前按沙箱里那份算的键。
+  原插件依赖的最低版本只有用户那份 npm 更新过的内置包满足时,沙箱里照旧只有随包那份(和普通插件一样,沙箱不拷用户那份的依赖包)。
+  渲染层把原插件的 Space / 视图 / 命令算进「这个插件的」(落脚、Ribbon、`space`、`command`、`screenshot` 的 `view`),状态 / 视图 / 报错仍只报拓展自己的;
+  原插件没拷进来时 `setupError` 说清楚。沙箱里的开发副本照样算「本机做的」(读得到原插件另存的 JSON)。
 - 窗口标题「Forsion 沙箱 · 名字」/「Forsion sandbox · name」,页面自己的 `<title>` 盖不掉;
 - 沙箱窗口平时压在别的窗口底下:子进程启动前加 `disable-renderer-backgrounding` 等三个开关、窗口关掉后台节流,
   截图前先 `invalidate()` 再等两帧,截到的是新画面;
@@ -122,7 +133,12 @@ manifest id 不合规或是商店身份 `market-*`)。
 `{v:1, state, pluginId, name, version, dir, views, spaces, hiddenSpaces[{slug,reason}], setupError, blocked, mountErrors[{view,message}],
 logs[{level,text}](最近 40 条), warnCount, errorCount, loads, windowVisible,
 vault, activeSpace, notices[{level,text}](最近 8 条), dialog{kind,title}|null, filesArmed:'paths'|'cancel'|null,
-installed{state,version,changed,folder}|null}`(vault 起五个 11-03 起;installed 11-28 起由父进程填,子进程不报;老桌面不报 = 空值)
+installed{state,version,changed,folder}|null, addon{base,found,folder,version,hostSwitch}|null}`(vault 起五个 11-03 起;installed 11-28 起、
+addon 12-05 起由父进程填,子进程不报;老桌面不报 = 空值)
+
+- `addon`:被测的是拓展时才有。`base` = `extends.id`;`found` = 用户那份装着原插件、已拷进沙箱(`folder` / `version` 是装着的那份);
+  `hostSwitch` = 用户那份的「插件拓展」开关(启动快照,`pluginAddonsFlag.ts`;不知道 = null)。引擎据此告诉模型原插件在不在、用户那份开没开;
+  `installed` 为 `none` 时不再叫人点「安装」,改指「在 Forsion 中加载」(装进 plugins/ 的那份不算本机做的)。
 
 - `installed`:用户那份 Forsion 里这个插件的安装情况。父进程逐文件比 `<forsionHome>/plugins/<id>` 与沙箱目录的内容(sha256,
   范围同安装:真实目录、软链跟进、跳过 node_modules / .git / .forsion / .DS_Store;超 4000 个文件或 256 MB 不比 = `unknown`):
@@ -207,13 +223,17 @@ console 与最后的挂载报错 —— client_cmd 结果 text 与工具结果�
 
 - 引擎:`src/tools/builtin/pluginSandbox.test.ts`、`src/tools/clientCapabilityGate.test.ts`(plugin.* 只给桌面);
 - 桌面主进程:`desktop/electron/pluginSandbox.test.ts`(假子进程走真 socket:握手 / 令牌负对照 / 就地重载 / 闲置自动停 / 安装与同意绑定 /
-  起停排队 / spawn 失败马上报;11-28 起:装没装 none → same → 不覆盖(same)/ force → older、store、临时目录与 node_modules 不算、超上限 unknown);
+  起停排队 / spawn 失败马上报;11-28 起:装没装 none → same → 不覆盖(same)/ force → older、store、临时目录与 node_modules 不算、超上限 unknown;
+  12-05 起:拓展的原插件拷进来、开关只在拓展时写、原插件没装、换原插件重起删旧的、普通插件逐项不变的负对照;
+  12-06 起:原插件点名的内置包播种(子进程读拷进来的那份)、原插件换版 / 换目录 / 换依赖 / 后来才装上时重起重拷);
 - 子进程纯函数:`desktop/electron/sandboxChild.test.ts`(按键映射、files 路径门禁:软链 / `../` / 沙箱外);
 - 演示舞台:`desktop/electron/pluginStage.test.ts`(参数清洗、目录守卫、找插件、fixture 软链、只拷普通文件、同意记录、主人与互斥);
   真 Electron `npm run check:pluginstage`(确认框两次、2560×1600 PNG、Space、时钟、隔离、selector 截图、录像能解码、脚本回放、busy、负对照、close);
 - 真 Electron:`desktop` 的 `npm run check:pluginsandbox`(父进程 + 它真起的沙箱:claim 电文、主题色跟随、隔离、保存即重载、命令、报告问题、
   对话卡、setup 抛错、安装、停止与不留孤儿、负对照;11-03 起加:插件 Space 列出来并落在上面、Ribbon 没有内置 Space、没播种内置插件、
-  read → type → click → press 拿到插件的 console 与提示且截图是新的、files + `<input type=file>`、沙箱外路径负对照、右栏卡运行 / 停止两态);
+  read → type → click → press 拿到插件的 console 与提示且截图是新的、files + `<input type=file>`、沙箱外路径负对照、右栏卡运行 / 停止两态;
+  12-05 起第 15 项:拓展和它的原插件一起装上、落到原插件的视图、拓展加的按钮在、原插件的命令跑得动;负对照 = 普通插件的沙箱里没有别的包、开关没写;
+  12-06 起 15k 原插件点名的随包内置包也在沙箱里、15l 用户那份原插件换版后再 start 沙箱重起、拷进去的是新版本);
   `SHOT_DIR=<目录>` 落沙箱窗口、点完之后、对话卡、右栏卡截图;
 - 真模型:live 台架 `--only pluginsandbox`(台架扮桌面应答 `plugin.*`,含无能力 / 手机端两个负对照;⑤ 在沙箱里 read → type → click 并转述点完冒出的报错;
   ⑥ settings 打开设置窗口、在那扇窗里填字点保存;⑦ 命令回 pending 时不重跑、读窗口在框里选)。

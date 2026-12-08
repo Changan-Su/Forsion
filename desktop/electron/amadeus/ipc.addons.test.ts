@@ -1,0 +1,237 @@
+/**
+ * 插件拓展(manifest `extends`,2026-12-05+)在主进程插件装载器里的那一半(检查第 9 条的桌面一半 + 第 1 步的装载口径)。钉:
+ *  ① 「插件拓展」关着(缺省):拓展包列成 blocked 'api'、代码一行不读,原因写明是开关关着 —— 和旧宿主的处理一样;
+ *  ② 开着:合规的拓展照常发代码,extends 原样带出;没写 main、也没有 main.js 的(纯数据调整)照样装(代码为空);
+ *  ③ 开着也拒:带引擎那一半的、叠两个原插件的、apiVersion 不是 2 的,代码都不读;
+ *  ④ 开发副本(Sandbox / 本机做的拓展走这条)同一套:合规的装、没有 main.js 的装、带引擎那一半的拒;
+ *  ⑤ 普通插件:开关开不开,列出来的东西逐字一样。
+ * 负对照(12-05 实跑,脚本思路见 PR):主进程闸不查引擎那一半 → ③ 红。
+ */
+import { accessSync, constants as fsConstants, promises as fs } from 'node:fs'
+import path from 'node:path'
+import os from 'node:os'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+
+const env = vi.hoisted(() => ({ root: '', handlers: new Map<string, (...args: any[]) => any>(), seq: 0, addons: false }))
+vi.mock('electron', () => ({
+  app: { getPath: () => env.root, getVersion: () => '9.9.9', once: vi.fn(), removeListener: vi.fn() },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({}) }, dialog: {},
+  shell: { showItemInFolder: () => {}, openPath: async () => '' },
+  ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => env.handlers.set(channel, fn) },
+}))
+vi.mock('../forsionHome', () => ({
+  isDevMode: () => false,
+  forsionHomeDir: () => path.join(env.root, 'app-data'),
+  tanguDataDir: () => path.join(env.root, 'app-data', 'tangu'),
+  defaultWorkspaceDir: () => path.join(env.root, 'workspace'),
+}))
+vi.mock('../forsionAuth', () => ({ loadTanguCreds: () => ({}) }))
+vi.mock('../activityLog', () => ({ logActivity: vi.fn(), logNoteEdit: vi.fn() }))
+vi.mock('chokidar', () => ({ default: { watch: () => ({ on: vi.fn().mockReturnThis(), close: async () => {} }) } }))
+vi.mock('../pluginAddonsFlag', () => ({ pluginAddonsEnabled: () => env.addons, initPluginAddons: () => {} }))
+
+const invoke = (channel: string, ...args: unknown[]) => env.handlers.get(channel)!({ sender: { id: 1 } }, ...args)
+let stop: (() => Promise<void>) | undefined
+
+async function write(dir: string, files: Record<string, string>): Promise<string> {
+  for (const [name, text] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(dir, name)), { recursive: true })
+    await fs.writeFile(path.join(dir, name), text)
+  }
+  return dir
+}
+const installed = (dir: string, manifest: Record<string, unknown>, files: Record<string, string> = { 'main.js': `ctx.${dir.replace(/-/g, '_')} = 1` }) =>
+  write(path.join(env.root, 'app-data', 'plugins', dir), { 'manifest.json': JSON.stringify(manifest), ...files })
+
+async function project(dir: string, manifest: Record<string, unknown>, files: Record<string, string> = {}): Promise<void> {
+  const pdir = path.join(env.root, 'workspace', 'Project', dir)
+  const id = `p_${(++env.seq).toString(16).padStart(12, '0')}`
+  await write(pdir, { '.forsion-product.json': JSON.stringify({ version: 1, id, createdAt: Date.now() }), 'manifest.json': JSON.stringify(manifest), ...files })
+  const { setDevLoad } = await import('../devLoadStore')
+  setDevLoad(path.join(env.root, 'app-data'), { id, root: await fs.realpath(pdir) }, true)
+}
+
+const BASE = { id: 'flashcards', name: 'Flashcards', version: '1.3.0', apiVersion: 1, main: 'main.js' }
+const ADDON = { id: 'flashcards-anki', name: 'Anki', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
+
+async function list(): Promise<Record<string, ExternalPluginSource>> {
+  const { registerIpc } = await import('./ipc')
+  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void> }
+  stop = runtime.stopSync
+  return Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((p) => [p.id, p]))
+}
+
+beforeEach(async () => {
+  vi.resetModules()
+  env.root = await fs.mkdtemp(path.join(os.tmpdir(), 'amadeus-addons-'))
+  env.handlers.clear()
+  env.addons = false
+  const local = path.join(env.root, 'notes')
+  await fs.mkdir(local)
+  const { writeConfig } = await import('./settings')
+  await writeConfig({ localVault: local, lastVault: local })
+})
+afterEach(async () => { await stop?.(); stop = undefined; await fs.rm(env.root, { recursive: true, force: true }) })
+
+it('① 开关关着:拓展列成 blocked api、代码不读、原因写明;原插件照常', async () => {
+  await installed('flashcards', BASE)
+  await installed('flashcards-anki', ADDON)
+  const p = await list()
+  expect(p.flashcards.blocked).toBeUndefined()
+  expect(p['flashcards-anki']).toMatchObject({ blocked: 'api', code: '', blockedReason: 'plugin add-ons are turned off on this computer', extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+})
+
+it('② 开着:合规的拓展发代码;纯数据调整(没写 main、没有 main.js)照样装,代码为空', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('flashcards-anki', ADDON)
+  const { main: _main, ...noMain } = ADDON
+  await installed('flashcards-rename', { ...noMain, id: 'flashcards-rename', overlay: { commands: { 'flashcards-open': { hidden: true } } } }, {})
+  const p = await list()
+  expect(p['flashcards-anki']).toMatchObject({ code: 'ctx.flashcards_anki = 1', extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+  expect(p['flashcards-anki'].blocked).toBeUndefined()
+  expect(p['flashcards-rename']).toMatchObject({ code: '', extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+  expect(p['flashcards-rename'].blocked).toBeUndefined()
+})
+
+it('③ 开着也拒:带引擎那一半 / 叠两个原插件 / apiVersion 1 / 写了 main 却读不到', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('with-engine', { ...ADDON, id: 'with-engine' }, { 'main.js': 'x', 'tangu-plugins/k/tangu-plugin.json': JSON.stringify({ id: 'k' }) })
+  await installed('with-skill', { ...ADDON, id: 'with-skill' }, { 'main.js': 'x', 'skills/s/SKILL.md': '---\nname: s\n---' })
+  await installed('two-bases', { ...ADDON, id: 'two-bases', extends: [{ id: 'flashcards' }, { id: 'calendar' }] })
+  await installed('api-one', { ...ADDON, id: 'api-one', apiVersion: 1 })
+  await installed('lost-main', { ...ADDON, id: 'lost-main', main: 'dist/main.js' })
+  const p = await list()
+  expect(p['with-engine']).toMatchObject({ blocked: 'invalid', code: '' })
+  expect(p['with-engine'].blockedReason).toMatch(/engine content/)
+  expect(p['with-skill']).toMatchObject({ blocked: 'invalid', code: '' })
+  expect(p['two-bases']).toMatchObject({ blocked: 'invalid', code: '' })
+  expect(p['two-bases'].blockedReason).toMatch(/two plugins/)
+  expect(p['api-one']).toMatchObject({ blocked: 'api', code: '', blockedReason: 'add-ons must declare "apiVersion": 2' })
+  expect(p['lost-main']).toBeUndefined() // 显式声明的 main 读不到:与普通插件同口径,整个不列
+})
+
+it('③e 声明读不出来(检查第 7 条,12-06 第 7 步):拓展 / 原插件的 manifest.json 坏了或读不了 → 整个不列、对应的 main.js 一次都不读(当不知道,不当成别的什么装上);chmod 拦不住读的机器(root / Windows)上「读不了」那半不判,只判坏 JSON 那半', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('broken-json', { ...ADDON, id: 'broken-json' })
+  await fs.writeFile(path.join(env.root, 'app-data', 'plugins', 'broken-json', 'manifest.json'), '{ "id": "broken-json", "apiVersion": 2, "extends": ')
+  await installed('no-read', { ...ADDON, id: 'no-read' })
+  const plugins = path.join(env.root, 'app-data', 'plugins')
+  const noRead = path.join(plugins, 'no-read', 'manifest.json')
+  await fs.chmod(noRead, 0o000)
+  // 先看是不是真读不了:以 root 跑(CI 容器常见)或在 Windows 上,chmod 000 拦不住读,那时 no-read 会照常列出(那是对的)
+  let unreadable = true
+  try { accessSync(noRead, fsConstants.R_OK); unreadable = false } catch { /* 真读不了 */ }
+  // 记下装载器读过哪些文件(和 ipc.ts 是同一个 fs.promises,照常读,只记路径):代码读了再丢掉也算读过
+  const readSpy = vi.spyOn(fs, 'readFile')
+  try {
+    const p = await list()
+    const reads = readSpy.mock.calls.map((c) => String(c[0]))
+    readSpy.mockRestore()
+    expect(reads).toContain(path.join(plugins, 'flashcards', 'main.js')) // 正对照:探针看得见装载器读入口
+    expect(p['broken-json']).toBeUndefined()
+    expect(reads).not.toContain(path.join(plugins, 'broken-json', 'main.js'))
+    expect(Object.values(p).some((x) => /broken_json/.test(x.code ?? ''))).toBe(false)
+    if (unreadable) {
+      expect(p['no-read']).toBeUndefined()
+      expect(reads).not.toContain(path.join(plugins, 'no-read', 'main.js'))
+      expect(Object.values(p).some((x) => /no_read/.test(x.code ?? ''))).toBe(false)
+    } else {
+      expect(p['no-read']).toMatchObject({ code: 'ctx.no_read = 1' }) // 读得了:就是一个合规的拓展,照常列
+    }
+    expect(p.flashcards).toMatchObject({ code: 'ctx.flashcards = 1' })
+    // 原插件的清单读不了:原插件不列,拓展照常列出(渲染层把它当前置没齐、等着,不起;control.test ⑥ 同名那条)
+    await fs.chmod(noRead, 0o644)
+    await fs.writeFile(path.join(plugins, 'flashcards', 'manifest.json'), '{ broken')
+    const q = await list()
+    expect(q.flashcards).toBeUndefined()
+    expect(q['no-read']).toMatchObject({ extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+    expect(q['no-read'].blocked).toBeUndefined()
+  } finally {
+    readSpy.mockRestore()
+    await fs.chmod(noRead, 0o644).catch(() => {})
+  }
+})
+
+it('③b 引擎那一半按顶层文件夹名认:不分大小写、点开头的技能目录也算;没写 main 的 main.js 只有「不存在」才算没有', async () => {
+  env.addons = true
+  const { main: _main, ...noMain } = ADDON
+  await installed('flashcards', BASE)
+  await installed('mixed-case', { ...ADDON, id: 'mixed-case' }, { 'main.js': 'x', 'Skills/s/skill.md': '---\nname: s\n---' })
+  await installed('dot-skill', { ...ADDON, id: 'dot-skill' }, { 'main.js': 'x', 'skills/.s/SKILL.md': '---\nname: s\n---' })
+  await installed('main-is-dir', { ...noMain, id: 'main-is-dir' }, { 'main.js/keep.txt': 'not a file' })
+  await project('main-is-dir-dev', { ...noMain, id: 'main-is-dir-dev' }, { 'main.js/keep.txt': 'not a file' })
+  const p = await list()
+  for (const id of ['mixed-case', 'dot-skill']) {
+    expect(p[id], id).toMatchObject({ blocked: 'invalid', code: '' })
+    expect(p[id].blockedReason, id).toMatch(/engine content/)
+  }
+  expect(p['main-is-dir']).toBeUndefined() // 读失败 ≠ 没有:和普通插件读不到入口同口径,整个不列
+  expect(p['main-is-dir-dev']).toMatchObject({ dev: true, blocked: 'invalid', code: '' })
+})
+
+it('③c Unit 的 /__unit/plugins(不传 addons)开关开着也拿不到拓展的代码', async () => {
+  env.addons = true
+  await installed('flashcards', BASE)
+  await installed('flashcards-anki', ADDON)
+  const { registerIpc } = await import('./ipc')
+  const runtime = registerIpc(() => null) as unknown as { stopSync: () => Promise<void>; readExternalPlugins: () => Promise<ExternalPluginSource[]> }
+  stop = runtime.stopSync
+  const unit = Object.fromEntries((await runtime.readExternalPlugins()).map((x) => [x.id, x]))
+  expect(unit['flashcards-anki']).toMatchObject({ blocked: 'api', code: '' })
+  expect(unit.flashcards.code).toBe('ctx.flashcards = 1')
+  // 本机桌面那条(plugins:list)照常收
+  const desk = Object.fromEntries(((await invoke('plugins:list')) as ExternalPluginSource[]).map((x) => [x.id, x]))
+  expect(desk['flashcards-anki']).toMatchObject({ code: 'ctx.flashcards_anki = 1' })
+  expect(desk['flashcards-anki'].blocked).toBeUndefined()
+})
+
+it('③d agent 自建 Space 声明了 extends:开关开不开都拒(apiVersion 1 / 2 一样),代码不读', async () => {
+  env.addons = true
+  const space = (slug: string, manifest: Record<string, unknown>) =>
+    write(path.join(env.root, 'app-data', 'tangu', 'agents', slug, 'Space'), { 'manifest.json': JSON.stringify(manifest), 'main.js': 'ctx.space = 1' })
+  await space('muse-a', { name: 'A', version: '1.0.0', apiVersion: 1, extends: { id: 'flashcards' } })
+  await space('muse-b', { name: 'B', version: '1.0.0', apiVersion: 2, extends: { id: 'flashcards' } })
+  await space('muse-c', { name: 'C', version: '1.0.0', apiVersion: 1 })
+  const p = await list()
+  expect(p['agent-muse-a']).toMatchObject({ blocked: 'api', code: '' })
+  expect(p['agent-muse-b']).toMatchObject({ blocked: 'api', code: '' })
+  expect(p['agent-muse-c']).toMatchObject({ code: 'ctx.space = 1' })
+})
+
+it('④ 开发副本同一套:合规的装、没有 main.js 的装、带引擎那一半的拒', async () => {
+  env.addons = true
+  const { main: _main, ...noMain } = ADDON
+  await project('anki-dev', { ...ADDON, id: 'anki-dev' }, { 'main.js': 'ctx.dev = 1' })
+  await project('rename-dev', { ...noMain, id: 'rename-dev' })
+  await project('engine-dev', { ...ADDON, id: 'engine-dev' }, { 'main.js': 'x', 'agents/a/config.toml': 'name = "a"' })
+  const p = await list()
+  expect(p['anki-dev']).toMatchObject({ dev: true, code: 'ctx.dev = 1', extends: [{ id: 'flashcards', minVersion: '1.3.0' }] })
+  expect(p['anki-dev'].blocked).toBeUndefined()
+  expect(p['rename-dev']).toMatchObject({ dev: true, code: '' })
+  expect(p['rename-dev'].blocked).toBeUndefined()
+  expect(p['engine-dev']).toMatchObject({ dev: true, blocked: 'invalid', code: '' })
+  expect(p['engine-dev'].blockedReason).toMatch(/engine content/)
+})
+
+it('④b 开关关着:开发副本里的拓展同样 blocked api、代码不读', async () => {
+  await project('anki-dev', { ...ADDON, id: 'anki-dev' }, { 'main.js': 'ctx.dev = 1' })
+  const p = await list()
+  expect(p['anki-dev']).toMatchObject({ dev: true, blocked: 'api', code: '', blockedReason: 'plugin add-ons are turned off on this computer' })
+})
+
+it('⑤ 普通插件:开关开不开,列出来的东西逐字一样', async () => {
+  await installed('flashcards', BASE)
+  await installed('bundle-only', { id: 'bundle-only', name: 'B', version: '1.0.0', apiVersion: 1 }, { 'skills/s/SKILL.md': '---\nname: s\n---' })
+  await project('plain-dev', { id: 'plain-dev', name: 'P', version: '0.1.0', apiVersion: 1, main: 'main.js' }, { 'main.js': 'ctx.p = 1' })
+  const off = await list()
+  await stop?.()
+  vi.resetModules()
+  env.addons = true
+  const on = await list()
+  const strip = (s: ExternalPluginSource) => ({ ...s, devProductId: undefined })
+  for (const id of ['flashcards', 'bundle-only', 'plain-dev']) expect(strip(on[id])).toEqual(strip(off[id]))
+})

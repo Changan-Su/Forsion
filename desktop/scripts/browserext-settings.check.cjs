@@ -159,6 +159,52 @@ async function main() {
   await open('?busy')
   check('端口被占时直说原因', (await page.locator('[data-testid="browser-extension-status"]').textContent()).includes('47655') )
 
+  // 按网站放行(12-07):「已放行的网站」名单 + 用户标签上的审批卡
+  const sitesPanel = page.locator('.settings-browser-sites-panel')
+  await open()
+  await page.locator('[data-testid="browser-site"]').first().waitFor()
+  const hosts = await page.locator('[data-testid="browser-site"]').allTextContents()
+  check('已放行的网站:按主机列出,完整 origin 在悬停提示里', hosts.join() === 'mail.example.com,localhost:8080' && (await page.locator('[data-testid="browser-site"]').first().getAttribute('title')) === 'https://mail.example.com', hosts)
+  check('每条写放行日期(带年份)', (await sitesPanel.textContent()).includes('2026'))
+  if (shot) await sitesPanel.screenshot({ path: path.join(out, 'sites-light.png') })
+  await page.locator('[data-testid="browser-site-revoke"]').first().click()
+  await page.waitForFunction(() => document.querySelectorAll('[data-testid="browser-site"]').length === 1)
+  check('撤销发 DELETE,只撤那一条', (await page.evaluate(() => window.__extHarness.revoked)).join() === 'https://mail.example.com')
+  await page.locator('[data-testid="browser-site-revoke"]').first().click()
+  await page.locator('[data-testid="browser-sites-empty"]').waitFor()
+  check('撤光了写「还没有放行任何网站」', (await page.locator('[data-testid="browser-sites-empty"]').textContent()).includes('还没有放行'))
+  await open('?sitesbroken')
+  await page.locator('[data-testid="browser-sites-error"]').waitFor()
+  const broken = await sitesPanel.textContent()
+  check('名单读不了 ≠ 空:照实说读不了、所有网站照旧问,不显示成空名单', broken.includes('读不了') && broken.includes('照旧问') && !broken.includes('还没有放行'), broken)
+  if (shot) await sitesPanel.screenshot({ path: path.join(out, 'sites-unreadable.png') })
+
+  await open('?cards')
+  const cardOf = (id) => page.locator(`[data-harness-card="${id}"]`)
+  const btns = async (id) => (await cardOf(id).locator('.approval-actions button').allTextContents()).map((x) => x.trim())
+  check('点击 / 输入类:三个按钮 允许 / 允许 <网站> / 拒绝,网站栏写出网站', (await btns('site')).length === 3 && (await btns('site'))[1] === '允许 www.bilibili.com' && (await cardOf('site').locator('[data-approval-site]').textContent()).includes('www.bilibili.com'), await btns('site'))
+  check('页内运行 JS:只有两个按钮,没有「允许 <网站>」', (await btns('console')).length === 2 && (await cardOf('console').locator('[data-approval-allow-site]').count()) === 0, await btns('console'))
+  check('说不准网站:写「在你自己的浏览器标签上」,也没有总允许', (await cardOf('unknown').locator('[data-approval-site]').textContent()).includes('你自己的浏览器标签') && (await btns('unknown')).length === 2, await btns('unknown'))
+  await cardOf('site').locator('[data-approval-allow-site]').click()
+  check('点「允许 <网站>」发 approve_site', (await page.evaluate(() => window.__extHarness.decided)).join() === 'site:approve_site')
+  if (shot) await page.locator('[data-testid="harness-approval-cards"]').screenshot({ path: path.join(out, 'cards-light.png') })
+  await page.setViewportSize({ width: 420, height: 900 })
+  await open('?cards')
+  const cardsNarrow = await page.locator('[data-testid="harness-approval-cards"]').evaluate((el) => {
+    const r = el.getBoundingClientRect()
+    const btn = el.querySelector('[data-approval-allow-site]').getBoundingClientRect()
+    return { right: r.right, btnRight: btn.right, viewport: innerWidth, scroll: document.documentElement.scrollWidth }
+  })
+  check('窄栏审批卡不横向溢出,「允许 <网站>」按钮在卡内', cardsNarrow.right <= cardsNarrow.viewport && cardsNarrow.btnRight <= cardsNarrow.right && cardsNarrow.scroll <= cardsNarrow.viewport, cardsNarrow)
+  if (shot) await page.locator('[data-testid="harness-approval-cards"]').screenshot({ path: path.join(out, 'cards-narrow.png') })
+  if (shot) {
+    await page.setViewportSize({ width: 900, height: 900 })
+    await open('?cards&dark&lang=en')
+    await page.locator('[data-testid="browser-site"]').first().waitFor()
+    await page.locator('[data-testid="harness-approval-cards"]').screenshot({ path: path.join(out, 'cards-dark-en.png') })
+    await sitesPanel.screenshot({ path: path.join(out, 'sites-dark-en.png') })
+  }
+
   await page.setViewportSize({ width: 420, height: 900 })
   await open('?connected&both')
   const narrow = await page.locator('.settings-browser-ext-panel').evaluate((el) => {

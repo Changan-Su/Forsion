@@ -73,7 +73,9 @@ export interface CloudHost {
   /** 同步读:主窗渲染层报过 amadeus:online-capable(装好了转发壳)。U3a 之前恒为 false。 */
   canOpenOnline?(): boolean
   /** 当前账号的云端基址(无尾斜杠)与 token(空串=未登录)。token 只在主进程流转,绝不下发渲染层。 */
-  getCloud(): Promise<{ base: string; token: string }>
+  getCloud(): Promise<{ base: string; token: string; routeFetch?: (url: string, init: RequestInit) => Promise<Response> }>
+  serviceRoutesReady?(): void
+  vaultRoutePreference?(): Promise<'auto' | 'direct' | 'hk'>
   /** 等价 ipcMain.handle;宿主记下通道名,preload 据此只保留有人接的桥键(cloud:present)。 */
   handle(channel: string, fn: (e: IpcMainInvokeEvent, ...args: any[]) => unknown): void
   openExternal(url: string): Promise<void>

@@ -38,7 +38,7 @@ import { thinkingHeadroom } from '../llm/openaiCompat.js';
 import { query } from '../core/db.js';
 import { redactSecrets } from '../core/redact.js';
 import { autoAdoptable } from '../agents/harnessStore.js';
-import { loadSpecialAgentsConfig, resolveBackgroundModelId } from './specialAgentsConfig.js';
+import { loadSpecialAgentsConfig, memoryUse, resolveBackgroundModelId } from './specialAgentsConfig.js';
 import { MemoryRepositoryError, filterForgottenMemory, normalizeMemoryFact, type MemoryEntry } from './memoryRepository.js';
 import { openProjectMemory, projectEntryAuthor, projectLayers, recordProjectCompaction, PROJECT_MEMORY_CHAR_BUDGET, PROJECT_STORE, type CompactionSize, type ProjectMemoryRef } from './projectMemory.js';
 import { splitMark, stripMark, stripMarks } from '../contracts/entryMark.js';
@@ -413,7 +413,8 @@ export function organizeProjectMemory(userId: string, ref: ProjectMemoryRef, opt
 export function scheduleProjectOrganize(userId: string, ref: ProjectMemoryRef, opts: { fallbackModelId?: string; sessionId?: string } = {}): void {
   if (organizeJobs.has(ref.dir)) { organizeAgain.set(ref.dir, { userId, opts }); return; }
   if (organizeTimers.has(ref.dir) || (organizeRetryAt.get(ref.dir) ?? 0) > Date.now()) return;
-  const t = setTimeout(() => { organizeTimers.delete(ref.dir); void organizeProjectMemory(userId, ref, opts); }, 3_000);
+  // 设置 › 记忆「让 Agent 记住你」关着:自动整理不起跑(起跑那一刻再看,排着的也拦得住;手动「整理」不走这里,照旧能点)
+  const t = setTimeout(() => { organizeTimers.delete(ref.dir); if (memoryUse().remember) void organizeProjectMemory(userId, ref, opts); }, 3_000);
   t.unref?.();
   organizeTimers.set(ref.dir, t);
 }

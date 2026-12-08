@@ -7,7 +7,7 @@ import { pluginDependencyIndex } from '../../../../shared/pluginAliases'
  * 注册的视图 / 命令 / 文件类型。前置没齐的插件装着但不激活(用户偏好不动);前置后来齐了自动激活,前置没了自动暂停。
  * 互相依赖成环 = 环上的插件永远不激活(与 Cordis 同口径),原因单独标 'cycle',别让用户以为是没装。
  */
-import { cmpVersion, type PluginDependency } from '@amadeus-shared/ipc'
+import { cmpVersion, type PluginDependency, type PluginExtendsBase } from '@amadeus-shared/ipc'
 
 /** missing 没装 · blocked 被门禁挡(apiVersion / 应用版本)· version 版本太低 · cycle 互相依赖 ·
  *  off 用户关着 · waiting 开着但没在跑(它自己的前置没齐,或加载失败)。 */
@@ -122,4 +122,34 @@ export function unmetClosure<T extends DepNode>(p: T, all: readonly T[], unmetOf
   }
   walk(p)
   return out
+}
+
+/** 插件拓展(manifest `extends`,2026-12-05+)算作前置:原插件在前,声明里另写了同一个前置的取较高的 minVersion。
+ *  这样装载顺序、连带停(stopWithDependents)、对齐(reconcile)、设置页「缺什么」、商店一键补装都直接复用 requiresPlugins 那一套。
+ *  没有 extends → 原样返回同一个数组(不是拓展的插件零变化)。 */
+export function withExtendsDeps(requires: PluginDependency[] | undefined, bases: readonly PluginExtendsBase[] | undefined): PluginDependency[] | undefined {
+  if (!bases?.length) return requires
+  const out: PluginDependency[] = bases.map((b) => {
+    const also = requires?.find((r) => r.id === b.id)
+    const minVersion = [b.minVersion, also?.minVersion].filter((v): v is string => !!v).sort((x, y) => cmpVersion(y, x))[0]
+    return { id: b.id, ...(b.market ?? also?.market ? { market: b.market ?? also?.market } : {}), ...(minVersion ? { minVersion } : {}), ...(also?.name ? { name: also.name } : {}) }
+  })
+  for (const r of requires ?? []) if (!bases.some((b) => b.id === r.id)) out.push(r)
+  return out
+}
+
+/** 拓展的拓展不做(方案第八节):extends 指到的插件自己也带 extends → 这个拓展拒载(blocked 'invalid' + 原因,代码不发)。
+ *  按别名表认(商店装的原插件运行身份是 market-<UUID>)。只看没被挡的拓展;一个都没改 → 原样返回同一个数组。 */
+export function markAddonChains<T extends { id: string; packageId?: string; extends?: readonly PluginExtendsBase[]; blocked?: string; blockedReason?: string; code: string }>(sources: T[]): T[] {
+  if (!sources.some((s) => s.extends?.length && !s.blocked)) return sources
+  const byId = pluginDependencyIndex(sources)
+  let changed = false
+  const out = sources.map((s) => {
+    if (s.blocked || !s.extends?.length) return s
+    const chained = s.extends.find((b) => { const d = byId.get(b.id); return !!d && d.id !== s.id && !!d.extends?.length })
+    if (!chained) return s
+    changed = true
+    return { ...s, blocked: 'invalid', blockedReason: `"${chained.id}" is an add-on itself: an add-on can only extend a plugin that is not an add-on`, code: '' } as T
+  })
+  return changed ? out : sources
 }

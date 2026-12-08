@@ -116,7 +116,8 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yaml": "^2.9.0",
     "zod": "^4.4.3",
-    "zustand": "^5.0.2"
+    "zustand": "^5.0.2",
+    "@forsion/xuan": "0.1.0"
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",

@@ -8,8 +8,8 @@ import './modelCatalog.css'
 registerMessages({
   'bgq.tag': { zh: '后台额度', en: 'Background quota' },
   'bgq.tagTip': {
-    zh: '卜算子和自动化用这个模型时，扣 AI 额度之外另送的后台额度',
-    en: 'When Muse and automations use this model, it draws on the background quota, an extra allowance on top of your AI quota',
+    zh: '卜算子（含补记、摘要、整理）和自动化用这个模型时，扣 AI 额度之外另送的后台额度',
+    en: 'When Muse (including memory fill-in, summaries and tidying) and automations use this model, it draws on the background quota, an extra allowance on top of your AI quota',
   },
 })
 

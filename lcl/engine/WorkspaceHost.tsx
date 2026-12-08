@@ -38,6 +38,7 @@ import { dropHide, dropRetarget } from './dropIndicator'
 import { Skeleton, ViewErrorBoundary, ViewPlaceholder, skeletonVariantOf } from './Skeleton'
 import { withComponentFallback } from './componentFallback'
 import { cycleFocusedGroupTab, tabCycleDelta } from './tabCycle'
+import { followActiveTab } from './tabReveal'
 import { besideTarget, openMainBesideThisTask } from './openBeside'
 import { keepScroll } from './keepScroll'
 import { createViewLayout } from './viewLayout'
@@ -881,7 +882,8 @@ export const WorkspaceHost: React.FC<{
     // 拖放全走受控自定义层(见上 useEffect + onTabDragStart);此处不再挂 Dockview 原生 onWillDrag*/onDidDrop。
     // refreshTabs:原生 tab 点击 / addPanel 自动激活 都只发 onDidActivePanelChange,不经 activateLeaf ——
     // 不刷则 mainTabs.active 失真(Amadeus 多标签页的 adopt/activate 依赖它)。refreshTabs 无变化时自 no-op。
-    e.api.onDidActivePanelChange(({ panel }) => { ws.setFocusedLeaf(panel); ws.refreshTabs() })
+    // followActiveTab:激活的标签滚进标签栏可见区(dockview 自带那份漏算间距、也不等标题到位,见 tabReveal.ts)。
+    e.api.onDidActivePanelChange(({ panel }) => { ws.setFocusedLeaf(panel); ws.refreshTabs(); followActiveTab(panel?.group?.element) })
     const activeType = ((e.api.activePanel?.params ?? {}) as { __type?: string }).__type
     ws.setFocusedLeaf(activeType === 'chat' ? e.api.activePanel : e.api.panels.find((panel) => ((panel.params ?? {}) as { __type?: string }).__type === 'chat'))
     ws.refreshTabs() // 布局恢复/默认构建后 seed 一次初始 active 态
