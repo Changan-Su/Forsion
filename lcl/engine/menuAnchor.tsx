@@ -210,7 +210,7 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
 } {
   const { anchorTop: anchorTopOpt, prefer, flip, center, alignEnd, margin = 8, boundLeft, boundRight, boundary, anchor, gap = 8, keep, bounds } = opts
   const ref = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState({ left: xOpt, top: yOpt, maxWidth: undefined as number | undefined, maxHeight: undefined as number | undefined })
+  const [pos, setPos] = useState({ left: xOpt, top: yOpt, maxWidth: undefined as number | undefined, minWidth: undefined as number | undefined, maxHeight: undefined as number | undefined })
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
@@ -243,6 +243,18 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
         ? Math.max(0, Math.min(vh - 2 * margin, Math.max((anchorTop ?? y) - top - margin, bottom - y - margin)))
         : undefined
       const maxHeight = maxHeightV === undefined ? undefined : maxHeightV / z
+      // 宽度先撤掉本钩子上一轮写的上下限再量自然宽(同 useEdgeNudge):带着上一轮的 maxWidth 量,量到的是收窄后的宽 →
+      // 判「放得下」→ 撤掉上限 → 变宽又放不下,ResizeObserver 每帧来回翻(12-08 窄窗口里 `@` 面板忽宽忽窄、右边被裁)。
+      el.style.maxWidth = ''
+      el.style.minWidth = ''
+      const tooWide = el.offsetWidth * z > availableWidth + 0.5
+      // 比视口还宽(窄屏 × 固定宽度浮层):夹取只能贴左边、右边照样被裁 → 给个局部 px 的上限。
+      // CSS 的 min-width 比可用宽还大时会压过 max-width(带分类条的 `@` 面板地板 264),收窄不生效 → 一并放开地板。
+      // 写回要同步(清空那条也写):同一批更新里先有后无,React 前后都是 undefined 不会替你清(Codex 评审 P2)。
+      const maxWidth = boundary || tooWide ? availableWidth / z : undefined
+      const minWidth = tooWide ? 0 : undefined
+      el.style.maxWidth = maxWidth === undefined ? '' : `${maxWidth}px`
+      el.style.minWidth = minWidth === undefined ? '' : '0px'
       const wV = Math.min(el.offsetWidth * z, availableWidth)
       const hV = Math.min(el.offsetHeight * z, maxHeightV ?? Infinity)
       const place = { anchorTop: anchorTop === undefined ? undefined : anchorTop - top, prefer, flip, center, alignEnd, margin, boundLeft: bL === undefined ? undefined : bL - left, boundRight: bR === undefined ? undefined : bR - left }
@@ -259,16 +271,13 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
           el.dataset.grow = k.grow
         } else delete el.dataset.grow
       }
-      // 比视口还宽(窄屏 × 固定宽度浮层):夹取只能贴左边、右边照样被裁 → 给个局部 px 的上限。
-      const maxWidth = boundary || el.offsetWidth * z > availableWidth ? availableWidth / z : undefined
-      const next = { left: (v.left + left) / z, top: (v.top + top) / z, maxWidth, maxHeight }
+      const next = { left: (v.left + left) / z, top: (v.top + top) / z, maxWidth, minWidth, maxHeight }
       // 同步写进 DOM:setPos 要等下一次渲染才落到元素上,而父组件的 layout effect 在这之前跑(子先父后)——
       // 量浮层矩形的调用方(账号卡的液滴从头像流出,DESIGN §3)会量到没夹过的初始位置。下一次渲染写的是同值。
       el.style.left = `${next.left}px`
       el.style.top = `${next.top}px`
-      el.style.maxWidth = maxWidth === undefined ? '' : `${maxWidth}px` // 清空那条也要同步写:同一批更新里先有后无,React 前后都是 undefined 不会替你清(Codex 评审 P2)
       el.style.maxHeight = maxHeight === undefined ? '' : `${maxHeight}px`
-      setPos((prev) => (prev.left === next.left && prev.top === next.top && prev.maxWidth === next.maxWidth && prev.maxHeight === next.maxHeight ? prev : next))
+      setPos((prev) => (prev.left === next.left && prev.top === next.top && prev.maxWidth === next.maxWidth && prev.minWidth === next.minWidth && prev.maxHeight === next.maxHeight ? prev : next))
     }
     apply()
     window.addEventListener('resize', apply) // 开着菜单缩窗口时重夹,防跑出屏
@@ -286,7 +295,7 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       unfollow?.()
     }
   }, [xOpt, yOpt, anchorTopOpt, prefer, flip, center, alignEnd, margin, boundLeft, boundRight, boundary, anchor, gap, keep, bounds])
-  return { ref, style: { left: pos.left, top: pos.top, maxWidth: pos.maxWidth, maxHeight: pos.maxHeight } }
+  return { ref, style: { left: pos.left, top: pos.top, maxWidth: pos.maxWidth, minWidth: pos.minWidth, maxHeight: pos.maxHeight } }
 }
 
 /**
