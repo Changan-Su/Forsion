@@ -17,6 +17,9 @@
  *     ⑥ 同一标签页先在 P 上是 bob,H 上登出 bob 再登 alice,再点过去,P 显示谁。panel 模式判红绿(面板带切换标记,
  *        P 必须落在 alice;令牌作废 / 身份缓存 30 秒 / 令牌仍有效三档都要);navigate 模式(裸跳、不带标记)只记录 INFO。
  *        三种:bob 的令牌被登出作废(Unit 身份缓存关 / 开 30 秒 = 生产缺省)、bob 的令牌登出后仍有效。
+ *     ⑦ 手机「我」页里的入口行:当前那行不能点,点过去 / 点回来都免登录。
+ *     ⑧ 头像与昵称:账号服务的资料接口给 alice 一张图和昵称 Alice;①②③④ 每一站左下角头像都得是那张图(不是首字母)、
+ *        页面账号的昵称是 Alice。P 的身份(unit/account)不带头像昵称,靠页面另取资料(web/src/unitAccount.ts profileStatus)。
  *
  * 切换方式 SWITCH_VIA:
  *   panel(缺省):点左下角头像 → 头像面板 [data-testid="account-web-entries"] 里的 [data-web-entry="other" | "home"]
@@ -86,8 +89,11 @@ function neg(name: string, ok: boolean, detail?: string): boolean {
 const info = (line: string) => console.log(`INFO  ${line}`)
 
 // ── 假账号服务(一份状态)──────────────────────────────────────────────
-const USERS: Record<string, { userId: string; username: string; nickname: string }> = {
-  'tok-alice': { userId: 'a1b2c3d4-0000-4000-8000-000000000001', username: 'alice', nickname: 'Alice' },
+/** alice 的头像:一张 data: 图(和生产一样,资料接口给的是 data URL) */
+const AVATAR = 'data:image/svg+xml;base64,' + Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">' +
+  '<rect width="64" height="64" fill="#e2683c"/><circle cx="32" cy="25" r="12" fill="#fff"/><rect x="12" y="42" width="40" height="24" rx="12" fill="#fff"/></svg>').toString('base64')
+const USERS: Record<string, { userId: string; username: string; nickname: string; avatar?: string }> = {
+  'tok-alice': { userId: 'a1b2c3d4-0000-4000-8000-000000000001', username: 'alice', nickname: 'Alice', avatar: AVATAR },
   'tok-bob': { userId: 'b1b2c3d4-0000-4000-8000-000000000002', username: 'bob', nickname: 'Bob' },
 }
 const QUOTA = {
@@ -144,8 +150,8 @@ function accountService(req: http.IncomingMessage, res: http.ServerResponse): vo
     const user = USERS[token]!
     switch (key) {
       case 'GET /api/auth/unit-identity': send(200, { userId: user.userId, username: user.username, role: 'USER' }); return
-      case 'GET /api/auth/me': send(200, { id: user.userId, username: user.username, role: 'USER', nickname: user.nickname, avatar: null }); return
-      case 'GET /api/brain/users/me': send(200, { id: user.userId, username: user.username, nickname: user.nickname, avatar: null, membershipTier: null }); return
+      case 'GET /api/auth/me': send(200, { id: user.userId, username: user.username, role: 'USER', nickname: user.nickname, avatar: user.avatar ?? null }); return
+      case 'GET /api/brain/users/me': send(200, { id: user.userId, username: user.username, nickname: user.nickname, avatar: user.avatar ?? null, membershipTier: null }); return
       case 'POST /api/auth/handoff': {
         const code = `hc-${randomBytes(8).toString('hex')}`
         fake.codes.set(code, { token, expires: Date.now() + 60_000, used: false })
@@ -286,6 +292,30 @@ async function settle(page: Page, t: Tracker, want: string, timeoutMs = 25_000, 
   const s = last ?? { href: page.url(), booted: false, ribbon: false, ready: '?', loginPage: false }
   return { ...s, user: s.booted ? await whoIs(page) : null, timedOut: true }
 }
+type Face = { img: string | null; loaded: boolean; letter: string | null; nickname: string | null; shown: string | null }
+/** 左下角头像画的是图(真加载出来了)还是首字母,页面账号接口给的昵称,以及账号卡上显示的名字(悬停提示)。
+ *  账号卡挂上后才去取资料,最多等 10 秒。 */
+async function faceOf(page: Page, waitMs = 10_000): Promise<Face> {
+  const t0 = Date.now()
+  let last: Face = { img: null, loaded: false, letter: null, nickname: null, shown: null }
+  while (Date.now() - t0 < waitMs) {
+    last = await page.evaluate(async () => {
+      const el = document.querySelector('.rb .ribbon-account .account-avatar')
+      const s = await (window as any).tangu?.authStatus?.().catch(() => null)
+      const img = el instanceof HTMLImageElement ? el : null
+      return { img: img ? img.getAttribute('src') : null, loaded: !!img && img.complete && img.naturalWidth > 0,
+        letter: el && !img ? (el.textContent || '').trim() : null,
+        nickname: typeof s?.nickname === 'string' ? s.nickname : null,
+        shown: el?.closest('[title]')?.getAttribute('title') ?? null }
+    }).catch(() => last)
+    if (last.loaded && last.nickname && last.shown === last.nickname) return last
+    await new Promise((r) => setTimeout(r, 300))
+  }
+  return last
+}
+const faceOk = (f: Face) => f.img === AVATAR && f.loaded && f.nickname === 'Alice' && f.shown === 'Alice'
+const faceShow = (f: Face) => `头像=${f.img ? `${f.img === AVATAR ? 'alice 的图' : '别的图'}${f.loaded ? '' : '(没加载出来)'}` : `首字母「${f.letter ?? '?'}」`}` +
+  ` 昵称=${f.nickname ?? '(没有)'} 账号卡显示=${f.shown ?? '(没有)'}`
 const show = (s: Snap) => `${brief(s.href)} 账号=${s.user ?? '(未登录)'}${s.loginPage ? ' [登录页]' : ''}${s.timedOut ? ' [超时]' : ''}`
 
 async function open(page: Page, url: string): Promise<void> {
@@ -408,6 +438,8 @@ async function main(): Promise<void> {
     await open(page, H_ENTRY)
     const s1 = await settle(page, t1, H_ENTRY)
     check('① 打开 H 入口,页面账号是 alice(继承旧 Web 登录)', insideEntry(s1.href, H_ENTRY) && s1.user === 'alice', show(s1))
+    const f1 = await faceOf(page)
+    check('⑧ H 上左下角是 alice 的头像、昵称 Alice', faceOk(f1), faceShow(f1))
     await shot(page, '1-home')
 
     // ── ② 点过去 ──
@@ -433,6 +465,8 @@ async function main(): Promise<void> {
       carried.length === 1 && carried.every((u) => insideEntry(u, P_ENTRY)) && carriedCodes[0] === mint2[0]?.code && exch2[0]?.code === mint2[0]?.code,
       carried.map(brief).join(' , ') || '(没有带码的导航)')
     check('② 地址栏最后不带 handoff / account_state / token / unit-handoff', !dirtyParams(s2.href).length, brief(s2.href))
+    const f2 = await faceOf(page)
+    check('⑧ 切到 P 后左下角仍是 alice 的头像、昵称 Alice(不是首字母)', faceOk(f2), faceShow(f2))
     await shot(page, '2-other')
 
     // ── ③ 点回来 ──
@@ -447,6 +481,8 @@ async function main(): Promise<void> {
     check('③ 没有新的交接请求(发码 / 换码都没有)', count(h3, 'POST', '/api/auth/handoff').length === 0 && count(h3, 'POST', '/api/auth/handoff/exchange').length === 0,
       `发码 ${count(h3, 'POST', '/api/auth/handoff').length} 换码 ${count(h3, 'POST', '/api/auth/handoff/exchange').length}`)
     check('③ 地址栏干净', !dirtyParams(s3.href).length, brief(s3.href))
+    const f3 = await faceOf(page)
+    check('⑧ 切回 H 后左下角是 alice 的头像、昵称 Alice', faceOk(f3), faceShow(f3))
 
     // ── ④ 新标签页直接开 P ──
     mark = hits.length; loginMark = loginHits.length
@@ -461,6 +497,9 @@ async function main(): Promise<void> {
     check('④ 新标签页再交接了一次(P 的登录是标签页级):H 发码一次、P 换码一次',
       count(h4, 'POST', '/api/auth/handoff', 'H').length === 1 && count(h4, 'POST', '/api/auth/handoff/exchange', 'P').length === 1 && count(h4, 'POST', '/api/auth/handoff/exchange').length === 1)
     check('④ 地址栏干净', !dirtyParams(s4.href).length, brief(s4.href))
+    const f4 = await faceOf(page2)
+    check('⑧ 新标签页的 P 上左下角是 alice 的头像、昵称 Alice', faceOk(f4), faceShow(f4))
+    await shot(page2, '4-other-newtab')
     await ctx.close()
 
     // ── ⑤ 负对照(恒用 navigate,只测交接机制)──
