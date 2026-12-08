@@ -126,6 +126,7 @@ registerMessages({
   'dbembed.chartAgg.avg': { zh: '平均', en: 'Average' },
   // 加载 / 损坏态
   'dbembed.loading': { zh: '读取多维表…', en: 'Loading database…' },
+  'dbembed.renaming': { zh: '正在重命名多维表…', en: 'Renaming database…' },
   'dbembed.missing': { zh: '多维表文件缺失：', en: 'Database file is missing: ' },
   'dbembed.retry': { zh: '重试', en: 'Retry' },
   'dbembed.corrupt': { zh: '多维表文件已损坏，已进入只读保护。', en: 'This database file is corrupted — it is now read-only.' },
@@ -569,10 +570,12 @@ function StoreDatabaseEmbed({ target, pagePath, initialView, onViewChange, ...su
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   // gen:缓存被整片作废(切库 / 启动时 vault 落地)后重读 —— 见 dbStore 的 gen 注释。
   const gen = useDbStore((s) => s.gen)
+  const renaming = useDbStore((s) => !!entry?.path && s.renaming.has(entry.path))
   useEffect(() => {
     void useDbStore.getState().load(pagePath, target)
   }, [pagePath, target, gen])
 
+  if (renaming) return <div className="amx-db amx-db-state">{t('dbembed.renaming')}</div>
   if (!entry || entry.status === 'loading') {
     return <div className="amx-db amx-db-state">{t('dbembed.loading')}</div>
   }

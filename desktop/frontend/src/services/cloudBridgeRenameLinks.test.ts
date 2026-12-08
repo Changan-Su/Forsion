@@ -26,6 +26,7 @@ import { cloudLibraryRoot } from '../amadeus/lib/cloudLibraryRoot'
 import { resetAssetUrlBuilder, toDisplayMarkdown } from '@amadeus-shared/assets'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
 import { pageKey } from '@amadeus-shared/links'
+import { emptyDb, serializeDb } from '@amadeus-shared/db/schema'
 
 class FakeES {
   onopen: (() => void) | null = null
@@ -168,6 +169,54 @@ const boot = async () => {
   bridge.onExternalChange((p) => external.push(p))
   return { bridge, external }
 }
+
+describe('cloud database rename', () => {
+  it('keeps the embedded table, its view and concurrent note edits across two renames', async () => {
+    const db = emptyDb('Untitled')
+    db.rows[0].cells[db.columns[0].id] = 'kept row'
+    seed({
+      'Draft.md': 'fresh paragraph\n\n![[Untitled.db|Board]]\n',
+      'Draft.fd/Untitled.db': serializeDb(db),
+      'Other/Untitled.db': serializeDb(emptyDb('Untitled')),
+      'Other/Note.md': '![[./Untitled.db]]\n',
+    })
+    const { bridge, external } = await boot()
+    beforePut = (p) => {
+      if (p !== 'Draft.md') return
+      beforePut = () => {}
+      const latest = files.get(p)!
+      files.set(p, { content: latest.content + 'just typed\n\n![[Untitled.db]]\n', seq: latest.seq + 1 })
+    }
+    const [first, second] = await Promise.all([
+      bridge.renameDbFile('Draft.fd/Untitled.db', 'Projects'),
+      bridge.renameDbFile('Draft.fd/Projects.db', 'Work'),
+    ])
+    expect(first.rewrittenPages).toEqual(['Draft.md'])
+    expect(second.rewrittenPages).toEqual(['Draft.md'])
+    expect(files.get('Draft.md')?.content).toBe('fresh paragraph\n\n![[Work.db|Board]]\njust typed\n\n![[Untitled.db]]\n')
+    expect(external).toContain('Draft.md')
+    expect(files.get('Other/Note.md')?.content).toBe('![[./Untitled.db]]\n')
+    expect(await bridge.readDatabase('Draft.md', 'Work.db')).toMatchObject({
+      status: 'ok', path: 'Draft.fd/Work.db', data: { ...db, name: 'Work' },
+    })
+    expect(toasts).toEqual([])
+  })
+
+  it('matches exact cloud paths, preserves inline code and unknown JSON tokens', async () => {
+    const raw = serializeDb(emptyDb('Foo')).replace('{', '{"futureId":9007199254740993,')
+    seed({
+      'Folder/Foo.db': raw,
+      'Sub/Folder/foo.db': serializeDb(emptyDb('foo')),
+      'Sub/Note.md': '![[Folder/Foo.db]]\n\nExample: `[[Folder/Foo.db]]`\n',
+      'Encoded.md': '![[Folder/%46oo.db]]\n',
+    })
+    const { bridge } = await boot()
+    await bridge.renameDbFile('Folder/Foo.db', 'Bar')
+    expect(files.get('Sub/Note.md')?.content).toBe('![[Folder/Bar.db]]\n\nExample: `[[Folder/Foo.db]]`\n')
+    expect(files.get('Encoded.md')?.content).toBe('![[Folder/Bar.db]]\n')
+    expect(files.get('Folder/Bar.db')?.content).toBe(raw.replace('"name": "Foo"', '"name": "Bar"'))
+  })
+})
 
 describe('cloud bridge: rename / move rewrites [[links]] vault-wide (G2-04)', () => {
   it('renamePageFile B → C:引用跟到新名,开着的编辑器收到回灌;没提到它的笔记零 PUT', async () => {
