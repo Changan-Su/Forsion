@@ -104,8 +104,8 @@ export const marketplaceProvider: ToolProvider = {
       // 只在目录里真有收录条目、且这次搜的类型包含技能时提醒(老服务端 / 搜插件主题时一个字节都不加)
       const hint = /[^\x00-\x7f]/.test(query) && (!args.type || args.type === 'skill') && items.some(item => !isForsionMarketplaceItem(item));
       const market = deps().brain.marketplace!;
-      const liveAvailable = canOpenLiveSkill(ctx) && !!market.searchSkillsSh && !!market.resolveSkillsSh;
-      if (skillLookup && !forsionSkill && !tags.length && liveAvailable) {
+      const liveAvailable = canOpenLiveSkill(ctx) && !!market.resolveSkillsSh;
+      if (skillLookup && !forsionSkill && !tags.length && liveAvailable && market.searchSkillsSh) {
         try {
           const hits = skillsShHits(await market.searchSkillsSh(query, ctx.signal)).slice(0, Math.max(1, Math.min(12, Number(args.limit) || 6)));
           if (hits.length) {
@@ -121,7 +121,7 @@ export const marketplaceProvider: ToolProvider = {
           return JSON.stringify(result);
         }
       }
-      return output(candidates, false, (hint || (skillLookup && liveAvailable && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
+      return output(candidates, false, (hint || (skillLookup && liveAvailable && market.searchSkillsSh && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
     },
   }, {
     name: 'get_marketplace_plugin',
