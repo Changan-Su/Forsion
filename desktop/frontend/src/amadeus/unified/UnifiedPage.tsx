@@ -63,7 +63,7 @@ import { findTextHit, unfoldToReveal } from './revealText'
 import { isLoneBlockId, trailingBlockId } from '@amadeus-shared/pdfLink'
 import { editorModeOf, useUiOverlay } from '../../amadeusOverlayStore'
 import { CanvasSegPortal, canvasModesSpec } from './CanvasModeSeg'
-import { rectAnchor, useViewModes } from '@lcl/engine'
+import { nestedPanelPlacement, rectAnchor, useViewModes } from '@lcl/engine'
 import { claimCanvasToggle, releaseCanvasToggle } from './canvasToggleCommand'
 import { track } from '../../achievements/store'
 import { AmadeusPropertiesPanel, PropsDraftFlushContext } from '../../amadeusProperties'
@@ -1781,8 +1781,11 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
     const m = menu.getBoundingClientRect()
     const r = row.getBoundingClientRect()
     // 右侧放不下就翻到左侧;子菜单与本菜单同一套 ctx-menu 宽度,按本菜单宽估。-5 / +5 = 外壳内边距 + 描边,让首项与该行齐平。
-    const flip = m.right + 4 + m.width > window.innerWidth - 8
-    setTurnSub({ x: flip ? m.left - 4 - m.width : m.right + 4, y: r.top - 5, anchorTop: r.bottom + 5, focus })
+    // 左右都放不下(窄窗口,12-08):往空得多的那侧放,OverlayAt 夹进视口后只压住本菜单靠边的一条。原来一律翻左,
+    // 左边常只剩几 px,被夹到 x=8 整张盖在本菜单上。不叠到上下:子菜单 13 项 500+ px 高,720 高的窗口上下都放不下。
+    const side = nestedPanelPlacement(m.left, m.right, m.width, 0, window.innerWidth, 1, 4, 8)
+    const right = side === 'right' || (side === 'stacked' && window.innerWidth - m.right >= m.left)
+    setTurnSub({ x: right ? m.right + 4 : m.left - 4 - m.width, y: r.top - 5, anchorTop: r.bottom + 5, focus })
   }
   /** 指针移到别的行:稍等再收,斜着划向子菜单时路过下一行不至于把它关掉。 */
   const closeTurnSubSoon = (): void => {

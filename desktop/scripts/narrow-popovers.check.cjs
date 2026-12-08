@@ -8,7 +8,9 @@
 // 用法:npm run check:narrow-popovers(e2e-editor 自起 / 复用 Vite;worktree 里设 HARNESS_URL)。
 //   --shot=<目录> 每个场景存一张截图(交付前自查观感)。
 //   N4  开着预览卡改界面缩放:菜单还在、卡收起(位置是悬停那一刻算的;窗口 resize 本来就关整个菜单,不用测)
-// 负对照(12-08):修之前 N1、N3a×2、N3b 右缘 四条红,N2 / N3b 宽度不跳 绿;N4 撤掉 MarkdownBlock 里预览卡的缩放收起那段必须红。
+//   N5  块菜单「转换为 ›」子菜单左右都放不下:往空得多的那侧放,只压住块菜单靠边一条(原来一律翻左、夹到 x=8 整张盖上去)
+// 负对照(12-08):修之前 N1、N3a×2、N3b 右缘 四条红,N2 / N3b 宽度不跳 绿;N4 撤掉 MarkdownBlock 里预览卡的缩放收起那段必须红;
+//   N5 撤掉 UnifiedPage openTurnSub 的 'stacked' 分支必须红。
 const fs = require('fs')
 const path = require('path')
 const { chromium } = require('playwright-core')
@@ -110,6 +112,35 @@ async function hoverH2(page) {
   return { menu: await rectOf(page, '.slash-menu'), preview: await rectOf(page, '.slash-preview:not([data-lcl-exit])'), vw: await page.evaluate(() => innerWidth) }
 }
 
+/** 悬停段落 → 点 ⠿ 开块菜单 → 悬停「转换为」行拉出子菜单(做法同 editor-menus 的 openHandleMenu)。 */
+async function openTurnInto(page, prefix) {
+  const at = await page.evaluate((needle) => {
+    for (const p of document.querySelectorAll('.unified-body .ProseMirror p')) {
+      if (!p.textContent.startsWith(needle)) continue
+      const r = p.getBoundingClientRect()
+      return { x: r.x + 10, y: r.y + Math.min(10, r.height / 2) }
+    }
+    return null
+  }, prefix)
+  if (!at) return { err: 'no paragraph' }
+  await page.mouse.move(at.x, at.y, { steps: 4 })
+  await page.waitForTimeout(260)
+  const h = await page.evaluate(() => {
+    const g = document.querySelector('.unified-gutter')
+    const el = g?.querySelector('.drag-handle')
+    if (!el || g.dataset.show !== 'true') return null
+    const r = el.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + Math.min(10, r.height / 2) }
+  })
+  if (!h) return { err: 'no handle' }
+  await page.mouse.click(h.x, h.y)
+  await settle(page, '.unified-block-menu')
+  await page.locator('.unified-block-menu [data-sub="turnInto"]').hover({ timeout: 2000 }).catch(() => {})
+  await page.waitForSelector('.unified-block-submenu', { timeout: 3000 }).catch(() => {})
+  await settle(page, '.unified-block-submenu').catch(() => {})
+  return { menu: await rectOf(page, '.unified-block-menu'), sub: await rectOf(page, '.unified-block-submenu'), vw: await page.evaluate(() => innerWidth), vh: await page.evaluate(() => innerHeight) }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   try {
@@ -173,6 +204,18 @@ async function main() {
       check(`${label} 视口 ${vw}(面板自然宽 ${natural}):\`@\` 面板 40 帧宽度不跳`, ws.length === 40 && distinct.length === 1, { distinct, maxW: [...new Set(samples.out.filter(Boolean).map((s) => s.maxW))] })
       check(`${label} 视口 ${vw}:\`@\` 面板右缘不出视口`, maxRight <= samples.vw, { maxRight, vw: samples.vw })
       await shot(page, `${label}-mention`)
+      await page.close()
+    }
+    // N5 窄窗口里块菜单的「转换为 ›」:380 的窗口左右都塞不下同宽的子菜单。压住多少由窗口定,只要求压得最少:
+    //    重叠宽 ≤ 子菜单宽 − 两侧较大的空位(边距 8)+ 1,且块菜单至少一半露在外面(行文字读得到)。
+    {
+      const page = await open(browser, 380)
+      const r = await openTurnInto(page, '参考一下这个产品')
+      const ov = r.menu && r.sub ? Math.max(0, Math.min(r.menu.right, r.sub.right) - Math.max(r.menu.left, r.sub.left)) : -1
+      const least = r.menu && r.sub ? Math.max(0, r.sub.width - Math.max(r.menu.left - 8, r.vw - 8 - r.menu.right)) : -1
+      check('N5 窄窗口「转换为 ›」子菜单:两侧都放不下时压得最少、块菜单大半露着、整张在视口里', ov >= 0 && ov <= least + 1 && ov < r.menu.width / 2
+        && r.sub.left >= 0 && r.sub.right <= r.vw && r.sub.top >= 0 && r.sub.bottom <= r.vh, { ...r, overlap: ov, least })
+      await shot(page, 'N5-narrow-turninto')
       await page.close()
     }
   } finally {
