@@ -22,6 +22,7 @@ const env = vi.hoisted(() => ({
   data: new Map<string, string>(),
   inbox: [] as { sender: string; title: string; body: string }[],
   failInbox: false,
+  peeks: 0,
   /** peekPluginData 挂起(测「等探测回来」):放行时调 release。 */
   holdPeek: null as null | { release: () => void; wait: Promise<void> },
 }))
@@ -30,7 +31,7 @@ vi.mock('../../api', () => ({
     listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
     readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
     readPluginData: async (id: string) => env.data.get(id) ?? null,
-    peekPluginData: async (id: string) => { if (env.holdPeek) await env.holdPeek.wait; return env.data.get(id) ?? null },
+    peekPluginData: async (id: string) => { env.peeks++; if (env.holdPeek) await env.holdPeek.wait; return env.data.get(id) ?? null },
     writePluginData: async () => {},
   },
 }))
@@ -101,7 +102,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { summary?: 'open
 beforeEach(() => {
   localStorage.clear()
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
-  env.sources = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.holdPeek = null
+  env.sources = []; env.data.clear(); env.inbox = []; env.failInbox = false; env.holdPeek = null; env.peeks = 0
   g.__ctx = {}; g.__after = []; g.__gate = null
   vi.spyOn(console, 'error').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -199,6 +200,37 @@ describe('① 数据格式变了 · 等你确认', () => {
     expect(state('anki')).toBe('faulted')
     control.reenableAddon('anki')
     await settle()
+    expect(state('anki')).toBe('running')
+  })
+
+  it('setup 里就读数据、被停住 → 加载失败;那一行照样给「仍然启用」,点了重跑 setup、跑起来', async () => {
+    const READS_IN_SETUP = ADDON('anki', 'flashcards', `return ctx.base.data.read().then((d) => { globalThis.__after.push('read:' + d.settings.limit) })`, { name: 'Anki 同步' })
+    env.data.set('flashcards', OLD)
+    env.sources = [BASE('flashcards', '1.4.2'), READS_IN_SETUP]
+    await st().loadExternal(); await settle()
+    expect(g.__after).toContain('read:20')
+    env.data.set('flashcards', NEW)
+    await relaunch([BASE('flashcards', '1.5.0'), READS_IN_SETUP])
+    await settle(10)
+    expect(state('anki')).toBe('failed')
+    expect(control.addonStatus(plugin('anki')).dataChanges).toEqual([{ path: '$.settings.limit', was: 'number', now: 'missing' }])
+    g.__after = []
+    expect(control.confirmAddonDataChange(plugin('anki'))).toBe(true)
+    await settle(10)
+    expect(state('anki')).toBe('running')
+    expect(g.__after).toEqual(['read:undefined'])
+  })
+
+  it('探出「不知道」(文件没了)只探一次:不反复读盘,汇总照常发出', async () => {
+    await startOn142()
+    env.data.delete('flashcards')
+    env.peeks = 0
+    env.sources = [BASE('flashcards', '1.5.0'), env.sources[1]]
+    await st().reloadOne('flashcards')
+    await settle(20)
+    expect(env.peeks).toBe(1)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个照常（「Anki 同步」）')
     expect(state('anki')).toBe('running')
   })
 
@@ -307,6 +339,17 @@ describe('② 汇总信', () => {
     expect(Object.entries({ ...localStorage }).filter(([k]) => k.startsWith(`${control.ADDON_UPGRADES_KEY}.unreadable.`)).map(([, v]) => v)).toEqual(['{broken'])
     expect(env.inbox).toHaveLength(1)
     expect(env.inbox[0].body).toContain('flashcards 从 1.0.0 换到 1.1.0')
+  })
+
+  it('发信记号有一条坏的:不悄悄丢掉,写之前整份另存原文', async () => {
+    env.sources = TWO('1.0.0', '0.3.0')
+    await st().loadExternal(); await settle()
+    const bad = JSON.stringify({ calendar: { version: '0.3.0', sent: ['x', 7] } })
+    localStorage.setItem('forsion.pluginAddons.notified', bad)
+    // 换版 + 没对上(必需的命令没了)→ 汇总发出、记「发过」时整份另存
+    await relaunch([BASE('flashcards', '1.1.0', ['start-review']), ...TWO('1.1.0', '0.3.0').slice(1)])
+    expect(env.inbox).toHaveLength(1)
+    expect(Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.notified.unreadable.')).map(([, v]) => v)).toEqual([bad])
   })
 
   it('这次启动的汇总已经发过(或没换版)时,换版走第 1 期按原插件的那封:没对上照发', async () => {

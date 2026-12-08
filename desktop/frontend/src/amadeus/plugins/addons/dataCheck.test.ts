@@ -221,6 +221,30 @@ describe('② 判定与两份记录', () => {
     expect(localStorage.getItem(`${ADDON_DATA_OK_PREFIX}anki`)).toBe('{broken')
   })
 
+  it('这一版判过「变了」、没确认:就按那次判定停 —— 字段记录读不出来、晚回来的一次旧探测(JSON 还是旧形状)都放不开', () => {
+    judge('1.0.0', OLD)
+    judge('1.1.0', NEW)
+    expect(judge('1.1.0', NEW, { fieldsAt: () => 'unknown' }).paused).toBe(true)
+    expect(judge('1.1.0', OLD).paused).toBe(true)
+    expect(baseline()).toMatchObject({ allowed: '1.0.0', pending: { to: '1.1.0' } })
+  })
+
+  it('推基线时带上没比到的证据:枚举过的对象在新版本没再读,再换版照样不判它里面的键没了', () => {
+    fields = { '1.0.0': { '$': 'object', '$.decks': 'object', '$.decks{}': 'keys', '$.decks.Spanish': 'object' } }
+    judge('1.0.0', { decks: { Spanish: {} } })
+    expect(judge('1.1.0', { decks: { Spanish: {} } })).toMatchObject({ paused: false, verdict: { kind: 'same' } })
+    // 拓展在 1.1 没再读(fields['1.1.0'] 没有):1.2 里 Spanish 删了 → 不停
+    expect(judge('1.2.0', { decks: { French: {} } })).toMatchObject({ paused: false })
+    expect(baseline()).not.toHaveProperty('pending')
+  })
+
+  it('推基线时带上没比到的字段:这一版数组是空的(比不了元素),下一版元素类型变了照样判得出', () => {
+    fields = { '1.0.0': { '$': 'object', '$.cards': 'array', '$.cards[]': 'object', '$.cards[].due': 'number' } }
+    judge('1.0.0', { cards: [{ due: 1 }] })
+    expect(judge('1.1.0', { cards: [] })).toMatchObject({ paused: false, verdict: { kind: 'same' } })
+    expect(judge('1.2.0', { cards: [{ due: 'soon' }] })).toEqual({ paused: true, changed: [{ path: '$.cards[].due', was: 'number', now: 'string' }] })
+  })
+
   it('只读的窗口:判出变化也不写(谁写只主窗);换了原插件的旧基线不拿来比', () => {
     judge('1.0.0', OLD)
     const before = localStorage.getItem(`${ADDON_DATA_PREFIX}anki`)

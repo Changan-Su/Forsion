@@ -147,6 +147,8 @@ export interface AddonStoreHost {
   toast(input: { title: string; text: string; event: string; dedupeKey: string }): void
   /** 发一封收件箱信;发成功了才 resolve true。`senderPluginId` = null:不是哪一个插件发的(跨原插件的汇总信)。 */
   inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
+  /** 重跑一个加载失败的插件的 setup(第 2 期第 2 步:用户对 setup 里读数据被停的拓展点了「仍然启用」)。 */
+  retry(id: string): void
 }
 
 const isStr = (x: unknown): x is string => typeof x === 'string'
@@ -171,13 +173,15 @@ function parseHold(raw: string): AddonHold | null {
     ? { reason: 'faulted', version: r.version, at: typeof r.at === 'number' ? r.at : 0, errors: strList(r.errors).slice(-ADDON_FAULT_LIMIT) }
     : null
 }
+/** 只认整份都对得上形状的(第 2 期第 2 步起:哪一条不对就整份当读不出来 —— 写之前另存原文,不悄悄丢掉坏的那条和别的去重记号)。 */
 function parseNotified(raw: string): Notified | null {
   const v = parseJson(raw)
   if (!v || typeof v !== 'object' || Array.isArray(v)) return null
   const out: Notified = {}
   for (const [id, x] of Object.entries(v as Record<string, unknown>)) {
     const r = record(x)
-    if (isStr(r.version)) out[id] = { version: r.version, sent: strList(r.sent) }
+    if (!isStr(r.version) || !Array.isArray(r.sent) || !r.sent.every(isStr)) return null
+    out[id] = { version: r.version, sent: [...r.sent] }
   }
   return out
 }
@@ -535,7 +539,8 @@ export function addonStatus(a: AmadeusPlugin): AddonStatus {
     holdReason,
     ...(hold ? { hold } : {}),
     ...(setupError ? { setupError } : {}),
-    ...(r.state === 'data-changed' && data.paused ? { dataChanges: data.changed } : {}),
+    // 停着就带上(不只 data-changed):setup 里读数据被停、整个加载失败的拓展,设置页那一行照样给「仍然启用」
+    ...(data.paused ? { dataChanges: data.changed } : {}),
   }
 }
 
@@ -545,8 +550,18 @@ export function confirmAddonDataChange(a: AmadeusPlugin): boolean {
   const base = host ? baseOfAddon(a, host.snapshot().plugins) : undefined
   if (!base?.version) return false
   const ok = confirmAddonData(a.id, { id: base.id, version: base.version })
-  if (ok) { bumpViews(); scheduleCheckup() }
+  if (ok) { bumpViews(); scheduleCheckup(); retryIfFailed(a.id) }
   return ok
+}
+
+/** setup 里读数据被停而加载失败的拓展:用户确认之后重跑一次 setup(各窗口各有各的插件实例:点的那个窗口在这里,别的窗口在 storage 事件里)。
+ *  加载失败的原因不一定是数据被停 —— 用户刚对这个拓展点了「仍然启用」,重跑一次没有害处。 */
+function retryIfFailed(addonId: string): void {
+  if (!host?.snapshot().lastSetupError[addonId]) return
+  const a = host.snapshot().plugins.find((p) => p.id === addonId)
+  const base = a ? baseOfAddon(a, host.snapshot().plugins) : undefined
+  if (!base || addonDataPaused(addonId, { id: base.id, version: base.version }).paused) return
+  host.retry(addonId)
 }
 
 function scheduleCheckup(): void {
@@ -759,7 +774,8 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
     const next = { base: base.id, baseVersion: base.version, addonVersion: a.version, state }
     const sig = JSON.stringify(next)
     if (checkedSig.get(a.id) === sig) continue
-    if (summaryPhase !== 'done') {
+    // 汇总还能发,或上次没发出去、这个拓展还有待写的(再换版要把 to 跟上,不然下次启动那条成了过期的被丢掉)
+    if (summaryPhase !== 'done' || hasUpgradeItem(a.id)) {
       const prev = addonLastCheckup(a.id)
       if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version
         && !noteUpgrade(a.id, base.id, prev.value.baseVersion, base.version)) continue
@@ -767,6 +783,21 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
     const { result } = noteAddonCheckup(a.id, next)
     if (result === 'wrote' || result === 'same') checkedSig.set(a.id, sig)
   }
+}
+
+const hasUpgradeItem = (addonId: string): boolean => { const u = readUpgrades(); return !!u && hasOwn(u.items, addonId) }
+
+/** 这个拓展在跑、上次体检记下的原插件版本和此刻不同、体检会把这次换版记进 upgrades(noteCheckups 的条件,不看落定):
+ *  落定了还没记成(写不进去)、或还没落定,这一轮都还没完。 */
+function upgradePending(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
+  if (!a.extends?.length || (a.dev && a.shadowsInstalled) || !snap.activeIds.includes(a.id)) return false
+  const base = baseOfAddon(a, snap.plugins)
+  if (!base || base.dev || !base.version) return false
+  const prev = addonLastCheckup(a.id)
+  if (prev.kind !== 'ok' || prev.value.base !== base.id || prev.value.baseVersion === base.version) return false
+  if (!host!.settled(a.id) || !host!.settled(base.id)) return true
+  const { state } = addonStatus(a)
+  return ADDON_RUNNING_STATES.has(state) || state === 'mismatch'
 }
 
 /** 这一轮还没写进汇总信的换版里记一条(拓展 → 原插件从哪版到哪版;同一个拓展再换版保留最早的 from,换回 from 就删掉)。
@@ -815,12 +846,8 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
   if (summaryPhase === 'done') return false
   const u = readUpgrades()
   if (u && Object.values(u.items).some((x) => x.base === base.id && x.to === base.version)) return true
-  // 还有在跑、没落定、上次体检记下的原插件版本和此刻不同的拓展:这一轮还没落定,落定了会记进 upgrades
-  return addons.some((a) => {
-    if (!snap.activeIds.includes(a.id) || host!.settled(a.id)) return false
-    const prev = addonLastCheckup(a.id)
-    return prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version
-  })
+  // 还有上次体检记下的原插件版本和此刻不同的拓展(还没落定,或落定了 upgrades 没写成):这一轮还没完,完了会记进 upgrades
+  return addons.some((a) => upgradePending(a, snap))
 }
 
 /** 记下「这个原插件这一版、这个结果发过了」(第 1 期那封信、汇总信发成功后都走这里)。 */
@@ -863,6 +890,9 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
 
 /** 正在读原插件 JSON 做核对的拓展。 */
 const probing = new Set<string>()
+/** 这次运行里已经探过的(拓展 → `原插件@版本`):探出「不知道」(文件没有、读不了、太大、比不了)时不会改记录,
+ *  不记这一笔下一次体检就又去读,体检、汇总的计时就一直停不下来(Codex 评审 12-08)。换了版、数据核对的记录被别的窗口改了才再探。 */
+const probedAt = new Map<string, string>()
 
 /** 主窗:在跑的拓展有数据基线、原插件此刻的版本不是放行过的那一版、还没判过 → 读一遍原插件磁盘上那份 JSON 比一比
  *  (和 data.read 同一条「磁盘快照」路:不触发同步、不走原插件的读取路径;封存的原插件、不是本机做的拓展不读 = 不知道)。
@@ -872,14 +902,17 @@ function probeData(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: r
     if (!a.extends?.length || !snap.activeIds.includes(a.id) || probing.has(a.id)) continue
     const base = baseOfAddon(a, snap.plugins)
     if (!base?.version || !settledBases.includes(base.id)) continue
+    if (probedAt.has(a.id) && probedAt.get(a.id) !== `${base.id}@${base.version}`) probedAt.delete(a.id) // 换了版:再换回来时重新探
     const rec = addonDataBaseline(a.id)
     if (rec.kind !== 'ok' || rec.value.base !== base.id || rec.value.allowed === base.version) continue
     const at = { id: base.id, version: base.version }
     const fieldsAt = (v: string) => addonDataFieldsAt(a.id, v)
     if (rec.value.pending?.to === base.version) { judgeAddonData({ addonId: a.id, base: at, fieldsAt, write: true }); continue }
+    if (probedAt.get(a.id) === `${base.id}@${base.version}`) continue
     if (baseSealed(base) || !addonMadeHere(a, snap.plugins)) continue
     const bridge = amadeus?.peekPluginData
     if (!bridge) continue
+    probedAt.set(a.id, `${base.id}@${base.version}`)
     probing.add(a.id)
     void readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
       .then((raw) => {
@@ -907,35 +940,48 @@ function maybeScheduleSummary(): void {
   const u = readUpgrades()
   if (!u || !Object.keys(u.items).length) { summaryArmedAt = 0; return }
   if (!summaryArmedAt) summaryArmedAt = Date.now()
-  if (summaryTimer) clearTimeout(summaryTimer)
-  summaryTimer = setTimeout(() => { summaryTimer = null; try { sendSummary() } catch (e) { console.warn('[amadeus] add-on summary skipped', e) } }, summarySettleMs)
+  armSummary(summarySettleMs)
 }
 
-/** 合成并发出这一轮的汇总信(主窗)。换了版的原插件和它上面在跑的拓展都落定、探测都回来了才写;还没齐就等下一次体检再排
- *  (等满 ADDON_SUMMARY_MAX_WAIT_MS 就照此刻写)。待写的里原插件已经不在那一版的(又换了)丢掉。 */
+/** (重新)排一次合成;不晚于「最多等多久」那一刻(一直有新动静也照这一刻写)。 */
+function armSummary(delay: number): void {
+  if (summaryTimer) clearTimeout(summaryTimer)
+  const left = Math.max(0, summaryArmedAt + ADDON_SUMMARY_MAX_WAIT_MS - Date.now())
+  summaryTimer = setTimeout(() => { summaryTimer = null; try { sendSummary() } catch (e) { console.warn('[amadeus] add-on summary skipped', e) } }, Math.min(delay, left))
+}
+
+/** 合成并发出这一轮的汇总信(主窗)。这一轮没完(换了版的原插件、它上面在跑的拓展没落定,探测没回来,还有拓展的换版没记进 upgrades,
+ *  待写的里原插件已经不在那一版了还没跟上)就等:下一次体检会再排,没有新动静也在「最多等多久」那一刻写(照此刻能写的写)。
+ *  待写的里拓展已经卸了的丢掉;原插件这会儿不在清单里、或不在那一版的留着(不写进这封,也不丢)。
+ *  发成功后只核销写进这封的那几条(原样没变的;发的当中又换了版的留给下一次),只把写信那一刻的核对结果记成「发过」。 */
 function sendSummary(): void {
   if (summaryPhase !== 'open' || !host?.isMain()) return
   const snap = host.snapshot()
   const u = readUpgrades()
   if (!u) return
-  const byBase = new Map<string, { base: AmadeusPlugin; froms: string[]; ids: string[] }>()
-  const stale: string[] = []
+  const byBase = new Map<string, { base: AmadeusPlugin; froms: string[]; items: [string, PendingUpgrade][] }>()
+  const gone: string[] = []
+  let behind = false
   for (const [addonId, it] of Object.entries(u.items)) {
+    if (!snap.plugins.some((p) => p.id === addonId)) { gone.push(addonId); continue }
     const base = snap.plugins.find((p) => p.id === it.base)
-    if (!base || base.version !== it.to || !snap.plugins.some((p) => p.id === addonId)) { stale.push(addonId); continue }
-    const g = byBase.get(base.id) ?? { base, froms: [], ids: [] }
+    if (!base || base.version !== it.to) { behind = true; continue }
+    const g = byBase.get(base.id) ?? { base, froms: [], items: [] }
     g.froms.push(it.from)
-    g.ids.push(addonId)
+    g.items.push([addonId, it])
     byBase.set(base.id, g)
   }
   const waited = Date.now() - summaryArmedAt >= ADDON_SUMMARY_MAX_WAIT_MS
-  const settled = [...byBase.values()].every(({ base }) => host!.settled(base.id)
-    && addonsOf(base.id, snap.plugins).every((a) => !snap.activeIds.includes(a.id) || host!.settled(a.id)))
-  if ((!settled || probing.size) && !waited) return
+  const settled = !behind && !probing.size
+    && [...byBase.values()].every(({ base }) => host!.settled(base.id)
+      && addonsOf(base.id, snap.plugins).every((a) => !snap.activeIds.includes(a.id) || host!.settled(a.id)))
+    && !snap.plugins.some((a) => upgradePending(a, snap)) // 别的原插件上还有没落定 / 没记成的换版:这一轮还没完
+  if (!settled && !waited) { armSummary(Math.max(0, summaryArmedAt + ADDON_SUMMARY_MAX_WAIT_MS - Date.now())); return }
   const locale = currentLocale()
   const groups: AddonSummaryBase[] = []
-  const covered: string[] = []
-  for (const { base, froms, ids } of byBase.values()) {
+  const covered: [string, PendingUpgrade][] = []
+  const results: [AmadeusPlugin, string][] = []
+  for (const { base, froms, items } of byBase.values()) {
     const from = mostCommon(froms)
     groups.push({
       name: pluginDisplayName(base, locale), from, to: base.version,
@@ -944,33 +990,39 @@ function sendSummary(): void {
         return { name: pluginDisplayName(a, locale), state: st.state, notShown: ADDON_RUNNING_STATES.has(st.state) ? st.counts['not-shown'] ?? 0 : 0 }
       }),
     })
-    covered.push(...ids)
+    covered.push(...items)
+    // 写信这一刻的核对结论(发成功后记「发过」;发的当中才判出来的新结论不算在内,照第 1 期另发)
+    const byAddon = new Map<string, AddonHookRecord[]>()
+    for (const h of addonHooks.byBase(base.id)) byAddon.set(h.addonId, [...(byAddon.get(h.addonId) ?? []), h])
+    results.push([base, checkupResult(base, byAddon, snap).result])
   }
-  const letter = composeAddonSummary(groups)
-  const forget = (ids: readonly string[]): void => {
-    if (!ids.length) return
+  /** 核销:只删此刻还原样是写进信那一条的(拓展卸了的直接删)。 */
+  const forget = (done: readonly [string, PendingUpgrade][], drop: readonly string[]): void => {
+    if (!done.length && !drop.length) return
     updateJson<Upgrades>(ADDON_UPGRADES_KEY, parseUpgrades, emptyUpgrades, (x) => {
       let n = 0
-      for (const id of ids) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
+      for (const id of drop) if (hasOwn(x.items, id)) { delete x.items[id]; n++ }
+      for (const [id, it] of done) {
+        const cur = hasOwn(x.items, id) ? x.items[id] : undefined
+        if (cur && cur.base === it.base && cur.from === it.from && cur.to === it.to) { delete x.items[id]; n++ }
+      }
       if (!n) return false
     })
   }
-  if (!letter) { forget([...stale, ...covered]); summaryArmedAt = 0; return } // 一个拓展都没得说(都是用户关着的):不发,这一轮算完
+  const letter = composeAddonSummary(groups)
+  if (!letter) { // 一个拓展都没得说(都是用户关着的 / 只有卸了的):不发,这一轮算完
+    forget(covered, gone)
+    summaryArmedAt = 0
+    return
+  }
   summaryPhase = 'sending'
   const sender = byBase.size === 1 ? [...byBase.keys()][0] : null
   void host.inbox(sender, letter.title, letter.body).then((ok) => {
     summaryPhase = 'done'
     if (!ok) return // 发不出去:这次运行不再试;待写的留着,下次启动再发
-    forget([...stale, ...covered])
+    forget(covered, gone)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
-    const now = host?.snapshot()
-    if (now) for (const { base } of byBase.values()) {
-      const b = now.plugins.find((p) => p.id === base.id)
-      if (!b || b.version !== base.version) continue
-      const byAddon = new Map<string, AddonHookRecord[]>()
-      for (const h of addonHooks.byBase(b.id)) byAddon.set(h.addonId, [...(byAddon.get(h.addonId) ?? []), h])
-      markNotified(b, checkupResult(b, byAddon, now).result)
-    }
+    for (const [base, result] of results) markNotified(base, result)
     scheduleCheckup()
   }, () => { summaryPhase = 'done' })
 }
@@ -1002,7 +1054,12 @@ function onStorage(e: StorageEvent): void {
   if (e.key?.startsWith(ADDON_CHECKED_PREFIX)) { checkedSig.delete(e.key.slice(ADDON_CHECKED_PREFIX.length)); return } // 上次体检:只主窗写;被外面改了下次重新核一遍
   // 数据核对的基线 / 用户点「仍然启用」(第 2 期第 2 步):设置页重画;主窗再体检一次(收到确认就把基线推过去)。另存的原文什么都不触发
   if (e.key?.startsWith(ADDON_DATA_PREFIX) || e.key?.startsWith(ADDON_DATA_OK_PREFIX)) {
-    if (!e.key.includes('.unreadable.')) { bumpViews(); scheduleCheckup() }
+    if (e.key.includes('.unreadable.')) return
+    const addonId = e.key.slice((e.key.startsWith(ADDON_DATA_OK_PREFIX) ? ADDON_DATA_OK_PREFIX : ADDON_DATA_PREFIX).length)
+    probedAt.delete(addonId) // 记录被别的窗口改了:这一版再探一次
+    bumpViews()
+    scheduleCheckup()
+    if (e.key.startsWith(ADDON_DATA_OK_PREFIX)) retryIfFailed(addonId) // 别的窗口点了「仍然启用」:这个窗口里 setup 因此失败的也重跑
     return
   }
   if (e.key === ADDON_UPGRADES_KEY || e.key?.startsWith(`${ADDON_UPGRADES_KEY}.`)) return // 汇总信待写的:只主窗写、只主窗读
@@ -1036,7 +1093,7 @@ export function startAddonControl(): void {
     host.onSettled(() => scheduleCheckup()),
     () => addonHooks.setOrder(null),
     () => setActivityProbe(null),
-    onAddonDataJudged(() => { bumpViews(); scheduleCheckup() }),
+    onAddonDataJudged((id) => { probedAt.delete(id); bumpViews(); scheduleCheckup() }), // 记录在这个窗口变了:这一版该探的再探
   ]
   // 待证实的名字:在原插件 setup 之前就要问得到(desiredIds 先于起插件走到这里),所以这里先只读地读一遍记录
   seenCache = readSeenEvents()
@@ -1072,6 +1129,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   reconcileQueued = false
   checker = opts?.check ?? checkHookTarget
   probing.clear()
+  probedAt.clear()
   if (summaryTimer) clearTimeout(summaryTimer)
   summaryTimer = null
   summaryPhase = opts?.summary ?? 'open'

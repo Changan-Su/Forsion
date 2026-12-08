@@ -121,6 +121,20 @@ interface RowView {
 
 /** 一行怎么画:读拓展的整体状态(control.ts `addonStatus`,优先级表在 addons/state.ts),这里只管每种状态的标签和那行字。
  *  正常(照常 / 等它登记 / 还没出现 / 没法自动检查)不出标签,写它碰了什么。`data-addon-state` 的取值同第 1 期(冒烟按它判)。 */
+/** 「数据格式变了 · 等你确认」那一行:哪几个字段、「仍然启用」。 */
+function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChange[], base: AmadeusPlugin, baseName: string): RowView {
+  return {
+    badge: { text: t('settings.amadeusPlugins.addons.badge.dataChanged'), tone: 'warn', state: 'data-changed' },
+    line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, changes), version: base.version, base: baseName }),
+    action: (
+      <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
+        onClick={() => { confirmAddonDataChange(a) }}>
+        {t('settings.amadeusPlugins.addons.confirmData')}
+      </button>
+    ),
+  }
+}
+
 function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, blockedLabel: (p: AmadeusPlugin) => string): RowView {
   const s = addonStatus(a)
   switch (s.state) {
@@ -132,21 +146,15 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
       const last = s.hold?.errors[s.hold.errors.length - 1]
       return { badge: { text: t('settings.amadeusPlugins.addons.badge.faulted'), tone: 'danger', state: 'faulted' }, line: last ? t('settings.amadeusPlugins.addons.touch.faulted', { message: last }) : '' }
     }
-    case 'failed': return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
+    case 'failed':
+      // setup 里读原插件的数据被「数据格式变了」停住、整个加载失败:照样给「仍然启用」(点了之后宿主重跑它的 setup)
+      if (s.dataChanges?.length) return { ...dataChangedView(t, a, s.dataChanges, base, baseName), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
+      return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
     case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required) }
-    case 'data-changed': return {
-      badge: { text: t('settings.amadeusPlugins.addons.badge.dataChanged'), tone: 'warn', state: 'data-changed' },
-      line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, s.dataChanges ?? []), version: base.version, base: baseName }),
-      action: (
-        <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
-          onClick={() => { confirmAddonDataChange(a) }}>
-          {t('settings.amadeusPlugins.addons.confirmData')}
-        </button>
-      ),
-    }
+    case 'data-changed': return dataChangedView(t, a, s.dataChanges ?? [], base, baseName)
     case 'partial': {
       // 少一处,而它挂的每一处都没对上(只挂了这一处):说清「眼下等于停着」
       const only = addonHooks.byAddon(a.id).every((h) => h.status === 'mismatch' && h.optional)

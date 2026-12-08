@@ -40,7 +40,7 @@ import type { AmadeusPlugin } from '../types'
 import type { PluginStorageEntry } from '@amadeus-shared/pluginStorage'
 import { normalizeStoragePath } from '@amadeus-shared/pluginStorage'
 import { addonHooks } from './hookTable'
-import { ENUMERATED_SUFFIX, PROBED_SUFFIX, judgeAddonData } from './dataCheck'
+import { ENUMERATED_SUFFIX, PROBED_SUFFIX, judgeAddonData, unionTypes } from './dataCheck'
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 
@@ -147,12 +147,41 @@ function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord
   return entry
 }
 
+const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
+
+/** 本机那份 ∪ 这个窗口内存里的(同一路径类型取并集;每版封顶、留最近几版)。几个窗口各记各的,写回前先并上别的窗口写的。 */
+function mergeFieldRecords(stored: AddonFieldRecord, mem: AddonFieldRecord): AddonFieldRecord {
+  const versions = dict<Record<string, string>>()
+  for (const src of [stored.versions, mem.versions]) {
+    for (const [v, fields] of Object.entries(src)) {
+      const out = own(versions, v) ? versions[v] : dict<string>()
+      for (const [p, t] of Object.entries(fields)) {
+        if (!own(out, p) && Object.keys(out).length >= MAX_FIELDS) continue
+        out[p] = unionTypes(own(out, p) ? out[p] : undefined, t)
+      }
+      versions[v] = out
+    }
+  }
+  const keys = Object.keys(versions)
+  for (const k of keys.slice(0, Math.max(0, keys.length - MAX_VERSIONS))) delete versions[k]
+  return { base: mem.base, versions }
+}
+
 function persistFields(): void {
   flushTimer = null
   for (const addonId of dirty) {
     const entry = fieldRecords.get(addonId)
     if (!entry?.writable) continue
-    try { localStorage.setItem(FIELD_KEY(addonId), JSON.stringify(entry.rec)) } catch { /* 存不下:只留在内存里 */ }
+    try {
+      // 写回前重读:别的窗口(设置浮窗里也跑着这个拓展)记的字段并进来,不整份盖掉;那份这时读不出来 → 不写(不覆盖坏的原文)
+      const raw = localStorage.getItem(FIELD_KEY(addonId))
+      if (raw != null) {
+        let stored: AddonFieldRecord
+        try { stored = parseFieldRecord(raw, entry.rec.base) } catch { entry.writable = false; continue }
+        entry.rec = mergeFieldRecords(stored, entry.rec)
+      }
+      localStorage.setItem(FIELD_KEY(addonId), JSON.stringify(entry.rec))
+    } catch { /* 存不下:只留在内存里 */ }
   }
   dirty.clear()
 }
@@ -219,7 +248,6 @@ function recordingView<T>(value: T, note: (path: string, type: AddonFieldType | 
 /** 拓展在原插件某一版读过的字段(路径 → 类型;含标记):本机那份 ∪ 这个窗口内存里的。本机那份读不出来 → 'unknown'
  *  (不当成「没读过」:dataCheck.ts 据此当「不知道」、不推基线)。 */
 export function addonDataFieldsAt(addonId: string, version: string): Record<string, string> | 'unknown' {
-  const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
   let stored: Record<string, string> = {}
   try {
     const raw = localStorage.getItem(FIELD_KEY(addonId))
@@ -230,7 +258,9 @@ export function addonDataFieldsAt(addonId: string, version: string): Record<stri
   } catch { return 'unknown' }
   const mem = fieldRecords.get(addonId)
   const live = mem && own(mem.rec.versions, version) ? mem.rec.versions[version] : {}
-  return { ...stored, ...live }
+  const out: Record<string, string> = { ...stored }
+  for (const [p, t] of Object.entries(live)) out[p] = unionTypes(own(out, p) ? out[p] : undefined, t)
+  return out
 }
 
 /** 一个拓展读过的字段(没读过 → undefined)。 */

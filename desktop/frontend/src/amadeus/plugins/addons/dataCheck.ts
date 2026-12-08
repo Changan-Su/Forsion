@@ -22,6 +22,10 @@
  *   看不出来的:      文件还没生成(没存过)、读不了、解析不了、拓展在 allowed 那一版没读过任何字段、字段记录读失败、JSON 太大(节点数封顶)
  *                    → 不知道,不暂停。
  *
+ * 推基线时带过去的形状(`shape`)= 这次看到的 ∪ 基线里这次没比到的(含枚举 / 探过的标记;判出变化的那几条不带):拓展在新的这一版
+ * 不再读数据时,下一次换版照样拿得到上一版的证据。同一版判过「变了」、用户还没确认 → 就按那次判定停,不再重比(探测和读的那一刻
+ * 同一条规则,晚回来的旧探测放不开它)。
+ *
  * 落盘(只记名字和类型,不记值):
  *   `forsion.pluginAddons.data.v1.<拓展运行身份>`    AddonDataBaseline:allowed、确认时看到的形状、等你确认的那次判定。**只主窗写**
  *                                                     (data.read 那一刻和主窗体检的探测都在主窗写;别的窗口只读着判)。
@@ -110,6 +114,29 @@ function observe(json: unknown): Map<string, Set<AddonDataType>> | null {
 }
 
 const withoutNull = (types: readonly string[]): string[] => types.filter((t) => t !== 'null')
+
+/** 同一路径的两份类型并起来(`|` 连、排序;两边都没有 → 另一边)。字段记录、基线、几个窗口的记录合并都走它。 */
+export function unionTypes(a: string | undefined, b: string | undefined): string {
+  if (a === undefined) return b ?? ''
+  if (b === undefined || a === b) return a
+  return [...new Set([...a.split('|'), ...b.split('|')])].filter(Boolean).sort().join('|')
+}
+
+/** 推基线时带过去的形状:这次看到的(`seen`)优先,再补上基线里这次没比到的那几条(含枚举 / 探过的标记)——
+ *  拓展在新的这一版不再读数据时,下一次换版照样拿得到上一版的证据,不会把「它按可能没有写的」误判成没了。
+ *  `drop` = 这次判出变化的路径(旧类型作废,不带)。最多 ADDON_DATA_SHAPE_CAP 条。 */
+function carryShape(fields: Readonly<Record<string, string>>, seen: Readonly<Record<string, string>>, drop: readonly string[] = []): Record<string, string> {
+  const out: Record<string, string> = {}
+  let n = 0
+  for (const [p, t] of Object.entries(seen)) { if (n >= ADDON_DATA_SHAPE_CAP) break; out[p] = t; n++ }
+  for (const [p, t] of Object.entries(fields)) {
+    if (n >= ADDON_DATA_SHAPE_CAP) break
+    if (Object.prototype.hasOwnProperty.call(out, p) || drop.includes(p)) continue
+    out[p] = t
+    n++
+  }
+  return out
+}
 
 /**
  * 拓展在基线那一版读过的字段(`fields`:路径 → 类型,`|` 连)对着现在这份 JSON 比(规则见文件头)。
@@ -234,7 +261,9 @@ export function addonDataPaused(addonId: string, base: { id: string; version: st
 function baselineFields(b: AddonDataBaseline, fieldsAt: (version: string) => Readonly<Record<string, string>> | 'unknown'): Record<string, string> | 'unknown' {
   const read = fieldsAt(b.allowed)
   if (read === 'unknown') return 'unknown'
-  return { ...(b.shape?.version === b.allowed ? b.shape.fields : {}), ...read }
+  const out: Record<string, string> = { ...(b.shape?.version === b.allowed ? b.shape.fields : {}) }
+  for (const [p, t] of Object.entries(read)) out[p] = unionTypes(Object.prototype.hasOwnProperty.call(out, p) ? out[p] : undefined, t)
+  return out
 }
 
 export interface AddonDataJudgeInput {
@@ -288,19 +317,20 @@ export function judgeAddonData(input: AddonDataJudgeInput): AddonDataJudgement {
     advance(b.pending?.to === base.version ? b.pending.seen : undefined)
     return { paused: false }
   }
-  if (input.json === undefined) {
-    return b.pending?.to === base.version ? { paused: true, changed: b.pending.changed } : { paused: false }
-  }
+  // 这一版已经判过「变了」、用户还没确认:就按那次判定停(和 addonDataPaused、设置页同一条规则),不再比 ——
+  // 不让字段记录读失败、或晚回来的一次旧探测把它悄悄放开(Codex 评审 12-08)
+  if (b.pending?.to === base.version) return { paused: true, changed: b.pending.changed }
+  if (input.json === undefined) return { paused: false }
   const fields = baselineFields(b, input.fieldsAt)
   if (fields === 'unknown') return { paused: false }
   const verdict = compareDataShape(fields, input.json)
-  if (verdict.kind === 'same') { advance(verdict.seen); return { paused: false, verdict } }
+  if (verdict.kind === 'same') { advance(carryShape(fields, verdict.seen)); return { paused: false, verdict } }
   if (verdict.kind === 'unknown') {
     if (verdict.why === 'no-fields') advance()
     return { paused: false, verdict }
   }
-  const same = b.pending?.to === base.version && JSON.stringify(b.pending.changed) === JSON.stringify(verdict.changed)
-  if (!same) save({ ...b, pending: { to: base.version, at: now, changed: verdict.changed, seen: verdict.seen } })
+  const seen = carryShape(fields, verdict.seen, verdict.changed.map((c) => c.path))
+  save({ ...b, pending: { to: base.version, at: now, changed: verdict.changed, seen } })
   return { paused: true, changed: verdict.changed }
 }
 
