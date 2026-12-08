@@ -95,11 +95,11 @@ const callTool = (name: string, args: Record<string, unknown>) => async () => ({
 const TODOS_OPEN = [{ content: '改 README 标题', status: 'completed' }, { content: '在 CHANGELOG 记一行', status: 'pending' }];
 
 let runSeq = 0;
-async function runToEnd(message: string, extraInput: Record<string, unknown> = {}, onStatus?: (p: any, runId: string) => void) {
+async function runToEnd(message: string, extraInput: Record<string, unknown> = {}, onStatus?: (p: any, runId: string) => void, agentConfig: Record<string, unknown> = {}) {
   const runId = `FN${++runSeq}`;
   await createRun({
     id: runId, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `${runId}-a`,
-    input: { message, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home }, ...extraInput },
+    input: { message, userMessageId: `${runId}-u`, attachments: [], agentConfig: { execMode: 'sandbox', cwd: home, ...agentConfig }, ...extraInput },
   });
   let done: any = null; let live = ''; const statuses: any[] = [];
   const off = subscribe(runId, (ev) => {
@@ -239,6 +239,25 @@ describe('finish nudges: the model writes nothing after the nudge → finish as 
     expect(emptyAssistant(seen[2]), '插话那一发的请求里没有空正文的 assistant 轮').toEqual([]);
     expect(hasNotice(seen[2], '<action_delivery_check>'), '催的那条撤掉了').toBe(false);
     expect(String(seen[2][seen[2].length - 1].content)).toContain('2+2');
+  });
+
+  it('⑧ verify fails, the next shot is reasoning-only and empty, a steer arrives: no empty assistant turn, <verify_failed> kept (Codex 12-08 round 2 #3)', async () => {
+    let runId = '';
+    script = [
+      callTool('get_datetime', {}),
+      say('Done.'),
+      async () => {
+        enqueueSteer(runId, { id: 'steer-vf', content: '顺便问下:2+2 等于几?' });
+        return { content: '', reasoning: 'r', toolCalls: [], usage, finishReason: 'stop', outputItems: [{ type: 'reasoning', id: 'rs2', summary: [] }] };
+      },
+      say('2+2 是 4。'),
+    ];
+    const r = await runToEnd('Run the task', {}, (_p, id) => { runId = id; }, { execMode: 'host', verifyCommand: 'exit 2', maxIterations: 8 });
+    expect(r.status).toBe('done');
+    expect(r.statuses.some((s) => s?.phase === 'verify_failed')).toBe(true);
+    expect(streamCalls).toBe(4);
+    expect(emptyAssistant(seen[3]), '插话那一发的请求里没有空正文的 assistant 轮').toEqual([]);
+    expect(hasNotice(seen[3], '<verify_failed>'), '验证没过的输出留着').toBe(true);
   });
 
   it('⑤ the model does write after the nudge → appended as before, no restore', async () => {

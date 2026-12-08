@@ -20,7 +20,7 @@ const REPLY_PROMISE = /我(这就|现在就|现在|马上|立刻|先|来|去)|�
  *  「放进造物后可以预览」是在描述,不算(12-08 creationask 误触)。 */
 const CLAIM_VERB = /(记|写|建|存|设|定|排|加|放|改|删|保存|安排)(好|下|进|上|入|完)/g;
 // 落点带引号 / 书名号时跳过那一段再找「了」:「我把它放进「客户交付项目」了」(Codex 12-08 #6);引号后跟逗号的「放进「造物」，比如……」仍是描述
-const CLAIM_DONE_AFTER = /^(?:[了啦咯喽啊。！!，,；;~～…\s]|$)|^(?:[「“"'`《][^」”"'`》\n]{0,40}[」”"'`》])?[^。！!？?，,\n]{0,6}?[了啦]/;
+const CLAIM_DONE_AFTER = /^(?:[了啦咯喽啊。！!，,；;~～…\s]|$)|^(?:[「“"'`《][^」”"'`》\n]{0,40}[」”"'`》])?[^。！!？?，,\n]{0,6}?[了啦](?!解)/; // 「了解」的「了」不是完成(Codex 12-08 二轮 #4)
 const REPLY_CLAIM_OTHER =
   /记住了|已经?(帮你|给你|替你)?(记|写|建|存|设|定|排|加|放|改|删|保存|安排|提醒)|\b(I've|I have) (saved|written|created|set|added|scheduled|noted|recorded|updated|deleted)\b|\b(done|saved|created|scheduled)\b[.!]/gi;
 

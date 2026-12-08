@@ -30,6 +30,7 @@ describe('actionDeliveryNudgeNeeded', () => {
     expect(need('帮我记一下周五交报告', '我还没有记下。')).toBe(false); // 回复里的否定:没在声称
     expect(need("Don't create anything, just explain what a creation is", "I've created nothing yet; a creation is a project you keep.")).toBe(false);
     expect(need('No need to save it', 'Saved.')).toBe(false);
+    expect(need('帮我把它放进造物。', '可以放进「客户交付项目」后了解一下审批流程。')).toBe(false); // 「了解」不是完成(Codex 12-08 二轮 #4)
   });
 
   it('带否定字的真请求、不带主语的完成说法照样催', () => {

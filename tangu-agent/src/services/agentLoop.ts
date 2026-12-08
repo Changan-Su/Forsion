@@ -2253,7 +2253,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 验证回路不记(它要模型修完再交代;没过还要拦着不发布),一触发就清掉前面记的(Codex 12-08 #1 #4)。
   let nudgeRestore: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string; contentAt: string; toolsAt: number; cut: boolean } | null = null;
   // 催之后没多写一个字、除了 todo_write 没调别的工具、催之前那条回复也不是截断的半句:「什么都不写」那条路(Codex 12-08 #2 #3)
-  const quietSinceNudge = (): boolean => !!nudgeRestore && !nudgeRestore.cut && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()
+  // 这一段催过(含验证回路):之后空着的那一发一律不当 assistant 轮推进上下文(Codex 12-08 二轮 #3)
+  let nudgedSegment = false;
+  // 验证没过、之后还没再验过一次通过:这期间怎么收尾都不能当没催过(末轮不跑验证,还原会放行发布;Codex 12-08 二轮 #1)
+  let verifyUnresolved = false;
+  const quietSinceNudge = (): boolean => !!nudgeRestore && !nudgeRestore.cut && !verifyUnresolved && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()
     && allToolCalls.slice(nudgeRestore.toolsAt).every((c) => c.function.name === 'todo_write');
   let composedMessage = '';
   let finalTurnNoTools = false; // 收尾那一发请求没带工具头(步数用尽 / 重复工具失败的强制收尾)
@@ -3576,6 +3580,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       finalContent = '';
       uiLeakRollback = null; // 换了回合:留着的那条已经随上一条消息落库,不再退
       nudgeRestore = null; // 换了回合:催之前那条回复已随上一段落库
+      nudgedSegment = false;
       finalReasoning = '';
       allToolCalls.length = 0;
       allToolResults.length = 0;
@@ -4979,13 +4984,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalReasoning = res.reasoning || finalReasoning;
         // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——
         // 只有思考项、没有正文的 assistant 轮,有的上游不收(下面各道续跑闸原本见 outputItems 就推一轮)。
-        const emptyAfterNudge = !!nudgeRestore && !String(res.content || '').trim() && !res.toolCalls?.length;
+        const emptyAfterNudge = nudgedSegment && !String(res.content || '').trim() && !res.toolCalls?.length;
         const quietEmpty = emptyAfterNudge && quietSinceNudge();
         if (quietEmpty) dropWorking(nudgeRestore!.nudgeMsg);
         const turnMsg = (): ChatMessage | null => (emptyAfterNudge ? null : res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null);
         const pushTurn = (): ChatMessage | null => { const m = turnMsg(); if (m) workingMessages.push(m); return m; };
         // 记下这次补催。紧接着一发空的又被别的闸催:「催之前那条回复」还是最早那条
         const markNudge = (replyMsg: ChatMessage | null, nudgeMsg: ChatMessage): void => {
+          nudgedSegment = true;
           nudgeRestore = quietEmpty && nudgeRestore
             ? { ...nudgeRestore, nudgeMsg }
             : { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || ''), contentAt: finalContent, toolsAt: allToolCalls.length, cut: res.finishReason === 'length' };
@@ -5171,6 +5177,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 状态 aborted),否则 run 会带着「验证结果」假 done,与客户端已显示的「已停止」打架。
           if (ac.signal.aborted) throw new AbortLikeError();
           if (v.ok) {
+            verifyUnresolved = false;
             void publish(runId, 'status', { phase: 'verify_passed', iteration });
           } else if (verifyRounds >= VERIFY_MAX_ROUNDS) {
             verifyFailed = true;
@@ -5180,6 +5187,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           } else {
             pushTurn();
             nudgeRestore = null; // 验证没过:后面空着收尾也不能当没催过(那会放行发布)
+            verifyUnresolved = true; nudgedSegment = true;
             const nudgeMsg = {
               role: 'user',
               content:

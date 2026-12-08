@@ -21,10 +21,10 @@ export function completionAuditNotice(todosText: string): string {
   return (
     '<completion_audit>\nYou are about to end your turn, but the session todo list still has unfinished items:\n' +
     todosText +
-    '\nEither continue working on the remaining items now, or — if stopping is genuinely right (blocked, needs user input, the user deferred them) — update the list with todo_write to reflect reality. ' +
+    '\nEither continue working on the remaining items now — and when you finish, say in a sentence or two what you did — or, if stopping is genuinely right (blocked, needs user input, the user deferred them), update the list with todo_write to reflect reality. ' +
     'Waiting for the user\'s confirmation, choice or click is a reason to stop, not to continue: do not start work they have not approved yet. ' +
-    'Then check your reply above. If it already mentions the unfinished work, or asks the user for what you are waiting on (a confirmation, a choice, a click), you are done: end your turn with an empty reply — no recap, and no placeholder such as "(no reply needed)". ' +
-    'If it does not mention the unfinished work at all, add one or two sentences saying what remains and why you are stopping. ' +
+    'If you stop, check your reply above. If it already mentions the unfinished work, or asks the user for what you are waiting on (a confirmation, a choice, a click), you are done: end your turn with an empty reply — no recap, and no placeholder such as "(no reply needed)". ' +
+    'If it does neither, add one or two sentences saying what remains and why you are stopping. ' +
     'Do not silently leave items unfinished. Treat completion as unproven until verified: mark an item completed only when you have positively confirmed the result, not merely failed to notice remaining work.\n' +
     NUDGE_NOTICE_RULES +
     '\n</completion_audit>'
