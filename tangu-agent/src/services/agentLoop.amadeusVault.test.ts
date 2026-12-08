@@ -391,6 +391,16 @@ it('Codex 12-08 round 2 #1: verify fails, then an audit, then an empty last shot
   expect(write).not.toHaveBeenCalled();
 }, 12_000);
 
+it('Codex 12-08 round 3: verify fails, the last iteration (verify skipped) ends with a summary → still not published', async () => {
+  const { write } = revisionCopyFixture();
+  finalReplies = ['Done.', 'Fixed the entry.'];
+  await startTurn({ verifyCommand: 'exit 2', maxIterations: 3 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'verify_failed')).toBe(true);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
 it('P-19 review 5: a failed library lookup reports skipped saving without any tool call', async () => {
   const { write } = revisionCopyFixture();
   library.mockRejectedValueOnce(new Error('Fixture library HTTP 503'));

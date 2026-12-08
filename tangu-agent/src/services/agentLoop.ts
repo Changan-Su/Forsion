@@ -5218,7 +5218,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
         amadeusWorkMayPublish = res.finishReason === 'stop' && !res.streamEndedEarly &&
           !!finalTurnText.trim() && !finalTruncated && !leakedText && !droppedCalls &&
-          !repeatedToolFailure && !windowRecoveryExhausted && !verifyFailed && consumed?.ok !== false;
+          !repeatedToolFailure && !windowRecoveryExhausted && !verifyFailed && !verifyUnresolved && consumed?.ok !== false; // 验证没过、之后没再过一次(末轮不跑验证)也不发布(Codex 12-08 三轮)
         if (automationDraft && !finalTruncated && !droppedCalls && !repeatedToolFailure && !windowRecoveryExhausted && consumed?.ok !== false) {
           composedMessage = finalTurnText.trim();
         }
