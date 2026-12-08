@@ -75,6 +75,14 @@ export async function installUnitAccount(meta: {
       await account.adoptToken(token)
     }
   }
+  if (url.searchParams.has('unit-switch')) {
+    // Arrived from another entry's account panel. This entry signs in through that one (loginVia), so its own sign-in
+    // in this tab may be an older account: drop it here (this tab only, no server sign-out) and take the visitor's
+    // current one through the handoff below. An entry that signs in by itself keeps its login.
+    url.searchParams.delete('unit-switch')
+    history.replaceState(null, '', url.href)
+    if (meta.account.loginVia && handoff === null && account.getToken()) await account.clearSession({ prepare: false })
+  }
   const callback = url.searchParams.get('token')
   if (callback) {
     const state = url.searchParams.get('account_state')

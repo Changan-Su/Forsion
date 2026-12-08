@@ -26,6 +26,7 @@ import { accountBridgeAvailable, museAvailable } from '../features/runtime'
 import { presentResetCardCeremony } from './ResetCardCeremony'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
+import { AccountWebEntrySection, useWebEntryPanel } from './AccountWebEntrySection'
 import { quotaPromptTelemetry } from '../telemetrySend'
 import { LocalUnitIcon, useLocalUnits } from './localUnits'
 import { LocalUnitDialogHost } from './LocalUnitDialogs'
@@ -502,10 +503,14 @@ export const AccountCard: React.FC<{
   // Unit 段(只在真桌面主窗,排在最上面):面板加宽到 320,整张限高 = 头像上沿往上到窗口顶留 8px(既不出窗口、也不压头像),
   // 多出来的只滚 Unit 那一段(base.css .account-pop--units)。
   const units = !!menu && unitPanelAvailable()
+  // 网页公开入口:同一运营方的公共 Unit 名册(AccountWebEntrySection),同样排在最上面;和设备的 Unit 段互斥(桌面主窗才有那段)
+  const entryRows = useWebEntryPanel(!!menu && !units && loggedIn, locale === 'en' ? 'en' : 'zh')
+  const unitsTop = units || !!entryRows
   // Keep a single fade target, including rows that mount while the panel is animating.
-  const menuContent = menu && <div className={units ? 'ap-body' : undefined}>
+  const menuContent = menu && <div className={unitsTop ? 'ap-body' : undefined}>
       {/* Unit 段在最上面(方案图 ②):这台电脑 / 我的设备 / 管理 Unit…,分隔线以下才是账号头部和账号项 */}
       {units && <AccountUnitSection onClose={() => setMenu(null)} onToast={onToast} />}
+      {entryRows && <AccountWebEntrySection rows={entryRows} />}
       {/* 头部 = 进「Forsion 云端 → 账号」(资料、会员、安全都在那);没有那几页的宿主只是个标题 */}
       <div
         className={`ap-head${webItems.head ? ' ap-head--link' : ''}`}
@@ -609,8 +614,8 @@ export const AccountCard: React.FC<{
   </div>
   const menuEl = menu ? createPortal(
     <OverlayAt
-      className={`account-pop${units ? ' account-pop--units' : ''}`}
-      style={units ? { '--ap-max': `${Math.max(0, menu.anchorTop - 8) / zoomOf(document.body)}px` } as React.CSSProperties : undefined}
+      className={`account-pop${unitsTop ? ' account-pop--units' : ''}`}
+      style={unitsTop ? { '--ap-max': `${Math.max(0, menu.anchorTop - 8) / zoomOf(document.body)}px` } as React.CSSProperties : undefined}
       innerRef={(el) => { popRef.current = el }}
       x={menu.x}
       y={menu.y}

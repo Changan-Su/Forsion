@@ -1078,6 +1078,26 @@ if (new URLSearchParams(location.search).has('dock')) {
         delete w.tangu!.unitsList
         delete w.tangu!.unitHostStatus
         w.tangu!.unitPublicEntry = true
+        // &entries[=asleep|offline|unlisted|one|fail]:运营方的公共 Unit 名册(window.tangu.unitWebEntries,AccountWebEntrySection)。
+        // 本页假装在第一个入口里(__unitEntryHere:harness.html 不在任何入口路径下);unlisted = 本页不在名册里;one = 只有一个入口;
+        // fail = 名册接口回 500(从没读到过 → 不画)。调用次数记在 window.__entryCalls。
+        const entriesQ = panelQ.get('entries')
+        if (entriesQ !== null) {
+          const home = 'https://app.example.com/web/', other = 'https://other.example.com/web/'
+          const ew = window as unknown as { __unitEntryHere?: string; __entryCalls: number }
+          ew.__unitEntryHere = entriesQ === 'unlisted' ? 'https://elsewhere.example.com/web/' : `${home}deep/link`
+          ew.__entryCalls = 0
+          const rows = [
+            { id: 'home', url: home, name: { zh: '默认', en: 'Default' }, place: { zh: '主站', en: 'Main' }, status: null },
+            { id: 'other', url: other, name: { zh: '另一个入口', en: 'Other entry' }, place: { zh: '远方', en: 'Far' },
+              status: entriesQ === 'asleep' || entriesQ === 'offline' ? entriesQ : 'online' },
+          ]
+          w.tangu!.unitWebEntries = async () => {
+            ew.__entryCalls++
+            if (entriesQ === 'fail') return { status: 500, json: null }
+            return { status: 200, json: { entries: entriesQ === 'one' ? rows.slice(0, 1) : rows } }
+          }
+        }
       }
       // &local[=self|unreadable|failed]:本机多 Unit 的桥桩(window.tangu.localUnits;主进程那半由 e2e:localunits 真跑)。
       // 名册四行:跑着的、没跑的(路径很长,考省略)、找不到的、对不上的。self = 当前进程就是第一行那台文件夹 Unit;
