@@ -4,32 +4,35 @@
  *
  * 拓展面 = 原插件这一版登记过 / 声明过的**名字**:命令 id、视图 id(它自己的短名,运行中登记进 store 的)、manifest `events`
  * 声明的活动名、本机见这一版真记成功过却没声明的活动名(第 1 期体检收的证据,`forsion.pluginAddons.events` 的 logged 里
- * 版本对得上的那几个)。只记名字:不记代码、不记用户数据、不记界面结构(界面结构摘要是第 6 步的事)。成就 id 不记:它只在
- * 有拓展在听时才经过宿主,而且常常是按卡片 / 卡组现拼的(可能带用户的内容)。
+ * 版本对得上的那几个;那份记录原样留着,体检判点名的活动信号照旧读它)。只记名字:不记代码、不记用户数据、不记界面结构
+ * (界面结构摘要是第 6 步的事)。成就 id 不记:它只在有拓展在听时才经过宿主,而且常常是按卡片 / 卡组现拼的(可能带用户的内容)。
  *
- * 存哪:localStorage(各窗口同源共用),一把 key 一个原插件 / 一个拓展(坏了一把不连累别的):
+ * 存哪:localStorage,一把 key 一个原插件 / 一个拓展(坏了一把不连累别的),**只主窗写**(唯一的写者:不会两个窗口读改写互相盖掉、
+ * 也不会几个窗口各跑一版时你淘汰我、我淘汰你地来回写;设置浮窗、独立窗的登记和主窗是同一份插件代码,不另记):
  *   `forsion.pluginAddons.surface.v1.<原插件运行身份>`  AddonSurfaceRecord:最近见过的 3 个版本各一份
  *   `forsion.pluginAddons.checked.v1.<拓展运行身份>`    AddonCheckupRecord:上次体检时原插件是哪一版、拓展当时的整体状态
  * 记的时机(control.ts 体检里):
  *   · 快照:只给**装着拓展**的原插件记(按插件表里叠在它上面的拓展算,含被宿主停住的、挡下的;拓展那一层要起着 —— 它是开关开着、
  *     有拓展想跑时才起的,拓展全都被用户关掉时不记:拓展没在这些版本上跑过,用不着);原插件这一版在跑、setup 落定之后
- *     才记(落定之前登记还没齐,记了就是半份)。同一版本内只增不减(运行中才登记的后出现,取并集);每类名字满
- *     ADDON_SURFACE_NAME_CAP 个不再加并记下「满了」(满了的那一类「消失」判不了);每个原插件留最近 ADDON_SURFACE_VERSIONS 个版本,
- *     超了丢**最久没见过的**那个(这个窗口见它换到某一版时把那一版挪到最新;只在换版那一刻挪,别的窗口写了不跟着挪 ——
- *     两个窗口一时各跑一版时不会你挪我挪地来回写)。只在内容真变了才写(别的窗口收到 storage 事件会重新体检)。
- *   · 上次体检:只主窗写(各窗口算出来的状态可能不同,比如设置浮窗不开视图);拓展在跑、原插件在跑且落定时才写,结果
- *     (原插件版本 / 拓展版本 / 状态)变了才写。拓展或原插件这次没列出来、没在跑:不写也不删。
+ *     才记(落定之前登记还没齐,记了就是半份)。同一版本内只增不减(运行中才登记的后出现,取并集,另记在 `late` 里);
+ *     每类名字满 ADDON_SURFACE_NAME_CAP 个不再加;每个原插件留最近 ADDON_SURFACE_VERSIONS 个版本,超了丢**最久没见过的**那个
+ *     (主窗每次见它换到某一版 —— 含起动后第一次见 —— 把那一版挪到最新;此刻这一版不会被丢)。只在内容真变了才写。
+ *   · 上次体检:拓展在跑、它自己和原插件都落定、原插件不是开发副本时才写,结果(原插件版本 / 拓展版本 / 状态)变了才写。
+ *     拓展停下(熔断 / 关掉 / 加载失败)或这次没列出来:不写也不删 —— 这份说的是它上一次真在跑时的样子(这样拓展关着的时候
+ *     原插件换了版,下次打开时第 2 步还看得出「换过」)。
+ * 「不完整」要记下来(`incomplete`):那一类满了没记全,或那一刻读不出体检的证据(活动名)。比较时不完整的那一类「消失 / 新增」都判不了。
  * 开发副本(原插件是开发中的副本:版本号不变、内容在变):快照和上次体检都**不记**(读的时候也当没记过):开发副本和同 id 同版本的
  *   安装版混在一份里,作者删掉的命令会一直留在并集里,换回安装版又像「换了版本」,都是误报。
  * 沙箱(插件沙箱 / 演示舞台那份 Forsion,`window.tangu.sandbox.self` 在):两份记录都只记在内存里,不写存储。沙箱本来就用自己的
  *   --user-data-dir,写的也不是用户那份;这里再明确一层,单测钉得住。
+ * 往后加字段:v1 里认不得的字段读的时候原样留着、写回时带上(新版本加的字段不会被旧版本抹掉);改变判断含义的改动升 v2。
  *
  * 读失败 = 「不知道」(⚠️ 不是「没有」):
  *   · key 不存在 = 还没记过('none');存在但解析不了 / 不是这个形状(哪一条不对就整份不认)/ 存储用不了 = 'unknown'。
  *   · 'unknown' 时不写、不覆盖原值(留着),另报一条开发日志(同一份原文只报一次)。比较函数遇到它返回「不知道」,调用方不能把它
  *     当成「没有这个命令」。
  *
- * 测试:surface.test.ts(并集、上限、坏数据不覆盖、不知道的传播、沙箱隔离、开发副本)。
+ * 测试:surface.test.ts(并集、上限、坏数据不覆盖、不知道的传播、沙箱隔离、开发副本、只主窗写)。
  */
 import { ADDON_STATES } from './state'
 import type { AddonState } from './types'
@@ -46,23 +49,25 @@ export const ADDON_SURFACE_NAME_CAP = 500
 export type AddonSurfaceKind = 'commands' | 'views' | 'events' | 'logged'
 const KINDS: readonly AddonSurfaceKind[] = ['commands', 'views', 'events', 'logged']
 
-/** 原插件某一版的拓展面(只有名字)。 */
+/** 原插件某一版的拓展面(只有名字;各类名字都按字典序存)。 */
 export interface AddonSurfaceSnapshot {
   /** 原插件的版本(manifest version)。 */
   version: string
-  /** 它登记过的命令 id(它自己的短名)。各类名字都按字典序存。 */
+  /** 它登记过的命令 id(它自己的短名)。 */
   commands: string[]
   /** 它登记过的视图 id。 */
   views: string[]
-  /** 它 manifest `events` 声明的活动名。 */
+  /** 它 manifest `events` 声明的活动名(清单里写的,是全的)。 */
   events: string[]
-  /** 本机见这一版真记成功过、却没声明的活动名(体检的证据)。 */
+  /** 本机见这一版真记成功过、却没声明的活动名(体检的证据;运行中才见得到,从来不算全)。 */
   logged: string[]
-  /** 哪几类满了 ADDON_SURFACE_NAME_CAP 个没再加(那一类「消失」判不了)。 */
-  truncated: AddonSurfaceKind[]
+  /** 运行中才出现的命令 / 视图(这一版第一次落定时还没登记、后来才登记的):新版里没见到只算「不知道」。 */
+  late: { commands: string[]; views: string[] }
+  /** 哪几类可能没记全:满了 ADDON_SURFACE_NAME_CAP 个,或记的那一刻读不出体检的证据(logged)。那一类的「消失 / 新增」判不了。 */
+  incomplete: AddonSurfaceKind[]
   /** 第一次记下这一版的时间(毫秒)。 */
   first: number
-  /** 最近一次有窗口见它换到这一版的时间(毫秒;淘汰按它)。 */
+  /** 最近一次见它换到这一版的时间(毫秒;淘汰按它)。 */
   seen: number
 }
 
@@ -102,10 +107,20 @@ const memory = new Map<string, string>()
 const inSandbox = (): boolean => {
   try { return typeof window !== 'undefined' && !!window.tangu?.sandbox?.self } catch { return false }
 }
+/** 读不出来 / 用不了的,同一份原文(或同一种错)报过一次就不再报(key → 原文)。 */
+const warned = new Map<string, string>()
+function warnOnce(key: string, what: string, why: string): void {
+  if (warned.get(key) === what) return
+  warned.set(key, what)
+  console.warn(`[amadeus] ${key} ${why}; treated as unknown and left as it is`)
+}
 /** undefined = 存储用不了。 */
 function getRaw(key: string): string | null | undefined {
   if (inSandbox()) return memory.has(key) ? memory.get(key)! : null
-  try { return localStorage.getItem(key) } catch { return undefined }
+  try { return localStorage.getItem(key) } catch (e) {
+    warnOnce(key, `\u0000${String(e)}`, 'cannot be read (storage unavailable)')
+    return undefined
+  }
 }
 function setRaw(key: string, value: string): boolean {
   if (inSandbox()) { memory.set(key, value); return true }
@@ -115,21 +130,13 @@ function setRaw(key: string, value: string): boolean {
   }
 }
 
-/** 读不出来的原文报过一次就不再报(key → 原文)。 */
-const warned = new Map<string, string>()
-function warnUnreadable(key: string, raw: string): void {
-  if (warned.get(key) === raw) return
-  warned.set(key, raw)
-  console.warn(`[amadeus] ${key} is unreadable; treated as unknown and left as it is`)
-}
-
 function read<T>(key: string, parse: (v: unknown) => T | null): AddonRecordRead<T> {
   const raw = getRaw(key)
   if (raw === undefined) return { kind: 'unknown' }
   if (raw === null) return { kind: 'none' }
   let value: T | null = null
   try { value = parse(JSON.parse(raw)) } catch { value = null }
-  if (value === null) { warnUnreadable(key, raw); return { kind: 'unknown' } }
+  if (value === null) { warnOnce(key, raw, 'is unreadable'); return { kind: 'unknown' } }
   return { kind: 'ok', value }
 }
 
@@ -137,33 +144,36 @@ function read<T>(key: string, parse: (v: unknown) => T | null): AddonRecordRead<
 
 const isStr = (x: unknown): x is string => typeof x === 'string'
 const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
-const strArray = (x: unknown): x is string[] => Array.isArray(x) && x.every(isStr)
 const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const names = (x: unknown): x is string[] => Array.isArray(x) && x.length <= ADDON_SURFACE_NAME_CAP && x.every(isStr)
 
-/** 只认整份都对得上形状的;哪一条不对就整份当读不出来(不悄悄丢掉其中一条)。 */
+/** 只认整份都对得上形状的;哪一条不对就整份当读不出来(不悄悄丢掉其中一条)。认不得的字段原样留着(写回时带上)。 */
 function parseSurface(v: unknown): AddonSurfaceRecord | null {
   if (!isObj(v) || v.v !== 1 || !isStr(v.packageId) || !Array.isArray(v.versions) || v.versions.length > ADDON_SURFACE_VERSIONS) return null
   const versions: AddonSurfaceSnapshot[] = []
   const seen = new Set<string>()
   for (const x of v.versions) {
     if (!isObj(x) || !isStr(x.version) || !x.version || seen.has(x.version) || !isTime(x.first) || !isTime(x.seen)) return null
-    if (!KINDS.every((k) => strArray(x[k]) && (x[k] as string[]).length <= ADDON_SURFACE_NAME_CAP)) return null
-    if (!strArray(x.truncated) || !x.truncated.every((k) => (KINDS as readonly string[]).includes(k))) return null
+    if (!KINDS.every((k) => names(x[k]))) return null
+    if (!isObj(x.late) || !names(x.late.commands) || !names(x.late.views)) return null
+    if (!Array.isArray(x.incomplete) || !x.incomplete.every((k) => (KINDS as readonly unknown[]).includes(k))) return null
     seen.add(x.version)
     versions.push({
+      ...x,
       version: x.version,
       commands: [...x.commands as string[]], views: [...x.views as string[]], events: [...x.events as string[]], logged: [...x.logged as string[]],
-      truncated: [...x.truncated] as AddonSurfaceKind[],
+      late: { ...x.late, commands: [...x.late.commands as string[]], views: [...x.late.views as string[]] },
+      incomplete: [...x.incomplete] as AddonSurfaceKind[],
       first: x.first, seen: x.seen,
     })
   }
-  return { v: 1, packageId: v.packageId, versions }
+  return { ...v, v: 1, packageId: v.packageId, versions }
 }
 
 function parseCheckup(v: unknown): AddonCheckupRecord | null {
   if (!isObj(v) || v.v !== 1 || !isStr(v.base) || !isStr(v.baseVersion) || !isStr(v.addonVersion) || !isTime(v.at)) return null
   if (!isStr(v.state) || !(ADDON_STATES as readonly string[]).includes(v.state)) return null
-  return { v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, state: v.state as AddonState, at: v.at }
+  return { ...v, v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, state: v.state as AddonState, at: v.at }
 }
 
 // ── 拓展面快照 ──────────────────────────────────────────────────────────────────
@@ -181,6 +191,8 @@ export interface AddonSurfaceObservation {
   views: readonly string[]
   events: readonly string[]
   logged: readonly string[]
+  /** 这一刻体检的证据读不出来(`forsion.pluginAddons.events` 坏了 / 存储用不了):`logged` 不全,记成不完整。 */
+  loggedUnknown?: boolean
 }
 
 /** 整份记录(给第 2、6 步列出有哪几个版本)。 */
@@ -198,8 +210,9 @@ export function addonSurface(baseId: string, version: string, opts?: { dev?: boo
 }
 
 /**
- * 把这一刻的拓展面并进记录。`transition` = 这个窗口刚见原插件换到这一版(或第一次见它):把这一版挪到最新(淘汰按它)。
- * 同一版本只增不减;每类满 ADDON_SURFACE_NAME_CAP 个不再加、记下满了;超过 ADDON_SURFACE_VERSIONS 个版本丢最久没见过的那个
+ * 把这一刻的拓展面并进记录(只主窗调)。`transition` = 主窗刚见原插件换到这一版(或起动后第一次见它):把这一版挪到最新,
+ * 这一次的名字算「落定时就有的」;不是 transition 时新出现的命令 / 视图另记进 `late`(运行中才登记的)。
+ * 同一版本只增不减;每类满 ADDON_SURFACE_NAME_CAP 个不再加、记下不完整;超过 ADDON_SURFACE_VERSIONS 个版本丢最久没见过的那个
  * (此刻这一版刚挪到最新,不会被丢)。内容没变 → 'same'(不写)。原值读不出来 → 'unknown'(不写、不覆盖)。开发副本 → 'same'(不记)。
  */
 export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition: boolean; now?: number }): AddonRecordWrite {
@@ -214,29 +227,31 @@ export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition:
   const newest = (): number => Math.max(now, ...rec.versions.map((x) => x.seen + 1)) // 严格比别的都新:排序后一定在最后
   let snap = rec.versions.find((x) => x.version === o.version)
   if (!snap) {
-    snap = { version: o.version, commands: [], views: [], events: [], logged: [], truncated: [], first: now, seen: newest() }
+    snap = { version: o.version, commands: [], views: [], events: [], logged: [], late: { commands: [], views: [] }, incomplete: [], first: now, seen: newest() }
     rec.versions.push(snap)
     changed = true
   } else if (opts.transition && rec.versions[rec.versions.length - 1] !== snap) {
     snap.seen = newest()
     changed = true
   }
+  const incomplete = (kind: AddonSurfaceKind): void => { if (!snap!.incomplete.includes(kind)) { snap!.incomplete.push(kind); changed = true } }
   for (const kind of KINDS) {
     const list = snap[kind]
     const have = new Set(list)
     for (const name of o[kind]) {
       if (!isStr(name) || !name || have.has(name)) continue
-      if (list.length >= ADDON_SURFACE_NAME_CAP) {
-        if (!snap.truncated.includes(kind)) { snap.truncated.push(kind); changed = true }
-        break
-      }
+      if (list.length >= ADDON_SURFACE_NAME_CAP) { incomplete(kind); break }
       list.push(name)
       have.add(name)
+      if (!opts.transition && (kind === 'commands' || kind === 'views')) snap.late[kind].push(name)
       changed = true
     }
   }
+  if (o.loggedUnknown) incomplete('logged')
   if (!changed) return 'same'
   for (const kind of KINDS) snap[kind].sort()
+  snap.late.commands.sort()
+  snap.late.views.sort()
   rec.versions.sort((a, b) => a.seen - b.seen)
   while (rec.versions.length > ADDON_SURFACE_VERSIONS) {
     const drop = rec.versions.findIndex((x) => x !== snap) // 最久没见过的(此刻这一版除外)
@@ -245,7 +260,7 @@ export function noteAddonSurface(o: AddonSurfaceObservation, opts: { transition:
   return setRaw(key, JSON.stringify(rec)) ? 'wrote' : 'unsaved'
 }
 
-/** 一类名字在两版之间的差别。`unknown`:判不了的(那一类满了没记全,或只是「本机见它记过」、新版还没见到)。 */
+/** 一类名字在两版之间的差别。`unknown`:判不了的(那一类没记全、运行中才登记的、或只是「本机见它记过」而新版还没见到)。 */
 export interface AddonNameDiff {
   added: string[]
   removed: string[]
@@ -257,39 +272,39 @@ export interface AddonSurfaceDiff {
   to: string
   commands: AddonNameDiff
   views: AddonNameDiff
-  /** 活动名:声明的 ∪ 本机见它记过的。旧版声明过、新版没声明也没见记过 → removed;旧版只是见它记过、新版还没见 → unknown。 */
+  /** 声明的活动名(清单里的,两版都是全的)。 */
   events: AddonNameDiff
+  /** 声明过、新版没声明的那几个,新版里有没有见它照样记(第 1 期体检的判法:见它记过就还在)。只列判得出的;判不了的进 unknown。 */
+  stillLogged: { kept: string[]; unknown: string[] }
 }
 
 /** 比较的结果:比得出来 / 不知道(哪一版还没记过、记录读不出来、开发副本)。⚠️ 不知道 ≠ 没有这个命令。 */
 export type AddonSurfaceComparison = ({ known: true } & AddonSurfaceDiff) | { known: false; reason: 'unreadable' | 'not-recorded' }
 
-function diffNames(a: readonly string[], b: readonly string[], aFull: boolean, bFull: boolean): AddonNameDiff {
+function diffNames(a: readonly string[], b: readonly string[], aFull: boolean, bFull: boolean, vagueInA: ReadonlySet<string> = new Set()): AddonNameDiff {
   const A = new Set(a), B = new Set(b)
   const added = b.filter((x) => !A.has(x))
   const removed = a.filter((x) => !B.has(x))
   return {
     added: aFull ? added : [],
-    removed: bFull ? removed : [],
-    unknown: [...(aFull ? [] : added), ...(bFull ? [] : removed)],
+    removed: bFull ? removed.filter((x) => !vagueInA.has(x)) : [],
+    unknown: [...(aFull ? [] : added), ...(bFull ? removed.filter((x) => vagueInA.has(x)) : removed)],
   }
 }
 
 /** 两份快照的差别(纯函数)。 */
 export function diffAddonSurface(a: AddonSurfaceSnapshot, b: AddonSurfaceSnapshot): AddonSurfaceDiff {
-  const full = (s: AddonSurfaceSnapshot, k: AddonSurfaceKind): boolean => !s.truncated.includes(k)
-  const eventsFull = (s: AddonSurfaceSnapshot): boolean => full(s, 'events') && full(s, 'logged')
-  const names = (s: AddonSurfaceSnapshot): string[] => [...new Set([...s.events, ...s.logged])]
-  const ev = diffNames(names(a), names(b), eventsFull(a), eventsFull(b))
-  // 旧版只是「见它记过」(没声明)的名字,新版没见到:新版可能还没记,判不了
-  const declaredA = new Set(a.events)
-  const vague = ev.removed.filter((x) => !declaredA.has(x))
+  const full = (s: AddonSurfaceSnapshot, k: AddonSurfaceKind): boolean => !s.incomplete.includes(k)
+  const events = diffNames(a.events, b.events, full(a, 'events'), full(b, 'events'))
+  // 旧版声明过、新版不声明的:新版见它记过 = 照旧在记;没见过时 logged 不全(读不出证据)就判不了,全的话 = 还没见到(体检判没对上的同一口径)
+  const kept = events.removed.filter((x) => b.logged.includes(x))
   return {
     from: a.version,
     to: b.version,
-    commands: diffNames(a.commands, b.commands, full(a, 'commands'), full(b, 'commands')),
-    views: diffNames(a.views, b.views, full(a, 'views'), full(b, 'views')),
-    events: { added: ev.added, removed: ev.removed.filter((x) => declaredA.has(x)), unknown: [...ev.unknown, ...vague] },
+    commands: diffNames(a.commands, b.commands, full(a, 'commands'), full(b, 'commands'), new Set(a.late.commands)),
+    views: diffNames(a.views, b.views, full(a, 'views'), full(b, 'views'), new Set(a.late.views)),
+    events,
+    stillLogged: { kept, unknown: full(b, 'logged') ? [] : events.removed.filter((x) => !kept.includes(x)) },
   }
 }
 
@@ -312,8 +327,11 @@ export function addonLastCheckup(addonId: string): AddonRecordRead<AddonCheckupR
   return read(`${ADDON_CHECKED_PREFIX}${addonId}`, parseCheckup)
 }
 
-/** 记下这一次体检的结果(只主窗调)。原插件版本 / 拓展版本 / 状态都没变 → 'same';原值读不出来 → 'unknown'(不写)。
- *  `previous` 是写之前读到的那份(第 2 步判「版本变了」就看它)。 */
+/**
+ * 记下这一次体检的结果(只主窗调)。原插件版本 / 拓展版本 / 状态都没变 → 'same';原值读不出来 → 'unknown'(不写)。
+ * `previous` 是写之前读到的那份:第 2 步判「原插件换了版本」就在这里接(previous.baseVersion ≠ 这一次)。⚠️ 写成之后旧的那份
+ * 就没了 —— 第 2 步要是需要失败后重试 / 重启后接着处理这次换版,得在写之前另记一份待处理的「从哪版到哪版」。
+ */
 export function noteAddonCheckup(addonId: string, next: Omit<AddonCheckupRecord, 'v' | 'at'>, now = Date.now()): { result: AddonRecordWrite; previous: AddonRecordRead<AddonCheckupRecord> } {
   const key = `${ADDON_CHECKED_PREFIX}${addonId}`
   const previous = read(key, parseCheckup)
@@ -322,7 +340,10 @@ export function noteAddonCheckup(addonId: string, next: Omit<AddonCheckupRecord,
     const p = previous.value
     if (p.base === next.base && p.baseVersion === next.baseVersion && p.addonVersion === next.addonVersion && p.state === next.state) return { result: 'same', previous }
   }
-  const rec: AddonCheckupRecord = { v: 1, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now }
+  const rec: AddonCheckupRecord = {
+    ...(previous.kind === 'ok' ? previous.value : {}), // 认不得的字段原样带上
+    v: 1, base: next.base, baseVersion: next.baseVersion, addonVersion: next.addonVersion, state: next.state, at: now,
+  }
   return { result: setRaw(key, JSON.stringify(rec)) ? 'wrote' : 'unsaved', previous }
 }
 

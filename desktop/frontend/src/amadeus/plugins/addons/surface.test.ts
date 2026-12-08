@@ -2,18 +2,20 @@
 /**
  * 插件拓展第 2 期第 1 步「地基」:原插件「拓展面」按版本落盘的快照 + 每个拓展上次体检的记录(addons/surface.ts),
  * 以及体检里什么时候记(control.ts noteSurfaces / noteCheckups)。钉:
- *  ① 存取(纯存储):同一版本取并集、内容没变不写;每类名字封顶并记下「满了」;每个原插件留 3 个版本,丢最久没见过的、
- *     不丢此刻这一版;坏数据(整份 / 一条)当「不知道」:不写、不覆盖、开发日志只报一次;key 不在 = 还没记过;
- *     存储用不了 = 不知道;
- *  ② 比较:新增 / 消失 / 不知道 —— 哪一版没记过 / 记录读不出来 → 比不出来(不是「没有这个命令」);满了的那一类、
- *     旧版只是「见它记过」的活动名 → 判不了;
+ *  ① 存取(纯存储):同一版本取并集、内容没变不写、运行中才出现的记进 late;每类名字封顶并记下不完整;每个原插件留 3 个版本,
+ *     丢最久没见过的、不丢此刻这一版;坏数据(整份 / 一条)当「不知道」:不写、不覆盖、开发日志只报一次;key 不在 = 还没记过;
+ *     存储用不了 = 不知道(也报一次);认不得的字段写回时原样带上;
+ *  ② 比较:新增 / 消失 / 不知道 —— 哪一版没记过 / 记录读不出来 → 比不出来(不是「没有这个命令」);不完整的那一类、
+ *     运行中才登记的 → 判不了;声明的活动单独比,声明撤掉的那几个新版还见没见它记(证据读不出来 → 判不了);
  *  ③ 沙箱:只记在内存里,localStorage 一个字不写;开发副本:不记、读也当没记过;
  *  ④ 上次体检的记录:变了才写、读不出来不写、写之前读到的那份交回(第 2 步判「版本变了」用);
- *  ⑤ 体检里(真 store):只给装着拓展的原插件记、落定之后才记;运行中才登记的命令并进同一版;换版后两版都在、比得出改名;
- *     开发副本的原插件不记;只主窗写上次体检;别的窗口写了快照 → 再并一次(丢掉的那一边补回来),没变就不写(不会来回写);
+ *  ⑤ 体检里(真 store):只给装着拓展的原插件记、落定之后才记;运行中才登记的命令并进同一版(记进 late);换版后两版都在、
+ *     比得出改名;开发副本的原插件不记;两份都只主窗写;快照被外面改了 → 再并一次补回来,没变就不写;证据读不出来 → logged 记不完整;
  *     快照读不出来时照常体检、照常起拓展(读不到 ≠ 没有,也不当成拓展出错)。
- * 负对照(实跑,见 PR):noteAddonSurface 不认「读不出来」直接当空的写 → ①「坏数据」两条红;淘汰不排除此刻这一版 → ①「3 个版本」红;
- *  diffAddonSurface 不看 truncated → ②「满了」红;noteSurfaces 去掉「落定」那道 → ⑤「落定之后才记」红。
+ * 负对照(实跑,见 PR):noteAddonSurface 不认「读不出来」直接当空的写 → ①「坏数据」「存储用不了」、⑤「读不出来」三条红;
+ *  新来的一版不保证排最新 → ①「3 个版本」红;diffAddonSurface 不看 incomplete → ②「判不了」红;noteSurfaces 去掉「落定」那道 →
+ *  ⑤「落定之后才记」红;去掉「开发副本不记」→ ⑤「开发副本」红;noteSurfaces 不限主窗 → ⑤「非主窗」红;
+ *  证据读不出来时不标不完整 → ⑤「证据读不出来」红。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
@@ -105,16 +107,18 @@ describe('① 存取', () => {
     expect(surface.noteAddonSurface(obs('1.0.0', { commands: ['export'] }), { transition: true, now: 4 })).toBe('same') // 已是最新那一版:换版也不挪
     expect(set).not.toHaveBeenCalled()
     const r = surface.addonSurface('flashcards', '1.0.0')
-    expect(r.kind === 'ok' && r.value).toMatchObject({ version: '1.0.0', commands: ['export', 'start-review'], views: ['review', 'stats'], truncated: [], first: 1, seen: 1 })
+    // 第一次(换版那一刻)见到的不算运行中才登记的;后来才出现的 start-review、stats 记进 late
+    expect(r.kind === 'ok' && r.value).toMatchObject({ version: '1.0.0', commands: ['export', 'start-review'], views: ['review', 'stats'], incomplete: [], first: 1, seen: 1,
+      late: { commands: ['start-review'], views: ['stats'] } })
     expect(stored()).toMatchObject({ v: 1, packageId: 'flashcards' })
   })
 
-  it('每类名字封顶:满了不再加、记下满了', () => {
+  it('每类名字封顶:满了不再加、记下不完整', () => {
     const many = Array.from({ length: surface.ADDON_SURFACE_NAME_CAP + 5 }, (_, i) => `cmd-${i}`)
     surface.noteAddonSurface(obs('1.0.0', { commands: many, views: ['review'] }), { transition: true })
     const r = surface.addonSurface('flashcards', '1.0.0')
     expect(r.kind === 'ok' && r.value.commands.length).toBe(surface.ADDON_SURFACE_NAME_CAP)
-    expect(r.kind === 'ok' && r.value.truncated).toEqual(['commands'])
+    expect(r.kind === 'ok' && r.value.incomplete).toEqual(['commands'])
     const set = vi.spyOn(localStorage, 'setItem')
     expect(surface.noteAddonSurface(obs('1.0.0', { commands: many }), { transition: false })).toBe('same') // 满了:再来也不写
     expect(set).not.toHaveBeenCalled()
@@ -134,7 +138,8 @@ describe('① 存取', () => {
 
   it('坏数据(整份坏 / 一条坏)= 不知道:不写、不覆盖原值,开发日志同一份原文只报一次', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    for (const raw of ['{ broken', JSON.stringify({ v: 1, packageId: 'flashcards', versions: [{ version: '1.0.0', commands: [1], views: [], events: [], logged: [], truncated: [], first: 1, seen: 1 }] })]) {
+    const entry = { version: '1.0.0', commands: [1], views: [], events: [], logged: [], late: { commands: [], views: [] }, incomplete: [], first: 1, seen: 1 }
+    for (const raw of ['{ broken', JSON.stringify({ v: 1, packageId: 'flashcards', versions: [entry] }), JSON.stringify({ v: 1, packageId: 'flashcards', versions: [{ ...entry, commands: [], late: null }] })]) {
       warn.mockClear()
       surface.resetAddonSurfaceForTest()
       localStorage.setItem(KEY, raw)
@@ -147,27 +152,46 @@ describe('① 存取', () => {
     }
   })
 
-  it('key 不在 = 还没记过;存储用不了 = 不知道', () => {
+  it('认不得的字段(以后的版本在 v1 里加的)写回时原样带上', () => {
+    surface.noteAddonSurface(obs('1.0.0', { commands: ['export'] }), { transition: true, now: 1 })
+    const rec = stored()
+    rec.future = { pending: ['1.0.0', '1.1.0'] }
+    rec.versions[0].layout = 'digest'
+    localStorage.setItem(KEY, JSON.stringify(rec))
+    surface.noteAddonSurface(obs('1.0.0', { commands: ['late-one'] }), { transition: false, now: 2 })
+    expect(stored()).toMatchObject({ future: { pending: ['1.0.0', '1.1.0'] }, versions: [{ layout: 'digest', commands: ['export', 'late-one'] }] })
+    const ck = `${surface.ADDON_CHECKED_PREFIX}anki`
+    localStorage.setItem(ck, JSON.stringify({ v: 1, base: 'flashcards', baseVersion: '1.0.0', addonVersion: '0.1.0', state: 'running', at: 1, pendingFrom: '0.9.0' }))
+    surface.noteAddonCheckup('anki', { base: 'flashcards', baseVersion: '1.1.0', addonVersion: '0.1.0', state: 'mismatch' }, 2)
+    expect(JSON.parse(localStorage.getItem(ck)!)).toEqual({ v: 1, base: 'flashcards', baseVersion: '1.1.0', addonVersion: '0.1.0', state: 'mismatch', at: 2, pendingFrom: '0.9.0' })
+  })
+
+  it('key 不在 = 还没记过;存储用不了 = 不知道(开发日志报一次)', () => {
     expect(surface.addonSurface('flashcards', '1.0.0')).toEqual({ kind: 'none' })
     expect(surface.addonSurfaceRecord('flashcards')).toEqual({ kind: 'none' })
     surface.noteAddonSurface(obs('1.0.0'), { transition: true })
     expect(surface.addonSurface('flashcards', '2.0.0')).toEqual({ kind: 'none' })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(localStorage, 'getItem').mockImplementation(() => { throw new Error('SecurityError') })
     expect(surface.addonSurface('flashcards', '1.0.0')).toEqual({ kind: 'unknown' })
+    expect(surface.addonSurface('flashcards', '1.0.0')).toEqual({ kind: 'unknown' })
+    expect(warn).toHaveBeenCalledTimes(1)
     expect(surface.noteAddonSurface(obs('1.0.0', { commands: ['x'] }), { transition: true })).toBe('unknown')
     expect(surface.compareAddonSurface('flashcards', '1.0.0', '2.0.0')).toEqual({ known: false, reason: 'unreadable' })
   })
 })
 
 describe('② 比较:新增 / 消失 / 不知道', () => {
-  it('两版都记过:命令改名 = 一条消失一条新增;视图、声明的活动同理', () => {
-    surface.noteAddonSurface(obs('1.0.0', { commands: ['export', 'start-review'], views: ['review'], events: ['review', 'streak'] }), { transition: true, now: 1 })
-    surface.noteAddonSurface(obs('1.1.0', { commands: ['export-deck', 'start-review'], views: ['review', 'stats'], events: ['streak'] }), { transition: true, now: 2 })
+  it('两版都记过:命令改名 = 一条消失一条新增;视图、声明的活动同理;声明撤掉的活动新版还见不见它记', () => {
+    surface.noteAddonSurface(obs('1.0.0', { commands: ['export', 'start-review'], views: ['review'], events: ['review', 'streak', 'sync'] }), { transition: true, now: 1 })
+    surface.noteAddonSurface(obs('1.1.0', { commands: ['export-deck', 'start-review'], views: ['review', 'stats'], events: [], logged: ['sync'] }), { transition: true, now: 2 })
     expect(surface.compareAddonSurface('flashcards', '1.0.0', '1.1.0')).toEqual({
       known: true, from: '1.0.0', to: '1.1.0',
       commands: { added: ['export-deck'], removed: ['export'], unknown: [] },
       views: { added: ['stats'], removed: [], unknown: [] },
-      events: { added: [], removed: ['review'], unknown: [] },
+      events: { added: [], removed: ['review', 'streak', 'sync'], unknown: [] },
+      // sync 撤了声明但新版照记(体检那边算对上);review / streak 新版还没见它记(体检那边算没对上,记一次就复原)
+      stillLogged: { kept: ['sync'], unknown: [] },
     })
   })
 
@@ -181,16 +205,19 @@ describe('② 比较:新增 / 消失 / 不知道', () => {
     expect(surface.compareAddonSurface('flashcards', '1.0.0', '1.1.0')).toEqual({ known: false, reason: 'unreadable' })
   })
 
-  it('判不了的进 unknown:满了的那一类;旧版只是「见它记过」(没声明)的活动名、新版还没见到', () => {
+  it('判不了的进 unknown:不完整的那一类;旧版运行中才登记的;声明撤掉而新版的证据读不出来', () => {
     const many = Array.from({ length: surface.ADDON_SURFACE_NAME_CAP + 1 }, (_, i) => `c${i}`)
-    surface.noteAddonSurface(obs('1.0.0', { commands: ['export', 'old-only'], events: ['review'], logged: ['bonus'] }), { transition: true, now: 1 })
-    surface.noteAddonSurface(obs('2.0.0', { commands: ['export', ...many], logged: [] }), { transition: true, now: 2 })
+    surface.noteAddonSurface(obs('1.0.0', { commands: ['export', 'old-only'], views: ['review'], events: ['review'] }), { transition: true, now: 1 })
+    surface.noteAddonSurface(obs('1.0.0', { views: ['popup'] }), { transition: false, now: 1 }) // 旧版运行中才登记的视图
+    surface.noteAddonSurface(obs('2.0.0', { commands: ['export', ...many], views: ['review'], loggedUnknown: true }), { transition: true, now: 2 })
     const c = surface.compareAddonSurface('flashcards', '1.0.0', '2.0.0')
     expect(c.known).toBe(true)
     if (!c.known) return
     expect(c.commands.removed).toEqual([]) // 新版那一类满了:旧版有、新版没记到的判不了
     expect(c.commands.unknown).toEqual(['old-only'])
-    expect(c.events).toEqual({ added: [], removed: ['review'], unknown: ['bonus'] })
+    expect(c.views).toEqual({ added: [], removed: [], unknown: ['popup'] }) // 运行中才登记的:新版可能还没登记
+    expect(c.events).toEqual({ added: [], removed: ['review'], unknown: [] }) // 声明是全的:照比
+    expect(c.stillLogged).toEqual({ kept: [], unknown: ['review'] }) // 新版那一刻证据读不出来:还记不记判不了
     // 反过来:旧版满了 → 新版多出来的判不了(可能是旧版没记全)
     const back = surface.compareAddonSurface('flashcards', '2.0.0', '1.0.0')
     expect(back.known && back.commands.added).toEqual([])
@@ -252,12 +279,13 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     env.sources = [FC('1.0.0', { events: ['review'] }), ADDON('anki'), src('other', `ctx.registerCommand({ id: 'x', title: 'X', run() {} })`)]
     await st().loadExternal()
     await tick()
-    expect(stored()).toMatchObject({ v: 1, packageId: 'flashcards', versions: [{ version: '1.0.0', commands: ['export', 'start-review'], views: ['review'], events: ['review'], logged: [] }] })
+    expect(stored()).toMatchObject({ v: 1, packageId: 'flashcards', versions: [{ version: '1.0.0', commands: ['export', 'start-review'], views: ['review'], events: ['review'], logged: [], late: { commands: [], views: [] }, incomplete: [] }] })
     expect(localStorage.getItem(`${surface.ADDON_SURFACE_PREFIX}other`)).toBeNull()
     expect(localStorage.getItem(`${surface.ADDON_SURFACE_PREFIX}anki`)).toBeNull()
     g.__fc.registerCommand({ id: 'late', title: 'Late', run() {} })
     await tick()
     expect(stored().versions[0].commands).toEqual(['export', 'late', 'start-review'])
+    expect(stored().versions[0].late).toEqual({ commands: ['late'], views: [] })
     // 运行中撤掉的命令不从快照里删(同一版只增不减)
     const before = localStorage.getItem(KEY)
     usePluginStore.setState((s) => ({ commands: s.commands.filter((c) => c.item.id !== 'late') }))
@@ -309,13 +337,23 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     expect(surface.addonLastCheckup('anki')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0', state: 'running' } })
   })
 
-  it('非主窗:快照照记,上次体检不写', async () => {
+  it('非主窗(设置浮窗 / 独立窗):两份都不写(唯一的写者是主窗)', async () => {
     history.replaceState(null, '', '?window=floating')
     env.sources = [FC('1.0.0'), ADDON('anki')]
     await st().loadExternal()
     await tick()
-    expect(stored()?.versions?.[0]?.version).toBe('1.0.0')
+    expect(st().activeIds).toEqual(['flashcards', 'anki'])
+    expect(localStorage.getItem(KEY)).toBeNull()
     expect(localStorage.getItem(`${surface.ADDON_CHECKED_PREFIX}anki`)).toBeNull()
+  })
+
+  it('体检的证据(见过的活动名)读不出来:这一版的 logged 记成不完整;那份记录原样留着', async () => {
+    localStorage.setItem(control.ADDON_EVENTS_KEY, '{ broken')
+    env.hooksFor = { anki: [{ kind: 'signal', target: { name: 'activity:review' } }] }
+    env.sources = [FC('1.0.0', { events: ['review'] }), ADDON('anki')]
+    await st().loadExternal()
+    await tick()
+    expect(stored().versions[0]).toMatchObject({ version: '1.0.0', events: ['review'], incomplete: ['logged'] })
   })
 
   it('开发副本的原插件:快照、上次体检都不记', async () => {
@@ -326,7 +364,7 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     expect(Object.keys(localStorage).filter((k) => k.startsWith(surface.ADDON_SURFACE_PREFIX) || k.startsWith(surface.ADDON_CHECKED_PREFIX))).toEqual([])
   })
 
-  it('别的窗口写了快照(两个窗口同时读改写丢了这边的):收到 storage 事件再并一次补回来;没变就不写(不会来回写)', async () => {
+  it('快照被外面改了(开发者工具 / 旧版本的主窗):收到 storage 事件再并一次补回来;没变就不写', async () => {
     env.sources = [FC('1.0.0'), ADDON('anki')]
     await st().loadExternal()
     await tick()

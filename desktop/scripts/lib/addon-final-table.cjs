@@ -59,7 +59,7 @@ const V_SLOTS = {
 }
 
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
-const UPGRADE_IDS = [...range('V', 1, 14), ...range('VO', 1, 6)]
+const UPGRADE_IDS = [...range('V', 1, 16), ...range('VO', 1, 6)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -76,6 +76,9 @@ const UNIT_FILES = {
   gate: ['desktop', 'shared/amadeus/addonGate.test.ts'],
   ipc: ['desktop', 'electron/amadeus/ipc.addons.test.ts'],
   market: ['desktop', 'electron/marketplaceUpgrade.test.ts'],
+  // 第 2 期第 1 步(2026-12-08):整体状态的优先级表、按版本落盘的拓展面快照与上次体检
+  state: ['desktop', 'frontend/src/amadeus/plugins/addons/state.test.ts'],
+  surface: ['desktop', 'frontend/src/amadeus/plugins/addons/surface.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -113,12 +116,19 @@ const CLAUSES = [
     { text: '(体检同一套,12-05 补)删掉一个声明过的活动:只停这一条;这一版记过 / 退回旧版自动复原', v: ['eventDrop'],
       units: [u('control', '原插件新版删掉一个声明过的活动名'), u('control', '没声明但这一版真记过 → 对上'), u('control', '听原插件没声明的活动名不算没对上')] },
     { text: '同名字段换了单位:样例不过,暂停', status: 'DEFERRED', note: '方案 7.1 第 5 步:样例那半句留第 2 期(第 1 期没有「样例」)' },
+    { text: '(第 2 期第 1 步)拓展的整体状态按一张优先级表算成一处:逐对钉住先后;设置页那一行 / 提示 / 卡上的标签和第 1 期逐项相同;换版后每个拓展「上次体检」记下原插件版本和整体状态(只主窗)',
+      smoke: ['V16'], units: [ud('state', '① 优先级表', 100), u('state', '那一行、提示、卡上的标签都和原来一样'), u('surface', '非主窗'), u('surface', '换版:两版各一份')] },
+    { text: '(第 2 期第 1 步)原插件的「拓展面」按版本落盘(只记名字):换版后两版都在、比得出改名;同一版只增不减;退回旧版挪到最新;最多 3 版;开发副本不记',
+      smoke: ['V15'], units: [u('surface', '同一版本取并集'), u('surface', '每个原插件留 3 个版本'), u('surface', '两版都记过'), u('surface', '运行中才登记的命令并进同一版'),
+        u('surface', '落定之后才记'), u('surface', '开发副本的原插件'), u('surface', '快照被外面改了'), u('surface', '证据(见过的活动名)读不出来')] },
   ] },
   { n: 7, text: '声明读失败 / 原插件关了数据读取 / 钥匙串 / 商店来的拓展 / 本地副本 / 开了同步的 JSON', parts: [
     { text: '声明读失败:拓展包的入口 / 清单读不出来 → 不启用(桌面、引擎)', units: [u('ipc', '③ 开着也拒'), u('ipc', '③b 引擎那一半按顶层文件夹名认'), u('bundles', '清单在却读不出来')] },
     { text: '声明读失败:本机记录(停住 / 体检 / 锚点记账 / 读过的字段)读不出来 = 不知道,不停、不拿空的写回',
       units: [u('control', '读不出来 = 不知道:不停住任何拓展'), u('control', '读不出来的停住记录 = 没停住'), u('control', '记录读不出来 = 不知道:不判没对上'),
-        u('view', '记账存在 localStorage;读不出来 = 不知道'), u('data', '本机那份读不出来:这次只记在内存里')] },
+        u('view', '记账存在 localStorage;读不出来 = 不知道'), u('data', '本机那份读不出来:这次只记在内存里'),
+        // 第 2 期第 1 步:拓展面快照 / 上次体检读不出来 = 不知道(不写、不覆盖、比较返回「不知道」);沙箱里一个字不写进 localStorage
+        u('surface', '坏数据'), u('surface', '比不出来'), u('surface', '快照 / 上次体检读不出来'), u('surface', '沙箱'), u('control', '拓展面快照、上次体检几份记录逐项不变')] },
     { text: '声明读失败:桌面上拓展 / 原插件的 manifest.json 本身读不出来(权限 / 坏 JSON)→ 不列、不起;停住 / 排序 / 发信 / 见过的活动名几份记录逐字不变',
       units: [u('ipc', '③e 声明读不出来'), u('control', '声明读不出来(检查第 7 条')] },
     { text: '原插件关了数据读取:拓展读它的 JSON 被拒,报错不当空(第 1 期的机制是宿主的封存名单,不是作者开关)',

@@ -266,10 +266,10 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
   const items: string[] = []
   for (const a of addons) {
     if (!activeIds.includes(a.id)) continue
-    const { state } = status.get(a.id)!
+    const { mismatched } = status.get(a.id)! // 在跑的拓展这一次核对的结论(同第 1 期:不让「已停住」盖过去)
     const name = pluginDisplayName(a, locale)
-    if (state === 'mismatch') items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
-    else if (state === 'partial') items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
+    if (mismatched.required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
+    else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
   }
   if (!faulted.length && !items.length) return null
   return (

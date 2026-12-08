@@ -578,7 +578,7 @@ export function runAddonCheckup(): void {
   // 这次起来已经落定的原插件:第 2 步的命令核对据此把「没登记」从「还没出现」改判成「没了」(AddonPresenceEnv.settledBases)。
   const settledBases = snap.plugins.filter((p) => snap.activeIds.includes(p.id) && host!.settled(p.id)).map((p) => p.id)
   const seen = noteDeclaredEvents(snap.plugins.filter((p) => addonHooks.byBase(p.id).length))
-  noteSurfaces(snap, settledBases, seen)
+  if (host.isMain()) noteSurfaces(snap, settledBases, seen)
   for (const base of snap.plugins) {
     const hooks = addonHooks.byBase(base.id)
     if (!hooks.length) continue
@@ -617,16 +617,18 @@ export function runAddonCheckup(): void {
 
 // ── 按版本落盘的记录(第 2 期第 1 步,surface.ts) ────────────────────────────────
 
-/** 这个窗口最近一次记下的那一版(原插件 → 版本):变了 = 这个窗口见它换版,快照里把这一版挪到最新。storage 事件不清它
- *  (清了就成了「又换了一次版」,几个窗口会你挪我挪地来回写)。 */
+/** 主窗最近一次记成的那一版(原插件 → 版本):变了 = 主窗见它换版(含起动后第一次见),快照里把这一版挪到最新、
+ *  这一次的名字算「落定时就有的」。只在记成(写了 / 没变)之后才更新:没记成的下次体检照样当换版再试。 */
 const surfaceVersion = new Map<string, string>()
-/** 这个窗口最近一次并进去的那份(原插件 → 签名):一样就不读不写。别的窗口写了快照 / 整个存储被清 → 清掉,下次体检重新并。 */
+/** 主窗最近一次并进去的那份(原插件 → 签名):一样就不读不写。快照那把 key 被外面改了 / 整个存储被清 → 清掉,下次体检重新并。 */
 const surfaceSig = new Map<string, string>()
 /** 主窗最近一次记下的上次体检(拓展 → 签名)。 */
 const checkedSig = new Map<string, string>()
 
-/** 体检核对前:装着拓展的原插件(在跑、这一版落定了、不是开发副本)把此刻的拓展面并进按版本的快照(只增不减,变了才写)。 */
+/** 主窗,体检核对前:装着拓展的原插件(在跑、这一版落定了、不是开发副本)把此刻的拓展面并进按版本的快照(只增不减,变了才写)。
+ *  只主窗写(surface.ts 文件头:唯一的写者,不会跨窗口互相盖掉、来回淘汰)。 */
 function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[], seen: SeenEvents | null): void {
+  const loggedUnknown = seenCache === null // 体检的证据(见过的活动名)这一刻读不出来:这一次的 logged 不全
   for (const base of snap.plugins) {
     if (base.extends?.length || base.dev || !base.version || !settledBases.includes(base.id)) continue
     if (!addonsOf(base.id, snap.plugins).length) continue
@@ -639,21 +641,22 @@ function noteSurfaces(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
       views: [...new Set(snap.views.filter((v) => v.pluginId === base.id).map((v) => v.item.id))].sort(),
       events: [...new Set(declared)].sort(),
       logged: loggedThisVersion(base, seen).filter((n) => !declared.includes(n)).sort(),
+      loggedUnknown,
     }
-    const sig = JSON.stringify([obs.packageId, obs.version, obs.commands, obs.views, obs.events, obs.logged])
+    const sig = JSON.stringify([obs.packageId, obs.version, obs.commands, obs.views, obs.events, obs.logged, loggedUnknown])
     const transition = surfaceVersion.get(base.id) !== base.version
     if (!transition && surfaceSig.get(base.id) === sig) continue
     const r = noteAddonSurface(obs, { transition })
-    surfaceVersion.set(base.id, base.version)
-    if (r === 'wrote' || r === 'same') surfaceSig.set(base.id, sig)
+    if (r === 'wrote' || r === 'same') { surfaceVersion.set(base.id, base.version); surfaceSig.set(base.id, sig) }
     else surfaceSig.delete(base.id) // 读不出来 / 写不进去:下次体检再试(读不出来的那份不覆盖,只报一次)
   }
 }
 
-/** 主窗,体检之后:在跑的拓展记下「上次体检时原插件是哪一版、当时的整体状态」(原插件在跑、落定、不是开发副本;结果变了才写)。 */
+/** 主窗,体检之后:在跑的拓展记下「上次体检时原插件是哪一版、当时的整体状态」(拓展和原插件都落定、原插件不是开发副本;
+ *  结果变了才写)。拓展自己也要落定:async setup 还在等时记下「照常」,随后失败就没机会改了。 */
 function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: readonly string[]): void {
   for (const a of snap.plugins) {
-    if (!a.extends?.length || !snap.activeIds.includes(a.id)) continue
+    if (!a.extends?.length || !settledBases.includes(a.id)) continue
     const base = baseOfAddon(a, snap.plugins)
     if (!base || base.dev || !base.version || !settledBases.includes(base.id)) continue
     const { state } = addonStatus(a)
@@ -666,7 +669,8 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
 }
 
 /** 主窗:这个原插件上有拓展没对上 → 收件箱一封信。同一原插件版本、同一结果只发一次;发成功了才记下。
- *  「没对上 / 少一处」读整体状态(state.ts),文案和触发条件同第 1 期。 */
+ *  「没对上 / 少一处」按这一次核对的挂接判(state.ts 的 splitMismatches,和整体状态推「没对上 / 少一处」是同一个函数),
+ *  文案和触发条件同第 1 期 —— 不让「已停住」之类的整体状态盖过去(熔断后到真拆掉之间那一瞬也照发)。 */
 function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord[]>, plugins: readonly AmadeusPlugin[]): void {
   const locale = currentLocale()
   const items: string[] = []
@@ -674,9 +678,8 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
   for (const [addonId, list] of byAddon) {
     const addon = plugins.find((p) => p.id === addonId)
     const name = addon ? pluginDisplayName(addon, locale) : addonId
-    // 插件表里找不到它(挂接还在表里的一瞬间):只按挂接表判,同第 1 期
-    const m = addon ? null : splitMismatches(list)
-    const state = addon ? addonStatus(addon).state : m!.required.length ? 'mismatch' : m!.optional.length ? 'partial' : 'running'
+    const m = splitMismatches(list) // 这一次核对的、挂在这个原插件上的那几条(state.ts 推「没对上 / 少一处」用的同一个函数)
+    const state = m.required.length ? 'mismatch' : m.optional.length ? 'partial' : null
     if (state === 'mismatch') {
       items.push(translate('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
       keys.push(`${addonId}:mismatch`)
@@ -721,9 +724,9 @@ function onStorage(e: StorageEvent): void {
   // 见过的活动名:别的窗口记下了声明 / 「这一版记过」→ 重新体检一次(体检只在集合长了才写,不会两个窗口来回写)
   if (e.key === ADDON_EVENTS_KEY) { seenCache = readSeenEvents(); scheduleCheckup(); return }
   if (e.key?.startsWith(`${ADDON_EVENTS_KEY}.`)) return // 另存的原文:什么都不触发
-  // 拓展面快照:别的窗口并了一份(两个窗口同时读改写可能丢掉一边的)→ 重新体检时再并一次(内容没长就不写,不会来回写)
+  // 拓展面快照:只主窗写;被外面改了(开发者工具、旧版本的主窗)→ 重新体检时再并一次(内容没长就不写)
   if (e.key?.startsWith(ADDON_SURFACE_PREFIX)) { surfaceSig.delete(e.key.slice(ADDON_SURFACE_PREFIX.length)); scheduleCheckup(); return }
-  if (e.key?.startsWith(ADDON_CHECKED_PREFIX)) return // 上次体检:只主窗写、只给后面几步读,别的窗口不用跟
+  if (e.key?.startsWith(ADDON_CHECKED_PREFIX)) { checkedSig.delete(e.key.slice(ADDON_CHECKED_PREFIX.length)); return } // 上次体检:只主窗写;被外面改了下次重新核一遍
   const prev = addonControlState()
   changed()
   const next = addonControlState()

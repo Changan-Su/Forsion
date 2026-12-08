@@ -5,7 +5,7 @@
  *     原来的判法(照抄在下面的 legacy*)和新状态映射出来的行、提示、卡上标签一样 —— 界面观感不变;
  *  ③ 推出来的事实:让它成立的那几条挂接、必需 / 可有可无的没对上、各状态的条数;没在跑时不报没对上;
  *     单条挂接被硬闸标 faulted 不改整体状态(同第 1 期);留位的三种状态不计算。
- * 负对照(实跑,见 PR):把表里 mismatch 和 partial 两格对调 → ① 那一对红、② 叉乘红。
+ * 负对照(实跑,见 PR):把表里 mismatch 和 partial 两格对调 → ① 顺序那条和「mismatch 赢 partial」那一对红、② 叉乘红、③ 第一条红。
  */
 import { describe, expect, it } from 'vitest'
 import { ADDON_STATE_RULES, ADDON_STATES, deriveAddonState, type AddonStateHook, type AddonStateInput } from './state'
@@ -43,13 +43,14 @@ function merge(a: Partial<AddonStateInput>, b: Partial<AddonStateInput>): AddonS
 }
 
 describe('① 优先级表', () => {
-  const order = ADDON_STATE_RULES.map((r) => r.state)
+  /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
+  const order: AddonState[] = [
+    'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-off',
+    'mismatch', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
+  ]
 
   it('表的顺序就是方案定的这一串(改顺序 = 改产品口径)', () => {
-    expect(order).toEqual([
-      'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-off',
-      'mismatch', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
-    ])
+    expect(ADDON_STATE_RULES.map((r) => r.state)).toEqual(order)
     // 留位的三种在类型里、读记录时认得,但没有规则(这一步不计算)
     expect(ADDON_STATES).toEqual(expect.arrayContaining(['data-changed', 'confirm', 'merged']))
     for (const s of ['data-changed', 'confirm', 'merged'] as AddonState[]) expect(order).not.toContain(s)
@@ -115,7 +116,7 @@ function newRow(f: Facts): { row: string; notice: string | null; held: string | 
     'base-too-old': 'badge:too-old', 'base-missing': 'line:base-off', 'base-off': 'line:base-off', mismatch: 'badge:mismatch',
     partial: `badge:partial:${r.mismatched.optional.length}`,
   } as Partial<Record<AddonState, string>>)[r.state] ?? 'line:touched'
-  const notice = f.active && (r.state === 'mismatch' || r.state === 'partial') ? r.state : null
+  const notice = !f.active ? null : r.mismatched.required.length ? 'mismatch' : r.mismatched.optional.length ? 'partial' : null
   const held = r.state === 'faulted' || r.state === 'original-only' ? r.state : null
   return { row, notice, held }
 }
@@ -131,10 +132,9 @@ describe('② 和第 1 期的设置页逐项相同(观感不变)', () => {
   const cases: Facts[] = []
   for (const blocked of B) for (const wanted of B) for (const originalOnly of B) for (const faulted of B) for (const setupFailed of B)
     for (const active of B) for (const unmet of UNMET) for (const hooks of HOOKS) {
-      // 不会同时出现的组合不试:在跑的拓展前置一定齐了、挂接表里只有在跑的拓展的条目、加载失败的不在跑;
-      // 挡下 / 关着 / 停住的拓展宿主不起它(desiredIds)—— 用户拨开关、点只跑原版是当场对齐,熔断是下一个微任务对齐,
-      // 只有那一瞬间「在跑却停住」:原来的提示那一瞬间还会列「没对上」,现在先说停住的原因(和那一行一致),下一次渲染就对齐了
-      if (active && (unmet || setupFailed || blocked || !wanted || originalOnly || faulted)) continue
+      // 不会同时出现的组合不试:在跑的拓展前置一定齐了、挂接表里只有在跑的拓展的条目、加载失败的不在跑。
+      // 「在跑却被挡下 / 关着 / 停住」(对齐前的那一瞬)照样试:提示按挂接的结论,和原来一样
+      if (active && (unmet || setupFailed)) continue
       if (!active && hooks.length) continue
       cases.push({ blocked, wanted, originalOnly, faulted, setupFailed, active, unmet, hooks })
     }
