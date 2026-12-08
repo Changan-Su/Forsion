@@ -10,6 +10,7 @@ const { startStubEngine } = require('../../desktop/scripts/lib/stub-engine.cjs')
 async function main() {
   const note = 'Draft.md'
   const files = new Map()
+  const folders = new Set(['Draft.fd', 'Assets'])
   let rejectNoteRewrite = false
   let seq = 0
   const save = (path, content) => {
@@ -18,7 +19,9 @@ async function main() {
     files.set(path, file)
     return file
   }
-  save(note, 'First paragraph\n')
+  save(note, 'First paragraph\n\n[[Assets/source.pdf#page=2|Source]]\n')
+  save('Assets/source.pdf', 'fixture PDF').kind = 'asset'
+  save('Panel.dashboard.md', 'Dashboard fixture\n')
   const preview = await startPreview(path.join(__dirname, '..'))
   const stub = await startStubEngine({})
   const browser = await chromium.launch({ executablePath: findChromium() })
@@ -46,8 +49,8 @@ async function main() {
       if (p === '/auth/region') return send({ country: 'GB' })
       if (p === '/amadeus/libraries') return send({ libraries: [{ id: 'default', kind: 'default', vaultId: 'default', prefix: 'Amadeus/', name: 'Fixture' }] })
       if (p === '/amadeus/vaults') return send({ vaults: [{ id: 'default', name: 'Fixture', lastChangeSeq: seq }] })
-      if (p.endsWith('/tree')) return send({ pages: [note], folders: ['Draft.fd'],
-        files: [...files.values()].filter(f => f.kind === 'db').map(f => ({ path: f.path, size: f.content.length })), seq })
+      if (p.endsWith('/tree')) return send({ pages: [...files.values()].filter(f => f.kind === 'page').map(f => f.path), folders: [...folders],
+        files: [...files.values()].filter(f => f.kind !== 'page').map(f => ({ path: f.path, size: f.content.length })), seq })
       if (p.endsWith('/file')) {
         if (req.method() === 'GET') {
           const file = files.get(u.searchParams.get('path'))
@@ -58,6 +61,18 @@ async function main() {
         if (b.baseSeq !== (f?.seq ?? 0) || (b.expectedHash && b.expectedHash !== f?.hash))
           return send({ code: 'CONFLICT', seq: f?.seq, content: f?.content }, 409)
         return send(save(b.path, b.content))
+      }
+      if (p.endsWith('/folders/rename')) {
+        const { path: from, newName: to } = req.postDataJSON()
+        folders.delete(from)
+        folders.add(to)
+        for (const [key, f] of [...files]) {
+          if (!key.startsWith(from + '/')) continue
+          const next = to + key.slice(from.length)
+          files.delete(key)
+          files.set(next, { ...f, path: next })
+        }
+        return send({ path: to })
       }
       if (p.endsWith('/move')) {
         const { from, to } = req.postDataJSON(), f = files.get(from)
@@ -104,6 +119,23 @@ async function main() {
     await openNote()
     assert.equal(await title.inputValue(), 'Projects')
     await page.getByText('Keep this row', { exact: true }).waitFor()
+    const tree = page.locator('.amx-tree')
+    await tree.getByText('Assets', { exact: true }).click({ button: 'right' })
+    await page.getByText('重命名', { exact: true }).last().click()
+    const prompt = page.locator('.dialog input')
+    await prompt.fill('ArchiveFiles')
+    await prompt.press('Enter')
+    await tree.getByText('ArchiveFiles', { exact: true }).waitFor()
+    assert.match(files.get(note).content, /ArchiveFiles\/source\.pdf#page=2\|Source/)
+    await tree.getByText(/Panel\.dashboard/).click({ button: 'right' })
+    await page.getByText('重命名', { exact: true }).last().click()
+    const draft = tree.locator('input.t2s-rename')
+    assert.equal(await draft.inputValue(), 'Panel')
+    await draft.fill('Overview')
+    await draft.press('Enter')
+    await tree.getByText(/Overview\.dashboard/).waitFor()
+    assert.equal(files.get('Overview.dashboard.md').content, 'Dashboard fixture\n')
+    assert.ok(!files.has('Overview.md'))
     rejectNoteRewrite = true
     await title.fill('Archive')
     await title.press('Enter')
@@ -111,7 +143,7 @@ async function main() {
     assert.match(files.get(note).content, /!\[\[Projects\.db\]\]/)
     assert.match(files.get('Draft.fd/Archive.db').content, /Keep this row/)
     assert.deepEqual(errors, [])
-    console.log('PASS slash creation, edited row, inline rename, reopen, and recoverable failed note update')
+    console.log('PASS slash creation, edited row, inline rename, reopen, folder links, dashboard suffix and recoverable failed note update')
   } catch (error) {
     console.error((await page.locator('body').innerText()).slice(-2200), errors)
     throw error

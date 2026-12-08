@@ -5,6 +5,8 @@
  *  textFingerprint」交给宿主,宿主发现盘上已不是它(编辑器刚存过 / 别的设备刚改过)就不写、交回现文,这里拿现文
  *  重算再试,有限次仍冲突 → 记入 failed。**失败必须交回调用方去提示**,不许静默吞(被重写的笔记里链接断着,用户
  *  却以为改名一切正常)。 */
+import { diffIndices } from 'node-diff3'
+import { fileRenameTargets } from './fileRenameTargets'
 import { rebaseFileRefs } from './assets'
 import { rewriteNoteRefs, type NoteRenamePlan } from './rewriteNoteRefs'
 import { textFingerprint } from './writeConflict'
@@ -43,7 +45,7 @@ export async function propagateNoteRenames(
   io: RenamePropagationIO,
   pairsIn: Record<string, string>,
   pagesBefore: readonly string[],
-  opts: { concurrency?: number; attempts?: number; folder?: readonly [string, string]; only?: ReadonlySet<string> } = {},
+  opts: { concurrency?: number; attempts?: number; filesBefore?: readonly string[]; folder?: readonly [string, string]; only?: ReadonlySet<string> } = {},
 ): Promise<RenamePropagationResult> {
   const out: RenamePropagationResult = { rewritten: [], failed: [] }
   const norm = (p: string): string => p.replace(/\\/g, '/')
@@ -52,19 +54,40 @@ export async function propagateNoteRenames(
   const backMap = new Map([...pairs].map(([o, n]) => [n, o]))
   const before = pagesBefore.map(norm).sort()
   const after = before.map((p) => pairs.get(p) ?? p).sort()
-  const plan: NoteRenamePlan = { pairs, pagesBefore: before, pagesAfter: after }
   const moved = opts.folder ? movedUnder(opts.folder) : null
+  const fileTarget = opts.filesBefore && fileRenameTargets(opts.filesBefore, moved ?? (p => pairs.get(p) ?? p))
+  const plan: NoteRenamePlan = { pairs, pagesBefore: before, pagesAfter: after, fileTarget }
   const exists = io.exists?.bind(io)
   const paths = opts.only ? after.filter((p) => opts.only!.has(p) || backMap.has(p)) : after
   return rewriteExistingFiles(io, paths, (p) => {
     const src = backMap.get(p) ?? p
     const seen = new Set<string>()
+    let original: string[] | undefined
+    let fileEdits: string[] = []
     return async (raw, attempt) => {
-      const links = rewriteNoteRefs(raw, src, p, plan)
-      // 只重算首读时已在的图片 / 附件地址,并发输入的新引用按新位置解释。
+      // Retry only the originally planned file edits. A link typed later may refer to a replacement file.
+      // Page links and relative Markdown assets still rebase against fresh text using their own rules.
+      if (!attempt && fileTarget) {
+        original = raw.split('\n')
+        fileEdits = rewriteNoteRefs(raw, src, p, plan, true).split('\n')
+      }
+      const links = attempt && original
+        ? rewriteNoteRefs(rebaseRewrittenLines(original, fileEdits, raw), src, p, { ...plan, fileTarget: undefined })
+        : rewriteNoteRefs(raw, src, p, plan)
       return exists ? rebaseFileRefs(links, src, p, moved, exists, attempt ? { only: seen } : { seen }) : links
     }
   }, opts)
+}
+
+/** Reapply planned line replacements to the latest text, rejecting overlapping concurrent edits. */
+export function rebaseRewrittenLines(original: string[], rewritten: string[], raw: string): string {
+  const lines = [...rewritten]
+  for (const edit of diffIndices(original, raw.split('\n')).reverse()) {
+    const [start, length] = edit.buffer1
+    if (edit.buffer1Content.some((line, i) => line !== rewritten[start + i])) throw new Error('Concurrent reference edit')
+    lines.splice(start, length, ...edit.buffer2Content)
+  }
+  return lines.join('\n')
 }
 
 /** A conflict supplies fresh text to the same transformation. Only existing files may be updated. */

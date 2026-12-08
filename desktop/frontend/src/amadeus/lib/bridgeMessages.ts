@@ -21,6 +21,7 @@ registerMessages({
   'amxbridge.noteNameEmpty': { zh: '笔记名不能为空', en: "Note name can't be empty" },
   'amxbridge.noteExists': { zh: '目标笔记已存在', en: 'A note with that name already exists' },
   'amxbridge.nameEmpty': { zh: '名称不能为空', en: "Name can't be empty" },
+  'amxbridge.dbRefsIncomplete': { zh: '请检查这些表的名称和关联列，部分更新失败：{paths}', en: 'Some database updates failed. Check the names and relation columns in {paths}.' },
   'amxbridge.dbRenameIncomplete': { zh: '文件已改名为「{path}」，请检查表的标题和笔记中的引用。', en: 'File renamed to “{path}”. Check the database title and its references in your notes.' },
   'amxbridge.fileExists': { zh: '目标文件已存在', en: 'A file with that name already exists' },
   // ── 云端桥(web)────────────────────────────────────────────────────────────

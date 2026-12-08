@@ -36,7 +36,7 @@ import { CLOUD_ROOT_MOVE_KEY } from '@/services/cloudAccountCache'
 import { cloudVaultMarkerPath, cloudVaultNamesFrom, parseCloudVaultMarker, type CloudVaultDevice } from '@amadeus-shared/entrySync'
 import { dbFileSchema, parseDb, serializeDb, type DbFile } from '@amadeus-shared/db/schema'
 import { dbRenameBareNames, type DbRefSnapshot } from '@amadeus-shared/db/rewriteDbRefs'
-import { renameDbTitle, rewriteCloudDbPage } from './cloudDbRename'
+import { renameDbMetadata, rewriteCloudDbPage } from './cloudDbRename'
 import { parseFmObject, setFmExtraOnSource } from '@amadeus-shared/db/pageFrontmatter'
 import type {
   AmadeusApi,
@@ -59,7 +59,7 @@ import { pageKey, resolvePageName, stripForIndex } from '@amadeus-shared/links'
 import { hasTagFilter, parseSearchQuery, tagSearchRemote } from '@amadeus-shared/tagQuery'
 import { sliceEmbedSubpath, splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { findEmbedBlock } from './shareBridge'
-import { propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
+import { movedUnder, propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
 import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, type CloudHttp } from './cloudHttp'
 import { startCloudEvents } from './cloudEvents'
@@ -1553,7 +1553,18 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       return updateExisting(p, text, base, k)
     },
   })
-  const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string]): Promise<void> => {
+  const rewriteRelatedTables = async (files: readonly string[], moved: (p: string) => string, renamed?: { path: string; title: string }): Promise<void> => {
+    const paths = new Set(files.filter(p => /\.db$/i.test(p) && visiblePath(p)).map(moved))
+    if (renamed) paths.add(renamed.path)
+    const result = await rewriteExistingFiles(rewriteIO(), [...paths], p => (raw, attempt) => {
+      // Newly added relations may intentionally target a replacement table at the old path.
+      if (attempt) throw new Error('Concurrent database edit')
+      return renameDbMetadata(raw, moved, p === renamed?.path ? renamed.title : undefined)
+    })
+    for (const p of result.rewritten) fireDb(p)
+    if (result.failed.length) notify(translate('amxbridge.dbRefsIncomplete', { paths: result.failed.map(f => f.path).join(', ') }), true)
+  }
+  const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string], treeBefore?: TreeDto): Promise<void> => {
     let paths: Promise<Set<string>> | null = null
     const known = folder ? undefined : await refCandidates(pairs)
     const res = await propagateNoteRenames(
@@ -1563,8 +1574,18 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       },
       pairs,
       pagesBefore,
-      { folder, only: known && new Set(known.keys()) },
+      {
+        folder, only: known && new Set(known.keys()),
+        filesBefore: treeBefore && (folder || Object.keys(pairs).some(p => !pagesBefore.includes(p)))
+          ? [...treeBefore.files.map(f => f.path), ...treeBefore.pages.filter(isPluginFile)].filter(visiblePath)
+          : undefined,
+      },
     )
+    if (treeBefore) {
+      const moved = folder ? movedUnder(folder) : (p: string) => pairs[p] ?? p
+      const paths = treeBefore.files.map(f => f.path)
+      if (paths.some(p => /\.db$/i.test(p) && moved(p) !== p)) await rewriteRelatedTables(paths, moved)
+    }
     for (const p of res.rewritten) fireExternal(p)
     toastRenameRewriteFailed(res.failed.map((f) => f.path))
   }
@@ -1925,14 +1946,14 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       }),
 
     movePage: (pagePath, destFolder) => {
-      let pagesBefore: string[] | null = null // G2-04 引用重写的「操作前」页表(只有笔记才要)
+      let treeBefore: TreeDto | undefined
       return enqueue([pagePath], async () => {
         await ensureVault()
         const fileName = pageFileName(pagePath)
         const dstRel = destFolder.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
         const newPath = dstRel ? `${dstRel}/${fileName}` : fileName
         if (newPath === pagePath) return pagePath
-        if (newPath.endsWith('.md')) pagesBefore = (await fetchTree(true)).pages.filter(visiblePage)
+        treeBefore = await fetchTree(true)
         let moved: MoveResultDto
         try {
           moved = await moveFile(pagePath, newPath)
@@ -1945,7 +1966,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         if (newPath.endsWith('.md')) rememberPage(newPath)
         return newPath
       }).then(async (newPath) => {
-        if (newPath !== pagePath && pagesBefore) await propagateRenames({ [pagePath]: newPath }, pagesBefore)
+        if (newPath !== pagePath && treeBefore) await propagateRenames({ [pagePath]: newPath }, treeBefore.pages.filter(visiblePage), undefined, treeBefore)
         return newPath
       })
     },
@@ -1987,7 +2008,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         rememberPage(`${r.path}${lastLoadedPage.slice(folderPath.length)}`)
       }
       invalidateTree()
-      await propagateRenames(folderPairs(pagesBefore, folderPath, r.path), pagesBefore, hasFiles ? [folderPath, r.path] : undefined)
+      await propagateRenames(folderPairs(pagesBefore, folderPath, r.path), pagesBefore, hasFiles ? [folderPath, r.path] : undefined, tree)
       return r.path
     },
 
@@ -2022,7 +2043,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
         rememberPage(`${r.path}${lastLoadedPage.slice(src.length)}`)
       }
       invalidateTree()
-      await propagateRenames(folderPairs(pagesBefore, src, r.path), pagesBefore, hasFiles ? [src, r.path] : undefined)
+      await propagateRenames(folderPairs(pagesBefore, src, r.path), pagesBefore, hasFiles ? [src, r.path] : undefined, tree)
       return r.path
     },
 
@@ -2445,12 +2466,12 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
 
     // 同目录纯重命名(不落 v3、外来 .md 不被收编 —— move 是纯移动,服务端不重写内容)。
     renamePageFile: (oldPath, newBaseName, rememberOpened) => {
-      let pagesBefore: string[] | null = null // G2-04 引用重写的「操作前」页表,须在移动前取
+      let treeBefore: TreeDto | undefined
       return enqueue([oldPath, sanitizedSiblingPath(oldPath, newBaseName, translate('amxbridge.noteNameEmpty'))], async () => {
         await ensureVault()
         const newPath = sanitizedSiblingPath(oldPath, newBaseName, translate('amxbridge.noteNameEmpty'))
         if (newPath === oldPath) return oldPath
-        pagesBefore = (await fetchTree(true)).pages.filter(visiblePage)
+        treeBefore = await fetchTree(true)
         let moved: MoveResultDto
         try {
           moved = await moveFile(oldPath, newPath)
@@ -2464,7 +2485,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       }).then(async (newPath) => {
         // 队列任务之外调用:任务占着 [oldPath, newPath],里面 writeTextFile(newPath) 会自锁(见 propagateRenames)。
         if (rememberOpened) rememberPage(newPath)
-        if (newPath !== oldPath && pagesBefore) await propagateRenames({ [oldPath]: newPath }, pagesBefore)
+        if (newPath !== oldPath && treeBefore) await propagateRenames({ [oldPath]: newPath }, treeBefore.pages.filter(visiblePage), undefined, treeBefore)
         return newPath
       })
     },
@@ -2504,12 +2525,11 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
           } catch { /* older server: use the full visible page list */ }
         }
         const plan = { oldRel, newRel: newPath, before, after }
-        const result = await rewriteExistingFiles(rewriteIO(known), [newPath, ...pages], (p) =>
-          p === newPath ? raw => renameDbTitle(raw, base) : rewriteCloudDbPage(p, plan))
-        const rewrittenPages = result.rewritten.filter((p) => p !== newPath)
+        await rewriteRelatedTables(before.files, p => p === oldRel ? newPath : p, { path: newPath, title: base })
+        const result = await rewriteExistingFiles(rewriteIO(known), pages, p => rewriteCloudDbPage(p, plan))
+        const rewrittenPages = result.rewritten
         for (const p of rewrittenPages) fireExternal(p)
-        if (result.failed.some((f) => f.path === newPath)) notify(translate('amxbridge.dbRenameIncomplete', { path: newPath }), true)
-        toastRenameRewriteFailed(result.failed.map((f) => f.path).filter((p) => p !== newPath))
+        toastRenameRewriteFailed(result.failed.map(f => f.path))
         return { newPath, rewrittenPages }
       } catch {
         notify(translate('amxbridge.dbRenameIncomplete', { path: newPath }), true)

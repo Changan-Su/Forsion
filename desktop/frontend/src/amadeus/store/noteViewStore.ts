@@ -8,7 +8,7 @@ import { cellToFmValue } from '@amadeus-shared/db/pageFrontmatter'
 import type { CellValue, ColumnType } from '@amadeus-shared/db/schema'
 import { amadeus } from '../api'
 import { translate } from '../../i18n'
-import { birthNoteFile, cascadeFdAfterRename, flushAllScopes, remapScopePaths, usePageStore } from './pageStore'
+import { birthNoteFile, cascadeFdAfterRename, renameNoteWithEditors, remapScopePaths, usePageStore } from './pageStore'
 import { flushUnifiedPath, unifiedPatchFm } from '../unified/lifecycle'
 
 export interface FolderView {
@@ -215,8 +215,7 @@ export const useNoteViewStore = create<NoteViewState>((set, get) => ({
     let path = notePath
     try {
       // 改名触发全库引用重写:所有编辑器面板先落盘,防待存旧文本盖掉重写结果(Codex 评审 P1)。
-      await flushAllScopes()
-      const newPath = await amadeus.renamePageFile(notePath, newTitle.trim())
+      const newPath = await renameNoteWithEditors(notePath, newTitle.trim())
       path = newPath
       if (newPath !== notePath) {
         remapScopePaths(notePath, newPath, 'file') // 开着这页的面板跟着换路径,防旧路径被写活

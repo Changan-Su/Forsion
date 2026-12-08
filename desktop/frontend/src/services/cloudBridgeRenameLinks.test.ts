@@ -21,7 +21,7 @@
  * 捷径写不带 expectedHash → 第 4 条红(换了人的新文件被旧原文盖掉)。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createCloudAmadeusBridge } from '../../../../web/src/amadeus/cloudBridge'
+import { createCloudAmadeusBridge, setCloudNotify } from '../../../../web/src/amadeus/cloudBridge'
 import { cloudLibraryRoot } from '../amadeus/lib/cloudLibraryRoot'
 import { resetAssetUrlBuilder, toDisplayMarkdown } from '@amadeus-shared/assets'
 import { textFingerprint } from '@amadeus-shared/writeConflict'
@@ -103,7 +103,8 @@ beforeEach(() => {
       trees++
       const all = [...files.keys()].sort()
       // 同服务端:不滤点目录(.amadeus/ 里的附件也在 files 里)
-      return json({ pages: all.filter((k) => k.endsWith('.md')), files: all.filter((k) => !k.endsWith('.md')).map((path) => ({ path, size: 1 })), folders: folders(), seq: 1 })
+      const isPage = (path: string) => path.endsWith('.md') && !path.endsWith('.excalidraw.md')
+      return json({ pages: all.filter(isPage), files: all.filter((k) => !isPage(k)).map((path) => ({ path, size: 1 })), folders: folders(), seq: 1 })
     }
     if (p.endsWith('/file') && method === 'PUT') {
       beforePut(body.path)
@@ -159,7 +160,7 @@ beforeEach(() => {
     return json({})
   }))
 })
-afterEach(() => { vi.unstubAllGlobals(); resetAssetUrlBuilder() })
+afterEach(() => { setCloudNotify(() => {}); vi.unstubAllGlobals(); resetAssetUrlBuilder() })
 
 const seed = (entries: Record<string, string>): void => { for (const [p, c] of Object.entries(entries)) files.set(p, { content: c, seq: 1 }) }
 const boot = async () => {
@@ -169,6 +170,73 @@ const boot = async () => {
   bridge.onExternalChange((p) => external.push(p))
   return { bridge, external }
 }
+
+
+describe('rename audit with isolated cloud vaults', () => {
+  it('renaming a note preserves code examples and updates actual embeds', async () => {
+    seed({ 'A.md': '`[[Old]]` and ![[Old#Section|alias]]', 'Old.md': 'body' })
+    const { bridge } = await boot()
+    await bridge.renamePageFile('Old.md', 'New')
+    expect(files.get('A.md')!.content).toBe('`[[Old]]` and ![[New#Section|alias]]')
+  })
+
+  it.each([
+    ['diagram.excalidraw.md', '![[Assets/diagram.excalidraw]]'],
+    ['Budget.db', '![[Assets/Budget.db|Board]]'],
+    ['ref.pdf', '[[Assets/ref.pdf#page=2|p2]]'],
+    ['pic.png', '![[Assets/pic.png|240]]'],
+    ['clip.mp4', '![[Assets/clip.mp4#t=90]]'],
+  ])('keeps a qualified reference to %s through a folder rename', async (name, link) => {
+    seed({ 'A.md': link, ['Assets/' + name]: name.endsWith('.db') ? serializeDb(emptyDb('Budget')) : 'test bytes' })
+    const { bridge } = await boot()
+    await bridge.renameFolder('Assets', 'Archive')
+    expect(files.get('Archive/' + name)).toBeDefined()
+    expect(files.get('A.md')!.content).toBe(link.replace('Assets/', 'Archive/'))
+  })
+
+  it('leaves collisions, unresolved paths and code alone and preserves edits during a folder move', async () => {
+    const link = '![[Assets/map.png|300]]'
+    seed({
+      'N.md': link + '\n',
+      'Sub/N.md': link,
+      'Safe.md': '`' + link + '`\n[[Assets/missing.pdf]]',
+      'Assets/map.png': 'first', 'Sub/Assets/map.png': 'other',
+    })
+    const { bridge } = await boot()
+    beforePut = (path) => {
+      if (path !== 'N.md') return
+      beforePut = () => {}
+      const file = files.get(path)!
+      files.set(path, { content: file.content + link + ' typed after the move\n', seq: file.seq + 1 })
+    }
+    await bridge.moveFolder('Assets', 'New')
+    expect(files.get('N.md')!.content).toBe('![[New/Assets/map.png|300]]\n' + link + ' typed after the move\n')
+    expect(files.get('Sub/N.md')!.content).toBe(link)
+    expect(files.get('Safe.md')!.content).toBe('`' + link + '`\n[[Assets/missing.pdf]]')
+  })
+
+  it('rebases same-line note edits when a folder also contains attachments', async () => {
+    seed({ 'A.md': 'read [[Assets/Guide]]', 'Assets/Guide.md': 'hello', 'Assets/icon.png': 'image' })
+    const { bridge } = await boot()
+    beforePut = p => {
+      if (p !== 'A.md') return
+      beforePut = () => {}
+      const old = files.get(p)!
+      files.set(p, { content: old.content + ' today', seq: old.seq + 1 })
+    }
+    await bridge.renameFolder('Assets', 'Archive')
+    expect(files.get('A.md')!.content).toBe('read [[Archive/Guide]] today')
+  })
+
+  it('resolves the original embedded board after its file is renamed', async () => {
+    seed({ 'A.md': '![[diagram.excalidraw]]', 'diagram.excalidraw.md': 'original drawing' })
+    const { bridge } = await boot()
+    expect(await bridge.readDrawing('A.md', 'diagram.excalidraw')).toMatchObject({ status: 'ok' })
+    await bridge.renamePageFile('diagram.excalidraw.md', 'renamed.excalidraw')
+    const target = files.get('A.md')!.content.slice(3, -2)
+    expect(await bridge.readDrawing('A.md', target)).toMatchObject({ status: 'ok', source: 'original drawing' })
+  })
+})
 
 describe('cloud database rename', () => {
   it('keeps the embedded table, its view and concurrent note edits across two renames', async () => {
@@ -200,6 +268,52 @@ describe('cloud database rename', () => {
       status: 'ok', path: 'Draft.fd/Work.db', data: { ...db, name: 'Work' },
     })
     expect(toasts).toEqual([])
+  })
+
+  it('keeps self-relations and incoming relations targeting the same table without touching cell text', async () => {
+    const relation = (table: string) => {
+      const db = emptyDb(table)
+      db.columns.push({ id: 'rel', name: 'Parent', type: 'rowlink', refDb: 'Docs/Old.db' })
+      db.rows[0].cells.rel = 'Docs/Old.db'
+      return serializeDb(db).replace('{', '{"futureId":9007199254740993,')
+    }
+    const source = relation('Other')
+    seed({ 'Docs/Old.db': relation('Old'), 'Other.db': source })
+    const { bridge } = await boot()
+    const changes: string[] = []
+    bridge.onDbExternalChange(p => changes.push(p))
+    await bridge.renameDbFile('Docs/Old.db', 'New')
+    expect(files.get('Other.db')!.content).toBe(source.replace('"refDb": "Docs/Old.db"', '"refDb": "Docs/New.db"'))
+    expect(JSON.parse(files.get('Docs/New.db')!.content).columns.at(-1).refDb).toBe('Docs/New.db')
+    expect(changes).toContain('Other.db')
+  })
+
+  it('updates the related table when its target folder is renamed', async () => {
+    const peer = emptyDb('Peer')
+    peer.columns.push({ id: 'rel', name: 'Parent', type: 'rowlink', refDb: 'Assets/Parent.db' })
+    seed({ 'Assets/Parent.db': serializeDb(emptyDb('Parent')), 'Peer.db': serializeDb(peer) })
+    const { bridge } = await boot()
+    await bridge.renameFolder('Assets', 'New')
+    expect(JSON.parse(files.get('Peer.db')!.content).columns.at(-1).refDb).toBe('New/Parent.db')
+  })
+
+  it('reports a conflicting relation edit and preserves a new reference to the recreated old table', async () => {
+    const peer = emptyDb('Peer')
+    peer.columns.push({ id: 'rel', name: 'Parent', type: 'rowlink', refDb: 'Old.db' })
+    seed({ 'Old.db': serializeDb(emptyDb('Old')), 'Peer.db': serializeDb(peer) })
+    const { bridge } = await boot()
+    const notifications: string[] = []
+    setCloudNotify(text => notifications.push(text))
+    beforePut = p => {
+      if (p !== 'Peer.db') return
+      beforePut = () => {}
+      peer.columns.push({ id: 'fresh', name: 'New relation', type: 'rowlink', refDb: 'Old.db' })
+      files.set('Old.db', { content: serializeDb(emptyDb('Replacement')), seq: 1 })
+      files.set(p, { content: serializeDb(peer), seq: files.get(p)!.seq + 1 })
+    }
+    await bridge.renameDbFile('Old.db', 'New')
+    expect(files.get('Peer.db')!.content).toBe(serializeDb(peer))
+    expect(notifications.some(text => text.includes('Peer.db'))).toBe(true)
   })
 
   it('matches exact cloud paths, preserves inline code and unknown JSON tokens', async () => {
