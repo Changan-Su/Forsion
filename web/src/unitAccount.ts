@@ -91,6 +91,29 @@ export async function installUnitAccount(meta: {
       await account.adoptToken(callback)
     }
   }
+  // The return address for a handoff from the sign-in entry (loginVia), carrying this tab's login state.
+  const handoffUrl = (via: string): string => {
+    const callbackUrl = new URL(location.href)
+    const state = randomId()
+    sessionStorage.setItem(stateKey, state)
+    callbackUrl.searchParams.set('account_state', state)
+    const target = new URL(via)
+    target.searchParams.set('unit-handoff', callbackUrl.href)
+    return target.href
+  }
+  const switchMark = url.searchParams.get('unit-switch')
+  if (switchMark !== null) {
+    url.searchParams.delete('unit-switch')
+    history.replaceState(null, '', url.href)
+    // Arrived from another entry's account panel. An entry that signs in through that one may hold an older account in
+    // this tab: ask the sign-in entry again before showing anything. The login here stays until the returned code is
+    // exchanged and replaces it, so a failed or abandoned handoff leaves it as it was. A link carrying the mark can at
+    // most make this entry take the account the visitor is signed in with on the sign-in entry.
+    if (switchMark === '1' && meta.account.loginVia && handoff === null && !callback && account.getToken()) {
+      location.replace(handoffUrl(meta.account.loginVia))
+      return new Promise<never>(() => {})
+    }
+  }
   // Only the operator's official public entry may inherit the old same-origin Web
   // login. Verification goes through this Unit's authority before adopting it;
   // admin/device projections never inspect unrelated browser credentials.
@@ -143,17 +166,15 @@ export async function installUnitAccount(meta: {
   const login = async () => {
     try {
       for (const listener of prepare) await listener()
+      if (meta.account.loginVia) {
+        // The sign-in entry already knows the visitor or signs them in there, then returns a handoff code.
+        location.assign(handoffUrl(meta.account.loginVia))
+        return { ok: true }
+      }
       const callbackUrl = new URL(location.href)
       const state = randomId()
       sessionStorage.setItem(stateKey, state)
       callbackUrl.searchParams.set('account_state', state)
-      if (meta.account.loginVia) {
-        // The sign-in entry already knows the visitor or signs them in there, then returns a handoff code.
-        const target = new URL(meta.account.loginVia)
-        target.searchParams.set('unit-handoff', callbackUrl.href)
-        location.assign(target.href)
-        return { ok: true }
-      }
       const target = new URL(meta.account.loginPath, location.origin)
       target.searchParams.set('app', 'forsion-unit')
       target.searchParams.set('session', 'tab')
