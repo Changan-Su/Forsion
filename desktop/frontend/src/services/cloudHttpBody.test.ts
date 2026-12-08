@@ -36,3 +36,40 @@ it('cancels a successful event stream probe without waiting for the stream to en
   }))
   expect(cancel).toHaveBeenCalledOnce()
 })
+
+it('reports bytes from a streaming file and uses an unknown total for encoded responses', async () => {
+  for (const encoding of ['identity', 'gzip']) {
+    const bytes = new TextEncoder().encode('{"note": "ready"}')
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(bytes.slice(0, 5))
+        controller.enqueue(bytes.slice(5))
+        controller.close()
+      },
+    })
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(body, {
+      headers: { 'Content-Length': String(bytes.length), 'Content-Encoding': encoding },
+    })))
+    const progress = vi.fn()
+    await expect(http().get('/file', undefined, { onProgress: progress })).resolves.toEqual({ note: 'ready' })
+    const total = encoding === 'identity' ? bytes.length : null
+    expect(progress.mock.calls).toEqual([[0, total], [5, total], [bytes.length, total]])
+  }
+})
+
+it('cancels an individual view read after headers without invalidating the account', async () => {
+  const view = new AbortController()
+  const account = new AbortController()
+  const cancel = vi.fn()
+  const makeProgress = vi.fn()
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(new Response(new ReadableStream({ cancel })))
+    .mockResolvedValueOnce(new Response('{}')))
+  const client = http(account.signal)
+  const result = expect(client.get('/file', undefined, { signal: view.signal, onProgress: makeProgress })).rejects.toMatchObject({ name: 'AbortError' })
+  await vi.waitFor(() => expect(makeProgress).toHaveBeenCalledWith(0, null))
+  view.abort()
+  await result
+  expect(cancel).toHaveBeenCalledOnce()
+  await expect(client.get('/file')).resolves.toEqual({})
+})

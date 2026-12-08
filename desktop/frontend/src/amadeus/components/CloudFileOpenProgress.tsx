@@ -1,0 +1,29 @@
+import { UploadBar } from '@lcl/components'
+import { registerMessages, useI18n } from '../../i18n'
+import './cloudFileOpenProgress.css'
+
+registerMessages({
+  'cloudFile.open.downloading': { zh: '正在下载文件…', en: 'Downloading file…' },
+  'cloudFile.open.preparing': { zh: '正在准备预览…', en: 'Preparing preview…' },
+})
+
+export type FileOpenProgress = number | 'preparing' | null
+
+export const downloadPercent = (received: number, total: number | null): number | null =>
+  total === null ? null : Math.min(100, Math.floor(received * 100 / total))
+
+export function CloudFileOpenProgress({ progress }: { progress: FileOpenProgress }) {
+  const { t, locale } = useI18n()
+  const preparing = progress === 'preparing'
+  const label = t(preparing ? 'cloudFile.open.preparing' : 'cloudFile.open.downloading')
+  const fraction = typeof progress === 'number' ? progress / 100 : null
+  return (
+    <div className="amx-file-open-progress">
+      <div>
+        <span role="status">{label}</span>
+        {fraction !== null && <span aria-hidden> {new Intl.NumberFormat(locale, { style: 'percent' }).format(fraction)}</span>}
+      </div>
+      <UploadBar label={label} value={fraction} />
+    </div>
+  )
+}
