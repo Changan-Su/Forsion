@@ -1,0 +1,68 @@
+// @vitest-environment happy-dom
+/**
+ * 换版汇总信怎么写(addons/summary.ts,纯函数)。钉:分类(照常 / 少一处 / 没对上 / 数据格式变了 / 没在跑 / 不写)、类的先后、
+ * 名字截成「等 N 个」、「挂在界面上的 N 处」单独一句(不当照常)、几个原插件同一封信、一段都没得写 → 不发、英文那一份。
+ * 什么时候发 / 只发一次 / 去重在 control.ts,见 upgrade.test.ts。
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { setLocaleGlobal as setLocale } from '../../../i18n'
+import { composeAddonSummary, type AddonSummaryAddon } from './summary'
+
+const A = (name: string, state: AddonSummaryAddon['state'], notShown = 0): AddonSummaryAddon => ({ name, state, notShown })
+
+afterEach(() => { setLocale('zh') })
+
+describe('换版汇总信', () => {
+  it('一个原插件:按 照常 → 少一处 → 没对上 → 数据格式变了 → 没在跑 写一句,带名字;用户关着的、只用原插件的不写', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1.4.2', to: '1.5.0', addons: [
+      A('统计', 'running'), A('样式', 'unchecked'), A('导出', 'waiting'), A('提醒', 'partial'), A('Anki 同步', 'mismatch'),
+      A('词频', 'data-changed'), A('旧拓展', 'base-too-old'), A('坏了的', 'faulted'), A('关着的', 'off'), A('只原版', 'original-only'),
+    ] }])
+    expect(r?.title).toBe('闪卡 换到 1.5.0 后，核对了上面的拓展')
+    expect(r?.body.split('\n\n')).toEqual([
+      '闪卡 从 1.4.2 换到 1.5.0：3 个照常（「统计」、「样式」、「导出」）；1 个少一处（「提醒」）；1 个没对上，已暂停（「Anki 同步」）；'
+        + '1 个读的数据格式变了，等你确认（「词频」）；2 个没在跑（「旧拓展」、「坏了的」）。',
+      '原插件本身照常；在 设置 › 插件 里点开对应的插件，能看到每个拓展是哪几处。',
+    ])
+  })
+
+  it('名字超过 3 个截成「等 N 个」', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1', to: '2', addons: ['a', 'b', 'c', 'd', 'e'].map((n) => A(n, 'running')) }])
+    expect(r?.body).toContain('5 个照常（「a」、「b」、「c」等 5 个）')
+  })
+
+  it('「挂在界面上的 N 处,打开看了才知道」单独一句:数的是还没出现的挂接条数;not-shown 不算照常;别的类里的也算进来', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1', to: '2', addons: [A('面板', 'not-shown', 2), A('统计', 'running', 1), A('只命令', 'running')] }])
+    expect(r?.body.split('\n\n')[0]).toBe('闪卡 从 1 换到 2：2 个照常（「统计」、「只命令」）。挂在界面上的 3 处，打开看了才知道（「面板」、「统计」）。')
+    // 只有界面挂接:换一种开头
+    const only = composeAddonSummary([{ name: '闪卡', from: '1', to: '2', addons: [A('面板', 'not-shown', 1)] }])
+    expect(only?.body.split('\n\n')[0]).toBe('闪卡 从 1 换到 2。挂在界面上的 1 处，打开看了才知道（「面板」）。')
+  })
+
+  it('几个原插件合成一封:一个一段;标题改成「N 个插件换了版本」;一段都没得写的原插件不算', () => {
+    const r = composeAddonSummary([
+      { name: '闪卡', from: '1', to: '2', addons: [A('统计', 'running')] },
+      { name: '日历', from: '0.3', to: '0.4', addons: [A('农历', 'mismatch')] },
+      { name: '白板', from: '5', to: '6', addons: [A('关着的', 'off')] },
+    ])
+    expect(r?.title).toBe('2 个插件换了版本，核对了上面的拓展')
+    expect(r?.body.split('\n\n')).toHaveLength(3)
+    expect(r?.body).toContain('闪卡 从 1 换到 2：1 个照常（「统计」）。')
+    expect(r?.body).toContain('日历 从 0.3 换到 0.4：1 个没对上，已暂停（「农历」）。')
+    expect(r?.body).not.toContain('白板')
+  })
+
+  it('没有一段可写(都关着 / 没有拓展)→ 不发', () => {
+    expect(composeAddonSummary([])).toBeNull()
+    expect(composeAddonSummary([{ name: '闪卡', from: '1', to: '2', addons: [A('关着的', 'off'), A('只原版', 'original-only')] }])).toBeNull()
+  })
+
+  it('英文界面:整封英文,占位符一致', () => {
+    setLocale('en')
+    const r = composeAddonSummary([{ name: 'Flashcards', from: '1.4.2', to: '1.5.0', addons: [A('Stats', 'running'), A('Sync', 'data-changed'), A('Panel', 'not-shown', 1)] }])
+    expect(r?.title).toBe('Add-ons checked after Flashcards moved to 1.5.0')
+    expect(r?.body.split('\n\n')[0]).toBe('Flashcards moved from 1.4.2 to 1.5.0: 1 working as usual (“Stats”); 1 waiting for you to confirm a data format change (“Sync”).'
+      + ' Hooks in screens get checked when you open them: 1 (“Panel”).')
+    expect(r?.body).not.toMatch(/[一-鿿]/)
+  })
+})

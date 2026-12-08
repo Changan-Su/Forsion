@@ -324,7 +324,8 @@ describe('⑤ 体检(检查第 6 条)', () => {
 
   it('原插件换版把命令改名:只有挂在它上面的拓展停,另一个照常;只改标题的放行;退回旧版自动恢复', async () => {
     // 用第 2 步真的命令核对(presence.ts 的 checkHookTarget,不换假的):原插件落定后还没登记 = 没了(settledBases);没落定 = 还没出现
-    control.resetAddonControlForTest({ check: checkHookTarget })
+    // 第 2 期第 2 步:这次启动的汇总信已经发过 → 换版走第 1 期按原插件的那封(汇总那条路见 upgrade.test.ts)
+    control.resetAddonControlForTest({ check: checkHookTarget, summary: 'done' })
     env.hooksFor = {
       backup: [{ kind: 'command-after', target: { name: 'export' } }],
       rename: [{ kind: 'command-overlay', target: { name: 'start-review' } }],
@@ -418,7 +419,7 @@ describe('⑥ 记录读不出来', () => {
   })
 
   it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名、拓展面快照、上次体检几份记录逐项不变(先让几份都有内容,发信记录也非空)', async () => {
-    control.resetAddonControlForTest({ check: checkHookTarget })
+    control.resetAddonControlForTest({ check: checkHookTarget, summary: 'done' }) // 汇总信已经发过:换版走第 1 期那封(见上)
     env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
     env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
     const [fc, backup, anki] = env.sources
@@ -611,6 +612,7 @@ describe('⑦ 评审补的几条', () => {
 
 describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律不当真」那道闸)', () => {
   beforeEach(() => {
+    control.resetAddonControlForTest({ summary: 'done' }) // 这一组按第 1 期按原插件的那封信判(这次启动的汇总信已经发过)
     setAddonsEnabledForTest(true)
     window.tangu = { act: vi.fn() } as unknown as typeof window.tangu
     g.__heard = []

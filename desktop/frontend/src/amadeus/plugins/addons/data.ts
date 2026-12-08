@@ -21,18 +21,26 @@
  *    Agent Space 都不算。本机还装着同一个包的商店版(market-<UUID>,包名相同)时,这份开发副本按商店来的算(把商店的包复制成本地副本)。
  *  · 原插件在封存名单里的(SEALED_BASES,按插件身份封,不按字段名遮):谁都读不到它的 JSON 和数据文件夹。库里的文件照常。
  *
- * 读过哪些字段(第 2 期判「数据格式变了」用,这一期只记不判):`data.read()` 交出去的是一层记录访问的只读视图(Proxy),
- * 拓展实际读到的每个字段按「路径 + 类型」记下(数组下标并成 `[]`,不记值),按拓展、按原插件版本存在本机(localStorage)。
+ * 读过哪些字段:`data.read()` 交出去的是一层记录访问的只读视图(Proxy),拓展实际读到的每个字段按「路径 + 类型」记下
+ * (数组下标并成 `[]`,不记值),按拓展、按原插件版本存在本机(localStorage)。第 2 期第 2 步起另记两种标记(不是字段):
+ * 拓展枚举过的对象 `<路径>{}`(Object.keys / for…in / 展开 / JSON.stringify)、用 `in` / hasOwnProperty 探过的键 `<路径>?` ——
+ * 它们说明拓展本来就按「可能没有」写的,比对时这些键没了不判「没了」(dataCheck.ts)。
  * 视图不能直接结构化克隆(postMessage / IndexedDB):要传出去先 `JSON.parse(JSON.stringify(x))`。
+ *
+ * 「数据格式变了 · 等你确认」(第 2 期第 2 步):`data.read()` 读到 JSON 之后、交出去之前,按 dataCheck.ts 的规矩对着拓展上一次被放行时
+ * 读过的字段比一遍;正面看到变了 → reject `addon-data-denied` / reason `data-changed`(不当空),它别的挂接照跑,用户在设置里点「仍然启用」才放行。
+ * 只停 JSON 这一处:数据文件夹和库里的文件不在字段记录里,不停。只主窗推基线 / 记判定;别的窗口只判不记。
  *
  * 测试:data.test.ts。
  */
 import { amadeus } from '../../api'
+import { windowKind } from '../../../windowKind'
 import { readLocalPluginData } from '../pluginLocalData'
 import type { AmadeusPlugin } from '../types'
 import type { PluginStorageEntry } from '@amadeus-shared/pluginStorage'
 import { normalizeStoragePath } from '@amadeus-shared/pluginStorage'
 import { addonHooks } from './hookTable'
+import { ENUMERATED_SUFFIX, PROBED_SUFFIX, judgeAddonData } from './dataCheck'
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 
@@ -67,10 +75,11 @@ export const SEALED_BASES: ReadonlySet<string> = new Set([
 ])
 
 /** 读被拒 / 读不到时的错误。`reason`:not-local = 不是本机做的拓展;sealed = 原插件在封存名单上;
- *  base-missing = 原插件没装着;unavailable = 这个宿主没有那座桥(不是「没存过」);paused = 这一条挂接被停了;disposed = 拓展已停用。 */
+ *  base-missing = 原插件没装着;unavailable = 这个宿主没有那座桥(不是「没存过」);paused = 这一条挂接被停了;disposed = 拓展已停用;
+ *  data-changed = 原插件换版后这份 JSON 的格式变了,读它停着、等用户在设置里点「仍然启用」(第 2 期第 2 步)。 */
 export class AddonDataError extends Error {
   readonly code = 'addon-data-denied'
-  constructor(readonly reason: 'not-local' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed', detail: string) {
+  constructor(readonly reason: 'not-local' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed' | 'data-changed', detail: string) {
     super(detail)
     this.name = 'AddonDataError'
   }
@@ -111,6 +120,18 @@ const dict = <T>(from?: Record<string, T>): Record<string, T> => {
 const dirty = new Set<string>()
 let flushTimer: ReturnType<typeof setTimeout> | null = null
 
+/** 解析本机那份(形状不对就抛)。 */
+function parseFieldRecord(raw: string, base: string): AddonFieldRecord {
+  const parsed = JSON.parse(raw) as AddonFieldRecord
+  if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
+  const versions = dict<Record<string, string>>()
+  for (const [v, fields] of Object.entries(parsed.versions)) {
+    if (!fields || typeof fields !== 'object' || Object.values(fields).some((t) => typeof t !== 'string')) throw new Error('bad record')
+    versions[v] = dict(fields as Record<string, string>)
+  }
+  return { base: typeof parsed.base === 'string' ? parsed.base : base, versions }
+}
+
 /** 读本机记下的那份;读不出来(坏 JSON / 存储不可用)→ 不知道:这次运行只记在内存里,不写回去盖掉原来那份。 */
 function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord; writable: boolean } {
   const hit = fieldRecords.get(addonId)
@@ -118,17 +139,7 @@ function loadFieldRecord(addonId: string, base: string): { rec: AddonFieldRecord
   let entry: { rec: AddonFieldRecord; writable: boolean }
   try {
     const raw = localStorage.getItem(FIELD_KEY(addonId))
-    if (raw == null) entry = { rec: { base, versions: dict() }, writable: true }
-    else {
-      const parsed = JSON.parse(raw) as AddonFieldRecord
-      if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
-      const versions = dict<Record<string, string>>()
-      for (const [v, fields] of Object.entries(parsed.versions)) {
-        if (!fields || typeof fields !== 'object' || Object.values(fields).some((t) => typeof t !== 'string')) throw new Error('bad record')
-        versions[v] = dict(fields as Record<string, string>)
-      }
-      entry = { rec: { base: typeof parsed.base === 'string' ? parsed.base : base, versions }, writable: true }
-    }
+    entry = { rec: raw == null ? { base, versions: dict() } : parseFieldRecord(raw, base), writable: true }
   } catch {
     entry = { rec: { base, versions: dict() }, writable: false }
   }
@@ -146,7 +157,7 @@ function persistFields(): void {
   dirty.clear()
 }
 
-function noteField(addonId: string, base: string, version: string, path: string, type: AddonFieldType): void {
+function noteField(addonId: string, base: string, version: string, path: string, type: AddonFieldType | 'keys' | 'probe'): void {
   const entry = loadFieldRecord(addonId, base)
   const versions = entry.rec.versions
   if (!Object.prototype.hasOwnProperty.call(versions, version)) {
@@ -168,9 +179,11 @@ const typeOf = (v: unknown): AddonFieldType =>
   v === null ? 'null' : Array.isArray(v) ? 'array' : typeof v === 'object' ? 'object'
     : typeof v === 'number' ? 'number' : typeof v === 'boolean' ? 'boolean' : 'string'
 
-/** 包一层记录访问的视图:读到一个自有字段就记「路径 + 类型」,对象 / 数组接着包。同一个对象回同一个视图(`x.a === x.a`)。 */
-function recordingView<T>(value: T, note: (path: string, type: AddonFieldType) => void): T {
+/** 包一层记录访问的视图:读到一个自有字段就记「路径 + 类型」,对象 / 数组接着包。同一个对象回同一个视图(`x.a === x.a`)。
+ *  对象被枚举(ownKeys)记 `<路径>{}`、键被探(has / getOwnPropertyDescriptor)记 `<路径>?`(见文件头)。 */
+function recordingView<T>(value: T, note: (path: string, type: AddonFieldType | 'keys' | 'probe') => void): T {
   const views = new WeakMap<object, object>()
+  const safe = (path: string, type: AddonFieldType | 'keys' | 'probe'): void => { try { note(path, type) } catch { /* 记账出错不挡读 */ } }
   const wrap = (target: object, path: string): object => {
     const hit = views.get(target)
     if (hit) return hit
@@ -180,8 +193,20 @@ function recordingView<T>(value: T, note: (path: string, type: AddonFieldType) =
         const v = Reflect.get(t, key, receiver)
         if (typeof key !== 'string' || !Object.prototype.hasOwnProperty.call(t, key) || (isArr && key === 'length')) return v
         const child = isArr ? `${path}[]` : `${path}.${key}`
-        try { note(child, typeOf(v)) } catch { /* 记账出错不挡读 */ }
+        safe(child, typeOf(v))
         return v && typeof v === 'object' ? wrap(v, child) : v
+      },
+      ownKeys(t) {
+        if (!isArr) safe(`${path}${ENUMERATED_SUFFIX}`, 'keys')
+        return Reflect.ownKeys(t)
+      },
+      has(t, key) {
+        if (!isArr && typeof key === 'string') safe(`${path}.${key}${PROBED_SUFFIX}`, 'probe')
+        return Reflect.has(t, key)
+      },
+      getOwnPropertyDescriptor(t, key) {
+        if (!isArr && typeof key === 'string') safe(`${path}.${key}${PROBED_SUFFIX}`, 'probe')
+        return Reflect.getOwnPropertyDescriptor(t, key)
       },
     })
     views.set(target, view)
@@ -191,7 +216,24 @@ function recordingView<T>(value: T, note: (path: string, type: AddonFieldType) =
   return value && typeof value === 'object' ? (wrap(value as object, '$') as T) : value
 }
 
-/** 一个拓展读过的字段(第 2 期用;没读过 → undefined)。 */
+/** 拓展在原插件某一版读过的字段(路径 → 类型;含标记):本机那份 ∪ 这个窗口内存里的。本机那份读不出来 → 'unknown'
+ *  (不当成「没读过」:dataCheck.ts 据此当「不知道」、不推基线)。 */
+export function addonDataFieldsAt(addonId: string, version: string): Record<string, string> | 'unknown' {
+  const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
+  let stored: Record<string, string> = {}
+  try {
+    const raw = localStorage.getItem(FIELD_KEY(addonId))
+    if (raw != null) {
+      const rec = parseFieldRecord(raw, '')
+      if (own(rec.versions, version)) stored = rec.versions[version]
+    }
+  } catch { return 'unknown' }
+  const mem = fieldRecords.get(addonId)
+  const live = mem && own(mem.rec.versions, version) ? mem.rec.versions[version] : {}
+  return { ...stored, ...live }
+}
+
+/** 一个拓展读过的字段(没读过 → undefined)。 */
 export function addonDataFields(addonId: string): AddonFieldRecord | undefined {
   const hit = fieldRecords.get(addonId)
   if (hit) return hit.rec
@@ -267,9 +309,19 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
         // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步、不记账
         const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
         settled(null)
-        if (raw == null) return null
+        if (raw == null) return null // 没存过:不判(文件还没生成 = 不知道)
+        const json = JSON.parse(raw) as T
+        // 数据格式变了 · 等你确认(第 2 期第 2 步):交出去之前比一遍;只主窗推基线 / 记判定
+        const gate = judgeAddonData({
+          addonId: env.addonId, base: { id: base.id, version: base.version || '' }, json,
+          fieldsAt: (v) => addonDataFieldsAt(env.addonId, v), write: windowKind() === 'main',
+        })
+        if (gate.paused) {
+          const paths = gate.changed.slice(0, 3).map((c) => c.path.replace(/^\$\.?/, '') || '(root)').join(', ')
+          throw new AddonDataError('data-changed', `The saved data of "${base.packageId ?? base.id}" changed format in ${base.version} (${paths}); reading it is paused until the user turns this add-on on anyway in Settings › Plugins`)
+        }
         const pkg = base.packageId ?? base.id
-        return recordingView(JSON.parse(raw) as T, (path, type) => noteField(env.addonId, pkg, base.version || '', path, type))
+        return recordingView(json, (path, type) => noteField(env.addonId, pkg, base.version || '', path, type))
       },
     },
     storage: {
@@ -282,7 +334,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   }
 }
 
-/** 「数据还在不在」:换版前查不了(字段级的判断在第 2 期,用 addonDataFields 记下的那份)。 */
+/** 「数据还在不在」:挂接这一级不判('unknown');字段级的判断在拓展整体上(dataCheck.ts,第 2 期第 2 步)。 */
 export function checkDataTarget(_hook: AddonHookRecord): AddonPresence {
   return 'unknown'
 }

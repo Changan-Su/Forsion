@@ -6,17 +6,19 @@
  * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
  *
  *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 原插件没在跑
- *   > 已暂停 · 没对上 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
+ *   > 已暂停 · 没对上 > 数据格式变了 · 等你确认 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
  *
  * 为什么这样排:
  *  · 读不到最先:判断要用的东西都读不出来,后面每一条都无从谈起(当「不知道」:不启用、不改记录)。
  *  · 门禁、用户的开关、只跑原版、熔断、加载失败、前置没齐都是「拓展没在跑」的原因,先说为什么没在跑;它们之间沿用设置页原来的先后
  *    (门禁挡下时别的都无从谈起;用户自己关的先于宿主替他停的 —— 用户把它打开时熔断就解开了,所以关着时不提熔断;
  *    只跑原版是用户在原插件上的选择,先于熔断;版本太低先于没装 / 没在跑,与设置页原来只认「版本」那一条一致)。
- *  · 拓展在跑时才看挂接:必需的没对上(整个拓展停了)> 可有可无的没对上(少一处)> 三种「不算错」的(等它登记、还没出现、
- *    没法自动检查;今天都不出标签)> 照常。不算错的三种里,命令运行中才登记那种排最前:这次启动结束还没出现就会改判没对上。
+ *  · 拓展在跑时才看挂接:必需的没对上(整个拓展停了)> 数据格式变了(第 2 期第 2 步:只停它读原插件 JSON 的那几条,别的照跑,
+ *    要用户点「仍然启用」—— 比「整个停了」轻,比「少一处」重:少一处不用用户做什么,它要)> 可有可无的没对上(少一处)
+ *    > 三种「不算错」的(等它登记、还没出现、没法自动检查;今天都不出标签)> 照常。不算错的三种里,命令运行中才登记那种排最前:
+ *    这次启动结束还没出现就会改判没对上。
  *
- * 留位不计算(类型里有,这一步没有规则):数据格式变了(第 2 步)、不稳定改法等确认(第 4 期)、已并入原版(第 3 期)。
+ * 留位不计算(类型里有,这一步没有规则):不稳定改法等确认(第 4 期)、已并入原版(第 3 期)。
  * 单条挂接被硬闸标 'faulted'(界面锚点选择器写错 / 跟原插件打起来,view.ts):那一条这次装载里不再挂,不改整体状态
  * (第 1 期的设置页就不给它标签),只算进 `counts`。
  */
@@ -31,7 +33,8 @@ export interface AddonStateHook {
 
 /** 一个拓展此刻的事实(宿主收齐)。 */
 export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
-  /** 拓展或原插件的声明、或判断要用的记录读不出来(今天的实时输入里没有能触发它的,第 2、3 步接上读失败的那几处)。 */
+  /** 拓展或原插件的声明读不出来(第 2 期第 2 步接上:原插件列在插件表里、清单本身解析不了 —— 开发副本那一路;
+   *  宿主还没接上)。判断要用的记录读不出来**不进这里**:那只跳过那一项判断(第 1 期「记录读不出来 = 不知道,不停」)。 */
   unreadable?: boolean
   /** 门禁挡下(不兼容 / 清单有问题:extends 写错、带引擎那一半、入口读不了)。 */
   blocked?: boolean
@@ -47,6 +50,8 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   active: boolean
   /** 没在跑时前置为什么没齐:原插件(或别的前置)版本太低 / 没装 / 没在跑。齐了 = undefined。 */
   deps?: 'too-old' | 'missing' | 'off'
+  /** 读原插件 JSON 的那几条因「数据格式变了」停着、等用户确认(dataCheck.ts addonDataPaused;第 2 期第 2 步)。 */
+  dataChanged?: boolean
   /** 它登记的挂接(没在跑时挂接表里没有它的条目)。 */
   hooks: readonly H[]
 }
@@ -54,7 +59,7 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
 export interface AddonStateResult<H extends AddonStateHook = AddonStateHook> {
   state: AddonState
   /** 让它落到这个状态的那几条:mismatch = 必需的没对上那几条;partial = 可有可无的没对上那几条;
-   *  waiting / not-shown / unchecked = 那几条;别的状态 = 空。 */
+   *  waiting / not-shown / unchecked = 那几条;别的状态(含数据格式变了:判在记录上,不在挂接上)= 空。 */
   hooks: H[]
   /** 没对上的挂接,按必需 / 可有可无分开(设置页那一行写明哪几处、信里说「没对上 / 少一处」)。 */
   mismatched: { required: H[]; optional: H[] }
@@ -86,6 +91,7 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'base-missing', when: (i) => !i.active && i.deps === 'missing' },
   { state: 'base-off', when: (i) => !i.active },
   { state: 'mismatch', when: any(requiredMismatch), pick: requiredMismatch },
+  { state: 'data-changed', when: (i) => i.active && !!i.dataChanged },
   { state: 'partial', when: any(optionalMismatch), pick: optionalMismatch },
   { state: 'waiting', when: any(withStatus('waiting')), pick: withStatus('waiting') },
   { state: 'not-shown', when: any(withStatus('not-shown')), pick: withStatus('not-shown') },
@@ -93,14 +99,14 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'running', when: () => true },
 ]
 
-/** 全部状态(含留位的三种):读记录时认得出来的取值。 */
-export const ADDON_STATES: readonly AddonState[] = [
+/** 全部状态(含留位的两种):读记录时认得出来的取值。 */
+export const ADDON_STATES: readonly AddonState[] = [...new Set<AddonState>([
   ...ADDON_STATE_RULES.map((r) => r.state),
   'data-changed', 'confirm', 'merged',
-]
+])]
 
-/** 这几种状态里拓展在跑(挂接在挂着)。 */
-export const ADDON_RUNNING_STATES: ReadonlySet<AddonState> = new Set<AddonState>(['partial', 'waiting', 'not-shown', 'unchecked', 'running'])
+/** 这几种状态里拓展在跑(挂接在挂着;数据格式变了只停读 JSON 那几条,别的照跑)。 */
+export const ADDON_RUNNING_STATES: ReadonlySet<AddonState> = new Set<AddonState>(['data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running'])
 
 /** 没对上的挂接,按必需 / 可有可无分开(只看挂接表里的状态,不看拓展在不在跑)。 */
 export function splitMismatches<H extends AddonStateHook>(hooks: readonly H[]): { required: H[]; optional: H[] } {

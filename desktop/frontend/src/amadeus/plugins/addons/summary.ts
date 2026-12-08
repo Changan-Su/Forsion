@@ -1,0 +1,83 @@
+/**
+ * 原插件换版后的那封汇总信怎么写(插件拓展第 2 期第 2 步,2026-12-08;方案 4.5 时间线最后一格「汇总一条通知」)。纯函数:
+ * 什么时候发、发给谁、去重在 control.ts(`maybeSendSummary`),这里只把「这一轮换了版的原插件 × 上面每个拓展此刻的整体状态」写成一封信。
+ *
+ * 一个原插件一段:「闪卡 从 1.4.2 换到 1.5.0：2 个照常（「A」、「B」）；1 个少一处（「C」）；1 个没对上，已暂停（「D」）。
+ * 挂在界面上的 2 处，打开看了才知道（「E」）。」几个原插件就几段,同一封信。每一类带拓展的名字,超过 3 个截成「等 N 个」。
+ *
+ * 整体状态 → 哪一类:
+ *   照常       running / unchecked(样式:没法自动检查,但在跑)/ waiting(运行中才登记的命令还没出现,不算错)
+ *   少一处     partial
+ *   没对上     mismatch
+ *   数据格式变了 data-changed
+ *   挂在界面上 not-shown(锚点指的地方这次还没画出来):不写成照常,单独一句,数的是「还没出现」的那几处挂接
+ *   没在跑     faulted / failed / base-too-old / base-missing / base-off / blocked / unreadable(换版后起不来的,设置里写着原因)
+ *   不写       off / original-only(用户自己的选择,和这次换版无关)
+ * 在别的类里、但也有界面挂接还没出现的拓展,照样算进「挂在界面上」那一句的处数和名字里。
+ */
+import { translate } from '../../../i18n'
+import type { AddonState } from './types'
+import './messages'
+
+export interface AddonSummaryAddon {
+  name: string
+  state: AddonState
+  /** 这个拓展挂在原插件界面上、这次还没出现的那几处(有效状态 'not-shown' 的挂接条数)。 */
+  notShown: number
+}
+
+export interface AddonSummaryBase {
+  name: string
+  from: string
+  to: string
+  addons: AddonSummaryAddon[]
+}
+
+type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'stopped'
+
+const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
+  running: 'ok', unchecked: 'ok', waiting: 'ok',
+  partial: 'partial',
+  mismatch: 'mismatch',
+  'data-changed': 'dataChanged',
+  faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', blocked: 'stopped', unreadable: 'stopped',
+}
+/** 一段里各类的先后:先好消息(方案里那句「2 个照常，1 个少一处，1 个没对上已暂停」的顺序),再要你做事的,最后没在跑的。 */
+const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'stopped']
+/** 每类最多点几个名字。 */
+export const ADDON_SUMMARY_NAMES = 3
+
+/** 「「A」、「B」、「C」等 5 个」。 */
+function names(list: readonly string[]): string {
+  const shown = list.slice(0, ADDON_SUMMARY_NAMES).map((name) => translate('pluginhost.addonSummary.name', { name })).join(translate('common.listSep'))
+  return list.length > ADDON_SUMMARY_NAMES ? translate('pluginhost.addonSummary.more', { names: shown, n: list.length }) : shown
+}
+
+/** 一个原插件那一段;这一段一个拓展都没得说(都是用户关着的)→ null。 */
+function paragraph(b: AddonSummaryBase): string | null {
+  const groups = new Map<Bucket, string[]>()
+  const ui: string[] = []
+  let uiCount = 0
+  for (const a of b.addons) {
+    if (a.notShown > 0) { ui.push(a.name); uiCount += a.notShown }
+    if (a.state === 'not-shown') continue // 不写成照常:只在「挂在界面上」那一句
+    const bucket = BUCKET_OF[a.state]
+    if (bucket) groups.set(bucket, [...(groups.get(bucket) ?? []), a.name])
+  }
+  const parts = ORDER.filter((k) => groups.has(k)).map((k) => translate(`pluginhost.addonSummary.${k}`, { n: groups.get(k)!.length, names: names(groups.get(k)!) }))
+  if (!parts.length && !uiCount) return null
+  const head = parts.length
+    ? translate('pluginhost.addonSummary.base', { base: b.name, from: b.from, to: b.to, list: parts.join(translate('pluginhost.addonSummary.sep')) })
+    : translate('pluginhost.addonSummary.baseOnlyUi', { base: b.name, from: b.from, to: b.to })
+  return uiCount ? `${head}${translate('pluginhost.addonSummary.ui', { n: uiCount, names: names(ui) })}` : head
+}
+
+/** 这一轮的汇总信;没有一段可写 → null(不发)。 */
+export function composeAddonSummary(bases: readonly AddonSummaryBase[]): { title: string; body: string } | null {
+  const paras = bases.map((b) => [b, paragraph(b)] as const).filter((x): x is readonly [AddonSummaryBase, string] => x[1] !== null)
+  if (!paras.length) return null
+  const title = paras.length === 1
+    ? translate('pluginhost.addonSummary.title', { base: paras[0][0].name, version: paras[0][0].to })
+    : translate('pluginhost.addonSummary.titleMany', { n: paras.length })
+  return { title, body: [...paras.map((x) => x[1]), translate('pluginhost.addonSummary.footer')].join('\n\n') }
+}

@@ -11,17 +11,20 @@
  * 停住(熔断 / 只跑原版)不拨开关:开关表示用户想不想开,停住写在标签里。停住的拓展没在跑,挂接表里没有它的条目,
  * 所以那一行写停住的原因,不另记一份「它碰了什么」。没做的(留给后面的步):⋯ 菜单、「让 Tangu 加一个拓展」、
  * 「看看别人做的」「这个插件能拓展什么」、「让 Tangu 修 / 适配」「退回旧版」(第 6 步与工坊)。
+ * 第 2 期第 2 步:「数据格式变了 · 等你确认」一枚警示色标签 + 「仍然启用」(只停读原插件 JSON 的那几条,那行写哪几处变了);
+ * 「少一处」而它只挂了这一处时那行说明「眼下等于停着」;「读不到」(原插件的清单解析不了)沿用第 1 步那一格。
  */
-import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent } from 'react'
+import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
 import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
-  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, originalOnly,
+  ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, originalOnly,
   reenableAddon, setAddonOrder, setOriginalOnly, subscribeAddonControl,
 } from '../amadeus/plugins/addons/control'
+import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
@@ -96,8 +99,25 @@ function missingLine(t: T, base: AmadeusPlugin, hooks: readonly AddonHookRecord[
   }).join(' · ')
 }
 
+/** 数据格式变了的那几处怎么说:「「settings.limit」没了」「「cards[].due」换成了文字」(路径去掉开头的 `$.`,最多三处)。 */
+function dataChangeLine(t: T, changes: readonly AddonDataChange[]): string {
+  const items = changes.slice(0, 3).map((c) => {
+    const path = c.path.replace(/^\$\.?/, '') || '$'
+    if (c.now === 'missing') return t('settings.amadeusPlugins.addons.field.gone', { path })
+    const type = c.now.split('|').map((x) => t(`settings.amadeusPlugins.addons.type.${x}`)).join(t('common.listSep'))
+    return t('settings.amadeusPlugins.addons.field.retyped', { path, type })
+  })
+  return items.join(t('common.listSep'))
+}
+
 type Tone = 'warn' | 'danger'
-interface RowView { badge?: { text: string; tone: Tone; state: string }; line: string; faded?: boolean }
+interface RowView {
+  badge?: { text: string; tone: Tone; state: string }
+  line: string
+  faded?: boolean
+  /** 标签左边一颗按钮(数据格式变了的「仍然启用」)。 */
+  action?: ReactNode
+}
 
 /** 一行怎么画:读拓展的整体状态(control.ts `addonStatus`,优先级表在 addons/state.ts),这里只管每种状态的标签和那行字。
  *  正常(照常 / 等它登记 / 还没出现 / 没法自动检查)不出标签,写它碰了什么。`data-addon-state` 的取值同第 1 期(冒烟按它判)。 */
@@ -117,7 +137,22 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required) }
-    case 'partial': return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: s.mismatched.optional.length }), tone: 'warn', state: 'partial' }, line: missingLine(t, base, s.mismatched.optional) }
+    case 'data-changed': return {
+      badge: { text: t('settings.amadeusPlugins.addons.badge.dataChanged'), tone: 'warn', state: 'data-changed' },
+      line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, s.dataChanges ?? []), version: base.version, base: baseName }),
+      action: (
+        <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
+          onClick={() => { confirmAddonDataChange(a) }}>
+          {t('settings.amadeusPlugins.addons.confirmData')}
+        </button>
+      ),
+    }
+    case 'partial': {
+      // 少一处,而它挂的每一处都没对上(只挂了这一处):说清「眼下等于停着」
+      const only = addonHooks.byAddon(a.id).every((h) => h.status === 'mismatch' && h.optional)
+      const line = missingLine(t, base, s.mismatched.optional)
+      return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: s.mismatched.optional.length }), tone: 'warn', state: 'partial' }, line: only ? `${line}${t('settings.amadeusPlugins.addons.touch.sentenceSep')}${t('settings.amadeusPlugins.addons.touch.partialOnly')}` : line }
+    }
     default: return { line: touchedLine(t, base, addonHooks.byAddon(a.id), baseName) }
   }
 }
@@ -235,6 +270,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                   description={view.line ? <span data-addon-touched={a.id}>{view.line}</span> : undefined}
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
+                      {view.action}
                       {view.badge && <Badge tone={view.badge.tone} state={view.badge.state}>{view.badge.text}</Badge>}
                       {renderSwitch(a)}
                     </span>
@@ -266,9 +302,10 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
   const items: string[] = []
   for (const a of addons) {
     if (!activeIds.includes(a.id)) continue
-    const { mismatched } = status.get(a.id)! // 在跑的拓展这一次核对的结论(同第 1 期:不让「已停住」盖过去)
+    const { mismatched, state } = status.get(a.id)! // 在跑的拓展这一次核对的结论(同第 1 期:不让「已停住」盖过去)
     const name = pluginDisplayName(a, locale)
     if (mismatched.required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
+    else if (state === 'data-changed') items.push(t('settings.amadeusPlugins.addons.notice.itemDataChanged', { name }))
     else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
   }
   if (!faulted.length && !items.length) return null

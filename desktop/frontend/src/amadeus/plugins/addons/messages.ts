@@ -83,11 +83,55 @@ registerMessages({
   },
   'settings.amadeusPlugins.addons.notice.itemMismatch': { zh: '「{name}」没对上，已暂停', en: '“{name}” no longer matches and is paused' },
   'settings.amadeusPlugins.addons.notice.itemPartial': { zh: '「{name}」少了一处', en: '“{name}” lost part of what it hooks into' },
+  // 第 2 期第 2 步:数据格式变了 · 等你确认(只停读原插件 JSON 的那几条,别的照跑)
+  'settings.amadeusPlugins.addons.notice.itemDataChanged': {
+    zh: '「{name}」读的数据格式变了，读数据的那几条先停了，等你确认',
+    en: '“{name}” stopped reading data because its format changed, until you confirm',
+  },
+  'settings.amadeusPlugins.addons.badge.dataChanged': { zh: '数据格式变了 · 等你确认', en: 'Data format changed · Needs your OK' },
+  'settings.amadeusPlugins.addons.touch.dataChanged': {
+    zh: '它读的{fields}在 {version} 里变了；读{base}数据的那几条先停了，别的照常。',
+    en: 'What it reads changed in {version} ({fields}); its reads of {base}’s data are paused, everything else keeps running.',
+  },
+  'settings.amadeusPlugins.addons.field.gone': { zh: '「{path}」没了', en: '“{path}” is gone' },
+  'settings.amadeusPlugins.addons.field.retyped': { zh: '「{path}」换成了{type}', en: '“{path}” is now {type}' },
+  'settings.amadeusPlugins.addons.type.string': { zh: '文字', en: 'text' },
+  'settings.amadeusPlugins.addons.type.number': { zh: '数字', en: 'a number' },
+  'settings.amadeusPlugins.addons.type.boolean': { zh: '真假值', en: 'true / false' },
+  'settings.amadeusPlugins.addons.type.object': { zh: '对象', en: 'an object' },
+  'settings.amadeusPlugins.addons.type.array': { zh: '列表', en: 'a list' },
+  'settings.amadeusPlugins.addons.type.null': { zh: '空值', en: 'empty' },
+  'settings.amadeusPlugins.addons.confirmData': { zh: '仍然启用', en: 'Turn on anyway' },
+  'settings.amadeusPlugins.addons.confirmDataHint': {
+    zh: '你确认它读新格式没问题：放开读数据；原插件再换版本时会重新核对。',
+    en: 'Confirm it copes with the new format: its data reads resume, and it is checked again when the plugin changes version.',
+  },
+  // 少一处、而它只挂了这一处:等于停着(文案说清)
+  'settings.amadeusPlugins.addons.touch.partialOnly': { zh: '它只挂了这一处，眼下等于停着。', en: 'That was all it hooked into, so it does nothing for now.' },
+  'settings.amadeusPlugins.addons.touch.sentenceSep': { zh: '。', en: '. ' },
   // 通知与收件箱(熔断在出事的那个窗口发;体检只主窗发,同一原插件版本同一结果只发一次)
   'pluginhost.addonFaulted.title': { zh: '拓展「{name}」已暂停', en: 'Add-on “{name}” paused' },
   'pluginhost.addonFaulted': {
     zh: '它 1 分钟内出错 {count} 次。{base}本身不受影响；在 设置 › 插件 › {base} 里可以重新启用。',
     en: 'It failed {count} times within a minute. {base} itself isn’t affected; turn it back on in Settings › Plugins › {base}.',
+  },
+  // 第 2 期第 2 步:原插件换版后的汇总信(同一次启动一封,跨原插件合在一起;summary.ts 拼)
+  'pluginhost.addonSummary.title': { zh: '{base} 换到 {version} 后，核对了上面的拓展', en: 'Add-ons checked after {base} moved to {version}' },
+  'pluginhost.addonSummary.titleMany': { zh: '{n} 个插件换了版本，核对了上面的拓展', en: 'Add-ons checked after {n} plugins changed version' },
+  'pluginhost.addonSummary.base': { zh: '{base} 从 {from} 换到 {to}：{list}。', en: '{base} moved from {from} to {to}: {list}.' },
+  'pluginhost.addonSummary.baseOnlyUi': { zh: '{base} 从 {from} 换到 {to}。', en: '{base} moved from {from} to {to}.' },
+  'pluginhost.addonSummary.ok': { zh: '{n} 个照常（{names}）', en: '{n} working as usual ({names})' },
+  'pluginhost.addonSummary.partial': { zh: '{n} 个少一处（{names}）', en: '{n} running with a hook skipped ({names})' },
+  'pluginhost.addonSummary.mismatch': { zh: '{n} 个没对上，已暂停（{names}）', en: '{n} paused because they no longer match ({names})' },
+  'pluginhost.addonSummary.dataChanged': { zh: '{n} 个读的数据格式变了，等你确认（{names}）', en: '{n} waiting for you to confirm a data format change ({names})' },
+  'pluginhost.addonSummary.stopped': { zh: '{n} 个没在跑（{names}）', en: '{n} not running ({names})' },
+  'pluginhost.addonSummary.ui': { zh: '挂在界面上的 {n} 处，打开看了才知道（{names}）。', en: ' Hooks in screens get checked when you open them: {n} ({names}).' },
+  'pluginhost.addonSummary.sep': { zh: '；', en: '; ' },
+  'pluginhost.addonSummary.name': { zh: '「{name}」', en: '“{name}”' },
+  'pluginhost.addonSummary.more': { zh: '{names}等 {n} 个', en: '{names} and others ({n} in all)' },
+  'pluginhost.addonSummary.footer': {
+    zh: '原插件本身照常；在 设置 › 插件 里点开对应的插件，能看到每个拓展是哪几处。',
+    en: 'The plugins themselves work as usual; open one in Settings › Plugins to see each add-on’s details.',
   },
   'pluginhost.addonCheckup.title': { zh: '{base}：有拓展对不上', en: '{base}: some add-ons no longer match' },
   'pluginhost.addonCheckup.body': {

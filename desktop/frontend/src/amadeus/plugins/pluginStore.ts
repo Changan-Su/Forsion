@@ -1088,6 +1088,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     widgets: src.widgets,
     blocked: src.blocked,
     blockedReason: src.blockedReason,
+    ...(src.manifestUnreadable ? { manifestUnreadable: true } : {}),
     isDesktopOnly: src.isDesktopOnly,
     syncData: src.syncData,
     agent: src.agent,
@@ -3886,7 +3887,8 @@ export const usePluginStore = create<PluginState>((set, get) => {
     settled: pluginSetupSettled,
     isMain: () => windowKind() === 'main',
     toast: (n) => { notifyApp({ ...n, level: 'error' }) },
-    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
+    // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
       .then(() => {
         void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
         return true
