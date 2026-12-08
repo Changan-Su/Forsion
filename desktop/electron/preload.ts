@@ -221,6 +221,11 @@ const api = {
     ipcRenderer.on('window:focused', listener)
     return () => ipcRenderer.removeListener('window:focused', listener)
   },
+  onViewNavigation: (cb: (direction: 'back' | 'forward') => void): (() => void) => {
+    const listener = (_event: unknown, direction: 'back' | 'forward'): void => cb(direction)
+    ipcRenderer.on('window:view-navigation', listener)
+    return () => ipcRenderer.removeListener('window:view-navigation', listener)
+  },
   /** Unit 窗里的「打开 Forsion」:把主窗叫出来。 */
   unitsShowMain: (): void => ipcRenderer.send('units:showMain'),
   /** 设备「添加到桌面」(只主窗):主进程按名册核对 id、取名册里的名字;快捷方式里只有 id(electron/unitShortcut.ts)。 */

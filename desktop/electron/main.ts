@@ -2081,6 +2081,34 @@ function hardenNav(wc: Electron.WebContents): void {
   })
 }
 
+function attachViewNavigation(win: BrowserWindow): void {
+  const host = win.webContents
+  const go = (direction: 'back' | 'forward'): void => {
+    if (!host.isDestroyed()) host.send('window:view-navigation', direction)
+  }
+  const attachMouse = (contents: Electron.WebContents): void => {
+    contents.on('before-mouse-event', (event, input) => {
+      // Electron also reports 'back' and 'forward' at runtime, although its MouseInputEvent type omits them.
+      const button = input.button as string | undefined
+      if (button !== 'back' && button !== 'forward') return
+      if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
+      event.preventDefault()
+      // Linux's window already emits app-command for the same physical button press.
+      if (input.type === 'mouseUp' && process.platform !== 'linux') go(button)
+    })
+  }
+  attachMouse(host)
+  // The embedded browser receives mouse input in a separate WebContents.
+  host.on('did-attach-webview', (_event, guest) => {
+    if (guest.session === session.fromPartition(BROWSER_PARTITION)) attachMouse(guest)
+  })
+  win.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') return
+    event.preventDefault()
+    go(command === 'browser-backward' ? 'back' : 'forward')
+  })
+}
+
 // 内置浏览器 <webview> 的安全边界:guest 装的是**任意第三方网页**,不是我们的代码。
 //  - will-attach-webview:强制剥掉 preload / nodeIntegration / 套娃 webviewTag —— 渲染层就算写错
 //    属性也拿不到 window.tangu(否则等于把 PTY/文件读写送给任意站点);
@@ -2194,6 +2222,7 @@ function createWindow(): void {
     webPreferences: satelliteWebPreferences(),
   })
   watchTabTitleBar(mainWindow)
+  attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
   mainWindow.once('ready-to-show', () => {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
@@ -2527,6 +2556,7 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     present(win)
   })
   detachedWindows.set(id, win)
+  if (!unit) attachViewNavigation(win)
   if (space) showSpaceDockIcon(space)
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)

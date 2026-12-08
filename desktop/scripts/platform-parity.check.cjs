@@ -140,6 +140,7 @@ const SKIP = {
 
 /** bootstrapEngine 里已知的 host 门控。新增门控 = 又一条「web/移动端会静默少一块」的通道,必须登记。 */
 const KNOWN_GATES = {
+  'window.tangu?.onViewNavigation': '原生鼠标侧键与系统前进/后退命令由 Electron 窗口接收，浏览器和手机沿用各自的导航入口。',
   'window.tangu?.marketSourcesResolveSkillsSh': '桌面 Electron 提供实时来源解析和本机安装桥；网页及手机可查询技能详情，客户端不声明桌面安装能力。',
   'window.tangu?.unitPublicEntry': '服务器 Unit 的公共网页入口以访客账号接入 Extend 云端收件箱;配对设备投影继续只用该设备引擎,手机浏览器装共享 mobile 壳也沿用此边界',
   'window.tangu?.restartForUpdate': '桌面宿主的待重启更新入口与本机任务退出保护；web / mobile 不替换 Electron 或本机核心插件，不提供该 IPC。',
