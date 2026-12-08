@@ -46,6 +46,8 @@ jobs:
             mobile/package-lock.json
       - name: Check Desktop baseline and commercial exclusions
         run: |
+          # Hotfix line: only release tags this branch contains count (it is based on an earlier release)
+          git tag --no-merged HEAD | xargs -r git tag -d >/dev/null
           node unit/check-sync.mjs
           node --test unit/*.test.mjs
           node --test tangu-agent/scripts/engine-release-gate.test.mjs
