@@ -128,7 +128,18 @@ export function fitAnchored(
  */
 export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchoredOpts = {}): () => void {
   let last = ''
-  const place = (): void => {
+  // 封宽时调用方原来的内联 max / min-width 与自己写进去的值;null = 当前没封。
+  // 撤掉时只还原仍是自己写的那条:封宽期间调用方自己改过的留它的,不拿旧快照盖回去(Codex 评审 12-08)。
+  let ownW: { max: string; min: string; setMax: string; setMin: string | null } | null = null
+  const releaseWidth = (): void => {
+    if (!ownW) return
+    if (el.style.maxWidth === ownW.setMax) el.style.maxWidth = ownW.max
+    if (ownW.setMin !== null && el.style.minWidth === ownW.setMin) el.style.minWidth = ownW.min
+    ownW = null
+  }
+  /** remeasureWidth = false:滚动触发的落位。窗口宽、缩放、浮层尺寸都没变,封宽维持原样不重量 ——
+   *  撤掉上限重量会按自然宽做一次布局,内容变矮,浮层里的滚动位置被夹回去(窄窗口里滚悬停卡滚不到底,Codex 评审 12-08)。 */
+  const place = (remeasureWidth: boolean): void => {
     if (!anchor.isConnected || !el.isConnected) return
     // 浮层 CSS 自带的高度上限(如 .plugin-popover 的 min(70vh, 520px))只许往下收、不许被这里放大,且要跟着当前窗口算:
     // 每次都临时撤掉自己写的内联值读计算值、立刻还原 —— 只做样式重算不做布局,滚动位置不会被夹回去。百分比 / none 当没有上限。
@@ -145,12 +156,35 @@ export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchored
     // 缩放取浮层自己的:它可能挂在 body / dialog 下,与锚点的累计 zoom 不同(手机抽屉里多一层 1.15)。
     // 还没显示的 popover(display:none)读自己的 currentCSSZoom 恒为 1,这时先借锚点的,显示后 ResizeObserver 会再落一次。
     const z = el.getClientRects().length ? zoomOf(el) : zoomOf(anchor)
+    // 比窗口还宽(固定 380 宽的双链悬停卡 × 窄窗口,12-08):fitAnchored 只能把左缘夹进来,右边照样出窗 → 封宽。
+    // 先撤掉自己上一轮的封宽再量自然宽:带着上限量会判「放得下」→ 撤掉 → 又放不下,来回翻(同 useClampedMenu)。
+    // 宽度先定,高度在它之后量(折行会变高)。
+    if (remeasureWidth) releaseWidth()
+    const margin = (opts.margin ?? 8) * z
+    const availW = Math.max(0, window.innerWidth - 2 * margin)
+    if (!ownW && el.offsetWidth * z > availW + 0.5) {
+      // content-box 下 max-width 不含左右内边距和边框,同上面 maxHeight 的 chrome
+      const chromeW = cs.boxSizing === 'content-box'
+        ? ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((s, k) => s + (parseFloat(cs[k as 'paddingLeft']) || 0), 0)
+        : 0
+      const capW = Math.max(0, availW / z - chromeW)
+      const prev = { max: el.style.maxWidth, min: el.style.minWidth }
+      el.style.maxWidth = `${capW}px`
+      // 样式表 / 调用方的 min-width 比上限还大时会压过 max-width → 只在这时把地板压到同一个值;平时不碰 min-width,
+      // 调用方之后自己写个更小的 max-width 能立刻生效,不被这里的地板顶住
+      let setMin: string | null = null
+      if ((parseFloat(cs.minWidth) || 0) > capW + 0.5) {
+        el.style.minWidth = `${capW}px`
+        setMin = el.style.minWidth
+      }
+      ownW = { ...prev, setMax: el.style.maxWidth, setMin }
+    }
     const h = Math.min(el.scrollHeight + el.offsetHeight - el.clientHeight, cap) * z
     const r = anchor.getBoundingClientRect()
     const v = fitAnchored(r, el.offsetWidth * z, h, window.innerWidth, window.innerHeight, {
       ...opts,
       gap: (opts.gap ?? 4) * z,
-      margin: (opts.margin ?? 8) * z,
+      margin,
     })
     // 开在锚点上方时钉**底边**:内容再长高(编辑器异步渲染、列表加载)是往上长、离开锚点;钉顶边的话,在 ResizeObserver
     // 重落之前那一帧会往下盖住锚点 —— 悬停预览就会「盖住链接 → 链接 mouseleave 关卡 → 再弹」来回闪(2026-11-08 实测)。
@@ -165,17 +199,21 @@ export function followAnchor(el: HTMLElement, anchor: Element, opts: FitAnchored
     el.style.bottom = up ? `${(window.innerHeight - bottom) / z}px` : 'auto'
     el.style.maxHeight = `${Math.max(0, Math.min(v.maxHeight / z, cap) - chrome)}px`
   }
-  place()
-  const ro = new ResizeObserver(place) // 首次回调在首帧绘制之前 → 不会先闪在错的位置
+  const placeAll = (): void => place(true)
+  const placeOnScroll = (): void => place(false)
+  placeAll()
+  const ro = new ResizeObserver(placeAll) // 首次回调在首帧绘制之前 → 不会先闪在错的位置
   ro.observe(el)
-  window.addEventListener('resize', place)
-  window.addEventListener(UI_ZOOM_EVENT, place)
-  document.addEventListener('scroll', place, true)
+  window.addEventListener('resize', placeAll)
+  window.addEventListener(UI_ZOOM_EVENT, placeAll)
+  document.addEventListener('scroll', placeOnScroll, true)
   return () => {
     ro.disconnect()
-    window.removeEventListener('resize', place)
-    window.removeEventListener(UI_ZOOM_EVENT, place)
-    document.removeEventListener('scroll', place, true)
+    window.removeEventListener('resize', placeAll)
+    window.removeEventListener(UI_ZOOM_EVENT, placeAll)
+    document.removeEventListener('scroll', placeOnScroll, true)
+    // 同一个浮层换锚点重跟(悬停卡在相邻链接间接力)时,下一份 followAnchor 会把留下的封宽当成调用方的值,窗口放宽也撤不掉
+    releaseWidth()
   }
 }
 
@@ -249,12 +287,19 @@ export function useClampedMenu(xOpt: number, yOpt: number, opts: AnchorOpts & Fo
       el.style.minWidth = ''
       const tooWide = el.offsetWidth * z > availableWidth + 0.5
       // 比视口还宽(窄屏 × 固定宽度浮层):夹取只能贴左边、右边照样被裁 → 给个局部 px 的上限。
-      // CSS 的 min-width 比可用宽还大时会压过 max-width(带分类条的 `@` 面板地板 264),收窄不生效 → 一并放开地板。
+      // CSS 的 min-width 比可用宽还大时会压过 max-width(带分类条的 `@` 面板地板 264),收窄不生效 → 地板压到同一个值
+      // (不放成 0:内容比地板窄的面板会缩回内容宽,而不是占满可用宽)。
       // 写回要同步(清空那条也写):同一批更新里先有后无,React 前后都是 undefined 不会替你清(Codex 评审 P2)。
-      const maxWidth = boundary || tooWide ? availableWidth / z : undefined
-      const minWidth = tooWide ? 0 : undefined
+      // content-box 下 max / min-width 不含左右内边距和边框:减掉,否则地板压上去后外框仍多出这一截伸出窗口(Codex 评审 12-08)
+      const cw = getComputedStyle(el)
+      const chromeW = cw.boxSizing === 'content-box'
+        ? ['paddingLeft', 'paddingRight', 'borderLeftWidth', 'borderRightWidth'].reduce((s, k) => s + (parseFloat(cw[k as 'paddingLeft']) || 0), 0)
+        : 0
+      const capW = Math.max(0, availableWidth / z - chromeW)
+      const maxWidth = boundary || tooWide ? capW : undefined
+      const minWidth = tooWide ? capW : undefined
       el.style.maxWidth = maxWidth === undefined ? '' : `${maxWidth}px`
-      el.style.minWidth = minWidth === undefined ? '' : '0px'
+      el.style.minWidth = minWidth === undefined ? '' : `${minWidth}px`
       const wV = Math.min(el.offsetWidth * z, availableWidth)
       const hV = Math.min(el.offsetHeight * z, maxHeightV ?? Infinity)
       const place = { anchorTop: anchorTop === undefined ? undefined : anchorTop - top, prefer, flip, center, alignEnd, margin, boundLeft: bL === undefined ? undefined : bL - left, boundRight: bR === undefined ? undefined : bR - left }
