@@ -4,7 +4,7 @@
  *  A 开两张新标签 + 翻转右栏开合 → 点右上角「恢复默认布局」→ 布局确实被重置(标签变了)
  *  B 右上角出现「已恢复…」通知,带「撤销」动作钮
  *  C 点「撤销」→ 标签列表与三侧开合**逐项**回到重置前(一次性 / 换 Space 作废由 lcl 单测 layoutResetUndo.test 锁)
- *  E 右上角浮钮组压着的那条标签头让出了浮钮组宽度(.dv-under-edge + padding-right),任何 tab 都不再被钮盖住
+ *  E 右上角浮钮组压着的那条标签头让出被压住的那一截(.dv-under-edge + padding-right),任何 tab 都不再被钮盖住
  *  F 左 / 右 / 底部三枚开合钮都带 aria-pressed,且与实际开合一致
  *  G 通知总开关关着也照样给「撤销」:它是那次操作的回执,不是一条普通通知(Codex 第一轮 C-2)
  *  H 恢复后用户先新开了一张标签 → 撤销入口当场收回(不然再点会把重置前的快照灌回、吞掉新标签;Codex 第一轮 C-1)
@@ -95,10 +95,11 @@ async function main() {
         return r.width > 0 && r.top < er.bottom && r.bottom > er.top && r.right > er.left + 1 && r.left < er.right
       }).length
       const under = [...document.querySelectorAll('.dv-tabs-and-actions-container.dv-under-edge')]
-      const pad = under.map((el) => parseFloat(getComputedStyle(el).paddingRight))
+      // 让位 = 被压住的那一截(12-08:浮钮组跨两组时,左边那组只让它右端被压的部分,不让整组宽)
+      const pad = under.map((el) => ({ pad: parseFloat(getComputedStyle(el).paddingRight), need: el.getBoundingClientRect().right - er.left }))
       return { covered, under: under.length, pad, w: er.width }
     })
-    check('E 浮钮组压着的那条标签头打了 .dv-under-edge 且右内边距 ≥ 浮钮组宽', edge.under >= 1 && edge.pad.every((p) => p >= edge.w), JSON.stringify(edge))
+    check('E 浮钮组压着的那条标签头打了 .dv-under-edge 且右内边距 ≥ 被压住的宽度', edge.under >= 1 && edge.pad.every((p) => p.pad >= p.need), JSON.stringify(edge))
     check('E 没有任何 tab 被浮钮组盖住', edge.covered === 0, `covered=${edge.covered}`)
 
     // A 重置

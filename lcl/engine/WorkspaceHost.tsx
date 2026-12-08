@@ -678,10 +678,15 @@ export const WorkspaceHost: React.FC<{
           const r = el.getBoundingClientRect()
           const under = r.width > 0 && r.top < er.bottom && r.bottom > er.top && r.right > er.left && r.left < er.right
           el.classList.toggle('dv-under-edge', under)
+          // 让位只让「被压住的那一截」:浮钮组(Windows 上连着系统按钮)跨在两组上时,左边那组只压了右端一小段,
+          // 按整组宽度让位会把它的标签区挤成 0,唯一的标签被 dockview 收进「∨ 1」下拉(12-08 用户 Windows 截图)。
+          // 最右那组 r.right ≈ er.right + 6,算出来仍是 宽 + 10,与原来一致。border-box 不随 padding 变,不会来回跳。
+          const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
+          if (under) el.style.setProperty('--dv-edge-actions-w', `${Math.max(0, (r.right - er.left) / zoom) + 4}px`)
+          else el.style.removeProperty('--dv-edge-actions-w')
           // 浮钮组左边剩下的宽度放不下这条标签头的内容(Windows 上浮钮组还带着系统按钮的让位,窄右栏只剩几十 px)
           // → 标出来,engine.css 末尾让标签落到第二行。内容宽用 scrollWidth(不随让位缩),两边都换成布局 px 比:
           // 放下 / 不放下都不改这两个读数,不会来回跳。
-          const zoom = el.offsetWidth > 0 ? r.width / el.offsetWidth : 1
           const need = [...el.children].reduce((w, c) => c.classList.contains('dv-void-container') ? w : w + c.scrollWidth, 0)
           el.classList.toggle('dv-edge-stacked', under && (er.left - r.left) / zoom < need + 8)
           // mac 独立窗 / Space 窗口没有 ribbon,交通灯直接落在左上角那条标签头上 → 同样按几何标出来让位(engine.css 末尾)。
