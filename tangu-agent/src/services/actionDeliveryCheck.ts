@@ -55,6 +55,6 @@ export function actionDeliveryNudgeNeeded(userMessage: string, reply: string): b
 export const ACTION_DELIVERY_CHECK =
   '<action_delivery_check>\nYou are about to end this turn without having called any tool, but your reply says you did or are about to do something (save, write, create, set, schedule, remind, remember…). Nothing has happened yet. ' +
   'If the user asked for that action, do it now with the right tool and confirm only after it succeeds. If you cannot (no suitable tool, permission denied), say so plainly instead of implying it is done. ' +
-  'If no action was requested and your reply above is accurate, end your turn without writing anything more.\n' +
+  'If no action was requested and your reply above is accurate, end your turn with an empty reply — no placeholder such as "(no reply needed)".\n' +
   NUDGE_NOTICE_RULES +
   '\n</action_delivery_check>';

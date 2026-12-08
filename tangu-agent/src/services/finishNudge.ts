@@ -23,8 +23,8 @@ export function completionAuditNotice(todosText: string): string {
     todosText +
     '\nEither continue working on the remaining items now, or — if stopping is genuinely right (blocked, needs user input, the user deferred them) — update the list with todo_write to reflect reality. ' +
     'Waiting for the user\'s confirmation, choice or click is a reason to stop, not to continue: do not start work they have not approved yet. ' +
-    'If your reply above already asks the user for something (a confirmation, a choice, a click) or otherwise makes clear why you are stopping, that is enough: update the list if needed and end your turn without writing anything more — the user does not need a status recap. ' +
-    'Only if the reply gives no sign that work remains, add one or two sentences on what remains and why you are stopping. ' +
+    'Then check your reply above. If it already mentions the unfinished work, or asks the user for what you are waiting on (a confirmation, a choice, a click), you are done: end your turn with an empty reply — no recap, and no placeholder such as "(no reply needed)". ' +
+    'If it does not mention the unfinished work at all, add one or two sentences saying what remains and why you are stopping. ' +
     'Do not silently leave items unfinished. Treat completion as unproven until verified: mark an item completed only when you have positively confirmed the result, not merely failed to notice remaining work.\n' +
     NUDGE_NOTICE_RULES +
     '\n</completion_audit>'
