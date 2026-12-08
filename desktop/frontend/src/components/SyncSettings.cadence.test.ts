@@ -37,12 +37,14 @@ const v2 = (over: Partial<VaultSyncGet> = {}, cadence: BindingView['cadence'] = 
 })
 
 let data: VaultSyncGet
+let failSet: string | null = null
 let host: HTMLDivElement
 let root: Root
 const calls: Array<[string, unknown]> = []
 const invoke = vi.fn(async (channel: string, arg?: unknown): Promise<unknown> => {
   calls.push([channel, arg])
   if (channel === 'vaultsync:get') return { ok: true, value: data }
+  if (failSet && channel === 'vaultsync:setCadence') return { ok: false, error: failSet }
   if (channel === 'vaultsync:setCadence' || channel === 'vaultsync:setBindingCadence' || channel === 'vaultsync:run') return { ok: true }
   if (channel === 'vaultsync:recovery:list') return { ok: true, value: [] }
   if (channel === 'vaultsync:resolveName') return { ok: true, value: { candidates: [] } }
@@ -53,6 +55,7 @@ beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Network disabled in fixture')))
   calls.length = 0
+  failSet = null
   invoke.mockClear()
   useVaultSyncRaw.setState({ v2: null, legacy: {} })
   setLocaleGlobal('zh')
@@ -149,6 +152,26 @@ describe('新版 Extend(有 cadenceV2)', () => {
     await typeInto(input, '2')
     await click(row.querySelector('button'))
     expect(sent('vaultsync:setCadence')).toEqual([{ kind: 'interval', seconds: 120 }])
+  })
+  it('存失败(比如设备文件看不懂、cadence_unreadable):下拉退回存着的那档,不停在没存上的那档(Codex 复核)', async () => {
+    data = v2()
+    failSet = 'cadence_unreadable'
+    await render(); await settle()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    await pickSelect('manual')
+    expect(sent('vaultsync:setCadence')).toEqual([{ kind: 'manual' }])
+    expect(select()!.value).toBe('300')
+  })
+  it('跟默认的库,默认存的是 30 秒:自定义预填 0.5,原样保存 = 30 秒(Codex 复核)', async () => {
+    data = v2({ cadenceV2: { default: { kind: 'interval', seconds: 30 }, penzorFloor: { seconds: 10, source: 'server' }, remoteFloorSeconds: 60, minSeconds: 10, maxSeconds: 86400 } },
+      { setting: null, effective: { kind: 'interval', seconds: 30 } })
+    await render(); await settle()
+    await click(chip())
+    await click(document.querySelector('[data-ssync-cadence-opt="custom"]'))
+    const edit = host.querySelector('[data-ssync-cadence-edit="b-1"]')!
+    expect((edit.querySelector('input') as HTMLInputElement).value).toBe('0.5')
+    await click([...edit.querySelectorAll('button')].find((b) => b.textContent === translate('ssync.cadence.save')))
+    expect(sent('vaultsync:setBindingCadence')).toEqual([{ bindingId: 'b-1', cadence: { kind: 'interval', seconds: 30 } }])
   })
   it('每个智库一行有间隔菜单:跟默认 / 三档 / 只手动 / 自定义;选「每 30 分钟」只发这个库的', async () => {
     data = v2()

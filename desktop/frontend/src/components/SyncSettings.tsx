@@ -650,6 +650,12 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
 
   const cadenceValue = data.cadence.kind === 'manual' ? 'manual' : String(data.cadence.minutes)
   // 默认间隔(2026-12-08):新版 Extend(get().cadenceV2 在)= 下拉 + 自定义分钟;老 Extend = 原来的四档分段,只发旧形状
+  /** 存整机间隔:失败就提示、重读,再抛错让下拉 / 分段控件退回存着的那档(不然控件停在没存上的那档;Codex 复核)。 */
+  const saveDefaultCadence = async (c: Cadence | CadenceSetting): Promise<void> => {
+    const r = await vaultSync.setCadence(c)
+    await reload()
+    if (!r.ok) { panelToast(syncErrorText(r.error, t), true); throw Error(r.error) }
+  }
   const cadenceItems = (): HostSettingsItem[] => {
     if (!data.cadenceV2) {
       return [{
@@ -662,8 +668,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
         ],
         onChange: async (v: string) => {
           const c: Cadence = v === 'manual' ? { kind: 'manual' } : { kind: 'interval', minutes: Number(v) as 5 | 10 | 30 }
-          await vaultSync.setCadence(c)
-          await reload()
+          await saveDefaultCadence(c)
         },
       }]
     }
@@ -683,8 +688,7 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
           setCustomDefault(false)
           const c = settingOfPreset(v)
           if (!c) return
-          await vaultSync.setCadence(c)
-          await reload()
+          await saveDefaultCadence(c)
         },
       },
       // 自定义:填分钟 + 保存(1–1440 用步进器要点上千下,不合适;值随打随改、点保存才写)
@@ -908,6 +912,8 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
   const on = !!b?.enabled
   const cadence = data.cadenceV2 && b?.cadence ? b.cadence : null
   const raised = cadence ? raisedText(cadence, data, t) : null
+  /** 自定义输入框的初值来自它:单独设过的用存的,跟默认的用实际值;输入框里还是这串就原样存它(Codex 复核:跟默认 30 秒的库预填 0.5 也能存) */
+  const cadenceSeed = cadence ? cadence.setting ?? cadence.effective : null
   const setCadence = async (c: CadenceSetting | null): Promise<void> => {
     if (!b) return
     const r = await vaultSync.setBindingCadence(b.id, c)
@@ -957,7 +963,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
                   <>
                     <span className="ssync-dot" aria-hidden="true">·</span>
                     <CadencePicker binding={b} cadence={cadence} data={data} disabled={busy}
-                      onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadence.setting ?? cadence.effective))} />
+                      onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadenceSeed ?? cadence.effective))} />
                   </>
                 )}
                 {on && (
@@ -987,12 +993,12 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
             value={cadenceDraft} aria-label={t('ssync.cadence.customRow')} onChange={(e) => setCadenceDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') setCadenceDraft(null)
-              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft, cadence.setting); if (c) void setCadence(c) }
+              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }
             }} />
           <span>{t('ssync.cadence.customUnit')}</span>
           <span className="ssync-grow" />
-          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadence.setting)} title={settingOfMinutes(cadenceDraft, cadence.setting) ? undefined : t('ssync.cadence.invalid')}
-            onClick={() => { const c = settingOfMinutes(cadenceDraft, cadence.setting); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
+          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadenceSeed)} title={settingOfMinutes(cadenceDraft, cadenceSeed) ? undefined : t('ssync.cadence.invalid')}
+            onClick={() => { const c = settingOfMinutes(cadenceDraft, cadenceSeed); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
           <button type="button" className="btn sm" onClick={() => setCadenceDraft(null)}>{t('ssync.cadence.cancel')}</button>
         </div>
       )}
