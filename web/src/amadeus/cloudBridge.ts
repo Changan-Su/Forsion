@@ -1567,6 +1567,17 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
   const propagateRenames = async (pairs: Record<string, string>, pagesBefore: string[], folder?: readonly [string, string], treeBefore?: TreeDto): Promise<void> => {
     let paths: Promise<Set<string>> | null = null
     const known = folder ? undefined : await refCandidates(pairs)
+    let only = known && new Set(known.keys())
+    if (only && Object.keys(pairs).some(p => pagesBefore.includes(p))) {
+      try {
+        // The wiki index omits Markdown links. Both inline destinations and reference definitions
+        // can encode the complete filename, so search for their literal delimiters.
+        for (const query of ['](', ']:']) {
+          const hits = await patient(() => http.post<{ paths: string[] }>(`${vbase(vid())}/replace-candidates`, { query }))
+          for (const path of viewPaths(hits.paths)) only.add(path)
+        }
+      } catch { only = undefined }
+    }
     const res = await propagateNoteRenames(
       {
         ...rewriteIO(known),
@@ -1575,7 +1586,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       pairs,
       pagesBefore,
       {
-        folder, only: known && new Set(known.keys()),
+        folder, only,
         filesBefore: treeBefore && (folder || Object.keys(pairs).some(p => !pagesBefore.includes(p)))
           ? [...treeBefore.files.map(f => f.path), ...treeBefore.pages.filter(isPluginFile)].filter(visiblePath)
           : undefined,

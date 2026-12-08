@@ -6,8 +6,9 @@
  *  这一条同时覆盖:改名(旧名解析不到了)、移动(路径限定断了)、以及**遮蔽**(移进来的同名
  *  文件靠「同文件夹优先」抢走了别人的裸名链接 —— 此时被抢的链接补路径限定)。
  *
- *  文件引用另由文件快照解析。普通 Markdown 笔记链接由此函数原样保留。
+ *  文件引用另由文件快照解析。Markdown 笔记链接按其在编辑器中的目标解析。
  */
+import { rewriteMarkdownNoteLinks } from './markdownNoteRenames'
 import { mapOutsideFences, outsideCodeSpans, resolvePageName } from './links'
 import type { fileRenameTargets } from './fileRenameTargets'
 
@@ -31,6 +32,7 @@ const splitInner = (inner: string): { note: string; suffix: string } => {
 const baseNameNoMd = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
 
 export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: string, plan: NoteRenamePlan, filesOnly = false): string {
+  if (!filesOnly) source = rewriteMarkdownNoteLinks(source, srcBefore, srcAfter, plan)
   if (!source.includes('[[')) return source
   const before = plan.pagesBefore as string[]
   const after = plan.pagesAfter as string[]

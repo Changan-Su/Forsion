@@ -14,7 +14,7 @@ async function main() {
   let rejectNoteRewrite = false
   let seq = 0
   const save = (path, content) => {
-    const file = { path, content, kind: path.endsWith('.md') ? 'page' : 'db', seq: ++seq,
+    const file = { path, id: files.get(path)?.id ?? 'file-' + (seq + 1), content, kind: path.endsWith('.md') ? 'page' : 'db', seq: ++seq,
       hash: createHash('sha256').update(content).digest('hex') }
     files.set(path, file)
     return file
@@ -83,7 +83,7 @@ async function main() {
         return send({ path: to, seq: f.seq })
       }
       if (p.endsWith('/ref-candidates')) return send({ files: [files.get(note)] })
-      if (p.endsWith('/replace-candidates')) return send({ paths: [] })
+      if (p.endsWith('/replace-candidates')) return send({ paths: [...files.values()].filter(f => f.kind === 'page' && f.content.includes(req.postDataJSON().query)).map(f => f.path) })
       if (p.endsWith('/asset-token')) return send({ token: 'fixture', ttlSec: 300 })
       if (/\/(page-props|tags|search)$/.test(p)) return send([])
       if (/\/(events|stream)$/.test(p)) return route.fulfill({ contentType: 'text/event-stream', body: ': fixture\n\n' })
@@ -142,8 +142,50 @@ async function main() {
     await page.locator('.amx-db-state').filter({ hasText: '多维表文件缺失' }).waitFor()
     assert.match(files.get(note).content, /!\[\[Projects\.db\]\]/)
     assert.match(files.get('Draft.fd/Archive.db').content, /Keep this row/)
+    rejectNoteRewrite = false
+    save('Metrics.db', JSON.stringify({ version: 2, name: 'Metrics', columns: [
+      { id: 'title', name: 'Item', type: 'text' }, { id: 'qty', name: 'Count', type: 'number' },
+      { id: 'amount', name: 'Double', type: 'formula', formula: '{Count} * 2' },
+    ], rows: [{ id: 'row1', cells: { title: 'Sample row', qty: 7 } }],
+    views: [{ id: 'v1', name: 'First', type: 'table' }, { id: 'v2', name: 'Second', type: 'table' }] }))
+    save('Editor.md', 'Owner\n\n![[Metrics.db|Second]]')
+    save('Reader.md', 'Other note\n\n![[Metrics.db|Second]]\n\n[Read detail](Detail.md#result)')
+    save('Detail.md', 'Result body')
+    const go = async name => {
+      await page.goto(preview.url + '?ui=desktop&vault=default&note=' + name + '.md')
+      await tree.getByText(name, { exact: true }).click()
+    }
+    const waitSaved = async (path, text) => {
+      const end = Date.now() + 12000
+      while (!files.get(path)?.content.includes(text) && Date.now() < end) await new Promise(r => setTimeout(r, 80))
+      assert.ok(files.get(path)?.content.includes(text), 'Expected ' + path + ' to contain ' + text)
+    }
+    await go('Editor')
+    const activeView = page.locator('.amx-db-viewtab[aria-selected="true"]')
+    await activeView.filter({ hasText: 'Second' }).click()
+    const popName = page.locator('input.amx-db-pop-input').first()
+    await popName.fill('Review')
+    await popName.press('Enter')
+    await waitSaved('Reader.md', '![[Metrics.db|Review]]')
+    await go('Reader')
+    await activeView.filter({ hasText: 'Review' }).waitFor()
+    await page.locator('.amx-db-thbtn').filter({ hasText: 'Count' }).click()
+    await popName.fill('Quantity')
+    await popName.press('Enter')
+    await waitSaved('Metrics.db', '{Quantity} * 2')
+    await go('Reader')
+    await page.locator('[data-db-cell="amount"]').filter({ hasText: /^14$/ }).waitFor()
+    await tree.getByText('Detail', { exact: true }).click({ button: 'right' })
+    await page.getByText('重命名', { exact: true }).last().click()
+    const rename = page.locator('input.t2s-rename, .dialog input').first()
+    await rename.fill('Renamed')
+    await rename.press('Enter')
+    await waitSaved('Reader.md', '[Read detail](Renamed.md#result)')
+    await go('Reader')
+    await page.getByRole('link', { name: 'Read detail' }).click({ modifiers: ['Control'] })
+    await page.locator('.unified-body .ProseMirror').getByText('Result body', { exact: true }).waitFor()
     assert.deepEqual(errors, [])
-    console.log('PASS slash creation, edited row, inline rename, reopen, folder links, dashboard suffix and recoverable failed note update')
+    console.log('PASS persisted cross-note view rename, formula result after column rename, Markdown navigation, slash creation, edited row, inline rename, reopen, folder links, dashboard suffix and recoverable failed note update')
   } catch (error) {
     console.error((await page.locator('body').innerText()).slice(-2200), errors)
     throw error
