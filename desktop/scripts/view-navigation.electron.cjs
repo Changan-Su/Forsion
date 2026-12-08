@@ -83,7 +83,9 @@ async function main() {
     await checkPanes('Tab strip arrow uses the same history', 'Reading notes')
     await command('browser-forward')
     await checkPanes('System forward command uses the same history', 'Reference appendix')
-    await panes.nth(1).locator('.dv-active-tab .wb-tab-close').click()
+    const rightTab = panes.nth(1).locator('.dv-active-tab')
+    await rightTab.hover()
+    await rightTab.locator('.wb-tab-close').click()
 
     await open('Reading reference')
     if (plugin) await win.waitForSelector('.pr-root .page', { timeout: 30000 })
