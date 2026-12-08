@@ -10,7 +10,7 @@ import '../i18n.generated'
 import { LocaleProvider, setLocaleGlobal, translate } from '../i18n'
 import { useVaultSyncRaw } from '../sync/vaultSyncStore'
 import type { BindingView, VaultSyncGet } from '../sync/v2/types'
-import { durationText, everyText, legacyOfPreset, minutesOf, presetValue, settingOfMinutes } from '../sync/v2/cadence'
+import { durationText, everyText, legacyOfPreset, minutesText, presetValue, settingOfMinutes } from '../sync/v2/cadence'
 import { SyncSettings } from './SyncSettings'
 
 vi.mock('../sync/vaultSyncStore', async (importOriginal) => {
@@ -129,11 +129,26 @@ describe('新版 Extend(有 cadenceV2)', () => {
     await click(row!.querySelector('button'))
     expect(sent('vaultsync:setCadence')).toEqual([{ kind: 'interval', seconds: 420 }])
   })
-  it('存着的默认值不是预设档(90 秒)= 下拉停在「自定义」,输入框给 2(四舍五入的分钟)', async () => {
+  it('存着的默认值不是预设档(90 秒)= 下拉停在「自定义」,输入框给 1.5;原样点保存仍是 90 秒(Codex 评审 P2-9)', async () => {
     data = v2({ cadence: { kind: 'interval', minutes: 5 }, cadenceV2: { default: { kind: 'interval', seconds: 90 }, penzorFloor: { seconds: 60, source: 'server' }, remoteFloorSeconds: 60, minSeconds: 10, maxSeconds: 86400 } })
     await render(); await settle()
     expect(select()!.value).toBe('custom')
-    expect((host.querySelector('[data-setting-anchor="ssync-cadence-custom"] input') as HTMLInputElement).value).toBe('2')
+    const row = host.querySelector('[data-setting-anchor="ssync-cadence-custom"]')!
+    expect((row.querySelector('input') as HTMLInputElement).value).toBe('1.5')
+    await click(row.querySelector('button'))
+    expect(sent('vaultsync:setCadence')).toEqual([{ kind: 'interval', seconds: 90 }])
+  })
+  it('存着的是只手动,选「自定义」照样出分钟那一行(初值 5),填 2 保存 = 120 秒(Codex 评审 P2-8)', async () => {
+    data = v2({ cadence: { kind: 'manual' }, cadenceV2: { default: { kind: 'manual' }, penzorFloor: { seconds: 60, source: 'server' }, remoteFloorSeconds: 60, minSeconds: 10, maxSeconds: 86400 } })
+    await render(); await settle()
+    expect(select()!.value).toBe('manual')
+    await pickSelect('custom')
+    const row = host.querySelector('[data-setting-anchor="ssync-cadence-custom"]')!
+    const input = row.querySelector('input') as HTMLInputElement
+    expect(input.value).toBe('5')
+    await typeInto(input, '2')
+    await click(row.querySelector('button'))
+    expect(sent('vaultsync:setCadence')).toEqual([{ kind: 'interval', seconds: 120 }])
   })
   it('每个智库一行有间隔菜单:跟默认 / 三档 / 只手动 / 自定义;选「每 30 分钟」只发这个库的', async () => {
     data = v2()
@@ -192,8 +207,13 @@ describe('间隔文案与换算(sync/v2/cadence.ts)', () => {
     expect(presetValue({ kind: 'interval', seconds: 600 })).toBe('600')
     expect(presetValue({ kind: 'interval', seconds: 420 })).toBe('custom')
     expect(settingOfMinutes('1440')).toEqual({ kind: 'interval', seconds: 86400 })
-    expect([settingOfMinutes('0'), settingOfMinutes('1441'), settingOfMinutes('1.5'), settingOfMinutes('')]).toEqual([null, null, null, null])
-    expect(minutesOf({ kind: 'interval', seconds: 30 })).toBe(1)
+    expect(settingOfMinutes('1.5')).toEqual({ kind: 'interval', seconds: 90 })
+    expect([settingOfMinutes('0'), settingOfMinutes('1441'), settingOfMinutes('0.5'), settingOfMinutes(''), settingOfMinutes('abc')]).toEqual([null, null, null, null, null])
+    // 没改的值原样还:30 秒显示成 0.5(低于 1 分钟,自己填是不收的),原样保存仍是 30 秒
+    expect(minutesText({ kind: 'interval', seconds: 30 })).toBe('0.5')
+    expect(settingOfMinutes('0.5', { kind: 'interval', seconds: 30 })).toEqual({ kind: 'interval', seconds: 30 })
+    expect(minutesText({ kind: 'interval', seconds: 100 })).toBe('1.67')
+    expect(settingOfMinutes('1.67', { kind: 'interval', seconds: 100 })).toEqual({ kind: 'interval', seconds: 100 })
     expect(legacyOfPreset({ kind: 'interval', seconds: 600 })).toEqual({ kind: 'interval', minutes: 10 })
     expect(legacyOfPreset({ kind: 'interval', seconds: 420 })).toBeNull()
   })

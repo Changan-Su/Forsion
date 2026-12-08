@@ -26,7 +26,7 @@ import { K4_CODES, syncErrorText } from '../sync/v2/errors'
 import { formatDate } from '../format/time'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, parseSyncIgnorePaths, topLevelEntries } from '../sync/v2/scope'
 import { downloadPreviewHandoff, type DownloadLibrary } from '../sync/v2/download'
-import { CADENCE_PRESETS, CUSTOM_MAX_MINUTES, CUSTOM_MIN_MINUTES, defaultCadenceOf, defaultFloorText, durationText, effectiveCadenceOf, everyText, minutesOf, presetValue, raisedText, settingOfMinutes, settingOfPreset } from '../sync/v2/cadence'
+import { CADENCE_PRESETS, CUSTOM_MAX_MINUTES, CUSTOM_MIN_MINUTES, defaultCadenceOf, defaultFloorText, durationText, effectiveCadenceOf, everyText, minutesText, presetValue, raisedText, settingOfMinutes, settingOfPreset } from '../sync/v2/cadence'
 import { canOpenDesktopCloudVault, openDesktopCloudVault } from '../sync/v2/openCloudVault'
 import { cloudOnlyRows, folderHost, type CloudRow } from '../sync/v2/vaultSurfaces'
 import { DownloadVaultDialog } from './DownloadVaultDialog'
@@ -668,7 +668,8 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
       }]
     }
     const d = defaultCadenceOf(data)
-    const value = customDefault && d.kind === 'interval' ? 'custom' : presetValue(d)
+    // 选了「自定义」就出分钟那一行,存着的是只手动也一样(初值给 5;Codex 评审 P2-8)
+    const value = customDefault ? 'custom' : presetValue(d)
     const floor = defaultFloorText(data, t)
     const desc = d.kind === 'manual' ? t('ssync.cadenceManualDesc') : t('ssync.cadenceDescV2')
     const labels: Record<number, string> = { 300: t('ssync.cadence.5min'), 600: t('ssync.cadence.10min'), 1800: t('ssync.cadence.30min') }
@@ -690,11 +691,11 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
       ...(value === 'custom' ? [{
         type: 'input' as const, id: 'cadence-custom', anchor: 'ssync-cadence-custom', child: true, title: t('ssync.cadence.customRow'),
         desc: floor ? `${t('ssync.cadence.customDesc')} ${floor}` : t('ssync.cadence.customDesc'),
-        value: String(minutesOf(d)), placeholder: String(CUSTOM_MIN_MINUTES),
+        value: minutesText(d), placeholder: String(CUSTOM_MIN_MINUTES),
         button: {
           label: t('ssync.cadence.save'), kind: 'primary' as const,
           onClick: async (text: string) => {
-            const c = settingOfMinutes(text)
+            const c = settingOfMinutes(text, d)
             if (!c) { panelToast(t('ssync.cadence.invalid'), true); return }
             const r = await vaultSync.setCadence(c)
             if (!r.ok) panelToast(syncErrorText(r.error, t), true)
@@ -956,7 +957,7 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
                   <>
                     <span className="ssync-dot" aria-hidden="true">·</span>
                     <CadencePicker binding={b} cadence={cadence} data={data} disabled={busy}
-                      onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(String(minutesOf(cadence.setting ?? cadence.effective)))} />
+                      onPick={(c) => void setCadence(c)} onCustom={() => setCadenceDraft(minutesText(cadence.setting ?? cadence.effective))} />
                   </>
                 )}
                 {on && (
@@ -982,16 +983,16 @@ function VaultRow({ row, binding: b, data, names, message, busy, expanded, entri
       {b && cadence && cadenceDraft !== null && (
         <div className="ssync-note ssync-cadence-edit" data-ssync-cadence-edit={b.id}>
           <span>{t('ssync.cadence.customPre')}</span>
-          <input className="ssync-cadence-input" type="number" inputMode="numeric" min={CUSTOM_MIN_MINUTES} max={CUSTOM_MAX_MINUTES} step={1} autoFocus
+          <input className="ssync-cadence-input" type="number" inputMode="decimal" min={CUSTOM_MIN_MINUTES} max={CUSTOM_MAX_MINUTES} step="any" autoFocus
             value={cadenceDraft} aria-label={t('ssync.cadence.customRow')} onChange={(e) => setCadenceDraft(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Escape') setCadenceDraft(null)
-              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft); if (c) void setCadence(c) }
+              if (e.key === 'Enter') { const c = settingOfMinutes(cadenceDraft, cadence.setting); if (c) void setCadence(c) }
             }} />
           <span>{t('ssync.cadence.customUnit')}</span>
           <span className="ssync-grow" />
-          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft)} title={settingOfMinutes(cadenceDraft) ? undefined : t('ssync.cadence.invalid')}
-            onClick={() => { const c = settingOfMinutes(cadenceDraft); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
+          <button type="button" className="btn primary sm" disabled={busy || !settingOfMinutes(cadenceDraft, cadence.setting)} title={settingOfMinutes(cadenceDraft, cadence.setting) ? undefined : t('ssync.cadence.invalid')}
+            onClick={() => { const c = settingOfMinutes(cadenceDraft, cadence.setting); if (c) void setCadence(c) }}>{t('ssync.cadence.save')}</button>
           <button type="button" className="btn sm" onClick={() => setCadenceDraft(null)}>{t('ssync.cadence.cancel')}</button>
         </div>
       )}

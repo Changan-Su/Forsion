@@ -33,13 +33,16 @@ export function settingOfPreset(v: string): CadenceSetting | null {
   const n = Number(v)
   return (CADENCE_PRESETS as readonly number[]).includes(n) ? { kind: 'interval', seconds: n } : null
 }
-/** 自定义分钟 → 设定;不是 1–1440 的整数 = null。 */
-export function settingOfMinutes(raw: string | number): CadenceSetting | null {
-  const n = typeof raw === 'number' ? raw : Number(String(raw).trim())
-  return Number.isInteger(n) && n >= CUSTOM_MIN_MINUTES && n <= CUSTOM_MAX_MINUTES ? { kind: 'interval', seconds: n * 60 } : null
+/** 自定义分钟 → 设定:1–1440 分钟,可以带小数(1.5 = 90 秒),按秒取整;不合规 = null。
+ *  keep = 现在存着的设定:输入框里还是它原样显示的那串(没改)就原样还它,不把 90 秒这种值按分钟改写(Codex 评审 P2-9)。 */
+export function settingOfMinutes(raw: string | number, keep?: CadenceSetting | null): CadenceSetting | null {
+  const text = String(raw).trim()
+  if (keep && keep.kind === 'interval' && text === minutesText(keep)) return keep
+  const n = typeof raw === 'number' ? raw : text === '' ? NaN : Number(text)
+  return Number.isFinite(n) && n >= CUSTOM_MIN_MINUTES && n <= CUSTOM_MAX_MINUTES ? { kind: 'interval', seconds: Math.round(n * 60) } : null
 }
-/** 设定里的分钟(给自定义输入框的初值;不整除的四舍五入,至少 1)。 */
-export const minutesOf = (s: CadenceSetting): number => (s.kind === 'interval' ? Math.max(1, Math.round(s.seconds / 60)) : 5)
+/** 设定写成自定义输入框里的分钟(最多两位小数:90 秒 = 「1.5」;只手动给 5 当初值)。 */
+export const minutesText = (s: CadenceSetting): string => (s.kind === 'interval' ? String(Math.round((s.seconds / 60) * 100) / 100) : '5')
 /** 老 Extend 只收旧形状:秒数换回 5 / 10 / 30 分钟(只用于预设档,所以总能换回去)。 */
 export function legacyOfPreset(s: CadenceSetting): Cadence | null {
   if (s.kind === 'manual') return { kind: 'manual' }
