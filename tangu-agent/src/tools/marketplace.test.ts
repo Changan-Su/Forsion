@@ -143,6 +143,7 @@ describe('collected skills (skills.sh) in store results', () => {
 
   it('recommends a collected card with its source and requirements; desktop-only needs keep it off phones', async () => {
     const entry = collected('trailmap', { requirements: { cli: true, apiKeys: [], desktopOnly: true, scripts: 0, auditWarn: false }, platforms: undefined });
+    fixture.list.mockResolvedValue([entry]);
     fixture.detail.mockResolvedValue({ ...entry, readme: '# trailmap', description: 'Plan big projects step by step' });
     const tools = await marketplaceProvider.tools({} as any);
     const card = marketplaceItemsOf(await tools[2].execute({ id: entry.id }, { client: 'desktop/2.14.3' } as any))[0];
