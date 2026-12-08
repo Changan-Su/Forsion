@@ -174,8 +174,8 @@ keep working when the base redraws or restyles its UI; the last three follow the
 - Pass `{ optional: true }` for a hook the add-on can live without, so a later base version that drops it pauses just
   that hook.
 - Not an add-on only when what the base already computes or saves must come out different (how it calculates, an
-  action's own steps): see "Can an add-on do it?" at the top and SKILL.md step 7. Anything new after its events or by
-  its views (a notice, a badge, an export) is an add-on: take the rows above.
+  action's own steps, or replacing an action): see "Can an add-on do it?" at the top and SKILL.md step 7. Anything new
+  after the base's events or by its views (a notice, a badge, an export) is an add-on: take the rows above.
 
 ## Commands: `ctx.base.commands` (step 2)
 
