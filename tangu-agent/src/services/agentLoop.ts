@@ -59,6 +59,7 @@ import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import { getToolDefinitions, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
+import { completionAuditNotice } from './finishNudge.js';
 import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
@@ -2247,6 +2248,9 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 收尾那一轮的正文(不含中间 preamble——那些已作为 assistant 轮进了 workingMessages;而收尾轮
   // 正文只进 finalContent 不进数组)。Historian fork 判官快照靠它补上「最后的回答」,不重复 preamble。
   let finalTurnText = '';
+  // 收尾补催(完成度审计 / 计划提交 / 视觉交付 / 动作兑现 / 验证回路)记下的「催之前」:那条回复(上下文里的那一轮)、催的那条、
+  // 回复原文、催的那一刻的终稿。模型照提示什么都不写就收尾时按没催过收尾(见收尾处 nudgeRestore;作品卡那条另有 creationFollowUp)。
+  let nudgeRestore: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string; contentAt: string } | null = null;
   let composedMessage = '';
   let finalTurnNoTools = false; // 收尾那一发请求没带工具头(步数用尽 / 重复工具失败的强制收尾)
   let refusedInRun = false; // 本 run 有过被拦下的一发(插话续跑后 safetyStopped 会复位,这个不复位):收尾时清流式帧
@@ -3567,6 +3571,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       finalContent = '';
       uiLeakRollback = null; // 换了回合:留着的那条已经随上一条消息落库,不再退
+      nudgeRestore = null; // 换了回合:催之前那条回复已随上一段落库
       finalReasoning = '';
       allToolCalls.length = 0;
       allToolResults.length = 0;
@@ -4968,12 +4973,24 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         appendFinal(leakedText || creationDrop ? '' : creationOutcome ? creationOutcome.text : (res.content || ''));
         if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) void publish(runId, 'token', { delta: finalContent.slice(finalBefore.length) });
         finalReasoning = res.reasoning || finalReasoning;
+        // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——
+        // 只有思考项、没有正文的 assistant 轮,有的上游不收(下面各道续跑闸原本见 outputItems 就推一轮)。
+        const emptyAfterNudge = !!nudgeRestore && !String(res.content || '').trim() && !res.toolCalls?.length;
+        if (emptyAfterNudge) dropWorking(nudgeRestore!.nudgeMsg);
+        const turnMsg = (): ChatMessage | null => (emptyAfterNudge ? null : res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null);
+        const pushTurn = (): ChatMessage | null => { const m = turnMsg(); if (m) workingMessages.push(m); return m; };
+        // 记下这次补催。紧接着一发空的又被别的闸催(审计之后又催验证):「催之前那条回复」还是最早那条
+        const markNudge = (replyMsg: ChatMessage | null, nudgeMsg: ChatMessage): void => {
+          nudgeRestore = emptyAfterNudge && nudgeRestore
+            ? { ...nudgeRestore, nudgeMsg }
+            : { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || ''), contentAt: finalContent };
+        };
         // 运行时转向:模型本想收尾,但用户在这一轮里发了消息 → 续跑而非结束(末轮也必须答复已接受的输入)。先把刚
         // 产出的最终文本作为助手轮并入上下文(只灌本轮文本——preamble 已在 workingMessages 里,
         // 全量灌 finalContent 会在模型上下文里重复),再切回合注入 U,continue 让下一迭代带着 U 继续。
         const steeredAtFinish = drainSteer(runId);
         if (steeredAtFinish.length) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           await applySteering(steeredAtFinish);
           if (lastIter) iteration -= 1; // accepted input must be answered even at the final boundary
           continue;
@@ -4982,7 +4999,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (!lastIter && handoffAllowed() && hasHandoffUpdates(sessionId)) {
           const { rows, taken } = takeBgRows(false);
           if (rows.length) {
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+            pushTurn();
             await applyWithBg(rows, taken);
             continue;
           }
@@ -4990,7 +5007,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 还有挂起的审批:模型已没别的可干(占位结果里叫它这时正常收尾),这里就是那声「自动唤醒」——
         // 等用户拍板(任一张)或插话,把结局交回去续跑;停止即走中止路径。
         if (parked.size) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           void publish(runId, 'status', { phase: 'awaiting_approval', pending: parked.size }); // 时间线 / 台架的观测点(桌面不认的 status 直接忽略)
           await waitForParked(lastIter);
           const parkedOutcomes = await settleParkedCalls();
@@ -5030,7 +5047,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           session_id: sessionId, run_id: runId, cwd, agent_slug: activeAgentSlug, stop_reason: 'end_turn',
         }, hookCtx());
         if (stopV.block && stopV.blockReason && !lastIter) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           await applySteering([{ id: uuidv4(), content: stopV.blockReason, machine: true }]);
           continue;
         }
@@ -5043,14 +5060,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const openCount = auditTodos.filter((t) => t.status !== 'completed').length;
           if (openCount > 0) {
             auditNudged = true;
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-            workingMessages.push({
-              role: 'user',
-              content:
-                '<completion_audit>\nYou are about to end your turn, but the session todo list still has unfinished items:\n' +
-                renderTodos(auditTodos) +
-                '\nEither continue working on the remaining items now, or — if stopping is genuinely right (blocked, needs user input, the user deferred them) — update the list with todo_write to reflect reality and tell the user plainly what remains and why you are stopping. Do not silently leave items unfinished. Treat completion as unproven until verified: mark an item completed only when you have positively confirmed the result, not merely failed to notice remaining work.\n</completion_audit>',
-            } as ChatMessage); // 不落库不上屏:harness 脚手架
+            const replyMsg = pushTurn();
+            const nudgeMsg = { role: 'user', content: completionAuditNotice(renderTodos(auditTodos)) } as ChatMessage; // 不落库不上屏:harness 脚手架
+            workingMessages.push(nudgeMsg);
+            markNudge(replyMsg, nudgeMsg);
             void publish(runId, 'status', { phase: 'completion_audit', iteration, open: openCount });
             continue;
           }
@@ -5064,12 +5077,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 模型重交计划、桌面弹第二张计划卡、「自动开始」等不到 done(09-26 真模型 12/12 复现,698fb79b 起就在)。
         if (planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode')) {
           planNudged = true;
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({
+          const replyMsg = pushTurn();
+          const nudgeMsg = {
             role: 'user',
             content:
               '<plan_submit_check>\nYou are in plan mode and about to end your turn without calling exit_plan_mode. A plan written as plain chat text gives the user no way to approve it — the approval card only appears when you call the tool.\nIf your response above is a plan or a change proposal: call exit_plan_mode now, passing the full plan as the argument (do not merely reference the text above).\nIf the user only asked a question and no plan is warranted: answer normally and end your turn — this notice does not require you to invent a plan.\n</plan_submit_check>',
-          } as ChatMessage); // 不落库不上屏:harness 脚手架
+          } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'plan_submit_nudge', iteration });
           continue;
         }
@@ -5080,12 +5095,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
         if (sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
           sketchNudged = true;
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({
+          const replyMsg = pushTurn();
+          const nudgeMsg = {
             role: 'user',
             content:
               '<visual_delivery_check>\nYou are about to finish a turn that was identified as strongly visual, but you did not call a visual tool. Re-check the actual user goal now. If a comparison, sequence, structure, data shape, or interaction would be clearer as a card, call an available visual tool and make that card before the final reply; do not merely promise it. If closer inspection shows a card would genuinely add noise, finish normally and briefly preserve that judgment.\n</visual_delivery_check>',
-          } as ChatMessage); // 不落库不上屏:harness 脚手架
+          } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'sketch_delivery_nudge', iteration, signal: sketchTurnSignal.kind });
           continue;
         }
@@ -5097,8 +5114,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '')) {
           actionNudged = true;
           judgeSignals.push(NUDGE_SIGNAL);
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({ role: 'user', content: ACTION_DELIVERY_CHECK } as ChatMessage); // 不落库不上屏:harness 脚手架
+          const replyMsg = pushTurn();
+          const nudgeMsg = { role: 'user', content: ACTION_DELIVERY_CHECK } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'action_delivery_nudge', iteration });
           continue;
         }
@@ -5119,7 +5138,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             typeof agentConfig.verifyCommand === 'string' && agentConfig.verifyCommand.trim() ? 4 : 2),
         })) {
           creationNudged = true;
-          const replyMsg = res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null;
+          const replyMsg = turnMsg();
           const nudgeMsg = { role: 'user', content: CREATION_CARD_CHECK } as ChatMessage; // 不落库不上屏:harness 脚手架
           if (replyMsg) workingMessages.push(replyMsg);
           workingMessages.push(nudgeMsg);
@@ -5154,12 +5173,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
           } else {
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-            workingMessages.push({
+            const replyMsg = pushTurn();
+            const nudgeMsg = {
               role: 'user',
               content:
                 `<verify_failed>\nThe session's verify command failed after your changes (exit ${v.code ?? 'null'}):\n  $ ${verifyCommand}\nOutput tail:\n${v.tail || '(no output)'}\nFix the underlying issues now, then finish — the command must pass before your turn can end.\n</verify_failed>`,
-            } as ChatMessage); // 不落库不上屏:harness 脚手架
+            } as ChatMessage; // 不落库不上屏:harness 脚手架
+            workingMessages.push(nudgeMsg);
+            markNudge(replyMsg, nudgeMsg);
             void publish(runId, 'status', { phase: 'verify_failed', iteration, code: v.code });
             continue;
           }
@@ -5172,6 +5193,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (creationDrop && creationFollowUpNow) {
           dropWorking(creationFollowUpNow.replyMsg); // 那条回复改由 finalTurnText 当真收尾正文补进快照,别留两份
           finalTurnText = creationFollowUpNow.replyText;
+        }
+        // 补催之后模型照提示什么都没写就收尾(中间调过 todo_write 之类也算,只要催之后终稿一个字没多):按没催过收尾 ——
+        // 落库正文就是催之前那条回复原样;finalTurnText 还原成它(Historian 快照的尾巴、Amadeus 工作副本能不能发布、
+        // 自动化草稿 composedMessage 读的都是它,空着会少尾巴 / 不发布 / 草稿为空);上下文里那条回复挪成真收尾正文,别留两份。
+        if (!finalTurnText.trim() && nudgeRestore && !leakedText && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()) {
+          dropWorking(nudgeRestore.replyMsg);
+          finalTurnText = nudgeRestore.replyText;
         }
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
