@@ -591,11 +591,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         // ⚠️ 开之前先验存在:openNote / openFile 都把「打不开」吞掉(waitForActive 超时也算 resolve),
         //    不验的话拿一个拼错的路径过来会静静地什么都不发生,然后回报「已打开」(Codex 评审 P2-10)。
         const { usePageStore } = await import('./amadeus/store/pageStore')
-        const norm = path.replace(/\\/g, '/').replace(/^\/+/, '')
-        const files = usePageStore.getState().files
-        if (files.length && !files.some((f) => f.replace(/\\/g, '/') === norm)) {
-          throw new Error(`no such file in the vault: ${norm}`)
-        }
+        const { requireVaultEntry } = await import('./amadeus/lib/requireVaultEntry')
+        const norm = await requireVaultEntry(path, usePageStore.getState)
         const nav = await import('./amadeusNav')
         const newTab = a.new_tab === true ? { newTab: true } : undefined
         if (typeof a.heading === 'string' && a.heading) await nav.openNoteAtHeading(norm, a.heading)
