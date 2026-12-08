@@ -2,7 +2,7 @@
 name: forsion-plugin
 description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.161.2
+  version: 1.161.3
   author: Forsion
   category: Forsion
 ---
@@ -382,11 +382,11 @@ A bundle can declare stdio MCP servers and observe-only hooks in its manifest: r
 ### 投稿元数据、版本要求与评论(2026-10-17 起)
 
 - 投稿表单可填:标签(≤8 个,每个 ≤40 字)、长描述(详情页「内容介绍」)、支持平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)、Forsion 版本范围(`minAppVersion` 含、`maxAppVersion` 不含,语义化版本号)。
-- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单;已有的 `isDesktopOnly: true` 等同只支持桌面。桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
+- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单;桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
 - 不写版本范围 = 「未知」,商店照常展示但不算确认适配;靠新宿主接缝的插件写 `minAppVersion`,已知在某个版本坏掉的写 `maxAppVersion`。
 - 每个条目有公开评论区(登录可评、可回复、本人可改可删)。新评论发到投稿账号的收件箱,回复通知被回复者;作者可以在评论区关掉全部或单个插件的评论消息。
 - Tangu 用 `search_marketplace` 查候选，确认适合后用 `recommend_marketplace_plugin` 展示卡片。用户可在卡片上选择安装，所以标签和描述应写清实际能力。
-- 结果和卡片里每条带 `origin`(出处:`{ kind: 'forsion', publisher: 'official' | 'developer' }`,或 `{ kind: 'collected' | 'source', sourceId, sourceTitle }`;老服务端不带 = Forsion 开发者)和可选的 `requirements`(`{ cli, apiKeys, desktopOnly, scripts, auditWarn }`)。先搜 Forsion 技能，未命中时会在 `skillsSh` 返回实时目录候选。把候选 ID 交给 `get_marketplace_plugin` 核对详情，用返回的商店 ID 推荐安装;`collected` 是 Forsion 从 skills.sh 收录的技能,没经人工审核(2026-11-23 起)。
+- 结果和卡片里每条带 `origin`(出处:`{ kind: 'forsion', publisher: 'official' | 'developer' }`,或 `{ kind: 'collected' | 'source', sourceId, sourceTitle }`;老服务端不带 = Forsion 开发者)和可选的 `requirements`(`{ cli, apiKeys, desktopOnly, scripts, auditWarn }`)。先搜 Forsion 技能,未命中则用 `skillsSh` 实时候选 ID 调 `get_marketplace_plugin` 核对,按返回的商店 ID 推荐;`collected` 是 Forsion 从 skills.sh 收录的技能,没经人工审核(2026-11-23 起)。
 - 技能 frontmatter 写 `disable-model-invocation: true` = 只在用户点名(`/skill`)时用:不进模型看到的技能目录,`use_skill` 只在用户这一轮点了它时才放行。技能文件夹里的 `.forsion-adapt.md` 是保留名:收录技能的适配说明,由安装流程写入、`use_skill` 放在正文前面,只对商店来源装的技能(文件夹 `src-<来源 id>-…`)算数;包里自带的同名文件安装时会被删掉,别用这个名字(2026-11-23 起)。
 
 ### Android App 与 `isDesktopOnly`(2026-10-02 起)
