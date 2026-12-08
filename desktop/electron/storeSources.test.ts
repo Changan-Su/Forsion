@@ -684,7 +684,8 @@ describe('built-in skills.sh source', () => {
     routes[PINNED] = async () => new Response(new Uint8Array(await zipOf({ 'skills-x/skills/quiz-me/SKILL.md': '---\nname: quiz-me\ndescription: d\n---\n', 'skills-x/skills/other/SKILL.md': 'x' }, C1)))
     const s = makeSh()
     const cardId = `src_${SH}_quiz-me`
-    const got = await s.download(cardId)
+    routes[`${BASE}/api/market/collected/skills-sh/items/quiz-me`] = () => new Response('', { status: 503 })
+    const got = await s.download(cardId, { expectedCommit: C1 })
     expect(got).toMatchObject({ commit: C1, path: 'skills/quiz-me', collected: { scripts: 2 } })
     expect(Object.keys((await JSZip.loadAsync(got.buf)).files)).toEqual(['SKILL.md'])
     await s.recordInstall({ cardId, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '2026.11.19-1', origin: got.origin, commit: C1, path: got.path, ack: { scripts: 2, audit: true }, tree: 'f'.repeat(64) })

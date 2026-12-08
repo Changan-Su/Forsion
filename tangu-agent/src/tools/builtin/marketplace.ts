@@ -1,6 +1,7 @@
 import { skillsShRef, skillsShHits } from '../../contracts/skillsSh.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
-import { isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
+import { COLLECTED_SKILLS_SOURCE_ID, MARKETPLACE_LIVE_SKILLS_CAPABILITY, isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
+import type { ToolContext } from '../toolTypes.js';
 import type { ToolProvider } from '../toolRegistry.js';
 
 // 收录的 skills.sh 技能只有英文简介:非英文关键词搜空时提醒换英文再搜一次(11-23 真模型实测:中文关键词搜不到那条收录技能,转去网上找了)。
@@ -32,12 +33,17 @@ function compatibleWithClient(item: MarketplaceItem, tag: string | undefined): b
   return compatibility !== 'platform' && compatibility !== 'version';
 }
 
-async function loadItem(id: unknown, signal?: AbortSignal): Promise<MarketplaceItem> {
+const canOpenLiveSkill = (ctx: Pick<ToolContext, 'client' | 'clientCapabilities'>) =>
+  !ctx.client?.startsWith('desktop/') || !!ctx.clientCapabilities?.includes(MARKETPLACE_LIVE_SKILLS_CAPABILITY);
+const isCollectedSkillId = (id: string) => id.startsWith(`src_${COLLECTED_SKILLS_SOURCE_ID}_`);
+
+async function loadItem(id: unknown, ctx: ToolContext): Promise<MarketplaceItem> {
+  const { signal } = ctx;
   const ref = skillsShRef(id);
-  if (ref && deps().brain.marketplace!.resolveSkillsSh) {
+  if (ref && canOpenLiveSkill(ctx) && deps().brain.marketplace!.resolveSkillsSh) {
     const raw = await deps().brain.marketplace!.resolveSkillsSh!(ref.repo, ref.skill, signal);
     const [item] = marketplaceItemsOf({ kind: 'marketplace', version: 1, items: [raw] });
-    if (!item || !item.id.startsWith('src_25aae625_')) throw new Error('Skill is unavailable');
+    if (!item || !isCollectedSkillId(item.id)) throw new Error('Skill is unavailable');
     return item;
   }
   if (!marketplaceId(id)) throw new Error('Invalid marketplace ID');
@@ -98,7 +104,8 @@ export const marketplaceProvider: ToolProvider = {
       // 只在目录里真有收录条目、且这次搜的类型包含技能时提醒(老服务端 / 搜插件主题时一个字节都不加)
       const hint = /[^\x00-\x7f]/.test(query) && (!args.type || args.type === 'skill') && items.some(item => !isForsionMarketplaceItem(item));
       const market = deps().brain.marketplace!;
-      if (skillLookup && !forsionSkill && !tags.length && market.searchSkillsSh && market.resolveSkillsSh) {
+      const liveAvailable = canOpenLiveSkill(ctx) && !!market.searchSkillsSh && !!market.resolveSkillsSh;
+      if (skillLookup && !forsionSkill && !tags.length && liveAvailable) {
         try {
           const hits = skillsShHits(await market.searchSkillsSh(query, ctx.signal)).slice(0, Math.max(1, Math.min(12, Number(args.limit) || 6)));
           if (hits.length) {
@@ -114,7 +121,7 @@ export const marketplaceProvider: ToolProvider = {
           return JSON.stringify(result);
         }
       }
-      return output(candidates, false, (hint || (skillLookup && market.searchSkillsSh && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
+      return output(candidates, false, (hint || (skillLookup && liveAvailable && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
     },
   }, {
     name: 'get_marketplace_plugin',
@@ -122,7 +129,7 @@ export const marketplaceProvider: ToolProvider = {
     definition: { type: 'function', function: { name: 'get_marketplace_plugin',
       description: 'Inspect a Forsion store entry by ID, including its description, README, tags and version requirements. This lookup never displays an installation card.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } } },
-    execute: async (args, ctx) => output([await loadItem(args.id, ctx.signal)]),
+    execute: async (args, ctx) => output([await loadItem(args.id, ctx)]),
   }, {
     name: MARKETPLACE_RECOMMENDATION_TOOL,
     isEnabledFor: (_profile, ctx) => isConfigured() && !!deps().brain.marketplace
@@ -133,7 +140,11 @@ export const marketplaceProvider: ToolProvider = {
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
     } },
     execute: async (args, ctx) => {
-      const item = await loadItem(args.id, ctx.signal);
+      const item = await loadItem(args.id, ctx);
+      if (isCollectedSkillId(item.id) && !canOpenLiveSkill(ctx)) {
+        const current = await deps().brain.marketplace!.list(ctx.signal);
+        if (!current.some(entry => (entry as { id?: unknown } | null)?.id === item.id)) throw new Error('Skill is missing from this desktop client’s store catalog');
+      }
       if (!compatibleWithClient(item, ctx.client)) throw new Error('Marketplace entry is incompatible with this Forsion client');
       return output([{ ...item, readme: undefined }], true);
     },

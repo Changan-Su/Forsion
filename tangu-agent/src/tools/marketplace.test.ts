@@ -172,7 +172,8 @@ describe('collected skills (skills.sh) in store results', () => {
   });
 
   it('searches live only on a local skill miss and resolves the selected hit before offering a native card', async () => {
-    const entry = collected('trailmap');
+    const commit = 'a'.repeat(40);
+    const entry = collected('trailmap', { githubSkillUrl: `https://github.com/acme/skills/blob/${commit}/trailmap/SKILL.md` });
     const live = { searchSkillsSh: vi.fn().mockResolvedValue([{ repo: 'acme/skills', skill: 'trailmap', installs: 35 }]),
       resolveSkillsSh: vi.fn().mockResolvedValue({ ...entry, readme: '# Trailmap' }) };
     Object.assign(fixture, live);
@@ -182,13 +183,22 @@ describe('collected skills (skills.sh) in store results', () => {
       await search.execute({ query: 'plan', type: 'skill' }, {} as any);
       await search.execute({ query: 'trailmap', type: 'theme' }, {} as any);
       expect(live.searchSkillsSh).not.toHaveBeenCalled();
-      const result = JSON.parse(String(await search.execute({ query: 'trailmap', type: 'skill' }, {} as any)));
+      const oldDesktop = { client: 'desktop/2.14.4', clientCapabilities: ['marketplace-cards.v2'] } as any;
+      const desktop = { ...oldDesktop, clientCapabilities: [...oldDesktop.clientCapabilities, 'marketplace-live-skills.v1'] };
+      const previous = JSON.parse(String(await search.execute({ query: 'trailmap', type: 'skill' }, oldDesktop)));
+      expect(previous.skillsSh).toBeUndefined();
+      expect(live.searchSkillsSh).not.toHaveBeenCalled();
+      const result = JSON.parse(String(await search.execute({ query: 'trailmap', type: 'skill' }, desktop)));
       expect(result.skillsSh[0].id).toBe('skills.sh/acme/skills/trailmap');
       expect(live.resolveSkillsSh).not.toHaveBeenCalled();
-      const inspected = marketplaceItemsOf(await inspect.execute({ id: result.skillsSh[0].id }, {} as any))[0];
-      expect(inspected).toMatchObject({ id: entry.id, readme: '# Trailmap' });
+      await expect(inspect.execute({ id: result.skillsSh[0].id }, oldDesktop)).rejects.toThrow('Invalid marketplace ID');
+      const inspected = marketplaceItemsOf(await inspect.execute({ id: result.skillsSh[0].id }, desktop))[0];
+      expect(inspected).toMatchObject({ id: entry.id, readme: '# Trailmap', commit });
       fixture.detail.mockResolvedValue(entry);
-      expect(marketplaceItemsOf(await recommend.execute({ id: inspected.id }, {} as any))[0].id).toBe(entry.id);
+      await expect(recommend.execute({ id: inspected.id }, oldDesktop)).rejects.toThrow('missing from this desktop client');
+      expect(marketplaceItemsOf(await recommend.execute({ id: inspected.id }, desktop))[0]).toMatchObject({ id: entry.id, commit });
+      fixture.list.mockResolvedValue([entry]);
+      expect(marketplaceItemsOf(await recommend.execute({ id: inspected.id }, oldDesktop))[0].id).toBe(entry.id);
     } finally {
       Reflect.deleteProperty(fixture, 'searchSkillsSh');
       Reflect.deleteProperty(fixture, 'resolveSkillsSh');

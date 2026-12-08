@@ -615,7 +615,7 @@ export function createStoreSources(o: {
     }
   }
 
-  async function itemOf(cardId: string, opts: { refresh?: boolean; withDetail?: boolean; requireDetail?: boolean } = {}) {
+  async function itemOf(cardId: string, opts: { refresh?: boolean; withDetail?: boolean; expectedCommit?: string } = {}) {
     await load()
     const parts = splitSourceCardId(cardId)
     const s = parts && find(parts.source)
@@ -628,14 +628,16 @@ export function createStoreSources(o: {
     let more: Awaited<ReturnType<typeof collectedDetail>> | undefined
     if (isBuiltin(s) && (!it || opts.withDetail)) {
       more = await collectedDetail(parts.item).catch(error => {
-        if (!it || opts.requireDetail) throw error
+        // A fresh detail can supersede the catalog. During an outage a matching catalog pin
+        // still identifies the same archive. Adapted packages separately require their note.
+        if (!it || (opts.expectedCommit && (it.package.kind !== 'github' || it.package.commit !== opts.expectedCommit))) throw error
         return undefined
       })
       if (more) {
         const one = parseStoreIndex({ schema: 1, title: BUILTIN_SKILLS_SH.title, items: [more.raw] })
         const current = listed(s, one).find(entry => entry.id === parts.item)
         if (current) it = current
-        else if (opts.requireDetail) throw new Error('resolve: source-item-changed')
+        else if (opts.expectedCommit) throw new Error('resolve: source-item-changed')
         else more = undefined
       }
     }
@@ -778,7 +780,7 @@ export function createStoreSources(o: {
 
   /** Resolve and download an item. `auto` = the updater: it stops when the package now comes from somewhere else. */
   async function download(cardId: string, opts: { version?: string; expectedCommit?: string; auto?: boolean; onProgress?: (p: DownloadProgress) => void } = {}): Promise<SourceDownload> {
-    const { s, it } = await itemOf(cardId, { refresh: !opts.auto, withDetail: !!opts.expectedCommit, requireDetail: !!opts.expectedCommit })
+    const { s, it } = await itemOf(cardId, { refresh: !opts.auto, withDetail: !!opts.expectedCommit, expectedCommit: opts.expectedCommit })
     if (opts.expectedCommit && (it.package.kind !== 'github' || it.package.commit !== opts.expectedCommit)) throw new Error('resolve: source-item-changed')
     if (opts.version && opts.version !== it.version) throw new Error('resolve: version-unavailable')
     const origin = packageOrigin(it.package)

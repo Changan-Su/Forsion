@@ -104,7 +104,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
    * prerequisites first (same source), and the confirmation the store page asks for (first install from the source, code,
    * scripts or an audit warning). `confirmed` = the user said yes to `acks`; main still refuses what it counts beyond them.
    */
-  const install = async (item: MarketCard, opts: { confirmed?: boolean; acks?: Record<string, Ack>; found?: Record<string, Ack> } = {}) => {
+  const install = async (item: MarketCard, opts: { confirmed?: boolean; acks?: Record<string, Ack>; found?: Record<string, Ack>; approvedSteps?: InstallStep[] } = {}) => {
     if (busy) return
     setBusy(item.id); setProgress(null); setError(''); setNotice(''); setConfirm(null)
     const wasInstalled = !!installedMarketItem(item, installed)
@@ -125,6 +125,10 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
         extra = await fetchPlanCards(card, fetchCard)
         setSrcCards((m) => ({ ...m, ...Object.fromEntries(extra), [item.id]: card }))
         ;({ steps, missing } = installPlan(card, { installed: skillInstalled, lookup: (id) => extra.get(id) ?? null }))
+        const approvedPins = new Map(opts.approvedSteps?.map(step => [step.id, step.commit]))
+        if (opts.approvedSteps && steps.some(step => (step.commit || approvedPins.get(step.id)) && step.commit !== approvedPins.get(step.id))) {
+          throw new Error('resolve: source-item-changed')
+        }
         const found = opts.found ?? {}
         const scripts = confirmOf(steps, found)
         if (!opts.confirmed && !wasInstalled && (!src?.trusted || CODE_TYPES.has(card.type) || scripts)) {
@@ -170,7 +174,7 @@ export function MarketPluginCards({ event, onDismiss, entry = 'chat-card', onIns
       // 确认的是确认块上写的那些:每一步按目录 + 主进程数出来的取大
       const acks = Object.fromEntries(c.steps.map((s) => [s.id, ackOf(s, c.found[s.id])]))
       setTrusting(false)
-      await install(item, { confirmed: true, acks, found: c.found })
+      await install({ ...item, commit: c.card.commit ?? item.commit }, { confirmed: true, acks, found: c.found, approvedSteps: c.steps })
     } catch (e) { setError(sourceErrorText(e, t) ?? String((e as Error)?.message || e)) } finally { setTrusting(false) }
   }
   const reboot = async () => { if (!(await (await postInstall()).restartBackend())) setError(t('market.cardRestartFailed')); else setNeedsRestart(false) }

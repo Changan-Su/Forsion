@@ -3122,10 +3122,10 @@ try {
   });
 
   await scenario('skillsfallback', 'Resolve a skills.sh discovery result into an installable native card', async () => {
-    const { marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL, MARKETPLACE_CARDS_CAPABILITY } = await import('../dist/shared/marketplace.js');
+    const { marketplaceItemsOf, MARKETPLACE_RECOMMENDATION_TOOL, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } = await import('../dist/shared/marketplace.js');
     const ev = await run('live-skills-fallback-' + Date.now(),
       '我想用 Chrome DevTools 检查网页无障碍。请先查 Forsion 的技能，找不到就去 skills.sh 找 chromedevtools 的 a11y-debugging，读一下它具体能做什么，给我一张能安装的卡片。', 240000, {},
-      'desktop/2.14.4', undefined, undefined, undefined, { clientCapabilities: [MARKETPLACE_CARDS_CAPABILITY] });
+      'desktop/2.14.4', undefined, undefined, undefined, { clientCapabilities: [MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY] });
     const results = ev.toolResults.filter(r => !r.isError);
     const discovery = results.filter(r => r.name === 'search_marketplace').some(r => JSON.parse(r.full || r.result).skillsSh?.some(hit => hit.skill === 'a11y-debugging'));
     const inspected = results.filter(r => r.name === 'get_marketplace_plugin').flatMap(r => marketplaceItemsOf(r.full || r.result))
