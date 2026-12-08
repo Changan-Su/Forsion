@@ -434,6 +434,7 @@
     "check:device-sidebar": "node scripts/e2e-editor.cjs --check=device-sidebar",
     "e2e:unitsettings": "node scripts/unit-settings.e2e.cjs",
     "e2e:unitpublic": "node scripts/unit-public-extend.cjs",
+    "e2e:entryswitch": "node -e \"const o=require('node:path').join('scripts','.entry-switch-'+process.pid+'.mjs');let s=1;try{require('esbuild').buildSync({entryPoints:['scripts/unit-entry-switch.e2e.ts'],outfile:o,bundle:true,packages:'external',platform:'node',format:'esm',target:'node20',logLevel:'error'});s=require('node:child_process').spawnSync(process.execPath,[o],{stdio:'inherit'}).status??1}finally{require('node:fs').rmSync(o,{force:true})}process.exit(s)\"",
     "check:secrets": "node scripts/device-secrets.e2e.cjs",
     "gen:engineroutes": "node scripts/gen-engine-routes.mjs",
     "test:ics-tz": "for tz in Europe/London America/New_York Asia/Shanghai Australia/Lord_Howe UTC; do echo \"== $tz\"; TZ=$tz vitest run frontend/src/views/calendar/ics.test.ts || exit 1; done",
