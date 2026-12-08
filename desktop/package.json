@@ -227,6 +227,7 @@
     "check:unifiedsync": "node scripts/e2e-editor.cjs --check=unified-sync",
     "check:editorai": "node scripts/e2e-editor.cjs --check=editor-ai",
     "check:menus": "node scripts/e2e-editor.cjs --check=editor-menus",
+    "check:narrow-popovers": "node scripts/e2e-editor.cjs --check=narrow-popovers",
     "check:cloudgap": "node scripts/cloud-gap.check.cjs",
     "check:cloudvaults": "node scripts/cloud-vault-sections.check.cjs",
     "check:cloudheld": "node scripts/cloud-held.check.cjs",
