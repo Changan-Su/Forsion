@@ -40,6 +40,8 @@ describe('actionDeliveryNudgeNeeded', () => {
     expect(need('把这句写进日程', '写进日程了。')).toBe(true);
     expect(need("Don't forget to remind me at 9", "I'll remind you at 9.")).toBe(true);
     expect(need('Please save this note', 'Saved.')).toBe(true);
+    expect(need('请把这两个版本分别保存一下。', '已保存。')).toBe(true); // 「分别」不是否定(Codex 12-08 #5)
+    expect(need('帮我把它放进造物。', '我把它放进「客户交付项目」了。')).toBe(true); // 引号里的落点(Codex 12-08 #6)
   });
 
   it('负对照:没要动作的聊天、或回复没在承诺 / 声称 → 不催', () => {

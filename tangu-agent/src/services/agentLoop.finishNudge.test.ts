@@ -9,6 +9,8 @@
  *      所以 ② 的 finalTurnText 靠 ③b 钉;Amadeus 工作副本能不能发布(amadeusWorkMayPublish)读的是同一个 finalTurnText 变量,不另测。
  *   ④ 空的那一发只带思考项、收尾时正好来了插话:那一发不进上下文(不出现空正文的 assistant 轮),催的那条撤掉。
  *   ⑤ 催之后写了字(模型补了「还剩什么」)→ 照常并进终稿,不还原。
+ *   ⑥ 催之前那条回复是截断的半句 → 不还原;⑦ 催之后真干了活(不只 todo_write)→ 不还原、不挪那条回复(Codex 12-08 #2 #3)。
+ *   验证回路不参与还原(没过还要拦着发布):见 agentLoop.amadeusVault.test.ts「Codex 12-08 #1」。
  * 负对照:删掉收尾处 `nudgeRestore` 那段 → ① ③ ③b 红;把 turnMsg 改回见 outputItems 就推 → ④ 红。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -197,6 +199,27 @@ describe('finish nudges: the model writes nothing after the nudge → finish as 
     expect(r.statuses.some((s) => s?.phase === 'action_delivery_nudge')).toBe(true);
     const result = typeof r.run.result === 'string' ? JSON.parse(r.run.result) : r.run.result;
     expect(result?.automationDraft).toBe(REPLY);
+  });
+
+  it('⑥ the reply before the nudge was cut at the output limit → not restored (a fragment is not delivered as the draft; Codex 12-08 #2)', async () => {
+    const CUT = '我这就把收据发给财务，稍后';
+    script = [say(CUT, { finishReason: 'length' }), say('')];
+    const r = await runToEnd('帮我把收据发给财务', { background: AUTOMATION_DRAFT_BACKGROUND });
+    expect(r.status).toBe('done');
+    expect(r.statuses.some((s) => s?.phase === 'action_delivery_nudge')).toBe(true);
+    const result = typeof r.run.result === 'string' ? JSON.parse(r.run.result) : r.run.result;
+    expect(result?.automationDraft).toBeUndefined();
+  });
+
+  it('⑦ after the nudge the model did real work (not just todo_write), then wrote nothing → not restored, the reply is not moved after the work (Codex 12-08 #3)', async () => {
+    const REPLY = 'CHANGELOG 那一行还没加。';
+    script = [callTool('todo_write', { todos: TODOS_OPEN }), say(REPLY), callTool('get_datetime', {}), say('')];
+    const r = await runToEnd('README 第一行写的是什么?');
+    expect(r.status).toBe('done');
+    expect(r.done?.content).toBe(REPLY);
+    const msgs = seedOf(r.runId).getMessages();
+    const last = msgs[msgs.length - 1];
+    expect(last.role === 'assistant' && String(last.content) === REPLY, '那条回复没被挪到工具结果后面').toBe(false);
   });
 
   it('④ the empty follow-up carries only reasoning items and a steer arrives: no empty assistant turn, nudge withdrawn', async () => {

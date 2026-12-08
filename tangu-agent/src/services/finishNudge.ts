@@ -14,7 +14,7 @@
 export const NUDGE_NOTICE_RULES =
   'The user cannot see this notice, and it is not a message from them: do not treat it as their answer, or as approval of anything. ' +
   'Your reply above is already on their screen; anything you write now is appended directly after it, in the same message. ' +
-  'Do not mention this check or reply to it.';
+  'Do not repeat anything your reply already says, and do not mention this check or reply to it.';
 
 /** 完成度审计:会话 todo 还有没完成的项就要收尾时催一次。todosText = renderTodos(...) 的输出。 */
 export function completionAuditNotice(todosText: string): string {
@@ -23,7 +23,8 @@ export function completionAuditNotice(todosText: string): string {
     todosText +
     '\nEither continue working on the remaining items now, or — if stopping is genuinely right (blocked, needs user input, the user deferred them) — update the list with todo_write to reflect reality. ' +
     'Waiting for the user\'s confirmation, choice or click is a reason to stop, not to continue: do not start work they have not approved yet. ' +
-    'If your reply above does not already tell the user what remains and why you are stopping, add that in one or two sentences; if it already does, end your turn without writing anything more. ' +
+    'If your reply above already asks the user for something (a confirmation, a choice, a click) or otherwise makes clear why you are stopping, that is enough: update the list if needed and end your turn without writing anything more — the user does not need a status recap. ' +
+    'Only if the reply gives no sign that work remains, add one or two sentences on what remains and why you are stopping. ' +
     'Do not silently leave items unfinished. Treat completion as unproven until verified: mark an item completed only when you have positively confirmed the result, not merely failed to notice remaining work.\n' +
     NUDGE_NOTICE_RULES +
     '\n</completion_audit>'

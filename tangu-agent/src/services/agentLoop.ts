@@ -2248,9 +2248,13 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 收尾那一轮的正文(不含中间 preamble——那些已作为 assistant 轮进了 workingMessages;而收尾轮
   // 正文只进 finalContent 不进数组)。Historian fork 判官快照靠它补上「最后的回答」,不重复 preamble。
   let finalTurnText = '';
-  // 收尾补催(完成度审计 / 计划提交 / 视觉交付 / 动作兑现 / 验证回路)记下的「催之前」:那条回复(上下文里的那一轮)、催的那条、
+  // 收尾补催(完成度审计 / 计划提交 / 视觉交付 / 动作兑现)记下的「催之前」:那条回复(上下文里的那一轮)、催的那条、
   // 回复原文、催的那一刻的终稿。模型照提示什么都不写就收尾时按没催过收尾(见收尾处 nudgeRestore;作品卡那条另有 creationFollowUp)。
-  let nudgeRestore: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string; contentAt: string } | null = null;
+  // 验证回路不记(它要模型修完再交代;没过还要拦着不发布),一触发就清掉前面记的(Codex 12-08 #1 #4)。
+  let nudgeRestore: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string; contentAt: string; toolsAt: number; cut: boolean } | null = null;
+  // 催之后没多写一个字、除了 todo_write 没调别的工具、催之前那条回复也不是截断的半句:「什么都不写」那条路(Codex 12-08 #2 #3)
+  const quietSinceNudge = (): boolean => !!nudgeRestore && !nudgeRestore.cut && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()
+    && allToolCalls.slice(nudgeRestore.toolsAt).every((c) => c.function.name === 'todo_write');
   let composedMessage = '';
   let finalTurnNoTools = false; // 收尾那一发请求没带工具头(步数用尽 / 重复工具失败的强制收尾)
   let refusedInRun = false; // 本 run 有过被拦下的一发(插话续跑后 safetyStopped 会复位,这个不复位):收尾时清流式帧
@@ -4976,14 +4980,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——
         // 只有思考项、没有正文的 assistant 轮,有的上游不收(下面各道续跑闸原本见 outputItems 就推一轮)。
         const emptyAfterNudge = !!nudgeRestore && !String(res.content || '').trim() && !res.toolCalls?.length;
-        if (emptyAfterNudge) dropWorking(nudgeRestore!.nudgeMsg);
+        const quietEmpty = emptyAfterNudge && quietSinceNudge();
+        if (quietEmpty) dropWorking(nudgeRestore!.nudgeMsg);
         const turnMsg = (): ChatMessage | null => (emptyAfterNudge ? null : res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null);
         const pushTurn = (): ChatMessage | null => { const m = turnMsg(); if (m) workingMessages.push(m); return m; };
-        // 记下这次补催。紧接着一发空的又被别的闸催(审计之后又催验证):「催之前那条回复」还是最早那条
+        // 记下这次补催。紧接着一发空的又被别的闸催:「催之前那条回复」还是最早那条
         const markNudge = (replyMsg: ChatMessage | null, nudgeMsg: ChatMessage): void => {
-          nudgeRestore = emptyAfterNudge && nudgeRestore
+          nudgeRestore = quietEmpty && nudgeRestore
             ? { ...nudgeRestore, nudgeMsg }
-            : { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || ''), contentAt: finalContent };
+            : { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || ''), contentAt: finalContent, toolsAt: allToolCalls.length, cut: res.finishReason === 'length' };
         };
         // 运行时转向:模型本想收尾,但用户在这一轮里发了消息 → 续跑而非结束(末轮也必须答复已接受的输入)。先把刚
         // 产出的最终文本作为助手轮并入上下文(只灌本轮文本——preamble 已在 workingMessages 里,
@@ -5173,14 +5178,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
           } else {
-            const replyMsg = pushTurn();
+            pushTurn();
+            nudgeRestore = null; // 验证没过:后面空着收尾也不能当没催过(那会放行发布)
             const nudgeMsg = {
               role: 'user',
               content:
                 `<verify_failed>\nThe session's verify command failed after your changes (exit ${v.code ?? 'null'}):\n  $ ${verifyCommand}\nOutput tail:\n${v.tail || '(no output)'}\nFix the underlying issues now, then finish — the command must pass before your turn can end.\n</verify_failed>`,
             } as ChatMessage; // 不落库不上屏:harness 脚手架
             workingMessages.push(nudgeMsg);
-            markNudge(replyMsg, nudgeMsg);
             void publish(runId, 'status', { phase: 'verify_failed', iteration, code: v.code });
             continue;
           }
@@ -5197,7 +5202,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 补催之后模型照提示什么都没写就收尾(中间调过 todo_write 之类也算,只要催之后终稿一个字没多):按没催过收尾 ——
         // 落库正文就是催之前那条回复原样;finalTurnText 还原成它(Historian 快照的尾巴、Amadeus 工作副本能不能发布、
         // 自动化草稿 composedMessage 读的都是它,空着会少尾巴 / 不发布 / 草稿为空);上下文里那条回复挪成真收尾正文,别留两份。
-        if (!finalTurnText.trim() && nudgeRestore && !leakedText && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()) {
+        if (!finalTurnText.trim() && nudgeRestore && !leakedText && quietSinceNudge()) {
           dropWorking(nudgeRestore.replyMsg);
           finalTurnText = nudgeRestore.replyText;
         }

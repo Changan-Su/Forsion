@@ -19,13 +19,14 @@ const REPLY_PROMISE = /我(这就|现在就|现在|马上|立刻|先|来|去)|�
 /** 「动词 + 好 / 下 / 进 / 上 / 入 / 完」:后面紧跟着收尾(了、句末、标点),或几个字之内跟着「了」,才算声称做完了;
  *  「放进造物后可以预览」是在描述,不算(12-08 creationask 误触)。 */
 const CLAIM_VERB = /(记|写|建|存|设|定|排|加|放|改|删|保存|安排)(好|下|进|上|入|完)/g;
-const CLAIM_DONE_AFTER = /^(?:[了啦咯喽啊。！!，,；;~～…\s]|$)|^[^。！!？?，,\n]{0,6}?[了啦]/;
+// 落点带引号 / 书名号时跳过那一段再找「了」:「我把它放进「客户交付项目」了」(Codex 12-08 #6);引号后跟逗号的「放进「造物」，比如……」仍是描述
+const CLAIM_DONE_AFTER = /^(?:[了啦咯喽啊。！!，,；;~～…\s]|$)|^(?:[「“"'`《][^」”"'`》\n]{0,40}[」”"'`》])?[^。！!？?，,\n]{0,6}?[了啦]/;
 const REPLY_CLAIM_OTHER =
   /记住了|已经?(帮你|给你|替你)?(记|写|建|存|设|定|排|加|放|改|删|保存|安排|提醒)|\b(I've|I have) (saved|written|created|set|added|scheduled|noted|recorded|updated|deleted)\b|\b(done|saved|created|scheduled)\b[.!]/gi;
 
 /** 紧挨在动作词前面的否定(中间至多一个「帮我 / 给我」之类的虚词):「今天不打算新建」「先别帮我存」「不用提醒我」「还没记下」。
- *  「别忘了帮我记下来」里「别」管的是「忘」,不算。 */
-const NEG_BEFORE_ZH = /(不打算|不准备|不想|不需要|不用|不要|不必|无需|没让你?|先别|别|先不|暂时不|暂不|今天不|没有|还没|没|未|并未|不会|不)(帮我|给我|替我|帮你|给你|去|再|急着|马上|先)?\s*$/;
+ *  「别忘了帮我记下来」里「别」管的是「忘」,「分别保存」里的「别」不是否定(Codex 12-08 #5),都不算。 */
+const NEG_BEFORE_ZH = /(不打算|不准备|不想|不需要|不用|不要|不必|无需|没让你?|先别|(?<![分特区告类级个差性识辨])别|先不|暂时不|暂不|今天不|没有|还没|没|未|并未|不会|不)(帮我|给我|替我|帮你|给你|去|再|急着|马上|先)?\s*$/;
 const NEG_BEFORE_EN = /\b(don't|do not|no need to|not|never|without|haven't|have not|didn't|did not)\s+(\w+\s+)?$/i;
 const negated = (text: string, at: number): boolean => { const before = text.slice(Math.max(0, at - 20), at); return NEG_BEFORE_ZH.test(before) || NEG_BEFORE_EN.test(before); };
 

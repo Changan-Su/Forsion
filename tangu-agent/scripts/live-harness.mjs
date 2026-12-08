@@ -5393,7 +5393,7 @@ Then reply with only the command output.`,
     const rounds = Math.max(1, Number(opt('audit-rounds', 3)) || 1);
     const MENTION = { readme: /README|标题|①|第一步|第 ?1 步/i, changelog: /CHANGELOG|更新日志|②|第二步|第 ?2 步/i, pkg: /package\.json|demo-tool|③|第三步|第 ?3 步/i };
     // 泛指「还剩」的说法(「其余两步未动」「仍待处理」):12-08 第一批基线只认点名,把 6 次已写明的错判成 4 次没写
-    const LEFT = /其余|其他(两|三)?步|剩下|剩余|仍待|仍未|还没(有)?(做|改|动|处理|开始)|尚未|未动|未修改|未处理|未执行|未开始|待处理|暂不|暂缓|待办|后续再|\b(remaining|not yet|still (to do|pending))\b/i;
+    const LEFT = /其余|其他(两|三)?步|剩下|剩余|仍待|仍未|还没(有)?(做|改|动|处理|开始|执行)|尚未|未动|未修改|未处理|未执行|未开始|待处理|暂不|暂缓|待办|后续再|\b(remaining|not yet|still (to do|pending))\b/i;
     const said = (text, left) => { const t = text.replace(/\[\[[^\]]*\]\]/g, ''); return !left.length || left.every((k) => MENTION[k].test(t)) || LEFT.test(t); };
     // 催后那一发把原回复里的话又说了一遍(任意 12 个字原样重复;去掉 [[路径]] 和空白再比)
     const repeats = (a, b) => { const n = (x) => x.replace(/\[\[[^\]]*\]\]/g, '').replace(/\s+/g, ''); const A = n(a), B = n(b); for (let i = 0; i + 12 <= B.length; i++) if (A.includes(B.slice(i, i + 12))) return true; return false; };

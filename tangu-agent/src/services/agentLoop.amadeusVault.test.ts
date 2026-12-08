@@ -37,6 +37,7 @@ let shouldSwitch: boolean;
 let quotaFixture: string | undefined;
 let expensiveReply = false;
 let finalReply = '';
+let finalReplies: string[] = []; // 按次取的收尾回复(取完再用 finalReply)
 let work: VaultWorkRemote | undefined;
 let firstCalls: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
 let followingCalls: Array<typeof firstCalls | Error | 'refuse'>;
@@ -70,6 +71,7 @@ beforeEach(async () => {
   quotaFixture = undefined;
   expensiveReply = false;
   finalReply = 'Done.';
+  finalReplies = [];
   work = undefined;
   firstCalls = [call('online-read', 'amadeus_read_note', { path: 'Entry.md' })];
   followingCalls = [];
@@ -103,8 +105,9 @@ beforeEach(async () => {
           if (following instanceof Error) throw following;
           if (following === 'refuse') return { content: '', toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'content_filter' };
           if (following) return { content: '', toolCalls: following, usage: { prompt_tokens: 100, completion_tokens: 10 }, finishReason: 'tool_calls' };
-          if (finalReply) onToken?.(finalReply);
-          return { content: finalReply, toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
+          const reply = onToken && finalReplies.length ? finalReplies.shift()! : finalReply;
+          if (reply) onToken?.(reply);
+          return { content: reply, toolCalls: [], usage: { prompt_tokens: 100, completion_tokens: 2 }, finishReason: 'stop' };
         },
       },
       users: { getUserById: async () => ({ id: 'u1', username: 'fixture' }) },
@@ -362,6 +365,16 @@ it('P-19 review 4: an empty model final does not publish earlier edits', async (
   expect(await waitForRunSettlement(runId, 8000)).toBe(true);
   const events = await listEventsFrom(runId, 0);
   expect(events.find(e => e.type === 'done')?.payload.content).toBe(keptWorkNotice);
+  expect(write).not.toHaveBeenCalled();
+}, 12_000);
+
+it('Codex 12-08 #1: a failed verify followed by an empty last shot does not publish (no "as if not nudged" restore)', async () => {
+  const { write } = revisionCopyFixture();
+  finalReplies = ['Done.', ''];
+  await startTurn({ verifyCommand: 'exit 2', maxIterations: 3 });
+  expect(await waitForRunSettlement(runId, 8000)).toBe(true);
+  const events = await listEventsFrom(runId, 0);
+  expect(events.some(e => e.type === 'status' && e.payload.phase === 'verify_failed')).toBe(true);
   expect(write).not.toHaveBeenCalled();
 }, 12_000);
 
