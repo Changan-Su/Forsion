@@ -395,6 +395,33 @@ describe('Unit login handoff between entries of one operator', () => {
     await expect(installUnitAccount(receiver, base)).rejects.toThrow('handoff')
   })
 
+  it('a switch from another entry drops this tab\'s own sign-in so the handoff brings the current account', async () => {
+    // This tab signed in here earlier as b; the visitor has since switched to a on the sign-in entry.
+    values.set(tokenKey, 'token-b')
+    browserLocation.href = base.href + '?unit-switch=1#notes'
+    const unit = await installUnitAccount(receiver, base)
+    expect(unit.account.getIdentity()).toBeNull()
+    expect(values.has(tokenKey)).toBe(false)
+    expect(browserLocation.href).toBe(base.href + '#notes')
+    // Only this tab: nothing went to the server to sign out (that would sign the visitor out of both entries).
+    expect(fetcher.mock.calls.some(([input]) => new URL(String(input)).pathname.endsWith('/logout'))).toBe(false)
+    // The login it falls into is the handoff, and its return address carries no switch marker (no loop).
+    await unit.login()
+    const back = new URL(new URL(browserLocation.assign.mock.calls[0][0]).searchParams.get('unit-handoff')!)
+    expect(back.searchParams.has('unit-switch')).toBe(false)
+
+    // Without the marker the tab's login stays.
+    values.set(tokenKey, 'token-b')
+    browserLocation.href = base.href
+    expect((await installUnitAccount(receiver, base)).account.getIdentity()?.userId).toBe('b')
+    // An entry that signs in by itself ignores the marker and keeps its login.
+    values.set(tokenKey, 'token-b')
+    browserLocation.href = base.href + '?unit-switch=1'
+    const own = await installUnitAccount(meta, base)
+    expect(own.account.getIdentity()?.userId).toBe('b')
+    expect(browserLocation.href).toBe(base.href)
+  })
+
   it('hands a signed-in visitor to a listed origin that asked, and nowhere else', async () => {
     Object.assign(browserLocation, { replace: vi.fn() })
     const minted: Array<string | null> = []
