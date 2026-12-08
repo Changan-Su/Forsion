@@ -26,7 +26,7 @@ import { accountBridgeAvailable, museAvailable } from '../features/runtime'
 import { presentResetCardCeremony } from './ResetCardCeremony'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import { AccountUnitSection, unitPanelAvailable, unitPanelForcesMenu } from './AccountUnitSection'
-import { AccountWebEntrySection, useWebEntryPanel } from './AccountWebEntrySection'
+import { AccountWebEntrySection, useWebEntryPanel, webEntrySheetSection } from './AccountWebEntrySection'
 import { quotaPromptTelemetry } from '../telemetrySend'
 import { LocalUnitIcon, useLocalUnits } from './localUnits'
 import { LocalUnitDialogHost } from './LocalUnitDialogs'
@@ -417,13 +417,16 @@ export const AccountCard: React.FC<{
       : Promise.resolve({ accounts: [], failed: false, loaded: false })
     clearRewards()
     const rewardsP = auth?.loggedIn ? within(refreshRewards(), emptyAccountRewards()) : Promise.resolve(emptyAccountRewards())
-    return Promise.all([quotaP, accountsP, rewardsP]).then(([qr, ar, rr]) => {
+    // Public web entry on a phone (「我」 page): the operator's other entries, same rows as the panel's top section
+    const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
+    return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
       if (request !== quotaRequest.current) return null // 期间登录态变了 / 又点了一次:这一份作废
       if (qr.q) { setQuota(qr.q); publishAccountQuota(qr.q) } else if (qr.failed) setQuotaErr(true)
       const it = accountItems(qr.q, qr.failed, rr)
       const switcher = accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
       const sections: SheetMenuSection[] = [
         { items: [it.head, it.login, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
+        ...(entries ? [entries] : []),
         { items: accountMenuRows() }, // Android 原生外壳:设置、互联设备(左栏没有底部那一排,见 lcl 的 accountMenuRows);其余宿主为空
         ...(switcher ? [{ title: switcher.title, items: switcher.items, ...(switcher.failedNote ? { footer: switcher.failedNote } : {}) }] : []),
         { items: it.logout ? [it.logout] : [] },

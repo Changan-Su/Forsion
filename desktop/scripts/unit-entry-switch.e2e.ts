@@ -35,7 +35,7 @@ import path from 'node:path'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { randomBytes } from 'node:crypto'
-import { chromium, type BrowserContext, type Page } from 'playwright-core'
+import { chromium, type Browser, type BrowserContext, type Page } from 'playwright-core'
 import { startUnitWeb } from '../electron/unitWeb'
 import { resolveProduct } from '../shared/product'
 import basic from '../products/basic.json'
@@ -241,7 +241,7 @@ function track(page: Page): Tracker {
 const insideEntry = (href: string, entry: string) => {
   try { const u = new URL(href), e = new URL(entry); return u.origin === e.origin && u.pathname.startsWith(e.pathname) } catch { return false }
 }
-const DIRTY = ['handoff', 'account_state', 'token', 'unit-handoff']
+const DIRTY = ['handoff', 'account_state', 'token', 'unit-handoff', 'unit-switch']
 const dirtyParams = (href: string) => { try { const u = new URL(href); return DIRTY.filter((k) => u.searchParams.has(k)) } catch { return DIRTY } }
 /** 导航链的可读形式:只留源 + 路径 + 查询键(码和令牌不打) */
 const brief = (href: string) => {
@@ -381,8 +381,8 @@ async function main(): Promise<void> {
   info(`H = ${H_ENTRY}  P = ${P_ENTRY}  账号服务 = ${accountOrigin}  切换方式 = ${SWITCH_VIA}`)
 
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true, args: ['--no-proxy-server'] })
-  const newContext = async (): Promise<BrowserContext> => {
-    const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN' })
+  const newContext = async (opts: Parameters<Browser['newContext']>[0] = {}): Promise<BrowserContext> => {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 820 }, locale: 'zh-CN', ...opts })
     // 只补引导标记(缺了才写),不碰任何登录键
     await context.addInitScript(() => {
       try {
@@ -534,7 +534,19 @@ async function main(): Promise<void> {
       info(`⑥[${label}] 准备:H=${hBob.user} → P=${pBob.user}(P 标签页存的令牌=${pStored ?? '无'})→ 回 H=${hBack.user} → H 登出 bob 再登录 → H=${hAlice.user};bob 令牌此刻${bobLive ? '仍有效' : '已作废'}`)
       info(`⑥[${label}] 再点过去:P 显示 ${pNow.user ?? '(未登录)'}(${show(pNow)}),3 秒后 ${pLater ? `${brief(pLater.href)} 账号=${pLater.user ?? '(未登录)'}` : '(读不到)'}`)
       // 面板点过去带切换标记:P 丢掉本标签页里 bob 的登录、重新交接 → 必须是 H 现在的账号 alice(三档都要)
-      if (SWITCH_VIA === 'panel') check(`⑥[${label}] 头像面板点过去,P 落在 H 现在的账号 alice(不是本标签页旧的 bob)`, pNow.user === 'alice' && pLater?.user === 'alice', `${pNow.user} / ${pLater?.user}`)
+      if (SWITCH_VIA === 'panel') {
+        // 准备步骤真的做成了:P 这个标签页里确实存着 bob,H 确实换成了 alice;否则下面那条比的就不是「旧账号会不会留下」
+        check(`⑥[${label}] 准备:P 标签页先是 bob、H 换成 alice`, pBob.user === 'bob' && !!pStored?.includes('tok-bob') && hAlice.user === 'alice',
+          `P=${pBob.user} 存的=${pStored ? '有' : '无'} H=${hAlice.user}`)
+        // 两次快照都得停在 P 上(停在 H 上的 alice 不算)、地址栏不留切换标记
+        const onP = (s: { href: string } | null) => !!s && insideEntry(s.href, P_ENTRY) && !dirtyParams(s.href).length
+        check(`⑥[${label}] 头像面板点过去,P 落在 H 现在的账号 alice(不是本标签页旧的 bob)`,
+          onP(pNow) && !pNow.timedOut && pNow.user === 'alice' && onP(pLater) && pLater?.user === 'alice',
+          `${show(pNow)} / ${pLater ? `${brief(pLater.href)} 账号=${pLater.user}` : '(读不到)'}`)
+        // 换号是先交接、拿到新身份再替换:这一步里 P 一次都没拿 bob 的令牌发请求(既没核身份,也没发云请求)
+        const bobUsed = h.filter((x) => (x.via === 'P' || x.via === 'unit-P') && x.auth === 'tok-bob')
+        check(`⑥[${label}] 点过去这一步 P 没用 bob 的令牌`, bobUsed.length === 0, bobUsed.map((x) => `${x.via} ${x.method} ${x.path}→${x.status}`).join(', ') || '无')
+      }
       info(`⑥[${label}] 这一步:导航 ${nav.map(brief).join(' → ')};发码 ${count(h, 'POST', '/api/auth/handoff').length} 换码 ${count(h, 'POST', '/api/auth/handoff/exchange').length};` +
         ` Unit-P 核 bob ${h.filter((x) => x.via === 'unit-P' && x.auth === 'tok-bob').length} 次(其中 401 ${h.filter((x) => x.via === 'unit-P' && x.auth === 'tok-bob' && x.status === 401).length});` +
         ` 页面带 bob 令牌的云请求 ${h.filter((x) => x.via === 'P' && x.auth === 'tok-bob').map((x) => `${x.method} ${x.path}→${x.status}`).join(', ') || '无'};登录页 ${loginHits.length - lm}`)
@@ -547,6 +559,58 @@ async function main(): Promise<void> {
     await infoRun('令牌已作废·身份缓存关', 'revoked', { logoutRevokes: true, cacheMs: 0 })
     await infoRun('令牌已作废·身份缓存30秒(生产缺省)', 'revoked-cached', { logoutRevokes: true, cacheMs: 30_000 })
     await infoRun('令牌仍有效', 'still-valid', { logoutRevokes: false, cacheMs: 0 })
+
+    // ── ⑦ 手机竖屏:「我」页里那一节「公共 Unit」(面板模式才判)──
+    if (SWITCH_VIA === 'panel') {
+      resetCfg()
+      // 真手机是粗指针(触屏):页面内联脚本据此在每个入口上都进手机壳,不靠 ?ui=mobile
+      const c = await newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
+      const p = await c.newPage()
+      const t = watch(p, '7-phone')
+      const m = hits.length, lm = loginHits.length
+      await seed(p, H_ORIGIN, { forsion_token: 'tok-alice' })
+      // 手机壳没有 Ribbon:停稳 = 到了那个入口、地址干净、读得到登录身份
+      const phoneAt = async (want: string): Promise<Snap> => {
+        const t0 = Date.now()
+        let last: Snap | null = null
+        while (Date.now() - t0 < 25_000) {
+          await new Promise((r) => setTimeout(r, 250))
+          const s = await readPage(p).catch(() => null)
+          if (!s) continue
+          last = { ...s, user: null }
+          if (insideEntry(s.href, want) && s.booted && !dirtyParams(s.href).length) {
+            const user = await whoIs(p)
+            if (user) return { ...s, user }
+          }
+        }
+        return { ...(last ?? { href: p.url(), booted: false, ribbon: false, ready: '?', loginPage: false, user: null }), timedOut: true }
+      }
+      const tapEntry = async (id: 'home' | 'other'): Promise<string | null> => {
+        await p.locator('.bmc-dock [data-space="@me"]').click()
+        const me = p.locator('.mb-phonepage[data-phone-page="me"]')
+        const row = me.locator(`[data-row="web-entry-${id}"]`)
+        await row.waitFor({ timeout: 10_000 })
+        const here = await me.locator('[data-row^="web-entry-"]:disabled').first().getAttribute('data-row').catch(() => null)
+        await p.waitForTimeout(400)
+        await shot(p, `7-phone-${id === 'other' ? 'on-h' : 'on-p'}`)
+        await row.click()
+        return here
+      }
+      await open(p, H_ENTRY)
+      const h0 = await phoneAt(H_ENTRY)
+      const hereH = await tapEntry('other').catch((e) => { check('⑦ 手机「我」页里有「公共 Unit」那一节', false, String(e).slice(0, 200)); return undefined })
+      if (hereH !== undefined) {
+        check('⑦ 手机「我」页里当前那行是 home(不能点)', hereH === 'web-entry-home', String(hereH))
+        const p1 = await phoneAt(P_ENTRY)
+        check('⑦ 手机上点过去:落在 P,账号 alice,地址干净', !p1.timedOut && insideEntry(p1.href, P_ENTRY) && p1.user === 'alice', `${show(h0)} → ${show(p1)}`)
+        const hereP = await tapEntry('home').catch(async (e) => { info(`⑦ P 上没点成:${String(e).slice(0, 200)}`); await shot(p, '7-phone-p-fail'); return undefined })
+        const h1 = await phoneAt(H_ENTRY)
+        check('⑦ 手机上点回来:回到 H,账号仍是 alice', hereP === 'web-entry-other' && !h1.timedOut && insideEntry(h1.href, H_ENTRY) && h1.user === 'alice', `${String(hereP)} · ${show(h1)}`)
+        check('⑦ 手机上来回没有访问登录页', loginHits.length === lm, `登录页 ${loginHits.length - lm} 次;请求 ${hits.length - m} 条`)
+      }
+      await c.close()
+      resetCfg()
+    }
 
     if (unmatched.size) info(`账号服务上没备的接口(回了 404):${[...unmatched].join(', ')}`)
     if (errors.length) info(`页面未捕获异常 ${errors.length} 条:${errors.slice(0, 4).join(' · ')}`)
