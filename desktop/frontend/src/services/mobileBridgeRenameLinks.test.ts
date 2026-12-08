@@ -35,6 +35,7 @@ vi.mock('../../../../mobile/src/amadeus/vaultManager', () => {
     async makeDir(): Promise<void> { /* 内存库不需要目录 */ }
     isPagePath(rel: string): boolean { return rel.endsWith('.md') } // 索引的单篇更新问它(同 listPages 的判据)
     async listPages(): Promise<string[]> { return [...disk.keys()].filter((k) => k.endsWith('.md')).sort() }
+    async listFiles(): Promise<string[]> { return [...disk.keys()].filter(p => !this.isPagePath(p)).sort() }
     async listFolders(): Promise<string[]> { return [] }
     absPath(p: string): string { return ROOT + p }
     async readTextAbs(abs: string): Promise<string> {
@@ -172,7 +173,9 @@ describe('mobile bridge: 挪笔记 / 文件夹之后图片与附件的相对引�
     const { bridge } = await boot({ 'notes/a.md': '![](.amadeus/p.png) ![](../assets/x.png)\n', 'notes/.amadeus/p.png': 'P', 'assets/x.png': 'X' })
     expect(await bridge.moveFolder('notes', 'archive')).toBe('archive/notes')
     expect(disk.get('archive/notes/a.md')).toBe('![](.amadeus/p.png) ![](../../assets/x.png)\n')
+    disk.set('reference.md', '![[assets/x.png|240]]')
     expect(await bridge.renameFolder('assets', 'media')).toBe('media')
+    expect(disk.get('reference.md')).toBe('![[media/x.png|240]]')
     expect(disk.get('archive/notes/a.md')).toBe('![](.amadeus/p.png) ![](../../media/x.png)\n')
   })
 })
