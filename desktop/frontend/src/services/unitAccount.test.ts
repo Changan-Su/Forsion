@@ -395,6 +395,62 @@ describe('Unit login handoff between entries of one operator', () => {
     await expect(installUnitAccount(receiver, base)).rejects.toThrow('handoff')
   })
 
+  it('a switch from another entry asks the sign-in entry again and keeps this tab\'s login until the new one arrives', async () => {
+    Object.assign(browserLocation, { replace: vi.fn() })
+    const replace = (browserLocation as unknown as { replace: ReturnType<typeof vi.fn> }).replace
+    const authority = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/api/auth/handoff/exchange') return JSON.parse(String(init?.body)).code === 'code-a' ? json({ token: 'token-a' }) : json({}, 410)
+      return authority(input, init)
+    })
+    // This tab signed in here earlier as b; the visitor has since switched to a on the sign-in entry.
+    values.set(tokenKey, 'token-b')
+    browserLocation.href = base.href + '?unit-switch=1#notes'
+    // The page goes straight to the sign-in entry and never starts as b.
+    expect(await pending(installUnitAccount(receiver, base))).toBe('pending')
+    expect(values.get(tokenKey)).toBe('token-b')
+    expect(fetcher.mock.calls.some(([input]) => new URL(String(input)).pathname.endsWith('/logout'))).toBe(false)
+    const target = new URL(replace.mock.calls[0][0])
+    expect(target.origin + target.pathname).toBe('https://sign.test/web/')
+    // The return address carries this tab's state and no switch marker (no loop).
+    const back = new URL(target.searchParams.get('unit-handoff')!)
+    expect(back.searchParams.has('unit-switch')).toBe(false)
+    expect(back.hash).toBe('#notes')
+    expect(back.searchParams.get('account_state')).toBe(values.get(stateKey))
+
+    // The code that comes back replaces b with a.
+    back.searchParams.set('handoff', 'code-a')
+    browserLocation.href = back.href
+    expect((await installUnitAccount(receiver, base)).account.getIdentity()?.userId).toBe('a')
+    expect(values.get(tokenKey)).toBe('token-a')
+
+    // A handoff that does not complete leaves the tab's login as it was.
+    values.set(tokenKey, 'token-b')
+    values.set(stateKey, 's2')
+    browserLocation.href = base.href + '?handoff=code-old&account_state=s2'
+    await expect(installUnitAccount(receiver, base)).rejects.toThrow('handoff')
+    expect(values.get(tokenKey)).toBe('token-b')
+
+    // Without the marker, or with any other value, the tab's login stays and nothing redirects.
+    replace.mockClear()
+    for (const href of [base.href, base.href + '?unit-switch=0', base.href + '?unit-switch']) {
+      values.set(tokenKey, 'token-b')
+      browserLocation.href = href
+      expect((await installUnitAccount(receiver, base)).account.getIdentity()?.userId).toBe('b')
+      expect(browserLocation.href).toBe(base.href)
+    }
+    // A tab with no login here takes the ordinary login, not this redirect.
+    values.delete(tokenKey)
+    browserLocation.href = base.href + '?unit-switch=1'
+    expect((await installUnitAccount(receiver, base)).account.getIdentity()).toBeNull()
+    // An entry that signs in by itself ignores the marker and keeps its login.
+    values.set(tokenKey, 'token-b')
+    browserLocation.href = base.href + '?unit-switch=1'
+    expect((await installUnitAccount(meta, base)).account.getIdentity()?.userId).toBe('b')
+    expect(browserLocation.href).toBe(base.href)
+    expect(replace).not.toHaveBeenCalled()
+  })
+
   it('hands a signed-in visitor to a listed origin that asked, and nowhere else', async () => {
     Object.assign(browserLocation, { replace: vi.fn() })
     const minted: Array<string | null> = []
