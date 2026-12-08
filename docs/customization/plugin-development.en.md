@@ -674,7 +674,7 @@ What an add-on can do comes in three rings:
 
 1. **The steady ring**: run steps before or after the base's commands, listen to what it tells the host, read its data, and bring commands and views of its own. These keep working when the base changes its UI.
 2. **The UI ring**: add to the base's views, add items to its menus, style its views. These follow the base's UI: when its author changes that block, the add-on needs adapting (the host marks that hook "no longer matches" and pauses it).
-3. **Changing how the base works inside** (how it calculates, a step in the middle of a command, replacing an action): not possible in this version. Either do something close with the first two rings (for example, compute your own value after the command and show it next to theirs), or make your own copy of the base under a new id (which no longer gets the base's updates).
+3. **Changing what the base already computes or saves** (how it calculates, an action's own steps, replacing an action): not possible in this version. Anything new after its events or next to its views (a notice, a badge, an export) isn't in this ring: the first two rings do it. When something must change, either do something close with the first two rings (for example, compute your own value by your rule after each of its events and show it next to its result), or make your own copy of the base under a new id (which no longer gets the base's updates).
 
 **Still experimental**: phase 1 isn't finished (off by default; the phone and the web app don't run add-ons), so don't build a feature for every user on it yet; for your own use, or a small patch on someone's plugin, it's fine.
 
