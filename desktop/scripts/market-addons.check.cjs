@@ -428,8 +428,8 @@ async function runC2() {
 const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
 const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
 const S6 = LANG === 'en'
-  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', content: 'Skipped: content add-ons are not part of this step', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
-  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', content: '跳过：内容拓展这一步不订阅', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
+  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', content: 'Skipped: a content add-on', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
+  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', content: '跳过：内容拓展', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
 async function c6Shot(sp, name) {
   await sp.waitForTimeout(350)
   const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)

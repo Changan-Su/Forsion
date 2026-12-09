@@ -19,10 +19,11 @@
 .mk-coll-report label { display: grid; gap: 4px; color: var(--text-sec); }
 .mk-coll-report select, .mk-coll-report textarea { font: inherit; }
 .mk-coll-report p { margin: 0; }
-/* The one confirm card: long collections scroll inside the card, the buttons stay. */
+/* The one confirm card: long collections scroll inside the card, the buttons stay. A long reason wraps inside its pill
+   (one class more than the shared `.am-app .un-pill`, which does not wrap, so the order of the files does not matter). */
 .mk-coll-confirm-list { max-height: min(52vh, 420px); overflow-y: auto; }
 .mk-coll-confirm .un-tx small.mk-coll-absorbed { color: var(--text-sec); }
-.mk-coll-confirm .un-pill { max-width: 46%; white-space: normal; text-align: right; }
+.am-app .mk-coll-confirm .un-pill { flex-shrink: 1; max-width: 46%; white-space: normal; text-align: right; border-radius: var(--radius-sm); }
 /* The editor. */
 .mk-coll-editor { width: min(560px, calc(100vw - 32px)); }
 .mk-coll-form { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }

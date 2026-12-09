@@ -86,7 +86,7 @@ registerMessages({
   'market.coll.sub.install': { zh: '订阅并装上', en: 'Subscribe and install' },
   'market.coll.sub.here': { zh: '已在这台', en: 'Already here' },
   'market.coll.sub.skip.unavailable': { zh: '跳过：{why}', en: 'Skipped: {why}' },
-  'market.coll.sub.skip.content': { zh: '跳过：内容拓展这一步不订阅', en: 'Skipped: content add-ons are not part of this step' },
+  'market.coll.sub.skip.content': { zh: '跳过：内容拓展', en: 'Skipped: a content add-on' },
   'market.coll.sub.skip.mine': { zh: '跳过：你自己做的', en: 'Skipped: you made it' },
   'market.coll.sub.skip.version': { zh: '跳过：要更新的 Forsion', en: 'Skipped: needs a newer Forsion' },
   'market.coll.sub.skip.platform': { zh: '跳过：不支持这台的系统', en: 'Skipped: does not support this system' },
