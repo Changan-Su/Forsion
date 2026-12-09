@@ -85,6 +85,15 @@ describe('loadBuiltinDesktopEntries', () => {
     expect(await loadBuiltinDesktopEntries(opts)).toEqual([])
     expect(seen).toEqual([])
   })
+  it('卡三 §7:验签之后 manifest 被换掉(比如换成另一份签过的旧包的):不报版本、不装载(Codex 评审)', async () => {
+    const seen: string[] = []
+    expect(await loadBuiltinDesktopEntries({ pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m: string) => logs.push(m), tempRoot: tmp,
+      beforeRegister: (_id: string, version: string) => { seen.push(version) },
+      importer: async (file) => { await fs.writeFile(path.join(src, 'manifest.json'), manifest('0.0.9')); return import(/* @vite-ignore */ `${pathToFileURL(file).href}?t=${Date.now()}`) },
+    })).toEqual([])
+    expect(seen).toEqual([])
+    expect(handled).toEqual([])
+  })
   it('签过的随包副本:验过的字节写进一次性私有临时文件再 import(不是从可写的插件目录 import),registerCloud 拿到宿主接缝并注册通道', async () => {
     imported.length = 0
     expect(await load()).toEqual(['forsion-extend'])

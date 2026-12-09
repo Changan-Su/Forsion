@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLegacyHumanGate, gateLegacyContentSync, LEGACY_HUMAN_RECORD } from './legacyHumanGate'
@@ -52,6 +52,15 @@ describe('card 3 §7 (D7): minimum Extend gate for the old account content sync 
       expect(gate.blocked(), bad).toBe(true)
       await expect(gate.retire({ minExtend: '1.0.0' })).rejects.toThrow('legacy_human_record_unreadable')
     }
+  })
+  it('a dangling link where the record should be counts as unreadable, not as "never retired" (Codex review)', async () => {
+    const gate = createLegacyHumanGate(() => dir)
+    gate.setLoadedExtend('1.0.0')
+    symlinkSync(join(dir, 'gone.json'), join(dir, LEGACY_HUMAN_RECORD))
+    expect(gate.blocked()).toBe(true)
+    await expect(gate.retire({ minExtend: '1.0.0' })).rejects.toThrow('legacy_human_record_unreadable')
+    unlinkSync(join(dir, LEGACY_HUMAN_RECORD))
+    expect(gate.blocked()).toBe(false)
   })
   it('the minimum only goes up; a minimum above the loaded Extend or a malformed version is refused and writes nothing', async () => {
     const gate = createLegacyHumanGate(() => dir)

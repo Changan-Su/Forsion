@@ -44,7 +44,8 @@ export function parseWidgetPurgeIntents(bytes: Uint8Array | null): WidgetPurgeIn
 }
 export function withWidgetPurgeIntent(list: WidgetPurgeIntent[], id: string, at: number): WidgetPurgeIntent[] {
   if (!INTENT_ID.test(id) || !Number.isSafeInteger(at)) throw new Error('invalid widget purge intent');
-  return [...list.filter((x) => x.id !== id), { id, at }].sort((a, b) => a.at - b.at).slice(-WIDGET_PURGE_INTENT_CAP);
+  // 满了挤掉最旧的几条,但这一条永远留着(时钟往回拨过时它可能排在最前,Codex 评审)
+  return [...list.filter((x) => x.id !== id).sort((a, b) => a.at - b.at).slice(-(WIDGET_PURGE_INTENT_CAP - 1)), { id, at }];
 }
 export function serializeWidgetPurgeIntents(list: WidgetPurgeIntent[]): string {
   return JSON.stringify({ version: 1, intents: list });

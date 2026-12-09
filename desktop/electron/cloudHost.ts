@@ -267,7 +267,22 @@ export async function loadBuiltinDesktopEntries(o: LoadDesktopEntriesOpts): Prom
         log(`[cloud-host] ${manifest.id}@${manifest.version} 的入口没有导出 registerCloud,不装载`)
         continue
       }
-      o.beforeRegister?.(manifest.id, String(manifest.version))
+      if (o.beforeRegister) {
+        // 卡三 §7:报给宿主的版本只取验过签的那份 manifest 字节(上面那份是验签之前读的,中间可能被换成另一份签过的旧包,Codex 评审)
+        let version: string | null = null
+        try {
+          const mBytes = await fs.readFile(path.join(dir, 'manifest.json'))
+          if (createHash('sha256').update(mBytes).digest('hex') === digests['manifest.json']) {
+            const m = JSON.parse(mBytes.toString('utf8')) as { id?: unknown; version?: unknown }
+            if (m.id === manifest.id && typeof m.version === 'string') version = m.version
+          }
+        } catch { /* 下面按对不上 */ }
+        if (version === null) {
+          log(`[cloud-host] ${manifest.id} 的 manifest 在验签后被改动,不装载`)
+          continue
+        }
+        o.beforeRegister(manifest.id, version)
+      }
       await register(o.host)
       loaded.push(manifest.id)
       log(`[cloud-host] 已装载 ${manifest.id}@${manifest.version}(${dir})`)

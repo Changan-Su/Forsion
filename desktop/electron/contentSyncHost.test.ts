@@ -368,9 +368,9 @@ describe('card 3: host seams for the Human library (humanConsent, recoverRows, m
  })
  it('skips local-only folders and non-agent entries, like the engine',async()=>{
   setAgentSyncDefault(scope,false)
-  for(const slug of ['muse','historian-abc','xyra-standin-wechat']){agent(slug);writeFileSync(join(home,'agents',slug,'.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:true,shared:true,revision:1}}}))}
+  for(const slug of ['muse','historian-abc','xyra-standin-wechat','general-assistant']){agent(slug);writeFileSync(join(home,'agents',slug,'.cloudsync-accounts.json'),JSON.stringify({accounts:{[scope]:{enabled:true,shared:true,revision:1}}}))}
   writeFileSync(join(home,'agents','notes.txt'),'x')
-  expect(await hooks().humanConsent(scope)).toEqual({master:false,agentShared:false})
+  expect(await hooks().humanConsent(scope)).toEqual({master:false,agentShared:false}) // a retired built-in is not listed by the engine either (Codex review)
  })
  it('unreadable: the master file always throws; an agent file throws unless the master already says on',async()=>{
   agent('xyra');agent('writer')
@@ -454,6 +454,23 @@ describe('card 3: host seams for the Human library (humanConsent, recoverRows, m
   mkdirSync(join(home,'human'),{recursive:true});writeFileSync(calFile(),'{broken')
   await expect(recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','x','y')]})).rejects.toThrow('recover_unreadable')
   expect(readFileSync(calFile(),'utf8')).toBe('{broken')
+ })
+ it('duplicate row or column ids, inherited property names and already-restored cells (Codex review)',async()=>{
+  put(calFile(),{version:2,name:'Calendar',columns:[{id:'n'},{id:'t'},{id:'t'},{id:'constructor'}],
+   rows:[{id:'a',cells:{n:'cloud'}},{id:'a',cells:{n:'cloud'}},{id:'b',cells:{n:'mine',t:'x'}},{id:'c',cells:{}}]})
+  const before=readFileSync(calFile(),'utf8')
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[
+   cell('a','n','mine','cloud'),  // two rows called a: which one?
+   cell('b','t','y','x'),         // two columns called t
+   cell('b','n','mine','mine'),   // the merge wrote what this computer had: nothing to put back, no rewrite
+  ]})).toEqual({restored:0,skipped:3})
+  expect(readFileSync(calFile(),'utf8')).toBe(before) // not rewritten
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('c','constructor','mine',undefined)]})).toEqual({restored:1,skipped:0})
+  expect(read(calFile()).rows[3].cells).toEqual({constructor:'mine'})
+ })
+ it('no human/ folder yet: everything is skipped and nothing is created',async()=>{
+  expect(await recoverHumanRows(home,()=>account,{path:'human/CALENDAR.db',lost:[cell('a','n','mine','cloud')]})).toEqual({restored:0,skipped:1})
+  expect(existsSync(join(home,'human'))).toBe(false)
  })
  it('writes under the human/ lock: a held lock refuses and leaves the file as it was',async()=>{
   put(calFile(),cal([{id:'a',cells:{n:'cloud'}}]))

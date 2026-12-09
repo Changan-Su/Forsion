@@ -14,7 +14,7 @@ import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
 import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker,parseWidgetPurgeIntents,WIDGET_PURGE_INTENTS,type WidgetPurgeIntent } from '../../tangu-agent/src/contracts/humanLibrary'
-import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
+import { RETIRED_BUILTIN_AGENT_SLUGS,agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
 
@@ -154,6 +154,8 @@ function canonJson(v:unknown):string{
   return v===undefined?'undefined':JSON.stringify(v)
 }
 const cellNow=(v:unknown):HumanCell=>v===undefined||v===null?{present:false}:{present:true,value:v}
+/** 只认自己的属性(列 id 叫 constructor 之类时不读到原型上的;和合并器同一口径)。 */
+const ownValue=(o:Record<string,unknown>|null,k:string):unknown=>o&&Object.hasOwn(o,k)?o[k]:undefined
 const sameCell=(a:HumanCell,b:HumanCell):boolean=>a.present===b.present&&(!a.present||canonJson(a.value)===canonJson((b as {value:unknown}).value))
 const validCell=(c:unknown):c is HumanCell=>isRecord(c)&&(c.present===false||(c.present===true&&'value' in c))
 /** human/ 下按行合并的 .db(逻辑路径)→ 本机绝对路径与读写用的路径段。设置族落到当前账号的分区。 */
@@ -184,6 +186,8 @@ export async function recoverHumanRows(memoryBase:string,identity:()=>string|nul
     &&(l.column===null||typeof l.column==='string')&&validCell(l.ours)&&validCell(l.result)))throw Error('invalid_lost')
   const {abs,parts}=humanDbTarget(memoryBase,o.path,id)
   let restored=0,skipped=0
+  // human/ 还不在:文件不可能在,全部跳过;不去拿逐文件的锁(那把不是引擎写 human/ 用的那把,Codex 评审)
+  if(!existsSync(join(memoryBase,'human')))return {restored:0,skipped:o.lost.length}
   await withContentWriteLock(abs,memoryBase,()=>{
     if(identity()!==id)throw Error('account_changed')
     restored=0;skipped=0
@@ -193,21 +197,26 @@ export async function recoverHumanRows(memoryBase:string,identity:()=>string|nul
     let db:unknown
     try{db=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes))}catch{throw Error('recover_unreadable')}
     if(!isRecord(db)||!Array.isArray(db.rows)||!Array.isArray(db.columns))throw Error('recover_unreadable')
-    const rows=new Map((db.rows as unknown[]).filter(isRecord).map(r=>[r.id,r]))
-    const columns=new Set((db.columns as unknown[]).filter(isRecord).map(c=>c.id))
+    // 同一个行 id / 列 id 出现不止一次:分不清放回哪一行 / 哪一列,那几条一律跳过(Codex 评审)
+    const rows=new Map<unknown,Record<string,unknown>|null>(),columns=new Map<unknown,number>()
+    for(const r of (db.rows as unknown[]).filter(isRecord))rows.set(r.id,rows.has(r.id)?null:r)
+    for(const c of (db.columns as unknown[]).filter(isRecord))columns.set(c.id,(columns.get(c.id)??0)+1)
     for(const l of o.lost){
       const row=rows.get(l.row)
       if(l.kind==='row'||!row||l.column===null){skipped++;continue}
       if(l.kind==='cell'){
-        if(!columns.has(l.column)){skipped++;continue}
+        if(columns.get(l.column)!==1){skipped++;continue}
         const cells=isRecord(row.cells)?row.cells:null
-        if(!sameCell(cellNow(cells?.[l.column]),l.result)){skipped++;continue}
+        const now=cellNow(ownValue(cells,l.column))
+        // 现在的值不是合并写下的 → 之后又改过;已经是本机原值 → 没什么可放回的(不改写文件)
+        if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
         const next={...(cells??{})}
         if(l.ours.present)next[l.column]=l.ours.value;else delete next[l.column]
         row.cells=next;restored++
       }else{
         if(l.column==='id'||l.column==='cells'){skipped++;continue}
-        if(!sameCell(cellNow(row[l.column]),l.result)){skipped++;continue}
+        const now=cellNow(ownValue(row,l.column))
+        if(!sameCell(now,l.result)||sameCell(now,l.ours)){skipped++;continue}
         if(l.ours.present)row[l.column]=l.ours.value;else delete row[l.column]
         restored++
       }
@@ -582,7 +591,7 @@ function readHumanConsent(memoryBase:string,scope:string):{master:boolean|null;a
     names=readdirSync(root).sort()
   }catch(e:any){if(e?.code!=='ENOENT'&&strict)throw Error('consent_unreadable')}
   for(const slug of names){
-    if(!validAgentSyncSlug(slug)||agentSlugLocalOnly(slug))continue
+    if(!validAgentSyncSlug(slug)||agentSlugLocalOnly(slug)||RETIRED_BUILTIN_AGENT_SLUGS.includes(slug))continue // 引擎 listAgents 不列退役的内置 Agent(Codex 评审)
     try{
       const dir=join(memoryBase,'agents',slug),st=lstatSync(dir)
       if(!st.isDirectory())continue // 和 listAgents 一样:不是目录(含符号链接)不算 Agent

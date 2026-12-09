@@ -10,7 +10,7 @@
  * 记录 = forsionHome/legacy-human-retired.json `{version:1, minExtend, at}`,设备级(human/ 是这台设备的一个文件夹,不分账号)。
  * 只升不降;读不出 = 按闸着处理(不知道最低版本 = 不放旧同步写)。写:临时文件 + fsync + rename + fsync 目录。
  */
-import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs'
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { cmpVersion } from '../../tangu-agent/src/contracts/lenientVersion'
 
@@ -20,8 +20,10 @@ const VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
 type Record = { minExtend: string; at: number }
 /** null = 没有记录;'unreadable' = 有但读不懂。 */
 function readRecord(file: string): Record | null | 'unreadable' {
+  // 只有路径本身不存在才算没有记录:悬空的链接、不是普通文件,都算读不懂(按闸着处理,Codex 评审)
+  try { if (!lstatSync(file).isFile()) return 'unreadable' } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : 'unreadable' }
   let raw: string
-  try { raw = readFileSync(file, 'utf8') } catch (e) { return (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : 'unreadable' }
+  try { raw = readFileSync(file, 'utf8') } catch { return 'unreadable' }
   try {
     const v = JSON.parse(raw)
     if (v && typeof v === 'object' && v.version === 1 && typeof v.minExtend === 'string' && VERSION.test(v.minExtend) && Number.isSafeInteger(v.at)) return { minExtend: v.minExtend, at: v.at }

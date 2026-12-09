@@ -15,7 +15,7 @@
  * 老同步(agentFileSync)和新同步(Extend contentSync)对这些文件都不用额外适配;删除不靠哪条管线的删除行为,所以是软删除。
  */
 import { randomBytes } from 'node:crypto';
-import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync } from 'node:fs';
+import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { agentsDir, humanDir, tanguHome, WORKSPACE_DIR_NAME } from '../core/tanguHome.js';
 import { assertSyncPath, atomicSyncWrite, readSyncBytes, validSyncSlug } from './agentSyncPaths.js';
@@ -340,6 +340,8 @@ function recordWidgetPurgeIntent(id: string, at: number): void {
   const list = parseWidgetPurgeIntents(readSyncBytes(tanguHome(), file));
   if (!list) throw new WidgetError('widget purge intents are unreadable; not purging');
   atomicSyncWrite(tanguHome(), file, serializeWidgetPurgeIntents(withWidgetPurgeIntent(list, `WidgetData/${id}`, at)));
+  // 改名落盘再删数据:断电后删除留下了、意图却没了,下一轮就没有凭据把删除传出去(Codex 评审)。Windows 打不开目录:改名已经落了
+  try { const fd = openSync(humanDir(), 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } } catch { /* 见上 */ }
 }
 
 /** 过了 30 天的软删除才真删文件。读不了的不碰;只清定义和它自己的记录,找不到定义的记录不算孤儿(项目可能不在这台设备上)。
