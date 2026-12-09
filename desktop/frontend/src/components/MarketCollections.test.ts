@@ -311,6 +311,21 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-editor]')).toBeNull()
   })
 
+  it('delete: one confirm, then the DELETE, then back on the list', async () => {
+    const own = { ...DETAIL, owner: 'demo-lin', mine: true, status: 'pending', rev: 1 }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: own })
+    routes['DELETE /market/collections/c1'] = () => ({ status: 200, json: { ok: true } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-delete="c1"]'))
+    expect(calls('DELETE', '/market/collections/c1')).toHaveLength(0) // not before the confirm
+    const confirm = [...document.body.querySelectorAll<HTMLButtonElement>('.dialog-actions .dialog-btn')].find((b) => b.textContent === 'Delete')
+    await click(confirm ?? null)
+    expect(calls('DELETE', '/market/collections/c1')).toHaveLength(1)
+    expect(q('[data-collection-view="c1"]')).toBeNull()
+    expect(q('[data-market-collections]')).toBeTruthy()
+  })
+
   it('rejected: the reason shows; the plugin\'s author gets a quiet report link and sends a report', async () => {
     routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'p-tally' }] } })
     routes['POST /market/mine/p-tally/collections/c1/report'] = () => ({ status: 201, json: { duplicate: false } })
