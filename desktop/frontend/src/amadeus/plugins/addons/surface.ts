@@ -133,6 +133,11 @@ export function setRaw(key: string, value: string): boolean {
     return false
   }
 }
+/** 删一把 key(第 2 期第 3 步:换版前核对的结论,换上 / 作废后删)。 */
+export function removeRaw(key: string): boolean {
+  if (inSandbox()) { memory.delete(key); return true }
+  try { localStorage.removeItem(key); return true } catch { return false }
+}
 
 export function readAddonRecord<T>(key: string, parse: (v: unknown) => T | null): AddonRecordRead<T> {
   return read(key, parse)

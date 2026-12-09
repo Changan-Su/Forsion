@@ -1092,6 +1092,14 @@ declare global {
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>
+      /** 插件拓展第 2 期第 3 步(换版前先查):这个商店条目暂存的那一个包(只读,清单经装好的插件同一套 sanitize)。 */
+      marketStagedPlugin?(id: string): Promise<import('../../shared/marketPluginUpdates').StagedPluginInfo | null>
+      /** 「有拓展对不上时先别更新」(按插件,缺省关)。 */
+      marketSetHoldOnAddonMismatch?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 主窗算好的「这个暂存版本先别换」;null = 放行。 */
+      marketSetAddonHold?(id: string, hold: import('../../shared/marketPluginUpdates').MarketAddonHold | null): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 「仍然更新」:这个暂存版本下次启动换上。 */
+      marketUpdateAnyway?(id: string, version: string): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void

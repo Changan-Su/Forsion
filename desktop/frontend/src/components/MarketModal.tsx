@@ -46,7 +46,8 @@ import { isPlacedSettingsView, pluginDisplayName } from '../amadeus/plugins/disp
 import { installableDeps, planDeps, type DepPlan } from '../marketDeps'
 import { AutoUpdateAllRow, PinnedChip, PluginVersionBlock, useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { ipcErrorText } from '../ipcError'
-import { compareMarketVersions } from '../../../shared/marketPluginUpdates'
+import { compareMarketVersions, marketItemAddonHeld } from '../../../shared/marketPluginUpdates'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { ConnectorStore } from './Connectors'
 import { connectorsSupported } from '../services/connectorService'
 import { SkillAgentPicker, applySkillAgentChoice, skillAgentsSupported, useSkillAgents, type SkillAgentChoice } from './MarketSkillAgents'
@@ -779,7 +780,8 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
     if (compatibility === 'version' || compatibility === 'platform') return <button className={`btn sm ${extraClass}`} disabled data-market-install={c.id}><MarketRequirements item={c} version={appVersion} /></button>
     const state = pluginUpdates.items.find((x) => x.id === c.id)
     const busy = !!installing[c.id] || state?.phase === 'downloading'
-    const pending = !!state?.pendingVersion
+    // 暂存了但被「有拓展对不上时先别更新」挡着:重启也不换,这颗按钮照常给手动「更新」(原地覆盖,不受那个开关管)
+    const pending = !!state?.pendingVersion && !marketItemAddonHeld(state, addonsEnabled())
     const done = isInstalled(c)
     const update = hasUpdate(c)
     const inst = installedEntry(c)

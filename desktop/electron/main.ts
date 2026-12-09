@@ -3900,6 +3900,8 @@ app.whenReady().then(async () => {
     protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)]),
     // 来源被移除 / 停用:它装的插件不再更新(不报错,安静地停)。
     paused: (id) => sources.updatesPaused(id),
+    // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
+    addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -5800,6 +5802,24 @@ app.whenReady().then(async () => {
     const state = await marketPluginUpdater.setAutoUpdate(id, on)
     if (on) void marketPluginUpdater.check().catch((err) => console.warn('[market-updates]', err))
     return state
+  })
+  // 插件拓展第 2 期第 3 步(换版前先查):暂存包的清单 / 更新说明只读交给渲染层(只认这个商店条目暂存的那一个包,不收路径);
+  // 「有拓展对不上时先别更新」的开关、主窗算好的「这个暂存版本先别换」、用户点的「仍然更新」都落在 state.json 的那一项上。
+  ipcMain.handle('market:stagedPlugin', async (e, id: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return typeof id === 'string' ? marketPluginUpdater.stagedPlugin(id) : null
+  })
+  ipcMain.handle('market:setHoldOnAddonMismatch', async (e, id: string, on: boolean) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setHoldOnAddonMismatch(id, on)
+  })
+  ipcMain.handle('market:setAddonHold', async (e, id: string, hold: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setAddonHold(id, hold)
+  })
+  ipcMain.handle('market:updateAnyway', async (e, id: string, version: string) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.updateAnyway(id, version)
   })
   ipcMain.handle('market:setAutoUpdateAll', async (e, on: boolean) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')

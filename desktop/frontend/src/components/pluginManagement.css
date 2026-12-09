@@ -67,3 +67,5 @@
 .plugin-addons-notice-icon--warn { color: var(--warn, #b8860b); }
 .plugin-addons-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; padding-left: 22px; }
 .plugin-addons-errors { margin: 0 0 0 22px; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); white-space: pre-wrap; word-break: break-word; }
+/* 第 2 期第 3 步:「有拓展对不上时先别更新」没存上时那行说明换成原因 */
+.plugin-addons-hold-error { color: var(--danger, #c0392b); }
