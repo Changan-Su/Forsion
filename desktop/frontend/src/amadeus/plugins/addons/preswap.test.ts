@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketAddonHold, MarketPluginUpdate, MarketPluginUpdates, StagedPluginInfo } from '../../../../../shared/marketPluginUpdates'
 import type { AmadeusPlugin } from '../types'
 import {
-  ADDON_PRESWAP_PREFIX, addonPreswapNotice, changelogSection, composeAddonPreswapText, judgeAddonPreswap, readAddonPreswap,
+  ADDON_PRESWAP_PREFIX, addonPreswapNotice, changelogSection, composeAddonPreswapText, judgeAddonPreswap, parseAddonPreswapRecord, readAddonPreswap,
   resetAddonPreswapForTest, runAddonPreswap, setAddonPreswapMarketForTest, type AddonPreswapEnv, type AddonPreswapInput,
 } from './preswap'
 import { setLocaleGlobal } from '../../../i18n'
@@ -286,6 +286,12 @@ describe('② 主窗', () => {
     expect(addonPreswapNotice(BASE, { ...held, addonHoldWaived: '1.3.4' })).toBeNull()
     expect(addonPreswapNotice(BASE, { ...held, holdOnAddonMismatch: false })).toBeNull()
     expect(addonPreswapNotice(BASE, { ...held, pendingVersion: '1.3.5' })).toBeNull()
+  })
+  it('落盘的那份哪一条不对就整份当读不出来(含没有原因的那一条)', () => {
+    const ok = { v: 1, item: 'store-fc', version: '1.3.4', rollback: false, at: 1, later: 0, partial: [], stop: [{ id: 'a', name: 'A', reasons: [{ kind: 'event-gone', event: 'review' }] }] }
+    expect(parseAddonPreswapRecord(ok)).not.toBeNull()
+    expect(parseAddonPreswapRecord({ ...ok, stop: [{ id: 'a', name: 'A', reasons: [] }] })).toBeNull()
+    expect(parseAddonPreswapRecord({ ...ok, stop: [{ id: 'a', name: 'A', reasons: [{ kind: 'nope' }] }] })).toBeNull()
   })
   it('落盘的那份读不出来:当不知道,先原样另存再写', async () => {
     localStorage.setItem(`${ADDON_PRESWAP_PREFIX}${BASE.id}`, '{"v":1,"broken":')

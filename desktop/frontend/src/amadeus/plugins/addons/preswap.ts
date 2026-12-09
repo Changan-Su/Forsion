@@ -188,7 +188,7 @@ function parseAddons(x: unknown): AddonPreswapAddon[] | null {
   if (!Array.isArray(x) || x.length > 200) return null
   const out: AddonPreswapAddon[] = []
   for (const a of x) {
-    if (!isObj(a) || !isStr(a.id) || !isStr(a.name) || !Array.isArray(a.reasons)) return null
+    if (!isObj(a) || !isStr(a.id) || !isStr(a.name) || !Array.isArray(a.reasons) || !a.reasons.length) return null
     const reasons = a.reasons.map(parseReason)
     if (reasons.some((r) => !r)) return null
     out.push({ id: a.id, name: a.name, reasons: reasons as AddonPreswapReason[] })

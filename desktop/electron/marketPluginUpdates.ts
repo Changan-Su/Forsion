@@ -650,7 +650,8 @@ export function createMarketPluginUpdater(o: {
       if (!gate) { try { assertMarketplaceRequirements(m, o.appVersion, platform) } catch { gate = 'requirements' } }
       const f = installedPluginFields(m, x.slug)
       const log = join(dir, 'CHANGELOG.md')
-      const changelog = await lstat(log).then((st) => st.isFile() && st.size <= 512 * 1024 ? readFile(log, 'utf8') : undefined, () => undefined)
+      // optional: an unreadable changelog never makes the manifest unknown
+      const changelog = await lstat(log).then((st) => st.isFile() && st.size <= 512 * 1024 ? readFile(log, 'utf8') : undefined).catch(() => undefined)
       return {
         id: x.id, slug: x.slug, version, rollback: x.pendingRollback === true,
         ...(typeof m.id === 'string' && isSafeSlug(m.id) ? { manifestId: m.id } : {}),

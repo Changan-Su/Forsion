@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -441,6 +441,11 @@ it('stagedPlugin reads only the package staged for that store item: sanitized ma
   const info = await f.updater.stagedPlugin(f.item.id)
   expect(info).toMatchObject({ id: f.item.id, slug: 'test-plugin', version: '1.1.0', rollback: false, manifestId: 'different-id', gate: null, manifest: { apiVersion: 1, minAppVersion: '2.0.0', events: [{ name: 'review', label: 'Review' }] } })
   expect(info?.changelog).toContain('## 1.1.0')
+  // the changelog is optional: unreadable → the manifest is still reported, without it
+  await chmod(join(dir, 'CHANGELOG.md'), 0o000)
+  const noLog = await f.updater.stagedPlugin(f.item.id)
+  await chmod(join(dir, 'CHANGELOG.md'), 0o644)
+  expect(noLog).toMatchObject({ version: '1.1.0', gate: null }); expect(noLog?.changelog).toBeUndefined()
   expect(await f.updater.stagedPlugin('../test-plugin')).toBeNull()
   // the staged folder replaced by a link (or a version that no longer matches the state): unknown, nothing read through it
   const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir)
