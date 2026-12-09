@@ -66,6 +66,42 @@ async function wait(label, test, ms = 18000) {
   }
   throw Error(label + ' timed out');
 }
+// A process started in the background cannot take the foreground while the user last typed
+// elsewhere. Click the title bar of this test's own window, as the user would, then put the
+// pointer back. Physical coordinates come from a per-monitor DPI aware PowerShell.
+function clickOwnTitleBar(hwnd) {
+  const ps = `
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class TestClick {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint f);
+}
+'@
+[TestClick]::SetProcessDpiAwarenessContext([IntPtr]-4) | Out-Null
+$h = [IntPtr]${Number(hwnd)}; $r = New-Object TestClick+RECT; $p = New-Object TestClick+POINT
+if (-not [TestClick]::GetWindowRect($h, [ref]$r)) { exit 2 }
+[TestClick]::GetCursorPos([ref]$p) | Out-Null
+$at = New-Object TestClick+POINT; $at.X = [int](($r.L + $r.R) / 2); $at.Y = $r.T + [int](12 * [TestClick]::GetDpiForWindow($h) / 96)
+if ([TestClick]::GetAncestor([TestClick]::WindowFromPoint($at), 2) -ne $h) { exit 3 }
+[TestClick]::SetCursorPos($at.X, $at.Y) | Out-Null
+[TestClick]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [TestClick]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 150
+[TestClick]::SetCursorPos($p.X, $p.Y) | Out-Null`;
+  try {
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
+  } catch (error) {
+    console.log(error.status === 3 ? 'Another window covers the test title bar; not clicking' : 'Title bar click failed');
+  }
+}
 const textOf = (c) =>
   typeof c === 'string' ? c : Array.isArray(c) ? c.map((p) => p.text || '').join('\n') : '';
 function next(body) {
@@ -373,17 +409,27 @@ async function checkDesktop() {
       }).trim()
     );
     assert(Number.isSafeInteger(helperPid) && helperPid > 0, 'exact disposable Windows helper PID');
+    await grantForegroundFromCover(helperPid, 'the specific fixture helper');
+  }
+  // Windows only lets the foreground process hand focus to another process. The test cover
+  // takes the foreground, then grants exactly one PID, as a user click on that window would.
+  async function grantForegroundFromCover(pid, who) {
     fs.writeFileSync(path.join(dir, 'command.txt'), 'cover');
     console.log('Preparing the disposable cover window for the Windows foreground positive control');
+    const ownsFront = () => snap().front === snap().cover;
+    await wait('native cover foreground', ownsFront, 3000).catch(() => {
+      console.log('Windows kept another app active; clicking the test cover title bar');
+      clickOwnTitleBar(snap().cover);
+    });
     await wait(
       'native cover foreground; activate the test cover if Windows keeps another app active',
-      () => snap().front === snap().cover,
+      ownsFront,
       40000
     );
-    fs.writeFileSync(path.join(dir, 'command.txt'), 'grant:' + helperPid);
+    fs.writeFileSync(path.join(dir, 'command.txt'), 'grant:' + pid);
     await wait(
-      'foreground cover consented to the specific fixture helper',
-      () => snap().grantedPid === helperPid
+      `foreground cover consented to ${who}`,
+      () => snap().grantedPid === pid
     );
   }
   const clickAccept = () => primary.click();
@@ -478,6 +524,9 @@ async function checkDesktop() {
   const miniWindow = await app.browserWindow(mini);
   const miniHwnd = await miniWindow.evaluate((w) => Number(w.getNativeWindowHandle().readBigUInt64LE()));
   console.log('Manual Mini HWND', miniHwnd);
+  // Playwright opens windows inactive, and a background process cannot take the foreground
+  // on its own. A user opening Mini would click it; grant the Electron process instead.
+  await grantForegroundFromCover(app.process().pid, 'the Forsion Electron process');
   await miniWindow.evaluate((w) => {
     w.show();
     w.focus();
