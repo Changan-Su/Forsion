@@ -379,7 +379,9 @@ name and type but switches it from seconds to milliseconds passes the checkup. S
 - Each case runs registered commands in order (the add-on's own first, then the base's; ids without a prefix, `args`
   optional) and compares **the last step's return value**: `equals` = exactly equal; `contains` = only the keys
   written (nested the same way; arrays the same length, item by item; other values equal). Commands only: no clicks,
-  no file reads. The sandbox's vault and plugin data start empty, so the first steps create what the case needs.
+  no file reads. The sandbox's vault and plugin data start empty, so the first steps create what the case needs. The
+  host waits for both setups to finish before the first step. Never use a command that opens a system dialog (folder
+  picker, Save as): in the automatic check it pops up in front of the user and the step times out ("couldn't run").
 - Return values must be plain data (JSON-shaped, up to 16 KB): `undefined`, `Map`, `Date`, class instances,
   functions and cycles don't compare. So the add-on usually needs one small command that reads the value it relies on
   and returns it; register it like any other command.

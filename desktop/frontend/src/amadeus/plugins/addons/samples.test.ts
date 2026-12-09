@@ -204,6 +204,26 @@ describe('① 什么时候跑 / ② 先扣着再启用', () => {
     expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
   })
 
+  it('2.0 过了、升到 3.0 也过了、再退回 2.0:不重跑(那一对过过),但 3.0 → 2.0 这次换版照常进汇总信', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    await relaunch([BASE('3.0.0'), ADDON()])
+    expect(runs).toHaveLength(1)
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '3.0.0' } })
+    const before = env.inbox.length
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(true)
+    await settle(12)
+    expect(env.inbox.length).toBe(before + 1)
+    expect(env.inbox.at(-1)!.body).toContain('从 3.0.0 换到 2.0.0')
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+  })
+
   it('没放行就退回上次体检那一版 → 不触发、自动恢复', async () => {
     await startOnV1()
     await relaunch([BASE('2.0.0'), ADDON()])

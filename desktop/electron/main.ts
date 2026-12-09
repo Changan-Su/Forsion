@@ -6867,7 +6867,12 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
   addonsEnabled: pluginAddonsEnabled,
   onChange: () => {},
-  onChildEvent: () => {},
+  onChildEvent: (ev) => {
+    // 同舞台:系统投错给样例窗口的链接 / 文件转回来(Codex 12-09)
+    if (ev.event !== 'forward') return
+    if (ev.kind === 'url') { if (isForsionUrl(ev.value) && !routeSpaceWindowLink(ev.value)) deliverDeepLink(ev.value) }
+    else deliverOpenFile(ev.value)
+  },
   log: (m) => console.log(m.replace('[plugin-sandbox]', '[addon-samples]')),
   idleMs: 5 * 60_000,
   base: 'samples',

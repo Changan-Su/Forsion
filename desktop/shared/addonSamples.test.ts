@@ -97,6 +97,8 @@ describe('命令的返回值(沙箱带回去的那一份)', () => {
     expect(toSandboxCommandValue({ f: () => 1 })).toMatchObject({ kind: 'not-serializable', reason: expect.stringMatching(/function/) })
     expect(toSandboxCommandValue([1, undefined])).toMatchObject({ kind: 'not-serializable', reason: expect.stringMatching(/undefined/) })
     expect(toSandboxCommandValue(NaN)).toMatchObject({ kind: 'not-serializable' })
+    // 取值时抛错的 getter:只算不是纯数据,不往外抛(命令本身照旧算跑成了)
+    expect(toSandboxCommandValue({ get x() { throw new Error('boom') } })).toMatchObject({ kind: 'not-serializable', reason: expect.stringMatching(/boom/) })
     const loop: Record<string, unknown> = {}; loop.self = loop
     expect(toSandboxCommandValue(loop)).toMatchObject({ kind: 'not-serializable', reason: expect.stringMatching(/cycle/) })
     let deep: unknown = 1; for (let i = 0; i < 40; i++) deep = [deep]

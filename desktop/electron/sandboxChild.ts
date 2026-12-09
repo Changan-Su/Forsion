@@ -579,10 +579,12 @@ export function startSandboxChild(self: SandboxSelf, opts: {
         // 老引擎照旧等它跑完,等不完时说清楚是命令没跑完,不说成窗口还在启动
         // waitMs(样例的步骤带,12-09 起):最多等多久,1–20 秒;不带照旧 10 秒
         const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? Math.min(20_000, Math.max(1_000, Math.floor(args.waitMs))) : undefined
-        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true})`, waitMs)
+        // 样例的步骤先等两边的 setup 落定(留 1 秒给命令本身之外的往返),等不到 = setupPending → 跑不起来
+        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true}, ${waitMs ? waitMs - 1_000 : 0})`, waitMs)
         // timeout / infra:没拿到命令的回答(跑不完、页面没好),样例运行器据此判「跑不起来」而不是「没过」
         if (!r.ok && r.miss === 'timeout') return { error: `the command did not finish within ${Math.round((r.ms ?? 10_000) / 1000)}s: it may be waiting on a dialog or picker it opened (read or screenshot the window), or its page is stuck`, timeout: true }
         if (!r.ok) return { error: hookMissText(r), infra: true }
+        if (r.value && typeof r.value === 'object' && (r.value as { setupPending?: unknown }).setupPending === true) return { error: String((r.value as { error?: unknown }).error ?? 'setup had not finished'), timeout: true }
         return (r.value && typeof r.value === 'object' ? r.value : { error: hookMissText({ ok: false, miss: 'failed' }) }) as Record<string, unknown>
       }
       case 'read': {

@@ -317,6 +317,10 @@ function notPlain(v: unknown, depth: number, seen: Set<object>): string | null {
 
 /** 命令函数的返回值 → 带回去的那一份(沙箱子进程里调)。 */
 export function toSandboxCommandValue(v: unknown, maxBytes = SANDBOX_COMMAND_VALUE_MAX): SandboxCommandValue {
+  // 永不抛:取值时抛错的 getter / Proxy 也只算「不是纯数据」,命令本身照旧算跑成了(Codex 12-09)
+  try { return commandValueOf(v, maxBytes) } catch (e) { return { kind: 'not-serializable', reason: `reading it threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 180)}` } }
+}
+function commandValueOf(v: unknown, maxBytes: number): SandboxCommandValue {
   if (v === undefined) return { kind: 'undefined' }
   const why = notPlain(v, 0, new Set())
   if (why) return { kind: 'not-serializable', reason: why.slice(0, 200) }

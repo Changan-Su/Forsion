@@ -95,14 +95,22 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
       await o.copyPackage({ dir, folder: pkgId }, stage)
       signal.phase = 'sandbox'
       if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
-      const started = await o.sandbox.startQuiet(join(stage, pkgId))
+      // 跑的是拷进来的那一份:按它再核一遍版本、从它读样例(Codex 12-09:核完到拷之间用户换了版,结果不能记在旧版头上)
+      const staged = join(stage, pkgId)
+      const sm = await readFile(join(staged, 'manifest.json'), 'utf8').then((t) => JSON.parse(t) as Record<string, unknown>, () => null)
+      if (!sm || typeof sm !== 'object' || sm.version !== req.version || effectivePluginId(req.folder, sm.id) !== req.id) return { result: 'unrunnable', reason: 'error', detail: 'the add-on changed while it was being copied' }
+      let stagedText: string
+      try { stagedText = await readSamplesFile(staged) } catch (e) { return { result: 'unrunnable', reason: 'unreadable', detail: msg(e) } }
+      const samples = parseAddonSamples(stagedText)
+      if (!samples.ok) return { result: 'unrunnable', reason: 'unreadable', detail: samples.error }
+      const started = await o.sandbox.startQuiet(staged)
       if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
       if (!started.ok) return { result: 'unrunnable', reason: 'sandbox', detail: started.error ?? 'the sandbox did not start' }
       const status = (() => { try { return JSON.parse(started.text ?? '') as { state?: string; setupError?: string | null; blocked?: string | null; addon?: { found?: boolean; version?: string } | null } } catch { return null } })()
       if (!status || status.state !== 'running') return { result: 'unrunnable', reason: 'sandbox', detail: `the add-on did not start in the sandbox${status?.setupError ? `: ${status.setupError.slice(0, 200)}` : status?.blocked ? `: ${status.blocked.slice(0, 200)}` : ''}` }
       if (!status.addon?.found) return { result: 'unrunnable', reason: 'base-missing', detail: 'the base was not copied into the sandbox' }
       if (status.addon.version !== req.baseVersion) return { result: 'unrunnable', reason: 'base-version', detail: `the sandbox got ${status.addon.version || '?'}, not ${req.baseVersion}` }
-      const run = await runAddonSampleCases(parsed.samples, (step) => (signal.timedOut ? Promise.resolve({ kind: 'infra' as const, error: 'timed out', timeout: true }) : o.sandbox.step(step.command, step.args)), { stopAtFirstFailure: true })
+      const run = await runAddonSampleCases(samples.samples, (step) => (signal.timedOut ? Promise.resolve({ kind: 'infra' as const, error: 'timed out', timeout: true }) : o.sandbox.step(step.command, step.args)), { stopAtFirstFailure: true })
       if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
       if (run.infra) return { result: 'unrunnable', reason: run.infra.timeout ? 'timeout' : 'sandbox', detail: run.infra.error }
       const bad = run.cases.findIndex((c) => c.outcome !== 'passed')

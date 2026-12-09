@@ -162,6 +162,26 @@ describe('样例运行器', () => {
     expect(fake.log).toEqual(['wipe flashcards-next', 'copy start', 'copy end', 'wipe flashcards-next'])
   })
 
+  it('核完到拷之间拓展换了版:按拷进来的那一份再核,对不上 → 跑不起来(结果不记在旧版头上);样例从拷贝里读', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    const fake = fakeSandbox(home)
+    const swap = async (src: { dir: string; folder: string }, to: string): Promise<void> => {
+      const m = JSON.parse(readFileSync(join(src.dir, 'manifest.json'), 'utf8'))
+      writeFileSync(join(src.dir, 'manifest.json'), JSON.stringify({ ...m, version: '0.3.0' }))
+      await copy(src, to)
+    }
+    expect(await runner(home, fake, { copy: swap }).r.run(req)).toEqual({ result: 'unrunnable', reason: 'error', detail: 'the add-on changed while it was being copied' })
+    expect(fake.log.some((x) => x.startsWith('start'))).toBe(false)
+    // 版本没变、样例文件换了:跑的是拷贝里的样例
+    const h2 = tmp(); installBase(h2); const req2 = installAddon(h2)
+    const f2 = fakeSandbox(h2)
+    const swapSamples = async (src: { dir: string; folder: string }, to: string): Promise<void> => {
+      writeFileSync(join(src.dir, 'samples.json'), JSON.stringify({ cases: [{ name: 'only', steps: [{ command: 'next-days' }], expect: { contains: { days: 1 } } }] }))
+      await copy(src, to)
+    }
+    expect(await runner(h2, f2, { copy: swapSamples }).r.run(req2)).toEqual({ result: 'passed', cases: 1 })
+  })
+
   it('核完之后只按真实路径读、拷:目录名指向的就是 plugins 下那个目录', async () => {
     const home = tmp(); installBase(home); const req = installAddon(home)
     let from = ''

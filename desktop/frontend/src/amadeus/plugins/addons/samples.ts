@@ -163,11 +163,16 @@ export function addonSampleFailedHere(a: AmadeusPlugin, base: AmadeusPlugin): bo
   return ranHere.has(`${a.id}|${pairKey(a.version, base.version)}`)
 }
 
-/** 这一对有没有存着的结论(不论过没过)、又不是这次运行跑出来的:换版那一轮已经在上次启动说过了。 */
+/** 这一对有没有存着的结论(不论过没过)、又不是这次运行跑出来的:换版那一轮已经在上次启动说过了。
+ *  只算上次体检之后才有的结论(扣着的拓展不写体检,那一轮的结论比体检记录新);比体检记录旧的是更早一轮留下的
+ *  (比如 2.0 过了、升到 3.0、又退回 2.0):这一次换版(3.0 → 2.0)还没说过,照常记进汇总信(Codex 12-09)。 */
 export function addonSampleSettledBefore(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
   if (!base.version || !addonSamplesApply(a) || base.dev) return false
   const key = pairKey(a.version, base.version)
-  return !!storedResult(a.id, base.id, key) && !ranHere.has(`${a.id}|${key}`)
+  const r = storedResult(a.id, base.id, key)
+  if (!r || ranHere.has(`${a.id}|${key}`)) return false
+  const prev = addonLastCheckup(a.id)
+  return !(prev.kind === 'ok' && r.at < prev.value.at)
 }
 
 /** 主窗此刻有没有在跑的样例。 */
