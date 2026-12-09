@@ -67,7 +67,7 @@ import { AmadeusSearchView, AmadeusTagsView, useSearchSeed } from './amadeusPane
 import { loadNotesPhoneTab, saveNotesPhoneTab, type NotesPhoneTab } from './notesPhoneTab'
 import { askString } from '@amadeus/components/askString'
 import { retargetEditorLeaves } from '@amadeus/lib/noteRename'
-import { renameVaultEntry } from '@amadeus/lib/entryRename'
+import { renameDraft, renameVaultEntry } from '@amadeus/lib/entryRename'
 import { emptyDb, serializeDb } from '@amadeus-shared/db/schema'
 import { useRecentViews } from './recentViews'
 import { buildTree, mergeFdNotes, type TreeNode } from '@amadeus/lib/pageTree'
@@ -1461,8 +1461,9 @@ export function AmadeusPagesView() {
     if (path && draft.trim()) void renameVaultEntry(path, draft)
   }
   const startRename = (path: string): void => {
-    const ft = findFileType(pluginFileTypes, path) // 插件复合后缀:草稿剥全后缀,提交时补回
-    setDraft(ft ? fileTypeBaseName(path, ft.extensions) : isDbPath(path) ? dbBaseName(path) : baseName(path))
+    const initial = renameDraft(path)
+    if (initial == null) return
+    setDraft(initial)
     setRenaming(path); setMenu(null)
   }
   const newFolder = async (parent: string): Promise<void> => {

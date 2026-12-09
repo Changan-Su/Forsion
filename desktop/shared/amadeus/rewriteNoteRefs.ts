@@ -6,15 +6,15 @@
  *  这一条同时覆盖:改名(旧名解析不到了)、移动(路径限定断了)、以及**遮蔽**(移进来的同名
  *  文件靠「同文件夹优先」抢走了别人的裸名链接 —— 此时被抢的链接补路径限定)。
  *
- *  已知缺口(v1,如实记录):md 风格 `[名](x.md)` 链接、`[[x.excalidraw]]`/`[[x.pdf]]` 等
- *  文件引用(走 resolveFileName,不在 pages 表)不重写(按相对路径写的图片 / 附件 `![](x.png)`、`[名](x.pdf)`
- *  另有 assets.rebaseFileRefs,同一趟传播里跑);行内代码里的 `[[..]]` 会被误改
- *  (围栏代码块已跳过,与 unescapeWikiOutsideFences 同款取舍)。
+ *  文件引用另由文件快照解析。Markdown 笔记链接按其在编辑器中的目标解析。
  */
-import { mapOutsideFences, resolvePageName } from './links'
+import { rewriteMarkdownNoteLinks } from './markdownNoteRenames'
+import { mapOutsideFences, outsideCodeSpans, resolvePageName } from './links'
+import type { fileRenameTargets } from './fileRenameTargets'
 
 export interface NoteRenamePlan {
   /** 旧页面路径 → 新页面路径(vault 相对、POSIX 分隔、含 .md)。文件夹操作 = 树下每页一对。 */
+  fileTarget?: ReturnType<typeof fileRenameTargets>
   pairs: ReadonlyMap<string, string>
   /** 操作前的全量页面表,已排序(resolvePageName 的并列序靠它确定)。 */
   pagesBefore: readonly string[]
@@ -31,20 +31,25 @@ const splitInner = (inner: string): { note: string; suffix: string } => {
 
 const baseNameNoMd = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
 
-export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: string, plan: NoteRenamePlan): string {
+export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: string, plan: NoteRenamePlan, filesOnly = false): string {
+  if (!filesOnly) source = rewriteMarkdownNoteLinks(source, srcBefore, srcAfter, plan)
   if (!source.includes('[[')) return source
   const before = plan.pagesBefore as string[]
   const after = plan.pagesAfter as string[]
   // 围栏按 CommonMark 配对(同字符、闭栏 ≥ 开栏且不带信息串、容列表/引用前缀、只认有收尾的),
   // 与存盘还原 / 搜索解码同一套(links.mapOutsideFences)。旧的就地判断不认列表前缀、把 ```js 当闭栏 ——
   // 列表里的代码块之后整篇改名都不跟(09-18)。「```` 里的 ``` 不当闭栏」那条(Codex 评审 P1)照旧成立。
-  return mapOutsideFences(source, (line) =>
+  const rewrite = (line: string) =>
     line.replace(/(!?)\[\[([^\]\n]+)\]\]/g, (m, bang: string, inner: string) => {
       const { note, suffix } = splitInner(inner)
       const name = note.trim()
       if (!name) return m // [[#锚]] / ![[#块]]:本页内引用,无笔记名
       const was = resolvePageName(name, before, srcBefore)
-      if (!was) return m // 本来就是断链(或指向文件/画板):不接手,断的保持断
+      if (!was) {
+        const target = plan.fileTarget?.(name, srcBefore, srcAfter, bang === '!', candidate => !!resolvePageName(candidate, after, srcAfter))
+        return target ? `${bang}[[${target}${suffix}]]` : m
+      }
+      if (filesOnly) return m
       const want = plan.pairs.get(was) ?? was
       if (resolvePageName(name, after, srcAfter) === want) return m // 现名仍准确(如裸名跨移动自愈)
       const bare = baseNameNoMd(want)
@@ -52,6 +57,6 @@ export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: str
       const target =
         !keepPath && resolvePageName(bare, after, srcAfter) === want ? bare : want.replace(/\.md$/i, '')
       return `${bang}[[${target}${suffix}]]`
-    }),
-  )
+    })
+  return mapOutsideFences(source, line => line.includes('`') ? outsideCodeSpans(line, rewrite) : rewrite(line))
 }

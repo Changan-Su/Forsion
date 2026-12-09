@@ -1,4 +1,4 @@
-import { AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
+import { AccountAccessStoppedError, AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
 import { contentStorageKey, setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import type { PluginAccount, PluginAccountStatus } from '../../desktop/frontend/src/amadeus/plugins/types'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
@@ -123,6 +123,18 @@ export async function installUnitAccount(meta: {
     if (legacy) {
       try { await account.adoptToken(legacy) }
       catch (error) {
+        // An inherited login the operator stopped here gets the stopped page, like a stored one, instead of a sign-in that
+        // would only come back to the same refusal. Signing out ends that old login (it is the same account everywhere).
+        if (error instanceof AccountAccessStoppedError) {
+          error.signOut = async () => {
+            const logout = new URL('auth/logout', new URL(meta.account.apiBase.replace(/\/?$/, '/'), location.origin)).href
+            const response = await fetch(logout, { method: 'POST', headers: { Authorization: `Bearer ${legacy}` },
+              credentials: 'omit', redirect: 'error', cache: 'no-store' }).catch(() => null)
+            void response?.body?.cancel()
+            try { if (localStorage.getItem('forsion_token') === legacy) localStorage.removeItem('forsion_token') } catch { /* storage denied */ }
+          }
+          throw error
+        }
         // Rejected credentials trigger the normal login flow. A transient
         // outage keeps both the old credential and this tab's account intact.
         if (!(error instanceof AccountHttpError) || ![401, 403].includes(error.status)) throw error
@@ -130,6 +142,17 @@ export async function installUnitAccount(meta: {
     }
   }
   const status = await account.authStatus()
+  // The operator stopped this account here: say so and keep the login (data stays; access may come back). Clearing it
+  // would only send the visitor to sign in again, into the same refusal.
+  if (account.accessStopped()) {
+    const stopped = new AccountAccessStoppedError(), stoppedToken = account.getToken()
+    stopped.signOut = async () => {
+      // Another tab may have signed in with another account meanwhile: never sign that one out.
+      if (account.getToken() !== stoppedToken) return
+      try { await account.logout() } catch { await account.clearSession({ expectedToken: stoppedToken, prepare: false }) }
+    }
+    throw stopped
+  }
   if (account.getToken() && status.tokenValid === false) await account.clearSession()
   else if (account.getToken() && status.tokenValid !== true) throw new Error('Account service unavailable')
   const identity = account.getIdentity()
@@ -204,26 +227,33 @@ export async function installUnitAccount(meta: {
     status: account.authStatus, login, logout: account.logout, request,
     subscribe: (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
   }
-  // The official app uses the same profile and quota endpoints as desktop.
-  // Unit identity remains authoritative for login and storage scope.
+  // Picture, nickname and membership come from the same profile endpoint as desktop. The Unit identity carries
+  // none of them, and it remains authoritative for login and storage scope: a profile that fails or names another
+  // user leaves the status as it was.
+  const profileStatus = async () => {
+    if (bootGeneration !== account.generation) throw new AccountChangedError()
+    const status = await account.authStatus()
+    // The login may have changed while it was being verified: never send the replacement's token from this page.
+    if (bootGeneration !== account.generation) throw new AccountChangedError()
+    if (!status.loggedIn || status.tokenValid !== true) return status
+    const response = await account.request('/brain/users/me', { signal: AbortSignal.timeout(5000) }).catch(() => null)
+    if (response && !response.ok) void response.body?.cancel()
+    const profile: (Partial<BrowserIdentity> & { id?: unknown }) | null =
+      response?.ok ? await response.json().catch(() => null) : null
+    if (bootGeneration !== account.generation) throw new AccountChangedError()
+    const id = profile && typeof profile === 'object' ? profile.id : undefined
+    if (!profile || (typeof id !== 'string' && typeof id !== 'number') || String(id) !== status.userId) return status
+    return {
+      ...status,
+      avatar: typeof profile.avatar === 'string' ? profile.avatar : null,
+      nickname: typeof profile.nickname === 'string' ? profile.nickname : null,
+      membershipTier: typeof profile.membershipTier === 'string' ? profile.membershipTier : null,
+    }
+  }
+  // The official app also shows quota, points and plans, as desktop does. An entry that signs in through
+  // another entry of the same operator (loginVia) shares its accounts, so it shows the same picture and name.
   const accountPresentation = meta.inheritWebAccount ? {
-    authStatus: async () => {
-      if (bootGeneration !== account.generation) throw new AccountChangedError()
-      const status = await account.authStatus()
-      if (!status.loggedIn || status.tokenValid !== true) return status
-      const response = await account.request('/brain/users/me', { signal: AbortSignal.timeout(5000) }).catch(() => null)
-      if (response && !response.ok) void response.body?.cancel()
-      const profile: (Partial<BrowserIdentity> & { id?: string | number }) | null =
-        response?.ok ? await response.json().catch(() => null) : null
-      if (bootGeneration !== account.generation) throw new AccountChangedError()
-      if (!profile || String(profile.id ?? '') !== status.userId) return status
-      return {
-        ...status,
-        avatar: typeof profile.avatar === 'string' ? profile.avatar : null,
-        nickname: typeof profile.nickname === 'string' ? profile.nickname : null,
-        membershipTier: typeof profile.membershipTier === 'string' ? profile.membershipTier : null,
-      }
-    },
+    authStatus: profileStatus,
     accountQuota: () => accountJson('/token-quota/my'),
     // Fixed read-only endpoints; never expose a general cloud transport to Unit visitors.
     accountRewards: async () => {
@@ -244,7 +274,7 @@ export async function installUnitAccount(meta: {
     },
     membershipPlans: () => accountJson('/membership/plans'),
     membershipOfferings: () => accountJson('/payment/offerings'),
-  } : undefined
+  } : meta.account.loginVia ? { authStatus: profileStatus } : undefined
 
   async function accountJson(path: string, init?: RequestInit) {
     if (!account.getIdentity()) return { status: 401, json: null }

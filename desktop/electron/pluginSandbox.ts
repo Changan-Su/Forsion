@@ -15,17 +15,20 @@
  *
  * 被测的是插件拓展(manifest `extends`,2026-12-05 起)时多两件:把用户那份 Forsion 里装着的原插件(只拷包,不带它的数据)拷进
  * 沙箱的插件文件夹,沙箱自己的「插件拓展」开关打开(只在这时写;被测的是普通插件时配置和以前逐项相同)。拓展在里面跟着原插件起停。
+ * 适配拓展(`extends` 写两项,12-09 起)两个原插件都拷进来;状态的 addon 仍是第一个,addons 报全部。单原插件的拓展逐字节同以前。
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
 import { sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
 import { sanitizeNetworkPatterns } from '../shared/pluginNetwork'
-import { parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
+import { parseSandboxCommandValue, parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
+import { ADDON_SAMPLE_LIMITS, parseAddonSamples, runAddonSampleCases, sanitizeAddonSamplesPath, type AddonSampleStepAnswer } from '../shared/addonSamples'
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
 
@@ -51,8 +54,9 @@ export const PLUGIN_SANDBOX_MESSAGES = defineMainMessages({
 export interface PluginSandboxUiSeed { locale: 'zh' | 'en'; storage: Record<string, string> }
 
 /** network:manifest `network` 里认得出的主机名模式(装好后 ctx.net 只许访问这些);没声明就没有这一项。
- *  extendsId:被测的是拓展时,原插件的包名(manifest `extends` 的 id);普通插件没有这一项。 */
-export interface SandboxManifest { pluginId: string; name: string; version: string; network?: string[]; extendsId?: string }
+ *  extendsId:被测的是拓展时,原插件的包名(manifest `extends` 的 id;适配拓展 = 第一个);普通插件没有这一项。
+ *  extendsIds:被测的是拓展时,全部原插件的包名(按 extends 的顺序,最多两个;12-09 适配拓展起),第一项 = extendsId;普通插件没有这一项。 */
+export interface SandboxManifest { pluginId: string; name: string; version: string; network?: string[]; extendsId?: string; extendsIds?: string[] }
 
 const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 /** manifest `extends` → 原插件的包名:字符串、`{ id }`、数组取第一项(第 1 期只放开一个原插件);写坏的 / 没写 = ''。 */
@@ -62,6 +66,28 @@ export function sandboxExtendsId(m: { extends?: unknown } | null | undefined): s
   const id = typeof first === 'string' ? first : first && typeof first === 'object' ? (first as { id?: unknown }).id : undefined
   return typeof id === 'string' && PKG_ID.test(id.trim()) ? id.trim() : ''
 }
+
+/** 拓展最多叠几个原插件(同 shared/amadeus/ipc.ts ADDON_MAX_BASES)。 */
+const SANDBOX_MAX_BASES = 2
+/** manifest `extends` → 全部原插件的包名(12-09 适配拓展起),按 extends 的顺序、最多两个。第一项就是 sandboxExtendsId:
+ *  它写坏了 = [](当不是拓展,和 sandboxExtendsId 一致,宿主也拒这种清单);后面写坏的 / 重复的 / 点名自己的跳过。 */
+export function sandboxExtendsIds(m: { id?: unknown; extends?: unknown } | null | undefined): string[] {
+  const first = sandboxExtendsId(m)
+  if (!first) return []
+  const out = [first]
+  const e = m?.extends
+  for (const x of Array.isArray(e) ? e.slice(1) : []) {
+    if (out.length >= SANDBOX_MAX_BASES) break
+    const raw = typeof x === 'string' ? x : x && typeof x === 'object' && !Array.isArray(x) ? (x as { id?: unknown }).id : undefined
+    const id = typeof raw === 'string' && PKG_ID.test(raw.trim()) ? raw.trim() : ''
+    if (id && !out.includes(id) && id !== m?.id) out.push(id)
+  }
+  return out
+}
+
+/** 样例实例(samples/)起子进程时写进 FORSION_SANDBOX_INFO 的 samples 段(12-09):baseData = 被测拓展能不能读原插件另存的数据
+ *  (适配拓展 = 第一个原插件);baseDataBy = 适配拓展按原插件包名逐个的结论(单原插件没有这一项,段和以前逐字节相同)。 */
+export interface SandboxSamplesGrant { baseData: boolean; baseDataBy?: Record<string, boolean> }
 
 /** 给模型 / 卡片的失败:code 走 clientAck 的结果码字符集。 */
 export interface SandboxResult { ok: boolean; code?: string; error?: string; text?: string; image?: string }
@@ -86,11 +112,46 @@ export async function readSandboxManifest(dir: string): Promise<SandboxManifest>
   const str = (v: unknown, max: number): string => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   const { patterns: network } = sanitizeNetworkPatterns(m.network)
   const extendsId = sandboxExtendsId(m)
-  return { pluginId, name: str(m.name, 120) || pluginId, version: str(m.version, 40), ...(network.length ? { network } : {}), ...(extendsId ? { extendsId } : {}) }
+  const extendsIds = sandboxExtendsIds(m)
+  return { pluginId, name: str(m.name, 120) || pluginId, version: str(m.version, 40), ...(network.length ? { network } : {}), ...(extendsId ? { extendsId } : {}), ...(extendsIds.length ? { extendsIds } : {}) }
 }
 
 /** 两种槽位各占一个父目录:开发沙箱在 sandbox/<插件 id>,演示舞台在 stages/<插件 id>(分开放:id 以 stage- 开头的插件不会撞上舞台)。 */
-export type SandboxBase = 'sandbox' | 'stages'
+/** 槽位的父目录:sandbox = 开发沙箱(Agent / 用户);stages = 演示舞台;samples = 宿主跑拓展样例(第 2 期第 4 步,12-09,各自一个实例,互不顶掉)。 */
+export type SandboxBase = 'sandbox' | 'stages' | 'samples'
+
+/** 拓展包里样例文件的内容(manifest `samples` 指的那个;12-09 起)。不是拓展 / 没写 / 路径不合规 / 不在包里 / 是链接 / 太大 → 抛错(说清哪样)。 */
+export async function readSamplesFile(dir: string): Promise<string> {
+  let m: Record<string, unknown>
+  try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { throw new Error('manifest.json can\'t be read') }
+  if (!m || typeof m !== 'object' || m.extends == null || m.apiVersion !== 2) throw new Error('only an add-on package (apiVersion 2 with "extends") can carry samples')
+  if (m.samples === undefined) throw new Error('this add-on has no samples (manifest "samples" is not set)')
+  const rel = sanitizeAddonSamplesPath(m.samples)
+  if (!rel) throw new Error('manifest "samples" must be a relative path to a .json file inside the package, like "samples.json"')
+  const file = join(dir, ...rel.split('/'))
+  const st = await lstat(file).catch(() => null)
+  if (!st || !st.isFile()) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+  if (st.size > ADDON_SAMPLE_LIMITS.fileBytes) throw new Error(`the samples file is larger than ${ADDON_SAMPLE_LIMITS.fileBytes / 1024} KB`)
+  const real = await realpath(file), root = await realpath(dir)
+  if (!real.startsWith(root + sep)) throw new Error('the samples file must be inside the package')
+  // 按打开的那一个读、最多读上限 + 1 字节(Codex 12-09:查完大小到读之间被换成大文件 / 链接,不能绕过上限)
+  const fh = await open(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(() => null)
+  if (!fh) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+  try {
+    if (!(await fh.stat()).isFile()) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+    const buf = Buffer.alloc(ADDON_SAMPLE_LIMITS.fileBytes + 1)
+    let n = 0
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n)
+      if (!bytesRead) break
+      n += bytesRead
+    }
+    if (n > ADDON_SAMPLE_LIMITS.fileBytes) throw new Error(`the samples file is larger than ${ADDON_SAMPLE_LIMITS.fileBytes / 1024} KB`)
+    return buf.subarray(0, n).toString('utf8')
+  } finally {
+    await fh.close().catch(() => {})
+  }
+}
 
 export function sandboxPaths(forsionHome: string, pluginId: string, base: SandboxBase = 'sandbox') {
   const root = join(forsionHome, base, pluginId)
@@ -130,8 +191,8 @@ export function sandboxEnv(base: NodeJS.ProcessEnv, p: ReturnType<typeof sandbox
 export async function sandboxRequiredPlugins(dir: string): Promise<Set<string>> {
   const m = await readRequiresManifest(dir)
   const out = new Set(requiresOf(m))
-  const base = sandboxExtendsId(m)
-  if (base) out.add(base)
+  // 适配拓展(12-09):两个原插件都算点名
+  for (const base of sandboxExtendsIds(m)) out.add(base)
   return out
 }
 
@@ -157,18 +218,21 @@ export async function sandboxBaseRequires(baseDir: string): Promise<string[]> {
  * base:父进程 start 给用户那份(findSandboxBase),spawnChild 给拷进沙箱的那份(拷完、起子进程之前读)—— 两边同一个函数。
  * 用 JSON 编:版本号是自由文本,不拿分隔符拼。原插件清单读不出来 = 版本空、依赖空(口径同 sandboxBaseRequires)。
  */
-export async function sandboxNeedsKey(dir: string, extendsId: string | undefined, base: { dir: string; folder: string } | null): Promise<string> {
+export async function sandboxNeedsKey(dir: string, extendsId: string | undefined, base: { dir: string; folder: string } | null,
+  second?: { id: string; base: { dir: string; folder: string } | null }): Promise<string> {
   const own = [...await sandboxRequiredPlugins(dir)].sort()
-  let basePart: unknown = null
-  if (base) {
-    const m = await readRequiresManifest(base.dir)
+  const basePart = async (b: { dir: string; folder: string } | null): Promise<unknown> => {
+    if (!b) return null
+    const m = await readRequiresManifest(b.dir)
     const version = typeof m?.version === 'string' ? m.version.trim().slice(0, 40) : ''
     const deps = (sanitizeRequiresPlugins(m?.requiresPlugins, typeof m?.id === 'string' ? m.id : undefined) ?? [])
       .map((d) => [d.id, d.minVersion ?? ''])
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    basePart = [base.folder, version, deps]
+    return [b.folder, version, deps]
   }
-  return JSON.stringify([own, extendsId ?? '', basePart])
+  // 适配拓展(12-09):第二个原插件(extends[1])再多一段 [包名, 它那一段];单原插件的键和以前逐字节相同(没有这一段)。
+  // 两边(start 按用户那份、spawnChild 按拷进去的那份)都按 extends 的下标对齐,没找到的那一位 = null,不跳过
+  return JSON.stringify([own, extendsId ?? '', await basePart(base), ...(second ? [[second.id, await basePart(second.base)]] : [])])
 }
 
 /** 子进程这侧:父进程拷进沙箱的那份原插件(<沙箱根>/addon-base.json 记的目录名,在 <沙箱 home>/plugins/ 下)。
@@ -178,6 +242,32 @@ export async function sandboxCopiedBase(sandboxHome: string): Promise<string | n
   let mark: { folder?: unknown } | null = null
   try { mark = JSON.parse(await readFile(join(dirname(sandboxHome), BASE_MARK), 'utf8')) as { folder?: unknown } | null } catch { return null }
   return mark && typeof mark.folder === 'string' && safeFolder(mark.folder) ? join(sandboxHome, 'plugins', mark.folder) : null
+}
+
+/** 标记里记的全部目录名(12-09 起 `folders`;只有 `folder` 的旧标记 = 那一个)。每一项都过 safeFolder,去重;坏的跳过。 */
+function markFolders(mark: unknown): string[] {
+  const r = mark && typeof mark === 'object' && !Array.isArray(mark) ? (mark as { folder?: unknown; folders?: unknown }) : null
+  if (!r) return []
+  const out: string[] = []
+  for (const f of [r.folder, ...(Array.isArray(r.folders) ? r.folders.slice(0, 8) : [])]) {
+    if (typeof f === 'string' && safeFolder(f) && !out.includes(f)) out.push(f)
+  }
+  return out
+}
+
+/** 子进程这侧:父进程拷进沙箱的全部原插件(适配拓展两个,12-09 起;标记的 `folders`,旧标记只有 `folder`)。第一项 = sandboxCopiedBase。
+ *  没有标记 / 标记坏了 / 目录名不安全的跳过。只读,不删不写。 */
+export async function sandboxCopiedBases(sandboxHome: string): Promise<string[]> {
+  if (!sandboxHome || !isAbsolute(sandboxHome)) return []
+  let mark: unknown = null
+  try { mark = JSON.parse(await readFile(join(dirname(sandboxHome), BASE_MARK), 'utf8')) } catch { return [] }
+  return markFolders(mark).map((f) => join(sandboxHome, 'plugins', f))
+}
+
+/** 这个插件文件夹装的是不是包名为 packageId 的插件(认法同 findSandboxBase:商店目录按清单 id,普通目录按生效 id)。 */
+function folderIsPackage(folder: string, m: Record<string, unknown> | null, packageId: string): boolean {
+  if (!m || typeof m !== 'object') return false
+  return MARKET_DIR.test(folder) ? m.id === packageId : effectivePluginId(folder, m.id) === packageId
 }
 
 /**
@@ -192,11 +282,23 @@ export async function sandboxCopiedBase(sandboxHome: string): Promise<string | n
  */
 export async function sandboxSeedPlugins(dir: string, sandboxHome: string, opts: { seedBase?: (baseId: string) => Promise<string | null> } = {}): Promise<Set<string>> {
   const out = await sandboxRequiredPlugins(dir)
-  const baseId = sandboxExtendsId(await readRequiresManifest(dir))
-  if (!baseId) return out
-  const seeded = opts.seedBase ? await opts.seedBase(baseId).catch(() => null) : null
-  const base = seeded ?? await sandboxCopiedBase(sandboxHome)
-  if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
+  const baseIds = sandboxExtendsIds(await readRequiresManifest(dir))
+  if (!baseIds.length) return out
+  if (baseIds.length === 1) {
+    const seeded = opts.seedBase ? await opts.seedBase(baseIds[0]).catch(() => null) : null
+    const base = seeded ?? await sandboxCopiedBase(sandboxHome)
+    if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
+    return out
+  }
+  // 适配拓展(12-09):每个原插件各自 seedBase,不是内置包就读拷进来的那份 —— 标记只记目录名、不记包名(没找到的那个不占位),
+  // 所以按清单认是哪一份(认法同 findSandboxBase),不按下标配对
+  const copied: Array<{ dir: string; m: Record<string, unknown> | null }> = []
+  for (const d of await sandboxCopiedBases(sandboxHome)) copied.push({ dir: d, m: await readRequiresManifest(d) as Record<string, unknown> | null })
+  for (const baseId of baseIds) {
+    const seeded = opts.seedBase ? await opts.seedBase(baseId).catch(() => null) : null
+    const base = seeded ?? copied.find((c) => folderIsPackage(basename(c.dir), c.m, baseId))?.dir ?? null
+    if (base) for (const id of await sandboxBaseRequires(base)) out.add(id)
+  }
   return out
 }
 
@@ -235,22 +337,39 @@ const BASE_MARK = 'addon-base.json'
  */
 export async function copySandboxBase(forsionHome: string, paths: ReturnType<typeof sandboxPaths>, extendsId: string | undefined,
   copy: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>): Promise<SandboxAddon | null> {
+  return (await copySandboxBases(forsionHome, paths, extendsId ? [extendsId] : [], copy))[0] ?? null
+}
+
+/**
+ * 拓展的全部原插件拷进沙箱(适配拓展两个,12-09 起;单原插件 = copySandboxBase)。回的一项对一个原插件、按 extendsIds 的顺序
+ * (用户那份没装的那项 found = false,别的照拷);不是拓展 = []。
+ * 标记写 `{ folder: <第一个拷进来的>, folders: [拷进来的全部] }`;下次起先删掉旧标记里 folder 和 folders 记的全部目录(只有 folder 的旧标记照认)。
+ */
+export async function copySandboxBases(forsionHome: string, paths: ReturnType<typeof sandboxPaths>, extendsIds: readonly string[],
+  copy: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>): Promise<SandboxAddon[]> {
   const plugins = join(paths.home, 'plugins')
   await mkdir(plugins, { recursive: true })
   const markFile = join(paths.root, BASE_MARK)
   // 标记坏了(断电写了一半)不挡沙箱起来:当没有,删掉它(Codex 12-05:原先 JSON.parse 抛错连普通插件都起不来)
-  let prev: { folder?: unknown } | null = null
-  try { prev = JSON.parse(await readFile(markFile, 'utf8')) as { folder?: unknown } } catch { prev = null }
-  if (prev && typeof prev.folder === 'string' && safeFolder(prev.folder)) await rm(join(plugins, prev.folder), { recursive: true, force: true })
+  let prev: unknown = null
+  try { prev = JSON.parse(await readFile(markFile, 'utf8')) } catch { prev = null }
+  for (const f of markFolders(prev)) await rm(join(plugins, f), { recursive: true, force: true })
   await rm(markFile, { force: true })
-  if (!extendsId) return null
-  const found = await findSandboxBase(forsionHome, extendsId)
-  if (!found) return { base: extendsId, found: false, folder: '', version: '', hostSwitch: null }
+  if (!extendsIds.length) return []
+  const found: Array<{ dir: string; folder: string; version: string } | null> = []
+  for (const id of extendsIds) found.push(await findSandboxBase(forsionHome, id))
+  const folders = [...new Set(found.flatMap((f) => (f ? [f.folder] : [])))]
   // 先记再拷:拷到一半失败,下次起照样认得出、删得掉
-  await writeFile(markFile, JSON.stringify({ folder: found.folder }))
-  await rm(join(plugins, found.folder), { recursive: true, force: true })
-  await copy(found, plugins)
-  return { base: extendsId, found: true, folder: found.folder, version: found.version, hostSwitch: null }
+  if (folders.length) await writeFile(markFile, JSON.stringify({ folder: folders[0], folders }))
+  for (const folder of folders) {
+    const f = found.find((x) => x?.folder === folder)!
+    await rm(join(plugins, f.folder), { recursive: true, force: true })
+    await copy(f, plugins)
+  }
+  return extendsIds.map((id, i) => {
+    const f = found[i]
+    return f ? { base: id, found: true, folder: f.folder, version: f.version, hostSwitch: null } : { base: id, found: false, folder: '', version: '', hostSwitch: null }
+  })
 }
 
 /** 删沙箱目录前的最后一道:只删 <forsionHome>/sandbox/<合法 id>(舞台:stages/<合法 id>)。 */
@@ -456,8 +575,10 @@ interface Child {
   idleWarnAt?: number
   /** 第几个沙箱(进程级递增):确认框 / 安装 / 回执都绑在点按钮那一刻的这一个上,重置换了一个就不算数。 */
   gen: number
-  /** 被测的是拓展:原插件拷进来没有、用户那份的开关(状态里的 addon)。普通插件 = null。 */
+  /** 被测的是拓展:原插件拷进来没有、用户那份的开关(状态里的 addon;适配拓展 = 第一个原插件)。普通插件 = null。 */
   addon?: SandboxAddon | null
+  /** 被测拓展的全部原插件(状态里的 addons,12-09 起):单原插件 = [addon],适配拓展两项,普通插件 = []。 */
+  addons?: SandboxAddon[]
 }
 let sandboxGen = 0
 
@@ -512,7 +633,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
   async function readStatus(c: Child): Promise<SandboxStatus | null> {
     const r = await request(c, 'status')
     const st = parseSandboxStatus(r.status)
-    if (st) { st.installed = c.installed ?? null; st.addon = c.addon ?? null; c.status = st; changed() }
+    if (st) { st.installed = c.installed ?? null; st.addon = c.addon ?? null; st.addons = c.addons ?? []; c.status = st; changed() }
     return st
   }
 
@@ -539,7 +660,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
         if (child !== c || c.exited) return
         const same = JSON.stringify(next) === JSON.stringify(c.installed ?? null)
         c.installed = next
-        if (c.status) c.status = { ...c.status, installed: next, addon: c.addon ?? null }
+        if (c.status) c.status = { ...c.status, installed: next, addon: c.addon ?? null, addons: c.addons ?? [] }
         if (!same) { changed(); push(c, 'installed', { installed: next }) }
       } while (c.again)
     })().finally(() => { c.refreshing = null })
@@ -585,6 +706,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
         const reloaded = !!c.status && st.loads !== c.status.loads
         st.installed = c.installed ?? null
         st.addon = c.addon ?? null
+        st.addons = c.addons ?? []
         c.status = st
         if (st.windowVisible || was) touch(c)
         changed()
@@ -604,7 +726,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (ev === 'forward' && (msg.kind === 'url' || msg.kind === 'file') && typeof msg.value === 'string') deps.onChildEvent({ event: 'forward', kind: msg.kind, value: msg.value.slice(0, 4096) })
   }
 
-  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn): Promise<Child> {
+  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: SandboxSamplesGrant): Promise<Child> {
     const home = deps.forsionHome()
     const paths = sandboxPaths(home, manifest.pluginId, folder)
     const dirs = [paths.userData, `${paths.userData}-dev`, paths.home, paths.workspace, paths.vault]
@@ -613,6 +735,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (stage) await stage.prepare(paths)
     // 拓展:原插件从用户那份拷进来(上一次拷的先删);插件文件夹也得在沙箱里面(不是软链出去的)
     let addon: SandboxAddon | null = null
+    let addons: SandboxAddon[] = []
     let needs: string | undefined
     if (!stage) {
       await mkdir(join(paths.home, 'plugins'), { recursive: true })
@@ -621,11 +744,14 @@ export function createPluginSandbox(deps: SandboxDeps) {
         const { copyPluginPackage } = await import('./pluginStage')
         await copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, to)
       })
-      addon = await copySandboxBase(home, paths, manifest.extendsId, copy)
-      if (addon) { let on: boolean | null = null; try { on = deps.addonsEnabled ? deps.addonsEnabled() === true : null } catch { /* 不知道 */ } addon.hostSwitch = on }
+      // 适配拓展(12-09):两个原插件都拷进来;addon = 第一个(extends[0]),状态里另报全部(addons)
+      addons = await copySandboxBases(home, paths, manifest.extendsIds ?? [], copy)
+      addon = addons[0] ?? null
+      if (addons.length) { let on: boolean | null = null; try { on = deps.addonsEnabled ? deps.addonsEnabled() === true : null } catch { /* 不知道 */ } for (const a of addons) a.hostSwitch = on }
       // 重起键记这次真正拷进去的那份(Codex 第 5 条):拷完就读、在起子进程之前 —— 起来以后子进程的播种器可能把随包内置的原插件
       // 原地换成随包那份,那时再读就永远对不上用户那份,每次 start 都重起
-      needs = await sandboxNeedsKey(dir, manifest.extendsId, addon?.found ? { dir: join(paths.home, 'plugins', addon.folder), folder: addon.folder } : null)
+      const copiedOf = (a: SandboxAddon | undefined): { dir: string; folder: string } | null => (a?.found ? { dir: join(paths.home, 'plugins', a.folder), folder: a.folder } : null)
+      needs = await sandboxNeedsKey(dir, manifest.extendsId, copiedOf(addons[0]), addons.length > 1 ? { id: addons[1].base, base: copiedOf(addons[1]) } : undefined)
     }
     // 先删再写:配置文件若是软链,写穿到别处
     const put = async (f: string, data: unknown): Promise<void> => { await rm(f, { force: true }); await writeFile(f, JSON.stringify(data)) }
@@ -643,7 +769,10 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const server = createServer()
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(sockPath, () => { server.off('error', reject); resolve() }) })
     const ui = stage ? stage.ui : deps.ui()
-    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}) })
+    // 样例实例(samples/)恒带 samples 段:子进程据此对话框一律取消、读原插件数据照 baseData(缺省 = 不给),不按开发副本算(12-09)
+    // 适配拓展再带 baseDataBy(按原插件包名逐个);单原插件没有这个键,段和以前逐字节相同
+    const samplesInfo = folder === 'samples' ? { samples: { baseData: samples?.baseData === true, ...(samples?.baseDataBy ? { baseDataBy: samples.baseDataBy } : {}) } } : {}
+    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo })
     const args = [...deps.appArgs, `--user-data-dir=${paths.userData}`, `--lang=${ui.locale === 'en' ? 'en' : 'zh-CN'}`, ...(stage?.args ?? []), ...(deps.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]
     const dropServer = (): void => { server.close(); if (deps.platform !== 'win32') void rm(sockPath, { force: true }) }
     let proc: ChildProcess
@@ -654,7 +783,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
       throw new SandboxError('error', `could not start the sandbox: ${e instanceof Error ? e.message : String(e)}`)
     }
     let markDone!: () => void
-    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon, needs }
+    const c: Child = { proc, server, sockPath, sock: null, manifest, dir, paths, sessionId, pending: new Map(), seq: 0, exited: false, done: new Promise((r) => { markDone = r }), lastUsed: Date.now(), status: null, gen: ++sandboxGen, addon, addons, needs }
     let helloFail: (e: Error) => void = () => {}
     // 正常退出 / 被杀 / 根本没起来(spawn 失败只发 error + close,不发 exit)都走这一条,只收拾一次
     const finish = (why: string): void => {
@@ -716,21 +845,61 @@ export function createPluginSandbox(deps: SandboxDeps) {
     return c
   }
 
-  async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<void> {
+  /** 样例的一步:跑一条已登记的命令、等它跑完(不走 pending)。拿到命令的回答 = answer(含它抛的错);
+   *  没拿到(沙箱没了 / 跑不完 / 页面没好)= infra:样例运行器据此判「跑不起来」,不判「没过」。 */
+  async function stepIn(c: Child, command: string, args: Record<string, unknown> | undefined, deadline?: number): Promise<AddonSampleStepAnswer> {
+    if (!c.sock || c.exited) return { kind: 'infra', error: 'the sandbox is not running' }
+    // 有期限(Agent 的 samples 动作:引擎那头等的时间有限)时,这一步最多等到期限前 2 秒;剩不到 1 秒就不跑了
+    const waitMs = typeof deadline === 'number' ? Math.min(ADDON_SAMPLE_LIMITS.stepMs, deadline - Date.now() - 2_000) : ADDON_SAMPLE_LIMITS.stepMs
+    if (waitMs < 1_000) return { kind: 'infra', error: 'ran out of time for this action (call it again to run the rest, or fewer cases)', timeout: true }
+    let r: Record<string, unknown>
+    try {
+      r = await request(c, 'command', { command, args: args ?? {}, waitMs }, waitMs + 5_000)
+    } catch (e) {
+      return { kind: 'infra', error: e instanceof Error ? e.message : String(e), timeout: true }
+    }
+    if (c.exited) return { kind: 'infra', error: 'the sandbox exited during the step' }
+    if (r.timeout === true) return { kind: 'infra', error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'the command did not finish', timeout: true }
+    if (r.infra === true) return { kind: 'infra', error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'the sandbox page did not answer' }
+    if (r.ok === false || typeof r.error === 'string') return { kind: 'answer', ok: false, error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'failed', result: null }
+    return { kind: 'answer', ok: true, result: parseSandboxCommandValue(r.result) }
+  }
+
+  /** 开着的沙箱里被测插件的样例(manifest `samples`):读不了 / 不是拓展 / 没带 → error;否则逐条跑、全部跑完。 */
+  async function samplesOf(c: Child, deadline?: number): Promise<{ error?: string; cases: unknown[] }> {
+    const text = await readSamplesFile(c.dir).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
+    if (typeof text !== 'string') return { error: text.error, cases: [] }
+    const parsed = parseAddonSamples(text)
+    if (!parsed.ok) return { error: `the samples file can't be read: ${parsed.error}`, cases: [] }
+    const run = await runAddonSampleCases(parsed.samples, (st) => stepIn(c, st.command, st.args, deadline), { stopAtFirstFailure: false })
+    // 某一步没拿到回答(跑不完 / 沙箱没了):停在这里,说清是哪条哪步;前面跑完的照报
+    return { ...(run.infra ? { error: `case "${run.infra.case}", step ${run.infra.step}: ${run.infra.error}` } : {}), cases: run.cases }
+  }
+
+  /** 停掉的子进程里还没真退出的(SIGKILL 之后又等了 5 秒还在):清槽位(wipe)看到有就不删(Codex 12-09)。 */
+  const lingering = new Set<Child>()
+  /** 停掉当前这个:先请它自己退,5 秒不退就 SIGKILL,再等它真退出(最多 5 秒)。回 true = 已经没有在跑的子进程。 */
+  async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<boolean> {
     const c = child
-    if (!c) return
+    if (!c) return true
     remember(c, reason)
     child = null
     changed()
-    if (c.exited) return
+    if (c.exited) return true
     try { c.sock?.write(JSON.stringify({ id: 0, op: 'quit' }) + '\n') } catch { /* 通道已断 */ }
-    await new Promise<void>((resolve) => {
-      const kill = setTimeout(() => { try { c.proc.kill('SIGKILL') } catch { /* 已退 */ } resolve() }, 5_000)
-      void c.done.then(() => { clearTimeout(kill); resolve() })
+    const gone = (ms: number): Promise<boolean> => new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), ms)
+      void c.done.then(() => { clearTimeout(t); resolve(true) })
     })
+    if (await gone(5_000)) return true
+    try { c.proc.kill('SIGKILL') } catch { /* 已退 */ }
+    if (await gone(5_000)) return true
+    lingering.add(c)
+    void c.done.then(() => lingering.delete(c))
+    return false
   }
 
-  async function start(dir: string, sessionId?: string): Promise<SandboxResult> {
+  async function start(dir: string, sessionId?: string, opts: { shot?: boolean; samples?: SandboxSamplesGrant } = {}): Promise<SandboxResult> {
     if (disposed) return { ok: false, code: 'error', error: 'Forsion is quitting' }
     const manifest = await readSandboxManifest(dir)
     let c = child && !child.exited ? child : null
@@ -739,20 +908,26 @@ export function createPluginSandbox(deps: SandboxDeps) {
     // 12-06 第 7 步:用户那份的原插件也算进去 —— 找到的目录、版本、它自己点名的依赖(带 minVersion,单独一段,见 sandboxNeedsKey)
     // (原插件升级 / 换了目录 / 换了依赖 / 后来才装上:原插件只在起沙箱时拷,就地重载拿不到新的那份)
     // 正在跑的那个记的是起它时真正拷进去的那份(spawnChild 里算),这里按用户那份现算,对不上就重起重拷
-    const base = manifest.extendsId ? await findSandboxBase(deps.forsionHome(), manifest.extendsId).catch(() => null) : null
-    const needs = await sandboxNeedsKey(dir, manifest.extendsId, base)
+    // 适配拓展(12-09):第二个原插件同样算一段(按 extends 的下标对齐,和 spawnChild 那边同一个形状)
+    const find = (id: string | undefined) => (id ? findSandboxBase(deps.forsionHome(), id).catch(() => null) : Promise.resolve(null))
+    const base = await find(manifest.extendsId)
+    const secondId = manifest.extendsIds?.[1]
+    const needs = await sandboxNeedsKey(dir, manifest.extendsId, base, secondId ? { id: secondId, base: await find(secondId) } : undefined)
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
+    // 样例实例每次都起一份新的(读数据的授权写在起进程时的 info 里,不能沿用上一份的)
+    if (c && folder === 'samples') { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口
       if (sessionId) c.sessionId = sessionId
       await request(c, 'reload', {}, 30_000)
     } else {
-      c = await spawnChild(dir, manifest, sessionId)
+      c = await spawnChild(dir, manifest, sessionId, undefined, opts.samples)
     }
     await refreshInstalled(c)
     const st = await settle(c)
     // 等界面落定再截:插件的 Space / 视图是装载落定之后才开出来的,马上截只截到一页空白(11-03 台架抓到)
-    return note(c, 'start', ok(st, await shoot(c, undefined, true)))
+    // 样例(opts.shot === false):不截图
+    return note(c, 'start', ok(st, opts.shot === false ? undefined : await shoot(c, undefined, true)))
   }
 
   async function reset(): Promise<SandboxResult> {
@@ -798,9 +973,21 @@ export function createPluginSandbox(deps: SandboxDeps) {
         // shot:做完顺手截一张(命令多半改了界面,agent 不必再要一次;还在等它自己弹的框时截到的正是那个框)
         const image = args.shot === true ? await shoot(c, undefined, true) : undefined
         const res = ok(await readStatus(c), image, typeof r.error === 'string' ? r.error.slice(0, 300) : undefined)
-        // 命令开始了还没跑完(多半在等它自己弹的选择框):挂在 text 的 command 键上,老引擎不看它
-        if (r.pending === true && res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), command: { pending: true } })
+        // 命令开始了还没跑完(多半在等它自己弹的选择框)/ 跑完了带回的返回值(12-09 起):挂在 text 的 command 键上,老引擎不看它
+        const result = r.pending === true ? null : parseSandboxCommandValue(r.result)
+        if ((r.pending === true || result) && res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), command: r.pending === true ? { pending: true } : { result } })
         return note(c, op, res, typeof args.command === 'string' ? args.command : undefined)
+      }
+      if (op === 'samples') {
+        // 被测拓展自带的样例逐条跑一遍(12-09 起;Tangu 在沙箱里试拓展时用):和动手的动作排同一队,逐条回结论
+        return await queued(async () => {
+          if (child !== c || c.exited) return { ok: false, code: 'no_sandbox', error: 'the sandbox stopped meanwhile' }
+          const report = await samplesOf(c, origin.deadline)
+          const st = await readStatus(c)
+          const res = ok(st)
+          if (res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), samples: report })
+          return note(c, op, res)
+        })
       }
       if (CHILD_OPS.has(op)) {
         // 动手的动作排进同一队:两个对话同时 type 会先后把焦点抢走,字打进别的框、回执也串(Codex 评审)
@@ -964,7 +1151,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     exec,
     show,
     /** gen:只停这一个沙箱(沙箱窗口自己的「关闭沙箱 / 停掉」);排到时已经换成别的就不动。 */
-    stop: (gen?: number) => serial(() => (gen === undefined || (child && !child.exited && child.gen === gen) ? stop() : Promise.resolve())),
+    stop: (gen?: number) => serial(async (): Promise<void> => { if (gen === undefined || (child && !child.exited && child.gen === gen)) await stop() }),
     // 直接调的重置都是用户点的(卡片 / Coding Studio / 沙箱窗口自己的按钮);agent 的走 exec
     reset: (gen?: number) => revealed(serial(() => (gen === undefined || (child && !child.exited && child.gen === gen)
       ? reset().catch(fail) : Promise.resolve<SandboxResult>({ ok: false, code: 'no_sandbox', error: 'the sandbox changed; nothing was reset' }))), true),
@@ -1009,6 +1196,34 @@ export function createPluginSandbox(deps: SandboxDeps) {
       return run
     },
     state: publicState,
+    /** 样例(第 2 期第 4 步):起一份、不截图(窗口照旧压在下面、不抢前台)。baseDataBy:适配拓展按原插件包名逐个的读数据结论(12-09;只收布尔)。 */
+    startQuiet: (dir: string, o: { baseData?: boolean; baseDataBy?: Record<string, boolean> } = {}): Promise<SandboxResult> => {
+      // 没给 / 一项也不剩 = 不带这个键(单原插件的 samples 段和以前逐字节相同)
+      const by = o.baseDataBy && typeof o.baseDataBy === 'object' ? Object.entries(o.baseDataBy).filter(([k, v]) => PKG_ID.test(k) && typeof v === 'boolean').slice(0, SANDBOX_MAX_BASES) : []
+      return serial(() => start(dir, undefined, { shot: false, samples: { baseData: o.baseData === true, ...(by.length ? { baseDataBy: Object.fromEntries(by) as Record<string, boolean> } : {}) } })).catch(fail)
+    },
+    /** 样例的一步(见 stepIn)。和起停排同一队。 */
+    step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
+      serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
+    /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
+    wipe: (pluginId: string): Promise<boolean> => serial(async () => {
+      // 子进程真退出了才删(还在跑的会接着往槽位里写;下一轮也不能和它叠着)
+      if (!(await stop()) || [...lingering].some((x) => !x.exited)) return false
+      const home = deps.forsionHome()
+      const paths = sandboxPaths(home, pluginId, folder)
+      if (!isSandboxRoot(home, paths.root, folder)) return false
+      // 父目录(<home>/<槽位>)在的话必须就是它自己、不是软链出去的:不然「槽位不在」时调用方接着往里拷,就拷到链出去的那头了
+      if (await lstat(join(home, folder)).then(() => true, () => false)) {
+        const base = await realpath(join(home, folder)).catch(() => null)
+        const homeReal = await realpath(home).catch(() => null)
+        if (!base || !homeReal || base !== join(homeReal, folder)) return false
+      }
+      const there = await lstat(paths.root).then(() => true, () => false)
+      if (!there) return true
+      if (!(await insideSandbox(home, paths, [], folder))) return false
+      await rm(paths.root, { recursive: true, force: true })
+      return true
+    }),
     openStage,
     raw,
     rawNow,

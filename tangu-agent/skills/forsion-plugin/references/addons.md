@@ -24,7 +24,10 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   succeeds and each `ctx.activity.log` it accepts, so a base that saves on every click can be followed save by save (a
   read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
-- add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
+- add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views;
+- **join two installed plugins** ("when the timer finishes, show my water count", "after a review round, put it on the
+  calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
+  "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
 
 It is **not** an add-on only when what the base already computes or saves must come out different: how it calculates
 (a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new after its
@@ -76,14 +79,18 @@ them in place, even when a sample has the same name as the plugin the user insta
   `extends` with apiVersion 1 is refused everywhere (old hosts would run it as an ordinary plugin).
 - `extends.id` is the base's manifest id (package name). The host resolves it to the runtime id, so a base installed
   from the store (`market-<UUID>`) matches too. `market` (store slug) and `minVersion` are optional.
-- One base only for now. A two-item array parses but is refused ("add-ons on two plugins are not supported yet").
+- One base, or two (an **adapter**, 2026-12-09+): `"extends": [{ "id": "<a>" }, { "id": "<b>" }]`, see "Add-ons on two
+  plugins (adapters)". Three or more are refused. An adapter can't use manifest `overlay` (refused): change commands
+  in code with `ctx.bases["<id>"].commands.overlay`.
 - An add-on cannot extend another add-on (refused, `blocked: 'invalid'`).
 - `main` may be omitted when there is no `main.js` (a data-only add-on): it loads with empty code.
+- `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
+  "Samples: checking meaning after the base changes version" below.
 
 ## Lifecycle
 
 `extends` counts as a prerequisite (`requiresPlugins`): the base starts first; stopping, uninstalling or replacing the
-base stops the add-on first and brings it back afterwards. Turning the add-on on or off, or its setup failing, never
+base stops the add-on first and brings it back afterwards. An adapter needs both bases installed and on. Turning the add-on on or off, or its setup failing, never
 re-runs the base's setup and never closes the base's open tabs.
 
 ## The add-on's ctx
@@ -92,6 +99,9 @@ re-runs the base's setup and never closes the base's open tabs.
   members `commands` (`before` / `after` / `overlay`), `on(signal, fn)`, `files(glob)`, `data.read()`,
   `storage.readText` / `storage.list`, `view(viewId)` (`insert` / `on` / `text`), `style(css)`, `menu(match).add(item)`.
   All of them work now (sections below). `ctx.base` is `undefined` on a non-add-on plugin.
+- `ctx.bases` (2026-12-09+): one object like `ctx.base` per plugin in `extends`, keyed by the id written there:
+  `ctx.bases["flashcards"]`. On a one-base add-on it is the same object as `ctx.base`. On an adapter every member of
+  `ctx.base` throws (`addon-use-bases`, naming `ctx.bases`): every hook goes through `ctx.bases["<id>"]`.
 - `ctx.account` has **no `request`** in an add-on (status, login / logout, subscribe and entitlements stay). An add-on
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
@@ -129,6 +139,11 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   either the manifest isn't a valid add-on there (check `extends.id` and `"apiVersion": 2`) or their Forsion predates
   add-ons (the base isn't loaded); in the second case skip the sandbox check and tell them add-ons need an update of
   Forsion first.
+- **Step 5, samples.** When the add-on reads the base's data (`data.read()`, `files`, `storage`) or depends on what one
+  of the base's commands produces, add a sample or two (format below): a case that has the base do its thing, then
+  `return`s from one of the add-on's own commands the value it relies on (a number in the unit it expects, a field it
+  reads). Run them in the sandbox with `plugin_sandbox_inspect` action `samples` and fix until they pass. Skip samples
+  for add-ons that only add UI or listen to events without reading anything back.
 - **Step 6, what to tell the user, in full.**
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
@@ -214,6 +229,10 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
   original exactly.
 - Code-free: the same overlay in the manifest, no `main.js` needed (leave out `main`). Invalid entries are dropped one
   by one; `hidden` counts only as `true`; `{ zh }` alone is used for both languages.
+- Optional overlay (experimental · 测试性, 2026-12-08+): `overlay(id, patch, { optional: true })` in code, or `"optional": true`
+  on that manifest entry (literal `true`; an entry with only `optional` is still dropped). If a later base version drops
+  the command, only this overlay is skipped instead of pausing the add-on. If it is the add-on's only hook, skipping
+  it leaves the add-on doing nothing, and Settings says so.
 
 ```json
 "overlay": { "commands": {
@@ -301,8 +320,58 @@ that settles one microtask later (same value / reason).
   (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`, `forsion-business`) reject
   with `reason: 'sealed'`. `ctx.secrets` and host-held account channels are never available.
 - `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
-  values), for detecting format changes after base updates later (recorded only in this version). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
-  `postMessage` / IndexedDB.
+  values; `Object.keys` / `for…in` / spread mark the object as enumerated, `in` / `hasOwnProperty` mark the key as
+  probed). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before `postMessage` / IndexedDB.
+- Data format check (experimental · 测试性, 2026-12-08+): after the base changes version, `data.read()` compares the fields you
+  read in the last allowed base version with the JSON on disk. Only definite evidence pauses: the parent object is
+  still there but the field is gone, or its type is none of the recorded ones (`null` ignored). Fields in array items,
+  data-like keys (digits, dots, slashes), enumerated objects and probed keys are never "gone"; anything it can't
+  compare counts as unchanged. When paused, `data.read()` rejects with `code: 'addon-data-denied'`,
+  `reason: 'data-changed'` (the message names the fields); other hooks, `storage` and `files` keep working. The user
+  clicks "Turn on anyway" (仍然启用) in Settings to resume; that choice is saved per add-on + base version, the next
+  base version is compared again, and rolling the base back to the allowed version resumes reads. Still guard against
+  missing fields yourself.
+
+## Add-ons on two plugins (adapters, 2026-12-09+)
+
+When the request joins two installed plugins, write **one** add-on that extends both. Read both packages in step 2
+(ids, events, commands, views, data) and check every name on the plugin it belongs to.
+
+```json
+"apiVersion": 2,
+"extends": [{ "id": "flashcards", "minVersion": "1.3.0" }, { "id": "habits", "name": "习惯" }]
+```
+
+```js
+const cards = ctx.bases['flashcards']   // the id written in extends; ctx.base.<anything> throws on an adapter
+const habits = ctx.bases['habits']
+cards.on('activity:review', async () => {
+  const saved = await habits.data.read()      // read-only, like any add-on
+  ctx.notify?.(`Streak: ${saved?.streak ?? 0} days`)
+})
+```
+
+- **When it runs**: only while both are installed and on. With one missing, Settings shows "Waiting for <name>" (the
+  `name` you wrote in `extends`, else the id): not an error, no failure count, no inbox letter; it starts once the
+  other is installed. Uninstalling one keeps the adapter; uninstalling both sends it to the Trash with them
+  (development copies are never trashed).
+- **Each side is checked on its own**: a base upgrade checks only the hooks on that base. A required hook that no
+  longer matches pauses that side's hooks only; the add-on is "partial" while the other side still runs, and paused
+  only when nothing runs. Saved records, data-format baselines and upgrade notes are kept per side.
+- **Settings**: the adapter is listed under both plugins ("Works with <other>"), with one switch (off on one page = off
+  on both). **Original only** on either plugin pauses the whole adapter: half of it makes no sense.
+- **Reading data**: allowed or refused per base (a later install card will ask once per side); don't assume that being
+  able to read one side means the other.
+- **No loops**: each event carries `cause`, the add-ons whose callbacks led to it (oldest first; absent when the user
+  or the base did it). The host never delivers to an adapter an event it caused itself: what the other plugin does
+  while your `on()` callback runs, until its promise settles (at most 10 s) and for 300 ms after, counts as yours, so
+  a user action on that plugin in that moment doesn't reach you either (command steps, view and menu callbacks don't
+  open this window). It stops a chain once 4 add-ons are on it, and holds an adapter's signals for a while when it is
+  woken by its two plugins in turn 8 times in a row, each within 1.5 s of its last callback ending (only events that
+  keep switching sides extend the hold). Don't build loops on purpose, and don't count on these guards: a base that reacts long after
+  your callback returned is caught only by the last one.
+- **Samples** are recorded per "add-on version @ both base versions" and run again when either base changes version;
+  the samples sandbox copies both bases. The development sandbox copies both as well (the status lists each).
 
 ## Where the user sees an add-on, and how it gets stopped
 
@@ -325,16 +394,70 @@ that settles one microtask later (same value / reason).
   menu still there?"). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's
   gone is marked "no longer matches". If it's a required hook, your add-on's other hooks on the base pause too (your
   add-on keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook your add-on can
-  live without: then only that hook is skipped ("1 not matched"). Nothing is saved: when the base comes back to a
-  version that matches (for example, the user rolls it back), the hooks resume. The user gets one inbox message per
-  base version. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
+  live without (`"optional": true` on a manifest overlay entry): then only that hook is skipped ("1 not matched"). Hook
+  results are not saved: when the base comes back to a version that matches (for example, the user rolls it back), the
+  hooks resume; an add-on paused for repeated errors stays paused until "Turn back on". After a base changes version
+  (experimental · 测试性, 2026-12-08+), the user gets one inbox summary per launch covering every base that changed: each
+  add-on as working / a hook skipped / no longer matching / data format changed / samples failed / not running, plus a line for hooks in
+  the base's screens that are only checked once opened. What the summary said is not sent again per base. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
   event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event
   the base never declared is never treated as gone and is still delivered.
 - Pausing can't undo what the add-on already did (files written, requests sent).
 
+## Samples: checking meaning after the base changes version (2026-12-09+)
+
+The checkup sees whether an anchor is still there, not whether it still means the same: a base that keeps a field's
+name and type but switches it from seconds to milliseconds passes the checkup. Samples catch that. Manifest
+`"samples": "samples.json"` (relative `.json` path in the package, no `..`):
+
+```json
+{
+  "cases": [
+    {
+      "name": "After one review round, the next review is a day later",
+      "steps": [
+        { "command": "sample-review", "args": { "rating": 3 } },
+        { "command": "next-review" }
+      ],
+      "expect": { "contains": { "days": 1 } }
+    }
+  ]
+}
+```
+
+- Each case runs registered commands in order (the add-on's own first, then the base's; ids without a prefix, `args`
+  optional) and compares **the last step's return value**: `equals` = exactly equal; `contains` = only the keys
+  written (nested the same way; arrays the same length, item by item; other values equal). Commands only: no clicks,
+  no file reads. The sandbox's vault and plugin data start empty, so the first steps create what the case needs. The
+  host waits for both setups to finish before the first step. In the automatic check every system dialog and page
+  `alert` / `confirm` / `prompt` is answered as cancelled on the spot, so don't make a case depend on a dialog.
+- Reading the base's saved data (`data.read()`, `storage`) in an automatic check has the same permission as in the
+  user's copy: auto-checked add-ons are never development copies, and for now store-installed or hand-placed add-ons
+  can't read it, so such a step fails there too. Check the base's results through its command's return value (second
+  argument of `commands.after`) or a file it writes to the vault (`files`). In the development sandbox (`samples`
+  action) the add-on is a development copy and can read it.
+- Return values must be plain data (JSON-shaped, up to 16 KB): `undefined`, `Map`, `Date`, class instances,
+  functions and cycles don't compare. So the add-on usually needs one small command that reads the value it relies on
+  and returns it; register it like any other command.
+- Limits: file 64 KB, 10 cases, 8 steps per case, case name 80 characters, command id 160, each `args` and each
+  expectation 4 KB as JSON, 20 seconds per step. A file that breaks any of these is "samples can't be read": treated
+  as "can't check automatically", not as no samples and not as failed.
+- When the host runs them: the base's version differs from the one at this add-on's last check (upgrade or rollback),
+  or the add-on itself changed version; never for a fresh install, never twice for the same "add-on version @ base
+  version" pair, never automatically for development copies. They run in a separate samples sandbox (copies of the
+  user's installed base and the add-on package; one add-on at a time, no screenshots, at most 3 minutes, wiped after),
+  which never displaces the development sandbox.
+- Results: passed → the add-on turns on. Failed → it stays off ("Paused · Samples failed", with the case, expected
+  and got, and "Turn on anyway" per pair; rolling the base back to the last checked version restores it). Can't run
+  (sandbox didn't start, base is a development copy, no installed base, timeout, unreadable samples) → it turns on
+  as usual with a small "couldn't be checked automatically" line and a developer-log entry. While they run the row
+  says "Checking samples" and the add-on stays off; the inbox summary waits for them (up to 10 minutes).
+- In the sandbox: `plugin_sandbox_inspect` action `samples` runs every case of the add-on under test and reports each
+  (passed / failed / error, step, expected, got); `command` also shows what a command returned.
+
 ## Testing an add-on in the plugin sandbox
 
-`plugin_sandbox` `start` with the add-on's folder. The sandbox copies the base from the user's Forsion (`plugins/<its
+`plugin_sandbox` `start` with the add-on's folder. The sandbox copies the base (an adapter: both bases) from the user's Forsion (`plugins/<its
 folder>`, the package only: none of its data, so its vault and saved JSON start empty), switches Plugin add-ons on inside
 the sandbox (only when the plugin under test is an add-on), and lands on the base's Space or view. `command` runs the
 base's commands as well as the add-on's; `screenshot` with `view` opens the base's view by its id. The status line says

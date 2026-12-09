@@ -31,17 +31,19 @@ type Tok =
   | { t: 'ident'; v: string }
   | { t: 'op'; v: string }
 
-function lex(src: string): Tok[] {
+function lex(src: string, positions?: Array<[number, number]>): Tok[] {
   const toks: Tok[] = []
   let i = 0
   while (i < src.length) {
     const ch = src[i]
     if (/\s/.test(ch)) { i++; continue }
+    if (positions) positions.push([i, i])
     if (ch === '{') {
       const j = src.indexOf('}', i + 1)
       if (j < 0) throw new FormulaError('列引用未闭合:缺 }')
       const name = src.slice(i + 1, j).trim()
       if (!name) throw new FormulaError('空的列引用 {}')
+      if (positions) positions[positions.length - 1][1] = j + 1
       toks.push({ t: 'ref', v: name })
       i = j + 1
       continue
@@ -84,6 +86,43 @@ function lex(src: string): Tok[] {
     throw new FormulaError(`无法识别的字符:${ch}`)
   }
   return toks
+}
+
+function columnForRef(columns: DbColumn[], name: string): DbColumn | undefined {
+  const direct = columns.find(c => c.name === name) ?? columns.find(c => c.id === name)
+  if (direct) return direct
+  const keyed = /^@+id\/(.*)$/.exec(name)
+  return keyed ? columns.find(c => encodeURIComponent(c.id) === keyed[1]) : undefined
+}
+
+/** Apply the label and its formula edits in one database mutation, against the same column snapshot. */
+export function renameColumnAndFormulas(columns: DbColumn[], id: string, name: string, newId = id): DbColumn[] {
+  const after = columns.map(c => c.id === id ? { ...c, name, id: newId } : c)
+  return after.map(col => {
+    if (col.type !== 'formula' || !col.formula) return col
+    const source = col.formula
+    const positions: Array<[number, number]> = []
+    let tokens: Tok[]
+    try { tokens = lex(source, positions) } catch { return col }
+    let formula = source
+    for (let i = tokens.length - 1; i >= 0; i--) {
+      const token = tokens[i]
+      if (token.t !== 'ref' && (token.t !== 'ident' || token.v === 'true' || token.v === 'false' || tokens[i + 1]?.v === '(' && tokens[i + 1]?.t === 'op')) continue
+      const was = columnForRef(columns, token.v)
+      if (!was) continue
+      const wanted = was.id === id ? newId : was.id
+      if (columnForRef(after, token.v)?.id === wanted && !(was.id === id && was.name === token.v && name !== token.v)) continue
+      const target = after.find(c => c.id === wanted)!
+      let replacement = [target.name, target.id].find(s => s && s === s.trim() && !s.includes('}') && columnForRef(after, s)?.id === wanted)
+      if (!replacement) {
+        replacement = '@id/' + encodeURIComponent(target.id)
+        while (columnForRef(after, replacement)?.id !== wanted) replacement = '@' + replacement
+      }
+      const [start, end] = positions[i]
+      formula = formula.slice(0, start) + `{${replacement}}` + formula.slice(token.t === 'ref' ? end : start + token.v.length)
+    }
+    return formula === source ? col : { ...col, formula }
+  })
 }
 
 // ── 语法(递归下降;优先级 || < && < 比较 < 加减 < 乘除 < 一元) ──────────────────
@@ -326,8 +365,6 @@ export function evalRowFormulas(
   // 出过错的列单独记账:后续列引用它时**重抛**而不是把 '#错误' 哨兵字符串当值参与运算。
   const errs = new Map<string, FormulaError>()
   const visiting = new Set<string>()
-  const colByRef = (name: string): DbColumn | undefined =>
-    columns.find((c) => c.name === name) ?? columns.find((c) => c.id === name)
   const valueOf = (col: DbColumn): CellValue => {
     if (col.type !== 'formula') return cells[col.id] ?? null
     const err = errs.get(col.id)
@@ -348,7 +385,7 @@ export function evalRowFormulas(
     }
   }
   const get = (name: string): CellValue => {
-    const col = colByRef(name)
+    const col = columnForRef(columns, name)
     if (!col) throw new FormulaError(`未知列 {${name}}`)
     return valueOf(col)
   }

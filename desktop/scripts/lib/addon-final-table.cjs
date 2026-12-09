@@ -59,7 +59,10 @@ const V_SLOTS = {
 }
 
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
-const UPGRADE_IDS = [...range('V', 1, 14), ...range('VO', 1, 6)]
+const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信);V19–V24 / VO7:第 2 期第 3 步(换版前先查、先别更新);V25–V32:第 2 期第 4 步(拓展自带的样例;V29–V32 为 12-09 补的落点 / 读数据闸 / 异步 setup / 对话框)
+
+/** 第 2 期第 5 步(2026-12-09):适配拓展那一段(`--only adapters`,整套也跑)。整套时核用例集合用。 */
+const ADAPTER_IDS = range('AD', 1, 7)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -76,6 +79,26 @@ const UNIT_FILES = {
   gate: ['desktop', 'shared/amadeus/addonGate.test.ts'],
   ipc: ['desktop', 'electron/amadeus/ipc.addons.test.ts'],
   market: ['desktop', 'electron/marketplaceUpgrade.test.ts'],
+  // 第 2 期第 1 步(2026-12-08):整体状态的优先级表、按版本落盘的拓展面快照与上次体检
+  state: ['desktop', 'frontend/src/amadeus/plugins/addons/state.test.ts'],
+  surface: ['desktop', 'frontend/src/amadeus/plugins/addons/surface.test.ts'],
+  // 第 2 期第 2 步(2026-12-08):数据格式变了的比对与两份记录、换版汇总信、真 store 上的升级后体检全套
+  dataCheck: ['desktop', 'frontend/src/amadeus/plugins/addons/dataCheck.test.ts'],
+  summary: ['desktop', 'frontend/src/amadeus/plugins/addons/summary.test.ts'],
+  upgrade: ['desktop', 'frontend/src/amadeus/plugins/addons/upgrade.test.ts'],
+  // 第 2 期第 3 步(2026-12-09):换版前先查(渲染层)、「先别更新」的落盘与换上(主进程商店更新器)
+  preswap: ['desktop', 'frontend/src/amadeus/plugins/addons/preswap.test.ts'],
+  marketUpdates: ['desktop', 'electron/marketPluginUpdates.test.ts'],
+  // 第 2 期第 4 步(2026-12-09):拓展自带的样例 —— 格式与比对、命令的返回值(共用)、主进程的运行器、样例自己的沙箱槽位、渲染层的先扣着再启用、plugin_sandbox 工具
+  samplesShared: ['desktop', 'shared/addonSamples.test.ts'],
+  samplesRunner: ['desktop', 'electron/addonSamples.test.ts'],
+  sandbox: ['desktop', 'electron/pluginSandbox.test.ts'],
+  samples: ['desktop', 'frontend/src/amadeus/plugins/addons/samples.test.ts'],
+  sandboxChild: ['desktop', 'electron/sandboxChild.test.ts'],
+  sandboxTool: ['agent', 'src/tools/builtin/pluginSandbox.test.ts'],
+  // 第 2 期第 5 步(2026-12-09):适配拓展 —— ctx.bases、等它装上、两边各算各的、卸载、读数据的闸、防绕圈;门禁;沙箱窗口
+  adapter: ['desktop', 'frontend/src/amadeus/plugins/addons/adapter.test.ts'],
+  sandboxAdapter: ['desktop', 'frontend/src/sandbox/sandboxAdapter.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -112,13 +135,66 @@ const CLAUSES = [
     { text: '只改了标题的:放行', smoke: ['V3'], units: [u('control', '只改标题的放行')] },
     { text: '(体检同一套,12-05 补)删掉一个声明过的活动:只停这一条;这一版记过 / 退回旧版自动复原', v: ['eventDrop'],
       units: [u('control', '原插件新版删掉一个声明过的活动名'), u('control', '没声明但这一版真记过 → 对上'), u('control', '听原插件没声明的活动名不算没对上')] },
-    { text: '同名字段换了单位:样例不过,暂停', status: 'DEFERRED', note: '方案 7.1 第 5 步:样例那半句留第 2 期(第 1 期没有「样例」)' },
+    { text: '同名字段换了单位:样例不过,暂停(第 2 期第 4 步:拓展自带的样例在单独的沙箱里跑,没过 →「已暂停 · 样例没过」、原插件照常、汇总信一类;「仍然启用」按拓展版本 @ 原插件版本落盘)',
+      smoke: ['V25'], units: [u('samples', '没过 → 「已暂停 · 样例没过」'), u('samples', '「仍然启用」按「拓展版本 @ 原插件版本」记'), u('samples', '重启后才点「仍然启用」'),
+        u('samples', '没放行就退回上次体检那一版'), u('samplesShared', 'contains:对象只比写了的键'), u('samplesRunner', '没过:第一条没过就停'),
+        u('state', '样例(第 2 期第 4 步)'), u('summary', '样例(第 2 期第 4 步)')] },
+    { text: '(第 2 期第 4 步)什么时候跑:原插件或拓展换了版才跑、新装的不跑、过了的那一对重启不再跑、只主窗发起;先扣着再启用;汇总信等样例跑完(超过 20 秒照样等)',
+      smoke: ['V26'], units: [u('samples', '原插件换版 → 先扣着'), u('samples', '不管的:没带样例'), u('samples', '别的窗口:照样扣着'), u('samples', '等到第 1 期的 20 秒上限之后'),
+        u('samples', '只有拓展换了版'), ud('samplesShared', '样例格式', 3), ud('samplesShared', '逐条跑', 3)] },
+    { text: '(第 2 期第 4 步)跑不起来(沙箱没起来 / 原插件是开发副本 / 超时 / 样例读不了)不算没过:照常启用、标「没法自动检查」、写开发日志;读失败 = 不知道',
+      smoke: ['V27'], units: [u('samples', '跑不起来 → 照常启用'), u('samples', '结果读不出来 → 当没跑过'), u('samples', '放行记录读不出来'),
+        u('samplesRunner', '跑不起来的几种'), u('samplesRunner', '某一步抛错 / 没这条命令 = 没过'), u('samplesRunner', '请求对不上磁盘')] },
+    { text: '(第 2 期第 4 步)样例自己的沙箱槽位:排队、整轮超时、不截图、跑完清空;不顶掉开发沙箱也不被它顶掉;命令带回返回值(纯数据、有上限);plugin_sandbox 的 samples 动作逐条报',
+      smoke: ['V28'], units: [ud('sandbox', '拓展样例', 7), u('samplesRunner', '排队一个个跑'), ud('samplesShared', '命令的返回值', 2),
+        u('sandboxTool', 'command 跑完带回返回值'), u('sandboxTool', 'samples(12-09)')] },
+    { text: '(第 2 期第 4 步补)样例经插件接口写的文件(工作文件夹、库里的笔记、插件数据)都落在样例槽位里,用户那份的智库 / 工作区 / 插件数据不变;样例子进程的宿主文件 IPC 与真实窗口同一套(同一个 preload、同一批处理器)',
+      smoke: ['V29'] },
+    { text: '(第 2 期第 4 步补)样例沙箱里拓展读原插件数据的闸 = 用户那份此刻的结论(主窗带过去),不按开发副本给「本机做的」;没授权的照实读不到',
+      smoke: ['V30'], units: [u('data', '宿主自动跑样例的沙箱'), u('sandboxChild', 'samples 段'), u('sandbox', '样例实例起的子进程带 samples 段'), u('samplesRunner', '读原插件数据的闸只能被渲染层收窄')] },
+    { text: '(第 2 期第 4 步补)setup 是异步的拓展:等得到照常跑;等不到 = 跑不起来 · 超时、照常启用(经子进程到运行器)',
+      smoke: ['V31'], units: [u('sandboxChild', 'command 的回答'), u('sandbox', '经子进程到运行器')] },
+    { text: '(第 2 期第 4 步补)样例子进程里的系统对话框、页面 alert / confirm / prompt 与 <input type=file> 当场按「用户取消」答,不等、不显示',
+      smoke: ['V32'], units: [u('sandboxChild', '消息框按「用户取消」答')] },
+    { text: '(第 2 期第 2 步)原插件换版后拓展读过的字段没了 / 类型变了:只停它读 JSON(data-changed,不当空),别的挂接照跑;「仍然启用」按拓展 + 原插件版本落盘;退回放行过的那一版自动放开;只认正面证据',
+      smoke: ['V17'], units: [u('dataCheck', '没了:父对象还在'), u('dataCheck', '类型变了:字段还在'), u('dataCheck', '父对象没了:只算父那一条'), u('dataCheck', '路径经过空数组'),
+        u('dataCheck', '版本没变不判'), u('dataCheck', '仍拿 1.0 读过的字段比'), u('dataCheck', '「仍然启用」:按「拓展 + 原插件版本」落盘'), u('dataCheck', '退回放行过的那一版'),
+        u('dataCheck', '这一版判过「变了」、没确认'), u('dataCheck', '推基线时带上没比到的证据'),
+        u('upgrade', '换版后读过的字段没了'), u('upgrade', '退回放行过的那一版 → 自动放开'), u('upgrade', '熔断停住的退回旧版照样停着'), u('upgrade', 'setup 里就读数据'), u('upgrade', '探出「不知道」')] },
+    { text: '(第 2 期第 2 步)换版后一封汇总信:每次启动最多一封、只主窗、跨原插件合一封,等落定和数据探测;按 4.5 分类带名字;汇总说过的不再单发;发不出去下次启动再发',
+      smoke: ['V4', 'V18'], units: [ud('summary', '换版汇总信', 6), u('upgrade', '两个原插件在同一次启动里都换了版'), u('upgrade', '等 async setup 落定才写'),
+        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '发不出去:这次运行不再试'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+    { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
+      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
+        u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
+        u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
+    { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
+      smoke: ['V21', 'V22', 'V23', 'VO7'], units: [u('preswap', '「先别更新」开着'), u('preswap', '「不知道」不放'), u('preswap', '点过「仍然更新」'), u('preswap', '关掉(主进程同时放掉)再打开'),
+        u('marketUpdates', 'a recorded hold keeps exactly that staged version staged'), u('marketUpdates', 'a hold is ignored when the switch was turned off'),
+        u('marketUpdates', 'a hold never applies with a paused store source'), u('marketUpdates', 'staging a newer version voids the hold'), u('marketUpdates', 'malformed hold fields'),
+        u('marketUpdates', 'with the "Plugin add-ons" switch off'), u('marketUpdates', 'the switch survives uninstall and restore')] },
+    { text: '(第 2 期第 2 步)可有可无的挂接(代码 / 清单两扇门)没了 → 少一处、不停整个拓展;原插件清单读不出来 → 读不到',
+      units: [u('upgrade', '可有可无的挂接没了'), u('upgrade', '原插件清单读不出来'), u('commands', 'sanitizeAddonOverlay')] },
+    { text: '(第 2 期第 1 步)拓展的整体状态按一张优先级表算成一处:逐对钉住先后;设置页那一行 / 提示 / 卡上的标签和第 1 期逐项相同;换版后每个拓展「上次体检」记下原插件版本和整体状态(只主窗)',
+      smoke: ['V16'], units: [ud('state', '① 优先级表', 100), u('state', '那一行、提示、卡上的标签都和原来一样'), u('surface', '非主窗'), u('surface', '换版:两版各一份'),
+        // 评审返修:上次体检只记真在跑时的样子(熔断立了还没拆、拓展自己还没落定 / 加载失败都不写);开发副本的拓展不盖安装版那份;外面改了下次重记
+        u('surface', '熔断立了、还没拆掉'), u('surface', '拓展自己的 async setup'), u('surface', '开发副本的拓展遮住'), u('surface', '上次体检被外面改了')] },
+    { text: '(第 2 期第 1 步)原插件的「拓展面」按版本落盘(只记名字):换版后两版都在、比得出改名;同一版只增不减;退回旧版挪到最新;最多 3 版;开发副本不记',
+      smoke: ['V15'], units: [u('surface', '同一版本取并集'), u('surface', '每个原插件留 3 个版本'), u('surface', '两版都记过'), u('surface', '运行中才登记的命令并进同一版'),
+        u('surface', '落定之后才记'), u('surface', '开发副本的原插件'), u('surface', '快照被外面改了'), u('surface', '证据(见过的活动名)读不出来'),
+        u('surface', '原插件登记了坏视图')] },
   ] },
   { n: 7, text: '声明读失败 / 原插件关了数据读取 / 钥匙串 / 商店来的拓展 / 本地副本 / 开了同步的 JSON', parts: [
     { text: '声明读失败:拓展包的入口 / 清单读不出来 → 不启用(桌面、引擎)', units: [u('ipc', '③ 开着也拒'), u('ipc', '③b 引擎那一半按顶层文件夹名认'), u('bundles', '清单在却读不出来')] },
     { text: '声明读失败:本机记录(停住 / 体检 / 锚点记账 / 读过的字段)读不出来 = 不知道,不停、不拿空的写回',
       units: [u('control', '读不出来 = 不知道:不停住任何拓展'), u('control', '读不出来的停住记录 = 没停住'), u('control', '记录读不出来 = 不知道:不判没对上'),
-        u('view', '记账存在 localStorage;读不出来 = 不知道'), u('data', '本机那份读不出来:这次只记在内存里')] },
+        u('view', '记账存在 localStorage;读不出来 = 不知道'), u('data', '本机那份读不出来:这次只记在内存里'),
+        // 第 2 期第 1 步:拓展面快照 / 上次体检读不出来 = 不知道(不写、不覆盖、比较返回「不知道」);沙箱里一个字不写进 localStorage
+        u('surface', '坏数据'), u('surface', '比不出来'), u('surface', '快照 / 上次体检读不出来'), u('surface', '沙箱'), u('control', '拓展面快照、上次体检几份记录逐项不变'),
+        // 第 2 期第 2 步:数据核对的基线 / 确认记录、待写进汇总的换版、发信记号读不出来 = 不知道(不停 / 当没确认;写之前另存原文,另存不成不写)
+        u('dataCheck', '字段记录读不出来 / 基线读不出来'), u('dataCheck', '确认记录读不出来 = 没确认过'), u('upgrade', 'upgrades 读不出来'), u('upgrade', '发信记号有一条坏的'),
+        // 第 2 期第 3 步:换版前的结论读不出来先另存再写;state.json 里坏掉的新字段当没有,不挡换版
+        u('preswap', '落盘的那份读不出来'), u('preswap', '哪一条不对就整份当读不出来'), u('marketUpdates', 'malformed hold fields')] },
     { text: '声明读失败:桌面上拓展 / 原插件的 manifest.json 本身读不出来(权限 / 坏 JSON)→ 不列、不起;停住 / 排序 / 发信 / 见过的活动名几份记录逐字不变',
       units: [u('ipc', '③e 声明读不出来'), u('control', '声明读不出来(检查第 7 条')] },
     { text: '原插件关了数据读取:拓展读它的 JSON 被拒,报错不当空(第 1 期的机制是宿主的封存名单,不是作者开关)',
@@ -166,6 +242,22 @@ const CLAUSES = [
     { text: '没声明账号请求:ctx.account 上没有 request,ctx.base 上也没有', smoke: ['N3'], units: [u('addons', '检查第 13 条'), u('data', 'ctx.base 上没有钥匙串、没有账号请求')] },
     { text: '声明了但用户没点头的也没有(第 1 期没有声明 / 点头机制:拓展一律没有 request,比这条更严)', v: ['accountDecl'], units: [u('addons', '检查第 13 条')] },
     { text: '叠在 Extend 上的拓展同样', v: ['extendBase'], units: [u('addons', '检查第 13 条')] },
+  ] },
+  // 第 2 期第 5 步(2026-12-09)不在方案第五节那 13 条里,单列一条
+  { n: 14, text: '(第 2 期第 5 步)适配拓展:叠在两个插件上,两边各算各的', parts: [
+    { text: '两边都装:两个都装着、都开着才跑;ctx.bases 两份、ctx.base 报错点名 ctx.bases;两边的挂接都接得上;清单里写三个及以上 / 适配拓展写 manifest overlay 拒收',
+      smoke: ['AD1'], units: [u('adapter', '两边各一份门面'), u('adapter', 'ctx.bases[包名] 就是 ctx.base'), u('adapter', '一项写包名、一项写那份安装的 market-<UUID> → 拒载'), u('gate', '两项的数组(适配拓展,12-09 起收)'), u('gate', '适配拓展写 manifest overlay')] },
+    { text: '少一边:「等〈那个插件的名字〉装上」,不跑、不算出错、不进出错计数、不发信;装上就照常起来;优先级表里排在 base-missing 之后、base-off 之前',
+      smoke: ['AD2'], units: [u('adapter', '等它装上'), ud('state', '① 优先级表', 100)] },
+    { text: '卸一边:适配拓展留着、变成等它装上(确认框写明);两个都卸了才跟着进回收站;另一边认不准(别名有歧义)时宁可留着;开发副本永远留着', smoke: ['AD3'], units: [u('adapter', '另一个还装着 → 留着'), u('adapter', '另一边认不准')] },
+    { text: '一边升级只查一边:只停挂在换了版那边的挂接,另一边照跑,整体「部分在跑」;体检 / 基线 / 汇总按 <拓展>~<原插件> 分开记,汇总信不重复数;单原插件的 key 不变',
+      smoke: ['AD4'], units: [u('adapter', '闪卡删了它接着的命令')] },
+    { text: '两边详情页都列出:「和〈另一个〉一起用」,一个开关;任一边「只跑原版」整个停并写明是哪一边', smoke: ['AD5'], units: [u('adapter', '任一边开着 → 整个停')] },
+    { text: '样例带两个原插件:按「拓展版本 @ 两个原插件版本」记,任何一边换版都重跑;样例沙箱和开发沙箱都把两个原插件拷进去',
+      smoke: ['AD6'], units: [ud('samplesRunner', '样例运行器 · 适配拓展', 6), ud('sandbox', '适配拓展', 6), ud('sandboxAdapter', '沙箱窗口:适配拓展', 3), u('sandboxTool', 'adapter add-ons (12-09)')] },
+    { text: '读数据的闸按原插件分别判(样例沙箱里按 baseDataBy 那一项,只认自有属性),不把两边绑在一起', units: [u('adapter', '按 baseDataBy 的那一项'), u('adapter', '只认自有的 baseData / baseDataBy')] },
+    { text: '防绕圈:事件带 cause;自己引起的不报回给自己(同步帧 + 投给它的信号回调没落定 / 结束后 300 毫秒,命令前后 / 界面 / 菜单只压帧);链上满 4 个不再投;两边轮流紧挨着连着换边 8 次先压住(同一边连着 4 次以上从头数)、只有换边的事续上、静 1.5 秒恢复;单原插件的拓展照收',
+      smoke: ['AD1', 'AD7'], units: [ud('adapter', '⑦ 防绕圈', 10)] },
   ] },
 ]
 
@@ -427,7 +519,7 @@ function evaluate(report, drop = DROP) {
   // 用例 id 集合(只在整套时核):main 上的 75 条 + 带 --baseline 的 B1–B4 + 带 --old 的旧版几条 + V_SLOTS 里填了的
   let idCheck = null
   if (!flags.only) {
-    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...Object.values(V_SLOTS).flat()])]
+    const want = [...new Set([...MAIN_IDS, ...(flags.baseline ? BASELINE_IDS : []), ...(flags.old ? OLD_IDS : []), ...UPGRADE_IDS, ...ADAPTER_IDS, ...Object.values(V_SLOTS).flat()])]
     const ran = new Set([...byId.keys(), ...(report.gapProbes || []).map((g) => g.id)])
     idCheck = { want: want.length, missing: want.filter((id) => !ran.has(id)), extra: [...ran].filter((id) => !want.includes(id)) }
   }
@@ -436,7 +528,7 @@ function evaluate(report, drop = DROP) {
 
 function printTable(t, report) {
   const flags = report.flags || {}
-  console.log(`\n════════ 方案第五节 13 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
+  console.log(`\n════════ 方案第五节 13 条 + 第 2 期第 5 步第 14 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
   for (const c of t.clauses) {
     console.log(`第 ${c.n} 条  ${c.status}`)
     for (const p of c.parts) {
@@ -465,7 +557,8 @@ function printTable(t, report) {
       + `${t.idCheck.extra.length ? `;表外另跑了 ${t.idCheck.extra.join(' ')}` : ''}`)
   }
   const red = t.clauses.filter((c) => c.status === '红').length
-  console.log(`13 条:过 ${13 - red} / 红 ${red}${t.idCheck?.missing.length ? ' · 用例集合缺条' : ''}`)
+  const n = t.clauses.length // 方案第五节 13 条 + 第 2 期第 5 步单列的第 14 条
+  console.log(`${n} 条:过 ${n - red} / 红 ${red}${t.idCheck?.missing.length ? ' · 用例集合缺条' : ''}`)
 }
 
 /**
@@ -509,7 +602,7 @@ function fromResult() {
   process.exit(t.clauses.some((c) => c.status === '红') || t.idCheck?.missing.length ? 1 : 0)
 }
 
-module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
+module.exports = { MAIN_IDS, BASELINE_IDS, OLD_IDS, UPGRADE_IDS, ADAPTER_IDS, V_SLOTS, CLAUSES, UNIT_FILES, DROP, FROM, idOf, runUnits, judgeOldDesktop, probeOldModules, evaluate, printTable, finish, fromResult }
 
 if (require.main === module && process.argv[2] === '--probe-old') {
   probeOldChild(JSON.parse(process.argv[3])).then(

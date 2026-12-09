@@ -8,7 +8,7 @@ import { AppWindow, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, P
 import type { ToolEvent } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { registerMessages, useI18n } from '../../i18n'
 import { extractSandboxStatus, type SandboxInstalled, type SandboxStatus } from '../../../../../tangu-agent/src/contracts/pluginSandbox'
-import { addonBaseMissingText, addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, useAddonLoad } from '../../sandbox/sandboxInstall'
+import { addonFacts, addonNotCreationText, installButton, installErrorText, installedFact, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import './pluginSandboxCard.css'
 
 registerMessages({
@@ -85,8 +85,10 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   // 被测的是拓展(12-06):不给「安装到我的 Forsion」、也不看装没装 —— 装进 plugins/ 的拓展不算本机做的,读原插件的数据会被拒;
   // 只对此刻在跑的这一个沙箱(mine)问一次「是不是造物」,是就给「在 Forsion 中加载」(和造物那颗同一条路);历史卡不问
   const addon = st?.addon ?? null
-  // 找不到原插件:那一行已经说了不会启动和原因,不再给「在 Forsion 中加载」(两个相反的信号),加载这一整块都不摆
-  const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && addon.found && mine && state !== 'stopped', t)
+  // 适配拓展(12-09)两个原插件:addons 逐个;老状态没有 addons 回落 addon
+  const addons = statusAddons(st)
+  // 找不到原插件(适配拓展:任一个):那一行已经说了不会启动和原因,不再给「在 Forsion 中加载」(两个相反的信号),加载这一整块都不摆
+  const load = useAddonLoad(saved?.dir ?? '', saved?.pluginId ?? '', !!api && !!addon && addons.every((a) => a.found) && mine && state !== 'stopped', t)
   if (!saved || !st || !state) return null
   const inst = addon ? null : mine ? (live?.installed ?? live?.status?.installed ?? null) : asked !== undefined ? asked : saved.installed
   const done = installButton(inst) === 'done'
@@ -113,11 +115,11 @@ export function PluginSandboxCard({ event }: { event: ToolEvent }) {
   if (instFact) facts.push(instFact)
   if (st.blocked) facts.push({ kind: 'bad', text: st.blocked })
   // 拓展没找到原插件:子进程写进 setupError 的那句英文是给模型的,卡片下面另说一句人话(addonFacts),这里不重复
-  if (st.setupError && !(addon && !addon.found && st.setupError === addonBaseMissingText(addon.base))) facts.push({ kind: 'bad', text: st.setupError })
+  if (st.setupError && !isAddonBaseMissingError(st)) facts.push({ kind: 'bad', text: st.setupError })
   for (const m of st.mountErrors.slice(0, 2)) facts.push({ kind: 'bad', text: `${m.view}: ${m.message}` })
   if (addon) {
     // 拓展没有自己的视图是正常的:视图那一行换成「叠在谁上面」;有自己的视图才照旧列出来
-    facts.push(...addonFacts(addon, t))
+    facts.push(...addonFacts(addons, t))
     if (st.views.length && !st.blocked && !st.setupError && state !== 'starting') facts.push({ kind: 'ok', text: t('sandbox.card.views', { list: st.views.join(', ') }) })
     if (load.loaded && !load.error) facts.push({ kind: 'ok', text: t('sandbox.addon.loaded') })
   } else if (!st.blocked && !st.setupError && state !== 'starting') {

@@ -22,16 +22,17 @@ import { recordDevLog } from '../amadeus/plugins/devRecords'
 import { hiddenSpaceForAgent, hiddenSpacesOf } from '../pluginSpaceHealth'
 import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
-import { baseOfAddon } from '../amadeus/plugins/addons/control'
+import { basesOfAddon } from '../amadeus/plugins/addons/control'
+import { pluginDependencyIndex } from '../../../shared/pluginAliases'
 import { addonBaseMissingText } from './sandboxInstall'
-import { SANDBOX_OUTLINE_BUDGET, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { SANDBOX_OUTLINE_BUDGET, toSandboxCommandValue, type SandboxCommandValue, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 
 export const sandboxSelf = () => window.tangu?.sandbox?.self ?? null
 
 let loads = 0
 let settled = false
 
-type HostFields = 'windowVisible' | 'vault' | 'dialog' | 'filesArmed' | 'installed' | 'addon'
+type HostFields = 'windowVisible' | 'vault' | 'dialog' | 'filesArmed' | 'installed' | 'addon' | 'addons'
 /** 一份状态(形状 = SandboxStatus,主进程补 HostFields,父进程再过一道 parseSandboxStatus)。 */
 function status(pluginId: string): Omit<SandboxStatus, HostFields> {
   const self = sandboxSelf()!
@@ -43,10 +44,9 @@ function status(pluginId: string): Omit<SandboxStatus, HostFields> {
   const hidden = hiddenSpacesOf(pluginId)
   const notListed = settled && !p ? 'the host did not list this plugin (manifest.json id changed, or the folder is no longer a plugin)' : null
   // 拓展:原插件没拷进来(用户那份没装这个包名)= 没东西可叠,拓展一直等着;说清楚,别只报一个光秃秃的 failed
-  const ext = p?.extends?.[0]
-  const baseMissing = settled && ext && !dev.blocked && !baseIdOf(pluginId)
-    ? addonBaseMissingText(ext.id)
-    : null
+  // 适配拓展(12-09):任一个原插件没拷进来就说,点名缺的那个(按 extends 的顺序第一个缺的)
+  const missing = settled && !dev.blocked ? missingBaseOf(pluginId) : undefined
+  const baseMissing = missing ? addonBaseMissingText(missing) : null
   const state: SandboxStatus['state'] = !settled ? 'starting'
     : dev.blocked ? 'blocked'
       : dev.active ? 'running'
@@ -521,21 +521,34 @@ function openView(pluginId: string, view?: string): boolean {
   const own = s.views.filter((v) => v.pluginId === pluginId).map((v) => v.item.id)
   const id = view ? own.find((v) => v === view || `plugin:${pluginId}:${v}` === view) : own[0]
   if (!id || !s.viewOpener) {
-    // 拓展:点名的是原插件的视图(或拓展自己没有视图)→ 开原插件的
-    const base = baseIdOf(pluginId)
-    return !!base && base !== pluginId && openView(base, view)
+    // 拓展:点名的是原插件的视图(或拓展自己没有视图)→ 开原插件的;适配拓展在两个原插件里找有这个视图的那个(12-09)
+    const hasView = (base: string): boolean => s.views.some((v) => v.pluginId === base && (!view || v.item.id === view || `plugin:${base}:${v.item.id}` === view))
+    const bases = baseIdsOf(pluginId).filter((b) => b !== pluginId)
+    const base = bases.find(hasView) ?? (bases.length === 1 ? bases[0] : undefined)
+    return !!base && openView(base, view)
   }
   s.viewOpener(`plugin:${pluginId}:${id}`, undefined, {})
   return true
 }
 
-/** 被测的是拓展时它叠的原插件的运行身份(沙箱从用户那份拷进来的那份);不是拓展 / 原插件不在 = undefined。
- *  只认一层:原插件自己又是拓展(装载器本来就拒这种链)时也当没有,免得 A → B → A 来回找视图找到爆栈(Codex 12-05)。 */
-function baseIdOf(pluginId: string): string | undefined {
+/** 被测的是拓展时它叠的原插件的运行身份(沙箱从用户那份拷进来的那份),按 extends 的顺序;适配拓展两个(12-09)。
+ *  不是拓展 / 原插件不在 = 没有那一项。只认一层:原插件自己又是拓展(装载器本来就拒这种链)时也当没有,
+ *  免得 A → B → A 来回找视图找到爆栈(Codex 12-05)。 */
+function baseIdsOf(pluginId: string): string[] {
   const s = usePluginStore.getState()
   const p = s.plugins.find((x) => x.id === pluginId)
-  const base = p?.extends?.length ? baseOfAddon(p, s.plugins) : undefined
-  return base && !base.extends?.length ? base.id : undefined
+  if (!p?.extends?.length) return []
+  return basesOfAddon(p, s.plugins).filter((b) => !b.extends?.length).map((b) => b.id)
+}
+
+/** 拓展的原插件里(按 extends 的顺序)第一个没在沙箱里的那个的包名;都在 / 不是拓展 = undefined。认法同 baseIdsOf(原插件自己是拓展也算不在)。 */
+function missingBaseOf(pluginId: string): string | undefined {
+  const s = usePluginStore.getState()
+  const p = s.plugins.find((x) => x.id === pluginId)
+  if (!p?.extends?.length) return undefined
+  const have = new Set(baseIdsOf(pluginId))
+  const index = pluginDependencyIndex(s.plugins)
+  return p.extends.find((ext) => { const b = index.get(ext.id); return !b || !have.has(b.id) })?.id
 }
 
 /** 命令跑了这么久还没完,先回「开始了、还在跑」:多半是它弹了自己的选择框 / 对话框在等人点(11-15 反馈:等满主进程的
@@ -543,20 +556,33 @@ function baseIdOf(pluginId: string): string | undefined {
 const COMMAND_SETTLE_MS = 1500
 
 /** 插件命令 = ctx.registerCommand 注册的那些;按命令 id(不带插件前缀)找。
- *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。 */
-async function command(pluginId: string, id: string, args: unknown, allowPending = false): Promise<{ ok: boolean; error?: string; pending?: boolean }> {
-  // 拓展:原插件的命令也能跑(拓展接在它前后的那几步就是这样验的);先找拓展自己的
-  const base = baseIdOf(pluginId)
-  const owners = base ? [pluginId, base] : [pluginId]
+ *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。
+ *  跑完了带回命令函数的返回值(`result`,12-09 起;只认纯数据、有大小上限,见 contracts/pluginSandbox.ts toSandboxCommandValue)。
+ *  先回了 pending 的那一次没有返回值(样例的步骤不带 allowPending,一律等到跑完或超时)。 */
+async function command(pluginId: string, id: string, args: unknown, allowPending = false, settleMs = 0): Promise<{ ok: boolean; error?: string; pending?: boolean; setupPending?: boolean; result?: SandboxCommandValue }> {
+  // 拓展:原插件的命令也能跑(拓展接在它前后的那几步就是这样验的);先找拓展自己的,再按 extends 的顺序找原插件的(适配拓展两个,12-09)
+  const bases = baseIdsOf(pluginId)
+  const owners = [pluginId, ...bases]
+  // 样例的步骤(settleMs > 0,12-09 Codex):先等拓展和原插件的 setup 落定 —— async setup 里 await 之后才登记的命令,
+  // 「运行中」那一刻还没有;等不到就说清楚(样例运行器判「跑不起来」,不判「没过」)
+  if (settleMs > 0) {
+    const ready = (): boolean => { const s = usePluginStore.getState(); return owners.every((o) => pluginSetupSettled(o) || !!s.lastSetupError[o] || !s.activeIds.includes(o)) }
+    const end = Date.now() + Math.min(settleMs, 20_000)
+    while (!ready() && Date.now() < end) await sleep(100)
+    if (!ready()) return { ok: false, setupPending: true, error: 'the add-on or its base plugin was still setting up (its setup had not finished)' }
+  }
   const all = usePluginStore.getState().commands
   const cmd = owners.map((o) => all.find((c) => c.pluginId === o && (c.item.id === id || `amadeus:${o}:${c.item.id}` === id))).find(Boolean)
   if (!cmd) {
     const have = all.filter((c) => c.pluginId === pluginId).map((c) => c.item.id)
-    const baseHave = base ? all.filter((c) => c.pluginId === base).map((c) => c.item.id) : []
-    return { ok: false, error: `no command "${id}"; this plugin registered: ${have.join(', ') || 'none'}${base ? `; its base plugin registered: ${baseHave.join(', ') || 'none'}` : ''}` }
+    const listOf = (b: string): string => all.filter((c) => c.pluginId === b).map((c) => c.item.id).join(', ') || 'none'
+    // 单原插件的报错和以前一字不差;适配拓展逐个原插件列
+    const baseText = bases.length === 1 ? `; its base plugin registered: ${listOf(bases[0])}`
+      : bases.map((b) => `; its base plugin ${b} registered: ${listOf(b)}`).join('')
+    return { ok: false, error: `no command "${id}"; this plugin registered: ${have.join(', ') || 'none'}${baseText}` }
   }
-  const run: Promise<{ ok: boolean; error?: string }> = (async () => { await (cmd.item.run as (a?: unknown) => unknown)(args && typeof args === 'object' ? args : undefined) })()
-    .then(() => ({ ok: true }), (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
+  const run: Promise<{ ok: boolean; error?: string; result?: SandboxCommandValue }> = (async () => (cmd.item.run as (a?: unknown) => unknown)(args && typeof args === 'object' ? args : undefined))()
+    .then((v) => ({ ok: true, result: toSandboxCommandValue(v) }), (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
   if (!allowPending) return run
   const first = await Promise.race([run, sleep(COMMAND_SETTLE_MS).then(() => null)])
   if (first) return first
@@ -574,11 +600,11 @@ async function openSettings(pluginId: string): Promise<{ ok: true } | { error: s
 }
 
 const ownSpaces = (pluginId: string): string[] => [...pluginSpaceOwner].filter(([, owner]) => owner === pluginId).map(([id]) => id)
-/** 沙箱里算「这个插件的」Space:它自己的;被测的是拓展时再加原插件的(拓展多半没有 Space,挂在原插件的视图里)。 */
-const focusSpaces = (pluginId: string): string[] => {
-  const base = baseIdOf(pluginId)
-  return [...ownSpaces(pluginId), ...(base && base !== pluginId ? ownSpaces(base) : [])]
-}
+/** 沙箱里算「这个插件的」Space:它自己的;被测的是拓展时再加原插件的(拓展多半没有 Space,挂在原插件的视图里;适配拓展两个原插件都加)。 */
+const focusSpaces = (pluginId: string): string[] => [
+  ...ownSpaces(pluginId),
+  ...baseIdsOf(pluginId).filter((b) => b !== pluginId).flatMap((b) => ownSpaces(b)),
+]
 
 /** 落脚:插件带了 Space 就进它的第一个,否则把它的第一个视图开出来(拓展:原插件的 Space / 视图也算)。 */
 function land(pluginId: string): void {
@@ -631,6 +657,12 @@ export function installSandboxHook(): void {
   if (!self) return
   const pid = self.pluginId
   const main = windowKind() === 'main'
+  // 宿主自动跑样例的那一份(12-09):页面里的 alert / confirm / prompt 也当场按「用户取消」答,不弹(主进程那边的系统对话框在 sandboxChild.ts)
+  if (self.samples) {
+    window.alert = () => {}
+    window.confirm = () => false
+    window.prompt = () => null
+  }
   watchNotices()
   if (main && !self.stage) {
     pureRibbon(pid)
@@ -639,7 +671,7 @@ export function installSandboxHook(): void {
   }
   ;(window as unknown as { __forsionSandbox: unknown }).__forsionSandbox = {
     status: () => status(pid),
-    command: (id: string, args: unknown, allowPending?: boolean) => command(pid, id, args, allowPending === true),
+    command: (id: string, args: unknown, allowPending?: boolean, settleMs?: number) => command(pid, id, args, allowPending === true, typeof settleMs === 'number' && settleMs > 0 ? settleMs : 0),
     openView: (view?: string) => openView(pid, view),
     openSettings: () => openSettings(pid),
     /** 设置窗口:插件在这扇窗里落定了没有(详情页要等它)。setup 还在 await 时不算(设置面板可能还没注册);

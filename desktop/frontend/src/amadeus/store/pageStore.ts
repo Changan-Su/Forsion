@@ -52,6 +52,7 @@ registerMessages({
   'pagestore.notify.movedToTrash': { zh: '已移入回收站', en: 'Moved to trash' },
   'pagestore.birth.failed': { zh: '没能新建「{name}」：{reason}', en: 'Couldn’t create "{name}": {reason}' },
   'pagestore.birth.unknown': { zh: '文件没有建成', en: 'the file wasn’t created' },
+  'pagestore.rename.vaultChanged': { zh: '智库已切换，请在原智库里重命名。', en: 'The vault has changed. Rename the note in its original vault.' },
   'pagestore.birth.vaultChanged': { zh: '等插件准备内容时换了智库', en: 'the library changed while a plugin was preparing it' },
   'pagestore.birth.createdAway': { zh: '已新建「{name}」', en: 'Created "{name}"' },
   'pagestore.birth.open': { zh: '打开', en: 'Open' },
@@ -2166,6 +2167,22 @@ export async function flushAllScopes(strict = false, opts?: { retainOnlineDb?: b
     flushUnifiedScopes(strict),
     flushFileStores(strict, opts?.retainOnlineDb),
   ])
+}
+
+/** File tree and database note rows can rename a note being edited in another panel. */
+export async function renameNoteWithEditors(path: string, newName: string): Promise<string> {
+  const root = usePageStore.getState().vaultRoot
+  await flushAllScopes(true)
+  const release = await holdNotePath(path)
+  let to: string | null = null
+  try {
+    if (usePageStore.getState().vaultRoot !== root) throw new Error(translate('pagestore.rename.vaultChanged'))
+    const next = await amadeus.renamePageFile(path, newName)
+    if (next !== path) to = next
+    return next
+  } finally {
+    await release(to)
+  }
 }
 
 /** 多维表(dbStore 500ms)与白板(drawingStore 800ms)的防抖写也不在 scope store 里。动文件之前不冲的话,
