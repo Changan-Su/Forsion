@@ -1,0 +1,284 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => true) }))
+vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
+
+import { AddonCountChip, AddonRow, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
+import { LocaleProvider } from '../i18n'
+import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { addonOfCard, resetMarketAddonsSupport } from '../services/marketAddons'
+import { collectionRecords, rememberCollection } from '../services/marketCollections'
+import { resetSubscriptionsForTest } from '../services/marketSubscriptions'
+
+type Req = { path: string; method?: string; body?: unknown }
+let routes: Record<string, (req: Req) => { status: number; json?: any }>
+const cloudFetch = vi.fn(async (req: Req) => {
+  const key = `${req.method || 'GET'} ${req.path.split('?')[0]}`
+  const r = routes[key]
+  return r ? r(req) : { status: 404, json: { detail: 'Not found' } }
+})
+let host: HTMLDivElement
+let root: Root
+let store: AddonStore & { install: ReturnType<typeof vi.fn> }
+let have: Set<string>
+const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+const settle = async () => { for (let i = 0; i < 6; i++) await tick() }
+const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
+const qa = (sel: string) => [...document.body.querySelectorAll<HTMLElement>(sel)]
+async function click(el: Element | null) { expect(el, 'element').toBeTruthy(); await act(async () => { (el as HTMLElement).click() }); await settle() }
+async function type(el: Element | null, value: string) {
+  expect(el, 'field').toBeTruthy()
+  const input = el as HTMLInputElement
+  await act(async () => {
+    const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+const calls = (method: string, path?: string) => cloudFetch.mock.calls.map((c) => c[0]).filter((r) => (r.method || 'GET') === method && (!path || r.path === path))
+
+const tally = { id: 'market-p-tally', name: 'tally', version: '1.2.0', packageId: 'tally', setup: () => {} } as AmadeusPlugin
+const addon = (id: string, extra: Record<string, unknown> = {}) => ({
+  id, name: `Add-on ${id}`, type: 'amadeus-plugin', installSlug: `market-${id}`, summary: 's', author: 'demo-kai', latestVersion: '1.0.0', minAppVersion: '2.0.0',
+  addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0' }] }, subscribers: 1, subscribed: false, ...extra,
+})
+const DETAIL = {
+  id: 'c1', name: 'Starter kit', summary: 'Three to begin with', description: 'Line one\nLine two', owner: 'demo-kai', subscribers: 2,
+  parent: { id: 'p-tally', name: 'Tally', installSlug: 'market-p-tally', packageId: 'tally' },
+  items: [
+    { addonId: 'a1', note: 'Start here', available: true, reason: null, item: addon('a1') },
+    { addonId: 'a2', note: null, available: true, reason: null, item: addon('a2') },
+    { addonId: 'cx', note: null, available: true, reason: null, item: addon('cx', { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] }, content: { files: 3, bytes: 2048 } }) },
+    { addonId: 'own1', note: null, available: true, reason: null, item: addon('own1') },
+    { addonId: 'gone', note: null, available: false, reason: 'unlisted', item: { id: 'gone', name: 'Old one', type: 'amadeus-plugin' } },
+  ],
+}
+
+beforeEach(() => {
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  localStorage.setItem('tangu_locale', 'en')
+  resetMarketAddonsSupport(); resetSubscriptionsForTest()
+  setAddonsEnabledForTest(true)
+  cloudFetch.mockClear()
+  have = new Set()
+  routes = {
+    'GET /features': () => ({ status: 200, json: { market_addons: true } }),
+    'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
+    'GET /market/mine/collections': () => ({ status: 200, json: { limit: 50, itemsMax: 50, items: [] } }),
+    'GET /market/items/p-tally/addons': () => ({ status: 200, json: { closed: false, counts: { all: 2 }, items: [addon('a1'), addon('a2', { absorbedBy: [{ parentId: 'p-tally', version: '1.5.0', match: 'same' }] })], total: 2, page: 1, pageSize: 20 } }),
+    'GET /market/items/p-tally/collections': () => ({ status: 200, json: { closed: false, items: [{ id: 'c1', name: 'Starter kit', summary: 'Three to begin with', owner: 'demo-kai', items: 5, available: 4, subscribers: 2 }] } }),
+    'GET /market/collections/c1': () => ({ status: 200, json: DETAIL }),
+    'POST /market/collections/c1/subscribe': () => ({ status: 200, json: { items: [
+      { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'subscribed' }, { addonId: 'cx', result: 'subscribed' }, { addonId: 'own1', result: 'subscribed' }, { addonId: 'gone', result: 'unavailable', reason: 'unlisted' },
+    ] } }),
+    'DELETE /market/items/cx/subscription': () => ({ status: 200, json: { subscribed: false } }),
+    'DELETE /market/items/own1/subscription': () => ({ status: 200, json: { subscribed: false } }),
+  }
+  ;(window as any).tangu = {
+    cloudFetch, marketInstall: vi.fn(), marketDetail: vi.fn(async () => null), appVersion: async () => '2.15.0',
+    authStatus: async () => ({ loggedIn: true, accountId: 'acc-1', username: 'demo-lin' }), onAuthChanged: () => () => {},
+  }
+  usePluginStore.setState({ plugins: [tally] })
+  store = {
+    install: vi.fn(async (c: { installSlug: string }) => { have.add(c.installSlug); return { ok: true } }),
+    installed: (slug) => (have.has(slug) ? { slug, version: '1.0.0' } : undefined),
+    refresh: vi.fn(),
+    openSettings: vi.fn(),
+  }
+  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove()
+  delete (window as any).tangu; setAddonsEnabledForTest(undefined); usePluginStore.setState({ plugins: [] })
+})
+async function mountTab(extra: Record<string, unknown> = {}) {
+  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store, ...extra }))) })
+  await settle()
+  await click(q('[data-addons-view-pick="collections"]'))
+}
+
+describe('what an add-on touches (S7b) and content add-ons', () => {
+  const render = async (raw: Record<string, unknown>) => {
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(AddonRow, { x: addonOfCard(raw, 'p-tally')! }))) })
+    await settle()
+  }
+  it('code: true is never drawn as "changes nothing"; commands list their names; null draws nothing', async () => {
+    await render(addon('x', { touches: { code: true } }))
+    expect(q('[data-addon-touches]')!.dataset.addonTouches).toBe('code')
+    expect(q('[data-addon-touch-code]')!.textContent).toContain('Has code')
+    expect(q('[data-addon-touch-code]')!.textContent).toContain('see all its hooks in the original plugin\'s Add-ons section in Settings')
+    await render(addon('x', { touches: { code: true, commands: { count: 18, names: Array.from({ length: 16 }, (_, i) => `cmd-${i}`) } } }))
+    expect(q('[data-addon-touches]')!.dataset.addonTouches).toBe('code+commands')
+    expect(q('.mk-addon-touch-cmds summary')!.textContent).toBe('Changes how 18 commands look')
+    expect(qa('.mk-addon-touch-cmds code')).toHaveLength(16)
+    expect(q('.mk-addon-touch-cmds')!.textContent).toContain('and 2 more')
+    await render(addon('x', { touches: { code: false, commands: { count: 2, names: ['count', 'reset'] } } }))
+    expect(q('[data-addon-touches]')!.dataset.addonTouches).toBe('commands')
+    expect(q('[data-addon-touch-code]')).toBeNull()
+    for (const touches of [null, undefined, { code: false }, 'junk']) {
+      await render(addon('x', { touches }))
+      expect(q('[data-addon-touches]')).toBeNull()
+    }
+  })
+  it('a content add-on shows its files and size, not touches, and gets no subscribe button in the tab', async () => {
+    await render(addon('c', { addon: { kind: 'content', parents: [] }, content: { files: 12, bytes: 3 * 1024 * 1024 }, touches: { code: true } }))
+    expect(q('[data-addon-content-facts]')!.textContent).toBe('12 files · 3 MB')
+    expect(q('[data-addon-touches]')).toBeNull()
+    await act(async () => root.unmount()); root = createRoot(host)
+    routes['GET /market/items/p-tally/addons'] = () => ({ status: 200, json: { closed: false, counts: { all: 2, content: 1, feature: 1 }, items: [addon('a1'), addon('c', { addon: { kind: 'content', parents: [] }, content: { files: 1, bytes: 10 } })], total: 2, page: 1, pageSize: 20 } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
+    await settle()
+    expect(q('[data-market-addon="a1"] [data-addon-subscribe]')).toBeTruthy()
+    expect(q('[data-market-addon="c"] [data-addon-subscribe]')).toBeNull()
+    expect(q('[data-market-addon="c"] [data-addon-content-facts]')!.textContent).toBe('1 file · 10 B')
+  })
+  it('the row\'s Subscribe is a quiet button (not the solid main one)', async () => {
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
+    await settle()
+    const btn = q('[data-market-addon="a1"] [data-addon-subscribe="off"]')!
+    expect(btn.className).toContain('ghost')
+    expect(btn.className).not.toContain('primary')
+  })
+  it('"N add-ons" only when the server sends a positive count; it opens the add-ons', async () => {
+    const open = vi.fn()
+    for (const n of [undefined, 0, -1, 'x']) {
+      await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(AddonCountChip, { n, onOpen: open }))) })
+      expect(q('[data-addon-count]')).toBeNull()
+    }
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(AddonCountChip, { n: 7, onOpen: open }))) })
+    expect(q('[data-addon-count]')!.textContent).toBe('7 add-ons')
+    await click(q('[data-addon-count]'))
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('collections in the Add-ons tab', () => {
+  it('lists them; a collection shows its entries as add-on rows, taken-down ones greyed and not openable', async () => {
+    await mountTab()
+    expect(q('[data-collection="c1"]')!.textContent).toContain('Starter kit')
+    expect(q('[data-collection="c1"]')!.textContent).toContain('5 add-ons')
+    expect(q('[data-collection="c1"]')!.textContent).toContain('4 available')
+    await click(q('[data-collection-open="c1"]'))
+    expect(q('[data-collection-view="c1"]')!.textContent).toContain('Line one')
+    expect(qa('[data-collection-entries] [data-market-addon]').map((x) => x.dataset.marketAddon)).toEqual(['a1', 'a2', 'cx', 'own1', 'gone'])
+    expect(q('[data-market-addon="a1"] [data-addon-note]')!.textContent).toBe('Start here')
+    expect(q('[data-market-addon="gone"]')!.hasAttribute('data-addon-dim')).toBe(true)
+    expect(q('[data-market-addon="gone"] [data-addon-mark="unavailable"]')!.textContent).toBe('Taken down')
+    expect(q('[data-market-addon="gone"] button.mk-addon-name')).toBeNull()
+    expect(q('[data-market-addon="cx"] [data-addon-subscribe]')).toBeNull() // content: read only
+    expect(q('[data-collection-report]')).toBeNull() // not the plugin's author
+  })
+
+  it('subscribe to all: one card says what each entry does; then the call, the skipped ones off again, installs one by one', async () => {
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    const action = (id: string) => q(`[data-collection-confirm-entry="${id}"]`)!.dataset.collectionConfirmAction
+    expect(['a1', 'a2', 'cx', 'own1', 'gone'].map(action)).toEqual(['install', 'install', 'skip:content', 'skip:mine', 'skip:unavailable'])
+    expect(q('[data-collection-confirm-entry="a2"] [data-collection-confirm-absorbed]')!.textContent).toContain('1.5.0')
+    expect(q('[data-collection-confirm-entry="gone"]')!.textContent).toContain('Skipped: Taken down')
+    expect(q('[data-collection-confirm-go]')!.textContent).toBe('Subscribe to 2')
+    await click(q('[data-collection-confirm-go]'))
+    const order = cloudFetch.mock.calls.map((c) => c[0]).filter((r) => r.method && r.method !== 'GET').map((r) => `${r.method} ${r.path}`)
+    expect(order).toEqual(['POST /market/collections/c1/subscribe', 'DELETE /market/items/cx/subscription', 'DELETE /market/items/own1/subscription'])
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a1', 'a2'])
+    expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('installed')
+    expect(collectionRecords('acc-1')[0]).toMatchObject({ id: 'c1', parentId: 'p-tally', known: ['a1', 'a2', 'cx', 'own1', 'gone'] })
+    await click(q('[data-collection-confirm-done]'))
+    expect(q('[data-collection-confirm]')).toBeNull()
+  })
+
+  it('"Plugin add-ons" off: the card says so and links to the setting; nothing can be subscribed', async () => {
+    setAddonsEnabledForTest(false)
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-collection-confirm] [data-addon-confirm-note="switch-off"]')).toBeTruthy()
+    expect(q<HTMLButtonElement>('[data-collection-confirm-go]')!.disabled).toBe(true)
+    await click(q('[data-collection-confirm] [data-addon-open-setting]'))
+    expect(store.openSettings).toHaveBeenCalledWith('advanced/a-experimental')
+  })
+
+  it('new collection: name, add-ons in order, then one create request (it goes to review)', async () => {
+    await mountTab()
+    routes['POST /market/collections'] = (req) => ({ status: 201, json: { id: 'c9', name: (req.body as { name: string }).name, owner: 'demo-lin', items: [], mine: true, status: 'pending', rev: 1 } })
+    routes['GET /market/collections/c9'] = () => ({ status: 200, json: { id: 'c9', name: 'Mine', owner: 'demo-lin', items: [], mine: true, status: 'pending', rev: 1, parent: DETAIL.parent } })
+    await click(q('[data-collection-new]'))
+    expect(q('[data-collection-editor]')!.textContent).toContain('It goes to review when saved')
+    await type(q('[data-collection-field="name"]'), 'Mine')
+    await click(q('[data-collection-add="a2"]'))
+    await click(q('[data-collection-add="a1"]'))
+    await click(q('[data-collection-up="a1"]'))
+    await click(q('[data-collection-save]'))
+    expect(calls('POST', '/market/collections')[0].body).toEqual({ parentId: 'p-tally', name: 'Mine', summary: '', description: '', items: [{ addonId: 'a1' }, { addonId: 'a2' }] })
+    expect(q('[data-collection-view="c9"]')!.dataset.collectionStatus).toBe('pending')
+    expect(q('[data-collection-own-note]')!.textContent).toContain('only you can see it')
+  })
+
+  it('edit: only the changed text is sent (with rev), then the new order with the rev it got back', async () => {
+    const own = { ...DETAIL, owner: 'demo-lin', mine: true, status: 'approved', rev: 4, textReview: null }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: own })
+    routes['PATCH /market/collections/c1'] = () => ({ status: 200, json: { ...own, rev: 5, textReview: { pending: true } } })
+    routes['PUT /market/collections/c1/items'] = () => ({ status: 200, json: { ...own, rev: 6, textReview: { pending: true } } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-edit="c1"]'))
+    expect(q('[data-collection-editor]')!.textContent).toContain('A new name or description is reviewed again')
+    await type(q('[data-collection-field="summary"]'), 'Better summary')
+    await click(q('[data-collection-remove="a2"]'))
+    await click(q('[data-collection-save]'))
+    expect(calls('PATCH', '/market/collections/c1').map((r) => r.body)).toEqual([{ summary: 'Better summary', rev: 4 }])
+    expect(calls('PUT', '/market/collections/c1/items').map((r) => r.body)).toEqual([{ items: ['a1', 'cx', 'own1', 'gone'].map((addonId) => ({ addonId })), rev: 5 }])
+  })
+
+  it('rejected: the reason shows; the plugin\'s author gets a quiet report link and sends a report', async () => {
+    routes['GET /market/mine'] = () => ({ status: 200, json: { items: [{ id: 'p-tally' }] } })
+    routes['POST /market/mine/p-tally/collections/c1/report'] = () => ({ status: 201, json: { duplicate: false } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-report="c1"]'))
+    await click(q('[data-collection-report-form] button[type="submit"]'))
+    expect(calls('POST', '/market/mine/p-tally/collections/c1/report')[0].body).toEqual({ reason: 'spam' })
+    expect(q('[data-collection-report-done]')!.textContent).toContain('Report sent')
+    await act(async () => root.unmount()); root = createRoot(host)
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, mine: true, status: 'rejected', reviewNote: 'Too thin', rev: 2 } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    expect(q('[data-collection-own-note]')!.textContent).toContain('Not approved: Too thin')
+  })
+
+  it('on a phone: look only — no subscribe, no new, no edit', async () => {
+    ;(window as any).tangu.mobile = true
+    await mountTab()
+    expect(q('[data-collection-new]')).toBeNull()
+    await click(q('[data-collection-open="c1"]'))
+    expect(q('[data-collection-subscribe]')).toBeNull()
+    expect(q('[data-addon-subscribe]')).toBeNull()
+    expect(calls('GET', '/market/mine/collections')).toHaveLength(0)
+  })
+})
+
+describe('Store › Installed: subscribed collections', () => {
+  it('points out entries added since; offers them, never installs on its own; "Not now" marks them seen', async () => {
+    rememberCollection('acc-1', { id: 'c1', parentId: 'p-tally', name: 'Starter kit' }, ['a1', 'cx', 'own1', 'gone'])
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [] } })
+    routes['PUT /market/items/a2/subscription'] = () => ({ status: 200, json: { subscribed: true } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    expect(q('[data-subscribed-collection="c1"]')!.dataset.collectionNew).toBe('1')
+    expect(store.install).not.toHaveBeenCalled()
+    await click(q('[data-collection-look-new="c1"]'))
+    expect(qa('[data-collection-confirm-entry]').map((x) => x.dataset.collectionConfirmEntry)).toEqual(['a2'])
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('PUT').map((r) => r.path)).toEqual(['/market/items/a2/subscription'])
+    expect(calls('POST')).toHaveLength(0) // not the one click again: it would bring back what was dropped
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a2'])
+    expect(collectionRecords('acc-1')[0].known).toContain('a2')
+  })
+})

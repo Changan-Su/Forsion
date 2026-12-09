@@ -18,7 +18,7 @@ import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
-import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
+import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
@@ -26,11 +26,12 @@ import {
   ADDON_KINDS, ADDON_PAGE_SIZE, ADDON_SORTS, canHaveAddons, forgetMarketAddonsSupport, isKnownKind, listAllMarketAddons, listMarketAddons, marketAddonsSupported,
   type AddonAbsorbed, type AddonKind, type AddonSort, type MarketAddon, type MarketAddonsPage,
 } from '../services/marketAddons'
-import { getMarketDetail, type InstalledItem } from '../services/marketService'
+import type { InstalledItem } from '../services/marketService'
 import {
-  baseState, currentAccount, deviceRecord, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, pluginBySlug, subscribeAddon, subscribedTo, SubscriptionError,
-  unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
+  baseState, currentAccount, deviceRecord, isContentAddon, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, pluginBySlug, readMissingBases, subscribeAddon, subscribedTo,
+  SubscriptionError, unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
+import { MarketCollections, SubscribedCollections } from './MarketCollections'
 import { marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
 import { UninstallDialog, type UninstallRow } from './UninstallDialog'
@@ -137,7 +138,85 @@ registerMessages({
   'market.subs.retry': { zh: '重试', en: 'Retry' },
   'market.subs.goneName': { zh: '已删除的拓展', en: 'A deleted add-on' },
   'market.subs.accountMoved': { zh: '登录的账号换了，这次没有订阅。', en: 'The signed-in account changed; nothing was subscribed.' },
+  'market.addons.touchCommands': { zh: '改了 {n} 条命令的样子', en: 'Changes how {n} commands look' },
+  'market.addons.touchCommandsHint': { zh: '改的是原插件的这些命令（标题、快捷键或隐藏）：', en: 'The original plugin\'s commands it changes (title, shortcut or hidden):' },
+  'market.addons.touchMore': { zh: '等 {n} 条', en: 'and {n} more' },
+  'market.addons.touchCode': { zh: '带代码', en: 'Has code' },
+  'market.addons.touchCodeHint': { zh: '它还用代码挂接原插件，这里列不全；装上后在设置里原插件的「拓展」一节看完整的挂接。', en: 'It also hooks into the original plugin from its code, which cannot be listed here; once installed, see all its hooks in the original plugin\'s Add-ons section in Settings.' },
+  'market.addons.contentFacts': { zh: '{n} 个文件 · {size}', en: '{n} files · {size}' },
+  'market.addons.contentFact': { zh: '1 个文件 · {size}', en: '1 file · {size}' },
+  'market.addons.count': { zh: '{n} 个拓展', en: '{n} add-ons' },
+  'market.addons.countOne': { zh: '1 个拓展', en: '1 add-on' },
+  'market.addons.countHint': { zh: '看这个插件的拓展', en: 'See the add-ons for this plugin' },
+  'market.addons.viewLabel': { zh: '拓展或合集', en: 'Add-ons or collections' },
+  'market.addons.view.addons': { zh: '拓展', en: 'Add-ons' },
+  'market.addons.view.collections': { zh: '合集', en: 'Collections' },
 })
+
+/** A size in bytes as people read it (B / KB / MB / GB). */
+export function sizeText(n: number): string {
+  if (n < 1024) return `${n} B`
+  const units = ['KB', 'MB', 'GB']
+  let v = n / 1024
+  let i = 0
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++ }
+  return `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} ${units[i]}`
+}
+
+/**
+ * One add-on as a row (the Add-ons tab, a collection's entries): name, kind and marks, summary, what it touches on the
+ * original plugin (or a content add-on's files), author / subscribers / version. `act` = the action area on the right;
+ * `dim` = it cannot be used now (greyed, with why); `note` = a collection's note on the entry.
+ */
+export function AddonRow({ x, onOpen, act, dim, note }: { x: MarketAddon; onOpen?: (card: MarketCard) => void; act?: ReactNode; dim?: string | null; note?: string | null }) {
+  const { t } = useI18n()
+  const absorbed = x.absorbed
+  const absorbedHint = !absorbed ? '' : absorbed.version
+    ? t(`market.addons.absorbed${absorbed.match === 'same' ? 'Same' : absorbed.match === 'other' ? 'Other' : 'Unknown'}`, { version: absorbed.version })
+    : t('market.addons.absorbedHint')
+  const tag = dim && !x.kind ? null : t(isKnownKind(x.kind) ? `market.addons.tag.${x.kind}` : 'market.addons.tag.other') // a taken-down entry's snapshot has no kind
+  const touches = x.touches
+  const cmds = touches?.commands
+  return <article className={`mk-addon-row${dim ? ' is-dim' : ''}`} data-market-addon={x.id} data-addon-kind={x.kind || 'unknown'} data-addon-dim={dim ? '' : undefined}>
+    <span className="mk-addon-glyph" aria-hidden="true"><Puzzle size={16} /></span>
+    <div className="mk-addon-body">
+      <div className="mk-addon-head">
+        {onOpen && !dim ? <button type="button" className="mk-addon-name" onClick={() => onOpen(x.card)}>{x.name}</button> : <strong className="mk-addon-name">{x.name}</strong>}
+        {tag && <span className="pvb-tag">{tag}</span>}
+        {x.pinned && <span className="pvb-tag is-accent" data-addon-mark="pinned">{t('market.addons.pinned')}</span>}
+        {x.recommended && <span className="pvb-tag is-accent" data-addon-mark="recommended">{t('market.addons.recommended')}</span>}
+        {x.byAuthor && <span className="pvb-tag" data-addon-mark="by-author" title={t('market.addons.byAuthorHint')}>{t('market.addons.byAuthor')}</span>}
+        {absorbed && <span className="pvb-tag" data-addon-mark="absorbed" data-absorbed-match={absorbed.match} title={absorbedHint}>{absorbed.version ? t('market.addons.absorbed', { version: absorbed.version }) : t('market.addons.absorbedNoVersion')}</span>}
+        {dim && <span className="pvb-tag" data-addon-mark="unavailable">{dim}</span>}
+      </div>
+      {!!x.summary && <p className="mk-addon-summary">{x.summary}</p>}
+      {!!note && <p className="mk-addon-note" data-addon-note>{note}</p>}
+      {(!!cmds || !!touches?.code) && <div className="mk-addon-touch" data-addon-touches={touches!.code ? (cmds ? 'code+commands' : 'code') : 'commands'}>
+        {cmds && <details className="mk-addon-touch-cmds"><summary>{t('market.addons.touchCommands', { n: cmds.count })}</summary>
+          <p>{t('market.addons.touchCommandsHint')}</p>
+          <ul>{cmds.names.map((n) => <li key={n}><code>{n}</code></li>)}{cmds.count > cmds.names.length && <li className="mk-muted">{t('market.addons.touchMore', { n: cmds.count - cmds.names.length })}</li>}</ul></details>}
+        {touches!.code && <span className="mk-addon-touch-code" data-addon-touch-code title={t('market.addons.touchCodeHint')}>{t('market.addons.touchCode')}<small>{t('market.addons.touchCodeHint')}</small></span>}
+      </div>}
+      <div className="mk-addon-meta">
+        {!!x.author && <span>{x.author}</span>}
+        <span data-addon-subscribers>{t('market.addons.subscribers', { n: x.subscribers })}</span>
+        {!!x.latestVersion && <span>v{x.latestVersion}</span>}
+        {x.content && <span data-addon-content-facts>{t(x.content.files === 1 ? 'market.addons.contentFact' : 'market.addons.contentFacts', { n: x.content.files, size: sizeText(x.content.bytes) })}</span>}
+      </div>
+    </div>
+    {act && <div className="mk-addon-act">{act}</div>}
+  </article>
+}
+
+/** "N add-ons" on a plugin's Store card and detail header (the server sends `addonCount` only when there are some). */
+export function AddonCountChip({ n, onOpen }: { n: unknown; onOpen?: () => void }) {
+  const { t } = useI18n()
+  if (typeof n !== 'number' || !Number.isFinite(n) || n <= 0) return null
+  const text = n === 1 ? t('market.addons.countOne') : t('market.addons.count', { n })
+  return onOpen
+    ? <button type="button" className="mk-addon-count" data-addon-count={n} title={t('market.addons.countHint')} onClick={(e) => { e.stopPropagation(); onOpen() }}><Puzzle size={11} aria-hidden="true" />{text}</button>
+    : <span className="mk-addon-count" data-addon-count={n}><Puzzle size={11} aria-hidden="true" />{text}</span>
+}
 
 type Tab = 'all' | AddonKind | 'other'
 const KNOWN_COUNT_KEYS = new Set(['all', ...ADDON_KINDS])
@@ -156,6 +235,18 @@ export function useMarketAddonsTab(item: { id: string; type?: string; addon?: un
 }
 
 export function MarketAddons({ item, onOpen, store }: { item: { id: string; name?: string }; onOpen?: (card: MarketCard) => void; store?: AddonStore }) {
+  const { t } = useI18n()
+  // Add-ons or collections: a switch inside the tab (collections are lists of these same add-ons; no new level)
+  const [view, setView] = useState<'addons' | 'collections'>('addons')
+  const switcher = <div className="mk-src-chips mk-addons-view" role="group" aria-label={t('market.addons.viewLabel')} data-addons-view={view}>
+    {(['addons', 'collections'] as const).map((v) => <button key={v} type="button" className="mk-filter-chip" aria-pressed={view === v} data-addons-view-pick={v} onClick={() => setView(v)}>{t(`market.addons.view.${v}`)}</button>)}
+  </div>
+  return view === 'collections'
+    ? <MarketCollections parent={item} onOpen={onOpen} store={store} switcher={switcher} />
+    : <AddonsList item={item} onOpen={onOpen} store={store} switcher={switcher} />
+}
+
+function AddonsList({ item, onOpen, store, switcher }: { item: { id: string; name?: string }; onOpen?: (card: MarketCard) => void; store?: AddonStore; switcher: ReactNode }) {
   const { t } = useI18n()
   const [tab, setTab] = useState<Tab>('all')
   const [sort, setSort] = useState<AddonSort>('default')
@@ -215,39 +306,14 @@ export function MarketAddons({ item, onOpen, store }: { item: { id: string; name
   const closed = !!page?.closed
   const items = page?.items ?? []
   const left = page ? Math.max(0, page.total - items.length) : 0
-  const tagOf = (kind: string) => t(isKnownKind(kind) ? `market.addons.tag.${kind}` : 'market.addons.tag.other')
-
-  const row = (x: MarketAddon) => {
-    const absorbed = x.absorbed
-    const absorbedHint = !absorbed ? '' : absorbed.version
-      ? t(`market.addons.absorbed${absorbed.match === 'same' ? 'Same' : absorbed.match === 'other' ? 'Other' : 'Unknown'}`, { version: absorbed.version })
-      : t('market.addons.absorbedHint')
-    return <article key={x.id} className="mk-addon-row" data-market-addon={x.id} data-addon-kind={x.kind || 'unknown'}>
-      <span className="mk-addon-glyph" aria-hidden="true"><Puzzle size={16} /></span>
-      <div className="mk-addon-body">
-        <div className="mk-addon-head">
-          {onOpen ? <button type="button" className="mk-addon-name" onClick={() => onOpen(x.card)}>{x.name}</button> : <strong className="mk-addon-name">{x.name}</strong>}
-          <span className="pvb-tag">{tagOf(x.kind)}</span>
-          {x.pinned && <span className="pvb-tag is-accent" data-addon-mark="pinned">{t('market.addons.pinned')}</span>}
-          {x.recommended && <span className="pvb-tag is-accent" data-addon-mark="recommended">{t('market.addons.recommended')}</span>}
-          {x.byAuthor && <span className="pvb-tag" data-addon-mark="by-author" title={t('market.addons.byAuthorHint')}>{t('market.addons.byAuthor')}</span>}
-          {absorbed && <span className="pvb-tag" data-addon-mark="absorbed" data-absorbed-match={absorbed.match} title={absorbedHint}>{absorbed.version ? t('market.addons.absorbed', { version: absorbed.version }) : t('market.addons.absorbedNoVersion')}</span>}
-        </div>
-        {!!x.summary && <p className="mk-addon-summary">{x.summary}</p>}
-        <div className="mk-addon-meta">
-          {!!x.author && <span>{x.author}</span>}
-          <span data-addon-subscribers>{t('market.addons.subscribers', { n: x.subscribers })}</span>
-          {!!x.latestVersion && <span>v{x.latestVersion}</span>}
-        </div>
-      </div>
-      {store && !mobile && <div className="mk-addon-act"><AddonSubscribe card={x.card} absorbed={x.absorbed} store={store} shared account={rowAccount} /></div>}
-    </article>
-  }
+  // Content add-ons: no subscribe button (installing one is another step; their row is read only)
+  const row = (x: MarketAddon) => <AddonRow key={x.id} x={x} onOpen={onOpen}
+    act={store && !mobile && x.kind !== 'content' ? <AddonSubscribe card={x.card} absorbed={x.absorbed} store={store} shared account={rowAccount} /> : undefined} />
 
   return <section className="mk-addons" data-market-addons={item.id} aria-busy={loading || undefined}>
     {mobile && <p className="mk-addons-note" data-addons-desktop-only><Monitor size={13} aria-hidden="true" />{t('market.addons.desktopOnly')}</p>}
     <div className="mk-addons-bar">
-      <p className="mk-muted">{t('market.addons.intro')}</p>
+      <div className="mk-addons-lead">{switcher}<p className="mk-muted">{t('market.addons.intro')}</p></div>
       <div className="mk-addons-tools">
         {chips.length > 0 && !closed && <div className="mk-src-chips" role="group" aria-label={t('market.addons.kindsLabel')} data-addons-kinds>
           {chips.map((x) => <button key={x} type="button" className="mk-filter-chip" aria-pressed={tab === x} data-addons-kind={x} onClick={() => pick(x)}>{t(`market.addons.kind.${x}`)}<small>{countOf(x)}</small></button>)}
@@ -280,7 +346,7 @@ export interface AddonStore {
 }
 type AddonCard = MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] }; subscribed?: boolean; absorbedBy?: unknown }
 const parentsOf = (card: AddonCard | null | undefined): AddonParentRef[] => (Array.isArray(card?.addon?.parents) ? card!.addon!.parents! : [])
-const ADDONS_SETTING = 'advanced/a-experimental'
+export const ADDONS_SETTING = 'advanced/a-experimental'
 
 /** Subscribing exists on the desktop only: phones and the web cannot run add-ons. */
 export const canSubscribeHere = (): boolean => !window.tangu?.mobile && !!window.tangu?.marketInstall && !!window.tangu?.cloudFetch
@@ -298,7 +364,7 @@ export function useAddonsLive(on: boolean): boolean {
 }
 
 /** The signed-in account (undefined while asking, null when signed out). `on` false = does not ask. */
-function useAccount(on = true): string | null | undefined {
+export function useAccount(on = true): string | null | undefined {
   const [acc, setAcc] = useState<string | null | undefined>(undefined)
   useEffect(() => {
     if (!on) return
@@ -355,17 +421,29 @@ export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange
     void subscribedTo(card.id).then((v) => { if (alive) setSubscribed(v ?? false) })
     return () => { alive = false }
   }, [card.id, card.subscribed, account])
-  if (!canSubscribeHere() || !account || mine === null || subscribed === null) return null
+  if (!canSubscribeHere() || !account || mine === null || subscribed === null || isContentAddon(card)) return null
   if (mine) return <><span className={`mk-addon-own${wide ? ' is-wide' : ''}`} data-addon-own={card.id}><Check size={13} aria-hidden="true" />{t('market.addons.own')}</span>{fallback}</>
-  const cls = `btn sm${wide ? ' mk-wide-btn' : ''}`
+  const cls = `btn sm${wide ? ' mk-wide-btn' : ' ghost'}`
   const done = (next: boolean) => { setSubscribed(next); onChange?.(next) }
+  // The one wide button on an add-on's own page stays the page's main action; in a list of rows it is a quiet one
   return <>
     {subscribed
       ? <button type="button" className={cls} data-addon-subscribe="on" aria-pressed="true" title={t('market.subs.unsubscribeHint')} onClick={() => setAsking('unsubscribe')}><Check size={13} />{t('market.subs.subscribed')}</button>
-      : <button type="button" className={`${cls} primary`} data-addon-subscribe="off" aria-pressed="false" onClick={() => setAsking('subscribe')}>{t('market.subs.subscribe')}</button>}
+      : <button type="button" className={wide ? `${cls} primary` : cls} data-addon-subscribe="off" aria-pressed="false" onClick={() => setAsking('subscribe')}>{t('market.subs.subscribe')}</button>}
     {asking === 'subscribe' && <AddonSubscribeDialog card={card} absorbed={absorbed ?? absorbedOfCard(card)} store={store} account={account} onClose={() => setAsking(null)} onDone={() => done(true)} />}
     {asking === 'unsubscribe' && <AddonUnsubscribeDialog itemId={card.id} name={card.name} slug={card.installSlug} store={store} account={account} onClose={() => setAsking(null)} onDone={() => done(false)} />}
   </>
+}
+
+/** A Store window reads its plugins a moment after it opens: until then every original plugin would look missing. */
+export function usePluginsLoaded(): boolean {
+  const [loaded, setLoaded] = useState(externalPluginsLoaded)
+  useEffect(() => {
+    if (loaded) return
+    const timer = setInterval(() => { if (externalPluginsLoaded()) setLoaded(true) }, 200)
+    return () => clearInterval(timer)
+  }, [loaded])
+  return loaded
 }
 
 type BaseRow = { p: AddonParentRef; name: string; localVersion: string | null; state: 'ready' | 'missing' | 'old' | 'placeholder' | 'closed' }
@@ -384,13 +462,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const titleId = useId()
   const appVersion = useMarketVersion()
   const plugins = usePluginStore((s) => s.plugins)
-  // A Store window reads its plugins a moment after it opens: until then every original plugin would look missing.
-  const [loaded, setLoaded] = useState(externalPluginsLoaded)
-  useEffect(() => {
-    if (loaded) return
-    const timer = setInterval(() => { if (externalPluginsLoaded()) setLoaded(true) }, 200)
-    return () => clearInterval(timer)
-  }, [loaded])
+  const loaded = usePluginsLoaded()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const alive = useRef(true)
@@ -422,19 +494,9 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
-      // Read every missing original first: one that cannot be installed here, or whose Store version is below what the
-      // add-on needs, stops the whole thing before anything is installed (an adapter must not end up with half its originals)
-      const toInstall: MarketCard[] = []
-      for (const b of missing) {
-        const base = await getMarketDetail(b.p.id)
-        const fit = marketplaceCompatibility(base, appVersion, marketPlatform())
-        if (fit === 'version' || fit === 'platform') throw new Error(t('market.subs.baseIncompatible', { name: b.name }))
-        // A Store version that cannot be compared (none given) is left to the re-check after installing
-        const cmp = b.p.minVersion && base.latestVersion ? compareAppVersions(base.latestVersion, b.p.minVersion) : null
-        if (cmp !== null && cmp < 0) throw new Error(t('market.subs.baseStoreOld', { name: b.name, version: base.latestVersion!, need: b.p.minVersion! }))
-        toInstall.push(base)
-      }
-      for (const base of toInstall) {
+      const read = await readMissingBases(missing, appVersion)
+      if (!read.ok) throw new Error(read.problem === 'incompatible' ? t('market.subs.baseIncompatible', { name: read.name }) : t('market.subs.baseStoreOld', { name: read.name, version: read.version, need: read.need }))
+      for (const base of read.cards) {
         if (!(await store.install(base)).ok) return // the Store said why; nothing subscribed
       }
       const now = usePluginStore.getState().plugins
@@ -545,7 +607,9 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   }, [live, account, tick])
   if (!live || !account) return null
   if (failed) return <section className="mk-subs" data-market-subscriptions="failed"><p role="alert" className="mk-addons-fail">{t('market.subs.loadFail')} <button type="button" className="btn sm" onClick={() => setTick((n) => n + 1)}>{t('market.retry')}</button></p></section>
-  if (!list?.items.length) return null
+  // Collections this device subscribed to: listed with their new entries, even when no add-on is subscribed any more
+  const collections = <SubscribedCollections account={account} store={store} onChange={() => setTick((n) => n + 1)} />
+  if (!list?.items.length) return collections
   const device = deviceRecord(account)
   const switchOn = addonsEnabled()
   const reload = () => { setTick((n) => n + 1); void store.refresh() }
@@ -558,9 +622,11 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     const bases = parentsOf(s.item)
     const waiting = bases.find((p) => baseState(p, plugins) === 'missing')
     const fail = device.failed[s.itemId]
+    const content = isContentAddon(s.item)
     let status: string
     let tone: 'ok' | 'warn' | 'muted' = 'muted'
-    if (!s.available) {
+    if (content && s.available) status = rec ? t('market.subs.st.here') : t('market.addons.tag.content') // installed another way (C7), never as a plugin
+    else if (!s.available) {
       tone = 'warn'
       status = s.reason === 'deleted' || s.reason === 'unlisted' ? t(rec ? 'market.subs.st.delistedHere' : 'market.subs.st.delisted')
         : s.reason === 'parent_closed' ? t('market.subs.st.parentClosed') : s.reason === 'not_addon' ? t('market.subs.st.notAddon') : t('market.subs.st.parentGone')
@@ -569,7 +635,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     else if (device.seen.includes(s.itemId)) status = t('market.subs.st.removedHere')
     else if (waiting) status = t('market.subs.st.waitBase', { name: waiting.name || waiting.packageId })
     else status = t('market.subs.st.notHere')
-    const canInstall = s.available && !rec && !!s.item && switchOn
+    const canInstall = s.available && !rec && !!s.item && switchOn && !content
     const absorbed = s.absorbed[0]
     return <article key={s.itemId} className="mk-addon-row" data-subscription={s.itemId} data-subscription-state={!s.available ? (s.reason ?? 'unavailable') : rec ? 'here' : fail && fail.n >= MAX_FAILS ? 'failed' : 'absent'}>
       <span className="mk-addon-glyph" aria-hidden="true"><Puzzle size={16} /></span>
@@ -594,6 +660,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     {!switchOn && <p className="mk-addons-note" data-subscriptions-switch-off>{t('market.subs.switchOffList')}
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
+    {collections}
     {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
   </section>

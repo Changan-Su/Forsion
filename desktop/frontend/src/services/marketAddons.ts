@@ -25,6 +25,14 @@ export interface AddonAbsorbed {
   /** same = this very release is built in; other = another release of it is; unknown = cannot tell which. */
   match: 'same' | 'other' | 'unknown'
 }
+/**
+ * What an add-on changes on its original plugin, as the server read it from the package it approved (S7b).
+ * `code: true` = it also hooks in from its code, which no list can show: never draw that as "changes nothing".
+ * null = the server does not know (approved before the switch, or the package changed since).
+ */
+export interface AddonTouches { code: boolean; commands: { count: number; names: string[] } | null }
+/** A content add-on's files (what it hands over; the server checked it has no code). */
+export interface AddonContentFacts { files: number; bytes: number }
 export interface MarketAddon {
   id: string
   name: string
@@ -38,6 +46,10 @@ export interface MarketAddon {
   recommended: boolean
   byAuthor: boolean
   absorbed: AddonAbsorbed | null
+  /** Not for content add-ons; null = not known (nothing to draw). */
+  touches: AddonTouches | null
+  /** Content add-ons only. */
+  content: AddonContentFacts | null
   /** The card as the server sent it: opening its own detail page goes through the store's usual path. */
   card: MarketCard
 }
@@ -57,6 +69,21 @@ export const isKnownKind = (kind: string): kind is AddonKind => (ADDON_KINDS as 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '')
 const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : 0)
 
+/** `touches` as the server sends it; anything else = not known. Names: short command ids, at most 16 (the server's cap). */
+export function touchesOf(raw: unknown): AddonTouches | null {
+  if (!raw || typeof raw !== 'object' || typeof (raw as { code?: unknown }).code !== 'boolean') return null
+  const r = raw as { code: boolean; commands?: unknown }
+  const c = r.commands && typeof r.commands === 'object' ? r.commands as { count?: unknown; names?: unknown } : null
+  const names = Array.isArray(c?.names) ? c!.names.filter((x): x is string => typeof x === 'string' && !!x).slice(0, 16) : []
+  const count = typeof c?.count === 'number' && Number.isFinite(c.count) && c.count > 0 ? Math.floor(c.count) : names.length
+  return { code: r.code, commands: count > 0 ? { count, names } : null }
+}
+export function contentFactsOf(raw: unknown): AddonContentFacts | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as { files?: unknown; bytes?: unknown }
+  return typeof r.files === 'number' && typeof r.bytes === 'number' && r.files >= 0 && r.bytes >= 0 ? { files: Math.floor(r.files), bytes: Math.floor(r.bytes) } : null
+}
+
 function absorbedOf(raw: unknown, parentId: string): AddonAbsorbed | null {
   if (!Array.isArray(raw)) return null
   const hit = raw.find((x) => x && typeof x === 'object' && (x as { parentId?: unknown }).parentId === parentId) as { version?: unknown; match?: unknown } | undefined
@@ -65,33 +92,39 @@ function absorbedOf(raw: unknown, parentId: string): AddonAbsorbed | null {
   return { version: typeof hit.version === 'string' && hit.version ? hit.version : null, match }
 }
 
+/** One add-on card as the server sent it (the add-ons list, a collection's entries); null = not a card. */
+export function addonOfCard(raw: unknown, parentId: string): MarketAddon | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const id = str(r.id)
+  if (!id) return null
+  const addon = r.addon && typeof r.addon === 'object' ? (r.addon as { kind?: unknown }) : {}
+  const kind = str(addon.kind)
+  return {
+    id,
+    name: str(r.name) || id,
+    summary: str(r.summary),
+    author: str(r.author),
+    latestVersion: str(r.latestVersion) || null,
+    kind,
+    subscribers: num(r.subscribers),
+    pinned: r.pinned === true,
+    recommended: r.recommended === true,
+    byAuthor: r.byAuthor === true,
+    absorbed: absorbedOf(r.absorbedBy, parentId),
+    touches: kind === 'content' ? null : touchesOf(r.touches),
+    content: kind === 'content' ? contentFactsOf(r.content) : null,
+    card: raw as MarketCard,
+  }
+}
+
 /** Parse one answer defensively: anything that is not the shape we know reads as a failed load, never as half a list. */
 export function parseAddonsPage(json: unknown, parentId: string, asked: { page: number; pageSize: number }): MarketAddonsPage {
   if (!json || typeof json !== 'object' || !Array.isArray((json as { items?: unknown }).items)) throw new Error('Unexpected add-ons answer')
   const body = json as { closed?: unknown; counts?: unknown; items: unknown[]; total?: unknown; page?: unknown; pageSize?: unknown }
   const counts: Record<string, number> = {}
   if (body.counts && typeof body.counts === 'object') for (const [k, v] of Object.entries(body.counts as Record<string, unknown>)) counts[k] = num(v)
-  const items = body.items.flatMap((raw): MarketAddon[] => {
-    if (!raw || typeof raw !== 'object') return []
-    const r = raw as Record<string, unknown>
-    const id = str(r.id)
-    if (!id) return []
-    const addon = r.addon && typeof r.addon === 'object' ? (r.addon as { kind?: unknown }) : {}
-    return [{
-      id,
-      name: str(r.name) || id,
-      summary: str(r.summary),
-      author: str(r.author),
-      latestVersion: str(r.latestVersion) || null,
-      kind: str(addon.kind),
-      subscribers: num(r.subscribers),
-      pinned: r.pinned === true,
-      recommended: r.recommended === true,
-      byAuthor: r.byAuthor === true,
-      absorbed: absorbedOf(r.absorbedBy, parentId),
-      card: raw as MarketCard,
-    }]
-  })
+  const items = body.items.flatMap((raw): MarketAddon[] => { const x = addonOfCard(raw, parentId); return x ? [x] : [] })
   const total = typeof body.total === 'number' ? num(body.total) : items.length
   return { closed: body.closed === true, counts, items, total, page: num(body.page) || asked.page, pageSize: num(body.pageSize) || asked.pageSize }
 }

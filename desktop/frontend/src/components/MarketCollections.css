@@ -1,0 +1,40 @@
+/* Store detail page → "Add-ons" tab → "Collections" (C6). Rows are the add-on rows (MarketAddons.css); this file adds
+   the collection's own head, the owner's and the plugin author's controls, the editor and the one confirm card. */
+.mk-coll-row .pvb-tag[data-tone='accent'] { color: var(--accent-ink); }
+.mk-coll-row .pvb-tag[data-tone='warn'] { color: var(--warning); }
+.mk-coll-mine { display: grid; gap: 4px; margin-top: 8px; }
+.mk-coll-mine h4 { margin: 0; color: var(--text-sec); font-size: var(--ui-font-meta); font-weight: 600; }
+.mk-coll-back { justify-self: start; }
+.mk-coll-head { display: grid; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.mk-coll-title { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--accent-ink); }
+.mk-coll-title h3 { min-width: 0; margin: 0; color: var(--text); font-size: var(--ui-font-title); font-weight: 600; overflow-wrap: anywhere; }
+.mk-coll-summary { margin: 0; color: var(--text-sec); overflow-wrap: anywhere; }
+.mk-coll-desc { margin: 0; color: var(--text-muted); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mk-coll-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* Reporting is a quiet link at the end, not a button (as on the submissions page). */
+.mk-coll-report-link { margin-left: auto; padding: 0; border: 0; background: none; color: var(--text-faint); font: inherit; font-size: var(--ui-font-meta); cursor: pointer; }
+.mk-coll-report-link:hover { color: var(--text-sec); text-decoration: underline; }
+.mk-coll-report { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--overlay-light); font-size: var(--ui-font-meta); }
+.mk-coll-report fieldset { display: grid; gap: 8px; margin: 0; padding: 0; border: 0; }
+.mk-coll-report label { display: grid; gap: 4px; color: var(--text-sec); }
+.mk-coll-report select, .mk-coll-report textarea { font: inherit; }
+.mk-coll-report p { margin: 0; }
+/* The one confirm card: long collections scroll inside the card, the buttons stay. */
+.mk-coll-confirm-list { max-height: min(52vh, 420px); overflow-y: auto; }
+.mk-coll-confirm .un-tx small.mk-coll-absorbed { color: var(--text-sec); }
+.mk-coll-confirm .un-pill { max-width: 46%; white-space: normal; text-align: right; }
+/* The editor. */
+.mk-coll-editor { width: min(560px, calc(100vw - 32px)); }
+.mk-coll-form { display: grid; gap: 10px; margin: 0; padding: 0; border: 0; min-width: 0; }
+.mk-coll-form label { display: grid; gap: 4px; color: var(--text-sec); font-size: var(--ui-font-meta); }
+.mk-coll-form input, .mk-coll-form textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-input, transparent); color: var(--text); font: inherit; font-size: var(--ui-font-body); }
+.mk-coll-pick { display: grid; gap: 6px; min-width: 0; }
+.mk-coll-pick-head { color: var(--text-sec); font-size: var(--ui-font-meta); }
+.mk-coll-picked, .mk-coll-candidates { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; max-height: 180px; overflow-y: auto; }
+.mk-coll-picked li, .mk-coll-candidates li { display: flex; align-items: center; gap: 4px; min-width: 0; padding: 2px 0; }
+.mk-coll-picked li[data-dim] .mk-coll-pick-name { color: var(--text-faint); }
+.mk-coll-pick-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mk-coll-ed-hint { margin: 8px 0 0; font-size: var(--ui-font-meta); }
+.am-app .mk-coll-editor .dialog-btn:disabled { opacity: .5; cursor: default; }
+/* Store › Installed → "Subscribed collections". */
+.mk-coll-subs { display: grid; gap: 8px; margin-top: 12px; }
