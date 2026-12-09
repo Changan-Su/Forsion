@@ -24,7 +24,10 @@ save a copy after every export", "add a button to it"); that is still an add-on:
   succeeds and each `ctx.activity.log` it accepts, so a base that saves on every click can be followed save by save (a
   read gets the latest saved state, which may already be a few clicks on: compare with what you last saw);
 - read its data (vault files, saved JSON, data folder) to export, count or show something;
-- add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views.
+- add a button, badge or line to its views, an item to its menus, a style; bring its own commands and views;
+- **join two installed plugins** ("when the timer finishes, show my water count", "after a review round, put it on the
+  calendar"): one add-on that extends **both** (an adapter), reacting to one and reading / showing the other. See
+  "Add-ons on two plugins (adapters)" below; don't make two add-ons, and don't pick just one base.
 
 It is **not** an add-on only when what the base already computes or saves must come out different: how it calculates
 (a scheduling or scoring algorithm, a parser), an action's own steps, or replacing an action. Anything new after its
@@ -76,7 +79,9 @@ them in place, even when a sample has the same name as the plugin the user insta
   `extends` with apiVersion 1 is refused everywhere (old hosts would run it as an ordinary plugin).
 - `extends.id` is the base's manifest id (package name). The host resolves it to the runtime id, so a base installed
   from the store (`market-<UUID>`) matches too. `market` (store slug) and `minVersion` are optional.
-- One base only for now. A two-item array parses but is refused ("add-ons on two plugins are not supported yet").
+- One base, or two (an **adapter**, 2026-12-09+): `"extends": [{ "id": "<a>" }, { "id": "<b>" }]`, see "Add-ons on two
+  plugins (adapters)". Three or more are refused. An adapter can't use manifest `overlay` (refused): change commands
+  in code with `ctx.bases["<id>"].commands.overlay`.
 - An add-on cannot extend another add-on (refused, `blocked: 'invalid'`).
 - `main` may be omitted when there is no `main.js` (a data-only add-on): it loads with empty code.
 - `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
@@ -85,7 +90,7 @@ them in place, even when a sample has the same name as the plugin the user insta
 ## Lifecycle
 
 `extends` counts as a prerequisite (`requiresPlugins`): the base starts first; stopping, uninstalling or replacing the
-base stops the add-on first and brings it back afterwards. Turning the add-on on or off, or its setup failing, never
+base stops the add-on first and brings it back afterwards. An adapter needs both bases installed and on. Turning the add-on on or off, or its setup failing, never
 re-runs the base's setup and never closes the base's open tabs.
 
 ## The add-on's ctx
@@ -94,6 +99,9 @@ re-runs the base's setup and never closes the base's open tabs.
   members `commands` (`before` / `after` / `overlay`), `on(signal, fn)`, `files(glob)`, `data.read()`,
   `storage.readText` / `storage.list`, `view(viewId)` (`insert` / `on` / `text`), `style(css)`, `menu(match).add(item)`.
   All of them work now (sections below). `ctx.base` is `undefined` on a non-add-on plugin.
+- `ctx.bases` (2026-12-09+): one object like `ctx.base` per plugin in `extends`, keyed by the id written there:
+  `ctx.bases["flashcards"]`. On a one-base add-on it is the same object as `ctx.base`. On an adapter `ctx.base` throws
+  (`addon-use-bases`, naming `ctx.bases`): every hook goes through `ctx.bases["<id>"]`.
 - `ctx.account` has **no `request`** in an add-on (status, login / logout, subscribe and entitlements stay). An add-on
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
@@ -324,6 +332,45 @@ that settles one microtask later (same value / reason).
   base version is compared again, and rolling the base back to the allowed version resumes reads. Still guard against
   missing fields yourself.
 
+## Add-ons on two plugins (adapters, 2026-12-09+)
+
+When the request joins two installed plugins, write **one** add-on that extends both. Read both packages in step 2
+(ids, events, commands, views, data) and check every name on the plugin it belongs to.
+
+```json
+"apiVersion": 2,
+"extends": [{ "id": "flashcards", "minVersion": "1.3.0" }, { "id": "habits", "name": "习惯" }]
+```
+
+```js
+const cards = ctx.bases['flashcards']   // the id written in extends; ctx.base throws on an adapter
+const habits = ctx.bases['habits']
+cards.on('activity:review', async () => {
+  const saved = await habits.data.read()      // read-only, like any add-on
+  ctx.notify?.(`Streak: ${saved?.streak ?? 0} days`)
+})
+```
+
+- **When it runs**: only while both are installed and on. With one missing, Settings shows "Waiting for <name>" (the
+  `name` you wrote in `extends`, else the id): not an error, no failure count, no inbox letter; it starts once the
+  other is installed. Uninstalling one keeps the adapter; uninstalling both sends it to the Trash with them
+  (development copies are never trashed).
+- **Each side is checked on its own**: a base upgrade checks only the hooks on that base. A required hook that no
+  longer matches pauses that side's hooks only; the add-on is "partial" while the other side still runs, and paused
+  only when nothing runs. Saved records, data-format baselines and upgrade notes are kept per side.
+- **Settings**: the adapter is listed under both plugins ("Works with <other>"), with one switch (off on one page = off
+  on both). **Original only** on either plugin pauses the whole adapter: half of it makes no sense.
+- **Reading data**: allowed or refused per base (a later install card will ask once per side); don't assume that being
+  able to read one side means the other.
+- **No loops**: each event carries `cause`, the add-ons whose callbacks led to it (oldest first; absent when the user
+  or the base did it). The host never delivers to an adapter an event it caused itself (you log on B while handling
+  A's event → B's event doesn't come back to you), stops a chain once 4 add-ons are on it, and holds an adapter's
+  signals for a while after it is woken by its two plugins in turn 8 times, each within 1.5 s. Don't build loops on
+  purpose, and don't count on these guards: a base that reacts long after your callback returned is caught only by the
+  last one.
+- **Samples** are recorded per "add-on version @ both base versions" and run again when either base changes version;
+  the samples sandbox copies both bases. The development sandbox copies both as well (the status lists each).
+
 ## Where the user sees an add-on, and how it gets stopped
 
 - **Settings › Plugins › <base plugin>** has an **Add-ons** section (only while the experimental switch is on): one row
@@ -408,7 +455,7 @@ name and type but switches it from seconds to milliseconds passes the checkup. S
 
 ## Testing an add-on in the plugin sandbox
 
-`plugin_sandbox` `start` with the add-on's folder. The sandbox copies the base from the user's Forsion (`plugins/<its
+`plugin_sandbox` `start` with the add-on's folder. The sandbox copies the base (an adapter: both bases) from the user's Forsion (`plugins/<its
 folder>`, the package only: none of its data, so its vault and saved JSON start empty), switches Plugin add-ons on inside
 the sandbox (only when the plugin under test is an add-on), and lands on the base's Space or view. `command` runs the
 base's commands as well as the add-on's; `screenshot` with `view` opens the base's view by its id. The status line says

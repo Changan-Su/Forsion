@@ -711,7 +711,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
 
 - `extends` requires `"apiVersion": 2`: older Forsion versions block 2 as incompatible. An add-on written with apiVersion 1 is refused everywhere (older versions would run it as an ordinary plugin).
 - `extends.id` is the base's package name (manifest id). A base installed from the store (runtime id `market-<UUID>`) is recognised too. `market` and `minVersion` are optional.
-- One base only for now. A two-item array parses but is refused with a reason. An add-on cannot extend another add-on.
+- One base, or two (an adapter, 2026-12-09+): `"extends": [{ "id": "<a>" }, { "id": "<b>" }]`, see "Add-ons on two plugins: adapters" below. Three or more are refused with a reason. An add-on cannot extend another add-on.
 - A data-only add-on without `main.js` may leave out `main`; it loads with empty code.
 - No engine half: no top-level `tangu-plugins/`, `skills/` or `agents/` folder (any case, anything inside). The desktop refuses it, the store refuses it before unpacking, and the engine skips every package whose manifest has `extends`.
 - The store won't turn an installed ordinary plugin into an add-on in place (files from the old version would survive the unpack): publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
@@ -721,7 +721,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
 
 **Lifecycle**: `extends` counts as a prerequisite (like `requiresPlugins`). The base starts first; disabling, uninstalling or updating the base stops the add-on first, and it comes back with the base. Turning the add-on on or off, or its setup failing, never re-runs the base's setup or closes the base's open tabs.
 
-**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described in "Hooking the base's commands", `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
+**The add-on's ctx**: it gets `ctx.base` (the base's runtime `id`, package `packageId`, installed `version`, `commands`, described in "Hooking the base's commands", `view` / `style` / `menu`, described in "Adding to the base plugin's UI", and `on` / `files` / `data` / `storage`, described in "Listening to what the base tells the host" and "Reading the base's data"). An adapter on two bases uses `ctx.bases["<base id>"]` instead (one per base, with the same members as `ctx.base`; on a one-base add-on the single entry in `ctx.bases` is `ctx.base`). Its `ctx.account` has **no `request`**: an add-on cannot call Forsion's cloud with the user's account. Everything else is the add-on's own: its own data, its own `network` list, its own working folder `Plugins/<add-on id>`. It never inherits the base's permissions.
 
 ### Choosing hooks
 
@@ -854,6 +854,39 @@ const entries = await ctx.base.storage.list()          // its data folder (the a
 - Bases known to keep tokens in their JSON (Server admin, Health, the Obsidian bridge, plus Extend and Business) are sealed by plugin identity (`err.reason === 'sealed'`). The keychain (`ctx.secrets`) and the account channels the host holds are never available.
 - `data.read()` hands out a view that records access: the host keeps a local note of which fields you read (paths and types only, no values), which the host uses to check for a data format change when the base changes version (next item). Objects you enumerate (`Object.keys`, `for…in`, spreading) and keys you probe with `in` / `hasOwnProperty` are recorded as markers too: you already treat those as "may be missing", so the host never reports them as gone. It can't be passed to `postMessage` or IndexedDB directly; copy it first with `JSON.parse(JSON.stringify(x))`.
 - **Data format changed after the base updated**: when the base has changed version, before `data.read()` hands out the data, the host compares the fields you read in the last allowed version with the JSON on disk now. It pauses only on a definite change: the object holding a field is still there but the field is gone, or the field's type is none of the types you read before (`null` doesn't count). Anything it can't tell doesn't pause: no file yet, an unreadable file, nothing read in the last version, fields inside array items, and keys that look like data (with digits, dots or slashes, such as card ids, dates and file names). When it pauses, only your reads of this JSON stop: `data.read()` rejects with `err.code === 'addon-data-denied'` and `err.reason === 'data-changed'`, and the message names the fields; your other hooks, the data folder and vault files keep working. Your row in Settings shows "Data format changed · Needs your OK", and reads resume when the user clicks "Turn on anyway". That choice is saved per add-on and base version, so it survives a restart; the next base version is compared again; rolling the base back to the allowed version resumes reads on its own. When the host can't compare it treats the data as unchanged, so your add-on should still cope with missing fields.
+
+### Add-ons on two plugins: adapters (2026-12-09+)
+
+When the user wants two installed plugins joined ("log a glass of water whenever the timer finishes", "check in a habit after each review round"), write **one** add-on that sits on both: not two add-ons, and not just one of the two bases. Read both bases' manifests and code, and check every command, view and activity name against the plugin it belongs to.
+
+```json
+{
+  "id": "flashcards-habits",
+  "name": "复习打卡", "nameEn": "Review check-in",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "extends": [{ "id": "flashcards", "minVersion": "1.3.0" }, { "id": "habits", "name": "Habits" }]
+}
+```
+
+```js
+const cards = ctx.bases['flashcards']   // keyed by the id written in extends; ctx.base throws on an adapter
+const habits = ctx.bases['habits']
+cards.on('activity:review', async () => {
+  const saved = await habits.data.read()      // read-only, as for any add-on
+  ctx.notify?.(`Streak: ${saved?.streak ?? 0} days`)
+})
+```
+
+- **Manifest**: two entries in `extends`, each like the one-base form (`id` required, `market` and `minVersion` optional), plus an optional `name`: what Settings shows while that base is missing. Three or more are refused. An adapter can't use the manifest `overlay` (refused with a reason): to change a command's title or key, call `ctx.bases["<id>"].commands.overlay(...)` in code.
+- **Code**: `ctx.bases["<id>"]` holds one object per base, with exactly the members of `ctx.base` (`commands`, `view`, `style`, `menu`, `on`, `files`, `data`, `storage`). Reading `ctx.base` on an adapter throws (`addon-use-bases`): every hook goes through `ctx.bases`.
+- **When it runs**: only while both bases are installed and on. With one missing, its row in Settings says "Waiting for “<that base's name>”" (the `name` written in `extends`, else the id): not an error, no failure count, no inbox message; it starts as soon as that base is installed. Uninstalling one base keeps the adapter, now waiting for it; only when both are uninstalled does it go to the Trash with them (development copies never do).
+- **Each side counts on its own**: when one base changes version, only the hooks on that base are checked; a required hook that no longer matches pauses that base's hooks only. While the other side still runs, the add-on runs in part; it is paused as a whole only when no hook is left running. Check records, data format baselines and the notes in the upgrade summary are kept per side, and the summary counts an adapter once. In the check before a swap it appears in each base's own check.
+- **In Settings**: the "Add-ons" sections of both bases list it, with the small line "Works with “<the other>”". There is one switch: off on one page is off on both. **Original only** on either base pauses the whole adapter (half an adapter makes no sense), and its row says which base turned it on.
+- **Reading data**: allowed or refused per base. Being able to read one side doesn't mean you can read the other.
+- **No loops**: every event carries `cause`, the chain of add-ons that led to it (oldest first; absent when the user or the base itself did it). The host never hands an adapter an event it caused itself (you make B log an activity while handling A's event: that event from B doesn't come back to you); it stops delivering along a chain that already has 4 add-ons on it; and when an adapter is woken by its two bases in turn 8 times, each within 1.5 seconds of its previous callback ending, the host holds its signals until things have been quiet for 1.5 seconds. Don't build loops on purpose, and don't rely on these guards: a base that reacts long after your callback returned is only caught by the last one.
+- **Samples** are recorded per "add-on version @ both base versions" and run again when either base changes version. The samples sandbox and the development plugin sandbox both copy both bases, and the status has a line for each.
 
 ### Trying an add-on in the plugin sandbox
 
