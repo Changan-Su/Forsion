@@ -260,7 +260,10 @@ async function runC2() {
       await addonsTab(sp)
       check('rows carry their buttons', await waitUntil(async () => await row(sp, C2.pro).locator('[data-addon-subscribe]').count() === 1 && await row(sp, C2.notes).locator('[data-addon-own]').count() === 1, 15_000))
       check('rows: nothing sticks out sideways', await c2Shot(sp, '1-rows') === 0)
-      await row(sp, C2.pro).locator('[data-addon-subscribe="off"]').click()
+      // the card for "Tally extra" (installs Tally first, then subscribes) while lin has not subscribed to it yet, i.e. on a
+      // fresh seed before --subscribe; after that its button unsubscribes, so fall back to "Tally pro" (a blocked card)
+      const cardRow = await row(sp, C2.extra).locator('[data-addon-subscribe="off"]').count() === 1 ? C2.extra : C2.pro
+      await row(sp, cardRow).locator('[data-addon-subscribe="off"]').click()
       await sp.locator('[data-addon-confirm]').waitFor()
       check('confirm card: nothing sticks out sideways', await c2Shot(sp, '2-card') === 0)
       await sp.keyboard.press('Escape')
