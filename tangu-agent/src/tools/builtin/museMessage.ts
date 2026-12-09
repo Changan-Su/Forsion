@@ -48,7 +48,11 @@ async function sendCard(userId: string, text: string, card: any, signal?: AbortS
     const block = await inboxListBlocked(userId);
     if (block) return block;
     const items = await inboxListItems(userId, Array.isArray(card.items) ? card.items : []);
-    if (!items.length) return 'Error: none of those are unread messages that need the user to act.';
+    if (!items.length) {
+      return items.listed
+        ? 'Error: you already listed those for the user; they stay in the inbox. Do not bring them up again, in a card or a plain message.'
+        : 'Error: none of those are unread messages that need the user to act.';
+    }
     const r = await postMuseCard(userId, { kind: 'inbox-list', key: 'inbox-list', payload: { items, lead: text }, text });
     return r.ok ? `Sent a list of ${items.length}.` : r.error;
   }
