@@ -2,7 +2,10 @@ import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skill
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
-import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { mergeSyncContent,withContentWriteLock,contentSyncOwnership,contentSyncOwnershipV2,contentSyncOwnedStrict,agentContentHooks,recoverHumanRows,CONTENT_MERGE_FAMILIES,CONTENT_SETTINGS_PARTITION,MIRROR_RETIRE } from './contentSyncHost'
+import { createLegacyHumanGate,gateLegacyContentSync } from './legacyHumanGate'
+/** 卡三 §7:旧的账号级内容同步跟不上 Human 库时的最低 Extend 版本闸(记录在 forsionHome;装载 Extend 时记下实际版本)。 */
+const legacyHumanGate = createLegacyHumanGate(() => forsionHomeDir())
 import { asrBackendFor } from './asrSelection'
 import { qwenVoiceInputUrl, registerVoiceInputStream } from './voiceInputStream'
 import { voiceInputCloudUrl } from '../shared/voiceInputStream'
@@ -4053,6 +4056,8 @@ app.whenReady().then(async () => {
     if (firstBootPrefetch !== 'skipped') corePluginUpdater.reset()
     activeVaultHost.register(ipcMain)
     onlineLandingHost.register(ipcMain)
+    const contentAccountId = (): string | null => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') }
+    const agentHooks = agentContentHooks(tanguDataDir(), contentAccountId)
     const host: CloudHost = {
       serviceRoutesReady: () => { extendServiceRoutesReady = true },
       vaultRoutePreference: async () => (await deviceRoutes.get()).preferences.vault || 'auto',
@@ -4109,17 +4114,17 @@ app.whenReady().then(async () => {
       // ── 智库同步第 1 步起:两套引擎每轮交一行同步记录(存取在 syncRecords.ts,按账号一份)──
       syncRecords: syncRecordSink,
       contentSync: {
-        roots: async () => {
+        // 卡三 §7:roots / claim / changed 套上最低 Extend 版本闸(低于记下的版本:roots 回空,claim / changed 抛 extend_too_old)
+        ...gateLegacyContentSync(legacyHumanGate, async () => {
           const cfg=await readAmadeusConfig()
           return [{prefix:'',root:forsionWorkspaceDir()},{prefix:'agents',root:join(tanguDataDir(),'agents')},
             {prefix:'human',root:join(tanguDataDir(),'human')},{prefix:'Amadeus',root:syncVaultRoot(cfg)??join(forsionWorkspaceDir(),'Amadeus')}] // 切库不换同步根(vaultList.ts)
-        },
-        ...contentSyncOwnership({
+        }, contentSyncOwnership({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
           // 认领同步归属要等新引擎起来再写:不延后(engine_restart)
           ensureBackend: () => ensureBackend('engine_restart'), loadConfig, backendStatus: () => backend.getStatus(), engineToken: () => backend.getToken(),
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
-        }),
+        })),
         // 智库同步第 2 步:按库根认领(契约 §3.7)。新 Extend 有它就不调上面的 claim / changed
         ownership: contentSyncOwnershipV2({
           accountId: () => { const c = loadTanguCreds(); return forsionAccountId(c.cloudUrl || '', c.token || '') },
@@ -4128,6 +4133,7 @@ app.whenReady().then(async () => {
           readV2: (account) => readSyncOwnershipV2(account),
           writeV2: (account, next) => writeSyncOwnershipV2(account, next),
           bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
+          humanLocked: () => legacyHumanGate.blocked(), // 卡三 §7:低于最低版本的 Extend 不许把 human 改回去
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
           entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
           legacyOwned: (account) => contentSyncOwnedStrict(account),
@@ -4137,7 +4143,11 @@ app.whenReady().then(async () => {
         mergeFamilies: CONTENT_MERGE_FAMILIES,
         settingsPartition: CONTENT_SETTINGS_PARTITION,
         mirrorRetire: MIRROR_RETIRE, // 智库同步第 3 步:认 ownership 的 mirrorRetired(只停镜像)
-        agentFiles: agentContentHooks(tanguDataDir(),()=>{const c=loadTanguCreds();return forsionAccountId(c.cloudUrl||'',c.token||'')}),
+        agentFiles: agentHooks,
+        // 卡三:找回区「放回被换掉的那几条」、小组件删除意图、发布前记最低 Extend 版本
+        recoverRows: (o) => recoverHumanRows(tanguDataDir(), contentAccountId, o),
+        widgetPurgeIntents: () => agentHooks.widgetPurgeIntents(),
+        retireLegacyHuman: (o) => legacyHumanGate.retire(o),
         withWriteLock:(path,commit)=>withContentWriteLock(path,tanguDataDir(),commit),
         trash: (p) => shell.trashItem(p),
       },
@@ -4151,7 +4161,8 @@ app.whenReady().then(async () => {
     const off = (await loadConfig()).disabledBundles
     initBundleSwitches(Array.isArray(off) ? off.filter((x): x is string => typeof x === 'string') : [])
     for (const s of bundleSources) if (s.desktop && bundleOff(s.id)) console.log(`[cloud-host] ${s.id} 已在插件页停用,不装载主进程半身`)
-    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData') })
+    const loaded = await loadBuiltinDesktopEntries({ pluginsRoot: join(forsionHomeDir(), 'plugins'), sources: bundleSources.filter((s) => !bundleOff(s.id)), appVersion: app.getVersion(), host, tempRoot: app.getPath('userData'),
+      beforeRegister: (id, version) => { if (id === 'forsion-extend') legacyHumanGate.setLoadedExtend(version) } }) // 卡三 §7:按验签通过、实际装载的版本放闸
     if (!loaded.includes('forsion-extend')) { cloudChannels.clear(); unitsListHandler = null }
     // 旧 remotesync 的握手(remotesync/legacySeal.ts):Extend 不在 = 这次启动没有新同步,交还给 remotesync;在 = 等它在 60 秒内握手
     legacyRemoteSync.extendLoaded(loaded.includes('forsion-extend'))

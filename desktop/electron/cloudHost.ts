@@ -36,7 +36,7 @@ export interface CloudHost {
     roots(): Promise<Array<{prefix:string;root:string}>>
     claim(owned:boolean,expectedAccount?:string): Promise<void>
     changed(expectedAccount?:string): Promise<void>
-    merge(path:string,ours:string,base:string|null,theirs:string): {content:string;conflict:boolean}|null
+    merge(path:string,ours:string,base:string|null,theirs:string): {content:string;conflict:boolean;details?:import('../../tangu-agent/src/contracts/dbRowMerge').DbMergeDetails}|null
     /** 11-10 起:merge() 按自己规则合并的可选族(contentSyncHost.CONTENT_MERGE_FAMILIES,现在是 ['settings'])。老宿主没有 → Extend 不碰这些族。 */
     mergeFamilies?: readonly string[]
     settingsPartition?: 'account'
@@ -49,7 +49,17 @@ export interface CloudHost {
       /** 12-09 起(可选,卡三 §6.4 / §10.2a):B 的两份影子严格读,只回 {seq, hash, pending}(contentSyncHost.HumanShadowVersions)。
        *  scope 不是当前账号的 → settings 为 null;任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings。老宿主没有 → 不迁。 */
       shadowVersions?(scope:string): Promise<import('./contentSyncHost').HumanShadowVersions>
+      /** 12-09 起(可选,卡三 §6.1 D5):B 的同意,存着的值(不看 owner 位)。master null = 总闸没设过;读不出抛 consent_unreadable。 */
+      humanConsent?(scope:string): Promise<{master:boolean|null;agentShared:boolean}>
+      /** 12-09 起(可选,卡三 §3):小组件数据的删除意图(id = 'WidgetData/<id>')。读不懂抛 widget_intents_unreadable。 */
+      widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
     }
+    /** 12-09 起(可选,卡三 §5 D8):在写锁下把合并换掉的格逐条放回。account 给了要等于当前账号。 */
+    recoverRows?(o:{path:string;lost:import('./contentSyncHost').HumanLost[];account?:string}): Promise<{restored:number;skipped:number}>
+    /** 12-09 起(可选,卡三 §10.2a):小组件数据的删除意图;同 agentFiles.widgetPurgeIntents。 */
+    widgetPurgeIntents?(): Promise<Array<{id:string;at:number}>>
+    /** 12-09 起(可选,卡三 §7 D7):发布 Human 库之前记下最低能跟上的 Extend 版本;之后低于它的 Extend 拿到的 roots() 为空、claim / changed 被拒。 */
+    retireLegacyHuman?(o:{minExtend:string}): Promise<void>
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
      *  有它 → 新 Extend 不再调 claim / changed;老宿主没有 → Extend 进兼容模式。claim / changed 原样留给老 Extend。 */
     ownership?: {
@@ -190,6 +200,8 @@ export interface LoadDesktopEntriesOpts {
   tempRoot: string
   /** 测试注入;缺省 import(file://)。 */
   importer?: (file: string) => Promise<Record<string, unknown>>
+  /** 卡三 §7:这份验签通过、马上要 register 的包是哪个版本(register 之前调;装不上的不调)。宿主据此放最低版本闸。 */
+  beforeRegister?: (id: string, version: string) => void
   log?: (m: string) => void
 }
 
@@ -255,6 +267,7 @@ export async function loadBuiltinDesktopEntries(o: LoadDesktopEntriesOpts): Prom
         log(`[cloud-host] ${manifest.id}@${manifest.version} 的入口没有导出 registerCloud,不装载`)
         continue
       }
+      o.beforeRegister?.(manifest.id, String(manifest.version))
       await register(o.host)
       loaded.push(manifest.id)
       log(`[cloud-host] 已装载 ${manifest.id}@${manifest.version}(${dir})`)

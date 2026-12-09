@@ -20,6 +20,7 @@ import { join } from 'node:path';
 import { agentsDir, humanDir, tanguHome, WORKSPACE_DIR_NAME } from '../core/tanguHome.js';
 import { assertSyncPath, atomicSyncWrite, readSyncBytes, validSyncSlug } from './agentSyncPaths.js';
 import { withMemoryDirectoryLockRetry } from './memoryRepository.js';
+import { parseWidgetPurgeIntents, serializeWidgetPurgeIntents, WIDGET_PURGE_INTENTS, withWidgetPurgeIntent } from '../contracts/humanLibrary.js';
 import type { CellValue, DbFile, DbRow } from './agentSchedule.js';
 
 export const WIDGET_DEF_MAX_BYTES = 256 * 1024;
@@ -333,6 +334,14 @@ async function restoreLocated(w: Located): Promise<WidgetInfo> {
   });
 }
 
+/** 卡三:用户级小组件数据被 30 天清理删掉之前记一笔(contracts/humanLibrary.ts)。调用方拿着 human/ 那把锁。意图文件读不懂就抛,不覆盖。 */
+function recordWidgetPurgeIntent(id: string, at: number): void {
+  const file = join(humanDir(), WIDGET_PURGE_INTENTS);
+  const list = parseWidgetPurgeIntents(readSyncBytes(tanguHome(), file));
+  if (!list) throw new WidgetError('widget purge intents are unreadable; not purging');
+  atomicSyncWrite(tanguHome(), file, serializeWidgetPurgeIntents(withWidgetPurgeIntent(list, `WidgetData/${id}`, at)));
+}
+
 /** 过了 30 天的软删除才真删文件。读不了的不碰;只清定义和它自己的记录,找不到定义的记录不算孤儿(项目可能不在这台设备上)。
  *  ponytail: 启动时扫 Agent 和用户两层,常驻进程下次重启才清;项目级留着(删的是别人仓库里的文件,要等管理页让人点)。 */
 export async function purgeExpiredWidgets(now = Date.now()): Promise<number> {
@@ -348,6 +357,8 @@ export async function purgeExpiredWidgets(now = Date.now()): Promise<number> {
           const w = load(level, name);
           if (!expired(w)) return;
           const data = dataOf(w);
+          // 用户级的记录在 human/WidgetData/<id>/ 下:删之前记下删除意图(新同步只凭它把删除传到云端;记不下就这次不删,下次启动再来)
+          if (level.scope === 'user') recordWidgetPurgeIntent(w.manifest.id, now);
           rmSync(assertSyncPath(data.root, join(data.file, '..')), { recursive: true, force: true });
           rmSync(w.dir, { recursive: true, force: true });
           purged++;

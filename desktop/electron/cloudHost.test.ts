@@ -73,6 +73,18 @@ afterEach(async () => {
 })
 
 describe('loadBuiltinDesktopEntries', () => {
+  it('卡三 §7:验签通过、马上要 register 时先报这次装载的版本;验签不过的不报', async () => {
+    const seen: Array<[string, string, number]> = []
+    const opts = { pluginsRoot: root, sources: [source()], appVersion: '2.11.5', host, log: (m: string) => logs.push(m), tempRoot: tmp,
+      beforeRegister: (id: string, version: string) => { seen.push([id, version, handled.length]) } }
+    expect(await loadBuiltinDesktopEntries(opts)).toEqual(['forsion-extend'])
+    expect(seen).toEqual([['forsion-extend', '0.1.0', 0]]) // before registerCloud added its channel
+    expect(handled).toEqual(['account:quota'])
+    seen.length = 0; handled.length = 0
+    await fs.writeFile(path.join(src, 'dist/desktop.mjs'), entry('tampered'))
+    expect(await loadBuiltinDesktopEntries(opts)).toEqual([])
+    expect(seen).toEqual([])
+  })
   it('签过的随包副本:验过的字节写进一次性私有临时文件再 import(不是从可写的插件目录 import),registerCloud 拿到宿主接缝并注册通道', async () => {
     imported.length = 0
     expect(await load()).toEqual(['forsion-extend'])
