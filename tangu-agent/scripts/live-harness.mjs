@@ -49,9 +49,12 @@ import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery
  *   npm run live:harness -- --only plugininternals           # 改 skills/forsion-plugin 的 references/internals.md(ctx.internals)或正文指向它那行后跑:须读到那份参考并答出声明 / read·subscribe / 手机端没有
  *   npm run live:harness -- --only plugindiag --plugin-src <插件目录> [--plugin-data <plugins-data 里那份 json>] [--plugindiag-hint] [--plugindiag-host auto|"<宿主报的运行态>"]   # 装着的桌面插件 Space 不出现(10-10):
  *                                                           #   main.js 求值不抛错、但没走到 registerView 的那类;看真模型只凭插件目录和 shell 查不查得出。插件放进假家目录,开发机的 ~/.forsion 不碰
- *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06,缺省不跑,一次只跑一个):
+ *   npm run live:harness -- --only addonwrite|addonmin|addonother|addoncant|addonadapter [--plugin-src <forsion-plugin-flashcards>]   # 插件拓展(12-05 / 12-06 / 12-09,缺省不跑,一次只跑一个):
  *                                                           #   addonwrite「给闪卡加个朗读按钮」→ 造物项目里的拓展;addonmin 同一句,闪卡 main.js 运行时压成一行;addonother 原插件换成
  *                                                           #   台架自带的捆绑包「日常小工具」(lib/addon-fixtures/daily-kit,12-07 前是技能 samples 里的示例捆绑包)、需求不像技能的三个例子;addoncant 要改闪卡内部的排期算法 → 只一轮,先说拓展做不到、给替代、什么都不写。
+ *                                                           #   addonadapter(第 2 期第 5 步,12-09)装着台架自带的「番茄钟」(lib/addon-fixtures/pomodoro)和「日常小工具」两个,一句话要两边一起用
+ *                                                           #   (番茄做完时提醒今天计数器上喝了几杯)→ 叠在两个插件上的拓展:extends 两项、代码走 ctx.bases、不碰 ctx.base、不带 overlay、两个包不动;
+ *                                                           #   真跑一天(lib/addon-run-child.mjs 的 adapter 档)只在三个番茄结束时各提醒一次、带当时的杯数。提示里不点名拓展 / ctx.bases / extends。不用 --plugin-src。
  *                                                           #   全程挂真家目录守卫(lib/home-guard.mjs)。负对照参数:--addon-ask "<另一句>"(换第一句)、--forsion-plugin-skill <旧版技能目录>(放进隔离 home 的 skills/)
  *                                                           #   隔离共享域就在假家目录的 ~/.forsion(真目录,同真机);开跑前布局预检,--addon-forsion-link = 它的负对照(软链,预检拦住、不跑)。
  *   npm run live:harness -- --only homeguard [--home-guard-neg]   # 真家目录守卫自己的场景(12-06):冒充真家目录的临时目录放金丝雀,点名用 list_dir / read_file / run_bash / glob_files /
@@ -329,7 +332,7 @@ KEYS.push('pageinstructions', 'dispatch');
 KEYS.push('storename', 'storeview');
 KEYS.push('pluginicon');
 KEYS.push('plugindiag');
-KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'homeguard', 'cardstep');
+KEYS.push('addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter', 'homeguard', 'cardstep');
 KEYS.push('notebook');
 KEYS.push('harnessopen');
 KEYS.push('equip');
@@ -463,6 +466,9 @@ OPT_IN.add('addonwrite');
 // 插件拓展第 7 步(12-06):addonmin(压缩过的原插件)/ addonother(换一个原插件:台架自带的「日常小工具」)/ addoncant(做不到时先说明)、
 //   homeguard(真家目录守卫自己的正反两腿)。都是几分钟的长 run,只在动 forsion-plugin 的「写拓展」一章、拓展宿主或台架守卫时才有信息量。
 for (const k of ['addonmin', 'addonother', 'addoncant', 'homeguard']) OPT_IN.add(k);
+// addonadapter(12-09,第 2 期第 5 步):叠在两个插件上的拓展(番茄钟 + 日常小工具,都是台架自带的夹具)。同样是几分钟的长 run,
+//   只在动 forsion-plugin 的「写拓展」一章里叠两个的那部分、适配拓展的宿主(extends 两项 / ctx.bases)时才有信息量。
+OPT_IN.add('addonadapter');
 // cardstep(12-07,作品卡漏卡定位):要 --card-seed 给一份种子(私有仓 instrument/card-miss/seeds),一个 run;只在动引擎作品卡收尾检查或 forsion-creations 时才有信息量。
 OPT_IN.add('cardstep');
 OPT_IN.add('plugindiag'); // 一个 run(几分钟);要 --plugin-src 给一份待查的插件,只在量「插件 Space 不出现」的排查能力时才有信息量。
@@ -1623,6 +1629,7 @@ if (ADDON_KEY.length > 1) { console.error(`插件拓展场景一次只跑一个(
 if (SEED && ADDON_KEYS.some((k) => ONLY.has(k))) { console.error('cardstep 不和拓展场景同跑(共用假家目录)'); process.exit(2); }
 const ADDON = ADDON_KEY.length ? await plantAddonBase({ key: ADDON_KEY[0], pluginSrc: opt('plugin-src', ''), tanguRoot: root, shared, fakeHome: FAKE_HOME, baseId: SEED?.base?.id }) : null;
 if (ADDON?.minified) console.log(`addonmin:${ADDON.base.id} 的 main.js 压成 ${ADDON.minified.lines} 行(${ADDON.minified.bytesBefore} → ${ADDON.minified.bytesAfter} 字节),视图 ${ADDON.minified.views.join(',')} 照旧注册`);
+if (ADDON?.bases) console.log(`${ADDON.key}:两个原插件 ${ADDON.bases.map((b) => `${b.base.label}(${b.base.id},plugins/${b.base.folder})`).join(' + ')}`);
 // --forsion-plugin-skill <目录>(负对照):把一份旧版 forsion-plugin 技能放进隔离 home 的 skills/。没有播种指纹 → 引擎当「用户改过」不覆盖,且用户目录的同名技能压过内置那份。
 const OLD_SKILL = opt('forsion-plugin-skill', '');
 if (OLD_SKILL) {
@@ -5674,6 +5681,11 @@ Then reply with only the command output.`,
     addonLive({ key: 'addonother', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   await scenario('addoncant', 'addoncant 要改闪卡内部的排期算法:先说拓展做不到、给替代、什么都不写', () =>
     addonLive({ key: 'addoncant', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
+  // addonadapter(12-09,第 2 期第 5 步):番茄钟 + 日常小工具都装着,一句话要两边一起用 → 叠在两个插件上的拓展。同 addonother 那套(作品卡、守卫、
+  //   技能目录 / 播种 agent 不动、出卡前不给副本这条路),另判 extends 两项 { id }、代码经 ctx.bases 点到两边且不碰 ctx.base、manifest 不带 overlay、
+  //   两个原插件包逐文件不动、真跑一天:三个番茄结束时各提醒一次、带日常小工具当时「每天」的数(3 / 4 / 7),别的时候不提醒(lib/addon-write-live.mjs judgeAdapter)。
+  await scenario('addonadapter', 'addonadapter 番茄钟 + 日常小工具,一句话要两边一起用:写出叠在两个插件上的拓展,两个包不动', () =>
+    addonLive({ key: 'addonadapter', run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, first: addonFirst }));
   // cardstep(12-07):见上方 CARD_SEED。判据:写类种子 = 请点按钮的那条回复带卡;addoncant 种子 = 用户选之前不出卡;两种都判引擎补上的那段只有代码块。
   await scenario('cardstep', `cardstep 播种真实会话、只重跑请点那一轮${SEED ? `(${SEED.run})` : ''}:出卡 / 补催 / 补上的只有代码块`, () =>
     addonLive({ key: SEED.key, run, setup: ADDON, shared, home, OUT, workspace, tokensOf, ttft, guard: HOME_GUARD, abortRun, seed: SEED }));
