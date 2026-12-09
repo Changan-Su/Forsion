@@ -878,6 +878,106 @@ const runC1 = async () => {
   process.exit(failed ? 1 : 0)
 }
 
-if (C6_MODE) void runC6()
+// ───────────────────────── C7: content add-ons (--content[=probe|…]) ─────────────────────────
+// probe (step 0): the real Flashcards plugin × a deck written into the content add-on's folder (Plugins/market-<id>/) of an
+// isolated vault: the file tree lists it as a Flashcards deck right away; Flashcards' own lists (deck count on the review
+// board, the deck list) pick a deck up only once that deck has been opened, as with any deck Flashcards did not write
+// itself (its index learns decks it created, opened or reviewed; it does not scan the vault). Two decks, one opened.
+const C7_MODE = arg('content') || (flag('content') ? 'all' : '')
+const REPO_ROOT = path.resolve(__dirname, '../../..')
+const FLASHCARDS_SRC = process.env.FLASHCARDS_PLUGIN || [
+  path.join(REPO_ROOT, 'Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+  path.join(REPO_ROOT, '../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+  path.join(REPO_ROOT, '../../Forsion-Instrumentality-Project/forsion-plugin-flashcards'),
+].find((p) => fs.existsSync(path.join(p, 'manifest.json')))
+const FC_ROOT = ':is(.forsion-flashcards, .fc-root)'
+/** c2Home + the real Flashcards plugin + an isolated vault (all four config files: an unpackaged run reads `<dir>-dev`). */
+function c7Home(stubUrl, { addonsOn = true, who = 'lin', flashcards = true } = {}) {
+  const home = c2Home(stubUrl, { addonsOn, who })
+  if (flashcards) {
+    if (!FLASHCARDS_SRC) throw new Error('the Flashcards plugin checkout is missing (set FLASHCARDS_PLUGIN)')
+    const fc = path.join(home, 'plugins', 'flashcards')
+    fs.mkdirSync(fc, { recursive: true })
+    for (const f of ['manifest.json', 'main.js', 'icon.png']) if (fs.existsSync(path.join(FLASHCARDS_SRC, f))) fs.copyFileSync(path.join(FLASHCARDS_SRC, f), path.join(fc, f))
+  }
+  const vault = path.join(home, 'Vault')
+  fs.mkdirSync(vault, { recursive: true })
+  fs.writeFileSync(path.join(vault, 'Welcome.md'), '# Welcome\n')
+  for (const dir of [path.join(home, 'userdata'), path.join(home, 'userdata-dev')]) {
+    fs.mkdirSync(dir, { recursive: true })
+    for (const f of ['amadeus-config.json', 'amadeus-config.dev.json']) fs.writeFileSync(path.join(dir, f), JSON.stringify({ lastVault: vault, localVault: vault }))
+  }
+  return { home, vault }
+}
+const deckText = (name, n) => { const l = ['---', `deck: ${name}`, 'fsrs: {}', '---', '']; for (let i = 1; i <= n; i++) l.push(`<!-- card:c${i} -->`, `Q: ${name} question ${i}`, `A: Answer ${i}`, ''); return l.join('\n') }
+async function notesSpace(win) {
+  await win.waitForSelector('.dv-groupview', { timeout: 40_000 })
+  await win.locator(`.rb-space[aria-label="${LANG === 'en' ? 'Notes' : '笔记'}"]`).first().click({ timeout: 15_000 })
+  await win.waitForSelector('.amx-tree .t2s-search input', { timeout: 20_000 })
+}
+async function treeFind(win, q) {
+  const input = win.locator('.amx-tree .t2s-search input').first()
+  await input.fill(''); await input.fill(q); await win.waitForTimeout(600)
+  return win.locator('.amx-tree .t2s-srow', { hasText: q })
+}
+async function reviewBoard(win) {
+  const ok = await runPalette(win, LANG === 'en' ? 'Open review board' : '打开复习台', async () => (await win.locator(`[data-plugin-view-host] ${FC_ROOT} [data-count]`).count()) > 0)
+  if (!ok) return null
+  await win.waitForFunction((sel) => /\d/.test(document.querySelector(sel)?.textContent || ''), `[data-plugin-view-host] ${FC_ROOT} [data-count]`, { timeout: 15_000 }).catch(() => {})
+  return (await win.locator(`[data-plugin-view-host] ${FC_ROOT} [data-count]`).first().innerText()).trim()
+}
+
+async function runC7Probe(stub, homes, logs, errors) {
+  const ITEM = '0b7c1f9e-4d2a-4c3b-9e8f-1a2b3c4d5e6f'
+  const folder = `Plugins/market-${ITEM}`
+  const { home, vault } = c7Home(stub.url, { who: null }); homes.push(home)
+  fs.mkdirSync(path.join(vault, folder, 'N3'), { recursive: true })
+  fs.writeFileSync(path.join(vault, folder, 'N3', 'Probe verbs.deck.md'), deckText('Probe verbs', 3))
+  fs.writeFileSync(path.join(vault, folder, 'N3', 'Probe nouns.deck.md'), deckText('Probe nouns', 2))
+  const { app, win } = await c2Launch(home, stub.url, logs)
+  win.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  try {
+    await settle(app, win, 1500, 15_000)
+    await notesSpace(win)
+    const rows = await treeFind(win, 'Probe verbs')
+    const listed = await rows.count()
+    const listedFiles = await win.evaluate(async () => (await window.amadeus.listPlugins()).map((p) => p.id))
+    check('P0a the real Flashcards plugin is loaded', listedFiles.includes('flashcards'), listedFiles.join(','))
+    check(`P0b the file tree lists the deck in ${folder.replace(ITEM, '<id>')}/N3/`, listed === 1, `rows ${listed}`)
+    const before = await reviewBoard(win)
+    check('P0c before it is opened, Flashcards\' own count does not include it (its index only learns decks it wrote, opened or reviewed)', before !== null && /(^|\D)0(\D|$)/.test(before), before)
+    await (await treeFind(win, 'Probe verbs')).first().click()
+    const opened = await waitUntil(async () => (await win.locator(`${FC_ROOT} .fc-cardbox`).count()) === 3, 20_000)
+    check('P0d clicking it opens Flashcards\' deck view (a Flashcards file type, not a plain note)', opened)
+    await win.waitForTimeout(1500)
+    const after = await reviewBoard(win)
+    check('P0e after one open, Flashcards counts that deck only (review board: 1 deck; the other deck in the same folder, never opened, is not counted)', after !== null && /(^|\D)1(\D|$)/.test(after), after)
+    check('P0g the unopened deck is still listed by the file tree', (await (await treeFind(win, 'Probe nouns')).count()) === 1)
+    const index = (() => { try { return JSON.parse(fs.readFileSync(path.join(vault, 'Plugins', 'flashcards', '.deck-index.json'), 'utf8')) } catch { return null } })()
+    check('P0f Flashcards\' index points at the opened deck where it lies, and only at it', !!index && index.decks.length === 1 && index.decks[0].path === `${folder}/N3/Probe verbs.deck.md`, JSON.stringify(index?.decks?.map((d) => d.path)))
+    await win.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c7-probe.png`) })
+  } finally { await app.close().catch(() => {}) }
+}
+
+async function runC7() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  try {
+    if (C7_MODE === 'probe' || C7_MODE === 'all') await runC7Probe(stub, homes, logs, errors)
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally { await stub.close?.() }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (C7_MODE) void runC7()
+else if (C6_MODE) void runC6()
 else if (C2_MODE) void runC2()
 else void runC1()
