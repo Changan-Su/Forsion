@@ -443,9 +443,11 @@ it('stagedPlugin reads only the package staged for that store item: sanitized ma
   expect(info?.changelog).toContain('## 1.1.0')
   // the changelog is optional: unreadable → the manifest is still reported, without it
   await chmod(join(dir, 'CHANGELOG.md'), 0o000)
+  // chmod can't make it unreadable as root or on Windows: then only the manifest half is asserted
+  const blocked = await readFile(join(dir, 'CHANGELOG.md'), 'utf8').then(() => false, () => true)
   const noLog = await f.updater.stagedPlugin(f.item.id)
   await chmod(join(dir, 'CHANGELOG.md'), 0o644)
-  expect(noLog).toMatchObject({ version: '1.1.0', gate: null }); expect(noLog?.changelog).toBeUndefined()
+  expect(noLog).toMatchObject({ version: '1.1.0', gate: null }); if (blocked) expect(noLog?.changelog).toBeUndefined()
   expect(await f.updater.stagedPlugin('../test-plugin')).toBeNull()
   // the staged folder replaced by a link (or a version that no longer matches the state): unknown, nothing read through it
   const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir)

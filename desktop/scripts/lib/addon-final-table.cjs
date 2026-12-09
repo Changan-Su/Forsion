@@ -136,7 +136,7 @@ const CLAUSES = [
         u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
         u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
     { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
-      smoke: ['V21', 'V22', 'V23', 'VO7'], units: [u('preswap', '「先别更新」开着'), u('preswap', '「不知道」不放'), u('preswap', '点过「仍然更新」'), u('preswap', '开关拨来拨去'),
+      smoke: ['V21', 'V22', 'V23', 'VO7'], units: [u('preswap', '「先别更新」开着'), u('preswap', '「不知道」不放'), u('preswap', '点过「仍然更新」'), u('preswap', '关掉(主进程同时放掉)再打开'),
         u('marketUpdates', 'a recorded hold keeps exactly that staged version staged'), u('marketUpdates', 'a hold is ignored when the switch was turned off'),
         u('marketUpdates', 'a hold never applies with a paused store source'), u('marketUpdates', 'staging a newer version voids the hold'), u('marketUpdates', 'malformed hold fields'),
         u('marketUpdates', 'with the "Plugin add-ons" switch off'), u('marketUpdates', 'the switch survives uninstall and restore')] },
