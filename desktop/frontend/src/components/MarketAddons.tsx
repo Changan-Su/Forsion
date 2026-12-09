@@ -134,6 +134,7 @@ registerMessages({
   'market.subs.st.removedHere': { zh: '你在这台移除过', en: 'You removed it on this device' },
   'market.subs.st.notHere': { zh: '还没装到这台', en: 'Not on this device yet' },
   'market.subs.retry': { zh: '重试', en: 'Retry' },
+  'market.subs.goneName': { zh: '已删除的拓展', en: 'A deleted add-on' },
   'market.subs.accountMoved': { zh: '登录的账号换了，这次没有订阅。', en: 'The signed-in account changed; nothing was subscribed.' },
 })
 
@@ -293,16 +294,17 @@ export function useAddonsLive(on: boolean): boolean {
   return on && live
 }
 
-/** The signed-in account (undefined while asking, null when signed out). */
-function useAccount(): string | null | undefined {
+/** The signed-in account (undefined while asking, null when signed out). `on` false = does not ask. */
+function useAccount(on = true): string | null | undefined {
   const [acc, setAcc] = useState<string | null | undefined>(undefined)
   useEffect(() => {
+    if (!on) return
     let alive = true
     const read = (): void => { void currentAccount().then((a) => { if (alive) setAcc(a) }) }
     read()
     const off = window.tangu?.onAuthChanged?.(() => read())
     return () => { alive = false; off?.() }
-  }, [])
+  }, [on])
   return acc
 }
 
@@ -509,7 +511,7 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
 export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const { t, locale } = useI18n()
   const live = useAddonsLive(canSubscribeHere())
-  const account = useAccount()
+  const account = useAccount(live) // the server switch off: not even the account is asked (Store › Installed stays as on main)
   const plugins = usePluginStore((s) => s.plugins)
   const [list, setList] = useState<SubscriptionList | null>(null)
   const [failed, setFailed] = useState(false)
@@ -537,7 +539,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     const slug = s.install?.installSlug ?? s.item?.installSlug ?? `market-${s.itemId}`
     const rec = store.installed(slug)
     const local = pluginBySlug(slug, plugins)
-    const name = s.item?.name || (local ? pluginDisplayName(local, locale) : s.itemId)
+    const name = s.item?.name || (local ? pluginDisplayName(local, locale) : t('market.subs.goneName')) // deleted, nothing here to name it by
     const bases = parentsOf(s.item)
     const waiting = bases.find((p) => baseState(p, plugins) === 'missing')
     const fail = device.failed[s.itemId]
@@ -557,7 +559,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     return <article key={s.itemId} className="mk-addon-row" data-subscription={s.itemId} data-subscription-state={!s.available ? (s.reason ?? 'unavailable') : rec ? 'here' : fail && fail.n >= MAX_FAILS ? 'failed' : 'absent'}>
       <span className="mk-addon-glyph" aria-hidden="true"><Puzzle size={16} /></span>
       <div className="mk-addon-body">
-        <div className="mk-addon-head"><strong className="mk-addon-name">{name}</strong>
+        <div className="mk-addon-head"><strong className="mk-addon-name" title={s.itemId}>{name}</strong>
           {!!absorbed && <span className="pvb-tag" data-addon-mark="absorbed">{absorbed.version ? t('market.addons.absorbed', { version: absorbed.version }) : t('market.addons.absorbedNoVersion')}</span>}</div>
         <div className="mk-addon-meta">
           {bases.length > 0 && <span>{bases.map((p) => t('market.subs.sitsOn', { name: p.name || p.packageId })).join(t('common.listSep'))}</span>}
@@ -578,6 +580,6 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
     {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
-    {asking?.kind === 'unsubscribe' && <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || asking.s.itemId} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+    {asking?.kind === 'unsubscribe' && <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
   </section>
 }

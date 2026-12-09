@@ -28,7 +28,7 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
 /* Subscribing (C2): the row's own button sits at the right; "You made this" is a quiet label, not a button. */
 /* The row wraps when the window is narrow: the button then sits on its own line at the right instead of squeezing the text. */
 .mk-addon-row:has(> .mk-addon-act) { flex-wrap: wrap; }
-.mk-addon-row:has(> .mk-addon-act) > .mk-addon-body { flex: 1 1 220px; }
+.mk-addon-row:has(> .mk-addon-act) > .mk-addon-body { flex: 1 1 100px; }
 .mk-addon-act { flex: none; display: flex; align-items: center; gap: 6px; align-self: center; margin-left: auto; }
 .mk-addon-own { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
 .mk-addon-own svg { color: var(--text-faint); }
