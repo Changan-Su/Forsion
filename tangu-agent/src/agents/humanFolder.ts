@@ -163,21 +163,24 @@ function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, 
   }
   if (L === H) { settle(H); return 0; }
   // 日历不走「只有一边动了就照抄」:库里那份被整份换掉(删了又重新播种)看起来也是「只有库里动了」,照抄会把 human/ 的行全删掉。
-  // 按行合并能认出整份换掉(和基线一个 id 都对不上)并按第一次见面合;真的只有一边动了,按行合并的结果也就是那一边。
+  // 按格合并能认出整份换掉(和基线一个 id 都对不上)并按第一次见面合;真的只有一边动了,合并的结果也就是那一边。
   if (!p.db && B !== null && L === B) { writeLegacy(H); settle(H); return 0; }
   if (!p.db && B !== null && H === B) { writeHuman(L); settle(L); return 0; }
   const text = p.db ? null : B === null ? joinFirstContact(L, H) : mergeText3(L, B, H);
-  const merged = p.db ? mergeDbFile(L, B, H) : text === null ? null : { content: text, conflict: false };
+  // 日历按格合(12-09):两边改了同一个日程的不同字段都留下。按格合把「基线被放下」(整份换掉 / 基线读不懂)也报成冲突、交给调用方定 ——
+  // 镜像这里那就是库里重新播种,照旧按并集合、不留副本;只有真撞了同一格才留库里那份
+  const merged = p.db ? mergeDbFile(L, B, H, { cells: true }) : text === null ? null : { content: text, conflict: false };
+  const conflict = !!merged && merged.conflict && (!('details' in merged) || !merged.details || merged.details.conflicts.length > 0);
   if (!merged) {
     // 合不了:哪边坏了(解析不了)就把哪边存成副本、用好的那份;都能读(比如 id 重复)就 human/ 赢
     if (p.db && parses(L) && !parses(H)) { keepCopy(H, basename(p.human)); writeHuman(L); settle(L); return 1; }
     keepLegacyCopy(); writeLegacy(H); settle(H); return 1;
   }
-  if (merged.conflict) keepLegacyCopy();
+  if (conflict) keepLegacyCopy();
   if (merged.content !== H) writeHuman(merged.content);
   if (merged.content !== L) writeLegacy(merged.content);
   settle(merged.content);
-  return merged.conflict ? 1 : 0;
+  return conflict ? 1 : 0;
 }
 
 /** 方案页 ⑨:画像 ≤2000、自己记的 ≤2000;AGENT.md 用 store 的上限。按整条截(11-09),桌面画线用同一个函数(contracts/promptClip)。 */

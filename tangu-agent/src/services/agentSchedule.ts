@@ -104,7 +104,7 @@ function migrateUnlocked(slug: string): void {
   if (db) for (const r of db.rows) if (!r.cells.device) r.cells.device = getDeviceId();
   const stamped = db ? serialize(db) : old; // 坏文件原样改名:数据留着,ensure 照旧报「不是合法 JSON」
   const cur = readText(file);
-  const merged = cur === null ? { content: stamped } : db ? mergeDbFile(stamped, null, cur) : null;
+  const merged = cur === null ? { content: stamped } : db ? mergeDbFile(stamped, null, cur, { cells: true, latestKeys: ['lastRun'] }) : null; // 日历按格合,lastRun 是自动格
   if (!merged) { console.warn(`[schedule] ${slug}: SCHEDULE.db and CALENDAR.db cannot be merged; left both in place`); return; }
   atomicSyncWrite(agentsDir(), file, cur === null ? merged.content : keepLatestRuns(merged.content, stamped, cur)); // 同一行冲突:跑过的那次不能被另一份的空 lastRun 盖掉
   // 同一行两份写得不一样(合并取了 CALENDAR.db 那份):旧名那份留成冲突副本,不默默丢
