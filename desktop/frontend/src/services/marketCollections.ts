@@ -230,7 +230,10 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
       if (st === 'missing') {
         const read = ctx.baseReads?.get(p.packageId) ?? null
         if (read && !read.ok) return skip('baseUnavailable', name)
-        // the strictest need wins when two entries name the same original with different minimum versions
+        // the Store's version against this entry's own need (another entry needing a newer one does not rule this one out)
+        const latest = read?.ok ? read.card.latestVersion : null
+        if (latest && p.minVersion && (compareAppVersions(latest, p.minVersion) ?? 0) < 0) return skip('baseUnavailable', name)
+        // shown once: the strictest need of the entries that take it
         const prev = bases.get(p.packageId)
         if (!prev || (p.minVersion && (!prev.p.minVersion || (compareAppVersions(p.minVersion, prev.p.minVersion) ?? 0) > 0))) bases.set(p.packageId, { p, name, read })
         needs.push(p.packageId)
@@ -240,13 +243,27 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
   })
   // an original only some entries need, but which one entry already ruled out: still installed for the others
   const used = new Set(out.flatMap((x) => x.needs))
-  return { entries: out, bases: [...bases.values()].filter((b) => used.has(b.p.packageId)) }
+  return { entries: out, bases: [...bases.values()].filter((b) => used.has(b.p.packageId)).map((b) => {
+    // the strictest need among the entries that still take it (one ruled out by its own need no longer counts)
+    let p = b.p
+    for (const x of out) for (const q of x.needs.includes(b.p.packageId) ? x.card?.addon?.parents ?? [] : []) {
+      if (q.packageId === b.p.packageId && q.minVersion && (!p.minVersion || (compareAppVersions(q.minVersion, p.minVersion) ?? 0) > 0)) p = q
+    }
+    return p === b.p ? b : { ...b, p }
+  }) }
 }
 
-/** Read the missing originals of a plan from the Store (each once), so the card can say which can be installed. */
+/**
+ * Read the missing originals of a plan from the Store (each once), so the card can say which can be installed. Whether
+ * the Store's version is new enough is judged per entry (`planCollection`); one original that cannot be read only rules
+ * out the entries that need it.
+ */
 export async function readPlanBases(plan: CollectionPlan, appVersion: string, detail?: (id: string) => Promise<MarketCard>): Promise<Map<string, BaseRead>> {
   const out = new Map<string, BaseRead>()
-  for (const b of plan.bases) out.set(b.p.packageId, await readMissingBase(b, appVersion, detail))
+  for (const b of plan.bases) {
+    out.set(b.p.packageId, await readMissingBase({ p: { ...b.p, minVersion: null }, name: b.name }, appVersion, detail)
+      .catch((): BaseRead => ({ ok: false, problem: 'incompatible', name: b.name })))
+  }
   return out
 }
 
@@ -259,6 +276,7 @@ export type RunOutcome =
   | 'limit' // not subscribed: the account is at its subscription limit
   | 'unavailable' // not subscribed: the server found it unavailable now
   | 'accountMoved' // subscribed, but the signed-in account changed before installing it here
+  | 'movedBefore' // not subscribed: the signed-in account changed before its turn (entry by entry, or a limit retry)
   | 'skipped' // the plan skipped it
 export interface RunResult { addonId: string; outcome: RunOutcome; skip: PlanSkip | null; error?: string }
 export interface RunEnv {
@@ -282,55 +300,74 @@ export class AccountMovedError extends Error { constructor() { super('account mo
 /**
  * Carry out a plan (see the header). Throws before anything is subscribed when the account moved or the one-click call
  * failed; otherwise every entry gets a result. `undoFailed` = entries the server subscribed that this device skips but
- * could not take off the account again.
+ * could not take off the account again (or the account changed before it could). `recorded` = the server recorded the
+ * collection on the account (the one click records it only when it subscribed something or found it subscribed).
+ *
+ * The account is checked again right before each later write (each take-off, each entry-by-entry subscribe, each
+ * install): the Store's requests go out as whoever is signed in at that moment, so a run stops writing once it changed.
  */
-export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Promise<{ results: RunResult[]; undoFailed: string[] }> {
-  if ((await env.currentAccount()) !== env.account) throw new AccountMovedError()
+export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Promise<{ results: RunResult[]; undoFailed: string[]; recorded: boolean }> {
+  const same = async (): Promise<boolean> => (await env.currentAccount()) === env.account
+  if (!(await same())) throw new AccountMovedError()
   const failedBases = new Set<string>()
   for (const b of plan.bases) {
     if (!b.read || !b.read.ok) { failedBases.add(b.p.packageId); continue } // not read or not installable: the card said so
     if (!(await env.installBase(b.read.card)).ok) failedBases.add(b.p.packageId)
   }
   const now = env.plugins()
+  const notReady = (e: PlanEntry, plugins: readonly AmadeusPlugin[]) => (e.card?.addon?.parents ?? []).some((p) => baseState(p, plugins) !== null)
   // an entry whose originals are still not ready here is not subscribed (as for one add-on)
-  const blocked = (e: PlanEntry) => e.action === 'install' && (e.needs.some((n) => failedBases.has(n))
-    || (e.card?.addon?.parents ?? []).some((p) => baseState(p, now) !== null))
+  const blocked = (e: PlanEntry) => e.action === 'install' && (e.needs.some((n) => failedBases.has(n)) || notReady(e, now))
   const take = plan.entries.filter((e) => e.action !== 'skip' && !blocked(e))
-  if ((await env.currentAccount()) !== env.account) throw new AccountMovedError()
+  if (!(await same())) throw new AccountMovedError()
 
-  const server = new Map<string, { result: OneClickResult | 'error'; error?: string }>()
+  const server = new Map<string, { result: OneClickResult | 'error' | 'moved'; error?: string }>()
   const undoFailed: string[] = []
-  if (env.mode === 'all') {
-    for (const x of (await env.subscribeAll()).items) server.set(x.addonId, { result: x.result })
-    // skipped here but just subscribed by the one click: off the account again (never what was subscribed before)
-    const wanted = new Set(take.map((e) => e.addonId))
-    for (const [id, r] of server) {
-      if (r.result !== 'subscribed' || wanted.has(id)) continue
-      try { await env.unsubscribe(id) } catch { undoFailed.push(id) }
-    }
-  } else {
-    for (const e of take) {
+  let recorded = true
+  let moved = false
+  const putEach = async (list: readonly PlanEntry[]): Promise<void> => {
+    for (const e of list) {
+      if (moved || !(await same())) { moved = true; server.set(e.addonId, { result: 'moved' }); continue }
       try { await env.subscribeOne(e.addonId); server.set(e.addonId, { result: 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
     }
   }
+  if (env.mode === 'all') {
+    const receipt = (await env.subscribeAll()).items
+    for (const x of receipt) server.set(x.addonId, { result: x.result })
+    recorded = receipt.some((x) => x.result === 'subscribed' || x.result === 'already')
+    // skipped here but just subscribed by the one click: off the account again (never what was subscribed before)
+    const wanted = new Set(take.map((e) => e.addonId))
+    let freed = 0
+    for (const [id, r] of server) {
+      if (r.result !== 'subscribed' || wanted.has(id)) continue
+      if (moved || !(await same())) { moved = true; undoFailed.push(id); continue }
+      try { await env.unsubscribe(id); freed++ } catch { undoFailed.push(id) }
+    }
+    // a skipped entry earlier in the list may have taken the place a wanted one needed: now freed, try those in order
+    if (freed > 0) await putEach(take.filter((e) => server.get(e.addonId)?.result === 'limit'))
+  } else {
+    await putEach(take)
+  }
 
   const results: RunResult[] = []
-  let moved = false
   for (const e of plan.entries) {
     if (e.action === 'skip') { results.push({ addonId: e.addonId, outcome: 'skipped', skip: e.skip }); continue }
     if (blocked(e)) { results.push({ addonId: e.addonId, outcome: 'baseFailed', skip: null }); continue }
     const r = server.get(e.addonId)
     if (!r || r.result === 'unavailable') { results.push({ addonId: e.addonId, outcome: 'unavailable', skip: null }); continue }
     if (r.result === 'limit') { results.push({ addonId: e.addonId, outcome: 'limit', skip: null }); continue }
+    if (r.result === 'moved') { results.push({ addonId: e.addonId, outcome: 'movedBefore', skip: null }); continue }
     if (r.result === 'error') { results.push({ addonId: e.addonId, outcome: 'failed', skip: null, error: r.error }); continue }
     const slug = e.card?.installSlug || `market-${e.addonId}`
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
-    if (moved || (await env.currentAccount()) !== env.account) { moved = true; results.push({ addonId: e.addonId, outcome: 'accountMoved', skip: null }); continue }
+    // the card said "already here" (its copy went meanwhile), or an original went meanwhile: not installed without asking again
+    if (e.action === 'here' || notReady(e, env.plugins())) { results.push({ addonId: e.addonId, outcome: 'notInstalled', skip: null }); continue }
+    if (moved || !(await same())) { moved = true; results.push({ addonId: e.addonId, outcome: 'accountMoved', skip: null }); continue }
     const ok = !!e.card && (await env.install(e.card)).ok
     if (ok) env.markHere(e.addonId)
     results.push({ addonId: e.addonId, outcome: ok ? 'installed' : 'notInstalled', skip: null })
   }
-  return { results, undoFailed }
+  return { results, undoFailed, recorded }
 }
 
 /** The live pieces for a run from the Store. */

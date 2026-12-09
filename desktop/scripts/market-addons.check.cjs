@@ -516,7 +516,7 @@ async function runC6() {
       const r = (k) => row(sp, C6[k])
       check('labels: changes 1 command, no code', (await r('labels').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'commands' && (await r('labels').locator('details summary').innerText()).trim() === S6.cmd)
       await r('labels').locator('details summary').click()
-      check('labels: the command it changes is named', (await r('labels').locator('details code').innerText()).trim() === 'ledger-add')
+      check('labels: the command it changes is named', await waitUntil(async () => (await r('labels').locator('details[open] code').textContent())?.trim() === 'ledger-add', 5000))
       check('plus: code + commands ("has code", never "changes nothing")', (await r('plus').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code+commands' && (await r('plus').locator('[data-addon-touch-code]').innerText()).includes(S6.code))
       check('log: code only', (await r('log').locator('[data-addon-touches]').getAttribute('data-addon-touches')) === 'code')
       check('templates: content facts, no touches, no subscribe button', (await r('templates').locator('[data-addon-content-facts]').innerText()).startsWith(S6.files) && await r('templates').locator('[data-addon-touches]').count() === 0 && await r('templates').locator('[data-addon-subscribe]').count() === 0)

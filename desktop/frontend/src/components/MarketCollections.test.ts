@@ -194,6 +194,42 @@ describe('collections in the Add-ons tab', () => {
     expect(q('[data-collection-confirm]')).toBeNull()
   })
 
+  it('which add-ons are your own could not be read: the card says so and subscribes nothing (not known is not "none")', async () => {
+    routes['GET /market/mine'] = () => ({ status: 503, json: { detail: 'busy' } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-collection-confirm-note="mine-failed"]')).toBeTruthy()
+    expect(q<HTMLButtonElement>('[data-collection-confirm-go]')!.disabled).toBe(true)
+    expect(calls('POST')).toHaveLength(0)
+  })
+
+  it('nothing the server could subscribe: the collection is not remembered as subscribed', async () => {
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
+      { addonId: 'a1', result: 'limit' }, { addonId: 'a2', result: 'limit' }, { addonId: 'cx', result: 'limit' }, { addonId: 'own1', result: 'limit' }, { addonId: 'gone', result: 'unavailable', reason: 'unlisted' },
+    ] } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(q('[data-collection-confirm-entry="a1"]')!.dataset.collectionConfirmOutcome).toBe('limit')
+    expect(collectionRecords('acc-1')).toEqual([])
+  })
+
+  it('another account signs in: an open collection (maybe the last one\'s draft) closes', async () => {
+    let onAuth: (() => void) | null = null
+    let who = 'acc-1'
+    ;(window as any).tangu.authStatus = async () => ({ loggedIn: true, accountId: who, username: who })
+    ;(window as any).tangu.onAuthChanged = (fn: () => void) => { onAuth = fn; return () => {} }
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    expect(q('[data-collection-view="c1"]')).toBeTruthy()
+    who = 'acc-2'
+    await act(async () => { onAuth?.() }); await settle()
+    expect(q('[data-collection-view="c1"]')).toBeNull()
+    expect(q('[data-collection="c1"]')).toBeTruthy()
+  })
+
   it('"Plugin add-ons" off: the card says so and links to the setting; nothing can be subscribed', async () => {
     setAddonsEnabledForTest(false)
     await mountTab()
@@ -235,6 +271,26 @@ describe('collections in the Add-ons tab', () => {
     await click(q('[data-collection-save]'))
     expect(calls('PATCH', '/market/collections/c1').map((r) => r.body)).toEqual([{ summary: 'Better summary', rev: 4 }])
     expect(calls('PUT', '/market/collections/c1/items').map((r) => r.body)).toEqual([{ items: ['a1', 'cx', 'own1', 'gone'].map((addonId) => ({ addonId })), rev: 5 }])
+  })
+
+  it('edit: the text saved but the list did not — the editor stays open with the list and says so; saving again sends only the list', async () => {
+    const own = { ...DETAIL, owner: 'demo-lin', mine: true, status: 'pending', rev: 4, textReview: null }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: own })
+    routes['PATCH /market/collections/c1'] = (req) => ({ status: 200, json: { ...own, ...(req.body as object), rev: 5 } })
+    routes['PUT /market/collections/c1/items'] = () => ({ status: 503, json: { detail: 'Try later' } })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-edit="c1"]'))
+    await type(q('[data-collection-field="summary"]'), 'Better summary')
+    await click(q('[data-collection-remove="a2"]'))
+    await click(q('[data-collection-save]'))
+    expect(q('[data-collection-editor-error]')!.textContent).toContain('the add-on list was not: Try later')
+    expect(q('[data-collection-picked]')!.dataset.collectionPicked).toBe('4')
+    routes['PUT /market/collections/c1/items'] = () => ({ status: 200, json: { ...own, summary: 'Better summary', rev: 6 } })
+    await click(q('[data-collection-save]'))
+    expect(calls('PATCH', '/market/collections/c1')).toHaveLength(1)
+    expect(calls('PUT', '/market/collections/c1/items').map((r) => (r.body as { rev: number }).rev)).toEqual([5, 5])
+    expect(q('[data-collection-editor]')).toBeNull()
   })
 
   it('rejected: the reason shows; the plugin\'s author gets a quiet report link and sends a report', async () => {
@@ -280,5 +336,33 @@ describe('Store › Installed: subscribed collections', () => {
     expect(calls('POST')).toHaveLength(0) // not the one click again: it would bring back what was dropped
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['a2'])
     expect(collectionRecords('acc-1')[0].known).toContain('a2')
+    // the card stays open with how each went (the list behind it reloads)
+    expect(q('[data-collection-confirm-entry="a2"]')!.dataset.collectionConfirmOutcome).toBe('installed')
+    await click(q('[data-collection-confirm-done]'))
+    expect(q('[data-collection-confirm]')).toBeNull()
+    expect(q('[data-subscribed-collection="c1"]')!.dataset.collectionNew).toBe('0')
+  })
+
+  it('a new entry that did not get subscribed stays new, to try again', async () => {
+    rememberCollection('acc-1', { id: 'c1', parentId: 'p-tally', name: 'Starter kit' }, ['a1', 'cx', 'own1', 'gone'])
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [] } })
+    routes['PUT /market/items/a2/subscription'] = () => ({ status: 503, json: { detail: 'Try later' } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    await click(q('[data-collection-look-new="c1"]'))
+    await click(q('[data-collection-confirm-go]'))
+    expect(q('[data-collection-confirm-entry="a2"]')!.dataset.collectionConfirmOutcome).toBe('failed')
+    expect(collectionRecords('acc-1')[0].known).not.toContain('a2')
+    await click(q('[data-collection-confirm-done]'))
+    expect(q('[data-subscribed-collection="c1"]')!.dataset.collectionNew).toBe('1')
+  })
+
+  it('the server switch went off (a remembered "on" was stale): no collections either', async () => {
+    rememberCollection('acc-1', { id: 'c1', parentId: 'p-tally', name: 'Starter kit' }, ['a1'])
+    routes['GET /market/subscriptions'] = () => ({ status: 404, json: { error: 'not_found' } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+    expect(q('[data-subscribed-collections]')).toBeNull()
+    expect(calls('GET', '/market/collections/c1')).toHaveLength(0)
   })
 })

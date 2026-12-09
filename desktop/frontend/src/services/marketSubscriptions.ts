@@ -124,17 +124,19 @@ export async function subscribedTo(itemId: string): Promise<boolean | null> {
   } catch { return null }
 }
 
-let mine: { account: string; ids: Promise<Set<string>> } | null = null
-/** Store items this account submitted (its own add-ons need no subscription). Read once per account; empty on failure. */
-export function myItemIds(account: string): Promise<Set<string>> {
+let mine: { account: string; ids: Promise<Set<string> | null> } | null = null
+/** Store items this account submitted, or null when that could not be read (not known ≠ none). Read once per account. */
+export function myItemIdsKnown(account: string): Promise<Set<string> | null> {
   if (mine?.account === account) return mine.ids
   const ids = call<{ items?: Array<{ id?: unknown }> }>('/market/mine')
     .then((j) => new Set((Array.isArray(j?.items) ? j.items : []).map((x) => str(x?.id)).filter(Boolean)))
-  const entry = { account, ids: ids.catch(() => new Set<string>()) }
+  const entry = { account, ids: ids.catch(() => null) }
   mine = entry
   ids.catch(() => { if (mine === entry) mine = null })
   return entry.ids
 }
+/** Store items this account submitted (its own add-ons need no subscription); empty on failure. */
+export const myItemIds = async (account: string): Promise<Set<string>> => (await myItemIdsKnown(account)) ?? new Set<string>()
 export function forgetMyItemIds(): void { mine = null }
 
 // ── This device's memory, per account: which subscribed add-ons it has had, and failed installs ──

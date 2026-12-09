@@ -595,22 +595,26 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const [failed, setFailed] = useState(false)
   const [tick, setTick] = useState(0)
   const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription } | null>(null)
+  const [off, setOff] = useState(false)
   useEffect(() => {
     setAsking(null) // a card opened for another account's list
-    if (!live || !account) { setList(null); setFailed(false); return }
+    if (!live || !account) { setList(null); setFailed(false); setOff(false); return }
     let alive = true
-    listSubscriptions().then((l) => { if (alive) { setList(l); setFailed(false) } }).catch((e) => {
+    listSubscriptions().then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }).catch((e) => {
       if (!alive) return
       const status = (e as { status?: number } | null)?.status
-      if (status === 401 || status === 404) { forgetMarketAddonsSupport(); setList(null) } else setFailed(true)
+      // the server switch went off (a remembered "on" was stale): nothing here, collections included
+      if (status === 401 || status === 404) { forgetMarketAddonsSupport(); setList(null); setOff(true) } else setFailed(true)
     })
     return () => { alive = false }
   }, [live, account, tick])
-  if (!live || !account) return null
+  if (!live || !account || off) return null
   if (failed) return <section className="mk-subs" data-market-subscriptions="failed"><p role="alert" className="mk-addons-fail">{t('market.subs.loadFail')} <button type="button" className="btn sm" onClick={() => setTick((n) => n + 1)}>{t('market.retry')}</button></p></section>
-  // Collections this device subscribed to: listed with their new entries, even when no add-on is subscribed any more
+  // Collections this device subscribed to: listed with their new entries, even when no add-on is subscribed any more.
+  // Always the second child here, so a list that just got its first entry does not remount it (its card stays open).
   const collections = <SubscribedCollections account={account} store={store} onChange={() => setTick((n) => n + 1)} />
-  if (!list?.items.length) return collections
+  if (!list) return <>{null}{null}</> // collections wait for the subscriptions answer (it says whether the switch is on)
+  if (!list.items.length) return <>{null}{collections}</>
   const device = deviceRecord(account)
   const switchOn = addonsEnabled()
   const reload = () => { setTick((n) => n + 1); void store.refresh() }
@@ -656,13 +660,12 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
     </article>
   }
 
-  return <section className="mk-subs" data-market-subscriptions={list.items.length}>
+  return <><section className="mk-subs" data-market-subscriptions={list.items.length}>
     <div className="mk-subs-head"><h3>{t('market.subs.mine')}</h3><span className="mk-muted">{t('market.subs.mineCount', { n: list.items.length })}</span></div>
     {!switchOn && <p className="mk-addons-note" data-subscriptions-switch-off>{t('market.subs.switchOffList')}
       <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => store.openSettings(ADDONS_SETTING)}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
     <div className="mk-addon-list">{list.items.map(row)}</div>
-    {collections}
     {asking?.kind === 'install' && asking.s.item && <AddonSubscribeDialog mode="install" card={asking.s.item} absorbed={asking.s.absorbed[0] ? { version: asking.s.absorbed[0].version, match: 'unknown' } : null} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
     {asking?.kind === 'unsubscribe' && <AddonUnsubscribeDialog itemId={asking.s.itemId} name={asking.s.item?.name || t('market.subs.goneName')} slug={asking.s.install?.installSlug ?? asking.s.item?.installSlug ?? `market-${asking.s.itemId}`} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
-  </section>
+  </section>{collections}</>
 }

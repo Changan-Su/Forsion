@@ -23,7 +23,7 @@ import {
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
   runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanEntry, type RunResult,
 } from '../services/marketCollections'
-import { currentAccount, localBase, markInstalledHere, myItemIds, pluginBySlug, SubscriptionError, type BaseRead } from '../services/marketSubscriptions'
+import { currentAccount, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError, type BaseRead } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonRow, AddonSubscribe, canSubscribeHere, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
@@ -110,7 +110,9 @@ registerMessages({
   'market.coll.out.limit': { zh: '没订阅：已到订阅上限', en: 'Not subscribed: you are at the subscription limit' },
   'market.coll.out.unavailable': { zh: '没订阅：现在用不了', en: 'Not subscribed: not available now' },
   'market.coll.out.accountMoved': { zh: '已订阅，但登录的账号换了，没装', en: 'Subscribed, but the signed-in account changed, so it was not installed' },
-  'market.coll.out.undoFailed': { zh: '有 {n} 个跳过的拓展被订阅上了，没能退掉，可以在「我订阅的」里退订。', en: '{n} skipped add-ons got subscribed and could not be taken off again; unsubscribe from them in Subscribed add-ons.' },
+  'market.coll.out.movedBefore': { zh: '没订阅：登录的账号换了', en: 'Not subscribed: the signed-in account changed' },
+  'market.coll.out.undoFailed': { zh: '这几个跳过的拓展被订阅上了，没能退掉：{names}。可以在「我订阅的」里退订。', en: 'These skipped add-ons got subscribed and could not be taken off again: {names}. Unsubscribe from them in Subscribed add-ons.' },
+  'market.coll.sub.mineFail': { zh: '没读到哪些拓展是你自己的，先不订阅。稍后再试。', en: 'Could not check which add-ons are your own, so nothing is subscribed yet. Try again later.' },
   'market.coll.out.summary': { zh: '「{name}」：订阅了 {n} 个，这台装好了 {m} 个。', en: '"{name}": subscribed to {n}, {m} installed on this device.' },
   // the editor
   'market.coll.ed.titleNew': { zh: '新建合集', en: 'New collection' },
@@ -130,7 +132,7 @@ registerMessages({
   'market.coll.ed.save': { zh: '保存并提交审核', en: 'Save and submit for review' },
   'market.coll.ed.saveEdit': { zh: '保存', en: 'Save' },
   'market.coll.ed.nameRequired': { zh: '名称必填。', en: 'A name is required.' },
-  'market.coll.ed.textSavedItemsNot': { zh: '名称和说明已保存，拓展列表没保存：{error}', en: 'The name and description were saved; the add-on list was not: {error}' },
+  'market.coll.ed.textSavedItemsNot': { zh: '名称和说明已保存，拓展列表没保存：{error}。列表还在这里，可以再保存一次。', en: 'The name and description were saved; the add-on list was not: {error}. The list is still here; save again to retry.' },
   'market.coll.ed.saved': { zh: '已保存合集「{name}」。', en: 'Saved the collection "{name}".' },
   'market.coll.ed.loadFail': { zh: '没读到这个插件的拓展。', en: 'Could not load the add-ons for this plugin.' },
   // reporting (the plugin's author only)
@@ -189,6 +191,12 @@ export function MarketCollections({ parent, onOpen, store, switcher }: { parent:
   const [open, setOpen] = useState<string | null>(null)
   const [editing, setEditing] = useState<CollectionDetail | 'new' | null>(null)
   const reload = () => setTick((n) => n + 1)
+  // another account signed in: a collection (maybe its owner's draft) or an editor opened for the last one closes
+  const lastAccount = useRef(account)
+  useEffect(() => {
+    if (lastAccount.current !== undefined && lastAccount.current !== account) { setOpen(null); setEditing(null) }
+    lastAccount.current = account
+  }, [account])
   useEffect(() => {
     let alive = true
     setFailed(false)
@@ -300,7 +308,7 @@ function CollectionView({ id, parentId, onBack, onOpen, store, account, onEdit, 
       {!!d.description && <p className="mk-coll-desc">{d.description}</p>}
       {ownNote && <p className="mk-addons-note" data-collection-own-note={st ?? ''}>{ownNote}</p>}
       <div className="mk-coll-actions">
-        {canSubscribe && d.items.length > 0 && <button type="button" className="btn sm primary" data-collection-subscribe={d.id} onClick={() => setAsking('subscribe')}>{t('market.coll.subscribeAll')}</button>}
+        {canSubscribe && d.items.length > 0 && <button type="button" className="btn sm" data-collection-subscribe={d.id} onClick={() => setAsking('subscribe')}>{t('market.coll.subscribeAll')}</button>}
         {own && canEditHere() && <button type="button" className="btn sm" data-collection-edit={d.id} onClick={() => onEdit(d)}>{t('market.coll.edit')}</button>}
         {own && canEditHere() && <button type="button" className="btn sm ghost" data-collection-delete={d.id} onClick={() => setAsking('delete')}>{t('market.coll.delete')}</button>}
         {parentMine && !own && asking !== 'report' && <button type="button" className="mk-coll-report-link" data-collection-report={d.id} onClick={() => setAsking('report')}>{t('market.coll.report')}</button>}
@@ -317,7 +325,7 @@ function CollectionView({ id, parentId, onBack, onOpen, store, account, onEdit, 
     {asking === 'subscribe' && store && account && <CollectionSubscribeDialog c={d} parentId={parentId} entries={d.items} mode="all" store={store} account={account} onClose={() => setAsking(null)} onDone={() => setTick((n) => n + 1)} />}
     {asking === 'delete' && <Portal><ConfirmDialog title={t('market.coll.deleteTitle', { name: d.name })} message={t('market.coll.deleteMsg')} confirmLabel={t('market.coll.delete')}
       onConfirm={() => { setAsking(null); void deleteCollection(d.id).then(() => { panelToast(t('market.coll.deleted', { name: d.name })); onEdited(null) }, (e) => panelToast(errText(e), true)) }} onClose={() => setAsking(null)} /></Portal>}
-    {editing && editing !== 'new' && editing.id === d.id && <CollectionEditor parentId={parentId} current={editing} onClose={() => onEdited(d)} onSaved={(x) => { setD(x); onEdited(x) }} />}
+    {editing && editing !== 'new' && editing.id === d.id && <CollectionEditor parentId={parentId} current={editing} onClose={() => onEdited(d)} onSaved={(x) => { setD(x); onEdited(x) }} onPartial={(x) => setD(x)} />}
   </section>
 }
 
@@ -367,15 +375,17 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const loaded = usePluginsLoaded()
   const plugins = usePluginStore((s) => s.plugins)
   const [mine, setMine] = useState<Set<string> | null>(null)
+  const [mineFailed, setMineFailed] = useState(false)
   const [absorbed, setAbsorbed] = useState<Map<string, string | null>>(new Map())
   const [reads, setReads] = useState<Map<string, BaseRead> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [results, setResults] = useState<{ list: RunResult[]; undoFailed: number } | null>(null)
+  const [results, setResults] = useState<{ list: RunResult[]; undoFailed: string[] } | null>(null)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false }, [])
   useEscape(() => { if (!busy) onClose() })
-  useEffect(() => { void myItemIds(account).then((ids) => { if (alive.current) setMine(ids) }) }, [account])
+  // which entries are the user's own: not known is not "none" (their own would be subscribed and installed)
+  useEffect(() => { void myItemIdsKnown(account).then((ids) => { if (!alive.current) return; if (ids) setMine(ids); else setMineFailed(true) }) }, [account])
   // "Built in" comes with the plugin's add-on list (a collection's entries do not carry it)
   useEffect(() => {
     void listAllMarketAddons(parentId, 'default').then((p) => {
@@ -416,10 +426,16 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         markHere: (id) => markInstalledHere(account, id),
       })
       const out = await runCollectionPlan(plan, env)
-      // every entry it has now counts as seen: only entries added later are "new"
-      rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)])
+      if (mode === 'all') {
+        // every entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
+        if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)])
+      } else {
+        // new entries: the ones that did not get subscribed for a reason that may pass stay new, to try again
+        const retry = new Set<RunResult['outcome']>(['failed', 'limit', 'baseFailed', 'movedBefore'])
+        rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !retry.has(r.outcome)).map((r) => r.addonId))
+      }
       if (!alive.current) return
-      setResults({ list: out.results, undoFailed: out.undoFailed.length })
+      setResults({ list: out.results, undoFailed: out.undoFailed })
       const subscribedN = out.results.filter((r) => ['installed', 'here', 'notInstalled', 'accountMoved'].includes(r.outcome)).length
       const installedN = out.results.filter((r) => r.outcome === 'installed' || r.outcome === 'here').length
       panelToast(t('market.coll.out.summary', { name: c.name, n: subscribedN, m: installedN }), subscribedN === 0)
@@ -467,7 +483,8 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         {!results && !switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}
           <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => { onClose(); store.openSettings(ADDONS_SETTING) }}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
         {!results && ready && takeN === 0 && <p className="mk-addon-confirm-note is-block" data-collection-confirm-note="nothing">{t('market.coll.sub.nothing')}</p>}
-        {!!results?.undoFailed && <p className="mk-addon-confirm-note is-block" data-collection-confirm-note="undo-failed">{t('market.coll.out.undoFailed', { n: results.undoFailed })}</p>}
+        {!!results?.undoFailed.length && <p className="mk-addon-confirm-note is-block" data-collection-confirm-note="undo-failed">{t('market.coll.out.undoFailed', { names: results.undoFailed.map((id) => nameOf(plan.entries.find((e) => e.addonId === id) ?? { addonId: id, card: null })).join(locale === 'zh' ? '、' : ', ') })}</p>}
+        {!results && mineFailed && <p role="alert" className="mk-addon-confirm-note is-block" data-collection-confirm-note="mine-failed">{t('market.coll.sub.mineFail')}</p>}
         {!!error && <p role="alert" className="mk-addon-confirm-note is-block" data-addon-confirm-note="error">{error}</p>}
         <div className="un-foot">
           <span className="un-note">{t('market.coll.sub.foot')}</span>
@@ -492,14 +509,16 @@ const DESCRIPTION_MAX = 20000
 const ITEMS_MAX = 50
 
 /** Create or edit a collection: its text and its add-ons (this plugin's), in order. */
-function CollectionEditor({ parentId, current, onClose, onSaved }: { parentId: string; current?: CollectionDetail; onClose: () => void; onSaved: (d: CollectionDetail) => void }) {
+function CollectionEditor({ parentId, current: opened, onClose, onSaved, onPartial }: { parentId: string; current?: CollectionDetail; onClose: () => void; onSaved: (d: CollectionDetail) => void; onPartial?: (d: CollectionDetail) => void }) {
   const { t } = useI18n()
   const titleId = useId()
   const fid = useId()
+  // what the server has now: after a save that kept the text but not the list, the next save compares against this
+  const [current, setCurrent] = useState(opened)
   const [name, setName] = useState(current?.name ?? '')
   const [summary, setSummary] = useState(current?.summary ?? '')
   const [description, setDescription] = useState(current?.description ?? '')
-  const [picked, setPicked] = useState<string[]>(current?.items.map((e) => e.addonId) ?? [])
+  const [picked, setPicked] = useState<string[]>(opened?.items.map((e) => e.addonId) ?? [])
   const [all, setAll] = useState<MarketAddon[] | null>(null)
   const [loadFail, setLoadFail] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -531,7 +550,8 @@ function CollectionEditor({ parentId, current, onClose, onSaved }: { parentId: s
       const before = current.items.map((e) => e.addonId)
       if (before.length !== picked.length || before.some((x, i) => x !== picked[i])) {
         try { d = await replaceCollectionItems(current.id, picked, rev) } catch (e) {
-          if (Object.keys(changed).length) { setError(t('market.coll.ed.textSavedItemsNot', { error: errText(e) })); onSaved(d); return }
+          // the text went through: keep the editor (and its list) open on the new revision, say what did not
+          if (Object.keys(changed).length) { setCurrent(d); onPartial?.(d); setError(t('market.coll.ed.textSavedItemsNot', { error: errText(e) })); return }
           throw e
         }
       }
@@ -590,7 +610,8 @@ export function SubscribedCollections({ account, store, onChange }: { account: s
   const [details, setDetails] = useState<Record<string, CollectionDetail | 'gone' | 'failed'>>({})
   const [asking, setAsking] = useState<{ rec: CollectionRecord; d: CollectionDetail; entries: CollectionEntry[] } | null>(null)
   const [tick, setTick] = useState(0)
-  useEffect(() => { setRecs(collectionRecords(account)); setAsking(null) }, [account, tick])
+  useEffect(() => { setAsking(null) }, [account]) // a card opened for another account
+  useEffect(() => { setRecs(collectionRecords(account)) }, [account, tick]) // after a run: the card stays open with its results
   const ids = recs.map((r) => r.id).join(',')
   useEffect(() => {
     let alive = true
@@ -617,7 +638,7 @@ export function SubscribedCollections({ account, store, onChange }: { account: s
           <p className="mk-subs-status" data-tone={d === 'gone' ? 'warn' : 'muted'}>{d === 'gone' ? t('market.coll.gone') : d === 'failed' ? t('market.coll.loadFail') : !d ? t('market.loading') : fresh.length ? t('market.coll.newN', { n: fresh.length }) : t('market.coll.noNew')}</p>
         </div>
         <div className="mk-addon-act">
-          {fresh.length > 0 && d && typeof d === 'object' && <button type="button" className="btn sm primary" data-collection-look-new={r.id} onClick={() => setAsking({ rec: r, d, entries: fresh })}>{t('market.coll.lookNew')}</button>}
+          {fresh.length > 0 && d && typeof d === 'object' && <button type="button" className="btn sm" data-collection-look-new={r.id} onClick={() => setAsking({ rec: r, d, entries: fresh })}>{t('market.coll.lookNew')}</button>}
           {fresh.length > 0 && d && typeof d === 'object' && <button type="button" className="btn sm ghost" data-collection-dismiss-new={r.id} onClick={() => { rememberCollection(account, { id: r.id, parentId: r.parentId, name: d.name }, fresh.map((e) => e.addonId)); reload() }}>{t('market.coll.dismissNew')}</button>}
           {d === 'gone' && <button type="button" className="btn sm ghost" data-collection-forget={r.id} onClick={() => { forgetCollection(account, r.id); reload() }}>{t('market.coll.forget')}</button>}
         </div>

@@ -37,4 +37,4 @@
 .mk-coll-ed-hint { margin: 8px 0 0; font-size: var(--ui-font-meta); }
 .am-app .mk-coll-editor .dialog-btn:disabled { opacity: .5; cursor: default; }
 /* Store › Installed → "Subscribed collections". */
-.mk-coll-subs { display: grid; gap: 8px; margin-top: 12px; }
+.mk-coll-subs { display: grid; gap: 8px; margin-bottom: 18px; }

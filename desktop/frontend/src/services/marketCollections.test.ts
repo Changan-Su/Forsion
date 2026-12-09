@@ -102,10 +102,30 @@ describe('the plan on this device', () => {
     const reads = await readPlanBases(draft, '2.15.0', detail)
     expect(detail).toHaveBeenCalledTimes(2)
     expect(reads.get('tally')?.ok).toBe(true)
-    expect(reads.get('ink')).toMatchObject({ ok: false, problem: 'storeOld', version: '1.5.0', need: '2.0.0' })
+    expect(reads.get('ink')?.ok).toBe(true) // read for whether it fits here; new enough is judged per entry
     const plan = planCollection([entry('a1', {}, {}, { minVersion: '1.1.0' }), entry('a2'), two], ctx({ plugins: [], baseReads: reads }))
     expect(plan.entries.map((e) => [e.addonId, e.action, e.skip, e.detail])).toEqual([['a1', 'install', null, null], ['a2', 'install', null, null], ['two', 'skip', 'baseUnavailable', 'Ink']])
     expect(plan.bases.map((b) => b.p.packageId)).toEqual(['tally'])
+  })
+
+  it('one entry needing a newer original than the Store has does not rule out another that needs an older one', async () => {
+    const list = [entry('old-need', {}, {}, { minVersion: '1.0.0' }), entry('new-need', {}, {}, { minVersion: '2.0.0' })]
+    const draft = planCollection(list, ctx({ plugins: [] }))
+    expect(draft.bases.map((b) => b.p.minVersion)).toEqual(['2.0.0'])
+    const reads = await readPlanBases(draft, '2.15.0', async (id) => ({ id, name: 'Tally', latestVersion: '1.5.0' }) as MarketCard)
+    const plan = planCollection(list, ctx({ plugins: [], baseReads: reads }))
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['old-need', 'install', null], ['new-need', 'skip', 'baseUnavailable']])
+    expect(plan.bases.map((b) => [b.p.packageId, b.p.minVersion])).toEqual([['tally', '1.0.0']]) // the need of the entries still taking it
+  })
+
+  it('an original that cannot be read only rules out the entries that need it', async () => {
+    const two = entry('two', {}, { addon: { kind: 'adapter', parents: [{ id: 'p-ink', name: 'Ink', packageId: 'ink', minVersion: null }] } })
+    const list = [entry('a1'), two]
+    const draft = planCollection(list, ctx({ plugins: [] }))
+    const reads = await readPlanBases(draft, '2.15.0', async (id) => { if (id === 'p-ink') throw new Error('404'); return { id, name: 'Tally', latestVersion: '1.2.0' } as MarketCard })
+    expect(reads.get('ink')).toMatchObject({ ok: false })
+    const plan = planCollection(list, ctx({ plugins: [], baseReads: reads }))
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['a1', 'install', null], ['two', 'skip', 'baseUnavailable']])
   })
 })
 
@@ -175,6 +195,41 @@ describe('running it', () => {
     expect(during.log).toEqual(['POST', 'install:a1'])
   })
 
+  it('the account moved while taking skipped ones off: no take-off goes out as the new account; the rest are reported', async () => {
+    const plan = planCollection([entry('a1'), entry('own'), entry('own2')], ctx({ mine: new Set(['own', 'own2']) }))
+    let n = 0
+    const e = env({ serverSays: [['a1', 'subscribed'], ['own', 'subscribed'], ['own2', 'subscribed']], currentAccount: async () => (++n <= 3 ? 'acc-1' : 'someone-else') })
+    const out = await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['POST', 'DELETE:own'])
+    expect(out.undoFailed).toEqual(['own2'])
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['a1', 'accountMoved'], ['own', 'skipped'], ['own2', 'skipped']])
+  })
+
+  it('a skipped entry that took the last free place: once it is off again, the wanted one at the limit is subscribed on its own', async () => {
+    const plan = planCollection([entry('content', {}, { addon: { kind: 'content', parents: [] } }), entry('a1')], ctx())
+    const e = env({ serverSays: [['content', 'subscribed'], ['a1', 'limit']] })
+    const out = await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['POST', 'DELETE:content', 'PUT:a1', 'install:a1'])
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['content', 'skipped'], ['a1', 'installed']])
+    expect(out.recorded).toBe(true)
+  })
+
+  it('the server records the collection only when it subscribed something or found it subscribed', async () => {
+    const plan = planCollection([entry('a1'), entry('a2')], ctx())
+    expect((await runCollectionPlan(plan, env({ serverSays: [['a1', 'limit'], ['a2', 'unavailable']] }))).recorded).toBe(false)
+    expect((await runCollectionPlan(plan, env({ serverSays: [['a1', 'already'], ['a2', 'limit']] }))).recorded).toBe(true)
+  })
+
+  it('what changed while it ran is not installed without asking again: an "already here" copy gone, an original gone', async () => {
+    const plan = planCollection([entry('here'), entry('a1')], ctx({ installed: (slug) => slug === 'market-here' }))
+    let plugins: AmadeusPlugin[] = [tally]
+    const e = env({ subscribeAll: vi.fn(async () => { plugins = []; return { items: [{ addonId: 'here', result: 'already' as const, reason: null }, { addonId: 'a1', result: 'subscribed' as const, reason: null }] } }) })
+    e.plugins = () => plugins
+    const out = await runCollectionPlan(plan, e)
+    expect(e.install).not.toHaveBeenCalled()
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['here', 'notInstalled'], ['a1', 'notInstalled']])
+  })
+
   it('a skipped one that cannot be taken off again is reported, not hidden', async () => {
     const plan = planCollection([entry('a1'), entry('own')], ctx({ mine: new Set(['own']) }))
     const e = env({ serverSays: [['a1', 'subscribed'], ['own', 'subscribed']], unsubscribe: vi.fn(async () => { throw new Error('offline') }) })
@@ -189,6 +244,15 @@ describe('running it', () => {
     expect(e.subscribeAll).not.toHaveBeenCalled()
     expect(e.log).toEqual(['PUT:n1', 'PUT:n2', 'install:n2'])
     expect(out.results.map((r) => [r.addonId, r.outcome, r.error])).toEqual([['n1', 'failed', 'Too many'], ['n2', 'installed', undefined], ['own', 'skipped', undefined]])
+  })
+
+  it('entry by entry: once the account changed, no more subscribe goes out', async () => {
+    const plan = planCollection([entry('n1'), entry('n2')], ctx())
+    let n = 0
+    const e = env({ mode: 'each', currentAccount: async () => (++n <= 3 ? 'acc-1' : 'someone-else') })
+    const out = await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['PUT:n1'])
+    expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['n1', 'accountMoved'], ['n2', 'movedBefore']])
   })
 })
 
