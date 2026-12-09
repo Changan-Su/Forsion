@@ -24,3 +24,23 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
    here the sort is the tab's only way to reorder and its labels are longer, so it stays and sizes to its text. */
 .mk-addons .mk-addons-tools .mk-sort { display: flex; }
 .mk-addons .mk-addons-tools .mk-sort select { max-width: none; }
+
+/* Subscribing (C2): the row's own button sits at the right; "You made this" is a quiet label, not a button. */
+.mk-addon-act { flex: none; display: flex; align-items: center; gap: 6px; align-self: center; }
+.mk-addon-own { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
+.mk-addon-own svg { color: var(--text-faint); }
+.mk-addon-own.is-wide { justify-content: center; padding: 4px 0; }
+/* The confirm card reuses the uninstall dialog's rows; these are its notes under the rows. */
+.mk-addon-confirm .un-pill svg { vertical-align: -2px; }
+.mk-addon-confirm-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-meta); line-height: 1.5; }
+.mk-addon-confirm-note.is-block { color: var(--text); }
+.mk-addon-confirm-note .btn { margin-left: auto; }
+.mk-addon-confirm .dialog-btn svg { margin-right: 4px; vertical-align: -2px; }
+/* Store › Installed → "Subscribed add-ons": the add-ons tab's rows, under a small heading. */
+.mk-subs { display: grid; gap: 8px; margin-bottom: 18px; }
+.mk-subs-head { display: flex; align-items: baseline; gap: 8px; }
+.mk-subs-head h3 { margin: 0; font-size: var(--ui-font-heading); font-weight: 600; color: var(--text); }
+.mk-subs-status { margin: 0; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.mk-subs-status[data-tone='ok'] { color: var(--text-sec); }
+.mk-subs-status[data-tone='warn'] { color: var(--warning); }
+.mk-subs .mk-addons-note .btn { margin-left: auto; }

@@ -1,0 +1,302 @@
+/**
+ * Store add-on subscriptions (plugin add-ons, phase 3 C2): "subscribe" = recorded on the Forsion account + installed
+ * through the Store's normal install path; updates then come through the Store's existing update mechanism.
+ *
+ * Server (behind the `market_addons` switch, 404 when it is off):
+ *   GET    /market/subscriptions            { limit, items: [{ itemId, subscribedAt, available, reason, item, install, digest, absorbedBy }] }
+ *   PUT    /market/items/:id/subscription    idempotent; we never send `dataAccess` (that choice belongs to the install card, C3)
+ *   DELETE /market/items/:id/subscription    idempotent
+ *
+ * Restoring on another device (`startSubscriptionRestore`, main window only, wired in amadeusPlugins.ts behind
+ * `addonsEnabled()`): after the plugins have loaded and after each sign-in, read this account's subscriptions once and
+ * quietly install the available ones that are not here yet and whose base plugins are here. One summary per round.
+ * Add-ons this device already had once and that are gone now were removed on purpose: they are not put back (the
+ * "Subscribed add-ons" list offers "Install here"). A failed install is retried on the next round; after two in a row
+ * it stops and the list shows why.
+ */
+import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
+import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { panelToast } from '../components/PanelNotice'
+import { uninstallForsionPlugin } from '../components/pluginUninstall'
+import { marketPlatform } from '../components/MarketRequirements'
+import { currentLocale, registerMessages, translate } from '../i18n'
+import { ipcErrorText } from '../ipcError'
+import { afterMarketInstall } from '../marketPostInstall'
+import type { MarketCard } from '../types'
+import { windowKind } from '../windowKind'
+import { marketAddonsSupported } from './marketAddons'
+import { installMarket, listInstalled, type InstalledItem } from './marketService'
+
+registerMessages({
+  'market.subs.restored': { zh: '装回了 {n} 个订阅的拓展。', en: 'Installed {n} subscribed add-ons on this device.' },
+  'market.subs.restoredSome': { zh: '装回了 {n} 个订阅的拓展，{m} 个没装上，原因见商店 › 已安装。', en: 'Installed {n} subscribed add-ons on this device; {m} could not be installed (see Store › Installed).' },
+  'market.subs.restoreFailed': { zh: '{m} 个订阅的拓展没装上，原因见商店 › 已安装。', en: '{m} subscribed add-ons could not be installed (see Store › Installed).' },
+  'market.subs.requestFailed': { zh: '请求失败（{status}）。', en: 'The request failed ({status}).' },
+})
+
+export type SubscriptionReason = 'deleted' | 'unlisted' | 'not_addon' | 'parent_unavailable' | 'parent_closed'
+export interface AddonParentRef { id: string; name: string | null; packageId: string; minVersion: string | null; placeholder?: boolean; addonsClosed?: boolean }
+export interface Subscription {
+  itemId: string
+  subscribedAt: string | null
+  available: boolean
+  reason: SubscriptionReason | null
+  /** The card while it is (or last was) public; null once the item is gone. */
+  item: (MarketCard & { addon?: { kind?: string; parents?: AddonParentRef[] } }) | null
+  /** What a new device installs (null when it cannot be installed now). */
+  /** Original plugins whose current release says this add-on is built in (it still installs: "does not block"). */
+  absorbed: Array<{ parentId: string; version: string | null }>
+  install: { id: string; installSlug: string; type: string; version: string | null; minAppVersion?: string | null; maxAppVersion?: string | null; platforms?: string[]; tags?: string[] } | null
+}
+export interface SubscriptionList { limit: number; items: Subscription[] }
+
+/** A server answer that is not 2xx, with the server's own wording in both languages when it gave them. */
+export class SubscriptionError extends Error {
+  constructor(public status: number, public code: string | null, message: string) { super(message) }
+}
+
+async function call<T>(path: string, method = 'GET'): Promise<T> {
+  const fetch = window.tangu?.cloudFetch
+  if (!fetch) throw new SubscriptionError(401, 'not_signed_in', translate('market.subs.requestFailed', { status: 401 }))
+  const r = await fetch({ path, method })
+  if (r.status >= 200 && r.status < 300) return r.json as T
+  const j = (r.json && typeof r.json === 'object' ? r.json : {}) as { detail?: unknown; detailEn?: unknown; error?: unknown }
+  const en = currentLocale() !== 'zh'
+  const text = (en ? j.detailEn ?? j.detail : j.detail ?? j.detailEn)
+  throw new SubscriptionError(r.status, typeof j.error === 'string' ? j.error : (r.error ?? null),
+    typeof text === 'string' && text ? text : translate('market.subs.requestFailed', { status: r.status }))
+}
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+function parseList(json: unknown): SubscriptionList {
+  if (!json || typeof json !== 'object' || !Array.isArray((json as { items?: unknown }).items)) throw new SubscriptionError(0, 'bad_answer', translate('market.subs.requestFailed', { status: 0 }))
+  const body = json as { limit?: unknown; items: unknown[] }
+  const items = body.items.flatMap((raw): Subscription[] => {
+    if (!raw || typeof raw !== 'object') return []
+    const r = raw as Record<string, unknown>
+    const itemId = str(r.itemId)
+    if (!itemId) return []
+    const item = r.item && typeof r.item === 'object' && str((r.item as { id?: unknown }).id) ? r.item as Subscription['item'] : null
+    const ins = r.install && typeof r.install === 'object' ? r.install as Record<string, unknown> : null
+    return [{
+      itemId,
+      subscribedAt: str(r.subscribedAt) || null,
+      available: r.available === true,
+      reason: (str(r.reason) || null) as SubscriptionReason | null,
+      item,
+      absorbed: (Array.isArray(r.absorbedBy) ? r.absorbedBy : []).flatMap((a: unknown) => {
+        const x = a && typeof a === 'object' ? a as Record<string, unknown> : null
+        return x && str(x.parentId) ? [{ parentId: str(x.parentId), version: str(x.version) || null }] : []
+      }),
+      install: ins && str(ins.id) && str(ins.installSlug) ? {
+        id: str(ins.id), installSlug: str(ins.installSlug), type: str(ins.type), version: str(ins.version) || null,
+        minAppVersion: str(ins.minAppVersion) || null, maxAppVersion: str(ins.maxAppVersion) || null,
+        platforms: Array.isArray(ins.platforms) ? ins.platforms.filter((x): x is string => typeof x === 'string') : [],
+        tags: Array.isArray(ins.tags) ? ins.tags.filter((x): x is string => typeof x === 'string') : [],
+      } : null,
+    }]
+  })
+  return { limit: typeof body.limit === 'number' ? body.limit : 0, items }
+}
+
+export const listSubscriptions = async (): Promise<SubscriptionList> => parseList(await call<unknown>('/market/subscriptions'))
+/** No body: the stored data-access choice stays as it is (the install card sets it, C3). */
+export const subscribeAddon = (itemId: string): Promise<unknown> => call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'PUT')
+export const unsubscribeAddon = (itemId: string): Promise<unknown> => call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'DELETE')
+
+/** Which account a signed-in status belongs to (null = signed out): the key of this device's per-account record. */
+export const accountKeyOf = (st: { loggedIn?: boolean; accountId?: string | null; username?: string | null } | null | undefined): string | null =>
+  st?.loggedIn ? (st.accountId || st.username || null) : null
+export const currentAccount = async (): Promise<string | null> => accountKeyOf(await window.tangu?.authStatus?.().catch(() => null))
+
+let mine: { account: string; ids: Promise<Set<string>> } | null = null
+/** Store items this account submitted (its own add-ons need no subscription). Read once per account; empty on failure. */
+export function myItemIds(account: string): Promise<Set<string>> {
+  if (mine?.account === account) return mine.ids
+  const ids = call<{ items?: Array<{ id?: unknown }> }>('/market/mine')
+    .then((j) => new Set((Array.isArray(j?.items) ? j.items : []).map((x) => str(x?.id)).filter(Boolean)))
+  const entry = { account, ids: ids.catch(() => new Set<string>()) }
+  mine = entry
+  ids.catch(() => { if (mine === entry) mine = null })
+  return entry.ids
+}
+export function forgetMyItemIds(): void { mine = null }
+
+// ── This device's memory, per account: which subscribed add-ons it has had, and failed installs ──
+const DEVICE_KEY = 'forsion.addonSubscriptions.v1'
+export const MAX_FAILS = 2
+interface DeviceRecord { seen: string[]; failed: Record<string, { n: number; reason: string; at: number }> }
+function readDevice(account: string): DeviceRecord {
+  try {
+    const all = JSON.parse(localStorage.getItem(DEVICE_KEY) || '{}')
+    const r = all && typeof all === 'object' ? all[account] : null
+    return { seen: Array.isArray(r?.seen) ? r.seen.filter((x: unknown) => typeof x === 'string') : [], failed: r?.failed && typeof r.failed === 'object' ? r.failed : {} }
+  } catch { return { seen: [], failed: {} } }
+}
+function writeDevice(account: string, fn: (r: DeviceRecord) => void): void {
+  try {
+    const all = JSON.parse(localStorage.getItem(DEVICE_KEY) || '{}') || {}
+    const r = readDevice(account)
+    fn(r)
+    all[account] = r
+    localStorage.setItem(DEVICE_KEY, JSON.stringify(all))
+  } catch { /* private mode: remembers nothing, restores again next time */ }
+}
+export const deviceRecord = (account: string): DeviceRecord => readDevice(account)
+export function markInstalledHere(account: string, itemId: string): void {
+  writeDevice(account, (r) => { if (!r.seen.includes(itemId)) r.seen.push(itemId); delete r.failed[itemId] })
+}
+export function forgetHere(account: string, itemId: string): void {
+  writeDevice(account, (r) => { r.seen = r.seen.filter((x) => x !== itemId); delete r.failed[itemId] })
+}
+function noteFailure(account: string, itemId: string, reason: string): void {
+  writeDevice(account, (r) => { const f = r.failed[itemId]; r.failed[itemId] = { n: (f?.n ?? 0) + 1, reason: reason.slice(0, 300), at: Date.now() } })
+}
+
+// ── Local facts ──
+/** The base plugin with this package id, as it runs here (a store install, a local one or a dev copy). */
+export function localBase(packageId: string, plugins: readonly AmadeusPlugin[] = usePluginStore.getState().plugins): AmadeusPlugin | undefined {
+  return plugins.find((p) => p.id === packageId || p.packageId === packageId)
+}
+/** Why a base is not ready here: 'missing' / 'old' (below the add-on's minVersion) / null = ready. */
+export function baseState(parent: Pick<AddonParentRef, 'packageId' | 'minVersion'>, plugins?: readonly AmadeusPlugin[]): 'missing' | 'old' | null {
+  const p = localBase(parent.packageId, plugins)
+  if (!p) return 'missing'
+  if (parent.minVersion && (compareAppVersions(p.version, parent.minVersion) ?? 0) < 0) return 'old'
+  return null
+}
+/** The local copy installed from the Store under this slug (the market install record). */
+export const installedBySlug = (installed: Record<string, InstalledItem[]>, slug: string): InstalledItem | undefined =>
+  (installed['amadeus-plugin'] || []).find((x) => x.slug === slug)
+/** The running plugin for a Store install slug. */
+export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = usePluginStore.getState().plugins): AmadeusPlugin | undefined =>
+  plugins.find((p) => p.dir === slug || p.bundle?.dir === slug)
+
+/** Unsubscribe: off the account first, then this device's copy goes through the normal uninstall (to the trash, settings kept). */
+export async function unsubscribeAndRemove(account: string, itemId: string, slug: string | null, name: string): Promise<{ removed: boolean }> {
+  await unsubscribeAddon(itemId)
+  forgetHere(account, itemId)
+  const p = slug ? pluginBySlug(slug) : undefined
+  if (!p) return { removed: false }
+  const removed = await uninstallForsionPlugin(p, name, { keepSettings: true, moveVault: false }, { engine: true, storeItemId: itemId })
+  return { removed }
+}
+
+// ── Restore on this device ──
+export interface RestoreEnv {
+  /** The plugins have loaded here (before that every original plugin looks missing). */
+  ready: () => boolean
+  /** The server answers add-ons (its switch is on; signed in). */
+  supported: () => Promise<boolean>
+  account: () => Promise<string | null>
+  list: () => Promise<SubscriptionList>
+  installed: () => Promise<Record<string, InstalledItem[]>>
+  plugins: () => readonly AmadeusPlugin[]
+  /** The add-on fits this Forsion (app version / platform); an install that cannot fit is not tried (and not counted). */
+  fits: (install: NonNullable<Subscription['install']>) => Promise<boolean>
+  install: (itemId: string) => Promise<{ type: string; id?: string }>
+  after: (res: { type: string; id?: string }) => Promise<void>
+  say: (text: string, error?: boolean) => void
+  /** Bumped when the account changes; a round stops as soon as it moves. */
+  epoch: () => number
+}
+export interface RestoreResult { installed: string[]; failed: string[]; skipped: Record<string, string> }
+
+export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResult | null> {
+  const started = env.epoch()
+  const account = await env.account()
+  if (!account) return null
+  let list: SubscriptionList
+  try { list = await env.list() } catch { return null } // signed out / switch off / offline: nothing to do this round
+  // The list is whoever the token belonged to when it was asked: if the account moved meanwhile, it is not this account's.
+  if (env.epoch() !== started || (await env.account()) !== account) return null
+  const out: RestoreResult = { installed: [], failed: [], skipped: {} }
+  const device = readDevice(account)
+  let installed = await env.installed()
+  for (const s of list.items) {
+    if (env.epoch() !== started || (await env.account()) !== account) break // another account now: stop, install nothing more
+    const item = s.item
+    const skip = (why: string) => { out.skipped[s.itemId] = why }
+    // only what this account subscribes to, listed in the Store now, and an add-on of the note-plugin kind
+    if (!s.available || !s.install || !item || item.type !== 'amadeus-plugin' || s.install.type !== 'amadeus-plugin' || s.install.id !== s.itemId || !item.addon?.parents?.length) { skip('unavailable'); continue }
+    if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
+    if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
+    if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
+    if (item.addon.parents.some((p) => p.placeholder || baseState(p, env.plugins()) !== null)) { skip('base'); continue }
+    if (!(await env.fits(s.install))) { skip('incompatible'); continue }
+    try {
+      const res = await env.install(s.itemId)
+      await env.after(res)
+      markInstalledHere(account, s.itemId)
+      out.installed.push(s.itemId)
+      installed = await env.installed()
+    } catch (e) {
+      noteFailure(account, s.itemId, ipcErrorText(e))
+      out.failed.push(s.itemId)
+    }
+  }
+  const n = out.installed.length, m = out.failed.length
+  if (n || m) env.say(n && m ? translate('market.subs.restoredSome', { n, m }) : n ? translate('market.subs.restored', { n }) : translate('market.subs.restoreFailed', { m }), !n)
+  return out
+}
+
+let running: Promise<unknown> | null = null
+let again = false
+let authEpoch = 0
+let started = false
+
+function liveEnv(): RestoreEnv {
+  return {
+    ready: externalPluginsLoaded,
+    supported: () => marketAddonsSupported(),
+    account: currentAccount,
+    list: listSubscriptions,
+    installed: listInstalled,
+    plugins: () => usePluginStore.getState().plugins,
+    fits: async (install) => {
+      const version = await window.tangu?.appVersion?.().catch(() => null)
+      const state = version ? marketplaceCompatibility(install, version, marketPlatform()) : 'unknown'
+      return state !== 'version' && state !== 'platform'
+    },
+    install: (itemId) => installMarket(itemId),
+    after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
+    say: (text, error) => panelToast(text, error),
+    epoch: () => authEpoch,
+  }
+}
+
+/** One round at a time; a trigger during a round runs one more round after it. */
+export function runRestore(env: RestoreEnv = liveEnv()): Promise<unknown> {
+  if (running) { again = true; return running }
+  running = (async () => {
+    do {
+      again = false
+      // the plugins must have loaded: otherwise every base looks missing (and nothing gets installed this round)
+      if (!env.ready()) break
+      if (!(await env.supported())) break
+      await restoreSubscriptions(env).catch((e) => console.warn('[market] restoring subscribed add-ons failed', e))
+    } while (again)
+  })().finally(() => { running = null })
+  return running
+}
+
+/**
+ * Wired in amadeusPlugins.ts after the plugins load, main window only and only when "Plugin add-ons" is on this launch
+ * (otherwise this module is not even loaded: no request at startup). Phones and the web never get here (no add-ons
+ * switch there), and this checks again.
+ */
+export function startSubscriptionRestore(): void {
+  if (started || windowKind() !== 'main' || !addonsEnabled() || window.tangu?.mobile || window.tangu?.sandbox || !window.tangu?.cloudFetch || !window.tangu?.marketInstall) return
+  started = true
+  window.tangu.onAuthChanged?.((info) => {
+    authEpoch++
+    forgetMyItemIds()
+    if (info?.loggedIn) void runRestore()
+  })
+  void runRestore()
+}
+
+/** Tests only. */
+export function resetSubscriptionsForTest(): void { running = null; again = false; authEpoch = 0; started = false; mine = null }

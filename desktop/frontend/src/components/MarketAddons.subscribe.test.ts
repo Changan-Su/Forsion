@@ -1,0 +1,268 @@
+// @vitest-environment happy-dom
+import React, { act } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => true) }))
+
+import { AddonSubscribe, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
+import { uninstallForsionPlugin } from './pluginUninstall'
+import { LocaleProvider } from '../i18n'
+import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import { usePluginStore } from '../amadeus/plugins/pluginStore'
+import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { resetMarketAddonsSupport } from '../services/marketAddons'
+import { deviceRecord, markInstalledHere, resetSubscriptionsForTest } from '../services/marketSubscriptions'
+
+type Req = { path: string; method?: string; body?: unknown }
+let routes: Record<string, (req: Req) => { status: number; json?: any }>
+const cloudFetch = vi.fn(async (req: Req) => {
+  const key = `${req.method || 'GET'} ${req.path.split('?')[0]}`
+  const r = routes[key]
+  return r ? r(req) : { status: 404, json: { detail: 'Not found' } }
+})
+let host: HTMLDivElement
+let root: Root
+let installedSlugs: Set<string>
+let store: AddonStore & { install: ReturnType<typeof vi.fn>; openSettings: ReturnType<typeof vi.fn> }
+const tick = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
+const settle = async () => { for (let i = 0; i < 4; i++) await tick() }
+const q = <T extends Element = HTMLElement>(sel: string) => document.body.querySelector<T>(sel)
+const dialog = () => q('[data-addon-confirm]')
+async function click(el: Element | null) { expect(el, 'element').toBeTruthy(); await act(async () => { (el as HTMLElement).click() }); await settle() }
+
+const plugin = (id: string, version: string, packageId?: string) => ({ id, name: packageId ?? id, version, packageId, setup: () => {} }) as AmadeusPlugin
+const tally = plugin('market-p-tally', '1.2.0', 'tally')
+const addon = (id: string, extra: Record<string, unknown> = {}, parent: Record<string, unknown> = {}) => ({
+  id, name: `Add-on ${id}`, type: 'amadeus-plugin', installSlug: `market-${id}`, summary: 's', author: 'demo-kai', latestVersion: '1.0.0', minAppVersion: '2.0.0',
+  addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0', ...parent }] },
+  subscribers: 3, subscribed: false, absorbedBy: [], ...extra,
+})
+const tallyCard = { id: 'p-tally', name: 'Tally', type: 'amadeus-plugin', installSlug: 'market-p-tally', latestVersion: '1.2.0', minAppVersion: '2.0.0' }
+
+beforeEach(() => {
+  ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
+  localStorage.clear()
+  localStorage.setItem('tangu_locale', 'en')
+  resetMarketAddonsSupport(); resetSubscriptionsForTest()
+  setAddonsEnabledForTest(true)
+  cloudFetch.mockClear(); vi.mocked(uninstallForsionPlugin).mockClear()
+  installedSlugs = new Set()
+  routes = {
+    'GET /features': () => ({ status: 200, json: { market_addons: true } }),
+    'GET /market/mine': () => ({ status: 200, json: { items: [{ id: 'own1' }] } }),
+    'PUT /market/items/a1/subscription': () => ({ status: 200, json: { itemId: 'a1', subscribed: true, created: true } }),
+    'DELETE /market/items/a1/subscription': () => ({ status: 200, json: { itemId: 'a1', subscribed: false } }),
+  }
+  ;(window as any).tangu = {
+    cloudFetch, marketInstall: vi.fn(), marketList: vi.fn(), marketDetail: vi.fn(async (id: string) => (id === 'p-tally' ? tallyCard : null)),
+    appVersion: async () => '2.15.0',
+    authStatus: async () => ({ loggedIn: true, accountId: 'acc-1', username: 'demo-lin' }),
+    onAuthChanged: () => () => {},
+  }
+  usePluginStore.setState({ plugins: [tally] })
+  store = {
+    install: vi.fn(async (c: { id: string; installSlug: string }) => {
+      installedSlugs.add(c.installSlug)
+      if (c.id === 'p-tally') usePluginStore.setState({ plugins: [tally] })
+      return { ok: true }
+    }),
+    installed: (slug) => (installedSlugs.has(slug) ? { slug, version: '1.0.0' } : undefined),
+    refresh: vi.fn(),
+    openSettings: vi.fn(),
+  }
+  host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host)
+})
+afterEach(async () => {
+  await act(async () => root.unmount()); host.remove()
+  delete (window as any).tangu; setAddonsEnabledForTest(undefined); usePluginStore.setState({ plugins: [] })
+})
+
+async function mountOne(card: Record<string, unknown>, extra: Partial<React.ComponentProps<typeof AddonSubscribe>> = {}) {
+  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(AddonSubscribe, { card: card as any, store, ...extra }))) })
+  await settle()
+}
+
+describe('the subscribe button', () => {
+  it('rows of the Add-ons tab carry Subscribe / Subscribed / "You made this"; phones and signed-out get none', async () => {
+    routes['GET /market/items/p1/addons'] = () => ({ status: 200, json: { closed: false, counts: { all: 3, feature: 3 }, items: [addon('a1'), addon('a2', { subscribed: true }), addon('own1')], total: 3, page: 1, pageSize: 20 } })
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p1' }, store }))) })
+    await settle()
+    expect(q('[data-market-addon="a1"] [data-addon-subscribe]')!.dataset.addonSubscribe).toBe('off')
+    expect(q('[data-market-addon="a1"] [data-addon-subscribe]')!.textContent).toBe('Subscribe')
+    expect(q('[data-market-addon="a2"] [data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')
+    expect(q('[data-market-addon="own1"] [data-addon-subscribe]')).toBeNull()
+    expect(q('[data-market-addon="own1"] [data-addon-own]')!.textContent).toBe('You made this')
+    await act(async () => root.unmount()); root = createRoot(host)
+    ;(window as any).tangu.mobile = true
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p1' }, store }))) })
+    await settle()
+    expect(q('[data-addon-subscribe]')).toBeNull()
+    expect(q('[data-addons-desktop-only]')).toBeTruthy()
+    await act(async () => root.unmount()); root = createRoot(host)
+    ;(window as any).tangu.mobile = false
+    ;(window as any).tangu.authStatus = async () => ({ loggedIn: false })
+    await mountOne(addon('a1'))
+    expect(q('[data-addon-subscribe]')).toBeNull()
+  })
+
+  it('subscribe: the confirm card says what, on what, reviewed, requirements; then records on the account and installs through the Store', async () => {
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    const d = dialog()!
+    expect(d.textContent).toContain('Subscribe to "Add-on a1"')
+    expect(q('[data-addon-confirm-row="item"]')!.textContent).toContain('Store · Reviewed')
+    expect(q('[data-addon-confirm-base="ready"]')!.textContent).toContain('Sits on "tally"') // the local plugin's display name
+    expect(q('[data-addon-confirm-base="ready"]')!.textContent).toContain('Needs 1.0.0 or later · Here: v1.2.0')
+    expect(q('[data-addon-confirm-row="app"]')!.dataset.addonConfirmCompat).toBe('compatible')
+    expect(q('[data-addon-confirm-note]')).toBeNull()
+    await click(q('[data-addon-confirm-go="subscribe"]'))
+    const put = cloudFetch.mock.calls.find((c) => c[0].method === 'PUT')![0]
+    expect(put).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' })
+    expect(store.install).toHaveBeenCalledTimes(1)
+    expect(store.install.mock.calls[0][0]).toMatchObject({ id: 'a1' })
+    expect(dialog()).toBeNull()
+    expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')
+    expect(deviceRecord('acc-1').seen).toEqual(['a1'])
+  })
+
+  it('original plugin missing: "Install Tally, then subscribe" installs it from the Store first (each of an adapter\'s)', async () => {
+    usePluginStore.setState({ plugins: [] })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-base="missing"]')).toBeTruthy()
+    expect(q('[data-addon-confirm-go]')!.textContent).toBe('Install "Tally", then subscribe')
+    await click(q('[data-addon-confirm-go="with-bases"]'))
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['p-tally', 'a1'])
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(1)
+  })
+
+  it('base install fails: nothing is subscribed', async () => {
+    usePluginStore.setState({ plugins: [] })
+    store.install.mockImplementation(async () => ({ ok: false }))
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go]'))
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
+    expect(dialog()).toBeTruthy()
+  })
+
+  it('cannot subscribe: original plugin too old, a placeholder, Forsion too old, wrong system; the server\'s refusal is shown as said', async () => {
+    const blocked = async (card: Record<string, unknown>, text: string) => {
+      await act(async () => root.unmount()); root = createRoot(host)
+      await mountOne(card)
+      await click(q('[data-addon-subscribe="off"]'))
+      expect(q('[data-addon-confirm-go]')!.hasAttribute('disabled')).toBe(true)
+      expect([...document.body.querySelectorAll('[data-addon-confirm-note="blocked"]')].map((x) => x.textContent).join(' | ')).toContain(text)
+    }
+    await blocked(addon('a1', {}, { minVersion: '2.0.0' }), '"tally" here is v1.2.0 and this add-on needs 2.0.0 or later')
+    await blocked(addon('a1', {}, { placeholder: true }), 'has no package in the Store yet')
+    await blocked(addon('a1', { minAppVersion: '99.0.0' }), 'This add-on needs Forsion 99.0.0+; this app is 2.15.0.')
+    await blocked(addon('a1', { platforms: ['android'] }), 'does not support this system')
+    await act(async () => root.unmount()); root = createRoot(host)
+    routes['PUT /market/items/a1/subscription'] = () => ({ status: 400, json: { error: 'market_subscription_parent_closed', detail: '关了', detailEn: 'The original author closed add-ons.' } })
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go]'))
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toBe('The original author closed add-ons.')
+    expect(store.install).not.toHaveBeenCalled()
+  })
+
+  it('"Plugin add-ons" off: can look, cannot subscribe, a link opens that setting (never flips it)', async () => {
+    setAddonsEnabledForTest(false)
+    await mountOne(addon('a1'))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-note="switch-off"]')!.textContent).toContain('Turn on plugin add-ons in Settings first.')
+    expect(q('[data-addon-confirm-go]')!.hasAttribute('disabled')).toBe(true)
+    await click(q('[data-addon-open-setting]'))
+    expect(store.openSettings).toHaveBeenCalledWith('advanced/a-experimental')
+    expect(dialog()).toBeNull()
+  })
+
+  it('absorbed: says the original has it built in, still subscribable', async () => {
+    await mountOne(addon('a1', { absorbedBy: [{ parentId: 'p-tally', version: '1.5.0', match: 'same' }] }))
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-note="absorbed"]')!.textContent).toBe('The original plugin has this built in from 1.5.0.')
+    expect(q('[data-addon-confirm-go]')!.hasAttribute('disabled')).toBe(false)
+  })
+
+  it('unsubscribe: one confirm, off the account, this device\'s copy through the normal uninstall (settings kept)', async () => {
+    usePluginStore.setState({ plugins: [tally, { ...plugin('market-a1', '1.0.0', 'tally-extra'), dir: 'market-a1' } as AmadeusPlugin] })
+    markInstalledHere('acc-1', 'a1')
+    await mountOne(addon('a1', { subscribed: true }))
+    await click(q('[data-addon-subscribe="on"]'))
+    const d = q('[data-uninstall-dialog]')!
+    expect(d.textContent).toContain('Unsubscribe from "Add-on a1"?')
+    expect(d.textContent).toContain('The original plugin')
+    await click([...d.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect(cloudFetch.mock.calls.find((c) => c[0].method === 'DELETE')![0].path).toBe('/market/items/a1/subscription')
+    expect(vi.mocked(uninstallForsionPlugin)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(uninstallForsionPlugin).mock.calls[0][2]).toEqual({ keepSettings: true, moveVault: false })
+    expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('off')
+    expect(deviceRecord('acc-1').seen).toEqual([])
+  })
+})
+
+describe('Store › Installed: subscribed add-ons', () => {
+  const subs = () => [
+    { itemId: 'here', available: true, reason: null, item: addon('here'), install: { id: 'here', installSlug: 'market-here', type: 'amadeus-plugin', version: '1.0.0' }, absorbedBy: [] },
+    { itemId: 'gone', available: false, reason: 'unlisted', item: { ...addon('gone'), addon: undefined }, install: null },
+    { itemId: 'removed', available: true, reason: null, item: addon('removed'), install: { id: 'removed', installSlug: 'market-removed', type: 'amadeus-plugin', version: '1.0.0' } },
+    { itemId: 'failed', available: true, reason: null, item: addon('failed'), install: { id: 'failed', installSlug: 'market-failed', type: 'amadeus-plugin', version: '1.0.0' } },
+    { itemId: 'wait', available: true, reason: null, item: addon('wait', {}, { packageId: 'nope', name: 'Nope' }), install: { id: 'wait', installSlug: 'market-wait', type: 'amadeus-plugin', version: '1.0.0' } },
+    { itemId: 'closed', available: false, reason: 'parent_closed', item: addon('closed'), install: null },
+  ]
+  const mountList = async () => {
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+    await settle()
+  }
+  const status = (id: string) => q(`[data-subscription="${id}"] .mk-subs-status`)!.textContent
+
+  it('lists each with how it stands here; delisted keeps the local copy; failures show their reason; install and unsubscribe', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
+    routes['PUT /market/items/removed/subscription'] = () => ({ status: 200, json: { itemId: 'removed', subscribed: true } })
+    routes['DELETE /market/items/gone/subscription'] = () => ({ status: 200, json: { itemId: 'gone', subscribed: false } })
+    installedSlugs.add('market-here'); installedSlugs.add('market-gone')
+    markInstalledHere('acc-1', 'removed')
+    localStorage.setItem('forsion.addonSubscriptions.v1', JSON.stringify({ 'acc-1': { ...deviceRecord('acc-1'), failed: { failed: { n: 2, reason: 'install: plugin id taken', at: 1 } } } }))
+    await mountList()
+    expect(q('[data-market-subscriptions]')!.textContent).toContain('Subscribed add-ons')
+    expect(status('here')).toBe('Installed here')
+    expect(status('gone')).toBe('Delisted; the copy here keeps working')
+    expect(status('removed')).toBe('You removed it on this device')
+    expect(status('failed')).toBe('Could not install: install: plugin id taken')
+    expect(status('wait')).toBe('Installs on the next start once "Nope" is installed')
+    expect(status('closed')).toBe('The original plugin\'s author closed add-ons')
+    expect(q('[data-subscription-install="gone"]')).toBeNull()
+    expect(q('[data-subscription-install="here"]')).toBeNull()
+    expect(q('[data-subscription-install="failed"]')!.textContent).toBe('Retry')
+    await click(q('[data-subscription-install="removed"]'))
+    expect(dialog()!.textContent).toContain('Install "Add-on removed" on this device')
+    await click(q('[data-addon-confirm-go="install"]'))
+    expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['removed'])
+    await click(q('[data-subscription-unsubscribe="gone"]'))
+    await click([...q('[data-uninstall-dialog]')!.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
+    expect(cloudFetch.mock.calls.some((c) => c[0].method === 'DELETE' && c[0].path === '/market/items/gone/subscription')).toBe(true)
+  })
+
+  it('"Plugin add-ons" off: a note with the setting link, no installing', async () => {
+    setAddonsEnabledForTest(false)
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
+    await mountList()
+    expect(q('[data-subscriptions-switch-off]')).toBeTruthy()
+    expect(q('[data-subscription-install]')).toBeNull()
+    expect(q('[data-subscription-unsubscribe="here"]')).toBeTruthy()
+  })
+
+  it('nothing subscribed, signed out, or the server switch off: nothing at all (the Installed tab stays as it was)', async () => {
+    routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: [] } })
+    await mountList()
+    expect(host.innerHTML).toBe('')
+    await act(async () => root.unmount()); root = createRoot(host)
+    resetMarketAddonsSupport()
+    routes['GET /features'] = () => ({ status: 200, json: { market_addons: false } })
+    await mountList()
+    expect(host.innerHTML).toBe('')
+    expect(cloudFetch.mock.calls.filter((c) => c[0].path === '/market/subscriptions')).toHaveLength(1) // only the first mount asked
+  })
+})
