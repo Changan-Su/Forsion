@@ -4,7 +4,7 @@ import { dirname, resolve, sep, relative, isAbsolute } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { readPackage, packagePath } from './packages'
-import { readConfig, writeConfig, installations } from './config'
+import { readConfig, writeConfig, installations, pluginInstallRoot, assertInstallDir } from './config'
 import { sendControl, unitIsOffline } from './control'
 import { OperationError, RollbackIncomplete } from './errors'
 
@@ -89,7 +89,10 @@ export async function installPackage(configPath: string, source: string, options
     await inspectTree(sourceRoot, sourceRoot)
     // stage stays unset for a reference: the cleanup below may only ever remove a private copy.
     if (!options.reference || pack.manifest.backend?.dependencies?.mode === 'npm-ci') {
-      stage = resolve(root, 'plugins', pack.manifest.id, `${pack.manifest.version}-${randomUUID()}`)
+      // management.installDir (or plugins/ next to unit.json): CLI and remote install / update alike.
+      const installRoot = pluginInstallRoot(config, file)
+      if (config.management?.installDir !== undefined) await assertInstallDir(installRoot, config.dataDir!)
+      stage = resolve(installRoot, pack.manifest.id, `${pack.manifest.version}-${randomUUID()}`)
       await mkdir(dirname(stage), { recursive: true, mode: 0o700 })
       await cp(sourceRoot, stage, { recursive: true, verbatimSymlinks: true })
       await relocateLinks(stage, sourceRoot, stage)

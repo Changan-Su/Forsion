@@ -1,5 +1,5 @@
-import { readFile, writeFile, rename, mkdir } from 'node:fs/promises'
-import { dirname, resolve } from 'node:path'
+import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UnitConfig, PluginInstallation } from './host'
 
@@ -11,6 +11,7 @@ export async function readConfig(file: string): Promise<UnitConfig> {
   config.dataDir = resolve(root, config.dataDir || 'data')
   if (config.workspace?.path) config.workspace.path = resolve(root, config.workspace.path)
   if (config.workerFile) config.workerFile = resolve(root, config.workerFile)
+  if (config.management?.installDir !== undefined) config.management.installDir = resolve(root, checkedInstallDir(config.management.installDir))
   config.plugins = config.plugins.map((p) => typeof p === 'string' ? { path: resolve(root, p) } : { ...p, path: resolve(root, p.path) })
   return config
 }
@@ -21,3 +22,41 @@ export async function writeConfig(file: string, config: UnitConfig): Promise<voi
   await rename(temp, file)
 }
 export const installations = (config: UnitConfig) => config.plugins as PluginInstallation[]
+
+function checkedInstallDir(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim() || value.includes('\0')) throw new Error('management.installDir must be a folder path')
+  return value
+}
+/** Where install and update copy packages: management.installDir, or `plugins/` next to unit.json. */
+export function pluginInstallRoot(config: UnitConfig, configFile: string): string {
+  return config.management?.installDir !== undefined ? resolve(checkedInstallDir(config.management.installDir)) : resolve(dirname(resolve(configFile)), 'plugins')
+}
+/** The real path of the nearest existing ancestor, with the rest of the path appended (the folder may not exist yet). */
+async function realOrNearest(path: string): Promise<string> {
+  const rest: string[] = []
+  let current = resolve(path)
+  for (;;) {
+    try { return join(await realpath(current), ...rest.reverse()) } catch (error) {
+      const parent = dirname(current)
+      if (parent === current || !['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code || '')) return resolve(path)
+      rest.push(basename(current)); current = parent
+    }
+  }
+}
+const overlaps = (a: string, b: string) => {
+  const inside = (outer: string, inner: string) => { const rel = relative(outer, inner); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) }
+  return inside(a, b) || inside(b, a)
+}
+/**
+ * management.installDir must not overlap the folders that hold plugin and visitor data: `<dataDir>/plugins` (every plugin's
+ * data folder, the visitor engine's account folders among them) and `<dataDir>/accounts` (visitor storage). Installed packages
+ * are read-only roots that every account of a visitor engine can read; inside or around those folders they would expose them.
+ */
+export async function assertInstallDir(installDir: unknown, dataDir: string): Promise<void> {
+  const target = await realOrNearest(resolve(checkedInstallDir(installDir)))
+  for (const name of ['plugins', 'accounts']) {
+    if (overlaps(target, await realOrNearest(join(dataDir, name)))) {
+      throw new Error(`management.installDir must not overlap ${join(dataDir, name)}, which holds plugin and visitor data`)
+    }
+  }
+}

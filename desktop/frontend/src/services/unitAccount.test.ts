@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installUnitAccount } from '../../../../web/src/unitAccount'
 import { loadAccountRewards } from './accountRewards'
-import { AccountChangedError } from '../../../../web/src/account'
+import { AccountAccessStoppedError, AccountChangedError } from '../../../../web/src/account'
 import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 
 const meta = { instanceId: 'unit-one', account: { apiBase: '/api', loginPath: '/auth' } }
@@ -200,6 +200,50 @@ describe('Unit visitor Account adapter', () => {
     expect(legacy.get(contentStorageKey('amadeus.cloudVaultId'))).toBe(kind === 'unrelated' ? undefined : 'previous-vault')
     expect(legacy.get(contentStorageKey('amadeus_tree_snap'))).toBeUndefined()
     expect(legacy.get('amadeus_tree_snap')).toBe('private old cache')
+  })
+
+  describe('an account the operator stopped on this Unit', () => {
+    const stoppedAuthority = (calls: string[] = []) => {
+      const authority = fetcher.getMockImplementation()!
+      fetcher.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname
+        const auth = new Headers(init?.headers).get('Authorization')
+        calls.push(`${init?.method ?? 'GET'} ${path}`)
+        if (path === '/admin/unit/account' && auth === 'Bearer token-s') return json({ code: 'ACCESS_STOPPED', detail: 'stopped' }, 403)
+        if (path === '/admin/unit/account' && auth === 'Bearer token-x') return json({ detail: 'Forbidden' }, 403)
+        if (path === '/api/auth/logout') return json({ ok: true })
+        return authority(input, init)
+      })
+      return calls
+    }
+    it('keeps the login, reports the refusal instead of signing in again, and signs out only when asked', async () => {
+      const calls = stoppedAuthority()
+      values.set(tokenKey, 'token-s')
+      const error = await installUnitAccount(meta, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      expect(error).toBeInstanceOf(AccountAccessStoppedError)
+      expect(error.code).toBe('ACCESS_STOPPED')
+      expect(values.get(tokenKey)).toBe('token-s')
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+      expect(calls).toEqual(['GET /admin/unit/account'])
+      await error.signOut!()
+      expect(calls).toContain('POST /api/auth/logout')
+      expect(values.has(tokenKey)).toBe(false)
+    })
+    it('any other 403 is still a rejected login and is cleared as before', async () => {
+      stoppedAuthority()
+      values.set(tokenKey, 'token-x')
+      const unit = await installUnitAccount(meta, base)
+      expect(unit.account.getIdentity()).toBeNull()
+      expect(values.has(tokenKey)).toBe(false)
+    })
+    it('a sign-in that returns with a stopped account is not adopted and reports the refusal', async () => {
+      stoppedAuthority()
+      values.set(stateKey, 'once')
+      browserLocation.href = base.href + '?token=token-s&account_state=once'
+      await expect(installUnitAccount(meta, base)).rejects.toBeInstanceOf(AccountAccessStoppedError)
+      expect(values.has(tokenKey)).toBe(false)
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+    })
   })
 
   it('does not adopt a rejected old credential or overwrite its storage', async () => {

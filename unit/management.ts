@@ -1,12 +1,15 @@
 /** Unit-owned jobs survive Server worker replacement. No arbitrary paths or commands over HTTP. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
+import { createWriteStream } from 'node:fs'
+import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
+import { once } from 'node:events'
 import { join } from 'node:path'
 import { randomUUID, createPublicKey } from 'node:crypto'
 import type { BackendAccount } from './backendTypes'
 import { validId } from './packages'
 import { OperationError } from './errors'
-import { listReleases, resolveRelease, validReleaseId, releaseSignature, UNTRUSTED_RELEASE, type ReleaseSignature } from './releases'
+import { listReleases, resolveRelease, stageRelease, validReleaseId, releaseSignature, UNTRUSTED_RELEASE, type ReleaseSignature } from './releases'
+import { extractPackageZip, PackageArchiveError } from '../desktop/electron/unitReleaseZip'
 
 export const MANAGEMENT_PATH = '/api/admin/unit'
 const actions = ['enable', 'disable', 'restart', 'update', 'migrate', 'install', 'uninstall'] as const
@@ -27,12 +30,27 @@ const json = (res: ServerResponse, status: number, value: unknown) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   res.end(JSON.stringify(value))
 }
+/** After refusing a body that was partly read: keep reading (and dropping) up to `limit` more bytes so the sender sees the
+ *  answer instead of a broken pipe, then cut the connection. A body never read is drained by Node itself. */
+const discardRest = (req: IncomingMessage, limit: number) => {
+  let dropped = 0
+  req.on('data', (chunk: Buffer) => { dropped += chunk.length; if (dropped > limit) req.destroy() })
+  req.resume()
+}
+/** Default size cap of an uploaded package ZIP (management.maxUploadMB). */
+export const DEFAULT_MAX_UPLOAD_MB = 50
+const UPLOADS = 'release-uploads'
+/** Package errors worth showing the uploader; anything else (file system errors carry paths) gets a plain message. */
+const packageProblem = (error: unknown) => error instanceof Error && !(error as NodeJS.ErrnoException).code && error.message.length <= 300
+  ? error.message : 'The archive is not a valid plugin package'
 export async function createManagement(options: {
   enabled: boolean; dataDir: string; version: string
   provider: () => { id: string; account: BackendAccount } | undefined
   status: () => { plugins: PluginStatus[] } & Record<string, unknown>
   /** Private unit.json management.trustedKeys: ed25519 public keys (PEM) accepted besides the pinned official ones. */
   trustedKeys?: unknown
+  /** Private unit.json management.maxUploadMB: size cap of a package ZIP uploaded to POST /releases (default 50, at most 1024). */
+  maxUploadMB?: unknown
   execute?: (command: ManagementCommand, authorize: () => Promise<void>) => Promise<unknown>
 }) {
   const file = join(options.dataDir, 'management-jobs.json')
@@ -46,6 +64,12 @@ export async function createManagement(options: {
     })) throw new Error('management.trustedKeys must list ed25519 public keys in PEM')
     trustedKeys.push(...keys)
   }
+  const maxUploadMB = options.maxUploadMB ?? DEFAULT_MAX_UPLOAD_MB
+  if (options.enabled && (typeof maxUploadMB !== 'number' || !Number.isInteger(maxUploadMB) || maxUploadMB < 1 || maxUploadMB > 1024)) {
+    throw new Error('management.maxUploadMB must be a whole number of megabytes from 1 to 1024')
+  }
+  const maxUploadBytes = (maxUploadMB as number) * 1024 * 1024
+  let uploading = false
   // Keys only change with unit.json, which is read at startup; staged release directories are
   // append-only and every installation re-verifies, so a verdict per release digest stays valid.
   const verdicts = new Map<string, Promise<ReleaseSignature>>()
@@ -56,6 +80,8 @@ export async function createManagement(options: {
     return verdict
   }
   if (options.enabled) {
+    // Unpacked uploads are only ever in flight: what a stopped Unit left behind is never staged.
+    await rm(join(options.dataDir, UPLOADS), { recursive: true, force: true })
     try { jobs = JSON.parse(await readFile(file, 'utf8')) } catch (e: any) { if (e.code !== 'ENOENT') throw e }
     if (!Array.isArray(jobs) || jobs.length > 100) throw new Error('Invalid Unit job journal')
     for (const job of jobs) if (job.state === 'queued' || job.state === 'running') {
@@ -114,6 +140,12 @@ export async function createManagement(options: {
           if (!job) throw new HttpError(404, 'Operation not found')
           json(res, 200, job)
         } else throw new HttpError(404, 'Unknown Unit management route')
+        return
+      }
+      if (req.method === 'POST' && path === MANAGEMENT_PATH + '/releases') {
+        permission = 'unit.stage'
+        // Answered once the work folder is gone: nothing of the upload outlives the request.
+        json(res, 201, await upload(req, authorize, actor, controller.signal))
         return
       }
       if (req.method !== 'POST' || path !== MANAGEMENT_PATH + '/operations') throw new HttpError(405, 'Method not allowed')
@@ -219,6 +251,58 @@ export async function createManagement(options: {
       // detail is what the admin plugin's fetch reads; error stays for MCP and older callers.
       json(res, error instanceof HttpError ? error.status : 503, { error: message, detail: message })
     } finally { res.off('close', cancel) }
+  }
+  /**
+   * POST /releases: a signed plugin package as a ZIP body (Content-Type: application/zip), staged like `main.mjs stage`.
+   * Authorized with unit.stage before the body is read and again before staging; one upload at a time. The ZIP goes to
+   * a private temporary file under the cap, is unpacked with extractPackageZip's checks, then staged; nothing is kept
+   * when any step fails. 201 { releaseId, pluginId, version, sha256, signature }; installing it is a separate operation.
+   */
+  async function upload(req: IncomingMessage, authorize: () => Promise<unknown>, actor: { userId: string }, signal: AbortSignal) {
+    if (!/^application\/zip(?:;|$)/i.test(String(req.headers['content-type'] || ''))) throw new HttpError(415, 'ZIP body required (Content-Type: application/zip)')
+    await authorize()
+    const declared = req.headers['content-length'] === undefined ? undefined : Number(req.headers['content-length'])
+    if (declared !== undefined && !(declared <= maxUploadBytes)) throw new HttpError(413, `Package exceeds ${maxUploadMB} MB`)
+    if (uploading) throw new HttpError(409, 'Another package upload is running')
+    uploading = true
+    const work = join(options.dataDir, UPLOADS, randomUUID())
+    try {
+      await mkdir(work, { recursive: true, mode: 0o700 })
+      const archive = join(work, 'package.zip'), unpacked = join(work, 'package')
+      const out = createWriteStream(archive, { flags: 'wx', mode: 0o600 })
+      let size = 0
+      // A sender that stops sending is cut off; the cap is counted on what arrives, whatever Content-Length said.
+      req.setTimeout(30_000, () => req.destroy(new Error('Upload stalled')))
+      try {
+        for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+          size += (chunk as Buffer).length
+          if (size > maxUploadBytes) { discardRest(req, maxUploadBytes); throw new HttpError(413, `Package exceeds ${maxUploadMB} MB`) }
+          if (!out.write(chunk)) await once(out, 'drain')
+        }
+        out.end()
+        await once(out, 'close')
+      } catch (error) {
+        if (error instanceof HttpError) throw error
+        throw new HttpError(400, 'The upload did not complete')
+      } finally { req.setTimeout(0); out.destroy() }
+      signal.throwIfAborted()
+      if (!size) throw new HttpError(400, 'The upload is empty')
+      try { await extractPackageZip(archive, unpacked) }
+      catch (error) { throw new HttpError(400, error instanceof PackageArchiveError ? error.message : 'The archive could not be unpacked') }
+      await authorize() // The upload may have taken a while: staging needs the grant as it stands now.
+      let release: Awaited<ReturnType<typeof stageRelease>>
+      try { release = await stageRelease(options.dataDir, unpacked, options.version) }
+      catch (error) {
+        const reason = packageProblem(error)
+        throw new HttpError(/storage is full/i.test(reason) ? 409 : 400, reason)
+      }
+      const signature = await signatureOf(release.releaseId, release.sha256, join(options.dataDir, 'releases', release.releaseId, 'package'))
+      console.log(`[unit-management] staged ${release.releaseId} ${release.pluginId}@${release.version} signature=${signature} actor=${actor.userId}`)
+      return { releaseId: release.releaseId, pluginId: release.pluginId, version: release.version, sha256: release.sha256, signature }
+    } finally {
+      uploading = false
+      await rm(work, { recursive: true, force: true }).catch(() => console.error('[unit-management] Could not remove an upload work folder'))
+    }
   }
   return {
     route(req: IncomingMessage, res: ServerResponse): boolean {

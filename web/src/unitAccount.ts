@@ -1,4 +1,4 @@
-import { AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
+import { AccountAccessStoppedError, AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
 import { contentStorageKey, setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import type { PluginAccount, PluginAccountStatus } from '../../desktop/frontend/src/amadeus/plugins/types'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
@@ -130,6 +130,15 @@ export async function installUnitAccount(meta: {
     }
   }
   const status = await account.authStatus()
+  // The operator stopped this account here: say so and keep the login (data stays; access may come back). Clearing it
+  // would only send the visitor to sign in again, into the same refusal.
+  if (account.accessStopped()) {
+    const stopped = new AccountAccessStoppedError()
+    stopped.signOut = async () => {
+      try { await account.logout() } catch { await account.clearSession({ prepare: false }) }
+    }
+    throw stopped
+  }
   if (account.getToken() && status.tokenValid === false) await account.clearSession()
   else if (account.getToken() && status.tokenValid !== true) throw new Error('Account service unavailable')
   const identity = account.getIdentity()
