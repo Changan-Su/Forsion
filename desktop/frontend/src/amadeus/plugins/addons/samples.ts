@@ -35,7 +35,8 @@ export const ADDON_SAMPLES_OK_PREFIX = 'forsion.pluginAddons.samplesOk.v1.'
 export const ADDON_SAMPLES_KEEP = 6
 /** 每个拓展留几对的「仍然启用」。 */
 export const ADDON_SAMPLES_OK_KEEP = 3
-/** 渲染层这边最多等一轮多久(主进程自己有 180 秒的整轮超时;这里兜 IPC 一直不回)。 */
+/** 渲染层这边最多等一轮多久(主进程自己有 180 秒的整轮超时;这里兜 IPC 一直不回)。主窗这边也一个个发:
+ *  轮到它才发、才开始计时(Codex 12-09:排在主进程队里的时间不能算进去,不然排在后面的被当成超时、记成「跑不起来」)。 */
 export const ADDON_SAMPLES_CLIENT_MS = 240_000
 
 /** 一对存下来的结果。 */
@@ -56,6 +57,16 @@ const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFi
 const dict = <T>(src?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null) as Record<string, T>, src ?? {})
 const pairKey = (addonVersion: string, baseVersion: string): string => `${addonVersion}@${baseVersion}`
 
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
+/** 存下来的一条结果严格对得上形状(Codex 12-09:IPC 那边宽松兜底,落盘的不能 —— 坏了一半的「过了」不能当过了)。 */
+function storedRunOk(x: Record<string, unknown>, run: AddonSampleRun): boolean {
+  if (run.result !== x.result) return false
+  if (run.result === 'passed') return isCount(x.cases)
+  if (run.result === 'failed') return typeof x.case === 'string' && isCount(x.index) && typeof x.expected === 'string' && typeof x.got === 'string'
+    && (x.step === undefined || isCount(x.step)) && (x.path === undefined || typeof x.path === 'string')
+  return run.reason === x.reason && (x.detail === undefined || typeof x.detail === 'string')
+}
+
 /** 只认整份都对得上形状的(哪一条不对就整份当读不出来)。 */
 function parseResults(v: unknown): ResultsRecord | null {
   if (!isObj(v) || v.v !== 1 || typeof v.base !== 'string' || !isObj(v.results)) return null
@@ -63,7 +74,7 @@ function parseResults(v: unknown): ResultsRecord | null {
   for (const [k, x] of Object.entries(v.results)) {
     if (!isObj(x) || !isTime(x.at) || !['passed', 'failed', 'unrunnable'].includes(x.result as string)) return null
     const run = parseAddonSampleRun(x)
-    if (run.result !== x.result) return null
+    if (!storedRunOk(x, run)) return null
     results[k] = { ...run, at: x.at }
   }
   return { v: 1, base: v.base, results }
@@ -82,8 +93,19 @@ function parseOk(v: unknown): OkRecord | null {
 const memResults = new Map<string, Map<string, AddonSampleStored>>()
 /** 这次运行里主窗跑出来的(拓展|对):换版的汇总信只认这一次跑出来的「没过」(上次启动的结论已经说过了,不再进信)。 */
 const ranHere = new Set<string>()
-/** 主窗正在跑的(拓展|对)。 */
+/** 主窗正在跑的(拓展|对;含排着还没发的)。 */
 const inFlight = new Set<string>()
+/** 主窗这边的队:一个跑完才发下一个。 */
+let queue: Promise<unknown> = Promise.resolve()
+
+/** 读不出来的原文另存到哪把 key(同一毫秒另存过就往后编号,不盖掉上一份)。 */
+function backupKey(k: string, now: number): string {
+  for (let i = 0; i < 100; i++) {
+    const b = `${k}.unreadable.${now}${i ? `-${i}` : ''}`
+    if (getRaw(b) === null) return b
+  }
+  return `${k}.unreadable.${now}-${Math.random().toString(36).slice(2, 8)}`
+}
 
 const inSandbox = (): boolean => {
   try { return typeof window !== 'undefined' && !!window.tangu?.sandbox?.self } catch { return false }
@@ -162,7 +184,7 @@ function record(addonId: string, baseId: string, key: string, run: AddonSampleRu
   let ok = raw !== undefined
   if (raw !== undefined && raw !== null) {
     try { cur = parseResults(JSON.parse(raw)) } catch { cur = null }
-    if (!cur && !setRaw(`${k}.unreadable.${now}`, raw)) { console.warn(`[amadeus] ${k} is unreadable and could not be backed up; result kept in memory`); ok = false }
+    if (!cur && !setRaw(backupKey(k, now), raw)) { console.warn(`[amadeus] ${k} is unreadable and could not be backed up; result kept in memory`); ok = false }
   }
   if (ok) {
     const next: ResultsRecord = cur && cur.base === baseId ? cur : { v: 1, base: baseId, results: dict() }
@@ -186,15 +208,20 @@ export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done:
   const tag = `${a.id}|${key}`
   if (inFlight.has(tag)) return false
   inFlight.add(tag)
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const timeout = new Promise<AddonSampleRun>((resolve) => {
-    timer = setTimeout(() => resolve({ result: 'unrunnable', reason: 'timeout', detail: `no answer from the sample runner within ${ADDON_SAMPLES_CLIENT_MS / 1000} s` }), ADDON_SAMPLES_CLIENT_MS)
+  const req = { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version }
+  // 轮到它才发、才开始计时(见 ADDON_SAMPLES_CLIENT_MS)
+  const turn = queue.then(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<AddonSampleRun>((resolve) => {
+      timer = setTimeout(() => resolve({ result: 'unrunnable', reason: 'timeout', detail: `no answer from the sample runner within ${ADDON_SAMPLES_CLIENT_MS / 1000} s` }), ADDON_SAMPLES_CLIENT_MS)
+    })
+    const ask = Promise.resolve()
+      .then(() => run(req))
+      .then((raw) => parseAddonSampleRun(raw), (e: unknown): AddonSampleRun => ({ result: 'unrunnable', reason: 'error', detail: (e instanceof Error ? e.message : String(e)).slice(0, 300) }))
+    return Promise.race([ask, timeout]).finally(() => clearTimeout(timer))
   })
-  const ask = Promise.resolve()
-    .then(() => run({ folder: a.dir!, id: a.id, version: a.version, baseVersion: base.version }))
-    .then((raw) => parseAddonSampleRun(raw), (e: unknown): AddonSampleRun => ({ result: 'unrunnable', reason: 'error', detail: (e instanceof Error ? e.message : String(e)).slice(0, 300) }))
-  void Promise.race([ask, timeout]).then((out) => {
-    clearTimeout(timer)
+  queue = turn.catch(() => {})
+  void turn.then((out) => {
     record(a.id, base.id, key, out)
     ranHere.add(tag)
     inFlight.delete(tag)
@@ -215,7 +242,7 @@ export function waiveAddonSamples(a: AmadeusPlugin, base: AmadeusPlugin, now = D
   let cur: OkRecord | null = null
   if (raw !== null) {
     try { cur = parseOk(JSON.parse(raw)) } catch { cur = null }
-    if (!cur && !setRaw(`${k}.unreadable.${now}`, raw)) {
+    if (!cur && !setRaw(backupKey(k, now), raw)) {
       console.warn(`[amadeus] ${k} is unreadable and could not be backed up; left as it is`)
       return false
     }
@@ -231,4 +258,5 @@ export function resetAddonSamplesForTest(): void {
   memResults.clear()
   ranHere.clear()
   inFlight.clear()
+  queue = Promise.resolve()
 }

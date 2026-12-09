@@ -18,7 +18,8 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer, type Server, type Socket } from 'node:net'
-import { cp, lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, normalize, relative, sep } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
@@ -108,7 +109,23 @@ export async function readSamplesFile(dir: string): Promise<string> {
   if (st.size > ADDON_SAMPLE_LIMITS.fileBytes) throw new Error(`the samples file is larger than ${ADDON_SAMPLE_LIMITS.fileBytes / 1024} KB`)
   const real = await realpath(file), root = await realpath(dir)
   if (!real.startsWith(root + sep)) throw new Error('the samples file must be inside the package')
-  return readFile(real, 'utf8')
+  // 按打开的那一个读、最多读上限 + 1 字节(Codex 12-09:查完大小到读之间被换成大文件 / 链接,不能绕过上限)
+  const fh = await open(real, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0)).catch(() => null)
+  if (!fh) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+  try {
+    if (!(await fh.stat()).isFile()) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+    const buf = Buffer.alloc(ADDON_SAMPLE_LIMITS.fileBytes + 1)
+    let n = 0
+    while (n < buf.length) {
+      const { bytesRead } = await fh.read(buf, n, buf.length - n, n)
+      if (!bytesRead) break
+      n += bytesRead
+    }
+    if (n > ADDON_SAMPLE_LIMITS.fileBytes) throw new Error(`the samples file is larger than ${ADDON_SAMPLE_LIMITS.fileBytes / 1024} KB`)
+    return buf.subarray(0, n).toString('utf8')
+  } finally {
+    await fh.close().catch(() => {})
+  }
 }
 
 export function sandboxPaths(forsionHome: string, pluginId: string, base: SandboxBase = 'sandbox') {
@@ -766,18 +783,27 @@ export function createPluginSandbox(deps: SandboxDeps) {
     return { ...(run.infra ? { error: `case "${run.infra.case}", step ${run.infra.step}: ${run.infra.error}` } : {}), cases: run.cases }
   }
 
-  async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<void> {
+  /** 停掉的子进程里还没真退出的(SIGKILL 之后又等了 5 秒还在):清槽位(wipe)看到有就不删(Codex 12-09)。 */
+  const lingering = new Set<Child>()
+  /** 停掉当前这个:先请它自己退,5 秒不退就 SIGKILL,再等它真退出(最多 5 秒)。回 true = 已经没有在跑的子进程。 */
+  async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<boolean> {
     const c = child
-    if (!c) return
+    if (!c) return true
     remember(c, reason)
     child = null
     changed()
-    if (c.exited) return
+    if (c.exited) return true
     try { c.sock?.write(JSON.stringify({ id: 0, op: 'quit' }) + '\n') } catch { /* 通道已断 */ }
-    await new Promise<void>((resolve) => {
-      const kill = setTimeout(() => { try { c.proc.kill('SIGKILL') } catch { /* 已退 */ } resolve() }, 5_000)
-      void c.done.then(() => { clearTimeout(kill); resolve() })
+    const gone = (ms: number): Promise<boolean> => new Promise<boolean>((resolve) => {
+      const t = setTimeout(() => resolve(false), ms)
+      void c.done.then(() => { clearTimeout(t); resolve(true) })
     })
+    if (await gone(5_000)) return true
+    try { c.proc.kill('SIGKILL') } catch { /* 已退 */ }
+    if (await gone(5_000)) return true
+    lingering.add(c)
+    void c.done.then(() => lingering.delete(c))
+    return false
   }
 
   async function start(dir: string, sessionId?: string, opts: { shot?: boolean } = {}): Promise<SandboxResult> {
@@ -1027,7 +1053,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     exec,
     show,
     /** gen:只停这一个沙箱(沙箱窗口自己的「关闭沙箱 / 停掉」);排到时已经换成别的就不动。 */
-    stop: (gen?: number) => serial(() => (gen === undefined || (child && !child.exited && child.gen === gen) ? stop() : Promise.resolve())),
+    stop: (gen?: number) => serial(async (): Promise<void> => { if (gen === undefined || (child && !child.exited && child.gen === gen)) await stop() }),
     // 直接调的重置都是用户点的(卡片 / Coding Studio / 沙箱窗口自己的按钮);agent 的走 exec
     reset: (gen?: number) => revealed(serial(() => (gen === undefined || (child && !child.exited && child.gen === gen)
       ? reset().catch(fail) : Promise.resolve<SandboxResult>({ ok: false, code: 'no_sandbox', error: 'the sandbox changed; nothing was reset' }))), true),
@@ -1079,9 +1105,17 @@ export function createPluginSandbox(deps: SandboxDeps) {
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
     /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
     wipe: (pluginId: string): Promise<boolean> => serial(async () => {
-      await stop()
+      // 子进程真退出了才删(还在跑的会接着往槽位里写;下一轮也不能和它叠着)
+      if (!(await stop()) || [...lingering].some((x) => !x.exited)) return false
       const home = deps.forsionHome()
       const paths = sandboxPaths(home, pluginId, folder)
+      if (!isSandboxRoot(home, paths.root, folder)) return false
+      // 父目录(<home>/<槽位>)在的话必须就是它自己、不是软链出去的:不然「槽位不在」时调用方接着往里拷,就拷到链出去的那头了
+      if (await lstat(join(home, folder)).then(() => true, () => false)) {
+        const base = await realpath(join(home, folder)).catch(() => null)
+        const homeReal = await realpath(home).catch(() => null)
+        if (!base || !homeReal || base !== join(homeReal, folder)) return false
+      }
       const there = await lstat(paths.root).then(() => true, () => false)
       if (!there) return true
       if (!(await insideSandbox(home, paths, [], folder))) return false

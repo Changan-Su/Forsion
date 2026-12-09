@@ -6879,9 +6879,10 @@ const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
   copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
   log: (m) => console.log(m),
 }) : null
-// 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍);插件拓展关着 / 不可信的发件方不跑
+// 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
+// 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
 ipcMain.handle('addons:runSamples', (e, req: unknown) => {
-  if (!isTrustedSender(e) || !addonSampleRunner) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
+  if (!isTrustedSender(e) || !addonSampleRunner || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
   return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion) })

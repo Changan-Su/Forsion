@@ -845,9 +845,10 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
     if (!settledBases.includes(a.id)) {
       // 第 4 步:样例扣着的拓展起不来、不会落定 —— 正在核对的、这次运行跑出「没过」的,也把换版记进这一轮(汇总信要说它);
       // 不写上次体检(扣着不算在跑,记录留在上一次真在跑时的那份:退回那一版时不触发、自动恢复)。
-      // 上次启动就核出结论的不再记:那一轮的信已经说过,重启不再发
+      // 上次启动就核出结论的不再记:那一轮的信已经说过,重启不再发。正在核对的只算轮得到它跑的(用户关着 / 前置不齐的
+      // 永远跑不了,记进来每次启动都会说一遍「还在核对」,Codex 12-09)
       const held = addonHoldReason(a, snap.plugins)
-      if ((held === 'sample-checking' || (held === 'sample-failed' && addonSampleFailedHere(a, base))) && (summaryPhase !== 'done' || hasUpgradeItem(a.id))) {
+      if (((held === 'sample-checking' && sampleRunnable(a, snap)) || (held === 'sample-failed' && addonSampleFailedHere(a, base))) && (summaryPhase !== 'done' || hasUpgradeItem(a.id))) {
         const prev = addonLastCheckup(a.id)
         if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version) noteUpgrade(a.id, base.id, prev.value.baseVersion, base.version)
       }
@@ -861,8 +862,9 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
     // 汇总还能发,或上次没发出去、这个拓展还有待写的(再换版要把 to 跟上,不然下次启动那条成了过期的被丢掉)
     if (summaryPhase !== 'done' || hasUpgradeItem(a.id)) {
       const prev = addonLastCheckup(a.id)
-      // 这一对的样例结论是上次启动就有的(没过 → 用户这次才点「仍然启用」):那一轮的换版在上次启动的信里说过了,只补上次体检
-      if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version && !addonSampleSettledBefore(a, base)
+      // 这一对的样例结论是上次启动就有的(没过 → 用户这次才点「仍然启用」):那一轮的换版在上次启动的信里说过了,只补上次体检;
+      // 还有没写进信的那条(上次没发出去)照样把 to 跟上,不然它成了过期的被丢掉(Codex 12-09)
+      if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version && (!addonSampleSettledBefore(a, base) || hasUpgradeItem(a.id))
         && !noteUpgrade(a.id, base.id, prev.value.baseVersion, base.version)) continue
     }
     const { result } = noteAddonCheckup(a.id, next)
@@ -883,7 +885,7 @@ function upgradePending(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snaps
   const checking = !snap.activeIds.includes(a.id) && !!sampleRunnable(a, snap)
   if (!snap.activeIds.includes(a.id) && !checking) return false
   const base = baseOfAddon(a, snap.plugins)
-  if (!base || base.dev || !base.version || addonSampleSettledBefore(a, base)) return false
+  if (!base || base.dev || !base.version || (addonSampleSettledBefore(a, base) && !hasUpgradeItem(a.id))) return false
   const prev = addonLastCheckup(a.id)
   if (prev.kind !== 'ok' || prev.value.base !== base.id || prev.value.baseVersion === base.version) return false
   if (checking) return true
@@ -1101,8 +1103,9 @@ function sendSummary(): void {
     if (!base || base.version !== it.to) { behind = true; continue }
     const g = byBase.get(base.id) ?? { base, froms: [], items: [] }
     g.froms.push(it.from)
-    // 等到上限还在核对样例的(第 4 步):信里说它「还在核对」,这一条不核销,留给下次启动的那封说结论
-    if (addonHoldReason(addon, snap.plugins) !== 'sample-checking') g.items.push([addonId, it])
+    // 等到上限还在核对样例的(第 4 步):信里说它「还在核对」,这一条不核销,留给下次启动的那封说结论;
+    // 轮不到它跑的(用户关着 / 前置不齐)照常核销,免得每次启动都发同一封(Codex 12-09)
+    if (addonHoldReason(addon, snap.plugins) !== 'sample-checking' || !sampleRunnable(addon, snap)) g.items.push([addonId, it])
     byBase.set(base.id, g)
   }
   const waited = Date.now() - summaryArmedAt >= summaryCap()

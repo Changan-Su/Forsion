@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cpSync, existsSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAddonSampleRunner, type AddonSampleRequest } from './addonSamples'
@@ -53,9 +53,9 @@ function fakeSandbox(home: string, o: { step?: Step; status?: Record<string, unk
 }
 const copy = async (src: { dir: string; folder: string }, to: string): Promise<void> => { cpSync(src.dir, join(to, src.folder), { recursive: true }) }
 
-function runner(home: string, fake: ReturnType<typeof fakeSandbox>, extra: { on?: boolean; roundMs?: number } = {}) {
+function runner(home: string, fake: ReturnType<typeof fakeSandbox>, extra: { on?: boolean; roundMs?: number; copy?: typeof copy } = {}) {
   const logs: string[] = []
-  const r = createAddonSampleRunner({ sandbox: fake.sandbox, forsionHome: () => home, addonsEnabled: () => extra.on ?? true, copyPackage: copy, log: (m) => logs.push(m), roundMs: extra.roundMs })
+  const r = createAddonSampleRunner({ sandbox: fake.sandbox, forsionHome: () => home, addonsEnabled: () => extra.on ?? true, copyPackage: extra.copy ?? copy, log: (m) => logs.push(m), roundMs: extra.roundMs })
   return { r, logs }
 }
 
@@ -66,8 +66,8 @@ describe('样例运行器', () => {
     const { r, logs } = runner(home, fake)
     expect(await r.run(req)).toEqual({ result: 'passed', cases: 2 })
     const root = sandboxPaths(home, 'flashcards-next', 'samples').root
-    expect(fake.log).toEqual(['wipe flashcards-next', `start ${join(root, 'addon')}`, 'step flashcards-review', 'step next-days', 'step next-days', 'wipe flashcards-next'])
-    expect(existsSync(join(root, 'addon', 'samples.json'))).toBe(true) // 拷贝在槽位里(假 wipe 不删;真 wipe 见 pluginSandbox.test)
+    expect(fake.log).toEqual(['wipe flashcards-next', `start ${join(root, 'pkg', 'flashcards-next')}`, 'step flashcards-review', 'step next-days', 'step next-days', 'wipe flashcards-next'])
+    expect(existsSync(join(root, 'pkg', 'flashcards-next', 'samples.json'))).toBe(true) // 拷贝在槽位里(假 wipe 不删;真 wipe 见 pluginSandbox.test)
     expect(logs[0]).toMatch(/flashcards-next@0\.2\.0 on base 2\.0\.0: passed/)
   })
 
@@ -131,21 +131,67 @@ describe('样例运行器', () => {
     expect(fake.log).toEqual([])
   })
 
+  it('清单没写 id 的拓展:拷到以包名(目录名)命名的目录,沙箱里推出来的身份还是它(Codex 12-09)', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home, CASES, { id: undefined })
+    const fake = fakeSandbox(home)
+    expect(await runner(home, fake).r.run(req)).toEqual({ result: 'passed', cases: 2 })
+    expect(fake.log[1]).toBe(`start ${join(sandboxPaths(home, 'flashcards-next', 'samples').root, 'pkg', 'flashcards-next')}`)
+  })
+
+  it('同一个请求在排 / 在跑:并进那一轮,不再排一次', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    const fake = fakeSandbox(home, { startDelayMs: 30 })
+    const { r } = runner(home, fake)
+    const [a, b] = await Promise.all([r.run(req), r.run({ ...req })])
+    expect(a).toEqual({ result: 'passed', cases: 2 })
+    expect(b).toBe(a)
+    expect(fake.log.filter((x) => x.startsWith('start'))).toHaveLength(1)
+    // 跑完之后再请:照样再跑一轮
+    await r.run(req)
+    expect(fake.log.filter((x) => x.startsWith('start'))).toHaveLength(2)
+  })
+
+  it('超时时还在拷包:不和拷贝同时清槽位,拷完它自己收尾、不起沙箱', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    const fake = fakeSandbox(home)
+    const slowCopy = async (src: { dir: string; folder: string }, to: string): Promise<void> => {
+      fake.log.push('copy start'); await new Promise((r) => setTimeout(r, 120)); await copy(src, to); fake.log.push('copy end')
+    }
+    const { r } = runner(home, fake, { roundMs: 30, copy: slowCopy })
+    expect(await r.run(req)).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
+    expect(fake.log).toEqual(['wipe flashcards-next', 'copy start', 'copy end', 'wipe flashcards-next'])
+  })
+
+  it('核完之后只按真实路径读、拷:目录名指向的就是 plugins 下那个目录', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    let from = ''
+    const fake = fakeSandbox(home)
+    await runner(home, fake, { copy: async (src, to) => { from = src.dir; await copy(src, to) } }).r.run(req)
+    expect(from).toBe(join(realpathSync(join(home, 'plugins')), 'flashcards-next'))
+    expect(JSON.parse(readFileSync(join(from, 'manifest.json'), 'utf8')).id).toBe('flashcards-next')
+  })
+
   it('排队一个个跑;整轮超时 = 跑不起来(timeout),清掉槽位、等它收拾完才轮到下一个', async () => {
     const home = tmp(); installBase(home); const req = installAddon(home)
+    // 第二个拓展(另一个目录、另一个身份):两个不同的请求才排队(同一个会并进去)
+    cpSync(join(home, 'plugins', 'flashcards-next'), join(home, 'plugins', 'flashcards-other'), { recursive: true })
+    const m2 = JSON.parse(readFileSync(join(home, 'plugins', 'flashcards-other', 'manifest.json'), 'utf8'))
+    writeFileSync(join(home, 'plugins', 'flashcards-other', 'manifest.json'), JSON.stringify({ ...m2, id: 'flashcards-other' }))
+    const req2 = { ...req, folder: 'flashcards-other', id: 'flashcards-other' }
     let active = 0; let peak = 0
     const slow = fakeSandbox(home, { startDelayMs: 120 })
     const orig = slow.sandbox.startQuiet
     slow.sandbox.startQuiet = async (dir: string) => { active++; peak = Math.max(peak, active); try { return await orig(dir) } finally { active-- } }
     const { r } = runner(home, slow, { roundMs: 60 })
-    const [a, b] = await Promise.all([r.run(req), r.run(req)])
+    const [a, b] = await Promise.all([r.run(req), r.run(req2)])
     expect(a).toMatchObject({ result: 'unrunnable', reason: 'timeout', detail: expect.stringMatching(/did not finish within 0 s/) })
     expect(b).toMatchObject({ result: 'unrunnable', reason: 'timeout' })
     expect(peak).toBe(1)
     // 每一轮都清了槽位(起之前一次、超时时一次、收尾一次),第二轮在第一轮收尾之后才起
     const starts = slow.log.flatMap((x, i) => (x.startsWith('start') ? [i] : []))
     expect(starts).toHaveLength(2)
-    expect(slow.log.slice(starts[0] + 1, starts[1]).filter((x) => x === 'wipe flashcards-next').length).toBeGreaterThanOrEqual(2) // 超时那次 + 收尾那次,再起第二轮之前的那次
+    expect(slow.log.slice(starts[0] + 1, starts[1]).filter((x) => x === 'wipe flashcards-next').length).toBeGreaterThanOrEqual(2) // 超时那次 + 收尾那次
+    expect(slow.log.slice(starts[0] + 1, starts[1]).at(-1)).toBe('wipe flashcards-other') // 第二轮起之前先清它自己的槽位
     expect(slow.log.filter((x) => x.startsWith('step'))).toEqual([]) // 超时之后不再跑用例
     const fast = fakeSandbox(home)
     expect(await runner(home, fast, { roundMs: 5_000 }).r.run(req)).toEqual({ result: 'passed', cases: 2 })

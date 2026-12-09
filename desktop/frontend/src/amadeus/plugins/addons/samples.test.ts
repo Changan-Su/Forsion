@@ -73,13 +73,13 @@ function installBridge(): void {
 }
 const FAILED = { result: 'failed', case: '复习一轮后下次在一天后', index: 0, step: 2, expected: '$.days = 1', got: '$.days = 86400000' }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: boolean } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: boolean; disabled?: string[] } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
   localStorage.clear()
   for (const [k, v] of kept) localStorage.setItem(k, v)
-  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
   control.resetAddonControlForTest({ summarySettleMs: 0 })
@@ -251,6 +251,40 @@ describe('① 什么时候跑 / ② 先扣着再启用', () => {
     }
   })
 
+  it('用户关着的拓展:换版后不发起、汇总信不为它等也不说它;打开那一刻发起(开关变了也体检),过了才起', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()], { disabled: ['next'] })
+    await settle(12)
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(false)
+    expect(env.inbox).toEqual([])
+    await st().enable('next')
+    await settle(12)
+    expect(runs).toHaveLength(1)
+    expect(active('next')).toBe(false)
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active('next')).toBe(true)
+  })
+
+  it('主窗一个个发:上一个跑完才发下一个(排队的时间不算进渲染层的等待上限)', async () => {
+    const OTHER = src('next2', `${keep('next2')}
+      ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version: '0.1.0', name: '另一个', extends: [{ id: 'flashcards' }], dir: 'flashcards-next2', samples: 'samples.json' })
+    env.sources = [BASE('1.0.0'), ADDON(), OTHER]
+    await st().loadExternal()
+    await settle()
+    expect(active('next') && active('next2')).toBe(true)
+    await relaunch([BASE('2.0.0'), ADDON(), OTHER])
+    expect(runs).toHaveLength(1)
+    expect(status('next2').state).toBe('sample-checking')
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(runs).toHaveLength(2)
+    runs[1].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active('next') && active('next2')).toBe(true)
+  })
+
   it('别的窗口:照样扣着、不发起;主窗的结果经 storage 事件放开', async () => {
     await startOnV1()
     history.replaceState(null, '', '/?window=detached')
@@ -309,6 +343,14 @@ describe('④ 读失败 = 不知道', () => {
     expect(active('next')).toBe(true)
     const backups = Object.keys({ ...localStorage }).filter((k) => k.startsWith(`${ADDON_SAMPLES_PREFIX}next.unreadable.`))
     expect(backups.map((k) => localStorage.getItem(k))).toEqual(['{ broken'])
+  })
+
+  it('存着的结果形状不对(「过了」的用例数是字符串)→ 当读不出来:不当过了,再跑一遍', async () => {
+    await startOnV1()
+    localStorage.setItem(`${ADDON_SAMPLES_PREFIX}next`, JSON.stringify({ v: 1, base: 'flashcards', results: { '0.1.0@2.0.0': { result: 'passed', cases: '2', at: 1 } } }))
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(status('next').state).toBe('sample-checking')
+    expect(runs).toHaveLength(1)
   })
 
   it('放行记录读不出来 → 当没放行(没过的照样停);上次体检读不出来 → 不跑不扣', async () => {

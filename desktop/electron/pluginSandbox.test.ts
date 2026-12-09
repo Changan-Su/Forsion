@@ -832,11 +832,14 @@ describe('拓展样例', () => {
     symlinkSync(outside, join(home, 'samples', 'linked'))
     expect(await sbx.wipe('linked')).toBe(false)
     expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('user file')
-    // samples 父目录自己是软链出去的:同样不删
+    // samples 父目录自己是软链出去的:同样不删;槽位在那头还不存在时也回 false(不然调用方会接着往链出去的那头拷)
     const home2 = tmp(); const out2 = tmp(); mkdirSync(join(out2, 'x'), { recursive: true }); writeFileSync(join(out2, 'x', 'keep.txt'), '1')
     symlinkSync(out2, join(home2, 'samples'))
     expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('x')).toBe(false)
     expect(existsSync(join(out2, 'x', 'keep.txt'))).toBe(true)
+    expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('not-there')).toBe(false)
+    // 不合规的插件 id:不碰
+    expect(await sandbox(home, fakeSpawn(), { base: 'samples' }).wipe('../sandbox')).toBe(false)
   })
 
   it('两个实例互不顶掉:开发沙箱开着时样例槽位起停,开发沙箱照旧在跑', async () => {
