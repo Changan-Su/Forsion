@@ -24,6 +24,7 @@ import { marketPlatform } from '../components/MarketRequirements'
 import { currentLocale, registerMessages, translate } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import { afterMarketInstall } from '../marketPostInstall'
+import { useApp } from '../stores/appStore'
 import type { MarketCard } from '../types'
 import { windowKind } from '../windowKind'
 import { marketAddonsSupported } from './marketAddons'
@@ -264,6 +265,13 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   return out
 }
 
+/** The summary waits for the first-run guide to close: the main window shows no notices under it (Root.tsx), and an info
+ *  notice that times out unseen would leave a fresh device's restore unexplained. */
+export function sayAfterOnboarding(text: string, error?: boolean): void {
+  if (!useApp.getState().onboarding) { panelToast(text, error); return }
+  const off = useApp.subscribe((st) => { if (!st.onboarding) { off(); panelToast(text, error) } })
+}
+
 let running: Promise<unknown> | null = null
 let again = false
 let authEpoch = 0
@@ -284,7 +292,7 @@ function liveEnv(): RestoreEnv {
     },
     install: (itemId) => installMarket(itemId),
     after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
-    say: (text, error) => panelToast(text, error),
+    say: sayAfterOnboarding,
     epoch: () => authEpoch,
   }
 }

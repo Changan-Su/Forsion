@@ -2,9 +2,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { useApp } from '../stores/appStore'
 import {
   baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
-  startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
+  sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
 } from './marketSubscriptions'
 
 const plugin = (id: string, version: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version, setup: () => {}, ...extra }) as AmadeusPlugin
@@ -218,6 +219,23 @@ describe('restore on this device', () => {
     await runRestore(env({ ready: () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
     await runRestore(env({ supported: async () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
     expect(lists).toBe(0)
+  })
+})
+
+describe('the summary', () => {
+  it('waits for the first-run guide to close (the main window shows no notices under it)', () => {
+    const toast = vi.fn()
+    const was = useApp.getState()
+    useApp.setState({ toast, onboarding: true })
+    try {
+      sayAfterOnboarding('装回了 1 个订阅的拓展。')
+      expect(toast).not.toHaveBeenCalled()
+      useApp.setState({ onboarding: false })
+      useApp.setState({ onboarding: false })
+      expect(toast).toHaveBeenCalledTimes(1)
+      sayAfterOnboarding('again')
+      expect(toast).toHaveBeenCalledTimes(2)
+    } finally { useApp.setState({ toast: was.toast, onboarding: was.onboarding }) }
   })
 })
 
