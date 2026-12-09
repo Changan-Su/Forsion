@@ -153,6 +153,27 @@ describe('the subscribe button', () => {
     expect(dialog()).toBeTruthy()
   })
 
+  it('a missing original whose Store version is too low, or one of an adapter\'s that cannot be installed: nothing installed, nothing subscribed', async () => {
+    usePluginStore.setState({ plugins: [] })
+    await mountOne(addon('a1', {}, { minVersion: '9.0.0' }))
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="with-bases"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toBe('The Store has "Tally" 1.2.0; this add-on needs 9.0.0 or later, so nothing was installed or subscribed.')
+    // an adapter: the first original fits, the second needs a newer Forsion → the first is not installed either
+    await act(async () => root.unmount()); root = createRoot(host)
+    ;(window as any).tangu.marketDetail = vi.fn(async (id: string) => (id === 'p-tally' ? tallyCard : id === 'p-other' ? { ...tallyCard, id: 'p-other', name: 'Other', installSlug: 'market-p-other', minAppVersion: '99.0.0' } : null))
+    const adapter = addon('a1')
+    adapter.addon.parents.push({ id: 'p-other', name: 'Other', packageId: 'other', minVersion: '1.0.0' })
+    await mountOne(adapter)
+    await click(q('[data-addon-subscribe="off"]'))
+    await click(q('[data-addon-confirm-go="with-bases"]'))
+    expect(store.install).not.toHaveBeenCalled()
+    expect(cloudFetch.mock.calls.filter((c) => c[0].method === 'PUT')).toHaveLength(0)
+    expect(q('[data-addon-confirm-note="error"]')!.textContent).toContain('"Other" cannot be installed here')
+  })
+
   it('cannot subscribe: original plugin too old, a placeholder, Forsion too old, wrong system; the server\'s refusal is shown as said', async () => {
     const blocked = async (card: Record<string, unknown>, text: string) => {
       await act(async () => root.unmount()); root = createRoot(host)

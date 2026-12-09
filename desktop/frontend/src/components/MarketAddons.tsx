@@ -18,7 +18,7 @@ import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { pluginDisplayName } from '@amadeus/plugins/display'
 import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
-import { marketplaceCompatibility } from '../../../shared/marketplace'
+import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
@@ -100,6 +100,7 @@ registerMessages({
   'market.subs.blockPlatform': { zh: '这个拓展不支持这台设备的系统。', en: 'This add-on does not support this system.' },
   'market.subs.blockNoBase': { zh: '没说它叠在哪个插件上，没法订阅。', en: 'It does not say which plugin it sits on, so it cannot be subscribed to.' },
   'market.subs.baseIncompatible': { zh: '「{name}」装不到这台（版本或系统不合），拓展也就订阅不了。', en: '"{name}" cannot be installed here (version or system), so neither can this add-on.' },
+  'market.subs.baseStoreOld': { zh: '商店里的「{name}」是 {version}，这个拓展要 {need} 及以上，先不装也不订阅。', en: 'The Store has "{name}" {version}; this add-on needs {need} or later, so nothing was installed or subscribed.' },
   'market.subs.baseStill': { zh: '「{name}」还没就绪，订阅先放着。', en: '"{name}" is not ready yet; nothing was subscribed.' },
   'market.subs.installBasesThen': { zh: '先装「{list}」再订阅', en: 'Install "{list}", then subscribe' },
   'market.subs.installBasesThenHere': { zh: '先装「{list}」再装它', en: 'Install "{list}", then this' },
@@ -421,10 +422,19 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
+      // Read every missing original first: one that cannot be installed here, or whose Store version is below what the
+      // add-on needs, stops the whole thing before anything is installed (an adapter must not end up with half its originals)
+      const toInstall: MarketCard[] = []
       for (const b of missing) {
         const base = await getMarketDetail(b.p.id)
         const fit = marketplaceCompatibility(base, appVersion, marketPlatform())
         if (fit === 'version' || fit === 'platform') throw new Error(t('market.subs.baseIncompatible', { name: b.name }))
+        // A Store version that cannot be compared (none given) is left to the re-check after installing
+        const cmp = b.p.minVersion && base.latestVersion ? compareAppVersions(base.latestVersion, b.p.minVersion) : null
+        if (cmp !== null && cmp < 0) throw new Error(t('market.subs.baseStoreOld', { name: b.name, version: base.latestVersion!, need: b.p.minVersion! }))
+        toInstall.push(base)
+      }
+      for (const base of toInstall) {
         if (!(await store.install(base)).ok) return // the Store said why; nothing subscribed
       }
       const now = usePluginStore.getState().plugins
