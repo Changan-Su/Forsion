@@ -11,11 +11,16 @@
  *  - 同一行两边都有:格子(cells 的每个键)、body 等行字段各自三方合 —— 两边改了不同的格都留下;同一格两边改成不同的值才算冲突,
  *    取云端那份,本机被换掉的值记进 details.conflicts(调用方据此放进找回区)。null 和缺省当成一样。列、视图同理按属性合;
  *    列宽(列的 width、视图的 widths)撞了取云端、不算冲突;select 选项两边各加的都留。
- *  - 自动写的格(type 为 'updated' 的修改时间列,和调用方给的 latestKeys,如 Agent 日历的 lastRun):两边都改取较晚的、不算冲突;
+ *    调用方给的 groups 里同一组的格(Agent 日历决定「什么时候跑、跑什么」的 date / repeat / auto / prompt)合成一处:
+ *    两边各改了组里不同的格也算撞车、整组取云端 —— 不然「这边开了自动、那边把日期挪到过去」会拼出一个立刻到期、谁也没打算跑的任务。
+ *  - 自动写的格(每一份里都是 'updated' 类型的修改时间列,和调用方给的 latestKeys,如 Agent 日历的 lastRun):两边都改取较晚的、不算冲突;
  *    判断「这一行改过没有」时也不算 —— 一边删了这行、另一边只是到点盖了 lastRun / 修改时间,删除生效。真改了内容的照旧改的赢(不丢字)。
+ *    哪一份把这一列改成了别的类型,它就不再是自动格(那边可能在里面手填了东西)。
  *    删列:另一边没动这一列(只拖了列宽也算没动)= 删;另一边改过这一列或在这一列里填过值 = 列留下,删列那边清掉的格子按没动算。
- *  - 基线被放下不再悄悄并集:基线读不懂、或一边和基线一个行 id、一个列 id 都对不上(replaced)时,照旧按第一次见面合出并集,
- *    但 conflict = true、details.baseDropped 说明是哪一边,由调用方决定怎么办(镜像那边认这是库里重新播种,照旧合)。
+ *  - 基线被放下时说出来:基线读不懂、或一边和基线一个行 id、一个列 id 都对不上(replaced)时,照旧按第一次见面合出并集,
+ *    details.baseDropped 说明是哪一边,由调用方决定怎么办。不因此报 conflict:老调用方遇到 conflict 会整份留一边(Extend 接手旧基线那条按修改时间选),
+ *    比并集丢得多(12-09 Codex 评审 P2)。
+ *  - 字段只认对象自己的键(列 id 可以叫 constructor),合出来的对象不带原型。
  *  details 只在 cells 模式下给;不传 cells 时返回值、行为和以前一字不差。 */
 
 type Obj = Record<string, unknown>;
@@ -49,7 +54,7 @@ export interface DbMergeDetails {
   /** 基线没用上、按第一次见面合的原因:'ours' / 'theirs' / 'both' = 那一边和基线一个行 id、一个列 id 都对不上;'unreadable' = 基线解析不了;null = 基线照常用了(或本来就没有)。 */
   baseDropped: 'ours' | 'theirs' | 'both' | 'unreadable' | null;
 }
-/** conflict = 合并结果里丢了本机的东西(同一格撞车),或基线被放下了。details 只在 cells 模式下有。 */
+/** conflict = 合并结果里丢了本机的东西(同一格撞车)。details 只在 cells 模式下有。 */
 export interface DbMergeResult { content: string; conflict: boolean; details?: DbMergeDetails }
 export interface DbMergeOptions {
   fieldColumns?: boolean;
@@ -57,6 +62,8 @@ export interface DbMergeOptions {
   cells?: boolean;
   /** cells 模式下的自动格:两边都改取较晚的(按字符串比,ISO 时间就是按时间比)、不算冲突,也不算「改过这一行」。type 为 'updated' 的列自动算进来。 */
   latestKeys?: readonly string[];
+  /** cells 模式下要一起合的格:同一组里两边各改了不同的格也算撞车,整组取云端。 */
+  groups?: readonly (readonly string[])[];
 }
 
 /** ours 里 theirs 没有的列,能对上就换成 theirs 的 id(cells 的键、视图里的引用一起换)。按「同类型同名」对;
@@ -146,7 +153,7 @@ export function mergeDbFile(ours: string, base: string | null, theirs: string, o
   const O = parse(remap(ours, map));
   if (B) B = parse(remap(base!, map));
   if (!O) return null;
-  if (opts.cells) return mergeByCell(O, B, T, map.size ? null : ours, theirs, opts.latestKeys ?? [], baseDropped);
+  if (opts.cells) return mergeByCell(O, B, T, map.size ? null : ours, theirs, opts, baseDropped);
   let conflict = false;
   const pick = (o: unknown, b: unknown, t: unknown, hasBase: boolean): unknown => {
     if (same(o, t)) return t;
@@ -186,6 +193,10 @@ export function mergeDbFile(ours: string, base: string | null, theirs: string, o
 // ── 按格合(cells 模式,见文件头) ───────────────────────────────────────────
 
 const blank = (v: unknown): boolean => v === undefined || v === null;
+/** 只认对象自己的键:列 id / 格子键可以叫 constructor、toString,不能读到原型上的东西。 */
+const own = (o: Obj | undefined, k: string): unknown => (o && Object.hasOwn(o, k) ? o[k] : undefined);
+/** 不带原型的空对象:往里写 __proto__ 这种键也只是一个普通的键。 */
+const bare = (): Obj => Object.create(null) as Obj;
 /** 格子 / 字段的比较:null 和缺省当成一样(数据库格子「缺 key 一律视为空」),其余键序无关。 */
 const eqv = (a: unknown, b: unknown): boolean => (blank(a) && blank(b)) || same(a, b);
 const strList = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
@@ -195,18 +206,23 @@ function mergeStringSet(o: string[], b: string[], t: string[]): string[] {
   return [...new Set([...t, ...o])].filter((x) => (O.has(x) && T.has(x)) || (O.has(x) && !B.has(x)) || (T.has(x) && !B.has(x)));
 }
 /** 键的顺序:云端的在前,本机独有的接在后面。 */
-const keysOf = (t: Obj | undefined, o: Obj | undefined): string[] => [...Object.keys(t ?? {}), ...Object.keys(o ?? {}).filter((k) => !t || !(k in t))];
+const keysOf = (t: Obj | undefined, o: Obj | undefined): string[] => [...Object.keys(t ?? {}), ...Object.keys(o ?? {}).filter((k) => !t || !Object.hasOwn(t, k))];
 /** 撞了不算冲突、取云端的属性:拖出来的列宽。 */
 const COSMETIC: Record<string, ReadonlySet<string>> = { columns: new Set(['width']), views: new Set(['widths']) };
 const NONE: ReadonlySet<string> = new Set();
 type Side = 'ours' | 'theirs';
 
-function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, theirsText: string, latestKeys: readonly string[], baseDropped: DbMergeDetails['baseDropped']): DbMergeResult | null {
+function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, theirsText: string, opts: DbMergeOptions, baseDropped: DbMergeDetails['baseDropped']): DbMergeResult | null {
   const conflicts: DbMergeFieldConflict[] = [];
-  const list = (X: Obj | null, k: string): Obj[] => (X && isIdList(X[k]) ? (X[k] as Obj[]) : []);
-  const cellsOf = (r: Obj | undefined): Obj => (r && isObj(r.cells) ? r.cells : {});
-  const auto = new Set<string>(latestKeys);
-  for (const c of [...list(O, 'columns'), ...list(T, 'columns')]) if (c.type === 'updated') auto.add(c.id as string);
+  const list = (X: Obj | null, k: string): Obj[] => { const v = X ? own(X, k) : undefined; return isIdList(v) ? v : []; };
+  const cellsOf = (r: Obj | undefined): Obj => { const c = own(r, 'cells'); return isObj(c) ? c : {}; };
+  // 自动格:调用方给的 + 每一份里(有这一列的)都是修改时间类型的列。哪一份把它改成了别的类型,那边可能在里面手填了东西,不能按时间戳取较晚的
+  const auto = new Set<string>(opts.latestKeys ?? []);
+  const types = new Map<string, Set<unknown>>();
+  for (const X of [O, T, B]) for (const c of list(X, 'columns')) { const id = c.id as string; if (!types.has(id)) types.set(id, new Set()); types.get(id)!.add(own(c, 'type')); }
+  for (const [id, ts] of types) if (ts.size === 1 && ts.has('updated')) auto.add(id);
+  const groupOf = new Map<string, readonly string[]>();
+  for (const g of opts.groups ?? []) for (const k of g) groupOf.set(k, g);
   const later = (a: unknown, b: unknown): unknown => (blank(a) ? b : blank(b) ? a : String(a) > String(b) ? a : b);
   const oRows = byId(list(O, 'rows')), tRows = byId(list(T, 'rows')), bRows = byId(list(B, 'rows'));
   if (!oRows || !tRows || !bRows) return null;
@@ -229,22 +245,50 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
     conflicts.push({ ...at, base: hasBase ? b : undefined, ours: o, theirs: t });
     return t;
   };
+  /** 一行的格子按格合;mask 掉的(这一边删了、却留下来的列)按基线算;同一组的格一起合。 */
+  const mergeCells = (id: string, oc: Obj, bc: Obj, tc: Obj, hasBase: boolean): Obj => {
+    const cells = bare(), done = new Set<string>();
+    const side = (s: Side, c: Obj, k: string): unknown => (mask[s].has(k) ? own(bc, k) : own(c, k));
+    for (const ck of keysOf(tc, oc)) {
+      if (done.has(ck)) continue;
+      const g = groupOf.get(ck);
+      if (!g) {
+        const v = field({ list: 'rows', id, field: `cells.${ck}` }, side('ours', oc, ck), own(bc, ck), side('theirs', tc, ck), hasBase, auto.has(ck) ? 'auto' : 'plain');
+        if (v !== undefined) cells[ck] = v;
+        continue;
+      }
+      // 一组格子当一处合:各自取值时空的不算(null 和缺省一样)
+      for (const k of g) done.add(k);
+      const pack = (get: (k: string) => unknown): Obj => { const x = bare(); for (const k of g) { const v = get(k); if (!blank(v)) x[k] = v; } return x; };
+      const og = pack((k) => side('ours', oc, k)), tg = pack((k) => side('theirs', tc, k)), bg = pack((k) => own(bc, k));
+      let from: Side = 'theirs';
+      if (eqv(og, tg)) from = 'theirs';
+      else if (hasBase && eqv(og, bg)) from = 'theirs';
+      else if (hasBase && eqv(tg, bg)) from = 'ours';
+      else if (!hasBase && !Object.keys(tg).length) from = 'ours';
+      else if (!hasBase && Object.keys(og).length) {
+        for (const k of g) if (!eqv(own(og, k), own(tg, k))) conflicts.push({ list: 'rows', id, field: `cells.${k}`, base: undefined, ours: own(og, k), theirs: own(tg, k) });
+      } else if (hasBase) {
+        // 只记这边真改过(和基线不同)、又被云端换掉的那几格;这边没动的格,换成云端的不算丢
+        for (const k of g) if (!eqv(own(og, k), own(bg, k)) && !eqv(own(og, k), own(tg, k))) conflicts.push({ list: 'rows', id, field: `cells.${k}`, base: own(bg, k), ours: own(og, k), theirs: own(tg, k) });
+      }
+      const src = from === 'ours' ? oc : tc;
+      for (const k of g) { const v = side(from, src, k); if (v !== undefined) cells[k] = v; }
+    }
+    return cells;
+  };
   /** 两边都有的一项(行 / 列 / 视图):按属性合,行的 cells 再按格合。 */
   const mergeItem = (name: string, o: Obj, b: Obj | undefined, t: Obj): Obj => {
     const hasBase = b !== undefined, id = t.id as string, cosmetic = COSMETIC[name] ?? NONE;
-    const out: Obj = {};
+    const out = bare();
     for (const k of keysOf(t, o)) {
       if (k === 'id') { out.id = t.id; continue; }
-      if (name === 'rows' && k === 'cells' && isObj(o.cells) && isObj(t.cells) && (b?.cells === undefined || isObj(b.cells))) {
-        const oc = o.cells, tc = t.cells, bc = cellsOf(b), cells: Obj = {};
-        for (const ck of keysOf(tc, oc)) {
-          const v = field({ list: name, id, field: `cells.${ck}` }, mask.ours.has(ck) ? bc[ck] : oc[ck], bc[ck], mask.theirs.has(ck) ? bc[ck] : tc[ck], hasBase, auto.has(ck) ? 'auto' : 'plain');
-          if (v !== undefined) cells[ck] = v;
-        }
-        out.cells = cells;
+      const ov = own(o, k), tv = own(t, k), bv = own(b, k);
+      if (name === 'rows' && k === 'cells' && isObj(ov) && isObj(tv) && (bv === undefined || isObj(bv))) {
+        out.cells = mergeCells(id, ov, isObj(bv) ? bv : {}, tv, hasBase);
         continue;
       }
-      const v = field({ list: name, id, field: k }, o[k], b?.[k], t[k], hasBase, cosmetic.has(k) ? 'cosmetic' : name === 'columns' && k === 'options' ? 'set' : 'plain');
+      const v = field({ list: name, id, field: k }, ov, bv, tv, hasBase, cosmetic.has(k) ? 'cosmetic' : name === 'columns' && k === 'options' ? 'set' : 'plain');
       if (v !== undefined) out[k] = v;
     }
     return out;
@@ -253,18 +297,18 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
   const changed = (x: Obj, b: Obj, skip: ReadonlySet<string>, cellSkip: ReadonlySet<string>): boolean => {
     for (const k of keysOf(x, b)) {
       if (k === 'id' || skip.has(k)) continue;
-      if (k === 'cells' && isObj(x.cells) && isObj(b.cells)) {
-        const xc = x.cells, bc = b.cells;
-        for (const ck of keysOf(xc, bc)) if (!cellSkip.has(ck) && !eqv(xc[ck], bc[ck])) return true;
+      const xv = own(x, k), bv = own(b, k);
+      if (k === 'cells' && isObj(xv) && isObj(bv)) {
+        for (const ck of keysOf(xv, bv)) if (!cellSkip.has(ck) && !eqv(own(xv, ck), own(bv, ck))) return true;
         continue;
       }
-      if (!eqv(x[k], b[k])) return true;
+      if (!eqv(xv, bv)) return true;
     }
     return false;
   };
   /** 这一边在这一列里填过 / 改过值没有(和基线里同一行的这一格比;新加的行有值就算)。 */
   const filledIn = (s: Side, col: string): boolean => {
-    for (const [id, r] of rowsOf(s)) if (!eqv(cellsOf(r)[col], cellsOf(bRows.get(id))[col])) return true;
+    for (const [id, r] of rowsOf(s)) if (!eqv(own(cellsOf(r), col), own(cellsOf(bRows.get(id)), col))) return true;
     return false;
   };
   const mergeList = (name: string, o: Obj[], b: Obj[] | null, t: Obj[]): Obj[] | null => {
@@ -283,9 +327,9 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
       if (!keep) continue;
       if (name === 'columns') { mask[s === 'ours' ? 'theirs' : 'ours'].add(id); out.push(only); continue; }
       if (name === 'rows' && mask[s].size) { // 这一边删过、但留下来的列:这一行那一格取基线的值
-        const cells = { ...cellsOf(only) };
-        for (const ck of mask[s]) if (cellsOf(bv)[ck] !== undefined) cells[ck] = cellsOf(bv)[ck];
-        out.push({ ...only, cells });
+        const cells = Object.assign(bare(), cellsOf(only));
+        for (const ck of mask[s]) { const v = own(cellsOf(bv), ck); if (v !== undefined) cells[ck] = v; }
+        out.push(Object.assign(bare(), only, { cells }));
         continue;
       }
       out.push(only);
@@ -296,7 +340,7 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
   const keys = keysOf(T, O), merged = new Map<string, unknown>();
   // 列先合:删列留不留,决定行里那一列的格子怎么合
   for (const k of [...keys.filter((x) => x === 'columns'), ...keys.filter((x) => x !== 'columns')]) {
-    const o = O[k], t = T[k], b = B?.[k];
+    const o = own(O, k), t = own(T, k), b = B ? own(B, k) : undefined;
     if (isIdList(o) && isIdList(t) && (b === undefined || isIdList(b))) {
       const l = mergeList(k, o, (b as Obj[] | undefined) ?? null, t);
       if (!l) return null;
@@ -306,10 +350,10 @@ function mergeByCell(O: Obj, B: Obj | null, T: Obj, oursText: string | null, the
     const v = k === 'version' && typeof o === 'number' && typeof t === 'number' ? Math.max(o, t) : field({ list: '', id: '', field: k }, o, b, t, !!B, 'plain');
     if (v !== undefined) merged.set(k, v);
   }
-  const out: Obj = {};
+  const out = bare();
   for (const k of keys) if (merged.has(k)) out[k] = merged.get(k);
-  const conflict = conflicts.length > 0 || baseDropped !== null;
   const details: DbMergeDetails = { conflicts, baseDropped };
+  const conflict = conflicts.length > 0;
   // 结果和某一份一样就原样给回那份的字节:两台合出来一样,下一轮是空转,不为排版互推
   if (same(out, T)) return { content: theirsText, conflict, details };
   if (oursText !== null && same(out, O)) return { content: oursText, conflict, details };

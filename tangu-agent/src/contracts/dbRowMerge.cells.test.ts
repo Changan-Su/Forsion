@@ -161,22 +161,22 @@ describe('calendar cells: columns and views', () => {
   });
 });
 
-describe('calendar cells: a base that cannot be used is reported, not silently turned into a union', () => {
+describe('calendar cells: a base that cannot be used is reported to the caller', () => {
   const fresh = cal([{ id: 's1', cells: { z: 'Welcome' } }], { columns: [{ id: 'z', name: 'Name', type: 'text' }] });
 
-  it('one side shares no row id and no column id with the base: still joined, but flagged as a conflict with baseDropped', () => {
+  // 不报 conflict(12-09 Codex P2):老调用方遇到 conflict 会整份留一边(Extend 接手旧基线那条按修改时间选),比并集丢得多;说出来由新调用方定
+  it('one side shares no row id and no column id with the base: still joined, and details say which side, without a conflict', () => {
     const r = merge(fresh, base, base);
     expect(rowsOf(r.content).map((x) => x.id)).toEqual(['a', 'b', 's1']);
-    expect([r.conflict, r.details!.baseDropped]).toEqual([true, 'ours']);
+    expect([r.conflict, r.details!.baseDropped]).toEqual([false, 'ours']);
     expect(merge(base, base, fresh).details!.baseDropped).toBe('theirs');
-    // 负对照:旧规则悄悄按第一次见面并集,不报
-    expect(legacyMerge(fresh, base, base)!.conflict).toBe(false);
+    // 负对照:旧规则悄悄按第一次见面并集,什么也不说
+    expect('details' in legacyMerge(fresh, base, base)!).toBe(false);
   });
 
   it('an unreadable base is reported as such', () => {
     const r = merge(cal([{ id: 'a', cells: { n: 'x' } }]), '{ broken', cal([{ id: 'a', cells: { n: 'x' } }, { id: 'c', cells: { n: 'y' } }]));
-    expect([r.conflict, r.details!.baseDropped]).toEqual([true, 'unreadable']);
-    expect(legacyMerge(cal([{ id: 'a', cells: { n: 'x' } }]), '{ broken', cal([{ id: 'a', cells: { n: 'x' } }, { id: 'c', cells: { n: 'y' } }]))!.conflict).toBe(false);
+    expect([r.conflict, r.details!.baseDropped, rowsOf(r.content).map((x) => x.id)]).toEqual([false, 'unreadable', ['a', 'c']]);
   });
 
   it('a device that re-seeded an untouched welcome calendar is still recognised: the other side wins with no conflict', () => {
@@ -184,6 +184,52 @@ describe('calendar cells: a base that cannot be used is reported, not silently t
       rows: [{ id: 'r1', cells: { x: '欢迎使用 Calendar Space', y: '2026-10-20T10:00/2026-10-20T11:00', z: true } }, { id: 'r2', cells: { x: '整理本周任务', y: '2026-10-21' } }, { id: 'r3', cells: { x: '项目评审', y: '2026-10-22T14:00/2026-10-22T15:30' } }] });
     const r = merge(seed, base, base);
     expect([r.content, r.conflict, r.details!.baseDropped]).toEqual([base, false, 'ours']);
+  });
+});
+
+describe('calendar cells: review cases (12-09 Codex)', () => {
+  const SCHED_COLS = [{ id: 'name', name: 'Name', type: 'text' }, { id: 'date', name: 'Date', type: 'calendarDate' }, { id: 'repeat', name: 'Repeat', type: 'text' },
+    { id: 'auto', name: 'Auto', type: 'checkbox' }, { id: 'prompt', name: 'Prompt', type: 'text' }, { id: 'description', name: 'Description', type: 'text' }, { id: 'lastRun', name: 'Last Run', type: 'text' }];
+  const sched = (cells: Record<string, unknown>) => JSON.stringify({ version: 2, name: 'Schedule', columns: SCHED_COLS, rows: [{ id: 't', cells }] });
+  const P = 'agents/xyra/CALENDAR.db';
+
+  it('an agent task is never assembled into "due now": auto turned on here and the date moved into the past there is a conflict, the cloud\'s timing wins', () => {
+    const b = sched({ name: 'Digest', date: '2026-12-10T09:00', auto: false, prompt: 'summarise notes' });
+    const ours = sched({ name: 'Digest', date: '2026-12-10T09:00', auto: true, prompt: 'summarise notes' });
+    const theirs = sched({ name: 'Digest', date: '2026-12-08T09:00', auto: false, prompt: 'summarise notes' });
+    const r = mergeAgentSyncContent(P, ours, b, theirs, deps)!;
+    expect([r.conflict, row(r.content, 't')!.cells]).toEqual([true, { name: 'Digest', date: '2026-12-08T09:00', auto: false, prompt: 'summarise notes' }]);
+    expect(r.details!.conflicts).toEqual([{ list: 'rows', id: 't', field: 'cells.auto', base: false, ours: true, theirs: false }]);
+    // 对照:不分组时会拼出「自动 + 过去的日期」
+    expect(row(mergeDbFile(ours, b, theirs, { cells: true, latestKeys: ['lastRun'] })!.content, 't')!.cells).toMatchObject({ date: '2026-12-08T09:00', auto: true });
+    // 组外的格照样各取各的
+    const desc = mergeAgentSyncContent(P, sched({ name: 'Digest', date: '2026-12-10T09:00', auto: true, prompt: 'summarise notes' }), b, sched({ name: 'Digest', date: '2026-12-10T09:00', auto: false, prompt: 'summarise notes', description: 'weekly' }), deps)!;
+    expect([desc.conflict, row(desc.content, 't')!.cells.auto, row(desc.content, 't')!.cells.description]).toEqual([false, true, 'weekly']);
+  });
+
+  it('a column turned from "updated" into text on one side is no longer an automatic stamp: the address typed there is kept', () => {
+    const cols = (type: string) => [COLS[0], { id: 'p', name: 'Where', type }];
+    const db = (type: string, rows: Row[]) => JSON.stringify({ version: 2, name: 'Cal', columns: cols(type), rows });
+    const b = db('updated', [{ id: 'r', cells: { n: 'Visit', p: '2026-12-08T09:00' } }]);
+    const ours = db('updated', [{ id: 'r', cells: { n: 'Visit Ann', p: '2026-12-09T09:00' } }]);
+    const theirs = db('text', [{ id: 'r', cells: { n: 'Visit', p: '101 Main St' } }]);
+    const r = merge(ours, b, theirs);
+    expect([r.conflict, row(r.content, 'r')!.cells]).toEqual([true, { n: 'Visit Ann', p: '101 Main St' }]);
+    // 这边删了这一行、那边填了地址:那边是真改了,行留下
+    expect(row(merge(db('updated', []), b, theirs).content, 'r')!.cells.p).toBe('101 Main St');
+  });
+
+  it('a column named "constructor" and a cell key "__proto__" are plain keys', () => {
+    const cols = [COLS[0], { id: 'constructor', name: 'Room', type: 'text' }];
+    const db = (rows: Row[]) => JSON.stringify({ version: 2, name: 'Cal', columns: cols, rows });
+    const b = db([{ id: 'r', cells: { n: 'Standup' } }, { id: 's', cells: { n: 'Review' } }]);
+    const ours = db([{ id: 'r', cells: { n: 'Standup', constructor: 'Room 1' } }, { id: 's', cells: { n: 'Review' } }]);
+    const theirs = db([{ id: 'r', cells: { n: 'Standup' } }, { id: 's', cells: { n: 'Review moved' } }]);
+    const r = merge(ours, b, theirs);
+    expect([r.conflict, rowsOf(r.content)]).toEqual([false, [{ id: 'r', cells: { n: 'Standup', constructor: 'Room 1' } }, { id: 's', cells: { n: 'Review moved' } }]]);
+    const proto = '{"version":2,"name":"Cal","columns":[{"id":"n","name":"N","type":"text"}],"rows":[{"id":"r","cells":{"n":"a","__proto__":"x"}}]}';
+    const out = merge(proto, b.replace('"Standup"', '"a"'), db([{ id: 'r', cells: { n: 'a' } }, { id: 's', cells: { n: 'Review moved' } }])).content;
+    expect(out).toContain('"__proto__": "x"');
   });
 });
 

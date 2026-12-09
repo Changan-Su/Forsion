@@ -9,7 +9,7 @@
  * - 哪些文件不出冲突副本:随账号走的设置文件(human/Settings/<name>.db),任何情况下都有确定的赢家(mergeSettingsDb / neverConflictCopy)。
  * 纯函数,不碰磁盘 / 网络 / node 内置模块:diff3 和画像合并由调用方注入(桌面主进程只引 contracts,不引引擎 services)。
  */
-import { mergeDbFile, unionLines, type DbMergeDetails } from './dbRowMerge.js';
+import { mergeDbFile, unionLines, type DbMergeDetails, type DbMergeOptions } from './dbRowMerge.js';
 import { mergeText3With, splitLogBlocks, mergeBlocks, mergeLogHeaders } from './contentMerge.js';
 import { LEGACY_PERSONAS, LEGACY_PERSONA_PROMPTS_ZH } from './legacyPersonas.js';
 import { USER_MD_TEMPLATE, LEGACY_USER_MD_TEMPLATES } from './userMdTemplate.js';
@@ -122,6 +122,10 @@ export function agentContentSyncable(path: string, kind: 'file' | 'folder' = 'fi
 export type Diff3 = (a: string[], b: string[], c: string[], options: { excludeFalseConflicts: boolean }) => Array<{ ok?: string[]; conflict?: unknown }>;
 /** details:日历(CALENDAR.db)按格合时带的明细 —— 哪几格撞了、本机被换掉的值、基线有没有被放下(见 dbRowMerge 的 DbMergeDetails)。别的文件没有。 */
 export interface AgentMergeResult { content: string; conflict: boolean; details?: DbMergeDetails }
+/** 日历按格合的参数。human/CALENDAR.db:只按格。Agent 的 CALENDAR.db(定时任务):lastRun 是到点自动写的;
+ *  date / repeat / auto / prompt 决定「什么时候跑、跑什么」,一起合 —— 这边开了自动、那边把日期挪到过去,拼起来会立刻跑一个谁也没打算跑的任务。 */
+export const HUMAN_CALENDAR_MERGE: DbMergeOptions = Object.freeze({ cells: true });
+export const AGENT_CALENDAR_MERGE: DbMergeOptions = Object.freeze({ cells: true, latestKeys: Object.freeze(['lastRun']), groups: Object.freeze([Object.freeze(['date', 'repeat', 'auto', 'prompt'])]) });
 export interface AgentMergeDeps {
   diff3: Diff3;
   /** human/SOUL.md(画像)行合不拢时按条目合;不传 = 契约里的 mergePortrait(11-09 起挪进契约,引擎和桌面宿主同一份)。 */
@@ -350,7 +354,7 @@ export function mergeAgentSyncContent(path: string, ours: string, base: string |
   if (rel.toLowerCase().endsWith('.db')) {
     // 日历(human/ 和 Agent 的 CALENDAR.db)按格合:两台改了同一个日程的不同字段都留下;Agent 日历到点写的 lastRun 是自动格。别的 .db 照旧按整行
     const calendar = !!at && rel === 'CALENDAR.db';
-    const merged = mergeDbFile(ours, base, theirs, calendar ? { cells: true, latestKeys: at.area === 'agents' ? ['lastRun'] : [] } : { fieldColumns: isWidgetDataPath(rel) });
+    const merged = mergeDbFile(ours, base, theirs, calendar ? (at.area === 'agents' ? AGENT_CALENDAR_MERGE : HUMAN_CALENDAR_MERGE) : { fieldColumns: isWidgetDataPath(rel) });
     // Agent 的日历:lastRun 不能回滚(否则排它的那台会把同一次再跑一遍)。按格合时 lastRun 已是自动格取最晚,这里兜底不变
     return merged && at?.area === 'agents' && calendar ? { ...merged, content: keepLatestRuns(merged.content, ours, theirs) } : merged;
   }
