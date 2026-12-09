@@ -222,6 +222,28 @@ describe('collections in the Add-ons tab', () => {
     expect(calls('POST')).toHaveLength(0)
   })
 
+  it('an original whose Store details cannot be read: its entry says so (not "does not fit") and stays new, to try again', async () => {
+    const aux = { addonId: 'ax', note: null, available: true, reason: null, item: addon('ax', { addon: { kind: 'feature', parents: [{ id: 'p-aux', name: 'Aux', packageId: 'aux', minVersion: null }] } }) }
+    routes['GET /market/collections/c1'] = () => ({ status: 200, json: { ...DETAIL, items: [...DETAIL.items, aux] } })
+    routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
+      { addonId: 'a1', result: 'subscribed' }, { addonId: 'a2', result: 'subscribed' }, { addonId: 'cx', result: 'subscribed' }, { addonId: 'own1', result: 'subscribed' },
+      { addonId: 'gone', result: 'unavailable', reason: 'unlisted' }, { addonId: 'ax', result: 'subscribed' },
+    ] } })
+    routes['DELETE /market/items/ax/subscription'] = () => ({ status: 200, json: { subscribed: false } })
+    ;(window as any).tangu.marketDetail = vi.fn(async (id: string) => { throw new Error(`${id}: timeout`) })
+    await mountTab()
+    await click(q('[data-collection-open="c1"]'))
+    await click(q('[data-collection-subscribe="c1"]'))
+    expect(q('[data-collection-confirm-entry="ax"]')!.dataset.collectionConfirmAction).toBe('skip:baseUnreadable')
+    expect(q('[data-collection-confirm-entry="ax"]')!.textContent).toContain('Skipped: could not read "Aux" from the Store; try again later')
+    expect(q('[data-collection-confirm-entry="ax"]')!.textContent).not.toContain('does not fit')
+    await click(q('[data-collection-confirm-go]'))
+    expect(calls('DELETE').map((r) => r.path)).toContain('/market/items/ax/subscription') // not left subscribed
+    const rec = collectionRecords('acc-1')[0]
+    expect(rec.known).toEqual(['a1', 'a2', 'cx', 'own1', 'gone'])
+    expect(rec.known).not.toContain('ax')
+  })
+
   it('nothing the server could subscribe: the collection is not remembered as subscribed', async () => {
     routes['POST /market/collections/c1/subscribe'] = () => ({ status: 200, json: { items: [
       { addonId: 'a1', result: 'limit' }, { addonId: 'a2', result: 'limit' }, { addonId: 'cx', result: 'limit' }, { addonId: 'own1', result: 'limit' }, { addonId: 'gone', result: 'unavailable', reason: 'unlisted' },

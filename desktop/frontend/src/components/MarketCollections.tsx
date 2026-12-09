@@ -21,9 +21,9 @@ import { addonOfCard, forgetMarketAddonsSupport, listAllMarketAddons, type Marke
 import {
   AccountMovedError, collectionRecords, createCollection, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections,
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
-  runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanEntry, type RunResult,
+  retryLater, runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult,
 } from '../services/marketCollections'
-import { currentAccount, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError, type BaseRead } from '../services/marketSubscriptions'
+import { currentAccount, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonRow, AddonSubscribe, canSubscribeHere, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
@@ -95,6 +95,8 @@ registerMessages({
   'market.coll.sub.skip.basePlaceholder': { zh: '跳过：「{name}」还装不了', en: 'Skipped: "{name}" cannot be installed yet' },
   'market.coll.sub.skip.baseClosed': { zh: '跳过：「{name}」关掉了拓展', en: 'Skipped: "{name}" closed add-ons' },
   'market.coll.sub.skip.baseUnavailable': { zh: '跳过：「{name}」装不了', en: 'Skipped: "{name}" cannot be installed' },
+  'market.coll.sub.skip.baseUnreadable': { zh: '跳过：读不到「{name}」的信息，稍后再试', en: 'Skipped: could not read "{name}" from the Store; try again later' },
+  'market.coll.sub.baseNoRead': { zh: '读不到它在商店里的信息，稍后再试', en: 'Its Store details could not be read; try again later' },
   'market.coll.sub.skip.baseStoreOld': { zh: '跳过：商店里的「{name}」是 {version}，它要 {need}', en: 'Skipped: the Store has "{name}" {version}; it needs {need}' },
   'market.coll.sub.absorbed': { zh: '原版 {version} 起自带这个功能，照样订阅。', en: 'The original plugin has this built in from {version}; it is still subscribed to.' },
   'market.coll.sub.absorbedNoVersion': { zh: '原插件的新版本已经自带这个功能，照样订阅。', en: 'A newer version of the original plugin has this built in; it is still subscribed to.' },
@@ -378,7 +380,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const [mine, setMine] = useState<Set<string> | null>(null)
   const [mineFailed, setMineFailed] = useState(false)
   const [absorbed, setAbsorbed] = useState<Map<string, string | null>>(new Map())
-  const [reads, setReads] = useState<Map<string, BaseRead> | null>(null)
+  const [reads, setReads] = useState<Map<string, PlanBaseRead> | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [results, setResults] = useState<{ list: RunResult[]; undoFailed: string[] } | null>(null)
@@ -427,13 +429,14 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         markHere: (id) => markInstalledHere(account, id),
       })
       const out = await runCollectionPlan(plan, env)
+      // entries left to try again (not subscribed for a reason that may pass; an original that could not be read) are not
+      // counted as seen: they come back as new in Subscribed collections
+      const again = new Set(out.results.filter(retryLater).map((r) => r.addonId))
       if (mode === 'all') {
-        // every entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
-        if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)])
+        // every other entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
+        if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)].filter((id) => !again.has(id)))
       } else {
-        // new entries: the ones that did not get subscribed for a reason that may pass stay new, to try again
-        const retry = new Set<RunResult['outcome']>(['failed', 'limit', 'baseFailed', 'movedBefore'])
-        rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !retry.has(r.outcome)).map((r) => r.addonId))
+        rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
       }
       if (!alive.current) return
       setResults({ list: out.results, undoFailed: out.undoFailed })
@@ -469,7 +472,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
             const read = reads?.get(b.p.packageId)
             return <div className="un-row" key={b.p.packageId} data-collection-confirm-base={!read ? 'checking' : read.ok ? 'install' : 'no'}><Box {...ic} />
               <div className="un-tx">{read && !read.ok ? t('market.coll.sub.baseNo', { name: b.name }) : t('market.coll.sub.baseFirst', { name: b.name })}
-                <small>{read && !read.ok ? (read.problem === 'storeOld' ? t('market.coll.sub.baseNoStoreOld', { version: read.version, need: read.need }) : t('market.coll.sub.baseNoFit')) : t('market.coll.sub.baseFirstHint')}</small></div>
+                <small>{read && !read.ok ? (read.problem === 'storeOld' ? t('market.coll.sub.baseNoStoreOld', { version: read.version, need: read.need }) : read.problem === 'unreadable' ? t('market.coll.sub.baseNoRead') : t('market.coll.sub.baseNoFit')) : t('market.coll.sub.baseFirstHint')}</small></div>
               {!read ? <span className="un-pill"><Loader2 size={12} className="mk-spin" aria-hidden="true" /></span> : pill(read.ok ? t('market.subs.base.missing') : t('market.subs.base.placeholder'), read.ok ? undefined : 'del')}</div>
           })}
           {plan.entries.map((e) => {

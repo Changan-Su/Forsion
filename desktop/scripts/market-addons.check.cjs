@@ -428,8 +428,8 @@ async function runC2() {
 const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
 const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
 const S6 = LANG === 'en'
-  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', content: 'Skipped: a content add-on', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
-  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', content: '跳过：内容拓展', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
+  ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 3', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', unreadable: 'could not read "Ledger aux" from the Store; try again later', noFit: 'cannot be installed', content: 'Skipped: a content add-on', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
+  : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 3 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', content: '跳过：内容拓展', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
 async function c6Shot(sp, name) {
   await sp.waitForTimeout(350)
   const f = path.join(OUT, `${LANG}-${MODE}${NARROW ? '-narrow' : ''}-c6-${name}.png`)
@@ -607,6 +607,24 @@ async function runC6() {
       check('a text change on a public one: in review again, others still see the old text', await waitUntil(async () => (await sp.locator('[data-collection-own-note]').innerText().catch(() => '')).includes(S6.textPending), 15_000)
         && ((await api('mori', 'GET', `/market/collections/${linPicks}`)).json?.summary === 'Two I use'))
       await c6Shot(sp, '9-text-review')
+      // An original whose Store page went away after its collection was opened: the card cannot read it. That is "try
+      // again later" (not known), never "does not fit" / "cannot be installed"; and the entry is not counted as seen.
+      if (C6.auxCollection) {
+        sp = await detailOf(app, win, C6.aux, 'Ledger aux')
+        await sp.locator('[data-market-detail-tab="addons"]').click()
+        await collectionsView(sp)
+        await openCollection(sp, C6.auxCollection)
+        check('take "Ledger aux" down after its collection was opened (admin)', (await api('admin', 'POST', `/admin/market/items/${C6.aux}/unlist`)).status < 300)
+        await sp.locator(`[data-collection-subscribe="${C6.auxCollection}"]`).click()
+        await sp.locator('[data-collection-confirm]').waitFor()
+        const ax = sp.locator(`[data-collection-confirm-entry="${C6.auxExtra}"]`)
+        const said = async () => (await ax.innerText().catch(() => '')).replace(/\s+/g, ' ')
+        check('an original that cannot be read: "try again later", not "cannot be installed"', await waitUntil(async () => (await ax.getAttribute('data-collection-confirm-action')) === 'skip:baseUnreadable' && (await said()).includes(S6.unreadable), 15_000)
+          && !(await said()).includes(S6.noFit), `${await ax.getAttribute('data-collection-confirm-action')} | ${await said()}`)
+        check('nothing to subscribe there yet', await sp.locator('[data-collection-confirm-go]').isDisabled())
+        await c6Shot(sp, '11-unreadable')
+        await sp.keyboard.press('Escape')
+      }
       fs.writeFileSync(path.join(OUT, 'c6-ids.json'), JSON.stringify({ ...C6, linPicks }, null, 2))
       await close()
       // ── part two: mori (Ledger's author) reports the starter collection, and sees lin's ──

@@ -4,7 +4,7 @@ import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
 import {
   AccountMovedError, collectionRecords, createCollection, editCollectionText, forgetCollection, getCollection, listCollections, newEntries, parseCollectionDetail,
-  planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, runCollectionPlan, subscribeCollection,
+  planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, retryLater, runCollectionPlan, subscribeCollection,
   type CollectionEntry, type PlanContext, type RunEnv,
 } from './marketCollections'
 
@@ -124,9 +124,18 @@ describe('the plan on this device', () => {
     const list = [entry('a1'), two]
     const draft = planCollection(list, ctx({ plugins: [] }))
     const reads = await readPlanBases(draft, '2.15.0', async (id) => { if (id === 'p-ink') throw new Error('404'); return { id, name: 'Tally', latestVersion: '1.2.0' } as MarketCard })
-    expect(reads.get('ink')).toMatchObject({ ok: false })
+    expect(reads.get('ink')).toMatchObject({ ok: false, problem: 'unreadable', name: 'Ink' }) // not known, not "does not fit"
     const plan = planCollection(list, ctx({ plugins: [], baseReads: reads }))
-    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['a1', 'install', null], ['two', 'skip', 'baseUnavailable']])
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['a1', 'install', null], ['two', 'skip', 'baseUnreadable']])
+    expect(plan.entries[1].detail).toBe('Ink')
+  })
+
+  it('what is left to try again: not subscribed for a reason that may pass, or an original that could not be read', () => {
+    const r = (outcome: string, skip: string | null = null) => retryLater({ outcome, skip: skip as never })
+    expect(['failed', 'limit', 'baseFailed', 'movedBefore'].map((o) => r(o))).toEqual([true, true, true, true])
+    expect(r('skipped', 'baseUnreadable')).toBe(true)
+    expect(['installed', 'here', 'notInstalled', 'unavailable', 'accountMoved'].map((o) => r(o))).toEqual([false, false, false, false, false])
+    expect(['content', 'mine', 'version', 'baseUnavailable', 'baseStoreOld', 'unavailable'].map((k) => r('skipped', k))).toEqual([false, false, false, false, false, false])
   })
 })
 

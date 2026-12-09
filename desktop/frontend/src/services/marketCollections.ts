@@ -172,6 +172,10 @@ export function rememberCollection(account: string, c: { id: string; parentId: s
   })
 }
 export function forgetCollection(account: string, id: string): void { writeAccount(account, (r) => { delete r[id] }) }
+/** Results that leave an entry to try again (not counted as seen): not subscribed for a reason that may pass, or skipped
+ *  because an original could not be read. */
+export const retryLater = (r: { outcome: string; skip: PlanSkip | null }): boolean =>
+  r.outcome === 'failed' || r.outcome === 'limit' || r.outcome === 'baseFailed' || r.outcome === 'movedBefore' || r.skip === 'baseUnreadable'
 /** Entries of a subscribed collection this device has not offered yet. */
 export const newEntries = (rec: CollectionRecord, detail: CollectionDetail): CollectionEntry[] => detail.items.filter((e) => !rec.known.includes(e.addonId))
 
@@ -184,6 +188,7 @@ export type PlanSkip =
   | 'noBase' | 'baseOld' | 'basePlaceholder' | 'baseClosed' // an original plugin: none named, too old here, not installable, add-ons closed
   | 'baseUnavailable' // a missing original cannot be installed from the Store (does not fit here / could not be read)
   | 'baseStoreOld' // a missing original's Store version is below what this entry needs (`storeOld`)
+  | 'baseUnreadable' // a missing original's details could not be read now: try again later (never counted as seen)
 export interface PlanEntry {
   addonId: string
   card: CollectionCard | null
@@ -197,7 +202,10 @@ export interface PlanEntry {
   /** baseStoreOld: the Store's version of the original and what this entry needs. */
   storeOld?: { version: string; need: string }
 }
-export interface PlanBase { p: AddonParentRef; name: string; read: BaseRead | null }
+/** How a missing original reads from the Store; `unreadable` = its details could not be read (404, offline, timeout):
+ *  not known, which is not "does not fit" — the entries needing it are left to try again later. */
+export type PlanBaseRead = BaseRead | { ok: false; problem: 'unreadable'; name: string }
+export interface PlanBase { p: AddonParentRef; name: string; read: PlanBaseRead | null }
 export interface CollectionPlan { entries: PlanEntry[]; bases: PlanBase[] }
 export interface PlanContext {
   mine: ReadonlySet<string>
@@ -206,7 +214,7 @@ export interface PlanContext {
   appVersion: string
   platform: string
   /** How each missing original reads in the Store (by package id); absent = not read yet. */
-  baseReads?: ReadonlyMap<string, BaseRead>
+  baseReads?: ReadonlyMap<string, PlanBaseRead>
   baseName?: (p: AddonParentRef) => string
 }
 
@@ -232,7 +240,7 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
       if (st === 'old') return skip('baseOld', name)
       if (st === 'missing') {
         const read = ctx.baseReads?.get(p.packageId) ?? null
-        if (read && !read.ok) return skip('baseUnavailable', name)
+        if (read && !read.ok) return skip(read.problem === 'unreadable' ? 'baseUnreadable' : 'baseUnavailable', name)
         // the Store's version against this entry's own need (another entry needing a newer one does not rule this one out)
         const latest = read?.ok ? read.card.latestVersion : null
         if (latest && p.minVersion && (compareAppVersions(latest, p.minVersion) ?? 0) < 0) return { ...skip('baseStoreOld', name), storeOld: { version: latest, need: p.minVersion } }
@@ -261,11 +269,11 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
  * the Store's version is new enough is judged per entry (`planCollection`); one original that cannot be read only rules
  * out the entries that need it.
  */
-export async function readPlanBases(plan: CollectionPlan, appVersion: string, detail?: (id: string) => Promise<MarketCard>): Promise<Map<string, BaseRead>> {
-  const out = new Map<string, BaseRead>()
+export async function readPlanBases(plan: CollectionPlan, appVersion: string, detail?: (id: string) => Promise<MarketCard>): Promise<Map<string, PlanBaseRead>> {
+  const out = new Map<string, PlanBaseRead>()
   for (const b of plan.bases) {
     out.set(b.p.packageId, await readMissingBase({ p: { ...b.p, minVersion: null }, name: b.name }, appVersion, detail)
-      .catch((): BaseRead => ({ ok: false, problem: 'incompatible', name: b.name })))
+      .catch((): PlanBaseRead => ({ ok: false, problem: 'unreadable', name: b.name })))
   }
   return out
 }
