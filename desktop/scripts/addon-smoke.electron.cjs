@@ -2296,6 +2296,8 @@ async function preswapScenario(root, { addonsOn, label, staged, hold }) {
       await once('second', {
         waitLetter: label === 'held' ? null : (l) => isSummary(l),
         act: label === 'held' ? async (fl, r, read) => {
+          // 没有「仍然更新」(比如这次启动已经换上了):记下来交给 V22 / V23 判,不在这里跑挂
+          if (!(await fl.locator('[data-addon-update-anyway]').count())) { r.noButton = true; return }
           await fl.locator('[data-addon-update-anyway]').first().click()
           r.waived = await waitFor(() => { const m = marketState(home); return !!m && m.addonHoldWaived === vers[staged].version && !m.addonHold }, 8000)
           await waitFor(async () => !(await read()).held, 6000)
