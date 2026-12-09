@@ -5,7 +5,7 @@
 //   · 笔记(含仪表盘 / 白板这些 .md 文件,口径同树上):renameNoteFile —— 物理移动 + 全库引用重写 + 开着的面板跟过去;
 //   · 多维表 .db:renameDb(文件 + 内部 name + 全库引用一起动);
 //   · 其余附件(PDF / 图片 / 媒体…)没有改名流程:renameDraft 回 null,入口不给这一项。
-import { fileTypeBaseName, findFileType, usePluginStore } from '../plugins/pluginStore'
+import { findFileType, usePluginStore } from '../plugins/pluginStore'
 import { normalizePluginRename } from '../plugins/pluginExt'
 import { usePageStore } from '../store/pageStore'
 import { registerMessages, translate } from '../../i18n'
@@ -20,14 +20,16 @@ const leaf = (p: string): string => p.split(/[\\/]/).pop() ?? p
 const isNotePath = (p: string): boolean => /\.md$/i.test(p)
 const isDbPath = (p: string): boolean => /\.db$/i.test(p)
 
+function compoundExtension(path: string): string | undefined {
+  const ext = /\.(?:dashboard|excalidraw)\.md$/i.exec(path)?.[0]
+  return ext ?? findFileType(usePluginStore.getState().fileTypes, path)?.extensions.find(e => path.toLowerCase().endsWith(e.toLowerCase()))
+}
+
 /** 改名框里给的初始名字;null = 这份文件没有改名流程(入口不给这一项)。 */
 export function renameDraft(path: string): string | null {
-  const ft = findFileType(usePluginStore.getState().fileTypes, path)
-  if (ft) {
-    const ext = ft.extensions.find((e) => path.toLowerCase().endsWith(e.toLowerCase()))
-    return ext && /\.md$/i.test(ext) ? fileTypeBaseName(path, ft.extensions) : null
-  }
-  if (isNotePath(path)) return leaf(path).replace(/\.md$/, '')
+  const ext = compoundExtension(path)
+  if (ext) return /\.md$/i.test(ext) ? leaf(path).slice(0, -ext.length) : null
+  if (isNotePath(path)) return leaf(path).replace(/\.md$/i, '')
   if (isDbPath(path)) return leaf(path).replace(/\.db$/i, '')
   return null
 }
@@ -40,9 +42,8 @@ export async function renameVaultEntry(path: string, rawName: string): Promise<s
   if (!name || draft == null || name === draft) return path
   let out = path
   try {
-    const ft = findFileType(usePluginStore.getState().fileTypes, path)
-    if (ft) {
-      const ext = ft.extensions.find((e) => path.toLowerCase().endsWith(e.toLowerCase()))!
+    const ext = compoundExtension(path)
+    if (ext) {
       const withStem = normalizePluginRename(name, ext)
       if (withStem !== draft + ext.replace(/\.md$/i, '')) out = await renameNoteFile(path, withStem)
     } else if (isNotePath(path)) {

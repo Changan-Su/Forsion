@@ -39,22 +39,46 @@ function fail(result: AgentFileSyncResult, e: unknown): void {
   const message = e instanceof Error ? e.message : String(e);
   result.error = result.error ? `${result.error}; ${message}` : message;
 }
-function readPrev(dir: string, scope: string, root = agentsDir()): PrevState {
+function readPrev(dir: string, scope: string, root = agentsDir()): PrevRead {
   return readPrevFile(root, join(dir, `.cloudsync-${scope}.json`));
 }
-function readPrevFile(root: string, file: string, strict = false): PrevState {
-  const bytes = readSyncBytes(root, file);
-  if (!bytes) return { files: {} };
-  try {
-    const value = JSON.parse(bytes.toString('utf8'));
-    if (strict && (!value?.files || typeof value.files !== 'object' || Array.isArray(value.files))) {
-      throw new Error('Unreadable settings sync shadow');
-    }
-    return { files: value.files ?? {} };
-  } catch (error) {
-    if (strict) throw error;
-    return { files: {} };
-  }
+/** 同步影子(`.cloudsync-<账号>.json`、设置分区的 `.cloudsync-settings.json`)读出来的样子(12-09,和 human/.legacy-mirror.json 同一口径)。
+ *  只有文件确实不存在(ENOENT)才是「还没同步过」= 空。读出错、零字节、不是合法 UTF-8、JSON 坏了、形状不对都是「不知道」:
+ *  原来当成空,没有基线就按第一次见面合(一边删掉的行从另一边并回来),persist() 再把坏的那份盖掉。
+ *  现在调用方这个槽这一轮整个不同步、不写回、不动坏文件,记一笔(结果的 unreadable,经 /agent/sync/status 看得到),下一轮再试。 */
+type PrevRead = { ok: true; prev: PrevState } | { ok: false; reason: string };
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+function readPrevFile(root: string, file: string): PrevRead {
+  let bytes: Buffer | null;
+  try { bytes = readSyncBytes(root, file); } catch (e) { return { ok: false, reason: e instanceof Error ? e.message : String(e) }; }
+  if (bytes === null) return { ok: true, prev: { files: {} } };
+  if (!bytes.length) return { ok: false, reason: 'empty file' };
+  let text: string;
+  try { text = strictUtf8.decode(bytes); } catch { return { ok: false, reason: 'not valid UTF-8' }; }
+  let value: unknown;
+  try { value = JSON.parse(text); } catch { return { ok: false, reason: 'not valid JSON' }; }
+  // 历代写入方都写 `{ files }`;条目里认识的字段类型不对也算坏(哈希读成数字会被当成「本机改过」)。不认识的字段(老版本的 size / mtimeMs)照留
+  const files = isRecord(value) ? value.files : undefined;
+  if (!isRecord(files) || !Object.values(files).every(validPrevEntry)) return { ok: false, reason: 'unexpected shape' };
+  return { ok: true, prev: { files: files as Record<string, PrevEntry> } };
+}
+// 哈希都是 sha256 hex(本机算的、服务端 content_hash 都是);seq 是服务端的整数版本号。类型对、值不对(哈希写成 "broken"、seq 写成 1e309)
+// 同样会被误读:本机没动的文件被当成改过、基线因哈希对不上被丢 —— 一样按读不懂处理(Codex 复核)
+const SHA256 = /^[a-f0-9]{64}$/i;
+function validPrevEntry(e: unknown): boolean {
+  if (!isRecord(e)) return false;
+  const absent = (v: unknown): boolean => v === undefined || v === null; // null 读的地方都按没有处理
+  if (!absent(e.seq) && !(Number.isSafeInteger(e.seq) && (e.seq as number) >= 0)) return false;
+  if (!absent(e.hash) && !(typeof e.hash === 'string' && SHA256.test(e.hash))) return false;
+  if (!absent(e.lastCloudMtimeMs) && !Number.isFinite(e.lastCloudMtimeMs)) return false;
+  if (e.base !== undefined && typeof e.base !== 'string') return false;
+  return e.pending === undefined || (isRecord(e.pending) && (e.pending.push === undefined || (Array.isArray(e.pending.push) && e.pending.push.every((h) => typeof h === 'string' && SHA256.test(h)))));
+}
+/** 本机的同步记录读不懂:这个槽这一轮跳过(不算失败,ok / error 不动),记进结果、打一条日志。 */
+function skipUnreadable(result: AgentFileSyncResult, what: string, reason?: string): void {
+  if (!(result.unreadable ??= []).includes(what)) result.unreadable.push(what);
+  if (reason !== undefined) console.warn(`[agent sync] skipped ${what}: its local sync state is unreadable (${reason}); nothing synced or written, retrying next time`);
 }
 function localFiles(dir: string, cats: Set<Category>): string[] {
   const out: string[] = [];
@@ -117,7 +141,12 @@ export function decide(local: string | null, shadow: ShadowVer | null, remote: R
 
 export { conflictCopyName };
 
-export interface AgentFileSyncResult { ok: boolean; agents: number; pushed: number; pulled: number; deleted: number; skipped: number; conflicts: number; error?: string }
+export interface AgentFileSyncResult {
+  ok: boolean; agents: number; pushed: number; pulled: number; deleted: number; skipped: number; conflicts: number; error?: string;
+  /** 这一轮因为本机的同步记录读不懂而整个跳过的槽(12-09):'USER.md'、'human/'、'human/Settings/'、'agents/<slug>/',
+   *  以及镜像记录 'human/.legacy-mirror.json'。不算失败,下一轮再试;记录一直坏就一直在这里。 */
+  unreadable?: string[];
+}
 export interface AgentFileSyncOptions { /** Display/owning agent slug, never its resolved memory bucket. */ onlySlug?: string; signal?: AbortSignal; assertActive?: () => void }
 const tails = new Map<string, Promise<void>>();
 
@@ -252,20 +281,34 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   if (shared.length) {
     const check = (): void => { guard(); shared.forEach((g) => g()); };
     const dir = dirname(userMdFile());
-    const prev = readPrev(dir, scope, dir);
-    const persist = (): void => atomicSyncWrite(dir, join(dir, `.cloudsync-${scope}.json`), JSON.stringify(prev), check);
-    try { await reconcileFile(cloud, userId, '__user__', dir, 'USER.md', bySlug.get('__user__')?.find((f) => f.relPath === 'USER.md'), prev, signal, check, result, dir, { merge: true, persist }); }
-    catch (e) { fail(result, e); }
-    check(); persist();
+    const read = readPrev(dir, scope, dir);
+    // USER.md 和 human/ 两槽靠镜像连着:一边的影子读不懂、另一边照常同步,这边没收到的删除会从镜像那头补回云端(比如 USER.md 跳过、
+    // human/ 第一次见面取并集,把另一台删掉的行推回 __human__ —— Codex 复核)。任一份读不懂,这一轮 USER.md、两遍镜像、human/ 那几份一起不动;
+    // human/Settings/ 不经镜像,照常
+    const humanRead = humanFolder ? readPrevFile(tanguHome(), join(humanDir(), `.cloudsync-${scope}.json`)) : null;
+    if (!read.ok) skipUnreadable(result, 'USER.md', read.reason);
+    if (humanRead && !humanRead.ok) skipUnreadable(result, 'human/', humanRead.reason);
+    const held = !read.ok || (humanRead !== null && !humanRead.ok);
+    if (held) console.warn('[agent sync] holding USER.md, the legacy mirror and human/ together this round: one of their sync states is unreadable');
+    else {
+      const prev = read.prev;
+      const persist = (): void => atomicSyncWrite(dir, join(dir, `.cloudsync-${scope}.json`), JSON.stringify(prev), check);
+      try { await reconcileFile(cloud, userId, '__user__', dir, 'USER.md', bySlug.get('__user__')?.find((f) => f.relPath === 'USER.md'), prev, signal, check, result, dir, { merge: true, persist }); }
+      catch (e) { fail(result, e); }
+      check(); persist();
+    }
     // 旧位置(USER.md、默认笔记库的 Calendar.db)和 human/ 双向镜像:同步前一遍把旧设备的改动并进来再推,同步后一遍把拉下来的写回旧位置。
     // 服务端还不认 __human__ 时只镜像、不上云(方案页 ⑦:server 没部署时新版只做本地搬家)。
     // 服务端顺带回答「这个账号还有没有旧客户端在用 USER.md」:明确说没有才停 USER.md 那一对;没说(老服务端 / 查失败)照旧镜像
     const legacy = Array.isArray(manifest.legacy) ? { families: manifest.legacy, seenAt: manifest.legacySeenAt ?? null } : null;
-    const mirror = async (): Promise<void> => { try { result.conflicts += (await mirrorLegacyHuman({ legacy })).conflicts; } catch (e) { fail(result, e); } };
-    await mirror();
+    const mirror = async (): Promise<void> => {
+      try { const r = await mirrorLegacyHuman({ legacy }); result.conflicts += r.conflicts; if (r.skipped) skipUnreadable(result, 'human/.legacy-mirror.json'); } // 镜像自己打过日志
+      catch (e) { fail(result, e); }
+    };
+    if (!held) await mirror();
     if (humanFolder) {
-      try { await syncHumanSlot(cloud, userId, scope, bySlug.get(HUMAN_SLOT) ?? [], { widgetData, settings }, signal, check, result); } catch (e) { fail(result, e); }
-      await mirror();
+      try { await syncHumanSlot(cloud, userId, scope, bySlug.get(HUMAN_SLOT) ?? [], { widgetData, settings, human: !held }, signal, check, result); } catch (e) { fail(result, e); }
+      if (!held) await mirror();
     }
   }
 }
@@ -288,9 +331,12 @@ function settingsTooLarge(where: string, bytes: Buffer, from: 'local' | 'merged'
 }
 async function syncBucket(cloud: AgentFilesBrain, uid: string, slug: string, scope: string, cats: Set<Category>, manifest: AgentFileMeta[], families: { human: boolean; agentCalendar: boolean; widgetData: boolean }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult): Promise<void> {
   const dir = agentSyncDir(slug);
+  // 影子读不懂:这个 Agent 这一轮整个不动,连下面的日历改名也不做
+  const read = readPrev(dir, scope);
+  if (!read.ok) { skipUnreadable(result, `agents/${slug}/`, read.reason); return; }
+  const prev = read.prev;
   // 先把 SCHEDULE.db 改名成 CALENDAR.db(和引擎读写日程时同一处):清单里才看得到它,也不会拉下别的设备那份后把本机旧名那份晾在一边
   if (cats.has('DEF')) { try { migrateScheduleFile(slug); } catch (e) { fail(result, e); return; } }
-  const prev = readPrev(dir, scope);
   // 别的设备删掉了这个 Agent(config.toml 成了墓碑、本机同步过它):整份挪进 agents/.removed/,不推不拉。
   // 删除胜:本机没推上去的改动留在 .removed 里能找回,不再拿它把 Agent 推回云端(10-28 Codex 复核)。
   if (cats.has('DEF') && prev.files['config.toml'] && manifest.some((f) => f.relPath === 'config.toml' && f.deleted)) {
@@ -377,15 +423,19 @@ const MERGE_DEPS: AgentMergeDeps = { diff3: diff3Merge, portrait: mergePortrait 
 const contentPathOf = (slug: string, p: string): string => slug === HUMAN_SLOT ? `human/${p}` : slug === '__user__' ? p : `agents/${slug}/${p}`;
 export { mergeFactLines } from '../contracts/agentSyncRules.js';
 
-async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings?: string }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult): Promise<void> {
+/** families.human = false:human/ 那几份(和搬家标记)这一轮不动(USER.md / human/ 有一份影子读不懂,见 syncAccount),设置分区照常。 */
+async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings?: string; human: boolean }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult): Promise<void> {
   const home = tanguHome(); const dir = humanDir();
   assertSyncPath(home, dir); mkdirSync(dir, { recursive: true }); assertSyncPath(home, dir);
   const remote = new Map(manifest.map((f) => [f.relPath, f]));
   const widgetFiles = (prev: PrevState): string[] => families.widgetData
     ? [...new Set([...humanWidgetFiles(home, dir), ...remote.keys(), ...Object.keys(prev.files)])].filter(isWidgetDataPath)
     : [];
-  const syncFiles = async (shadow: string, files: (prev: PrevState) => string[], localFile?: (p: string) => string): Promise<void> => {
-    const prev = readPrevFile(home, shadow, !!localFile);
+  /** false = 影子读不懂,这一份整个没跑 */
+  const syncFiles = async (what: string, shadow: string, files: (prev: PrevState) => string[], localFile?: (p: string) => string): Promise<boolean> => {
+    const read = readPrevFile(home, shadow);
+    if (!read.ok) { skipUnreadable(result, what, read.reason); return false; }
+    const prev = read.prev;
     // Each file advances its own shadow before the next file can change.
     let saved = JSON.stringify(prev);
     const persist = (): void => {
@@ -398,16 +448,18 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
       catch (e) { fail(result, e); }
       guard(); persist();
     }
+    return true;
   };
-  await syncFiles(join(dir, `.cloudsync-${scope}.json`), (prev) => [...HUMAN_SYNC_FILES, ...widgetFiles(prev)]);
+  const humanRan = families.human && await syncFiles('human/', join(dir, `.cloudsync-${scope}.json`), (prev) => [...HUMAN_SYNC_FILES, ...widgetFiles(prev)]);
   if (families.settings) {
     const partition = settingsAccountDir(families.settings);
     // The shared human shadow predates account partitions. Its Settings entries cannot be a merge base here.
-    await syncFiles(join(partition, SETTINGS_SYNC_SHADOW), (prev) =>
+    await syncFiles('human/Settings/', join(partition, SETTINGS_SYNC_SHADOW), (prev) =>
       [...new Set([...humanSettingsFiles(home, partition), ...remote.keys(), ...Object.keys(prev.files)])].filter(isSettingsPath),
     (p) => join(partition, p.slice('Settings/'.length)));
   }
-  if (remote.get(HUMAN_LAYOUT)?.deleted === false) return;
+  // human/ 这一轮没跑(影子读不懂):搬家标记也不建,这一槽这一轮云端一个字节都不写
+  if (!humanRan || remote.get(HUMAN_LAYOUT)?.deleted === false) return;
   guard();
   try { await cloud.putFile(uid, HUMAN_SLOT, HUMAN_LAYOUT, { content: '2\n', isBinary: false, size: 2, mtimeMs: Date.now(), deviceId: getDeviceId(), baseSeq: 0 }, { signal }); result.pushed++; }
   catch (e) { if (!(e instanceof AgentFileConflictError)) throw e; } // 别的设备先写了:标记只建不改

@@ -1,15 +1,15 @@
 ---
-name: forsion-extension-development
-description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。
+name: forsion-plugin
+description: 当用户要给 Forsion / Tangu 做插件、主题、Space、智能体(agent)或捆绑包(bundle)——或要把某个能力做成可分发/可上架商店的扩展——时使用;已装的插件 / Space / 视图不出现、加载失败、更新后不工作要排查时也用(带一份插件体检脚本 tools/check-plugin.mjs)。内置五类官方模板(samples/),讲清各自的格式基线与硬约束(尤其两种"插件"是完全不同的系统),照抄模板改比从零写靠谱。Also use it whenever the user wants to add a feature to, or change the behaviour, look or calculations of, a plugin they installed (e.g. "给闪卡加个朗读按钮", "add a button to the Calendar plugin"), also when they only name it or a part of it without saying "plugin" (look in ~/.forsion/plugins/ before taking it for something else; an agent a bundle seeded is not the plugin). That is done with an add-on, never by editing the installed package or this skill's samples.
 metadata:
-  version: 1.154.0
+  version: 1.162.0
   author: Forsion
   category: Forsion
 ---
 
 # Forsion 扩展开发
 
-扩展**默认按 bundle 发行**：一个 Forsion 插件目录内嵌 UI / 引擎插件 / Agent / 技能 / Space，后续追加其他层无需迁移。四类单体形态仍支持，纯数据主题或 Space 可单独发行。**先复制 `samples/` 中对应的官方模板再改。**
+扩展**默认按 bundle 发行**：一个 Forsion 插件目录内嵌 UI / 引擎插件 / Agent / 技能 / Space，后续追加其他层无需迁移。四类单体形态仍支持，纯数据主题或 Space 可单独发行。**先复制 `samples/` 中对应的官方模板再改。** Never edit `samples/` in place. Look a plugin the user names up among the installed ones first (add-on chapter, step 1), even when a sample has that name.
 
 | 类型 | 是什么 | 模板 | 最小产物 |
 |------|--------|------|----------|
@@ -37,6 +37,22 @@ When asked to write a new plugin, theme, Space, agent or bundle, or to change on
 Write code only after the user confirms. When the user says to go straight ahead ("直接做", "just do it", "no plan needed"), skip the plan and start writing; also skip it for small fixes, troubleshooting (run the checker first, see "Troubleshooting an installed plugin" below) and questions; if troubleshooting turns up a substantial change, plan that change first. Do this whether or not the session is in plan mode. In plan mode you can only read: diagnose read-only and hand the plan in with `exit_plan_mode`; outside it, hand the plan in as your reply.
 
 **Build in serial blocks, not in parallel sub-sessions.** While developing a plugin, do not start sub-sessions or parallel `delegate` runs to build parts at the same time: they all run on the same provider key, hit its rate limit together, and one 429 fails them all. Work one block at a time (for example engine tool → view → Space → checks) and commit each block locally once it works (`git init` a new plugin folder first), so a failed later block never costs the earlier ones. This is about how you develop; a finished plugin may still hand work to an agent at runtime with `delegate(agentSlug)` (see "三档路由" below).
+
+## Extending a plugin the user installed: write an add-on (2026-12-05+, experimental, desktop)
+
+When the user wants a plugin they **installed** to do more, look or work different ("给闪卡加个朗读按钮"), the default is an **add-on**: a new plugin with `extends` and `"apiVersion": 2`, in its own Creations project. **Never edit the installed package** (the next store update or reinstall overwrites it), nor this skill's `samples/`. Before your first plan or reply, read [references/addons.md](references/addons.md): "Can an add-on do it?", then "Writing an add-on for the user" (step details).
+
+1. **Find the base.** Installed desktop plugins are the folders in `<Home>/.forsion/plugins/` (development builds of Forsion: `<Home>/.forsion-dev/plugins/`), where `<Home>` is the Home path in your environment section. File tools don't expand `~`: build the absolute path from that Home (or use `$HOME` in `run_bash`), and don't go looking under `/Users` or other people's folders. A store install's folder is `market-<UUID>`: match the plugin by the `id`, `name` / `nameEn` in each `manifest.json`, not by the folder name (users give the display name, or a part of it: a view, a panel). Read only; never write there.
+2. **Read its `manifest.json` and `main.js` before planning** (what to look for: step details).
+3. **Pick the hooks** with "Choosing hooks" in addons.md. Prefer the steady ring (commands, signals, read-only data, the add-on's own commands and views); use the UI ring (view anchors, menus, styles) only for what only the UI can do.
+4. **Always a Creations project**: only an add-on made on this device — a Creations project run with "Load into Forsion" — may read the base's saved data. If this conversation's working folder is not a Creations project, end that reply with a fenced `forsion-creation` block whose one line is `name: <short name>` (no block, no button). Never make folders in `~/Forsion/Project/` or `~/.forsion/plugins/` yourself. `manifest.json` and `main.js` go at the project root (step details).
+5. **Check it in the sandbox** when `plugin_sandbox` is in your tools (step details).
+6. **Tell the user**, in plain words, in the message that hands it over (even if your plan said it):
+   - where it hooks, and which hooks follow the base's UI (may need adapting later);
+   - which of the base's data it reads (never writes);
+   - how to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons**, restart, then the **Load into Forsion** button (Chinese UI: **在 Forsion 中加载**; name it) in Coding Studio's Sandbox panel or on the sandbox card (not "Install in my Forsion"; desktop only);
+   - how to turn it off: Settings › Plugins › <the base> › Add-ons.
+7. **Can't be done as an add-on** only if what the base already computes or saves must come out different (how it calculates, an action's own steps); anything new after its events or by its views (a notice, a badge, an export) is an add-on however worded: plan it, no options. Can't? Open your reply with that: an add-on can't change it in this version. Then offer exactly two options: ① an add-on doing the nearest thing (it computes the user's rule after each of the base's events and shows it by the base's result); ② the user's own copy under a **new id** (no more updates from the original). Let the user choose; write nothing before they do; never edit the installed package.
 
 ## Reference files (read the one you need)
 
@@ -66,7 +82,7 @@ Read the matching `references/` file before using an API listed below or followi
 - [references/plugin-sandbox.md](references/plugin-sandbox.md): `plugin_sandbox_inspect` in detail: element states, notifications in the way, commands that wait, the plugin's settings window
 - [references/network.md](references/network.md): `ctx.net` (`PluginNetApi`) and manifest `network`: host-side requests for APIs without CORS headers, rules and error codes
 - [references/translation-and-secrets.md](references/translation-and-secrets.md): `ctx.secrets` (keychain-stored API keys, desktop only), `ctx.registerTranslationEngine` (offer a translation service to the whole app), `ctx.translation` (device choice) and `card.service` (2026-11-24+)
-- [references/addons.md](references/addons.md): plugin add-ons (2026-12-05+, experimental, desktop only, off by default): manifest `extends` + `apiVersion: 2`, lifecycle with the base plugin, `ctx.base.commands` (`before` / `after` / `overlay`, manifest `overlay`), `ctx.base.view` / `style` / `menu` (UI anchors, scoped CSS, menu items), `ctx.base.on` signals and read-only `files` / `data.read` / `storage` (other members are placeholders in this version), no `ctx.account.request` in an add-on, no engine half.
+- [references/addons.md](references/addons.md): plugin add-ons: manifest, `ctx.base` hooks (commands, UI, signals, data), **choosing hooks**, workflow step details, sandbox testing, complete examples.
 - [references/internals.md](references/internals.md): `ctx.internals` (2026-11-16+, unstable, desktop only): manifest `internals` (read-only copies, subscribe) / `internals-raw` (real host modules), `internalsVerified`, failure cut-off, store review per version.
 - [references/stage.md](references/stage.md): `ctx.stage` demo stage (2026-11-20+, experimental, desktop only): manifest `stage`, isolated Forsion with fixture vault + named plugins, window size / density / theme / clock, full-resolution capture, window recording with pointer, scripted chat replay (`engine.json`) and personal calendar (`human/CALENDAR.db`), permission prompt, error codes, store review.
 - [references/plugin-storage.md](references/plugin-storage.md): `ctx.storage` (2026-11-26+), the plugin data folder outside the vault: what goes in the vault vs `ctx.storage` (with examples), methods, the per-library layer `vault()`, `url()`, copying old vault data with `importFromVault`, engine `paths.bundleDataDir`, platforms, older-host fallback.
@@ -97,11 +113,11 @@ When `plugin_sandbox` is in your tool catalog (the desktop app, a work session o
 1. `plugin_sandbox` `{"action":"start","path":"<plugin folder with manifest.json>"}` (relative paths resolve against the working folder). You get the load status (registered views, the Space folders it ships and which were shown or hidden and why, setup error, mount errors, the plugin's own console) and a screenshot of the sandbox window, already on the plugin's first Space (or its first view when it ships no Space).
 2. Fix what you see in the files. Saving reloads the sandbox by itself; look again with `plugin_sandbox_inspect` (`status`, `screenshot` with an optional `view` id, `logs`).
 3. Use it like a person would, with `plugin_sandbox_inspect` (2026-11-03+; never computer use on the sandbox window): `read` gives an outline of the screen with `[e12]` references; `click` / `type` / `press` take a `target` (a reference, `css:<selector>`, or a control's visible text), `type` replaces the field's text unless `append` is true, `press` takes keys such as `Enter`, `ArrowDown`, `Mod+K`; `scroll` (`amount` pixels, negative = up) and `space` (switch to one of the plugin's Spaces). Each returns a screenshot after the page settles, plus console lines and toasts that appeared meanwhile. Before clicking something that opens a file picker (`<input type="file">` included), call `files` with `paths` inside the plugin folder (put test fixtures there); a native picker cannot be seen or clicked. Commands still work too: `{"action":"command","command":"<command id>","args":{...},"screenshot":true}` runs one the plugin registered with `ctx.registerCommand`.
-4. Tell the user it is running in the sandbox. They can open the window from the sandbox card in the chat or the sandbox card in the right-hand summary panel, try it, report a problem back to this chat, and install it with **Install in my Forsion**, which asks them first. Since 2026-11-28 the status also says whether their own Forsion already has this exact copy, an older one (then the button reads **Update**), or the same plugin installed separately (usually from the store, to be uninstalled first); when it already has this copy, don't ask them to install it again.
+4. Tell the user it is running in the sandbox. They can open the window from the sandbox card in the chat or the sandbox card in the right-hand summary panel, try it, report a problem back to this chat, and install it with **Install in my Forsion**, which asks them first (add-ons: step 6 above). Since 2026-11-28 the status also says whether their own Forsion already has this exact copy, an older one (then the button reads **Update**), or the same plugin installed separately (usually from the store, to be uninstalled first); when it already has this copy, don't ask them to install it again.
 
 Before acting in the sandbox, read [references/plugin-sandbox.md](references/plugin-sandbox.md). Since 2026-11-15 (desktops declaring `plugin.sandbox-v2`): `read` marks toggles `(pressed)` / `(not pressed)` and fields that won't take typing `(read-only)`, so check a toggle's state before clicking it; a notification covering the target is closed first; a `command` still running after ~1.5 s returns `pending: true` (don't run it again: read the window and continue there); `settings` opens this plugin's settings page in a separate window (then `window: "settings"`, references `s12`).
 
-What the sandbox is: a separate Forsion with its own empty vault and data, signed out, **without the Tangu engine**, where only this plugin is loaded, plus the built-in plugins it lists in `requiresPlugins` (others, such as Forsion Extend or Calendar, are not there; declare what you depend on). The Ribbon shows only this plugin's Spaces. So a bundle's engine half (`plugins/`, `agents/`, `skills/`), anything that needs a signed-in account or cloud sync, and plugins that declare `fileExtensions` (blocked for dev copies) cannot be verified there; say so and test those after the user installs. Only one sandbox runs at a time; `reset` wipes its data and starts fresh; `stop` closes it.
+What the sandbox is: a separate Forsion with its own empty vault and data, signed out, **without the Tangu engine**, where only this plugin is loaded, plus the built-in plugins it lists in `requiresPlugins` (others, such as Forsion Extend or Calendar, are not there; declare what you depend on). An add-on gets its base too. The Ribbon shows only this plugin's Spaces. So a bundle's engine half (`plugins/`, `agents/`, `skills/`), anything that needs a signed-in account or cloud sync, and plugins that declare `fileExtensions` (blocked for dev copies) cannot be verified there; say so and test those after the user installs. Only one sandbox runs at a time; `reset` wipes its data and starts fresh; `stop` closes it.
 
 No `plugin_sandbox` (mobile, web, cloud sessions, older desktop builds)? Fall back to `tools/check-plugin.mjs` and ask the user to try it. Coding Studio's Sandbox panel also has a **My Forsion** tier: that one loads the dev copy into the user's real app and real notes and is not isolated.
 
@@ -366,11 +382,11 @@ A bundle can declare stdio MCP servers and observe-only hooks in its manifest: r
 ### 投稿元数据、版本要求与评论(2026-10-17 起)
 
 - 投稿表单可填:标签(≤8 个,每个 ≤40 字)、长描述(详情页「内容介绍」)、支持平台(`desktop` / `macos` / `windows` / `linux` / `android` / `ios` / `web`)、Forsion 版本范围(`minAppVersion` 含、`maxAppVersion` 不含,语义化版本号)。
-- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单;已有的 `isDesktopOnly: true` 等同只支持桌面。桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
+- 包里 manifest 的 `minAppVersion` / `maxAppVersion` / `platforms` 优先于表单;桌面和手机安装前都会读包里的 manifest 再核一遍,不符就不下载、不写盘;旧版本的过审包和快照会留着,用户可以在「版本」栏装回历史版本。
 - 不写版本范围 = 「未知」,商店照常展示但不算确认适配;靠新宿主接缝的插件写 `minAppVersion`,已知在某个版本坏掉的写 `maxAppVersion`。
 - 每个条目有公开评论区(登录可评、可回复、本人可改可删)。新评论发到投稿账号的收件箱,回复通知被回复者;作者可以在评论区关掉全部或单个插件的评论消息。
 - Tangu 用 `search_marketplace` 查候选，确认适合后用 `recommend_marketplace_plugin` 展示卡片。用户可在卡片上选择安装，所以标签和描述应写清实际能力。
-- 结果和卡片里每条带 `origin`(出处:`{ kind: 'forsion', publisher: 'official' | 'developer' }`,或 `{ kind: 'collected' | 'source', sourceId, sourceTitle }`;老服务端不带 = Forsion 开发者)和可选的 `requirements`(`{ cli, apiKeys, desktopOnly, scripts, auditWarn }`)。同样命中的 Forsion 条目排在前面;`collected` 是 Forsion 从 skills.sh 收录的技能,没经人工审核(2026-11-23 起)。
+- 结果和卡片里每条带 `origin`(出处:`{ kind: 'forsion', publisher: 'official' | 'developer' }`,或 `{ kind: 'collected' | 'source', sourceId, sourceTitle }`;老服务端不带 = Forsion 开发者)和可选的 `requirements`(`{ cli, apiKeys, desktopOnly, scripts, auditWarn }`)。先搜 Forsion 技能,未命中则用 `skillsSh` 实时候选 ID 调 `get_marketplace_plugin` 核对,按返回的商店 ID 推荐;`collected` 是 Forsion 从 skills.sh 收录的技能,没经人工审核(2026-11-23 起)。
 - 技能 frontmatter 写 `disable-model-invocation: true` = 只在用户点名(`/skill`)时用:不进模型看到的技能目录,`use_skill` 只在用户这一轮点了它时才放行。技能文件夹里的 `.forsion-adapt.md` 是保留名:收录技能的适配说明,由安装流程写入、`use_skill` 放在正文前面,只对商店来源装的技能(文件夹 `src-<来源 id>-…`)算数;包里自带的同名文件安装时会被删掉,别用这个名字(2026-11-23 起)。
 
 ### Android App 与 `isDesktopOnly`(2026-10-02 起)

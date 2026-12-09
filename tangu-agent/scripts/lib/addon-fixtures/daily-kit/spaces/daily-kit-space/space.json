@@ -1,0 +1,8 @@
+{
+  "id": "daily-kit-space",
+  "name": { "zh": "日常小工具", "en": "Daily kit" },
+  "icon": "list",
+  "version": 1,
+  "requires": { "views": ["plugin:daily-kit:counter"] },
+  "layout": { "main": [{ "type": "plugin:daily-kit:counter" }], "left": [], "right": [] }
+}

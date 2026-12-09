@@ -15,7 +15,7 @@ import { useVaultSyncRaw } from './vaultSyncStore'
 import { isPlaceholderReview } from './v2/feed'
 import '../components/syncSettingsMessages'
 import { openDeletesReview, openSyncSettings, retryFailed, syncNow } from './vaultSyncActions'
-import { failureText, opText, targetName, vaultSyncWords } from './vaultSyncText'
+import { failureDetail, failureText, opText, targetName, vaultSyncWords } from './vaultSyncText'
 import { SyncRecordRows, openSyncRecords } from './SyncRecordList'
 
 type Differs = Extract<SyncReviewItem, { kind: 'differs' }>
@@ -129,7 +129,7 @@ function RoundSection({ view, feeds }: { view: VaultSyncView & { now: number }; 
         <div className="vsp-card tone-danger">
           <div className="vsp-card-head"><AlertCircle size={14} aria-hidden="true" />{t('vsync.panel.failed', { n: view.failures.length })}</div>
           {shownFailures.map((f) => (
-            <div key={f.path} className="vsp-card-body" title={f.path}>
+            <div key={f.path} className="vsp-card-body" title={failureDetail(f)}>
               <span className="vsp-path">{f.path}</span>
               <span className="vsp-faint"> · {failureText(f, view.target, t)}</span>
             </div>

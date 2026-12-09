@@ -17,6 +17,8 @@ import { validateBrowserUrl as validateUrl } from '../../core/browserUrl.js';
 import { tanguHome } from '../../core/tanguHome.js';
 import { getRawSection } from '../../core/config.js';
 import { formatToolOutput } from '../outputPersist.js';
+import { siteOf } from '../../services/browserSiteGrants.js';
+import { fencedJson } from '../webFence.js';
 import { currentExtensionClient, extensionCall, extensionClientAlive, extensionConnected } from '../../services/browserExtension.js';
 import type { ToolDef, ToolProvider } from '../toolRegistry.js';
 import type { ToolContext } from '../toolTypes.js';
@@ -195,7 +197,8 @@ function withAttachLock<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 // `${端点}|${会话}` → 本会话选中 / 打开的标签 + 当时的守护进程 pid(守护进程闲置退出重开后标签 id 重新编号,旧 id 会指到别的标签)。
-const boundTabs = new Map<string, { endpoint: string; tab: string; kind: 'id' | 'label'; daemon: string }>();
+type BoundTab = { endpoint: string; tab: string; kind: 'id' | 'label'; daemon: string };
+const boundTabs = new Map<string, BoundTab>();
 const MAX_BOUND_TABS = 200; // ponytail: 按插入序淘汰最老的;长跑引擎里每个用过接管的会话一条,够用
 /** 守护进程 pid;pid 文件不在、或进程已死(崩溃会留下旧文件)→ ''。 */
 async function daemonPid(endpoint: string): Promise<string> {
@@ -260,6 +263,56 @@ export async function userBrowserBound(): Promise<boolean> {
   return false;
 }
 
+/** 按网站放行管得到的动作(approvals.ts / services/browserSiteGrants.ts):点击、输入、按键、后退。
+ *  页内执行 JS(browser_console)不在内 —— 用户 12-07 定照旧每次问。 */
+export const SITE_GRANT_ACTIONS: ReadonlySet<string> = new Set(['browser_click', 'browser_type', 'browser_press', 'browser_back']);
+
+const SITE_LOOKUP_TIMEOUT_MS = 3_000;
+function withinTimeout<T>(p: Promise<T>): Promise<T | null> {
+  return Promise.race([p.catch(() => null), new Promise<null>((r) => { setTimeout(() => r(null), SITE_LOOKUP_TIMEOUT_MS).unref?.(); })]);
+}
+
+/**
+ * 审批闸用:这个会话的点按类动作此刻会落在哪个网站上(origin,见 browserSiteGrants.siteOf)。只在答得准时回答,
+ * 网址一律**现读**(用户可能自己把那个标签点到别的网站去了,绑定时的网址不能用):
+ * - 扩展连着(执行侧这时只走扩展):本会话绑的是用户的标签 → 问扩展这个标签现在的网址;
+ * - 扩展没连:本会话在远程调试那一路恰有一个活绑定(守护进程还是绑定时那一个)→ 现读标签列表;
+ * - 其余(没绑定、绑的是 Tangu 自己的页、读不到、超时、说不准)→ null:卡上不给「允许这个网站」,放行也不认。
+ */
+export async function userBrowserSite(sessionId: string): Promise<string | null> {
+  if (extensionConnected()) {
+    const own = extBound.get(sessionId);
+    if (!own || own.sandbox || !extensionClientAlive(own.clientId)) return null;
+    return extensionTabSite(own.clientId, own.tabId);
+  }
+  const mine = [...boundTabs.entries()].filter(([k]) => k.endsWith(`|${sessionId}`)).map(([, b]) => b);
+  if (mine.length !== 1) return null;
+  const b = mine[0];
+  return withinTimeout(withAttachLock(() => cdpBoundSite(sessionId, b)));
+}
+async function extensionTabSite(clientId: number, tabId: number): Promise<string | null> {
+  const r = await withinTimeout(extensionCall<{ tabs: any[] }>('tabs.list', {}, undefined, clientId));
+  const tab = Array.isArray(r?.tabs) ? r!.tabs.find((t) => t?.id === tabId) : undefined;
+  return tab ? siteOf(tab.url) : null;
+}
+/** CDP 那一路:绑着的这个标签此刻在哪个网站(守护进程换过 = 绑定作废 → null)。调用方持 attach 锁。 */
+async function cdpBoundSite(sessionId: string, b: BoundTab): Promise<string | null> {
+  if (!b.daemon || b.daemon !== await daemonPid(b.endpoint)) return null;
+  const list = await runBrowserCommand({ sessionId } as ToolContext, 'tab', ['list'], SITE_LOOKUP_TIMEOUT_MS, b.endpoint);
+  if (!list?.success || !Array.isArray(list.data?.tabs) || b.daemon !== await daemonPid(b.endpoint)) return null;
+  const tab = list.data.tabs.find((t: any) => (b.kind === 'id' ? String(t?.tabId) === b.tab : t?.label === b.tab));
+  return tab ? siteOf(tab.url) : null;
+}
+
+const USER_BROWSER_GONE = "The user's browser is no longer connected, so this approved action was not done anywhere. "
+  + 'Tell the user; once it is connected again, pick the tab with browser_tabs and try again.';
+const hostOf = (site: string | null): string => { try { return site ? new URL(site).host : ''; } catch { return ''; } };
+/** 审批闸认定了网站(ctx.expectSite)的动作:动手前在同一个标签上现读一次,换了网站(用户自己点走了、页面跳走了、
+ *  另一个工具换了标签)就不动手 —— 否则「允许 A」的批准会落到 B 上(Codex 12-07)。同一网站里换页不拦。 */
+const siteMovedError = (expected: string, now: string | null): string =>
+  `This tab is now ${now ? `on ${hostOf(now)}` : 'on a page whose site could not be read'}, not ${hostOf(expected)} where this action was approved. ` +
+  'Nothing was done. Take a new snapshot and try again; the approval is checked again for the current site.';
+
 // browser_search / browser_navigate 自己切到本会话的 Tangu 标签(navigate);其余都只作用在本会话选中 / 打开的标签上。
 const OPENS_OWN_TAB = new Set(['browser_search', 'browser_navigate']);
 /** browser_* 外壳:没接管 → 原样执行;接管 → 锁内、钉死端点、先切回本会话的标签再执行。 */
@@ -271,12 +324,21 @@ function onOwnTab(t: ToolDef): ToolDef {
       const cdp = await userBrowserEndpoint(ctx);
       const scoped: ToolContext = { ...ctx };
       pinnedEndpoint.set(scoped, cdp);
+      // 批的是用户浏览器里某个网站上的动作,可这会儿扩展断了、也没接管用户的 Chrome:别落到 Tangu 自己的后台浏览器上去
+      if (!cdp && ctx.expectSite) return pageResult({ success: false, error: USER_BROWSER_GONE });
       if (!cdp) return t.execute(args, scoped);
       return withAttachLock(async () => {
-        if (ctx.signal?.aborted) return toJson({ success: false, error: 'aborted' });
+        if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' });
         if (!OPENS_OWN_TAB.has(t.name)) {
           const err = await rebindTab(scoped, cdp);
-          if (err) return toJson({ success: false, attached: true, error: err });
+          if (err) return pageResult({ success: false, attached: true, error: err });
+        }
+        const expected = ctx.expectSite;
+        if (expected) {
+          const bound = boundTabs.get(`${cdp}|${ctx.sessionId}`);
+          const now = bound ? await withinTimeout(cdpBoundSite(ctx.sessionId, bound)) : null;
+          if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' });
+          if (now !== expected) return pageResult({ success: false, attached: true, error: siteMovedError(expected, now) });
         }
         return t.execute(args, scoped);
       });
@@ -513,8 +575,22 @@ async function navigate(ctx: ToolContext, rawUrl: string): Promise<Record<string
   return out;
 }
 
-function toJson(value: unknown): string {
-  return JSON.stringify(value, null, 2);
+// 网页能写的字段(标题、地址、快照、正文、refs、标签列表、页面里求值的结果与异常、控制台…)进不可信围栏(webFence.ts);
+// success / note / warning / 报错 / 计数这些引擎的话留在围栏外。agent-browser 那一路的原始回包在 data / raw / stderr 里,整块进围栏。
+const PAGE_KEYS: ReadonlySet<string> = new Set(['title', 'url', 'snapshot', 'text', 'refs', 'tabs', 'result', 'exception', 'console', 'errors', 'data', 'raw', 'stderr', 'value']);
+const PAGE_SOURCE = 'content from web pages in the browser';
+
+/** 浏览器工具的结果:没有网页字段时与原来的 JSON 一字不差。 */
+function pageResult(value: Record<string, any>): string {
+  return fencedJson(value, PAGE_KEYS, { source: PAGE_SOURCE });
+}
+
+/** runBrowserCommand 自己写的报错(没起、连不上、冷却中):eval 失败时据此分出「不是页面抛的」。 */
+const ENGINE_BROWSER_ERROR_RE = /^(Browser tools are disabled|Could not connect to the user's Chrome|agent-browser (returned no output|exited -?\d+$|CLI not found)|browser command timed out|aborted$)/;
+
+/** 页面里求值抛的异常是页面写的(throw new Error('…')):挪进围栏,不当引擎报错。 */
+function evalFailure(error: unknown, rest: Record<string, any> = {}): Record<string, any> {
+  return { ...rest, success: false, error: 'The expression threw in the page; the exception text is page content.', exception: error };
 }
 
 function refArg(v: unknown): string {
@@ -557,12 +633,12 @@ export const browserToolsProvider: ToolProvider = {
         if (!query) return 'Error: query is required';
         const primary = (['duckduckgo', 'bing', 'google', 'baidu'].includes(args.engine) ? args.engine : searchEngine()) as SearchEngine;
         const first = await navigate(ctx, searchUrl(primary, query));
-        if (first.success) return toJson({ ...first, query, engine: primary });
+        if (first.success) return pageResult({ ...first, query, engine: primary });
         if (primary !== 'bing') {
           const fallback = await navigate(ctx, searchUrl('bing', query));
-          return toJson({ ...fallback, query, engine: 'bing', fallbackFrom: primary, firstError: first.error });
+          return pageResult({ ...fallback, query, engine: 'bing', fallbackFrom: primary, firstError: first.error });
         }
-        return toJson({ ...first, query, engine: primary });
+        return pageResult({ ...first, query, engine: primary });
       },
     },
     {
@@ -578,7 +654,7 @@ export const browserToolsProvider: ToolProvider = {
           parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full URL' } }, required: ['url'] },
         },
       },
-      execute: async (args, ctx) => toJson(await navigate(ctx, String(args.url ?? ''))),
+      execute: async (args, ctx) => pageResult(await navigate(ctx, String(args.url ?? ''))),
     },
     // ── 以下细粒度操作工具整族按需装载(E2,§五)──────────────────────────────────────
     // 入口(browser_search / browser_navigate / browser_task)常驻,且两个入口的返回值里已内嵌
@@ -605,7 +681,7 @@ export const browserToolsProvider: ToolProvider = {
         const snapshot = clipSnapshot(String(r.data?.snapshot || r.raw || ''));
         // 09-24 反馈:模型在后台浏览器读到空页,当成「用户浏览器看不到」又去试屏幕控制和 browser_task,一问烧了 5 轮。
         const note = !r.attached && snapshot === '(empty page)' ? OWN_BROWSER_EMPTY_NOTE : undefined;
-        const out = toJson(r.success ? { success: true, snapshot, element_count: r.data?.refs ? Object.keys(r.data.refs).length : undefined, note } : r);
+        const out = pageResult(r.success ? { success: true, snapshot, element_count: r.data?.refs ? Object.keys(r.data.refs).length : undefined, note } : r);
         // 全量快照动辄 40KB(实测 cookie 弹窗页 42KB 直灌上下文):超 8KB 走落盘+预览,模型按需 read_file。
         // browser_search/browser_navigate 的内嵌快照恒为 compact('-c'),实测个位数 KB,不做此处理。
         return formatToolOutput(ctx, 'browser_snapshot', out);
@@ -630,7 +706,7 @@ export const browserToolsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         const ref = refArg(args.ref);
         if (!ref) return 'Error: ref is required';
-        return toJson(await runBrowserCommand(ctx, 'click', [ref], commandTimeout()));
+        return pageResult(await runBrowserCommand(ctx, 'click', [ref], commandTimeout()));
       },
     },
     {
@@ -652,7 +728,7 @@ export const browserToolsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         const ref = refArg(args.ref);
         if (!ref) return 'Error: ref is required';
-        return toJson(await runBrowserCommand(ctx, 'fill', [ref, String(args.text ?? '')], commandTimeout()));
+        return pageResult(await runBrowserCommand(ctx, 'fill', [ref, String(args.text ?? '')], commandTimeout()));
       },
     },
     {
@@ -675,7 +751,7 @@ export const browserToolsProvider: ToolProvider = {
         const direction = String(args.direction ?? '');
         if (direction !== 'up' && direction !== 'down') return 'Error: direction must be up or down';
         const pixels = Number.isFinite(Number(args.pixels)) && Number(args.pixels) > 0 ? String(Number(args.pixels)) : '500';
-        return toJson(await runBrowserCommand(ctx, 'scroll', [direction, pixels], commandTimeout()));
+        return pageResult(await runBrowserCommand(ctx, 'scroll', [direction, pixels], commandTimeout()));
       },
     },
     {
@@ -690,7 +766,7 @@ export const browserToolsProvider: ToolProvider = {
         type: 'function',
         function: { name: 'browser_back', description: 'Navigate the browser back to the previous page.', parameters: { type: 'object', properties: {}, required: [] } },
       },
-      execute: async (_args, ctx) => toJson(await runBrowserCommand(ctx, 'back', [], commandTimeout())),
+      execute: async (_args, ctx) => pageResult(await runBrowserCommand(ctx, 'back', [], commandTimeout())),
     },
     {
       name: 'browser_press',
@@ -711,7 +787,7 @@ export const browserToolsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         const key = String(args.key ?? '').trim();
         if (!key) return 'Error: key is required';
-        return toJson(await runBrowserCommand(ctx, 'press', [key], commandTimeout()));
+        return pageResult(await runBrowserCommand(ctx, 'press', [key], commandTimeout()));
       },
     },
     {
@@ -738,11 +814,16 @@ export const browserToolsProvider: ToolProvider = {
         },
       },
       execute: async (args, ctx) => {
-        if (args.expression != null) return toJson(await runBrowserCommand(ctx, 'eval', [String(args.expression)], commandTimeout()));
+        if (args.expression != null) {
+          const r = await runBrowserCommand(ctx, 'eval', [String(args.expression)], commandTimeout());
+          // 求值失败的报错多半是页面抛的异常原文;引擎自己的报错(连不上、被关掉)照旧留在外面
+          if (r.success || ENGINE_BROWSER_ERROR_RE.test(r.error || '')) return pageResult(r);
+          return pageResult(evalFailure(r.error, { ...r, error: undefined }));
+        }
         const flag = args.clear ? ['--clear'] : [];
         const consoleOut = await runBrowserCommand(ctx, 'console', flag, commandTimeout());
         const errors = await runBrowserCommand(ctx, 'errors', flag, commandTimeout());
-        return toJson({ success: consoleOut.success || errors.success, console: consoleOut, errors });
+        return pageResult({ success: consoleOut.success || errors.success, console: consoleOut, errors });
       },
     },
     {
@@ -773,7 +854,7 @@ export const browserToolsProvider: ToolProvider = {
         if (args.full_page !== false) cmdArgs.push('--full');
         cmdArgs.push(file);
         const r = await runBrowserCommand(ctx, 'screenshot', cmdArgs, commandTimeout());
-        return toJson(r.success ? { success: true, screenshot_path: r.data?.path || file } : r);
+        return pageResult(r.success ? { success: true, screenshot_path: r.data?.path || file } : r);
       },
     },
   ] as ToolDef[]).map(onOwnTab),
@@ -831,7 +912,7 @@ export const browserTabsProvider: ToolProvider = {
       execute: async (args, ctx) => {
         if (useExtension(ctx)) return extensionTabs(ctx, String(args.select ?? '').trim());
         const cdp = await userBrowserEndpoint(ctx);
-        if (!cdp) return toJson({ success: false, connected: false, error: notConnectedHint() });
+        if (!cdp) return pageResult({ success: false, connected: false, error: notConnectedHint() });
         return withAttachLock(() => readUserTabs(ctx, cdp, String(args.select ?? '').trim()));
       },
     },
@@ -840,27 +921,27 @@ export const browserTabsProvider: ToolProvider = {
 
 /** browser_tabs 本体(已在 withAttachLock 内):列标签;select 命中唯一一个 → 切过去、绑定给本会话、读正文与 refs。 */
 async function readUserTabs(ctx: ToolContext, cdp: string, select: string): Promise<string> {
-  if (ctx.signal?.aborted) return toJson({ success: false, error: 'aborted' });
+  if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' });
   const list = await runBrowserCommand(ctx, 'tab', ['list'], commandTimeout(), cdp);
-  if (!list.success) return toJson({ success: false, error: list.error });
+  if (!list.success) return pageResult({ success: false, error: list.error });
   const tabs: TabInfo[] = (Array.isArray(list.data?.tabs) ? list.data.tabs : []).map((t: any) => ({
     tab: String(t.tabId), title: String(t.title || ''), url: String(t.url || ''), ...(String(t.label || '').startsWith('tangu') ? { tangu: true as const } : {}),
   }));
-  if (!select) return toJson({ success: true, tabs });
+  if (!select) return pageResult({ success: true, tabs });
   const hits = pickTabs(tabs, select);
   if (hits.length !== 1) {
-    return toJson({
+    return pageResult({
       success: false,
       error: hits.length ? `"${select}" matches ${hits.length} tabs — call again with one tab id.` : `No open tab matches "${select}".`,
       tabs: hits.length ? hits : tabs,
     });
   }
   const sw = await runBrowserCommand(ctx, 'tab', [hits[0].tab], commandTimeout(), cdp);
-  if (!sw.success) return toJson({ success: false, error: sw.error });
+  if (!sw.success) return pageResult({ success: false, error: sw.error });
   await bindTab(ctx, cdp, hits[0].tab, 'id'); // 之后本会话的 browser_click / snapshot … 都落在这个标签上
   const text = await runBrowserCommand(ctx, 'get', ['text', 'body'], commandTimeout(), cdp);
   const refs = await runBrowserCommand(ctx, 'snapshot', ['-i', '-c'], commandTimeout(), cdp);
-  return toJson({
+  return pageResult({
     success: true,
     tab: hits[0].tab,
     title: sw.data?.title || hits[0].title,
@@ -899,16 +980,16 @@ const errText = (e: any): string => String(e?.message || e);
 async function extensionTabs(ctx: ToolContext, select: string): Promise<string> {
   try {
     const clientId = currentExtensionClient();
-    if (clientId == null) return toJson({ success: false, connected: false, error: notConnectedHint() });
+    if (clientId == null) return pageResult({ success: false, connected: false, error: notConnectedHint() });
     const { tabs } = await extensionCall<{ tabs: any[] }>('tabs.list', {}, undefined, clientId);
     const list: TabInfo[] = tabs.map((t) => ({
       tab: tabRef(t.id), title: String(t.title || ''), url: String(t.url || ''),
       ...(t.focused ? { focused: true as const } : {}), ...(t.tangu ? { tangu: true as const } : {}),
     }));
-    if (!select) return toJson({ success: true, tabs: list });
+    if (!select) return pageResult({ success: true, tabs: list });
     const hits = pickTabs(list, select);
     if (hits.length !== 1) {
-      return toJson({
+      return pageResult({
         success: false,
         error: hits.length ? `"${select}" matches ${hits.length} tabs — call again with one tab id.` : `No open tab matches "${select}".`,
         tabs: hits.length ? hits : list,
@@ -917,7 +998,7 @@ async function extensionTabs(ctx: ToolContext, select: string): Promise<string> 
     const tabId = Number(hits[0].tab.slice(1));
     const page = await extensionCall<any>('page.read', { tabId, maxText: TAB_TEXT_MAX_CHARS }, undefined, clientId);
     extBind(ctx, clientId, tabId); // 之后本会话的 browser_click / snapshot … 都落在这个标签上(按 id,不切前台)
-    return toJson({
+    return pageResult({
       success: true,
       tab: hits[0].tab,
       title: page.title || hits[0].title,
@@ -926,7 +1007,7 @@ async function extensionTabs(ctx: ToolContext, select: string): Promise<string> 
       refs: clipText(String(page.snapshot || ''), TAB_REFS_MAX_CHARS),
     });
   } catch (e) {
-    return toJson({ success: false, error: errText(e) });
+    return pageResult({ success: false, error: errText(e) });
   }
 }
 
@@ -967,72 +1048,78 @@ async function extensionNavigate(ctx: ToolContext, rawUrl: string): Promise<Reco
 
 async function extensionExecute(name: string, args: Record<string, any>, ctx: ToolContext): Promise<string> {
   try {
-    if (name === 'browser_navigate') return toJson(await extensionNavigate(ctx, String(args.url ?? '')));
+    if (name === 'browser_navigate') return pageResult(await extensionNavigate(ctx, String(args.url ?? '')));
     if (name === 'browser_search') {
       const query = String(args.query ?? '').trim();
       if (!query) return 'Error: query is required';
       const engine = (['duckduckgo', 'bing', 'google', 'baidu'].includes(args.engine) ? args.engine : searchEngine()) as SearchEngine;
-      return toJson({ ...(await extensionNavigate(ctx, searchUrl(engine, query))), query, engine });
+      return pageResult({ ...(await extensionNavigate(ctx, searchUrl(engine, query))), query, engine });
     }
     const bound = extBound.get(ctx.sessionId);
-    if (!bound || !extensionClientAlive(bound.clientId)) return toJson({ success: false, error: NO_TAB_BOUND });
+    if (!bound || !extensionClientAlive(bound.clientId)) return pageResult({ success: false, error: NO_TAB_BOUND });
     const { tabId, clientId } = bound;
+    const expected = ctx.expectSite;
+    if (expected) {
+      const now = await extensionTabSite(clientId, tabId);
+      if (ctx.signal?.aborted) return pageResult({ success: false, error: 'aborted' }); // 现读途中用户点了停止
+      if (now !== expected) return pageResult({ success: false, error: siteMovedError(expected, now) });
+    }
     const call = <T = any>(method: string, params: Record<string, unknown>): Promise<T> => extensionCall<T>(method, params, undefined, clientId);
     switch (name) {
       case 'browser_snapshot': {
         const r = await call<any>('page.snapshot', { tabId });
-        return formatToolOutput(ctx, 'browser_snapshot', toJson({ success: true, url: r.url, title: r.title, snapshot: clipSnapshot(String(r.snapshot || '')), element_count: r.refCount }));
+        return formatToolOutput(ctx, 'browser_snapshot', pageResult({ success: true, url: r.url, title: r.title, snapshot: clipSnapshot(String(r.snapshot || '')), element_count: r.refCount }));
       }
       case 'browser_click': {
         const ref = refOf(args.ref);
         if (!ref) return 'Error: ref is required';
         const r = await call<any>('page.click', { tabId, ref });
-        return toJson({ success: true, clicked: ref, url: r.url, title: r.title });
+        return pageResult({ success: true, clicked: ref, url: r.url, title: r.title });
       }
       case 'browser_type': {
         const ref = refOf(args.ref);
         if (!ref) return 'Error: ref is required';
         const r = await call<any>('page.type', { tabId, ref, text: String(args.text ?? '') });
-        return toJson({ success: true, value: r.value, url: r.url, title: r.title });
+        return pageResult({ success: true, value: r.value, url: r.url, title: r.title });
       }
       case 'browser_scroll': {
         const direction = String(args.direction ?? '');
         if (direction !== 'up' && direction !== 'down') return 'Error: direction must be up or down';
         const px = Number.isFinite(Number(args.pixels)) && Number(args.pixels) > 0 ? Number(args.pixels) : 500;
         const r = await call<any>('page.scroll', { tabId, dy: direction === 'up' ? -px : px });
-        return toJson({ success: true, scrollY: r.y, maxScrollY: r.max });
+        return pageResult({ success: true, scrollY: r.y, maxScrollY: r.max });
       }
       case 'browser_back': {
         const r = await call<any>('page.back', { tabId });
-        return toJson({ success: true, url: r.url, title: r.title, ...(r.loadTimedOut ? { warning: LOAD_TIMEOUT_NOTE } : {}) });
+        return pageResult({ success: true, url: r.url, title: r.title, ...(r.loadTimedOut ? { warning: LOAD_TIMEOUT_NOTE } : {}) });
       }
       case 'browser_press': {
         const key = String(args.key ?? '').trim();
         if (!key) return 'Error: key is required';
         const r = await call<any>('page.press', { tabId, key });
         const note = r.synthetic ? 'Sent as a synthetic key event (the trusted path was unavailable); the page may ignore it — check the result with browser_snapshot.' : undefined;
-        return toJson({ success: true, key, url: r.url, title: r.title, ...(note ? { note } : {}) });
+        return pageResult({ success: true, key, url: r.url, title: r.title, ...(note ? { note } : {}) });
       }
       case 'browser_console': {
         if (args.expression == null) {
-          return toJson({ success: false, error: 'Reading console logs is not available through the Tangu Chrome extension yet; pass an expression to evaluate instead.' });
+          return pageResult({ success: false, error: 'Reading console logs is not available through the Tangu Chrome extension yet; pass an expression to evaluate instead.' });
         }
         const r = await call<any>('page.eval', { tabId, expression: String(args.expression) });
-        return toJson(r?.ok === false ? { success: false, error: r.error } : { success: true, result: r?.result, type: r?.type });
+        return pageResult(r?.ok === false ? evalFailure(r.error) : { success: true, result: r?.result, type: r?.type });
       }
       case 'browser_screenshot': {
         const r = await call<any>('page.screenshot', { tabId, full: args.full_page !== false });
-        if (r?.ok === false) return toJson({ success: false, error: r.error });
+        if (r?.ok === false) return pageResult({ success: false, error: r.error });
         await fs.mkdir(screenshotDir(), { recursive: true });
         const file = path.join(screenshotDir(), `browser_screenshot_${randomUUID()}.png`);
         await fs.writeFile(file, Buffer.from(String(r.data || ''), 'base64'));
-        return toJson({ success: true, screenshot_path: file });
+        return pageResult({ success: true, screenshot_path: file });
       }
       default:
-        return toJson({ success: false, error: `${name} is not supported through the Tangu Chrome extension` });
+        return pageResult({ success: false, error: `${name} is not supported through the Tangu Chrome extension` });
     }
   } catch (e) {
-    return toJson({ success: false, error: errText(e) });
+    return pageResult({ success: false, error: errText(e) });
   }
 }
 

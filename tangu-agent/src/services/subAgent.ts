@@ -636,6 +636,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
           // 否则同一笔会写到父代理头上 —— 判定在 pendingApprovals,这里只把真实身份如实报上去。
           ...(skillSlug ? { execAgentSlug: skillSlug } : {}),
           sessionId: parentCtx.sessionId, execMode: parentCtx.execMode, approvalMode: parentCtx.approvalMode, modeSessionId: parentCtx.approvalModeSessionId,
+          browserSessionId: subCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
           approvalTurnIsCurrent: () => !parentCtx.userTurnSignal?.aborted,
           // 远程污点随父 run(C5):子代理的调用同样钳到远程上限;父 run 中途被远端 steer 染上的也算(runId 即父 run)。
           remote: effectiveRemote(parentCtx), unattended: !!parentCtx.automationOrigin || !!parentCtx.muse,
@@ -674,6 +675,7 @@ export async function runSubAgent(p: SubAgentParams): Promise<string> {
         // known-safe git 读命令(闸门 writeProtect)在写拒绝 profile 里跑,与主循环同口径(G5 方案 B)
         const execCtx = {
           ...subCtx,
+          expectSite: decision?.expectSite, // 闸门认定的网站:按这一次的决定给,不从父上下文继承(按网站放行,12-07)
           userConfirmedCall: decision?.userConfirmed && !subCtx.userTurnSignal?.aborted,
           ...(decision?.writeProtect ? { writeProtectShell: true } : {}),
         };

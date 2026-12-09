@@ -1,3 +1,4 @@
+import { skillsShHits, skillsShRef } from '../../tangu-agent/src/contracts/skillsSh'
 import type { WindowDropPoint, WindowView } from '../shared/windowDrop'
 import { applyMcpSnapshot, mergeMcpImport, parseMcpInput } from '../shared/mcpConfig'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
@@ -28,8 +29,10 @@ import { confirmDesktopWindow } from './pluginDesktopDialog'
 import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
-import { createPluginSandbox, readSandboxManifest, sandboxRequiredPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
-import { createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
+import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { createAddonSampleRunner } from './addonSamples'
+import { addonSampleAdapterFields } from './addonSamples'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
@@ -98,7 +101,7 @@ import './editContextMenu' // 编辑区系统右键菜单(评审 G4-08):导入�
 import { readThemesDir } from './themes'
 import { migrateDiskSoft } from './themeMigrations'
 import { registerXuanProtocol } from './xuanProtocol'
-import { builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, setBundleOff } from './builtinPlugins'
+import { builtinBundleSources, builtinPluginIds, bundleOff, bundleRestartPending, initBundleSwitches, lockedPluginIds, seedBuiltinBundles, seedOneBundle, setBundleOff } from './builtinPlugins'
 import { createCorePluginUpdater, prefetchOnFirstBoot } from './corePluginUpdates'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { createStoreSources, packageManifest, packageManifestId, type StoreSources } from './storeSources'
@@ -2081,6 +2084,34 @@ function hardenNav(wc: Electron.WebContents): void {
   })
 }
 
+function attachViewNavigation(win: BrowserWindow): void {
+  const host = win.webContents
+  const go = (direction: 'back' | 'forward'): void => {
+    if (!host.isDestroyed()) host.send('window:view-navigation', direction)
+  }
+  const attachMouse = (contents: Electron.WebContents): void => {
+    contents.on('before-mouse-event', (event, input) => {
+      // Electron also reports 'back' and 'forward' at runtime, although its MouseInputEvent type omits them.
+      const button = input.button as string | undefined
+      if (button !== 'back' && button !== 'forward') return
+      if (input.type !== 'mouseDown' && input.type !== 'mouseUp') return
+      event.preventDefault()
+      // Linux's window already emits app-command for the same physical button press.
+      if (input.type === 'mouseUp' && process.platform !== 'linux') go(button)
+    })
+  }
+  attachMouse(host)
+  // The embedded browser receives mouse input in a separate WebContents.
+  host.on('did-attach-webview', (_event, guest) => {
+    if (guest.session === session.fromPartition(BROWSER_PARTITION)) attachMouse(guest)
+  })
+  win.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') return
+    event.preventDefault()
+    go(command === 'browser-backward' ? 'back' : 'forward')
+  })
+}
+
 // 内置浏览器 <webview> 的安全边界:guest 装的是**任意第三方网页**,不是我们的代码。
 //  - will-attach-webview:强制剥掉 preload / nodeIntegration / 套娃 webviewTag —— 渲染层就算写错
 //    属性也拿不到 window.tangu(否则等于把 PTY/文件读写送给任意站点);
@@ -2194,6 +2225,7 @@ function createWindow(): void {
     webPreferences: satelliteWebPreferences(),
   })
   watchTabTitleBar(mainWindow)
+  attachViewNavigation(mainWindow)
   sinkForHarness(mainWindow)
   mainWindow.once('ready-to-show', () => {
     telemetryStartup.firstFrame(process.uptime() * 1000) // 只认第一次(主窗被销毁重建时这里会再来)
@@ -2527,6 +2559,7 @@ function createDetachedWindow(opts: { id?: string; views?: ViewDesc[]; bounds?: 
     present(win)
   })
   detachedWindows.set(id, win)
+  if (!unit) attachViewNavigation(win)
   if (space) showSpaceDockIcon(space)
   win.webContents.setWindowOpenHandler(openUrlHandler(win.webContents))
   hardenNav(win.webContents)
@@ -3609,10 +3642,10 @@ let storeSources: StoreSources | undefined
  * Forsion adapted also gets its adaptation note, read from the Forsion server for exactly this commit: if that read
  * fails the install fails (try again later) rather than installing a Claude Code skill that reads wrong in Tangu.
  */
-async function downloadSourcePackage(id: string, opts: { version?: string; auto?: boolean; report?: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void } = {}) {
+async function downloadSourcePackage(id: string, opts: { version?: string; expectedCommit?: string; auto?: boolean; report?: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void } = {}) {
   if (!storeSources) throw new Error('resolve: source-removed')
   const report = opts.report ?? (() => {})
-  const r = await storeSources.download(id, { version: opts.version, auto: opts.auto, onProgress: (p) => report('download', p) })
+  const r = await storeSources.download(id, { version: opts.version, expectedCommit: opts.expectedCommit, auto: opts.auto, onProgress: (p) => report('download', p) })
   assertMarketplaceRequirements(r.info, app.getVersion(), marketPlatform())
   await checkMarketPackage(r.buf, await detectMarketType(r.buf, r.info.type), app.getVersion(), marketPlatform(), builtinPluginIds())
   const adaptNote = r.collected?.adapted && r.info.type === 'skill' ? await storeSources.adaptNote(id, r.commit) : null
@@ -3632,8 +3665,8 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
   return out
 }
 
-async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
-  if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report })
+async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
+  if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report, expectedCommit })
   const base = await marketBase()
   // 服务端解析 github 源时要问 api.github.com(服务端在大陆,也会慢);没有超时 = 按钮一直转。
   // 错误消息只放语言中立的原因码(`resolve: …`),界面层自己套中英文案(frontend/src/services/marketService.ts 的 unwrapIpcError)。
@@ -3913,6 +3946,8 @@ app.whenReady().then(async () => {
     protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)]),
     // 来源被移除 / 停用:它装的插件不再更新(不报错,安静地停)。
     paused: (id) => sources.updatesPaused(id),
+    // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
+    addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -3972,7 +4007,11 @@ app.whenReady().then(async () => {
   // 插件沙箱只装被测插件 requiresPlugins 点名的内置包:别的(Extend / 日历 / 电脑操作)会把自己的 Space、Ribbon 图标带进来,
   // 沙箱里看到的就不是「只有这一个插件」(11-03 反馈)。旧版沙箱播种过的也撤掉 —— 删的是沙箱自己的 home。
   // 演示舞台:点名的插件就是要的那几个(父进程已把用户装的那份包拷进来;随包的更新才替换、不降级)
-  const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxRequiredPlugins(SANDBOX.dir)) : null
+  // 被测的是拓展:拷进沙箱的那份原插件自己点名的内置包也播种(12-06;读的是沙箱 home 里那份,见 sandboxSeedPlugins)。
+  // 原插件本身是随包内置包:先用同一个播种器只播它(随包更新才替换、不降级、验签,规则不变),读胜出那份点名的(Codex 12-06 第 6 条,
+  // seedOneBundle);下面整批播种再碰到它就是「已是这一版」不动
+  const seedSandboxBase = (id: string): Promise<string | null> => seedOneBundle(join(forsionHomeDir(), 'plugins'), allBundleSources, id, { appVersion: app.getVersion() })
+  const sandboxNeeds = SANDBOX ? (SANDBOX.stage ? new Set(SANDBOX.stage.plugins) : await sandboxSeedPlugins(SANDBOX.dir, forsionHomeDir(), { seedBase: seedSandboxBase })) : null
   if (sandboxNeeds && /[\\/](sandbox|stages)[\\/][a-z0-9-]+[\\/]home$/.test(forsionHomeDir())) for (const s of allBundleSources) if (!sandboxNeeds.has(s.id)) await rm(join(forsionHomeDir(), 'plugins', s.id), { recursive: true, force: true }).catch(() => {})
   const bundleSources = sandboxNeeds ? allBundleSources.filter((s) => sandboxNeeds.has(s.id)) : allBundleSources
   // 云端账号面(个人中心 / 会员 / 额度 / 反馈 / cloud:fetch)住在 Forsion Extend 的主进程半身里(cloudHost.ts):播种后、开窗前
@@ -5707,7 +5746,7 @@ app.whenReady().then(async () => {
   // 安装进度推回发起窗口('market:installProgress',同 asr:localProgress 口径):市场住在独立浮窗里,
   // 全局通知在那里不渲染,按钮上的阶段/字节 + 市场自己的提示条是用户唯一看得见的反馈。
   // expect.ack = the scripts / audit warning the user confirmed for a source skill (counted again here from the package).
-  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; ack?: unknown }) => marketPluginUpdater.exclusive(async () => {
+  ipcMain.handle('market:install', async (e, id: string, version?: string, expect?: { type?: unknown; commit?: unknown; ack?: unknown }) => marketPluginUpdater.exclusive(async () => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     let lastSent = 0
     const report = (phase: 'resolve' | 'download' | 'install', p?: DownloadProgress): void => {
@@ -5717,7 +5756,7 @@ app.whenReady().then(async () => {
       if (!e.sender.isDestroyed()) e.sender.send('market:installProgress', { id, phase, ...p })
     }
     report('resolve')
-    const { info, buf: downloaded, origin, commit, path: packagePath, adaptNote, auditWarn } = await downloadMarketPackage(id, report, version)
+    const { info, buf: downloaded, origin, commit, path: packagePath, adaptNote, auditWarn } = await downloadMarketPackage(id, report, version, typeof expect?.commit === 'string' ? expect.commit : undefined)
     report('install')
     // 后端 category 对插件家族可能误标(Forsion 插件标成引擎 'plugin')→ 按包内 manifest 实测重定,
     // 否则装进错误目录后两边加载器都不认。返回 effType 让渲染层走对应的装后流程(引擎重扫 / amadeus 重载)。
@@ -5818,6 +5857,24 @@ app.whenReady().then(async () => {
     const state = await marketPluginUpdater.setAutoUpdate(id, on)
     if (on) void marketPluginUpdater.check().catch((err) => console.warn('[market-updates]', err))
     return state
+  })
+  // 插件拓展第 2 期第 3 步(换版前先查):暂存包的清单 / 更新说明只读交给渲染层(只认这个商店条目暂存的那一个包,不收路径);
+  // 「有拓展对不上时先别更新」的开关、主窗算好的「这个暂存版本先别换」、用户点的「仍然更新」都落在 state.json 的那一项上。
+  ipcMain.handle('market:stagedPlugin', async (e, id: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return typeof id === 'string' ? marketPluginUpdater.stagedPlugin(id) : null
+  })
+  ipcMain.handle('market:setHoldOnAddonMismatch', async (e, id: string, on: boolean) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setHoldOnAddonMismatch(id, on)
+  })
+  ipcMain.handle('market:setAddonHold', async (e, id: string, hold: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setAddonHold(id, hold)
+  })
+  ipcMain.handle('market:updateAnyway', async (e, id: string, version: string) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.updateAnyway(id, version)
   })
   ipcMain.handle('market:setAutoUpdateAll', async (e, on: boolean) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
@@ -5979,6 +6036,24 @@ app.whenReady().then(async () => {
     trusted(e)
     if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) throw new Error('Untrusted sender')
     if (await storeSources!.setDeclared(list)) sourcesChanged(undefined)
+  })
+  ipcMain.handle('marketSources:searchSkillsSh', async (e, query: string) => {
+    trusted(e)
+    if (!await storeSources!.collectedOn() || typeof query !== 'string' || query.length > 200) return []
+    const r = await fetch(`${await marketBase()}/api/market/skills-sh?q=${encodeURIComponent(query)}`, { signal: AbortSignal.timeout(15000) })
+    if (!r.ok) throw new Error(`skills.sh: HTTP ${r.status}`)
+    return skillsShHits((await r.json()).items)
+  })
+  ipcMain.handle('marketSources:resolveSkillsSh', async (e, repo: string, skill: string) => {
+    trusted(e)
+    if (!await storeSources!.collectedOn() || !skillsShRef('skills.sh/' + repo + '/' + skill)) throw new Error('resolve: source-removed')
+    const r = await fetch(`${await marketBase()}/api/market/skills-sh/resolve`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo, skill }), signal: AbortSignal.timeout(65000),
+    })
+    if (!r.ok) throw new Error(`skills.sh: ${(await r.json().catch(() => null))?.detail || r.status}`)
+    const { id } = await r.json()
+    if (typeof id !== 'string' || !/^src_25aae625_[a-z0-9-]{1,48}$/.test(id)) throw new Error('resolve: source-item-removed')
+    return storeSources!.detail(id, mainLocale())
   })
   ipcMain.handle('marketSources:catalog', (e, id: string, opts?: { refresh?: boolean; locale?: string }) => { trusted(e); return storeSources!.catalog(id, { refresh: opts?.refresh === true, locale: sourceLocale(opts?.locale) }) })
   ipcMain.handle('marketSources:installs', (e, locale?: string) => { trusted(e); return storeSources!.installs(sourceLocale(locale)) })
@@ -6690,6 +6765,8 @@ const pluginSandbox = SANDBOX ? null : createPluginSandbox({
     focusWindow: (hwnd, pid) => focusWinWindowFromOwner({ ownPid: process.pid, run: runAppRefCommand }, hwnd, pid),
   } : {}),
   ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: sandboxStorage }),
+  // 被测的是插件拓展时报给 agent:用户这份的「插件拓展」开关(沙箱里自己总是开着)
+  addonsEnabled: pluginAddonsEnabled,
   onChange: (st) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('pluginSandbox:changed', st) },
   onChildEvent: (ev) => {
     if (ev.event === 'report') { showMainWindow(); mainWindow?.webContents.send('pluginSandbox:report', ev) }
@@ -6833,6 +6910,42 @@ const stageSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'stages',
 })
+// ── 拓展样例(插件拓展第 2 期第 4 步,addonSamples.ts):第三个实例,父目录 samples/,排队一个个跑、不截图、跑完就停并清空槽位。
+// 不顶掉开发沙箱 / 舞台,也不被它们顶掉;不广播给沙箱卡、不收沙箱窗口里的按钮(那扇窗压在下面,用户不用它)
+const sampleSandbox = SANDBOX ? null : createPluginSandbox({
+  forsionHome: forsionHomeDir,
+  spawn: (args, env) => spawn(process.execPath, args, { env, stdio: 'ignore' }),
+  appArgs: app.isPackaged ? [] : [app.getAppPath()],
+  platform: process.platform,
+  pid: process.pid,
+  ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
+  addonsEnabled: pluginAddonsEnabled,
+  onChange: () => {},
+  onChildEvent: (ev) => {
+    // 同舞台:系统投错给样例窗口的链接 / 文件转回来(Codex 12-09)
+    if (ev.event !== 'forward') return
+    if (ev.kind === 'url') { if (isForsionUrl(ev.value) && !routeSpaceWindowLink(ev.value)) deliverDeepLink(ev.value) }
+    else deliverOpenFile(ev.value)
+  },
+  log: (m) => console.log(m.replace('[plugin-sandbox]', '[addon-samples]')),
+  idleMs: 5 * 60_000,
+  base: 'samples',
+})
+const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  sandbox: sampleSandbox,
+  forsionHome: forsionHomeDir,
+  addonsEnabled: pluginAddonsEnabled,
+  copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
+  log: (m) => console.log(m),
+}) : null
+// 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
+// 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
+ipcMain.handle('addons:runSamples', (e, req: unknown) => {
+  if (!isTrustedSender(e) || !addonSampleRunner || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
+  return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true, ...addonSampleAdapterFields(r) })
+})
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,
   sandbox: stageSandbox,
@@ -6966,6 +7079,7 @@ app.on('before-quit', (e) => {
   saveOpenMiniWindows()
   void pluginSandbox?.dispose() // 沙箱跟着退(它那头也会因控制通道断开自己退)
   void pluginStage?.dispose() // 舞台同理;回放服务一起关
+  addonSampleRunner?.dispose(); void sampleSandbox?.dispose() // 拓展样例的沙箱同理
   globalShortcut.unregisterAll() // 释放 mini 全局快捷键
   miniAutoPanel?.stop(); miniAutoPanel = null
   computerUsePip.dispose() // 悬浮小画面跟着退,下次启动也不会回来(它从不落盘)
