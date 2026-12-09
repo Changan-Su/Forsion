@@ -7,7 +7,7 @@ import { existsSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSyn
 import { basename, dirname, join } from 'node:path';
 import { defaultCalendarFile, ensureHumanFolder, humanDir, readHumanFile, readUserMdForPrompt, tanguHome, userMdFile } from '../core/tanguHome.js';
 import { atomicSyncWrite, conflictCopyName, readSyncBytes } from '../services/agentSyncPaths.js';
-import { withMemoryDirectoryLock } from '../services/memoryRepository.js';
+import { withMemoryDirectoryLock, withMemoryDirectoryLockRetry } from '../services/memoryRepository.js';
 import { mergeText3 } from '../services/memorySync.js';
 import { mergeDbFile, unionLines } from '../services/dbRowMerge.js';
 import { withDbLock } from '../services/amadeusDb.js';
@@ -32,11 +32,15 @@ import { joinFirstContact } from '../contracts/agentSyncRules.js';
 interface MirrorPair { key: string; legacy: string; legacyRoot: string; human: string; db: boolean }
 
 /** 卡三 §6.7:记下「human/ 已归新同步的 Human 库」(contracts/humanLibrary.ts)。交接时在翻 owner 位之前写:
- *  在途那一轮收尾时还会跑一遍镜像,那时已经得是新规矩。写过就不改(since 留第一次的)。 */
-export function markHumanLibrary(now = Date.now()): void {
-  const home = tanguHome(), file = join(humanDir(), HUMAN_LIBRARY_MARKER);
-  if (parseHumanLibraryMarker(readSyncBytes(home, file)) === 'library') return;
-  atomicSyncWrite(home, file, serializeHumanLibraryMarker(now));
+ *  在途那一轮收尾时还会跑一遍镜像,那时已经得是新规矩。拿 human/ 那把锁写,和正在跑的镜像排队(镜像在锁里读标记,
+ *  不会拿着锁外读到的旧值去补种 —— Codex 复核)。写过就不改(since 留第一次的)。 */
+export async function markHumanLibrary(now = Date.now()): Promise<void> {
+  ensureHumanFolder();
+  const home = tanguHome(), dir = humanDir(), file = join(dir, HUMAN_LIBRARY_MARKER);
+  await withMemoryDirectoryLockRetry(dir, () => {
+    if (parseHumanLibraryMarker(readSyncBytes(home, file)) === 'library') return;
+    atomicSyncWrite(home, file, serializeHumanLibraryMarker(now));
+  });
 }
 /** 读不懂也按「已归 Human 库」(更保守的规矩)。读出错照样当在。 */
 function humanLibraryMarked(home: string, dir: string): boolean {
@@ -67,10 +71,10 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
   }
   let conflicts = 0;
   let skipped = false;
-  const library = humanLibraryMarked(home, dir);
   // USER.md 在家目录根上,同步落它时拿的是家目录那把锁;human/ 的同步落盘和 humanStore 拿的是 human/ 那把
   const run = (): void => withMemoryDirectoryLock(home, () => withMemoryDirectoryLock(dir, () => {
     const statePath = join(dir, MIRROR_STATE);
+    const library = humanLibraryMarked(home, dir); // 在锁里读:交接写标记拿的是同一把锁
     const read = readMirrorState(home, statePath);
     // 记录在、但读不出 / 解析不了(12-08):这一轮整个不镜像、不写回(同步影子的回填也等下一轮)。当成「还没有」会按第一次见面取并集,
     // 把一边已经删掉的行从另一边并回来,再把新记录盖上去、坏掉的那份也就没了。两边只是暂时不同步,记录读得出时按原基线三方合并

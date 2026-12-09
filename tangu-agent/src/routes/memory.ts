@@ -67,7 +67,7 @@ router.post('/agent/sync/human-handover',authMiddleware,async(req:AuthRequest,re
   const identity=contentOwnerIdentity(req,res);if(!identity)return;
   const asked=Number(req.body?.waitMs);
   const waitMs=Number.isFinite(asked)?Math.min(Math.max(asked,0),120_000):30_000;
-  try{markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
+  try{await markHumanLibrary();setContentSyncOwnership(identity.scope,{human:true},{abort:false});}
   catch(e){return void res.status(500).json({detail:'Content sync ownership failed'});}
   const {drained,uncertain}=await drainHumanSync(identity.scope,waitMs);
   let owns;

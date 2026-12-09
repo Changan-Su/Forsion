@@ -468,6 +468,25 @@ describe('card 3: human handover generation and handoverHuman (12-09)', () => {
     expect(JSON.parse(readFileSync(join(dir, 'human', '.human-library.json'), 'utf8'))).toMatchObject({ version: 1 })
     expect(readOfflineContentOwns(dir, A)).toEqual({ human: true, agents: false })
   })
+  it('a running engine is not restarted for the handover (that would drop its in-flight requests); a stopped one is started', async () => {
+    const f = handoverFixture()
+    await f.seam.handoverHuman!(A)
+    expect(f.host.ensureBackend).not.toHaveBeenCalled()
+    const g = handoverFixture({ mode: 'external' })
+    await g.seam.handoverHuman!(A)
+    expect(g.host.ensureBackend).toHaveBeenCalledTimes(1)
+  })
+  it('after a handover a stale snapshot cannot hand human back; one carrying the current generation still moves roots', async () => {
+    writeFileSync(join(dir, 'amadeus-config.json'), '{}')
+    const host = { ...handoverFixture().host, readV2: (a: string) => readSyncOwnershipV2(a), writeV2: (a: string, n: SyncOwnershipV2 | null) => writeSyncOwnershipV2(a, n), bumpHumanGeneration: (a: string) => bumpSyncOwnershipHumanGeneration(a) }
+    const seam = contentSyncOwnershipV2(host)
+    const stale = await seam.get(A) // 交接之前拿的快照:human 还是 engine
+    await seam.handoverHuman!(A)
+    await expect(seam.set({ ...stale, entryRoots: [vaultA] }, A)).rejects.toThrow('ownership_stale')
+    expect(await seam.get(A)).toEqual({ entryRoots: [], mirror: 'keep', human: 'content', humanGeneration: 1 })
+    await seam.set({ ...stale, entryRoots: [vaultA], human: 'content' }, A) // human 没变:照常
+    expect((await seam.get(A)).entryRoots).toEqual([vaultA])
+  })
   it('a host without the generation writer offers no handoverHuman', () => {
     const f = handoverFixture(); const { bumpHumanGeneration: _, ...old } = f.host
     expect(contentSyncOwnershipV2(old).handoverHuman).toBeUndefined()

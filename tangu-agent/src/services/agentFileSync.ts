@@ -441,11 +441,13 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     const writes = humanWritesOf(scope);
     for (const p of files(prev)) {
       guard();
-      const key = `human/${p}`; let done = false;
-      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), issued: () => writes.add(key) }); done = true; }
+      const key = `human/${p}`; let done = false, wrote = false;
+      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), issued: () => { wrote = true; writes.add(key); } }); done = true; }
       catch (e) { fail(result, e); }
       guard(); persist();
-      if (done) writes.delete(key); // 这份正常走完、影子落了盘:之前发出去没跟上的那次也一并对齐了
+      // 只在这一轮自己发的写正常走完、影子落了盘时才去掉。这一轮没发写(比如断掉的删除之后本机又恢复成原样、走了「两边都没动」)
+      // 不算对齐:那次删除可能还会晚些落下(Codex 复核),留着报给交接,多报只会让新同步按「两边都动过」合并
+      if (done && wrote) writes.delete(key);
     }
     return true;
   };

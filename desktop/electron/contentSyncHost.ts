@@ -336,7 +336,9 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     const account=identity
     const bump=host.bumpHumanGeneration!
     return serialized(account,async()=>{
-      await host.ensureBackend();assertAccount(account)
+      // 引擎在跑就别重启它(ensureBackend 会先停再起):停掉的进程带走在途请求和它记的 uncertain(Codex 复核)。没在跑才拉起来
+      const up=(s:{state:string;url:string|null})=>s.state==='ready'&&!!s.url
+      if(!up(host.backendStatus())){await host.ensureBackend();assertAccount(account)}
       const status=host.backendStatus()
       let uncertain:string[]=[]
       if(status.state==='ready'&&status.url){
@@ -389,6 +391,8 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
         // Only patchMirrorRetired changes the bit. A caller may have an older get() snapshot.
         const next=normalizeOwnership(o,prevV2?.mirrorRetired===true)
         const cur=await get(account)
+        // 交接过之后,要改 human 得带上当前代次:拿交接之前 get() 的快照(还写着 engine)来改库根,不能顺手把 human 还给旧通道(Codex 复核)
+        if(next.human!==cur.human&&cur.humanGeneration!==undefined&&o.humanGeneration!==cur.humanGeneration)throw Error('ownership_stale')
         if(next.human!==cur.human){
           if(next.human==='content'){
             // 引擎 → 新同步:先停引擎(写位并读回),再给新同步。给不成就把引擎那位还回去;还不回去 = 两边都停着,没有两个写者

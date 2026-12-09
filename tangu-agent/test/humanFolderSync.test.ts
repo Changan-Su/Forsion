@@ -1044,6 +1044,24 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     expect(await drainHumanSync(t.scope, 1000)).toEqual({ drained: true, uncertain: [] });
   });
 
+  it('a round that sends nothing for the path does not clear it: the lost delete may still land (Codex review)', async () => {
+    const t = await deletingWidget();
+    t.release();
+    // 第一次删除:服务端排着、回执丢了(这一刻还没落下)
+    const del = t.cloud.deleteFile; let late: () => Promise<unknown> = async () => {};
+    t.cloud.deleteFile = async (...args: Parameters<typeof del>) => { t.cloud.deleteFile = del; late = () => del(...args); throw new Error('socket hang up'); };
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] });
+    // 本机恢复成原样:下一轮两边都没动,一个请求都不发 —— 不能因此当成对齐了
+    writeFileSync(join(t.a.home, 'human', WIDGET), WDB(['x']));
+    const before = t.calls.length;
+    await runAgentFilesSync(t.cloud, 'u');
+    expect(t.calls.slice(before)).toEqual([]);
+    expect(await drainHumanSync(t.scope, 0)).toEqual({ drained: true, uncertain: [`human/${WIDGET}`] }); // 负对照红在这里
+    await late();
+    expect(t.cloud._rows.get(`__human__\0${WIDGET}`)?.deleted).toBe(true);
+  });
+
   it('the old setter still aborts in-flight requests; only the handover keeps them', async () => {
     const t = await deletingWidget();
     const round = runAgentFilesSync(t.cloud, 'u');
@@ -1059,7 +1077,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
     it('does not seed a missing human/CALENDAR.db from the vault (the new sync pulls it from the cloud)', async () => {
       const [a] = two(); a.use();
       writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
-      markHumanLibrary();
+      await markHumanLibrary();
       await mirrorLegacyHuman();
       expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false);
       expect(rowNames(readFileSync(a.calendar, 'utf8'))).toEqual(['r1:Dentist']);
@@ -1070,7 +1088,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
       await mirrorLegacyHuman();
       a.editCalendar((rows) => rows.filter((r: any) => r.id !== 'r2')); await mirrorLegacyHuman(); // r2 删掉,两边都没了
       expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
-      markHumanLibrary();
+      await markHumanLibrary();
       // 换进一个别处来的旧库(新路径 = 查不到基线),里面还有 r2
       const old = join(a.root, 'OldVault'); mkdirSync(old); const oldCal = join(old, 'Calendar.db');
       const stale = CAL([['r1', 'Dentist'], ['r2', 'Review']]); writeFileSync(oldCal, stale);
@@ -1087,7 +1105,7 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
       const [a] = two(); a.use();
       writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
       await mirrorLegacyHuman();
-      markHumanLibrary();
+      await markHumanLibrary();
       a.editCalendar((rows) => [...rows, row('r3', 'Lunch')]);
       expect((await mirrorLegacyHuman()).conflicts).toBe(0);
       expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist', 'r3:Lunch']);
@@ -1097,11 +1115,23 @@ describe('card 3: handing human/ to the Human library (12-09)', () => {
       const [a] = two(); a.use();
       writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
       await mirrorLegacyHuman();
-      markHumanLibrary();
+      await markHumanLibrary();
       const reseeded = CAL([['s1', 'Seed']], 'n2', 'd2'); writeFileSync(a.calendar, reseeded); // 删了又重新播种:行、列 id 全新
       await mirrorLegacyHuman();
       expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
       expect(held(a)).toEqual([reseeded]);
+    });
+    it('a mirror waiting for the vault calendar lock picks up a marker written meanwhile, and does not seed (Codex review)', async () => {
+      const [a] = two(); a.use();
+      writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+      let mirrored: Promise<unknown> | undefined;
+      await withDbLock(a.calendar, async () => {
+        mirrored = mirrorLegacyHuman(); // 在等库里日历那把锁
+        await new Promise((r) => setTimeout(r, 50));
+        await markHumanLibrary(); // 交接这时候写了标记
+      });
+      await mirrored;
+      expect(existsSync(join(a.home, 'human', 'CALENDAR.db'))).toBe(false); // 负对照红在这里:锁外读的标记是旧的,补种了
     });
     it('an unreadable marker still means the Human library rules', async () => {
       const [a] = two(); a.use();
