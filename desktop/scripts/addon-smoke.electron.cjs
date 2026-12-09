@@ -1760,13 +1760,27 @@ ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter ||
       await fl.locator(`[data-setting-anchor="plugin-addon:${UPG_DATA}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
       // 交付自查的截图(亮 / 暗各一张;不判):「拓展」一节里「数据格式变了 · 等你确认」那一行和「仍然启用」
       if (label === 'on') {
-        const section = fl.locator('[data-plugin-addons]').first()
-        await section.screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-light.png') }).catch(() => {})
-        await fl.emulateMedia({ colorScheme: 'dark' }).catch(() => {})
-        await fl.waitForTimeout(800)
-        await section.screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-dark.png') }).catch(() => {})
-        await fl.emulateMedia({ colorScheme: 'light' }).catch(() => {})
-        await fl.waitForTimeout(500)
+        const section = () => fl.locator('[data-plugin-addons]').first()
+        await section().screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-light.png') }).catch(() => {})
+        // 暗色:照用户在外观里选「深色」那样写明暗偏好、重载设置窗(这个窗口的偏好不跟系统),拍完原样改回
+        const prev = await fl.evaluate(() => [localStorage.getItem('forsion_theme_pref'), localStorage.getItem('forsion_theme')])
+        const setPref = (pair) => fl.evaluate(([p, m]) => {
+          for (const [k, v] of [['forsion_theme_pref', p], ['forsion_theme', m]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) }
+        }, pair)
+        try {
+          await setPref(['dark', 'dark'])
+          await fl.reload()
+          await openPluginDetail(fl, 'flashcards')
+          await waitFor(async () => (await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()) === 1, 8000)
+          await fl.locator(`[data-setting-anchor="plugin-addon:${UPG_DATA}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+          await fl.waitForTimeout(600)
+          await section().screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-dark.png') }).catch(() => {})
+        } finally {
+          await setPref(prev)
+          await fl.reload().catch(() => {})
+          await openPluginDetail(fl, 'flashcards').catch(() => {})
+          await waitFor(async () => (await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()) === 1, 8000)
+        }
       }
       Dc.probe = await dataProbe()
       Dc.json = fs.readFileSync(fx.jsonFile, 'utf8')

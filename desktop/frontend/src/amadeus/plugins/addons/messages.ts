@@ -90,8 +90,8 @@ registerMessages({
   },
   'settings.amadeusPlugins.addons.badge.dataChanged': { zh: '数据格式变了 · 等你确认', en: 'Data format changed · Needs your OK' },
   'settings.amadeusPlugins.addons.touch.dataChanged': {
-    zh: '它读的{fields}在 {version} 里变了；读{base}数据的那几条先停了，别的照常。',
-    en: 'What it reads changed in {version} ({fields}); its reads of {base}’s data are paused, everything else keeps running.',
+    zh: '{base} 换到 {version} 后，它读的数据对不上了：{fields}。读{base}数据的那几条先停了，别的照常。',
+    en: 'After {base} moved to {version}, the data it reads no longer matches: {fields}. Its reads of {base}’s data are paused; everything else keeps running.',
   },
   'settings.amadeusPlugins.addons.field.gone': { zh: '「{path}」没了', en: '“{path}” is gone' },
   'settings.amadeusPlugins.addons.field.retyped': { zh: '「{path}」换成了{type}', en: '“{path}” is now {type}' },
