@@ -202,23 +202,66 @@ describe('restore on this device', () => {
     expect(out!.installed).toEqual(['a1'])
   })
 
-  it('one round at a time; a trigger during a round runs once more after it; nothing before the plugins load or with the switch off', async () => {
+  it('one round at a time; a sign-in during a round gets one more round after it, a repeat of the same one does not', async () => {
     let lists = 0
     let release!: () => void
     const gate = new Promise<void>((r) => { release = r })
     const e = env({ items: [], list: async () => { lists++; if (lists === 1) await gate; return { limit: 500, items: [] } } })
     const a = runRestore(e)
-    const b = runRestore(e)
-    const c = runRestore(e)
-    expect(b).toBe(a)
-    expect(c).toBe(a)
+    expect(runRestore(e)).toBe(a) // the same sign-in again: no new round
     release()
     await a
-    expect(lists).toBe(2)
+    expect(lists).toBe(1)
+    let release2!: () => void
+    const gate2 = new Promise<void>((r) => { release2 = r })
     lists = 0
+    const e2 = env({ items: [], list: async () => { lists++; if (lists === 1) await gate2; return { limit: 500, items: [] } } })
+    const b = runRestore(e2)
+    e2.bump() // a sign-in while that round reads its list: that round stops, one more round runs for the new account
+    expect(runRestore(e2)).toBe(b)
+    release2()
+    await b
+    expect(lists).toBe(2)
+  })
+
+  it('a sign-in while the startup round is still asking whether the server has add-ons is not dropped', async () => {
+    let lists = 0
+    let answer!: (v: boolean) => void
+    const e = env({ items: [], list: async () => { lists++; return { limit: 500, items: [] } } })
+    let first = true
+    e.supported = () => (first ? (first = false, new Promise<boolean>((r) => { answer = r })) : Promise.resolve(true))
+    const a = runRestore(e)
+    await Promise.resolve()
+    e.bump(); runRestore(e) // signed in meanwhile
+    answer(false) // the startup probe (signed out) says no
+    await a
+    expect(lists).toBe(1)
+  })
+
+  it('nothing before the plugins load or with the server switch off', async () => {
+    let lists = 0
     await runRestore(env({ ready: () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
     await runRestore(env({ supported: async () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
     expect(lists).toBe(0)
+  })
+
+  it('a row whose card is another item\'s is not installed', async () => {
+    const e = env({ items: [sub('a1', { item: { ...sub('other').item! } })] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped.a1).toBe('unavailable')
+  })
+
+  it('the account moves while the last checks run: no install, no summary', async () => {
+    const e = env({ items: [sub('a1')] })
+    e.fits = async () => { e.bump(); return true }
+    await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(e.said).toEqual([])
+  })
+
+  it('an original plugin whose version cannot be compared is not taken as new enough', () => {
+    expect(baseState({ packageId: 'tally', minVersion: '1.0.0' }, [plugin('market-p', 'dev', { packageId: 'tally' })])).toBe('old')
   })
 })
 

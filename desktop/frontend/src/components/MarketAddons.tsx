@@ -134,6 +134,7 @@ registerMessages({
   'market.subs.st.removedHere': { zh: '你在这台移除过', en: 'You removed it on this device' },
   'market.subs.st.notHere': { zh: '还没装到这台', en: 'Not on this device yet' },
   'market.subs.retry': { zh: '重试', en: 'Retry' },
+  'market.subs.accountMoved': { zh: '登录的账号换了，这次没有订阅。', en: 'The signed-in account changed; nothing was subscribed.' },
 })
 
 type Tab = 'all' | AddonKind | 'other'
@@ -422,7 +423,9 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
       const now = usePluginStore.getState().plugins
       const still = parents.find((p) => baseState(p, now) !== null)
       if (still) throw new Error(t('market.subs.baseStill', { name: still.name || still.packageId }))
-      await subscribeAddon(card.id)
+      if ((await currentAccount()) !== account) throw new Error(t('market.subs.accountMoved')) // signed in as someone else meanwhile
+      // "Install here" is for what the list says is subscribed: it does not subscribe again (that may have been undone elsewhere)
+      if (mode === 'subscribe') await subscribeAddon(card.id)
       let here = !!store.installed(card.installSlug)
       if (!here) here = (await store.install(card)).ok
       if (here) markInstalledHere(account, card.id)
@@ -479,7 +482,7 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
   itemId: string; name: string; slug: string | null; store: AddonStore; account: string; onClose: () => void; onDone: () => void
 }) {
   const { t } = useI18n()
-  const here = !!(slug && store.installed(slug)) // the Store's install record: true even before this window read its plugins
+  const here = !!(slug && (store.installed(slug) || pluginBySlug(slug))) // shown on the card; the removal looks again itself
   const ic = { size: 15, strokeWidth: 1.8 }
   const rows: UninstallRow[] = [
     { icon: <Cloud {...ic} />, title: t('market.subs.rowAccount'), dest: t('market.subs.destRemoved'), tone: 'del' },
@@ -491,7 +494,7 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
   ]
   const run = async (): Promise<void> => {
     try {
-      const r = await unsubscribeAndRemove(account, itemId, here ? slug : null, name)
+      const r = await unsubscribeAndRemove(account, itemId, slug || `market-${itemId}`, name)
       onDone()
       await store.refresh()
       if (!r.here) panelToast(t('market.subs.unsubscribed', { name })) // with a copy here the uninstall said how it went (its undo, or its error)
@@ -513,6 +516,7 @@ export function MarketSubscriptions({ store }: { store: AddonStore }) {
   const [tick, setTick] = useState(0)
   const [asking, setAsking] = useState<{ kind: 'install' | 'unsubscribe'; s: Subscription } | null>(null)
   useEffect(() => {
+    setAsking(null) // a card opened for another account's list
     if (!live || !account) { setList(null); setFailed(false); return }
     let alive = true
     listSubscriptions().then((l) => { if (alive) { setList(l); setFailed(false) } }).catch((e) => {

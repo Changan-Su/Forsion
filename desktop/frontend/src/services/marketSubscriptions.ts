@@ -175,7 +175,7 @@ export function localBase(packageId: string, plugins: readonly AmadeusPlugin[] =
 export function baseState(parent: Pick<AddonParentRef, 'packageId' | 'minVersion'>, plugins?: readonly AmadeusPlugin[]): 'missing' | 'old' | null {
   const p = localBase(parent.packageId, plugins)
   if (!p) return 'missing'
-  if (parent.minVersion && (compareAppVersions(p.version, parent.minVersion) ?? 0) < 0) return 'old'
+  if (parent.minVersion && (compareAppVersions(p.version, parent.minVersion) ?? -1) < 0) return 'old' // cannot compare = cannot say it is new enough
   return null
 }
 /** The local copy installed from the Store under this slug (the market install record). */
@@ -186,18 +186,20 @@ export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = u
   plugins.find((p) => p.dir === slug || p.bundle?.dir === slug)
 
 /**
- * Unsubscribe: off the account first, then this device's copy (`slug` = the Store install that is here, else null) goes
- * through the normal uninstall (to the trash, settings kept; it says the result itself, with its undo or its error).
- * `here` false = nothing was installed here; `removed` false with `here` = the uninstall did not happen (already said).
+ * Unsubscribe: off the account first, then this device's copy (the Store install under `slug`, looked up afresh — the
+ * Store's list may be older than a restore that just ran) goes through the normal uninstall (to the trash, settings kept;
+ * it says the result itself, with its undo or its error). `here` false = nothing was installed here; `removed` false with
+ * `here` = the uninstall did not happen (already said).
  */
-export async function unsubscribeAndRemove(account: string, itemId: string, slug: string | null, name: string): Promise<{ here: boolean; removed: boolean }> {
+export async function unsubscribeAndRemove(account: string, itemId: string, slug: string, name: string): Promise<{ here: boolean; removed: boolean }> {
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
-  if (!slug) return { here: false, removed: false }
   // A Store window that opened a moment ago may not have read its plugins yet: wait for them rather than miss the copy.
   for (let i = 0; i < 25 && !externalPluginsLoaded(); i++) await new Promise((r) => setTimeout(r, 200))
   const p = pluginBySlug(slug)
   if (!p) {
+    const record = installedBySlug(await listInstalled().catch(() => ({})), slug)
+    if (!record) return { here: false, removed: false }
     panelToast(translate('market.subs.notRemoved', { name }), true)
     return { here: true, removed: false }
   }
@@ -241,7 +243,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     const item = s.item
     const skip = (why: string) => { out.skipped[s.itemId] = why }
     // only what this account subscribes to, listed in the Store now, and an add-on of the note-plugin kind
-    if (!s.available || !s.install || !item || item.type !== 'amadeus-plugin' || s.install.type !== 'amadeus-plugin' || s.install.id !== s.itemId || !item.addon?.parents?.length) { skip('unavailable'); continue }
+    if (!s.available || !s.install || !item || item.id !== s.itemId || item.type !== 'amadeus-plugin' || s.install.type !== 'amadeus-plugin' || s.install.id !== s.itemId || !item.addon?.parents?.length) { skip('unavailable'); continue }
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     if (device.seen.includes(s.itemId)) { skip('removed-here'); continue }
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
@@ -250,6 +252,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     // read again right before installing: another round (or window) may have installed it meanwhile
     installed = await env.installed()
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
+    if (env.epoch() !== started || (await env.account()) !== account) break // the account moved while this was checked
     try {
       const res = await env.install(s.itemId)
       await env.after(res)
@@ -261,7 +264,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     }
   }
   const n = out.installed.length, m = out.failed.length
-  if (n || m) env.say(n && m ? translate('market.subs.restoredSome', { n, m }) : n ? translate('market.subs.restored', { n }) : translate('market.subs.restoreFailed', { m }), !n)
+  if ((n || m) && env.epoch() === started) env.say(n && m ? translate('market.subs.restoredSome', { n, m }) : n ? translate('market.subs.restored', { n }) : translate('market.subs.restoreFailed', { m }), !n)
   return out
 }
 
@@ -287,8 +290,9 @@ function liveEnv(): RestoreEnv {
     plugins: () => usePluginStore.getState().plugins,
     fits: async (install) => {
       const version = await window.tangu?.appVersion?.().catch(() => null)
-      const state = version ? marketplaceCompatibility(install, version, marketPlatform()) : 'unknown'
-      return state !== 'version' && state !== 'platform'
+      const state = marketplaceCompatibility(install, version || '', marketPlatform()) // the system is checked even without a version
+      // a declared Forsion requirement that cannot be checked here: not a silent install (the Store page still offers it)
+      return state !== 'version' && state !== 'platform' && !((install.minAppVersion || install.maxAppVersion) && !version)
     },
     install: (itemId) => installMarket(itemId),
     after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
@@ -301,12 +305,17 @@ function liveEnv(): RestoreEnv {
 export function runRestore(env: RestoreEnv = liveEnv()): Promise<unknown> {
   if (running) { again = true; return running }
   running = (async () => {
+    let done = -1 // the account generation a round already finished for: a trigger from that same sign-in is not a new round
     do {
       again = false
-      // the plugins must have loaded: otherwise every base looks missing (and nothing gets installed this round)
-      if (!env.ready()) break
-      if (!(await env.supported())) break
-      await restoreSubscriptions(env).catch((e) => console.warn('[market] restoring subscribed add-ons failed', e))
+      const gen = env.epoch()
+      if (gen === done) continue
+      // the plugins must have loaded: otherwise every base looks missing (and nothing gets installed this round).
+      // `continue` (not break): a sign-in that came in meanwhile still gets its round.
+      if (!env.ready()) continue
+      if (!(await env.supported())) continue
+      const r = await restoreSubscriptions(env).catch((e) => { console.warn('[market] restoring subscribed add-ons failed', e); return null })
+      if (r && env.epoch() === gen) done = gen
     } while (again)
   })().finally(() => { running = null })
   return running

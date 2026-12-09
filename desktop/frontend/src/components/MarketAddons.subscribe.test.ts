@@ -256,6 +256,7 @@ describe('Store › Installed: subscribed add-ons', () => {
     expect(dialog()!.textContent).toContain('Install "Add-on removed" on this device')
     await click(q('[data-addon-confirm-go="install"]'))
     expect(store.install.mock.calls.map((c) => c[0].id)).toEqual(['removed'])
+    expect(cloudFetch.mock.calls.some((c) => c[0].method === 'PUT')).toBe(false) // "Install here" does not subscribe again
     await click(q('[data-subscription-unsubscribe="gone"]'))
     await click([...q('[data-uninstall-dialog]')!.querySelectorAll('button')].find((b) => b.textContent === 'Unsubscribe')!)
     expect(cloudFetch.mock.calls.some((c) => c[0].method === 'DELETE' && c[0].path === '/market/items/gone/subscription')).toBe(true)
