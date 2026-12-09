@@ -59,7 +59,7 @@ const V_SLOTS = {
 }
 
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
-const UPGRADE_IDS = [...range('V', 1, 16), ...range('VO', 1, 6)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录)
+const UPGRADE_IDS = [...range('V', 1, 18), ...range('VO', 1, 6)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -79,6 +79,10 @@ const UNIT_FILES = {
   // 第 2 期第 1 步(2026-12-08):整体状态的优先级表、按版本落盘的拓展面快照与上次体检
   state: ['desktop', 'frontend/src/amadeus/plugins/addons/state.test.ts'],
   surface: ['desktop', 'frontend/src/amadeus/plugins/addons/surface.test.ts'],
+  // 第 2 期第 2 步(2026-12-08):数据格式变了的比对与两份记录、换版汇总信、真 store 上的升级后体检全套
+  dataCheck: ['desktop', 'frontend/src/amadeus/plugins/addons/dataCheck.test.ts'],
+  summary: ['desktop', 'frontend/src/amadeus/plugins/addons/summary.test.ts'],
+  upgrade: ['desktop', 'frontend/src/amadeus/plugins/addons/upgrade.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -115,7 +119,17 @@ const CLAUSES = [
     { text: '只改了标题的:放行', smoke: ['V3'], units: [u('control', '只改标题的放行')] },
     { text: '(体检同一套,12-05 补)删掉一个声明过的活动:只停这一条;这一版记过 / 退回旧版自动复原', v: ['eventDrop'],
       units: [u('control', '原插件新版删掉一个声明过的活动名'), u('control', '没声明但这一版真记过 → 对上'), u('control', '听原插件没声明的活动名不算没对上')] },
-    { text: '同名字段换了单位:样例不过,暂停', status: 'DEFERRED', note: '方案 7.1 第 5 步:样例那半句留第 2 期(第 1 期没有「样例」)' },
+    { text: '同名字段换了单位:样例不过,暂停', status: 'DEFERRED', note: '方案 7.1 第 5 步:样例那半句要「样例」;第 2 期第 2 步只判字段没了 / 类型变了(同名同类型换了单位看不出来),样例留第 2 期后面几步' },
+    { text: '(第 2 期第 2 步)原插件换版后拓展读过的字段没了 / 类型变了:只停它读 JSON(data-changed,不当空),别的挂接照跑;「仍然启用」按拓展 + 原插件版本落盘;退回放行过的那一版自动放开;只认正面证据',
+      smoke: ['V17'], units: [u('dataCheck', '没了:父对象还在'), u('dataCheck', '类型变了:字段还在'), u('dataCheck', '父对象没了:只算父那一条'), u('dataCheck', '路径经过空数组'),
+        u('dataCheck', '版本没变不判'), u('dataCheck', '仍拿 1.0 读过的字段比'), u('dataCheck', '「仍然启用」:按「拓展 + 原插件版本」落盘'), u('dataCheck', '退回放行过的那一版'),
+        u('dataCheck', '这一版判过「变了」、没确认'), u('dataCheck', '推基线时带上没比到的证据'),
+        u('upgrade', '换版后读过的字段没了'), u('upgrade', '退回放行过的那一版 → 自动放开'), u('upgrade', '熔断停住的退回旧版照样停着'), u('upgrade', 'setup 里就读数据'), u('upgrade', '探出「不知道」')] },
+    { text: '(第 2 期第 2 步)换版后一封汇总信:每次启动最多一封、只主窗、跨原插件合一封,等落定和数据探测;按 4.5 分类带名字;汇总说过的不再单发;发不出去下次启动再发',
+      smoke: ['V4', 'V18'], units: [ud('summary', '换版汇总信', 6), u('upgrade', '两个原插件在同一次启动里都换了版'), u('upgrade', '等 async setup 落定才写'),
+        u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '发不出去:这次运行不再试'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+    { text: '(第 2 期第 2 步)可有可无的挂接(代码 / 清单两扇门)没了 → 少一处、不停整个拓展;原插件清单读不出来 → 读不到',
+      units: [u('upgrade', '可有可无的挂接没了'), u('upgrade', '原插件清单读不出来'), u('commands', 'sanitizeAddonOverlay')] },
     { text: '(第 2 期第 1 步)拓展的整体状态按一张优先级表算成一处:逐对钉住先后;设置页那一行 / 提示 / 卡上的标签和第 1 期逐项相同;换版后每个拓展「上次体检」记下原插件版本和整体状态(只主窗)',
       smoke: ['V16'], units: [ud('state', '① 优先级表', 100), u('state', '那一行、提示、卡上的标签都和原来一样'), u('surface', '非主窗'), u('surface', '换版:两版各一份'),
         // 评审返修:上次体检只记真在跑时的样子(熔断立了还没拆、拓展自己还没落定 / 加载失败都不写);开发副本的拓展不盖安装版那份;外面改了下次重记
@@ -131,7 +145,9 @@ const CLAUSES = [
       units: [u('control', '读不出来 = 不知道:不停住任何拓展'), u('control', '读不出来的停住记录 = 没停住'), u('control', '记录读不出来 = 不知道:不判没对上'),
         u('view', '记账存在 localStorage;读不出来 = 不知道'), u('data', '本机那份读不出来:这次只记在内存里'),
         // 第 2 期第 1 步:拓展面快照 / 上次体检读不出来 = 不知道(不写、不覆盖、比较返回「不知道」);沙箱里一个字不写进 localStorage
-        u('surface', '坏数据'), u('surface', '比不出来'), u('surface', '快照 / 上次体检读不出来'), u('surface', '沙箱'), u('control', '拓展面快照、上次体检几份记录逐项不变')] },
+        u('surface', '坏数据'), u('surface', '比不出来'), u('surface', '快照 / 上次体检读不出来'), u('surface', '沙箱'), u('control', '拓展面快照、上次体检几份记录逐项不变'),
+        // 第 2 期第 2 步:数据核对的基线 / 确认记录、待写进汇总的换版、发信记号读不出来 = 不知道(不停 / 当没确认;写之前另存原文,另存不成不写)
+        u('dataCheck', '字段记录读不出来 / 基线读不出来'), u('dataCheck', '确认记录读不出来 = 没确认过'), u('upgrade', 'upgrades 读不出来'), u('upgrade', '发信记号有一条坏的')] },
     { text: '声明读失败:桌面上拓展 / 原插件的 manifest.json 本身读不出来(权限 / 坏 JSON)→ 不列、不起;停住 / 排序 / 发信 / 见过的活动名几份记录逐字不变',
       units: [u('ipc', '③e 声明读不出来'), u('control', '声明读不出来(检查第 7 条')] },
     { text: '原插件关了数据读取:拓展读它的 JSON 被拒,报错不当空(第 1 期的机制是宿主的封存名单,不是作者开关)',

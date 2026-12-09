@@ -67,7 +67,7 @@ export interface AddonDataBaseline {
   /** 上一次放行读数据时原插件的版本(比出来一样 / 没什么可比 / 用户确认,才推到当时那一版)。 */
   allowed: string
   /** 放行那一刻看到的形状(路径 → 类型):只对 `version === allowed` 那一版算基线,和那一版读过的字段并起来比。 */
-  shape?: { version: string; fields: Record<string, string> }
+  shape?: { version: string; fields: Record<string, string>; drop?: string[] }
   /** 等你确认的那次判定(`to` = 判出变化时原插件的版本;原插件已经不在这一版了就不算)。 */
   pending?: { to: string; at: number; changed: AddonDataChange[]; seen: Record<string, string> }
   at: number
@@ -128,7 +128,13 @@ export function unionTypes(a: string | undefined, b: string | undefined): string
 function carryShape(fields: Readonly<Record<string, string>>, seen: Readonly<Record<string, string>>, drop: readonly string[] = []): Record<string, string> {
   const out: Record<string, string> = {}
   let n = 0
-  for (const [p, t] of Object.entries(seen)) { if (n >= ADDON_DATA_SHAPE_CAP) break; out[p] = t; n++ }
+  const own = (o: object, k: string): boolean => Object.prototype.hasOwnProperty.call(o, k)
+  for (const [p, t] of Object.entries(seen)) {
+    if (n >= ADDON_DATA_SHAPE_CAP) break
+    // 判出变化的用这次看到的;没变的和旧证据并起来(这次只看到 null 时不丢掉以前的「数字」,下一版换成文字照样判得出)
+    out[p] = drop.includes(p) || !own(fields, p) ? t : unionTypes(fields[p], t)
+    n++
+  }
   for (const [p, t] of Object.entries(fields)) {
     if (n >= ADDON_DATA_SHAPE_CAP) break
     if (Object.prototype.hasOwnProperty.call(out, p) || drop.includes(p)) continue
@@ -172,7 +178,7 @@ export function compareDataShape(fields: Readonly<Record<string, string>>, json:
     compared++
     changed.push({ path, was, now: 'missing' })
   }
-  if (changed.length) return { kind: 'changed', changed: changed.slice(0, ADDON_DATA_CHANGES_CAP), seen }
+  if (changed.length) return { kind: 'changed', changed, seen } // 全部变化(推基线时整份剔除);记进判定 / 给人看时才截到 ADDON_DATA_CHANGES_CAP
   return compared ? { kind: 'same', seen } : { kind: 'unknown', why: 'nothing-comparable' }
 }
 
@@ -195,8 +201,8 @@ function parseBaseline(v: unknown): AddonDataBaseline | null {
   const out: AddonDataBaseline = { ...v, v: 1, base: v.base, allowed: v.allowed, at: v.at }
   if (v.shape !== undefined) {
     const s = v.shape
-    if (!isObj(s) || !isStr(s.version) || !strMap(s.fields)) return null
-    out.shape = { version: s.version, fields: dict(s.fields) }
+    if (!isObj(s) || !isStr(s.version) || !strMap(s.fields) || (s.drop !== undefined && !(Array.isArray(s.drop) && s.drop.every(isStr)))) return null
+    out.shape = { version: s.version, fields: dict(s.fields), ...(Array.isArray(s.drop) && s.drop.length ? { drop: [...s.drop as string[]] } : {}) }
   }
   if (v.pending !== undefined) {
     const p = v.pending
@@ -261,8 +267,13 @@ export function addonDataPaused(addonId: string, base: { id: string; version: st
 function baselineFields(b: AddonDataBaseline, fieldsAt: (version: string) => Readonly<Record<string, string>> | 'unknown'): Record<string, string> | 'unknown' {
   const read = fieldsAt(b.allowed)
   if (read === 'unknown') return 'unknown'
-  const out: Record<string, string> = { ...(b.shape?.version === b.allowed ? b.shape.fields : {}) }
-  for (const [p, t] of Object.entries(read)) out[p] = unionTypes(Object.prototype.hasOwnProperty.call(out, p) ? out[p] : undefined, t)
+  const mine = b.shape?.version === b.allowed ? b.shape : undefined
+  const out: Record<string, string> = { ...(mine ? mine.fields : {}) }
+  const drop = new Set(mine?.drop ?? [])
+  for (const [p, t] of Object.entries(read)) {
+    if (drop.has(p)) continue // 那一版以前去过时读的、放行那一刻的数据已经对不上的:不算证据
+    out[p] = unionTypes(Object.prototype.hasOwnProperty.call(out, p) ? out[p] : undefined, t)
+  }
   return out
 }
 
@@ -299,11 +310,21 @@ export function judgeAddonData(input: AddonDataJudgeInput): AddonDataJudgement {
     if (r.kind === 'ok' && JSON.stringify(r.value) === JSON.stringify(next)) return
     if (setRaw(key, JSON.stringify(next))) judged(addonId)
   }
-  const advance = (shape?: Record<string, string>): void => save({
-    ...(r.kind === 'ok' ? r.value : {}), v: 1, base: base.id, allowed: base.version,
-    ...(shape && Object.keys(shape).length ? { shape: { version: base.version, fields: shape } } : { shape: undefined }),
-    pending: undefined, at: r.kind === 'ok' && r.value.allowed === base.version ? r.value.at : now,
-  })
+  /** 推基线到这一版。拿得到这次的 JSON 时,把「这一版以前去过时读过、和放行这一刻的数据对不上」的字段记进 drop:
+   *  原插件退回到以前的版本时,那一版的字段记录还是当年那份数据上读的(比如新版已经把数据迁走了),不能拿来当基线。 */
+  const advance = (shape?: Record<string, string>): void => {
+    let drop: string[] = []
+    if (input.json !== undefined) {
+      const prior = input.fieldsAt(base.version)
+      if (prior !== 'unknown') { const v = compareDataShape(prior, input.json); if (v.kind === 'changed') drop = v.changed.map((c) => c.path) }
+    }
+    const fields = shape && Object.keys(shape).length ? shape : undefined
+    save({
+      ...(r.kind === 'ok' ? r.value : {}), v: 1, base: base.id, allowed: base.version,
+      ...(fields || drop.length ? { shape: { version: base.version, fields: fields ?? {}, ...(drop.length ? { drop } : {}) } } : { shape: undefined }),
+      pending: undefined, at: r.kind === 'ok' && r.value.allowed === base.version ? r.value.at : now,
+    })
+  }
   if (r.kind === 'none' || r.value.base !== base.id) {
     if (input.json !== undefined || r.kind === 'ok') advance() // 换了原插件:从这一版重新起
     return { paused: false }
@@ -330,8 +351,9 @@ export function judgeAddonData(input: AddonDataJudgeInput): AddonDataJudgement {
     return { paused: false, verdict }
   }
   const seen = carryShape(fields, verdict.seen, verdict.changed.map((c) => c.path))
-  save({ ...b, pending: { to: base.version, at: now, changed: verdict.changed, seen } })
-  return { paused: true, changed: verdict.changed }
+  const changed = verdict.changed.slice(0, ADDON_DATA_CHANGES_CAP)
+  save({ ...b, pending: { to: base.version, at: now, changed, seen } })
+  return { paused: true, changed }
 }
 
 /**

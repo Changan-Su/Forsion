@@ -245,6 +245,24 @@ describe('② 判定与两份记录', () => {
     expect(judge('1.2.0', { cards: [{ due: 'soon' }] })).toEqual({ paused: true, changed: [{ path: '$.cards[].due', was: 'number', now: 'string' }] })
   })
 
+  it('退回以前去过的版本:那一版当年读的字段和现在的数据对不上的不算证据(新版迁走了数据、用户确认过,再退回、再换版不误停)', () => {
+    judge('1.0.0', OLD) // 1.0 读过 settings.limit(fields['1.0.0'])
+    judge('1.1.0', NEW)
+    confirmAddonData('anki', BASE('1.1.0'), 2000)
+    fields['1.1.0'] = { '$': 'object', '$.settings': 'object' } // 1.1 上读的时候 limit 已经没了
+    expect(judge('1.1.0', NEW).paused).toBe(false)
+    expect(judge('1.0.0', NEW)).toMatchObject({ paused: false, verdict: { kind: 'same' } }) // 退回 1.0:数据还是新格式
+    expect(baseline()).toMatchObject({ allowed: '1.0.0', shape: { version: '1.0.0', drop: ['$.settings.limit'] } })
+    expect(judge('1.2.0', NEW)).toMatchObject({ paused: false }) // 1.0 当年的 limit 不拿来比
+  })
+
+  it('这一版只看到 null 时不丢掉以前的类型:数字 → null(别的字段照常)→ 文字,照样判得出', () => {
+    fields = { '1.0.0': { '$': 'object', '$.a': 'number', '$.b': 'string' } }
+    judge('1.0.0', { a: 1, b: 'x' })
+    expect(judge('1.1.0', { a: null, b: 'x' })).toMatchObject({ paused: false, verdict: { kind: 'same' } })
+    expect(judge('1.2.0', { a: 'one', b: 'x' })).toEqual({ paused: true, changed: [{ path: '$.a', was: 'null|number', now: 'string' }] })
+  })
+
   it('只读的窗口:判出变化也不写(谁写只主窗);换了原插件的旧基线不拿来比', () => {
     judge('1.0.0', OLD)
     const before = localStorage.getItem(`${ADDON_DATA_PREFIX}anki`)

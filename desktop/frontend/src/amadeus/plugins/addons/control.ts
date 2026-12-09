@@ -173,6 +173,18 @@ function parseHold(raw: string): AddonHold | null {
     ? { reason: 'faulted', version: r.version, at: typeof r.at === 'number' ? r.at : 0, errors: strList(r.errors).slice(-ADDON_FAULT_LIMIT) }
     : null
 }
+/** 只为「发没发过」读(不写回):坏的那一条当没发过,别的条照认 —— 不因为另一个原插件的记号坏了就把这一个已经发过的信重发一遍。 */
+function readNotifiedLenient(): Notified {
+  let v: unknown
+  try { v = parseJson(localStorage.getItem(NOTIFIED_KEY) ?? '{}') } catch { return {} }
+  const out: Notified = {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out
+  for (const [id, x] of Object.entries(v as Record<string, unknown>)) {
+    const r = record(x)
+    if (isStr(r.version)) out[id] = { version: r.version, sent: strList(r.sent) }
+  }
+  return out
+}
 /** 只认整份都对得上形状的(第 2 期第 2 步起:哪一条不对就整份当读不出来 —— 写之前另存原文,不悄悄丢掉坏的那条和别的去重记号)。 */
 function parseNotified(raw: string): Notified | null {
   const v = parseJson(raw)
@@ -785,6 +797,9 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
   }
 }
 
+/** 第 1 期那封从什么时候开始让位给汇总(`原插件@版本` → 时刻)。 */
+const deferSince = new Map<string, number>()
+
 const hasUpgradeItem = (addonId: string): boolean => { const u = readUpgrades(); return !!u && hasOwn(u.items, addonId) }
 
 /** 这个拓展在跑、上次体检记下的原插件版本和此刻不同、体检会把这次换版记进 upgrades(noteCheckups 的条件,不看落定):
@@ -844,6 +859,11 @@ function deferToSummary(base: AmadeusPlugin, snap: ReturnType<AddonStoreHost['sn
   const addons = addonsOf(base.id, snap.plugins)
   if (addons.some((a) => probing.has(a.id))) return true
   if (summaryPhase === 'done') return false
+  // 让位最多 ADDON_SUMMARY_MAX_WAIT_MS(有拓展的 async setup 一直不回、upgrades 一直写不进去,第 1 期那封也不能一直压着)
+  const key = `${base.id}@${base.version}`
+  const since = deferSince.get(key) ?? Date.now()
+  if (!deferSince.has(key)) deferSince.set(key, since)
+  if (Date.now() - since >= ADDON_SUMMARY_MAX_WAIT_MS) return false
   const u = readUpgrades()
   if (u && Object.values(u.items).some((x) => x.base === base.id && x.to === base.version)) return true
   // 还有上次体检记下的原插件版本和此刻不同的拓展(还没落定,或落定了 upgrades 没写成):这一轮还没完,完了会记进 upgrades
@@ -870,12 +890,15 @@ function notifyCheckup(base: AmadeusPlugin, byAddon: Map<string, AddonHookRecord
   if (deferToSummary(base, snap)) return
   const { items, result } = checkupResult(base, byAddon, snap)
   if (!items.length) return
-  const tried = `${base.id}@${base.version}|${result}`
+  const tag = `${base.id}@${base.version}|`
+  const tried = `${tag}${result}`
   if (inboxTried.has(tried)) return
-  let stored: Notified = {}
-  try { stored = parseNotified(localStorage.getItem(NOTIFIED_KEY) ?? '{}') ?? {} } catch { /* 读不出来:当没发过 */ }
-  const mark = stored[base.id]
-  if (mark?.version === base.version && mark.sent.includes(result)) return
+  // 这一版说过的每一条(第 1 期那封、汇总信)都已经说过 → 不再发(比如用户对其中一个点了「仍然启用」,剩下的那几条不是新结论)
+  const said = new Set<string>()
+  for (const t of inboxTried) if (t.startsWith(tag)) for (const k of t.slice(tag.length).split(',')) said.add(k)
+  const mark = readNotifiedLenient()[base.id]
+  if (mark?.version === base.version) for (const r of mark.sent) for (const k of r.split(',')) said.add(k)
+  if (result.split(',').every((k) => said.has(k))) return
   inboxTried.add(tried)
   const locale = currentLocale()
   const baseName = pluginDisplayName(base, locale)
@@ -1019,12 +1042,12 @@ function sendSummary(): void {
   const sender = byBase.size === 1 ? [...byBase.keys()][0] : null
   void host.inbox(sender, letter.title, letter.body).then((ok) => {
     summaryPhase = 'done'
-    if (!ok) return // 发不出去:这次运行不再试;待写的留着,下次启动再发
+    if (!ok) { scheduleCheckup(); return } // 发不出去:这次运行不再试;待写的留着,下次启动再发;让过位的第 1 期那封照常再核一遍
     forget(covered, gone)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
     scheduleCheckup()
-  }, () => { summaryPhase = 'done' })
+  }, () => { summaryPhase = 'done'; scheduleCheckup() })
 }
 
 /** 出现次数最多的那个(一样多取先出现的)。 */
@@ -1130,6 +1153,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   checker = opts?.check ?? checkHookTarget
   probing.clear()
   probedAt.clear()
+  deferSince.clear()
   if (summaryTimer) clearTimeout(summaryTimer)
   summaryTimer = null
   summaryPhase = opts?.summary ?? 'open'

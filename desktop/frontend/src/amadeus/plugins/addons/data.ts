@@ -40,7 +40,7 @@ import type { AmadeusPlugin } from '../types'
 import type { PluginStorageEntry } from '@amadeus-shared/pluginStorage'
 import { normalizeStoragePath } from '@amadeus-shared/pluginStorage'
 import { addonHooks } from './hookTable'
-import { ENUMERATED_SUFFIX, PROBED_SUFFIX, judgeAddonData, unionTypes } from './dataCheck'
+import { ENUMERATED_SUFFIX, PROBED_SUFFIX, addonDataPaused, judgeAddonData, unionTypes } from './dataCheck'
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
 
@@ -126,7 +126,7 @@ function parseFieldRecord(raw: string, base: string): AddonFieldRecord {
   if (!parsed || typeof parsed !== 'object' || typeof parsed.versions !== 'object' || !parsed.versions) throw new Error('bad record')
   const versions = dict<Record<string, string>>()
   for (const [v, fields] of Object.entries(parsed.versions)) {
-    if (!fields || typeof fields !== 'object' || Object.values(fields).some((t) => typeof t !== 'string')) throw new Error('bad record')
+    if (!fields || typeof fields !== 'object' || Array.isArray(fields) || Object.values(fields).some((t) => typeof t !== 'string')) throw new Error('bad record')
     versions[v] = dict(fields as Record<string, string>)
   }
   return { base: typeof parsed.base === 'string' ? parsed.base : base, versions }
@@ -337,19 +337,26 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
         const bridge = amadeus?.peekPluginData // 没有只读口的宿主不退回 readPluginData(那条会记账)
         if (!bridge) throw new AddonDataError('unavailable', 'Plugin data is not available on this host')
         // 只读本机那份(readLocalPluginData:读错误 / 坏 JSON → PluginDataUnreadableError),不碰同步、不记账
+        const pausedError = (changed: readonly { path: string }[]): AddonDataError => {
+          const paths = changed.slice(0, 3).map((c) => c.path.replace(/^\$\.?/, '') || '(root)').join(', ')
+          return new AddonDataError('data-changed', `The saved data of "${base.packageId ?? base.id}" changed format in ${base.version} (${paths}); reading it is paused until the user turns this add-on on anyway in Settings › Plugins`)
+        }
         const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
         settled(null)
+        // 这一版已经判过「变了」、用户还没确认:文件这会儿没了(比如同步暂时移走)也照样停,不交出「没存过」
+        const held = addonDataPaused(env.addonId, { id: base.id, version: base.version || '' })
+        if (held.paused) throw pausedError(held.changed)
         if (raw == null) return null // 没存过:不判(文件还没生成 = 不知道)
         const json = JSON.parse(raw) as T
-        // 数据格式变了 · 等你确认(第 2 期第 2 步):交出去之前比一遍;只主窗推基线 / 记判定
+        // 数据格式变了 · 等你确认(第 2 期第 2 步):交出去之前比一遍;只主窗推基线 / 记判定。原插件这一代的 setup 还没落定时
+        // (它可能正在迁移自己的数据)只判不写:不拿迁移前的旧数据把基线推到新版,落定后主窗的探测再正式比
+        const baseSettled = (await import('../pluginStore')).pluginSetupSettled(base.id)
+        settled(null)
         const gate = judgeAddonData({
           addonId: env.addonId, base: { id: base.id, version: base.version || '' }, json,
-          fieldsAt: (v) => addonDataFieldsAt(env.addonId, v), write: windowKind() === 'main',
+          fieldsAt: (v) => addonDataFieldsAt(env.addonId, v), write: windowKind() === 'main' && baseSettled,
         })
-        if (gate.paused) {
-          const paths = gate.changed.slice(0, 3).map((c) => c.path.replace(/^\$\.?/, '') || '(root)').join(', ')
-          throw new AddonDataError('data-changed', `The saved data of "${base.packageId ?? base.id}" changed format in ${base.version} (${paths}); reading it is paused until the user turns this add-on on anyway in Settings › Plugins`)
-        }
+        if (gate.paused) throw pausedError(gate.changed)
         const pkg = base.packageId ?? base.id
         return recordingView(json, (path, type) => noteField(env.addonId, pkg, base.version || '', path, type))
       },

@@ -162,6 +162,36 @@ describe('① 数据格式变了 · 等你确认', () => {
     expect(addonDataBaseline('anki').kind === 'ok' && addonDataBaseline('anki')).not.toHaveProperty('value.pending')
   })
 
+  it('停着的这一版文件暂时没了:照样拒(data-changed),不交出「没存过」', async () => {
+    await startOn142()
+    env.data.set('flashcards', NEW)
+    env.sources = [BASE('flashcards', '1.5.0'), env.sources[1]]
+    await st().reloadOne('flashcards')
+    await settle(10)
+    expect(state('anki')).toBe('data-changed')
+    env.data.delete('flashcards')
+    expect(await reason(read())).toBe('denied:data-changed')
+  })
+
+  it('汇总说过「没对上 + 数据格式变了」,用户对其中一个点了「仍然启用」:剩下那条不是新结论,不再单发第 1 期那封', async () => {
+    env.data.set('flashcards', OLD)
+    env.sources = [BASE('flashcards', '1.4.2'), ADDON('anki', 'flashcards', '', { name: 'Anki 同步' }),
+      ADDON('backup', 'flashcards', `ctx.base.commands.after('start-review', () => {})`, { name: '备份' })]
+    await st().loadExternal(); await settle()
+    expect((await read())?.settings.limit).toBe(20)
+    await settle()
+    env.data.set('flashcards', NEW)
+    env.sources = [BASE('flashcards', '1.5.0', ['export']), ...env.sources.slice(1)]
+    await st().reloadOne('flashcards'); await settle(12)
+    expect([state('anki'), state('backup')]).toEqual(['data-changed', 'mismatch'])
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个没对上，已暂停（「备份」）')
+    expect(control.confirmAddonDataChange(plugin('anki'))).toBe(true)
+    await settle(10)
+    expect(state('anki')).toBe('running')
+    expect(env.inbox).toHaveLength(1)
+  })
+
   it('退回放行过的那一版 → 自动放开;再换回新版照样停(没确认过)', async () => {
     await startOn142()
     env.data.set('flashcards', NEW)

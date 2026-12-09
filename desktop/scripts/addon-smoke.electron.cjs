@@ -54,6 +54,10 @@
  *   活动:那一条标没对上,原插件再记一次就复原、那一次的事件送到,退回旧版也复原;菜单里拓展加的那一项连错三次只停它(第 5 条
  *   菜单那一路);叠在 Forsion Extend 上的、写了账号声明的拓展 ctx.account 都没有 request,普通插件有(第 13 条)。
  *   关着(VO):同样的换版和操作,拓展都挡下、什么都没发生。细节见 upgradeHalf 上面的注释。
+ *   第 2 期第 2 步(V17 / V18,2026-12-08):开着那次在旧版上用真流程做一个本机的拓展(造物 → 在 Forsion 中加载),它在「打开复习台」
+ *   后面读闪卡另存的 JSON(settings.limit);换到 cmd 那一版时把那份 JSON 改成新格式(settings.dailyLimit)—— 设置里那一行「数据格式变了 ·
+ *   等你确认」、读被拒(data-changed)、它接在后面那一步照跑;点「仍然启用」后读得到(V17)。这一次换版只收到一封汇总信,分类带名字(V18;
+ *   V4 改成「恰好一封,是汇总」,之后同一次运行里再换版照第 1 期按原插件发)。
  *   第 2 期第 1 步(V15 / V16,2026-12-08):同一轮换版里读主窗 localStorage —— 闪卡「拓展面」按版本的快照(两版都在、比得出改名、
  *   退回旧版挪到最新、最多 3 版、这一版记过的活动名并进来)和每个拓展「上次体检」的原插件版本 + 整体状态。
  *
@@ -61,7 +65,7 @@
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
- *   V2–V16 必须红(证明换版那几条判的是真的改动、不是版本号),V1 照绿。
+ *   V2–V18 必须红(证明换版那几条判的是真的改动、不是版本号;noop 时那份 JSON 也不改格式),V1 照绿。
  *   结尾打一行 `IDS: …`(这次实际跑过的用例 id,按出现顺序),result.json 的 ids 同一份。
  *   --nc=ui-off 让界面那次「开着」其实写成关 —— U1–U11 必须红(证明界面检查认得出拓展在不在);S12 / S13 要拓展在跑,这时不跑(打一行 SKIP)。
  *   产物:<tmp>/forsion-addon-smoke/<nc|main>/result.json 与截图。
@@ -1417,7 +1421,7 @@ async function tanguHalf(root, addonsOn, label) {
 //   VO* 开关关着(同一份夹具、同样的换版和操作):拓展都挡下,换版前后什么都没发生 —— 没信、没有拓展节点、拓展那几步一次没跑、
 //       菜单原样、localStorage 里没有拓展的记录、详情页没有「拓展」一节。
 //   负对照:--nc=switch-on 时 VO 那次其实写成开,VO1–VO6 必须红;--nc=upgrade-noop(隐含 --only upgrade)时 V 那次「新版」
-//   只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends(变成普通插件)—— V2–V14 必须红,V1 照绿。
+//   只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends(变成普通插件)、闪卡那份 JSON 不改格式 —— V2–V18 必须红,V1 照绿。
 const UPG = {
   RENAME: 'v-cmd-rename', TITLE: 'v-cmd-title', SIG_OPT: 'v-sig-opt', SIG_REQ: 'v-sig-req', VIEW: 'v-view', VIEW_REQ: 'v-view-req',
   ACCT_DECL: 'v-acct-declared', ACCT_EXT: 'v-acct-extend', MENU_BASE: 'v-menu-base', MENU_BAD: 'v-menu-bad', MENU_GOOD: 'v-menu-good',
@@ -1433,6 +1437,13 @@ const UPG_NAME = {
   [UPG.MENU_BASE]: 'Upgrade smoke menu base', [UPG.MENU_BAD]: 'Upgrade smoke: failing menu item', [UPG.MENU_GOOD]: 'Upgrade smoke: working menu item',
 }
 const UPG_MENU_CMD = 'Upgrade probe menu', UPG_MENU_ITEM = 'Upgrade probe item', UPG_BAD = 'Bad add-on item', UPG_GOOD = 'Good add-on item'
+/** 第 2 期第 2 步:本机做的读数据的拓展(造物里的开发副本,只在开着那次做)。 */
+const UPG_DATA = 'v-data', UPG_DATA_NAME = 'Upgrade smoke: data reader'
+const dayKey = () => { const d = new Date(); const p = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}` }
+/** 闪卡另存的那份 JSON:旧格式 / 新格式(换到 cmd 时改成新格式;lastNudgeDate 设成今天,闪卡今天不再写这份)。 */
+const fcJson = (shape) => JSON.stringify(shape === 'new' ? { settings: { dailyLimit: 20 }, lastNudgeDate: dayKey() } : { settings: { limit: 20 }, lastNudgeDate: dayKey() })
+/** 汇总信(第 2 期第 2 步)认标题;第 1 期按原插件那封认正文里的版本号。 */
+const isSummary = (l) => /核对了上面的拓展|Add-ons checked after/.test(l.title)
 const GENERATE_CMD = 'amadeus:flashcards:flashcards-generate'
 
 const fcSources = () => ({
@@ -1556,7 +1567,11 @@ ctx.base.menu({ has: ${J(UPG_MENU_ITEM)} }).add({ id: 'bad', label: ${J(UPG_BAD)
   const udDev = path.join(home, 'userdata-dev')
   fs.mkdirSync(udDev, { recursive: true })
   fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
-  return { udDev, fcDir, realExtend, onFc: noop ? UPG_ON_FC.filter((id) => id !== UPG.ACCT_DECL) : UPG_ON_FC }
+  // 第 2 期第 2 步:闪卡另存的那份 JSON(旧格式);读数据的拓展是本机做的,在台架里走造物流程现做(见 upgradeHalf)
+  const jsonFile = path.join(home, 'plugins-data', 'flashcards.json')
+  fs.mkdirSync(path.dirname(jsonFile), { recursive: true })
+  fs.writeFileSync(jsonFile, fcJson('old'))
+  return { udDev, fcDir, realExtend, jsonFile, onFc: noop ? UPG_ON_FC.filter((id) => id !== UPG.ACCT_DECL) : UPG_ON_FC }
 }
 
 /** 设置浮窗里打开某个插件的详情页(从列表点进去)。 */
@@ -1607,7 +1622,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
   })
   writeShellConfig(fx.udDev, stub.url, addonsOn)
   const verRe = (ver) => new RegExp(`(^|[^\\d.])${ver.replace(/\./g, '\\.')}([^\\d.]|$)`)
-  const lettersFor = (ver) => letters.filter((l) => l.sender === 'plugin:flashcards' && verRe(ver).test(l.body))
+  const lettersFor = (ver) => letters.filter((l) => l.sender === 'plugin:flashcards' && verRe(ver).test(isSummary(l) ? l.title : l.body))
   const letterWait = expectOn && !noop ? 10000 : 3000
   const snap = { label, addonsOn, noop, versions: Object.fromEntries(Object.entries(vers).map(([k, x]) => [k, x.version])), realExtend: fx.realExtend, onFc: fx.onFc }
   const shot = (page, name) => page.screenshot({ path: path.join(OUT, `upgrade-${label}-${name}.png`) }).catch(() => {})
@@ -1674,6 +1689,7 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
       const codeChanged = next.code !== current.code
       if (await win.locator(FC_HOST).count()) await closeReview() // 别让重载拆掉开着的复习台(那次卸载会按旧登记记一笔打开次数)
       const before = await sm()
+      if (key === 'cmd' && expectOn && !noop) fs.writeFileSync(fx.jsonFile, fcJson('new')) // 原插件新版把自己那份 JSON 改了格式(V17)
       writeFlashcards(fx.fcDir, next)
       await clickPluginReload(await settings())
       const follow = expectOn ? fx.onFc : []
@@ -1706,10 +1722,56 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     snap.p0.letters = letters.length
     snap.p0.rec = await records()
 
+    // ── 第 2 期第 2 步(V17):本机做的读数据的拓展(造物 → 在 Forsion 中加载;只在开着那次做)。它接在「打开复习台」后面读 settings.limit;
+    //    __dataProbe 让台架直接读一次(主窗那个实例)
+    const D = snap.data = { made: false }
+    const dataRow = async () => (await rows('flashcards', [UPG_DATA]))?.[UPG_DATA] ?? null
+    const dataProbe = () => win.evaluate(() => (globalThis.__dataProbe ? globalThis.__dataProbe() : 'no-probe'))
+    if (expectOn) {
+      try {
+        const made = await win.evaluate(() => window.tangu.productsCreate('upgrade-data-reader'))
+        fs.writeFileSync(path.join(made.dir, 'manifest.json'), JSON.stringify({ id: UPG_DATA, name: UPG_DATA_NAME, version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards' } }))
+        fs.writeFileSync(path.join(made.dir, 'main.js'), `${COUNTER(UPG_DATA)}const s = globalThis.__addonSmoke; const v = s.v || (s.v = { ver: {}, open: {}, act: {}, ach: {}, flip: {}, acct: {}, menu: {} })
+v.data = v.data || []
+const read = () => ctx.base.data.read().then((d) => String(d && d.settings ? d.settings.limit : 'none'), (e) => 'error:' + (e && e.code) + ':' + (e && e.reason))
+globalThis.__dataProbe = read
+ctx.base.commands.after('flashcards-open', () => { v.dataAfter = (v.dataAfter || 0) + 1; return read().then((x) => { v.data.push(x) }) })
+`)
+        const prod = await win.evaluate((dir) => window.tangu.productsEnsure(dir), made.dir)
+        await win.evaluate((id) => window.tangu.productsUpdate(id, { devLoad: true }), prod.id)
+        D.made = await waitFor(async () => cnt((await sm()).up, UPG_DATA) > 0, 20000)
+      } catch (e) { D.err = String(e && e.message) }
+      D.open = await runOpen()
+      await closeReview()
+      await waitFor(async () => ((await vOf()).data || []).length > 0, 5000)
+      D.base = { data: (await vOf()).data || [], probe: await dataProbe(), row: await dataRow() }
+      await win.waitForTimeout(1000) // 读过的字段落盘、上次体检记下这个拓展
+    }
+
     // ── cmd:命令改名 + 只改标题(检查第 6 条)
     const A = snap.A = { reload: await reloadTo('cmd') }
+    if (expectOn) await waitFor(async () => cnt((await sm()).up, UPG_DATA) >= 2, 15000) // 读数据的拓展跟着闪卡重起了
     if (expectOn) await waitFor(() => lettersFor(vers.cmd.version).length > 0, letterWait)
     A.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || noop || r[UPG.RENAME]?.state === 'mismatch')
+    const Dc = D.cmd = {}
+    if (expectOn) {
+      Dc.row = (await rowsUntil('flashcards', [UPG_DATA], (r) => noop || r[UPG_DATA]?.state === 'data-changed'))?.[UPG_DATA] ?? null
+      Dc.button = await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).count()
+      await fl.locator(`[data-setting-anchor="plugin-addon:${UPG_DATA}"]`).first().scrollIntoViewIfNeeded().catch(() => {})
+      // 交付自查的截图(亮 / 暗各一张;不判):「拓展」一节里「数据格式变了 · 等你确认」那一行和「仍然启用」
+      if (label === 'on') {
+        const section = fl.locator('[data-plugin-addons]').first()
+        await section.screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-light.png') }).catch(() => {})
+        await fl.emulateMedia({ colorScheme: 'dark' }).catch(() => {})
+        await fl.waitForTimeout(800)
+        await section.screenshot({ path: path.join(OUT, 'upgrade-on-data-changed-dark.png') }).catch(() => {})
+        await fl.emulateMedia({ colorScheme: 'light' }).catch(() => {})
+        await fl.waitForTimeout(500)
+      }
+      Dc.probe = await dataProbe()
+      Dc.json = fs.readFileSync(fx.jsonFile, 'utf8')
+      Dc.after0 = (await vOf()).dataAfter || 0
+    }
     await shot(fl, 'cmd-settings')
     await win.bringToFront().catch(() => {})
     A.palette = await paletteRows(win)
@@ -1718,6 +1780,19 @@ async function upgradeHalf(root, { addonsOn, label, noop }) {
     await win.waitForTimeout(1500) // 再等一等:有第二封就数得到
     A.letters = lettersFor(vers.cmd.version)
     A.rec = await records()
+    if (expectOn) {
+      const v1 = await vOf()
+      Dc.after1 = v1.dataAfter || 0
+      Dc.lastData = (v1.data || []).slice(-1)[0] ?? null
+      // 点「仍然启用」(设置浮窗里点的 → 写在浮窗;主窗经 storage 事件跟上)
+      if (Dc.button) await fl.locator(`[data-addon-confirm-data="${UPG_DATA}"]`).first().click().catch(() => {})
+      Dc.rowAfter = (await rowsUntil('flashcards', [UPG_DATA], (r) => !!r[UPG_DATA] && !r[UPG_DATA].state))?.[UPG_DATA] ?? null
+      await waitFor(async () => (await dataProbe()) !== 'error:addon-data-denied:data-changed', 5000)
+      Dc.probeAfter = await dataProbe()
+      Dc.jsonAfter = fs.readFileSync(fx.jsonFile, 'utf8')
+      Dc.ok = await win.evaluate((k) => localStorage.getItem(k), `forsion.pluginAddons.dataOk.v1.${UPG_DATA}`)
+      await shot(fl, 'cmd-data-confirmed')
+    }
     A.back = { reload: await reloadTo('base') }
     A.back.rows = await rowsUntil('flashcards', UPG_ON_FC, (r) => !expectOn || !r[UPG.RENAME]?.state)
     A.back.rec = await records()
@@ -1889,9 +1964,10 @@ function judgeUpgradeOn(s) {
   check(`V3 只改了标题的换版放行:命令面板里「打开复习台」是新标题、「从当前笔记生成卡组」换成了 flashcards-generate;挂在「打开复习台」上的「${N[UPG.TITLE]}」没有标签、那一步照跑`,
     !!openRow && openRow.title.includes('打开复习台(新版)') && !A.palette[NOTE_CMD] && !!A.palette[GENERATE_CMD] && !!A.rows?.[UPG.TITLE] && !A.rows[UPG.TITLE].state && A.open.title === 1,
     JSON.stringify({ palette: A.palette, title: A.rows?.[UPG.TITLE], open: A.open }))
-  check(`V4 收件箱恰好一封信:发件人是闪卡,信里写着 ${cmd} 和「${N[UPG.RENAME]}」没对上,不提照常的那几个`,
-    A.letters.length === 1 && A.letters[0].body.includes(N[UPG.RENAME]) && !A.letters[0].body.includes(N[UPG.TITLE]) && !A.letters[0].body.includes(N[UPG.SIG_REQ]),
-    JSON.stringify(A.letters))
+  check(`V4 收件箱恰好一封信,是这一次换版的汇总(第 2 期第 2 步:换版这一轮让位给汇总,同一结果不再单发第 1 期那封「有拓展对不上」):发件人是闪卡、标题写着 ${cmd}`,
+    A.letters.length === 1 && isSummary(A.letters[0]) && A.letters[0].title.includes(cmd) && A.letters[0].sender === 'plugin:flashcards'
+      && !s.letters.some((l) => !isSummary(l) && versionIn(l.body, cmd)),
+    JSON.stringify(A.letters.map((l) => [l.sender, l.title])))
   check(`V5 退回旧版 ${base}:「${N[UPG.RENAME]}」自动恢复(设置里没有标签、接在「打开复习台」后面那一步又跑了);没有新信`,
     A.rows?.[UPG.RENAME]?.state === 'mismatch' && A.back.reload.ok && noRowState(A.back.rows, ON) && A.back.open.rename === 1 && A.back.open.title === 1
       && A.back.letters === A.letters.length && A.letters.length === 1,
@@ -1928,9 +2004,9 @@ function judgeUpgradeOn(s) {
       && noRowState(G.rowsAfter, ON) && G.open.sigReq === 1 && G.letters === 1,
     JSON.stringify({ rows: G.rows && [G.rows[UPG.SIG_OPT]?.state, G.rows[UPG.SIG_REQ]?.state], rated: G.rated, lines: G.lines, lineCount: G.lineCount, act: G.act, ach: G.ach, after: G.rowsAfter && ON.map((id) => G.rowsAfter[id]?.state ?? 'none'), open: G.open, letters: [G.lettersBefore, G.letters] }))
   const fcLetters = s.letters.filter((l) => l.sender === 'plugin:flashcards')
-  check(`V12 全程收件箱一共 3 封(${cmd} / ${cls} / ${event} 各一封),旧版 ${base} 下一封没有;最后退回旧版后设置里没有标签`,
-    s.letters.length === 3 && fcLetters.length === 3 && [cmd, cls, event].every((x) => fcLetters.filter((l) => versionIn(l.body, x)).length === 1)
-      && !fcLetters.some((l) => versionIn(l.body, base)) && B.final.reload.ok && noRowState(B.final.rows, ON),
+  check(`V12 全程收件箱一共 3 封(${cmd} 那封是汇总,${cls} / ${event} 各一封第 1 期那封),旧版 ${base} 下一封没有;最后退回旧版后设置里没有标签`,
+    s.letters.length === 3 && fcLetters.length === 3 && [cmd, cls, event].every((x) => fcLetters.filter((l) => versionIn(isSummary(l) ? l.title : l.body, x)).length === 1)
+      && !fcLetters.some((l) => versionIn(isSummary(l) ? l.title : l.body, base)) && B.final.reload.ok && noRowState(B.final.rows, ON),
     JSON.stringify({ letters: s.letters.map((l) => [l.sender, l.title, l.body.slice(0, 160)]), final: B.final.rows && ON.map((id) => B.final.rows[id]?.state ?? 'none') }))
   const M = s.menu
   check(`V13 检查第 5 条(菜单那一路):拓展往原插件菜单里加的「${UPG_BAD}」点了异步出错 3 次 → 只停这个拓展:通知一次「已暂停」,设置里那一行「已暂停 · 连续出错」、开关仍开着、「最近的错：menu boom 3」、看报错里是这三次;菜单里它那一项没了,另一个拓展的「${UPG_GOOD}」和原插件自己的那一项照常、点了都跑;原插件和另一个拓展没重起`,
@@ -1949,6 +2025,29 @@ function judgeUpgradeOn(s) {
       && acct[UPG.MENU_BASE]?.hasAccount === true && acct[UPG.MENU_BASE].request === true,
     JSON.stringify({ extend: ext && [ext.version, ext.blocked, ext.hasCode], acct }))
   judgeRecordsOn(s)
+  judgeCheckupOn(s)
+}
+
+/** 第 2 期第 2 步(V17 / V18):数据格式变了 · 等你确认的真窗口那一路;换版汇总信的内容。 */
+function judgeCheckupOn(s) {
+  const { base, cmd } = s.versions
+  const D = s.data || {}, Dc = D.cmd || {}
+  const shape = (raw) => { try { const j = JSON.parse(raw); return j.settings && j.settings.dailyLimit === 20 && !('limit' in j.settings) } catch { return false } }
+  const okRec = (() => { try { return JSON.parse(Dc.ok || 'null') } catch { return null } })()
+  check(`V17 第 2 期第 2 步(检查第 6 条「数据格式变了」,真窗口):本机做的拓展「${UPG_DATA_NAME}」在 ${base} 读到 settings.limit = 20;换到 ${cmd}、闪卡那份 JSON 改成新格式后 —— 设置里那一行「数据格式变了 · 等你确认」、写明「settings.limit」没了、有「仍然启用」;它读 JSON 被拒(data-changed),接在「打开复习台」后面那一步照跑;点「仍然启用」后标签没了、读得到新格式(limit 没了)、确认按 ${cmd} 落盘;那份 JSON 全程没被改过`,
+    !!D.made && (D.base?.data || []).includes('20') && D.base?.probe === '20' && !!D.base?.row && !D.base.row.state
+      && Dc.row?.state === 'data-changed' && (Dc.row.line || '').includes('「settings.limit」没了') && Dc.button === 1
+      && Dc.probe === 'error:addon-data-denied:data-changed' && Dc.after1 === Dc.after0 + 1 && Dc.lastData === 'error:addon-data-denied:data-changed'
+      && !!Dc.rowAfter && !Dc.rowAfter.state && Dc.probeAfter === 'undefined' && !!okRec?.versions?.[cmd]
+      && shape(Dc.json) && Dc.jsonAfter === Dc.json,
+    JSON.stringify({ made: D.made, err: D.err, base: D.base, row: Dc.row, button: Dc.button, probe: Dc.probe, after: [Dc.after0, Dc.after1], lastData: Dc.lastData, rowAfter: Dc.rowAfter, probeAfter: Dc.probeAfter, ok: okRec, json: [Dc.json, Dc.jsonAfter === Dc.json] }))
+  const L = s.A.letters[0]
+  const body = L?.body || ''
+  check(`V18 第 2 期第 2 步:换版汇总信按 4.5 的类带名字 ——「从 ${base} 换到 ${cmd}」;「${UPG_NAME[UPG.RENAME]}」在「没对上，已暂停」、「${UPG_DATA_NAME}」在「读的数据格式变了，等你确认」,还有「照常」的那几个;末尾一句指到「设置 › 插件」`,
+    !!L && isSummary(L) && body.includes(`从 ${base} 换到 ${cmd}：`) && body.includes(`1 个没对上，已暂停（「${UPG_NAME[UPG.RENAME]}」）`)
+      && body.includes(`1 个读的数据格式变了，等你确认（「${UPG_DATA_NAME}」）`) && /\d+ 个照常（/.test(body) && body.includes('设置 › 插件'),
+    JSON.stringify({ title: L?.title, body }))
+  if (L) console.log(`NOTE  汇总信原文:${L.title} | ${body.replace(/\n+/g, ' / ')}`)
 }
 
 /** 第 2 期第 1 步(V15 / V16):主窗 localStorage 里按版本落盘的那两份。 */
