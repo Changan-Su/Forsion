@@ -291,6 +291,17 @@ async function runC2() {
         && (await row(sp, C2.notes).locator('[data-addon-own]').innerText()).trim() === S.own && await row(sp, C2.notes).locator('[data-addon-subscribe]').count() === 0
         && (await row(sp, C2.old).locator('[data-addon-subscribe]').getAttribute('data-addon-subscribe')) === 'on')
       await c2Shot(sp, '1-rows')
+      // "Tally pro" needs Tally 9.0.0; the Store has 1.2.0 and Tally is not here: the card offers to install it first, and
+      // going ahead reads the Store version before installing anything → says why, installs and subscribes nothing
+      await row(sp, C2.pro).locator('[data-addon-subscribe]').click(); await sp.locator('[data-addon-confirm]').waitFor()
+      await waitUntil(async () => await sp.locator('[data-addon-confirm-base="missing"]').count() === 1, 10_000)
+      await sp.locator('[data-addon-confirm-go]').click()
+      check('card: Tally\'s Store version is below what "Tally pro" needs → says so; nothing installed or subscribed',
+        await waitUntil(async () => await sp.locator('[data-addon-confirm-note="error"]').count() === 1, 15_000)
+        && !(await installedHere(win)).some((s) => s.startsWith('market-')) && !(await subscribedIds()).includes(C2.pro),
+        await sp.locator('[data-addon-confirm-note="error"]').innerText().catch(() => ''))
+      await c2Shot(sp, '4-card-store-old')
+      await sp.keyboard.press('Escape'); await sp.locator('[data-addon-confirm]').waitFor({ state: 'detached' })
       // subscribe "Tally extra": Tally is missing → installed first
       await row(sp, C2.extra).locator('[data-addon-subscribe]').click(); await sp.locator('[data-addon-confirm]').waitFor()
       await waitUntil(async () => await sp.locator('[data-addon-confirm-base="missing"]').count() === 1, 10_000)
