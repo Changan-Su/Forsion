@@ -154,6 +154,7 @@ describe('卡绑视图(view:):数据源先过该视图的 filters/filterMode', (
 
   it('按名字找,id 兜底;找不到 null', () => {
     expect(viewByName(views, '进行中')?.id).toBe('v2')
+    expect(viewByName(views.map(v => v.id === 'v2' ? { ...v, name: 'New', previousNames: [v.name] } : v), '进行中')?.id).toBe('v2')
     expect(viewByName(views, 'v2')?.id).toBe('v2')
     expect(viewByName(views, '不存在')).toBe(null)
     expect(viewByName(undefined, '进行中')).toBe(null)

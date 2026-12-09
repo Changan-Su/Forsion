@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join, toNamespacedPath } from 'node:path'
 
 vi.mock('electron', () => ({ app: {}, BrowserWindow: class {}, dialog: {}, ipcMain: {} }))
-const { hookMissText, keyEvents, sandboxFilePath } = await import('./sandboxChild')
+const { commandAnswer, hookMissText, keyEvents, samplesMessageBoxCancel, sandboxFilePath, sandboxSelf } = await import('./sandboxChild')
 
 describe('press 的键', () => {
   it('普通键带字符事件(真打进输入框);带 Meta / Ctrl 的是快捷键,不打字;Mod 跟平台走', () => {
@@ -72,5 +72,48 @@ describe('钩子没做成时的说法', () => {
     expect(texts[2]).toMatch(/did not answer within 10s/)
     expect(texts[2]).not.toMatch(/starting/)
     expect(hookMissText({ ok: false, miss: 'closed' }, 'settings')).toMatch(/settings window is not open/)
+  })
+})
+
+// 12-09:宿主自动跑拓展样例的那个子进程(samples 段)
+describe('样例子进程', () => {
+  const env = (info: Record<string, unknown>) => ({ FORSION_SANDBOX: '1', FORSION_SANDBOX_SOCK: 's', FORSION_SANDBOX_TOKEN: 't', FORSION_SANDBOX_PLUGIN: '/p', FORSION_SANDBOX_INFO: JSON.stringify({ pluginId: 'next', ...info }) })
+  it('samples 段:只有样例实例带;baseData 只认 true', () => {
+    expect(sandboxSelf(env({}))?.samples).toBeUndefined()
+    expect(sandboxSelf(env({ samples: { baseData: true } }))?.samples).toEqual({ baseData: true })
+    expect(sandboxSelf(env({ samples: { baseData: 'yes' } }))?.samples).toEqual({ baseData: false })
+    expect(sandboxSelf(env({ samples: {} }))?.samples).toEqual({ baseData: false })
+  })
+
+  it('samples 段的 baseDataBy(12-09 适配拓展):原样透传给渲染层;只收包名样的键、布尔值,最多两项;没有 / 一项也不剩 = 不带这个键', () => {
+    expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: { flashcards: false, 'reading-log': true } } }))?.samples)
+      .toEqual({ baseData: false, baseDataBy: { flashcards: false, 'reading-log': true } })
+    expect(sandboxSelf(env({ samples: { baseData: true, baseDataBy: { 'Bad Key': true, x: 'yes', ok: false } } }))?.samples).toEqual({ baseData: true, baseDataBy: { ok: false } })
+    expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: { a: true, b: true, c: true } } }))?.samples).toEqual({ baseData: false, baseDataBy: { a: true, b: true } })
+    for (const by of [{}, [], 'x', null, { 'Bad Key': true }]) expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: by } }))?.samples, JSON.stringify(by)).toEqual({ baseData: false })
+  })
+
+  it('消息框按「用户取消」答:cancelId 优先;没给照 Esc 规则(标着 cancel / no / 取消 / 否 的第一个),都没有时 defaultId 是 0 且不止一个按钮取 1,否则取 0', () => {
+    expect(samplesMessageBoxCancel({ buttons: ['删除', '保留'], cancelId: 1 })).toEqual({ response: 1, checkboxChecked: false })
+    expect(samplesMessageBoxCancel({ buttons: ['OK', 'Cancel'] })).toEqual({ response: 1, checkboxChecked: false })
+    expect(samplesMessageBoxCancel({ buttons: ['确定', '取消'] }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['Yes', 'No', 'Cancel'] }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['OK'] }).response).toBe(0)
+    expect(samplesMessageBoxCancel(undefined).response).toBe(0)
+    expect(samplesMessageBoxCancel({ cancelId: -1, buttons: ['a', 'no'] }).response).toBe(1)
+    // 渲染层崩溃后的「重新加载 / 退出」框(defaultId 0、没给 cancelId):Esc = 退出,不能回 0(会重载崩溃的页、清掉崩溃计数)(12-09 Codex)
+    expect(samplesMessageBoxCancel({ buttons: ['Reload', 'Quit'], defaultId: 0 }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['重新加载', '退出'], defaultId: 0 }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['OK'], defaultId: 0 }).response).toBe(0)
+    expect(samplesMessageBoxCancel({ buttons: ['A', 'B'], defaultId: 1 }).response).toBe(0)
+  })
+
+  it('command 的回答:setup 等不到 = timeout(样例判跑不起来,不判没过);跑不完 = timeout;钩子没做成 = infra;命令自己的回答原样', () => {
+    expect(commandAnswer({ ok: true, value: { ok: false, setupPending: true, error: 'the add-on or its base plugin was still setting up' } }))
+      .toEqual({ error: 'the add-on or its base plugin was still setting up', timeout: true })
+    expect(commandAnswer({ ok: false, miss: 'timeout', ms: 20_000 })).toMatchObject({ timeout: true, error: expect.stringMatching(/within 20s/) })
+    expect(commandAnswer({ ok: false, miss: 'starting' })).toEqual({ error: 'the sandbox window is still starting', infra: true })
+    expect(commandAnswer({ ok: true, value: { ok: false, error: 'no command "x"' } })).toEqual({ ok: false, error: 'no command "x"' })
+    expect(commandAnswer({ ok: true, value: null })).toMatchObject({ error: expect.any(String) })
   })
 })

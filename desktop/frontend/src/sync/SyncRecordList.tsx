@@ -9,7 +9,7 @@ import { useI18n } from '../i18n'
 import type { SyncRoundRecord } from '../../../shared/vaultSync'
 import { useSyncRecords } from './useSyncRecords'
 import { formatDateTime, formatTime } from '../format/time'
-import { failureText, recordFeedLabel, recordSummary } from './vaultSyncText'
+import { failureDetail, failureText, recordFeedLabel, recordSummary } from './vaultSyncText'
 
 /** 今天的只写时刻「14:32」;别的日子带上日期「11月25日 14:32」(日期时间只走 format/time.ts)。 */
 function timeText(at: number, locale: string, withDate: boolean): string {
@@ -66,7 +66,7 @@ function RecordLine({ r, locale }: { r: SyncRoundRecord; locale: string }) {
             <>
               <div className="vsr-detail-head">{t('vsync.all.failedHead')}</div>
               {r.failed.map((f) => (
-                <div key={f.path} className="vsr-fail" title={f.path}>
+                <div key={f.path} className="vsr-fail" title={failureDetail(f)}>
                   <span className="vsp-path">{f.path}</span>
                   <span className="vsp-faint"> · {failureText(f, r.target, t)}</span>
                 </div>

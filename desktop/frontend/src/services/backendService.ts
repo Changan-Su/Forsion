@@ -946,6 +946,13 @@ export const getBrowserExtension = (t: EngineTarget) =>
 export const resetBrowserExtensionCode = (t: EngineTarget) =>
   request<BrowserExtensionStatus>(t, '/agent/browser-extension/reset-code', { method: 'POST', body: '{}' }, { timeoutMs: 10000 })
 
+/** 按网站放行(12-07):Tangu 在这些网站上点击 / 输入 / 按键 / 后退不再问。名单读不了时引擎回 500(unreadable),由调用方照实说。 */
+export interface BrowserSiteGrant { origin: string; grantedAt: string }
+export const listBrowserSites = (t: EngineTarget) =>
+  request<{ sites: BrowserSiteGrant[] }>(t, '/agent/browser-extension/sites', undefined, { timeoutMs: 5000 })
+export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
+  request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
+
 export const listChannels = (t: EngineTarget) =>
   request<{ available: boolean; channels: ChannelStatus[] }>(t, '/agent/channels')
 

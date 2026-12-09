@@ -615,19 +615,38 @@ export function createStoreSources(o: {
     }
   }
 
-  async function itemOf(cardId: string, opts: { refresh?: boolean } = {}): Promise<{ s: AnySource; index: StoreIndex; it: StoreIndexItem }> {
+  async function itemOf(cardId: string, opts: { refresh?: boolean; withDetail?: boolean; expectedCommit?: string } = {}) {
     await load()
     const parts = splitSourceCardId(cardId)
     const s = parts && find(parts.source)
     if (!parts || !s || state.disabled.includes(s.id)) throw new Error('resolve: source-removed')
-    const { index } = await indexOf(s.id, opts)
-    const it = listed(s, index).find((x) => x.id === parts.item)
+    const { index } = await indexOf(s.id, opts).catch(error => {
+      if (!isBuiltin(s)) throw error
+      return { index: { items: [], truncated: true } as StoreIndex }
+    })
+    let it = listed(s, index).find(entry => entry.id === parts.item)
+    let more: Awaited<ReturnType<typeof collectedDetail>> | undefined
+    if (isBuiltin(s) && (!it || opts.withDetail)) {
+      more = await collectedDetail(parts.item).catch(error => {
+        // A fresh detail can supersede the catalog. During an outage a matching catalog pin
+        // still identifies the same archive. Adapted packages separately require their note.
+        if (!it || (opts.expectedCommit && (it.package.kind !== 'github' || it.package.commit !== opts.expectedCommit))) throw error
+        return undefined
+      })
+      if (more) {
+        const one = parseStoreIndex({ schema: 1, title: BUILTIN_SKILLS_SH.title, items: [more.raw] })
+        const current = listed(s, one).find(entry => entry.id === parts.item)
+        if (current) it = current
+        else if (opts.expectedCommit) throw new Error('resolve: source-item-changed')
+        else more = undefined
+      }
+    }
     if (!it) throw new Error('resolve: source-item-removed')
-    return { s, index, it }
+    return { s, index, it, more }
   }
 
   /** Item detail from the Forsion server (built-in source): SKILL.md and the adaptation. Throws `resolve: …` codes. */
-  async function collectedDetail(itemId: string): Promise<{ readme: string; adapt: AdaptView | null; adaptRaw: unknown }> {
+  async function collectedDetail(itemId: string): Promise<{ readme: string; adapt: AdaptView | null; adaptRaw: unknown; raw: Record<string, unknown> }> {
     const base = (await o.marketBase!().catch(() => '')).replace(/\/+$/, '')
     if (!/^https?:\/\//i.test(base)) throw new Error('resolve: collected-detail-unavailable')
     const url = `${base}${collectedItemPath(itemId)}`
@@ -636,18 +655,17 @@ export function createStoreSources(o: {
     let body: Record<string, unknown>
     try { body = JSON.parse(text) } catch { throw new Error('resolve: collected-detail-unavailable') }
     if (!body || typeof body !== 'object') throw new Error('resolve: collected-detail-unavailable')
-    return { readme: typeof body.readme === 'string' ? body.readme.slice(0, 64 * 1024) : '', adapt: parseAdaptView(body.adapt), adaptRaw: body.adapt }
+    return { readme: typeof body.readme === 'string' ? body.readme.slice(0, 64 * 1024) : '', adapt: parseAdaptView(body.adapt), adaptRaw: body.adapt, raw: body }
   }
 
   /** Card for the detail page. Built-in items read SKILL.md and the adaptation from the server; without it the card still shows. */
   async function detail(cardId: string, locale = o.defaultLocale()): Promise<StoreSourceCard & { readme: string; description?: string; adapt?: AdaptView | null }> {
-    const { s, index, it } = await itemOf(cardId)
+    const { s, index, it, more } = await itemOf(cardId, { withDetail: true })
     const c = card(s, index, it, locale)
     if (!isBuiltin(s)) return { ...c, readme: it.readme ?? '' }
-    const more = await collectedDetail(it.id).catch((e) => { console.warn('[store-sources] collected detail:', errorText(e)); return null })
     // An adaptation made for another commit than the one this card installs isn't shown as this item's.
     const adapt = more?.adapt && more.adapt.commit === c.commit ? more.adapt : null
-    return { ...c, readme: more?.readme || it.readme || '', ...(more ? { adapt } : {}), description: c.summary }
+    return { ...c, readme: more?.readme || it.readme || '', adapt, description: c.summary }
   }
 
   /** One card from the (cached) catalog, without the server detail: chat cards read prerequisites and confirm facts from it. */
@@ -761,8 +779,9 @@ export function createStoreSources(o: {
   }
 
   /** Resolve and download an item. `auto` = the updater: it stops when the package now comes from somewhere else. */
-  async function download(cardId: string, opts: { version?: string; auto?: boolean; onProgress?: (p: DownloadProgress) => void } = {}): Promise<SourceDownload> {
-    const { s, it } = await itemOf(cardId, { refresh: !opts.auto })
+  async function download(cardId: string, opts: { version?: string; expectedCommit?: string; auto?: boolean; onProgress?: (p: DownloadProgress) => void } = {}): Promise<SourceDownload> {
+    const { s, it } = await itemOf(cardId, { refresh: !opts.auto, withDetail: !!opts.expectedCommit, expectedCommit: opts.expectedCommit })
+    if (opts.expectedCommit && (it.package.kind !== 'github' || it.package.commit !== opts.expectedCommit)) throw new Error('resolve: source-item-changed')
     if (opts.version && opts.version !== it.version) throw new Error('resolve: version-unavailable')
     const origin = packageOrigin(it.package)
     // Automatic updates only follow a package whose origin and type match what the user installed. No record of
@@ -850,7 +869,7 @@ export function createStoreSources(o: {
       return {
         cardId: x.cardId, type: x.type, slug: x.slug, name: x.name, version: x.version, sourceId, sourceTitle: s ? titleOf(s, locale) : null,
         removed: !s || state.disabled.includes(sourceId), summary: text(x.summary, 400), author: text(x.author, 80),
-        ...(it?.collected?.upstreamDeleted ? { upstreamDeleted: true } : {}), ...(m && !it ? { delisted: true } : {}),
+        ...(it?.collected?.upstreamDeleted ? { upstreamDeleted: true } : {}), ...(m && !m.index.truncated && m.at >= x.at && !it ? { delisted: true } : {}),
       }
     })
   }

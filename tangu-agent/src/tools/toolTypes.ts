@@ -15,6 +15,9 @@ export interface ToolContext {
   canReadToolOutput?: boolean;
   runReadOnlyTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, parentCallId: string) => Promise<string>;
   toolCallId?: string;
+  /** 审批闸认定的网站(ApprovalDecision.expectSite;主循环与子代理执行时按这一次的决定显式给,不从父上下文继承)。
+   *  浏览器工具动手前现读标签的网站,对不上就不动手(按网站放行,12-07)。 */
+  expectSite?: string;
   /** Nested reads return raw text to the isolated reducer, not directly to the model. */
   ptcRead?: boolean;
   userId: string;

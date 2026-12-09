@@ -506,6 +506,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     const id = api ? activeMainPanel(api)?.id : ws().getActiveLeaf()?.id
     if (id) useNav.getState()[dir](id)
   }
+  window.tangu?.onViewNavigation?.(navGo)
   addCommand({ id: 'nav-back', title: () => app().tr('command.navBack'), keywords: 'back history 后退 历史', hotkey: 'mod+shift+[', run: () => navGo('back') })
   addCommand({ id: 'nav-forward', title: () => app().tr('command.navForward'), keywords: 'forward history 前进 历史', hotkey: 'mod+shift+]', run: () => navGo('forward') })
   addCommand({ id: 'reset-layout', title: () => app().tr('command.resetLayout'), keywords: 'layout reset default 布局 默认 黄金分割', run: () => ws().resetLayout({ undoable: true }) })
@@ -590,11 +591,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         // ⚠️ 开之前先验存在:openNote / openFile 都把「打不开」吞掉(waitForActive 超时也算 resolve),
         //    不验的话拿一个拼错的路径过来会静静地什么都不发生,然后回报「已打开」(Codex 评审 P2-10)。
         const { usePageStore } = await import('./amadeus/store/pageStore')
-        const norm = path.replace(/\\/g, '/').replace(/^\/+/, '')
-        const files = usePageStore.getState().files
-        if (files.length && !files.some((f) => f.replace(/\\/g, '/') === norm)) {
-          throw new Error(`no such file in the vault: ${norm}`)
-        }
+        const { requireVaultEntry } = await import('./amadeus/lib/requireVaultEntry')
+        const norm = await requireVaultEntry(path, usePageStore.getState)
         const nav = await import('./amadeusNav')
         const newTab = a.new_tab === true ? { newTab: true } : undefined
         if (typeof a.heading === 'string' && a.heading) await nav.openNoteAtHeading(norm, a.heading)

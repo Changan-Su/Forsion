@@ -1,0 +1,318 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setAddonsEnabledForTest } from '../amadeus/plugins/addons/flag'
+import type { AmadeusPlugin } from '../amadeus/plugins/types'
+import { useApp } from '../stores/appStore'
+import {
+  baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
+  sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
+} from './marketSubscriptions'
+
+const plugin = (id: string, version: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version, setup: () => {}, ...extra }) as AmadeusPlugin
+const sub = (itemId: string, extra: Partial<Subscription> = {}): Subscription => ({
+  itemId,
+  subscribedAt: '2026-12-09T00:00:00Z',
+  available: true,
+  reason: null,
+  absorbed: [],
+  item: { id: itemId, name: `Add-on ${itemId}`, type: 'amadeus-plugin', installSlug: `market-${itemId}`, addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0' }] } } as Subscription['item'],
+  install: { id: itemId, installSlug: `market-${itemId}`, type: 'amadeus-plugin', version: '1.0.0' },
+  ...extra,
+})
+
+function env(over: Partial<RestoreEnv> & { items?: Subscription[]; have?: string[]; plugins?: AmadeusPlugin[] } = {}) {
+  const have = new Set(over.have ?? [])
+  const said: Array<[string, boolean | undefined]> = []
+  const installs: string[] = []
+  let epoch = 0
+  const e: RestoreEnv & { said: typeof said; installs: string[]; bump: () => void } = {
+    ready: () => true,
+    supported: async () => true,
+    account: async () => 'acc-1',
+    list: async () => ({ limit: 500, items: over.items ?? [] }) as SubscriptionList,
+    installed: async () => ({ 'amadeus-plugin': [...have].map((slug) => ({ slug, version: '1.0.0' })) }),
+    plugins: () => over.plugins ?? [plugin('market-p-tally', '1.2.0', { packageId: 'tally' })],
+    fits: async () => true,
+    install: vi.fn(async (itemId: string) => { installs.push(itemId); have.add(`market-${itemId}`); return { type: 'amadeus-plugin', id: `market-${itemId}` } }),
+    after: vi.fn(async () => {}),
+    say: (text, error) => { said.push([text, error]) },
+    epoch: () => epoch,
+    said,
+    installs,
+    bump: () => { epoch++ },
+    ...over,
+  }
+  return e
+}
+
+beforeEach(() => { localStorage.clear(); resetSubscriptionsForTest() })
+afterEach(() => { delete (window as any).tangu; setAddonsEnabledForTest(undefined); vi.restoreAllMocks() })
+
+describe('server calls', () => {
+  it('lists defensively, subscribes without a body (keeps the data-access choice), unsubscribes, and keeps the server wording', async () => {
+    const calls: Array<{ path: string; method?: string; body?: unknown }> = []
+    ;(window as any).tangu = {
+      cloudFetch: async (req: { path: string; method?: string; body?: unknown }) => {
+        calls.push(req)
+        if (req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [
+          { itemId: 'a1', available: true, reason: null, item: { id: 'a1', name: 'A1' }, install: { id: 'a1', installSlug: 'market-a1', type: 'amadeus-plugin', version: '1.0.0', minAppVersion: '2.0.0', platforms: ['desktop', 3] }, absorbedBy: [{ parentId: 'p', version: '2.1.0', match: 'same' }, 'junk'] },
+          { itemId: 'gone', available: false, reason: 'deleted', item: null, install: null },
+          'junk', { itemId: '' },
+        ] } }
+        if (req.method === 'PUT') return { status: 400, json: { detail: '这个不能订阅', detailEn: 'Cannot subscribe', error: 'market_subscription_parent_closed' } }
+        return { status: 200, json: { itemId: 'a1', subscribed: false } }
+      },
+    }
+    const list = await listSubscriptions()
+    expect(list.items.map((x) => x.itemId)).toEqual(['a1', 'gone'])
+    expect(list.items[0].install).toMatchObject({ installSlug: 'market-a1', minAppVersion: '2.0.0', platforms: ['desktop'] })
+    expect(list.items[0].absorbed).toEqual([{ parentId: 'p', version: '2.1.0' }])
+    expect(list.items[1]).toMatchObject({ available: false, reason: 'deleted', item: null, install: null })
+    const err = await subscribeAddon('a1').catch((e) => e)
+    expect(err).toBeInstanceOf(SubscriptionError)
+    expect(err).toMatchObject({ status: 400, code: 'market_subscription_parent_closed' })
+    expect(calls.find((c) => c.method === 'PUT')).toEqual({ path: '/market/items/a1/subscription', method: 'PUT' }) // no body: dataAccess untouched
+    await unsubscribeAddon('a1')
+    expect(calls.at(-1)).toEqual({ path: '/market/items/a1/subscription', method: 'DELETE' })
+  })
+
+  it('reads "my submissions" once per account and treats a failure as none', async () => {
+    let n = 0
+    ;(window as any).tangu = { cloudFetch: async () => { n++; return n === 1 ? { status: 500 } : { status: 200, json: { items: [{ id: 'mine-1' }, { id: 7 }] } } } }
+    expect([...(await myItemIds('acc-1'))]).toEqual([])
+    expect([...(await myItemIds('acc-1'))]).toEqual(['mine-1']) // a failure is not kept
+    expect([...(await myItemIds('acc-1'))]).toEqual(['mine-1'])
+    expect(n).toBe(2)
+    await myItemIds('acc-2')
+    expect(n).toBe(3)
+  })
+
+  it('reads an original plugin as missing / too old / ready by package id and minVersion', () => {
+    const here = [plugin('market-p', '1.2.0', { packageId: 'tally' }), plugin('local-only', '3.0.0')]
+    expect(baseState({ packageId: 'tally', minVersion: '1.0.0' }, here)).toBeNull()
+    expect(baseState({ packageId: 'tally', minVersion: '1.5.0' }, here)).toBe('old')
+    expect(baseState({ packageId: 'local-only', minVersion: null }, here)).toBeNull()
+    expect(baseState({ packageId: 'nope', minVersion: null }, here)).toBe('missing')
+  })
+})
+
+describe('restore on this device', () => {
+  it('installs what is subscribed, listed and not here when its original plugin is here; one summary', async () => {
+    const e = env({ items: [sub('a1'), sub('a2')] })
+    const out = await restoreSubscriptions(e)
+    expect(out?.installed).toEqual(['a1', 'a2'])
+    expect(e.after).toHaveBeenCalledTimes(2)
+    expect(e.said).toEqual([['装回了 2 个订阅的拓展。', false]])
+    expect(deviceRecord('acc-1').seen).toEqual(['a1', 'a2'])
+    // the next round has nothing to do and says nothing
+    const again = env({ items: [sub('a1'), sub('a2')], have: ['market-a1', 'market-a2'] })
+    expect((await restoreSubscriptions(again))?.installed).toEqual([])
+    expect(again.said).toEqual([])
+  })
+
+  it('never installs what is not available, not an add-on, or whose install answer is for another item', async () => {
+    const e = env({ items: [
+      sub('gone', { available: false, reason: 'deleted', item: null, install: null }),
+      sub('hidden', { available: false, reason: 'unlisted', install: null }),
+      sub('plain', { item: { id: 'plain', name: 'Plain', type: 'amadeus-plugin', installSlug: 'market-plain' } as Subscription['item'] }),
+      sub('theme', { install: { id: 'theme', installSlug: 'market-theme', type: 'theme', version: '1.0.0' } }),
+      sub('swap', { install: { id: 'other-item', installSlug: 'market-other-item', type: 'amadeus-plugin', version: '1.0.0' } }),
+    ] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(Object.values(out!.skipped)).toEqual(['unavailable', 'unavailable', 'unavailable', 'unavailable', 'unavailable'])
+    expect(e.said).toEqual([])
+  })
+
+  it('never installs a content add-on through the plugin install path (files for the original plugin, installed another way)', async () => {
+    const content = { ...sub('c1').item!, addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } } as Subscription['item']
+    const e = env({ items: [sub('c1', { item: content }), sub('f1')] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['f1'])
+    expect(out!.skipped).toEqual({ c1: 'content' })
+    expect(deviceRecord('acc-1').failed).toEqual({})
+  })
+
+  it('leaves for later: original plugin missing / too old / a placeholder; an add-on that does not fit this app', async () => {
+    const parent = (extra: object) => ({ addon: { kind: 'feature', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0', ...extra }] } })
+    const item = (id: string, extra: object) => ({ ...sub(id).item!, ...parent(extra) }) as Subscription['item']
+    const e = env({
+      items: [sub('old', { item: item('old', { minVersion: '9.0.0' }) }), sub('ph', { item: item('ph', { placeholder: true }) }), sub('nofit'), sub('nobase', { item: item('nobase', { packageId: 'missing' }) })],
+      fits: async (ins) => ins.id !== 'nofit',
+    })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped).toEqual({ old: 'base', ph: 'base', nofit: 'incompatible', nobase: 'base' })
+    expect(deviceRecord('acc-1').failed).toEqual({}) // none of these count as failures
+  })
+
+  it('does not put back what was removed on this device; an installed one is remembered as had', async () => {
+    markInstalledHere('acc-1', 'removed')
+    const e = env({ items: [sub('removed'), sub('present')], have: ['market-present'] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped).toEqual({ removed: 'removed-here', present: 'here' })
+    expect(deviceRecord('acc-1').seen).toEqual(['removed', 'present'])
+    forgetHere('acc-1', 'removed') // unsubscribed: forgotten, so a later subscription restores again
+    expect(deviceRecord('acc-1').seen).toEqual(['present'])
+  })
+
+  it('records a failure with its reason, retries next round, stops after two in a row', async () => {
+    const failing = () => env({ items: [sub('bad')], install: vi.fn(async () => { throw new Error('install: plugin id taken') }) })
+    const first = failing()
+    expect((await restoreSubscriptions(first))?.failed).toEqual(['bad'])
+    expect(first.said).toEqual([['1 个订阅的拓展没装上，原因见商店 › 已安装。', true]])
+    expect(deviceRecord('acc-1').failed.bad).toMatchObject({ n: 1, reason: 'install: plugin id taken' })
+    await restoreSubscriptions(failing())
+    expect(deviceRecord('acc-1').failed.bad.n).toBe(MAX_FAILS)
+    const third = failing()
+    const out = await restoreSubscriptions(third)
+    expect(third.install).not.toHaveBeenCalled()
+    expect(out!.skipped.bad).toBe('failed')
+    expect(third.said).toEqual([])
+  })
+
+  it('reads the install records again right before installing (another round may have installed it meanwhile)', async () => {
+    let reads = 0
+    const e = env({ items: [sub('a1')] })
+    e.installed = async () => ({ 'amadeus-plugin': ++reads > 1 ? [{ slug: 'market-a1', version: '1.0.0' }] : [] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped.a1).toBe('here')
+    expect(e.said).toEqual([])
+  })
+
+  it('keeps each account to its own record', async () => {
+    await restoreSubscriptions(env({ items: [sub('a1')] }))
+    expect(deviceRecord('acc-1').seen).toEqual(['a1'])
+    expect(deviceRecord('acc-2').seen).toEqual([])
+  })
+
+  it('signed out: asks nothing', async () => {
+    const e = env({ account: async () => null, list: vi.fn(async () => ({ limit: 500, items: [] })) })
+    expect(await restoreSubscriptions(e)).toBeNull()
+    expect(e.list).not.toHaveBeenCalled()
+  })
+
+  it('the account changes while the list is read: that list is not used', async () => {
+    const e = env({ items: [sub('a1')] })
+    const list = e.list
+    e.list = async () => { const l = await list(); e.bump(); return l }
+    expect(await restoreSubscriptions(e)).toBeNull()
+    expect(e.installs).toEqual([])
+  })
+
+  it('the account changes mid-round: installs nothing more', async () => {
+    const e = env({ items: [sub('a1'), sub('a2'), sub('a3')] })
+    const install = e.install
+    e.install = vi.fn(async (id: string) => { const r = await install(id); e.bump(); return r })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual(['a1'])
+    expect(out!.installed).toEqual(['a1'])
+  })
+
+  it('one round at a time; a sign-in during a round gets one more round after it, a repeat of the same one does not', async () => {
+    let lists = 0
+    let release!: () => void
+    const gate = new Promise<void>((r) => { release = r })
+    const e = env({ items: [], list: async () => { lists++; if (lists === 1) await gate; return { limit: 500, items: [] } } })
+    const a = runRestore(e)
+    expect(runRestore(e)).toBe(a) // the same sign-in again: no new round
+    release()
+    await a
+    expect(lists).toBe(1)
+    let release2!: () => void
+    const gate2 = new Promise<void>((r) => { release2 = r })
+    lists = 0
+    const e2 = env({ items: [], list: async () => { lists++; if (lists === 1) await gate2; return { limit: 500, items: [] } } })
+    const b = runRestore(e2)
+    e2.bump() // a sign-in while that round reads its list: that round stops, one more round runs for the new account
+    expect(runRestore(e2)).toBe(b)
+    release2()
+    await b
+    expect(lists).toBe(2)
+  })
+
+  it('a sign-in while the startup round is still asking whether the server has add-ons is not dropped', async () => {
+    let lists = 0
+    let answer!: (v: boolean) => void
+    const e = env({ items: [], list: async () => { lists++; return { limit: 500, items: [] } } })
+    let first = true
+    e.supported = () => (first ? (first = false, new Promise<boolean>((r) => { answer = r })) : Promise.resolve(true))
+    const a = runRestore(e)
+    await Promise.resolve()
+    e.bump(); runRestore(e) // signed in meanwhile
+    answer(false) // the startup probe (signed out) says no
+    await a
+    expect(lists).toBe(1)
+  })
+
+  it('nothing before the plugins load or with the server switch off', async () => {
+    let lists = 0
+    await runRestore(env({ ready: () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
+    await runRestore(env({ supported: async () => false, list: async () => { lists++; return { limit: 500, items: [] } } }))
+    expect(lists).toBe(0)
+  })
+
+  it('a row whose card is another item\'s is not installed', async () => {
+    const e = env({ items: [sub('a1', { item: { ...sub('other').item! } })] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped.a1).toBe('unavailable')
+  })
+
+  it('the account moves while the last checks run: no install, no summary', async () => {
+    const e = env({ items: [sub('a1')] })
+    e.fits = async () => { e.bump(); return true }
+    await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(e.said).toEqual([])
+  })
+
+  it('an original plugin whose version cannot be compared is not taken as new enough', () => {
+    expect(baseState({ packageId: 'tally', minVersion: '1.0.0' }, [plugin('market-p', 'dev', { packageId: 'tally' })])).toBe('old')
+  })
+})
+
+describe('the summary', () => {
+  it('waits for the first-run guide to close (the main window shows no notices under it)', () => {
+    const toast = vi.fn()
+    const was = useApp.getState()
+    useApp.setState({ toast, onboarding: true })
+    try {
+      sayAfterOnboarding('装回了 1 个订阅的拓展。')
+      expect(toast).not.toHaveBeenCalled()
+      useApp.setState({ onboarding: false })
+      useApp.setState({ onboarding: false })
+      expect(toast).toHaveBeenCalledTimes(1)
+      sayAfterOnboarding('again')
+      expect(toast).toHaveBeenCalledTimes(2)
+    } finally { useApp.setState({ toast: was.toast, onboarding: was.onboarding }) }
+  })
+})
+
+describe('starting', () => {
+  it('with "Plugin add-ons" off (the default) it does not even listen, let alone ask', () => {
+    const cloudFetch = vi.fn()
+    const onAuthChanged = vi.fn()
+    ;(window as any).tangu = { cloudFetch, marketInstall: vi.fn(), onAuthChanged, authStatus: vi.fn() }
+    setAddonsEnabledForTest(false)
+    startSubscriptionRestore()
+    expect(onAuthChanged).not.toHaveBeenCalled()
+    expect(cloudFetch).not.toHaveBeenCalled()
+  })
+
+  it('not on a phone or in the plugin sandbox; on the desktop it follows sign-ins', () => {
+    const onAuthChanged = vi.fn()
+    setAddonsEnabledForTest(true)
+    ;(window as any).tangu = { cloudFetch: vi.fn(), marketInstall: vi.fn(), onAuthChanged, mobile: true }
+    startSubscriptionRestore()
+    ;(window as any).tangu = { cloudFetch: vi.fn(), marketInstall: vi.fn(), onAuthChanged, sandbox: {} }
+    startSubscriptionRestore()
+    expect(onAuthChanged).not.toHaveBeenCalled()
+    ;(window as any).tangu = { cloudFetch: vi.fn(), marketInstall: vi.fn(), onAuthChanged }
+    startSubscriptionRestore()
+    startSubscriptionRestore()
+    expect(onAuthChanged).toHaveBeenCalledTimes(1)
+  })
+})

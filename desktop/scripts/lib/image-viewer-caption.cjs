@@ -75,7 +75,7 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
     }, c.zoom)
     await win.waitForTimeout(500)
     await win.locator('#tocmsg-u1 .att-tile--img img').first().click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     const g = await win.evaluate(() => {
       const root = document.documentElement, overlay = navigator.windowControlsOverlay
@@ -87,7 +87,7 @@ exports.checkWindowsCaption = async ({ app, win, check, closed, shots }) => {
       const captionWidth = area && innerWidth - area.right
       return { width: innerWidth, overlay: overlay?.visible, area: area?.toJSON(), captionWidth,
         reserved: parseFloat(root.style.getPropertyValue('--windows-caption-width')), marker: root.hasAttribute('data-tab-titlebar'),
-        compact: !!document.querySelector('.iv.is-compact'), more: !!document.querySelector('.iv-more'), buttons,
+        compact: !!document.querySelector('.forsion-image-viewer.is-compact'), more: !!document.querySelector('.iv-more'), buttons,
         points: [...buttons, ...['minimize', 'maximize', 'close'].map((name, i) => ({ name, x: area.right + captionWidth * (i + .5) / 3, y: area.height / 2 }))] }
     })
     check(`${c.name}: real Windows caption geometry is active`, g.marker && g.overlay && g.captionWidth > 100 && Math.abs(g.reserved - g.captionWidth) < 1, g)

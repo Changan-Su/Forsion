@@ -12,12 +12,14 @@ export const PLUGIN_SANDBOX_CAPABILITY = 'plugin.sandbox'
 /** 11-15 起的桌面多声明这一个:认得 settings 动作、`window` 参数和 command 的 `allowPending`。老桌面不认 window,
  *  会把「设置窗口里的点击」静默做在主窗上 —— 引擎没看到它就不发这几样(settings 直接说桌面太旧)。 */
 export const PLUGIN_SANDBOX_V2_CAPABILITY = 'plugin.sandbox-v2'
+/** 12-09 起的桌面多声明这一个:认得 samples 动作(跑被测拓展自带的样例)。command 带回返回值不需要它(老桌面不带就不报)。 */
+export const PLUGIN_SANDBOX_SAMPLES_CAPABILITY = 'plugin.sandbox-samples'
 export const PLUGIN_SANDBOX_NS = 'plugin'
 
 /** plugin_sandbox(起停,要审批)的动作。 */
 export const SANDBOX_CONTROL_OPS = ['start', 'stop', 'reset'] as const
 /** plugin_sandbox_inspect(只看 / 在沙箱里点,不审批)的动作。read 之后的几个(11-03 起)、settings(11-15 起)老桌面不认,回 unknown。 */
-export const SANDBOX_INSPECT_OPS = ['status', 'screenshot', 'logs', 'command', 'read', 'click', 'type', 'press', 'scroll', 'space', 'files', 'settings'] as const
+export const SANDBOX_INSPECT_OPS = ['status', 'screenshot', 'logs', 'command', 'read', 'click', 'type', 'press', 'scroll', 'space', 'files', 'settings', 'samples'] as const
 /** read / click / type / press / scroll / screenshot 的 `window`:缺省主窗;settings = settings 动作打开的设置窗口(11-15 起)。 */
 export const SANDBOX_WINDOWS = ['main', 'settings'] as const
 /** 会动沙箱界面的那几个:做完等界面落定、截一张,带上这期间插件新写的 console 与弹出的提示。 */
@@ -70,9 +72,15 @@ export interface SandboxStatus {
   /** 这份开发副本装没装进用户自己的 Forsion,装的是不是同一份。 */
   installed: SandboxInstalled | null
   // ── 12-05 起:被测的是插件拓展(manifest `extends`)时父进程填上(普通插件 / 老桌面 = null)──
-  /** 沙箱从用户那份 Forsion 拷进来的原插件,和用户那份的「插件拓展」开关。 */
+  /** 沙箱从用户那份 Forsion 拷进来的原插件,和用户那份的「插件拓展」开关。叠在两个原插件上的适配拓展:= 第一个(extends[0])。 */
   addon: SandboxAddon | null
+  // ── 12-09 起(插件拓展第 2 期第 5 步「适配拓展」):父进程填,子进程不报;老桌面不报 = [] ──
+  /** 被测拓展的全部原插件,按 extends 的顺序一项一个(没装的那项 found = false):单原插件的拓展 = [addon],适配拓展 = 两项;
+   *  普通插件 = []。没有这一项的老桌面看 addon。 */
+  addons: SandboxAddon[]
 }
+/** 状态里 addons 最多几项(manifest extends 最多两项:ipc.ts ADDON_MAX_BASES)。 */
+export const SANDBOX_ADDON_BASES_MAX = 2
 
 /**
  * 被测插件是拓展时:沙箱同时装上原插件(从用户那份 Forsion 的 plugins/ 里按包名找、只拷包),沙箱自己的「插件拓展」开关打开。
@@ -124,7 +132,8 @@ export function parseSandboxInstalled(v: unknown): SandboxInstalled | null {
 }
 
 /** 动作做完的回执(read / click / type / press / scroll / space / files / settings),挂在桌面回来的 text 的 `action` 键上。
- *  command 另有一个键:`command: { pending: true }` = 命令开始了、一两秒内没跑完(多半在等它自己弹的框;11-15 起)。 */
+ *  command 另有一个键:`command: { pending: true }` = 命令开始了、一两秒内没跑完(多半在等它自己弹的框;11-15 起);
+ *  `command: { result: SandboxCommandValue }` = 跑完了,命令函数的返回值(12-09 起,见下)。 */
 export interface SandboxActionReport {
   /** 宿主的话(英文):做了什么。 */
   did: string
@@ -205,6 +214,9 @@ export function parseSandboxStatus(raw: unknown): SandboxStatus | null {
     filesArmed: (ARMED as readonly string[]).includes(o.filesArmed as string) ? (o.filesArmed as SandboxStatus['filesArmed']) : null,
     installed: parseSandboxInstalled(o.installed),
     addon: parseSandboxAddon(o.addon),
+    addons: Array.isArray(o.addons)
+      ? o.addons.slice(0, SANDBOX_ADDON_BASES_MAX).flatMap((x) => { const a = parseSandboxAddon(x); return a ? [a] : [] })
+      : [],
   })
 }
 
@@ -252,4 +264,132 @@ export function extractSandboxStatus(result: string | undefined): SandboxStatus 
   const m = result.match(new RegExp(`<${TAG}>([\\s\\S]*?)</${TAG}>\\s*$`))
   if (!m) return null
   try { return parseSandboxStatus(JSON.parse(m[1])) } catch { return null }
+}
+
+// ── 命令的返回值(12-09 起,插件拓展第 2 期第 4 步「样例」)────────────────────────────────────────────────
+//
+// 沙箱跑完一条命令后把命令函数的返回值带回来(以前只回成没成)。只认纯数据:null / 布尔 / 有限数 / 字符串 / 数组 / 普通对象
+// (对象里值为 undefined 的键照 JSON 丢掉);别的(函数、Date、Map、类实例、BigInt、NaN、循环引用、嵌套过深)整个算「不能序列化」,
+// 不悄悄转成别的样子。序列化后超过上限也不截断,给「太大」的标记。返回 undefined(没有 return)单独一种,和「老桌面没报」分开:
+// 老桌面根本没有这个键。
+
+/** 返回值序列化后的上限(UTF-8 字节):和状态一起放进 client_cmd 结果 text 的 48k 帽,留足余量。 */
+export const SANDBOX_COMMAND_VALUE_MAX = 16 * 1024
+/** 嵌套最深几层。 */
+export const SANDBOX_COMMAND_VALUE_DEPTH = 32
+
+export type SandboxCommandValue =
+  | { kind: 'value'; value: unknown }
+  | { kind: 'undefined' }
+  | { kind: 'too-large'; bytes: number }
+  | { kind: 'not-serializable'; reason: string }
+
+const utf8Bytes = (text: string): number => {
+  let b = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if (c < 0x80) b += 1
+    else if (c < 0x800) b += 2
+    else if (c >= 0xd800 && c <= 0xdbff) { b += 4; i++ }
+    else b += 3
+  }
+  return b
+}
+
+/** 一个值能不能原样走 JSON:能 → null;不能 → 原因(英文,给作者 / 模型看)。 */
+function notPlain(v: unknown, depth: number, seen: Set<object>): string | null {
+  if (v === null || typeof v === 'string' || typeof v === 'boolean') return null
+  if (typeof v === 'number') return Number.isFinite(v) ? null : `${v} is not a JSON number`
+  if (typeof v === 'undefined') return null // 只在对象的值里走到(JSON 丢掉这个键);数组里的另判
+  if (typeof v !== 'object') return `a ${typeof v} is not plain data`
+  if (depth > SANDBOX_COMMAND_VALUE_DEPTH) return `nested deeper than ${SANDBOX_COMMAND_VALUE_DEPTH} levels`
+  if (seen.has(v)) return 'it refers to itself (a cycle)'
+  seen.add(v)
+  try {
+    if (Array.isArray(v)) {
+      for (const x of v) {
+        if (x === undefined) return 'an array holds undefined'
+        const why = notPlain(x, depth + 1, seen)
+        if (why) return why
+      }
+      return null
+    }
+    const proto = Object.getPrototypeOf(v)
+    if (proto !== Object.prototype && proto !== null) return `a ${(v as object).constructor?.name || 'class instance'} is not plain data`
+    for (const x of Object.values(v as Record<string, unknown>)) {
+      const why = notPlain(x, depth + 1, seen)
+      if (why) return why
+    }
+    return null
+  } finally { seen.delete(v) }
+}
+
+/** 命令函数的返回值 → 带回去的那一份(沙箱子进程里调)。 */
+export function toSandboxCommandValue(v: unknown, maxBytes = SANDBOX_COMMAND_VALUE_MAX): SandboxCommandValue {
+  // 永不抛:取值时抛错的 getter / Proxy 也只算「不是纯数据」,命令本身照旧算跑成了(Codex 12-09)
+  try { return commandValueOf(v, maxBytes) } catch (e) { return { kind: 'not-serializable', reason: `reading it threw: ${(e instanceof Error ? e.message : String(e)).slice(0, 180)}` } }
+}
+function commandValueOf(v: unknown, maxBytes: number): SandboxCommandValue {
+  if (v === undefined) return { kind: 'undefined' }
+  const why = notPlain(v, 0, new Set())
+  if (why) return { kind: 'not-serializable', reason: why.slice(0, 200) }
+  let text: string
+  try { text = JSON.stringify(v) } catch (e) { return { kind: 'not-serializable', reason: (e instanceof Error ? e.message : String(e)).slice(0, 200) } }
+  const bytes = utf8Bytes(text)
+  if (bytes > maxBytes) return { kind: 'too-large', bytes }
+  return { kind: 'value', value: JSON.parse(text) }
+}
+
+/** 来自桌面(不可信)的那一份 → 规整后的;不像就回 null(= 没报,老桌面)。值再过一遍同样的检查。 */
+export function parseSandboxCommandValue(raw: unknown): SandboxCommandValue | null {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  if (!r) return null
+  if (r.kind === 'undefined') return { kind: 'undefined' }
+  if (r.kind === 'too-large') return { kind: 'too-large', bytes: n(r.bytes) }
+  if (r.kind === 'not-serializable') return { kind: 'not-serializable', reason: s(r.reason, 200) }
+  if (r.kind === 'value' && 'value' in r) {
+    const again = toSandboxCommandValue(r.value)
+    return again.kind === 'undefined' ? null : again
+  }
+  return null
+}
+
+// ── samples 动作(12-09 起):在开着的沙箱里把被测拓展自带的样例逐条跑一遍 ─────────────────────────────────────
+//
+// 样例 = 拓展包里 manifest `samples` 指的那个 JSON(格式见桌面 desktop/shared/addonSamples.ts 与插件手册「拓展自带的样例」)。
+// 每条用例按顺序跑几条已登记的命令,拿最后一条的返回值和期望比。回执挂在桌面回来的 text 的 `samples` 键上。
+
+export type SandboxSampleOutcome = 'passed' | 'failed' | 'error'
+export interface SandboxSampleCaseReport {
+  name: string
+  outcome: SandboxSampleOutcome
+  /** 没过 / 出错时:哪一步(从 1 数)、期望什么、得到什么(都是截短的文字,插件的字)。 */
+  step?: number
+  expected?: string
+  got?: string
+}
+export interface SandboxSamplesReport {
+  /** 样例读不了 / 不是拓展 / 没带样例:说明(英文),这时 cases 为空;跑到某一步沙箱没回答(命令 20 秒没跑完 / 沙箱没了)也写在这里,
+   *  说清是哪条哪步,前面跑完的照列在 cases 里。 */
+  error?: string
+  cases: SandboxSampleCaseReport[]
+}
+const OUTCOMES: readonly SandboxSampleOutcome[] = ['passed', 'failed', 'error']
+export function parseSandboxSamples(raw: unknown): SandboxSamplesReport | null {
+  const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+  if (!r || !Array.isArray(r.cases)) return null
+  return {
+    ...(typeof r.error === 'string' && r.error ? { error: s(r.error, SANDBOX_LIMITS.reason) } : {}),
+    cases: r.cases.slice(0, SANDBOX_LIMITS.list).flatMap((x) => {
+      const c = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
+      if (!c || typeof c.name !== 'string' || !OUTCOMES.includes(c.outcome as SandboxSampleOutcome)) return []
+      return [{
+        name: s(c.name, SANDBOX_LIMITS.item),
+        outcome: c.outcome as SandboxSampleOutcome,
+        ...(typeof c.step === 'number' && Number.isInteger(c.step) && c.step > 0 ? { step: c.step } : {}),
+        ...(typeof c.expected === 'string' ? { expected: s(c.expected, SANDBOX_LIMITS.reason) } : {}),
+        ...(typeof c.got === 'string' ? { got: s(c.got, SANDBOX_LIMITS.reason) } : {}),
+      }]
+    }),
+  }
 }

@@ -69,6 +69,8 @@ export const ENGINE_ROUTES: readonly EngineRoute[] = [
   { method: 'GET', path: '/agent/browser-extension', access: 'deny-remote', src: 'routes/browserExtension.ts', why: 'browser extension pairing credentials' },
   { method: 'POST', path: '/agent/browser-extension/reload-clients', access: 'deny-remote', src: 'routes/browserExtension.ts', why: 'reloads the browser extension on the local machine' },
   { method: 'POST', path: '/agent/browser-extension/reset-code', access: 'deny-remote', src: 'routes/browserExtension.ts', why: 'rotates browser extension pairing credentials' },
+  { method: 'DELETE', path: '/agent/browser-extension/sites', access: 'deny-remote', src: 'routes/browserExtension.ts', why: 'revokes an allowed site (approval policy)' },
+  { method: 'GET', path: '/agent/browser-extension/sites', access: 'deny-remote', src: 'routes/browserExtension.ts', why: 'sites the user allowed browser actions on (approval policy)' },
   { method: 'GET', path: '/agent/channels', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel config is local-only' },
   { method: 'PUT', path: '/agent/channels/:kind/config', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel config is local-only' },
   { method: 'POST', path: '/agent/channels/:kind/connect', access: 'deny-remote', src: 'routes/channels.ts', why: 'channel binding is local-only (design appendix C)' },

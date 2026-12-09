@@ -35,6 +35,7 @@ const check = (name, ok, detail) => {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail !== undefined ? '  | ' + (typeof detail === 'string' ? detail : JSON.stringify(detail)) : ''}`)
 }
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
+const EXT_DELAY_MS = 1500
 async function waitFor(fn, timeout = 8000) {
   const end = Date.now() + timeout
   while (Date.now() < end) {
@@ -57,7 +58,17 @@ async function main() {
   }
   const stub = await startStubEngine({
     sessions: [], messages: [], agents: [], engines: [],
-    override: async ({ path: p, method }) => (p === '/agent/special/config' && method === 'GET' ? { config: special, defaults: { historianPrompt: '' } } : undefined),
+    override: async ({ path: p, method }) => {
+      if (p === '/agent/special/config' && method === 'GET') return { config: special, defaults: { historianPrompt: '' } }
+      // D5:设置 › 浏览器里「浏览器扩展」面板排在「已放行的网站」上方,真引擎下它的状态晚一拍才回、面板随后长高(12-07 dev 走查)。
+      // 桩里让它晚 EXT_DELAY_MS 再回,搜索跳转得跟着正文长高继续对准目标。
+      if (p === '/agent/browser-extension' && method === 'GET') {
+        await pause(EXT_DELAY_MS)
+        return { enabled: true, port: 47655, listening: true, error: '', connected: false, clients: [], extensionId: 'e2e', extensionDir: path.join(home, 'clip'), code: 'tangu:47655:e2e', lastClient: null }
+      }
+      if (p === '/agent/browser-extension/sites' && method === 'GET') return { sites: [{ origin: 'https://example.com', grantedAt: '2026-12-07T08:00:00.000Z' }] }
+      return undefined
+    },
   })
   const userdata = path.join(home, 'userdata')
   for (const dir of [userdata, `${userdata}-dev`]) {
@@ -274,6 +285,69 @@ async function main() {
     check('D 按门控该藏的项(外部连接面板 / 托管参数,托管草稿下;本包没有的 Extend 子页)一个都没漏出来', leaked.length === 0, { leaked })
     check('D 结果行的标签都是译文,不是裸 key', rawLabels.length === 0, { rawLabels })
     await search.fill('')
+
+    // ── D5 跳转目标的上方有晚到的面板(12-07 dev 走查:搜「已放行」跳过去停在页顶) ──
+    // 旧实现只滚一次:滚的那一刻正文还矮,滚动被截短;「浏览器扩展」面板随后长出来,把目标挤出可视区。
+    // 现在跳转要跟着正文长高继续对准;用户自己一滚就停手。⚠ 负对照:拿掉 SettingsModal 里的跟随,D5a 必红。
+    const sitesQuery = SETTINGS_SEARCH_INDEX.find((e) => e.id === 'browser-sites').keywords.split(/\s+/)[0]
+    const extLoaded = (f) => f.evaluate(() => document.querySelector('[data-testid="browser-extension-status"]')?.textContent === '未安装')
+    // 同一次求值里取「扩展面板回没回」和目标位置,两次读之间不会插进一帧跟随
+    const snap = (f) => f.evaluate(() => {
+      const el = document.querySelector('[data-setting-anchor="browser-sites"]'), body = document.querySelector('.settings-body')
+      const loaded = document.querySelector('[data-testid="browser-extension-status"]')?.textContent === '未安装'
+      if (!el || !body || el.getBoundingClientRect().height === 0) return { loaded, box: null }
+      return { loaded, box: { top: Math.round(el.getBoundingClientRect().top - body.getBoundingClientRect().top), h: Math.round(el.getBoundingClientRect().height), bodyH: Math.round(body.clientHeight), scrollTop: Math.round(body.scrollTop), scrollHeight: body.scrollHeight } }
+    })
+    const jumpToSites = async (probe) => {
+      const f = await openSettings({ tab: 'connection', probe }) // probe 每轮不同 = 设置按 key 重挂,扩展面板从头加载
+      await f.locator('.settings-nav-search input').fill(sitesQuery)
+      // 记下第一次对准(目标开始闪)那一刻:扩展面板回没回、正文多高
+      await f.evaluate(() => {
+        window.__d5FirstAlign = null
+        const mo = new MutationObserver(() => {
+          if (!document.querySelector('[data-setting-anchor="browser-sites"].is-anchor-flash')) return
+          window.__d5FirstAlign = {
+            loaded: document.querySelector('[data-testid="browser-extension-status"]')?.textContent === '未安装',
+            scrollHeight: document.querySelector('.settings-body')?.scrollHeight ?? 0,
+          }
+          mo.disconnect()
+        })
+        mo.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] })
+      })
+      await f.locator('[data-setting-result="browser-sites"]').click()
+      await waitFor(() => f.evaluate(() => window.__d5FirstAlign !== null), 3000)
+      const first = await f.evaluate(() => window.__d5FirstAlign)
+      // 前置:第一次对准时扩展面板还没回 —— 不然这一轮没有「晚到」,断言是空转
+      return { f, first, late: !!first && !first.loaded }
+    }
+    {
+      const { f, first, late } = await jumpToSites('d5a')
+      fl = f
+      const loaded = await waitFor(() => extLoaded(fl), EXT_DELAY_MS + 4000)
+      await pause(600)
+      const { box } = await snap(fl)
+      // 正文在第一次对准之后确实长高了(面板晚到把目标往下挤),这条才在测「跟随」
+      const grew = !!box && !!first && box.scrollHeight > first.scrollHeight + 100
+      // 目标是这一页最后一块,滚到底也提不到上半:整块在可视区内即可;不然顶部要落在上半
+      const inView = !!box && box.top >= 0 && (box.top + box.h <= box.bodyH + 1 || box.top <= box.bodyH / 2)
+      check('D5a 目标上方的面板晚到:跳到「已放行的网站」后它仍在可视区(整块可见,或顶部在上半)', late && loaded && grew && inView, { first, loaded, grew, box })
+      await fl.screenshot({ path: path.join(shots, 'settings-jump-late-panel.png') })
+    }
+    {
+      const { f, late } = await jumpToSites('d5b')
+      fl = f
+      const b = await fl.locator('.settings-body').boundingBox()
+      await fl.mouse.move(b.x + b.width / 2, b.y + 60)
+      await fl.mouse.wheel(0, -4000)
+      await pause(200)
+      const afterWheel = await snap(fl) // 前置:滚完时扩展面板还没回(否则这一轮测不到「晚到后不拉回」)
+      const loaded = await waitFor(() => extLoaded(fl), EXT_DELAY_MS + 4000)
+      await pause(600)
+      const end = await snap(fl)
+      check('D5b 用户自己滚过就不再抢:面板晚到后滚动位置不被拉回', late && !afterWheel.loaded && loaded && !!afterWheel.box && !!end.box
+        && end.box.scrollHeight > afterWheel.box.scrollHeight + 100 && Math.abs(end.box.scrollTop - afterWheel.box.scrollTop) <= 2,
+      { late, afterWheel, loaded, end })
+    }
     // 英文界面:新文案不漏中文
     await fl.evaluate(() => localStorage.setItem('tangu_locale', 'en'))
     fl = await openSettings({ tab: 'connection', probe: 'en' })

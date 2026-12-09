@@ -88,12 +88,17 @@ export interface ModelTicketsOptions {
 export interface ModelTickets {
   /** A ticket for this visitor's sign-in, or null (no credential, the server refused, still backing off). Never throws. */
   ticketFor(account: string, bearer: string, signal?: AbortSignal): Promise<string | null>
+  /** The credential in use (re-read on the same schedule as for tickets, or now with reload), for the Unit's other calls to
+   *  the account server. null = none. Never throws. */
+  credential(options?: { reload?: boolean }): Promise<DeviceCredential | null>
 }
 
 const RENEW_BEFORE_MS = 30 * 60_000
 /** Not sent when this close to expiry: the engine would refuse it, and a model call could outlive it. */
 const EXPIRY_MARGIN_MS = 60_000
 const RETRY_AFTER_MS = 30_000
+/** The account service stopped this visitor's access to this Unit: ask again only after this long. */
+const STOPPED_RETRY_AFTER_MS = 60_000
 const LOG_EVERY_MS = 60_000
 /** How often a cached ticket is checked against the file: a rotation voids every ticket of the previous credential. */
 const RECHECK_MS = 30_000
@@ -170,6 +175,16 @@ export function createModelTickets(options: ModelTicketsOptions): ModelTickets {
           }
         }
       } catch (error: any) { failed(entry, error?.name === 'TimeoutError' ? 'timed out' : 'server unreachable'); return }
+      if (response.status === 403) {
+        const body: any = await response.json().catch(() => null)
+        if (body?.code === 'ACCESS_STOPPED') {
+          // A refusal for this visitor, not a failure of the service: no ticket, none kept, ask again later.
+          entry.ticket = undefined; entry.credKey = undefined; entry.expMs = 0
+          entry.retryAt = now() + STOPPED_RETRY_AFTER_MS
+          return
+        }
+        failed(entry, 'HTTP 403'); return
+      }
       if (response.status !== 200) { await response.body?.cancel().catch(() => {}); failed(entry, `HTTP ${response.status}`); return }
       const body: any = await response.json().catch(() => null)
       const expMs = ticketExpiry(body?.ticket, account, body?.expiresAt)
@@ -194,13 +209,20 @@ export function createModelTickets(options: ModelTicketsOptions): ModelTickets {
     })
   }
 
+  const recheck = async (force = false) => {
+    if (!force && now() - checkedAt < RECHECK_MS) return
+    checking ??= loadCredential().finally(() => { checking = null })
+    await checking
+  }
+
   return {
+    async credential(options) {
+      try { await recheck(options?.reload === true) } catch { /* the last good credential stays */ }
+      return credential ? { ...credential } : null
+    },
     async ticketFor(account, bearer, signal) {
       try {
-        if (now() - checkedAt >= RECHECK_MS) {
-          checking ??= loadCredential().finally(() => { checking = null })
-          await checking
-        }
+        await recheck()
         const key = createHash('sha256').update(`${account}\0${bearer}`).digest('hex')
         let entry = entries.get(key)
         // Minted with the current credential and not about to expire. A ticket of a rotated credential is dead on the server.
@@ -209,7 +231,8 @@ export function createModelTickets(options: ModelTicketsOptions): ModelTickets {
         if (current && entry!.expMs - now() > RENEW_BEFORE_MS) return current
         if (!entry) {
           if (entries.size >= maxEntries) {
-            for (const [k, e] of entries) if (!e.job && e.expMs <= now()) entries.delete(k)
+            // Expired and not backing off: a refused or stopped visitor keeps its wait even when the table is full.
+            for (const [k, e] of entries) if (!e.job && e.expMs <= now() && e.retryAt <= now()) entries.delete(k)
             if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!)
           }
           entry = { expMs: 0, retryAt: 0 }

@@ -59,6 +59,8 @@ import { renderAboutHuman } from '../agents/humanFolder.js';
 import { getRun, createRun, updateRunStatus, appendStep, listPendingRunsForRecovery, failStaleRuns, completeRunWithMessage } from './runStore.js';
 import { getToolDefinitions, executeTool, macAppShellRoute, getToolCapabilities, listDeferredTools, deferredCatalogSection, deferredUnlocksFromHistory, toolOriginOf, type ToolContext, type ToolOrigin } from '../tools/registry.js';
 import { actionDeliveryNudgeNeeded, ACTION_DELIVERY_CHECK } from './actionDeliveryCheck.js';
+import { completionAuditNotice } from './finishNudge.js';
+import { creationCardNudgeNeeded, CREATION_CARD_CHECK, followUpOutcome, hasCreationCard } from './creationCardCheck.js';
 import { declaredPersistPlaceholder } from '../tools/toolRegistry.js';
 import { multiAccountToolAllowed } from '../tools/multiAccountTools.js';
 import type { DisplayFileItem } from '../tools/toolTypes.js';
@@ -2246,6 +2248,17 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
   // 收尾那一轮的正文(不含中间 preamble——那些已作为 assistant 轮进了 workingMessages;而收尾轮
   // 正文只进 finalContent 不进数组)。Historian fork 判官快照靠它补上「最后的回答」,不重复 preamble。
   let finalTurnText = '';
+  // 收尾补催(完成度审计 / 计划提交 / 视觉交付 / 动作兑现)记下的「催之前」:那条回复(上下文里的那一轮)、催的那条、
+  // 回复原文、催的那一刻的终稿。模型照提示什么都不写就收尾时按没催过收尾(见收尾处 nudgeRestore;作品卡那条另有 creationFollowUp)。
+  // 验证回路不记(它要模型修完再交代;没过还要拦着不发布),一触发就清掉前面记的(Codex 12-08 #1 #4)。
+  let nudgeRestore: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string; contentAt: string; toolsAt: number; cut: boolean } | null = null;
+  // 催之后没多写一个字、除了 todo_write 没调别的工具、催之前那条回复也不是截断的半句:「什么都不写」那条路(Codex 12-08 #2 #3)
+  // 这一段催过(含验证回路):之后空着的那一发一律不当 assistant 轮推进上下文(Codex 12-08 二轮 #3)
+  let nudgedSegment = false;
+  // 验证没过、之后还没再验过一次通过:这期间怎么收尾都不能当没催过(末轮不跑验证,还原会放行发布;Codex 12-08 二轮 #1)
+  let verifyUnresolved = false;
+  const quietSinceNudge = (): boolean => !!nudgeRestore && !nudgeRestore.cut && !verifyUnresolved && finalContent.trimEnd() === nudgeRestore.contentAt.trimEnd()
+    && allToolCalls.slice(nudgeRestore.toolsAt).every((c) => c.function.name === 'todo_write');
   let composedMessage = '';
   let finalTurnNoTools = false; // 收尾那一发请求没带工具头(步数用尽 / 重复工具失败的强制收尾)
   let refusedInRun = false; // 本 run 有过被拦下的一发(插话续跑后 safetyStopped 会复位,这个不复位):收尾时清流式帧
@@ -3515,6 +3528,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const scope = userTurnScope(ac);
     const activeUserTurn = () => scope.pending.size ? undefined : scope.id;
     const applySteering = async (msgs: SteerMsg[]): Promise<void> => {
+      // 作品卡试探还没回来就插进了消息(用户插话 / 审批结局 / 后台结局,不论从哪条路径进来):试探作废,照常答新消息(Codex 12-07 #1)
+      if (msgs.length) cancelCreationProbe('steer');
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
@@ -3564,6 +3579,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       }
       finalContent = '';
       uiLeakRollback = null; // 换了回合:留着的那条已经随上一条消息落库,不再退
+      nudgeRestore = null; // 换了回合:催之前那条回复已随上一段落库
+      nudgedSegment = false;
       finalReasoning = '';
       allToolCalls.length = 0;
       allToolResults.length = 0;
@@ -3879,6 +3896,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (cutoverError) return mkRejected(call, startedAt, parallelGroup, cutoverError, ptc?.parentCallId);
       const decision = await gateToolCall(runId, effCall, {
         sessionId, execMode, approvalMode, modeSessionId, cwd: toolScope.cwd, extraRoots: toolScope.extraRoots, profile,
+        browserSessionId: toolCtx.sessionId, // 浏览器工具按它找绑着的标签(按网站放行,12-07)
         approvalTurnIsCurrent: () => approvalTurn !== undefined && approvalTurn === activeUserTurn(),
         approvalDeferral, userId, agentSlug: activeAgentSlug, park: approvalTray && !ptc, remote, disableHooks: automationDraft,
         // 无人值守(自动化 / Muse):没人能答审批卡 —— 保护路径写入直接拒(Muse ask/agent 档另有 approvalDeferral 排队通道)。
@@ -3904,7 +3922,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 没带 = 用户在审批卡或通道里点了拒绝(中止在上一行已抛 AbortLikeError,不会走到这里)。
         return mkRejected(call, startedAt, parallelGroup, decision.rejectReason || USER_REJECT_REASON, ptc?.parentCallId);
       }
-      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, decision.writeProtect, ptc, decision.userConfirmed ? approvalTurn ?? null : undefined);
+      return runApprovedCall(call, withArgsOverride(effCall, decision), startedAt, parallelGroup, preCtxText, decision.writeProtect, ptc, decision.userConfirmed ? approvalTurn ?? null : undefined, decision.expectSite);
     };
     // 审批时用户改了参数（如修订 bash 命令）→ 用覆盖后的参数执行。
     const withArgsOverride = (effCall: ToolCall, d: ApprovalDecision): ToolCall => (d.argsOverride
@@ -3912,7 +3930,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       : effCall);
     // 放行之后的执行段:执行 → 封顶 → tool_result → PostToolUse。常规调用与「挂起后被批准」的调用共用这一条路。
     // writeProtect:闸门按 known-safe 放行的 git 读命令(没人看过卡)→ 这一次在写拒绝 profile 里跑(G5 方案 B,macOS、宿主沙箱关)。
-    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null): Promise<ExecutedToolCall> => {
+    const runApprovedCall = async (call: ToolCall, execCall: ToolCall, startedAt: number, parallelGroup: string | undefined, preCtxText: string, writeProtect?: boolean, ptc?: { parentCallId: string; signal: AbortSignal }, approvedTurn?: string | null, expectSite?: string): Promise<ExecutedToolCall> => {
       (ptc?.signal ?? ac.signal).throwIfAborted();
       // 意图先落盘(E2):执行前把「已开始」写进这一行 —— 崩在执行中,下次回放说「结局不明,先核对」,而不是「没跑过」。
       // 只读程序里嵌套的调用(ptc)不在 allToolCalls 里,不记。
@@ -3927,7 +3945,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       // however, cannot inherit the next turn's live signal when a parked call resumes.
       const currentApproval = approvedTurn === undefined || approvedTurn === turn;
       const userTurnSignal = currentApproval ? (turn ? scope.lifetime.signal : undefined) : AbortSignal.abort();
-      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
+      const executionContext = { ...toolCtx, userTurnId: currentApproval ? turn : undefined, userTurnSignal, userConfirmedCall: !!turn && turn === approvedTurn, ...(execCall.function.name === 'web_search' ? { modelId: searchModelId } : {}), toolCallId: call.id, expectSite, ...(writeProtect ? { writeProtectShell: true } : {}), ...(ptc ? { ptcRead: true, signal: ptc.signal } : handoffAllowed() ? { steerHandoff } : {}) };
       const result = await executeTool(execCall, executionContext);
       if (result.metadata?.credentialReadDenied === true) amadeusWorkRejected = true;
       if (result.isError && !amadeusWork &&
@@ -4114,7 +4132,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           done = await mkRejected(e.call, Date.now(), e.parallelGroup, d.rejectReason || PARKED_USER_REJECT_REASON);
         } else {
           try {
-            done = await runApprovedCall(e.call, withArgsOverride(e.effCall, d), Date.now(), e.parallelGroup, e.preCtxText, undefined, undefined, d.userConfirmed ? e.approvalTurn ?? null : undefined);
+            done = await runApprovedCall(e.call, withArgsOverride(e.effCall, d), Date.now(), e.parallelGroup, e.preCtxText, undefined, undefined, d.userConfirmed ? e.approvalTurn ?? null : undefined, d.expectSite);
             status = done.toolResult.isError ? 'failed' : 'approved';
             // 「已开始」没落上库 → 没执行(评审 #4):别说成「跑了、失败了」
             notStarted = done.toolResult.content === CALL_NOT_STARTED_RESULT;
@@ -4204,6 +4222,19 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     let sketchNudged = false; // 本轮已命中强视觉信号却没画:收尾前只补催一次,二次仍拒绝则放行
     let uiDocumentRecovered = false; // 文档 JSON 写成了正文、没调用 intelligent_ui:只纠正一次,第二次原样放行
     let actionNudged = false; // 零工具调用却在承诺 / 声称动作:收尾前只催一次(services/actionDeliveryCheck.ts)
+    let creationNudged = false; // 装载了 forsion-creations、回复里没作品卡:收尾前只催一次(services/creationCardCheck.ts)
+    // 刚催过作品卡、紧接着那一发还没回来:这一发是「试探」—— 不直播(token / 思考都不发,也不算屏上看过的半截),
+    // 拼进终稿后桌面认得出卡才一次性发出去;认不出就整段丢掉。replyMsg / nudgeMsg = 催的时候推进上下文的两条(按身份撤,
+    // 不按长度回退:中间可能压缩过、或追加了文件改动提示);replyText = 催之前那条回复(丢掉时还原成真收尾正文)。
+    // 插话 / 审批结局 / 后台结局在这一发之前到了 → 试探作废(只撤催的那条),照常答新消息(Codex 12-07 #1)。
+    let creationFollowUp: { replyMsg: ChatMessage | null; nudgeMsg: ChatMessage; replyText: string } | null = null;
+    const dropWorking = (m: ChatMessage | null | undefined): void => { const i = m ? workingMessages.lastIndexOf(m) : -1; if (i >= 0) workingMessages.splice(i, 1); };
+    const cancelCreationProbe = (why: string, iteration?: number): void => {
+      if (!creationFollowUp) return;
+      dropWorking(creationFollowUp.nudgeMsg);
+      creationFollowUp = null;
+      void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, cancelled: why });
+    };
     let actionAskText = String(input.message || ''); // 兑现兜底看的「用户要了什么」:原话 + 运行中插话(applySteering 追加;Codex 10-02)
     let verifyRounds = 0; // 验证回路已跑次数(整 run 上限 VERIFY_MAX_ROUNDS,最后一次仍红则如实标注收尾)
     let tokensTotal = 0;
@@ -4519,8 +4550,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               acceptedAt = Date.now();
               void publish(runId, 'status', { phase: 'llm_call', stage: 'accepted', iteration, bytes: requestBytes, uploadMs: acceptedAt - attemptStart });
             },
-            onToken: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); partialText += d; inflightText += d; void publish(runId, 'token', { delta: d }); },
-            onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); void publish(runId, 'reasoning', { delta: d }); },
+            onToken: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); partialText += d; if (creationFollowUp) return; inflightText += d; void publish(runId, 'token', { delta: d }); },
+            onReasoning: (d) => { if (sampling.signal.aborted) return; emitted = turnStarted = true; markFrame(); if (creationFollowUp) return; void publish(runId, 'reasoning', { delta: d }); },
             // 会话钉着的模型已被 admin 停用、服务端改用了别的:记进时间线(诊断导出可见),每个 run 只记一次。
             onNotice: (n) => {
               if (n.kind === 'model_fallback' && n.to) searchModelId = n.to;
@@ -4535,7 +4566,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
               markFrame();
               // Stream the raw arg delta so the client can render a live "writing
               // file" preview (it reassembles per tool-call id and extracts path/content).
-              if (info.argsDelta) {
+              if (info.argsDelta && !creationFollowUp) { // 作品卡试探那一发的工具预览也不直播:开场白要先于工具发出,断流重问时不留没执行的预览
                 void publish(runId, 'tool_stream', { id: info.id, name: wireToolName(info.name), delta: info.argsDelta });
               }
               // Keep the throttled generic "生成中…(N 字符)" status for the status bar.
@@ -4569,10 +4600,11 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           }
           if (sampling.signal.aborted && immediateSteers.has(runId)) {
             inflightText = '';
-            if (partialText.trim()) {
+            if (partialText.trim() && !creationFollowUp) {
               appendFinal(partialText);
               workingMessages.push({ role: 'assistant', content: partialText });
             }
+            // 作品卡试探那一发没上屏:半截不并、不进上下文(试探本身在 applySteering 里作废)
             await applySteering(drainSteer(runId));
             void publish(runId, 'status', { phase: 'steering_applied', iteration });
             resumedMidstream = true;
@@ -4629,13 +4661,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const canFree = steered || ((pre === 'down' || pre === 'woke') && runNetLedger.freeResumes < MIDSTREAM_MAX_FREE_RESUMES);
           if (midRa.kind !== 'refuse' && (canFree || midstreamResumes < MIDSTREAM_MAX_RESUMES)) {
             inflightText = '';
-            if (partialText.trim()) {
+            // 作品卡试探那一发断了:屏上什么都没出,半截不并、不切段、不让它「接着写」,原样再问一次(下一发照旧按试探收)
+            const probing = !!creationFollowUp;
+            if (partialText.trim() && !probing) {
               appendFinal(partialText);
               workingMessages.push({ role: 'assistant', content: partialText } as ChatMessage);
             }
-            if (finalContent.trim() || allToolCalls.length) midstreamSegmentPersisted = true;
-            await applySteering([]); // 空注入=纯段切分:半截段收尾落库,客户端关旧段开新段(无用户气泡)
-            workingMessages.push({
+            if (!probing && (finalContent.trim() || allToolCalls.length)) midstreamSegmentPersisted = true;
+            if (!probing) await applySteering([]); // 空注入=纯段切分:半截段收尾落库,客户端关旧段开新段(无用户气泡)
+            if (!probing) workingMessages.push({
               role: 'user',
               content:
                 '<stream_resume>\nYour previous message was cut off mid-stream by a transient network error. Anything you already produced was kept and shown to the user. Continue exactly where you left off — do not repeat content you already wrote; if a tool call was cut off, issue it again in full.\n</stream_resume>',
@@ -4822,7 +4856,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       costTotal += cost;
       if (runCostClosed()) {
         const answer = res.content || partialText;
-        if (!isSafetyStop(res.finishReason) && !looksLikeToolCallText(answer)) inflightText = answer;
+        if (!creationFollowUp && !isSafetyStop(res.finishReason) && !looksLikeToolCallText(answer)) inflightText = answer; // 试探那一发没上屏,不并
         throw runCostError();
       }
       if (automationDraft && res.streamEndedEarly) throw new Error('The model stream ended before it completed the automation message.');
@@ -4832,6 +4866,20 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       if (uiLeakRollback !== null) {
         if (res.content || res.toolCalls?.length) finalContent = uiLeakRollback;
         uiLeakRollback = null;
+      }
+      // 作品卡补催的后半:只认紧接着的这一发(试探,没直播)。它去调工具了(接着干活)→ 照常走,不再丢字,先把没直播的
+      // 那段开场白按终稿的拼法补发出去;收尾时见下方 creationDrop。被安全审核拦下 / 整条写成工具标记 → 当作什么都没写
+      // (丢掉,不接固定文案、不接「该段已丢弃」提示:用户本来就没看到这一发)。
+      const creationFollowUpNow = creationFollowUp;
+      creationFollowUp = null;
+      // 没带卡就当场清空(不等后面各道纠错 / 续跑闸,它们碰不到这一发的字:文档 JSON 纠正、截断续写都不会因它而起,Codex 12-07)
+      if (creationFollowUpNow && (isSafetyStop(res.finishReason) || (!res.toolCalls?.length && !hasCreationCard(res.content || '')))) {
+        res = { ...res, content: '', reasoning: '', outputItems: undefined, toolCalls: [], finishReason: 'stop' };
+      }
+      if (creationFollowUpNow && res.toolCalls?.length) {
+        const pre = String(res.content || '').trim();
+        if (pre) void publish(runId, 'token', { delta: finalContent.trim() ? `\n\n${pre}` : pre });
+        void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: false, tools: true });
       }
       // 被模型的安全审核拦下(借鉴 chat-demo ④,contracts/safetyStop.ts):这一发流出的正文 / 思考丢掉、工具调用不执行,
       // 终稿在此前各轮已成形的正文后面接一句固定文案;不进 workingMessages / Historian 尾巴,步骤只记用量(agent_steps 也是回放源)。
@@ -4918,14 +4966,42 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // (Codex 09-13 #5);末轮被文本兜底解析出来又因不带 tools 而丢弃的调用同理。改成一句可读的停止说明 + 耗尽提示(下方)。
         const leakedText = looksLikeToolCallText(res.content || '');
         const droppedCalls = lastIter && !!res.toolCalls?.length;
-        appendFinal(leakedText ? '' : (res.content || ''));
+        // 作品卡补催之后的那一发:带了卡才并进终稿;没带(模型说「不是在提议」之类)→ 丢掉,终稿还是催之前那条回复。
+        //    认没认上按拼进终稿后的整段判;原回复停在没收口的围栏里时,creationOutcome.text 已先补了一行收口。
+        //    留下:这一发没直播过,按终稿实际追加的那段(空行 + 可能补的收口 + 代码块)一次发出去,直播与终稿逐字对得上
+        //    (桌面 done 时去空白比对,对得上就留直播段 —— 直播里少了那个空行,开栏就粘在句尾、卡出不来,Codex 12-07 #3)。
+        //    丢掉:这一发的正文 / 输出项清空,后面的续跑闸(Stop hook、审计、验证)不会把它推进上下文;催的那条现在就撤。
+        const creationOutcome = creationFollowUpNow && !leakedText ? followUpOutcome(finalContent, res.content || '') : null;
+        const creationDrop = !!creationOutcome && !creationOutcome.keep;
+        if (creationOutcome) void publish(runId, 'status', { phase: 'creation_card_nudge_result', iteration, added: creationOutcome.added, extraChars: creationOutcome.extraChars, ...(creationOutcome.closedFence ? { closedFence: true } : {}) });
+        if (creationDrop && creationFollowUpNow) {
+          dropWorking(creationFollowUpNow.nudgeMsg);
+          res = { ...res, content: '', reasoning: '', outputItems: undefined };
+        }
+        const finalBefore = finalContent.trimEnd();
+        appendFinal(leakedText || creationDrop ? '' : creationOutcome ? creationOutcome.text : (res.content || ''));
+        if (creationOutcome?.keep && finalContent.startsWith(finalBefore)) void publish(runId, 'token', { delta: finalContent.slice(finalBefore.length) });
         finalReasoning = res.reasoning || finalReasoning;
+        // 补催之后这一发什么正文都没写(照提示「说清了就别再写」):催的那条已经答完了,现在就从上下文撤掉;这一发本身也不进上下文 ——
+        // 只有思考项、没有正文的 assistant 轮,有的上游不收(下面各道续跑闸原本见 outputItems 就推一轮)。
+        const emptyAfterNudge = nudgedSegment && !String(res.content || '').trim() && !res.toolCalls?.length;
+        const quietEmpty = emptyAfterNudge && quietSinceNudge();
+        if (quietEmpty) dropWorking(nudgeRestore!.nudgeMsg);
+        const turnMsg = (): ChatMessage | null => (emptyAfterNudge ? null : res.content || res.outputItems?.length ? assistantTurnOf(res, res.content || '') : null);
+        const pushTurn = (): ChatMessage | null => { const m = turnMsg(); if (m) workingMessages.push(m); return m; };
+        // 记下这次补催。紧接着一发空的又被别的闸催:「催之前那条回复」还是最早那条
+        const markNudge = (replyMsg: ChatMessage | null, nudgeMsg: ChatMessage): void => {
+          nudgedSegment = true;
+          nudgeRestore = quietEmpty && nudgeRestore
+            ? { ...nudgeRestore, nudgeMsg }
+            : { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || ''), contentAt: finalContent, toolsAt: allToolCalls.length, cut: res.finishReason === 'length' };
+        };
         // 运行时转向:模型本想收尾,但用户在这一轮里发了消息 → 续跑而非结束(末轮也必须答复已接受的输入)。先把刚
         // 产出的最终文本作为助手轮并入上下文(只灌本轮文本——preamble 已在 workingMessages 里,
         // 全量灌 finalContent 会在模型上下文里重复),再切回合注入 U,continue 让下一迭代带着 U 继续。
         const steeredAtFinish = drainSteer(runId);
         if (steeredAtFinish.length) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           await applySteering(steeredAtFinish);
           if (lastIter) iteration -= 1; // accepted input must be answered even at the final boundary
           continue;
@@ -4934,7 +5010,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         if (!lastIter && handoffAllowed() && hasHandoffUpdates(sessionId)) {
           const { rows, taken } = takeBgRows(false);
           if (rows.length) {
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+            pushTurn();
             await applyWithBg(rows, taken);
             continue;
           }
@@ -4942,7 +5018,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 还有挂起的审批:模型已没别的可干(占位结果里叫它这时正常收尾),这里就是那声「自动唤醒」——
         // 等用户拍板(任一张)或插话,把结局交回去续跑;停止即走中止路径。
         if (parked.size) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           void publish(runId, 'status', { phase: 'awaiting_approval', pending: parked.size }); // 时间线 / 台架的观测点(桌面不认的 status 直接忽略)
           await waitForParked(lastIter);
           const parkedOutcomes = await settleParkedCalls();
@@ -4960,7 +5036,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         const cutRaw = String(res.content || '');
         if (
           !automationDraft && res.finishReason === 'length' && !res.toolCalls?.length && !!cutRaw.trim() && !lastIter && iteration < maxIterations - 2 && !leakedText &&
-          !lengthResumed && !(consumed && consumed.ok === false)
+          !lengthResumed && !(consumed && consumed.ok === false) && !creationFollowUpNow // 作品卡试探那一发不续写:截断了就按认没认上卡收(Codex 12-07 #4)
         ) {
           lengthResumed = true;
           pendingGlue = cutRaw.slice(cutRaw.trimEnd().length);
@@ -4982,7 +5058,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           session_id: sessionId, run_id: runId, cwd, agent_slug: activeAgentSlug, stop_reason: 'end_turn',
         }, hookCtx());
         if (stopV.block && stopV.blockReason && !lastIter) {
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
+          pushTurn();
           await applySteering([{ id: uuidv4(), content: stopV.blockReason, machine: true }]);
           continue;
         }
@@ -4995,14 +5071,10 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           const openCount = auditTodos.filter((t) => t.status !== 'completed').length;
           if (openCount > 0) {
             auditNudged = true;
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-            workingMessages.push({
-              role: 'user',
-              content:
-                '<completion_audit>\nYou are about to end your turn, but the session todo list still has unfinished items:\n' +
-                renderTodos(auditTodos) +
-                '\nEither continue working on the remaining items now, or — if stopping is genuinely right (blocked, needs user input, the user deferred them) — update the list with todo_write to reflect reality and tell the user plainly what remains and why you are stopping. Do not silently leave items unfinished. Treat completion as unproven until verified: mark an item completed only when you have positively confirmed the result, not merely failed to notice remaining work.\n</completion_audit>',
-            } as ChatMessage); // 不落库不上屏:harness 脚手架
+            const replyMsg = pushTurn();
+            const nudgeMsg = { role: 'user', content: completionAuditNotice(renderTodos(auditTodos)) } as ChatMessage; // 不落库不上屏:harness 脚手架
+            workingMessages.push(nudgeMsg);
+            markNudge(replyMsg, nudgeMsg);
             void publish(runId, 'status', { phase: 'completion_audit', iteration, open: openCount });
             continue;
           }
@@ -5016,12 +5088,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 模型重交计划、桌面弹第二张计划卡、「自动开始」等不到 done(09-26 真模型 12/12 复现,698fb79b 起就在)。
         if (planMode && !planNudged && !lastIter && !allToolCalls.some((c) => c.function.name === 'exit_plan_mode')) {
           planNudged = true;
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({
+          const replyMsg = pushTurn();
+          const nudgeMsg = {
             role: 'user',
             content:
               '<plan_submit_check>\nYou are in plan mode and about to end your turn without calling exit_plan_mode. A plan written as plain chat text gives the user no way to approve it — the approval card only appears when you call the tool.\nIf your response above is a plan or a change proposal: call exit_plan_mode now, passing the full plan as the argument (do not merely reference the text above).\nIf the user only asked a question and no plan is warranted: answer normally and end your turn — this notice does not require you to invent a plan.\n</plan_submit_check>',
-          } as ChatMessage); // 不落库不上屏:harness 脚手架
+          } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'plan_submit_nudge', iteration });
           continue;
         }
@@ -5032,12 +5106,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
         if (sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
           sketchNudged = true;
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({
+          const replyMsg = pushTurn();
+          const nudgeMsg = {
             role: 'user',
             content:
               '<visual_delivery_check>\nYou are about to finish a turn that was identified as strongly visual, but you did not call a visual tool. Re-check the actual user goal now. If a comparison, sequence, structure, data shape, or interaction would be clearer as a card, call an available visual tool and make that card before the final reply; do not merely promise it. If closer inspection shows a card would genuinely add noise, finish normally and briefly preserve that judgment.\n</visual_delivery_check>',
-          } as ChatMessage); // 不落库不上屏:harness 脚手架
+          } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'sketch_delivery_nudge', iteration, signal: sketchTurnSignal.kind });
           continue;
         }
@@ -5049,9 +5125,37 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           && actionDeliveryNudgeNeeded(actionAskText, res.content || '')) {
           actionNudged = true;
           judgeSignals.push(NUDGE_SIGNAL);
-          if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-          workingMessages.push({ role: 'user', content: ACTION_DELIVERY_CHECK } as ChatMessage); // 不落库不上屏:harness 脚手架
+          const replyMsg = pushTurn();
+          const nudgeMsg = { role: 'user', content: ACTION_DELIVERY_CHECK } as ChatMessage; // 不落库不上屏:harness 脚手架
+          workingMessages.push(nudgeMsg);
+          markNudge(replyMsg, nudgeMsg);
           void publish(runId, 'status', { phase: 'action_delivery_nudge', iteration });
+          continue;
+        }
+
+        // —— 作品卡兑现兜底(12-07):本轮装载了 forsion-creations、整条终稿里却没有桌面认得的 ```forsion-creation 块 →
+        //    收尾前补催一次,只要那个代码块;不是在提议就让它什么都不写(那一发的正文见上方 creationDrop,不进终稿)。
+        //    放在其他补催之后、验证回路之前:补上的块落在整条回复的最后,验证命令也只跑一遍。
+        //    触发只看事实(装载过技能 + 没有卡 + 不在造物项目里),排除项见 services/creationCardCheck.ts。
+        if (!creationNudged && creationCardNudgeNeeded({
+          calls: allToolCalls, finalContent, cwd,
+          channel: channelSession || channelUnknown, planMode, background: !!input.background,
+          muse: !!agentConfig.muse || activeAgentSlug === MUSE_AGENT_SLUG, automation: !!agentConfig.automationOrigin || automationDraft,
+          // 这次 run 会跑验证命令(同下方验证回路的条件):补催那一发收尾时才第一次验证,没过还要一轮带工具的修、一轮能再验的收尾,
+          // 所以比不催时多留两轮(Codex 12-07 #5)
+          delegated: !!agentConfig.delegatedFrom,
+          roomForFollowUp: !lastIter && iteration < maxIterations - (
+            !automationDraft && execMode === 'host' && !isMultiAccount() && !effectiveRemote({ remote, runId }) &&
+            typeof agentConfig.verifyCommand === 'string' && agentConfig.verifyCommand.trim() ? 4 : 2),
+        })) {
+          creationNudged = true;
+          const replyMsg = turnMsg();
+          const nudgeMsg = { role: 'user', content: CREATION_CARD_CHECK } as ChatMessage; // 不落库不上屏:harness 脚手架
+          if (replyMsg) workingMessages.push(replyMsg);
+          workingMessages.push(nudgeMsg);
+          creationFollowUp = { replyMsg, nudgeMsg, replyText: leakedText ? '' : String(res.content || '') };
+          // replyChars:催之前终稿的长度,台架据此切出「补上的那段」
+          void publish(runId, 'status', { phase: 'creation_card_nudge', iteration, replyChars: finalContent.length });
           continue;
         }
 
@@ -5073,6 +5177,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 状态 aborted),否则 run 会带着「验证结果」假 done,与客户端已显示的「已停止」打架。
           if (ac.signal.aborted) throw new AbortLikeError();
           if (v.ok) {
+            verifyUnresolved = false;
             void publish(runId, 'status', { phase: 'verify_passed', iteration });
           } else if (verifyRounds >= VERIFY_MAX_ROUNDS) {
             verifyFailed = true;
@@ -5080,12 +5185,15 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
             finalContent = finalContent.trim() ? `${finalContent.trimEnd()}\n\n> ${notice}` : notice;
             void publish(runId, 'status', { phase: 'verify_failed_final', iteration, code: v.code });
           } else {
-            if (res.content || res.outputItems?.length) workingMessages.push(assistantTurnOf(res, res.content || ''));
-            workingMessages.push({
+            pushTurn();
+            nudgeRestore = null; // 验证没过:后面空着收尾也不能当没催过(那会放行发布)
+            verifyUnresolved = true; nudgedSegment = true;
+            const nudgeMsg = {
               role: 'user',
               content:
                 `<verify_failed>\nThe session's verify command failed after your changes (exit ${v.code ?? 'null'}):\n  $ ${verifyCommand}\nOutput tail:\n${v.tail || '(no output)'}\nFix the underlying issues now, then finish — the command must pass before your turn can end.\n</verify_failed>`,
-            } as ChatMessage); // 不落库不上屏:harness 脚手架
+            } as ChatMessage; // 不落库不上屏:harness 脚手架
+            workingMessages.push(nudgeMsg);
             void publish(runId, 'status', { phase: 'verify_failed', iteration, code: v.code });
             continue;
           }
@@ -5094,11 +5202,23 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         // 绝不能在闸门之前赋值:续跑路径会把本轮正文 push 进 workingMessages,提前赋值会让
         // Historian fork 快照在配额/截断等异常出口重复追加同一段(Codex 评审 08-03 Major)。
         finalTurnText = leakedText ? '' : String(res.content || '');
+        // 作品卡补催的那一发被丢掉:上下文与「真收尾正文」都还原成催之前那条回复(Historian 快照、发布判断照旧)
+        if (creationDrop && creationFollowUpNow) {
+          dropWorking(creationFollowUpNow.replyMsg); // 那条回复改由 finalTurnText 当真收尾正文补进快照,别留两份
+          finalTurnText = creationFollowUpNow.replyText;
+        }
+        // 补催之后模型照提示什么都没写就收尾(中间调过 todo_write 之类也算,只要催之后终稿一个字没多):按没催过收尾 ——
+        // 落库正文就是催之前那条回复原样;finalTurnText 还原成它(Historian 快照的尾巴、Amadeus 工作副本能不能发布、
+        // 自动化草稿 composedMessage 读的都是它,空着会少尾巴 / 不发布 / 草稿为空);上下文里那条回复挪成真收尾正文,别留两份。
+        if (!finalTurnText.trim() && nudgeRestore && !leakedText && quietSinceNudge()) {
+          dropWorking(nudgeRestore.replyMsg);
+          finalTurnText = nudgeRestore.replyText;
+        }
         finalTurnNoTools = lastIter;
         finalTruncated = (res.finishReason === 'length' && !res.toolCalls?.length && !leakedText && !!String(res.content || '').trim()) || resumeLeftCut;
         amadeusWorkMayPublish = res.finishReason === 'stop' && !res.streamEndedEarly &&
           !!finalTurnText.trim() && !finalTruncated && !leakedText && !droppedCalls &&
-          !repeatedToolFailure && !windowRecoveryExhausted && !verifyFailed && consumed?.ok !== false;
+          !repeatedToolFailure && !windowRecoveryExhausted && !verifyFailed && !verifyUnresolved && consumed?.ok !== false; // 验证没过、之后没再过一次(末轮不跑验证)也不发布(Codex 12-08 三轮)
         if (automationDraft && !finalTruncated && !droppedCalls && !repeatedToolFailure && !windowRecoveryExhausted && consumed?.ok !== false) {
           composedMessage = finalTurnText.trim();
         }

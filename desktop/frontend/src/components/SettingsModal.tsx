@@ -10,6 +10,7 @@ import { GitAccountsSection } from './GitAccountsSection'
 import { HostSandboxSettings } from './HostSandboxSettings'
 import { ErrorBoundary } from './ErrorBoundary'
 import { BrowserExtensionPanel } from './BrowserExtensionPanel'
+import { BrowserSitesPanel } from './BrowserSitesPanel'
 /**
  * 设置页:连接 / 模型 / MCP / Browser / WeChat / 主题 / 高级。
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
@@ -429,6 +430,11 @@ function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; en
     </div>
   )
 }
+
+/** 搜索跳转对准目标后继续跟随的时长:等目标上方异步长高的面板(引擎状态、插件页)到位。 */
+const ANCHOR_FOLLOW_MS = 3000
+/** 用户自己动了(滚轮 / 触摸 / 点 / 按键,含拖滚动条)就不再替他对准。 */
+const ANCHOR_FOLLOW_STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 
 export const SettingsModal: React.FC<{
   open: boolean
@@ -1521,7 +1527,7 @@ export const SettingsModal: React.FC<{
       : need === 'wide' ? !mobileSettings
       : need === 'cloud' ? isDesktop && cloudAccount // Forsion 账号面随 Extend 出现(forsion 一级页)
       : need === 'managed' ? isDesktop && mode === 'managed' // 托管参数只在已落盘为托管时渲染(g-runtime)
-        : (!isDesktop || viewMode === 'external') && !cloudWeb)
+        : (!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry)
   }
   const searchResults = navQl
     ? [
@@ -1569,26 +1575,65 @@ export const SettingsModal: React.FC<{
   }
   // 锚点滚动必须晚于上面「换页正文回顶」那条 effect,且要等条件渲染的正文(stored / wsRed 异步到位)挂出来:rAF 轮询 ~1s。
   // 不用 scrollIntoView:它会连带滚动 overflow:hidden 的外层(浮窗根 / .settings-page),整页错位。
+  // 对准后再跟 ANCHOR_FOLLOW_MS:目标上方的面板常常晚一拍才长高(浏览器页的「浏览器扩展」要等引擎回状态)。只滚一次的话,
+  // 滚动被当时还矮的正文截短,面板长高后把目标挤出可视区(12-07 走查)。版面一变就重新对准;用户自己滚 / 点 / 按键就停手
+  // (找锚点那一段也算:还没跳过去用户先动了,就不跳了),目标不在了(换页)也停。
   useEffect(() => {
     if (!flashAnchor) return
-    let raf = 0, timer = 0, tries = 0
+    const selector = `[data-setting-anchor="${flashAnchor.id}"]`
+    let raf = 0, timer = 0, tries = 0, followUntil = 0, last = '', stopped = false
+    let watched: HTMLElement | null = null
+    const align = (body: HTMLElement, el: HTMLElement): void => {
+      const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
+      body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+    }
+    // 版面指纹按正文的内容坐标算(加回 scrollTop):别处代码滚动正文不算版面变化,不会被拉回;
+    // 只有目标上下的内容长高 / 缩短、窗口变高才重新对准。滚到底被截住时指纹不变,不每帧白写 scrollTop。
+    const layout = (body: HTMLElement, el: HTMLElement): string =>
+      `${Math.round(el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop)}:${body.scrollHeight}:${body.clientHeight}:${el.offsetHeight}`
+    const stop = (): void => {
+      stopped = true
+      cancelAnimationFrame(raf)
+      if (watched) for (const type of ANCHOR_FOLLOW_STOP_EVENTS) watched.removeEventListener(type, stop)
+      watched = null
+    }
+    const watch = (body: HTMLElement): void => {
+      if (watched) return
+      watched = body
+      for (const type of ANCHOR_FOLLOW_STOP_EVENTS) body.addEventListener(type, stop, { passive: true })
+    }
+    const follow = (): void => {
+      if (stopped || !watched || performance.now() > followUntil) { stop(); return }
+      const el = watched.querySelector<HTMLElement>(selector)
+      if (!el || el.getBoundingClientRect().height === 0) { stop(); return }
+      if (layout(watched, el) !== last) {
+        align(watched, el)
+        last = layout(watched, el)
+      }
+      raf = requestAnimationFrame(follow)
+    }
     const seek = (): void => {
+      if (stopped) return
       const body = document.querySelector<HTMLElement>('.settings-body')
-      const el = body?.querySelector<HTMLElement>(`[data-setting-anchor="${flashAnchor.id}"]`)
+      if (body) watch(body)
+      const el = body?.querySelector<HTMLElement>(selector)
       if (body && el && el.getBoundingClientRect().height > 0) {
         if (flashAnchor.id === 'cloud-routes' && el instanceof HTMLDetailsElement) el.open = true
-        const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
-        body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+        align(body, el)
+        last = layout(body, el)
         el.classList.remove('is-anchor-flash')
         void el.offsetWidth
         el.classList.add('is-anchor-flash')
         timer = window.setTimeout(() => el.classList.remove('is-anchor-flash'), 1600)
+        followUntil = performance.now() + ANCHOR_FOLLOW_MS
+        raf = requestAnimationFrame(follow)
         return
       }
       if (++tries < 60) raf = requestAnimationFrame(seek)
+      else stop()
     }
     raf = requestAnimationFrame(seek)
-    return () => { cancelAnimationFrame(raf); window.clearTimeout(timer) }
+    return () => { stop(); window.clearTimeout(timer) }
   }, [flashAnchor])
 
   // 左栏溢出提示(U-14):还能往下滚时底部渐隐,滚到底撤掉(CSS 挂在 [data-overflow='bottom'])。
@@ -1986,7 +2031,8 @@ export const SettingsModal: React.FC<{
                       />
                     )}
 
-                    {(!isDesktop || viewMode === 'external') && !cloudWeb && (
+                    {/* 公开入口的连接键恒为本页值(unitShim),这里编辑没有意义,且表单里预填的是访客自己的账号令牌,不给改地址去「测试连接」 */}
+                    {(!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry && (
                       <section className="settings-panel settings-external-panel" data-setting-anchor="external-backend">
                         <div className="settings-panel-head">
                           <span className="settings-panel-icon"><Plug size={16} /></span>
@@ -2938,6 +2984,7 @@ export const SettingsModal: React.FC<{
                       ) : null}
                     </SettingsPanel>
                     {isDesktop && !unitPage && <BrowserExtensionPanel cfg={p.cfg} managed={stored.mode !== 'external'} />}
+                    {isDesktop && !unitPage && <BrowserSitesPanel cfg={p.cfg} />}
                   </>
                 )}
 

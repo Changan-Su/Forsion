@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { DEFAULT_APPEARANCE, patchAppearance, readAppearance, type StartupAppearance } from '../shared/startupAppearance'
 import { roundIconBitmap } from '../shared/iconShape'
-import { keepMacIcon, keepWindowsIcon, windowsProgramsFolders } from './systemIcon'
+import { keepMacIcon, keepWindowsIcon, windowsProgramsFolders, windowsTaskbarFolders } from './systemIcon'
 import { PRODUCT } from './product'
 import { isMachineOwner } from './hostRole'
 
@@ -47,7 +47,7 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
   // every launch because an update undoes it. Packaged builds only — in development the bundle is Electron's own.
   let keeping: Promise<void> = Promise.resolve()
   let programs: Promise<string[]> | undefined
-  const keep = (): void => {
+  const keep = (initial = false): void => {
     // 插件沙箱 / 文件夹 Unit 是同一个安装包另起的一份:它们的设置页改图标不能写到整机那份 .app / 快捷方式上
     if (!app.isPackaged || !isMachineOwner()) return
     const icon = state.icon && state.nativeIcon ? activeIcon : null
@@ -64,16 +64,16 @@ export async function registerStartupAppearance(isTrusted: (e: Electron.IpcMainI
         await keepWindowsIcon({
           shell, exe: process.execPath, dir, appId: PRODUCT.appId,
           folders: [
-            app.getPath('desktop'), ...await programs, join(roaming, 'Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar'),
+            app.getPath('desktop'), ...await programs, ...await windowsTaskbarFolders(roaming),
             // Installed for all users: usually not writable from here, and then left as they are.
             ...(process.env.PUBLIC ? [join(process.env.PUBLIC, 'Desktop')] : []),
           ],
-        }, key, () => (icon!.getSize().width > size ? icon!.resize({ width: size, height: size }) : icon!).toPNG(), size)
+        }, key, () => (icon!.getSize().width > size ? icon!.resize({ width: size, height: size }) : icon!).toPNG(), size, initial)
       }
     }).catch((error) => console.error('[appearance] System icon not saved', error))
   }
   apply(activeIcon)
-  keep()
+  keep(true)
   // Electron may recreate a legacy Start menu link when initializing notifications.
   if (process.platform === 'win32') await keeping
   app.on('browser-window-created', (_event, win) => {
