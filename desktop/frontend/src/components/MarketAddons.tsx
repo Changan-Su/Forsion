@@ -139,6 +139,7 @@ registerMessages({
   'market.subs.goneName': { zh: '已删除的拓展', en: 'A deleted add-on' },
   'market.subs.accountMoved': { zh: '登录的账号换了，这次没有订阅。', en: 'The signed-in account changed; nothing was subscribed.' },
   'market.addons.touchCommands': { zh: '改了 {n} 条命令的样子', en: 'Changes how {n} commands look' },
+  'market.addons.touchCommand': { zh: '改了 1 条命令的样子', en: 'Changes how 1 command looks' },
   'market.addons.touchCommandsHint': { zh: '改的是原插件的这些命令（标题、快捷键或隐藏）：', en: 'The original plugin\'s commands it changes (title, shortcut or hidden):' },
   'market.addons.touchMore': { zh: '等 {n} 条', en: 'and {n} more' },
   'market.addons.touchCode': { zh: '带代码', en: 'Has code' },
@@ -192,7 +193,7 @@ export function AddonRow({ x, onOpen, act, dim, note }: { x: MarketAddon; onOpen
       {!!x.summary && <p className="mk-addon-summary">{x.summary}</p>}
       {!!note && <p className="mk-addon-note" data-addon-note>{note}</p>}
       {(!!cmds || !!touches?.code) && <div className="mk-addon-touch" data-addon-touches={touches!.code ? (cmds ? 'code+commands' : 'code') : 'commands'}>
-        {cmds && <details className="mk-addon-touch-cmds"><summary>{t('market.addons.touchCommands', { n: cmds.count })}</summary>
+        {cmds && <details className="mk-addon-touch-cmds"><summary>{cmds.count === 1 ? t('market.addons.touchCommand') : t('market.addons.touchCommands', { n: cmds.count })}</summary>
           <p>{t('market.addons.touchCommandsHint')}</p>
           <ul>{cmds.names.map((n) => <li key={n}><code>{n}</code></li>)}{cmds.count > cmds.names.length && <li className="mk-muted">{t('market.addons.touchMore', { n: cmds.count - cmds.names.length })}</li>}</ul></details>}
         {touches!.code && <span className="mk-addon-touch-code" data-addon-touch-code title={t('market.addons.touchCodeHint')}>{t('market.addons.touchCode')}<small>{t('market.addons.touchCodeHint')}</small></span>}
