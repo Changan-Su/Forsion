@@ -178,6 +178,10 @@ async function main() {
   const broken = await sitesPanel.textContent()
   check('名单读不了 ≠ 空:照实说读不了、所有网站照旧问,不显示成空名单', broken.includes('读不了') && broken.includes('照旧问') && !broken.includes('还没有放行'), broken)
   if (shot) await sitesPanel.screenshot({ path: path.join(out, 'sites-unreadable.png') })
+  await open('?sitesodd')
+  await page.locator('[data-testid="browser-sites-error"]').waitFor()
+  const odd = await sitesPanel.textContent()
+  check('引擎回了不带名单的 200:说不支持,不崩设置页', odd.includes('不支持') && (await page.locator('.settings-browser-sites-panel').count()) === 1, odd)
 
   await open('?cards')
   const cardOf = (id) => page.locator(`[data-harness-card="${id}"]`)
