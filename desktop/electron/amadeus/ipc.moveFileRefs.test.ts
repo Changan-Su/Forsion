@@ -150,7 +150,9 @@ it('挪文件夹:夹内的引用逐字不变,指向夹外的、夹外指进来�
 })
 
 it('只装附件的文件夹改名:别的笔记里指向它的引用跟着改', async () => {
+  await seed({ 'reference.md': '![[assets/x y.png|240]]' })
   expect(await invoke(IPC.renameFolder, 'assets', 'media')).toBe('media')
+  expect(await read('reference.md')).toBe('![[media/x y.png|240]]')
   expect(await read('notes/a.md')).toBe(A.replace('../assets/', '../media/'))
   expect(await shown('notes/a.md')).toEqual(['P', 'X'])
 })

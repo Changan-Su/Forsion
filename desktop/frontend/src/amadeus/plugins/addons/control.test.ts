@@ -324,7 +324,8 @@ describe('⑤ 体检(检查第 6 条)', () => {
 
   it('原插件换版把命令改名:只有挂在它上面的拓展停,另一个照常;只改标题的放行;退回旧版自动恢复', async () => {
     // 用第 2 步真的命令核对(presence.ts 的 checkHookTarget,不换假的):原插件落定后还没登记 = 没了(settledBases);没落定 = 还没出现
-    control.resetAddonControlForTest({ check: checkHookTarget })
+    // 第 2 期第 2 步:这次启动的汇总信已经发过 → 换版走第 1 期按原插件的那封(汇总那条路见 upgrade.test.ts)
+    control.resetAddonControlForTest({ check: checkHookTarget, summary: 'done' })
     env.hooksFor = {
       backup: [{ kind: 'command-after', target: { name: 'export' } }],
       rename: [{ kind: 'command-overlay', target: { name: 'start-review' } }],
@@ -417,8 +418,8 @@ describe('⑥ 记录读不出来', () => {
     expect(localStorage.getItem(control.ADDON_CONTROL_KEY)).toBe('{broken')
   })
 
-  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名四份记录逐项不变(先让四份都有内容,发信记录也非空)', async () => {
-    control.resetAddonControlForTest({ check: checkHookTarget })
+  it('声明读不出来(检查第 7 条,12-06 第 7 步):这次清单里少了拓展 / 少了原插件 / 整份读失败 → 拓展不起;停住、排序、发信、见过的活动名、拓展面快照、上次体检几份记录逐项不变(先让几份都有内容,发信记录也非空)', async () => {
+    control.resetAddonControlForTest({ check: checkHookTarget, summary: 'done' }) // 汇总信已经发过:换版走第 1 期那封(见上)
     env.hooksFor = { backup: [{ kind: 'command-after', target: { name: 'export' } }] }
     env.sources = [FC('1.4.2', ['review']), ADDON('backup'), ADDON('anki')]
     const [fc, backup, anki] = env.sources
@@ -447,6 +448,10 @@ describe('⑥ 记录读不出来', () => {
       prefs: control.ADDON_CONTROL_KEY, // 只跑原版 + 排序
       notified: 'forsion.pluginAddons.notified', // 发信记录
       events: control.ADDON_EVENTS_KEY, // 见过的活动名
+      // 第 2 期第 1 步加的两份:原插件拓展面的快照(1.4.2 / 1.5.0 两版)、两个拓展上次体检的记录
+      surface: 'forsion.pluginAddons.surface.v1.flashcards',
+      checkedBackup: 'forsion.pluginAddons.checked.v1.backup',
+      checkedAnki: 'forsion.pluginAddons.checked.v1.anki',
     } as const
     const records = () => Object.fromEntries(Object.entries(KEYS).map(([k, key]) => [k, localStorage.getItem(key)])) as Record<keyof typeof KEYS, string | null>
     const held = records()
@@ -454,6 +459,9 @@ describe('⑥ 记录读不出来', () => {
     expect(JSON.parse(held.prefs ?? 'null')).toMatchObject({ order: { flashcards: ['anki', 'backup'] } })
     expect(JSON.parse(held.notified ?? 'null')).toEqual({ flashcards: { version: '1.5.0', sent: ['backup:mismatch'] } })
     expect(JSON.parse(held.events ?? 'null')).toMatchObject({ flashcards: { declared: ['review'] } })
+    expect(JSON.parse(held.surface ?? 'null').versions.map((x: { version: string }) => x.version)).toEqual(['1.5.0', '1.4.2'])
+    expect(JSON.parse(held.checkedBackup ?? 'null')).toMatchObject({ base: 'flashcards', baseVersion: '1.4.2', state: 'running' })
+    expect(JSON.parse(held.checkedAnki ?? 'null')).toMatchObject({ base: 'flashcards', baseVersion: '1.4.2' })
     const snap = () => Object.fromEntries(Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.')).sort().map((k) => [k, localStorage.getItem(k)]))
     const before = snap()
     expect(Object.keys(before).sort()).toEqual(Object.values(KEYS).slice().sort())
@@ -465,6 +473,9 @@ describe('⑥ 记录读不出来', () => {
       expect(now.prefs, `${step}:排序`).toBe(held.prefs)
       expect(now.notified, `${step}:发信记录`).toBe(held.notified)
       expect(now.events, `${step}:见过的活动名`).toBe(held.events)
+      expect(now.surface, `${step}:拓展面快照`).toBe(held.surface)
+      expect(now.checkedBackup, `${step}:上次体检(backup)`).toBe(held.checkedBackup)
+      expect(now.checkedAnki, `${step}:上次体检(anki)`).toBe(held.checkedAnki)
       expect(snap(), step).toEqual(before)
     }
     // 拓展的 manifest.json 读不出来:主进程整条不列(ipc.addons.test ③e)→ 它不起,别人照常。
@@ -601,6 +612,7 @@ describe('⑦ 评审补的几条', () => {
 
 describe('⑧ 点名的活动信号:体检判法(12-05 补,去掉「信号一律不当真」那道闸)', () => {
   beforeEach(() => {
+    control.resetAddonControlForTest({ summary: 'done' }) // 这一组按第 1 期按原插件的那封信判(这次启动的汇总信已经发过)
     setAddonsEnabledForTest(true)
     window.tangu = { act: vi.fn() } as unknown as typeof window.tangu
     g.__heard = []

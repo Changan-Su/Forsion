@@ -225,6 +225,13 @@ describe('a single file failed', () => {
     expect(v.error).toBeNull()
     expect(v.failures[0]).toMatchObject({ path: 'x.md', reason: 'failed', retryAt: 70_000 })
   })
+  it('new sync: Extend says the error is only files in backoff (errorScope), even when the failure carries a code instead of the message', () => {
+    const failures = [{ path: 'Amadeus/x.md', target: 'default', reason: 'Cloud file changed during download', code: 'CLOUD_CHANGED', count: 1, retryAt: 70_000 }]
+    expect(feedsOf(raw({ content: contentOn({ error: 'storage down', errorScope: 'files', failures }) }))[0].phase).toBe('idle')
+    // round = 整路级的,哪怕原文碰巧和某个失败的原因一样
+    const round = feedsOf(raw({ content: contentOn({ error: 'Cloud file changed during download', errorScope: 'round', failures }) }))[0]
+    expect(round.phase).toBe('error'); expect(round.error).toBe('Cloud file changed during download')
+  })
   it('new sync: a lost connection is offline, not an error', () => {
     const v = view(feedsOf(raw({ content: contentOn({ error: 'fetch failed', pending: 3 }) })))
     expect(v.state).toBe('offline')

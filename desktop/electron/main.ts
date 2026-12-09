@@ -29,7 +29,9 @@ import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
-import { createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { createAddonSampleRunner } from './addonSamples'
+import { addonSampleAdapterFields } from './addonSamples'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
@@ -3900,6 +3902,8 @@ app.whenReady().then(async () => {
     protectedIds: () => new Set([...builtinPluginIds(), ...BUILTIN_BUNDLES.map((x) => x.id)]),
     // 来源被移除 / 停用:它装的插件不再更新(不报错,安静地停)。
     paused: (id) => sources.updatesPaused(id),
+    // 「有拓展对不上时先别更新」只在「插件拓展」开着时算数(init 在 initPluginAddons 之前跑,这里自己读一次配置;读不到 = 关、不挡)
+    addonsOn: async () => (await loadConfig()).pluginAddonsEnabled === true,
     lookup: async (id) => {
       if (isSourceCardId(id)) return sources.lookup(id)
       const base = await marketBase()
@@ -5801,6 +5805,24 @@ app.whenReady().then(async () => {
     if (on) void marketPluginUpdater.check().catch((err) => console.warn('[market-updates]', err))
     return state
   })
+  // 插件拓展第 2 期第 3 步(换版前先查):暂存包的清单 / 更新说明只读交给渲染层(只认这个商店条目暂存的那一个包,不收路径);
+  // 「有拓展对不上时先别更新」的开关、主窗算好的「这个暂存版本先别换」、用户点的「仍然更新」都落在 state.json 的那一项上。
+  ipcMain.handle('market:stagedPlugin', async (e, id: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return typeof id === 'string' ? marketPluginUpdater.stagedPlugin(id) : null
+  })
+  ipcMain.handle('market:setHoldOnAddonMismatch', async (e, id: string, on: boolean) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setHoldOnAddonMismatch(id, on)
+  })
+  ipcMain.handle('market:setAddonHold', async (e, id: string, hold: unknown) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.setAddonHold(id, hold)
+  })
+  ipcMain.handle('market:updateAnyway', async (e, id: string, version: string) => {
+    if (!isTrustedSender(e)) throw new Error('Untrusted sender')
+    return marketPluginUpdater.updateAnyway(id, version)
+  })
   ipcMain.handle('market:setAutoUpdateAll', async (e, on: boolean) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
     const state = await marketPluginUpdater.setAutoUpdateAll(on)
@@ -6835,6 +6857,42 @@ const stageSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'stages',
 })
+// ── 拓展样例(插件拓展第 2 期第 4 步,addonSamples.ts):第三个实例,父目录 samples/,排队一个个跑、不截图、跑完就停并清空槽位。
+// 不顶掉开发沙箱 / 舞台,也不被它们顶掉;不广播给沙箱卡、不收沙箱窗口里的按钮(那扇窗压在下面,用户不用它)
+const sampleSandbox = SANDBOX ? null : createPluginSandbox({
+  forsionHome: forsionHomeDir,
+  spawn: (args, env) => spawn(process.execPath, args, { env, stdio: 'ignore' }),
+  appArgs: app.isPackaged ? [] : [app.getAppPath()],
+  platform: process.platform,
+  pid: process.pid,
+  ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
+  addonsEnabled: pluginAddonsEnabled,
+  onChange: () => {},
+  onChildEvent: (ev) => {
+    // 同舞台:系统投错给样例窗口的链接 / 文件转回来(Codex 12-09)
+    if (ev.event !== 'forward') return
+    if (ev.kind === 'url') { if (isForsionUrl(ev.value) && !routeSpaceWindowLink(ev.value)) deliverDeepLink(ev.value) }
+    else deliverOpenFile(ev.value)
+  },
+  log: (m) => console.log(m.replace('[plugin-sandbox]', '[addon-samples]')),
+  idleMs: 5 * 60_000,
+  base: 'samples',
+})
+const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  sandbox: sampleSandbox,
+  forsionHome: forsionHomeDir,
+  addonsEnabled: pluginAddonsEnabled,
+  copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
+  log: (m) => console.log(m),
+}) : null
+// 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
+// 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
+ipcMain.handle('addons:runSamples', (e, req: unknown) => {
+  if (!isTrustedSender(e) || !addonSampleRunner || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
+  return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true, ...addonSampleAdapterFields(r) })
+})
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,
   sandbox: stageSandbox,
@@ -6968,6 +7026,7 @@ app.on('before-quit', (e) => {
   saveOpenMiniWindows()
   void pluginSandbox?.dispose() // 沙箱跟着退(它那头也会因控制通道断开自己退)
   void pluginStage?.dispose() // 舞台同理;回放服务一起关
+  addonSampleRunner?.dispose(); void sampleSandbox?.dispose() // 拓展样例的沙箱同理
   globalShortcut.unregisterAll() // 释放 mini 全局快捷键
   miniAutoPanel?.stop(); miniAutoPanel = null
   computerUsePip.dispose() // 悬浮小画面跟着退,下次启动也不会回来(它从不落盘)

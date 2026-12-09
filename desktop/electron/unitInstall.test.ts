@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { installPackage } from '../../unit/install'
 import { readPackage } from '../../unit/packages'
-import { writeConfig, readConfig, installations } from '../../unit/config'
+import { writeConfig, readConfig, installations, assertInstallDir } from '../../unit/config'
+import { startBasicUnit } from '../../unit/host'
 import { controlAddress, startControl, sendControl } from '../../unit/control'
 import { stageRelease, resolveRelease, releaseSignature, packageDigest } from '../../unit/releases'
 import { RollbackIncomplete } from '../../unit/errors'
@@ -157,5 +158,69 @@ describe('portable Unit installation', () => {
       if (process.platform !== 'win32') { expect(controlAddress(data).length).toBeLessThan(104); expect((await stat(controlAddress(data))).mode & 0o777).toBe(0o600) }
       await expect(startControl(data, async () => ({}))).rejects.toThrow('already running')
     } finally { await control.close(); await rm(root, { recursive: true, force: true }) }
+  })
+})
+
+describe('management.installDir', () => {
+  const withInstallDir = async (file: string, installDir: unknown) => {
+    const config = JSON.parse(await readFile(file, 'utf8'))
+    config.management = { enabled: false, installDir }
+    await writeFile(file, JSON.stringify(config))
+  }
+  it('resolves next to unit.json and receives the copies of install and update; without it, plugins/ next to unit.json', async () => {
+    const { root, source, file } = await fixture()
+    try {
+      const first = await installPackage(file, source)
+      expect(first.path.startsWith(join(root, 'state/plugins/fixture') + '/')).toBe(true)
+      await withInstallDir(file, '../packages')
+      expect((await readConfig(file)).management?.installDir).toBe(join(root, 'packages'))
+      await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'fixture', version: '1.1.0', apiVersion: 1, main: 'main.js' }))
+      const second = await installPackage(file, source)
+      expect(second.path.startsWith(join(root, 'packages/fixture/1.1.0-'))).toBe(true)
+      expect(await readFile(join(second.path, 'main.js'), 'utf8')).toBe('ui v1')
+      // Saved back as an absolute path, like the other paths in unit.json.
+      expect(JSON.parse(await readFile(file, 'utf8')).management.installDir).toBe(join(root, 'packages'))
+      expect(installations(await readConfig(file)).map((p) => p.path)).toEqual([second.path])
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it('refuses a folder that overlaps plugin data or visitor storage, also through a link, before copying anything', async () => {
+    const { root, source, file } = await fixture()
+    try {
+      for (const installDir of ['data/plugins', 'data/plugins/visitor-engine/tangu/accounts', 'data', '.', 'data/accounts/x',
+        'data/plugins/..packages', 'data/release-uploads', 'data/releases/x']) {
+        await withInstallDir(file, installDir)
+        await expect(installPackage(file, source)).rejects.toThrow('must not overlap')
+      }
+      await mkdir(join(root, 'state/data/plugins'), { recursive: true })
+      await symlink(join(root, 'state/data/plugins'), join(root, 'state/linked'))
+      await withInstallDir(file, 'linked/fixture-packages')
+      await expect(installPackage(file, source)).rejects.toThrow('must not overlap')
+      for (const installDir of ['', 42]) {
+        await withInstallDir(file, installDir)
+        await expect(readConfig(file)).rejects.toThrow('management.installDir must be a folder path')
+      }
+      await expect(readdir(join(root, 'state/data/plugins'))).resolves.toEqual([])
+      await withInstallDir(file, 'data/packages') // inside the data folder but beside plugin data: fine
+      await assertInstallDir(join(root, 'state/data/packages'), join(root, 'state/data'))
+      await assertInstallDir(join(root, 'state/data/..packages'), join(root, 'state/data')) // an ordinary name, not `..`
+      // The plugin's own folder inside a valid install folder is a link into plugin data: the copy is refused.
+      await mkdir(join(root, 'state/data/packages'), { recursive: true })
+      await symlink(join(root, 'state/data/plugins'), join(root, 'state/data/packages/fixture'))
+      await expect(installPackage(file, source)).rejects.toThrow('must not overlap')
+      await expect(readdir(join(root, 'state/data/plugins'))).resolves.toEqual([])
+      await expect(readdir(join(root, 'state/plugins'))).rejects.toThrow('ENOENT') // nothing was copied
+      expect(installations(await readConfig(file))).toEqual([])
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it('stops the Unit from starting with an overlapping folder', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'unit-installdir-start-')))
+    try {
+      await mkdir(join(root, 'web'))
+      await writeFile(join(root, 'web/index.html'), '<html><head></head><body></body></html>')
+      const config = { instanceId: 'install-dir', name: 'Test', version: '3.0.0', plugins: [], port: 0, basePath: '/admin/', webDist: join(root, 'web'), dataDir: join(root, 'data') }
+      await expect(startBasicUnit({ ...config, management: { enabled: false, installDir: join(root, 'data/plugins/pkgs') } })).rejects.toThrow('must not overlap')
+      const unit = await startBasicUnit({ ...config, management: { enabled: false, installDir: join(root, 'packages') } })
+      await unit.close()
+    } finally { await rm(root, { recursive: true, force: true }) }
   })
 })

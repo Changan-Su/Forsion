@@ -115,6 +115,60 @@ describe('minitar untar', () => {
   });
 });
 
+describe('minitar pax 记录', () => {
+  // "000…01 path=x\n":记录长度只有 1,跨不过它自己的长度字段。旧写法每次只往前挪 len 个字符,
+  // 又从头扫到同一个空格、再解析一遍整段数字,耗时随数据长度平方增长:构造的小包就能长时间卡住事件循环。
+  const shortLenPax = (zeros: number) =>
+    makeTar([block('PaxHeader/0', '0'.repeat(zeros) + '1 path=x\n', 'x'), block('package/a.js', 'hi')]);
+  /** 跑三次取最快的一次:CI 机器偶尔会被挂起几百毫秒,只量一次可能误报。 */
+  const fastestMs = (run: () => void) =>
+    Math.min(...[0, 1, 2].map(() => { const t0 = performance.now(); run(); return performance.now() - t0; }));
+
+  it('记录长度跨不过自己的长度字段 → 不再往下解,条目名回落到 header 里的名字', () => {
+    expect(untar(shortLenPax(8)).map((e) => e.path)).toEqual(['package/a.js']);
+    expect(untar(makeTar([block('PaxHeader/0', '1 path=x\n', 'x'), block('package/a.js', 'x')])).map((e) => e.path)).toEqual(['package/a.js']);
+  });
+
+  it('坏记录的长度字段很长时也在毫秒级(256 KiB;平方级的旧实现要好几秒)', () => {
+    const tar = shortLenPax(256 * 1024);
+    let paths: string[] = [];
+    expect(fastestMs(() => { paths = untar(tar).map((e) => e.path); })).toBeLessThan(400);
+    expect(paths).toEqual(['package/a.js']);
+  });
+
+  it('值里有非 ASCII 字符的合法 pax 头照常解出,不能当坏包', () => {
+    // 记录长度按字节算(José 是 5 字节 4 个字符),解析却按字符下标切:下一条记录错开一位,刚好落在 "21" 的 "1" 上,
+    // 也就是「跨不过自己的长度字段」那一支。bsdtar 这类写法会写出这样的头,这里必须照旧回落到 header 里的名字。
+    const tar = makeTar([block('PaxHeader/README.md', '15 uname=José\n21 mtime=100000000.1\n', 'x'), block('package/README.md', 'hi')]);
+    expect(untar(tar).map((e) => e.path)).toEqual(['package/README.md']);
+  });
+
+  it('约 1 MB 的合法记录(path 在最后一条)照常解出,同样在毫秒级', () => {
+    const filler = paxRecord('comment', 'x'.repeat(90)).repeat(10_000);
+    const tar = makeTar([block('PaxHeader/0', filler + paxRecord('path', 'package/last.js'), 'x'), block('package/p.js', 'c')]);
+    let paths: string[] = [];
+    expect(fastestMs(() => { paths = untar(tar).map((e) => e.path); })).toBeLessThan(400);
+    expect(paths).toEqual(['package/last.js']);
+  });
+
+  it('真实形状的 pax 头(global 头、多条记录、path 不在第一条、两位 / 三位长度)解出的条目不变', () => {
+    const long = 'package/' + 'src/'.repeat(30) + 'index.js';
+    const tar = makeTar([
+      block('pax_global_header', paxRecord('comment', 'b2f6c1e'), 'g'),
+      block('package/package.json', '{"name":"demo","version":"1.0.0"}\n'),
+      block('PaxHeader/index.js', paxRecord('mtime', '1700000000.123456789') + paxRecord('path', long) + paxRecord('SCHILY.dev', '16777220'), 'x'),
+      block(long.slice(0, 100), 'export const x = 1;\n', '0', 0o755),
+      block('PaxHeader/b.bin', paxRecord('atime', '1700000001') + paxRecord('ctime', '1700000002'), 'x'),
+      block('package/b.bin', Buffer.from([0, 1, 2, 0xff])),
+    ]);
+    expect(untar(tar).map((e) => ({ path: e.path, data: e.data.toString('hex'), mode: e.mode }))).toEqual([
+      { path: 'package/package.json', data: Buffer.from('{"name":"demo","version":"1.0.0"}\n').toString('hex'), mode: 0o644 },
+      { path: long, data: Buffer.from('export const x = 1;\n').toString('hex'), mode: 0o755 },
+      { path: 'package/b.bin', data: '000102ff', mode: 0o644 },
+    ]);
+  });
+});
+
 describe('minitar stripTopDir', () => {
   it('剥统一 package/ 前缀', () => {
     const e = untar(makeTar([block('package/tangu-plugin.json', '{}'), block('package/dist/index.js', 'x')]));

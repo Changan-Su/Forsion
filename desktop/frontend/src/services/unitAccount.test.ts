@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { installUnitAccount } from '../../../../web/src/unitAccount'
 import { loadAccountRewards } from './accountRewards'
-import { AccountChangedError } from '../../../../web/src/account'
+import { AccountAccessStoppedError, AccountChangedError } from '../../../../web/src/account'
 import { contentStorageKey } from '@lcl/engine/contentStorageScope'
 
 const meta = { instanceId: 'unit-one', account: { apiBase: '/api', loginPath: '/auth' } }
@@ -65,7 +65,7 @@ describe('Unit visitor Account adapter', () => {
     expect(await loadAccountRewards()).toEqual({ balance: 1240, balanceFailed: false, invite: 'hidden' })
     expect((await installUnitAccount(meta, base)).accountPresentation).toBeUndefined()
     await visitor.account.clearSession({ prepare: false })
-    await expect(visitor.accountPresentation!.accountRewards()).rejects.toBeInstanceOf(AccountChangedError)
+    await expect(visitor.accountPresentation!.accountRewards!()).rejects.toBeInstanceOf(AccountChangedError)
   })
 
   it('keeps the invite switch readable when points fail', async () => {
@@ -200,6 +200,70 @@ describe('Unit visitor Account adapter', () => {
     expect(legacy.get(contentStorageKey('amadeus.cloudVaultId'))).toBe(kind === 'unrelated' ? undefined : 'previous-vault')
     expect(legacy.get(contentStorageKey('amadeus_tree_snap'))).toBeUndefined()
     expect(legacy.get('amadeus_tree_snap')).toBe('private old cache')
+  })
+
+  describe('an account the operator stopped on this Unit', () => {
+    const stoppedAuthority = (calls: string[] = []) => {
+      const authority = fetcher.getMockImplementation()!
+      fetcher.mockImplementation(async (input, init) => {
+        const path = new URL(String(input)).pathname
+        const auth = new Headers(init?.headers).get('Authorization')
+        calls.push(`${init?.method ?? 'GET'} ${path}`)
+        if (path === '/admin/unit/account' && auth === 'Bearer token-s') return json({ code: 'ACCESS_STOPPED', detail: 'stopped' }, 403)
+        if (path === '/admin/unit/account' && auth === 'Bearer token-x') return json({ detail: 'Forbidden' }, 403)
+        if (path === '/api/auth/logout') return json({ ok: true })
+        return authority(input, init)
+      })
+      return calls
+    }
+    it('keeps the login, reports the refusal instead of signing in again, and signs out only when asked', async () => {
+      const calls = stoppedAuthority()
+      values.set(tokenKey, 'token-s')
+      const error = await installUnitAccount(meta, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      expect(error).toBeInstanceOf(AccountAccessStoppedError)
+      expect(error.code).toBe('ACCESS_STOPPED')
+      expect(values.get(tokenKey)).toBe('token-s')
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+      expect(calls).toEqual(['GET /admin/unit/account'])
+      await error.signOut!()
+      expect(calls).toContain('POST /api/auth/logout')
+      expect(values.has(tokenKey)).toBe(false)
+    })
+    it('signs out only the login that was stopped, never one another tab put there meanwhile', async () => {
+      const calls = stoppedAuthority()
+      values.set(tokenKey, 'token-s')
+      const error = await installUnitAccount(meta, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      values.set(tokenKey, 'token-a')
+      await error.signOut!()
+      expect(calls).not.toContain('POST /api/auth/logout')
+      expect(values.get(tokenKey)).toBe('token-a')
+    })
+    it('an inherited old login that is stopped here shows the refusal too, and signing out ends that old login', async () => {
+      const calls = stoppedAuthority()
+      shared.set('forsion_token', 'token-s')
+      const error = await installUnitAccount({ ...meta, inheritWebAccount: true }, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      expect(error).toBeInstanceOf(AccountAccessStoppedError)
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+      expect(shared.has(tokenKey)).toBe(false)
+      await error.signOut!()
+      expect(calls).toContain('POST /api/auth/logout')
+      expect(shared.has('forsion_token')).toBe(false)
+    })
+    it('any other 403 is still a rejected login and is cleared as before', async () => {
+      stoppedAuthority()
+      values.set(tokenKey, 'token-x')
+      const unit = await installUnitAccount(meta, base)
+      expect(unit.account.getIdentity()).toBeNull()
+      expect(values.has(tokenKey)).toBe(false)
+    })
+    it('a sign-in that returns with a stopped account is not adopted and reports the refusal', async () => {
+      stoppedAuthority()
+      values.set(stateKey, 'once')
+      browserLocation.href = base.href + '?token=token-s&account_state=once'
+      await expect(installUnitAccount(meta, base)).rejects.toBeInstanceOf(AccountAccessStoppedError)
+      expect(values.has(tokenKey)).toBe(false)
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+    })
   })
 
   it('does not adopt a rejected old credential or overwrite its storage', async () => {
@@ -449,6 +513,42 @@ describe('Unit login handoff between entries of one operator', () => {
     expect((await installUnitAccount(meta, base)).account.getIdentity()?.userId).toBe('b')
     expect(browserLocation.href).toBe(base.href)
     expect(replace).not.toHaveBeenCalled()
+  })
+
+  it('an entry that signs in through another shows the account picture and name, and nothing else of the official menu', async () => {
+    let profile: () => Response = () => json({ id: 'b', nickname: 'Bea', avatar: 'data:image/png;base64,AAAA', membershipTier: 'pro' })
+    const profileAuth: Array<string | null> = []
+    const authority = fetcher.getMockImplementation()!
+    fetcher.mockImplementation(async (input, init) => {
+      if (new URL(String(input)).pathname === '/api/brain/users/me') {
+        profileAuth.push(new Headers(init?.headers).get('Authorization'))
+        return profile()
+      }
+      return authority(input, init)
+    })
+    values.set(tokenKey, 'token-b')
+    const unit = await installUnitAccount(receiver, base)
+    expect(Object.keys(unit.accountPresentation ?? {})).toEqual(['authStatus'])
+    expect(await unit.accountPresentation!.authStatus()).toMatchObject({ loggedIn: true, tokenValid: true, userId: 'b', username: 'user-b',
+      nickname: 'Bea', avatar: 'data:image/png;base64,AAAA', membershipTier: 'pro' })
+    expect(profileAuth).toEqual(['Bearer token-b'])
+
+    // A profile for someone else, a refused or missing profile, or an unreachable one: the verified identity stays, signed in.
+    for (const next of [() => json({ id: 'a', nickname: 'Other', avatar: 'data:x' }), () => json({ id: { toString: null }, nickname: 'Odd' }), () => json({}, 401), () => json({}, 404), () => { throw new TypeError('offline') }]) {
+      profile = next
+      const status = await unit.accountPresentation!.authStatus()
+      expect(status).toMatchObject({ loggedIn: true, tokenValid: true, userId: 'b', username: 'user-b' })
+      expect(status.avatar ?? null).toBeNull()
+      expect(status.nickname ?? null).toBeNull()
+      expect(values.get(tokenKey)).toBe('token-b')
+    }
+    // Signed out: no profile request.
+    profileAuth.length = 0
+    values.delete(tokenKey)
+    await expect((await installUnitAccount(receiver, base)).accountPresentation!.authStatus()).resolves.toMatchObject({ loggedIn: false })
+    expect(profileAuth).toEqual([])
+    // An entry that signs in by itself keeps the bare identity.
+    expect((await installUnitAccount(meta, base)).accountPresentation).toBeUndefined()
   })
 
   it('hands a signed-in visitor to a listed origin that asked, and nowhere else', async () => {

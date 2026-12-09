@@ -1076,6 +1076,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     requiresPlugins: withExtendsDeps(src.requiresPlugins, src.blocked ? undefined : src.extends),
     extends: src.extends,
     overlay: src.overlay, // 拓展不写代码的改动(addons/commands.ts 在它起来时登记)
+    samples: src.samples, // 拓展自带的样例(addons/samples.ts:原插件换版后先跑样例再启用)
     entitlement: src.entitlement,
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,
@@ -1088,6 +1089,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     widgets: src.widgets,
     blocked: src.blocked,
     blockedReason: src.blockedReason,
+    ...(src.manifestUnreadable ? { manifestUnreadable: true } : {}),
     isDesktopOnly: src.isDesktopOnly,
     syncData: src.syncData,
     agent: src.agent,
@@ -3875,20 +3877,26 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
   // 插件拓展第 5 步(addons/control.ts):熔断、只跑原版、体检要读 store、要对齐。只交引用;开关关着时那边一样都不挂。
   attachAddonHost({
-    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands } },
+    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
+    wanted: (p) => pluginWanted(p, get().disabledIds),
+    unmet: (p) => unmetPluginDeps(p, get()),
     reconcile: () => reconcile(),
+    // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
-      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands) fn()
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
     }),
     onSettled: onPluginSetupSettled,
     settled: pluginSetupSettled,
     isMain: () => windowKind() === 'main',
     toast: (n) => { notifyApp({ ...n, level: 'error' }) },
-    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
+    // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
       .then(() => {
         void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
         return true
       }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
+    // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
+    retry: (id) => { void get().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
   })
 
   return {

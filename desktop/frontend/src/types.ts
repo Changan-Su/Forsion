@@ -574,6 +574,8 @@ export interface PluginSandboxSelf {
   ui?: PluginSandboxUi
   /** 演示舞台(插件的 ctx.stage 起的那份):不装开发副本、没有沙箱条;普通沙箱没有这一段。 */
   stage?: import('../../shared/pluginStage').StageChildInfo
+  /** 宿主自动跑拓展样例的那个实例才有(12-09):baseData = 被测拓展在用户那份里能不能读原插件另存的数据;对话框一律取消。 */
+  samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> }
 }
 
 /** preload 注入的 window.tangu(浏览器内调试时缺省,backend/auth 能力按需探测)。 */
@@ -856,6 +858,9 @@ declare global {
       activeWindow?(): Promise<ActiveWindowSample | null>
       /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
       pluginAddonsEnabled?(): boolean
+      /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
+       *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
+      addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */
@@ -1092,6 +1097,14 @@ declare global {
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>
+      /** 插件拓展第 2 期第 3 步(换版前先查):这个商店条目暂存的那一个包(只读,清单经装好的插件同一套 sanitize)。 */
+      marketStagedPlugin?(id: string): Promise<import('../../shared/marketPluginUpdates').StagedPluginInfo | null>
+      /** 「有拓展对不上时先别更新」(按插件,缺省关)。 */
+      marketSetHoldOnAddonMismatch?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 主窗算好的「这个暂存版本先别换」;null = 放行。 */
+      marketSetAddonHold?(id: string, hold: import('../../shared/marketPluginUpdates').MarketAddonHold | null): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 「仍然更新」:这个暂存版本下次启动换上。 */
+      marketUpdateAnyway?(id: string, version: string): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void

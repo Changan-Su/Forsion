@@ -10,6 +10,12 @@ import { amadeus } from '../api'
 import { kickAutomation } from './automationKick'
 import { HUMAN_CAL, readHumanCal, writeHumanCalCas, type HumanCalMissingReason } from './humanCalendarIo'
 import { onNotePathGone, usePageStore } from './pageStore'
+import { registerMessages, translate } from '../../i18n'
+
+registerMessages({
+  'dbstore.renamePending': { zh: '多维表正在重命名，请稍后再试。', en: 'The database is being renamed. Try again in a moment.' },
+  'dbstore.vaultChanged': { zh: '智库已切换，请在原智库里重命名。', en: 'The vault has changed. Rename the database in its original vault.' },
+})
 
 export interface DbEntry {
   identity?: string
@@ -26,6 +32,7 @@ export interface DbEntry {
 }
 
 interface DbStoreState {
+  renaming: ReadonlySet<string>
   entries: Record<string, DbEntry>
   /** 缓存代次:**整片作废**时 +1(切库,见本模块末尾的 vaultRoot 订阅)。
    *  存在的理由:消费者的加载 effect 依赖的是 `[pagePath, ref]`,清空 entries 不会让它们重跑 ——
@@ -169,6 +176,7 @@ function set0(ref: string, fn: (e: DbEntry) => DbEntry): void {
 }
 
 export const useDbStore = create<DbStoreState>((set, get) => ({
+  renaming: new Set(),
   entries: {},
   gen: 0,
 
@@ -244,6 +252,7 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     ref = identityOf(ref)
     const e = get().entries[ref]
     if (!e || e.status !== 'ok' || !e.data) return
+    if (e.path && get().renaming.has(e.path)) throw new Error(translate('dbstore.renamePending'))
     // `updated`(修改时间)列的盖章点:所有写口(setCell / 行操作 / 日历改期 / 看板拖动)都汇到这里。
     // 盖章包在 op **里面**而不是只盖一次结果:CAS 冲突重放 / 外部热重载重放的是 op,裸 fn 重放会把章丢掉。
     const op = (d: DbFile): DbFile => stampUpdatedRows(d, fn(d))
@@ -284,7 +293,10 @@ export const useDbStore = create<DbStoreState>((set, get) => ({
     }
     set((s) => {
       const entries = { ...s.entries }
-      for (const ref of refs) delete entries[ref]
+      for (const ref of refs) {
+        if (ref === entries[ref].identity) delete entries[ref]
+        else entries[ref] = { status: 'missing', path: null, data: null }
+      }
       return { entries }
     })
   },
@@ -297,7 +309,7 @@ usePageStore.subscribe((s, p) => {
   const after = onlineScope(s)
   if (s.vaultRoot === p.vaultRoot && before === after) return
   if (before && pendingOps.size) parkOnlineOps(before, useDbStore.getState().entries)
-  useDbStore.setState((d) => ({ entries: {}, gen: d.gen + 1 }))
+  useDbStore.setState((d) => ({ entries: {}, renaming: new Set(), gen: d.gen + 1 }))
   if (after) for (const path of parkedOps.get(after)?.keys() ?? []) {
     void useDbStore.getState().reload(path, path, true)
   }

@@ -12,7 +12,7 @@ import type { PluginOnboardingSpec } from '@amadeus-shared/ipc'
 import type { ExtendViewController } from '@lcl/engine/extendView'
 import type { CommandInvoke } from '@lcl/engine/types'
 import type { FloatingTocOptions } from '@lcl/engine/FloatingToc'
-import type { AddonBase } from './addons/types'
+import type { AddonBase, AddonBases } from './addons/types'
 
 /** A custom multi-dimensional-table (Database) property/column type a plugin can register.
  *  Provides render+edit + a primitive baseType for storage; see blocks/database/propertyTypes. */
@@ -3496,8 +3496,13 @@ export interface PluginContext {
   /** Plugin add-ons (2026-12-05+, experimental): only on an add-on's ctx (manifest `extends` + `apiVersion: 2`), only on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
    *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
-   *  Types and files live in `./addons/` (see addons/types.ts). */
+   *  Types and files live in `./addons/` (see addons/types.ts).
+   *  On an add-on that extends two plugins (an adapter, 2026-12-09+) `ctx.base` throws on any member and names `ctx.bases`. */
   base?: AddonBase
+  /** Plugin add-ons (2026-12-09+): one `ctx.base`-shaped object per plugin in manifest `extends`, keyed by the id written
+   *  there (its package id). An adapter (`extends` with two plugins) uses `ctx.bases["<id>"]` for each side; on a
+   *  one-plugin add-on `ctx.bases["<id>"]` is `ctx.base`. Same availability as `base`. */
+  bases?: AddonBases
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /
@@ -3851,6 +3856,8 @@ export interface AmadeusPlugin {
   extends?: import('@amadeus-shared/ipc').PluginExtendsBase[]
   /** 拓展不写代码就做的改动(manifest `overlay`,2026-12-05+ 第 2 步;只有拓展带)。宿主在拓展起来时把它登记进挂接表。 */
   overlay?: import('@amadeus-shared/ipc').AddonManifestOverlay
+  /** 拓展自带的样例文件(manifest `samples`,2026-12-09+ 第 4 步;只有拓展带):带了,原插件换版后宿主先跑样例再启用它。 */
+  samples?: string
   /** 声明的账号权益(manifest `requires.entitlement`)。不挡激活:插件自己画引导页,真正的闸在服务端。 */
   entitlement?: string
   /** 声明要用的宿主敏感能力(manifest `capabilities`,主进程已按白名单过滤)。没声明的能力宿主不注入。 */
@@ -3877,6 +3884,8 @@ export interface AmadeusPlugin {
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android). Never activated. */
   blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
   blockedReason?: string
+  /** 'invalid' 是因为 manifest.json 本身解析不了(开发副本那一路,主进程给)。叠在它上面的拓展标「读不到」而不是「原插件没在跑」。 */
+  manifestUnreadable?: boolean
   /** Manifest `isDesktopOnly` (Obsidian-style): the plugin needs desktop-only host APIs. Informational on desktop;
    *  mobile hosts list it as `blocked: 'desktopOnly'` and never evaluate it. External plugins only. */
   isDesktopOnly?: boolean

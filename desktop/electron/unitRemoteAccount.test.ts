@@ -6,7 +6,7 @@ import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startBasicUnit } from '../../unit/host'
-import { createRemoteAccount, validateRemoteAccount, RemoteAccountUnavailable } from '../../unit/remoteAccount'
+import { accessRefusal, createRemoteAccount, validateRemoteAccount, RemoteAccountUnavailable } from '../../unit/remoteAccount'
 
 type Reply = { status: number; body?: unknown; delayMs?: number }
 const identities: Record<string, Reply> = {
@@ -17,10 +17,14 @@ const identities: Record<string, Reply> = {
   'tok-down': { status: 502 },
   'tok-garbled': { status: 200, body: { username: 'no-id' } },
   'tok-slow': { status: 200, delayMs: 400, body: { userId: 'slow-1', username: 'slow', role: 'USER' } },
+  'tok-stopped': { status: 403, body: { code: 'ACCESS_STOPPED', detail: 'Access stopped' } },
+  'tok-refused': { status: 403, body: { detail: 'Forbidden' } },
 }
+/** Signed in only when the Unit presents this device secret (an account service that checks it). */
+const ROTATED = { token: 'tok-rotated', secret: 'secret-2', body: { userId: 'rotated-1', username: 'rotated', role: 'USER' } }
 
 let accountServer: http.Server, accountOrigin = ''
-const accountCalls: Array<{ token: string; purpose: string | null }> = []
+const accountCalls: Array<{ token: string; purpose: string | null; unitId?: string; unitSecret?: string }> = []
 let engineServer: http.Server, engineUrl = ''
 const engineCalls: Array<{ method: string; url: string; headers: http.IncomingHttpHeaders; body: string }> = []
 
@@ -30,8 +34,10 @@ beforeAll(async () => {
   accountServer = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://x')
     const token = /^Bearer (\S+)$/.exec(String(req.headers.authorization || ''))?.[1] || ''
-    accountCalls.push({ token, purpose: url.searchParams.get('purpose') })
-    const reply = url.pathname === '/api/auth/unit-identity' ? identities[token] || { status: 401, body: { detail: 'invalid' } } : { status: 404 }
+    const unitId = req.headers['x-unit-id'] as string | undefined, unitSecret = req.headers['x-unit-secret'] as string | undefined
+    accountCalls.push({ token, purpose: url.searchParams.get('purpose'), ...(unitId ? { unitId } : {}), ...(unitSecret ? { unitSecret } : {}) })
+    const rotated: Reply | undefined = token === ROTATED.token ? (unitSecret === ROTATED.secret ? { status: 200, body: ROTATED.body } : { status: 401, body: {} }) : undefined
+    const reply = url.pathname === '/api/auth/unit-identity' ? rotated || identities[token] || { status: 401, body: { detail: 'invalid' } } : { status: 404 }
     setTimeout(() => {
       res.writeHead(reply.status, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify(reply.body ?? {}))
@@ -108,6 +114,61 @@ describe('remote account authority', () => {
     const copy = (await account.resolve('tok-alice'))!
     copy.userId = 'changed'
     expect((await account.resolve('tok-alice'))!.userId).toBe('a1b2c3d4-0000-4000-8000-000000000001')
+    // Without a device credential the lookup carries no Unit headers.
+    expect(accountCalls.some((c) => c.unitId || c.unitSecret)).toBe(false)
+  })
+
+  it('tells an account stopped on this Unit from a signed-out one, beside resolve() and per question', async () => {
+    const account = createRemoteAccount({ origin: accountOrigin, cacheMs: 30_000 })
+    expect(await account.resolve('tok-stopped')).toBeNull()
+    expect(accessRefusal(account, 'tok-stopped')).toBe('ACCESS_STOPPED')
+    // The administration question is asked and answered separately.
+    expect(accessRefusal(account, 'tok-stopped', 'administration')).toBeNull()
+    expect(await account.resolve('tok-stopped', { purpose: 'administration' })).toBeNull()
+    expect(accessRefusal(account, 'tok-stopped', 'administration')).toBe('ACCESS_STOPPED')
+    // Any other 401 / 403 stays plain "signed out".
+    expect(await account.resolve('tok-refused')).toBeNull()
+    expect(accessRefusal(account, 'tok-refused')).toBeNull()
+    expect(await account.resolve('tok-nobody')).toBeNull()
+    expect(accessRefusal(account, 'tok-nobody')).toBeNull()
+    // Only this authority reports refusals; plugin authorities and other instances never do.
+    expect(accessRefusal({ resolve: async () => null }, 'tok-stopped')).toBeNull()
+    expect(accessRefusal(createRemoteAccount({ origin: accountOrigin }), 'tok-stopped')).toBeNull()
+    // Access given back: the next answer replaces the refusal.
+    const saved = identities['tok-stopped']
+    identities['tok-stopped'] = { status: 200, body: { userId: 'back-1', username: 'back', role: 'USER' } }
+    try {
+      expect(await account.resolve('tok-stopped')).toMatchObject({ userId: 'back-1' })
+      expect(accessRefusal(account, 'tok-stopped')).toBeNull()
+    } finally { identities['tok-stopped'] = saved }
+  })
+
+  it('sends the device credential with each lookup and, after a 401, retries once only with a rotated one', async () => {
+    let current = { unitId: 'unit-1', unitSecret: 'secret-1' }
+    const reads: boolean[] = []
+    const account = createRemoteAccount({ origin: accountOrigin, cacheMs: 0, deviceCredential: async (options) => {
+      reads.push(options?.reload === true)
+      return current
+    } })
+    accountCalls.length = 0
+    expect(await account.resolve('tok-bob')).toMatchObject({ username: 'bob' })
+    expect(accountCalls).toEqual([{ token: 'tok-bob', purpose: null, unitId: 'unit-1', unitSecret: 'secret-1' }])
+    // Unchanged after the 401: no second request.
+    expect(await account.resolve('tok-rotated')).toBeNull()
+    expect(accountCalls.filter((c) => c.token === 'tok-rotated')).toHaveLength(1)
+    expect(reads.at(-1)).toBe(true)
+    // Rotated by the host in the meantime: asked again once with the new credential.
+    const rotate = async (options?: { reload?: boolean }) => { if (options?.reload) current = { unitId: 'unit-1', unitSecret: ROTATED.secret }; return current }
+    current = { unitId: 'unit-1', unitSecret: 'secret-1' }
+    const rotating = createRemoteAccount({ origin: accountOrigin, cacheMs: 0, deviceCredential: rotate })
+    accountCalls.length = 0
+    expect(await rotating.resolve('tok-rotated')).toMatchObject({ userId: 'rotated-1' })
+    expect(accountCalls.map((c) => c.unitSecret)).toEqual(['secret-1', ROTATED.secret])
+    // A credential reader that fails is the same as none.
+    const broken = createRemoteAccount({ origin: accountOrigin, deviceCredential: async () => { throw new Error('unreadable') } })
+    accountCalls.length = 0
+    expect(await broken.resolve('tok-bob')).toMatchObject({ username: 'bob' })
+    expect(accountCalls[0].unitSecret).toBeUndefined()
   })
 })
 
@@ -171,6 +232,21 @@ describe('public Unit with a remote account and a visitor engine', () => {
       for (const path of ['/vault/rpc', '/unit/hostfile?path=/etc/passwd', '/unit/pair/poll']) expect((await get(path, { Authorization: 'Bearer tok-alice' })).status).toBe(403)
       // Removing the visitor engine would leave a unit.json the next start refuses.
       await expect(handle.uninstall('visitor-engine')).rejects.toThrow('visitor engine')
+    } finally { await handle.close(); await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('answers an account stopped on this Unit with ACCESS_STOPPED on the engine and account endpoints; other refusals stay 401', async () => {
+    const { root, handle, base } = await fixture()
+    try {
+      engineCalls.length = 0
+      for (const path of ['/engine/agent/sessions', '/unit/account', '/unit/config', '/unit/plugin-data/visitor-engine']) {
+        const stopped = await fetch(base + path, { headers: { Authorization: 'Bearer tok-stopped' } })
+        expect(stopped.status).toBe(403)
+        expect(await stopped.json()).toMatchObject({ code: 'ACCESS_STOPPED', detail: expect.any(String), error: expect.any(String) })
+        expect((await fetch(base + path, { headers: { Authorization: 'Bearer tok-refused' } })).status).toBe(401)
+        expect((await fetch(base + path, { headers: { Authorization: 'Bearer tok-nobody' } })).status).toBe(401)
+      }
+      expect(engineCalls).toHaveLength(0)
     } finally { await handle.close(); await rm(root, { recursive: true, force: true }) }
   })
 
