@@ -49,3 +49,21 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
 .mk-subs-status[data-tone='ok'] { color: var(--text-sec); }
 .mk-subs-status[data-tone='warn'] { color: var(--warning); }
 .mk-subs .mk-addons-note .btn { margin-left: auto; }
+/* C6: the add-ons / collections switch sits before the intro; the two read as one lead. */
+.mk-addons-lead { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.mk-addons-lead > .mk-muted { margin: 0; }
+/* What an add-on touches on its original plugin (S7b): a quiet line; the command names open below it. */
+.mk-addon-touch { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.mk-addon-touch-cmds summary { cursor: pointer; color: var(--text-sec); }
+.mk-addon-touch-cmds p { margin: 4px 0 2px; color: var(--text-faint); }
+.mk-addon-touch-cmds ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mk-addon-touch-cmds code { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-caption); overflow-wrap: anywhere; }
+.mk-addon-touch-code { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; color: var(--text-sec); }
+.mk-addon-touch-code small { color: var(--text-faint); font-size: var(--ui-font-caption); }
+.mk-addon-note { margin: 0; color: var(--text-sec); font-size: var(--ui-font-meta); overflow-wrap: anywhere; }
+/* An entry that cannot be used now (a collection keeps it, greyed). */
+.mk-addon-row.is-dim .mk-addon-body, .mk-addon-row.is-dim .mk-addon-glyph { opacity: .55; }
+/* "N add-ons" on a plugin's card and detail header. */
+.mk-addon-count { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); white-space: nowrap; }
+button.mk-addon-count { cursor: pointer; }
+button.mk-addon-count:hover { color: var(--accent-ink); }
