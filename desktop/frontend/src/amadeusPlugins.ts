@@ -17,6 +17,7 @@ import { translate } from './i18n'
 import { installPluginCommandBridge } from './pluginCommandBridge'
 import { followMainWindowSpaceHealth, pluginProblemsForAgent, pluginReportForAgent } from './pluginSpaceHealth'
 import { followHostDenials } from '@amadeus/plugins/hostDenials'
+import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { windowKind } from './windowKind'
 import { openSearchView } from './amadeusCommands'
 import { syncPluginViews } from './pluginViews'
@@ -101,6 +102,8 @@ export function installAmadeusPlugins(): void {
     for (const p of s.plugins) if (s.activeIds.includes(p.id)) void evaluateAndNudge(p)
     // 插件声明的商店来源:主窗装载落定后才报(别的窗口可能没装外置插件,报上去就是「一个都没有」)
     if (windowKind() === 'main') void import('./storeSourcesSync').then((m) => m.startStoreSourceSync())
+    // 订阅的插件拓展换设备装回来(商店,services/marketSubscriptions.ts):主窗、且这次启动开着「插件拓展」才加载;关着(缺省)不发一个请求
+    if (windowKind() === 'main' && addonsEnabled()) void import('./services/marketSubscriptions').then((m) => m.startSubscriptionRestore())
     // 插件沙箱:装载落定 = 卡片从「启动中」变成「运行中 / 失败」,并落到插件的 Space(等配方扫完:插件 Space 是这一遍才注册上的)
     if (window.tangu?.sandbox && windowKind() === 'main') {
       void spacesLoaded.catch(() => {}).then(() => import('./sandbox/sandboxWindow')).then((m) => m.sandboxPluginsLoaded())
