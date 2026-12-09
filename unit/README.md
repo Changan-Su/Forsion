@@ -22,7 +22,7 @@ Legacy same-origin login inheritance is opt-in and never copies unattributed con
 公开 Unit 可以不装 Server 插件，改用 `"remoteAccount": { "origin": "https://api.example.com", "loginVia": "https://www.example.com/web/" }` 远程验登录：
 Unit 拿访客的令牌问 `GET <origin>/api/auth/unit-identity`，只有明确的 401 / 403 才算没登录；超时、5xx、断网回 503，不会让浏览器清掉登录。
 例外是 403 且回包为 `{ "code": "ACCESS_STOPPED" }`：账号服务停用了这个账号在本 Unit 的访问。这样的访客在 `<base>/engine/*` 和 `/unit/account`（以及 `/unit/config`、`/unit/plugin-data/*`）上拿到 403 `{ "code": "ACCESS_STOPPED", "error", "detail" }`，不是 401；
-网页启动时据此显示「这座 Unit 已对你停用」页（说明运营方停用了这个账号在这里的访问、数据仍然保留），留着登录、不自动跳登录页（重试 / 退出登录由访客点），不会在登录页和本页之间来回跳。
+网页启动时据此显示「这座 Unit 已对你停用」页（说明运营方停用了这个账号在这里的访问、数据仍然保留），留着登录、不自动跳登录页（重试 / 退出登录由访客点），不会在登录页和本页之间来回跳；官方入口继承来的旧网页登录被停用时同样显示这一页。
 换模型票（见下）遇到同样的回包当作拒绝：不发票、不算服务故障，一分钟后才再问。这条拒绝只在 Unit 内部带出，插件实现的 `BackendAccount.resolve` 契约不变（照旧返回 null）。
 配了设备凭据（`visitorEngine.deviceCredential`）时，验身份的请求也带 `X-Unit-Id` / `X-Unit-Secret`，让账号服务知道是哪个 Unit 在问；凭据刚轮换导致 401 时重读一次、换了才重试一次。
 验过的身份缓存 30 秒（吊销最多晚 30 秒生效）。浏览器侧的 `/api` 仍是同源路径，要由站点前面的反向代理转给 `origin`。
@@ -281,7 +281,7 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 `trustedKeys` 可选：远程安装 / 更新接受的 ed25519 公钥（PEM 字符串数组，最多 32 把）；开启管理时这一项格式不对，Unit 拒绝启动。只放公钥，私钥由发包方自己保管、不进任何仓库或 `unit.json`。
 
 `installDir` 可选：安装与更新（本地 CLI 和远程任务都算）把包复制到哪里，相对 `unit.json` 所在目录解析，缺省是 `unit.json` 旁边的 `plugins/`（和以前一样）；保存回 `unit.json` 时写成绝对路径。
-它不能和 `<dataDir>/plugins`（各插件的数据目录，访客引擎的账号文件夹也在里面）或 `<dataDir>/accounts`（访客存储）重叠，里外都不行、经软链也不行；配错了 Unit 拒绝启动，CLI 安装 / 更新直接报错。
+它不能和 `<dataDir>/plugins`（各插件的数据目录，访客引擎的账号文件夹也在里面）、`<dataDir>/accounts`（访客存储）以及 Unit 自己管的 `<dataDir>/releases`、`<dataDir>/release-uploads` 重叠，里外都不行、经软链也不行（插件自己那层目录是软链指过去的也拒绝）；配错了 Unit 拒绝启动，CLI 安装 / 更新直接报错。
 `maxUploadMB` 可选：上传发行包 ZIP 的大小上限，1–1024 的整数，缺省 50；格式不对时 Unit 拒绝启动。
 
 ```json
@@ -290,8 +290,9 @@ Admin Panel MCP 新增 `unit_status`、`unit_releases`、`unit_operations`、`un
 
 `installDir` (optional) is where install and update copy packages, from the local CLI and remote jobs alike. It resolves against the folder of
 `unit.json`, defaults to `plugins/` next to it as before, and is saved back as an absolute path. It must not overlap `<dataDir>/plugins` (every
-plugin's data folder, the visitor engine's account folders included) or `<dataDir>/accounts` (visitor storage), in either direction or through a
-link: the Unit refuses to start and CLI install / update fail. `maxUploadMB` (optional, a whole number from 1 to 1024, default 50) caps an
+plugin's data folder, the visitor engine's account folders included), `<dataDir>/accounts` (visitor storage) or the Unit's own `<dataDir>/releases`
+and `<dataDir>/release-uploads`, in either direction or through a link (a plugin folder that links there is refused too): the Unit refuses to
+start and CLI install / update fail. `maxUploadMB` (optional, a whole number from 1 to 1024, default 50) caps an
 uploaded release ZIP; an invalid value stops the Unit from starting.
 
 默认关闭。重启 Unit 后生效；该配置不下发浏览器。Unit 自己接管 `/api/admin/unit/*`，使用活动账户提供者重新验证原 Bearer、当前 ADMIN 账户与令牌权限，拒绝普通用户/伪造身份，并在提交与实际执行前再次验证。服务端校验不依赖模型传入的角色。
@@ -310,14 +311,14 @@ stage 将包复制到 Unit 私有发行目录并保存 SHA256；安装前与安�
 ### 上传发行包 / Uploading a release package
 
 `POST /api/admin/unit/releases`，请求体是插件包的 ZIP（`Content-Type: application/zip`，否则 415），`manifest.json` 在 ZIP 根上。和其他管理接口一样要开 `management.enabled`（否则 503）。
-鉴权：ADMIN 直接过；ADMIN_SCOPED 除了每个管理接口都要的 `unit.read`，还要 `'*'` 或新权限 `unit.stage`（只有 `unit.update` 不够）。读请求体之前核一次，解包之后、登记之前再核一次（上传期间被撤权的什么都不登记）。
+鉴权：ADMIN 直接过；ADMIN_SCOPED 除了每个管理接口都要的 `unit.read`，还要 `'*'` 或新权限 `unit.stage`（只有 `unit.update` 不够）。读请求体之前核一次，解包之后、登记之前再向账号服务现问一次（不用缓存，`unit.read` 与 `unit.stage` 要在同一次回答里都在；上传期间被撤权的什么都不登记）。
 请求体先流进私有临时文件，超过 `maxUploadMB`（按实际收到的字节算，不信 Content-Length）回 413；同一时间只收一个上传（409）。解包拒绝：符号链接与特殊文件、绝对路径和 `..`、不寻常的文件名、重复条目、只差大小写或 Unicode 形式的同名路径、
 同名的文件与目录、ZIP64 / 分卷 / 结尾带多余数据的包、超过 6 万个条目或展开超过 1 GiB；然后走和 CLI `stage` 同一条登记路径（同样的包检查、200 项上限、SHA256）。
 成功回 201 `{ releaseId, pluginId, version, sha256, signature }`，`signature` 与 `GET /releases` 同口径（`trusted` / `untrusted` / `missing`，未签名的包照样登记，只是装不上）。任何一步失败都回 4xx、不留临时文件。登记不等于安装：安装 / 更新仍要单独提交任务。
 
 `POST /api/admin/unit/releases` takes a plugin package ZIP (`Content-Type: application/zip`, `manifest.json` at its root) and requires
 `management.enabled`. ADMIN passes; ADMIN_SCOPED needs `unit.read` like every management route plus `'*'` or the new `unit.stage` permission,
-checked before the body is read and again before staging. The body streams to a private temporary file under `maxUploadMB` (counted on the bytes
+checked before the body is read and again, asking the authority afresh (both permissions in that one answer), before staging. The body streams to a private temporary file under `maxUploadMB` (counted on the bytes
 received; 413 beyond it), one upload at a time (409). Extraction refuses links and special files, absolute or `..` paths, unusual names, repeated
 entries, paths that differ only in case or Unicode form, a file and a folder of one name, ZIP64 / multi-part / trailing data, more than 60,000
 entries or more than 1 GiB expanded; the result is staged exactly like CLI `stage`. 201 `{ releaseId, pluginId, version, sha256, signature }`,
