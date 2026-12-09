@@ -716,3 +716,89 @@ describe('human/SOUL.md (the portrait) on two devices', () => {
   });
 });
 
+
+// 12-08:镜像记录 human/.legacy-mirror.json 在、但读不懂时,这一轮整个不镜像、不写回。原来当成「还没有」:按第一次见面取并集,
+// 把旧位置删掉的行从 human/ 并回来,再用新记录盖掉坏的那份。负对照(换回旧的 humanFolder.ts)这几条都红在「删掉的行又回来了」。
+describe('human/ mirror record unreadable (12-08)', () => {
+  const RECORD = '.legacy-mirror.json';
+  type Damage = 'truncated JSON' | 'zero bytes' | 'an array' | 'a non-string baseline' | 'a directory (read fails)';
+  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'an array', 'a non-string baseline', 'a directory (read fails)'];
+  const damage = (path: string, kind: Damage): void => {
+    const good = readFileSync(path, 'utf8');
+    if (kind === 'a directory (read fails)') { rmSync(path); mkdirSync(path); return; }
+    writeFileSync(path, kind === 'truncated JSON' ? good.slice(0, Math.floor(good.length / 2))
+      : kind === 'zero bytes' ? ''
+      : kind === 'an array' ? JSON.stringify([good])
+      : JSON.stringify({ ...JSON.parse(good), 'USER.md': 42 }));
+  };
+  const restore = (path: string, good: string): void => { rmSync(path, { recursive: true, force: true }); writeFileSync(path, good); };
+  /** 文件现在的样子:目录记成 <dir>,不存在记成 <missing>。 */
+  const snap = (path: string): string => { if (!existsSync(path)) return '<missing>'; try { return readFileSync(path, 'utf8'); } catch { return '<dir>'; } };
+
+  it.each(damages)('a USER.md line deleted by an old client is not merged back when the record is %s', async (kind) => {
+    const [a] = two(); a.use();
+    writeFileSync(userMdFile(), '- likes tea\n- lives in Hangzhou\n- plays piano\n');
+    await mirrorLegacyHuman(); // 基线:两边都是这三行
+    const record = join(humanDir(), RECORD);
+    expect(a.human('MEMORY.md')).toContain('Hangzhou');
+    const good = readFileSync(record, 'utf8');
+    expect(JSON.parse(good)['USER.md']).toContain('Hangzhou');
+
+    writeFileSync(userMdFile(), '- likes tea\n- plays piano\n'); // 旧版客户端 / 账户中心删掉一行
+    damage(record, kind);
+    const before = { user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record) };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let results: unknown[] = []; let warned = false;
+    try {
+      results = [await mirrorLegacyHuman(), await mirrorLegacyHuman({ legacy: { families: [], seenAt: 1 } })]; // 启动 / 改画像那条路,和同步那条路
+    } catch { /* 旧行为在「目录」那一种会在写记录时抛,但合并已经落盘了;下面照样看两边 */ } finally {
+      warned = warn.mock.calls.some((c) => String(c[0]).includes('[human mirror] skipped')); warn.mockRestore();
+    }
+    // 先看数据(负对照红在这里):删掉的行没回来,两边和记录都没动
+    expect(readFileSync(userMdFile(), 'utf8')).not.toContain('Hangzhou');
+    expect({ user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record) }).toEqual(before);
+    expect(results).toEqual([{ conflicts: 0, skipped: true }, { conflicts: 0, skipped: true }]);
+    expect(warned).toBe(true);
+
+    // 记录读得出了:按原来的基线三方合并,删除传到 human/,而不是并回来
+    restore(record, good);
+    expect(await mirrorLegacyHuman()).toEqual({ conflicts: 0 });
+    expect(a.human('MEMORY.md')).not.toContain('Hangzhou');
+    expect(readFileSync(userMdFile(), 'utf8')).not.toContain('Hangzhou');
+  });
+
+  it('a calendar row deleted in the vault is not merged back when the record is unreadable', async () => {
+    const [a] = two(); a.use();
+    writeFileSync(a.calendar, CAL([['r1', 'Dentist'], ['r2', 'Review']]));
+    await mirrorLegacyHuman();
+    expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist', 'r2:Review']);
+    const record = join(humanDir(), RECORD);
+    const good = readFileSync(record, 'utf8');
+
+    a.editCalendar((rows) => rows.filter((r: any) => r.id !== 'r2'));
+    writeFileSync(record, good.slice(0, 20));
+    const before = { vault: readFileSync(a.calendar, 'utf8'), human: a.human('CALENDAR.db'), record: readFileSync(record, 'utf8') };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let result: unknown;
+    try { result = await mirrorLegacyHuman(); } finally { warn.mockRestore(); }
+    expect(rowNames(readFileSync(a.calendar, 'utf8'))).toEqual(['r1:Dentist']); // 负对照红在这里:r2 又回到库里的日历
+    expect({ vault: readFileSync(a.calendar, 'utf8'), human: a.human('CALENDAR.db'), record: readFileSync(record, 'utf8') }).toEqual(before);
+    expect(result).toEqual({ conflicts: 0, skipped: true });
+
+    restore(record, good);
+    await mirrorLegacyHuman();
+    expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
+    expect(rowNames(readFileSync(a.calendar, 'utf8'))).toEqual(['r1:Dentist']);
+  });
+
+  it('a record that does not exist yet still means first contact', async () => {
+    const [a] = two(); a.use();
+    writeFileSync(userMdFile(), '- likes tea\n');
+    writeFileSync(a.calendar, CAL([['r1', 'Dentist']]));
+    const r = await mirrorLegacyHuman();
+    expect(r).toEqual({ conflicts: 0 });
+    expect(existsSync(join(humanDir(), RECORD))).toBe(true);
+    expect(a.human('MEMORY.md')).toContain('likes tea');
+    expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
+  });
+});

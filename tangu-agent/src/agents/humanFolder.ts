@@ -38,8 +38,8 @@ interface MirrorPair { key: string; legacy: string; legacyRoot: string; human: s
  *  什么时候停(方案页同目录「镜像何时停与Agent日历上云.md」):同步时把服务端的回答(opts.legacy)记进镜像状态,启动、改画像这些
  *  不经过同步的调用也读它。只有明确收到「没有旧客户端在用 USER.md」才停 USER.md 那一对,而且只停「human/ → 旧位置」:
  *  旧位置自己变了照样并进来。不是永久停:旧客户端再出现,下一次同步就恢复,拿停之前的基线三方合并。日历那一对每次都镜像:新版都读 human/,但老用户库里的 Calendar.db 还在,旧版客户端也只认它;新用户没有这份文件,这一对什么都不做。
- *  返回出了几份冲突副本。 */
-export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } = {}): Promise<{ conflicts: number }> {
+ *  返回出了几份冲突副本;skipped = 镜像记录在但读不懂,这一轮什么都没做(不算失败,下一轮再试)。 */
+export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } = {}): Promise<{ conflicts: number; skipped?: true }> {
   ensureHumanFolder();
   const home = tanguHome(); const dir = humanDir();
   const pairs: MirrorPair[] = [{ key: 'USER.md', legacy: userMdFile(), legacyRoot: home, human: join(dir, 'MEMORY.md'), db: false }];
@@ -52,12 +52,16 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
     pairs.push({ key: `Calendar.db@${legacy}`, legacy, legacyRoot: root, human: join(dir, 'CALENDAR.db'), db: true });
   }
   let conflicts = 0;
+  let skipped = false;
   // USER.md 在家目录根上,同步落它时拿的是家目录那把锁;human/ 的同步落盘和 humanStore 拿的是 human/ 那把
   const run = (): void => withMemoryDirectoryLock(home, () => withMemoryDirectoryLock(dir, () => {
     backfillUserMdShadowBase(home);
     const statePath = join(dir, MIRROR_STATE);
-    let state: Record<string, string> = {};
-    try { state = JSON.parse(readSyncBytes(home, statePath)?.toString('utf8') || '{}'); } catch { state = {}; }
+    const read = readMirrorState(home, statePath);
+    // 记录在、但读不出 / 解析不了(12-08):这一轮整个不镜像、不写回。当成「还没有」会按第一次见面取并集,
+    // 把一边已经删掉的行从另一边并回来,再把新记录盖上去、坏掉的那份也就没了。两边只是暂时不同步,记录读得出时按原基线三方合并
+    if (!read.ok) { skipped = true; console.warn(`[human mirror] skipped: ${MIRROR_STATE} is unreadable (${read.reason}); nothing mirrored or written, retrying next time`); return; }
+    const state = read.state;
     if (opts.legacy !== undefined) { if (opts.legacy) state[LEGACY_KEY] = JSON.stringify(opts.legacy); else delete state[LEGACY_KEY]; }
     const known = legacyClientsOf(state);
     const userMdPaused = known !== null && !known.families.includes('user-md');
@@ -73,7 +77,20 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
   const calendarPair = pairs.find((p) => p.db);
   if (calendarPair) await withDbLock(calendarPair.legacy, async () => run()); else run();
   if (conflicts) ledger.inc('daily_human', 'mirrorConflicts', { n: conflicts });
-  return { conflicts };
+  return skipped ? { conflicts, skipped: true } : { conflicts };
+}
+
+/** 镜像记录:只有文件确实不存在(ENOENT)才是「还没有」。读出错(不是普通文件、没权限……)、零字节(写入方从不写出不到 2 字节的记录,
+ *  空了就是坏了,比如断电)、JSON 截断、形状不对(不是对象、有不是字符串的值 —— 基线会被当成没有)都算「不知道」。 */
+function readMirrorState(home: string, statePath: string): { ok: true; state: Record<string, string> } | { ok: false; reason: string } {
+  let bytes: Buffer | null;
+  try { bytes = readSyncBytes(home, statePath); } catch (e) { return { ok: false, reason: e instanceof Error ? e.message : String(e) }; }
+  if (bytes === null) return { ok: true, state: {} };
+  if (!bytes.length) return { ok: false, reason: 'empty file' };
+  let value: unknown;
+  try { value = JSON.parse(bytes.toString('utf8')); } catch { return { ok: false, reason: 'not valid JSON' }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some((v) => typeof v !== 'string')) return { ok: false, reason: 'unexpected shape' };
+  return { ok: true, state: value as Record<string, string> };
 }
 
 function legacyClientsOf(state: Record<string, string>): LegacyClients | null {
