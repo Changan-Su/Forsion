@@ -92,14 +92,20 @@ if (-not [TestClick]::GetWindowRect($h, [ref]$r)) { exit 2 }
 [TestClick]::GetCursorPos([ref]$p) | Out-Null
 $at = New-Object TestClick+POINT; $at.X = [int](($r.L + $r.R) / 2); $at.Y = $r.T + [int](12 * [TestClick]::GetDpiForWindow($h) / 96)
 if ([TestClick]::GetAncestor([TestClick]::WindowFromPoint($at), 2) -ne $h) { exit 3 }
-[TestClick]::SetCursorPos($at.X, $at.Y) | Out-Null
+if (-not [TestClick]::SetCursorPos($at.X, $at.Y)) { exit 4 }
+$now = New-Object TestClick+POINT
+if (-not [TestClick]::GetCursorPos([ref]$now) -or $now.X -ne $at.X -or $now.Y -ne $at.Y -or
+    [TestClick]::GetAncestor([TestClick]::WindowFromPoint($now), 2) -ne $h) {
+  [TestClick]::SetCursorPos($p.X, $p.Y) | Out-Null; exit 4
+}
 [TestClick]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero); [TestClick]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
 Start-Sleep -Milliseconds 150
 [TestClick]::SetCursorPos($p.X, $p.Y) | Out-Null`;
   try {
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true });
   } catch (error) {
-    console.log(error.status === 3 ? 'Another window covers the test title bar; not clicking' : 'Title bar click failed');
+    const reason = { 3: 'Another window covers the test title bar; not clicking', 4: 'The pointer did not land on the test title bar; not clicking' };
+    console.log(reason[error.status] ?? 'Title bar click failed');
   }
 }
 const textOf = (c) =>
