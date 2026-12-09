@@ -255,6 +255,14 @@ describe('⑥ 读数据的闸按原插件判', () => {
       window.tangu = { sandbox: { self: { pluginId: 'solo', samples: {} } } } as unknown as typeof window.tangu
       expect(addonBaseDataAllowed(solo, [], 'flash')).toBe(false)
     } finally { delete proto.baseData }
+    // 改写 hasOwnProperty 让检查失败:也不落到「本机做的」那一支(被测拓展在样例沙箱里是开发副本)(Codex 12-09 二审)
+    const dev = { ...solo, dev: true }
+    const saved = Object.prototype.hasOwnProperty
+    window.tangu = { sandbox: { self: { pluginId: 'solo', samples: { baseData: false } } } } as unknown as typeof window.tangu
+    Object.prototype.hasOwnProperty = () => false
+    try {
+      expect(addonBaseDataAllowed(dev, [], 'flash')).toBe(false) // 负对照(实跑):用调用时的 hasOwnProperty → 当成不在沙箱里 → true
+    } finally { Object.prototype.hasOwnProperty = saved }
   })
 })
 
@@ -360,6 +368,29 @@ describe('⑦ 防绕圈', () => {
       const after: boolean[] = []
       for (let i = 0; i < 4; i++) { vi.advanceTimersByTime(1000); after.push(deliver('flash')) }
       expect(after.slice(2)).toEqual([true, true]) // 负对照(实跑):压着时同一边的事也续 → 一直 false
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('兜底阈值:慢一点的绕法(回调要 800ms、另一边 1 秒后才反应)和一圈里一边来两次的也拦得住(Codex 12-09 二审)', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    try {
+      cause.noteAdapterBases('z', ['flash', 'cal'], { ownOnce: () => {} } as never)
+      let delivered = 0
+      for (let i = 0; i < 20; i++) {
+        vi.advanceTimersByTime(1000)
+        if (!cause.addonDeliveryAllowed('z', i % 2 ? 'cal' : 'flash', undefined)) continue
+        delivered++
+        vi.advanceTimersByTime(800) // 回调跑 800ms 才结束
+        cause.addonDeliveryEnded('z')
+      }
+      expect(delivered).toBe(cause.ADDON_LOOP_LIMIT) // 负对照(实跑):按 12 秒的时间段数换边 → 20 次全放行
+      cause.noteAdapterBases('y', ['flash', 'cal'], { ownOnce: () => {} } as never)
+      const sides = ['flash', 'cal', 'cal', 'flash', 'flash', 'cal', 'cal', 'flash', 'flash', 'cal', 'cal', 'flash', 'flash', 'cal', 'cal', 'flash', 'flash', 'cal', 'cal', 'flash']
+      let got = 0
+      for (const side of sides) { vi.advanceTimersByTime(300); if (cause.addonDeliveryAllowed('y', side, undefined)) { got++; cause.addonDeliveryEnded('y') } }
+      expect(got).toBeLessThan(sides.length) // 一来两回也算在绕(同一边连着来不到 ADDON_LOOP_SAME_SIDE_RESET 次不清零)
     } finally {
       vi.useRealTimers()
     }

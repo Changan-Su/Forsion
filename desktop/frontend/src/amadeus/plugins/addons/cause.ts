@@ -8,9 +8,10 @@
  *      X 引起的日历那件事链上是 [X],投给 Y;Y 引起的闪卡那件事链上是 [X, Y],X、Y 都在链上,谁也不投),
  *      和更长的一圈(三四个拓展串起来);
  *   ③ 兜底的阈值:同一个适配拓展被它两个原插件「轮流、紧挨着」叫醒 —— 每次叫醒都离它上一次回调结束不到 ADDON_LOOP_GAP_MS、
- *      中间没断过,而且最近 ADDON_LOOP_LIMIT × ADDON_LOOP_GAP_MS 之内换边(这一次来自另一边)满 ADDON_LOOP_LIMIT 次 → 这一阵不再投给它,
- *      开发日志说一句;只有还在换边的事延长这一阵,离最后一次换边静下来 ADDON_LOOP_GAP_MS 之后恢复(一边一直在报的事,比如每秒存一次的计时器,
- *      不会把它一直压着,也不会慢慢攒够次数)。①② 认不出的那种绕法(原插件在拓展的回调结束很久之后才反应,链断了)靠它停下来。
+ *      中间没断过,连着换边(这一次来自另一边)满 ADDON_LOOP_LIMIT 次 → 这一阵不再投给它,开发日志说一句。同一边连着来
+ *      ADDON_LOOP_SAME_SIDE_RESET 次以上就从头数(一边一直在报的事,比如每秒存一次的计时器,中间另一边偶尔来一下,攒不够);
+ *      一圈里一边来两三次的照样数。压着的时候只有还在换边的事续上这一阵,离最后一次换边静下来 ADDON_LOOP_GAP_MS 之后恢复。
+ *      ①② 认不出的那种绕法(原插件在拓展的回调结束很久之后才反应,链断了)靠它停下来。时长按墙钟算,钟往回拨时宁可放开。
  *
  * 「谁引起的」怎么算(在原插件**发起**那次宿主调用的那一刻取,只在有人听的那条路上取 —— signals.ts 的包装里,
  * 没人听时还是原样调、原样回):
@@ -26,8 +27,9 @@
  *
  * 已知不覆盖(写进回报):原插件在回调结束 ADDON_CAUSE_TAIL_MS 之后才反应(比如经文件监视、隔了一次 IPC 的),链断了,只靠 ③ 的阈值;
  * 异步窗口里用户恰好在另一边做的事会被当成拓展引起的(不报给它);几个适配拓展的窗口同时盖着一个原插件时,那一刻的事链上会并进它们全部,
- * 凑满 ADDON_CAUSE_DEPTH 时第五个也收不到(要四个以上的适配拓展同一刻都在处理同一边的事);用户在两边飞快地轮流操作(12 秒里换边 8 次、
- * 每次间隔不到 1.5 秒)会被 ③ 当成绕圈压一阵。
+ * 凑满 ADDON_CAUSE_DEPTH 时第五个也收不到(要四个以上的适配拓展同一刻都在处理同一边的事);用户在两边飞快地轮流操作(连着换边 8 次、
+ * 每次离上次回调结束不到 1.5 秒)会被 ③ 当成绕圈压一阵;信号回调里同步触发了另一边界面锚点的回调、那个回调再异步引起这一边的事,
+ * 链会断(每圈都从同一边叫醒它,③ 也不数),要靠拓展自己别这么写。
  */
 import type { EffectScope } from '../effectScope'
 import { addonHooks } from './hookTable'
@@ -79,7 +81,7 @@ export function addonCauseNow(baseId: string): string[] | undefined {
   if (!windows.size) return out
   const now = Date.now()
   for (const w of windows) {
-    if (w.until < now || adapterBases.get(w.addonId) !== w.entry) { windows.delete(w); continue } // 过期 / 那次装载已经撤了
+    if (stale(w, now)) { windows.delete(w); continue } // 过期 / 那次装载已经撤了 / 钟往回拨了
     if (w.from === baseId || !w.bases.includes(baseId)) continue
     out = merge(out, merge(w.chain, [w.addonId]))
   }
@@ -88,8 +90,11 @@ export function addonCauseNow(baseId: string): string[] | undefined {
 
 /** 过期的窗口顺手清掉(开新窗口时调;没人查的时候也不会一直攒着)。 */
 function pruneWindows(now: number): void {
-  for (const w of windows) if (w.until < now || adapterBases.get(w.addonId) !== w.entry) windows.delete(w)
+  for (const w of windows) if (stale(w, now)) windows.delete(w)
 }
+/** 窗口作废:到期了、那次装载撤了,或者系统钟往回拨过(剩下的比它能有的最长一段还长)。 */
+const stale = (w: Window, now: number): boolean =>
+  w.until < now || adapterBases.get(w.addonId) !== w.entry || w.until - now > ADDON_CAUSE_MAX_MS + ADDON_CAUSE_TAIL_MS
 
 /** 宿主替拓展调它挂上去的那一步时包一层(attribution.ts):压一帧;投给适配拓展的信号(`signal`,signals.ts)再开一段异步窗口。
  *  `cause` = 叫醒它的那件事的链;`hookId` = 哪一条挂接(据此知道是哪一边叫醒的它,**调之前**取:回调里撤了自己的订阅也照样认得)。
@@ -122,8 +127,11 @@ export function withAddonCause<T>(ref: { addonId: string; hookId?: string; cause
 
 // ── 投递那一刻(signals.ts flush) ───────────────────────────────────────────────
 
-/** 兜底阈值的账(按那次装载记:拓展停用 / 重载后从头数)。switches = 最近几次换边的时刻;lastSwitch = 压着时最后一次换边。 */
-interface LoopState { entry: AdapterEntry; side: string; end: number; switches: number[]; tripped: boolean; lastSwitch: number; warned: boolean }
+/** 兜底阈值的账(按那次装载记:拓展停用 / 重载后从头数)。switches = 连着换了几次边;run = 这一边连着来了几次;
+ *  lastSwitch = 压着时最后一次换边。 */
+interface LoopState { entry: AdapterEntry; side: string; end: number; switches: number; run: number; tripped: boolean; lastSwitch: number; warned: boolean }
+/** 同一边连着来这么多次,就不算在绕(比如每秒存一次的计时器,中间偶尔另一边来一下):换边的次数从头数。 */
+export const ADDON_LOOP_SAME_SIDE_RESET = 4
 const loops = new Map<string, LoopState>()
 
 /** 要不要把原插件 `fromBase` 的这件事投给拓展 `addonId`。单原插件的拓展恒为 true(一点不变)。
@@ -135,27 +143,28 @@ export function addonDeliveryAllowed(addonId: string, fromBase: string, cause: r
   if ((cause?.length ?? 0) >= ADDON_CAUSE_DEPTH) return false
   const now = Date.now()
   const s = loops.get(addonId)
-  if (!s || s.entry !== entry) { loops.set(addonId, { entry, side: fromBase, end: now, switches: [], tripped: false, lastSwitch: 0, warned: false }); return true }
+  if (!s || s.entry !== entry) { loops.set(addonId, { entry, side: fromBase, end: now, switches: 0, run: 1, tripped: false, lastSwitch: 0, warned: false }); return true }
   const switched = s.side !== fromBase
   if (s.tripped) {
-    // 压着的这一阵:离最后一次换边不到 GAP 的都不投;只有还在换边的事把这一阵续上,一边一直在报的事不续
-    if (now - s.lastSwitch <= ADDON_LOOP_GAP_MS) {
+    // 压着的这一阵:离最后一次换边不到 GAP 的都不投;只有还在换边的事把这一阵续上,一边一直在报的事不续(钟往回拨了也放开)
+    if (now - s.lastSwitch <= ADDON_LOOP_GAP_MS && now >= s.lastSwitch) {
       if (switched) { s.side = fromBase; s.lastSwitch = now }
       return false
     }
     s.tripped = false
-    s.switches = []
+    s.switches = 0
+    s.run = 1
     s.warned = false
   }
-  if (now - s.end > ADDON_LOOP_GAP_MS) s.switches = [] // 断过一次就从头数
+  if (now - s.end > ADDON_LOOP_GAP_MS || now < s.end) { s.switches = 0; s.run = 1 } // 断过一次就从头数
   else if (switched) {
-    s.switches.push(now)
-    const since = now - ADDON_LOOP_LIMIT * ADDON_LOOP_GAP_MS // 只数最近这一段里的换边:偶尔换一次边攒不够
-    while (s.switches.length && s.switches[0] < since) s.switches.shift()
-  }
+    // 换边之前那一边连着来了好几次 = 不是一来一回的绕法,从头数;一圈里一边来两三次的照样数
+    s.switches = s.run >= ADDON_LOOP_SAME_SIDE_RESET ? 1 : s.switches + 1
+    s.run = 1
+  } else s.run++
   s.side = fromBase
   s.end = now
-  if (s.switches.length >= ADDON_LOOP_LIMIT) {
+  if (s.switches >= ADDON_LOOP_LIMIT) {
     s.tripped = true
     s.lastSwitch = now
     if (!s.warned) {

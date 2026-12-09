@@ -668,10 +668,16 @@ export function waiveAddonSampleFailure(a: AmadeusPlugin): boolean {
 /** 「仍然启用」(设置页那一行):记下用户放行这个拓展在原插件此刻这一版上读数据(dataCheck.ts confirmAddonData,任何窗口写);
  *  主窗收到后体检把基线推到这一版。写不进去(另存不了坏的原文 / 存储满)回 false,照旧停着。
  *  适配拓展:只放行那一行列出来的那一边(addonStatus 的 dataBase:按 extends 的顺序第一个停着的),不替用户放行没给他看过的另一边。 */
-export function confirmAddonDataChange(a: AmadeusPlugin): boolean {
+export function confirmAddonDataChange(a: AmadeusPlugin, shown?: { id: string; version: string }): boolean {
   const bases = host ? basesOfAddon(a, host.snapshot().plugins).filter((b) => !!b.version) : []
   if (!bases.length) return false
-  const target = bases.find((b) => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused) ?? bases[0]
+  const pausedNow = (b: AmadeusPlugin): boolean => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused
+  // 按钮带着它显示的那一边:那一边此刻不在等确认了(别的窗口先点了、原插件又换了版)→ 不放行任何一边
+  if (shown) {
+    const b = bases.find((x) => x.id === shown.id && x.version === shown.version)
+    if (!b || !pausedNow(b)) return false
+  }
+  const target = (shown && bases.find((x) => x.id === shown.id)) || bases.find(pausedNow) || bases[0]
   const ok = confirmAddonData(addonPairKey(a, target.id), { id: target.id, version: target.version })
   if (ok) { bumpViews(); scheduleCheckup(); retryIfFailed(a.id) }
   return ok

@@ -105,8 +105,8 @@ export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId
   const sbx = sampleSandboxSelf()
   if (sbx) {
     if (!self || self.id !== sbx.pluginId) return false
-    const by = own(sbx.samples, 'baseDataBy') ? sbx.samples.baseDataBy : undefined
-    if (by) return !!basePackageId && own(by, basePackageId) && by[basePackageId] === true
+    const by = hasOwn.call(sbx.samples, 'baseDataBy') ? sbx.samples.baseDataBy : undefined
+    if (by) return !!basePackageId && hasOwn.call(by, basePackageId) && by[basePackageId] === true
     return (self.extends?.length ?? 0) < 2 && sbx.samples.baseData === true
   }
   if (addonMadeHere(self, plugins)) return true
@@ -119,17 +119,27 @@ export function addonDataGrant(_addonId: string, _basePackageId: string): boolea
   return undefined
 }
 
+/** 模块装载时就拿住(插件代码还没跑):沙箱里的插件改写 Object.prototype.hasOwnProperty 也换不掉这一份。 */
+const hasOwn = Object.prototype.hasOwnProperty
+/** 是不是宿主自动跑样例的沙箱:self 上**有** samples 这一项就算(自有与否都算 —— 宁可当成沙箱拒掉,也不落到「本机做的」那一支);
+ *  里面的结论只认自有的、合格的,不合格 = 一律不给(pluginId 对不上)。 */
 function sampleSandboxSelf(): { pluginId: string; samples: { baseData: boolean; baseDataBy?: Record<string, boolean> } } | null {
+  let s: { pluginId?: unknown; samples?: unknown } | undefined
+  try { s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self as typeof s : undefined } catch { s = undefined }
+  if (!s || typeof s !== 'object') return null
+  let present = false
+  try { present = 'samples' in s } catch { present = true }
+  if (!present) return null
+  const deny = { pluginId: '', samples: { baseData: false } }
   try {
-    const s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self : undefined
-    const samples = s && own(s, 'samples') ? s.samples : undefined
-    if (!s || !samples || typeof samples !== 'object') return null
-    const by = own(samples, 'baseDataBy') ? samples.baseDataBy : undefined
+    const samples = hasOwn.call(s, 'samples') ? s.samples as { baseData?: unknown; baseDataBy?: unknown } : undefined
+    if (!samples || typeof samples !== 'object' || typeof s.pluginId !== 'string' || !hasOwn.call(s, 'pluginId')) return deny
+    const by = hasOwn.call(samples, 'baseDataBy') ? samples.baseDataBy : undefined
     return {
       pluginId: s.pluginId,
-      samples: { baseData: own(samples, 'baseData') && samples.baseData === true, ...(by && typeof by === 'object' ? { baseDataBy: by } : {}) },
+      samples: { baseData: hasOwn.call(samples, 'baseData') && samples.baseData === true, ...(by && typeof by === 'object' ? { baseDataBy: by as Record<string, boolean> } : {}) },
     }
-  } catch { return null }
+  } catch { return deny }
 }
 
 /** 原插件封没封(按它的包名,也认运行身份)。 */

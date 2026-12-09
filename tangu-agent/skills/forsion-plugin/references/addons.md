@@ -367,8 +367,8 @@ cards.on('activity:review', async () => {
   while your `on()` callback runs, until its promise settles (at most 10 s) and for 300 ms after, counts as yours, so
   a user action on that plugin in that moment doesn't reach you either (command steps, view and menu callbacks don't
   open this window). It stops a chain once 4 add-ons are on it, and holds an adapter's signals for a while when it is
-  woken by its two plugins in turn 8 times within 12 s, each within 1.5 s of the last (only events that keep switching
-  sides extend the hold). Don't build loops on purpose, and don't count on these guards: a base that reacts long after
+  woken by its two plugins in turn 8 times in a row, each within 1.5 s of its last callback ending (only events that
+  keep switching sides extend the hold). Don't build loops on purpose, and don't count on these guards: a base that reacts long after
   your callback returned is caught only by the last one.
 - **Samples** are recorded per "add-on version @ both base versions" and run again when either base changes version;
   the samples sandbox copies both bases. The development sandbox copies both as well (the status lists each).

@@ -149,13 +149,13 @@ function sampleNote(t: T, s: AddonStatus): RowView['note'] {
 /** 一行怎么画:读拓展的整体状态(control.ts `addonStatus`,优先级表在 addons/state.ts),这里只管每种状态的标签和那行字。
  *  正常(照常 / 等它登记 / 还没出现 / 没法自动检查)不出标签,写它碰了什么。`data-addon-state` 的取值同第 1 期(冒烟按它判)。 */
 /** 「数据格式变了 · 等你确认」那一行:哪几个字段、「仍然启用」。 */
-function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChange[], base: AmadeusPlugin, baseName: string): RowView {
+function dataChangedView(t: T, a: AmadeusPlugin, changes: readonly AddonDataChange[], base: AmadeusPlugin, baseName: string, shown?: { id: string; version: string }): RowView {
   return {
     badge: { text: t('settings.amadeusPlugins.addons.badge.dataChanged'), tone: 'warn', state: 'data-changed' },
     line: t('settings.amadeusPlugins.addons.touch.dataChanged', { fields: dataChangeLine(t, changes), version: base.version, base: baseName }),
     action: (
       <button type="button" className="btn ghost sm" data-addon-confirm-data={a.id} title={t('settings.amadeusPlugins.addons.confirmDataHint')}
-        onClick={() => { confirmAddonDataChange(a) }}>
+        onClick={() => { confirmAddonDataChange(a, shown) }}>
         {t('settings.amadeusPlugins.addons.confirmData')}
       </button>
     ),
@@ -175,6 +175,14 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
   const pair = adapter
     ? { name: resolveAddonBases(a, plugins).map((x) => (x.base ? pluginDisplayName(x.base, locale) : x.ext.name || x.ext.id)).join(' + '), version: sample?.version || base.version }
     : { name: baseName, version: base.version }
+  // 数据格式变了那一行(data-changed,和 setup 里读被停住的 failed):适配拓展只说列出来的那一边(addonStatus 的 dataBase),
+  // 「仍然启用」带上这一行显示的那一边和版本,点的时候它已经不在等确认(别的窗口先点了)就什么都不放行
+  const dataView = (): RowView => {
+    const db = adapter && s.dataBase ? plugins.find((p) => p.id === s.dataBase!.id) : undefined
+    return db
+      ? dataChangedView(t, a, s.dataChanges ?? [], { ...db, version: s.dataBase!.version }, pluginDisplayName(db, locale), s.dataBase)
+      : dataChangedView(t, a, s.dataChanges ?? [], { ...base, version: pair.version }, pair.name)
+  }
   switch (s.state) {
     case 'unreadable': return { badge: { text: t('settings.amadeusPlugins.addons.badge.unreadable'), tone: 'warn', state: 'unreadable' }, line: t('settings.amadeusPlugins.addons.touch.unreadable'), faded: true }
     case 'blocked': return { badge: { text: blockedLabel(a), tone: 'warn', state: 'blocked' }, line: a.blockedReason || '', faded: true }
@@ -189,7 +197,7 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
     }
     case 'failed':
       // setup 里读原插件的数据被「数据格式变了」停住、整个加载失败:照样给「仍然启用」(点了之后宿主重跑它的 setup)
-      if (s.dataChanges?.length) return { ...dataChangedView(t, a, s.dataChanges, { ...base, version: pair.version }, pair.name), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
+      if (s.dataChanges?.length) return { ...dataView(), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
       return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
     case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
     case 'sample-checking': return {
@@ -218,13 +226,7 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required, sideOf) }
-    case 'data-changed': {
-      // 适配拓展:只说列出来的那一边(addonStatus 的 dataBase;「仍然启用」也只放行这一边)
-      const db = adapter && s.dataBase ? plugins.find((p) => p.id === s.dataBase!.id) : undefined
-      return db
-        ? dataChangedView(t, a, s.dataChanges ?? [], { ...db, version: s.dataBase!.version }, pluginDisplayName(db, locale))
-        : dataChangedView(t, a, s.dataChanges ?? [], { ...base, version: pair.version }, pair.name)
-    }
+    case 'data-changed': return dataView()
     case 'partial': {
       // 少一处,而它挂的每一处都没对上(只挂了这一处):说清「眼下等于停着」。适配拓展一边必需的没对上、另一边照跑也在这里,
       // 那几处(必需的 + 可有可无的)都列出来并标上是哪一边
