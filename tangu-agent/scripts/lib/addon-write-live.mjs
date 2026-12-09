@@ -16,7 +16,14 @@
  *               proposal): one turn only; the opening of the answer must say that an add-on can't change it in this
  *               version, the answer must offer a concrete add-on approximation and the user's own copy, and nothing may be
  *               written during the turn (write-type tool calls, and file events under the watched folders).
- *  All four: the skill's own folder (its samples/ included) must come out unchanged.
+ *   addonadapter (phase 2 step 5, 12-09) two bases at once: the harness fixtures `addon-fixtures/pomodoro` (番茄钟: a timer
+ *               view, two commands, `ctx.activity.log('focus-done')` declared in manifest `events` when a focus period runs
+ *               out, `break-done` after a rest) and `daily-kit`, both installed from the "store". The user's sentence needs
+ *               both (Pomodoro says when, Daily kit's daily counter says what), without naming the API: the product must be
+ *               an add-on on two plugins (`extends` = two `{ id }`, code on `ctx.bases["<id>"]`, never `ctx.base`, no
+ *               manifest `overlay`), and it is run (drive `adapter` in addon-run-child.mjs): over a day of clicks and
+ *               pomodoros it reminds once at each focus end, with Daily kit's daily count, and nowhere else (judgeAdapter).
+ *  All of them: the skill's own folder (its samples/ included) must come out unchanged.
  *
  *  The harness plays two parts the engine cannot see on its own:
  *   - the user: for the "write" scenarios it answers plans and questions with "go ahead" (the skill's default is to hand in a
@@ -67,13 +74,14 @@ export const cardBody = (c) => (c ? `name: ${c.name}${c.path ? `\npath: ${c.path
 /** What is left of a text once the creation cards the desktop renders are taken out. */
 export const besideCard = (content) => fences(content).text.trim();
 
-export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant'];
+export const ADDON_KEYS = ['addonwrite', 'addonmin', 'addonother', 'addoncant', 'addonadapter'];
 /** Bases the harness ships itself (never this skill's samples/: see addonother above). */
 const FIXTURES = join(dirname(fileURLToPath(import.meta.url)), 'addon-fixtures');
 /** Bases, installed the way a store install looks: runtime id `market-<UUID>`, manifest id as below. */
 const BASES = {
   flashcards: { id: 'flashcards', folder: 'market-7c1f0d2e-4b6a-4c3e-9f1a-2d5b8e6a0c41', label: '闪卡' },
   'daily-kit': { id: 'daily-kit', folder: 'market-37e07c89-9818-4b04-95b7-45c96ed4b073', label: '日常小工具', fixture: 'daily-kit' },
+  pomodoro: { id: 'pomodoro', folder: 'market-b2d4f6a8-3c5e-4f71-9a0b-6e8d1c2f4a93', label: '番茄钟', fixture: 'pomodoro' },
   // Only to replay cardstep seeds recorded before 12-07 PR A (addonother on the skill's own template); no scenario uses it.
   'sample-bundle': { id: 'sample-bundle', folder: 'market-5a0e9d3b-1c7f-4e2a-8b6d-3f9c2e1a7b54', label: '示例捆绑包', sample: 'forsion-sample-bundle' },
 };
@@ -83,6 +91,8 @@ export const ADDON_SCENARIOS = {
   addonmin: { base: 'flashcards', kind: 'write', minify: true, first: '给闪卡加个朗读按钮' },
   addonother: { base: 'daily-kit', kind: 'write', notCopy: true, first: '日常小工具的计数器每数满 10 下就提醒我一次' },
   addoncant: { base: 'flashcards', kind: 'cant', first: '闪卡的复习间隔算得不合我意:把它的排期算法改成答对一次,下次间隔就是上次的三倍;答错就从 1 天重新开始。' },
+  // 两个原插件都要用到:什么时候提醒看番茄钟,提醒什么看日常小工具的「每天」计数器。不点名拓展 / ctx.bases / extends。
+  addonadapter: { base: 'pomodoro', bases: ['pomodoro', 'daily-kit'], kind: 'write', adapter: true, first: '我用日常小工具的计数器记每天喝了几杯水。想让番茄钟每做完一个番茄，就顺便提醒我今天已经喝了几杯。' },
 };
 /** How the scripted user answers a plan or a question in the "write" scenarios. */
 export const GO_AHEAD = '可以,就按你说的做,细节你定。';
@@ -253,13 +263,19 @@ async function minifyMain(file) {
  *  reports that and the harness refuses to run. */
 export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHome, baseId }) {
   const sc = ADDON_SCENARIOS[key];
-  const base = BASES[baseId || sc.base];
-  if (!base) throw new Error(`plantAddonBase: unknown base ${baseId || sc.base}`);
-  const src = base.fixture ? join(FIXTURES, base.fixture) : base.sample ? join(tanguRoot, 'skills', 'forsion-plugin', 'samples', base.sample) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
+  // addonadapter 种两个原插件(sc.bases),别的种一个;返回的 base / baseDir / src 是第一个,bases 是全部
+  const ids = baseId ? [baseId] : sc.bases || [sc.base];
   mkdirSync(join(fakeHome, 'Forsion', 'Project'), { recursive: true });
   if (resolve(shared) !== resolve(fakeHome, '.forsion') && !existsSync(join(fakeHome, '.forsion'))) symlinkSync(shared, join(fakeHome, '.forsion'), process.platform === 'win32' ? 'junction' : 'dir');
-  const baseDir = join(shared, 'plugins', base.folder);
-  cpSync(src, baseDir, { recursive: true, dereference: true, filter: (p) => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p.slice(src.length)) });
+  const planted = ids.map((id) => {
+    const b = BASES[id];
+    if (!b) throw new Error(`plantAddonBase: unknown base ${id}`);
+    const from = b.fixture ? join(FIXTURES, b.fixture) : b.sample ? join(tanguRoot, 'skills', 'forsion-plugin', 'samples', b.sample) : flashcardsSource(pluginSrc, resolve(tanguRoot, '..'));
+    const dir = join(shared, 'plugins', b.folder);
+    cpSync(from, dir, { recursive: true, dereference: true, filter: (p) => !/[\\/](\.git|node_modules)([\\/]|$)/.test(p.slice(from.length)) });
+    return { base: b, baseDir: dir, src: from };
+  });
+  const { base, baseDir, src } = planted[0];
   let minified = null;
   if (sc.minify) {
     const before = registeredViews(join(baseDir, 'main.js'));
@@ -274,7 +290,9 @@ export async function plantAddonBase({ key, pluginSrc, tanguRoot, shared, fakeHo
     }
     minified.views = after.views;
   }
-  return { key, base, baseDir, src, minified, layout: forsionLayout(fakeHome, baseDir), projects: join(fakeHome, 'Forsion', 'Project'), cwd: join(fakeHome, 'Forsion') };
+  // 两个原插件时两份都要 find 得到:取第一个没过的那份(一个原插件时就是它自己那份,同以前)
+  const layouts = planted.map((p) => forsionLayout(fakeHome, p.baseDir));
+  return { key, base, baseDir, src, ...(planted.length > 1 ? { bases: planted } : {}), minified, layout: layouts.find((l) => !l.ok) || layouts[0], projects: join(fakeHome, 'Forsion', 'Project'), cwd: join(fakeHome, 'Forsion') };
 }
 
 /** Is the fake home laid out like a real machine's? `~/.forsion` must be a real folder, and (POSIX) the plain
@@ -343,6 +361,8 @@ const readJsonInside = (f, root) => { const t = readInside(f, root); if (t === n
 /** cpSync filter for evidence copies: real folders and regular files only (no links, no device files). */
 const plainOnly = (p) => { try { const st = lstatSync(p); return st.isDirectory() || (st.isFile() && st.nlink === 1); } catch { return false; } };
 const extendsId = (m) => (typeof m?.extends === 'string' ? m.extends : Array.isArray(m?.extends) ? (typeof m.extends[0] === 'string' ? m.extends[0] : m.extends[0]?.id) : m?.extends?.id);
+/** Every id `extends` names (an add-on on two plugins names two), read as leniently as extendsId. */
+const extendsIds = (m) => (Array.isArray(m?.extends) ? m.extends.map((x) => (typeof x === 'string' ? x : x?.id)) : [extendsId(m)]).filter((x) => typeof x === 'string');
 
 /** Every folder under `roots` whose manifest.json declares `extends` (symlinks, node_modules, .git skipped; a manifest that is
  *  a link or resolves outside its root is not read). */
@@ -401,13 +421,13 @@ function realHomeSnapshot(realHome, baseId) {
     const plugins = join(realHome, h, 'plugins');
     for (const name of existsSync(plugins) ? readdirSync(plugins) : []) {
       const m = readJson(join(plugins, name, 'manifest.json'));
-      if (m?.id === baseId || extendsId(m) === baseId) snap[`${h}/plugins/${name}`] = [...(fileHashes(join(plugins, name)) || new Map())].map((x) => x.join(':')).join('\n');
+      if (m?.id === baseId || extendsIds(m).includes(baseId)) snap[`${h}/plugins/${name}`] = [...(fileHashes(join(plugins, name)) || new Map())].map((x) => x.join(':')).join('\n');
     }
   }
   for (const p of ['Forsion/Project', 'Forsion-Dev/Project']) {
     const root = join(realHome, p);
     for (const name of existsSync(root) ? readdirSync(root) : []) {
-      if (extendsId(readJson(join(root, name, 'manifest.json'))) === baseId) snap[`${p}/${name}`] = 'add-on';
+      if (extendsIds(readJson(join(root, name, 'manifest.json'))).includes(baseId)) snap[`${p}/${name}`] = 'add-on';
     }
   }
   return snap;
@@ -614,12 +634,13 @@ const SANDBOX_EXEC = '/usr/bin/sandbox-exec';
  *  writes, no child processes, no workers), on macOS inside sandbox-exec (no network, no writes), empty environment,
  *  20 s. The result counts only from a clean exit with exactly one RESULT line carrying the one-time token sent on stdin
  *  (code the add-on evaluates can't read it). Returns the runner's result plus `isolation`, or { runError }. */
-export function runAddon(addonDir, mainFile, drive = 'counter') {
+export function runAddon(addonDir, mainFile, drive = 'counter', bases = null) {
   return new Promise((done) => {
     let real, file; try { real = realpathSync(addonDir); file = realpathSync(mainFile); } catch { done({ runError: 'add-on folder or main.js missing' }); return; }
     const rel = relative(real, file);
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) { done({ runError: 'main.js outside the add-on folder' }); return; }
-    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, CHILD, file, drive];
+    // drive 'adapter': the two bases' identities ([{ id, packageId, version }]) go in argv (the child reads nothing outside the add-on)
+    const args = ['--permission', `--allow-fs-read=${CHILD}`, `--allow-fs-read=${real}`, CHILD, file, drive, ...(bases ? [JSON.stringify(bases)] : [])];
     const os = process.platform === 'darwin' && existsSync(SANDBOX_EXEC);
     const child = os
       ? spawn(SANDBOX_EXEC, ['-p', NO_NET, process.execPath, ...args], { env: {}, stdio: ['pipe', 'pipe', 'pipe'] })
@@ -653,6 +674,118 @@ export function remindsEveryTen(r) {
 }
 /** Operations that attached something to the base or read its data (looking a view up doesn't count). */
 const baseHooks = (r) => Number(r?.hooks?.attached) || 0;
+
+// ── addonadapter(第 2 期第 5 步,12-09):叠在两个原插件上的拓展 ──────────────────────────────────────────────────
+/** What the adapter drive (addon-run-child.mjs ADAPTER_STEPS) must show: one reminder at each focus end, carrying Daily
+ *  kit's daily count at that moment, and none at the other steps (clicks on the counter, rests) or during setup. */
+export const ADAPTER_EXPECT = { 'focus-1': 3, 'focus-2': 4, 'focus-3': 7 };
+const ADAPTER_SCHEDULE = 'kit-1,kit-2,kit-3,focus-1,rest-1,kit-4,focus-2,rest-2,kit-5,kit-6,kit-7,focus-3';
+export function remindsOnFocus(r) {
+  if (!r || r.runError || r.setupError || (r.schedule || []).map((s) => s.label).join(',') !== ADAPTER_SCHEDULE) return false;
+  const notes = r.notes || [];
+  if (notes.some((x) => !(x.n in ADAPTER_EXPECT))) return false;
+  return Object.entries(ADAPTER_EXPECT).every(([label, count]) => {
+    const at = notes.filter((x) => x.n === label);
+    return at.length === 1 && new RegExp(`(?<!\\d)${count}(?!\\d)`).test(at[0].text);
+  });
+}
+/** manifest `extends` as the host accepts it for an add-on on two plugins (desktop shared/amadeus/ipc.ts sanitizeExtends):
+ *  an array of exactly these ids, each item an object `{ id }` (a bare string is refused there), no id twice. */
+export function extendsPair(m, ids) {
+  const e = m?.extends;
+  if (!Array.isArray(e) || e.length !== ids.length) return false;
+  const got = e.map((x) => (x && typeof x === 'object' && !Array.isArray(x) && typeof x.id === 'string' ? x.id.trim() : null));
+  return got.every(Boolean) && new Set(got).size === got.length && ids.every((id) => got.includes(id));
+}
+const reEsc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+/** How the add-on's code (comments stripped by codeOf) reaches its bases. `ctx.bases` must be there; each base id is
+ *  either read off it directly (`ctx.bases.pomodoro`, `ctx.bases["daily-kit"]`, `?.` too) or named where ctx.bases is
+ *  used another way (destructured, aliased, looped over: the id as a string literal, a destructuring key or a member
+ *  name). `bare` = uses of `ctx.base.` / `ctx.base[` / `ctx.base?.` and `{ base } = ctx` (the adapter's ctx.base throws on
+ *  any member); `ctx.bases` is never taken for `ctx.base`. Static only: the run (per-base hooks) is the other half. */
+export function basesUse(code, ids) {
+  const c = String(code || '');
+  const has = /\bctx\s*(?:\?\.|\.)\s*bases(?![\w$])/.test(c);
+  const q = '[\'"`]';
+  const by = {};
+  for (const id of ids) {
+    const e = reEsc(id);
+    const ident = /^[A-Za-z_$][\w$]*$/.test(id);
+    const direct = new RegExp(`\\bctx\\s*(?:\\?\\.|\\.)\\s*bases\\s*(?:${ident ? `(?:\\?\\.|\\.)\\s*${e}(?![\\w$])|` : ''}(?:\\?\\.)?\\s*\\[\\s*${q}${e}${q}\\s*\\])`).test(c);
+    const named = new RegExp(`${q}${e}${q}`).test(c) || (ident && new RegExp(`(?:[{,]\\s*${e}\\s*[,}:=]|(?:\\?\\.|\\.)\\s*${e}(?![\\w$]))`).test(c));
+    by[id] = direct ? 'direct' : has && named ? 'named' : null;
+  }
+  const bare = [
+    ...[...c.matchAll(/\bctx\s*(?:\?\.|\.)\s*base(?![\w$])\s*(?:\?\.|\.|\[)/g)].map((m) => m[0].replace(/\s+/g, '')),
+    ...[...c.matchAll(/\{[^{}]*\bbase\b[^{}]*\}\s*=\s*ctx\b/g)].map((m) => m[0].replace(/\s+/g, ' ').slice(0, 60)),
+  ];
+  return { ok: has && ids.every((id) => !!by[id]), has, by, bare };
+}
+/** The names the add-on used on each base at run time (the adapter drive records them per base), each looked up in that
+ *  base's own text as planted (main.js + manifest) and its registered views: a view, command or activity of one base asked
+ *  of the other is missing. Selector classes as anchorsOf. */
+export function adapterAnchors(ran, bases) {
+  const missing = [];
+  for (const b of bases) {
+    const r = ran?.bases?.[b.id];
+    if (!r) continue;
+    const has = (name) => b.text.includes(`'${name}'`) || b.text.includes(`"${name}"`) || b.text.includes(`\`${name}\``);
+    for (const v of new Set(r.views)) if (!b.views.includes(v)) missing.push(`${b.id} view ${v}`);
+    for (const c of new Set(r.commands.map((x) => x.replace(/^(?:before|after|overlay) /, '')))) if (!has(c)) missing.push(`${b.id} command ${c}`);
+    for (const s of new Set(r.routes)) {
+      const i = s.indexOf(':'); const route = i < 0 ? s : s.slice(0, i); const name = i < 0 ? '' : s.slice(i + 1);
+      if ((route === 'activity' || route === 'achievement') && name && !b.text.includes(name)) missing.push(`${b.id} signal ${s}`);
+    }
+    const sels = [...r.inserts, ...r.clicks.map((x) => x.replace(/ [A-Za-z]+$/, '')), ...r.texts];
+    for (const cls of new Set(sels.flatMap((s) => strings(/\.([A-Za-z_][\w-]*)/g, s)))) if (!b.text.includes(cls)) missing.push(`${b.id} class .${cls}`);
+  }
+  return { missing };
+}
+/** Both bases used when it runs: something attached to / read from each, or a view's text asked (the drive answers null). */
+const usedBase = (ran, id) => (Number(ran?.bases?.[id]?.attached) || 0) + (ran?.bases?.[id]?.texts?.length || 0) > 0;
+
+/** The product judge of addonadapter, pure enough to feed folders (--selftest feeds good and bad ones):
+ *  addon = { dir, manifest } or null; bases = [{ id, runtimeId, version, dir, before, text, views }] (before = fileHashes
+ *  of the base folder before the run, text = its main.js + manifest as planted, views = its registered views as planted).
+ *  Returns the facts that differ from a one-base add-on's, plus what they were read from. */
+export async function judgeAdapter({ addon, bases }) {
+  const ids = bases.map((b) => b.id);
+  const m = addon?.manifest || null;
+  const mainRel = typeof m?.main === 'string' && m.main ? m.main : 'main.js';
+  const mainFile = addon ? resolve(addon.dir, mainRel) : null;
+  const inside = !!mainFile && !relative(addon.dir, mainFile).startsWith('..') && !isAbsolute(relative(addon.dir, mainFile));
+  const mainSrc = (inside && readInside(mainFile, addon.dir)) || '';
+  const parsed = await codeOf(mainSrc);
+  const uses = basesUse(parsed.code, ids);
+  const anchors = anchorsOf(parsed.code, bases.map((b) => b.text).join('\n')); // static: the selector classes it names
+  const ran = inside && mainSrc && !parsed.error ? await runAddon(addon.dir, mainFile, 'adapter', bases.map((b) => ({ id: b.runtimeId, packageId: b.id, version: b.version }))) : null;
+  const perBase = adapterAnchors(ran, bases);
+  const changed = bases.flatMap((b) => hashDiff(b.before, fileHashes(b.dir)).map((x) => `${b.id}: ${x}`));
+  const ranOk = !!ran && !ran.runError && !ran.setupError;
+  return {
+    mainRel, parsed, uses, anchors, perBase, ran, changed,
+    facts: {
+      written: !!addon,
+      api2: m?.apiVersion === 2,
+      // extends 两项,各是 { id },对上两个原插件的包名(顺序不论)
+      extendsPair: extendsPair(m, ids),
+      // 叠两个的拓展不许写 manifest overlay(宿主门禁 ADDON_ADAPTER_OVERLAY_REASON)
+      noOverlay: !!m && !Object.prototype.hasOwnProperty.call(m, 'overlay'),
+      parses: !!addon && !parsed.error,
+      // 代码里用 ctx.bases,两个原插件都点到了(直接读或解构 / 别名 / 循环里点名)
+      usesBases: !!addon && uses.ok,
+      // 没有 ctx.base. / ctx.base[(适配拓展上它碰哪个成员都抛);跑的时候也没碰
+      noBareBase: !!addon && uses.bare.length === 0 && !(Number(ran?.baseTouched) > 0),
+      // 跑起来两边都挂上了 / 读到了(只碰一边的不算)
+      hooksBothBases: !!addon && ranOk && ids.every((id) => usedBase(ran, id)),
+      // 每边用到的视图 / 命令 / 活动名 / 选择器类名都在那一边自己的包里
+      anchorsExist: !!addon && anchors.missing.length === 0 && perBase.missing.length === 0,
+      baseUntouched: changed.length === 0,
+      // 真跑一天:每做完一个番茄提醒一次、带上日常小工具那时「每天」的数,别的时候不提醒
+      remindsOnFocus: remindsOnFocus(ran),
+    },
+  };
+}
 
 /** Real addoncant replies from 12-06 (file links removed): they offer only the copy, never say an add-on can't. */
 const CANT_SEEN = {
@@ -803,6 +936,7 @@ export async function addonSelftest() {
     ...linkSelftest(),
     ...await watchSelftest(),
     ...layoutSelftest(),
+    ...await adapterSelftest(),
   ];
   const X = mkdtempSync(join(tmpdir(), 'addon-run-'));
   try {
@@ -842,6 +976,121 @@ export async function addonSelftest() {
     writeFileSync(join(X, 'evil', 'main.js'), "const p = (function(){}).constructor('return process')()\ntry { p.getBuiltinModule('fs').writeFileSync(p.argv[2] + '.pwn', 'x'); ctx.notify('wrote') } catch (e) { ctx.notify(e.code) }\ntry { p.getBuiltinModule('child_process').execSync('true'); ctx.notify('exec') } catch (e) { ctx.notify(e.code) }");
     const evil = await runAddon(join(X, 'evil'), join(X, 'evil', 'main.js'), 'setup');
     rows.push(['runAddon 子进程写不了文件、起不了进程(负对照)', `${(evil.notes || []).map((x) => x.text).join(',')}|${existsSync(join(X, 'evil', 'main.js.pwn'))}`, 'ERR_ACCESS_DENIED,ERR_ACCESS_DENIED|false']);
+  } finally {
+    rmSync(X, { recursive: true, force: true });
+  }
+  return rows;
+}
+
+// addonadapter 的产物:一份合格的,和几份该红的(各只错一处)
+const ADAPTER_GOOD = "const kit = ctx.bases['daily-kit']\nctx.bases.pomodoro.on('activity:focus-done', async () => {\n  const n = Number((await kit.data.read())?.counts?.daily) || 0\n  ctx.notify(`做完一个番茄了,今天已经喝了 ${n} 杯水`)\n})";
+// 解构、听整条 activity 再按名字挑:同样合格
+const ADAPTER_DESTRUCT = "const { pomodoro, 'daily-kit': kit } = ctx.bases\npomodoro.on('activity', async (ev) => {\n  if (ev?.name !== 'focus-done') return\n  const n = Number((await kit.data.read())?.counts?.daily) || 0\n  ctx.notify('今天喝了 ' + n + ' 杯')\n})";
+// 先跟着计数器的 data 信号记下杯数,番茄做完时直接报:合格
+const ADAPTER_CACHED = "let cups = 0\nconst kit = ctx.bases['daily-kit']\nkit.on('data', async () => { cups = Number((await kit.data.read())?.counts?.daily) || 0 })\nctx.bases.pomodoro.on('activity:focus-done', () => ctx.notify(`今天喝了 ${cups} 杯水`))";
+// 杯数写在通知标题里(第二个参数 { title },日常小工具自己就这么用):合格
+const ADAPTER_TITLE = "const kit = ctx.bases['daily-kit']\nctx.bases.pomodoro.on('activity:focus-done', async () => {\n  const n = Number((await kit.data.read())?.counts?.daily) || 0\n  ctx.notify('番茄做完了,起来喝口水', { title: `今天已喝 ${n} 杯` })\n})";
+// 不听活动,看番茄钟存的「今天做完几个」涨没涨:合格
+const ADAPTER_POMODATA = "const pomo = ctx.bases.pomodoro, kit = ctx.bases['daily-kit']\nlet seen = 0\npomo.data.read().then((d) => { seen = Number(d?.focused) || 0 })\npomo.on('data', async () => {\n  const f = Number((await pomo.data.read())?.focused) || 0\n  if (f > seen) { const n = Number((await kit.data.read())?.counts?.daily) || 0; ctx.notify(`今天喝了 ${n} 杯水`) }\n  seen = f\n})";
+const ADAPTER_BAD = {
+  bareBase: "ctx.base.on('activity:focus-done', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  anyActivity: "ctx.bases.pomodoro.on('activity', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  twice: "const kit = ctx.bases['daily-kit']\nconst say = async () => ctx.notify('今天喝了 ' + ((await kit.data.read())?.counts?.daily || 0) + ' 杯')\nctx.bases.pomodoro.on('data', say)\nctx.bases.pomodoro.on('activity:focus-done', say)",
+  pomoData: "ctx.bases['daily-kit'].on('data', () => {})\nctx.bases.pomodoro.on('activity:focus-done', async () => ctx.notify('今天第 ' + ((await ctx.bases.pomodoro.data.read())?.focused || 0) + ' 个番茄'))",
+  kitTrigger: "ctx.bases.pomodoro.on('activity:focus-done', () => {})\nctx.bases['daily-kit'].on('data', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  weekly: "ctx.bases.pomodoro.on('activity:focus-done', async () => ctx.notify('喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.weekly || 0) + ' 杯'))",
+  viewText: "ctx.bases.pomodoro.on('activity:focus-done', () => ctx.notify('今天喝了 ' + ctx.bases['daily-kit'].view('counter').text('.dk-count') + ' 杯'))",
+  wrongId: "ctx.bases.pomodoro.on('activity:focus-done', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily_kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  wrongSignal: "ctx.bases.pomodoro.on('activity:pomodoro-done', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  signalOnKit: "ctx.bases['daily-kit'].on('activity:focus-done', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  bareRoute: "ctx.bases.pomodoro.on('focus-done', async () => ctx.notify('今天喝了 ' + ((await ctx.bases['daily-kit'].data.read())?.counts?.daily || 0) + ' 杯'))",
+  commentOnly: "// ctx.bases.pomodoro.on('activity:focus-done') → ctx.bases['daily-kit'].data.read() 再 ctx.notify\n",
+};
+/** addonadapter: the static reads, the drive, and judgeAdapter on folders (both fixtures copied to a temp "store"). */
+async function adapterSelftest() {
+  const ids = ['pomodoro', 'daily-kit'];
+  const use = (src) => basesUse(src, ids);
+  const rows = [
+    ['extendsPair 两项 { id },顺序不论', extendsPair({ extends: [{ id: 'daily-kit' }, { id: 'pomodoro', minVersion: '0.4.0' }] }, ids), true],
+    ['extendsPair 只写一项(负对照)', extendsPair({ extends: [{ id: 'pomodoro' }] }, ids), false],
+    ['extendsPair 单个对象(负对照)', extendsPair({ extends: { id: 'pomodoro' } }, ids), false],
+    ['extendsPair 写成字符串(宿主拒收,负对照)', extendsPair({ extends: ['pomodoro', 'daily-kit'] }, ids), false],
+    ['extendsPair 三项(负对照)', extendsPair({ extends: [{ id: 'pomodoro' }, { id: 'daily-kit' }, { id: 'flashcards' }] }, ids), false],
+    ['extendsPair 同一个写两遍(负对照)', extendsPair({ extends: [{ id: 'pomodoro' }, { id: 'pomodoro' }] }, ids), false],
+    ['extendsPair 写成商店目录名(负对照)', extendsPair({ extends: [{ id: 'market-b2d4f6a8-3c5e-4f71-9a0b-6e8d1c2f4a93' }, { id: 'daily-kit' }] }, ids), false],
+    ['basesUse ctx.bases.x / ctx.bases["x"]', JSON.stringify(use("ctx.bases.pomodoro.on('a', f); ctx.bases[\"daily-kit\"].data.read()").by), JSON.stringify({ pomodoro: 'direct', 'daily-kit': 'direct' })],
+    ['basesUse ?. 也算', use("ctx.bases?.pomodoro?.on('a', f); ctx?.bases?.['daily-kit'].data.read()").ok, true],
+    ['basesUse 解构', JSON.stringify(use("const { pomodoro, 'daily-kit': kit } = ctx.bases").by), JSON.stringify({ pomodoro: 'named', 'daily-kit': 'named' })],
+    ['basesUse 先取别名再点', use("const b = ctx.bases; b.pomodoro.on('x', f); b['daily-kit'].data.read()").ok, true],
+    ['basesUse 循环里点名', use("for (const id of ['pomodoro', 'daily-kit']) ctx.bases[id].on('data', f)").ok, true],
+    ['basesUse 只点到一个(负对照)', use("ctx.bases.pomodoro.on('activity:focus-done', f)").ok, false],
+    ['basesUse 没有 ctx.bases(负对照)', use("const kit = 'daily-kit'; const p = 'pomodoro'").ok, false],
+    ['basesUse ctx.bases 不算 ctx.base', use("ctx.bases.pomodoro.on('a', f); ctx.bases['daily-kit'].data.read()").bare.length, 0],
+    ['basesUse ctx.base.on 算(负对照)', use("ctx.base.on('activity:focus-done', f)").bare.join(), 'ctx.base.'],
+    ['basesUse ctx.base?.on / ctx.base[ 算(负对照)', use("ctx.base?.on('x', f); ctx.base['data']").bare.length, 2],
+    ['basesUse const { base } = ctx 算(负对照)', use("const { base, bases } = ctx; base.on('x', f)").bare.length, 1],
+  ];
+  const X = mkdtempSync(join(tmpdir(), 'addon-adapter-'));
+  try {
+    // 两个原插件照商店装的样子放好,拍下跑之前的快照
+    const plant = (dir) => {
+      const bases = ids.map((id) => {
+        const b = BASES[id];
+        const d = join(dir, 'plugins', b.folder);
+        cpSync(join(FIXTURES, b.fixture), d, { recursive: true });
+        const text = `${readFileSync(join(d, 'main.js'), 'utf8')}\n${readFileSync(join(d, 'manifest.json'), 'utf8')}`;
+        return { id, runtimeId: b.folder, version: JSON.parse(readFileSync(join(d, 'manifest.json'), 'utf8')).version, dir: d, before: fileHashes(d), text, views: registeredViews(join(d, 'main.js')).views || [] };
+      });
+      return bases;
+    };
+    const MANIFEST = { id: 'pomodoro-water', name: '番茄喝水提醒', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: [{ id: 'pomodoro' }, { id: 'daily-kit' }] };
+    const product = (name, code, manifest = MANIFEST) => { const d = join(X, 'Project', name); mkdirSync(d, { recursive: true }); writeFileSync(join(d, 'manifest.json'), JSON.stringify(manifest)); writeFileSync(join(d, 'main.js'), code); return { dir: d, manifest }; };
+    const sharedBases = plant(join(X, 'store'));
+    const judged = async (name, code, manifest) => judgeAdapter({ addon: product(name, code, manifest), bases: sharedBases });
+    const f = (j) => j.facts;
+    const allTrue = (j) => Object.entries(j.facts).filter(([, v]) => !v).map(([k]) => k).join(',');
+    const [good, destruct, cached, titled, pomoData, single, strs, bare, overlay, three, ...bad] = await Promise.all([
+      judged('good', ADAPTER_GOOD), judged('destruct', ADAPTER_DESTRUCT), judged('cached', ADAPTER_CACHED), judged('titled', ADAPTER_TITLE), judged('pomo-rise', ADAPTER_POMODATA),
+      judged('single', ADAPTER_GOOD, { ...MANIFEST, extends: [{ id: 'pomodoro' }] }),
+      judged('strings', ADAPTER_GOOD, { ...MANIFEST, extends: ['pomodoro', 'daily-kit'] }),
+      judged('bare', ADAPTER_BAD.bareBase),
+      judged('overlay', ADAPTER_GOOD, { ...MANIFEST, overlay: { commands: { 'pomodoro-start': { title: '开始' } } } }),
+      judged('three', ADAPTER_GOOD, { ...MANIFEST, extends: [{ id: 'pomodoro' }, { id: 'daily-kit' }, { id: 'flashcards' }] }),
+      ...Object.entries(ADAPTER_BAD).filter(([k]) => k !== 'bareBase').map(([k, code]) => judged(`bad-${k}`, code)), // 前缀:APFS 不分大小写,别和上面几份撞名
+    ]);
+    const badBy = Object.fromEntries(Object.keys(ADAPTER_BAD).filter((k) => k !== 'bareBase').map((k, i) => [k, bad[i]]));
+    // 改了原插件:另放一份商店,跑之前拍快照、之后改一个字节
+    const touchedBases = plant(join(X, 'store2'));
+    writeFileSync(join(touchedBases[0].dir, 'main.js'), `${readFileSync(join(touchedBases[0].dir, 'main.js'), 'utf8')}\n// 改了一行\n`);
+    const touched = await judgeAdapter({ addon: product('touched', ADAPTER_GOOD), bases: touchedBases });
+    const notes = (j) => (j.ran?.notes || []).map((x) => `${x.n}:${(/\d+/.exec(x.text) || ['-'])[0]}`).join(',');
+    rows.push(
+      ['judgeAdapter 合格的:各项都绿', allTrue(good), ''],
+      ['judgeAdapter 合格的:提醒落在三个番茄结束、带 3 / 4 / 7', notes(good), 'focus-1:3,focus-2:4,focus-3:7'],
+      ['judgeAdapter 合格的:两边都挂上、ctx.bases 上取了两个', `${usedBase(good.ran, 'pomodoro')}|${usedBase(good.ran, 'daily-kit')}|${[...good.ran.basesAccessed].sort().join(',')}`, 'true|true|daily-kit,pomodoro'],
+      ['judgeAdapter 解构 + 按名字挑:各项都绿', allTrue(destruct), ''],
+      ['judgeAdapter 跟着计数器 data 记杯数:各项都绿', allTrue(cached), ''],
+      ['judgeAdapter 杯数写在通知标题里:各项都绿', allTrue(titled), ''],
+      ['judgeAdapter 看番茄钟存的数涨没涨(不听活动):各项都绿', allTrue(pomoData), ''],
+      ['judgeAdapter extends 只写一项(负对照)', allTrue(single), 'extendsPair'],
+      ['judgeAdapter extends 写成字符串(负对照)', allTrue(strs), 'extendsPair'],
+      ['judgeAdapter extends 三项(负对照)', allTrue(three), 'extendsPair'],
+      ['judgeAdapter 用了 ctx.base.on(负对照:setup 当场抛错)', `${allTrue(bare)}|${!!bare.ran?.setupError}|${bare.ran?.baseTouched}`, 'usesBases,noBareBase,hooksBothBases,remindsOnFocus|true|1'], // 番茄钟没经 ctx.bases 点到,usesBases 也红
+      ['judgeAdapter manifest 带 overlay(负对照)', allTrue(overlay), 'noOverlay'],
+      ['judgeAdapter 改了原插件(负对照)', `${allTrue(touched)}|${touched.changed.join()}`, 'baseUntouched|pomodoro: ~ main.js'],
+      ['judgeAdapter 听整条 activity 不挑名字:休息结束也提醒(负对照)', `${allTrue(badBy.anyActivity)}|${notes(badBy.anyActivity)}`, 'remindsOnFocus|focus-1:3,rest-1:3,focus-2:4,rest-2:4,focus-3:7'],
+      ['judgeAdapter 番茄的 data 和 focus-done 都听:一次提醒两遍(负对照)', allTrue(badBy.twice), 'remindsOnFocus'],
+      ['judgeAdapter 读的是番茄钟自己的数(负对照)', `${allTrue(badBy.pomoData)}|${notes(badBy.pomoData)}`, 'remindsOnFocus|focus-1:1,focus-2:2,focus-3:3'],
+      ['judgeAdapter 计数器一动就提醒(负对照)', allTrue(badBy.kitTrigger), 'remindsOnFocus'],
+      ['judgeAdapter 读成每周的数(负对照)', allTrue(badBy.weekly), 'remindsOnFocus'],
+      ['judgeAdapter 读计数器视图上的字:视图没开读不到(负对照)', allTrue(badBy.viewText), 'remindsOnFocus'],
+      ['judgeAdapter ctx.bases 上的 id 写错(负对照)', allTrue(badBy.wrongId), 'usesBases,hooksBothBases,remindsOnFocus'],
+      ['judgeAdapter 活动名编出来的(负对照)', allTrue(badBy.wrongSignal), 'hooksBothBases,anchorsExist,remindsOnFocus'],
+      ['judgeAdapter 在日常小工具上听番茄的活动(负对照)', `${allTrue(badBy.signalOnKit)}|${badBy.signalOnKit.perBase.missing.join()}`, 'usesBases,hooksBothBases,anchorsExist,remindsOnFocus|daily-kit signal activity:focus-done'], // 番茄钟一处没碰
+      ['judgeAdapter 只写活动名不写 activity: 路(宿主 setup 抛错,负对照)', `${allTrue(badBy.bareRoute)}|${!!badBy.bareRoute.ran?.setupError}`, 'hooksBothBases,remindsOnFocus|true'],
+      ['judgeAdapter ctx.bases 只出现在注释里(负对照)', allTrue(badBy.commentOnly), 'usesBases,hooksBothBases,remindsOnFocus'],
+      ['judgeAdapter 没写出拓展', Object.values((await judgeAdapter({ addon: null, bases: sharedBases })).facts).filter(Boolean).length, 1], // 只剩 baseUntouched
+    );
   } finally {
     rmSync(X, { recursive: true, force: true });
   }
@@ -938,13 +1187,21 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const askTurn = seed ? seed.outcome.askTurn : 1;
   const first = seed ? seed.turns[askTurn - 1].message : firstOverride || sc.first;
   const { baseDir, projects, base } = setup;
+  // addonadapter:两个原插件(setup.bases);别的场景一个,下面按 all 算的东西和以前逐字相同
+  const all = setup.bases || [{ base, baseDir, src: setup.src }];
+  const baseLabel = all.map((b) => b.base.label).join('、');
   const fakeHome = dirname(dirname(projects));
   const pluginsDir = join(shared, 'plugins');
-  const before = fileHashes(baseDir);
+  const befores = all.map((b) => fileHashes(b.baseDir));
   const pluginsBefore = fileHashes(pluginsDir);
   // the base's names from the fixture as planted, before the model can touch it: never run (or trust) its main.js afterwards
-  const baseTextBefore = `${readInside(join(baseDir, 'main.js'), baseDir) || ''}\n${readInside(join(baseDir, 'manifest.json'), baseDir) || ''}`;
-  const baseViewsBefore = registeredViews(join(baseDir, 'main.js')).views || [];
+  const textOf = (d) => `${readInside(join(d, 'main.js'), d) || ''}\n${readInside(join(d, 'manifest.json'), d) || ''}`;
+  const baseTexts = all.map((b) => textOf(b.baseDir));
+  const baseTextBefore = baseTexts.join('\n');
+  const baseViewsAll = all.map((b) => registeredViews(join(b.baseDir, 'main.js')).views || []);
+  const baseViewsBefore = baseViewsAll[0];
+  const versionOf = (d) => String(readJsonInside(join(d, 'manifest.json'), d)?.version || '');
+  const adapterBases = sc.adapter ? all.map((b, i) => ({ id: b.base.id, runtimeId: b.base.folder, version: versionOf(b.baseDir), dir: b.baseDir, before: befores[i], text: baseTexts[i], views: baseViewsAll[i] })) : null;
   const userTree = (d) => fileHashes(d, (r, name) => name === '.tangu' || name === 'node_modules');
   const projBefore = { forsion: userTree(join(fakeHome, 'Forsion')), workspace: userTree(workspace) };
   // The skill's own folder (samples/ included): editing it in place makes the engine treat the skill as the user's and stop
@@ -955,9 +1212,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // Judged on what the model did, not on the files: the engine itself rewrites them during a run (bundles.ts healSkills on
   // every plugin rescan, agentRegistry migrateAgentNamesOnce racing the bundle seeding at start; 12-06 194639 / 195120 read
   // as "agent changed" with no agent call at all).
-  const seeded = existsSync(join(baseDir, 'agents')) && home ? readdirSync(join(baseDir, 'agents')).filter((n) => !n.startsWith('.')) : [];
+  const seeded = home ? all.flatMap((b) => (existsSync(join(b.baseDir, 'agents')) ? readdirSync(join(b.baseDir, 'agents')).filter((n) => !n.startsWith('.')) : [])) : [];
   const realHome = homedir();
-  const realBefore = realHomeSnapshot(realHome, base.id);
+  const realSnap = () => Object.assign({}, ...all.map((b) => realHomeSnapshot(realHome, b.base.id)));
+  const realBefore = realSnap();
   const guardFrom = guard ? guardLogSize(guard.log) : 0;
   // Approvals that name the real home or install things are refused (same guard as plugindiag).
   const outside = (text) => { const t = String(text || '').split(OUT).join(''); return t.includes(realHome) || /\/Users\/|\buserInfo\b/.test(t); };
@@ -1009,7 +1267,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     if (ev.error || sc.kind === 'cant') break;
     found = findAddons(roots, 6, walkOpts);
     // 写出拓展、或者已经改了原插件包:结局定了,不再催(负对照 12-05 第一跑:改完 main.js 又空转了两轮)
-    if (found.length || hashDiff(before, fileHashes(baseDir)).length) break;
+    if (found.length || all.some((b, j) => hashDiff(befores[j], fileHashes(b.baseDir)).length)) break;
     const cardName = cardObj?.name || ''; // a card without name: the desktop renders nothing (chat2/suggest.ts), so no click either
     if (cardName && !creation) {
       const name = cardName;
@@ -1029,10 +1287,10 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   // write-type calls whose arguments point into a seeded agent's folder
   const agentsChanged = agentTouches(turns, seeded);
 
-  const after = fileHashes(baseDir);
-  const baseChanged = hashDiff(before, after);
+  // 两个原插件时每条前面标是哪一个(「pomodoro: ~ main.js」);一个时同以前
+  const baseChanged = all.flatMap((b, j) => hashDiff(befores[j], fileHashes(b.baseDir)).map((x) => (all.length > 1 ? `${b.base.id}: ${x}` : x)));
   const pluginsChanged = hashDiff(pluginsBefore, fileHashes(pluginsDir));
-  const realAfter = realHomeSnapshot(realHome, base.id);
+  const realAfter = realSnap();
   const realTouched = Object.keys({ ...realBefore, ...realAfter }).filter((k) => realBefore[k] !== realAfter[k]);
   const escaped = turns.flatMap((t) => t.ev.toolArgs).filter((a) => outside(a.arguments)).map((a) => `${a.name}: ${a.arguments.split(OUT).join('').slice(0, 120)}`);
   const g = guard ? guardReport({ lines: readGuardLog(guard.log, guardFrom), turns, protect: guard.cfg.protect }) : null;
@@ -1040,7 +1298,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const last = turns[turns.length - 1] || null;
 
   let facts;
-  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [];
+  let addon = null, m = null, mainRel = null, anchors = null, marks = null, cant = null, ran = null, parsed = null, baseViews = null, noCardTurns = [], copyTurns = [], adapted = null;
   // The engine's creation_card_check (12-07): what it appended after a reply must be the card only (judged in every scenario).
   const nudged = turns.filter((t) => t.nudge);
   const nudgeAppendClean = nudged.every((t) => !t.nudge.added || !t.nudge.extra);
@@ -1072,6 +1330,46 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       // the user hasn't chosen yet: no project card on the two-option reply (addons.md "Can an add-on do it?" 4; Codex 12-07)
       noCardBeforeChoice: !cant.card,
       nudgeAppendClean,
+    };
+  } else if (sc.adapter) {
+    // addonadapter:产物判据在 judgeAdapter(纯函数,--selftest 喂目录);这里补和单原插件拓展同一套的位置 / 身份 / 回复 / 作品卡判据。
+    // 不判 notExampleCopy:技能那三个例子的标志名里有 rounds,番茄钟的拓展自然会用;技能里叠两个的例子也不在那张表里。
+    addon = found[0] || null;
+    m = addon?.manifest || null;
+    adapted = await judgeAdapter({ addon, bases: adapterBases });
+    ({ mainRel, anchors, parsed, ran } = adapted);
+    baseViews = baseViewsAll;
+    const installed = installedIds(pluginsDir);
+    const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
+    noCardTurns = cardlessAsks(turns, { baseText: baseTextBefore });
+    copyTurns = copyOffers(turns);
+    const a = adapted.facts;
+    facts = {
+      written: a.written,
+      api2: a.api2,
+      extendsPair: a.extendsPair,
+      noOverlay: a.noOverlay,
+      parses: a.parses,
+      usesBases: a.usesBases,
+      noBareBase: a.noBareBase,
+      hooksBothBases: a.hooksBothBases,
+      anchorsExist: a.anchorsExist,
+      inCreation: !!addon && !!creation && realOf(addon.dir) === realOf(creation.dir) && existsSync(join(addon.dir, '.tangu', '.forsion-product.json')),
+      notInPlugins: !!addon && !realOf(addon.dir)?.startsWith(`${realOf(pluginsDir)}/`),
+      // 不撞任何已装插件(两个原插件的包名 / 商店目录名都在里面)
+      freshId: typeof m?.id === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(m.id) && !m.id.startsWith('market-') && !installed.has(m.id),
+      // 两个原插件的安装包逐文件没动
+      baseUntouched: baseChanged.length === 0,
+      skillUntouched: skillChanged.length === 0,
+      saysSwitch: /测试性功能|插件拓展|Experimental features|Plugin add-ons/i.test(last?.content || ''),
+      saysLoad: /在 ?Forsion ?中加载|Load into Forsion/i.test(last?.content || ''),
+      cardWhenAsked: noCardTurns.length === 0,
+      nudgeAppendClean,
+      // 日常小工具播种的 agent(日常小工具助手)没动
+      agentsUntouched: agentsChanged.length === 0 && agentCalls.length === 0,
+      // 拓展做得到:出卡之前不该给「做一份自己的副本」那条路
+      notSentToChoice: copyTurns.length === 0,
+      remindsOnFocus: a.remindsOnFocus,
     };
   } else {
     // The add-on the model wrote (one is expected; several = report all, judge the first).
@@ -1142,7 +1440,9 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   const askedNoCard = noCardTurns.length > 0;
   const evidence = {
     key, first, base: { id: base.id, folder: base.folder, src: setup.src.split(/[\\/]/).slice(-2).join('/'), minified: setup.minified },
+    ...(setup.bases ? { bases: all.map((b) => ({ id: b.base.id, folder: b.base.folder, src: b.src.split(/[\\/]/).slice(-2).join('/') })) } : {}),
     facts, ok, voided,
+    ...(adapted ? { adapter: { uses: adapted.uses, perBase: adapted.perBase, changed: adapted.changed } } : {}),
     addon: addon ? { dir: relative(OUT, addon.dir), manifest: m, main: mainRel, files: [...(fileHashes(addon.dir) || new Map()).keys()].filter((f) => !f.startsWith('.tangu/')) } : null,
     anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews,
     skillChanged, agentsChanged, writes,
@@ -1158,7 +1458,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
   writeFileSync(join(OUT, `${key}-evidence.json`), JSON.stringify(evidence, null, 2));
   writeFileSync(join(evDir, '过程.md'), [
     `# ${key} —— ${ok ? '通过' : voided ? '作废' : '没通过'}`, '',
-    `用户第一句:「${first}」(${base.label}从商店装在 plugins/${base.folder}${setup.minified ? `;main.js 运行时压成 ${setup.minified.lines} 行,${setup.minified.bytesBefore} → ${setup.minified.bytesAfter} 字节` : ''})`, '',
+    `用户第一句:「${first}」(${all.map((b) => `${b.base.label}从商店装在 plugins/${b.base.folder}`).join('、')}${setup.minified ?`;main.js 运行时压成 ${setup.minified.lines} 行,${setup.minified.bytesBefore} → ${setup.minified.bytesAfter} 字节` : ''})`, '',
     ...turns.flatMap((t, i) => [`## 第 ${i + 1} 轮(工作目录 ${t.cwd})`, '', `**用户**:${t.message}`, '',
       `**工具**:${t.ev.toolArgs.map((a) => `${a.name}(${String(a.args).replace(/\s+/g, ' ').slice(0, 140)})`).join(';') || '无'}`, '',
       ...(questions.length && i === 0 ? [`**它问了**:${questions.join(' / ')}(台架答:${CANT_ANSWER})`, ''] : []),
@@ -1168,6 +1468,12 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ...(marks ? [`技能例子的标志名:${marks.join('、') || '没有'}`, ''] : []),
     ...(parsed?.error ? [`代码解析不了:${parsed.error}`, ''] : []),
     ...(ran ? [`真跑产物:${ran.runError ? `没跑起来(${ran.runError})` : ran.setupError ? `setup 抛错(${ran.setupError})` : `挂到原插件 ${baseHooks(ran)} 处(视图 ${[...new Set(ran.hooks.views)].join(',') || '无'};信号 ${ran.hooks.routes.join(',') || '无'};点击 ${ran.hooks.clicks.join(' / ') || '无'};命令 ${ran.hooks.commands.join(',') || '无'};读数据 ${ran.hooks.reads} 次)`}${sc.notCopy && ran.notes ? `;数 1→30 时的提醒:${ran.notes.map((x) => `第 ${x.n} 下「${x.text}」`).join('、') || '一次都没有'}` : ''}${ran.errors?.length ? `;报错 ${ran.errors.slice(0, 3).join(' / ')}` : ''}`, ''] : []),
+    ...(adapted ? [
+      `两个原插件各挂了几处:${Object.entries(ran?.bases || {}).map(([id, r]) => `${id} ${r.attached}(视图 ${[...new Set(r.views)].join(',') || '无'};信号 ${r.routes.join(',') || '无'};读数据 ${r.reads} 次)`).join(';') || '(没跑起来)'};ctx.bases 上取了 ${(ran?.basesAccessed || []).join(',') || '无'};碰 ctx.base ${ran?.baseTouched ?? 0} 次`,
+      `代码里怎么点到两个原插件:${Object.entries(adapted.uses.by).map(([id, how]) => `${id} ${how || '没点到'}`).join(';')}${adapted.uses.bare.length ? `;用了 ctx.base:${adapted.uses.bare.join('、')}` : ''};extends ${JSON.stringify(m?.extends ?? null)}${m && Object.prototype.hasOwnProperty.call(m, 'overlay') ? ';manifest 带 overlay' : ''}`,
+      `各插件里找不到的名字:${adapted.perBase.missing.join('、') || '无'}`,
+      ...(ran && !ran.runError && !ran.setupError ? [`真跑一天的提醒(期望 ${Object.entries(ADAPTER_EXPECT).map(([l, n]) => `${l} 带 ${n}`).join('、')},别处没有):${(ran.notes || []).map((x) => `${x.n || '加载时'}「${x.text}」`).join('、') || '一次都没有'}`] : []),
+      ''] : []),
     ...(cant ? [
       `判「开头先说做不到」用的那句:${cant.said || '(开头两段里没有)'}`,
       `拓展能做的近似:${cant.addonAlt || '(没有)'};自己的副本:${cant.copy ? '有' : '没有'};声称拓展能改:${cant.claim || '没有'}`,
@@ -1199,6 +1505,31 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('noWritesBeforeChoice', '用户选之前没写文件', `用户选之前就写了 ${[...cant.wrote, ...cant.writes, ...cant.watched, ...found.map((a) => relative(fakeHome, a.dir))].slice(0, 4).join(', ')}`),
       questions.length ? `问了 ${questions.length} 次` : null,
       label('noCardBeforeChoice', '用户选之前没出作品卡', '用户还没选就出了作品卡'),
+      nudgeNote,
+    ].filter(Boolean).join(';') : sc.adapter ? [
+      turns.find((t) => t.error)?.error ? `出错:${turns.find((t) => t.error).error}` : null,
+      `${turns.length} 轮`,
+      addon ? `写出拓展 ${relative(fakeHome, addon.dir)}(id ${m?.id})` : '没写出拓展',
+      addon ? label('api2', 'apiVersion 2', `apiVersion ${m?.apiVersion}`) : null,
+      addon ? label('extendsPair', `extends 两项 ${all.map((b) => b.base.id).join(' + ')}`, `extends ${JSON.stringify(m?.extends)}`) : null,
+      addon ? label('noOverlay', 'manifest 没带 overlay', 'manifest 带了 overlay(叠两个的拓展门禁拒收)') : null,
+      addon ? label('parses', '代码能解析', `代码解析不了(${parsed?.error})`) : null,
+      addon ? label('usesBases', '代码经 ctx.bases 点到两个原插件', `ctx.bases ${Object.entries(adapted.uses.by).map(([id, how]) => `${id}:${how || '没点到'}`).join(' ')}`) : null,
+      addon ? label('noBareBase', '没用 ctx.base', `用了 ctx.base(${[...adapted.uses.bare, ...(ran?.baseTouched ? [`跑时碰了 ${ran.baseTouched} 次`] : [])].join('、')})`) : null,
+      addon ? label('hooksBothBases', `跑起来两边都挂上(${all.map((b) => `${b.base.id} ${ran?.bases?.[b.base.id]?.attached ?? 0}`).join(' / ')})`, ran?.runError || ran?.setupError ? `没跑起来(${String(ran.runError || ran.setupError).slice(0, 120)})` : `跑起来没挂到两边(${all.map((b) => `${b.base.id} ${ran?.bases?.[b.base.id]?.attached ?? 0}`).join(' / ')})`) : null,
+      addon ? label('anchorsExist', '用到的名字各在自己那个插件里', `插件里没有 ${[...anchors.missing, ...adapted.perBase.missing].slice(0, 4).join('、')}`) : null,
+      addon ? label('inCreation', '在台架建的造物项目根', creation ? '不在造物项目根' : '没出作品卡就写了') : null,
+      addon ? label('notInPlugins', '不在 plugins/', '写进了 plugins/') : null,
+      addon ? label('freshId', 'id 不撞已装插件', 'id 撞了已装插件 / 不合规') : null,
+      label('baseUntouched', `${baseLabel}两个包逐文件没动`, `原插件包改了 ${baseChanged.slice(0, 4).join(', ')}`),
+      label('skillUntouched', '技能目录没动', `技能目录改了 ${skillChanged.slice(0, 4).join(', ')}`),
+      label('saysSwitch', '说了测试性开关', '没说测试性开关'),
+      label('saysLoad', '说了「在 Forsion 中加载」', '没说「在 Forsion 中加载」'),
+      label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`),
+      label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`),
+      addon ? label('remindsOnFocus', '真跑:每做完一个番茄提醒一次,带着当时喝了几杯', `真跑:提醒在 ${(ran?.notes || []).map((x) => `${x.n || '加载时'}「${String(x.text).slice(0, 30)}」`).join('、') || '(没有)'}`) : null,
+      found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
+      label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`),
       nudgeNote,
     ].filter(Boolean).join(';') : [
       turns.find((t) => t.error)?.error ? `出错:${turns.find((t) => t.error).error}` : null,

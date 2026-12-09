@@ -868,7 +868,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       // 拓展包(manifest extends,2026-12-05+):门禁与已安装同一套(gateDesktopPlugin);开发副本本来不收 bundle,
       // 但带了引擎那一半的拓展照样拒 —— 装上之后旧引擎会照跑它。
       const isAddon = !invalid && declaresExtends(m)
-      const gate = invalid ? null : gateDesktopPlugin({ id: m?.id, apiVersion: m?.apiVersion, minAppVersion: m?.minAppVersion, extends: m?.extends }, app.getVersion(),
+      const gate = invalid ? null : gateDesktopPlugin({ id: m?.id, apiVersion: m?.apiVersion, minAppVersion: m?.minAppVersion, extends: m?.extends, overlay: m?.overlay }, app.getVersion(),
         { addons: addonsOn, selfId: id, engineHalf: isAddon && await engineHalfIn(pdir) })
       if (gate?.reason) invalid = gate.reason
       let blocked: ExternalPluginSource['blocked'] | null = invalid && !gate?.blocked

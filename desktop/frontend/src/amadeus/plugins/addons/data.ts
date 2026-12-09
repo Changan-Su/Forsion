@@ -93,19 +93,53 @@ export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'de
   return !plugins.some((p) => p.id !== self.id && p.id.startsWith('market-') && p.packageId === pkg)
 }
 
-/** 读原插件另存的 JSON / 数据文件夹的闸(读的时候、数据核对的探测都用它;以后安装卡上的授权也接在这里)。
- *  宿主自动跑样例的沙箱(window.tangu.sandbox.self.samples,12-09)里:被测拓展照主窗带来的结论(baseData)放行或拒绝,
+/** 读原插件另存的 JSON / 数据文件夹的闸(读的时候、数据核对的探测都用它;样例请求里的 baseData / baseDataBy 也按它算)。
+ *  **按原插件判**(第 2 期第 5 步):`basePackageId` = 要读哪一个原插件(extends 里写的包名)。适配拓展读两边的数据是两件
+ *  独立的事,每一边各问一次,从不拿一边的结论放行另一边。今天主窗只看「本机做的」(两边结论相同);
+ *  第 3 期安装卡上「读〈原插件〉的数据」那一格(按拓展 × 原插件存下的用户选择)接在 addonDataGrant —— 只能放宽到用户点过头的那一边。
+ *  宿主自动跑样例的沙箱(window.tangu.sandbox.self.samples,12-09)里:被测拓展照主窗带来的结论放行或拒绝 —— 有按原插件的
+ *  那份(baseDataBy)就只认它对这个原插件的那一项;没有时单原插件的拓展看 baseData,适配拓展一律不给(别拿一边的结论放行另一边)。
+ *  这两个字段只认自有属性(沙箱里的插件代码改得了 Object.prototype,继承来的不算)。
  *  不按开发副本算「本机做的」—— 样例的结论要和用户那份里一样;那个沙箱里别的拓展一律不给。 */
-export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[]): boolean {
+export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled' | 'extends'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[], basePackageId?: string): boolean {
   const sbx = sampleSandboxSelf()
-  if (sbx) return !!self && self.id === sbx.pluginId && sbx.samples.baseData === true
-  return addonMadeHere(self, plugins)
+  if (sbx) {
+    if (!self || self.id !== sbx.pluginId) return false
+    const by = hasOwn.call(sbx.samples, 'baseDataBy') ? sbx.samples.baseDataBy : undefined
+    if (by) return !!basePackageId && hasOwn.call(by, basePackageId) && by[basePackageId] === true
+    return (self.extends?.length ?? 0) < 2 && sbx.samples.baseData === true
+  }
+  if (addonMadeHere(self, plugins)) return true
+  return !!self && !!basePackageId && addonDataGrant(self.id, basePackageId) === true
 }
-function sampleSandboxSelf(): { pluginId: string; samples: { baseData: boolean } } | null {
+
+/** 用户对「拓展 `addonId` 读原插件 `basePackageId` 的数据」点过的头(true 给 / false 不给 / undefined 没表态)。
+ *  第 3 期 C3(安装卡上的读数据勾选)在这里读它按拓展 × 原插件包名存下的那份;今天没有这份记录,一律 undefined(= 只看「本机做的」)。 */
+export function addonDataGrant(_addonId: string, _basePackageId: string): boolean | undefined {
+  return undefined
+}
+
+/** 模块装载时就拿住(插件代码还没跑):沙箱里的插件改写 Object.prototype.hasOwnProperty 也换不掉这一份。 */
+const hasOwn = Object.prototype.hasOwnProperty
+/** 是不是宿主自动跑样例的沙箱:self 上**有** samples 这一项就算(自有与否都算 —— 宁可当成沙箱拒掉,也不落到「本机做的」那一支);
+ *  里面的结论只认自有的、合格的,不合格 = 一律不给(pluginId 对不上)。 */
+function sampleSandboxSelf(): { pluginId: string; samples: { baseData: boolean; baseDataBy?: Record<string, boolean> } } | null {
+  let s: { pluginId?: unknown; samples?: unknown } | undefined
+  try { s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self as typeof s : undefined } catch { s = undefined }
+  if (!s || typeof s !== 'object') return null
+  let present = false
+  try { present = 'samples' in s } catch { present = true }
+  if (!present) return null
+  const deny = { pluginId: '', samples: { baseData: false } }
   try {
-    const s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self : undefined
-    return s && s.samples && typeof s.samples === 'object' ? { pluginId: s.pluginId, samples: s.samples } : null
-  } catch { return null }
+    const samples = hasOwn.call(s, 'samples') ? s.samples as { baseData?: unknown; baseDataBy?: unknown } : undefined
+    if (!samples || typeof samples !== 'object' || typeof s.pluginId !== 'string' || !hasOwn.call(s, 'pluginId')) return deny
+    const by = hasOwn.call(samples, 'baseDataBy') ? samples.baseDataBy : undefined
+    return {
+      pluginId: s.pluginId,
+      samples: { baseData: hasOwn.call(samples, 'baseData') && samples.baseData === true, ...(by && typeof by === 'object' ? { baseDataBy: by as Record<string, boolean> } : {}) },
+    }
+  } catch { return deny }
 }
 
 /** 原插件封没封(按它的包名,也认运行身份)。 */
@@ -296,6 +330,8 @@ const PAUSED: ReadonlySet<string> = new Set(['paused', 'faulted', 'mismatch', 'd
 
 export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
   const alive = (): boolean => env.scope.alive()
+  /** 数据格式的基线 / 放行、读过的字段记在哪把 key 上(适配拓展按原插件分开,context.ts 给)。 */
+  const rid = env.recordKey ?? env.addonId
   const disposed = (): AddonDataError => new AddonDataError('disposed', 'The add-on was turned off')
   // 每种读一条挂接(同一处读多少次都只一条;被宿主停了的这一处就不给读)
   const hooks = new Map<string, AddonHookRecord>()
@@ -316,7 +352,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     const base = plugins.find((p) => p.id === env.base.id)
     if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
     if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
-    if (!addonBaseDataAllowed(plugins.find((p) => p.id === env.addonId), plugins)) {
+    if (!addonBaseDataAllowed(plugins.find((p) => p.id === env.addonId), plugins, env.base.packageId)) {
       throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
     }
     touch(what)
@@ -359,7 +395,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
         const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
         settled(null)
         // 这一版已经判过「变了」、用户还没确认:文件这会儿没了(比如同步暂时移走)也照样停,不交出「没存过」
-        const held = addonDataPaused(env.addonId, { id: base.id, version: base.version || '' })
+        const held = addonDataPaused(rid, { id: base.id, version: base.version || '' })
         if (held.paused) throw pausedError(held.changed)
         if (raw == null) return null // 没存过:不判(文件还没生成 = 不知道)
         const json = JSON.parse(raw) as T
@@ -368,12 +404,12 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
         const baseSettled = (await import('../pluginStore')).pluginSetupSettled(base.id)
         settled(null)
         const gate = judgeAddonData({
-          addonId: env.addonId, base: { id: base.id, version: base.version || '' }, json,
-          fieldsAt: (v) => addonDataFieldsAt(env.addonId, v), write: windowKind() === 'main' && baseSettled,
+          addonId: rid, base: { id: base.id, version: base.version || '' }, json,
+          fieldsAt: (v) => addonDataFieldsAt(rid, v), write: windowKind() === 'main' && baseSettled,
         })
         if (gate.paused) throw pausedError(gate.changed)
         const pkg = base.packageId ?? base.id
-        return recordingView(json, (path, type) => noteField(env.addonId, pkg, base.version || '', path, type))
+        return recordingView(json, (path, type) => noteField(rid, pkg, base.version || '', path, type))
       },
     },
     storage: {

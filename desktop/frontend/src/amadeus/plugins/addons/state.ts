@@ -5,7 +5,7 @@
  *
  * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
  *
- *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 原插件没在跑
+ *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 等〈另一个〉装上 > 原插件没在跑
  *   > 已暂停 · 样例没过 > 正在核对样例
  *   > 已暂停 · 没对上 > 数据格式变了 · 等你确认 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
  *
@@ -26,6 +26,13 @@
  *    > 三种「不算错」的(等它登记、还没出现、没法自动检查;今天都不出标签)> 照常。不算错的三种里,命令运行中才登记那种排最前:
  *    这次启动结束还没出现就会改判没对上。
  *
+ *  · 等〈另一个〉装上(第 2 期第 5 步,适配拓展:叠的两个插件少装了一个、另一个装着):排在「原插件没装」之后(两个都没装才是它)、
+ *    「原插件没在跑」之前(那一条的 when 会吞掉一切没在跑、没有样例原因的拓展,放在它后面就永远轮不到)。它和「没装」一样是前置没齐,
+ *    但不算出错:不进出错计数、不发通知、汇总信不写它(summary.ts 不给它归类),装上就照常起来。版本太低先于它(另一个装着却太旧,先说那个)。
+ *  · 适配拓展的挂接带 `side`(挂在哪个原插件上):必需的没对上只停那一边的挂接(control.ts 的体检按原插件判),
+ *    另一边还有在跑的挂接时整体不算「已暂停 · 没对上」,落到「少一处」(那几条必需的也挑进 hooks / mismatched.required,设置页写明哪一边);
+ *    一条都不剩才是「没对上」。单原插件的拓展挂接不带 side,和以前完全一样。
+ *
  * 留位不计算(类型里有,这一步没有规则):不稳定改法等确认(第 4 期)、已并入原版(第 3 期)。
  * 单条挂接被硬闸标 'faulted'(界面锚点选择器写错 / 跟原插件打起来,view.ts):那一条这次装载里不再挂,不改整体状态
  * (第 1 期的设置页就不给它标签),只算进 `counts`。
@@ -37,6 +44,8 @@ import type { AddonHookStatus, AddonState } from './types'
 export interface AddonStateHook {
   status: AddonHookStatus
   optional?: boolean
+  /** 挂在哪个原插件上(只有适配拓展的挂接带;第 2 期第 5 步)。 */
+  side?: string
 }
 
 /** 一个拓展此刻的事实(宿主收齐)。 */
@@ -56,8 +65,8 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   setupFailed?: boolean
   /** 拓展此刻在跑。 */
   active: boolean
-  /** 没在跑时前置为什么没齐:原插件(或别的前置)版本太低 / 没装 / 没在跑。齐了 = undefined。 */
-  deps?: 'too-old' | 'missing' | 'off'
+  /** 没在跑时前置为什么没齐:原插件(或别的前置)版本太低 / 没装 / 适配拓展少装了一个原插件(另一个装着)/ 没在跑。齐了 = undefined。 */
+  deps?: 'too-old' | 'missing' | 'waiting' | 'off'
   /** 读原插件 JSON 的那几条因「数据格式变了」停着、等用户确认(dataCheck.ts addonDataPaused;第 2 期第 2 步)。 */
   dataChanged?: boolean
   /** 宿主为样例扣着它(第 2 期第 4 步,samples.ts):'checking' 正在核对 / 'failed' 没过、用户没点「仍然启用」。 */
@@ -87,7 +96,15 @@ export interface AddonStateRule {
 const withStatus = (status: AddonHookStatus) => (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === status)
 const requiredMismatch = (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === 'mismatch' && !h.optional)
 const optionalMismatch = (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === 'mismatch' && !!h.optional)
+const anyMismatch = (hooks: readonly AddonStateHook[]): AddonStateHook[] => hooks.filter((h) => h.status === 'mismatch')
 const any = (pick: (hooks: readonly AddonStateHook[]) => AddonStateHook[]) => (i: AddonStateInput): boolean => i.active && pick(i.hooks).length > 0
+/** 这几种状态的挂接没在跑(体检停的、宿主熔断的、没对上的)。 */
+const STOPPED: ReadonlySet<AddonHookStatus> = new Set<AddonHookStatus>(['mismatch', 'paused', 'faulted'])
+/** 适配拓展:必需的没对上之外,另一边还有在跑的挂接(单原插件的挂接不带 side:恒为 false,和以前一样)。 */
+function runningElsewhere(hooks: readonly AddonStateHook[]): boolean {
+  const broken = new Set(requiredMismatch(hooks).map((h) => h.side))
+  return hooks.some((h) => h.side !== undefined && !broken.has(h.side) && !STOPPED.has(h.status))
+}
 
 /** 优先级表:从上往下第一条成立的就是这个拓展的状态。改顺序 = 改产品口径,state.test.ts 会红。 */
 export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
@@ -99,12 +116,14 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'failed', when: (i) => !!i.setupFailed },
   { state: 'base-too-old', when: (i) => !i.active && i.deps === 'too-old' },
   { state: 'base-missing', when: (i) => !i.active && i.deps === 'missing' },
+  { state: 'base-waiting', when: (i) => !i.active && i.deps === 'waiting' },
   { state: 'base-off', when: (i) => !i.active && (i.deps === 'off' || !i.samples) },
   { state: 'sample-failed', when: (i) => !i.active && i.samples === 'failed' },
   { state: 'sample-checking', when: (i) => !i.active && i.samples === 'checking' },
-  { state: 'mismatch', when: any(requiredMismatch), pick: requiredMismatch },
+  { state: 'mismatch', when: (i) => any(requiredMismatch)(i) && !runningElsewhere(i.hooks), pick: requiredMismatch },
   { state: 'data-changed', when: (i) => i.active && !!i.dataChanged },
-  { state: 'partial', when: any(optionalMismatch), pick: optionalMismatch },
+  // 单原插件:走到这里时必需的都对上了,挑出来的就是可有可无的那几条;适配拓展一边必需的没对上、另一边照跑,也落在这里
+  { state: 'partial', when: any(anyMismatch), pick: anyMismatch },
   { state: 'waiting', when: any(withStatus('waiting')), pick: withStatus('waiting') },
   { state: 'not-shown', when: any(withStatus('not-shown')), pick: withStatus('not-shown') },
   { state: 'unchecked', when: any(withStatus('unchecked')), pick: withStatus('unchecked') },

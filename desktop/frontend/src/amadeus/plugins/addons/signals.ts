@@ -31,6 +31,7 @@ import { amadeus } from '../../api'
 import type { EffectScope } from '../effectScope'
 import type { PluginContext } from '../types'
 import { callAddonStep } from './attribution'
+import { addonCauseNow, addonDeliveryAllowed, addonDeliveryEnded, isRunningAdapter } from './cause'
 import { addonHooks } from './hookTable'
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
@@ -57,6 +58,9 @@ export interface AddonSignalEvent {
   /** 'achievement':这一次计数实际涨了多少(12-05 第 3 步加)。 */
   count?: number
   at: number
+  /** 这件事是谁引起的(第 2 期第 5 步,防绕圈,cause.ts):原插件做这件事时正在替哪些拓展的回调办事 —— 拓展的运行身份,
+   *  最早的在前。用户 / 原插件自己做的没有这一项。叠在两个插件上的拓展收不到自己引起的事。 */
+  cause?: string[]
 }
 
 export interface AddonSignalsMembers {
@@ -106,6 +110,11 @@ function listening(baseId: string, route: AddonSignalRoute): boolean {
   return addonHooks.byBase(baseId, 'signal').some((h) => h.status === 'ok' && h.target.name.split(':')[0] === route)
 }
 
+/** 原插件此刻做成的事是谁引起的(cause.ts);取不到当没有,不往原插件那边抛。 */
+function causeOf(baseId: string): string[] | undefined {
+  try { return addonCauseNow(baseId) } catch { return undefined }
+}
+
 /** 体检要的证据(control.ts 注入):哪些 (原插件, 活动名) 还「待证实」—— 以前见它声明过、这一版没声明、这一版也还没见它记过。 */
 export interface AddonActivityProbe {
   /** 这个名字待证实吗。只拿到名字(不碰 detail);答否 + 没有 ok 的听众 → 原样那条路。 */
@@ -129,7 +138,8 @@ function emit(baseId: string, event: AddonSignalEvent): void {
   if (!timer) timer = setTimeout(flush, 0)
 }
 
-/** 发信:按此刻的挂接表找收信人(撤了 / 熔断了 / 状态不是 ok 的不发),每人一份副本,经 attribution 调。 */
+/** 发信:按此刻的挂接表找收信人(撤了 / 熔断了 / 状态不是 ok 的不发),每人一份副本,经 attribution 调。
+ *  适配拓展(叠在两个插件上)另过一道防绕圈(cause.ts addonDeliveryAllowed):自己引起的、链太长的、被两边轮流紧挨着叫醒太多次的不发。 */
 function flush(): void {
   timer = null
   for (const { baseId, event } of queue.splice(0)) {
@@ -138,9 +148,16 @@ function flush(): void {
       const listener = listeners.get(hook)
       const scope = scopes.get(hook)
       if (!listener || !scope) continue
-      const copy: AddonSignalEvent = { ...event, ...(event.detail ? { detail: { ...event.detail } } : {}) }
+      if (!addonDeliveryAllowed(hook.addonId, baseId, event.cause)) continue
+      const copy: AddonSignalEvent = { ...event, ...(event.detail ? { detail: { ...event.detail } } : {}), ...(event.cause ? { cause: [...event.cause] } : {}) }
       try {
-        callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook }, () => listener(copy))
+        const r = callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook, signal: true, ...(event.cause ? { cause: event.cause } : {}) }, () => listener(copy))
+        if (isRunningAdapter(hook.addonId)) {
+          const end = (): void => addonDeliveryEnded(hook.addonId)
+          const v = r.ok ? r.value as unknown : undefined
+          if (v instanceof Promise) v.then(end, end) // 同 cause.ts:只等原生 promise,自定义 thenable 按同步返回算
+          else end()
+        }
       } catch (e) {
         console.error('[amadeus] add-on signal delivery failed', e) // 记账本身出错也不拦后面的收信人
       }
@@ -213,10 +230,11 @@ function tapAsync<A extends unknown[], R>(
       if (!listening(baseId, route)) return fn.apply(this, args)
       let info: Partial<AddonSignalEvent> | null = null
       try { if (gate()) info = describe(args) } catch { info = null } // 判断本身出错:不报,写入照常
+      const cause = causeOf(baseId) // 防绕圈:在原插件发起这次调用的那一刻取(cause.ts)
       const out = fn.apply(this, args)
       if (!info) return out
       const facts = info
-      return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now() }))
+      return observeFulfilled(out, () => emit(baseId, { ...facts, route, at: Date.now(), ...(cause ? { cause } : {}) }))
     },
   }.tapped)
 }
@@ -326,8 +344,9 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
         try { live = alive() } catch { live = false } // 和原来一样:活性判不出来当不算,不往原插件那边抛
         let accepted: { name: string; detail?: Record<string, string> } | false = false
         try { accepted = live && acceptActivity(pluginId, event, detail) } catch { accepted = false }
+        const cause = accepted ? causeOf(pluginId) : undefined
         const out = log.apply(this, args)
-        if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now() })
+        if (accepted) emit(pluginId, { route: 'activity', ...accepted, at: Date.now(), ...(cause ? { cause } : {}) })
         // 证据按名字认(detail 过不过得了 IPC 不管):同步记下、排体检(微任务),被判没对上的挂接在 flush(宏任务)前复原,
         // 这一次的事件(收得下的话)也送得到
         if (pending && live) {
@@ -352,6 +371,7 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
         const event = args[0]
         if (!listening(pluginId, 'achievement') || !primitive(event)) return track.apply(this, args)
         const frame = { event: String(event), inner: 0 }
+        const cause = causeOf(pluginId)
         const before = own(event)
         frames.push(frame)
         let out: void
@@ -359,7 +379,7 @@ export function tapBaseContext(pluginId: string, ctx: PluginContext, scope: Effe
         const span = own(event) - before
         for (let i = frames.length - 1; i >= 0; i--) if (frames[i].event === frame.event) { frames[i].inner += span; break }
         const mine = span - frame.inner
-        if (mine > 0) emit(pluginId, { route: 'achievement', name: frame.event, count: mine, at: Date.now() })
+        if (mine > 0) emit(pluginId, { route: 'achievement', name: frame.event, count: mine, at: Date.now(), ...(cause ? { cause } : {}) })
         return out
       },
     }.tappedTrack)
