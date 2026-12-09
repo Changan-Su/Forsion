@@ -10,7 +10,7 @@ import type { LocalUnitsApi } from '../../shared/localUnits'
 export type { DesktopPermissionId, DesktopPermissionRequestOptions, DesktopPermissionsSnapshot, DesktopPermissionState } from '../../shared/desktopPermissions'
 import type { MuseTodoEvidence } from '../../../tangu-agent/src/contracts/clientTypes'
 // 核心插件化第 2b 步:与 Tangu 共用的数据形状搬进了契约(tangu-agent/src/contracts/clientTypes.ts),这里原样转出,宿主的 import 方不动。
-export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
+export type { ThinkingLevel, DefaultModelSlot, VisionMode, TanguDesktopConfig, AgentRunEvent, SubChatSeg, SubChat, SessionRecord, PendingApprovalInfo, HistorianActivityItem, AutomationActionSpec, AutomationWhere, MuseTriggerInfo, AgentScheduleEntry, TeamDef, NormalAgentDef, StandInInfo, BuiltinUpdate, BuiltinUpdateField, AgentConfig, ChannelKind, WorkspaceDescriptor, MessageRecord, FailedRunRecord, ModelInfo, ModelsResponse, ProviderQuota, ProjectSettings, ProjectDocInfo, ProjectSkillInfo, ProjectPlanInfo, GitRemoteInfo, GitCommitInfo, GitChangeInfo, GitSummary, GitIdentity, ProjectContext, ProjectRepoInfo, ProjectMemoryView, ProjectMemoryOrganizeOutcome, SkillInfo, SkillCatalogEntry, ToolsResponse, WorkspaceFileMeta, Attachment, DisplayFile, CtxInfo, ToolEvent, MsgSeg, ApprovalRequest, AnswerBy, ApprovalBrowser, ApprovalRemote, ApprovalReason, ApprovalPreviewI18n, InquiryRequest, MuseTodoEvidence, MuseTodoEvidenceKind, SketchItem, TodoItem, TeamWork, LiveWait, UiMessage, BackendStatusInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 export { THINKING_LEVELS, isHomeSession, SHOW_SYSTEM_PROMPT_KEY, isTeamImageAvatar, isIndependentOrbitConfig, CLOUD_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, DEFAULT_LOCAL_WORKSPACE_KEY, DEFAULT_CLOUD_PROJECT, cloudProjectKey, sessionWorkspaceKey, isProjectIconFile } from '../../../tangu-agent/src/contracts/clientTypes'
 import type { AgentScheduleEntry, AutomationActionSpec, AutomationWhere, BackendStatusInfo, MuseTriggerInfo, StoredDesktopConfig, UnitInfo } from '../../../tangu-agent/src/contracts/clientTypes'
 
@@ -106,7 +106,28 @@ export interface MuseConfig {
 
 /** GET /agent/special/muse/library 的一项(Library 相对路径;dir=目录)。 */
 export interface MuseLibraryEntry { path: string; size: number; mtime: number; dir: boolean }
-export interface SpecialAgentsConfig { historian: HistorianConfig; muse: MuseConfig }
+/** 记忆补记与会话整理(12-04 方案 B,引擎 specialAgentsConfig.ts 的 MemoryUpkeepConfig;设置 › AI › 记忆 写它)。旧引擎没有这一段。 */
+export interface MemoryUpkeepConfig {
+  /** 让 Agent 记住你:关 = 不注入记忆、不给 remember、补记和自动整理都停,已有内容不动。 */
+  remember: boolean
+  /** 搜索和引用过去的对话:关 = 不给 search_sessions / read_session,召回不带过去对话的片段。 */
+  pastSessions: boolean
+  /** 自动整理(补记候选核对来源后写进记忆);各 Agent 的「立即整理」不受它管。 */
+  dailyTidy: boolean
+  /** Agent 没记时帮它补(卜算子关着也照跑)。 */
+  fillIn: boolean
+  /** 每几轮看一次(1–20):补记数没记的轮数,摘要数总轮数。 */
+  everyRounds: number
+  summary: boolean
+  /** 第一轮起标题(只看用户的话)。 */
+  autoTitle: boolean
+  /** 随对话更新标题(写摘要时顺带改,缺省关)。 */
+  titleFollows: boolean
+  autoEmoji: boolean
+  /** 补记时一并提名工作方法。 */
+  harnessCandidates: boolean
+}
+export interface SpecialAgentsConfig { historian: HistorianConfig; muse: MuseConfig; memory?: MemoryUpkeepConfig }
 // P1-K10b
 /** 引擎给**远程来源**(手机经隧道 / 设备页 / 局域网 / P2P)的 GET /agent/special/config 投影(`remote: true`):只有开关与两个节奏值,
  *  提示词、授权文件夹、模型、活跃时段、预算、通知 / 升级对象这条路由都不回(Muse 的权限档 / 心跳另经 muse/status 可读)。
@@ -450,11 +471,13 @@ export interface UpdaterStatusInfo {
   source?: 'website' | 'github'
   /** 安装包字节数(知道才有) */
   size?: number
+  /** 差量下载估计要下的字节数(主进程估出来、且比整包小才有);老主进程不带 */
+  downloadSize?: number
   transferred?: number
   total?: number
   /** 自动换过源:原来那边 */
   fallbackFrom?: 'website' | 'github'
-  /** 下载中能手动换到另一边 */
+  /** 能手动换到另一边:下载中,或下载前的「有新版」(新主进程才在 available 时带) */
   canSwitch?: boolean
   /** mac:已在浏览器里开了 .dmg 的下载链接 */
   opened?: boolean
@@ -551,6 +574,8 @@ export interface PluginSandboxSelf {
   ui?: PluginSandboxUi
   /** 演示舞台(插件的 ctx.stage 起的那份):不装开发副本、没有沙箱条;普通沙箱没有这一段。 */
   stage?: import('../../shared/pluginStage').StageChildInfo
+  /** 宿主自动跑拓展样例的那个实例才有(12-09):baseData = 被测拓展在用户那份里能不能读原插件另存的数据;对话框一律取消。 */
+  samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> }
 }
 
 /** preload 注入的 window.tangu(浏览器内调试时缺省,backend/auth 能力按需探测)。 */
@@ -602,6 +627,10 @@ declare global {
       /** 服务器 Unit 自己的网页主入口(/web/ 这类 projection=public 的投射,unitShim 注入;与 unitPage 同在)。
        *  页面账号就是来访者本人,所以 Forsion Extend 的账号 / 商店页在这里放行;看别的设备的设备页没有这个标志,照旧挡住。 */
       unitPublicEntry?: boolean
+      /** The operator's public Unit directory (web shim, public entries with an account only): other web entries of
+       *  this operator the visitor can switch to. `{ status, json }` of the account service's GET /units/web-entries;
+       *  see components/webEntries.ts for the shape. Absent = no directory, the account panel draws no Unit section. */
+      unitWebEntries?: () => Promise<{ status: number; json: unknown }>
       /** 设备页以**远端身份**驱动对方的引擎(unitShim 注入;便携 Unit 的工作区主人 projection=local 不算):
        *  引擎按远程钳制 —— 审批改参数被拒(REMOTE_ARGS_OVERRIDE_FORBIDDEN)、「总允许」降成单次,界面据此收起这两样。 */
       remoteCaller?: boolean
@@ -627,6 +656,10 @@ declare global {
       clearConfigRecoveryNotice?(): Promise<void>
       documentTasks?: import('../../shared/documentTasks').DocumentTaskClaimsApi
       setConfig(patch: Partial<StoredDesktopConfig>): Promise<StoredDesktopConfig>
+      cloudRoutes?: {
+        get(refresh?: boolean): Promise<import('../../../tangu-agent/src/contracts/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+        set(service: string, preference: string): Promise<import('../../../tangu-agent/src/contracts/cloudServiceRoutes').ServiceRouteState & { extendReady: boolean }>
+      }
       backendStatus?(): Promise<BackendStatusInfo>
       backendLogs?(): Promise<string[]>
       backendRestart?(): Promise<BackendStatusInfo>
@@ -648,6 +681,7 @@ declare global {
       unitsBindFrame?(input: { webContentsId: number; unitId: string }): Promise<{ ok: true; url?: string } | { ok: false; code: string }>
       /** 这扇窗口重新拿到焦点(主进程 browser-window-focus;webview 占着焦点时渲染层自己的 focus 事件不可靠)。 */
       onWindowFocused?(cb: () => void): () => void
+      onViewNavigation?(cb: (direction: 'back' | 'forward') => void): () => void
       unitsShowMain?(): void
       /** 本机多 Unit(这台电脑上的文件夹 Unit):只在主窗、有本机引擎、不是插件沙箱时存在。不依赖登录或云端扩展。 */
       localUnits?: LocalUnitsApi
@@ -822,6 +856,11 @@ declare global {
       exportActivity?(days?: number): Promise<string>
       /** 前台窗口采样(host-only 接缝)。主进程 activeWindowEnabled 关着时恒 null —— 默认拒。 */
       activeWindow?(): Promise<ActiveWindowSample | null>
+      /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
+      pluginAddonsEnabled?(): boolean
+      /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
+       *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
+      addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */
@@ -1058,10 +1097,18 @@ declare global {
       marketUpdateStatus?(): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdate?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketCheckUpdates?(): Promise<void>
+      /** 插件拓展第 2 期第 3 步(换版前先查):这个商店条目暂存的那一个包(只读,清单经装好的插件同一套 sanitize)。 */
+      marketStagedPlugin?(id: string): Promise<import('../../shared/marketPluginUpdates').StagedPluginInfo | null>
+      /** 「有拓展对不上时先别更新」(按插件,缺省关)。 */
+      marketSetHoldOnAddonMismatch?(id: string, on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 主窗算好的「这个暂存版本先别换」;null = 放行。 */
+      marketSetAddonHold?(id: string, hold: import('../../shared/marketPluginUpdates').MarketAddonHold | null): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
+      /** 「仍然更新」:这个暂存版本下次启动换上。 */
+      marketUpdateAnyway?(id: string, version: string): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
+      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
       /** 安装进度订阅(主进程只推给发起窗口);返回退订函数。 */
       onMarketInstallProgress?(cb: (ev: MarketInstallProgress) => void): () => void
       marketInstalled?(): Promise<Record<string, Array<{ slug: string; version: string | null; id?: string }>>>
@@ -1074,6 +1121,8 @@ declare global {
       marketSourcesSetDisabled?(id: string, on: boolean): Promise<void>
       marketSourcesTrust?(id: string): Promise<void>
       marketSourcesSetDeclared?(list: import('../../shared/storeSources').DeclaredStoreSource[]): Promise<void>
+      marketSourcesSearchSkillsSh?(query: string): Promise<import('../../../tangu-agent/src/contracts/skillsSh').SkillsShHit[]>
+      marketSourcesResolveSkillsSh?(repo: string, skill: string): Promise<MarketDetail>
       marketSourcesCatalog?(id: string, opts?: { refresh?: boolean; locale?: string }): Promise<import('../../shared/storeSources').StoreSourceCatalog>
       onMarketSourcesChanged?(cb: () => void): () => void
       marketSourcesInstalls?(locale?: string): Promise<import('../../shared/storeSources').StoreSourceInstall[]>

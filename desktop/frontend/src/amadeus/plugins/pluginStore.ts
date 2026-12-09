@@ -55,6 +55,7 @@ import { isPluginCreated, markPluginCreated } from './pluginCreated'
 import { useUiStore } from '../store/uiStore'
 import { setTheme as applyAccent, toggleMode } from '../theme/ThemeManager'
 import { amadeus } from '../api'
+import { activateXuan, packagedXuan, XUAN_ID } from '../blocks/excalidraw/xuanSource'
 import { BUILTIN_PLUGINS } from './builtins'
 import { getPropertyType, registerPropertyType as registerPropType, unregisterPropertyType as unregisterPropType } from '../blocks/database/propertyTypes'
 import { isBuiltinFileType, isOverridableBuiltinType, OVERRIDABLE_BUILTIN_SUFFIXES } from '@amadeus-shared/builtinTypes'
@@ -152,9 +153,10 @@ import type {
 import { validateTableSpec } from './tableSpec'
 import { clearDevRecords, devConsoleFor, dropDevRecords } from './devRecords'
 import { clearHostDenials, noteHostDenial, resetHostDenials, type HostDenialApi, type HostDenialCode } from './hostDenials'
-import { gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { addonOverlayKey, gatePluginManifest, type ExternalPluginSource } from '@amadeus-shared/ipc'
+import { addonAppWrite, addonCommandEntry, addonContextBuilt, addonHeld, attachAddonHost } from './addons/host'
 import { createEffectScope, type EffectHandle, type EffectRecord, type EffectScope } from './effectScope'
-import { dependentsOf, topoOrder, unmetDependencies, type UnmetDependency } from './pluginDeps'
+import { dependentsOf, markAddonChains, topoOrder, unmetDependencies, withExtendsDeps, type UnmetDependency } from './pluginDeps'
 import { LIST_CAPABILITIES } from './listTree'
 import { CHAT_BOX_CAPABILITIES } from '../../../../shared/chatBox'
 import { parseInlineMarkdown } from '../../components/chatbox/chatBoxMarkdown'
@@ -230,7 +232,7 @@ export async function resolveExternalSources(): Promise<ExternalPluginSource[]> 
     // Unit meta 与实际运行包同源，优先采用；桥缺位时才回退 CHANGELOG 真源。
     const myVersion = await window.tangu?.appVersion?.().catch(() => null) || APP_VERSION || '0.0.0'
     return (j.plugins || []).map((src) => {
-      const blocked = gatePluginManifest({ apiVersion: src.apiVersion, minAppVersion: src.minAppVersion }, myVersion) ?? src.blocked
+      const blocked = gatePluginManifest({ apiVersion: src.apiVersion, minAppVersion: src.minAppVersion, extends: src.extends }, myVersion) ?? src.blocked
       return blocked ? { ...src, blocked, code: '' } : src
     })
   }
@@ -599,12 +601,12 @@ function makeAppApi(pluginId: string, getName: () => string): { api: PluginAppAp
     assetUrl: (p) => toAssetUrl(p),
     hostPath: (p) => api.vaultKind === 'online' ? null : pluginHostPath(usePageStore.getState().vaultRoot, p, { executionCapabilities: { host: readTangu()?.hostExecution?.() ?? hostTangu()?.executionCapabilities?.host ?? false } }),
     // 插件契约是 Promise<void>:不带 base 的写宿主本就只回 void,这里显式抹平(CAS 结果类型不外泄给插件)。
-    writeFile: (p, text) => {
+    writeFile: addonAppWrite(pluginId, (p: string, text: string): Promise<void> => { // 插件拓展「写文件」那一路(addons/,关着原样返回)
       if (!ok()) return Promise.resolve()
       devVaultDataHint(p, String(text ?? '').length)
       const fresh = probeAbsent(p), root = usePageStore.getState().vaultRoot
       return amadeus.writeTextFile(p, text).then(() => noteCreated(p, fresh, root)).finally(dropListCache)
-    },
+    }),
     ...(amadeus?.scopedTextWrites ? {
       writeFileScoped: async (p: string, text: string, expectedRoot: string, options?: { create?: boolean }): Promise<boolean> => {
         if (!ok() || usePageStore.getState().vaultRoot !== expectedRoot) throw new Error('Vault changed before plugin save')
@@ -1070,7 +1072,11 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     apiVersion: src.apiVersion,
     minAppVersion: src.minAppVersion,
     requiresApp: src.requiresApp,
-    requiresPlugins: src.requiresPlugins,
+    // 拓展的原插件算一条前置(pluginDeps.ts)。被门禁挡下的拓展不算:它不会跑,不该改动别的插件的起停顺序(开关关着时零影响)。
+    requiresPlugins: withExtendsDeps(src.requiresPlugins, src.blocked ? undefined : src.extends),
+    extends: src.extends,
+    overlay: src.overlay, // 拓展不写代码的改动(addons/commands.ts 在它起来时登记)
+    samples: src.samples, // 拓展自带的样例(addons/samples.ts:原插件换版后先跑样例再启用)
     entitlement: src.entitlement,
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,
@@ -1083,6 +1089,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     widgets: src.widgets,
     blocked: src.blocked,
     blockedReason: src.blockedReason,
+    ...(src.manifestUnreadable ? { manifestUnreadable: true } : {}),
     isDesktopOnly: src.isDesktopOnly,
     syncData: src.syncData,
     agent: src.agent,
@@ -1107,6 +1114,8 @@ function sameRuntime(p: AmadeusPlugin, src: ExternalPluginSource): boolean {
     && !!p.shadowsInstalled === !!src.shadowsInstalled
     && (p.agent ?? null) === (src.agent ?? null)
     && caps(p.capabilities) === caps(src.capabilities)
+    && JSON.stringify(p.extends ?? null) === JSON.stringify(src.extends ?? null) // 叠在谁上面决定了 setup 那一刻的 ctx.base
+    && addonOverlayKey(p.overlay) === addonOverlayKey(src.overlay) // manifest 的 overlay 在 setup 那一刻登记进挂接表(键的顺序不算)
 }
 
 /** Wrap an external source as a plugin whose setup() evaluates its code with `ctx`. */
@@ -1120,6 +1129,7 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
     // 返回值原样交回宿主:disposer、undefined,或 async setup 的 promise —— 落定 / 失败 / 过期的处理在 start() 里,
     // 开发副本与已安装插件同一套(过期判定看这一次激活的那本账还活不活)。
     setup: (ctx) => {
+      if (src === packagedXuan) return activateXuan(src, 1)
       // 已安装插件:求值路径与从前**逐字相同**(一个形参、一个实参)。开发态那条多带一个 console ——
       // new Function 的栈帧是 <anonymous>,不在求值时把按插件记账的 console 塞进作用域,
       // 事后没有任何办法把一行输出归到是哪个插件说的(window.onerror 也归不了)。
@@ -1143,7 +1153,9 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
           code = `${src.code}\n//# sourceURL=${url}`
         }
         const fn = new Function('ctx', code) as (c: PluginContext) => ReturnType<AmadeusPlugin['setup']>
-        const d = fn(ctx)
+        const d = fn(src.id === XUAN_ID && src.preinstalled
+          ? Object.assign({}, ctx, { xuan: { activate: (api: number) => activateXuan(src, api) } })
+          : ctx)
         // 跑成功了才算「正在运行的那一版」:同步 setup 抛错 → 由加载失败那条回写负责,它残留的定时器不再另报(Codex 09-27 三轮)
         if (url) {
           if (internals) markInternalsLive(src.id, url)
@@ -1155,6 +1167,10 @@ function toPlugin(src: ExternalPluginSource): AmadeusPlugin {
       return fn(ctx, devConsoleFor(src.id))
     },
   }
+}
+
+export function builtInXuanPlugin(): AmadeusPlugin {
+  return toPlugin(packagedXuan)
 }
 
 /** 插件文件后缀的形态判定(registerFileType 与 viewSurface 的 loadPage 闸共用)。 */
@@ -1505,7 +1521,8 @@ function afterReconcile(): void {
   if (windowKind() !== 'main' || !automationHost()) return
   const s = usePluginStore.getState()
   for (const p of s.plugins) {
-    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || !unmetPluginDeps(p, s).length) continue
+    // 想开却没在跑:前置没齐,或是被宿主停住的拓展(熔断 / 只跑原版;开关关着 addonHeld 恒 false)—— 它种在引擎里的规则一并停
+    if (s.activeIds.includes(p.id) || p.blocked || pendingRulesOff.has(p.id) || !pluginWanted(p, s.disabledIds) || (!unmetPluginDeps(p, s).length && !addonHeld(p, s.plugins))) continue
     pendingRulesOff.add(p.id)
     void disablePluginRules(p.id).catch((e) => console.warn(`[amadeus] plugin "${p.id}" 停用自动化规则失败`, e))
   }
@@ -2218,7 +2235,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       if (command.hotkey != null && !pluginDefaultHotkey(command.hotkey)) {
         console.warn(`[amadeus] 插件 ${pluginId} 的命令「${command.id}」hotkey 无效(要带 Mod、按得出来,形如 'Mod+Shift+Y'),已当作没写`)
       }
-      const entry: Owned<CommandContribution> = { pluginId, item: command }
+      const entry: Owned<CommandContribution> = { pluginId, item: addonCommandEntry(pluginId, command) } // 插件拓展派发时合成(addons/,关着原样)
       set((s) => {
         const i = s.commands.findIndex((o) => o.pluginId === pluginId && o.item.id === command.id)
         if (i < 0) return { commands: [...s.commands, entry] }
@@ -3607,6 +3624,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
         }
       : {}),
     }
+    addonContextBuilt(pluginId, ctx, scope, get().plugins) // 插件拓展:每个 ctx 都过(原插件那侧的信号、拓展的 ctx.base);关着什么都不做
     // 吊销之后的 register* 一律作废。`async setup` 在 await 之后才登记命令 / 视图是常见写法,而 Sandbox 让
     // 「setup 还没跑完就被重载 / 卸载」成了家常便饭(每次保存一次):上一代的续体醒来照样往 store 里塞贡献 ——
     // 重载时同一条命令出现两份(旧的那份跑的还是旧代码),卸载后则成了没人收的幽灵,直到重启窗口。
@@ -3751,7 +3769,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
     const s = get()
     const want = new Set<string>()
     for (const p of order) {
-      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id]) continue
+      if (p.blocked || !pluginWanted(p, s.disabledIds) || s.lastSetupError[p.id] || addonHeld(p, s.plugins)) continue // 拓展被宿主停住(熔断 / 只跑原版;开关关着恒 false)
       if (!unmetDependencies(p, s.plugins, (x) => want.has(x), () => true).length) want.add(p.id)
     }
     return want
@@ -3780,24 +3798,36 @@ export const usePluginStore = create<PluginState>((set, get) => {
 
   /** 按来源列表对齐插件表(only = 只动这一个 id):没了的拆掉丢弃;代码与运行身份没变的只刷元数据 —— 不拆不装,
    *  开着的标签页不动(装一个插件不再关掉别的插件的标签页);变了的、或上次加载失败的拆旧换新。最后对齐一轮。 */
+  /** 上一次对齐时被判「拓展的拓展」拒载的 id。这个判断看整张来源表(原插件变成了拓展、或变回来),所以只重载一个 id 时,
+   *  判断跟着变了的那些拓展也要一起对齐 —— 否则旧记录还在,对齐那轮又把它起起来(12-05 评审)。 */
+  let addonChainBlocked = new Set<string>()
   const applySources = (sources: ExternalPluginSource[], only?: string, force = false): void => {
+    if (get().plugins.some(p => p.id === XUAN_ID && p.preinstalled) && !sources.some(p => p.id === XUAN_ID && p.preinstalled)) {
+      sources = [...sources.filter(p => p.id !== XUAN_ID), packagedXuan]
+    }
     const s0 = get()
     const keep = (cur: AmadeusPlugin, src: ExternalPluginSource | undefined): src is ExternalPluginSource =>
       !!src && !force && sameRuntime(cur, src) && !s0.lastSetupError[cur.id]
-    const replacing = s0.plugins.filter((p) => !p.builtin && (only === undefined || p.id === only) && !keep(p, sources.find((x) => x.id === p.id)))
+    const unmarked = sources
+    sources = markAddonChains(sources) // 拓展的拓展不做:extends 指到另一个拓展的拒载(pluginDeps.ts)
+    const chain = new Set(sources.filter((src, i) => src !== unmarked[i]).map((src) => src.id))
+    const prevChain = addonChainBlocked
+    addonChainBlocked = chain
+    const touches = (id: string): boolean => only === undefined || id === only || chain.has(id) !== prevChain.has(id)
+    const replacing = s0.plugins.filter((p) => !p.builtin && touches(p.id) && !keep(p, sources.find((x) => x.id === p.id)))
     for (const p of replacing) {
       if (sources.some((src) => src.id === p.id)) beginNoteRendererReload(p.id)
       else clearNoteRendererReload(p.id)
     }
     // 没了的、换代的先连同正在跑的依赖方拆:依赖方手里攥着的是前置旧那一代,得跟着重起(对齐那轮再按依赖顺序起回来)。
-    stopWithDependents(s0.plugins.filter((p) => !p.builtin && (only === undefined || p.id === only)
+    stopWithDependents(s0.plugins.filter((p) => !p.builtin && touches(p.id)
       && !keep(p, sources.find((x) => x.id === p.id))).map((p) => p.id))
     const seen = new Set<string>()
     const next: AmadeusPlugin[] = []
     const reset: string[] = []
     for (const cur of s0.plugins) {
       seen.add(cur.id)
-      if (cur.builtin || (only !== undefined && cur.id !== only)) { next.push(cur); continue }
+      if (cur.builtin || !touches(cur.id)) { next.push(cur); continue }
       const src = sources.find((x) => x.id === cur.id)
       if (keep(cur, src)) {
         next.push({ ...pluginMeta(src), setup: cur.setup })
@@ -3814,7 +3844,7 @@ export const usePluginStore = create<PluginState>((set, get) => {
       }
     }
     for (const src of sources) {
-      if (seen.has(src.id) || (only !== undefined && src.id !== only)) continue
+      if (seen.has(src.id) || !touches(src.id)) continue
       reset.push(src.id)
       next.push(toPlugin(src))
     }
@@ -3843,6 +3873,30 @@ export const usePluginStore = create<PluginState>((set, get) => {
       event: `plugin:${id}`,
       dedupeKey: `internals-fault:${id}`,
     })
+  })
+
+  // 插件拓展第 5 步(addons/control.ts):熔断、只跑原版、体检要读 store、要对齐。只交引用;开关关着时那边一样都不挂。
+  attachAddonHost({
+    snapshot: () => { const s = get(); return { plugins: s.plugins, activeIds: s.activeIds, commands: s.commands, views: s.views, lastSetupError: s.lastSetupError } },
+    wanted: (p) => pluginWanted(p, get().disabledIds),
+    unmet: (p) => unmetPluginDeps(p, get()),
+    reconcile: () => reconcile(),
+    // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
+    subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
+    }),
+    onSettled: onPluginSetupSettled,
+    settled: pluginSetupSettled,
+    isMain: () => windowKind() === 'main',
+    toast: (n) => { notifyApp({ ...n, level: 'error' }) },
+    // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
+      .then(() => {
+        void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
+        return true
+      }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
+    // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
+    retry: (id) => { void get().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
   })
 
   return {

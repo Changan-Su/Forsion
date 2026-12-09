@@ -34,6 +34,8 @@ registerMessages({
   'landing.err.mirror_root': { zh: '这个位置是旧的「云端」那一侧用的文件夹，换个位置。', en: 'This folder belongs to the old “Cloud” side. Pick another location.' },
   'landing.err.folder_target_nested': { zh: '这个位置和一个同步去处有重叠。换个位置。', en: 'This location overlaps a sync destination. Pick another location.' },
   'landing.err.entry_sync_active': { zh: '这个位置还在用旧的同步（按文件夹开的那种）。先在设置 › 同步里让新同步接手，再落盘到这里；或者换个位置。', en: 'This location still uses the old per-folder sync. Let the new sync take it over in Settings › Sync first, or pick another location.' },
+  // 落盘 / 新建 / 上传共用(landingError):Extend 新旧版都成立的说法 —— 0.10.18 的「整个工作区」规则还拦默认位置,修好以后只拦我的资料那一片;记录读不出来也是这个码
+  'landing.err.content_sync_active': { zh: '原来的同步（蓬洲云里的「同步」）可能还在管这个位置，两个同步同时写会互相覆盖，所以这里先不同步。换个位置再试。', en: 'The older sync (Sync in Penzor Cloud) may still manage this location. Two syncs writing here would overwrite each other, so this location won’t sync. Try another location.' },
   'landing.err.legacy_remote_same_root': { zh: '这里还在用原来的网盘同步。到设置 › 同步查看，或换个位置。', en: 'Older drive sync is still using this location. Open sync settings or pick another location.' },
   'landing.err.name_mismatch': { zh: '文件夹名得和库名一样（「{name}」）才认得是同一个库。换个上级文件夹再试。', en: 'The folder name must match the vault name (“{name}”). Try another parent folder.' },
   'landing.err.parent_missing': { zh: '这个位置不存在了，换一个。', en: 'This location no longer exists. Pick another.' },

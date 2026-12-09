@@ -47,7 +47,7 @@ beforeEach(async () => {
   configureTangu({ host, brain, billing, profile: createTanguProfile({ sandboxMode: 'none' }) });
   await runMigration();
   writeFileSync(join(home, 'config.json'), JSON.stringify({
-    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', autoEmoji: false } },
+    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', autoEmoji: false }, muse: { modelId: 'm1' } },
   }), 'utf8');
   await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', ?, 'tangu', 'New Chat', 'm1', 'user')`, [USER]);
 });
@@ -98,7 +98,7 @@ describe('首帧标题', () => {
     expect(payloads[1].messages[1].content).toContain("[User's own words]");
   });
 
-  it('改写后还是中文 → 不落,留给 done 判官', async () => {
+  it('改写后还是中文 → 不落,下一轮再试', async () => {
     script = ['旅行照片编辑流程', '旅行照片编辑'];
     expect(await start(EN)).toBeNull();
     expect((await row(sid)).title).toBe('New Chat');
@@ -121,7 +121,13 @@ describe('首帧标题', () => {
   });
 });
 
-describe('done 判官', () => {
+// 「随对话更新标题」开着(缺省关):写摘要时顺带改,这时读的是整段对话
+describe('随对话更新标题 + 摘要', () => {
+  beforeEach(() => {
+    writeFileSync(join(home, 'config.json'), JSON.stringify({
+      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, autoEmoji: false }, muse: { modelId: 'm1' }, memory: { titleFollows: true } },
+    }), 'utf8');
+  });
   it('英文对话:中文标题与摘要各改写一次,落英文;判官提示带用户原话当语言参照', async () => {
     await seedDoneRound(EN, 'Edit one reference photo first, then reuse those settings across the rest of the notebook. '.repeat(3));
     script = [

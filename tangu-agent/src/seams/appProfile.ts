@@ -25,6 +25,10 @@ export interface PromptSectionCtx {
    *  显式 false 时环境段不得提及代码执行——提示词与工具面必须一致,否则模型会
    *  反复宣称「现在执行脚本」却发不出调用而死循环。未传视为 true(既有调用点零影响)。 */
   sandboxExec?: boolean;
+  /** 用户关了「让 Agent 记住你」:记忆指引退场(remember 不在工具表里)。缺省 = 开,段落逐字节不变。 */
+  memoryOff?: boolean;
+  /** 用户关了「搜索和引用过去的对话」:过去会话那几句退场(search_sessions / read_session 不在工具表里)。 */
+  pastSessionsOff?: boolean;
 }
 
 /**

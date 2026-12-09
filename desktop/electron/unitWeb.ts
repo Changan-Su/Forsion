@@ -285,9 +285,10 @@ export interface UnitWebDeps {
   remoteLock?: () => boolean
   /** 公开投影的访客引擎(多账号模式的本机引擎,缺省无):/engine 用访客自己的登录换出账号,
    *  只按验过的身份填 X-Forsion-User。identify:null = 没登录(401);forbidden = 这个身份不能用引擎(403);
+   *  stopped = 账号服务停用了这个账号在本 Unit 的访问(403 ACCESS_STOPPED,浏览器据此显示停用页、不再送去登录);
    *  抛错 = 账号服务答不上来(503,渲染层不会因此清掉登录)。 */
   visitorEngine?: {
-    identify: (bearer: string, signal: AbortSignal) => Promise<{ account: string } | { forbidden: true } | null>
+    identify: (bearer: string, signal: AbortSignal) => Promise<{ account: string } | { forbidden: true } | { stopped: true } | null>
     /** 托管 Unit 的模型票(可缺省):身份验过之后取这个访客的票,随请求以 X-Forsion-Model-Ticket 转给引擎(引擎拿它当这个账号调模型的凭据)。
      *  null = 没有(请求照转,引擎那边的模型调用会报「重新登录」);不抛。票只进转给引擎的头,不回给浏览器、不进日志。 */
     modelTicket?: (bearer: string, account: string, signal: AbortSignal) => Promise<string | null>
@@ -610,6 +611,10 @@ export function startUnitWeb(deps: UnitWebDeps, opts: { port: number; bindHost?:
     if (controller.signal.aborted || res.destroyed) return
     if (!who) { json(res, 401, { detail: 'Authentication required', code: 'AUTH_REQUIRED' }); return }
     if ('forbidden' in who) { json(res, 403, { detail: 'This account cannot use the engine here', code: 'ACCOUNT_NOT_ALLOWED' }); return }
+    if ('stopped' in who) {
+      const detail = 'Access to this Unit is stopped for this account'
+      json(res, 403, { code: 'ACCESS_STOPPED', error: detail, detail }); return
+    }
     // Per-account backups: bring the account back before its first request (restore, or admit a visitor who never had one).
     if (deps.visitorEngine!.prepare) {
       res.once('close', onClose)

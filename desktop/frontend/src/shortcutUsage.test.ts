@@ -13,6 +13,16 @@ describe('shortcutUsage', () => {
     expect(editorUseOf('mod+b')).toBe('settings.shortcuts.editor.bold')
     expect(editorUseOf('alt+mod+3')).toBe('settings.shortcuts.editor.heading')
     expect(editorUseOf('mod+n')).toBeNull()
+    // notionKeys:⌘⌥0–9 照 Notion 重排;mac 另占 ⌘⌥T / ⌘⇧U,Windows / Linux 另占 Ctrl+Shift 数字 / T / U
+    expect(editorUseOf('mod+alt+7', true)).toBe('settings.shortcuts.editor.fold')
+    expect(editorUseOf('mod+alt+9', false)).toBe('settings.shortcuts.editor.page')
+    expect(editorUseOf('mod+alt+t', true)).toBe('settings.shortcuts.editor.foldAll')
+    expect(editorUseOf('mod+alt+t', false)).toBeNull()
+    expect(editorUseOf('mod+shift+5', false)).toBe('settings.shortcuts.editor.list')
+    expect(editorUseOf('mod+shift+5', true)).toBeNull()
+    expect(editorUseOf('mod+shift+t', false)).toBe('settings.shortcuts.editor.foldAll')
+    expect(editorUseOf('mod+shift+u', true)).toBe('settings.shortcuts.editor.parentPage')
+    expect(editorUseOf('mod+shift+u', false)).toBe('settings.shortcuts.editor.parentPage')
   })
 
   it('reserves system keys per platform', () => {

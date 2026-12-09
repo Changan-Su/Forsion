@@ -59,6 +59,9 @@
 /* 网盘授权在途(H-9):一行说明 + Dropbox 手动授权码 + 确定 / 取消 */
 .ssync-auth { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .ssync-auth-code { flex: 1 1 180px; min-width: 0; }
+/* 这个智库的自定义间隔:「每 [ 5 ] 分钟同步一次  保存 取消」(2026-12-08) */
+.ssync-cadence-edit { align-items: center; gap: 6px; }
+.ssync-cadence-input { width: 72px; flex: none; }
 .ssync-ask { flex-direction: column; align-items: stretch; }
 .ssync-ask-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 

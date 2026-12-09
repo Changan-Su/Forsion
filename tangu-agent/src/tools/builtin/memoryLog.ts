@@ -24,6 +24,23 @@ import { join } from 'node:path';
 /** 单条上限与 Historian 候选采集同口径(localHistorian `.slice(0, 300)`)。显式路径此前无闸:09-22 一份终端用户导出里
  *  41 条显式条目最长 1,477 字、21 条带日期、9 条是追加式「更正旧条目」——记忆被日志灌满,而候选路径 12 天只出 8 条一句话。 */
 export const REMEMBER_FACT_MAX_CHARS = 300;
+/** 只追加那一版(云端 / 没有逐条接口的后端)的两句成功回执;rememberWriteSucceeded 认它们。 */
+const APPEND_SAVED = '已记入长期记忆。';
+const APPEND_DUPLICATE = '已存在相同记忆，无需重复记录。';
+
+/**
+ * 这次 remember 的回执是不是「写成了」:增 / 改 / 删成功(含「已经记着、这次没写」的 duplicate —— 主模型尽了记的责任),
+ * 查(list)和任何 Error 都不算。卜算子补记据此从头数(services/memoryFillIn.ts);回执格式改了要一起改这里。
+ */
+export function rememberWriteSucceeded(result: unknown): boolean {
+  const text = String(result ?? '').trim();
+  if (text === APPEND_SAVED || text === APPEND_DUPLICATE) return true;
+  if (!text.startsWith('{')) return false;
+  try {
+    const o = JSON.parse(text);
+    return !!o && o.ok === true && ['add', 'update', 'forget'].includes(String(o.action));
+  } catch { return false; }
+}
 const entryView = (e: MemoryEntry) => ({ id: e.id, content: stripMark(e.content).trim() });
 /** 版本号抄错的判据:与现在的版本相差不超过几处编辑(10-13 那次是 4 处)。两个随机 UUID 之间通常差 25 处以上。 */
 const MISCOPY_MAX_EDITS = 8;
@@ -310,12 +327,15 @@ export const memoryLogProvider: ToolProvider = {
       name: 'remember',
       // 临时成员(团队 / 讨论里现写的一次性人设)不给:它没有自己的身份,不该留下记忆,更不该往项目记忆里写。
       // 以前照给,agent 级的一写就落在 agents/<临时名>/ 里。(读的那几条路仍会建出这个空目录,那是原有行为,这里没动。)
-      isEnabledFor: (profile, ctx) => profile.capabilities.memory && !ctx.ephemeral,
+      // 用户在「设置 › 记忆」关了「让 Agent 记住你」(ctx.memoryOff,run 起点冻结)同样不给。
+      isEnabledFor: (profile, ctx) => profile.capabilities.memory && !ctx.ephemeral && !ctx.memoryOff,
       definition: REMEMBER_BASE,
       definitionFor: rememberDefinitionFor,
       execute: (args, ctx) => countRemember(writerSlug(ctx), args, async () => {
         ctx.signal?.throwIfAborted();
         if (ctx.ephemeral) return 'Error: Memory is unavailable to a temporary team member.';
+        // manage_human 直调这里(绕过工具表),所以开关在执行处再拦一次;Error 开头,manage_human 据此按「没记上」处理
+        if (ctx.memoryOff) return 'Error: Memory is turned off by the user in Settings › Memory. Nothing was saved; do not claim it was.';
         const action = String(args.action ?? 'add');
         const brain = deps().brain.memory;
         if (!['add', 'list', 'update', 'forget'].includes(action)) return 'Error: unknown memory action';
@@ -471,8 +491,8 @@ export const memoryLogProvider: ToolProvider = {
         }
         if (action !== 'add') return 'Error: this memory backend does not support entry management.';
         const r = await appendMemoryEntry(ctx.userId, fact, { dedup: true, signal: ctx.signal });
-        if (r.appended) return '已记入长期记忆。';
-        if (r.reason === 'duplicate') return '已存在相同记忆，无需重复记录。';
+        if (r.appended) return APPEND_SAVED;
+        if (r.reason === 'duplicate') return APPEND_DUPLICATE;
         if (r.reason === 'full') return '长期记忆已接近上限，本条未写入。';
         return 'Error: fact is required';
       }),

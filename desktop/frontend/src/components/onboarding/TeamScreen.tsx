@@ -119,7 +119,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
   const museName = agentName(muse, locale)
   const roster = agents.filter((a) => a.slug !== 'muse' && a.createdBy !== 'system')
   /** 同屏的名字(首字撞了 AgentAvatar 会换一个字) */
-  const rosterNames = [museName, ...roster.map((a) => agentName(a, locale)), t('ob3.historian.name')]
+  const rosterNames = [museName, ...roster.map((a) => agentName(a, locale))]
   const llms = (models?.models || []).filter((m) => !m.modelType || m.modelType === 'llm')
   const modelOf = (id: string) => llms.find((m) => m.id === id)
 
@@ -278,10 +278,7 @@ export function TeamScreen({ resolveTarget, commitRef, signedIn, fresh, onOpenAg
           {a.disabled && <em className="ob3-tag">{t('ob3.roster.off')}</em>}
         </span>
       })}
-      <span className="ob3-member" data-agent="historian" title={t('ob3.historian.desc')}>
-        <span className="ob3-av"><AgentAvatar name={t('ob3.historian.name')} siblings={rosterNames} fill /></span>{t('ob3.historian.name')}<em className="ob3-tag">{t('ob3.roster.background')}</em>
-        {config?.historian?.enabled === false && <em className="ob3-tag">{t('ob3.roster.off')}</em>}
-      </span>
+      {/* 12-05 史官退场:名册里那张史官卡撤掉(记忆补记归卜算子,设置在 设置 › 记忆) */}
       <button type="button" className="ob3-link ob3-manage" data-ob-manage="" aria-pressed={agentsQueued}
         onClick={() => { const next = !agentsQueued; setAgentsQueued(next); onOpenAgents(next) }}>
         {t(agentsQueued ? 'ob3.roster.manageQueued' : 'ob3.roster.manage')}{agentsQueued ? <Check size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}

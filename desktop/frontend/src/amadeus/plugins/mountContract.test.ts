@@ -24,7 +24,7 @@ vi.mock('../blocks', () => ({}))
 vi.mock('../blocks/database/DatabaseEmbed', () => ({ DatabaseEmbed: () => null }))
 vi.mock('../blocks/markdown/MarkdownBlock', () => ({ PlainMarkdownEditor: () => null }))
 // 白板引擎是运行时用 <script> 装的 6 MB 单文件,这里换成桩(ctx.ui.mountBoard,2026-10-10)
-vi.mock('../blocks/excalidraw/forkRuntime', () => ({
+vi.mock('../blocks/excalidraw/xuanAssets', async () => (await import('./stubXuanAssets.test-support')).stubXuanAssets({
   Excalidraw: () => h('div', { 'data-stub': 'board' }), MainMenu: () => null, CaptureUpdateAction: { NEVER: 'never' },
   restoreElements: (e: unknown[]) => e, newElementWith: (e: unknown) => e, serializeAsJSON: () => '', exportToSvg: async () => null, getCommonBounds: () => [0, 0, 0, 0],
 }))

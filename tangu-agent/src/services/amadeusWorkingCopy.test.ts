@@ -236,6 +236,28 @@ it('P-19: keeps both multi-edit results and all failing tools in live evidence',
   ]);
 });
 
+it('lists a fresh subdirectory without downloading file bodies, then sees local edits', async () => {
+  const f = fixture();
+  f.set(own, 'Projects/Notes/Test.md', 'hello');
+  f.set(own, 'Projects/Notes/Nested/Draft.md', 'draft');
+  f.set(own, 'Other.md', 'unrelated');
+  const { copy, vault, http } = await open();
+  const profile = (await import('../profiles/index.js')).createTanguProfile({ sandboxMode: 'none' });
+  configureTangu({ profile, brain: http, host: {} as never, billing: {} as never });
+  const ctx = { amadeusWork: copy, amadeusVault: vault, userId: 'u', sessionId: 'session-1', appId: 'tangu',
+    preset: 'work', execMode: 'host', hostSandbox: { mode: 'off', network: 'allow' } } as ToolContext;
+  const list = (dir = 'Projects/Notes') => executeTool({ id: 'list', type: 'function', function: { name: 'list_dir',
+    arguments: JSON.stringify({ path: path.join(copy.root, dir) }) } }, ctx);
+  const read = vi.spyOn(vault.notes!.work!, 'read');
+  expect(await list()).toMatchObject({ isError: false, result: '[dir]  Nested/\n[file] Test.md (5 bytes)' });
+  if (process.platform !== 'linux') expect((await list('projects/notes')).result).toContain('Test.md');
+  expect(read).not.toHaveBeenCalled();
+  expect(copy.used).toBe(false);
+  await copy.prepare();
+  await fs.writeFile(path.join(copy.root, 'Projects/Notes/New.md'), 'local');
+  expect(await list()).toMatchObject({ isError: false, result: expect.stringContaining('New.md') });
+});
+
 it.skipIf(process.platform === 'win32')('runs the onlinevault file and command workflow in the live fixture layout', async () => {
   vi.stubEnv('TANGU_HOME', path.join(tmp, 'forsion', 'tangu'));
   vi.stubEnv('HOME', path.join(tmp, 'home', 'dev'));

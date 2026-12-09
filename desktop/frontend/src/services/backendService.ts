@@ -946,6 +946,13 @@ export const getBrowserExtension = (t: EngineTarget) =>
 export const resetBrowserExtensionCode = (t: EngineTarget) =>
   request<BrowserExtensionStatus>(t, '/agent/browser-extension/reset-code', { method: 'POST', body: '{}' }, { timeoutMs: 10000 })
 
+/** 按网站放行(12-07):Tangu 在这些网站上点击 / 输入 / 按键 / 后退不再问。名单读不了时引擎回 500(unreadable),由调用方照实说。 */
+export interface BrowserSiteGrant { origin: string; grantedAt: string }
+export const listBrowserSites = (t: EngineTarget) =>
+  request<{ sites: BrowserSiteGrant[] }>(t, '/agent/browser-extension/sites', undefined, { timeoutMs: 5000 })
+export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
+  request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
+
 export const listChannels = (t: EngineTarget) =>
   request<{ available: boolean; channels: ChannelStatus[] }>(t, '/agent/channels')
 
@@ -1266,7 +1273,7 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
-export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']> }) =>
+export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
   request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */

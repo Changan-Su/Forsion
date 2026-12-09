@@ -45,16 +45,34 @@ export function UpdateActions({ upd }: { upd: UpdaterStatusInfo }) {
 }
 
 const mb = (bytes: number): string => `${Math.round(bytes / 1048576)} MB`
+/** 差量的量可能不到 1 MB:别写成「0 MB」 */
+const mbAtLeastOne = (bytes: number): string => `${Math.max(1, Math.round(bytes / 1048576))} MB`
 
-/** 按钮旁的一行小字:这次从哪儿下、多大 / 下到哪了(带「换 GitHub / 换官网」)/ 自动换过源 / 从哪边下完 / mac 下一步怎么装。 */
+/** 按钮旁的一行小字:这次从哪儿下、多大(差量估出来时写真正要下的量)/ 下到哪了 / 自动换过源 / 从哪边下完 / mac 下一步怎么装。
+ *  下载前和下载中都带「换 GitHub / 换官网」(主进程给了 canSwitch 才有)。 */
 export function UpdateSourceNote({ upd }: { upd: UpdaterStatusInfo }) {
   const { t } = useI18n()
   if (upd.opened && upd.phase === 'available') return <span className="upd-src">{t('about.update.macOpened')}</span>
   if (upd.selfInstallFailed && upd.phase === 'available') return <span className="upd-src">{t('about.update.macSelfInstallFailed')}</span>
   if (!upd.source) return null
   const host = upd.source === 'website' ? 'forsion.net' : 'GitHub'
+  const switchButton = upd.canSwitch && window.tangu?.switchUpdateSource ? (
+    <button type="button" className="upd-src-switch" onClick={() => void window.tangu?.switchUpdateSource?.()}>
+      {t(upd.source === 'website' ? 'about.update.useGithub' : 'about.update.useWebsite')}
+    </button>
+  ) : null
   if (upd.phase === 'available') {
-    return <span className="upd-src">{upd.size ? t('about.update.fromSize', { host, size: mb(upd.size) }) : t('about.update.from', { host })}</span>
+    // 差量估出来了:写真正要下的量,括号里带上整包大小;估不出来照旧写整包大小
+    const delta = upd.downloadSize != null && !!upd.size && upd.downloadSize < upd.size
+    const text = delta
+      ? t('about.update.fromSizeDelta', { host, size: mbAtLeastOne(upd.downloadSize!), full: mb(upd.size!) })
+      : upd.size ? t('about.update.fromSize', { host, size: mb(upd.size) }) : t('about.update.from', { host })
+    return (
+      <>
+        <span className="upd-src">{text}</span>
+        {switchButton}
+      </>
+    )
   }
   if (upd.phase === 'downloaded') return <span className="upd-src">{t('about.update.downloadedFrom', { host })}</span>
   if (upd.phase !== 'downloading') return null
@@ -65,11 +83,7 @@ export function UpdateSourceNote({ upd }: { upd: UpdaterStatusInfo }) {
   return (
     <>
       <span className="upd-src">{text}</span>
-      {upd.canSwitch && window.tangu?.switchUpdateSource && (
-        <button type="button" className="upd-src-switch" onClick={() => void window.tangu?.switchUpdateSource?.()}>
-          {t(upd.source === 'website' ? 'about.update.useGithub' : 'about.update.useWebsite')}
-        </button>
-      )}
+      {switchButton}
     </>
   )
 }

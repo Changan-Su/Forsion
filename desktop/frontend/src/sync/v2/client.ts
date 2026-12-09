@@ -11,7 +11,7 @@
  */
 import {
   VAULT_SYNC_CHANNELS as CH,
-  type BindingScope, type BindingView, type Cadence, type HeldAction, type HeldRef, type RecoveryEventView, type ResolveNameResult,
+  type BindingScope, type BindingView, type Cadence, type CadenceSetting, type HeldAction, type HeldRef, type RecoveryEventView, type ResolveNameResult,
   type RemoteDirHolder, type VaultSyncApplyArgs, type VaultSyncGet, type VaultSyncPreview, type VaultSyncPreviewArgs, type VaultSyncResolveAllResult, type VaultSyncStatus,
   type CreateArgs, type CreateOk, type DownloadCheckOk, type DownloadOk, type LibrariesValue, type UnbindArgs, type UnbindOk,
 } from './types'
@@ -127,7 +127,10 @@ export const vaultSync = {
   /** newVault 回 { next: 'preview' }:界面接着用 { kind: 'create' } 预演、出汇总卡(apply 时才建新库)。 */
   renameAnswer: (bindingId: string, choice: 'renameCloud' | 'newVault' | 'pause') => call<{ next?: 'preview' } | void>(CH.renameAnswer, { bindingId, choice }),
   choose: (bindingId: string, choice: 'primary' | 'backup' | 'off') => call<void>(CH.choose, { bindingId, choice }),
-  setCadence: (c: Cadence) => call<void>(CH.setCadence, c),
+  /** 秒数形状只发给带 cadenceV2 的 Extend(老的会回 invalid_cadence)。 */
+  setCadence: (c: Cadence | CadenceSetting) => call<void>(CH.setCadence, c),
+  /** null = 这个库跟默认的。老 Extend 没有这个通道(回 channel_missing)。 */
+  setBindingCadence: (bindingId: string, cadence: CadenceSetting | null) => call<void>(CH.setBindingCadence, { bindingId, cadence }),
   recoveryList: (since?: number) => call<RecoveryEventView[]>(CH.recoveryList, since ? { since } : {}),
   recoveryRestore: (eventId: string) => call<{ path: string }>(CH.recoveryRestore, { eventId }),
   takeoverRevert: (root: string, source: string) => call<void>(CH.takeoverRevert, { root, source }),

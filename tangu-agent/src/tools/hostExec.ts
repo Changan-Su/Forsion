@@ -553,6 +553,11 @@ export const HOST_TOOLS: Record<string, ToolImpl> = {
       const abs = resolvePath(ctx, String(args.path ?? '.'));
       const standInDenied = standInSearchDenied(standInOf(ctx), abs); // 分身:列不了读不了的目录,也列不了把它们包在底下的目录
       if (standInDenied) return `Error: ${standInDenied}`;
+      if (ctx.amadeusWorkAccess && ctx.amadeusWork) {
+        const listing = await ctx.amadeusWork.listFreshDirectory(abs, ctx.signal);
+        if (listing !== undefined) return listing;
+        await ctx.amadeusWork.prepare();
+      }
       let entries;
       try {
         entries = await hostSandboxFs(ctx).readdir(abs, { withFileTypes: true });

@@ -198,3 +198,16 @@ it('token 已过期:地址仍只读,不显示可把残留草稿写回的保存�
   expect(saveIn(field)).toBeUndefined()
   expect(setConfig).not.toHaveBeenCalled()
 })
+
+it('公开 Unit 入口:连接键恒为本页值,不给外部连接表单(表单里会预填访客自己的账号令牌);设备页(负对照)照旧给', async () => {
+  getConfig.mockResolvedValue({ mode: 'external', backendUrl: 'https://unit.test/web/engine', token: 'visitor-account-token' })
+  window.tangu = { getConfig, setConfig, unitPage: true, unitPublicEntry: true } as unknown as Window['tangu']
+  await render('connection')
+  expect(externalPanel()).toBeNull()
+  expect(host.innerHTML).not.toContain('visitor-account-token')
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  window.tangu = { getConfig, setConfig, unitPage: true } as unknown as Window['tangu']
+  await render('connection')
+  expect(externalPanel()).not.toBeNull()
+})
