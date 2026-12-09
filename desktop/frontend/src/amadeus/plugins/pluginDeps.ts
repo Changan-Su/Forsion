@@ -132,7 +132,7 @@ export function withExtendsDeps(requires: PluginDependency[] | undefined, bases:
   const out: PluginDependency[] = bases.map((b) => {
     const also = requires?.find((r) => r.id === b.id)
     const minVersion = [b.minVersion, also?.minVersion].filter((v): v is string => !!v).sort((x, y) => cmpVersion(y, x))[0]
-    return { id: b.id, ...(b.market ?? also?.market ? { market: b.market ?? also?.market } : {}), ...(minVersion ? { minVersion } : {}), ...(also?.name ? { name: also.name } : {}) }
+    return { id: b.id, ...(b.market ?? also?.market ? { market: b.market ?? also?.market } : {}), ...(minVersion ? { minVersion } : {}), ...(b.name ?? also?.name ? { name: b.name ?? also?.name } : {}) }
   })
   for (const r of requires ?? []) if (!bases.some((b) => b.id === r.id)) out.push(r)
   return out

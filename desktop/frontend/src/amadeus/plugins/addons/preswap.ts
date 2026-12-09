@@ -69,6 +69,9 @@ export interface AddonPreswapAddonInput {
   /** 这次在跑(挂接表里有它的挂接)。没在跑 = 它点名了什么拿不到,只能判门禁 / 版本那两条。 */
   running: boolean
   hooks: readonly AddonPreswapHook[]
+  /** 适配拓展(第 2 期第 5 步):它在另一个原插件上还有在跑的挂接。这时这一边必需的那条对不上只停这一边,
+   *  不算「会停」,算「少一处」(哪边没对上只停哪几条,一条都不剩才整个暂停)。门禁 / 版本那两条照旧算会停(这一边起不来,两边都要的它也起不来)。 */
+  otherSideRunning?: boolean
 }
 
 export interface AddonPreswapInput {
@@ -126,7 +129,7 @@ export function judgeAddonPreswap(i: AddonPreswapInput): AddonPreswapResult {
     for (const h of a.hooks) {
       const r = activityGone(h, i)
       if (!r) { later++; continue }
-      if (r.gone) pushReason(h.optional ? optional : stop, { kind: 'event-gone', event: r.event })
+      if (r.gone) pushReason(h.optional || a.otherSideRunning ? optional : stop, { kind: 'event-gone', event: r.event })
     }
     if (stop.length) { out.stop.push({ id: a.id, name: a.name, reasons: stop }); continue }
     if (optional.length) out.partial.push({ id: a.id, name: a.name, reasons: optional })
@@ -336,6 +339,10 @@ export interface AddonPreswapEnv {
   wanted(p: AmadeusPlugin): boolean
   settled(id: string): boolean
   hooksOf(addonId: string, baseId: string): readonly AddonPreswapHook[]
+  /** 适配拓展在 `baseId` 以外的那个原插件上还有在跑的挂接吗(第 2 期第 5 步;单原插件的拓展恒为 false)。 */
+  otherSideRunning?(addonId: string, baseId: string): boolean
+  /** 拓展的 extends 里对到 `baseId` 的那一项的最低版本(适配拓展两项各有各的)。 */
+  minVersionOn?(addon: AmadeusPlugin, baseId: string): string | undefined
   inbox(senderPluginId: string | null, title: string, body: string): Promise<boolean>
 }
 
@@ -404,8 +411,9 @@ export function runAddonPreswap(env: AddonPreswapEnv): void {
       // 此刻装着那一版声明的活动:装着的就是更新器认的那一版、清单读得出来才算
       oldEvents: !base.manifestUnreadable && base.version === item.installedVersion ? (base.events ?? []).map((e) => e.name) : null,
       addons: wanted.map((a) => ({
-        id: a.id, name: pluginDisplayName(a, locale), minVersion: a.extends?.[0]?.minVersion,
+        id: a.id, name: pluginDisplayName(a, locale), minVersion: env.minVersionOn ? env.minVersionOn(a, base.id) : a.extends?.[0]?.minVersion,
         running: env.activeIds.includes(a.id), hooks: env.hooksOf(a.id, base.id),
+        ...(env.otherSideRunning?.(a.id, base.id) ? { otherSideRunning: true } : {}),
       })),
     })
     // 「不知道」不当成「不会停」:上次记下会停、这次没在跑的拓展,照旧算会停(见文件头)

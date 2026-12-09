@@ -20,6 +20,10 @@
  *                                                       **只主窗写**(主窗发起、主窗收结果)。
  *   `forsion.pluginAddons.samplesOk.v1.<拓展运行身份>`  { v: 1, base, versions: { "<拓展版本>@<原插件版本>": { at } } },留 3 对。
  *                                                       用户点「仍然启用」,**哪个窗口点的哪个窗口写**。
+ * 适配拓展(叠在两个插件上,第 2 期第 5 步):两个原插件当成一个「合起来的原插件」(addonSampleBase):运行身份 `<A>+<B>`、
+ *   版本 `<A 的版本> + <B 的版本>`,所以结论按「拓展版本 @ 两个原插件版本」记;任何一边换了版(和那一边上次体检记下的不同)都重跑;
+ *   样例沙箱把两个原插件都拷进去(请求带 bases:包名 + 此刻的版本),读数据的结论按原插件各给一项(baseDataBy)。少装一个时不跑
+ *   (拓展本来就起不来,是「等它装上」)。
  * 读失败 = 不知道:结果读不出来 → 当没跑过(要跑就再跑一遍;写之前先把原文另存成 `<key>.unreadable.<时间>`,另存不成就不写、只记内存);
  * 放行记录读不出来 → 当没放行(没过的保持暂停)。结果写不进去(存储满)→ 这个窗口记在内存里照样用(别的窗口看不到:
  * 它们会一直「正在核对」到下次启动 —— 只发生在存储写不进去时)。沙箱里两份都只记内存(surface.ts 那一对)。
@@ -28,6 +32,7 @@ import { parseAddonSampleRun, type AddonSampleRun, type AddonSampleUnrunnable } 
 import type { AmadeusPlugin } from '../types'
 import { addonsEnabled } from './flag'
 import { addonLastCheckup, getRaw, readAddonRecord, setRaw } from './surface'
+import { addonPairKey } from './adapter'
 
 export const ADDON_SAMPLES_PREFIX = 'forsion.pluginAddons.samples.v1.'
 export const ADDON_SAMPLES_OK_PREFIX = 'forsion.pluginAddons.samplesOk.v1.'
@@ -56,6 +61,21 @@ const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 
 const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
 const dict = <T>(src?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null) as Record<string, T>, src ?? {})
 const pairKey = (addonVersion: string, baseVersion: string): string => `${addonVersion}@${baseVersion}`
+
+/** 样例这件事里的「原插件」:单原插件的拓展就是那个原插件;适配拓展是两个合起来的那一份(parts = 两个原插件和各自的包名)。 */
+export type AddonSampleBase = Pick<AmadeusPlugin, 'id' | 'version' | 'dev'> & { parts?: readonly { plugin: AmadeusPlugin; packageId: string }[] }
+
+/** 适配拓展的两个原插件合起来(两个都装着才有;顺序同 extends)。单原插件 → 那个原插件本身。 */
+export function addonSampleBase(bases: readonly { plugin: AmadeusPlugin; packageId: string }[]): AddonSampleBase | undefined {
+  if (!bases.length) return undefined
+  if (bases.length === 1) return bases[0].plugin
+  return {
+    id: bases.map((b) => b.plugin.id).join('+'),
+    version: bases.every((b) => b.plugin.version) ? bases.map((b) => b.plugin.version).join(' + ') : '',
+    dev: bases.some((b) => b.plugin.dev),
+    parts: bases,
+  }
+}
 
 const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
 /** 存下来的一条结果严格对得上形状(Codex 12-09:IPC 那边宽松兜底,落盘的不能 —— 坏了一半的「过了」不能当过了)。 */
@@ -110,7 +130,8 @@ function backupKey(k: string, now: number): string {
 const inSandbox = (): boolean => {
   try { return typeof window !== 'undefined' && !!window.tangu?.sandbox?.self } catch { return false }
 }
-const bridge = (): ((req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean }) => Promise<unknown>) | null => {
+type SampleRequest = { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }
+const bridge = (): ((req: SampleRequest) => Promise<unknown>) | null => {
   try { const fn = typeof window !== 'undefined' ? window.tangu?.addonsRunSamples : undefined; return typeof fn === 'function' ? fn : null } catch { return null }
 }
 
@@ -132,15 +153,25 @@ function waivedPair(addonId: string, baseId: string, key: string): boolean {
   return r.kind === 'ok' && r.value.base === baseId && Object.prototype.hasOwnProperty.call(r.value.versions, key)
 }
 
-/** 原插件(或拓展自己)和上次体检记下的不同:该跑样例了。还没体检记录(新装)/ 记录读不出来 = 不跑。 */
-function triggered(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
-  const prev = addonLastCheckup(a.id)
+/** 原插件(或拓展自己)和上次体检记下的不同:该跑样例了。还没体检记录(新装)/ 记录读不出来 = 不跑。
+ *  适配拓展:两边各看各的上次体检(按原插件分开记),任何一边换了就跑。 */
+function triggered(a: AmadeusPlugin, base: AddonSampleBase): boolean {
+  if (base.parts) return base.parts.some((x) => triggered(a, x.plugin))
+  const prev = addonLastCheckup(addonPairKey(a, base.id))
   if (prev.kind !== 'ok') return false
   return prev.value.base !== base.id || prev.value.baseVersion !== base.version || prev.value.addonVersion !== a.version
 }
+/** 上次体检的时刻(适配拓展取两边里最晚的那次;一边都没有 = undefined)。 */
+function lastCheckupAt(a: AmadeusPlugin, base: AddonSampleBase): number | undefined {
+  const ats = (base.parts ? base.parts.map((x) => x.plugin.id) : [base.id]).flatMap((id) => {
+    const prev = addonLastCheckup(addonPairKey(a, id))
+    return prev.kind === 'ok' ? [prev.value.at] : []
+  })
+  return ats.length ? Math.max(...ats) : undefined
+}
 
-/** 一个拓展此刻在样例这件事上的情况。`base` = 它叠着的原插件(control.ts baseOfAddon)。 */
-export function addonSampleView(a: AmadeusPlugin, base: AmadeusPlugin | undefined): AddonSampleView {
+/** 一个拓展此刻在样例这件事上的情况。`base` = 它叠着的原插件(适配拓展:两个合起来的那份,addonSampleBase;control.ts sampleBaseOf)。 */
+export function addonSampleView(a: AmadeusPlugin, base: AddonSampleBase | undefined): AddonSampleView {
   if (!base?.version || !addonSamplesApply(a)) return { kind: 'none' }
   const key = pairKey(a.version, base.version)
   if (base.dev) return triggered(a, base) ? { kind: 'unrunnable', reason: 'base-dev' } : { kind: 'none' }
@@ -152,27 +183,27 @@ export function addonSampleView(a: AmadeusPlugin, base: AmadeusPlugin | undefine
 }
 
 /** 宿主为样例扣着它吗(addonHoldReason 用):正在核对 / 没过且没放行。 */
-export function addonSampleHold(a: AmadeusPlugin, base: AmadeusPlugin | undefined): 'sample-checking' | 'sample-failed' | null {
+export function addonSampleHold(a: AmadeusPlugin, base: AddonSampleBase | undefined): 'sample-checking' | 'sample-failed' | null {
   if (!a.samples) return null // 快路:没带样例的拓展一个 key 都不读
   const v = addonSampleView(a, base)
   return v.kind === 'checking' ? 'sample-checking' : v.kind === 'failed' && !v.waived ? 'sample-failed' : null
 }
 
 /** 这一对的「没过」是这次运行里主窗跑出来的吗(汇总信只认这一次跑出来的)。 */
-export function addonSampleFailedHere(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+export function addonSampleFailedHere(a: AmadeusPlugin, base: AddonSampleBase): boolean {
   return ranHere.has(`${a.id}|${pairKey(a.version, base.version)}`)
 }
 
 /** 这一对有没有存着的结论(不论过没过)、又不是这次运行跑出来的:换版那一轮已经在上次启动说过了。
  *  只算上次体检之后才有的结论(扣着的拓展不写体检,那一轮的结论比体检记录新);比体检记录旧的是更早一轮留下的
  *  (比如 2.0 过了、升到 3.0、又退回 2.0):这一次换版(3.0 → 2.0)还没说过,照常记进汇总信(Codex 12-09)。 */
-export function addonSampleSettledBefore(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+export function addonSampleSettledBefore(a: AmadeusPlugin, base: AddonSampleBase): boolean {
   if (!base.version || !addonSamplesApply(a) || base.dev) return false
   const key = pairKey(a.version, base.version)
   const r = storedResult(a.id, base.id, key)
   if (!r || ranHere.has(`${a.id}|${key}`)) return false
-  const prev = addonLastCheckup(a.id)
-  return !(prev.kind === 'ok' && r.at < prev.value.at)
+  const at = lastCheckupAt(a, base)
+  return !(at !== undefined && r.at < at)
 }
 
 /** 主窗此刻有没有在跑的样例。 */
@@ -206,15 +237,24 @@ function record(addonId: string, baseId: string, key: string, run: AddonSampleRu
 }
 
 /** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。
- *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。 */
-export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done: () => void, baseData = false): boolean {
+ *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。
+ *  适配拓展给按原插件包名的一张表(两边各判各的),请求里带上两个原插件的包名和版本(bases)。 */
+export function startAddonSampleRun(a: AmadeusPlugin, base: AddonSampleBase, done: () => void, baseData: boolean | Readonly<Record<string, boolean>> = false): boolean {
   const run = bridge()
   if (!run || !a.dir || !base.version) return false
   const key = pairKey(a.version, base.version)
   const tag = `${a.id}|${key}`
   if (inFlight.has(tag)) return false
   inFlight.add(tag)
-  const req = { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version, baseData }
+  const by = typeof baseData === 'object' ? baseData : null
+  const req: SampleRequest = base.parts
+    ? {
+      folder: a.dir, id: a.id, version: a.version, baseVersion: base.version,
+      baseData: by?.[base.parts[0].packageId] === true,
+      bases: base.parts.map((x) => ({ id: x.packageId, version: x.plugin.version })),
+      baseDataBy: Object.fromEntries(base.parts.map((x) => [x.packageId, by?.[x.packageId] === true])),
+    }
+    : { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version, baseData: baseData === true }
   // 轮到它才发、才开始计时(见 ADDON_SAMPLES_CLIENT_MS)
   const turn = queue.then(() => {
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -240,7 +280,7 @@ export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done:
 }
 
 /** 「仍然启用」:记下用户放行这个拓展在这一对上(任何窗口写)。原文读不出来 → 先另存再写;另存不成 / 写不进去 → false(保持暂停)。 */
-export function waiveAddonSamples(a: AmadeusPlugin, base: AmadeusPlugin, now = Date.now()): boolean {
+export function waiveAddonSamples(a: AmadeusPlugin, base: AddonSampleBase, now = Date.now()): boolean {
   if (!base.version) return false
   const k = `${ADDON_SAMPLES_OK_PREFIX}${a.id}`
   const raw = getRaw(k)

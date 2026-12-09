@@ -25,6 +25,7 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
   failed: { setupFailed: true },
   'base-too-old': { active: false, deps: 'too-old' },
   'base-missing': { active: false, deps: 'missing' },
+  'base-waiting': { active: false, deps: 'waiting' },
   'base-off': { active: false, deps: 'off' },
   'sample-failed': { active: false, samples: 'failed' },
   'sample-checking': { active: false, samples: 'checking' },
@@ -50,7 +51,7 @@ function merge(a: Partial<AddonStateInput>, b: Partial<AddonStateInput>): AddonS
 describe('① 优先级表', () => {
   /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
   const order: AddonState[] = [
-    'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-off',
+    'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-waiting', 'base-off',
     'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
   ]
 
@@ -197,5 +198,38 @@ describe('③ 推出来的事实', () => {
 
   it('数据格式变了只看拓展整体的输入:挂接表里出现 data-changed 也不推出 data-changed', () => {
     expect(deriveAddonState({ ...base(), hooks: [hook('data-changed')] }).state).toBe('running')
+  })
+})
+
+// ── 第 2 期第 5 步:适配拓展(叠在两个插件上) ─────────────────────────────────────────
+
+describe('④ 适配拓展:等〈另一个〉装上、两边各算各的', () => {
+  const side = (status: AddonHookStatus, s: string, optional?: boolean): AddonStateHook => ({ status, side: s, ...(optional ? { optional } : {}) })
+
+  it('少装一个原插件 → 「等它装上」;排在「没装」之后、「没在跑」之前(样例原因也让给它)', () => {
+    expect(deriveAddonState({ ...base(), active: false, deps: 'waiting' }).state).toBe('base-waiting')
+    expect(deriveAddonState({ ...base(), active: false, deps: 'waiting', samples: 'checking' }).state).toBe('base-waiting')
+    // 用户关着、只跑原版照旧先说
+    expect(deriveAddonState({ ...base(), enabled: false, active: false, deps: 'waiting' }).state).toBe('off')
+    expect(deriveAddonState({ ...base(), originalOnly: true, active: false, deps: 'waiting' }).state).toBe('original-only')
+  })
+
+  it('一边必需的没对上、另一边还有在跑的 → 少一处(那几条必需的也挑出来);两边都没剩 → 没对上', () => {
+    const r = deriveAddonState({ ...base(), hooks: [side('mismatch', 'cal'), side('paused', 'cal'), side('ok', 'flash')] })
+    expect(r.state).toBe('partial')
+    expect(r.hooks.map((h) => h.side)).toEqual(['cal'])
+    expect(r.mismatched.required).toHaveLength(1)
+    // 另一边的挂接也都停了 / 没对上:一条都不剩
+    expect(deriveAddonState({ ...base(), hooks: [side('mismatch', 'cal'), side('mismatch', 'flash')] }).state).toBe('mismatch')
+    expect(deriveAddonState({ ...base(), hooks: [side('mismatch', 'cal'), side('faulted', 'flash')] }).state).toBe('mismatch')
+    // 只有一边有挂接:那一边停了就是整个停
+    expect(deriveAddonState({ ...base(), hooks: [side('mismatch', 'cal'), side('paused', 'cal')] }).state).toBe('mismatch')
+    // 另一边是「等它登记」/「还没出现」也算还在(不算错的那几种挂接照样挂着)
+    expect(deriveAddonState({ ...base(), hooks: [side('mismatch', 'cal'), side('waiting', 'flash')] }).state).toBe('partial')
+  })
+
+  it('不带 side 的(单原插件)和以前完全一样:必需的没对上就是没对上', () => {
+    expect(deriveAddonState({ ...base(), hooks: [hook('mismatch'), hook('ok')] }).state).toBe('mismatch')
+    expect(deriveAddonState({ ...base(), hooks: [hook('mismatch', true), hook('ok')] }).state).toBe('partial')
   })
 })
