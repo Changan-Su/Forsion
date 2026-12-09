@@ -129,13 +129,25 @@ agent 不该用 computer use 去点沙箱窗口(它故意压在用户的窗口�
   回了 pending 的那一次没有返回值(样例的步骤不带 `allowPending`,一律等到跑完或超时)。
 - **samples 动作**(`plugin_sandbox_inspect`):12-09 起的桌面多声明 `plugin.sandbox-samples`;没看到就不发,说桌面比工具旧、指去用 command 逐条跑。
   桌面读被测拓展 manifest `samples` 指的样例文件(格式与上限见 `desktop/shared/addonSamples.ts`、插件手册「拓展自带的样例」),
-  逐条按顺序跑命令(每步带 `waitMs`,最多 20 秒,且不超过这次动作的期限),拿最后一步的返回值和期望比,**全部跑完逐条报**
+  逐条按顺序跑命令(每步带 `waitMs`,最多 20 秒,且不超过这次动作的期限;先等拓展和原插件的 async setup 落定,等不到回
+  `setupPending` → 子进程 `commandAnswer` 记成 timeout,算「没拿到回答」不算没过),拿最后一步的返回值和期望比,**全部跑完逐条报**
   (`passed` / `failed` / `error`,哪一步、期望、得到,都截短);某一步没拿到回答(跑不完 / 沙箱没了 / 到期限)就停,
   在 `error` 里写哪条哪步,前面跑完的照报。样例读不了 → 只有 `error`。回执挂在 text 的 `samples` 键上(`parseSandboxSamples`)。引擎等 110 秒。
 - **宿主自动跑样例的槽位**:主进程第三个沙箱实例(`base: 'samples'`,目录 `<forsionHome>/samples/<包名>/`),和开发沙箱、演示舞台互不顶掉;
-  不广播给沙箱卡、不截图、窗口压在下面。运行器 `electron/addonSamples.ts`:每轮先清空槽位、把拓展包拷进 `addon/`、`startQuiet`、
+  不广播给沙箱卡、不截图、窗口压在下面。运行器 `electron/addonSamples.ts`:每轮先清空槽位、把拓展包拷进 `<槽位>/pkg/<包名>/`、`startQuiet`、
   逐条 `step`(第一条没过就停)、最后 `wipe`(停掉并删目录,只删核过真实路径在 samples/ 里的);排队一轮一个,整轮 180 秒。
   渲染层(主窗)经 IPC `addons:runSamples` 请它跑(`frontend/src/amadeus/plugins/addons/samples.ts`)。
+  子进程的 home / 工作区 / 智库 / userData 都在槽位里,经插件接口写的文件(库里的文件、工作文件夹、插件数据)落在槽位里,碰不到用户那份。
+- **样例子进程里的对话框当场取消**(12-09):`FORSION_SANDBOX_INFO` 带 `samples: { baseData }` 段的子进程(只有样例实例带)里,
+  `dialog.showOpenDialog` / `showSaveDialog` / `showMessageBox` 及同步版一律当场按「用户取消」答、不显示(消息框没给 `cancelId`
+  照 Electron 按 Esc 的规则,`samplesMessageBoxCancel`),`showErrorBox` 只记日志;`<input type=file>` 从窗口一出来就经 CDP
+  `Page.setInterceptFileChooserDialog { enabled, cancel: true }` 拦着,input 收到一次 `cancel`;渲染层 `alert` / `confirm` / `prompt`
+  回空 / false / null(`sandboxWindow.ts`)。开发沙箱和演示舞台照旧。
+- **样例沙箱里读原插件数据的闸**(12-09):拓展在样例沙箱里是当开发副本加载的,但读原插件另存数据(`ctx.base.data` / `storage`)
+  不按开发副本给「本机做的」:主窗按用户那份此刻的闸(`addonBaseDataAllowed`)算好随请求带 `baseData`,主进程再和自己的结论
+  (`installedAddonBaseDataGrant`)取「且」—— 渲染层只能收窄(插件代码就跑在主窗渲染层里,能自己调这个桥);沙箱里只有被测拓展、
+  且 `samples.baseData === true` 才给读。会被自动跑样例的都是装在 plugins/ 里的、不是开发副本,所以眼下一律不给。
+  Tangu 用 `samples` 动作在开发沙箱里跑时不经这条:那里拓展是开发副本,照 `addonMadeHere` 读得到。
 
 回执挂在桌面回来的 text 的 `action` 键上(`{...SandboxStatus, action: SandboxActionReport}`),`parseSandboxStatus` 不看它,
 `parseSandboxAction` 单独解析;状态 + 大纲超 46k 时先削大纲。老桌面不认这些动作:回 `unsupported`,工具说「Forsion 比工具旧」。
