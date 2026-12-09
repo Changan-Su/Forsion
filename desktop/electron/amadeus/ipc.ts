@@ -840,6 +840,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       const pdir = product.root
       let m: DevManifest | null = null
       let invalid = ''
+      let manifestUnreadable = false // 清单本身解析不了(不是门禁不收):叠在它上面的拓展说「读不到」
       let raw: string
       try {
         raw = await fs.readFile(path.join(pdir, 'manifest.json'), 'utf8')
@@ -848,10 +849,11 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
       }
       try {
         const parsed: unknown = JSON.parse(raw)
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) invalid = 'manifest.json must be a JSON object'
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { invalid = 'manifest.json must be a JSON object'; manifestUnreadable = true }
         else m = parsed as DevManifest
       } catch (err) {
         invalid = `manifest.json unparsable: ${err instanceof Error ? err.message : String(err)}`
+        manifestUnreadable = true
       }
       // 清单读不出来时**沿用授权当时的 id**:否则少一个逗号,身份就从 `my-plugin` 漂成目录名 `cool-project`,
       // 被影子住的安装版悄悄回来、开发副本的报错挂到一个没人看的 id 上(Codex 评审)。
@@ -922,6 +924,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         events: sanitizeEvents(m?.events),
         // fileExtensions 刻意不透出:声明了就已经 blocked,再把它传下去只会让下游误以为这套后缀受保护。
         blocked: blocked ?? undefined,
+        ...(manifestUnreadable ? { manifestUnreadable: true } : {}),
         blockedReason: invalid || (blocked === 'dev-fileext'
           ? 'fileExtensions are only protected for installed plugins; install this plugin to claim custom file types'
           : undefined),

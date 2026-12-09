@@ -214,6 +214,10 @@ base.commands.overlay('export', { title: { zh: '导出卡组', en: 'Export deck'
   original exactly.
 - Code-free: the same overlay in the manifest, no `main.js` needed (leave out `main`). Invalid entries are dropped one
   by one; `hidden` counts only as `true`; `{ zh }` alone is used for both languages.
+- Optional overlay (experimental · 测试性, 2026-12-08+): `overlay(id, patch, { optional: true })` in code, or `"optional": true`
+  on that manifest entry (literal `true`; an entry with only `optional` is still dropped). If a later base version drops
+  the command, only this overlay is skipped instead of pausing the add-on. If it is the add-on's only hook, skipping
+  it leaves the add-on doing nothing, and Settings says so.
 
 ```json
 "overlay": { "commands": {
@@ -301,8 +305,17 @@ that settles one microtask later (same value / reason).
   (`server-admin`, `forsion-health`, `forsion-plugin-obsidian-bridge`, `forsion-extend`, `forsion-business`) reject
   with `reason: 'sealed'`. `ctx.secrets` and host-held account channels are never available.
 - `data.read()` returns a recording view: the host keeps a local note of which fields you read (path + type, no
-  values), for detecting format changes after base updates later (recorded only in this version). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before
-  `postMessage` / IndexedDB.
+  values; `Object.keys` / `for…in` / spread mark the object as enumerated, `in` / `hasOwnProperty` mark the key as
+  probed). It is not structured-cloneable: `JSON.parse(JSON.stringify(x))` before `postMessage` / IndexedDB.
+- Data format check (experimental · 测试性, 2026-12-08+): after the base changes version, `data.read()` compares the fields you
+  read in the last allowed base version with the JSON on disk. Only definite evidence pauses: the parent object is
+  still there but the field is gone, or its type is none of the recorded ones (`null` ignored). Fields in array items,
+  data-like keys (digits, dots, slashes), enumerated objects and probed keys are never "gone"; anything it can't
+  compare counts as unchanged. When paused, `data.read()` rejects with `code: 'addon-data-denied'`,
+  `reason: 'data-changed'` (the message names the fields); other hooks, `storage` and `files` keep working. The user
+  clicks "Turn on anyway" (仍然启用) in Settings to resume; that choice is saved per add-on + base version, the next
+  base version is compared again, and rolling the base back to the allowed version resumes reads. Still guard against
+  missing fields yourself.
 
 ## Where the user sees an add-on, and how it gets stopped
 
@@ -325,9 +338,12 @@ that settles one microtask later (same value / reason).
   menu still there?"). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's
   gone is marked "no longer matches". If it's a required hook, your add-on's other hooks on the base pause too (your
   add-on keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook your add-on can
-  live without: then only that hook is skipped ("1 not matched"). Nothing is saved: when the base comes back to a
-  version that matches (for example, the user rolls it back), the hooks resume. The user gets one inbox message per
-  base version. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
+  live without (`"optional": true` on a manifest overlay entry): then only that hook is skipped ("1 not matched"). Hook
+  results are not saved: when the base comes back to a version that matches (for example, the user rolls it back), the
+  hooks resume; an add-on paused for repeated errors stays paused until "Turn back on". After a base changes version
+  (experimental · 测试性, 2026-12-08+), the user gets one inbox summary per launch covering every base that changed: each
+  add-on as working / a hook skipped / no longer matching / data format changed / not running, plus a line for hooks in
+  the base's screens that are only checked once opened. What the summary said is not sent again per base. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
   event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event
   the base never declared is never treated as gone and is still delivered.
 - Pausing can't undo what the add-on already did (files written, requests sent).

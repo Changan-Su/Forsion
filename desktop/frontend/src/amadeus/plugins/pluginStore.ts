@@ -1088,6 +1088,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     widgets: src.widgets,
     blocked: src.blocked,
     blockedReason: src.blockedReason,
+    ...(src.manifestUnreadable ? { manifestUnreadable: true } : {}),
     isDesktopOnly: src.isDesktopOnly,
     syncData: src.syncData,
     agent: src.agent,
@@ -3886,11 +3887,14 @@ export const usePluginStore = create<PluginState>((set, get) => {
     settled: pluginSetupSettled,
     isMain: () => windowKind() === 'main',
     toast: (n) => { notifyApp({ ...n, level: 'error' }) },
-    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, sender_id: `plugin:${pluginId}` })
+    // pluginId = null:跨原插件的那封拓展汇总信(不是哪一个插件发的),发件人留给引擎缺省
+    inbox: (pluginId, title, body) => postInboxMessage(homeTarget(), { title, body, ...(pluginId ? { sender_id: `plugin:${pluginId}` } : {}) })
       .then(() => {
         void import('../../stores/inboxStore').then((m) => { void m.useInbox.getState().refreshList(); void m.useInbox.getState().refreshUnread() })
         return true
       }, () => false), // 后端不在(纯网页)就安静放弃:设置页的标签照样在
+    // 第 2 期第 2 步:setup 里读原插件数据被「数据格式变了」停住而加载失败的拓展,用户点了「仍然启用」→ 重跑它的 setup
+    retry: (id) => { void get().reloadOne(id, { force: true }).catch((e) => console.warn(`[amadeus] add-on "${id}" retry failed`, e)) },
   })
 
   return {

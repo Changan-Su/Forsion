@@ -18,6 +18,8 @@
  *   menu.ts       往原插件请宿主弹的菜单里加一项(第 4 步)
  *   state.ts      一个拓展的整体状态,按一张优先级表推(第 2 期第 1 步)
  *   surface.ts    原插件「拓展面」按版本落盘的快照 + 每个拓展上次体检的记录(第 2 期第 1 步)
+ *   dataCheck.ts  「数据格式变了 · 等你确认」:字段比对、基线与确认两份记录(第 2 期第 2 步)
+ *   summary.ts    原插件换版后的那封汇总信怎么写(第 2 期第 2 步;何时发在 control.ts)
  *
  * 后面各步各改各的文件;`types.ts`(插件契约那一份)只在第 1 步加了 `ctx.base` 一个成员,类型从这里 import。
  *
@@ -70,7 +72,8 @@ export type AddonHookStatus =
   | 'mismatch'
   /** 没法自动检查(样式):继续跑,提醒看一眼。 */
   | 'unchecked'
-  /** 数据格式变了 · 等你确认:读过的字段在新版里没了或换了类型。第 2 期才判,第 1 期只记读过哪些字段。 */
+  /** 数据格式变了 · 等你确认:读过的字段在新版里没了或换了类型。(留位:第 2 期第 2 步把它判在拓展整体上 —— dataCheck.ts,
+   *  挂接表里不写这一种,读 JSON 的闸在 data.read 那一刻。) */
   | 'data-changed'
   /** 这一条连续出错,被宿主停了。 */
   | 'faulted'
@@ -80,7 +83,7 @@ export type AddonHookStatus =
 /**
  * 一个拓展整体此刻的状态(方案 4.4「每一种没在跑都有一句话」+ 4.5 体检的状态表)。第 2 期第 1 步起由 state.ts 的
  * `deriveAddonState` 按一张优先级表算(那里写着先后和理由),设置页、提示、体检的信、上次体检的记录都读它。
- * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked'。最后三种在类型里留位,这一步不计算。
+ * 在跑的:'running' / 'partial' / 'waiting' / 'not-shown' / 'unchecked' / 'data-changed'。'confirm' / 'merged' 在类型里留位,还不计算。
  */
 export type AddonState =
   /** 读不到拓展或原插件的声明、或判断要用的记录:当「不知道」,不启用、不改记录。 */
@@ -113,7 +116,7 @@ export type AddonState =
   | 'unchecked'
   /** 照常。 */
   | 'running'
-  /** (留位,第 2 步)已暂停 · 数据格式变了,等你确认。 */
+  /** 数据格式变了 · 等你确认(第 2 期第 2 步):只停它读原插件 JSON 的那几条,别的照跑;用户点「仍然启用」放行。 */
   | 'data-changed'
   /** (留位,第 4 期)已暂停 · 用了不稳定改法,等你确认。 */
   | 'confirm'
@@ -143,7 +146,8 @@ export interface AddonHookInput {
   label?: string
   /** 命令前后那一步在 Agent 调用时也生效(方案 4.3:缺省 Agent 调用只跑原动作)。 */
   agent?: boolean
-  /** 可有可无:没对上时只跳过这一条(4.5「少一处」),不停整个拓展。 */
+  /** 可有可无:没对上时只跳过这一条(4.5「少一处」),不停整个拓展。代码那扇门:各成员的 `{ optional: true }`
+   *  (命令前后 / 改样子、听事、界面锚点、菜单);清单那扇门:manifest `overlay.commands.<id>.optional: true`。 */
   optional?: boolean
 }
 

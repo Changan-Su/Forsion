@@ -450,7 +450,8 @@ describe('⑤ 体检里什么时候记(真 store)', () => {
     const CHECKED = `${surface.ADDON_CHECKED_PREFIX}anki`
     const installed = JSON.stringify({ v: 1, base: 'flashcards', baseVersion: '0.9.0', addonVersion: '0.1.0', state: 'running', at: 1 })
     localStorage.setItem(CHECKED, installed)
-    env.sources = [FC('1.0.0'), ADDON('anki', { dev: true, version: '0.2.0-dev' })]
+    // 遮住了一份装着的(主进程这时给 shadowsInstalled):第 2 期第 2 步起没遮住的开发副本(本机做的拓展)照记,见下一条
+    env.sources = [FC('1.0.0'), ADDON('anki', { dev: true, version: '0.2.0-dev', shadowsInstalled: true })]
     await st().loadExternal()
     await tick()
     expect(st().activeIds).toEqual(['flashcards', 'anki'])

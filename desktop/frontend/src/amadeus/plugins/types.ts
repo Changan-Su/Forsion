@@ -3877,6 +3877,8 @@ export interface AmadeusPlugin {
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a non-desktop host (Android). Never activated. */
   blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
   blockedReason?: string
+  /** 'invalid' 是因为 manifest.json 本身解析不了(开发副本那一路,主进程给)。叠在它上面的拓展标「读不到」而不是「原插件没在跑」。 */
+  manifestUnreadable?: boolean
   /** Manifest `isDesktopOnly` (Obsidian-style): the plugin needs desktop-only host APIs. Informational on desktop;
    *  mobile hosts list it as `blocked: 'desktopOnly'` and never evaluate it. External plugins only. */
   isDesktopOnly?: boolean

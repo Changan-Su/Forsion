@@ -17,14 +17,14 @@
  *     才记(落定之前登记还没齐,记了就是半份)。同一版本内只增不减(运行中才登记的后出现,取并集,另记在 `late` 里);
  *     每类名字满 ADDON_SURFACE_NAME_CAP 个不再加;每个原插件留最近 ADDON_SURFACE_VERSIONS 个版本,超了丢**最久没见过的**那个
  *     (主窗每次见它换到某一版 —— 含起动后第一次见 —— 把那一版挪到最新;此刻这一版不会被丢)。只在内容真变了才写。
- *   · 上次体检:拓展在跑(整体状态是在跑的那几种或「没对上」)、它自己和原插件都落定、两边都不是开发副本时才写,
+ *   · 上次体检:拓展在跑(整体状态是在跑的那几种或「没对上」)、它自己和原插件都落定、原插件不是开发副本时才写,
  *     结果(原插件版本 / 拓展版本 / 状态)变了才写。拓展停下(熔断 —— 含熔断已立、还没拆掉的那一瞬 / 关掉 / 加载失败)
  *     或这次没列出来:不写也不删 —— 这份说的是它上一次真在跑时的样子(这样拓展关着的时候
  *     原插件换了版,下次打开时第 2 步还看得出「换过」)。
  * 「不完整」要记下来(`incomplete`):那一类满了没记全,或那一刻读不出体检的证据(活动名)。比较时不完整的那一类「消失 / 新增」都判不了。
  * 开发副本(原插件是开发中的副本:版本号不变、内容在变):快照和上次体检都**不记**(读的时候也当没记过):开发副本和同 id 同版本的
- *   安装版混在一份里,作者删掉的命令会一直留在并集里,换回安装版又像「换了版本」,都是误报。拓展是开发副本时它的上次体检也不记
- *   (开发副本遮住同一身份的安装版时,不盖掉安装版那份)。
+ *   安装版混在一份里,作者删掉的命令会一直留在并集里,换回安装版又像「换了版本」,都是误报。拓展是开发副本、又遮住同一身份的
+ *   安装版时,它的上次体检不记(不盖掉安装版那份);没遮住的(本机做的拓展)照记 —— 第 2 期第 2 步起它也进换版汇总信。
  * 已知的边界(留给第 2 步):`late` 按「主窗这次见这一版、记成之前有没有」判 —— 第一次写不进去(存储满了)之后才登记的命令,
  *   重试时会被当成落定时就有的;`stillLogged.kept` 只是正面证据:体检只对有挂接的原插件收活动证据,不在 kept 里 ≠ 新版不记它了。
  * 沙箱(插件沙箱 / 演示舞台那份 Forsion,`window.tangu.sandbox.self` 在):两份记录都只记在内存里,不写存储。沙箱本来就用自己的
@@ -118,20 +118,24 @@ function warnOnce(key: string, what: string, why: string): void {
   warned.set(key, what)
   console.warn(`[amadeus] ${key} ${why}; treated as unknown and left as it is`)
 }
-/** undefined = 存储用不了。 */
-function getRaw(key: string): string | null | undefined {
+/** undefined = 存储用不了。第 2 期第 2 步的数据核对记录(dataCheck.ts)也走这一对(沙箱里同样只记内存)。 */
+export function getRaw(key: string): string | null | undefined {
   if (inSandbox()) return memory.has(key) ? memory.get(key)! : null
   try { return localStorage.getItem(key) } catch (e) {
     warnOnce(key, `\u0000${String(e)}`, 'cannot be read (storage unavailable)')
     return undefined
   }
 }
-function setRaw(key: string, value: string): boolean {
+export function setRaw(key: string, value: string): boolean {
   if (inSandbox()) { memory.set(key, value); return true }
   try { localStorage.setItem(key, value); return true } catch (e) {
     console.warn(`[amadeus] ${key} not saved`, e)
     return false
   }
+}
+
+export function readAddonRecord<T>(key: string, parse: (v: unknown) => T | null): AddonRecordRead<T> {
+  return read(key, parse)
 }
 
 function read<T>(key: string, parse: (v: unknown) => T | null): AddonRecordRead<T> {
@@ -336,8 +340,8 @@ export function addonLastCheckup(addonId: string): AddonRecordRead<AddonCheckupR
 
 /**
  * 记下这一次体检的结果(只主窗调)。原插件版本 / 拓展版本 / 状态都没变 → 'same';原值读不出来 → 'unknown'(不写)。
- * `previous` 是写之前读到的那份:第 2 步判「原插件换了版本」就在这里接(previous.baseVersion ≠ 这一次)。⚠️ 写成之后旧的那份
- * 就没了 —— 第 2 步要是需要失败后重试 / 重启后接着处理这次换版,得在写之前另记一份待处理的「从哪版到哪版」。
+ * `previous` 是写之前读到的那份。⚠️ 写成之后旧的那份就没了:第 2 期第 2 步(control.ts noteCheckups)在调这里**之前**先把
+ * 「从哪版到哪版」记进 `forsion.pluginAddons.upgrades.v1`,记不进去就不调(旧的那份留着,下次体检再试)。
  */
 export function noteAddonCheckup(addonId: string, next: Omit<AddonCheckupRecord, 'v' | 'at'>, now = Date.now()): { result: AddonRecordWrite; previous: AddonRecordRead<AddonCheckupRecord> } {
   const key = `${ADDON_CHECKED_PREFIX}${addonId}`

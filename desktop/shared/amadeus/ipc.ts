@@ -515,6 +515,10 @@ export interface AddonCommandOverlaySpec {
   hotkey?: string | null
   /** Take the command out of the command palette, its keys, the Ribbon, the phone "⋯" and the Agent's command list. */
   hidden?: boolean
+  /** Optional hook (2026-12-08, plugin add-ons phase 2 step 2): if a later base version drops this command, only this
+   *  overlay is skipped ("1 not matched") instead of pausing the whole add-on. Literal `true` only; on its own (no
+   *  title / hotkey / hidden) the entry still changes nothing and is dropped. */
+  optional?: boolean
 }
 /** What an add-on changes without code (manifest `overlay`). Step 2 reads `commands`; the plan's `style` file belongs in
  *  this same object when it lands (don't add a second top-level field). */
@@ -546,6 +550,7 @@ export function sanitizeAddonOverlay(raw: unknown): AddonManifestOverlay | undef
     else { const hk = str(o.hotkey, 64); if (hk) spec.hotkey = hk }
     if (o.hidden === true) spec.hidden = true
     if (!Object.keys(spec).length) continue
+    if (o.optional === true) spec.optional = true
     out[id] = spec
     n++
   }
@@ -705,6 +710,9 @@ export interface ExternalPluginSource {
    *  'desktopOnly' = manifest `isDesktopOnly: true` on a host that is not the desktop app (Android). */
   blocked?: 'api' | 'minApp' | 'invalid' | 'dev-fileext' | 'desktopOnly'
   blockedReason?: string
+  /** `blocked: 'invalid'` because manifest.json itself could not be parsed (dev source; 2026-12-08). Add-ons on such a base
+   *  show "Can't read" instead of "base isn't running" (plugin add-ons phase 2 step 2): its declaration is unknown, not absent. */
+  manifestUnreadable?: boolean
   /** Manifest `isDesktopOnly` (Obsidian-style platform flag, 2026-10-02): the plugin relies on desktop-only host
    *  APIs (Electron bridges, local engine, OS shell). Desktop lists and runs it as usual (informational only);
    *  mobile hosts list it as `blocked: 'desktopOnly'`, never evaluate its code and refuse to install it. */
