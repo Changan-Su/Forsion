@@ -34,6 +34,7 @@ registerMessages({
   'market.subs.restoredSome': { zh: '装回了 {n} 个订阅的拓展，{m} 个没装上，原因见商店 › 已安装。', en: 'Installed {n} subscribed add-ons on this device; {m} could not be installed (see Store › Installed).' },
   'market.subs.restoreFailed': { zh: '{m} 个订阅的拓展没装上，原因见商店 › 已安装。', en: '{m} subscribed add-ons could not be installed (see Store › Installed).' },
   'market.subs.requestFailed': { zh: '请求失败（{status}）。', en: 'The request failed ({status}).' },
+  'market.subs.notRemoved': { zh: '已退订「{name}」，但没找到本机那份，没有移除；可以在设置 › 插件里卸载。', en: 'Unsubscribed from "{name}", but the copy here was not found and was not removed; you can uninstall it in Settings › Plugins.' },
 })
 
 export type SubscriptionReason = 'deleted' | 'unlisted' | 'not_addon' | 'parent_unavailable' | 'parent_closed'
@@ -111,6 +112,15 @@ export const accountKeyOf = (st: { loggedIn?: boolean; accountId?: string | null
   st?.loggedIn ? (st.accountId || st.username || null) : null
 export const currentAccount = async (): Promise<string | null> => accountKeyOf(await window.tangu?.authStatus?.().catch(() => null))
 
+/** Whether this account subscribes to an item, from the signed-in detail answer (the Store's own detail read is anonymous,
+ *  so it never carries `subscribed`). null = could not tell. */
+export async function subscribedTo(itemId: string): Promise<boolean | null> {
+  try {
+    const j = await call<{ subscribed?: unknown } | null>(`/market/items/${encodeURIComponent(itemId)}`)
+    return typeof j?.subscribed === 'boolean' ? j.subscribed : null
+  } catch { return null }
+}
+
 let mine: { account: string; ids: Promise<Set<string>> } | null = null
 /** Store items this account submitted (its own add-ons need no subscription). Read once per account; empty on failure. */
 export function myItemIds(account: string): Promise<Set<string>> {
@@ -174,14 +184,24 @@ export const installedBySlug = (installed: Record<string, InstalledItem[]>, slug
 export const pluginBySlug = (slug: string, plugins: readonly AmadeusPlugin[] = usePluginStore.getState().plugins): AmadeusPlugin | undefined =>
   plugins.find((p) => p.dir === slug || p.bundle?.dir === slug)
 
-/** Unsubscribe: off the account first, then this device's copy goes through the normal uninstall (to the trash, settings kept). */
-export async function unsubscribeAndRemove(account: string, itemId: string, slug: string | null, name: string): Promise<{ removed: boolean }> {
+/**
+ * Unsubscribe: off the account first, then this device's copy (`slug` = the Store install that is here, else null) goes
+ * through the normal uninstall (to the trash, settings kept; it says the result itself, with its undo or its error).
+ * `here` false = nothing was installed here; `removed` false with `here` = the uninstall did not happen (already said).
+ */
+export async function unsubscribeAndRemove(account: string, itemId: string, slug: string | null, name: string): Promise<{ here: boolean; removed: boolean }> {
   await unsubscribeAddon(itemId)
   forgetHere(account, itemId)
-  const p = slug ? pluginBySlug(slug) : undefined
-  if (!p) return { removed: false }
+  if (!slug) return { here: false, removed: false }
+  // A Store window that opened a moment ago may not have read its plugins yet: wait for them rather than miss the copy.
+  for (let i = 0; i < 25 && !externalPluginsLoaded(); i++) await new Promise((r) => setTimeout(r, 200))
+  const p = pluginBySlug(slug)
+  if (!p) {
+    panelToast(translate('market.subs.notRemoved', { name }), true)
+    return { here: true, removed: false }
+  }
   const removed = await uninstallForsionPlugin(p, name, { keepSettings: true, moveVault: false }, { engine: true, storeItemId: itemId })
-  return { removed }
+  return { here: true, removed }
 }
 
 // ── Restore on this device ──
@@ -226,12 +246,14 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if ((device.failed[s.itemId]?.n ?? 0) >= MAX_FAILS) { skip('failed'); continue }
     if (item.addon.parents.some((p) => p.placeholder || baseState(p, env.plugins()) !== null)) { skip('base'); continue }
     if (!(await env.fits(s.install))) { skip('incompatible'); continue }
+    // read again right before installing: another round (or window) may have installed it meanwhile
+    installed = await env.installed()
+    if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     try {
       const res = await env.install(s.itemId)
       await env.after(res)
       markInstalledHere(account, s.itemId)
       out.installed.push(s.itemId)
-      installed = await env.installed()
     } catch (e) {
       noteFailure(account, s.itemId, ipcErrorText(e))
       out.failed.push(s.itemId)

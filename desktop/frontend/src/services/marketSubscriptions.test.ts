@@ -162,6 +162,16 @@ describe('restore on this device', () => {
     expect(third.said).toEqual([])
   })
 
+  it('reads the install records again right before installing (another round may have installed it meanwhile)', async () => {
+    let reads = 0
+    const e = env({ items: [sub('a1')] })
+    e.installed = async () => ({ 'amadeus-plugin': ++reads > 1 ? [{ slug: 'market-a1', version: '1.0.0' }] : [] })
+    const out = await restoreSubscriptions(e)
+    expect(e.installs).toEqual([])
+    expect(out!.skipped.a1).toBe('here')
+    expect(e.said).toEqual([])
+  })
+
   it('keeps each account to its own record', async () => {
     await restoreSubscriptions(env({ items: [sub('a1')] }))
     expect(deviceRecord('acc-1').seen).toEqual(['a1'])

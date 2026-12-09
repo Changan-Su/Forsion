@@ -17,7 +17,7 @@ import { DialogOverlay } from '@amadeus/components/DialogOverlay'
 import { useEscape } from '@amadeus/components/Dialogs'
 import { addonsEnabled } from '@amadeus/plugins/addons/flag'
 import { pluginDisplayName } from '@amadeus/plugins/display'
-import { usePluginStore } from '@amadeus/plugins/pluginStore'
+import { externalPluginsLoaded, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { marketplaceCompatibility } from '../../../shared/marketplace'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
@@ -28,7 +28,7 @@ import {
 } from '../services/marketAddons'
 import { getMarketDetail, type InstalledItem } from '../services/marketService'
 import {
-  baseState, currentAccount, deviceRecord, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, pluginBySlug, subscribeAddon, SubscriptionError,
+  baseState, currentAccount, deviceRecord, listSubscriptions, localBase, markInstalledHere, MAX_FAILS, myItemIds, pluginBySlug, subscribeAddon, subscribedTo, SubscriptionError,
   unsubscribeAndRemove, type AddonParentRef, type Subscription, type SubscriptionList,
 } from '../services/marketSubscriptions'
 import { marketPlatform, requirementsText, useMarketVersion } from './MarketRequirements'
@@ -334,10 +334,19 @@ export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange
   const { t } = useI18n()
   const account = useAccount()
   const mine = useMine(account, card.id)
-  const [subscribed, setSubscribed] = useState(card.subscribed === true)
+  // List cards carry `subscribed` (signed-in read); an add-on's own page comes from the anonymous detail read and does
+  // not, so it asks the signed-in detail once.
+  const [subscribed, setSubscribed] = useState<boolean | null>(typeof card.subscribed === 'boolean' ? card.subscribed : null)
   const [asking, setAsking] = useState<'subscribe' | 'unsubscribe' | null>(null)
-  useEffect(() => { setSubscribed(card.subscribed === true) }, [card.id, card.subscribed])
-  if (!canSubscribeHere() || !account || mine === null) return null
+  useEffect(() => {
+    if (typeof card.subscribed === 'boolean') { setSubscribed(card.subscribed); return }
+    if (!account || !canSubscribeHere()) return
+    let alive = true
+    setSubscribed(null)
+    void subscribedTo(card.id).then((v) => { if (alive) setSubscribed(v ?? false) })
+    return () => { alive = false }
+  }, [card.id, card.subscribed, account])
+  if (!canSubscribeHere() || !account || mine === null || subscribed === null) return null
   if (mine) return <><span className={`mk-addon-own${wide ? ' is-wide' : ''}`} data-addon-own={card.id}><Check size={13} aria-hidden="true" />{t('market.addons.own')}</span>{fallback}</>
   const cls = `btn sm${wide ? ' mk-wide-btn' : ''}`
   const done = (next: boolean) => { setSubscribed(next); onChange?.(next) }
@@ -366,6 +375,13 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   const titleId = useId()
   const appVersion = useMarketVersion()
   const plugins = usePluginStore((s) => s.plugins)
+  // A Store window reads its plugins a moment after it opens: until then every original plugin would look missing.
+  const [loaded, setLoaded] = useState(externalPluginsLoaded)
+  useEffect(() => {
+    if (loaded) return
+    const timer = setInterval(() => { if (externalPluginsLoaded()) setLoaded(true) }, 200)
+    return () => clearInterval(timer)
+  }, [loaded])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const alive = useRef(true)
@@ -388,7 +404,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
     ...(compat === 'version' ? [t('market.subs.blockVersion', { req: requirementsText(card), version: appVersion })] : []),
     ...(compat === 'platform' ? [t('market.subs.blockPlatform')] : []),
   ]
-  const blocked = !switchOn || blockers.length > 0
+  const blocked = !switchOn || !loaded || blockers.length > 0
   const sep = t('common.listSep')
   const label = busy ? t('market.subs.working')
     : missing.length ? t(mode === 'install' ? 'market.subs.installBasesThenHere' : 'market.subs.installBasesThen', { list: missing.map((b) => b.name).join(sep) })
@@ -421,7 +437,8 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
   }
 
   const ic = { size: 15, strokeWidth: 1.8 }
-  const pill = (b: BaseRow) => <span className="un-pill" data-tone={b.state === 'ready' ? 'keep' : b.state === 'missing' ? undefined : 'del'}>{t(`market.subs.base.${b.state}`)}</span>
+  const pill = (b: BaseRow) => !loaded ? <span className="un-pill"><Loader2 size={12} className="mk-spin" aria-hidden="true" /></span>
+    : <span className="un-pill" data-tone={b.state === 'ready' ? 'keep' : b.state === 'missing' ? undefined : 'del'}>{t(`market.subs.base.${b.state}`)}</span>
   const compatKey = compat === 'compatible' ? 'market.compatible' : compat === 'version' ? 'market.requiresUpdate' : compat === 'platform' ? 'market.platformUnavailable' : 'market.requirementsUnknown'
   return createPortal(
     <div className="am-app tangu-lovable" style={{ display: 'contents' }} data-addon-confirm={card.id}>
@@ -432,7 +449,7 @@ export function AddonSubscribeDialog({ card, absorbed, store, account, mode = 's
           <div className="un-list">
             <div className="un-row" data-addon-confirm-row="item"><Puzzle {...ic} /><div className="un-tx">{card.name}<small>{[card.author, card.latestVersion ? `v${card.latestVersion}` : ''].filter(Boolean).join(' · ')}</small></div>
               <span className="un-pill" data-tone="keep"><ShieldCheck size={12} aria-hidden="true" /> {t('market.subs.reviewed')}</span></div>
-            {bases.map((b) => <div className="un-row" key={b.p.id} data-addon-confirm-base={b.state}><Box {...ic} />
+            {bases.map((b) => <div className="un-row" key={b.p.id} data-addon-confirm-base={loaded ? b.state : 'checking'}><Box {...ic} />
               <div className="un-tx">{t('market.subs.sitsOn', { name: b.name })}<small>{[b.p.minVersion ? t('market.subs.needs', { version: b.p.minVersion }) : '', b.localVersion ? t('market.subs.local', { version: b.localVersion }) : ''].filter(Boolean).join(' · ') || ' '}</small></div>{pill(b)}</div>)}
             <div className="un-row" data-addon-confirm-row="app" data-addon-confirm-compat={compat}><Monitor {...ic} /><div className="un-tx">{t('market.forsionVersion')}<small>{requirementsText(card)} · {t('market.subs.thisApp', { version: appVersion })}</small></div>
               <span className="un-pill" data-tone={compat === 'version' || compat === 'platform' ? 'del' : 'keep'}>{t(compatKey)}</span></div>
@@ -462,7 +479,7 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
   itemId: string; name: string; slug: string | null; store: AddonStore; account: string; onClose: () => void; onDone: () => void
 }) {
   const { t } = useI18n()
-  const here = !!(slug && pluginBySlug(slug))
+  const here = !!(slug && store.installed(slug)) // the Store's install record: true even before this window read its plugins
   const ic = { size: 15, strokeWidth: 1.8 }
   const rows: UninstallRow[] = [
     { icon: <Cloud {...ic} />, title: t('market.subs.rowAccount'), dest: t('market.subs.destRemoved'), tone: 'del' },
@@ -474,10 +491,10 @@ function AddonUnsubscribeDialog({ itemId, name, slug, store, account, onClose, o
   ]
   const run = async (): Promise<void> => {
     try {
-      const { removed } = await unsubscribeAndRemove(account, itemId, here ? slug : null, name)
+      const r = await unsubscribeAndRemove(account, itemId, here ? slug : null, name)
       onDone()
       await store.refresh()
-      if (!removed) panelToast(t('market.subs.unsubscribed', { name })) // removed: the uninstall said so (with its undo)
+      if (!r.here) panelToast(t('market.subs.unsubscribed', { name })) // with a copy here the uninstall said how it went (its undo, or its error)
     } catch (e) {
       panelToast(e instanceof SubscriptionError ? e.message : ipcErrorText(e), true)
     }

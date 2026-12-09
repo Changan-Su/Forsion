@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('./pluginUninstall', () => ({ uninstallForsionPlugin: vi.fn(async () => true) }))
+// The Store window has read its plugins (in the app: FloatingRoot → ensureAmadeusReady).
+vi.mock('../amadeus/plugins/pluginStore', async (orig) => ({ ...(await orig<typeof import('../amadeus/plugins/pluginStore')>()), externalPluginsLoaded: () => true }))
 
 import { AddonSubscribe, MarketAddons, MarketSubscriptions, type AddonStore } from './MarketAddons'
 import { uninstallForsionPlugin } from './pluginUninstall'
@@ -179,6 +181,13 @@ describe('the subscribe button', () => {
     expect(dialog()).toBeNull()
   })
 
+  it('an add-on\'s own page (anonymous detail, no `subscribed`) asks the signed-in detail once', async () => {
+    routes['GET /market/items/a1'] = () => ({ status: 200, json: { id: 'a1', subscribed: true } })
+    await mountOne(addon('a1', { subscribed: undefined }))
+    expect(q('[data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')
+    expect(cloudFetch.mock.calls.filter((c) => c[0].path === '/market/items/a1')).toHaveLength(1)
+  })
+
   it('absorbed: says the original has it built in, still subscribable', async () => {
     await mountOne(addon('a1', { absorbedBy: [{ parentId: 'p-tally', version: '1.5.0', match: 'same' }] }))
     await click(q('[data-addon-subscribe="off"]'))
@@ -188,6 +197,7 @@ describe('the subscribe button', () => {
 
   it('unsubscribe: one confirm, off the account, this device\'s copy through the normal uninstall (settings kept)', async () => {
     usePluginStore.setState({ plugins: [tally, { ...plugin('market-a1', '1.0.0', 'tally-extra'), dir: 'market-a1' } as AmadeusPlugin] })
+    installedSlugs.add('market-a1')
     markInstalledHere('acc-1', 'a1')
     await mountOne(addon('a1', { subscribed: true }))
     await click(q('[data-addon-subscribe="on"]'))
@@ -211,6 +221,7 @@ describe('Store › Installed: subscribed add-ons', () => {
     { itemId: 'failed', available: true, reason: null, item: addon('failed'), install: { id: 'failed', installSlug: 'market-failed', type: 'amadeus-plugin', version: '1.0.0' } },
     { itemId: 'wait', available: true, reason: null, item: addon('wait', {}, { packageId: 'nope', name: 'Nope' }), install: { id: 'wait', installSlug: 'market-wait', type: 'amadeus-plugin', version: '1.0.0' } },
     { itemId: 'closed', available: false, reason: 'parent_closed', item: addon('closed'), install: null },
+    { itemId: 'del', available: false, reason: 'deleted', item: null, install: null },
   ]
   const mountList = async () => {
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
@@ -222,7 +233,8 @@ describe('Store › Installed: subscribed add-ons', () => {
     routes['GET /market/subscriptions'] = () => ({ status: 200, json: { limit: 500, items: subs() } })
     routes['PUT /market/items/removed/subscription'] = () => ({ status: 200, json: { itemId: 'removed', subscribed: true } })
     routes['DELETE /market/items/gone/subscription'] = () => ({ status: 200, json: { itemId: 'gone', subscribed: false } })
-    installedSlugs.add('market-here'); installedSlugs.add('market-gone')
+    installedSlugs.add('market-here'); installedSlugs.add('market-gone'); installedSlugs.add('market-del')
+    usePluginStore.setState({ plugins: [tally, { ...plugin('market-del', '1.0.0', 'tally-old'), name: 'Tally old', dir: 'market-del' } as AmadeusPlugin] })
     markInstalledHere('acc-1', 'removed')
     localStorage.setItem('forsion.addonSubscriptions.v1', JSON.stringify({ 'acc-1': { ...deviceRecord('acc-1'), failed: { failed: { n: 2, reason: 'install: plugin id taken', at: 1 } } } }))
     await mountList()
@@ -233,6 +245,10 @@ describe('Store › Installed: subscribed add-ons', () => {
     expect(status('failed')).toBe('Could not install: install: plugin id taken')
     expect(status('wait')).toBe('Installs on the next start once "Nope" is installed')
     expect(status('closed')).toBe('The original plugin\'s author closed add-ons')
+    // deleted from the Store (item: null): named after the copy here, which keeps working; can still be unsubscribed
+    expect(q('[data-subscription="del"] .mk-addon-name')!.textContent).toBe('Tally old')
+    expect(status('del')).toBe('Delisted; the copy here keeps working')
+    expect(q('[data-subscription-unsubscribe="del"]')).toBeTruthy()
     expect(q('[data-subscription-install="gone"]')).toBeNull()
     expect(q('[data-subscription-install="here"]')).toBeNull()
     expect(q('[data-subscription-install="failed"]')!.textContent).toBe('Retry')
