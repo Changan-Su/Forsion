@@ -3147,8 +3147,9 @@ async function adaptersScenario(root) {
         await openDetailOf(fl, PAIR.B); await waitFor(async () => !!(await readPairRow(fl)), 8000)
         await fl.locator('[data-addon-original-only]').first().click()
         r.onlyBack = await waitFor(async () => (await cnt('up')) === u1 + 1, 8000)
-        // 界面当场切英文(和 U 段同一个办法),两个详情页英文截图(正常状态)、读英文那一行
+        // 界面切英文(写 tangu_locale + 广播,设置浮窗重开一次),两个详情页英文截图(正常状态)、读英文那一行
         await fl.evaluate(() => { localStorage.setItem('tangu_locale', 'en'); window.tangu.broadcastUi({ prefs: { tangu_locale: 'en' } }) })
+        await fl.reload() // 设置浮窗自己不收自己发的广播:重开一次读 localStorage
         await fl.waitForTimeout(800)
         await openDetailOf(fl, PAIR.B); await waitFor(async () => /Works with/.test((await readPairRow(fl))?.with || ''), 8000)
         r.rowBen = await readPairRow(fl)
