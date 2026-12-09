@@ -92,6 +92,8 @@ export interface BindingStatusView {
   deletesPending: number
   failures: number
   error?: string
+  /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避(那几个在 failures 里);round = 整路级的。老 Extend 不给。 */
+  errorScope?: 'files' | 'round'
   notice?: 'takeover' | 'needs-choice' | 'needs-card' | 'refused'
   reason?: BindingReason
   /** reason = remote_dir_in_use 时:谁占着这个远端目录(E-17) */
@@ -125,8 +127,9 @@ export interface BindingView {
   /** 这个库的间隔(新版 Extend,和 get().cadenceV2 一起出现)。 */
   cadence?: BindingCadenceView
 }
-/** failures = 单文件出错的;skipped = 扫不到的和太大被拒的;held = 等你定的(-1 = 读不出,当有)。三个都是 0 才算这一轮干净(E4-15)。 */
-export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number }
+/** failures = 单文件出错的;skipped = 扫不到的和太大被拒的;held = 等你定的(-1 = 读不出,当有)。三个都是 0 才算这一轮干净(E4-15)。
+ *  deferred(Extend 12-09 起)= 传输途中云端 / 本机又变了、留给下一轮的文件数;有它时 Extend 把 completed 记成 false。 */
+export interface LastRoundView { startedAt: number; endedAt: number; completed: boolean; failures: number; skipped: number; held: number; deferred?: number }
 
 /** 接手 D(旧网盘同步)撞上占用、封着不交还时(H 的 fix/sync-takeover-d-hold):inUseBy = 占着的那条(可能没有);
  *  接手收尾(done / reverted / refused)以后不再带这两项。 */
