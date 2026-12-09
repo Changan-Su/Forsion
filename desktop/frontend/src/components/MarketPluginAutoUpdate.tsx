@@ -4,7 +4,8 @@ import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import { formatDate } from '../format/time'
 import { SettingsSwitch } from './SettingsPrimitives'
-import { compareMarketVersions, type KeptPluginVersion, type MarketPluginUpdates, type MarketPluginUpdate } from '../../../shared/marketPluginUpdates'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { compareMarketVersions, marketItemAddonHeld, type KeptPluginVersion, type MarketPluginUpdates, type MarketPluginUpdate } from '../../../shared/marketPluginUpdates'
 import './marketPluginUpdates.css'
 
 registerMessages({
@@ -21,6 +22,7 @@ registerMessages({
   'market.installedVersion': { zh: '已安装 {version}', en: 'Installed {version}' },
   'market.pendingRestart': { zh: '{version} 已下载，重启后启用', en: '{version} downloaded, applies after restart' },
   'market.rollbackPending': { zh: '回退到 {version} 将在重启后完成', en: 'Rollback to {version} finishes after restart' },
+  'market.pendingHeld': { zh: '{version} 已下载，有拓展对不上，先没换上', en: '{version} downloaded, held because an add-on won’t match' },
   'market.pinnedAt': { zh: '已固定在 {version}，不会自动更新。', en: 'Pinned at {version}. It will not update automatically.' },
   'market.pinnedChip': { zh: '已固定 {version}', en: 'Pinned at {version}' },
   'market.resumeAutoUpdate': { zh: '恢复自动更新', en: 'Resume auto-update' },
@@ -96,7 +98,7 @@ export function PluginVersionBlock({ id, item, installedVersion, kept, autoUpdat
     </div>}
     {store && installed && <div className="pvb-sub" role="status">
       {t('market.installedVersion', { version: v(installed) })}
-      {item?.pendingVersion ? <> · {t(item.pendingRollback ? 'market.rollbackPending' : 'market.pendingRestart', { version: v(item.pendingVersion) })}</>
+      {item?.pendingVersion ? <> · {t(item.pendingRollback ? 'market.rollbackPending' : marketItemAddonHeld(item, addonsEnabled()) ? 'market.pendingHeld' : 'market.pendingRestart', { version: v(item.pendingVersion) })}</>
         : item?.phase === 'downloading' ? <> · {t('market.autoUpdateDownloading')}</>
           : item?.phase === 'checking' ? <> · {t('market.autoUpdateChecking')}</> : null}
     </div>}

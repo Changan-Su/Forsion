@@ -27,6 +27,7 @@ import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from
 import { noteCommandUse, useCommandStore } from '@lcl/engine/commandRegistry'
 import { settingTelemetry } from './telemetrySend'
 import { uiAgentSettings } from './amadeus/plugins/agentSettings'
+import { addonAgentFallback } from './amadeus/plugins/addons/host'
 import { AGENT_SETTINGS_COMMAND } from '../../../tangu-agent/src/contracts/agentSettings'
 
 export interface UiActionResult {
@@ -281,7 +282,7 @@ export async function runAgentCommand(id: unknown, args?: Record<string, unknown
   try {
     noteCommandUse(cmd.id, 'agent') // 宿主遥测的命令使用:来源 agent
     if (cmd.invoke.run) receipt = await cmd.invoke.run(args || {})
-    else await cmd.run(args)
+    else await addonAgentFallback(() => cmd.run(args)) // 插件拓展:标出这次是 Agent(关着时就是 cmd.run(args))
   } catch (e) {
     return { ok: false, error: `command failed: ${String((e as Error)?.message || e)}` }
   }

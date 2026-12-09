@@ -213,6 +213,19 @@ export function seedBuiltinBundles(...args: Parameters<typeof seedUnlocked>): Pr
   return withPendingLock(() => seedUnlocked(...args))
 }
 
+/**
+ * 只播种 sources 里 id 这一个包(就是调 seedBuiltinBundles,规则一条不改),回播种后生效那份的目录(installedDirFor);
+ * id 不是这些内置包之一 / 播种后也找不到 = null。插件沙箱测拓展时用:原插件本身是内置包时,先定出胜出的那份再读它点名的依赖
+ * (pluginSandbox.sandboxSeedPlugins 的 seedBase;12-06 Codex 评审第 6 条)。之后整批播种再碰到它 = 已是这一版,不动。
+ */
+export async function seedOneBundle(pluginsRoot: string, sources: readonly BuiltinSource[], id: string,
+  opts: { log?: (m: string) => void; appVersion?: string | null } = {}): Promise<string | null> {
+  const s = sources.find((x) => x.id === id)
+  if (!s) return null
+  await seedBuiltinBundles(pluginsRoot, [s], opts)
+  return installedDirFor(pluginsRoot, id)
+}
+
 async function seedUnlocked(
   pluginsRoot: string,
   sources: ReadonlyArray<string | BuiltinSource>,

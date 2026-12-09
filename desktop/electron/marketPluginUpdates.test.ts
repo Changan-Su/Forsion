@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -323,4 +323,157 @@ it('rolling back a store plugin the catalog has not matched yet registers it and
   const next = createMarketPluginUpdater({ ...f.options, catalog: async () => [f.item] }); await next.init(); await next.check()
   expect(next.snapshot().items[0]).toMatchObject({ id: 'market-id', pinnedVersion: '0.9.0', autoUpdate: false }); expect(f.download).not.toHaveBeenCalled()
   expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('older')
+})
+
+// ── Plugin add-ons phase 2 step 3: "Hold updates when an add-on won't match" ──
+const HOLD = (version: string) => ({ version, at: 1, addons: [{ id: 'addon-a', name: 'Add-on A', reason: 'event-gone', detail: 'review' }] })
+async function stagedFixture() {
+  const f = await fixture(); await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+  return f
+}
+const stateOf = async (home: string) => JSON.parse(await readFile(join(home, '.market-updates', 'state.json'), 'utf8'))
+it('a recorded hold keeps exactly that staged version staged at the next launch, and only while the switch is on', async () => {
+  const f = await stagedFixture()
+  // The switch is off by default: the main window's conclusion is refused, nothing held.
+  await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+  expect(f.updater.snapshot().items[0].addonHold).toBeUndefined()
+  await f.updater.setHoldOnAddonMismatch(f.item.id, true)
+  await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+  expect((await stateOf(f.home)).items[0]).toMatchObject({ holdOnAddonMismatch: true, addonHold: { version: '1.1.0' } })
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  expect(next.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0', addonHold: { version: '1.1.0' } })
+  // Held again at the launch after that (the conclusion is persisted, not re-judged by the main process).
+  const again = createMarketPluginUpdater(f.options); await again.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  // Released by the main window (no add-on stops any more) → swaps in at the next launch.
+  await again.setAddonHold(f.item.id, null)
+  const after = createMarketPluginUpdater(f.options); await after.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect(after.snapshot().items[0].addonHold).toBeUndefined()
+})
+it('a hold is ignored when the switch was turned off, names an older staged version, or the user clicked "Update anyway"', async () => {
+  // switch turned off (written by hand, e.g. an older build): the hold does nothing
+  {
+    const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+    const st = await stateOf(f.home); st.items[0].holdOnAddonMismatch = false
+    await writeFile(join(f.home, '.market-updates', 'state.json'), JSON.stringify(st))
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+    expect(next.snapshot().items[0].addonHold).toBeUndefined()
+  }
+  // the hold names the version staged before (a newer download replaced it): void, swaps in
+  {
+    const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true)
+    const st = await stateOf(f.home); st.items[0].addonHold = HOLD('1.0.5')
+    await writeFile(join(f.home, '.market-updates', 'state.json'), JSON.stringify(st))
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+    expect((await stateOf(f.home)).items[0].addonHold).toBeUndefined()
+  }
+  // "Update anyway"
+  {
+    const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+    await f.updater.updateAnyway(f.item.id, '1.1.0')
+    expect(f.updater.snapshot().items[0]).toMatchObject({ addonHoldWaived: '1.1.0' }); expect(f.updater.snapshot().items[0].addonHold).toBeUndefined()
+    // the main window re-checks and would hold again: refused for the waived version
+    await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+    expect(f.updater.snapshot().items[0].addonHold).toBeUndefined()
+    const next = createMarketPluginUpdater(f.options); await next.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+    const after = (await stateOf(f.home)).items[0]
+    expect(after.addonHoldWaived).toBeUndefined(); expect(after.holdOnAddonMismatch).toBe(true) // the user's switch stays
+  }
+})
+it('a hold never applies with a paused store source either way, nor to a rollback; turning the switch off drops it', async () => {
+  const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+  // paused and held at the same time: still staged, nothing deleted
+  const both = createMarketPluginUpdater({ ...f.options, paused: () => true }); await both.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old'); expect(both.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.1.0' })
+  await both.setHoldOnAddonMismatch(f.item.id, false)
+  expect((await stateOf(f.home)).items[0]).toMatchObject({ holdOnAddonMismatch: false }); expect((await stateOf(f.home)).items[0].addonHold).toBeUndefined()
+  // a refused hold: version that isn't staged
+  await both.setHoldOnAddonMismatch(f.item.id, true)
+  await both.setAddonHold(f.item.id, HOLD('1.2.0')); expect(both.snapshot().items[0].addonHold).toBeUndefined()
+  await expect(both.setAddonHold(f.item.id, { version: '1.1.0', at: 1, addons: [{ id: 'a', name: 'A', reason: 'whatever' }] })).rejects.toThrow()
+  await expect(both.setAddonHold('unknown-id', HOLD('1.1.0'))).rejects.toThrow()
+  // a staged rollback is never held
+  const st = await stateOf(f.home); st.items[0].pendingRollback = true; st.items[0].addonHold = HOLD('1.1.0')
+  await writeFile(join(f.home, '.market-updates', 'state.json'), JSON.stringify(st))
+  const rb = createMarketPluginUpdater(f.options); await rb.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+})
+it('with the "Plugin add-ons" switch off (or unreadable) at launch, a recorded hold is ignored', async () => {
+  for (const addonsOn of [async () => false, async () => { throw new Error('config unreadable') }]) {
+    const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+    const on = createMarketPluginUpdater({ ...f.options, addonsOn: async () => true }); await on.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old') // switch on: held
+    const off = createMarketPluginUpdater({ ...f.options, addonsOn }); await off.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+    expect((await stateOf(f.home)).items[0]).toMatchObject({ installedVersion: '1.1.0', holdOnAddonMismatch: true }) // the user's switch stays
+  }
+})
+it('staging a newer version voids the hold for the one staged before', async () => {
+  const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+  f.lookup.mockImplementation(async () => ({ ...f.item, latestVersion: '1.2.0' })); f.offer({ id: 'different-id', version: '1.2.0', apiVersion: 1 })
+  await f.updater.check()
+  expect(f.updater.snapshot().items[0]).toMatchObject({ phase: 'staged', pendingVersion: '1.2.0' }); expect(f.updater.snapshot().items[0].addonHold).toBeUndefined()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(next.snapshot().items[0]).toMatchObject({ installedVersion: '1.2.0' })
+})
+it('malformed hold fields from a hand edit or another build are ignored, never block the swap', async () => {
+  const f = await stagedFixture()
+  const st = await stateOf(f.home)
+  Object.assign(st.items[0], { holdOnAddonMismatch: 'yes', addonHold: { version: '1.1.0', at: 'x', addons: [] }, addonHoldWaived: '../x', extra: { kept: true } })
+  await writeFile(join(f.home, '.market-updates', 'state.json'), JSON.stringify(st))
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  expect((await stateOf(f.home)).items[0].extra).toEqual({ kept: true }) // unknown fields survive a rewrite
+})
+it('stagedPlugin reads only the package staged for that store item: sanitized manifest, gate and changelog head', async () => {
+  const f = await fixture()
+  expect(await f.updater.stagedPlugin(f.item.id)).toBeNull() // nothing staged
+  f.offer({ id: 'different-id', version: '1.1.0', apiVersion: 1, events: [{ name: 'review', label: 'Review' }, { name: 'Bad Name' }], minAppVersion: '2.0.0' })
+  await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  const dir = join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+  await writeFile(join(dir, 'CHANGELOG.md'), '# Changelog\n\n## 1.1.0\n\n- New things\n')
+  const info = await f.updater.stagedPlugin(f.item.id)
+  expect(info).toMatchObject({ id: f.item.id, slug: 'test-plugin', version: '1.1.0', rollback: false, manifestId: 'different-id', gate: null, manifest: { apiVersion: 1, minAppVersion: '2.0.0', events: [{ name: 'review', label: 'Review' }] } })
+  expect(info?.changelog).toContain('## 1.1.0')
+  // the changelog is optional: unreadable → the manifest is still reported, without it
+  await chmod(join(dir, 'CHANGELOG.md'), 0o000)
+  // chmod can't make it unreadable as root or on Windows: then only the manifest half is asserted
+  const blocked = await readFile(join(dir, 'CHANGELOG.md'), 'utf8').then(() => false, () => true)
+  const noLog = await f.updater.stagedPlugin(f.item.id)
+  await chmod(join(dir, 'CHANGELOG.md'), 0o644)
+  expect(noLog).toMatchObject({ version: '1.1.0', gate: null }); if (blocked) expect(noLog?.changelog).toBeUndefined()
+  expect(await f.updater.stagedPlugin('../test-plugin')).toBeNull()
+  // the staged folder replaced by a link (or a version that no longer matches the state): unknown, nothing read through it
+  const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir)
+  expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
+  await rm(dir); await rename(real, dir)
+  // …or the type folder above it
+  const typeDir = join(f.home, '.market-updates', 'amadeus-plugin'), realType = join(f.home, 'elsewhere-type')
+  await rename(typeDir, realType); await symlink(realType, typeDir)
+  expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
+  await rm(typeDir); await rename(realType, typeDir)
+  expect(await f.updater.stagedPlugin(f.item.id)).not.toBeNull()
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.7', apiVersion: 1 }))
+  expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
+})
+it('stagedPlugin reports the app gate of this machine for the staged manifest', async () => {
+  const f = await stagedFixture()
+  const dir = join(f.home, '.market-updates', 'amadeus-plugin', 'test-plugin')
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.1.0', apiVersion: 1, minAppVersion: '9.0.0' }))
+  expect((await f.updater.stagedPlugin(f.item.id))?.gate).toBe('minApp')
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.1.0', apiVersion: 7 }))
+  expect((await f.updater.stagedPlugin(f.item.id))?.gate).toBe('api')
+})
+it('the switch survives uninstall and restore like the auto-update choice', async () => {
+  const f = await catalogFixture(); await f.updater.check(); await f.updater.setHoldOnAddonMismatch(f.item.id, true)
+  await f.updater.forget(f.item.type, f.item.installSlug)
+  expect((await stateOf(f.home)).removed?.[0]).toMatchObject({ id: f.item.id, holdOnAddonMismatch: true })
+  const next = createMarketPluginUpdater(f.options); await next.init(); await next.check()
+  expect(next.snapshot().items.find((x) => x.id === f.item.id)).toMatchObject({ holdOnAddonMismatch: true })
 })

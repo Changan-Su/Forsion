@@ -11,7 +11,7 @@
  * 根本没有「当前可见项」的线性表,而 DOM 顺序恰好就是用户眼里从上到下的顺序 —— 用它,免得为了
  * 一个 shift 范围去把三棵树的展开态全部提升到父组件。
  */
-import { useRef, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
 export interface ClickMods { shiftKey: boolean; altKey: boolean; metaKey: boolean; ctrlKey: boolean }
 export type SelectMode = 'replace' | 'toggle' | 'range'
@@ -98,4 +98,27 @@ export function useItemSelect(scope: RefObject<HTMLElement | null>): ItemSelect 
     only: (id) => set([id], id),
     clear: () => set([], null),
   }
+}
+
+/** 纯函数:「当前项」从 before 换成 now 之后,选中集该是什么;null = 不动。
+ *  只在选中集恰好就是原来那一项时跟过去 —— 那是「点开它」留下的单选。用户手动多选 / 选了别的,一律不动。 */
+export function followActive(sel: string[], before: string | null, now: string | null): string[] | null {
+  if (!before || before === now || sel.length !== 1 || sel[0] !== before) return null
+  return now ? [now] : []
+}
+
+/** 「当前项」被列表以外的入口换掉(笔记里点双链、后退、点标签、快速查找…)时,选中态跟着过去。
+ *  不跟的话原来那一行的选中底色(.sel)还亮着,与新当前项(.active)两行都是灰底,看着像高亮没跟过去
+ *  (12-04 用户实报:「文件内点击双链跳转后工作区列表不会跟着变高亮,但是旧的还亮着」)。 */
+export function useSelectionFollowsActive(sel: ItemSelect, active: string | null | undefined): void {
+  const prev = useRef<string | null>(active ?? null)
+  useEffect(() => {
+    const before = prev.current
+    const now = active ?? null
+    prev.current = now
+    const next = followActive(sel.ids, before, now)
+    if (!next) return
+    if (next.length) sel.only(next[0])
+    else sel.clear()
+  }, [active]) // eslint-disable-line react-hooks/exhaustive-deps
 }

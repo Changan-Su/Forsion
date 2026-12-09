@@ -5,6 +5,7 @@ import { deps } from '../seams/runtime.js';
 import type { ChatMessage, ThinkingLevel } from '../core/types.js';
 import { compactSession, getLatestSummary, rowCoverage } from './compaction.js';
 import { claudeThinkingHeadroom, thinkingHeadroom } from '../llm/openaiCompat.js';
+import { runWithClientTag } from '../seams/runContext.js';
 
 export const HISTORIAN_CONTEXT_CHARS = 24_000;
 const queues = new Map<string, Promise<unknown>>();
@@ -30,6 +31,9 @@ export interface HistorianTask {
   /** 这次调用的思考档。不给 = 关思考(能关的模型发的是「不思考」,不报错);要逐条判断的任务由调用方给。
    *  给了档位时,maxTokens 仍只按正文给:原生思考的模型由这里另留推理的余量。 */
   thinkingLevel?: ThinkingLevel;
+  /** 这次调用的客户端标签(记忆补记 / 摘要给 `muse/<ver>`,进后台额度)。不给 = 继承所在 run 的标签(团队摘要照旧)。
+   *  隐藏会话超长时的压缩跑在同一个作用域里,一起带上。 */
+  client?: string;
 }
 
 export async function completeHistorianTask(p: HistorianTask) {
@@ -63,7 +67,7 @@ async function completeTask(p: HistorianTask) {
   )).filter((r) => rowCoverage(r, checkpoint) !== 'covered');
   let rows = await readHistory();
   if (rows.length && rows.reduce((n, r) => n + String(r.content || '').length, input.length + (checkpoint?.summary.length || 0)) > HISTORIAN_CONTEXT_CHARS) {
-    const compact = await compactSession(id, p.modelId, 'tangu', signal);
+    const compact = await (p.client ? runWithClientTag(p.client, () => compactSession(id, p.modelId, 'tangu', signal)) : compactSession(id, p.modelId, 'tangu', signal));
     if (compact.ok) { checkpoint = await getLatestSummary(id); rows = await readHistory(); }
   }
   // A failed compaction must not make the next request grow without bound. Keep the checkpoint and newest complete records.
@@ -88,6 +92,7 @@ async function completeTask(p: HistorianTask) {
     maxTokens: p.maxTokens + (p.thinkingLevel ? thinkingHeadroom({ model, baseUrl, apiModelId }, p.thinkingLevel) : claudeThinkingHeadroom({ model, apiModelId })),
     stream: true, cacheKey: `${id}:historian`, signal,
     ...(p.thinkingLevel ? { thinkingLevel: p.thinkingLevel } : {}),
+    ...(p.client ? { client: p.client } : {}),
   });
   const result = await deps().brain.llm.streamProviderCompletion({ apiKey, baseUrl, payload, provider: (model as any)?.provider, signal });
   signal.throwIfAborted();

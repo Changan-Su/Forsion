@@ -4,7 +4,7 @@
  * agent 播种一次(永不覆盖活体)/ TANGU_PLUGINS(_DIR) 停用闸。TANGU_HOME=临时目录隔离。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readdirSync } from 'node:fs';
+import { mkdtempSync, realpathSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, lstatSync, readdirSync, chmodSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { BUNDLE_ORIGIN_FILE, bundleDirs, bundleEffectiveId, bundleEnginePluginRoots, bundleSkillRoots, seedBundleAgents } from './bundles.js';
@@ -98,6 +98,41 @@ describe('bundleDirs', () => {
     expect(() => bundleDirs()).toThrow('absolute package paths');
     process.env.TANGU_BUNDLE_DIRS = 'broken';
     expect(() => bundleDirs()).toThrow('JSON array');
+  });
+
+  it('插件拓展(manifest 写了 extends,2026-12-05+)引擎一律不装:默认扫描、Unit 显式名单两条路都跳过,内嵌的引擎插件 / 技能 / agent 都不出来', async () => {
+    const plain = makeBundle('plain');
+    const addon = path.join(shared, 'plugins', 'addon');
+    writeJson(path.join(addon, 'manifest.json'), { id: 'addon', version: '0.1.0', apiVersion: 2, extends: { id: 'plain' } });
+    writeJson(path.join(addon, 'tangu-plugins', 'sneaky', 'tangu-plugin.json'), engineManifest('sneaky'));
+    mkdirSync(path.join(addon, 'skills', 'sneaky-skill'), { recursive: true });
+    writeFileSync(path.join(addon, 'skills', 'sneaky-skill', 'SKILL.md'), '---\nname: sneaky-skill\ndescription: x\n---\n');
+    writeJson(path.join(addon, 'agents', 'sneaky-agent', 'config.toml'), {});
+    // extends: null 当没写(和桌面门禁同口径),照常装
+    const nulled = path.join(shared, 'plugins', 'nulled');
+    writeJson(path.join(nulled, 'manifest.json'), { id: 'nulled', version: '1.0.0', extends: null });
+    expect(bundleDirs()).toEqual([nulled, plain]);
+    expect(bundleEnginePluginRoots()).toEqual([]);
+    expect(bundleSkillRoots()).toEqual([]);
+    expect(discoverPlugins().map((d) => d.manifest.id)).not.toContain('sneaky');
+    expect(await seedBundleAgents()).toEqual([]);
+    expect(existsSync(path.join(agentsDir(), 'sneaky-agent'))).toBe(false);
+    process.env.TANGU_BUNDLE_DIRS = JSON.stringify([addon, plain]);
+    expect(bundleDirs()).toEqual([plain]);
+  });
+
+  it('清单在却读不出来(权限):当不知道,这次不装它的内容;写坏了解析不了的照旧装(不替桌面判清单好坏)', () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return; // chmod 000 挡不住 root / Windows
+    const plain = makeBundle('plain');
+    const locked = makeBundle('locked');
+    const broken = makeBundle('broken');
+    writeFileSync(path.join(broken, 'manifest.json'), '{ "id": "broken", ');
+    chmodSync(path.join(locked, 'manifest.json'), 0o000);
+    try {
+      expect(bundleDirs()).toEqual([broken, plain]);
+    } finally {
+      chmodSync(path.join(locked, 'manifest.json'), 0o644);
+    }
   });
 
   it('无共享域 plugins/ 目录 → 空数组(无桌面常态)', () => {

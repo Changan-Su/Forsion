@@ -524,7 +524,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -543,6 +543,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -1164,7 +1171,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1183,6 +1190,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -1627,7 +1641,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -1646,6 +1660,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -2109,7 +2130,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -2128,6 +2149,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -2891,7 +2919,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -2910,6 +2938,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -3766,7 +3801,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -3785,6 +3820,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -5092,7 +5134,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -5111,6 +5153,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -6437,7 +6486,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -6456,6 +6505,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -7252,7 +7308,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -7271,6 +7327,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -8086,7 +8149,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -8105,6 +8168,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -9412,7 +9482,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -9431,6 +9501,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -10757,7 +10834,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -10776,6 +10853,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -12141,7 +12225,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -12160,6 +12244,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -12554,7 +12645,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -12573,6 +12664,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -13179,7 +13277,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -13198,6 +13296,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -13541,7 +13646,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -13560,6 +13665,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",
@@ -14886,7 +14998,7 @@
       "type": "function",
       "function": {
         "name": "search_marketplace",
-        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind \"collected\"), which are not manually reviewed. This is a lookup and never displays an installation card.",
+        "description": "Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type \"skill\" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.",
         "parameters": {
           "type": "object",
           "properties": {
@@ -14905,6 +15017,13 @@
                 "space"
               ],
               "description": "plugin covers amadeus-plugin (UI/bundle only)."
+            },
+            "source": {
+              "type": "string",
+              "enum": [
+                "skills.sh"
+              ],
+              "description": "Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source."
             },
             "tags": {
               "type": "array",

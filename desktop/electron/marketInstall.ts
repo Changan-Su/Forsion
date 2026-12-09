@@ -8,6 +8,7 @@ import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
+import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -133,6 +134,40 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
     if (type === 'theme' && manifest.id === 'lovable') throw new Error('install: builtin')
     if (protectedIds.has(manifest.id)) throw new Error('install: builtin')
     assertMarketplaceRequirements(manifest, appVersion, platform)
+    // 插件拓展(manifest extends,2026-12-05+)第 1 期不带引擎那一半:解包之前拒 —— 已发布的旧引擎扫包不看 extends,
+    // 文件一落进插件目录它就会照跑(Tangu CLI / TUI 的引擎可以比桌面旧)。方案 4.10、检查第 9 条。
+    if (type === 'amadeus-plugin' && file.rel === 'manifest.json' && declaresExtends(manifest) && hasEngineHalf(plan.map((f) => f.rel))) {
+      throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+    }
+  }
+}
+
+/**
+ * 商店装拓展之前看一眼目标目录(插件拓展,2026-12-05+)。解包是原地覆盖,上一版留下的文件不会被删:
+ * 一个装着的普通插件原地「更新」成拓展,它的 main.js 会被当成拓展的代码、引擎那一半旧引擎照跑(12-05 评审)。所以:
+ *  · 目标目录顶层有 tangu-plugins/、skills/、agents/(不分大小写)→ 不装;
+ *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
+ * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
+ */
+export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string): Promise<void> {
+  const zip = await JSZip.loadAsync(zipBuffer)
+  const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
+  let incoming: unknown
+  try { incoming = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null } catch { return } // 清单好坏 checkMarketPackage 判过
+  if (!incoming || typeof incoming !== 'object' || !declaresExtends(incoming as { extends?: unknown })) return
+  let names: string[]
+  try {
+    names = await readdir(dest)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return
+    throw new Error('install: the installed copy could not be read')
+  }
+  if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+  if (!names.includes('manifest.json')) return
+  let current: unknown
+  try { current = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')) } catch { throw new Error('install: the installed copy could not be read') }
+  if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
+    throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
 }
 

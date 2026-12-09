@@ -147,7 +147,9 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
   // 带 section 打开(提醒点「复盘」→ 进化)是一次性的跳转:leaf.setParams 是合并语义,不清掉的话之后换 Agent 也会一直落在「进化」。
   // 用 sectionAt 当令牌:子组件按令牌导航(不靠重挂),父组件随即把两个键清掉;清掉后令牌归 0,不会再触发。
   const jumpAt = params.section === 'evolution' ? Number(params.sectionAt) || 1 : 0
-  useEffect(() => { if (jumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, leaf])
+  // 设置 › 记忆「各 Agent 的记忆 · 管理」:落在「成长 › 记忆」(同一个令牌机制)
+  const memoryJumpAt = params.section === 'memory' ? Number(params.sectionAt) || 1 : 0
+  useEffect(() => { if (jumpAt || memoryJumpAt) leaf.setParams({ section: undefined, sectionAt: undefined }) }, [jumpAt, memoryJumpAt, leaf])
   const emitAgentsChange = () => { window.dispatchEvent(new Event('forsion:agents-changed')); window.tangu?.requestMainAction?.('agents-changed') }
   const newEnHan = hasHan(newEn)
   const newSlugError = !newSlug ? '' : !SLUG_RE.test(newSlug) ? 'agentProfile.folderInvalid' : agents.some((a) => a.slug === newSlug) ? 'agentProfile.renameExists' : ''
@@ -179,7 +181,7 @@ export function AgentsSpaceView({ leaf, params, extendView }: ViewProps) {
       <label className="agent-field">{t('agentProfile.prompt')}<textarea rows={6} required value={newInstructions} onChange={(e) => setNewInstructions(e.target.value)} placeholder={t('agentProfile.createInstructionsPlaceholder')} /></label>
       {rosterError && <p className="agent-profile-error" role="alert">{rosterError}</p>}
       <div><button type="button" className="btn" disabled={rosterBusy} onClick={() => setCreating(false)}>{t('agentProfile.cancel')}</button><button type="submit" className="btn primary" disabled={rosterBusy || (!newZh.trim() && !newEn.trim()) || newEnHan || !newSlug || !!newSlugError || !newInstructions.trim()}>{rosterBusy && <Loader2 size={13} className="spin" />}{t('agentProfile.create')}</button></div>
-    </form> : me ? <HumanProfile jump={humanJump} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
+    </form> : me ? <HumanProfile jump={humanJump} /> : agent ? <AgentProfile key={agent.slug} agent={agent} evolutionJumpAt={jumpAt} memoryJumpAt={memoryJumpAt} extendView={extendView} /> : <p className="agent-profile-muted">{t('agentProfile.noAgent')}</p>}</main>
   </div>
 }
 
@@ -293,7 +295,7 @@ function EquipmentRow({ name, description, checked, onChange, chip, tinted }: { 
 
 /** evolutionJumpAt:一次性跳到「成长 › 进化」的令牌(提名提醒点开要落在工作笔记上)。令牌变了才跳;首挂时也按它初始化,免得先闪一下「配置」。 */
 /** rewriteSessionId:这一页不属于某个会话(从更新卡 / 侧栏「查看详情」进来)时,协作说明的「重写」发给哪个会话。只管这一件事,别的照旧按没有会话处理。 */
-function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
+function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evolutionJumpAt = 0, memoryJumpAt = 0, recordJump, humanJump, extendView }: { agent: NormalAgentDef; compact?: boolean; sessionId?: string | null; rewriteSessionId?: string | null; evolutionJumpAt?: number; memoryJumpAt?: number; recordJump?: RecordJump; humanJump?: HumanJump; extendView?: ViewProps['extendView'] }) {
   const { t, locale } = useI18n()
   const id = useId()
   const draftKey = `${compact ? 'details' : 'space'}:${agent.slug}`
@@ -312,7 +314,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   const delegated = isDelegatedAdmin()
   const sections = sectionsFor()
   const approvalCap = useApp((x) => x.delegatedApprovalCap ?? null)
-  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && evolutionJumpAt ? 'growth' : 'config')
+  const [section, setSection] = useState<Section>(!delegated && humanJump ? 'human' : !delegated && (evolutionJumpAt || memoryJumpAt) ? 'growth' : 'config')
   const navRef = useSectionNavSlide(section)
   const [growth, setGrowth] = useState<Growth>(evolutionJumpAt ? 'evolution' : 'memory')
   const [visitedMemory, setVisitedMemory] = useState(false)
@@ -413,6 +415,7 @@ function AgentProfile({ agent, compact = false, sessionId, rewriteSessionId, evo
   // 记忆面板和日志面板各有自己的草稿:第一次看到它才挂,之后一直留着(切标签 / 切分段都不卸)。
   useEffect(() => { if (section === 'growth' && growth === 'memory') setVisitedMemory(true); if (section === 'growth' && growth === 'log') setVisitedLog(true) }, [section, growth])
   useEffect(() => { if (evolutionJumpAt && !delegated) { navigate('growth'); setGrowth('evolution') } }, [evolutionJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (memoryJumpAt && !delegated) { navigate('growth'); setGrowth('memory') } }, [memoryJumpAt]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (humanJump?.at && !delegated) navigate('human') }, [humanJump?.at]) // eslint-disable-line react-hooks/exhaustive-deps
   const patch = (p: Partial<NormalAgentDef>) => {
     Object.keys(p).forEach((key) => dirtyFields.current.add(key as keyof NormalAgentDef))

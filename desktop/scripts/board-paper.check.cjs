@@ -38,7 +38,7 @@ function check(name, ok, detail) {
 }
 
 const HOST_CSS = fs.readFileSync(path.join(__dirname, '../frontend/src/amadeus-host.css'), 'utf8')
-const EXCALIDRAW_CSS = fs.readFileSync(path.join(__dirname, '../node_modules/@excalidraw/excalidraw/dist/prod/index.css'), 'utf8')
+const EXCALIDRAW_CSS = fs.readFileSync(path.join(__dirname, '../frontend/public/excalidraw/excalidraw.css'), 'utf8')
 
 // 纸张(50,50)+300×300,网格 25px;黑笔画盖住 (60,60)-(160,160)。
 // 竖线落在 x = 50/75/100/125…,横线同理 → (100,85) 是「线压在黑笔画上」,(85,85) 是「黑笔画空白处」。
@@ -49,6 +49,7 @@ const ROW = 210
 const PAGE = `<!doctype html><html><head><meta charset="utf-8"><style>
 ${EXCALIDRAW_CSS}
 ${HOST_CSS}
+${fs.readFileSync(path.join(__dirname, '../frontend/public/excalidraw/renderer.css'), 'utf8')}
 html,body{margin:0;background:#888}
 #stage{width:600px;height:400px}
 .excalidraw{position:relative;width:100%;height:100%}

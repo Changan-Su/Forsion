@@ -16,6 +16,8 @@ export interface Cand {
   file: boolean
   /** 别名候选(fm `aliases:`,L-13):base = 别名,path = 它所属的笔记;选中插 `[[笔记|别名]]`。 */
   alias?: string
+  /** 还没建的笔记(全库别处写过 `[[这个名字]]`,库里却没有这篇;Obsidian 同款):path = base = 链接里写的名字,选中原样插 `[[名字]]`。 */
+  ghost?: boolean
 }
 
 export const WIKI_LIMIT = 8
@@ -24,9 +26,17 @@ export const FILE_SLOTS = 2
 
 /** 按 query 排序候选并截断;文件候选保底 FILE_SLOTS 条(不足则有多少给多少)。 */
 export function pickWikiResults(cands: Cand[], query: string, limit = WIKI_LIMIT, lookup?: PinyinReadings): Cand[] {
-  // 空查询不列别名:每篇笔记会平白多出几行,冲掉最近优先的顺序。
-  const pool = query.trim() ? cands : cands.filter((c) => !c.alias)
-  const ranked = rankNames(pool, query, (c) => c.base, (c) => c.alias ? undefined : c.path, lookup)
+  // 空查询不列别名 / 还没建的笔记:每篇笔记会平白多出几行,冲掉最近优先的顺序。
+  const pool = query.trim() ? cands : cands.filter((c) => !c.alias && !c.ghost)
+  const rank = (list: Cand[]): Cand[] => rankNames(list, query, (c) => c.base, (c) => (c.alias || c.ghost) ? undefined : c.path, lookup)
+  // 还没建的笔记排在真笔记后面:回车默认选第一行,`fors` 不该默认链到一篇不存在的 Forsion 而放过真有的 Forsaken。
+  // 唯一例外是整名一字不差(不分大小写)—— 那就是用户要的那一个,放最前;但真有同名的(别名 / 文件)时让给真的:
+  // `Atlas` 是 Project 的别名、别处又有一条断掉的 [[Atlas]],回车该插 [[Project|Atlas]] 而不是断链(Codex 评审)。
+  const q = query.trim().toLowerCase()
+  const ghosts = rank(pool.filter((c) => c.ghost))
+  const realExact = !!q && pool.some((c) => !c.ghost && c.base.toLowerCase() === q)
+  const exactGhosts = realExact ? [] : ghosts.filter((c) => c.base.toLowerCase() === q)
+  const ranked = [...exactGhosts, ...rank(pool.filter((c) => !c.ghost)), ...ghosts.filter((c) => !exactGhosts.includes(c))]
   const head = ranked.slice(0, limit)
   const spare = ranked.filter((c) => c.file && !head.includes(c)).slice(0, FILE_SLOTS)
   return spare.length ? [...head.slice(0, limit - spare.length), ...spare] : head

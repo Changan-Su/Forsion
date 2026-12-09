@@ -109,8 +109,8 @@ describe('collected skills (skills.sh) in store results', () => {
     fixture.list.mockResolvedValue([collected('planner-a', { origin: { kind: 'collected', sourceId: 'bad', sourceTitle: 'skills.sh' } }), forsion('mine')]);
     const search = (await marketplaceProvider.tools({} as any))[0];
     const result = JSON.parse(String(await search.execute({ query: 'plan projects' }, {} as any)));
-    expect(result.items.map((i: any) => i.id)).toEqual(['mine', 'src_25aae625_planner-a']);
-    expect(result.instruction).toContain('not manually reviewed');
+    expect(result.items.map((i: any) => i.id)).toEqual(['mine']);
+    expect(result.instruction).not.toContain('not manually reviewed');
   });
 
   it('marketplaceCompatibility itself honours requirements.desktopOnly (clients render cards from the same contract)', () => {
@@ -120,19 +120,20 @@ describe('collected skills (skills.sh) in store results', () => {
     expect(marketplaceCompatibility(item, '2.14.3', 'macos')).toBe('unknown');
   });
 
-  it('ranks Forsion entries first at equal keyword hits; more hits still win', async () => {
+  it('prefers matching Forsion skills and keeps directory candidates for a partial match', async () => {
     fixture.list.mockResolvedValue([collected('planner-a'), forsion('mine'), forsion('official', { origin: { kind: 'forsion', publisher: 'official' } }), collected('planner-b', { summary: 'Plan big projects; roadmap' })]);
     const search = (await marketplaceProvider.tools({} as any))[0];
     expect(marketplaceItemsOf(await search.execute({ query: 'plan projects' }, {} as any)).map(i => i.id))
-      .toEqual(['mine', 'official', 'src_25aae625_planner-a', 'src_25aae625_planner-b']);
+      .toEqual(['mine', 'official']);
     expect(marketplaceItemsOf(await search.execute({ query: 'plan roadmap' }, {} as any)).map(i => i.id)[0]).toBe('src_25aae625_planner-b');
+    expect(marketplaceItemsOf(await search.execute({ query: 'plan', source: 'skills.sh' }, {} as any)).every(i => i.id.startsWith('src_'))).toBe(true);
     expect(marketplaceItemsOf(await search.execute({ query: 'skills.sh' }, {} as any)).map(i => i.id)).toEqual(['src_25aae625_planner-a', 'src_25aae625_planner-b']);
   });
 
   it('says where collected entries come from only when the result holds one', async () => {
     fixture.list.mockResolvedValue([forsion('mine'), collected('trailmap')]);
     const search = (await marketplaceProvider.tools({} as any))[0];
-    const mixed = JSON.parse(String(await search.execute({ query: 'plan' }, {} as any)));
+    const mixed = JSON.parse(String(await search.execute({ query: 'skills.sh' }, {} as any)));
     expect(mixed.instruction).toContain('not manually reviewed');
     expect(mixed.items.find((i: any) => i.id === 'src_25aae625_trailmap').origin.sourceTitle).toBe('skills.sh');
     fixture.list.mockResolvedValue([forsion('mine')]);
@@ -142,6 +143,7 @@ describe('collected skills (skills.sh) in store results', () => {
 
   it('recommends a collected card with its source and requirements; desktop-only needs keep it off phones', async () => {
     const entry = collected('trailmap', { requirements: { cli: true, apiKeys: [], desktopOnly: true, scripts: 0, auditWarn: false }, platforms: undefined });
+    fixture.list.mockResolvedValue([entry]);
     fixture.detail.mockResolvedValue({ ...entry, readme: '# trailmap', description: 'Plan big projects step by step' });
     const tools = await marketplaceProvider.tools({} as any);
     const card = marketplaceItemsOf(await tools[2].execute({ id: entry.id }, { client: 'desktop/2.14.3' } as any))[0];
@@ -168,6 +170,40 @@ describe('collected skills (skills.sh) in store results', () => {
     const hit = JSON.parse(String(await search.execute({ query: 'plan 项目' }, {} as any)));
     expect(hit.items.map((i: any) => i.id)).toEqual(['src_25aae625_trailmap']);
     expect(hit.instruction).not.toContain('English keywords');
+  });
+
+  it('searches live only on a local skill miss and resolves the selected hit before offering a native card', async () => {
+    const commit = 'a'.repeat(40);
+    const entry = collected('trailmap', { githubSkillUrl: `https://github.com/acme/skills/blob/${commit}/trailmap/SKILL.md` });
+    const live = { searchSkillsSh: vi.fn().mockResolvedValue([{ repo: 'acme/skills', skill: 'trailmap', installs: 35 }]),
+      resolveSkillsSh: vi.fn().mockResolvedValue({ ...entry, readme: '# Trailmap' }) };
+    Object.assign(fixture, live);
+    try {
+      const [search, inspect, recommend] = await marketplaceProvider.tools({} as any);
+      fixture.list.mockResolvedValue([forsion('mine')]);
+      await search.execute({ query: 'plan', type: 'skill' }, {} as any);
+      await search.execute({ query: 'trailmap', type: 'theme' }, {} as any);
+      expect(live.searchSkillsSh).not.toHaveBeenCalled();
+      const oldDesktop = { client: 'desktop/2.14.4', clientCapabilities: ['marketplace-cards.v2'] } as any;
+      const desktop = { ...oldDesktop, clientCapabilities: [...oldDesktop.clientCapabilities, 'marketplace-live-skills.v1'] };
+      const previous = JSON.parse(String(await search.execute({ query: 'trailmap', type: 'skill' }, oldDesktop)));
+      expect(previous.skillsSh).toBeUndefined();
+      expect(live.searchSkillsSh).not.toHaveBeenCalled();
+      const result = JSON.parse(String(await search.execute({ query: 'trailmap', type: 'skill' }, desktop)));
+      expect(result.skillsSh[0].id).toBe('skills.sh/acme/skills/trailmap');
+      expect(live.resolveSkillsSh).not.toHaveBeenCalled();
+      await expect(inspect.execute({ id: result.skillsSh[0].id }, oldDesktop)).rejects.toThrow('Invalid marketplace ID');
+      const inspected = marketplaceItemsOf(await inspect.execute({ id: result.skillsSh[0].id }, desktop))[0];
+      expect(inspected).toMatchObject({ id: entry.id, readme: '# Trailmap', commit });
+      fixture.detail.mockResolvedValue(entry);
+      await expect(recommend.execute({ id: inspected.id }, oldDesktop)).rejects.toThrow('missing from this desktop client');
+      expect(marketplaceItemsOf(await recommend.execute({ id: inspected.id }, desktop))[0]).toMatchObject({ id: entry.id, commit });
+      fixture.list.mockResolvedValue([entry]);
+      expect(marketplaceItemsOf(await recommend.execute({ id: inspected.id }, oldDesktop))[0].id).toBe(entry.id);
+    } finally {
+      Reflect.deleteProperty(fixture, 'searchSkillsSh');
+      Reflect.deleteProperty(fixture, 'resolveSkillsSh');
+    }
   });
 
   it('the built-in skills.sh source id is sha256("builtin:skills.sh").slice(0, 8) (contract §1)', () => {

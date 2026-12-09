@@ -104,8 +104,8 @@ export const automationListSource: HostListSource = {
         title: en.name, icon: 'calendar', category: 'schedules', searchText: schedule.name,
         hint: t(en.auto ? 'automation.ux.on' : 'automation.ux.off') })
     }
-    for (const kind of ['muse', 'historian'] as const) rows.push({ key: keyOf({ kind })!, title: t(`automation.${kind}.title`),
-      icon: kind === 'muse' ? 'sparkles' : 'history', category: 'system', hint: t(state.specialCfg?.[kind].enabled ? 'automation.ux.on' : 'automation.ux.off') })
+    // 12-05 史官退场:「史官记忆维护」那一行并进卜算子(记忆补记归它,详情页里一起看);旧的 {kind:'historian'} 选中项落到同一张卡
+    rows.push({ key: keyOf({ kind: 'muse' })!, title: t('automation.muse.title'), icon: 'sparkles', category: 'system', hint: t(state.specialCfg?.muse.enabled ? 'automation.ux.on' : 'automation.ux.off') })
     return rows.filter((row) => !hiddenKey(row.key) && (!filter?.group ? q || row.category !== 'finished' : row.category === filter.group)
       && (!q || `${row.title} ${row.searchText || ''}`.toLowerCase().includes(q)))
   },
@@ -138,9 +138,10 @@ export const automationListSource: HostListSource = {
         { id: 'delete', label: t('common.delete'), danger: true, run() { deleteWithUndo(sel, en.name, () => deleteAgentScheduleEntry(homeTarget(), sel.slug, en.id)) } },
       ]
     }
-    const config = state.specialCfg?.[sel.kind]
+    // ⚠️ 只切卜算子:historian 的开关键会被引擎镜像成记忆补记 / 摘要 / 标题三样(那些在 设置 › 记忆)
+    const config = sel.kind === 'muse' ? state.specialCfg?.muse : undefined
     return config ? [{ id: 'toggle', label: t(config.enabled ? 'automation.ux.pause' : 'automation.ux.enable'),
-      run() { void mutate(() => saveSpecialConfig(homeTarget(), { [sel.kind]: { ...config, enabled: !config.enabled } }).then((r) => { if (sel.kind === 'muse') museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
+      run() { void mutate(() => saveSpecialConfig(homeTarget(), { muse: { ...config, enabled: !config.enabled } }).then((r) => { museSettingTelemetry({ enabled: !config.enabled }); return r })) } }] : []
   },
 }
 

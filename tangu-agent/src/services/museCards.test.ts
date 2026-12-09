@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
   upsert: { ok: true, trigger: { id: 'w-1' } } as any,
   upserts: [] as any[],
   cwds: [] as unknown[],
+  remember: true,
 }));
 
 vi.mock('../core/db.js', async () => {
@@ -50,6 +51,7 @@ vi.mock('../agents/agentRegistry.js', () => ({ MUSE_AGENT_SLUG: 'muse' }));
 vi.mock('./memoryRepository.js', () => ({ normalizeMemoryFact: (f: string) => f.trim().replace(/^[-*+]\s+/, '').replace(/\s+/g, ' ').toLowerCase() }));
 vi.mock('./specialAgentsConfig.js', () => ({
   loadSpecialAgentsConfig: () => ({ muse: h.muse }),
+  memoryUse: () => ({ remember: h.remember, pastSessions: true, dailyTidy: true }),
   updateMuseConfig: (fn: any) => { if (h.configFails) throw new Error('config lock timeout'); const patch = fn(h.muse); Object.assign(h.muse, patch); return { muse: h.muse }; },
 }));
 vi.mock('./museState.js', () => ({ MUSE_ONBOARDING_MS: 14 * 86_400_000, patchMuseOnboarding: async (p: any) => { Object.assign(h.onboarding, p); }, ensureMuseOnboarding: async () => { h.ensured = (h.ensured || 0) + 1; return h.onboarding; } }));
@@ -72,6 +74,7 @@ beforeEach(() => {
   for (const k of ['heartbeatMinutes', 'activeHours', 'notify', 'maxDmPerDay', 'mode', 'grantedFolders']) delete h.muse[k];
   h.entries = []; h.mutations.length = 0; h.onboarding = {}; h.configFails = false; h.memoryFails = false;
   h.valid = true; h.upsert = { ok: true, trigger: { id: 'w-1' } }; h.upserts.length = 0; h.cwds.length = 0;
+  h.remember = true;
 });
 
 describe('postMuseCard', () => {
@@ -122,6 +125,17 @@ describe('decideMuseCard', () => {
     expect(second).toMatchObject({ ok: false, status: 409, error: 'card_not_pending' });
     expect(h.memory).toHaveLength(1);
   });
+  it('设置 › 记忆「让 Agent 记住你」关着:不感兴趣照样定格、写 LOG,但不写记忆;小结照发,回执说没记下', async () => {
+    h.remember = false;
+    const r = await postMuseCard('u', plugin());
+    if (!r.ok) throw new Error('post failed');
+    expect((await decideMuseCard('u', r.id, 'dismiss')).ok).toBe(true);
+    expect((await getMuseCard('u', r.id))?.status).toBe('dismissed');
+    expect(h.logs).toHaveLength(1);
+    expect(await postSummaryCard('u', '两周下来：', ['晚上别提代码'])).toMatch(/^Sent\. The user turned memory off/);
+    expect(h.memory).toEqual([]);
+  });
+
   it('action 按 kind 白名单;认不得的不动状态', async () => {
     const r = await postMuseCard('u', plugin());
     if (!r.ok) throw new Error('post failed');

@@ -221,16 +221,10 @@ async function main() {
     check('Explicit re-add can deliberately remember the fact again', alpha.snapshot().content === initialAlpha.content)
     await summary('版本记录').click()
     await summary('添加记忆').click()
-    // 自动整理默认开(09-19):进来就是勾着的;关掉只影响这一个 Agent,再开回来。
+    // 12-05:各 Agent 的「自动整理」开关撤掉了(全局一个在 设置 › 记忆),只留「立即整理」;以前单独关过的才有一颗「恢复自动整理」。
     await openDream(panel)
-    const dreamFile = (slug) => JSON.parse(fs.readFileSync(path.join(home, `agents/${slug}/.memory-dream.json`)))
-    const betaBefore = JSON.stringify(dreamFile('beta').config)
-    check('Automatic maintenance starts enabled', await panel.getByRole('checkbox', { name: '自动整理', exact: true }).isChecked())
-    await panel.getByRole('checkbox', { name: '自动整理', exact: true }).click()
-    await wait(() => dreamFile('alpha').config.enabled === false, 'disable Alpha Dream')
-    check('Dream opt-out is isolated per Agent', JSON.stringify(dreamFile('beta').config) === betaBefore && dreamFile('beta').config.enabled === true)
-    await panel.getByRole('checkbox', { name: '自动整理', exact: true }).click()
-    await wait(() => dreamFile('alpha').config.enabled === true, 're-enable Alpha Dream')
+    check('No per-agent automatic maintenance switch (moved to Settings › Memory)', await panel.getByRole('checkbox', { name: '自动整理', exact: true }).count() === 0
+      && await panel.locator('[data-dream-auto-off]').count() === 0)
     await panel.getByRole('button', { name: '立即整理', exact: true }).click()
     // 成长页里整理状态写在 Dream 折叠标题的 <small> 里(「自动 · 整理完成」)。
     await panel.locator('details.profile-disclosure > summary small', { hasText: '整理完成' }).first().waitFor({ timeout: 10000 })

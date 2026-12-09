@@ -14,7 +14,7 @@ import { windowKind } from './windowKind'
 
 registerMessages({
   'orbits.rotate.queued': { zh: '已开新会话，正在后台总结上一段的记忆', en: 'New session started; summarizing the previous one in the background' },
-  'orbits.rotate.skipped': { zh: '已开新会话（这次没有采集记忆：史官未启用或正忙）', en: 'New session started (memory was not collected this time: Historian is off or busy)' },
+  'orbits.rotate.skipped': { zh: '已开新会话（这次没有采集记忆：记忆补记没开或正忙）', en: 'New session started (memory was not collected this time: memory fill-in is off or busy)' },
   'orbits.rotate.none': { zh: '已开新会话', en: 'New session started' },
 })
 
@@ -61,6 +61,13 @@ export function openSession(id: string, opts?: { newTab?: boolean }): void {
     // Mini has one content surface. Keep it pinned so history can restore each
     // session and the compact chat retains its window-specific parameters.
     ws.navigateLeaf(miniChat.id, 'chat', { ...miniChat.params, sessionId: id, followActive: false, miniSurface: true })
+    return
+  }
+  if (miniChat?.type === 'mini-tangu') {
+    // 对话 Space 的 Mini 那一格(12-04):同会话下拉的「选一个」(mini/miniViews MiniTangu.select)—— 就地换成它并钉住。
+    // 只改活动会话不够:按会话打开的 Mini 本来就是钉住的,链接点了不换;钉住还让前进后退能逐个会话复原(mainTabs 记账)。
+    useApp.getState().setActiveId(id)
+    miniChat.setParams({ ...miniChat.params, sessionId: id, followActive: false })
     return
   }
   // 悬停预览里点了 Tangu 的会话(人在别的 Space):开在当前标签旁边(已经开着就切过去,见引擎 openBeside.ts),
