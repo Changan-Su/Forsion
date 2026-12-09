@@ -237,5 +237,8 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'PA
     await stub.close?.()
   }
   console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  // the temp home holds a sign-in for the test server: keep it only when something failed (for a look), with its path
+  if (failed) console.log('temp home kept:', home)
+  else for (const d of [home, `${home}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
   process.exit(failed ? 1 : 0)
 })()
