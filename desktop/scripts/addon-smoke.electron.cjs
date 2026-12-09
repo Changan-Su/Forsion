@@ -72,6 +72,7 @@
  */
 const fs = require('fs')
 const os = require('os')
+const http = require('http')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
@@ -221,8 +222,8 @@ return () => { s.down[${JSON.stringify(ADDON2)}] = (s.down[${JSON.stringify(ADDO
   return { vault, deck: path.join(vault, deckRel), udDev }
 }
 
-function writeShellConfig(udDev, stubUrl, addonsOn) {
-  fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stubUrl, token: 'addon-smoke', pluginAddonsEnabled: addonsOn }))
+function writeShellConfig(udDev, stubUrl, addonsOn, extra = {}) {
+  fs.writeFileSync(path.join(udDev, 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stubUrl, token: 'addon-smoke', pluginAddonsEnabled: addonsOn, ...extra }))
 }
 
 async function launch(root, home, stub, lang = 'zh-CN') {
@@ -2130,6 +2131,268 @@ function judgeUpgradeOff(s) {
     JSON.stringify({ letters: s.letters.length, lsKeys: s.lsKeys, section: s.section }))
 }
 
+// ──────────────── 第 2 期第 3 步:换版前先查 + 「有拓展对不上时先别更新」(V19–V25 / VO7,2026-12-09;`--only upgrade` 或 `--only preswap`)────────────────
+// 这一段走真的商店自动更新那条路,不走「设置里重新加载」:隔离 home 里商店更新器只记着闪卡那一项(装着旧版、自动更新开着),
+//   配置里的云端地址指向本段起的一个假商店(/api/market/items、/install、zip 包,新版的文件 + 一份 CHANGELOG.md);
+//   起应用 → 照「检查更新」那样调 market:checkUpdates → 更新器真的下载、校验、暂存 → 主窗换版前核对;
+//   关掉再起 → 主进程 init() 在窗口起来之前换上(或挡着)。
+//   闪卡的新版和 V 段同一套现生成:event = 清单里去掉声明过的活动 review(听它的两个拓展:必需的会停、可有可无的少一处);
+//   cmd = 命令改名(清单里没有命令,换版前查不出来,只能换上后才知道)。每个场景一份新 home,商店条目 id 是假的(不联网)。
+//   V19 开关关:预告信(恰好一封、带名字 / 原因 / 换上后才知道的处数 / 这一版的更新说明)+ 设置页那行提示、开关在且关着、state.json 没挡;
+//   V20 重启:换上了;听 review 的必需那条「已暂停 · 没对上」;这次运行只有一封汇总信,预告信没再发;那行提示没了。
+//   V21 开关开(state.json 里用户早先开过):挡下(state.json 记了 addonHold:版本、拓展、原因)、信写「先没换上」、提示带「仍然更新」;
+//       设置里把开关拨掉 → 主进程放掉;再拨开 → 主窗重新核对、又挡下。亮 / 暗截图。
+//   V22 重启:没换上(闪卡还是旧版、state.json 还是 staged),提示还在、没有新信。
+//   V23 点「仍然更新」→ state.json 记 addonHoldWaived、提示回到「下次启动换上」;再重启 → 换上、一封汇总信。
+//   V24 新版没有任何肯定对不上(cmd 那版,开关开着):不发预告信、没有提示、不挡;重启照常换上(换上后的体检照第 2 步)。
+//   VO7 插件拓展开关关着(其余同 V21):一封信都没有、没有这一段的本机记录、state.json 不挡;重启照常换上。
+// 负对照(源码级,不在本脚本里):把 electron/marketPluginUpdates.ts 的 addonHeld 改成恒 false(主进程无视落盘的「先别换」)、重建,
+//   `--only preswap --preswap held` 应 V22 红(重启就换上了);改回逐字节一致再重建。`--preswap a,b` 只跑点名的场景(vo,off,held,clean)。
+const MARKET_ID = 'smoke-store-flashcards'
+const PRESWAP_TITLE = /有拓展会停|先没换上|will stop when|is on hold/
+/** 商店更新器只记着闪卡装着旧版(没有暂存);`extra` = 用户早先的选择(「有拓展对不上时先别更新」)。 */
+const seedMarket = (home, from, extra = {}) => {
+  const root = path.join(home, '.market-updates')
+  fs.mkdirSync(root, { recursive: true })
+  fs.writeFileSync(path.join(root, 'state.json'), JSON.stringify({ autoUpdateAll: true, items: [{ id: MARKET_ID, name: '记忆闪卡', type: 'amadeus-plugin', slug: 'flashcards', phase: 'current', autoUpdate: true, installedVersion: from.version, ...extra }] }, null, 2))
+}
+/** 假商店:只卖闪卡这一个条目的新版(zip,文件在包根)。 */
+async function startMarketStub(from, to) {
+  const JSZip = require('jszip')
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-pkg-'))
+  writeFlashcards(tmp, to)
+  fs.writeFileSync(path.join(tmp, 'CHANGELOG.md'), `# Changelog\n\n## ${to.version}\n\n- Smoke ${to.kind}: the review activity is now reported by the scheduler.\n\n## ${from.version}\n\n- Older notes\n`)
+  const zip = new JSZip()
+  const add = (dir, rel) => {
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name
+      if (e.isDirectory()) add(path.join(dir, e.name), r)
+      else if (e.isFile()) zip.file(r, fs.readFileSync(path.join(dir, e.name)))
+    }
+  }
+  add(tmp, '')
+  const pkg = await zip.generateAsync({ type: 'nodebuffer' })
+  fs.rmSync(tmp, { recursive: true, force: true })
+  const hits = []
+  const server = http.createServer((req, res) => {
+    const u = new URL(req.url, 'http://x')
+    hits.push(u.pathname)
+    const item = { id: MARKET_ID, name: '记忆闪卡', type: 'amadeus-plugin', installSlug: 'flashcards', latestVersion: to.version }
+    const json = (v) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)) }
+    if (u.pathname === '/api/market/items') return json({ items: [item] })
+    if (u.pathname === `/api/market/items/${MARKET_ID}`) return json({ ...item, rawApprovedVersion: null })
+    if (u.pathname === `/api/market/items/${MARKET_ID}/install`) return json({ type: 'amadeus-plugin', installSlug: 'flashcards', downloadUrl: `${url}/pkg/flashcards-${to.version}.zip`, source: 'zip', version: to.version })
+    if (u.pathname === `/pkg/flashcards-${to.version}.zip`) { res.writeHead(200, { 'content-type': 'application/zip', 'content-length': pkg.length }); return res.end(pkg) }
+    res.writeHead(404); res.end()
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const url = `http://127.0.0.1:${server.address().port}`
+  return { url, hits, close: () => server.close() }
+}
+const marketState = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, '.market-updates', 'state.json'), 'utf8')).items.find((x) => x.id === MARKET_ID) || null } catch { return 'unreadable' } }
+const installedFc = (home) => { try { return JSON.parse(fs.readFileSync(path.join(home, 'plugins', 'flashcards', 'manifest.json'), 'utf8')).version } catch { return null } }
+
+async function preswapScenario(root, { addonsOn, label, staged, hold }) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  const src = fcSources()
+  const vers = { base: fcVariant(src, 'base', false), [staged]: fcVariant(src, staged, false) }
+  const fx = writeUpgradeFixture(home, root, vers.base, false)
+  seedMarket(home, vers.base, hold ? { holdOnAddonMismatch: true } : {})
+  const market = await startMarketStub(vers.base, vers[staged])
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? '') })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  writeShellConfig(fx.udDev, stub.url, addonsOn, { cloudUrl: market.url })
+  const out = { label, staged, versions: { base: vers.base.version, staged: vers[staged].version }, runs: [], marketHits: market.hits }
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `preswap-${label}-${name}.png`) }).catch(() => {})
+  let app = null
+  /** 起一次:等这一轮(预告信 / 汇总信 / 提示)落定,读设置页那行提示和开关、state.json、本机记录。`act(fl, run)` 在读完之后做点什么。 */
+  const once = async (name, { waitLetter, act, fetch } = {}) => {
+    const n0 = letters.length
+    const run = await launch(root, home, stub)
+    app = run.app
+    const { win } = run
+    const r = { name, installed: installedFc(home), market0: marketState(home) }
+    if (fetch) {
+      // 照「检查更新」那样:更新器真的去假商店下载、校验、暂存新版
+      r.check = await win.evaluate(() => window.tangu.marketCheckUpdates().then(() => 'ok', (e) => String(e && e.message || e)))
+      r.staged = await waitFor(() => { const m = marketState(home); return !!m && m.pendingVersion === vers[staged].version }, 15000)
+    }
+    if (waitLetter) await waitFor(() => letters.slice(n0).some(waitLetter), 25000, 300)
+    else await win.waitForTimeout(9000)
+    const fl = await openSettings(app, win, 'amadeus-plugins')
+    fl.on('dialog', (d) => { void d.accept() })
+    const detail = await openPluginDetail(fl, 'flashcards')
+    const read = () => fl.evaluate(() => {
+      const n = document.querySelector('[data-addon-preswap]')
+      const sw = document.querySelector('[data-addon-hold-updates]')
+      return {
+        section: document.querySelectorAll('[data-plugin-addons]').length,
+        notice: n ? (n.textContent || '').replace(/\s+/g, ' ').trim() : null,
+        held: !!n && n.hasAttribute('data-addon-preswap-held'),
+        button: document.querySelectorAll('[data-addon-update-anyway]').length,
+        switch: sw ? sw.getAttribute('aria-checked') : null,
+      }
+    })
+    await waitFor(async () => { const x = await read(); return !addonsOn || x.section > 0 }, 8000)
+    r.detail = detail
+    r.ui = await read()
+    r.rows = await readAddonRows(fl, [UPG.SIG_REQ, UPG.SIG_OPT, UPG.RENAME])
+    r.ls = await win.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith('forsion.pluginAddons.preswap')).map((k) => [k, localStorage.getItem(k)]))
+    r.market = marketState(home)
+    if (act) await act(fl, r, read, win)
+    r.letters = letters.slice(n0)
+    r.marketEnd = marketState(home)
+    out.runs.push(r)
+    await app.close().catch(() => {})
+    app = null
+    return r
+  }
+  try {
+    const isPre = (l) => PRESWAP_TITLE.test(l.title)
+    if (label === 'off' || label === 'held' || label === 'vo') {
+      await once('first', {
+        fetch: true,
+        waitLetter: label === 'vo' ? null : isPre,
+        act: label === 'held' ? async (fl, r, read) => {
+          const section = () => fl.locator('[data-plugin-addons]').first()
+          await fl.locator('[data-addon-preswap]').first().scrollIntoViewIfNeeded().catch(() => {})
+          await fl.waitForTimeout(500)
+          const pair = async (file) => {
+            await fl.locator('[data-addon-preswap]').first().screenshot({ path: path.join(OUT, `preswap-held-notice-${file}.png`) }).catch(() => {})
+            await section().screenshot({ path: path.join(OUT, `preswap-held-section-${file}.png`) }).catch(() => {})
+          }
+          await pair('light')
+          // 暗色:照用户在外观里选「深色」那样写明暗偏好、重载设置窗,拍完原样改回
+          const prev = await fl.evaluate(() => [localStorage.getItem('forsion_theme_pref'), localStorage.getItem('forsion_theme')])
+          const setPref = (p) => fl.evaluate(([a, b]) => { for (const [k, v] of [['forsion_theme_pref', a], ['forsion_theme', b]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) } }, p)
+          try {
+            await setPref(['dark', 'dark']); await fl.reload(); await openPluginDetail(fl, 'flashcards')
+            await waitFor(async () => (await fl.locator('[data-addon-preswap]').count()) === 1, 8000)
+            await fl.locator('[data-addon-preswap]').first().scrollIntoViewIfNeeded().catch(() => {}); await fl.waitForTimeout(600)
+            await pair('dark')
+          } finally { await setPref(prev); await fl.reload().catch(() => {}); await openPluginDetail(fl, 'flashcards') }
+          // 拨掉开关 → 主进程放掉;再拨开 → 主窗重新核对、又挡下
+          const sw = () => fl.locator('[data-addon-hold-updates]').first()
+          await sw().scrollIntoViewIfNeeded().catch(() => {})
+          await sw().click()
+          r.offOk = await waitFor(() => { const m = marketState(home); return !!m && m.holdOnAddonMismatch === false && !m.addonHold }, 8000)
+          // 落盘之后主进程才广播,设置窗跟着重画:等它画出来再读(6 秒内没变就按读到的判)
+          await waitFor(async () => { const x = await read(); return x.switch === 'false' && !x.held }, 6000)
+          r.offUi = await read()
+          await sw().click()
+          r.onOk = await waitFor(() => { const m = marketState(home); return !!m && m.holdOnAddonMismatch === true && m.addonHold?.version === vers[staged].version }, 12000)
+          await waitFor(async () => (await read()).held, 6000)
+          r.onUi = await read()
+        } : undefined,
+      })
+      await once('second', {
+        waitLetter: label === 'held' ? null : (l) => isSummary(l),
+        act: label === 'held' ? async (fl, r, read) => {
+          await fl.locator('[data-addon-update-anyway]').first().click()
+          r.waived = await waitFor(() => { const m = marketState(home); return !!m && m.addonHoldWaived === vers[staged].version && !m.addonHold }, 8000)
+          await waitFor(async () => !(await read()).held, 6000)
+          r.afterUi = await read()
+          await fl.locator('[data-addon-preswap]').first().screenshot({ path: path.join(OUT, 'preswap-held-after-update-anyway.png') }).catch(() => {})
+        } : undefined,
+      })
+      if (label === 'held') await once('third', { waitLetter: (l) => isSummary(l) })
+    } else if (label === 'clean') {
+      await once('first', { fetch: true })
+      await once('second', { waitLetter: (l) => isSummary(l) })
+    }
+    out.letters = letters
+  } catch (e) {
+    out.error = String(e && e.stack ? e.stack : e)
+  } finally {
+    if (app) await app.close().catch(() => {})
+    try { stub.close() } catch { /* ignore */ }
+    try { market.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+
+function judgePreswap(s) {
+  const P = s.off, H = s.held, C = s.clean, V = s.vo
+  const brief = (r) => r && { check: r.check, staged: r.staged, installed: r.installed, ui: r.ui, rows: r.rows, letters: r.letters?.map((l) => l.title), market: r.market && { phase: r.market.phase, pending: r.market.pendingVersion, hold: r.market.addonHold, pref: r.market.holdOnAddonMismatch, waived: r.market.addonHoldWaived } }
+  const pre = (r) => (r?.letters || []).filter((l) => PRESWAP_TITLE.test(l.title))
+  if (P) {
+    const [a, b] = P.runs
+    const L = pre(a)[0]
+    const { base, staged } = P.versions
+    check(`V19 第 2 期第 3 步(开关关):商店暂存了闪卡 ${staged}(清单去掉了活动 review),还没换上 —— 一封预告信:标题「…换上后，有拓展会停」、「${UPG_NAME[UPG.SIG_REQ]}」会停(它听的活动「review」在新版里没了)、「${UPG_NAME[UPG.SIG_OPT]}」少一处、另有 N 处换上后才知道、带这一版的更新说明;设置页「拓展」一节顶上同样一行(没有「仍然更新」)、「有拓展对不上时先别更新」在且关着;state.json 没挡`,
+      !!a && a.installed === base && pre(a).length === 1 && L.sender === 'plugin:flashcards' && L.title.includes(`的新版 ${staged} 换上后，有拓展会停`)
+        && L.body.includes(`「${UPG_NAME[UPG.SIG_REQ]}」（它听的活动「review」在新版里没了）`) && L.body.includes(`会少一处：「${UPG_NAME[UPG.SIG_OPT]}」`)
+        && /另有 \d+ 处要换上后才知道/.test(L.body) && L.body.includes('这一版的更新说明：Smoke event')
+        && !!a.ui.notice && a.ui.notice.includes(`换上后 1 个拓展会停`) && !a.ui.held && a.ui.button === 0 && a.ui.switch === 'false'
+        && !!a.market && !a.market.addonHold && a.market.pendingVersion === staged,
+      JSON.stringify({ first: brief(a), body: L?.body }))
+    if (L) console.log(`NOTE  预告信原文:${L.title} | ${L.body.replace(/\n+/g, ' / ')}`)
+    check(`V20 重启:主进程在窗口起来之前换上了 ${staged};「${UPG_NAME[UPG.SIG_REQ]}」已暂停 · 没对上;这次运行只有一封汇总信(从 ${base} 换到 ${staged}),预告信没再发;那行提示没了、换版前的结论删了`,
+      !!b && b.installed === staged && b.market?.pendingVersion === undefined && b.rows?.[UPG.SIG_REQ]?.state === 'mismatch'
+        && b.letters.length === 1 && isSummary(b.letters[0]) && b.letters[0].body.includes(`从 ${base} 换到 ${staged}`) && pre(b).length === 0
+        && b.ui.notice === null && b.ls.length === 0,
+      JSON.stringify({ second: brief(b), ls: b?.ls }))
+  }
+  if (H) {
+    const [a, b, c] = H.runs
+    const { base, staged } = H.versions
+    const L = pre(a)[0]
+    check(`V21 开关开着:主窗请主进程把 ${staged} 先别换 —— state.json 记了 addonHold(版本 ${staged}、拓展「${UPG_NAME[UPG.SIG_REQ]}」、原因 event-gone review);信是「…先没换上」并写去哪点「仍然更新」;设置页那行提示同样意思、带「仍然更新」、开关开着;拨掉开关 → 主进程放掉;再拨开 → 又挡下`,
+      !!a && a.installed === base && pre(a).length === 1 && L.title.includes(`的新版 ${staged} 先没换上`) && L.body.includes('点「仍然更新」')
+        && a.market?.addonHold?.version === staged && a.market.addonHold.addons?.length === 1 && a.market.addonHold.addons[0].id === UPG.SIG_REQ
+        && a.market.addonHold.addons[0].reason === 'event-gone' && a.market.addonHold.addons[0].detail === 'review'
+        && a.ui.held && a.ui.button === 1 && a.ui.switch === 'true' && a.ui.notice.includes('先没换上')
+        && a.offOk && a.offUi?.switch === 'false' && !a.offUi?.held && a.offUi?.button === 0 && a.onOk && a.onUi?.held && a.onUi?.button === 1,
+      JSON.stringify({ first: brief(a), body: L?.body, offOk: a?.offOk, offUi: a?.offUi, onOk: a?.onOk, onUi: a?.onUi }))
+    check(`V22 重启:没换上 —— 闪卡还是 ${base}、state.json 里 ${staged} 还在暂存(staged、挡着的那条还在);提示还在、没有新信`,
+      !!b && b.installed === base && b.market?.pendingVersion === staged && b.market?.phase === 'staged' && b.market?.addonHold?.version === staged
+        && b.ui.held && b.ui.button === 1 && pre(b).length === 0 && b.letters.filter(isSummary).length === 0,
+      JSON.stringify({ second: brief(b) }))
+    check(`V23 点「仍然更新」:state.json 记 addonHoldWaived = ${staged}、挡着的那条清掉,提示回到「下次启动换上」(没有按钮);再重启 → 换上了 ${staged},这次运行一封汇总信,预告信没再发`,
+      !!b && b.waived && !!b.afterUi && !b.afterUi.held && b.afterUi.button === 0 && /下次启动换上/.test(b.afterUi.notice || '')
+        && !!c && c.installed === staged && c.market?.pendingVersion === undefined && !c.market?.addonHold && c.market?.addonHoldWaived === undefined && c.market?.holdOnAddonMismatch === true
+        && c.letters.filter(isSummary).length === 1 && pre(c).length === 0,
+      JSON.stringify({ second: { waived: b?.waived, afterUi: b?.afterUi, end: b?.marketEnd }, third: brief(c) }))
+  }
+  if (C) {
+    const [a, b] = C.runs
+    const { base, staged } = C.versions
+    check(`V24 新版 ${staged} 没有任何肯定对不上(命令改名不在清单里,开关开着):不发预告信、没有提示、state.json 不挡;重启照常换上(换上后的体检照第 2 步:汇总信一封,「${UPG_NAME[UPG.RENAME]}」没对上)`,
+      !!a && a.installed === base && pre(a).length === 0 && a.ui.notice === null && a.ui.switch === 'true' && !a.market?.addonHold && a.ls.length === 0
+        && !!b && b.installed === staged && b.letters.filter(isSummary).length === 1 && pre(b).length === 0 && b.rows?.[UPG.RENAME]?.state === 'mismatch',
+      JSON.stringify({ first: brief(a), second: brief(b) }))
+  }
+  if (V) {
+    const [a, b] = V.runs
+    const { base, staged } = V.versions
+    check(`VO7 插件拓展开关关着(state.json 里「先别更新」开着、暂存了去掉活动的 ${staged}):一封信都没有、没有换版前的本机记录、详情页没有「拓展」一节、state.json 不挡;重启照常换上`,
+      !!a && a.installed === base && a.letters.length === 0 && a.ls.length === 0 && a.ui.section === 0 && !a.market?.addonHold
+        && !!b && b.installed === staged && b.letters.length === 0 && b.ls.length === 0,
+      JSON.stringify({ first: brief(a), second: brief(b) }))
+  }
+}
+
+/** 换版前先查这一段:开着的四个场景(V19–V24)+ 插件拓展开关关着的一个(VO7)。 */
+async function preswapSection(root, report) {
+  const r = report.preswap = {}
+  const pick = new Set((arg('preswap') || 'vo,off,held,clean').split(','))
+  if (pick.has('vo')) r.vo = await preswapScenario(root, { addonsOn: false, label: 'vo', staged: 'event', hold: true })
+  if (pick.has('off')) r.off = await preswapScenario(root, { addonsOn: true, label: 'off', staged: 'event', hold: false })
+  if (pick.has('held')) r.held = await preswapScenario(root, { addonsOn: true, label: 'held', staged: 'event', hold: true })
+  if (pick.has('clean')) r.clean = await preswapScenario(root, { addonsOn: true, label: 'clean', staged: 'cmd', hold: true })
+  for (const [k, v] of Object.entries(r)) if (v.error) console.log(`NOTE  preswap ${k} 跑挂了:${v.error.slice(0, 600)}`)
+  judgePreswap(r)
+}
+
 /** `--only upgrade` 这一段:关着(VO)一次 + 开着(V)一次;负对照见上。 */
 async function upgradeSection(root, report) {
   if (NC !== 'upgrade-noop') {
@@ -2180,6 +2443,8 @@ async function main() {
     }
     // 第 7 步:原插件换版 / 菜单出错 / 账号请求(V / VO,见 upgradeSection)
     if (want('upgrade') && (!NC || NC === 'switch-on' || NC === 'upgrade-noop')) await upgradeSection(ROOT, report)
+    // 第 2 期第 3 步:换版前先查 + 「有拓展对不上时先别更新」(走真的商店暂存 → 重启换上那条路,见 preswapSection)
+    if ((want('upgrade') || ONLY === 'preswap') && !NC) await preswapSection(ROOT, report)
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)
     check('台架跑完', false, e && e.message)

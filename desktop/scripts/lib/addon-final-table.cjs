@@ -59,7 +59,7 @@ const V_SLOTS = {
 }
 
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
-const UPGRADE_IDS = [...range('V', 1, 18), ...range('VO', 1, 6)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信)
+const UPGRADE_IDS = [...range('V', 1, 24), ...range('VO', 1, 7)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信);V19–V24 / VO7:第 2 期第 3 步(换版前先查、先别更新)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -83,6 +83,9 @@ const UNIT_FILES = {
   dataCheck: ['desktop', 'frontend/src/amadeus/plugins/addons/dataCheck.test.ts'],
   summary: ['desktop', 'frontend/src/amadeus/plugins/addons/summary.test.ts'],
   upgrade: ['desktop', 'frontend/src/amadeus/plugins/addons/upgrade.test.ts'],
+  // 第 2 期第 3 步(2026-12-09):换版前先查(渲染层)、「先别更新」的落盘与换上(主进程商店更新器)
+  preswap: ['desktop', 'frontend/src/amadeus/plugins/addons/preswap.test.ts'],
+  marketUpdates: ['desktop', 'electron/marketPluginUpdates.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
 }
@@ -128,6 +131,15 @@ const CLAUSES = [
     { text: '(第 2 期第 2 步)换版后一封汇总信:每次启动最多一封、只主窗、跨原插件合一封,等落定和数据探测;按 4.5 分类带名字;汇总说过的不再单发;发不出去下次启动再发',
       smoke: ['V4', 'V18'], units: [ud('summary', '换版汇总信', 6), u('upgrade', '两个原插件在同一次启动里都换了版'), u('upgrade', '等 async setup 落定才写'),
         u('upgrade', '等数据核对的探测回来才写'), u('upgrade', '发不出去:这次运行不再试'), u('upgrade', '换版写不进 upgrades'), u('upgrade', '换版走第 1 期按原插件的那封')] },
+    { text: '(第 2 期第 3 步)换版前先查:商店暂存了新版、还没换上时只按清单判(听的活动没了 / 门禁过不了 / 退回低于 minVersion),其余「换上后才知道」;只有会停时才发信、同一暂存版本一封;换上后只有汇总信',
+      smoke: ['V19', 'V20', 'V24'], units: [ud('preswap', '① 核对规则', 7), u('preswap', '同一个暂存版本只发一次'), u('preswap', '没有任何会停的'), u('preswap', '暂存包的清单读不到'),
+        u('preswap', '这一轮没落定'), u('preswap', '暂存了更新的版本'), u('preswap', '换上了'), u('preswap', '暂存包这次读不到'), u('preswap', '设置页那行提示'),
+        u('marketUpdates', 'stagedPlugin reads only the package staged'), u('marketUpdates', 'stagedPlugin reports the app gate')] },
+    { text: '(第 2 期第 3 步)按插件「有拓展对不上时先别更新」(缺省关):开着且有会停 → 记进 state.json、下次启动不换上,只认记下的那一版;不再有会停自动放行、「不知道」不放;「仍然更新」;退回不挡;插件拓展关着时什么都不挡',
+      smoke: ['V21', 'V22', 'V23', 'VO7'], units: [u('preswap', '「先别更新」开着'), u('preswap', '「不知道」不放'), u('preswap', '点过「仍然更新」'), u('preswap', '开关拨来拨去'),
+        u('marketUpdates', 'a recorded hold keeps exactly that staged version staged'), u('marketUpdates', 'a hold is ignored when the switch was turned off'),
+        u('marketUpdates', 'a hold never applies with a paused store source'), u('marketUpdates', 'staging a newer version voids the hold'), u('marketUpdates', 'malformed hold fields'),
+        u('marketUpdates', 'with the "Plugin add-ons" switch off'), u('marketUpdates', 'the switch survives uninstall and restore')] },
     { text: '(第 2 期第 2 步)可有可无的挂接(代码 / 清单两扇门)没了 → 少一处、不停整个拓展;原插件清单读不出来 → 读不到',
       units: [u('upgrade', '可有可无的挂接没了'), u('upgrade', '原插件清单读不出来'), u('commands', 'sanitizeAddonOverlay')] },
     { text: '(第 2 期第 1 步)拓展的整体状态按一张优先级表算成一处:逐对钉住先后;设置页那一行 / 提示 / 卡上的标签和第 1 期逐项相同;换版后每个拓展「上次体检」记下原插件版本和整体状态(只主窗)',
@@ -147,7 +159,9 @@ const CLAUSES = [
         // 第 2 期第 1 步:拓展面快照 / 上次体检读不出来 = 不知道(不写、不覆盖、比较返回「不知道」);沙箱里一个字不写进 localStorage
         u('surface', '坏数据'), u('surface', '比不出来'), u('surface', '快照 / 上次体检读不出来'), u('surface', '沙箱'), u('control', '拓展面快照、上次体检几份记录逐项不变'),
         // 第 2 期第 2 步:数据核对的基线 / 确认记录、待写进汇总的换版、发信记号读不出来 = 不知道(不停 / 当没确认;写之前另存原文,另存不成不写)
-        u('dataCheck', '字段记录读不出来 / 基线读不出来'), u('dataCheck', '确认记录读不出来 = 没确认过'), u('upgrade', 'upgrades 读不出来'), u('upgrade', '发信记号有一条坏的')] },
+        u('dataCheck', '字段记录读不出来 / 基线读不出来'), u('dataCheck', '确认记录读不出来 = 没确认过'), u('upgrade', 'upgrades 读不出来'), u('upgrade', '发信记号有一条坏的'),
+        // 第 2 期第 3 步:换版前的结论读不出来先另存再写;state.json 里坏掉的新字段当没有,不挡换版
+        u('preswap', '落盘的那份读不出来'), u('preswap', '哪一条不对就整份当读不出来'), u('marketUpdates', 'malformed hold fields')] },
     { text: '声明读失败:桌面上拓展 / 原插件的 manifest.json 本身读不出来(权限 / 坏 JSON)→ 不列、不起;停住 / 排序 / 发信 / 见过的活动名几份记录逐字不变',
       units: [u('ipc', '③e 声明读不出来'), u('control', '声明读不出来(检查第 7 条')] },
     { text: '原插件关了数据读取:拓展读它的 JSON 被拒,报错不当空(第 1 期的机制是宿主的封存名单,不是作者开关)',
