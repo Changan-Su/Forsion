@@ -435,6 +435,7 @@ export const CLASSIFICATION = {
   'POST /agent/inbox': [D, 'posts a system-sender message and forwards it to channels'],
   'PATCH /agent/inbox/:id': [A, 'mark read / star'],
   'POST /agent/inbox/read-all': [A, 'mark all read'],
+  'POST /agent/inbox/mirror': [A, 'copy cloud inbox read / archived flags onto the local copies (only ever marks read / archived)'],
   'DELETE /agent/inbox/:id': [A, 'soft-delete an inbox message'],
   'POST /agent/inbox/:id/claim': [A, 'claim a reward for the same account'],
   'POST /agent/inbox/pull': [A, 'pull cloud broadcasts'],
