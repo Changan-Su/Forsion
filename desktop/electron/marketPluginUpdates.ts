@@ -24,7 +24,7 @@ import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR } from './marketInstall'
 import {
-  compareMarketVersions, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
+  compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
   type MarketPluginUpdates, type PluginRollbackResult, type StagedPluginInfo,
 } from '../shared/marketPluginUpdates'
 import { installedPluginFields } from '../shared/amadeus/pluginSource'
@@ -60,6 +60,9 @@ export function createMarketPluginUpdater(o: {
   platform?: string
   /** Items not to update now (a store source that was removed or switched off). */
   paused?: (id: string) => boolean
+  /** Is the "Plugin add-ons" switch on for this launch? Off (or unreadable) → recorded add-on holds are ignored at init
+   *  (nothing on the add-on side runs, and the settings page that offers "Update anyway" is hidden). Absent = on. */
+  addonsOn?: () => boolean | Promise<boolean>
 }) {
   const root = join(o.home, '.market-updates'), stateFile = join(root, 'state.json')
   const versionsRoot = join(o.home, '.plugin-versions')
@@ -125,7 +128,8 @@ export function createMarketPluginUpdater(o: {
   })
   const active = (id: string) => { const x = items.find((it) => it.id === id); return !!x && effective(x) }
   /** The staged version stays staged at this launch: the switch is on, the hold names exactly this version, not waived. */
-  const addonHeld = (x: Entry) => x.holdOnAddonMismatch === true && !!x.pendingVersion && x.addonHold?.version === x.pendingVersion && x.addonHoldWaived !== x.pendingVersion
+  let addonsOn = true
+  const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
   /** Fields that only mean something for the version that is staged now. */
   const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined } as const
 
@@ -263,6 +267,8 @@ export function createMarketPluginUpdater(o: {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { stateReadable = false; throw e }
     }
     await recoverSwaps()
+    // Read once per launch, like the renderer's copy of the switch. Can't tell → off: holds don't block (the default never blocks updates).
+    try { addonsOn = o.addonsOn ? (await o.addonsOn()) === true : true } catch { addonsOn = false }
     // Activation happens before engine/renderer discovery. Keep a recoverable old directory until commit.
     for (const x of items) {
       const target = dest(x), backup = join(root, x.type, `.${x.slug}.previous`)
@@ -634,7 +640,8 @@ export function createMarketPluginUpdater(o: {
     if (!x || x.type !== 'amadeus-plugin' || !x.pendingVersion) return null
     const dir = pending(x), version = x.pendingVersion
     try {
-      if (!(await lstat(dir)).isDirectory()) return null // a link is not a staged package
+      // a link anywhere on the way (staging root, type folder, package) is not a staged package: read nothing outside it
+      for (const d of [root, join(root, x.type), dir]) if (!(await lstat(d)).isDirectory()) return null
       const file = join(dir, MARKET_MANIFEST[x.type][0])
       if (!(await lstat(file)).isFile()) return null
       const m = JSON.parse(await readFile(file, 'utf8'))

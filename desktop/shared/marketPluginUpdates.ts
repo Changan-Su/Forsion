@@ -30,6 +30,12 @@ export interface MarketPluginUpdate {
   addonHoldWaived?: string
 }
 
+/** Is this item's staged version held by "Hold updates when an add-on won't match"? (`init()` and the store's restart buttons agree.)
+ *  `addonsOn` = the "Plugin add-ons" switch of this launch: with add-ons off nothing is held (no add-on runs, the user can't see why). */
+export function marketItemAddonHeld(x: Pick<MarketPluginUpdate, 'holdOnAddonMismatch' | 'pendingVersion' | 'pendingRollback' | 'addonHold' | 'addonHoldWaived'>, addonsOn: boolean): boolean {
+  return addonsOn && x.holdOnAddonMismatch === true && !!x.pendingVersion && !x.pendingRollback && x.addonHold?.version === x.pendingVersion && x.addonHoldWaived !== x.pendingVersion
+}
+
 /** Why an add-on will stop once the staged version swaps in (the only conclusions a manifest can support before the swap). */
 export type MarketAddonHoldReason = 'event-gone' | 'base-gate' | 'too-old'
 export interface MarketAddonHoldEntry { id: string; name: string; reason: MarketAddonHoldReason; detail?: string }

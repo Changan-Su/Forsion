@@ -404,6 +404,16 @@ it('a hold never applies with a paused store source either way, nor to a rollbac
   const rb = createMarketPluginUpdater(f.options); await rb.init()
   expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
 })
+it('with the "Plugin add-ons" switch off (or unreadable) at launch, a recorded hold is ignored', async () => {
+  for (const addonsOn of [async () => false, async () => { throw new Error('config unreadable') }]) {
+    const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
+    const on = createMarketPluginUpdater({ ...f.options, addonsOn: async () => true }); await on.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old') // switch on: held
+    const off = createMarketPluginUpdater({ ...f.options, addonsOn }); await off.init()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+    expect((await stateOf(f.home)).items[0]).toMatchObject({ installedVersion: '1.1.0', holdOnAddonMismatch: true }) // the user's switch stays
+  }
+})
 it('staging a newer version voids the hold for the one staged before', async () => {
   const f = await stagedFixture(); await f.updater.setHoldOnAddonMismatch(f.item.id, true); await f.updater.setAddonHold(f.item.id, HOLD('1.1.0'))
   f.lookup.mockImplementation(async () => ({ ...f.item, latestVersion: '1.2.0' })); f.offer({ id: 'different-id', version: '1.2.0', apiVersion: 1 })
@@ -436,6 +446,12 @@ it('stagedPlugin reads only the package staged for that store item: sanitized ma
   const real = join(f.home, 'elsewhere'); await rename(dir, real); await symlink(real, dir)
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
   await rm(dir); await rename(real, dir)
+  // …or the type folder above it
+  const typeDir = join(f.home, '.market-updates', 'amadeus-plugin'), realType = join(f.home, 'elsewhere-type')
+  await rename(typeDir, realType); await symlink(realType, typeDir)
+  expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
+  await rm(typeDir); await rename(realType, typeDir)
+  expect(await f.updater.stagedPlugin(f.item.id)).not.toBeNull()
   await writeFile(join(dir, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.7', apiVersion: 1 }))
   expect(await f.updater.stagedPlugin(f.item.id)).toBeNull()
 })

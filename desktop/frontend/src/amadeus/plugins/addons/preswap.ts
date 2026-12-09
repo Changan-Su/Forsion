@@ -12,7 +12,8 @@
  *       (商店更新器暂存前已经拿同一道门禁拒过,正常走到这里的暂存包都过得了;换了应用版本之类才会撞上。)
  *     · 暂存的是退回(`pendingRollback`),目标版本低于拓展 `extends.minVersion` → 这个拓展会因「原插件版本太低」停。
  *   换上后才知道:其余挂接(命令前后 / 改样子、视图、界面锚点、菜单、样式、读数据、别的几路信号、清单里没声明过的活动)只数条数。
- *   不知道(不算肯定对不上):读不到暂存包的清单、读不到此刻那一版的清单、拓展这次没在跑(挂接表里拿不到它点名的事件)。
+ *   不知道(不算肯定对不上):读不到暂存包的清单(隔 30 秒再读,这次运行最多再读 3 次)、读不到此刻那一版的清单、
+ *   拓展这次没在跑(挂接表里拿不到它点名的事件)。门禁 / 版本那两条照判。
  *
  * 结论落盘(`forsion.pluginAddons.preswap.v1.<原插件运行身份>`,只主窗写;读不出来 = 不知道:不当成「没有」,要写前先另存原文):
  * 设置页「拓展」一节顶上那行提示读它(设置浮窗是另一个窗口);同一个暂存版本的信只发一次(`notified`)。换上了 / 暂存的版本变了 → 删。
@@ -32,7 +33,7 @@
  * 测试:preswap.test.ts。
  */
 import { cmpVersion } from '@amadeus-shared/ipc'
-import type { MarketAddonHold, MarketAddonHoldReason, MarketPluginUpdate, MarketPluginUpdates, StagedPluginInfo } from '../../../../../shared/marketPluginUpdates'
+import { marketItemAddonHeld, type MarketAddonHold, type MarketAddonHoldReason, type MarketPluginUpdate, type MarketPluginUpdates, type StagedPluginInfo } from '../../../../../shared/marketPluginUpdates'
 import { currentLocale, translate } from '../../../i18n'
 import { pluginDisplayName } from '../display'
 import type { AmadeusPlugin } from '../types'
@@ -46,6 +47,9 @@ export const ADDON_PRESWAP_PREFIX = 'forsion.pluginAddons.preswap.v1.'
 export const ADDON_PRESWAP_NAMES = 3
 /** 更新说明最多带多少字。 */
 export const ADDON_PRESWAP_CHANGELOG_MAX = 300
+/** 暂存包读不到:隔多久再读一次、这次运行最多再读几次(刚暂存完、文件还在落盘之类)。 */
+export const ADDON_PRESWAP_RETRY_MS = 30_000
+export const ADDON_PRESWAP_RETRIES = 3
 
 // ── 核对(纯函数) ──────────────────────────────────────────────────────────────
 
@@ -99,7 +103,7 @@ function activityGone(h: AddonPreswapHook, i: AddonPreswapInput): { event: strin
   if (h.kind !== 'signal') return null
   const [route, event] = h.target.name.split(/:(.*)/s)
   if (route !== 'activity' || !event) return null
-  if (!i.staged || !i.oldEvents) return null // 两份清单缺一份:不知道
+  if (!i.staged || !i.oldEvents) return null // 两份清单缺一份:不知道(judgeAddonPreswap 在这之前已经把它算进 unknown)
   if (i.staged.events.includes(event)) return { event, gone: false }
   // 旧版声明过、新版没了才算;旧版也没声明(只是记过)的,新版记不记要换上后才看得到
   return i.oldEvents.includes(event) ? { event, gone: true } : null
@@ -115,7 +119,8 @@ export function judgeAddonPreswap(i: AddonPreswapInput): AddonPreswapResult {
     if (i.staged?.gate) pushReason(stop, { kind: 'base-gate', gate: i.staged.gate })
     if (i.rollback && a.minVersion && cmpVersion(i.version, a.minVersion) < 0) pushReason(stop, { kind: 'too-old', minVersion: a.minVersion })
     if (stop.length) { out.stop.push({ id: a.id, name: a.name, reasons: stop }); continue }
-    if (!a.running) { out.unknown.push(a.id); continue }
+    // 没在跑,或两份清单缺一份(读不到暂存包的 / 此刻那一版的):它点名的活动在不在判不了 → 不知道(不当成「不会停」)
+    if (!a.running || !i.staged || !i.oldEvents) { out.unknown.push(a.id); continue }
     const optional: AddonPreswapReason[] = []
     let later = 0
     for (const h of a.hooks) {
@@ -260,12 +265,23 @@ export function composeAddonPreswapText(rec: Pick<AddonPreswapRecord, 'version' 
 // ── 主窗:核对、落盘、发信、请主进程挡 / 放 ────────────────────────────────────
 
 let market: MarketPluginUpdates | null = null
+/** 商店更新器的新快照:这一项挡 / 放相关的字段变了 → 忘掉请过的(见 holdAsked)。 */
+const itemSig = (x: MarketPluginUpdate): string => JSON.stringify([x.pendingVersion, x.pendingRollback, x.holdOnAddonMismatch, x.addonHold, x.addonHoldWaived])
+function takeMarket(next: MarketPluginUpdates | null): void {
+  const before = new Map((market?.items ?? []).map((x) => [x.id, itemSig(x)]))
+  for (const x of next?.items ?? []) if (before.get(x.id) !== itemSig(x)) holdAsked.delete(x.id)
+  market = next
+}
 let offMarket: (() => void) | null = null
 let onChange: (() => void) | null = null
 /** 暂存包读回来的(`商店条目@版本` → 结果;null = 读不到)。 */
 const staged = new Map<string, StagedPluginInfo | null>()
 const reading = new Set<string>()
-/** 这次运行里请主进程挡 / 放过的(商店条目 → 请的那一份的签名):同一份不再请(被拒了也不来回请)。 */
+/** 读不到暂存包的再读几次(`商店条目@版本` → 已再读的次数)、等着再读的计时器。 */
+const retried = new Map<string, number>()
+const retryTimers = new Set<ReturnType<typeof setTimeout>>()
+/** 这次运行里请主进程挡 / 放过的(商店条目 → 请的那一份的签名):主进程那边这一项没变,同一份不再请(被拒了也不来回请);
+ *  那一项变了(用户拨了开关、点了「仍然更新」、暂存了新版本 …,每变一次主进程都广播一份)→ 忘掉,照样再请。 */
 const holdAsked = new Map<string, string>()
 const holdBusy = new Set<string>()
 /** 这次运行试过发信的(`原插件@版本`):发不出去这次运行不再试,下次启动再试。 */
@@ -297,15 +313,19 @@ export function marketItemOfBase(base: AmadeusPlugin, state: MarketPluginUpdates
 
 /** 这个暂存版本此刻被「先别更新」挡着吗(主进程下次启动只认这一条)。 */
 export function addonPreswapHeld(item: MarketPluginUpdate | undefined, version: string): boolean {
-  return !!item && item.holdOnAddonMismatch === true && item.pendingVersion === version && item.addonHold?.version === version && item.addonHoldWaived !== version
+  return !!item && item.pendingVersion === version && marketItemAddonHeld(item, true) // 走到这里「插件拓展」一定开着
 }
 
 /** 设置页那行提示要说的(没有「会停」/ 暂存的版本对不上 → null)。 */
 export function addonPreswapNotice(base: AmadeusPlugin, item: MarketPluginUpdate | undefined): { record: AddonPreswapRecord; held: boolean } | null {
   if (!item?.pendingVersion) return null
+  const version = item.pendingVersion
   const r = readAddonPreswap(base.id)
-  if (r.kind !== 'ok' || r.value.item !== item.id || r.value.version !== item.pendingVersion || !r.value.stop.length) return null
-  return { record: r.value, held: addonPreswapHeld(item, r.value.version) }
+  if (r.kind === 'ok' && r.value.item === item.id && r.value.version === version && r.value.stop.length) return { record: r.value, held: addonPreswapHeld(item, version) }
+  // 这个窗口读不到结论(存储坏了 / 主窗还没写)但主进程记着挡下:照 state.json 里那条说,不让「仍然更新」消失
+  if (!addonPreswapHeld(item, version) || !item.addonHold) return null
+  const hold = item.addonHold
+  return { record: { v: 1, item: item.id, version, rollback: false, at: hold.at, stop: hold.addons.map(fromHoldEntry), partial: [], later: 0 }, held: true }
 }
 
 export interface AddonPreswapEnv {
@@ -340,7 +360,17 @@ function readStaged(item: MarketPluginUpdate): void {
   if (!get) { staged.set(key, null); return }
   reading.add(key)
   void get(item.id).then((info) => { staged.set(key, info && info.version === item.pendingVersion ? info : null) }, () => { staged.set(key, null) })
-    .finally(() => { reading.delete(key); onChange?.() })
+    .finally(() => {
+      reading.delete(key)
+      // 读不到:「不知道」先记着(不放行),过一会儿再读,这次运行最多再读几次
+      const n = retried.get(key) ?? 0
+      if (staged.get(key) === null && n < ADDON_PRESWAP_RETRIES) {
+        retried.set(key, n + 1)
+        const t = setTimeout(() => { retryTimers.delete(t); staged.delete(key); onChange?.() }, ADDON_PRESWAP_RETRY_MS)
+        retryTimers.add(t)
+      }
+      onChange?.()
+    })
 }
 
 /** 主窗每次体检之后跑一遍(control.ts runAddonCheckup)。只读快照、写自己那几把 key、经 IPC 请主进程挡 / 放。 */
@@ -412,7 +442,7 @@ function askHold(item: MarketPluginUpdate, hold: MarketAddonHold | null): boolea
   if (!set) return false
   holdAsked.set(item.id, sig)
   holdBusy.add(item.id)
-  void set(item.id, hold).then((s) => { if (s) market = s }, (e) => console.warn('[amadeus] add-on hold not saved', e))
+  void set(item.id, hold).then((s) => { if (s) takeMarket(s) }, (e) => console.warn('[amadeus] add-on hold not saved', e))
     .finally(() => { holdBusy.delete(item.id); onChange?.() })
   return true
 }
@@ -443,8 +473,8 @@ function notify(base: AmadeusPlugin, item: MarketPluginUpdate, rec: AddonPreswap
 export function startAddonPreswap(changed: () => void): () => void {
   onChange = changed
   const sub = typeof window !== 'undefined' ? window.tangu?.onMarketUpdateStatus : undefined
-  offMarket = sub ? sub((s) => { market = s; changed() }) : null
-  return () => { offMarket?.(); offMarket = null; onChange = null }
+  offMarket = sub ? sub((s) => { takeMarket(s); changed() }) : null
+  return () => { offMarket?.(); offMarket = null; onChange = null; for (const t of retryTimers) clearTimeout(t); retryTimers.clear() }
 }
 
 /** 只给测试用。 */
@@ -455,6 +485,9 @@ export function resetAddonPreswapForTest(state: MarketPluginUpdates | null = nul
   market = state
   staged.clear()
   reading.clear()
+  retried.clear()
+  for (const t of retryTimers) clearTimeout(t)
+  retryTimers.clear()
   holdAsked.clear()
   holdBusy.clear()
   tried.clear()
@@ -462,5 +495,5 @@ export function resetAddonPreswapForTest(state: MarketPluginUpdates | null = nul
 }
 /** 只给测试用:换掉商店更新器的状态(同主进程广播一份新快照)。 */
 export function setAddonPreswapMarketForTest(state: MarketPluginUpdates | null): void {
-  market = state
+  takeMarket(state)
 }

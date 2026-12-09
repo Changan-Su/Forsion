@@ -53,11 +53,13 @@ describe('① 核对规则', () => {
     expect(judgeAddonPreswap(input({ version: '1.3.2', rollback: true, addons })).stop).toEqual([])
     expect(judgeAddonPreswap(input({ version: '1.3.1', rollback: false, addons })).stop).toEqual([])
   })
-  it('暂存包的清单读不到 / 旧版清单拿不到:听事那条也只算换上后才知道,不算肯定对不上', () => {
-    const addons = [{ id: 'a', name: 'A', running: true, hooks: [sig('review')] }]
+  it('暂存包的清单读不到 / 旧版清单拿不到:在跑的拓展也判不了 → 不知道(不算会停,也不算「不会停」);退回低于 minVersion 照判', () => {
+    const addons = [{ id: 'a', name: 'A', running: true, hooks: [sig('review'), cmd('open')] }]
     for (const r of [judgeAddonPreswap(input({ staged: null, addons })), judgeAddonPreswap(input({ oldEvents: null, addons }))]) {
-      expect(r.stop).toEqual([]); expect(r.later).toBe(1)
+      expect(r).toMatchObject({ stop: [], partial: [], later: 0, unknown: ['a'] })
     }
+    const old = [{ id: 'a', name: 'A', minVersion: '1.3.2', running: true, hooks: [sig('review')] }]
+    expect(judgeAddonPreswap(input({ version: '1.3.1', rollback: true, staged: null, addons: old })).stop).toEqual([{ id: 'a', name: 'A', reasons: [{ kind: 'too-old', minVersion: '1.3.2' }] }])
   })
   it('拓展这次没在跑(拿不到它点名的事件):不知道,不算会停', () => {
     const r = judgeAddonPreswap(input({ addons: [{ id: 'a', name: 'A', running: false, hooks: [] }] }))
@@ -251,6 +253,40 @@ describe('② 主窗', () => {
     resetAddonPreswapForTest(); setMarket(); await settle()
     expect(letters).toHaveLength(1)
   })
+  it('暂存包这次读不到:上次记下会停的照旧算(不放行);隔一会儿再读,读到了照常判', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      setMarket({ holdOnAddonMismatch: true })
+      const run = async (): Promise<void> => { for (let i = 0; i < 6; i++) { runAddonPreswap(env()); await vi.advanceTimersByTimeAsync(0) } }
+      await run()
+      expect(t.market!.items[0].addonHold?.version).toBe('1.3.4')
+      // 下次启动:暂存包一时读不到 → 不放
+      resetAddonPreswapForTest(); setAddonPreswapMarketForTest(t.market); t.holds = []; t.staged = null; t.stagedCalls = 0
+      await run()
+      expect(t.holds).toEqual([]); expect(t.market!.items[0].addonHold?.version).toBe('1.3.4')
+      expect(readAddonPreswap(BASE.id)).toMatchObject({ kind: 'ok', value: { stop: [{ id: REQ.id }] } })
+      expect(t.stagedCalls).toBe(1)
+      // 30 秒后再读一次;读到了、拓展也被关了 → 照常判(放行)
+      t.staged = stagedInfo(['done']); wanted.delete(REQ.id)
+      await vi.advanceTimersByTimeAsync(30_000); await run()
+      expect(t.stagedCalls).toBe(2)
+      expect(t.holds.at(-1)).toEqual(['store-fc', null])
+      // 一直读不到:这次运行最多再读 3 次
+      resetAddonPreswapForTest(); setAddonPreswapMarketForTest(t.market); t.staged = null; t.stagedCalls = 0
+      for (let i = 0; i < 6; i++) { await run(); await vi.advanceTimersByTimeAsync(30_000) }
+      expect(t.stagedCalls).toBe(4)
+    } finally { vi.useRealTimers() }
+  })
+  it('设置页那行提示:这个窗口读不到结论、主进程记着挡下 → 照 state.json 那条说,「仍然更新」不消失;没挡着就不说', () => {
+    const hold: MarketAddonHold = { version: '1.3.4', at: 1, addons: [{ id: REQ.id, name: 'Review listener', reason: 'event-gone', detail: 'review' }] }
+    const held = item({ holdOnAddonMismatch: true, addonHold: hold })
+    expect(addonPreswapNotice(BASE, held)).toMatchObject({ held: true, record: { version: '1.3.4', stop: [{ id: REQ.id, reasons: [{ kind: 'event-gone', event: 'review' }] }] } })
+    localStorage.setItem(`${ADDON_PRESWAP_PREFIX}${BASE.id}`, '{"broken":')
+    expect(addonPreswapNotice(BASE, held)?.held).toBe(true)
+    expect(addonPreswapNotice(BASE, { ...held, addonHoldWaived: '1.3.4' })).toBeNull()
+    expect(addonPreswapNotice(BASE, { ...held, holdOnAddonMismatch: false })).toBeNull()
+    expect(addonPreswapNotice(BASE, { ...held, pendingVersion: '1.3.5' })).toBeNull()
+  })
   it('落盘的那份读不出来:当不知道,先原样另存再写', async () => {
     localStorage.setItem(`${ADDON_PRESWAP_PREFIX}${BASE.id}`, '{"v":1,"broken":')
     await settle()
@@ -264,5 +300,25 @@ describe('② 主窗', () => {
     expect(title).toBe('Some add-ons will stop when Flashcards 1.3.4 is applied')
     expect(body).toBe('Flashcards 1.3.4 will be applied the next time Forsion starts. Then 1 add-on will stop: “A” (the activity “review” it listens to is gone in the new version). 2 other hooks can only be checked after the update is applied.')
     setLocaleGlobal('zh')
+  })
+})
+
+describe('② 主窗:开关拨来拨去', () => {
+  it('关掉(主进程同时放掉)再打开:照样再请挡;被拒过的同样情形不来回请', async () => {
+    setMarket({ holdOnAddonMismatch: true })
+    await settle()
+    expect(t.holds).toHaveLength(1)
+    setMarket({ holdOnAddonMismatch: false, addonHold: undefined }) // 设置页拨掉:主进程把挡着的一并放掉、广播新快照
+    await settle()
+    expect(t.holds).toHaveLength(1) // 关着:不请
+    setMarket({ holdOnAddonMismatch: true })
+    await settle()
+    expect(t.holds).toHaveLength(2); expect(t.market!.items[0].addonHold?.version).toBe('1.3.4')
+    // 主进程拒了(比如这一刻暂存的版本刚换掉,快照还没到):同样的情形不再请
+    const refuse = (window as unknown as { tangu: { marketSetAddonHold: unknown } }).tangu
+    refuse.marketSetAddonHold = async (id: string, hold: MarketAddonHold | null) => { t.holds.push([id, hold]); return t.market }
+    setMarket({ holdOnAddonMismatch: true, addonHold: undefined })
+    await settle(); await settle()
+    expect(t.holds).toHaveLength(3)
   })
 })
