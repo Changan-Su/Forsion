@@ -1,4 +1,4 @@
-import { AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
+import { AccountAccessStoppedError, AccountChangedError, AccountHttpError, createBrowserAccount, type BrowserIdentity } from './account'
 import { contentStorageKey, setContentStorageScope } from '@lcl/engine/contentStorageScope'
 import type { PluginAccount, PluginAccountStatus } from '../../desktop/frontend/src/amadeus/plugins/types'
 import { quotaEntry } from '../../desktop/shared/telemetryKeys'
@@ -123,6 +123,18 @@ export async function installUnitAccount(meta: {
     if (legacy) {
       try { await account.adoptToken(legacy) }
       catch (error) {
+        // An inherited login the operator stopped here gets the stopped page, like a stored one, instead of a sign-in that
+        // would only come back to the same refusal. Signing out ends that old login (it is the same account everywhere).
+        if (error instanceof AccountAccessStoppedError) {
+          error.signOut = async () => {
+            const logout = new URL('auth/logout', new URL(meta.account.apiBase.replace(/\/?$/, '/'), location.origin)).href
+            const response = await fetch(logout, { method: 'POST', headers: { Authorization: `Bearer ${legacy}` },
+              credentials: 'omit', redirect: 'error', cache: 'no-store' }).catch(() => null)
+            void response?.body?.cancel()
+            try { if (localStorage.getItem('forsion_token') === legacy) localStorage.removeItem('forsion_token') } catch { /* storage denied */ }
+          }
+          throw error
+        }
         // Rejected credentials trigger the normal login flow. A transient
         // outage keeps both the old credential and this tab's account intact.
         if (!(error instanceof AccountHttpError) || ![401, 403].includes(error.status)) throw error
@@ -130,6 +142,17 @@ export async function installUnitAccount(meta: {
     }
   }
   const status = await account.authStatus()
+  // The operator stopped this account here: say so and keep the login (data stays; access may come back). Clearing it
+  // would only send the visitor to sign in again, into the same refusal.
+  if (account.accessStopped()) {
+    const stopped = new AccountAccessStoppedError(), stoppedToken = account.getToken()
+    stopped.signOut = async () => {
+      // Another tab may have signed in with another account meanwhile: never sign that one out.
+      if (account.getToken() !== stoppedToken) return
+      try { await account.logout() } catch { await account.clearSession({ expectedToken: stoppedToken, prepare: false }) }
+    }
+    throw stopped
+  }
   if (account.getToken() && status.tokenValid === false) await account.clearSession()
   else if (account.getToken() && status.tokenValid !== true) throw new Error('Account service unavailable')
   const identity = account.getIdentity()

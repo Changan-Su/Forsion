@@ -8,7 +8,7 @@ import { getApiBase, getToken, getWebAccount, installWebShim, redirectToLogin, r
 import { createCloudAmadeusBridge, setCloudNotify } from './amadeus/cloudBridge'
 import { installCloudCollab } from './amadeus/cloudCollab'
 import { openTargetWhenReady, takeOpenTarget } from './openTarget'
-import { showUnitBootError } from './unitBootError'
+import { isAccessStopped, showUnitAccessStopped, showUnitBootError } from './unitBootError'
 import { unitProjectionRoute } from './unitProjectionRoute'
 import type { UnitCloudCapabilities } from './unitCloudTransport'
 
@@ -69,7 +69,11 @@ async function bootstrap(): Promise<void> {
         if (meta.capabilities?.amadeus) await wireToast()
         if (target) void openTargetWhenReady(target)
       })
-      .catch((e) => { console.error('[unit-page] bootstrap failed:', e); showUnitBootError() })
+      .catch((e) => {
+        console.error('[unit-page] bootstrap failed:', e)
+        if (isAccessStopped(e)) showUnitAccessStopped(e.signOut)
+        else showUnitBootError()
+      })
   } else if (path.startsWith('/share/')) {
     // P3 公开分享 viewer:无鉴权、不加载主应用(轻量独立页)。
     void import('./sharePage')
@@ -118,5 +122,7 @@ async function bootstrap(): Promise<void> {
 }
 void bootstrap().catch((error) => {
   console.error('[tangu-web] Account bootstrap failed:', error)
-  if ((window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) showUnitBootError()
+  if (!(window as unknown as { __FORSION_UNIT_PAGE__?: unknown }).__FORSION_UNIT_PAGE__) return
+  if (isAccessStopped(error)) showUnitAccessStopped(error.signOut)
+  else showUnitBootError()
 })
