@@ -528,7 +528,7 @@ function evaluate(report, drop = DROP) {
 
 function printTable(t, report) {
   const flags = report.flags || {}
-  console.log(`\n════════ 方案第五节 13 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
+  console.log(`\n════════ 方案第五节 13 条 + 第 2 期第 5 步第 14 条(${flags.only ? `--only ${flags.only}` : '整套'}${t.drop ? `,负对照 drop-case=${t.drop}` : ''})════════`)
   for (const c of t.clauses) {
     console.log(`第 ${c.n} 条  ${c.status}`)
     for (const p of c.parts) {
