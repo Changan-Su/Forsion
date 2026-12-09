@@ -225,16 +225,17 @@ async function runC2() {
       const L = await c2Launch(home, stub.url, logs); app = L.app
       await settle(app, L.win)
       sp = await detailOf(app, L.win, C2.tally, 'Tally'); watch(sp)
-      if (NARROW) await c2Resize(app, sp, 390, 844); else await c2Resize(app, sp, 1280, 900)
+      // size first, then open the page again (the Store picks its narrow layout when it mounts, as in C1's narrow shot)
+      await c2Resize(app, sp, NARROW ? 390 : 1280, NARROW ? 844 : 900)
+      sp = await detailOf(app, L.win, C2.tally, 'Tally')
       await addonsTab(sp)
-      check('rows carry their buttons', await row(sp, C2.extra).locator('[data-addon-subscribe]').count() === 1 && await row(sp, C2.notes).locator('[data-addon-own]').count() === 1)
+      check('rows carry their buttons', await waitUntil(async () => await row(sp, C2.pro).locator('[data-addon-subscribe]').count() === 1 && await row(sp, C2.notes).locator('[data-addon-own]').count() === 1, 15_000))
       check('rows: nothing sticks out sideways', await c2Shot(sp, '1-rows') === 0)
-      await row(sp, C2.extra).locator('[data-addon-subscribe="off"]').click()
+      await row(sp, C2.pro).locator('[data-addon-subscribe="off"]').click()
       await sp.locator('[data-addon-confirm]').waitFor()
       check('confirm card: nothing sticks out sideways', await c2Shot(sp, '2-card') === 0)
       await sp.keyboard.press('Escape')
       sp = await installedTab(app, L.win)
-      if (NARROW) await c2Resize(app, sp, 390, 844)
       await sp.locator('[data-market-subscriptions]').waitFor({ timeout: 15_000 })
       check('Store › Installed: nothing sticks out sideways', await c2Shot(sp, '3-installed') === 0)
       if (LANG === 'en') check('English: no Chinese in the subscribed list', !CJK.test(await sp.locator('[data-market-subscriptions]').innerText()))
@@ -446,7 +447,7 @@ const runC1 = async () => {
     const errors = []
     const tabBtn = () => sp.locator('[data-market-detail-tab="addons"]')
 
-    const norm = (html) => html.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>').replace(/\b\d{4}[/-]\d{1,2}[/-]\d{1,2}[^<]*/g, '<date>').replace(/></g, '>\n<')
+    const normHtml = (html) => html.replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g, '<uuid>').replace(/\b\d{4}[/-]\d{1,2}[/-]\d{1,2}[^<]*/g, '<date>').replace(/></g, '>\n<')
     if (OFF) {
       // C2: Store › Installed first, in a fresh session (nothing has asked /features yet) — the subscribed list must not show
       await win.evaluate(() => window.tangu.openFloatingPanel({ id: 'market', title: 'Market', builtin: 'market', params: { nonce: Date.now() } }))
@@ -459,7 +460,7 @@ const runC1 = async () => {
       await sp.locator('.settings-nav-group button', { hasText: LANG === 'en' ? 'Installed' : '已安装' }).first().click()
       await sp.waitForTimeout(2500)
       check('switch off: Store › Installed has no subscribed list', await sp.locator('[data-market-subscriptions]').count() === 0)
-      fs.writeFileSync(path.join(OUT, `${tag}-off-installed.html`), norm(await sp.locator('.mk-body').evaluate((el) => el.innerHTML)))
+      fs.writeFileSync(path.join(OUT, `${tag}-off-installed.html`), normHtml(await sp.locator('.mk-body').evaluate((el) => el.innerHTML)))
       fs.writeFileSync(path.join(OUT, `${tag}-off-calls-installed.txt`), (await app.evaluate(() => globalThis.addonsCalls)).filter((c) => c.includes('/api/')).map((c) => c.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>')).join('\n') + '\n')
       sp = null
     }
@@ -483,7 +484,7 @@ const runC1 = async () => {
       await open(IDS.cloze, 'Cloze cards')
       await sp.waitForTimeout(1500)
       check('switch off: an add-on\'s own page has no Subscribe', await sp.locator('[data-addon-subscribe], [data-addon-own]').count() === 0)
-      fs.writeFileSync(path.join(OUT, `${tag}-off-addon-page.html`), norm(await sp.locator('.mk-detail').evaluate((el) => el.innerHTML)))
+      fs.writeFileSync(path.join(OUT, `${tag}-off-addon-page.html`), normHtml(await sp.locator('.mk-detail').evaluate((el) => el.innerHTML)))
       const calls = (await app.evaluate(() => globalThis.addonsCalls)).filter((c) => c.includes('/api/')).map((c) => c.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/g, '<id>'))
       fs.writeFileSync(path.join(OUT, `${tag}-off-calls.txt`), calls.join('\n') + '\n')
       check('switch off: no add-ons request', !calls.some((c) => c.includes('/addons')), calls.filter((c) => c.includes('/addons')).join(' '))

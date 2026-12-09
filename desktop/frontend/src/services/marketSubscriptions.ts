@@ -239,7 +239,7 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
   const device = readDevice(account)
   let installed = await env.installed()
   for (const s of list.items) {
-    if (env.epoch() !== started || (await env.account()) !== account) break // another account now: stop, install nothing more
+    if (env.epoch() !== started) break // another account now: stop, install nothing more (asked again before each install)
     const item = s.item
     const skip = (why: string) => { out.skipped[s.itemId] = why }
     // only what this account subscribes to, listed in the Store now, and an add-on of the note-plugin kind
