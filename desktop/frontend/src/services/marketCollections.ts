@@ -182,7 +182,8 @@ export type PlanSkip =
   | 'mine' // the user made it
   | 'version' | 'platform' // this Forsion / this system does not fit
   | 'noBase' | 'baseOld' | 'basePlaceholder' | 'baseClosed' // an original plugin: none named, too old here, not installable, add-ons closed
-  | 'baseUnavailable' // a missing original cannot be installed from the Store (does not fit here / Store version too low)
+  | 'baseUnavailable' // a missing original cannot be installed from the Store (does not fit here / could not be read)
+  | 'baseStoreOld' // a missing original's Store version is below what this entry needs (`storeOld`)
 export interface PlanEntry {
   addonId: string
   card: CollectionCard | null
@@ -193,6 +194,8 @@ export interface PlanEntry {
   detail: string | null
   /** Missing originals this entry waits for (their package ids). */
   needs: string[]
+  /** baseStoreOld: the Store's version of the original and what this entry needs. */
+  storeOld?: { version: string; need: string }
 }
 export interface PlanBase { p: AddonParentRef; name: string; read: BaseRead | null }
 export interface CollectionPlan { entries: PlanEntry[]; bases: PlanBase[] }
@@ -232,7 +235,7 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
         if (read && !read.ok) return skip('baseUnavailable', name)
         // the Store's version against this entry's own need (another entry needing a newer one does not rule this one out)
         const latest = read?.ok ? read.card.latestVersion : null
-        if (latest && p.minVersion && (compareAppVersions(latest, p.minVersion) ?? 0) < 0) return skip('baseUnavailable', name)
+        if (latest && p.minVersion && (compareAppVersions(latest, p.minVersion) ?? 0) < 0) return { ...skip('baseStoreOld', name), storeOld: { version: latest, need: p.minVersion } }
         // shown once: the strictest need of the entries that take it
         const prev = bases.get(p.packageId)
         if (!prev || (p.minVersion && (!prev.p.minVersion || (compareAppVersions(p.minVersion, prev.p.minVersion) ?? 0) > 0))) bases.set(p.packageId, { p, name, read })

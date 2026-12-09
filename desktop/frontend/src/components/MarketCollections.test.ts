@@ -138,6 +138,24 @@ describe('what an add-on touches (S7b) and content add-ons', () => {
     expect(q('[data-market-addon="c"] [data-addon-subscribe]')).toBeNull()
     expect(q('[data-market-addon="c"] [data-addon-content-facts]')!.textContent).toBe('1 file · 10 B')
   })
+  it('the Content chip: its own chip (never "Other"), its own empty state; a kind this client does not know falls into "Other"', async () => {
+    routes['GET /market/items/p-tally/addons'] = (req) => {
+      const kind = new URLSearchParams(req.path.split('?')[1] || '').get('kind')
+      const all = [addon('a1'), addon('c', { addon: { kind: 'content', parents: [] }, content: { files: 1, bytes: 10 } }), addon('t', { addon: { kind: 'theme', parents: [] } })]
+      const items = kind === 'content' ? [] : kind ? all.filter((x) => x.addon.kind === kind) : all // content: gone since the counts were read
+      return { status: 200, json: { closed: false, counts: { all: 3, content: 1, feature: 1, theme: 1 }, items, total: items.length, page: 1, pageSize: 20 } }
+    }
+    await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
+    await settle()
+    expect(qa('[data-addons-kind]').map((x) => x.dataset.addonsKind)).toEqual(['all', 'content', 'feature', 'other'])
+    expect(q('[data-addons-kind="content"]')!.textContent).toBe('Content1')
+    await click(q('[data-addons-kind="other"]'))
+    expect(qa('[data-market-addon]').map((x) => x.dataset.marketAddon)).toEqual(['t'])
+    await click(q('[data-addons-kind="content"]'))
+    expect(qa('[data-market-addon]')).toHaveLength(0)
+    expect(q('[data-addons-empty]')!.textContent).toBe('No add-ons of this kind yet.')
+  })
+
   it('the row\'s Subscribe is a quiet button (not the solid main one)', async () => {
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p-tally' }, store }))) })
     await settle()

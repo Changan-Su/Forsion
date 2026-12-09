@@ -104,7 +104,8 @@ describe('the plan on this device', () => {
     expect(reads.get('tally')?.ok).toBe(true)
     expect(reads.get('ink')?.ok).toBe(true) // read for whether it fits here; new enough is judged per entry
     const plan = planCollection([entry('a1', {}, {}, { minVersion: '1.1.0' }), entry('a2'), two], ctx({ plugins: [], baseReads: reads }))
-    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip, e.detail])).toEqual([['a1', 'install', null, null], ['a2', 'install', null, null], ['two', 'skip', 'baseUnavailable', 'Ink']])
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip, e.detail])).toEqual([['a1', 'install', null, null], ['a2', 'install', null, null], ['two', 'skip', 'baseStoreOld', 'Ink']])
+    expect(plan.entries[2].storeOld).toEqual({ version: '1.5.0', need: '2.0.0' })
     expect(plan.bases.map((b) => b.p.packageId)).toEqual(['tally'])
   })
 
@@ -114,7 +115,7 @@ describe('the plan on this device', () => {
     expect(draft.bases.map((b) => b.p.minVersion)).toEqual(['2.0.0'])
     const reads = await readPlanBases(draft, '2.15.0', async (id) => ({ id, name: 'Tally', latestVersion: '1.5.0' }) as MarketCard)
     const plan = planCollection(list, ctx({ plugins: [], baseReads: reads }))
-    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['old-need', 'install', null], ['new-need', 'skip', 'baseUnavailable']])
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([['old-need', 'install', null], ['new-need', 'skip', 'baseStoreOld']])
     expect(plan.bases.map((b) => [b.p.packageId, b.p.minVersion])).toEqual([['tally', '1.0.0']]) // the need of the entries still taking it
   })
 

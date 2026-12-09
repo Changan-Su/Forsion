@@ -95,6 +95,7 @@ registerMessages({
   'market.coll.sub.skip.basePlaceholder': { zh: '跳过：「{name}」还装不了', en: 'Skipped: "{name}" cannot be installed yet' },
   'market.coll.sub.skip.baseClosed': { zh: '跳过：「{name}」关掉了拓展', en: 'Skipped: "{name}" closed add-ons' },
   'market.coll.sub.skip.baseUnavailable': { zh: '跳过：「{name}」装不了', en: 'Skipped: "{name}" cannot be installed' },
+  'market.coll.sub.skip.baseStoreOld': { zh: '跳过：商店里的「{name}」是 {version}，它要 {need}', en: 'Skipped: the Store has "{name}" {version}; it needs {need}' },
   'market.coll.sub.absorbed': { zh: '原版 {version} 起自带这个功能，照样订阅。', en: 'The original plugin has this built in from {version}; it is still subscribed to.' },
   'market.coll.sub.absorbedNoVersion': { zh: '原插件的新版本已经自带这个功能，照样订阅。', en: 'A newer version of the original plugin has this built in; it is still subscribed to.' },
   'market.coll.sub.nothing': { zh: '这里没有能在这台订阅的拓展。', en: 'None of these add-ons can be subscribed to on this device.' },
@@ -456,7 +457,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
     if (r && r.outcome !== 'skipped') return pill(r.outcome === 'failed' ? t('market.coll.out.failed', { error: r.error || '' }) : t(`market.coll.out.${r.outcome}`), r.outcome === 'installed' || r.outcome === 'here' ? 'keep' : 'del')
     if (e.action === 'install') return pill(t('market.coll.sub.install'), 'keep')
     if (e.action === 'here') return pill(t('market.coll.sub.here'), 'keep')
-    return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '' }))
+    return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '', version: e.storeOld?.version ?? '', need: e.storeOld?.need ?? '' }))
   }
   return <Portal mark={{ 'data-collection-confirm': c.id }}>
     <DialogOverlay onMouseDown={() => { if (!busy) onClose() }}>
