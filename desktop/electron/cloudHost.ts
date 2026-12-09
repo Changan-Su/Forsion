@@ -46,6 +46,9 @@ export interface CloudHost {
     agentFiles?: {
       prepare(): Promise<void>
       baseline(path:string): Promise<{seq:number;hash:string;base?:string;pending:boolean}|null>
+      /** 12-09 起(可选,卡三 §6.4 / §10.2a):B 的两份影子严格读,只回 {seq, hash, pending}(contentSyncHost.HumanShadowVersions)。
+       *  scope 不是当前账号的 → settings 为 null;任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings。老宿主没有 → 不迁。 */
+      shadowVersions?(scope:string): Promise<import('./contentSyncHost').HumanShadowVersions>
     }
     /** 智库同步第 2 步起(可选):按库根的认领(契约 §3.7、实现期修订 H-1 第 5 条;contentSyncHost.contentSyncOwnershipV2)。
      *  有它 → 新 Extend 不再调 claim / changed;老宿主没有 → Extend 进兼容模式。claim / changed 原样留给老 Extend。 */

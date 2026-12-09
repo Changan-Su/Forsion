@@ -1,6 +1,6 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest'
 import {createHash} from 'node:crypto'
-import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,symlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 vi.mock('./amadeus/fs/vaultHandlers',()=>({withTextWriteLock:async(_p:string,fn:()=>Promise<void>)=>fn()}))
@@ -245,4 +245,69 @@ it('the host declares mirrorRetire { version: 1 } on CloudHost.contentSync (H3 f
  const block=main.slice(main.indexOf('      contentSync: {'),main.indexOf('      syncTargets: createSyncTargets()'))
  expect(block).toMatch(/\n\s+mirrorRetire: MIRROR_RETIRE,/)
  expect(block).toMatch(/ownership: contentSyncOwnershipV2\(\{[\s\S]*?\n\s+patchMirrorRetired: .*=> patchSyncOwnershipMirrorRetired\(/)
+})
+
+describe('card 3: the engine sync shadows read strictly for the new sync (shadowVersions)',()=>{
+ const origin='https://cloud.example.test/gateway',account=`${origin}::account-a`,H='a'.repeat(64),G='b'.repeat(64)
+ const scope=cloudAccountScope(origin,'account-a')
+ const humanShadow=()=>join(home,'human',`.cloudsync-${scope}.json`)
+ const partition=()=>join(home,'human','.account-settings',createHash('sha256').update(account).digest('hex').slice(0,32))
+ const write=(file:string,body:unknown)=>{mkdirSync(join(file,'..'),{recursive:true});writeFileSync(file,typeof body==='string'?body:JSON.stringify(body))}
+ const hooks=(id:string|null=account)=>agentContentHooks(home,()=>id)
+ it('no shadows yet: both empty, nothing thrown',async()=>{
+  expect(await hooks().shadowVersions(scope)).toEqual({human:{},settings:{},snapshot:{
+   human:{file:humanShadow(),sha256:null},settings:{file:join(partition(),'.cloudsync-settings.json'),sha256:null}}})
+ })
+ it('reads only {seq, hash, pending} for the keys the engine used, keyed by logical path; old entries come back with nulls, not missing',async()=>{
+  write(humanShadow(),{files:{
+   'CALENDAR.db':{seq:4,hash:H,base:'{"rows":[]}',lastCloudMtimeMs:9},
+   'MEMORY.md':{seq:2,hash:G,pending:{push:[H]}},
+   'HUMAN.md':{hash:H},
+   'WidgetData/w_1/data.db':{seq:0,hash:G},
+   'Settings/calendar.db':{seq:9,hash:H},
+   'Widgets/w_1.json':{seq:1,hash:H},
+  }})
+  write(join(partition(),'.cloudsync-settings.json'),{files:{'Settings/calendar.db':{seq:5,hash:G},'CALENDAR.db':{seq:1,hash:H}}})
+  const r=await hooks().shadowVersions(scope)
+  expect(r.human).toEqual({
+   'human/CALENDAR.db':{seq:4,hash:H,pending:false},
+   'human/MEMORY.md':{seq:2,hash:G,pending:true},
+   'human/HUMAN.md':{seq:null,hash:H,pending:false},
+   'human/WidgetData/w_1/data.db':{seq:0,hash:G,pending:false},
+  })
+  // 分区之前的旧账(human 那份里的 Settings/…)不回:设置只认分区那份
+  expect(r.settings).toEqual({'human/Settings/calendar.db':{seq:5,hash:G,pending:false}})
+  expect(r.snapshot.human.sha256).toBe(createHash('sha256').update(readFileSync(humanShadow())).digest('hex'))
+  expect(r.snapshot.settings!.sha256).toBe(createHash('sha256').update(readFileSync(join(partition(),'.cloudsync-settings.json'))).digest('hex'))
+  expect(JSON.stringify(r)).not.toContain('rows')
+ })
+ it('a damaged shadow throws a fixed code instead of reading as empty, and never half an answer',async()=>{
+  for(const bad of ['', '{"files":', '{"files":{"CALENDAR.db":{"seq":"4"}}}', '{"files":[]}']){
+   write(humanShadow(),bad)
+   await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:human')
+  }
+  write(humanShadow(),{files:{'HUMAN.md':{seq:1,hash:H}}});mkdirSync(partition(),{recursive:true});writeFileSync(join(partition(),'.cloudsync-settings.json'),Buffer.from([0xff,0xfe]))
+  await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:settings')
+ })
+ it('a symlink or a non-regular file on the way is unreadable, not missing',async()=>{
+  const real=join(home,'elsewhere');mkdirSync(real,{recursive:true});writeFileSync(join(real,'s.json'),JSON.stringify({files:{}}))
+  mkdirSync(join(home,'human'),{recursive:true});symlinkSync(join(real,'s.json'),humanShadow())
+  await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:human')
+  rmSync(humanShadow());mkdirSync(humanShadow())
+  await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:human')
+  rmSync(humanShadow(),{recursive:true});mkdirSync(join(home,'human','.account-settings'),{recursive:true});symlinkSync(real,partition())
+  await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:settings')
+ })
+ it('another account\'s scope reads its human shadow for root ownership, but never a settings partition; a bad scope is refused',async()=>{
+  const other=cloudAccountScope(origin,'account-b')
+  write(join(home,'human',`.cloudsync-${other}.json`),{files:{'CALENDAR.db':{seq:1,hash:H}}})
+  write(join(partition(),'.cloudsync-settings.json'),{files:{'Settings/calendar.db':{seq:5,hash:G}}})
+  const r=await hooks().shadowVersions(other)
+  expect(r.human).toEqual({'human/CALENDAR.db':{seq:1,hash:H,pending:false}})
+  expect(r.settings).toBeNull();expect(r.snapshot.settings).toBeNull()
+  // 登出 / 换了账号:这个 scope 不再是当前账号,设置分区一样不读
+  expect((await hooks(null).shadowVersions(scope)).settings).toBeNull()
+  expect((await hooks(`${origin}::account-b`).shadowVersions(scope)).settings).toBeNull()
+  for(const bad of ['../x','default',scope.toUpperCase(),scope+'0',''])await expect(hooks().shadowVersions(bad)).rejects.toThrow('invalid_scope')
+ })
 })

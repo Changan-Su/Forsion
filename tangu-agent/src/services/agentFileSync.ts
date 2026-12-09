@@ -13,6 +13,7 @@ import { getAgent, listAgents, parseAgentConfig, trashAgent, resolveMemorySlug, 
 import { diff3Merge } from 'node-diff3';
 import { splitLogBlocks, mergeBlocks, mergeLogHeaders } from './memorySync.js';
 import { migrateScheduleFile } from './agentSchedule.js';
+import { parseSyncShadow, type SyncShadowEntry } from '../contracts/agentSyncShadow.js';
 import { agentSlugLocalOnly, isReadableSettingsDb, isSettingsContentPath, logText, mergeAgentSyncContent, mergeSettingsDb, neverConflictCopy, serializeTombstones, SETTINGS_MAX_BYTES, type AgentMergeDeps } from '../contracts/agentSyncRules.js';
 import { AgentFileConflictError, type AgentFilesBrain, type AgentFileMeta, type AgentFileContent } from '../seams/cloudBrain.js';
 import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncIdentity, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval } from './cloudSyncAccount.js';
@@ -29,9 +30,8 @@ const sha256 = (value: Buffer | string): string => createHash('sha256').update(v
 type Guard = () => void;
 type Category = 'DEF' | 'MEM';
 const categoryOf = (p: string): Category => p === 'MEMORY.md' || p === TOMBSTONES || p.startsWith('LOG/') ? 'MEM' : 'DEF';
-/** base:可合并的文件(human/ 那几份、USER.md)记下上次两边一致时的原文,两边都改了就拿它三方合并,不再整份出副本。 */
-/** pending:可合并的文件推送 / 落盘之前先标上,确认了才换成新影子(见 reconcileFile 的 unsure)。push = 从这条的 seq 带 CAS 推出去、还没确认的那几份内容的哈希。 */
-interface PrevEntry { seq?: number; hash?: string; lastCloudMtimeMs?: number; base?: string; pending?: { push?: string[] } }
+/** 影子一条的形状(base / pending 的意思)见 contracts/agentSyncShadow.ts;pending 的用法见 reconcileFile 的 unsure。 */
+type PrevEntry = SyncShadowEntry;
 interface PrevState { files: Record<string, PrevEntry> }
 const emptyResult = (): AgentFileSyncResult => ({ ok: true, agents: 0, pushed: 0, pulled: 0, deleted: 0, skipped: 0, conflicts: 0 });
 function fail(result: AgentFileSyncResult, e: unknown): void {
@@ -45,35 +45,14 @@ function readPrev(dir: string, scope: string, root = agentsDir()): PrevRead {
 /** 同步影子(`.cloudsync-<账号>.json`、设置分区的 `.cloudsync-settings.json`)读出来的样子(12-09,和 human/.legacy-mirror.json 同一口径)。
  *  只有文件确实不存在(ENOENT)才是「还没同步过」= 空。读出错、零字节、不是合法 UTF-8、JSON 坏了、形状不对都是「不知道」:
  *  原来当成空,没有基线就按第一次见面合(一边删掉的行从另一边并回来),persist() 再把坏的那份盖掉。
- *  现在调用方这个槽这一轮整个不同步、不写回、不动坏文件,记一笔(结果的 unreadable,经 /agent/sync/status 看得到),下一轮再试。 */
+ *  现在调用方这个槽这一轮整个不同步、不写回、不动坏文件,记一笔(结果的 unreadable,经 /agent/sync/status 看得到),下一轮再试。
+ *  怎么判读得懂在 contracts/agentSyncShadow.ts(桌面宿主读同一份影子给新同步时用同一个判断)。 */
 type PrevRead = { ok: true; prev: PrevState } | { ok: false; reason: string };
-const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
-const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 function readPrevFile(root: string, file: string): PrevRead {
   let bytes: Buffer | null;
   try { bytes = readSyncBytes(root, file); } catch (e) { return { ok: false, reason: e instanceof Error ? e.message : String(e) }; }
-  if (bytes === null) return { ok: true, prev: { files: {} } };
-  if (!bytes.length) return { ok: false, reason: 'empty file' };
-  let text: string;
-  try { text = strictUtf8.decode(bytes); } catch { return { ok: false, reason: 'not valid UTF-8' }; }
-  let value: unknown;
-  try { value = JSON.parse(text); } catch { return { ok: false, reason: 'not valid JSON' }; }
-  // 历代写入方都写 `{ files }`;条目里认识的字段类型不对也算坏(哈希读成数字会被当成「本机改过」)。不认识的字段(老版本的 size / mtimeMs)照留
-  const files = isRecord(value) ? value.files : undefined;
-  if (!isRecord(files) || !Object.values(files).every(validPrevEntry)) return { ok: false, reason: 'unexpected shape' };
-  return { ok: true, prev: { files: files as Record<string, PrevEntry> } };
-}
-// 哈希都是 sha256 hex(本机算的、服务端 content_hash 都是);seq 是服务端的整数版本号。类型对、值不对(哈希写成 "broken"、seq 写成 1e309)
-// 同样会被误读:本机没动的文件被当成改过、基线因哈希对不上被丢 —— 一样按读不懂处理(Codex 复核)
-const SHA256 = /^[a-f0-9]{64}$/i;
-function validPrevEntry(e: unknown): boolean {
-  if (!isRecord(e)) return false;
-  const absent = (v: unknown): boolean => v === undefined || v === null; // null 读的地方都按没有处理
-  if (!absent(e.seq) && !(Number.isSafeInteger(e.seq) && (e.seq as number) >= 0)) return false;
-  if (!absent(e.hash) && !(typeof e.hash === 'string' && SHA256.test(e.hash))) return false;
-  if (!absent(e.lastCloudMtimeMs) && !Number.isFinite(e.lastCloudMtimeMs)) return false;
-  if (e.base !== undefined && typeof e.base !== 'string') return false;
-  return e.pending === undefined || (isRecord(e.pending) && (e.pending.push === undefined || (Array.isArray(e.pending.push) && e.pending.push.every((h) => typeof h === 'string' && SHA256.test(h)))));
+  const parsed = parseSyncShadow(bytes);
+  return parsed.ok ? { ok: true, prev: { files: parsed.files } } : parsed;
 }
 /** 本机的同步记录读不懂:这个槽这一轮跳过(不算失败,ok / error 不动),记进结果、打一条日志。 */
 function skipUnreadable(result: AgentFileSyncResult, what: string, reason?: string): void {
