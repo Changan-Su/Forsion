@@ -641,6 +641,12 @@ export function installSandboxHook(): void {
   if (!self) return
   const pid = self.pluginId
   const main = windowKind() === 'main'
+  // 宿主自动跑样例的那一份(12-09):页面里的 alert / confirm / prompt 也当场按「用户取消」答,不弹(主进程那边的系统对话框在 sandboxChild.ts)
+  if (self.samples) {
+    window.alert = () => {}
+    window.confirm = () => false
+    window.prompt = () => null
+  }
   watchNotices()
   if (main && !self.stage) {
     pureRibbon(pid)

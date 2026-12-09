@@ -5,6 +5,7 @@ import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, r
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
+import { createAddonSampleRunner } from './addonSamples'
 import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
@@ -785,6 +786,40 @@ describe('拓展样例', () => {
     const rep = JSON.parse((await sbx.exec('samples', {})).text!).samples
     expect(rep.cases).toEqual([{ name: 'fine', outcome: 'passed' }])
     expect(rep.error).toMatch(/^case "hangs", step 2: the command did not finish/)
+    await sbx.dispose()
+  })
+
+  it('样例实例起的子进程带 samples 段:baseData 照 startQuiet 给的(缺省 false);开发沙箱不带;样例实例每次都起新的', async () => {
+    const home = tmp(); installBase(home)
+    const info = (f: ReturnType<typeof fakeSpawn>, i: number) => JSON.parse(f.seen[i].env.FORSION_SANDBOX_INFO!)
+    const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { copyPackage: copy, base: 'samples' })
+    const dir = pluginDir()
+    expect((await sbx.startQuiet(dir)).ok).toBe(true)
+    expect(info(f, 0).samples).toEqual({ baseData: false })
+    expect((await sbx.startQuiet(dir, { baseData: true })).ok).toBe(true)
+    expect(f.seen).toHaveLength(2) // 同一个目录也重起:授权在起进程时写进去
+    expect(info(f, 1).samples).toEqual({ baseData: true })
+    await sbx.dispose()
+    const fd = fakeSpawn({ states: ['running'] })
+    const dev = sandbox(home, fd, { copyPackage: copy })
+    await dev.exec('start', { dir: pluginDir() })
+    expect(info(fd, 0).samples).toBeUndefined()
+    await dev.dispose()
+  })
+
+  it('经子进程到运行器:子进程回「setup 等不到」(commandAnswer 的 timeout)→ 运行器判跑不起来 · 超时,不判没过;请求带着 waitMs', async () => {
+    const home = tmp(); installBase(home)
+    const addon = sampleAddon({ cases: [{ name: 'late', steps: [{ command: 'late' }], expect: { equals: 1 } }] })
+    cpSync(addon, join(home, 'plugins', 'flashcards-read-aloud'), { recursive: true })
+    const f = fakeSpawn({ states: ['running'], command: () => ({ error: 'the add-on or its base plugin was still setting up (its setup had not finished)', timeout: true }) })
+    const sbx = sandbox(home, f, { copyPackage: copy, base: 'samples' })
+    const r = createAddonSampleRunner({ sandbox: sbx, forsionHome: () => home, addonsEnabled: () => true, copyPackage: copy, log: () => {} })
+    expect(await r.run({ folder: 'flashcards-read-aloud', id: 'flashcards-read-aloud', version: '0.1.0', baseVersion: '1.3.0', baseData: false }))
+      .toEqual({ result: 'unrunnable', reason: 'timeout', detail: 'the add-on or its base plugin was still setting up (its setup had not finished)' })
+    expect(f.reqs.filter((x) => x.op === 'command').map((x) => x.args)).toEqual([{ command: 'late', args: {}, waitMs: expect.any(Number) }])
+    expect(JSON.parse(f.seen[0].env.FORSION_SANDBOX_INFO!).samples).toEqual({ baseData: false })
+    expect(existsSync(sandboxPaths(home, 'flashcards-read-aloud', 'samples').root)).toBe(false) // 跑完清空
     await sbx.dispose()
   })
 

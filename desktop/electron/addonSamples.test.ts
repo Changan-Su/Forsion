@@ -27,16 +27,18 @@ function installAddon(home: string, samples: unknown = CASES, extra: Record<stri
   writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'flashcards-next', name: 'Next review', version: '0.2.0', main: 'main.js', apiVersion: 2, extends: { id: 'flashcards' }, samples: 'samples.json', ...extra }))
   writeFileSync(join(d, 'main.js'), '')
   if (samples !== null) writeFileSync(join(d, 'samples.json'), typeof samples === 'string' ? samples : JSON.stringify(samples))
-  return { folder: 'flashcards-next', id: 'flashcards-next', version: '0.2.0', baseVersion: '2.0.0' }
+  return { folder: 'flashcards-next', id: 'flashcards-next', version: '0.2.0', baseVersion: '2.0.0', baseData: false }
 }
 
 type Step = (command: string, args?: Record<string, unknown>) => AddonSampleStepAnswer | Promise<AddonSampleStepAnswer>
 /** 假的样例槽位:记下起停、清空;start 回的状态可以改。 */
 function fakeSandbox(home: string, o: { step?: Step; status?: Record<string, unknown> | null; startOk?: boolean; startDelayMs?: number; wipeOk?: boolean } = {}) {
   const log: string[] = []
+  const starts: { dir: string; baseData?: boolean }[] = []
   const sandbox = {
-    startQuiet: async (dir: string) => {
+    startQuiet: async (dir: string, so: { baseData?: boolean } = {}) => {
       log.push(`start ${dir}`)
+      starts.push({ dir, baseData: so.baseData })
       if (o.startDelayMs) await new Promise((r) => setTimeout(r, o.startDelayMs))
       if (o.startOk === false) return { ok: false, code: 'error' as const, error: 'the sandbox window did not start in time' }
       const st = o.status === null ? null : { state: 'running', addon: { found: true, version: '2.0.0' }, ...o.status }
@@ -49,7 +51,7 @@ function fakeSandbox(home: string, o: { step?: Step; status?: Record<string, unk
     },
     wipe: async (id: string) => { log.push(`wipe ${id}`); return o.wipeOk ?? true },
   }
-  return { sandbox, log }
+  return { sandbox, log, starts }
 }
 const copy = async (src: { dir: string; folder: string }, to: string): Promise<void> => { cpSync(src.dir, join(to, src.folder), { recursive: true }) }
 

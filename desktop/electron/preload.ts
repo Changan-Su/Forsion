@@ -384,7 +384,7 @@ const api = {
   /** 「插件拓展」本次启动开着吗(测试性,缺省关;主进程启动时读一次,拨开关重启才生效)。同步:渲染层登记第一条插件命令前就要知道。 */
   pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
   /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
-  addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
+  addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 本窗口订阅着的在飞 run 数(「有会话运行时不休眠」,开关与判定在主进程 keepAwake.ts)。 */
   reportRunningSessions: (count: number): void => ipcRenderer.send('power:running', count),
   /** 在跑 / 等你的会话(托盘 / 菜单栏列出,借鉴 Comma 2.6);各窗口各报一份、主进程按窗口并起来,清洗在 tray.ts sanitizeTraySessions。 */

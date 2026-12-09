@@ -640,7 +640,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     if (ev === 'forward' && (msg.kind === 'url' || msg.kind === 'file') && typeof msg.value === 'string') deps.onChildEvent({ event: 'forward', kind: msg.kind, value: msg.value.slice(0, 4096) })
   }
 
-  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn): Promise<Child> {
+  async function spawnChild(dir: string, manifest: SandboxManifest, sessionId?: string, stage?: StageSpawn, samples?: { baseData: boolean }): Promise<Child> {
     const home = deps.forsionHome()
     const paths = sandboxPaths(home, manifest.pluginId, folder)
     const dirs = [paths.userData, `${paths.userData}-dev`, paths.home, paths.workspace, paths.vault]
@@ -679,7 +679,9 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const server = createServer()
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(sockPath, () => { server.off('error', reject); resolve() }) })
     const ui = stage ? stage.ui : deps.ui()
-    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}) })
+    // 样例实例(samples/)恒带 samples 段:子进程据此对话框一律取消、读原插件数据照 baseData(缺省 = 不给),不按开发副本算(12-09)
+    const samplesInfo = folder === 'samples' ? { samples: { baseData: samples?.baseData === true } } : {}
+    const info = JSON.stringify({ pluginId: manifest.pluginId, name: manifest.name, version: manifest.version, dir, vault: paths.vault, root: paths.root, ui, ...(stage ? { stage: stage.info } : {}), ...samplesInfo })
     const args = [...deps.appArgs, `--user-data-dir=${paths.userData}`, `--lang=${ui.locale === 'en' ? 'en' : 'zh-CN'}`, ...(stage?.args ?? []), ...(deps.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [])]
     const dropServer = (): void => { server.close(); if (deps.platform !== 'win32') void rm(sockPath, { force: true }) }
     let proc: ChildProcess
@@ -806,7 +808,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     return false
   }
 
-  async function start(dir: string, sessionId?: string, opts: { shot?: boolean } = {}): Promise<SandboxResult> {
+  async function start(dir: string, sessionId?: string, opts: { shot?: boolean; samples?: { baseData: boolean } } = {}): Promise<SandboxResult> {
     if (disposed) return { ok: false, code: 'error', error: 'Forsion is quitting' }
     const manifest = await readSandboxManifest(dir)
     let c = child && !child.exited ? child : null
@@ -818,12 +820,14 @@ export function createPluginSandbox(deps: SandboxDeps) {
     const base = manifest.extendsId ? await findSandboxBase(deps.forsionHome(), manifest.extendsId).catch(() => null) : null
     const needs = await sandboxNeedsKey(dir, manifest.extendsId, base)
     if (c && (c.dir !== dir || c.manifest.pluginId !== manifest.pluginId || c.needs !== needs)) { await stop(); c = null }
+    // 样例实例每次都起一份新的(读数据的授权写在起进程时的 info 里,不能沿用上一份的)
+    if (c && folder === 'samples') { await stop(); c = null }
     if (c) {
       // 同一个插件:就地重载(改过 manifest 也算),不重开窗口
       if (sessionId) c.sessionId = sessionId
       await request(c, 'reload', {}, 30_000)
     } else {
-      c = await spawnChild(dir, manifest, sessionId)
+      c = await spawnChild(dir, manifest, sessionId, undefined, opts.samples)
     }
     await refreshInstalled(c)
     const st = await settle(c)
@@ -1099,7 +1103,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     },
     state: publicState,
     /** 样例(第 2 期第 4 步):起一份、不截图(窗口照旧压在下面、不抢前台)。 */
-    startQuiet: (dir: string): Promise<SandboxResult> => serial(() => start(dir, undefined, { shot: false })).catch(fail),
+    startQuiet: (dir: string, o: { baseData?: boolean } = {}): Promise<SandboxResult> => serial(() => start(dir, undefined, { shot: false, samples: { baseData: o.baseData === true } })).catch(fail),
     /** 样例的一步(见 stepIn)。和起停排同一队。 */
     step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
       serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),

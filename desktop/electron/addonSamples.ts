@@ -34,6 +34,9 @@ export interface AddonSampleRequest {
   version: string
   /** 要核对的原插件版本(渲染层此刻装着的那一版)。 */
   baseVersion: string
+  /** 这个拓展在用户那份里此刻能不能读原插件另存的数据(主窗按真实的闸算好带来;12-09)。沙箱照它放行 / 拒绝,
+   *  不按开发副本给「本机做的」—— 不然样例在沙箱里读得到、用户那份读不到,出假绿。 */
+  baseData: boolean
 }
 
 export interface AddonSampleRunnerDeps {
@@ -103,7 +106,7 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
       try { stagedText = await readSamplesFile(staged) } catch (e) { return { result: 'unrunnable', reason: 'unreadable', detail: msg(e) } }
       const samples = parseAddonSamples(stagedText)
       if (!samples.ok) return { result: 'unrunnable', reason: 'unreadable', detail: samples.error }
-      const started = await o.sandbox.startQuiet(staged)
+      const started = await o.sandbox.startQuiet(staged, { baseData: req.baseData === true })
       if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
       if (!started.ok) return { result: 'unrunnable', reason: 'sandbox', detail: started.error ?? 'the sandbox did not start' }
       const status = (() => { try { return JSON.parse(started.text ?? '') as { state?: string; setupError?: string | null; blocked?: string | null; addon?: { found?: boolean; version?: string } | null } } catch { return null } })()
@@ -124,7 +127,7 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
 
   /** 跑一轮(排队;从轮到它开始计时;同一个请求在排 / 在跑就并进去)。永不抛错:出了岔子都是「跑不起来」。 */
   function run(req: AddonSampleRequest): Promise<AddonSampleRun> {
-    const key = JSON.stringify([req.folder, req.id, req.version, req.baseVersion])
+    const key = JSON.stringify([req.folder, req.id, req.version, req.baseVersion, req.baseData === true])
     const hit = inflight.get(key)
     if (hit) return hit
     const p = chain.then(async (): Promise<AddonSampleRun> => {

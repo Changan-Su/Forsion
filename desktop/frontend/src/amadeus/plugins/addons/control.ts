@@ -73,7 +73,7 @@ import type { AmadeusPlugin } from '../types'
 import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './attribution'
 import { addonsEnabled } from './flag'
 import { checkCommandTarget } from './commands'
-import { addonDataFieldsAt, addonMadeHere, baseSealed } from './data'
+import { addonBaseDataAllowed, addonDataFieldsAt, baseSealed } from './data'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
@@ -1016,7 +1016,7 @@ function probeData(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: r
     const fieldsAt = (v: string) => addonDataFieldsAt(a.id, v)
     if (rec.value.pending?.to === base.version) { judgeAddonData({ addonId: a.id, base: at, fieldsAt, write: true }); continue }
     if (probedAt.get(a.id) === `${base.id}@${base.version}`) continue
-    if (baseSealed(base) || !addonMadeHere(a, snap.plugins)) continue
+    if (baseSealed(base) || !addonBaseDataAllowed(a, snap.plugins)) continue
     const bridge = amadeus?.peekPluginData
     if (!bridge) continue
     probedAt.set(a.id, `${base.id}@${base.version}`)
@@ -1064,7 +1064,8 @@ function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
 function startSamples(snap: ReturnType<AddonStoreHost['snapshot']>): void {
   for (const a of snap.plugins) {
     const base = sampleRunnable(a, snap)
-    if (base) startAddonSampleRun(a, base, () => { bumpViews(); host?.reconcile(); scheduleCheckup() })
+    // 带上这个拓展在这一份里读原插件数据的真实结论:样例沙箱照它放行 / 拒绝(不按开发副本给「本机做的」)
+    if (base) startAddonSampleRun(a, base, () => { bumpViews(); host?.reconcile(); scheduleCheckup() }, addonBaseDataAllowed(a, snap.plugins))
   }
 }
 

@@ -93,6 +93,21 @@ export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'de
   return !plugins.some((p) => p.id !== self.id && p.id.startsWith('market-') && p.packageId === pkg)
 }
 
+/** 读原插件另存的 JSON / 数据文件夹的闸(读的时候、数据核对的探测都用它;以后安装卡上的授权也接在这里)。
+ *  宿主自动跑样例的沙箱(window.tangu.sandbox.self.samples,12-09)里:被测拓展照主窗带来的结论(baseData)放行或拒绝,
+ *  不按开发副本算「本机做的」—— 样例的结论要和用户那份里一样;那个沙箱里别的拓展一律不给。 */
+export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[]): boolean {
+  const sbx = sampleSandboxSelf()
+  if (sbx) return !!self && self.id === sbx.pluginId && sbx.samples.baseData === true
+  return addonMadeHere(self, plugins)
+}
+function sampleSandboxSelf(): { pluginId: string; samples: { baseData: boolean } } | null {
+  try {
+    const s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self : undefined
+    return s && s.samples && typeof s.samples === 'object' ? { pluginId: s.pluginId, samples: s.samples } : null
+  } catch { return null }
+}
+
 /** 原插件封没封(按它的包名,也认运行身份)。 */
 export const baseSealed = (base: Pick<AmadeusPlugin, 'id' | 'packageId'>): boolean =>
   SEALED_BASES.has(base.packageId ?? base.id) || SEALED_BASES.has(base.id)
@@ -301,7 +316,7 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     const base = plugins.find((p) => p.id === env.base.id)
     if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
     if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
-    if (!addonMadeHere(plugins.find((p) => p.id === env.addonId), plugins)) {
+    if (!addonBaseDataAllowed(plugins.find((p) => p.id === env.addonId), plugins)) {
       throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
     }
     touch(what)

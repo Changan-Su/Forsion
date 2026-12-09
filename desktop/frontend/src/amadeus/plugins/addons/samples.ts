@@ -110,7 +110,7 @@ function backupKey(k: string, now: number): string {
 const inSandbox = (): boolean => {
   try { return typeof window !== 'undefined' && !!window.tangu?.sandbox?.self } catch { return false }
 }
-const bridge = (): ((req: { folder: string; id: string; version: string; baseVersion: string }) => Promise<unknown>) | null => {
+const bridge = (): ((req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean }) => Promise<unknown>) | null => {
   try { const fn = typeof window !== 'undefined' ? window.tangu?.addonsRunSamples : undefined; return typeof fn === 'function' ? fn : null } catch { return null }
 }
 
@@ -205,15 +205,16 @@ function record(addonId: string, baseId: string, key: string, run: AddonSampleRu
   }
 }
 
-/** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。 */
-export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done: () => void): boolean {
+/** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。
+ *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。 */
+export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done: () => void, baseData = false): boolean {
   const run = bridge()
   if (!run || !a.dir || !base.version) return false
   const key = pairKey(a.version, base.version)
   const tag = `${a.id}|${key}`
   if (inFlight.has(tag)) return false
   inFlight.add(tag)
-  const req = { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version }
+  const req = { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version, baseData }
   // 轮到它才发、才开始计时(见 ADDON_SAMPLES_CLIENT_MS)
   const turn = queue.then(() => {
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -59,7 +59,7 @@ const V_SLOTS = {
 }
 
 /** V / VO 段合进来之后在这里列它跑出来的全部 id(含不对到 13 条的,比如真鼠标拖动排序):整套时核用例集合用,缺一条就红。 */
-const UPGRADE_IDS = [...range('V', 1, 28), ...range('VO', 1, 7)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信);V19–V24 / VO7:第 2 期第 3 步(换版前先查、先别更新);V25–V28:第 2 期第 4 步(拓展自带的样例)
+const UPGRADE_IDS = [...range('V', 1, 32), ...range('VO', 1, 7)] // V15 / V16:第 2 期第 1 步(按版本落盘的两份记录);V17 / V18:第 2 期第 2 步(数据格式变了、换版汇总信);V19–V24 / VO7:第 2 期第 3 步(换版前先查、先别更新);V25–V32:第 2 期第 4 步(拓展自带的样例;V29–V32 为 12-09 补的落点 / 读数据闸 / 异步 setup / 对话框)
 
 /** 冒烟结果的 id:名字开头那一段(O1 / SO / UO1 / TO8 / OLDK3 / V2 …);「台架跑完」这类没有 id。 */
 const idOf = (name) => (String(name).match(/^([A-Z]{1,5}\d{0,3})(?=\s)/) || [])[1] || null
@@ -91,6 +91,7 @@ const UNIT_FILES = {
   samplesRunner: ['desktop', 'electron/addonSamples.test.ts'],
   sandbox: ['desktop', 'electron/pluginSandbox.test.ts'],
   samples: ['desktop', 'frontend/src/amadeus/plugins/addons/samples.test.ts'],
+  sandboxChild: ['desktop', 'electron/sandboxChild.test.ts'],
   sandboxTool: ['agent', 'src/tools/builtin/pluginSandbox.test.ts'],
   bundles: ['agent', 'src/plugins/bundles.test.ts'],
   mobile: ['mobile', 'scripts/plugin-host.test.cjs'],
@@ -141,6 +142,14 @@ const CLAUSES = [
     { text: '(第 2 期第 4 步)样例自己的沙箱槽位:排队、整轮超时、不截图、跑完清空;不顶掉开发沙箱也不被它顶掉;命令带回返回值(纯数据、有上限);plugin_sandbox 的 samples 动作逐条报',
       smoke: ['V28'], units: [ud('sandbox', '拓展样例', 7), u('samplesRunner', '排队一个个跑'), ud('samplesShared', '命令的返回值', 2),
         u('sandboxTool', 'command 跑完带回返回值'), u('sandboxTool', 'samples(12-09)')] },
+    { text: '(第 2 期第 4 步补)样例经插件接口写的文件(工作文件夹、库里的笔记、插件数据)都落在样例槽位里,用户那份的智库 / 工作区 / 插件数据不变;样例子进程的宿主文件 IPC 与真实窗口同一套(同一个 preload、同一批处理器)',
+      smoke: ['V29'] },
+    { text: '(第 2 期第 4 步补)样例沙箱里拓展读原插件数据的闸 = 用户那份此刻的结论(主窗带过去),不按开发副本给「本机做的」;没授权的照实读不到',
+      smoke: ['V30'], units: [u('data', '宿主自动跑样例的沙箱'), u('sandboxChild', 'samples 段'), u('sandbox', '样例实例起的子进程带 samples 段')] },
+    { text: '(第 2 期第 4 步补)setup 是异步的拓展:等得到照常跑;等不到 = 跑不起来 · 超时、照常启用(经子进程到运行器)',
+      smoke: ['V31'], units: [u('sandboxChild', 'command 的回答'), u('sandbox', '经子进程到运行器')] },
+    { text: '(第 2 期第 4 步补)样例子进程里的系统对话框与页面 alert / confirm / prompt 当场按「用户取消」答,不等、不显示',
+      smoke: ['V32'], units: [u('sandboxChild', '消息框按「用户取消」答')] },
     { text: '(第 2 期第 2 步)原插件换版后拓展读过的字段没了 / 类型变了:只停它读 JSON(data-changed,不当空),别的挂接照跑;「仍然启用」按拓展 + 原插件版本落盘;退回放行过的那一版自动放开;只认正面证据',
       smoke: ['V17'], units: [u('dataCheck', '没了:父对象还在'), u('dataCheck', '类型变了:字段还在'), u('dataCheck', '父对象没了:只算父那一条'), u('dataCheck', '路径经过空数组'),
         u('dataCheck', '版本没变不判'), u('dataCheck', '仍拿 1.0 读过的字段比'), u('dataCheck', '「仍然启用」:按「拓展 + 原插件版本」落盘'), u('dataCheck', '退回放行过的那一版'),

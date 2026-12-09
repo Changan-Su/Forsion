@@ -6890,7 +6890,7 @@ ipcMain.handle('addons:runSamples', (e, req: unknown) => {
   if (!isTrustedSender(e) || !addonSampleRunner || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
   const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
-  return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion) })
+  return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true })
 })
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,

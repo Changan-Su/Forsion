@@ -130,7 +130,8 @@ describe('① 什么时候跑 / ② 先扣着再启用', () => {
     expect(active('flashcards')).toBe(true)
     expect(active('next')).toBe(false)
     expect(status('next')).toMatchObject({ state: 'sample-checking', holdReason: 'sample-checking', sample: { kind: 'checking' } })
-    expect(runs.map((r) => r.req)).toEqual([{ folder: 'flashcards-next', id: 'next', version: '0.1.0', baseVersion: '2.0.0' }])
+    // baseData = 这个拓展在这一份里读原插件数据的真实结论(商店 / 手放的拓展:不给)
+    expect(runs.map((r) => r.req)).toEqual([{ folder: 'flashcards-next', id: 'next', version: '0.1.0', baseVersion: '2.0.0', baseData: false }])
     expect(env.inbox).toEqual([]) // 汇总信等样例
     runs[0].resolve({ result: 'passed', cases: 2 })
     await settle(12)
