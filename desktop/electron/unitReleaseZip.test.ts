@@ -78,6 +78,9 @@ describe('uploaded plugin package archives', () => {
     await refused(notZip, /Not a ZIP archive/)
     await refused(await zipOf([['pkg/manifest.json', manifest[1]]]), /manifest\.json must be at the root/)
     await refused(await zipOf([manifest, ['a.js', 'a'], ['b.js', 'b']]), /more than 2 entries/, { bytes: 1e9, entries: 2 })
+    // Folders implied by the entries count too, and nesting is bounded.
+    await refused(await zipOf([manifest, ['a/b/c/d/e/f.js', 'x']]), /more than 6 files and folders/, { bytes: 1e9, entries: 3 })
+    await refused(await zipOf([manifest, [Array(129).fill('d').join('/') + '.js', 'x']]), /nested too deeply/)
     // A small archive that expands past the cap stops while unpacking.
     const bomb = await zipOf([manifest, ['zeros.bin', Buffer.alloc(4 * 1024 * 1024)]])
     expect((await stat(bomb)).size).toBeLessThan(64 * 1024)

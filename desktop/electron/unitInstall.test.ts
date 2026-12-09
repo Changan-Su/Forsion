@@ -186,7 +186,8 @@ describe('management.installDir', () => {
   it('refuses a folder that overlaps plugin data or visitor storage, also through a link, before copying anything', async () => {
     const { root, source, file } = await fixture()
     try {
-      for (const installDir of ['data/plugins', 'data/plugins/visitor-engine/tangu/accounts', 'data', '.', 'data/accounts/x']) {
+      for (const installDir of ['data/plugins', 'data/plugins/visitor-engine/tangu/accounts', 'data', '.', 'data/accounts/x',
+        'data/plugins/..packages', 'data/release-uploads', 'data/releases/x']) {
         await withInstallDir(file, installDir)
         await expect(installPackage(file, source)).rejects.toThrow('must not overlap')
       }
@@ -201,6 +202,12 @@ describe('management.installDir', () => {
       await expect(readdir(join(root, 'state/data/plugins'))).resolves.toEqual([])
       await withInstallDir(file, 'data/packages') // inside the data folder but beside plugin data: fine
       await assertInstallDir(join(root, 'state/data/packages'), join(root, 'state/data'))
+      await assertInstallDir(join(root, 'state/data/..packages'), join(root, 'state/data')) // an ordinary name, not `..`
+      // The plugin's own folder inside a valid install folder is a link into plugin data: the copy is refused.
+      await mkdir(join(root, 'state/data/packages'), { recursive: true })
+      await symlink(join(root, 'state/data/plugins'), join(root, 'state/data/packages/fixture'))
+      await expect(installPackage(file, source)).rejects.toThrow('must not overlap')
+      await expect(readdir(join(root, 'state/data/plugins'))).resolves.toEqual([])
       await expect(readdir(join(root, 'state/plugins'))).rejects.toThrow('ENOENT') // nothing was copied
       expect(installations(await readConfig(file))).toEqual([])
     } finally { await rm(root, { recursive: true, force: true }) }

@@ -22,10 +22,14 @@ const FILE_TYPE = 0o170000, REGULAR = 0o100000, DIRECTORY = 0o040000
 // Plain names only: no control characters, separators of another platform, drive or stream markers, or wildcards.
 const SEGMENT = /^[^\u0000-\u001f\u007f\\/:*?"<>|]+$/
 
+/** Deeper than any real package; bounds the work a crafted archive can ask for per entry. */
+const MAX_DEPTH = 128
+
 function checkedPath(name: string): string[] {
   const path = name.endsWith('/') ? name.slice(0, -1) : name
   if (!path || path.length > 1024 || path.startsWith('/')) throw new PackageArchiveError(`Unsafe path in archive: ${JSON.stringify(name.slice(0, 200))}`)
   const segments = path.split('/')
+  if (segments.length > MAX_DEPTH) throw new PackageArchiveError(`Path is nested too deeply: ${JSON.stringify(name.slice(0, 200))}`)
   for (const segment of segments) {
     if (segment === '.' || segment === '..' || !SEGMENT.test(segment) || Buffer.byteLength(segment) > 255) {
       throw new PackageArchiveError(`Unsafe path in archive: ${JSON.stringify(name.slice(0, 200))}`)
@@ -54,7 +58,10 @@ export async function extractPackageZip(file: string, destination: string, limit
   // jszip keeps one entry per name: fewer entries than records means a name was repeated.
   if (entries.length !== count) throw new PackageArchiveError('The archive repeats an entry')
   // Every path, and every folder on the way to it, has one spelling and one kind, or a case-insensitive disk would merge them.
-  const paths = new Map<string, { spelled: string; file: boolean }>()
+  // Kept as a tree of segments (no per-prefix strings); folders implied by entries count against the cap with the entries.
+  type PathNode = { spelled: string; file: boolean; children: Map<string, PathNode> }
+  const tree: PathNode = { spelled: '', file: false, children: new Map() }
+  let nodes = 0
   const plan: Array<{ entry: JSZip.JSZipObject; path: string; executable: boolean }> = []
   let manifest = false
   for (const entry of entries) {
@@ -63,13 +70,19 @@ export async function extractPackageZip(file: string, destination: string, limit
     const segments = checkedPath(entry.name)
     const mode = Number(entry.unixPermissions || 0), type = mode & FILE_TYPE
     if (type && type !== (entry.dir ? DIRECTORY : REGULAR)) throw new PackageArchiveError(`Links and special files are not allowed: ${JSON.stringify(entry.name.slice(0, 200))}`)
-    for (let i = 1; i <= segments.length; i++) {
-      const spelled = segments.slice(0, i).join('/'), folded = spelled.normalize('NFC').toLowerCase()
-      const file = i === segments.length && !entry.dir
-      const known = paths.get(folded)
-      if (!known) { paths.set(folded, { spelled, file }); continue }
+    let node = tree
+    for (let i = 0; i < segments.length; i++) {
+      const spelled = segments[i], folded = spelled.normalize('NFC').toLowerCase()
+      const file = i === segments.length - 1 && !entry.dir
+      const known = node.children.get(folded)
+      if (!known) {
+        if (++nodes > limits.entries * 2) throw new PackageArchiveError(`The archive has more than ${limits.entries * 2} files and folders`)
+        const created: PathNode = { spelled, file, children: new Map() }
+        node.children.set(folded, created); node = created; continue
+      }
       if (known.spelled !== spelled) throw new PackageArchiveError(`The archive has names that differ only in case or form: ${JSON.stringify(entry.name.slice(0, 200))}`)
       if (known.file || file) throw new PackageArchiveError(`The archive repeats a path: ${JSON.stringify(entry.name.slice(0, 200))}`)
+      node = known
     }
     const path = segments.join('/')
     if (path === 'manifest.json' && !entry.dir) manifest = true

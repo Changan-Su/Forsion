@@ -231,7 +231,8 @@ export function createModelTickets(options: ModelTicketsOptions): ModelTickets {
         if (current && entry!.expMs - now() > RENEW_BEFORE_MS) return current
         if (!entry) {
           if (entries.size >= maxEntries) {
-            for (const [k, e] of entries) if (!e.job && e.expMs <= now()) entries.delete(k)
+            // Expired and not backing off: a refused or stopped visitor keeps its wait even when the table is full.
+            for (const [k, e] of entries) if (!e.job && e.expMs <= now() && e.retryAt <= now()) entries.delete(k)
             if (entries.size >= maxEntries) entries.delete(entries.keys().next().value!)
           }
           entry = { expMs: 0, retryAt: 0 }

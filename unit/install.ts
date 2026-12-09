@@ -94,6 +94,8 @@ export async function installPackage(configPath: string, source: string, options
       if (config.management?.installDir !== undefined) await assertInstallDir(installRoot, config.dataDir!)
       stage = resolve(installRoot, pack.manifest.id, `${pack.manifest.version}-${randomUUID()}`)
       await mkdir(dirname(stage), { recursive: true, mode: 0o700 })
+      // The plugin's folder may already exist as a link elsewhere: check where the copy really lands.
+      if (config.management?.installDir !== undefined) await assertInstallDir(dirname(stage), config.dataDir!)
       await cp(sourceRoot, stage, { recursive: true, verbatimSymlinks: true })
       await relocateLinks(stage, sourceRoot, stage)
     }

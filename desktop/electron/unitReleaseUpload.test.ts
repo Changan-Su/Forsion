@@ -29,8 +29,14 @@ const people: Record<string, BackendIdentity> = {
 let root: string, data: string, server: http.Server, base: string, close: (() => Promise<void>) | undefined
 /** Tokens that stop resolving after this many lookups (a grant revoked while the body uploads). */
 const lookupsLeft = new Map<string, number>()
+/** Tokens answered with a different identity per lookup (a grant changed while the body uploads). */
+const sequences = new Map<string, BackendIdentity[]>()
+const lookups: Array<{ token: string; fresh: boolean }> = []
 
-const authority = { id: 'authority', account: { resolve: async (token: string) => {
+const authority = { id: 'authority', account: { resolve: async (token: string, options?: { fresh?: boolean }) => {
+  lookups.push({ token, fresh: options?.fresh === true })
+  const sequence = sequences.get(token)
+  if (sequence) return structuredClone(sequence.length > 1 ? sequence.shift()! : sequence[0])
   const left = lookupsLeft.get(token)
   if (left !== undefined) { if (left <= 0) return null; lookupsLeft.set(token, left - 1) }
   return people[token] ? structuredClone(people[token]) : null
@@ -45,7 +51,7 @@ async function start(options: { maxUploadMB?: unknown; enabled?: boolean } = {})
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/admin/unit`
   close = async () => { await management.close(); await new Promise((done) => server.close(done)) }
 }
-beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'unit-release-upload-')); data = join(root, 'data'); lookupsLeft.clear(); close = undefined })
+beforeEach(async () => { root = await mkdtemp(join(tmpdir(), 'unit-release-upload-')); data = join(root, 'data'); lookupsLeft.clear(); sequences.clear(); lookups.length = 0; close = undefined })
 afterEach(async () => { await close?.(); await rm(root, { recursive: true, force: true }) })
 
 async function packageZip(options: { id?: string; version?: string; key?: KeyObject | null; extra?: Record<string, string> } = {}): Promise<Buffer> {
@@ -98,6 +104,11 @@ describe('package upload to a Unit', () => {
     lookupsLeft.set('stager', 2)
     const response = await upload(await packageZip(), 'stager')
     expect(response.status).toBe(401)
+    // The last check asks the authority afresh, not a cached answer.
+    expect(lookups.map((l) => l.fresh)).toEqual([false, false, true])
+    // unit.read taken away during the upload: both permissions must hold in the answer that lets it be staged.
+    sequences.set('shifting', [scoped(['unit.read', 'unit.stage']), scoped(['unit.read', 'unit.stage']), scoped(['unit.stage'])])
+    expect((await upload(await packageZip(), 'shifting')).status).toBe(403)
     lookupsLeft.clear()
     expect(await releases()).toEqual([])
     expect(await leftovers()).toEqual([])

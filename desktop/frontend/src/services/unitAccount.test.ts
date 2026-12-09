@@ -229,6 +229,26 @@ describe('Unit visitor Account adapter', () => {
       expect(calls).toContain('POST /api/auth/logout')
       expect(values.has(tokenKey)).toBe(false)
     })
+    it('signs out only the login that was stopped, never one another tab put there meanwhile', async () => {
+      const calls = stoppedAuthority()
+      values.set(tokenKey, 'token-s')
+      const error = await installUnitAccount(meta, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      values.set(tokenKey, 'token-a')
+      await error.signOut!()
+      expect(calls).not.toContain('POST /api/auth/logout')
+      expect(values.get(tokenKey)).toBe('token-a')
+    })
+    it('an inherited old login that is stopped here shows the refusal too, and signing out ends that old login', async () => {
+      const calls = stoppedAuthority()
+      shared.set('forsion_token', 'token-s')
+      const error = await installUnitAccount({ ...meta, inheritWebAccount: true }, base).then(() => null, (e: unknown) => e) as AccountAccessStoppedError
+      expect(error).toBeInstanceOf(AccountAccessStoppedError)
+      expect(browserLocation.assign).not.toHaveBeenCalled()
+      expect(shared.has(tokenKey)).toBe(false)
+      await error.signOut!()
+      expect(calls).toContain('POST /api/auth/logout')
+      expect(shared.has('forsion_token')).toBe(false)
+    })
     it('any other 403 is still a rejected login and is cleared as before', async () => {
       stoppedAuthority()
       values.set(tokenKey, 'token-x')

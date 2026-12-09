@@ -1,5 +1,5 @@
 import { readFile, writeFile, rename, mkdir, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { UnitConfig, PluginInstallation } from './host'
 
@@ -44,19 +44,23 @@ async function realOrNearest(path: string): Promise<string> {
   }
 }
 const overlaps = (a: string, b: string) => {
-  const inside = (outer: string, inner: string) => { const rel = relative(outer, inner); return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) }
+  // `..name` is an ordinary folder name; only `..` itself (or `../…`) leaves the folder.
+  const inside = (outer: string, inner: string) => { const rel = relative(outer, inner); return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel)) }
   return inside(a, b) || inside(b, a)
 }
+/** Folders under the data directory that an install folder must stay clear of. */
+const PROTECTED = ['plugins', 'accounts', 'releases', 'release-uploads']
 /**
  * management.installDir must not overlap the folders that hold plugin and visitor data: `<dataDir>/plugins` (every plugin's
- * data folder, the visitor engine's account folders among them) and `<dataDir>/accounts` (visitor storage). Installed packages
- * are read-only roots that every account of a visitor engine can read; inside or around those folders they would expose them.
+ * data folder, the visitor engine's account folders among them) and `<dataDir>/accounts` (visitor storage); nor the staged
+ * releases and in-flight uploads the Unit manages (and clears) itself. Installed packages are read-only roots that every
+ * account of a visitor engine can read; inside or around those folders they would expose them.
  */
 export async function assertInstallDir(installDir: unknown, dataDir: string): Promise<void> {
   const target = await realOrNearest(resolve(checkedInstallDir(installDir)))
-  for (const name of ['plugins', 'accounts']) {
+  for (const name of PROTECTED) {
     if (overlaps(target, await realOrNearest(join(dataDir, name)))) {
-      throw new Error(`management.installDir must not overlap ${join(dataDir, name)}, which holds plugin and visitor data`)
+      throw new Error(`management.installDir must not overlap ${join(dataDir, name)}, which the Unit keeps for plugin data, visitors or releases`)
     }
   }
 }

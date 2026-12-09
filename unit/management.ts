@@ -1,8 +1,7 @@
 /** Unit-owned jobs survive Server worker replacement. No arbitrary paths or commands over HTTP. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createWriteStream } from 'node:fs'
-import { mkdir, readFile, writeFile, rename, rm } from 'node:fs/promises'
-import { once } from 'node:events'
+import { mkdir, readFile, writeFile, rename, rm, realpath } from 'node:fs/promises'
 import { join } from 'node:path'
 import { randomUUID, createPublicKey } from 'node:crypto'
 import type { BackendAccount } from './backendTypes'
@@ -30,18 +29,23 @@ const json = (res: ServerResponse, status: number, value: unknown) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' })
   res.end(JSON.stringify(value))
 }
-/** After refusing a body that was partly read: keep reading (and dropping) up to `limit` more bytes so the sender sees the
- *  answer instead of a broken pipe, then cut the connection. A body never read is drained by Node itself. */
+/** After refusing a body that was partly read: keep reading (and dropping) the rest so the sender gets the answer instead of
+ *  a broken pipe, but at most `limit` more bytes and 30 seconds, then cut the connection. Node drains a body never read. */
 const discardRest = (req: IncomingMessage, limit: number) => {
   let dropped = 0
-  req.on('data', (chunk: Buffer) => { dropped += chunk.length; if (dropped > limit) req.destroy() })
+  const timer = setTimeout(() => req.destroy(), 30_000)
+  timer.unref?.()
+  req.on('data', (chunk: Buffer) => { dropped += chunk.length; if (dropped > limit) { clearTimeout(timer); req.destroy() } })
+  req.once('end', () => clearTimeout(timer)).once('close', () => clearTimeout(timer))
   req.resume()
 }
 /** Default size cap of an uploaded package ZIP (management.maxUploadMB). */
 export const DEFAULT_MAX_UPLOAD_MB = 50
 const UPLOADS = 'release-uploads'
-/** Package errors worth showing the uploader; anything else (file system errors carry paths) gets a plain message. */
-const packageProblem = (error: unknown) => error instanceof Error && !(error as NodeJS.ErrnoException).code && error.message.length <= 300
+/** Package errors worth showing the uploader. File system errors, and any message naming a path under the data folder (a
+ *  signature check can quote one), get a plain message instead. */
+const packageProblem = (error: unknown, folders: string[]) => error instanceof Error && !(error as NodeJS.ErrnoException).code
+  && error.message.length <= 300 && !folders.some((folder) => error.message.includes(folder)) && !error.message.includes('release-uploads')
   ? error.message : 'The archive is not a valid plugin package'
 export async function createManagement(options: {
   enabled: boolean; dataDir: string; version: string
@@ -112,11 +116,14 @@ export async function createManagement(options: {
       const token = /^Bearer (\S+)$/i.exec(String(req.headers.authorization || ''))?.[1]
       if (!token || token.length > 16_384) throw new HttpError(401, 'Authentication required')
       let permission = 'unit.read'
-      const authorize = async () => {
+      // fresh: ask the authority again instead of a cached answer (the last check before an upload is staged).
+      const authorize = async (fresh = false) => {
         if (closing) throw new HttpError(503, 'Unit is stopping')
-        const identity = await provider.account.resolve(token, { signal: controller.signal, purpose: 'administration' })
+        const identity = await provider.account.resolve(token, { signal: controller.signal, purpose: 'administration', ...(fresh ? { fresh: true } : {}) })
         if (!identity) throw new HttpError(401, 'Invalid or expired account')
-        if (identity.role !== 'ADMIN' && !(identity.role === 'ADMIN_SCOPED' && (identity.adminPermissions?.includes('*') || identity.adminPermissions?.includes(permission)))) throw new HttpError(403, 'Administrator access required')
+        // Staging also needs unit.read, which every management route requires: both from the same answer.
+        const required = permission === 'unit.stage' ? ['unit.read', 'unit.stage'] : [permission]
+        if (identity.role !== 'ADMIN' && !(identity.role === 'ADMIN_SCOPED' && (identity.adminPermissions?.includes('*') || required.every((p) => identity.adminPermissions?.includes(p))))) throw new HttpError(403, 'Administrator access required')
         if (options.provider()?.account !== provider.account) throw new HttpError(503, 'Account authority changed')
         return identity
       }
@@ -258,7 +265,7 @@ export async function createManagement(options: {
    * a private temporary file under the cap, is unpacked with extractPackageZip's checks, then staged; nothing is kept
    * when any step fails. 201 { releaseId, pluginId, version, sha256, signature }; installing it is a separate operation.
    */
-  async function upload(req: IncomingMessage, authorize: () => Promise<unknown>, actor: { userId: string }, signal: AbortSignal) {
+  async function upload(req: IncomingMessage, authorize: (fresh?: boolean) => Promise<unknown>, actor: { userId: string }, signal: AbortSignal) {
     if (!/^application\/zip(?:;|$)/i.test(String(req.headers['content-type'] || ''))) throw new HttpError(415, 'ZIP body required (Content-Type: application/zip)')
     await authorize()
     const declared = req.headers['content-length'] === undefined ? undefined : Number(req.headers['content-length'])
@@ -270,30 +277,43 @@ export async function createManagement(options: {
       await mkdir(work, { recursive: true, mode: 0o700 })
       const archive = join(work, 'package.zip'), unpacked = join(work, 'package')
       const out = createWriteStream(archive, { flags: 'wx', mode: 0o600 })
+      // Listened to from the start: a failure to open or write must never go unhandled while the loop waits for the body.
+      let writeError: unknown
+      out.on('error', (error) => { writeError ??= error })
+      const closed = new Promise<void>((done) => out.once('close', () => done()))
       let size = 0
       // A sender that stops sending is cut off; the cap is counted on what arrives, whatever Content-Length said.
       req.setTimeout(30_000, () => req.destroy(new Error('Upload stalled')))
       try {
         for await (const chunk of req.iterator({ destroyOnReturn: false })) {
           size += (chunk as Buffer).length
-          if (size > maxUploadBytes) { discardRest(req, maxUploadBytes); throw new HttpError(413, `Package exceeds ${maxUploadMB} MB`) }
-          if (!out.write(chunk)) await once(out, 'drain')
+          if (size > maxUploadBytes) { discardRest(req, Math.max(maxUploadBytes, 64 * 1024 * 1024)); throw new HttpError(413, `Package exceeds ${maxUploadMB} MB`) }
+          if (writeError) throw writeError
+          if (!out.write(chunk)) await new Promise<void>((done) => {
+            const settle = () => { out.off('drain', settle); out.off('close', settle); done() }
+            out.on('drain', settle); out.on('close', settle)
+          })
         }
+        if (writeError) throw writeError
         out.end()
-        await once(out, 'close')
+        await closed
+        if (writeError) throw writeError
       } catch (error) {
         if (error instanceof HttpError) throw error
         throw new HttpError(400, 'The upload did not complete')
-      } finally { req.setTimeout(0); out.destroy() }
+      } finally {
+        req.setTimeout(0); out.destroy()
+        await closed // the file is released before the work folder is removed
+      }
       signal.throwIfAborted()
       if (!size) throw new HttpError(400, 'The upload is empty')
       try { await extractPackageZip(archive, unpacked) }
       catch (error) { throw new HttpError(400, error instanceof PackageArchiveError ? error.message : 'The archive could not be unpacked') }
-      await authorize() // The upload may have taken a while: staging needs the grant as it stands now.
+      await authorize(true) // The upload may have taken a while: staging needs the grant as it stands now, not a cached one.
       let release: Awaited<ReturnType<typeof stageRelease>>
       try { release = await stageRelease(options.dataDir, unpacked, options.version) }
       catch (error) {
-        const reason = packageProblem(error)
+        const reason = packageProblem(error, [options.dataDir, await realpath(options.dataDir).catch(() => options.dataDir)])
         throw new HttpError(/storage is full/i.test(reason) ? 409 : 400, reason)
       }
       const signature = await signatureOf(release.releaseId, release.sha256, join(options.dataDir, 'releases', release.releaseId, 'package'))
