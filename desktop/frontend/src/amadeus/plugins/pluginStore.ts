@@ -1076,6 +1076,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     requiresPlugins: withExtendsDeps(src.requiresPlugins, src.blocked ? undefined : src.extends),
     extends: src.extends,
     overlay: src.overlay, // 拓展不写代码的改动(addons/commands.ts 在它起来时登记)
+    samples: src.samples, // 拓展自带的样例(addons/samples.ts:原插件换版后先跑样例再启用)
     entitlement: src.entitlement,
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,
@@ -3880,8 +3881,9 @@ export const usePluginStore = create<PluginState>((set, get) => {
     wanted: (p) => pluginWanted(p, get().disabledIds),
     unmet: (p) => unmetPluginDeps(p, get()),
     reconcile: () => reconcile(),
+    // 开关(disabledIds)也算:扣着核对样例的拓展从关着打开,activeIds 不变,也要体检一次才发起样例(Codex 12-09)
     subscribe: (fn) => usePluginStore.subscribe((s, prev) => {
-      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views) fn()
+      if (s.plugins !== prev.plugins || s.activeIds !== prev.activeIds || s.commands !== prev.commands || s.views !== prev.views || s.disabledIds !== prev.disabledIds) fn()
     }),
     onSettled: onPluginSetupSettled,
     settled: pluginSetupSettled,

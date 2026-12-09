@@ -29,7 +29,8 @@ import { createMacDriver } from './dictation/macDriver'
 import { DESKTOP_WINDOW_CHANNELS } from '../shared/desktopWindow'
 import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARGIN, PIP_WIDTH, type PipAgentHost } from './computerUsePip'
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
-import { createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
+import { createAddonSampleRunner } from './addonSamples'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
@@ -6855,6 +6856,42 @@ const stageSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'stages',
 })
+// ── 拓展样例(插件拓展第 2 期第 4 步,addonSamples.ts):第三个实例,父目录 samples/,排队一个个跑、不截图、跑完就停并清空槽位。
+// 不顶掉开发沙箱 / 舞台,也不被它们顶掉;不广播给沙箱卡、不收沙箱窗口里的按钮(那扇窗压在下面,用户不用它)
+const sampleSandbox = SANDBOX ? null : createPluginSandbox({
+  forsionHome: forsionHomeDir,
+  spawn: (args, env) => spawn(process.execPath, args, { env, stdio: 'ignore' }),
+  appArgs: app.isPackaged ? [] : [app.getAppPath()],
+  platform: process.platform,
+  pid: process.pid,
+  ui: (): PluginSandboxUiSeed => ({ locale: mainLocale(), storage: {} }),
+  addonsEnabled: pluginAddonsEnabled,
+  onChange: () => {},
+  onChildEvent: (ev) => {
+    // 同舞台:系统投错给样例窗口的链接 / 文件转回来(Codex 12-09)
+    if (ev.event !== 'forward') return
+    if (ev.kind === 'url') { if (isForsionUrl(ev.value) && !routeSpaceWindowLink(ev.value)) deliverDeepLink(ev.value) }
+    else deliverOpenFile(ev.value)
+  },
+  log: (m) => console.log(m.replace('[plugin-sandbox]', '[addon-samples]')),
+  idleMs: 5 * 60_000,
+  base: 'samples',
+})
+const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  sandbox: sampleSandbox,
+  forsionHome: forsionHomeDir,
+  addonsEnabled: pluginAddonsEnabled,
+  copyPackage: (src, toDir) => copyPluginPackage({ ref: src.folder, id: src.folder, dir: src.dir, folder: src.folder, name: src.folder, version: '', capabilities: [] }, toDir),
+  log: (m) => console.log(m),
+}) : null
+// 主窗请跑一轮:只收目录名 + 运行身份 + 两个版本号(运行器再按磁盘核一遍;同一个请求在排 / 在跑就并进去);
+// 插件拓展关着 / 不是主窗(只有主窗发起,别的窗口、Space 窗都不收,Codex 12-09)不跑
+ipcMain.handle('addons:runSamples', (e, req: unknown) => {
+  if (!isTrustedSender(e) || !addonSampleRunner || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return { result: 'unrunnable', reason: 'off', detail: 'not available here' }
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
+  return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true })
+})
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,
   sandbox: stageSandbox,
@@ -6988,6 +7025,7 @@ app.on('before-quit', (e) => {
   saveOpenMiniWindows()
   void pluginSandbox?.dispose() // 沙箱跟着退(它那头也会因控制通道断开自己退)
   void pluginStage?.dispose() // 舞台同理;回放服务一起关
+  addonSampleRunner?.dispose(); void sampleSandbox?.dispose() // 拓展样例的沙箱同理
   globalShortcut.unregisterAll() // 释放 mini 全局快捷键
   miniAutoPanel?.stop(); miniAutoPanel = null
   computerUsePip.dispose() // 悬浮小画面跟着退,下次启动也不会回来(它从不落盘)

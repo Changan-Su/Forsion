@@ -26,6 +26,17 @@ describe('换版汇总信', () => {
     ])
   })
 
+  it('样例(第 2 期第 4 步):「样例没过，已暂停」一类排在数据格式变了之后;等到上限还在核对的写「还在核对样例」;英文一份', () => {
+    const r = composeAddonSummary([{ name: '闪卡', from: '1.0.0', to: '2.0.0', addons: [
+      A('统计', 'running'), A('下次复习', 'sample-failed'), A('词频', 'data-changed'), A('慢的', 'sample-checking'), A('旧拓展', 'base-too-old'),
+    ] }])
+    expect(r?.body.split('\n\n')[0]).toBe('闪卡 从 1.0.0 换到 2.0.0：1 个照常（「统计」）；1 个读的数据格式变了，等你确认（「词频」）；'
+      + '1 个样例没过，已暂停（「下次复习」）；1 个还在核对样例（「慢的」）；1 个没在跑（「旧拓展」）。')
+    setLocale('en')
+    const en = composeAddonSummary([{ name: 'Flashcards', from: '1.0.0', to: '2.0.0', addons: [A('Next review', 'sample-failed'), A('Slow', 'sample-checking')] }])
+    expect(en?.body.split('\n\n')[0]).toBe('Flashcards moved from 1.0.0 to 2.0.0: 1 paused because their samples failed (“Next review”); 1 still checking their samples (“Slow”).')
+  })
+
   it('名字超过 3 个截成「等 N 个」', () => {
     const r = composeAddonSummary([{ name: '闪卡', from: '1', to: '2', addons: ['a', 'b', 'c', 'd', 'e'].map((n) => A(n, 'running')) }])
     expect(r?.body).toContain('5 个照常（「a」、「b」、「c」等 5 个）')

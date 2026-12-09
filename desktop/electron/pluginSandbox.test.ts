@@ -5,7 +5,8 @@ import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, r
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ChildProcess } from 'node:child_process'
-import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
+import { createAddonSampleRunner } from './addonSamples'
+import { createPluginSandbox, findSandboxBase, isSandboxRoot, pluginDigest, readSamplesFile, readSandboxManifest, sandboxCopiedBase, sandboxEnv, sandboxExtendsId, sandboxInstalledState, sandboxPaths, sandboxRequiredPlugins, sandboxSeedPlugins } from './pluginSandbox'
 import { _resetBuiltinIdsForTest, seedOneBundle, type BuiltinSource } from './builtinPlugins'
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'sbx-'))
@@ -24,7 +25,7 @@ const status = (over: Record<string, unknown> = {}) => ({
 })
 
 /** 假子进程:像 sandboxChild 那样用环境里的地址和令牌连回来,按行答请求。 */
-function fakeSpawn(opts: { token?: (real: string) => string; states?: string[] } = {}) {
+function fakeSpawn(opts: { token?: (real: string) => string; states?: string[]; command?: (args: Record<string, unknown>) => Record<string, unknown> } = {}) {
   const seen: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = []
   const ops: string[] = []
   const reqs: Array<{ op: string; args: Record<string, unknown> }> = []
@@ -49,7 +50,7 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[] }
         if (msg.op === 'quit') { sock.end(); exit(); continue }
         const reply = msg.op === 'status' ? { status: status({ state: states.length > 1 ? states.shift() : states[0] }) }
           : msg.op === 'screenshot' ? (msg.args?.window === 'settings' ? { image: null, error: 'the settings window is not open; open it with action "settings" first' } : { image: 'data:image/jpeg;base64,AAAA' })
-            : msg.op === 'command' ? (msg.args?.command === 'pick' ? { ok: true, pending: true } : { ok: true })
+            : msg.op === 'command' ? (opts.command ? opts.command(msg.args ?? {}) : msg.args?.command === 'pick' ? { ok: true, pending: true } : { ok: true })
             : msg.op === 'settings' ? { action: { did: 'opened Settings > Plugins > this plugin in the settings window and read 1 element(s)', target: '', outline: '[s1] input "API key"', newLogs: [], newNotices: [] }, image: 'data:image/jpeg;base64,CCCC' }
             : msg.op === 'click' ? { action: { did: 'clicked', target: 'button "Add"', outline: '', newLogs: [], newNotices: [] }, image: 'data:image/jpeg;base64,BBBB' }
               : msg.op === 'read' ? { action: { did: 'read 1 element(s)', target: '', outline: 'x'.repeat(60_000), newLogs: [], newNotices: [] } }
@@ -64,7 +65,7 @@ function fakeSpawn(opts: { token?: (real: string) => string; states?: string[] }
   return { spawn, seen, ops, reqs }
 }
 
-function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void> } = {}) {
+function sandbox(home: string, f: ReturnType<typeof fakeSpawn>, extra: { addonsEnabled?: () => boolean; copyPackage?: (src: { dir: string; folder: string }, pluginsDir: string) => Promise<void>; base?: 'sandbox' | 'stages' | 'samples' } = {}) {
   return createPluginSandbox({
     forsionHome: () => home, spawn: f.spawn, appArgs: ['/app'], platform: process.platform, pid: process.pid,
     ui: () => ({ locale: 'en', storage: { forsion_theme_skin: 'blue' } }), onChange: () => {}, onChildEvent: () => {}, log: () => {}, ...extra,
@@ -689,5 +690,207 @@ describe('控制通道', () => {
     expect(r.ok).toBe(false)
     expect(Date.now() - t0).toBeLessThan(5_000)
     expect(sbx.state().running).toBe(false)
+  })
+})
+
+// ── 拓展样例(第 2 期第 4 步,12-09):命令带回返回值、样例自己的槽位、samples 动作 ─────────────────────────────
+describe('拓展样例', () => {
+  /** 带样例的拓展项目。 */
+  function sampleAddon(samples: unknown, manifestSamples: unknown = 'samples.json'): string {
+    const d = addonDir()
+    const m = JSON.parse(readFileSync(join(d, 'manifest.json'), 'utf8'))
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ ...m, samples: manifestSamples }))
+    if (samples !== undefined) writeFileSync(join(d, 'samples.json'), typeof samples === 'string' ? samples : JSON.stringify(samples))
+    return d
+  }
+  const copy = async (src: { dir: string; folder: string }, to: string): Promise<void> => { cpSync(src.dir, join(to, src.folder), { recursive: true }) }
+
+  it('command 跑完带回返回值:挂在 text 的 command.result 上;不是纯数据的值说清楚;老子进程不带就不加', async () => {
+    const replies: Record<string, Record<string, unknown>> = {
+      ok: { ok: true, result: { kind: 'value', value: { days: 1 } } },
+      odd: { ok: true, result: { kind: 'value', value: new Array(3).fill({ a: 1 }) } },
+      cls: { ok: true, result: { kind: 'not-serializable', reason: 'a Map is not plain data' } },
+      old: { ok: true },
+    }
+    const f = fakeSpawn({ states: ['running'], command: (a) => replies[String(a.command)] ?? { ok: false, error: 'no command' } })
+    const sbx = sandbox(tmp(), f)
+    await sbx.exec('start', { dir: pluginDir() })
+    expect(JSON.parse((await sbx.exec('command', { command: 'ok' })).text!).command).toEqual({ result: { kind: 'value', value: { days: 1 } } })
+    expect(JSON.parse((await sbx.exec('command', { command: 'odd' })).text!).command.result.value).toHaveLength(3)
+    expect(JSON.parse((await sbx.exec('command', { command: 'cls' })).text!).command).toEqual({ result: { kind: 'not-serializable', reason: 'a Map is not plain data' } })
+    expect(JSON.parse((await sbx.exec('command', { command: 'old' })).text!).command).toBeUndefined()
+    await sbx.dispose()
+  })
+
+  it('readSamplesFile:只认拓展包、包里的相对路径、不是链接、不超上限;说清哪一样不对', async () => {
+    expect(await readSamplesFile(sampleAddon({ cases: [] }))).toBe('{"cases":[]}')
+    await expect(readSamplesFile(sampleAddon(undefined))).rejects.toThrow(/missing/)
+    await expect(readSamplesFile(sampleAddon({}, '../x.json'))).rejects.toThrow(/relative path/)
+    await expect(readSamplesFile(sampleAddon({}, '/etc/x.json'))).rejects.toThrow(/relative path/)
+    await expect(readSamplesFile(sampleAddon({}, 'x.txt'))).rejects.toThrow(/relative path/)
+    await expect(readSamplesFile(pluginDir())).rejects.toThrow(/only an add-on/)
+    const noField = addonDir()
+    await expect(readSamplesFile(noField)).rejects.toThrow(/no samples/)
+    const big = sampleAddon('x'.repeat(64 * 1024 + 1))
+    await expect(readSamplesFile(big)).rejects.toThrow(/larger than 64 KB/)
+    const linked = sampleAddon(undefined)
+    const outside = join(tmp(), 'outside.json'); writeFileSync(outside, '{"cases":[]}')
+    symlinkSync(outside, join(linked, 'samples.json'))
+    await expect(readSamplesFile(linked)).rejects.toThrow(/missing \(or is a link\)/)
+  })
+
+  it('samples 动作:逐条跑完、逐条报(过 / 没过 / 出错);命令按顺序、等到跑完(waitMs,不带 allowPending)', async () => {
+    const home = tmp(); installBase(home)
+    const dir = sampleAddon({ cases: [
+      { name: 'one day', steps: [{ command: 'flashcards-sample-review', args: { rating: 3 } }, { command: 'next-review' }], expect: { contains: { days: 1 } } },
+      { name: 'seconds', steps: [{ command: 'interval' }], expect: { equals: 86400 } },
+      { name: 'throws', steps: [{ command: 'boom' }], expect: { equals: 1 } },
+    ] })
+    const f = fakeSpawn({ states: ['running'], command: (a) => (
+      a.command === 'next-review' ? { ok: true, result: { kind: 'value', value: { days: 1, at: 'x' } } }
+        : a.command === 'interval' ? { ok: true, result: { kind: 'value', value: 86400000 } }
+          : a.command === 'boom' ? { ok: false, error: 'kaboom' }
+            : { ok: true, result: { kind: 'undefined' } }) })
+    const sbx = sandbox(home, f, { copyPackage: copy })
+    await sbx.exec('start', { dir })
+    const r = await sbx.exec('samples', {})
+    expect(r.ok).toBe(true)
+    expect(JSON.parse(r.text!).samples).toEqual({ cases: [
+      { name: 'one day', outcome: 'passed' },
+      { name: 'seconds', outcome: 'failed', step: 1, expected: '86400', got: '86400000' },
+      { name: 'throws', outcome: 'error', step: 1, expected: '1', got: 'error: kaboom' },
+    ] })
+    const cmds = f.reqs.filter((x) => x.op === 'command').map((x) => x.args)
+    expect(cmds.map((x) => x.command)).toEqual(['flashcards-sample-review', 'next-review', 'interval', 'boom'])
+    expect(cmds[0]).toEqual({ command: 'flashcards-sample-review', args: { rating: 3 }, waitMs: 20_000 })
+    expect(cmds.every((x) => x.allowPending === undefined)).toBe(true)
+    await sbx.dispose()
+  })
+
+  it('samples 动作:样例读不了 → error、没有用例;某一步跑不完 → 停在那一条,说清哪条哪步,前面跑完的照报', async () => {
+    const home = tmp(); installBase(home)
+    const bad = sampleAddon('{ not json')
+    const f1 = fakeSpawn({ states: ['running'] })
+    const s1 = sandbox(home, f1, { copyPackage: copy })
+    await s1.exec('start', { dir: bad })
+    expect(JSON.parse((await s1.exec('samples', {})).text!).samples).toMatchObject({ error: expect.stringMatching(/can't be read: the samples file is not valid JSON/), cases: [] })
+    await s1.dispose()
+    const dir = sampleAddon({ cases: [
+      { name: 'fine', steps: [{ command: 'a' }], expect: { equals: 1 } },
+      { name: 'hangs', steps: [{ command: 'a' }, { command: 'stuck' }], expect: { equals: 1 } },
+      { name: 'never', steps: [{ command: 'a' }], expect: { equals: 1 } },
+    ] })
+    const f = fakeSpawn({ states: ['running'], command: (a) => (a.command === 'stuck' ? { error: 'the command did not finish within 20s', timeout: true } : { ok: true, result: { kind: 'value', value: 1 } }) })
+    const sbx = sandbox(home, f, { copyPackage: copy })
+    await sbx.exec('start', { dir })
+    const rep = JSON.parse((await sbx.exec('samples', {})).text!).samples
+    expect(rep.cases).toEqual([{ name: 'fine', outcome: 'passed' }])
+    expect(rep.error).toMatch(/^case "hangs", step 2: the command did not finish/)
+    await sbx.dispose()
+  })
+
+  it('样例实例起的子进程带 samples 段:baseData 照 startQuiet 给的(缺省 false);开发沙箱不带;样例实例每次都起新的', async () => {
+    const home = tmp(); installBase(home)
+    const info = (f: ReturnType<typeof fakeSpawn>, i: number) => JSON.parse(f.seen[i].env.FORSION_SANDBOX_INFO!)
+    const f = fakeSpawn({ states: ['running'] })
+    const sbx = sandbox(home, f, { copyPackage: copy, base: 'samples' })
+    const dir = pluginDir()
+    expect((await sbx.startQuiet(dir)).ok).toBe(true)
+    expect(info(f, 0).samples).toEqual({ baseData: false })
+    expect((await sbx.startQuiet(dir, { baseData: true })).ok).toBe(true)
+    expect(f.seen).toHaveLength(2) // 同一个目录也重起:授权在起进程时写进去
+    expect(info(f, 1).samples).toEqual({ baseData: true })
+    await sbx.dispose()
+    const fd = fakeSpawn({ states: ['running'] })
+    const dev = sandbox(home, fd, { copyPackage: copy })
+    await dev.exec('start', { dir: pluginDir() })
+    expect(info(fd, 0).samples).toBeUndefined()
+    await dev.dispose()
+  })
+
+  it('经子进程到运行器:子进程回「setup 等不到」(commandAnswer 的 timeout)→ 运行器判跑不起来 · 超时,不判没过;请求带着 waitMs', async () => {
+    const home = tmp(); installBase(home)
+    const addon = sampleAddon({ cases: [{ name: 'late', steps: [{ command: 'late' }], expect: { equals: 1 } }] })
+    cpSync(addon, join(home, 'plugins', 'flashcards-read-aloud'), { recursive: true })
+    const f = fakeSpawn({ states: ['running'], command: () => ({ error: 'the add-on or its base plugin was still setting up (its setup had not finished)', timeout: true }) })
+    const sbx = sandbox(home, f, { copyPackage: copy, base: 'samples' })
+    const r = createAddonSampleRunner({ sandbox: sbx, forsionHome: () => home, addonsEnabled: () => true, copyPackage: copy, log: () => {} })
+    expect(await r.run({ folder: 'flashcards-read-aloud', id: 'flashcards-read-aloud', version: '0.1.0', baseVersion: '1.3.0', baseData: false }))
+      .toEqual({ result: 'unrunnable', reason: 'timeout', detail: 'the add-on or its base plugin was still setting up (its setup had not finished)' })
+    expect(f.reqs.filter((x) => x.op === 'command').map((x) => x.args)).toEqual([{ command: 'late', args: {}, waitMs: expect.any(Number) }])
+    expect(JSON.parse(f.seen[0].env.FORSION_SANDBOX_INFO!).samples).toEqual({ baseData: false })
+    expect(existsSync(sandboxPaths(home, 'flashcards-read-aloud', 'samples').root)).toBe(false) // 跑完清空
+    await sbx.dispose()
+  })
+
+  it('样例自己的槽位(base samples):startQuiet 不截图;step 分清命令的回答和沙箱没回答;wipe 停掉并清空槽位', async () => {
+    const home = tmp(); installBase(home)
+    const f = fakeSpawn({ states: ['running'], command: (a) => (
+      a.command === 'v' ? { ok: true, result: { kind: 'value', value: 3 } }
+        : a.command === 'gone' ? { ok: false, error: 'no command "gone"' }
+          : a.command === 'slow' ? { error: 'the command did not finish within 20s', timeout: true }
+            : a.command === 'notready' ? { error: 'the sandbox page is not ready', infra: true }
+              : { ok: true }) })
+    const sbx = sandbox(home, f, { copyPackage: copy, base: 'samples' })
+    // 槽位里的拓展拷贝(运行器的做法):<home>/samples/<包名>/addon
+    const root = sandboxPaths(home, 'flashcards-read-aloud', 'samples').root
+    mkdirSync(root, { recursive: true })
+    cpSync(sampleAddon({ cases: [{ name: 'x', steps: [{ command: 'v' }], expect: { equals: 3 } }] }), join(root, 'addon'), { recursive: true })
+    const started = await sbx.startQuiet(join(root, 'addon'))
+    expect(started.ok).toBe(true)
+    expect(started.image).toBeUndefined()
+    expect(f.ops).not.toContain('screenshot')
+    expect(JSON.parse(started.text!)).toMatchObject({ state: 'running', addon: { found: true, version: '1.3.0' } })
+    expect(f.seen[0].args).toEqual(expect.arrayContaining([`--user-data-dir=${join(root, 'userdata')}`]))
+    expect(await sbx.step('v')).toEqual({ kind: 'answer', ok: true, result: { kind: 'value', value: 3 } })
+    expect(await sbx.step('gone')).toEqual({ kind: 'answer', ok: false, error: 'no command "gone"', result: null })
+    expect(await sbx.step('slow')).toMatchObject({ kind: 'infra', timeout: true })
+    expect(await sbx.step('notready')).toMatchObject({ kind: 'infra', error: 'the sandbox page is not ready' })
+    expect(await sbx.step('plain')).toEqual({ kind: 'answer', ok: true, result: null }) // 老子进程:没带返回值
+    expect(existsSync(root)).toBe(true)
+    expect(await sbx.wipe('flashcards-read-aloud')).toBe(true)
+    expect(f.ops).toContain('quit')
+    expect(existsSync(root)).toBe(false)
+    expect(sbx.state().running).toBe(false)
+    expect(await sbx.step('v')).toEqual({ kind: 'infra', error: 'the sandbox is not running' })
+    // 开发沙箱那个父目录一个字节没碰
+    expect(existsSync(join(home, 'sandbox'))).toBe(false)
+    await sbx.dispose()
+  })
+
+  it('wipe:槽位是软链出去的 → 不删(回 false),链出去的那头原样留着;没有槽位 = 已经清了', async () => {
+    const home = tmp()
+    const sbx = sandbox(home, fakeSpawn(), { base: 'samples' })
+    expect(await sbx.wipe('nothing-here')).toBe(true)
+    const outside = tmp(); writeFileSync(join(outside, 'keep.txt'), 'user file')
+    mkdirSync(join(home, 'samples'), { recursive: true })
+    symlinkSync(outside, join(home, 'samples', 'linked'))
+    expect(await sbx.wipe('linked')).toBe(false)
+    expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('user file')
+    // samples 父目录自己是软链出去的:同样不删;槽位在那头还不存在时也回 false(不然调用方会接着往链出去的那头拷)
+    const home2 = tmp(); const out2 = tmp(); mkdirSync(join(out2, 'x'), { recursive: true }); writeFileSync(join(out2, 'x', 'keep.txt'), '1')
+    symlinkSync(out2, join(home2, 'samples'))
+    expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('x')).toBe(false)
+    expect(existsSync(join(out2, 'x', 'keep.txt'))).toBe(true)
+    expect(await sandbox(home2, fakeSpawn(), { base: 'samples' }).wipe('not-there')).toBe(false)
+    // 不合规的插件 id:不碰
+    expect(await sandbox(home, fakeSpawn(), { base: 'samples' }).wipe('../sandbox')).toBe(false)
+  })
+
+  it('两个实例互不顶掉:开发沙箱开着时样例槽位起停,开发沙箱照旧在跑', async () => {
+    const home = tmp(); installBase(home)
+    const fDev = fakeSpawn({ states: ['running'] })
+    const dev = sandbox(home, fDev, { copyPackage: copy })
+    await dev.exec('start', { dir: pluginDir() }, { sessionId: 's1' })
+    const fS = fakeSpawn({ states: ['running'] })
+    const smp = sandbox(home, fS, { copyPackage: copy, base: 'samples' })
+    const root = sandboxPaths(home, 'flashcards-read-aloud', 'samples').root
+    mkdirSync(root, { recursive: true })
+    cpSync(sampleAddon({ cases: [] }), join(root, 'addon'), { recursive: true })
+    expect((await smp.startQuiet(join(root, 'addon'))).ok).toBe(true)
+    expect(await smp.wipe('flashcards-read-aloud')).toBe(true)
+    expect(dev.state()).toMatchObject({ running: true, pluginId: 'reading-log', sessionId: 's1' })
+    expect(fDev.ops).not.toContain('quit')
+    await dev.dispose()
   })
 })

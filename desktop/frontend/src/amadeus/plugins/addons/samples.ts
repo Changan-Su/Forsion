@@ -1,0 +1,268 @@
+/**
+ * 拓展自带的样例:什么时候跑、结果怎么用(插件拓展第 2 期第 4 步,2026-12-09;方案 4.5 末段、第五节检查第 6 条)。
+ * 样例的格式、比对在 shared/addonSamples.ts;在哪儿跑(样例自己的沙箱槽位,排队、不截图、跑完清空)在 electron/addonSamples.ts。
+ *
+ * 什么时候跑(只有主窗发起;只看带样例的拓展 —— manifest `samples`,而且要有 IPC 桥、拓展不是开发副本、不在沙箱里):
+ *   原插件的版本和这个拓展上次体检记下的不同(刚升级 / 刚退回),或者拓展自己换了版(surface.ts 的 checked.v1:同一个原插件,
+ *   baseVersion 或 addonVersion 和此刻不同)。新装的拓展(还没体检记录)不跑:没有「上次」可比,装的那一刻就照常启用。
+ *   跑过的「拓展版本 @ 原插件版本」这一对记下结果,同一对不再跑(过了的不重跑;跑不起来的也不在每次启动重跑 ——
+ *   否则每次启动都先扣着它;拓展或原插件再换版时重跑)。
+ *
+ * 结果怎么用(先扣着、再启用):要跑的拓展跑完之前不启用(addonHoldReason → 'sample-checking',整体状态「正在核对样例」)。
+ *   过了       → 照常启用。
+ *   没过       → 「已暂停 · 样例没过」('sample-failed'):设置页那一行写明哪条用例、期望什么、得到什么,带「仍然启用」
+ *                (按「拓展版本 @ 原插件版本」记,同 dataOk;退回到过了的那一版自动恢复:那一对的结果是过了,或根本不触发)。
+ *   跑不起来   → 不算没过:照常启用,那一行小字「样例没法自动检查:原因」,原因也写进开发日志。原因:沙箱没起来、原插件是开发副本
+ *                (不发起,当场算)、整轮超时、样例读不了、找不到装着的原插件 / 版本对不上。
+ *
+ * 落盘(只记结论,不记返回值原文以外的东西;都是截短的文字):
+ *   `forsion.pluginAddons.samples.v1.<拓展运行身份>`    { v: 1, base, results: { "<拓展版本>@<原插件版本>": AddonSampleRun + at } },留最近 6 对。
+ *                                                       **只主窗写**(主窗发起、主窗收结果)。
+ *   `forsion.pluginAddons.samplesOk.v1.<拓展运行身份>`  { v: 1, base, versions: { "<拓展版本>@<原插件版本>": { at } } },留 3 对。
+ *                                                       用户点「仍然启用」,**哪个窗口点的哪个窗口写**。
+ * 读失败 = 不知道:结果读不出来 → 当没跑过(要跑就再跑一遍;写之前先把原文另存成 `<key>.unreadable.<时间>`,另存不成就不写、只记内存);
+ * 放行记录读不出来 → 当没放行(没过的保持暂停)。结果写不进去(存储满)→ 这个窗口记在内存里照样用(别的窗口看不到:
+ * 它们会一直「正在核对」到下次启动 —— 只发生在存储写不进去时)。沙箱里两份都只记内存(surface.ts 那一对)。
+ */
+import { parseAddonSampleRun, type AddonSampleRun, type AddonSampleUnrunnable } from '../../../../../shared/addonSamples'
+import type { AmadeusPlugin } from '../types'
+import { addonsEnabled } from './flag'
+import { addonLastCheckup, getRaw, readAddonRecord, setRaw } from './surface'
+
+export const ADDON_SAMPLES_PREFIX = 'forsion.pluginAddons.samples.v1.'
+export const ADDON_SAMPLES_OK_PREFIX = 'forsion.pluginAddons.samplesOk.v1.'
+/** 每个拓展留几对的结果。 */
+export const ADDON_SAMPLES_KEEP = 6
+/** 每个拓展留几对的「仍然启用」。 */
+export const ADDON_SAMPLES_OK_KEEP = 3
+/** 渲染层这边最多等一轮多久(主进程自己有 180 秒的整轮超时;这里兜 IPC 一直不回)。主窗这边也一个个发:
+ *  轮到它才发、才开始计时(Codex 12-09:排在主进程队里的时间不能算进去,不然排在后面的被当成超时、记成「跑不起来」)。 */
+export const ADDON_SAMPLES_CLIENT_MS = 240_000
+
+/** 一对存下来的结果。 */
+export type AddonSampleStored = AddonSampleRun & { at: number }
+interface ResultsRecord { v: 1; base: string; results: Record<string, AddonSampleStored> }
+interface OkRecord { v: 1; base: string; versions: Record<string, { at: number }> }
+
+/** 一个拓展此刻在样例这件事上的情况(整体状态、设置页、信都读它)。 */
+export type AddonSampleView =
+  | { kind: 'none' }
+  | { kind: 'checking' }
+  | { kind: 'passed'; cases: number }
+  | { kind: 'failed'; run: Extract<AddonSampleRun, { result: 'failed' }>; waived: boolean; baseVersion: string }
+  | { kind: 'unrunnable'; reason: AddonSampleUnrunnable | 'base-dev'; detail?: string }
+
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const isTime = (x: unknown): x is number => typeof x === 'number' && Number.isFinite(x)
+const dict = <T>(src?: Record<string, T>): Record<string, T> => Object.assign(Object.create(null) as Record<string, T>, src ?? {})
+const pairKey = (addonVersion: string, baseVersion: string): string => `${addonVersion}@${baseVersion}`
+
+const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isInteger(x) && x >= 0
+/** 存下来的一条结果严格对得上形状(Codex 12-09:IPC 那边宽松兜底,落盘的不能 —— 坏了一半的「过了」不能当过了)。 */
+function storedRunOk(x: Record<string, unknown>, run: AddonSampleRun): boolean {
+  if (run.result !== x.result) return false
+  if (run.result === 'passed') return isCount(x.cases)
+  if (run.result === 'failed') return typeof x.case === 'string' && isCount(x.index) && typeof x.expected === 'string' && typeof x.got === 'string'
+    && (x.step === undefined || isCount(x.step)) && (x.path === undefined || typeof x.path === 'string')
+  return run.reason === x.reason && (x.detail === undefined || typeof x.detail === 'string')
+}
+
+/** 只认整份都对得上形状的(哪一条不对就整份当读不出来)。 */
+function parseResults(v: unknown): ResultsRecord | null {
+  if (!isObj(v) || v.v !== 1 || typeof v.base !== 'string' || !isObj(v.results)) return null
+  const results = dict<AddonSampleStored>()
+  for (const [k, x] of Object.entries(v.results)) {
+    if (!isObj(x) || !isTime(x.at) || !['passed', 'failed', 'unrunnable'].includes(x.result as string)) return null
+    const run = parseAddonSampleRun(x)
+    if (!storedRunOk(x, run)) return null
+    results[k] = { ...run, at: x.at }
+  }
+  return { v: 1, base: v.base, results }
+}
+function parseOk(v: unknown): OkRecord | null {
+  if (!isObj(v) || v.v !== 1 || typeof v.base !== 'string' || !isObj(v.versions)) return null
+  const versions = dict<{ at: number }>()
+  for (const [k, x] of Object.entries(v.versions)) {
+    if (!isObj(x) || !isTime(x.at)) return null
+    versions[k] = { at: x.at }
+  }
+  return { v: 1, base: v.base, versions }
+}
+
+/** 写不进存储的结果(这个窗口照样用):拓展 → 对 → 结果。 */
+const memResults = new Map<string, Map<string, AddonSampleStored>>()
+/** 这次运行里主窗跑出来的(拓展|对):换版的汇总信只认这一次跑出来的「没过」(上次启动的结论已经说过了,不再进信)。 */
+const ranHere = new Set<string>()
+/** 主窗正在跑的(拓展|对;含排着还没发的)。 */
+const inFlight = new Set<string>()
+/** 主窗这边的队:一个跑完才发下一个。 */
+let queue: Promise<unknown> = Promise.resolve()
+
+/** 读不出来的原文另存到哪把 key(同一毫秒另存过就往后编号,不盖掉上一份)。 */
+function backupKey(k: string, now: number): string {
+  for (let i = 0; i < 100; i++) {
+    const b = `${k}.unreadable.${now}${i ? `-${i}` : ''}`
+    if (getRaw(b) === null) return b
+  }
+  return `${k}.unreadable.${now}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+const inSandbox = (): boolean => {
+  try { return typeof window !== 'undefined' && !!window.tangu?.sandbox?.self } catch { return false }
+}
+const bridge = (): ((req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean }) => Promise<unknown>) | null => {
+  try { const fn = typeof window !== 'undefined' ? window.tangu?.addonsRunSamples : undefined; return typeof fn === 'function' ? fn : null } catch { return null }
+}
+
+/** 这个拓展的样例这件事宿主管不管:带样例、开关开着、有桥、不是开发副本、不在沙箱里、知道它在哪个目录。别的拓展一个 key 都不读。 */
+export function addonSamplesApply(a: AmadeusPlugin): boolean {
+  return !!a.samples && !!a.extends?.length && !a.dev && !!a.dir && addonsEnabled() && !inSandbox() && !!bridge()
+}
+
+function storedResult(addonId: string, baseId: string, key: string): AddonSampleStored | undefined {
+  const mem = memResults.get(addonId)?.get(key)
+  if (mem) return mem
+  const r = readAddonRecord(`${ADDON_SAMPLES_PREFIX}${addonId}`, parseResults)
+  if (r.kind !== 'ok' || r.value.base !== baseId) return undefined
+  return Object.prototype.hasOwnProperty.call(r.value.results, key) ? r.value.results[key] : undefined
+}
+
+function waivedPair(addonId: string, baseId: string, key: string): boolean {
+  const r = readAddonRecord(`${ADDON_SAMPLES_OK_PREFIX}${addonId}`, parseOk)
+  return r.kind === 'ok' && r.value.base === baseId && Object.prototype.hasOwnProperty.call(r.value.versions, key)
+}
+
+/** 原插件(或拓展自己)和上次体检记下的不同:该跑样例了。还没体检记录(新装)/ 记录读不出来 = 不跑。 */
+function triggered(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+  const prev = addonLastCheckup(a.id)
+  if (prev.kind !== 'ok') return false
+  return prev.value.base !== base.id || prev.value.baseVersion !== base.version || prev.value.addonVersion !== a.version
+}
+
+/** 一个拓展此刻在样例这件事上的情况。`base` = 它叠着的原插件(control.ts baseOfAddon)。 */
+export function addonSampleView(a: AmadeusPlugin, base: AmadeusPlugin | undefined): AddonSampleView {
+  if (!base?.version || !addonSamplesApply(a)) return { kind: 'none' }
+  const key = pairKey(a.version, base.version)
+  if (base.dev) return triggered(a, base) ? { kind: 'unrunnable', reason: 'base-dev' } : { kind: 'none' }
+  const r = storedResult(a.id, base.id, key)
+  if (r?.result === 'passed') return { kind: 'passed', cases: r.cases }
+  if (r?.result === 'failed') return { kind: 'failed', run: r, waived: waivedPair(a.id, base.id, key), baseVersion: base.version }
+  if (r?.result === 'unrunnable') return { kind: 'unrunnable', reason: r.reason, ...(r.detail ? { detail: r.detail } : {}) }
+  return triggered(a, base) ? { kind: 'checking' } : { kind: 'none' }
+}
+
+/** 宿主为样例扣着它吗(addonHoldReason 用):正在核对 / 没过且没放行。 */
+export function addonSampleHold(a: AmadeusPlugin, base: AmadeusPlugin | undefined): 'sample-checking' | 'sample-failed' | null {
+  if (!a.samples) return null // 快路:没带样例的拓展一个 key 都不读
+  const v = addonSampleView(a, base)
+  return v.kind === 'checking' ? 'sample-checking' : v.kind === 'failed' && !v.waived ? 'sample-failed' : null
+}
+
+/** 这一对的「没过」是这次运行里主窗跑出来的吗(汇总信只认这一次跑出来的)。 */
+export function addonSampleFailedHere(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+  return ranHere.has(`${a.id}|${pairKey(a.version, base.version)}`)
+}
+
+/** 这一对有没有存着的结论(不论过没过)、又不是这次运行跑出来的:换版那一轮已经在上次启动说过了。
+ *  只算上次体检之后才有的结论(扣着的拓展不写体检,那一轮的结论比体检记录新);比体检记录旧的是更早一轮留下的
+ *  (比如 2.0 过了、升到 3.0、又退回 2.0):这一次换版(3.0 → 2.0)还没说过,照常记进汇总信(Codex 12-09)。 */
+export function addonSampleSettledBefore(a: AmadeusPlugin, base: AmadeusPlugin): boolean {
+  if (!base.version || !addonSamplesApply(a) || base.dev) return false
+  const key = pairKey(a.version, base.version)
+  const r = storedResult(a.id, base.id, key)
+  if (!r || ranHere.has(`${a.id}|${key}`)) return false
+  const prev = addonLastCheckup(a.id)
+  return !(prev.kind === 'ok' && r.at < prev.value.at)
+}
+
+/** 主窗此刻有没有在跑的样例。 */
+export function addonSamplesInFlight(): number {
+  return inFlight.size
+}
+
+/** 记下一对的结果(只主窗写)。原文读不出来 → 先另存再写;写不进去 → 记内存。 */
+function record(addonId: string, baseId: string, key: string, run: AddonSampleRun, now = Date.now()): void {
+  const stored: AddonSampleStored = { ...run, at: now }
+  const k = `${ADDON_SAMPLES_PREFIX}${addonId}`
+  const raw = getRaw(k)
+  let cur: ResultsRecord | null = null
+  let ok = raw !== undefined
+  if (raw !== undefined && raw !== null) {
+    try { cur = parseResults(JSON.parse(raw)) } catch { cur = null }
+    if (!cur && !setRaw(backupKey(k, now), raw)) { console.warn(`[amadeus] ${k} is unreadable and could not be backed up; result kept in memory`); ok = false }
+  }
+  if (ok) {
+    const next: ResultsRecord = cur && cur.base === baseId ? cur : { v: 1, base: baseId, results: dict() }
+    next.results[key] = stored
+    next.results = dict(Object.fromEntries(Object.entries(next.results).sort((a, b) => a[1].at - b[1].at).slice(-ADDON_SAMPLES_KEEP)))
+    ok = setRaw(k, JSON.stringify(next))
+  }
+  if (ok) memResults.get(addonId)?.delete(key)
+  else {
+    const m = memResults.get(addonId) ?? new Map<string, AddonSampleStored>()
+    m.set(key, stored)
+    memResults.set(addonId, m)
+  }
+}
+
+/** 主窗:发起一轮(同一对正在跑就不再发)。跑完记下结果、写开发日志,再回调(重算状态、对齐、体检)。
+ *  baseData = 这个拓展在这一份里此刻能不能读原插件另存的数据(data.ts addonBaseDataAllowed),样例沙箱照它放行 / 拒绝。 */
+export function startAddonSampleRun(a: AmadeusPlugin, base: AmadeusPlugin, done: () => void, baseData = false): boolean {
+  const run = bridge()
+  if (!run || !a.dir || !base.version) return false
+  const key = pairKey(a.version, base.version)
+  const tag = `${a.id}|${key}`
+  if (inFlight.has(tag)) return false
+  inFlight.add(tag)
+  const req = { folder: a.dir, id: a.id, version: a.version, baseVersion: base.version, baseData }
+  // 轮到它才发、才开始计时(见 ADDON_SAMPLES_CLIENT_MS)
+  const turn = queue.then(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timeout = new Promise<AddonSampleRun>((resolve) => {
+      timer = setTimeout(() => resolve({ result: 'unrunnable', reason: 'timeout', detail: `no answer from the sample runner within ${ADDON_SAMPLES_CLIENT_MS / 1000} s` }), ADDON_SAMPLES_CLIENT_MS)
+    })
+    const ask = Promise.resolve()
+      .then(() => run(req))
+      .then((raw) => parseAddonSampleRun(raw), (e: unknown): AddonSampleRun => ({ result: 'unrunnable', reason: 'error', detail: (e instanceof Error ? e.message : String(e)).slice(0, 300) }))
+    return Promise.race([ask, timeout]).finally(() => clearTimeout(timer))
+  })
+  queue = turn.catch(() => {})
+  void turn.then((out) => {
+    record(a.id, base.id, key, out)
+    ranHere.add(tag)
+    inFlight.delete(tag)
+    if (out.result === 'unrunnable') console.warn(`[amadeus] add-on "${a.id}" ${a.version}: its samples can't run automatically on ${base.id} ${base.version} (${out.reason}${out.detail ? `: ${out.detail}` : ''}); it is turned on as usual`)
+    else if (out.result === 'failed') console.warn(`[amadeus] add-on "${a.id}" ${a.version}: sample "${out.case}" failed on ${base.id} ${base.version} (expected ${out.expected}, got ${out.got}); paused`)
+    else console.info(`[amadeus] add-on "${a.id}" ${a.version}: ${out.cases} sample(s) passed on ${base.id} ${base.version}`)
+    try { done() } catch (e) { console.error('[amadeus] add-on samples listener failed', e) }
+  })
+  return true
+}
+
+/** 「仍然启用」:记下用户放行这个拓展在这一对上(任何窗口写)。原文读不出来 → 先另存再写;另存不成 / 写不进去 → false(保持暂停)。 */
+export function waiveAddonSamples(a: AmadeusPlugin, base: AmadeusPlugin, now = Date.now()): boolean {
+  if (!base.version) return false
+  const k = `${ADDON_SAMPLES_OK_PREFIX}${a.id}`
+  const raw = getRaw(k)
+  if (raw === undefined) return false
+  let cur: OkRecord | null = null
+  if (raw !== null) {
+    try { cur = parseOk(JSON.parse(raw)) } catch { cur = null }
+    if (!cur && !setRaw(backupKey(k, now), raw)) {
+      console.warn(`[amadeus] ${k} is unreadable and could not be backed up; left as it is`)
+      return false
+    }
+  }
+  const next: OkRecord = cur && cur.base === base.id ? cur : { v: 1, base: base.id, versions: dict() }
+  next.versions[pairKey(a.version, base.version)] = { at: now }
+  next.versions = dict(Object.fromEntries(Object.entries(next.versions).sort((x, y) => x[1].at - y[1].at).slice(-ADDON_SAMPLES_OK_KEEP)))
+  return setRaw(k, JSON.stringify(next))
+}
+
+/** 只给测试用。 */
+export function resetAddonSamplesForTest(): void {
+  memResults.clear()
+  ranHere.clear()
+  inFlight.clear()
+  queue = Promise.resolve()
+}

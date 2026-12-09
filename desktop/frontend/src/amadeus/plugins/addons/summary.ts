@@ -10,6 +10,8 @@
  *   少一处     partial
  *   没对上     mismatch
  *   数据格式变了 data-changed
+ *   样例没过,已暂停 sample-failed(第 2 期第 4 步)
+ *   还在核对样例 sample-checking(信最多等 10 分钟样例;等到上限还没跑完的写这一类,结论留给下次启动的那封)
  *   挂在界面上 not-shown(锚点指的地方这次还没画出来):不写成照常,单独一句,数的是「还没出现」的那几处挂接
  *   没在跑     faulted / failed / base-too-old / base-missing / base-off / blocked / unreadable(换版后起不来的,设置里写着原因)
  *   不写       off / original-only(用户自己的选择,和这次换版无关)
@@ -33,17 +35,19 @@ export interface AddonSummaryBase {
   addons: AddonSummaryAddon[]
 }
 
-type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'stopped'
+type Bucket = 'ok' | 'partial' | 'mismatch' | 'dataChanged' | 'sampleFailed' | 'sampleChecking' | 'stopped'
 
 const BUCKET_OF: Partial<Record<AddonState, Bucket>> = {
   running: 'ok', unchecked: 'ok', waiting: 'ok',
   partial: 'partial',
   mismatch: 'mismatch',
   'data-changed': 'dataChanged',
+  'sample-failed': 'sampleFailed',
+  'sample-checking': 'sampleChecking',
   faulted: 'stopped', failed: 'stopped', 'base-too-old': 'stopped', 'base-missing': 'stopped', 'base-off': 'stopped', blocked: 'stopped', unreadable: 'stopped',
 }
 /** 一段里各类的先后:先好消息(方案里那句「2 个照常，1 个少一处，1 个没对上已暂停」的顺序),再要你做事的,最后没在跑的。 */
-const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'stopped']
+const ORDER: readonly Bucket[] = ['ok', 'partial', 'mismatch', 'dataChanged', 'sampleFailed', 'sampleChecking', 'stopped']
 /** 每类最多点几个名字。 */
 export const ADDON_SUMMARY_NAMES = 3
 

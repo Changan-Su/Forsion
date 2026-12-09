@@ -673,6 +673,9 @@ export interface ExternalPluginSource {
   extends?: PluginExtendsBase[]
   /** An add-on's code-free changes to its base (manifest `overlay`, add-ons only; `sanitizeAddonOverlay`). */
   overlay?: AddonManifestOverlay
+  /** An add-on's own samples file (manifest `samples`, a relative path inside the package; add-ons only, 2026-12-09+).
+   *  Only its presence matters here: the main process reads and runs it (shared/addonSamples.ts). */
+  samples?: string
   /** Account entitlement this plugin declares (manifest `requires.entitlement`). Informational: the plugin still activates. */
   entitlement?: string
   /** 插件声明要用的宿主敏感能力(manifest `capabilities`,白名单外的一律丢)。宿主只给声明过的

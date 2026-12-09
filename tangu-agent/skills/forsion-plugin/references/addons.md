@@ -79,6 +79,8 @@ them in place, even when a sample has the same name as the plugin the user insta
 - One base only for now. A two-item array parses but is refused ("add-ons on two plugins are not supported yet").
 - An add-on cannot extend another add-on (refused, `blocked: 'invalid'`).
 - `main` may be omitted when there is no `main.js` (a data-only add-on): it loads with empty code.
+- `samples` (optional, 2026-12-09+): path of a samples file in the package, e.g. `"samples": "samples.json"`. See
+  "Samples: checking meaning after the base changes version" below.
 
 ## Lifecycle
 
@@ -129,6 +131,11 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   either the manifest isn't a valid add-on there (check `extends.id` and `"apiVersion": 2`) or their Forsion predates
   add-ons (the base isn't loaded); in the second case skip the sandbox check and tell them add-ons need an update of
   Forsion first.
+- **Step 5, samples.** When the add-on reads the base's data (`data.read()`, `files`, `storage`) or depends on what one
+  of the base's commands produces, add a sample or two (format below): a case that has the base do its thing, then
+  `return`s from one of the add-on's own commands the value it relies on (a number in the unit it expects, a field it
+  reads). Run them in the sandbox with `plugin_sandbox_inspect` action `samples` and fix until they pass. Skip samples
+  for add-ons that only add UI or listen to events without reading anything back.
 - **Step 6, what to tell the user, in full.**
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
@@ -342,11 +349,62 @@ that settles one microtask later (same value / reason).
   results are not saved: when the base comes back to a version that matches (for example, the user rolls it back), the
   hooks resume; an add-on paused for repeated errors stays paused until "Turn back on". After a base changes version
   (experimental · 测试性, 2026-12-08+), the user gets one inbox summary per launch covering every base that changed: each
-  add-on as working / a hook skipped / no longer matching / data format changed / not running, plus a line for hooks in
+  add-on as working / a hook skipped / no longer matching / data format changed / samples failed / not running, plus a line for hooks in
   the base's screens that are only checked once opened. What the summary said is not sent again per base. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the
   event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event
   the base never declared is never treated as gone and is still delivered.
 - Pausing can't undo what the add-on already did (files written, requests sent).
+
+## Samples: checking meaning after the base changes version (2026-12-09+)
+
+The checkup sees whether an anchor is still there, not whether it still means the same: a base that keeps a field's
+name and type but switches it from seconds to milliseconds passes the checkup. Samples catch that. Manifest
+`"samples": "samples.json"` (relative `.json` path in the package, no `..`):
+
+```json
+{
+  "cases": [
+    {
+      "name": "After one review round, the next review is a day later",
+      "steps": [
+        { "command": "sample-review", "args": { "rating": 3 } },
+        { "command": "next-review" }
+      ],
+      "expect": { "contains": { "days": 1 } }
+    }
+  ]
+}
+```
+
+- Each case runs registered commands in order (the add-on's own first, then the base's; ids without a prefix, `args`
+  optional) and compares **the last step's return value**: `equals` = exactly equal; `contains` = only the keys
+  written (nested the same way; arrays the same length, item by item; other values equal). Commands only: no clicks,
+  no file reads. The sandbox's vault and plugin data start empty, so the first steps create what the case needs. The
+  host waits for both setups to finish before the first step. In the automatic check every system dialog and page
+  `alert` / `confirm` / `prompt` is answered as cancelled on the spot, so don't make a case depend on a dialog.
+- Reading the base's saved data (`data.read()`, `storage`) in an automatic check has the same permission as in the
+  user's copy: auto-checked add-ons are never development copies, and for now store-installed or hand-placed add-ons
+  can't read it, so such a step fails there too. Check the base's results through its command's return value (second
+  argument of `commands.after`) or a file it writes to the vault (`files`). In the development sandbox (`samples`
+  action) the add-on is a development copy and can read it.
+- Return values must be plain data (JSON-shaped, up to 16 KB): `undefined`, `Map`, `Date`, class instances,
+  functions and cycles don't compare. So the add-on usually needs one small command that reads the value it relies on
+  and returns it; register it like any other command.
+- Limits: file 64 KB, 10 cases, 8 steps per case, case name 80 characters, command id 160, each `args` and each
+  expectation 4 KB as JSON, 20 seconds per step. A file that breaks any of these is "samples can't be read": treated
+  as "can't check automatically", not as no samples and not as failed.
+- When the host runs them: the base's version differs from the one at this add-on's last check (upgrade or rollback),
+  or the add-on itself changed version; never for a fresh install, never twice for the same "add-on version @ base
+  version" pair, never automatically for development copies. They run in a separate samples sandbox (copies of the
+  user's installed base and the add-on package; one add-on at a time, no screenshots, at most 3 minutes, wiped after),
+  which never displaces the development sandbox.
+- Results: passed → the add-on turns on. Failed → it stays off ("Paused · Samples failed", with the case, expected
+  and got, and "Turn on anyway" per pair; rolling the base back to the last checked version restores it). Can't run
+  (sandbox didn't start, base is a development copy, no installed base, timeout, unreadable samples) → it turns on
+  as usual with a small "couldn't be checked automatically" line and a developer-log entry. While they run the row
+  says "Checking samples" and the add-on stays off; the inbox summary waits for them (up to 10 minutes).
+- In the sandbox: `plugin_sandbox_inspect` action `samples` runs every case of the add-on under test and reports each
+  (passed / failed / error, step, expected, got); `command` also shows what a command returned.
 
 ## Testing an add-on in the plugin sandbox
 

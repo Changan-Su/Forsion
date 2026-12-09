@@ -574,6 +574,8 @@ export interface PluginSandboxSelf {
   ui?: PluginSandboxUi
   /** 演示舞台(插件的 ctx.stage 起的那份):不装开发副本、没有沙箱条;普通沙箱没有这一段。 */
   stage?: import('../../shared/pluginStage').StageChildInfo
+  /** 宿主自动跑拓展样例的那个实例才有(12-09):baseData = 被测拓展在用户那份里能不能读原插件另存的数据;对话框一律取消。 */
+  samples?: { baseData: boolean }
 }
 
 /** preload 注入的 window.tangu(浏览器内调试时缺省,backend/auth 能力按需探测)。 */
@@ -856,6 +858,9 @@ declare global {
       activeWindow?(): Promise<ActiveWindowSample | null>
       /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
       pluginAddonsEnabled?(): boolean
+      /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
+       *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
+      addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean }): Promise<unknown>
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */

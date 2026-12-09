@@ -3851,6 +3851,8 @@ export interface AmadeusPlugin {
   extends?: import('@amadeus-shared/ipc').PluginExtendsBase[]
   /** 拓展不写代码就做的改动(manifest `overlay`,2026-12-05+ 第 2 步;只有拓展带)。宿主在拓展起来时把它登记进挂接表。 */
   overlay?: import('@amadeus-shared/ipc').AddonManifestOverlay
+  /** 拓展自带的样例文件(manifest `samples`,2026-12-09+ 第 4 步;只有拓展带):带了,原插件换版后宿主先跑样例再启用它。 */
+  samples?: string
   /** 声明的账号权益(manifest `requires.entitlement`)。不挡激活:插件自己画引导页,真正的闸在服务端。 */
   entitlement?: string
   /** 声明要用的宿主敏感能力(manifest `capabilities`,主进程已按白名单过滤)。没声明的能力宿主不注入。 */

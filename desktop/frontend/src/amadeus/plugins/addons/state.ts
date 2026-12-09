@@ -6,6 +6,7 @@
  * 优先级(`ADDON_STATE_RULES`,从上往下第一条成立的就是它;state.test.ts 用表驱动的单测逐对钉住):
  *
  *   读不到 > 门禁挡下 > 用户关了 > 只跑原版 > 出错被停 > 加载失败 > 原插件版本太低 > 原插件没装 > 原插件没在跑
+ *   > 已暂停 · 样例没过 > 正在核对样例
  *   > 已暂停 · 没对上 > 数据格式变了 · 等你确认 > 少一处 > 等它登记 > 还没出现 > 没法自动检查 > 照常
  *
  * 为什么这样排:
@@ -13,6 +14,13 @@
  *  · 门禁、用户的开关、只跑原版、熔断、加载失败、前置没齐都是「拓展没在跑」的原因,先说为什么没在跑;它们之间沿用设置页原来的先后
  *    (门禁挡下时别的都无从谈起;用户自己关的先于宿主替他停的 —— 用户把它打开时熔断就解开了,所以关着时不提熔断;
  *    只跑原版是用户在原插件上的选择,先于熔断;版本太低先于没装 / 没在跑,与设置页原来只认「版本」那一条一致)。
+ *  · 样例(第 2 期第 4 步,samples.ts):原插件换了版、拓展带样例 → 跑完之前宿主先扣着它(正在核对样例),没过就一直扣着
+ *    (已暂停 · 样例没过,要用户点「仍然启用」)。两种都是「拓展没在跑」的原因,所以和上面那几种排在一起、在挂接那几种前面;
+ *    排在只跑原版 / 熔断 / 加载失败之后(用户的选择、更重的问题先说;宿主扣着的先后也是这样:addonHoldReason 只跑原版 > 熔断 > 样例);
+ *    排在前置没齐的三种之后(前置没齐,拓展本来就起不来,先说前置;样例也要前置齐了才跑)。所以「原插件没在跑」那一条
+ *    第 4 步起不再是「没在跑」的兜底:前置没在跑才是它;前置齐了、宿主为样例扣着它时让给样例那两格(没在跑、又说不出原因的,照旧算它)。
+ *    没过排在正在核对前面(两者不会同时成立;要你做事的那个先说)。跑不起来(没法自动检查)不改整体状态:照常启用,
+ *    设置页那一行另写一行小字。
  *  · 拓展在跑时才看挂接:必需的没对上(整个拓展停了)> 数据格式变了(第 2 期第 2 步:只停它读原插件 JSON 的那几条,别的照跑,
  *    要用户点「仍然启用」—— 比「整个停了」轻,比「少一处」重:少一处不用用户做什么,它要)> 可有可无的没对上(少一处)
  *    > 三种「不算错」的(等它登记、还没出现、没法自动检查;今天都不出标签)> 照常。不算错的三种里,命令运行中才登记那种排最前:
@@ -52,6 +60,8 @@ export interface AddonStateInput<H extends AddonStateHook = AddonStateHook> {
   deps?: 'too-old' | 'missing' | 'off'
   /** 读原插件 JSON 的那几条因「数据格式变了」停着、等用户确认(dataCheck.ts addonDataPaused;第 2 期第 2 步)。 */
   dataChanged?: boolean
+  /** 宿主为样例扣着它(第 2 期第 4 步,samples.ts):'checking' 正在核对 / 'failed' 没过、用户没点「仍然启用」。 */
+  samples?: 'checking' | 'failed'
   /** 它登记的挂接(没在跑时挂接表里没有它的条目)。 */
   hooks: readonly H[]
 }
@@ -89,7 +99,9 @@ export const ADDON_STATE_RULES: readonly AddonStateRule[] = [
   { state: 'failed', when: (i) => !!i.setupFailed },
   { state: 'base-too-old', when: (i) => !i.active && i.deps === 'too-old' },
   { state: 'base-missing', when: (i) => !i.active && i.deps === 'missing' },
-  { state: 'base-off', when: (i) => !i.active },
+  { state: 'base-off', when: (i) => !i.active && (i.deps === 'off' || !i.samples) },
+  { state: 'sample-failed', when: (i) => !i.active && i.samples === 'failed' },
+  { state: 'sample-checking', when: (i) => !i.active && i.samples === 'checking' },
   { state: 'mismatch', when: any(requiredMismatch), pick: requiredMismatch },
   { state: 'data-changed', when: (i) => i.active && !!i.dataChanged },
   { state: 'partial', when: any(optionalMismatch), pick: optionalMismatch },

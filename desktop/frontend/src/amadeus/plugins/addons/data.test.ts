@@ -48,7 +48,7 @@ const { usePluginStore } = await import('../pluginStore')
 const { setAddonsEnabledForTest } = await import('./flag')
 const { addonHooks } = await import('./hookTable')
 const { resetAddonFaultsForTest } = await import('./attribution')
-const { AddonDataError, SEALED_BASES, addonDataFields, addonMadeHere, resetAddonDataForTest } = await import('./data')
+const { AddonDataError, SEALED_BASES, addonBaseDataAllowed, addonDataFields, addonMadeHere, resetAddonDataForTest } = await import('./data')
 const { PLUGIN_DATA_UNREADABLE } = await import('../pluginLocalData')
 
 type G = { __ctx: Record<string, PluginContext> }
@@ -144,6 +144,23 @@ describe('② 谁能读另存的 JSON 和数据文件夹', () => {
     env.data.set('flashcards', '{"a":1}')
     await load(BASE(), ADDON(), src('market-22222222-2222-4222-8222-222222222222', '', { packageId: 'flashcards-anki', apiVersion: 2, extends: [{ id: 'flashcards' }], blocked: 'invalid' }))
     expect(await reason(addon().data.read())).toBe('denied:not-local')
+  })
+
+  it('宿主自动跑样例的沙箱(12-09):被测拓展照主窗带来的结论放行 / 拒绝,不按开发副本算「本机做的」;那个沙箱里别的拓展一律不给', async () => {
+    env.data.set('flashcards', '{"a":1}')
+    const self = (baseData: boolean, pluginId = 'flashcards-anki') => vi.stubGlobal('tangu', { sandbox: { self: { pluginId, name: 'x', version: '0.1.0', dir: '/d', appVersion: '0', samples: { baseData } } } })
+    self(false)
+    await load(BASE(), ADDON()) // 开发副本:平时算本机做的
+    expect(await reason(addon().data.read())).toBe('denied:not-local')
+    expect(await reason(addon().storage.list())).toBe('denied:not-local')
+    self(true)
+    await expect(addon().data.read()).resolves.toEqual({ a: 1 })
+    self(true, 'someone-else')
+    expect(await reason(addon().data.read())).toBe('denied:not-local')
+    expect(addonBaseDataAllowed({ id: 'flashcards-anki', dev: true }, [{ id: 'flashcards' }])).toBe(false)
+    vi.unstubAllGlobals()
+    expect(addonBaseDataAllowed({ id: 'flashcards-anki', dev: true }, [{ id: 'flashcards' }])).toBe(true) // 不在样例沙箱:照旧按本机做的
+    expect(addonBaseDataAllowed({ id: 'flashcards-anki' }, [{ id: 'flashcards' }])).toBe(false)
   })
 
   it('原插件在封存名单上:本机做的拓展也读不到它的 JSON 和数据文件夹;库里的文件照常', async () => {
