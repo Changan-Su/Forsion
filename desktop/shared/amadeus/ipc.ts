@@ -506,7 +506,7 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
     if (name) base.name = name
     bases.push(base)
   }
-  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: 'add-ons on two plugins are not supported yet: list one plugin in "extends"' }
+  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
   return { bases }
 }
 
