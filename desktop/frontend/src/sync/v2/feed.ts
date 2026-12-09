@@ -4,7 +4,8 @@
  *
  * 归一化:
  *   没启用 → off;接手中(state takeover)→ checking;要汇总卡 / 要选 / 要回答改名 → paused(带 notice);
- *   phase checking / transferring / paused 原样;error 是连不上 → offline,没登录 → signed-out,其余 → error。
+ *   phase checking / transferring / paused 原样;error 只是有文件在失败退避(errorScope = files)→ idle(那几个在 failures 里);
+ *   error 是连不上 → offline,没登录 → signed-out,其余 → error。
  *   清单(等你定、进度、出错的文件)要 E 补上 U-2 的字段才有;没有时只报计数:
  *     等你定 → 一条不带路径的 differs(`ref.placeholder`),界面认它只写「N 篇等你定」,不画逐篇按钮。
  */
@@ -39,6 +40,16 @@ export function v2Target(t: BindingTargetView): SyncTarget {
   return t.kind === 'penzor' ? 'penzor' : REMOTE_TARGET[t.backend] ?? 'other'
 }
 
+/** Extend 报的 error 只是因为有文件在失败退避、不是整路出错:那几个文件在 failures 里,这一路照常(契约:单个文件的失败不把 feed 打成 error,
+ *  否则一件事会弹两条通知)。新 Extend 给 errorScope;老的没有,只能拿报错原文比 —— 它的失败条目没带码时 code 就是报错原文
+ *  (bindingReview 的 code ?? reason),带了码的(EACCES 之类)比不上,照旧当整路出错。 */
+function fileOnlyError(b: StatusBinding & StatusBindingExtras): boolean {
+  const st = b.status, err = st.error
+  if (!err) return false
+  if (st.errorScope) return st.errorScope === 'files'
+  return (b.failures ?? []).some((f) => f.reason === 'failed' && f.code === err)
+}
+
 export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
   const id = v2FeedId(b.id)
   const st = b.status
@@ -48,6 +59,7 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
   else if (b.state === 'takeover') phase = 'checking'
   else if (b.state === 'needs-card' || b.state === 'needs-choice' || b.state === 'needs-rename-answer') phase = 'paused'
   else if (st.phase === 'checking' || st.phase === 'transferring' || st.phase === 'paused' || st.phase === 'idle') phase = st.phase
+  else if (fileOnlyError(b)) phase = 'idle'
   else if (err === 'not_signed_in') phase = 'signed-out'
   else if (err && CONNECTION.test(err)) phase = 'offline'
   else phase = 'error'
