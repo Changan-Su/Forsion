@@ -110,8 +110,9 @@ export function SandboxChrome() {
   // 「在 Forsion 中加载」要父进程替它做(是不是造物、用户那份的开关都只有父进程知道),沙箱通道还没有这个动作:这里只说怎么加载。
   // 插件仓里有它就按清单的 extends 判;还没有(刚启动 / 热重载那一下)就看这份沙箱的启动开关 —— 父进程只在被测的是拓展时
   // 才在沙箱配置里打开「插件拓展」(electron/pluginSandbox.ts),免得那一下露出「安装」。'' = 是拓展、原插件名还不知道。
+  // 适配拓展(叠在两个原插件上,12-09):两个包名用界面语言的列表分隔连起来
   const entry = usePluginStore((s) => (self ? s.plugins.find((p) => p.id === self.pluginId) : undefined))
-  const addonBase: string | null = entry ? entry.extends?.[0]?.id ?? null : addonsEnabled() ? '' : null
+  const addonBase: string | null = entry ? (entry.extends?.length ? entry.extends.map((x) => x.id).join(t('common.listSep')) : null) : addonsEnabled() ? '' : null
   const onAddonHow = (): void => { anchorPop(); setPop((p) => (p ? null : { kind: 'addon' })) }
   const onInstall = (): void => {
     if (btn === 'done') { anchorPop(); setPop((p) => (p ? null : { kind: 'done', again: true, same: true })); return }

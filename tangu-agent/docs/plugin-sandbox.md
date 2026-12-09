@@ -31,6 +31,14 @@ Forsion 进程**,只装这一个插件的开发副本:
   原插件依赖的最低版本只有用户那份 npm 更新过的内置包满足时,沙箱里照旧只有随包那份(和普通插件一样,沙箱不拷用户那份的依赖包)。
   渲染层把原插件的 Space / 视图 / 命令算进「这个插件的」(落脚、Ribbon、`space`、`command`、`screenshot` 的 `view`),状态 / 视图 / 报错仍只报拓展自己的;
   原插件没拷进来时 `setupError` 说清楚。沙箱里的开发副本照样算「本机做的」(读得到原插件另存的 JSON)。
+- **适配拓展**(12-09,插件拓展第 2 期第 5 步):`extends` 写两项(叠在两个原插件上)时两个原插件都拷进沙箱(`sandboxExtendsIds`:按 extends 的顺序、
+  最多两个;第一项写坏 = 当不是拓展,和 `sandboxExtendsId` 一致;后面写坏 / 重复的跳过)。某一个用户那份没装:那一项 `found: false`,另一个照拷。
+  `addon-base.json` 写 `{ folder: <第一个拷进来的>, folders: [拷进来的全部] }`,下次起先删掉 `folder` 和 `folders` 记的全部目录(只有 `folder` 的旧标记照认)。
+  两个原插件都算点名(`sandboxRequiredPlugins`)、各自 `requiresPlugins` 点名的随包内置包都播种(`sandboxSeedPlugins`:逐个原插件先 `seedBase`,
+  不是内置包就读拷进来的那份 —— 标记只记目录名,所以按清单认是哪一份,不按下标)。重起键多一段 `[第二个原插件的包名, 它那一段]`
+  (两边都按 extends 的下标对齐,没找到的那一位 = null);**单原插件的拓展**:拷贝、播种、重起键(`sandboxNeedsKey` 的 JSON)、状态里的 `addon`
+  都和以前逐字节相同。渲染层把两个原插件的 Space / 视图 / 命令都算进「这个插件的」(开视图时在两个里找有这个视图的那个;只认一层),
+  任一个没拷进来 `setupError` 点名缺的那个(`addonBaseMissingText`)。
 - 窗口标题「Forsion 沙箱 · 名字」/「Forsion sandbox · name」,页面自己的 `<title>` 盖不掉;
 - 沙箱窗口平时压在别的窗口底下:子进程启动前加 `disable-renderer-backgrounding` 等三个开关、窗口关掉后台节流,
   截图前先 `invalidate()` 再等两帧,截到的是新画面;
@@ -148,6 +156,13 @@ agent 不该用 computer use 去点沙箱窗口(它故意压在用户的窗口�
   (`installedAddonBaseDataGrant`)取「且」—— 渲染层只能收窄(插件代码就跑在主窗渲染层里,能自己调这个桥);沙箱里只有被测拓展、
   且 `samples.baseData === true` 才给读。会被自动跑样例的都是装在 plugins/ 里的、不是开发副本,所以眼下一律不给。
   Tangu 用 `samples` 动作在开发沙箱里跑时不经这条:那里拓展是开发副本,照 `addonMadeHere` 读得到。
+- **适配拓展的样例**(12-09,第 2 期第 5 步):拓展清单 `extends` 写两项时,`addons:runSamples` 的请求要多带
+  `bases: [{ id: <原插件包名>, version: <渲染层此刻装着的版本> }, …]`(按 extends 的顺序,两项的包名要和清单对得上,不然「跑不起来 · error」)
+  和 `baseDataBy: { <原插件包名>: boolean }`(逐个原插件的读数据结论);主进程 `addonSampleAdapterFields` 消毒(1–2 项、包名合规、
+  version ≤ 40 字;`baseDataBy` 只收 `bases` 里那些包名的布尔值)。运行器逐个原插件核:用户那份没装 → `base-missing`、版本不对 → `base-version`,
+  `detail` 点名是哪个;闸逐个收窄(`baseDataBy[id] === true && installedAddonBaseDataGrant(id)`,眼下恒不给),
+  子进程的 `samples` 段多一个 `baseDataBy`(`baseData` = 第一个原插件那一项);起来之后按包名核 `status.addons`(每个都拷进来、版本对)。
+  单原插件的拓展照旧只看 `baseVersion` / `baseData`,请求、`samples` 段(没有 `baseDataBy` 键)、日志都和以前一样。
 
 回执挂在桌面回来的 text 的 `action` 键上(`{...SandboxStatus, action: SandboxActionReport}`),`parseSandboxStatus` 不看它,
 `parseSandboxAction` 单独解析;状态 + 大纲超 46k 时先削大纲。老桌面不认这些动作:回 `unsupported`,工具说「Forsion 比工具旧」。
@@ -163,12 +178,15 @@ manifest id 不合规或是商店身份 `market-*`)。
 `{v:1, state, pluginId, name, version, dir, views, spaces, hiddenSpaces[{slug,reason}], setupError, blocked, mountErrors[{view,message}],
 logs[{level,text}](最近 40 条), warnCount, errorCount, loads, windowVisible,
 vault, activeSpace, notices[{level,text}](最近 8 条), dialog{kind,title}|null, filesArmed:'paths'|'cancel'|null,
-installed{state,version,changed,folder}|null, addon{base,found,folder,version,hostSwitch}|null}`(vault 起五个 11-03 起;installed 11-28 起、
-addon 12-05 起由父进程填,子进程不报;老桌面不报 = 空值)
+installed{state,version,changed,folder}|null, addon{base,found,folder,version,hostSwitch}|null, addons[addon…]}`(vault 起五个 11-03 起;installed 11-28 起、
+addon 12-05 起、addons 12-09 起由父进程填,子进程不报;老桌面不报 = 空值,addons = [])
 
 - `addon`:被测的是拓展时才有。`base` = `extends.id`;`found` = 用户那份装着原插件、已拷进沙箱(`folder` / `version` 是装着的那份);
   `hostSwitch` = 用户那份的「插件拓展」开关(启动快照,`pluginAddonsFlag.ts`;不知道 = null)。引擎据此告诉模型原插件在不在、用户那份开没开;
-  `installed` 为 `none` 时不再叫人点「安装」,改指「在 Forsion 中加载」(装进 plugins/ 的那份不算本机做的)。
+  `installed` 为 `none` 时不再叫人点「安装」,改指「在 Forsion 中加载」(装进 plugins/ 的那份不算本机做的)。适配拓展 = 第一个原插件(extends[0])。
+- `addons`(12-09):被测拓展的全部原插件,按 extends 的顺序一项一个(形状同 `addon`,最多两项):单原插件 = `[addon]`,适配拓展两项,
+  普通插件 = `[]`。引擎按它逐个原插件告诉模型(没有 `addons` 的老桌面回落 `addon`;单原插件说的话和以前一字不差);
+  沙箱卡 / 造物面板逐个原插件出事实行(`statusAddons` / `addonFacts`),任一个没找到就不给「在 Forsion 中加载」。
 
 - `installed`:用户那份 Forsion 里这个插件的安装情况。父进程逐文件比 `<forsionHome>/plugins/<id>` 与沙箱目录的内容(sha256,
   范围同安装:真实目录、软链跟进、跳过 node_modules / .git / .forsion / .DS_Store;超 4000 个文件或 256 MB 不比 = `unknown`):

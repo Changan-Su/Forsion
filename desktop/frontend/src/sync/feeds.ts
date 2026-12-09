@@ -138,6 +138,8 @@ export interface ContentStatusLite {
   pending?: number
   round?: SyncProgress | null
   error?: string
+  /** 有 error 时它是哪一类(Extend 12-09 起):files = 只是有文件在失败退避;round = 整路级的。老 Extend 不给。 */
+  errorScope?: 'files' | 'round'
   deletes?: { latched: boolean; pending: number; token: string; items: Array<{ path: string; side: 'cloud' | 'local' }> }
   skipped?: Array<{ path: string; reason: 'invalid-name' | 'unreadable' | 'too-large'; size?: number; maxBytes?: number }>
   failures?: Array<{ path: string; target: string; reason: string; code?: string; count: number; retryAt: number }>
@@ -192,7 +194,8 @@ export function contentFeed(c: ContentStatusLite, ctx: { pinnedRoot: string | nu
     ...(c.failures ?? []).filter((f) => isNotesPath(f.path)).map<SyncFailure>((f) => ({ path: notesRel(f.path), reason: 'failed', code: f.code ?? f.reason, retryAt: f.retryAt })),
     ...(c.skipped ?? []).filter((x) => isNotesPath(x.path)).map<SyncFailure>((x) => ({ path: notesRel(x.path), reason: x.reason, ...(x.size !== undefined ? { size: x.size } : {}), ...(x.maxBytes !== undefined ? { maxBytes: x.maxBytes } : {}) })),
   ]
-  const fileError = !!c.error && (c.failures ?? []).some((f) => f.reason === c.error)
+  // error 只是某个文件在退避:新 Extend 直接说(errorScope);老的拿报错原文和失败条目的原因比(它俩是同一句话)
+  const fileError = !!c.error && (c.errorScope ? c.errorScope === 'files' : (c.failures ?? []).some((f) => f.reason === c.error))
   let phase: SyncFeedPhase
   if (!enabled) phase = 'off'
   else if (!ctx.signedIn || c.error === 'not_signed_in') phase = 'signed-out'

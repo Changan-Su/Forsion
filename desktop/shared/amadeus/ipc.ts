@@ -467,6 +467,9 @@ export interface PluginExtendsBase {
   market?: string
   /** Lowest acceptable base version, compared with cmpVersion. */
   minVersion?: string
+  /** The base's display name, written by the author (2026-12-09+; same as `requiresPlugins[].name`). Only shown while the
+   *  base is not installed ("Waiting for <name>" on an add-on that extends two plugins). */
+  name?: string
 }
 
 /** manifest 写了 `extends` 吗(null / undefined 当没写)。门禁、桌面装载器、引擎扫包、商店安装都按它认「这是拓展包」。 */
@@ -474,9 +477,9 @@ export function declaresExtends(m: { extends?: unknown } | null | undefined): bo
   return !!m && typeof m === 'object' && m.extends !== undefined && m.extends !== null
 }
 
-/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个。 */
+/** 拓展最多叠几个原插件:manifest 与挂接表按两个设计(「适配拓展」,方案 11.3),第 1 期只收一个;第 2 期第 5 步(12-09)起收两个。 */
 export const ADDON_MAX_BASES = 2
-export const ADDON_ACCEPTED_BASES = 1
+export const ADDON_ACCEPTED_BASES = 2
 
 /** Parse manifest `extends`: one object `{ id, market?, minVersion? }`, or an array of up to two of them.
  *  `bases` = what parsed (also returned for a package that is then refused, so the settings page can still file it
@@ -499,9 +502,11 @@ export function sanitizeExtends(raw: unknown, selfId?: string): { bases: PluginE
     if (market && /^[a-z0-9][a-z0-9-]*$/.test(market)) base.market = market
     const minVersion = str(o?.minVersion, 32)
     if (minVersion && /^v?\d+(\.\d+){0,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.test(minVersion)) base.minVersion = minVersion
+    const name = str(o?.name, 80)
+    if (name) base.name = name
     bases.push(base)
   }
-  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: 'add-ons on two plugins are not supported yet: list one plugin in "extends"' }
+  if (bases.length > ADDON_ACCEPTED_BASES) return { bases, problem: `an add-on extends at most ${ADDON_ACCEPTED_BASES} plugins: list one or two in "extends"` }
   return { bases }
 }
 
@@ -579,6 +584,9 @@ export function hasEngineHalf(relPaths: readonly string[]): boolean {
 }
 /** 拓展包第 1 期不带引擎那一半:已发布的旧引擎扫包不看 extends,装上就会跑它的引擎代码(方案 4.10、检查第 9 条)。 */
 export const ADDON_ENGINE_HALF_REASON = 'add-ons cannot carry engine content (tangu-plugins/, skills/, agents/) yet'
+/** 适配拓展(extends 两项,12-09)不收 manifest `overlay`:那里的命令 id 不带原插件,两边都可能有同名命令。改命令样子写在代码里:
+ *  `ctx.bases["<包名>"].commands.overlay(…)`。 */
+export const ADDON_ADAPTER_OVERLAY_REASON = 'add-ons on two plugins cannot use manifest "overlay": call ctx.bases["<plugin id>"].commands.overlay(...) in code instead'
 
 /** 门禁挡下的拓展包说一句为什么(blocked 'api' 时;界面那行仍是「接口版本不兼容」,这句给开发者、沙箱和 Tangu 看)。 */
 export function addonGateReason(m: { apiVersion?: unknown }, addonsOn: boolean): string {
@@ -786,18 +794,21 @@ export function gatePluginManifest(
 }
 
 /** 桌面主进程插件装载器(已安装 + 开发副本)对一份 manifest 的门禁结论:`gatePluginManifest` 之外再判拓展包那几条 ——
- *  extends 写得对、第 1 期只叠一个原插件、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)。
+ *  extends 写得对、最多叠两个原插件(第 1 期只收一个,12-09 起收两个)、不带引擎那一半(`engineHalf` 由调用方按包里的标志文件判)、
+ *  叠两个的不写 manifest `overlay`。
  *  被拒的拓展都带一句英文原因(blockedReason)。`addons` = 「插件拓展」开关(本次启动的值)。 */
 export function gateDesktopPlugin(
-  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown },
+  m: { id?: unknown; apiVersion?: unknown; minAppVersion?: unknown; extends?: unknown; overlay?: unknown },
   appVersion: string | null,
   opts: { addons: boolean; selfId?: string; engineHalf?: boolean },
 ): { blocked: 'api' | 'minApp' | 'invalid' | null; reason?: string } {
   const gate = gatePluginManifest(m, appVersion, { addons: opts.addons })
   if (!declaresExtends(m)) return { blocked: gate }
   if (gate === 'api') return { blocked: 'api', reason: addonGateReason(m, opts.addons) }
-  const problem = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId).problem
+  const ext = sanitizeExtends(m.extends, typeof m.id === 'string' ? m.id : opts.selfId)
+  const problem = ext.problem
     ?? (opts.engineHalf ? ADDON_ENGINE_HALF_REASON : undefined)
+    ?? (ext.bases.length > 1 && sanitizeAddonOverlay(m.overlay) ? ADDON_ADAPTER_OVERLAY_REASON : undefined)
   return problem ? { blocked: 'invalid', reason: problem } : { blocked: gate }
 }
 

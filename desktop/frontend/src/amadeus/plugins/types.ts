@@ -12,7 +12,7 @@ import type { PluginOnboardingSpec } from '@amadeus-shared/ipc'
 import type { ExtendViewController } from '@lcl/engine/extendView'
 import type { CommandInvoke } from '@lcl/engine/types'
 import type { FloatingTocOptions } from '@lcl/engine/FloatingToc'
-import type { AddonBase } from './addons/types'
+import type { AddonBase, AddonBases } from './addons/types'
 
 /** A custom multi-dimensional-table (Database) property/column type a plugin can register.
  *  Provides render+edit + a primitive baseType for storage; see blocks/database/propertyTypes. */
@@ -3496,8 +3496,13 @@ export interface PluginContext {
   /** Plugin add-ons (2026-12-05+, experimental): only on an add-on's ctx (manifest `extends` + `apiVersion: 2`), only on the
    *  desktop app with Settings › Labs › "Plugin add-ons" on. The plugin it extends, and the hooks it can register on it.
    *  Members whose step hasn't landed yet throw `addon-not-implemented`. An add-on's `ctx.account` has no `request`.
-   *  Types and files live in `./addons/` (see addons/types.ts). */
+   *  Types and files live in `./addons/` (see addons/types.ts).
+   *  On an add-on that extends two plugins (an adapter, 2026-12-09+) `ctx.base` throws on any member and names `ctx.bases`. */
   base?: AddonBase
+  /** Plugin add-ons (2026-12-09+): one `ctx.base`-shaped object per plugin in manifest `extends`, keyed by the id written
+   *  there (its package id). An adapter (`extends` with two plugins) uses `ctx.bases["<id>"]` for each side; on a
+   *  one-plugin add-on `ctx.bases["<id>"]` is `ctx.base`. Same availability as `base`. */
+  bases?: AddonBases
 }
 
 /** `ctx.stage`(2026-11-20+)。失败一律 reject 带 `code` 的 Error:`unsupported` / `invalid` / `denied` / `busy` /

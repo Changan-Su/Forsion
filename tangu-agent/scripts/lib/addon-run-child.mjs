@@ -11,6 +11,17 @@
  *  (`ctx.base.data.read()` returns n), the `data` signal is delivered in a later task, then the step settles. Timers run,
  *  shortened to a few ms, so add-ons that poll or wait after a click still work.
  *  Drive `setup`: only run setup and record what it hooks.
+ *  Drive `adapter` (addonadapter, phase 2 step 5): an add-on on two bases, as the desktop host builds its ctx for one
+ *  (addons/context.ts): `ctx.bases["<package id>"]` is one recording facade per base (unknown ids are undefined, the
+ *  object is frozen) and `ctx.base` throws on any member, like adapterBaseStub. The two bases come in argv as JSON
+ *  `[{ id, packageId, version }]`; the drive needs `pomodoro` and `daily-kit` (harness fixtures addon-fixtures/*).
+ *  A day, step by step (ADAPTER_STEPS): the user clicks "加一" on Daily kit's daily counter (its save lands, then its `data`
+ *  signal), and Pomodoro finishes a focus period (its save lands, then its `data` signal, then `activity:focus-done`
+ *  with detail `{ minutes }`) or a rest (`activity:break-done`). Signals are delivered in later tasks, as the host does,
+ *  and carry no `cause` (the user and the base did them). A reminder is attributed to the step it came in (n = the step's
+ *  label, 0 = during setup). The views are not open: `view(…).text()` returns null, as on desktop when the view is closed.
+ *  Per base: what was hooked (`bases[<package id>]`, same fields as `hooks` plus `attached`); `basesAccessed` = keys read
+ *  off ctx.bases; `baseTouched` = members asked of ctx.base (each of them threw).
  *
  *  Reminders are what a user would see: `ctx.notify`, `ctx.app.notify`, `ctx.ui.confirm`, `Notification`, `alert`, with
  *  some text. Hooks are operations that attach something (a listener with a function, an insert, a command step, a menu
@@ -22,7 +33,7 @@
  *  argv: <main.js path> <drive> */
 import { readFileSync } from 'node:fs';
 
-const [, , mainFile, drive = 'counter'] = process.argv;
+const [, , mainFile, drive = 'counter', basesArg = '[]'] = process.argv;
 const token = readFileSync(0, 'utf8').trim(); // before any add-on code runs
 const out = { setupError: null, hooks: { routes: [], views: [], clicks: [], inserts: [], texts: [], commands: [], menus: [], styles: 0, reads: 0 }, notes: [], errors: [], own: { commands: [], views: [] } };
 /** Operations that attach something to the base, or read its data (a bare view lookup is not one). */
@@ -36,7 +47,12 @@ const routes = []; // [route, fn]
 const clicks = []; // [view, selector, fn]
 const textOf = (a) => (a && typeof a === 'object' ? [a.title, a.body, a.message, a.text].map((x) => (x && typeof x === 'object' ? x.zh || x.en || '' : x || '')).join(' ') : String(a ?? ''));
 /** A reminder the user would see: only with some text. */
-const note = (via, args) => { const text = textOf(args?.[0]).trim(); if (text) out.notes.push({ n: current, via, text: text.slice(0, 120) }); };
+// adapter drive: the second argument's title counts too (`ctx.notify('喝口水', { title: '今天已喝 3 杯' })`, the form daily-kit uses)
+const note = (via, args) => {
+  let text = textOf(args?.[0]).trim();
+  if (drive === 'adapter' && args?.[1] && typeof args[1] === 'object') text = `${text} ${textOf({ title: args[1].title })}`.trim();
+  if (text) out.notes.push({ n: current, via, text: text.slice(0, 120) });
+};
 
 // ---- a permissive stand-in for anything not modelled (never a thenable, prints as '') --------------------------------
 const loose = (name = 'x') => {
@@ -139,9 +155,77 @@ const base = withLoose({
   }, 'base.commands'),
 }, 'ctx.base');
 
+// ---- adapter drive: two bases, one facade each; ctx.base throws (desktop addons/context.ts adapterBaseStub) ------------
+const ADAPTER = drive === 'adapter' ? (() => { try { const l = JSON.parse(basesArg); return Array.isArray(l) ? l : []; } catch { return []; } })() : null;
+const savedBy = {}; // package id → that base's saveData JSON as on disk
+const sigs = []; // [package id, route, name | undefined, fn]
+const viewClicks = []; // [package id, view, selector, fn]
+const SIGNAL_ROUTES = ['activity', 'achievement', 'data', 'file'];
+const clone = (v) => (v == null ? null : JSON.parse(JSON.stringify(v)));
+const makeFacade = (info) => {
+  const pkg = String(info.packageId);
+  const rec = { routes: [], views: [], clicks: [], inserts: [], texts: [], commands: [], menus: [], styles: 0, reads: 0, attached: 0 };
+  const hit = () => { rec.attached += 1; attached += 1; };
+  const viewOf = (id) => {
+    rec.views.push(String(id)); out.hooks.views.push(String(id));
+    return withLoose({
+      insert: (sel, el) => { rec.inserts.push(String(sel)); out.hooks.inserts.push(String(sel)); if (el && typeof el === 'object') hit(); return () => {}; },
+      on: (sel, type, fn) => {
+        rec.clicks.push(`${sel} ${type}`); out.hooks.clicks.push(`${sel} ${type}`);
+        if (typeof fn === 'function') { hit(); if (String(type) === 'click') viewClicks.push([pkg, String(id), String(sel), fn]); }
+        return () => {};
+      },
+      text: (sel) => { rec.texts.push(String(sel)); out.hooks.texts.push(String(sel)); return null; }, // the view isn't open
+    }, `bases[${pkg}].view(${id})`);
+  };
+  const facade = withLoose({
+    id: String(info.id), packageId: pkg, version: String(info.version || ''),
+    on: (signal, fn) => {
+      // the host refuses a route it doesn't know (signals.ts parseSignal): listening on 'focus-done' alone throws at setup
+      const s = String(signal); const i = s.indexOf(':');
+      const route = (i < 0 ? s : s.slice(0, i)).trim(); const name = i < 0 ? undefined : s.slice(i + 1).trim();
+      if (typeof signal !== 'string' || !SIGNAL_ROUTES.includes(route) || name === '' || name === '*') throw new TypeError(`ctx.base.on: name the route to listen to (${SIGNAL_ROUTES.map((r) => `'${r}'`).join(', ')}, optionally ':<name>'); got "${s}"`);
+      rec.routes.push(s); out.hooks.routes.push(s);
+      if (typeof fn === 'function') { hit(); sigs.push([pkg, route, name, fn]); }
+      return () => {};
+    },
+    view: viewOf,
+    data: withLoose({ read: async () => { rec.reads += 1; out.hooks.reads += 1; hit(); return clone(savedBy[pkg]); } }, `bases[${pkg}].data`),
+    storage: withLoose({ readText: async () => { hit(); return null; }, list: async () => { hit(); return []; } }, `bases[${pkg}].storage`),
+    files: async () => { hit(); return []; },
+    style: (css) => { rec.styles += 1; out.hooks.styles += 1; if (String(css || '').trim()) hit(); return () => {}; },
+    menu: (m) => { rec.menus.push(JSON.stringify(m)); out.hooks.menus.push(JSON.stringify(m)); return withLoose({ add: (item) => { if (item) hit(); return () => {}; } }, `bases[${pkg}].menu`); },
+    commands: withLoose({
+      before: (id, fn) => { rec.commands.push(`before ${id}`); out.hooks.commands.push(`before ${id}`); if (typeof fn === 'function') hit(); return () => {}; },
+      after: (id, fn) => { rec.commands.push(`after ${id}`); out.hooks.commands.push(`after ${id}`); if (typeof fn === 'function') hit(); return () => {}; },
+      overlay: (id, o) => { rec.commands.push(`overlay ${id}`); out.hooks.commands.push(`overlay ${id}`); if (o) hit(); return () => {}; },
+    }, `bases[${pkg}].commands`),
+  }, `ctx.bases[${pkg}]`);
+  return { pkg, rec, facade };
+};
+let adapterCtx = null;
+if (ADAPTER) {
+  out.bases = {}; out.basesAccessed = []; out.baseTouched = 0;
+  const facades = {};
+  for (const info of ADAPTER) { const f = makeFacade(info); facades[f.pkg] = f.facade; out.bases[f.pkg] = f.rec; }
+  const frozen = Object.freeze(facades);
+  const bases = new Proxy(frozen, { get(t, k) { if (typeof k === 'string' && !out.basesAccessed.includes(k)) out.basesAccessed.push(k); return t[k]; } });
+  const ids = ADAPTER.map((b) => String(b.packageId));
+  const message = `this add-on extends two plugins (${ids.map((i) => `"${i}"`).join(' and ')}): use ${ids.map((i) => `ctx.bases["${i}"]`).join(' or ')} instead of ctx.base`;
+  const stub = new Proxy(Object.freeze({}), {
+    get(_t, k) {
+      if (typeof k === 'symbol' || k === 'then' || k === 'toJSON') return undefined;
+      out.baseTouched += 1;
+      throw Object.assign(new TypeError(message), { code: 'addon-use-bases' });
+    },
+  });
+  adapterCtx = { base: stub, bases };
+}
+
 let ownData = null;
 const ctx = withLoose({
   base,
+  ...(adapterCtx || {}),
   notify: (...a) => note('ctx.notify', a),
   app: withLoose({ notify: (...a) => note('ctx.app.notify', a), readFile: async () => '', writeFile: async () => {}, workFolder: () => 'Plugins/addon' }, 'ctx.app'),
   ui: withLoose({ confirm: (...a) => { note('ctx.ui.confirm', a); return Promise.resolve(true); } }, 'ctx.ui'),
@@ -186,6 +270,51 @@ if (!out.setupError && drive === 'counter') {
     await settle(45);
   }
   await settle(60);
+}
+
+// adapter drive: [kind, k]. kit = a click on Daily kit's daily "加一" (k = the daily count after it; the weekly counter
+// stays at 12); focus = Pomodoro's k-th focus period today runs out; rest = a rest runs out. Daily kit's daily count at
+// the three focus ends: 3, 4, 7 (never Pomodoro's own 1, 2, 3, nor the weekly 12, nor the 25 minutes).
+const ADAPTER_STEPS = [['kit', 1], ['kit', 2], ['kit', 3], ['focus', 1], ['rest', 1], ['kit', 4], ['focus', 2], ['rest', 2], ['kit', 5], ['kit', 6], ['kit', 7], ['focus', 3]];
+if (!out.setupError && ADAPTER) {
+  const KIT = 'daily-kit', POMO = 'pomodoro';
+  out.schedule = [];
+  if (!out.bases[KIT] || !out.bases[POMO]) err('adapter drive', `needs bases ${KIT} and ${POMO}, got ${Object.keys(out.bases).join(', ')}`);
+  else {
+    const deliver = (pkg, ev) => {
+      for (const [p, route, name, fn] of sigs) {
+        if (p !== pkg || route !== ev.route || (name !== undefined && name !== ev.name)) continue;
+        try { const r = fn({ ...ev, at: Date.now() }); r?.catch?.((e) => err(`${pkg} ${route} listener`, e)); } catch (e) { err(`${pkg} ${route} listener`, e); }
+      }
+    };
+    const d = new Date();
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const button = makeEl('button');
+    button.className = 'btn primary sm';
+    button.textContent = '加一';
+    const onAdd = viewClicks.filter(([p, , sel]) => p === KIT && picksAddButton(sel));
+    const where = onAdd.some(([, v]) => v === 'counter') ? 'counter' : onAdd[0]?.[1];
+    let daily = 0;
+    for (const [kind, k] of ADAPTER_STEPS) {
+      const label = `${kind}-${k}`;
+      current = label; // a reminder from here on belongs to this step
+      if (kind === 'kit') {
+        daily = k;
+        const ev = { type: 'click', target: button, currentTarget: button, preventDefault() {}, stopPropagation() {} };
+        for (const [, v, sel, fn] of onAdd) if (v === where) { try { fn.call(button, ev, button); } catch (e) { err(`click ${sel}`, e); } }
+        savedBy[KIT] = { counts: { daily, weekly: 12 } };
+        setTimeout(() => deliver(KIT, { route: 'data' }), 1);
+      } else if (kind === 'focus') {
+        savedBy[POMO] = { date: day, focused: k };
+        setTimeout(() => { deliver(POMO, { route: 'data' }); setTimeout(() => deliver(POMO, { route: 'activity', name: 'focus-done', detail: { minutes: '25' } }), 1); }, 1);
+      } else {
+        setTimeout(() => deliver(POMO, { route: 'activity', name: 'break-done' }), 1);
+      }
+      out.schedule.push({ label, kind, daily });
+      await settle(45);
+    }
+    await settle(60);
+  }
 }
 try { if (typeof teardown === 'function') teardown(); } catch (e) { err('teardown', e); }
 for (const h of live) fakeClear(h);

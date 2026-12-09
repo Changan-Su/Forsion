@@ -38,7 +38,7 @@ const status = (over: Partial<SandboxStatus> = {}): SandboxStatus => ({
   v: 1, state: 'running', pluginId: 'demo-plug', name: 'Demo plug', version: '1.0.0', dir: DIR,
   views: ['main'], spaces: [], hiddenSpaces: [], setupError: null, blocked: null, mountErrors: [], logs: [], warnCount: 0, errorCount: 0,
   loads: 1, windowVisible: false, vault: '/w/sandbox/demo-plug/vault', activeSpace: null, notices: [], dialog: null, filesArmed: null,
-  installed: null, addon: null, ...over,
+  installed: null, addon: null, addons: [], ...over,
 })
 const liveOf = (st: SandboxStatus | null, installed: SandboxInstalled | null = null): PluginSandboxState => st
   ? { running: true, pluginId: st.pluginId, name: st.name, version: st.version, dir: st.dir, sessionId: 's1', status: st, installed }
@@ -529,5 +529,94 @@ describe('编码工作室隔离沙箱那一档:被测的是拓展', () => {
   it('拓展自己注册了视图:照旧列出来', async () => {
     await studio(liveOf(addonSt({ views: ['extra'] })))
     expect(host.querySelector('[data-sandbox-views]')?.textContent).toContain('extra')
+  })
+})
+
+// ── 适配拓展:叠在两个原插件上(插件拓展第 2 期第 5 步,12-09;状态多一个 addons)──
+const { addonFacts, isAddonBaseMissingError, statusAddons } = await import('./sandboxInstall')
+describe('适配拓展(状态 addons 两项)', () => {
+  const SECOND = { base: 'pair-base', found: true, folder: 'pair-base', version: '2.0.0', hostSwitch: true }
+  const pairSt = (over: Partial<SandboxStatus> = {}) => status({ views: [], addon: FOUND, addons: [FOUND, SECOND], ...over })
+  const GONE = { ...SECOND, found: false, folder: '', version: '' }
+  const HALF = () => pairSt({ state: 'failed', setupError: addonBaseMissingText('pair-base'), addons: [FOUND, GONE] })
+  const tt = (k: string, v?: Record<string, string | number>) => `${k}${v ? JSON.stringify(v) : ''}`
+
+  it('statusAddons / addonFacts / isAddonBaseMissingError:单原插件(给单个、或老状态只有 addon)和以前同样几行;列表逐个原插件一行,开关警告只一次', () => {
+    expect(statusAddons(null)).toEqual([])
+    expect(statusAddons(status())).toEqual([])
+    expect(statusAddons(addonSt())).toEqual([FOUND]) // 老状态:没有 addons → 回落 addon
+    expect(statusAddons(pairSt())).toEqual([FOUND, SECOND])
+    const off = { ...FOUND, hostSwitch: false }
+    expect(addonFacts(off, tt)).toEqual([{ kind: 'ok', text: 'sandbox.addon.on{"base":"sbx-base","version":" 1.2.0"}' }, { kind: 'warn', text: 'sandbox.addon.switchOff' }])
+    expect(addonFacts([off], tt)).toEqual(addonFacts(off, tt))
+    expect(addonFacts([off, { ...GONE, hostSwitch: false }], tt)).toEqual([
+      { kind: 'ok', text: 'sandbox.addon.on{"base":"sbx-base","version":" 1.2.0"}' },
+      { kind: 'bad', text: 'sandbox.addon.noBase{"base":"pair-base"}' },
+      { kind: 'warn', text: 'sandbox.addon.switchOff' },
+    ])
+    expect(isAddonBaseMissingError(MISSING())).toBe(true)
+    expect(isAddonBaseMissingError(HALF())).toBe(true)
+    expect(isAddonBaseMissingError(pairSt({ setupError: 'TypeError: boom', addons: [FOUND, GONE] }))).toBe(false)
+    expect(isAddonBaseMissingError(addonSt({ setupError: addonBaseMissingText('sbx-base') }))).toBe(false) // 原插件在:那句不是它
+  })
+
+  it('对话卡:逐个原插件一行;缺第二个 → 只说人话「没找到原插件 pair-base」,不摆英文,不给「在 Forsion 中加载」', async () => {
+    const st = pairSt()
+    await card(st, liveOf(st, NONE))
+    expect(text()).toContain('拓展，叠在 sbx-base 1.2.0 上')
+    expect(text()).toContain('拓展，叠在 pair-base 2.0.0 上')
+    expect(btn('在 Forsion 中加载')).toBeDefined()
+    await act(async () => root.unmount()); root = createRoot(host)
+    const half = HALF()
+    await card(half, liveOf(half, NONE))
+    expect(host.querySelector('.sbx-fact.bad')?.textContent).toContain('没找到原插件 pair-base')
+    expect(text()).not.toContain('this add-on extends')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+    expect(host.querySelector('[data-sandbox-addon="trust"]')).toBeNull()
+  })
+
+  it('右栏卡:都在 → 一行说叠在两个上面;缺第二个 → 坏行点名它,不摆英文、不给加载', async () => {
+    await rail(liveOf(pairSt()))
+    expect(host.querySelector('[data-sandbox-addon="base"]')?.textContent).toBe('叠在 sbx-base 1.2.0、pair-base 2.0.0 上 · 控制台 0 错')
+    expect(btn('在 Forsion 中加载')).toBeDefined()
+    await act(async () => root.unmount()); root = createRoot(host)
+    await rail(liveOf(HALF()))
+    expect(host.querySelector('.sbx-fact.bad')?.textContent).toBe('没找到原插件 pair-base：你的 Forsion 里没装它，拓展没有东西可叠，不会启动')
+    expect(text()).not.toContain('this add-on extends')
+    expect(btn('在 Forsion 中加载')).toBeUndefined()
+  })
+
+  it('编码工作室隔离档:逐个原插件一行(React key 不撞);缺一个 → 不给加载', async () => {
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      await studio(liveOf(pairSt()))
+      expect([...host.querySelectorAll('[data-sandbox-addon="base"]')].map((n) => n.textContent)).toEqual(['拓展，叠在 sbx-base 1.2.0 上', '拓展，叠在 pair-base 2.0.0 上'])
+      expect(err.mock.calls.some((c) => /same key/.test(String(c[0])))).toBe(false)
+      await act(async () => root.unmount()); root = createRoot(host)
+      await studio(liveOf(HALF()))
+      expect(host.querySelector('[data-sandbox-addon="no-base"]')?.textContent).toContain('没找到原插件 pair-base')
+      expect(host.querySelector('[data-action="sandbox-iso-addon-load"]')).toBeNull()
+    } finally { err.mockRestore() }
+  })
+
+  it('顶条「怎么加载」:两个包名用界面语言的列表分隔连起来(中文「、」,英文「, 」)', async () => {
+    usePluginStore.setState({ plugins: [{ id: 'demo-plug', name: 'Demo plug', version: '1.0.0', extends: [{ id: 'sbx-base' }, { id: 'pair-base' }] }] as never })
+    const open = async (wrap: (n: React.ReactNode) => React.ReactNode): Promise<string> => {
+      stubChild(NONE); mocks.accessory = null
+      await act(async () => root.render(wrap(React.createElement(SandboxChrome))))
+      await flush()
+      await act(async () => root.render(wrap(React.createElement(React.Fragment, null, React.createElement(SandboxChrome), mocks.accessory as React.ReactNode))))
+      await flush()
+      await act(async () => host.querySelector<HTMLButtonElement>('[data-sandbox-addon="how"]')!.click())
+      await flush()
+      await act(async () => root.render(wrap(React.createElement(React.Fragment, null, React.createElement(SandboxChrome), mocks.accessory as React.ReactNode))))
+      return document.body.textContent || ''
+    }
+    expect(await open((n) => n)).toContain('它叠在 sbx-base、pair-base 上。')
+    await act(async () => root.unmount()); root = createRoot(host)
+    setLocaleGlobal('en')
+    try {
+      expect(await open((n) => React.createElement(LocaleProvider, null, n))).toContain('It sits on top of sbx-base, pair-base. ')
+    } finally { await act(async () => setLocaleGlobal('zh')) }
   })
 })

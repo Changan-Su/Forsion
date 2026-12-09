@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAddonSampleRunner, installedAddonBaseDataGrant, type AddonSampleRequest } from './addonSamples'
+import { addonSampleAdapterFields, createAddonSampleRunner, installedAddonBaseDataGrant, type AddonSampleRequest } from './addonSamples'
 import { sandboxPaths } from './pluginSandbox'
 import type { AddonSampleStepAnswer } from '../shared/addonSamples'
 
@@ -34,11 +34,11 @@ type Step = (command: string, args?: Record<string, unknown>) => AddonSampleStep
 /** 假的样例槽位:记下起停、清空;start 回的状态可以改。 */
 function fakeSandbox(home: string, o: { step?: Step; status?: Record<string, unknown> | null; startOk?: boolean; startDelayMs?: number; wipeOk?: boolean } = {}) {
   const log: string[] = []
-  const starts: { dir: string; baseData?: boolean }[] = []
+  const starts: { dir: string; baseData?: boolean; opts: Record<string, unknown> }[] = []
   const sandbox = {
-    startQuiet: async (dir: string, so: { baseData?: boolean } = {}) => {
+    startQuiet: async (dir: string, so: { baseData?: boolean; baseDataBy?: Record<string, boolean> } = {}) => {
       log.push(`start ${dir}`)
-      starts.push({ dir, baseData: so.baseData })
+      starts.push({ dir, baseData: so.baseData, opts: so })
       if (o.startDelayMs) await new Promise((r) => setTimeout(r, o.startDelayMs))
       if (o.startOk === false) return { ok: false, code: 'error' as const, error: 'the sandbox window did not start in time' }
       const st = o.status === null ? null : { state: 'running', addon: { found: true, version: '2.0.0' }, ...o.status }
@@ -144,7 +144,7 @@ describe('样例运行器', () => {
     const home = tmp(); installBase(home); const req = installAddon(home)
     const fake = fakeSandbox(home)
     const { r } = runner(home, fake)
-    expect(installedAddonBaseDataGrant()).toBe(false)
+    expect(installedAddonBaseDataGrant('flashcards')).toBe(false)
     expect(await r.run({ ...req, baseData: true })).toEqual({ result: 'passed', cases: 2 })
     expect(await r.run({ ...req, baseData: 'yes' as unknown as boolean })).toEqual({ result: 'passed', cases: 2 })
     expect(fake.starts.map((x) => x.baseData)).toEqual([false, false])
@@ -236,5 +236,111 @@ describe('样例运行器', () => {
     r.dispose()
     expect(await r.run(req)).toMatchObject({ result: 'unrunnable', reason: 'error', detail: 'Forsion is quitting' })
     expect(fake.log).toEqual([])
+  })
+})
+
+// ── 适配拓展(叠在两个原插件上;第 2 期第 5 步,12-09)──
+describe('样例运行器 · 适配拓展', () => {
+  const PAIR = 'flashcards-reading-bridge'
+  /** 第二个原插件:普通目录装的 reading-log。 */
+  function installSecond(home: string, version = '3.1.0'): void {
+    const d = join(home, 'plugins', 'reading-log')
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: 'reading-log', name: 'Reading log', version, main: 'main.js', apiVersion: 1 }))
+    writeFileSync(join(d, 'main.js'), '')
+  }
+  /** 用户那份里装着的适配拓展(extends 两项),回的请求带 bases。 */
+  function installPair(home: string): AddonSampleRequest {
+    const d = join(home, 'plugins', PAIR)
+    mkdirSync(d, { recursive: true })
+    writeFileSync(join(d, 'manifest.json'), JSON.stringify({ id: PAIR, name: 'Bridge', version: '0.1.0', main: 'main.js', apiVersion: 2, extends: [{ id: 'flashcards' }, { id: 'reading-log' }], samples: 'samples.json' }))
+    writeFileSync(join(d, 'main.js'), '')
+    writeFileSync(join(d, 'samples.json'), JSON.stringify(CASES))
+    return { folder: PAIR, id: PAIR, version: '0.1.0', baseVersion: '2.0.0', baseData: false, bases: [{ id: 'flashcards', version: '2.0.0' }, { id: 'reading-log', version: '3.1.0' }] }
+  }
+  const BOTH = { addons: [{ base: 'flashcards', found: true, version: '2.0.0' }, { base: 'reading-log', found: true, version: '3.1.0' }] }
+  const setup = () => { const home = tmp(); installBase(home); installSecond(home); return { home, req: installPair(home) } }
+
+  it('addonSampleAdapterFields:bases 1–2 项、包名合规且不重复、version ≤ 40 的字符串,有一项不合格整组不收;baseDataBy 只收 bases 里的包名的布尔值;都没有 = {}', () => {
+    const two = [{ id: 'flashcards', version: '2.0.0' }, { id: 'reading-log', version: '' }]
+    expect(addonSampleAdapterFields({ bases: two, baseDataBy: { flashcards: true, 'reading-log': false, other: true, x: 1 } }))
+      .toEqual({ bases: two, baseDataBy: { flashcards: true, 'reading-log': false } })
+    expect(addonSampleAdapterFields({ bases: two, baseDataBy: { flashcards: 'yes' } })).toEqual({ bases: two })
+    expect(addonSampleAdapterFields({ bases: [two[0]] })).toEqual({ bases: [two[0]] })
+    expect(addonSampleAdapterFields({ bases: [{ id: 'flashcards', version: '2.0.0', extra: 1 }] })).toEqual({ bases: [{ id: 'flashcards', version: '2.0.0' }] })
+    for (const bad of [[], [...two, { id: 'third', version: '1' }], [{ id: 'Bad Id', version: '1' }], [{ id: 'flashcards', version: 2 }],
+      [{ id: 'flashcards', version: 'x'.repeat(41) }], [two[0], two[0]], [null], 'flashcards', { id: 'flashcards', version: '1' }]) {
+      expect(addonSampleAdapterFields({ bases: bad, baseDataBy: { flashcards: true } }), JSON.stringify(bad)).toEqual({})
+    }
+    expect(addonSampleAdapterFields({ folder: 'x', baseData: true })).toEqual({})
+    expect(addonSampleAdapterFields(null)).toEqual({})
+    expect(addonSampleAdapterFields({ bases: two, baseDataBy: JSON.parse('{"__proto__": {"flashcards": true}, "constructor": true}') })).toEqual({ bases: two })
+  })
+
+  it('单原插件的请求逐字节不变:startQuiet 只拿到 { baseData },没有 baseDataBy 键;日志照旧「on base <版本>」;请求里多带的 bases 不看', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    const fake = fakeSandbox(home)
+    const { r, logs } = runner(home, fake)
+    expect(await r.run({ ...req, baseData: true })).toEqual({ result: 'passed', cases: 2 })
+    expect(fake.starts[0].opts).toEqual({ baseData: false })
+    expect(Object.keys(fake.starts[0].opts)).toEqual(['baseData'])
+    expect(logs[0]).toMatch(/flashcards-next@0\.2\.0 on base 2\.0\.0: passed/)
+    // 单原插件的拓展:请求里带了 bases(哪怕版本不对)也只看 baseVersion
+    expect(await r.run({ ...req, bases: [{ id: 'flashcards', version: '9.9.9' }] })).toEqual({ result: 'passed', cases: 2 })
+  })
+
+  it('过了:两个原插件都核过版本、起来后按包名核 status.addons;闸逐个收窄(请求说给,主进程不给),baseData = 第一个那一项;日志写两个版本', async () => {
+    const { home, req } = setup()
+    expect(installedAddonBaseDataGrant('reading-log')).toBe(false)
+    const fake = fakeSandbox(home, { status: { addon: null, addons: [...BOTH.addons].reverse() } }) // 不按下标:倒着报也认
+    const { r, logs } = runner(home, fake)
+    expect(await r.run({ ...req, baseData: true, baseDataBy: { flashcards: true, 'reading-log': true } })).toEqual({ result: 'passed', cases: 2 })
+    expect(fake.starts[0].opts).toEqual({ baseData: false, baseDataBy: { flashcards: false, 'reading-log': false } })
+    expect(logs[0]).toMatch(new RegExp(`${PAIR}@0\\.1\\.0 on bases flashcards 2\\.0\\.0, reading-log 3\\.1\\.0: passed`))
+  })
+
+  it('请求没点名两个原插件 / 包名对不上 / 顺序反了 → 跑不起来(error),不碰沙箱', async () => {
+    const { home, req } = setup()
+    const fake = fakeSandbox(home, { status: BOTH })
+    const { r } = runner(home, fake)
+    const detail = 'this add-on sits on "flashcards" and "reading-log": the request must name both base plugins and their versions, in that order'
+    expect(await r.run({ ...req, bases: undefined })).toEqual({ result: 'unrunnable', reason: 'error', detail })
+    expect(await r.run({ ...req, bases: [req.bases![0]] })).toEqual({ result: 'unrunnable', reason: 'error', detail })
+    expect(await r.run({ ...req, bases: [...req.bases!].reverse() })).toEqual({ result: 'unrunnable', reason: 'error', detail })
+    expect(await r.run({ ...req, bases: [req.bases![0], { id: 'someone-else', version: '3.1.0' }] })).toEqual({ result: 'unrunnable', reason: 'error', detail })
+    expect(fake.log).toEqual([])
+  })
+
+  it('用户那份的原插件:哪个没装 → base-missing 点名哪个;哪个版本不是要核对的 → base-version 点名哪个', async () => {
+    const h1 = tmp(); installBase(h1); const req1 = installPair(h1)
+    expect(await runner(h1, fakeSandbox(h1, { status: BOTH })).r.run(req1))
+      .toEqual({ result: 'unrunnable', reason: 'base-missing', detail: 'no installed copy of "reading-log" to copy into the sandbox (a development copy can\'t be used)' })
+    const h2 = tmp(); installSecond(h2); const req2 = installPair(h2)
+    expect(await runner(h2, fakeSandbox(h2, { status: BOTH })).r.run(req2)).toMatchObject({ result: 'unrunnable', reason: 'base-missing', detail: expect.stringMatching(/"flashcards"/) })
+    const h3 = tmp(); installBase(h3); installSecond(h3, '3.0.0'); const req3 = installPair(h3)
+    expect(await runner(h3, fakeSandbox(h3, { status: BOTH })).r.run(req3))
+      .toEqual({ result: 'unrunnable', reason: 'base-version', detail: 'the installed base "reading-log" is 3.0.0, not 3.1.0' })
+  })
+
+  it('起来之后:status.addons 里某个没拷进来 / 版本不对 / 根本没报 → 点名哪个;照样清空槽位', async () => {
+    const { home, req } = setup()
+    const missing = fakeSandbox(home, { status: { addons: [BOTH.addons[0], { base: 'reading-log', found: false, version: '' }] } })
+    expect(await runner(home, missing).r.run(req)).toEqual({ result: 'unrunnable', reason: 'base-missing', detail: 'the base "reading-log" was not copied into the sandbox' })
+    expect(missing.log.at(-1)).toBe(`wipe ${PAIR}`)
+    const wrong = fakeSandbox(home, { status: { addons: [{ ...BOTH.addons[0], version: '2.0.1' }, BOTH.addons[1]] } })
+    expect(await runner(home, wrong).r.run(req)).toEqual({ result: 'unrunnable', reason: 'base-version', detail: 'the sandbox got "flashcards" 2.0.1, not 2.0.0' })
+    // 老格式的状态(只有 addon,没有 addons):适配拓展不认 addon 顶替
+    expect(await runner(home, fakeSandbox(home)).r.run(req)).toEqual({ result: 'unrunnable', reason: 'base-missing', detail: 'the base "flashcards" was not copied into the sandbox' })
+  })
+
+  it('去重键带上 bases 和 baseDataBy:同一个适配请求并进一轮;读数据结论不同就各跑一轮', async () => {
+    const { home, req } = setup()
+    const fake = fakeSandbox(home, { startDelayMs: 30, status: BOTH })
+    const { r } = runner(home, fake)
+    const [a, b] = await Promise.all([r.run(req), r.run({ ...req, bases: req.bases!.map((x) => ({ ...x })) })])
+    expect(b).toBe(a)
+    expect(fake.log.filter((x) => x.startsWith('start'))).toHaveLength(1)
+    await Promise.all([r.run({ ...req, baseDataBy: { flashcards: true } }), r.run({ ...req, baseDataBy: { 'reading-log': true } })])
+    expect(fake.log.filter((x) => x.startsWith('start'))).toHaveLength(3)
   })
 })
