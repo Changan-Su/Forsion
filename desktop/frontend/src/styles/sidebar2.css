@@ -759,3 +759,16 @@
 .t2s-branch-path > button:hover, .t2s-branch-open:hover { background: var(--menu-hover); color: var(--text); }
 .t2s-branch-path > button + button::before { content: '›'; margin-right: 6px; }
 .t2s-branch-open { display: flex; align-items: center; gap: 4px; margin-left: 35px; }
+
+/* In landscape the same list is either docked or shown over the main view. Keep its touch dimensions in both. */
+@media (pointer: coarse) {
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) :is(.t2s-srow, .t2s-group-toggle, .t2s-special) {
+    min-height: 44px;
+  }
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) :is(.t2s-srow-menu, .t2s-group-add) {
+    width: 32px;
+    height: 32px;
+    opacity: 0.75;
+  }
+  .mb-shell[data-wide] > .mb-body > :is(.mb-sidecol, .mb-drawer--left) .t2s-srow-menu::after { inset: -3px; }
+}

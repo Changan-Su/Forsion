@@ -7,6 +7,7 @@
  *  ① 1180×820:从主页经底栏换到笔记 Space,并排左栏(.mb-sidecol)还在;停在笔记里重载(冷启动还原),左栏还在。
  *  ② 1180×820:主页(.hp-phone 版式)那一列左右留白相等。
  *  ③ 390×844:主页那一列左右留白相等、数值同改前(列宽 = 内容区,居中前后一个样)。
+ *  ④ 792×650:真实浏览器原生栏替身保留 Space 竖栏，左栏由标题打开，选中文件收起，不重挂阅读区。
  * 截图与结果在 $OUT(缺省系统临时目录下的 forsion-pad-layout/)。
  */
 const assert = require('node:assert/strict')
@@ -20,7 +21,7 @@ const { findChromium } = require('../../desktop/scripts/lib/find-chromium.cjs')
 const { startStubEngine } = require('../../desktop/scripts/lib/stub-engine.cjs')
 
 const ROOT = path.resolve(__dirname, '..')
-const ENGINE = '/@fs' + path.resolve(ROOT, '../lcl/engine/index.ts')
+const ENGINE = '/@fs/' + path.resolve(ROOT, '../lcl/engine/index.ts').split(path.sep).join('/').replace(/^\/+/, '')
 const OUT = path.resolve(process.env.OUT || path.join(os.tmpdir(), 'forsion-pad-layout'))
 fs.mkdirSync(OUT, { recursive: true })
 const results = []
@@ -34,11 +35,14 @@ const freePort = () => new Promise((res, rej) => {
 /** vite dev(端口走 loadEnv 读的 PORT;只认自己这个进程报出的端口,不接同机别的检出的服务)。 */
 async function startDev() {
   const port = await freePort()
-  const child = spawn('npx', ['vite'], { cwd: ROOT, env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
+  const vite = path.join(ROOT, 'node_modules/vite/bin/vite.js')
+  const child = spawn(process.execPath, [vite, '--strictPort'], {
+    cwd: ROOT, env: { ...process.env, PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'], detached: true, windowsHide: true,
+  })
   let out = ''
   child.stdout.on('data', (d) => { out += String(d) })
   child.stderr.on('data', (d) => { out += String(d) })
-  const kill = () => { try { process.kill(-child.pid, 'SIGTERM') } catch { /* 已退出 */ } }
+  const kill = () => { try { process.kill(-child.pid, 'SIGTERM') } catch { child.kill() } }
   for (let i = 0; i < 60 && !out.replace(/\x1b\[[0-9;]*m/g, '').includes(`:${port}/`); i++) {
     if (child.exitCode !== null) throw new Error('vite dev 起不来:\n' + out)
     await new Promise((r) => setTimeout(r, 500))
@@ -52,6 +56,9 @@ async function fixtureApi(ctx, stub) {
     const p = new URL(route.request().url()).pathname.replace(/^\/api/, '')
     if (p === '/auth/me') return json(route, { id: 'fixture-user', username: 'Fixture' })
     if (p === '/auth/region') return json(route, { country: 'CN' })
+    if (p === '/amadeus/libraries') return json(route, { libraries: [
+      { id: 'default', vaultId: 'default', kind: 'default', prefix: 'Amadeus/', name: 'Fixture vault', files: 1, devices: [] },
+    ] })
     if (p === '/amadeus/vaults') return json(route, { vaults: [{ id: 'default', name: 'Fixture vault', lastChangeSeq: 1, sizeBytes: 0, createdAt: new Date().toISOString() }] })
     if (p.endsWith('/tree')) return json(route, { pages: ['Fixture note.md'], folders: [], files: [], seq: 1 })
     if (p.endsWith('/file')) return json(route, { path: 'Fixture note.md', kind: 'page', content: '# Fixture note\n\nFixture body.\n', seq: 1, hash: 'fixture', updatedAt: new Date().toISOString() })
@@ -143,6 +150,28 @@ async function main() {
       const s = await sidecol(pad.page)
       assert(s?.visible, JSON.stringify(s))
       return s
+    })
+    await check(pad.page, '792 分屏保留 Space 竖栏，从胶囊打开列表并保留笔记', async () => {
+      const page = pad.page
+      const note = (panel) => page.locator(panel).getByText('Fixture note', { exact: true }).first()
+      const editor = page.locator('.mb-main .ProseMirror').filter({ hasText: 'Fixture body.' }).first()
+      await note('.mb-sidecol').click({ timeout: 12000 })
+      await editor.waitFor({ timeout: 6000 })
+      await editor.evaluate((el) => { window.__padEditor = el })
+      await page.setViewportSize({ width: 792, height: 650 })
+      await page.locator('.bmc-rail').waitFor({ timeout: 6000 })
+      await page.locator('.mb-sidecol').waitFor({ state: 'hidden', timeout: 6000 })
+      await page.locator('[data-chrome-action="left"]').click()
+      await page.locator('.mb-drawer--left.open').waitFor()
+      await page.waitForTimeout(450)
+      await page.screenshot({ path: path.join(OUT, 'amadeus-split-overlay.png') })
+      assert(await editor.evaluate((el) => el === window.__padEditor), 'split remounted the note editor')
+      await note('.mb-drawer--left').click({ timeout: 6000 })
+      await page.locator('.mb-drawer--left.open').waitFor({ state: 'detached', timeout: 5000 })
+      await page.setViewportSize({ width: 820, height: 1180 })
+      await page.locator('.mb-shell[data-nav="detail"]').waitFor()
+      assert(await editor.evaluate((el) => el === window.__padEditor), 'rotation remounted the note editor')
+      return { retainedNote: await editor.textContent() }
     })
     if (pad.errors.length) console.log('pageerror(1180):', pad.errors)
     await pad.ctx.close()

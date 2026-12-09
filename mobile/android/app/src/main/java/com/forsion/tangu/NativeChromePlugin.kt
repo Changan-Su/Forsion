@@ -298,16 +298,20 @@ class NativeChromePlugin : Plugin() {
     private fun railPx(): Int = (NATIVE_RAIL_WIDTH.value * activity.resources.displayMetrics.density).roundToInt()
 
     /**
-     * The page's wide line (lcl SingleColumnHost WIDE_QUERY: aspect ≥ 4:3 and ≥ 520dp wide — keep the numbers equal),
-     * judged on the whole window (the WebView's parent) minus the side cutouts: the rail does not change it.
+     * The page's wide line (lcl SingleColumnHost WIDE_QUERY: aspect ≥ 6:5 and ≥ 520dp wide — keep the numbers equal),
+     * judged on the whole window minus the side cutouts. The rail and the IME leave its bounds unchanged.
      */
     private fun wideWindow(): Boolean {
         val parent = bridge.webView?.parent as? View ?: return wide
         if (parent.width <= 0 || parent.height <= 0) return wide
         val density = activity.resources.displayMetrics.density
-        val w = (parent.width - insets.value.left - insets.value.right) / density
-        val h = parent.height / density
-        wide = w >= 520f && w * 3f >= h * 4f
+        val bounds = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) activity.windowManager.currentWindowMetrics.bounds else null
+        val width = bounds?.width() ?: parent.width
+        // Older Android has no window metrics. The configuration height excludes system bars but still includes IME space.
+        val height = bounds?.height() ?: maxOf(parent.height, (activity.resources.configuration.screenHeightDp * density).roundToInt())
+        val w = (width - insets.value.left - insets.value.right) / density
+        val h = height / density
+        wide = w >= 520f && w * 5f >= h * 6f
         return wide
     }
 

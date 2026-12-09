@@ -12,7 +12,7 @@ const EMPTY = {
   mainLeaves: [], leftLeaves: [], rightLeaves: [],
   activeMainId: null, leftActiveId: null, rightActiveId: null,
   leftVisible: false, rightVisible: false, focusedChatLeafId: null,
-  wideMode: false, sidebarDefaults: { left: [], right: [] }, defaultBuilder: null,
+  wideMode: false, leftDocked: false, sidebarDefaults: { left: [], right: [] }, defaultBuilder: null,
 }
 
 beforeEach(() => {
@@ -169,7 +169,7 @@ describe('原地换视图(replaceViewsOfType,插件 ctx.replaceView 的单列半
 describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左栏视图就展开', () => {
   const FILES = { left: [{ type: 'files', params: {} }], right: [] }
   it('切 Space 落空走默认(resetLayout):宽屏展开并按缺省填;窄屏照旧收起;没有左栏视图不开空栏', () => {
-    useWorkspace.setState({ wideMode: true, sidebarDefaults: FILES })
+    useWorkspace.setState({ wideMode: true, leftDocked: true, sidebarDefaults: FILES })
     useWorkspace.getState().setDefaultBuilder(() => useWorkspace.getState().openView('chat', {}, 'main'))
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(true)
@@ -179,7 +179,7 @@ describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左�
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(false)
 
-    useWorkspace.setState({ ...EMPTY, wideMode: true })
+    useWorkspace.setState({ ...EMPTY, wideMode: true, leftDocked: true })
     useWorkspace.getState().resetLayout()
     expect(useWorkspace.getState().leftVisible).toBe(false)
   })
@@ -187,13 +187,24 @@ describe('宽屏并排左栏(横屏平板 / 手机):布局整份换新后有左�
   it('冷启动还原 / 切回存过的 Space(applySCBlob):宽屏展开,且先于 afterLayout(一页式 Space 的落点要能再收回)', () => {
     seed()
     useWorkspace.getState().saveCurrent()
-    useWorkspace.setState({ ...EMPTY, wideMode: true })
+    useWorkspace.setState({ ...EMPTY, wideMode: true, leftDocked: true })
     let seen: boolean | null = null
     setAfterLayoutHook(() => { seen = useWorkspace.getState().leftVisible })
     try { expect(restoreSingleColumnLayout()).toBe(true) } finally { setAfterLayoutHook(null) }
     expect(useWorkspace.getState().leftVisible).toBe(true)
     expect(useWorkspace.getState().leftLeaves.map((r) => r.type)).toEqual(['files'])
     expect(seen).toBe(true)
+  })
+
+  it('a narrow landscape overlay closes after a selection without replacing the selected leaf', () => {
+    seed()
+    const ws = useWorkspace.getState()
+    const active = ws.activeMainId!
+    ws.setWideMode(true, false)
+    ws.toggleSidebar('left')
+    expect(useWorkspace.getState().leftVisible).toBe(true)
+    ws.activateLeaf(active)
+    expect(useWorkspace.getState()).toMatchObject({ wideMode: true, activeMainId: active, leftVisible: false })
   })
 })
 
