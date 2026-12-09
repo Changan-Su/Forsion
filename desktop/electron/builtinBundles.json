@@ -43,5 +43,15 @@
     ],
     "minVersion": "0.1.0",
     "requires": "agentBackend"
+  },
+  {
+    "pkg": "@forsion/xuan",
+    "id": "forsion-xuan",
+    "platforms": [
+      "darwin",
+      "win32",
+      "linux"
+    ],
+    "minVersion": "0.1.0"
   }
 ]

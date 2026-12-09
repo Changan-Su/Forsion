@@ -9,12 +9,12 @@
  * 「账号下未识别的客户端 / 局域网配对设备 / 点对点直连」。本机 run 不带 remote,不显示。设备名是不可信串,只进文本节点。
  */
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ShieldQuestion, Check, CheckCheck, X } from 'lucide-react'
+import { ShieldQuestion, Check, CheckCheck, Globe, X } from 'lucide-react'
 import type { ApprovalRequest } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { DiffView } from './DiffView'
 import { toolDiffText } from './toolDiff'
 import { registerMessages, useI18n } from '../i18n'
-import { alwaysAllowWorks, answeredByText, approvalPreviewText, approvalReasonText, approvalRemoteText, MODE_KEY } from '../approvalReason'
+import { alwaysAllowWorks, answeredByText, approvalPreviewText, approvalReasonText, approvalRemoteText, approvalSiteHost, MODE_KEY } from '../approvalReason'
 import { capsForRef } from '../services/engine/targetCaps'
 import { refForSession, useSessionHostName } from '../services/engine/targets'
 
@@ -84,7 +84,7 @@ const TA_MAX_PX = 480
 
 export const ApprovalCard: React.FC<{
   req: ApprovalRequest
-  onDecide: (action: 'approve' | 'approve_always' | 'reject', argsOverride?: Record<string, any>) => void
+  onDecide: (action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>) => void
   /** P1-K6:这张卡属于哪个会话(远端判定按会话所在的目标);缺省 = 焦点(S2 整端切换下两者相同)。 */
   sessionId?: string
 }> = ({ req, onDecide, sessionId }) => {
@@ -116,8 +116,14 @@ export const ApprovalCard: React.FC<{
   // git_commit / git_push / git_pull / git_publish:标题与卡身换成结构化的(提交哪些文件、推到哪个站、用谁的账号,现读);读不到照旧显示引擎写的说明
   const git = useGitApproval(req.name, req.arguments, sessionId, !resolved && !remote)
 
+  // 动作落在用户自己的浏览器标签上(12-07 按网站放行,用户定):卡上写网站;「总允许」换成「允许 <网站>」——
+  // 只在引擎说这个网站管得到(siteGrant:有网站、不是页内执行 JS)时给;远端页不给(引擎也只按单次批准算)。
+  const browser = req.browser
+  const host = browser?.site ? approvalSiteHost(browser.site) : ''
+  const hostShort = host.length > 40 ? `…${host.slice(-39)}` : host // 长主机名留尾巴(mail.google.com 那段才认得出),全名在 title 里
   // 「总允许」对 escalate / custom-ask / protected 无效(引擎不落),按钮不给 —— 规则见 approvalReason.ts。
-  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote
+  const alwaysWorks = alwaysAllowWorks(req.reason) && !remote && !browser
+  const siteWorks = !!browser?.siteGrant && !!host && alwaysAllowWorks(req.reason) && !remote
   const why = approvalReasonText(req.reason, t as (k: string, v?: Record<string, unknown>) => string)
   const source = approvalRemoteText(req.remote, t as (k: string, v?: Record<string, unknown>) => string)
 
@@ -127,7 +133,7 @@ export const ApprovalCard: React.FC<{
     ? answeredByText(req.answeredBy, { remotePage: remote, answeredHere: decidedHere.has(req.approvalId), hostName }, t as (k: string, v?: Record<string, unknown>) => string)
     : ''
 
-  const decide = (action: 'approve' | 'approve_always' | 'reject') => {
+  const decide = (action: 'approve' | 'approve_always' | 'approve_site' | 'reject') => {
     if (resolved) return
     if (action !== 'reject' && !approveHere) return
     decidedHere.add(req.approvalId)
@@ -150,6 +156,7 @@ export const ApprovalCard: React.FC<{
       {/* B3「为什么问你」:判定分支在引擎里已经算过,不带出来客户端只能猜(尤其猜不到生效档)。
           注意这是**规则判定理由**,不是 Claude Code 那种模型生成的安全性论证 —— 便宜、且糊弄不了。 */}
       {source && <div className="approval-why" data-approval-remote>{source}</div>}
+      {browser && <div className="approval-why" data-approval-site title={host || undefined}>{host ? t('approval.site', { host: hostShort }) : t('approval.userTab')}</div>}
       {why && <div className="approval-why">{why}</div>}
       {isBash && !resolved && !remote ? (
         <textarea
@@ -193,6 +200,11 @@ export const ApprovalCard: React.FC<{
           {alwaysWorks && approveHere && (
             <button className="btn ghost sm" onClick={() => decide('approve_always')}>
               <CheckCheck size={13} /> {t('approval.approveAlways')}
+            </button>
+          )}
+          {siteWorks && approveHere && (
+            <button className="btn ghost sm" title={t('approval.allowSiteHint', { host })} onClick={() => decide('approve_site')} data-approval-allow-site>
+              <Globe size={13} /> {t('approval.allowSite', { host: hostShort })}
             </button>
           )}
           <button className="btn danger sm" onClick={() => decide('reject')}>

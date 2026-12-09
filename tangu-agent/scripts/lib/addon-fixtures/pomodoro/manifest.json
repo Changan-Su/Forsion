@@ -1,0 +1,14 @@
+{
+  "id": "pomodoro",
+  "name": "番茄钟",
+  "nameEn": "Pomodoro",
+  "version": "0.4.1",
+  "apiVersion": 1,
+  "description": "25 分钟专注、5 分钟休息的番茄钟:一个计时视图、两条命令,每天记着做完了几个番茄。",
+  "descriptionEn": "A pomodoro timer: 25 minutes of focus, 5 minutes of rest, one timer view, two commands, and a count of the pomodoros you finished today.",
+  "main": "main.js",
+  "events": [
+    { "name": "focus-done", "label": "做完一个番茄" },
+    { "name": "break-done", "label": "休息结束" }
+  ]
+}

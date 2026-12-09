@@ -38,6 +38,7 @@ import { subscribe } from './eventBus.js';
 import { getAgent, readAgentsMeta, resolveMemorySlug } from '../agents/agentRegistry.js';
 import { cloudAgentsEnabled, cloudGetAgent, cloudReadAgentsMeta } from '../agents/cloudAgentStore.js';
 import { agentsDir, readHumanFile, readUserMdForPrompt } from '../core/tanguHome.js';
+import { memoryUse } from './specialAgentsConfig.js';
 import { ABOUT_HUMAN_LIMITS, clipForPrompt } from '../contracts/promptClip.js';
 import { createMemoryRepository } from './memoryRepository.js';
 import { runWithUserAgentScope } from '../seams/runContext.js';
@@ -83,7 +84,9 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
   const def = await (cloud ? cloudGetAgent(userId, slug) : getAgentForRun(slug)).catch(() => null);
   const name = def?.name || 'Tangu';
   let memory = '';
-  if (def && cloud) {
+  // 本机「设置 › 记忆」关了「让 Agent 记住你」:通话里也不带记忆、人的本子和画像(云端读不到每人的本机设置,照旧)
+  const memoryOff = !cloud && !memoryUse().remember;
+  if (memoryOff) { /* 不读 */ } else if (def && cloud) {
     try { memory = String((await runWithUserAgentScope(userId, resolveMemorySlug(def), () => deps().brain.memory.getMemory(userId)))?.content || ''); } catch { /* 没有记忆 */ }
   } else if (def) {
     try { memory = createMemoryRepository(path.join(agentsDir(), resolveMemorySlug(def))).snapshot().content; } catch { /* 没有记忆文件 */ }
@@ -107,7 +110,7 @@ export async function buildVoiceInstructions(sessionId: string, agentSlug: strin
   ];
   if (def?.soul?.trim()) sections.push(`## Your persona\n${clip(def.soul.trim(), 2000)}`);
   // 连着聊天通道的会话不放这两份(同 agentLoop 的 renderAboutHuman({ private }))
-  const own = !cloud && !def?.standInOf && (await channelHub.channelBinding(userId, sessionId)) === false; // 分身按身份不给(不看此刻绑没绑)
+  const own = !cloud && !memoryOff && !def?.standInOf && (await channelHub.channelBinding(userId, sessionId)) === false; // 分身按身份不给(不看此刻绑没绑)
   const user = own ? readUserMdForPrompt().trim() : '';
   if (user) sections.push(`## About the user\n${clipForPrompt(user, ABOUT_HUMAN_LIMITS['MEMORY.md'])}`);
   const portrait = own ? readHumanFile('SOUL.md').trim() : ''; // 画像:Agent 们对这个人的认识,同 renderAboutHuman 按整条截前 2000 字

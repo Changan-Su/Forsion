@@ -220,6 +220,23 @@ async function scenarios(s) {
         `;鼠标那一笔 ${mouseEl ? mouseEl.points.length + ' 个点' : '没画出来'}`,
     }
   }
+  // A pen can start at the generic 0.5 pressure, then report genuine readings.
+  const start = { x: s.box.x + 550, y: s.box.y + 450 }
+  const samples = [[4, 0, 0.5], [8, 0, 0.8], [8, 4, 0.65], [8, 8, 0.35], [6, 6, 0.15]]
+  await s.pen('mousePressed', start.x, start.y, { force: 0.5 })
+  for (const [dx, dy, force] of samples) {
+    await s.pen('mouseMoved', start.x + dx, start.y + dy, { force })
+    await s.frame()
+  }
+  await s.pen('mouseReleased', start.x + 6, start.y + 6, { force: 0 })
+  await settle(s.p)
+  const hook = (await freedraws(s.p)).at(-1)
+  const expected = [[0, 0, 0.5], ...samples]
+  out.P13 = {
+    ok: !hook.simulatePressure && hook.points.length === expected.length && expected.every(([x, y, force], i) =>
+      near({ x: hook.points[i][0], y: hook.points[i][1] }, { x, y }, 0.01) && Math.abs(hook.pressures[i] - force) < 0.001),
+    detail: JSON.stringify({ points: hook.points, pressures: hook.pressures }),
+  }
   return out
 }
 
@@ -400,6 +417,106 @@ async function panCancelOwnership(s) {
   }
 }
 
+async function writeThroughRemoteUpdate(s) {
+  const x = s.box.x + 420, y = s.box.y + 400
+  await s.pen('mousePressed', x, y)
+  await s.pen('mouseMoved', x + 6, y + 2)
+  await s.frame()
+  await s.p.evaluate(() => {
+    const active = window.__scene.elements.at(-1)
+    window.__board.applyRemote({ elements: [{ ...active, id: 'remote-ink', index: 'a1', y: active.y + 50 }] })
+  })
+  await s.frame()
+  await s.pen('mouseMoved', x + 16, y + 8)
+  await s.frame()
+  await s.pen('mouseReleased', x + 16, y + 8)
+  await settle(s.p)
+  const strokes = await freedraws(s.p)
+  const local = strokes.find(el => el.id !== 'remote-ink')
+  const last = local?.points.at(-1)
+  return { always: true, ok: strokes.length === 2 && last?.[0] === 16 && last?.[1] === 8, detail: JSON.stringify({ last, count: strokes.length }) }
+}
+
+async function shortFlickPressure(s) {
+  await s.p.locator('.amx-penrow label[title="手写"], .amx-penrow label[title="Handwriting"]').click()
+  const x = s.box.x + 480, y = s.box.y + 410
+  for (const force of [0.15, 0.85]) {
+    await s.pen('mousePressed', x, y, { force: 0.5 })
+    await s.frame()
+    await s.pen('mouseMoved', x + 20, y, { force })
+    await s.frame()
+    await s.pen('mouseReleased', x + 20, y, { force: 0 })
+    await settle(s.p)
+  }
+  const detail = await s.p.evaluate(async () => {
+    const strokes = window.__scene.elements.slice(-2)
+    const outlines = await Promise.all(strokes.map(async el => {
+      const svg = await window.ExcalidrawLib.exportToSvg({ elements: [el], appState: { exportBackground: false }, files: {} })
+      return [...svg.querySelectorAll('g path[d]')].map(p => p.getAttribute('d')).join(' ')
+    }))
+    return { pressures: strokes.map(el => el.pressures), visibleDifference: !!outlines[0] && !!outlines[1] && outlines[0] !== outlines[1] }
+  })
+  return { ok: detail.visibleDifference && detail.pressures.every((ps, i) =>
+    ps.length === 3 && Math.abs(ps[1] - [0.15, 0.85][i]) < 0.001 && ps[2] === ps[1]), detail: JSON.stringify(detail) }
+}
+
+/** Exercise the editable embed and real drawing store. Count whole-board exports
+ * during movement, then close while the pen is still down and reopen the file. */
+async function writingSave(browser) {
+  const p = await browser.newPage({ viewport: { width: 1000, height: 760 }, hasTouch: true })
+  try {
+    await p.addInitScript(() => {
+      const stringify = JSON.stringify
+      window.boardExports = 0
+      JSON.stringify = function (value, ...args) {
+        if (value?.type === 'excalidraw' && Array.isArray(value.elements)) window.boardExports++
+        return stringify.call(this, value, ...args)
+      }
+    })
+    await p.goto(BASE + '?board-writing')
+    await p.waitForSelector(CANVAS)
+    const cdp = await p.context().newCDPSession(p)
+    const pen = (type, x, y) => cdp.send('Input.dispatchMouseEvent', {
+      type, x, y, pointerType: 'pen', force: 0.75, button: type === 'mouseMoved' ? 'none' : 'left',
+      buttons: type === 'mouseReleased' ? 0 : 1, clickCount: type === 'mouseMoved' ? 0 : 1,
+    })
+    await p.mouse.click(800, 550)
+    await p.keyboard.press('p')
+    await p.waitForSelector('[data-tool="freedraw"][aria-pressed="true"]')
+    await pen('mousePressed', 400, 350)
+    await p.waitForTimeout(50)
+    await p.evaluate(() => { window.boardExports = 0 })
+    for (let i = 1; i <= 16; i++) {
+      await pen('mouseMoved', 400 + i, 350 + i)
+      await p.evaluate(() => new Promise(requestAnimationFrame))
+    }
+    const during = await p.evaluate(() => window.boardExports)
+    await p.evaluate(() => window.closeBoard())
+    await p.waitForSelector(CANVAS, { state: 'detached' })
+    await pen('mouseReleased', 416, 366)
+    await p.waitForFunction(() => sessionStorage.getItem('Tablet.excalidraw.md')?.includes('"freedraw"'))
+    const exports = await p.evaluate(() => window.boardExports)
+    await p.reload()
+    await p.waitForSelector(CANVAS)
+    await p.mouse.click(800, 550)
+    await p.keyboard.press('p')
+    await p.waitForSelector('[data-tool="freedraw"][aria-pressed="true"]')
+    await pen('mousePressed', 480, 400)
+    await pen('mouseReleased', 480, 400)
+    await p.waitForFunction(() => (sessionStorage.getItem('Tablet.excalidraw.md')?.match(/"freedraw"/g) ?? []).length >= 2)
+    const strokes = await p.evaluate(() => {
+      const source = sessionStorage.getItem('Tablet.excalidraw.md')
+      const scene = JSON.parse(source.match(/`{3}json\s*([\s\S]*?)`{3}/)[1])
+      return scene.elements.filter(e => e.type === 'freedraw' && !e.isDeleted)
+    })
+    const last = strokes[0]?.points.at(-1)
+    return { ok: during === 0 && exports > 0 && strokes.length === 2 && near({ x: last?.[0], y: last?.[1] }, { x: 16, y: 16 }, 0.01)
+      && strokes[1].points.length >= 2, detail: JSON.stringify({ during, exports, strokes: strokes.length, last }) }
+  } finally {
+    await p.close()
+  }
+}
+
 ;(async () => {
   const browser = await chromium.launch({ executablePath: findChromium() })
   let failed = 0
@@ -407,7 +524,7 @@ async function panCancelOwnership(s) {
   for (const patched of [true, false]) {
     const s = await open(browser, patched)
     const tag = patched ? '补丁版' : '原版引擎(负对照)'
-    if (patched && s.marker !== 3) {
+    if (patched && s.marker !== 5) {
       console.log(`FAIL  ${tag}:副本没打补丁(__forsionPenPatch=${s.marker}),先跑 node build/copy-excalidraw-assets.cjs`)
       failed++
     }
@@ -422,6 +539,8 @@ async function panCancelOwnership(s) {
       P10: palmThenCancel,
       P11: cancelEraser,
       P12: panCancelOwnership,
+      P14: writeThroughRemoteUpdate,
+      P15: shortFlickPressure,
     }
     for (const [name, run] of Object.entries(cases)) {
       const board = await open(browser, patched)
@@ -442,6 +561,9 @@ async function panCancelOwnership(s) {
       console.log(`FAIL  [${tag}] 页面报错:${s.errs.join(' / ')}`)
     }
   }
+  const save = await writingSave(browser)
+  if (!save.ok) failed++
+  console.log(`${save.ok ? 'PASS' : 'FAIL'}  [白板存储] 运笔、按笔关页和重开 ${save.detail}`)
   await browser.close()
   console.log(failed ? `\n${failed} 条没过` : '\n全部通过')
   process.exit(failed ? 1 : 0)

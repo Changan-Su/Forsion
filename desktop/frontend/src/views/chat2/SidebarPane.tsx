@@ -17,7 +17,7 @@ import { isProjectWorkspace } from '../../stores/projectSettings'
 import { sessionWorkspaceKey, type ChannelKind, type SessionRecord, type TanguDesktopConfig, type WorkspaceDescriptor } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { AnimatedCollapse } from '../../components/AnimatedUI'
 import { registerMessages, useI18n } from '../../i18n'
-import { useItemSelect } from '../itemSelect'
+import { useItemSelect, useSelectionFollowsActive } from '../itemSelect'
 import { tipProps, tipT } from '../../hoverTip'
 import { setChannelConnectedSession } from '../../services/backendService'
 import { useChannels } from '../../stores/channelsStore'
@@ -198,6 +198,8 @@ export const SidebarPane: React.FC<SidebarPaneProps> = (p) => {
   // 会话行的多选(判据与文件树/笔记树同源,见 views/itemSelect)。范围选按 DOM 顺序 → 要整个 aside
   // 作用域:归档区在 sticky footer 里,不在 .t2s-scroll 内。
   const sel = useItemSelect(rootRef)
+  // 对话里点会话链接 / 后退换了当前会话:点开上一个时留下的单选跟过去(同笔记树,见 itemSelect.useSelectionFollowsActive)。
+  useSelectionFollowsActive(sel, p.activeId)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [iconPicker, setIconPicker] = useState<{ id: string; current: string | null; x: number; y: number } | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)

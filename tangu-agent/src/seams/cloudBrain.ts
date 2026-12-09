@@ -576,6 +576,8 @@ export interface CloudBrainServices {
   /** Public Forsion marketplace. Only approved entries are returned; tools never install packages. */
   marketplace?: {
     list(signal?: AbortSignal): Promise<unknown[]>;
+    searchSkillsSh?(query: string, signal?: AbortSignal): Promise<unknown[]>;
+    resolveSkillsSh?(repo: string, skill: string, signal?: AbortSignal): Promise<unknown>;
     detail(id: string, signal?: AbortSignal): Promise<unknown | null>;
   };
   models: ModelsBrain;

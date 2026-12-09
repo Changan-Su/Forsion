@@ -140,6 +140,12 @@ export function capacitorPluginStorageFs(): PluginStorageFs {
 
 /** `plugin-data/` 在 WebView 里可直接加载的地址(无尾斜杠;同 fsAdapter.webUrl:convertFileSrc 换成与页面同源的
  *  `https://localhost/_capacitor_file_/…`)。浏览器台架 / dev 预览里没有人服务这个路径 → null。启动时取一次,url() 同步用。 */
+export async function xuanAssetBaseUrl(): Promise<string | undefined> {
+  if (!Capacitor.isNativePlatform()) return undefined
+  const { uri } = await Filesystem.getUri({ path: 'plugins/forsion-xuan/assets', directory: DIR })
+  return Capacitor.convertFileSrc(uri).replace(/\/+$/, '') + '/'
+}
+
 export async function pluginStorageBaseUrl(): Promise<string | null> {
   if (!Capacitor.isNativePlatform()) return null
   await capacitorPluginStorageFs().mkdir(PLUGIN_STORAGE_DIR)

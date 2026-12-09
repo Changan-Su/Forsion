@@ -15,11 +15,12 @@ import { capacitorPluginFs, hasNativeMarketDownload, isDebuggableAndroid, native
 import { createPluginHost, type MobilePluginHost } from './pluginHost'
 import type { PluginFs } from './pluginFs'
 import { createFetchDownload, createMobileMarket, type MobileMarket } from './mobileMarket'
+import { xuanCoreBundle, withBundledXuan } from './bundledXuan'
 import { calendarCoreBundle, withBundledCalendar } from './bundledCalendar'
 import { extendCoreBundle, withBundledExtend } from './bundledExtend'
 import { isCorePlugin } from '../../../desktop/shared/corePlugins'
 import { registryOrder } from '../../../desktop/shared/npmRegistry'
-import { confirmCoreBoot, createCoreUpdater, prepareCoreUpdates, type CoreBundle, type VerifiedCopy } from './coreUpdates'
+import { rejectCoreRuntime, confirmCoreBoot, createCoreUpdater, prepareCoreUpdates, type CoreBundle, type VerifiedCopy } from './coreUpdates'
 
 registerMessages({
   'mobilemarket.noCloud': { zh: '还没有连接 Forsion 云端，无法使用应用市场', en: 'Not connected to Forsion cloud, so the market is unavailable' },
@@ -30,6 +31,10 @@ registerMessages({
   'mobilemarket.desktopOnlyPlugin': {
     zh: '这个插件声明了「仅支持桌面端」，无法安装到手机上',
     en: 'This plugin is marked "Desktop only" and can’t be installed on a phone',
+  },
+  'mobilemarket.addonUnsupported': {
+    zh: '这是一个插件拓展，手机上暂不支持，无法安装',
+    en: 'This is a plugin add-on. Add-ons aren’t supported on phones yet, so it can’t be installed',
   },
   'mobilemarket.unsupportedPlatform': {
     zh: '这个插件不支持安卓手机，无法安装到手机上',
@@ -67,10 +72,14 @@ export function installMobilePlugins(opts: { cloudApiBase: () => string }): Mobi
   // 顶节是 Unreleased 时 APP_VERSION 为空 → 传 null,不按 0.0.0 误杀声明了 minAppVersion 的插件。
   const version = () => APP_VERSION || null
   // 核心插件的 npm 更新(coreUpdates.ts):上次下好的新版在插件第一次清点之前换上,所以宿主的每个方法先等这一步。
-  const coreBundles: CoreBundle[] = [calendarCoreBundle, extendCoreBundle]
+  const coreBundles: CoreBundle[] = [calendarCoreBundle, extendCoreBundle, xuanCoreBundle]
+  window.addEventListener('forsion:xuan-runtime-failed', event => {
+    const version = (event as CustomEvent<unknown>).detail
+    if (typeof version === 'string') void rejectCoreRuntime(fs, xuanCoreBundle.manifest.id, version).catch(console.warn)
+  })
   const coreReady = prepareCoreUpdates(fs, coreBundles, version()).catch(() => new Map<string, VerifiedCopy>())
   void coreReady.then((using) => confirmWhenStarted(fs, using))
-  const host = afterCoreReady(withBundledExtend(withBundledCalendar(createPluginHost(fs, { appVersion: version }), version, coreReady), version, coreReady), coreReady)
+  const host = afterCoreReady(withBundledXuan(withBundledExtend(withBundledCalendar(createPluginHost(fs, { appVersion: version }), version, coreReady), version, coreReady), version, coreReady), coreReady)
   const mirror = async (): Promise<string> => {
     const cfg = (await window.tangu?.getConfig?.().catch(() => null)) as { mirror?: unknown } | null
     return typeof cfg?.mirror === 'string' ? cfg.mirror : 'default'

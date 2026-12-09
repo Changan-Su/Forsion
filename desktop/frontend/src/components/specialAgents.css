@@ -80,3 +80,5 @@
   border: var(--border-width) solid var(--border); background: transparent; color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-meta, 12px); cursor: pointer;
 }
 .special-inbox-auto > button:hover { background: var(--overlay-light, rgba(127,127,127,.1)); }
+/* 12-05 卜算子页只剩一张卡:设备页的只读状态卡占一列 */
+.special-agent-nav--single { grid-template-columns: minmax(0, 1fr); }

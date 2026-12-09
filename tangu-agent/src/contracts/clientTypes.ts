@@ -1060,6 +1060,15 @@ export interface ApprovalRequest {
   localOnly?: boolean
   /** 谁答的(approval_result.by,reducer 白名单清洗):卡片收起时写「在 X 上」。旧引擎没有。 */
   answeredBy?: AnswerBy
+  /** 动作落在用户自己的浏览器标签上(12-07 按网站放行;引擎 approvals.BrowserApprovalInfo 镜像,reducer 白名单清洗):
+   *  卡上写网站、不给「总允许」;siteGrant 时给「允许 <网站>」(兑现 approve_site)。旧引擎没有。 */
+  browser?: ApprovalBrowser
+}
+
+/** approval_request.browser:site = 动作此刻落在的网站(origin,说不准就没有);siteGrant = 卡上给不给「允许这个网站」。 */
+export interface ApprovalBrowser {
+  site?: string
+  siteGrant: boolean
 }
 
 // P1-K3
@@ -1286,6 +1295,8 @@ export interface StoredDesktopConfig extends TanguDesktopConfig {
   mcpEnabled?: boolean
   /** 前台窗口采样接缝:开=插件可读「现在焦点在哪个 app」。默认关,入口只在开发者选项。 */
   activeWindowEnabled?: boolean
+  /** 插件拓展(带 extends 的插件包,测试性):默认关;主进程启动时读一次,拨了要重启才生效(桌面专属)。 */
+  pluginAddonsEnabled?: boolean
   /** Agent Desk 演出面板:聊天右侧 agent 展示区。默认开,设置→高级可关。 */
   agentDeskEnabled?: boolean
   /** 有会话运行时阻止电脑闲置休眠(桌面专属,默认关)。 */

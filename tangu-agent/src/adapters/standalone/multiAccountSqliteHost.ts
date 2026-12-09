@@ -14,7 +14,7 @@ import Database from 'better-sqlite3';
 import type { HostServices } from '../../seams/hostServices.js';
 import { accountHome, currentAccountId, engineRoot, isValidAccountId, runWithAccount } from '../../core/accountScope.js';
 import { toSqliteDDL } from '../../core/dialectDDL.js';
-import { lockAccountHome } from '../../core/scriptIsolation.js';
+import { closeEngineLevelPaths, lockAccountHome, preparePrivateFile } from '../../core/scriptIsolation.js';
 import { STANDALONE_SCHEMA } from '../../db/schemaStandalone.js';
 import { applyWalWithFallback, sanitize } from './sqliteHost.js';
 
@@ -127,8 +127,12 @@ export function createMultiAccountSqliteHost(cfg: MultiAccountHostConfig): Multi
   const lastUsed = new Map<string, number>(); // 账号 → 最近一次碰它的库的时刻(淘汰用)
 
   mkdirSync(engineRoot(), { recursive: true });
+  // 插件脚本换用户跑时要穿过引擎根:SQLite 打开登记库之前先把根收好、库以 0600 建好(软链 / 硬链接拒绝),打开之后再收一遍它的 -wal / -shm
+  closeEngineLevelPaths();
+  preparePrivateFile(join(engineRoot(), 'session-owners.db'));
   const owners = new Database(join(engineRoot(), 'session-owners.db'));
   applyWalWithFallback(owners);
+  closeEngineLevelPaths();
   owners.pragma('busy_timeout = 5000');
   owners.exec(`CREATE TABLE IF NOT EXISTS session_owners (session_id TEXT PRIMARY KEY, account_id TEXT NOT NULL, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
   const ownerOf = owners.prepare('SELECT account_id FROM session_owners WHERE session_id = ?').pluck();

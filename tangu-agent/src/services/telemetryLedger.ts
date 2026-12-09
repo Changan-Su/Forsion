@@ -61,6 +61,7 @@ export const LEDGER_FIELDS = {
     'harnessCandidatesAuto', 'harnessCandidatesQueued',
     'signalStop', 'signalToolLoop', 'signalNudge', 'signalCorrectionDecision', 'signalCorrectionLexical',
     'titleUpdated', 'summaryUpdated', 'iconUpdated',
+    'fillIns', 'fillInsSignal',
   ],
   daily_human: [
     'wAgentShared', 'wAgentAgent', 'wAgentProject', 'wAgentPortrait', 'wAgentAgentMd', 'wAgentMemory',

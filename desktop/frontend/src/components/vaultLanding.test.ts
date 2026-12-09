@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate } from '../i18n'
+import { currentLocale, HostLocaleProvider, setLocaleGlobal, translate, translateFor } from '../i18n'
 import type { OnlineVaultRef } from '@amadeus-shared/ipc'
 import type { AuthStatusInfo } from '../types'
 import type { BindingView, DownloadError, LibraryInfo, VaultSyncGet } from '../sync/v2/types'
@@ -200,6 +200,17 @@ it.each(downloadErrors)('download guard %s presents its reason and the location 
   expect(button('landing.settings')?.disabled ?? true).toBe(group !== 'legacy_sync')
   expect(button('landing.start')?.disabled ?? true).toBe(true)
   expect(fake.amadeus.vaultCreate).not.toHaveBeenCalled()
+})
+// 12-08:旧内容同步还管着落盘位置(Windows 上整个工作区规则开着时的默认位置)以前落到「没能完成操作。」
+it('content_sync_active explains why and offers another location instead of the generic failure, in both languages', async () => {
+  fake.downloadCheck.mockResolvedValue(fail("Error invoking remote method 'vaultsync:downloadCheck': Error: content_sync_active"))
+  await mount(downloadDialog())
+  expect(text()).not.toContain(translate('landing.err.failed'))
+  expect(text()).toContain(translate('landing.err.content_sync_active'))
+  expect(!!button('landing.change')).toBe(true)
+  expect(button('landing.settings')).toBeUndefined()
+  expect(translateFor('en', 'landing.err.content_sync_active')).toMatch(/^The older sync .*another location\.$/)
+  expect(translateFor('zh', 'landing.err.content_sync_active')).toContain('换个位置')
 })
 it('shows the known local root and routes to its sync row without creating a duplicate', async () => {
   fake.downloadCheck.mockResolvedValue(fail('already_local', { root: '/other/Work' }))
