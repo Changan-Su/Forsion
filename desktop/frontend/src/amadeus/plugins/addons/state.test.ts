@@ -26,6 +26,8 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
   'base-too-old': { active: false, deps: 'too-old' },
   'base-missing': { active: false, deps: 'missing' },
   'base-off': { active: false, deps: 'off' },
+  'sample-failed': { active: false, samples: 'failed' },
+  'sample-checking': { active: false, samples: 'checking' },
   mismatch: { hooks: [hook('mismatch')] },
   'data-changed': { dataChanged: true },
   partial: { hooks: [hook('mismatch', true)] },
@@ -38,6 +40,7 @@ const TRIGGER: Record<string, Partial<AddonStateInput>> = {
 /** 两格合起来:布尔取或、active 取与、hooks 拼接;两边都给了 deps 时这一对不试(一个拓展只有一种前置结论)。 */
 function merge(a: Partial<AddonStateInput>, b: Partial<AddonStateInput>): AddonStateInput | null {
   if (a.deps && b.deps) return null
+  if (a.samples && b.samples) return null // 样例只有一种结论(正在核对 / 没过)
   const out = { ...base(), ...a, ...b, hooks: [...(a.hooks ?? []), ...(b.hooks ?? [])] } as AddonStateInput
   out.active = (a.active ?? true) && (b.active ?? true)
   out.enabled = (a.enabled ?? true) && (b.enabled ?? true)
@@ -48,7 +51,7 @@ describe('① 优先级表', () => {
   /** 定下来的先后(不从表里读:表被改了,下面逐对的那些也要红)。 */
   const order: AddonState[] = [
     'unreadable', 'blocked', 'off', 'original-only', 'faulted', 'failed', 'base-too-old', 'base-missing', 'base-off',
-    'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
+    'sample-failed', 'sample-checking', 'mismatch', 'data-changed', 'partial', 'waiting', 'not-shown', 'unchecked', 'running',
   ]
 
   it('表的顺序就是方案定的这一串(改顺序 = 改产品口径)', () => {
@@ -167,6 +170,17 @@ describe('③ 推出来的事实', () => {
     const w = deriveAddonState({ ...base(), hooks: [hook('ok'), hook('waiting'), hook('waiting'), hook('unchecked')] })
     expect(w).toMatchObject({ state: 'waiting', counts: { ok: 1, waiting: 2, unchecked: 1 } })
     expect(w.hooks).toHaveLength(2)
+  })
+
+  it('样例(第 2 期第 4 步):前置齐了、宿主为样例扣着 → 样例那两格;前置没在跑 → 照旧「原插件没在跑」;没在跑又说不出原因 → 也是它', () => {
+    expect(deriveAddonState({ ...base(), active: false, samples: 'checking' }).state).toBe('sample-checking')
+    expect(deriveAddonState({ ...base(), active: false, samples: 'failed' }).state).toBe('sample-failed')
+    expect(deriveAddonState({ ...base(), active: false, deps: 'off', samples: 'checking' }).state).toBe('base-off')
+    expect(deriveAddonState({ ...base(), active: false, deps: 'missing', samples: 'failed' }).state).toBe('base-missing')
+    expect(deriveAddonState({ ...base(), active: false }).state).toBe('base-off')
+    // 扣着不算在跑:挂接表里残留的不报没对上;样例不改在跑的拓展(在跑时 samples 不会有值,有也不算)
+    expect(deriveAddonState({ ...base(), active: false, samples: 'failed', hooks: [hook('mismatch')] })).toMatchObject({ state: 'sample-failed', mismatched: { required: [], optional: [] } })
+    expect(deriveAddonState({ ...base(), samples: 'failed' }).state).toBe('running')
   })
 
   it('没在跑时不报没对上(挂接表里残留的也不算);停住的原因先于挂接', () => {

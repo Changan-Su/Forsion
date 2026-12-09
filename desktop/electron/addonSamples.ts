@@ -1,0 +1,133 @@
+/**
+ * 拓展样例的运行器(主进程;插件拓展第 2 期第 4 步,2026-12-09)。格式与比对在 shared/addonSamples.ts。
+ *
+ * 主窗见原插件换了版(或拓展自己换了版)、拓展带样例时经 IPC `addons:runSamples` 请这里跑一轮:
+ *   1. 核对请求:只收插件目录名(不收路径),目录要在 <forsionHome>/plugins 下、不是链接;清单的生效 id / 版本要和请求一致;
+ *      样例文件读得出来(manifest `samples`,包里、不是链接、≤ 64 KB、格式对)。读不了 = 「跑不起来 · 样例读不了」。
+ *   2. 用户那份装着的原插件(沙箱照开发沙箱的规矩拷进去)版本要正好是渲染层要核对的那一版,不然「跑不起来」。
+ *   3. 在**样例自己的沙箱槽位**(<forsionHome>/samples/<拓展 id>,单独一个实例,不顶掉 Agent / 用户开着的开发沙箱,也不被它顶掉)里:
+ *      先清空槽位,把拓展包拷进去(跑的是拷贝,用户那份的拓展目录一个字节不动),起沙箱(不截图、窗口压在下面、不抢前台),
+ *      确认拓展和原插件都在沙箱里起来了,逐条跑用例(第一条没过就停),最后停掉、清空槽位。
+ *   4. 一轮一个拓展,排队一个个跑;每轮从轮到它开始计时,超过 `roundMs`(缺省 180 秒,要盖得住沙箱起进程 45 秒 + 落定 30 秒)= 「跑不起来 · 超时」。
+ *
+ * 沙箱里的记录、落盘都在槽位里(沙箱的 home / userData 是槽位下的目录),写不到用户那份。
+ * 「跑不起来」不等于「没过」:渲染层照常启用拓展,只标「没法自动检查」。
+ */
+import { lstat, readFile, realpath } from 'node:fs/promises'
+import { join } from 'node:path'
+import { effectivePluginId } from '../shared/products'
+import { parseAddonSamples, runAddonSampleCases, type AddonSampleRun } from '../shared/addonSamples'
+import { findSandboxBase, readSamplesFile, sandboxExtendsId, sandboxPaths, type PluginSandbox } from './pluginSandbox'
+
+export const ADDON_SAMPLE_ROUND_MS = 180_000
+
+export interface AddonSampleRequest {
+  /** 拓展在 <forsionHome>/plugins 下的目录名。 */
+  folder: string
+  /** 拓展的运行身份(渲染层的 p.id)。 */
+  id: string
+  /** 拓展的版本(渲染层看到的)。 */
+  version: string
+  /** 要核对的原插件版本(渲染层此刻装着的那一版)。 */
+  baseVersion: string
+}
+
+export interface AddonSampleRunnerDeps {
+  sandbox: Pick<PluginSandbox, 'startQuiet' | 'step' | 'wipe'>
+  forsionHome(): string
+  /** 「插件拓展」开关(本次启动的快照)。关着:不跑。 */
+  addonsEnabled(): boolean
+  /** 把拓展包拷进槽位(缺省 pluginStage.copyPluginPackage:不跟链接、跳过 node_modules / .git)。 */
+  copyPackage(src: { dir: string; folder: string }, toDir: string): Promise<void>
+  log(msg: string): void
+  roundMs?: number
+}
+
+const SAFE_FOLDER = (name: string): boolean => !!name && name.length <= 200 && !name.startsWith('.') && !/[\\/\0]/.test(name)
+const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+const msg = (e: unknown): string => (e instanceof Error ? e.message : String(e)).slice(0, 300)
+
+export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
+  const roundMs = o.roundMs ?? ADDON_SAMPLE_ROUND_MS
+  let chain: Promise<unknown> = Promise.resolve()
+  let disposed = false
+
+  async function once(req: AddonSampleRequest, signal: { timedOut: boolean; slot?: string }): Promise<AddonSampleRun> {
+    if (!o.addonsEnabled()) return { result: 'unrunnable', reason: 'off', detail: 'Plugin add-ons are switched off' }
+    const home = o.forsionHome()
+    if (!SAFE_FOLDER(req.folder)) return { result: 'unrunnable', reason: 'error', detail: 'bad plugin folder' }
+    const dir = join(home, 'plugins', req.folder)
+    const st = await lstat(dir).catch(() => null)
+    if (!st || !st.isDirectory()) return { result: 'unrunnable', reason: 'error', detail: 'the add-on folder is missing (or is a link)' }
+    let m: Record<string, unknown>
+    try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { return { result: 'unrunnable', reason: 'error', detail: 'the add-on manifest can\'t be read' } }
+    if (effectivePluginId(req.folder, m.id) !== req.id || m.version !== req.version) return { result: 'unrunnable', reason: 'error', detail: 'the add-on on disk is not the version being checked' }
+    let text: string
+    try { text = await readSamplesFile(dir) } catch (e) { return { result: 'unrunnable', reason: 'unreadable', detail: msg(e) } }
+    const parsed = parseAddonSamples(text)
+    if (!parsed.ok) return { result: 'unrunnable', reason: 'unreadable', detail: parsed.error }
+    const extendsId = sandboxExtendsId(m)
+    if (!extendsId) return { result: 'unrunnable', reason: 'error', detail: 'not an add-on' }
+    const base = await findSandboxBase(home, extendsId).catch(() => null)
+    if (!base) return { result: 'unrunnable', reason: 'base-missing', detail: `no installed copy of "${extendsId}" to copy into the sandbox (a development copy can't be used)` }
+    if (base.version !== req.baseVersion) return { result: 'unrunnable', reason: 'base-version', detail: `the installed base is ${base.version || '?'}, not ${req.baseVersion}` }
+    // 槽位按包名(沙箱 readSandboxManifest 的 pluginId):跑的是拷进槽位的那一份
+    const pkgId = typeof m.id === 'string' && PKG_ID.test(m.id) ? m.id : req.folder
+    if (!PKG_ID.test(pkgId)) return { result: 'unrunnable', reason: 'error', detail: 'the add-on id is not a valid package id' }
+    signal.slot = pkgId
+    if (!(await o.sandbox.wipe(pkgId))) return { result: 'unrunnable', reason: 'sandbox', detail: 'the samples sandbox folder is not a plain folder' }
+    const root = sandboxPaths(home, pkgId, 'samples').root
+    try {
+      await o.copyPackage({ dir: await realpath(dir), folder: 'addon' }, root)
+      if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
+      const started = await o.sandbox.startQuiet(join(root, 'addon'))
+      if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
+      if (!started.ok) return { result: 'unrunnable', reason: 'sandbox', detail: started.error ?? 'the sandbox did not start' }
+      const status = (() => { try { return JSON.parse(started.text ?? '') as { state?: string; setupError?: string | null; blocked?: string | null; addon?: { found?: boolean; version?: string } | null } } catch { return null } })()
+      if (!status || status.state !== 'running') return { result: 'unrunnable', reason: 'sandbox', detail: `the add-on did not start in the sandbox${status?.setupError ? `: ${status.setupError.slice(0, 200)}` : status?.blocked ? `: ${status.blocked.slice(0, 200)}` : ''}` }
+      if (!status.addon?.found) return { result: 'unrunnable', reason: 'base-missing', detail: 'the base was not copied into the sandbox' }
+      if (status.addon.version !== req.baseVersion) return { result: 'unrunnable', reason: 'base-version', detail: `the sandbox got ${status.addon.version || '?'}, not ${req.baseVersion}` }
+      const run = await runAddonSampleCases(parsed.samples, (step) => (signal.timedOut ? Promise.resolve({ kind: 'infra' as const, error: 'timed out', timeout: true }) : o.sandbox.step(step.command, step.args)), { stopAtFirstFailure: true })
+      if (signal.timedOut) return { result: 'unrunnable', reason: 'timeout' }
+      if (run.infra) return { result: 'unrunnable', reason: run.infra.timeout ? 'timeout' : 'sandbox', detail: run.infra.error }
+      const bad = run.cases.findIndex((c) => c.outcome !== 'passed')
+      if (bad < 0) return { result: 'passed', cases: run.cases.length }
+      const c = run.cases[bad]
+      return { result: 'failed', case: c.name, index: bad, ...(c.step ? { step: c.step } : {}), expected: c.expected ?? '', got: c.got ?? '' }
+    } finally {
+      await o.sandbox.wipe(pkgId).catch(() => false)
+    }
+  }
+
+  /** 跑一轮(排队;从轮到它开始计时)。永不抛错:出了岔子都是「跑不起来」。 */
+  function run(req: AddonSampleRequest): Promise<AddonSampleRun> {
+    const p = chain.then(async (): Promise<AddonSampleRun> => {
+      if (disposed) return { result: 'unrunnable', reason: 'error', detail: 'Forsion is quitting' }
+      const signal: { timedOut: boolean; slot?: string } = { timedOut: false }
+      const work = once(req, signal).catch((e): AddonSampleRun => ({ result: 'unrunnable', reason: 'error', detail: msg(e) }))
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const timeout = new Promise<AddonSampleRun>((resolve) => {
+        timer = setTimeout(() => { signal.timedOut = true; resolve({ result: 'unrunnable', reason: 'timeout', detail: `the samples did not finish within ${Math.round(roundMs / 1000)} s` }) }, roundMs)
+      })
+      const out = await Promise.race([work, timeout])
+      clearTimeout(timer)
+      if (signal.timedOut) {
+        // 超时:停掉沙箱让还在等的那一步早点回来,等这一轮自己收拾完(清槽位)再轮到下一个
+        if (signal.slot) await o.sandbox.wipe(signal.slot).catch(() => false)
+        await work
+      }
+      o.log(`[addon-samples] ${req.id}@${req.version} on base ${req.baseVersion}: ${out.result}${out.result === 'unrunnable' ? ` (${out.reason}${out.detail ? `: ${out.detail}` : ''})` : out.result === 'failed' ? ` (case "${out.case}")` : ''}`)
+      return out
+    })
+    chain = p.catch(() => {})
+    return p
+  }
+
+  return {
+    run,
+    /** 退出时:后面排着的不再跑,正在跑的那个随沙箱一起收掉(main.ts 退出时也会 dispose 沙箱实例)。 */
+    dispose: (): void => { disposed = true },
+  }
+}
+
+export type AddonSampleRunner = ReturnType<typeof createAddonSampleRunner>

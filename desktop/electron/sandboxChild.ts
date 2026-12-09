@@ -577,9 +577,12 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       case 'command': {
         // allowPending(新引擎才带):渲染层 1.5s 内没跑完就回 pending(多半在等自己弹的框),这里的 10s 只兜「页面卡死」;
         // 老引擎照旧等它跑完,等不完时说清楚是命令没跑完,不说成窗口还在启动
-        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true})`)
-        if (!r.ok && r.miss === 'timeout') return { error: `the command did not finish within ${Math.round((r.ms ?? 10_000) / 1000)}s: it may be waiting on a dialog or picker it opened (read or screenshot the window), or its page is stuck` }
-        if (!r.ok) return { error: hookMissText(r) }
+        // waitMs(样例的步骤带,12-09 起):最多等多久,1–20 秒;不带照旧 10 秒
+        const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? Math.min(20_000, Math.max(1_000, Math.floor(args.waitMs))) : undefined
+        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true})`, waitMs)
+        // timeout / infra:没拿到命令的回答(跑不完、页面没好),样例运行器据此判「跑不起来」而不是「没过」
+        if (!r.ok && r.miss === 'timeout') return { error: `the command did not finish within ${Math.round((r.ms ?? 10_000) / 1000)}s: it may be waiting on a dialog or picker it opened (read or screenshot the window), or its page is stuck`, timeout: true }
+        if (!r.ok) return { error: hookMissText(r), infra: true }
         return (r.value && typeof r.value === 'object' ? r.value : { error: hookMissText({ ok: false, miss: 'failed' }) }) as Record<string, unknown>
       }
       case 'read': {

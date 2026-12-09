@@ -856,6 +856,9 @@ declare global {
       activeWindow?(): Promise<ActiveWindowSample | null>
       /** 「插件拓展」本次启动开着吗(主进程启动时读一次;同步)。没有这座桥(网页 / 手机 / 旧壳)= 关。 */
       pluginAddonsEnabled?(): boolean
+      /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
+       *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
+      addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string }): Promise<unknown>
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */

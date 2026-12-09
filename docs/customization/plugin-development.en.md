@@ -715,6 +715,7 @@ Writing one yourself works the same way: follow the manifest and examples below,
 - A data-only add-on without `main.js` may leave out `main`; it loads with empty code.
 - No engine half: no top-level `tangu-plugins/`, `skills/` or `agents/` folder (any case, anything inside). The desktop refuses it, the store refuses it before unpacking, and the engine skips every package whose manifest has `extends`.
 - The store won't turn an installed ordinary plugin into an add-on in place (files from the old version would survive the unpack): publish the add-on under a new id, or have users uninstall the old plugin first. The phone store refuses add-ons.
+- `samples` (optional, 2026-12-09+): the path of a samples file inside the package, such as `"samples": "samples.json"`. After the base changes version, the host runs it before turning the add-on on; see "Samples that ship with an add-on" below.
 
 ### Lifecycle and the add-on's ctx
 
@@ -868,6 +869,48 @@ When the plugin sandbox (the Sandbox panel in Coding Studio, or Tangu's `plugin_
 
 The sandbox for an ordinary plugin is unchanged: only that plugin (plus the built-in plugins it names in `requiresPlugins`), and no add-on switch written.
 
+When you run a command in the sandbox (`command` in `plugin_sandbox_inspect`), the result includes what the command function returned. Only plain data comes back (objects, arrays, strings, numbers, booleans and `null`, as JSON can hold them), up to 16 KB. The result says so when the command returned `undefined`, when the value was too large, or when it was not plain data (a `Map`, a `Date`, a class instance, a function, a cycle).
+
+### Samples that ship with an add-on
+
+The checkup only checks that anchors are still there. If a new base version changes a field from seconds to milliseconds and keeps its name and type, the checkup can't tell. Samples cover that: the add-on package carries a few cases, each saying "do this, and you should get this". When the base changes version, the host first runs the samples in a separate sandbox and turns the add-on on only once they pass. Ship a sample or two when your add-on reads the base's data or depends on the result of one of its commands.
+
+**How to write them**: put `"samples": "samples.json"` in the manifest (a relative path inside the package; `.json` only, no `..`). The file:
+
+```json
+{
+  "cases": [
+    {
+      "name": "After one review round, the next review is a day later",
+      "steps": [
+        { "command": "sample-review", "args": { "rating": 3 } },
+        { "command": "next-review" }
+      ],
+      "expect": { "contains": { "days": 1 } }
+    }
+  ]
+}
+```
+
+- Each case runs a few registered commands in order and compares **the last step's return value** with the expectation. A command is looked up in the add-on first, then in the base; ids go without the plugin prefix. Use the earlier steps to set up the moment you want to check (for example, let the new base version write a record itself); the last step is usually one of the add-on's own commands that reads the value to check and `return`s it.
+- Cases can only run commands: no clicking and no reading files. The sandbox's vault and plugin data start empty, so a case creates the data it needs.
+- `expect` takes one of two forms: `equals` must match exactly; `contains` compares only the keys you wrote (the same goes for nested objects; arrays must have the same length and match item by item; other values must be equal). Values are JSON.
+- Return values must be plain data, as above.
+- Limits: 64 KB per file, at most 10 cases, at most 8 steps per case, 80 characters per case name, 160 per command id, 4 KB for each step's `args` and each expectation as JSON, and 20 seconds per step.
+- A file that can't be used (missing, not JSON, a case in the wrong shape, over a limit) counts as "samples can't be read". The host treats that neither as having no samples nor as a failure; it is handled like "can't run" below.
+
+**When they run**: when the base's version differs from the one recorded at this add-on's last check (upgrade or rollback alike), or when the add-on itself changes version. A newly installed add-on has no record yet, so nothing runs. The host remembers the result for each "add-on version @ base version" pair and never runs the same pair twice. Development copies (the one you are editing in Creations) are not run automatically and never paused for this. Run their samples with Tangu in the sandbox: the `samples` action of `plugin_sandbox_inspect` reports each case as passed or failed, with the step, what was expected and what came back.
+
+**Where they run**: the host opens a separate sandbox just for samples; it never displaces the development sandbox you have open, and that one never displaces it. The host copies the user's installed base and your add-on package into it and runs one add-on at a time, with no screenshots, its window behind the others and no focus taken. When done, it stops that sandbox and clears its folder. Records and data written inside stay in that folder and never reach the user's own copy. One add-on gets 3 minutes at most.
+
+**Results**:
+
+- Passed: the add-on turns on as usual.
+- Failed: the add-on stays off and the base works as usual. Its row in Settings shows "Paused · Samples failed", names the case, what was expected and what came back, and offers "Turn on anyway". That choice is saved for this pair and survives a restart; if the user rolls the base back to the version of the last check, the add-on comes back by itself.
+- Can't run (the sandbox didn't start, the base is a development copy, there's no installed base in the user's Forsion, time ran out, or the samples can't be read): the add-on turns on as usual, and its row gets a small line, "Samples couldn't be checked automatically", with the reason, which also goes to the developer log. The same pair isn't retried at every launch.
+
+While the samples run, the add-on stays off and Settings shows "Checking samples". The summary after a version change waits for the samples (up to 10 minutes), and failed add-ons go under "paused because their samples failed". When only the add-on changed version (not the base) and its samples fail, the user gets a "some add-ons no longer match" message for that base.
+
 ### Complete examples
 
 Three add-ons on Flashcards 1.3.0. Its manifest id is `flashcards`; its review desk view is `review`: header `.fc-hdr`, card `.fc-card` with the question in the first `.fc-face` and, after flipping, the answer in `.fc-divider + .fc-face`, and `.fc-cele` when the round is done. Decks are `*.deck.md` vault files: each card is a `<!-- card:ID -->` line followed by a `Q:` block and an `A:` block.
@@ -968,7 +1011,7 @@ Only while the experimental switch is on:
 - **Original only** (one switch per base): pauses every add-on on that plugin without touching their own switches, so the user can tell whether a problem comes from the base or an add-on. Turning it off restores each add-on as it was.
 - **Failure cut-off**: only errors the host can pin on you count, that is, a step the host runs for you through `ctx.base` that throws or rejects. 3 within 60 seconds pause your add-on only (the base and other add-ons keep running). The row says "Paused · kept failing" with the last errors and a "Turn back on" button; the user's switch stays on. The pause is tied to your version, so publishing a fixed version lifts it; so does "Turn back on", or the user switching it off and on again anywhere. Errors in the base itself and in timers you start yourself don't count. Development copies are never paused (as with `ctx.internals`); errors go to the console, and a pause left by the installed copy of the same id and version does not apply to them.
 - **Checkup after the base restarts or changes version**: the host checks each hook again (is this command, view or menu still there?). Only a definite "gone" counts; "not registered yet" and "can't tell yet" don't. A hook that's gone is marked "no longer matches". If it's a required hook, your other hooks on the base pause too (the add-on itself keeps running; its own commands and data are unaffected). Pass `{ optional: true }` for a hook you can live without (`"optional": true` on a manifest `overlay` entry): then only that one is skipped ("1 not matched"). Hook results are not saved: when the base comes back to a version that matches (for example, the user rolls it back), the hooks resume; an add-on stopped for repeated errors stays stopped until the user clicks "Turn back on". The data format check is described under "Reading the base's data, read-only"; the user's choice there is saved.
-  After a base changes version (different from the version recorded at this add-on's last check, upgrade or rollback alike) and things settle, the user gets **one summary in the inbox**: a paragraph per base that changed, sorting its add-ons into working as usual / running with a hook skipped / no longer matching / waiting on a data format change / not running, with names (more than 3 become "and others"); hooks in the base's screens, which are only checked once the user opens that view, get a separate sentence. At most one summary per launch, with every base that changed in the same one; what the summary said is not sent again as a separate "some add-ons no longer match" message for that base version. After the summary has gone out, a later version change in the same run, or a result found later (for example, a screen hook missing after 3 openings), still gets a message per base, once per result. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event the base never declared is never treated as gone and is still delivered.
+  After a base changes version (different from the version recorded at this add-on's last check, upgrade or rollback alike) and things settle, the user gets **one summary in the inbox**: a paragraph per base that changed, sorting its add-ons into working as usual / running with a hook skipped / no longer matching / waiting on a data format change / samples failed / not running, with names (more than 3 become "and others"); hooks in the base's screens, which are only checked once the user opens that view, get a separate sentence. At most one summary per launch, with every base that changed in the same one; what the summary said is not sent again as a separate "some add-ons no longer match" message for that base version. After the summary has gone out, a later version change in the same run, or a result found later (for example, a screen hook missing after 3 openings), still gets a message per base, once per result. An `'activity:<event>'` hook counts as gone only when the base's current version neither declares the event in manifest `events` nor has logged it on this device, while an earlier version was seen declaring it; an event the base never declared is never treated as gone and is still delivered.
   **Checked before the swap** (store auto-updates download a new version in the background and apply it at the next launch): once the new version is staged and before it is applied, the host reads the staged package's manifest. It only judges what the manifest declares; it never runs the new version's code or scans its source. Only three things count as "will stop" in advance: an `'activity:<event>'` you listen to is declared in the base's current `events` but missing from the new version's `events` (a required hook stops, an `optional` one is skipped); this Forsion can't run the new version (`apiVersion` / `minAppVersion`); the pending change is a rollback to a version below your `extends.minVersion`. Commands, views, screen anchors, menus, styles and data are only known once the base runs, so they are reported as "checked after the update is applied". When an add-on will stop, the user gets one message (once per staged version) and the same line at the top of the "Add-ons" section on the base's page; what actually happens after the swap is still reported by the summary above. In that section the user can turn on "Hold updates when an add-on won't match" (per plugin, off by default): then a version that would stop an add-on waits until they click "Update anyway". So **base authors should list the activities they log in manifest `events`**: that is what makes the check before the swap possible; add-on authors should prefer listening to declared events. A manual "Update" from the store overwrites in place and skips this step; only the checkup after the swap applies.
 - Pausing an add-on can't undo what it already did (files written, requests sent).
 

@@ -25,7 +25,8 @@ import type { ChildProcess } from 'node:child_process'
 import { effectivePluginId } from '../shared/products'
 import { sanitizeRequiresPlugins } from '../shared/amadeus/ipc'
 import { sanitizeNetworkPatterns } from '../shared/pluginNetwork'
-import { parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
+import { parseSandboxCommandValue, parseSandboxStatus, type SandboxAddon, type SandboxInstalled, type SandboxStatus } from '../../tangu-agent/src/contracts/pluginSandbox'
+import { ADDON_SAMPLE_LIMITS, parseAddonSamples, runAddonSampleCases, sanitizeAddonSamplesPath, type AddonSampleStepAnswer } from '../shared/addonSamples'
 import { defineMainMessages } from './mainI18n'
 import { DEFAULT_APPEARANCE } from '../shared/startupAppearance'
 
@@ -90,7 +91,25 @@ export async function readSandboxManifest(dir: string): Promise<SandboxManifest>
 }
 
 /** 两种槽位各占一个父目录:开发沙箱在 sandbox/<插件 id>,演示舞台在 stages/<插件 id>(分开放:id 以 stage- 开头的插件不会撞上舞台)。 */
-export type SandboxBase = 'sandbox' | 'stages'
+/** 槽位的父目录:sandbox = 开发沙箱(Agent / 用户);stages = 演示舞台;samples = 宿主跑拓展样例(第 2 期第 4 步,12-09,各自一个实例,互不顶掉)。 */
+export type SandboxBase = 'sandbox' | 'stages' | 'samples'
+
+/** 拓展包里样例文件的内容(manifest `samples` 指的那个;12-09 起)。不是拓展 / 没写 / 路径不合规 / 不在包里 / 是链接 / 太大 → 抛错(说清哪样)。 */
+export async function readSamplesFile(dir: string): Promise<string> {
+  let m: Record<string, unknown>
+  try { m = JSON.parse(await readFile(join(dir, 'manifest.json'), 'utf8')) as Record<string, unknown> } catch { throw new Error('manifest.json can\'t be read') }
+  if (!m || typeof m !== 'object' || m.extends == null || m.apiVersion !== 2) throw new Error('only an add-on package (apiVersion 2 with "extends") can carry samples')
+  if (m.samples === undefined) throw new Error('this add-on has no samples (manifest "samples" is not set)')
+  const rel = sanitizeAddonSamplesPath(m.samples)
+  if (!rel) throw new Error('manifest "samples" must be a relative path to a .json file inside the package, like "samples.json"')
+  const file = join(dir, ...rel.split('/'))
+  const st = await lstat(file).catch(() => null)
+  if (!st || !st.isFile()) throw new Error(`the samples file "${rel}" is missing (or is a link)`)
+  if (st.size > ADDON_SAMPLE_LIMITS.fileBytes) throw new Error(`the samples file is larger than ${ADDON_SAMPLE_LIMITS.fileBytes / 1024} KB`)
+  const real = await realpath(file), root = await realpath(dir)
+  if (!real.startsWith(root + sep)) throw new Error('the samples file must be inside the package')
+  return readFile(real, 'utf8')
+}
 
 export function sandboxPaths(forsionHome: string, pluginId: string, base: SandboxBase = 'sandbox') {
   const root = join(forsionHome, base, pluginId)
@@ -716,6 +735,37 @@ export function createPluginSandbox(deps: SandboxDeps) {
     return c
   }
 
+  /** 样例的一步:跑一条已登记的命令、等它跑完(不走 pending)。拿到命令的回答 = answer(含它抛的错);
+   *  没拿到(沙箱没了 / 跑不完 / 页面没好)= infra:样例运行器据此判「跑不起来」,不判「没过」。 */
+  async function stepIn(c: Child, command: string, args: Record<string, unknown> | undefined, deadline?: number): Promise<AddonSampleStepAnswer> {
+    if (!c.sock || c.exited) return { kind: 'infra', error: 'the sandbox is not running' }
+    // 有期限(Agent 的 samples 动作:引擎那头等的时间有限)时,这一步最多等到期限前 2 秒;剩不到 1 秒就不跑了
+    const waitMs = typeof deadline === 'number' ? Math.min(ADDON_SAMPLE_LIMITS.stepMs, deadline - Date.now() - 2_000) : ADDON_SAMPLE_LIMITS.stepMs
+    if (waitMs < 1_000) return { kind: 'infra', error: 'ran out of time for this action (call it again to run the rest, or fewer cases)', timeout: true }
+    let r: Record<string, unknown>
+    try {
+      r = await request(c, 'command', { command, args: args ?? {}, waitMs }, waitMs + 5_000)
+    } catch (e) {
+      return { kind: 'infra', error: e instanceof Error ? e.message : String(e), timeout: true }
+    }
+    if (c.exited) return { kind: 'infra', error: 'the sandbox exited during the step' }
+    if (r.timeout === true) return { kind: 'infra', error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'the command did not finish', timeout: true }
+    if (r.infra === true) return { kind: 'infra', error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'the sandbox page did not answer' }
+    if (r.ok === false || typeof r.error === 'string') return { kind: 'answer', ok: false, error: typeof r.error === 'string' ? r.error.slice(0, 300) : 'failed', result: null }
+    return { kind: 'answer', ok: true, result: parseSandboxCommandValue(r.result) }
+  }
+
+  /** 开着的沙箱里被测插件的样例(manifest `samples`):读不了 / 不是拓展 / 没带 → error;否则逐条跑、全部跑完。 */
+  async function samplesOf(c: Child, deadline?: number): Promise<{ error?: string; cases: unknown[] }> {
+    const text = await readSamplesFile(c.dir).catch((e: unknown) => ({ error: e instanceof Error ? e.message : String(e) }))
+    if (typeof text !== 'string') return { error: text.error, cases: [] }
+    const parsed = parseAddonSamples(text)
+    if (!parsed.ok) return { error: `the samples file can't be read: ${parsed.error}`, cases: [] }
+    const run = await runAddonSampleCases(parsed.samples, (st) => stepIn(c, st.command, st.args, deadline), { stopAtFirstFailure: false })
+    // 某一步没拿到回答(跑不完 / 沙箱没了):停在这里,说清是哪条哪步;前面跑完的照报
+    return { ...(run.infra ? { error: `case "${run.infra.case}", step ${run.infra.step}: ${run.infra.error}` } : {}), cases: run.cases }
+  }
+
   async function stop(reason: SandboxLast['reason'] = 'stopped'): Promise<void> {
     const c = child
     if (!c) return
@@ -730,7 +780,7 @@ export function createPluginSandbox(deps: SandboxDeps) {
     })
   }
 
-  async function start(dir: string, sessionId?: string): Promise<SandboxResult> {
+  async function start(dir: string, sessionId?: string, opts: { shot?: boolean } = {}): Promise<SandboxResult> {
     if (disposed) return { ok: false, code: 'error', error: 'Forsion is quitting' }
     const manifest = await readSandboxManifest(dir)
     let c = child && !child.exited ? child : null
@@ -752,7 +802,8 @@ export function createPluginSandbox(deps: SandboxDeps) {
     await refreshInstalled(c)
     const st = await settle(c)
     // 等界面落定再截:插件的 Space / 视图是装载落定之后才开出来的,马上截只截到一页空白(11-03 台架抓到)
-    return note(c, 'start', ok(st, await shoot(c, undefined, true)))
+    // 样例(opts.shot === false):不截图
+    return note(c, 'start', ok(st, opts.shot === false ? undefined : await shoot(c, undefined, true)))
   }
 
   async function reset(): Promise<SandboxResult> {
@@ -798,9 +849,21 @@ export function createPluginSandbox(deps: SandboxDeps) {
         // shot:做完顺手截一张(命令多半改了界面,agent 不必再要一次;还在等它自己弹的框时截到的正是那个框)
         const image = args.shot === true ? await shoot(c, undefined, true) : undefined
         const res = ok(await readStatus(c), image, typeof r.error === 'string' ? r.error.slice(0, 300) : undefined)
-        // 命令开始了还没跑完(多半在等它自己弹的选择框):挂在 text 的 command 键上,老引擎不看它
-        if (r.pending === true && res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), command: { pending: true } })
+        // 命令开始了还没跑完(多半在等它自己弹的选择框)/ 跑完了带回的返回值(12-09 起):挂在 text 的 command 键上,老引擎不看它
+        const result = r.pending === true ? null : parseSandboxCommandValue(r.result)
+        if ((r.pending === true || result) && res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), command: r.pending === true ? { pending: true } : { result } })
         return note(c, op, res, typeof args.command === 'string' ? args.command : undefined)
+      }
+      if (op === 'samples') {
+        // 被测拓展自带的样例逐条跑一遍(12-09 起;Tangu 在沙箱里试拓展时用):和动手的动作排同一队,逐条回结论
+        return await queued(async () => {
+          if (child !== c || c.exited) return { ok: false, code: 'no_sandbox', error: 'the sandbox stopped meanwhile' }
+          const report = await samplesOf(c, origin.deadline)
+          const st = await readStatus(c)
+          const res = ok(st)
+          if (res.text) res.text = JSON.stringify({ ...JSON.parse(res.text), samples: report })
+          return note(c, op, res)
+        })
       }
       if (CHILD_OPS.has(op)) {
         // 动手的动作排进同一队:两个对话同时 type 会先后把焦点抢走,字打进别的框、回执也串(Codex 评审)
@@ -1009,6 +1072,22 @@ export function createPluginSandbox(deps: SandboxDeps) {
       return run
     },
     state: publicState,
+    /** 样例(第 2 期第 4 步):起一份、不截图(窗口照旧压在下面、不抢前台)。 */
+    startQuiet: (dir: string): Promise<SandboxResult> => serial(() => start(dir, undefined, { shot: false })).catch(fail),
+    /** 样例的一步(见 stepIn)。和起停排同一队。 */
+    step: (command: string, args?: Record<string, unknown>): Promise<AddonSampleStepAnswer> =>
+      serial(async () => { const c = child && !child.exited ? child : null; return c ? stepIn(c, command, args) : { kind: 'infra' as const, error: 'the sandbox is not running' } }),
+    /** 停掉并清掉这个插件的槽位目录(<forsionHome>/<槽位>/<插件 id>);只删核过真实路径的。起之前也调一次(上次跑挂了留下的不算数)。 */
+    wipe: (pluginId: string): Promise<boolean> => serial(async () => {
+      await stop()
+      const home = deps.forsionHome()
+      const paths = sandboxPaths(home, pluginId, folder)
+      const there = await lstat(paths.root).then(() => true, () => false)
+      if (!there) return true
+      if (!(await insideSandbox(home, paths, [], folder))) return false
+      await rm(paths.root, { recursive: true, force: true })
+      return true
+    }),
     openStage,
     raw,
     rawNow,

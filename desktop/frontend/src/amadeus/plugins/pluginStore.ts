@@ -1076,6 +1076,7 @@ function pluginMeta(src: ExternalPluginSource): Omit<AmadeusPlugin, 'setup'> {
     requiresPlugins: withExtendsDeps(src.requiresPlugins, src.blocked ? undefined : src.extends),
     extends: src.extends,
     overlay: src.overlay, // 拓展不写代码的改动(addons/commands.ts 在它起来时登记)
+    samples: src.samples, // 拓展自带的样例(addons/samples.ts:原插件换版后先跑样例再启用)
     entitlement: src.entitlement,
     capabilities: src.capabilities,
     internalsVerified: src.internalsVerified,

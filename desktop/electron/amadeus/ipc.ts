@@ -10,7 +10,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, safeStorag
 import { declaredSourcesOf } from '../../shared/storeSources'
 import { IPC, ENGINE_HALF_DIRS, declaresExtends, gateDesktopPlugin, gatePluginManifest, sanitizeGuide, sanitizeOnboarding, sanitizeEvents, sanitizeRequiresPlugins, sanitizeInternalsVerified, PLUGIN_CAPABILITIES,type OnlineVaultRef, type ExternalPluginSource, type PluginBundleInfo, type SupersededInstall } from '@amadeus-shared/ipc'
 import { parseOnlineLandingRound } from '@amadeus-shared/onlineLanding'
-import { addonOverlayOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
+import { addonOverlayOf, addonSamplesOf, extendsOf, installedPluginFields, type InstalledPluginManifest } from '@amadeus-shared/pluginSource'
 import { pluginAddonsEnabled } from '../pluginAddonsFlag'
 import { readPluginWidgets } from './pluginWidgets'
 import { isSafePluginExt } from '@amadeus-shared/pluginFiles'
@@ -910,6 +910,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
         requiresPlugins: sanitizeRequiresPlugins(m?.requiresPlugins, id),
         extends: m ? extendsOf(m, id) : undefined,
         overlay: m ? addonOverlayOf(m) : undefined,
+        samples: m ? addonSamplesOf(m) : undefined,
         capabilities: Array.isArray(m?.capabilities)
           ? PLUGIN_CAPABILITIES.filter((c) => (m.capabilities as unknown[]).includes(c))
           : undefined,

@@ -16,6 +16,9 @@
  * 第 2 期第 3 步(换版前先查,addons/preswap.ts):商店暂存了原插件的新版、换上后会有拓展停 → 这一节顶上一行提示(同详情页顶部
  * 那种提示条);被「有拓展对不上时先别更新」挡着时写「先没换上」并给「仍然更新」。这个开关(按插件,缺省关)是这一节最后一行,
  * 只给商店装的、自动更新管得到的原插件。
+ * 第 2 期第 4 步(拓展自带的样例,addons/samples.ts):「正在核对样例」一枚中性标签(那行说原插件换到哪一版、跑完就启用);
+ * 「已暂停 · 样例没过」一枚警示色标签 + 「仍然启用」(那行写哪条用例、期望什么、得到什么);跑不起来时整体状态不变,
+ * 那一行在「它碰了什么」下面另起一行小字「样例没法自动检查:原因」(详细原因在悬停提示和开发日志里)。
  */
 import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
@@ -25,7 +28,7 @@ import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 import { addonHooks } from '../amadeus/plugins/addons/hookTable'
 import {
   ADDON_FAULT_LIMIT, addonControlRevision, addonStatus, addonsOf, baseOfAddon, confirmAddonDataChange, originalOnly,
-  reenableAddon, setAddonOrder, setOriginalOnly, subscribeAddonControl,
+  reenableAddon, setAddonOrder, setOriginalOnly, subscribeAddonControl, waiveAddonSampleFailure, type AddonStatus,
 } from '../amadeus/plugins/addons/control'
 import type { AddonDataChange } from '../amadeus/plugins/addons/dataCheck'
 import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
@@ -118,11 +121,23 @@ function dataChangeLine(t: T, changes: readonly AddonDataChange[]): string {
 
 type Tone = 'warn' | 'danger'
 interface RowView {
-  badge?: { text: string; tone: Tone; state: string }
+  badge?: { text: string; tone?: Tone; state: string }
   line: string
   faded?: boolean
-  /** 标签左边一颗按钮(数据格式变了的「仍然启用」)。 */
+  /** 标签左边一颗按钮(数据格式变了 / 样例没过的「仍然启用」)。 */
   action?: ReactNode
+  /** 那行下面另起一行的小字(样例没法自动检查;第 2 期第 4 步)+ 悬停看的详细原因。 */
+  note?: { text: string; title?: string }
+}
+
+/** 样例跑不起来的原因 → 那一行小字里的说法。 */
+const SAMPLE_REASON: Record<string, string> = {
+  unreadable: 'unreadable', 'base-missing': 'baseMissing', 'base-dev': 'baseDev', 'base-version': 'baseVersion', sandbox: 'sandbox', timeout: 'timeout',
+}
+function sampleNote(t: T, s: AddonStatus): RowView['note'] {
+  if (s.sample?.kind !== 'unrunnable') return undefined
+  const reason = t(`settings.amadeusPlugins.addons.sampleReason.${SAMPLE_REASON[s.sample.reason] ?? 'error'}`)
+  return { text: t('settings.amadeusPlugins.addons.touch.sampleUnrunnable', { reason }), title: s.sample.detail }
 }
 
 /** 一行怎么画:读拓展的整体状态(control.ts `addonStatus`,优先级表在 addons/state.ts),这里只管每种状态的标签和那行字。
@@ -157,6 +172,23 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
       if (s.dataChanges?.length) return { ...dataChangedView(t, a, s.dataChanges, base, baseName), badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' } }
       return { badge: { text: t('settings.amadeusPlugins.loadFailed'), tone: 'danger', state: 'failed' }, line: s.setupError ?? '' }
     case 'base-too-old': return { badge: { text: t('settings.amadeusPlugins.addons.badge.tooOld'), tone: 'warn', state: 'too-old' }, line: '', faded: true }
+    case 'sample-checking': return {
+      badge: { text: t('settings.amadeusPlugins.addons.badge.sampleChecking'), state: 'sample-checking' },
+      line: t('settings.amadeusPlugins.addons.touch.sampleChecking', { base: baseName, version: base.version }), faded: true,
+    }
+    case 'sample-failed': {
+      const f = s.sample?.kind === 'failed' ? s.sample.run : null
+      return {
+        badge: { text: t('settings.amadeusPlugins.addons.badge.sampleFailed'), tone: 'warn', state: 'sample-failed' },
+        line: f ? t('settings.amadeusPlugins.addons.touch.sampleFailed', { base: baseName, version: base.version, case: f.case, expected: f.expected, got: f.got }) : '',
+        action: (
+          <button type="button" className="btn ghost sm" data-addon-confirm-samples={a.id} title={t('settings.amadeusPlugins.addons.confirmSamplesHint')}
+            onClick={() => { waiveAddonSampleFailure(a) }}>
+            {t('settings.amadeusPlugins.addons.confirmData')}
+          </button>
+        ),
+      }
+    }
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required) }
@@ -167,7 +199,7 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
       const line = missingLine(t, base, s.mismatched.optional)
       return { badge: { text: t('settings.amadeusPlugins.addons.badge.partial', { n: s.mismatched.optional.length }), tone: 'warn', state: 'partial' }, line: only ? `${line}${t('settings.amadeusPlugins.addons.touch.sentenceSep')}${t('settings.amadeusPlugins.addons.touch.partialOnly')}` : line }
     }
-    default: return { line: touchedLine(t, base, addonHooks.byAddon(a.id), baseName) }
+    default: return { line: touchedLine(t, base, addonHooks.byAddon(a.id), baseName), note: sampleNote(t, s) }
   }
 }
 
@@ -317,7 +349,12 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                       <Badge>{t(isMarketInstall(a) ? 'settings.amadeusPlugins.addons.source.subscribed' : 'settings.amadeusPlugins.addons.source.mine')}</Badge>
                     </span>
                   )}
-                  description={view.line ? <span data-addon-touched={a.id}>{view.line}</span> : undefined}
+                  description={view.line || view.note ? (
+                    <>
+                      {view.line && <span data-addon-touched={a.id}>{view.line}</span>}
+                      {view.note && <span className="plugin-addon-note" data-addon-samples-note={a.id} title={view.note.title}>{view.note.text}</span>}
+                    </>
+                  ) : undefined}
                   control={(
                     <span className="plugin-addon-controls" data-addon-controls={a.id}>
                       {view.action}
@@ -357,9 +394,11 @@ export const PluginAddonsNotice = whenOn<{ base: AmadeusPlugin }>(({ base }) => 
   const faulted = addons.filter((a) => !a.blocked && status.get(a.id)!.holdReason === 'faulted')
   const items: string[] = []
   for (const a of addons) {
-    if (!activeIds.includes(a.id)) continue
     const { mismatched, state } = status.get(a.id)! // 在跑的拓展这一次核对的结论(同第 1 期:不让「已停住」盖过去)
     const name = pluginDisplayName(a, locale)
+    // 样例没过被扣着的(第 2 期第 4 步):没在跑,单说一句
+    if (state === 'sample-failed') { items.push(t('settings.amadeusPlugins.addons.notice.itemSampleFailed', { name })); continue }
+    if (!activeIds.includes(a.id)) continue
     if (mismatched.required.length) items.push(t('settings.amadeusPlugins.addons.notice.itemMismatch', { name }))
     else if (state === 'data-changed') items.push(t('settings.amadeusPlugins.addons.notice.itemDataChanged', { name }))
     else if (mismatched.optional.length) items.push(t('settings.amadeusPlugins.addons.notice.itemPartial', { name }))
@@ -433,5 +472,7 @@ export const PluginAddonHeldBadge = whenOn<{ p: AmadeusPlugin }>(({ p }) => {
   const { state } = addonStatus(p)
   if (state === 'faulted') return <Badge tone="danger" state="faulted">{t('settings.amadeusPlugins.addons.badge.faulted')}</Badge>
   if (state === 'original-only') return <Badge state="original-only">{t('settings.amadeusPlugins.addons.badge.originalOnly')}</Badge>
+  if (state === 'sample-failed') return <Badge tone="warn" state="sample-failed">{t('settings.amadeusPlugins.addons.badge.sampleFailed')}</Badge>
+  if (state === 'sample-checking') return <Badge state="sample-checking">{t('settings.amadeusPlugins.addons.badge.sampleChecking')}</Badge>
   return null
 })

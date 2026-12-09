@@ -24,7 +24,7 @@ import { pluginSpaceOwner } from '../stores/spaceProgress'
 import { windowKind } from '../windowKind'
 import { baseOfAddon } from '../amadeus/plugins/addons/control'
 import { addonBaseMissingText } from './sandboxInstall'
-import { SANDBOX_OUTLINE_BUDGET, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { SANDBOX_OUTLINE_BUDGET, toSandboxCommandValue, type SandboxCommandValue, type SandboxStatus } from '../../../../tangu-agent/src/contracts/pluginSandbox'
 
 export const sandboxSelf = () => window.tangu?.sandbox?.self ?? null
 
@@ -543,8 +543,10 @@ function baseIdOf(pluginId: string): string | undefined {
 const COMMAND_SETTLE_MS = 1500
 
 /** 插件命令 = ctx.registerCommand 注册的那些;按命令 id(不带插件前缀)找。
- *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。 */
-async function command(pluginId: string, id: string, args: unknown, allowPending = false): Promise<{ ok: boolean; error?: string; pending?: boolean }> {
+ *  allowPending = 引擎认得「还在跑」(11-15 起的引擎才带):不带就照旧等它跑完(老引擎把回执当「跑完了」,早回会让它以为写完了)。
+ *  跑完了带回命令函数的返回值(`result`,12-09 起;只认纯数据、有大小上限,见 contracts/pluginSandbox.ts toSandboxCommandValue)。
+ *  先回了 pending 的那一次没有返回值(样例的步骤不带 allowPending,一律等到跑完或超时)。 */
+async function command(pluginId: string, id: string, args: unknown, allowPending = false): Promise<{ ok: boolean; error?: string; pending?: boolean; result?: SandboxCommandValue }> {
   // 拓展:原插件的命令也能跑(拓展接在它前后的那几步就是这样验的);先找拓展自己的
   const base = baseIdOf(pluginId)
   const owners = base ? [pluginId, base] : [pluginId]
@@ -555,8 +557,8 @@ async function command(pluginId: string, id: string, args: unknown, allowPending
     const baseHave = base ? all.filter((c) => c.pluginId === base).map((c) => c.item.id) : []
     return { ok: false, error: `no command "${id}"; this plugin registered: ${have.join(', ') || 'none'}${base ? `; its base plugin registered: ${baseHave.join(', ') || 'none'}` : ''}` }
   }
-  const run: Promise<{ ok: boolean; error?: string }> = (async () => { await (cmd.item.run as (a?: unknown) => unknown)(args && typeof args === 'object' ? args : undefined) })()
-    .then(() => ({ ok: true }), (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
+  const run: Promise<{ ok: boolean; error?: string; result?: SandboxCommandValue }> = (async () => (cmd.item.run as (a?: unknown) => unknown)(args && typeof args === 'object' ? args : undefined))()
+    .then((v) => ({ ok: true, result: toSandboxCommandValue(v) }), (e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }))
   if (!allowPending) return run
   const first = await Promise.race([run, sleep(COMMAND_SETTLE_MS).then(() => null)])
   if (first) return first

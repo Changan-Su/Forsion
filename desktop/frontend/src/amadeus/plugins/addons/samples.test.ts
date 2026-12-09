@@ -1,0 +1,333 @@
+// @vitest-environment happy-dom
+/**
+ * 插件拓展第 2 期第 4 步「拓展自带的样例」(2026-12-09):什么时候跑、结果怎么用(samples.ts + control.ts)。真 pluginStore + 真 control,
+ * 主进程那头(addons:runSamples)换成一个手动放行的桩。原插件换版用「重启」(内存清空、只留本机记录、再 loadExternal)。钉:
+ *  ① 什么时候跑:原插件版本和上次体检记下的不同 → 跑;过了的那一对记住,重启不再跑;拓展自己换版也重跑;新装的(没体检记录)不跑;
+ *     没带样例 / 开发副本 / 没有桥 → 不跑也不扣;只主窗发起(别的窗口照样扣着,等主窗的结果经 storage 事件放开)。
+ *  ② 先扣着再启用:跑完之前「正在核对样例」、不起;过了 → 起来、照常;没过 → 「已暂停 · 样例没过」(哪条、期望、得到),原插件照常;
+ *     「仍然启用」按这一对记,重启照样放开;没放行就退回上次体检那一版 → 不触发、自动恢复;跑不起来 → 照常启用、标「没法自动检查」、
+ *     写开发日志;重启不重跑。
+ *  ③ 汇总信:等样例跑完才写(超过第 1 期 20 秒的上限照样等);「样例没过，已暂停」一类;重启后不再发第二封;
+ *     第 1 期那封按原插件的信也说过了不再单发;只有拓展换版(原插件没换)时没过 → 按原插件发一封。
+ *  ④ 读失败 = 不知道:结果读不出来 → 当没跑过(再跑一遍,写之前另存原文);放行记录读不出来 → 当没放行;上次体检读不出来 → 不跑不扣。
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ExternalPluginSource } from '@amadeus-shared/ipc'
+import type { PluginContext } from '../types'
+
+const env = vi.hoisted(() => ({
+  sources: [] as ExternalPluginSource[],
+  inbox: [] as { sender: string; title: string; body: string }[],
+}))
+vi.mock('../../api', () => ({
+  amadeus: {
+    listPlugins: async () => env.sources, listPages: async () => [], listFiles: async () => [],
+    readTextFile: async () => '', statPath: async () => null, writeTextFile: async () => {},
+    readPluginData: async () => null, peekPluginData: async () => null, writePluginData: async () => {},
+  },
+}))
+vi.mock('../../../services/backendService', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  postInboxMessage: vi.fn(async (_t: unknown, m: { title: string; body?: string; sender_id?: string }) => {
+    env.inbox.push({ sender: m.sender_id ?? '', title: m.title, body: m.body ?? '' })
+    return { id: 'm' }
+  }),
+}))
+vi.mock('../../../stores/notificationStore', async (importOriginal) => ({
+  ...await importOriginal<object>(),
+  notifyApp: vi.fn(() => 'n'),
+}))
+
+const { usePluginStore } = await import('../pluginStore')
+const { setAddonsEnabledForTest } = await import('./flag')
+const { resetAddonFaultsForTest } = await import('./attribution')
+const { resetAddonDataForTest } = await import('./data')
+const { addonLastCheckup } = await import('./surface')
+const { ADDON_SAMPLES_OK_PREFIX, ADDON_SAMPLES_PREFIX } = await import('./samples')
+const control = await import('./control')
+
+type G = { __ctx: Record<string, PluginContext> }
+const g = globalThis as unknown as G
+const st = () => usePluginStore.getState()
+const src = (id: string, code: string, over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => ({ name: id, version: '1.0.0', apiVersion: 1, code, ...over, id })
+const keep = (id: string): string => `globalThis.__ctx[${JSON.stringify(id)}] = ctx`
+const BASE = (version: string): ExternalPluginSource => src('flashcards', `// ${version}
+  ${keep('flashcards')}
+  ctx.registerCommand({ id: 'export', title: 'export', run: () => 'ok' })`, { version, name: '闪卡' })
+/** 带样例的拓展(商店装的那种:不是开发副本,有安装目录)。 */
+const ADDON = (version = '0.1.0', over: Partial<ExternalPluginSource> = {}): ExternalPluginSource => src('next', `// ${version}
+  ${keep('next')}
+  ctx.base.commands.after('export', () => {})`, { apiVersion: 2, version, name: '下次复习', extends: [{ id: 'flashcards' }], dir: 'flashcards-next', samples: 'samples.json', ...over })
+const tick = () => new Promise<void>((r) => setTimeout(r, 0))
+const settle = async (n = 8) => { for (let i = 0; i < n; i++) await tick() }
+const plugin = (id: string) => st().plugins.find((p) => p.id === id)!
+const status = (id: string) => control.addonStatus(plugin(id))
+const active = (id: string) => st().activeIds.includes(id)
+
+/** 主进程那头:每一轮记下请求,手动放行。 */
+const runs: { req: Record<string, string>; resolve: (v: unknown) => void; reject: (e: unknown) => void }[] = []
+function installBridge(): void {
+  ;(window as unknown as { tangu: Record<string, unknown> }).tangu = {
+    addonsRunSamples: (req: Record<string, string>) => new Promise((resolve, reject) => runs.push({ req, resolve, reject })),
+  }
+}
+const FAILED = { result: 'failed', case: '复习一轮后下次在一天后', index: 0, step: 2, expected: '$.days = 1', got: '$.days = 86400000' }
+
+async function relaunch(sources: ExternalPluginSource[], opts: { keepRuns?: boolean } = {}): Promise<void> {
+  await settle(2)
+  const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
+  for (const id of [...st().activeIds].reverse()) st().disable(id)
+  localStorage.clear()
+  for (const [k, v] of kept) localStorage.setItem(k, v)
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  resetAddonDataForTest()
+  resetAddonFaultsForTest()
+  control.resetAddonControlForTest({ summarySettleMs: 0 })
+  if (!opts.keepRuns) runs.length = 0
+  g.__ctx = {}
+  env.sources = sources
+  await st().loadExternal()
+  await settle()
+}
+
+/** 原插件 1.0.0 + 拓展照常跑过一次(体检记下 1.0.0)。 */
+async function startOnV1(addon = ADDON()): Promise<void> {
+  env.sources = [BASE('1.0.0'), addon]
+  await st().loadExternal()
+  await settle()
+  expect(active('next')).toBe(true)
+  expect(runs).toHaveLength(0) // 新装的:没有「上次」可比,不跑
+  expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0', addonVersion: '0.1.0', state: 'running' } })
+}
+
+beforeEach(() => {
+  localStorage.clear()
+  usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
+  env.sources = []; env.inbox = []; runs.length = 0
+  g.__ctx = {}
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  vi.spyOn(console, 'info').mockImplementation(() => {})
+  setAddonsEnabledForTest(true)
+  installBridge()
+  control.resetAddonControlForTest({ summarySettleMs: 0 })
+})
+afterEach(() => {
+  for (const id of [...st().activeIds].reverse()) st().disable(id)
+  setAddonsEnabledForTest(undefined)
+  resetAddonFaultsForTest()
+  resetAddonDataForTest()
+  control.resetAddonControlForTest()
+  delete (window as unknown as { tangu?: unknown }).tangu
+  history.replaceState(null, '', '/')
+  vi.useRealTimers()
+})
+
+describe('① 什么时候跑 / ② 先扣着再启用', () => {
+  it('原插件换版 → 先扣着(正在核对样例)、发起一轮;过了 → 起来照常、汇总信「照常」;重启不再跑', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(active('flashcards')).toBe(true)
+    expect(active('next')).toBe(false)
+    expect(status('next')).toMatchObject({ state: 'sample-checking', holdReason: 'sample-checking', sample: { kind: 'checking' } })
+    expect(runs.map((r) => r.req)).toEqual([{ folder: 'flashcards-next', id: 'next', version: '0.1.0', baseVersion: '2.0.0' }])
+    expect(env.inbox).toEqual([]) // 汇总信等样例
+    runs[0].resolve({ result: 'passed', cases: 2 })
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(status('next')).toMatchObject({ state: 'running', sample: { kind: 'passed', cases: 2 } })
+    expect(JSON.parse(localStorage.getItem(`${ADDON_SAMPLES_PREFIX}next`)!)).toMatchObject({ v: 1, base: 'flashcards', results: { '0.1.0@2.0.0': { result: 'passed', cases: 2 } } })
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个照常（「下次复习」）')
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(true)
+    expect(env.inbox).toHaveLength(1)
+  })
+
+  it('没过 → 「已暂停 · 样例没过」(哪条、期望、得到),原插件照常;汇总信「样例没过，已暂停」;重启照样停、不重跑、不发第二封', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    expect(active('flashcards')).toBe(true)
+    expect(active('next')).toBe(false)
+    expect(status('next')).toMatchObject({ state: 'sample-failed', holdReason: 'sample-failed', sample: { kind: 'failed', waived: false, run: { case: FAILED.case, expected: FAILED.expected, got: FAILED.got } } })
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('1 个样例没过，已暂停（「下次复习」）')
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/sample "复习一轮后下次在一天后" failed on flashcards 2\.0\.0/))
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '1.0.0' } }) // 扣着不写上次体检
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(status('next').state).toBe('sample-failed')
+    await settle(12)
+    expect(env.inbox).toHaveLength(1) // 汇总信和第 1 期那封都不再发
+  })
+
+  it('「仍然启用」按「拓展版本 @ 原插件版本」记:放开、重启照样放开、不再发信;拓展换版后重跑', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    const letters = env.inbox.length
+    expect(control.waiveAddonSampleFailure(plugin('next'))).toBe(true)
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(status('next')).toMatchObject({ state: 'running', sample: { kind: 'failed', waived: true } })
+    expect(JSON.parse(localStorage.getItem(`${ADDON_SAMPLES_OK_PREFIX}next`)!)).toMatchObject({ v: 1, base: 'flashcards', versions: { '0.1.0@2.0.0': { at: expect.any(Number) } } })
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(active('next')).toBe(true)
+    expect(runs).toHaveLength(0)
+    expect(env.inbox).toHaveLength(letters)
+    // 拓展自己换了版:重跑(原插件没换)
+    await relaunch([BASE('2.0.0'), ADDON('0.2.0')])
+    expect(active('next')).toBe(false)
+    expect(runs.map((r) => r.req.version)).toEqual(['0.2.0'])
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active('next')).toBe(true)
+  })
+
+  it('重启后才点「仍然启用」:换版那一轮上次启动已经说过,不再发汇总信', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    const letters = env.inbox.length
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(control.waiveAddonSampleFailure(plugin('next'))).toBe(true)
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(env.inbox).toHaveLength(letters)
+    expect(addonLastCheckup('next')).toMatchObject({ kind: 'ok', value: { baseVersion: '2.0.0' } })
+  })
+
+  it('没放行就退回上次体检那一版 → 不触发、自动恢复', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    await relaunch([BASE('1.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(true)
+    expect(status('next').state).toBe('running')
+  })
+
+  it('跑不起来 → 照常启用、标「没法自动检查」(原因)、写开发日志;重启不重跑;IPC 报错也一样', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve({ result: 'unrunnable', reason: 'sandbox', detail: 'the sandbox window did not start in time' })
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(status('next')).toMatchObject({ state: 'running', sample: { kind: 'unrunnable', reason: 'sandbox', detail: 'the sandbox window did not start in time' } })
+    expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/samples can't run automatically on flashcards 2\.0\.0 \(sandbox: the sandbox window did not start in time\); it is turned on as usual/))
+    expect(env.inbox[0].body).toContain('1 个照常（「下次复习」）')
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(true)
+    // 再换一版,桥直接报错(旧主进程没有这个处理)
+    await relaunch([BASE('3.0.0'), ADDON()])
+    runs[0].reject(new Error("No handler registered for 'addons:runSamples'"))
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(status('next').sample).toMatchObject({ kind: 'unrunnable', reason: 'error' })
+  })
+
+  it('不管的:没带样例 / 开发副本 / 没有桥 / 开关关着 → 换版不扣、不跑', async () => {
+    for (const [name, addon, prep] of [
+      ['no samples', ADDON('0.1.0', { samples: undefined }), () => {}],
+      ['dev copy', ADDON('0.1.0', { dev: true }), () => {}],
+      ['no bridge', ADDON(), () => { delete (window as unknown as { tangu?: unknown }).tangu }],
+    ] as const) {
+      localStorage.clear(); runs.length = 0
+      installBridge()
+      await relaunch([BASE('1.0.0'), addon])
+      expect(active('next')).toBe(true)
+      prep()
+      await relaunch([BASE('2.0.0'), addon])
+      expect([name, active('next'), runs.length, status('next').sample]).toEqual([name, true, 0, undefined])
+    }
+  })
+
+  it('别的窗口:照样扣着、不发起;主窗的结果经 storage 事件放开', async () => {
+    await startOnV1()
+    history.replaceState(null, '', '/?window=detached')
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(active('next')).toBe(false)
+    expect(status('next').state).toBe('sample-checking')
+    expect(runs).toHaveLength(0)
+    const key = `${ADDON_SAMPLES_PREFIX}next`
+    const value = JSON.stringify({ v: 1, base: 'flashcards', results: { '0.1.0@2.0.0': { result: 'passed', cases: 1, at: 1 } } })
+    localStorage.setItem(key, value)
+    window.dispatchEvent(new StorageEvent('storage', { key, newValue: value }))
+    await settle(12)
+    expect(active('next')).toBe(true)
+  })
+})
+
+describe('③ 汇总信等样例', () => {
+  it('等到第 1 期的 20 秒上限之后、样例还没跑完 → 照样等;跑完才写', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(1)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.now() + control.ADDON_SUMMARY_MAX_WAIT_MS + 5_000)
+    control.runAddonCheckup()
+    await settle(12)
+    expect(env.inbox).toEqual([])
+    vi.useRealTimers()
+    runs[0].resolve(FAILED)
+    await settle(12)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('样例没过，已暂停')
+  })
+
+  it('只有拓展换了版(原插件没换):没过 → 按原插件发一封「有拓展对不上」,说过一次不再发', async () => {
+    await startOnV1()
+    await relaunch([BASE('1.0.0'), ADDON('0.2.0')])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0]).toMatchObject({ sender: 'plugin:flashcards', title: '闪卡：有拓展对不上' })
+    expect(env.inbox[0].body).toContain('「下次复习」的样例没过，已暂停')
+    await relaunch([BASE('1.0.0'), ADDON('0.2.0')])
+    await settle(12)
+    expect(env.inbox).toHaveLength(1)
+  })
+})
+
+describe('④ 读失败 = 不知道', () => {
+  it('结果读不出来 → 当没跑过:再跑一遍,写之前另存原文', async () => {
+    await startOnV1()
+    localStorage.setItem(`${ADDON_SAMPLES_PREFIX}next`, '{ broken')
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(runs).toHaveLength(1)
+    runs[0].resolve({ result: 'passed', cases: 1 })
+    await settle(12)
+    expect(active('next')).toBe(true)
+    const backups = Object.keys({ ...localStorage }).filter((k) => k.startsWith(`${ADDON_SAMPLES_PREFIX}next.unreadable.`))
+    expect(backups.map((k) => localStorage.getItem(k))).toEqual(['{ broken'])
+  })
+
+  it('放行记录读不出来 → 当没放行(没过的照样停);上次体检读不出来 → 不跑不扣', async () => {
+    await startOnV1()
+    await relaunch([BASE('2.0.0'), ADDON()])
+    runs[0].resolve(FAILED)
+    await settle(12)
+    localStorage.setItem(`${ADDON_SAMPLES_OK_PREFIX}next`, '[1,2]')
+    await relaunch([BASE('2.0.0'), ADDON()])
+    expect(status('next').state).toBe('sample-failed')
+    // 「仍然启用」:坏的原文先另存再写
+    expect(control.waiveAddonSampleFailure(plugin('next'))).toBe(true)
+    await settle(12)
+    expect(active('next')).toBe(true)
+    expect(Object.keys({ ...localStorage }).some((k) => k.startsWith(`${ADDON_SAMPLES_OK_PREFIX}next.unreadable.`))).toBe(true)
+    // 上次体检读不出来
+    localStorage.setItem('forsion.pluginAddons.checked.v1.next', 'nope')
+    await relaunch([BASE('3.0.0'), ADDON()])
+    expect(runs).toHaveLength(0)
+    expect(active('next')).toBe(true)
+  })
+})

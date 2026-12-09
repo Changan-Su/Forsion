@@ -69,3 +69,5 @@
 .plugin-addons-errors { margin: 0 0 0 22px; padding: 8px 10px; max-height: 160px; overflow: auto; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-muted); font-family: var(--font-mono); font-size: var(--ui-font-caption); white-space: pre-wrap; word-break: break-word; }
 /* 第 2 期第 3 步:「有拓展对不上时先别更新」没存上时那行说明换成原因 */
 .plugin-addons-hold-error { color: var(--danger, #c0392b); }
+/* 样例没法自动检查(插件拓展第 2 期第 4 步):「它碰了什么」下面另起一行小字 */
+.plugin-addon-note { display: block; margin-top: 2px; font-size: var(--ui-font-caption); color: var(--text-faint); }
