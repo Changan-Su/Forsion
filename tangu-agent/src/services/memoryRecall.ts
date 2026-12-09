@@ -31,6 +31,11 @@ export interface AgentMemoryContextInput {
   deviceTags?: DeviceTagContext;
   /** 画像的详情也进召回(11-09 分层):只在画像会注入的 run(本机、不连通道、不是分身)给 true。分身这里再按身份拒一次(见下)。 */
   portrait?: boolean;
+  /** false = 用户关了「让 Agent 记住你」:不给记忆的常驻 / 详情索引 / 按这句话召回 / 画像详情,也不记用量。
+   *  遗忘墓碑照读 —— 历史片段要靠它滤掉已经忘掉的事;读不到墓碑时历史片段整段不给(不当「没忘过」)。 */
+  memory?: boolean;
+  /** false = 用户关了「搜索和引用过去的对话」:没有「相关历史片段」那一段。 */
+  history?: boolean;
 }
 export interface AgentMemoryContext {
   /** 三段拼好的整块(旧形态,调用方按 §五 B1 拆用时看 stable/volatile)。恒等于 `[stable, volatile].filter(Boolean).join('\n')`。 */
@@ -97,7 +102,8 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
   const cap = Math.min(MEMORY_RECALL_MAX_CHARS, Math.max(0, Math.floor(Number.isFinite(input.maxChars) ? input.maxChars! : MEMORY_RECALL_MAX_CHARS)));
   const empty = (): AgentMemoryContext => ({ content: '', stable: '', volatile: '', entryIds: [], historyMessageIds: [], truncated: false });
   input.signal?.throwIfAborted();
-  if (!cap) return empty();
+  const memoryOn = input.memory !== false;
+  if (!cap || (!memoryOn && input.history === false)) return empty();
   const activeUser = currentRunUserId();
   const activeIdentity = currentDisplayAgentSlug();
   if ((activeUser && activeUser !== input.userId) || (activeIdentity && activeIdentity !== input.agentSlug)) {
@@ -115,7 +121,23 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
   let truncated = false;
   // Without a run scope, only the documented default Agent is allowed to read legacy/default storage.
   const canReadMemory = Boolean(currentAgentSlug()) || input.agentSlug === DEFAULT_AGENT_SLUG;
-  if (canReadMemory) {
+  /** 记忆关着时只读墓碑;读不到 → 历史片段不给(不知道忘过什么,就不拿可能复活旧事的片段)。 */
+  let tombstonesUnknown = false;
+  if (canReadMemory && !memoryOn) {
+    if (memory.getMemorySnapshot) {
+      try {
+        for (const tombstone of (await memory.getMemorySnapshot(input.userId)).tombstones.filter(isMemoryTombstoneActive)) {
+          tombstone.evidenceIds.forEach((id) => forgottenEvidence.add(id));
+          const normalized = normalizeMemoryFact(tombstone.content);
+          if (normalized) forgottenText.push(normalized);
+        }
+      } catch (e: any) {
+        input.signal?.throwIfAborted();
+        tombstonesUnknown = true;
+        console.warn('[memory-recall] memory tombstones unavailable; leaving out past-message excerpts:', e?.message || e);
+      }
+    }
+  } else if (canReadMemory) {
     if (memory.getMemorySnapshot) {
       const snapshot = await memory.getMemorySnapshot(input.userId);
       entries = snapshot.entries;
@@ -204,7 +226,7 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
   // 画像的详情第一次接进召回(R5):详情各主题 + 常驻线外,按这句话挑几条;归档不进;和上面给过的、画像线内的同一条不重复
   // 分身(11-09)按身份不给画像:调用方传了 portrait 也不认 —— 这次 run 是分身(run 上下文),或召回的就是分身的记忆
   // (按持久身份 stand_in_of 判,读不到定义才看形状;存量同形的普通 Agent 不误判,Codex 评审 11-09)。注册表按需引,云端不走这条(portrait 只在本机给)
-  const portraitAllowed = !!input.portrait && !currentStandIn()
+  const portraitAllowed = memoryOn && !!input.portrait && !currentStandIn()
     && !(await import('../agents/standIn.js').then((m) => m.isStandInSlug(input.agentSlug)).catch(() => true));
   if (portraitAllowed && terms.length && used < cap) {
     try {
@@ -223,7 +245,7 @@ export async function buildAgentMemoryContext(input: AgentMemoryContextInput): P
     } catch (e) { console.warn('[memory-recall] portrait details skipped:', e instanceof Error ? e.message : e); }
   }
 
-  if (terms.length && used < cap) {
+  if (input.history !== false && !tombstonesUnknown && terms.length && used < cap) {
     let history: SessionHit[] = [];
     try {
       history = await searchSessions({ userId: input.userId, appId: input.appId,

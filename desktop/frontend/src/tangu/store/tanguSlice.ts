@@ -35,7 +35,7 @@ import { HUMAN_DESK_PERSIST_KEY, adoptHumanDesk, deskSideOf, humanDeskPauseMs, h
 import { usePageStore } from '../../amadeus/store/pageStore'
 import { registerMessages, translate, translationValues } from '../../i18n'
 import { pointsReadToken, publishAccountQuota, reconcilePointsRead } from '../../services/accountQuota'
-import { sanitizeAnswerBy, sanitizeApprovalPreviewI18n, sanitizeApprovalReason, sanitizeApprovalRemote } from '../../approvalReason'
+import { sanitizeAnswerBy, sanitizeApprovalBrowser, sanitizeApprovalPreviewI18n, sanitizeApprovalReason, sanitizeApprovalRemote } from '../../approvalReason'
 import { normalizeSessionEmoji } from '../../../../../tangu-agent/src/contracts/sessionEmoji'
 import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
@@ -1462,7 +1462,7 @@ export interface TanguState {
   setJumpTarget(sessionId: string, messageId?: string): void
   clearJumpTarget(): void
   /** false = 没送达(网络 / 超时 / 非 2xx),托盘据此解锁重试;已不在等待(410)也算送达过了。 */
-  decideApproval(messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'reject', argsOverride?: Record<string, any>, sessionId?: string | null): Promise<boolean>
+  decideApproval(messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>, sessionId?: string | null): Promise<boolean>
   /** 兑现一次询问。返回 false = 没送达(网络/非 2xx)→ 调用方(计划卡)得解锁按钮重试。 */
   answerInquiry(messageId: string, inquiryId: string, answer: string, sessionId?: string | null): Promise<boolean>
   /** Agent Desk:接收 desk_present 事件(白名单校验/静音/档位策略都在这)。 */
@@ -1889,11 +1889,12 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         const reason = sanitizeApprovalReason(pl.reason)
         const remote = sanitizeApprovalRemote(pl.remote) // P1-K1:远程会话来源(同样白名单清洗)
         const previewI18n = sanitizeApprovalPreviewI18n(pl.previewI18n) // 散文类预览的结构化版(卡上按界面语言渲染)
+        const browser = sanitizeApprovalBrowser(pl.browser) // 12-07 按网站放行:动作落在用户自己的浏览器标签上
         // 落点:团队成员的转发事件带 messageId(它本次激活的占位气泡)与子 runId;普通 run 落当前气泡(群聊里首位发言人的占位已被改名成持久 id,
         // 用闭包常量 assistantId 会落到一条不存在的消息上 —— 一律走 ref.current)。
         patchMessage(sessionId, targetOf(pl), (m) => ({
           ...m, live: undefined, work: m.work ? { ...m.work, waiting: true } : m.work,
-          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
+          approvals: [...(m.approvals || []), { approvalId: pl.approvalId, runId: String(pl.runId || runId), name: pl.name, arguments: pl.arguments, preview: pl.preview || '', ...(previewI18n ? { previewI18n } : {}), status: 'pending' as const, ...(reason ? { reason } : {}), ...(remote ? { remote } : {}), ...(pl.localOnly === true ? { localOnly: true } : {}) /* P1-K3 */, ...(browser ? { browser } : {}), ...(typeof pl.toolCallId === 'string' ? { toolCallId: pl.toolCallId } : {}) }],
         }))
         if (typeof pl.agentSlug === 'string') setTeamStatus(sessionId, pl.agentSlug, 'waiting')
         break

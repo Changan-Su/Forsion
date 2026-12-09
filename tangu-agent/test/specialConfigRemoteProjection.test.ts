@@ -121,4 +121,16 @@ describe('GET /agent/special/config · 远程来源只回最小投影', () => {
       saveSpecialAgentsConfig({ muse: { enabled: true, supervisorPollMinutes: 11 } });
     }
   });
+
+  it('historian.enabled 报的是后台记忆维护开没开(补记 / 摘要 / 起标题任一项),不再是退场的史官开关', async () => {
+    const keep = { fillIn: true, summary: true, autoTitle: true };
+    try {
+      saveSpecialAgentsConfig({ memory: { fillIn: false, summary: false, autoTitle: true } });
+      expect((await get({ 'x-forsion-remote': 'tunnel' })).body.config.historian.enabled).toBe(true);
+      saveSpecialAgentsConfig({ memory: { fillIn: false, summary: false, autoTitle: false } });
+      expect((await get({ 'x-forsion-remote': 'tunnel' })).body).toEqual({ ...PROJECTION, config: { ...PROJECTION.config, historian: { enabled: false, everyRounds: 7 } } });
+    } finally {
+      saveSpecialAgentsConfig({ memory: keep });
+    }
+  });
 });

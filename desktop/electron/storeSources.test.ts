@@ -665,13 +665,27 @@ describe('built-in skills.sh source', () => {
     await expect(s.adaptNote('src_0a1b2c3d_poster', C1)).rejects.toThrow('resolve: collected-adapt-unavailable')
   })
 
+  it('uses one live record for the README and pin even when the source index is missing or behind', async () => {
+    const id = `src_${SH}_trailmap`
+    const endpoint = `${BASE}/api/market/collected/skills-sh/items/trailmap`
+    const current = { ...TRAILMAP, package: { ...TRAILMAP.package, commit: C2 }, readme: 'Pinned version two' }
+    routes[endpoint] = () => json(current)
+    routes[SH_CAT] = () => new Response('unavailable', { status: 503 })
+    const sources = makeSh()
+    expect(await sources.detail(id)).toMatchObject({ commit: C2, readme: current.readme })
+    routes[SH_CAT] = () => json(shIndex([TRAILMAP]))
+    expect(await sources.detail(id)).toMatchObject({ commit: C2, readme: current.readme })
+    await expect(sources.download(id, { expectedCommit: C1 })).rejects.toThrow('source-item-changed')
+  })
+
   it('downloads the pinned commit, and an automatic update stops when the package moved to another folder', async () => {
     routes[SH_CAT] = () => json(shIndex([QUIZ]))
     const PINNED = `https://github.com/lanternworks/skills/archive/${C1}.zip`
     routes[PINNED] = async () => new Response(new Uint8Array(await zipOf({ 'skills-x/skills/quiz-me/SKILL.md': '---\nname: quiz-me\ndescription: d\n---\n', 'skills-x/skills/other/SKILL.md': 'x' }, C1)))
     const s = makeSh()
     const cardId = `src_${SH}_quiz-me`
-    const got = await s.download(cardId)
+    routes[`${BASE}/api/market/collected/skills-sh/items/quiz-me`] = () => new Response('', { status: 503 })
+    const got = await s.download(cardId, { expectedCommit: C1 })
     expect(got).toMatchObject({ commit: C1, path: 'skills/quiz-me', collected: { scripts: 2 } })
     expect(Object.keys((await JSZip.loadAsync(got.buf)).files)).toEqual(['SKILL.md'])
     await s.recordInstall({ cardId, type: 'skill', slug: `src-${SH}-quiz-me`, name: 'quiz-me', version: '2026.11.19-1', origin: got.origin, commit: C1, path: got.path, ack: { scripts: 2, audit: true }, tree: 'f'.repeat(64) })

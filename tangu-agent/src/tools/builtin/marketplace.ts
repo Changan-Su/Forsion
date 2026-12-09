@@ -1,5 +1,7 @@
+import { skillsShRef, skillsShHits } from '../../contracts/skillsSh.js';
 import { deps, isConfigured } from '../../seams/runtime.js';
-import { isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
+import { COLLECTED_SKILLS_SOURCE_ID, MARKETPLACE_LIVE_SKILLS_CAPABILITY, isForsionMarketplaceItem, marketplaceId, marketplaceItemsOf, marketplaceCompatibility, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL, type MarketplaceItem } from '../../shared/marketplace.js';
+import type { ToolContext } from '../toolTypes.js';
 import type { ToolProvider } from '../toolRegistry.js';
 
 // 收录的 skills.sh 技能只有英文简介:非英文关键词搜空时提醒换英文再搜一次(11-23 真模型实测:中文关键词搜不到那条收录技能,转去网上找了)。
@@ -31,7 +33,19 @@ function compatibleWithClient(item: MarketplaceItem, tag: string | undefined): b
   return compatibility !== 'platform' && compatibility !== 'version';
 }
 
-async function loadItem(id: unknown, signal?: AbortSignal): Promise<MarketplaceItem> {
+const canOpenLiveSkill = (ctx: Pick<ToolContext, 'client' | 'clientCapabilities'>) =>
+  !ctx.client?.startsWith('desktop/') || !!ctx.clientCapabilities?.includes(MARKETPLACE_LIVE_SKILLS_CAPABILITY);
+const isCollectedSkillId = (id: string) => id.startsWith(`src_${COLLECTED_SKILLS_SOURCE_ID}_`);
+
+async function loadItem(id: unknown, ctx: ToolContext): Promise<MarketplaceItem> {
+  const { signal } = ctx;
+  const ref = skillsShRef(id);
+  if (ref && canOpenLiveSkill(ctx) && deps().brain.marketplace!.resolveSkillsSh) {
+    const raw = await deps().brain.marketplace!.resolveSkillsSh!(ref.repo, ref.skill, signal);
+    const [item] = marketplaceItemsOf({ kind: 'marketplace', version: 1, items: [raw] });
+    if (!item || !isCollectedSkillId(item.id)) throw new Error('Skill is unavailable');
+    return item;
+  }
   if (!marketplaceId(id)) throw new Error('Invalid marketplace ID');
   const raw = await deps().brain.marketplace!.detail(id, signal);
   const [item] = marketplaceItemsOf({ kind: 'marketplace', version: 1, items: raw ? [raw] : [] });
@@ -46,10 +60,11 @@ export const marketplaceProvider: ToolProvider = {
     isEnabledFor: () => isConfigured() && !!deps().brain.marketplace,
     definition: { type: 'function', function: {
       name: 'search_marketplace',
-      description: 'Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). Results also include skills Forsion collected from skills.sh (origin.kind "collected"), which are not manually reviewed. This is a lookup and never displays an installation card.',
+      description: 'Search the Forsion store for candidates (plugins, skills, themes, agents, spaces). For skills, matching Forsion skills take priority; otherwise search skills.sh. Use type "skill" for skill requests. External skills are not manually reviewed. This is a lookup and never displays an installation card.',
       parameters: { type: 'object', properties: {
         query: { type: 'string', description: 'Keywords in any language; empty string browses.' },
         type: { type: 'string', enum: ['plugin', 'amadeus-plugin', 'skill', 'theme', 'agent', 'space'], description: 'plugin covers amadeus-plugin (UI/bundle only).' },
+        source: { type: 'string', enum: ['skills.sh'], description: 'Search skills.sh directly after inspecting a Forsion result that does not fit, or when the user specifies this source.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Entries must have all of these.' },
         include_incompatible: { type: 'boolean', description: 'Also list entries incompatible with this Forsion version or platform.' },
         limit: { type: 'integer', minimum: 1, maximum: 12 },
@@ -71,10 +86,14 @@ export const marketplaceProvider: ToolProvider = {
         const text = [item.id, original?.name, original?.author, original?.summary, original?.description, source, ...item.tags].filter(value => typeof value === 'string').join(' ').toLowerCase(); // 带上 ID:chat 里详情工具要先 load_tools,模型常直接拿 ID 来搜
         return words.filter(word => text.includes(word)).length;
       };
-      const candidates = items.map(item => ({ item, hits: score(item) }))
+      const ranked = items.map(item => ({ item, hits: score(item) }))
         .filter(({ item, hits }) => hits > 0 && (args.include_incompatible === true || compatibleWithClient(item, ctx.client)) && (!args.type || (args.type === 'plugin' ? ['plugin', 'amadeus-plugin'].includes(item.type) : item.type === args.type)) && tags.every(tag => item.tags.includes(tag)))
         // 命中数相同时 Forsion 自己的条目在前(没有 origin 的老服务端条目也算 Forsion 的),其余保持服务端顺序。
         .sort((a, b) => b.hits - a.hits || Number(!isForsionMarketplaceItem(a.item)) - Number(!isForsionMarketplaceItem(b.item))).map(({ item }) => item)
+      const skillLookup = !!query && (!args.type || args.type === 'skill');
+      const explicitDirectory = args.source === 'skills.sh' && skillLookup;
+      const forsionSkill = skillLookup && !explicitDirectory && ranked.some(item => item.type === 'skill' && isForsionMarketplaceItem(item) && score(item) === words.length);
+      const candidates = ranked.filter(item => explicitDirectory ? !isForsionMarketplaceItem(item) && item.type === 'skill' : !forsionSkill || item.type !== 'skill' || isForsionMarketplaceItem(item))
         .slice(0, Math.max(1, Math.min(12, Number(args.limit) || 6))).map(item => {
           const description = originals.get(item.id)?.description;
           if (typeof description !== 'string' || !words.length) return item;
@@ -84,7 +103,25 @@ export const marketplaceProvider: ToolProvider = {
         });
       // 只在目录里真有收录条目、且这次搜的类型包含技能时提醒(老服务端 / 搜插件主题时一个字节都不加)
       const hint = /[^\x00-\x7f]/.test(query) && (!args.type || args.type === 'skill') && items.some(item => !isForsionMarketplaceItem(item));
-      return output(candidates, false, hint ? NON_ENGLISH_EMPTY : '');
+      const market = deps().brain.marketplace!;
+      const liveAvailable = canOpenLiveSkill(ctx) && !!market.resolveSkillsSh;
+      if (skillLookup && !forsionSkill && !tags.length && liveAvailable && market.searchSkillsSh) {
+        try {
+          const hits = skillsShHits(await market.searchSkillsSh(query, ctx.signal)).slice(0, Math.max(1, Math.min(12, Number(args.limit) || 6)));
+          if (hits.length) {
+            const result = JSON.parse(output(candidates));
+            result.skillsSh = hits.map(hit => ({ id: 'skills.sh/' + hit.repo + '/' + hit.skill, ...hit }));
+            result.instruction += ' Inspect a relevant skillsSh ID with get_marketplace_plugin. It resolves the pinned package and returns its native store card ID and README. Only recommend a verified fit.';
+            return JSON.stringify(result);
+          }
+        } catch (error) {
+          if (ctx.signal?.aborted) throw error;
+          const result = JSON.parse(output(candidates));
+          result.instruction += ' Live skills.sh search is temporarily unavailable.';
+          return JSON.stringify(result);
+        }
+      }
+      return output(candidates, false, (hint || (skillLookup && liveAvailable && market.searchSkillsSh && /[^\x00-\x7f]/.test(query))) ? NON_ENGLISH_EMPTY : '');
     },
   }, {
     name: 'get_marketplace_plugin',
@@ -92,7 +129,7 @@ export const marketplaceProvider: ToolProvider = {
     definition: { type: 'function', function: { name: 'get_marketplace_plugin',
       description: 'Inspect a Forsion store entry by ID, including its description, README, tags and version requirements. This lookup never displays an installation card.',
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false } } },
-    execute: async (args, ctx) => output([await loadItem(args.id, ctx.signal)]),
+    execute: async (args, ctx) => output([await loadItem(args.id, ctx)]),
   }, {
     name: MARKETPLACE_RECOMMENDATION_TOOL,
     isEnabledFor: (_profile, ctx) => isConfigured() && !!deps().brain.marketplace
@@ -103,7 +140,11 @@ export const marketplaceProvider: ToolProvider = {
       parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'], additionalProperties: false },
     } },
     execute: async (args, ctx) => {
-      const item = await loadItem(args.id, ctx.signal);
+      const item = await loadItem(args.id, ctx);
+      if (isCollectedSkillId(item.id) && !canOpenLiveSkill(ctx)) {
+        const current = await deps().brain.marketplace!.list(ctx.signal);
+        if (!current.some(entry => (entry as { id?: unknown } | null)?.id === item.id)) throw new Error('Skill is missing from this desktop client’s store catalog');
+      }
       if (!compatibleWithClient(item, ctx.client)) throw new Error('Marketplace entry is incompatible with this Forsion client');
       return output([{ ...item, readme: undefined }], true);
     },

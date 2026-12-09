@@ -13,7 +13,8 @@ import { openSyncRecords } from '../sync/SyncRecordList'
 import { bytesText } from '../sync/VaultSyncPanel'
 import { vaultSync } from '../sync/v2/client'
 import { syncErrorText } from '../sync/v2/errors'
-import type { Cadence, HeldRef, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
+import { durationText } from '../sync/v2/cadence'
+import type { CadenceSetting, HeldRef, MirrorRetireView, RecoveryEventView, ScopeItem, SyncDirection, VaultSyncPreview } from '../sync/v2/types'
 import { usePluginStore } from '../amadeus/plugins/pluginStore'
 import './syncSettingsMessages'
 
@@ -337,13 +338,14 @@ export function HandoverCard({ bindingId, items, cadence, card, remoteLabel, onD
   /** 网盘 / 本地文件夹那一行:去处名字 */
   remoteLabel?: string
   items: number
-  cadence: Cadence
+  /** 这一条实际按什么跑(新版 Extend 是这个库自己的实际间隔;老的 = 默认间隔),不到一分钟的写秒 */
+  cadence: CadenceSetting
   card: { adopted: number; filled: number; held: number; revived: number }
   onDismissed: () => void
 }) {
   const { t } = useI18n()
   const [canDismiss, setCanDismiss] = useState(true)
-  const every = cadence.kind === 'interval' ? t('ssync.handover.every', { n: cadence.minutes }) : t('ssync.handover.manual')
+  const every = cadence.kind === 'interval' ? t('ssync.everyLower', { d: durationText(cadence.seconds, t) }) : t('ssync.handover.manual')
   // 网盘 / 本地文件夹那一行的接手卡(旧网盘同步交过来的,来源 D):不说「一项项开着的」「云端的位置」;只手动时不说「定时」(Codex P2)
   const manual = cadence.kind !== 'interval'
   return (

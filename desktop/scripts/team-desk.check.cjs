@@ -351,9 +351,8 @@ async function run(app, win, stub) {
   await openTeamSession(win)
   const teamModel = await win.locator('.model-pill-btn:not(.child-chat-panel .model-pill-btn)').textContent()
   check('5l 团队主会话没存思考档:不套钉住的 Agent(xyra 设了 High)的缺省 —— 成员各用自己的思考档', teamModel.includes('Medium') && !teamModel.includes('High'), teamModel)
-  await win.locator('[data-historian-status] > button').click()
-  await win.getByText('已保存该会话的工作约定', { exact: false }).first().waitFor()
-  check('6 Historian 有独立可展开的状态行', await win.locator('.t2-tsum [data-historian-work]').count() === 1, '')
+  // 12-05 史官退场:聊天右栏不再有 Historian 状态行(后台补记的提醒照旧,设置在 设置 › 记忆)
+  check('6 右栏没有 Historian 状态行', await win.locator('[data-historian-status]').count() === 0 && await win.locator('.t2-tsum [data-historian-work]').count() === 0, '')
   await win.screenshot({ path: shots.team })
   await win.locator('.add-pill-btn').click()
   await win.locator('[data-add-agent]').click()
@@ -366,7 +365,7 @@ async function run(app, win, stub) {
   await sleep(300)
   const normal = stub.seen.configs.at(-1)?.config
   check('6b 普通模式关闭团队和计划,恢复 auto-edit', normal?.groupChat === false && normal?.planMode === false && normal?.approvalMode === 'auto-edit', JSON.stringify(normal))
-  check('6c 普通模式仍保留 Historian,团队成员表退出', await win.locator('[data-historian-status]').count() === 1 && await win.locator('[data-team-desk="status"]').count() === 0, '')
+  check('6c 普通模式团队成员表退出(也没有 Historian 状态行)', await win.locator('[data-historian-status]').count() === 0 && await win.locator('[data-team-desk="status"]').count() === 0, '')
 
   // ── 6d–6g 模式菜单:可切换的 Agent 收进「普通模式 ›」二级面板(一级不再平铺);团队入口用新名 ──
   const modeMenu = () => win.evaluate(`(() => {

@@ -14,7 +14,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { OverlayAt } from '../../lib/clampMenu'
 import { pickWikiResults, type Cand } from './wikiRank'
-import { isFileRef } from '../../lib/vaultFiles'
+import { isFileRef, resolveFileLink } from '../../lib/vaultFiles'
+import { useVaultUnresolvedLinks } from '../../lib/vaultUnresolvedLinks'
 import { pageKey, resolvePageName } from '@amadeus-shared/links'
 import { AttachmentIcon, DatabaseTableViewIcon } from '../../components/icons'
 import { dateCandidates } from './dateQuery'
@@ -43,6 +44,7 @@ registerMessages({
   'wiki.sec.app': { zh: '应用', en: 'Apps' },
   'wiki.create': { zh: '新建链接 “{q}”', en: 'New link “{q}”' },
   'wiki.aliasOf': { zh: '别名 → {name}', en: 'Alias → {name}' },
+  'wiki.ghost': { zh: '未创建', en: 'Not created yet' },
   'wiki.tab.label': { zh: '候选分类', en: 'Suggestion categories' },
   'wiki.tab.all': { zh: '全部', en: 'All' },
   'wiki.tab.window': { zh: '窗口', en: 'Windows' },
@@ -94,6 +96,8 @@ interface Row {
   name: ReactNode
   hint?: string
   create?: boolean
+  /** 还没建的笔记:行字黯淡(同正文里未解析的双链)。 */
+  ghost?: boolean
   section?: 'date' | 'page' | 'agent' | 'window' | 'app'
   pick: () => void
 }
@@ -155,14 +159,25 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
   const { lookup, pending } = useNameDictionary()
 
   const pageNames = getPageNames()
+  const files = getFiles?.() ?? []
+  // 全库还没建的笔记名(12-04 用户:「参考 Obsidian,用了 [[Forsion]] 却没有 Forsion.md,依旧全局可以候选」)。
+  // 只在笔记库宿主的 `[[` 面板里给(@ 提及 / 锚点补全不给)。三种不列:现在已经解析得到的(索引晚一拍)、文件类名字
+  // (`x.pdf` 那是附件,没有就是没有)、只出现在本篇里的 —— `[[` 会自动补上 `]]`,打字途中一存盘,正在敲的半截名字
+  // 就成了一条「链接」,不排掉它自己会冒成候选。
+  const unresolved = useVaultUnresolvedLinks(!dates && allowCreate && !!getFiles)
+  const ghosts: Cand[] = unresolved
+    .filter((u) => !(u.count === 1 && u.from[0] === sourcePath) && !isFileRef(u.name)
+      && !resolvePageName(u.name, pageNames, sourcePath) && !resolveFileLink(u.name, files, sourcePath))
+    .map((u) => ({ path: u.name, base: u.name, file: false, ghost: true }))
   const cands: Cand[] = [
     ...pageNames.map((p) => ({ path: p, base: baseName(p), file: false })),
-    ...(getFiles?.() ?? []).map((p) => ({ path: p, base: fileBase(p), file: true })),
+    ...files.map((p) => ({ path: p, base: fileBase(p), file: true })),
     // 别名只挂在本候选池里有的笔记上(非笔记库宿主传空页面表 → 一条别名也不会串进来)
     ...pageNames.flatMap((p) => (aliasMap[p] ?? []).map((a) => ({ path: p, base: a, file: false, alias: a }))),
+    ...ghosts, // 放最后:同档同分排在真笔记后面(见 wikiRank)
   ]
   const dupes = new Map<string, number>()
-  for (const c of cands) if (!c.alias) dupes.set(candKey(c), (dupes.get(candKey(c)) ?? 0) + 1)
+  for (const c of cands) if (!c.alias && !c.ghost) dupes.set(candKey(c), (dupes.get(candKey(c)) ?? 0) + 1)
   const q = query.trim()
 
   // `[[名#标题` / `[[名#^块`(L-13):目标 = 按链接所在笔记就近解析;`[[#…` = 本篇。
@@ -173,6 +188,7 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
   /** 「唯一即最短」:basename 全库唯一 → 裸名;重名 → `dir/Name|Name`(路径解析 + 别名显示)。
    *  别名候选 → `名|别名`(名同样按唯一即最短)。 */
   const linkInner = (c: Cand): string => {
+    if (c.ghost) return c.base // 还没建的笔记:链接里原来怎么写就怎么插(带路径的也原样)
     const original = c.alias ? { ...c, base: baseName(c.path) } : c
     if ((dupes.get(candKey(original)) ?? 0) <= 1) return c.alias ? `${original.base}|${c.alias}` : c.base
     const path = c.path.replace(/\\/g, '/')
@@ -201,7 +217,7 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
     // 排序 + 文件保底名额见 ./wikiRank(附件/数据库曾被页面整页挤掉,单测钉在 wikiRank.test.ts)。
     for (const c of pickWikiResults(cands, query, undefined, lookup)) {
       rows.push({
-        key: (c.file ? 'f:' : c.alias ? `a:${c.alias}:` : 'p:') + c.path,
+        key: (c.file ? 'f:' : c.alias ? `a:${c.alias}:` : c.ghost ? 'g:' : 'p:') + c.path,
         name: (
           <>
             {c.file ? (
@@ -218,7 +234,8 @@ export function WikiSuggest({ query, triggerFrom, captureCaret, left, top, ancho
             {c.base}
           </>
         ),
-        hint: c.alias ? t('wiki.aliasOf', { name: baseName(c.path) }) : (dupes.get(candKey(c)) ?? 0) > 1 ? dirOf(c.path) || '/' : undefined,
+        hint: c.ghost ? t('wiki.ghost') : c.alias ? t('wiki.aliasOf', { name: baseName(c.path) }) : (dupes.get(candKey(c)) ?? 0) > 1 ? dirOf(c.path) || '/' : undefined,
+        ghost: c.ghost,
         section: 'page',
         pick: () => onPick(linkInner(c)),
       })
@@ -382,7 +399,7 @@ function RowButton({ r, i, active, setActive, reveal, label }: {
     <>
       {label && <div className="slash-group-label">{label}</div>}
       <button
-        className={r.create ? 'wiki-item wiki-create' : 'wiki-item'}
+        className={r.create ? 'wiki-item wiki-create' : r.ghost ? 'wiki-item wiki-ghost' : 'wiki-item'}
         data-active={i === active || undefined}
         ref={reveal(i)}
         onMouseEnter={() => setActive(i)}

@@ -82,7 +82,9 @@ async function main() {
     check('shared workspace collects navigation above the list in two compact rows', await win.locator('.t2sw-plug-list').evaluate((el) => el.getBoundingClientRect().top - el.closest('.t2sw-plug').getBoundingClientRect().top < 90))
     check('first visit offers four real starter templates', await win.locator('.auto-starter').count() === 4)
     await win.screenshot({ path: path.join(OUT, 'home-zh.png') })
-    for (const label of ['Muse 巡检', '史官记忆维护']) {
+    // 12-05 史官退场:「史官记忆维护」并进卜算子那一行(详情里看记忆补记)
+    check('no separate Historian system row', await win.locator('.t2sw-plug').getByText('史官记忆维护', { exact: true }).count() === 0)
+    for (const label of ['Muse 巡检']) {
       await win.locator('.t2sw-plug').getByText(label, { exact: true }).click()
       await win.getByRole('button', { name: '运行结果', exact: true }).click()
       await win.locator('.wb-extend .auto-runs').waitFor()

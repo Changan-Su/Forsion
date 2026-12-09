@@ -15,6 +15,9 @@ export interface ToolContext {
   canReadToolOutput?: boolean;
   runReadOnlyTool?: (name: string, args: Record<string, unknown>, signal: AbortSignal, parentCallId: string) => Promise<string>;
   toolCallId?: string;
+  /** 审批闸认定的网站(ApprovalDecision.expectSite;主循环与子代理执行时按这一次的决定显式给,不从父上下文继承)。
+   *  浏览器工具动手前现读标签的网站,对不上就不动手(按网站放行,12-07)。 */
+  expectSite?: string;
   /** Nested reads return raw text to the isolated reducer, not directly to the model. */
   ptcRead?: boolean;
   userId: string;
@@ -110,6 +113,10 @@ export interface ToolContext {
   planMode?: boolean;
   /** 这个会话不开子会话(会话设置「不开子会话」,11-23):start_session 和 delegate 不进工具表,模型看不到也就开不了。 */
   noChildSessions?: boolean;
+  /** 用户在「设置 › 记忆」关了「让 Agent 记住你」(本机引擎在 run 起点读一次,run 内冻结):remember 不进工具表,直调它的 execute 也拒。 */
+  memoryOff?: boolean;
+  /** 用户关了「搜索和引用过去的对话」(同上冻结):search_sessions / read_session 不进工具表。 */
+  pastSessionsOff?: boolean;
   /** Muse run 标记:仅此时 add_muse_todo(Muse 唯一写权限)可见。 */
   muse?: boolean;
   /** 本会话属于一个本机项目(agentLoop 按会话存档的 project_path 定;可信,模型给不了)。remember 据此露出「项目级」。 */

@@ -1,9 +1,16 @@
 /**
  * 插件沙箱「装没装进用户那份 Forsion」的共用文案与判断(11-28 方案 A):对话卡、右栏卡、Coding Studio 面板、沙箱窗口顶条读同一份。
  * 状态真源在主进程(electron/pluginSandbox.ts sandboxInstalledState:逐文件比对 plugins/<id> 与沙箱目录),这里只管怎么说。
+ *
+ * 12-06 起也管被测的是插件拓展(状态 addon 不为空)时怎么说:拓展不给「安装」(装进 plugins/ 的不算本机做的,读原插件的数据会被拒),
+ * 被测文件夹是造物项目就给「在 Forsion 中加载」—— 和造物 Sandbox 面板「我的 Forsion」那一档同一条路(setDevLoad)。
  */
-import type { SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { useEffect, useRef, useState } from 'react'
+import type { SandboxAddon, SandboxInstalled } from '../../../../tangu-agent/src/contracts/pluginSandbox'
+import { reloadDevPlugin } from '../amadeus/plugins/devSandbox'
 import { registerMessages } from '../i18n'
+// 「在 Forsion 中加载」用造物那颗按钮的同一个词条(studio.sandbox.load),对话卡可能比造物先挂上,这里先注册
+import '../views/coding/studioMessages'
 
 registerMessages({
   'sandbox.inst.tag': { zh: '已安装', en: 'Installed' },
@@ -40,6 +47,29 @@ registerMessages({
   'sandbox.rcpt.reinstall': { zh: '重新安装', en: 'Install again' },
   'sandbox.rcpt.failTitle': { zh: '没装上', en: 'Not installed' },
   'sandbox.rcpt.ok': { zh: '知道了', en: 'Got it' },
+  // ── 被测的是插件拓展(12-06)──
+  'sandbox.addon.on': { zh: '拓展，叠在 {base}{version} 上', en: 'Add-on on top of {base}{version}' },
+  'sandbox.addon.railOn': { zh: '叠在 {base}{version} 上 · 控制台 {errors} 错', en: 'On top of {base}{version} · {errors} console errors' },
+  'sandbox.addon.noBase': {
+    zh: '没找到原插件 {base}：你的 Forsion 里没装它，拓展没有东西可叠，不会启动',
+    en: 'Base plugin {base} not found: it is not installed in your Forsion, so the add-on has nothing to sit on and does not start',
+  },
+  'sandbox.addon.switchOff': {
+    zh: '你的 Forsion 没开「插件拓展」，加载了也不会跑。在「设置 › 高级 › 测试性功能」里打开，再重启 Forsion',
+    en: 'Plugin add-ons is off in your Forsion, so the add-on will not run even after loading. Turn it on in Settings › Advanced › Experimental features, then restart Forsion',
+  },
+  'sandbox.addon.railSwitchOff': { zh: '没开「插件拓展」：设置 › 高级 › 测试性功能，打开后重启', en: 'Plugin add-ons is off: turn it on in Settings › Advanced › Experimental features, then restart' },
+  'sandbox.addon.notCreation': {
+    zh: '拓展不用安装，要从造物项目里加载：在造物里打开它的项目，点「{load}」',
+    en: 'Add-ons are not installed; load them from a Creations project: open its project in Creations and choose {load}',
+  },
+  'sandbox.addon.trust': {
+    zh: '加载 = 把这份开发副本放进你正在用的 Forsion：跑在你的真智库上，和已安装插件同权。',
+    en: 'Loading puts this development copy into the Forsion you are using: it runs on your real notes with the same rights as installed plugins.',
+  },
+  'sandbox.addon.loaded': { zh: '已在你的 Forsion 中加载这份开发副本', en: 'This development copy is loaded in your Forsion' },
+  'sandbox.addon.loadErr': { zh: '没加载上：{error}', en: 'Not loaded: {error}' },
+  'sandbox.addon.halfDone': { zh: '已标记加载，但这次重载没成功：{error}。再点一次加载重试。', en: 'Marked as loaded, but the reload did not finish: {error}. Choose Load again to retry.' },
 })
 
 type T = (key: string, vars?: Record<string, string | number>) => string
@@ -73,4 +103,122 @@ export function installErrorText(r: { ok: boolean; code?: string; error?: string
   if (r.code === 'changed') return t('sandbox.inst.err.changed')
   if (r.code === 'no_sandbox') return t('sandbox.inst.err.noSandbox')
   return r.error ? t('sandbox.inst.err.other', { error: r.error.slice(0, 300) }) : ''
+}
+
+// ── 被测的是插件拓展(12-06)──
+
+/** 「拓展要从造物项目里加载」:按钮名插造物那颗按钮的词条(studio.sandbox.load),不另写一份。 */
+export const addonNotCreationText = (t: T): string => t('sandbox.addon.notCreation', { load: t('studio.sandbox.load') })
+
+/** 沙箱子进程在「原插件没装」时写进 setupError 的那句(英文,给模型读;sandboxWindow.ts 用它拼)。
+ *  卡片对拓展另说一句人话(sandbox.addon.noBase),认出这句就不再原样摆一遍。 */
+export const addonBaseMissingText = (base: string): string =>
+  `this add-on extends "${base}", but no plugin with that id is installed in the sandbox (the user's own Forsion has none to copy), so it has nothing to sit on and does not start`
+
+/** 状态里被测拓展的全部原插件(12-09 起 addons;老桌面没有 addons → 回落 addon;普通插件 = [])。 */
+export function statusAddons(st: { addon?: SandboxAddon | null; addons?: SandboxAddon[] | null } | null | undefined): SandboxAddon[] {
+  if (!st) return []
+  return st.addons?.length ? st.addons : st.addon ? [st.addon] : []
+}
+
+/** 子进程写进 setupError 的就是「某个原插件没拷进来」那句(卡片上另说人话,不再原样摆一遍)。适配拓展缺的可能是第二个(12-09)。 */
+export function isAddonBaseMissingError(st: { setupError?: string | null; addon?: SandboxAddon | null; addons?: SandboxAddon[] | null } | null | undefined): boolean {
+  return !!st?.setupError && statusAddons(st).some((a) => !a.found && st.setupError === addonBaseMissingText(a.base))
+}
+
+/** 拓展在卡片上的事实行:叠在谁上面(没找到原插件 = 坏);用户那份没开「插件拓展」= 警告。拓展没有自己的视图是正常的,不报。
+ *  给一个列表(状态的 addons,适配拓展两项;12-09)= 逐个原插件一行,开关的警告只出一次;给单个 = 和以前一样。 */
+export function addonFacts(addon: SandboxAddon | readonly SandboxAddon[], t: T): Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> {
+  const list: readonly SandboxAddon[] = Array.isArray(addon) ? addon : [addon as SandboxAddon]
+  const out: Array<{ kind: 'ok' | 'warn' | 'bad'; text: string }> = list.map((a) => (a.found
+    ? { kind: 'ok' as const, text: t('sandbox.addon.on', { base: a.base, version: ver(a.version) }) }
+    : { kind: 'bad' as const, text: t('sandbox.addon.noBase', { base: a.base }) }))
+  if (list.some((a) => a.hostSwitch === false)) out.push({ kind: 'warn', text: t('sandbox.addon.switchOff') })
+  return out
+}
+
+/** 「在 Forsion 中加载 / 卸载」的核心两步(造物 Sandbox 面板「我的 Forsion」那一档和沙箱卡片共用这一份):
+ *  先改宿主的 devLoad 授权(products:update,全应用唯一的写口),再强制重载这个开发副本。
+ *  flagged = 授权已经落盘:重载那半失败时,界面不能再当它「没加载」(重试只要再重载)。 */
+export async function setDevLoad(productId: string, pluginId: string, next: boolean): Promise<{ ok: boolean; flagged: boolean; error: string }> {
+  const update = window.tangu?.productsUpdate
+  if (!update) return { ok: false, flagged: false, error: 'products bridge unavailable' }
+  let flagged = false
+  try {
+    await update(productId, { devLoad: next })
+    flagged = true
+    await reloadDevPlugin(pluginId)
+    return { ok: true, flagged, error: '' }
+  } catch (e) {
+    return { ok: false, flagged, error: String((e as Error)?.message || e) }
+  }
+}
+
+export interface AddonLoad {
+  /** 被测文件夹是不是造物项目(按用户那份 Forsion 的登记判);null = 还没问到 / 这一端问不了。 */
+  creation: boolean | null
+  /** 这份开发副本已经加载进用户那份(造物的 devLoad 授权在)。 */
+  loaded: boolean
+  busy: boolean
+  /** 没加载上 / 只加载了一半的话(给人看);有话时「在 Forsion 中加载」留着当重试。 */
+  error: string
+  load(): Promise<void>
+}
+
+/** 一个目标(插件 id + 目录)上的加载状态。目标一换(卡片换了沙箱 / 停了),上一个目标的状态一概不算 —— 渲染时按 target 对不上就当空的。 */
+interface LoadState {
+  target: string
+  creation: boolean | null
+  loaded: boolean
+  busy: boolean
+  /** 存词条键和原文,渲染时再翻:中途切了界面语言也跟着变。 */
+  err: { key: 'sandbox.addon.loadErr' | 'sandbox.addon.halfDone'; detail: string } | null
+}
+const blank = (target: string): LoadState => ({ target, creation: null, loaded: false, busy: false, err: null })
+
+/** 拓展的「在 Forsion 中加载」。active = 卡片此刻要摆这颗按钮(被测的是拓展、沙箱没停):这时才只读地问一次「是不是造物」,
+ *  是造物才取产物看 devLoad(products:ensure 对造物是幂等的读,不是造物的目录它不铸身份)。别处加载 / 卸载了(主进程向每个窗口广播)重问;
+ *  加载做完也重问一次,以那时的授权为准(做的工夫里别处卸载了,不拿这次的结果盖回去)。
+ *  ponytail: 只加载了一半(授权写上、重载失败)只有点的那张卡知道;另一张卡读到授权在,会说「已加载」—— 两张卡共用一份状态再改。 */
+export function useAddonLoad(dir: string, pluginId: string, active: boolean, t: T): AddonLoad {
+  const tg = typeof window !== 'undefined' ? window.tangu : undefined
+  const target = active && dir && pluginId ? `${pluginId}\n${dir}` : ''
+  const [state, setState] = useState<LoadState>(() => blank(''))
+  const [nonce, setNonce] = useState(0)
+  const targetRef = useRef(target)
+  targetRef.current = target
+  const cur = state.target === target ? state : blank(target)
+  // 只写属于 at 的那份;状态还是上一个目标的、而 at 就是当前目标时换成 at 的。过时目标回来的结果(换走之后才做完的加载)一律丢掉
+  const on = (at: string, patch: Partial<LoadState>) => setState((s) => (s.target === at ? { ...s, ...patch } : at === targetRef.current ? { ...blank(at), ...patch } : s))
+  useEffect(() => {
+    if (!target || !tg?.onDevPluginsChanged) return
+    return tg.onDevPluginsChanged((c) => { if (Array.isArray(c?.pluginIds) && c.pluginIds.includes(pluginId)) setNonce((n) => n + 1) })
+  }, [target, pluginId, tg])
+  useEffect(() => {
+    if (!target || !tg?.productsIsCreation) return
+    let alive = true
+    void (async () => {
+      const yes = await tg.productsIsCreation!(dir).catch(() => false)
+      const p = yes && tg.productsEnsure ? await tg.productsEnsure(dir).catch(() => null) : null
+      if (alive) on(target, { creation: yes, loaded: p?.devLoad === true })
+    })()
+    return () => { alive = false }
+  }, [target, tg, nonce]) // eslint-disable-line react-hooks/exhaustive-deps -- dir 已在 target 里
+  const load = async (): Promise<void> => {
+    const at = target
+    if (!at || cur.busy || cur.creation !== true || !tg?.productsEnsure) return
+    on(at, { busy: true, err: null })
+    let err: LoadState['err'] = null
+    try {
+      const p = await tg.productsEnsure(dir)
+      if (!p) { on(at, { busy: false, creation: false }); return }
+      const r = await setDevLoad(p.id, p.pluginId ?? pluginId, true)
+      if (!r.ok) err = { key: r.flagged ? 'sandbox.addon.halfDone' : 'sandbox.addon.loadErr', detail: r.error.slice(0, 300) }
+    } catch (e) {
+      err = { key: 'sandbox.addon.loadErr', detail: String((e as Error)?.message || e).slice(0, 300) }
+    }
+    on(at, { busy: false, err })
+    if (targetRef.current === at) setNonce((n) => n + 1)
+  }
+  return { creation: cur.creation, loaded: cur.loaded, busy: cur.busy, error: cur.err ? t(cur.err.key, { error: cur.err.detail }) : '', load }
 }

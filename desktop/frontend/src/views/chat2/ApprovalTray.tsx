@@ -74,7 +74,7 @@ export function ApprovalTray({ items, onDecide, onAnswer, onTask, sessionId }: {
   /** P1-K6:托盘所属会话(审批卡按会话所在的目标判远端只读,INTEGRATION R-31)。 */
   sessionId?: string
   /** 返回 false = 没送达,托盘解锁这一项让用户重试。 */
-  onDecide: (messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'reject', argsOverride?: Record<string, any>) => Sent
+  onDecide: (messageId: string, approvalId: string, action: 'approve' | 'approve_always' | 'approve_site' | 'reject', argsOverride?: Record<string, any>) => Sent
   /** 询问 / 计划的回答;返回 false = 没送达。 */
   onAnswer: (messageId: string, inquiryId: string, answer: string) => Sent
   /** 任务卡的落点(同流里任务卡的 onTask)。 */

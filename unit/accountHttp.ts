@@ -4,11 +4,14 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { BackendAccount } from './backendTypes'
+import { accessRefusal } from './remoteAccount'
 
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 class AccountChanged extends Error {}
-import { UNIT_PREFERENCE_KEYS } from '../desktop/shared/unitPreferences'
+import { UNIT_ACCOUNT_DATA_LIMIT_BYTES, UNIT_PREFERENCE_KEYS } from '../desktop/shared/unitPreferences'
 const preferences = new Set<string>(UNIT_PREFERENCE_KEYS)
+const STOPPED_DETAIL = 'Access to this Unit is stopped for this account'
+export const ACCESS_STOPPED_REPLY = { code: 'ACCESS_STOPPED', error: STOPPED_DETAIL, detail: STOPPED_DETAIL }
 
 export function createAccountHttp(options: {
   dataDir: string
@@ -45,7 +48,12 @@ export function createAccountHttp(options: {
     try {
       const bearer = /^Bearer (\S+)$/i.exec(String(req.headers.authorization || ''))?.[1]
       const identity = bearer ? await provider.account.resolve(bearer, { signal: controller.signal, purpose: 'administration' }) : null
-      if (!identity) { json(res, 401, { error: 'Authentication required' }); return true }
+      if (!identity) {
+        // Stopped by the account service for this Unit: the browser shows that instead of sending the visitor to sign in again.
+        if (bearer && accessRefusal(provider.account, bearer, 'administration') === 'ACCESS_STOPPED') json(res, 403, ACCESS_STOPPED_REPLY)
+        else json(res, 401, { error: 'Authentication required' })
+        return true
+      }
       if (options.provider()?.account !== provider.account) { json(res, 503, { error: 'Account provider changed' }); return true }
       if (path === '/unit/account') {
         json(res, req.method === 'GET' ? 200 : 405, req.method === 'GET' ? identity : { error: 'Method not allowed' })
@@ -69,7 +77,9 @@ export function createAccountHttp(options: {
       const chunks: Buffer[] = []
       for await (const chunk of req) {
         size += Buffer.byteLength(chunk)
-        if (size > 1024 * 1024) { json(res, 413, { error: 'Data exceeds 1 MB' }); return true }
+        if (size > UNIT_ACCOUNT_DATA_LIMIT_BYTES) {
+          json(res, 413, { error: 'Data exceeds the 1 MB limit', code: 'data_too_large', limitBytes: UNIT_ACCOUNT_DATA_LIMIT_BYTES }); return true
+        }
         chunks.push(Buffer.from(chunk))
       }
       let input: any

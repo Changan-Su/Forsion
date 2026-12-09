@@ -1,6 +1,6 @@
 /** Basic Unit owns the listener, packages, and backend plugin lifecycle. */
 import { readFile, mkdir } from 'node:fs/promises'
-import { resolve } from 'node:path'
+import { relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -17,8 +17,10 @@ import { createManagement, MANAGEMENT_PATH, type ManagementCommand } from './man
 import { OperationError, RollbackIncomplete } from './errors'
 import { validateWebEntries, type WebEntry } from './webEntries'
 import { cloudBundle, createCloudRuntime, DELEGATED_ADMIN_FEATURE } from './cloudHost'
-import { createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { accessRefusal, createRemoteAccount, validateRemoteAccount, type RemoteAccountConfig } from './remoteAccount'
+import { assertInstallDir } from './config'
 import { createModelTickets, deviceCredentialPath, readDeviceCredential, type ModelTickets } from './modelTickets'
+import { openEnginePathToScripts } from './scriptAccess'
 import { backupSettings, createVisitorBackups, type VisitorBackups } from './visitorBackups'
 export { loadPackages } from './packages'
 
@@ -32,8 +34,11 @@ export interface UnitConfig {
    *  delegatedAdmin (default off): relayed requests that carry a hub-signed operator claim with role admin get the delegated admin tier
    *  (Agent management only, everything else denied), and the Unit declares 'delegated-admin' in its relay caps. */
   cloud?: { relay?: boolean; syncVault?: boolean; delegatedAdmin?: boolean }
-  /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept. */
-  management?: { enabled: boolean; trustedKeys?: string[] }
+  /** trustedKeys: ed25519 public keys (PEM) whose signed releases remote install / update accept.
+   *  installDir: where install and update copy packages, relative to unit.json (default `plugins/` next to it); it must not
+   *  overlap `<dataDir>/plugins` or `<dataDir>/accounts`. maxUploadMB: size cap of a package ZIP uploaded to
+   *  POST /api/admin/unit/releases (default 50). */
+  management?: { enabled: boolean; trustedKeys?: string[]; installDir?: string; maxUploadMB?: number }
   webEntries?: WebEntry[]
   /** Public Units only: verify Forsion logins with a Forsion server over HTTPS instead of a backend plugin authority. */
   remoteAccount?: RemoteAccountConfig
@@ -64,8 +69,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   if (config.workspace && config.workspace.mode !== 'local') throw new Error('Invalid workspace mode')
   const local = config.workspace?.mode === 'local'
   if (local && (config.remoteAccount || config.visitorEngine)) throw new Error('remoteAccount and visitorEngine require a public Unit')
+  // Packages copied by install / update land here; refuse a folder that overlaps plugin or visitor data before anything starts.
+  if (config.management?.installDir !== undefined) await assertInstallDir(config.management.installDir, dataDir)
   const remoteAccountConfig = config.remoteAccount ? validateRemoteAccount(config.remoteAccount) : undefined
-  const remoteAccount = remoteAccountConfig ? createRemoteAccount(remoteAccountConfig) : undefined
   const visitorEnginePlugin = config.visitorEngine?.plugin
   if (config.visitorEngine && (typeof visitorEnginePlugin !== 'string' || !visitorEnginePlugin)) throw new Error('visitorEngine.plugin must name an installed plugin')
   // A hosted public Unit names the device credential its host writes into the data directory (modelTickets.ts). Only the Unit
@@ -76,6 +82,10 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     : deviceCredentialPath(dataDir, config.visitorEngine.deviceCredential)
   if (deviceCredentialFile && !remoteAccountConfig) throw new Error('visitorEngine.deviceCredential requires remoteAccount (the server that issues model tickets)')
   const scriptIsolation = !!deviceCredentialFile
+  // Plugin scripts pass through <data>/plugins to reach their account folders: the credential must not sit under it.
+  if (deviceCredentialFile && !relative(resolve(dataDir, 'plugins'), deviceCredentialFile).startsWith('..')) {
+    throw new Error('visitorEngine.deviceCredential must stay outside the plugins folder, which plugin scripts pass through')
+  }
   const modelTickets: ModelTickets | undefined = deviceCredentialFile && remoteAccountConfig ? await (async () => {
     const initial = await readDeviceCredential(deviceCredentialFile)
     if (initial.state === 'ok') console.log('[unit] Hosted unit device credential loaded')
@@ -83,6 +93,9 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
     else console.log('[unit] Hosted unit device credential is not there yet; visitors get model tickets once it is')
     return createModelTickets({ origin: remoteAccountConfig.origin, credentialFile: deviceCredentialFile, initial })
   })() : undefined
+  // With a device credential, identity lookups also say which Unit asks (the account service may stop a visitor on this Unit).
+  const remoteAccount = remoteAccountConfig ? createRemoteAccount({ ...remoteAccountConfig,
+    ...(modelTickets ? { deviceCredential: (options?: { reload?: boolean }) => modelTickets.credential(options) } : {}) }) : undefined
   // Per-account backups: the Unit signs and moves the bytes (it holds the credential), the engine snapshots and restores
   // behind its own host-only credential. Declared = the engine no longer creates accounts by itself.
   const backup = config.visitorEngine?.backup === undefined ? undefined : backupSettings(config.visitorEngine.backup)
@@ -225,6 +238,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
         const factory: RuntimeFactory = module.createRuntime || module.default
         if (typeof factory !== 'function') throw new Error('Local runtime has no factory')
         await mkdir(resolve(dataDir, 'plugins', id), { recursive: true, mode: 0o700 })
+        // Scripts run as a separate user that has to reach its account folder below this engine's folder.
+        if (visitorEngineHost && scriptIsolation) await openEnginePathToScripts(dataDir, id, (m) => console.error(m))
         runtime = await factory({ packageDir: rec.package.root, dataDir: resolve(dataDir, 'plugins', id), workspaceDir, config: rec.installation.config || {},
           ...(visitorEngineHost ? { multiAccount: true, ...(remoteAccountConfig ? { cloudUrl: remoteAccountConfig.origin } : {}), ...(scriptIsolation ? { scriptIsolation: 'required' as const } : {}), ...(backup ? { hostControl: true } : {}) } : {}),
           log: (m) => console.log(`[plugin:${id}] ${m}`) })
@@ -315,7 +330,7 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
   const accountHttp = createAccountHttp({ dataDir, provider: accountProvider,
     pluginActive: (id) => { const rec = records.get(id); return !!rec && usable(rec) } })
   const management = await createManagement({ enabled: config.management?.enabled === true, dataDir, version: config.version,
-    provider: accountProvider, execute: managementOptions.execute, trustedKeys: config.management?.trustedKeys,
+    provider: accountProvider, execute: managementOptions.execute, trustedKeys: config.management?.trustedKeys, maxUploadMB: config.management?.maxUploadMB,
     status: () => {
       // The account authority hosts this administration surface; remote disable / uninstall of it is refused.
       const authority = accountProvider()?.id
@@ -354,7 +369,8 @@ export async function startBasicUnit(config: UnitConfig, managementOptions: { ex
       const provider = accountProvider()
       if (!provider) throw new Error('No account authority is active')
       const identity = await provider.account.resolve(bearer, { signal })
-      if (!identity) return null
+      // The account service stopped this visitor's access to this Unit: a refusal of its own, not "signed out".
+      if (!identity) return accessRefusal(provider.account, bearer) === 'ACCESS_STOPPED' ? { stopped: true as const } : null
       if (accountProvider()?.account !== provider.account) throw new Error('Account provider changed')
       // MCP-style scoped administrator tokens and ids the engine would refuse never reach it.
       if (identity.role === 'ADMIN_SCOPED' || !VISITOR_ACCOUNT_ID.test(identity.userId)) return { forbidden: true as const }

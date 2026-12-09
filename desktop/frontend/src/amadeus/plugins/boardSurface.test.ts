@@ -25,9 +25,10 @@ const eng = vi.hoisted(() => ({
     props.onInitialize?.(eng.api)
   },
 }))
-vi.mock('../blocks/excalidraw/forkRuntime', async () => {
+vi.mock('../blocks/excalidraw/xuanAssets', async () => {
+  const { stubXuanAssets } = await import('./stubXuanAssets.test-support')
   const { useEffect, createElement } = await import('react')
-  return {
+  return stubXuanAssets({
     CaptureUpdateAction: { NEVER: 'never' },
     restoreElements: (els: any[]) => els,
     newElementWith: (e: any, p: any) => ({ ...e, ...p }),
@@ -42,7 +43,7 @@ vi.mock('../blocks/excalidraw/forkRuntime', async () => {
       // 引擎的滚轮监听是挂在它自己容器上的原生监听
       return createElement('div', { 'data-stub': 'engine', ref: (n: HTMLElement | null) => n?.addEventListener('wheel', eng.engineWheel) })
     },
-  }
+  })
 })
 
 const { mountPluginBoard, pluginBoardToSvg } = await import('./boardSurface')

@@ -36,7 +36,7 @@ import { installNotificationWiring } from './stores/notificationWiring'
 import { useShallow } from 'zustand/react/shallow'
 import { installFileDropGuard } from './fileDropGuard'
 import { syncDevCommands } from './devCommands'
-import { openAgentProfile } from './views/agentProfileNav'
+import { openAgentProfile, openHumanProfile } from './views/agentProfileNav'
 import { listSkills } from './services/backendService'
 import { FloatingPanelFrame } from './components/FloatingPanelFrame'
 import { FloatingViewSurface } from './components/FloatingViewSurface'
@@ -95,6 +95,10 @@ export function Root() {
     }
     if (action === 'open-agents') openAgentProfile(useApp.getState().defaultAgentSlug || '')
     if (action === 'open-agent' && payload && /^[a-z0-9][a-z0-9-]{0,63}$/.test(payload)) openAgentProfile(payload)
+    // 设置 › 记忆 的三行「管理」(浮窗里点的,工作台在主窗)
+    if (action === 'open-me') openHumanProfile({ at: Date.now(), section: 'portrait' })
+    if (action === 'open-agent-memory') openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')
+    if (action === 'open-project-memory' && payload) readTanguShell()?.openProjectMemory?.(payload)
     // 设置 › 设备(浮窗)里选了去处:远程面 / vaultSide 在主窗,由主窗执行。
     if (action === 'unit-route' && payload) runUnitRoutePayload(payload)
     // 设置浮窗里「在蓬洲云中查看」:切到那个 Space(只认已注册的;选中哪个库由 Extend 自己接,见 RemoteSyncSection)
