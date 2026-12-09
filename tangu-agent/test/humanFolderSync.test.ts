@@ -813,18 +813,19 @@ describe('human/ mirror record unreadable (12-08)', () => {
 // 12-09:同步影子(.cloudsync-<账号>.json)读不懂 = 这个槽这一轮整个跳过、不写回,和上面的镜像记录同一口径。原来当成空:没有基线就按第一次见面取并集,
 // 别的设备删掉的行从这台并回来再推上云,坏的影子也被 persist() 盖掉。负对照(换回 main 的 agentFileSync.ts)红在「删掉的行又回到云端」。
 describe('sync shadow unreadable (12-09)', () => {
-  type Damage = 'truncated JSON' | 'zero bytes' | 'not valid UTF-8' | 'files is an array' | 'a hash that is a number' | 'a directory (read fails)';
-  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'not valid UTF-8', 'files is an array', 'a hash that is a number', 'a directory (read fails)'];
+  type Damage = 'truncated JSON' | 'zero bytes' | 'not valid UTF-8' | 'files is an array' | 'a hash that is not a SHA-256' | 'a directory (read fails)';
+  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'not valid UTF-8', 'files is an array', 'a hash that is not a SHA-256', 'a directory (read fails)'];
   const shadowIn = (dir: string): string => join(dir, readdirSync(dir).find((n) => /^\.cloudsync-[a-f0-9]{64}\.json$/.test(n))!);
   const damage = (path: string, kind: Damage): void => {
     const good = readFileSync(path, 'utf8');
     if (kind === 'a directory (read fails)') { rmSync(path); mkdirSync(path); return; }
-    if (kind === 'not valid UTF-8') { const at = good.indexOf('"files"') + 2; writeFileSync(path, Buffer.concat([Buffer.from(good.slice(0, at)), Buffer.from([0xff]), Buffer.from(good.slice(at + 1))])); return; }
+    // 坏字节落在基线原文里:宽松解码换成 U+FFFD 后结构照样通过,只是基线和哈希对不上、按第一次见面合
+    if (kind === 'not valid UTF-8') { const at = good.indexOf('two'); writeFileSync(path, Buffer.concat([Buffer.from(good.slice(0, at)), Buffer.from([0xff]), Buffer.from(good.slice(at + 1))])); return; }
     const value = JSON.parse(good);
     writeFileSync(path, kind === 'truncated JSON' ? good.slice(0, Math.floor(good.length / 2))
       : kind === 'zero bytes' ? ''
       : kind === 'files is an array' ? JSON.stringify({ files: Object.values(value.files) })
-      : JSON.stringify({ files: Object.fromEntries(Object.entries(value.files).map(([k, e]: [string, any]) => [k, { ...e, hash: 7 }])) }));
+      : JSON.stringify({ files: Object.fromEntries(Object.entries(value.files).map(([k, e]: [string, any]) => [k, { ...e, hash: 'broken' }])) }));
   };
   const snap = (path: string): string => { if (!existsSync(path)) return '<missing>'; try { return readFileSync(path, 'utf8'); } catch { return '<dir>'; } };
   const restore = (path: string, good: string): void => { rmSync(path, { recursive: true, force: true }); writeFileSync(path, good); };
@@ -855,6 +856,62 @@ describe('sync shadow unreadable (12-09)', () => {
     const after = await a.sync(cloud);
     expect(after.unreadable).toBeUndefined();
     expect(a.human('AGENT.md')).toBe('- one\n- three\n');
+  });
+
+  it('USER.md and human/ are held together: an unreadable USER.md shadow does not let human/ meet the cloud as a stranger and push a deleted line back', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a, b] = two();
+    a.use(); writeFileSync(userMdFile(), '- one\n- two\n- three\n');
+    await a.enroll(cloud); await a.sync(cloud); await a.sync(cloud);
+    await b.enroll(cloud); await b.sync(cloud); await b.sync(cloud);
+    b.use(); writeFileSync(userMdFile(), '- one\n- three\n'); await b.sync(cloud); await b.sync(cloud); // 另一台删了一行:两个云端槽都没了它
+    expect(cloudText(cloud, '__user__', 'USER.md')).not.toContain('two');
+    expect(cloudText(cloud, '__human__', 'MEMORY.md')).not.toContain('two');
+    const userShadow = shadowIn(a.home), humanShadow = shadowIn(join(a.home, 'human'));
+    damage(userShadow, 'truncated JSON');
+    rmSync(humanShadow); // 这台的 human/ 还没同步过:没有影子 = 第一次见面
+    const before = { user: snap(userShadow), mem: a.human('MEMORY.md'), legacy: readFileSync(join(a.home, 'USER.md'), 'utf8') };
+    const r = await syncRaw(a, cloud);
+    expect(cloudText(cloud, '__human__', 'MEMORY.md')).not.toContain('two'); // 负对照(不成组按住)红在这里
+    expect(cloudText(cloud, '__user__', 'USER.md')).not.toContain('two');
+    expect({ user: snap(userShadow), mem: a.human('MEMORY.md'), legacy: readFileSync(join(a.home, 'USER.md'), 'utf8') }).toEqual(before);
+    expect(existsSync(humanShadow)).toBe(false);
+    expect(r.error ?? '').toBe('');
+    expect(r.unreadable).toEqual(['USER.md']);
+  });
+
+  it('every shadow format older versions wrote is still readable', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a] = two();
+    await a.enroll(cloud); mkdirSync(join(a.home, 'human'), { recursive: true });
+    writeFileSync(join(a.home, 'human', 'AGENT.md'), '- one\n');
+    await a.sync(cloud);
+    const shadow = shadowIn(join(a.home, 'human')), h = createHash('sha256').update('- one\n').digest('hex');
+    const formats = [
+      { files: { 'AGENT.md': { lastCloudMtimeMs: 1 } }, lastSyncAt: 1 }, // 07 月:只记水位
+      { files: { 'AGENT.md': { seq: 1, hash: h, size: 6, mtimeMs: 1, lastCloudMtimeMs: 1 } }, lastSyncAt: 1 }, // 09 月:seq + hash
+      { files: { 'AGENT.md': { seq: 1, hash: h, lastCloudMtimeMs: 1, base: '- one\n', pending: { push: [h] } } } }, // 10-20 起:基线原文 + pending
+      { files: { 'AGENT.md': { seq: 1, lastCloudMtimeMs: 1 }, 'WidgetData/x/data.db': { seq: 2, hash: null, pending: {} } } }, // 没有 hash 的行(老服务端的二进制行)
+      { files: {} },
+    ];
+    for (const f of formats) {
+      writeFileSync(shadow, JSON.stringify(f));
+      const r = await syncRaw(a, cloud);
+      expect(r.unreadable, JSON.stringify(f)).toBeUndefined();
+    }
+  });
+
+  it('a skipped human/ does not create the layout marker in the cloud either', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a] = two();
+    await a.enroll(cloud); mkdirSync(join(a.home, 'human'), { recursive: true });
+    writeFileSync(join(a.home, 'human', 'AGENT.md'), '- one\n');
+    await a.sync(cloud);
+    cloud._rows.delete('__human__\0.layout');
+    damage(shadowIn(join(a.home, 'human')), 'zero bytes');
+    const r = await syncRaw(a, cloud);
+    expect(r.unreadable).toEqual(['human/']);
+    expect(cloud._rows.has('__human__\0.layout')).toBe(false);
   });
 
   it('USER.md: an unreadable shadow skips the USER.md slot instead of pushing a deleted line back to the cloud', async () => {
@@ -890,7 +947,10 @@ describe('sync shadow unreadable (12-09)', () => {
     expect(cloudText(cloud, 'shared', 'HARNESS.md')).toBe('- one\n- three\n');
     a.use(); const shadow = shadowIn(agentSyncDir('shared'));
     damage(shadow, 'zero bytes');
+    writeFileSync(join(agentSyncDir('shared'), 'SCHEDULE.db'), '{"version":2,"rows":[]}\n'); // 旧名的日程:跳过的这一轮也不改名
     const r = await syncRaw(a, cloud);
+    a.use(); expect(existsSync(join(agentSyncDir('shared'), 'SCHEDULE.db'))).toBe(true);
+    expect(existsSync(join(agentSyncDir('shared'), 'CALENDAR.db'))).toBe(false);
     expect(cloudText(cloud, 'shared', 'HARNESS.md')).toBe('- one\n- three\n');
     a.use(); expect(readFileSync(join(agentSyncDir('shared'), 'HARNESS.md'), 'utf8')).toBe('- one\n- two\n- three\n'); // 负对照红在这里
     expect(readdirSync(agentSyncDir('shared')).filter((f) => f.includes('(conflict'))).toEqual([]);
