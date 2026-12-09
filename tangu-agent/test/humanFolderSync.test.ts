@@ -19,6 +19,8 @@ import { withDbLock } from '../src/services/amadeusDb.js';
 import { DEFAULT_AGENT_SLUG, humanDir, USER_MD_TEMPLATE, userMdFile } from '../src/core/tanguHome.js';
 import { AgentFileConflictError, type AgentFilesBrain } from '../src/seams/cloudBrain.js';
 import { dueHere, entriesOf, loadSchedule, markEntryFired, removeEntry, saveSchedule, upsertEntry, validateEntryInput } from '../src/services/agentSchedule.js';
+import { agentSyncDir } from '../src/services/agentSyncPaths.js';
+import { getSyncStatus, setSyncSources, syncNow } from '../src/services/memorySyncService.js';
 // 这里测的是 Agents 同步放开时的行为:封着(AGENT_SYNC_SEALED,2026-11-27 智库同步统一方案第 0 步)的效果在 test/agentSyncSeal.test.ts
 vi.mock('../src/services/cloudSyncAccount.js', async (original) => ({ ...(await original<typeof import('../src/services/cloudSyncAccount.js')>()), AGENT_SYNC_SEALED: false }));
 
@@ -805,5 +807,113 @@ describe('human/ mirror record unreadable (12-08)', () => {
     expect(existsSync(join(humanDir(), RECORD))).toBe(true);
     expect(a.human('MEMORY.md')).toContain('likes tea');
     expect(rowNames(a.human('CALENDAR.db'))).toEqual(['r1:Dentist']);
+  });
+});
+
+// 12-09:同步影子(.cloudsync-<账号>.json)读不懂 = 这个槽这一轮整个跳过、不写回,和上面的镜像记录同一口径。原来当成空:没有基线就按第一次见面取并集,
+// 别的设备删掉的行从这台并回来再推上云,坏的影子也被 persist() 盖掉。负对照(换回 main 的 agentFileSync.ts)红在「删掉的行又回到云端」。
+describe('sync shadow unreadable (12-09)', () => {
+  type Damage = 'truncated JSON' | 'zero bytes' | 'not valid UTF-8' | 'files is an array' | 'a hash that is a number' | 'a directory (read fails)';
+  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'not valid UTF-8', 'files is an array', 'a hash that is a number', 'a directory (read fails)'];
+  const shadowIn = (dir: string): string => join(dir, readdirSync(dir).find((n) => /^\.cloudsync-[a-f0-9]{64}\.json$/.test(n))!);
+  const damage = (path: string, kind: Damage): void => {
+    const good = readFileSync(path, 'utf8');
+    if (kind === 'a directory (read fails)') { rmSync(path); mkdirSync(path); return; }
+    if (kind === 'not valid UTF-8') { const at = good.indexOf('"files"') + 2; writeFileSync(path, Buffer.concat([Buffer.from(good.slice(0, at)), Buffer.from([0xff]), Buffer.from(good.slice(at + 1))])); return; }
+    const value = JSON.parse(good);
+    writeFileSync(path, kind === 'truncated JSON' ? good.slice(0, Math.floor(good.length / 2))
+      : kind === 'zero bytes' ? ''
+      : kind === 'files is an array' ? JSON.stringify({ files: Object.values(value.files) })
+      : JSON.stringify({ files: Object.fromEntries(Object.entries(value.files).map(([k, e]: [string, any]) => [k, { ...e, hash: 7 }])) }));
+  };
+  const snap = (path: string): string => { if (!existsSync(path)) return '<missing>'; try { return readFileSync(path, 'utf8'); } catch { return '<dir>'; } };
+  const restore = (path: string, good: string): void => { rmSync(path, { recursive: true, force: true }); writeFileSync(path, good); };
+  const quiet = async <T>(fn: () => Promise<T>): Promise<T> => { const w = vi.spyOn(console, 'warn').mockImplementation(() => {}); try { return await fn(); } finally { w.mockRestore(); } };
+  /** 不走 d.sync():旧行为在「目录」那一种会报错,先看数据再看报错 */
+  const syncRaw = async (d: ReturnType<typeof device>, cloud: AgentFilesBrain) => { d.use(); return quiet(() => runAgentFilesSync(cloud, 'u')); };
+
+  it.each(damages)('human/: a line deleted on another device is not merged back when the shadow is %s', async (kind) => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a, b] = two();
+    await a.enroll(cloud); mkdirSync(join(a.home, 'human'), { recursive: true });
+    writeFileSync(join(a.home, 'human', 'AGENT.md'), '- one\n- two\n- three\n');
+    await a.sync(cloud); await a.sync(cloud);
+    await b.enroll(cloud); await b.sync(cloud);
+    expect(b.human('AGENT.md')).toContain('two');
+    writeFileSync(join(b.home, 'human', 'AGENT.md'), '- one\n- three\n'); await b.sync(cloud); // 另一台删了一行
+    expect(cloudText(cloud, '__human__', 'AGENT.md')).toBe('- one\n- three\n');
+    const shadow = shadowIn(join(a.home, 'human')), good = readFileSync(shadow, 'utf8');
+    damage(shadow, kind);
+    const before = { agentMd: a.human('AGENT.md'), shadow: snap(shadow) };
+    const r = await syncRaw(a, cloud);
+    expect(cloudText(cloud, '__human__', 'AGENT.md')).toBe('- one\n- three\n'); // 负对照红在这里:two 被并回来又推上云
+    expect({ agentMd: a.human('AGENT.md'), shadow: snap(shadow) }).toEqual(before);
+    expect(r.error ?? '').toBe('');
+    expect(r.unreadable).toEqual(['human/']);
+    // 影子读得出了:按原基线三方合并,删除传到这台
+    restore(shadow, good);
+    const after = await a.sync(cloud);
+    expect(after.unreadable).toBeUndefined();
+    expect(a.human('AGENT.md')).toBe('- one\n- three\n');
+  });
+
+  it('USER.md: an unreadable shadow skips the USER.md slot instead of pushing a deleted line back to the cloud', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a, b] = two();
+    a.use(); writeFileSync(userMdFile(), '- one\n- two\n- three\n');
+    await a.enroll(cloud); await a.sync(cloud); await a.sync(cloud);
+    await b.enroll(cloud); await b.sync(cloud); await b.sync(cloud);
+    b.use(); writeFileSync(userMdFile(), '- one\n- three\n'); await b.sync(cloud); // 旧版客户端在另一台删了一行
+    expect(cloudText(cloud, '__user__', 'USER.md')).not.toContain('two');
+    const shadow = shadowIn(a.home);
+    damage(shadow, 'truncated JSON');
+    const before = snap(shadow);
+    const r = await syncRaw(a, cloud);
+    expect(cloudText(cloud, '__user__', 'USER.md')).not.toContain('two'); // 负对照红在这里
+    expect(snap(shadow)).toBe(before);
+    expect(r.error ?? '').toBe('');
+    expect(r.unreadable).toEqual(['USER.md']);
+  });
+
+  // Agent 的普通文件没有基线时不取并集,而是整份出冲突副本、换成云端那份(旧行为红在本机那份被换掉、多出一份副本、坏影子被盖掉)
+  it('an agent: an unreadable shadow skips the whole agent instead of meeting the cloud as a stranger (conflict copy, shadow overwritten)', async () => {
+    const cloud = fakeCloud(['human', 'human-folder', 'agent-calendar']);
+    const [a, b] = two();
+    for (const d of [a, b]) {
+      await d.enroll(cloud);
+      await saveAgent({ slug: 'shared', name: 'Shared', systemPrompt: 'fixture', cloudSync: true });
+      setAgentSyncPermission('shared', agentSyncScope(cloud, 'u')!, true, false);
+    }
+    a.use(); writeFileSync(join(agentSyncDir('shared'), 'HARNESS.md'), '- one\n- two\n- three\n');
+    await a.sync(cloud); await b.sync(cloud);
+    b.use(); writeFileSync(join(agentSyncDir('shared'), 'HARNESS.md'), '- one\n- three\n'); await b.sync(cloud);
+    expect(cloudText(cloud, 'shared', 'HARNESS.md')).toBe('- one\n- three\n');
+    a.use(); const shadow = shadowIn(agentSyncDir('shared'));
+    damage(shadow, 'zero bytes');
+    const r = await syncRaw(a, cloud);
+    expect(cloudText(cloud, 'shared', 'HARNESS.md')).toBe('- one\n- three\n');
+    a.use(); expect(readFileSync(join(agentSyncDir('shared'), 'HARNESS.md'), 'utf8')).toBe('- one\n- two\n- three\n'); // 负对照红在这里
+    expect(readdirSync(agentSyncDir('shared')).filter((f) => f.includes('(conflict'))).toEqual([]);
+    expect(snap(shadow)).toBe('');
+    expect(r.error ?? '').toBe('');
+    expect(r.unreadable).toEqual(['agents/shared/']);
+  });
+
+  it('a skipped mirror shows in the sync result and in /agent/sync/status', async () => {
+    const cloud = fakeCloud(['human', 'human-folder']);
+    const [a] = two();
+    a.use(); writeFileSync(userMdFile(), '- one\n');
+    await a.enroll(cloud); await a.sync(cloud);
+    writeFileSync(join(humanDir(), '.legacy-mirror.json'), '{"USER.md":');
+    expect((await syncRaw(a, cloud)).unreadable).toEqual(['human/.legacy-mirror.json']); // 同步前后各镜像一遍,只记一次
+    setSyncSources({ brain: { agentFiles: cloud } as any });
+    try {
+      const run = await quiet(() => syncNow('u'));
+      expect(run.ok).toBe(true);
+      expect(getSyncStatus('u').lastResult?.unreadable).toEqual(['human/.legacy-mirror.json']);
+      writeFileSync(join(humanDir(), '.legacy-mirror.json'), '{}');
+      await syncNow('u');
+      expect(getSyncStatus('u').lastResult).not.toHaveProperty('unreadable');
+    } finally { setSyncSources({ brain: null as any }); }
   });
 });
