@@ -200,8 +200,11 @@ describe('② 主窗', () => {
     expect(letters[0].title).toBe('记忆闪卡 的新版 1.3.4 先没换上')
     expect(letters[0].body).toContain('先没换上：换上后 1 个拓展会停')
     expect(letters[0].body).toContain('在 设置 › 插件 › 记忆闪卡 里点「仍然更新」')
-    // 设置页那行提示读同一份
-    expect(addonPreswapNotice(BASE, t.market!.items[0])).toMatchObject({ held: true, record: { version: '1.3.4' } })
+    // 设置页那行提示读同一份;「仍然更新」按钮就在旁边,不再说去哪点
+    const notice = addonPreswapNotice(BASE, t.market!.items[0])
+    expect(notice).toMatchObject({ held: true, record: { version: '1.3.4' } })
+    const inPage = composeAddonPreswapText(notice!.record, '记忆闪卡', true, undefined, false).body
+    expect(inPage).toContain('先没换上：换上后 1 个拓展会停'); expect(inPage).not.toContain('点「仍然更新」')
   })
   it('不再有会停的(拓展被关 / 卸了)→ 放行;「不知道」不放:上次记下会停、这次没在跑的拓展照旧算', async () => {
     setMarket({ holdOnAddonMismatch: true })

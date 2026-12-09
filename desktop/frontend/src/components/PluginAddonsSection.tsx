@@ -269,7 +269,7 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
               <span>{composeAddonPreswapText(preswap.record, baseName, preswap.held, (a) => {
                 const p = plugins.find((x) => x.id === a.id)
                 return p ? pluginDisplayName(p, locale) : a.name
-              }).body}</span>
+              }, false).body}</span>
             </div>
             {preswap.held && (
               <div className="plugin-addons-notice-actions">

@@ -245,8 +245,9 @@ function addonList(list: readonly AddonPreswapAddon[], baseName: string, nameOf:
   return list.length > ADDON_PRESWAP_NAMES ? translate('pluginhost.addonPreswap.more', { list: shown, n: list.length - ADDON_PRESWAP_NAMES }) : shown
 }
 
-/** 信 / 设置页那行提示的正文(不含更新说明)。`held` = 这个版本被「先别更新」挡着。 */
-export function composeAddonPreswapText(rec: Pick<AddonPreswapRecord, 'version' | 'stop' | 'partial' | 'later'>, baseName: string, held: boolean, nameOf: (a: AddonPreswapAddon) => string = (a) => a.name): { title: string; body: string } {
+/** 信 / 设置页那行提示的正文(不含更新说明)。`held` = 这个版本被「先别更新」挡着;`how` = 挡着时说去哪点「仍然更新」
+ *  (信里说;设置页那行提示不说,按钮就在旁边)。 */
+export function composeAddonPreswapText(rec: Pick<AddonPreswapRecord, 'version' | 'stop' | 'partial' | 'later'>, baseName: string, held: boolean, nameOf: (a: AddonPreswapAddon) => string = (a) => a.name, how = true): { title: string; body: string } {
   const n = rec.stop.length
   const vars = { base: baseName, version: rec.version, n, list: addonList(rec.stop, baseName, nameOf) }
   const head = held
@@ -255,7 +256,7 @@ export function composeAddonPreswapText(rec: Pick<AddonPreswapRecord, 'version' 
   const parts = [head]
   if (rec.partial.length) parts.push(translate('pluginhost.addonPreswap.partial', { n: rec.partial.length, list: addonList(rec.partial, baseName, nameOf) }))
   if (rec.later > 0) parts.push(translate('pluginhost.addonPreswap.later', { n: rec.later }))
-  if (held) parts.push(translate('pluginhost.addonPreswap.heldHow', { base: baseName }))
+  if (held && how) parts.push(translate('pluginhost.addonPreswap.heldHow', { base: baseName }))
   return {
     title: translate(held ? 'pluginhost.addonPreswap.titleHeld' : 'pluginhost.addonPreswap.title', { base: baseName, version: rec.version }),
     body: parts.join(''),
