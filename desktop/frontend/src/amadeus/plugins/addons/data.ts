@@ -93,26 +93,42 @@ export function addonMadeHere(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'de
   return !plugins.some((p) => p.id !== self.id && p.id.startsWith('market-') && p.packageId === pkg)
 }
 
-/** 读原插件另存的 JSON / 数据文件夹的闸(读的时候、数据核对的探测都用它;以后安装卡上的授权也接在这里)。
+/** 读原插件另存的 JSON / 数据文件夹的闸(读的时候、数据核对的探测都用它;样例请求里的 baseData / baseDataBy 也按它算)。
  *  **按原插件判**(第 2 期第 5 步):`basePackageId` = 要读哪一个原插件(extends 里写的包名)。适配拓展读两边的数据是两件
- *  独立的事 —— 第 3 期安装卡上的两行勾选各管一边,接在这里按这个参数分开判;今天主窗只看「本机做的」(两边结论相同)。
+ *  独立的事,每一边各问一次,从不拿一边的结论放行另一边。今天主窗只看「本机做的」(两边结论相同);
+ *  第 3 期安装卡上「读〈原插件〉的数据」那一格(按拓展 × 原插件存下的用户选择)接在 addonDataGrant —— 只能放宽到用户点过头的那一边。
  *  宿主自动跑样例的沙箱(window.tangu.sandbox.self.samples,12-09)里:被测拓展照主窗带来的结论放行或拒绝 —— 有按原插件的
  *  那份(baseDataBy)就只认它对这个原插件的那一项;没有时单原插件的拓展看 baseData,适配拓展一律不给(别拿一边的结论放行另一边)。
+ *  这两个字段只认自有属性(沙箱里的插件代码改得了 Object.prototype,继承来的不算)。
  *  不按开发副本算「本机做的」—— 样例的结论要和用户那份里一样;那个沙箱里别的拓展一律不给。 */
 export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId' | 'dev' | 'shadowsInstalled' | 'extends'> | undefined, plugins: readonly Pick<AmadeusPlugin, 'id' | 'packageId'>[], basePackageId?: string): boolean {
   const sbx = sampleSandboxSelf()
   if (sbx) {
     if (!self || self.id !== sbx.pluginId) return false
-    const by = sbx.samples.baseDataBy
-    if (by) return !!basePackageId && Object.prototype.hasOwnProperty.call(by, basePackageId) && by[basePackageId] === true
+    const by = own(sbx.samples, 'baseDataBy') ? sbx.samples.baseDataBy : undefined
+    if (by) return !!basePackageId && own(by, basePackageId) && by[basePackageId] === true
     return (self.extends?.length ?? 0) < 2 && sbx.samples.baseData === true
   }
-  return addonMadeHere(self, plugins)
+  if (addonMadeHere(self, plugins)) return true
+  return !!self && !!basePackageId && addonDataGrant(self.id, basePackageId) === true
 }
+
+/** 用户对「拓展 `addonId` 读原插件 `basePackageId` 的数据」点过的头(true 给 / false 不给 / undefined 没表态)。
+ *  第 3 期 C3(安装卡上的读数据勾选)在这里读它按拓展 × 原插件包名存下的那份;今天没有这份记录,一律 undefined(= 只看「本机做的」)。 */
+export function addonDataGrant(_addonId: string, _basePackageId: string): boolean | undefined {
+  return undefined
+}
+
 function sampleSandboxSelf(): { pluginId: string; samples: { baseData: boolean; baseDataBy?: Record<string, boolean> } } | null {
   try {
     const s = typeof window !== 'undefined' ? window.tangu?.sandbox?.self : undefined
-    return s && s.samples && typeof s.samples === 'object' ? { pluginId: s.pluginId, samples: s.samples } : null
+    const samples = s && own(s, 'samples') ? s.samples : undefined
+    if (!s || !samples || typeof samples !== 'object') return null
+    const by = own(samples, 'baseDataBy') ? samples.baseDataBy : undefined
+    return {
+      pluginId: s.pluginId,
+      samples: { baseData: own(samples, 'baseData') && samples.baseData === true, ...(by && typeof by === 'object' ? { baseDataBy: by } : {}) },
+    }
   } catch { return null }
 }
 

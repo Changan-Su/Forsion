@@ -100,8 +100,8 @@ re-runs the base's setup and never closes the base's open tabs.
   `storage.readText` / `storage.list`, `view(viewId)` (`insert` / `on` / `text`), `style(css)`, `menu(match).add(item)`.
   All of them work now (sections below). `ctx.base` is `undefined` on a non-add-on plugin.
 - `ctx.bases` (2026-12-09+): one object like `ctx.base` per plugin in `extends`, keyed by the id written there:
-  `ctx.bases["flashcards"]`. On a one-base add-on it is the same object as `ctx.base`. On an adapter `ctx.base` throws
-  (`addon-use-bases`, naming `ctx.bases`): every hook goes through `ctx.bases["<id>"]`.
+  `ctx.bases["flashcards"]`. On a one-base add-on it is the same object as `ctx.base`. On an adapter every member of
+  `ctx.base` throws (`addon-use-bases`, naming `ctx.bases`): every hook goes through `ctx.bases["<id>"]`.
 - `ctx.account` has **no `request`** in an add-on (status, login / logout, subscribe and entitlements stay). An add-on
   cannot call the Forsion backend with the user's account.
 - Everything else is the add-on's own: its own data (`loadData` / `saveData`, `ctx.storage`), its own `network`
@@ -343,7 +343,7 @@ When the request joins two installed plugins, write **one** add-on that extends 
 ```
 
 ```js
-const cards = ctx.bases['flashcards']   // the id written in extends; ctx.base throws on an adapter
+const cards = ctx.bases['flashcards']   // the id written in extends; ctx.base.<anything> throws on an adapter
 const habits = ctx.bases['habits']
 cards.on('activity:review', async () => {
   const saved = await habits.data.read()      // read-only, like any add-on
@@ -363,11 +363,13 @@ cards.on('activity:review', async () => {
 - **Reading data**: allowed or refused per base (a later install card will ask once per side); don't assume that being
   able to read one side means the other.
 - **No loops**: each event carries `cause`, the add-ons whose callbacks led to it (oldest first; absent when the user
-  or the base did it). The host never delivers to an adapter an event it caused itself (you log on B while handling
-  A's event → B's event doesn't come back to you), stops a chain once 4 add-ons are on it, and holds an adapter's
-  signals for a while after it is woken by its two plugins in turn 8 times, each within 1.5 s. Don't build loops on
-  purpose, and don't count on these guards: a base that reacts long after your callback returned is caught only by the
-  last one.
+  or the base did it). The host never delivers to an adapter an event it caused itself: what the other plugin does
+  while your `on()` callback runs, until its promise settles (at most 10 s) and for 300 ms after, counts as yours, so
+  a user action on that plugin in that moment doesn't reach you either (command steps, view and menu callbacks don't
+  open this window). It stops a chain once 4 add-ons are on it, and holds an adapter's signals for a while when it is
+  woken by its two plugins in turn 8 times within 12 s, each within 1.5 s of the last (only events that keep switching
+  sides extend the hold). Don't build loops on purpose, and don't count on these guards: a base that reacts long after
+  your callback returned is caught only by the last one.
 - **Samples** are recorded per "add-on version @ both base versions" and run again when either base changes version;
   the samples sandbox copies both bases. The development sandbox copies both as well (the status lists each).
 

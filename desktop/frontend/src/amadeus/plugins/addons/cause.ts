@@ -7,20 +7,27 @@
  *   ② 链长到 ADDON_CAUSE_DEPTH(4)不再投给任何适配拓展 —— 兜住两个不同的适配拓展互相绕(X:闪卡 → 日历,Y:日历 → 闪卡:
  *      X 引起的日历那件事链上是 [X],投给 Y;Y 引起的闪卡那件事链上是 [X, Y],X、Y 都在链上,谁也不投),
  *      和更长的一圈(三四个拓展串起来);
- *   ③ 兜底的阈值:同一个适配拓展被它两个原插件「轮流、紧挨着」叫醒(这一次的事来自另一边、离它上一次回调结束不到
- *      ADDON_LOOP_GAP_MS)连着 ADDON_LOOP_LIMIT 次 → 这一阵不再投给它(静下来 ADDON_LOOP_GAP_MS 之后恢复),开发日志说一句。
- *      ①② 认不出的那种绕法(原插件在拓展的回调结束很久之后才反应,链断了)靠它停下来。
+ *   ③ 兜底的阈值:同一个适配拓展被它两个原插件「轮流、紧挨着」叫醒 —— 每次叫醒都离它上一次回调结束不到 ADDON_LOOP_GAP_MS、
+ *      中间没断过,而且最近 ADDON_LOOP_LIMIT × ADDON_LOOP_GAP_MS 之内换边(这一次来自另一边)满 ADDON_LOOP_LIMIT 次 → 这一阵不再投给它,
+ *      开发日志说一句;只有还在换边的事延长这一阵,离最后一次换边静下来 ADDON_LOOP_GAP_MS 之后恢复(一边一直在报的事,比如每秒存一次的计时器,
+ *      不会把它一直压着,也不会慢慢攒够次数)。①② 认不出的那种绕法(原插件在拓展的回调结束很久之后才反应,链断了)靠它停下来。
  *
  * 「谁引起的」怎么算(在原插件**发起**那次宿主调用的那一刻取,只在有人听的那条路上取 —— signals.ts 的包装里,
  * 没人听时还是原样调、原样回):
  *   · 同步:宿主替拓展调它挂上去的那一步(attribution.ts 的 callAddonStep / runAddonStep,所有挂接都经这里)时压一帧;
- *     原插件在这一帧里同步做成的事,链 = 这一帧带进来的链 + 这个拓展(单原插件的拓展也压帧:链照样往下传,但它自己的投递一点不变)。
- *   · 异步(只对适配拓展):回调返回 promise 时,它落定之前(最多 ADDON_CAUSE_MAX_MS)和落定 / 同步返回之后 ADDON_CAUSE_TAIL_MS 内,
- *     它**另一边**原插件(不是叫醒它的那一边)做成的事也算它引起的。叫醒它的那一边照旧只认同步那一帧 —— 用户在那一边接着操作的事不算它的。
+ *     原插件在这一帧里同步做成的事,链 = 外面那一帧的链(拓展 X 的回调里同步触发了拓展 Y 的界面回调,X 不能丢)+ 这一步带进来的链
+ *     + 这个拓展(单原插件的拓展也压帧:链照样往下传,但它自己的投递一点不变)。
+ *   · 异步(只对适配拓展,而且只对**投给它的信号**,即 `on()` 的回调):回调返回原生 promise 时,它落定之前(最多 ADDON_CAUSE_MAX_MS)
+ *     和落定 / 同步返回之后 ADDON_CAUSE_TAIL_MS 内,它**另一边**原插件(不是叫醒它的那一边)做成的事也算它引起的。叫醒它的那一边照旧
+ *     只认同步那一帧 —— 用户在那一边接着操作的事不算它的。命令前后那一步、界面锚点的回调、菜单项只压帧、不开窗口:它们由用户 / Agent
+ *     触发,绕圈每一圈都要经过一次投给它的信号,在那里拦;给它们也开窗口,会把用户紧接着在另一边做的事误吞掉(check:addons AD1 钉着)。
+ *     自定义 thenable 不等(不替拓展多调一次 then),按同步返回算。
  * 只对适配拓展拦(①②③);单原插件拓展的投递和以前一样,只是事件上多一个 `cause`(有链才带)。
  *
  * 已知不覆盖(写进回报):原插件在回调结束 ADDON_CAUSE_TAIL_MS 之后才反应(比如经文件监视、隔了一次 IPC 的),链断了,只靠 ③ 的阈值;
- * 异步窗口里用户恰好在另一边做的事会被当成拓展引起的(不报给它);命令前后那一步、界面锚点、菜单项只压帧不拦(它们由用户 / Agent 触发)。
+ * 异步窗口里用户恰好在另一边做的事会被当成拓展引起的(不报给它);几个适配拓展的窗口同时盖着一个原插件时,那一刻的事链上会并进它们全部,
+ * 凑满 ADDON_CAUSE_DEPTH 时第五个也收不到(要四个以上的适配拓展同一刻都在处理同一边的事);用户在两边飞快地轮流操作(12 秒里换边 8 次、
+ * 每次间隔不到 1.5 秒)会被 ③ 当成绕圈压一阵。
  */
 import type { EffectScope } from '../effectScope'
 import { addonHooks } from './hookTable'
@@ -37,7 +44,7 @@ export const ADDON_LOOP_GAP_MS = 1_500
 export const ADDON_LOOP_LIMIT = 8
 
 /** 适配拓展 → 它两个原插件的运行身份(context.ts 装 ctx.bases 时登记;那一次装载撤了就删)。 */
-const adapterBases = new Map<string, { bases: readonly string[]; scope: EffectScope }>()
+const adapterBases = new Map<string, AdapterEntry>()
 
 export function noteAdapterBases(addonId: string, baseIds: readonly string[], scope: EffectScope): void {
   const entry = { bases: [...baseIds], scope }
@@ -51,7 +58,9 @@ export function isRunningAdapter(addonId: string): boolean {
 }
 
 interface Frame { addonId: string; chain: readonly string[] }
-interface Window { addonId: string; chain: readonly string[]; from: string | undefined; bases: readonly string[]; until: number }
+type AdapterEntry = { bases: readonly string[]; scope: EffectScope }
+/** 一段异步窗口。entry = 开窗口那一刻的那次装载(拓展停用 / 重载后旧窗口作废);deadline = 回调一直不落定时最晚到哪。 */
+interface Window { addonId: string; entry: AdapterEntry; chain: readonly string[]; from: string | undefined; bases: readonly string[]; until: number; deadline: number }
 
 const stack: Frame[] = []
 const windows = new Set<Window>()
@@ -70,20 +79,26 @@ export function addonCauseNow(baseId: string): string[] | undefined {
   if (!windows.size) return out
   const now = Date.now()
   for (const w of windows) {
-    if (w.until < now) { windows.delete(w); continue }
+    if (w.until < now || adapterBases.get(w.addonId) !== w.entry) { windows.delete(w); continue } // 过期 / 那次装载已经撤了
     if (w.from === baseId || !w.bases.includes(baseId)) continue
     out = merge(out, merge(w.chain, [w.addonId]))
   }
   return out
 }
 
-const thenable = (v: unknown): v is PromiseLike<unknown> =>
-  !!v && (typeof v === 'object' || typeof v === 'function') && typeof (v as { then?: unknown }).then === 'function'
+/** 过期的窗口顺手清掉(开新窗口时调;没人查的时候也不会一直攒着)。 */
+function pruneWindows(now: number): void {
+  for (const w of windows) if (w.until < now || adapterBases.get(w.addonId) !== w.entry) windows.delete(w)
+}
 
-/** 宿主替拓展调它挂上去的那一步时包一层(attribution.ts):压一帧;适配拓展再开一段异步窗口。`cause` = 叫醒它的那件事的链;
- *  `hookId` = 哪一条挂接(据此知道是哪一边叫醒的它)。返回值、抛错原样。 */
-export function withAddonCause<T>(ref: { addonId: string; hookId?: string; cause?: readonly string[] }, fn: () => T): T {
-  const chain = ref.cause ?? []
+/** 宿主替拓展调它挂上去的那一步时包一层(attribution.ts):压一帧;投给适配拓展的信号(`signal`,signals.ts)再开一段异步窗口。
+ *  `cause` = 叫醒它的那件事的链;`hookId` = 哪一条挂接(据此知道是哪一边叫醒的它,**调之前**取:回调里撤了自己的订阅也照样认得)。
+ *  返回值、抛错原样。 */
+export function withAddonCause<T>(ref: { addonId: string; hookId?: string; cause?: readonly string[]; signal?: boolean }, fn: () => T): T {
+  const outer = stack[stack.length - 1]
+  const chain = merge(outer ? merge(outer.chain, [outer.addonId]) : [], ref.cause ?? [])
+  const entry = ref.signal ? adapterBases.get(ref.addonId) : undefined
+  const from = entry && ref.hookId ? addonHooks.get(ref.hookId)?.baseId : undefined
   stack.push({ addonId: ref.addonId, chain })
   let out: T
   try {
@@ -91,47 +106,58 @@ export function withAddonCause<T>(ref: { addonId: string; hookId?: string; cause
   } finally {
     stack.pop()
   }
-  const adapter = adapterBases.get(ref.addonId)
-  if (adapter) {
+  if (entry) {
     const start = Date.now()
-    const from = ref.hookId ? addonHooks.get(ref.hookId)?.baseId : undefined
-    const w: Window = { addonId: ref.addonId, chain, from, bases: adapter.bases, until: start + ADDON_CAUSE_MAX_MS }
+    pruneWindows(start)
+    const w: Window = { addonId: ref.addonId, entry, chain, from, bases: entry.bases, until: start + ADDON_CAUSE_MAX_MS, deadline: start + ADDON_CAUSE_MAX_MS }
     windows.add(w)
-    const settle = (): void => { w.until = Math.min(start + ADDON_CAUSE_MAX_MS, Date.now() + ADDON_CAUSE_TAIL_MS) }
-    if (thenable(out)) {
-      try { Promise.resolve(out).then(settle, settle) } catch { settle() }
-    } else settle()
+    // 落定之后再算 TAIL 那一小段;过了 deadline 才落定的不再续(窗口已经到期)
+    const settle = (): void => { const now = Date.now(); w.until = now <= w.deadline ? now + ADDON_CAUSE_TAIL_MS : w.deadline }
+    // 只等原生 promise:自定义 thenable 不替拓展多调一次 then(它两次可以给不同的结果),按同步返回算
+    if (out instanceof Promise) out.then(settle, settle)
+    else settle()
   }
   return out
 }
 
 // ── 投递那一刻(signals.ts flush) ───────────────────────────────────────────────
 
-interface LoopState { side: string; end: number; alternations: number; tripped: boolean; warned: boolean }
+/** 兜底阈值的账(按那次装载记:拓展停用 / 重载后从头数)。switches = 最近几次换边的时刻;lastSwitch = 压着时最后一次换边。 */
+interface LoopState { entry: AdapterEntry; side: string; end: number; switches: number[]; tripped: boolean; lastSwitch: number; warned: boolean }
 const loops = new Map<string, LoopState>()
 
 /** 要不要把原插件 `fromBase` 的这件事投给拓展 `addonId`。单原插件的拓展恒为 true(一点不变)。
  *  适配拓展:自己在链上 / 链太长 → 不投;被两边轮流紧挨着叫醒太多次 → 这一阵不投。投了的话记下这一次(兜底阈值要数)。 */
 export function addonDeliveryAllowed(addonId: string, fromBase: string, cause: readonly string[] | undefined): boolean {
-  if (!adapterBases.has(addonId)) return true
+  const entry = adapterBases.get(addonId)
+  if (!entry) return true
   if (cause?.includes(addonId)) return false
   if ((cause?.length ?? 0) >= ADDON_CAUSE_DEPTH) return false
   const now = Date.now()
   const s = loops.get(addonId)
-  if (!s) { loops.set(addonId, { side: fromBase, end: now, alternations: 0, tripped: false, warned: false }); return true }
-  const close = now - s.end <= ADDON_LOOP_GAP_MS
+  if (!s || s.entry !== entry) { loops.set(addonId, { entry, side: fromBase, end: now, switches: [], tripped: false, lastSwitch: 0, warned: false }); return true }
+  const switched = s.side !== fromBase
   if (s.tripped) {
-    if (close) { s.end = now; return false } // 还在绕:接着不投,从这一刻再数安静的那一段
+    // 压着的这一阵:离最后一次换边不到 GAP 的都不投;只有还在换边的事把这一阵续上,一边一直在报的事不续
+    if (now - s.lastSwitch <= ADDON_LOOP_GAP_MS) {
+      if (switched) { s.side = fromBase; s.lastSwitch = now }
+      return false
+    }
     s.tripped = false
-    s.alternations = 0
+    s.switches = []
     s.warned = false
   }
-  if (!close) s.alternations = 0
-  else if (s.side !== fromBase) s.alternations++
+  if (now - s.end > ADDON_LOOP_GAP_MS) s.switches = [] // 断过一次就从头数
+  else if (switched) {
+    s.switches.push(now)
+    const since = now - ADDON_LOOP_LIMIT * ADDON_LOOP_GAP_MS // 只数最近这一段里的换边:偶尔换一次边攒不够
+    while (s.switches.length && s.switches[0] < since) s.switches.shift()
+  }
   s.side = fromBase
   s.end = now
-  if (s.alternations >= ADDON_LOOP_LIMIT) {
+  if (s.switches.length >= ADDON_LOOP_LIMIT) {
     s.tripped = true
+    s.lastSwitch = now
     if (!s.warned) {
       s.warned = true
       console.warn(`[amadeus] add-on "${addonId}" was woken by its two plugins in turn ${ADDON_LOOP_LIMIT} times, each within ${ADDON_LOOP_GAP_MS} ms: probably a loop, so its signals are held until things go quiet`)
@@ -144,7 +170,7 @@ export function addonDeliveryAllowed(addonId: string, fromBase: string, cause: r
 /** 适配拓展这一次回调结束了(兜底阈值从这一刻起数「紧挨着」)。 */
 export function addonDeliveryEnded(addonId: string): void {
   const s = loops.get(addonId)
-  if (s && !s.tripped) s.end = Date.now()
+  if (s && !s.tripped && s.entry === adapterBases.get(addonId)) s.end = Date.now()
 }
 
 /** 只给测试用。 */

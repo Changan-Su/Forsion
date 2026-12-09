@@ -6,7 +6,7 @@ import { amadeus } from '@amadeus/api'
 import { dropPluginCloudData, pluginDataSyncOn } from '@amadeus/plugins/pluginDataSync'
 import { dropPluginPrefs, pluginPrefs, pluginVaultFolder, usePluginStore } from '@amadeus/plugins/pluginStore'
 import { isAdapterAddon } from '@amadeus/plugins/addons/adapter'
-import { basesOfAddon } from '@amadeus/plugins/addons/control'
+import { adapterOtherInstall } from '@amadeus/plugins/addons/control'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { translate } from '../i18n'
 import { ipcErrorText } from '../ipcError'
@@ -101,7 +101,7 @@ async function trashOrphanAdapters(ids: readonly string[]): Promise<void> {
   const plugins = usePluginStore.getState().plugins
   for (const id of ids) {
     const a = plugins.find((x) => x.id === id)
-    if (!a || !isAdapterAddon(a) || a.dev || basesOfAddon(a, plugins).length) continue
+    if (!a || !isAdapterAddon(a) || a.dev || adapterOtherInstall(a, plugins)) continue
     try {
       await remove(a.id, { keepSettings: true })
       panelToast(translate('settings.amadeusPlugins.addons.adapterTrashed', { name: a.name || a.id }))

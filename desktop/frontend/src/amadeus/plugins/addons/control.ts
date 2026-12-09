@@ -390,9 +390,19 @@ export function addonsOf(baseId: string, plugins: readonly AmadeusPlugin[]): Ama
 export function adapterUninstallPlan(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): { addon: AmadeusPlugin; goes: boolean; other?: AmadeusPlugin }[] {
   if (!addonsEnabled() || base.extends?.length) return []
   return addonsOf(base.id, plugins).filter(isAdapterAddon).map((addon) => {
-    const other = basesOfAddon(addon, plugins).find((b) => b.id !== base.id)
+    const other = adapterOtherInstall(addon, plugins, base.id)
     return { addon, goes: !other && !addon.dev, ...(other ? { other } : {}) }
   })
+}
+
+/** 适配拓展除了 `exceptId` 之外还叠着的、此刻装着的原插件。认不准时宁可算还在:别名表因为两份商店安装同一个包名而不认的、
+ *  对得上 extends 里写的 id / 包名的任何一份(挡下的也算)都算 —— 卸载时据此决定它留不留,误判成「不在了」就会把它挪进回收站。 */
+export function adapterOtherInstall(addon: AmadeusPlugin, plugins: readonly AmadeusPlugin[], exceptId?: string): AmadeusPlugin | undefined {
+  const resolved = basesOfAddon(addon, plugins).find((b) => b.id !== exceptId)
+  if (resolved) return resolved
+  const except = exceptId ? plugins.find((p) => p.id === exceptId) : undefined
+  const names = (addon.extends ?? []).map((x) => x.id).filter((id) => !except || (id !== except.id && id !== except.packageId))
+  return plugins.find((p) => p.id !== exceptId && p.id !== addon.id && !p.extends?.length && names.some((n) => p.id === n || p.packageId === n))
 }
 
 /** 熔断那条记录(只认这一版的;开发副本不熔断,同 id 同版本的安装版留下的记录也不算)。 */
@@ -557,8 +567,11 @@ export interface AddonStatus extends AddonStateResult<AddonHookRecord> {
   hold?: AddonHold
   /** 加载失败的报错。 */
   setupError?: string
-  /** 数据格式变了时:变了的那几处(dataCheck.ts;只在 state 是 'data-changed' 时有)。 */
+  /** 数据格式变了时:变了的那几处(dataCheck.ts;只在 state 是 'data-changed' 时有)。适配拓展两边都停着时只列第一边的(按 extends 的顺序),
+   *  「仍然启用」也只放行这一边(dataBase);放行之后另一边的再露出来,用户看了再点。 */
   dataChanges?: AddonDataChange[]
+  /** dataChanges 是哪个原插件的哪一版(适配拓展的设置页那一行据此写名字和版本)。 */
+  dataBase?: { id: string; version: string }
   /** 自带的样例(第 2 期第 4 步,samples.ts):正在核对 / 过了 / 没过(带哪条、期望、得到)/ 没法自动检查(原因)。没带样例、没触发 = 不带这一项。 */
   sample?: Exclude<AddonSampleView, { kind: 'none' }>
   /** 等它装上(第 2 期第 5 步,适配拓展少装了一个原插件):没装的那个(extends 里写的包名,和作者写的名字)。 */
@@ -592,9 +605,10 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
   // 读 JSON 停着吗(主窗判过的「等你确认」、用户点没点「仍然启用」;第 2 期第 2 步)。按原插件分开记(适配拓展两份)
   const changes: AddonDataChange[] = []
   let dataPaused = false
+  let dataBase: { id: string; version: string } | undefined
   for (const b of looked) {
     const d = addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version })
-    if (d.paused) { dataPaused = true; changes.push(...d.changed) }
+    if (d.paused) { dataPaused = true; if (!dataBase) { dataBase = { id: b.id, version: b.version }; changes.push(...d.changed) } }
   }
   const holdReason = addonHoldReason(a, snap.plugins)
   const hold = addonHold(a)
@@ -633,7 +647,7 @@ export function addonStatus(a: AmadeusPlugin, side?: string): AddonStatus {
     ...(hold ? { hold } : {}),
     ...(setupError ? { setupError } : {}),
     // 停着就带上(不只 data-changed):setup 里读数据被停、整个加载失败的拓展,设置页那一行照样给「仍然启用」
-    ...(dataPaused ? { dataChanges: changes } : {}),
+    ...(dataPaused ? { dataChanges: changes, ...(dataBase ? { dataBase } : {}) } : {}),
     ...(sample.kind !== 'none' ? { sample } : {}),
     ...(waiting ? { waitingFor: missing.map((x) => ({ id: x.ext.id, ...(x.ext.name ? { name: x.ext.name } : {}) })) } : {}),
     ...(by ? { originalOnlyBy: by } : {}),
@@ -653,13 +667,12 @@ export function waiveAddonSampleFailure(a: AmadeusPlugin): boolean {
 
 /** 「仍然启用」(设置页那一行):记下用户放行这个拓展在原插件此刻这一版上读数据(dataCheck.ts confirmAddonData,任何窗口写);
  *  主窗收到后体检把基线推到这一版。写不进去(另存不了坏的原文 / 存储满)回 false,照旧停着。
- *  适配拓展:停着的那几边都放行(一边写不进去就回 false,写进去的那边照样算数)。 */
+ *  适配拓展:只放行那一行列出来的那一边(addonStatus 的 dataBase:按 extends 的顺序第一个停着的),不替用户放行没给他看过的另一边。 */
 export function confirmAddonDataChange(a: AmadeusPlugin): boolean {
   const bases = host ? basesOfAddon(a, host.snapshot().plugins).filter((b) => !!b.version) : []
   if (!bases.length) return false
-  const paused = bases.filter((b) => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused)
-  let ok = true
-  for (const b of paused.length ? paused : bases.slice(0, 1)) ok = confirmAddonData(addonPairKey(a, b.id), { id: b.id, version: b.version }) && ok
+  const target = bases.find((b) => addonDataPaused(addonPairKey(a, b.id), { id: b.id, version: b.version }).paused) ?? bases[0]
+  const ok = confirmAddonData(addonPairKey(a, target.id), { id: target.id, version: target.version })
   if (ok) { bumpViews(); scheduleCheckup(); retryIfFailed(a.id) }
   return ok
 }

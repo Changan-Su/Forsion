@@ -147,9 +147,17 @@ export function markAddonChains<T extends { id: string; packageId?: string; exte
   const out = sources.map((s) => {
     if (s.blocked || !s.extends?.length) return s
     const chained = s.extends.find((b) => { const d = byId.get(b.id); return !!d && d.id !== s.id && !!d.extends?.length })
-    if (!chained) return s
-    changed = true
-    return { ...s, blocked: 'invalid', blockedReason: `"${chained.id}" is an add-on itself: an add-on can only extend a plugin that is not an add-on`, code: '' } as T
+    if (chained) {
+      changed = true
+      return { ...s, blocked: 'invalid', blockedReason: `"${chained.id}" is an add-on itself: an add-on can only extend a plugin that is not an add-on`, code: '' } as T
+    }
+    // 适配拓展(第 2 期第 5 步):两项对到同一个装着的插件(一项写包名、一项写那份安装的 market-<UUID>)→ 拒载,它要两个不同的插件
+    const [a, b] = s.extends.length > 1 ? s.extends.map((x) => byId.get(x.id)?.id) : []
+    if (a && a === b) {
+      changed = true
+      return { ...s, blocked: 'invalid', blockedReason: `"${s.extends[0].id}" and "${s.extends[1].id}" are the same installed plugin: an add-on on two plugins needs two different ones`, code: '' } as T
+    }
+    return s
   })
   return changed ? out : sources
 }

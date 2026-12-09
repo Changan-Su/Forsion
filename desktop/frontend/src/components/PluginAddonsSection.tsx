@@ -218,7 +218,13 @@ function rowView(t: T, a: AmadeusPlugin, base: AmadeusPlugin, baseName: string, 
     case 'base-missing':
     case 'base-off': return { line: t('settings.amadeusPlugins.addons.touch.baseOff', { base: baseName }), faded: true }
     case 'mismatch': return { badge: { text: t('settings.amadeusPlugins.addons.badge.mismatch'), tone: 'warn', state: 'mismatch' }, line: missingLine(t, base, s.mismatched.required, sideOf) }
-    case 'data-changed': return dataChangedView(t, a, s.dataChanges ?? [], { ...base, version: pair.version }, pair.name)
+    case 'data-changed': {
+      // 适配拓展:只说列出来的那一边(addonStatus 的 dataBase;「仍然启用」也只放行这一边)
+      const db = adapter && s.dataBase ? plugins.find((p) => p.id === s.dataBase!.id) : undefined
+      return db
+        ? dataChangedView(t, a, s.dataChanges ?? [], { ...db, version: s.dataBase!.version }, pluginDisplayName(db, locale))
+        : dataChangedView(t, a, s.dataChanges ?? [], { ...base, version: pair.version }, pair.name)
+    }
     case 'partial': {
       // 少一处,而它挂的每一处都没对上(只挂了这一处):说清「眼下等于停着」。适配拓展一边必需的没对上、另一边照跑也在这里,
       // 那几处(必需的 + 可有可无的)都列出来并标上是哪一边

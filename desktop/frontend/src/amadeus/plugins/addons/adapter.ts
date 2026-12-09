@@ -31,13 +31,17 @@ export function addonIdOfPairKey(key: string): string {
   return i < 0 ? key : key.slice(0, i)
 }
 
-/** extends 的每一项 → 此刻装着的那个原插件(按别名表对到运行身份;没装 / 对到自己 = undefined)。顺序同 extends。 */
+/** extends 的每一项 → 此刻装着的那个原插件(按别名表对到运行身份;没装 / 对到自己 = undefined)。顺序同 extends。
+ *  两项对到同一个运行身份(一项写包名、一项写同一份安装的 market-<UUID>)时后一项算没装:适配拓展要两个不同的插件都在才跑。 */
 export function resolveAddonBases(p: Pick<AmadeusPlugin, 'id' | 'extends'>, plugins: readonly AmadeusPlugin[]): { ext: PluginExtendsBase; base: AmadeusPlugin | undefined }[] {
   if (!p.extends?.length) return []
   const index = pluginDependencyIndex(plugins)
+  const seen = new Set<string>()
   return p.extends.map((ext) => {
     const base = index.get(ext.id)
-    return { ext, base: base && base.id !== p.id ? base : undefined }
+    const ok = !!base && base.id !== p.id && !seen.has(base.id)
+    if (ok) seen.add(base!.id)
+    return { ext, base: ok ? base : undefined }
   })
 }
 

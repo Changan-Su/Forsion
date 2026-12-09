@@ -151,11 +151,11 @@ function flush(): void {
       if (!addonDeliveryAllowed(hook.addonId, baseId, event.cause)) continue
       const copy: AddonSignalEvent = { ...event, ...(event.detail ? { detail: { ...event.detail } } : {}), ...(event.cause ? { cause: [...event.cause] } : {}) }
       try {
-        const r = callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook, ...(event.cause ? { cause: event.cause } : {}) }, () => listener(copy))
+        const r = callAddonStep({ addonId: hook.addonId, hookId: hook.id, alive: () => scope.alive() && addonHooks.get(hook.id) === hook, signal: true, ...(event.cause ? { cause: event.cause } : {}) }, () => listener(copy))
         if (isRunningAdapter(hook.addonId)) {
           const end = (): void => addonDeliveryEnded(hook.addonId)
           const v = r.ok ? r.value as unknown : undefined
-          if (v && (typeof v === 'object' || typeof v === 'function') && typeof (v as { then?: unknown }).then === 'function') Promise.resolve(v).then(end, end)
+          if (v instanceof Promise) v.then(end, end) // 同 cause.ts:只等原生 promise,自定义 thenable 按同步返回算
           else end()
         }
       } catch (e) {

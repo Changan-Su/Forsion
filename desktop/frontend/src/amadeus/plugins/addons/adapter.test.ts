@@ -203,6 +203,28 @@ describe('⑤ 卸载', () => {
     setAddonsEnabledForTest(false)
     expect(control.adapterUninstallPlan(plugin('flash'), st().plugins)).toEqual([])
   })
+
+  it('另一边认不准(两份商店安装同一个包名,别名表不认)→ 宁可算还在、留着(Codex 12-09)', async () => {
+    const m1 = 'market-11111111-1111-4111-8111-111111111111', m2 = 'market-22222222-2222-4222-8222-222222222222'
+    env.sources = [BASE('flash', '1.0.0'), { ...BASE(m1, '1.0.0'), packageId: 'cal' }, { ...BASE(m2, '1.0.0'), packageId: 'cal' }, ADAPTER('bridge', '')]
+    await st().loadExternal(); await settle()
+    const plan = control.adapterUninstallPlan(plugin('flash'), st().plugins)
+    expect(plan.map((x) => [x.addon.id, x.goes])).toEqual([['bridge', false]])
+    expect([m1, m2]).toContain(plan[0].other?.id)
+    // 负对照(实跑):adapterOtherInstall 只看 basesOfAddon → goes = true(会把它挪进回收站)
+  })
+})
+
+describe('① 两项对到同一个装着的插件', () => {
+  it('一项写包名、一项写那份安装的 market-<UUID> → 拒载(要两个不同的插件)', async () => {
+    const { markAddonChains } = await import('../pluginDeps')
+    const m = 'market-33333333-3333-4333-8333-333333333333'
+    type S = { id: string; packageId?: string; extends?: { id: string }[]; code: string; blocked?: string; blockedReason?: string }
+    const out = markAddonChains<S>([{ id: m, packageId: 'cal', code: 'x' }, { id: 'bridge', extends: [{ id: 'cal' }, { id: m }], code: 'y' }, { id: 'ok', extends: [{ id: 'cal' }, { id: 'flash' }], code: 'z' }])
+    expect(out[1]).toMatchObject({ blocked: 'invalid', code: '' })
+    expect(out[1].blockedReason).toMatch(/same installed plugin/)
+    expect(out[2].blocked).toBeUndefined()
+  })
 })
 
 describe('⑥ 读数据的闸按原插件判', () => {
@@ -218,6 +240,21 @@ describe('⑥ 读数据的闸按原插件判', () => {
     expect(addonBaseDataAllowed(self, [], 'flash')).toBe(false)
     sandbox({ baseData: true }, 'solo')
     expect(addonBaseDataAllowed(solo, [], 'flash')).toBe(true)
+  })
+
+  it('样例沙箱里只认自有的 baseData / baseDataBy:沙箱里的插件改了 Object.prototype 也放宽不了(Codex 12-09)', () => {
+    const solo = { id: 'solo', extends: [{ id: 'flash' }] }
+    window.tangu = { sandbox: { self: { pluginId: 'solo', samples: { baseData: false } } } } as unknown as typeof window.tangu
+    const proto = Object.prototype as Record<string, unknown>
+    proto.baseDataBy = { flash: true }
+    try {
+      expect(addonBaseDataAllowed(solo, [], 'flash')).toBe(false) // 负对照(实跑):读 samples.baseDataBy 不查自有 → true
+    } finally { delete proto.baseDataBy }
+    proto.baseData = true
+    try {
+      window.tangu = { sandbox: { self: { pluginId: 'solo', samples: {} } } } as unknown as typeof window.tangu
+      expect(addonBaseDataAllowed(solo, [], 'flash')).toBe(false)
+    } finally { delete proto.baseData }
   })
 })
 
@@ -271,6 +308,58 @@ describe('⑦ 防绕圈', () => {
       expect(cause.addonDeliveryAllowed('z', 'flash', undefined)).toBe(true)
       // 同一边连着来(批量导入)不算绕圈
       for (let i = 0; i < 30; i++) { vi.advanceTimersByTime(10); expect(cause.addonDeliveryAllowed('z', 'flash', undefined)).toBe(true); cause.addonDeliveryEnded('z') }
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('只有投给它的信号开窗口:命令前后那一步、界面、菜单只压帧 —— 另一边紧跟着的事照报(check:addons AD1)', () => {
+    const scope = { ownOnce: () => {} } as never
+    cause.noteAdapterBases('z', ['flash', 'cal'], scope)
+    cause.withAddonCause({ addonId: 'z' }, () => undefined)
+    expect(cause.addonCauseNow('cal')).toBeUndefined() // 负对照(实跑):不看 signal、一律开窗口 → ['z']
+    cause.withAddonCause({ addonId: 'z', signal: true }, () => undefined)
+    expect(cause.addonCauseNow('cal')).toEqual(['z'])
+  })
+
+  it('外面那一帧不丢:X 的回调里同步触发了 Y 的回调,Y 引起的事链上 X 在 Y 前(Codex 12-09)', () => {
+    expect(cause.withAddonCause({ addonId: 'x' }, () => cause.withAddonCause({ addonId: 'y' }, () => cause.addonCauseNow('flash')))).toEqual(['x', 'y'])
+    expect(cause.withAddonCause({ addonId: 'x', cause: ['w'] }, () => cause.withAddonCause({ addonId: 'y', cause: ['v'] }, () => cause.addonCauseNow('flash')))).toEqual(['w', 'x', 'v', 'y'])
+  })
+
+  it('拓展停用 / 重载之后,旧的那段窗口作废;自定义 thenable 不替它多调一次 then(Codex 12-09)', () => {
+    cause.noteAdapterBases('z', ['flash', 'cal'], { ownOnce: () => {} } as never)
+    cause.withAddonCause({ addonId: 'z', signal: true }, () => undefined)
+    expect(cause.addonCauseNow('cal')).toEqual(['z'])
+    cause.noteAdapterBases('z', ['flash', 'cal'], { ownOnce: () => {} } as never) // 重载:换了一次装载
+    expect(cause.addonCauseNow('cal')).toBeUndefined()
+    let thens = 0
+    const custom = { then: (ok: (v: boolean) => void) => { thens++; ok(true) } }
+    expect(cause.withAddonCause({ addonId: 'z', signal: true }, () => custom)).toBe(custom)
+    expect(thens).toBe(0)
+  })
+
+  it('兜底阈值:一边一直在报(每秒存一次)、另一边偶尔来一次 → 攒不够、不压;压着时只有还在换边的事续上(Codex 12-09)', () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] })
+    try {
+      cause.noteAdapterBases('z', ['flash', 'cal'], { ownOnce: () => {} } as never)
+      const deliver = (side: string): boolean => { const ok = cause.addonDeliveryAllowed('z', side, undefined); if (ok) cause.addonDeliveryEnded('z'); return ok }
+      // 闪卡每秒一次(像每秒存一次的计时器),日历每 5 秒一次,两分钟:一次都不压
+      let held = 0
+      for (let i = 1; i <= 120; i++) {
+        vi.advanceTimersByTime(1000)
+        if (!deliver('flash')) held++
+        if (i % 5 === 0 && !deliver('cal')) held++
+      }
+      expect(held).toBe(0) // 负对照(实跑):换边次数不按时间段数 → 这里会压
+      // 真绕起来(两边轮流、每 400ms)→ 压住;之后只剩闪卡每秒一次:不续,离最后一次换边过了 GAP 就恢复
+      vi.advanceTimersByTime(cause.ADDON_LOOP_GAP_MS + 1)
+      let delivered = 0
+      for (let i = 0; i < 12; i++) { vi.advanceTimersByTime(400); if (deliver(i % 2 ? 'cal' : 'flash')) delivered++ }
+      expect(delivered).toBe(cause.ADDON_LOOP_LIMIT)
+      const after: boolean[] = []
+      for (let i = 0; i < 4; i++) { vi.advanceTimersByTime(1000); after.push(deliver('flash')) }
+      expect(after.slice(2)).toEqual([true, true]) // 负对照(实跑):压着时同一边的事也续 → 一直 false
     } finally {
       vi.useRealTimers()
     }

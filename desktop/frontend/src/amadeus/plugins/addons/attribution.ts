@@ -19,6 +19,8 @@ export interface AddonStepRef {
   alive(): boolean
   /** 叫醒它的那件事是谁引起的(signals.ts 投递时带;防绕圈,cause.ts)。 */
   cause?: readonly string[]
+  /** 这一步是投给它的信号(`on()` 的回调):适配拓展在这一步之后另开一段异步窗口(cause.ts)。命令前后、界面、菜单不带。 */
+  signal?: boolean
 }
 
 export type AddonStepResult<T> =
