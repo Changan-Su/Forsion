@@ -91,19 +91,35 @@ export function describeStatus(st: SandboxStatus): string {
   return lines.join('\n') + dataBlock(data.join('\n'));
 }
 
-/** 被测的是插件拓展(12-05 起桌面填;普通插件 / 老桌面 = null,不说):原插件拷进来没有、用户那份的「插件拓展」开关。 */
+/** 被测的是插件拓展(12-05 起桌面填;普通插件 / 老桌面 = null,不说):原插件拷进来没有、用户那份的「插件拓展」开关。
+ *  12-09 起按 addons 逐个原插件说(适配拓展叠在两个上);没有 addons 的老桌面回落 addon。单原插件的话和以前一字不差。 */
 function addonLine(st: SandboxStatus): string {
-  const a = st.addon;
-  if (!a) return '';
+  const list = st.addons?.length ? st.addons : st.addon ? [st.addon] : [];
+  if (!list.length) return '';
+  const a = list[0];
+  const sw = a.hostSwitch === false
+    ? ' In the user\'s own Forsion, Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features and restart Forsion, or the add-on will not run there.'
+    : a.hostSwitch === true ? ' Plugin add-ons is on in the user\'s own Forsion.' : '';
+  if (list.length > 1) return adapterLine(list) + sw;
   const head = a.found
     ? `This is an add-on on "${a.base}": the sandbox also loaded that base plugin, copied from the user's own Forsion (plugins/${fenceSafe(a.folder)}${a.version ? `, version ${fenceSafe(a.version)}` : ''}; its package only, none of its data), `
       + 'with Plugin add-ons switched on inside the sandbox. Open the base\'s Space or views to see your hooks; "command" also runs the base\'s commands.'
     : `This is an add-on on "${a.base}", but the user's own Forsion has no installed plugin with that id, so the sandbox has no base for it and it does not start. `
       + 'extends.id must be the base\'s manifest id (store installs live in plugins/market-<UUID>/: read the id in their manifest.json).';
-  const sw = a.hostSwitch === false
-    ? ' In the user\'s own Forsion, Plugin add-ons is OFF: tell them to turn it on in Settings > Advanced > Experimental features and restart Forsion, or the add-on will not run there.'
-    : a.hostSwitch === true ? ' Plugin add-ons is on in the user\'s own Forsion.' : '';
   return head + sw;
+}
+
+/** 适配拓展(叠在两个原插件上,12-09):逐个原插件说拷进来没有;开关那句由调用方只说一次。 */
+function adapterLine(list: SandboxStatus['addons']): string {
+  const names = list.map((a) => `"${a.base}"`).join(' and ');
+  const each = list.map((a) => (a.found
+    ? `"${a.base}" was copied in from the user's own Forsion (plugins/${fenceSafe(a.folder)}${a.version ? `, version ${fenceSafe(a.version)}` : ''}; its package only, none of its data).`
+    : `The user's own Forsion has no installed plugin with the id "${a.base}", so the sandbox has no copy of it and the add-on does not start `
+      + '(each extends[].id must be that base\'s manifest id; store installs live in plugins/market-<UUID>/: read the id in their manifest.json).'));
+  const all = list.every((a) => a.found)
+    ? ' Plugin add-ons is switched on inside the sandbox. Open either base\'s Space or views to see your hooks; "command" also runs both bases\' commands.'
+    : '';
+  return `This is an adapter add-on on ${names} (it sits on two plugins at once); the sandbox loads each base it can find next to it. ${each.join(' ')}${all}`;
 }
 
 /** 用户自己那份 Forsion 里装没装这一份(11-28 起桌面填;老桌面 = null,不说)。 */

@@ -32,8 +32,18 @@ export interface SandboxSelf {
   stage?: StageChildInfo
   /** 宿主自动跑拓展样例的那个实例(<forsionHome>/samples/,addonSamples.ts;12-09)才有:
    *  baseData = 被测拓展在用户那份里此刻能不能读原插件另存的数据(主窗算好带来,沙箱照它放行 / 拒绝,不按开发副本给「本机做的」);
-   *  这个实例里系统对话框一律当场按「用户取消」答(自动跑,用户看不见,不能弹到用户面前)。开发沙箱、舞台没有这一段。 */
-  samples?: { baseData: boolean }
+   *  这个实例里系统对话框一律当场按「用户取消」答(自动跑,用户看不见,不能弹到用户面前)。开发沙箱、舞台没有这一段。
+   *  baseDataBy(12-09 适配拓展起):叠在两个原插件上时按原插件包名逐个的结论;单原插件没有这一项。 */
+  samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> }
+}
+
+/** info.samples → 规整后的那一段:baseData 只认 true;baseDataBy 只收包名样的键、布尔值,最多两项,没有 / 一项也不剩 = 不带这个键。 */
+function samplesOf(raw: unknown): { baseData: boolean; baseDataBy?: Record<string, boolean> } {
+  const r = raw as { baseData?: unknown; baseDataBy?: unknown }
+  const by = r.baseDataBy && typeof r.baseDataBy === 'object' && !Array.isArray(r.baseDataBy)
+    ? Object.entries(r.baseDataBy as Record<string, unknown>).filter(([k, v]) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(k) && typeof v === 'boolean').slice(0, 2)
+    : []
+  return { baseData: r.baseData === true, ...(by.length ? { baseDataBy: Object.fromEntries(by) as Record<string, boolean> } : {}) }
 }
 
 /** 本进程是不是沙箱。只认父进程给的三件:标志、通道、令牌。 */
@@ -46,7 +56,7 @@ export function sandboxSelf(env: NodeJS.ProcessEnv = process.env): SandboxSelf |
       pluginId: info.pluginId, name: String(info.name || info.pluginId), version: String(info.version || ''), dir: env.FORSION_SANDBOX_PLUGIN,
       vault: typeof info.vault === 'string' ? info.vault : '', root: typeof info.root === 'string' ? info.root : '', ui: info.ui,
       ...(info.stage ? (() => { const st = parseStageInfo(info.stage); return st ? { stage: st } : {} })() : {}),
-      ...(info.samples && typeof info.samples === 'object' ? { samples: { baseData: (info.samples as { baseData?: unknown }).baseData === true } } : {}),
+      ...(info.samples && typeof info.samples === 'object' ? { samples: samplesOf(info.samples) } : {}),
     }
   } catch {
     return null

@@ -85,6 +85,14 @@ describe('样例子进程', () => {
     expect(sandboxSelf(env({ samples: {} }))?.samples).toEqual({ baseData: false })
   })
 
+  it('samples 段的 baseDataBy(12-09 适配拓展):原样透传给渲染层;只收包名样的键、布尔值,最多两项;没有 / 一项也不剩 = 不带这个键', () => {
+    expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: { flashcards: false, 'reading-log': true } } }))?.samples)
+      .toEqual({ baseData: false, baseDataBy: { flashcards: false, 'reading-log': true } })
+    expect(sandboxSelf(env({ samples: { baseData: true, baseDataBy: { 'Bad Key': true, x: 'yes', ok: false } } }))?.samples).toEqual({ baseData: true, baseDataBy: { ok: false } })
+    expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: { a: true, b: true, c: true } } }))?.samples).toEqual({ baseData: false, baseDataBy: { a: true, b: true } })
+    for (const by of [{}, [], 'x', null, { 'Bad Key': true }]) expect(sandboxSelf(env({ samples: { baseData: false, baseDataBy: by } }))?.samples, JSON.stringify(by)).toEqual({ baseData: false })
+  })
+
   it('消息框按「用户取消」答:cancelId 优先;没给照 Esc 规则(标着 cancel / no / 取消 / 否 的第一个),都没有时 defaultId 是 0 且不止一个按钮取 1,否则取 0', () => {
     expect(samplesMessageBoxCancel({ buttons: ['删除', '保留'], cancelId: 1 })).toEqual({ response: 1, checkboxChecked: false })
     expect(samplesMessageBoxCancel({ buttons: ['OK', 'Cancel'] })).toEqual({ response: 1, checkboxChecked: false })

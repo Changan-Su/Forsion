@@ -72,9 +72,15 @@ export interface SandboxStatus {
   /** 这份开发副本装没装进用户自己的 Forsion,装的是不是同一份。 */
   installed: SandboxInstalled | null
   // ── 12-05 起:被测的是插件拓展(manifest `extends`)时父进程填上(普通插件 / 老桌面 = null)──
-  /** 沙箱从用户那份 Forsion 拷进来的原插件,和用户那份的「插件拓展」开关。 */
+  /** 沙箱从用户那份 Forsion 拷进来的原插件,和用户那份的「插件拓展」开关。叠在两个原插件上的适配拓展:= 第一个(extends[0])。 */
   addon: SandboxAddon | null
+  // ── 12-09 起(插件拓展第 2 期第 5 步「适配拓展」):父进程填,子进程不报;老桌面不报 = [] ──
+  /** 被测拓展的全部原插件,按 extends 的顺序一项一个(没装的那项 found = false):单原插件的拓展 = [addon],适配拓展 = 两项;
+   *  普通插件 = []。没有这一项的老桌面看 addon。 */
+  addons: SandboxAddon[]
 }
+/** 状态里 addons 最多几项(manifest extends 最多两项:ipc.ts ADDON_MAX_BASES)。 */
+export const SANDBOX_ADDON_BASES_MAX = 2
 
 /**
  * 被测插件是拓展时:沙箱同时装上原插件(从用户那份 Forsion 的 plugins/ 里按包名找、只拷包),沙箱自己的「插件拓展」开关打开。
@@ -208,6 +214,9 @@ export function parseSandboxStatus(raw: unknown): SandboxStatus | null {
     filesArmed: (ARMED as readonly string[]).includes(o.filesArmed as string) ? (o.filesArmed as SandboxStatus['filesArmed']) : null,
     installed: parseSandboxInstalled(o.installed),
     addon: parseSandboxAddon(o.addon),
+    addons: Array.isArray(o.addons)
+      ? o.addons.slice(0, SANDBOX_ADDON_BASES_MAX).flatMap((x) => { const a = parseSandboxAddon(x); return a ? [a] : [] })
+      : [],
   })
 }
 
