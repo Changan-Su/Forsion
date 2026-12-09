@@ -8,7 +8,7 @@
  * 负对照(实跑过):gatePluginManifest 里去掉 `opts?.addons !== true` → ① 红;去掉 api !== 2 那半 → ② 红。
  */
 import { describe, expect, it } from 'vitest'
-import { ADDON_ENGINE_HALF_REASON, gateDesktopPlugin, gatePluginManifest, hasEngineHalf, sanitizeExtends } from './ipc'
+import { ADDON_ACCEPTED_BASES, ADDON_ADAPTER_OVERLAY_REASON, ADDON_ENGINE_HALF_REASON, ADDON_MAX_BASES, gateDesktopPlugin, gatePluginManifest, hasEngineHalf, sanitizeExtends } from './ipc'
 import { installedPluginFields } from './pluginSource'
 
 const ADDON = { id: 'flashcards-anki', apiVersion: 2, main: 'main.js', extends: { id: 'flashcards', minVersion: '1.3.0' } }
@@ -40,10 +40,11 @@ describe('sanitizeExtends', () => {
     expect(sanitizeExtends({ id: 'flashcards', market: 'market-7c1e', minVersion: '1.4.0' })).toEqual({ bases: [{ id: 'flashcards', market: 'market-7c1e', minVersion: '1.4.0' }] })
     expect(sanitizeExtends({ id: 'flashcards', market: 'Bad Slug', minVersion: '1.x' })).toEqual({ bases: [{ id: 'flashcards' }] })
   })
-  it('两项的数组能解析,但这一期拒收并说明', () => {
+  it('两项的数组(适配拓展,12-09 起收)能解析、不报问题;第三项照旧拒', () => {
     const r = sanitizeExtends([{ id: 'flashcards' }, { id: 'calendar', minVersion: '0.2.0' }])
-    expect(r.bases).toEqual([{ id: 'flashcards' }, { id: 'calendar', minVersion: '0.2.0' }])
-    expect(r.problem).toMatch(/two plugins/)
+    expect(r).toEqual({ bases: [{ id: 'flashcards' }, { id: 'calendar', minVersion: '0.2.0' }] })
+    expect(ADDON_ACCEPTED_BASES).toBe(ADDON_MAX_BASES)
+    expect(sanitizeExtends([{ id: 'a' }, { id: 'b' }, { id: 'c' }]).problem).toMatch(/more than 2/)
   })
   it('写坏的一律有原因:不是对象、空、超过两个、id 非法、叠在自己上、重复', () => {
     expect(sanitizeExtends('flashcards').problem).toMatch(/must be/)
@@ -61,9 +62,15 @@ describe('gateDesktopPlugin(桌面装载器的结论)', () => {
     expect(gateDesktopPlugin(ADDON, '2.15.0', { ...on, addons: false })).toEqual({ blocked: 'api', reason: 'plugin add-ons are turned off on this computer' })
     expect(gateDesktopPlugin({ ...ADDON, apiVersion: 1 }, '2.15.0', on)).toEqual({ blocked: 'api', reason: 'add-ons must declare "apiVersion": 2' })
   })
-  it('③ 开着:合规 → 放行;两个原插件 / 带引擎那一半 / extends 写坏 → invalid + 原因', () => {
+  it('③ 开着:合规 → 放行(两个原插件也放行);三个原插件 / 带引擎那一半 / extends 写坏 / 适配拓展写 manifest overlay → invalid + 原因', () => {
     expect(gateDesktopPlugin(ADDON, '2.15.0', on)).toEqual({ blocked: null })
-    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }] }, '2.15.0', on).blocked).toBe('invalid')
+    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }] }, '2.15.0', on)).toEqual({ blocked: null })
+    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }, { id: 'notes' }] }, '2.15.0', on).blocked).toBe('invalid')
+    // 适配拓展的不写代码那扇门:命令 id 不带原插件,两边都可能有,拒收并指到 ctx.bases;单原插件照旧收
+    const overlay = { commands: { export: { title: 'Export' } } }
+    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }], overlay }, '2.15.0', on)).toEqual({ blocked: 'invalid', reason: ADDON_ADAPTER_OVERLAY_REASON })
+    expect(gateDesktopPlugin({ ...ADDON, overlay }, '2.15.0', on)).toEqual({ blocked: null })
+    expect(gateDesktopPlugin({ ...ADDON, extends: [{ id: 'flashcards' }, { id: 'calendar' }], overlay: { commands: {} } }, '2.15.0', on)).toEqual({ blocked: null })
     expect(gateDesktopPlugin(ADDON, '2.15.0', { ...on, engineHalf: true })).toEqual({ blocked: 'invalid', reason: ADDON_ENGINE_HALF_REASON })
     expect(gateDesktopPlugin({ ...ADDON, extends: { id: 'flashcards-anki' } }, '2.15.0', on).reason).toMatch(/itself/)
   })

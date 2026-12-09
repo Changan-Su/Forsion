@@ -185,6 +185,23 @@ registerMessages({
   'settings.amadeusPlugins.addons.updateAnywayHint': { zh: '下次启动换上新版；会停的拓展换上后暂停。', en: 'The new version is applied the next time Forsion starts; the add-ons that stop will pause.' },
   'settings.amadeusPlugins.addons.holdFailed': { zh: '没能保存：{error}', en: 'Couldn’t save: {error}' },
   'pluginhost.addonCheckup.title': { zh: '{base}：有拓展对不上', en: '{base}: some add-ons no longer match' },
+  // 第 2 期第 5 步:适配拓展(叠在两个插件上)
+  'settings.amadeusPlugins.addons.with': { zh: '和「{other}」一起用', en: 'Works with “{other}”' },
+  'settings.amadeusPlugins.addons.ofBases': {
+    zh: '这是叠在「{a}」和「{b}」上的拓展（适配拓展），两个都装着、都开着才运行。排序和「只跑原版」在它们各自的详情页里。',
+    en: 'This add-on sits on both “{a}” and “{b}” (an adapter). It runs only while both are installed and on. Reorder it or switch to Original only on their own pages.',
+  },
+  'settings.amadeusPlugins.addons.badge.waiting': { zh: '等「{base}」装上', en: 'Waiting for “{base}”' },
+  'settings.amadeusPlugins.addons.touch.waiting': {
+    zh: '它要和「{base}」一起用，装上「{base}」就照常运行。',
+    en: 'It works together with “{base}” and starts as usual once “{base}” is installed.',
+  },
+  'settings.amadeusPlugins.addons.touch.originalOnlyOther': {
+    zh: '「{base}」开着「只跑原版」，它两边都暂时没在跑',
+    en: 'Paused on both plugins while “{base}” has Original only on',
+  },
+  'settings.amadeusPlugins.addons.touch.onSide': { zh: '{base}：{text}', en: '{base}: {text}' },
+  'settings.amadeusPlugins.addons.adapterTrashed': { zh: '适配拓展「{name}」也移到了回收站', en: 'Adapter add-on “{name}” was moved to the Trash too' },
   'pluginhost.addonCheckup.body': {
     zh: '{base} {version} 起来后核对了上面的拓展：{list}。{base}本身照常；在 设置 › 插件 › {base} 里能看到是哪几处。',
     en: 'Forsion checked the add-ons on {base} {version}: {list}. {base} itself works as usual; see which hooks in Settings › Plugins › {base}.',

@@ -693,15 +693,15 @@ export function checkViewTarget(hook: AddonHookRecord): AddonPresence {
   return 'unknown'
 }
 
-/** 新建标签页把插件视图按插件归到 Space 格子里:拓展(带 extends、没被挡下)自己加的视图归到原插件名下。 */
+/** 新建标签页把插件视图按插件归到 Space 格子里:拓展(带 extends、没被挡下)自己加的视图归到原插件名下。
+ *  适配拓展(叠在两个插件上)一个格子只能归一处:归到 extends 里第一个装着的原插件。 */
 export function viewGroupOf(plugins: readonly AmadeusPlugin[]): (pluginId: string) => string {
   const index = pluginDependencyIndex(plugins)
   const map = new Map<string, string>()
   for (const p of plugins) {
-    const ext = p.extends?.[0]
-    if (!ext || p.blocked) continue
-    const base = index.get(ext.id)
-    if (base && base.id !== p.id) map.set(p.id, base.id)
+    if (!p.extends?.length || p.blocked) continue
+    const base = p.extends.map((ext) => index.get(ext.id)).find((b) => !!b && b.id !== p.id)
+    if (base) map.set(p.id, base.id)
   }
   return (pluginId) => map.get(pluginId) ?? pluginId
 }
