@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createAddonSampleRunner, type AddonSampleRequest } from './addonSamples'
+import { createAddonSampleRunner, installedAddonBaseDataGrant, type AddonSampleRequest } from './addonSamples'
 import { sandboxPaths } from './pluginSandbox'
 import type { AddonSampleStepAnswer } from '../shared/addonSamples'
 
@@ -138,6 +138,16 @@ describe('样例运行器', () => {
     const fake = fakeSandbox(home)
     expect(await runner(home, fake).r.run(req)).toEqual({ result: 'passed', cases: 2 })
     expect(fake.log[1]).toBe(`start ${join(sandboxPaths(home, 'flashcards-next', 'samples').root, 'pkg', 'flashcards-next')}`)
+  })
+
+  it('读原插件数据的闸只能被渲染层收窄:请求里带 baseData: true,沙箱照样按主进程的结论(装在 plugins/ 里的不是开发副本 → 不给)起(12-09 Codex)', async () => {
+    const home = tmp(); installBase(home); const req = installAddon(home)
+    const fake = fakeSandbox(home)
+    const { r } = runner(home, fake)
+    expect(installedAddonBaseDataGrant()).toBe(false)
+    expect(await r.run({ ...req, baseData: true })).toEqual({ result: 'passed', cases: 2 })
+    expect(await r.run({ ...req, baseData: 'yes' as unknown as boolean })).toEqual({ result: 'passed', cases: 2 })
+    expect(fake.starts.map((x) => x.baseData)).toEqual([false, false])
   })
 
   it('同一个请求在排 / 在跑:并进那一轮,不再排一次', async () => {

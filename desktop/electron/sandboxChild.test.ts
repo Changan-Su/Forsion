@@ -85,7 +85,7 @@ describe('样例子进程', () => {
     expect(sandboxSelf(env({ samples: {} }))?.samples).toEqual({ baseData: false })
   })
 
-  it('消息框按「用户取消」答:cancelId 优先;没给照 Esc 规则(标着 cancel / no / 取消 / 否 的第一个),都没有取 0', () => {
+  it('消息框按「用户取消」答:cancelId 优先;没给照 Esc 规则(标着 cancel / no / 取消 / 否 的第一个),都没有时 defaultId 是 0 且不止一个按钮取 1,否则取 0', () => {
     expect(samplesMessageBoxCancel({ buttons: ['删除', '保留'], cancelId: 1 })).toEqual({ response: 1, checkboxChecked: false })
     expect(samplesMessageBoxCancel({ buttons: ['OK', 'Cancel'] })).toEqual({ response: 1, checkboxChecked: false })
     expect(samplesMessageBoxCancel({ buttons: ['确定', '取消'] }).response).toBe(1)
@@ -93,6 +93,11 @@ describe('样例子进程', () => {
     expect(samplesMessageBoxCancel({ buttons: ['OK'] }).response).toBe(0)
     expect(samplesMessageBoxCancel(undefined).response).toBe(0)
     expect(samplesMessageBoxCancel({ cancelId: -1, buttons: ['a', 'no'] }).response).toBe(1)
+    // 渲染层崩溃后的「重新加载 / 退出」框(defaultId 0、没给 cancelId):Esc = 退出,不能回 0(会重载崩溃的页、清掉崩溃计数)(12-09 Codex)
+    expect(samplesMessageBoxCancel({ buttons: ['Reload', 'Quit'], defaultId: 0 }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['重新加载', '退出'], defaultId: 0 }).response).toBe(1)
+    expect(samplesMessageBoxCancel({ buttons: ['OK'], defaultId: 0 }).response).toBe(0)
+    expect(samplesMessageBoxCancel({ buttons: ['A', 'B'], defaultId: 1 }).response).toBe(0)
   })
 
   it('command 的回答:setup 等不到 = timeout(样例判跑不起来,不判没过);跑不完 = timeout;钩子没做成 = infra;命令自己的回答原样', () => {

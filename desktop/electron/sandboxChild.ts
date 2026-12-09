@@ -124,14 +124,16 @@ export function hookMissText(r: Extract<HookCall, { ok: false }>, where: 'main' 
     default: return `${w} could not run the request (its page may have reloaded meanwhile); try again`
   }
 }
-/** 样例子进程里的消息框按「用户取消」答:给了 cancelId 就用它;没给照 Electron 按 Esc 的规则 —— 第一个标着
- *  cancel / no(也认 取消 / 否)的按钮,都没有取 0。纯函数,单测钉。 */
+/** 样例子进程里的消息框按「用户取消」答:给了 cancelId 就用它;没给照 Electron 按 Esc 的规则(lib/browser/api/dialog.ts)——
+ *  第一个标着 cancel / no(也认 取消 / 否)的按钮;都没有时 defaultId 是 0 且不止一个按钮取 1(别和缺省那个撞上:
+ *  比如渲染层崩溃后的「重新加载 / 退出」框,Esc = 退出),否则取 0。纯函数,单测钉。 */
 export function samplesMessageBoxCancel(opts: unknown): { response: number; checkboxChecked: boolean } {
-  const o = opts && typeof opts === 'object' ? opts as { cancelId?: unknown; buttons?: unknown } : {}
+  const o = opts && typeof opts === 'object' ? opts as { cancelId?: unknown; buttons?: unknown; defaultId?: unknown } : {}
   if (typeof o.cancelId === 'number' && Number.isInteger(o.cancelId) && o.cancelId >= 0) return { response: o.cancelId, checkboxChecked: false }
   const buttons = Array.isArray(o.buttons) ? o.buttons : []
   const i = buttons.findIndex((b) => typeof b === 'string' && /^(cancel|no|取消|否)$/i.test(b.trim()))
-  return { response: i >= 0 ? i : 0, checkboxChecked: false }
+  if (i >= 0) return { response: i, checkboxChecked: false }
+  return { response: o.defaultId === 0 && buttons.length > 1 ? 1 : 0, checkboxChecked: false }
 }
 
 /** command 一步的回答(钩子调用的结果 → 回给父进程)。纯函数,单测钉:命令跑不完 = timeout;钩子没做成 = infra;
@@ -429,7 +431,9 @@ export function startSandboxChild(self: SandboxSelf, opts: {
         await wc.debugger.sendCommand('Page.enable')
       }
       // 开的那一下按现状:排队等着的工夫答案可能已经被用掉了
-      if (!wc.isDestroyed() && wc.debugger.isAttached()) await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: samplesMode || (on && armed !== null) })
+      // 样例子进程(12-09 Codex):一直拦着、并让 Chromium 自己按「取消」收尾(input 收到 cancel 事件;只填空列表不发 cancel,
+      // 等它的命令会一直等到超时)
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', samplesMode ? { enabled: true, cancel: true } : { enabled: on && armed !== null })
     } catch (e) {
       opts.log(`[sandbox] file input interception ${on ? 'on' : 'off'} failed: ${e instanceof Error ? e.message : String(e)}`)
     }
@@ -542,6 +546,8 @@ export function startSandboxChild(self: SandboxSelf, opts: {
   // 窗口标题写明是沙箱(以前就叫 Forsion,和用户那份分不清);页面自己的 <title> 不许盖掉它
   const locale = (self.ui as { locale?: unknown } | undefined)?.locale === 'en' ? 'en' : 'zh'
   const dress = (w: BrowserWindow): void => {
+    // 样例子进程:<input type=file> 从窗口一出来就拦着(插件 setup 里就弹的也拦得住),不等第一次跑命令
+    if (samplesMode) void fileInputsOf(w.webContents, true)
     w.webContents.setBackgroundThrottling(false)
     w.on('page-title-updated', (e) => e.preventDefault())
     w.setTitle(mtFor(locale, 'main.pluginSandbox.windowTitle', { name: self.name }))

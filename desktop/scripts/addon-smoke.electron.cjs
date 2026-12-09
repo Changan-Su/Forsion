@@ -2402,7 +2402,7 @@ async function preswapSection(root, report) {
 //   原插件的命令 interval-review 存一笔 { nextInterval }(1.x 存秒 86400,2.0.0 同名字段改存毫秒 86400000,名字和类型都没变,体检查不出来),
 //   同时写进库里 smoke-interval/next.json。主拓展「下次复习天数」(smoke-interval-days)不读原插件另存的数据(手放的拓展在用户那份里读不到):
 //   next-review-days 读库里那个文件换算成天数。它的样例两条:
-//     ① 对话框:dialogs-probe 弹选文件夹 / confirm / alert / prompt,期望一律被当场取消、5 秒内回来(V32);
+//     ① 对话框:dialogs-probe 弹选文件夹 / confirm / alert / prompt / <input type=file>,期望一律被当场取消、5 秒内回来(V32);
 //     ② write-markers(往工作文件夹、库里的笔记、插件数据各写一个记号,V29)→ 两次 interval-warmup(各等 15 秒,给「正在核对」留出截图时间)
 //        → interval-review → next-review-days,期望 { days: 1 }。
 //   每个场景一份新 home(工作区也指进 home,FORSION_WORKSPACE_DIR)、一个假引擎(收件箱的信记下来)。先起一次(原插件 1.0.0,新装的拓展不跑样例,
@@ -2419,7 +2419,7 @@ async function preswapSection(root, report) {
 //       照实判没过(got 是那句拒绝);不按开发副本给「本机做的」。
 //   V31 setup 是异步的拓展(只在沙箱里拖):拖 5 秒的(smoke-interval-slow)等得到 → 照常跑、过了;拖 60 秒的(smoke-interval-stuck)
 //       等不到 → 跑不起来 · 超时,照常启用。
-//   V32 (①②那几轮)样例子进程里的系统对话框和页面 alert / confirm / prompt 一律当场取消:对话框那条用例过了(5 秒内回来、选文件夹 = null、confirm = false)。
+//   V32 (①②那几轮)样例子进程里的系统对话框、页面 alert / confirm / prompt、<input type=file> 一律当场取消:对话框那条用例过了(5 秒内回来、选文件夹 = null、confirm = false、文件框收到一次 cancel)。
 // 负对照(源码级,不在本脚本里):把 shared/addonSamples.ts 的 compareAddonSample 改成恒过、重建,`--only samples --samples fail` 应 V25 红;
 //   改回逐字节一致再重建。`--samples a,b` 只跑点名的场景(fail,pass,cant,both,peek,slow)。
 const SMP = { BASE: 'smoke-interval', ADDON: 'smoke-interval-days', DEV: 'smoke-dev-sandbox', PEEK: 'smoke-interval-peek', SLOW: 'smoke-interval-slow', STUCK: 'smoke-interval-stuck' }
@@ -2477,10 +2477,19 @@ ctx.registerCommand({ id: 'dialogs-probe', title: '对话框', run: async () => 
   const confirmed = window.confirm('smoke?')
   window.alert('smoke')
   const prompted = window.prompt('smoke')
-  return { folder, confirmed, prompted, quick: Date.now() - t0 < 5000 }
+  // <input type=file>:点开 → 应当收到一次 cancel(Chromium 按取消收尾),等 2.5 秒数事件
+  const fileInput = await new Promise((res) => {
+    const el = document.createElement('input'); el.type = 'file'; document.body.appendChild(el)
+    let n = 0; let first = null
+    el.addEventListener('cancel', () => { n++; first = first || 'cancel' })
+    el.addEventListener('change', () => { n++; first = first || 'change' })
+    el.click()
+    setTimeout(() => { el.remove(); res(first ? first + ':' + n : 'timeout') }, 2500)
+  })
+  return { folder, confirmed, prompted, fileInput, quick: Date.now() - t0 < 5000 }
 } })
 `, { cases: [
-    { name: SMP_DIALOG_CASE, steps: [{ command: 'dialogs-probe' }], expect: { equals: { folder: null, confirmed: false, prompted: null, quick: true } } },
+    { name: SMP_DIALOG_CASE, steps: [{ command: 'dialogs-probe' }], expect: { equals: { folder: null, confirmed: false, prompted: null, fileInput: 'cancel:1', quick: true } } },
     { name: SMP_CASE, steps: [{ command: 'write-markers' }, { command: 'interval-warmup' }, { command: 'interval-warmup' }, { command: 'interval-review' }, { command: 'next-review-days' }], expect: { contains: { days: 1 } } },
   ] })
 }
@@ -2624,7 +2633,9 @@ async function samplesScenario(root, label) {
       const { win } = await start()
       await waitFor(async () => { const u = await smpUps(win); return ids.every((id) => u[id] >= 1) }, 20000)
       const checked = await waitFor(() => win.evaluate((ks) => ks.every((k) => { try { return JSON.parse(localStorage.getItem(k)).baseVersion === '1.0.0' } catch { return false } }), ids.map((id) => `forsion.pluginAddons.checked.v1.${id}`)), 30000)
-      const peek = label === 'peek' ? await waitFor(() => win.evaluate(() => { const v = globalThis.__smp && globalThis.__smp.peek; return v && v !== 'pending' ? v : null }), 10000) : null
+      // waitFor 只回真假:等到了再读一次那个值
+      const peek = label === 'peek' && await waitFor(() => win.evaluate(() => { const v = globalThis.__smp && globalThis.__smp.peek; return !!v && v !== 'pending' }), 10000)
+        ? await win.evaluate(() => globalThis.__smp.peek) : null
       out.runs.push({ name: 'first', ups: await smpUps(win), checked, ls: await readSmpLs(win, ids[0]), slotEver: fs.existsSync(path.join(home, 'samples')), peek })
       await stop()
     }
@@ -2854,7 +2865,7 @@ function judgeSamples(s) {
   // V32:对话框那条用例(选文件夹 / confirm / alert / prompt)在两轮里都过了:fail 那轮没过的是第 2 条,pass 那轮 2 条全过
   if (F || P) {
     const fb = F?.runs[1]?.pair, pb = P?.runs[1]?.pair
-    check(`V32 样例子进程里的系统对话框(选文件夹)和页面 alert / confirm / prompt 一律当场按「用户取消」答:「${SMP_DIALOG_CASE}」那条用例 5 秒内回来、选文件夹 = null、confirm = false、prompt = null`,
+    check(`V32 样例子进程里的系统对话框(选文件夹)和页面 alert / confirm / prompt 一律当场按「用户取消」答:「${SMP_DIALOG_CASE}」那条用例 5 秒内回来、选文件夹 = null、confirm = false、prompt = null、<input type=file> 收到一次 cancel`,
       (!F || (fb?.result === 'failed' && fb.index === 1)) && (!P || (pb?.result === 'passed' && pb.cases === 2)),
       brief({ fail: fb, pass: pb }))
   }

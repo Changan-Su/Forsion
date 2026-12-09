@@ -35,8 +35,16 @@ export interface AddonSampleRequest {
   /** 要核对的原插件版本(渲染层此刻装着的那一版)。 */
   baseVersion: string
   /** 这个拓展在用户那份里此刻能不能读原插件另存的数据(主窗按真实的闸算好带来;12-09)。沙箱照它放行 / 拒绝,
-   *  不按开发副本给「本机做的」—— 不然样例在沙箱里读得到、用户那份读不到,出假绿。 */
+   *  不按开发副本给「本机做的」—— 不然样例在沙箱里读得到、用户那份读不到,出假绿。
+   *  ⚠️ 只能收窄:运行器再和主进程自己的结论(installedAddonBaseDataGrant)取「且」。 */
   baseData: boolean
+}
+
+/** 主进程这一侧的读数据闸(12-09 Codex):渲染层带来的结论只能收窄、不能放宽 —— 插件代码就跑在主窗渲染层里,
+ *  能自己调 addons:runSamples 带上 baseData: true。用户那份的闸此刻只放开发副本(addonMadeHere),运行器只跑
+ *  装在 plugins/ 里的包,它们都不是开发副本 → 此刻恒为不给。以后加了安装授权,在这里按主进程那份授权记录算。 */
+export function installedAddonBaseDataGrant(): boolean {
+  return false
 }
 
 export interface AddonSampleRunnerDeps {
@@ -126,8 +134,9 @@ export function createAddonSampleRunner(o: AddonSampleRunnerDeps) {
   }
 
   /** 跑一轮(排队;从轮到它开始计时;同一个请求在排 / 在跑就并进去)。永不抛错:出了岔子都是「跑不起来」。 */
-  function run(req: AddonSampleRequest): Promise<AddonSampleRun> {
-    const key = JSON.stringify([req.folder, req.id, req.version, req.baseVersion, req.baseData === true])
+  function run(asked: AddonSampleRequest): Promise<AddonSampleRun> {
+    const req: AddonSampleRequest = { ...asked, baseData: asked.baseData === true && installedAddonBaseDataGrant() }
+    const key = JSON.stringify([req.folder, req.id, req.version, req.baseVersion, req.baseData])
     const hit = inflight.get(key)
     if (hit) return hit
     const p = chain.then(async (): Promise<AddonSampleRun> => {
