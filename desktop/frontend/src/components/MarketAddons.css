@@ -3,7 +3,7 @@
 .mk-addons { display: grid; gap: 10px; }
 .mk-addons-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
 .mk-addons-bar > .mk-muted { margin: 0; }
-.mk-addons-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+.mk-addons-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } /* right of the intro when it fits (the bar spreads them), at the left when it wraps */
 .mk-addons-note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border-radius: var(--radius-md); background: var(--overlay-light); color: var(--text-muted); font-size: var(--ui-font-meta); }
 .mk-addons-note svg { flex: none; color: var(--text-faint); }
 .mk-addons-fail { margin: 0; color: var(--text-muted); }
