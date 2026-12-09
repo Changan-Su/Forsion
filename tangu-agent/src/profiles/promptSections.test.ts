@@ -3,10 +3,16 @@
  * 无 preset 时逐字节零变化(所有 app 共用默认段,回归防线)。
  */
 import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
 import {
   defaultPromptSections,
   hostEnvSection,
   MEMORY_LOG_GUIDANCE,
+  CHAT_MEMORY_GUIDANCE,
+  MEMORY_OFF_LINE,
+  PAST_SESSIONS_OFF_LINE,
+  memoryLogGuidance,
+  chatMemoryGuidance,
   CODING_CONTRACT_SECTION,
   AUTONOMY_SECTION,
   APP_REF_SECTION,
@@ -120,5 +126,62 @@ describe('defaultPromptSections × preset=coding', () => {
     expect(env).toContain('what was removed');
     // coding 终稿按改动规模定标(数字化行为参数)
     expect(CODING_CONTRACT_SECTION).toContain('2-5 sentences');
+  });
+});
+
+// 「设置 › 记忆」两项开关(12-05 记忆页第 2 步):关哪项拿掉哪几句;两项都开时逐字节等于拆段之前的整段(前缀缓存)。
+describe('记忆指引 × 记住你 / 过去的对话 两个开关', () => {
+  const sha = (t: string) => createHash('sha256').update(t).digest('hex');
+  const TOOLS_MEMORY = ['remember'];
+  const TOOLS_PAST = ['search_sessions', 'read_session'];
+  const mentions = (text: string, names: string[]) => names.filter((n) => text.includes(`\`${n}\``));
+
+  it('两项都开:返回原来那个串(同一引用),哈希钉住拆段前的字节', () => {
+    expect(memoryLogGuidance({})).toBe(MEMORY_LOG_GUIDANCE);
+    expect(chatMemoryGuidance({})).toBe(CHAT_MEMORY_GUIDANCE);
+    expect(sha(MEMORY_LOG_GUIDANCE)).toBe('32e1d6afc4d7109a7afa5fe29d542377d1cbe1f57095ecaa5a5eee49fc7ecfb1');
+    expect(sha(CHAT_MEMORY_GUIDANCE)).toBe('16d24de97142e9cd4135a798d65be38efc185e46df8a8454a0f0cf11561fc9c7');
+    expect(defaultPromptSections({ execMode: 'host', cwd: '/w' }).guidance[0]).toBe(MEMORY_LOG_GUIDANCE);
+    expect(defaultPromptSections({ execMode: 'sandbox', preset: 'chat' }).guidance[0]).toBe(CHAT_MEMORY_GUIDANCE);
+  });
+
+  for (const [label, build] of [['work', memoryLogGuidance], ['chat', chatMemoryGuidance]] as const) {
+    it(`${label}:记忆关 → 不提 remember / 记忆写入那几句,给一句实话;过去会话那几句照留`, () => {
+      const t = build({ memoryOff: true });
+      expect(mentions(t, TOOLS_MEMORY)).toEqual([]);
+      expect(t).not.toContain('appliesTo');
+      expect(t).not.toContain('Memory is what holds now');
+      expect(t).toContain(MEMORY_OFF_LINE.trim());
+      expect(mentions(t, TOOLS_PAST).length).toBeGreaterThan(0);
+      expect(t).not.toContain(PAST_SESSIONS_OFF_LINE.trim());
+      expect(t.endsWith('\n')).toBe(false);
+    });
+    it(`${label}:过去的对话关 → 不提 search_sessions / read_session,给一句实话;记忆那几句照留`, () => {
+      const t = build({ pastSessionsOff: true });
+      expect(mentions(t, TOOLS_PAST)).toEqual([]);
+      expect(t).not.toContain('Search past sessions BEFORE');
+      expect(t).toContain(PAST_SESSIONS_OFF_LINE.trim());
+      expect(mentions(t, TOOLS_MEMORY)).toEqual(['remember']);
+      expect(t).not.toContain(MEMORY_OFF_LINE.trim());
+      expect(t.endsWith('\n')).toBe(false);
+    });
+    it(`${label}:两项都关 → 两个工具都不提,两句实话都在`, () => {
+      const t = build({ memoryOff: true, pastSessionsOff: true });
+      expect(mentions(t, [...TOOLS_MEMORY, ...TOOLS_PAST])).toEqual([]);
+      expect(t).toContain(MEMORY_OFF_LINE.trim());
+      expect(t).toContain(PAST_SESSIONS_OFF_LINE.trim());
+    });
+  }
+
+  it('work:日志那一级不受两个开关影响(log_event / read_log 一直在)', () => {
+    for (const o of [{ memoryOff: true }, { pastSessionsOff: true }, { memoryOff: true, pastSessionsOff: true }]) {
+      expect(mentions(memoryLogGuidance(o), ['log_event', 'read_log'])).toEqual(['log_event', 'read_log']);
+    }
+  });
+
+  it('defaultPromptSections 按 ctx 的开关取变体;coding 照旧没有记忆指引', () => {
+    expect(defaultPromptSections({ execMode: 'host', cwd: '/w', memoryOff: true }).guidance).toEqual([memoryLogGuidance({ memoryOff: true })]);
+    expect(defaultPromptSections({ execMode: 'sandbox', preset: 'chat', pastSessionsOff: true }).guidance).toEqual([chatMemoryGuidance({ pastSessionsOff: true })]);
+    expect(defaultPromptSections({ execMode: 'host', cwd: '/w', preset: 'coding', memoryOff: true }).guidance).toEqual([]);
   });
 });

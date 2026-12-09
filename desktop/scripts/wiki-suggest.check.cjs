@@ -9,6 +9,9 @@
 //   L-18 汉字 / 中文标点紧挨 `@` 照弹提及面板,ASCII 邮箱形态(`mail@Me`)不弹(拍板 #18,与 mdMarks 同一个字符类)。
 //   L-21 `[[` 面板 Esc 闩锁:Esc 后接着打字 / 移光标不重弹,紧跟的回车不改写正文;删掉 `[[` 重打才解闩。
 //        合成 KeyboardEvent 的 isComposing 到不了页面,必须走 CDP Input.imeSetComposition 起真组合。
+//   G-01 全库还没建的笔记(别处写过 [[Forsion]],库里没有 Forsion.md)也是候选(12-04 用户,Obsidian 同款):灰字「未创建」,
+//        排在真笔记后、空查询不列、已解析 / 文件类 / 只出现在本篇里的(正在敲的半截:`[[` 自动补 `]]`、存盘就成了链接)不列,
+//        精确同名时不再另给「新建链接」行;回车原样插 `[[名字]]`。
 //   I-21 `:emoji:` 短代码补全:冒号后 ≥2 个 ASCII 字母才弹(`10:30` / `http:` / `key:value` / `std::vector` / `备注:说明` 不弹),
 //        回车插 emoji 字符本身(`:sm` 整段换掉);Esc 闩锁;组字中不弹、回车放行给输入法;代码里恒字面。
 // 用法:npm run check:wikisuggest(自带起停 vite);或已起 vite 后 HARNESS_URL=… node scripts/wiki-suggest.check.cjs
@@ -665,6 +668,49 @@ async function main() {
     await page.waitForTimeout(250)
     const t = await docText(page)
     check('I-21e 组字中不弹,组字回车不插 emoji;上屏汉字后也不弹', during === 0 && (await emoCount(page)) === 0 && t.endsWith('x :微笑'), `during=${during} ${JSON.stringify(t)}`)
+    await page.close()
+  })
+
+  await tryTest('G-01', async () => {
+    const page = await open(browser, '# 测试\n\n正文\n', ['Alpha.md', 'Forsaken.md'])
+    await page.evaluate(() => {
+      window.__ghostCalls = 0
+      window.amadeus.unresolvedLinks = async () => {
+        window.__ghostCalls++
+        return [
+          { name: 'Forsion', count: 3, from: ['a.md', 'b.md', 'c.md'] },
+          { name: 'Fors', count: 1, from: ['Unified.md'] }, // 只出现在本篇:正在敲的半截
+          { name: 'Forsplan.pdf', count: 1, from: ['a.md'] }, // 文件类名字:不当笔记候选
+          { name: 'alpha', count: 1, from: ['a.md'] }, // 索引晚一拍:现在已经解析得到
+          { name: '资料/Forslog', count: 1, from: ['b.md'] },
+        ]
+      }
+    })
+    await clickEnd(page, `${PM} > p`)
+    await page.keyboard.type(' [[')
+    await page.waitForSelector('.wiki-suggest .wiki-item')
+    await page.waitForFunction(() => window.__ghostCalls > 0)
+    await page.waitForTimeout(200)
+    const empty = await items(page)
+    check('G-01a 空查询不列还没建的笔记', !empty.some((r) => r.includes('未创建')), JSON.stringify(empty))
+    await page.keyboard.type('fors')
+    await page.waitForTimeout(300)
+    const rows = await items(page)
+    const ghostRows = rows.filter((r) => r.includes('未创建'))
+    const iForsaken = rows.findIndex((r) => r.includes('Forsaken')), iForsion = rows.findIndex((r) => r.includes('Forsion'))
+    check('G-01b 别处写过的未建名字是候选(灰字「未创建」),排在真笔记后', iForsion > iForsaken && iForsaken >= 0 && ghostRows.some((r) => r.startsWith('Forsion') || r.startsWith('*Forsion')) && ghostRows.some((r) => r.includes('资料/Forslog')), JSON.stringify(rows))
+    check('G-01c 只在本篇出现的半截名、文件类名字、已解析的不列', !rows.some((r) => /^\*?Fors未创建/.test(r)) && !rows.some((r) => r.includes('Forsplan.pdf')) && !rows.some((r) => /^\*?alpha/.test(r)), JSON.stringify(rows))
+    check('G-01d 还没建的那行字是灰的', await page.evaluate(() => {
+      const row = [...document.querySelectorAll('.wiki-suggest .wiki-item')].find((e) => e.textContent.startsWith('Forsion'))
+      return !!row && row.classList.contains('wiki-ghost')
+    }))
+    await page.keyboard.type('ion')
+    await page.waitForTimeout(250)
+    const exact = await items(page)
+    check('G-01e 精确同名:只有「未创建」那一行,不再另给「新建链接」', exact.some((r) => r.includes('Forsion') && r.includes('未创建')) && !exact.some((r) => r.includes('新建链接')), JSON.stringify(exact))
+    await page.keyboard.press('Enter')
+    const md = await saved(page)
+    check('G-01f 回车原样插 [[Forsion]]', typeof md === 'string' && md.includes('[[Forsion]]') && !md.includes('[[Forsion]]]]'), JSON.stringify(md))
     await page.close()
   })
 

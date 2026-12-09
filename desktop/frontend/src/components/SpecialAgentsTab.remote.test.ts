@@ -39,39 +39,55 @@ const render = async () => {
 }
 
 describe('SpecialAgentsTab · 远程来源的摘要', () => {
-  it('remote:true → 只读说明 + 两个开关状态;没有编辑器、没有保存栏、没有错误态', async () => {
+  it('remote:true → 只读说明 + 卜算子的开关状态;没有编辑器、没有保存栏、没有错误态', async () => {
     vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: { historian: { enabled: true, everyRounds: 7 }, muse: { enabled: false, supervisorPollMinutes: 11 } }, remote: true })
     await render()
     expect(host.textContent).toContain('specialUi.remoteOnly')
     expect(host.textContent).not.toContain('specialUi.loadFailed')
     const statuses = [...host.querySelectorAll('.special-agent-status')]
-    expect(statuses.map((s) => s.querySelector('strong')?.textContent)).toEqual(['settings.special.historian', 'settings.special.muse'])
-    expect(statuses.map((s) => s.querySelector('i')?.textContent)).toEqual(['settings.special.on', 'settings.special.off'])
-    expect(statuses[0].querySelector('i')?.className).toBe('on')
+    // 12-05 史官退场:只剩卜算子一张卡
+    expect(statuses.map((s) => s.querySelector('strong')?.textContent)).toEqual(['settings.special.muse'])
+    expect(statuses.map((s) => s.querySelector('i')?.textContent)).toEqual(['settings.special.off'])
     expect(host.querySelector('.special-editor')).toBeNull()
     expect(host.querySelector('.special-save')).toBeNull()
     expect(host.querySelector('textarea')).toBeNull()
     expect(host.querySelectorAll('button')).toHaveLength(0) // 不可点:远端写不进去,不给任何可操作控件
   })
 
-  it('本机整份配置 → 照旧渲染编辑器(正对照)', async () => {
+  it('本机整份配置 → 只有卜算子的编辑器,没有史官卡与两卡切换(正对照)', async () => {
     vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
     await render()
     expect(host.textContent).not.toContain('specialUi.remoteOnly')
     expect(host.querySelector('.special-editor')).not.toBeNull()
     expect(host.querySelector('.special-agent-status')).toBeNull()
-    expect(host.querySelectorAll('.special-agent-nav > button')).toHaveLength(2)
+    expect(host.querySelector('.special-agent-nav')).toBeNull()
+    expect(host.textContent).not.toContain('settings.special.historian')
+    // 标题下一行「也负责记忆补记」;卜算子关着(FULL.muse.enabled=false)时写明照跑
+    const link = host.querySelector('[data-special-fillin]')!
+    expect(link.textContent).toContain('specialUi.fillIn')
+    expect(link.textContent).toContain('specialUi.fillInMuseOff')
   })
-  it('旧配置缺省开启自动图标，关闭后只保存改过的字段', async () => {
+
+  it('保存只发 muse 段(historian 的开关键会被引擎镜像成记忆设置)', async () => {
     vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
-    vi.mocked(api.saveSpecialConfig).mockResolvedValue({ ...FULL, historian: { ...FULL.historian, autoEmoji: false } })
+    vi.mocked(api.saveSpecialConfig).mockResolvedValue({ ...FULL, muse: { ...FULL.muse, enabled: true } })
     await render()
-    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="specialUi.autoEmoji"]')!
-    expect(toggle.getAttribute('aria-checked')).toBe('true')
-    await act(async () => toggle.click())
+    const toggle = host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="settings.special.muse"]')!
     expect(toggle.getAttribute('aria-checked')).toBe('false')
+    await act(async () => toggle.click())
     const save = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('specialUi.save'))!
     await act(async () => save.click())
-    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({ historian: { autoEmoji: false }, muse: {} })
+    expect(vi.mocked(api.saveSpecialConfig).mock.calls.at(-1)?.[1]).toEqual({ muse: { enabled: true } })
+    // 卜算子开了:那一行不再写「关着也照跑」
+    expect(host.querySelector('[data-special-fillin]')!.textContent).not.toContain('specialUi.fillInMuseOff')
+  })
+
+  it('点「去设置」跳到 设置 › 记忆', async () => {
+    vi.mocked(api.getSpecialConfig).mockResolvedValue({ config: FULL, defaults: { historianPrompt: 'default prompt' } })
+    const onOpenMemory = vi.fn()
+    await act(async () => root.render(React.createElement(SpecialAgentsTab, { cfg: { backendUrl: 'http://engine', token: 't' } as any, onOpenMemory })))
+    const go = host.querySelector<HTMLButtonElement>('[data-special-fillin] button')!
+    await act(async () => go.click())
+    expect(onOpenMemory).toHaveBeenCalledTimes(1)
   })
 })

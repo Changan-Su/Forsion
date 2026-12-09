@@ -19,6 +19,13 @@
  *     弹出的提示和一张新截图(和上一张不同 = 不是旧帧);press Enter;files 备好路径后点 <input type=file> 直接拿到文件
  *  14 (11-15)read 报开关的 pressed / 只读框的 read-only;命令等自己弹的框 → 几秒内回 pending,在框里点完它跑完;
  *     目标被通知盖住 → 先关通知再点;右下角的按钮被「这是沙箱」说明条盖住 → 先收起说明条再点(11-23);settings 打开设置窗口(s 引用、插件自绘面板),window "settings" 在里面动手、截图、关掉
+ *  15 (12-05)拓展:用户这份装着原插件(market-<uuid> 目录 + 它存的数据),起拓展的沙箱 → 原插件只拷包、保留目录名、不带数据,
+ *     沙箱配置里开拓展开关,状态 addon 报原插件找到了 + 用户那份开关是关的;落在原插件的 Space;拓展插进原插件视图的按钮
+ *     读得到、点得到;command 跑原插件的命令,拓展挂的 after 跟着跑;负对照 = 普通插件的沙箱里没有别的包、配置没写开关、addon = null
+ *     (12-06)15h 拓展的右栏卡不报「N 个视图」、不给「安装到我的 Forsion」,说叠在原插件上 + 不是造物项目的说明 + 开关关着的提示;
+ *     15i 负对照 = 换回普通插件,右栏卡照旧;15j 拓展的沙箱窗口顶条没有「安装」,换成「怎么加载」(普通插件的顶条有「安装」见 7e)
+ *     (12-06 第 7 步)15k 原插件自己 requiresPlugins 点名的随包内置包也播种进沙箱;15l 用户那份的原插件换了版本 → 再 start 时
+ *     沙箱重起、拷进去的是新版。两项各只改一样,各带一次「什么都没变 = 就地重载」的对照(按状态的 loads 认:新进程从 1 数)
  *  10 (`--focus`,仅 macOS,会真把窗口叫到前面几秒)「打开沙箱窗口」第一次、以及被别的窗口盖住之后再点一次,
  *     沙箱窗口都排在屏幕最前(读系统窗口列表的前后顺序)
  *
@@ -611,7 +618,140 @@ async function main() {
     const railStopped = await until(async () => /已停止/.test(await win.locator(railSel).first().textContent().catch(() => '')) && /重新启动/.test(await win.locator(railSel).first().textContent().catch(() => '')), 8_000)
     if (SHOT_DIR && railStopped) await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-rail-stopped.png') })
     check('13b 停了以后右栏卡变成「已停止」+「重新启动」', railStopped, await win.locator(railSel).first().textContent().catch(() => 'no card'))
+    // ── 15 (12-05)拓展:原插件从用户这份拷进沙箱,沙箱里开拓展开关;普通插件(负对照)照旧 ──
+    // 负对照先看:上面一路测的是普通插件,它的沙箱 home 里没有别的包,沙箱配置里也没写拓展开关
+    const plainCfg = JSON.parse(fs.readFileSync(path.join(SBX, 'userdata-dev', 'tangu-desktop-config.json'), 'utf8'))
+    const plainPlugins = fs.existsSync(path.join(SBX, 'home', 'plugins')) ? fs.readdirSync(path.join(SBX, 'home', 'plugins')).filter((n) => !n.startsWith('.')) : []
+    check('15a 负对照:普通插件的沙箱里没有别的包,配置里没有拓展开关(状态 addon = null 见 15g)',
+      plainPlugins.length === 0 && !('pluginAddonsEnabled' in plainCfg) && !fs.existsSync(path.join(SBX, 'addon-base.json')),
+      JSON.stringify({ plainPlugins, plainCfg }))
+    // 用户这份装着原插件(商店目录 market-<uuid>,带一份它存的数据),拓展是本机的作品项目
+    const BASE_FOLDER = 'market-0f0e5a1c-7b2d-4c8e-9a3f-1d2c3b4a5e6f'
+    const baseDir = path.join(home, 'plugins', BASE_FOLDER)
+    fs.mkdirSync(path.join(baseDir, 'spaces', 'base-shelf'), { recursive: true })
+    fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify({ id: 'sbx-base', name: 'Sandbox base', version: '1.2.0', apiVersion: 1, main: 'main.js' }))
+    fs.writeFileSync(path.join(baseDir, 'main.js'), `console.log('BASE_LOADED')
+ctx.registerView({ id: 'shelf', title: 'Base shelf', mount(el) {
+  const hdr = document.createElement('div'); hdr.className = 'base-hdr'
+  const h = document.createElement('h2'); h.textContent = 'Base shelf view'; hdr.append(h); el.append(hdr)
+  return () => hdr.remove()
+} })
+ctx.registerCommand({ id: 'base-ping', title: 'Base ping', run() { console.log('BASE_PING') } })
+return () => {}
+`)
+    fs.writeFileSync(path.join(baseDir, 'spaces', 'base-shelf', 'space.json'), JSON.stringify({
+      id: 'base-shelf', name: 'Base shelf', icon: 'boxes', version: '1.0.0',
+      layout: { main: [{ type: `plugin:${BASE_FOLDER}:shelf` }], left: [], right: [] }, requires: { views: [`plugin:${BASE_FOLDER}:shelf`] },
+    }))
+    fs.mkdirSync(path.join(home, 'plugins-data', BASE_FOLDER), { recursive: true })
+    fs.writeFileSync(path.join(home, 'plugins-data', BASE_FOLDER, 'data.json'), '{"secret":"BASE_DATA_STAYS_HOME"}')
+    const ADDON_ID = 'sbx-base-badge'
+    const ADDON = path.join(home, 'projects', ADDON_ID)
+    const ADDON_SBX = path.join(home, 'sandbox', ADDON_ID)
+    fs.mkdirSync(ADDON, { recursive: true })
+    fs.writeFileSync(path.join(ADDON, 'manifest.json'), JSON.stringify({ id: ADDON_ID, name: 'Base badge', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'sbx-base', minVersion: '1.0.0' } }))
+    fs.writeFileSync(path.join(ADDON, 'main.js'), `console.log('ADDON_LOADED')
+const shelf = ctx.base.view('shelf')
+const btn = document.createElement('button'); btn.textContent = 'Badge on'; btn.onclick = () => console.log('BADGE_CLICKED')
+shelf.insert('.base-hdr', btn, { id: 'badge' })
+ctx.base.commands.after('base-ping', () => console.log('AFTER_PING'))
+// 12-06:读沙箱窗口顶条(给人的那几块 agent 的 read 看不到,插件代码在同一个页面里读得到)
+ctx.registerCommand({ id: 'badge-chrome', title: 'Badge chrome', run() {
+  const bar = document.querySelector('[data-testid="sandbox-chrome"]')
+  console.log('CHROME ' + JSON.stringify({ text: bar ? bar.textContent : null, titles: bar ? [...bar.querySelectorAll('button')].map((b) => b.title) : [] }))
+} })
+// 沙箱里的拓展算本机做的:读原插件另存的 JSON 不被拒(沙箱没拷它的数据,所以是 null)
+ctx.base.data.read().then((d) => console.log('BASE_DATA ' + JSON.stringify(d)), (e) => console.log('BASE_DATA_ERR ' + (e && e.code) + ':' + (e && e.reason)))
+return () => {}
+`)
+    const addonPids = () => { try { return execFileSync('pgrep', ['-f', path.join(ADDON_SBX, 'userdata')], { encoding: 'utf8' }).trim().split('\n').filter(Boolean) } catch { return [] } }
+    const startedAddon = await exec('start', { dir: ADDON })
+    const ast = await until(async () => { const s = await status(); return s && s.pluginId === ADDON_ID && s.state === 'running' && s.addon?.found && s.logs.some((l) => l.text === 'ADDON_LOADED') && s }, 30_000)
+    check('15b 起拓展的沙箱:状态说原插件找到了(版本、目录)、用户那份开关是关的',
+      startedAddon.ok && !!ast && ast.addon.base === 'sbx-base' && ast.addon.folder === BASE_FOLDER && ast.addon.version === '1.2.0' && ast.addon.hostSwitch === false,
+      JSON.stringify({ err: startedAddon.error, addon: (await status())?.addon, state: (await status())?.state }))
+    const addonCfg = fs.existsSync(path.join(ADDON_SBX, 'userdata-dev', 'tangu-desktop-config.json')) ? JSON.parse(fs.readFileSync(path.join(ADDON_SBX, 'userdata-dev', 'tangu-desktop-config.json'), 'utf8')) : {}
+    const copied = path.join(ADDON_SBX, 'home', 'plugins', BASE_FOLDER)
+    check('15c 原插件只拷了包(保留 market 目录名),不带它的数据;沙箱里开了拓展开关',
+      fs.existsSync(path.join(copied, 'main.js')) && fs.existsSync(path.join(copied, 'spaces', 'base-shelf', 'space.json'))
+      && !fs.existsSync(path.join(ADDON_SBX, 'home', 'plugins-data')) && !listTree(ADDON_SBX).some((p) => /data\.json$/.test(p) && fs.readFileSync(path.join(ADDON_SBX, p), 'utf8').includes('BASE_DATA_STAYS_HOME'))
+      && addonCfg.pluginAddonsEnabled === true,
+      JSON.stringify({ copied: listTree(copied), cfg: addonCfg }))
+    // 状态的 spaces 只列被测插件(拓展)自己的,原插件的不算进去
+    const madeHere = await until(async () => { const t = ((await status())?.logs || []).map((l) => l.text); return t.find((x) => x.startsWith('BASE_DATA')) }, 10_000)
+    check('15c2 沙箱里的拓展算本机做的:读原插件另存的 JSON 不被拒,回 null(数据没拷进来)', madeHere === 'BASE_DATA null', String(madeHere))
+    // 用户在右栏看到的那张卡(12-06 起对拓展说对话):不报「0 个视图」、不给「安装到我的 Forsion」,说叠在哪个原插件上;
+    // 台架的拓展项目不在造物里 → 没有「在 Forsion 中加载」,写一行要从造物项目里加载;用户那份开关是关的 → 多一行去哪打开
+    const addonRail = await until(async () => { const tx = await win.locator(railSel).first().textContent().catch(() => ''); return /叠在 sbx-base 1\.2\.0 上/.test(tx) && /要从造物项目里加载/.test(tx) && tx }, 10_000)
+    console.log('ADDON_RAIL_CARD ' + (addonRail || await win.locator(railSel).first().textContent().catch(() => 'no card')))
+    check('15h 拓展的右栏卡:说叠在原插件上、没有「N 个视图」和「安装到我的 Forsion」;不是造物项目 → 不给加载按钮、写一行说明;用户那份开关关着 → 说去哪打开',
+      !!addonRail && !/安装到我的 Forsion|更新到我的 Forsion|个视图/.test(addonRail) && /测试性功能/.test(addonRail)
+      && await win.locator(`${railSel} button`, { hasText: '在 Forsion 中加载' }).count() === 0,
+      String(addonRail || await win.locator(railSel).first().textContent().catch(() => 'no card')))
+    if (SHOT_DIR && addonRail) await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-addon-rail-card.png') }).catch(() => {})
+    const landedBase = await until(async () => { const s = await status(); return s && s.spaces.length === 0 && s.activeSpace === 'base-shelf' && s }, 20_000)
+    check('15d 拓展自己没有 Space → 落在原插件的 Space 上', !!landedBase, JSON.stringify({ spaces: (await status())?.spaces, active: (await status())?.activeSpace }))
+    const addonRead = await until(async () => { const r = await exec('read', {}); const t = r.ok ? JSON.parse(r.text).action?.outline || '' : ''; return /Base shelf view/.test(t) && /\] button "Badge on"/.test(t) && t }, 20_000)
+    check('15e 拓展在原插件的视图里插的按钮在(大纲里读得到)', !!addonRead, String(addonRead || JSON.stringify(await exec('read', {}))).slice(0, 800))
+    if (SHOT_DIR) { const sh = await exec('screenshot'); saveShot('sandbox-addon-window.jpg', sh.image); await win.locator(railSel).first().screenshot({ path: path.join(SHOT_DIR, 'sandbox-addon-rail.png') }).catch(() => {}) }
+    const badgeRef = ((addonRead || '').match(/\[(e\d+)\] button "Badge on"/) || [])[1]
+    const badgeClick = badgeRef ? await exec('click', { target: badgeRef }) : { ok: false, error: 'no ref' }
+    const badgeAct = badgeClick.ok ? JSON.parse(badgeClick.text).action : null
+    const pingBase = await exec('command', { command: 'base-ping' })
+    // 状态的 logs 只收被测插件(拓展)自己的 console;after 只在原动作成功后跑,所以 AFTER_PING = 原插件的命令跑成了
+    const pinged15 = await until(async () => { const s = await status(); const t = (s?.logs || []).map((l) => l.text); return t.includes('AFTER_PING') && !t.includes('BASE_PING') }, 10_000)
+    check('15f 点得到拓展的按钮;command 跑得动原插件的命令(拓展挂的 after 跟着跑);logs 里只有拓展自己的',
+      !!badgeAct?.newLogs?.some((l) => l.text === 'BADGE_CLICKED') && pingBase.ok && !pingBase.error && pinged15,
+      JSON.stringify({ click: badgeClick.error || badgeAct?.newLogs, ping: pingBase.error, logs: (await status())?.logs?.slice(-8) }))
+    // 沙箱窗口顶条:拓展不给「安装」(装进 plugins/ 的不算本机做的),换成「怎么加载」;普通插件的顶条有「安装」见 7e
+    await exec('command', { command: 'badge-chrome' })
+    const chromeLog = await until(async () => ((await status())?.logs || []).map((l) => l.text).find((x) => x.startsWith('CHROME ')), 10_000)
+    let chromeSeen = null
+    try { chromeSeen = chromeLog ? JSON.parse(chromeLog.slice(7)) : null } catch { /* 下面报原文 */ }
+    check('15j 拓展的沙箱窗口顶条:没有「安装 / 更新」,换成「怎么加载」',
+      !!chromeSeen?.text && /怎么加载|How to load/.test(chromeSeen.text) && !/安装|更新|Install|Update/.test(chromeSeen.text)
+      && !chromeSeen.titles.some((x) => /安装到我的 Forsion|Install in my Forsion/.test(x)),
+      String(chromeLog))
+    // ── 15k / 15l(12-06 第 7 步;15h–15j 是沙箱卡那边的)原插件自己点名的内置包也播种;用户那份的原插件换了版本 → 再 start 重起、重拷 ──
+    // 两项各只改一样(15k 只改 requiresPlugins、15l 只改版本),免得一项靠另一项的机制过;各先 start 一次什么都没变的,
+    // 必须是就地重载(loads 往上加),再改、再 start 必须是新进程(loads 从 1 数;不靠 pgrep,Windows 上它是空的)
+    const BUILTIN = 'forsion-xuan' // 全平台、没有 Space、没有主进程半身的随包内置包
+    const addonPlugins = path.join(ADDON_SBX, 'home', 'plugins')
+    const pluginsNow = () => fs.existsSync(addonPlugins) ? fs.readdirSync(addonPlugins).filter((n) => !n.startsWith('.')).sort() : []
+    const baseManifest = (over) => fs.writeFileSync(path.join(baseDir, 'manifest.json'), JSON.stringify({ id: 'sbx-base', name: 'Sandbox base', version: '1.2.0', apiVersion: 1, main: 'main.js', ...over }))
+    const startAddon = async () => { const r = await exec('start', { dir: ADDON }); const s = r.ok ? JSON.parse(r.text) : null; return { r, s } }
+    const addonUp = (s) => !!s && s.pluginId === ADDON_ID && s.state === 'running' && !!s.addon?.found
+    const before15k = pluginsNow()
+    const same15k = await startAddon()
+    const rebuilt15k = await (async () => { baseManifest({ requiresPlugins: [BUILTIN] }); return startAddon() })()
+    const loaded15k = await until(async () => { const s = await status(); return s && s.logs.some((l) => l.text === 'ADDON_LOADED') && s }, 15_000)
+    const after15k = pluginsNow()
+    check('15k 原插件 requiresPlugins 点名了随包内置包(目录、版本都没变)→ 再 start 沙箱重起,那个内置包播种进来(没点名时不在)、别的内置包没播;拓展照样起得来',
+      JSON.stringify(before15k) === JSON.stringify([BASE_FOLDER]) && addonUp(same15k.s) && same15k.s.loads >= 2
+      && addonUp(rebuilt15k.s) && rebuilt15k.s.loads === 1 && !!loaded15k && JSON.stringify(after15k) === JSON.stringify([BASE_FOLDER, BUILTIN].sort())
+      && fs.existsSync(path.join(addonPlugins, BUILTIN, 'manifest.json')),
+      JSON.stringify({ before15k, after15k, loads: [same15k.s?.loads, rebuilt15k.s?.loads], err: same15k.r.error || rebuilt15k.r.error, addon: rebuilt15k.s?.addon }))
+    const same15l = await startAddon()
+    // 用户那份升级:商店原地换包,目录名不变、版本和文件变了,依赖不变
+    const rebuilt15l = await (async () => {
+      baseManifest({ version: '1.3.0', requiresPlugins: [BUILTIN] })
+      fs.appendFileSync(path.join(baseDir, 'main.js'), '\n// BASE_V130\n')
+      return startAddon()
+    })()
+    const copied15l = (() => { try { return { v: JSON.parse(fs.readFileSync(path.join(copied, 'manifest.json'), 'utf8')).version, main: fs.readFileSync(path.join(copied, 'main.js'), 'utf8').includes('BASE_V130') } } catch (e) { return { err: String(e) } } })()
+    check('15l 用户那份的原插件换了版本 → 再 start 沙箱重起(不是就地重载),拷进去的是新版本;什么都没变时仍是就地重载',
+      addonUp(same15l.s) && same15l.s.loads >= 2 && addonUp(rebuilt15l.s) && rebuilt15l.s.loads === 1 && rebuilt15l.s.addon.version === '1.3.0'
+      && copied15l.v === '1.3.0' && copied15l.main === true && JSON.stringify(pluginsNow()) === JSON.stringify([BASE_FOLDER, BUILTIN].sort()),
+      JSON.stringify({ loads: [same15l.s?.loads, rebuilt15l.s?.loads], addon: rebuilt15l.s?.addon, copied15l, plugins: pluginsNow(), err: same15l.r.error || rebuilt15l.r.error }))
+    // 换回普通插件:上一份拷进来的原插件随拓展的沙箱目录留着,但新沙箱不认它;拓展的沙箱进程退掉
     await exec('start', { dir: PLUGIN })
+    const back15 = await until(async () => { const s = await status(); return s && s.pluginId === PLUGIN_ID && s.state === 'running' && s.addon === null && s }, 25_000)
+    check('15g 换回普通插件:状态 addon = null,拓展那份沙箱进程退了', !!back15 && await until(() => addonPids().length === 0, 15_000),
+      JSON.stringify({ addon: (await status())?.addon, pids: addonPids() }))
+    // 负对照:换回普通插件,右栏卡照旧报视图、给装 / 更新 / 打开那一行,拓展那几行都没了
+    const plainRail = await until(async () => { const tx = await win.locator(railSel).first().textContent().catch(() => ''); return /个视图/.test(tx) && /安装到我的 Forsion|更新到我的 Forsion|在我的 Forsion 打开/.test(tx) && tx }, 10_000)
+    check('15i 负对照:换回普通插件 → 右栏卡照旧(视图数 + 安装 / 更新 / 打开),没有拓展那几行',
+      !!plainRail && !/叠在|造物项目|插件拓展/.test(plainRail), String(plainRail || await win.locator(railSel).first().textContent().catch(() => 'no card')))
     check('8b 关主进程之前,实际找到沙箱子进程', sandboxPids().length > 0)
     await app.close(); app = null
     const orphan = await until(() => sandboxPids().length === 0, 15_000)

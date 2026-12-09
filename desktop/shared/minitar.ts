@@ -53,6 +53,10 @@ function paxPath(data: Uint8Array): string | undefined {
     if (sp < 0) break;
     const len = parseInt(s.slice(i, sp), 10);
     if (!Number.isFinite(len) || len <= 0 || i + len > s.length) break;
+    // 合法记录的长度把自己的数字和空格也算在内,一定跨过 sp;跨不过就不再往下解(和上面几种坏记录一样)。
+    // 只往前挪 len 格会在同一串数字里一格格重扫到同一个空格,构造的包能让解析耗时随数据长度平方增长。
+    // 不抛错:长度按字节算、这里按字符下标切,值里有非 ASCII 字符时后面的记录会错位,合法的包也可能走到这里。
+    if (i + len <= sp) break;
     const record = s.slice(sp + 1, i + len - 1); // 去掉末尾 \n
     const eq = record.indexOf('=');
     if (eq > 0 && record.slice(0, eq) === 'path') return record.slice(eq + 1);

@@ -2,7 +2,7 @@
  *  `mobile/src/amadeus/vaultIndex.ts` 两份 VaultIndex 共用 —— 口径只许在这里改一处。纯 JS(+ yaml),不碰 IO。 */
 import { parse as parseYaml } from 'yaml'
 import { AMADEUS_FM_KEY, fmEntries } from './compiler/split'
-import { CODE_MASK, WIKILINK_RE, linkTarget, maskCode, normTag, parseWikiLinks, plainSnippet } from './links'
+import { CODE_MASK, WIKILINK_RE, linkTarget, maskCode, normTag, pageKey, parseWikiLinks, plainSnippet } from './links'
 import { findMarkLine } from './mdMarks'
 import type { BacklinkHit, MentionHit } from './ipc'
 
@@ -201,4 +201,35 @@ export function linkMentionInText(
   if (line.slice(hit.col, hit.col + hit.match.length) !== hit.match) return null
   const pos = start + hit.col
   return `${fileText.slice(0, pos)}[[${inner}]]${fileText.slice(pos + hit.match.length)}`
+}
+
+/** 一个「还没建的笔记」的双链名:全库有几篇链到它(count)、是哪几篇(from,最多 3 篇)。 */
+export interface UnresolvedLink { name: string; count: number; from: string[] }
+
+/** 全库指向**还没建的笔记**的双链名(Obsidian 同款:`[[Forsion]]` 写在哪儿都行,没有 Forsion.md 也照样进 `[[` 候选)。
+ *  是否解析得到与 resolvePageName 同口径:带路径的按整路径比,裸名按全库任一同名笔记(就近规则只决定解析到哪一篇,
+ *  不决定解析不解析得到)—— 所以这里不必逐条带来源重算,一遍集合查表即可(O(链接数))。
+ *  外链 / `app://` 等带协议的不算;附件 / 文件类名字(`x.pdf`)这里认不出(索引不知道库里有哪些文件),交给渲染端按文件表再筛。
+ *  按被链篇数从多到少、同数按名字;同名不分大小写合成一条,显示第一次遇到的写法。 */
+export function unresolvedLinkNames(entries: Iterable<{ path: string; links: string[] }>, pages: string[], limit = 2000): UnresolvedLink[] {
+  const pathKey = (p: string): string => p.replace(/\\/g, '/').replace(/\.md$/i, '').trim().toLowerCase().replace(/^\/+/, '')
+  const byName = new Set(pages.map(pageKey))
+  const byPath = new Set(pages.map(pathKey))
+  const out = new Map<string, UnresolvedLink>()
+  for (const e of entries) {
+    for (const raw of e.links) {
+      const name = raw.trim()
+      if (!name || /^[a-z][a-z0-9+.-]*:\/\//i.test(name)) continue
+      const withPath = /[\\/]/.test(name)
+      const key = withPath ? pathKey(name) : pageKey(name)
+      if (!key || (withPath ? byPath.has(key) : byName.has(key))) continue
+      const hit = out.get(key)
+      if (!hit) out.set(key, { name: withPath ? name.replace(/^\/+/, '') : name, count: 1, from: [e.path] })
+      else if (!hit.from.includes(e.path)) {
+        hit.count++
+        if (hit.from.length < 3) hit.from.push(e.path)
+      }
+    }
+  }
+  return [...out.values()].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, limit)
 }

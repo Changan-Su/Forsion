@@ -24,6 +24,7 @@ vi.mock('./systemIcon', () => ({
   keepMacIcon: mock.keepMac,
   keepWindowsIcon: mock.keepWindows,
   windowsProgramsFolders: async () => ['redirected-programs'],
+  windowsTaskbarFolders: async () => ['taskbar', 'implicit-taskbar'],
 }))
 import { registerStartupAppearance } from './startupAppearance'
 import { setHostRole } from './hostRole'
@@ -56,8 +57,8 @@ describe('desktop appearance persistence and OS icon', () => {
     const initializing = registerStartupAppearance(() => true).then(() => { ready = true })
     await vi.waitFor(() => expect(mock.keepWindows).toHaveBeenCalledWith(expect.objectContaining({
       appId: 'com.forsion.tangu-desktop2',
-      folders: expect.arrayContaining(['redirected-programs']),
-    }), null, expect.any(Function), 256))
+      folders: expect.arrayContaining(['redirected-programs', 'taskbar', 'implicit-taskbar']),
+    }), null, expect.any(Function), 256, true))
     expect(ready).toBe(false)
     finish()
     await initializing

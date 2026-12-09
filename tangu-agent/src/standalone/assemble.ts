@@ -133,7 +133,8 @@ export async function setupHost(
 export function buildBrain(cfg: StandaloneConfig, opts: { managedByDesktop?: boolean } = {}): { brain: CloudBrainServices; providers: DirectProvider[] } {
   const credential = cloudCredential(cfg);
   const amadeusToken = opts.managedByDesktop && !cfg.tokenFile ? managedAmadeusCredential(cfg.cloudUrl, cfg.token) : undefined;
-  const httpBrain = createHttpBrain({ cloudUrl: cfg.cloudUrl, token: credential, amadeusToken });
+  const httpBrain = createHttpBrain({ cloudUrl: cfg.cloudUrl, token: credential, amadeusToken,
+    desktopRouteFile: opts.managedByDesktop ? process.env.FORSION_DESKTOP_SERVICE_ROUTES : undefined });
   // 建 run 时记下当时的云端账号、恢复时核对(换了账号的不续、旧账号排队的不跑):services/cloudAccount.ts
   setCloudTokenSource(typeof credential === 'function' ? credential : () => credential);
   const providers = loadProviders(cfg);

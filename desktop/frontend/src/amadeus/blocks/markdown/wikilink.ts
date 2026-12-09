@@ -159,6 +159,13 @@ function dropAppRefWidget(node: Node): void {
   queueMicrotask(() => root.unmount())
 }
 
+/** 这一段在不在表格格子里(格子里的单条双链不画成页面行)。 */
+function inTableCell(state: EditorState, pos: number): boolean {
+  const $p = state.doc.resolve(pos)
+  for (let d = $p.depth; d > 0; d--) if (/^table/.test($p.node(d).type.name)) return true
+  return false
+}
+
 function buildDecorations(
   state: EditorState,
   onOpen: WikiOpen,
@@ -371,13 +378,19 @@ function buildDecorations(
       const kind = ok ? fileIconKind(m[1], target) : null // 文件类双链的类型图标(没解析到的不画)
       // 点击要交给 openWikiLink 的串(m 是循环变量,须逐条捕获,勿在闭包里读 m;口径见 wikiOpenArg,与键盘跟随同源)。
       const openArg = wikiOpenArg(m[1])
+      // 页面行(块转页面 / 斜杠「页面」/ 左栏新建子页面留下的那一段):一段里只有这一条、指向一篇已有笔记、不带锚 →
+      // 整段画成页面入口(图标 + 页名,方案 docs/ToBeImproved/块转页面与Notion借鉴方案_2026-12-04)。只换画法,落盘还是那行双链;
+      // 没解析到的照旧是灰字,表格格子里的不画(那是格子内容,不是一页的入口)。
+      const pageRow = !bang && ok && !!target && !anchor && !kind && node.type.name === 'paragraph'
+        && !s.slice(0, spFrom).trim() && !s.slice(spTo).trim() && !inTableCell(state, pos)
+      if (pageRow) decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'amx-pagerow' }))
       decos.push(Decoration.inline(from, to, { class: 'wikilink-src-hidden' }))
       decos.push(
         Decoration.widget(
           from,
           (view, getPos) => {
             const el = document.createElement('span')
-            el.className = ok ? 'wikilink' : 'wikilink wikilink-unresolved' // 未解析 → 黯淡,点击询问创建
+            el.className = ok ? (pageRow ? 'wikilink wikilink-page' : 'wikilink') : 'wikilink wikilink-unresolved' // 未解析 → 黯淡,点击询问创建
             el.setAttribute('role', 'link') // 读屏认得是链接(L-20;键盘跟随走 Alt+Enter,不给 tabindex —— 焦点留在正文里)
             el.setAttribute('data-wiki', target)
             stampSrc(el, getPos, spTo - spFrom)
@@ -387,6 +400,7 @@ function buildDecorations(
               ic.textContent = emoji
               el.append(ic, label)
             } else if (kind) el.append(fileIconEl(kind), label)
+            else if (pageRow) el.append(fileIconEl('file'), label) // 页面行没有 emoji 时用页面图标
             else el.textContent = label
             // 按键分流(L-11):只有无修饰键的左键原地跳转;⌘/Ctrl+左键、中键 → 新标签页;
             // 右键(含 mac 的 Ctrl+点击)不跳转 —— 同样 preventDefault(不落光标,免得这一行当场露出 `[[源码]]`),
@@ -413,7 +427,7 @@ function buildDecorations(
           // key 带解析态与 emoji:同 key 的 widget DOM 会被 ProseMirror 复用,状态翻转必须换 key 才会重建。
           // ⚠️ key **不带位置**(评审 P-04):带 from 的话在上方打一个字,下游 240 条双链每键整批重建。
           //    闭包里只留与位置无关的东西(openArg / label);位置戳由 stampSrc + syncPicked 现算。
-          { side: -1, ignoreSelection: true, key: `w:${m[0]}:${ok ? 1 : 0}:${emoji ?? ''}` },
+          { side: -1, ignoreSelection: true, key: `w:${m[0]}:${ok ? 1 : 0}:${emoji ?? ''}:${pageRow ? 1 : 0}` },
         ),
       )
       if (!img && to === cs + node.content.size) decos.push(inlinePreviewCaret(from, to, `wiki:${m[0]}`))
@@ -503,7 +517,9 @@ function syncPicked(view: EditorView): void {
 }
 
 /** ↑↓ 进入一条独占段双链时,浏览器会因为源码被 display:none 而把整段跳过去。
- *  在相邻文本块边界精确接住这一种形状,把光标送进 `[[…]]`;图片不在此列。 */
+ *  在相邻文本块边界精确接住这一种形状,把光标送到这一行的**行尾**(`]]` 后面),链接保持渲染;图片不在此列。
+ *  ⚠️ 别改回送进 `[[` 后面:那是 09-19 「整行露源码」时代的落点。11-03 起双链只在光标进到它里面时才露源码,
+ *  落在 `[[|名字]]` 就成了「光标跑到最前面、源码突然露出来」(12-04 用户实报;要改链接用 ← 走进去或右键「编辑链接」)。 */
 function adjacentPlainWiki(view: EditorView, dir: 'up' | 'down'): number | null {
   const sel = view.state.selection
   if (!(sel instanceof TextSelection) || !sel.empty || !sel.$head.parent.isTextblock) return null
@@ -514,20 +530,18 @@ function adjacentPlainWiki(view: EditorView, dir: 'up' | 'down'): number | null 
   } catch {
     if (dir === 'up' ? sel.$head.parentOffset !== 0 : sel.$head.parentOffset !== sel.$head.parent.content.size) return null
   }
-  const blocks: Array<{ pos: number; size: number; sourceFrom: number | null }> = []
+  const blocks: Array<{ pos: number; size: number; solo: boolean }> = []
   view.state.doc.descendants((node, pos) => {
     if (!node.isTextblock) return true
     const s = buildBlockString(node)
-    let sourceFrom: number | null = null
     WIKILINK_RE.lastIndex = 0
     const m = WIKILINK_RE.exec(s)
-    if (m && m.index === 0 && m[0].length === s.length) sourceFrom = pos + 1
-    blocks.push({ pos, size: node.nodeSize, sourceFrom })
+    blocks.push({ pos, size: node.nodeSize, solo: !!m && m.index === 0 && m[0].length === s.length })
     return false
   })
   const cur = blocks.findIndex((b) => sel.head > b.pos && sel.head < b.pos + b.size)
   const target = blocks[cur + (dir === 'up' ? -1 : 1)]
-  return target?.sourceFrom == null ? null : target.sourceFrom + 2
+  return target?.solo ? target.pos + target.size - 1 : null
 }
 
 /** ←/→ 贴着一条普通双链:自己走进它的源码一格(`]|]` / `[|[`),不交给浏览器。双链只在光标进到里面时才露源码(11-03),

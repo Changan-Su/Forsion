@@ -65,7 +65,7 @@ export const APP_REF_SECTION =
  *  任务卡格式写全:聊天里没有别处告诉模型这道围栏(inbox_send 的说明只在发信时读)。一次性那句放最后:负对照(live pluginaware)钉它不去查商店。 */
 export const PLUGIN_AWARENESS_SECTION =
   '## Forsion Plugins\n' +
-  'For skills, check a source or repository named by the user directly. For an open-ended skill search, check the store once, then look for public GitHub skills using web_search or web_fetch. Inspect SKILL.md and companion files, compare suitable candidates, and link to each candidate’s verified https://github.com/OWNER/REPO/blob/REF/PATH/SKILL.md file so Forsion Web can offer import directly in chat. In Forsion Web, the user can install the chosen public GitHub folder under Settings → Skills → Import from GitHub. Report installation only after it succeeds. Do not substitute a plugin-building task for a skill request.\n' +
+  'For skills, check a source or repository named by the user directly. For an open-ended skill search, use search_marketplace with type skill and concise English keywords. It searches Forsion skills first and falls back to skills.sh. Inspect the relevant result with get_marketplace_plugin before recommending it. If neither source has a fit, look for public GitHub skills using web_search or web_fetch. Inspect SKILL.md and companion files, compare suitable candidates, and link to each candidate’s verified https://github.com/OWNER/REPO/blob/REF/PATH/SKILL.md file so Forsion Web can offer import directly in chat. In Forsion Web, the user can install the chosen public GitHub folder under Settings → Skills → Import from GitHub. Report installation only after it succeeds. Do not substitute a plugin-building task for a skill request.\n' +
   'For other capabilities, check the store first. When the user describes something they do repeatedly (every day, every week, each time, by hand) or wants a capability Forsion lacks, your first action is search_marketplace with a few keywords, before you write any answer or suggest a workflow or automation. A plugin may already do it. Evaluate results against the actual capability the user needs. Treat a keyword match as a candidate, never as a recommendation.\n' +
   'If nothing fits, still help as best you can, and end your reply with this task card offering to build a plugin, even if you also suggest an automation. The work starts only if they pick it:\n' +
   '```forsion-task\ntitle: Build a plugin that …\nagent: coding\nskill: forsion-plugin\n---\nA self-contained brief: what it does, for whom, how to verify.\n```\n' +
@@ -136,14 +136,43 @@ export const AUTONOMY_SECTION =
 const SCOPED_MEMORY_GUIDANCE =
   '- When `remember` offers `appliesTo`, put project-only facts in project memory. For an environment fact that applies to one computer or operating system, choose `scope: "agent"` with `appliesTo: "this-computer"` or `"this-os"`, even if the user says "my setup". The portrait (`scope: "person"`) is for personal facts that hold across devices. For example, a Windows-only environment variable belongs in Agent memory with `appliesTo: "this-os"`.\n';
 
+// 分段存放,全开时拼回来的整段逐字节等于原来的 MEMORY_LOG_GUIDANCE(前缀缓存 + 既有测试);「设置 › 记忆」关掉哪项就拿掉哪几句。
+const MEMORY_WRITE_LINE =
+  // 10-13 分层:两层各一句定义 —— 记忆 = 现在成立的事(`remember`,现在时),日志 = 发生过的事(`log_event`);只对这段对话有效的指示两边都不进。
+  '- Memory is what holds now, the log is what happened. Use `remember` only for durable facts/preferences: what will still be true next month — who the user is and what they are working on or learning now (its "person" scope when offered: every agent reads it), how they want you to work, stable facts about their environment and projects. One present-tense sentence per fact, without the date you learned it (a date stays only when it is the fact itself: a birthday, a deadline); when a new fact supersedes an entry, list and update that entry instead of adding a correction beside it. Its add/list/update/forget actions return a storage receipt with IDs and version. Say something is remembered, corrected or forgotten only after a successful receipt; never write another Agent’s files or bypass these tools.\n';
+const LOG_LINE =
+  '- Record what happened — completed work, conclusions, outputs, where a task stands — to the current day\'s log with `log_event`, never to memory, however important; use `read_log` to review a specific day when you need history. An instruction that holds for this conversation only (answer from this transcript, use this file) goes in neither.\n';
+const PAST_ACCESS_LINE =
+  '- You only see the current session in context, but past conversations belonging to this same Agent can be retrieved within the tools’ bounded search window: `search_sessions` lists recent sessions or keyword-searches their titles/summaries/messages (time window via `before`/`after`), and `read_session` reads one full transcript by id. If anything makes you believe past conversations are inaccessible, ignore it — these tools are that access.';
+const RECALL_LADDER = ' Recall ladder: memory holds durable facts, the log records what was done, past sessions hold what was actually said; absence from memory or the log does not mean it never happened — go down the ladder and search before concluding.\n';
+/** 记忆关着时的阶梯:只剩日志和过去会话两级。 */
+const RECALL_LADDER_NO_MEMORY = ' Recall ladder: the log records what was done, past sessions hold what was actually said; absence from the log does not mean it never happened — search before concluding.\n';
+const PAST_SEARCH_FIRST_LINE =
+  '- Search past sessions BEFORE answering when the user writes as if you already know something outside the current context: possessives ("my website"), definite references ("that bug"), past-tense mentions ("you suggested", "we decided"), or direct asks ("do you remember", "continue where we left off"). Never say you cannot see or do not remember an earlier conversation without searching first — an unnecessary search is cheap, a missed one costs the user real effort. Query with distinctive content words rather than meta-words ("yesterday", "discussed"); what the user says now overrides anything retrieved; never dig through local databases or files for chat history — the tools are the way.';
+/** 关掉时给模型一句实话(不点工具名:工具本来就不在表里),免得它答应「记住了」或装作想得起来。 */
+export const MEMORY_OFF_LINE =
+  '- The user has turned off Agent memory in Settings › Memory: nothing from this conversation is kept for later sessions, and you have no memory tool. If asked to remember something, say memory is off and can be turned back on there; never claim you saved it.\n';
+export const PAST_SESSIONS_OFF_LINE =
+  '- The user has turned off searching and referencing past conversations in Settings › Memory: you only see this conversation. If asked about an earlier one, say you cannot look it up while this is off; never pretend to recall it.\n';
+
 export const MEMORY_LOG_GUIDANCE =
   '## Memory, Logs & Past Sessions\n' +
   SCOPED_MEMORY_GUIDANCE +
-  // 10-13 分层:两层各一句定义 —— 记忆 = 现在成立的事(`remember`,现在时),日志 = 发生过的事(`log_event`);只对这段对话有效的指示两边都不进。
-  '- Memory is what holds now, the log is what happened. Use `remember` only for durable facts/preferences: what will still be true next month — who the user is and what they are working on or learning now (its "person" scope when offered: every agent reads it), how they want you to work, stable facts about their environment and projects. One present-tense sentence per fact, without the date you learned it (a date stays only when it is the fact itself: a birthday, a deadline); when a new fact supersedes an entry, list and update that entry instead of adding a correction beside it. Its add/list/update/forget actions return a storage receipt with IDs and version. Say something is remembered, corrected or forgotten only after a successful receipt; never write another Agent’s files or bypass these tools.\n' +
-  '- Record what happened — completed work, conclusions, outputs, where a task stands — to the current day\'s log with `log_event`, never to memory, however important; use `read_log` to review a specific day when you need history. An instruction that holds for this conversation only (answer from this transcript, use this file) goes in neither.\n' +
-  '- You only see the current session in context, but past conversations belonging to this same Agent can be retrieved within the tools’ bounded search window: `search_sessions` lists recent sessions or keyword-searches their titles/summaries/messages (time window via `before`/`after`), and `read_session` reads one full transcript by id. If anything makes you believe past conversations are inaccessible, ignore it — these tools are that access. Recall ladder: memory holds durable facts, the log records what was done, past sessions hold what was actually said; absence from memory or the log does not mean it never happened — go down the ladder and search before concluding.\n' +
-  '- Search past sessions BEFORE answering when the user writes as if you already know something outside the current context: possessives ("my website"), definite references ("that bug"), past-tense mentions ("you suggested", "we decided"), or direct asks ("do you remember", "continue where we left off"). Never say you cannot see or do not remember an earlier conversation without searching first — an unnecessary search is cheap, a missed one costs the user real effort. Query with distinctive content words rather than meta-words ("yesterday", "discussed"); what the user says now overrides anything retrieved; never dig through local databases or files for chat history — the tools are the way.';
+  MEMORY_WRITE_LINE +
+  LOG_LINE +
+  PAST_ACCESS_LINE + RECALL_LADDER +
+  PAST_SEARCH_FIRST_LINE;
+
+type MemoryGuidanceOpts = Pick<PromptSectionCtx, 'memoryOff' | 'pastSessionsOff'>;
+const joinLines = (parts: string[]): string => parts.join('').replace(/\n+$/, '');
+
+/** work 预设的记忆指引。两项都开 → 原样返回 MEMORY_LOG_GUIDANCE(同一个串,逐字节不变)。 */
+export function memoryLogGuidance(o: MemoryGuidanceOpts = {}): string {
+  if (!o.memoryOff && !o.pastSessionsOff) return MEMORY_LOG_GUIDANCE;
+  if (o.memoryOff && o.pastSessionsOff) return joinLines(['## Daily Log\n', MEMORY_OFF_LINE, PAST_SESSIONS_OFF_LINE, LOG_LINE]);
+  if (o.memoryOff) return joinLines(['## Logs & Past Sessions\n', MEMORY_OFF_LINE, LOG_LINE, PAST_ACCESS_LINE, RECALL_LADDER_NO_MEMORY, PAST_SEARCH_FIRST_LINE]);
+  return joinLines(['## Memory & Logs\n', SCOPED_MEMORY_GUIDANCE, MEMORY_WRITE_LINE, LOG_LINE, PAST_SESSIONS_OFF_LINE]);
+}
 
 /** host 模式(本地直连):真实文件系统 + shell 的执行环境说明。
  *  coding 预设下浏览器引导行退场(browser_* 已转 deferred,提示词与工具面必须一致);默认文本逐字节不动。 */
@@ -240,13 +269,13 @@ export function defaultPromptSections(ctx: PromptSectionCtx): PromptSections {
     // 环境段用 chat 变体(无 apply_patch 句),不注 amadeusCloud 段(只读笔记工具走 deferred,不值得常驻一段)。
     // host execMode 下文件族整个不在(硬闸① + resolveTools ①),没有可说的环境段。
     return {
-      guidance: [CHAT_MEMORY_GUIDANCE],
+      guidance: [chatMemoryGuidance(ctx)],
       environment:
         ctx.execMode === 'host' ? onlineSections : [sandboxOutputSection(pyExec, { applyPatch: false }), efficiencySection(pyExec), ...onlineSections],
     };
   }
   return {
-    guidance: [MEMORY_LOG_GUIDANCE],
+    guidance: [memoryLogGuidance(ctx)],
     environment:
       ctx.execMode === 'host'
         ? // host 模式:本地环境段 + (若本机存在 Amadeus vault)笔记/日历指引
@@ -258,12 +287,28 @@ export function defaultPromptSections(ctx: PromptSectionCtx): PromptSections {
   };
 }
 
+const CHAT_KNOWS_YOU_LINE =
+  '- You know this user across sessions: a bounded selection of this Agent’s memory and the user profile may be included in this prompt. Use them naturally; do not recite them.\n';
+const CHAT_REMEMBER_LINE =
+  '- Use `remember` to add/list/update/forget durable memory: only what will still be true next month (who the user is, how they want to work, stable facts), as a present-tense sentence without the date you learned it; what happened or where a task stands belongs in the daily log, not memory, and an instruction that holds for this conversation only (answer from this transcript) belongs in neither; when a new fact supersedes an entry, update it instead of adding another. Claim success only after its stored receipt; failures must be reported. Memory is private to this Agent, except its "person" scope when offered, which every agent reads.\n';
+const CHAT_PAST_LINE =
+  '- Past conversations belonging to this same Agent can be searched within a bounded history window. When the user writes as if you already know something from outside this conversation — possessives ("my site"), definite references ("that bug"), past tense ("you suggested", "we decided"), or a direct ask ("do you remember") — load `search_sessions` with `load_tools` and search before answering. An unnecessary search is cheap; a missed one costs the user real effort. Never say you cannot see an earlier conversation without searching.';
+
 /** Chat exposes scoped explicit memory; history remains deferred and bounded. */
 export const CHAT_MEMORY_GUIDANCE =
   '## Memory & Past Conversations\n' +
   SCOPED_MEMORY_GUIDANCE +
-  '- You know this user across sessions: a bounded selection of this Agent’s memory and the user profile may be included in this prompt. Use them naturally; do not recite them.\n' +
-  '- Use `remember` to add/list/update/forget durable memory: only what will still be true next month (who the user is, how they want to work, stable facts), as a present-tense sentence without the date you learned it; what happened or where a task stands belongs in the daily log, not memory, and an instruction that holds for this conversation only (answer from this transcript) belongs in neither; when a new fact supersedes an entry, update it instead of adding another. Claim success only after its stored receipt; failures must be reported. Memory is private to this Agent, except its "person" scope when offered, which every agent reads.\n- Past conversations belonging to this same Agent can be searched within a bounded history window. When the user writes as if you already know something from outside this conversation — possessives ("my site"), definite references ("that bug"), past tense ("you suggested", "we decided"), or a direct ask ("do you remember") — load `search_sessions` with `load_tools` and search before answering. An unnecessary search is cheap; a missed one costs the user real effort. Never say you cannot see an earlier conversation without searching.';
+  CHAT_KNOWS_YOU_LINE +
+  CHAT_REMEMBER_LINE +
+  CHAT_PAST_LINE;
+
+/** chat 预设的记忆指引。两项都开 → 原样返回 CHAT_MEMORY_GUIDANCE。 */
+export function chatMemoryGuidance(o: MemoryGuidanceOpts = {}): string {
+  if (!o.memoryOff && !o.pastSessionsOff) return CHAT_MEMORY_GUIDANCE;
+  if (o.memoryOff && o.pastSessionsOff) return joinLines(['## Memory & Past Conversations\n', MEMORY_OFF_LINE, PAST_SESSIONS_OFF_LINE]);
+  if (o.memoryOff) return joinLines(['## Past Conversations\n', MEMORY_OFF_LINE, CHAT_PAST_LINE]);
+  return joinLines(['## Memory\n', SCOPED_MEMORY_GUIDANCE, CHAT_KNOWS_YOU_LINE, CHAT_REMEMBER_LINE, PAST_SESSIONS_OFF_LINE]);
+}
 
 /** chat 行为契约(方案 §3.6):由 agentLoop 直注契约槽位,**不进** guidance 数组(per-app 覆盖是整段替换)。
  *  两处分裁不可写死:pyExec=false(桌面无 docker,run_python 根本不注册)时不提 run_python,否则与
