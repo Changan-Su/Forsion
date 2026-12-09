@@ -4,7 +4,9 @@
  */
 import { amadeus } from '@amadeus/api'
 import { dropPluginCloudData, pluginDataSyncOn } from '@amadeus/plugins/pluginDataSync'
-import { dropPluginPrefs, pluginPrefs, pluginVaultFolder } from '@amadeus/plugins/pluginStore'
+import { dropPluginPrefs, pluginPrefs, pluginVaultFolder, usePluginStore } from '@amadeus/plugins/pluginStore'
+import { isAdapterAddon } from '@amadeus/plugins/addons/adapter'
+import { basesOfAddon } from '@amadeus/plugins/addons/control'
 import type { AmadeusPlugin } from '@amadeus/plugins/types'
 import { translate } from '../i18n'
 import { ipcErrorText } from '../ipcError'
@@ -39,7 +41,7 @@ function uninstallUnavailable(): false {
 
 /** Forsion 插件:文件 + 设置(可留)+ 库里的工作文件夹(勾了才挪)进回收站(主进程挪,restorer=desktop)。
  *  engine = 引擎连着(内嵌引擎插件要先关、卸完重扫);onGone 在文件已经挪走后调(详情页据此退回列表)。返回 false = 没卸成(已提示)。 */
-export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opts: { keepSettings: boolean; moveVault: boolean; keepOld?: boolean; reason?: string }, hooks: { engine: boolean; onGone?: () => void; onEngineReload?: () => void; storeItemId?: string }): Promise<boolean> {
+export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opts: { keepSettings: boolean; moveVault: boolean; keepOld?: boolean; reason?: string; adapters?: readonly string[] }, hooks: { engine: boolean; onGone?: () => void; onEngineReload?: () => void; storeItemId?: string }): Promise<boolean> {
   const remove = amadeus.uninstallPlugin
   if (!remove) return uninstallUnavailable()
   const ids = p.bundle?.enginePlugins ?? []
@@ -72,6 +74,9 @@ export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opt
   if (r?.dirName) void window.tangu?.marketForget?.('amadeus-plugin', r.dirName).catch(() => {}) // 商店装的:撤掉安装记录
   hooks.onGone?.()
   await reloadPluginsAndAnnounce() // 设置是独立浮窗:主窗 / 分离窗里跑着的那份实例靠广播拆
+  // 适配拓展(第 2 期第 5 步):确认框里列为「跟着进回收站」的那几个,原插件卸掉之后按此刻的插件表再核一遍(两个原插件真的都不在了、
+  // 不是开发副本)才挪,设置保留(和原插件的「保留设置」无关:它自己的设置留着,从回收站恢复就能接着用)
+  if (opts.adapters?.length) await trashOrphanAdapters(opts.adapters)
   void loadUserSpaces() // 撤下其内嵌 Space
   if (ids.length) {
     // 引擎 10-02 起热插拔:重扫发现目录没了就运行期撤掉内嵌插件(依赖它们的先休眠),不用重启。旧引擎(不给 reloadedIds)
@@ -88,6 +93,23 @@ export async function uninstallForsionPlugin(p: AmadeusPlugin, name: string, opt
   }
   notifyUninstalled(translate('settings.amadeusPlugins.uninstalled', { name }), name, r?.trashId ? { id: r.trashId, kind: 'plugin', restorer: 'desktop' } : null)
   return true
+}
+
+async function trashOrphanAdapters(ids: readonly string[]): Promise<void> {
+  const remove = amadeus.uninstallPlugin
+  if (!remove) return
+  const plugins = usePluginStore.getState().plugins
+  for (const id of ids) {
+    const a = plugins.find((x) => x.id === id)
+    if (!a || !isAdapterAddon(a) || a.dev || basesOfAddon(a, plugins).length) continue
+    try {
+      await remove(a.id, { keepSettings: true })
+      panelToast(translate('settings.amadeusPlugins.addons.adapterTrashed', { name: a.name || a.id }))
+    } catch (e) {
+      panelToast(ipcErrorText(e), true)
+    }
+  }
+  await reloadPluginsAndAnnounce()
 }
 
 /** 旧副本自己的工作文件夹(库里)。和商店那份落在同一个文件夹(两份同名,都认旧式的 Plugins/<显示名>)时不算它的:

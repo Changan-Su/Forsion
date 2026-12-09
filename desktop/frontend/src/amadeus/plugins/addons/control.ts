@@ -384,6 +384,17 @@ export function addonsOf(baseId: string, plugins: readonly AmadeusPlugin[]): Ama
   return sortByAddonOrder(list, addonControlState().order[baseId], (p) => p.id)
 }
 
+/** 卸载原插件 `base` 时,叠在它上面的适配拓展各怎么办(第 2 期第 5 步):另一个原插件还装着 → 留着(变成「等它装上」);
+ *  另一个也不在了 → 跟着进回收站(goes)。开发副本永远留着(宿主不删用户项目里的东西)。单原插件的拓展不在这里(它们卸载时
+ *  一向不连带,第 1 期方案里「问一句、缺省一起进回收站」没做,这一步也不改)。「插件拓展」关着 = 空(一个 key 都不读)。 */
+export function adapterUninstallPlan(base: AmadeusPlugin, plugins: readonly AmadeusPlugin[]): { addon: AmadeusPlugin; goes: boolean; other?: AmadeusPlugin }[] {
+  if (!addonsEnabled() || base.extends?.length) return []
+  return addonsOf(base.id, plugins).filter(isAdapterAddon).map((addon) => {
+    const other = basesOfAddon(addon, plugins).find((b) => b.id !== base.id)
+    return { addon, goes: !other && !addon.dev, ...(other ? { other } : {}) }
+  })
+}
+
 /** 熔断那条记录(只认这一版的;开发副本不熔断,同 id 同版本的安装版留下的记录也不算)。 */
 export function addonHold(p: AmadeusPlugin): AddonHold | undefined {
   if (p.dev) return undefined

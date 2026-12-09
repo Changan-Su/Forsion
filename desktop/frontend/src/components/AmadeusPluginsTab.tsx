@@ -58,7 +58,7 @@ import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
 import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
 import { addonCommandRows } from '../amadeus/plugins/addons/host'
-import { addonUserEnabled } from '../amadeus/plugins/addons/control'
+import { adapterUninstallPlan, addonUserEnabled } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -990,8 +990,10 @@ const PluginDetail: React.FC<{
   // 库里的工作文件夹缺省留着(可勾「一并移到回收站」);删完 6 秒内可撤销。
   const [askUninstall, setAskUninstall] = useState(false)
   const [storageUsage, setStorageUsage] = useStorageUsage(p.id)
+  // 叠在它上面的适配拓展(第 2 期第 5 步):确认框里列出各自去留,跟着进回收站的那几个交给卸载那一半
+  const adapterPlan = askUninstall ? adapterUninstallPlan(p, usePluginStore.getState().plugins) : []
   const uninstall = (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: string }): Promise<boolean> =>
-    uninstallForsionPlugin(p, pluginDisplayName(p, locale), opts, { engine: !!cfg, onGone: onBack, onEngineReload })
+    uninstallForsionPlugin(p, pluginDisplayName(p, locale), { ...opts, adapters: adapterPlan.filter((x) => x.goes).map((x) => x.addon.id) }, { engine: !!cfg, onGone: onBack, onEngineReload })
 
   /** 撤下开发副本:关掉产物的 devLoad 开关,再只重载这一个 id —— 有安装版的话它会在同一拍回来。
    *  刻意不走 amadeus.uninstallPlugin:开发副本在用户自己的项目目录里,宿主绝不去删它。 */
@@ -1062,6 +1064,7 @@ const PluginDetail: React.FC<{
         )}
         {askUninstall && <PluginUninstallDialog
           name={pluginDisplayName(p, locale)}
+          adapters={adapterPlan.map((x) => ({ name: pluginDisplayName(x.addon, locale), goes: x.goes, ...(x.other ? { other: pluginDisplayName(x.other, locale) } : {}) }))}
           warning={runningDependents(p.id).length ? t('settings.amadeusPlugins.uninstallDependents', { name: pluginDisplayName(p, locale), list: runningDependents(p.id).map((x) => pluginDisplayName(x, locale)).join(t('common.listSep')) }) : undefined}
           vaultFolder={pluginVaultFolder(p.id, p.name)}
           cloudData={pluginDataSyncOn(p)}
