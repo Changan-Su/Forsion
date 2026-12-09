@@ -2,6 +2,21 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.5 (2026-12-09)
+
+This release includes everything in 2.14.5-beta.1; see the next section. Also:
+
+- **Notes** — The block menu can turn a block into its own page, is searchable, and supports common Notion block shortcuts. Wiki links are smoother to follow: Mini can go back and forward, pages that do not exist yet appear as candidates, the file tree and tab bar follow along, and the context menu can rename, open in Mini, reveal or copy as a wiki link. Renaming a note, folder or online database updates the links that point to it. Selected blocks show as one continuous light background. In narrow windows, the slash preview card, @ panel, wiki link hover card and "Turn into" submenu no longer cover each other or spill out of the window.
+- **Memory** — "Settings › Memory" keeps the memory switches on one page. Memory catch-up, turn accounting and titles are handled by Muse, and Historian no longer appears separately.
+- **Sync** — Vault sync intervals can be customized, and each vault can have its own; vaults synced to Penzor Cloud have a minimum interval. A file that fails to sync is reported once, with the reason. When two devices change different fields of the same event, both changes are kept.
+- **Network routes** — Each cloud service can pick the Beijing or Hong Kong route automatically, or you can pin one.
+- **Skills** — The store and Tangu look for Forsion skills first, and can install skills directly from skills.sh.
+- **Browser actions** — You can allow the assistant to act on a site in your own browser tabs; sub-agents and concurrent runs use the same approval. Web content the assistant reads is treated as untrusted, so instructions on a page are not taken as your requests.
+- **Windows** — With Computer Use 0.7.10, Windows screenshots are more reliable and input only reaches the target window. When a task ends, focus returns to the window you were using, and an App Dock follows the target window. Desktop and taskbar icons refresh after you change the appearance.
+- **Desktop** — Mouse side buttons go back and forward. Settings search keeps the jump target in view. Fixes online vault folders that hung while loading, some notes that would not open, and the Muse inbox raising the same email again.
+- **Unit** — Choose the install folder and upload plugin packages; on the web, switch between public Unit entries from the account panel.
+- Bundles Tangu engine 2.14.14, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.20.
+
 ## 2.14.5-beta.1 (2026-12-04)
 
 Available to users who opt in to preview updates.
