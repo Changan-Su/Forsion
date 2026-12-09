@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { composeVaultSync } from '../../../../shared/vaultSync'
 import { CHANNEL_MISSING, EXTEND_UNAVAILABLE, normalizeReply } from './client'
 import { isPlaceholderReview, v2Feed, v2Roots } from './feed'
+import { takeSyncNotices } from '../syncNotices'
 import { isDesktopExtendOff, isLegacySync, modeFrom, modeFromStatus, setSyncMode, useSyncMode } from './mode'
 import { parseSyncFocus } from './openSyncSettings'
 import { addedItems, closureItems, isExcluded, mergeScope, rebaseScope, removeItem, scopeCovers, topLevelEntries } from './scope'
@@ -71,6 +72,28 @@ describe('v2 feed', () => {
     expect(v2Feed(binding({ state: 'needs-choice' })).phase).toBe('paused')
     expect(v2Feed(binding({ status: { ...binding().status, phase: 'error', error: 'not_signed_in' } })).phase).toBe('signed-out')
     expect(v2Feed(binding({ status: { ...binding().status, phase: 'error', error: 'fetch failed' } })).phase).toBe('offline')
+  })
+  it('error 只是有文件在失败退避:这一路不算出错(那几个在 failures 里),一件事只弹一条通知', () => {
+    const failing = { path: 'board.excalidraw.md', reason: 'failed' as const, code: 'CLOUD_CHANGED', retryAt: 70_000 }
+    const errored = (status: Partial<SB['status']>, failures = [failing]) => binding({ status: { ...binding().status, phase: 'error', failures: 1, error: 'Cloud file changed during download', ...status }, failures } as Partial<SB>)
+    // 新 Extend:errorScope 说了算(失败条目带的是码,和报错原文对不上也照样认)
+    const files = v2Feed(errored({ errorScope: 'files' }))
+    expect(files.phase).toBe('idle'); expect(files.error).toBeNull(); expect(files.failures).toEqual([failing])
+    expect(v2Feed(errored({ errorScope: 'round' })).phase).toBe('error')
+    // 老 Extend 没有 errorScope:失败条目没带码时 code 就是报错原文,拿它比
+    expect(v2Feed(errored({}, [{ ...failing, code: 'Cloud file changed during download' }])).phase).toBe('idle')
+    expect(v2Feed(errored({}, [{ ...failing, code: 'EACCES' }])).phase).toBe('error') // 比不上:照旧当整路出错
+    expect(v2Feed(errored({}, [])).phase).toBe('error')
+    // 没登录 / 连不上照旧先认,不因为 errorScope = files 被降成 idle
+    expect(v2Feed(errored({ errorScope: 'files', error: 'fetch failed' })).phase).toBe('offline')
+    expect(v2Feed(errored({ errorScope: 'files', error: 'not_signed_in' })).phase).toBe('signed-out')
+    // 通知:一轮跑完只有文件那一条(原来进 error 还要再弹一条「同步出错」)
+    const idle = v2Feed(binding()), running = v2Feed(binding({ status: { ...binding().status, phase: 'transferring' } }))
+    let r = takeSyncNotices(null, [idle]); r = takeSyncNotices(r.memo, [running])
+    r = takeSyncNotices(r.memo, [files])
+    expect(r.notices.map((n) => n.kind)).toEqual(['failed', 'done'])
+    const old = takeSyncNotices(takeSyncNotices(takeSyncNotices(null, [idle]).memo, [running]).memo, [v2Feed(errored({ errorScope: 'round' }))])
+    expect(old.notices.map((n) => n.kind)).toEqual(['error', 'failed']) // 整路级的照旧两条都说
   })
   it('等你定:没有清单(U-2 之前)给占位条目,只算数', () => {
     const f = v2Feed(binding({ status: { ...binding().status, held: 2 } }))

@@ -112,6 +112,12 @@ export function unfoldAllTr(state: EditorState): Transaction | null {
   return setFoldsTr(state, [], [])
 }
 
+/** ⌘⌥T(Notion「展开 / 收起全部」):有折起的就全部展开,一个都没折就全部折叠。 */
+export function foldAllToggleTr(state: EditorState): Transaction | null {
+  const cur = foldSets(state)
+  return cur.headings.length || cur.lists.length ? unfoldAllTr(state) : foldAllTr(state)
+}
+
 const BUILD: Record<FoldCommandKind, (state: EditorState) => Transaction | null> = { toggle: toggleFoldTr, foldAll: foldAllTr, unfoldAll: unfoldAllTr }
 
 function runOn(view: EditorView, kind: FoldCommandKind): void {

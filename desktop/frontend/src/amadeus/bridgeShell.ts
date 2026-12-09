@@ -23,7 +23,7 @@ const subscriptions = new Set<PropertyKey>([
 const localOnly = new Set<PropertyKey>([
   'listVaults', 'listVaultsForMenu', 'vaultSyncActions', 'vaultDefaultParent', 'vaultEnsureDefaultParent',
   'vaultCreate', 'vaultRollback', 'vaultFileHashes', 'onlineLandingTrack', 'forgetVault', 'revealVault', 'moveSyncVaultPin',
-  'readPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'openPluginsFolder',
+  'readPluginData', 'peekPluginData', 'writePluginData', 'pluginStorage', 'pluginStorageUrl', 'listPlugins', 'openPluginsFolder',
   'scaffoldSamplePlugin', 'uninstallPlugin', 'pluginNetRequest', 'pluginSecrets', 'bundleAgentOwned',
 ])
 

@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react'
 import { AppWindow, Camera, CircleAlert, CircleCheck, Download, FlaskConical, Loader2, PackageCheck, Play, RefreshCw, RotateCcw, Settings, TriangleAlert } from 'lucide-react'
-import { installButton, installErrorText } from '../../sandbox/sandboxInstall'
+import { addonNotCreationText, installButton, installErrorText, isAddonBaseMissingError, statusAddons, useAddonLoad } from '../../sandbox/sandboxInstall'
 import { registerMessages, useI18n } from '../../i18n'
 import { SummaryCard } from './TaskSummary'
 import type { PluginSandboxState } from '../../types'
@@ -85,6 +85,13 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
   const version = live.running ? live.version : live.last?.version
   const dir = live.running ? live.dir : live.last?.dir
   const bad = state === 'failed' || state === 'blocked'
+  // 被测的是拓展(12-06):「N 个视图」换成叠在谁上面,不给「安装」;造物项目给「在 Forsion 中加载」(和造物那颗同一条路)
+  const addon = st?.addon ?? null
+  // 适配拓展(12-09)两个原插件:缺的是哪个就说哪个,都在才算「叠上了」;单原插件 = [addon],和以前一样
+  const addons = statusAddons(st)
+  const missingBase = addons.find((a) => !a.found)
+  const baseFound = !!addon && !missingBase
+  const load = useAddonLoad(dir ?? '', live.pluginId ?? '', !!api && baseFound && state === 'running', t)
   const tag = state === 'running' ? t('sandbox.card.running') : state === 'starting' ? t('sandbox.card.starting')
     : state === 'failed' ? t('sandbox.card.failed') : state === 'blocked' ? t('sandbox.card.blocked') : t('sandbox.card.stopped')
   const ago = (at: number): string => {
@@ -107,7 +114,9 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
   const row = (key: string, icon: React.ReactNode, text: string, end: string, onClick?: () => void, disabled = false) => onClick
     ? <button key={key} type="button" className="t2-tsum-row act" disabled={disabled} onClick={onClick}>{icon}<span className="t2-tsum-row-tx">{text}</span>{end && <span className="t2-tsum-hits">{end}</span>}</button>
     : <div key={key} className="t2-tsum-row">{icon}<span className="t2-tsum-row-tx">{text}</span>{end && <span className="t2-tsum-hits">{end}</span>}</div>
-  const errorText = st?.blocked || st?.setupError || st?.mountErrors[0]?.message || ''
+  // 拓展没找到原插件:子进程写进 setupError 的那句英文是给模型的,这里说人话
+  const errorText = missingBase && isAddonBaseMissingError(st) ? t('sandbox.addon.noBase', { base: missingBase.base })
+    : st?.blocked || st?.setupError || st?.mountErrors[0]?.message || ''
   const op = live.running && live.lastOp && OPS.has(live.lastOp.op) ? live.lastOp : null
   const ib = installButton(live.running ? (live.installed ?? st?.installed ?? null) : null)
 
@@ -122,7 +131,30 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
           <img src={shot} alt="" />
         </button>
       )}
-      {state === 'running' && st && (
+      {st && addon && (state === 'running' || (bad && baseFound)) && (
+        <div className={`sbx-fact ${st.errorCount || !baseFound ? 'bad' : 'ok'} sbx-rail-fact`} data-sandbox-addon="base">
+          {st.errorCount || !baseFound ? <CircleAlert size={13} /> : <CircleCheck size={13} />}
+          <span>{baseFound
+            ? (addons.length > 1
+              ? t('sandbox.addon.railOn', { base: addons.map((a) => `${a.base}${a.version ? ` ${a.version}` : ''}`).join(t('common.listSep')), version: '', errors: st.errorCount })
+              : t('sandbox.addon.railOn', { base: addon.base, version: addon.version ? ` ${addon.version}` : '', errors: st.errorCount }))
+            : t('sandbox.addon.noBase', { base: (missingBase ?? addon).base })}</span>
+        </div>
+      )}
+      {/* 拓展的动作紧跟在「叠在谁上面」下面:右栏卡身有高度上限,放到开关提示、最近一步后面会被压到折线以下 */}
+      {state === 'running' && addon && (load.creation === false
+        ? <div className="sbx-rail-note" data-sandbox-addon="not-creation">{addonNotCreationText(t)}</div>
+        : load.creation && (load.loaded && !load.error
+          ? row('loaded', <PackageCheck size={14} />, t('sandbox.addon.loaded'), '')
+          : <>
+            {row('load', load.busy ? <Loader2 size={14} className="spin" /> : <Play size={14} />, t('studio.sandbox.load'), '', () => void load.load(), load.busy)}
+            <div className="sbx-rail-note" data-sandbox-addon="trust">{t('sandbox.addon.trust')}</div>
+          </>))}
+      {!!load.error && <div className="sbx-rail-note" data-sandbox-addon="error">{load.error}</div>}
+      {state !== 'stopped' && addon?.hostSwitch === false && (
+        <div className="sbx-fact warn sbx-rail-fact" data-sandbox-addon="switch"><TriangleAlert size={13} /><span>{t('sandbox.addon.railSwitchOff')}</span></div>
+      )}
+      {state === 'running' && st && !addon && (
         <div className={`sbx-fact ${st.errorCount ? 'bad' : st.views.length ? 'ok' : 'warn'} sbx-rail-fact`}>
           {st.errorCount ? <CircleAlert size={13} /> : st.views.length ? <CircleCheck size={13} /> : <TriangleAlert size={13} />}
           <span>{st.spaces[0]
@@ -134,7 +166,7 @@ export function SandboxRailCard({ live, sessionId, open, onToggle, bodyCap, sque
       {state === 'stopped' && row('restart', spin('start', <Play size={14} />), t('sandbox.card.restart'), t(`sandbox.rail.stopped.${live.last?.reason ?? 'stopped'}`), () => void run('start'), !!busy || !dir)}
       {bad && row('open', <AppWindow size={14} />, t('sandbox.card.open'), st?.errorCount ? String(st.errorCount) : '', () => void api?.show())}
       {bad && row('reset', spin('reset', <RotateCcw size={14} />), t('sandbox.card.reset'), '', () => void run('reset'), !!busy)}
-      {state === 'running' && (ib === 'done'
+      {state === 'running' && !addon && (ib === 'done'
         ? row('installed', <PackageCheck size={14} />, t('sandbox.inst.open'), t('sandbox.inst.installedShort'), () => void api?.openInstalled(live.pluginId ?? ''))
         : ib === 'blocked'
           ? row('plugin-settings', <Settings size={14} />, t('sandbox.inst.openSettings'), '', () => void api?.openInstalled(live.pluginId ?? '', true))

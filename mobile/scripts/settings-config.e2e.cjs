@@ -111,6 +111,7 @@ async function main() {
       await page.waitForTimeout(400)
     }
     const tap = async (locator, what) => {
+      await locator.scrollIntoViewIfNeeded()
       const b = await locator.boundingBox()
       if (!b) throw new Error(`目标不可见: ${what}`)
       await tapBox(b)

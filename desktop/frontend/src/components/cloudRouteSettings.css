@@ -1,0 +1,8 @@
+.cloud-service-settings > summary { cursor: pointer; padding: 14px 16px; }
+.cloud-service-settings > summary svg { vertical-align: middle; margin-inline: 4px 8px; }
+.cloud-service-body { display: grid; gap: 8px; padding: 0 16px 14px; min-width: 0; }
+.cloud-service-body > button { justify-self: start; }
+.cloud-service-body p, .cloud-service-row small { color: var(--text-muted); font-size: 12px; margin: 0; }
+.cloud-service-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px; }
+.cloud-service-row label { font-weight: 600; }
+.cloud-service-row small { display: block; }

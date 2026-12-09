@@ -10,8 +10,6 @@
   "frontend/src/amadeus-host.css": 24,
   "frontend/src/amadeus/blocks/database/PersonCell.tsx": 1,
   "frontend/src/amadeus/blocks/database/rowPeek.css": 1,
-  "frontend/src/amadeus/blocks/excalidraw/shortcutsDialog.css": 1,
-  "frontend/src/amadeus/blocks/excalidraw/viewIsland.css": 3,
   "frontend/src/amadeus/pdf/pdfAnnotator.css": 1,
   "frontend/src/amadeus/plugins/pluginParts.css": 1,
   "frontend/src/amadeus/plugins/tableSurface.css": 1,

@@ -477,6 +477,7 @@ export class BackendManager {
       // 凭证走 env,不出现在 ps 输出(契约 C1 / C2)。本机令牌恒非空 → 引擎 validate 通过、未登录也能独立启动
       // (BYOK / 订阅可用)。TANGU_TOKEN 只给云端调用:未登录就显式传空串 —— 既压住 dev shell 继承来的同名变量,
       // 也压住引擎 config.ts 对 config.json 残留 cloud.token 的回退(`env ?? cloud.token`,空串不回退;Codex 评审 P2)。
+      env.FORSION_DESKTOP_SERVICE_ROUTES = join(app.getPath('userData'), 'cloud-service-routes.json')
       env.TANGU_HOME = tanguDataDir() // 三重保险之③:软链被删也不分脑(引擎私有数据在 tangu/ 子目录;auth/config/activity 引擎经 forsionSharedDir 落父目录=共享域)
       env.TANGU_LOCAL_TOKEN = this.localEngineToken
       env.TANGU_REMOTE_MARK_SECRET = this.remoteMark

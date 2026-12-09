@@ -1,0 +1,69 @@
+/* Store detail page → "Add-ons" tab. Rows follow the comments / versions tabs (flat, a hairline between them);
+   chips (.mk-src-chips / .mk-filter-chip), the sort pill (.mk-sort) and tags (.pvb-tag) are the Store's own. */
+.mk-addons { display: grid; gap: 10px; }
+.mk-addons-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
+.mk-addons-bar > .mk-muted { margin: 0; }
+.mk-addons-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; } /* right of the intro when it fits (the bar spreads them), at the left when it wraps */
+.mk-addons-note { display: flex; align-items: center; gap: 6px; margin: 0; padding: 8px 12px; border-radius: var(--radius-md); background: var(--overlay-light); color: var(--text-muted); font-size: var(--ui-font-meta); }
+.mk-addons-note svg { flex: none; color: var(--text-faint); }
+.mk-addons-fail { margin: 0; color: var(--text-muted); }
+.mk-addon-list { display: grid; }
+.mk-addon-row { display: flex; align-items: flex-start; gap: 12px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.mk-addon-glyph { width: 32px; height: 32px; flex: none; display: grid; place-items: center; border-radius: var(--radius-sm); background: var(--accent-light); color: var(--accent-ink); }
+.mk-addon-body { flex: 1 1 auto; min-width: 0; display: grid; gap: 4px; }
+.mk-addon-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
+/* A narrow window must not push a long tag ("Recommended by the author") past the column: it shortens instead. */
+.mk-addon-head .pvb-tag { display: inline-block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.mk-addon-name { min-width: 0; max-width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: var(--ui-font-heading); font-weight: 600; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.mk-addon-name { cursor: pointer; }
+button.mk-addon-name:hover { color: var(--accent-ink); }
+.mk-addon-summary { margin: 0; color: var(--text-muted); line-height: 1.5; overflow-wrap: anywhere; }
+.mk-addon-meta { display: flex; gap: 4px 12px; flex-wrap: wrap; color: var(--text-faint); font-size: var(--ui-font-meta); }
+.mk-addons-more { justify-self: start; margin-top: 4px; }
+/* The Store hides its own sort pill below 980px and in the phone shell, and caps the select at 86px (base.css);
+   here the sort is the tab's only way to reorder and its labels are longer, so it stays and sizes to its text. */
+.mk-addons .mk-addons-tools .mk-sort { display: flex; }
+.mk-addons .mk-addons-tools .mk-sort select { max-width: none; }
+
+/* Subscribing (C2): the row's own button sits at the right; "You made this" is a quiet label, not a button. */
+/* The row wraps when the window is narrow: the button then sits on its own line at the right instead of squeezing the text. */
+.mk-addon-row:has(> .mk-addon-act) { flex-wrap: wrap; }
+.mk-addon-row:has(> .mk-addon-act) > .mk-addon-body { flex: 1 1 100px; }
+.mk-addon-act { flex: none; display: flex; align-items: center; gap: 6px; align-self: center; margin-left: auto; }
+.mk-addon-own { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); white-space: nowrap; }
+.mk-addon-own svg { color: var(--text-faint); }
+.mk-addon-own.is-wide { justify-content: center; padding: 4px 0; }
+/* The confirm card reuses the uninstall dialog's rows; these are its notes under the rows. */
+.mk-addon-confirm .un-pill svg { vertical-align: -2px; }
+.mk-addon-confirm-note { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-meta); line-height: 1.5; }
+.mk-addon-confirm-note.is-block { color: var(--text); }
+.mk-addon-confirm-note .btn { margin-left: auto; }
+.mk-addon-confirm .dialog-btn svg { margin-right: 4px; vertical-align: -2px; }
+/* Blocked cards keep the go button but dim it (the shared dialog button has no disabled look of its own). */
+.am-app .mk-addon-confirm .dialog-btn:disabled { opacity: .5; cursor: default; }
+/* Store › Installed → "Subscribed add-ons": the add-ons tab's rows, under a small heading. */
+.mk-subs { display: grid; gap: 8px; margin-bottom: 18px; }
+.mk-subs-head { display: flex; align-items: baseline; gap: 8px; }
+.mk-subs-head h3 { margin: 0; font-size: var(--ui-font-heading); font-weight: 600; color: var(--text); }
+.mk-subs-status { margin: 0; font-size: var(--ui-font-meta); color: var(--text-muted); }
+.mk-subs-status[data-tone='ok'] { color: var(--text-sec); }
+.mk-subs-status[data-tone='warn'] { color: var(--warning); }
+.mk-subs .mk-addons-note .btn { margin-left: auto; }
+/* C6: the add-ons / collections switch sits before the intro; the two read as one lead. */
+.mk-addons-lead { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; min-width: 0; }
+.mk-addons-lead > .mk-muted { margin: 0; }
+/* What an add-on touches on its original plugin (S7b): a quiet line; the command names open below it. */
+.mk-addon-touch { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; color: var(--text-muted); font-size: var(--ui-font-meta); }
+.mk-addon-touch-cmds summary { cursor: pointer; color: var(--text-sec); }
+.mk-addon-touch-cmds p { margin: 4px 0 2px; color: var(--text-faint); }
+.mk-addon-touch-cmds ul { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mk-addon-touch-cmds code { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--overlay-light); color: var(--text-sec); font-size: var(--ui-font-caption); overflow-wrap: anywhere; }
+.mk-addon-touch-code { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; min-width: 0; color: var(--text-sec); }
+.mk-addon-touch-code small { color: var(--text-faint); font-size: var(--ui-font-caption); }
+.mk-addon-note { margin: 0; color: var(--text-sec); font-size: var(--ui-font-meta); overflow-wrap: anywhere; }
+/* An entry that cannot be used now (a collection keeps it, greyed). */
+.mk-addon-row.is-dim .mk-addon-body, .mk-addon-row.is-dim .mk-addon-glyph { opacity: .55; }
+/* "N add-ons" on a plugin's card and detail header. */
+.mk-addon-count { display: inline-flex; align-items: center; gap: 3px; padding: 0; border: 0; background: none; color: var(--text-muted); font: inherit; font-size: var(--ui-font-meta); white-space: nowrap; }
+button.mk-addon-count { cursor: pointer; }
+button.mk-addon-count:hover { color: var(--accent-ink); }

@@ -1,3 +1,4 @@
+import { propagateDbViewRename } from '../../lib/dbViewRename'
 import { fileReferenceKey } from '../../store/fileIdentity'
 /** Database 嵌入(![[xxx.db]]):Notion 式可编辑表格,数据存 vault 内独立 .db JSON 文件。
  *  数据经 dbStore 按 ref 共享 → 同一 db 的多处嵌入(同页多块/多标签)实时互通、写穿防抖落盘。
@@ -12,6 +13,9 @@ import {
   dbId,
   sortsOf,
   viewsOf,
+  resolveViewSelector,
+  selectorForView,
+  patchDbView,
   type CellValue,
   type ColumnType,
   type DbColumn,
@@ -24,7 +28,7 @@ import {
   type DbViewType,
 } from '@amadeus-shared/db/schema'
 import { FILTER_OPS, OP_LABEL, STAT_LABEL, UNARY_OPS, applyFilters, applySorts, computeStat, statOptionsFor } from '@amadeus-shared/db/viewQuery'
-import { evalRowFormulas, todayStr } from '@amadeus-shared/db/formula'
+import { evalRowFormulas, renameColumnAndFormulas, todayStr } from '@amadeus-shared/db/formula'
 import { computeRowLookups, isBackLookup } from '@amadeus-shared/db/lookup'
 import { backLinkEdit, backLinkSet, isLinksProjection, projectionIssue } from '@amadeus-shared/db/backlink'
 import { orderColumns } from '@amadeus-shared/db/viewCols'
@@ -126,6 +130,7 @@ registerMessages({
   'dbembed.chartAgg.avg': { zh: '平均', en: 'Average' },
   // 加载 / 损坏态
   'dbembed.loading': { zh: '读取多维表…', en: 'Loading database…' },
+  'dbembed.renaming': { zh: '正在重命名多维表…', en: 'Renaming database…' },
   'dbembed.missing': { zh: '多维表文件缺失：', en: 'Database file is missing: ' },
   'dbembed.retry': { zh: '重试', en: 'Retry' },
   'dbembed.corrupt': { zh: '多维表文件已损坏，已进入只读保护。', en: 'This database file is corrupted — it is now read-only.' },
@@ -569,10 +574,12 @@ function StoreDatabaseEmbed({ target, pagePath, initialView, onViewChange, ...su
   const entry = useDbStore((s) => s.entries[fileReferenceKey(pagePath, target)])
   // gen:缓存被整片作废(切库 / 启动时 vault 落地)后重读 —— 见 dbStore 的 gen 注释。
   const gen = useDbStore((s) => s.gen)
+  const renaming = useDbStore((s) => !!entry?.path && s.renaming.has(entry.path))
   useEffect(() => {
     void useDbStore.getState().load(pagePath, target)
   }, [pagePath, target, gen])
 
+  if (renaming) return <div className="amx-db amx-db-state">{t('dbembed.renaming')}</div>
   if (!entry || entry.status === 'loading') {
     return <div className="amx-db amx-db-state">{t('dbembed.loading')}</div>
   }
@@ -677,17 +684,22 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
 
   // 视图:激活项是本嵌入的局部态(同 db 多处嵌入各看各的,切 tab 不写盘);视图定义存 .db。
   // 激活视图初值:从嵌入语法的视图名(initialView)按名字解析;找不到=null(回退首个视图)。
-  const [viewId, setViewId] = useState<string | null>(() => viewsOf(db).find((v) => v.name === initialView)?.id ?? null)
+  const [viewId, setViewId] = useState<string | null>(() => resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
   // External embed changes (including undo) update the view without remounting its React root.
   useEffect(() => {
-    setViewId(viewsOf(db).find((candidate) => candidate.name === initialView)?.id ?? null)
+    setViewId(resolveViewSelector(viewsOf(db), initialView)?.id ?? null)
     // View/data edits must not reset a local tab selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialView])
   const views = viewsOf(db)
+  const selected = resolveViewSelector(views, initialView)
+  const upgraded = selected && initialView && selected.previousNames?.includes(initialView) ? selectorForView(views, selected) : undefined
+  useEffect(() => {
+    if (!localMode && upgraded && upgraded !== initialView) onViewChange?.(upgraded)
+  }, [localMode, initialView, upgraded, onViewChange])
   const view = views.find((v) => v.id === viewId) ?? views[0]
   // 用户显式切/建视图:置激活 + 把视图名回写进笔记的嵌入块 md(持久化,每处嵌入各记各的)。
-  const pickView = (v: DbView): void => { setViewId(v.id); onViewChange?.(v.name) }
+  const pickView = (v: DbView): void => { setViewId(v.id); onViewChange?.(selectorForView(views.some(existing => existing.id === v.id) ? views : [...views, v], v)) }
   const addView = (type: DbViewType): void => {
     if (readOnly) return
     const v: DbView = { id: dbId(), name: t(VIEW_META[type].labelKey), type }
@@ -701,14 +713,21 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     let name = baseName
     let suffix = 2
     while (views.some((candidate) => candidate.name === name)) name = `${baseName} ${suffix++}`
-    const copy: DbView = { ...structuredClone(source), id: dbId(), name }
+    const copy: DbView = { ...structuredClone(source), previousNames: undefined, id: dbId(), name }
     m((d) => ({ ...d, views: [...viewsOf(d), copy] }))
     pickView(copy)
     setPop(null)
   }
   const patchView = (id: string, patch: Partial<DbView>): void => {
-    m((d) => ({ ...d, views: viewsOf(d).map((v) => (v.id === id ? { ...v, ...patch } : v)) }))
-    if (id === view.id && patch.name) onViewChange?.(patch.name) // 改名活动视图 → 同步嵌入引用,免下次重挂失配
+    m((d) => ({ ...d, views: patchDbView(viewsOf(d), id, patch) }))
+    const previous = views.find(v => v.id === id)
+    if (!patch.name || !previous || previous.name === patch.name) return
+    const updated = patchDbView(views, id, patch)
+    const selector = selectorForView(updated, updated.find(v => v.id === id)!)
+    if (id === view.id) onViewChange?.(selector)
+    if (!localMode && vault && resolveViewSelector(views, previous.name)?.id === id) {
+      void propagateDbViewRename(vault, dbPath, id, previous.name)
+    }
   }
   const delView = (id: string): void => {
     if (readOnly) return
@@ -924,9 +943,9 @@ function DbTable({ dbRef, db: dbProp, pagePath, initialView, onViewChange, memor
     if (isNoteView && col.type !== 'page' && name !== col.id) {
       if (db.columns.some((c) => c.id === name)) return // 目标键已是某列,避免撞键覆盖 + 重复列 id
       void nv().renameProp(noteFolder as string, col.id, name)
-      m((d) => ({ ...d, columns: d.columns.map((c) => (c.id === col.id ? { ...c, id: name, name } : c)) }))
+      m((d) => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name, name) }))
     } else {
-      patchCol(col.id, { name })
+      m(d => ({ ...d, columns: renameColumnAndFormulas(d.columns, col.id, name) }))
     }
   }
   /**

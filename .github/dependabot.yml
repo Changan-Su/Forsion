@@ -12,6 +12,7 @@ updates:
       - dependency-name: '@forsion/tangu-computer-use'
       - dependency-name: '@forsion/extend'
       - dependency-name: '@forsion/calendar'
+      - dependency-name: '@forsion/xuan'
       - dependency-name: '@forsion/translation'
     commit-message:
       prefix: 'chore(desktop)'
@@ -23,6 +24,7 @@ updates:
       - dependency-name: '@forsion/tangu-computer-use'
       - dependency-name: '@forsion/extend'
       - dependency-name: '@forsion/calendar'
+      - dependency-name: '@forsion/xuan'
       - dependency-name: '@forsion/translation'
     groups:
       compatible-updates:

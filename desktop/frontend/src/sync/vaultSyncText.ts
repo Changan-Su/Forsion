@@ -41,10 +41,22 @@ registerMessages({
   'vsync.reason.tooLarge': { zh: '超过 {mb} MB，{target}的单个文件上限', en: 'Over {mb} MB, the {target} limit for one file' },
   'vsync.reason.tooLargePlain': { zh: '文件太大，{target}不收', en: 'Too large for {target}' },
   'vsync.reason.invalidName': { zh: '文件名{target}不认，改个名字就能同步', en: '{target} can’t take this file name; rename it to sync' },
-  'vsync.reason.unreadable': { zh: '这台读不了这个文件（{code}）', en: 'This computer can’t read the file ({code})' },
-  'vsync.reason.rejected': { zh: '{target}没收下（{code}）', en: '{target} refused it ({code})' },
-  'vsync.reason.failed': { zh: '没传上（{code}），会自己再试', en: 'Didn’t go through ({code}); will retry' },
-  'vsync.reason.failedPlain': { zh: '没传上，会自己再试', en: 'Didn’t go through; will retry' },
+  // 原因只说「为什么 + 之后怎样」,不再带「没传上」(通知标题已经说了一遍)、不分方向(失败条目里没有方向),
+  // 引擎的原码不进句子(悬停 / 日志里有,见 failureDetail)
+  'vsync.reason.unreadable': { zh: '这台读不了这个文件', en: 'This computer can’t read the file' },
+  'vsync.reason.rejected': { zh: '{target}没收下', en: '{target} refused it' },
+  'vsync.reason.failedPlain': { zh: '出了点问题，会自己再试', en: 'Something went wrong; will retry' },
+  // 认得出来的失败码(会自己再试的那类),各一句人话
+  'vsync.code.cloudChanged': { zh: '云端那份刚被改过，会自己再试', en: 'The cloud copy was just changed; will retry' },
+  'vsync.code.localChanged': { zh: '这台的文件刚被改过，会自己再试', en: 'The file here was just changed; will retry' },
+  'vsync.code.quota': { zh: '云端存储满了，清理或升级后会接着同步', en: 'Cloud storage is full; syncing resumes once there’s room' },
+  'vsync.code.cloudBusy': { zh: '云端暂时忙不过来，会自己再试', en: 'The cloud is busy right now; will retry' },
+  'vsync.code.server': { zh: '服务器暂时出错，会自己再试', en: 'Server error; will retry' },
+  'vsync.code.timeout': { zh: '连接超时，会自己再试', en: 'Timed out; will retry' },
+  'vsync.code.diskFull': { zh: '这台的磁盘满了，清理出位置后会接着同步', en: 'This computer’s disk is full; syncing resumes once there’s room' },
+  'vsync.code.fileBusy': { zh: '文件正被别的程序占着，会自己再试', en: 'Another app is using the file; will retry' },
+  'vsync.code.noAccess': { zh: '这台没有权限读写这个文件，会自己再试', en: 'No permission to read or write the file here; will retry' },
+  'vsync.code.upgrade': { zh: '要先更新 Forsion 才能同步它', en: 'Update Forsion to sync it' },
   // 放不下整句时的最短写法(只有字、没有图形的那几种)
   'vsync.short.signedOut': { zh: '没登录', en: 'Signed out' },
   // 悬停提示:整句 · 范围 → 去处
@@ -70,7 +82,7 @@ registerMessages({
   'vsync.panel.restSyncs': { zh: '其余照常同步', en: 'Everything else syncs as usual' },
   'vsync.panel.unknown': { zh: '同步开着，还没收到它这一轮的状态', en: 'Sync is on; no status from it yet' },
   'vsync.panel.recordsUnavailable': { zh: '这台的同步记录读不出来', en: 'Couldn’t read the sync history on this computer' },
-  'vsync.panel.failed': { zh: '{n} 个没传上', en: '{n} not synced' },
+  'vsync.panel.failed': { zh: '{n} 个没同步上', en: '{n} not synced' },
   'vsync.panel.retry': { zh: '重试', en: 'Retry' },
   'vsync.panel.more': { zh: '还有 {n} 个，见全部记录', en: '{n} more in the full history' },
   'vsync.panel.records': { zh: '同步记录', en: 'Sync history' },
@@ -86,7 +98,7 @@ registerMessages({
   'vsync.rec.deletedCloud': { zh: '删云端 {n}', en: '{n} deleted in the cloud' },
   'vsync.rec.deletedLocal': { zh: '删这台 {n}', en: '{n} deleted here' },
   'vsync.rec.held': { zh: '放着 {n}', en: '{n} set aside' },
-  'vsync.rec.failed': { zh: '{n} 个没传上', en: '{n} not synced' },
+  'vsync.rec.failed': { zh: '{n} 个没同步上', en: '{n} not synced' },
   'vsync.rec.idle': { zh: '没有变化', en: 'No changes' },
   'vsync.rec.first': { zh: '第一次同步', en: 'First sync' },
   'vsync.rec.took': { zh: '用时 {d}', en: 'took {d}' },
@@ -98,15 +110,15 @@ registerMessages({
   'vsync.rec.feed': { zh: '{name} → {target}', en: '{name} → {target}' },
   // 通知
   'vsync.ntf.error': { zh: '{name}同步出错：{e}', en: 'Sync error for {name}: {e}' },
-  'vsync.ntf.failed': { zh: '{path} 没传上：{reason}', en: '{path} didn’t sync: {reason}' },
-  'vsync.ntf.failedMore': { zh: '{path} 等 {more} 个文件没传上：{reason}', en: '{path} and {more} more didn’t sync: {reason}' },
+  'vsync.ntf.failed': { zh: '{path} 没同步上：{reason}', en: '{path} didn’t sync: {reason}' },
+  'vsync.ntf.failedMore': { zh: '{path} 等 {more} 个文件没同步上：{reason}', en: '{path} and {more} more didn’t sync: {reason}' },
   'vsync.ntf.review': { zh: '{name}有 {n} 项等你定', en: '{n} to review in {name}' },
   // 全部记录
   'vsync.all.title': { zh: '同步记录', en: 'Sync history' },
   'vsync.all.sub': { zh: '最近 30 天，一轮一行，存在这台电脑上，换账号不带走', en: 'Last 30 days, one row per round. Kept on this computer; not carried across accounts' },
   'vsync.all.empty': { zh: '最近 30 天还没有同步记录', en: 'No sync history in the last 30 days' },
   'vsync.all.noFailures': { zh: '这一轮没有失败的文件', en: 'No failed files in this round' },
-  'vsync.all.failedHead': { zh: '没传上的文件', en: 'Files not synced' },
+  'vsync.all.failedHead': { zh: '没同步上的文件', en: 'Files not synced' },
   'vsync.all.moreFailed': { zh: '另有 {n} 个没列出', en: '{n} more not listed' },
 })
 
@@ -138,15 +150,41 @@ export function opText(op: SyncOp, path: string, t: T = tr): string {
   return t(`vsync.op.${op}`, { path })
 }
 
+/** 失败码 → 那句人话的词条。CLOUD_CHANGED / LOCAL_CHANGED 是 Extend 12-09 起的稳定码;那两句英文是老 Extend 没带码时的报错原文
+ *  (同一件事,只认这两句);CONFLICT / EXISTS / VERSION_CHANGED 是上传时版本前提对不上(老 Extend 原样带过来的服务端 / 网盘码)。 */
+const FAILURE_CODE_TEXT: Record<string, string> = {
+  CLOUD_CHANGED: 'vsync.code.cloudChanged', 'Cloud file changed during download': 'vsync.code.cloudChanged',
+  CONFLICT: 'vsync.code.cloudChanged', EXISTS: 'vsync.code.cloudChanged', VERSION_CHANGED: 'vsync.code.cloudChanged',
+  LOCAL_CHANGED: 'vsync.code.localChanged', 'Local file changed during download': 'vsync.code.localChanged',
+  STORAGE_QUOTA_EXCEEDED: 'vsync.code.quota', QUOTA: 'vsync.code.quota',
+  STORAGE_BUSY: 'vsync.code.cloudBusy', STORAGE_RECONCILIATION_REQUIRED: 'vsync.code.cloudBusy',
+  ETIMEDOUT: 'vsync.code.timeout', timeout: 'vsync.code.timeout',
+  ENOSPC: 'vsync.code.diskFull', EBUSY: 'vsync.code.fileBusy', EACCES: 'vsync.code.noAccess', EPERM: 'vsync.code.noAccess',
+  CLIENT_UPGRADE_REQUIRED: 'vsync.code.upgrade',
+}
+/** 认得出来的失败码对应的词条;认不出 = null(界面用不带原码的那句)。服务器 5xx(新同步 content_http_5xx / 旧同步 http 5xx)按类认。 */
+export function failureCodeKey(code: string | undefined): string | null {
+  if (!code) return null
+  if (Object.hasOwn(FAILURE_CODE_TEXT, code)) return FAILURE_CODE_TEXT[code]
+  if (/^(?:content_http_|http )5\d\d$/.test(code)) return 'vsync.code.server'
+  return null
+}
+
+/** 一个文件为什么没同步上、之后怎样(一句,能单独放在「路径 · 原因」里,也能接在通知的「X 没同步上：」后面)。 */
 export function failureText(f: SyncFailure, target: SyncTarget | null, t: T = tr): string {
   const name = targetName(target, t)
   switch (f.reason) {
     case 'too-large': return f.maxBytes ? t('vsync.reason.tooLarge', { mb: Math.round(f.maxBytes / (1024 * 1024)), target: name }) : t('vsync.reason.tooLargePlain', { target: name })
     case 'invalid-name': return t('vsync.reason.invalidName', { target: name })
-    case 'unreadable': return t('vsync.reason.unreadable', { code: f.code ?? '' })
-    case 'rejected': return t('vsync.reason.rejected', { target: name, code: f.code ?? '' })
-    default: return f.code ? t('vsync.reason.failed', { code: f.code }) : t('vsync.reason.failedPlain')
+    case 'unreadable': return t('vsync.reason.unreadable')
+    case 'rejected': return t('vsync.reason.rejected', { target: name })
+    default: { const key = failureCodeKey(f.code); return t(key ?? 'vsync.reason.failedPlain') }
   }
+}
+
+/** 悬停 / 详情里那一行:路径加上引擎给的原码(句子里不放原码,这里留着给排查)。 */
+export function failureDetail(f: SyncFailure): string {
+  return f.code ? `${f.path} · ${f.code}` : f.path
 }
 
 /** 放不下整句时的最短写法(方案:已同步一枚淡勾 / 正在同步进度圈 + 百分比 / 等你定圆点 + 篇数 / 出错红点)。 */

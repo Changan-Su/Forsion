@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { blockmapCoveredSize, differentialOldFile, dropStaleBlockmapFor, dropStaleCurrentBlockmap } from './differentialCache'
+import { blockmapCoveredSize, differentialBaseExists, differentialOldFile, dropStaleBlockmapFor, dropStaleCurrentBlockmap } from './differentialCache'
 
 const blockmap = (...sizes: number[]) => gzipSync(JSON.stringify({ version: '2', files: [{ name: 'file', offset: 0, checksums: sizes.map(String), sizes }] }))
 const exists = (p: string) => stat(p).then(() => true, () => false)
@@ -54,4 +54,26 @@ it('finds the cache directory through the updater, and does nothing when it cann
   expect(await exists(join(dir, 'current.blockmap'))).toBe(true)
   expect(await dropStaleBlockmapFor({ getOrCreateDownloadHelper: async () => ({ cacheDir: dir }) }, 'win32')).toBe(true)
   expect(await exists(join(dir, 'current.blockmap'))).toBe(false)
+})
+
+it('differentialBaseExists: only a missing base file (or no APPIMAGE on Linux) says no; an unknown cache dir counts as present', async () => {
+  const helper = (cacheDir?: string) => ({ getOrCreateDownloadHelper: async () => ({ cacheDir }) })
+  expect(await differentialBaseExists(helper(dir), 'darwin')).toBe(false)
+  await writeFile(join(dir, 'update.zip'), 'old')
+  expect(await differentialBaseExists(helper(dir), 'darwin')).toBe(true)
+  expect(await differentialBaseExists(helper(dir), 'win32')).toBe(false)
+  await writeFile(join(dir, 'installer.exe'), 'old')
+  expect(await differentialBaseExists(helper(dir), 'win32')).toBe(true)
+  expect(await differentialBaseExists(helper(undefined), 'darwin')).toBe(true)
+  expect(await differentialBaseExists({}, 'win32')).toBe(true)
+  const saved = process.env.APPIMAGE
+  try {
+    delete process.env.APPIMAGE
+    expect(await differentialBaseExists(helper(dir), 'linux')).toBe(false)
+    process.env.APPIMAGE = '/opt/Forsion.AppImage'
+    expect(await differentialBaseExists(helper(dir), 'linux')).toBe(true)
+  } finally {
+    if (saved === undefined) delete process.env.APPIMAGE
+    else process.env.APPIMAGE = saved
+  }
 })

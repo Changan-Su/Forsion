@@ -5,8 +5,8 @@
  *  - 检查:先拉官网 `/api/website/config` 里本平台安装包的版本;官网答了就以它为准(GitHub 上更新的也不提示),
  *    官网没答上才退回 GitHub API。测试版额外看 GitHub 预发布(官网不放测试版)。
  *  - Windows(NSIS)/ Linux(AppImage):定下版本后,把 electron-updater 的下载源钉到这个版本 ——
- *    GitHub = 该 tag 的 latest*.yml(generic);官网 = WebsiteUpdateProvider(Windows 标准包、官网记录带 sha512 才有)。
- *    一边下不动(出错 / 30 秒没进度)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
+ *    GitHub = 该 tag 的 latest*.yml(generic,差量一段一段取);官网 = WebsiteUpdateProvider(Windows 标准包、官网记录带 sha512 才有)。
+ *    一边下不动(出错 / 30 秒没进度;差量开头取 blockmap 那段放宽到 90 秒)自动换另一边一次;下载中也能手动换。electron-updater 现在只管下载和安装,不再决定有没有新版。
  *  - macOS:当前运行的包是 Developer ID 签名、且 .app 所在目录可写(macSelfUpdate.ts 探一次)→ 和 Windows / Linux 一样
  *    electron-updater 下 zip:GitHub = 该 tag 的 latest-mac.yml;官网 = `macos-update` 那条记录(和 dmg 同一版、带 sha512 才用,
  *    没有就说明官网这一版还没收 zip,该先走官网的大陆用户照旧从官网开 .dmg)→「重启并安装」时先让 Squirrel.Mac 取包验签
@@ -26,7 +26,8 @@ import { BUNDLE_EXTEND } from './distribution'
 import { WebsiteUpdateProvider } from './websiteUpdateProvider'
 import { probeMacSelfInstall } from './macSelfUpdate'
 import { checkRevisionUpdate } from './revisionUpdateCheck'
-import { dropStaleBlockmapFor } from './differentialCache'
+import { differentialBaseExists, dropStaleBlockmapFor } from './differentialCache'
+import { estimateDifferentialDownload } from './differentialEstimate'
 import {
   WEBSITE_API, parseMainland, parseSourcePref, parseWebsiteInstallers, sourceOrder,
   websiteCarries, websiteDownload, websiteHas, websitePlatformFor, selectGitHubRelease,
@@ -42,8 +43,9 @@ const GH_API = `https://api.github.com/repos/${GH_OWNER}/${GH_REPO}`
 /** 这么久没有新的下载进度就算「下不动」,换另一边。 */
 const STALL_MS = 30_000
 /**
- * 官网源的差量下载开头要先取新旧两份 blockmap(各约 0.5 MB),这段 electron-updater 不报进度:第一条进度之前多给些时间,
- * 不然慢网上会在取 blockmap 时被当成下不动取消掉 —— 取消令牌一并带走了它自己的整包回落(Codex 评审)。
+ * 差量下载(官网和 GitHub 两边都开)开头要先取新旧两份 blockmap(各约 0.5 MB,GitHub 还要多跳一次地址),再取第一段,
+ * 这段 electron-updater 不报进度:第一条进度之前多给些时间,不然慢网上会在取 blockmap 时被当成下不动取消掉 ——
+ * 取消令牌一并带走了它自己的整包回落(Codex 评审)。
  */
 const FIRST_PROGRESS_DIFF_MS = 90_000
 
@@ -64,11 +66,13 @@ export interface UpdaterStatus {
   source?: UpdateSource
   /** 安装包字节数(知道才有) */
   size?: number
+  /** 差量下载估计要从网上取的字节数(估出来、且比整包小才有;见 differentialEstimate.ts)。只在 available 时显示 */
+  downloadSize?: number
   transferred?: number
   total?: number
   /** 自动换过源:原来那边 */
   fallbackFrom?: UpdateSource
-  /** 下载中能手动换到另一边 */
+  /** 能手动换到另一边:下载中,或下载前的「有新版」(换了只管这一版,不改设置里的下载来源) */
   canSwitch?: boolean
   /** mac:已在浏览器里开了下载链接 */
   opened?: boolean
@@ -105,6 +109,14 @@ let squirrelReady = false
 let staging = false
 /** Version of the package electron-updater last reported downloaded (and we accepted). */
 let downloadedVersion: string | null = null
+/** 下载前在卡片上手动换过源:只管这一版,之后的定时 / 唤醒检查照样先钉这一边(换了版本就作废)。不落盘,设置里的下载来源不变。 */
+let chosenSource: { version: string; src: UpdateSource } | null = null
+/** switchUpdateSource 在下载前重新钉源:这期间的 update-available 只改来源和大小,不当成新的「有新版」重播一遍 */
+let switching = false
+/** 换源进行中:换完才 resolve(成败都是)。downloadUpdate 等它,不然 electron-updater 还钉在旧的那边、卡片和看门狗已按新源算 */
+let switchInflight: Promise<void> | null = null
+/** 这次运行里估过的差量大小(按版本 + 来源):定时 / 唤醒检查不再每次重取 blockmap(官网那份走 OSS 计费)。开始下载就作废 */
+let sizeEstimate: { key: string; download: number } | null = null
 /**
  * Unattended install (main.ts installIfIdle) pinned this downloaded version: until it is unpinned nothing may replace or drop
  * the package (a channel switch, a re-check, a new download, a source switch), so what quitAndInstall installs is what was checked.
@@ -255,7 +267,12 @@ async function findLatest(beta: boolean): Promise<{ version: string; notes?: str
 /** 这一边能不能给这个版本;能就返回 electron-updater 的 feed 配置。 */
 function feedFor(src: UpdateSource): Parameters<typeof autoUpdater.setFeedURL>[0] | null {
   if (!target) return null
-  if (src === 'github') return { provider: 'generic', url: `https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${target.version}` }
+  // GitHub 的资产跳到 release-assets.githubusercontent.com 后,多段 Range 回 501、单段回 206(2026-12-01 实测):
+  // generic 源缺省开多段,差量必然失败、退回整包。和 electron-updater 自带的 GitHubProvider 一样关掉,一段一段取。
+  // 真网核对:scripts/probe-github-differential.cjs(同一份 feed,隔离目录里真下一次,看是差量完成还是退回整包)。
+  if (src === 'github') {
+    return { provider: 'generic', url: `https://github.com/${GH_OWNER}/${GH_REPO}/releases/download/v${target.version}`, useMultipleRangeRequest: false }
+  }
   // Windows 用官网的 exe;mac 用官网的 `macos-update`(自动更新专用的 zip,Squirrel.Mac 只吃 zip,`macos` 那份 dmg 换不了包)。
   // 官网要正好有这一版、带 sha512、是标准包才用;对不上(还没收 zip / 后台把 dmg 回退了)就当官网给不了。
   const mac = process.platform === 'darwin'
@@ -286,8 +303,8 @@ async function useSource(src: UpdateSource): Promise<'ok' | 'rejected' | 'fail'>
   autoUpdater.channel = BUNDLE_EXTEND ? 'latest' : 'latest-no-extend'
   // 官网只有带 blockmap 的记录能差量(feedFor 标好了);差量失败 electron-updater 自己回落整包
   autoUpdater.disableDifferentialDownload = src === 'website' && !(feed as { differential?: boolean }).differential
-  // 官网源开差量前,缓存里和旧文件对不上的 current.blockmap 删掉(原因见 differentialCache.ts)
-  if (src === 'website' && !autoUpdater.disableDifferentialDownload) await dropStaleBlockmapFor(autoUpdater, process.platform)
+  // 开差量前,缓存里和旧文件对不上的 current.blockmap 删掉(原因见 differentialCache.ts;两边源都一样会踩)
+  if (!autoUpdater.disableDifferentialDownload) await dropStaleBlockmapFor(autoUpdater, process.platform)
   autoUpdater.setFeedURL(feed)
   feedSource = src
   busy = true
@@ -306,8 +323,15 @@ function ensureWired(): void {
   // 有没有新版由 findLatest 定,electron-updater 的 checking / not-available 只是钉源时的回声,不广播。
   autoUpdater.on('update-available', (info) => {
     if (dl || !target || info.version !== target.version) return // 下载中换源时的回声
+    const size = info.files?.[0]?.size
+    if (switching && lastStatus.phase === 'available' && lastStatus.version === info.version) {
+      // 卡片上手动换源:更新说明照旧,只换来源和大小;手动换过去的不在后台自动下(用户就在卡片前,等他点)
+      broadcast({ ...lastStatus, source: feedSource ?? undefined, size, downloadSize: undefined, canSwitch: !!otherSource(), autoDownload: false })
+      return
+    }
+    // 卡片上手动换过源的这一版:之后的检查也不在后台自动下,和换源那一刻一样等用户点
     announceAvailable(info.version, notesToString(info.releaseNotes),
-      { source: feedSource ?? undefined, size: info.files?.[0]?.size, manualInstall: false, autoDownload: feedSource === 'github' })
+      { source: feedSource ?? undefined, size, manualInstall: false, autoDownload: feedSource === 'github' && !chosenSource, canSwitch: !!otherSource() })
   })
   // 下载中/下载完仍要带着版本号与更新说明:UI 的「更新内容」区在 available/downloaded 两态都渲染,
   // 只发 phase 会让用户一点「下载」说明就整段消失(Codex 评审实证)。
@@ -375,7 +399,7 @@ export function checkForUpdates(): Promise<UpdaterStatus> {
 }
 
 async function runCheck(): Promise<UpdaterStatus> {
-  if (pinned) return lastStatus
+  if (pinned || switching) return lastStatus
   // A verified installer is waiting for the user's restart, or one is downloading; a timer/manual recheck must not reset it.
   if (lastStatus.phase === 'downloaded' || dl) return lastStatus
   if (unsupported()) {
@@ -393,6 +417,12 @@ async function runCheck(): Promise<UpdaterStatus> {
       return lastStatus
     }
     target = { version: latest.version, site: latest.site, order: sourceOrder(source, source === 'auto' ? await detectMainland() : null) }
+    // 这一版在卡片上手动换过源:照样先钉那一边;版本变了就作废
+    if (chosenSource && chosenSource.version !== latest.version) chosenSource = null
+    if (chosenSource) {
+      const first = chosenSource.src
+      target.order = [first, ...target.order.filter((s) => s !== first)]
+    }
     // mac 只能手动装(ad-hoc 旧包等);或者这次该先走官网(大陆 / 选了官网 / 地区没探出来)而官网给不了 zip ——
     // 官网只收 .dmg,那就照旧从官网开 .dmg,不为了自装绕去 GitHub(下载源按地区是 10-19 定的口径)。
     // 官网压根没有这一版(测试版 / NoExtend)时没有官网那条路,.dmg 本来也得去 GitHub 下 → 照常往下试 GitHub 的 zip。
@@ -407,7 +437,7 @@ async function runCheck(): Promise<UpdaterStatus> {
     feedSource = null
     for (const src of target.order) {
       const res = await useSource(src)
-      if (res === 'ok') return lastStatus // update-available 已广播
+      if (res === 'ok') { refreshDownloadSize(); return lastStatus } // update-available 已广播
       if (res === 'rejected') { target = null; broadcast({ phase: 'not-available' }); return lastStatus }
     }
     // mac:GitHub 上这一版没有 latest-mac.yml(zip 之前发的版本)或连不上 → 还能在浏览器里下 .dmg(官网那份也算)
@@ -423,7 +453,7 @@ async function runCheck(): Promise<UpdaterStatus> {
 }
 
 /**
- * 下载:当前这边出错或 30 秒没进度 → 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
+ * 下载:当前这边出错或 30 秒没进度(真走差量时第一条进度前 90 秒)→ 自动换另一边从头下一次(两边是同一个文件,electron-updater 不跨源续传);
  * 换过去还不行就报错,不来回切。手动换源(switchUpdateSource)随时可以,不占这一次。
  *
  * auto = 主窗收到 autoDownload 的「有新版」后自动发起的(用户没点):只在钉的是 GitHub 时才下;出错 / 下不动**不换到官网**
@@ -431,6 +461,9 @@ async function runCheck(): Promise<UpdaterStatus> {
  * 由主窗照常弹提示、等用户点(用户点的那次照旧能换源)。下载中用户手动换了源,之后就按手动下载处理。
  */
 export async function downloadUpdate(opts: { auto?: boolean; version?: string } = {}): Promise<void> {
+  // 卡片上正在换源(换到 GitHub 要等它的 yml,大陆可能好几秒):等钉好再下。electron-updater 要等新源检查成功才换掉
+  // 它下载用的那份更新信息,这时就下会从旧的那边下,而卡片、看门狗、出错时的换源已经按新的那边算
+  if (switchInflight) await switchInflight
   if (pinned || unsupported() || lastStatus.manualInstall || !target || dl || lastStatus.phase !== 'available') return
   let auto = opts.auto === true
   if (auto) {
@@ -443,6 +476,7 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
     if (!autoOk()) return
   }
   ensureWired()
+  sizeEstimate = null // 下载会换掉更新缓存里的旧文件,估过的数不再作数
   // 先把阶段钉成 downloading:第一条进度事件要等一会儿,这段空档里定时 / 唤醒检查会当成「还没下载」
   // 照常去查,查回来晚于下载完成就把 downloaded 盖回 available(Codex 评审 P2)。
   broadcast({ ...lastStatus, phase: 'downloading', percent: 0, transferred: 0, total: lastStatus.size, canSwitch: !!otherSource() })
@@ -450,9 +484,12 @@ export async function downloadUpdate(opts: { auto?: boolean; version?: string } 
   for (;;) {
     const cur: Download = { token: new CancellationToken(), lastAt: Date.now(), manual: null }
     dl = cur
+    // 开着差量、且旧文件在(真会先取 blockmap)时,第一条进度之前放宽;有了进度以后照旧 30 秒。
+    // mac 第一次应用内更新没有 update.zip,直接整包,照旧 30 秒就换源。查清之前(一次 stat)按会走差量算
+    let diffBase = true
+    void differentialBaseExists(autoUpdater, process.platform).then((v) => { diffBase = v })
     const watchdog = setInterval(() => {
-      // 只给官网源的差量放宽:GitHub 源的看门狗保持原样
-      const limit = !cur.progressed && feedSource === 'website' && !autoUpdater.disableDifferentialDownload ? FIRST_PROGRESS_DIFF_MS : STALL_MS
+      const limit = !cur.progressed && !autoUpdater.disableDifferentialDownload && diffBase ? FIRST_PROGRESS_DIFF_MS : STALL_MS
       if (Date.now() - cur.lastAt > limit) cur.token.cancel()
     }, 5000)
     try {
@@ -505,13 +542,69 @@ export function channelChanged(beta: boolean): void {
   broadcast({ phase: 'idle' })
 }
 
-/** 下载中手动换到另一边(底栏的「换 GitHub / 换官网」)。 */
-export function switchUpdateSource(): boolean {
-  const next = dl && !pinned ? otherSource() : null
-  if (!dl || !next) return false
-  dl.manual = next
-  dl.token.cancel()
-  return true
+/**
+ * 卡片上的「换 GitHub / 换官网」。
+ * - 下载中:取消当前这边,从另一边从头下(downloadUpdate 里接着走)。
+ * - 下载前(有新版):把 electron-updater 钉到另一边、换掉卡片上的来源和大小。只管这一版(chosenSource),不改设置里的下载来源;
+ *   钉不过去就钉回原来那边,卡片不动。
+ */
+export async function switchUpdateSource(): Promise<boolean> {
+  if (dl) {
+    const next = pinned ? null : otherSource()
+    if (!next) return false
+    dl.manual = next
+    dl.token.cancel()
+    return true
+  }
+  if (pinned || switching || busy || inflight || !target || lastStatus.phase !== 'available' || lastStatus.manualInstall) return false
+  const from = feedSource
+  const next = otherSource()
+  if (!next) return false
+  const version = target.version
+  switching = true
+  let done!: () => void
+  switchInflight = new Promise<void>((resolve) => { done = resolve })
+  try {
+    if ((await useSource(next)) === 'ok' && target?.version === version) {
+      chosenSource = { version, src: next }
+      refreshDownloadSize()
+      return true
+    }
+    // 钉回卡片上写的那一边;换源时的回声清掉了差量大小,钉回来再补上
+    if (from && target?.version === version && (await useSource(from)) === 'ok') refreshDownloadSize()
+    return false
+  } finally {
+    switching = false
+    switchInflight = null
+    done()
+  }
+}
+
+/** 设置里改了下载来源:卡片上为这一版手动选的那边作废,下次检查按设置走。 */
+export function sourcePrefChanged(): void {
+  chosenSource = null
+}
+
+/**
+ * 有新版、而且这一边开着差量时,估一下差量真要下多少,估出来比整包小就补进状态(卡片显示「约 163 MB」)。
+ * 估的期间用户可能点了下载 / 换了源 / 换了版本:回来时只在还是同一版、同一边、仍是 available 时才补。
+ */
+function refreshDownloadSize(): void {
+  const version = target?.version
+  const src = feedSource
+  if (!version || !src || autoUpdater.disableDifferentialDownload) return
+  const key = `${version}|${src}`
+  const apply = (download: number): void => {
+    if (lastStatus.phase !== 'available' || lastStatus.version !== version || lastStatus.source !== src || feedSource !== src) return
+    broadcast({ ...lastStatus, downloadSize: download })
+  }
+  if (sizeEstimate?.key === key) { apply(sizeEstimate.download); return }
+  void estimateDifferentialDownload(autoUpdater, process.platform, app.getVersion()).then((est) => {
+    if (!est || est.download >= est.total) return
+    sizeEstimate = { key, download: est.download }
+    console.log(`[updater] differential estimate from ${src}: ${est.download} of ${est.total} bytes`)
+    apply(est.download)
+  })
 }
 
 /** mac:在浏览器里直接开这一版 .dmg 的下载链接(官网 = 官网下载接口;GitHub = 同一 tag 的资产)。 */
