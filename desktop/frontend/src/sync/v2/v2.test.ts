@@ -84,6 +84,9 @@ describe('v2 feed', () => {
     expect(v2Feed(errored({}, [{ ...failing, code: 'Cloud file changed during download' }])).phase).toBe('idle')
     expect(v2Feed(errored({}, [{ ...failing, code: 'EACCES' }])).phase).toBe('error') // 比不上:照旧当整路出错
     expect(v2Feed(errored({}, [])).phase).toBe('error')
+    // 没登录 / 连不上照旧先认,不因为 errorScope = files 被降成 idle
+    expect(v2Feed(errored({ errorScope: 'files', error: 'fetch failed' })).phase).toBe('offline')
+    expect(v2Feed(errored({ errorScope: 'files', error: 'not_signed_in' })).phase).toBe('signed-out')
     // 通知:一轮跑完只有文件那一条(原来进 error 还要再弹一条「同步出错」)
     const idle = v2Feed(binding()), running = v2Feed(binding({ status: { ...binding().status, phase: 'transferring' } }))
     let r = takeSyncNotices(null, [idle]); r = takeSyncNotices(r.memo, [running])

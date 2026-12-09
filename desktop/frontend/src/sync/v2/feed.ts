@@ -4,8 +4,8 @@
  *
  * 归一化:
  *   没启用 → off;接手中(state takeover)→ checking;要汇总卡 / 要选 / 要回答改名 → paused(带 notice);
- *   phase checking / transferring / paused 原样;error 只是有文件在失败退避(errorScope = files)→ idle(那几个在 failures 里);
- *   error 是连不上 → offline,没登录 → signed-out,其余 → error。
+ *   phase checking / transferring / paused 原样;error 是没登录 → signed-out,连不上 → offline;
+ *   只是有文件在失败退避(errorScope = files)→ idle(那几个在 failures 里),其余 → error。
  *   清单(等你定、进度、出错的文件)要 E 补上 U-2 的字段才有;没有时只报计数:
  *     等你定 → 一条不带路径的 differs(`ref.placeholder`),界面认它只写「N 篇等你定」,不画逐篇按钮。
  */
@@ -59,9 +59,10 @@ export function v2Feed(b: StatusBinding & StatusBindingExtras): SyncFeedReport {
   else if (b.state === 'takeover') phase = 'checking'
   else if (b.state === 'needs-card' || b.state === 'needs-choice' || b.state === 'needs-rename-answer') phase = 'paused'
   else if (st.phase === 'checking' || st.phase === 'transferring' || st.phase === 'paused' || st.phase === 'idle') phase = st.phase
-  else if (fileOnlyError(b)) phase = 'idle'
   else if (err === 'not_signed_in') phase = 'signed-out'
   else if (err && CONNECTION.test(err)) phase = 'offline'
+  // 没登录 / 连不上先认(和 contentFeed 同序):文件退避的判断只把「其余 → error」那一档降成 idle
+  else if (fileOnlyError(b)) phase = 'idle'
   else phase = 'error'
   const review: SyncReviewItem[] = []
   const differs = b.review?.differs
