@@ -61,7 +61,9 @@
  *   第 2 期第 1 步(V15 / V16,2026-12-08):同一轮换版里读主窗 localStorage —— 闪卡「拓展面」按版本的快照(两版都在、比得出改名、
  *   退回旧版挪到最新、最多 3 版、这一版记过的活动名并进来)和每个拓展「上次体检」的原插件版本 + 整体状态。
  *
- * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop] [--keep]
+ *   第 2 期第 4 步(V25–V28,2026-12-09;`--only samples`,也在 upgrade 里跑):拓展自带的样例 —— 见 samplesSection 上面那段说明。
+ *
+ * 用法:npm run build && node scripts/addon-smoke.electron.cjs [--only off|on|ui|tangu|upgrade|preswap|samples] [--baseline ../../<main 检出>/desktop] [--root <desktop 目录>] [--nc=switch-on|ui-off|upgrade-noop] [--keep]
  *   负对照:--nc=switch-on 让「关着」那半的夹具其实把开关写成开 —— O2 / O3 / O7 / O9 / LO / SO 必须红(证明关着那半认得出拓展在跑)。
  *   --nc=switch-on 时 T 段只跑关着那次(其实写成开),TO1–TO4 必须红;换版那段也只跑关着那次(其实写成开),VO1–VO6 必须红。
  *   --nc=upgrade-noop(隐含 --only upgrade):「新版」只升版本号、什么都没改,菜单项只错两次,两个看账号的拓展去掉 extends ——
@@ -2395,6 +2397,341 @@ async function preswapSection(root, report) {
   judgePreswap(r)
 }
 
+// ──────────────── 第 2 期第 4 步:拓展自带的样例(V25–V28,2026-12-09;`--only upgrade` 或 `--only samples`)────────────────
+// 一个小的原插件「复习间隔」(smoke-interval)+ 叠在它上面、带样例的拓展「下次复习天数」(smoke-interval-days,装在 plugins/ 里,不是开发副本)。
+//   原插件的命令 interval-review 存一笔 { nextInterval }(1.x 存秒 86400,2.0.0 同名字段改存毫秒 86400000,名字和类型都没变,体检查不出来),
+//   拓展的命令 next-review-days 读原插件那份 JSON 换算成天数返回;样例:先跑两次 interval-warmup(各等 15 秒,给「正在核对」留出截图时间),
+//   再跑 interval-review、next-review-days,期望 { days: 1 }。
+//   每个场景一份新 home、一个假引擎(收件箱的信记下来)。先起一次(原插件 1.0.0,新装的拓展不跑样例,体检记下 1.0.0),再改磁盘上的原插件:
+//   V25 ① 换到 2.0.0(毫秒):样例没过 → 拓展「已暂停 · 样例没过」(写明哪条、期望 1、得到 1000)、原插件照常、拓展没起来;汇总信在样例出结果之后才到,
+//       带「样例没过，已暂停」;样例的槽位清空了、用户那份的拓展目录逐字节没变、样例里存的那笔没写进用户那份;点「仍然启用」→ 拓展起来、
+//       按「拓展版本 @ 原插件版本」落盘;再起一次 → 照样起来、不重跑、不再发信。亮 / 暗截图(正在核对、没过)。
+//   V26 ② 换到 1.1.0(还是秒):样例过了 → 拓展起来、结果记「过了」(cases = 1)、汇总信「照常」;再起一次不重跑(结果原样、拓展一起来就在)。
+//   V27 ③ 样例跑不起来(<home>/samples 是指到别处的软链:清槽位那一步拒绝)→ 照常启用、结果记「跑不起来 · sandbox」、那一行小字
+//       「样例没法自动检查：沙箱没起来」;软链那头一个文件都没多。
+//   V28 ④ 开发沙箱开着(另一个普通插件)时原插件在这次运行里换版(改磁盘 + 设置里「重新加载」)→ 样例照跑、照出结论,开发沙箱从头到尾
+//       一直在跑、还是那一个(两个沙箱同时在过);样例跑完开发沙箱的目录还在。
+// 负对照(源码级,不在本脚本里):把 shared/addonSamples.ts 的 compareAddonSample 改成恒过、重建,`--only samples --samples fail` 应 V25 红;
+//   改回逐字节一致再重建。`--samples a,b` 只跑点名的场景(fail,pass,cant,both)。
+const SMP = { BASE: 'smoke-interval', ADDON: 'smoke-interval-days', DEV: 'smoke-dev-sandbox' }
+const SMP_NAME = { [SMP.BASE]: '复习间隔', [SMP.ADDON]: '下次复习天数' }
+const SMP_CASE = '复习一次后，下次复习在一天后'
+const SMP_KEY = `forsion.pluginAddons.samples.v1.${SMP.ADDON}`
+const SMP_OK_KEY = `forsion.pluginAddons.samplesOk.v1.${SMP.ADDON}`
+/** 原插件:`unit` = 'ms' 时同名字段存毫秒。interval-warmup 只是等 15 秒(样例里先跑两次:沙箱起得快、应用起来之前样例就跑完了,
+ *  「正在核对」那一段要留够打开设置、截图的时间;每步 15 秒在 20 秒的单步上限之内)。 */
+function writeSampleBase(home, version, unit) {
+  const dir = path.join(home, 'plugins', SMP.BASE)
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: SMP.BASE, name: SMP_NAME[SMP.BASE], version, apiVersion: 1, main: 'main.js', description: 'addon-smoke samples base' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `;(globalThis.__smp = globalThis.__smp || { up: {} }).up[${JSON.stringify(SMP.BASE)}] = (globalThis.__smp.up[${JSON.stringify(SMP.BASE)}] || 0) + 1
+ctx.registerCommand({ id: 'interval-warmup', title: '等一会儿', run: async () => {
+  await new Promise((r) => setTimeout(r, 15000))
+  return 'waited'
+} })
+ctx.registerCommand({ id: 'interval-review', title: '复习一次', run: async () => {
+  await ctx.saveData({ nextInterval: ${unit === 'ms' ? 86400000 : 86400} })
+  return 'saved'
+} })
+`)
+}
+function writeSampleAddon(home) {
+  const dir = path.join(home, 'plugins', SMP.ADDON)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: SMP.ADDON, name: SMP_NAME[SMP.ADDON], version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: SMP.BASE }, samples: 'samples.json', description: 'addon-smoke samples add-on' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), `;(globalThis.__smp = globalThis.__smp || { up: {} }).up[${JSON.stringify(SMP.ADDON)}] = (globalThis.__smp.up[${JSON.stringify(SMP.ADDON)}] || 0) + 1
+ctx.registerCommand({ id: 'next-review-days', title: '下次复习在几天后', run: async () => {
+  const d = await ctx.base.data.read()
+  return { days: d && typeof d.nextInterval === 'number' ? d.nextInterval / 86400 : null }
+} })
+`)
+  fs.writeFileSync(path.join(dir, 'samples.json'), JSON.stringify({ cases: [{ name: SMP_CASE, steps: [{ command: 'interval-warmup' }, { command: 'interval-warmup' }, { command: 'interval-review' }, { command: 'next-review-days' }], expect: { contains: { days: 1 } } }] }, null, 2))
+  return dir
+}
+/** 开发沙箱里跑的那个普通插件(④)。 */
+function writeDevPlugin() {
+  const dir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-dev-')), SMP.DEV)
+  fs.mkdirSync(dir, { recursive: true })
+  fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify({ id: SMP.DEV, name: 'Dev sandbox smoke', version: '0.1.0', apiVersion: 1, main: 'main.js' }))
+  fs.writeFileSync(path.join(dir, 'main.js'), "ctx.registerView({ id: 'dev', title: 'Dev', render: (el) => { el.textContent = 'dev sandbox' } })\n")
+  return dir
+}
+const hashDir = (dir) => {
+  const crypto = require('crypto')
+  const h = crypto.createHash('sha256')
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) { const f = path.join(d, e.name); h.update(e.name); if (e.isDirectory()) walk(f); else h.update(fs.readFileSync(f)) } }
+  try { walk(dir); return h.digest('hex') } catch { return null }
+}
+/** 设置浮窗:打开某个插件的详情页(不等闪卡那一张)。 */
+async function openDetailOf(fl, id) {
+  if (await fl.locator(`[data-plugin-detail="${id}"]`).count()) return true
+  if (await fl.locator('[data-plugin-back]').count()) await fl.locator('[data-plugin-back]').first().click().catch(() => {})
+  await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
+  await fl.waitForSelector(`[data-plugin-id="${id}"]`, { timeout: 30000 })
+  await fl.waitForTimeout(400)
+  await fl.locator(`.plugin-card[data-plugin-id="${id}"] b`).first().click()
+  return waitFor(async () => (await fl.locator(`[data-plugin-detail="${id}"]`).count()) === 1, 8000)
+}
+const readSampleRow = (fl) => fl.evaluate((id) => {
+  const row = document.querySelector(`[data-setting-anchor="plugin-addon:${CSS.escape(id)}"]`)
+  if (!row) return null
+  const st = row.querySelector('[data-addon-state]')
+  const note = row.querySelector('[data-addon-samples-note]')
+  return {
+    state: st ? st.getAttribute('data-addon-state') : null,
+    badge: st ? (st.textContent || '').trim() : '',
+    line: (row.querySelector('[data-addon-touched]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+    note: note ? (note.textContent || '').trim() : null,
+    noteTitle: note ? note.getAttribute('title') : null,
+    confirm: row.querySelectorAll('[data-addon-confirm-samples]').length,
+    switch: row.querySelector('[data-plugin-switch]')?.getAttribute('aria-checked') ?? null,
+  }
+}, SMP.ADDON)
+const readSmpLs = (win) => win.evaluate(([a, b]) => ({ results: localStorage.getItem(a), ok: localStorage.getItem(b) }), [SMP_KEY, SMP_OK_KEY])
+const smpUps = (win) => win.evaluate(() => JSON.parse(JSON.stringify((globalThis.__smp && globalThis.__smp.up) || {})))
+const smpPair = (ls, pair) => { try { return JSON.parse(ls.results).results[pair] || null } catch { return null } }
+const setTheme = (page, pref) => page.evaluate(([a, b]) => { for (const [k, v] of [['forsion_theme_pref', a], ['forsion_theme', b]]) { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, v) } }, pref)
+
+async function samplesScenario(root, label) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-'))
+  writeSampleBase(home, '1.0.0', 's')
+  const addonDir = writeSampleAddon(home)
+  const vault = path.join(home, 'vault')
+  fs.mkdirSync(vault, { recursive: true })
+  const udDev = path.join(home, 'userdata-dev')
+  fs.mkdirSync(udDev, { recursive: true })
+  fs.writeFileSync(path.join(udDev, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
+  const letters = []
+  const stub = await startStubEngine({
+    sessions: [], messages: [],
+    handle: async ({ path: p, method, body }) => {
+      if (p !== '/agent/inbox' || method !== 'POST') return undefined
+      const b = await body()
+      letters.push({ title: String(b.title ?? ''), body: String(b.body ?? ''), sender: String(b.sender_id ?? ''), at: Date.now() })
+      return { ok: true, id: `smoke-letter-${letters.length}` }
+    },
+  })
+  writeShellConfig(udDev, stub.url, true)
+  const out = { label, runs: [] }
+  const slot = path.join(home, 'samples', SMP.ADDON)
+  const shot = (page, name) => page.screenshot({ path: path.join(OUT, `samples-${label}-${name}.png`) }).catch(() => {})
+  let app = null
+  const start = async () => { const run = await launch(root, home, stub); app = run.app; return run }
+  const stop = async () => { if (app) await app.close().catch(() => {}); app = null }
+  const pairOf = (v) => `0.1.0@${v}`
+  /** 等主窗里这一对的结果落盘。 */
+  const waitResult = (win, pair, ms = 150000) => waitFor(async () => !!smpPair(await readSmpLs(win), pair), ms, 500)
+  try {
+    // 第一次:原插件 1.0.0、新装的拓展(没有上次体检 → 不跑样例),体检记下 1.0.0
+    {
+      const { win } = await start()
+      await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 20000)
+      const checked = await waitFor(() => win.evaluate((k) => { try { return JSON.parse(localStorage.getItem(k)).baseVersion === '1.0.0' } catch { return false } }, `forsion.pluginAddons.checked.v1.${SMP.ADDON}`), 20000)
+      out.runs.push({ name: 'first', ups: await smpUps(win), checked, ls: await readSmpLs(win), slotEver: fs.existsSync(path.join(home, 'samples')) })
+      await stop()
+    }
+    const addonHash = hashDir(addonDir)
+    if (label === 'fail' || label === 'pass') {
+      const to = label === 'fail' ? '2.0.0' : '1.1.0'
+      writeSampleBase(home, to, label === 'fail' ? 'ms' : 's')
+      const n0 = letters.length
+      const t0 = Date.now()
+      const { win } = await start()
+      const r = { name: 'second', to }
+      // 正在核对:打开设置、读那一行、截图(fail 亮色,pass 暗色)
+      if (label === 'pass') await setTheme(win, ['dark', 'dark'])
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      fl.on('dialog', (d) => { void d.accept() })
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl)), 8000)
+      r.checking = await readSampleRow(fl)
+      r.checkingUps = await smpUps(win)
+      r.slotDuring = fs.existsSync(slot)
+      if (r.checking?.state === 'sample-checking') {
+        const row = fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+        await row.scrollIntoViewIfNeeded().catch(() => {})
+        await row.screenshot({ path: path.join(OUT, `samples-checking-${label === 'pass' ? 'dark' : 'light'}.png`) }).catch(() => {})
+      }
+      r.lettersBeforeResult = letters.length - n0
+      r.resulted = await waitResult(win, pairOf(to))
+      r.resultAt = Date.now()
+      r.pair = smpPair(await readSmpLs(win), pairOf(to))
+      r.ranMs = r.resultAt - t0
+      await waitFor(() => letters.slice(n0).some(isSummary), 30000, 300)
+      await win.waitForTimeout(1500)
+      r.letters = letters.slice(n0)
+      await waitFor(async () => { const x = await readSampleRow(fl); return !!x && x.state !== 'sample-checking' }, 8000)
+      r.row = await readSampleRow(fl)
+      r.ups = await smpUps(win)
+      r.slotAfter = fs.existsSync(slot)
+      r.addonSame = hashDir(addonDir) === addonHash
+      r.userDataWritten = fs.existsSync(path.join(home, 'plugins-data', `${SMP.BASE}.json`))
+      if (label === 'fail' && r.row?.state === 'sample-failed') {
+        const row = () => fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+        await row().scrollIntoViewIfNeeded().catch(() => {})
+        await row().screenshot({ path: path.join(OUT, 'samples-failed-light.png') }).catch(() => {})
+        await shot(fl, 'failed-light-window')
+        try {
+          await setTheme(fl, ['dark', 'dark']); await fl.reload(); await openDetailOf(fl, SMP.BASE)
+          await waitFor(async () => (await readSampleRow(fl))?.state === 'sample-failed', 8000)
+          await row().scrollIntoViewIfNeeded().catch(() => {}); await fl.waitForTimeout(600)
+          await row().screenshot({ path: path.join(OUT, 'samples-failed-dark.png') }).catch(() => {})
+        } finally { await setTheme(fl, [null, null]); await fl.reload().catch(() => {}); await openDetailOf(fl, SMP.BASE) }
+        // 「仍然启用」
+        await waitFor(async () => (await readSampleRow(fl))?.confirm === 1, 8000)
+        await fl.locator(`[data-addon-confirm-samples="${SMP.ADDON}"]`).first().click()
+        r.waivedUp = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+        await waitFor(async () => !(await readSampleRow(fl))?.state, 8000)
+        r.afterWaive = await readSampleRow(fl)
+        r.lsAfterWaive = await readSmpLs(win)
+      }
+      out.runs.push(r)
+      await stop()
+      // 再起一次:不重跑、(fail)照样起来、不再发信
+      const n1 = letters.length
+      const run3 = await start()
+      await run3.win.waitForTimeout(9000)
+      const r3 = { name: 'third', ups: await smpUps(run3.win), ls: await readSmpLs(run3.win), slot: fs.existsSync(slot) }
+      r3.pair = smpPair(r3.ls, pairOf(to))
+      const fl3 = await openSettings(app, run3.win, 'amadeus-plugins')
+      await openDetailOf(fl3, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl3)), 8000)
+      r3.row = await readSampleRow(fl3)
+      r3.letters = letters.slice(n1)
+      out.runs.push(r3)
+      await stop()
+    } else if (label === 'cant') {
+      writeSampleBase(home, '1.1.0', 's')
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-addon-smoke-outside-'))
+      fs.rmSync(path.join(home, 'samples'), { recursive: true, force: true })
+      fs.symlinkSync(outside, path.join(home, 'samples'))
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.resulted = await waitResult(win, pairOf('1.1.0'), 60000)
+      r.pair = smpPair(await readSmpLs(win), pairOf('1.1.0'))
+      r.up = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      await openDetailOf(fl, SMP.BASE)
+      await waitFor(async () => !!(await readSampleRow(fl))?.note, 8000)
+      r.row = await readSampleRow(fl)
+      r.outside = fs.readdirSync(outside)
+      r.addonSame = hashDir(addonDir) === addonHash
+      const row = fl.locator(`[data-setting-anchor="plugin-addon:${SMP.ADDON}"]`).first()
+      await row.scrollIntoViewIfNeeded().catch(() => {})
+      await row.screenshot({ path: path.join(OUT, 'samples-cant-light.png') }).catch(() => {})
+      out.runs.push(r)
+      await stop()
+      if (!KEEP) fs.rmSync(outside, { recursive: true, force: true })
+    } else if (label === 'both') {
+      const devDir = writeDevPlugin()
+      const { win } = await start()
+      const r = { name: 'second' }
+      r.devStart = await win.evaluate((dir) => window.tangu.pluginSandbox.exec('start', { dir }, {}).then((x) => ({ ok: x.ok, error: x.error || null })), devDir)
+      const devState = () => win.evaluate(() => window.tangu.pluginSandbox.state())
+      r.dev0 = await devState()
+      writeSampleBase(home, '1.1.0', 's')
+      const fl = await openSettings(app, win, 'amadeus-plugins')
+      // 设置 › 插件 › 已安装插件 ›「开发工具」›「重新加载」:原插件在这次运行里换到 1.1.0
+      if (await fl.locator('[data-plugin-back]').count()) await fl.locator('[data-plugin-back]').first().click().catch(() => {})
+      await fl.locator('.settings-nav-subitem', { hasText: /已安装插件|Installed plugins/ }).click()
+      await fl.waitForSelector(`[data-plugin-id="${SMP.BASE}"]`, { timeout: 30000 })
+      const group = fl.locator('details.plugin-management-group').filter({ has: fl.locator('summary', { hasText: /^\s*(开发工具|Developer tools)\s*$/ }) }).first()
+      await group.evaluate((d) => { d.open = true })
+      await group.locator('button', { hasText: /^\s*(重新加载|Reload)\s*$/ }).first().click()
+      // 样例在跑的那段里:开发沙箱一直在跑、两个槽位同时在
+      r.samples = []
+      const end = Date.now() + 150000
+      let overlap = false
+      let devAlways = true
+      for (;;) {
+        const st = await devState().catch(() => null)
+        const both = fs.existsSync(slot)
+        if (!st?.running || st.pluginId !== SMP.DEV) devAlways = false
+        if (both && st?.running) overlap = true
+        const pair = smpPair(await readSmpLs(win), pairOf('1.1.0'))
+        if (pair) { r.pair = pair; break }
+        if (Date.now() > end) break
+        await new Promise((res) => setTimeout(res, 300))
+      }
+      r.overlap = overlap
+      r.devAlways = devAlways
+      r.dev1 = await devState()
+      r.devDirAfter = fs.existsSync(path.join(home, 'sandbox', SMP.DEV))
+      r.slotAfter = fs.existsSync(slot)
+      r.up = await waitFor(async () => (await smpUps(win))[SMP.ADDON] >= 1, 15000)
+      await win.evaluate(() => window.tangu.pluginSandbox.exec('stop', {}, {})).catch(() => {})
+      out.runs.push(r)
+      await stop()
+      if (!KEEP) fs.rmSync(path.dirname(devDir), { recursive: true, force: true })
+    }
+    out.letters = letters
+  } catch (e) {
+    out.error = String(e && e.stack ? e.stack : e)
+  } finally {
+    await stop()
+    try { stub.close() } catch { /* ignore */ }
+    if (!KEEP) fs.rmSync(home, { recursive: true, force: true })
+  }
+  return out
+}
+
+function judgeSamples(s) {
+  const F = s.fail, P = s.pass, C = s.cant, B = s.both
+  const brief = (r) => r && JSON.stringify(r).slice(0, 1600)
+  if (F) {
+    const [a, b, c] = F.runs
+    const sum = (b?.letters || []).filter(isSummary)
+    const L = sum[0]
+    check(`V25 第 2 期第 4 步(检查第 6 条「同名字段换了单位」,真窗口):「${SMP_NAME[SMP.BASE]}」从 1.0.0 换到 2.0.0(同名字段从秒改存毫秒)—— 拓展先「正在核对样例」、没起来;样例没过 →「已暂停 · 样例没过」,写明「${SMP_CASE}」、期望 days = 1、得到 days = 1000,原插件照常;汇总信在样例出结果之后才到、带「样例没过，已暂停」;样例槽位清空、用户那份的拓展逐字节没变、样例存的那笔没进用户那份;点「仍然启用」→ 起来、按 0.1.0@2.0.0 落盘;再起一次照样起来、不重跑、不再发信`,
+      !!a && a.ups[SMP.ADDON] >= 1 && a.checked && !a.ls.results && !a.slotEver
+        && !!b && b.checking?.state === 'sample-checking' && !b.checkingUps[SMP.ADDON] && b.checkingUps[SMP.BASE] >= 1 && b.lettersBeforeResult === 0
+        && b.resulted && b.pair?.result === 'failed' && b.pair.case === SMP_CASE && b.pair.step === 4 && b.pair.expected === '$.days = 1' && b.pair.got === '$.days = 1000'
+        && b.row?.state === 'sample-failed' && b.row.line.includes(`样例「${SMP_CASE}」没过：期望 $.days = 1，得到 $.days = 1000`) && b.row.confirm === 1
+        && sum.length === 1 && L.at >= b.pair.at && L.body.includes(`1 个样例没过，已暂停（「${SMP_NAME[SMP.ADDON]}」）`) && L.body.includes('从 1.0.0 换到 2.0.0')
+        && !b.slotAfter && b.addonSame && !b.userDataWritten
+        && b.waivedUp && !b.afterWaive?.state && (() => { try { return !!JSON.parse(b.lsAfterWaive.ok).versions['0.1.0@2.0.0'] } catch { return false } })()
+        && !!c && c.ups[SMP.ADDON] >= 1 && c.pair?.at === b.pair.at && !c.slot && c.letters.length === 0 && !c.row?.state,
+      brief({ first: a, second: b && { checking: b.checking, checkingUps: b.checkingUps, lettersBeforeResult: b.lettersBeforeResult, pair: b.pair, row: b.row, ranMs: b.ranMs, letters: b.letters, slotAfter: b.slotAfter, addonSame: b.addonSame, userDataWritten: b.userDataWritten, waivedUp: b.waivedUp, afterWaive: b.afterWaive }, third: c && { ups: c.ups, row: c.row, letters: c.letters } }))
+    if (L) console.log(`NOTE  样例没过那封汇总信原文:${L.title} | ${L.body.replace(/\n+/g, ' / ')}`)
+    if (b?.ranMs) console.log(`NOTE  从起应用到看见结果落盘 ${Math.round(b.ranMs / 1000)} 秒(样例里两步各等 15 秒)`)
+  }
+  if (P) {
+    const [a, b, c] = P.runs
+    const sum = (b?.letters || []).filter(isSummary)
+    check(`V26 ② 「${SMP_NAME[SMP.BASE]}」换到 1.1.0(还是秒):样例跑过 —— 先扣着、过了才起来,结果记「过了」(1 条);汇总信「照常」;再起一次不重跑(结果原样、槽位没再建、拓展一起来就在)`,
+      !!a && a.checked && !!b && b.checking?.state === 'sample-checking' && b.resulted && b.pair?.result === 'passed' && b.pair.cases === 1
+        && b.ups[SMP.ADDON] >= 1 && !b.row?.state && !b.slotAfter && b.addonSame && !b.userDataWritten
+        && sum.length === 1 && sum[0].at >= b.pair.at && b.lettersBeforeResult === 0 && sum[0].body.includes(`1 个照常（「${SMP_NAME[SMP.ADDON]}」）`)
+        && !!c && c.ups[SMP.ADDON] >= 1 && c.pair?.at === b.pair.at && !c.slot && c.letters.length === 0,
+      brief({ second: b && { checking: b.checking, pair: b.pair, row: b.row, ups: b.ups, letters: b.letters }, third: c && { ups: c.ups, pair: c.pair, slot: c.slot, letters: c.letters } }))
+  }
+  if (C) {
+    const [a, b] = C.runs
+    check(`V27 ③ 样例跑不起来(样例槽位的父目录是指到别处的软链,清槽位那一步拒绝):照常启用、结果记「跑不起来 · sandbox」、那一行小字「样例没法自动检查：沙箱没起来」(悬停是详细原因);软链那头一个文件都没多`,
+      !!a && a.checked && !!b && b.resulted && b.pair?.result === 'unrunnable' && b.pair.reason === 'sandbox' && b.up
+        && !b.row?.state && b.row?.note === '样例没法自动检查：沙箱没起来' && /not a plain folder/.test(b.row?.noteTitle || '')
+        && Array.isArray(b.outside) && b.outside.length === 0 && b.addonSame,
+      brief({ second: b }))
+  }
+  if (B) {
+    const [a, b] = B.runs
+    check(`V28 ④ 开发沙箱开着(另一个普通插件)时原插件在这次运行里换版:样例照跑、照出结论(过了),开发沙箱从头到尾一直在跑、还是那一个,两个沙箱同时在过;样例跑完它的槽位清空、开发沙箱的目录还在`,
+      !!a && a.checked && !!b && b.devStart?.ok && b.dev0?.running && b.dev0.pluginId === SMP.DEV && b.pair?.result === 'passed'
+        && b.overlap && b.devAlways && b.dev1?.running && b.dev1.pluginId === SMP.DEV && !b.slotAfter && b.devDirAfter && b.up,
+      brief({ second: b }))
+  }
+}
+
+/** 样例这一段:四个场景(V25–V28)。 */
+async function samplesSection(root, report) {
+  const r = report.samples = {}
+  const pick = new Set((arg('samples') || 'fail,pass,cant,both').split(','))
+  for (const k of ['fail', 'pass', 'cant', 'both']) if (pick.has(k)) r[k] = await samplesScenario(root, k)
+  for (const [k, v] of Object.entries(r)) if (v.error) console.log(`NOTE  samples ${k} 跑挂了:${v.error.slice(0, 600)}`)
+  judgeSamples(r)
+}
+
 /** `--only upgrade` 这一段:关着(VO)一次 + 开着(V)一次;负对照见上。 */
 async function upgradeSection(root, report) {
   if (NC !== 'upgrade-noop') {
@@ -2447,6 +2784,8 @@ async function main() {
     if (want('upgrade') && (!NC || NC === 'switch-on' || NC === 'upgrade-noop')) await upgradeSection(ROOT, report)
     // 第 2 期第 3 步:换版前先查 + 「有拓展对不上时先别更新」(走真的商店暂存 → 重启换上那条路,见 preswapSection)
     if ((want('upgrade') || ONLY === 'preswap') && !NC) await preswapSection(ROOT, report)
+    // 第 2 期第 4 步:拓展自带的样例(真的样例沙箱、真的换版,见 samplesSection)
+    if ((want('upgrade') || ONLY === 'samples') && !NC) await samplesSection(ROOT, report)
   } catch (e) {
     console.error('\n跑挂了:', e && e.stack ? e.stack : e)
     check('台架跑完', false, e && e.message)
