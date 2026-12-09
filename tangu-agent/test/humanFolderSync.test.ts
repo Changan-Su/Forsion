@@ -721,11 +721,13 @@ describe('human/SOUL.md (the portrait) on two devices', () => {
 // 把旧位置删掉的行从 human/ 并回来,再用新记录盖掉坏的那份。负对照(换回旧的 humanFolder.ts)这几条都红在「删掉的行又回来了」。
 describe('human/ mirror record unreadable (12-08)', () => {
   const RECORD = '.legacy-mirror.json';
-  type Damage = 'truncated JSON' | 'zero bytes' | 'an array' | 'a non-string baseline' | 'a directory (read fails)';
-  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'an array', 'a non-string baseline', 'a directory (read fails)'];
+  type Damage = 'truncated JSON' | 'zero bytes' | 'not valid UTF-8' | 'an array' | 'a non-string baseline' | 'a directory (read fails)';
+  const damages: Damage[] = ['truncated JSON', 'zero bytes', 'not valid UTF-8', 'an array', 'a non-string baseline', 'a directory (read fails)'];
   const damage = (path: string, kind: Damage): void => {
     const good = readFileSync(path, 'utf8');
     if (kind === 'a directory (read fails)') { rmSync(path); mkdirSync(path); return; }
+    // 坏字节落在基线字符串里:宽松解码换成 U+FFFD 后 JSON 照样解析得出
+    if (kind === 'not valid UTF-8') { const at = good.indexOf('Hangzhou'); writeFileSync(path, Buffer.concat([Buffer.from(good.slice(0, at)), Buffer.from([0xff]), Buffer.from(good.slice(at + 1))])); return; }
     writeFileSync(path, kind === 'truncated JSON' ? good.slice(0, Math.floor(good.length / 2))
       : kind === 'zero bytes' ? ''
       : kind === 'an array' ? JSON.stringify([good])
@@ -745,8 +747,11 @@ describe('human/ mirror record unreadable (12-08)', () => {
     expect(JSON.parse(good)['USER.md']).toContain('Hangzhou');
 
     writeFileSync(userMdFile(), '- likes tea\n- plays piano\n'); // 旧版客户端 / 账户中心删掉一行
+    // 升级前的 USER.md 同步影子:只记哈希、等着回填原文。跳过的那一轮也不该动它
+    const shadow = join(a.home, `.cloudsync-${'a'.repeat(64)}.json`);
+    writeFileSync(shadow, JSON.stringify({ files: { 'USER.md': { seq: 1, hash: createHash('sha256').update(readFileSync(userMdFile())).digest('hex') } } }));
     damage(record, kind);
-    const before = { user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record) };
+    const before = { user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record), shadow: snap(shadow) };
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     let results: unknown[] = []; let warned = false;
     try {
@@ -756,7 +761,7 @@ describe('human/ mirror record unreadable (12-08)', () => {
     }
     // 先看数据(负对照红在这里):删掉的行没回来,两边和记录都没动
     expect(readFileSync(userMdFile(), 'utf8')).not.toContain('Hangzhou');
-    expect({ user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record) }).toEqual(before);
+    expect({ user: snap(userMdFile()), memory: snap(join(humanDir(), 'MEMORY.md')), record: snap(record), shadow: snap(shadow) }).toEqual(before);
     expect(results).toEqual([{ conflicts: 0, skipped: true }, { conflicts: 0, skipped: true }]);
     expect(warned).toBe(true);
 

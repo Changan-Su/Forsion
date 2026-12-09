@@ -55,12 +55,12 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
   let skipped = false;
   // USER.md 在家目录根上,同步落它时拿的是家目录那把锁;human/ 的同步落盘和 humanStore 拿的是 human/ 那把
   const run = (): void => withMemoryDirectoryLock(home, () => withMemoryDirectoryLock(dir, () => {
-    backfillUserMdShadowBase(home);
     const statePath = join(dir, MIRROR_STATE);
     const read = readMirrorState(home, statePath);
-    // 记录在、但读不出 / 解析不了(12-08):这一轮整个不镜像、不写回。当成「还没有」会按第一次见面取并集,
+    // 记录在、但读不出 / 解析不了(12-08):这一轮整个不镜像、不写回(同步影子的回填也等下一轮)。当成「还没有」会按第一次见面取并集,
     // 把一边已经删掉的行从另一边并回来,再把新记录盖上去、坏掉的那份也就没了。两边只是暂时不同步,记录读得出时按原基线三方合并
     if (!read.ok) { skipped = true; console.warn(`[human mirror] skipped: ${MIRROR_STATE} is unreadable (${read.reason}); nothing mirrored or written, retrying next time`); return; }
+    backfillUserMdShadowBase(home);
     const state = read.state;
     if (opts.legacy !== undefined) { if (opts.legacy) state[LEGACY_KEY] = JSON.stringify(opts.legacy); else delete state[LEGACY_KEY]; }
     const known = legacyClientsOf(state);
@@ -81,14 +81,18 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
 }
 
 /** 镜像记录:只有文件确实不存在(ENOENT)才是「还没有」。读出错(不是普通文件、没权限……)、零字节(写入方从不写出不到 2 字节的记录,
- *  空了就是坏了,比如断电)、JSON 截断、形状不对(不是对象、有不是字符串的值 —— 基线会被当成没有)都算「不知道」。 */
+ *  空了就是坏了,比如断电)、不是合法 UTF-8(宽松解码会把坏字节换成 U+FFFD,基线里的行 id 就对不上了)、JSON 截断、
+ *  形状不对(不是对象、有不是字符串的值 —— 基线会被当成没有)都算「不知道」。 */
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 function readMirrorState(home: string, statePath: string): { ok: true; state: Record<string, string> } | { ok: false; reason: string } {
   let bytes: Buffer | null;
   try { bytes = readSyncBytes(home, statePath); } catch (e) { return { ok: false, reason: e instanceof Error ? e.message : String(e) }; }
   if (bytes === null) return { ok: true, state: {} };
   if (!bytes.length) return { ok: false, reason: 'empty file' };
   let value: unknown;
-  try { value = JSON.parse(bytes.toString('utf8')); } catch { return { ok: false, reason: 'not valid JSON' }; }
+  let text: string;
+  try { text = strictUtf8.decode(bytes); } catch { return { ok: false, reason: 'not valid UTF-8' }; }
+  try { value = JSON.parse(text); } catch { return { ok: false, reason: 'not valid JSON' }; }
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.values(value).some((v) => typeof v !== 'string')) return { ok: false, reason: 'unexpected shape' };
   return { ok: true, state: value as Record<string, string> };
 }
