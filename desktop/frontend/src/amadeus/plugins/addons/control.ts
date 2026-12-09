@@ -38,6 +38,7 @@
  *    `forsion.pluginAddons.upgrades.v1`         这次启动的汇总信还没写进去的换版:拓展 → `{ base, from, to, at }`(第 2 期第 2 步;只主窗写)。
  *                                           覆盖上次体检之前先记在这里,记不进去就不覆盖(下次体检再试);信发成功才清。
  *    `forsion.pluginAddons.data.v1.<拓展>` / `dataOk.v1.<拓展>`  数据格式变了的基线与判定 / 用户点「仍然启用」的那几版(dataCheck.ts)
+ *    `forsion.pluginAddons.preswap.v1.<原插件>`  商店暂存了新版、还没换上时的核对结论与发过信的记号(第 2 期第 3 步,preswap.ts;只主窗写)
  *
  * 汇总信(第 2 期第 2 步,方案 4.5「汇总一条通知」):主窗见拓展上次体检记下的原插件版本和此刻不同(刚升级或刚退回)→ 记进 upgrades;
  * 换了版的原插件和它上面的拓展都落定、数据核对的探测都回来后(体检是一轮轮微任务,再等 ADDON_SUMMARY_SETTLE_MS 没有新动静)合成一封
@@ -73,6 +74,7 @@ import { setActivityProbe } from './signals'
 import { ADDON_RUNNING_STATES, deriveAddonState, splitMismatches, type AddonStateResult } from './state'
 import { ADDON_CHECKED_PREFIX, ADDON_SURFACE_PREFIX, addonLastCheckup, noteAddonCheckup, noteAddonSurface, resetAddonSurfaceForTest } from './surface'
 import { composeAddonSummary, type AddonSummaryBase } from './summary'
+import { ADDON_PRESWAP_PREFIX, resetAddonPreswapForTest, runAddonPreswap, startAddonPreswap } from './preswap'
 import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import './messages'
 
@@ -718,6 +720,18 @@ export function runAddonCheckup(): void {
   try { probeData(snap, settledBases) } catch (e) { console.warn('[amadeus] add-on data check skipped', e) }
   for (const [base, byAddon] of perBase) notifyCheckup(base, byAddon, snap)
   maybeScheduleSummary()
+  // 第 2 期第 3 步:商店暂存了原插件的新版、还没换上 → 换版前先查一遍(preswap.ts;只读快照,写它自己那几把 key)
+  try {
+    const h = host
+    runAddonPreswap({
+      plugins: snap.plugins, activeIds: snap.activeIds,
+      addonsOf: (baseId) => addonsOf(baseId, snap.plugins),
+      wanted: (p) => h.wanted(p),
+      settled: (id) => h.settled(id),
+      hooksOf: (addonId, baseId) => addonHooks.byAddon(addonId).filter((x) => x.baseId === baseId),
+      inbox: (sender, title, body) => h.inbox(sender, title, body),
+    })
+  } catch (e) { console.warn('[amadeus] add-on pre-swap check skipped', e) }
 }
 
 // ── 按版本落盘的记录(第 2 期第 1 步,surface.ts) ────────────────────────────────
@@ -1086,6 +1100,7 @@ function onStorage(e: StorageEvent): void {
     return
   }
   if (e.key === ADDON_UPGRADES_KEY || e.key?.startsWith(`${ADDON_UPGRADES_KEY}.`)) return // 汇总信待写的:只主窗写、只主窗读
+  if (e.key?.startsWith(ADDON_PRESWAP_PREFIX)) return // 换版前的结论:只主窗写;设置页自己订阅(preswap.ts subscribeAddonPreswap)
   const prev = addonControlState()
   changed()
   const next = addonControlState()
@@ -1117,6 +1132,7 @@ export function startAddonControl(): void {
     () => addonHooks.setOrder(null),
     () => setActivityProbe(null),
     onAddonDataJudged((id) => { probedAt.delete(id); bumpViews(); scheduleCheckup() }), // 记录在这个窗口变了:这一版该探的再探
+    startAddonPreswap(() => scheduleCheckup()), // 商店更新器的状态变了(暂存了新版 / 开关 / 挡住的)→ 再核一遍换版前的结论
   ]
   // 待证实的名字:在原插件 setup 之前就要问得到(desiredIds 先于起插件走到这里),所以这里先只读地读一遍记录
   seenCache = readSeenEvents()
@@ -1159,6 +1175,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   summaryPhase = opts?.summary ?? 'open'
   summaryArmedAt = 0
   summarySettleMs = opts?.summarySettleMs ?? ADDON_SUMMARY_SETTLE_MS
+  resetAddonPreswapForTest()
 }
 
 /** 只给测试用:此刻有没有挂上订阅。 */

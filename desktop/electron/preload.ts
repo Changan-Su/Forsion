@@ -564,6 +564,11 @@ const api = {
   marketUpdateStatus: () => ipcRenderer.invoke('market:updateStatus'),
   marketSetAutoUpdate: (id: string, on: boolean) => ipcRenderer.invoke('market:setAutoUpdate', id, on),
   marketCheckUpdates: (): Promise<void> => ipcRenderer.invoke('market:checkUpdates'),
+  // 插件拓展第 2 期第 3 步:暂存包(只读)、「有拓展对不上时先别更新」、主窗记下的「先别换」、「仍然更新」
+  marketStagedPlugin: (id: string): Promise<import('../shared/marketPluginUpdates').StagedPluginInfo | null> => ipcRenderer.invoke('market:stagedPlugin', id),
+  marketSetHoldOnAddonMismatch: (id: string, on: boolean): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setHoldOnAddonMismatch', id, on),
+  marketSetAddonHold: (id: string, hold: import('../shared/marketPluginUpdates').MarketAddonHold | null): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setAddonHold', id, hold),
+  marketUpdateAnyway: (id: string, version: string): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:updateAnyway', id, version),
   marketSetAutoUpdateAll: (on: boolean): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setAutoUpdateAll', on),
   marketRollback: (type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }> => ipcRenderer.invoke('market:rollback', type, slug, version, market),
   onMarketUpdateStatus: (cb: (state: import('../shared/marketPluginUpdates').MarketPluginUpdates) => void): (() => void) => {

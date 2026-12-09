@@ -13,6 +13,9 @@
  * 「看看别人做的」「这个插件能拓展什么」、「让 Tangu 修 / 适配」「退回旧版」(第 6 步与工坊)。
  * 第 2 期第 2 步:「数据格式变了 · 等你确认」一枚警示色标签 + 「仍然启用」(只停读原插件 JSON 的那几条,那行写哪几处变了);
  * 「少一处」而它只挂了这一处时那行说明「眼下等于停着」;「读不到」(原插件的清单解析不了)沿用第 1 步那一格。
+ * 第 2 期第 3 步(换版前先查,addons/preswap.ts):商店暂存了原插件的新版、换上后会有拓展停 → 这一节顶上一行提示(同详情页顶部
+ * 那种提示条);被「有拓展对不上时先别更新」挡着时写「先没换上」并给「仍然更新」。这个开关(按插件,缺省关)是这一节最后一行,
+ * 只给商店装的、自动更新管得到的原插件。
  */
 import React, { useState, useSyncExternalStore, type DragEvent, type KeyboardEvent, type ReactNode } from 'react'
 import { AlertCircle, GripVertical, Layers } from 'lucide-react'
@@ -29,6 +32,9 @@ import type { AddonHookRecord } from '../amadeus/plugins/addons/types'
 import '../amadeus/plugins/addons/messages'
 import { pluginDisplayName } from '../amadeus/plugins/display'
 import { useI18n } from '../i18n'
+import { ipcErrorText } from '../ipcError'
+import { addonPreswapNotice, addonPreswapRevision, composeAddonPreswapText, marketItemOfBase, subscribeAddonPreswap } from '../amadeus/plugins/addons/preswap'
+import { useMarketPluginUpdates } from './MarketPluginAutoUpdate'
 import { SettingsRow, SettingsSwitch } from './SettingsPrimitives'
 import './pluginManagement.css'
 
@@ -193,11 +199,27 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   usePluginStore((s) => s.lastSetupError)
   usePluginStore((s) => s.commands)
   const [drag, setDrag] = useState<{ id: string; over?: string; after?: boolean } | null>(null)
+  const market = useMarketPluginUpdates()
+  useSyncExternalStore(subscribeAddonPreswap, addonPreswapRevision)
+  const [holdError, setHoldError] = useState<string | null>(null)
   if (base.extends?.length) return null
   const plugins = usePluginStore.getState().plugins
   const addons = addonsOf(base.id, plugins)
   const baseName = pluginDisplayName(base, locale)
   const only = originalOnly(base.id)
+  // 商店更新器里的那一项(商店装的才有):换版前的提示和「先别更新」开关都挂在它上面
+  const item = addons.length ? marketItemOfBase(base, market) : undefined
+  const preswap = addonPreswapNotice(base, item)
+  const setHold = (on: boolean): void => {
+    if (!item) return
+    setHoldError(null)
+    void window.tangu?.marketSetHoldOnAddonMismatch?.(item.id, on).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+  }
+  const updateAnyway = (version: string): void => {
+    if (!item) return
+    setHoldError(null)
+    void window.tangu?.marketUpdateAnyway?.(item.id, version).catch((e) => setHoldError(t('settings.amadeusPlugins.addons.holdFailed', { error: ipcErrorText(e) })))
+  }
 
   const move = (id: string, target: string, after: boolean): void => {
     const ids = addons.map((a) => a.id).filter((x) => x !== id)
@@ -240,6 +262,26 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
   return (
     <>
       <div className="hint">{t('settings.amadeusPlugins.addons.head')}</div>
+      {preswap && (
+        <div className="plugin-card plugin-addons-notice" data-addon-preswap={base.id} data-addon-preswap-held={preswap.held ? '' : undefined}>
+          <div className="plugin-addons-notice-item">
+            <div className="plugin-addons-notice-text"><AlertCircle size={14} aria-hidden className="plugin-addons-notice-icon--warn" />
+              <span>{composeAddonPreswapText(preswap.record, baseName, preswap.held, (a) => {
+                const p = plugins.find((x) => x.id === a.id)
+                return p ? pluginDisplayName(p, locale) : a.name
+              }).body}</span>
+            </div>
+            {preswap.held && (
+              <div className="plugin-addons-notice-actions">
+                <button type="button" className="btn primary sm" data-addon-update-anyway={base.id} title={t('settings.amadeusPlugins.addons.updateAnywayHint')}
+                  onClick={() => updateAnyway(preswap.record.version)}>
+                  {t('settings.amadeusPlugins.addons.updateAnyway')}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
       <div className="plugin-card plugin-addons" data-plugin-addons={base.id} onDragOver={onDragOver} onDrop={onDrop}>
         {addons.length === 0 ? (
           <SettingsRow anchor="plugin-addons-empty" label={t('settings.amadeusPlugins.addons.empty')} description={t('settings.amadeusPlugins.addons.emptyHint')} />
@@ -285,6 +327,12 @@ export const PluginAddonsSection = whenOn<SectionProps>(({ base, renderSwitch, b
                   )} />
               )
             })}
+            {item && (
+              <SettingsRow anchor="plugin-addons-hold-updates" fit="inline"
+                label={t('settings.amadeusPlugins.addons.holdUpdates')}
+                description={holdError ? <span className="plugin-addons-hold-error">{holdError}</span> : t('settings.amadeusPlugins.addons.holdUpdatesHint')}
+                control={<SettingsSwitch data-addon-hold-updates="" checked={item.holdOnAddonMismatch === true} label={t('settings.amadeusPlugins.addons.holdUpdates')} onChange={setHold} />} />
+            )}
           </>
         )}
       </div>
