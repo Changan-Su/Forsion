@@ -1008,7 +1008,7 @@ async function refocusEngine(next: TargetRef, prev: TargetRef): Promise<void> {
     modelsResp: null, skillsList: null, agentDefs: [], agentAvatars: {}, defaultAgentSlug: 'xyra', engines: [], engineCaps: {},
     teams: [], teamAvatars: {}, cloudProjects: [],
     specialEnabled: { historian: false, muse: false },
-    newChatModel: null, newChatWs: null,
+    newChatModel: null, newChatWs: null, newChatCfg: { ...st.newChatCfg, approvalMode: undefined },
     connState: 'idle',
     connMessage: next.kind === 'unit' ? translate('engine.target.connecting', { name: focusName() || '' }) : '',
   })

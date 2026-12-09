@@ -254,7 +254,7 @@ async function main() {
     await page.evaluate(() => { window.__rb.setState({ expanded: false }) })
     await page.waitForTimeout(120)
     const collapsed = await page.evaluate(() => ({
-      name: !!document.querySelector('.unitsw-pill .unitsw-name'),
+      name: document.querySelector('.unitsw-pill .unitsw-name')?.checkVisibility({ visibilityProperty: true, opacityProperty: true }) ?? false,
       icon: !!document.querySelector('.unitsw-pill .unitsw-ic svg'),
     }))
     check('折叠态只显图标', !collapsed.name && collapsed.icon, JSON.stringify(collapsed))
@@ -354,6 +354,22 @@ async function main() {
     check('中转 → 局域网 → 回中转:第二张中转 webview 仍先挂空白页、按新的 webContentsId 重新绑定,绑上后才换地址',
       second.early === 'about:blank' && second.late === tunnel.url && binds.length === 2 && binds[1].srcAtCall === 'about:blank' && binds[1].webContentsId !== binds[0].webContentsId,
       JSON.stringify({ second, binds }))
+    const navigate = (status, main = true) => pb.evaluate(({ status, main }) => {
+      const web = document.querySelector('.unitrs-web')
+      const event = Object.assign(new Event('did-frame-navigate'), { isMainFrame: main, httpResponseCode: status, url: web.getAttribute('src') })
+      web.dispatchEvent(event)
+      web.dispatchEvent(new Event('did-finish-load'))
+    }, { status, main })
+    await openT(lan)
+    await navigate(503, false)
+    check('子框架 503 不切换整台设备', await srcNow() === lan.url)
+    await navigate(502)
+    await pb.waitForFunction(() => window.__unitRemote.getState().target?.via === 'tunnel')
+    await pb.waitForFunction(() => document.querySelector('.unitrs-web')?.getAttribute('src')?.includes('/proxy/'))
+    check('直连主框架 HTTP 502 自动回落中转', (await srcNow()).includes('/proxy/'))
+    await navigate(503)
+    await pb.waitForSelector('.unitfr-fail')
+    check('中转主框架 HTTP 503 显示可重试的失败态', await pb.locator('.unitfr-fail button').count() > 0)
     await pb.close()
   } finally {
     await browser.close()

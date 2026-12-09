@@ -100,7 +100,7 @@ afterAll(async () => {
   for (const d of [home, ws]) { try { rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }
 });
 
-describe('E1 远程写审批档只许收紧', () => {
+describe('远程会话审批档与设备上限', () => {
   const writeWs = () => call('write_file', { path: join(ws, 'a.txt'), content: 'x' });
 
   it('端到端:存值 custom + deny write_file → 远端 PATCH auto-edit / null、PUT 漏传之后规则照旧生效(修复前:改成 auto-edit / 删键后直接放行)', async () => {
@@ -126,31 +126,26 @@ describe('E1 远程写审批档只许收紧', () => {
     expect((await gate('E1r4', writeWs(), { approvalMode: 'auto-edit', modeSessionId: 'E1c' })).action).toBe('approve');
   });
 
-  it('只收紧:readonly → full-auto / auto-edit 都不收;full-auto → auto-edit → readonly 都收;删键不收(修复前:readonly 被抬到 auto-edit、null 删键)', async () => {
+  it('existing sessions can lower and raise the remote mode within the cap, including after reconnect', async () => {
     await addSession('E1ro', { approvalMode: 'readonly' });
-    await send('PATCH', '/agent/sessions/E1ro/config', { approvalMode: 'full-auto' }, REMOTE_HDR);
-    expect((await cfgOf('E1ro')).approvalMode).toBe('readonly');
-    await send('PATCH', '/agent/sessions/E1ro/config', { approvalMode: 'auto-edit' }, REMOTE_HDR);
-    expect((await cfgOf('E1ro')).approvalMode).toBe('readonly');
-    await send('PATCH', '/agent/sessions/E1ro/config', { approvalMode: null }, REMOTE_HDR);
-    expect((await cfgOf('E1ro')).approvalMode).toBe('readonly');
-    // 本机那一次 run 现读的就是这个存值:readonly 下写文件照样要批
+    const path = '/agent/sessions/E1ro/config';
+    for (const [asked, effective] of [['full-auto', 'auto-edit'], ['readonly', 'readonly'], ['auto-edit', 'auto-edit']]) {
+      const reply = await send('PATCH', path, { approvalMode: asked }, REMOTE_HDR);
+      expect(reply.status).toBe(200);
+      expect(reply.body.agent_config.approvalMode).toBe(effective);
+      expect((await send('GET', path, undefined, REMOTE_HDR)).body.agent_config).toEqual({ approvalMode: effective });
+      expect((await send('GET', path, undefined)).body.agent_config).toEqual({ approvalMode: 'readonly' });
+    }
+    await send('PATCH', path, { thinkingLevel: 'high' });
+    await send('PATCH', path, { model: 'test' }, REMOTE_HDR);
+    expect((await cfgOf('E1ro')).remoteApprovalMode).toBe('auto-edit');
     expect((await gate('E1r5', writeWs(), { approvalMode: 'full-auto', modeSessionId: 'E1ro' })).asked).toBe(true);
+    expect((await gate('E1r6', writeWs(), { remote: REMOTE, approvalMode: 'readonly', modeSessionId: 'E1ro' })).action).toBe('approve');
 
-    await addSession('E1fa', { approvalMode: 'full-auto' });
-    await send('PATCH', '/agent/sessions/E1fa/config', { approvalMode: 'auto-edit' }, REMOTE_HDR);
-    expect((await cfgOf('E1fa')).approvalMode).toBe('auto-edit');
-    await send('PATCH', '/agent/sessions/E1fa/config', { approvalMode: 'readonly' }, REMOTE_HDR);
-    expect((await cfgOf('E1fa')).approvalMode).toBe('readonly');
-    await send('PATCH', '/agent/sessions/E1fa/config', { approvalMode: 'custom' }, REMOTE_HDR);
-    expect((await cfgOf('E1fa')).approvalMode).toBe('readonly');
-
-    // 存值里没有审批档的既有会话:基线未知 → 只收 readonly(最严),auto-edit 不落
     await addSession('E1none', { thinkingLevel: 'low' });
     await send('PATCH', '/agent/sessions/E1none/config', { approvalMode: 'auto-edit' }, REMOTE_HDR);
-    expect((await cfgOf('E1none')).approvalMode).toBeUndefined();
-    await send('PATCH', '/agent/sessions/E1none/config', { approvalMode: 'readonly' }, REMOTE_HDR);
-    expect((await cfgOf('E1none')).approvalMode).toBe('readonly');
+    expect(await cfgOf('E1none')).toEqual({ thinkingLevel: 'low', remoteApprovalMode: 'auto-edit' });
+    expect((await send('GET', '/agent/agents?view=session-approval', undefined, REMOTE_HDR)).body.sessionApprovalCap).toBe('auto-edit');
   });
 
   it('远程新建会话:没有本机存值可放宽,审批档照旧钳到上限(full-auto → auto-edit)', async () => {

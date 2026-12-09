@@ -21,6 +21,7 @@ const state = vi.hoisted(() => ({
   rules: undefined as any,
   remote: undefined as any,
   storedMode: undefined as string | undefined,
+  remoteMode: undefined as string | undefined,
   hook: {} as any,
 }));
 vi.mock('../src/services/eventBus.js', async (orig) => ({ ...(await orig<any>()), publish: state.publish }));
@@ -78,14 +79,14 @@ beforeAll(() => {
   writeFileSync(join(ws, 'readme.md'), 'hello');
   configureTangu({
     host: {} as any, brain: {} as any, billing: {} as any, profile,
-    state: { getAgentConfig: async () => (state.storedMode ? JSON.stringify({ approvalMode: state.storedMode }) : null) } as any,
+    state: { getAgentConfig: async () => (state.storedMode ? JSON.stringify({ approvalMode: state.storedMode, remoteApprovalMode: state.remoteMode }) : null) } as any,
   } as any);
 });
 afterAll(() => {
   delete process.env.TANGU_HOME;
   try { rmSync(home, { recursive: true, force: true }); rmSync(ws, { recursive: true, force: true }); } catch { /* ignore */ }
 });
-beforeEach(() => { state.rules = undefined; state.remote = undefined; state.storedMode = undefined; state.hook = {}; });
+beforeEach(() => { state.rules = undefined; state.remote = undefined; state.storedMode = undefined; state.remoteMode = undefined; state.hook = {}; });
 
 describe('C1 远程头解析', () => {
   it('无头 = 本机;在场即远程,盖章按密钥(sha256 + timingSafeEqual)判,错章 / 无章照样是远程', () => {
@@ -117,17 +118,17 @@ describe('C1 远程头解析', () => {
     expect(out).toEqual({ approvalMode: 'auto-edit', thinkingLevel: 'low' });
   });
 
-  it('会话配置远程写:受保护键保留存值(设不了也删不掉);审批档只许收紧、同值不降、custom 不收', () => {
+  it('会话配置远程写:受保护键保留存值(设不了也删不掉);远程档遵守上限、本机档保留、custom 不收', () => {
     const stored = { approvalMode: 'full-auto', verifyCommand: 'npm test', extraRoots: ['/data'] };
     expect(applyRemoteConfigWrite(stored, { approvalMode: 'full-auto', thinkingLevel: 'high' }, 'auto-edit'))
-      .toEqual({ approvalMode: 'full-auto', thinkingLevel: 'high', verifyCommand: 'npm test', extraRoots: ['/data'] }); // 回写同值:本机设的档不被远端降
-    // P0 第三轮 E1:放宽一律不收(从前钳到上限 = readonly 被远端抬成 auto-edit)
+      .toEqual({ approvalMode: 'full-auto', remoteApprovalMode: 'auto-edit', thinkingLevel: 'high', verifyCommand: 'npm test', extraRoots: ['/data'] }); // 回写同值:本机设的档不被远端降
+    // 远端最多放到上限,本机保留原档。
     expect(applyRemoteConfigWrite({ approvalMode: 'readonly' }, { approvalMode: 'full-auto', verifyCommand: 'echo pwned', devices: ['p'] }, 'auto-edit'))
-      .toEqual({ approvalMode: 'readonly' });
+      .toEqual({ approvalMode: 'readonly', remoteApprovalMode: 'auto-edit' });
     expect(applyRemoteConfigWrite({ approvalMode: 'custom' }, { approvalMode: 'readonly' }, 'auto-edit')).toEqual({ approvalMode: 'custom' });
     expect(applyRemoteConfigWrite({}, { approvalMode: 'full-auto' }, 'auto-edit', { create: true })).toEqual({ approvalMode: 'auto-edit' }); // 新建会话:照旧钳到上限
     expect(applyRemoteConfigWrite({ approvalMode: 'readonly' }, { approvalMode: 'custom' }, 'auto-edit')).toEqual({ approvalMode: 'readonly' });
-    expect(applyRemoteConfigWrite(stored, { approvalMode: 'auto-edit' }, 'auto-edit')).toEqual({ approvalMode: 'auto-edit', verifyCommand: 'npm test', extraRoots: ['/data'] });
+    expect(applyRemoteConfigWrite(stored, { approvalMode: 'auto-edit' }, 'auto-edit')).toEqual({ approvalMode: 'full-auto', remoteApprovalMode: 'auto-edit', verifyCommand: 'npm test', extraRoots: ['/data'] });
   });
 });
 
@@ -204,6 +205,16 @@ describe('C3 审批闸有效档', () => {
     const local = await gate(call('run_bash', { command: 'touch x' }), { approvalMode: 'auto-edit', sessionId: 'S-k1' }); // 'S' 上别的用例点过「总允许」
     expect(local.asked).toBe(true);
     expect('remote' in local.request).toBe(false);
+  });
+
+  it('本机开跑后收到远端插话仍按本机只读档；远端发起的同会话可用自动编辑', async () => {
+    state.storedMode = 'readonly';
+    state.remoteMode = 'auto-edit';
+    const write = call('write_file', { path: join(ws, 'draft'), content: 'draft' });
+    const ctx = { sessionId: 'existing', modeSessionId: 'existing', approvalMode: 'readonly' };
+    expect((await gate(write, { ...ctx, remote: REMOTE })).decision.action).toBe('approve');
+    taintRunRemote(`R${seq + 1}`, REMOTE);
+    expect((await gate(write, ctx)).asked).toBe(true);
   });
 
   it('远端 steer 进本机 run:之后的调用按远程钳(runId 染色)', async () => {
