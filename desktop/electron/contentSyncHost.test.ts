@@ -298,6 +298,22 @@ describe('card 3: the engine sync shadows read strictly for the new sync (shadow
   rmSync(humanShadow(),{recursive:true});mkdirSync(join(home,'human','.account-settings'),{recursive:true});symlinkSync(real,partition())
   await expect(hooks().shadowVersions(scope)).rejects.toThrow('shadow_unreadable:settings')
  })
+ it('the data root itself being a symlink is unreadable too, live or dangling (the engine refuses such a root)',async()=>{
+  write(humanShadow(),{files:{'HUMAN.md':{seq:1,hash:H}}})
+  const link=join(home,'..',`${home.split('/').pop()}-link`)
+  try{
+   symlinkSync(home,link)
+   await expect(agentContentHooks(link,()=>account).shadowVersions(scope)).rejects.toThrow('shadow_unreadable:human')
+   rmSync(link);symlinkSync(join(home,'gone'),link)
+   await expect(agentContentHooks(link,()=>account).shadowVersions(scope)).rejects.toThrow('shadow_unreadable:human')
+  }finally{rmSync(link,{force:true})}
+ })
+ it('an account id with :: in it still finds its own settings partition',async()=>{
+  const odd=`${origin}::provider::alice`,oddScope=cloudAccountScope(origin,'provider::alice')
+  const dir=join(home,'human','.account-settings',createHash('sha256').update(odd).digest('hex').slice(0,32))
+  write(join(dir,'.cloudsync-settings.json'),{files:{'Settings/calendar.db':{seq:3,hash:G}}})
+  expect((await agentContentHooks(home,()=>odd).shadowVersions(oddScope)).settings).toEqual({'human/Settings/calendar.db':{seq:3,hash:G,pending:false}})
+ })
  it('another account\'s scope reads its human shadow for root ownership, but never a settings partition; a bad scope is refused',async()=>{
   const other=cloudAccountScope(origin,'account-b')
   write(join(home,'human',`.cloudsync-${other}.json`),{files:{'CALENDAR.db':{seq:1,hash:H}}})

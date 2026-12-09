@@ -429,20 +429,38 @@ export interface HumanShadowVersions {
   settings:Record<string,SyncShadowVersion>|null
   snapshot:{human:{file:string;sha256:string|null};settings:{file:string;sha256:string|null}|null}
 }
-/** 读一份影子的字节:路径上每一层(从 human/ 起)不在 = null(还没有);是符号链接、不是目录 / 普通文件、读出错 = 抛(读坏)。不跟符号链接。 */
+/** 读一份影子的字节,和引擎 readSyncBytes(assertSyncPath)同一个规矩:从数据根本身起,路径上每一层不在 = null(还没有);
+ *  是符号链接、不是目录 / 普通文件、读出错 = 抛(读坏)。数据根本身是链接也算(引擎拒同步这样的根,这里不能照读、更不能把断链读成空)。
+ *  打开之后把每一层再核一遍:途中某一层被换成链接(还原备份时),O_NOFOLLOW 只管最后一层,读到的可能是链接那头 —— 换了就按读坏(Codex 复核)。 */
 function readShadowBytes(memoryBase:string,parts:string[]):Buffer|null{
-  let cur=memoryBase
-  for(let i=0;i<parts.length;i++){
-    cur=join(cur,parts[i])
-    let st:Stats
-    try{st=lstatSync(cur)}catch(e:any){if(e?.code==='ENOENT')return null;throw e}
-    if(st.isSymbolicLink())throw Error('shadow path contains a symlink')
-    if(i<parts.length-1?!st.isDirectory():!st.isFile())throw Error('shadow path is not a regular file')
+  const chain=[memoryBase,...parts.map((_,i)=>join(memoryBase,...parts.slice(0,i+1)))]
+  /** null = 某一层不在;其余异常照抛。 */
+  const walk=():'ok'|null=>{
+    for(let i=0;i<chain.length;i++){
+      let st:Stats
+      try{st=lstatSync(chain[i])}catch(e:any){if(e?.code==='ENOENT')return null;throw e}
+      if(st.isSymbolicLink())throw Error('shadow path contains a symlink')
+      if(i<chain.length-1?!st.isDirectory():!st.isFile())throw Error('shadow path is not a regular file')
+    }
+    return 'ok'
   }
-  let fd:number|undefined
-  try{fd=openSync(cur,constants.O_RDONLY|constants.O_NOFOLLOW);return readFileSync(fd)}
-  catch(e:any){if(e?.code==='ENOENT')return null;throw e}
+  if(walk()===null)return null
+  const file=chain[chain.length-1]
+  let fd:number|undefined,bytes:Buffer|null
+  try{fd=openSync(file,constants.O_RDONLY|constants.O_NOFOLLOW);bytes=readFileSync(fd)}
+  catch(e:any){if(e?.code!=='ENOENT')throw e;bytes=null}
   finally{if(fd!==undefined)closeSync(fd)}
+  // 再核一遍:读到的那份(或那次 ENOENT)要和一条干净的路径对得上
+  const after=walk()
+  if(after===null&&bytes===null)return null
+  if(after===null||bytes===null)throw Error('shadow path changed while reading')
+  return bytes
+}
+/** 账号串(`<origin>::<userId>`)对不对得上这个 scope。origin(IPv6 地址)和 userId 里都可能有 `::`,逐个切点试,不只认最后一个(Codex 复核)。 */
+function accountMatchesScope(account:string,scope:string):boolean{
+  for(let i=account.indexOf('::');i>=0;i=account.indexOf('::',i+1))
+    if(sha256(JSON.stringify([account.slice(0,i),account.slice(i+2)]))===scope)return true
+  return false
 }
 /** 严格读一份:读坏抛固定码 shadow_unreadable:<which>(不带文件内容)。 */
 function readShadowVersions(memoryBase:string,parts:string[],which:'human'|'settings'):{entries:Record<string,SyncShadowVersion>;file:string;sha256:string|null}{
@@ -471,7 +489,7 @@ export function agentContentHooks(memoryBase:string,identity:()=>string|null){
      *  任一份读坏抛 shadow_unreadable:human / shadow_unreadable:settings,不回半份(读坏 = 不迁)。只有文件不在(ENOENT)算空。 */
     async shadowVersions(scope:string):Promise<HumanShadowVersions>{
       if(typeof scope!=='string'||!/^[a-f0-9]{64}$/.test(scope))throw Error('invalid_scope')
-      const id=identity(),current=id!==null&&id.lastIndexOf('::')>=0&&ownerScope(id)===scope
+      const id=identity(),current=id!==null&&accountMatchesScope(id,scope)
       const human=readShadowVersions(memoryBase,['human',`.cloudsync-${scope}.json`],'human')
       const settings=current?readShadowVersions(memoryBase,['human',SETTINGS_ACCOUNT_PARTITION,settingsAccountKeyOf(createHash('sha256').update(id!,'utf8').digest()),SETTINGS_SYNC_SHADOW],'settings'):null
       return {human:human.entries,settings:settings?.entries??null,
