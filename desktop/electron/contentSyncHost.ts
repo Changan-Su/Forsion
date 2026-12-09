@@ -13,6 +13,7 @@ import { contentOwnsOf,withContentOwns,withLegacyContentOwner,type ContentOwns }
 import type { MirrorRetirementPatch, SyncOwnershipV2 } from './amadeus/settings'
 import { defaultSyncOwnership } from './amadeus/cloudSeam'
 import { parseSyncShadow,syncShadowVersionOf,humanShadowKeyUsed,type SyncShadowVersion } from '../../tangu-agent/src/contracts/agentSyncShadow'
+import { HUMAN_LIBRARY_MARKER,parseHumanLibraryMarker,serializeHumanLibraryMarker } from '../../tangu-agent/src/contracts/humanLibrary'
 import { agentSlugLocalOnly,dropForgottenFacts,mergeAgentSyncContent,isSettingsPath,mergeTombstoneLists,parseAgentContentPath,parseTombstones,sameTombstones,serializeTombstones,validAgentSyncSlug,MEMORY_TOMBSTONES,type WireTombstone } from '../../tangu-agent/src/contracts/agentSyncRules'
 const mergeText3=(ours:string,base:string,theirs:string)=>mergeText3With(ours,base,theirs,diff3Merge)
 const sha256=(b:Buffer|string)=>createHash('sha256').update(b).digest('hex')
@@ -159,6 +160,14 @@ export function setOfflineContentOwner(memoryBase:string,identity:string,owned:b
     const temp=file+`.tmp-${process.pid}-${Date.now()}`;writeFileSync(temp,JSON.stringify(state),{mode:0o600});renameSync(temp,file)
   })
 }
+/** external 引擎模式下的交接(卡三 §6.7):和引擎 markHumanLibrary 同一份标记(contracts/humanLibrary.ts),在翻 owner 位之前写。已经有、读得懂就不动。 */
+export function markOfflineHumanLibrary(memoryBase:string,now=Date.now()):void{
+  const dir=join(memoryBase,'human'),file=join(dir,HUMAN_LIBRARY_MARKER)
+  let bytes:Buffer|null=null
+  try{bytes=readFileSync(file)}catch(e:any){if(e?.code!=='ENOENT')throw e}
+  if(parseHumanLibraryMarker(bytes)==='library')return
+  mkdirSync(dir,{recursive:true});atomicWrite(file,serializeHumanLibraryMarker(now))
+}
 /** external 引擎模式下读回两位:没有文件 = 都归引擎;读不了 / 坏了就抛。 */
 export function readOfflineContentOwns(memoryBase:string,identity:string):ContentOwns{
   const scope=ownerScope(identity),file=join(memoryBase,'agents','.cloudsync-default.json')
@@ -233,17 +242,22 @@ export interface SyncOwnershipHost extends ContentSyncOwnershipHost {
   entryRoots(account:string):Promise<string[]>
   /** 老的全局认领(新同步状态文件的 .owned),严格读。 */
   legacyOwned(account:string):boolean
+  /** 卡三:V2 记 human:'content'、交接代次 +1,回新代次(settings.bumpSyncOwnershipHumanGeneration)。没有 → 不提供 handoverHuman。 */
+  bumpHumanGeneration?(account:string):Promise<number>
   log?(m:string):void
 }
+/** 交接时引擎最多等在途那一轮多久(引擎 POST /agent/sync/human-handover 的 waitMs);宿主那次请求的超时比它多 15 秒。 */
+export const HUMAN_HANDOVER_WAIT_MS=30_000
 
 const validOwnership=(o:unknown):o is SyncOwnershipV2=>{
   const v=o as SyncOwnershipV2
   return !!v&&typeof v==='object'&&Array.isArray(v.entryRoots)&&v.entryRoots.every(r=>typeof r==='string'&&r.length>0)
     &&(v.mirror==='keep'||v.mirror==='off')&&(v.human==='engine'||v.human==='content')
 }
-/** 规整:根去重排序;get 只在退役时带 mirrorRetired:true。 */
+/** 规整:根去重排序;get 只在退役时带 mirrorRetired:true;交接过才带 humanGeneration(写的时候宿主一律用盘上的,不看传来的)。 */
 const normalizeOwnership=(o:SyncOwnershipV2,retired=o.mirrorRetired===true):SyncOwnershipV2=>
-  ({entryRoots:[...new Set(o.entryRoots.map(canonRoot))].sort(),mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{})})
+  ({entryRoots:[...new Set(o.entryRoots.map(canonRoot))].sort(),mirror:o.mirror,human:o.human,...(retired?{mirrorRetired:true}:{}),
+    ...(typeof o.humanGeneration==='number'?{humanGeneration:o.humanGeneration}:{})})
 
 export function contentSyncOwnershipV2(host:SyncOwnershipHost){
   function assertAccount(identity:string|null|undefined):asserts identity is string{if(!identity||host.accountId()!==identity)throw Error('account_changed')}
@@ -312,9 +326,46 @@ export function contentSyncOwnershipV2(host:SyncOwnershipHost){
     return defaultSyncOwnership()
   }
 
+  /** 卡三 §6.2 第 2–3 步(D1):把 human 交给新同步的 Human 库。每次都写(V2 已经是 content 也写),写完读回;
+   *  引擎:先记 Human 库标记、再翻 human 那一位,不中止在途请求、不跑镜像,等它那一轮自然结束(最多 HUMAN_HANDOVER_WAIT_MS),
+   *  回 uncertain(发出了写云请求、影子没跟上的 human/… 路径);external 模式宿主直接写这两样文件,没有在途请求。
+   *  然后 V2 记 human:'content'、代次 +1,读回核对。回包丢了 / 读回对不上就抛(不当成 uncertain 为空);老引擎(404)抛,不回落到 PUT content-owner(那条会中止请求、跑镜像)。
+   *  引擎那位翻了、V2 没写成:不回滚 —— 两边都停着(没有写者),重试就补上。和 set() 同一个队列。 */
+  async function handoverHuman(identity:string|null|undefined=host.accountId()):Promise<{generation:number;uncertain:string[]}>{
+    assertAccount(identity)
+    const account=identity
+    const bump=host.bumpHumanGeneration!
+    return serialized(account,async()=>{
+      await host.ensureBackend();assertAccount(account)
+      const status=host.backendStatus()
+      let uncertain:string[]=[]
+      if(status.state==='ready'&&status.url){
+        const r=await fetch(status.url.replace(/\/+$/,'')+'/agent/sync/human-handover',{method:'POST',headers:headers(),
+          body:JSON.stringify({expectedAccount:account,waitMs:HUMAN_HANDOVER_WAIT_MS}),signal:AbortSignal.timeout(HUMAN_HANDOVER_WAIT_MS+15000)})
+        assertAccount(account)
+        if(r.status===404)throw Error('engine_owner_unverifiable')
+        if(!r.ok)throw Error(`Human handover failed (${r.status})`)
+        const j=await r.json() as {human?:unknown;uncertain?:unknown}
+        if(j?.human!==true||!Array.isArray(j.uncertain)||!j.uncertain.every((p)=>typeof p==='string'&&p.startsWith('human/')))throw Error('engine_owner_unverifiable')
+        uncertain=[...new Set(j.uncertain as string[])].sort()
+      }else{
+        const config=await host.loadConfig();assertAccount(account)
+        if(config.mode!=='external')throw Error('Local engine unavailable')
+        markOfflineHumanLibrary(host.dataDir())
+        setOfflineContentOwner(host.dataDir(),account,{human:true})
+      }
+      if(!(await engineOwns(account)).human)throw Error('engine_owner_mismatch')
+      const generation=await bump(account);assertAccount(account)
+      const back=await host.readV2(account);assertAccount(account)
+      if(back?.human!=='content'||back.humanGeneration!==generation)throw Error('ownership_readback_mismatch')
+      return {generation,uncertain}
+    })
+  }
+
   const patch = host.patchMirrorRetired
   return {
     get,
+    ...(host.bumpHumanGeneration && { handoverHuman }),
     ...(patch && {
       async patchMirrorRetired(account: string, change: MirrorRetirementPatch, canCommit: () => boolean): Promise<boolean> {
         // Order the disk transaction with set(), which reads before entering the config write queue.

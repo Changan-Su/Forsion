@@ -158,7 +158,7 @@ import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
 import { gatePluginManifest } from '@amadeus-shared/ipc'
-import { currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
 import { createOnlineLandingEngine } from './amadeus/onlineLandingEngine'
@@ -4127,6 +4127,7 @@ app.whenReady().then(async () => {
           dataDir: tanguDataDir, stopSync: () => stopAmadeusSync?.(), restartSync: () => restartAmadeusSync?.(),
           readV2: (account) => readSyncOwnershipV2(account),
           writeV2: (account, next) => writeSyncOwnershipV2(account, next),
+          bumpHumanGeneration: (account) => bumpSyncOwnershipHumanGeneration(account), // 卡三:ownership.handoverHuman
           patchMirrorRetired: (account, patch, canCommit) => patchSyncOwnershipMirrorRetired(account, patch, canCommit, cloudVaultDir, contentSyncOwnedStrict),
           entryRoots: async (account) => (await readAmadeusConfig(account)).entrySync?.map((v) => v.vaultRoot) ?? [],
           legacyOwned: (account) => contentSyncOwnedStrict(account),

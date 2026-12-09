@@ -18,7 +18,7 @@ vi.mock('../shared/forsionAccount', () => ({ forsionAccountId: () => env.account
 vi.mock('./amadeus/fs/vaultHandlers', () => ({ withTextWriteLock: async (_p: string, fn: () => Promise<void>) => fn() }))
 
 import { canonRoot, contentSyncOwnedStrict, contentSyncOwnership, contentSyncOwnershipV2, maskAmadeusConfig, readMaskedAmadeusConfig, readOfflineContentOwns, setOfflineContentOwner, type OwnershipRead } from './contentSyncHost'
-import { readConfig, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
+import { bumpSyncOwnershipHumanGeneration, cloudAccountNamespace, readConfig, readSyncOwnershipV2, writeConfig, writeSyncOwnershipV2, type SyncOwnershipV2 } from './amadeus/settings'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'forsion-owner-')); env.userData = dir; env.account = 'https://cloud.test/api::alice' })
@@ -384,5 +384,101 @@ describe('readMaskedAmadeusConfig: every read the mask depends on, with fakes (H
   it('a v2 read or a legacy-claim read that throws masks everything', async () => {
     expect(await readMaskedAmadeusConfig(reads({ readV2: async () => { throw new Error('x') } }))).toEqual(STOPPED_KEEPING_LOCAL)
     expect(await readMaskedAmadeusConfig(reads({ legacyOwned: () => { throw new Error('x') } }))).toEqual(STOPPED_KEEPING_LOCAL)
+  })
+})
+
+describe('card 3: human handover generation and handoverHuman (12-09)', () => {
+  const A = 'https://cloud.test/api::alice'
+  it('the generation is only bumped by the handover; every other write keeps the value on disk, whatever the caller passes', async () => {
+    // 直接落一份配置(writeConfig 会带上前面用例留在缓存里的那份)
+    const file = join(dir, 'amadeus-config.json'), ns = cloudAccountNamespace(A)
+    writeFileSync(file, JSON.stringify({ cloudAccounts: { [ns]: { entrySync: [entry('/x/VaultA')] } } }))
+    expect(await bumpSyncOwnershipHumanGeneration(A)).toBe(1)
+    expect(await readSyncOwnershipV2(A)).toEqual({ entryRoots: [], mirror: 'keep', human: 'content', humanGeneration: 1 })
+    await writeSyncOwnershipV2(A, { entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'content', humanGeneration: 99 })
+    expect(await readSyncOwnershipV2(A)).toEqual({ entryRoots: ['/x/VaultA'], mirror: 'keep', human: 'content', humanGeneration: 1 })
+    await writeSyncOwnershipV2(A, null) // 回滚到「没认领」也保留
+    expect((await readSyncOwnershipV2(A))?.humanGeneration).toBe(1)
+    expect(await bumpSyncOwnershipHumanGeneration(A)).toBe(2) // 已经是 content 也照样 +1
+    expect(JSON.parse(readFileSync(file, 'utf8')).cloudAccounts[ns].entrySync).toEqual([entry('/x/VaultA')])
+    env.account = 'https://cloud.test/api::bob'
+    await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('account_changed')
+  })
+  it('a malformed generation reads as unknown, never as "never handed over"', async () => {
+    const file = join(dir, 'amadeus-config.json')
+    await writeSyncOwnershipV2(A, { entryRoots: [], mirror: 'keep', human: 'content' })
+    const cfg = JSON.parse(readFileSync(file, 'utf8'))
+    for (const bad of [0, -1, 1.5, '2']) {
+      for (const ns of Object.keys(cfg.cloudAccounts)) cfg.cloudAccounts[ns].syncOwnershipV2.humanGeneration = bad
+      writeFileSync(file, JSON.stringify(cfg))
+      await expect(readSyncOwnershipV2(A), String(bad)).rejects.toThrow('malformed')
+      await expect(bumpSyncOwnershipHumanGeneration(A)).rejects.toThrow('malformed')
+    }
+  })
+
+  function handoverFixture(opts: { engine?: 'old' | { human: boolean; agents: boolean }; reply?: unknown; status?: number; readback?: boolean; mode?: 'external' } = {}) {
+    let stored: SyncOwnershipV2 | null = null
+    const engine = opts.engine === 'old' ? null : { ...(opts.engine ?? { human: false, agents: false }) }
+    const calls: string[] = []
+    const host = {
+      accountId: () => env.account, ensureBackend: vi.fn(async () => {}),
+      backendStatus: () => (opts.mode === 'external' ? { state: 'stopped', url: null } : { state: 'ready', url: 'http://127.0.0.1:9' }),
+      engineToken: () => 't', loadConfig: async () => ({ mode: opts.mode ?? 'managed' }), dataDir: () => dir,
+      stopSync: vi.fn(async () => {}), restartSync: vi.fn(async () => { calls.push('restart') }),
+      readV2: vi.fn(async () => stored),
+      writeV2: vi.fn(async (_a: string, next: SyncOwnershipV2 | null) => { calls.push('writeV2'); stored = next }),
+      bumpHumanGeneration: vi.fn(async () => { calls.push('bump'); const g = (stored?.humanGeneration ?? 0) + 1; stored = { ...(stored ?? { entryRoots: [], mirror: 'keep' as const, human: 'engine' as const }), human: 'content', humanGeneration: g }; return g }),
+      entryRoots: async () => [], legacyOwned: () => false, log: () => {},
+    }
+    const fetchFixture = vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input), method = init?.method ?? 'GET'
+      calls.push(`${method} ${url.replace('http://127.0.0.1:9', '')}`)
+      if (!engine) return new Response('', { status: 404 })
+      if (url.endsWith('/human-handover')) {
+        const body = JSON.parse(String(init!.body)); calls.push(`wait ${body.waitMs} account ${body.expectedAccount}`)
+        engine.human = true
+        return new Response(JSON.stringify(opts.reply ?? { ok: true, ...engine, drained: true, uncertain: ['human/WidgetData/w_1/data.db', 'human/WidgetData/w_1/data.db'] }), { status: opts.status ?? 200 })
+      }
+      return new Response(JSON.stringify(opts.readback === false ? { ...engine, human: false } : engine))
+    })
+    vi.stubGlobal('fetch', fetchFixture)
+    return { host, calls, engine, stored: () => stored, seam: contentSyncOwnershipV2(host) }
+  }
+
+  it('posts the handover (no PUT content-owner, no restart), reads the bit back, then bumps and reads back the generation', async () => {
+    const f = handoverFixture()
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: ['human/WidgetData/w_1/data.db'] })
+    expect(f.calls).toEqual(['POST /agent/sync/human-handover', `wait 30000 account ${A}`, 'GET /agent/sync/content-owner?expectedAccount=' + encodeURIComponent(A), 'bump'])
+    expect(await f.seam.get(A)).toEqual({ entryRoots: [], mirror: 'keep', human: 'content', humanGeneration: 1 })
+    // 已经交接过:照样写、代次 +1
+    expect((await f.seam.handoverHuman!(A)).generation).toBe(2)
+  })
+  it('an old engine, a failed or garbled reply, or a bit that does not read back throws before any generation is written', async () => {
+    for (const [name, o] of [['old engine', { engine: 'old' as const }], ['500', { status: 500 }], ['no uncertain', { reply: { ok: true, human: true, agents: false } }],
+      ['bad path', { reply: { ok: true, human: true, agents: false, uncertain: ['agents/x/MEMORY.md'] } }], ['readback', { readback: false }]] as const) {
+      const f = handoverFixture(o)
+      await expect(f.seam.handoverHuman!(A), name).rejects.toThrow()
+      expect(f.calls, name).not.toContain('bump')
+      expect(f.stored(), name).toBeNull()
+    }
+  })
+  it('external engine mode writes the Human library marker before the owner bit, with nothing uncertain', async () => {
+    const f = handoverFixture({ mode: 'external' })
+    expect(await f.seam.handoverHuman!(A)).toEqual({ generation: 1, uncertain: [] })
+    expect(JSON.parse(readFileSync(join(dir, 'human', '.human-library.json'), 'utf8'))).toMatchObject({ version: 1 })
+    expect(readOfflineContentOwns(dir, A)).toEqual({ human: true, agents: false })
+  })
+  it('a host without the generation writer offers no handoverHuman', () => {
+    const f = handoverFixture(); const { bumpHumanGeneration: _, ...old } = f.host
+    expect(contentSyncOwnershipV2(old).handoverHuman).toBeUndefined()
+  })
+  it('set() after a handover keeps the generation get() reports', async () => {
+    writeFileSync(join(dir, 'amadeus-config.json'), '{}')
+    const host = { ...handoverFixture().host, readV2: (a: string) => readSyncOwnershipV2(a), writeV2: (a: string, n: SyncOwnershipV2 | null) => writeSyncOwnershipV2(a, n), bumpHumanGeneration: (a: string) => bumpSyncOwnershipHumanGeneration(a) }
+    const seam = contentSyncOwnershipV2(host)
+    await seam.handoverHuman!(A)
+    const cur = await seam.get(A)
+    await seam.set({ ...cur, entryRoots: [vaultA], humanGeneration: 7 }, A)
+    expect(await seam.get(A)).toEqual({ entryRoots: [vaultA], mirror: 'keep', human: 'content', humanGeneration: 1 })
   })
 })
