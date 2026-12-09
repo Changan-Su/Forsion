@@ -165,6 +165,8 @@ export function MarketAddons({ item, onOpen, store }: { item: { id: string; name
   const [failed, setFailed] = useState(false)
   const ask = useRef(0)
   const mobile = !!window.tangu?.mobile
+  // One account read for all the rows (each read checks the token with the server), not one per row
+  const rowAccount = useAccount(!!store && !mobile && canSubscribeHere())
 
   const load = useCallback(async (next: { tab: Tab; sort: AddonSort; more?: boolean }) => {
     const seq = ++ask.current
@@ -237,7 +239,7 @@ export function MarketAddons({ item, onOpen, store }: { item: { id: string; name
           {!!x.latestVersion && <span>v{x.latestVersion}</span>}
         </div>
       </div>
-      {store && !mobile && <div className="mk-addon-act"><AddonSubscribe card={x.card} absorbed={x.absorbed} store={store} /></div>}
+      {store && !mobile && <div className="mk-addon-act"><AddonSubscribe card={x.card} absorbed={x.absorbed} store={store} shared account={rowAccount} /></div>}
     </article>
   }
 
@@ -331,11 +333,14 @@ function absorbedOfCard(card: AddonCard): AddonAbsorbed | null {
  * "Subscribe / Subscribed" for one add-on. `fallback` shows next to "You made this" (the detail page passes its plain
  * install button there: an author can still install their own published release the usual way).
  */
-export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange }: {
+export function AddonSubscribe({ card, absorbed, store, wide, fallback, onChange, shared, account: given }: {
   card: AddonCard; absorbed?: AddonAbsorbed | null; store: AddonStore; wide?: boolean; fallback?: ReactNode; onChange?: (subscribed: boolean) => void
+  /** The caller reads the account once for many buttons and passes it in `account` (undefined while it asks). */
+  shared?: boolean; account?: string | null
 }) {
   const { t } = useI18n()
-  const account = useAccount()
+  const own = useAccount(!shared)
+  const account = shared ? given : own
   const mine = useMine(account, card.id)
   // List cards carry `subscribed` (signed-in read); an add-on's own page comes from the anonymous detail read and does
   // not, so it asks the signed-in detail once.

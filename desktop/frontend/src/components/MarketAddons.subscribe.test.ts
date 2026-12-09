@@ -88,8 +88,12 @@ async function mountOne(card: Record<string, unknown>, extra: Partial<React.Comp
 describe('the subscribe button', () => {
   it('rows of the Add-ons tab carry Subscribe / Subscribed / "You made this"; phones and signed-out get none', async () => {
     routes['GET /market/items/p1/addons'] = () => ({ status: 200, json: { closed: false, counts: { all: 3, feature: 3 }, items: [addon('a1'), addon('a2', { subscribed: true }), addon('own1')], total: 3, page: 1, pageSize: 20 } })
+    const authStatus = vi.fn(async () => ({ loggedIn: true, accountId: 'acc-1', username: 'demo-lin' }))
+    ;(window as any).tangu.authStatus = authStatus
     await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketAddons, { item: { id: 'p1' }, store }))) })
     await settle()
+    expect(authStatus).toHaveBeenCalledTimes(1) // one account read for all the rows (each read checks the token with the server)
+    expect(cloudFetch.mock.calls.filter((c) => c[0].path === '/market/mine')).toHaveLength(1)
     expect(q('[data-market-addon="a1"] [data-addon-subscribe]')!.dataset.addonSubscribe).toBe('off')
     expect(q('[data-market-addon="a1"] [data-addon-subscribe]')!.textContent).toBe('Subscribe')
     expect(q('[data-market-addon="a2"] [data-addon-subscribe]')!.dataset.addonSubscribe).toBe('on')

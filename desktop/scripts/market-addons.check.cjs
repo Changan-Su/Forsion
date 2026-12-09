@@ -62,7 +62,7 @@ const check = (name, ok, detail) => { if (!ok) failed++; console.log(`${ok ? 'PA
 //   --subscribe-shots    screenshots only (rows, the confirm card, Store › Installed) in a fresh home: --dark / --lang=en / --narrow
 //   --restore-neg=off|on startup + sign-in (account switch) request set, settled on a probe plugin having loaded + 3 s quiet;
 //                        writes <out>/<tag>-restore-<off|on>-calls.txt (sorted, ids normalised) to diff against main's build
-const C2_MODE = flag('subscribe') || flag('restore-only') ? 'subscribe' : flag('subscribe-shots') ? 'shots' : arg('restore-neg') ? 'neg' : ''
+const C2_MODE = flag('subscribe') || flag('restore-only') ? 'subscribe' : flag('subscribe-shots') ? 'shots' : flag('switch-off') ? 'switchoff' : arg('restore-neg') ? 'neg' : ''
 const NEG_ADDONS = arg('restore-neg') === 'on'
 const NARROW = flag('narrow')
 const C2 = C2_MODE && fs.existsSync(path.join(FIX, 'ids-c2.json')) ? read('ids-c2.json') : {}
@@ -220,6 +220,34 @@ async function runC2() {
       if (NEG_ADDONS) check('switch on: asks the subscriptions at startup and again after the sign-in', startup.some((c) => c.includes('/api/market/subscriptions')) && after.some((c) => c.includes('/api/market/subscriptions')), subs.join(' | '))
       else check('switch off: not one subscriptions / mine request', !all.some((c) => /\/api\/market\/(subscriptions|mine)/.test(c)), subs.join(' | '))
       check('nothing installed', !(await installedHere(win)).some((s) => s.startsWith('market-')))
+    } else if (C2_MODE === 'switchoff') {
+      // "Plugin add-ons" off on this device (the default): the rows can be looked at; the card says to turn the switch on
+      // first and links to it; the link opens Settings there and never flips it; Store › Installed says the same
+      const home = c2Home(stub.url, { addonsOn: false }); homes.push(home)
+      const L = await c2Launch(home, stub.url, logs); app = L.app
+      await settle(app, L.win)
+      check('switch off: no subscriptions request at startup', !apiCalls(await calls(app)).some((c) => c.includes('/api/market/subscriptions')))
+      sp = await detailOf(app, L.win, C2.tally, 'Tally'); watch(sp)
+      await c2Resize(app, sp, 1280, 900)
+      await addonsTab(sp)
+      await waitUntil(async () => await row(sp, C2.extra).locator('[data-addon-subscribe]').count() === 1, 15_000)
+      await row(sp, C2.extra).locator('[data-addon-subscribe]').click()
+      await sp.locator('[data-addon-confirm]').waitFor()
+      check('card: "turn on plugin add-ons first", cannot subscribe', await sp.locator('[data-addon-confirm-note="switch-off"]').count() === 1 && await sp.locator('[data-addon-confirm-go]').isDisabled())
+      await c2Shot(sp, 'switchoff-1-card')
+      await sp.locator('[data-addon-open-setting]').click()
+      let st = null
+      check('the link opens Settings at the plugin add-ons switch', await waitUntil(async () => {
+        for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator('[data-plugin-addons-switch]').count().catch(() => 0)) { st = w; return true }
+        return false
+      }, 20_000))
+      if (st) { await st.emulateMedia({ colorScheme: MODE }); await st.waitForTimeout(500); await st.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c2-switchoff-2-settings.png`) }) }
+      check('the link did not flip the switch', (await L.win.evaluate(async () => (await window.tangu.getConfig()).pluginAddonsEnabled)) !== true)
+      sp = await installedTab(app, L.win); watch(sp)
+      await sp.locator('[data-market-subscriptions]').waitFor({ timeout: 15_000 })
+      check('Store › Installed: says plugin add-ons are off, offers no installing', await sp.locator('[data-subscriptions-switch-off]').count() === 1 && await sp.locator('[data-subscription-install]').count() === 0)
+      await c2Shot(sp, 'switchoff-3-installed')
+      check('still nothing installed', !(await installedHere(L.win)).some((x) => x.startsWith('market-')))
     } else if (C2_MODE === 'shots') {
       const home = c2Home(stub.url); homes.push(home)
       const L = await c2Launch(home, stub.url, logs); app = L.app
@@ -271,7 +299,11 @@ async function runC2() {
       check('recorded on the account', (await subscribedIds()).includes(C2.extra))
       // the store install path for add-ons: facts
       const facts = await win.evaluate(async () => (await window.amadeus.listPlugins()).filter((p) => /^market-/.test(p.dir || p.id)).map((p) => ({ id: p.id, dir: p.dir, packageId: p.packageId, version: p.version, apiVersion: p.apiVersion, extends: p.extends ?? null, blocked: p.blocked ?? null, blockedReason: p.blockedReason ?? null })))
-      fs.writeFileSync(path.join(OUT, 'c2-install-facts.json'), JSON.stringify({ home: '<temp>', dirs: fs.readdirSync(path.join(home, 'plugins')), plugins: facts }, null, 2))
+      // the add-on tries ctx.base.data.read() at setup (seed-c2): what a Store-installed add-on gets
+      await waitUntil(async () => !!(await c2State(win)).dataRead, 15_000)
+      const dataRead = (await c2State(win)).dataRead ?? null
+      fs.writeFileSync(path.join(OUT, 'c2-install-facts.json'), JSON.stringify({ home: '<temp>', dirs: fs.readdirSync(path.join(home, 'plugins')), plugins: facts, dataRead }, null, 2))
+      console.log('base data read by the Store-installed add-on:', dataRead)
       console.log('facts', JSON.stringify(facts))
       check('it runs in the main window (its setup ran)', await waitUntil(async () => ((await c2State(win)).extraUp || 0) >= 1, 30_000), JSON.stringify(await c2State(win)))
       check('it runs on Tally: Tally\'s command, then the add-on after it', await runPalette(win, 'Tally: count one', async () => { const s = await c2State(win); return s.tally >= 1 && s.extraAfter >= 1 }), JSON.stringify(await c2State(win)))
