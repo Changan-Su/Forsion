@@ -2,6 +2,11 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.6 (2026-12-09)
+
+- **Vaults** — When a vault is opened online, "All" in the Tangu sidebar shows this computer's agents, teams and projects again. Since 2.14.3 they were hidden, leaving only cloud projects and conversations from other devices.
+- Bundles Tangu engine 2.14.14, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.20.
+
 ## 2.14.5 (2026-12-09)
 
 This release includes everything in 2.14.5-beta.1; see the next section. Also:
