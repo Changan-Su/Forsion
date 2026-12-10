@@ -1265,6 +1265,11 @@ body.amx-marquee-active * {
     .am-app .callout.callout-collapsed:not(.callout-fold) > :not(:first-child):not(:where(.amx-find-scope *)) {
       content-visibility: hidden;
     }
+    /* The first query can run before the next frame. Reveal the text tree
+       immediately when opening Find, keeping the zero-height presentation. */
+    .amx-find-scope .callout.callout-collapsed:not(.callout-fold) > :not(:first-child) {
+      transition-behavior: normal;
+    }
   }
 }
 @media (prefers-reduced-motion: reduce) {
