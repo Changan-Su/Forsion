@@ -43,7 +43,11 @@ async function waitForReady(pages, mainUrl, version, selector) {
   throw new Error('Timed out waiting for the visible ' + version + ' window, actionable control and healthy local engine')
 }
 
-async function measure({ page, oldExit, newPort, version, selector = '#root button:enabled' }) {
+// A workspace action or the release dialog's own control confirms the UI is
+// usable. Window chrome alone can be present before the workspace mounts.
+const defaultControl = '.rb-btn:enabled, .wn-modal button:enabled, .ob3-foot button:enabled'
+
+async function measure({ page, oldExit, newPort, version, selector = defaultControl }) {
   const button = page.locator('[data-restart-update]:visible')
   const oldVersion = await page.evaluate(() => window.tangu.appVersion())
   assert.notEqual(oldVersion, version, 'Already at the requested version')
