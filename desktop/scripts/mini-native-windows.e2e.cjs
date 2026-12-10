@@ -136,9 +136,12 @@ async function main() {
     const fixed = fixedSurface ? require('./lib/mini-fixed-surface.cjs') : null
     try {
       for(const direction of ['minimum','maximum']) {
-        await place()
-        const envelope = fixed && await fixed.attachFixedMiniSurface(app)
         const inward=direction==='minimum'
+        // Give the compositor recorder substantially more changing widths
+        // before the pointer reaches the lower clamp.
+        if (inward) await place(500,460)
+        else await place()
+        const envelope = fixed && await fixed.attachFixedMiniSurface(app)
         const toLimit=(bounds,x,y)=>{
           const rightLimit=inward?bounds.x+260:bounds.x+640
           const bottomLimit=inward?bounds.y+160:Math.min(bounds.y+900,receipt.area.y+receipt.area.height)
