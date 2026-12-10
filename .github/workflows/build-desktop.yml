@@ -24,6 +24,10 @@ on:
         description: Start preparing the specified candidate's draft while its jobs are still running
         type: string
         required: false
+      prepare_dmg_early:
+        description: Prepare a writable Mac image while Apple processes the signed app
+        type: boolean
+        default: false
       build_target:
         description: Candidate platform scope (all release gates still run)
         type: choice
@@ -323,6 +327,7 @@ jobs:
         timeout-minutes: ${{ matrix.os == 'macos-latest' && 50 || 20 }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORSION_EARLY_DMG: ${{ inputs.prepare_dmg_early && '1' || '0' }}
           FORSION_MAC_UPDATE_ZIP: ${{ steps.macsign.outputs.signed }}
           FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
           CSC_KEYCHAIN: ${{ steps.macsign.outputs.keychain }}
