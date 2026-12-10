@@ -13,7 +13,7 @@
  * 共享 UI(bootstrap 的启动静默检查→自动弹「更新」页、设置-关于的按钮)全靠可选链探测,移动端缺席
  * = 装了旧版也永远没有任何提示。安装仍由系统完成(下载 APK 手动安装),故不实现 installUpdate。
  */
-import { registerPlugin } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App } from '@capacitor/app'
 import { Browser } from '@capacitor/browser'
 import { InAppBrowser, ToolbarPosition, iOSViewStyle, iOSAnimation } from '@capacitor/inappbrowser'
@@ -81,7 +81,8 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
   const origFetch = window.fetch.bind(window)
   // P1-K8:手机作为 Unit —— 远端引擎请求经原生中继(调用方票只在原生)+ 本机登记三件。启动即握手:断言原生 apiBase === cloudApiBase、
   // 并让原生收掉上一个页面遗留的在途中继。web 路径(dev / preview)不装中继(没有原生身份,同 Genesis web 走原 fetch)。
-  const unit = createUnitBridge(cloudApiBase, native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null, location.origin)
+  const nativeUnit = native ? registerPlugin<ForsionUnitPlugin>('ForsionUnit') : null
+  const unit = createUnitBridge(cloudApiBase, nativeUnit, location.origin)
   syncCloudAccountCache(cloudApiBase, token)
   const authListeners = new Set<() => void>()
 
@@ -335,6 +336,7 @@ function setWindowTangu(backendUrl: string, token: string, native: boolean): voi
     cloudFetch: createCloudFetch({ cloudApiBase: () => cloudApiBase, token: () => token, fetch: (input, init) => origFetch(input, init) }),
     openExternal,
     openUnitPage,
+    ...(nativeUnit && Capacitor.getPlatform() === 'android' ? { openOwnUnitPage: (opts: Parameters<NonNullable<ForsionUnitPlugin['openOwnPage']>>[0]) => nativeUnit.openOwnPage!(opts) } : {}),
     checkForUpdates,
     // 订阅即补发最近一次状态:设置-关于只在挂载时 subscribe(不重新检查),不补发就永远停在 idle。
     onUpdaterStatus: (cb: (st: UpdStatus) => void) => {

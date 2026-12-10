@@ -12,7 +12,6 @@ vi.mock('@/services/engine/targets', () => ({
 vi.mock('@/stores/appStore', () => ({ useApp: { getState: () => ({ toast: vi.fn() }) } }))
 vi.mock('@/amadeus/store/pageStore', () => ({ usePageStore: (select: (s: { vaultSide: string }) => unknown) => select({ vaultSide: 'cloud' }) }))
 vi.mock('@/stores/runLocationStore', () => ({ installRunLocationChooser: vi.fn(), setDraftLocation: vi.fn() }))
-vi.mock('@/services/deviceMarks', () => ({ clearDeviceSticky: vi.fn(), noteDeviceProbe: vi.fn(), noteDeviceSticky: vi.fn() }))
 
 const mobileSource = '../../../../mobile/src/UnitsSheet'
 const { MobileUnitsSheet, useUnitsSheet } = await import(mobileSource) as {

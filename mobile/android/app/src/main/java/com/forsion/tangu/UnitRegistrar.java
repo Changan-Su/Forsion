@@ -125,6 +125,8 @@ final class UnitRegistrar {
         }
     }
 
+    UnitIdentity existing(Account account) { return load(account); }
+
     /** 显式登记(用户在弹层里点了电脑 / ensureRegistered):也解除「刚被移除」那道闩。 */
     synchronized Ensured ensure() throws UnitError {
         Account a = account();

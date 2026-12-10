@@ -20,6 +20,7 @@ import { createRelayFetch, type RelayMsg, type RelayNative, type RelayRequest, t
 
 /** 原生插件 `ForsionUnit` 的 JS 形状(UnitPlugin.java 的 @PluginMethod)。 */
 export interface ForsionUnitPlugin {
+  openOwnPage?(opts: { unitId: string; name: string; lanUrl?: string | null }): Promise<void>
   /** 新页面握手:{apiBase} + 原生取消全部在途中继。 */
   attach(): Promise<{ apiBase: string | null }>
   status(): Promise<{ registered: boolean; unitId: string | null; name: string | null }>
