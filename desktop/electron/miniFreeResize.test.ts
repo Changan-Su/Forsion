@@ -176,26 +176,39 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
-  it('ignores the priming paint and duplicate release once compact paint is requested', async () => {
+  it('paints the final card under the backing when a fast release arrives during opening', async () => {
     vi.useFakeTimers()
     try {
       const { envelope, surface } = resizeFixture()
-      const remove = vi.fn()
-      const gesture = createMiniFreeResize({ ...surface, cover: vi.fn().mockResolvedValue(remove) })
+      const opening = vi.fn(), closing = vi.fn()
+      const cover = vi.fn().mockResolvedValueOnce(opening).mockResolvedValueOnce(closing)
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
       gesture.start(start, envelope, 16, 'nw')
+      gesture.request(requested)
+      gesture.release()
       await vi.advanceTimersByTimeAsync(0)
       const priming = surface.send.mock.lastCall![0].id
-      gesture.request(envelope)
-      gesture.release()
+      expect(surface.setBounds).not.toHaveBeenCalled()
+      ack()
+      expect(surface.send.mock.lastCall![0].viewport).toEqual({ width: envelope.width, height: envelope.height })
+      ack()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(opening).toHaveBeenCalledTimes(1)
+      ack()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(cover.mock.lastCall?.[0]).toEqual(requested)
       const compact = surface.send.mock.lastCall![0].id
       gesture.release()
       gesture.painted(priming)
-      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
-      expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null })
-      expect(remove).not.toHaveBeenCalled()
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null,
+        viewport: { width: requested.width, height: requested.height } })
+      expect(closing).not.toHaveBeenCalled()
       gesture.painted(compact)
       await vi.advanceTimersByTimeAsync(48)
-      expect(remove).toHaveBeenCalledTimes(1)
+      expect(closing).toHaveBeenCalledTimes(1)
       expect(gesture.bounds()).toBeUndefined()
     } finally {
       vi.useRealTimers()
@@ -227,24 +240,19 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
-  it('keeps a timed-out compaction stable until its own paint arrives', async () => {
+  it('returns a stalled held gesture to the fallback so subsequent moves are not swallowed', async () => {
     vi.useFakeTimers()
     try {
       const { envelope, surface } = resizeFixture()
       const remove = vi.fn()
       const gesture = createMiniFreeResize({ ...surface, cover: vi.fn().mockResolvedValue(remove) })
-      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
       gesture.start(start, envelope, 16, 'nw')
       await vi.advanceTimersByTimeAsync(0)
-      gesture.request(requested)
       await vi.advanceTimersByTimeAsync(500)
-      const compact = surface.send.mock.lastCall![0].id
-      expect(gesture.request(envelope)).toBe(true)
-      gesture.release()
-      expect(surface.setBounds.mock.calls).toEqual([[requested]])
-      expect(gesture.bounds()).toEqual(requested)
-      gesture.painted(compact)
-      await vi.advanceTimersByTimeAsync(48)
+      expect(gesture.request(envelope)).toBe(false)
+      expect(gesture.release()).toBe(false)
+      expect(surface.setBounds.mock.calls).toEqual([[start]])
+      expect(gesture.bounds()).toBeUndefined()
       expect(remove).toHaveBeenCalledTimes(1)
     } finally {
       vi.useRealTimers()

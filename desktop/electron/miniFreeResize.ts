@@ -99,7 +99,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     clearTimeout(deadline)
     current.released = true
     current.pending = undefined
-    if (!keepCover) dropCover(current)
+    if (!keepCover || !same(current.requested, current.painted)) dropCover(current)
     const actual = surface.setBounds(current.requested)
     if (!actual) { end(current); return }
     setShape(actual, actual, current.radius)
@@ -109,7 +109,9 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       current.requested = actual
       arm(() => end(current))
     } else end(current)
-    surface.send({ id, rect: null })
+    const layout: MiniFreeResizeLayout = { id, rect: null }
+    if (current.compactPaint !== undefined) layout.viewport = { width: actual.width, height: actual.height }
+    surface.send(layout)
     surface.finished(actual, current.radius)
   }
   const finish = (): void => {
@@ -139,10 +141,11 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   const askToPaint = (current: Gesture, rect: Rect, origin: Rect): void => {
     const id = ++sequence
     current.pending = { id, rect }
-    arm(() => compact(current, true))
+    arm(() => compact(current, current.released))
     const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
     if (current.anchorRight) layout.right = origin.x + origin.width - rect.x - rect.width
     if (current.anchorBottom) layout.bottom = origin.y + origin.height - rect.y - rect.height
+    if (current.cover && current.backing) layout.viewport = { width: origin.width, height: origin.height }
     surface.send(layout)
   }
   const next = (current: Gesture): void => {
@@ -167,7 +170,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       // Mask the old HWND before painting the opaque backing into its viewport.
       setShape(start, start, radius)
       const prime = () => {
-        if (current.released) compact(current, true)
+        if (current.released && !current.cover) compact(current, false)
         else askToPaint(current, start, start)
       }
       if (originMoves(start, envelope)) takeCover(current, start, start, prime)
@@ -190,7 +193,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       if (current.released) return true
       current.released = true
       if (!current.backing) {
-        if (!current.coverAttempt) compact(current, true)
+        if (same(current.start, current.requested) || (!current.coverAttempt && !current.cover)) compact(current, false)
       } else next(current)
       return true
     },

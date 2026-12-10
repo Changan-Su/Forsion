@@ -3,15 +3,26 @@ export function installMiniFreeResize(): () => void {
   let latest = 0
   let restore: (() => void) | undefined
   let styledCard: HTMLElement | undefined
-  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect, right, bottom }) => {
+  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect, right, bottom, viewport }) => {
     latest = id
+    const ackPaint = (card?: HTMLElement): void => {
+      const deadline = performance.now() + 400
+      const afterPaint = (): void => {
+        if (latest !== id || (card && !card.isConnected)) return
+        // The IPC can arrive ahead of the native viewport notification.
+        if (viewport && (Math.abs(innerWidth - viewport.width) > 1 || Math.abs(innerHeight - viewport.height) > 1)) {
+          if (performance.now() < deadline) requestAnimationFrame(() => requestAnimationFrame(afterPaint))
+          return
+        }
+        window.tangu?.miniFreeResizePainted?.(id)
+      }
+      requestAnimationFrame(() => requestAnimationFrame(afterPaint))
+    }
     if (!rect) {
       restore?.()
       restore = undefined
       styledCard = undefined
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        if (latest === id) window.tangu?.miniFreeResizePainted?.(id)
-      }))
+      ackPaint()
       return
     }
     const card = document.querySelector<HTMLElement>('.mini-card-shell')
@@ -37,9 +48,7 @@ export function installMiniFreeResize(): () => void {
     card.style.height = zoomed(`${rect.height}px`)
     card.style.left = right === undefined ? zoomed(`${rect.x}px`) : fromEdge('100vw', rect.width, right)
     card.style.top = bottom === undefined ? zoomed(`${rect.y}px`) : fromEdge('100vh', rect.height, bottom)
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      if (latest === id && card.isConnected) window.tangu?.miniFreeResizePainted?.(id)
-    }))
+    ackPaint(card)
   })
   const releaseLostCapture = (event: PointerEvent): void => {
     if (styledCard && event.target instanceof HTMLElement && event.target.matches('.mini-card-edge') &&

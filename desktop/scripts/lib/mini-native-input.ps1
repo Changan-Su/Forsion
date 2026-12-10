@@ -1,6 +1,6 @@
 param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
-  [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff)
+  [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$VerifyHandoff, [switch]$QuickResize)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
 $mini = $env:GITHUB_WORKFLOW -eq 'probe-windows-mini-native' -and $env:GITHUB_JOB -eq 'native-mini'
@@ -16,6 +16,7 @@ if ($FrameDir) {
     throw 'Frames need a fresh directory under RUNNER_TEMP'
   }
 }
+if ($QuickResize -and (!$mini -or !$VerifyHandoff -or !$FrameDir)) { throw 'Quick resize needs the Mini compositor fixture' }
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -ReferencedAssemblies System,System.Drawing -TypeDefinition @'
 using System;
@@ -260,7 +261,7 @@ public static class MiniNativeInput {
     if(!GetCursorPos(out actual)||GetAncestor(WindowFromPoint(actual),2)!=new IntPtr(window))
       throw new Exception("Mouse down must hit the owned Mini window");
   }
-  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,bool useRegion,bool verifyHandoff) {
+  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,bool useRegion,bool verifyHandoff,bool quickResize) {
     var start=Resolve(window,x,y); var end=Resolve(window,x+dx,y+dy);
     Move(start.x,start.y);
     Thread.Sleep(120);
@@ -272,18 +273,18 @@ public static class MiniNativeInput {
       RequireMiniAtPointer(window);
       Send(2);
       try {
-        Thread.Sleep(150);
+        Thread.Sleep(quickResize?30:150);
         if(recorder!=null) recorder.phase="drag";
-        int steps=recorder==null?24:40;
+        int steps=quickResize?5:recorder==null?24:40;
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
-          Thread.Sleep(25);
+          Thread.Sleep(quickResize?15:25);
           // Keep the fast native moves and give the independent recorder
           // time at several distinct intermediate rects before the next burst.
-          if(recorder!=null && i<steps && i%4==0) Thread.Sleep(220);
+          if(recorder!=null && !quickResize && i<steps && i%4==0) Thread.Sleep(220);
         }
-        Thread.Sleep(150);
-        if(recorder!=null) {
+        if(!quickResize) Thread.Sleep(150);
+        if(recorder!=null && !quickResize) {
           recorder.phase="clamped";
           for(int i=0;i<12;i++) {
             int wiggle=i%2==0 ? -6 : 6;
@@ -294,7 +295,7 @@ public static class MiniNativeInput {
           Thread.Sleep(50);
         }
       } finally { Send(4); }
-      if(recorder!=null) { recorder.phase="released"; Thread.Sleep(verifyHandoff?420:200); }
+      if(recorder!=null) { recorder.phase="released"; Thread.Sleep(quickResize?650:verifyHandoff?420:200); }
     } finally { if(recorder!=null) frames=recorder.Finish(); }
     return frames??new Frame[0];
   }
@@ -319,7 +320,7 @@ if ($Action -eq 'fixture') {
 }
 if ($Action -eq 'activate') { [MiniNativeInput]::Activate([long]::Parse($Window)) }
 if ($Action -eq 'drag') {
-  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent,$VerifyHandoff.IsPresent)
+  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent,$VerifyHandoff.IsPresent,$QuickResize.IsPresent)
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
