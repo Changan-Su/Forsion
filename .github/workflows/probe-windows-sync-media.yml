@@ -1,0 +1,89 @@
+name: probe-windows-sync-media
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/windows-sync-media]
+    paths:
+      - '.github/workflows/probe-windows-sync-media.yml'
+      - 'desktop/electron/remotesync/targetFs.windowsMedia.test.ts'
+
+permissions:
+  contents: read
+
+jobs:
+  real-filesystems:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: npm ci --prefix desktop --no-audit --no-fund
+      - name: Check FAT32, exFAT and mapped SMB on the disposable runner
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fixture = Join-Path $env:RUNNER_TEMP "forsion-sync-media-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $fixture | Out-Null
+          function Invoke-MediaProbe([string] $root, [string] $format, [string] $phase) {
+            $env:FORSION_SYNC_MEDIA_ROOT = $root
+            $env:FORSION_SYNC_MEDIA_FORMAT = $format
+            $env:FORSION_SYNC_MEDIA_PHASE = $phase
+            Write-Host "Testing $format $phase at $root"
+            node node_modules/vitest/vitest.mjs run electron/remotesync/targetFs.windowsMedia.test.ts
+            if ($LASTEXITCODE -ne 0) { throw "Filesystem checks failed for $format $phase" }
+          }
+          $errors = @()
+          foreach ($format in @('FAT32', 'exFAT')) {
+            $image = Join-Path $fixture "$format.vhd"
+            $script = Join-Path $fixture "$format.diskpart.txt"
+            @("create vdisk file=`"$image`" maximum=128 type=expandable", "select vdisk file=`"$image`"", 'attach vdisk') |
+              Set-Content -LiteralPath $script
+            try {
+              diskpart /s $script
+              if ($LASTEXITCODE -ne 0) { throw "diskpart failed for $format" }
+              $disk = Get-DiskImage -ImagePath $image | Get-Disk
+              if (!$disk -or $disk.IsBoot -or $disk.IsSystem -or $disk.PartitionStyle -ne 'RAW' -or $disk.Size -ne 128MB) {
+                throw 'Refusing to initialize anything other than the newly attached test image'
+              }
+              Initialize-Disk -Number $disk.Number -PartitionStyle MBR
+              $part = New-Partition -DiskNumber $disk.Number -UseMaximumSize -AssignDriveLetter
+              $volume = Format-Volume -Partition $part -FileSystem $format -NewFileSystemLabel 'ForsionFixture' -Confirm:$false
+              if ($volume.FileSystemType.ToString() -ne $format) { throw "Unexpected file system $($volume.FileSystemType)" }
+              $root = Join-Path "$($part.DriveLetter):\" '同步测试'
+              New-Item -ItemType Directory -Path $root | Out-Null
+              Invoke-MediaProbe $root $format mounted
+              Dismount-DiskImage -ImagePath $image
+              Invoke-MediaProbe $root $format detached
+            } catch {
+              $errors += "${format}: $_"
+            } finally {
+              $state = Get-DiskImage -ImagePath $image -ErrorAction SilentlyContinue
+              if ($state.Attached) { Dismount-DiskImage -ImagePath $image }
+            }
+          }
+          $sharePath = Join-Path $fixture 'smb'
+          $share = "ForsionFixture$env:GITHUB_RUN_ID"
+          $unc = "\\localhost\$share"
+          $letter = 'X:'
+          $mapping = $null
+          $createdShare = $null
+          try {
+            if (Test-Path "$letter\") { throw "$letter is already in use" }
+            New-Item -ItemType Directory -Path $sharePath | Out-Null
+            $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $createdShare = New-SmbShare -Name $share -Path $sharePath -FullAccess $identity
+            $mapping = New-SmbMapping -LocalPath $letter -RemotePath $unc -Persistent $false
+            $root = Join-Path "$letter\" '同步测试'
+            New-Item -ItemType Directory -Path $root | Out-Null
+            Invoke-MediaProbe $root SMB mounted
+          } catch {
+            $errors += "SMB: $_"
+          } finally {
+            if ($mapping) { Remove-SmbMapping -LocalPath $letter -Force }
+            if ($createdShare) { Remove-SmbShare -Name $share -Force }
+          }
+          if ($errors.Count) { throw ($errors -join [Environment]::NewLine) }
