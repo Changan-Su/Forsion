@@ -19,6 +19,7 @@ const restoreEvidence = `({
     .filter(key => key.startsWith('forsion_restore_v1_space_tangu'))
     .map(key => JSON.parse(localStorage.getItem(key))?.onMain === true),
 })`
+const cloudAccount = "localStorage.getItem('forsion.cloudCacheAccount')"
 
 function mainIcon() {
   h.adb('shell', 'am', 'start', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', mainComponent)
@@ -84,6 +85,8 @@ async function run() {
   const main = await attach(null)
   const original = await h.waitPage(main, shellSpace, 30000)
   assert.ok(original, 'signed-in main window')
+  const account = await main.eval(cloudAccount)
+  assert.ok(account, 'test account must have a stable account identity across cold launches')
   const a = await pin(main, 'tangu')
   const b = await pin(main, second)
   let first = await open(a, 'tangu')
@@ -123,6 +126,7 @@ async function run() {
     await h.pause(100)
   }
   const restored = await open(a, 'tangu')
+  assert.equal(await restored.eval(cloudAccount), account, 'the same account owns the restored window')
   const onDetail = await h.waitPage(restored, nav + " === 'detail'")
   if (!onDetail) assert.fail('restored navigation after process death: ' + JSON.stringify({ beforeKill, after: await restored.eval(restoreEvidence) }))
   assert.equal(tasks().get('tangu'), before.get('tangu'))
