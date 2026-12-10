@@ -383,6 +383,10 @@ final class UnitRelay {
         }
         String rest = r.path.substring("/engine".length());
         if (rest.isEmpty() || rest.startsWith("?")) rest = "/" + rest;
+        if (r.method.equals("PUT") && pathPart.matches("(?i)/engine/agent/phone/human-sync/?")) {
+            sink.error("bad_path", "use the native phone settings bridge");
+            return -1;
+        }
         boolean write = !(r.method.equals("GET") || r.method.equals("HEAD"));
         Endpoint ep = local.acquire(write);
         if (ep == null) {
