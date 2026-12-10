@@ -14,15 +14,23 @@ const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const http = require('node:http')
 const path = require('node:path')
-const { execFileSync } = require('node:child_process')
+const { execFile, execFileSync } = require('node:child_process')
+const { promisify } = require('node:util')
 const { WebSocketServer } = require('ws')
 const { boot, launch, shotDir, sleep } = require('./lib/uiux-electron.cjs')
 
-if (process.platform !== 'darwin') { console.log('SKIP: dictation e2e runs on macOS (Windows: see the GitHub issue checklist)'); process.exit(0) }
+const winNative = process.platform === 'win32' && process.env.FORSION_DICTATION_NATIVE_PROBE === '1'
+if (winNative) {
+  assert.equal(process.env.GITHUB_ACTIONS, 'true')
+  assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+  assert.equal(process.env.GITHUB_WORKFLOW, 'probe-windows-plugin-desktop')
+  assert.equal(process.env.GITHUB_JOB, 'native-plugin')
+}
+if (process.platform !== 'darwin' && !winNative) { console.log('SKIP: run Windows native dictation only in the hosted CI probe'); process.exit(0) }
 
 const BOARD = `com.forsion.dictation.e2e.${process.pid}`
 process.env.FORSION_E2E_DICTATION = '1'
-process.env.FORSION_DICTATION_PASTEBOARD = BOARD
+if (!winNative) process.env.FORSION_DICTATION_PASTEBOARD = BOARD
 
 const jxa = (body) => execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); ${body}`], { encoding: 'utf8' }).trim()
 const frontPid = () => Number(jxa('Number($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier)'))
@@ -48,6 +56,106 @@ async function until(fn, what, timeout = 8000) {
     await sleep(60)
   }
   throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)})`)
+}
+
+async function verifyWindows({ win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok }) {
+  const run = promisify(execFile)
+  const ps = (...args) => run(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
+    '-NoProfile', '-NonInteractive', '-STA', ...args,
+  ], { windowsHide: true, timeout: 20000 }).then(({ stdout }) => stdout.trim())
+  const native = (action, ...args) => ps('-File', path.join(__dirname, 'lib/mini-native-input.ps1'), '-Action', action, ...args)
+  const workers = async () => (await ps('-Command', `Get-CimInstance Win32_Process -Filter 'ParentProcessId=${electronPid} AND Name="powershell.exe"' | Where-Object { $_.CommandLine -match '\\s-STA\\s' -and $_.CommandLine -match '\\s-EncodedCommand\\s' } | Select-Object -ExpandProperty ProcessId`))
+    .split(/\s+/).filter(Boolean).map(Number)
+  const worker = async () => {
+    const rows = await workers()
+    assert.ok(rows.length <= 1, 'the app must own only one dictation PowerShell helper')
+    return rows[0] || 0
+  }
+  const pluginEnabled = async (enabled) => {
+    await win.evaluate((turnOn) => {
+      const key = 'amadeus.plugins.disabled'
+      const entries = JSON.parse(localStorage.getItem(key) || '[]').filter(id => id !== 'voice-input')
+      localStorage.setItem(key, JSON.stringify(turnOn ? entries : [...entries, 'voice-input']))
+    }, enabled)
+    await win.reload({ waitUntil: 'domcontentloaded' })
+    await win.waitForSelector('.dv-groupview', { timeout: 30000 })
+    await until(async () => (await state()).enabled === enabled, `plugin enabled state ${enabled}`)
+  }
+  const fixture = JSON.parse(await native('fixture'))
+  const ownedWindow = ['-Window', fixture.hwnd, '-OwnerPid', String(fixture.pid)]
+  const front = async () => (await native('foreground', '-Window', fixture.hwnd)) === 'True'
+  const activate = () => native('activate', '-Window', fixture.hwnd)
+  const key = (name) => native(name, ...ownedWindow)
+  const begin = async () => {
+    await activate()
+    assert.ok(await front(), 'Notepad should have the actual Windows foreground HWND')
+    const keyTime = Number(await key('dictation-hotkey'))
+    assert.ok(keyTime > 0)
+    const shown = await until(async () => (await ctl('state')).phase === 'listening' && await capsuleInfo(), 'capsule from native Alt+Shift+Space')
+    assert.equal(shown.visible, true)
+    assert.equal(shown.focusable, false)
+    assert.equal(shown.focused, false)
+    assert.equal(shown.onTop, true)
+    assert.equal(shown.focusedWindowIsCapsule, false)
+    assert.ok(Math.abs(shown.bounds.x + shown.bounds.width / 2 - shown.workArea.x - shown.workArea.width / 2) <= 1)
+    assert.equal(shown.workArea.y + shown.workArea.height - shown.bounds.y - shown.bounds.height, 20)
+    const elapsed = Date.now() - keyTime
+    console.log(JSON.stringify({ event: 'windows-capsule', elapsedMs: elapsed, show: shown }))
+    assert.ok(elapsed <= 1000, `native hotkey to observable capsule should be <=1s, got ${elapsed} ms`)
+    assert.equal(await front(), true)
+    assert.deepEqual(await ctl('currentTarget'), { kind: 'external', pid: fixture.pid, window: Number(fixture.hwnd) })
+    assert.equal(await registered('Escape'), true)
+    return shown
+  }
+  try {
+    assert.equal(await native('dictation-text', ...ownedWindow), '')
+    assert.equal(await registered('Alt+Shift+Space'), true)
+    const workerPid = await until(worker, 'PowerShell STA child')
+    const shown = await begin()
+    ok('native Alt+Shift+Space reaches the Electron global shortcut and opens the bottom-center capsule without stealing Notepad foreground')
+    await capsule.waitForFunction(() => /今天/.test(document.querySelector('.dcap-line')?.textContent || ''), null, { timeout: 8000 })
+    await capsule.screenshot({ path: path.join(shots, 'windows-capsule-listening.png') })
+    const button = await capsule.locator('.dcap-primary').boundingBox()
+    assert.ok(button, 'the actual capsule Finish control must be painted')
+    await native('dictation-click', '-Window', shown.hwnd, '-OwnerPid', String(electronPid),
+      '-ForegroundWindow', fixture.hwnd,
+      '-X', String(Math.round(button.x + button.width / 2)), '-Y', String(Math.round(button.y + button.height / 2)))
+    const result = await until(async () => {
+      const value = await ctl('state')
+      return ['done', 'failed', 'idle'].includes(value.phase) && value
+    }, 'native Finish action completes a real Windows insertion', 20000)
+    assert.notEqual(result.phase, 'failed', JSON.stringify(result))
+    assert.equal(await front(), true)
+    assert.equal(await native('dictation-text', ...ownedWindow), '今天讨论了三件事。')
+    assert.equal(await worker(), workerPid)
+    await until(async () => (await ctl('state')).phase === 'idle', 'capsule closes after insertion')
+    ok('physical Finish click preserves native foreground and the Windows worker pastes the transcript into actual Notepad')
+
+    await begin()
+    await key('dictation-escape')
+    await until(async () => !(await capsuleInfo()).visible, 'native Escape hides the capsule')
+    assert.equal(await registered('Escape'), false)
+    assert.equal(await front(), true)
+    ok('native Escape cancels and the global Escape registration is removed')
+
+    await pluginEnabled(false)
+    assert.equal(await registered('Alt+Shift+Space'), false)
+    assert.equal(await capsuleInfo(), null)
+    assert.equal(await worker(), workerPid)
+    const disabledAt = Date.now()
+    await until(async () => !(await worker()), '120 second idle exit of the app-owned PowerShell helper', 140000)
+    const idleMs = Date.now() - disabledAt
+    assert.ok(idleMs >= 105000, `worker exited too early: ${idleMs} ms after observing disablement`)
+    await pluginEnabled(true)
+    const replacement = await until(worker, 'replacement PowerShell helper')
+    assert.notEqual(replacement, workerPid)
+    await begin()
+    await key('dictation-escape')
+    console.log(JSON.stringify({ event: 'windows-worker-restarted', workerPid, replacement, idleMs }))
+    ok('disabling releases the hotkey, the original Windows worker exits on idle, and enabling starts a different ready worker')
+  } finally {
+    try { process.kill(fixture.pid) } catch { /* already closed */ }
+  }
 }
 
 async function main() {
@@ -79,7 +187,7 @@ async function main() {
   })
   await new Promise((r) => server.listen(0, '127.0.0.1', r))
   const cloudUrl = `http://127.0.0.1:${server.address().port}`
-  const userFront = frontPid()
+  const userFront = winNative ? 0 : frontPid()
   const shots = shotDir('dictation')
   let ctx
   let passed = 0
@@ -96,10 +204,11 @@ async function main() {
     const registered = (accel) => app.evaluate(({ globalShortcut }, a) => globalShortcut.isRegistered(a), accel)
     const ctl = (method, ...args) => app.evaluate((_e, a) => globalThis.__forsionDictation.controller[a.method](...a.args), { method, args })
     const phase = async () => (await ctl('state')).phase
-    const capsuleInfo = () => app.evaluate(({ BrowserWindow }) => {
+    const capsuleInfo = () => app.evaluate(({ BrowserWindow, screen }) => {
       const w = globalThis.__forsionDictation.capsule.window()
       if (!w) return null
-      return { visible: w.isVisible(), focused: w.isFocused(), focusable: w.isFocusable(), onTop: w.isAlwaysOnTop(), focusedWindowIsCapsule: BrowserWindow.getFocusedWindow() === w, bounds: w.getBounds() }
+      return { visible: w.isVisible(), focused: w.isFocused(), focusable: w.isFocusable(), onTop: w.isAlwaysOnTop(), focusedWindowIsCapsule: BrowserWindow.getFocusedWindow() === w, bounds: w.getBounds(),
+        hwnd: w.getNativeWindowHandle().readBigUInt64LE().toString(), workArea: screen.getDisplayMatching(w.getBounds()).workArea }
     })
 
     // ── 1. 官方插件缺省关:不占快捷键;窄接口上没有写字的方法 ──
@@ -119,11 +228,15 @@ async function main() {
     await win.waitForSelector('.dv-groupview', { timeout: 30_000 })
     await until(async () => (await state()).enabled, 'service enabled by the plugin lease')
     const defaultTaken = !(await registered('Alt+Shift+Space'))
-    if (defaultTaken) console.log('NOTE: Alt+Shift+Space is taken by another app on this machine; continuing with the test shortcut')
-    await win.evaluate(() => window.tangu.dictation.setHotkey('alt+shift+f9'))
-    assert.equal(await registered('Alt+Shift+F9'), true)
-    assert.equal(await registered('Alt+Shift+Space'), false)
-    assert.equal((await state()).hotkey, 'alt+shift+f9')
+    if (!winNative) {
+      if (defaultTaken) console.log('NOTE: Alt+Shift+Space is taken by another app on this machine; continuing with the test shortcut')
+      await win.evaluate(() => window.tangu.dictation.setHotkey('alt+shift+f9'))
+      assert.equal(await registered('Alt+Shift+F9'), true)
+      assert.equal(await registered('Alt+Shift+Space'), false)
+      assert.equal((await state()).hotkey, 'alt+shift+f9')
+    } else {
+      assert.equal(defaultTaken, false, 'the dedicated Windows runner must accept the default shortcut')
+    }
     const prepared = await until(capsuleInfo, 'capsule window prepared')
     assert.equal(prepared.visible, false)
     assert.equal(prepared.focusable, false)
@@ -144,6 +257,12 @@ async function main() {
         return dst.stream
       }
     })
+
+    if (winNative) {
+      await verifyWindows({ win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok })
+      console.log(`\n${passed} passed. Screenshots: ${shots}`)
+      return
+    }
 
     // DICTATION_HOLD=<秒>:停在这里给 computer use 那一轮用(真按快捷键 ⌥⇧F9、真点胶囊上的按钮),每次状态变化打印前台应用;不跑后面的断言。
     const hold = Number(process.env.DICTATION_HOLD || 0)
@@ -285,7 +404,7 @@ async function main() {
     console.log(`\n${passed} passed. Screenshots: ${shots}`)
   } finally {
     try { if (userFront) activatePid(userFront) } catch { /* ignore */ }
-    try { board('pb.releaseGlobally; ""') } catch { /* ignore */ }
+    if (!winNative) try { board('pb.releaseGlobally; ""') } catch { /* ignore */ }
     if (ctx) await ctx.close()
     server.close()
   }

@@ -1,6 +1,6 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
+param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground','dictation-hotkey','dictation-escape','dictation-text','dictation-click')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
-  [ValidateRange(20,500)][int]$HoverMs=100)
+  [ValidateRange(20,500)][int]$HoverMs=100, [uint32]$OwnerPid, [long]$ForegroundWindow)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
 $mini = $env:GITHUB_WORKFLOW -eq 'probe-windows-mini-native' -and $env:GITHUB_JOB -eq 'native-mini'
@@ -8,6 +8,10 @@ $plugin = $env:GITHUB_WORKFLOW -eq 'probe-windows-plugin-desktop' -and $env:GITH
 if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !($mini -or $plugin) -or ![Environment]::UserInteractive) {
   throw 'Native input requires a dedicated interactive GitHub-hosted job'
 }
+if ($Action -like 'dictation-*' -and (!$plugin -or $env:FORSION_DICTATION_NATIVE_PROBE -ne '1')) {
+  throw 'Dictation input is reserved for the isolated hosted CI fixture'
+}
+if ($Action -like 'dictation-*') { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 if ($FrameDir) {
   if (!$env:RUNNER_TEMP -or !$BackdropWindow) { throw 'RUNNER_TEMP and the owned backdrop are required to record frames' }
   $tempRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
@@ -30,7 +34,8 @@ public static class MiniNativeInput {
   [StructLayout(LayoutKind.Sequential)] struct Point { public int x,y; }
   [StructLayout(LayoutKind.Sequential)] struct Rect { public int l,t,r,b; }
   [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x,y; public uint data,flags,time; public UIntPtr extra; }
-  [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public Mouse mouse; }
+  [StructLayout(LayoutKind.Sequential)] struct Keyboard { public ushort key,scan; public uint flags,time; public UIntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public Mouse mouse; [FieldOffset(0)] public Keyboard keyboard; }
   [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union value; }
   [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] input, int size);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
@@ -49,6 +54,8 @@ public static class MiniNativeInput {
   [DllImport("user32.dll")] static extern bool EnumWindows(EnumWindow callback,IntPtr parameter);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);
   [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h,System.Text.StringBuilder name,int size);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr after,string name,string title);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h,uint msg,UIntPtr capacity,System.Text.StringBuilder data,uint flags,uint timeout,out UIntPtr result);
   public static IntPtr FindOwnedNotepad(uint ownedPid) {
     IntPtr result=IntPtr.Zero;
     EnumWindows((h,p)=>{uint pid;GetWindowThreadProcessId(h,out pid);if(pid!=ownedPid)return true;
@@ -233,6 +240,46 @@ public static class MiniNativeInput {
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
   }
   public static bool IsForeground(long window) {return GetForegroundWindow()==new IntPtr(window);}
+  static IntPtr RequireOwner(long window,uint expectedPid) {
+    var hwnd=new IntPtr(window);
+    uint owner;
+    GetWindowThreadProcessId(hwnd,out owner);
+    if(expectedPid==0||owner!=expectedPid) throw new Exception("Expected the probe-owned window");
+    return hwnd;
+  }
+  static Input Key(ushort key,bool release) {
+    return new Input{type=1,value=new Union{keyboard=new Keyboard{key=key,flags=release?2u:0u}}};
+  }
+  public static long DictationKey(long window,uint expectedPid,bool escape) {
+    var hwnd=RequireOwner(window,expectedPid);
+    if(GetForegroundWindow()!=hwnd) throw new Exception("Refusing a key outside the owned Notepad foreground");
+    var sequence=escape?new[]{Key(0x1b,false),Key(0x1b,true)}:
+      new[]{Key(0x12,false),Key(0x10,false),Key(0x20,false),Key(0x20,true),Key(0x10,true),Key(0x12,true)};
+    long started=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    int inputSize=Marshal.SizeOf(typeof(Input));
+    if(SendInput((uint)sequence.Length,sequence,inputSize)!=(uint)sequence.Length) {
+      SendInput(3,new[]{Key(0x20,true),Key(0x10,true),Key(0x12,true)},inputSize);
+      throw new Exception("Windows did not accept the full test keystroke");
+    }
+    return started;
+  }
+  public static string DictationText(long window,uint expectedPid) {
+    var hwnd=RequireOwner(window,expectedPid);
+    var edit=FindWindowEx(hwnd,IntPtr.Zero,"Edit",null);
+    if(edit==IntPtr.Zero) throw new Exception("Owned Notepad Edit control is unavailable");
+    var text=new System.Text.StringBuilder(1024);
+    UIntPtr read;
+    if(SendMessageTimeout(edit,0x000D,new UIntPtr(1024),text,2,2000,out read)==IntPtr.Zero) throw new Exception("Owned Notepad text did not respond");
+    return text.ToString();
+  }
+  public static void DictationClick(long window,uint expectedPid,long foreground,int x,int y) {
+    var hwnd=RequireOwner(window,expectedPid);
+    var p=Resolve(window,x,y);
+    Move(p.x,p.y);
+    Thread.Sleep(100);
+    if(!IsForeground(foreground)||GetAncestor(WindowFromPoint(p),2)!=hwnd) throw new Exception("Refusing a click outside the owned capsule with Notepad foreground");
+    Send(2);Thread.Sleep(40);Send(4);
+  }
 }
 '@
 if ($Action -eq 'fixture') {
@@ -254,6 +301,11 @@ if ($Action -eq 'drag') {
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
 if ($Action -eq 'foreground') { [MiniNativeInput]::IsForeground([long]::Parse($Window)) }
+if ($Action -in 'dictation-hotkey','dictation-escape') {
+  [MiniNativeInput]::DictationKey([long]$Window,$OwnerPid,($Action -eq 'dictation-escape'))
+}
+if ($Action -eq 'dictation-text') { [MiniNativeInput]::DictationText([long]$Window,$OwnerPid) }
+if ($Action -eq 'dictation-click') { [MiniNativeInput]::DictationClick([long]$Window,$OwnerPid,$ForegroundWindow,$X,$Y) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))
   [System.Windows.Forms.SendKeys]::SendWait('^+m')
