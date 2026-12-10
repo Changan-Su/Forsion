@@ -44,6 +44,9 @@ export interface SyncOwnershipV2 {
   human: 'engine' | 'content'
   /** true = 只停镜像(mirror 仍是 'keep')。只经 patchMirrorRetired 更新，撤销时删键。 */
   mirrorRetired?: boolean
+  /** 卡三 §6.2:human 交给新同步 Human 库的交接代次(≥1),只经 bumpSyncOwnershipHumanGeneration(ownership.handoverHuman)写,只增。
+   *  别的写(writeSyncOwnershipV2)一律保留盘上的值,不看调用方传来的。Human 库每轮开头、每批写之前核它和 human 那一位。 */
+  humanGeneration?: number
 }
 
 export interface MirrorRetirementPatch {
@@ -200,6 +203,7 @@ const isOwnership = (v: unknown): v is SyncOwnershipV2 => {
   return !!o && typeof o === 'object' && Array.isArray(o.entryRoots) && o.entryRoots.every((r) => typeof r === 'string' && path.isAbsolute(r))
     && (o.mirror === 'keep' || o.mirror === 'off') && (o.human === 'engine' || o.human === 'content')
     && (o.mirrorRetired === undefined || typeof o.mirrorRetired === 'boolean') // 不是 boolean = 读不出,不当成没退役
+    && (o.humanGeneration === undefined || (Number.isSafeInteger(o.humanGeneration) && o.humanGeneration >= 1)) // 形状不对 = 读不出,不当成没交接过
 }
 
 function storedOwnership(account: CloudAccountConfig | undefined): SyncOwnershipV2 | undefined {
@@ -216,10 +220,10 @@ export async function readSyncOwnershipV2(accountId: string | null): Promise<Syn
   return structuredClone(storedOwnership(own) ?? null)
 }
 
-/** 写 / 删这个账号的按根认领。严格读盘后保留退役位，包括回滚到无认领的情况。 */
+/** 写 / 删这个账号的按根认领。严格读盘后保留退役位和 human 交接代次，包括回滚到无认领的情况(调用方传来的这两项一律不看)。 */
 export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | null): Promise<void> {
   const claim = next === null ? null : { ...next }
-  if (claim) delete claim.mirrorRetired
+  if (claim) { delete claim.mirrorRetired; delete claim.humanGeneration }
   if (claim !== null && !isOwnership(claim)) return Promise.reject(new Error('invalid syncOwnershipV2'))
   const snapshot = structuredClone(claim)
   const work = writes.then(async () => {
@@ -227,14 +231,37 @@ export function writeSyncOwnershipV2(accountId: string, next: SyncOwnershipV2 | 
     const key = cloudAccountNamespace(accountId)
     const accounts = strictCloudAccounts(disk)
     const account: CloudAccountConfig = { ...accounts[key] }
-    const retired = storedOwnership(account)?.mirrorRetired
-    if (retired !== undefined) account.syncOwnershipV2 = { ...(snapshot ?? defaultSyncOwnership()), mirrorRetired: retired }
+    const stored = storedOwnership(account)
+    const kept = {
+      ...(stored?.mirrorRetired !== undefined ? { mirrorRetired: stored.mirrorRetired } : {}),
+      ...(stored?.humanGeneration !== undefined ? { humanGeneration: stored.humanGeneration } : {}),
+    }
+    if (Object.keys(kept).length) account.syncOwnershipV2 = { ...(snapshot ?? defaultSyncOwnership()), ...kept }
     else if (snapshot) account.syncOwnershipV2 = snapshot
     else delete account.syncOwnershipV2
     const out: StoredConfig = { ...disk, cloudAccounts: { ...accounts, [key]: account } }
     await writeStored(out)
   })
   writes = work.catch(() => {})
+  return work
+}
+
+/** 卡三 §6.2 第 3 步(ownership.handoverHuman):human 记成 content、交接代次 +1,一次落盘;回新代次。
+ *  在写队列里严格读盘(读不出 / 形状不对就抛、不写);别的字段(库根、镜像、退役位)原样。不是当前账号就抛 account_changed。 */
+export function bumpSyncOwnershipHumanGeneration(accountId: string): Promise<number> {
+  const work = writes.then(async () => {
+    if (!accountId || currentCloudAccountId() !== accountId) throw new Error('account_changed')
+    const disk = await storedConfigStrict() // 和 writeSyncOwnershipV2 同一份底稿(归一化过,写完直接进缓存)
+    const key = cloudAccountNamespace(accountId)
+    const accounts = strictCloudAccounts(disk)
+    const account: CloudAccountConfig = { ...accounts[key] }
+    const cur = storedOwnership(account) ?? defaultSyncOwnership()
+    const generation = (cur.humanGeneration ?? 0) + 1
+    account.syncOwnershipV2 = { ...cur, human: 'content', humanGeneration: generation }
+    await writeStored({ ...disk, cloudAccounts: { ...accounts, [key]: account } })
+    return generation
+  })
+  writes = work.then(() => {}, () => {})
   return work
 }
 

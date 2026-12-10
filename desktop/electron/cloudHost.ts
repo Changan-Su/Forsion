@@ -62,6 +62,9 @@ export interface CloudHost {
       patchMirrorRetired?(account: string, patch: import('./amadeus/settings').MirrorRetirementPatch, canCommit: () => boolean): Promise<boolean>
       /** 只通知「新同步动过盘」,不写 owner(替代老 changed())。 */
       touched(account:string): Promise<void>
+      /** 12-09 起(可选,卡三 §6.2 / §10.2a):把 human 交给新同步的 Human 库。每次都写引擎那位和 V2(代次 +1)并读回,不中止旧通道在途的请求、不跑镜像;
+       *  uncertain = 旧通道发出了写云请求、影子没跟上的 human/… 路径(按「两边都动过」处理)。读回对不上 / 回包丢了就抛。get() 从此带 humanGeneration。 */
+      handoverHuman?(account:string): Promise<{generation:number;uncertain:string[]}>
     }
     /** 智库同步第 3 步起(可选,H3 定稿第 1 节;contentSyncHost.MIRROR_RETIRE):宿主认 Ownership.mirrorRetired(只停镜像)。
      *  退役位只经 patchMirrorRetired 写。get 只在退役时带 mirrorRetired:true;遮罩给旧引擎 cloudSync.mirror:false、enabled 不动。 */

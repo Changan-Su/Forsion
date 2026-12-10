@@ -7,12 +7,13 @@ import { existsSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSyn
 import { basename, dirname, join } from 'node:path';
 import { defaultCalendarFile, ensureHumanFolder, humanDir, readHumanFile, readUserMdForPrompt, tanguHome, userMdFile } from '../core/tanguHome.js';
 import { atomicSyncWrite, conflictCopyName, readSyncBytes } from '../services/agentSyncPaths.js';
-import { withMemoryDirectoryLock } from '../services/memoryRepository.js';
+import { withMemoryDirectoryLock, withMemoryDirectoryLockRetry } from '../services/memoryRepository.js';
 import { mergeText3 } from '../services/memorySync.js';
 import { mergeDbFile, unionLines } from '../services/dbRowMerge.js';
 import { withDbLock } from '../services/amadeusDb.js';
 import { commitHumanFromMirror } from './humanStore.js';
 import { ledger } from '../services/telemetryLedger.js';
+import { HUMAN_LEGACY_HELD_DIR, HUMAN_LIBRARY_MARKER, parseHumanLibraryMarker, serializeHumanLibraryMarker } from '../contracts/humanLibrary.js';
 
 /** human/ 里上云的几份(云端 __human__ 槽位;服务端 tanguAgentFilePaths 的 HUMAN_SLOT_FILES 同一张表,外加搬家标记 .layout)。 */
 export { HUMAN_SYNC_FILES } from '../contracts/agentSyncRules.js';
@@ -29,6 +30,23 @@ export { joinFirstContact } from '../contracts/agentSyncRules.js';
 import { joinFirstContact } from '../contracts/agentSyncRules.js';
 
 interface MirrorPair { key: string; legacy: string; legacyRoot: string; human: string; db: boolean }
+
+/** 卡三 §6.7:记下「human/ 已归新同步的 Human 库」(contracts/humanLibrary.ts)。交接时在翻 owner 位之前写:
+ *  在途那一轮收尾时还会跑一遍镜像,那时已经得是新规矩。拿 human/ 那把锁写,和正在跑的镜像排队(镜像在锁里读标记,
+ *  不会拿着锁外读到的旧值去补种 —— Codex 复核)。写过就不改(since 留第一次的)。 */
+export async function markHumanLibrary(now = Date.now()): Promise<void> {
+  ensureHumanFolder();
+  const home = tanguHome(), dir = humanDir(), file = join(dir, HUMAN_LIBRARY_MARKER);
+  await withMemoryDirectoryLockRetry(dir, () => {
+    if (parseHumanLibraryMarker(readSyncBytes(home, file)) === 'library') return;
+    atomicSyncWrite(home, file, serializeHumanLibraryMarker(now));
+  });
+}
+/** 读不懂也按「已归 Human 库」(更保守的规矩)。读出错照样当在。 */
+function humanLibraryMarked(home: string, dir: string): boolean {
+  try { return parseHumanLibraryMarker(readSyncBytes(home, join(dir, HUMAN_LIBRARY_MARKER))) !== null; }
+  catch { return true; }
+}
 
 /** 旧位置 ↔ human/ 三方合并一遍(异步只为了拿库里 Calendar.db 那把跨进程写锁 —— 桌面的比对交换写、引擎的 mutateDb 用的同一把)。规矩:
  *  - 只复制不删:哪边整份没了都不往另一边传删除 —— human/ 缺了从旧位置补;USER.md 被同步删了从 MEMORY.md 重建
@@ -56,6 +74,7 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
   // USER.md 在家目录根上,同步落它时拿的是家目录那把锁;human/ 的同步落盘和 humanStore 拿的是 human/ 那把
   const run = (): void => withMemoryDirectoryLock(home, () => withMemoryDirectoryLock(dir, () => {
     const statePath = join(dir, MIRROR_STATE);
+    const library = humanLibraryMarked(home, dir); // 在锁里读:交接写标记拿的是同一把锁
     const read = readMirrorState(home, statePath);
     // 记录在、但读不出 / 解析不了(12-08):这一轮整个不镜像、不写回(同步影子的回填也等下一轮)。当成「还没有」会按第一次见面取并集,
     // 把一边已经删掉的行从另一边并回来,再把新记录盖上去、坏掉的那份也就没了。两边只是暂时不同步,记录读得出时按原基线三方合并
@@ -69,7 +88,7 @@ export async function mirrorLegacyHuman(opts: { legacy?: LegacyClients | null } 
       // 停着只是不再往旧位置写(USER.md 成了不再更新的快照,基线留着等恢复时三方合并);旧位置自己变了 —— 第一次从云端拉下来、
       // 上次没拉成这次才拉到、旧客户端 / Echo / 账户中心刚改过 —— 照样并进 human/,不然画像就到不了新版
       if (userMdPaused && !pair.db && state[pair.key] !== undefined && readSyncBytes(pair.legacyRoot, pair.legacy)?.toString('utf8') === state[pair.key]) continue;
-      try { conflicts += mirrorPair(pair, state, home, dir); }
+      try { conflicts += mirrorPair(pair, state, home, dir, library); }
       catch (e) { console.warn(`[human mirror] ${pair.key}: ${e instanceof Error ? e.message : String(e)}`); } // 下次同步 / 启动再来
     }
     atomicSyncWrite(home, statePath, JSON.stringify(state));
@@ -124,7 +143,8 @@ function backfillUserMdShadowBase(home: string): void {
   }
 }
 
-function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, dir: string): number {
+/** library = human/ 已归 Human 库(§6.7):库里的日历只在有可验证的共同版本时并进 human/;不补种;没法并时旧库那份留成原稿、human/ 那份照旧写回旧库。 */
+function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, dir: string, library = false): number {
   const read = (root: string, file: string): string | null => readSyncBytes(root, file)?.toString('utf8') ?? null;
   const L = read(p.legacyRoot, p.legacy);
   const H = read(home, p.human);
@@ -149,9 +169,17 @@ function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, 
   };
   const keepLegacyCopy = (): void => keepCopy(L!, basename(p.legacy));
   const settle = (text: string): void => { state[p.key] = text; };
+  /** 旧库那份留成原稿(新同步的找回区按目录收),同一份内容只存一次;存不下就抛,这一对这一轮不动。 */
+  const holdLegacy = (text: string): void => {
+    const name = basename(p.legacy), dot = name.lastIndexOf('.');
+    const held = join(dir, HUMAN_LEGACY_HELD_DIR, `${dot > 0 ? name.slice(0, dot) : name}-${createHash('sha256').update(text).digest('hex').slice(0, 16)}${dot > 0 ? name.slice(dot) : ''}`);
+    if (readSyncBytes(home, held)?.toString('utf8') !== text) atomicSyncWrite(home, held, text);
+  };
 
   const parses = (t: string): boolean => { try { JSON.parse(t); return true; } catch { return false; } };
   if (L === null && H === null) { delete state[p.key]; return 0; }
+  // Human 库:human/CALENDAR.db 缺了由新同步从云端拉回,不拿库里那份补种(补进来的会被当成本机新文件传上去,删过的日程跟着回来)
+  if (library && p.db && H === null) return 0;
   if (H === null) {
     if (p.db && !parses(L!)) return 0; // 损坏的文件不搬进 human/:搬过去连默认日历都打不开,库里那份留着
     writeHuman(L!); settle(L!); return 0;
@@ -162,6 +190,17 @@ function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, 
     delete state[p.key]; return 0;
   }
   if (L === H) { settle(H); return 0; }
+  if (library && p.db) {
+    // 有基线、合并器也认这份基线(没把它放下)才三方合并;没有基线(比如换进了别处来的旧库,按新路径查不到)或基线被放下 →
+    // 不并:库里那份先留成原稿,再用 human/ 那份写回库里(human → 旧库那一向照旧),基线记成 human/ 那份
+    const merged = B === null ? null : mergeDbFile(L, B, H, { cells: true });
+    if (!merged || merged.details?.baseDropped != null) { holdLegacy(L); writeLegacy(H); settle(H); return 1; }
+    if (merged.conflict) holdLegacy(L); // 真撞了同一格:库里那份进原稿,不在 human/ 里留冲突副本
+    if (merged.content !== H) writeHuman(merged.content);
+    if (merged.content !== L) writeLegacy(merged.content);
+    settle(merged.content);
+    return merged.conflict ? 1 : 0;
+  }
   // 日历不走「只有一边动了就照抄」:库里那份被整份换掉(删了又重新播种)看起来也是「只有库里动了」,照抄会把 human/ 的行全删掉。
   // 按格合并能认出整份换掉(和基线一个 id 都对不上)并按第一次见面合;真的只有一边动了,合并的结果也就是那一边。
   if (!p.db && B !== null && L === B) { writeLegacy(H); settle(H); return 0; }
