@@ -20,6 +20,13 @@ export function miniFreeResizeEnvelope(start: Rect, edge: string, min: RectSize,
   if (contains(workArea, envelope) && contains(envelope, start)) return envelope
 }
 
+// A fractional-DPI HWND can round its content rect out by one DIP. All
+// logical rectangles must still fit inside it and stay at their screen anchors.
+const coversRoundedEnvelope = (actual: Rect, envelope: Rect): boolean =>
+  contains(actual, envelope) && envelope.x - actual.x <= 1 && envelope.y - actual.y <= 1 &&
+  actual.x + actual.width - envelope.x - envelope.width <= 1 &&
+  actual.y + actual.height - envelope.y - envelope.height <= 1
+
 const relative = (rect: Rect, origin: Rect): Rect => ({ ...rect, x: rect.x - origin.x, y: rect.y - origin.y })
 
 interface FreeResizeSurface {
@@ -35,7 +42,7 @@ interface Gesture {
   requested: Rect
   painted: Rect
   radius: number
-  primed: boolean
+  backing?: Rect
   released: boolean
   pending?: { id: number; rect: Rect }
 }
@@ -71,14 +78,14 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     surface.send({ id, rect: relative(rect, origin) })
   }
   const next = (current: Gesture): void => {
-    if (current.pending) return
-    if (!same(current.requested, current.painted)) askToPaint(current, current.requested, current.envelope)
+    if (current.pending || !current.backing) return
+    if (!same(current.requested, current.painted)) askToPaint(current, current.requested, current.backing)
     else if (current.released) finish()
   }
 
   return {
     start(start: Rect, envelope: Rect, radius: number): void {
-      const current: Gesture = { start, envelope, requested: start, painted: start, radius, primed: false, released: false }
+      const current: Gesture = { start, envelope, requested: start, painted: start, radius, released: false }
       gesture = current
       askToPaint(current, start, start)
     },
@@ -94,7 +101,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     },
     release(): boolean {
       if (!gesture) return false
-      if (!gesture.primed) finish()
+      if (!gesture.backing) finish()
       else {
         gesture.released = true
         next(gesture)
@@ -107,17 +114,17 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       if (!current || request?.id !== id) return
       clearTimeout(deadline)
       current.pending = undefined
-      if (!current.primed) {
-        current.primed = true
+      if (!current.backing) {
         setShape(current.start, current.start, current.radius)
         const actual = surface.setBounds(current.envelope)
-        if (!actual || !same(actual, current.envelope)) { finish(); return }
+        if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { finish(); return }
+        current.backing = actual
         setShape(current.start, actual, current.radius)
         askToPaint(current, current.requested, actual)
         return
       }
       current.painted = request.rect
-      setShape(current.painted, current.envelope, current.radius)
+      setShape(current.painted, current.backing, current.radius)
       next(current)
     },
     bounds: () => gesture?.requested,

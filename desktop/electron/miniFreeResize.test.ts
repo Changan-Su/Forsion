@@ -96,15 +96,61 @@ describe('Windows Mini free resize surface', () => {
     expect(surface.send.mock.lastCall![0].rect).toBeNull()
   })
 
-  it('abandons the fixed surface when native rounding prevents the expected envelope', () => {
-    const { gesture, envelope, surface, ack } = resizeFixture()
-    const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
-    surface.setBounds.mockReturnValueOnce({ ...envelope, width: envelope.width + 1 })
-    gesture.start(start, envelope, 0)
-    gesture.request(requested)
+  it('keeps a 125% DPI backing when a non-dragged side rounds out by one DIP', () => {
+    const { gesture, surface, ack } = resizeFixture()
+    const initial = { x: 160, y: 164, width: 340, height: 331 }
+    const logicalBacking = { x: 0, y: 164, width: 500, height: 331 }
+    const first = { x: 105, y: 164, width: 395, height: 331 }
+    const end = { x: 97, y: 164, width: 403, height: 331 }
+    const rounded = { ...logicalBacking, height: 332 }
+    surface.setBounds.mockReturnValueOnce(rounded)
+    gesture.start(initial, logicalBacking, 0)
+    gesture.request(first)
     ack()
-    expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
-    expect(surface.send.mock.lastCall![0].rect).toBeNull()
-    expect(gesture.request(start)).toBe(false)
+    ack()
+    gesture.request(end)
+    ack()
+    gesture.release()
+    expect(surface.setBounds.mock.calls).toEqual([[logicalBacking], [end]])
+    expect(surface.finished).toHaveBeenCalledWith(end, 0)
   })
+
+  it('uses the actual rounded native origin for each logical layout and clip', () => {
+    const { gesture, envelope, surface, ack } = resizeFixture()
+    const actual = { x: envelope.x - 1, y: envelope.y - 1, width: envelope.width + 1, height: envelope.height + 1 }
+    const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+    const end = resizeFromEdge(start, 'nw', -30, -40, min, max, area)
+    surface.setBounds.mockReturnValueOnce(actual)
+    gesture.start(start, envelope, 0)
+    gesture.request(first)
+    ack()
+    const firstLayout = { ...first, x: first.x - actual.x, y: first.y - actual.y }
+    expect(surface.send.mock.lastCall![0].rect).toEqual(firstLayout)
+    ack()
+    expect(surface.setShape.mock.lastCall![0]).toEqual([firstLayout])
+    gesture.request(end)
+    const endLayout = { ...end, x: end.x - actual.x, y: end.y - actual.y }
+    expect(surface.send.mock.lastCall![0].rect).toEqual(endLayout)
+    ack()
+    expect(surface.setShape.mock.lastCall![0]).toEqual([endLayout])
+    gesture.release()
+    expect(surface.setBounds.mock.calls).toEqual([[envelope], [end]])
+  })
+
+  it.each([{ width: 2, height: 0 }, { width: 0, height: -1 }])(
+    'abandons the fixed surface when native rounding materially changes or clips the envelope (%j)', (delta) => {
+      const { gesture, envelope, surface, ack } = resizeFixture()
+      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      surface.setBounds.mockReturnValueOnce({
+        ...envelope,
+        width: envelope.width + delta.width,
+        height: envelope.height + delta.height,
+      })
+      gesture.start(start, envelope, 0)
+      gesture.request(requested)
+      ack()
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])
+      expect(surface.send.mock.lastCall![0].rect).toBeNull()
+      expect(gesture.request(start)).toBe(false)
+    })
 })
