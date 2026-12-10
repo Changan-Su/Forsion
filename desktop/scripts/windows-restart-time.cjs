@@ -83,7 +83,7 @@ async function measure({ page, oldExit, newPort, version, selector = defaultCont
   } finally { await browser.close() }
 }
 
-module.exports = { measure, endpoint }
+module.exports = { measure, endpoint, mainDocument }
 if (require.main === module) {
   ;(async () => {
     const [oldPort, newPort, version, selector] = process.argv.slice(2)

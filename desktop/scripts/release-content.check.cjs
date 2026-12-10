@@ -97,7 +97,11 @@ for (const dir of resources) {
   // Tangu 界面半身(界面热更新 4b):打包版从这里求值,缺了它就只能落到编进宿主的那份(最后一道兜底),热更新的界面也不会被换上
   const ui = path.join(dir, 'tangu-server', 'ui', 'main.js')
   check(fs.existsSync(ui) && /\/\/# sourceURL=forsion-core:\/\/tangu\/main\.js\s*$/.test(fs.readFileSync(ui, 'utf8')), 'Tangu UI bundle missing or truncated: tangu-server/ui/main.js')
-  const boot = path.join(dir, 'tangu-server', 'dist', 'boot')
+  const engineDist = path.join(dir, 'tangu-server', 'dist')
+  check(fs.existsSync(path.join(engineDist, 'index.d.ts')), 'Bundled engine SDK declarations missing')
+  const map = fs.existsSync(engineDist) && fs.readdirSync(engineDist, { recursive: true }).find(file => /\.(js|d\.ts)\.map$/.test(file))
+  check(!map, `Bundled engine contains a build-time source map: ${map}`)
+  const boot = path.join(engineDist, 'boot')
   for (const file of ['launch.js', 'overlay.js', 'signingKey.js']) {
     check(fs.existsSync(path.join(boot, file)), `Engine launcher file missing: tangu-server/dist/boot/${file}`)
   }
