@@ -63,11 +63,12 @@ async function start(name, phone, setting) {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:TANGU_|FORSION_|DATABASE_URL$)/i.test(key)));
   const token = `fixture-local-${name}`;
   const child = fork(fileURLToPath(new URL('../dist/standalone/main.js', import.meta.url)), [], {
-    cwd: home, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], env: {
+    cwd: home, stdio: ['pipe', 'pipe', 'pipe', 'ipc'], env: {
       ...env, TANGU_HOME: home, FORSION_HOME: home, TANGU_PHONE: phone ? '1' : '0',
       TANGU_PHONE_HUMAN_SYNC: setting, TANGU_TOKEN: cloudToken, TANGU_LOCAL_TOKEN: token,
       TANGU_CLOUD_URL: cloudUrl, TANGU_DATA_DIR: join(home, 'db'), TANGU_DATABASE_URL: '',
       TANGU_PORT: '0', TANGU_HOST: '127.0.0.1', TANGU_SANDBOX: 'none',
+      FORSION_HOST_STDIN: '1', TANGU_PHONE_SYNC_SAFE_SHUTDOWN: phone ? '1' : '0',
     },
   });
   engines.push(child);
@@ -84,7 +85,13 @@ async function start(name, phone, setting) {
     method, headers: { Authorization: `Bearer ${credential}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(10_000),
   });
-  return { request, file: (name) => join(home, 'human', name) };
+  const shutdown = async () => {
+    const finished = once(child, 'exit', { signal: AbortSignal.timeout(6000) });
+    child.stdin.write('{"shutdown":true}\n');
+    const [code] = await finished;
+    assert.equal(code, 0);
+  };
+  return { request, file: (name) => join(home, 'human', name), shutdown };
 }
 
 async function until(check, label) {
@@ -122,7 +129,10 @@ try {
   const offAtStartup = await start('phone-off', true, '0');
   assert.equal((await offAtStartup.request('/agent/sync', 'POST')).status, 200);
   assert.doesNotMatch(await text(offAtStartup.file('AGENT.md')), /Requirements from the account/);
-  console.log('PASS standalone phone readiness, authenticated off/on, desktop pull, and off at startup');
+  await writeFile(phone.file('AGENT.md'), 'Flush these requirements during shutdown.\n');
+  await phone.shutdown();
+  assert.match(human('AGENT.md').content, /during shutdown/);
+  console.log('PASS standalone phone readiness, authenticated off/on, desktop pull, off at startup, and shutdown flush');
 } finally {
   await Promise.all(engines.map(async (child) => {
     if (child.exitCode !== null || child.signalCode !== null) return;

@@ -96,10 +96,13 @@ export async function mirrorLegacyHuman(opts: {
       // 停着只是不再往旧位置写(USER.md 成了不再更新的快照,基线留着等恢复时三方合并);旧位置自己变了 —— 第一次从云端拉下来、
       // 上次没拉成这次才拉到、旧客户端 / Echo / 账户中心刚改过 —— 照样并进 human/,不然画像就到不了新版
       if (userMdPaused && !pair.db && state[pair.key] !== undefined && readSyncBytes(pair.legacyRoot, pair.legacy)?.toString('utf8') === state[pair.key]) continue;
+      const authoritative = opts.authoritativeHuman?.get(basename(pair.human));
       try {
-        conflicts += mirrorPair(pair, state, home, dir, library, opts.authoritativeHuman?.get(basename(pair.human)), opts.assertActive);
+        conflicts += mirrorPair(pair, state, home, dir, library, authoritative, opts.assertActive);
+      } catch (e) {
+        if (authoritative) throw e;
+        console.warn(`[human mirror] ${pair.key}: ${e instanceof Error ? e.message : String(e)}`);
       }
-      catch (e) { console.warn(`[human mirror] ${pair.key}: ${e instanceof Error ? e.message : String(e)}`); } // 下次同步 / 启动再来
     }
     atomicSyncWrite(home, statePath, JSON.stringify(state));
   }));
@@ -157,7 +160,8 @@ function backfillUserMdShadowBase(home: string): void {
 function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, dir: string, library = false,
   authoritative?: CloudRevision, guard?: () => void): number {
   const read = (root: string, file: string): string | null => readSyncBytes(root, file)?.toString('utf8') ?? null;
-  const L = read(p.legacyRoot, p.legacy);
+  const legacyBytes = readSyncBytes(p.legacyRoot, p.legacy);
+  const L = legacyBytes?.toString('utf8') ?? null;
   const H = read(home, p.human);
   const B = typeof state[p.key] === 'string' ? state[p.key] : null;
   // MEMORY.md 走人的本子那套修改记录(能撤销);日历是数据库文件,直接落盘
@@ -201,9 +205,9 @@ function mirrorPair(p: MirrorPair, state: Record<string, string>, home: string, 
     delete state[p.key]; return 0;
   }
   if (L === H) { settle(H); return 0; }
-  if (authoritative?.hash && L !== null && H !== null && createHash('sha256').update(H).digest('hex') === authoritative.hash) {
+  if (authoritative?.hash && legacyBytes && H !== null && createHash('sha256').update(H).digest('hex') === authoritative.hash) {
     // The phone just restored the primary file or it still matches the cloud. Keep the former mirror in recovery.
-    savePhoneHumanOriginals(home, basename(p.legacy), 'conflict', [{ side: 'local', bytes: Buffer.from(L) }], authoritative, guard ?? (() => {}));
+    savePhoneHumanOriginals(home, basename(p.legacy), 'conflict', [{ side: 'local', bytes: legacyBytes }], authoritative, guard ?? (() => {}));
     guard?.();
     writeLegacy(H);
     settle(H);
