@@ -125,6 +125,7 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
 
   const writeOut = async (): Promise<void> => {
     const keys = [...dirty]
+    if (!keys.length) return
     dirty.clear()
     for (const key of keys) {
       const records = await load(key).catch(() => null)
