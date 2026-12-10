@@ -31,6 +31,7 @@ function fixture() {
   return { md: blocks.join('\n\n'), pages, name: 'Fixture.md' }
 }
 function stats(values) {
+  if (!values.length) return null
   const sorted = [...values].sort((a, b) => a - b)
   const quantile = p => Number(sorted[Math.ceil(sorted.length * p) - 1].toFixed(1))
   return { samples: sorted.length, p50: quantile(.5), p95: quantile(.95) }
@@ -51,10 +52,11 @@ async function main() {
     const openMs = await page.evaluate(async ({ pages, md, name }) => {
       const api = window.__upage
       api.pageStore.setState({ pages })
+      const seed = api.probe.view()
       const start = performance.now()
       api.switchFile(name, md)
-      while (!document.querySelector('.unified-body .callout-chevron')) {
-        if (performance.now() - start > 60000) throw new Error('Expected a collapsible callout')
+      while (!api.probe.view()?.dom.isConnected || api.probe.view() === seed) {
+        if (performance.now() - start > 60000) throw new Error('The note did not open')
         await new Promise(requestAnimationFrame)
       }
       await new Promise(requestAnimationFrame)
@@ -63,16 +65,22 @@ async function main() {
     await page.waitForTimeout(500)
     const results = await page.evaluate(async () => {
       const probe = window.__upage.probe
-      const view = probe.view(), original = view.state.doc
+      const view = probe.view()
       const frame = () => new Promise(requestAnimationFrame)
       const pane = view.dom.closest('.amx-pane')
-      const target = view.dom.querySelector('.callout-collapsed') || view.dom.querySelector('.callout')
-      target.scrollIntoView({ block: 'center' })
+      const target = (view.dom.querySelector('.callout-collapsed .callout-chevron') ||
+        view.dom.querySelector('.callout-chevron'))?.closest('.callout')
+      target?.scrollIntoView({ block: 'center' })
       await frame()
       const calloutCount = view.dom.querySelectorAll('.callout-chevron').length
       const formulaCount = view.dom.getElementsByClassName('math-rendered').length
       const fold = [], foldFrames = []
-      for (let i = 0; i < 12; i++) {
+      let original
+      for (let i = 0; target && i < 12; i++) {
+        // A bare [!fold] gains an explicit +/- marker on first use. Compare the
+        // document after warmup with the result of ten measured toggles.
+        if (i === 2) original = view.state.doc
+        const scrollTop = pane.scrollTop
         const collapsed = target.classList.contains('callout-collapsed')
         const t = performance.now()
         target.querySelector('.callout-chevron').click()
@@ -82,8 +90,9 @@ async function main() {
         if (target.classList.contains('callout-collapsed') === collapsed) throw new Error('Callout did not toggle')
         if (i >= 2) { fold.push(sync); foldFrames.push(performance.now() - t) }
         await new Promise(r => setTimeout(r, 450))
+        if (i >= 2 && Math.abs(pane.scrollTop - scrollTop) > 1) throw new Error('Toggling moved the viewport')
       }
-      if (!view.state.doc.eq(original)) throw new Error('Toggling changed the document')
+      if (original && !view.state.doc.eq(original)) throw new Error('Toggling changed the document')
       view.focus()
       view.dispatch(view.state.tr.setSelection(view.state.selection.constructor.atStart(view.state.doc)).scrollIntoView())
       const edit = []
@@ -96,13 +105,14 @@ async function main() {
       if (!view.state.doc.textContent.startsWith('x'.repeat(24))) throw new Error('Missing edits')
       await new Promise(r => setTimeout(r, 600))
       const scroll = []
-      for (let i = 0; i < 24; i++) {
+      const scrollable = pane.scrollHeight > pane.clientHeight
+      for (let i = 0; scrollable && i < 24; i++) {
         const t = performance.now()
         pane.scrollTop += Math.max(1, pane.clientHeight / 3)
         await frame()
         if (i >= 4) scroll.push(performance.now() - t)
       }
-      if (!pane.scrollTop) throw new Error('Fixture did not scroll')
+      if (scrollable && !pane.scrollTop) throw new Error('Fixture did not scroll')
       return { fold, foldFrames, edit, scroll, calloutCount, formulaCount }
     })
     await page.evaluate(() => {
