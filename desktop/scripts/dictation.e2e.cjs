@@ -58,7 +58,25 @@ async function until(fn, what, timeout = 8000) {
   throw new Error(`timed out waiting for ${what} (last: ${JSON.stringify(last)})`)
 }
 
-async function verifyWindows({ win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok }) {
+async function prepareSyntheticCapsule(app) {
+  const capsule = await until(() => app.windows().find((page) => page.url().includes('dictation.html')), 'capsule page')
+  await capsule.waitForLoadState('domcontentloaded')
+  await capsule.evaluate(() => {
+    navigator.mediaDevices.getUserMedia = async () => {
+      const ac = new AudioContext()
+      const dst = ac.createMediaStreamDestination()
+      const osc = ac.createOscillator()
+      osc.connect(dst)
+      osc.start()
+      await ac.resume()
+      dst.stream.getAudioTracks()[0].stop = () => { void ac.close() }
+      return dst.stream
+    }
+  })
+  return capsule
+}
+
+async function verifyWindows({ app, win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok }) {
   const run = promisify(execFile)
   const ps = (...args) => run(path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
     '-NoProfile', '-NonInteractive', '-STA', ...args,
@@ -86,12 +104,26 @@ async function verifyWindows({ win, capsule, electronPid, state, registered, ctl
   const front = async () => (await native('foreground', '-Window', fixture.hwnd)) === 'True'
   const activate = () => native('activate', '-Window', fixture.hwnd)
   const key = (name) => native(name, ...ownedWindow)
-  const begin = async () => {
+  const begin = async (scenario) => {
     await activate()
     assert.ok(await front(), 'Notepad should have the actual Windows foreground HWND')
+    const before = await ctl('state')
+    const ownsShortcut = await registered('Alt+Shift+Space')
+    assert.equal(ownsShortcut, true, JSON.stringify({ scenario, before, ownsShortcut }))
     const keyTime = Number(await key('dictation-hotkey'))
     assert.ok(keyTime > 0)
-    const shown = await until(async () => (await ctl('state')).phase === 'listening' && await capsuleInfo(), 'capsule from native Alt+Shift+Space')
+    let after
+    let shown
+    try {
+      shown = await until(async () => {
+        after = await ctl('state')
+        if (after.phase === 'failed') throw new Error('Dictation entered its failure state after the key')
+        return after.phase === 'listening' && await capsuleInfo()
+      }, 'capsule from native Alt+Shift+Space')
+    } catch (error) {
+      console.log(JSON.stringify({ event: 'windows-hotkey-attempt', scenario, before, after, ownsShortcut, keyTime, capsule: await capsuleInfo(), foregroundIsNotepad: await front() }))
+      throw error
+    }
     assert.equal(shown.visible, true)
     assert.equal(shown.focusable, false)
     assert.equal(shown.focused, false)
@@ -100,7 +132,7 @@ async function verifyWindows({ win, capsule, electronPid, state, registered, ctl
     assert.ok(Math.abs(shown.bounds.x + shown.bounds.width / 2 - shown.workArea.x - shown.workArea.width / 2) <= 1)
     assert.equal(shown.workArea.y + shown.workArea.height - shown.bounds.y - shown.bounds.height, 20)
     const elapsed = Date.now() - keyTime
-    console.log(JSON.stringify({ event: 'windows-capsule', elapsedMs: elapsed, show: shown }))
+    console.log(JSON.stringify({ event: 'windows-capsule', scenario, elapsedMs: elapsed, show: shown }))
     assert.ok(elapsed <= 1000, `native hotkey to observable capsule should be <=1s, got ${elapsed} ms`)
     assert.equal(await front(), true)
     assert.deepEqual(await ctl('currentTarget'), { kind: 'external', pid: fixture.pid, window: Number(fixture.hwnd) })
@@ -111,7 +143,7 @@ async function verifyWindows({ win, capsule, electronPid, state, registered, ctl
     assert.equal(await native('dictation-text', ...ownedWindow), '')
     assert.equal(await registered('Alt+Shift+Space'), true)
     const workerPid = await until(worker, 'PowerShell STA child')
-    const shown = await begin()
+    const shown = await begin('first-shortcut')
     ok('native Alt+Shift+Space reaches the Electron global shortcut and opens the bottom-center capsule without stealing Notepad foreground')
     await capsule.waitForFunction(() => /今天/.test(document.querySelector('.dcap-line')?.textContent || ''), null, { timeout: 8000 })
     await capsule.screenshot({ path: path.join(shots, 'windows-capsule-listening.png') })
@@ -131,7 +163,7 @@ async function verifyWindows({ win, capsule, electronPid, state, registered, ctl
     await until(async () => (await ctl('state')).phase === 'idle', 'capsule closes after insertion')
     ok('physical Finish click preserves native foreground and the Windows worker pastes the transcript into actual Notepad')
 
-    await begin()
+    await begin('escape')
     await key('dictation-escape')
     await until(async () => !(await capsuleInfo()).visible, 'native Escape hides the capsule')
     assert.equal(await registered('Escape'), false)
@@ -146,10 +178,17 @@ async function verifyWindows({ win, capsule, electronPid, state, registered, ctl
     await until(async () => !(await worker()), '120 second idle exit of the app-owned PowerShell helper', 140000)
     const idleMs = Date.now() - disabledAt
     assert.ok(idleMs >= 105000, `worker exited too early: ${idleMs} ms after observing disablement`)
+    console.log(JSON.stringify({ event: 'windows-worker-exited', workerPid, idleMs }))
     await pluginEnabled(true)
     const replacement = await until(worker, 'replacement PowerShell helper')
     assert.notEqual(replacement, workerPid)
-    await begin()
+    assert.equal(capsule.isClosed(), true, 'disabling the plugin destroyed the old capsule')
+    const newCapsule = await prepareSyntheticCapsule(app)
+    assert.notEqual(newCapsule, capsule, 'new capsule needs its own synthetic microphone')
+    console.log(JSON.stringify({ event: 'windows-worker-recreated', workerPid, replacement }))
+    await begin('after-worker-restart')
+    await newCapsule.waitForFunction(() => /今天/.test(document.querySelector('.dcap-line')?.textContent || ''), null, { timeout: 8000 })
+    await newCapsule.screenshot({ path: path.join(shots, 'windows-capsule-after-worker-restart.png') })
     await key('dictation-escape')
     console.log(JSON.stringify({ event: 'windows-worker-restarted', workerPid, replacement, idleMs }))
     ok('disabling releases the hotkey, the original Windows worker exits on idle, and enabling starts a different ready worker')
@@ -240,26 +279,14 @@ async function main() {
     const prepared = await until(capsuleInfo, 'capsule window prepared')
     assert.equal(prepared.visible, false)
     assert.equal(prepared.focusable, false)
-    ok('enabling the plugin registers the global shortcut; changing it re-registers; the capsule waits hidden')
+    ok(winNative ? 'enabling registers the default global shortcut and prepares a hidden capsule'
+      : 'enabling the plugin registers the global shortcut; changing it re-registers; the capsule waits hidden')
 
     // 胶囊页:麦克风换成合成音
-    const capsule = await until(() => app.windows().find((p) => p.url().includes('dictation.html')), 'capsule page')
-    await capsule.waitForLoadState('domcontentloaded')
-    await capsule.evaluate(() => {
-      navigator.mediaDevices.getUserMedia = async () => {
-        const ac = new AudioContext()
-        const dst = ac.createMediaStreamDestination()
-        const osc = ac.createOscillator()
-        osc.connect(dst)
-        osc.start()
-        await ac.resume()
-        dst.stream.getAudioTracks()[0].stop = () => { void ac.close() }
-        return dst.stream
-      }
-    })
+    const capsule = await prepareSyntheticCapsule(app)
 
     if (winNative) {
-      await verifyWindows({ win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok })
+      await verifyWindows({ app, win, capsule, electronPid, state, registered, ctl, capsuleInfo, shots, ok })
       console.log(`\n${passed} passed. Screenshots: ${shots}`)
       return
     }
