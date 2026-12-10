@@ -13,6 +13,8 @@ export interface AccountQuotaView {
   weeklyRemaining?: number
   weeklyPercent?: number
   weeklyResetAt?: string
+  /** 单轮生成预支的上限占周期额度的百分比。旧服务端没有此字段。 */
+  runOverdraftPercent?: number
   resetCards?: number
   /** 额度用完后用积分继续(用户手动开,缺省关;2026-11-13 起服务端真按它扣积分,之前恒 false)。 */
   pointsAutoDeduct?: boolean
@@ -117,6 +119,17 @@ export function formatRemaining(pct: number | null, unlimited: string): string {
   return pct > 0 && floor === 0 ? '<1%' : `${floor}%`
 }
 
+export function quotaOverdraftFor(quota: AccountQuotaView | null | undefined, period: QuotaAdvisory['period']) {
+  const percent = quota?.runOverdraftPercent
+  const limit = period === 'daily' ? quota?.dailyLimit : quota?.weeklyLimit
+  const used = period === 'daily' ? quota?.dailyUsed : quota?.weeklyUsed
+  if (percent == null || !Number.isFinite(percent) || percent <= 0 || percent > 100 || limit == null || !(limit > 0)) return null
+  const allowance = limit * percent / 100
+  const borrowed = used != null && Number.isFinite(used) ? Math.max(0, used - limit) : 0
+  const capped = used != null && used >= limit + allowance
+  return { percent, allowance, borrowed, capped }
+}
+
 /**
  * 今日和本周任一周期都会成为真实用量闸；选择剩余比例更低的那一个提醒。
  * 阈值用精确 remaining / limit 判定，不依赖服务端四舍五入后的 used percent。
@@ -128,7 +141,11 @@ export function quotaAdvisoryFor(quota: AccountQuotaView | null | undefined): Qu
     { period: 'weekly' as const, pct: remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) },
   ].filter((item): item is { period: 'daily' | 'weekly'; pct: number } => item.pct !== null)
   if (!candidates.length) return null
-  candidates.sort((a, b) => a.pct - b.pct)
+  const priority = (period: QuotaAdvisory['period']): number => {
+    const overdraft = quotaOverdraftFor(quota, period)
+    return overdraft?.capped ? 2 : overdraft && overdraft.borrowed > 0 ? 1 : 0
+  }
+  candidates.sort((a, b) => a.pct - b.pct || (a.pct === 0 ? priority(b.period) - priority(a.period) : 0))
   const tightest = candidates[0]
   const threshold = tightest.pct <= 0 ? 0
     : tightest.pct <= 5 ? 5

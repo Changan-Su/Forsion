@@ -12,6 +12,7 @@ import {
   subscribeAccountQuotaScope,
   publishAccountQuota,
   quotaAdvisoryFor,
+  quotaOverdraftFor,
   subscribeAccountQuota,
   type AccountQuotaView,
 } from '../services/accountQuota'
@@ -35,6 +36,12 @@ registerMessages({
   'quota.banner.near': { zh: '{period}即将用尽，仅剩 {percent}', en: '{period} is almost used up, with {percent} remaining' },
   'quota.banner.critical': { zh: '{period}严重不足，仅剩 {percent}', en: '{period} is critically low, with {percent} remaining' },
   'quota.banner.exhausted': { zh: '{period}已用尽', en: '{period} is exhausted' },
+  'quota.banner.overdraftUsed': { zh: '{period}已用尽，已使用预支额度', en: '{period} is exhausted. Overdraft was used.' },
+  'quota.banner.overdraftCapped': { zh: '{period}已用尽，预支已达上限', en: '{period} is exhausted. Overdraft limit reached.' },
+  'quota.banner.overdraftBefore.daily': { zh: '生成途中额度用尽时可预支 {percent}，从下日额度扣回', en: 'A reply in progress can borrow {percent} from the next daily quota' },
+  'quota.banner.overdraftBefore.weekly': { zh: '生成途中额度用尽时可预支 {percent}，从下周额度扣回', en: 'A reply in progress can borrow {percent} from the next weekly quota' },
+  'quota.banner.overdraftAfter.daily': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下日额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next daily quota' },
+  'quota.banner.overdraftAfter.weekly': { zh: '已预支 {used} / {limit} 点（上限 {percent}），从下周额度扣回', en: 'Borrowed {used} of {limit} quota units ({percent} limit) from the next weekly quota' },
   'quota.banner.upgrade': { zh: '升级会员', en: 'Upgrade membership' },
   'quota.banner.useReset': { zh: '使用额度重置卡（{n}）', en: 'Use a quota reset card ({n})' },
   'quota.banner.confirmReset': { zh: '再次点击确认', en: 'Click again to confirm' },
@@ -152,11 +159,15 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
   const isBg = picked?.bucket === 'background'
   // 主额度用尽后显示积分开关与余额。开关状态进 key:关掉过「已用尽」,之后打开了积分照样提示一次
   const balance = pointsBalanceOf(quota)
+  const overdraft = advisory && !isBg ? quotaOverdraftFor(quota, advisory.period) : null
+  const overdraftState = advisory?.exhausted && overdraft && overdraft.borrowed > 0
+    ? overdraft.capped ? 'capped' : 'used'
+    : null
   const pointsState = !picked || isBg || !picked.advisory.exhausted ? null
     : pointsPhaseUnknown(pointsPhase) ? 'unknown'
     : !quota?.pointsAutoDeduct ? 'off'
       : balance === 0 ? 'out' : 'on'
-  const advisoryKey = picked ? `${picked.bucket}:${picked.advisory.period}:${picked.advisory.threshold}${pointsState ? `:${pointsState}` : ''}` : null
+  const advisoryKey = picked ? [picked.bucket, picked.advisory.period, picked.advisory.threshold, pointsState, overdraftState].filter((value) => value !== null).join(':') : null
   useEffect(() => {
     setConfirmReset(false)
     setConfirmConvert(false)
@@ -177,12 +188,24 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     ? (isBg
       ? (quota.background?.autoMain ? 'quota.banner.bg.autoMain' : 'quota.banner.bg.exhausted')
       : pointsState === 'on' ? 'quota.banner.pointsOn' : pointsState === 'out' ? 'quota.banner.pointsOut'
-        : pointsState === 'unknown' ? 'quota.banner.pointsUnknown' : 'quota.banner.exhausted')
+        : pointsState === 'unknown' ? 'quota.banner.pointsUnknown'
+          : overdraftState === 'capped' ? 'quota.banner.overdraftCapped'
+            : overdraftState === 'used' ? 'quota.banner.overdraftUsed' : 'quota.banner.exhausted')
     : advisory.threshold === 5 ? 'quota.banner.critical'
       : advisory.threshold === 10 ? 'quota.banner.near'
         : 'quota.banner.low'
   const resetCards = Math.max(0, Number(quota.resetCards) || 0)
-  const balanceText = balance === null ? '' : balance.toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')
+  const numberLocale = locale === 'zh' ? 'zh-CN' : 'en-US'
+  const balanceText = balance === null ? '' : balance.toLocaleString(numberLocale)
+  const quotaNumber = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 4 }).format
+  const willUsePoints = quota.pointsAutoDeduct === true && balance !== null && balance > 0
+  const overdraftText = overdraft && (overdraftState
+    ? t(`quota.banner.overdraftAfter.${advisory.period}`, {
+      used: quotaNumber(overdraft.borrowed), limit: quotaNumber(overdraft.allowance), percent: `${overdraft.percent}%`,
+    })
+    : advisory.critical && !willUsePoints
+      ? t(`quota.banner.overdraftBefore.${advisory.period}`, { percent: `${overdraft.percent}%` })
+      : null)
   const canPay = !!window.tangu?.openPayCenter
 
   const redeemResetCard = async (): Promise<void> => {
@@ -318,13 +341,17 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       data-level={level}
       data-bucket={isBg ? 'background' : 'main'}
       data-points={pointsState || undefined}
+      data-overdraft={overdraftState || undefined}
       role="status"
       aria-live="polite"
     >
       <span className="t2-quota-advisory-copy">
         {pointsState === 'on' ? <Coins size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
-        <span>{t(messageKey, { period, percent })}</span>
-        {pointsState === 'on' && balanceText && <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: balanceText })}</span>}
+        <span className="t2-quota-advisory-text">
+          <span>{t(messageKey, { period, percent })}</span>
+          {pointsState === 'on' && balanceText && <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: balanceText })}</span>}
+          {overdraftText && <span className="t2-quota-advisory-overdraft">{overdraftText}</span>}
+        </span>
       </span>
       {isBg ? <span className="t2-quota-advisory-actions">
         {!!window.tangu?.accountBgConvert && (

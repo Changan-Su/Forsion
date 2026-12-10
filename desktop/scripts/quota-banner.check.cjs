@@ -91,6 +91,38 @@ async function main() {
     await p2.close()
   }
 
+  // 预支提示与充值、用卡入口共用同一个输入框提示条。
+  {
+    const preview = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1000, height: 448 }, deviceScaleFactor: 2 })
+    const url = new URL(base.toString())
+    const overdraftBanner = preview.locator('.t2-quota-advisory')
+    const cases = [
+      ['near', '生成途中额度用尽时可预支 20%，从下周额度扣回'],
+      ['used', '已预支 240 / 400 点（上限 20%），从下周额度扣回'],
+      ['capped', '本周 AI 额度已用尽，预支已达上限'],
+    ]
+    for (const [state, message] of cases) {
+      url.search = new URLSearchParams({ overdraft: state, points: 'off', balance: '300', cards: '1' }).toString()
+      await preview.goto(url.toString())
+      await overdraftBanner.getByText(message, { exact: true }).waitFor()
+      check(`预支提示 ${state}`, await overdraftBanner.getByText(message, { exact: true }).isVisible())
+      if (state === 'capped') {
+        check('预支到顶仍可启用积分', await overdraftBanner.getByText('用积分继续', { exact: true }).isVisible())
+        await overdraftBanner.getByText('已预支 400 / 400 点（上限 20%），从下周额度扣回', { exact: true }).waitFor()
+      }
+      if (process.env.QUOTA_SHOT_DIR) {
+        fs.mkdirSync(process.env.QUOTA_SHOT_DIR, { recursive: true })
+        await preview.evaluate(() => document.fonts.ready.then(() => undefined))
+        await preview.waitForFunction(() => document.documentElement.hasAttribute('data-theme'))
+        await preview.locator('.quota-harness-chat').screenshot({ path: path.join(process.env.QUOTA_SHOT_DIR, `${state}.png`) })
+      }
+    }
+    await preview.setViewportSize({ width: 392, height: 700 })
+    const fits = await overdraftBanner.evaluate((el) => el.scrollWidth <= el.clientWidth)
+    check('预支到顶提示在窄栏不溢出', fits)
+    await preview.close()
+  }
+
   if (process.argv.some((arg) => arg.startsWith('--shot'))) {
     const out = path.join(os.tmpdir(), 'forsion-quota-banner')
     fs.mkdirSync(out, { recursive: true })

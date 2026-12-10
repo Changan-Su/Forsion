@@ -1475,6 +1475,8 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 .t2-quota-advisory[data-level='critical'] .t2-quota-advisory-copy > svg { color: var(--danger); }
 /* 正在用积分继续:普通告知,不是警告 —— 图标退成弱信息色 */
 .t2-quota-advisory[data-level='info'] .t2-quota-advisory-copy > svg { color: var(--text-muted); }
+.t2-quota-advisory-text { min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 7px; }
+.t2-quota-advisory-overdraft { flex-basis: 100%; color: var(--text-muted); font-weight: 450; }
 .t2-quota-advisory-sub { flex: none; color: var(--text-muted); font-weight: 450; white-space: nowrap; }
 .t2-quota-advisory-actions { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 2px; }
 .t2-quota-action,

@@ -502,13 +502,13 @@ const uiActionOwnedRuns = new Set<string>()
  */
 const uiActionDoneAcks = new Set<string>()
 const MAX_DONE_ACKS = 2000
-// run 级预支:撞限的 run 服务端放行到跑完,跑完这里立刻查一次额度并提示「已用尽」。
+// 收尾时刷新托管额度。撞到预支上限的失败也刷新内联提示，失败消息已有说明，避免再弹一次。
 // 判定用 remaining<=0 而非取整后的 percent(99.5% 会被四舍五入成 100 误报,codex2#9);
 // 只在「未耗尽→耗尽」的状态迁移上弹一次(时间节流会吞真通知又重复旧通知,codex2#10);
 // busy 闸防并发 done 重复请求。直连 key 的 run 不消耗托管额度,查询本身无副作用。
 let quotaCheckBusy = false
 let lastQuotaExhaustState = ''
-function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: string) => string): void {
+function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: string) => string, announce = true): void {
   if (typeof window === 'undefined' || !window.tangu?.accountQuota) return
   if (quotaCheckBusy) return
   quotaCheckBusy = true
@@ -524,7 +524,7 @@ function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: 
     const weekly = j.weeklyLimit >= 0 && Number(j.weeklyRemaining) <= 0
     const daily = j.dailyLimit >= 0 && Number(j.dailyRemaining) <= 0
     const state = weekly ? 'weekly' : daily ? 'daily' : ''
-    if (state && state !== lastQuotaExhaustState) {
+    if (announce && state && state !== lastQuotaExhaustState) {
       // 开着「用积分继续」且还有积分:额度虽尽,下一轮照样能跑 —— 只是告知,不是错误(积分为 0 / 读不到照旧报已用尽)
       const pointsOn = j.pointsAutoDeduct === true && typeof j.pointsBalance === 'number' && j.pointsBalance > 0
       if (pointsOn) toast(tr('quota.exhausted.pointsOn'))
@@ -2303,6 +2303,9 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         noteRunEnd(get(), sessionId, runId, pl.aborted ? 'aborted' : 'error', pl.aborted ? undefined : String(pl.error || ''))
         endRun(set, get, sessionId, runId) // planAutoStart 的作废清理在 endRun 里统一做(含 stop/看门狗路径)
         clearSuggestion(sessionId)
+        if (!aborted && typeof pl.error === 'string' && /\btoken_quota_exceeded\b/i.test(pl.error)) {
+          checkQuotaExhausted(get().toast, get().tr, false)
+        }
         // 外部引擎的当前模型缺 API key:提示叫用户去模型菜单里换一个(或先去引擎那边登录)。菜单里那份清单启动后只取一次,
         // 记下它可能过时了:用户登录之后再打开模型菜单,就让引擎重新探测(这时当场取没用:多半还没登录)。
         if (!aborted && isEngineModelNoApiKey(pl.error)) {

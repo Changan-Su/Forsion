@@ -20,6 +20,7 @@ applyTheme(themeParams.get('theme') || 'lovable', themeParams.get('skin') || 'cr
 
 // ?points=off|on|out:额度已用尽的三态(没开积分 / 正在用积分 / 积分也用完了);?points=off&cards=0&balance=0 拍「充值积分」
 const pointsMode = themeParams.get('points')
+const overdraftMode = themeParams.get('overdraft')
 let quota: AccountQuotaView = {
   dailyLimit: 100,
   dailyRemaining: 62,
@@ -31,6 +32,10 @@ let quota: AccountQuotaView = {
     pointsBalance: pointsMode === 'out' ? 0 : Number(themeParams.get('balance') ?? 1280),
     modelMultiplierCap: 2.5,
   } : {}),
+}
+if (overdraftMode) {
+  const weeklyUsed = overdraftMode === 'near' ? 1920 : overdraftMode === 'used' ? 2240 : 2400
+  quota = { ...quota, weeklyLimit: 2000, weeklyUsed, weeklyRemaining: Math.max(0, 2000 - weeklyUsed), runOverdraftPercent: 20 }
 }
 
 window.tangu = {

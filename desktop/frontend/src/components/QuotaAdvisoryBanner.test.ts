@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleProvider } from '../i18n'
 import { QuotaAdvisoryBanner } from './QuotaAdvisoryBanner'
 import { pointsWritePhase, recoverPointsState, resetAccountQuotaScope, resetPointsAutoDeductBridge, setPointsAutoDeduct } from '../tangu/pointsAutoDeduct'
-import { confirmPointsWrite, pointsReadToken, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
+import { confirmPointsWrite, pointsReadToken, publishAccountQuota, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
 
 let host: HTMLDivElement
 let root: Root
@@ -170,6 +170,20 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
   })
   const has = (text: string) => [...host.querySelectorAll('button')].some((el) => el.textContent?.includes(text))
   const banner = () => host.querySelector<HTMLElement>('.t2-quota-advisory')
+
+  it('shows recorded overdraft and reopens the reminder at the server limit', async () => {
+    const current = exhausted({ weeklyLimit: 2000, weeklyUsed: 2240, runOverdraftPercent: 20 })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount()
+    expect(host.textContent).toContain('已预支 240 / 400 点（上限 20%）')
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭额度提示"]')?.click())
+    expect(banner()).toBeNull()
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, dailyUsed: 100, dailyRemaining: 0 }))
+    expect(host.textContent).toContain('本周 AI 额度已用尽，预支已达上限')
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, pointsAutoDeduct: true }))
+    expect(host.textContent).toContain('已开启「用积分继续」')
+    expect(host.textContent).toContain('已预支 400 / 400 点')
+  })
 
   it('开关没开、有卡有积分:两条路都给;用积分要再点一次确认,成功后变成普通提示带余额', async () => {
     window.tangu!.accountQuota = vi.fn().mockResolvedValue(exhausted()) as any
