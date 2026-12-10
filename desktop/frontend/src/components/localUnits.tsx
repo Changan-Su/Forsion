@@ -148,6 +148,40 @@ export function localUnitGlyph(icon: string | null | undefined): AppIconGlyph {
   return { kind: 'component', Icon: Folder as unknown as NonNullable<SpaceDefinition['icon']> }
 }
 
+/** Use the same glyph for the running Windows Folder Unit and its desktop shortcut. */
+export function installLocalUnitTaskbarIcon(): void {
+  const setTaskbarIcon = window.tangu?.localUnits?.setTaskbarIcon
+  if (!setTaskbarIcon) return
+  const glyph = ({ snapshot, failed }: LocalUnitsState): string | undefined =>
+    !failed && snapshot?.self.kind === 'folder' ? snapshot.self.icon : undefined
+  let applied: string | undefined
+  let drawing = false
+  let refreshOnIdle = false
+  const update = (state: LocalUnitsState): void => {
+    const icon = glyph(state)
+    if (drawing || icon === undefined || icon === applied) return
+    drawing = true
+    void renderAppIconPng(localUnitGlyph(icon)).then(async (png) => {
+      if (png && glyph(useLocalUnits.getState()) === icon && await setTaskbarIcon(icon, png)) applied = icon
+    }).catch(() => {}).finally(() => {
+      drawing = false
+      const current = useLocalUnits.getState()
+      if (refreshOnIdle) {
+        refreshOnIdle = false
+        void current.refresh()
+      } else if (glyph(current) !== icon) update(current)
+    })
+  }
+  useLocalUnits.subscribe(update)
+  window.tangu?.onWindowFocused?.(() => {
+    const current = useLocalUnits.getState()
+    if (!current.failed && glyph(current) === applied) return
+    if (drawing) refreshOnIdle = true
+    else void current.refresh()
+  })
+  void useLocalUnits.getState().refresh()
+}
+
 /** 把这台本机 Unit 放到桌面:图标在这里画好交过去(主进程只认 id,名字按标记文件取)。 */
 export async function addLocalUnitToDesktop(u: Pick<LocalUnitRow, 'id' | 'icon'>): Promise<LocalUnitsResult> {
   const iconPng = await renderAppIconPng(localUnitGlyph(u.icon)).catch(() => undefined)
