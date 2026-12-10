@@ -145,7 +145,15 @@ jobs:
         run: Get-MpComputerStatus | Select-Object AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, OnAccessProtectionEnabled | Format-List
 
       # ① 后端(standalone):编译出 dist/,会被 extraResources 打进 app 的 tangu-server/
+      - name: Prepare macOS shell and native runtimes
+        if: runner.os == 'macOS'
+        timeout-minutes: 15
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash desktop/scripts/prepare-mac-release.sh
+
       - name: Build backend
+        if: runner.os != 'macOS'
         working-directory: tangu-agent
         run: |
           npm ci --no-audit --no-fund
@@ -153,12 +161,14 @@ jobs:
 
       # 引擎产物里一个 \r 都不许有:有 = 检出又被转成了 CRLF,这份安装包会拒收所有引擎热更新(见上面 Windows 检出那一步)
       - name: Engine build output has LF line endings
+        if: runner.os != 'macOS'
         working-directory: tangu-agent
         run: node scripts/check-dist-lf.mjs dist
 
       # ② 桌面壳(renderer/main/preload)→ out/;先出 unit-web-dist(设备页静态壳)——
       #    electron-builder 配置**装载即验**该产物(unit 捆包闸),缺了直接 throw。
       - name: Build desktop shell
+        if: runner.os != 'macOS'
         working-directory: desktop
         timeout-minutes: 15 # 正常 1–3 分钟
         # ⚠️ 必须钉 bash:Windows 默认 pwsh **前一条命令失败不中断**,build:unitweb 挂了照样往下跑、
@@ -275,6 +285,7 @@ jobs:
         timeout-minutes: ${{ matrix.os == 'macos-latest' && 50 || 20 }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          FORSION_MAC_UPDATE_ZIP: ${{ steps.macsign.outputs.signed }}
           CSC_KEYCHAIN: ${{ steps.macsign.outputs.keychain }}
           APPLE_API_KEY: ${{ steps.macsign.outputs.key }}
           APPLE_API_KEY_ID: ${{ steps.macsign.outputs.signed == '1' && secrets.APPLE_API_KEY_ID || '' }}
@@ -282,27 +293,19 @@ jobs:
         run: npx electron-builder --config electron-builder.config.cjs ${{ matrix.ebargs }} --publish never
 
       # 签了 Developer ID 的包:签名链完整、Gatekeeper 认、公证票据已钉进 .app(离线也能过)。
-      - name: Verify macOS Developer ID signature and notarization
+      - name: Verify signed macOS deliveries and installed behavior in parallel
         if: steps.macsign.outputs.signed == '1'
         working-directory: desktop
+        shell: bash
+        env:
+          VERIFY_MAC_DMG_SIGNATURE: '1'
         run: |
-          app=$(find dist -maxdepth 2 -name '*.app' -type d | head -1)
-          test -n "$app" || { echo "no .app under dist/"; exit 1; }
-          codesign --verify --deep --strict --verbose=2 "$app"
-          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)'
-          spctl --assess --type execute --verbose=4 "$app"
-          xcrun stapler validate "$app"
-          # 应用内自动更新下的是 zip:解出来的 .app 也要过同一套(签名、Gatekeeper、票据),Squirrel.Mac 换包时才认
-          zip=$(find dist -maxdepth 1 -name '*.zip' | head -1)
-          test -n "$zip" || { echo "::error::no .zip under dist/ (mac auto-update target missing)"; exit 1; }
-          x="$RUNNER_TEMP/zip-check"; rm -rf "$x"; mkdir -p "$x"
-          ditto -x -k "$zip" "$x"
-          zapp=$(find "$x" -maxdepth 1 -name '*.app' -type d | head -1)
-          test -n "$zapp" || { echo "::error::no .app inside $zip"; exit 1; }
-          codesign --verify --deep --strict --verbose=2 "$zapp"
-          spctl --assess --type execute --verbose=4 "$zapp"
-          xcrun stapler validate "$zapp"
-          rm -rf "$x"
+          bash scripts/verify-mac-delivery.sh & signature=$!
+          node scripts/engine-overlay-packaged.check.cjs & engine=$!
+          node scripts/penzor-packaged.check.cjs & installed=$!
+          status=0
+          for pid in "$signature" "$engine" "$installed"; do wait "$pid" || status=1; done
+          exit "$status"
 
       - name: Verify permission and Computer Use delivery
         working-directory: desktop
@@ -313,6 +316,7 @@ jobs:
       # 本机只验得了 macOS + 系统 Node;Windows 的盘符路径 / file URL 只有这里测得出。
       # 用的是脚本当场生成的测试钥匙(换掉临时包根里的公钥),不碰发版私钥 —— 那把只在 publish-engine.yml 里用。
       - name: Engine hot-update end-to-end on the packaged runtime
+        if: steps.macsign.outputs.signed != '1'
         working-directory: desktop
         run: node scripts/engine-overlay-packaged.check.cjs
 
@@ -393,7 +397,7 @@ jobs:
       - name: Packaged Extend upgrade and cloud UI acceptance
         env:
           VERIFY_MAC_DMG_SIGNATURE: ${{ steps.macsign.outputs.signed }}
-        if: runner.os != 'Windows' || steps.extendpin.outputs.run != 'false'
+        if: steps.macsign.outputs.signed != '1' && (runner.os != 'Windows' || steps.extendpin.outputs.run != 'false')
         timeout-minutes: 15 # 正常 0.5–5 分钟
         working-directory: desktop
         shell: bash

@@ -7,11 +7,11 @@ const { promisify } = require('node:util')
 const run = promisify(execFile)
 const macho = new Set(['feedface','cefaedfe','feedfacf','cffaedfe','cafebabe','bebafeca','cafebabf','bfbafeca'])
 
-function header(file) {
+function header(file, offset = 0) {
   const fd = fs.openSync(file, 'r')
   try {
     const buf = Buffer.alloc(4)
-    fs.readSync(fd, buf, 0, 4, 0)
+    fs.readSync(fd, buf, 0, 4, offset)
     return buf.toString('hex')
   } finally { fs.closeSync(fd) }
 }
@@ -19,6 +19,23 @@ function header(file) {
 // These resource formats are sealed in CodeResources by the enclosing signature.
 // Require the format signature as well as its location. Unknown binaries keep the stock policy.
 const resources = new Set(['545a6966', '774f4646', '774f4632', '89504e47', '47494638', '4f54544f', '25504446'])
+// A DataPack belongs to Chromium's signed framework, and the other formats
+// are distribution data. Require the expected resource location and file format.
+function sealedResource(file, app, root) {
+  if (!fs.statSync(file).isFile()) return false
+  const relative = path.relative(app, file)
+  if (/^Contents\/Frameworks\/Electron Framework\.framework\/Versions\/[^/]+\/Resources\/(?:[^/]+\.lproj\/locale|resources|chrome_\d+_percent)\.pak$/.test(relative)) {
+    return header(file) === '05000000'
+  }
+  if (!file.startsWith(root + path.sep)) return false
+  const magic = header(file)
+  return resources.has(magic) ||
+    (/\.(?:gz|tgz)$/i.test(file) && magic.startsWith('1f8b08')) ||
+    (/\.ttf$/i.test(file) && magic === '00010000') ||
+    (/\.icns$/i.test(file) && magic === '69636e73') ||
+    (/\.m4a$/i.test(file) && magic === '0000001c' && header(file, 4) === '66747970')
+}
+
 function pythonModules(dir, files = []) {
   if (!fs.existsSync(dir)) return files
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
@@ -87,8 +104,7 @@ exports.sign = async function sign(opts) {
     // The legacy walker also follows symlinks. The physical target inside this bundle
     // has its own visit; signing an alias again can invalidate a previously sealed parent.
     if (canonical !== path.resolve(app, path.relative(input, file))) return true
-    if (!canonical.startsWith(root + path.sep) || !fs.statSync(canonical).isFile()) return false
-    if (!resources.has(header(canonical))) return false
+    if (!sealedResource(canonical, app, root)) return false
     sealed++
     return true
   }
