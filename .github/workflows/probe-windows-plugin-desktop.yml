@@ -42,15 +42,18 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build --prefix desktop
           exit $LASTEXITCODE
-      - name: Verify Windows dictation shortcut, focus, paste and helper lifecycle
+      - name: Verify Windows dictation safeguards and state machine
         timeout-minutes: 9
         working-directory: desktop
         env:
           FORSION_DICTATION_NATIVE_PROBE: '1'
+          FORSION_WIN_DICTATION_REFUSALS: '1'
         run: |
           $env:SHOT_DIR = Join-Path $PWD 'outputs/windows-dictation-native'
           New-Item -ItemType Directory -Force $env:SHOT_DIR | Out-Null
           git rev-parse HEAD | Set-Content "$env:SHOT_DIR/source-commit.txt"
+          node node_modules/vitest/vitest.mjs run electron/dictation/controller.test.ts electron/dictationPreload.test.ts frontend/src/dictation/capsule.test.ts frontend/src/hooks/useVoiceInput.test.ts --maxWorkers=1 2>&1 | Tee-Object -FilePath "$env:SHOT_DIR/unit.log"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/dictation.e2e.cjs 2>&1 | Tee-Object -FilePath "$env:SHOT_DIR/run.log"
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7

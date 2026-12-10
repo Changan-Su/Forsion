@@ -104,6 +104,15 @@ async function verifyWindows({ app, win, capsule, electronPid, state, registered
   const front = async () => (await native('foreground', '-Window', fixture.hwnd)) === 'True'
   const activate = () => native('activate', '-Window', fixture.hwnd)
   const key = (name) => native(name, ...ownedWindow)
+  const clickPrimary = async (shown, foreground, holdShiftMs = 0) => {
+    const button = await capsule.locator('.dcap-primary').boundingBox()
+    assert.ok(button, 'the actual capsule primary control must be painted')
+    await native('dictation-click', '-Window', shown.hwnd, '-OwnerPid', String(electronPid),
+      '-ForegroundWindow', foreground, '-HoldShiftMs', String(holdShiftMs),
+      '-X', String(Math.round(button.x + button.width / 2)), '-Y', String(Math.round(button.y + button.height / 2)))
+  }
+  const waitPreview = () => capsule.waitForFunction(() => /今天/.test(document.querySelector('.dcap-line')?.textContent || ''), null, { timeout: 8000 })
+  const readClip = () => app.evaluate(({ clipboard }) => clipboard.readText())
   const begin = async (scenario) => {
     await activate()
     assert.ok(await front(), 'Notepad should have the actual Windows foreground HWND')
@@ -145,13 +154,9 @@ async function verifyWindows({ app, win, capsule, electronPid, state, registered
     const workerPid = await until(worker, 'PowerShell STA child')
     const shown = await begin('first-shortcut')
     ok('native Alt+Shift+Space reaches the Electron global shortcut and opens the bottom-center capsule without stealing Notepad foreground')
-    await capsule.waitForFunction(() => /今天/.test(document.querySelector('.dcap-line')?.textContent || ''), null, { timeout: 8000 })
+    await waitPreview()
     await capsule.screenshot({ path: path.join(shots, 'windows-capsule-listening.png') })
-    const button = await capsule.locator('.dcap-primary').boundingBox()
-    assert.ok(button, 'the actual capsule Finish control must be painted')
-    await native('dictation-click', '-Window', shown.hwnd, '-OwnerPid', String(electronPid),
-      '-ForegroundWindow', fixture.hwnd,
-      '-X', String(Math.round(button.x + button.width / 2)), '-Y', String(Math.round(button.y + button.height / 2)))
+    await clickPrimary(shown, fixture.hwnd)
     const result = await until(async () => {
       const value = await ctl('state')
       return ['done', 'failed', 'idle'].includes(value.phase) && value
@@ -169,6 +174,56 @@ async function verifyWindows({ app, win, capsule, electronPid, state, registered
     assert.equal(await registered('Escape'), false)
     assert.equal(await front(), true)
     ok('native Escape cancels and the global Escape registration is removed')
+
+    if (process.env.FORSION_WIN_DICTATION_REFUSALS === '1') {
+      const transcript = '今天讨论了三件事。'
+      await app.evaluate(({ clipboard }) => clipboard.writeText('fixture clipboard before refusing'))
+      const heldCapsule = await begin('hold-shift')
+      await waitPreview()
+      await clickPrimary(heldCapsule, fixture.hwnd, 6000)
+      const held = await until(async () => {
+        const now = await ctl('state')
+        return ['failed', 'done'].includes(now.phase) && now
+      }, 'dictation finishes or refuses after the held key is released')
+      assert.equal(held.failure, 'still-typing', JSON.stringify(held))
+      assert.equal(held.text, transcript)
+      assert.equal(await native('dictation-text', ...ownedWindow), transcript, 'the first document must still contain one insertion')
+      assert.equal(await readClip(), 'fixture clipboard before refusing')
+      assert.equal(await front(), true)
+      await capsule.screenshot({ path: path.join(shots, 'windows-shift-held-refusal.png') })
+      await clickPrimary(heldCapsule, fixture.hwnd)
+      assert.equal(await readClip(), transcript)
+      assert.equal(await front(), true)
+      ok('actual Shift held for six seconds produces still-typing without pasting or replacing the clipboard; the physical Copy click preserves focus')
+
+      const replacement = JSON.parse(await native('fixture'))
+      try {
+        assert.notEqual(replacement.pid, fixture.pid)
+        await until(async () => (await ctl('state')).phase === 'idle', 'first refusal dismissed')
+        await app.evaluate(({ clipboard }) => clipboard.writeText('fixture clipboard before switching'))
+        const laterCapsule = await begin('target-switch')
+        await waitPreview()
+        await native('activate', '-Window', replacement.hwnd)
+        await native('dictation-hotkey', '-Window', replacement.hwnd, '-OwnerPid', String(replacement.pid))
+        const changed = await until(async () => {
+          const now = await ctl('state')
+          return now.phase === 'failed' && now
+        }, 'real Windows focus changed before global Finish')
+        assert.equal(changed.failure, 'target-changed', JSON.stringify(changed))
+        assert.equal(changed.text, transcript)
+        assert.equal(await readClip(), 'fixture clipboard before switching')
+        assert.equal(await native('dictation-text', '-Window', replacement.hwnd, '-OwnerPid', String(replacement.pid)), '')
+        assert.equal(await native('foreground', '-Window', replacement.hwnd), 'True')
+        await capsule.screenshot({ path: path.join(shots, 'windows-target-switch-refusal.png') })
+        await clickPrimary(laterCapsule, replacement.hwnd)
+        assert.equal(await readClip(), transcript)
+        assert.equal(await native('foreground', '-Window', replacement.hwnd), 'True')
+        ok('finishing with real focus in a second Notepad refuses the write and leaves Copy without taking foreground')
+      } finally {
+        try { process.kill(replacement.pid) } catch { /* already closed */ }
+      }
+      return
+    }
 
     await pluginEnabled(false)
     assert.equal(await registered('Alt+Shift+Space'), false)

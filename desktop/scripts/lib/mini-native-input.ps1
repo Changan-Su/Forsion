@@ -1,6 +1,7 @@
 param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground','dictation-hotkey','dictation-escape','dictation-text','dictation-click')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
-  [ValidateRange(20,500)][int]$HoverMs=100, [uint32]$OwnerPid, [long]$ForegroundWindow)
+  [ValidateRange(20,500)][int]$HoverMs=100, [uint32]$OwnerPid, [long]$ForegroundWindow,
+  [ValidateRange(0,6500)][int]$HoldShiftMs)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
 $mini = $env:GITHUB_WORKFLOW -eq 'probe-windows-mini-native' -and $env:GITHUB_JOB -eq 'native-mini'
@@ -48,6 +49,7 @@ public static class MiniNativeInput {
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
   [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect r);
   [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int command);
   [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int width,int height,uint flags);
   delegate bool EnumWindow(IntPtr h,IntPtr parameter);
@@ -272,13 +274,24 @@ public static class MiniNativeInput {
     if(SendMessageTimeout(edit,0x000D,new UIntPtr(1024),text,2,2000,out read)==IntPtr.Zero) throw new Exception("Owned Notepad text did not respond");
     return text.ToString();
   }
-  public static void DictationClick(long window,uint expectedPid,long foreground,int x,int y) {
+  public static void DictationClick(long window,uint expectedPid,long foreground,int x,int y,int heldMs) {
     var hwnd=RequireOwner(window,expectedPid);
     var p=Resolve(window,x,y);
     Move(p.x,p.y);
     Thread.Sleep(100);
     if(!IsForeground(foreground)||GetAncestor(WindowFromPoint(p),2)!=hwnd) throw new Exception("Refusing a click outside the owned capsule with Notepad foreground");
-    Send(2);Thread.Sleep(40);Send(4);
+    if(heldMs==0) { Send(2);Thread.Sleep(40);Send(4);return; }
+    int size=Marshal.SizeOf(typeof(Input));
+    if(SendInput(1,new[]{Key(0x10,false)},size)!=1) throw new Exception("Windows did not accept owned Shift down");
+    try {
+      Thread.Sleep(40);
+      if((GetAsyncKeyState(0x10)&0x8000)==0) throw new Exception("Shift did not become held");
+      Send(2);Thread.Sleep(40);Send(4);
+      Thread.Sleep(heldMs);
+      if((GetAsyncKeyState(0x10)&0x8000)==0) throw new Exception("Shift did not stay held");
+    } finally {
+      if(SendInput(1,new[]{Key(0x10,true)},size)!=1) throw new Exception("Windows did not accept owned Shift release");
+    }
   }
 }
 '@
@@ -305,7 +318,7 @@ if ($Action -in 'dictation-hotkey','dictation-escape') {
   [MiniNativeInput]::DictationKey([long]$Window,$OwnerPid,($Action -eq 'dictation-escape'))
 }
 if ($Action -eq 'dictation-text') { [MiniNativeInput]::DictationText([long]$Window,$OwnerPid) }
-if ($Action -eq 'dictation-click') { [MiniNativeInput]::DictationClick([long]$Window,$OwnerPid,$ForegroundWindow,$X,$Y) }
+if ($Action -eq 'dictation-click') { [MiniNativeInput]::DictationClick([long]$Window,$OwnerPid,$ForegroundWindow,$X,$Y,$HoldShiftMs) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))
   [System.Windows.Forms.SendKeys]::SendWait('^+m')
