@@ -33,6 +33,7 @@ import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
 import { isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
+import { EXISTING_RELAY_CALLER } from './unitRelay'
 import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
 
@@ -304,7 +305,7 @@ export function MobileUnitsSheet(): React.ReactElement | null {
           || (previous && !previous.ok && [401, 403, 404].includes(previous.status))) continue
         try {
           const base = `${cloudApiBase()}/units/${encodeURIComponent(u.id)}/proxy`
-          const opts = { signal: controller.signal }
+          const opts = { signal: controller.signal, [EXISTING_RELAY_CALLER]: true } as const
           const access = await fetch(`${base}/unit/remote-access`, opts)
           if (access.status !== 404) {
             if (!access.ok) continue

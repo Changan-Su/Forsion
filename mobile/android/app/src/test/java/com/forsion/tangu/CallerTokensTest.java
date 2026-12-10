@@ -93,6 +93,18 @@ public class CallerTokensTest {
     }
 
     @Test
+    public void backgroundProbeNeverRepairsRegistration() throws Exception {
+        assertEquals(UnitError.CALLER_UNAVAILABLE, codeOf(() -> tokens.get(false, true)));
+        assertEquals(0, hub.count("POST", "/units/register"));
+        String id = reg.ensure().identity.unitId;
+        tokens.get(false, true);
+        hub.rows.remove(id);
+        assertEquals(UnitError.CALLER_UNAVAILABLE, codeOf(() -> tokens.get(true, true)));
+        assertEquals(1, hub.count("POST", "/units/register"));
+        assertEquals(id, reg.current().unitId);
+    }
+
+    @Test
     public void accountSwitchNeverReusesTheOtherAccountsTicket() throws Exception {
         String a = tokens.get(false);
         env.token = UnitIdentityTest.jwt("{\"userId\":\"u2\"}");

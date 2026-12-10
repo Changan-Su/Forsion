@@ -41,6 +41,8 @@ export interface DeviceEntry {
   /** 这台列出来的会话(撞 id / 已绑到别处的已丢掉),新的在前。离线 / 引擎没起 / 拉失败 = []。 */
   sessions: SessionRecord[]
   fetchedAt: number | null
+  capsAt?: UnitInfo['capsAt']
+  verifiedStartup?: boolean
   loading: boolean
 }
 
@@ -172,16 +174,25 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
   const { probes, sticky } = useDeviceMarks.getState()
   const previousProbe = probes[id]
   if (periodic && terminalProbe(previousProbe)) return // R-32:终局态不自动重试
-  if (!u.online) { patchEntry(id, EMPTY_ENTRY); return }
+  const unavailable = { ...EMPTY_ENTRY, capsAt: u.capsAt, verifiedStartup: false }
+  if (!u.online) { patchEntry(id, unavailable); return }
   // 手机还没登记:不经中继打任何一台(会触发懒登记);组头只按名册显示,行 = 空(见 statusOfUnit / 分组的提示)
-  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, EMPTY_ENTRY); return }
+  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, unavailable); return }
   const engine = u.capsLive ? u.caps?.engine : null
-  const verifiedStarting = engine === 'starting' && !!u.capsAt && previousProbe?.ok && previousProbe.observedCapsAt === u.capsAt
-  if (engine && engine !== 'ready' && !verifiedStarting) { patchEntry(id, EMPTY_ENTRY); return }
-  if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
+  const sameReport = cur?.capsAt === u.capsAt
+  const verifiedStarting = engine === 'starting' && !!u.capsAt && (
+    (sameReport && cur?.verifiedStartup) || (previousProbe?.ok && previousProbe.observedCapsAt === u.capsAt)
+  )
+  if (engine && engine !== 'ready' && !verifiedStarting) { patchEntry(id, unavailable); return }
+  if (sameReport && !force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
   const t = targetForRef(unitRef(id))
   if (!t) return
-  patchEntry(id, { loading: true })
+  patchEntry(id, {
+    ...(sameReport ? {} : unavailable),
+    loading: true,
+    capsAt: u.capsAt,
+    verifiedStartup: Boolean(verifiedStarting),
+  })
   const pendingEntry = useDeviceSessions.getState().byUnit[id]
   const stillCurrent = (): boolean => {
     const latest = useDeviceSessions.getState()

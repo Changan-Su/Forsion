@@ -107,8 +107,8 @@ public class UnitPlugin extends Plugin {
         tokens = new CallerTokens(registrar, http, clock, log);
         relay = new UnitRelay(NativeConfig.apiBase(ctx), () -> NativeConfig.token(ctx), new UnitRelay.Tokens() {
             @Override
-            public String get(boolean force) throws UnitError {
-                return tokens.get(force);
+            public String get(boolean force, boolean existingCallerOnly) throws UnitError {
+                return tokens.get(force, existingCallerOnly);
             }
 
             @Override
@@ -240,7 +240,8 @@ public class UnitPlugin extends Plugin {
             }
         }
         String body = call.getData().has("body") && !call.getData().isNull("body") ? call.getString("body") : null;
-        UnitRelay.Req req = new UnitRelay.Req(call.getString("id"), call.getString("unitId"), call.getString("path"), call.getString("method"), headers, body);
+        boolean existingCallerOnly = Boolean.TRUE.equals(call.getBoolean("existingCallerOnly", false));
+        UnitRelay.Req req = new UnitRelay.Req(call.getString("id"), call.getString("unitId"), call.getString("path"), call.getString("method"), headers, body, existingCallerOnly);
         relay.start(req, new CallSink(call, req.id, pageGen.get()));
     }
 

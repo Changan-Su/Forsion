@@ -156,9 +156,11 @@ describe('per-device lists and status (D6)', () => {
 
   it('keeps a verified newer startup report and fetches its sessions', async () => {
     roster = [unit(MAC, { capsAt: 'before-restart' })]
+    handler = () => new Response(JSON.stringify({ sessions: [sess('cached-before-restart')] }))
+    await S.useDeviceSessions.getState().refresh()
     let finishPrevious!: (response: Response) => void
     handler = () => new Promise(resolve => { finishPrevious = resolve })
-    const previous = S.useDeviceSessions.getState().refresh()
+    const previous = S.useDeviceSessions.getState().refresh({ force: true })
     await vi.waitFor(() => expect(finishPrevious).toBeTypeOf('function'))
 
     roster = [unit(MAC, { capsAt: 'current-startup', caps: { engine: 'starting' } })]
@@ -169,11 +171,18 @@ describe('per-device lists and status (D6)', () => {
     await previous
 
     expect(useDeviceMarks.getState().probes[MAC]).toEqual(probe)
-    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions).toEqual([])
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['cached-before-restart'])
     handler = () => new Response(JSON.stringify({ sessions: [sess('current')] }))
     await S.useDeviceSessions.getState().refresh()
     expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['current'])
     expect(statusOf(MAC)).toBe('ready')
+
+    handler = () => { throw new TypeError('Failed to fetch') }
+    await S.useDeviceSessions.getState().refresh({ force: true })
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['current'])
+    handler = () => new Response(JSON.stringify({ sessions: [sess('after-retry')] }))
+    await S.useDeviceSessions.getState().refresh({ force: true })
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['after-retry'])
   })
 
   it('offline computer: no request, no rows; engine stopped / starting / external: no request, distinct statuses', async () => {

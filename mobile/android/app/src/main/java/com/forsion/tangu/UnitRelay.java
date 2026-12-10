@@ -61,7 +61,7 @@ final class UnitRelay {
     }
 
     interface Tokens {
-        String get(boolean force) throws UnitError;
+        String get(boolean force, boolean existingCallerOnly) throws UnitError;
 
         void invalidate();
     }
@@ -102,14 +102,20 @@ final class UnitRelay {
         final String method;
         final Map<String, String> headers;
         final String body;
+        final boolean existingCallerOnly;
 
         Req(String id, String unitId, String path, String method, Map<String, String> headers, String body) {
+            this(id, unitId, path, method, headers, body, false);
+        }
+
+        Req(String id, String unitId, String path, String method, Map<String, String> headers, String body, boolean existingCallerOnly) {
             this.id = id;
             this.unitId = unitId;
             this.path = path;
             this.method = method == null ? "GET" : method.toUpperCase(Locale.ROOT);
             this.headers = headers == null ? Collections.emptyMap() : headers;
             this.body = body;
+            this.existingCallerOnly = existingCallerOnly;
         }
     }
 
@@ -271,7 +277,7 @@ final class UnitRelay {
                 if (a.cancelled) return;
                 String ticket;
                 try {
-                    ticket = tokens.get(attempt > 0);
+                    ticket = tokens.get(attempt > 0, r.existingCallerOnly);
                 } catch (UnitError e) {
                     if (a.cancelled) return;
                     sink.error(e.relayCode(), e.getMessage());

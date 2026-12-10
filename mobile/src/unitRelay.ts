@@ -37,8 +37,11 @@ export interface RelayRequest {
   method: string
   headers: Record<string, string>
   body?: string
+  existingCallerOnly?: true
 }
 
+export const EXISTING_RELAY_CALLER = Symbol('existing relay caller')
+type RelayRequestInit = RequestInit & { [EXISTING_RELAY_CALLER]?: true }
 export interface RelayNative {
   request(o: RelayRequest, cb: (msg: RelayMsg | null, err?: unknown) => void): Promise<unknown>
   cancel(o: { id: string }): Promise<unknown>
@@ -228,7 +231,8 @@ async function send(native: RelayNative, opts: RelayOptions, unitId: string, pat
       }
     }
 
-    native.request({ id, unitId, path, method, headers, ...(body !== undefined ? { body } : {}) }, onMsg)
+    const existingCallerOnly = (init as RelayRequestInit | undefined)?.[EXISTING_RELAY_CALLER]
+    native.request({ id, unitId, path, method, headers, ...(existingCallerOnly ? { existingCallerOnly } : {}), ...(body !== undefined ? { body } : {}) }, onMsg)
       .catch((e: unknown) => { fail('network', e instanceof Error ? e.message : String(e)) })
   })
 }
