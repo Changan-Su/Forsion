@@ -10,7 +10,7 @@ on:
         description: Compare the transparent Mini with alternate surfaces
         type: choice
         default: standard
-        options: [standard, page-background, opaque-window, final-region-only, no-native-region]
+        options: [standard, page-background, opaque-window, final-region-only, no-native-region, redraw]
   push:
     branches: [main]
     paths:

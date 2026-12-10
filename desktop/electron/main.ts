@@ -3413,6 +3413,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
     if (m.resizeFrom && regionProbe !== 'no-native-region') {
       win.setShape(miniResizeShape(r.width, r.height, m.resizeFrom.radius))
       m.resizeMaskActive = true
+      if (regionProbe === 'redraw') win.webContents.invalidate()
     }
   }
   else win.setBounds(changed, animate && process.platform === 'darwin')
