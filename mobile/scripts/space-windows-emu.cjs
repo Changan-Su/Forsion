@@ -11,6 +11,14 @@ const mainComponent = pkg + '/com.forsion.tangu.MainActivity'
 const shellSpace = "document.querySelector('.mb-shell')?.dataset.space"
 const nav = "document.querySelector('.mb-shell')?.dataset.nav"
 const shots = process.env.SHOT_DIR
+const restoreEvidence = `({
+  restored: window.__forsionRestored === true,
+  space: ${shellSpace},
+  nav: ${nav},
+  snapshots: Object.keys(localStorage)
+    .filter(key => key.startsWith('forsion_restore_v1_space_tangu'))
+    .map(key => JSON.parse(localStorage.getItem(key))?.onMain === true),
+})`
 
 function mainIcon() {
   h.adb('shell', 'am', 'start', '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-n', mainComponent)
@@ -28,9 +36,9 @@ function shortcut(id) {
 
 async function pin(cdp, id) {
   if (!shortcut(id)?.pinned) {
-    await cdp.eval(`Capacitor.Plugins.SpaceShortcuts.pin(${JSON.stringify({ id, label: id })})`)
-    const { hit } = await h.waitNodes((l) => l.find((n) => /^(add|add automatically|add to home screen)$/i.test(n.text)))
-    assert.ok(hit, 'launcher confirmation for ' + id)
+    const result = await cdp.eval(`Capacitor.Plugins.SpaceShortcuts.pin(${JSON.stringify({ id, label: id })})`)
+    const { hit, nodes } = await h.waitNodes((l) => l.find((n) => /^(add|add automatically|add to home screen|添加|自动添加|添加到主屏幕)$/i.test(n.text)))
+    assert.ok(hit, 'launcher confirmation for ' + id + ': ' + JSON.stringify({ result, nodes: nodes?.filter(n => n.text).map(n => [n.text, n['resource-id']]) }))
     h.tapNode(hit)
     await h.pause(500)
   }
@@ -91,6 +99,7 @@ async function run() {
   first = await open(a, 'tangu')
   assert.equal(await first.eval('window.__spaceReuseProbe'), 1, 'same live WebView')
   assert.equal(await first.eval(nav), 'detail')
+  const beforeKill = await first.eval(restoreEvidence)
   assert.equal(await main.eval(shellSpace), original)
   h.key(187)
   await h.pause(700)
@@ -114,7 +123,8 @@ async function run() {
     await h.pause(100)
   }
   const restored = await open(a, 'tangu')
-  assert.ok(await h.waitPage(restored, nav + " === 'detail'"), 'restored navigation after process death')
+  const onDetail = await h.waitPage(restored, nav + " === 'detail'")
+  if (!onDetail) assert.fail('restored navigation after process death: ' + JSON.stringify({ beforeKill, after: await restored.eval(restoreEvidence) }))
   assert.equal(tasks().get('tangu'), before.get('tangu'))
   restored.close()
   const recovered = await open(b, second)
