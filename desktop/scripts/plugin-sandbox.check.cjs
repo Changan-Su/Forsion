@@ -34,6 +34,7 @@
  * `SHOT_DIR=<目录>` 额外落沙箱窗口截图(子进程自己截的那张)与对话卡截图;`-- --focus` 加跑第 10 项(会抢几秒前台)。
  * Windows 真前台验收(PowerShell):先设 `$env:STAGE_ELECTRON = 'C:\path\to\Electron.exe'`(独立副本),
  * 再跑 `npm run check:pluginsandbox -- --windows-foreground`。先点沙箱再点露出的主窗口,看到 READY 再点对话卡的「打开沙箱窗口」。
+ * Windows `--keep-addon-running` 故意不换回普通插件，15g 必须检出仍存活的同一进程（退出码 3）。
  * computer use 走查:`STAGE_ELECTRON=<单独身份的 Electron 拷贝>/Contents/MacOS/Electron`(gui-verify §4.2)+ `SBX_HOLD=1`:
  * 右栏卡出来以后停住、打印 HOLD,等 `<临时 home>/kick` 出现(最多 30 分钟)再接着跑。
  */
@@ -43,6 +44,7 @@ const path = require('path')
 const crypto = require('crypto')
 const { execFileSync } = require('child_process')
 const electron = require('./lib/launch-electron.cjs')
+const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 
 const ROOT = path.join(__dirname, '..')
@@ -52,6 +54,8 @@ const VAULT = path.join(home, 'vault')
 const PLUGIN_ID = 'sbx-fixture'
 const PLUGIN = path.join(home, 'projects', PLUGIN_ID)
 const SBX = path.join(home, 'sandbox', PLUGIN_ID)
+const ADDON_ID = 'sbx-base-badge'
+const ADDON_SBX = path.join(home, 'sandbox', ADDON_ID)
 const SHOT_DIR = process.env.SHOT_DIR ? path.resolve(process.env.SHOT_DIR) : null
 
 const mainJs = (marker) => `console.log('${marker}')
@@ -138,20 +142,21 @@ const listTree = (dir) => { const out = []; const walk = (d) => { for (const e o
 const WINDOWS = process.platform === 'win32'
 const FOCUS = process.argv.includes('--focus') && process.platform === 'darwin'
 const WINDOWS_FOREGROUND = process.argv.includes('--windows-foreground')
+const KEEP_ADDON_RUNNING = process.argv.includes('--keep-addon-running')
 /** 屏幕上普通层级(0)的大窗口,从前到后的属主 pid(CGWindowList 本来就按前后排;只读层级与尺寸,不要屏幕录制权限)。 */
 const JXA_FRONT = `ObjC.import('CoreGraphics'); function run() { return JSON.stringify(ObjC.deepUnwrap(ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly | $.kCGWindowListExcludeDesktopElements, 0))).filter((w) => w.kCGWindowLayer == 0 && w.kCGWindowBounds.Width > 300 && w.kCGWindowBounds.Height > 200).map((w) => String(w.kCGWindowOwnerPID))) }`
 const frontPids = () => JSON.parse(execFileSync('osascript', ['-l', 'JavaScript', '-e', JXA_FRONT]).toString())
 /** 把某个进程真的变成前台 App(像用户点了它的窗口),再读前台是谁。只排窗口不够:前台 App 不让,后台进程的 focus 会被系统拒掉。 */
 const activatePid = (pid) => execFileSync('osascript', ['-l', 'JavaScript', '-e', `ObjC.import('AppKit'); function run(a) { $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(a[0])).activateWithOptions($.NSApplicationActivateAllWindows); delay(0.6); return String($.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier) }`, String(pid)]).toString().trim()
-const sandboxUserData = path.join(SBX, 'userdata')
 let executable
 function powershell(script, env = process.env) {
   return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
     env, encoding: 'utf8', windowsHide: true, timeout: 15000, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
 }
-function sandboxPids({ stop = false } = {}) {
+function sandboxPids({ dir = SBX, stop = false } = {}) {
   if (!executable) return []
+  const sandboxUserData = path.join(dir, 'userdata')
   if (WINDOWS) {
     const script = `$ErrorActionPreference = 'Stop'
     $profileArg = '(?:^|\\s)' + [regex]::Escape($env:FORSION_SANDBOX_PROFILE_ARG) + '(?:\\s|$)'
@@ -171,15 +176,23 @@ function sandboxPids({ stop = false } = {}) {
     }).split(/\r?\n/).filter(Boolean)
   }
   try {
-    return execFileSync('pgrep', ['-f', sandboxUserData], { encoding: 'utf8' }).trim().split('\n').filter(Boolean)
+    const pattern = sandboxUserData.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    return execFileSync('pgrep', ['-f', pattern], { encoding: 'utf8' }).trim().split('\n').filter(Boolean)
   } catch (e) {
     if (e.status === 1) return []
     throw e
   }
 }
 function cleanSandboxProcesses() {
-  if (WINDOWS) sandboxPids({ stop: true })
-  else for (const pid of sandboxPids()) try { process.kill(Number(pid), 'SIGKILL') } catch { /* 已退 */ }
+  if (!WINDOWS) {
+    for (const pid of sandboxPids()) try { process.kill(Number(pid), 'SIGKILL') } catch { /* 已退 */ }
+    return
+  }
+  const errors = []
+  for (const dir of [SBX, ADDON_SBX]) {
+    try { sandboxPids({ dir, stop: true }) } catch (error) { errors.push(error) }
+  }
+  if (errors.length) throw new AggregateError(errors, 'Could not clean up sandbox processes')
 }
 async function checkWindowsForeground(app, win) {
   await win.locator('[data-sandbox-card] button.primary').waitFor({ timeout: 25_000 })
@@ -278,6 +291,9 @@ async function checkWindowsForeground(app, win) {
 const saveShot = (name, dataUrl) => { if (SHOT_DIR && dataUrl) { fs.mkdirSync(SHOT_DIR, { recursive: true }); fs.writeFileSync(path.join(SHOT_DIR, name), Buffer.from(dataUrl.split(',')[1], 'base64')) } }
 
 async function main() {
+  if (KEEP_ADDON_RUNNING && (!WINDOWS || WINDOWS_FOREGROUND)) {
+    throw new Error('--keep-addon-running requires the regular Windows sandbox check')
+  }
   if (WINDOWS_FOREGROUND && (!WINDOWS || !process.env.STAGE_ELECTRON || process.env.FORSION_TEST_DESKTOP === 'left')) {
     throw new Error('Foreground checks require Windows, an isolated STAGE_ELECTRON, and normal window placement')
   }
@@ -323,8 +339,7 @@ async function main() {
     win.on('pageerror', (e) => errs.push(String((e && e.message) || e)))
     await win.setViewportSize({ width: 1500, height: 900 })
     await win.waitForSelector('#root', { state: 'attached', timeout: 45_000 })
-    await win.waitForTimeout(2500)
-    for (const label of ['跳过引导', 'Skip']) { const b = win.locator(`text=${label}`).first(); if (await b.count().catch(() => 0)) { await b.click().catch(() => {}); break } }
+    if (!await skipOnboarding(win, 30_000)) throw new Error('The main window did not leave onboarding')
     await win.waitForSelector('.dv-groupview', { timeout: 45_000 })
     // 确认框在台架里自动点「安装」(第 0 个按钮);别的对话框不受影响
     // 记下用户那份主窗上弹了几次安装确认框:从沙箱窗口点的安装不该弹在这里(11-28 方案 A)
@@ -572,9 +587,9 @@ async function main() {
     check('7d 装的就是这一份再点安装 → 不弹框、不重装(code same)', again7.ok === false && again7.code === 'same' && await hostBoxes() === 1, JSON.stringify({ again: again7, boxes: await hostBoxes() }))
     // 从沙箱窗口点(插件命令替用户点顶条的按钮):带 force 才重装;确认框在沙箱进程那边弹(台架让它直接回 0 号按钮「安装」),主窗不弹
     const mtime0 = fs.statSync(path.join(home, 'plugins', PLUGIN_ID, 'main.js')).mtimeMs
-    await exec('command', { command: 'fixture-install', args: { force: true } })
+    const childInstall = await exec('command', { command: 'fixture-install', args: { force: true } })
     const reinstalled = await until(() => fs.statSync(path.join(home, 'plugins', PLUGIN_ID, 'main.js')).mtimeMs !== mtime0, 10_000)
-    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上', reinstalled && await hostBoxes() === 1, JSON.stringify({ reinstalled, boxes: await hostBoxes() }))
+    check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上', reinstalled && await hostBoxes() === 1, JSON.stringify({ reinstalled, boxes: await hostBoxes(), childInstall }))
     if (SHOT_DIR) { await win.waitForTimeout(600); const sh = await exec('screenshot'); saveShot('sandbox-install-receipt.jpg', sh.image) }
     writePlugin(mainJs('SBX_MARK_FOUR'))
     const older7 = await until(async () => { const l = await live7(); return l?.installed?.state === 'older' && l }, 25_000)
@@ -645,9 +660,7 @@ return () => {}
     }))
     fs.mkdirSync(path.join(home, 'plugins-data', BASE_FOLDER), { recursive: true })
     fs.writeFileSync(path.join(home, 'plugins-data', BASE_FOLDER, 'data.json'), '{"secret":"BASE_DATA_STAYS_HOME"}')
-    const ADDON_ID = 'sbx-base-badge'
     const ADDON = path.join(home, 'projects', ADDON_ID)
-    const ADDON_SBX = path.join(home, 'sandbox', ADDON_ID)
     fs.mkdirSync(ADDON, { recursive: true })
     fs.writeFileSync(path.join(ADDON, 'manifest.json'), JSON.stringify({ id: ADDON_ID, name: 'Base badge', version: '0.1.0', apiVersion: 2, main: 'main.js', extends: { id: 'sbx-base', minVersion: '1.0.0' } }))
     fs.writeFileSync(path.join(ADDON, 'main.js'), `console.log('ADDON_LOADED')
@@ -664,7 +677,7 @@ ctx.registerCommand({ id: 'badge-chrome', title: 'Badge chrome', run() {
 ctx.base.data.read().then((d) => console.log('BASE_DATA ' + JSON.stringify(d)), (e) => console.log('BASE_DATA_ERR ' + (e && e.code) + ':' + (e && e.reason)))
 return () => {}
 `)
-    const addonPids = () => { try { return execFileSync('pgrep', ['-f', path.join(ADDON_SBX, 'userdata')], { encoding: 'utf8' }).trim().split('\n').filter(Boolean) } catch { return [] } }
+    const addonPids = () => sandboxPids({ dir: ADDON_SBX })
     const startedAddon = await exec('start', { dir: ADDON })
     const ast = await until(async () => { const s = await status(); return s && s.pluginId === ADDON_ID && s.state === 'running' && s.addon?.found && s.logs.some((l) => l.text === 'ADDON_LOADED') && s }, 30_000)
     check('15b 起拓展的沙箱:状态说原插件找到了(版本、目录)、用户那份开关是关的',
@@ -744,10 +757,17 @@ return () => {}
       && copied15l.v === '1.3.0' && copied15l.main === true && JSON.stringify(pluginsNow()) === JSON.stringify([BASE_FOLDER, BUILTIN].sort()),
       JSON.stringify({ loads: [same15l.s?.loads, rebuilt15l.s?.loads], addon: rebuilt15l.s?.addon, copied15l, plugins: pluginsNow(), err: same15l.r.error || rebuilt15l.r.error }))
     // 换回普通插件:上一份拷进来的原插件随拓展的沙箱目录留着,但新沙箱不认它;拓展的沙箱进程退掉
-    await exec('start', { dir: PLUGIN })
+    const beforeSwitch = addonPids()
+    check('15g 切换前实际找到拓展沙箱进程', beforeSwitch.length > 0, JSON.stringify(beforeSwitch))
+    if (!KEEP_ADDON_RUNNING) await exec('start', { dir: PLUGIN })
+    if (!KEEP_ADDON_RUNNING) await until(() => addonPids().length === 0, 15_000)
+    const afterSwitch = addonPids()
+    check('15g 拓展沙箱进程已退出', afterSwitch.length === 0, JSON.stringify({ before: beforeSwitch, after: afterSwitch }))
+    if (KEEP_ADDON_RUNNING) {
+      return beforeSwitch.some(pid => afterSwitch.includes(pid)) ? 3 : 2
+    }
     const back15 = await until(async () => { const s = await status(); return s && s.pluginId === PLUGIN_ID && s.state === 'running' && s.addon === null && s }, 25_000)
-    check('15g 换回普通插件:状态 addon = null,拓展那份沙箱进程退了', !!back15 && await until(() => addonPids().length === 0, 15_000),
-      JSON.stringify({ addon: (await status())?.addon, pids: addonPids() }))
+    check('15g 换回普通插件:状态 addon = null', !!back15, JSON.stringify({ addon: (await status())?.addon }))
     // 负对照:换回普通插件,右栏卡照旧报视图、给装 / 更新 / 打开那一行,拓展那几行都没了
     const plainRail = await until(async () => { const tx = await win.locator(railSel).first().textContent().catch(() => ''); return /个视图/.test(tx) && /安装到我的 Forsion|更新到我的 Forsion|在我的 Forsion 打开/.test(tx) && tx }, 10_000)
     check('15i 负对照:换回普通插件 → 右栏卡照旧(视图数 + 安装 / 更新 / 打开),没有拓展那几行',
@@ -764,6 +784,6 @@ return () => {}
   }
   const failed = results.filter((r) => !r.ok)
   console.log(`\n${results.length - failed.length}/${results.length} passed`)
-  process.exit(failed.length ? 1 : 0)
+  return failed.length ? 1 : 0
 }
-main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1) })
+main().then((code) => process.exit(code ?? 0), (e) => { console.error(e); process.exit(1) })
