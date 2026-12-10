@@ -174,6 +174,7 @@ module.exports = {
     hardenedRuntime: true,
     entitlements: 'build/entitlements.mac.plist',
     entitlementsInherit: 'build/entitlements.mac.plist',
+    ...(macDeveloperId ? { sign: './build/sign-mac.cjs' } : {}),
     notarize: macDeveloperId,
     // 三条 TCC 用途说明。缺了对应那条 = 首次请求权限时**直接崩**(不是弹窗被拒,是进程挂掉)。
     // NSCamera 不写的话 Electron 基础 plist 里那句英文默认文案会顶上来,英文出现在中文界面里。

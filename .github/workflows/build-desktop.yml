@@ -12,6 +12,10 @@ name: build-desktop
 on:
   workflow_dispatch:
     inputs:
+      rehearse_promotion:
+        description: Use an existing complete candidate on this branch to stage a draft Release
+        type: boolean
+        default: false
       build_target:
         description: Candidate platform scope (all release gates still run)
         type: choice
@@ -25,6 +29,22 @@ permissions:
   contents: read
 
 jobs:
+  candidate:
+    if: github.event_name == 'push' || inputs.rehearse_promotion
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - id: lookup
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ github.event_name == 'push' && github.event.repository.default_branch || github.ref_name }}
+        run: node desktop/scripts/find-release-candidate.cjs
+
   # 门禁一:发版身份(纯 node,不装依赖)。全量单测在 unit-tests.yml(下面 unit-tests 经 workflow_call 调它)。
   # 任一失败则 release 不执行(build 与它们并行,不等它们)。
   test:
@@ -56,10 +76,13 @@ jobs:
 
   # 门禁二:引擎 + 桌面全量单测(两个并行 job,定义在 unit-tests.yml;main 上每次合并也跑同一份)。
   unit-tests:
+    needs: candidate
+    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run))
     uses: ./.github/workflows/unit-tests.yml
 
   build:
-    if: github.event_name != 'workflow_dispatch' || inputs.build_target != 'android'
+    needs: candidate
+    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'android')
     name: ${{ matrix.os }} (${{ matrix.distribution }})
     runs-on: ${{ matrix.os }}
     # 正常最慢的 Windows 默认版 ~15 分钟。不设就是 GitHub 缺省 360 分钟:11-08 fetch-git 卡死时两个 Windows job 一直挂着。
@@ -209,6 +232,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           if [ -z "$MAC_CSC_LINK" ] || [ -z "$MAC_CSC_KEY_PASSWORD" ] || [ -z "$APPLE_API_KEY_P8" ] || [ -z "$APPLE_API_KEY_ID" ] || [ -z "$APPLE_API_ISSUER" ]; then
+            if [ "$GITHUB_REPOSITORY" = Changan-Su/Forsion ]; then echo "::error::Developer ID credentials are required"; exit 1; fi
             echo "::warning::No Developer ID secrets: this macOS build ships ad-hoc signed and not notarized"
             exit 0
           fi
@@ -386,6 +410,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: forsion-${{ matrix.os }}-${{ matrix.distribution }}
+          compression-level: 0
           path: |
             desktop/dist/*.AppImage
             desktop/dist/*.dmg
@@ -411,7 +436,8 @@ jobs:
   # 未配 → debug 签名包(文件名带 -debug,可直接安装)。versionCode=run_number(升级安装恒递增),
   # versionName=tag 去 v 前缀。
   build-android:
-    if: github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop'
+    needs: candidate
+    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -546,6 +572,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # actions/upload-artifact@v7.0.2
         with:
           name: forsion-android
+          compression-level: 0
           path: mobile/android/Forsion-Tangu-*.apk
 
       - name: Upload Android build materials
@@ -602,14 +629,31 @@ jobs:
   # 仅在推 v* tag 时(手动触发一律不发,哪怕 ref 选的是 tag):收集三平台 × 两种桌面发行版(+APK)→ 创建/更新对应 Release 并附件。
   # APK 是「顺便」:build-android 失败不挡桌面发版(always + 只硬依赖 test、unit-tests、build 成功)。
   # test / unit-tests 与 build 并行,这里是测试唯一的闸:任一不绿,装好的包一件都不发。
+  candidate-receipt:
+    needs: [test, unit-tests, build, build-android, release-metadata]
+    if: github.event_name == 'workflow_dispatch' && inputs.build_target == 'all' && !inputs.rehearse_promotion
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "$GITHUB_SHA" > candidate-commit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-candidate
+          path: candidate-commit
+
   release:
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
-    needs: [test, unit-tests, build, build-android, release-metadata]
+    needs: [candidate, test, unit-tests, build, build-android, release-metadata]
     # 只认 tag 的 push:手动触发也能选 tag 当 ref(--ref v2.13.8-beta.4),光看 ref 会让预跑把 Release 发出去(Codex 评审 11-08)。
-    if: always() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success' && needs.release-metadata.result == 'success'
+    if: >-
+      !cancelled() && needs.test.result == 'success' &&
+      ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) ||
+       (github.event_name == 'workflow_dispatch' && inputs.rehearse_promotion)) &&
+      ((needs.candidate.result == 'success' && needs.candidate.outputs.run != '') ||
+       (needs.unit-tests.result == 'success' && needs.build.result == 'success' && needs.release-metadata.result == 'success'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
@@ -620,6 +664,8 @@ jobs:
       - name: Download all installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8.0.2
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.candidate.outputs.run || github.run_id }}
           path: artifacts
           pattern: forsion-*
           merge-multiple: true   # 六个桌面 artifact + APK + forsion-release-metadata;安装包和 feed 名均区分发行版,不互相覆盖
@@ -628,10 +674,14 @@ jobs:
         run: node desktop/scripts/release-materials.cjs artifacts
       # 各平台 sbom 没挂上去的前提是「和这份 release-sbom.json 字节相同」:release 与构建检出的是同一个 commit 才成立,不同就别发。
       - name: Check release SBOM matches the build SBOMs
+        env:
+          SOURCE_RUN: ${{ needs.candidate.outputs.run || github.run_id }}
         run: |
           node -e '
             const fs = require("fs"), crypto = require("crypto");
             const m = JSON.parse(fs.readFileSync("artifacts/build-materials.json", "utf8"));
+            const commit = require("node:child_process").execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
+            if (m.commit !== commit || Object.values(m.platforms).some(p => p.run !== process.env.SOURCE_RUN || p.commit !== commit)) throw new Error("Build evidence does not match the release commit and source run");
             const own = crypto.createHash("sha256").update(fs.readFileSync("artifacts/release-sbom.json")).digest("hex");
             if (m.sbom.identical && m.sbom.sha256 !== own) { console.error("release-sbom.json " + own + " != build SBOM " + m.sbom.sha256); process.exit(1); }
             const stray = fs.readdirSync("artifacts").filter(n => /^build-.+-materials\.json$/.test(n));
@@ -650,7 +700,15 @@ jobs:
         with:
           subject-path: artifacts/*
 
+      - name: Upload draft rehearsal
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft="rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          gh release create "$draft" artifacts/* --draft --target "$GITHUB_SHA" --title "Packaging rehearsal $GITHUB_RUN_ID" --notes "Full-platform timing rehearsal."
       - name: Create / update GitHub Release
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

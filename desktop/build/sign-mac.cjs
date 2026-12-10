@@ -1,0 +1,70 @@
+// Sign independent Python extension modules concurrently. The pinned builder still signs
+// every enclosing bundle inside-out and performs its normal verification and notarization.
+const fs = require('node:fs')
+const path = require('node:path')
+const { execFile } = require('node:child_process')
+const { promisify } = require('node:util')
+const run = promisify(execFile)
+const macho = new Set(['feedface','cefaedfe','feedfacf','cffaedfe','cafebabe','bebafeca','cafebabf','bfbafeca'])
+
+function header(file) {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const buf = Buffer.alloc(4)
+    fs.readSync(fd, buf, 0, 4, 0)
+    return buf.toString('hex')
+  } finally { fs.closeSync(fd) }
+}
+
+// These resource formats are sealed in CodeResources by the enclosing signature.
+// Require the format signature as well as its location. Unknown binaries keep the stock policy.
+const resources = new Set(['545a6966', '774f4646', '774f4632', '89504e47', '47494638', '4f54544f', '25504446'])
+function pythonModules(dir, files = []) {
+  if (!fs.existsSync(dir)) return files
+  for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+    const file = path.join(dir, entry.name)
+    if (entry.isDirectory() && !/\.(app|framework|bundle)$/.test(entry.name)) pythonModules(file, files)
+    if (entry.isFile() && /\.(so|dylib)$/.test(entry.name) && fs.statSync(file).nlink === 1 && macho.has(header(file))) files.push(file)
+  }
+  return files
+}
+
+exports.sign = async function sign(opts) {
+  const { sign: stockSign } = require('app-builder-lib/out/codeSign/macCodeSign')
+  const start = Date.now()
+  const app = fs.realpathSync(opts.app)
+  const root = path.join(app, 'Contents', 'Resources')
+  const signed = new Set()
+  const modules = pythonModules(path.join(root, 'python'))
+  const queue = modules.values()
+  async function worker() {
+    for (const file of queue) {
+      if (opts.ignore?.(file)) continue
+      const policy = opts.optionsForFile(file)
+      // New per-file policies must run through the upstream signer.
+      if (!policy.hardenedRuntime || !policy.entitlements || policy.requirements ||
+          policy.timestamp || policy.additionalArguments?.length || policy.signatureFlags) continue
+      const args = ['--force', '--sign', opts.identity, '--timestamp', '--options', 'runtime', '--entitlements', policy.entitlements]
+      if (opts.keychain) args.push('--keychain', opts.keychain)
+      await run('codesign', [...args, file])
+      signed.add(file)
+    }
+  }
+  const workers = await Promise.allSettled(Array.from({length: 6}, worker))
+  for (const result of workers) if (result.status === 'rejected') throw result.reason
+  let sealed = 0
+  const ignore = file => {
+    if (opts.ignore?.(file)) return true
+    const canonical = fs.realpathSync(file)
+    if (signed.has(canonical)) return true
+    // The legacy walker also follows symlinks. The physical target inside this bundle
+    // has its own visit; signing an alias again can invalidate a previously sealed parent.
+    if (canonical.startsWith(app + path.sep) && canonical !== path.resolve(file)) return true
+    if (!canonical.startsWith(root + path.sep) || !fs.statSync(canonical).isFile()) return false
+    if (!resources.has(header(canonical))) return false
+    sealed++
+    return true
+  }
+  await stockSign({...opts, ignore})
+  console.log('[mac-sign] Signed ' + signed.size + ' Python modules concurrently; sealed ' + sealed + ' data resources; total ' + Math.round((Date.now()-start)/1000) + 's')
+}
