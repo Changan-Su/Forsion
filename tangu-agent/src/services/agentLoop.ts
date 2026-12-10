@@ -130,7 +130,7 @@ import { TEAMWORK_KIND } from './teamRuns.js';
 import { getTeam } from '../agents/teamRegistry.js';
 import { listPluginMetas } from '../plugins/registry.js';
 import { isPluginEnabledSync } from '../plugins/settingsStore.js';
-import { prepareAgentFilesForRun, scheduleAgentFilesSync } from './agentFileSync.js';
+import { phoneHumanSyncEnabled, prepareAgentFilesForRun, scheduleAgentFilesSync, syncPhoneHumanWithinBudget } from './agentFileSync.js';
 import { buildAgentMemoryContext } from './memoryRecall.js';
 import { mergeBridgeCalls, prepareEngineAgentHandoff } from './engineHandoff.js';
 import { agentRoleOf } from './telemetryLedger.js';
@@ -729,6 +729,7 @@ async function dispatchRun(runId: string, ac: AbortController): Promise<void> {
         releaseRefusedRun(runId, run.session_id);
         return;
       }
+      if (phoneHumanSyncEnabled()) await syncPhoneHumanWithinBudget(run.user_id, ac.signal, true);
       // 存值为准:私聊外部引擎会话恒走该引擎;私聊 Agent / 独立团队会话恒不走外部引擎(run 带 engineId 也不算)。
       const facts = await storedSessionFacts(run.session_id);
       const profile = resolveProfile((run as any).app_id) ?? deps().profile;
