@@ -6,6 +6,11 @@ on:
         description: Compare resize with Chromium hardware acceleration disabled
         type: boolean
         default: false
+      resize_surface:
+        description: Compare the transparent Mini with alternate surfaces
+        type: choice
+        default: standard
+        options: [standard, page-background, opaque-window]
   push:
     branches: [main]
     paths:
@@ -36,6 +41,7 @@ jobs:
         working-directory: desktop
         env:
           TANGU_DISABLE_GPU: ${{ inputs.software_compositor && '1' || '0' }}
+          FORSION_NATIVE_MINI_SURFACE: ${{ inputs.resize_surface }}
         run: |
           New-Item -ItemType Directory -Force outputs/mini-native-windows | Out-Null
           node scripts/mini-native-windows.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log

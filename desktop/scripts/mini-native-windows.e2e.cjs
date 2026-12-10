@@ -60,10 +60,19 @@ async function main() {
       return {bounds:w.getContentBounds(),hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString(),zoom:w.webContents.getZoomFactor(),focused:w.isFocused(),visible:w.isVisible()}
     })
     const place=async(width=340,height=340)=>{
+      const radius=await mini.locator('.mini-card-shell').evaluate(el=>Math.ceil(parseFloat(getComputedStyle(el).borderTopLeftRadius)))
       await app.evaluate(({BrowserWindow},b)=>{
         const w=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
-        w.setContentBounds(b);w.showInactive()
-      },{x:receipt.area.x+200,y:receipt.area.y+100,width,height})
+        w.setContentBounds({x:b.x,y:b.y,width:b.width,height:b.height});w.showInactive()
+        if (process.env.FORSION_NATIVE_MINI_SURFACE==='opaque-window') {
+          const rows=[{x:0,y:b.radius,width:b.width,height:b.height-2*b.radius}]
+          for(let y=0;y<b.radius;y++) {
+            const x=Math.max(0,Math.floor(b.radius-Math.sqrt(b.radius*b.radius-(b.radius-y-.5)**2))-1)
+            rows.push({x,y,width:b.width-2*x,height:1},{x,y:b.height-1-y,width:b.width-2*x,height:1})
+          }
+          w.setShape(rows)
+        }
+      },{x:receipt.area.x+200,y:receipt.area.y+100,width,height,radius})
       await pause(350)
     }
     await mini.evaluate(()=>{

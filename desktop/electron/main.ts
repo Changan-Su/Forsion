@@ -3077,28 +3077,34 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     ? back : stackPosition({ width, height }, wa, occupied)
   const id = `m${++miniSeq}`
   const pinned = restored?.pinned ?? (opts?.pin !== false)
+  const surface = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+    process.env.GITHUB_WORKFLOW === 'probe-windows-mini-native' && process.env.GITHUB_JOB === 'native-mini'
+    ? process.env.FORSION_NATIVE_MINI_SURFACE : undefined
+  const opaque = surface === 'opaque-window'
   const win = new BrowserWindow({
     width, height,
     x: pos.x,
     y: pos.y,
     frame: false,
-    transparent: true,
+    transparent: !opaque,
     // 系统缩放边不开:透明窗在 Windows 上没有(Electron 去掉了 WS_THICKFRAME)。大小由卡片自绘的缩放边改,见 window:miniResize。
     resizable: false,
     acceptFirstMouse: true, // 卡片不在前台时,第一下按住缩放边 / 顶栏就能拖(同 openAutoMini)
     alwaysOnTop: pinned,
     skipTaskbar: true,
     hasShadow: true,
-    backgroundColor: '#00000000',
+    backgroundColor: opaque ? '#fbf8f5' : '#00000000',
     show: !QUIET_WINDOWS && restored?.visible !== false,
     webPreferences: satelliteWebPreferences(),
   })
   const contents = win.webContents
-  const resizeBacking = process.platform === 'win32' ? createMiniResizeBacking({
+  const resizeBacking = process.platform === 'win32' && !opaque ? createMiniResizeBacking({
     // BrowserWindow.setBackgroundColor also changes Chromium's page background.
     // Set only the native backing so the transparent renderer can still dock.
     setNativeBackground: (color) => {
-      if (!win.isDestroyed()) BaseWindow.prototype.setBackgroundColor.call(win, color)
+      if (win.isDestroyed()) return
+      if (surface === 'page-background') win.setBackgroundColor(color)
+      else BaseWindow.prototype.setBackgroundColor.call(win, color)
     },
     watchPresentedFrames: (callback, radius) => {
       if (contents.isDestroyed()) return () => {}
