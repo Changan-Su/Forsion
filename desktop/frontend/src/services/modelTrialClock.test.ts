@@ -7,6 +7,7 @@ import { StrictMode, act, createElement as h } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useModelTrialClock, type ModelTrials } from './modelTierLock'
+import { confirmPointsWrite, resetPointsWriteState, subscribeAccountQuota } from './accountQuota'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const T0 = Date.parse('2026-11-20T00:00:00Z')
@@ -30,4 +31,24 @@ it('开放还在:到期那一刻(+250ms)自己往后跳', () => {
   expect(seen).toBe(T0)
   act(() => { vi.advanceTimersByTime(60_000 + 300) })
   expect(seen).toBeGreaterThanOrEqual(T0 + 60_000)
+})
+
+it('模型开放到期时发出的旧额度读取不能把已关闭的积分续用广播为开启', async () => {
+  let resolve!: (value: { status: number; json: { pointsAutoDeduct: boolean } }) => void
+  const accountQuota = vi.fn(() => new Promise<Parameters<typeof resolve>[0]>((done) => { resolve = done }))
+  vi.stubGlobal('tangu', { accountQuota })
+  const onQuota = vi.fn()
+  const unsubscribe = subscribeAccountQuota(onQuota)
+  try {
+    render({ fable: T0 + 1000 })
+    act(() => vi.advanceTimersByTime(1250))
+    expect(accountQuota).toHaveBeenCalledTimes(1)
+    confirmPointsWrite(false)
+    await act(async () => resolve({ status: 200, json: { pointsAutoDeduct: true } }))
+    expect(onQuota).toHaveBeenLastCalledWith({ pointsAutoDeduct: false })
+  } finally {
+    unsubscribe()
+    resetPointsWriteState()
+    vi.unstubAllGlobals()
+  }
 })

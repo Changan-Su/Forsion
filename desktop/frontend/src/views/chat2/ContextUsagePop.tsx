@@ -13,7 +13,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { TierBadge } from '../../components/TierBadge'
 import { formatDateTime } from '../../format/time'
-import { publishAccountQuota, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
+import { pointsReadToken, publishAccountQuota, reconcilePointsRead, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
@@ -202,10 +202,12 @@ function QuotaLimits({ open }: { open: boolean }) {
     if (!can || !open) return
     let alive = true
     const mine = ++gen.current
+    const pointsToken = pointsReadToken()
     void window.tangu!.accountQuota!().then((r) => {
       if (!alive || mine !== gen.current || r?.status !== 200 || !r.json) return
-      setQuota(r.json as AccountQuotaView)
-      publishAccountQuota(r.json as AccountQuotaView) // 顺手同步额度提示条 / 账号菜单
+      const next = reconcilePointsRead(r.json as AccountQuotaView, pointsToken)
+      setQuota(next)
+      publishAccountQuota(next) // 顺手同步额度提示条 / 账号菜单
     }).catch(() => {})
     return () => { alive = false }
   }, [open, account, can])

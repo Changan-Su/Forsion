@@ -84,7 +84,7 @@ async function main() {
     check('用积分继续要再点一次确认', await b2.getByText('确认用积分继续', { exact: true }).isVisible())
     await b2.getByText('确认用积分继续', { exact: true }).click()
     await p2.locator('.t2-quota-advisory[data-level="info"]').waitFor()
-    check('打开后是普通提示并带余额', (await b2.textContent()).includes('正在用积分继续') && (await b2.textContent()).includes('积分余额 1,280'))
+    check('打开后是普通提示并带余额', (await b2.textContent()).includes('已开启「用积分继续」') && (await b2.textContent()).includes('积分余额 1,280'))
     u.search = '?points=out&cards=0'
     await p2.goto(u.toString()); await b2.waitFor()
     check('积分也用完了 → 充值积分', (await b2.textContent()).includes('积分也用完了') && await b2.getByText('充值积分', { exact: true }).isVisible())

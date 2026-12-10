@@ -166,7 +166,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => button('确认用积分继续').click())
     await tick()
     expect(cloudInvoke).toHaveBeenCalledWith('account:pointsAutoDeduct', true, 'chat-banner')
-    expect(host.textContent).toContain('本周 AI 额度已用完，正在用积分继续')
+    expect(host.textContent).toContain('本周 AI 额度已用完，已开启「用积分继续」')
     expect(host.textContent).toContain('积分余额 500') // 回包不含余额,沿用读到的那份
     expect(banner()?.dataset.level).toBe('info')
     expect(has('用积分继续')).toBe(false)
@@ -236,7 +236,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await tick()
     expect(onToast).not.toHaveBeenCalled()
     expect(window.tangu!.accountQuota).toHaveBeenCalled()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>((r) => { resolve = r }); return { promise, resolve } }
@@ -252,13 +252,13 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await mount()
     await confirmPoints()
     expect(host.textContent).toContain('本周 AI 额度已用尽')
-    expect(host.textContent).not.toContain('正在用积分继续')
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
     const busy = [...host.querySelectorAll<HTMLButtonElement>('button.points')][0]
     expect(busy.disabled).toBe(true)
     expect(busy.querySelector('svg')?.classList.contains('spin')).toBe(true)
     await act(async () => { d.resolve({ status: 200, json: { success: true, pointsAutoDeduct: false, quota: exhausted({ pointsAutoDeduct: false }).json } }) })
     await tick()
-    expect(host.textContent).not.toContain('正在用积分继续')
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
     expect(banner()?.dataset.points).toBe('off')
   })
 
@@ -276,7 +276,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     expect(onToast).not.toHaveBeenCalled()
     await act(async () => button('重试').click())
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('503 没带 points_fallback_unavailable 也算确定不了:重读', async () => {
@@ -286,7 +286,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await mount()
     await confirmPoints()
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
     expect(onToast).not.toHaveBeenCalled()
   })
 
@@ -299,10 +299,10 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => { window.dispatchEvent(new Event('focus')) }) // 一次读取在途(读到的是开关之前的状态)
     await confirmPoints()
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
     await act(async () => { stale.resolve(exhausted({ pointsAutoDeduct: false })) })
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 })
 
@@ -338,7 +338,7 @@ describe('评审第三轮:开关绝不显示「关」而服务端其实开着', 
     expect(window.tangu!.accountUseResetCard).not.toHaveBeenCalled()
     await act(async () => { write.resolve({ status: 200, json: { success: true, pointsAutoDeduct: true, quota: view({ pointsAutoDeduct: true }) } }) })
     await tick()
-    expect(host.textContent).toContain('正在用积分继续')
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('3 分栏两条提醒条共享在途 / 不确定:一条在途另一条也禁用;不确定时两条都显示「状态未知」', async () => {
@@ -376,7 +376,7 @@ describe('评审第三轮:开关绝不显示「关」而服务端其实开着', 
     write.resolve({ status: 200, json: { success: true, pointsAutoDeduct: true, quota: view({ pointsAutoDeduct: true }) } })
     expect(await pending).toMatchObject({ ok: false, reason: 'stale' })
     expect(reconcilePointsRead(view({ pointsAutoDeduct: false }), bRead)?.pointsAutoDeduct).toBe(false)
-    expect(has('正在用积分继续')).toBe(false)
+    expect(has('已开启「用积分继续」')).toBe(false)
   })
 })
 

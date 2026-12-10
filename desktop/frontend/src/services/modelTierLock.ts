@@ -3,7 +3,7 @@
  */
 import { useEffect, useState } from 'react'
 import { useAccountQuota } from './useAccountQuota'
-import { accountQuotaEpoch, modelMultiplierCapOf, modelTrialsOf, publishAccountQuota, type ModelTrials } from './accountQuota'
+import { accountQuotaEpoch, modelMultiplierCapOf, modelTrialsOf, pointsReadToken, publishAccountQuota, reconcilePointsRead, type ModelTrials } from './accountQuota'
 
 export { isModelTierLocked, isTierLockedError, modelMultiplierCapOf, modelTrialsOf, recentlyEndedTrial, tierLockedModelName, tierLockedText, trialEndedAtOf, trialEndsAt, visibleModelTags, TIER_LOCKED_RE } from './accountQuota'
 export type { ModelTrials } from './accountQuota'
@@ -37,8 +37,9 @@ export function useModelTrialClock(trials: ModelTrials): number {
       setNow(Date.now())
       if (Date.now() < next) return
       const epoch = accountQuotaEpoch()
+      const pointsToken = pointsReadToken()
       void window.tangu?.accountQuota?.().then((r) => {
-        if (epoch === accountQuotaEpoch() && r?.status === 200 && r.json) publishAccountQuota(r.json)
+        if (epoch === accountQuotaEpoch() && r?.status === 200 && r.json) publishAccountQuota(reconcilePointsRead(r.json, pointsToken))
       }).catch(() => {})
     }, Math.min(Math.max(0, next - Date.now()) + 250, 2 ** 31 - 1))
     return () => clearTimeout(timer)

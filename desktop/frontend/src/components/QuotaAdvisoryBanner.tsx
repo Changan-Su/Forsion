@@ -44,7 +44,7 @@ registerMessages({
   'quota.banner.confirmPoints': { zh: '确认用积分继续', en: 'Confirm: continue with points' },
   'quota.banner.usePointsTip': { zh: '打开后，额度用完时用积分继续；可随时在「额度与积分」里关掉', en: 'When your quota runs out, keep going with points. You can turn this off anytime in Quota & points.' },
   'quota.banner.recharge': { zh: '充值积分', en: 'Buy points' },
-  'quota.banner.pointsOn': { zh: '{period}已用完，正在用积分继续', en: '{period} is used up; continuing with points' },
+  'quota.banner.pointsOn': { zh: '{period}已用完，已开启「用积分继续」', en: '{period} is used up. Continue with points is on.' },
   'quota.banner.pointsOut': { zh: '{period}已用完，积分也用完了', en: '{period} is used up, and so are your points' },
   'quota.banner.pointsBalance': { zh: '积分余额 {n}', en: 'Balance: {n} points' },
   'quota.banner.pointsFail': { zh: '没能打开积分继续', en: "Couldn't turn on continuing with points" },
@@ -152,7 +152,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
   )
   const advisory = picked?.advisory ?? null
   const isBg = picked?.bucket === 'background'
-  // 主额度用尽后的三态:没开积分 / 正在用积分 / 积分也用完了。开关状态进 key:关掉过「已用尽」,之后打开了积分照样提示一次
+  // 主额度用尽后显示积分开关与余额。开关状态进 key:关掉过「已用尽」,之后打开了积分照样提示一次
   const balance = pointsBalanceOf(quota)
   const pointsState = !picked || isBg || !picked.advisory.exhausted ? null
     : pointsPhaseUnknown(pointsPhase) ? 'unknown'
@@ -251,7 +251,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     }
   }
 
-  /** 打开「额度用完后用积分继续」(两击确认,与用卡同一姿势)。成功后横幅自己变成「正在用积分继续」。
+  /** 打开「额度用完后用积分继续」(两击确认,与用卡同一姿势)。成功后横幅显示已开启。
    *  在途与不确定是共享状态:按钮在所有提醒条上一起禁用 / 变成「状态未知 + 重试」。 */
   const enablePoints = async (): Promise<void> => {
     if (pointsBusy || resetting || !pointsAutoDeductAvailable(quota)) return
