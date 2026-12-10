@@ -5,12 +5,13 @@
  * 前置(一次;真机或 AVD 都行,本台架只用 adb + CDP):
  *   AVD 已开机(emulator -avd Forsion_API_35 -no-window -no-snapshot-save),adb 在 $ANDROID_HOME/platform-tools
  *   cd mobile && rm -rf dist && VITE_API_ORIGIN=http://localhost:8788 npm run build && npx cap sync android \
- *     && (cd android && ./gradlew :app:assembleDebug) && adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+ *     && (cd android && ./gradlew :app:assembleDebug -PnativePreview) && adb install -r android/app/build/outputs/apk/debug/app-debug.apk
  *   (debug 包带 network_security_config,只对 localhost 放行明文;release 不受影响)
  *   ⚠️ cap sync 会把 android/capacitor.settings.gradle 改写成 node_modules 软链的真实路径 —— 别提交那份改动。
  *
  * 用法:
- *   ANDROID_SERIAL=emulator-5584 node scripts/unit-relay-emu.cjs
+ *   ANDROID_SERIAL=emulator-5584 PKG=com.forsion.tangu.nativepreview node scripts/unit-relay-emu.cjs
+ *   The selected package's app data is cleared on every run.
  *   NEGCTL=failclosed ...   负对照(配合临时去掉 UnitRelay 失败关闭分支的包):S4 那条必须红
  *   SKIP_RELOAD=1 ...       跳过 ⑤b 重载段(对修复前的包跑负对照时用:那段泄漏会占满 16 个名额,后面的用例全被 relay_busy 挡住)
  *
@@ -23,16 +24,13 @@
  * (评审 P2);**慢网登记途中 status() 与别的插件调用不被卡住**(评审 P2);shared_prefs / localStorage / Preferences / logcat
  * 里扫不到任何 secret 与票(S1,先植入标记证明扫描器读得到)。
  */
-const { execFileSync } = require('node:child_process')
 const crypto = require('node:crypto')
 const http = require('node:http')
-const os = require('node:os')
 const path = require('node:path')
+const { adb, adbBuffer, tapNode, waitNodes } = require('./lib/emu-cdp.cjs')
 
-const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || path.join(os.homedir(), 'Library/Android/sdk')
-const SERIAL = process.env.ANDROID_SERIAL || ''
-const adb = (...args) => execFileSync(path.join(sdk, 'platform-tools/adb'), [...(SERIAL ? ['-s', SERIAL] : []), ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
-const PKG = 'com.forsion.tangu'
+const PKG = process.env.PKG || 'com.forsion.tangu.nativepreview'
+const ACTIVITY = `${PKG}/com.forsion.tangu.MainActivity`
 const PORT = Number(process.env.HUB_PORT || 8788)
 const CDP_PORT = Number(process.env.CDP_PORT || 9352)
 const API = `http://localhost:${PORT}/api`
@@ -57,7 +55,7 @@ const rows = new Map() // id -> { user, secretHash, callerHash, kind, name }
 const issued = { secrets: [], callerSecrets: [], tokens: new Map() } // token -> { unit, user }
 const ledger = [] // { t, method, path, headers, body }
 const proxy = [] // { t, method, path, caller, auth }
-const hub = { mintFail: null, invalidOnceHit: 0, registerDelayMs: 0 }
+const hub = { mintFail: null, invalidOnceHit: 0, registerDelayMs: 0, viewerAvailable: true }
 const PROBE_UNIT = '00000000-0000-0000-0000-000000000000'
 const openStreams = new Set() // 在途的中继 SSE(hub 侧的 res)
 let sse = null
@@ -135,6 +133,7 @@ const server = http.createServer(async (req, res) => {
       if (!tk || tk.user !== user) return send(403, { code: 'UNIT_CALLER_INVALID', detail: 'emu: bad ticket' })
     }
     if (sub === '/' && req.method === 'GET') {
+      if (!hub.viewerAvailable) return send(503, { detail: 'Device offline' })
       res.writeHead(200, { 'Content-Type': 'text/html' })
       return res.end('<!doctype html><title>Own Unit</title><script src="./viewer-fixture.js"></script>')
     }
@@ -181,8 +180,7 @@ async function evaluate(expr, timeoutMs = 30000) {
     const t = setTimeout(() => reject(new Error('求值超时')), timeoutMs)
     ws.onmessage = (msg) => { const d = JSON.parse(msg.data); if (d.id === 1) { clearTimeout(t); resolve(d.result) } }
     ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression: expr, awaitPromise: true, returnByValue: true } }))
-  })
-  ws.close()
+  }).finally(() => ws.close())
   if (res.exceptionDetails) throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text)
   return res.result.value
 }
@@ -198,7 +196,7 @@ async function boot() {
   adb('reverse', `tcp:${PORT}`, `tcp:${PORT}`)
   adb('shell', 'am', 'force-stop', PKG)
   adb('shell', 'pm', 'clear', PKG) // 每次从「从没登记过」起跑(上一轮的身份条目与 token 都清掉)
-  adb('shell', 'am', 'start', '-n', `${PKG}/.MainActivity`)
+  adb('shell', 'am', 'start', '-n', ACTIVITY)
   await sleep(4000)
   // 没 token 时垫片会去开登录页:先把 token 放进 Preferences(= 登录回跳存进来的那一处),再冷启一次。
   // ⚠️ Preferences.set 走的是 SharedPreferences.apply()(异步落盘):立刻 force-stop 会把这次写整个丢掉,
@@ -215,7 +213,7 @@ async function boot() {
   }
   if (!adb('shell', `run-as ${PKG} cat shared_prefs/CapacitorStorage.xml`).includes('forsion_token')) throw new Error('token 没落进 CapacitorStorage')
   adb('shell', 'am', 'force-stop', PKG)
-  adb('shell', 'am', 'start', '-n', `${PKG}/.MainActivity`)
+  adb('shell', 'am', 'start', '-n', ACTIVITY)
   let last = null
   for (let i = 0; i < 90; i++) {
     try { last = await evaluate('JSON.stringify({ url: location.href, unit: !!(window.tangu && window.tangu.unitSelf) })'); if (JSON.parse(last).unit) return } catch (e) { last = String(e.message || e) }
@@ -268,7 +266,10 @@ async function run() {
   check('GET /unit/remote-access 经中继、带票', ra && ra.caller === 'trusted' && p3.length === 1 && !!p3[0].caller, { ra, p3 })
 
   // ④ PATCH(会话改名 / 会话配置 PATCH)
-  const pa = await js(`const r = await fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/sessions/s1`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"title":"x"}' }); return await r.json()`)
+  const pa = await js(`try {
+    const r = await fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/sessions/s1`)}, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"title":"x"}' });
+    return await r.json()
+  } catch (e) { return { error: e.message, cause: e.cause } }`)
   check('PATCH 经中继原样到 hub(方法与体)', pa && pa.method === 'PATCH' && pa.body === '{"title":"x"}', pa)
 
   // ⑤ SSE 逐块 + abort 传播
@@ -295,11 +296,19 @@ async function run() {
 
   // ⑤b 评审 P1:WebView 重载(深链重登 / 切界面模式 / ErrorBoundary 都会 reload)→ 旧页面的在途中继必须收掉:
   //     不收的话长连 SSE 一直读、一直占着 16 个名额,几次重载后手机再也连不上任何电脑(relay_busy)。
-  const waitShim = async () => { for (let i = 0; i < 60; i++) { try { if (await evaluate('!!(window.tangu && window.tangu.unitSelf)')) return true } catch { /* 重载中 */ } await sleep(500) } return false }
+  const waitShim = async () => {
+    for (let i = 0; i < 60; i++) {
+      try {
+        if (await js("return (await window.tangu?.unitSelf?.())?.relay === 'ready'")) return
+      } catch { /* 重载中 */ }
+      await sleep(500)
+    }
+    throw new Error('Native relay did not finish its handshake after reload')
+  }
   const openSse = (n) => js(`for (let k = 0; k < ${n}; k++) fetch(${JSON.stringify(`${API}/units/${TARGET}/proxy/engine/agent/events`)}, { headers: { Accept: 'text/event-stream' } }).then(async (r) => { const rd = r.body.getReader(); for (;;) { const { done } = await rd.read(); if (done) break } }).catch(() => {}); return 1`)
   const reloadPage = async () => {
     const t0 = Date.now()
-    await evaluate('setTimeout(() => location.reload(), 50), 1').catch(() => 0)
+    await evaluate('setTimeout(() => location.reload(), 50), true')
     for (let i = 0; i < 150 && openStreams.size > 0; i++) await sleep(20)
     const ms = Date.now() - t0
     await waitShim()
@@ -473,6 +482,7 @@ async function run() {
     { opened, sub, hits: sheetHits.map((x) => `${x.method} ${x.path}${x.caller ? '' : ' (no ticket)'}`) })
   // Exercise both rows of the installed switcher. The first address is blocked by release-style HTTP policy.
   for (const via of ['lan', 'relay']) {
+    if (via === 'relay') hub.viewerAvailable = false
     const baseline = ledger.length
     const clicked = await js(`const group = document.querySelector('[data-open-screen]');
       const toggle = group?.querySelector('button[aria-expanded]');
@@ -481,6 +491,17 @@ async function run() {
       const rows = group?.querySelectorAll('button.us-row');
       const row = rows?.[${via === 'lan' ? 0 : 1}]; if (!row || row.disabled) return false; row.click(); return true;`)
     const hits = () => ledger.slice(baseline)
+    if (via === 'relay') {
+      const { hit: retry } = await waitNodes(
+        nodes => nodes.find(n => /^(重试|Retry)$/i.test(n.text)),
+        { timeout: 15000 },
+      )
+      check('installed viewer: unavailable relay shows Retry and sends no page POST',
+        clicked && retry && hits().some(x => x.path.endsWith('/proxy/')) && !hits().some(x => x.path.endsWith('/viewer-check')),
+        { clicked, retry: !!retry, paths: hits().map(x => x.path) })
+      hub.viewerAvailable = true
+      if (retry) tapNode(retry)
+    }
     for (let i = 0; clicked && i < 60 && !hits().some(x => x.path.endsWith('/viewer-check')); i++) await sleep(250)
     const visits = hits()
     const post = visits.find(x => x.path.endsWith('/viewer-check'))
@@ -501,7 +522,7 @@ async function run() {
   }
   if (process.env.SHOT_DIR) {
     const shot = path.join(process.env.SHOT_DIR, 'units-runon-emulator.png')
-    require('node:fs').writeFileSync(shot, execFileSync(path.join(sdk, 'platform-tools/adb'), [...(SERIAL ? ['-s', SERIAL] : []), 'exec-out', 'screencap', '-p'], { maxBuffer: 64 * 1024 * 1024 }))
+    require('node:fs').writeFileSync(shot, adbBuffer('exec-out', 'screencap', '-p'))
     console.log(`screenshot → ${shot}`)
   }
 }
