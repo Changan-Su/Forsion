@@ -780,9 +780,17 @@ export function ChatView({ leaf, params }: ViewProps) {
   const hadMessagesRef = useRef(false)
   const freshRise = hadMessagesRef.current && !hasMessages && !activeId
   useEffect(() => { hadMessagesRef.current = hasMessages }, [hasMessages])
-  /** 流里有画出来的消息(系统消息、列表里隐藏的不算):决定底对齐的排法,也决定手机上整列跟不跟键盘走。 */
-  const anyShown = (hasMessages && shownMessages.some((m) => m.role !== 'system' && !isHiddenInList(m))) || s.failedSends.length > 0
-  const quotaMessageId = s.failedSends.at(-1)?.id || pendingSend.msgs.at(-1)?.id || shownMessages.at(-1)?.id
+  // 系统消息和隐藏的占位不影响底对齐，也不算积分提示之后的一条新消息。
+  const lastShownMessage = useMemo(() => {
+    for (let index = shownMessages.length - 1; index >= 0; index--) {
+      const message = shownMessages[index]
+      if (message.role !== 'system' && !isHiddenInList(message)) return message.id
+    }
+    return null
+  }, [shownMessages])
+  const lastFailedSend = s.failedSends.at(-1)?.id
+  const anyShown = (hasMessages && lastShownMessage !== null) || s.failedSends.length > 0
+  const quotaMessageAnchor = JSON.stringify([lastShownMessage, pendingSend.msgs.at(-1)?.id, lastFailedSend])
   // Agent Desk 只在会话开始后显示:草稿与已建 ID 但未发消息的新会话都不挂载,也不占右侧车道。
   // 例外(10-13):Muse 私聊一进来就挂 —— 它的 Desk 空闲时演 Muse Space(见 useDeskHome),不必等第一条消息。
   // 桌面端默认开(移动端没有);用户可在设置→高级关掉,窄容器由 CSS 容器查询兜底隐藏。
@@ -1052,7 +1060,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               <QuotaAdvisoryBanner
                 loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
                 account={s.authInfo?.accountId}
-                messageAnchor={quotaMessageId ?? null}
+                messageAnchor={quotaMessageAnchor}
                 visible={anyShown && tabInFront && isActiveSpace && !canvasOn && !historyLoading && !waitingForTail && !transcript.hasNewer}
                 onToast={s.toast}
               />
