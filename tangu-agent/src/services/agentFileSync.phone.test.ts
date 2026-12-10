@@ -16,22 +16,28 @@ let home: string;
 
 function fixture() {
   const files = new Map<string, AgentFileContent>();
+  const legacy = new Map<string, AgentFileContent>();
   let seq = 0;
-  const put = (name: string, content: string, deleted = false): void => {
-    files.set(name, { content, seq: ++seq, mtimeMs: seq, deleted, isBinary: false, hash: createHash('sha256').update(content).digest('hex') });
+  const putIn = (target: Map<string, AgentFileContent>, name: string, content: string, deleted = false): void => {
+    target.set(name, { content, seq: ++seq, mtimeMs: seq, deleted, isBinary: false, hash: createHash('sha256').update(content).digest('hex') });
   };
+  const put = (name: string, content: string, deleted = false) => putIn(files, name, content, deleted);
+  const putLegacy = (content: string) => putIn(legacy, 'USER.md', content);
+  const manifestOf = (entries: Map<string, AgentFileContent>) => [...entries].map(([relPath, file]) =>
+    ({ ...file, relPath, size: Buffer.byteLength(file.content ?? '') }));
   const cloud: AgentFilesBrain = {
     getManifest: vi.fn(async () => Object.assign([
-      { slug: '__human__', files: [...files].map(([relPath, file]) => ({ ...file, relPath, size: Buffer.byteLength(file.content ?? '') })) },
-    ], { paths: ['human-folder', 'widget-data'] })),
-    getFile: vi.fn(async (_user, _slot, name) => files.get(name) ?? null),
-    putFile: vi.fn(async (_user, _slot, name, body) => {
-      put(name, body.content ?? '');
+      { slug: '__human__', files: manifestOf(files) },
+      { slug: '__user__', files: manifestOf(legacy) },
+    ], { paths: ['human-folder', 'widget-data'], legacy: ['user-md'] })),
+    getFile: vi.fn(async (_user, slot, name) => (slot === '__user__' ? legacy : files).get(name) ?? null),
+    putFile: vi.fn(async (_user, slot, name, body) => {
+      putIn(slot === '__user__' ? legacy : files, name, body.content ?? '');
       return { seq, mtimeMs: seq };
     }),
     deleteFile: vi.fn(async () => {}),
   };
-  return { cloud, files, put, run: () => runAgentFilesSync(cloud, uid, { onlySlug: 'local-agent' }) };
+  return { cloud, files, put, putLegacy, run: () => runAgentFilesSync(cloud, uid, { onlySlug: 'local-agent' }) };
 }
 
 describe('phone human sync', () => {
@@ -119,11 +125,15 @@ describe('phone human sync', () => {
   it('keeps both originals during first contact; refuses to merge when recovery cannot be written', async () => {
     const f = fixture();
     const doc = join(home, 'human', 'AGENT.md');
+    const localLegacy = join(home, 'USER.md');
+    writeFileSync(localLegacy, '# Local legacy\n');
+    f.putLegacy('# Cloud legacy\n');
     writeFileSync(doc, '# Local requirements\n\nUse metric units.\n');
     f.put('AGENT.md', '# Cloud requirements\n\nConfirm every deletion.\n');
     writeFileSync(join(home, 'sync-recovery'), 'blocks archive directory');
     expect((await f.run()).ok).toBe(false);
     expect(readFileSync(doc, 'utf8')).toContain('Use metric units');
+    expect(readFileSync(localLegacy, 'utf8')).toBe('# Local legacy\n');
     expect(f.files.get('AGENT.md')?.content).not.toContain('metric');
     rmSync(join(home, 'sync-recovery'));
     expect((await f.run()).ok).toBe(true);
@@ -189,6 +199,19 @@ describe('phone human sync', () => {
     expect((await f.run()).ok).toBe(true);
     expect(readFileSync(note, 'utf8')).toContain('Latest note.');
     expect(f.files.get('MEMORY.md')?.content).toContain('Latest note.');
+  });
+
+  it('does not reapply a stale legacy pull over a blank note repaired in the same round', async () => {
+    const f = fixture();
+    const note = join(home, 'human', 'MEMORY.md');
+    const latest = '# Cloud notes\n\nLatest note.\n';
+    f.put('MEMORY.md', latest);
+    expect((await f.run()).ok).toBe(true);
+    f.putLegacy('# Old mirror\n\nOlder copy.\n');
+    writeFileSync(note, '\n');
+    expect((await f.run()).ok).toBe(true);
+    expect(readFileSync(note, 'utf8')).toBe(latest);
+    expect(readFileSync(join(home, 'USER.md'), 'utf8')).toBe(latest);
   });
 
   it('refuses a cloud file response that has lost the manifest CAS version', async () => {
