@@ -6,13 +6,12 @@ const path = require('node:path')
 exports.default = async function finalizeMacDmg(event) {
   if (event.target?.name !== 'dmg' || !event.file?.endsWith('.dmg')) return
   let finishZip
-  if (event.target.options.format === 'UDRW' && process.env.FORSION_EARLY_DMG === '1') {
+  if (process.env.FORSION_EARLY_DMG === '1' && event.target.options?.format === 'UDRW') {
     const { takePendingImage } = require('./notarize-update-zip.cjs')
     console.log('[mac-dmg] Writable image ready')
-    const completed = await takePendingImage(event.packager)()
+    const completed = await takePendingImage(event.target)()
     finishZip = completed.finishZip
-    await require('./staple-dmg.cjs')(event.file, completed.app)
-    if (event.target.options.sign === true) await event.target.signDmg(event.file)
+    await require('./staple-dmg.cjs')(event.file, completed.app, event.target.options.shrink !== false)
     console.log('[mac-dmg] Stapled, compressed image ready')
   }
   if (process.env.FORSION_MAC_CHECKPOINTS) {
@@ -20,6 +19,6 @@ exports.default = async function finalizeMacDmg(event) {
   }
   const { createBlockmap } = require('app-builder-lib/out/targets/differentialUpdateInfoBuilder')
   event.updateInfo = await createBlockmap(event.file, event.target, event.packager, event.safeArtifactName)
-  await finishZip
+  if (finishZip) await finishZip.catch(error => { throw error || new Error('Updater ZIP finalization failed') })
   event.isWriteUpdateInfo = true
 }

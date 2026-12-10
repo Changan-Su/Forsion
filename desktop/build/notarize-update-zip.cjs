@@ -88,10 +88,14 @@ exports.default = async function notarizeUpdateZip(context) {
     finishZip.catch(() => {})
     return {app, finishZip}
   }
-  if (process.env.FORSION_EARLY_DMG === '1' && context.targets.some(target => target.name === 'dmg')) {
+  const dmg = context.targets.find(target => target.name === 'dmg')
+  if (process.env.FORSION_EARLY_DMG === '1' && process.env.FORSION_MAC_CHECKPOINTS &&
+      dmg?.options.format === 'ULFO' && !dmg.options.sign &&
+      !(await require('dmg-builder/out/dmgLicense').addLicenseToDmg(packager, dmg.options.license))) {
     // The DMG target first copies the immutable signed app. Its completed hook
     // joins Apple's result before either final installation artifact is released.
-    pendingImages.set(packager, stapleAndFinishZip)
+    pendingImages.set(dmg, {stapleAndFinishZip, options:dmg.options})
+    dmg.options = {...dmg.options, format:'UDRW', shrink:false}
     return
   }
   const {finishZip} = await stapleAndFinishZip()
@@ -103,9 +107,10 @@ exports.default = async function notarizeUpdateZip(context) {
 }
 
 const pendingImages = new WeakMap()
-exports.takePendingImage = function takePendingImage(packager) {
-  const finish = pendingImages.get(packager)
-  if (!finish) throw new Error('Writable DMG is missing its notarization submission')
-  pendingImages.delete(packager)
-  return finish
+exports.takePendingImage = function takePendingImage(dmg) {
+  const pending = pendingImages.get(dmg)
+  if (!pending) throw new Error('Writable DMG is missing its notarization submission')
+  pendingImages.delete(dmg)
+  dmg.options = pending.options
+  return pending.stapleAndFinishZip
 }

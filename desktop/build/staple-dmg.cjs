@@ -6,7 +6,7 @@ const path = require('node:path')
 const {promisify} = require('node:util')
 const exec = promisify(execFile)
 
-module.exports = async function stapleDmg(file, signedApp) {
+module.exports = async function stapleDmg(file, signedApp, shrink) {
   const work = await fs.mkdtemp(path.join(path.dirname(file), '.dmg-final-'))
   const mount = path.join(work, 'volume')
   const output = path.join(work, 'compressed.dmg')
@@ -25,12 +25,19 @@ module.exports = async function stapleDmg(file, signedApp) {
         await exec('hdiutil', ['detach', mount, '-force'])
       }
     }
-    await exec('hdiutil', ['convert', file, '-format', 'ULFO', '-o', output])
+    if (shrink) await exec('hdiutil', ['resize', '-quiet', '-sectors', 'min', file])
+    const level = process.env.ELECTRON_BUILDER_COMPRESSION_LEVEL || '9'
+    const compression = Number(level) ? ['-imagekey', 'lzfse-level=' + level] : []
+    await exec('hdiutil', ['convert', file, '-format', 'ULFO', '-o', output, ...compression])
     await fs.rename(output, file)
   } finally {
     // Never recursively remove a path that could still be mounted.
-    await fs.rm(output, {force:true})
-    await fs.rmdir(mount)
-    await fs.rmdir(work)
+    try {
+      await fs.rm(output, {force:true})
+      await fs.rmdir(mount)
+      await fs.rmdir(work)
+    } catch (error) {
+      console.warn('[mac-dmg] Could not remove temporary image directory:', error.message)
+    }
   }
 }
