@@ -507,10 +507,14 @@ const MAX_DONE_ACKS = 2000
 // 只在「未耗尽→耗尽」的状态迁移上弹一次(时间节流会吞真通知又重复旧通知,codex2#10);
 // busy 闸防并发 done 重复请求。直连 key 的 run 不消耗托管额度,查询本身无副作用。
 let quotaCheckBusy = false
+let quotaErrorRefreshPending = false
 let lastQuotaExhaustState = ''
 function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: string) => string, announce = true): void {
   if (typeof window === 'undefined' || !window.tangu?.accountQuota) return
-  if (quotaCheckBusy) return
+  if (quotaCheckBusy) {
+    if (!announce) quotaErrorRefreshPending = true
+    return
+  }
   quotaCheckBusy = true
   const generation = host.authGen()
   const pointsToken = pointsReadToken()
@@ -532,7 +536,14 @@ function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: 
       tanguQuotaPrompt('run-toast', 'shown') // 匿名遥测 v3:run 收尾那条额度提示露出一次(toast 上没有按钮,只计露出)
     }
     lastQuotaExhaustState = state
-  }).catch(() => {}).finally(() => { if (generation === host.authGen()) quotaCheckBusy = false })
+  }).catch(() => {}).finally(() => {
+    if (generation !== host.authGen()) return
+    quotaCheckBusy = false
+    if (quotaErrorRefreshPending) {
+      quotaErrorRefreshPending = false
+      checkQuotaExhausted(toast, tr, false)
+    }
+  })
 }
 // 卡死兜底:SSE 偶尔丢「终止帧」(后端 run 挂死/被 orphan janitor 标失败但事件没进流)→ 助手消息永远停在
 // streaming。看门狗周期性查:该 run 已不在后端活跃集 → 重载消息收尾(有内容标 done,无则 error),解除卡死。
@@ -1566,6 +1577,7 @@ const focusKey = (): TargetKey => targetKeyOf(focusRef())
 /** 换号(onAuthChanged)时 Tangu 这一侧的模块级状态复位:额度提示的去重、已拉过历史的会话集合。 */
 export function resetTanguAuthScope(): void {
   quotaCheckBusy = false
+  quotaErrorRefreshPending = false
   lastQuotaExhaustState = ''
   loadedHistory.clear()
   tailPages.clear()

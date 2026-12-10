@@ -141,11 +141,17 @@ export function quotaAdvisoryFor(quota: AccountQuotaView | null | undefined): Qu
     { period: 'weekly' as const, pct: remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) },
   ].filter((item): item is { period: 'daily' | 'weekly'; pct: number } => item.pct !== null)
   if (!candidates.length) return null
-  const priority = (period: QuotaAdvisory['period']): number => {
+  const graceRemaining = (period: QuotaAdvisory['period']): number => {
     const overdraft = quotaOverdraftFor(quota, period)
-    return overdraft?.capped ? 2 : overdraft && overdraft.borrowed > 0 ? 1 : 0
+    if (!overdraft) return Infinity
+    return overdraft.capped ? 0 : overdraft.allowance - overdraft.borrowed
   }
-  candidates.sort((a, b) => a.pct - b.pct || (a.pct === 0 ? priority(b.period) - priority(a.period) : 0))
+  candidates.sort((a, b) => {
+    if (a.pct !== 0 || b.pct !== 0) return a.pct - b.pct
+    const left = graceRemaining(a.period)
+    const right = graceRemaining(b.period)
+    return left === right ? 0 : left - right
+  })
   const tightest = candidates[0]
   const threshold = tightest.pct <= 0 ? 0
     : tightest.pct <= 5 ? 5

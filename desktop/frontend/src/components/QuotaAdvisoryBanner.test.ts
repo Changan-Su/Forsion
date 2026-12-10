@@ -176,6 +176,8 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
     await mount()
     expect(host.textContent).toContain('已预支 240 / 400 点（上限 20%）')
+    await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2399, dailyUsed: 105, dailyRemaining: 0 }))
+    expect(host.textContent).toContain('已预支 399 / 400 点')
     await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="关闭额度提示"]')?.click())
     expect(banner()).toBeNull()
     await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, dailyUsed: 100, dailyRemaining: 0 }))
