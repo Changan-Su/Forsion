@@ -210,7 +210,15 @@ async function main() {
       globalThis.__miniIgnore = []; const set = w.setIgnoreMouseEvents.bind(w)
       w.setIgnoreMouseEvents = (v) => { globalThis.__miniIgnore.push(v); set(v) }
     })
-    const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini')).getContentBounds())
+    const bounds = async () => {
+      const rect = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('window=mini')).getContentBounds())
+      if (process.platform !== 'win32') return rect
+      const card = await mini.evaluate(() => {
+        const shell = document.querySelector('.mini-card-shell')
+        return shell.style.width ? shell.getBoundingClientRect().toJSON() : null
+      })
+      return card ? { x: rect.x + Math.round(card.x), y: rect.y + Math.round(card.y), width: Math.round(card.width), height: Math.round(card.height) } : rect
+    }
     const lastIgnore = () => app.evaluate(() => globalThis.__miniIgnore.at(-1))
     const parked = await bounds()
     const signalTime = Date.now()
@@ -240,8 +248,15 @@ async function main() {
       await mini.mouse.move(x, y); await mini.mouse.down()
       await mini.mouse.move(x + dx, y + dy); await pause(150) // 已捕获指针:挪出热区也算拖动
     }
+    const releaseEdge = async () => {
+      await mini.mouse.up()
+      await mini.waitForFunction(() => !document.querySelector('.mini-card-shell')?.style.width)
+    }
     const nudge = (dx, dy) => app.evaluate((_, d) => { globalThis.__miniCursor.x += d.dx; globalThis.__miniCursor.y += d.dy }, { dx, dy })
-    const fills = () => mini.evaluate(() => { const r = document.querySelector('.mini-card-shell').getBoundingClientRect(); return Math.abs(r.width - innerWidth) < 1 && Math.abs(r.height - innerHeight) < 1 })
+    const fills = (expected) => mini.evaluate(size => {
+      const { width, height } = document.querySelector('.mini-card-shell').getBoundingClientRect()
+      return Math.abs(width - (size?.width ?? innerWidth)) < 1 && Math.abs(height - (size?.height ?? innerHeight)) < 1
+    }, expected)
     const before = await bounds()
     await mini.evaluate(() => {
       window.tangu.miniResize('e', true, { x: 100, y: 100 })
@@ -262,14 +277,14 @@ async function main() {
     await dragEdge('s', 0, -200)
     const shorter = await bounds()
     check('dragging the bottom edge shrinks the card in place', shorter.height === before.height - 200 && shorter.width === before.width && shorter.x === before.x && shorter.y === before.y, JSON.stringify(shorter))
-    check('content follows the new size', await fills())
+    check('content follows the new size', await fills({ width: before.width, height: before.height - 200 }))
     check('content scrollbar stays clear of the right resize grip', await mini.evaluate(() => {
       const content = document.querySelector('.mini-card-main').getBoundingClientRect()
       const grip = document.querySelector('.mini-card-edge[data-edge="e"]').getBoundingClientRect()
       return content.right <= grip.left + 0.1
     }))
     await mini.screenshot({ path: path.join(shots, 'todo-resized.png') })
-    await mini.mouse.up(); await pause(100)
+    await releaseEdge(); await pause(100)
     // 松手后主进程要忘掉起手位置:此时再来一条不带起手的「拖动」,只能从当前光标重新起算(位移为零)
     await nudge(0, -100); await mini.evaluate(() => window.tangu.miniResize('s')); await pause(100)
     check('releasing ends the resize', JSON.stringify(shorter) === JSON.stringify(await bounds()))
@@ -289,7 +304,7 @@ async function main() {
     await setX(left + 40); await pause(900)
     check('pulled back from the edge it is free again', (await bounds()).x === left + 40)
     const beforeMinimum = await bounds()
-    await dragEdge('nw', 9999, 9999); await mini.mouse.up()
+    await dragEdge('nw', 9999, 9999); await releaseEdge()
     const smallest = await bounds()
     check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height, JSON.stringify(smallest))
     await switchTo('Tangu'); await mini.waitForSelector('.mini-tangu .t2c-ta'); await pause(300)
@@ -297,7 +312,7 @@ async function main() {
     await mini.screenshot({ path: path.join(shots, 'tangu-min.png') })
     // 拉到头也不出工作区:伸到屏幕外的卡片一挪就会被判成贴边、折成一条
     const area = await app.evaluate(({ screen, BrowserWindow }) => screen.getDisplayMatching(BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=mini')).getBounds()).workArea)
-    await dragEdge('s', 0, 9999); await mini.mouse.up()
+    await dragEdge('s', 0, 9999); await releaseEdge()
     const tallest = await bounds()
     check('the bottom edge cannot be dragged off the screen', tallest.height > 160 && tallest.y + tallest.height <= area.y + area.height, JSON.stringify({ area, tallest }))
     await dragEdge('s', 0, -9999); await mini.mouse.up()
