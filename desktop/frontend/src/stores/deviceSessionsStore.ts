@@ -169,25 +169,41 @@ function patchEntry(unitId: string, patch: Partial<DeviceEntry>): void {
 async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = false): Promise<void> {
   const id = u.id.toLowerCase()
   const cur = useDeviceSessions.getState().byUnit[id]
-  if (periodic && terminalProbe(useDeviceMarks.getState().probes[id])) return // R-32:终局态不自动重试
-  if (!u.online) { patchEntry(id, { sessions: [], loading: false }); return }
+  const { probes, sticky } = useDeviceMarks.getState()
+  const previousProbe = probes[id]
+  if (periodic && terminalProbe(previousProbe)) return // R-32:终局态不自动重试
+  if (!u.online) { patchEntry(id, EMPTY_ENTRY); return }
   // 手机还没登记:不经中继打任何一台(会触发懒登记);组头只按名册显示,行 = 空(见 statusOfUnit / 分组的提示)
-  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, { sessions: [], loading: false }); return }
-  if (u.capsLive && u.caps?.engine && u.caps.engine !== 'ready') { patchEntry(id, { sessions: [], loading: false }); return }
+  if (useDeviceSessions.getState().selfRegistered === false) { patchEntry(id, EMPTY_ENTRY); return }
+  const engine = u.capsLive ? u.caps?.engine : null
+  const verifiedStarting = engine === 'starting' && !!u.capsAt && previousProbe?.ok && previousProbe.observedCapsAt === u.capsAt
+  if (engine && engine !== 'ready' && !verifiedStarting) { patchEntry(id, EMPTY_ENTRY); return }
   if (!force && cur?.fetchedAt && Date.now() - cur.fetchedAt < DEVICE_LIST_FRESH_MS) return
-  const observedCapsAt = u.capsAt
   const t = targetForRef(unitRef(id))
   if (!t) return
   patchEntry(id, { loading: true })
+  const pendingEntry = useDeviceSessions.getState().byUnit[id]
+  const stillCurrent = (): boolean => {
+    const latest = useDeviceSessions.getState()
+    if (gen !== latest.gen || latest.byUnit[id] !== pendingEntry) return false
+    const row = unitById(id)
+    if (row?.online && row.capsAt === u.capsAt && row.capsLive === u.capsLive && row.caps?.engine === u.caps?.engine) return true
+    patchEntry(id, { loading: false })
+    return false
+  }
+  const recordProbe = (probe: ProbeResult): void => {
+    const marks = useDeviceMarks.getState()
+    if (marks.probes[id] === previousProbe && marks.sticky[id] === sticky[id]) noteDeviceProbe(id, probe)
+  }
   try {
     const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, {}, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
     let body: unknown = null
     try { body = await r.json() } catch { /* 非 JSON */ }
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (!stillCurrent()) return
     if (!r.ok) {
       const j = (body ?? {}) as { code?: unknown; state?: unknown; reason?: unknown }
       const probe = probeOfError({ status: r.status, code: j.code, state: j.state, reason: j.reason })
-      noteDeviceProbe(id, probe)
+      recordProbe(probe)
       patchEntry(id, { sessions: keepOnTransient(id, probe), fetchedAt: Date.now(), loading: false })
       return
     }
@@ -197,12 +213,12 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
       console.warn(`[device-sessions] dropped session ${row.id} listed by ${id}: that id already belongs to another location`)
       return false
     })
-    noteDeviceProbe(id, { ok: true, observedCapsAt })
+    recordProbe({ ok: true, observedCapsAt: u.capsAt })
     patchEntry(id, { sessions: rows, fetchedAt: Date.now(), loading: false })
   } catch (e) {
-    if (gen !== useDeviceSessions.getState().gen) return
+    if (!stillCurrent()) return
     const probe = probeOfError(e)
-    noteDeviceProbe(id, probe)
+    recordProbe(probe)
     patchEntry(id, { sessions: keepOnTransient(id, probe), fetchedAt: Date.now(), loading: false })
   }
 }

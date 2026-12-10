@@ -87,7 +87,10 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/agent/sessions') return send(200, { sessions: [] }) // 云端 home 引擎的会话列表(截图里别挂加载失败的 toast)
   if (!user) return send(401, { detail: 'no token' })
   if (p === '/api/units' && req.method === 'GET') {
-    return send(200, { units: [{ id: TARGET, name: 'Emu Mac', platform: 'darwin', icon: null, online: true, kind: 'desktop', lanUrl: 'http://192.168.47.1:8791', capsLive: true, capsAt: 'fixture-start', caps: { engine: 'starting', tools: [] } }] })
+    return send(200, {
+      units: [{ id: TARGET, name: 'Emu Mac', platform: 'darwin', icon: null, online: true, kind: 'desktop', lanUrl: 'http://192.168.47.1:8791', capsLive: true, capsAt: 'fixture-start', caps: { engine: 'starting', tools: [] } }],
+      fixturePadding: ' '.repeat(70 * 1024), // A roster can be larger than the identity API's default response cap.
+    })
   }
   if (p === '/api/units/register' && req.method === 'POST') {
     if (hub.registerDelayMs) await sleep(hub.registerDelayMs)
@@ -478,7 +481,7 @@ async function run() {
   // 所以判的是「中继路径都带票、设备辅助面都不带」,不是「窗口里每条都带」。
   const relayed = (x) => x.path === '/engine' || x.path.startsWith('/engine/') || x.path.startsWith('/unit/remote-access')
   check('真界面:UnitsSheet 点电脑 → 经中继 GET /unit/remote-access 与 GET /engine/agent/sessions,中继路径都带票、设备辅助面不带 → 行状态 ready',
-    opened && sub === 'ready' && byPath('/unit/remote-access').length === 1 && byPath('/engine/agent/sessions').length === 1 && sheetHits.every((x) => relayed(x) === !!x.caller),
+    opened && sub === 'ready' && byPath('/unit/remote-access').length > 0 && byPath('/engine/agent/sessions').length === 1 && sheetHits.every((x) => relayed(x) === !!x.caller),
     { opened, sub, hits: sheetHits.map((x) => `${x.method} ${x.path}${x.caller ? '' : ' (no ticket)'}`) })
   // Exercise both rows of the installed switcher. The first address is blocked by release-style HTTP policy.
   for (const via of ['lan', 'relay']) {
@@ -491,13 +494,14 @@ async function run() {
       const rows = group?.querySelectorAll('button.us-row');
       const row = rows?.[${via === 'lan' ? 0 : 1}]; if (!row || row.disabled) return false; row.click(); return true;`)
     const hits = () => ledger.slice(baseline)
+    const isViewerPage = (x) => x.path.endsWith('/proxy/?ui=mobile')
     if (via === 'relay') {
       const { hit: retry } = await waitNodes(
         nodes => nodes.find(n => /^(重试|Retry)$/i.test(n.text)),
         { timeout: 15000 },
       )
       check('installed viewer: unavailable relay shows Retry and sends no page POST',
-        clicked && retry && hits().some(x => x.path.endsWith('/proxy/')) && !hits().some(x => x.path.endsWith('/viewer-check')),
+        clicked && retry && hits().some(isViewerPage) && !hits().some(x => x.path.endsWith('/viewer-check')),
         { clicked, retry: !!retry, paths: hits().map(x => x.path) })
       hub.viewerAvailable = true
       if (retry) tapNode(retry)
@@ -506,7 +510,7 @@ async function run() {
     const visits = hits()
     const post = visits.find(x => x.path.endsWith('/viewer-check'))
     check(`installed viewer: ${via} opens owned Unit, loads JS and sends authenticated POST`,
-      clicked && visits.some(x => x.path.endsWith('/proxy/')) && visits.some(x => x.path.endsWith('/viewer-fixture.js'))
+      clicked && visits.some(isViewerPage) && visits.some(x => x.path.endsWith('/viewer-fixture.js'))
       && post?.method === 'POST' && post?.headers['x-forsion-caller'] && post?.body === '{"from":"device-page"}'
       && !visits.some(x => x.path.endsWith('/open')), { clicked, paths: visits.map(x => x.path) })
     if (via === 'relay') {

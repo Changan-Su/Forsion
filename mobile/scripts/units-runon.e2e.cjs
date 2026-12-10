@@ -252,19 +252,21 @@ async function simScenario(browser, starting = false) {
       const m = String(u).match(/\/units\/([^/]+)\/proxy(\/.*)$/)
       if (!m) return orig(u, init)
       sim.calls.push(`${(init && init.method) || 'GET'} ${m[2]}`)
-      if (m[2] === '/unit/remote-access') return json({ remoteSessions: true, principal: 'unit', caller: sim.access[Math.min(sim.i++, sim.access.length - 1)], maxApprovalMode: 'auto-edit' })
+      if (m[2] === '/unit/remote-access') return json({ remoteSessions: !sim.remoteOff, principal: 'unit', caller: sim.access[Math.min(sim.i++, sim.access.length - 1)], maxApprovalMode: 'auto-edit' })
       if (m[2] === '/unit/remote-access/request') return json({ remoteSessions: true, principal: 'unit', caller: 'pending', maxApprovalMode: 'auto-edit' })
       if (m[2] === '/engine/agent/sessions' && sim.cold) return json({ code: 'ENGINE_NOT_READY' }, 503)
       if (m[2] === '/engine/agent/sessions' || m[2] === '/engine/agent/sessions?limit=1') return json({ sessions: [] })
       return json({ detail: 'not found' }, 404)
     }
   })
-  if (starting) await page.evaluate(({ roster, ready, cold }) => {
+  if (starting) await page.evaluate(({ roster, ready, cold, remoteOff }) => {
     window.__sim.cold = cold
+    window.__sim.remoteOff = remoteOff
+    window.__sim.reg = remoteOff
     window.__sim.access = ['trusted']
     window.tangu.unitsList = async () => ({ status: 200, json: { units: roster.units.map(u => u.id === ready
       ? { ...u, capsAt: 'same-start-report', caps: { ...u.caps, engine: cold ? 'ready' : 'starting' } } : u) } })
-  }, { roster: ROSTER, ready: READY, cold: starting === 'retry' })
+  }, { roster: ROSTER, ready: READY, cold: starting === 'retry', remoteOff: starting === 'blocked' })
   await tap(page.locator('.mb-topbar [aria-label="left panel"]'))
   await page.waitForTimeout(600)
   for (const label of UNIT_LABELS) {
@@ -276,6 +278,14 @@ async function simScenario(browser, starting = false) {
   if (starting) {
     const row = page.locator(`[data-run-row="${READY}"]`)
     if (starting !== 'retry') expect(await row.getAttribute('data-status') === 'starting', 'online device initially reports starting')
+    if (starting === 'blocked') {
+      await page.waitForFunction(() => window.__sim.calls.includes('GET /unit/remote-access'))
+      const calls = await page.evaluate(() => window.__sim.calls)
+      expect(await row.getAttribute('data-status') === 'starting' && !calls.includes('GET /engine/agent/sessions?limit=1'),
+        'automatic recheck does not advertise a device with remote sessions off', calls)
+      await ctx.close()
+      return
+    }
     await tap(row)
     await page.waitForSelector(`[data-run-row="${READY}"][data-status="ready"]`, { timeout: 5000 })
     if (starting === 'retry') {
@@ -530,6 +540,7 @@ async function main() {
     await simScenario(browser)
     await simScenario(browser, true)
     await simScenario(browser, 'retry')
+    await simScenario(browser, 'blocked')
     await refusalMatrix(browser, 'zh')
     await refusalMatrix(browser, 'en')
   } catch (e) {

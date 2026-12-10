@@ -303,8 +303,17 @@ export function MobileUnitsSheet(): React.ReactElement | null {
         if (sticky[u.id] || (previous?.ok && previous.observedCapsAt === u.capsAt)
           || (previous && !previous.ok && [401, 403, 404].includes(previous.status))) continue
         try {
-          const r = await fetch(`${cloudApiBase()}/units/${encodeURIComponent(u.id)}/proxy/engine/agent/sessions?limit=1`, { signal: controller.signal })
+          const base = `${cloudApiBase()}/units/${encodeURIComponent(u.id)}/proxy`
+          const opts = { signal: controller.signal }
+          const access = await fetch(`${base}/unit/remote-access`, opts)
+          if (access.status !== 404) {
+            if (!access.ok) continue
+            const { remoteSessions, caller } = await access.json()
+            if (!remoteSessions || (caller !== 'trusted' && caller !== 'paired')) continue
+          }
+          const r = await fetch(`${base}/engine/agent/sessions?limit=1`, opts)
           if (r.ok && Array.isArray((await r.json())?.sessions) && !controller.signal.aborted &&
+              visibleRoster.current.some(latest => latest.id === u.id && latest.online && latest.capsAt === u.capsAt) &&
               !useDeviceMarks.getState().sticky[u.id] && useDeviceMarks.getState().probes[u.id] === previous)
             noteDeviceProbe(u.id, { ok: true, observedCapsAt: u.capsAt })
         } catch { /* The next roster refresh can retry while the sheet is open. */ }
@@ -497,8 +506,12 @@ export function MobileUnitsSheet(): React.ReactElement | null {
                     onClick={() => {
                       setPageError(false)
                       const open = window.tangu?.openOwnUnitPage
-                      if (open) void open({ unitId: u.id, name: u.name, lanUrl: via === 'lan' ? lanUrl : null }).catch(() => setPageError(true))
-                      else openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))
+                      const openLegacy = () => openUrl(via === 'lan' ? withSlash(lanUrl!) : guideUrl(u.id))
+                      if (!open) { openLegacy(); return }
+                      void open({ unitId: u.id, name: u.name, lanUrl: via === 'lan' ? lanUrl : null }).catch((e) => {
+                        if (e?.code === 'UNIMPLEMENTED') openLegacy()
+                        else setPageError(true)
+                      })
                     }}
                   >
                     <span className="us-row-icon">{rowIcon(u)}</span>

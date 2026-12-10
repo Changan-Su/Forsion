@@ -41,6 +41,7 @@ import java.util.concurrent.Executors;
 
 /** Top-level device viewer, without the app's Capacitor bridge. Each navigation attempt owns its WebView. */
 final class OwnUnitViewer {
+    private static final int MAX_ROSTER_BYTES = 1024 * 1024;
     private final Activity activity;
     private final String id, name, lan, apiBase, account;
     private final CallerTokens tokens;
@@ -150,7 +151,7 @@ final class OwnUnitViewer {
             int reason = R.string.unit_view_failed;
             try {
                 if (apiBase == null) throw new IllegalStateException();
-                UnitHttp.Resp roster = new UnitHttp.UrlConnection().send("GET", apiBase + "/units",
+                UnitHttp.Resp roster = new UnitHttp.UrlConnection(MAX_ROSTER_BYTES).send("GET", apiBase + "/units",
                         Collections.singletonMap("Authorization", "Bearer " + account), null);
                 if (roster.status == 401) reason = R.string.unit_view_auth;
                 if (roster.status != 200) throw new IllegalStateException();
@@ -208,6 +209,7 @@ final class OwnUnitViewer {
     private boolean live(int attempt) { return !dismissed && attempt == generation; }
 
     private void navigate(int attempt, String url, boolean direct) {
+        String pageUrl = url + "?ui=mobile";
         Uri root = Uri.parse(url);
         WebView view = new WebView(activity);
         browser = view;
@@ -240,7 +242,7 @@ final class OwnUnitViewer {
             }
             @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError ssl) {
                 handler.cancel();
-                if (url.equals(ssl.getUrl())) error(0);
+                if (pageUrl.equals(ssl.getUrl())) error(0);
             }
             @Override public void onReceivedError(WebView v, WebResourceRequest req, WebResourceError e) {
                 if (req.isForMainFrame()) error(0);
@@ -255,7 +257,7 @@ final class OwnUnitViewer {
             }
         });
         content.addView(view, new LinearLayout.LayoutParams(-1, 0, 1));
-        view.loadUrl(url);
+        view.loadUrl(pageUrl);
     }
 
     private void failed(int message) {
