@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { BrowserWindow } from 'electron'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -13,7 +14,7 @@ vi.mock('electron', () => ({
   ipcMain: { on: (key: string, cb: any) => mock.listeners.set(key, cb), handle: (key: string, cb: any) => mock.handlers.set(key, cb) },
   systemPreferences: { getAnimationSettings: mock.animation },
   shell: { tag: 'shell' },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }] },
+  BrowserWindow: { getAllWindows: vi.fn(() => [{ isDestroyed: () => false, setIcon: mock.windowIcon, webContents: { send: mock.send } }]) },
   nativeImage: {
     createFromPath: () => ({ isEmpty: () => false, tag: 'default' }),
     createFromDataURL: (url: string) => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), tag: url, toBitmap: () => Object.assign(Buffer.from([255, 255, 255, 255]), { tag: url }) }),
@@ -116,6 +117,23 @@ describe('desktop appearance persistence and OS icon', () => {
     await update({ nativeIcon: false })
     expect(mock.windowIcon).toHaveBeenLastCalledWith(expect.objectContaining({ tag: 'default' }))
     expect(mock.dock).not.toHaveBeenCalled()
+  })
+  it('retains the folder Unit main window icon when general appearance is reapplied', async () => {
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    const setWindowIcon = await registerStartupAppearance(() => true)
+    const win = { isDestroyed: () => false, setIcon: vi.fn(), webContents: { send: mock.send } }
+    const peer = { ...win, setIcon: vi.fn() }
+    const unitIcon = { isEmpty: () => false } as Electron.NativeImage
+    setWindowIcon(win as unknown as BrowserWindow, unitIcon)
+    vi.mocked(BrowserWindow.getAllWindows)
+      .mockReturnValue([win, peer] as unknown as BrowserWindow[])
+    try {
+      await update({ icon: asset })
+      expect(win.setIcon).toHaveBeenLastCalledWith(unitIcon)
+      expect(peer.setIcon).toHaveBeenLastCalledWith(expect.objectContaining({ tag: png }))
+    } finally {
+      vi.mocked(BrowserWindow.getAllWindows).mockReset()
+    }
   })
   it('hands the icon to the system in packaged builds only: at launch, on every change, and back to default', async () => {
     Object.defineProperty(process, 'platform', { value: 'darwin' })

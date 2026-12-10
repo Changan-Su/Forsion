@@ -3750,7 +3750,7 @@ app.whenReady().then(async () => {
   loadMiniLayouts() // Mini 按实体键记的位置和大小:放在最前、同步读,任何窗口 / 快捷键能开 Mini 之前就读完
   miniSessionFile = miniSessionState(join(app.getPath('userData'), 'mini-session.json'))
   savedMiniSession = miniSessionFile.read()
-  await registerStartupAppearance(isTrustedSender)
+  const setWindowIcon = await registerStartupAppearance(isTrustedSender)
   const desktopPermissions = registerDesktopPermissions({
     isTrustedSender, computerUseAvailable: PRODUCT.agentBackend, returnToApp: showMainWindow,
     // 电脑历史开着时,运行中的 helper 协议太老也判「需要更新」→ 权限卡的「更新并重启助手」把老进程换掉。
@@ -4983,6 +4983,7 @@ app.whenReady().then(async () => {
     home: homedir(),
     isMainSender: (e) => isTrustedSender(e) && !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents,
     mainWindow: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow : null),
+    setTaskbarIcon: LOCAL_UNIT && process.platform === 'win32' ? setWindowIcon : undefined,
     showMainWindow,
     spawnInstance: (o) => spawnForsionInstance(o),
     addToDesktop: (unit, o) => createWindowShortcut(LOCAL_UNIT_SHORTCUT, unit, {
