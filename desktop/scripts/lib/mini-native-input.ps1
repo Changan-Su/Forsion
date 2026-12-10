@@ -1,4 +1,4 @@
-param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground','dictation-hotkey','dictation-escape','dictation-text','dictation-click')] [string]$Action,
+param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground','dictation-hotkey','dictation-escape','dictation-text','dictation-click','dictation-activate-secondary')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
   [ValidateRange(20,500)][int]$HoverMs=100, [uint32]$OwnerPid, [long]$ForegroundWindow,
   [ValidateRange(0,6500)][int]$HoldShiftMs)
@@ -274,6 +274,24 @@ public static class MiniNativeInput {
     if(SendMessageTimeout(edit,0x000D,new UIntPtr(1024),text,2,2000,out read)==IntPtr.Zero) throw new Exception("Owned Notepad text did not respond");
     return text.ToString();
   }
+  public static void DictationActivateSecondary(long window,uint expectedPid,long previous) {
+    var hwnd=RequireOwner(window,expectedPid);
+    if(window==previous||!IsForeground(previous)) throw new Exception("Expected the first owned Notepad foreground before switching");
+    SetThreadDpiAwarenessContext(new IntPtr(-4));
+    int width=GetSystemMetrics(0);
+    if(width<720||GetSystemMetrics(1)<440) throw new Exception("Not enough space for the two owned Notepad windows");
+    ShowWindow(hwnd,9);
+    if(!SetWindowPos(hwnd,IntPtr.Zero,width-380,55,350,240,0x10)) throw new Exception("Cannot expose the secondary Notepad window");
+    Thread.Sleep(220);
+    var p=Resolve(window,45,62);
+    Move(p.x,p.y);
+    Thread.Sleep(100);
+    if(GetAncestor(WindowFromPoint(p),2)!=hwnd) throw new Exception("Physical input would miss the exposed second Notepad");
+    if(!IsForeground(previous)&&!IsForeground(window)) throw new Exception("Focus left both owned windows before the switch");
+    Send(2);Thread.Sleep(40);Send(4);
+    for(int i=0;i<15&&!IsForeground(window);i++) Thread.Sleep(50);
+    if(!IsForeground(window)) throw new Exception("Physical click did not give the second Notepad foreground");
+  }
   public static void DictationClick(long window,uint expectedPid,long foreground,int x,int y,int heldMs) {
     var hwnd=RequireOwner(window,expectedPid);
     var p=Resolve(window,x,y);
@@ -319,6 +337,7 @@ if ($Action -in 'dictation-hotkey','dictation-escape') {
 }
 if ($Action -eq 'dictation-text') { [MiniNativeInput]::DictationText([long]$Window,$OwnerPid) }
 if ($Action -eq 'dictation-click') { [MiniNativeInput]::DictationClick([long]$Window,$OwnerPid,$ForegroundWindow,$X,$Y,$HoldShiftMs) }
+if ($Action -eq 'dictation-activate-secondary') { [MiniNativeInput]::DictationActivateSecondary([long]$Window,$OwnerPid,$ForegroundWindow) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))
   [System.Windows.Forms.SendKeys]::SendWait('^+m')

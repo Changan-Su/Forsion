@@ -203,7 +203,8 @@ async function verifyWindows({ app, win, capsule, electronPid, state, registered
         await app.evaluate(({ clipboard }) => clipboard.writeText('fixture clipboard before switching'))
         const laterCapsule = await begin('target-switch')
         await waitPreview()
-        await native('activate', '-Window', replacement.hwnd)
+        await native('dictation-activate-secondary', '-Window', replacement.hwnd, '-OwnerPid', String(replacement.pid), '-ForegroundWindow', fixture.hwnd)
+        console.log(JSON.stringify({ event: 'windows-target-foreground', before: fixture, after: replacement }))
         await native('dictation-hotkey', '-Window', replacement.hwnd, '-OwnerPid', String(replacement.pid))
         const changed = await until(async () => {
           const now = await ctl('state')
