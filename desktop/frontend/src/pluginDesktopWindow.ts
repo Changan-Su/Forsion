@@ -186,6 +186,7 @@ function mount(
 
   // ── 点穿:'shape' = 鼠标在视图里的元素上才接住,空白处落到下面的应用;'none' = 整扇接住;'all' = 整扇点穿 ──
   let mode: 'shape' | 'none' | 'all' = canClickThrough ? 'shape' : 'none'
+  let modeRevision = 0
   let hitTest: ((x: number, y: number) => boolean) | null = null
   let ignoring: boolean | null = null
   let pressed = false
@@ -269,6 +270,8 @@ function mount(
       check()
       if (next !== 'shape' && next !== 'none' && next !== 'all') throw new TypeError("setClickThrough takes 'shape', 'none' or 'all'")
       mode = canClickThrough ? next : 'none'
+      modeRevision++
+      sampledPoint = null
       ignoring = null
       setIgnore(mode === 'all' ? true : mode === 'shape')
     },
@@ -322,8 +325,9 @@ function mount(
       if (!point) { clearHover(); return }
       if (cursorCapturePending || !isHit(point.x, point.y)) return
       cursorCapturePending = true
+      const revision = modeRevision
       void a.captureCursor(id, point).then(accepted => {
-        if (!accepted || !alive || mode !== 'shape') return
+        if (!accepted || !alive || modeRevision !== revision) return
         ignoring = false
         hoverPing = Date.now()
         if (lastMouseAt <= observedAt) lastPt = sampledPoint?.x === point.x && sampledPoint?.y === point.y ? point : null

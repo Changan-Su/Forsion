@@ -99,6 +99,22 @@ describe('挂进子窗', () => {
     sample('dw1', { x: 60, y: 60 }, now + 3)
     expect(api.passThrough).toHaveBeenLastCalledWith('dw1', true)
   })
+  it('keeps shape click-through active when an old capture completes after a mode change', async () => {
+    setup()
+    await openPluginDesktopWindow(req())
+    const desktop = mounted!.view.desktop!
+    desktop.setHitTest(() => true)
+    let finishCapture!: (value: boolean) => void
+    api.captureCursor.mockImplementationOnce(() => new Promise<boolean>(resolve => { finishCapture = resolve }))
+    const sample = api.onCursor.mock.calls[0][0]
+    sample('dw1', { x: 60, y: 60 }, Date.now())
+    desktop.setClickThrough('all')
+    desktop.setClickThrough('shape')
+    finishCapture(true)
+    for (let tick = 0; tick < 3; tick++) await Promise.resolve()
+    sample('dw1', { x: 60, y: 60 }, Date.now())
+    expect(api.captureCursor).toHaveBeenCalledTimes(2)
+  })
   it('surface desktop + 控制器;同 key 再开只换参数,不另开', async () => {
     setup()
     const r = await openPluginDesktopWindow(req())
