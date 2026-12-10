@@ -586,9 +586,17 @@ async function main() {
     const again7 = await win.evaluate(() => window.tangu.pluginSandbox.install())
     check('7d 装的就是这一份再点安装 → 不弹框、不重装(code same)', again7.ok === false && again7.code === 'same' && await hostBoxes() === 1, JSON.stringify({ again: again7, boxes: await hostBoxes() }))
     // 从沙箱窗口点(插件命令替用户点顶条的按钮):带 force 才重装;确认框在沙箱进程那边弹(台架让它直接回 0 号按钮「安装」),主窗不弹
-    const mtime0 = fs.statSync(path.join(home, 'plugins', PLUGIN_ID, 'main.js')).mtimeMs
+    const installedMain = path.join(home, 'plugins', PLUGIN_ID, 'main.js')
+    // CopyFile can preserve the source mtime on Windows. Mark the installed fixture explicitly so a successful
+    // replacement always has a different timestamp, even when the source and first installation matched.
+    const mark = new Date('2000-01-01T00:00:00Z')
+    fs.utimesSync(installedMain, mark, mark)
+    const mtime0 = fs.statSync(installedMain).mtimeMs
     const childInstall = await exec('command', { command: 'fixture-install', args: { force: true } })
-    const reinstalled = await until(() => fs.statSync(path.join(home, 'plugins', PLUGIN_ID, 'main.js')).mtimeMs !== mtime0, 10_000)
+    const reinstalled = await until(() => {
+      const state = fs.statSync(installedMain, { throwIfNoEntry: false })
+      return !!state && state.mtimeMs !== mtime0 && fs.readFileSync(installedMain).equals(fs.readFileSync(path.join(PLUGIN, 'main.js')))
+    }, 10_000)
     check('7e 沙箱窗口里点的(重新)安装:确认在沙箱那边,用户那份主窗上没弹框,照样装上', reinstalled && await hostBoxes() === 1, JSON.stringify({ reinstalled, boxes: await hostBoxes(), childInstall }))
     if (SHOT_DIR) { await win.waitForTimeout(600); const sh = await exec('screenshot'); saveShot('sandbox-install-receipt.jpg', sh.image) }
     writePlugin(mainJs('SBX_MARK_FOUR'))
