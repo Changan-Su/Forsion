@@ -1,6 +1,6 @@
 param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
   [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
-  [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion)
+  [ValidateRange(20,500)][int]$HoverMs=100, [switch]$VisibleRegion, [switch]$CoverProof)
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
 $mini = $env:GITHUB_WORKFLOW -eq 'probe-windows-mini-native' -and $env:GITHUB_JOB -eq 'native-mini'
@@ -88,6 +88,8 @@ public static class MiniNativeInput {
     public string phase;
     public int timeMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop;
+    public int coverMarker;
+    public long foreground,hitOwner;
   }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
   static int LightInset(Bitmap bitmap,int x,int y,int dx,int dy) {
@@ -129,7 +131,7 @@ public static class MiniNativeInput {
     // interleave with them; mark that sample unstable instead of mixing them.
     return clientBounds.Contains(crop)?crop:Rectangle.Empty;
   }
-  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,out Bitmap image) {
+  static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool coverProof,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
     if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
     var origin=Resolve(window,0,0);
@@ -147,6 +149,11 @@ public static class MiniNativeInput {
       frame.stableGeometry=validGeometry&&GetClientRect(hwnd,out next)&&next.r==client.r&&next.b==client.b&&
         nextOrigin.x==origin.x&&nextOrigin.y==origin.y&&
         VisibleBounds(hwnd,nextOrigin,next,useRegion)==card;
+      if(coverProof) {
+        frame.foreground=GetForegroundWindow().ToInt64();
+        var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
+        frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+      }
       card.Offset(-clip.X,-clip.Y);
       frame.clearBackdrop=true;
       for(int y=0;y<bitmap.Height&&frame.clearBackdrop;y++) {
@@ -157,6 +164,11 @@ public static class MiniNativeInput {
         }
       }
       using(var clientImage=bitmap.Clone(card,bitmap.PixelFormat)) {
+        if(coverProof && frame.width>17 && frame.height>75) {
+          var marker=clientImage.GetPixel(17,75);
+          if(marker.R<20 && marker.G>235 && marker.B>=140 && marker.B<=175) frame.coverMarker=1;
+          if(marker.R<20 && marker.G>=140 && marker.G<=175 && marker.B>235) frame.coverMarker=2;
+        }
         foreach(int dx in new[]{1,-1})
           foreach(int dy in new[]{1,-1})
             if(Rounded(clientImage,dx==1?0:frame.width-1,dy==1?0:frame.height-1,dx,dy)) frame.roundedCorners++;
@@ -180,14 +192,15 @@ public static class MiniNativeInput {
     readonly Rectangle backdrop;
     readonly string frameDir;
     readonly bool useRegion;
+    readonly bool coverProof;
     readonly Thread thread;
     readonly List<Frame> frames=new List<Frame>();
     readonly List<Bitmap> images=new List<Bitmap>();
     volatile bool stop;
     public volatile string phase="before";
     Exception failure;
-    public Recorder(long window,long backdropWindow,string frameDir,bool useRegion) {
-      this.window=window; this.frameDir=frameDir; this.useRegion=useRegion;
+    public Recorder(long window,long backdropWindow,string frameDir,bool useRegion,bool coverProof) {
+      this.window=window; this.frameDir=frameDir; this.useRegion=useRegion; this.coverProof=coverProof;
       Rect size; uint owner,backdropOwner;
       GetWindowThreadProcessId(new IntPtr(window),out owner);
       GetWindowThreadProcessId(new IntPtr(backdropWindow),out backdropOwner);
@@ -206,7 +219,7 @@ public static class MiniNativeInput {
         while(!stop && frames.Count<260) {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
-          frames.Add(Sample(window,backdrop,phase,start,useRegion,out image));
+          frames.Add(Sample(window,backdrop,phase,start,useRegion,coverProof,out image));
           images.Add(image);
           int delay=16-(int)watch.ElapsedMilliseconds+start;
           if(delay>0) Thread.Sleep(delay);
@@ -228,12 +241,12 @@ public static class MiniNativeInput {
     if(!GetCursorPos(out actual)||GetAncestor(WindowFromPoint(actual),2)!=new IntPtr(window))
       throw new Exception("Mouse down must hit the owned Mini window");
   }
-  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,bool useRegion) {
+  public static Frame[] Drag(long window,int x,int y,int dx,int dy,string frameDir,long backdrop,bool useRegion,bool coverProof) {
     var start=Resolve(window,x,y); var end=Resolve(window,x+dx,y+dy);
     Move(start.x,start.y);
     Thread.Sleep(120);
     RequireMiniAtPointer(window);
-    Recorder recorder=String.IsNullOrWhiteSpace(frameDir)?null:new Recorder(window,backdrop,frameDir,useRegion);
+    Recorder recorder=String.IsNullOrWhiteSpace(frameDir)?null:new Recorder(window,backdrop,frameDir,useRegion,coverProof);
     Frame[] frames=null;
     try {
       if(recorder!=null) Thread.Sleep(160);
@@ -262,7 +275,7 @@ public static class MiniNativeInput {
           Thread.Sleep(50);
         }
       } finally { Send(4); }
-      if(recorder!=null) { recorder.phase="released"; Thread.Sleep(200); }
+      if(recorder!=null) { recorder.phase="released"; Thread.Sleep(coverProof?440:200); }
     } finally { if(recorder!=null) frames=recorder.Finish(); }
     return frames??new Frame[0];
   }
@@ -287,7 +300,7 @@ if ($Action -eq 'fixture') {
 }
 if ($Action -eq 'activate') { [MiniNativeInput]::Activate([long]::Parse($Window)) }
 if ($Action -eq 'drag') {
-  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent)
+  $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow,$VisibleRegion.IsPresent,$CoverProof.IsPresent)
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
 if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }

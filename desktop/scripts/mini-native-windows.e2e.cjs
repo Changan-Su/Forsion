@@ -5,6 +5,7 @@ const electron=require('./lib/launch-electron.cjs')
 const {startStubEngine}=require('./lib/stub-engine.cjs')
 const {skipOnboarding}=require('./lib/skip-onboarding.cjs')
 const run=promisify(execFile), pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const coverNorthwest=process.env.MINI_NATIVE_COVER_NORTHWEST==='1'
 const ROOT=path.resolve(__dirname,'..'), output=path.join(ROOT,'outputs/mini-native-windows')
 async function main() {
   if(process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||
@@ -52,7 +53,7 @@ async function main() {
       main.setBounds({x:area.x,y:area.y,width:area.width,height:area.height});main.show()
       return {windows:process.getSystemVersion(),electron:process.versions.electron,version:app.getVersion(),displays:screen.getAllDisplays(),main:main.getNativeWindowHandle().readBigUInt64LE().toString(),area,displayBounds:primary.bounds,displayScale:primary.scaleFactor}
     })
-    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,...receipt},null,2))
+    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,coverNorthwest,...receipt},null,2))
     fixture=JSON.parse((await native('fixture')).stdout.trim())
     fs.writeFileSync(path.join(output,'foreground-fixture.json'),JSON.stringify(fixture,null,2))
     const geometry=()=>app.evaluate(({BrowserWindow})=>{
@@ -73,7 +74,7 @@ async function main() {
         window.__nativeEdges.push({type,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge,x:e.screenX,y:e.screenY,buttons:e.buttons})
       },true)
     })
-    const drag=async(edge,move,name,visualFixture)=>{
+    const drag=async(edge,move,name,visualFixture,coverProbe=false)=>{
       if(visualFixture) {
         await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),visualFixture.id)
         check(name+' owns the foreground before mouse down',
@@ -92,7 +93,7 @@ async function main() {
       let frames
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
-          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[])])
+          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[]),...(coverProbe?['-CoverProof']:[])])
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
@@ -191,19 +192,56 @@ async function main() {
           stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       }
       await place()
-      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture)
-      const {before,after,frames}=northwest
-      const stable=frames.filter(frame=>frame.stableGeometry)
-      const backing=backingDuringDrag(stable)
-      check('northwest compositor follows the pointer while both opposite edges stay anchored',
-        closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
-        closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
-        {before,after},true)
-      check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
-        backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
-        {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
-      check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
-        stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+      const cover=coverNorthwest ? require('./lib/mini-cover-proof.cjs') : null
+      try {
+        if(cover) {
+          const radius=await mini.locator('.mini-card-shell').evaluate(card=>
+            parseFloat(getComputedStyle(card).borderTopLeftRadius)*card.getBoundingClientRect().width/card.offsetWidth)
+          await cover.attachCoverProof(app,radius)
+        }
+        const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture,coverNorthwest)
+        const {before,after,frames}=northwest
+        const firstRelease=frames.find(frame=>frame.phase==='released')
+        const originalWindow=coverNorthwest
+          ? frames.filter(frame=>frame.phase!=='released'||(firstRelease&&frame.timeMs-firstRelease.timeMs<200))
+          : frames
+        const stable=originalWindow.filter(frame=>frame.stableGeometry)
+        const backing=backingDuringDrag(stable)
+        check('northwest compositor follows the pointer while both opposite edges stay anchored',
+          closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
+          closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
+          {before,after},true)
+        check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
+          backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&stable.every(visuallyWhole),
+          {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+        check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
+          stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+        if(cover) {
+          const state=await cover.readCoverProof(app)
+          const hwnd=Number(state.owner)
+          const both=frames.filter(frame=>frame.stableGeometry&&frame.coverMarker)
+          const firstBacking=stable.find(frame=>frame.clientWidth>before.width&&frame.clientHeight>before.height)
+          const firstCompact=frames.find(frame=>frame.stableGeometry&&frame.phase==='released'&&
+            closeEnough(frame.clientWidth,after.width)&&closeEnough(frame.clientHeight,after.height))
+          const lastMarker=frames.findLastIndex(frame=>frame.phase==='released'&&frame.coverMarker===2)
+          const uncovered=lastMarker<0?[]:frames.slice(lastMarker+1).filter(f=>f.phase==='released'&&f.stableGeometry&&f.coverMarker===0)
+          const final=uncovered.at(-1)
+          fs.writeFileSync(path.join(output,'northwest-cover.json'),JSON.stringify({state,firstBacking,firstCompact,final},null,2))
+          check('native cover preserves the first backing and compact transition frames',
+            firstBacking?.coverMarker===1&&firstCompact?.coverMarker===2&&
+              [firstBacking,firstCompact].every(frame=>visuallyWhole(frame)&&headerAligned(frame)),
+            {firstBacking,firstCompact},true)
+          check('native cover does not activate or intercept the underlying Mini',
+            both.length>=2&&both.every(frame=>frame.hitOwner===hwnd)&&
+            state.reports.length===2&&state.reports.every(r=>r.shown&&r.preservedFocus&&frames.every(frame=>frame.foreground!==Number(r.hwnd))),
+            {state,covered:both.map(frame=>({phase:frame.phase,kind:frame.coverMarker,focus:frame.foreground,hit:frame.hitOwner}))},true)
+          check('native cover exits after compact paint while native release retains the whole card',
+            state.errors.length===0&&state.resetSeen&&state.reports.length===2&&state.reports.every(r=>r.removed)&&
+            state.reports.some(r=>r.label==='release'&&r.compactRenderer)&&uncovered.length>=2&&
+            uncovered.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&frames[lastMarker].timeMs-firstRelease.timeMs<=350,
+            {state,firstRelease,final},true)
+        }
+      } finally { if(cover) await cover.restoreCoverProof(app) }
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

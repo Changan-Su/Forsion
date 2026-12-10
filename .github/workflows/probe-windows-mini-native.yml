@@ -1,6 +1,11 @@
 name: probe-windows-mini-native
 on:
   workflow_dispatch:
+    inputs:
+      cover_northwest:
+        description: Test a click-through frame cover for northwest HWND transitions
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -29,6 +34,8 @@ jobs:
       - name: Verify real native mouse resizing
         timeout-minutes: 5
         working-directory: desktop
+        env:
+          MINI_NATIVE_COVER_NORTHWEST: ${{ inputs.cover_northwest && '1' || '0' }}
         run: |
           New-Item -ItemType Directory -Force outputs/mini-native-windows | Out-Null
           node scripts/mini-native-windows.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log
