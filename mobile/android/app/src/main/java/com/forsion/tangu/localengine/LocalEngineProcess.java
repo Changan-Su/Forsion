@@ -137,14 +137,23 @@ final class LocalEngineProcess {
      * overall, however slowly the other side drips its status line. Only the status line is read.
      */
     static int status(int port, String path, String bearer, int timeoutMs) {
+        return requestStatus(port, "GET", path, bearer, null, timeoutMs);
+    }
+
+    static int putHumanSync(int port, String bearer, boolean on, int timeoutMs) {
+        return requestStatus(port, "PUT", "/agent/phone/human-sync", bearer, "{\"on\":" + on + "}", timeoutMs);
+    }
+
+    private static int requestStatus(int port, String method, String path, String bearer, String body, int timeoutMs) {
         if (port <= 0) return -1;
         long end = System.nanoTime() + Math.max(1, timeoutMs) * 1_000_000L;
         try (Socket s = new Socket()) {
             s.connect(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), (int) Math.max(1, Math.min(3000, timeoutMs)));
             OutputStream o = s.getOutputStream();
-            o.write(("GET " + path + " HTTP/1.0\r\nHost: 127.0.0.1:" + port + "\r\n"
+            o.write((method + " " + path + " HTTP/1.0\r\nHost: 127.0.0.1:" + port + "\r\n"
                     + (bearer == null ? "" : "Authorization: Bearer " + bearer + "\r\n")
-                    + "Connection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    + (body == null ? "" : "Content-Type: application/json\r\nContent-Length: " + body.length() + "\r\n")
+                    + "Connection: close\r\n\r\n" + (body == null ? "" : body)).getBytes(StandardCharsets.US_ASCII));
             o.flush();
             InputStream in = s.getInputStream();
             byte[] buf = new byte[12]; // "HTTP/1.1 200"
@@ -183,6 +192,15 @@ final class LocalEngineProcess {
             try { process.waitFor(2, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
         }
         Log.i(TAG, "stopped (graceful=" + exited + ")");
+    }
+
+    void stopImmediately() {
+        stopping = true;
+        for (int child : childrenOf(prootPid)) {
+            try { Os.kill(child, OsConstants.SIGKILL); } catch (Exception e) { Log.w(TAG, "KILL " + child + " " + e); }
+        }
+        process.destroyForcibly();
+        try { process.waitFor(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     /** Last lines the engine printed (diagnostics for the failure view; never contains the token). */

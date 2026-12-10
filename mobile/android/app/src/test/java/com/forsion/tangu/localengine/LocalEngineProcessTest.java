@@ -94,6 +94,37 @@ public class LocalEngineProcessTest {
         }
     }
 
+    @Test
+    public void sendsTheSavedPhoneSettingToTheRunningEngineAndReturnsItsStatus() throws Exception {
+        for (int code : new int[]{204, 404, 500}) {
+            try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+                final String[] request = new String[1];
+                Thread worker = new Thread(() -> {
+                    try (Socket socket = server.accept()) {
+                        socket.setSoTimeout(2000);
+                        var in = new java.io.BufferedReader(new java.io.InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+                        StringBuilder headers = new StringBuilder();
+                        for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) headers.append(line).append('\n');
+                        char[] body = new char[12];
+                        for (int offset = 0; offset < body.length; ) {
+                            int length = in.read(body, offset, body.length - offset);
+                            if (length < 0) throw new java.io.EOFException();
+                            offset += length;
+                        }
+                        request[0] = headers.append(body).toString();
+                        socket.getOutputStream().write(("HTTP/1.1 " + code + " Response\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+                    } catch (java.io.IOException ignored) {}
+                });
+                worker.start();
+                assertEquals(code, LocalEngineProcess.putHumanSync(server.getLocalPort(), "fixture-local-token", false, 3000));
+                worker.join(3000);
+                assertTrue(request[0].startsWith("PUT /agent/phone/human-sync HTTP/1.0\n"));
+                assertTrue(request[0].contains("\nAuthorization: Bearer fixture-local-token\n"));
+                assertTrue(request[0].endsWith("\n{\"on\":false}"));
+            }
+        }
+    }
+
     /** A status line dripped a byte at a time cannot hold the probe past its budget. */
     @Test
     public void statusIsBoundedOverall() throws Exception {
