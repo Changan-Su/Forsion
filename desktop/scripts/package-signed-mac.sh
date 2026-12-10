@@ -25,9 +25,10 @@ wait_for() {
 engine=$!
 ( wait_for updater && bash scripts/verify-mac-delivery.sh ) &
 updater=$!
+# The image is immutable before electron-builder computes its updater blockmap.
+( wait_for image && VERIFY_MAC_DMG_SIGNATURE=1 node scripts/penzor-packaged.check.cjs ) &
+installed=$!
 wait "$builder"
-# Install and launch the final, compressed DMG on the same native runner.
-VERIFY_MAC_DMG_SIGNATURE=1 node scripts/penzor-packaged.check.cjs
 status=0
-for pid in "$engine" "$updater"; do wait "$pid" || status=1; done
+for pid in "$engine" "$updater" "$installed"; do wait "$pid" || status=1; done
 exit "$status"

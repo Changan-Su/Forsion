@@ -37,7 +37,13 @@ function verifyReceipt(expected, branch) {
   }
 }
 
-if (require.main === module) {
+if (require.main === module && process.argv[2] === '--verify-receipt') {
+  const expected = JSON.parse(fs.readFileSync(0, 'utf8'))
+  assert.equal(expected.repo, process.env.GITHUB_REPOSITORY)
+  assert.equal(expected.commit, process.env.GITHUB_SHA)
+  assert.equal(expected.run, process.env.SOURCE_RUN)
+  verifyReceipt(expected, process.env.GITHUB_REF_NAME)
+} else if (require.main === module) {
   const {GITHUB_REPOSITORY: repo, SOURCE_BRANCH: branch} = process.env
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
   const api = url => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url], {encoding:'utf8'}))

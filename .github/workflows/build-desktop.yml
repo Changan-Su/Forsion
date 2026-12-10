@@ -20,6 +20,10 @@ on:
         description: Optional ID of the empty, exact-commit rehearsal draft created by the operator
         type: string
         required: false
+      prefetch_candidate_run:
+        description: Start preparing the specified candidate's draft while its jobs are still running
+        type: string
+        required: false
       build_target:
         description: Candidate platform scope (all release gates still run)
         type: choice
@@ -49,7 +53,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SOURCE_BRANCH: ${{ github.event_name == 'push' && github.event.repository.default_branch || github.ref_name }}
-        run: node desktop/scripts/find-release-candidate.cjs
+          PREFETCH: ${{ github.event_name == 'workflow_dispatch' && inputs.rehearse_promotion && inputs.prefetch_candidate_run || '' }}
+          DRAFT_ID: ${{ inputs.rehearsal_draft_id }}
+        run: |
+          if [[ -n "$PREFETCH" ]]; then
+            [[ "$PREFETCH" =~ ^[0-9]+$ && "$DRAFT_ID" =~ ^[0-9]+$ ]] || exit 1
+            echo "run=$PREFETCH" >> "$GITHUB_OUTPUT"
+          else
+            node desktop/scripts/find-release-candidate.cjs
+          fi
 
   # 门禁一:发版身份(纯 node,不装依赖)。全量单测在 unit-tests.yml(下面 unit-tests 经 workflow_call 调它)。
   # 任一失败则 release 不执行(build 与它们并行,不等它们)。
@@ -68,7 +80,7 @@ jobs:
           node-version: 24.22.1
 
       - name: Independent release policy tests
-        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
+        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/check-staged-release.test.cjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
 
       # Desktop and engine versions are independent; validate the bundled engine in its own release history.
       - name: Desktop and bundled engine release identities
@@ -704,13 +716,20 @@ jobs:
       ((needs.candidate.result == 'success' && needs.candidate.outputs.run != '') ||
        (needs.unit-tests.result == 'success' && needs.build.result == 'success' && needs.release-metadata.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.prefetch_candidate_run != '' && 75 || 20 }}
     concurrency:
       group: ${{ github.event_name == 'push' && 'desktop-github-release' || format('desktop-draft-{0}', github.run_id) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - name: Prefetch archives and verify the completed candidate's signed receipt
+        if: github.event_name == 'workflow_dispatch' && inputs.prefetch_candidate_run != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
+        run: python3 desktop/scripts/prefetch-release.py
       - name: Download all installers
+        if: github.event_name != 'workflow_dispatch' || !inputs.prefetch_candidate_run
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
@@ -759,14 +778,25 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRAFT_ID: ${{ inputs.rehearsal_draft_id }}
           SOURCE_RUN: ${{ needs.candidate.outputs.run }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [[ -n "$DRAFT_ID" ]]; then
             [[ "$DRAFT_ID" =~ ^[0-9]+$ ]]
-            draft="rehearsal-$SOURCE_RUN"
-            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" | jq -e \
-              --arg tag "$draft" --arg sha "$GITHUB_SHA" \
-              '.draft and .tag_name == $tag and .target_commitish == $sha and (.assets | length == 0)' >/dev/null
+            metadata=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID")
+            draft=$(jq -er --arg sha "$GITHUB_SHA" 'select(.draft and .target_commitish == $sha and (.assets | length == 0)) | .tag_name' <<<"$metadata")
+            if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
+              version=$(node -p "require('./desktop/package.json').version")
+              [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" && "$draft" == "v$version" ]] || exit 1
+              # Only a future release can be staged; an existing Git tag owns its release.
+              tag_refs=$(git ls-remote --tags origin "refs/tags/$draft")
+              [[ -z "$tag_refs" ]] || exit 1
+            fi
             gh release upload "$draft" artifacts/*
+            if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
+              material_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID/assets" --jq '.[] | select(.name == "build-materials.json") | .id')
+              [[ "$material_id" =~ ^[0-9]+$ ]] || exit 1
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$material_id" -f label="Verified candidate $SOURCE_RUN $GITHUB_SHA" > /dev/null
+            fi
           else
             draft="rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
             gh release create "$draft" artifacts/* --draft --target "$GITHUB_SHA" --title "Packaging rehearsal $GITHUB_RUN_ID" --notes "Full-platform timing rehearsal."
@@ -777,10 +807,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
         run: |
           # Fail closed if the current latest cannot be read. Backfilled older versions must not replace it.
           LATEST_TAG=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
           RELEASE_FLAGS=$(node desktop/scripts/release-channel.mjs "$TAG" "$LATEST_TAG")
+          # A version draft can be prepared privately during preflight. The tag
+          # still independently verifies and attests the candidate before publication.
+          staged=$(gh api graphql -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" -f tag="$TAG" \
+            -f query='query($owner:String!,$repo:String!,$tag:String!){repository(owner:$owner,name:$repo){release(tagName:$tag){isDraft databaseId}}}' \
+            --jq '.data.repository.release | select(.isDraft) | .databaseId')
+          if [[ -n "$staged" ]]; then
+            # Only publish a draft that the operator staged through this verified candidate.
+            verified=$(gh api "repos/$GH_REPO/releases/$staged/assets" --jq '.[] | select(.name == "build-materials.json") | .label')
+            if [[ -z "$SOURCE_RUN" || "$verified" != "Verified candidate $SOURCE_RUN $GITHUB_SHA" ]]; then
+              # Preserve the existing tag rerun behavior for operator-managed drafts.
+              gh release upload "$TAG" artifacts/* --clobber
+              exit 0
+            fi
+            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs
+            gh release upload "$TAG" artifacts/release-materials.json --clobber
+            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs --final
+            gh release edit "$TAG" --draft=false --prerelease=false --verify-tag $RELEASE_FLAGS
+            exit 0
+          fi
           # 已存在则补传并覆盖资产(支持重跑);不存在则新建(自动生成发布说明)。
           gh release create "$TAG" artifacts/* --title "Forsion $TAG" --generate-notes $RELEASE_FLAGS \
             || gh release upload "$TAG" artifacts/* --clobber
