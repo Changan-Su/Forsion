@@ -42,13 +42,16 @@ async function verifyWindowsNativeInput(app, win, petId) {
   ], { windowsHide: true, timeout: 20000 })).stdout.trim()
   const scene = await app.evaluate(async ({ BrowserWindow }, id) => {
     const pet = BrowserWindow.fromId(id)
+    const main = BrowserWindow.getAllWindows().find(w => !w.webContents.getURL().includes('window=') && w.webContents.getURL() !== 'about:blank')
+    const wasVisible = main.isVisible()
+    main.hide()
     const start = pet.getContentBounds()
     const backdrop = new BrowserWindow({ x: start.x - 80, y: start.y - 100, width: 440, height: 350, show: false })
     await backdrop.loadURL('data:text/html,<title>Native backdrop</title><body style="background:%2370ada9; margin:0">Click-through target</body>')
     await backdrop.webContents.executeJavaScript(`window.nativeClicks = []; addEventListener('click', e => window.nativeClicks.push({ trusted: e.isTrusted, x: e.clientX, y: e.clientY }))`)
     backdrop.show()
     const hwnd = w => w.getNativeWindowHandle().readBigUInt64LE().toString()
-    return { pet: hwnd(pet), start, backdrop: hwnd(backdrop), backdropId: backdrop.id, under: backdrop.getContentBounds() }
+    return { pet: hwnd(pet), start, backdrop: hwnd(backdrop), backdropId: backdrop.id, under: backdrop.getContentBounds(), mainId: main.id, wasVisible }
   }, petId)
   try {
     await win.evaluate(() => {
@@ -87,7 +90,7 @@ async function verifyWindowsNativeInput(app, win, petId) {
     const moved = await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).getContentBounds(), petId)
     const dragged = await petEvents()
     check('trusted held motion drags the native plugin window and retains underlying focus',
-      [ 'pointerdown', 'drag', 'pointerup' ].every(type => dragged.some(e => e.type === type && e.trusted)) &&
+      ['pointerdown', 'drag', 'pointerup'].every(type => dragged.some(e => e.type === type && e.trusted)) &&
       Math.abs(moved.x - scene.start.x - 68) <= 2 && Math.abs(moved.y - scene.start.y - 50) <= 2 &&
       moved.width === scene.start.width && moved.height === scene.start.height && await ownsFocus(), JSON.stringify({ moved, dragged }))
     const evidence = path.join(ROOT, 'outputs/desktop-window-native')
@@ -95,7 +98,10 @@ async function verifyWindowsNativeInput(app, win, petId) {
     fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged }, null, 2))
     await native('capture', ['-Path', path.join(evidence, 'native-desktop.png')])
   } finally {
-    await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.destroy(), scene.backdropId)
+    await app.evaluate(({ BrowserWindow }, { backdropId, mainId, wasVisible }) => {
+      BrowserWindow.fromId(backdropId)?.destroy()
+      if (wasVisible) BrowserWindow.fromId(mainId)?.showInactive()
+    }, scene)
     await win.evaluate(({ x, y }) => {
       const r = window.__dw['dw-probe'].views[0]
       r.nativeDrag = false

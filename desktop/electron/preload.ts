@@ -806,6 +806,11 @@ const api = {
       ipcRenderer.on('desktopWindow:closed', listener)
       return () => ipcRenderer.removeListener('desktopWindow:closed', listener)
     },
+    onCursor: (cb: (id: string, point: import('../shared/desktopWindow').DesktopPoint | null) => void): (() => void) => {
+      const listener = (_e: unknown, id: string, point: import('../shared/desktopWindow').DesktopPoint | null): void => cb(id, point)
+      ipcRenderer.on('desktopWindow:cursor', listener)
+      return () => ipcRenderer.removeListener('desktopWindow:cursor', listener)
+    },
     onScreensChanged: (cb: (screens: import('../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../shared/desktopWindow').DesktopRect>) => void): (() => void) => {
       const listener = (_e: unknown, screens: import('../shared/desktopWindow').DesktopScreen[], placed?: Record<string, import('../shared/desktopWindow').DesktopRect>): void => cb(screens, placed ?? {})
       ipcRenderer.on('desktopWindow:screensChanged', listener)

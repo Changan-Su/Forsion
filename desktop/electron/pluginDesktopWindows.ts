@@ -20,9 +20,9 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { BrowserWindow, BrowserWindowConstructorOptions, HandlerDetails, WebContents } from 'electron'
 import {
-  DESKTOP_WINDOW_FRAME_PREFIX, DESKTOP_WINDOW_LIMIT, clampDesktopBounds, clampDesktopSize, defaultDesktopBounds, desktopWindowIdent,
+  DESKTOP_WINDOW_CHANNELS, DESKTOP_WINDOW_FRAME_PREFIX, DESKTOP_WINDOW_LIMIT, clampDesktopBounds, clampDesktopSize, defaultDesktopBounds, desktopWindowIdent,
   normalizePrepareRequest, screenOf,
-  type DesktopRect, type DesktopScreen, type DesktopWindowGrant, type DesktopWindowPrepareReply,
+  type DesktopPoint, type DesktopRect, type DesktopScreen, type DesktopWindowGrant, type DesktopWindowPrepareReply,
 } from '../shared/desktopWindow'
 
 export interface DesktopWindowRow { id: string; pluginId: string; pluginName: string; title: string; visible: boolean }
@@ -36,6 +36,7 @@ export interface PluginDesktopDeps {
   screens(): DesktopScreen[]
   /** 鼠标所在那块屏的工作区:第一次开、没记住位置时放这里。 */
   cursorWorkArea(): DesktopRect
+  cursorPoint?(): DesktopPoint
   /** 第一次询问(挂主窗的对话框):true = 允许。 */
   confirm(plugin: { id: string; name: string }): Promise<boolean>
   /** 名册变了(托盘重建)。 */
@@ -63,6 +64,7 @@ interface Entry {
   /** 宿主已叫它关、Electron 还没关完:不再算「开着」(同 key 能马上重开)、不算上限。 */
   closing: boolean
   ignoring: boolean
+  cursorInside: boolean
   /** mac:鼠标进到宠物上那一刻的前台应用(松手后交还)。 */
   front: number | null
   frontAt: number
@@ -106,6 +108,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   const clickThrough = d.platform === 'darwin' || d.platform === 'win32'
   let hiddenAll = false
   let seq = 0
+  let cursorTimer: ReturnType<typeof setInterval> | undefined
 
   // ── 位置记忆:启动后第一次用时读一次;读不出来 = 本次运行都不写回 ──
   let positions: Record<string, DesktopRect> | null = null
@@ -171,6 +174,37 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
 
   const alive = (e: Entry): boolean => !!e.win && !e.win.isDestroyed()
   const live = (e: Entry): boolean => alive(e) && !e.closing
+  // Windows' forwarded mouse moves can stop while the window is click-through.
+  // Sample once for all live plugin windows and send only their local coordinates.
+  const sampleCursor = (): void => {
+    const contents = d.mainContents()
+    if (!contents || contents.isDestroyed() || !d.cursorPoint) return
+    const cursor = d.cursorPoint()
+    for (const e of entries.values()) {
+      const win = e.win
+      let point: DesktopPoint | null = null
+      if (win && live(e) && win.isVisible()) {
+        const bounds = win.getContentBounds()
+        const x = cursor.x - bounds.x, y = cursor.y - bounds.y
+        if (x >= 0 && y >= 0 && x < bounds.width && y < bounds.height) {
+          const zoom = win.webContents.getZoomFactor()
+          point = { x: x / zoom, y: y / zoom }
+        }
+      }
+      if (point || e.cursorInside) contents.send(DESKTOP_WINDOW_CHANNELS.cursor, e.id, point)
+      e.cursorInside = point !== null
+    }
+  }
+  const updateCursorPolling = (): void => {
+    if (d.platform !== 'win32' || !d.cursorPoint) return
+    if (!hiddenAll && entries.size) {
+      cursorTimer ??= setInterval(sampleCursor, 50).unref()
+    } else if (cursorTimer) {
+      clearInterval(cursorTimer)
+      cursorTimer = undefined
+      sampleCursor()
+    }
+  }
   const byIdent = (ident: string): Entry | undefined => [...entries.values()].find((e) => e.ident === ident && live(e))
   const countOf = (pluginId: string): number =>
     [...entries.values()].filter((e) => e.pluginId === pluginId && live(e)).length + [...pending.values()].filter((e) => e.pluginId === pluginId).length
@@ -213,7 +247,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     }
     const e: Entry = {
       id: `dw${++seq}`, ident, pluginId: req.pluginId, pluginName: req.pluginName, key: req.key, title: req.title,
-      frameName: `${DESKTOP_WINDOW_FRAME_PREFIX}${randomUUID()}`, pin: req.pin, bounds, userBounds, win: null, closing: false, ignoring: false, front: null, frontAt: 0, expire: null,
+      frameName: `${DESKTOP_WINDOW_FRAME_PREFIX}${randomUUID()}`, pin: req.pin, bounds, userBounds, win: null, closing: false, ignoring: false, cursorInside: false, front: null, frontAt: 0, expire: null,
     }
     e.expire = setTimeout(() => { if (pending.get(e.frameName) === e) pending.delete(e.frameName) }, PENDING_MS)
     pending.set(e.frameName, e)
@@ -263,6 +297,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     win.on('closed', () => {
       if (entries.get(e.id) !== e) return
       entries.delete(e.id)
+      updateCursorPolling()
       remember(e)
       persistNow()
       const m = d.mainContents()
@@ -270,6 +305,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       d.onChanged()
     })
     if (!hiddenAll) win.showInactive()
+    updateCursorPolling()
     remember(e)
     d.onChanged()
   }
@@ -364,6 +400,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       if (hidden) e.win!.hide()
       else e.win!.showInactive()
     }
+    updateCursorPolling()
     d.onChanged()
   }
 

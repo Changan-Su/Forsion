@@ -20,7 +20,7 @@ import { pluginText } from '@amadeus/plugins/pluginText'
 import type { PluginDesktopWindowController, PluginViewLayout } from '@amadeus/plugins/types'
 import { currentLocale } from './i18n'
 import { windowKind } from './windowKind'
-import { clampDesktopBounds, desktopWindowIdent, screenOf, type DesktopRect, type DesktopScreen } from '../../shared/desktopWindow'
+import { clampDesktopBounds, desktopWindowIdent, screenOf, type DesktopPoint, type DesktopRect, type DesktopScreen } from '../../shared/desktopWindow'
 
 type Api = NonNullable<NonNullable<typeof window.tangu>['desktopWindow']>
 
@@ -31,6 +31,7 @@ interface Rec {
   win: Window
   params: Record<string, unknown>
   setParams(next: Record<string, unknown>): void
+  sampleCursor(point: DesktopPoint | null): void
   close(): void
   closed: Promise<void>
 }
@@ -49,6 +50,7 @@ function wire(a: Api): void {
   if (wired) return
   wired = true
   a.onClosed((id) => byId.get(id)?.close())
+  a.onCursor((id, point) => byId.get(id)?.sampleCursor(point))
   a.onScreensChanged((screens, placed) => { latestScreens = screens; for (const fn of screenListeners) fn(placed ?? {}) })
 }
 let latestScreens: DesktopScreen[] = []
@@ -305,6 +307,11 @@ function mount(
     ident, id, pluginId, win, closed, close,
     get params() { return params },
     setParams(next) { params = { ...next }; for (const fn of paramListeners) fn({ ...params }) },
+    sampleCursor(point) {
+      if (!point) { onLeave(); return }
+      lastPt = point
+      evaluate(point.x, point.y)
+    },
   }
   recs.set(ident, rec)
   byId.set(id, rec)

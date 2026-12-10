@@ -1180,6 +1180,7 @@ declare global {
         grant(pluginId: string): Promise<import('../../shared/desktopWindow').DesktopWindowGrant>
         revoke(pluginId: string): Promise<boolean>
         onClosed(cb: (id: string) => void): () => void
+        onCursor(cb: (id: string, point: import('../../shared/desktopWindow').DesktopPoint | null) => void): () => void
         onScreensChanged(cb: (screens: import('../../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../../shared/desktopWindow').DesktopRect>) => void): () => void
       }
       openFloatingPanel?(opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined>

@@ -1175,6 +1175,7 @@ function desktopWindows(): PluginDesktopWindows {
     mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
     screens: () => screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor })),
     cursorWorkArea: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+    cursorPoint: () => screen.getCursorScreenPoint(),
     confirm: (plugin) => confirmDesktopWindow(mainWindow, plugin),
     onChanged: () => refreshTrayMenu(),
     mac: process.platform === 'darwin' ? createMacDriver() : null,
