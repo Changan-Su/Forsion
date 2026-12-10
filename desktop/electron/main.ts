@@ -193,7 +193,7 @@ import { SPACE_SHORTCUT, createSpaceShortcut, createWindowShortcut, iconPngFromD
 import { UNIT_SHORTCUT, handleUnitAddToDesktop, isUnitId, parseRosterResponse, parseUnitWindowState, unitWindowIdFromUrl, type RosterRead, type UnitShortcutResult, type UnitWindowEntry } from './unitShortcut'
 import { isMachineOwner, setHostRole } from './hostRole'
 import { LOCAL_UNIT_QUIT_ARG } from '../shared/localUnits'
-import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitPaths, localUnitRegistryFile, localUnitRunState, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, resolveLocalUnitLaunch, writeLocalUnitRunRecord, type LocalUnitLaunchRefusal } from './localUnits'
+import { LOCAL_UNIT_SHORTCUT, clearLocalUnitRunRecord, defaultUserDataDir, dropStaleLocalUnitRunRecord, localUnitAppUserModelId, localUnitChannel, localUnitEnvOutside, localUnitGuard, localUnitRegistryFile, localUnitSpawnArgs, localUnitSpawnEnv, localUnitsDefaultParent, localUnitsMayBeRunning, localUnitsRunning, macAppBundleOf, parseLocalUnitArgs, readLocalUnitRegistry, registerLocalUnitRun, reserveLocalUnitInstall, resolveLocalUnitLaunch, type LocalUnitLaunchRefusal } from './localUnits'
 import { createLocalUnitsHost, showInstallBlocked, type LocalUnitsHost } from './localUnitsHost'
 import { clearDataPaths, verifyClearTarget, type ClearDataInput } from './clearDataPaths'
 import { dirIdentity } from './dirIdentity'
@@ -296,11 +296,14 @@ else if (LOCAL_UNIT) {
   if (LOCAL_UNIT_ARGS.quit) { dropStaleLocalUnitRunRecord(LOCAL_UNIT.paths.appData); app.releaseSingleInstanceLock(); process.exit(0) }
   const appData = LOCAL_UNIT.paths.appData
   // 写不进运行记录就不往下跑:别的实例(装更新、从列表移除)靠它判「这台开着」,没有记录会被当成没开
-  try { writeLocalUnitRunRecord(appData, process.pid) } catch (e) {
+  let reason: LocalUnitLaunchRefusal | null
+  try {
+    reason = registerLocalUnitRun({ id: LOCAL_UNIT.id, registryFile: LOCAL_UNIT_REGISTRY_FILE, channel: LOCAL_UNIT_CHANNEL, guard: LOCAL_UNIT_GUARD, paths: LOCAL_UNIT.paths })
+  } catch (e) {
     console.error('[local-units] run record not written:', e)
-    app.releaseSingleInstanceLock()
-    refuseLocalUnitLaunch('unwritable')
+    reason = 'unwritable'
   }
+  if (reason) { app.releaseSingleInstanceLock(); refuseLocalUnitLaunch(reason) }
   process.on('exit', () => clearLocalUnitRunRecord(appData, process.pid))
 }
 // Windows uses this to match the running process and notifications to the installer shortcuts.
@@ -5599,11 +5602,9 @@ app.whenReady().then(async () => {
     extendBusy: () => quitGuards.peek(),
     // A running folder Unit shares this installation. The interactive install asks it to quit (with its own quit dialog);
     // unattended, nobody is there to answer that, so refuse instead. Unreadable registry / run state = running.
-    otherInstancesRunning: () => {
-      const read = readLocalUnitRegistry(LOCAL_UNIT_REGISTRY_FILE)
-      if (read.state !== 'ok') return true
-      return read.registry.units.some((u) => u.id !== LOCAL_UNIT?.id && localUnitRunState(localUnitPaths(u.path).appData).state !== 'stopped')
-    },
+    otherInstancesRunning: () => localUnitsRunning(LOCAL_UNIT_REGISTRY_FILE),
+    otherInstancesMayBeRunning: () => localUnitsMayBeRunning(LOCAL_UNIT_REGISTRY_FILE),
+    reserveInstall: process.platform === 'win32' ? () => reserveLocalUnitInstall(LOCAL_UNIT_REGISTRY_FILE) : undefined,
     engine: async () => {
       const eng = managedEngine()
       return eng ? { state: 'ready', activity: await readRestartActivity(eng.url, eng.token) } : { state: 'not_ready' }
@@ -5616,7 +5617,7 @@ app.whenReady().then(async () => {
       return hold.ok ? { ...hold, valid: () => (hold.valid?.() ?? false) && managedEngine()?.url === eng.url } : hold
     },
     needsElevation: () => process.platform === 'win32' && !installDirWritable(),
-    prepare: () => prepareInstall(),
+    prepare: process.platform === 'darwin' ? prepareInstall : undefined,
     // 无人值守:冲刷没超时、新同步也不是「还在同步」才装(同步门禁不弹卡,syncQuitGate.unattended)
     flush: async () => (await contentFlush.quit()) !== 'timeout' && await syncQuitGate.unattended(),
     resetFlush: () => contentFlush.reset(),
