@@ -1,12 +1,18 @@
 name: probe-windows-mini-native
 on:
   workflow_dispatch:
+    inputs:
+      fixed_surface:
+        description: 'Try the fixed Mini surface in the existing native compositor probe'
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
       - '.github/workflows/probe-windows-mini-native.yml'
       - 'desktop/scripts/mini-native-windows.e2e.cjs'
       - 'desktop/scripts/lib/mini-native-input.ps1'
+      - 'desktop/scripts/lib/mini-fixed-surface.cjs'
 permissions:
   contents: read
 jobs:
@@ -29,9 +35,13 @@ jobs:
       - name: Verify real native mouse resizing
         timeout-minutes: 5
         working-directory: desktop
+        env:
+          MINI_NATIVE_FIXED_SURFACE: ${{ inputs.fixed_surface && '1' || '0' }}
         run: |
           New-Item -ItemType Directory -Force outputs/mini-native-windows | Out-Null
-          node scripts/mini-native-windows.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log
+          $probeArgs = @()
+          if ($env:MINI_NATIVE_FIXED_SURFACE -eq '1') { $probeArgs += '--fixed-surface' }
+          node scripts/mini-native-windows.e2e.cjs @probeArgs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()

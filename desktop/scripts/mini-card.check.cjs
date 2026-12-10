@@ -1,13 +1,108 @@
 /** Real Electron Mini Panel contract: isolated backend/vault/plugins and real window geometry.
  * npm run build && npm run check:minicard. No physical input is sent to other applications. */
 const fs = require('fs'), os = require('os'), path = require('path')
+const assert = require('node:assert/strict')
+const { execFileSync } = require('node:child_process')
 const electron = require('./lib/launch-electron.cjs')
 const { startStubEngine } = require('./lib/stub-engine.cjs')
 const { skipOnboarding } = require('./lib/skip-onboarding.cjs')
 const ROOT = path.resolve(__dirname, '..'), temp = fs.mkdtempSync(path.join(os.tmpdir(), 'forsion-mini-panel-'))
 const shots = path.join(temp, 'screenshots'), results = []
+const fixedSurface = process.argv.includes('--fixed-surface')
 const pause = (ms) => new Promise((r) => setTimeout(r, ms))
 function check(name, ok, detail = '') { results.push(!!ok); console.log(`${ok ? 'PASS' : 'FAIL'} ${name} ${detail}`) }
+
+async function checkFixedSurface(app, mini) {
+  assert.equal(process.platform, 'win32')
+  const { attachFixedMiniSurface, fixedMiniSnapshot, restoreFixedMiniSurface } = require('./lib/mini-fixed-surface.cjs')
+  const bounds = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()
+    .find(w => w.webContents.getURL().includes('window=mini')).getContentBounds())
+  const place = (rect) => app.evaluate(({ BrowserWindow, screen }, size) => {
+    const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=mini'))
+    const { x, y } = screen.getPrimaryDisplay().workArea
+    win.setContentBounds({ x: x + 80, y: y + 80, ...size })
+  }, rect)
+  const until = async (read, matches) => {
+    for (let i = 0; i < 50; i++) {
+      const value = await read()
+      if (matches(value)) return value
+      await pause(40)
+    }
+    throw Error('Mini did not reach the expected dimensions')
+  }
+  const drag = (dx, dy) => mini.evaluate(({ dx, dy }) => {
+    window.tangu.miniResize('se', true, { x: 200, y: 200, radius: 16 })
+    window.tangu.miniResize('se', false, { x: 200 + dx, y: 200 + dy })
+    window.tangu.miniResize(null)
+  }, { dx, dy })
+  const sample = (hwnd) => {
+    const script = `Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class FixedMiniRegion {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int left, top, right, bottom; }
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern int GetWindowRgnBox(IntPtr h, out RECT region);
+  [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT client);
+}
+'@
+[void][FixedMiniRegion]::SetThreadDpiAwarenessContext([IntPtr]::new(-4))
+$window = [IntPtr]::new([long]${hwnd})
+$region = New-Object FixedMiniRegion+RECT
+$client = New-Object FixedMiniRegion+RECT
+$kind = [FixedMiniRegion]::GetWindowRgnBox($window, [ref]$region)
+if (![FixedMiniRegion]::GetClientRect($window, [ref]$client) -or !$kind) {
+  throw "Missing native Mini rectangle, shape kind $kind, client $($client.right)x$($client.bottom)"
+}
+@{ width=$region.right; height=$region.bottom; outerWidth=$client.right; outerHeight=$client.bottom } | ConvertTo-Json -Compress`
+    return JSON.parse(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script],
+      { encoding: 'utf8', timeout: 15000, windowsHide: true }))
+  }
+  await place({ width: 340, height: 340 })
+  await pause(400)
+  const before = await bounds()
+  await drag(60, 50)
+  const baseline = await until(bounds, size => size.width === before.width + 60 && size.height === before.height + 50)
+  await place({ width: 340, height: 340 })
+  await pause(400)
+  const results = { baseline }
+  const initial = await attachFixedMiniSurface(app)
+  try {
+    const first = sample(initial.hwnd)
+    assert.ok(first.outerWidth > first.width && first.outerHeight > first.height)
+    results.initial = { ...initial, native: first }
+    for (const [name, dx, dy, width, height] of [
+      ['minimum', -500, -500, 260, 160],
+      ['maximum', 800, 1000, initial.outer.width, initial.outer.height],
+      ['intermediate', 360 - initial.outer.width, 380 - initial.outer.height, 360, 380],
+    ]) {
+      await drag(dx, dy)
+      const step = await until(() => fixedMiniSnapshot(app),
+        row => row.logical.width === width && row.logical.height === height)
+      const native = sample(step.hwnd)
+      assert.deepEqual(step.outer, initial.outer)
+      assert.equal(native.outerWidth, first.outerWidth)
+      assert.equal(native.outerHeight, first.outerHeight)
+      assert.ok(Math.abs(native.width - width * first.outerWidth / initial.outer.width) <= 1)
+      assert.ok(Math.abs(native.height - height * first.outerHeight / initial.outer.height) <= 1)
+      await mini.screenshot({ path: path.join(shots, name + '-fixed.png') })
+      results[name] = { ...step, native }
+    }
+  } finally {
+    await restoreFixedMiniSurface(app)
+  }
+  results.released = await bounds()
+  assert.deepEqual(results.released, results.intermediate.logical)
+  const releasedNative = sample(initial.hwnd)
+  assert.ok(releasedNative.outerWidth < results.maximum.native.outerWidth && releasedNative.outerHeight < results.maximum.native.outerHeight)
+  assert.equal(releasedNative.width, releasedNative.outerWidth)
+  assert.equal(releasedNative.height, releasedNative.outerHeight)
+  assert.equal(await mini.evaluate(() => document.querySelector('.mini-card-shell').style.width), '')
+  results.releasedNative = releasedNative
+  fs.writeFileSync(path.join(shots, 'fixed-surface.json'), JSON.stringify(results, null, 2))
+  console.log('PASS real Windows Mini fixed native backing, minimum/max input crop and release handoff')
+}
+
 async function main() {
   const userData = path.join(temp, 'userdata'), vault = path.join(temp, 'vault'), probe = path.join(temp, 'plugins', 'mini-probe')
   for (const dir of [userData, userData + '-dev', vault, shots, path.join(probe, 'spaces', 'mini-probe')]) fs.mkdirSync(dir, { recursive: true })
@@ -34,7 +129,7 @@ async function main() {
   fs.writeFileSync(path.join(userData + '-dev', 'tangu-desktop-config.json'), JSON.stringify({ mode: 'external', backendUrl: stub.url, token: 'mini-test-token' }))
   let app, mini
   try {
-    app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ROOT], cwd: ROOT,
+    app = await electron.launch({ args: [`--user-data-dir=${userData}`, '--lang=zh-CN', ...(fixedSurface ? ['--force-device-scale-factor=1'] : []), ROOT], cwd: ROOT,
       env: { ...process.env, TANGU_HOME: temp, TANGU_BACKEND_URL: stub.url, PI_CU_SOCKET_PATH: path.join(temp, 'bridge.sock') } })
     const actualUserData = await app.evaluate(({ app }) => app.getPath('userData'))
     if (fs.realpathSync(actualUserData) !== fs.realpathSync(userData + '-dev')) throw new Error('Unexpected userData: ' + actualUserData)
@@ -141,6 +236,12 @@ async function main() {
     for (let i = 0; i < 60 && !/^[-*+] \[x\] Review/m.test(fs.readFileSync(note, 'utf8')); i++) await pause(50)
     check('ToDo completion writes original note', /^[-*+] \[x\] Review/m.test(fs.readFileSync(note, 'utf8')))
     await mini.screenshot({ path: path.join(shots, 'todo-light.png') })
+    if (fixedSurface) {
+      await checkFixedSurface(app, mini)
+      console.log(`SCREENSHOTS ${shots}`)
+      if (results.some(ok => !ok)) process.exitCode = 1
+      return
+    }
     await switchTo('Mini 探针'); await mini.getByRole('button', { name: 'Choose item 42', exact: true }).click()
     await mini.waitForFunction(() => document.querySelector('.mini-probe-mini')?.textContent === 'Item: 42')
     check('plugin params change without remount', await mini.evaluate(() => window.__miniProbe.mounts === 1))

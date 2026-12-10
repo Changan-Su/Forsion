@@ -5,7 +5,8 @@ const electron=require('./lib/launch-electron.cjs')
 const {startStubEngine}=require('./lib/stub-engine.cjs')
 const {skipOnboarding}=require('./lib/skip-onboarding.cjs')
 const run=promisify(execFile), pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
-const ROOT=path.resolve(__dirname,'..'), output=path.join(ROOT,'outputs/mini-native-windows')
+const fixedSurface=process.argv.includes('--fixed-surface')
+const ROOT=path.resolve(__dirname,'..'), output=path.join(ROOT,'outputs/mini-native-windows',...(fixedSurface ? ['fixed-surface'] : []))
 async function main() {
   if(process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||
     process.env.GITHUB_WORKFLOW!=='probe-windows-mini-native'||process.env.GITHUB_JOB!=='native-mini'||
@@ -52,7 +53,7 @@ async function main() {
       main.setBounds({x:area.x,y:area.y,width:area.width,height:area.height});main.show()
       return {windows:process.getSystemVersion(),electron:process.versions.electron,version:app.getVersion(),displays:screen.getAllDisplays(),main:main.getNativeWindowHandle().readBigUInt64LE().toString(),area,displayBounds:primary.bounds,displayScale:primary.scaleFactor}
     })
-    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,...receipt},null,2))
+    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,fixedSurface,...receipt},null,2))
     fixture=JSON.parse((await native('fixture')).stdout.trim())
     fs.writeFileSync(path.join(output,'foreground-fixture.json'),JSON.stringify(fixture,null,2))
     const geometry=()=>app.evaluate(({BrowserWindow})=>{
@@ -92,7 +93,8 @@ async function main() {
       let frames
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
-          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd]:[])])
+          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd]:[]),
+          ...(visualFixture&&fixedSurface?['-VisibleRegion']:[])])
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
@@ -105,7 +107,7 @@ async function main() {
       return {before:before.bounds,after:after.bounds,frames}
     }
     const closeEnough=(a,b)=>Math.abs(a-b)<=2
-    for(const edge of ['s','n','e','w','se','sw','ne','nw']) {
+    for(const edge of fixedSurface?[]:['s','n','e','w','se','sw','ne','nw']) {
       await place()
       const dx=edge.includes('e')?50:edge.includes('w')?-50:0,dy=edge.includes('s')?40:edge.includes('n')?-40:0
       const {before:b,after:a}=await drag(edge,{dx,dy},'edge-'+edge)
@@ -114,12 +116,14 @@ async function main() {
       const kept=await geometry();await pause(300)
       check('native '+edge+' release keeps the chosen bounds',JSON.stringify(kept.bounds)===JSON.stringify((await geometry()).bounds))
     }
-    await place()
-    const small=await drag('se',{dx:-200,dy:-220},'minimum')
-    check('actual inward gesture clamps at 260 by 160',small.after.width===260&&small.after.height===160,small)
-    await place()
-    const large=await drag('se',{dx:450,dy:500},'maximum')
-    check('actual outward gesture reaches maximum width and work area bottom',large.after.width===640&&closeEnough(large.after.y+large.after.height,receipt.area.y+receipt.area.height)&&large.after.x===large.before.x&&large.after.y===large.before.y,large)
+    if (!fixedSurface) {
+      await place()
+      const small=await drag('se',{dx:-200,dy:-220},'minimum')
+      check('actual inward gesture clamps at 260 by 160',small.after.width===260&&small.after.height===160,small)
+      await place()
+      const large=await drag('se',{dx:450,dy:500},'maximum')
+      check('actual outward gesture reaches maximum width and work area bottom',large.after.width===640&&closeEnough(large.after.y+large.after.height,receipt.area.y+receipt.area.height)&&large.after.x===large.before.x&&large.after.y===large.before.y,large)
+    }
     // One dark, owned native window covers the capture area behind the Mini on
     // the exclusive runner. Screenshot each sample from the Windows desktop,
     // because the renderer cannot see stale or clipped compositor frames.
@@ -129,9 +133,11 @@ async function main() {
       w.show()
       return { id:w.id,hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString() }
     },receipt.area)
+    const fixed = fixedSurface ? require('./lib/mini-fixed-surface.cjs') : null
     try {
       for(const direction of ['minimum','maximum']) {
         await place()
+        const envelope = fixed && await fixed.attachFixedMiniSurface(app)
         const inward=direction==='minimum'
         const toLimit=(bounds,x,y)=>{
           const rightLimit=inward?bounds.x+260:bounds.x+640
@@ -144,6 +150,17 @@ async function main() {
           return {dx:endX-(bounds.x+x),dy:endY-(bounds.y+y)}
         }
         const {before,after,frames}=await drag('se',toLimit,direction+'-compositor',visualFixture)
+        if (fixed) {
+          const end = await fixed.fixedMiniSnapshot(app)
+          const outerWidth = Math.round(envelope.outer.width * receipt.displayScale)
+          const outerHeight = Math.round(envelope.outer.height * receipt.displayScale)
+          check(direction+' native backing stays fixed while the crop and content resize',
+            end.moves>2&&JSON.stringify(end.outer)===JSON.stringify(envelope.outer)&&
+            frames.every(frame=>frame.clientWidth===outerWidth&&frame.clientHeight===outerHeight),{envelope,end},true)
+          await fixed.restoreFixedMiniSurface(app)
+          const released=(await geometry()).bounds
+          check(direction+' handoff restores the exact logical dimensions',JSON.stringify(released)===JSON.stringify(after),{after,released},true)
+        }
         const stable=frames.filter(frame=>frame.stableGeometry)
         const first=stable.find(frame=>frame.phase==='before'),last=stable.findLast(frame=>frame.phase==='released')
         const held=frames.filter(frame=>frame.phase==='clamped')
@@ -169,7 +186,13 @@ async function main() {
           last&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),stable.filter(frame=>!visuallyWhole(frame)),true)
       }
     } finally {
+      await fixed?.restoreFixedMiniSurface(app)
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
+    }
+    if (fixedSurface) {
+      console.log(checks.filter(result=>result.ok).length+'/'+checks.length+' checks passed for the fixed surface')
+      if(checks.some(result=>!result.ok)) process.exitCode=1
+      return
     }
     await place()
     const inward=await drag('s',{dx:0,dy:-80},'bottom-inward')
