@@ -114,7 +114,7 @@ import { dropStaleToolImages } from './toolImageWindow.js';
 import { replayAssistantHistory, replayUserContext, stepLlmResponse, loadReplaySteps, dropCoveredCalls, reasoningAccountKey } from './historyReplay.js';
 import { looksLikeToolCallText } from '../llm/textToolCalls.js';
 import { isRetryableLlmError, isAuthExpiredLlmError, isQuotaExhaustedLlmError, isForeignReasoningLlmError, isRateLimitedLlmError, withLlmRetry, MODEL_MAX_RETRIES, sleepOrAbort, LlmRetryChain, llmBackoffMs, isOverloadedLlmError, retryAfterVerdict, probeBeforeResume, awaitNetwork, createRunNetLedger, MIDSTREAM_MAX_FREE_RESUMES, type LlmRetryPlan, type LlmNetworkHooks } from '../llm/retry.js';
-import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaResetAt, quotaAskSuffix } from '../llm/quotaRelay.js';
+import { relaySettings, noteQuotaExhausted, quotaExhaustedUntil, quotaAskSuffix } from '../llm/quotaRelay.js';
 import { acquireChannel, channelKeyOf, type ChannelSlot } from '../llm/channelGate.js';
 import { classifyRunError } from '../llm/runErrorKind.js';
 import { runCostCeiling, isOverRunCost } from './runBudget.js';
@@ -4712,7 +4712,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
           // 报错带上后备模型,界面画「等重置 / 改用 X」。只换一次:后备也用完就照常报错,不往下找。秒级限流、凭证失效不走这里。
           if (!emitted && isQuotaExhaustedLlmError(err)) {
             if (turnStarted) throw err;
-            const until = noteQuotaExhausted(callModelId, quotaResetAt(err));
+            const until = noteQuotaExhausted(callModelId, err);
             const rs = quotaRelayed ? null : relaySettings();
             if (rs?.fallback && rs.fallback !== callModelId) {
               if (rs.ask) throw Object.assign(new LlmError((err as any).status || 429, `${(err as Error).message}${quotaAskSuffix(rs.fallback)}`), { resetsAt: until });

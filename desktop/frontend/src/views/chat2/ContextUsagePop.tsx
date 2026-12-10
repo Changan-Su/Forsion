@@ -13,7 +13,7 @@ import { registerMessages, useI18n } from '../../i18n'
 import { useApp } from '../../stores/appStore'
 import { TierBadge } from '../../components/TierBadge'
 import { formatDateTime } from '../../format/time'
-import { publishAccountQuota, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
+import { msToDailyReset, pointsReadToken, publishAccountQuota, reconcilePointsRead, remainingPercent, subscribeAccountQuota, type AccountQuotaView } from '../../services/accountQuota'
 import '../../tangu/messages' // Tangu 自己的文案片段(核心插件化 2c)
 
 registerMessages({
@@ -90,8 +90,7 @@ export function ctxSegments(used: number, info: CtxInfo | null, t: (k: string, v
 }
 
 const BEIJING = 8 * 3600e3
-/** 托管额度按北京时间 0 点换日(server tokenQuotaService 的周期口径)。 */
-export const msToDailyReset = (now: number): number => 86400e3 - ((now + BEIJING) % 86400e3)
+export { msToDailyReset } from '../../services/accountQuota'
 /** weeklyResetAt 是北京日历日 YYYY-MM-DD:手工拆,不过 new Date(str)(按 UTC 解析,西时区会差一天)。 */
 export function weeklyResetTime(d?: string): Date | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(d || '')
@@ -202,10 +201,12 @@ function QuotaLimits({ open }: { open: boolean }) {
     if (!can || !open) return
     let alive = true
     const mine = ++gen.current
+    const pointsToken = pointsReadToken()
     void window.tangu!.accountQuota!().then((r) => {
       if (!alive || mine !== gen.current || r?.status !== 200 || !r.json) return
-      setQuota(r.json as AccountQuotaView)
-      publishAccountQuota(r.json as AccountQuotaView) // 顺手同步额度提示条 / 账号菜单
+      const next = reconcilePointsRead(r.json as AccountQuotaView, pointsToken)
+      setQuota(next)
+      publishAccountQuota(next, pointsToken) // 顺手同步额度提示条 / 账号菜单
     }).catch(() => {})
     return () => { alive = false }
   }, [open, account, can])

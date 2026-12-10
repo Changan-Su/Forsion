@@ -331,7 +331,7 @@ export const AccountCard: React.FC<{
       ++quotaRequest.current // 在途的额度 GET 作废:它可能比用卡早读到旧张数
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
-        const next = reconcilePointsRead(mergeQuotaView(before, r.json.quota, { resetCards: r.json.resetCards }), pointsToken)
+        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards })
         setQuota(next)
         publishAccountQuota(next)
         presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards })
@@ -420,6 +420,7 @@ export const AccountCard: React.FC<{
     setQuotaErr(false)
     setQuota(null)
     const request = ++quotaRequest.current
+    const pointsToken = pointsReadToken()
     const within = <T,>(p: Promise<T>, fallback: T): Promise<T> => Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), 3000))])
     const quotaP = auth?.loggedIn && window.tangu?.accountQuota
       ? within(window.tangu.accountQuota().then(
@@ -436,8 +437,9 @@ export const AccountCard: React.FC<{
     const entriesP = loggedIn && !unitPanelAvailable() ? within(webEntrySheetSection(locale === 'en' ? 'en' : 'zh').catch(() => null), null) : Promise.resolve(null)
     return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
       if (request !== quotaRequest.current) return null // 期间登录态变了 / 又点了一次:这一份作废
-      if (qr.q) { setQuota(qr.q); publishAccountQuota(qr.q) } else if (qr.failed) setQuotaErr(true)
-      const it = accountItems(qr.q, qr.failed, rr)
+      const quota = reconcilePointsRead(qr.q, pointsToken)
+      if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
+      const it = accountItems(quota, qr.failed, rr)
       const switcher = accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
       const sections: SheetMenuSection[] = [
         { items: [it.head, it.login, it.restart, it.quota, it.backpack, it.invite, it.upgrade].filter((x): x is SheetMenuItem => !!x) },
