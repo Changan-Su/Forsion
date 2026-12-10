@@ -114,7 +114,7 @@ public class LocalEnginePlugin extends Plugin {
 
     @PluginMethod
     public void stop(PluginCall call) {
-        pool.execute(() -> {
+        engine.queueSettingOrStop(() -> {
             engine.stopEngine("page");
             call.resolve(toJs(engine.state()));
         });
@@ -122,7 +122,7 @@ public class LocalEnginePlugin extends Plugin {
 
     @PluginMethod
     public void humanSync(PluginCall call) {
-        pool.execute(() -> {
+        engine.queueSettingOrStop(() -> {
             try {
                 call.resolve(toJs(engine.humanSync()));
             } catch (IllegalStateException e) {
@@ -140,12 +140,12 @@ public class LocalEnginePlugin extends Plugin {
         }
         boolean on = (Boolean) value;
         String accountSession = call.getString("accountSession");
-        pool.execute(() -> {
+        engine.queueSettingOrStop(() -> {
             try {
                 engine.setHumanSync(on, accountSession);
                 call.resolve(new JSObject().put("on", on));
             } catch (IllegalStateException e) {
-                call.reject("account_changed", "account_changed");
+                call.reject(e.getMessage(), e.getMessage());
             } catch (java.io.IOException e) {
                 call.reject("Could not save phone settings", "write_failed");
             }

@@ -194,13 +194,16 @@ final class LocalEngineProcess {
         Log.i(TAG, "stopped (graceful=" + exited + ")");
     }
 
-    void stopImmediately() {
+    boolean hasExited() { return !process.isAlive(); }
+
+    boolean stopImmediately() {
         stopping = true;
         for (int child : childrenOf(prootPid)) {
             try { Os.kill(child, OsConstants.SIGKILL); } catch (Exception e) { Log.w(TAG, "KILL " + child + " " + e); }
         }
         process.destroyForcibly();
-        try { process.waitFor(2, TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        try { return process.waitFor(2, TimeUnit.SECONDS); }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return hasExited(); }
     }
 
     /** Last lines the engine printed (diagnostics for the failure view; never contains the token). */
