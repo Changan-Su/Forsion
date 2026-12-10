@@ -492,6 +492,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       # mobile 经 vite alias 复用 desktop 渲染层/lcl/web 云模块 → 必须先装 desktop 依赖
       # (其 postinstall 顺带 link-lcl + 自托管 excalidraw 字体);web 云模块零外部依赖,无需装 web。
