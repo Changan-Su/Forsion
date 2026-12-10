@@ -2,7 +2,7 @@
 import React, { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { LocaleProvider } from '../i18n'
+import { LocaleProvider, setLocaleGlobal } from '../i18n'
 import { QuotaAdvisoryBanner } from './QuotaAdvisoryBanner'
 import { pointsWritePhase, recoverPointsState, resetAccountQuotaScope, resetPointsAutoDeductBridge, setPointsAutoDeduct } from '../tangu/pointsAutoDeduct'
 import { confirmPointsWrite, pointsReadToken, publishAccountQuota, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
@@ -15,6 +15,9 @@ const tick = () => act(async () => { await new Promise((resolve) => setTimeout(r
 beforeEach(() => {
   ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
   onToast.mockReset()
+  localStorage.removeItem('tangu:points-continuation-notice:test-account')
+  setLocaleGlobal('zh')
+  resetAccountQuotaScope()
   resetPointsAutoDeductBridge()
   window.tangu = {
     accountQuota: vi.fn().mockResolvedValue({
@@ -42,9 +45,9 @@ afterEach(async () => {
   delete window.tangu
 })
 
-async function mount(loggedIn = true): Promise<void> {
+async function mount(loggedIn = true, messageAnchor = 'reply-1', account = 'test-account', visible = true): Promise<void> {
   await act(async () => root.render(React.createElement(LocaleProvider, {
-    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, onToast }),
+    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, account, messageAnchor, visible, onToast }),
   })))
   await tick()
 }
@@ -184,7 +187,7 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     expect(host.textContent).toContain('本周 AI 额度已用尽，预支已达上限')
     await act(async () => publishAccountQuota({ ...current.json, weeklyUsed: 2400, pointsAutoDeduct: true }))
     expect(host.textContent).toContain('已开启「用积分继续」')
-    expect(host.textContent).toContain('已预支 400 / 400 点')
+    expect(host.textContent).not.toContain('已预支 400 / 400 点')
   })
 
   it('开关没开、有卡有积分:两条路都给;用积分要再点一次确认,成功后变成普通提示带余额', async () => {
@@ -204,7 +207,30 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     expect(host.textContent).toContain('积分余额 500') // 回包不含余额,沿用读到的那份
     expect(banner()?.dataset.level).toBe('info')
     expect(has('用积分继续')).toBe(false)
-    expect(has('使用额度重置卡（2）')).toBe(true) // 卡张数也没被回包冲掉
+    expect(has('使用额度重置卡（2）')).toBe(false) // 积分续用的确认是独立的简短通知
+  })
+
+  it('积分续用每段只提醒一次，扣费、切消息和重挂后不重复，积分用尽后可再次提醒', async () => {
+    const current = exhausted({ pointsAutoDeduct: true, pointsBalance: 300 })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount(true, 'reply-1', 'test-account', false)
+    expect(banner()).toBeNull()
+    await mount()
+    expect(host.textContent).toContain('积分余额 300')
+
+    await act(async () => publishAccountQuota({ ...current.json, pointsBalance: 290 }))
+    expect(host.textContent).toContain('积分余额 300')
+    await mount(true, 'reply-2')
+    expect(banner()).toBeNull()
+    await act(async () => root.unmount())
+    root = createRoot(host)
+    await mount(true, 'other-chat-reply')
+    expect(banner()).toBeNull()
+
+    await act(async () => publishAccountQuota({ ...current.json, pointsBalance: 0 }))
+    expect(host.textContent).toContain('积分也用完了')
+    await act(async () => publishAccountQuota(current.json))
+    expect(host.textContent).toContain('已开启「用积分继续」')
   })
 
   it('没卡、积分为 0:不挂灰色的重置卡按钮,积分那条换成「充值积分」打开支付中心', async () => {

@@ -3,6 +3,8 @@ import { AlertTriangle, ArrowLeftRight, ArrowUpRight, Coins, RotateCcw, Settings
 import { registerMessages, useI18n } from '../i18n'
 import {
   backgroundAdvisoryFor,
+  claimPointsContinuationNotice,
+  clearPointsContinuationNotice,
   formatRemaining,
   mergeQuotaView,
   pickQuotaAdvisory,
@@ -13,8 +15,10 @@ import {
   publishAccountQuota,
   quotaAdvisoryFor,
   quotaOverdraftFor,
+  remainingPercent,
   subscribeAccountQuota,
   type AccountQuotaView,
+  type QuotaAdvisory,
 } from '../services/accountQuota'
 import { pointsAutoDeductAvailable, pointsPhaseBusy, pointsPhaseUnknown, pointsWritePhase, recoverPointsState, setPointsAutoDeduct, settlePointsFromRead, subscribePointsWritePhase } from '../tangu/pointsAutoDeduct'
 import { museAvailable } from '../features/runtime'
@@ -72,12 +76,16 @@ registerMessages({
 
 interface Props {
   loggedIn: boolean
+  account?: string | null
+  messageAnchor?: string | null
+  visible?: boolean
   onToast?: (text: string, error?: boolean) => void
 }
 
-export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
+export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = null, visible = true, onToast }: Props) {
   const { t, locale } = useI18n()
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
+  const [pointsNotice, setPointsNotice] = useState<{ anchor: string; period: QuotaAdvisory['period']; balance: number } | null>(null)
   const [dismissedKey, setDismissedKey] = useState<string | null>(null)
   const [confirmReset, setConfirmReset] = useState(false)
   const [resetting, setResetting] = useState(false)
@@ -118,6 +126,8 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       ++quotaRequest.current
       ++resetRequest.current
       setQuota(null)
+      setPointsNotice(null)
+      setDismissedKey(null)
       setResetting(false)
       setConfirmReset(false)
       setConverting(false)
@@ -141,6 +151,8 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
   useEffect(() => subscribeAccountQuotaScope(() => {
     ++resetRequest.current
     ++pointsRequest.current
+    setPointsNotice(null)
+    setDismissedKey(null)
     setConfirmReset(false)
     setConfirmPoints(false)
     refresh()
@@ -150,23 +162,40 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     if (loggedIn) setQuota(next)
   }), [loggedIn])
 
-  // 一个提醒位两个桶:主额度 vs 后台额度(Muse 只在桌面本地引擎跑,别的端不提后台桶)。
-  const picked = useMemo(
-    () => pickQuotaAdvisory(quotaAdvisoryFor(quota), museAvailable() ? backgroundAdvisoryFor(quota) : null),
-    [quota],
-  )
+  const main = useMemo(() => quotaAdvisoryFor(quota), [quota])
+  const balance = pointsBalanceOf(quota)
+  const pointsUnknown = pointsPhaseUnknown(pointsPhase)
+  const pointsContinuing = main?.exhausted && !pointsUnknown && quota?.pointsAutoDeduct === true && balance !== null && balance > 0
+  // 额度恢复、积分用尽或关掉开关，下一段积分续用再提醒。读失败、部分回包不会重置这次提醒。
+  useEffect(() => {
+    if (!loggedIn || !quota || pointsUnknown) return
+    const daily = remainingPercent(quota.dailyLimit, quota.dailyRemaining, quota.dailyPercent)
+    const weekly = remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent)
+    const recovered = (quota.dailyLimit < 0 || (daily !== null && daily > 0))
+      && (quota.weeklyLimit < 0 || (weekly !== null && weekly > 0))
+    if (quota.pointsAutoDeduct === false || balance === 0 || recovered) {
+      clearPointsContinuationNotice(account)
+      setPointsNotice(null)
+    } else if (visible && messageAnchor && pointsContinuing && claimPointsContinuationNotice(account)) {
+      setPointsNotice({ anchor: messageAnchor, period: main.period, balance })
+    }
+  }, [loggedIn, quota, account, balance, pointsUnknown, pointsContinuing, main, visible, messageAnchor])
+  useEffect(() => {
+    setPointsNotice((notice) => notice?.anchor === messageAnchor ? notice : null)
+  }, [messageAnchor])
+
+  // 一个提醒位两个桶；积分续用已经确认时，仍保留独立的后台额度提示。
+  const picked = pickQuotaAdvisory(pointsContinuing ? null : main, museAvailable() ? backgroundAdvisoryFor(quota) : null)
   const advisory = picked?.advisory ?? null
   const isBg = picked?.bucket === 'background'
-  // 主额度用尽后显示积分开关与余额。开关状态进 key:关掉过「已用尽」,之后打开了积分照样提示一次
-  const balance = pointsBalanceOf(quota)
   const overdraft = advisory && !isBg ? quotaOverdraftFor(quota, advisory.period) : null
   const overdraftState = advisory?.exhausted && overdraft && overdraft.borrowed > 0
     ? overdraft.capped ? 'capped' : 'used'
     : null
   const pointsState = !picked || isBg || !picked.advisory.exhausted ? null
-    : pointsPhaseUnknown(pointsPhase) ? 'unknown'
+    : pointsUnknown ? 'unknown'
     : !quota?.pointsAutoDeduct ? 'off'
-      : balance === 0 ? 'out' : 'on'
+    : balance === 0 ? 'out' : null
   const advisoryKey = picked ? [picked.bucket, picked.advisory.period, picked.advisory.threshold, pointsState, overdraftState].filter((value) => value !== null).join(':') : null
   useEffect(() => {
     setConfirmReset(false)
@@ -175,19 +204,40 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     if (!advisoryKey) setDismissedKey(null)
   }, [advisoryKey])
   // 匿名遥测 v3:「从不显示变成显示」计一次露出(分栏里几条同时挂着、重渲染都不重复计;等级变了算新的一次)
-  const shownKey = loggedIn && quota && advisoryKey && dismissedKey !== advisoryKey ? advisoryKey : null
+  const shownPointsNotice = pointsNotice?.anchor === messageAnchor && (!quota || pointsContinuing) ? pointsNotice : null
+  const shownKey = loggedIn && visible
+    ? shownPointsNotice ? 'main:points-on' : dismissedKey !== advisoryKey ? advisoryKey : null
+    : null
   useEffect(() => (shownKey ? tanguQuotaPromptVisible(ENTRY, shownKey) : undefined), [shownKey])
 
   const ceremonyEl = ceremony && <ResetCardCeremony result={ceremony} onClose={() => setCeremony(null)} returnFocusSelector=".t2c-ta" />
-  if (!loggedIn || !quota || !advisory) return ceremonyEl
-  if (dismissedKey === advisoryKey) return ceremonyEl
+  if (!loggedIn || !visible) return ceremonyEl
+  const quotaNumber = new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 4 }).format
+  if (shownPointsNotice) {
+    const period = t(`quota.banner.period.${shownPointsNotice.period}`)
+    return (
+      <div className="t2-quota-advisory t2-thread-quota" data-level="info" data-bucket="main" data-points="on" role="status">
+        <span className="t2-quota-advisory-copy">
+          <Coins size={14} aria-hidden="true" />
+          <span className="t2-quota-advisory-text">
+            <span>{t('quota.banner.pointsOn', { period })}</span>
+            <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: quotaNumber(shownPointsNotice.balance) })}</span>
+          </span>
+        </span>
+        <button className="t2-quota-dismiss" title={t('quota.banner.close')} aria-label={t('quota.banner.close')} onClick={() => { tanguQuotaPrompt(ENTRY, 'dismiss'); setPointsNotice(null) }}>
+          <X size={13} aria-hidden="true" />
+        </button>
+      </div>
+    )
+  }
+  if (!quota || !advisory || dismissedKey === advisoryKey) return ceremonyEl
 
   const period = t(isBg ? `quota.banner.bg.period.${advisory.period}` : `quota.banner.period.${advisory.period}`)
   const percent = formatRemaining(advisory.remainingPercent, '')
   const messageKey = advisory.exhausted
     ? (isBg
       ? (quota.background?.autoMain ? 'quota.banner.bg.autoMain' : 'quota.banner.bg.exhausted')
-      : pointsState === 'on' ? 'quota.banner.pointsOn' : pointsState === 'out' ? 'quota.banner.pointsOut'
+      : pointsState === 'out' ? 'quota.banner.pointsOut'
         : pointsState === 'unknown' ? 'quota.banner.pointsUnknown'
           : overdraftState === 'capped' ? 'quota.banner.overdraftCapped'
             : overdraftState === 'used' ? 'quota.banner.overdraftUsed' : 'quota.banner.exhausted')
@@ -195,9 +245,6 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       : advisory.threshold === 10 ? 'quota.banner.near'
         : 'quota.banner.low'
   const resetCards = Math.max(0, Number(quota.resetCards) || 0)
-  const numberLocale = locale === 'zh' ? 'zh-CN' : 'en-US'
-  const balanceText = balance === null ? '' : balance.toLocaleString(numberLocale)
-  const quotaNumber = new Intl.NumberFormat(numberLocale, { maximumFractionDigits: 4 }).format
   const willUsePoints = quota.pointsAutoDeduct === true && balance !== null && balance > 0
   const overdraftText = overdraft && (overdraftState
     ? t(`quota.banner.overdraftAfter.${advisory.period}`, {
@@ -311,7 +358,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     if (recovered.ok && id === pointsRequest.current) setQuota(recovered.quota)
   }
 
-  const level = pointsState === 'on' ? 'info' : advisory.critical ? 'critical' : advisory.threshold === 10 ? 'near' : 'low'
+  const level = advisory.critical ? 'critical' : advisory.threshold === 10 ? 'near' : 'low'
   const upgradeButton = canPay && (
     <button className="t2-quota-action upgrade" onClick={() => { tanguQuotaPrompt(ENTRY, 'upgrade'); void window.tangu?.openPayCenter?.({ entry: ENTRY }) }}>
       {t('quota.banner.upgrade')} <ArrowUpRight size={12} aria-hidden="true" />
@@ -337,7 +384,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
   return <>
     {ceremonyEl}
     <div
-      className="t2-quota-advisory"
+      className="t2-quota-advisory t2-thread-quota"
       data-level={level}
       data-bucket={isBg ? 'background' : 'main'}
       data-points={pointsState || undefined}
@@ -346,10 +393,9 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       aria-live="polite"
     >
       <span className="t2-quota-advisory-copy">
-        {pointsState === 'on' ? <Coins size={14} aria-hidden="true" /> : <AlertTriangle size={14} aria-hidden="true" />}
+        <AlertTriangle size={14} aria-hidden="true" />
         <span className="t2-quota-advisory-text">
           <span>{t(messageKey, { period, percent })}</span>
-          {pointsState === 'on' && balanceText && <span className="t2-quota-advisory-sub">{t('quota.banner.pointsBalance', { n: balanceText })}</span>}
           {overdraftText && <span className="t2-quota-advisory-overdraft">{overdraftText}</span>}
         </span>
       </span>

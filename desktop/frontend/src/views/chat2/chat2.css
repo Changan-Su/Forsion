@@ -1455,10 +1455,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   .image-generation-stage { transition: none; }
 }
 
-/* ====== Quota advisory banner（Chatbox 向上延伸的内联情境提示条）======
- * 它是 .t2c-card 的第一段内容，不是上方另摆的一张警告卡：共享 Chatbox 的实色 / 薄玻璃材质、
- * 外轮廓和高程，只用背景轴的 overlay 做轻微分层。状态色限于 14px 图标，整面绝不染 warning/danger，
- * 才能在任意语言 × skin × bg × 明暗组合下仍然像同一只 Chatbox。 */
+/* 消息流末尾的额度提示和输入框里的连接提示共用字重、图标与操作样式。 */
 .t2-quota-advisory {
   min-height: 34px; display: flex; align-items: center; gap: 9px;
   margin: -12px -14px 10px; padding: 6px 7px 6px 12px; box-sizing: border-box;
@@ -1467,6 +1464,12 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   background: var(--overlay-light);
   color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.35;
 }
+.t2-quota-advisory.t2-thread-quota {
+  margin: -13px 0 0; padding-inline: 46px 0;
+  border: 0; border-radius: 0; background: transparent;
+  font-size: var(--ui-font-meta, 12px);
+}
+.t2-thread-quota[data-level='info'] { color: var(--text-muted); }
 .t2-quota-advisory-copy {
   min-width: 0; flex: 1 1 auto; display: inline-flex; align-items: center; gap: 7px;
   font-weight: 550;
@@ -1504,6 +1507,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
 }
 @container (max-width: 520px) {
   .t2-quota-advisory { align-items: flex-start; flex-wrap: wrap; gap: 3px 6px; padding-block: 7px; }
+  .t2-quota-advisory.t2-thread-quota { margin-top: -7px; padding-inline: 0; }
   .t2-quota-advisory-copy { flex-basis: calc(100% - 30px); min-height: 24px; }
   .t2-quota-advisory-actions { order: 2; flex: 1 1 auto; flex-wrap: wrap; padding-left: 21px; }
   .t2-quota-dismiss { order: 1; }

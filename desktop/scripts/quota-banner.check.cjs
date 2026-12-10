@@ -40,21 +40,27 @@ async function main() {
   check('显示升级会员', await banner.getByText('升级会员', { exact: true }).isVisible())
   check('显示可用重置卡数', await banner.getByText('使用额度重置卡（2）', { exact: true }).isVisible())
   const geometry = await page.locator('.quota-harness-chat').evaluate((root) => {
-    const strip = root.querySelector('.t2-quota-advisory').getBoundingClientRect()
-    const cardEl = root.querySelector('.t2c-card')
-    const composer = cardEl.getBoundingClientRect()
-    const textarea = root.querySelector('.t2c-ta').getBoundingClientRect()
-    const col = root.querySelector('.t2-chat-col').getBoundingClientRect()
+    const strip = root.querySelector('.t2-thread-quota')
+    const lastMessage = [...root.querySelectorAll('[data-quota-message]')].at(-1)
+    const card = root.querySelector('.t2c-card')
     return {
-      nested: root.querySelector('.t2-quota-advisory')?.parentElement === cardEl,
-      strip: { left: strip.left, right: strip.right, top: strip.top, bottom: strip.bottom },
-      composer: { left: composer.left, right: composer.right, top: composer.top },
-      textarea: { top: textarea.top }, col: { left: col.left, right: col.right },
+      followsMessage: strip.previousElementSibling === lastMessage && strip.parentElement.classList.contains('t2-stream-inner'),
+      outsideComposer: !card.contains(strip),
+      messageBottom: lastMessage.getBoundingClientRect().bottom,
+      stripTop: strip.getBoundingClientRect().top,
+      stripBottom: strip.getBoundingClientRect().bottom,
+      composerTop: card.getBoundingClientRect().top,
     }
   })
-  check('提示条是 Chatbox 内部 header', geometry.nested, geometry)
-  check('提示条贴住 Chatbox 顶边并与正文分隔', Math.abs(geometry.strip.top - geometry.composer.top) < 2 && geometry.strip.bottom < geometry.textarea.top, geometry)
-  check('提示条与 Chatbox 共用外轮廓', Math.abs(geometry.strip.left - geometry.composer.left) < 2 && Math.abs(geometry.strip.right - geometry.composer.right) < 2, geometry)
+  check('额度提示在消息流末尾', geometry.followsMessage && geometry.stripTop >= geometry.messageBottom, geometry)
+  check('额度提示与输入框分开', geometry.outsideComposer && geometry.stripBottom < geometry.composerTop, geometry)
+
+  await page.evaluate(() => window.__quotaHarness.appendMessages(24))
+  await page.waitForFunction(() => document.querySelector('.t2-stream').scrollTop > 0)
+  await page.locator('.t2-stream').evaluate((stream) => { stream.scrollTop = 0 })
+  const scrolled = await banner.evaluate((strip) => strip.getBoundingClientRect().top >= strip.closest('.t2-stream').getBoundingClientRect().bottom)
+  check('向上滚动时提示随消息离开视口，输入框仍可用', scrolled && await page.locator('.t2c-ta').isVisible())
+  await page.locator('.t2-stream').evaluate((stream) => { stream.scrollTop = stream.scrollHeight })
 
   await banner.getByLabel('关闭额度提示').click()
   check('当前档位可关闭', await banner.count() === 0)
@@ -85,13 +91,23 @@ async function main() {
     await b2.getByText('确认用积分继续', { exact: true }).click()
     await p2.locator('.t2-quota-advisory[data-level="info"]').waitFor()
     check('打开后是普通提示并带余额', (await b2.textContent()).includes('已开启「用积分继续」') && (await b2.textContent()).includes('积分余额 1,280'))
+    await p2.evaluate(() => window.__quotaHarness.setQuota({ pointsBalance: 1260 }))
+    check('后续扣费不重新播报余额', (await b2.textContent()).includes('积分余额 1,280'))
+    await p2.evaluate(() => window.__quotaHarness.appendMessages())
+    await b2.waitFor({ state: 'detached' })
+    check('下一条消息不再附带积分续用提示', await b2.count() === 0)
+    u.search = '?points=on&balance=1260'
+    await p2.goto(u.toString())
+    await p2.locator('[data-quota-message]').last().waitFor()
+    await p2.waitForLoadState('networkidle')
+    check('重新打开页面不重复提醒', await b2.count() === 0)
     u.search = '?points=out&cards=0'
     await p2.goto(u.toString()); await b2.waitFor()
     check('积分也用完了 → 充值积分', (await b2.textContent()).includes('积分也用完了') && await b2.getByText('充值积分', { exact: true }).isVisible())
     await p2.close()
   }
 
-  // 预支提示与充值、用卡入口共用同一个输入框提示条。
+  // 预支提示与充值、用卡入口共用消息流末尾的提示。
   {
     const preview = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1000, height: 448 }, deviceScaleFactor: 2 })
     const url = new URL(base.toString())
@@ -120,6 +136,16 @@ async function main() {
     await preview.setViewportSize({ width: 392, height: 700 })
     const fits = await overdraftBanner.evaluate((el) => el.scrollWidth <= el.clientWidth)
     check('预支到顶提示在窄栏不溢出', fits)
+    if (process.env.QUOTA_SHOT_DIR) {
+      await preview.setViewportSize({ width: 1000, height: 448 })
+      await overdraftBanner.getByText('用积分继续', { exact: true }).click()
+      await overdraftBanner.getByText('确认用积分继续', { exact: true }).click()
+      await overdraftBanner.getByText('积分余额 300', { exact: true }).waitFor()
+      await preview.locator('.quota-harness-chat').screenshot({ path: path.join(process.env.QUOTA_SHOT_DIR, 'points-on.png') })
+      await preview.evaluate(() => window.__quotaHarness.appendMessages())
+      await overdraftBanner.waitFor({ state: 'detached' })
+      await preview.locator('.quota-harness-chat').screenshot({ path: path.join(process.env.QUOTA_SHOT_DIR, 'next-message.png') })
+    }
     await preview.close()
   }
 

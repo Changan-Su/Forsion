@@ -216,6 +216,31 @@ export function confirmPointsWrite(value: boolean): void { pointsWriteGen = ++po
 /** 仅测试用(换号时由 resetAccountQuotaScope 一并清)。 */
 export function resetPointsWriteState(): void { beginPointsWrite(); pointsConfirmedGen = 0 }
 
+// 按账号记住这一段积分续用已提醒，同一账号切会话或重启后也不重复。
+const pointsNoticeKey = 'tangu:points-continuation-notice:'
+const pointsNotices = new Set<string | null>()
+
+export function claimPointsContinuationNotice(account: string | null): boolean {
+  if (account) {
+    try {
+      const key = pointsNoticeKey + account
+      if (localStorage.getItem(key)) return false
+      localStorage.setItem(key, '1')
+      return true
+    } catch { /* 存储不可用时在本次登录内去重。 */ }
+  }
+  if (pointsNotices.has(account)) return false
+  pointsNotices.add(account)
+  return true
+}
+
+export function clearPointsContinuationNotice(account: string | null): void {
+  pointsNotices.delete(account)
+  if (account) {
+    try { localStorage.removeItem(pointsNoticeKey + account) } catch { /* 存储不可用。 */ }
+  }
+}
+
 // ── 账号作用域(换号 / 登出)─────────────────────────────────────────────────────────────────
 /**
  * 额度相关的模块级状态都按账号算:开关已确认值、读写代数、倍率上限、写入在途 / 不确定。
@@ -228,6 +253,7 @@ let accountEpoch = 0
 export function accountQuotaEpoch(): number { return accountEpoch }
 export function resetAccountQuotaScope(): void {
   accountEpoch++
+  pointsNotices.clear()
   resetPointsWriteState()
   seenTrials = {}
   if (typeof window === 'undefined') return

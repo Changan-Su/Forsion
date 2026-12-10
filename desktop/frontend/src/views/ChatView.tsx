@@ -179,6 +179,8 @@ export function ChatView({ leaf, params }: ViewProps) {
   const stickToBottom = useRef(true)
   const readingPosition = useRef<ChatReadingController | null>(null)
   const ownerSpace = useRef(useSpaceStore.getState().activeSpaceId).current
+  const isActiveSpace = useSpaceStore(state => state.activeSpaceId === ownerSpace)
+  const tabInFront = useWorkspace(state => state.mainTabs.find(tab => tab.id === leaf.id)?.front ?? true)
   const pendingCountRef = useRef(0)
   const globalActiveId = useApp((state) => state.activeId)
   const followActive = params.followActive !== false
@@ -780,6 +782,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   useEffect(() => { hadMessagesRef.current = hasMessages }, [hasMessages])
   /** 流里有画出来的消息(系统消息、列表里隐藏的不算):决定底对齐的排法,也决定手机上整列跟不跟键盘走。 */
   const anyShown = (hasMessages && shownMessages.some((m) => m.role !== 'system' && !isHiddenInList(m))) || s.failedSends.length > 0
+  const quotaMessageId = s.failedSends.at(-1)?.id || pendingSend.msgs.at(-1)?.id || shownMessages.at(-1)?.id
   // Agent Desk 只在会话开始后显示:草稿与已建 ID 但未发消息的新会话都不挂载,也不占右侧车道。
   // 例外(10-13):Muse 私聊一进来就挂 —— 它的 Desk 空闲时演 Muse Space(见 useDeskHome),不必等第一条消息。
   // 桌面端默认开(移动端没有);用户可在设置→高级关掉,窄容器由 CSS 容器查询兜底隐藏。
@@ -1045,6 +1048,15 @@ export function ChatView({ leaf, params }: ViewProps) {
                 {deck}
               </div>
             )}
+            {!params.childSurface && (
+              <QuotaAdvisoryBanner
+                loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
+                account={s.authInfo?.accountId}
+                messageAnchor={quotaMessageId ?? null}
+                visible={anyShown && tabInFront && isActiveSpace && !canvasOn && !historyLoading && !waitingForTail && !transcript.hasNewer}
+                onToast={s.toast}
+              />
+            )}
             </div>
           </div>
           <JumpToBottom key={activeId || ''} setter={jumpSetter} title={t('chat.jumpToBottom')} replies={replyCount} onClick={() => { transcript.reset(); scrollToBottom(true) }} />
@@ -1145,18 +1157,7 @@ export function ChatView({ leaf, params }: ViewProps) {
               <ChildSessionsPill key={`child-${activeId ?? ''}`} rootRef={chatScrollRef} sessionId={activeId} onJump={jumpToChildBlock} />
             </div>
           )}
-          advisory={!params.childSurface ? (
-            // P1-K6:焦点在「我的电脑」且连不上时,顶上这一段换成连接态提示(同一段语汇,两条不叠放)。
-            // ⚠️ 本文件的状态条 / disabled 归 K7(INTEGRATION §2.2,合入顺序 K6-S4 → K7):K7 的 RemoteSessionStrip(§3.8)落地时
-            //    接管这一格 —— 要么收编 TargetHealthNotice(读同一张 useTargetHealth、同一个 retryFocusTarget),要么换成自己的条并把
-            //    这里还原成裸 QuotaAdvisoryBanner;下面 disabledPlaceholder 的 targetPlaceholder 随 K7 的 remoteBlocked 一起并过去。
-            <TargetHealthNotice sessionId={activeId} fallback={
-              <QuotaAdvisoryBanner
-                loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
-                onToast={s.toast}
-              />
-            } />
-          ) : undefined}
+          advisory={!params.childSurface ? <TargetHealthNotice sessionId={activeId} /> : undefined}
           // 实时语音:只有跟随侧栏的主区聊天接得住(固定会话的分屏/隐藏标签不许抢交接);发往的就是本视图的会话
           liveOwner={followActive && leaf.loc === 'main'}
           liveSessionKey={activeId}

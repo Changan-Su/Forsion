@@ -26,7 +26,7 @@ import type { PreviewTarget } from '../../components/WorkspaceFilePreview'
 import { openWsFile } from '../../views/wsFileNav'
 import { effectiveSessionMode } from '../../views/sessionMode'
 import { track } from '../../achievements/store'
-import { tanguCount, tanguModelCount, tanguQuotaPrompt, tanguSetting } from '../telemetry'
+import { tanguCount, tanguModelCount, tanguSetting } from '../telemetry'
 import { initFirstRun, noteRunEnded, noteSessionsListed } from '../firstRun'
 import { finishRunStats, stepRunStats, type RunStats } from '../../stores/runStats'
 import { AGENT_WRITE_TOOLS, DESK_EDIT_TOOLS, DESK_PERSIST_KEY, agentSlot, agentWriteChecks, deskIdentity, deskItemFor, deskPathId, deskReduce, deskSessionsChanged, adoptDeskArrangement, extractStreamingString, isDuplicateShow, liveDeskPath, packDeskMap, resolveDeskPath, unpackDeskMap, type DeskAction, type DeskCore, type DeskItem, type DeskSnapshot } from '../../stores/deskPlan'
@@ -502,17 +502,13 @@ const uiActionOwnedRuns = new Set<string>()
  */
 const uiActionDoneAcks = new Set<string>()
 const MAX_DONE_ACKS = 2000
-// 收尾时刷新托管额度。撞到预支上限的失败也刷新内联提示，失败消息已有说明，避免再弹一次。
-// 判定用 remaining<=0 而非取整后的 percent(99.5% 会被四舍五入成 100 误报,codex2#9);
-// 只在「未耗尽→耗尽」的状态迁移上弹一次(时间节流会吞真通知又重复旧通知,codex2#10);
-// busy 闸防并发 done 重复请求。直连 key 的 run 不消耗托管额度,查询本身无副作用。
+// 收尾或额度拦截后刷新消息末尾的额度提示。旧读在途时，结束后补一次额度拦截触发的新读取。
 let quotaCheckBusy = false
 let quotaErrorRefreshPending = false
-let lastQuotaExhaustState = ''
-function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: string) => string, announce = true): void {
+function refreshRunQuota(blocked = false): void {
   if (typeof window === 'undefined' || !window.tangu?.accountQuota) return
   if (quotaCheckBusy) {
-    if (!announce) quotaErrorRefreshPending = true
+    if (blocked) quotaErrorRefreshPending = true
     return
   }
   quotaCheckBusy = true
@@ -525,23 +521,12 @@ function checkQuotaExhausted(toast: (m: string, err?: boolean) => void, tr: (k: 
     if (!j) return
     // Chat View 的内联额度提示与 run 收尾共用这份刚拉到的真值，避免结束瞬间再打一遍额度请求。
     publishAccountQuota(j)
-    const weekly = j.weeklyLimit >= 0 && Number(j.weeklyRemaining) <= 0
-    const daily = j.dailyLimit >= 0 && Number(j.dailyRemaining) <= 0
-    const state = weekly ? 'weekly' : daily ? 'daily' : ''
-    if (announce && state && state !== lastQuotaExhaustState) {
-      // 开着「用积分继续」且还有积分:额度虽尽,下一轮照样能跑 —— 只是告知,不是错误(积分为 0 / 读不到照旧报已用尽)
-      const pointsOn = j.pointsAutoDeduct === true && typeof j.pointsBalance === 'number' && j.pointsBalance > 0
-      if (pointsOn) toast(tr('quota.exhausted.pointsOn'))
-      else toast(tr(state === 'weekly' ? 'quota.exhausted.weekly' : 'quota.exhausted.daily'), true)
-      tanguQuotaPrompt('run-toast', 'shown') // 匿名遥测 v3:run 收尾那条额度提示露出一次(toast 上没有按钮,只计露出)
-    }
-    lastQuotaExhaustState = state
   }).catch(() => {}).finally(() => {
     if (generation !== host.authGen()) return
     quotaCheckBusy = false
     if (quotaErrorRefreshPending) {
       quotaErrorRefreshPending = false
-      checkQuotaExhausted(toast, tr, false)
+      refreshRunQuota(true)
     }
   })
 }
@@ -1578,7 +1563,6 @@ const focusKey = (): TargetKey => targetKeyOf(focusRef())
 export function resetTanguAuthScope(): void {
   quotaCheckBusy = false
   quotaErrorRefreshPending = false
-  lastQuotaExhaustState = ''
   loadedHistory.clear()
   tailPages.clear()
   expandedHistory.clear()
@@ -2283,7 +2267,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           noteRunEnd(get(), sessionId, runId, 'done')
           endRun(set, get, sessionId, runId)
         }
-        checkQuotaExhausted(get().toast, get().tr)
+        refreshRunQuota()
         setTimeout(() => { void get().refreshSessions(get().cfg).catch(() => {}) }, 6000)
         // 输入建议(默认关):不看是不是眼前这个会话 —— 这一轮跑着的时候切走了,回来也该有那一句。
         // 后面还排着要接着跑的,只作废旧的那句。
@@ -2316,7 +2300,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         endRun(set, get, sessionId, runId) // planAutoStart 的作废清理在 endRun 里统一做(含 stop/看门狗路径)
         clearSuggestion(sessionId)
         if (!aborted && typeof pl.error === 'string' && /\btoken_quota_exceeded\b/i.test(pl.error)) {
-          checkQuotaExhausted(get().toast, get().tr, false)
+          refreshRunQuota(true)
         }
         // 外部引擎的当前模型缺 API key:提示叫用户去模型菜单里换一个(或先去引擎那边登录)。菜单里那份清单启动后只取一次,
         // 记下它可能过时了:用户登录之后再打开模型菜单,就让引擎重新探测(这时当场取没用:多半还没登录)。
