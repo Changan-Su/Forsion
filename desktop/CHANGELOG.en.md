@@ -2,6 +2,15 @@
 
 <!-- English edition of CHANGELOG.md: same "## <version> (<date>)" headings, one bullet per Chinese bullet. Add both when releasing. -->
 
+## 2.14.7 (2026-12-10)
+
+- **App updates** — Windows updates can reuse verified files in a standard installation, reducing installation time on restart. On macOS, the background engine shuts down and resumes more reliably during an update.
+- **Android** — Pinned spaces can open in separate windows. Open your own Unit directly in the app when switching devices. Fixes calendar settings and About me sync when running on the phone.
+- **Vault sync** — Sync history shows when quitting the app interrupted a sync. The sync menu opens in the right place on high-DPI displays. On Windows, sync preserves conflicting filenames and pending changes.
+- **Notes** — Wiki links to whiteboards and PDFs now offer Rename and Open in new window. Renaming updates links to those files. Scrolling and expanding content in long notes is smoother.
+- **Chat and devices** — Quota notices reflect account status more accurately. The app checks for active tasks before installing an update or restarting a Unit.
+- Bundles Tangu engine 2.14.15, Computer Use 0.7.10, Calendar 0.1.15 and Translation 0.2.0. The default desktop distribution includes Forsion Extend 0.10.21.
+
 ## 2.14.6 (2026-12-09)
 
 - **Vaults** — When a vault is opened online, "All" in the Tangu sidebar shows this computer's agents, teams and projects again. Since 2.14.3 they were hidden, leaving only cloud projects and conversations from other devices.
