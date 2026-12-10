@@ -248,8 +248,9 @@ async function main() {
       await mini.mouse.move(x, y); await mini.mouse.down()
       await mini.mouse.move(x + dx, y + dy); await pause(150) // 已捕获指针:挪出热区也算拖动
     }
-    const releaseEdge = async () => {
+    const releaseEdge = async (waitForCommit) => {
       await mini.mouse.up()
+      if (waitForCommit) await waitForCommit()
       await mini.waitForFunction(() => !document.querySelector('.mini-card-shell')?.style.width)
     }
     const nudge = (dx, dy) => app.evaluate((_, d) => { globalThis.__miniCursor.x += d.dx; globalThis.__miniCursor.y += d.dy }, { dx, dy })
@@ -304,9 +305,48 @@ async function main() {
     await setX(left + 40); await pause(900)
     check('pulled back from the edge it is free again', (await bounds()).x === left + 40)
     const beforeMinimum = await bounds()
-    await dragEdge('nw', 9999, 9999); await releaseEdge()
+    // Opening a Windows cover is asynchronous. The inline width can still
+    // be empty when mouse-up arrives, even though the resize has not committed.
+    const minimumTrace = process.platform === 'win32' ? await mini.evaluateHandle(() => {
+      const layouts = []
+      let started = false
+      const onDown = event => {
+        if (event.isTrusted && event.target.closest('.mini-card-edge[data-edge="nw"]')) started = true
+      }
+      const off = window.tangu.onMiniFreeResizeLayout(({ id, rect }) => {
+        if (started) layouts.push({ id, rect })
+      })
+      document.addEventListener('pointerdown', onDown, true)
+      return { layouts, dispose: () => {
+        document.removeEventListener('pointerdown', onDown, true)
+        off()
+      } }
+    }) : undefined
+    let atRelease, minimumLayouts
+    try {
+      await dragEdge('nw', 9999, 9999)
+      await releaseEdge(minimumTrace && (async () => {
+        atRelease = await bounds()
+        // A cover that cannot prepare can commit straight to a null layout.
+        // In either path the renderer receives it after native setBounds.
+        await mini.waitForFunction(trace => trace.layouts.some(({ rect }) => rect === null),
+          minimumTrace, { timeout: 5000 })
+        minimumLayouts = await minimumTrace.evaluate(trace => trace.layouts)
+      }))
+    } catch (error) {
+      if (minimumTrace) console.error('Minimum resize did not commit', JSON.stringify({
+        atRelease, layouts: await minimumTrace.evaluate(trace => trace.layouts),
+      }))
+      throw error
+    } finally {
+      if (minimumTrace) {
+        await minimumTrace.evaluate(trace => trace.dispose())
+        await minimumTrace.dispose()
+      }
+    }
     const smallest = await bounds()
-    check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height, JSON.stringify(smallest))
+    check('clamped to the minimum, opposite corner anchored', smallest.width === 260 && smallest.height === 160 && smallest.x + smallest.width === beforeMinimum.x + beforeMinimum.width && smallest.y + smallest.height === beforeMinimum.y + beforeMinimum.height,
+      JSON.stringify({ atRelease, smallest, layouts: minimumLayouts }))
     await switchTo('Tangu'); await mini.waitForSelector('.mini-tangu .t2c-ta'); await pause(300)
     check('no overflow at the minimum size', await fills() && await mini.evaluate(() => { const root = document.querySelector('.mini-card-shell'); return root.scrollWidth === root.clientWidth }))
     await mini.screenshot({ path: path.join(shots, 'tangu-min.png') })
