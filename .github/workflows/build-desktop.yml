@@ -16,6 +16,10 @@ on:
         description: Use an existing complete candidate on this branch to stage a draft Release
         type: boolean
         default: false
+      rehearsal_draft_id:
+        description: Optional ID of the empty, exact-commit rehearsal draft created by the operator
+        type: string
+        required: false
       build_target:
         description: Candidate platform scope (all release gates still run)
         type: choice
@@ -737,9 +741,20 @@ jobs:
         if: github.event_name == 'workflow_dispatch'
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT_ID: ${{ inputs.rehearsal_draft_id }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
         run: |
-          draft="rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          gh release create "$draft" artifacts/* --draft --target "$GITHUB_SHA" --title "Packaging rehearsal $GITHUB_RUN_ID" --notes "Full-platform timing rehearsal."
+          if [[ -n "$DRAFT_ID" ]]; then
+            [[ "$DRAFT_ID" =~ ^[0-9]+$ ]]
+            draft="rehearsal-$SOURCE_RUN"
+            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" | jq -e \
+              --arg tag "$draft" --arg sha "$GITHUB_SHA" \
+              '.draft and .tag_name == $tag and .target_commitish == $sha and (.assets | length == 0)' >/dev/null
+            gh release upload "$draft" artifacts/*
+          else
+            draft="rehearsal-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            gh release create "$draft" artifacts/* --draft --target "$GITHUB_SHA" --title "Packaging rehearsal $GITHUB_RUN_ID" --notes "Full-platform timing rehearsal."
+          fi
       - name: Create / update GitHub Release
         if: github.event_name == 'push'
         env:
