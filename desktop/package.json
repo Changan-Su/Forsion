@@ -547,6 +547,7 @@
     "check:dragfeel": "node scripts/e2e-editor.cjs --check=unified-dragfeel",
     "check:dragsource": "node scripts/e2e-editor.cjs --check=unified-dragsource",
     "check:dragdel": "node scripts/e2e-editor.cjs --check=unified-dragdelete",
+    "e2e:vault-sync-dpi": "node scripts/vault-sync-dpi.electron.cjs",
     "check:vaultmenu": "node scripts/check-vault-menu.cjs",
     "check:formbase": "node scripts/form-baseline.check.cjs",
     "e2e:mediaembed": "node scripts/media-embed.e2e.cjs",
