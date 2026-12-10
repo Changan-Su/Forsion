@@ -5,6 +5,7 @@ const electron=require('./lib/launch-electron.cjs')
 const {startStubEngine}=require('./lib/stub-engine.cjs')
 const {skipOnboarding}=require('./lib/skip-onboarding.cjs')
 const run=promisify(execFile), pause=ms=>new Promise(resolve=>setTimeout(resolve,ms))
+const steadyNorthwest=process.env.MINI_NATIVE_STEADY_NORTHWEST==='1'
 const ROOT=path.resolve(__dirname,'..'), output=path.join(ROOT,'outputs/mini-native-windows')
 async function main() {
   if(process.platform!=='win32'||process.env.GITHUB_ACTIONS!=='true'||process.env.RUNNER_ENVIRONMENT!=='github-hosted'||
@@ -52,7 +53,7 @@ async function main() {
       main.setBounds({x:area.x,y:area.y,width:area.width,height:area.height});main.show()
       return {windows:process.getSystemVersion(),electron:process.versions.electron,version:app.getVersion(),displays:screen.getAllDisplays(),main:main.getNativeWindowHandle().readBigUInt64LE().toString(),area,displayBounds:primary.bounds,displayScale:primary.scaleFactor}
     })
-    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,...receipt},null,2))
+    fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,steadyNorthwest,...receipt},null,2))
     fixture=JSON.parse((await native('fixture')).stdout.trim())
     fs.writeFileSync(path.join(output,'foreground-fixture.json'),JSON.stringify(fixture,null,2))
     const geometry=()=>app.evaluate(({BrowserWindow})=>{
@@ -73,7 +74,7 @@ async function main() {
         window.__nativeEdges.push({type,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge,x:e.screenX,y:e.screenY,buttons:e.buttons})
       },true)
     })
-    const drag=async(edge,move,name,visualFixture)=>{
+    const drag=async(edge,move,name,visualFixture,keepLayout=false)=>{
       if(visualFixture) {
         await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),visualFixture.id)
         check(name+' owns the foreground before mouse down',
@@ -98,7 +99,7 @@ async function main() {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
       }
       await pause(250)
-      await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+      if(!keepLayout) await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
       const after=await geometry(), events=await mini.evaluate(start=>window.__nativeEdges.slice(start),start)
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
@@ -191,19 +192,51 @@ async function main() {
           stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       }
       await place()
-      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture)
-      const {before,after,frames}=northwest
-      const stable=frames.filter(frame=>frame.stableGeometry)
-      const backing=backingDuringDrag(stable)
-      check('northwest compositor follows the pointer while both opposite edges stay anchored',
-        closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
-        closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
-        {before,after},true)
-      check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
-        backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
-        {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
-      check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
-        stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+      const fixture=steadyNorthwest ? require('./lib/mini-steady-northwest.cjs') : null
+      try {
+        const radius=fixture ? await mini.locator('.mini-card-shell').evaluate(card=>
+          parseFloat(getComputedStyle(card).borderTopLeftRadius)*card.getBoundingClientRect().width/card.offsetWidth) : 0
+        const reserved=await fixture?.reserveSteadyNorthwest(app,radius)
+        if(reserved) {
+          const {start,actualBacking}=reserved
+          await mini.waitForFunction(({start,actualBacking})=>{
+            const rect=document.querySelector('.mini-card-shell').getBoundingClientRect()
+            return Math.abs(rect.x-(start.x-actualBacking.x))<1&&Math.abs(rect.y-(start.y-actualBacking.y))<1&&
+              Math.abs(rect.width-start.width)<1&&Math.abs(rect.height-start.height)<1
+          },{start,actualBacking},{timeout:2000})
+        }
+        const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture,steadyNorthwest)
+        const {before,after,frames}=northwest
+        const stable=frames.filter(frame=>frame.stableGeometry)
+        const backing=backingDuringDrag(stable)
+        check('northwest compositor follows the pointer while both opposite edges stay anchored',
+          closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
+          closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
+          {before,after},true)
+        check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
+          backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
+          {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+        check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
+          stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+        if(reserved) {
+          const state=await fixture.readSteadyNorthwest(app)
+          fs.writeFileSync(path.join(output,'steady-northwest.json'),JSON.stringify({reserved,state},null,2))
+          const scale=receipt.displayScale, native=reserved.actualBacking
+          const first=stable.find(frame=>frame.phase==='before'), last=stable.findLast(frame=>frame.phase==='released')
+          const measured=(frame,rect)=>frame&&['x','y','width','height'].every(key=>closeEnough(frame[key],Math.round(rect[key]*scale)))
+          check('steady northwest samples preserve the actual backing in all phases and logical released region',
+            state.backingObserved&&state.resetHeld&&state.updates>=5&&
+            measured(first,before)&&measured(last,after)&&
+            frames.every(frame=>frame.clientX===Math.round(native.x*scale)&&frame.clientY===Math.round(native.y*scale)&&
+              frame.clientWidth===Math.round(native.width*scale)&&frame.clientHeight===Math.round(native.height*scale)),
+            {state,first,last},true)
+        }
+      } finally {
+        if(fixture) {
+          await fixture.restoreSteadyNorthwest(app)
+          await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
+        }
+      }
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }
