@@ -1173,6 +1173,7 @@ declare global {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
         setBounds(id: string, rect: Partial<import('../../shared/desktopWindow').DesktopRect>): void
         passThrough(id: string, ignore: boolean): void
+        captureCursor(id: string, point: import('../../shared/desktopWindow').DesktopPoint): Promise<boolean>
         released(id: string): void
         close(id: string): void
         closePlugin(pluginId: string): void
@@ -1180,6 +1181,7 @@ declare global {
         grant(pluginId: string): Promise<import('../../shared/desktopWindow').DesktopWindowGrant>
         revoke(pluginId: string): Promise<boolean>
         onClosed(cb: (id: string) => void): () => void
+        onCursor(cb: (id: string, point: import('../../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): () => void
         onScreensChanged(cb: (screens: import('../../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../../shared/desktopWindow').DesktopRect>) => void): () => void
       }
       openFloatingPanel?(opts: import('../../shared/floatingPanel').FloatingPanelOpenOptions): Promise<{ id: string } | undefined>

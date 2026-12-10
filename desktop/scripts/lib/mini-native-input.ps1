@@ -1,10 +1,12 @@
 param([ValidateSet('drag','activate','capture','fixture','click','hotkey','foreground')] [string]$Action,
-  [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow)
+  [string]$Window, [int]$X, [int]$Y, [int]$Dx, [int]$Dy, [string]$Path, [string]$FrameDir, [string]$BackdropWindow,
+  [ValidateRange(20,500)][int]$HoverMs=100)
 $ErrorActionPreference='Stop'
-if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native Mini input is restricted to a dedicated GitHub runner' }
-if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_WORKFLOW -ne 'probe-windows-mini-native' -or
-    $env:GITHUB_JOB -ne 'native-mini' -or ![Environment]::UserInteractive) {
-  throw 'Native Mini input requires the interactive GitHub-hosted Mini workflow'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Native input is restricted to a dedicated GitHub runner' }
+$mini = $env:GITHUB_WORKFLOW -eq 'probe-windows-mini-native' -and $env:GITHUB_JOB -eq 'native-mini'
+$plugin = $env:GITHUB_WORKFLOW -eq 'probe-windows-plugin-desktop' -and $env:GITHUB_JOB -eq 'native-plugin'
+if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or !($mini -or $plugin) -or ![Environment]::UserInteractive) {
+  throw 'Native input requires a dedicated interactive GitHub-hosted job'
 }
 if ($FrameDir) {
   if (!$env:RUNNER_TEMP -or !$BackdropWindow) { throw 'RUNNER_TEMP and the owned backdrop are required to record frames' }
@@ -226,8 +228,8 @@ public static class MiniNativeInput {
     } finally { if(recorder!=null) frames=recorder.Finish(); }
     return frames??new Frame[0];
   }
-  public static void Click(long window,int x,int y) {
-    var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(100);
+  public static void Click(long window,int x,int y,int hoverMs) {
+    var p=Resolve(window,x,y);Move(p.x,p.y);System.Threading.Thread.Sleep(hoverMs);
     Send(2);System.Threading.Thread.Sleep(40);Send(4);
   }
   public static bool IsForeground(long window) {return GetForegroundWindow()==new IntPtr(window);}
@@ -250,7 +252,7 @@ if ($Action -eq 'drag') {
   $frames=[MiniNativeInput]::Drag([long]::Parse($Window),$X,$Y,$Dx,$Dy,$FrameDir,[long]$BackdropWindow)
   if ($FrameDir) { ConvertTo-Json -Compress -Depth 3 -InputObject @($frames) }
 }
-if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y) }
+if ($Action -eq 'click') { [MiniNativeInput]::Click([long]::Parse($Window),$X,$Y,$HoverMs) }
 if ($Action -eq 'foreground') { [MiniNativeInput]::IsForeground([long]::Parse($Window)) }
 if ($Action -eq 'hotkey') {
   [MiniNativeInput]::Activate([long]::Parse($Window))

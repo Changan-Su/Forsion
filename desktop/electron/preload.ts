@@ -795,6 +795,8 @@ const api = {
       ipcRenderer.invoke('desktopWindow:prepare', req),
     setBounds: (id: string, rect: Partial<import('../shared/desktopWindow').DesktopRect>): void => ipcRenderer.send('desktopWindow:setBounds', id, rect),
     passThrough: (id: string, ignore: boolean): void => ipcRenderer.send('desktopWindow:passThrough', id, ignore),
+    captureCursor: (id: string, point: import('../shared/desktopWindow').DesktopPoint): Promise<boolean> =>
+      ipcRenderer.invoke('desktopWindow:captureCursor', id, point),
     released: (id: string): void => ipcRenderer.send('desktopWindow:released', id),
     close: (id: string): void => ipcRenderer.send('desktopWindow:close', id),
     closePlugin: (pluginId: string): void => ipcRenderer.send('desktopWindow:closePlugin', pluginId),
@@ -805,6 +807,11 @@ const api = {
       const listener = (_e: unknown, id: string): void => cb(id)
       ipcRenderer.on('desktopWindow:closed', listener)
       return () => ipcRenderer.removeListener('desktopWindow:closed', listener)
+    },
+    onCursor: (cb: (id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): (() => void) => {
+      const listener = (_e: unknown, id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number): void => cb(id, point, observedAt)
+      ipcRenderer.on('desktopWindow:cursor', listener)
+      return () => ipcRenderer.removeListener('desktopWindow:cursor', listener)
     },
     onScreensChanged: (cb: (screens: import('../shared/desktopWindow').DesktopScreen[], placed: Record<string, import('../shared/desktopWindow').DesktopRect>) => void): (() => void) => {
       const listener = (_e: unknown, screens: import('../shared/desktopWindow').DesktopScreen[], placed?: Record<string, import('../shared/desktopWindow').DesktopRect>): void => cb(screens, placed ?? {})

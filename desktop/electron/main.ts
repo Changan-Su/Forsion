@@ -1178,6 +1178,17 @@ function desktopWindows(): PluginDesktopWindows {
     mainContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
     screens: () => screen.getAllDisplays().map((d) => ({ id: d.id, bounds: d.bounds, workArea: d.workArea, scaleFactor: d.scaleFactor })),
     cursorWorkArea: () => screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea,
+    windowsCursor: process.platform === 'win32' ? {
+      screenPoint: () => screen.dipToScreenPoint(screen.getCursorScreenPoint()),
+      clientPoint: (win, point) => {
+        const dip = win.getContentBounds()
+        const pixels = screen.dipToScreenRect(win, dip)
+        const x = point.x - pixels.x, y = point.y - pixels.y
+        if (x < 0 || y < 0 || x >= pixels.width || y >= pixels.height) return null
+        const zoom = win.webContents.getZoomFactor()
+        return { x: x * dip.width / pixels.width / zoom, y: y * dip.height / pixels.height / zoom }
+      },
+    } : undefined,
     confirm: (plugin) => confirmDesktopWindow(mainWindow, plugin),
     onChanged: () => refreshTrayMenu(),
     mac: process.platform === 'darwin' ? createMacDriver() : null,
@@ -6272,6 +6283,8 @@ app.whenReady().then(async () => {
   ipcMain.handle(DESKTOP_WINDOW_CHANNELS.prepare, (e, raw: unknown) => (isTrustedSender(e) ? desktopWindows().prepare(e.sender, raw) : { ok: false, reason: 'unavailable' }))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.setBounds, (e, id: unknown, rect: unknown) => { if (isTrustedSender(e)) desktopWindows().setBounds(e.sender, id, rect) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.passThrough, (e, id: unknown, ignore: unknown) => { if (isTrustedSender(e)) desktopWindows().passThrough(e.sender, id, ignore) })
+  ipcMain.handle(DESKTOP_WINDOW_CHANNELS.captureCursor, (e, id: unknown, point: unknown) =>
+    isTrustedSender(e) && desktopWindows().captureCursor(e.sender, id, point))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.released, (e, id: unknown) => { if (isTrustedSender(e)) desktopWindows().released(e.sender, id) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.close, (e, id: unknown) => {
     if (isTrustedSender(e) && e.sender === mainWindow?.webContents && typeof id === 'string') desktopWindows().close(id)
