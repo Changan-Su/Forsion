@@ -319,6 +319,10 @@ function startFakeCloud() {
 
 async function main() {
   if (PACKAGED_EXE && process.env.GITHUB_ACTIONS !== 'true') throw Error('Packaged startup changes OS integrations; run only on a dedicated GitHub Actions runner')
+  const group = process.env.PENZOR_ACCEPTANCE_GROUP || 'all'
+  if (!['all', 'sources', 'transfers'].includes(group)) throw new Error('Unknown packaged acceptance group: ' + group)
+  const browse = group !== 'transfers'
+  const transfer = group !== 'sources'
   const expectedVersion = process.env.PENZOR_EXPECT_VERSION
   if (PACKAGED_EXE && !expectedVersion) throw Error('Packaged acceptance requires PENZOR_EXPECT_VERSION')
   let launchRoot = process.env.PENZOR_SOURCE_DESKTOP || ROOT
@@ -451,24 +455,26 @@ async function main() {
       await win.evaluate(() => { globalThis.__forsionDockTrace = undefined }).catch(() => {})
       check('① 概览时右栏收起(不是空占位)', (await sideWidth()) < 40 && !right.sidebarEmpty, `side=${await sideWidth()} empty=${right.sidebarEmpty}`)
     }
-    await setMode('light'); await shot('overview')
-    await setMode('dark'); await shot('overview-dark'); await setMode('light')
+    if (browse) {
+      await setMode('light'); await shot('overview')
+      await setMode('dark'); await shot('overview-dark'); await setMode('light')
 
-    const refreshRollout = async () => {
-      await win.getByRole('button', {name:'刷新',exact:true}).click()
-      await win.waitForTimeout(600)
+      const refreshRollout = async () => {
+        await win.getByRole('button', {name:'刷新',exact:true}).click()
+        await win.waitForTimeout(600)
+      }
+      cloud.st.rollout = 'notice'; await refreshRollout()
+      await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).waitFor()
+      await shot('rollout-notice')
+      await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).click()
+      await win.waitForFunction(()=>/通知宽限期/.test(document.querySelector('.pz-unified-quota')?.textContent||''))
+      check('T2 实际确认当前版本后进入至少 30 天过渡期', cloud.st.noticeRevision === 7 && !(await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).count()))
+      await shot('rollout-grace')
+      cloud.st.rollout='enforced'; cloud.st.unified='over'; await refreshRollout()
+      check('T2 启用后的额度文案不再声称只提醒', /暂停新增内容/.test(await win.locator('.pz-unified-quota').textContent()) && !/仅提醒/.test(await win.locator('.pz-unified-quota').textContent()))
+      await shot('rollout-enforced')
+      cloud.st.rollout=null; cloud.st.unified='ok'; await refreshRollout()
     }
-    cloud.st.rollout = 'notice'; await refreshRollout()
-    await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).waitFor()
-    await shot('rollout-notice')
-    await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).click()
-    await win.waitForFunction(()=>/通知宽限期/.test(document.querySelector('.pz-unified-quota')?.textContent||''))
-    check('T2 实际确认当前版本后进入至少 30 天过渡期', cloud.st.noticeRevision === 7 && !(await win.getByRole('button',{name:'已阅读容量与历史保留通知',exact:true}).count()))
-    await shot('rollout-grace')
-    cloud.st.rollout='enforced'; cloud.st.unified='over'; await refreshRollout()
-    check('T2 启用后的额度文案不再声称只提醒', /暂停新增内容/.test(await win.locator('.pz-unified-quota').textContent()) && !/仅提醒/.test(await win.locator('.pz-unified-quota').textContent()))
-    await shot('rollout-enforced')
-    cloud.st.rollout=null; cloud.st.unified='ok'; await refreshRollout()
 
     if (!process.env.PENZOR_VISUAL_ONLY) {
     // Native root folder contains every source.
@@ -478,87 +484,90 @@ async function main() {
     // Extend 0.9.4 起应用文件、Amadeus Cloud 收在「按应用看」下面一层(左栏 A)
     // Extend 0.10.15 起宿主有新的「设置 › 同步」时是完整模式:旧的远程同步库收进最下面只读的「旧版备份」,「智库」列新同步的云端库
     const legacyFolder = (await treeShows('旧版备份')) ? '旧版备份' : '智库同步'
-    for (const [folder, child] of [[legacyFolder, 'WMOSv11'], ['按应用看', '应用文件'], ['应用文件', 'AI Studio'], ['Amadeus Cloud', '我的云端笔记']]) {
-      const vis = await treeShows(child)
-      if (!vis) await win.locator('.t2s-folder-row', { hasText: folder }).first().click().catch(() => {})
-      await win.waitForTimeout(300)
-    }
-    await win.locator('.t2s-srow-title', { hasText: /^WMOSv11$/ }).first().click()
-    await win.waitForSelector('.pz-table tbody tr', { timeout: 10_000 }).catch(() => {})
-    const names = await win.locator('.pz-table td.n b').allTextContents()
-    check('② 同步库文件表:文件夹在前(论文 / 附件 / 日记)', names[0] && ['论文', '附件', '日记'].includes(names[0]) && names.includes('组会 10-16.pdf'), names.slice(0, 5).join(' | '))
-    await win.waitForTimeout(900)
-    check('② 进位置右栏展开出详情', (await sideWidth()) > 150, `side=${await sideWidth()}`)
-    const sideActs = await win.locator('.pz-side .pz-acts button').allTextContents()
-    check('② 同步库只给下载,右栏写明为什么', sideActs.join('|') === '下载' && /每台同步 WMOSv11 的设备/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')), sideActs.join('|'))
-    await shot('sync')
-    await setMode('light', 'teal'); await shot('sync-teal'); await setMode('light')
-
-    // Other applications are read-only, including the native context menu.
-    await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click()
-    const row = win.locator('.pz-table tbody tr', { hasText: '海报_v3_4k.png' }).first()
-    await row.click({ button: 'right' })
-    await win.waitForSelector('.ctx-menu.pz-menu')
-    check('③ 应用文件仅下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-    await win.keyboard.press('Escape')
-    await shot('app-readonly')
-
-    // 在线网页的文件夹显示网页名、只读;没人引用的孤儿照常能管
-    // Extend 0.9.6 起才有(#34);钉更早版本的打包验收显式跳过这一段
-    const extendVersion = JSON.parse(fs.readFileSync(path.join(EXTEND, 'package.json'), 'utf8')).version
-    if (extendVersion.localeCompare('0.9.6', undefined, { numeric: true }) >= 0) {
-      await win.locator('.t2s-srow-title', { hasText: /^Forsion Connect$/ }).first().click()
-      const pageRow = win.locator('.pz-table tbody tr', { hasText: '下午茶接龙' }).first()
-      await pageRow.waitFor()
-      check('③ 网页文件夹显示网页名,不露 app id', !(await win.locator('.pz-table').textContent()).includes('0b9f2c1e'))
-      check('③ 有去「我的网页」的入口', await win.locator('.pz-chip', { hasText: '管理我的网页' }).count() === 1)
-      await pageRow.click({ button: 'right' })
-      await win.waitForTimeout(300)
-      check('③ 网页文件夹没有改名 / 移动 / 删除', await win.locator('.ctx-menu.pz-menu').count() === 0)
-      await win.keyboard.press('Escape')
-      await pageRow.dblclick()
-      const pageFile = win.locator('.pz-table tbody tr', { hasText: 'index.html' }).first()
-      await pageFile.waitFor()
-      await pageFile.click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 网页文件只能下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
-      await win.keyboard.press('Escape')
-      await pageFile.click()
-      check('③ 右栏写明去哪管', /已发布网页/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')))
-      await shot('hosted-page-file')
-      await win.locator('.pz-table tbody tr', { hasText: 'stray.bin' }).first().click({ button: 'right' })
-      await win.waitForSelector('.ctx-menu.pz-menu')
-      check('③ 没人引用的孤儿能删', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).includes('移到回收站'))
-      await win.keyboard.press('Escape')
-      await win.locator('.pz-top .pz-ibtn').first().click()
-      await pageRow.waitFor()
-      await pageRow.click()
-      await shot('hosted-page-list')
-    } else console.log(`SKIP ③ 在线网页文件夹:Extend ${extendVersion} 还没有这项`)
-
-    // New sources use real views and native selection, not injected DOM.
-    for (const [label, file] of [['Agents','tangu'], ['我的资料','HUMAN.md'], ['插件数据','calendar']]) {
-      await win.locator('.t2s-srow-title', { hasText: new RegExp(`^${label}$`) }).first().click()
-      await win.waitForFunction(f => document.querySelector('.pz-table')?.textContent?.includes(f), file)
-      if (label === 'Agents') {
-        await win.locator('.pz-table tbody tr', { hasText: 'tangu' }).dblclick()
-        await win.waitForFunction(()=>document.querySelector('.pz-table')?.textContent?.includes('MEMORY.md'))
-      }
-      check(`③ ${label} 不显示写操作`, !(await win.locator('.pz-side button', {hasText:/重命名|移到回收站/}).count()))
-      if (label === '插件数据') check('③ 插件无下载按钮', !(await win.locator('.pz-side button', {hasText:'下载'}).count()))
-      await shot(label === 'Agents' ? 'agents' : label === '我的资料' ? 'profile' : 'plugins')
-    }
     const refresh = async () => {
       await win.evaluate(() => { const b = [...document.querySelectorAll('button')].find(x => /^刷新$/.test(x.getAttribute('aria-label') || x.title || x.textContent || '')); b?.click() })
       await win.waitForTimeout(600)
     }
-    await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
-    cloud.st.unified = 'over'; await refresh()
-    check('③ 超额只提醒', /已超过统一额度/.test(await win.locator('.pz-unified-quota').textContent()))
-    await shot('quota-over')
-    cloud.st.unified = 'unavailable'; await refresh()
-    check('③ 失败保留上次统计并明确当前未知', /保留上次统计/.test(await win.locator('.pz-unified-quota').textContent()) && await win.locator('.pz-total b').textContent() === '4.2 GB')
-    await shot('quota-unavailable')
+    if (browse) {
+      for (const [folder, child] of [[legacyFolder, 'WMOSv11'], ['按应用看', '应用文件'], ['应用文件', 'AI Studio'], ['Amadeus Cloud', '我的云端笔记']]) {
+        const vis = await treeShows(child)
+        if (!vis) await win.locator('.t2s-folder-row', { hasText: folder }).first().click().catch(() => {})
+        await win.waitForTimeout(300)
+      }
+      await win.locator('.t2s-srow-title', { hasText: /^WMOSv11$/ }).first().click()
+      await win.waitForSelector('.pz-table tbody tr', { timeout: 10_000 }).catch(() => {})
+      const names = await win.locator('.pz-table td.n b').allTextContents()
+      check('② 同步库文件表:文件夹在前(论文 / 附件 / 日记)', names[0] && ['论文', '附件', '日记'].includes(names[0]) && names.includes('组会 10-16.pdf'), names.slice(0, 5).join(' | '))
+      await win.waitForTimeout(900)
+      check('② 进位置右栏展开出详情', (await sideWidth()) > 150, `side=${await sideWidth()}`)
+      const sideActs = await win.locator('.pz-side .pz-acts button').allTextContents()
+      check('② 同步库只给下载,右栏写明为什么', sideActs.join('|') === '下载' && /每台同步 WMOSv11 的设备/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')), sideActs.join('|'))
+      await shot('sync')
+      await setMode('light', 'teal'); await shot('sync-teal'); await setMode('light')
+
+      // Other applications are read-only, including the native context menu.
+      await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click()
+      const row = win.locator('.pz-table tbody tr', { hasText: '海报_v3_4k.png' }).first()
+      await row.click({ button: 'right' })
+      await win.waitForSelector('.ctx-menu.pz-menu')
+      check('③ 应用文件仅下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
+      await win.keyboard.press('Escape')
+      await shot('app-readonly')
+
+      // 在线网页的文件夹显示网页名、只读;没人引用的孤儿照常能管
+      // Extend 0.9.6 起才有(#34);钉更早版本的打包验收显式跳过这一段
+      const extendVersion = JSON.parse(fs.readFileSync(path.join(EXTEND, 'package.json'), 'utf8')).version
+      if (extendVersion.localeCompare('0.9.6', undefined, { numeric: true }) >= 0) {
+        await win.locator('.t2s-srow-title', { hasText: /^Forsion Connect$/ }).first().click()
+        const pageRow = win.locator('.pz-table tbody tr', { hasText: '下午茶接龙' }).first()
+        await pageRow.waitFor()
+        check('③ 网页文件夹显示网页名,不露 app id', !(await win.locator('.pz-table').textContent()).includes('0b9f2c1e'))
+        check('③ 有去「我的网页」的入口', await win.locator('.pz-chip', { hasText: '管理我的网页' }).count() === 1)
+        await pageRow.click({ button: 'right' })
+        await win.waitForTimeout(300)
+        check('③ 网页文件夹没有改名 / 移动 / 删除', await win.locator('.ctx-menu.pz-menu').count() === 0)
+        await win.keyboard.press('Escape')
+        await pageRow.dblclick()
+        const pageFile = win.locator('.pz-table tbody tr', { hasText: 'index.html' }).first()
+        await pageFile.waitFor()
+        await pageFile.click({ button: 'right' })
+        await win.waitForSelector('.ctx-menu.pz-menu')
+        check('③ 网页文件只能下载', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).join('|') === '下载')
+        await win.keyboard.press('Escape')
+        await pageFile.click()
+        check('③ 右栏写明去哪管', /已发布网页/.test(await win.locator('.pz-side .pz-tip').textContent().catch(() => '')))
+        await shot('hosted-page-file')
+        await win.locator('.pz-table tbody tr', { hasText: 'stray.bin' }).first().click({ button: 'right' })
+        await win.waitForSelector('.ctx-menu.pz-menu')
+        check('③ 没人引用的孤儿能删', (await win.locator('.ctx-menu.pz-menu button').allTextContents()).includes('移到回收站'))
+        await win.keyboard.press('Escape')
+        await win.locator('.pz-top .pz-ibtn').first().click()
+        await pageRow.waitFor()
+        await pageRow.click()
+        await shot('hosted-page-list')
+      } else console.log(`SKIP ③ 在线网页文件夹:Extend ${extendVersion} 还没有这项`)
+
+      // New sources use real views and native selection, not injected DOM.
+      for (const [label, file] of [['Agents','tangu'], ['我的资料','HUMAN.md'], ['插件数据','calendar']]) {
+        await win.locator('.t2s-srow-title', { hasText: new RegExp(`^${label}$`) }).first().click()
+        await win.waitForFunction(f => document.querySelector('.pz-table')?.textContent?.includes(f), file)
+        if (label === 'Agents') {
+          await win.locator('.pz-table tbody tr', { hasText: 'tangu' }).dblclick()
+          await win.waitForFunction(()=>document.querySelector('.pz-table')?.textContent?.includes('MEMORY.md'))
+        }
+        check(`③ ${label} 不显示写操作`, !(await win.locator('.pz-side button', {hasText:/重命名|移到回收站/}).count()))
+        if (label === '插件数据') check('③ 插件无下载按钮', !(await win.locator('.pz-side button', {hasText:'下载'}).count()))
+        await shot(label === 'Agents' ? 'agents' : label === '我的资料' ? 'profile' : 'plugins')
+      }
+      await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
+      cloud.st.unified = 'over'; await refresh()
+      check('③ 超额只提醒', /已超过统一额度/.test(await win.locator('.pz-unified-quota').textContent()))
+      await shot('quota-over')
+      cloud.st.unified = 'unavailable'; await refresh()
+      check('③ 失败保留上次统计并明确当前未知', /保留上次统计/.test(await win.locator('.pz-unified-quota').textContent()) && await win.locator('.pz-total b').textContent() === '4.2 GB')
+      await shot('quota-unavailable')
+    }
+
     cloud.st.unified = 'over'; await refresh() // following real upload must still succeed
 
     // Cold renderer reload against the pre-unified backend must keep legacy file operations usable.
@@ -585,210 +594,218 @@ async function main() {
       await shot('ama')
     } else console.log('SKIP  完整模式下「智库」没列出我的云端笔记(假云端没有 /amadeus/libraries),跳过云端笔记截图')
 
-    // ⑥ 我的云盘(方案 D):新建文件夹 → 上传(中文名 / 并发 3 / 超 50 MB 不发请求)→ 撞名 (1) → 文件夹上传 → 配额预检 → 多选批量删
-    const upDir = path.join(home, 'up')
-    fs.mkdirSync(path.join(upDir, '课题资料', '子目录'), { recursive: true })
-    const mk = (rel, size) => { const f = path.join(upDir, rel); fs.writeFileSync(f, ''); fs.truncateSync(f, size); return f }
-    // 顺序有讲究:前三个大的占满三条道,小的排在第四个(截图时还在排队),超 50 MB 的入队就失败
-    const batch1 = [mk('WMOS 演示录屏.mov', 24 * MB), mk('封面.png', 6 * MB), mk('数据.csv', 3 * MB), mk('组会纪要.md', 40 * 1024), mk('超大.zip', 51 * MB)]
-    mk('课题资料/提纲.md', 8 * 1024); mk('课题资料/子目录/附录.md', 4 * 1024); mk('课题资料/.DS_Store', 1024)
-    const uploadsHit = () => cloud.st.hits.filter((h) => h.startsWith('POST /api/files/upload')).length
-    const cardTitle = () => win.locator('.pz-txcard .pz-txhead b').textContent({ timeout: 1000 }).catch(() => '')
-    const tableNames = () => win.locator('.pz-table td.n b').allTextContents()
-    await win.locator('.t2s-srow-title', { hasText: /^我的文件$/ }).first().click()
-    await win.waitForSelector('text=这里还空着', { timeout: 10_000 }).catch(() => {})
-    check('⑥ 我的云盘在概览下面,装好是空的', await win.getByText('这里还空着').count() > 0)
-    await shot('drive-empty')
-    await win.locator('.pz-top .pz-ibtn[title="新建文件夹"]').click()
-    await win.waitForFunction(() => document.activeElement?.classList.contains('pz-newname'), null, { timeout: 5000 }).catch(() => {})
-    await win.keyboard.press('Escape')
-    await win.waitForTimeout(300)
-    check('⑥ 新建文件夹:Esc 取消,不发请求', !(await win.locator('.pz-newname').count()) && !cloud.st.hits.some((h) => h.startsWith('POST /api/files [penzor]')))
-    await win.locator('.pz-top .pz-ibtn[title="新建文件夹"]').click()
-    await win.waitForFunction(() => document.activeElement?.classList.contains('pz-newname'), null, { timeout: 5000 }).catch(() => {})
-    const nf = await win.evaluate(() => { const i = document.querySelector('.pz-newname'); const a = document.activeElement; return { has: !!i, focused: i === a, active: a ? `${a.tagName}.${a.className}` : '', sel: i ? [i.selectionStart, i.selectionEnd, i.value] : null } })
-    check('⑥ 新建文件夹:行内一行,名字已选中', nf.has && nf.focused && nf.sel[0] === 0 && nf.sel[1] === nf.sel[2].length && nf.sel[2] === '新建文件夹', JSON.stringify(nf))
-    await win.keyboard.type('资料')
-    await win.keyboard.press('Enter')
-    await win.waitForFunction(() => [...document.querySelectorAll('.pz-table td.n b')].some((b) => b.textContent === '资料'), null, { timeout: 8000 }).catch(() => {})
-    check('⑥ 回车建好「资料」', cloud.st.hits.includes('POST /api/files [penzor]') && (await tableNames()).includes('资料'))
+    if (transfer) {
+      // ⑥ 我的云盘(方案 D):新建文件夹 → 上传(中文名 / 并发 3 / 超 50 MB 不发请求)→ 撞名 (1) → 文件夹上传 → 配额预检 → 多选批量删
+      const upDir = path.join(home, 'up')
+      fs.mkdirSync(path.join(upDir, '课题资料', '子目录'), { recursive: true })
+      const mk = (rel, size) => { const f = path.join(upDir, rel); fs.writeFileSync(f, ''); fs.truncateSync(f, size); return f }
+      // 顺序有讲究:前三个大的占满三条道,小的排在第四个(截图时还在排队),超 50 MB 的入队就失败
+      const batch1 = [mk('WMOS 演示录屏.mov', 24 * MB), mk('封面.png', 6 * MB), mk('数据.csv', 3 * MB), mk('组会纪要.md', 40 * 1024), mk('超大.zip', 51 * MB)]
+      mk('课题资料/提纲.md', 8 * 1024); mk('课题资料/子目录/附录.md', 4 * 1024); mk('课题资料/.DS_Store', 1024)
+      const uploadsHit = () => cloud.st.hits.filter((h) => h.startsWith('POST /api/files/upload')).length
+      const cardTitle = () => win.locator('.pz-txcard .pz-txhead b').textContent({ timeout: 1000 }).catch(() => '')
+      const tableNames = () => win.locator('.pz-table td.n b').allTextContents()
+      await win.locator('.t2s-srow-title', { hasText: /^我的文件$/ }).first().click()
+      await win.waitForSelector('text=这里还空着', { timeout: 10_000 }).catch(() => {})
+      check('⑥ 我的云盘在概览下面,装好是空的', await win.getByText('这里还空着').count() > 0)
+      await shot('drive-empty')
+      await win.locator('.pz-top .pz-ibtn[title="新建文件夹"]').click()
+      await win.waitForFunction(() => document.activeElement?.classList.contains('pz-newname'), null, { timeout: 5000 }).catch(() => {})
+      await win.keyboard.press('Escape')
+      await win.waitForTimeout(300)
+      check('⑥ 新建文件夹:Esc 取消,不发请求', !(await win.locator('.pz-newname').count()) && !cloud.st.hits.some((h) => h.startsWith('POST /api/files [penzor]')))
+      await win.locator('.pz-top .pz-ibtn[title="新建文件夹"]').click()
+      await win.waitForFunction(() => document.activeElement?.classList.contains('pz-newname'), null, { timeout: 5000 }).catch(() => {})
+      const nf = await win.evaluate(() => { const i = document.querySelector('.pz-newname'); const a = document.activeElement; return { has: !!i, focused: i === a, active: a ? `${a.tagName}.${a.className}` : '', sel: i ? [i.selectionStart, i.selectionEnd, i.value] : null } })
+      check('⑥ 新建文件夹:行内一行,名字已选中', nf.has && nf.focused && nf.sel[0] === 0 && nf.sel[1] === nf.sel[2].length && nf.sel[2] === '新建文件夹', JSON.stringify(nf))
+      await win.keyboard.type('资料')
+      await win.keyboard.press('Enter')
+      await win.waitForFunction(() => [...document.querySelectorAll('.pz-table td.n b')].some((b) => b.textContent === '资料'), null, { timeout: 8000 }).catch(() => {})
+      check('⑥ 回车建好「资料」', cloud.st.hits.includes('POST /api/files [penzor]') && (await tableNames()).includes('资料'))
 
-    cloud.st.throttle = true
-    await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles(batch1)
-    await win.waitForSelector('.pz-txcard', { timeout: 8000 }).catch(() => {})
-    await win.waitForFunction(() => document.querySelectorAll('.pz-txcard .pz-txrow2').length >= 5, null, { timeout: 8000 }).catch(() => {})
-    check('⑥ 一开传卡片就打开:正在传输 4 项', /正在传输 4 项/.test(await cardTitle()), await cardTitle())
-    await win.waitForTimeout(3500) // 速度是 3 秒均值,等它出来
-    check('⑥ 超 50 MB 的当场失败、不发请求,其余照传', /单个文件超过 50 MB/.test(await win.locator('.pz-txcard').textContent().catch(() => '')) && !cloud.st.uploads.some((x) => x.name === '超大.zip'))
-    const live = await win.evaluate(() => [...document.querySelectorAll('.pz-txcard .pz-txrow2')].map((r) => r.querySelector('.sub')?.textContent || ''))
-    check('⑥ 并发 3:同时在传的不超过 3 个,其余排队', live.filter((x) => /\/s/.test(x)).length <= 3 && live.some((x) => /排队中/.test(x)), live.join(' | '))
-    // ⑥ LCL 表面规范第一期(2026-11-07):宿主有 ctx.ui.float 时传输卡浮在整个蓬洲云 Space 上(Space 作用域、右下),不画在云盘视图里
-    const floatGeo = () => win.evaluate(() => {
-      const cards = document.querySelectorAll('.pz-txcard'), card = cards[0]
-      const float = card?.closest('.lcl-float'), layer = float?.closest('.lcl-float-layer')
-      if (!card || !float || !layer) return { cards: cards.length, float: !!float, layer: !!layer }
-      const r = float.getBoundingClientRect(), lr = layer.getBoundingClientRect()
-      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 14)
-      return { cards: cards.length, scope: layer.dataset.scope, inShell: !!layer.closest('.shell-host'), inView: !!card.closest('.wb-view, .dv-react-part'),
-        anchor: float.dataset.anchor, role: float.dataset.role, right: Math.round(lr.right - r.right), bottom: Math.round(lr.bottom - r.bottom),
-        onTop: !!hit && float.contains(hit), shown: !float.hidden && float.getClientRects().length > 0 }
-    })
-    const fg = await floatGeo()
-    check('⑥ 传输卡浮在 Space 层右下:只有一张、不在视图里、没被别的盖住', fg.cards === 1 && fg.scope === 'space' && fg.inShell && !fg.inView && fg.anchor === 'bottom-end' && fg.role === 'panel' && fg.right >= 10 && fg.right <= 14 && fg.onTop && fg.shown, JSON.stringify(fg))
-    await win.locator('.rb-top .rb-slot[data-id^="space:"]:not([data-id="space:forsion-penzor"]) button.rb-btn').first().click()
-    await win.waitForTimeout(600)
-    const away = await floatGeo()
-    check('⑥ 切到别的 Space:传输卡跟着藏起来(没关,还在传)', away.cards === 1 && !away.shown, JSON.stringify(away))
-    await openCloud(win)
-    await win.keyboard.press('Escape') // openCloud 可能展开了 Ribbon 的「+N」浮层,收掉免得留在后面的截图里
-    await win.waitForTimeout(600)
-    const backGeo = await floatGeo()
-    check('⑥ 切回蓬洲云:传输卡原样出现、云盘还在「我的文件」', backGeo.shown && backGeo.anchor === 'bottom-end' && await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').count() > 0, JSON.stringify(backGeo))
-    const ring = await win.evaluate(() => { const r = document.querySelector('.rb .rb-ring'); return r ? r.closest('[aria-label]')?.getAttribute('aria-label') || '?' : '' })
-    check('⑥ Ribbon 上蓬洲云图标外有进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
-    check('⑥ 表格里正在传进来的行带进度', await win.locator('.pz-table .pz-txrow').count() > 0)
-    await shot('drive-uploading')
-    await setMode('dark'); await shot('drive-uploading-dark')
-    await setMode('light', 'teal'); await shot('drive-uploading-teal'); await setMode('light')
-    cloud.st.throttle = false
-    await win.waitForFunction(() => /没传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 60_000 }).catch(() => {})
-    const names1 = cloud.st.uploads.map((x) => x.name).sort()
-    check('⑥ 四个都传上去了,中文名原样(filename* UTF-8)', JSON.stringify(names1) === JSON.stringify(['WMOS 演示录屏.mov', '封面.png', '数据.csv', '组会纪要.md'].sort()), names1.join(' | '))
-    check('⑥ Content-Length 和实际字节一致', cloud.st.badLength === 0 && cloud.st.uploads.every((x) => x.src === 'penzor'))
-    check('⑥ 有失败的卡片留着:1 项没传完', /1 项没传完/.test(await cardTitle()), await cardTitle())
-    await win.waitForTimeout(800)
-    check('⑥ 传完进度环收掉', !(await win.locator('.rb .rb-ring').count()))
-    await win.waitForFunction(() => document.querySelectorAll('.pz-table td.n b').length >= 5, null, { timeout: 8000 }).catch(() => {})
-    check('⑥ 传完表格刷新出四个文件', ['组会纪要.md', 'WMOS 演示录屏.mov', '封面.png', '数据.csv'].every((n) => names1.includes(n)) && (await tableNames()).includes('WMOS 演示录屏.mov'), (await tableNames()).join(' | '))
-    await shot('drive-done-fail')
-    await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
-    await win.waitForTimeout(400)
-    check('⑥ 清除后卡片收掉', !(await win.locator('.pz-txcard, .pz-txpill').count()))
+      cloud.st.throttle = true
+      await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles(batch1)
+      await win.waitForSelector('.pz-txcard', { timeout: 8000 }).catch(() => {})
+      await win.waitForFunction(() => document.querySelectorAll('.pz-txcard .pz-txrow2').length >= 5, null, { timeout: 8000 }).catch(() => {})
+      check('⑥ 一开传卡片就打开:正在传输 4 项', /正在传输 4 项/.test(await cardTitle()), await cardTitle())
+      await win.waitForTimeout(3500) // 速度是 3 秒均值,等它出来
+      check('⑥ 超 50 MB 的当场失败、不发请求,其余照传', /单个文件超过 50 MB/.test(await win.locator('.pz-txcard').textContent().catch(() => '')) && !cloud.st.uploads.some((x) => x.name === '超大.zip'))
+      const live = await win.evaluate(() => [...document.querySelectorAll('.pz-txcard .pz-txrow2')].map((r) => r.querySelector('.sub')?.textContent || ''))
+      check('⑥ 并发 3:同时在传的不超过 3 个,其余排队', live.filter((x) => /\/s/.test(x)).length <= 3 && live.some((x) => /排队中/.test(x)), live.join(' | '))
+      // ⑥ LCL 表面规范第一期(2026-11-07):宿主有 ctx.ui.float 时传输卡浮在整个蓬洲云 Space 上(Space 作用域、右下),不画在云盘视图里
+      const floatGeo = () => win.evaluate(() => {
+        const cards = document.querySelectorAll('.pz-txcard'), card = cards[0]
+        const float = card?.closest('.lcl-float'), layer = float?.closest('.lcl-float-layer')
+        if (!card || !float || !layer) return { cards: cards.length, float: !!float, layer: !!layer }
+        const r = float.getBoundingClientRect(), lr = layer.getBoundingClientRect()
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + 14)
+        return { cards: cards.length, scope: layer.dataset.scope, inShell: !!layer.closest('.shell-host'), inView: !!card.closest('.wb-view, .dv-react-part'),
+          anchor: float.dataset.anchor, role: float.dataset.role, right: Math.round(lr.right - r.right), bottom: Math.round(lr.bottom - r.bottom),
+          onTop: !!hit && float.contains(hit), shown: !float.hidden && float.getClientRects().length > 0 }
+      })
+      const fg = await floatGeo()
+      check('⑥ 传输卡浮在 Space 层右下:只有一张、不在视图里、没被别的盖住', fg.cards === 1 && fg.scope === 'space' && fg.inShell && !fg.inView && fg.anchor === 'bottom-end' && fg.role === 'panel' && fg.right >= 10 && fg.right <= 14 && fg.onTop && fg.shown, JSON.stringify(fg))
+      await win.locator('.rb-top .rb-slot[data-id^="space:"]:not([data-id="space:forsion-penzor"]) button.rb-btn').first().click()
+      await win.waitForTimeout(600)
+      const away = await floatGeo()
+      check('⑥ 切到别的 Space:传输卡跟着藏起来(没关,还在传)', away.cards === 1 && !away.shown, JSON.stringify(away))
+      await openCloud(win)
+      await win.keyboard.press('Escape') // openCloud 可能展开了 Ribbon 的「+N」浮层,收掉免得留在后面的截图里
+      await win.waitForTimeout(600)
+      const backGeo = await floatGeo()
+      check('⑥ 切回蓬洲云:传输卡原样出现、云盘还在「我的文件」', backGeo.shown && backGeo.anchor === 'bottom-end' && await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').count() > 0, JSON.stringify(backGeo))
+      const ring = await win.evaluate(() => { const r = document.querySelector('.rb .rb-ring'); return r ? r.closest('[aria-label]')?.getAttribute('aria-label') || '?' : '' })
+      check('⑥ Ribbon 上蓬洲云图标外有进度环', /^蓬洲云，进行中 \d+%$/.test(ring), ring)
+      check('⑥ 表格里正在传进来的行带进度', await win.locator('.pz-table .pz-txrow').count() > 0)
+      await shot('drive-uploading')
+      await setMode('dark'); await shot('drive-uploading-dark')
+      await setMode('light', 'teal'); await shot('drive-uploading-teal'); await setMode('light')
+      cloud.st.throttle = false
+      await win.waitForFunction(() => /没传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 60_000 }).catch(() => {})
+      const names1 = cloud.st.uploads.map((x) => x.name).sort()
+      check('⑥ 四个都传上去了,中文名原样(filename* UTF-8)', JSON.stringify(names1) === JSON.stringify(['WMOS 演示录屏.mov', '封面.png', '数据.csv', '组会纪要.md'].sort()), names1.join(' | '))
+      check('⑥ Content-Length 和实际字节一致', cloud.st.badLength === 0 && cloud.st.uploads.every((x) => x.src === 'penzor'))
+      check('⑥ 有失败的卡片留着:1 项没传完', /1 项没传完/.test(await cardTitle()), await cardTitle())
+      await win.waitForTimeout(800)
+      check('⑥ 传完进度环收掉', !(await win.locator('.rb .rb-ring').count()))
+      await win.waitForFunction(() => document.querySelectorAll('.pz-table td.n b').length >= 5, null, { timeout: 8000 }).catch(() => {})
+      check('⑥ 传完表格刷新出四个文件', ['组会纪要.md', 'WMOS 演示录屏.mov', '封面.png', '数据.csv'].every((n) => names1.includes(n)) && (await tableNames()).includes('WMOS 演示录屏.mov'), (await tableNames()).join(' | '))
+      await shot('drive-done-fail')
+      await win.locator('.pz-txfoot button', { hasText: '清除' }).click().catch(() => {})
+      await win.waitForTimeout(400)
+      check('⑥ 清除后卡片收掉', !(await win.locator('.pz-txcard, .pz-txpill').count()))
 
-    await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[3]])
-    await win.waitForFunction(() => /全部传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 15_000 }).catch(() => {})
-    check('⑥ 撞名 → 「组会纪要 (1).md」,卡片说全部传完', cloud.st.uploads.some((x) => x.name === '组会纪要 (1).md') && /全部传完/.test(await cardTitle()))
-    await win.mouse.move(200, 600)
-    await win.waitForTimeout(5000)
-    check('⑥ 全部传完 4 秒后卡片消失', !(await win.locator('.pz-txcard, .pz-txpill').count()))
+      await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[3]])
+      await win.waitForFunction(() => /全部传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 15_000 }).catch(() => {})
+      check('⑥ 撞名 → 「组会纪要 (1).md」,卡片说全部传完', cloud.st.uploads.some((x) => x.name === '组会纪要 (1).md') && /全部传完/.test(await cardTitle()))
+      await win.mouse.move(200, 600)
+      await win.waitForTimeout(5000)
+      check('⑥ 全部传完 4 秒后卡片消失', !(await win.locator('.pz-txcard, .pz-txpill').count()))
 
-    await win.locator('.pz input[type=file][webkitdirectory]').setInputFiles(path.join(upDir, '课题资料'))
-    await win.waitForFunction(() => /全部传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 15_000 }).catch(() => {})
-    await win.waitForFunction(() => [...document.querySelectorAll('.pz-table td.n b')].some((b) => b.textContent === '课题资料'), null, { timeout: 5000 }).catch(() => {})
-    const tops = await win.evaluate(() => [...document.querySelectorAll('.pz-table td.n b')].map((b) => b.textContent))
-    const nested = cloud.st.uploads.filter((x) => x.name === '提纲.md' || x.name === '附录.md')
-    check('⑥ 上传文件夹:保留目录结构,隐藏文件不传', tops.includes('课题资料') && nested.length === 2 && new Set(nested.map((x) => x.parentId)).size === 2 && !cloud.st.uploads.some((x) => x.name === '.DS_Store'), `${tops.join(' | ')} · ${JSON.stringify(nested)}`)
-    await win.mouse.move(200, 600); await win.waitForTimeout(5000)
+      await win.locator('.pz input[type=file][webkitdirectory]').setInputFiles(path.join(upDir, '课题资料'))
+      await win.waitForFunction(() => /全部传完/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 15_000 }).catch(() => {})
+      await win.waitForFunction(() => [...document.querySelectorAll('.pz-table td.n b')].some((b) => b.textContent === '课题资料'), null, { timeout: 5000 }).catch(() => {})
+      const tops = await win.evaluate(() => [...document.querySelectorAll('.pz-table td.n b')].map((b) => b.textContent))
+      const nested = cloud.st.uploads.filter((x) => x.name === '提纲.md' || x.name === '附录.md')
+      check('⑥ 上传文件夹:保留目录结构,隐藏文件不传', tops.includes('课题资料') && nested.length === 2 && new Set(nested.map((x) => x.parentId)).size === 2 && !cloud.st.uploads.some((x) => x.name === '.DS_Store'), `${tops.join(' | ')} · ${JSON.stringify(nested)}`)
+      await win.mouse.move(200, 600); await win.waitForTimeout(5000)
 
-    const okQuota = cloud.st.quota
-    cloud.st.quota = 1916 * MB + cloud.st.uploads.reduce((n, x) => n + x.size, 0) + 2 * MB // 只剩 2 MB,这批要 9 MB
-    const before6 = uploadsHit()
-    await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[1], batch1[2]])
-    await win.waitForFunction(() => /空间不够/.test(document.querySelector('.pz-txcard')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
-    const qtext = await win.locator('.pz-txcard').textContent().catch(() => '')
-    check('⑥ 配额预检:放不下就一个都不传,卡片写还差 7 MB + 去回收站腾地方', /空间不够，还差 7(\.0+)? MB/.test(qtext) && /去回收站腾地方/.test(qtext) && uploadsHit() === before6, qtext.slice(0, 80))
-    await shot('drive-quota')
-    await win.locator('.pz-txcard .pz-txrow2.is-fail .pz-ib').first().click().catch(() => {})
-    cloud.st.quota = okQuota
+      const okQuota = cloud.st.quota
+      cloud.st.quota = 1916 * MB + cloud.st.uploads.reduce((n, x) => n + x.size, 0) + 2 * MB // 只剩 2 MB,这批要 9 MB
+      const before6 = uploadsHit()
+      await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[1], batch1[2]])
+      await win.waitForFunction(() => /空间不够/.test(document.querySelector('.pz-txcard')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
+      const qtext = await win.locator('.pz-txcard').textContent().catch(() => '')
+      check('⑥ 配额预检:放不下就一个都不传,卡片写还差 7 MB + 去回收站腾地方', /空间不够，还差 7(\.0+)? MB/.test(qtext) && /去回收站腾地方/.test(qtext) && uploadsHit() === before6, qtext.slice(0, 80))
+      await shot('drive-quota')
+      await win.locator('.pz-txcard .pz-txrow2.is-fail .pz-ib').first().click().catch(() => {})
+      cloud.st.quota = okQuota
 
-    await win.locator('.pz-table tbody tr', { hasText: '封面.png' }).first().click()
-    await win.locator('.pz-table tbody tr', { hasText: '数据.csv' }).first().click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
-    await win.waitForTimeout(400)
-    const selbar = await win.locator('.pz-selbar').textContent().catch(() => '')
-    const sideTitle = await win.locator('.pz-side .pz-fname').textContent().catch(() => '')
-    check('⑥ ⌘ 点选两项:批量条 + 右栏「已选 2 项」', /^已选 2 项 · 9/.test(selbar) && sideTitle === '已选 2 项', `${selbar} / ${sideTitle}`)
-    await shot('drive-multi')
-    await win.locator('.pz-top .pz-btn.danger', { hasText: '移到回收站' }).click()
-    await win.waitForFunction(() => /已把 2 项移到回收站/.test(document.body.innerText), null, { timeout: 8000 }).catch(() => {})
-    check('⑥ 批量移到回收站:一次 batch/delete,吐司说 2 项', cloud.st.hits.includes('POST /api/files/batch/delete [penzor]') && /已把 2 项移到回收站/.test(await win.evaluate(() => document.body.innerText)))
-    await win.locator('.pz-scroll').click({ position: { x: 600, y: 600 } }).catch(() => {})
-    await win.keyboard.press('ControlOrMeta+A')
-    await win.waitForTimeout(300)
-    const all = await win.locator('.pz-selbar').textContent().catch(() => '')
-    check('⑥ ⌘A 全选', /^已选 \d+ 项/.test(all) && Number(all.match(/已选 (\d+)/)?.[1]) === (await win.locator('.pz-table tbody tr').count()), all)
-    await win.keyboard.press('Escape')
+      await win.locator('.pz-table tbody tr', { hasText: '封面.png' }).first().click()
+      await win.locator('.pz-table tbody tr', { hasText: '数据.csv' }).first().click({ modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] })
+      await win.waitForTimeout(400)
+      const selbar = await win.locator('.pz-selbar').textContent().catch(() => '')
+      const sideTitle = await win.locator('.pz-side .pz-fname').textContent().catch(() => '')
+      check('⑥ ⌘ 点选两项:批量条 + 右栏「已选 2 项」', /^已选 2 项 · 9/.test(selbar) && sideTitle === '已选 2 项', `${selbar} / ${sideTitle}`)
+      await shot('drive-multi')
+      await win.locator('.pz-top .pz-btn.danger', { hasText: '移到回收站' }).click()
+      await win.waitForFunction(() => /已把 2 项移到回收站/.test(document.body.innerText), null, { timeout: 8000 }).catch(() => {})
+      check('⑥ 批量移到回收站:一次 batch/delete,吐司说 2 项', cloud.st.hits.includes('POST /api/files/batch/delete [penzor]') && /已把 2 项移到回收站/.test(await win.evaluate(() => document.body.innerText)))
+      await win.locator('.pz-scroll').click({ position: { x: 600, y: 600 } }).catch(() => {})
+      await win.keyboard.press('ControlOrMeta+A')
+      await win.waitForTimeout(300)
+      const all = await win.locator('.pz-selbar').textContent().catch(() => '')
+      check('⑥ ⌘A 全选', /^已选 \d+ 项/.test(all) && Number(all.match(/已选 (\d+)/)?.[1]) === (await win.locator('.pz-table tbody tr').count()), all)
+      await win.keyboard.press('Escape')
 
-    check('旧服务端 404 下上传、新建、回收站仍走原有接口', cloud.st.uploads.length > 0 && cloud.st.hits.includes('POST /api/files/batch/delete [penzor]'))
-    cloud.st.legacy = false
-    await refresh()
+      check('旧服务端 404 下上传、新建、回收站仍走原有接口', cloud.st.uploads.length > 0 && cloud.st.hits.includes('POST /api/files/batch/delete [penzor]'))
+      cloud.st.legacy = false
+      await refresh()
 
-    // Amadeus deleted current files are explained separately from ordinary app trash.
-    await win.locator('.t2s-srow', { hasText: '回收站' }).first().click()
-    await win.waitForSelector('.pz-ama-trash')
-    check('⑦ Amadeus 待清理快照和到期日期可见', /旧笔记.md/.test(await win.locator('.pz-ama-trash').textContent()) && /可清理日期/.test(await win.locator('.pz-ama-trash').textContent()))
-    await shot('trash-sources')
-    await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
-    await win.waitForSelector('.pz-unified-quota')
-    // The same persistent root picker used by the overview action survives navigation to uploads.
-    await win.locator('.pz-root-upload').setInputFiles(mk('根上传.md', 1024))
-    await win.waitForFunction(()=>document.querySelector('.pz-h1')?.textContent === '我的文件')
-    await win.waitForFunction(()=>document.querySelector('.pz-table')?.textContent?.includes('根上传.md'))
-    check('⑦ 根上传落在我的文件，T2 超额未新增拦截', cloud.st.uploads.some(f=>f.name==='根上传.md'))
+      // Amadeus deleted current files are explained separately from ordinary app trash.
+      await win.locator('.t2s-srow', { hasText: '回收站' }).first().click()
+      await win.waitForSelector('.pz-ama-trash')
+      check('⑦ Amadeus 待清理快照和到期日期可见', /旧笔记.md/.test(await win.locator('.pz-ama-trash').textContent()) && /可清理日期/.test(await win.locator('.pz-ama-trash').textContent()))
+      await shot('trash-sources')
+      await win.locator('.t2s-srow-title', { hasText: /^概览$/ }).first().click()
+      await win.waitForSelector('.pz-unified-quota')
+      // The same persistent root picker used by the overview action survives navigation to uploads.
+      await win.locator('.pz-root-upload').setInputFiles(mk('根上传.md', 1024))
+      await win.waitForFunction(()=>document.querySelector('.pz-h1')?.textContent === '我的文件')
+      await win.waitForFunction(()=>document.querySelector('.pz-table')?.textContent?.includes('根上传.md'))
+      check('⑦ 根上传落在我的文件，T2 超额未新增拦截', cloud.st.uploads.some(f=>f.name==='根上传.md'))
 
-    // 退出前确认:还有在传的,退出先问(主进程的对话框换成假的,答「取消」)→ 不退;取消那一项后照常退(收尾的 app.close 就是这条)
-    cloud.st.throttle = true
-    await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[0]])
-    await win.waitForFunction(() => /正在传输/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
-    await app.evaluate(({ dialog }) => { globalThis.__asked = []; dialog.showMessageBox = async (w, o) => { globalThis.__asked.push(String((o || w)?.message)); return { response: 1, checkboxChecked: false } } })
-    await app.evaluate(({ app: a }) => { a.quit() })
-    await win.waitForTimeout(1500)
-    const asked = await app.evaluate(() => globalThis.__asked)
-    const alive = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
-    check('⑥ 还有在传的时候退出:先问「还有 1 个文件没传完」,点取消就不退', alive > 0 && asked.length === 1 && asked[0] === '还有 1 个文件没传完', JSON.stringify(asked))
-    await win.locator('.pz-txcard .pz-ib[title="取消"]').first().click().catch(() => {})
-    cloud.st.throttle = false
-    await win.waitForTimeout(600)
+      // 退出前确认:还有在传的,退出先问(主进程的对话框换成假的,答「取消」)→ 不退;取消那一项后照常退(收尾的 app.close 就是这条)
+      cloud.st.throttle = true
+      await win.locator('.pz input[type=file][multiple]:not(.pz-root-upload)').setInputFiles([batch1[0]])
+      await win.waitForFunction(() => /正在传输/.test(document.querySelector('.pz-txcard .pz-txhead b')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
+      await app.evaluate(({ dialog }) => { globalThis.__asked = []; dialog.showMessageBox = async (w, o) => { globalThis.__asked.push(String((o || w)?.message)); return { response: 1, checkboxChecked: false } } })
+      await app.evaluate(({ app: a }) => { a.quit() })
+      await win.waitForTimeout(1500)
+      const asked = await app.evaluate(() => globalThis.__asked)
+      const alive = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)
+      check('⑥ 还有在传的时候退出:先问「还有 1 个文件没传完」,点取消就不退', alive > 0 && asked.length === 1 && asked[0] === '还有 1 个文件没传完', JSON.stringify(asked))
+      await win.locator('.pz-txcard .pz-ib[title="取消"]').first().click().catch(() => {})
+      cloud.st.throttle = false
+      await win.waitForTimeout(600)
+    }
 
-    // ④ 设置 › 同步 › 远程同步
-    const before = app.windows().length
-    await win.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'sync/s-remote' })))
-    await win.waitForTimeout(2500)
-    const sw = app.windows().length > before ? app.windows()[app.windows().length - 1] : null
-    check('④ 设置浮窗开了', !!sw)
-    if (sw && fullTree) {
-      // 完整模式:设置 › 同步就是新的「智库同步」一页,旧的「远程同步」(蓬洲云下拉、在蓬洲云中查看)已退场
-      await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
-      check('④ 完整模式:设置 › 同步是新的智库同步页', await sw.getByText(/每个智库开不开同步/).count() > 0 && !(await sw.getByRole('button', { name: '在蓬洲云中查看 WMOSv11' }).count()))
-      await shot('settings', sw)
-      console.log('SKIP  ④ 旧「远程同步」的蓬洲云下拉和「在蓬洲云中查看」只在兼容模式出现')
-    } else if (sw) {
-      await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
-      const label = await sw.evaluate(() => [...document.querySelectorAll('option')].find((o) => o.value === 'penzor')?.textContent || '')
-      check('④ 下拉项叫「蓬洲云 Penzor Cloud(推荐)」', label === '蓬洲云 Penzor Cloud（推荐）', label)
-      const view = sw.getByRole('button', { name: '在蓬洲云中查看 WMOSv11' })
-      check('④ 有「在蓬洲云中查看 WMOSv11」', await view.count() > 0)
-      await shot('settings', sw)
-      await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click() // 先离开,看按钮能不能把主窗拉回 WMOSv11
+    if (!transfer) { cloud.st.legacy = false; await refresh() }
+    if (browse) {
+      // ④ 设置 › 同步 › 远程同步
+      const before = app.windows().length
+      await win.evaluate(() => window.dispatchEvent(new CustomEvent('forsion:open-settings', { detail: 'sync/s-remote' })))
+      await win.waitForTimeout(2500)
+      const sw = app.windows().length > before ? app.windows()[app.windows().length - 1] : null
+      check('④ 设置浮窗开了', !!sw)
+      if (sw && fullTree) {
+        // 完整模式:设置 › 同步就是新的「智库同步」一页,旧的「远程同步」(蓬洲云下拉、在蓬洲云中查看)已退场
+        await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
+        check('④ 完整模式:设置 › 同步是新的智库同步页', await sw.getByText(/每个智库开不开同步/).count() > 0 && !(await sw.getByRole('button', { name: '在蓬洲云中查看 WMOSv11' }).count()))
+        await shot('settings', sw)
+        console.log('SKIP  ④ 旧「远程同步」的蓬洲云下拉和「在蓬洲云中查看」只在兼容模式出现')
+      } else if (sw) {
+        await sw.waitForLoadState('domcontentloaded'); await sw.waitForTimeout(1500)
+        const label = await sw.evaluate(() => [...document.querySelectorAll('option')].find((o) => o.value === 'penzor')?.textContent || '')
+        check('④ 下拉项叫「蓬洲云 Penzor Cloud(推荐)」', label === '蓬洲云 Penzor Cloud（推荐）', label)
+        const view = sw.getByRole('button', { name: '在蓬洲云中查看 WMOSv11' })
+        check('④ 有「在蓬洲云中查看 WMOSv11」', await view.count() > 0)
+        await shot('settings', sw)
+        await win.locator('.t2s-srow-title', { hasText: /^AI Studio$/ }).first().click() // 先离开,看按钮能不能把主窗拉回 WMOSv11
+        await win.waitForTimeout(500)
+        await view.click().catch(() => {})
+        await win.waitForFunction(() => /WMOSv11/.test(document.querySelector('.pz-h1')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
+        check('④ 点了 → 主窗停在 WMOSv11', /WMOSv11/.test(await win.locator('.pz-h1').textContent().catch(() => '')))
+      }
+    }
+
+    }
+    if (browse) {
+      cloud.st.signedOut = false
+      await pluginSnapshot(win, 'before-english-reload')
+      await win.evaluate(()=>localStorage.setItem('tangu_locale','en'))
+      await win.reload(); await win.waitForSelector('#root')
+      await pluginSnapshot(win, 'after-english-reload')
+      await openCloud(win)
+      await win.locator('.t2s-srow-title', {hasText:/^Overview$/}).first().click()
+      await win.waitForSelector('.pz-unified-quota')
+      check('⑧ English unified root and quota text', await win.locator('.pz-h1').textContent() === 'My drive' && /notice/.test(await win.locator('.pz-unified-quota').textContent()))
+      await shot('overview-en')
+      const mainWindow = await app.browserWindow(win)
+      await mainWindow.evaluate(w => w.setContentSize(1000,780))
       await win.waitForTimeout(500)
-      await view.click().catch(() => {})
-      await win.waitForFunction(() => /WMOSv11/.test(document.querySelector('.pz-h1')?.textContent || ''), null, { timeout: 8000 }).catch(() => {})
-      check('④ 点了 → 主窗停在 WMOSv11', /WMOSv11/.test(await win.locator('.pz-h1').textContent().catch(() => '')))
+      const width = await win.evaluate(() => innerWidth)
+      check('⑧ 窄桌面主区无横向溢出', width <= 1000 && await win.locator('.pz-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1), `viewport=${width}`)
+      await shot('overview-narrow-en')
+      // ⑤ 401 → 登录页
+      cloud.st.signedOut = true
+      await win.locator('.t2s-srow-title', { hasText: /^Overview$/ }).first().click().catch(() => {})
+      await win.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Refresh$/.test(x.getAttribute('aria-label') || x.title || x.textContent || '')); b?.click() })
+      await win.waitForSelector('text=Sign in to see your Penzor Cloud', { timeout: 10_000 }).catch(() => {})
+      check('⑤ 云端 401 → 登录页', await win.getByText('Sign in to see your Penzor Cloud').count() > 0)
+      await shot('signed-out')
     }
 
-    }
-    cloud.st.signedOut = false
-    await pluginSnapshot(win, 'before-english-reload')
-    await win.evaluate(()=>localStorage.setItem('tangu_locale','en'))
-    await win.reload(); await win.waitForSelector('#root')
-    await pluginSnapshot(win, 'after-english-reload')
-    await openCloud(win)
-    await win.locator('.t2s-srow-title', {hasText:/^Overview$/}).first().click()
-    await win.waitForSelector('.pz-unified-quota')
-    check('⑧ English unified root and quota text', await win.locator('.pz-h1').textContent() === 'My drive' && /notice/.test(await win.locator('.pz-unified-quota').textContent()))
-    await shot('overview-en')
-    const mainWindow = await app.browserWindow(win)
-    await mainWindow.evaluate(w => w.setContentSize(1000,780))
-    await win.waitForTimeout(500)
-    const width = await win.evaluate(() => innerWidth)
-    check('⑧ 窄桌面主区无横向溢出', width <= 1000 && await win.locator('.pz-scroll').evaluate(el=>el.scrollWidth<=el.clientWidth+1), `viewport=${width}`)
-    await shot('overview-narrow-en')
-    // ⑤ 401 → 登录页
-    cloud.st.signedOut = true
-    await win.locator('.t2s-srow-title', { hasText: /^Overview$/ }).first().click().catch(() => {})
-    await win.evaluate(() => { const b = [...document.querySelectorAll('button')].find((x) => /^Refresh$/.test(x.getAttribute('aria-label') || x.title || x.textContent || '')); b?.click() })
-    await win.waitForSelector('text=Sign in to see your Penzor Cloud', { timeout: 10_000 }).catch(() => {})
-    check('⑤ 云端 401 → 登录页', await win.getByText('Sign in to see your Penzor Cloud').count() > 0)
-    await shot('signed-out')
     check('没有渲染层报错', errors.length === 0, errors.slice(0, 3).join(' || '))
   } catch (e) {
     const page = app.windows()[0]

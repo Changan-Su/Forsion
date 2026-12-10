@@ -10,7 +10,7 @@ const path = require('node:path')
 const os = require('node:os')
 const assert = require('node:assert/strict')
 const { createHash } = require('node:crypto')
-const { spawnSync } = require('node:child_process')
+const { spawn, spawnSync } = require('node:child_process')
 const diagnostics = require('./lib/packaged-startup-diagnostics.cjs')
 const desktop = path.resolve(__dirname, '..')
 function findResources(dir, depth = 0) {
@@ -180,12 +180,33 @@ async function main() {
     assert.notEqual(digest(path.join(old, 'package', 'SIGNATURE')), digest(path.join(extend, 'SIGNATURE')), 'Previous signed package must differ from the candidate')
     const version = JSON.parse(fs.readFileSync(path.join(desktop, 'package.json'), 'utf8')).version
     fs.writeFileSync(path.join(output, 'provenance.json'), JSON.stringify({ desktop: version, previousExtend: meta.version, previousIntegrity: meta.dist.integrity, bundledExtend: JSON.parse(fs.readFileSync(path.join(extend, 'package.json'), 'utf8')).version, resources, exe, commit: process.env.GITHUB_SHA || null }, null, 2))
-    const r = spawnSync(process.execPath, [path.join(__dirname, 'penzor-space.e2e.cjs')], {
-      stdio: 'inherit', timeout: 12 * 60 * 1000,
-      env: { ...process.env, EXTEND_PKG: extend, PENZOR_PACKAGED_EXE: exe, PENZOR_PREVIOUS_EXTEND: path.join(old, 'package'), PENZOR_EXPECT_VERSION: version, PENZOR_FIXTURE_SIGNING: '0', PENZOR_HOLD: '', PENZOR_VISUAL_ONLY: '', SHOTS_DIR: output },
-    })
-    if (r.error) throw r.error
-    assert.equal(r.status, 0, 'Packaged cloud acceptance failed; see outputs/penzor-packaged')
+    const groups = process.platform === 'darwin' && process.env.FORSION_PARALLEL_MAC_UI === '1'
+      ? ['sources', 'transfers'] : ['all']
+    const runs = await Promise.allSettled(groups.map(group => new Promise((resolve, reject) => {
+      const shots = group === 'all' ? output : path.join(output, group)
+      const child = spawn(process.execPath, [path.join(__dirname, 'penzor-space.e2e.cjs')], {
+        stdio: 'inherit', timeout: 12 * 60 * 1000,
+        env: { ...process.env, EXTEND_PKG: extend, PENZOR_PACKAGED_EXE: exe, PENZOR_PREVIOUS_EXTEND: path.join(old, 'package'), PENZOR_EXPECT_VERSION: version,
+          PENZOR_FIXTURE_SIGNING: '0', PENZOR_HOLD: '', PENZOR_VISUAL_ONLY: '', PENZOR_ACCEPTANCE_GROUP: group, SHOTS_DIR: shots },
+      })
+      child.on('error', reject)
+      child.on('close', (code, signal) => {
+        if (code === 0) resolve(shots)
+        else reject(new Error(`Packaged cloud acceptance ${group} failed (${signal || code})`))
+      })
+    })))
+    for (const result of runs) if (result.status === 'rejected') throw result.reason
+    if (groups.length > 1) {
+      const checks = new Map()
+      for (const result of runs) {
+        for (const check of JSON.parse(fs.readFileSync(path.join(result.value, 'results.json'), 'utf8'))) {
+          assert.equal(check.ok, true, check.name)
+          checks.set(check.name, check)
+        }
+      }
+      fs.writeFileSync(path.join(output, 'results.json'), JSON.stringify([...checks.values()], null, 2))
+      console.log(`${checks.size} distinct installed-app checks passed across both profiles`)
+    }
   } finally {
     fs.rmSync(old, { recursive: true, force: true })
     fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 1000 })
