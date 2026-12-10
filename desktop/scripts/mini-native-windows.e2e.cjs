@@ -92,15 +92,23 @@ async function main() {
       let frames
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
-          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd]:[])])
+          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[])])
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
       }
       await pause(250)
+      await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
       const after=await geometry(), events=await mini.evaluate(start=>window.__nativeEdges.slice(start),start)
       check(name+' receives trusted down, held moves and up on the first gesture',
         events.some(e=>e.type==='pointerdown'&&e.trusted&&e.edge===edge)&&events.filter(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1).length>=2&&events.some(e=>e.type==='pointerup'&&e.trusted),events)
+      if(visualFixture) {
+        const held=events.findLast(e=>e.type==='pointermove'&&e.trusted&&e.buttons===1)
+        const end=frames.find(frame=>frame.phase==='released')
+        check(name+' still delivers native held movement at the end of the gesture',
+          held&&end&&closeEnough(held.x*receipt.displayScale,end.cursorX)&&closeEnough(held.y*receipt.displayScale,end.cursorY),
+          {held,end},true)
+      }
       fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,events,frames},null,2))
       return {before:before.bounds,after:after.bounds,frames}
     }
@@ -129,10 +137,19 @@ async function main() {
       w.show()
       return { id:w.id,hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString() }
     },receipt.area)
+    const visuallyWhole=frame=>frame.clearBackdrop&&frame.roundedCorners===4&&frame.filledSides===4&&frame.lightInterior>=23
+    const backingDuringDrag=stable=>{
+      const active=stable.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
+      const start=active.findIndex(frame=>frame.width<frame.clientWidth&&frame.height<frame.clientHeight)
+      const reserved=start<0?[]:active.slice(start)
+      const widths=new Set(reserved.filter(frame=>frame.phase==='drag').map(frame=>frame.width)).size
+      const clients=[...new Set(reserved.map(frame=>[frame.clientX,frame.clientY,frame.clientWidth,frame.clientHeight].join(',')))]
+      return { samples:reserved.length,widths,clients }
+    }
     try {
       for(const direction of ['minimum','maximum']) {
-        await place()
         const inward=direction==='minimum'
+        await (inward ? place(500,460) : place(290,300))
         const toLimit=(bounds,x,y)=>{
           const rightLimit=inward?bounds.x+260:bounds.x+640
           const bottomLimit=inward?bounds.y+160:Math.min(bounds.y+900,receipt.area.y+receipt.area.height)
@@ -149,11 +166,11 @@ async function main() {
         const held=frames.filter(frame=>frame.phase==='clamped')
         const moving=stable.filter(frame=>frame.phase==='drag')
         const active=frames.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
+        const backing=backingDuringDrag(stable)
         // GDI may spend longer on its first capture before any mouse movement.
         const gap=Math.max(...active.slice(1).map((frame,i)=>frame.timeMs-active[i].timeMs))
         const physicalWidth=Math.round((inward?260:640)*receipt.displayScale)
         const physicalHeight=Math.round((inward?160:Math.min(900,receipt.area.y+receipt.area.height-before.y))*receipt.displayScale)
-        const visuallyWhole=frame=>frame.clearBackdrop&&frame.roundedCorners===4&&frame.filledSides===4&&frame.lightInterior>=23
         check(direction+' compositor has a bright rounded Mini surrounded by a dark fixture before resizing',first&&visuallyWhole(first),first,true)
         check(direction+' reaches the expected resize limit',
           inward ? after.width===260&&after.height===160 : after.width===640&&closeEnough(after.y+after.height,receipt.area.y+receipt.area.height),after)
@@ -165,9 +182,23 @@ async function main() {
                 frame.cursorX>frame.x+frame.width+8&&frame.cursorY>frame.y+frame.height+8)),held)
         check(direction+' timestamped independent compositor samples observe the moving native card',
           frames.length>=40&&moving.length>=12&&new Set(moving.map(frame=>frame.width)).size>=5&&gap<=65,{samples:frames.length,moving:moving.length,gap},true)
+        check(direction+' active gesture keeps one native backing size around the changing visible region',
+          backing.widths>=5&&backing.clients.length===1,backing,true)
         check(direction+' stable-geometry compositor samples show filled sides and rounded corner contours',
           last&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),stable.filter(frame=>!visuallyWhole(frame)),true)
       }
+      await place()
+      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture)
+      const {before,after,frames}=northwest
+      const stable=frames.filter(frame=>frame.stableGeometry)
+      const backing=backingDuringDrag(stable)
+      check('northwest compositor follows the pointer while both opposite edges stay anchored',
+        closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
+        closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
+        {before,after},true)
+      check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
+        backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
+        {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

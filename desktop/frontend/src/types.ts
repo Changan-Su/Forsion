@@ -1192,6 +1192,8 @@ declare global {
       onMiniTarget?(cb: (opts: import('../../shared/miniPanel').MiniOpenOptions) => void): () => void
       onMiniDockMotion?(cb: (request: import('../../shared/miniDock').MiniDockMotion) => void): () => void
       miniDockMotionDone?(id: number): void
+      onMiniFreeResizeLayout?(cb: (layout: import('../../shared/miniFreeResize').MiniFreeResizeLayout) => void): () => void
+      miniFreeResizePainted?(id: number): void
       /** 关闭当前(卫星)窗口。 */
       miniReady?(): void
       onComputerUseReturn?(cb: (sessionId: string) => void): () => void

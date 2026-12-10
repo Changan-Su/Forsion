@@ -840,6 +840,12 @@ const api = {
     return () => ipcRenderer.removeListener('window:miniDockMotion', listener)
   },
   miniDockMotionDone: (id: number): void => ipcRenderer.send('window:miniDockMotionDone', id),
+  onMiniFreeResizeLayout: (cb: (layout: import('../shared/miniFreeResize').MiniFreeResizeLayout) => void): (() => void) => {
+    const listener = (_e: unknown, layout: import('../shared/miniFreeResize').MiniFreeResizeLayout): void => cb(layout)
+    ipcRenderer.on('window:miniFreeResizeLayout', listener)
+    return () => ipcRenderer.removeListener('window:miniFreeResizeLayout', listener)
+  },
+  miniFreeResizePainted: (id: number): void => ipcRenderer.send('window:miniFreeResizePainted', id),
   onComputerUseReturn: (cb: (sessionId: string) => void): (() => void) => {
     const listener = (_event: unknown, id: string) => cb(id)
     ipcRenderer.on('window:computerUseReturn', listener)

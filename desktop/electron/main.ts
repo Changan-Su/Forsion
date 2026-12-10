@@ -20,6 +20,7 @@ import { startMiniPassThrough, readComputerUseForeground, topRightPosition } fro
 import { createMiniResizeQueue } from './miniResizeQueue'
 import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
+import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
 import { WindowsCuLink } from './windowsCuLink'
@@ -2851,11 +2852,12 @@ interface MiniEntry {
   movedTimer: NodeJS.Timeout | null
   pollTimer: NodeJS.Timeout | null
   /** 正在拖缩放边:起手时的窗口与光标;null = 没在拖。 */
-  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number } | null
+  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; envelope?: Rect } | null
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
   resizeBacking: ReturnType<typeof createMiniResizeBacking> | null
+  freeResize: ReturnType<typeof createMiniFreeResize> | null
   stopPassThrough: (() => void) | null
 }
 const minis = new Map<string, MiniEntry>()
@@ -3130,8 +3132,39 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   const m: MiniEntry = {
     id, win, key, target: opts, gen: 0, dock: null, pinned, dockMotion: null, suppressMoved: false, dragging: false,
     settleTimer: null, movedTimer: null, pollTimer: null, resizeFrom: null, resizeDock: null, resizeMaskActive: false,
-    resizeUpdates: createMiniResizeQueue((bounds) => setMiniBounds(m, bounds, false)), resizeBacking, stopPassThrough: null,
+    resizeUpdates: createMiniResizeQueue((bounds) => {
+      if (m.freeResize?.request(bounds)) return
+      const from = m.resizeFrom, envelope = from?.envelope
+      if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
+        from.envelope = undefined
+        m.resizeBacking?.begin()
+        m.freeResize?.start(from.bounds, envelope, from.radius)
+        if (m.freeResize?.request(bounds)) return
+      }
+      setMiniBounds(m, bounds, false)
+    }),
+    resizeBacking, freeResize: null, stopPassThrough: null,
   }
+  if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    setBounds: (rect) => {
+      if (win.isDestroyed()) return
+      m.suppressMoved = true
+      win.setContentBounds(rect)
+      if (m.movedTimer) clearTimeout(m.movedTimer)
+      m.movedTimer = setTimeout(() => { m.suppressMoved = false }, 60)
+      return win.getContentBounds()
+    },
+    setShape: (rects) => win.setShape(rects),
+    send: (layout) => {
+      if (!contents.isDestroyed() && !contents.isCrashed()) contents.send('window:miniFreeResizeLayout', layout)
+    },
+    finished: (bounds, radius) => {
+      m.resizeMaskActive = true
+      if (!m.resizeFrom) rememberMiniLayout(m, true)
+      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
+    },
+  })
   minis.set(id, m)
   touchMini(m)
   // The transparent Windows HWND can start a few DIP larger than constructor
@@ -3144,6 +3177,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   hardenNav(win.webContents)
   win.webContents.on('did-finish-load', () => {
     m.resizeUpdates.cancel()
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeFrom = null // 拖到一半页面重载:收不到松手,这里收场
     m.resizeDock = null
@@ -3156,6 +3190,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   if (process.platform === 'win32') m.dockMotion = createMiniDockMotion(win)
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
     if (!isMainFrame || isInPlace) return // SketchCard/media iframe loads are not Mini reloads
+    m.freeResize?.finish()
     m.resizeBacking?.clear()
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
@@ -3165,11 +3200,13 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
   // native dragging can cross to a monitor with another scale.
   win.on('will-move', () => {
+    if (!m.resizeFrom && !m.suppressMoved) m.freeResize?.finish()
     if (!m.resizeFrom) m.resizeBacking?.clear()
     clearIdleMiniResizeMask(m)
   })
   win.on('resize', () => { if (!m.suppressMoved) clearIdleMiniResizeMask(m) })
   win.on('hide', () => {
+    m.freeResize?.finish()
     m.resizeUpdates.cancel()
     m.resizeFrom = null
     m.resizeDock = null
@@ -3180,6 +3217,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   win.on('page-title-updated', () => refreshTrayMenu())
   win.on('close', () => rememberMiniLayout(m))
   win.on('closed', () => {
+    m.freeResize?.dispose()
     m.resizeUpdates.cancel()
     m.resizeBacking?.clear()
     m.resizeMaskActive = false
@@ -3390,7 +3428,7 @@ function createMini(target: MiniOpenOptions | undefined, key: string): MiniOpenR
 
 /** Windows getBounds encloses fractional-DPI rounding; content bounds match the painted card. */
 function miniBounds(m: MiniEntry): Rect {
-  return process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds()
+  return m.freeResize?.bounds() ?? (process.platform === 'win32' ? m.win.getContentBounds() : m.win.getBounds())
 }
 
 /** Native geometry changes only for snap/drag/resize. Windows docking animation stays in the renderer. */
@@ -3426,7 +3464,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
 
 // moved 连发 = 用户在拖窗;只在**停稳 200ms 后**才判贴边(拖拽过程中绝不折叠 → 能自由拖出)。
 function onMiniMoved(m: MiniEntry): void {
-  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom) return // 程序化移动 / 拖缩放边不算用户拖窗
+  if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.bounds()) return // 程序化移动 / 拖缩放边不算用户拖窗
   m.resizeBacking?.clear()
   clearIdleMiniResizeMask(m)
   if (m.dock) { m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m) }
@@ -6320,6 +6358,10 @@ app.whenReady().then(async () => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
     if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.dockMotion?.finish(id)
   })
+  ipcMain.on('window:miniFreeResizePainted', (e, id: unknown) => {
+    const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
+    if (m && typeof id === 'number' && Number.isSafeInteger(id)) m.freeResize?.painted(id)
+  })
   // 屏幕坐标不受界面缩放影响;保留读光标的兼容路径。edge 不合法 = 松手。
   ipcMain.on('window:miniResize', (e, edge: unknown, start: unknown, point: unknown) => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
@@ -6330,6 +6372,7 @@ app.whenReady().then(async () => {
       const radius = m.resizeFrom?.radius ?? 16
       m.resizeFrom = null
       m.resizeDock = null
+      if (m.freeResize?.release()) return
       if (dock) {
         const display = screen.getAllDisplays().find(d => d.id === dock.displayId)
         // Resizing an expanded docked card pauses docking only for the gesture.
@@ -6355,12 +6398,18 @@ app.whenReady().then(async () => {
       ? { x: Math.round(p.x!), y: Math.round(p.y!) } : screen.getCursorScreenPoint()
     if (start === true || !m.resizeFrom) {
       m.resizeUpdates.flush()
+      m.freeResize?.finish()
       // 刚拖到边上、还没判贴边就开始拉:那次判定作废,免得拉到一半被折叠
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
       m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m)
-      m.resizeFrom = { bounds: miniBounds(m), cursor, radius: p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16 }
+      const bounds = miniBounds(m)
+      const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
+      const envelope = m.freeResize && !m.resizeDock
+        ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)
+        : undefined
+      m.resizeFrom = { bounds, cursor, radius, envelope }
     }
     const from = m.resizeFrom
     const next = resizeFromEdge(from.bounds, edge, cursor.x - from.cursor.x, cursor.y - from.cursor.y, MINI_MIN, MINI_MAX,
