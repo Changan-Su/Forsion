@@ -7,16 +7,23 @@ export function installMiniFreeResize(): () => void {
     latest = id
     const ackPaint = (card?: HTMLElement): void => {
       const deadline = performance.now() + 400
-      const afterPaint = (): void => {
-        if (latest !== id || (card && !card.isConnected)) return
-        // The IPC can arrive ahead of the native viewport notification.
-        if (viewport && (Math.abs(innerWidth - viewport.width) > 1 || Math.abs(innerHeight - viewport.height) > 1)) {
-          if (performance.now() < deadline) requestAnimationFrame(() => requestAnimationFrame(afterPaint))
+      const current = (): boolean => latest === id && (!card || card.isConnected)
+      const matchesViewport = (): boolean => !viewport ||
+        (Math.abs(innerWidth - viewport.width) <= 1 && Math.abs(innerHeight - viewport.height) <= 1)
+      const waitForViewport = (): void => {
+        if (!current()) return
+        if (!matchesViewport()) {
+          if (performance.now() < deadline) requestAnimationFrame(waitForViewport)
           return
         }
-        window.tangu?.miniFreeResizePainted?.(id)
+        // Begin the paint wait only once the native viewport is observable.
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (!current()) return
+          if (matchesViewport()) window.tangu?.miniFreeResizePainted?.(id)
+          else waitForViewport()
+        }))
       }
-      requestAnimationFrame(() => requestAnimationFrame(afterPaint))
+      waitForViewport()
     }
     if (!rect) {
       restore?.()

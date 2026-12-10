@@ -149,7 +149,8 @@ async function main() {
       // first independent copy already in the new native viewport.
       const crossing=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight)||
         match(frame.nextClientWidth,frame.nextClientHeight))
-      const inViewport=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight))
+      const inViewport=(samples,match)=>samples.find(frame=>match(frame.clientWidth,frame.clientHeight)&&
+        match(frame.nextClientWidth,frame.nextClientHeight))
       const firstBacking=crossing(frames,isBacking)
       const backed=inViewport(frames,isBacking)
       const afterBacking=frames.slice(frames.indexOf(backed)+1)
@@ -240,17 +241,45 @@ async function main() {
           frames[lastCovered].timeMs-firstRelease.timeMs<=350,
         {firstRelease,lastCover:frames[lastCovered],settled},true)
       await place()
-      const quick=await drag('nw',{dx:-72,dy:-48},'northwest-quick-release',visualFixture,true,true)
+      const quickHandle=(await geometry()).hwnd
+      await app.evaluate(({BrowserWindow,ipcMain},hwnd)=>{
+        const owner=BrowserWindow.getAllWindows().find(w=>w.getNativeWindowHandle().readBigUInt64LE().toString()===hwnd)
+        if(!owner) throw Error('Missing owner for quick release observation')
+        const channel='window:miniResize'
+        const trace=globalThis.__quickMiniRelease={
+          bounds:null,
+          dispose:()=>ipcMain.removeListener(channel,observe),
+        }
+        function observe(event,edge) {
+          if(event.sender!==owner.webContents||edge!==null) return
+          trace.bounds=owner.getContentBounds()
+          trace.dispose()
+        }
+        ipcMain.prependListener(channel,observe)
+      },quickHandle)
+      let quick,releaseBounds
+      try {
+        quick=await drag('nw',{dx:-72,dy:-48},'northwest-quick-release',visualFixture,true,true)
+      } finally {
+        releaseBounds=await app.evaluate(()=>{
+          const trace=globalThis.__quickMiniRelease
+          trace.dispose()
+          delete globalThis.__quickMiniRelease
+          return trace.bounds
+        })
+      }
       const quickHandoffs=handoffFrames(quick)
       const quickWindow=quick.frames.filter(frame=>frame.stableGeometry)
       const quickSettled=quickWindow.at(-1)
       check('quick northwest release completes both viewports with the correct card and cleans up',
+        releaseBounds&&Object.keys(quick.before).every(key=>releaseBounds[key]===quick.before[key])&&
         quickHandoffs.firstBacking?.phase==='released'&&coveredHandoffs(quickHandoffs)&&
         quickWindow.every(frame=>visuallyWhole(frame)&&headerAligned(frame))&&quickSettled&&!quickSettled.coverHwnd&&
         closeEnough(quick.after.x,quick.before.x-72)&&closeEnough(quick.after.y,quick.before.y-48)&&
         closeEnough(quick.after.x+quick.after.width,quick.before.x+quick.before.width)&&
         closeEnough(quick.after.y+quick.after.height,quick.before.y+quick.before.height),
-        {handoffs:quickHandoffs,before:quick.before,after:quick.after,bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),quickSettled},true)
+        {handoffs:quickHandoffs,before:quick.before,releaseBounds,after:quick.after,
+          bad:quickWindow.filter(frame=>!visuallyWhole(frame)||!headerAligned(frame)),quickSettled},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }
