@@ -76,17 +76,24 @@ async function finalInstaller(dist, temp, output) {
   if (process.platform === 'darwin') {
     const mount = path.join(temp, 'mount'); fs.mkdirSync(mount)
     run('hdiutil', ['attach', installer, '-readonly', '-nobrowse', '-mountpoint', mount])
+    let installedApp
     try {
       const apps = fs.readdirSync(mount).filter(name => name.endsWith('.app'))
       assert.equal(apps.length, 1, 'DMG must contain one application')
-      const payload = path.join(mount, apps[0])
-      if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
-        run('codesign', ['--verify', '--deep', '--strict', payload])
-        run('spctl', ['--assess', '--type', 'execute', payload])
-        run('xcrun', ['stapler', 'validate', payload])
-      }
-      run('ditto', [payload, path.join(installed, apps[0])])
-    } finally { run('hdiutil', ['detach', mount]) }
+      installedApp = path.join(installed, apps[0])
+      run('ditto', [path.join(mount, apps[0]), installedApp])
+    } finally {
+      // Background macOS services can keep this private, read-only CI mount busy.
+      const detach = spawnSync('hdiutil', ['detach', mount], {stdio: 'inherit', timeout: 60000})
+      if (detach.error) throw detach.error
+      if (detach.status === 16) run('hdiutil', ['detach', mount, '-force'])
+      else assert.equal(detach.status, 0, 'Failed to detach the test DMG')
+    }
+    if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
+      run('codesign', ['--verify', '--deep', '--strict', installedApp])
+      run('spctl', ['--assess', '--type', 'execute', installedApp])
+      run('xcrun', ['stapler', 'validate', installedApp])
+    }
   } else if (process.platform === 'win32') {
     await inspectNsisPayload(installer, temp, output)
     const isolatedEnv = { HOME: temp, USERPROFILE: temp, APPDATA: path.join(temp, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(temp, 'AppData', 'Local') }

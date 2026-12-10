@@ -64,21 +64,16 @@ function collect(inDir, outDir, version, commit, run, promoted) {
 }
 
 if (require.main === module) {
-  const {GITHUB_REPOSITORY: repo, SOURCE_RUN: run, GITHUB_OUTPUT: output} = process.env
+  const {GITHUB_REPOSITORY: repo, SOURCE_RUN: run} = process.env
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
   const mode = process.argv[2]
   if (mode === 'collect') {
     collect('downloads', 'artifacts', require('../package.json').version, commit, run, process.env.PROMOTED === 'true')
-  } else {
+  } else if (mode === 'record') {
     const response = execFileSync('gh', ['api', `repos/${repo}/actions/runs/${run}/artifacts?per_page=100`], {encoding:'utf8'})
     const artifacts = inventory(JSON.parse(response).artifacts)
     const receipt = {repo, commit, run, artifacts}
-    if (mode === 'record') fs.writeFileSync('candidate.json', JSON.stringify(receipt) + '\n')
-    else if (mode === 'verify') {
-      const stored = JSON.parse(fs.readFileSync('receipt/candidate.json', 'utf8'))
-      require('node:assert/strict').deepEqual(stored, receipt)
-      fs.appendFileSync(output, 'ids=' + artifacts.map(a => a.id).join(',') + '\n')
-    } else throw new Error('Unsupported candidate operation: ' + mode)
-  }
+    fs.writeFileSync('candidate.json', JSON.stringify(receipt) + '\n')
+  } else throw new Error('Unsupported candidate operation: ' + mode)
 }
 module.exports = {archives, collect, expectedFiles, inventory}

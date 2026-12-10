@@ -1,42 +1,66 @@
-// A workflow_dispatch run from this repository's trusted release commit may
-// supply installers. The receipt exists only after all seven builds and gates pass.
+// Reuse only the immutable archives attested by the successful producing run.
 const { execFileSync } = require('node:child_process')
+const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { inventory } = require('./release-candidate.cjs')
 
-function findCandidate(runs, {branch, commit, repo}, getArtifacts) {
+function findCandidate(runs, {branch, commit, repo, previousTag = 0, currentRun = Infinity}, getArtifacts, verify) {
   for (const run of runs) {
     if (run.event !== 'workflow_dispatch' || run.conclusion !== 'success' ||
-        run.head_sha !== commit || run.head_branch !== branch || run.head_repository?.full_name !== repo) continue
-    const artifacts = getArtifacts(run.id)
-    const names = new Set(artifacts.filter(a => !a.expired).map(a => a.name))
-    const required = ['release-candidate', ...require('./release-candidate.cjs').archives]
-    if (required.every(name => names.has(name))) return run.id
+        run.head_sha !== commit || run.head_branch !== branch || run.head_repository?.full_name !== repo ||
+        run.run_number <= previousTag || run.run_number >= currentRun) continue
+    try {
+      const all = getArtifacts(run.id)
+      if (all.filter(a => a.name === 'release-candidate' && !a.expired).length !== 1) continue
+      const artifacts = inventory(all)
+      verify({repo, commit, run: String(run.id), artifacts}, branch)
+      return {run: run.id, ids: artifacts.map(a => a.id).join(',')}
+    } catch (error) {
+      console.warn('Skipping unusable candidate ' + run.id + ': ' + error.message)
+    }
   }
   return null
 }
+
+function verifyReceipt(expected, branch) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'genesis-receipt-'))
+  try {
+    execFileSync('gh', ['run','download',expected.run,'--repo',expected.repo,'--name','release-candidate','--dir',dir])
+    const subject = path.join(dir, 'candidate.json')
+    execFileSync('gh', ['attestation','verify',subject,'--repo',expected.repo,'--bundle',path.join(dir,'candidate.sigstore.json'),
+      '--source-ref','refs/heads/' + branch,'--source-digest',expected.commit,'--signer-workflow',expected.repo + '/.github/workflows/build-desktop.yml'])
+    assert.deepEqual(JSON.parse(fs.readFileSync(subject,'utf8')), expected)
+  } finally {
+    fs.rmSync(dir, {recursive:true, force:true})
+  }
+}
+
 if (require.main === module) {
   const {GITHUB_REPOSITORY: repo, SOURCE_BRANCH: branch} = process.env
   const commit = execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim()
   const api = url => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url], {encoding:'utf8'}))
   const q = new URLSearchParams({event:'workflow_dispatch', branch, head_sha:commit, status:'success', per_page:'100'})
-  let id
+  const tag = process.env.GITHUB_EVENT_NAME === 'push'
+  let candidate
   try {
-    const runs = api('workflows/build-desktop.yml/runs?' + q).workflow_runs
-    id = findCandidate(runs, {branch, commit, repo}, source => api('runs/' + source + '/artifacts?per_page=100').artifacts)
-    if (id && process.env.GITHUB_EVENT_NAME === 'push') {
-      const candidate = runs.find(r => r.id === id)
-      // The APK embeds the producer workflow run_number. An intervening tag build
-      // may already have distributed a higher versionCode. Use the fresh tag APK.
+    const target = {repo, commit, branch}
+    if (tag) {
+      // A tag (including its reruns) must never ship an APK with a versionCode above
+      // its own run number, or below one already distributed by an intervening tag.
+      target.currentRun = Number(process.env.GITHUB_RUN_NUMBER)
       const pushes = api('workflows/build-desktop.yml/runs?event=push&per_page=100').workflow_runs
-      if (pushes.some(r => String(r.id) !== process.env.GITHUB_RUN_ID && r.run_number > candidate.run_number)) id = null
+      target.previousTag = Math.max(0, ...pushes.filter(r => String(r.id) !== process.env.GITHUB_RUN_ID).map(r => r.run_number))
     }
+    candidate = findCandidate(api('workflows/build-desktop.yml/runs?' + q).workflow_runs, target,
+      source => api('runs/' + source + '/artifacts?per_page=100').artifacts, verifyReceipt)
   } catch (error) {
-    if (process.env.GITHUB_EVENT_NAME !== 'push') throw error
+    if (!tag) throw error
     console.warn('Candidate lookup unavailable; using a fresh tag build')
-    id = null
   }
-  if (!id && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch') throw new Error('No complete successful candidate on the requested commit and branch')
-  fs.appendFileSync(process.env.GITHUB_OUTPUT, 'run=' + (id || '') + '\n')
-  console.log(id ? 'Using verified candidate run ' + id : 'No matching candidate; building the tag')
+  if (!candidate && !tag) throw new Error('No complete verified candidate on the requested commit and branch')
+  fs.appendFileSync(process.env.GITHUB_OUTPUT, 'run=' + (candidate?.run || '') + '\nids=' + (candidate?.ids || '') + '\n')
+  console.log(candidate ? 'Using verified candidate run ' + candidate.run : 'No matching candidate; building the tag')
 }
 module.exports = {findCandidate}

@@ -35,8 +35,10 @@ jobs:
     permissions:
       actions: read
       contents: read
+      attestations: read
     outputs:
       run: ${{ steps.lookup.outputs.run }}
+      ids: ${{ steps.lookup.outputs.ids }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - id: lookup
@@ -688,32 +690,12 @@ jobs:
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
-      - name: Fetch producer receipt
-        if: needs.candidate.outputs.run
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: ${{ needs.candidate.outputs.run }}
-          name: release-candidate
-          path: receipt
-      - name: Verify producer and archive identities
-        id: receipt
-        if: needs.candidate.outputs.run
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
-          SOURCE_BRANCH: ${{ github.event_name == 'push' && github.event.repository.default_branch || github.ref_name }}
-        run: |
-          gh attestation verify receipt/candidate.json --repo "$GITHUB_REPOSITORY" --bundle receipt/candidate.sigstore.json \
-            --source-ref "refs/heads/$SOURCE_BRANCH" --source-digest "$(git rev-parse HEAD)" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build-desktop.yml"
-          node desktop/scripts/release-candidate.cjs verify
       - name: Download all installers
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.candidate.outputs.run || github.run_id }}
-          artifact-ids: ${{ steps.receipt.outputs.ids }}
+          artifact-ids: ${{ needs.candidate.outputs.ids }}
           pattern: ${{ !needs.candidate.outputs.run && 'forsion-*' || '' }}
           path: downloads
       - name: Check the complete installer set
