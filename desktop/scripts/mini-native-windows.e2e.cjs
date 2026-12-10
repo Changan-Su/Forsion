@@ -73,7 +73,7 @@ async function main() {
         window.__nativeEdges.push({type,trusted:e.isTrusted,edge:e.target.closest('.mini-card-edge')?.dataset.edge,x:e.screenX,y:e.screenY,buttons:e.buttons})
       },true)
     })
-    const drag=async(edge,move,name,visualFixture)=>{
+    const drag=async(edge,move,name,visualFixture,verifyHandoff=false)=>{
       if(visualFixture) {
         await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id).focus(),visualFixture.id)
         check(name+' owns the foreground before mouse down',
@@ -92,7 +92,7 @@ async function main() {
       let frames
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
-          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[])])
+          ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[]),...(verifyHandoff?['-VerifyHandoff']:[])])
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
@@ -110,7 +110,7 @@ async function main() {
           {held,end},true)
       }
       fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,events,frames},null,2))
-      return {before:before.bounds,after:after.bounds,frames}
+      return {before:before.bounds,after:after.bounds,frames,hwnd:Number(before.hwnd)}
     }
     const closeEnough=(a,b)=>Math.abs(a-b)<=2
     for(const edge of ['s','n','e','w','se','sw','ne','nw']) {
@@ -169,7 +169,9 @@ async function main() {
         const active=frames.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
         const backing=backingDuringDrag(stable)
         // GDI may spend longer on its first capture before any mouse movement.
-        const gap=Math.max(...active.slice(1).map((frame,i)=>frame.timeMs-active[i].timeMs))
+        const intervals=active.slice(1).map((frame,i)=>({gap:frame.timeMs-active[i].timeMs, sampleDuration:active[i].durationMs}))
+        const slowest=intervals.sort((a,b)=>b.gap-a.gap)[0]
+        const gap=slowest?.gap??0
         const physicalWidth=Math.round((inward?260:640)*receipt.displayScale)
         const physicalHeight=Math.round((inward?160:Math.min(900,receipt.area.y+receipt.area.height-before.y))*receipt.displayScale)
         check(direction+' compositor has a bright rounded Mini surrounded by a dark fixture before resizing',first&&visuallyWhole(first),first,true)
@@ -182,7 +184,8 @@ async function main() {
               (inward ? frame.cursorX<frame.x+frame.width-8&&frame.cursorY<frame.y+frame.height-8 :
                 frame.cursorX>frame.x+frame.width+8&&frame.cursorY>frame.y+frame.height+8)),held)
         check(direction+' timestamped independent compositor samples observe the moving native card',
-          frames.length>=40&&moving.length>=12&&new Set(moving.map(frame=>frame.width)).size>=5&&gap<=65,{samples:frames.length,moving:moving.length,gap},true)
+          frames.length>=40&&moving.length>=12&&new Set(moving.map(frame=>frame.width)).size>=5&&gap<=65,
+          {samples:frames.length,moving:moving.length,gap,slowest},true)
         check(direction+' active gesture keeps one native backing size around the changing visible region',
           backing.widths>=5&&backing.clients.length===1,backing,true)
         check(direction+' stable-geometry compositor samples show filled sides and rounded corner contours',
@@ -191,19 +194,46 @@ async function main() {
           stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       }
       await place()
-      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture)
-      const {before,after,frames}=northwest
-      const stable=frames.filter(frame=>frame.stableGeometry)
+      const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture,true)
+      const {before,after,frames,hwnd}=northwest
+      const firstRelease=frames.find(frame=>frame.phase==='released')
+      const originalWindow=frames.filter(frame=>frame.phase!=='released'||(firstRelease&&frame.timeMs-firstRelease.timeMs<200))
+      const stable=originalWindow.filter(frame=>frame.stableGeometry)
       const backing=backingDuringDrag(stable)
       check('northwest compositor follows the pointer while both opposite edges stay anchored',
         closeEnough(after.x,before.x-120)&&closeEnough(after.y,before.y-60)&&
         closeEnough(after.x+after.width,before.x+before.width)&&closeEnough(after.y+after.height,before.y+before.height),
         {before,after},true)
       check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
-        backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
+        backing.widths>=5&&backing.clients.length===1&&stable.length>=originalWindow.length*.75&&stable.every(visuallyWhole),
         {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
       check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
         stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
+      // A sample that straddles a native transition must still show the old
+      // complete card if the same, correctly positioned cover spans the copy.
+      const isBacking=(width,height)=>width>Math.round(before.width*receipt.displayScale)&&
+        height>Math.round(before.height*receipt.displayScale)
+      const isCompact=(width,height)=>closeEnough(width,Math.round(after.width*receipt.displayScale))&&
+        closeEnough(height,Math.round(after.height*receipt.displayScale))
+      const firstBacking=frames.find(frame=>isBacking(frame.clientWidth,frame.clientHeight)||
+        isBacking(frame.nextClientWidth,frame.nextClientHeight))
+      const firstCompact=frames.find(frame=>frame.phase==='released'&&
+        (isCompact(frame.clientWidth,frame.clientHeight)||isCompact(frame.nextClientWidth,frame.nextClientHeight)))
+      const active=frames.filter(frame=>frame.stableGeometry&&frame.coverHwnd)
+      const lastCovered=frames.findLastIndex(frame=>frame.phase==='released'&&frame.coverHwnd)
+      const settled=lastCovered<0?[]:frames.slice(lastCovered+1).filter(frame=>frame.phase==='released'&&frame.stableGeometry)
+      check('production cover protects both first native handoff frames',
+        firstBacking?.coverMatchesCard&&firstCompact?.coverMatchesCard&&
+          [firstBacking,firstCompact].every(frame=>visuallyWhole(frame)&&headerAligned(frame)),
+        {firstBacking,firstCompact},true)
+      check('production covers do not focus or intercept Windows input',
+        active.length>=2&&active.every(frame=>frame.hitOwner===hwnd)&&
+          active.every(frame=>frames.every(sample=>sample.foreground!==frame.coverHwnd)),
+        {active:active.map(frame=>({phase:frame.phase,cover:frame.coverHwnd,focus:frame.foreground,hit:frame.hitOwner}))},true)
+      check('production cover is cleared after compact paint',
+        settled.length>=2&&settled.every(frame=>!frame.coverHwnd&&visuallyWhole(frame)&&headerAligned(frame))&&
+          frames[lastCovered].timeMs-firstRelease.timeMs<=350,
+        {firstRelease,lastCover:frames[lastCovered],settled},true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

@@ -21,6 +21,7 @@ import { createMiniResizeQueue } from './miniResizeQueue'
 import { miniResizeShape } from './miniResizeShape'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
 import { createMiniFreeResize, miniFreeResizeEnvelope } from './miniFreeResize'
+import { showMiniResizeCover } from './miniResizeCover'
 import { protectWindowsAudioClock } from './windowsAudioClock'
 import { startMiniAutoPanel } from './miniAutoPanel'
 import { WindowsCuLink } from './windowsCuLink'
@@ -3137,8 +3138,8 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       const from = m.resizeFrom, envelope = from?.envelope
       if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
         from.envelope = undefined
-        m.resizeBacking?.begin()
         m.freeResize?.start(from.bounds, envelope, from.radius, from.edge)
+        m.resizeBacking?.begin()
         if (m.freeResize?.request(bounds)) return
       }
       setMiniBounds(m, bounds, false)
@@ -3146,6 +3147,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     resizeBacking, freeResize: null, stopPassThrough: null,
   }
   if (process.platform === 'win32') m.freeResize = createMiniFreeResize({
+    cover: (rect, backing, radius, signal) => showMiniResizeCover(win, rect, backing, radius, signal),
     setBounds: (rect) => {
       if (win.isDestroyed()) return
       m.suppressMoved = true
@@ -3195,6 +3197,13 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
     m.dockMotion?.reset(false); m.dock = null; stopMiniPoll(m)
+  })
+  win.webContents.on('render-process-gone', () => {
+    m.freeResize?.finish()
+    m.resizeUpdates.cancel()
+    m.resizeFrom = null
+    m.resizeDock = null
+    m.resizeBacking?.clear()
   })
   win.on('move', () => onMiniMoved(m))
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary

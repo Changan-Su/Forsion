@@ -3,8 +3,12 @@ import { miniResizeShape } from './miniResizeShape'
 import { resizeFromEdge, type Rect } from './windowGeometry'
 
 const WAIT_MS = 500
+const COVER_WAIT_MS = 250
+const COVER_HOLD_MS = 48
 const same = (a: Rect, b: Rect) =>
   a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+
+const originMoves = (a: Rect, b: Rect): boolean => a.x !== b.x || a.y !== b.y
 
 type RectSize = Pick<Rect, 'width' | 'height'>
 const contains = (outer: Rect, inner: Rect): boolean =>
@@ -34,6 +38,7 @@ interface FreeResizeSurface {
   setShape(rects: Rect[]): void
   send(layout: MiniFreeResizeLayout): void
   finished(rect: Rect, radius: number): void
+  cover?(rect: Rect, backing: Rect, radius: number, signal: AbortSignal): Promise<(() => void) | undefined>
 }
 
 interface Gesture {
@@ -45,6 +50,10 @@ interface Gesture {
   anchorRight: boolean
   anchorBottom: boolean
   backing?: Rect
+  cover?: () => void
+  coverAttempt?: AbortController
+  coverHold?: ReturnType<typeof setTimeout>
+  compactPaint?: number
   released: boolean
   pending?: { id: number; rect: Rect }
 }
@@ -61,31 +70,90 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       ? rounded.map(row => ({ ...row, x: row.x + x, y: row.y + y }))
       : [{ x, y, width: rect.width, height: rect.height }])
   }
+  const dropCover = (current: Gesture): void => {
+    current.coverAttempt?.abort()
+    current.coverAttempt = undefined
+    current.cover?.()
+    current.cover = undefined
+    clearTimeout(current.coverHold)
+    current.coverHold = undefined
+  }
+  const end = (current: Gesture): void => {
+    gesture = undefined
+    clearTimeout(deadline)
+    dropCover(current)
+  }
+  const arm = (callback: () => void): void => {
+    clearTimeout(deadline)
+    deadline = setTimeout(callback, WAIT_MS)
+    deadline.unref?.()
+  }
+  const holdPaint = (current: Gesture, callback: () => void): void => {
+    current.coverHold = setTimeout(() => {
+      current.coverHold = undefined
+      if (gesture === current) callback()
+    }, COVER_HOLD_MS)
+    current.coverHold.unref?.()
+  }
+  const compact = (current: Gesture, keepCover: boolean): void => {
+    clearTimeout(deadline)
+    current.pending = undefined
+    if (!keepCover) dropCover(current)
+    const actual = surface.setBounds(current.requested)
+    if (!actual) { end(current); return }
+    setShape(actual, actual, current.radius)
+    const id = ++sequence
+    if (keepCover && current.cover) {
+      current.compactPaint = id
+      current.requested = actual
+      arm(() => end(current))
+    } else end(current)
+    surface.send({ id, rect: null })
+    surface.finished(actual, current.radius)
+  }
   const finish = (): void => {
     const current = gesture
     if (!current) return
-    gesture = undefined
-    clearTimeout(deadline)
-    const actual = surface.setBounds(current.requested)
-    if (!actual) return
-    setShape(actual, actual, current.radius)
-    surface.send({ id: ++sequence, rect: null })
-    surface.finished(actual, current.radius)
+    if (current.compactPaint) end(current)
+    else compact(current, false)
+  }
+  const takeCover = (current: Gesture, rect: Rect, origin: Rect, next: () => void): void => {
+    if (!surface.cover) { next(); return }
+    const attempt = new AbortController()
+    current.coverAttempt = attempt
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const timedOut = new Promise<undefined>(resolve => {
+      timer = setTimeout(() => { attempt.abort(); resolve(undefined) }, COVER_WAIT_MS)
+      timer.unref?.()
+    })
+    const showing = surface.cover(rect, origin, current.radius, attempt.signal).catch(() => undefined)
+    void Promise.race([showing, timedOut]).then(cover => {
+      clearTimeout(timer)
+      if (gesture !== current || current.coverAttempt !== attempt) { cover?.(); return }
+      current.coverAttempt = undefined
+      current.cover = cover
+      next()
+    })
   }
   const askToPaint = (current: Gesture, rect: Rect, origin: Rect): void => {
     const id = ++sequence
     current.pending = { id, rect }
-    deadline = setTimeout(finish, WAIT_MS)
-    deadline.unref?.()
+    arm(() => compact(current, true))
     const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
     if (current.anchorRight) layout.right = origin.x + origin.width - rect.x - rect.width
     if (current.anchorBottom) layout.bottom = origin.y + origin.height - rect.y - rect.height
     surface.send(layout)
   }
   const next = (current: Gesture): void => {
-    if (current.pending || !current.backing) return
-    if (!same(current.requested, current.painted)) askToPaint(current, current.requested, current.backing)
-    else if (current.released) finish()
+    const backing = current.backing
+    if (current.pending || current.coverAttempt || current.coverHold || current.compactPaint || !backing) return
+    if (!same(current.requested, current.painted)) {
+      askToPaint(current, current.requested, backing)
+    } else if (current.released) {
+      if (originMoves(backing, current.requested)) {
+        takeCover(current, current.painted, backing, () => compact(current, true))
+      } else compact(current, false)
+    }
   }
 
   return {
@@ -95,10 +163,18 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
       }
       gesture = current
-      askToPaint(current, start, start)
+      // Mask the old HWND before painting the opaque backing into its viewport.
+      setShape(start, start, radius)
+      const prime = () => {
+        if (current.released) compact(current, true)
+        else askToPaint(current, start, start)
+      }
+      if (originMoves(start, envelope)) takeCover(current, start, start, prime)
+      else prime()
     },
     request(rect: Rect): boolean {
       if (!gesture) return false
+      if (gesture.released) return true
       if (!contains(gesture.envelope, rect)) {
         finish()
         return false
@@ -108,38 +184,50 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
       return true
     },
     release(): boolean {
-      if (!gesture) return false
-      if (!gesture.backing) finish()
-      else {
-        gesture.released = true
-        next(gesture)
-      }
+      const current = gesture
+      if (!current) return false
+      if (current.released) return true
+      current.released = true
+      if (!current.backing) {
+        if (!current.coverAttempt) compact(current, true)
+      } else next(current)
       return true
     },
     painted(id: number): void {
       const current = gesture
-      const request = current?.pending
-      if (!current || request?.id !== id) return
+      if (!current) return
+      if (current.compactPaint !== undefined) {
+        if (current.compactPaint === id && !current.coverHold) {
+          clearTimeout(deadline)
+          holdPaint(current, () => end(current))
+        }
+        return
+      }
+      const request = current.pending
+      if (request?.id !== id) return
       clearTimeout(deadline)
       current.pending = undefined
       if (!current.backing) {
-        setShape(current.start, current.start, current.radius)
         const actual = surface.setBounds(current.envelope)
-        if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { finish(); return }
+        if (!actual || !coversRoundedEnvelope(actual, current.envelope)) { compact(current, true); return }
         current.backing = actual
         setShape(current.start, actual, current.radius)
-        askToPaint(current, current.requested, actual)
+        // Repaint directly underneath the opening snapshot before moving it.
+        askToPaint(current, current.cover ? current.start : current.requested, actual)
         return
       }
-      current.painted = request.rect
-      setShape(current.painted, current.backing, current.radius)
-      next(current)
+      const backing = current.backing
+      const commit = (): void => {
+        current.painted = request.rect
+        setShape(request.rect, backing, current.radius)
+        dropCover(current)
+        next(current)
+      }
+      if (current.cover) holdPaint(current, commit)
+      else commit()
     },
     bounds: () => gesture?.requested,
     finish,
-    dispose(): void {
-      gesture = undefined
-      clearTimeout(deadline)
-    },
+    dispose(): void { if (gesture) end(gesture) },
   }
 }

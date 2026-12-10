@@ -9,6 +9,9 @@ export function installMiniFreeResize(): () => void {
       restore?.()
       restore = undefined
       styledCard = undefined
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (latest === id) window.tangu?.miniFreeResizePainted?.(id)
+      }))
       return
     }
     const card = document.querySelector<HTMLElement>('.mini-card-shell')

@@ -138,6 +138,113 @@ describe('Windows Mini free resize surface', () => {
     expect(surface.setBounds.mock.calls).toEqual([[envelope], [end]])
   })
 
+  it('keeps the two origin-moving handoffs covered until the matching viewport is painted', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const visible = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      const removeOpening = vi.fn()
+      const removeClosing = vi.fn()
+      const cover = vi.fn().mockResolvedValueOnce(removeOpening).mockResolvedValueOnce(removeClosing)
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      const ack = () => gesture.painted(surface.send.mock.lastCall![0].id)
+      gesture.start(start, envelope, 0, 'nw')
+      expect(surface.setShape.mock.lastCall![0]).toEqual([{ ...start, x: 0, y: 0 }])
+      expect(surface.send).not.toHaveBeenCalled()
+      expect(gesture.request(visible)).toBe(true)
+      await vi.advanceTimersByTimeAsync(0)
+      ack()
+      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      ack()
+      expect(removeOpening).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeOpening).toHaveBeenCalledTimes(1)
+      expect(surface.setShape.mock.invocationCallOrder.at(-1)!).toBeLessThan(removeOpening.mock.invocationCallOrder[0])
+      ack()
+      gesture.release()
+      expect(surface.setBounds).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope], [visible]])
+      expect(surface.send.mock.lastCall![0].rect).toBeNull()
+      ack()
+      expect(removeClosing).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(48)
+      expect(removeClosing).toHaveBeenCalledTimes(1)
+      expect(gesture.bounds()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores the priming paint and duplicate release once compact paint is requested', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const remove = vi.fn()
+      const gesture = createMiniFreeResize({ ...surface, cover: vi.fn().mockResolvedValue(remove) })
+      gesture.start(start, envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(0)
+      const priming = surface.send.mock.lastCall![0].id
+      gesture.request(envelope)
+      gesture.release()
+      const compact = surface.send.mock.lastCall![0].id
+      gesture.release()
+      gesture.painted(priming)
+      expect(surface.setBounds.mock.calls).toEqual([[envelope]])
+      expect(surface.send.mock.lastCall![0]).toEqual({ id: compact, rect: null })
+      expect(remove).not.toHaveBeenCalled()
+      gesture.painted(compact)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(remove).toHaveBeenCalledTimes(1)
+      expect(gesture.bounds()).toBeUndefined()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cleans up one Mini cover independently of another active Mini', async () => {
+    vi.useFakeTimers()
+    try {
+      const first = resizeFixture(), second = resizeFixture()
+      const removeFirst = vi.fn(), removeSecond = vi.fn()
+      const a = createMiniFreeResize({ ...first.surface, cover: vi.fn().mockResolvedValue(removeFirst) })
+      const b = createMiniFreeResize({ ...second.surface, cover: vi.fn().mockResolvedValue(removeSecond) })
+      a.start(start, first.envelope, 16, 'nw')
+      b.start(start, second.envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(0)
+      const firstPaint = first.surface.send.mock.lastCall![0].id
+      a.dispose()
+      a.painted(firstPaint)
+      expect(removeFirst).toHaveBeenCalledTimes(1)
+      expect(first.surface.setBounds).not.toHaveBeenCalled()
+      expect(removeSecond).not.toHaveBeenCalled()
+      b.painted(second.surface.send.mock.lastCall![0].id)
+      expect(second.surface.setBounds).toHaveBeenCalledWith(second.envelope)
+      b.dispose()
+      expect(removeSecond).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('starts ordinary paint if a transient cover never prepares', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const cover = vi.fn<(rect: Rect, origin: Rect, radius: number, signal: AbortSignal) => Promise<undefined>>(
+        () => new Promise(() => {}),
+      )
+      const gesture = createMiniFreeResize({ ...surface, cover })
+      gesture.start(start, envelope, 0, 'nw')
+      await vi.advanceTimersByTimeAsync(250)
+      expect(cover.mock.lastCall![3].aborted).toBe(true)
+      expect(surface.send.mock.lastCall![0].rect).toEqual({ ...start, x: 0, y: 0 })
+      gesture.dispose()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it.each([{ width: 2, height: 0 }, { width: 0, height: -1 }])(
     'abandons the fixed surface when native rounding materially changes or clips the envelope (%j)', (delta) => {
       const { gesture, envelope, surface, ack } = resizeFixture()
