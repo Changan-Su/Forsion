@@ -169,7 +169,7 @@ import { createActiveVaultHost } from './amadeus/activeVault'
 import { syncVaultRoot } from './amadeus/vaultList'
 import { legacyRemoteSync, registerRemoteSync } from './remotesyncIpc'
 import { createSyncTargets, registerSyncTargetsIpc } from './syncTargets'
-import { flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
+import { flushPendingSyncRecords, flushSyncRecords, registerSyncRecordsIpc, syncRecordSink } from './syncRecordsIpc'
 import { registerRemoteSyncBackend } from './remotesync/backends'
 import { logActivity, setActivityLogEnabled, pruneActivity, exportActivity, flushAllNoteEdits } from './activityLog'
 import { createSampler, nativeProbe } from './activeWindow'
@@ -7050,7 +7050,7 @@ function installHostTelemetry(): void {
 let exitChain: Promise<void> | null = null
 app.on('before-quit', (e) => {
   telemetry.flushCounts() // 本小时还没发的计数先交给 Extend(退出被拦下也无妨:之后的照常再攒)
-  void flushSyncRecords() // 刚交上来、还在 300ms 合并窗里的同步记录
+  const savingSyncRecords = flushPendingSyncRecords()?.catch(() => {}) // 刚交上来、还在 300ms 合并窗里的同步记录
   if (exitChain) { e.preventDefault(); return }
   // 第一件事:有插件说还没做完就拦下问(别先做下面那些收尾 —— 取消的话应用还要接着用)。
   // 托盘「退出」在 app.quit() 之前就把 isQuitting 置了 true:拦下时还原,否则取消后关窗就真关了
@@ -7112,9 +7112,9 @@ app.on('before-quit', (e) => {
   deferredEngineRestart.cancel() // 等着空闲再重启的那次作废:引擎这就停了
   // 优雅停后端(SIGTERM→5s→SIGKILL);停完再真正退出。发信号前写下 app_quit:在途任务记成 interrupted,下次打开接着做。
   const st = backend.getStatus().state
-  if (flushing || saving || st === 'ready' || st === 'starting') {
+  if (flushing || saving || savingSyncRecords || st === 'ready' || st === 'starting') {
     e.preventDefault()
-    exitChain = Promise.all([flushing, saving])
+    exitChain = Promise.all([flushing, saving, savingSyncRecords])
       .then(() => flushSyncRecords().catch(() => {})) // 冲刷那一轮刚交上来的同步记录也落盘
       .then(() => { const now = backend.getStatus().state; return now === 'ready' || now === 'starting' ? backend.stop('app_quit') : undefined })
       .finally(() => app.exit(0))

@@ -78,6 +78,8 @@ export interface SyncRecordStore {
   list(account: string | null, opts?: { since?: number; feeds?: string[]; vault?: string | null; limit?: number }): Promise<SyncRoundRecord[]>
   /** 等还没落盘的写完(退出前 / 测试) */
   flush(): Promise<void>
+  /** null when no append or disk write is pending. */
+  flushPending(): Promise<void> | null
 }
 
 /** dir = userData/sync-records。onChanged:有新记录(合并后约 300ms 一次)。 */
@@ -88,6 +90,7 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
   const dirty = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | null = null
   let writing: Promise<void> = Promise.resolve()
+  let queuedWrites = 0
   /** 交上来、还在等第一次读盘的记录(flush 要等它们排进写队列) */
   const pending = new Set<Promise<void>>()
 
@@ -121,7 +124,6 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
   }
 
   const writeOut = async (): Promise<void> => {
-    timer = null
     const keys = [...dirty]
     dirty.clear()
     for (const key of keys) {
@@ -137,9 +139,27 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
     }
     opts.onChanged?.()
   }
+  const enqueueWrite = (): void => {
+    queuedWrites++
+    writing = writing.then(writeOut, writeOut).finally(() => { queuedWrites-- })
+  }
+
   const schedule = (key: string): void => {
     dirty.add(key)
-    if (!timer) timer = setTimeout(() => { writing = writing.then(writeOut, writeOut) }, delay)
+    if (!timer) timer = setTimeout(() => {
+      timer = null
+      enqueueWrite()
+    }, delay)
+  }
+
+  const flush = async (): Promise<void> => {
+    await Promise.allSettled([...pending])
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+      enqueueWrite()
+    }
+    await writing
   }
 
   return {
@@ -169,10 +189,9 @@ export function createSyncRecordStore(dir: string, opts: { onChanged?: () => voi
       out = out.slice().sort((a, b) => b.finishedAt - a.finishedAt)
       return o.limit ? out.slice(0, o.limit) : out
     },
-    async flush() {
-      await Promise.allSettled([...pending])
-      if (timer) { clearTimeout(timer); timer = null; writing = writing.then(writeOut, writeOut) }
-      await writing
+    flush,
+    flushPending() {
+      return pending.size || dirty.size || queuedWrites ? flush() : null
     },
   }
 }
