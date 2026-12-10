@@ -36,11 +36,13 @@ def api(endpoint):
             time.sleep(2 ** attempt)
 
 
+workflow_id = api("actions/workflows/build-desktop.yml")["id"]
+
 def source_run():
     run = api(f"actions/runs/{source}")
     if (run["event"] != "workflow_dispatch" or run["head_repository"]["full_name"] != repo
             or run["head_sha"] != commit or run["head_branch"] != branch
-            or run["path"] != ".github/workflows/build-desktop.yml"
+            or run["workflow_id"] != workflow_id
             or run["run_number"] >= int(os.environ["GITHUB_RUN_NUMBER"])):
         raise ValueError("Wrong candidate repository, workflow, branch or commit")
     if run["status"] == "completed" and run["conclusion"] != "success":
@@ -106,7 +108,17 @@ def archive(item, chunks):
     directory = root / name
     directory.mkdir()
     with tempfile.TemporaryFile() as raw:
-        download(item, raw, chunks)
+        for attempt in range(3):
+            try:
+                raw.seek(0)
+                raw.truncate(0)
+                download(item, raw, chunks)
+                break
+            except (OSError, RuntimeError, subprocess.CalledProcessError):
+                if attempt == 2:
+                    raise
+                # Request a new signed redirect for the archive ID on every retry.
+                time.sleep(2 ** attempt)
         raw.seek(0)
         digest = "sha256:" + hashlib.file_digest(raw, "sha256").hexdigest()
         if digest != item["digest"]:

@@ -49,6 +49,7 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
   const api = url => JSON.parse(execFileSync('gh', ['api', 'repos/' + repo + '/actions/' + url], {encoding:'utf8'}))
   const q = new URLSearchParams({event:'workflow_dispatch', branch, head_sha:commit, status:'success', per_page:'100'})
   const tag = process.env.GITHUB_EVENT_NAME === 'push'
+  const pinnedRun = tag ? require('./check-staged-release.cjs').stagedCandidate(repo, process.env.GITHUB_REF_NAME, commit) : null
   let candidate
   try {
     const target = {repo, commit, branch}
@@ -59,13 +60,15 @@ if (require.main === module && process.argv[2] === '--verify-receipt') {
       const pushes = api('workflows/build-desktop.yml/runs?event=push&per_page=100').workflow_runs
       target.previousTag = Math.max(0, ...pushes.filter(r => String(r.id) !== process.env.GITHUB_RUN_ID).map(r => r.run_number))
     }
-    candidate = findCandidate(api('workflows/build-desktop.yml/runs?' + q).workflow_runs, target,
+    const runs = pinnedRun ? [api('runs/' + pinnedRun)] : api('workflows/build-desktop.yml/runs?' + q).workflow_runs
+    if (pinnedRun) assert.equal(runs[0].workflow_id, api('workflows/build-desktop.yml').id)
+    candidate = findCandidate(runs, target,
       source => api('runs/' + source + '/artifacts?per_page=100').artifacts, verifyReceipt)
   } catch (error) {
-    if (!tag) throw error
+    if (!tag || pinnedRun) throw error
     console.warn('Candidate lookup unavailable; using a fresh tag build')
   }
-  if (!candidate && !tag) throw new Error('No complete verified candidate on the requested commit and branch')
+  if (!candidate && (!tag || pinnedRun)) throw new Error('No eligible signed candidate for this commit, branch and draft')
   fs.appendFileSync(process.env.GITHUB_OUTPUT, 'run=' + (candidate?.run || '') + '\nids=' + (candidate?.ids || '') + '\n')
   console.log(candidate ? 'Using verified candidate run ' + candidate.run : 'No matching candidate; building the tag')
 }

@@ -718,7 +718,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.prefetch_candidate_run != '' && 75 || 20 }}
     concurrency:
-      group: ${{ github.event_name == 'push' && 'desktop-github-release' || format('desktop-draft-{0}', github.run_id) }}
+      group: ${{ github.event_name == 'push' && 'desktop-github-release' || format('desktop-draft-{0}', inputs.rehearsal_draft_id || github.run_id) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -783,15 +783,19 @@ jobs:
           if [[ -n "$DRAFT_ID" ]]; then
             [[ "$DRAFT_ID" =~ ^[0-9]+$ ]]
             metadata=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID")
-            draft=$(jq -er --arg sha "$GITHUB_SHA" 'select(.draft and .target_commitish == $sha and (.assets | length == 0)) | .tag_name' <<<"$metadata")
+            draft=$(jq -er --arg sha "$GITHUB_SHA" 'select(.draft and .target_commitish == $sha) | .tag_name' <<<"$metadata")
             if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
               version=$(node -p "require('./desktop/package.json').version")
-              [[ "$GITHUB_REF_NAME" == "$DEFAULT_BRANCH" && "$draft" == "v$version" ]] || exit 1
+              [[ "$GITHUB_REF" == "refs/heads/$DEFAULT_BRANCH" && "$draft" == "v$version" ]] || exit 1
               # Only a future release can be staged; an existing Git tag owns its release.
               tag_refs=$(git ls-remote --tags origin "refs/tags/$draft")
               [[ -z "$tag_refs" ]] || exit 1
             fi
-            gh release upload "$draft" artifacts/*
+            export TAG="$draft"
+            node desktop/scripts/check-staged-release.cjs --resume <<<"$metadata" > "$RUNNER_TEMP/draft-files"
+            mapfile -t files < "$RUNNER_TEMP/draft-files"
+            if (( ${#files[@]} )); then gh release upload "$draft" "${files[@]}" --clobber; fi
+            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID" | node desktop/scripts/check-staged-release.cjs --final
             if [[ "$draft" != "rehearsal-$SOURCE_RUN" ]]; then
               material_id=$(gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT_ID/assets" --jq '.[] | select(.name == "build-materials.json") | .id')
               [[ "$material_id" =~ ^[0-9]+$ ]] || exit 1
@@ -814,21 +818,23 @@ jobs:
           RELEASE_FLAGS=$(node desktop/scripts/release-channel.mjs "$TAG" "$LATEST_TAG")
           # A version draft can be prepared privately during preflight. The tag
           # still independently verifies and attests the candidate before publication.
-          staged=$(gh api graphql -f owner="${GH_REPO%/*}" -f repo="${GH_REPO#*/}" -f tag="$TAG" \
-            -f query='query($owner:String!,$repo:String!,$tag:String!){repository(owner:$owner,name:$repo){release(tagName:$tag){isDraft databaseId}}}' \
-            --jq '.data.repository.release | select(.isDraft) | .databaseId')
+          staged=$(node desktop/scripts/check-staged-release.cjs --id)
           if [[ -n "$staged" ]]; then
             # Only publish a draft that the operator staged through this verified candidate.
             verified=$(gh api "repos/$GH_REPO/releases/$staged/assets" --jq '.[] | select(.name == "build-materials.json") | .label')
-            if [[ -z "$SOURCE_RUN" || "$verified" != "Verified candidate $SOURCE_RUN $GITHUB_SHA" ]]; then
-              # Preserve the existing tag rerun behavior for operator-managed drafts.
-              gh release upload "$TAG" artifacts/* --clobber
-              exit 0
-            fi
-            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs
+            [[ -n "$SOURCE_RUN" && "$verified" == "Verified candidate $SOURCE_RUN $GITHUB_SHA" ]] || { echo "::error::Version draft candidate changed"; exit 1; }
+            gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs --tag
             gh release upload "$TAG" artifacts/release-materials.json --clobber
             gh api "repos/$GH_REPO/releases/$staged" | node desktop/scripts/check-staged-release.cjs --final
-            gh release edit "$TAG" --draft=false --prerelease=false --verify-tag $RELEASE_FLAGS
+            # Resolve annotated and lightweight remote tags immediately before publishing the verified release ID.
+            remote=$(git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}")
+            target=$(awk 'NR == 1 {sha=$1} /\^\{\}$/ {sha=$1} END {print sha}' <<<"$remote")
+            [[ "$target" == "$GITHUB_SHA" ]] || { echo "::error::Release tag moved"; exit 1; }
+            prerelease=false
+            latest=false
+            [[ "$RELEASE_FLAGS" != *--prerelease* ]] || prerelease=true
+            [[ "$RELEASE_FLAGS" != "--latest" ]] || latest=true
+            gh api -X PATCH "repos/$GH_REPO/releases/$staged" -F draft=false -F prerelease="$prerelease" -f make_latest="$latest" > /dev/null
             exit 0
           fi
           # 已存在则补传并覆盖资产(支持重跑);不存在则新建(自动生成发布说明)。
