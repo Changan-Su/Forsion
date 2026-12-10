@@ -10,6 +10,12 @@ import { assertMarketplaceRequirements, type MarketplaceRequirements } from '../
  * - Every replaced package is kept under <home>/.plugin-versions/<type>/<slug>/<version>/ (2 newest per plugin),
  *   so a rollback is a local directory swap. Plugin folders copied in by hand get a copy of each version they show.
  * - Core packages (protectedIds), development links and folders without a valid manifest are never touched.
+ * - "Hold updates when an add-on won't match" (plugin add-ons phase 2 step 3, 2026-12-09): per plugin, off unless the user
+ *   turns it on (`holdOnAddonMismatch`). The swap happens before any window exists, so the main process never judges add-ons
+ *   itself: the main window checks the staged manifest and records `addonHold` for that `pendingVersion`; `init()` keeps a
+ *   held version staged (the same path as a paused store source) only while the switch is on, the hold names the staged
+ *   version and the user has not clicked "Update anyway" (`addonHoldWaived`). A newer staged version voids the hold; a
+ *   rollback is never held. Manual store installs overwrite in place and are not affected.
  */
 import { cp, lstat, mkdir, readFile, readdir, rename, rm, stat, utimes } from 'node:fs/promises'
 import { join, isAbsolute } from 'node:path'
@@ -18,9 +24,10 @@ import { gatePluginManifest } from '@amadeus-shared/ipc'
 import { createSerialQueue, writePrivateJson } from './configWrite'
 import { checkHealthStoreDirectory, detectMarketType, extractZipToDir, isSafeSlug, marketItemDir, MARKET_MANIFEST, MARKET_SUBDIR } from './marketInstall'
 import {
-  compareMarketVersions, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
-  type MarketPluginUpdates, type PluginRollbackResult,
+  compareMarketVersions, marketItemAddonHeld, parseMarketAddonHold, type KeptPluginVersion, type LocalPluginVersions, type MarketPluginType, type MarketPluginUpdate,
+  type MarketPluginUpdates, type PluginRollbackResult, type StagedPluginInfo,
 } from '../shared/marketPluginUpdates'
+import { installedPluginFields } from '../shared/amadeus/pluginSource'
 
 export interface MarketUpdateItem { id: string; name: string; type: string; installSlug: string; latestVersion?: string | null }
 const pluginType = (type: unknown): type is MarketPluginType => type === 'plugin' || type === 'amadeus-plugin'
@@ -37,7 +44,7 @@ export const isKeepableVersion = (v: unknown): v is string => typeof v === 'stri
 /** Persisted entry. `autoUpdate` is the explicit per-plugin choice (absent = follow the global switch). */
 type Entry = Omit<MarketPluginUpdate, 'autoUpdate' | 'autoUpdateChoice' | 'keptVersions'> & { autoUpdate?: boolean }
 /** Preferences of an uninstalled plugin, so restoring it from the trash does not reset the user's choice. */
-type Removed = { id: string; type: MarketPluginType; slug: string; autoUpdate?: boolean; pinnedVersion?: string; at: number }
+type Removed = { id: string; type: MarketPluginType; slug: string; autoUpdate?: boolean; pinnedVersion?: string; holdOnAddonMismatch?: boolean; at: number }
 const REMOVED_TTL = 31 * 24 * 3600_000
 type Manifest = { id: string; version: string; apiVersion?: unknown; minAppVersion?: unknown } & MarketplaceRequirements
 
@@ -53,6 +60,9 @@ export function createMarketPluginUpdater(o: {
   platform?: string
   /** Items not to update now (a store source that was removed or switched off). */
   paused?: (id: string) => boolean
+  /** Is the "Plugin add-ons" switch on for this launch? Off (or unreadable) → recorded add-on holds are ignored at init
+   *  (nothing on the add-on side runs, and the settings page that offers "Update anyway" is hidden). Absent = on. */
+  addonsOn?: () => boolean | Promise<boolean>
 }) {
   const root = join(o.home, '.market-updates'), stateFile = join(root, 'state.json')
   const versionsRoot = join(o.home, '.plugin-versions')
@@ -117,6 +127,11 @@ export function createMarketPluginUpdater(o: {
     await write(next); items = next; emit()
   })
   const active = (id: string) => { const x = items.find((it) => it.id === id); return !!x && effective(x) }
+  /** The staged version stays staged at this launch: the switch is on, the hold names exactly this version, not waived. */
+  let addonsOn = true
+  const addonHeld = (x: Entry) => marketItemAddonHeld(x, addonsOn)
+  /** Fields that only mean something for the version that is staged now. */
+  const NO_HOLD = { addonHold: undefined, addonHoldWaived: undefined } as const
 
   /** Installed plugin folders in both plugin roots (real directories with a valid, non-core manifest). */
   async function scanInstalled(): Promise<Array<{ type: MarketPluginType; slug: string; id: string; version: string }>> {
@@ -235,19 +250,25 @@ export function createMarketPluginUpdater(o: {
       if (!Array.isArray(data.items)) throw new Error('Invalid market update state')
       autoUpdateAll = data.autoUpdateAll !== false
       removed = (Array.isArray(data.removed) ? data.removed : []).filter((r: Removed) => r && typeof r.id === 'string' && pluginType(r.type) && isSafeSlug(r.slug) && typeof r.at === 'number')
-        .map((r: Removed): Removed => ({ id: r.id, type: r.type, slug: r.slug, at: r.at, ...(typeof r.autoUpdate === 'boolean' ? { autoUpdate: r.autoUpdate } : {}), ...(isKeepableVersion(r.pinnedVersion) ? { pinnedVersion: r.pinnedVersion } : {}) }))
+        .map((r: Removed): Removed => ({ id: r.id, type: r.type, slug: r.slug, at: r.at, ...(typeof r.autoUpdate === 'boolean' ? { autoUpdate: r.autoUpdate } : {}), ...(isKeepableVersion(r.pinnedVersion) ? { pinnedVersion: r.pinnedVersion } : {}), ...(typeof r.holdOnAddonMismatch === 'boolean' ? { holdOnAddonMismatch: r.holdOnAddonMismatch } : {}) }))
       items = data.items.filter((x: Entry) => x && typeof x.id === 'string' && typeof x.name === 'string' && pluginType(x.type) && isSafeSlug(x.slug))
         .map((x: Entry): Entry => ({
           ...x,
           autoUpdate: typeof x.autoUpdate === 'boolean' ? x.autoUpdate : undefined,
           pinnedVersion: isKeepableVersion(x.pinnedVersion) ? x.pinnedVersion : undefined,
           pendingRollback: x.pendingRollback === true ? true : undefined,
+          // Unknown shapes are "no choice / no hold" (an older build may also have written neither).
+          holdOnAddonMismatch: typeof x.holdOnAddonMismatch === 'boolean' ? x.holdOnAddonMismatch : undefined,
+          addonHold: parseMarketAddonHold(x.addonHold),
+          addonHoldWaived: isKeepableVersion(x.addonHoldWaived) ? x.addonHoldWaived : undefined,
           phase: 'idle',
         }))
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== 'ENOENT') { stateReadable = false; throw e }
     }
     await recoverSwaps()
+    // Read once per launch, like the renderer's copy of the switch. Can't tell → off: holds don't block (the default never blocks updates).
+    try { addonsOn = o.addonsOn ? (await o.addonsOn()) === true : true } catch { addonsOn = false }
     // Activation happens before engine/renderer discovery. Keep a recoverable old directory until commit.
     for (const x of items) {
       const target = dest(x), backup = join(root, x.type, `.${x.slug}.previous`)
@@ -262,18 +283,23 @@ export function createMarketPluginUpdater(o: {
         }
         const old = await manifest(x.type, target)
         x.installedVersion = old.version
+        // A hold / waiver only ever applies to the version that is staged now (a newer download voided it).
+        if (x.addonHold && x.addonHold.version !== x.pendingVersion) x.addonHold = undefined
+        if (x.addonHoldWaived && x.addonHoldWaived !== x.pendingVersion) x.addonHoldWaived = undefined
         // A pin outranks an update downloaded before it was set.
         if (x.pendingVersion && x.pinnedVersion && !x.pendingRollback) {
-          await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; x.phase = 'current'; continue
+          await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; Object.assign(x, NO_HOLD); x.phase = 'current'; continue
         }
         // Its store source was removed or switched off after the download, or the source table can't be read
         // ("don't know" is not "gone"): don't swap it in, and don't delete it either. An explicit rollback still goes through.
-        if (x.pendingVersion && !x.pendingRollback && o.paused?.(x.id)) { x.phase = 'staged'; continue }
+        // Same path for "Hold updates when an add-on won't match": the main window recorded, last run, that add-ons stop on
+        // this version. Not re-judged here (no window exists yet); only the recorded version counts.
+        if (x.pendingVersion && !x.pendingRollback && (o.paused?.(x.id) || addonHeld(x))) { x.phase = 'staged'; continue }
         if (!x.pendingVersion) continue
         await checkHealthStoreDirectory(x.slug, pending(x))
         const next = await manifest(x.type, pending(x))
         if (compareMarketVersions(next.version, old.version) === 0) {
-          await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; x.pendingRollback = undefined; x.phase = 'current'; continue
+          await rm(pending(x), { recursive: true, force: true }); x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD); x.phase = 'current'; continue
         }
         validate(x, old, next, x.pendingRollback)
         if (next.version !== x.pendingVersion) throw new Error('install: pending version mismatch')
@@ -287,10 +313,10 @@ export function createMarketPluginUpdater(o: {
           // A busy folder is worth retrying at the next launch; keep the staged package and its intent.
           x.phase = 'error'; x.error = errorText(e); continue
         }
-        x.installedVersion = next.version; x.pendingVersion = undefined; x.pendingRollback = undefined; x.phase = 'current'; x.error = undefined
+        x.installedVersion = next.version; x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD); x.phase = 'current'; x.error = undefined
         // A failed move leaves `.previous` behind; the recovery above files it on the next startup.
         await stash(x.type, x.slug, backup, old.version).catch((e) => console.warn('[market-updates] keep old version:', errorText(e)))
-      } catch (e) { x.phase = 'error'; x.error = errorText(e); x.pendingVersion = undefined; x.pendingRollback = undefined }
+      } catch (e) { x.phase = 'error'; x.error = errorText(e); x.pendingVersion = undefined; x.pendingRollback = undefined; Object.assign(x, NO_HOLD) }
     }
     if (items.length) await write(items)
     await refresh().catch((e) => console.warn('[market-updates] version store:', e))
@@ -373,7 +399,7 @@ export function createMarketPluginUpdater(o: {
       const add = found.filter((f) => !items.some((x) => x.id === f.id || (x.type === f.type && x.slug === f.slug))).map((f) => {
         // Back from the trash: keep the user's choice, and the pin when it is still the installed version.
         const r = takeRemoved(f.id, f.type, f.slug)
-        return { ...f, ...(r?.autoUpdate !== undefined ? { autoUpdate: r.autoUpdate } : {}), ...(r?.pinnedVersion && compareMarketVersions(r.pinnedVersion, f.installedVersion) === 0 ? { pinnedVersion: r.pinnedVersion } : {}) }
+        return { ...f, ...(r?.autoUpdate !== undefined ? { autoUpdate: r.autoUpdate } : {}), ...(r?.holdOnAddonMismatch !== undefined ? { holdOnAddonMismatch: r.holdOnAddonMismatch } : {}), ...(r?.pinnedVersion && compareMarketVersions(r.pinnedVersion, f.installedVersion) === 0 ? { pinnedVersion: r.pinnedVersion } : {}) }
       })
       const next = [...items, ...add]
       await write(next); items = next
@@ -418,7 +444,8 @@ export function createMarketPluginUpdater(o: {
             try { await rename(pending(x), previous); had = true } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
             try {
               await rename(staging, pending(x))
-              await patch(x.id, { phase: 'staged', pendingVersion: next.version })
+              // A hold / waiver was for the version staged before: void (the main window re-checks the new one).
+              await patch(x.id, { phase: 'staged', pendingVersion: next.version, ...NO_HOLD })
             } catch (e) {
               await rm(pending(x), { recursive: true, force: true }).catch(() => {})
               if (had) await rename(previous, pending(x))
@@ -452,15 +479,16 @@ export function createMarketPluginUpdater(o: {
     for (const x of items.filter((it) => it.type === type && it.slug === r.slug)) await rm(pending(x), { recursive: true, force: true })
     if (stateReadable) await disk(async () => {
       const others = items.filter((x) => x.type === type && x.slug === r.slug && x.id !== r.id)
-      const reset = (x: Entry): Entry => ({ ...x, pendingVersion: undefined, pendingRollback: undefined, phase: 'idle', error: undefined })
+      const reset = (x: Entry): Entry => ({ ...x, pendingVersion: undefined, pendingRollback: undefined, ...NO_HOLD, phase: 'idle', error: undefined })
       let next = items.map((x) => others.includes(x) ? reset(x) : x)
       if (m && !others.length) {
         const before = next.find((x) => x.id === r.id)
         const back = before ? undefined : takeRemoved(r.id, type, r.slug)
         const entry: Entry = {
           ...(back?.autoUpdate !== undefined ? { autoUpdate: back.autoUpdate } : {}),
+          ...(back?.holdOnAddonMismatch !== undefined ? { holdOnAddonMismatch: back.holdOnAddonMismatch } : {}),
           ...before, id: r.id, name: r.name || before?.name || r.slug, type, slug: r.slug, installedVersion: m.version, phase: 'current',
-          pendingVersion: undefined, pendingRollback: undefined, error: undefined,
+          pendingVersion: undefined, pendingRollback: undefined, ...NO_HOLD, error: undefined,
           // Still pinned after a manual install: the pin follows what is installed until auto-update is resumed.
           pinnedVersion: r.pinned || before?.pinnedVersion ? m.version : undefined,
         }
@@ -498,7 +526,7 @@ export function createMarketPluginUpdater(o: {
     const before = x ? { pinnedVersion: x.pinnedVersion } : null
     if (x) {
       if (!x.pendingRollback) await rm(pending(x), { recursive: true, force: true })
-      await patch(x.id, { pinnedVersion: version, ...(x.pendingRollback ? {} : { pendingVersion: undefined, phase: 'current' as const }), error: undefined })
+      await patch(x.id, { pinnedVersion: version, ...(x.pendingRollback ? {} : { pendingVersion: undefined, ...NO_HOLD, phase: 'current' as const }), error: undefined })
     }
     const aside = join(store, `.swap-${randomUUID()}`)
     let deferred = false
@@ -520,7 +548,7 @@ export function createMarketPluginUpdater(o: {
           try { await rename(pending(x!), prev); had = true } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e }
           try {
             await rename(tmp, pending(x!))
-            await patch(x!.id, { pendingVersion: version, pendingRollback: true, phase: 'staged' })
+            await patch(x!.id, { pendingVersion: version, pendingRollback: true, ...NO_HOLD, phase: 'staged' })
           } catch (e) {
             await rm(pending(x!), { recursive: true, force: true }).catch(() => {})
             if (had) await rename(prev, pending(x!)).catch(() => {})
@@ -534,7 +562,7 @@ export function createMarketPluginUpdater(o: {
       throw e
     }
     if (!deferred) {
-      if (x) await patch(x.id, { installedVersion: version, pendingVersion: undefined, pendingRollback: undefined, phase: 'current' })
+      if (x) await patch(x.id, { installedVersion: version, pendingVersion: undefined, pendingRollback: undefined, ...NO_HOLD, phase: 'current' })
       // A failed move leaves `.swap-*` in the store; startup files it as a kept version.
       await stash(type, slug, aside, old.version).catch((e) => console.warn('[market-updates] keep replaced version:', errorText(e)))
       if (x?.pendingRollback) await rm(pending(x), { recursive: true, force: true }).catch(() => {})
@@ -558,13 +586,81 @@ export function createMarketPluginUpdater(o: {
     for (const x of hits) await rm(pending(x), { recursive: true, force: true })
     if (remove && pluginType(type) && isSafeSlug(slug)) await rm(storeDir(type, slug), { recursive: true, force: true })
     if (hits.length && stateReadable) await disk(async () => {
-      if (remove) for (const h of hits) if (h.autoUpdate !== undefined || h.pinnedVersion) {
-        removed = [...removed.filter((r) => r.id !== h.id), { id: h.id, type: h.type, slug: h.slug, at: Date.now(), ...(h.autoUpdate !== undefined ? { autoUpdate: h.autoUpdate } : {}), ...(h.pinnedVersion ? { pinnedVersion: h.pinnedVersion } : {}) }]
+      if (remove) for (const h of hits) if (h.autoUpdate !== undefined || h.pinnedVersion || h.holdOnAddonMismatch !== undefined) {
+        removed = [...removed.filter((r) => r.id !== h.id), { id: h.id, type: h.type, slug: h.slug, at: Date.now(), ...(h.autoUpdate !== undefined ? { autoUpdate: h.autoUpdate } : {}), ...(h.pinnedVersion ? { pinnedVersion: h.pinnedVersion } : {}), ...(h.holdOnAddonMismatch !== undefined ? { holdOnAddonMismatch: h.holdOnAddonMismatch } : {}) }]
       }
-      const next = remove ? items.filter((x) => !hits.some((h) => h.id === x.id)) : items.map((x) => hits.some((h) => h.id === x.id) ? { ...x, pendingVersion: undefined, pendingRollback: undefined, phase: 'idle' as const, error: undefined } : x)
+      const next = remove ? items.filter((x) => !hits.some((h) => h.id === x.id)) : items.map((x) => hits.some((h) => h.id === x.id) ? { ...x, pendingVersion: undefined, pendingRollback: undefined, ...NO_HOLD, phase: 'idle' as const, error: undefined } : x)
       await write(next); items = next
     })
     await refresh().catch(() => {}); emit()
   }
-  return { init, snapshot, setAutoUpdate, setAutoUpdateAll, check, exclusive, forget, keepBeforeInstall, recordInstall, rollback, keepLocalVersions, refresh: () => refresh().then(emit) }
+  // ── Plugin add-ons phase 2 step 3: hold a staged version when add-ons will stop on it (see the file header) ──
+
+  /** Change one known item inside the disk queue, deciding from its state at that moment (`change` returns null = leave it). */
+  async function patchKnown(id: string, change: (x: Entry) => Partial<Entry> | null): Promise<MarketPluginUpdates> {
+    if (typeof id !== 'string' || !id) throw new Error('invalid market update option')
+    if (!items.some((x) => x.id === id)) throw new Error('install: not a market plugin')
+    let wrote = false
+    await disk(async () => {
+      const x = items.find((it) => it.id === id)
+      const value = x ? change(x) : null
+      if (!x || !value) return
+      const next = items.map((it) => it.id === id ? { ...it, ...value } : it)
+      await write(next); items = next; wrote = true
+    })
+    if (wrote) emit()
+    return snapshot()
+  }
+  /** The user's switch. Turning it off drops a hold at once (no version is held while it is off). */
+  async function setHoldOnAddonMismatch(id: string, on: boolean): Promise<MarketPluginUpdates> {
+    if (typeof on !== 'boolean') throw new Error('invalid market update option')
+    return patchKnown(id, (x) => x.holdOnAddonMismatch === on && (on || !x.addonHold) ? null : on ? { holdOnAddonMismatch: true } : { holdOnAddonMismatch: false, addonHold: undefined })
+  }
+  /** The main window's conclusion for the staged version. Kept only while it still matches what is staged and allowed;
+   *  otherwise refused quietly (the snapshot shows nothing was held). `null` = no add-on will stop any more: release. */
+  async function setAddonHold(id: string, raw: unknown): Promise<MarketPluginUpdates> {
+    const hold = raw === null ? null : parseMarketAddonHold(raw)
+    if (raw !== null && !hold) throw new Error('invalid add-on hold')
+    return patchKnown(id, (x) => {
+      if (!hold) return x.addonHold ? { addonHold: undefined } : null
+      if (x.holdOnAddonMismatch !== true || !x.pendingVersion || x.pendingRollback || hold.version !== x.pendingVersion || x.addonHoldWaived === hold.version) return null
+      if (x.addonHold && JSON.stringify(x.addonHold.addons) === JSON.stringify(hold.addons) && x.addonHold.version === hold.version) return null
+      return { addonHold: hold }
+    })
+  }
+  /** "Update anyway": forget the hold for this staged version; it swaps in at the next launch. */
+  async function updateAnyway(id: string, version: string): Promise<MarketPluginUpdates> {
+    if (!isKeepableVersion(version)) throw new Error('invalid market update option')
+    return patchKnown(id, (x) => x.pendingVersion === version && !x.pendingRollback && (x.addonHold || x.addonHoldWaived !== version) ? { addonHold: undefined, addonHoldWaived: version } : null)
+  }
+  /** The staged Forsion plugin of one store item, read-only: manifest (installed-plugin sanitizer), app gate, CHANGELOG head.
+   *  Only the package at this item's staging path; never a path from the caller. null = nothing staged / can't tell. */
+  async function stagedPlugin(id: string): Promise<StagedPluginInfo | null> {
+    const x = typeof id === 'string' ? items.find((it) => it.id === id) : undefined
+    if (!x || x.type !== 'amadeus-plugin' || !x.pendingVersion) return null
+    const dir = pending(x), version = x.pendingVersion
+    try {
+      // a link anywhere on the way (staging root, type folder, package) is not a staged package: read nothing outside it
+      for (const d of [root, join(root, x.type), dir]) if (!(await lstat(d)).isDirectory()) return null
+      const file = join(dir, MARKET_MANIFEST[x.type][0])
+      if (!(await lstat(file)).isFile()) return null
+      const m = JSON.parse(await readFile(file, 'utf8'))
+      if (!m || typeof m !== 'object' || Array.isArray(m) || m.version !== version) return null // mid-swap or replaced: unknown
+      let gate: StagedPluginInfo['gate'] = gatePluginManifest(m, o.appVersion)
+      if (!gate) { try { assertMarketplaceRequirements(m, o.appVersion, platform) } catch { gate = 'requirements' } }
+      const f = installedPluginFields(m, x.slug)
+      const log = join(dir, 'CHANGELOG.md')
+      // optional: an unreadable changelog never makes the manifest unknown
+      const changelog = await lstat(log).then((st) => st.isFile() && st.size <= 512 * 1024 ? readFile(log, 'utf8') : undefined).catch(() => undefined)
+      return {
+        id: x.id, slug: x.slug, version, rollback: x.pendingRollback === true,
+        ...(typeof m.id === 'string' && isSafeSlug(m.id) ? { manifestId: m.id } : {}),
+        gate,
+        manifest: { apiVersion: f.apiVersion, minAppVersion: f.minAppVersion, requiresPlugins: f.requiresPlugins, events: f.events, fileExtensions: f.fileExtensions, capabilities: f.capabilities },
+        ...(changelog ? { changelog: changelog.slice(0, 8000) } : {}),
+      }
+    } catch { return null }
+  }
+
+  return { init, snapshot, setAutoUpdate, setAutoUpdateAll, check, exclusive, forget, keepBeforeInstall, recordInstall, rollback, keepLocalVersions, refresh: () => refresh().then(emit), setHoldOnAddonMismatch, setAddonHold, updateAnyway, stagedPlugin }
 }

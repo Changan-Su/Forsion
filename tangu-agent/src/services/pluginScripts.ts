@@ -29,7 +29,7 @@ import path from 'node:path';
 import { accountHome, isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { mbBytes, minutesMs, multiAccountLimits, SCRIPT_CONCURRENCY } from '../core/multiAccountLimits.js';
 import {
-  closeAccountToScripts, dropForeignDbEntries, handScratchToScriptUser, lockAllAccountHomes, openAccountToScripts, reapScriptUser,
+  closeAccountToScripts, closeEngineLevelPaths, dropForeignDbEntries, handScratchToScriptUser, lockAllAccountHomes, openAccountToScripts, reapScriptUser,
   resolveScriptUser, ScriptIsolationError, type ScriptUser,
 } from '../core/scriptIsolation.js';
 import { bundleDirs } from '../plugins/bundles.js';
@@ -394,6 +394,7 @@ const isolationErr = (e: unknown): PluginScriptError =>
 function prepareScriptUser(user: ScriptUser): void {
   try {
     reapScriptUser(user);
+    closeEngineLevelPaths(); // 每次:开关可以不重启就打开,引擎根里也可能新长出别人能读的文件
     if (!allHomesLocked) { lockAllAccountHomes(); allHomesLocked = true; }
     for (const home of [...stuckOpen]) { closeAccountToScripts(home); stuckOpen.delete(home); }
     for (const [account, before] of [...sweepPending]) {

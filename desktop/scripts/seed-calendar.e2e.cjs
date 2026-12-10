@@ -100,7 +100,7 @@ async function scenario(kind) {
     await win.waitForSelector('.am-app', { timeout: 30_000 })
     await win.waitForTimeout(2000)
     check('进日历', await enterSpace(win, 'calendar'))
-    await win.waitForSelector('.fc-root .amx-cal', { timeout: 30_000 })
+    await win.waitForSelector(':is(.forsion-calendar, .fc-root) .amx-cal', { timeout: 30_000 })
     const legendOf = () => win.evaluate(() => [...document.querySelectorAll('.amx-calcfg-row .amx-calcfg-name')].map((e) => e.textContent.trim()))
     if (kind === 'down') {
       await win.waitForSelector('.amx-cal-empty', { timeout: 10_000 })

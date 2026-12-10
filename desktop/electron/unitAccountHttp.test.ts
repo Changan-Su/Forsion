@@ -77,6 +77,30 @@ async function filesUnder(directory: string): Promise<string[]> {
 }
 
 describe('Unit account HTTP persistence', () => {
+  it('refuses a write over the limit with the limit in the answer, and keeps the previous copy', async () => {
+    const f = await fixture()
+    try {
+      expect((await f.put('kept')).status).toBe(200)
+      // Counted in UTF-8 bytes as sent: 400,000 CJK characters are about 1.2 MB.
+      const response = await f.put('扶'.repeat(400_000))
+      expect(response.status).toBe(413)
+      expect(await response.json()).toEqual({ error: 'Data exceeds the 1 MB limit', code: 'data_too_large', limitBytes: 1024 * 1024 })
+      expect(await f.read()).toEqual({ status: 200, body: { data: 'kept' } })
+    } finally { await f.close() }
+  })
+
+  it('counts the limit on the body as sent: exactly 1 MiB is kept, one byte more is refused', async () => {
+    const f = await fixture()
+    try {
+      // {"data":"…"} is 11 bytes plus the escaped string; 524,000 quotes escape to 1,048,000 bytes.
+      const atLimit = '"'.repeat(524_000) + 'a'.repeat(565)
+      expect(Buffer.byteLength(JSON.stringify({ data: atLimit }))).toBe(1024 * 1024)
+      expect((await f.put(atLimit)).status).toBe(200)
+      expect((await f.put(atLimit + 'a')).status).toBe(413)
+      expect((await f.read()).body.data).toBe(atLimit)
+    } finally { await f.close() }
+  })
+
   it('preserves Chinese text and emoji when each UTF-8 byte arrives separately', async () => {
     const f = await fixture()
     try {

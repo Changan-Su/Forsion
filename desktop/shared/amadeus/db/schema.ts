@@ -85,6 +85,7 @@ export interface DbViewFilter {
 export interface DbView {
   id: string
   name: string
+  previousNames?: string[]
   type: string
   /** How records open in this view. Missing: center for gallery/calendar, side otherwise. */
   openMode?: 'side' | 'center' | 'full'
@@ -241,6 +242,7 @@ const dbRowSchema = z.object({
   body: z.string().optional(),
 })
 const dbViewSchema = z.object({
+  previousNames: z.array(z.string()).optional(),
   id: z.string().min(1),
   name: z.string(),
   type: z.string().min(1), // 未知类型放行:渲染端回退表格,不丢配置
@@ -303,6 +305,35 @@ export const dbId = (): string => Math.random().toString(36).slice(2, 10)
 
 /** 隐式默认视图:views 缺/空 = 单「表格」(旧文件零迁移;首次增改视图时才物化)。 */
 export const DEFAULT_DB_VIEW: DbView = { id: 'v-default', name: '表格', type: 'table' }
+/** Old named embeds keep their original owner even if another view later reuses the label. */
+export function resolveViewSelector(views: DbView[], selector?: string | null): DbView | undefined {
+  if (!selector) return
+  const named = views.find(v => v.previousNames?.includes(selector)) ?? views.find(v => v.name === selector)
+  if (named) return named
+  const keyed = /^@+view\/(.*)$/.exec(selector)
+  return keyed ? views.find(v => encodeURIComponent(v.id) === keyed[1]) : undefined
+}
+
+export function selectorForView(views: DbView[], view: DbView): string {
+  if (view.name && view.name === view.name.trim() && !/[|\]\r\n]/.test(view.name) && resolveViewSelector(views, view.name)?.id === view.id) return view.name
+  let key = '@view/' + encodeURIComponent(view.id)
+  while (resolveViewSelector(views, key)?.id !== view.id) key = '@' + key
+  return key
+}
+
+export function patchDbView(views: DbView[], id: string, patch: Partial<DbView>): DbView[] {
+  const original = views.find(v => v.id === id)
+  if (!original || !patch.name || patch.name === original.name) return views.map(v => v.id === id ? { ...v, ...patch } : v)
+  const destination = resolveViewSelector(views, patch.name)
+  const former = resolveViewSelector(views, original.name)
+  return views.map(v => {
+    const next = v.id === id ? { ...v, ...patch } : v
+    const reserve = v.id === former?.id && v.id === id ? original.name
+      : v.id === destination?.id && v.id !== id ? patch.name : undefined
+    return reserve ? { ...next, previousNames: [...new Set([...(v.previousNames ?? []), reserve])] } : next
+  })
+}
+
 export const viewsOf = (d: DbFile): DbView[] => (d.views?.length ? d.views : [DEFAULT_DB_VIEW])
 
 /** 读端排序解析:sorts 优先,回落单列 sort(写端保持 sort = sorts[0] 镜像,旧应用仍可读)。 */

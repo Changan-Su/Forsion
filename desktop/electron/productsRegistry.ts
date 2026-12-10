@@ -218,8 +218,9 @@ export async function detectKind(dir: string): Promise<{ kind: ProductKind; entr
   const manifest = await readJsonObject(path.join(dir, 'manifest.json'))
   // ⚠️PWA 的清单也叫 manifest.json:必须 main + apiVersion + id 三项齐全才算 Forsion 插件,
   //   只看文件名会把一个普通 web app 判成插件(判错了「继续编辑」就变成「加载插件」)。
+  //   例外:插件拓展(manifest extends,2026-12-05+)只做纯数据调整时可以没有 main,extends 顶 main 那一项。
   if (manifest
-    && typeof manifest.main === 'string' && manifest.main
+    && ((typeof manifest.main === 'string' && manifest.main) || (manifest.extends !== undefined && manifest.extends !== null))
     && typeof manifest.apiVersion === 'number' && Number.isFinite(manifest.apiVersion)
     && typeof manifest.id === 'string' && manifest.id) {
     // 生效 id 与装载器同源(清单 id 不合 kebab-case 时退回目录名);两个都不合法 = 装载器会拒载,这里也不当它是插件。

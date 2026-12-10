@@ -1304,16 +1304,16 @@ async function main() {
         b1.blocksel === 'true' && b1.selected.join('|') === '乙段。|丙段。|丁段。' && !b2.includes('乙段') && !b2.includes('丁段') && b2.includes('甲段'),
         JSON.stringify({ b1, b2 }))
       await page.close()
-      // c:Mod-Alt-/ 打开块菜单,焦点在「转换为」第一项;选「标题 1」即转换
+      // c:Mod-Alt-/ 打开块菜单,焦点在顶上的搜索格(12-04 起,Notion ⌘/;此前落在「转换为」首项);打字筛出「标题 1」回车即转换
       page = await open(browser, MD)
       await caretAtText(page, '丙段。')
       await page.keyboard.press('Meta+Alt+Slash'); await page.waitForTimeout(250)
-      const c1 = await page.evaluate(() => ({ menu: !!document.querySelector('.unified-block-menu'), focused: document.activeElement?.textContent?.trim() ?? '' }))
-      await page.keyboard.press('ArrowDown'); await page.waitForTimeout(80)
+      const c1 = await page.evaluate(() => ({ menu: !!document.querySelector('.unified-block-menu'), search: !!document.activeElement?.closest('.ubm-search') }))
+      await page.keyboard.type('h1'); await page.waitForTimeout(120)
       await page.keyboard.press('Enter'); await page.waitForTimeout(250)
       const c2 = await shape(page)
-      check('K17c Mod-Alt-/ 打开块菜单、焦点在「转换为」首项,↓ 回车转成标题 1',
-        c1.menu && c1.focused === '正文' && c2.includes('heading1:"丙段。"'), JSON.stringify({ c1, c2 }))
+      check('K17c Mod-Alt-/ 打开块菜单、焦点在搜索格,打 h1 回车转成标题 1',
+        c1.menu && c1.search && c2.includes('heading1:"丙段。"'), JSON.stringify({ c1, c2 }))
       await page.close()
       // d:Mod-] / Mod-[ 不归编辑器(留给页面前进 / 后退),段落缩进档不动
       page = await open(browser, MD)

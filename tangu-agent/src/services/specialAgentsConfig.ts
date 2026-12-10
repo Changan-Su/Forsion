@@ -12,7 +12,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { specialAgentsConfigFile } from '../core/tanguHome.js';
-import { getRawSection, updateConfigFile, updateSection } from '../core/config.js';
+import { configExists, getRawSection, loadRawConfig, updateConfigFile, updateSection } from '../core/config.js';
 import { deps } from '../seams/runtime.js';
 import { currentAccountId, isMultiAccount } from '../core/accountScope.js';
 
@@ -108,15 +108,53 @@ export interface MuseConfig {
 // 注:旧字段 compactAtRatio(声明后从未被读)与 prompt(人格已迁入 ~/.tangu/agents/muse/ 文件夹,
 // 见 legacyMusePrompt 的一次性迁移)已移除;旧 config.json 里的残留键被 normalize 静默丢弃。
 
+/**
+ * 记忆补记与会话整理(12-04 方案 B「史官退场」第 1 步,docs/ToBeImproved/记忆体系与后台整理方案_2026-12-04):
+ * 史官那张卡的活分给三处 —— 主模型在对话里自己 remember;它几轮没记,卜算子补一次(补记);摘要按总轮数自己的节奏;
+ * 标题只在第一轮看用户发的话起一次。补记 / 摘要的模型调用打 `muse/` 标签进后台额度,用卜算子那一格模型;起标题留在 AI 额度。
+ * 这一段由它自己的开关管,**不跟卜算子的总开关走**(12-04 用户定:卜算子关着补记照跑)。
+ * 段缺失时各项跟随旧的 historian 段(开关 / 轮数 / 图标 / 自进化提名),升级迁移 ④ 再把它落成显式值。
+ */
+export interface MemoryUpkeepConfig {
+  /** 「Agent 没记时帮它补」:上一次补记或上一次成功的 remember 增 / 改 / 删之后,完成了 everyRounds 轮就补一次(第 1 轮也看)。 */
+  fillIn: boolean;
+  /** 每几轮看一次(1–20,缺省 3):补记数「没记的轮数」,摘要数总轮数,两者各数各的。 */
+  everyRounds: number;
+  /** 会话摘要(侧栏预览、[[session:]] 引用、搜索都用它)。 */
+  summary: boolean;
+  /** 标题还是占位时起一次(缺省第一轮),只看用户发的话;同一次选图标。 */
+  autoTitle: boolean;
+  /** 随对话更新标题:写摘要时顺带改(这时会读回复)。缺省关 —— 没人设过,升级也不替谁打开。 */
+  titleFollows: boolean;
+  /** 起标题时顺带选会话图标(用户手选过的不动)。 */
+  autoEmoji: boolean;
+  /** 补记时一并提名工作方法(进化记录;09-18 起缺省开)。 */
+  harnessCandidates: boolean;
+  /**
+   * 「让 Agent 记住你」(第 2 步,缺省开,不跟史官走):关掉 = 哪儿都不注入记忆(Agent 记忆、项目记忆、人的本子和画像;
+   * 人写的 AGENT.md 要求照给)、不给 remember、补记和自动整理都停;已有的文件不动。标题 / 摘要 / 当天日志不受影响。
+   */
+  remember: boolean;
+  /** 「搜索和引用过去的对话」(缺省开):关掉 = 不给 search_sessions / read_session,召回里也没有「相关历史片段」。 */
+  pastSessions: boolean;
+  /** 「每天整理一次」(缺省开):关掉 = 自动整理(Dream)不起;面板上的「立即整理」照样能用。各 Agent 的 Dream 开关照旧也要开着。 */
+  dailyTidy: boolean;
+}
+
 export interface SpecialAgentsConfig {
   historian: HistorianConfig;
   muse: MuseConfig;
+  memory: MemoryUpkeepConfig;
 }
 
 export type SpecialAgentsPatch = {
   historian?: Partial<HistorianConfig>;
   muse?: Partial<MuseConfig>;
+  memory?: Partial<MemoryUpkeepConfig>;
 };
+
+/** 补记「每几轮看一次」的上下限(方案第五节:1–20)。 */
+export const MEMORY_EVERY_ROUNDS_MAX = 20;
 
 export const DEFAULT_HISTORIAN_PROMPT =
   'You are the Historian, maintaining the user\'s "session title / daily log (LOG) / long-term memory (memory)" in the background. Strictly distinguish two kinds of content: ' +
@@ -170,6 +208,20 @@ export const SPECIAL_AGENTS_DEFAULTS: SpecialAgentsConfig = {
     inboxIgnored: [],
     maxDmPerDay: 0,
   },
+  // 静态缺省跟着史官的静态缺省(关);真正的缺省由升级迁移 ④ 按史官当时开没开落盘(新装机 ① 先把史官打开 → 这里全开)。
+  memory: {
+    fillIn: false,
+    everyRounds: 3,
+    summary: false,
+    autoTitle: false,
+    titleFollows: false,
+    autoEmoji: true,
+    harnessCandidates: true,
+    // 第 2 步的三项缺省一律开,不跟史官走(没人设过 = 和今天一样)
+    remember: true,
+    pastSessions: true,
+    dailyTidy: true,
+  },
 };
 
 export const MUSE_MODES = ['ask', 'agent', 'auto'] as const;
@@ -195,6 +247,9 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
   const d = SPECIAL_AGENTS_DEFAULTS;
   const h = (raw && typeof raw === 'object' && raw.historian) || {};
   const m = (raw && typeof raw === 'object' && raw.muse) || {};
+  const k = (raw && typeof raw === 'object' && raw.memory && typeof raw.memory === 'object' && raw.memory) || {};
+  // memory 段缺失(还没迁移 / 旧引擎写的配置)→ 各项跟随旧的 historian 段;mode / prompt 留在 historian 段里原样透传、引擎不再读。
+  const histOn = asBool(h.enabled, d.historian.enabled);
   return {
     historian: {
       enabled: asBool(h.enabled, d.historian.enabled),
@@ -237,7 +292,54 @@ export function normalizeConfig(raw: any): SpecialAgentsConfig {
       inboxIgnored: asCategories(m.inboxIgnored),
       maxDmPerDay: clampInt(m.maxDmPerDay, d.muse.maxDmPerDay, 0, 24),
     },
+    memory: {
+      fillIn: asBool(k.fillIn, histOn),
+      everyRounds: clampInt(k.everyRounds ?? h.everyRounds ?? h.everyTitleRounds, d.memory.everyRounds, 1, MEMORY_EVERY_ROUNDS_MAX),
+      summary: asBool(k.summary, histOn),
+      autoTitle: asBool(k.autoTitle, histOn),
+      titleFollows: asBool(k.titleFollows, d.memory.titleFollows),
+      autoEmoji: asBool(k.autoEmoji, asBool(h.autoEmoji, d.memory.autoEmoji)),
+      harnessCandidates: asBool(k.harnessCandidates, asBool(h.harnessCandidates, d.memory.harnessCandidates)),
+      remember: asBool(k.remember, d.memory.remember),
+      pastSessions: asBool(k.pastSessions, d.memory.pastSessions),
+      dailyTidy: asBool(k.dailyTidy, d.memory.dailyTidy),
+    },
   };
+}
+
+/** 一次 run 冻结的三项记忆开关(设置 › 记忆)。 */
+export interface MemoryUse { remember: boolean; pastSessions: boolean; dailyTidy: boolean }
+export const MEMORY_USE_ALL_ON: Readonly<MemoryUse> = Object.freeze({ remember: true, pastSessions: true, dailyTidy: true });
+
+/**
+ * 本机引擎(hostExec)读本机 config.json 的 memory 段;别的形态(云端 thin worker / 网关)读不到每个用户的本机设置 → 全开
+ * (云端设置页不露这两行,是已知的限制)。多账号引擎同一份 config.json:这里是机主的设置,对所有账号生效。
+ * 调用方在 run 起点读一次、整个 run 用同一份(工具面 / 提示词不在 run 中途变)。
+ * config.json 在、却读不出来(坏了且没能从备份恢复)= 不知道用户关没关 → 按关处理(读失败 ≠ 缺省;隐私开关宁可少给)。
+ */
+export function memoryUse(): MemoryUse {
+  try {
+    if (!deps().profile?.capabilities?.hostExec) return { ...MEMORY_USE_ALL_ON };
+    if (configExists() && loadRawConfig() === null) return { remember: false, pastSessions: false, dailyTidy: false };
+    const m = loadSpecialAgentsConfig().memory;
+    return { remember: m.remember, pastSessions: m.pastSessions, dailyTidy: m.dailyTidy };
+  } catch {
+    return { ...MEMORY_USE_ALL_ON };
+  }
+}
+
+/**
+ * 第 1 步单独上线时设置页还是旧的(史官卡:开关 / 每几轮 / 图标 / 自进化):那几格改了就照样落到 memory 段,
+ * 免得旧开关从此什么也不管。桌面只发改动的键(diff),所以「带了这个键」= 用户刚改了它;同一次 patch 里显式给了 memory 的以 memory 为准。
+ */
+function mirrorLegacyHistorian(p: Partial<HistorianConfig> | undefined): Partial<MemoryUpkeepConfig> {
+  if (!p || typeof p !== 'object') return {};
+  const out: Partial<MemoryUpkeepConfig> = {};
+  if (typeof p.enabled === 'boolean') { out.fillIn = p.enabled; out.summary = p.enabled; out.autoTitle = p.enabled; }
+  if (p.everyRounds != null) out.everyRounds = p.everyRounds;
+  if (typeof p.autoEmoji === 'boolean') out.autoEmoji = p.autoEmoji;
+  if (typeof p.harnessCandidates === 'boolean') out.harnessCandidates = p.harnessCandidates;
+  return out;
 }
 
 
@@ -275,8 +377,16 @@ export function saveSpecialAgentsConfig(patch: SpecialAgentsPatch): SpecialAgent
     return normalizeConfig({
       historian: { ...cur.historian, ...(patch.historian || {}) },
       muse: { ...cur.muse, ...(patch.muse || {}) },
+      memory: { ...cur.memory, ...mirrorLegacyHistorian(patch.historian), ...(patch.memory || {}) },
     });
   })!;
+}
+
+/** 补记 / 摘要 / 起标题用的模型:卜算子那一格(跟随时 = 后台模型)。没有可用模型 → ''。 */
+export async function memoryUpkeepModelId(): Promise<string> {
+  let explicit = '';
+  try { explicit = loadSpecialAgentsConfig().muse.modelId; } catch { /* 读不到按跟随 */ }
+  return resolveBackgroundModelId(explicit).catch(() => '');
 }
 
 /** 在配置锁里按当前值算出 Muse 的改动:用户点卡要往列表里加一项,读改写不能隔着锁。 */
@@ -290,6 +400,7 @@ export function updateMuseConfig(fn: (cur: MuseConfig) => Partial<MuseConfig>): 
 const ENABLE_BY_DEFAULT_MIGRATION = 1;
 const HARNESS_CANDIDATES_MIGRATION = 1;
 const MUSE_BUDGET_MIGRATION = 1;
+const MEMORY_UPKEEP_MIGRATION = 1;
 /** 迁移 ③ 只认这个旧默认值:落盘的恰好是它 = 归一化写回的默认值;别的数字是用户自己填的,不碰。 */
 const LEGACY_MUSE_TOKEN_BUDGET = 100_000;
 
@@ -298,6 +409,9 @@ const LEGACY_MUSE_TOKEN_BUDGET = 100_000;
  *  ① enableByDefaultVersion:不论旧值是 false 还是缺失,把 Historian / Muse 开启一次;
  *  ② harnessCandidatesVersion(09-18):把自进化自动档 historian.harnessCandidates 开启一次 —— 老配置里落盘的是归一化写回的
  *     `false`(当时的默认值,不是用户的选择),只改静态默认值够不着它们。
+ *  ④ memoryUpkeepVersion(12-04,史官退场):按史官**此刻**开没开(含同一次 ① 刚打开的)把 memory 段落成显式值 —— 开着 → 补记 / 摘要 /
+ *     第一轮标题都开;关着 → 都关;史官的轮数搬成「每几轮看一次」(超过 20 的按 20)。随对话更新标题一律关(没人设过)。不看卜算子开没开。
+ *     段里已有的键(更新的界面写过)原样保留。
  *  ③ museBudgetVersion(09-19):Muse 的 token 预算旧默认 100k → 1M。桌面保存设置时整段归一化写回,老配置里落盘的就是 100000;
  *     **只在落盘值恰好等于旧默认时**才翻(用户填过别的数字 = 他的选择,原样保留;段里没这个键 = 本来就跟随新默认)。
  * 标记存在后对应那一步只读不写,因此迁移完成后用户手动关闭会永久保留。
@@ -308,20 +422,35 @@ const LEGACY_MUSE_TOKEN_BUDGET = 100_000;
  * updateConfigFile 对解析不了的 config.json / 锁超时按设计抛错 —— 这里吞掉：未迁移 = 下次启动再试，不能让引擎起不来。
  */
 export function applySpecialAgentEnableMigration(): SpecialAgentsConfig {
+  let retired: string[] = [];
   try {
     updateConfigFile((config) => {
+      retired = [];
       const marker = config?.specialAgentMigrations;
       const needEnable = (Number(marker?.enableByDefaultVersion) || 0) < ENABLE_BY_DEFAULT_MIGRATION;
       const needHarness = (Number(marker?.harnessCandidatesVersion) || 0) < HARNESS_CANDIDATES_MIGRATION;
       const needBudget = (Number(marker?.museBudgetVersion) || 0) < MUSE_BUDGET_MIGRATION;
-      if (!needEnable && !needHarness && !needBudget) return undefined;
+      const needMemory = (Number(marker?.memoryUpkeepVersion) || 0) < MEMORY_UPKEEP_MIGRATION;
+      if (!needEnable && !needHarness && !needBudget && !needMemory) return undefined;
       const raw = config?.specialAgents;
       const sec: any = raw && typeof raw === 'object' ? raw : specialAgentsFrom(undefined); // 段缺失 → legacy 文件或默认值
+      const historian = { ...sec.historian, ...(needEnable ? { enabled: true } : {}), ...(needHarness ? { harnessCandidates: true } : {}) };
+      // ④ 在 ① ② 之后算:同一次启动里刚被 ① 打开的史官算「开着」
+      const derived = normalizeConfig({ historian }).memory;
+      const on = historian.enabled === true;
+      // 撤掉的旧设置(辅助 / 分身模式、自定义判断提示词)留在文件里不再读,迁移时日志记一行(方案第五节)
+      if (needMemory && typeof historian.mode === 'string' && historian.mode !== 'independent') retired.push(`mode=${historian.mode}`);
+      if (needMemory && typeof historian.prompt === 'string' && historian.prompt.trim()) retired.push(`prompt(${historian.prompt.trim().length} chars)`);
+      const memory = needMemory
+        // 只认落盘的 memory 键(段缺失时 sec 是归一化出来的缺省,里面那份 memory 不是谁写的)
+        ? { ...derived, fillIn: on, summary: on, autoTitle: on, titleFollows: false, ...(raw?.memory && typeof raw.memory === 'object' ? raw.memory : {}) }
+        : sec.memory;
       return {
         ...(config || {}),
         specialAgents: {
           ...sec,
-          historian: { ...sec.historian, ...(needEnable ? { enabled: true } : {}), ...(needHarness ? { harnessCandidates: true } : {}) },
+          historian,
+          ...(memory !== undefined ? { memory } : {}),
           muse: {
             ...sec.muse,
             ...(needEnable ? { enabled: true } : {}),
@@ -333,12 +462,15 @@ export function applySpecialAgentEnableMigration(): SpecialAgentsConfig {
           ...(needEnable ? { enableByDefaultVersion: ENABLE_BY_DEFAULT_MIGRATION } : {}),
           ...(needHarness ? { harnessCandidatesVersion: HARNESS_CANDIDATES_MIGRATION } : {}),
           ...(needBudget ? { museBudgetVersion: MUSE_BUDGET_MIGRATION } : {}),
+          ...(needMemory ? { memoryUpkeepVersion: MEMORY_UPKEEP_MIGRATION } : {}),
         },
       };
     });
   } catch (e) {
     console.warn(`[specialAgents] 默认开启迁移未执行，下次启动重试：${(e as Error)?.message || e}`);
+    retired = [];
   }
+  if (retired.length) console.log(`[specialAgents] historian retired (12-04): ${retired.join(', ')} kept in config.json but no longer used`);
   return loadSpecialAgentsConfig();
 }
 

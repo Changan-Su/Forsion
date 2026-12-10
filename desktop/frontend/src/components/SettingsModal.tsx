@@ -10,12 +10,13 @@ import { GitAccountsSection } from './GitAccountsSection'
 import { HostSandboxSettings } from './HostSandboxSettings'
 import { ErrorBoundary } from './ErrorBoundary'
 import { BrowserExtensionPanel } from './BrowserExtensionPanel'
+import { BrowserSitesPanel } from './BrowserSitesPanel'
 /**
  * 设置页:连接 / 模型 / MCP / Browser / WeChat / 主题 / 高级。
  * 在 Desktop 主界面内替换 Chat/Inspector 区域，而不是覆盖式弹窗。
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react'
-import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward } from 'lucide-react'
+import { X, Shapes, ArrowLeft, ChevronRight, Loader2, RefreshCw, MonitorCog, RotateCcw, LogIn, LogOut, KeyRound, Plus, Trash2, Plug, Search, Download, Sparkles, Wrench, Check, Copy, Globe2, FolderOpen, Trophy, FileDown, Settings2, NotebookPen, Puzzle, LayoutGrid, Palette, Keyboard, Bug, Info, Brain, Bot, Webhook, MessageCircle, Blocks, Bell, PanelBottom, Server, Type, Coffee, MonitorCheck, History, MonitorSmartphone, Laptop, Cloud, Wind, MousePointerClick, FolderInput, SlidersHorizontal, StepForward, BookUser } from 'lucide-react'
 import { PhoneEngineLicenses } from './PhoneEngineLicenses'
 import { AppearanceSettings } from './AppearanceSettings'
 import { RibbonSettings } from './RibbonSettings'
@@ -42,6 +43,7 @@ import { SHOW_SYSTEM_PROMPT_KEY } from '../types'
 import { HeldSyncNotice } from './CloudSyncDialog'
 // 本组件已有同名的 useState setter,故取个别名。persist* = 写盘 + 应用 + 跨窗广播。
 import { getVisualsPref, setVisualsPref, VISUALS_VALUES, type VisualsPref } from '../visualsPref'
+import { CloudRouteSettings } from './CloudRouteSettings'
 import { registerMessages, useI18n } from '../i18n'
 import { formatDateTime } from '../format/time'
 import { LocaleToggle } from './LocaleToggle'
@@ -66,8 +68,9 @@ import { realtimeCandidates } from './RealtimeVoiceSettings'
 import { AgentSettingsOverview } from './AgentSettingsOverview'
 import { GlobalSkillsLibrary } from './GlobalSkillsLibrary'
 import { ExternalImportSheet } from './ExternalImport'
-import { openAgentProfile } from '../views/agentProfileNav'
+import { openAgentProfile, openHumanProfile } from '../views/agentProfileNav'
 import { SpecialAgentsTab } from './SpecialAgentsTab'
+import { MemorySettings, type MemorySettingsNav } from './MemorySettings'
 import { ShortcutsTab } from './ShortcutsTab'
 import { PluginsTab } from './PluginsTab'
 import { CorePluginUpdates } from './CorePluginUpdates'
@@ -81,7 +84,7 @@ import {
   forsionPluginHasSettings, isPluginSettingsTab, matchPluginSettingsEntry, pluginSettingsNavEntries, readKnownPluginSettings,
   readRecentPluginSettings, sortPluginSettingsEntries, syncKnownPluginSettings, touchRecentPluginSettings, type PluginSettingsEntry,
 } from './pluginSettingsNav'
-import { readTanguPrefs } from '../amadeus/plugins/tanguSeam'
+import { readTanguPrefs, readTanguShell } from '../amadeus/plugins/tanguSeam'
 import { SpacesTab } from './SpacesTab'
 import { PanelNotice } from './PanelNotice'
 import { NotificationsTab, StatusBarTab } from './NotificationsTab'
@@ -131,6 +134,7 @@ import './settingsModal.css'
 import { LocalProviderImport } from './LocalProviderImport'
 import { connectionTarget, homeTarget, HOME_REF } from '../services/engine/targets'
 import { countTelemetry } from '../telemetrySend'
+import { addonsEnabled } from '../amadeus/plugins/addons/flag'
 
 // 本文件自带的文案片段(命名空间 `settingsmodal.*`,不与 i18n.generated.ts 的 `settings.*` 相交)。
 registerMessages({
@@ -176,6 +180,7 @@ registerMessages({
   'settingsmodal.cloudMembershipDescription': { zh: 'Forsion 云端 · 查看会员、额度、积分与用量记录。', en: 'Forsion Cloud · Membership, quota, points and usage.' },
   'settingsmodal.cloudHelpDescription': { zh: 'Forsion 云端 · 提交反馈、查看回复。', en: 'Forsion Cloud · Feedback and replies.' },
   'settingsmodal.cloudPrivacyDescription': { zh: 'Forsion 云端 · 帮助改进 Forsion，管理诊断数据。', en: 'Forsion Cloud · Help improve Forsion and manage diagnostic data.' },
+  'settingsmodal.openBackendConnection': { zh: '后端连接', en: 'Backend connection' },
   'settingsmodal.cloudAdvancedConnection': { zh: '高级连接', en: 'Advanced connection' },
   'settings.forsionCloud.noteSyncOn': { zh: '与云端智库同步', en: 'Sync with the cloud vault' },
   'settings.forsionCloud.address': { zh: '地址', en: 'Address' },
@@ -274,6 +279,13 @@ registerMessages({
     zh: '这些功能仍在测试中，可能随版本调整或移除；所有选项默认关闭。',
     en: 'These features are still being tested and may change or be removed. All options are off by default.',
   },
+  'settingsmodal.advanced.pluginAddons': { zh: '插件拓展', en: 'Plugin add-ons' },
+  'settingsmodal.advanced.pluginAddonsHint': {
+    zh: '允许装载叠在已装插件上的「拓展」（清单里写了 extends 的插件包）。开发中：拓展能接在原插件的命令前后、在它的界面和菜单上加东西、听它的动静、只读它的数据；在「插件」里原插件的详情页能看到、开关、排序。',
+    en: 'Lets add-ons load on top of installed plugins (plugin packages whose manifest declares "extends"). In development: an add-on can hook the plugin’s commands, add to its views and menus, listen to it and read its data. See, switch and reorder them on the plugin’s page under Plugins.',
+  },
+  'settingsmodal.advanced.pluginAddonsRestartNote': { zh: '重启 Forsion 后生效。', en: 'Takes effect after you restart Forsion.' },
+  'settingsmodal.advanced.pluginAddonsRestart': { zh: '已更改，重启 Forsion 后生效。', en: 'Changed. Restart Forsion to apply.' },
   'settingsmodal.advanced.waitDetails': { zh: 'Agent 响应等待详情', en: 'Agent response wait details' },
   'settingsmodal.advanced.waitDetailsHint': {
     zh: '在 Agent 消息末尾显示发送上下文、等待模型首帧和已等待时间，用于诊断模型响应延迟。',
@@ -385,6 +397,7 @@ const TAB_ICONS: Partial<Record<Tab, React.ReactNode>> = {
   about: <Info size={14} />,
   model: <Brain size={14} />,
   agents: <Bot size={14} />,
+  memory: <BookUser size={14} />,
   skills: <Sparkles size={14} />,
   connectors: <Plug size={14} />,
   mcp: <Server size={14} />,
@@ -417,6 +430,11 @@ function HeldSyncAll({ mirror, entries }: { mirror: AmadeusSyncStatus | null; en
     </div>
   )
 }
+
+/** 搜索跳转对准目标后继续跟随的时长:等目标上方异步长高的面板(引擎状态、插件页)到位。 */
+const ANCHOR_FOLLOW_MS = 3000
+/** 用户自己动了(滚轮 / 触摸 / 点 / 按键,含拖滚动条)就不再替他对准。 */
+const ANCHOR_FOLLOW_STOP_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const
 
 export const SettingsModal: React.FC<{
   open: boolean
@@ -616,6 +634,8 @@ export const SettingsModal: React.FC<{
     ...(!isDesktop && cloudWeb ? [] : ([['general', t('settings.tab.general')]] as Array<[Tab, string]>)),
     ['model', t('modelsettings.title')],
     ...(isDesktop ? ([['agents', t('settings.tab.agents')]] as Array<[Tab, string]>) : []),
+    // 记忆(12-05,史官退场第 2 步):三端都有 —— 网页 / 手机连云端引擎时页里只画云端做得到的几行;设备页(远程来源)只读一句。
+    ['memory', t('settings.tab.memory')],
     // 技能云端可用:desktop 或 Tangu Web 都显示(保持 desktop 原有顺序:agents→skills→mcp…)。
     ...((isDesktop || cloudWeb) ? ([['skills', t('settings.tab.skills')]] as Array<[Tab, string]>) : []),
     // 统一插件页(amadeus-plugins):Forsion 插件(含捆绑包)+ Tangu 引擎插件两区一页;旧 'plugins' 入口已并入(settingsTarget 的别名表)。
@@ -1260,6 +1280,7 @@ export const SettingsModal: React.FC<{
     statusbar: 'settings.page.statusbarDescription',
     model: 'settings.page.modelDescription',
     agents: isDelegatedAdmin() ? 'delegatedAdmin.agentsDescription' : 'settings.page.agentsDescription',
+    memory: 'settings.page.memoryDescription',
     skills: 'globalSkills.intro',
     connectors: 'connectors.pageHint',
     mcp: 'settings.page.mcpDescription',
@@ -1401,13 +1422,28 @@ export const SettingsModal: React.FC<{
     }
   }
 
+  // 「设置 › 记忆」的去处:桌面设置是浮窗,工作台上的跳转由主窗代办(requestMainAction);网页 / 手机设置在窗里,直接跳。
+  // 画像、项目记忆只在本机引擎有(云端 404),设备页那台的资料页也不在这里 → 只给桌面宿主本机。
+  const viaMain = (action: 'open-me' | 'open-agent-memory' | 'open-project-memory', payload: string | undefined, here: () => void): void => {
+    if (window.tangu?.requestMainAction) window.tangu.requestMainAction(action, payload)
+    else here()
+    p.onClose()
+  }
+  const hostLocal = isDesktop && !unitPage
+  const memoryNav: MemorySettingsNav = {
+    openPortrait: hostLocal ? () => viaMain('open-me', undefined, () => openHumanProfile({ at: Date.now(), section: 'portrait' })) : undefined,
+    openAgentMemory: () => viaMain('open-agent-memory', undefined, () => openAgentProfile(useApp.getState().defaultAgentSlug || '', 'memory')),
+    openProjectMemory: hostLocal ? (path) => viaMain('open-project-memory', path, () => readTanguShell()?.openProjectMemory?.(path)) : undefined,
+    openMuse: isDesktop && !isDelegatedAdmin() ? () => openSubPage('agents', 'ag-special') : undefined,
+  }
+
   // 一级入口一个不少,但按用户目标而不是技术归属分组:先找工作区与外观,再找 AI 能力和扩展。
   // Forsion 品牌独立放在导航顶部,不再用一个额外的大类标题重复占据滚动区。
   const navSections: Array<{ key: string; label: string; groups: Array<{ key: string; label: string; tabs: Tab[] }> }> = [
     { key: 'settings', label: '', groups: [
       { key: 'workspace', label: t('settings.group.workspace'), tabs: ['forsion', 'general', 'spaces', 'notes', 'sync'] },
       { key: 'appearance', label: t('settings.group.appearance'), tabs: ['theme', 'shortcuts', 'notifications', 'statusbar'] },
-      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
+      { key: 'ai', label: t('settings.group.ai'), tabs: ['model', 'agents', 'memory', 'skills', 'connectors', 'mcp', 'hooks', 'channels', 'browser', 'computer-use'] },
       { key: 'extensions', label: t('settings.group.extensions'), tabs: ['amadeus-plugins', 'plugin-settings'] },
       { key: 'system', label: t('settings.group.system'), tabs: ['trash', 'permissions', 'units', 'remote-sessions', 'computer-history', 'advanced', 'developer', 'about'] },
     ] },
@@ -1491,7 +1527,7 @@ export const SettingsModal: React.FC<{
       : need === 'wide' ? !mobileSettings
       : need === 'cloud' ? isDesktop && cloudAccount // Forsion 账号面随 Extend 出现(forsion 一级页)
       : need === 'managed' ? isDesktop && mode === 'managed' // 托管参数只在已落盘为托管时渲染(g-runtime)
-        : (!isDesktop || viewMode === 'external') && !cloudWeb)
+        : (!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry)
   }
   const searchResults = navQl
     ? [
@@ -1539,25 +1575,65 @@ export const SettingsModal: React.FC<{
   }
   // 锚点滚动必须晚于上面「换页正文回顶」那条 effect,且要等条件渲染的正文(stored / wsRed 异步到位)挂出来:rAF 轮询 ~1s。
   // 不用 scrollIntoView:它会连带滚动 overflow:hidden 的外层(浮窗根 / .settings-page),整页错位。
+  // 对准后再跟 ANCHOR_FOLLOW_MS:目标上方的面板常常晚一拍才长高(浏览器页的「浏览器扩展」要等引擎回状态)。只滚一次的话,
+  // 滚动被当时还矮的正文截短,面板长高后把目标挤出可视区(12-07 走查)。版面一变就重新对准;用户自己滚 / 点 / 按键就停手
+  // (找锚点那一段也算:还没跳过去用户先动了,就不跳了),目标不在了(换页)也停。
   useEffect(() => {
     if (!flashAnchor) return
-    let raf = 0, timer = 0, tries = 0
+    const selector = `[data-setting-anchor="${flashAnchor.id}"]`
+    let raf = 0, timer = 0, tries = 0, followUntil = 0, last = '', stopped = false
+    let watched: HTMLElement | null = null
+    const align = (body: HTMLElement, el: HTMLElement): void => {
+      const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
+      body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+    }
+    // 版面指纹按正文的内容坐标算(加回 scrollTop):别处代码滚动正文不算版面变化,不会被拉回;
+    // 只有目标上下的内容长高 / 缩短、窗口变高才重新对准。滚到底被截住时指纹不变,不每帧白写 scrollTop。
+    const layout = (body: HTMLElement, el: HTMLElement): string =>
+      `${Math.round(el.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop)}:${body.scrollHeight}:${body.clientHeight}:${el.offsetHeight}`
+    const stop = (): void => {
+      stopped = true
+      cancelAnimationFrame(raf)
+      if (watched) for (const type of ANCHOR_FOLLOW_STOP_EVENTS) watched.removeEventListener(type, stop)
+      watched = null
+    }
+    const watch = (body: HTMLElement): void => {
+      if (watched) return
+      watched = body
+      for (const type of ANCHOR_FOLLOW_STOP_EVENTS) body.addEventListener(type, stop, { passive: true })
+    }
+    const follow = (): void => {
+      if (stopped || !watched || performance.now() > followUntil) { stop(); return }
+      const el = watched.querySelector<HTMLElement>(selector)
+      if (!el || el.getBoundingClientRect().height === 0) { stop(); return }
+      if (layout(watched, el) !== last) {
+        align(watched, el)
+        last = layout(watched, el)
+      }
+      raf = requestAnimationFrame(follow)
+    }
     const seek = (): void => {
+      if (stopped) return
       const body = document.querySelector<HTMLElement>('.settings-body')
-      const el = body?.querySelector<HTMLElement>(`[data-setting-anchor="${flashAnchor.id}"]`)
+      if (body) watch(body)
+      const el = body?.querySelector<HTMLElement>(selector)
       if (body && el && el.getBoundingClientRect().height > 0) {
-        const offset = el.getBoundingClientRect().top - body.getBoundingClientRect().top
-        body.scrollTop += offset - Math.max(12, (body.clientHeight - el.offsetHeight) / 3)
+        if (flashAnchor.id === 'cloud-routes' && el instanceof HTMLDetailsElement) el.open = true
+        align(body, el)
+        last = layout(body, el)
         el.classList.remove('is-anchor-flash')
         void el.offsetWidth
         el.classList.add('is-anchor-flash')
         timer = window.setTimeout(() => el.classList.remove('is-anchor-flash'), 1600)
+        followUntil = performance.now() + ANCHOR_FOLLOW_MS
+        raf = requestAnimationFrame(follow)
         return
       }
       if (++tries < 60) raf = requestAnimationFrame(seek)
+      else stop()
     }
     raf = requestAnimationFrame(seek)
-    return () => { cancelAnimationFrame(raf); window.clearTimeout(timer) }
+    return () => { stop(); window.clearTimeout(timer) }
   }, [flashAnchor])
 
   // 左栏溢出提示(U-14):还能往下滚时底部渐隐,滚到底撤掉(CSS 挂在 [data-overflow='bottom'])。
@@ -1897,6 +1973,7 @@ export const SettingsModal: React.FC<{
                         </button>
                       )}
                     </section>
+                    {isDesktop && cloudAccount && <CloudRouteSettings external={externalConn} />}
                     {isDesktop && (
                       <section className="settings-panel settings-mode-panel" data-setting-anchor="backend-mode">
                         <div className="settings-panel-head settings-panel-head--actions">
@@ -1954,7 +2031,8 @@ export const SettingsModal: React.FC<{
                       />
                     )}
 
-                    {(!isDesktop || viewMode === 'external') && !cloudWeb && (
+                    {/* 公开入口的连接键恒为本页值(unitShim),这里编辑没有意义,且表单里预填的是访客自己的账号令牌,不给改地址去「测试连接」 */}
+                    {(!isDesktop || viewMode === 'external') && !cloudWeb && !publicEntry && (
                       <section className="settings-panel settings-external-panel" data-setting-anchor="external-backend">
                         <div className="settings-panel-head">
                           <span className="settings-panel-icon"><Plug size={16} /></span>
@@ -2407,6 +2485,12 @@ export const SettingsModal: React.FC<{
                         </div>
                         {commitErrorHint('cloudUrl')}
                       </SettingsRow>
+                      {isDesktop && cloudAccount && <SettingsRow anchor="cloud-routes-link" label={t('cloudRoutes.title')}>
+                        <button type="button" className="btn ghost sm" onClick={() => {
+                          openSubPage('general', 'g-conn')
+                          setFlashAnchor({ id: 'cloud-routes', seq: Date.now() })
+                        }}>{t('settingsmodal.openBackendConnection')}</button>
+                      </SettingsRow>}
                     </div>
                   </SettingsPanel></div>}
                   </>
@@ -2786,7 +2870,8 @@ export const SettingsModal: React.FC<{
                     />
                   </div>
                 )}
-                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} initialRole={initialTarget.pane === 'muse' ? 'muse' : undefined} />}
+                {tab === 'memory' && <MemorySettings cfg={p.cfg} nav={memoryNav} activeSession={p.activeSession} />}
+                {tab === 'agents' && activeSub === 'ag-special' && <SpecialAgentsTab cfg={p.cfg} localHost={!!(isDesktop && stored?.mode === 'managed')} onOpenMemory={() => goTab('memory')} />}
                 {tab === 'hooks' && <HooksTab cfg={p.cfg} />}
                 {/* 统一插件页:Forsion 插件(含捆绑包,带 Amadeus 时)/ Tangu 引擎插件 两个中分类。
                     设备页(unitPage)与 Android App 不传级联三件套:cfg 缺省=cascadeAfterToggle 不级联 —— 否则捆绑包
@@ -2899,6 +2984,7 @@ export const SettingsModal: React.FC<{
                       ) : null}
                     </SettingsPanel>
                     {isDesktop && !unitPage && <BrowserExtensionPanel cfg={p.cfg} managed={stored.mode !== 'external'} />}
+                    {isDesktop && !unitPage && <BrowserSitesPanel cfg={p.cfg} />}
                   </>
                 )}
 
@@ -3108,6 +3194,26 @@ export const SettingsModal: React.FC<{
                         />
                       )}
                     />
+                    {/* 插件拓展(2026-12-05+):真源在主进程配置,主进程启动时读一次 —— 门禁和每个窗口的命令登记处要看同一个值,
+                        所以拨了重启才生效;和本次启动的值不一样时就地写一句。只在桌面壳(有那座同步桥)上露出。 */}
+                    {window.tangu?.pluginAddonsEnabled && (
+                      <SettingsRow
+                        fit="inline"
+                        anchor="plugin-addons"
+                        label={t('settingsmodal.advanced.pluginAddons')}
+                        description={`${t('settingsmodal.advanced.pluginAddonsHint')}${locale === 'zh' ? '' : ' '}${savedCfg && (savedCfg.pluginAddonsEnabled === true) !== addonsEnabled()
+                          ? t('settingsmodal.advanced.pluginAddonsRestart')
+                          : t('settingsmodal.advanced.pluginAddonsRestartNote')}`}
+                        control={(
+                          <SettingsSwitch
+                            checked={stored?.pluginAddonsEnabled === true}
+                            onChange={(on) => void window.tangu!.setConfig({ pluginAddonsEnabled: on }).then(setStored)}
+                            label={t('settingsmodal.advanced.pluginAddons')}
+                            data-plugin-addons-switch=""
+                          />
+                        )}
+                      />
+                    )}
                     {/* 客户端能力面自带的设置行(手机操控等,见 services/clientSurfaces.ts):数据驱动,
                         desktop/web 没注册就什么都不出,这里不写任何平台判断。 */}
                     {listClientSurfaces().map(({ ns, surface: { SettingsRow: Row } }) => Row && <Row key={ns} />)}

@@ -8,6 +8,7 @@ import { anchoredRoot, mkdirConfined, readConfined, writeConfined } from '../san
 import { tanguHome } from '../core/tanguHome.js';
 import { estimateTokensRough, capToolResult } from '../services/contextBudget.js';
 import type { ToolCapabilities, ToolContext } from './toolTypes.js';
+import { webContentNote } from './webFence.js';
 
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
 const hash = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -83,7 +84,9 @@ export async function formatToolOutput(ctx: ToolContext, label: string, fullText
   if (ctx.canReadToolOutput === false && !ctx.ptcRead) return capToolResult(fullText);
   const result = await persistLargeOutput(ctx, label, fullText);
   if (!result.path) return result.preview;
-  return `${result.preview}\n\n[Full output: ${result.id}. Use read_tool_output({id:"${result.id}", offset:0, limit:4000, contains:"optional literal"}) to retrieve a range or matching lines.]`;
+  // 网页内容(webFence.ts)只截出头尾时,前言可能被挤出预览:外面另加一句(12-07)
+  const web = webContentNote(fullText);
+  return `${web ? `[${web}]\n` : ''}${result.preview}\n\n[Full output: ${result.id}. Use read_tool_output({id:"${result.id}", offset:0, limit:4000, contains:"optional literal"}) to retrieve a range or matching lines.]`;
 }
 export async function readToolOutput(ctx: ToolContext, args: Record<string, any>): Promise<string> {
   const id = String(args.id || '');
@@ -92,6 +95,9 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
   if (!data) throw new Error('Tool output is missing or inaccessible in this session; rerun the original read');
   const full = data.toString('utf8');
   if (`out-${hash(full)}` !== id) throw new Error('Tool output integrity check failed; rerun the original read');
+  // 存下的是网页内容(webFence.ts):按段读出来的那段多半不带围栏,每次都附上这句(12-07)
+  const web = webContentNote(full);
+  const note = web ? { note: web } : {};
   const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? 4000);
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 8000) throw new Error('offset must be a nonnegative character index; limit must be 1–8000 characters');
   const pageLimit = ctx.ptcRead ? limit : Math.min(limit, Math.max(128, toolOutputTokenBudget(ctx) - 250));
@@ -119,7 +125,7 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
       if (full.slice(lineStart, stop).includes(contains)) {
         if (chars + line.length > pageLimit && matches.length) break;
         const length = fitLength(Math.min(line.length, pageLimit - chars), n => JSON.stringify({
-          id, totalChars: full.length, matches: [...matches, { offset: cursor, text: line.slice(0, n) }], nextOffset: cursor + n,
+          id, totalChars: full.length, ...note, matches: [...matches, { offset: cursor, text: line.slice(0, n) }], nextOffset: cursor + n,
         }));
         if (!length) break;
         matches.push({ offset: cursor, text: line.slice(0, length) });
@@ -128,11 +134,11 @@ export async function readToolOutput(ctx: ToolContext, args: Record<string, any>
       }
       cursor = stop + (end < 0 ? 0 : 1);
     }
-    return JSON.stringify({ id, totalChars: full.length, matches, nextOffset: cursor < full.length ? cursor : null });
+    return JSON.stringify({ id, totalChars: full.length, ...note, matches, nextOffset: cursor < full.length ? cursor : null });
   }
   const length = fitLength(Math.min(pageLimit, Math.max(0, full.length - offset)), n => JSON.stringify({
-    id, totalChars: full.length, offset, nextOffset: offset + n, text: full.slice(offset, offset + n),
+    id, totalChars: full.length, ...note, offset, nextOffset: offset + n, text: full.slice(offset, offset + n),
   }));
   const text = full.slice(offset, offset + length);
-  return JSON.stringify({ id, totalChars: full.length, offset, nextOffset: offset + text.length < full.length ? offset + text.length : null, text });
+  return JSON.stringify({ id, totalChars: full.length, ...note, offset, nextOffset: offset + text.length < full.length ? offset + text.length : null, text });
 }

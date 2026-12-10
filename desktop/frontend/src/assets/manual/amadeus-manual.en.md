@@ -1384,7 +1384,7 @@ To open it: expand the right sidebar → the "Graph" tab. The header says "Graph
 When you rename or move a note (or a folder), `[[...]]` and `![[...]]` references across the whole vault are rewritten so they keep pointing at the same target — the bare name if it is unique, the full path otherwise, plus a path qualifier when an incoming same-named file would otherwise shadow the link. Right-click a note in the tree and choose "Rename", or drag it into another folder; the rewrite happens on its own, with no separate command.
 
 > [!warning]
-> Three kinds of reference are not rewritten: Markdown-style links `[text](note.md)`, file references such as `[[doc.pdf]]` and `[[board.excalidraw]]`, and links that were already broken. On top of that, starred and pinned entries are not remapped — after a rename they quietly disappear and have to be starred again.
+> When you rename a file or folder, references with a clear file target can follow the new path, including `![[Assets/board.excalidraw]]`. Check Markdown note links such as `[text](note.md)`, ambiguous file references and previously broken links by hand. You may also need to star or pin the renamed entry again.
 
 A `.fd` sub-note is a note that behaves like a folder: note X can own a folder `X.fd` next to it, holding the notes, databases and drawing boards you create "inside" X. The tree does not show the `X.fd` row itself; its children hang directly off X, and X's row gains a chevron and a child count.
 
@@ -3489,7 +3489,7 @@ Renaming inside the app (tree right-click → "Rename", or editing the name in t
 
 | Symptom | Why | What to do |
 |---|---|---|
-| After a rename some links are broken | The rewrite covers `[[…]]` and `![[…]]` only; Markdown links like `[text](x.md)` and file references like `[[x.pdf]]` or `[[x.excalidraw]]` are not rewritten | Rename through the app's own "Rename", then fix those three kinds by hand; links that were already broken stay broken |
+| After a rename some links are broken | Markdown note links, ambiguous file references and previously broken links can retain the old name | Check the target path in the link source. Include the folder and filename to distinguish files with the same name |
 | After a rename, entries vanished from Starred and Pinned | Starred, Pinned and Collections are keyed by path and are not remapped | Mark them again |
 | PDFs, images and whiteboards have no "Rename" in the tree menu | Only notes, `.db` files and plugin file types can be renamed from the tree | Rename in the file manager, then fix the references by hand |
 | `![[Note#blockId]]` renders as a line of ordinary text | Block ids exist only in legacy-format notes | Use `![[Note]]` to transclude the whole note |

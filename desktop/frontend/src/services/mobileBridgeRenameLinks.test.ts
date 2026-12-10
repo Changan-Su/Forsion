@@ -35,6 +35,7 @@ vi.mock('../../../../mobile/src/amadeus/vaultManager', () => {
     async makeDir(): Promise<void> { /* 内存库不需要目录 */ }
     isPagePath(rel: string): boolean { return rel.endsWith('.md') } // 索引的单篇更新问它(同 listPages 的判据)
     async listPages(): Promise<string[]> { return [...disk.keys()].filter((k) => k.endsWith('.md')).sort() }
+    async listFiles(): Promise<string[]> { return [...disk.keys()].filter(p => !this.isPagePath(p)).sort() }
     async listFolders(): Promise<string[]> { return [] }
     absPath(p: string): string { return ROOT + p }
     async readTextAbs(abs: string): Promise<string> {
@@ -82,6 +83,20 @@ const boot = async (files: Record<string, string>) => {
 }
 
 describe('mobile bridge: rename / move rewrites [[links]] (G2-04)', () => {
+  it('renames an attachment, updates its embed and refuses to overwrite a sibling', async () => {
+    const { bridge, external } = await boot({
+      'A.md': '![[assets/image.png|200]]\n![](assets/image.png)',
+      'assets/image.png': 'original bytes',
+      'assets/existing.png': 'existing bytes',
+    })
+    await expect(bridge.renameAttachmentFile!('assets/image.png', 'existing')).rejects.toThrow()
+    expect(disk.get('assets/existing.png')).toBe('existing bytes')
+    expect(await bridge.renameAttachmentFile!('assets/image.png', 'renamed')).toEqual({ newPath: 'assets/renamed.png' })
+    expect(disk.get('assets/image.png')).toBeUndefined()
+    expect(disk.get('assets/renamed.png')).toBe('original bytes')
+    expect(disk.get('A.md')).toBe('![[assets/renamed.png|200]]\n![](assets/renamed.png)')
+    expect(external).toEqual(['A.md'])
+  })
   it('renamePageFile B → C:引用跟到新名,改写过的笔记经 onExternalChange 通知', async () => {
     const { bridge, external } = await boot({ 'A.md': 'see [[B]] and [[B#H]] and ![[B|300]]\n', 'B.md': 'b\n', 'Other.md': '[[Z]]\n' })
     expect(await bridge.renamePageFile('B.md', 'C')).toBe('C.md')
@@ -172,7 +187,9 @@ describe('mobile bridge: 挪笔记 / 文件夹之后图片与附件的相对引�
     const { bridge } = await boot({ 'notes/a.md': '![](.amadeus/p.png) ![](../assets/x.png)\n', 'notes/.amadeus/p.png': 'P', 'assets/x.png': 'X' })
     expect(await bridge.moveFolder('notes', 'archive')).toBe('archive/notes')
     expect(disk.get('archive/notes/a.md')).toBe('![](.amadeus/p.png) ![](../../assets/x.png)\n')
+    disk.set('reference.md', '![[assets/x.png|240]]')
     expect(await bridge.renameFolder('assets', 'media')).toBe('media')
+    expect(disk.get('reference.md')).toBe('![[media/x.png|240]]')
     expect(disk.get('archive/notes/a.md')).toBe('![](.amadeus/p.png) ![](../../media/x.png)\n')
   })
 })
@@ -195,4 +212,17 @@ it('serializes an existing-file batch edit with a folder rename and checks the o
   await rename
   expect(await bridge.writeTextFile('sub/A.md', 'stale', options)).toEqual({ ok: false, current: null })
   expect([...disk]).toEqual([['moved/A.md', 'new']])
+})
+
+describe('mobile bridge: vault-scoped writes for plugins', () => {
+  // 宿主据 scopedTextWrites 给插件 writeFileScoped;手机只有一个本地库,根恒为 /vault。
+  // 负对照(实跑过):去掉桥里 expectedRoot 那一行判断 → 这条红。
+  it('declares scopedTextWrites; a write scoped to another vault is refused before touching disk', async () => {
+    const { bridge } = await boot({})
+    expect(bridge.scopedTextWrites).toBe(true)
+    await bridge.writeTextFile('Plugins/p/a.json', '{}', { expectedRoot: '/vault', create: true })
+    expect(disk.get('Plugins/p/a.json')).toBe('{}')
+    await expect(bridge.writeTextFile('Plugins/p/b.json', '{}', { expectedRoot: '/other', create: true })).rejects.toThrow('Vault changed before text save')
+    expect(disk.has('Plugins/p/b.json')).toBe(false)
+  })
 })

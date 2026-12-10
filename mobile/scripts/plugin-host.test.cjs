@@ -181,6 +181,18 @@ const test = async (name, fn) => {
     assert.deepEqual(unknownVer.map((p) => [p.id, p.blocked ?? null]), [['api2', 'api'], ['newer', null]])
   })
 
+  await test('插件拓展(manifest extends,2026-12-05+):手机一律拒收 —— apiVersion 2 / 1 都列成 blocked:api、代码不读;Space 也不列', async () => {
+    const fs = memFs()
+    put(fs, 'plugins/base/manifest.json', manifest({ id: 'base' })); put(fs, 'plugins/base/main.js', 'base')
+    put(fs, 'plugins/addon/manifest.json', manifest({ id: 'addon', apiVersion: 2, extends: { id: 'base' } })); put(fs, 'plugins/addon/main.js', 'addon-code')
+    put(fs, 'plugins/addon/spaces/s/space.json', JSON.stringify({ id: 's', title: 'S' }))
+    put(fs, 'plugins/old-style/manifest.json', manifest({ id: 'old-style', extends: { id: 'base' } })); put(fs, 'plugins/old-style/main.js', 'old-code')
+    const list = await host(fs).listPlugins()
+    assert.deepEqual(list.map((p) => [p.id, p.blocked ?? null, p.code]), [['addon', 'api', ''], ['base', null, 'base'], ['old-style', 'api', '']])
+    assert.deepEqual(list.find((p) => p.id === 'addon').extends, [{ id: 'base' }]) // 认得出叠在谁上面(设置页归组用),但不装
+    assert.deepEqual((await host(fs).listSpaces()).map((r) => r.plugin), [])
+  })
+
   await test('isDesktopOnly:true → 列出为 blocked:desktopOnly、代码不读(没有 main.js 也照样列出);"true" 字符串不算声明', async () => {
     const fs = memFs()
     put(fs, 'plugins/desk/manifest.json', manifest({ id: 'desk', isDesktopOnly: true }))
@@ -1011,6 +1023,20 @@ const test = async (name, fn) => {
     assert.equal(fs.files.size, 0)
   })
 
+  await test('插件拓展(extends)→ 拒装,且在动磁盘之前:已装的旧版逐字保留', async () => {
+    const { mk, fs } = market({ appVersion: () => '2.13.4', install: {
+      v1: { type: 'amadeus-plugin', installSlug: 'same', downloadUrl: 'https://oss.test/v1' },
+      v2: { type: 'amadeus-plugin', installSlug: 'same', downloadUrl: 'https://oss.test/v2' },
+    }, blobs: {
+      'https://oss.test/v1': await zipOf({ 'manifest.json': manifest({ id: 'same', version: '1.0.0' }), 'main.js': 'v1', 'data.txt': 'keep' }),
+      'https://oss.test/v2': await zipOf({ 'manifest.json': manifest({ id: 'same', version: '2.0.0', apiVersion: 2, extends: { id: 'flashcards' } }), 'main.js': 'v2' }),
+    } })
+    await mk.marketInstall('v1')
+    const before = new Map([...fs.files].map(([k, v]) => [k, dec(v)]))
+    await assert.rejects(mk.marketInstall('v2'), /^Error: mobilemarket\.addonUnsupported$/)
+    assert.deepEqual(new Map([...fs.files].map(([k, v]) => [k, dec(v)])), before)
+  })
+
   await test('isDesktopOnly:true → 拒装,且在动磁盘之前:已装的旧版原样保留', async () => {
     // 带 appVersion:平台检查也会把它算作不符,这里钉住 isDesktopOnly 先判、报更具体的那句
     const { mk, fs } = market({ appVersion: () => '2.13.4', install: {
@@ -1175,6 +1201,18 @@ const test = async (name, fn) => {
   /** prepareCoreUpdates 的结果 → [[id, 版本]]。 */
   const ver = (m) => [...m].map(([id, c]) => [id, c.version])
 
+  await test('adopting Xuan preserves a pre-existing unmanaged directory', async () => {
+    const fs = memFs()
+    const dir = 'plugins/forsion-xuan'
+    await fs.writeBytes(dir + '/manifest.json', new TextEncoder().encode(JSON.stringify({ id: 'my-other-plugin', version: '3.0.0' })))
+    await fs.writeBytes(dir + '/drawing.json', new TextEncoder().encode('original'))
+    const before = names(fs)
+    const bundle = { pkg: '@forsion/xuan', manifest: { id: 'forsion-xuan', version: '0.1.0' }, preserveUnmanaged: true }
+    assert.equal((await core.prepareCoreUpdates(fs, [bundle], '2.14.4')).size, 0)
+    assert.deepEqual(names(fs), before)
+    assert.equal(new TextDecoder().decode(await fs.readBytes(dir + '/drawing.json')), 'original')
+  })
+
   await test('核心插件更新:npm 有新版 → 核 integrity、解包、写进 .pending-<id>(最后写 .complete);正在用的那份不动', async () => {
     const fs = memFs()
     const r = await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))
@@ -1255,6 +1293,17 @@ const test = async (name, fn) => {
     fs.files.delete('plugins/.pending-forsion-calendar/.complete')
     assert.deepEqual(ver(await core.prepareCoreUpdates(fs, [CAL], '2.13.9', () => {})), [])
     assert.deepEqual(names(fs), [])
+  })
+
+  await test('a Space falls back from a rejected core without changing the installed files', async () => {
+    const fs = memFs()
+    await checkWith(fs, npm('0.1.5', tgzOf(calFiles('0.1.5'))))
+    await core.prepareCoreUpdates(fs, [CAL], '2.13.9', () => {})
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [['forsion-calendar', '0.1.5']])
+    await core.rejectCoreRuntime(fs, 'forsion-calendar', '0.1.5')
+    assert.deepEqual(ver(await core.readActiveCoreUpdates(fs, [CAL], '2.13.9')), [])
+    assert.equal(dec(fs.files.get('plugins/forsion-calendar/main.js')), '/* 0.1.5 */')
+    assert.equal(dec(fs.files.get('plugins/.core-boot-forsion-calendar/version')), '0.1.5 1')
   })
 
   await test('核心插件更新:连续两次用下载版启动没起来 → 删掉下载版、记坏版本、退回随包;这一版不再下载,更高的照常', async () => {

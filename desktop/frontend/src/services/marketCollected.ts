@@ -34,8 +34,8 @@ export function publisherOf(c: Pick<MarketCard, 'id' | 'publisher'> & { origin?:
 }
 
 /** One install, ready to run: what it is and what the user confirms for it (from the catalog; main counts again). */
-export interface InstallStep { id: string; type: MarketCard['type']; name: string; installSlug: string; scripts: number; audit: boolean }
-const stepOf = (c: MarketCard): InstallStep => ({ id: c.id, type: c.type, name: c.name, installSlug: c.installSlug, scripts: c.collected?.scripts ?? 0, audit: auditWarns(c.collected) })
+export interface InstallStep { id: string; type: MarketCard['type']; name: string; installSlug: string; scripts: number; audit: boolean; commit?: string }
+const stepOf = (c: MarketCard): InstallStep => ({ id: c.id, type: c.type, name: c.name, installSlug: c.installSlug, scripts: c.collected?.scripts ?? 0, audit: auditWarns(c.collected), ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}) })
 
 /**
  * The installs for one item: prerequisites that aren't installed yet (theirs first, transitively, each once) and the item

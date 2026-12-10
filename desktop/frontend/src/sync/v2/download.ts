@@ -44,7 +44,8 @@ export function downloadEntry(lib: { kind: DownloadLibrary['kind']; libraryId?: 
 export type DownloadBlockGroup =
   /** 空间不够(insufficient_space):剩余那格变黄,能换位置 */
   | 'space'
-  /** 物理根重叠(root_nested / primary_exists / mirror_root / folder_target_nested):换位置 */
+  /** 物理根重叠(root_nested / primary_exists / mirror_root / folder_target_nested),
+   *  或原来的内容同步还管着这个位置(content_sync_active;它在蓬洲云里管,设置 › 同步里没有它的开关):换位置 */
   | 'nested'
   /** 那个位置还在旧的同步里(entry_sync_active;legacy_remote_same_root = 原来的网盘同步):给「去设置 › 同步」,也能换位置 */
   | 'legacy_sync'
@@ -59,7 +60,7 @@ export type DownloadBlockGroup =
 
 export const DOWNLOAD_BLOCK_GROUP: Readonly<Record<DownloadError, DownloadBlockGroup | 'already_local'>> = {
   insufficient_space: 'space',
-  root_nested: 'nested', primary_exists: 'nested', mirror_root: 'nested', folder_target_nested: 'nested',
+  root_nested: 'nested', primary_exists: 'nested', mirror_root: 'nested', folder_target_nested: 'nested', content_sync_active: 'nested',
   entry_sync_active: 'legacy_sync', legacy_remote_same_root: 'legacy_sync',
   name_mismatch: 'location', parent_missing: 'location', not_a_directory: 'location', root_unreadable: 'location', root_missing: 'location',
   default_unsupported: 'default',

@@ -55,8 +55,10 @@ registerMessages({
   'agentMemory.restore': { zh: '恢复此版本', en: 'Restore this version' },
   'agentMemory.restoreHint': { zh: '恢复也会检查当前版本；已遗忘的条目不会恢复。', en: 'Restore also checks the current version. Forgotten entries stay forgotten.' },
   'agentMemory.dream': { zh: 'Dream · 记忆整理', en: 'Dream · Memory maintenance' },
-  'agentMemory.dreamHint': { zh: '把对话里提取的候选整理进此 Agent 的记忆，后台运行，每次整理都留有版本记录。自动整理默认开启，可在这里关闭。', en: 'Consolidates candidates extracted from conversations into this Agent’s memory in the background, keeping a revision for every run. Automatic maintenance is on by default; turn it off here.' },
-  'agentMemory.auto': { zh: '自动整理', en: 'Automatic maintenance' },
+  'agentMemory.dreamHint': { zh: '把对话里提取的候选整理进此 Agent 的记忆，后台运行，每次整理都留有版本记录。自动整理的开关在「设置 › 记忆」。', en: 'Consolidates candidates extracted from conversations into this Agent’s memory in the background, keeping a revision for every run. Automatic tidying is switched on or off in Settings › Memory.' },
+  // 12-05:各 Agent 的「自动整理」开关撤掉(全局一个在 设置 › 记忆);以前单独关过的 Agent 照旧不自动整理,这里给一条恢复的路,不悄悄改回
+  'agentMemory.autoOffNote': { zh: '这个 Agent 的自动整理以前被单独关掉了，现在只能手动整理。', en: 'Automatic tidying was turned off for this agent earlier, so it only tidies when you run it.' },
+  'agentMemory.autoResume': { zh: '恢复自动整理', en: 'Resume automatic tidying' },
   'agentMemory.run': { zh: '立即整理', en: 'Run now' },
   'agentMemory.stop': { zh: '取消整理', en: 'Cancel maintenance' },
   'agentMemory.pending': { zh: '{count} 条待审核候选', en: '{count} pending candidates' },
@@ -212,17 +214,19 @@ const AgentMemoryPanelBody: React.FC<Props> = ({ cfg, slug, shareDefaultMemory, 
   const dreamBody = dream && <>
     <p style={hint}>{t(shareDefaultMemory && slug !== 'xyra' ? 'agentMemory.sharedHint' : 'agentMemory.dreamHint')}</p>
     <div style={row}>
-      <label style={row}><input type="checkbox" checked={dream.config.enabled} disabled={busy || dream.status.running}
-        onChange={(e) => { const enabled = e.target.checked; void action(async () => {
-          const next = await configureAgentMemoryDream(homeTarget(), slug, { enabled })
-          if (alive.current) { setDream(next); setConfigDraft(next.config) }
-        }) }} />{t('agentMemory.auto')}</label>
       <button className="btn sm" disabled={busy || (!dream.status.running && (dirty || Boolean(editing)))} onClick={() => void action(async () => {
         const status = await (dream.status.running ? cancelAgentMemoryDream(homeTarget(), slug) : startAgentMemoryDream(homeTarget(), slug))
         if (alive.current) setDream((previous) => previous ? { ...previous, status } : previous)
       })}>{t(dream.status.running ? 'agentMemory.stop' : 'agentMemory.run')}</button>
       <span style={hint}>{t('agentMemory.pending', { count: dream.candidates })}</span>
     </div>
+    {dream.config.enabled === false && <div style={row} data-dream-auto-off="">
+      <span style={hint}>{t('agentMemory.autoOffNote')}</span>
+      <button type="button" className="btn ghost sm" disabled={busy || dream.status.running} onClick={() => void action(async () => {
+        const next = await configureAgentMemoryDream(homeTarget(), slug, { enabled: true })
+        if (alive.current) { setDream(next); setConfigDraft(next.config) }
+      })}>{t('agentMemory.autoResume')}</button>
+    </div>}
     {dream.status.detail && <p style={hint}>{dream.status.detail}</p>}
     {(dream.status.finishedAt || dream.status.startedAt) && <div style={hint}>{formatDateTime(dream.status.finishedAt || dream.status.startedAt)}</div>}
     {configDraft && <details style={{ marginTop: 8 }}><summary>{t('agentMemory.settings')}</summary>

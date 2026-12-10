@@ -623,6 +623,34 @@ export class AmadeusWorkingCopy {
     });
   }
 
+  /** A fresh copy has no local edits. Listing a directory needs only the scoped file tree. */
+  async listFreshDirectory(abs: string, signal?: AbortSignal): Promise<string | undefined> {
+    const rel = path.relative(this.root, abs).split(path.sep).join('/');
+    if (rel && !validLocalVaultPath(rel)) return;
+    await this.start();
+    if (this.#ready || this.#manifest) return;
+    this.#checkLocalRoots();
+    signal?.throwIfAborted();
+    const { files } = await this.#remote.tree({ signal, metadataOnly: true });
+    signal?.throwIfAborted();
+    if (this.#ready || this.#manifest) return;
+    const children = new Map<string, string>();
+    const segments = rel ? rel.split('/') : [];
+    const fold = (s: string) => process.platform === 'linux' ? s : s.normalize('NFKC').toUpperCase();
+    const prefix = segments.map(fold);
+    for (const [file, entry] of files) {
+      if (!validLocalVaultPath(file)) throw new Error('Invalid Amadeus working copy path');
+      const parts = file.split('/');
+      if (parts.length <= prefix.length || prefix.some((part, i) => fold(parts[i]) !== part)) continue;
+      const tail = parts.slice(prefix.length).join('/');
+      const slash = tail.indexOf('/');
+      const child = slash < 0 ? tail : tail.slice(0, slash);
+      children.set(child, slash < 0 ? '[file] ' + child + ' (' + entry.size + ' bytes)' : '[dir]  ' + child + '/');
+    }
+    if (!children.size) return rel ? 'Error: directory not found: ' + rel : '(empty directory)';
+    return [...children.values()].sort().join('\n');
+  }
+
   noteSaved(): void { this.#noteSaved = true; }
 
   async close(): Promise<void> {

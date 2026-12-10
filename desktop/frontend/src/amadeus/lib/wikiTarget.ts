@@ -2,6 +2,7 @@
 // ⚠️ 解析顺序与 pageStore.openWikiLink 同一条链(外链 → PDF / 媒体锚 → 白板 → 笔记锚点 → 页面 → 文件 → 复合后缀文件;外链提到最前);
 //    那边改了顺序,这边跟着改(wikiTarget.test.ts 钉着两边都认的形态)。
 import { resolvePageName } from '@amadeus-shared/links'
+import { normPath } from '@amadeus-shared/assets'
 import { isDrawingPath } from '@amadeus-shared/excalidraw/format'
 import { parseMediaLinkInner, parsePdfLinkInner, splitLinkInner } from '@amadeus-shared/pdfLink'
 import { isNoteMd } from './fd'
@@ -15,6 +16,23 @@ export type WikiTarget =
   /** 库里没有:name = 询问创建时用的笔记名(文件形态时是那个文件名)。 */
   | { kind: 'missing'; name: string }
   | { kind: 'external' }
+
+/** An embed may be resolved relative to its note or by the host's basename lookup. */
+export function unambiguousWikiFileEmbed(inner: string, path: string, files: readonly string[], source?: string): boolean {
+  const pdf = parsePdfLinkInner(inner)
+  if (pdf) return resolveVaultPath(pdf.target, files, source) === path
+  const normalize = (p: string): string => p.replace(/\\/g, '/').toLowerCase()
+  const target = normalize(splitLinkInner(inner).target)
+  const qualified = target.includes('/')
+  const dir = source ? normalize(source).split('/').slice(0, -1).join('/') : ''
+  const names = new Set([target, ...(target.endsWith('.md') ? [] : [`${target}.md`])])
+  if (qualified && dir) for (const name of [...names]) names.add(normPath(`${dir}/${name}`))
+  const matches = files.filter(file => {
+    const rel = normalize(file)
+    return names.has(qualified ? rel : rel.split('/').at(-1) ?? '')
+  })
+  return matches.length === 1 && matches[0] === path
+}
 
 export function resolveWikiTarget(inner: string, pages: string[], files: string[], src?: string): WikiTarget {
   const raw = inner.trim()

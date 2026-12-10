@@ -1,6 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import JSZip from 'jszip'
-import { checkMarketPackage } from './marketInstall'
+import { mkdtemp, mkdir, readdir, rm, writeFile } from 'fs/promises'
+import { tmpdir } from 'os'
+import { join } from 'path'
+import { assertAddonInstallTarget, checkMarketPackage } from './marketInstall'
 import { effectivePluginId } from '../shared/products'
 import { assertMarketplaceRequirements, compareAppVersions } from '../shared/marketplace'
 
@@ -13,6 +16,49 @@ describe('marketplace package requirements and identity', () => {
     await expect(checkMarketPackage(bytes, 'amadeus-plugin', '2.13.4', 'macos', new Set(['same-id']))).rejects.toThrow('builtin')
     await expect(checkMarketPackage(await archive({ minAppVersion: 'broken' }), 'amadeus-plugin', '2.13.4', 'macos')).rejects.toThrow('invalid')
     expect(() => assertMarketplaceRequirements({ platforms: 'desktop' as any }, '2.13.4', 'macos')).toThrow('invalid')
+  })
+  it('refuses a plugin add-on that carries engine content before anything is unpacked (old engines ignore extends)', async () => {
+    const zip = (manifest: object, extra: Record<string, string> = {}) => {
+      const z = new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x')
+      for (const [name, text] of Object.entries(extra)) z.file(`repo/${name}`, text)
+      return z.generateAsync({ type: 'nodebuffer' })
+    }
+    const addon = { id: 'anki', version: '0.1.0', apiVersion: 2, extends: { id: 'flashcards' } }
+    await expect(checkMarketPackage(await zip(addon), 'amadeus-plugin', '2.15.0', 'macos')).resolves.toBeUndefined()
+    await expect(checkMarketPackage(await zip(addon, { 'spaces/s/space.json': '{}' }), 'amadeus-plugin', '2.15.0', 'macos')).resolves.toBeUndefined()
+    for (const extra of [{ 'tangu-plugins/k/tangu-plugin.json': '{}' }, { 'skills/s/SKILL.md': '---' }, { 'agents/a/config.toml': '' }, { 'Skills/s/skill.md': '---' }, { 'skills/.s/SKILL.md': '---' }] as Array<Record<string, string>>) {
+      await expect(checkMarketPackage(await zip(addon, extra), 'amadeus-plugin', '2.15.0', 'macos')).rejects.toThrow('install: add-ons cannot carry engine content')
+    }
+    // 普通插件带引擎那一半照旧能装
+    await expect(checkMarketPackage(await zip({ id: 'plain', version: '1.0.0' }, { 'skills/s/SKILL.md': '---' }), 'amadeus-plugin', '2.15.0', 'macos')).resolves.toBeUndefined()
+  })
+  it('refuses to turn an installed ordinary plugin into an add-on in place (stale main.js / engine content would survive the unpack)', async () => {
+    const zip = (manifest: object) => new JSZip().file('repo/manifest.json', JSON.stringify(manifest)).file('repo/main.js', 'x').generateAsync({ type: 'nodebuffer' })
+    const addon = await zip({ id: 'anki', version: '0.2.0', apiVersion: 2, extends: { id: 'flashcards' } })
+    const plain = await zip({ id: 'anki', version: '0.2.0', apiVersion: 1 })
+    const root = await mkdtemp(join(tmpdir(), 'addon-target-'))
+    try {
+      await expect(assertAddonInstallTarget(addon, join(root, 'fresh'))).resolves.toBeUndefined() // 新装
+      const was = join(root, 'was-plain')
+      await mkdir(was)
+      await writeFile(join(was, 'manifest.json'), JSON.stringify({ id: 'anki', version: '0.1.0', apiVersion: 1 }))
+      await writeFile(join(was, 'main.js'), 'old')
+      await expect(assertAddonInstallTarget(addon, was)).rejects.toThrow('install: an installed plugin cannot be turned into an add-on in place')
+      await expect(assertAddonInstallTarget(plain, was)).resolves.toBeUndefined() // 普通插件照常更新
+      expect((await readdir(was)).sort()).toEqual(['main.js', 'manifest.json']) // 只看不动
+      const wasAddon = join(root, 'was-addon')
+      await mkdir(wasAddon)
+      await writeFile(join(wasAddon, 'manifest.json'), JSON.stringify({ id: 'anki', version: '0.1.0', apiVersion: 2, extends: { id: 'flashcards' } }))
+      await expect(assertAddonInstallTarget(addon, wasAddon)).resolves.toBeUndefined() // 拓展更新拓展
+      await mkdir(join(wasAddon, 'Skills'))
+      await expect(assertAddonInstallTarget(addon, wasAddon)).rejects.toThrow('install: add-ons cannot carry engine content')
+      const broken = join(root, 'broken')
+      await mkdir(broken)
+      await writeFile(join(broken, 'manifest.json'), '{ nope')
+      await expect(assertAddonInstallTarget(addon, broken)).rejects.toThrow('install: the installed copy could not be read')
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
   })
   it('isolates identical manifest IDs for new entries and preserves legacy plugin IDs', () => {
     const one = 'market-11111111-1111-4111-8111-111111111111', two = 'market-22222222-2222-4222-8222-222222222222'

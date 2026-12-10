@@ -19,6 +19,7 @@ import path from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { cmpVersion, gatePluginManifest } from '@amadeus-shared/ipc'
 import { installedDirFor, pendingDirFor, readManifest, withPendingLock, type BuiltinSource, type BundleManifest } from './builtinPlugins'
+import { validateXuanArchive } from '../shared/xuanArchive'
 import { verifyBundleSignature } from './bundleSignature'
 import { downloadZip, GZIP_MAGIC } from './marketInstall'
 import { stripTopDir, untar } from './minitar'
@@ -101,6 +102,7 @@ export async function checkBuiltinUpdates(o: BuiltinUpdateOpts): Promise<string[
       if (`sha512-${createHash('sha512').update(tgz).digest('base64')}` !== latest.integrity) throw new Error('integrity mismatch')
       const entries = stripTopDir(untar(gunzipSync(tgz, { maxOutputLength: MAX_UNPACK })))
       if (entries.length > MAX_ENTRIES) throw new Error(`too many entries (${entries.length})`)
+      if (pkg === '@forsion/xuan') validateXuanArchive(new Map(entries.map(e => [e.path, e.data])), latest.version)
       const raw = entries.find((e) => e.path === 'manifest.json')
       const manifest = raw ? (JSON.parse(raw.data.toString('utf8')) as Record<string, unknown>) : null
       if (manifest?.id !== bundled.id || manifest.version !== latest.version) {

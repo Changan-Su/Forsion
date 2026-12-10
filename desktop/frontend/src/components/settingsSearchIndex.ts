@@ -39,6 +39,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'keep-awake', tab: 'general', sub: 'g-basic', anchor: 'keep-awake', labelKey: 'settingsmodal.keepAwake.title', keywords: '休眠 睡眠 唤醒 sleep awake', needs: ['stored'] },
   { id: 'auto-resume', tab: 'agents', sub: 'ag-roster', anchor: 'auto-resume', labelKey: 'settingsmodal.autoResume.title', keywords: '续跑 接着做 中断 重启 恢复 resume interrupted restart', needs: ['stored', 'desktop'] },
   { id: 'close-action', tab: 'general', sub: 'g-basic', anchor: 'close-action', labelKey: 'settingsmodal.closeAction.title', keywords: '关闭 退出 托盘 后台 close quit tray background', needs: ['stored'] },
+  { id: 'cloud-routes', tab: 'general', sub: 'g-conn', anchor: 'cloud-routes', labelKey: 'cloudRoutes.title', keywords: '云服务 后端连接 线路 香港 北京 中转 自动 cloud service routes relay Hong Kong Beijing', needs: ['desktop', 'cloud'] },
   { id: 'backend-mode', tab: 'general', sub: 'g-conn', anchor: 'backend-mode', labelKey: 'settings.backend.modeLabel', keywords: '后端 托管 外部 backend managed external', needs: ['desktop'] },
   { id: 'sandbox', tab: 'general', sub: 'g-runtime', anchor: 'sandbox', labelKey: 'settings.sandbox.label', keywords: '沙箱 docker sandbox', needs: ['stored', 'managed'] },
   { id: 'python', tab: 'general', sub: 'g-runtime', anchor: 'python', labelKey: 'settings.python.label', keywords: 'python 解释器 interpreter', needs: ['stored', 'managed'] },
@@ -49,6 +50,21 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'cloud-url', tab: 'forsion', sub: 'f-conn', anchor: 'cloud-url', labelKey: 'settings.forsion.cloudUrlLabel', keywords: '云端 服务器 cloud server', needs: ['stored', 'cloud'] },
   { id: 'memory-sync', tab: 'forsion', sub: 'f-sync', anchor: 'memory-sync', labelKey: 'settings.forsion.syncLabel', keywords: '记忆 同步 memory brain sync', needs: ['stored', 'cloud'] },
   { id: 'inbox-notify', tab: 'general', sub: 'g-inbox', anchor: 'inbox-notify', labelKey: 'settings.inbox.notifyLabel', keywords: '收件箱 inbox notification', needs: ['stored'] },
+  // 设置 › 记忆(12-05 史官退场第 2 步):本机引擎才有的几行(记住你 / 过去的对话 / 画像 / 项目 / 工作方法 / 自动整理 / 摘要 / 随对话改标题)标 desktop
+  { id: 'memory-remember', tab: 'memory', anchor: 'memory-remember', labelKey: 'memoryUi.remember', keywords: '记住 记忆 关掉记忆 不记 remember memory forget', needs: ['desktop'] },
+  { id: 'memory-past-sessions', tab: 'memory', anchor: 'memory-past-sessions', labelKey: 'memoryUi.pastSessions', keywords: '过去的对话 历史会话 搜索对话 引用 past sessions history search cite', needs: ['desktop'] },
+  { id: 'memory-portrait', tab: 'memory', anchor: 'memory-portrait', labelKey: 'memoryUi.portrait', keywords: '画像 关于我 portrait profile', needs: ['host'] },
+  { id: 'memory-agents', tab: 'memory', anchor: 'memory-agents', labelKey: 'memoryUi.agents', keywords: 'Agent 记忆 各 Agent agent memory' },
+  { id: 'memory-projects', tab: 'memory', anchor: 'memory-projects', labelKey: 'memoryUi.projects', keywords: '项目记忆 project memory', needs: ['host'] },
+  { id: 'memory-fillin', tab: 'memory', anchor: 'memory-fillin', labelKey: 'memoryUi.fillIn', keywords: '补记 卜算子 史官 没记 fill in muse historian' },
+  { id: 'memory-harness', tab: 'memory', anchor: 'memory-harness', labelKey: 'memoryUi.harness', keywords: '工作方法 进化 自进化 提名 working method evolution', needs: ['desktop'] },
+  { id: 'memory-rounds', tab: 'memory', anchor: 'memory-rounds', labelKey: 'memoryUi.rounds', keywords: '轮数 每几轮 rounds every' },
+  { id: 'memory-tidy', tab: 'memory', anchor: 'memory-tidy', labelKey: 'memoryUi.tidy', keywords: '整理 Dream 合并 tidy consolidate', needs: ['desktop'] },
+  { id: 'memory-model', tab: 'memory', anchor: 'memory-model', labelKey: 'memoryUi.model', keywords: '补记模型 后台额度 model background quota' },
+  { id: 'memory-title', tab: 'memory', anchor: 'memory-title', labelKey: 'memoryUi.autoTitle', keywords: '标题 起标题 会话标题 title' },
+  { id: 'memory-emoji', tab: 'memory', anchor: 'memory-emoji', labelKey: 'memoryUi.autoEmoji', keywords: '图标 emoji 会话图标 icon' },
+  { id: 'memory-summary', tab: 'memory', anchor: 'memory-summary', labelKey: 'memoryUi.summary', keywords: '摘要 会话摘要 summary', needs: ['desktop'] },
+  { id: 'memory-title-follows', tab: 'memory', anchor: 'memory-title-follows', labelKey: 'memoryUi.titleFollows', keywords: '更新标题 随对话 title update', needs: ['desktop'] },
   { id: 'default-models', tab: 'model', sub: 'm-models', labelKey: 'modelsettings.defaults', keywords: '默认模型 后台任务 图像识别 图像生成 翻译 跟随 default model background vision image translate 额度用完 后备 换模型 quota fallback 通道 并发 同时请求 限流 排队 channel concurrency rate limit' },
   // 提供方、联网搜索 11-26 并进「模型与服务」(m-display);id 不变 —— 引擎的提示词与 Agent 的 open-settings 清单按 id 找
   { id: 'model-providers', tab: 'model', sub: 'm-display', anchor: 'model-sources', labelKey: 'modelsettings.providers', keywords: '提供方 服务商 连接 apikey provider connection 添加模型 add model' },
@@ -79,6 +95,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { id: 'notes-attachments', tab: 'notes', anchor: 'notes-attachments', labelKey: 'settings.notes.modeLabel', keywords: '附件 图片 attachment image', needs: ['stored'] },
   { id: 'daily-notes', tab: 'notes', anchor: 'daily-notes', labelKey: 'settings.notes.dailyLabel', keywords: '日记 每日 daily journal', needs: ['stored'] },
   { id: 'agent-browser', tab: 'browser', anchor: 'agent-browser', labelKey: 'settings.browser.agentBrowser', keywords: '浏览器 browser chrome', needs: ['stored'] },
+  { id: 'browser-sites', tab: 'browser', anchor: 'browser-sites', labelKey: 'settings.browserSites.title', keywords: '已放行 放行 网站 允许 撤销 审批 浏览器 allowed sites site permissions approve revoke browser', needs: ['host'] },
   // 电脑操作(引擎插件 computer-use)的表单由插件 schema 渲染,锚点落在整页;插件没启用时这一页不在,结果也不出。
   { id: 'jev', tab: 'computer-use', anchor: 'computer-use', labelKey: 'settings.search.jev', keywords: 'jev 加速 置信度 视觉 定位 typesafe 电脑操作 acceleration confidence vision computer use' },
   // 设置 › 设备(原 Ribbon 胶囊菜单)

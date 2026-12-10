@@ -153,6 +153,21 @@ describe('with a baseline: both devices synced the same file, then each changed 
     for (const h of [homeA, homeB]) expect((await sync(cloud, h)).pushed).toBe(0);
   });
 
+  it('an unreadable settings shadow (12-09) skips the partition this round: nothing written, the shadow is left alone, the result names it', async () => {
+    const cloud = await synced({ a: '1', b: '2' });
+    write(homeB, settingsDb({ a: '1' }));
+    expect(await sync(cloud, homeB)).toMatchObject({ ok: true });
+    on(homeA); const shadowFile = join(partition(), '.cloudsync-settings.json');
+    writeFileSync(shadowFile, '{"files":');
+    const before = read(homeA);
+    const r = await sync(cloud, homeA);
+    expect(r).toMatchObject({ ok: true }); // 原来严格模式抛错:整轮同步失败
+    expect(r.unreadable).toEqual(['human/Settings/']);
+    expect(read(homeA)).toBe(before);
+    expect(itemsOf(cloudText(cloud)!)).toEqual({ a: '1' });
+    on(homeA); expect(readFileSync(shadowFile, 'utf8')).toBe('{"files":');
+  });
+
   it('a row deleted on one device stays deleted when the other device did not touch it', async () => {
     const cloud = await synced({ a: '1', b: '2' });
     write(homeB, settingsDb({ a: '1' }));

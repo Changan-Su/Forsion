@@ -352,7 +352,9 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
       if (!owner) continue
       const snapshot = navigationParams(owner.params)
       const field = RECENT_FILE_PARAM[owner.type]
-      const sid = owner.type === 'chat' ? (snapshot.followActive === false ? snapshot.sessionId : app().activeId) : undefined
+      // 对话 Space 的 Mini 那一格(mini-tangu)也按会话记:Mini 里换会话(下拉 / 对话里的会话链接)前进后退得回得去(12-04)。
+      const miniChat = owner.type === 'mini-tangu' && windowKind() === 'mini'
+      const sid = owner.type === 'chat' || miniChat ? (snapshot.followActive === false ? snapshot.sessionId : app().activeId) : undefined
       const key = sid ? `chat:${String(sid)}`
         : field && typeof snapshot[field] === 'string' ? `file:${owner.type}:${String(snapshot[field])}`
           : RECENT_VIEW_TYPES.has(owner.type) || owner.type.startsWith('plugin:') ? `view:${owner.type}:${navigationSig(snapshot)}` : null
@@ -362,6 +364,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         if (context && !context.isCurrent()) return
         if (!ws().leafById(targetId)) throw new Error('Navigation View no longer exists')
         ws().navigateLeaf(targetId, targetType, sid ? { ...snapshot, sessionId: sid, followActive: false } : snapshot)
+        if (miniChat && sid) app().setActiveId(String(sid)) // 同 Mini 会话下拉:活动会话跟着换(发消息、标题都读它)
       }, tab.title)
     }
     if (fileParam && typeof params[fileParam] === 'string') {
@@ -503,6 +506,7 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
     const id = api ? activeMainPanel(api)?.id : ws().getActiveLeaf()?.id
     if (id) useNav.getState()[dir](id)
   }
+  window.tangu?.onViewNavigation?.(navGo)
   addCommand({ id: 'nav-back', title: () => app().tr('command.navBack'), keywords: 'back history 后退 历史', hotkey: 'mod+shift+[', run: () => navGo('back') })
   addCommand({ id: 'nav-forward', title: () => app().tr('command.navForward'), keywords: 'forward history 前进 历史', hotkey: 'mod+shift+]', run: () => navGo('forward') })
   addCommand({ id: 'reset-layout', title: () => app().tr('command.resetLayout'), keywords: 'layout reset default 布局 默认 黄金分割', run: () => ws().resetLayout({ undoable: true }) })
@@ -587,11 +591,8 @@ export function installEngine(activateTangu: (host: TanguHost) => void): void {
         // ⚠️ 开之前先验存在:openNote / openFile 都把「打不开」吞掉(waitForActive 超时也算 resolve),
         //    不验的话拿一个拼错的路径过来会静静地什么都不发生,然后回报「已打开」(Codex 评审 P2-10)。
         const { usePageStore } = await import('./amadeus/store/pageStore')
-        const norm = path.replace(/\\/g, '/').replace(/^\/+/, '')
-        const files = usePageStore.getState().files
-        if (files.length && !files.some((f) => f.replace(/\\/g, '/') === norm)) {
-          throw new Error(`no such file in the vault: ${norm}`)
-        }
+        const { requireVaultEntry } = await import('./amadeus/lib/requireVaultEntry')
+        const norm = await requireVaultEntry(path, usePageStore.getState)
         const nav = await import('./amadeusNav')
         const newTab = a.new_tab === true ? { newTab: true } : undefined
         if (typeof a.heading === 'string' && a.heading) await nav.openNoteAtHeading(norm, a.heading)

@@ -54,6 +54,7 @@
     "stage:phone": "node scripts/phone-stage.cjs",
     "check:calendar-phone": "node scripts/calendar-phone.check.cjs",
     "check:calendar-create": "node scripts/calendar-create.check.cjs",
+    "emu:spacewindows": "node scripts/space-windows-emu.cjs",
     "emu:launchericon": "node scripts/launcher-icon-upgrade-emu.cjs",
     "emu:phone": "node scripts/phone-control-emu.cjs",
     "emu:localasset": "node scripts/local-asset-emu.cjs",
@@ -116,7 +117,8 @@
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "yaml": "^2.9.0",
     "zod": "^4.4.3",
-    "zustand": "^5.0.2"
+    "zustand": "^5.0.2",
+    "@forsion/xuan": "0.1.0"
   },
   "devDependencies": {
     "@capacitor/assets": "^3.0.5",
