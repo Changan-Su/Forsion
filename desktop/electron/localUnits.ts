@@ -409,7 +409,7 @@ function processCommandLine(pid: number): Promise<string | null> {
         `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop).CommandLine`]
     : ['-ww', '-o', 'command=', '-p', String(pid)]
   return new Promise((resolve) => {
-    execFile(exe, args, { windowsHide: true, timeout: 4_000 }, (err, stdout) => {
+    execFile(exe, args, { windowsHide: true, timeout: 8_000 }, (err, stdout) => {
       resolve(err ? null : stdout.trim() || null)
     })
   })

@@ -85,7 +85,7 @@ describe('Unit startup and unattended install', () => {
     writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
     expect(await localUnitsRunning(registryFile)).toBe(false)
     expect(localUnitRunState(startup.paths.appData)).toEqual({ state: 'stopped' })
-  })
+  }, 15_000)
 
   it('preserves a replacement record written during a PID probe and fails closed if probing fails', async () => {
     const startup = await resolveUnit()
