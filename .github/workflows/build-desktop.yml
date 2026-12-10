@@ -77,12 +77,14 @@ jobs:
   # 门禁二:引擎 + 桌面全量单测(两个并行 job,定义在 unit-tests.yml;main 上每次合并也跑同一份)。
   unit-tests:
     needs: candidate
-    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run))
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run))
     uses: ./.github/workflows/unit-tests.yml
 
   build:
     needs: candidate
-    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'android')
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'android')
     name: ${{ matrix.os }} (${{ matrix.distribution }})
     runs-on: ${{ matrix.os }}
     # 正常最慢的 Windows 默认版 ~15 分钟。不设就是 GitHub 缺省 360 分钟:11-08 fetch-git 卡死时两个 Windows job 一直挂着。
@@ -437,7 +439,8 @@ jobs:
   # versionName=tag 去 v 前缀。
   build-android:
     needs: candidate
-    if: !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop')
+    if: >-
+      !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'desktop')
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -631,7 +634,10 @@ jobs:
   # test / unit-tests 与 build 并行,这里是测试唯一的闸:任一不绿,装好的包一件都不发。
   candidate-receipt:
     needs: [test, unit-tests, build, build-android, release-metadata]
-    if: github.event_name == 'workflow_dispatch' && inputs.build_target == 'all' && !inputs.rehearse_promotion
+    if: >-
+      !cancelled() && github.event_name == 'workflow_dispatch' && inputs.build_target == 'all' && !inputs.rehearse_promotion &&
+      needs.test.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success' &&
+      needs.build-android.result == 'success' && needs.release-metadata.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - run: echo "$GITHUB_SHA" > candidate-commit
