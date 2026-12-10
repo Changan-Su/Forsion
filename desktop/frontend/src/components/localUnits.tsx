@@ -21,7 +21,7 @@ registerMessages({
   'unit.local.missing': { zh: '找不到这个文件夹', en: 'Folder not found' },
   'unit.local.mismatch': { zh: '文件夹对不上', en: "Folder doesn't match" },
   'unit.local.unreadable': { zh: '读不出本机 Unit 列表', en: "Couldn't read the Units on this computer" },
-  'unit.local.openOwn': { zh: '在自己的窗口打开', en: 'Open in own window' },
+  'unit.local.openOwn': { zh: '在自己的窗口打开', en: 'Open in window' },
   'unit.local.edit': { zh: '改名字和图标…', en: 'Name and icon…' },
   'unit.local.revealMac': { zh: '在访达中显示', en: 'Show in Finder' },
   'unit.local.revealWin': { zh: '在资源管理器中显示', en: 'Show in File Explorer' },
