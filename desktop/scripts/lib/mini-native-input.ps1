@@ -189,7 +189,7 @@ public static class MiniNativeInput {
       var watch=Stopwatch.StartNew();
       SetThreadDpiAwarenessContext(new IntPtr(-4));
       try {
-        while(!stop && frames.Count<160) {
+        while(!stop && frames.Count<260) {
           int start=(int)watch.ElapsedMilliseconds;
           Bitmap image;
           frames.Add(Sample(window,backdrop,phase,start,useRegion,out image));
@@ -232,6 +232,9 @@ public static class MiniNativeInput {
         for(int i=1;i<=steps;i++) {
           Move(start.x+(end.x-start.x)*i/steps,start.y+(end.y-start.y)*i/steps);
           Thread.Sleep(25);
+          // Keep the fast native moves and give the independent recorder
+          // time at several distinct intermediate rects before the next burst.
+          if(recorder!=null && i<steps && i%4==0) Thread.Sleep(220);
         }
         Thread.Sleep(150);
         if(recorder!=null) {
