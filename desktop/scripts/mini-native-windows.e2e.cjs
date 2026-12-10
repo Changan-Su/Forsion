@@ -50,7 +50,7 @@ async function main() {
       const main=BrowserWindow.getAllWindows().find(w=>!w.webContents.getURL().includes('window=mini'))
       const primary=screen.getPrimaryDisplay(),area=primary.workArea
       main.setBounds({x:area.x,y:area.y,width:area.width,height:area.height});main.show()
-      return {windows:process.getSystemVersion(),electron:process.versions.electron,version:app.getVersion(),displays:screen.getAllDisplays(),main:main.getNativeWindowHandle().readBigUInt64LE().toString(),area,displayBounds:primary.bounds,displayScale:primary.scaleFactor}
+      return {windows:process.getSystemVersion(),electron:process.versions.electron,version:app.getVersion(),displays:screen.getAllDisplays(),main:main.getNativeWindowHandle().readBigUInt64LE().toString(),area,displayBounds:primary.bounds,displayScale:primary.scaleFactor,gpu:{hardwareAcceleration:process.env.TANGU_DISABLE_GPU!=='1',features:app.getGPUFeatureStatus()}}
     })
     fs.writeFileSync(path.join(output,'runtime.json'),JSON.stringify({commit:process.env.GITHUB_SHA,...receipt},null,2))
     fixture=JSON.parse((await native('fixture')).stdout.trim())
