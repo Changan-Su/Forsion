@@ -1,3 +1,26 @@
+; Avoid launching multiple PowerShell hosts just to discover that the app has
+; already exited. Leave builder in charge of every busy or uncertain case.
+!macro checkWindowsUpdateProcesses
+  !ifmacrondef customCheckAppRunning
+  ${if} ${isUpdated}
+  ${andIfNot} ${UAC_IsAdmin}
+  ${andIf} $installMode == "CurrentUser"
+    ${GetParent} "$INSTDIR" $R1
+    ${if} $R1 == "$LOCALAPPDATA\Programs"
+      ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+      ${if} $R1 == "$INSTDIR"
+        File "/oname=$PLUGINSDIR\payload-update.exe" "${FORSION_DELTA_HELPER}"
+        nsExec::Exec /TIMEOUT=2000 '"$PLUGINSDIR\payload-update.exe" --idle "$INSTDIR" "${APP_EXECUTABLE_FILENAME}"'
+        Pop $R1
+        StrCmp $R1 "0" forsion_no_processes
+      ${endif}
+    ${endif}
+  ${endif}
+  !endif
+  !insertmacro CHECK_APP_RUNNING
+  forsion_no_processes:
+!macroend
+
 ; Called after builder has stopped the app and resolved shortcut ownership.
 ; Only installers with the same uninstallation/registration contract can reuse files.
 !macro tryWindowsPayloadUpdate

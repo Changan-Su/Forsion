@@ -57,6 +57,10 @@ function createWindowsInstallerIncludes() {
       '!endif', '!endif', '!endif', '',
     ].join('\n');
     let section = setup + read('installSection.nsh');
+    section = section.replaceAll('!insertmacro CHECK_APP_RUNNING', [
+      '!ifdef FORSION_DELTA_HELPER', '!insertmacro checkWindowsUpdateProcesses',
+      '!else', '!insertmacro CHECK_APP_RUNNING', '!endif',
+    ].join('\n'));
     section = replaceOnce(section, '!insertmacro uninstallOldVersion SHELL_CONTEXT', [
       '!ifdef FORSION_DELTA_HELPER', '!insertmacro tryWindowsPayloadUpdate', '!endif',
       '!insertmacro uninstallOldVersion SHELL_CONTEXT',

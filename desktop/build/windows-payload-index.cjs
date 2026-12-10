@@ -45,7 +45,9 @@ async function main(archive, output) {
           start = end
           if (consumed === file.size) {
             if (crc !== parseInt(file.crc, 16)) throw new Error('Archive CRC mismatch for ' + file.name)
-            lines.push(hash.digest('base64') + '\t' + file.name)
+            // Only large entries benefit from starting extraction ahead of verification.
+            const sizeField = file.size >= 4 * 1024 * 1024 ? file.size + '\t' : ''
+            lines.push(hash.digest('base64') + '\t' + sizeField + file.name)
             i++
             consumed = 0
             crc = 0
