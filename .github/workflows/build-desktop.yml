@@ -88,6 +88,9 @@ jobs:
     uses: ./.github/workflows/unit-tests.yml
 
   build:
+    permissions:
+      contents: read
+      actions: read
     needs: candidate
     if: >-
       !cancelled() && (needs.candidate.result == 'skipped' || (needs.candidate.result == 'success' && !needs.candidate.outputs.run)) && (github.event_name != 'workflow_dispatch' || inputs.build_target != 'android')
@@ -150,6 +153,7 @@ jobs:
         timeout-minutes: 15
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SHELL_ARTIFACT: portable-shell-${{ matrix.distribution }}-${{ github.run_attempt }}
         run: bash desktop/scripts/prepare-mac-release.sh
 
       - name: Build backend
@@ -179,6 +183,22 @@ jobs:
           npm ci --no-audit --no-fund
           npm run build:unitweb
           npm run build
+
+      # Only JS and static web assets cross platforms. Native runtime and dependencies
+      # are installed and verified on each destination runner.
+      - name: Share compiled desktop shell for this distribution
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: portable-shell-${{ matrix.distribution }}-${{ github.run_attempt }}
+          retention-days: 1
+          compression-level: 1
+          include-hidden-files: true
+          if-no-files-found: error
+          path: |
+            desktop/out/
+            desktop/unit-web-dist/
+            tangu-agent/ui/main.js
 
       # Windows 文件系统语义闸:test 门禁只在 ubuntu 上跑,2.10.0–2.10.2 的「目录 fsync → EPERM」因此在
       # Windows 上坏了三个版本、由用户撞见。这里只跑持久化写入相关的测试文件(2026-09-11 在 windows-2022
@@ -270,7 +290,10 @@ jobs:
           security import "$RUNNER_TEMP/DeveloperIDG2CA.cer" -k "$kc" || true
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" > /dev/null
           security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$kc" | grep -q "Developer ID Application" || { echo "::error::Developer ID Application identity not found after import"; exit 1; }
+          team=$(security find-identity -v -p codesigning "$kc" | sed -nE 's/.*Developer ID Application: .*\(([A-Z0-9]{10})\)".*/\1/p')
+          [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Expected one Developer ID Application after import"; exit 1; }
+          if [[ "$GITHUB_REPOSITORY" == Changan-Su/Forsion && "$team" != F3DBC75233 ]]; then echo "::error::Unexpected Forsion Developer ID team"; exit 1; fi
+          echo "team=$team" >> "$GITHUB_OUTPUT"
           key="$RUNNER_TEMP/AuthKey_${APPLE_API_KEY_ID}.p8"
           printf '%s\n' "$APPLE_API_KEY_P8" > "$key"
           chmod 600 "$key"
@@ -299,6 +322,7 @@ jobs:
         shell: bash
         env:
           VERIFY_MAC_DMG_SIGNATURE: '1'
+          FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
         run: |
           bash scripts/verify-mac-delivery.sh & signature=$!
           node scripts/engine-overlay-packaged.check.cjs & engine=$!
@@ -358,7 +382,7 @@ jobs:
           test -f "$manifest" || { echo "::error::缺少 $manifest — 该发行版的更新 feed 未生成"; exit 1; }
           echo "$manifest"
           if [ "$RUNNER_OS" = "macOS" ]; then
-            grep -E '^ *- url: .+\.zip$' "$manifest" > /dev/null || { echo "::error::$manifest 里没有 zip"; cat "$manifest"; exit 1; }
+            node scripts/check-mac-feed.cjs
           fi
           cat "$manifest"
 

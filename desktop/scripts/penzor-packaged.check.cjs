@@ -90,9 +90,7 @@ async function finalInstaller(dist, temp, output) {
       else assert.equal(detach.status, 0, 'Failed to detach the test DMG')
     }
     if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
-      run('codesign', ['--verify', '--deep', '--strict', installedApp])
-      run('spctl', ['--assess', '--type', 'execute', installedApp])
-      run('xcrun', ['stapler', 'validate', installedApp])
+      run('bash', [path.join(__dirname, 'verify-mac-app.sh'), installedApp])
     }
   } else if (process.platform === 'win32') {
     await inspectNsisPayload(installer, temp, output)
