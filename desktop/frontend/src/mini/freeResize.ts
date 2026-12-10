@@ -3,7 +3,7 @@ export function installMiniFreeResize(): () => void {
   let latest = 0
   let restore: (() => void) | undefined
   let styledCard: HTMLElement | undefined
-  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect }) => {
+  const off = window.tangu?.onMiniFreeResizeLayout?.(({ id, rect, right, bottom }) => {
     latest = id
     if (!rect) {
       restore?.()
@@ -25,8 +25,15 @@ export function installMiniFreeResize(): () => void {
       }
     }
     document.documentElement.style.setProperty('background', getComputedStyle(card).backgroundColor, 'important')
-    for (const [name, value] of [['left', rect.x], ['top', rect.y], ['width', rect.width], ['height', rect.height]])
-      card.style.setProperty(String(name), `calc(${value}px / var(--uiz, 1))`)
+    const zoomed = (value: string): string => `calc((${value}) / var(--uiz, 1))`
+    // West and north grips keep the far edges anchored across the native
+    // viewport handoff, even before the final renderer message clears layout.
+    const fromEdge = (span: string, size: number, inset: number): string =>
+      `max(0px, ${zoomed(`${span} - ${size + inset}px`)})`
+    card.style.width = zoomed(`${rect.width}px`)
+    card.style.height = zoomed(`${rect.height}px`)
+    card.style.left = right === undefined ? zoomed(`${rect.x}px`) : fromEdge('100vw', rect.width, right)
+    card.style.top = bottom === undefined ? zoomed(`${rect.y}px`) : fromEdge('100vh', rect.height, bottom)
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (latest === id && card.isConnected) window.tangu?.miniFreeResizePainted?.(id)
     }))

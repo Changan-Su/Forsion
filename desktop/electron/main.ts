@@ -2852,7 +2852,7 @@ interface MiniEntry {
   movedTimer: NodeJS.Timeout | null
   pollTimer: NodeJS.Timeout | null
   /** 正在拖缩放边:起手时的窗口与光标;null = 没在拖。 */
-  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; envelope?: Rect } | null
+  resizeFrom: { bounds: Rect; cursor: Electron.Point; radius: number; edge: string; envelope?: Rect } | null
   resizeDock: MiniDockState | null
   resizeMaskActive: boolean
   resizeUpdates: ReturnType<typeof createMiniResizeQueue>
@@ -3138,7 +3138,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
       if (from && envelope && (bounds.width !== from.bounds.width || bounds.height !== from.bounds.height)) {
         from.envelope = undefined
         m.resizeBacking?.begin()
-        m.freeResize?.start(from.bounds, envelope, from.radius)
+        m.freeResize?.start(from.bounds, envelope, from.radius, from.edge)
         if (m.freeResize?.request(bounds)) return
       }
       setMiniBounds(m, bounds, false)
@@ -6409,7 +6409,7 @@ app.whenReady().then(async () => {
       const envelope = m.freeResize && !m.resizeDock
         ? miniFreeResizeEnvelope(bounds, edge, MINI_MIN, MINI_MAX, screen.getDisplayMatching(bounds).workArea)
         : undefined
-      m.resizeFrom = { bounds, cursor, radius, envelope }
+      m.resizeFrom = { bounds, cursor, radius, edge, envelope }
     }
     const from = m.resizeFrom
     const next = resizeFromEdge(from.bounds, edge, cursor.x - from.cursor.x, cursor.y - from.cursor.y, MINI_MIN, MINI_MAX,

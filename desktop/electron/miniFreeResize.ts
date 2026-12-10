@@ -42,6 +42,8 @@ interface Gesture {
   requested: Rect
   painted: Rect
   radius: number
+  anchorRight: boolean
+  anchorBottom: boolean
   backing?: Rect
   released: boolean
   pending?: { id: number; rect: Rect }
@@ -75,7 +77,10 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     current.pending = { id, rect }
     deadline = setTimeout(finish, WAIT_MS)
     deadline.unref?.()
-    surface.send({ id, rect: relative(rect, origin) })
+    const layout: MiniFreeResizeLayout = { id, rect: relative(rect, origin) }
+    if (current.anchorRight) layout.right = origin.x + origin.width - rect.x - rect.width
+    if (current.anchorBottom) layout.bottom = origin.y + origin.height - rect.y - rect.height
+    surface.send(layout)
   }
   const next = (current: Gesture): void => {
     if (current.pending || !current.backing) return
@@ -84,8 +89,11 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   }
 
   return {
-    start(start: Rect, envelope: Rect, radius: number): void {
-      const current: Gesture = { start, envelope, requested: start, painted: start, radius, released: false }
+    start(start: Rect, envelope: Rect, radius: number, edge: string): void {
+      const current: Gesture = {
+        start, envelope, requested: start, painted: start, radius, released: false,
+        anchorRight: edge.includes('w'), anchorBottom: edge.includes('n'),
+      }
       gesture = current
       askToPaint(current, start, start)
     },

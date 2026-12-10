@@ -43,8 +43,9 @@ describe('Windows Mini free resize surface', () => {
     const { gesture, envelope, surface, ack } = resizeFixture()
     const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
     const last = resizeFromEdge(start, 'nw', 35, 40, min, max, area)
-    gesture.start(start, envelope, 0)
+    gesture.start(start, envelope, 0, 'nw')
     const priming = surface.send.mock.lastCall![0].id
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ right: 0, bottom: 0 })
     expect(surface.setBounds).not.toHaveBeenCalled()
     expect(gesture.request(first)).toBe(true)
     ack()
@@ -71,7 +72,7 @@ describe('Windows Mini free resize surface', () => {
     vi.useFakeTimers()
     try {
       const { gesture, envelope, surface } = resizeFixture()
-      gesture.start(start, envelope, 0)
+      gesture.start(start, envelope, 0, 'nw')
       const priming = surface.send.mock.lastCall![0].id
       gesture.request(envelope)
       vi.runAllTimers()
@@ -87,7 +88,7 @@ describe('Windows Mini free resize surface', () => {
   it('ends a fast gesture without reserving space after the pointer is released', () => {
     const { gesture, envelope, surface } = resizeFixture()
     const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
-    gesture.start(start, envelope, 0)
+    gesture.start(start, envelope, 0, 'nw')
     const priming = surface.send.mock.lastCall![0].id
     gesture.request(requested)
     expect(gesture.release()).toBe(true)
@@ -104,7 +105,7 @@ describe('Windows Mini free resize surface', () => {
     const end = { x: 97, y: 164, width: 403, height: 331 }
     const rounded = { ...logicalBacking, height: 332 }
     surface.setBounds.mockReturnValueOnce(rounded)
-    gesture.start(initial, logicalBacking, 0)
+    gesture.start(initial, logicalBacking, 0, 'w')
     gesture.request(first)
     ack()
     ack()
@@ -121,16 +122,16 @@ describe('Windows Mini free resize surface', () => {
     const first = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
     const end = resizeFromEdge(start, 'nw', -30, -40, min, max, area)
     surface.setBounds.mockReturnValueOnce(actual)
-    gesture.start(start, envelope, 0)
+    gesture.start(start, envelope, 0, 'nw')
     gesture.request(first)
     ack()
     const firstLayout = { ...first, x: first.x - actual.x, y: first.y - actual.y }
-    expect(surface.send.mock.lastCall![0].rect).toEqual(firstLayout)
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: firstLayout, right: 0, bottom: 0 })
     ack()
     expect(surface.setShape.mock.lastCall![0]).toEqual([firstLayout])
     gesture.request(end)
     const endLayout = { ...end, x: end.x - actual.x, y: end.y - actual.y }
-    expect(surface.send.mock.lastCall![0].rect).toEqual(endLayout)
+    expect(surface.send.mock.lastCall![0]).toMatchObject({ rect: endLayout, right: 0, bottom: 0 })
     ack()
     expect(surface.setShape.mock.lastCall![0]).toEqual([endLayout])
     gesture.release()
@@ -146,7 +147,7 @@ describe('Windows Mini free resize surface', () => {
         width: envelope.width + delta.width,
         height: envelope.height + delta.height,
       })
-      gesture.start(start, envelope, 0)
+      gesture.start(start, envelope, 0, 'nw')
       gesture.request(requested)
       ack()
       expect(surface.setBounds.mock.calls).toEqual([[envelope], [requested]])

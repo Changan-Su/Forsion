@@ -86,7 +86,7 @@ public static class MiniNativeInput {
   }
   public sealed class Frame {
     public string phase;
-    public int timeMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior;
+    public int timeMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop;
   }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
@@ -109,6 +109,14 @@ public static class MiniNativeInput {
       if(Light(bitmap.GetPixel(x,bitmap.Height-4))) bottom++;
     }
     return (left>=4?1:0)+(right>=4?1:0)+(top>=4?1:0)+(bottom>=4?1:0);
+  }
+  static int HeaderInk(Bitmap card,int left,int right) {
+    int count=0;
+    for(int y=14;y<36;y++) for(int x=left;x<right;x++) {
+      var pixel=card.GetPixel(x,y);
+      if(pixel.R<150 && pixel.G<150 && pixel.B<150) count++;
+    }
+    return count;
   }
   static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion) {
     var clientBounds=new Rectangle(origin.x,origin.y,client.r,client.b);
@@ -153,6 +161,12 @@ public static class MiniNativeInput {
           foreach(int dy in new[]{1,-1})
             if(Rounded(clientImage,dx==1?0:frame.width-1,dy==1?0:frame.height-1,dx,dy)) frame.roundedCorners++;
         frame.filledSides=FilledSides(clientImage);
+        // ToDo's two fixed top capsules supply dark icon/text pixels. This
+        // catches a translated renderer even when the rounded crop is filled.
+        if(frame.width>=180 && frame.height>=36) {
+          frame.leftHeaderInk=HeaderInk(clientImage,14,97);
+          frame.rightHeaderInk=HeaderInk(clientImage,frame.width-96,frame.width-13);
+        }
         foreach(int x in new[]{frame.width/4,frame.width/3,frame.width/2,2*frame.width/3,3*frame.width/4})
           foreach(int y in new[]{frame.height/4,frame.height/3,frame.height/2,2*frame.height/3,3*frame.height/4})
             if(Light(clientImage.GetPixel(x,y))) frame.lightInterior++;

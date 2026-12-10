@@ -138,6 +138,7 @@ async function main() {
       return { id:w.id,hwnd:w.getNativeWindowHandle().readBigUInt64LE().toString() }
     },receipt.area)
     const visuallyWhole=frame=>frame.clearBackdrop&&frame.roundedCorners===4&&frame.filledSides===4&&frame.lightInterior>=23
+    const headerAligned=frame=>frame.leftHeaderInk>=30&&frame.rightHeaderInk>=30
     const backingDuringDrag=stable=>{
       const active=stable.filter(frame=>frame.phase==='drag'||frame.phase==='clamped')
       const start=active.findIndex(frame=>frame.width<frame.clientWidth&&frame.height<frame.clientHeight)
@@ -186,6 +187,8 @@ async function main() {
           backing.widths>=5&&backing.clients.length===1,backing,true)
         check(direction+' stable-geometry compositor samples show filled sides and rounded corner contours',
           last&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),stable.filter(frame=>!visuallyWhole(frame)),true)
+        check(direction+' keeps both ToDo header capsules inside each stable compositor frame',
+          stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
       }
       await place()
       const northwest=await drag('nw',{dx:-120,dy:-60},'northwest-compositor',visualFixture)
@@ -199,6 +202,8 @@ async function main() {
       check('northwest keeps moving painted edges within one fixed backing with the correct visible position',
         backing.widths>=5&&backing.clients.length===1&&stable.length>=frames.length*.75&&stable.every(visuallyWhole),
         {samples:frames.length,backing,bad:stable.filter(frame=>!visuallyWhole(frame))},true)
+      check('northwest keeps both ToDo header capsules in place through the native viewport handoffs',
+        stable.length>0&&stable.every(headerAligned),stable.filter(frame=>!headerAligned(frame)),true)
     } finally {
       await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),visualFixture.id)
     }

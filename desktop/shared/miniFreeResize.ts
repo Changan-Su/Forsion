@@ -2,4 +2,6 @@
 export interface MiniFreeResizeLayout {
   id: number
   rect: { x: number; y: number; width: number; height: number } | null
+  right?: number
+  bottom?: number
 }
