@@ -145,6 +145,96 @@ jobs:
         name: inventory-${{ matrix.arm }}
         path: "${{ runner.temp }}/current.json"
         retention-days: 2
+    - name: Vary python-constraints.txt
+      run: printf '\n' >> desktop/build/python-constraints.txt
+      if: matrix.arm == 'warm'
+    - id: lookup_python_constraints_txt
+      name: Check changed python-constraints.txt
+      if: matrix.arm == 'warm'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+    - name: Assert miss and reset python-constraints.txt
+      run: test "${{ steps.lookup_python_constraints_txt.outputs.cache-hit }}" !=
+        true && git restore -- desktop/build/python-constraints.txt
+      if: matrix.arm == 'warm'
+    - name: Vary runtime-manifest.json
+      run: printf '\n' >> desktop/build/runtime-manifest.json
+      if: matrix.arm == 'warm'
+    - id: lookup_runtime_manifest_json
+      name: Check changed runtime-manifest.json
+      if: matrix.arm == 'warm'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+    - name: Assert miss and reset runtime-manifest.json
+      run: test "${{ steps.lookup_runtime_manifest_json.outputs.cache-hit }}" != true
+        && git restore -- desktop/build/runtime-manifest.json
+      if: matrix.arm == 'warm'
+    - name: Vary fetch-python.cjs
+      run: printf '\n' >> desktop/build/fetch-python.cjs
+      if: matrix.arm == 'warm'
+    - id: lookup_fetch_python_cjs
+      name: Check changed fetch-python.cjs
+      if: matrix.arm == 'warm'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+    - name: Assert miss and reset fetch-python.cjs
+      run: test "${{ steps.lookup_fetch_python_cjs.outputs.cache-hit }}" != true &&
+        git restore -- desktop/build/fetch-python.cjs
+      if: matrix.arm == 'warm'
+    - name: Vary python-requirements.txt
+      run: printf '\n' >> desktop/build/python-requirements.txt
+      if: matrix.arm == 'warm'
+    - id: lookup_python_requirements_txt
+      name: Check changed python-requirements.txt
+      if: matrix.arm == 'warm'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+    - name: Assert miss and reset python-requirements.txt
+      run: test "${{ steps.lookup_python_requirements_txt.outputs.cache-hit }}" !=
+        true && git restore -- desktop/build/python-requirements.txt
+      if: matrix.arm == 'warm'
+    - name: Vary runtime-policy.cjs
+      run: printf '\n' >> desktop/build/runtime-policy.cjs
+      if: matrix.arm == 'warm'
+    - id: lookup_runtime_policy_cjs
+      name: Check changed runtime-policy.cjs
+      if: matrix.arm == 'warm'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+    - name: Assert miss and reset runtime-policy.cjs
+      run: test "${{ steps.lookup_runtime_policy_cjs.outputs.cache-hit }}" != true
+        && git restore -- desktop/build/runtime-policy.cjs
+      if: matrix.arm == 'warm'
     strategy:
       fail-fast: false
       matrix:

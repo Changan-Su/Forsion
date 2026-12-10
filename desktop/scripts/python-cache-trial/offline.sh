@@ -8,7 +8,8 @@ import io,os,socket,sys,sysconfig
 from pathlib import Path
 root=Path(os.environ['TRIAL_OUTPUT'])
 assert Path(sys.prefix).resolve()==(root/'python').resolve()
-try: socket.socket(socket.AF_INET,socket.SOCK_STREAM)
+try:
+    with socket.socket(socket.AF_INET,socket.SOCK_STREAM) as s: s.connect(("127.0.0.1",9))
 except PermissionError: pass
 else: raise RuntimeError("network sandbox inactive")
 from docx import Document
