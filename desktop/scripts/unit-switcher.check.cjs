@@ -252,11 +252,16 @@ async function main() {
     check('选「本地」切回:远程面隐藏但保活,胶囊回「本地」', backLocal.hidden && backLocal.alive && backLocal.pill === '本地', JSON.stringify(backLocal))
 
     await page.evaluate(() => { window.__rb.setState({ expanded: false }) })
-    await page.waitForTimeout(120)
-    const collapsed = await page.evaluate(() => ({
-      name: !!document.querySelector('.unitsw-pill .unitsw-name'),
-      icon: !!document.querySelector('.unitsw-pill .unitsw-ic svg'),
-    }))
+    const collapsed = await page.evaluate(async () => {
+      const name = document.querySelector('.unitsw-pill .unitsw-name')
+      const icon = document.querySelector('.unitsw-pill .unitsw-ic')
+      await Promise.allSettled(name?.getAnimations().map((animation) => animation.finished) ?? [])
+      const visible = { opacityProperty: true, visibilityProperty: true }
+      return {
+        name: name?.checkVisibility(visible) ?? false,
+        icon: !!icon?.querySelector('svg') && icon.checkVisibility(visible),
+      }
+    })
     check('折叠态只显图标', !collapsed.name && collapsed.icon, JSON.stringify(collapsed))
     await page.screenshot({ path: path.join(SHOT_DIR, 'unit-switcher-collapsed.png') })
 
