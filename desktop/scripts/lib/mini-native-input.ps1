@@ -33,6 +33,11 @@ public static class MiniNativeInput {
   [StructLayout(LayoutKind.Sequential)] struct Mouse { public int x,y; public uint data,flags,time; public UIntPtr extra; }
   [StructLayout(LayoutKind.Explicit)] struct Union { [FieldOffset(0)] public Mouse mouse; }
   [StructLayout(LayoutKind.Sequential)] struct Input { public uint type; public Union value; }
+  [StructLayout(LayoutKind.Sequential)] struct GuiThreadInfo {
+    public uint size,flags;
+    public IntPtr active,focus,capture,menuOwner,moveSize,caret;
+    public Rect caretRect;
+  }
   [DllImport("user32.dll")] static extern uint SendInput(uint count, Input[] input, int size);
   [DllImport("user32.dll")] static extern int GetSystemMetrics(int n);
   [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
@@ -40,6 +45,12 @@ public static class MiniNativeInput {
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point p);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
   [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h,out Rect r);
+  [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h,IntPtr r);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h,int index);
+  [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
+  [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int l,int t,int r,int b);
+  [DllImport("gdi32.dll")] static extern bool PtInRegion(IntPtr r,int x,int y);
+  [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
@@ -92,6 +103,13 @@ public static class MiniNativeInput {
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
+    public HitSample inputBefore,inputAfter;
+  }
+  public sealed class HitSample {
+    public int x,y,ownerX,ownerY,ownerStyle,coverStyle,regionType;
+    public long rawHit,hitOwner,repeatHit,capture,focus,foreground;
+    public bool? regionContainsPoint;
+    public bool guiThreadRead;
   }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
   static int LightInset(Bitmap bitmap,int x,int y,int dx,int dy) {
@@ -146,6 +164,30 @@ public static class MiniNativeInput {
     return Math.Abs(position.x-card.X)<=2&&Math.Abs(position.y-card.Y)<=2&&
       Math.Abs(position.x+size.r-card.Right)<=2&&Math.Abs(position.y+size.b-card.Bottom)<=2;
   }
+  static HitSample ObserveInput(IntPtr owner,IntPtr cover,Point point) {
+    var rawHit=WindowFromPoint(point);
+    var sample=new HitSample{x=point.x,y=point.y,rawHit=rawHit.ToInt64(),
+      hitOwner=GetAncestor(rawHit,2).ToInt64(),foreground=GetForegroundWindow().ToInt64(),
+      ownerStyle=GetWindowLong(owner,-20),coverStyle=cover==IntPtr.Zero?0:GetWindowLong(cover,-20)};
+    Rect bounds;
+    if(GetWindowRect(owner,out bounds)) {
+      sample.ownerX=bounds.l; sample.ownerY=bounds.t;
+      var region=CreateRectRgn(0,0,0,0);
+      if(region!=IntPtr.Zero) {
+        try {
+          sample.regionType=GetWindowRgn(owner,region);
+          if(sample.regionType!=0) sample.regionContainsPoint=PtInRegion(region,point.x-bounds.l,point.y-bounds.t);
+        } finally { DeleteObject(region); }
+      }
+    }
+    uint pid;
+    uint thread=GetWindowThreadProcessId(owner,out pid);
+    var gui=new GuiThreadInfo{size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
+    sample.guiThreadRead=thread!=0&&GetGUIThreadInfo(thread,ref gui);
+    if(sample.guiThreadRead) { sample.capture=gui.capture.ToInt64(); sample.focus=gui.focus.ToInt64(); }
+    sample.repeatHit=GetAncestor(WindowFromPoint(point),2).ToInt64();
+    return sample;
+  }
   static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
     if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
@@ -157,6 +199,8 @@ public static class MiniNativeInput {
     bool coverBeforeMatches=CoversCard(coverBefore,card);
     var frame=new Frame{phase=phase,timeMs=time,x=card.X,y=card.Y,width=card.Width,height=card.Height,
       clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y};
+    var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
+    if(verifyHandoff) frame.inputBefore=ObserveInput(hwnd,coverBefore,center);
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
     var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
     var bitmap=new Bitmap(clip.Width,clip.Height);
@@ -173,9 +217,9 @@ public static class MiniNativeInput {
         frame.coverHwnd=coverAfter.ToInt64();
         frame.coverMatchesCard=validGeometry&&coverBefore==coverAfter&&coverBeforeMatches&&CoversCard(coverAfter,card);
         frame.stableGeometry=frame.stableGeometry&&coverBefore==coverAfter;
-        frame.foreground=GetForegroundWindow().ToInt64();
-        var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
-        frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        frame.inputAfter=ObserveInput(hwnd,coverAfter,center);
+        frame.foreground=frame.inputAfter.foreground;
+        frame.hitOwner=frame.inputAfter.hitOwner;
       }
       card.Offset(-clip.X,-clip.Y);
       frame.clearBackdrop=true;
