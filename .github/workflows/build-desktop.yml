@@ -4,8 +4,8 @@ name: build-desktop
 # 原生模块 better-sqlite3 必须在各自系统上编译,所以用 GitHub 的三种 runner 各编各的。
 #
 # 触发(刻意收紧——日常 push / PR 一律不触发,只在发布时跑):
-#   - 推送 v* 版本 tag:测试与构建同时跑 → 两者都绿才自动创建/更新该 tag 的 GitHub Release 并附六个桌面安装包。
-#   - 手动(Actions 页 Run workflow):测试与构建同时跑,产物在 Artifacts 里,不发 Release。
+#   - 推 v* tag 时从 main 上同一提交的全绿候选发布；无可用候选时重新构建。
+#   - 手动默认只构建候选。rehearse_promotion 在同一分支复用候选，仅供草稿 Release 演练。
 # 测试是**发布**的门禁,不再是构建的前置:测试不过照样会打包(白花那几十分钟机器时间),但 release 不跑、
 # 不发出任何包。推 tag 前本地已按 forsion-release 技能跑过同一套测试,串行等它只是让整轮多 12 分钟(10-25 实测)。
 
@@ -62,7 +62,7 @@ jobs:
           node-version: 24.22.1
 
       - name: Independent release policy tests
-        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
+        run: node --test scripts/engine-release-gate.test.mjs scripts/check-dist-lf.test.mjs ../desktop/scripts/find-release-candidate.test.cjs ../desktop/scripts/release-channel.test.mjs ../desktop/scripts/release-merge-materials.test.mjs ../mobile/scripts/update-fixture.test.mjs
 
       # Desktop and engine versions are independent; validate the bundled engine in its own release history.
       - name: Desktop and bundled engine release identities
@@ -385,6 +385,8 @@ jobs:
           fi
 
       - name: Packaged Extend upgrade and cloud UI acceptance
+        env:
+          VERIFY_MAC_DMG_SIGNATURE: ${{ steps.macsign.outputs.signed }}
         if: runner.os != 'Windows' || steps.extendpin.outputs.run != 'false'
         timeout-minutes: 15 # 正常 0.5–5 分钟
         working-directory: desktop
@@ -639,12 +641,31 @@ jobs:
       needs.test.result == 'success' && needs.unit-tests.result == 'success' && needs.build.result == 'success' &&
       needs.build-android.result == 'success' && needs.release-metadata.result == 'success'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+      attestations: write
     steps:
-      - run: echo "$GITHUB_SHA" > candidate-commit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Record immutable candidate archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ github.run_id }}
+        run: node desktop/scripts/release-candidate.cjs record
+      - id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8
+        with:
+          subject-path: candidate.json
+      - env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" candidate.sigstore.json
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: release-candidate
-          path: candidate-commit
+          path: |
+            candidate.json
+            candidate.sigstore.json
 
   release:
     permissions:
@@ -663,18 +684,43 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     concurrency:
-      group: desktop-github-release
+      group: ${{ github.event_name == 'push' && 'desktop-github-release' || format('desktop-draft-{0}', github.run_id) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+      - name: Fetch producer receipt
+        if: needs.candidate.outputs.run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.candidate.outputs.run }}
+          name: release-candidate
+          path: receipt
+      - name: Verify producer and archive identities
+        id: receipt
+        if: needs.candidate.outputs.run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN: ${{ needs.candidate.outputs.run }}
+          SOURCE_BRANCH: ${{ github.event_name == 'push' && github.event.repository.default_branch || github.ref_name }}
+        run: |
+          gh attestation verify receipt/candidate.json --repo "$GITHUB_REPOSITORY" --bundle receipt/candidate.sigstore.json \
+            --source-ref "refs/heads/$SOURCE_BRANCH" --source-digest "$(git rev-parse HEAD)" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/build-desktop.yml"
+          node desktop/scripts/release-candidate.cjs verify
       - name: Download all installers
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # actions/download-artifact@v8.0.2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.candidate.outputs.run || github.run_id }}
-          path: artifacts
-          pattern: forsion-*
-          merge-multiple: true   # 六个桌面 artifact + APK + forsion-release-metadata;安装包和 feed 名均区分发行版,不互相覆盖
+          artifact-ids: ${{ steps.receipt.outputs.ids }}
+          pattern: ${{ !needs.candidate.outputs.run && 'forsion-*' || '' }}
+          path: downloads
+      - name: Check the complete installer set
+        env:
+          SOURCE_RUN: ${{ needs.candidate.outputs.run || github.run_id }}
+          PROMOTED: ${{ needs.candidate.outputs.run != '' }}
+        run: node desktop/scripts/release-candidate.cjs collect
 
       - name: Record release materials
         run: node desktop/scripts/release-materials.cjs artifacts
@@ -686,8 +732,6 @@ jobs:
           node -e '
             const fs = require("fs"), crypto = require("crypto");
             const m = JSON.parse(fs.readFileSync("artifacts/build-materials.json", "utf8"));
-            const commit = require("node:child_process").execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim();
-            if (m.commit !== commit || Object.values(m.platforms).some(p => p.run !== process.env.SOURCE_RUN || p.commit !== commit)) throw new Error("Build evidence does not match the release commit and source run");
             const own = crypto.createHash("sha256").update(fs.readFileSync("artifacts/release-sbom.json")).digest("hex");
             if (m.sbom.identical && m.sbom.sha256 !== own) { console.error("release-sbom.json " + own + " != build SBOM " + m.sbom.sha256); process.exit(1); }
             const stray = fs.readdirSync("artifacts").filter(n => /^build-.+-materials\.json$/.test(n));
@@ -702,6 +746,7 @@ jobs:
           '
           ls -la artifacts
       - name: Attest release artifacts
+        if: github.event_name == 'push'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: artifacts/*

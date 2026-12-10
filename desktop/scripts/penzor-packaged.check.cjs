@@ -79,7 +79,13 @@ async function finalInstaller(dist, temp, output) {
     try {
       const apps = fs.readdirSync(mount).filter(name => name.endsWith('.app'))
       assert.equal(apps.length, 1, 'DMG must contain one application')
-      run('ditto', [path.join(mount, apps[0]), path.join(installed, apps[0])])
+      const payload = path.join(mount, apps[0])
+      if (process.env.VERIFY_MAC_DMG_SIGNATURE === '1') {
+        run('codesign', ['--verify', '--deep', '--strict', payload])
+        run('spctl', ['--assess', '--type', 'execute', payload])
+        run('xcrun', ['stapler', 'validate', payload])
+      }
+      run('ditto', [payload, path.join(installed, apps[0])])
     } finally { run('hdiutil', ['detach', mount]) }
   } else if (process.platform === 'win32') {
     await inspectNsisPayload(installer, temp, output)

@@ -29,10 +29,35 @@ function pythonModules(dir, files = []) {
   return files
 }
 
+// The upstream walker follows directory links before consulting its ignore callback.
+function validateBundleLinks(app) {
+  const done = new Set()
+  const active = new Set()
+  function visit(dir) {
+    if (active.has(dir)) throw new Error('Directory link cycle in app: ' + dir)
+    if (done.has(dir)) return
+    active.add(dir)
+    for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
+      const file = path.join(dir, entry.name)
+      if (entry.isDirectory()) visit(file)
+      if (entry.isSymbolicLink()) {
+        const target = fs.realpathSync(file)
+        if (!target.startsWith(app + path.sep)) throw new Error('Link outside the app: ' + file)
+        if (fs.statSync(target).isDirectory()) visit(target)
+      }
+    }
+    active.delete(dir)
+    done.add(dir)
+  }
+  visit(app)
+}
+
 exports.sign = async function sign(opts) {
   const { sign: stockSign } = require('app-builder-lib/out/codeSign/macCodeSign')
   const start = Date.now()
-  const app = fs.realpathSync(opts.app)
+  const input = path.resolve(opts.app)
+  const app = fs.realpathSync(input)
+  validateBundleLinks(app)
   const root = path.join(app, 'Contents', 'Resources')
   const signed = new Set()
   const modules = pythonModules(path.join(root, 'python'))
@@ -56,10 +81,12 @@ exports.sign = async function sign(opts) {
   const ignore = file => {
     if (opts.ignore?.(file)) return true
     const canonical = fs.realpathSync(file)
+    if (canonical === app) return false
+    if (!canonical.startsWith(app + path.sep)) throw new Error('Signing target outside the application: ' + file)
     if (signed.has(canonical)) return true
     // The legacy walker also follows symlinks. The physical target inside this bundle
     // has its own visit; signing an alias again can invalidate a previously sealed parent.
-    if (canonical.startsWith(app + path.sep) && canonical !== path.resolve(file)) return true
+    if (canonical !== path.resolve(app, path.relative(input, file))) return true
     if (!canonical.startsWith(root + path.sep) || !fs.statSync(canonical).isFile()) return false
     if (!resources.has(header(canonical))) return false
     sealed++
