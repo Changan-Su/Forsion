@@ -579,7 +579,7 @@
     "check:calloutmeta": "node scripts/e2e-editor.cjs --check=callout-meta"
   },
   "dependencies": {
-    "@astryxdesign/core": "^0.1.4",
+    "@astryxdesign/core": "^0.7.19",
     "@astryxdesign/theme-neutral": "^0.1.4",
     "@aws-sdk/client-s3": "^3.1091.0",
     "@aws-sdk/lib-storage": "^3.1091.0",
