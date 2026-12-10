@@ -6,12 +6,12 @@ interface FrameSize {
 }
 
 interface ResizeCompositor {
-  setNativeBackground(color: string): void
+  showBacking(bounds: Rect, radius: number, color: string): void
+  hideBacking(): void
   watchPresentedFrames(callback: (size: FrameSize) => void, radius: number): () => void
   canClearWithoutFrame(): boolean
 }
 
-const TRANSPARENT = '#00000000'
 const MAX_RELEASE_WAIT_MS = 300
 
 /** The capture can already have the requested size while some of its pixels
@@ -31,34 +31,33 @@ export function miniFrameCoversEdges(bitmap: Uint8Array, { width, height }: Fram
 
 /**
  * Windows can present newly enlarged HWND bounds before Chromium has painted
- * a matching frame. Give the rounded native region a theme-coloured backing
- * for that interval while keeping the web contents transparent.
+ * a matching frame. Keep a separate rounded native fill below the Chromium
+ * surface until the new frame covers the resized window.
  */
 export function createMiniResizeBacking(compositor: ResizeCompositor) {
   let color = '#fbf8f5'
-  let active = false
+  let active: { bounds: Rect; radius: number } | undefined
   let cancelRelease: (() => void) | undefined
 
   const clear = (): void => {
     cancelRelease?.()
     cancelRelease = undefined
     if (!active) return
-    active = false
-    compositor.setNativeBackground(TRANSPARENT)
+    active = undefined
+    compositor.hideBacking()
   }
 
   return {
     setColor(next: string): void {
       if (next === color) return
       color = next
-      if (active) compositor.setNativeBackground(color)
+      if (active) compositor.showBacking(active.bounds, active.radius, color)
     },
-    begin(): void {
+    update(bounds: Rect, radius: number): void {
       cancelRelease?.()
       cancelRelease = undefined
-      if (active) return
-      active = true
-      compositor.setNativeBackground(color)
+      active = { bounds, radius }
+      compositor.showBacking(bounds, radius, color)
     },
     settle(bounds: Pick<Rect, 'width' | 'height'>, radius: number): void {
       if (!active) return

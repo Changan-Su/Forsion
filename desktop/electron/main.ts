@@ -2930,6 +2930,7 @@ function presentMini(m: MiniEntry): void { touchMini(m); present(m.win) }
 /** 改置顶(带目标再开时按那次的请求)。撤置顶时若正贴边:先展开、解除吸附,再撤 —— 折着的卡压到别的窗口下面就够不着了。 */
 function setMiniPinned(m: MiniEntry, pinned: boolean): void {
   if (m.pinned === pinned || m.win.isDestroyed()) return
+  m.resizeBacking?.clear()
   m.pinned = pinned
   if (!pinned && m.dock) {
     if (!m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
@@ -3094,11 +3095,38 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     webPreferences: satelliteWebPreferences(),
   })
   const contents = win.webContents
+  let nativeFill: BaseWindow | undefined
+  let nativeFillColor: string | undefined
   const resizeBacking = process.platform === 'win32' ? createMiniResizeBacking({
-    // BrowserWindow.setBackgroundColor also changes Chromium's page background.
-    // Set only the native backing so the transparent renderer can still dock.
-    setNativeBackground: (color) => {
-      if (!win.isDestroyed()) BaseWindow.prototype.setBackgroundColor.call(win, color)
+    showBacking: (bounds, radius, color) => {
+      // A color on the transparent BrowserWindow is clipped to the stale Viz
+      // surface too. Keep a native window with no WebContents behind it. Its
+      // surface is large enough for the gesture; only its visible region changes.
+      const fixedBounds = { ...bounds, width: Math.max(MINI_MAX.width, bounds.width), height: Math.max(MINI_MAX.height, bounds.height) }
+      const shape = miniResizeShape(bounds.width, bounds.height, radius)
+      if (!nativeFill) {
+        nativeFill = new BaseWindow({
+          ...fixedBounds, backgroundColor: color, frame: false, resizable: false, focusable: false,
+          skipTaskbar: true, hasShadow: false, alwaysOnTop: win.isAlwaysOnTop(), show: false,
+        })
+        nativeFillColor = color
+        nativeFill.setIgnoreMouseEvents(true)
+        nativeFill.setShape(shape.length ? shape : [{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
+        nativeFill.showInactive()
+        win.moveAbove(nativeFill.getMediaSourceId())
+      } else {
+        const [x, y] = nativeFill.getPosition()
+        if (x !== bounds.x || y !== bounds.y) nativeFill.setPosition(bounds.x, bounds.y)
+        if (nativeFillColor !== color) {
+          nativeFill.setBackgroundColor(color)
+          nativeFillColor = color
+        }
+        nativeFill.setShape(shape.length ? shape : [{ x: 0, y: 0, width: bounds.width, height: bounds.height }])
+      }
+    },
+    hideBacking: () => {
+      nativeFill?.destroy()
+      nativeFill = undefined
     },
     watchPresentedFrames: (callback, radius) => {
       if (contents.isDestroyed()) return () => {}
@@ -3396,7 +3424,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
     // height and briefly expose square corners, just like shrinking stale paint.
     if (m.resizeFrom) {
       win.setShape(miniResizeShape(Math.min(previous.width, r.width), Math.min(previous.height, r.height), m.resizeFrom.radius))
-      if (win.isVisible()) m.resizeBacking?.begin()
+      if (win.isVisible()) m.resizeBacking?.update(r, m.resizeFrom.radius)
     }
     win.setContentBounds(r)
     if (m.resizeFrom) {

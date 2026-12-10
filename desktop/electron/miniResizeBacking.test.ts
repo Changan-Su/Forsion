@@ -1,16 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createMiniResizeBacking, miniFrameCoversEdges } from './miniResizeBacking'
 
+const initialBounds = { x: 20, y: 40, width: 400, height: 220 }
+const nextBounds = { ...initialBounds, width: 500 }
+
 function fixture(hidden = false) {
   const callbacks: Array<(size: { width: number; height: number }) => void> = []
   const stop = vi.fn()
-  const setNativeBackground = vi.fn()
+  const showBacking = vi.fn()
+  const hideBacking = vi.fn()
   const backing = createMiniResizeBacking({
-    setNativeBackground,
+    showBacking,
+    hideBacking,
     watchPresentedFrames: (callback) => { callbacks.push(callback); return stop },
     canClearWithoutFrame: () => hidden,
   })
-  return { backing, callbacks, setNativeBackground, stop }
+  return { backing, callbacks, showBacking, hideBacking, stop }
 }
 
 afterEach(() => vi.useRealTimers())
@@ -25,53 +30,56 @@ describe('Windows Mini resize backing', () => {
   })
 
   it('keeps the theme colour until the released size is actually presented', () => {
-    const { backing, callbacks, setNativeBackground, stop } = fixture()
+    const { backing, callbacks, showBacking, hideBacking, stop } = fixture()
     backing.setColor('#112233')
-    expect(setNativeBackground).not.toHaveBeenCalled()
-    backing.begin()
-    backing.begin()
+    expect(showBacking).not.toHaveBeenCalled()
+    backing.update(initialBounds, 16)
+    backing.update(nextBounds, 16)
     backing.settle({ width: 800, height: 440 }, 20)
     callbacks[0]({ width: 799, height: 440 })
-    expect(setNativeBackground.mock.calls).toEqual([['#112233']])
+    expect(showBacking.mock.calls).toEqual([[initialBounds, 16, '#112233'], [nextBounds, 16, '#112233']])
+    expect(hideBacking).not.toHaveBeenCalled()
     callbacks[0]({ width: 800, height: 440 })
-    expect(setNativeBackground.mock.calls).toEqual([['#112233'], ['#00000000']])
+    expect(hideBacking).toHaveBeenCalledTimes(1)
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
   it('cancels the old release when a new drag starts and clears on docking or reload', () => {
     vi.useFakeTimers()
-    const { backing, callbacks, setNativeBackground, stop } = fixture()
-    backing.begin()
+    const { backing, callbacks, showBacking, hideBacking, stop } = fixture()
+    backing.update(initialBounds, 16)
     backing.settle({ width: 300, height: 200 }, 16)
-    backing.begin()
+    backing.update(nextBounds, 16)
     backing.setColor('#ffeedd')
     callbacks[0]({ width: 300, height: 200 })
     vi.runAllTimers()
-    expect(setNativeBackground.mock.calls).toEqual([['#fbf8f5'], ['#ffeedd']])
+    expect(showBacking.mock.calls.at(-1)).toEqual([nextBounds, 16, '#ffeedd'])
+    expect(hideBacking).not.toHaveBeenCalled()
     backing.clear()
-    expect(setNativeBackground.mock.calls.at(-1)).toEqual(['#00000000'])
+    expect(hideBacking).toHaveBeenCalledTimes(1)
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
   it('restores transparency and unsubscribes if an occluded window never presents', () => {
     vi.useFakeTimers()
-    const { backing, stop, setNativeBackground } = fixture(true)
-    backing.begin()
+    const { backing, stop, hideBacking } = fixture(true)
+    backing.update(initialBounds, 16)
     backing.settle({ width: 300, height: 200 }, 16)
     vi.runAllTimers()
-    expect(setNativeBackground.mock.calls.at(-1)).toEqual(['#00000000'])
+    expect(hideBacking).toHaveBeenCalledTimes(1)
     expect(stop).toHaveBeenCalledTimes(1)
   })
 
   it('stops sampling a stalled visible window without exposing transparent strips', () => {
     vi.useFakeTimers()
-    const { backing, stop, setNativeBackground } = fixture()
-    backing.begin()
+    const { backing, stop, showBacking, hideBacking } = fixture()
+    backing.update(initialBounds, 16)
     backing.settle({ width: 300, height: 200 }, 16)
     vi.runAllTimers()
-    expect(setNativeBackground.mock.calls).toEqual([['#fbf8f5']])
+    expect(showBacking.mock.calls).toEqual([[initialBounds, 16, '#fbf8f5']])
+    expect(hideBacking).not.toHaveBeenCalled()
     expect(stop).toHaveBeenCalledTimes(1)
     backing.clear()
-    expect(setNativeBackground.mock.calls.at(-1)).toEqual(['#00000000'])
+    expect(hideBacking).toHaveBeenCalledTimes(1)
   })
 })
