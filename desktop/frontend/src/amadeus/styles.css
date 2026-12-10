@@ -1237,8 +1237,8 @@ body.amx-marquee-active * {
     height var(--collapse-duration) var(--collapse-ease),
     opacity var(--collapse-duration) var(--collapse-ease),
     margin-block var(--collapse-duration) var(--collapse-ease),
-    content-visibility var(--collapse-duration);
-  transition-behavior: allow-discrete;
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, allow-discrete;
 }
 /* 统一编辑器里上面这条被「块选中淡底」那条 .am-app .unified-body .ProseMirror :is(p, …) 的 background-color 过渡
    以 (0,4,0) 压掉了,折叠一直是硬切(10-26 实测,main 上同样);这里再高一档,把那条淡底过渡一并带上。 */
@@ -1248,8 +1248,8 @@ body.amx-marquee-active * {
     opacity var(--collapse-duration) var(--collapse-ease),
     margin-block var(--collapse-duration) var(--collapse-ease),
     background-color var(--duration-slow) var(--ease-calm),
-    content-visibility var(--collapse-duration);
-  transition-behavior: allow-discrete;
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, normal, allow-discrete;
 }
 .am-app .callout.callout-collapsed > *:not(:first-child) {
   height: 0;
@@ -1262,7 +1262,7 @@ body.amx-marquee-active * {
    keep their own rules. */
 @media screen {
   @supports (transition-behavior: allow-discrete) {
-    .am-app .callout.callout-collapsed:not(.callout-fold) > *:not(:first-child) {
+    .am-app .callout.callout-collapsed:not(.callout-fold) > :not(:first-child):not(:where(.amx-find-scope *)) {
       content-visibility: hidden;
     }
   }

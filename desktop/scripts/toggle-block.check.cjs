@@ -242,6 +242,18 @@ async function main() {
       await p.close()
     }
 
+    p = await fresh('Start\n\n> [!note]- Test\n>\n> alpha**secret**omega\n\nEnd')
+    await p.evaluate(() => window.__openFind({ replace: true }))
+    const query = p.locator('.amx-findbar input').first()
+    const count = p.locator('.amx-findbar-count')
+    await query.fill('secret')
+    await count.filter({ hasText: '1/1' }).waitFor()
+    await query.fill('alphaomega')
+    await count.filter({ hasText: /^0$/ }).waitFor()
+    check('收起的有色标注仍可搜索加粗正文，替换不会跨过中间的字', await p.locator('.amx-findbar-act').last().isDisabled() &&
+      (await p.locator('.callout').textContent()).includes('alphasecretomega'))
+    await p.close()
+
     // Collapse near the bottom while the pane would otherwise clamp scrollTop.
     p = await fresh('> [!fold]+ Long section\n>\n' + Array.from({ length: 100 }, (_, i) => '> Paragraph ' + i).join('\n>\n') + '\n\nTail')
     const anchor = await p.evaluate(async () => {
