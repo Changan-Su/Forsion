@@ -1,0 +1,183 @@
+const assert = require('node:assert/strict')
+const { execFile, spawn } = require('node:child_process')
+const { createHash } = require('node:crypto')
+const fs = require('node:fs')
+const net = require('node:net')
+const os = require('node:os')
+const path = require('node:path')
+const { promisify } = require('node:util')
+const { boot, launch, shotDir, sleep } = require('./lib/uiux-electron.cjs')
+
+assert.equal(process.platform, 'win32')
+assert.equal(process.env.GITHUB_ACTIONS, 'true')
+assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted')
+assert.equal(process.env.GITHUB_WORKFLOW, 'probe-app-refs-windows')
+assert.equal(process.env.GITHUB_JOB, 'native-appref')
+
+const helperPackage = path.resolve(__dirname, '../node_modules/@forsion/tangu-computer-use')
+const helper = path.join(helperPackage, 'prebuilt/windows/windows-bridge.exe')
+const hash = (value) => createHash('sha256').update(value).digest('hex')
+const helperSha = hash(fs.readFileSync(helper))
+const helperVersion = JSON.parse(fs.readFileSync(path.join(helperPackage, 'package.json'), 'utf8')).version
+assert.equal(helperVersion, '0.7.10')
+process.env.PI_COMPUTER_USE_WINDOWS_HELPER_PATH = helper
+const key = hash([process.env.USERDOMAIN || '', os.userInfo().username].join('\\')).slice(0, 8)
+const pipe = '\\\\.\\pipe\\tangu-computer-use-recorder-' + key + '-' + helperSha.slice(0, 12)
+
+const run = promisify(execFile)
+const ps = (body) => run(path.join(process.env.WINDIR, 'System32/WindowsPowerShell/v1.0/powershell.exe'), [
+  '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(body, 'utf16le').toString('base64'),
+], { windowsHide: true, timeout: 12000 }).then(({ stdout }) => stdout.trim())
+
+// Same Win32 APIs and right-Control extended bit as the upstream helper probe.
+const user32 = [
+  "$ErrorActionPreference='Stop'",
+  "Add-Type -Name Probe -Namespace QA -MemberDefinition '",
+  '[DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);',
+  '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h,int c);',
+  '[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
+  '[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out uint pid);',
+  '[DllImport("user32.dll")] public static extern void keybd_event(byte v,byte s,uint f,IntPtr e);',
+  "'",
+].join('\n') + '\n'
+const native = (body) => ps(user32 + body)
+const front = () => native('[QA.Probe]::GetForegroundWindow().ToInt64()').then(Number)
+
+function targetGuard(pid, hwnd) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0 && Number.isSafeInteger(hwnd) && hwnd > 0)
+  return [
+    '$window=[IntPtr]' + hwnd,
+    '$owner=[uint32]0',
+    '[void][QA.Probe]::GetWindowThreadProcessId($window,[ref]$owner)',
+    'if ($owner -ne ' + pid + ") { throw 'The window no longer belongs to the test process.' }",
+  ].join('\n') + '\n'
+}
+
+async function activate(pid, hwnd, otherOwnedPid) {
+  assert.ok(Number.isSafeInteger(otherOwnedPid) && otherOwnedPid > 0)
+  await native(targetGuard(pid, hwnd) + [
+    '[void][QA.Probe]::ShowWindow($window,9)',
+    '[void][QA.Probe]::SetForegroundWindow($window)',
+    'if ([QA.Probe]::GetForegroundWindow() -ne $window) {',
+    '  $previous=[uint32]0',
+    '  [void][QA.Probe]::GetWindowThreadProcessId([QA.Probe]::GetForegroundWindow(),[ref]$previous)',
+    '  if ($previous -ne ' + otherOwnedPid + ") { throw 'Refusing activation keys outside the two test windows.' }",
+    '  [QA.Probe]::keybd_event(0x12,0,0,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0x87,0,0,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0x87,0,2,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0x12,0,2,[IntPtr]::Zero)',
+    '  [void][QA.Probe]::SetForegroundWindow($window)',
+    '}',
+    'Start-Sleep -Milliseconds 220',
+    "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'The owned window did not receive foreground.' }",
+  ].join('\n'))
+}
+
+async function pressBoth(pid, hwnd) {
+  await native(targetGuard(pid, hwnd) + [
+    "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Refusing keys outside the owned foreground.' }",
+    '[QA.Probe]::keybd_event(0xa2,0,0,[IntPtr]::Zero)',
+    'try {',
+    '  Start-Sleep -Milliseconds 70',
+    '  [QA.Probe]::keybd_event(0xa3,0,1,[IntPtr]::Zero)',
+    '  Start-Sleep -Milliseconds 100',
+    '} finally {',
+    '  [QA.Probe]::keybd_event(0xa3,0,3,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0xa2,0,2,[IntPtr]::Zero)',
+    '}',
+  ].join('\n'))
+}
+
+function diagnostics() {
+  return new Promise((resolve) => {
+    const socket = net.createConnection(pipe)
+    let buffer = ''
+    const finish = (value) => { socket.destroy(); resolve(value) }
+    socket.setEncoding('utf8').setTimeout(1400)
+    socket.on('connect', () => socket.write('{"id":"qa25","cmd":"diagnostics"}\n'))
+    socket.on('timeout', () => finish(null))
+    socket.on('error', () => finish(null))
+    socket.on('data', (chunk) => {
+      buffer += chunk
+      const newline = buffer.indexOf('\n')
+      if (newline >= 0) finish(JSON.parse(buffer.slice(0, newline)).result || null)
+    })
+  })
+}
+
+async function until(read, expected, what, timeout = 14000) {
+  const end = Date.now() + timeout
+  let observation
+  do {
+    observation = await read()
+    if (expected(observation)) return observation
+    await sleep(130)
+  } while (Date.now() < end)
+  throw new Error(what + ': ' + JSON.stringify(observation))
+}
+
+async function main() {
+  const output = shotDir('windows-appref-native')
+  const ctx = await launch({ tag: 'appref-native', overrideHome: true })
+  let notepad
+  try {
+    const { app, win } = ctx
+    await boot(app, win, { space: 'tangu', width: 820, height: 620 })
+    const textarea = win.locator('.t2-chat-view:visible .t2c-ta').first()
+    await textarea.click()
+    const owner = await app.evaluate(({ BrowserWindow }) => {
+      const main = BrowserWindow.getFocusedWindow()
+      if (!main) throw new Error('Expected the owned main window')
+      return { pid: process.pid, hwnd: Number(main.getNativeWindowHandle().readBigUInt64LE()) }
+    })
+    await win.evaluate(() => {
+      window.__qa25 = { events: [], global: [] }
+      document.addEventListener('forsion:appref-add', (event) => window.__qa25.events.push(event.detail.ref), true)
+      window.tangu.appRefs.onHotkey((ref) => window.__qa25.global.push(ref))
+    })
+    const read = () => win.evaluate(() => window.__qa25)
+    const subscriber = await until(diagnostics, (d) => d?.hotkeySubscribers === 1, 'The product must subscribe to the locked real helper')
+    console.log(JSON.stringify({ helperVersion, helperSha, subscribers: subscriber.hotkeySubscribers, owner }))
+
+    notepad = spawn(path.join(process.env.WINDIR, 'System32/notepad.exe'), [], { stdio: 'ignore', windowsHide: false })
+    await new Promise((resolve, reject) => { notepad.once('spawn', resolve); notepad.once('error', reject) })
+    const fixtureRaw = await until(() => ps("$p=Get-Process -Id " + notepad.pid + "; if ($p.MainWindowHandle -ne 0) { @{hwnd=$p.MainWindowHandle.ToInt64();title=$p.MainWindowTitle} | ConvertTo-Json -Compress }"),
+      Boolean, 'The disposable Notepad needs an actual HWND')
+    const fixture = JSON.parse(fixtureRaw)
+    await activate(notepad.pid, fixture.hwnd, owner.pid)
+    assert.equal(await front(), fixture.hwnd)
+    await activate(owner.pid, owner.hwnd, notepad.pid)
+    await textarea.focus()
+    await pressBoth(owner.pid, owner.hwnd)
+    await until(read, (r) => r.events.length >= 1, 'Focused Forsion must insert the previous window')
+    await sleep(500)
+    const local = await read()
+    assert.equal(local.events.length, 1, JSON.stringify(local))
+    assert.equal(local.global.length, 0, JSON.stringify(local))
+    assert.equal(local.events[0].kind, 'window')
+    assert.equal(local.events[0].name, fixture.title)
+    assert.equal(await front(), owner.hwnd)
+    const chip = win.locator('.t2c-card .attach-chip[data-ref-kind="window"]').first()
+    await chip.screenshot({ path: path.join(output, 'focused-forsion.png') })
+    console.log(JSON.stringify({ scenario: 'forsion-foreground', foregroundHwnd: owner.hwnd, previousHwnd: fixture.hwnd, ...local }))
+
+    await activate(notepad.pid, fixture.hwnd, owner.pid)
+    await pressBoth(notepad.pid, fixture.hwnd)
+    await until(read, (r) => r.events.length >= 2 && r.global.length >= 1, 'External-focus shortcut must reach the actual product input')
+    await sleep(500)
+    const global = await read()
+    assert.equal(global.events.length, 2, JSON.stringify(global))
+    assert.equal(global.global.length, 1, JSON.stringify(global))
+    assert.deepEqual(global.global[0], global.events[1])
+    assert.deepEqual(global.events[1], local.events[0])
+    assert.equal(await front(), owner.hwnd)
+    await chip.screenshot({ path: path.join(output, 'external-foreground.png') })
+    console.log(JSON.stringify({ scenario: 'notepad-foreground', sourceHwnd: fixture.hwnd, resultHwnd: owner.hwnd, ...global }))
+    console.log('2/2 native product Ctrl-pair routes passed')
+  } finally {
+    if (notepad) notepad.kill()
+    await ctx.close()
+  }
+}
+
+main().catch((error) => { console.error(error); process.exitCode = 1 })
