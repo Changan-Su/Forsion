@@ -78,7 +78,7 @@ import { TeamSummary } from './chat2/TeamSummary'
 import { finishedReplyCount, tailTodoOf } from './chat2/tailTodo'
 import { useI18n } from '../i18n'
 import { effectiveTtsConfig, speakMessage, stopSpeaking, subscribeTts, ttsState, type TtsState } from '../services/ttsService'
-import { focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
+import { accountStorageId, focusTarget, homeTarget, targetForSession, useComposerRef, useEngineFocus } from '../services/engine/targets'
 import { skillPinScope, useScopedSkills } from './chat2/useScopedSkills'
 import type { ViewProps } from '@lcl/engine/types'
 import { useShallow } from 'zustand/react/shallow'
@@ -175,6 +175,7 @@ export function ChatView({ leaf, params }: ViewProps) {
   const childSelections = useChildChat((state) => state.selected)
   const [raiseTeam, setRaiseTeam] = useState(false)
   const chatScrollRef = useRef<HTMLDivElement>(null)
+  const [quotaTailHost, setQuotaTailHost] = useState<HTMLDivElement | null>(null)
   const streamingNodeRef = useRef<HTMLDivElement | null>(null)
   const stickToBottom = useRef(true)
   const readingPosition = useRef<ChatReadingController | null>(null)
@@ -289,7 +290,11 @@ export function ChatView({ leaf, params }: ViewProps) {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editText, setEditText] = useState('')
   const jumpSetter = useRef<(show: boolean) => void>(() => {})
-  const setShowJump = useCallback((show: boolean): void => jumpSetter.current(show), [])
+  const [quotaTailInView, setQuotaTailInView] = useState(true)
+  const setShowJump = useCallback((show: boolean): void => {
+    jumpSetter.current(show)
+    setQuotaTailInView(!show)
+  }, [])
   // 输入框上方的引用卡,可挂多段;只在挂它们的那个会话里显示、发送(归属见 quotes.ts 的 QuoteDraft)
   const [quoteDraft, setQuoteDraft] = useState(NO_QUOTE_DRAFT)
   const quoteSid = activeId ?? null
@@ -784,13 +789,13 @@ export function ChatView({ leaf, params }: ViewProps) {
   const lastShownMessage = useMemo(() => {
     for (let index = shownMessages.length - 1; index >= 0; index--) {
       const message = shownMessages[index]
-      if (message.role !== 'system' && !isHiddenInList(message)) return message.id
+      if (message.role !== 'system' && !isHiddenInList(message)) return message
     }
     return null
   }, [shownMessages])
   const lastFailedSend = s.failedSends.at(-1)?.id
   const anyShown = (hasMessages && lastShownMessage !== null) || s.failedSends.length > 0
-  const quotaMessageAnchor = JSON.stringify([lastShownMessage, pendingSend.msgs.at(-1)?.id, lastFailedSend])
+  const quotaMessageAnchor = JSON.stringify([activeId, lastShownMessage?.id, pendingSend.msgs.at(-1)?.id, lastFailedSend])
   // Agent Desk 只在会话开始后显示:草稿与已建 ID 但未发消息的新会话都不挂载,也不占右侧车道。
   // 例外(10-13):Muse 私聊一进来就挂 —— 它的 Desk 空闲时演 Muse Space(见 useDeskHome),不必等第一条消息。
   // 桌面端默认开(移动端没有);用户可在设置→高级关掉,窄容器由 CSS 容器查询兜底隐藏。
@@ -1056,15 +1061,7 @@ export function ChatView({ leaf, params }: ViewProps) {
                 {deck}
               </div>
             )}
-            {!params.childSurface && (
-              <QuotaAdvisoryBanner
-                loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
-                account={s.authInfo?.accountId}
-                messageAnchor={quotaMessageAnchor}
-                visible={anyShown && tabInFront && isActiveSpace && !canvasOn && !historyLoading && !waitingForTail && !transcript.hasNewer}
-                onToast={s.toast}
-              />
-            )}
+            {!params.childSurface && <div ref={setQuotaTailHost} className="t2-thread-quota-slot" />}
             </div>
           </div>
           <JumpToBottom key={activeId || ''} setter={jumpSetter} title={t('chat.jumpToBottom')} replies={replyCount} onClick={() => { transcript.reset(); scrollToBottom(true) }} />
@@ -1100,6 +1097,19 @@ export function ChatView({ leaf, params }: ViewProps) {
           )}
         </div>
       </ErrorBoundary>
+      {/* 会话换页时正文重挂，额度操作与回包仍留在同一个视图。 */}
+      {!params.childSurface && (
+        <QuotaAdvisoryBanner
+          loggedIn={!!s.authInfo?.loggedIn && s.authInfo.tokenValid !== false}
+          account={s.authInfo?.accountId ?? accountStorageId()}
+          messageAnchor={quotaMessageAnchor}
+          tailHost={quotaTailHost}
+          atTail={quotaTailInView}
+          blocked={lastShownMessage?.status === 'error' && /\btoken_quota_exceeded\b/i.test(lastShownMessage.error ?? '')}
+          visible={!!quotaTailHost && anyShown && tabInFront && isActiveSpace && !canvasOn && !historyLoading && !waitingForTail && !transcript.hasNewer}
+          onToast={s.toast}
+        />
+      )}
       {/* 画布盖在对话流上(流照旧挂着、只是藏起来:切回来滚动位置还在);按树根挂,点到别的支时舞台不重挂。
           ⚠️ key 带前缀:和上面正文的 key={activeId} 是兄弟,在主线上两者同为会话 id → React 认重,
           画布开着换会话时旧正文删不掉,回到对话就上下叠两份(10-20 用户报) */}

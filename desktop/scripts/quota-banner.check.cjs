@@ -43,8 +43,9 @@ async function main() {
     const strip = root.querySelector('.t2-thread-quota')
     const lastMessage = [...root.querySelectorAll('[data-quota-message]')].at(-1)
     const card = root.querySelector('.t2c-card')
+    const slot = strip.parentElement
     return {
-      followsMessage: strip.previousElementSibling === lastMessage && strip.parentElement.classList.contains('t2-stream-inner'),
+      followsMessage: slot.previousElementSibling === lastMessage && slot.parentElement.classList.contains('t2-stream-inner'),
       outsideComposer: !card.contains(strip),
       messageBottom: lastMessage.getBoundingClientRect().bottom,
       stripTop: strip.getBoundingClientRect().top,

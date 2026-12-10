@@ -1464,6 +1464,7 @@ button.t2-bg-url:hover { background: var(--overlay-light, rgba(127, 127, 127, 0.
   background: var(--overlay-light);
   color: var(--text); font-family: var(--font-ui); font-size: var(--ui-font-caption, 11px); line-height: 1.35;
 }
+.t2-thread-quota-slot { display: contents; }
 .t2-quota-advisory.t2-thread-quota {
   margin: -13px 0 0; padding-inline: 46px 0;
   border: 0; border-radius: 0; background: transparent;

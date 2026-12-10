@@ -520,7 +520,7 @@ function refreshRunQuota(blocked = false): void {
     const j = reconcilePointsRead(r?.status === 200 ? r.json : null, pointsToken)
     if (!j) return
     // Chat View 的内联额度提示与 run 收尾共用这份刚拉到的真值，避免结束瞬间再打一遍额度请求。
-    publishAccountQuota(j)
+    publishAccountQuota(j, pointsToken)
   }).catch(() => {}).finally(() => {
     if (generation !== host.authGen()) return
     quotaCheckBusy = false

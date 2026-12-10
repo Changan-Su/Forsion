@@ -45,9 +45,9 @@ afterEach(async () => {
   delete window.tangu
 })
 
-async function mount(loggedIn = true, messageAnchor = 'reply-1', account = 'test-account', visible = true): Promise<void> {
+async function mount(loggedIn = true, messageAnchor = 'reply-1', account = 'test-account', atTail = true, tailHost?: HTMLDivElement): Promise<void> {
   await act(async () => root.render(React.createElement(LocaleProvider, {
-    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, account, messageAnchor, visible, onToast }),
+    children: React.createElement(QuotaAdvisoryBanner, { loggedIn, account, messageAnchor, atTail, tailHost, onToast }),
   })))
   await tick()
 }
@@ -230,6 +230,66 @@ describe('额度用完:用重置卡 / 用积分继续两条路', () => {
     await act(async () => publishAccountQuota({ ...current.json, pointsBalance: 0 }))
     expect(host.textContent).toContain('积分也用完了')
     await act(async () => publishAccountQuota(current.json))
+    expect(host.textContent).toContain('已开启「用积分继续」')
+  })
+
+  it('旧的焦点读取不会在新额度用尽之后重新开启同一段积分提示', async () => {
+    let finish!: (response: unknown) => void
+    const old = new Promise((resolve) => { finish = resolve })
+    const current = exhausted({ pointsAutoDeduct: true })
+    window.tangu!.accountQuota = vi.fn().mockReturnValue(old) as any
+    await mount()
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()?.dataset.points).toBe('on')
+    await act(async () => finish(exhausted({ weeklyRemaining: 50 })))
+    await mount(true, 'reply-2')
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()).toBeNull()
+  })
+
+  it('会话切换时仍结算旧消息下发起的重置卡操作', async () => {
+    let finish!: (response: unknown) => void
+    window.tangu!.accountUseResetCard = vi.fn(() => new Promise((resolve) => { finish = resolve })) as any
+    const previous = document.createElement('div')
+    const current = document.createElement('div')
+    await mount()
+    host.append(previous, current)
+    await mount(true, 'reply-1', 'test-account', true, previous)
+    await act(async () => button('使用额度重置卡（2）').click())
+    await act(async () => button('再次点击确认').click())
+    await mount(true, 'reply-2', 'test-account', true, current)
+    await act(async () => finish({ status: 200, json: { success: true, quota: exhausted({ weeklyRemaining: 100 }).json, resetCards: 1 } }))
+    expect(document.body.querySelector('[role="dialog"]')?.textContent).toContain('重置卡剩余 1 张')
+  })
+
+  it('跨到新的周额度周期时可以再次提示，且换号预备期间的额度不会被发布', async () => {
+    const current = exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-11' })
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(current) as any
+    await mount()
+    expect(banner()?.dataset.points).toBe('on')
+    await mount(true, 'reply-2')
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(null) as any
+    await act(async () => resetAccountQuotaScope(true))
+    await act(async () => publishAccountQuota(exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-18' }).json))
+    expect(banner()).toBeNull()
+    await act(async () => resetAccountQuotaScope())
+    await act(async () => publishAccountQuota(current.json))
+    expect(banner()).toBeNull()
+    await act(async () => publishAccountQuota(exhausted({ pointsAutoDeduct: true, weeklyResetAt: '2026-12-18' }).json))
+    expect(banner()?.dataset.points).toBe('on')
+  })
+
+  it('开着积分仍遇到额度拦截时保留用卡入口，恢复后再提示积分续用', async () => {
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(exhausted({ pointsAutoDeduct: true })) as any
+    await act(async () => root.render(React.createElement(LocaleProvider, {
+      children: React.createElement(QuotaAdvisoryBanner, {
+        loggedIn: true, account: 'test-account', messageAnchor: 'blocked-reply', blocked: true, onToast,
+      }),
+    })))
+    await tick()
+    expect(has('使用额度重置卡（2）')).toBe(true)
+    expect(host.textContent).not.toContain('已开启「用积分继续」')
+    await mount()
     expect(host.textContent).toContain('已开启「用积分继续」')
   })
 

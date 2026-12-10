@@ -79,6 +79,7 @@ Object.assign(window, { __quotaHarness: quotaHarness })
 
 function Harness() {
   const [toast, setToast] = useState('')
+  const [tailHost, setTailHost] = useState<HTMLDivElement | null>(null)
   const [extraMessages, setExtraMessages] = useState(0)
   const streamRef = useRef<HTMLDivElement>(null)
   const composerRef = useRef<HTMLDivElement>(null)
@@ -118,10 +119,11 @@ function Harness() {
                       <div className="t2-user">继续梳理交付事项。</div>
                     </div>
                   ))}
-                  <QuotaAdvisoryBanner loggedIn account="quota-harness" messageAnchor={`message-${extraMessages}`} onToast={setToast} />
+                  <div ref={setTailHost} className="t2-thread-quota-slot" />
                 </div>
               </div>
             </div>
+            <QuotaAdvisoryBanner loggedIn account="quota-harness" messageAnchor={`message-${extraMessages}`} tailHost={tailHost} visible={!!tailHost} onToast={setToast} />
             <div className="composer-anchor" ref={composerRef}>
               <div className="t2c">
                 <div className="t2c-inner">

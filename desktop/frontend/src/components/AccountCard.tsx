@@ -438,7 +438,7 @@ export const AccountCard: React.FC<{
     return Promise.all([quotaP, accountsP, rewardsP, entriesP]).then(([qr, ar, rr, entries]) => {
       if (request !== quotaRequest.current) return null // 期间登录态变了 / 又点了一次:这一份作废
       const quota = reconcilePointsRead(qr.q, pointsToken)
-      if (quota) { setQuota(quota); publishAccountQuota(quota) } else if (qr.failed) setQuotaErr(true)
+      if (quota) { setQuota(quota); publishAccountQuota(quota, pointsToken) } else if (qr.failed) setQuotaErr(true)
       const it = accountItems(quota, qr.failed, rr)
       const switcher = accountSwitcherModel({ ...ar, busy: loggingIn, onSelect: (id) => void login(id), onAdd: () => void login(), t })
       const sections: SheetMenuSection[] = [

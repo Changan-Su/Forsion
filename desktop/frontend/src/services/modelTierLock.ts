@@ -39,7 +39,7 @@ export function useModelTrialClock(trials: ModelTrials): number {
       const epoch = accountQuotaEpoch()
       const pointsToken = pointsReadToken()
       void window.tangu?.accountQuota?.().then((r) => {
-        if (epoch === accountQuotaEpoch() && r?.status === 200 && r.json) publishAccountQuota(reconcilePointsRead(r.json, pointsToken))
+        if (epoch === accountQuotaEpoch() && r?.status === 200 && r.json) publishAccountQuota(reconcilePointsRead(r.json, pointsToken), pointsToken)
       }).catch(() => {})
     }, Math.min(Math.max(0, next - Date.now()) + 250, 2 ** 31 - 1))
     return () => clearTimeout(timer)

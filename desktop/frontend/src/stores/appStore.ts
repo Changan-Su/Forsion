@@ -38,6 +38,7 @@ import { agentWriteKnown, noteAgentWriteEnd, noteAgentWriteLive, noteAgentWriteS
 import { registerMessages, translate } from '../i18n'
 import type { TanguSliceDeps, TanguState, createTanguSlice } from '@tangu/ui/tangu/store/tanguSlice'
 import { resetAccountQuotaScope } from '../services/accountQuota'
+import { onAccountWillChange } from '../services/accountTransition'
 import { provideInternalStore } from '../amadeus/plugins/internalsStores'
 
 registerMessages({
@@ -645,6 +646,7 @@ export const useApp = create<AppState>((set, get) => ({
     }).catch(() => {})
     // 登录态变化(含 CLI tangu login 等外部来源,主进程 auth.json watcher 广播)→ 刷新 authInfo。
     // managed 后端的重连由上面 onBackendStatus 的 ready 分支承接(登录变化会触发后端带新 token 重启)。
+    onAccountWillChange(() => resetAccountQuotaScope(true))
     window.tangu?.onAuthChanged?.(() => {
       const generation = ++authGeneration
       ++connectGen

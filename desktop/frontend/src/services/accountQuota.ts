@@ -78,7 +78,12 @@ export function pointsBalanceOf(quota: AccountQuotaView | null | undefined): num
 export const ACCOUNT_QUOTA_EVENT = 'tangu:account-quota'
 
 /** 同步所有已挂载的账号额度 UI；只传无凭证的服务端视图。 */
-export function publishAccountQuota(quota: AccountQuotaView | null): void {
+let latestQuotaRevision = 0
+let quotaTransitioning = false
+
+export function publishAccountQuota(quota: AccountQuotaView | null, revision = pointsReadToken()): void {
+  if (quota && (quotaTransitioning || revision < latestQuotaRevision)) return
+  latestQuotaRevision = revision
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent<AccountQuotaView | null>(ACCOUNT_QUOTA_EVENT, { detail: quota }))
 }
@@ -218,19 +223,31 @@ export function resetPointsWriteState(): void { beginPointsWrite(); pointsConfir
 
 // 按账号记住这一段积分续用已提醒，同一账号切会话或重启后也不重复。
 const pointsNoticeKey = 'tangu:points-continuation-notice:'
-const pointsNotices = new Set<string | null>()
+const pointsNotices = new Map<string | null, string>()
+const BEIJING = 8 * 3600e3
+const DAY = 86400e3
 
-export function claimPointsContinuationNotice(account: string | null): boolean {
+/** 托管额度按北京时间 0 点换日。 */
+export const msToDailyReset = (now: number): number => DAY - ((now + BEIJING) % DAY)
+
+export function pointsContinuationPeriod(quota: AccountQuotaView, now = Date.now()): string {
+  if (remainingPercent(quota.weeklyLimit, quota.weeklyRemaining, quota.weeklyPercent) === 0) {
+    return `weekly:${quota.weeklyResetAt ?? ''}`
+  }
+  return `daily:${now + msToDailyReset(now)}`
+}
+
+export function claimPointsContinuationNotice(account: string | null, period: string): boolean {
   if (account) {
     try {
       const key = pointsNoticeKey + account
-      if (localStorage.getItem(key)) return false
-      localStorage.setItem(key, '1')
+      if (localStorage.getItem(key) === period) return false
+      localStorage.setItem(key, period)
       return true
     } catch { /* 存储不可用时在本次登录内去重。 */ }
   }
-  if (pointsNotices.has(account)) return false
-  pointsNotices.add(account)
+  if (pointsNotices.get(account) === period) return false
+  pointsNotices.set(account, period)
   return true
 }
 
@@ -251,7 +268,8 @@ export function clearPointsContinuationNotice(account: string | null): void {
 export const ACCOUNT_QUOTA_SCOPE_EVENT = 'tangu:account-quota-scope'
 let accountEpoch = 0
 export function accountQuotaEpoch(): number { return accountEpoch }
-export function resetAccountQuotaScope(): void {
+export function resetAccountQuotaScope(transitioning = false): void {
+  quotaTransitioning = transitioning
   accountEpoch++
   pointsNotices.clear()
   resetPointsWriteState()

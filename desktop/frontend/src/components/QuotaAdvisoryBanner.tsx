@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 import { AlertTriangle, ArrowLeftRight, ArrowUpRight, Coins, RotateCcw, Settings2, X } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import {
+  accountQuotaEpoch,
   backgroundAdvisoryFor,
   claimPointsContinuationNotice,
   clearPointsContinuationNotice,
@@ -9,6 +11,7 @@ import {
   mergeQuotaView,
   pickQuotaAdvisory,
   pointsBalanceOf,
+  pointsContinuationPeriod,
   pointsReadToken,
   reconcilePointsRead,
   subscribeAccountQuotaScope,
@@ -79,10 +82,13 @@ interface Props {
   account?: string | null
   messageAnchor?: string | null
   visible?: boolean
+  atTail?: boolean
+  blocked?: boolean
+  tailHost?: HTMLDivElement | null
   onToast?: (text: string, error?: boolean) => void
 }
 
-export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = null, visible = true, onToast }: Props) {
+export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = null, visible = true, atTail = true, blocked = false, tailHost, onToast }: Props) {
   const { t, locale } = useI18n()
   const [quota, setQuota] = useState<AccountQuotaView | null>(null)
   const [pointsNotice, setPointsNotice] = useState<{ anchor: string; period: QuotaAdvisory['period']; balance: number } | null>(null)
@@ -96,6 +102,7 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
   /** 写开关在途 / 结果不确定是账号级共享状态(tangu/pointsAutoDeduct):分栏里每条提醒条看到的都是同一份 */
   const pointsPhase = useSyncExternalStore(subscribePointsWritePhase, pointsWritePhase, pointsWritePhase)
   const pointsBusy = pointsPhaseBusy(pointsPhase)
+  const quotaScope = useSyncExternalStore(subscribeAccountQuotaScope, accountQuotaEpoch)
   const quotaRequest = useRef(0)
   const resetRequest = useRef(0)
   /** 积分开关自己的请求号:与用卡 / 转入分开,谁也别把对方的结果当旧的丢掉 */
@@ -115,10 +122,9 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
         const next = reconcilePointsRead(response?.status === 200 && response.json ? response.json as AccountQuotaView : null, token)
         // 写的结果不确定时,这份读取若是在那之后发出的,就是服务端确认:清掉「状态未知」(所有提醒条一起)
         settlePointsFromRead(next, token)
-        setQuota(next)
-        if (next) publishAccountQuota(next)
+        if (next) publishAccountQuota(next, token)
       })
-      .catch(() => { if (id === quotaRequest.current) setQuota(null) })
+      .catch(() => {})
   }, [loggedIn])
 
   useEffect(() => {
@@ -145,18 +151,22 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
       ++resetRequest.current
       window.removeEventListener('focus', onFocus)
     }
-  }, [loggedIn, refresh])
+  }, [loggedIn, account, quotaScope, refresh])
 
   // 换号(登出 / 切号):上个账号的请求都作废,按新账号重读
   useEffect(() => subscribeAccountQuotaScope(() => {
+    ++quotaRequest.current
     ++resetRequest.current
     ++pointsRequest.current
     setPointsNotice(null)
     setDismissedKey(null)
     setConfirmReset(false)
+    setResetting(false)
+    setConfirmConvert(false)
+    setConverting(false)
     setConfirmPoints(false)
-    refresh()
-  }), [refresh])
+    setCeremony(null)
+  }), [])
 
   useEffect(() => subscribeAccountQuota((next) => {
     if (loggedIn) setQuota(next)
@@ -165,7 +175,7 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
   const main = useMemo(() => quotaAdvisoryFor(quota), [quota])
   const balance = pointsBalanceOf(quota)
   const pointsUnknown = pointsPhaseUnknown(pointsPhase)
-  const pointsContinuing = main?.exhausted && !pointsUnknown && quota?.pointsAutoDeduct === true && balance !== null && balance > 0
+  const pointsContinuing = !blocked && main?.exhausted && !pointsUnknown && quota?.pointsAutoDeduct === true && balance !== null && balance > 0
   // 额度恢复、积分用尽或关掉开关，下一段积分续用再提醒。读失败、部分回包不会重置这次提醒。
   useEffect(() => {
     if (!loggedIn || !quota || pointsUnknown) return
@@ -176,10 +186,10 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
     if (quota.pointsAutoDeduct === false || balance === 0 || recovered) {
       clearPointsContinuationNotice(account)
       setPointsNotice(null)
-    } else if (visible && messageAnchor && pointsContinuing && claimPointsContinuationNotice(account)) {
+    } else if (visible && atTail && messageAnchor && pointsContinuing && claimPointsContinuationNotice(account, pointsContinuationPeriod(quota))) {
       setPointsNotice({ anchor: messageAnchor, period: main.period, balance })
     }
-  }, [loggedIn, quota, account, balance, pointsUnknown, pointsContinuing, main, visible, messageAnchor])
+  }, [loggedIn, quota, account, balance, pointsUnknown, pointsContinuing, main, visible, atTail, messageAnchor])
   useEffect(() => {
     setPointsNotice((notice) => notice?.anchor === messageAnchor ? notice : null)
   }, [messageAnchor])
@@ -210,13 +220,15 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
     : null
   useEffect(() => (shownKey ? tanguQuotaPromptVisible(ENTRY, shownKey) : undefined), [shownKey])
 
+  const inTail = (notice: ReactElement) => tailHost ? createPortal(notice, tailHost) : notice
   const ceremonyEl = ceremony && <ResetCardCeremony result={ceremony} onClose={() => setCeremony(null)} returnFocusSelector=".t2c-ta" />
   if (!loggedIn || !visible) return ceremonyEl
   const quotaNumber = new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US', { maximumFractionDigits: 4 }).format
   if (shownPointsNotice) {
     const period = t(`quota.banner.period.${shownPointsNotice.period}`)
-    return (
-      <div className="t2-quota-advisory t2-thread-quota" data-level="info" data-bucket="main" data-points="on" role="status">
+    return <>
+      {ceremonyEl}
+      {inTail(<div className="t2-quota-advisory t2-thread-quota" data-level="info" data-bucket="main" data-points="on" role="status">
         <span className="t2-quota-advisory-copy">
           <Coins size={14} aria-hidden="true" />
           <span className="t2-quota-advisory-text">
@@ -227,8 +239,8 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
         <button className="t2-quota-dismiss" title={t('quota.banner.close')} aria-label={t('quota.banner.close')} onClick={() => { tanguQuotaPrompt(ENTRY, 'dismiss'); setPointsNotice(null) }}>
           <X size={13} aria-hidden="true" />
         </button>
-      </div>
-    )
+      </div>)}
+    </>
   }
   if (!quota || !advisory || dismissedKey === advisoryKey) return ceremonyEl
 
@@ -383,7 +395,7 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
 
   return <>
     {ceremonyEl}
-    <div
+    {inTail(<div
       className="t2-quota-advisory t2-thread-quota"
       data-level={level}
       data-bucket={isBg ? 'background' : 'main'}
@@ -433,6 +445,6 @@ export function QuotaAdvisoryBanner({ loggedIn, account = null, messageAnchor = 
       <button className="t2-quota-dismiss" title={t('quota.banner.close')} aria-label={t('quota.banner.close')} onClick={() => { tanguQuotaPrompt(ENTRY, 'dismiss'); setDismissedKey(advisoryKey) }}>
         <X size={13} aria-hidden="true" />
       </button>
-    </div>
+    </div>)}
   </>
 }
