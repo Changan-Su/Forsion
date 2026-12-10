@@ -225,10 +225,27 @@ const collapsedCalloutAt = ($pos: ResolvedPos) => {
   return c && c.collapsed ? c : null
 }
 
-const SCROLL_BUFFER = '--amx-fold-scroll-buffer'
-const scrollBuffer = (pane: HTMLElement): number => parseFloat(pane.style.getPropertyValue(SCROLL_BUFFER)) || 0
+// Change one trailing box instead of an inherited CSS variable on the pane.
+// Invalidating the pane's computed style also restyles every KaTeX descendant.
+const foldSpacers = new WeakMap<HTMLElement, HTMLElement>()
+const scrollBuffer = (pane: HTMLElement): number => parseFloat(foldSpacers.get(pane)?.style.height ?? '') || 0
 const setScrollBuffer = (pane: HTMLElement, px: number): void => {
-  pane.style.setProperty(SCROLL_BUFFER, `${Math.max(0, Math.ceil(px))}px`)
+  const height = Math.max(0, Math.ceil(px))
+  let spacer = foldSpacers.get(pane)
+  if (!height) {
+    spacer?.remove()
+    foldSpacers.delete(pane)
+    return
+  }
+  if (!spacer) {
+    spacer = pane.ownerDocument.createElement('div')
+    spacer.className = 'amx-fold-scroll-buffer'
+    spacer.setAttribute('aria-hidden', 'true')
+    pane.appendChild(spacer)
+    foldSpacers.set(pane, spacer)
+  }
+  const size = height + 'px'
+  if (spacer.style.height !== size) spacer.style.height = size
 }
 
 /**
@@ -237,13 +254,14 @@ const setScrollBuffer = (pane: HTMLElement, px: number): void => {
  */
 const foldScrollJobs = new WeakMap<HTMLElement, () => void>()
 const foldBufferListeners = new WeakMap<HTMLElement, () => void>()
-function holdFoldViewport(pane: HTMLElement, change: () => void): void {
+function holdFoldViewport(pane: HTMLElement, shrinkingBy: number, change: () => void): void {
   foldScrollJobs.get(pane)?.()
   foldBufferListeners.get(pane)?.()
   const top = pane.scrollTop
   const minHeight = top + pane.clientHeight
   // 先给足临时余量，再改文档；否则浏览器会在 dispatch 内同步夹掉 scrollTop。
-  setScrollBuffer(pane, scrollBuffer(pane) + pane.scrollHeight)
+  const reserve = minHeight - (pane.scrollHeight - scrollBuffer(pane) - shrinkingBy)
+  if (reserve > scrollBuffer(pane)) setScrollBuffer(pane, reserve)
   change()
   let raf = 0
   let active = true
@@ -304,9 +322,10 @@ let foldAnimationId = 0
 function toggleFold(view: EditorView, c: { marker?: string; collapsed: boolean; markerPos: number; bqPos: number }) {
   const fold = view.state.doc.nodeAt(c.bqPos)
   // 有色标注也挂动画标记:箭头的入场旋转只在 data-fold-animating 期间生效(见 styles.css 的 @starting-style)。
-  const isFold = !!fold && !!calloutOf(fold)
-  const animationId = isFold ? ++foldAnimationId : 0
-  if (isFold) {
+  const callout = fold && calloutOf(fold)
+  const animationId = callout ? ++foldAnimationId : 0
+  const stageBody = callout?.type === 'fold'
+  if (stageBody) {
     view.dispatch(view.state.tr.setMeta(calloutKey, { foldStart: { at: c.bqPos, id: animationId } } satisfies CalloutMeta))
     const beforeDom = view.nodeDOM(c.bqPos)
     // 展开时必须先让 display:none 的子块以高度 0 进入布局，再改 marker 才有插值起点。
@@ -314,16 +333,18 @@ function toggleFold(view: EditorView, c: { marker?: string; collapsed: boolean; 
   }
   const change = (): void => {
     const tr = view.state.tr
-    view.dispatch(
-      c.marker
-        ? tr.insertText(c.collapsed ? '+' : '-', c.markerPos, c.markerPos + 1)
-        : tr.insertText('-', c.markerPos, c.markerPos),
-    )
+    if (callout && !stageBody) tr.setMeta(calloutKey, { foldStart: { at: c.bqPos, id: animationId } } satisfies CalloutMeta)
+    view.dispatch(c.marker
+      ? tr.insertText(c.collapsed ? '+' : '-', c.markerPos, c.markerPos + 1)
+      : tr.insertText('-', c.markerPos, c.markerPos))
   }
   const pane = view.dom.closest<HTMLElement>('.amx-pane.amx-editor')
-  if (c.marker && pane) holdFoldViewport(pane, change)
+  if (c.marker && pane) {
+    const el = view.nodeDOM(c.bqPos)
+    holdFoldViewport(pane, c.collapsed ? 0 : el instanceof HTMLElement ? el.offsetHeight : pane.scrollHeight, change)
+  }
   else change()
-  if (isFold) setTimeout(() => {
+  if (callout) setTimeout(() => {
     if (view.dom.isConnected)
       view.dispatch(view.state.tr.setMeta(calloutKey, { foldEnd: animationId } satisfies CalloutMeta))
   }, reducedMotion() ? 0 : 230)

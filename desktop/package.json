@@ -242,6 +242,7 @@
     "check:pagestyle": "node scripts/e2e-editor.cjs --check=page-style",
     "check:pagehistory": "node scripts/e2e-editor.cjs --check=page-history",
     "check:mobilebar": "node scripts/e2e-editor.cjs --check=mobile-bar",
+    "check:longnote": "node scripts/e2e-editor.cjs --check=long-note",
     "check:editorperf": "node scripts/e2e-editor.cjs --check=editor-perf",
     "check:codelanguage": "node scripts/e2e-editor.cjs --check=code-language",
     "check:dbinteractions": "node scripts/e2e-editor.cjs --check=db-interactions",

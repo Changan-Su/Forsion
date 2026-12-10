@@ -2,7 +2,8 @@
 // class/data-wiki 与编辑器同款 → 全局挂载的 WikiHoverPreview 悬停浮卡直接吃到,零接线。
 import { createContext, isValidElement, useContext, useMemo, type ReactNode } from 'react'
 import { UI_MODE, getView } from '@lcl/engine'
-import { linkTarget, resolvePageName } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../amadeus/lib/renderPageLink'
+import { linkTarget } from '@amadeus-shared/links'
 import { isHostPath, mediaLabel, parseBlockSubpath, parseLineSubpath, parseMediaLinkInner, parsePdfLinkInner, splitLinkInner, webCiteKey, withTextFragment, type LineLoc, type MediaLoc } from '@amadeus-shared/pdfLink'
 import { resolveFileName } from '@amadeus/lib/vaultFiles'
 import { usePageStore } from '../amadeus/store/pageStore'
@@ -140,7 +141,7 @@ function NoteWikiLink({ inner }: { inner: string }) {
     if (sessionId) return null
     const target = linkTarget(inner)
     const rel = root && target.startsWith(root + '/') ? target.slice(root.length + 1) : target
-    return resolvePageName(rel, pages)
+    return resolveRenderPage(rel, pages)
   }, [inner, root, pages, sessionId])
   if (sessionId) {
     return (

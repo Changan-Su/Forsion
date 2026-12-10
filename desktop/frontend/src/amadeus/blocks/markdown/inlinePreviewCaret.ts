@@ -44,8 +44,12 @@ export function inlinePreviewEdgeKeyDown(view: EditorView, event: KeyboardEvent)
   if (!view.editable || view.composing || event.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
       (event.key !== 'Backspace' && event.key !== 'ArrowLeft') || (event.key === 'Backspace' && event.shiftKey)) return false
   const sel = view.state.selection
-  if (!sel.empty) return false
-  for (const edge of view.dom.querySelectorAll<HTMLElement>('.amx-inline-caret')) {
+  // A boundary widget is emitted only for a preview ending its textblock.
+  const { $from } = sel
+  if (!sel.empty || !$from.parent.isTextblock || $from.parentOffset !== $from.parent.content.size) return false
+  const block = view.nodeDOM($from.before())
+  if (!(block instanceof HTMLElement)) return false
+  for (const edge of block.querySelectorAll<HTMLElement>('.amx-inline-caret')) {
     if (view.posAtDOM(edge, 0) !== sel.from) continue
     if (event.key === 'ArrowLeft') {
       view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, event.shiftKey ? sel.anchor : sel.from - 1, sel.from - 1)))

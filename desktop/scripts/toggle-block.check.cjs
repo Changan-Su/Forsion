@@ -226,6 +226,23 @@ async function main() {
       await p.close()
     }
 
+    // Collapse near the bottom while the pane would otherwise clamp scrollTop.
+    p = await fresh('> [!fold]+ Long section\n>\n' + Array.from({ length: 100 }, (_, i) => '> Paragraph ' + i).join('\n>\n') + '\n\nTail')
+    const anchor = await p.evaluate(async () => {
+      const pane = document.querySelector('.amx-pane.amx-editor')
+      pane.scrollTop = pane.scrollHeight
+      const before = pane.scrollTop
+      pane.querySelector('.callout-chevron').click()
+      await new Promise(r => setTimeout(r, 350))
+      const held = pane.scrollTop
+      pane.scrollTop = 0
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      return { before, held, released: pane.scrollHeight <= pane.clientHeight + 1 }
+    })
+    check('收起长块保留页底滚动位置，向上滚动后释放余量', anchor.before > 0 && Math.abs(anchor.held - anchor.before) <= 1 && anchor.released, JSON.stringify(anchor))
+    await p.close()
+
     p = await fresh('> [!fold]+ Source\n>\n> Body\n\nAfter')
     await p.locator(HEAD).hover()
     await p.locator('.callout-source').click()

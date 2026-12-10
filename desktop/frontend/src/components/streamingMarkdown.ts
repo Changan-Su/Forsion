@@ -49,7 +49,12 @@ export function markdownSnapshot(source: string, previous?: MarkdownSnapshot): M
 }
 
 const chunk = (content: string): MarkdownChunk => ({ offset: 0, content, headingStart: 0, headings: 0 })
-const lineStart = (text: string, offset: number) => offset === 0 ? 0 : Math.max(text.lastIndexOf('\n', offset - 1), text.lastIndexOf('\r', offset - 1)) + 1
+function lineStart(text: string, offset: number): number {
+  // The parser points at the first token, after indentation. Look only at this
+  // line: searching for a missing CR in an LF document scans the whole prefix.
+  while (offset > 0 && text[offset - 1] !== '\n' && text[offset - 1] !== '\r') offset--
+  return offset
+}
 type Node = { type: string; depth?: number; children?: Node[]; data?: Record<string, any> }
 function hasGlobalDefinition(node: Node): boolean {
   return node.type === 'definition' || node.type === 'footnoteDefinition' || node.type === 'footnoteReference'
