@@ -331,7 +331,7 @@ export const AccountCard: React.FC<{
       ++quotaRequest.current // 在途的额度 GET 作废:它可能比用卡早读到旧张数
       setMenu(null)
       if (r?.status === 200 && r.json?.success) {
-        const next = reconcilePointsRead(mergeQuotaView(before, r.json.quota, { resetCards: r.json.resetCards }), pointsToken)
+        const next = mergeQuotaView(before, reconcilePointsRead(r.json.quota, pointsToken), { resetCards: r.json.resetCards })
         setQuota(next)
         publishAccountQuota(next)
         presentResetCardCeremony({ scope: 'both', before, after: next, remainingCards: r.json.resetCards })

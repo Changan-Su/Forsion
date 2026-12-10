@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { LocaleProvider } from '../i18n'
 import { QuotaAdvisoryBanner } from './QuotaAdvisoryBanner'
 import { pointsWritePhase, recoverPointsState, resetAccountQuotaScope, resetPointsAutoDeductBridge, setPointsAutoDeduct } from '../tangu/pointsAutoDeduct'
-import { pointsReadToken, reconcilePointsRead } from '../services/accountQuota'
+import { confirmPointsWrite, pointsReadToken, reconcilePointsRead, subscribeAccountQuota } from '../services/accountQuota'
 
 let host: HTMLDivElement
 let root: Root
@@ -136,6 +136,24 @@ describe('background quota (Muse / automations)', () => {
     ;(window.tangu as any).backendStatus = vi.fn()
     await mount()
     expect(host.textContent).toContain('今日后台额度已用尽，正在用 AI 额度继续')
+  })
+
+  it('a delayed background conversion preserves a later confirmed points setting', async () => {
+    window.tangu!.accountQuota = vi.fn().mockResolvedValue(bgQuota()) as any
+    ;(window.tangu as any).backendStatus = vi.fn()
+    const response = { status: 200, json: { success: true, quota: { ...bgQuota().json, pointsAutoDeduct: true } } }
+    let complete!: (value: typeof response) => void
+    ;(window.tangu as any).accountBgConvert = vi.fn(() => new Promise<typeof response>((resolve) => { complete = resolve }))
+    const onQuota = vi.fn()
+    const off = subscribeAccountQuota(onQuota)
+    try {
+      await mount()
+      await act(async () => button('从 AI 额度转入 10%').click())
+      await act(async () => button('再次点击确认').click())
+      confirmPointsWrite(false)
+      await act(async () => complete(response))
+      expect(onQuota).toHaveBeenLastCalledWith(expect.objectContaining({ pointsAutoDeduct: false }))
+    } finally { off() }
   })
 
   it('never shows the background bucket where Muse cannot run (no local engine)', async () => {

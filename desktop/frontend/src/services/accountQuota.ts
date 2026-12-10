@@ -167,28 +167,31 @@ export function pickQuotaAdvisory(
 
 // ── 「用积分继续」开关的读写代数(2026-11-13)──────────────────────────────────────────────
 /**
- * 旧读取晚到不能盖掉已确认的开关状态(界面绝不能显示「关」而服务端其实开着)。
- * 每次写开关都推进代数;读额度视图的人在发请求前取一枚 pointsReadToken(),回来后经 reconcilePointsRead 合并:
- * 读取发出之后有过写,就用本地已确认的值(确认不了时留读到的值,由提醒条的「待定」态兜底)。
+ * 旧额度回包不能覆盖最近一次确认的积分开关。确认可以来自本窗口的写入，也可以来自设置窗口修改之后的一次读取。
+ * 每次请求发出前取序号。请求发出之后若发生写入或较新的读取已完成，就沿用已确认的值。
  * 放在这里(而不是写开关的模块里):账号菜单(宿主)与提醒条 / run 收尾(Tangu 界面)都要用,这是两边共用的额度接缝。
  */
+let pointsSequence = 0
 let pointsWriteGen = 0
+let pointsConfirmedGen = 0
 let pointsConfirmed: boolean | undefined
-export function pointsReadToken(): number { return pointsWriteGen }
-export function reconcilePointsRead<T extends AccountQuotaView | null | undefined>(view: T, token: number): T {
-  if (!view || token === pointsWriteGen || pointsConfirmed === undefined) return view
-  return { ...view, pointsAutoDeduct: pointsConfirmed }
-}
-/** 一次在所有写之后发出的读取拿到了服务端的真值:记为已确认。 */
-export function notePointsConfirmed(view: AccountQuotaView | null | undefined, token: number): void {
-  if (view && token === pointsWriteGen && typeof view.pointsAutoDeduct === 'boolean') pointsConfirmed = view.pointsAutoDeduct
+export function pointsReadToken(): number { return ++pointsSequence }
+export function isCurrentPointsRead(token: number): boolean { return token > pointsWriteGen && token >= pointsConfirmedGen }
+export function reconcilePointsRead<T extends Partial<AccountQuotaView> | null | undefined>(view: T, token: number): T {
+  if (!view) return view
+  if (!isCurrentPointsRead(token)) return pointsConfirmed === undefined ? view : { ...view, pointsAutoDeduct: pointsConfirmed }
+  if (typeof view.pointsAutoDeduct === 'boolean') {
+    pointsConfirmed = view.pointsAutoDeduct
+    pointsConfirmedGen = token
+  }
+  return view
 }
 /** 写开关开始:之前发出的读取都算旧的,已确认值作废。 */
-export function beginPointsWrite(): void { pointsWriteGen++; pointsConfirmed = undefined }
+export function beginPointsWrite(): void { pointsWriteGen = ++pointsSequence; pointsConfirmed = undefined }
 /** 写开关得到服务端回包:记下它说的值;写期间发出的读取也算旧的。 */
-export function confirmPointsWrite(value: boolean): void { pointsConfirmed = value; pointsWriteGen++ }
+export function confirmPointsWrite(value: boolean): void { pointsWriteGen = ++pointsSequence; pointsConfirmed = value }
 /** 仅测试用(换号时由 resetAccountQuotaScope 一并清)。 */
-export function resetPointsWriteState(): void { pointsWriteGen = 0; pointsConfirmed = undefined }
+export function resetPointsWriteState(): void { beginPointsWrite(); pointsConfirmedGen = 0 }
 
 // ── 账号作用域(换号 / 登出)─────────────────────────────────────────────────────────────────
 /**

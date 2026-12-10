@@ -5,7 +5,6 @@ import {
   backgroundAdvisoryFor,
   formatRemaining,
   mergeQuotaView,
-  notePointsConfirmed,
   pickQuotaAdvisory,
   pointsBalanceOf,
   pointsReadToken,
@@ -99,7 +98,6 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
         if (id !== quotaRequest.current) return
         // 发出之后开关被写过:用已确认的值,别让这份旧读取盖掉
         const next = reconcilePointsRead(response?.status === 200 && response.json ? response.json as AccountQuotaView : null, token)
-        notePointsConfirmed(next, token)
         // 写的结果不确定时,这份读取若是在那之后发出的,就是服务端确认:清掉「状态未知」(所有提醒条一起)
         settlePointsFromRead(next, token)
         setQuota(next)
@@ -203,7 +201,7 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
       const response = await window.tangu.accountUseResetCard('both', ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = reconcilePointsRead(mergeQuotaView(quota, response.json.quota, { resetCards: response.json.resetCards }), token)
+        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token), { resetCards: response.json.resetCards })
         setQuota(next)
         publishAccountQuota(next)
         setCeremony({ scope: 'both', before: quota, after: next, remainingCards: response.json.resetCards })
@@ -230,11 +228,12 @@ export function QuotaAdvisoryBanner({ loggedIn, onToast }: Props) {
     setConverting(true)
     tanguQuotaPrompt(ENTRY, 'bgConvert')
     const id = ++resetRequest.current
+    const token = pointsReadToken()
     try {
       const response = await window.tangu.accountBgConvert(BANNER_CONVERT_PERCENT, ENTRY)
       if (id !== resetRequest.current) return
       if (response?.status === 200 && response.json?.success) {
-        const next = mergeQuotaView(quota, response.json.quota)
+        const next = mergeQuotaView(quota, reconcilePointsRead(response.json.quota, token))
         setQuota(next)
         publishAccountQuota(next)
         onToast?.(t('quota.banner.bg.convertDone', { percent: String(BANNER_CONVERT_PERCENT) }))

@@ -3,7 +3,7 @@
  *
  * 只认 retry.ts 判成「额度用完」(QUOTA_EXHAUSTED)的那一组;秒级限流照旧退避,凭证失效照旧续期,都不换模型。
  * 只接**一个**后备模型(config.json models.quotaFallback),后备自己也用完就停下报错,不往下找。缺省不设 = 今天的行为。
- * 换回:不粘在后备上。下一轮先试原模型;重置时间没到的直接用后备,省一次必败的请求(这张表只在进程内存)。
+ * 换回:订阅配额未重置时直接用后备。Forsion 账号额度可即时充值或重置，下一轮重新检查原模型。
  */
 import { getRawSection } from '../core/config.js';
 
@@ -20,12 +20,14 @@ const UNKNOWN_RESET_MS = 60 * 60_000;
 const exhausted = new Map<string, number>();
 
 /** 上游报错里的重置时刻(ms);openaiResponses / openaiCompat 解析 resets_at / resets_in_seconds 时挂在 LlmError 上。 */
-export const quotaResetAt = (err: unknown): number | undefined => {
+const quotaResetAt = (err: unknown): number | undefined => {
   const v = Number((err as any)?.resetsAt);
   return v > 0 ? v : undefined;
 };
 
-export function noteQuotaExhausted(modelId: string, resetsAt?: number): number {
+export function noteQuotaExhausted(modelId: string, error: unknown): number | undefined {
+  if (error instanceof Error && /\btoken_quota_exceeded\b/.test(error.message)) return undefined;
+  const resetsAt = quotaResetAt(error);
   const until = resetsAt && resetsAt > Date.now() ? resetsAt : Date.now() + UNKNOWN_RESET_MS;
   exhausted.set(modelId, until);
   return until;
