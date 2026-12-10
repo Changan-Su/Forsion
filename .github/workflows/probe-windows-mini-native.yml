@@ -26,15 +26,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build --prefix desktop
           exit $LASTEXITCODE
-      - name: Verify real native mouse resizing
+      - name: Verify native plugin window input
         timeout-minutes: 5
         working-directory: desktop
+        env:
+          FORSION_PLUGIN_NATIVE_PROBE: '1'
         run: |
-          New-Item -ItemType Directory -Force outputs/mini-native-windows | Out-Null
-          node scripts/mini-native-windows.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log
+          New-Item -ItemType Directory -Force outputs/desktop-window-native | Out-Null
+          node scripts/desktop-window.check.cjs 2>&1 | Tee-Object -FilePath outputs/desktop-window-native/run.log
           exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: windows-mini-native-evidence
-          path: desktop/outputs/mini-native-windows/
+          name: windows-plugin-native-evidence
+          path: desktop/outputs/desktop-window-native/
