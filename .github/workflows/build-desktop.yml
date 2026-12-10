@@ -8,6 +8,7 @@ name: Python preparation measurement
         options:
         - seed
         - compare
+        - upgrade
         default: compare
         description: Measure cache preparation
 permissions:
@@ -241,3 +242,57 @@ jobs:
         arm:
         - cold
         - warm
+  upgrade:
+    runs-on: macos-latest
+    if: inputs.trial == 'upgrade'
+    env:
+      FORSION_RELEASE_BUILD: '1'
+      FORSION_BUNDLE_EXTEND: '1'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: 24.22.1
+        cache: npm
+        cache-dependency-path: |
+          tangu-agent/package-lock.json
+          desktop/package-lock.json
+    - id: control
+      name: Confirm previous runtime is available
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        lookup-only: true
+        fail-on-cache-miss: true
+    - name: Update XlsxWriter in temporary checkout
+      run: |-
+        sed -i '' 's/^XlsxWriter==3.2.0$/XlsxWriter==3.2.3/' desktop/build/python-{requirements,constraints}.txt
+        git diff --exit-code --quiet -- desktop/build/python-requirements.txt && exit 1
+        grep -x XlsxWriter==3.2.3 desktop/build/python-{requirements,constraints}.txt
+    - id: changed
+      name: Try restoring the upgraded runtime by exact key
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+    - name: Verify miss and use original installer
+      run: |-
+        test "${{ steps.changed.outputs.cache-hit }}" != true
+        test ! -e desktop/build/python/bin/python3
+        node desktop/build/fetch-python.cjs darwin arm64
+    - name: Check updated library in bundled interpreter
+      run: 'desktop/build/python/bin/python3 -I -B -c "from importlib.metadata import
+        version; assert version(''XlsxWriter'')==''3.2.3''; print(''Resolved XlsxWriter'',version(''XlsxWriter''))" '
+    - name: Run upgraded library offline
+      run: bash desktop/scripts/python-cache-trial/offline.sh
