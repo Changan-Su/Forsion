@@ -125,11 +125,12 @@ async function main() {
     await boot(app, win, { space: 'tangu', width: 820, height: 620 })
     const textarea = win.locator('.t2-chat-view:visible .t2c-ta').first()
     await textarea.click()
-    const owner = await app.evaluate(({ BrowserWindow }) => {
-      const main = BrowserWindow.getFocusedWindow()
-      if (!main) throw new Error('Expected the owned main window')
-      return { pid: process.pid, hwnd: Number(main.getNativeWindowHandle().readBigUInt64LE()) }
-    })
+    const owner = await app.evaluate(({ BrowserWindow }, url) => {
+      const matches = BrowserWindow.getAllWindows().filter((window) =>
+        !window.isDestroyed() && window.isVisible() && !window.getParentWindow() && window.webContents.getURL() === url)
+      if (matches.length !== 1) throw new Error('Expected exactly one owned main window for the loaded app URL')
+      return { pid: process.pid, hwnd: Number(matches[0].getNativeWindowHandle().readBigUInt64LE()) }
+    }, win.url())
     await win.evaluate(() => {
       window.__qa25 = { events: [], global: [] }
       document.addEventListener('forsion:appref-add', (event) => window.__qa25.events.push(event.detail.ref), true)
