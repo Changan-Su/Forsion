@@ -227,6 +227,30 @@ describe('Windows Mini free resize surface', () => {
     }
   })
 
+  it('keeps a timed-out compaction stable until its own paint arrives', async () => {
+    vi.useFakeTimers()
+    try {
+      const { envelope, surface } = resizeFixture()
+      const remove = vi.fn()
+      const gesture = createMiniFreeResize({ ...surface, cover: vi.fn().mockResolvedValue(remove) })
+      const requested = resizeFromEdge(start, 'nw', -20, -30, min, max, area)
+      gesture.start(start, envelope, 16, 'nw')
+      await vi.advanceTimersByTimeAsync(0)
+      gesture.request(requested)
+      await vi.advanceTimersByTimeAsync(500)
+      const compact = surface.send.mock.lastCall![0].id
+      expect(gesture.request(envelope)).toBe(true)
+      gesture.release()
+      expect(surface.setBounds.mock.calls).toEqual([[requested]])
+      expect(gesture.bounds()).toEqual(requested)
+      gesture.painted(compact)
+      await vi.advanceTimersByTimeAsync(48)
+      expect(remove).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('starts ordinary paint if a transient cover never prepares', async () => {
     vi.useFakeTimers()
     try {

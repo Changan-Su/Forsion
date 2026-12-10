@@ -97,6 +97,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
   }
   const compact = (current: Gesture, keepCover: boolean): void => {
     clearTimeout(deadline)
+    current.released = true
     current.pending = undefined
     if (!keepCover) dropCover(current)
     const actual = surface.setBounds(current.requested)
