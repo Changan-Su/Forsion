@@ -7,20 +7,19 @@
  * 钉在根上的 `data-amx-src`(与点击、悬停预览同一个源:嵌在别的笔记里的内容按它自己的所有者解析),没钉的宿主退回当前活动页。
  * 另管一件:按下双链时把它所在的那一栏设成活动栏(见 activatePaneOf),点击的「开在旁边」和菜单里的两项才有准头。
  *
- * 只放对「一条链接指向的文件」说得通、且现成流程接得住的几项。重命名(12-04 用户要的)与文件树那一行共用 lib/entryRename 的
- * 按类型分派(笔记改名连带全库反链、多维表走 renameDb、插件复合后缀补回;PDF 等附件没有改名流程就不给这一项),别在这儿另写一套。
+ * 重命名与文件树共用 lib/entryRename 的按类型分派。
  * 移动 / 删除仍只在文件树上。
  */
 import { useEffect, useState, type ReactElement } from 'react'
 import { createPortal } from 'react-dom'
-import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, TextCursorInput } from 'lucide-react'
-import { OverlayAt, useWorkspace } from '@lcl/engine'
+import { Columns2, Copy, ExternalLink, FilePlus, FolderOpen, Link2, LocateFixed, PanelTopOpen, Pencil, Plus, SquareArrowOutUpRight, TextCursorInput } from 'lucide-react'
+import { copyOfView, getDetachApi, OverlayAt, useWorkspace, viewCopyable } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { canOpenAttachment, canRevealInFileManager } from '@amadeus/lib/hostCaps'
-import { resolveWikiTarget, type WikiTarget } from '@amadeus/lib/wikiTarget'
-import { isPdfLinkInner, parseBlockSubpath, parseMediaLinkInner } from '@amadeus-shared/pdfLink'
-import { openNote, opensAsTab, revealBlockWhenReady, revealHeadingWhenReady } from './amadeusNav'
+import { resolveWikiTarget, unambiguousWikiFileEmbed, type WikiTarget } from '@amadeus/lib/wikiTarget'
+import { isPdfLinkInner, parseMediaLinkInner, parsePdfLinkInner } from '@amadeus-shared/pdfLink'
+import { fileViewRef, openNote, opensAsTab, revealNoteSubpath } from './amadeusNav'
 import { extHit } from './viewFileMatch'
 import { registerMessages, useI18n } from './i18n'
 import { vaultClipboardPath } from './lib/vaultClipboardPath'
@@ -36,6 +35,7 @@ registerMessages({
   'linkmenu.aria': { zh: '链接菜单', en: 'Link menu' },
   'linkmenu.newTab': { zh: '在新标签页打开', en: 'Open in new tab' },
   'linkmenu.split': { zh: '在分屏中打开', en: 'Open in split' },
+  'linkmenu.openWindow': { zh: '在新窗口中打开', en: 'Open in new window' },
   'linkmenu.system': { zh: '用系统程序打开', en: 'Open with the system app' },
   'linkmenu.reveal': { zh: '在文件管理器中显示', en: 'Show in file manager' },
   'linkmenu.copyPath': { zh: '复制相对路径', en: 'Copy relative path' },
@@ -128,22 +128,33 @@ export function WikiLinkMenuHost(): ReactElement | null {
   // 笔记的「在分屏中打开」:openWikiLink 的 split 只认文件(点击的默认,笔记要留在原地),这里是显式要分屏 → 直接走 openNote。
   const noteBeside = async (path: string, subpath?: string): Promise<void> => {
     await openNote(path, { split: true })
-    const block = subpath ? parseBlockSubpath(subpath) : null
-    if (block) await revealBlockWhenReady(path, block)
-    else if (subpath && !subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath)
+    if (subpath) await revealNoteSubpath(path, subpath)
   }
   // 「新标签页 / 分屏」只给应用里开得成标签的目标:交系统程序的文件给了也是空话。单列壳(手机)没有分屏;图片不分屏(用户定)。
   const asTab = target.kind === 'note' || (target.kind === 'file' && opensAsTab(target.path))
   const canSplit = asTab && !!useWorkspace.getState().api && !(target.kind === 'file' && extHit(target.path, 'amadeus-image'))
-  // 重命名:与文件树同一套分派(lib/entryRename);没有改名流程的文件(PDF / 图片 / 媒体…)不给。改名会把全库链到它的地方
-  // (包括这条链接所在的笔记)一起改写,开着的编辑器按外部变更对账 —— 菜单这边不碰正文。
-  // 只给改名后「这条链接会跟着变」的:普通笔记(note)与 .db(renameDb 自己改全库引用)。插件复合后缀(`x.mindmap.md`、
-  // 白板 `x.excalidraw.md`)不在主进程的页表(listPages)里,改名不重写指向它的链接 —— 从这里改,发起的这条链接当场断掉。
-  // 闸放在菜单这边:renameDraft 树上也用,那里改的是文件本身、不是从某条链接出发。
-  const draft = target.kind === 'note' || (target.kind === 'file' && /\.db$/i.test(target.path)) ? renameDraft(target.path) : null
+  const safeTarget = target.kind === 'note' || (target.kind === 'file'
+    && (!menu.attachment || unambiguousWikiFileEmbed(inner, target.path, usePageStore.getState().files, src)))
+  const view = asTab && safeTarget ? fileViewRef(target.path) : null
+  const windowView = view && viewCopyable(view.type).window ? copyOfView(view) : null
+  const openWindow = (): void => {
+    if (!windowView) return
+    const params = { ...windowView.params }
+    if (target.kind === 'note' && target.subpath && windowView.type === 'amadeus-editor') params.wikiSubpath = target.subpath
+    if (windowView.type === 'amadeus-pdf' || windowView.type === 'amadeus-plugin-file') {
+      const pdf = parsePdfLinkInner(inner)?.loc
+      if (pdf) Object.assign(params, { page: pdf.page, q: pdf.q })
+    }
+    if (windowView.type === 'amadeus-media') {
+      const loc = parseMediaLinkInner(inner)?.loc
+      if (loc) Object.assign(params, { at: loc.at, to: loc.to })
+    }
+    getDetachApi()?.detach([{ ...windowView, params }])
+  }
+  const draft = safeTarget ? renameDraft(target.path) : null
   const rename = async (path: string, from: string): Promise<void> => {
     const name = await askString(t('linkmenu.renameTitle', { name: from }), from, { confirmLabel: t('linkmenu.renameConfirm') })
-    if (name != null) await renameVaultEntry(path, name)
+    if (name != null && usePageStore.getState().vaultRoot === menu.vaultRoot) await renameVaultEntry(path, name)
   }
   // 在 Mini Panel 中打开(12-04):只给笔记(Mini 的笔记那一格只开 .md);有 Mini 的桌面端才给,Mini / 浮窗里不给(那里直接点就是就地跳)。
   // 与 Mini 笔记视图注册同一个判断(miniFeatureAvailable('amadeus'))。同一篇已开着 Mini 时主进程按实体复用那一扇。
@@ -186,6 +197,9 @@ export function WikiLinkMenuHost(): ReactElement | null {
             <button data-act="split" onClick={run(() => { if (target.kind === 'note') void noteBeside(target.path, target.subpath); else open({ split: true }) })}>
               <Columns2 size={13} /> {t('linkmenu.split')}
             </button>
+          )}
+          {windowView && (
+            <button data-act="open-window" onClick={run(openWindow)}><SquareArrowOutUpRight size={13} /> {t('linkmenu.openWindow')}</button>
           )}
           {canMini && target.kind === 'note' && (
             <button data-act="mini" onClick={run(() => void openMiniWindow({ spaceId: 'amadeus', params: { notePath: target.path } }))}><PanelTopOpen size={13} /> {t('linkmenu.mini')}</button>

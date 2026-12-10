@@ -7,6 +7,7 @@
  *   D 双链右键「重命名…」:文件改了名、这条链接(所在笔记正开着)跟着变;再在这篇里打字落盘,盘上仍是新名
  *   E 双链右键的「在 Mini Panel 中打开 / 在左栏中定位 / 复制为双链」(定位:左栏开着 / 收起 / 搜索页签在前 × 目标在收起的文件夹里)
  *   M Mini Panel(笔记 Space)里点双链跳转进历史:顶上露前进后退,点它 / 快捷键回得去,且一直是 Mini 那一格
+ *   W 双链在独立窗口打开:原窗保留,笔记标题和 PDF 页码随链接带过去
  *
  * ⚠️ 量的是 out/ 里的产物,源码改了没 `npm run build` 就是白测。库是临时夹具,不碰本机真实库。
  * 跑:npm run e2e:wikinav(界面缩放用 UI_ZOOM=1.1 指定,用户的 dev 是 110%);ONLY=A,C 只跑某几节。
@@ -15,6 +16,7 @@ const fs = require('fs')
 const os = require('os')
 const path = require('path')
 const electron = require('./lib/launch-electron.cjs')
+const { tinyPdf } = require('./lib/tiny-pdf.cjs')
 
 const ROOT = path.join(__dirname, '..')
 const ZOOM = Number(process.env.UI_ZOOM || 1)
@@ -48,6 +50,9 @@ async function main() {
     '收在文件夹里的 [[丙笔记]]。', '',
     '数据在 [[预算.db]]', '',
     '草图在 [[白板.excalidraw.md]]', '',
+    '报告见 [[资料/报告.pdf#page=2|第二页]]，也见 [报告](资料/报告.pdf#page=2)。', '',
+    '归档 [[资料/附件.zip]]。', '',
+    '定位到 [[乙笔记#目标小节|乙的段落]]。', '',
     '归档的 [[丁笔记]]', '',
   ].join('\n'))
   fs.mkdirSync(path.join(vault, '档案'), { recursive: true })
@@ -56,8 +61,10 @@ async function main() {
   fs.writeFileSync(path.join(vault, '白板.excalidraw.md'), ['---', '', 'excalidraw-plugin: parsed', 'tags: [excalidraw]', '', '---', '', '', '## Drawing', '```json',
     JSON.stringify({ type: 'excalidraw', version: 2, source: 'Forsion Amadeus', elements: [], appState: { viewBackgroundColor: '#ffffff' }, files: {} }), '```', '%%'].join('\n'))
   fs.mkdirSync(path.join(vault, '资料'), { recursive: true })
+  fs.writeFileSync(path.join(vault, '资料', '报告.pdf'), tinyPdf(['First page', 'Second page']))
+  fs.writeFileSync(path.join(vault, '资料', '附件.zip'), 'attachment fixture')
   fs.writeFileSync(path.join(vault, '资料', '丙笔记.md'), '# 丙\n\n收在「资料」文件夹里。\n')
-  fs.writeFileSync(path.join(vault, '乙笔记.md'), '# 乙\n\n乙的正文,回到 [[甲笔记]]。\n')
+  fs.writeFileSync(path.join(vault, '乙笔记.md'), '# 乙\n\n乙的正文,回到 [[甲笔记]]。\n\n## 目标小节\n\n这是目标段落。\n')
   for (const n of MANY) fs.writeFileSync(path.join(vault, `${n}.md`), `# ${n}\n\n正文。\n`)
   fs.writeFileSync(path.join(`${userData}-dev`, 'amadeus-config.dev.json'), JSON.stringify({ lastVault: vault, localVault: vault }, null, 2))
   const shot = (tag) => path.join(os.tmpdir(), `forsion-wikinav-${tag}-z${ZOOM}.png`)
@@ -385,6 +392,49 @@ async function main() {
       for (let i = 0; i < 100 && miniWin(); i++) await win.waitForTimeout(50)
     }
     // ── D 双链右键「重命名…」──────────────────────────────────────────────
+    const menu = win.locator('.amx-link-menu')
+    const menuItem = (act) => menu.locator(`[data-act="${act}"]`)
+    const openLinkMenu = async (label) => {
+      await link(label).click({ button: 'right' })
+      await menu.waitFor()
+    }
+    const closeLinkMenu = async () => {
+      await win.keyboard.press('Escape')
+      await menu.waitFor({ state: 'hidden' })
+    }
+    if (want('W')) {
+      await openFromTree('甲笔记')
+      for (const [name, selector] of [['乙的段落', '.amx-pane .ProseMirror'], ['第二页', '.pdfa-container .page[data-page-number="2"]']]) {
+        await openLinkMenu(name)
+        const action = menuItem('open-window')
+        if (!await action.count()) {
+          check(`W 在新窗口中打开 ${name}`, false, '菜单缺少入口')
+          await closeLinkMenu()
+          continue
+        }
+        if (name === '第二页') await menu.screenshot({ path: shot('window-menu') })
+        const [sat] = await Promise.all([app.waitForEvent('window', { timeout: 15000 }), action.click()])
+        try {
+          await sat.locator(selector).first().waitFor({ timeout: 20000 })
+          const opened = name === '乙的段落'
+            ? await sat.waitForFunction(() => {
+              const selected = window.getSelection()?.anchorNode?.parentElement?.closest('h2')
+              return selected?.textContent === '目标小节'
+            }, null, { timeout: 8000 }).then(() => true).catch(() => false)
+            : await sat.waitForFunction(() => {
+              const page = document.querySelector('.pdfa-container .page[data-page-number="2"]')
+              const scroller = page?.closest('.pdfa-container')
+              return page && scroller && page.getBoundingClientRect().top < scroller.getBoundingClientRect().bottom
+            }, null, { timeout: 8000 }).then(() => true).catch(() => false)
+          check(`W 在新窗口中打开 ${name}，原窗保留甲笔记`, opened && await link('乙笔记').isVisible())
+        } finally {
+          await sat.close()
+        }
+      }
+      await openLinkMenu('附件.zip')
+      check('W 系统应用处理的附件保留系统打开入口', await menuItem('system').count() === 1 && await menuItem('open-window').count() === 0)
+      await closeLinkMenu()
+    }
     if (want('D')) {
       await openFromTree('甲笔记')
       await win.waitForSelector('.amx-pane .wikilink[data-wiki]', { timeout: 20_000 })
@@ -411,18 +461,37 @@ async function main() {
       const d2 = disk()
       check('D2 改名后在甲里打字落盘:盘上仍是 [[乙改了名]],旧名没被写回、也没有复活的乙笔记.md',
         d2.jia.includes('加一句') && d2.jia.includes('[[乙改了名]]') && !d2.jia.includes('[[乙笔记]]') && !d2.old, JSON.stringify({ ...d2, jia: d2.jia }))
-      // 附件(没有改名流程)不给这一项:未建的 [[Forsion]] 也不给
+      // 未建的 [[Forsion]] 没有可改名的目标。
       await link('Forsion').click({ button: 'right' })
       await win.waitForTimeout(400)
       const ghostItems = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
       await win.keyboard.press('Escape')
       check('D3 未建的链接右键:没有「重命名」(只有创建 / 编辑)', !ghostItems.includes('rename'), JSON.stringify(ghostItems))
-      // 白板(插件复合后缀):主进程页表里没有它,改名不重写指向它的链接 → 双链菜单不给「重命名」(从这里改,这条链接当场断)
-      await link('白板').click({ button: 'right' })
-      await win.waitForTimeout(400)
-      const boardItems = await win.evaluate(`[...document.querySelectorAll('.amx-link-menu button')].map((b) => b.dataset.act)`)
-      await win.keyboard.press('Escape')
-      check('D4 白板链接右键:是解析到的文件(有「在文件管理器中显示」),但没有「重命名」', boardItems.includes('reveal') && !boardItems.includes('rename'), JSON.stringify(boardItems))
+      for (const [label, stem, from, to, newLink] of [
+        ['白板', '白板', '白板.excalidraw.md', '项目草图.excalidraw.md', '[[项目草图.excalidraw.md]]'],
+        ['第二页', '报告', '资料/报告.pdf', '资料/新报告.pdf', '[[资料/新报告.pdf#page=2|第二页]]'],
+      ]) {
+        await openLinkMenu(label)
+        const action = menuItem('rename')
+        if (!await action.count()) {
+          check(`D4 ${label} 右键重命名`, false, '菜单缺少入口')
+          await closeLinkMenu()
+          continue
+        }
+        const bytes = fs.readFileSync(path.join(vault, from))
+        await action.click()
+        const input = win.locator('.dialog .dialog-input')
+        const initial = await input.inputValue()
+        await input.fill(to.split('/').at(-1))
+        await input.press('Enter')
+        const rendered = await win.waitForFunction((wiki) => [...document.querySelectorAll('.amx-pane .wikilink[data-wiki]')]
+          .some(el => el.dataset.wiki === wiki.slice(2, -2).split(/[#|]/)[0] && !el.classList.contains('wikilink-unresolved')),
+        newLink, { timeout: 8000 }).then(() => true).catch(() => false)
+        const source = disk().jia
+        check(`D4 ${label} 重命名保留后缀、文件内容和双链`, rendered && initial === stem && !fs.existsSync(path.join(vault, from))
+          && fs.existsSync(path.join(vault, to)) && fs.readFileSync(path.join(vault, to)).equals(bytes) && source.includes(newLink)
+          && (!to.endsWith('.pdf') || source.includes('[报告](资料/新报告.pdf#page=2)')), JSON.stringify({ initial, rendered, from, to }))
+      }
       // 多维表 .db:走 renameDb,文件、内部 name、指向它的链接一起改
       await link('预算').click({ button: 'right' })
       await win.waitForSelector('.amx-link-menu [data-act="rename"]', { timeout: 5000 })

@@ -7,7 +7,7 @@ import { UNTITLED_RE } from '@amadeus/chrome/pageChrome'
 import { useWorkspace, activeMainPanel, mainOpensBeside } from '@lcl/engine'
 import { amadeus } from '@amadeus/api'
 import { hasUnifiedInstance, unifiedFocusBody, unifiedFocusTitle, unifiedHeadings, unifiedRevealBlock, unifiedRevealHeading, unifiedRevealText, unifiedScopeFor } from '@amadeus/unified/lifecycle'
-import { findHeadingIndex, isMediaPath } from '@amadeus-shared/pdfLink'
+import { findHeadingIndex, isMediaPath, parseBlockSubpath } from '@amadeus-shared/pdfLink'
 import { askString } from '@amadeus/components/askString'
 import { askNewDrawing } from '@amadeus/components/askNewDrawing'
 import { BLANK_SCENE_JSON, blankDrawing, isDrawingPath } from '@amadeus-shared/excalidraw/format'
@@ -205,6 +205,13 @@ export async function revealHeadingWhenReady(path: string, heading: string): Pro
 export async function openNoteAtBlock(path: string, blockId: string, opts?: OpenWhere): Promise<void> {
   await openNote(path, opts)
   await revealBlockWhenReady(path, blockId)
+}
+
+export async function revealNoteSubpath(path: string, subpath: string): Promise<void> {
+  await waitForActive(path)
+  const block = parseBlockSubpath(subpath)
+  if (block) await revealBlockWhenReady(path, block)
+  else if (!subpath.startsWith('^')) await revealHeadingWhenReady(path, subpath)
 }
 
 /** openNoteAtBlock 的后半段,复用口径同 revealHeadingWhenReady(编辑器里点 `[[笔记#^块]]`,评审 L-05)。 */

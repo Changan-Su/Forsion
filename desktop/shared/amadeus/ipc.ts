@@ -110,6 +110,7 @@ export const IPC = {
   setPageFrontmatter: 'page:set-frontmatter',
   listPageProps: 'vault:page-props',
   renamePageFile: 'page:rename-file',
+  renameAttachmentFile: 'vault:rename-attachment',
   renameDbFile: 'db:rename-file',
   /** 页面版本历史(评审 C-20):快照存在库外(主进程 tanguDataDir()/amadeus-history),只有桌面主进程实现。 */
   listPageHistory: 'page:history-list',
@@ -1367,6 +1368,8 @@ export interface AmadeusApi {
   setPageFrontmatter(pagePath: string, patch: Record<string, unknown>, strict?: boolean): Promise<void>
   /** 同目录纯重命名笔记文件(不加载/不落 v3,外来 .md 不被收编);返回新 vault 相对路径。 */
   renamePageFile(oldPath: string, newBaseName: string, rememberOpened?: boolean): Promise<string>
+  /** Rename a non-note, non-database file in place, preserving its extension. */
+  renameAttachmentFile?(oldPath: string, newName: string): Promise<{ newPath: string; rewriteError?: string }>
   /** 同目录重命名 .db 文件:同步回写内部 name(=新 basename)并重写全 vault 的 [[/![[ 引用。
    *  rewrittenPages = 被改写的笔记(主进程已逐页发 externalChange,渲染端对 activePage 仍须显式 reconcile)。 */
   renameDbFile(oldPath: string, newBaseName: string): Promise<{ newPath: string; rewrittenPages: string[] }>

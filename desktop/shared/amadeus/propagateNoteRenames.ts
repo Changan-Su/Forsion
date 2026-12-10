@@ -54,8 +54,8 @@ export async function propagateNoteRenames(
   const backMap = new Map([...pairs].map(([o, n]) => [n, o]))
   const before = pagesBefore.map(norm).sort()
   const after = before.map((p) => pairs.get(p) ?? p).sort()
-  const moved = opts.folder ? movedUnder(opts.folder) : null
-  const fileTarget = opts.filesBefore && fileRenameTargets(opts.filesBefore, moved ?? (p => pairs.get(p) ?? p))
+  const moved = opts.folder ? movedUnder(opts.folder) : opts.filesBefore ? (p: string) => pairs.get(p) ?? p : null
+  const fileTarget = opts.filesBefore && moved ? fileRenameTargets(opts.filesBefore, moved) : undefined
   const plan: NoteRenamePlan = { pairs, pagesBefore: before, pagesAfter: after, fileTarget }
   const exists = io.exists?.bind(io)
   const paths = opts.only ? after.filter((p) => opts.only!.has(p) || backMap.has(p)) : after
@@ -142,7 +142,7 @@ export async function rewriteExistingFiles(
 }
 
 /** 会改路径 / 删东西的结构操作(改名 / 移动 / 删除 / 回收站)。 */
-export const STRUCTURE_OPS = ['renamePage', 'renamePageFile', 'renameDbFile', 'movePage', 'renameFolder', 'moveFolder', 'deletePage', 'deleteFolder', 'trashEntry', 'restoreTrash'] as const
+export const STRUCTURE_OPS = ['renamePage', 'renamePageFile', 'renameAttachmentFile', 'renameDbFile', 'movePage', 'renameFolder', 'moveFolder', 'deletePage', 'deleteFolder', 'trashEntry', 'restoreTrash'] as const
 
 /** 把桥上的结构操作排进一条**库级有序队列**(G2-04 复核 P1):一次结构变更连同它的全库链接重写跑完,下一次才开始。
  *  否则 B→C 的重写还在跑,C→D 已按「页表里没有 B」扫完 → 前一次随后写入的 [[C]] 指向已不存在的 C,静默断链。

@@ -83,6 +83,20 @@ const boot = async (files: Record<string, string>) => {
 }
 
 describe('mobile bridge: rename / move rewrites [[links]] (G2-04)', () => {
+  it('renames an attachment, updates its embed and refuses to overwrite a sibling', async () => {
+    const { bridge, external } = await boot({
+      'A.md': '![[assets/image.png|200]]\n![](assets/image.png)',
+      'assets/image.png': 'original bytes',
+      'assets/existing.png': 'existing bytes',
+    })
+    await expect(bridge.renameAttachmentFile!('assets/image.png', 'existing')).rejects.toThrow()
+    expect(disk.get('assets/existing.png')).toBe('existing bytes')
+    expect(await bridge.renameAttachmentFile!('assets/image.png', 'renamed')).toEqual({ newPath: 'assets/renamed.png' })
+    expect(disk.get('assets/image.png')).toBeUndefined()
+    expect(disk.get('assets/renamed.png')).toBe('original bytes')
+    expect(disk.get('A.md')).toBe('![[assets/renamed.png|200]]\n![](assets/renamed.png)')
+    expect(external).toEqual(['A.md'])
+  })
   it('renamePageFile B → C:引用跟到新名,改写过的笔记经 onExternalChange 通知', async () => {
     const { bridge, external } = await boot({ 'A.md': 'see [[B]] and [[B#H]] and ![[B|300]]\n', 'B.md': 'b\n', 'Other.md': '[[Z]]\n' })
     expect(await bridge.renamePageFile('B.md', 'C')).toBe('C.md')

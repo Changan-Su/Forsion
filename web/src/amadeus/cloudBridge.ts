@@ -60,6 +60,7 @@ import { hasTagFilter, parseSearchQuery, tagSearchRemote } from '@amadeus-shared
 import { sliceEmbedSubpath, splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { findEmbedBlock } from './shareBridge'
 import { movedUnder, propagateNoteRenames, queueStructureOps, rewriteExistingFiles, type RenamePropagationIO } from '@amadeus-shared/propagateNoteRenames'
+import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
 import { createCloudHttp, is404, isConflict409, isVaultDeleted, isVaultMoved, HttpError, type CloudHttp } from './cloudHttp'
 import { startCloudEvents } from './cloudEvents'
@@ -1568,7 +1569,7 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
     let paths: Promise<Set<string>> | null = null
     const known = folder ? undefined : await refCandidates(pairs)
     let only = known && new Set(known.keys())
-    if (only && Object.keys(pairs).some(p => pagesBefore.includes(p))) {
+    if (only) {
       try {
         // The wiki index omits Markdown links. Both inline destinations and reference definitions
         // can encode the complete filename, so search for their literal delimiters.
@@ -2501,6 +2502,31 @@ export function createCloudAmadeusBridge(cfg: CloudBridgeCfg): AmadeusApi & { ac
       })
     },
 
+    renameAttachmentFile: async (oldPath, name) => {
+      const newPath = attachmentRenamePath(oldPath, name)
+      if (!newPath) throw new Error(translate('entryRename.invalidAttachmentName'))
+      if (newPath === oldPath) return { newPath }
+      const treeBefore = await enqueue([oldPath, newPath], async () => {
+        await ensureVault()
+        const tree = await fetchTree(true)
+        if (!tree.files.some(f => f.path === oldPath)) throw new Error(translate('amxbridge.fileMissing'))
+        try {
+          const moved = await moveFile(oldPath, newPath)
+          migrateSeq(oldPath, newPath, moved.seq)
+        } catch (e) {
+          if (isConflict409(e, 'EXISTS')) throw new Error(translate('amxbridge.fileExists'))
+          throw e
+        }
+        invalidateTree()
+        return tree
+      })
+      try {
+        await propagateRenames({ [oldPath]: newPath }, treeBefore.pages.filter(visiblePage), undefined, treeBefore)
+      } catch (err) {
+        return { newPath, rewriteError: err instanceof Error ? err.message : String(err) }
+      }
+      return { newPath }
+    },
     renameDbFile: async (oldPath, newBaseName) => {
       const oldRel = oldPath.replace(/\\/g, '/')
       const base = newBaseName.trim().replace(/[\\/]/g, '').replace(/\.db$/i, '')

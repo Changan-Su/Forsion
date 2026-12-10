@@ -54,7 +54,7 @@ export const VAULT_RPC_ALLOW: ReadonlySet<string> = new Set([
   IPC.moveFolder, IPC.trashEntry, IPC.listTrash, IPC.restoreTrash, IPC.deleteTrashEntry,
   IPC.emptyTrash, IPC.pageIcons, IPC.fetchLinkMeta, IPC.searchImages, IPC.dbRead, IPC.dbWrite,
   IPC.dbWriteCas, IPC.drawingRead, IPC.drawingWrite, IPC.readTextFile, IPC.writeTextFile,
-  IPC.listPageProps, IPC.setPageFrontmatter, IPC.renamePageFile, IPC.renameDbFile,
+  IPC.listPageProps, IPC.setPageFrontmatter, IPC.renamePageFile, IPC.renameAttachmentFile, IPC.renameDbFile,
   IPC.pluginDataRead, IPC.pluginDataWrite, IPC.patchMark,
 ])
 

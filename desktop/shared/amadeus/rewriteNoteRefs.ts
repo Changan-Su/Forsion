@@ -11,6 +11,8 @@
 import { rewriteMarkdownNoteLinks } from './markdownNoteRenames'
 import { mapOutsideFences, outsideCodeSpans, resolvePageName } from './links'
 import type { fileRenameTargets } from './fileRenameTargets'
+import { isDrawingPath } from './excalidraw/format'
+import { isMediaPath, isPdfLinkInner } from './pdfLink'
 
 export interface NoteRenamePlan {
   /** 旧页面路径 → 新页面路径(vault 相对、POSIX 分隔、含 .md)。文件夹操作 = 树下每页一对。 */
@@ -44,9 +46,11 @@ export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: str
       const { note, suffix } = splitInner(inner)
       const name = note.trim()
       if (!name) return m // [[#锚]] / ![[#块]]:本页内引用,无笔记名
-      const was = resolvePageName(name, before, srcBefore)
+      // PDF, media and whiteboard links resolve as files before looking at similarly named notes.
+      const fileFirst = plan.fileTarget && (isPdfLinkInner(name) || isMediaPath(name) || isDrawingPath(name))
+      const was = fileFirst ? null : resolvePageName(name, before, srcBefore)
       if (!was) {
-        const target = plan.fileTarget?.(name, srcBefore, srcAfter, bang === '!', candidate => !!resolvePageName(candidate, after, srcAfter))
+        const target = plan.fileTarget?.(name, srcBefore, srcAfter, bang === '!', candidate => !fileFirst && !!resolvePageName(candidate, after, srcAfter))
         return target ? `${bang}[[${target}${suffix}]]` : m
       }
       if (filesOnly) return m

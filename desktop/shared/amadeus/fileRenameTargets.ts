@@ -1,4 +1,5 @@
 import { normPath, relPath } from './assets'
+import { resolveVaultPath } from './vaultPath'
 
 /** List only non-page files. Paths here are never treated as documents to read or rewrite. */
 export function fileRenameTargets(
@@ -13,11 +14,15 @@ export function fileRenameTargets(
   const dir = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')))
   function index(paths: readonly string[]) {
     const exact = new Set(paths)
+    const byName = new Map<string, string[]>()
     // A basename collision has different winners for a link and an embed, and across hosts.
     const bare = new Map<string, string | null>()
     for (const path of paths) {
       const name = leaf(path).toLowerCase()
       bare.set(name, bare.has(name) ? null : path)
+      const matches = byName.get(name) ?? []
+      matches.push(path)
+      byName.set(name, matches)
     }
     return (target: string, page: string, embed: boolean): string | null => {
       const qualified = target.includes('/')
@@ -25,13 +30,18 @@ export function fileRenameTargets(
       const names = [target]
       // Excalidraw and registered compound document types allow omission of the final .md.
       if (!/\.md$/i.test(target) && /\.[\w-]+$/.test(target)) names.push(target + '.md')
+      if (!embed) {
+        for (const name of names) {
+          const match = resolveVaultPath(name, byName.get(leaf(name).toLowerCase()) ?? [], page)
+          if (match) return match
+        }
+        return null
+      }
       for (const name of names) {
         if (qualified) {
           if (exact.has(name)) candidates.add(name)
-          if (embed) {
-            const local = normPath(dir(page) + '/' + name)
-            if (exact.has(local)) candidates.add(local)
-          }
+          const local = normPath(dir(page) + '/' + name)
+          if (exact.has(local)) candidates.add(local)
         } else {
           const hit = bare.get(name.toLowerCase())
           if (hit === null) return null
