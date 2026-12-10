@@ -42,11 +42,11 @@ async function clickText(page, selector, end = false) {
 async function main() {
   const browser = await chromium.launch({ executablePath: chromiumPath(), headless: true })
   const errors = []
-  const fresh = async (seed, locale = 'zh-CN') => {
+  const fresh = async (seed, locale = 'zh-CN', selector = FOLD) => {
     const p = await browser.newPage({ locale, viewport: { width: 1200, height: 860 } })
     p.on('pageerror', (e) => errors.push(e.message))
     await p.goto(`${URL}?upage&upane&useed=${encodeURIComponent(seed)}`)
-    await p.waitForSelector(FOLD)
+    await p.waitForSelector(selector)
     return p
   }
   const saved = async (p) => {
@@ -242,7 +242,7 @@ async function main() {
       await p.close()
     }
 
-    p = await fresh('Start\n\n> [!note]- Test\n>\n> alpha**secret**omega\n\nEnd')
+    p = await fresh('Start\n\n> [!note]- Test\n>\n> alpha**secret**omega\n\nEnd', 'zh-CN', '.callout-note')
     await p.evaluate(() => window.__openFind({ replace: true }))
     const query = p.locator('.amx-findbar input').first()
     const count = p.locator('.amx-findbar-count')
