@@ -7126,8 +7126,10 @@ app.on('before-quit', (e) => {
     e.preventDefault()
     exitChain = Promise.all([flushing, saving])
       .then(() => { const now = backend.getStatus().state; return now === 'ready' || now === 'starting' ? backend.stop('app_quit') : undefined })
-      .then(() => flushSyncRecords().catch(() => {})) // 关引擎期间交来的同步记录也落盘
-      .finally(() => app.exit(0))
+      .finally(async () => {
+        await flushSyncRecords().catch(() => {}) // 关引擎期间交来的同步记录也落盘
+        app.exit(0)
+      })
     void exitChain
   }
 })
