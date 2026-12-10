@@ -27,13 +27,14 @@ root = Path("downloads")
 root.mkdir()
 
 def api(endpoint):
-    for attempt in range(3):
+    # A temporary GitHub gateway outage can span several producer polling intervals.
+    for attempt in range(7):
         try:
             return json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/{endpoint}"]))
-        except subprocess.CalledProcessError:
-            if attempt == 2:
+        except (subprocess.CalledProcessError, json.JSONDecodeError):
+            if attempt == 6:
                 raise
-            time.sleep(2 ** attempt)
+            time.sleep(min(2 ** (attempt + 1), 32))
 
 
 workflow_id = api("actions/workflows/build-desktop.yml")["id"]
