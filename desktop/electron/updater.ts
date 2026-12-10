@@ -16,9 +16,7 @@
  * 所有状态广播 'updater:status' 给渲染层;dev 未打包态统一 no-op 返回 phase:'unsupported'。
  */
 import { app, BrowserWindow, shell, autoUpdater as nativeUpdater } from 'electron'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { pathToFileURL } from 'node:url'
+import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import electronUpdater from 'electron-updater'
 import { CancellationToken } from 'builder-util-runtime'
@@ -108,9 +106,9 @@ let macSelfOk = false
 let macSelfBroken = false
 let squirrelReady = false
 /** prepareInstall 进行中:Squirrel 的报错由它处理,别广播 */
-let staging: Promise<boolean> | null = null
-/** The accepted, checksum-verified download from electron-updater. */
-let downloaded: { version: string; file: string } | null = null
+let staging = false
+/** Version of the package electron-updater last reported downloaded (and we accepted). */
+let downloadedVersion: string | null = null
 /** 下载前在卡片上手动换过源:只管这一版,之后的定时 / 唤醒检查照样先钉这一边(换了版本就作废)。不落盘,设置里的下载来源不变。 */
 let chosenSource: { version: string; src: UpdateSource } | null = null
 /** switchUpdateSource 在下载前重新钉源:这期间的 update-available 只改来源和大小,不当成新的「有新版」重播一遍 */
@@ -345,7 +343,7 @@ function ensureWired(): void {
   autoUpdater.on('update-downloaded', (info) => {
     // 取消赶不上收尾(校验 / 改名)时 electron-updater 仍会报完成:作废了的(target 已清 / 版本对不上)不认
     if (dl?.dropped || !target || info.version !== target.version) return
-    downloaded = { version: info.version, file: info.downloadedFile }
+    downloadedVersion = info.version
     broadcast({ ...lastStatus, phase: 'downloaded', version: info.version, source: feedSource ?? undefined, fallbackFrom: undefined, canSwitch: false })
   })
   autoUpdater.on('error', (err) => {
@@ -540,7 +538,7 @@ export function channelChanged(beta: boolean): void {
   if (beta || !target || !isPrerelease(target.version) || staging || squirrelReady) return
   if (dl) { dl.dropped = true; dl.token.cancel() }
   target = null
-  downloaded = null
+  downloadedVersion = null
   broadcast({ phase: 'idle' })
 }
 
@@ -643,24 +641,14 @@ export function canInstallUpdate(): boolean {
  */
 export async function prepareInstall(): Promise<boolean> {
   if (process.platform !== 'darwin') return true
-  if (!canInstallUpdate() || lastStatus.phase !== 'downloaded' || !downloaded || downloaded.version !== lastStatus.version) return false
+  if (!canInstallUpdate() || lastStatus.phase !== 'downloaded') return false
   if (squirrelReady) return true
-  if (!staging) staging = stageMacUpdate(downloaded.file).finally(() => { staging = null })
-  return staging
-}
-
-async function stageMacUpdate(zip: string): Promise<boolean> {
-  let feedDir: string | undefined
+  staging = true
   broadcast({ ...lastStatus, preparing: true })
   try {
     // 检查时探的结果可能过时了(装好后被改成只读 / 挪进没权限的地方):Squirrel 遇到不可写会改走提权 ShipIt,我们只走普通用户这条
     const now = await probeMacSelfInstall(app.getPath('exe'))
     if (!now.ok) throw new Error(`mac self-install no longer possible: ${now.reason}`)
-    // Squirrel accepts a local ZIP URL. Hand it the same verified cache file without
-    // streaming it through electron-updater's HTTP proxy. Squirrel still verifies the signed bundle.
-    feedDir = await mkdtemp(join(tmpdir(), 'forsion-mac-update-'))
-    const feed = join(feedDir, 'feed.json')
-    await writeFile(feed, JSON.stringify({ url: pathToFileURL(zip).href }), { mode: 0o600 })
     // 不设超时:Squirrel 取包验签解包这一步没法取消,超时后它照样可能取好(下次退出就装)或报错,界面会对不上。
     // 等它给出结果,期间应用照常可用(后端没停),按钮显示「准备安装…」(Codex 评审)。
     await new Promise<void>((ok, fail) => {
@@ -677,10 +665,7 @@ async function stageMacUpdate(zip: string): Promise<boolean> {
       nativeUpdater.on('update-downloaded', onReady)
       nativeUpdater.on('update-not-available', onNone)
       nativeUpdater.on('error', onError)
-      try {
-        nativeUpdater.setFeedURL({ url: pathToFileURL(feed).href })
-        nativeUpdater.checkForUpdates()
-      } catch (err) { done(err) }
+      try { nativeUpdater.checkForUpdates() } catch (err) { done(err) }
     })
     squirrelReady = true
     broadcast({ ...lastStatus, preparing: false })
@@ -690,7 +675,7 @@ async function stageMacUpdate(zip: string): Promise<boolean> {
     degradeToManual()
     return false
   } finally {
-    if (feedDir) await rm(feedDir, { recursive: true, force: true }).catch(() => {})
+    staging = false
   }
 }
 
@@ -716,8 +701,8 @@ export type PinRefusal = 'unsupported' | 'not_downloaded' | 'version_mismatch'
 /** Downloaded, verified and installable right now, and it is exactly `version`. Synchronous: no await between check and use. */
 function pinnable(version: string): PinRefusal | null {
   if (!canInstallUpdate()) return 'unsupported'
-  if (lastStatus.phase !== 'downloaded' || dl || !target || !downloaded) return 'not_downloaded'
-  if (target.version !== version || downloaded.version !== version || lastStatus.version !== version) return 'version_mismatch'
+  if (lastStatus.phase !== 'downloaded' || dl || !target || !downloadedVersion) return 'not_downloaded'
+  if (target.version !== version || downloadedVersion !== version || lastStatus.version !== version) return 'version_mismatch'
   return null
 }
 

@@ -64,13 +64,15 @@ function verifyOwner(engine, pid) {
 }
 
 async function measure(port, version, trace, expectedEngine) {
-  const old = await chromium.connectOverCDP(await endpoint(port))
+  const oldEndpoint = await until(() => endpoint(port).catch(() => null), 'original app debugger', 10000)
+  const old = await chromium.connectOverCDP(oldEndpoint)
   let next
   try {
     const page = old.contexts()[0].pages().find(p => mainDocument(p))
     assert(page, 'Open the main window of the disposable installation')
     const url = mainDocument(page)
     const oldPid = await desktopPid(old)
+    assert(nativeWindowShown(trace, oldPid, url), 'Original main window must be shown and enabled')
     const oldVersion = await page.evaluate(() => window.tangu.appVersion())
     assert.notEqual(oldVersion, version)
     const status = await page.evaluate(() => window.tangu.getUpdaterStatus())

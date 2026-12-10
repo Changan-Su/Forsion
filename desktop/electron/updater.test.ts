@@ -1,5 +1,3 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { fileURLToPath, pathToFileURL } from 'node:url'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const updater = vi.hoisted(() => ({
@@ -12,7 +10,6 @@ const updater = vi.hoisted(() => ({
   current: '2.13.3',
   macSelf: { ok: false, reason: 'not-developer-id' },
   quitAndInstall: vi.fn(),
-  nativeFeeds: [] as Array<{ path: string; zip: string }>,
   native: new Map<string, Set<(...args: any[]) => void>>(),
   /** Squirrel.Mac 取包验签的结果:'update-downloaded' 成,'error' 验签没过 */
   squirrel: 'update-downloaded' as 'update-downloaded' | 'error',
@@ -41,10 +38,6 @@ vi.mock('electron', () => ({
   // Squirrel.Mac(Electron 原生 autoUpdater)
   autoUpdater: {
     on: (name: string, cb: any) => { if (!updater.native.has(name)) updater.native.set(name, new Set()); updater.native.get(name)!.add(cb) },
-    setFeedURL: ({ url }: { url: string }) => {
-      const path = fileURLToPath(url)
-      updater.nativeFeeds.push({ path, zip: JSON.parse(readFileSync(path, 'utf8')).url })
-    },
     removeListener: (name: string, cb: any) => { updater.native.get(name)?.delete(cb) },
     checkForUpdates: () => { setTimeout(() => emitNative(updater.squirrel, ...(updater.squirrel === 'error' ? [new Error('Code signature did not pass validation')] : [])), 0) },
   },
@@ -74,7 +67,7 @@ vi.mock('electron-updater', () => ({ default: { autoUpdater: {
     return { isUpdateAvailable: true, updateInfo: { version } }
   },
   quitAndInstall: updater.quitAndInstall,
-  downloadUpdate: (token: any) => (updater.download.shift() ?? (async () => updater.events.get('update-downloaded')!({ version: '2.13.4', downloadedFile: '/cache/Forsion #测试.zip' })))(token),
+  downloadUpdate: (token: any) => (updater.download.shift() ?? (async () => updater.events.get('update-downloaded')!({ version: '2.13.4' })))(token),
 } } }))
 vi.mock('./distribution', () => ({ BUNDLE_EXTEND: true }))
 vi.mock('./websiteUpdateProvider', () => ({ WebsiteUpdateProvider: class {} }))
@@ -93,7 +86,6 @@ beforeEach(() => {
   updater.events.clear(); updater.feeds.length = 0; updater.sent.length = 0; updater.download.length = 0; updater.reject = false; answers.clear()
   updater.beta = false; updater.current = '2.13.3'
   updater.macSelf = { ok: false, reason: 'not-developer-id' }; updater.quitAndInstall.mockClear(); updater.native.clear()
-  updater.nativeFeeds.length = 0
   updater.squirrel = 'update-downloaded'; updater.opened.length = 0; updater.checkFails = false; updater.relaunched = 0; updater.sourcePref = 'auto'
   updater.noDiff.length = 0; updater.failProvider = null; updater.checkGate = null; updater.estimate = null; updater.estimates = 0; updater.diffBase = true
   Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
@@ -227,7 +219,7 @@ it('turning beta off drops a downloaded prerelease so the next check offers stab
   answers.set('/website/config', site({ version: '2.13.3' }))
   answers.set('/auth/region', { country: 'GB', mainland_china: false })
   answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.1', prerelease: true }])
-  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1', downloadedFile: '/cache/beta.zip' }))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1' }))
   const { checkForUpdates, downloadUpdate, channelChanged } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.14.0-beta.1' })
   await downloadUpdate()
@@ -266,7 +258,7 @@ it('a late "downloaded" event for a dropped prerelease is ignored (Codex review)
   const downloading = downloadUpdate()
   await new Promise((r) => setTimeout(r, 0))
   channelChanged(false)
-  updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1', downloadedFile: '/cache/beta.zip' }) // 取消没赶上收尾
+  updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1' }) // 取消没赶上收尾
   finish()
   await downloading
   expect(getUpdaterStatus()).toMatchObject({ phase: 'idle' })
@@ -304,11 +296,7 @@ it('Developer ID mac abroad: downloads the zip feed from GitHub, stages Squirrel
   await downloadUpdate()
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', version: '2.13.4' })
   expect(canInstallUpdate()).toBe(true)
-  expect(updater.nativeFeeds).toEqual([])
-  expect(await Promise.all([prepareInstall(), prepareInstall()])).toEqual([true, true])
-  expect(updater.nativeFeeds).toHaveLength(1)
-  expect(updater.nativeFeeds[0].zip).toBe(pathToFileURL('/cache/Forsion #测试.zip').href)
-  expect(existsSync(updater.nativeFeeds[0].path)).toBe(false)
+  expect(await prepareInstall()).toBe(true)
   expect(updater.sent).toContainEqual(expect.objectContaining({ phase: 'downloaded', preparing: true }))
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', preparing: false })
   installUpdate()
@@ -399,7 +387,7 @@ it('Developer ID mac: a staged beta survives turning beta off, and a Squirrel er
   answers.set('/website/config', mac({ version: '2.13.3' }))
   answers.set('/auth/region', { country: 'GB', mainland_china: false })
   answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.1', prerelease: true }])
-  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1', downloadedFile: '/cache/beta.zip' }))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1' }))
   const { checkForUpdates, downloadUpdate, prepareInstall, channelChanged, installUpdate, getUpdaterStatus } = await import('./updater')
   await checkForUpdates()
   await downloadUpdate()
@@ -649,7 +637,7 @@ it('Developer ID mac in mainland on beta: the website has no such version, so th
   answers.set('/releases?per_page=', [{ tag_name: 'v2.13.5-beta.1' }])
   const { checkForUpdates, downloadUpdate, getUpdaterStatus } = await import('./updater')
   expect(await checkForUpdates()).toMatchObject({ phase: 'available', version: '2.13.5-beta.1', source: 'github', manualInstall: false, autoDownload: true })
-  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5-beta.1', downloadedFile: '/cache/beta.zip' }))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.13.5-beta.1' }))
   await downloadUpdate({ auto: true, version: '2.13.5-beta.1' })
   expect(getUpdaterStatus()).toMatchObject({ phase: 'downloaded', source: 'github' })
 })
@@ -660,7 +648,7 @@ const downloadedBeta = async () => {
   answers.set('/website/config', site({ version: '2.13.3' }))
   answers.set('/auth/region', { country: 'GB', mainland_china: false })
   answers.set('/releases?per_page=', [{ tag_name: 'v2.14.0-beta.1', prerelease: true }])
-  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1', downloadedFile: '/cache/beta.zip' }))
+  updater.download.push(async () => updater.events.get('update-downloaded')!({ version: '2.14.0-beta.1' }))
   const mod = await import('./updater')
   await mod.checkForUpdates()
   await mod.downloadUpdate()
@@ -784,7 +772,7 @@ it('a download clicked while the card is still switching waits for the switch an
   updater.checkGate = new Promise<void>((r) => { release = r })
   let switchedFirst: boolean | null = null
   let released = false
-  updater.download.push(async () => { switchedFirst = released; updater.events.get('update-downloaded')!({ version: '2.13.4', downloadedFile: '/cache/Forsion #测试.zip' }) })
+  updater.download.push(async () => { switchedFirst = released; updater.events.get('update-downloaded')!({ version: '2.13.4' }) })
   const switching = switchUpdateSource()
   const downloading = downloadUpdate() // 用户在 GitHub 的 yml 回来之前就点了「下载」
   await flush()

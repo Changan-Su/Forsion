@@ -127,13 +127,7 @@ module.exports = {
     })),
     ...(product.agentBackend
       ? [
-          {
-            from: '../tangu-agent/dist',
-            to: 'tangu-server/dist',
-            // Squirrel stages the ZIP and ShipIt copies the staged bundle. The TypeScript sources
-            // referenced by these maps live in the npm package. Keep the SDK declarations.
-            filter: ['**/*', '!**/*.js.map', '!**/*.d.ts.map'],
-          },
+          { from: '../tangu-agent/dist', to: 'tangu-server/dist' },
           {
             from: '../tangu-agent/node_modules',
             to: 'tangu-server/node_modules',
