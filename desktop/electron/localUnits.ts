@@ -11,6 +11,7 @@
  *   · 标记文件分四种:不存在(ENOENT / ENOTDIR)、有效、对不上(别的 id / 通道)、读不出(没权限、坏 JSON)。
  *     只有「不存在」才可能当搬家;读不出一律当「不知道」,不据此改名册。名册里那一条照样留着,不替用户删。
  */
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import {
   accessSync, closeSync, constants as fsConstants, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync,
@@ -208,37 +209,45 @@ function reclaimIfStale(lock: string, o: RegistryLockOptions): void {
   try { rmSync(aside, { force: true }) } catch { /* 留个孤儿文件,不影响锁 */ }
 }
 
-/** 持名册锁跑一段**同步**的读改写(持锁期间不让出事件循环)。等锁超过 5 秒抛错,绝不无锁硬写。 */
-export async function withRegistryLock<T>(file: string, fn: (mine: () => boolean) => T, o: RegistryLockOptions = {}): Promise<T> {
+function tryRegistryLock(file: string, o: RegistryLockOptions = {}): { mine(): boolean; release(): void } | null {
   const lock = `${file}.lock`
   const token = `${process.pid}-${randomUUID()}`
-  const deadline = Date.now() + (o.waitMs ?? REGISTRY_LOCK_WAIT_MS)
   mkdirSync(dirname(file), { recursive: true })
-  for (;;) {
-    let fd: number
-    try {
-      fd = openSync(lock, 'wx')
-    } catch (e) {
-      if (!LOCK_BUSY.has((e as NodeJS.ErrnoException).code ?? '')) throw e
-      reclaimIfStale(lock, o)
-      if (Date.now() > deadline) throw new Error(`${basename(file)} is locked by another Forsion process`)
-      await new Promise((r) => setTimeout(r, 10))
-      continue
-    }
-    try { writeSync(fd, token) } catch (e) {
-      try { closeSync(fd) } catch { /* ignore */ }
-      rmSync(lock, { force: true })
-      throw e
-    }
-    closeSync(fd)
-    break
-  }
-  const mine = (): boolean => { try { return readFileSync(lock, 'utf8') === token } catch { return false } }
+  let fd: number
   try {
-    return fn(mine)
-  } finally {
-    try { if (mine()) rmSync(lock, { force: true }) } catch { /* 删不掉就留给陈旧回收 */ }
+    fd = openSync(lock, 'wx')
+  } catch (e) {
+    if (!LOCK_BUSY.has((e as NodeJS.ErrnoException).code ?? '')) throw e
+    reclaimIfStale(lock, o)
+    return null
   }
+  try { writeSync(fd, token) } catch (e) {
+    try { closeSync(fd) } catch { /* ignore */ }
+    rmSync(lock, { force: true })
+    throw e
+  }
+  closeSync(fd)
+  const mine = (): boolean => { try { return readFileSync(lock, 'utf8') === token } catch { return false } }
+  return {
+    mine,
+    release() { try { if (mine()) rmSync(lock, { force: true }) } catch { /* 删不掉就留给陈旧回收 */ } },
+  }
+}
+
+async function acquireRegistryLock(file: string, o: RegistryLockOptions = {}): Promise<NonNullable<ReturnType<typeof tryRegistryLock>>> {
+  const deadline = Date.now() + (o.waitMs ?? REGISTRY_LOCK_WAIT_MS)
+  for (;;) {
+    const lock = tryRegistryLock(file, o)
+    if (lock) return lock
+    if (Date.now() > deadline) throw new Error(`${basename(file)} is locked by another Forsion process`)
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+/** 持名册锁跑一段同步的读改写。等锁超过 5 秒抛错。 */
+export async function withRegistryLock<T>(file: string, fn: (mine: () => boolean) => T, o: RegistryLockOptions = {}): Promise<T> {
+  const lock = await acquireRegistryLock(file, o)
+  try { return fn(lock.mine) } finally { lock.release() }
 }
 
 // ── 名册 ─────────────────────────────────────────────────────────────────────────────
@@ -338,9 +347,9 @@ export function sameFolder(a: string, b: string): boolean {
 
 // ── 运行记录 ──────────────────────────────────────────────────────────────────────────
 
-export function writeLocalUnitRunRecord(appData: string, pid: number, startedAt = Date.now()): void {
+export function writeLocalUnitRunRecord(appData: string, pid: number, startedAt = Date.now(), mine?: () => boolean): void {
   mkdirSync(appData, { recursive: true })
-  writeAtomicSync(join(appData, LOCAL_UNIT_RUN_FILE), JSON.stringify({ pid, startedAt }))
+  writeAtomicSync(join(appData, LOCAL_UNIT_RUN_FILE), JSON.stringify({ pid, startedAt }), mine)
 }
 /** 只删自己写的那份(pid 对得上);同步,能在 process 'exit' 里调。 */
 export function clearLocalUnitRunRecord(appData: string, pid: number): void {
@@ -368,17 +377,93 @@ export type LocalUnitRunState = { state: 'running'; pid: number } | { state: 'st
  * 记录读不出 / 写坏了 = unknown(不知道 ≠ 没在跑:装更新与「从列表移除」都按在跑处理)。
  * 文件夹 Unit 启动时写不进运行记录就不往下跑(main.ts),所以「没有记录」才敢当没在跑。
  */
-export function localUnitRunState(appData: string, alive: (pid: number) => boolean = pidAlive): LocalUnitRunState {
+type UnitRunRecord = { state: 'record'; pid: number; raw: string }
+type UnitRunRead = UnitRunRecord | Exclude<LocalUnitRunState, { state: 'running' }>
+
+function readLocalUnitRunRecord(appData: string): UnitRunRead {
   let raw: string
   try { raw = readFileSync(join(appData, LOCAL_UNIT_RUN_FILE), 'utf8') } catch (e) {
     const code = (e as NodeJS.ErrnoException).code
     return code === 'ENOENT' || code === 'ENOTDIR' ? { state: 'stopped' } : { state: 'unknown', error: (e as Error).message }
   }
-  let pid: unknown
-  try { pid = (JSON.parse(raw) as { pid?: unknown })?.pid } catch (e) { return { state: 'unknown', error: `invalid JSON: ${(e as Error).message}` } }
+  let record: { pid?: unknown } | null
+  try { record = JSON.parse(raw) } catch (e) { return { state: 'unknown', error: `invalid JSON: ${(e as Error).message}` } }
+  const pid = record?.pid
   if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0) return { state: 'unknown', error: 'run record has no pid' }
-  return alive(pid) ? { state: 'running', pid } : { state: 'stopped' }
+  return { state: 'record', pid, raw }
 }
+
+export function localUnitRunState(appData: string, alive: (pid: number) => boolean = pidAlive): LocalUnitRunState {
+  const record = readLocalUnitRunRecord(appData)
+  if (record.state !== 'record') return record
+  return alive(record.pid) ? { state: 'running', pid: record.pid } : { state: 'stopped' }
+}
+
+/** Every running Unit was started with this literal switch. Unknown command
+ * line data stays busy. This does not rely on the wall clock or PID age. */
+function processCommandLine(pid: number): Promise<string | null> {
+  const windows = process.platform === 'win32'
+  const exe = windows ? 'powershell.exe' : '/bin/ps'
+  const args = windows
+    ? ['-NoProfile', '-NonInteractive', '-Command',
+        `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop).CommandLine`]
+    : ['-ww', '-o', 'command=', '-p', String(pid)]
+  return new Promise((resolve) => {
+    execFile(exe, args, { windowsHide: true, timeout: 4_000 }, (err, stdout) => {
+      resolve(err ? null : stdout.trim() || null)
+    })
+  })
+}
+
+export async function localUnitsRunning(
+  file: string, commandLine: (pid: number) => Promise<string | null> = processCommandLine,
+): Promise<boolean> {
+  const read = readLocalUnitRegistry(file)
+  if (read.state !== 'ok') return true
+  for (const unit of read.registry.units) {
+    const appData = localUnitPaths(unit.path).appData
+    const record = readLocalUnitRunRecord(appData)
+    if (record.state === 'unknown') return true
+    if (record.state !== 'record' || !pidAlive(record.pid)) continue
+    const argv = await commandLine(record.pid)
+    // Leave records alone if command-line information is unavailable. The only
+    // flagged value we search for is the Unit's validated ASCII UUID.
+    if (!argv || argv.toLowerCase().includes(`${LOCAL_UNIT_ARG}=${unit.id}`.toLowerCase())) return true
+    // The process probe ran outside the lock. A new Unit may have replaced the record.
+    const unchanged = await withRegistryLock(file, (mine) => {
+      const now = readLocalUnitRunRecord(appData)
+      if (now.state === 'stopped') return true
+      if (now.state !== 'record' || now.raw !== record.raw || !mine()) return false
+      rmSync(join(appData, LOCAL_UNIT_RUN_FILE), { force: true })
+      return true
+    })
+    if (!unchanged) return true
+  }
+  return false
+}
+
+/** Prevent a shortcut launch between the last Unit check and the installer call.
+ * A Windows hand-off keeps this owner lock until the old app actually exits. */
+export async function reserveLocalUnitInstall(file: string): Promise<{ release(): void } | null> {
+  const lock = await acquireRegistryLock(file)
+  try {
+    const read = readLocalUnitRegistry(file)
+    if (read.state === 'ok' && read.registry.units.every((u) => localUnitRunState(localUnitPaths(u.path).appData).state === 'stopped') && lock.mine()) {
+      const release = (): void => {
+        process.removeListener('exit', release)
+        lock.release()
+      }
+      process.once('exit', release)
+      return { release }
+    }
+  } catch (err) {
+    lock.release()
+    throw err
+  }
+  lock.release()
+  return null
+}
+
 /** 记录里的 pid 还活着 → pid;别的 → null(只给「显示」用;要做决定的地方用 localUnitRunState)。 */
 export function localUnitRunningPid(appData: string, alive: (pid: number) => boolean = pidAlive): number | null {
   const s = localUnitRunState(appData, alive)
@@ -388,7 +473,7 @@ export function localUnitRunningPid(appData: string, alive: (pid: number) => boo
 // ── 启动时的核对(只读,不建任何目录) ──────────────────────────────────────────────────
 
 /** 启动被拒的原因(各有中英文说明);overlap = 文件夹和默认那台的数据沾边;unwritable = 运行记录写不进去;env_outside = 自己 .env 里的路径指出了文件夹(见 main.ts)。 */
-export type LocalUnitLaunchRefusal = 'bad_arg' | 'registry_unreadable' | 'not_found' | 'missing' | 'mismatch' | 'channel_mismatch' | 'unsafe' | 'overlap' | 'unwritable' | 'env_outside'
+export type LocalUnitLaunchRefusal = 'bad_arg' | 'registry_unreadable' | 'not_found' | 'missing' | 'mismatch' | 'channel_mismatch' | 'unsafe' | 'overlap' | 'unwritable' | 'env_outside' | 'registry_busy'
 export type LocalUnitLaunch =
   | { ok: true; id: string; marker: LocalUnitMarker; paths: LocalUnitPaths }
   | { ok: false; reason: LocalUnitLaunchRefusal }
@@ -410,6 +495,32 @@ export function resolveLocalUnitLaunch(o: { id: string | null; registryFile: str
   if (!localUnitFolderSafe(dir)) return { ok: false, reason: 'unsafe' }
   if (localUnitOverlap(dir, o.guard)) return { ok: false, reason: 'overlap' }
   return { ok: true, id: o.id, marker: m.marker, paths: localUnitPaths(dir) }
+}
+
+/** Called after acquiring the Unit's Electron singleton, before starting any work.
+ * Resolve again under the registry lock so removal and run publication cannot both win. */
+export function registerLocalUnitRun(
+  options: Parameters<typeof resolveLocalUnitLaunch>[0] & { paths: LocalUnitPaths },
+): LocalUnitLaunchRefusal | null {
+  // The main process must finish registration before Electron becomes ready.
+  // A brief bounded wait lets ordinary concurrent roster edits finish first.
+  const deadline = performance.now() + 500
+  const sleeper = new Int32Array(new SharedArrayBuffer(4))
+  let lock = tryRegistryLock(options.registryFile)
+  while (!lock && performance.now() < deadline) {
+    Atomics.wait(sleeper, 0, 0, 10)
+    lock = tryRegistryLock(options.registryFile)
+  }
+  if (!lock) return 'registry_busy'
+  try {
+    const unit = resolveLocalUnitLaunch(options)
+    if (!unit.ok) return unit.reason
+    if (unit.paths.dir !== options.paths.dir) return 'mismatch'
+    writeLocalUnitRunRecord(unit.paths.appData, process.pid, Date.now(), lock.mine)
+    return null
+  } finally {
+    lock.release()
+  }
 }
 
 // ── 列表 ─────────────────────────────────────────────────────────────────────────────

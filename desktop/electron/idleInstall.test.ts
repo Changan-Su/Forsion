@@ -1,6 +1,6 @@
 /**
  * Unattended, version-bound install (restartGuard.createIdleInstall, main.ts `updater:installIfIdle`): every refusal reason, the
- * order of checks (nothing that can refuse runs after the point of no return), the shared lock with the restart guard, and the
+ * the Windows recheck after engine shutdown, the shared lock with the restart guard, and the
  * cleanup on every refusal (pin, content flush, engine hold).
  */
 import { describe, expect, it, vi } from 'vitest'
@@ -31,24 +31,23 @@ function setup(over: Partial<Parameters<typeof createIdleInstall>[0]> = {}) {
       calls.push(`hold:${ttl}`); state.held = true
       return { ok: true, release: async () => { calls.push('release'); state.held = false } }
     },
-    prepare: async () => { calls.push('prepare'); return true },
     flush: async () => { calls.push('flush'); state.flushed = true; return true },
     resetFlush: () => { calls.push('resetFlush'); state.flushed = false },
     beginQuit: () => { calls.push('beginQuit'); state.quitting = true },
     stopEngine: async () => { calls.push('stopEngine') },
     install: (v) => { calls.push(`install:${v}`); return state.pinned === v },
     quitStarted: async () => { calls.push('quitStarted'); return true },
-    abortQuit: () => { calls.push('abortQuit'); state.quitting = false },
+    abortQuit: () => { calls.push('abortQuit'); state.quitting = false; state.flushed = false },
     ...over,
   }
   return { run: createIdleInstall(deps), calls, state, lock }
 }
 
 describe('installIfIdle', () => {
-  it('success: pin → checks → prepare → flush → hold → stop engine → install the pinned version, in that order', async () => {
+  it('success: pin → checks → flush → hold → stop engine → install the pinned version', async () => {
     const { run, calls, state } = setup()
     expect(await run(ARGS)).toEqual({ ok: true })
-    expect(calls).toEqual(['pin', 'prepare', 'flush', `hold:${IDLE_INSTALL_HOLD_MS}`, 'beginQuit', 'stopEngine', `install:${V}`, 'quitStarted'])
+    expect(calls).toEqual(['pin', 'flush', `hold:${IDLE_INSTALL_HOLD_MS}`, 'beginQuit', 'stopEngine', `install:${V}`, 'quitStarted'])
     expect(state.pinned).toBe(V) // the pin stays through the shutdown
   })
 
@@ -108,17 +107,17 @@ describe('installIfIdle', () => {
     })
   }
 
-  it('mac staging failed → prepare_failed, unpinned, nothing flushed', async () => {
+  it('mac staging failure keeps the engine running', async () => {
     const { run, calls } = setup({ prepare: async () => false })
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'prepare_failed' })
     expect(calls).toEqual(['pin', 'unpin'])
   })
 
-  it('a voice call that started during staging / flush refuses; the flush is reset', async () => {
+  it('a voice call that started during flush refuses and resets the flush', async () => {
     let n = 0
     const { run, calls, state } = setup({ voiceCall: async () => ++n > 1 })
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'voice_call' })
-    expect(calls).toEqual(['pin', 'prepare', 'flush', 'unpin', 'resetFlush'])
+    expect(calls).toEqual(['pin', 'flush', 'unpin', 'resetFlush'])
     expect(state.flushed).toBe(false)
   })
 
@@ -126,7 +125,7 @@ describe('installIfIdle', () => {
     it(`the engine refuses the hold (${reason}) → refused, flush reset, unpinned`, async () => {
       const { run, calls } = setup({ holdEngine: async (): Promise<EngineHold> => ({ ok: false, reason }) })
       expect(await run(ARGS)).toEqual({ ok: false, reason })
-      expect(calls).toEqual(['pin', 'prepare', 'flush', 'unpin', 'resetFlush'])
+      expect(calls).toEqual(['pin', 'flush', 'unpin', 'resetFlush'])
     })
   }
 
@@ -137,7 +136,7 @@ describe('installIfIdle', () => {
       holdEngine: async () => { calls.push('hold'); idle = 3; state.held = true; return { ok: true, release: async () => { calls.push('release'); state.held = false } } },
     })
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'os_active' })
-    expect(calls).toEqual(['pin', 'prepare', 'flush', 'hold', 'release', 'unpin', 'resetFlush'])
+    expect(calls).toEqual(['pin', 'flush', 'hold', 'release', 'unpin', 'resetFlush'])
     expect(state.held).toBe(false)
   })
 
@@ -152,15 +151,40 @@ describe('installIfIdle', () => {
     expect(calls).not.toContain('beginQuit')
   })
 
-  it('a folder Unit started after the first check is caught at the last moment, hold released', async () => {
+  it('a folder Unit started during Windows engine shutdown prevents hand-off', async () => {
     let running = false
-    const { run, calls } = setup({
+    const { run, calls, state } = setup({
       otherInstancesRunning: () => running,
-      holdEngine: async () => { running = true; return { ok: true, release: async () => { calls.push('release') } } },
+      stopEngine: async () => { await Promise.resolve(); running = true },
+      reserveInstall: async () => running ? null : { release: () => {} },
     })
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'engine_busy' })
-    expect(calls).toContain('release')
-    expect(calls).not.toContain('beginQuit')
+    expect(calls).not.toContain('install:' + V)
+    expect(calls).toContain('abortQuit')
+    expect(state.pinned).toBeNull()
+  })
+
+  it('OS activity during engine shutdown releases the launch lease and resumes the engine', async () => {
+    let idle = 900
+    const release = vi.fn()
+    const { run, calls } = setup({
+      osIdleSeconds: () => idle,
+      stopEngine: async () => { await Promise.resolve(); idle = 5 },
+      reserveInstall: async () => ({ release }),
+    })
+    expect(await run(ARGS)).toEqual({ ok: false, reason: 'os_active' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(calls).toContain('abortQuit')
+  })
+
+  it('keeps the Windows launch lock through installer hand-off', async () => {
+    const release = vi.fn()
+    const { run, calls } = setup({
+      reserveInstall: async () => { calls.push('reserveInstall'); return { release } },
+    })
+    expect(await run(ARGS)).toEqual({ ok: true })
+    expect(calls.slice(-4)).toEqual(['stopEngine', 'reserveInstall', 'install:' + V, 'quitStarted'])
+    expect(release).not.toHaveBeenCalled()
   })
 
   it('the pin no longer holds at the last moment → version_mismatch, hold released', async () => {
