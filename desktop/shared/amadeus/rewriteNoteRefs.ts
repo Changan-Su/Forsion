@@ -10,11 +10,14 @@
  */
 import { rewriteMarkdownNoteLinks } from './markdownNoteRenames'
 import { mapOutsideFences, outsideCodeSpans, resolvePageName } from './links'
-import type { fileRenameTargets } from './fileRenameTargets'
+import type { fileRenameTargets, markdownAttachmentTarget } from './fileRenameTargets'
+import { isDrawingPath } from './excalidraw/format'
+import { isMediaPath, isPdfLinkInner } from './pdfLink'
 
 export interface NoteRenamePlan {
   /** 旧页面路径 → 新页面路径(vault 相对、POSIX 分隔、含 .md)。文件夹操作 = 树下每页一对。 */
   fileTarget?: ReturnType<typeof fileRenameTargets>
+  attachmentTarget?: ReturnType<typeof markdownAttachmentTarget>
   pairs: ReadonlyMap<string, string>
   /** 操作前的全量页面表,已排序(resolvePageName 的并列序靠它确定)。 */
   pagesBefore: readonly string[]
@@ -32,7 +35,7 @@ const splitInner = (inner: string): { note: string; suffix: string } => {
 const baseNameNoMd = (p: string): string => (p.split('/').pop() ?? p).replace(/\.md$/i, '')
 
 export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: string, plan: NoteRenamePlan, filesOnly = false): string {
-  if (!filesOnly) source = rewriteMarkdownNoteLinks(source, srcBefore, srcAfter, plan)
+  if (!filesOnly || plan.attachmentTarget) source = rewriteMarkdownNoteLinks(source, srcBefore, srcAfter, plan, filesOnly)
   if (!source.includes('[[')) return source
   const before = plan.pagesBefore as string[]
   const after = plan.pagesAfter as string[]
@@ -44,9 +47,11 @@ export function rewriteNoteRefs(source: string, srcBefore: string, srcAfter: str
       const { note, suffix } = splitInner(inner)
       const name = note.trim()
       if (!name) return m // [[#锚]] / ![[#块]]:本页内引用,无笔记名
-      const was = resolvePageName(name, before, srcBefore)
+      // PDF, media and whiteboard links resolve as files before looking at similarly named notes.
+      const fileFirst = plan.fileTarget && (isPdfLinkInner(name) || isMediaPath(name) || isDrawingPath(name))
+      const was = fileFirst ? null : resolvePageName(name, before, srcBefore)
       if (!was) {
-        const target = plan.fileTarget?.(name, srcBefore, srcAfter, bang === '!', candidate => !!resolvePageName(candidate, after, srcAfter))
+        const target = plan.fileTarget?.(name, srcBefore, srcAfter, bang === '!', candidate => !fileFirst && !!resolvePageName(candidate, after, srcAfter))
         return target ? `${bang}[[${target}${suffix}]]` : m
       }
       if (filesOnly) return m

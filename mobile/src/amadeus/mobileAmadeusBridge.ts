@@ -20,6 +20,7 @@ import { VaultManager } from './vaultManager'
 import { VaultIndex } from './vaultIndex'
 import { installLocalAssetUrls } from './localAssets'
 import { createStructureQueue, propagateNoteRenames, queueStructureOps } from '@amadeus-shared/propagateNoteRenames'
+import { attachmentRenamePath } from '@amadeus-shared/attachmentRenamePath'
 import { checkStrictTextWrite, textFingerprint } from '@amadeus-shared/writeConflict'
 import { toastRenameRewriteFailed } from '@/amadeus/lib/renameLinksToast'
 import { translate } from '@/i18n'
@@ -401,6 +402,19 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       if (rememberOpened) rememberPage(newPath)
       await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
       return newPath
+    },
+    renameAttachmentFile: async (oldPath, name) => {
+      await ensureVault()
+      const newPath = attachmentRenamePath(oldPath, name)
+      if (!newPath) throw new Error(translate('entryRename.invalidAttachmentName'))
+      if (newPath === oldPath) return { newPath }
+      const filesBefore = await vault.listFiles()
+      if (!filesBefore.includes(oldPath)) throw new Error(translate('amxbridge.fileMissing'))
+      if (await vault.pathExists(newPath)) throw new Error(translate('amxbridge.fileExists'))
+      const pagesBefore = await vault.listPages()
+      await vault.moveEntry(oldPath, newPath)
+      await propagateRenames({ [oldPath]: newPath }, pagesBefore, undefined, filesBefore)
+      return { newPath }
     },
     renameDbFile: async (oldPath, newBaseName) => {
       await ensureVault()
