@@ -19,7 +19,7 @@ import { resolveSandboxMode, setupHost, buildBrain, buildMultiAccountBaseBrain, 
 import { startMultiAccountServer } from './multiAccount.js';
 import { isMultiAccount } from '../core/accountScope.js';
 import { phoneMode } from '../core/phoneMode.js';
-import { mountPhoneHumanSync } from './phoneHumanSync.js';
+import { createPhoneHumanSync } from './phoneHumanSync.js';
 import { createMcpManager } from '../mcp/manager.js';
 import { bindPluginMcp } from '../mcp/pluginServers.js';
 import { createEngineManager } from '../engines/index.js';
@@ -182,7 +182,8 @@ async function main(): Promise<void> {
   // Phone mode: the app's native shell stops an idle engine after 10 minutes, but never while a run is going
   // (it reads activeRuns here; the count is not sensitive, the route stays unauthenticated like the rest of /health).
   const phone = phoneMode();
-  const phoneHuman = phone ? mountPhoneHumanSync(app, cfg) : null;
+  const phoneHuman = phone ? createPhoneHumanSync(cfg) : null;
+  if (phoneHuman) app.put('/agent/phone/human-sync', phoneHuman.setPreference);
   app.get('/health', (_req, res) =>
     res.json({ ok: true, mode: 'standalone', sandbox: sandboxMode, version, startedAt, hostShutdown, ...(phone ? { phone: true, activeRuns: activeRunCount() } : {}) }));
   app.post('/agent/amadeus/cutover/:action', ...amadeusSealRoute);

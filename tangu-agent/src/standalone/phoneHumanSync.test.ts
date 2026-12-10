@@ -1,7 +1,7 @@
 import express from 'express';
 import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mountPhoneHumanSync } from './phoneHumanSync.js';
+import { createPhoneHumanSync } from './phoneHumanSync.js';
 import { phoneHumanSyncEnabled, setPhoneHumanSync, syncPhoneHumanWithinBudget, updatePhoneHumanSyncInterval } from '../services/agentFileSync.js';
 import type { StandaloneConfig } from './config.js';
 
@@ -28,7 +28,7 @@ describe('phone human sync lifecycle', () => {
     vi.mocked(phoneHumanSyncEnabled).mockReturnValue(false);
     const app = express();
     app.use(express.json());
-    mountPhoneHumanSync(app, config);
+    app.put('/agent/phone/human-sync', createPhoneHumanSync(config).setPreference);
     const server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
     try {
@@ -57,7 +57,7 @@ describe('phone human sync lifecycle', () => {
     vi.mocked(phoneHumanSyncEnabled).mockReturnValue(true);
     const fetchPolicy = vi.fn(async () => Response.json({ penzorMinIntervalSeconds: 95 }));
     vi.stubGlobal('fetch', fetchPolicy);
-    const lifecycle = mountPhoneHumanSync(express(), config);
+    const lifecycle = createPhoneHumanSync(config);
     expect(syncPhoneHumanWithinBudget).not.toHaveBeenCalled();
     lifecycle.ready();
     await vi.waitFor(() => expect(updatePhoneHumanSyncInterval).toHaveBeenCalledWith(95));

@@ -1,10 +1,10 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Express } from 'express';
+import type { RequestHandler } from 'express';
 import { phoneHumanSyncEnabled, phoneHumanSyncInterval, setPhoneHumanSync, syncPhoneHumanWithinBudget, updatePhoneHumanSyncInterval } from '../services/agentFileSync.js';
 import type { StandaloneConfig } from './config.js';
 import { cloudCredential } from './tokenFile.js';
 
-export function mountPhoneHumanSync(app: Express, cfg: StandaloneConfig) {
+export function createPhoneHumanSync(cfg: StandaloneConfig) {
   const digest = (value: string) => createHash('sha256').update(value).digest();
   const expected = digest(`Bearer ${cfg.localToken}`);
   const tokenSource = cloudCredential(cfg);
@@ -41,7 +41,7 @@ export function mountPhoneHumanSync(app: Express, cfg: StandaloneConfig) {
     }
   };
 
-  app.put('/agent/phone/human-sync', (req, res) => {
+  const setPreference: RequestHandler = (req, res) => {
     if (!cfg.localToken || !timingSafeEqual(expected, digest(req.get('authorization') ?? ''))) {
       res.sendStatus(401);
       return;
@@ -53,8 +53,9 @@ export function mountPhoneHumanSync(app: Express, cfg: StandaloneConfig) {
     if (!on) policyRequest?.abort();
     if (on && !wasOn) void sync();
     res.sendStatus(204);
-  });
+  };
   return {
+    setPreference,
     ready: () => { if (!stopped) void tick(); },
     shutdown: (flush: boolean) => {
       stopped = true;
