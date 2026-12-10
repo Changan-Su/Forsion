@@ -26,6 +26,7 @@ export const DESKTOP_WINDOW_CHANNELS = {
   prepare: 'desktopWindow:prepare',
   setBounds: 'desktopWindow:setBounds',
   passThrough: 'desktopWindow:passThrough',
+  captureCursor: 'desktopWindow:captureCursor',
   released: 'desktopWindow:released',
   close: 'desktopWindow:close',
   closePlugin: 'desktopWindow:closePlugin',

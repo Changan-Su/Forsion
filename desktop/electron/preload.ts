@@ -795,6 +795,8 @@ const api = {
       ipcRenderer.invoke('desktopWindow:prepare', req),
     setBounds: (id: string, rect: Partial<import('../shared/desktopWindow').DesktopRect>): void => ipcRenderer.send('desktopWindow:setBounds', id, rect),
     passThrough: (id: string, ignore: boolean): void => ipcRenderer.send('desktopWindow:passThrough', id, ignore),
+    captureCursor: (id: string, point: import('../shared/desktopWindow').DesktopPoint): Promise<boolean> =>
+      ipcRenderer.invoke('desktopWindow:captureCursor', id, point),
     released: (id: string): void => ipcRenderer.send('desktopWindow:released', id),
     close: (id: string): void => ipcRenderer.send('desktopWindow:close', id),
     closePlugin: (pluginId: string): void => ipcRenderer.send('desktopWindow:closePlugin', pluginId),

@@ -6282,6 +6282,8 @@ app.whenReady().then(async () => {
   ipcMain.handle(DESKTOP_WINDOW_CHANNELS.prepare, (e, raw: unknown) => (isTrustedSender(e) ? desktopWindows().prepare(e.sender, raw) : { ok: false, reason: 'unavailable' }))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.setBounds, (e, id: unknown, rect: unknown) => { if (isTrustedSender(e)) desktopWindows().setBounds(e.sender, id, rect) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.passThrough, (e, id: unknown, ignore: unknown) => { if (isTrustedSender(e)) desktopWindows().passThrough(e.sender, id, ignore) })
+  ipcMain.handle(DESKTOP_WINDOW_CHANNELS.captureCursor, (e, id: unknown, point: unknown) =>
+    isTrustedSender(e) && desktopWindows().captureCursor(e.sender, id, point))
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.released, (e, id: unknown) => { if (isTrustedSender(e)) desktopWindows().released(e.sender, id) })
   ipcMain.on(DESKTOP_WINDOW_CHANNELS.close, (e, id: unknown) => {
     if (isTrustedSender(e) && e.sender === mainWindow?.webContents && typeof id === 'string') desktopWindows().close(id)

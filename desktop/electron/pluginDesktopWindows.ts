@@ -186,8 +186,9 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     const observedAt = Date.now()
     const cursor = source.screenPoint()
     for (const e of entries.values()) {
+      if (!e.ignoring) { e.cursorInside = false; continue }
       const win = e.win
-      const point = win && live(e) && e.ignoring && win.isVisible() ? source.clientPoint(win, cursor) : null
+      const point = win && live(e) && win.isVisible() ? source.clientPoint(win, cursor) : null
       if (point || e.cursorInside) contents.send(DESKTOP_WINDOW_CHANNELS.cursor, e.id, point, observedAt)
       e.cursorInside = point !== null
     }
@@ -196,7 +197,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     const contents = d.mainContents()
     if (d.windowsCursor && contents && !contents.isDestroyed() && !hiddenAll &&
         [...entries.values()].some(e => e.ignoring && live(e) && e.win!.isVisible())) {
-      cursorTimer ??= setInterval(sampleCursor, 50).unref()
+      cursorTimer ??= setInterval(sampleCursor, 16).unref()
     } else if (cursorTimer) {
       clearInterval(cursorTimer)
       cursorTimer = undefined
@@ -340,6 +341,18 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     }
   }
 
+  function captureCursor(sender: WebContents | null | undefined, id: unknown, point: unknown): boolean {
+    if (!isMain(sender) || typeof id !== 'string' || !isObj(point)) return false
+    const e = entries.get(id)
+    const source = d.windowsCursor
+    if (!source || !e?.ignoring || !live(e) || !e.win!.isVisible()) return false
+    // IPC can arrive after the mouse has left the sampled pixel.
+    const current = source.clientPoint(e.win!, source.screenPoint())
+    if (!current || point.x !== current.x || point.y !== current.y) return false
+    passThrough(sender, id, false)
+    return true
+  }
+
   /** 渲染层:一次点按 / 拖动在小窗上结束了。mac 上把这一下激活的 Forsion 交还给原来的应用。 */
   function released(sender: WebContents | null | undefined, id: unknown): void {
     if (!isMain(sender) || typeof id !== 'string' || !mac || !d.mac) return
@@ -415,7 +428,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   }
 
   return {
-    prepare, handleWindowOpen, onDidCreateWindow, setBounds, passThrough, released, close, closePlugin, closeAll, attachMain,
+    prepare, handleWindowOpen, onDidCreateWindow, setBounds, passThrough, captureCursor, released, close, closePlugin, closeAll, attachMain,
     screensChanged, setHidden, hidden: () => hiddenAll, list, grantOf, revoke, clickThrough, persistNow,
     /** 测试用 */
     _entries: entries, _pending: pending,

@@ -71,7 +71,8 @@ async function verifyWindowsNativeInput(app, win, petId) {
     const ownsFocus = async () => (await native('foreground', ['-Window', scene.backdrop])) === 'True'
     const underClicks = () => app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id).webContents.executeJavaScript('window.nativeClicks'), scene.backdropId)
     const petEvents = () => win.evaluate(() => window.__dw['dw-probe'].views[0].nativeInput)
-    const click = (hwnd, x, y) => native('click', ['-Window', hwnd, '-X', String(x), '-Y', String(y)])
+    const click = (hwnd, x, y, hoverMs = 100) =>
+      native('click', ['-Window', hwnd, '-X', String(x), '-Y', String(y), '-HoverMs', String(hoverMs)])
     check('native backdrop starts with actual foreground focus', await ownsFocus())
     await click(scene.pet, 3, 3)
     const empty = await underClicks()
@@ -98,9 +99,16 @@ async function verifyWindowsNativeInput(app, win, petId) {
     check('native click-through resumes immediately after dragging the pet', afterDrag.length === 2 &&
       afterDrag[1].trusted && Math.abs(afterDrag[1].x - (moved.x + 3 - scene.under.x)) <= 2 &&
       Math.abs(afterDrag[1].y - (moved.y + 3 - scene.under.y)) <= 2 && await ownsFocus(), JSON.stringify(afterDrag))
+    // Re-enter the painted region from a genuinely click-through corner, rather than dragging again at the same point.
+    await win.evaluate(() => { window.__dw['dw-probe'].views[0].nativeDrag = false })
+    const beforeReentry = (await petEvents()).length
+    await click(scene.pet, 60, 60, 45)
+    const reentry = (await petEvents()).slice(beforeReentry)
+    check('native painted click after a 45 ms re-entry reaches the plugin and retains foreground focus',
+      reentry.some(e => e.type === 'click' && e.trusted) && (await underClicks()).length === 2 && await ownsFocus(), JSON.stringify(reentry))
     const evidence = path.join(ROOT, 'outputs/desktop-window-native')
     fs.mkdirSync(evidence, { recursive: true })
-    fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged, afterDrag }, null, 2))
+    fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged, afterDrag, reentry }, null, 2))
     await native('capture', ['-Path', path.join(evidence, 'native-desktop.png')])
   } finally {
     await app.evaluate(({ BrowserWindow }, { backdropId, mainId, wasVisible }) => {

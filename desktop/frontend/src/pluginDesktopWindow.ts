@@ -210,6 +210,8 @@ function mount(
   // 鼠标停着不动、宠物自己走到它底下(或走开):没有 mousemove,定时按最后的位置再判一次(鼠标离开窗口就停)
   let lastPt: { x: number; y: number } | null = null
   let lastMouseAt = 0
+  let cursorCapturePending = false
+  let sampledPoint: DesktopPoint | null = null
   const onMove = (e: MouseEvent): void => {
     lastMouseAt = Date.now()
     lastPt = { x: e.clientX, y: e.clientY }
@@ -316,9 +318,18 @@ function mount(
     setParams(next) { params = { ...next }; for (const fn of paramListeners) fn({ ...params }) },
     sampleCursor(point, observedAt) {
       if (!ignoring || pressed || mode !== 'shape' || observedAt <= lastMouseAt) return
+      sampledPoint = point
       if (!point) { clearHover(); return }
-      lastPt = point
-      evaluate(point.x, point.y)
+      if (cursorCapturePending || !isHit(point.x, point.y)) return
+      cursorCapturePending = true
+      void a.captureCursor(id, point).then(accepted => {
+        if (!accepted || !alive || mode !== 'shape') return
+        ignoring = false
+        hoverPing = Date.now()
+        if (lastMouseAt <= observedAt) lastPt = sampledPoint?.x === point.x && sampledPoint?.y === point.y ? point : null
+        if (lastPt) evaluate(lastPt.x, lastPt.y)
+        else clearHover()
+      }).catch(() => {}).finally(() => { cursorCapturePending = false })
     },
   }
   recs.set(ident, rec)

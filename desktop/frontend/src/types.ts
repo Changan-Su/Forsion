@@ -1173,6 +1173,7 @@ declare global {
         prepare(req: import('../../shared/desktopWindow').DesktopWindowPrepareRequest): Promise<import('../../shared/desktopWindow').DesktopWindowPrepareReply>
         setBounds(id: string, rect: Partial<import('../../shared/desktopWindow').DesktopRect>): void
         passThrough(id: string, ignore: boolean): void
+        captureCursor(id: string, point: import('../../shared/desktopWindow').DesktopPoint): Promise<boolean>
         released(id: string): void
         close(id: string): void
         closePlugin(pluginId: string): void
