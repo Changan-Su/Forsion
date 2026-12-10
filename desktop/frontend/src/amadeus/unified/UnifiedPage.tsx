@@ -38,7 +38,7 @@ import { emptyDb, emptyNoteView, serializeDb } from '@amadeus-shared/db/schema'
 import { BLANK_SCENE_JSON, blankDrawing } from '@amadeus-shared/excalidraw/format'
 import { fdDirOf, isFdDir, noteOfFd } from '../lib/fd'
 import { askString } from '../components/askString'
-import { resolvePageName } from '@amadeus-shared/links'
+import { resolveRenderPage } from '../lib/renderPageLink'
 import { resolveFileLink } from '../lib/vaultFiles'
 import { wikiFilesEnabled } from '../lib/wikiFiles'
 import { usePageStore, useScopedPageStore, flushAllScopes, remapScopePaths, cascadeFdAfterRename, claimTitleFocus, PageScopeCtx, useActivePageScope, hasPageScope, activePageScope, birthNavGuard, birthNoteFile } from '../store/pageStore'
@@ -1131,9 +1131,9 @@ function UnifiedEditorHost({ path, pageDir, body, onChange, onFinalFlush, skipFi
         onSlashPick={applySlash}
         getFiles={() => (wikiFilesEnabled() ? store.getState().files : [])}
         isWikiResolved={(n) =>
-          !!resolvePageName(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
+          !!resolveRenderPage(n, store.getState().pages, path) || !!resolveFileLink(n, store.getState().files, path)}
         wikiIcon={(n) => {
-          const p = resolvePageName(n, store.getState().pages, path)
+          const p = resolveRenderPage(n, store.getState().pages, path)
           return p ? store.getState().icons[p] : undefined
         }}
         focusPlace={focusPlace}
