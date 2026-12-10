@@ -806,8 +806,8 @@ const api = {
       ipcRenderer.on('desktopWindow:closed', listener)
       return () => ipcRenderer.removeListener('desktopWindow:closed', listener)
     },
-    onCursor: (cb: (id: string, point: import('../shared/desktopWindow').DesktopPoint | null) => void): (() => void) => {
-      const listener = (_e: unknown, id: string, point: import('../shared/desktopWindow').DesktopPoint | null): void => cb(id, point)
+    onCursor: (cb: (id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number) => void): (() => void) => {
+      const listener = (_e: unknown, id: string, point: import('../shared/desktopWindow').DesktopPoint | null, observedAt: number): void => cb(id, point, observedAt)
       ipcRenderer.on('desktopWindow:cursor', listener)
       return () => ipcRenderer.removeListener('desktopWindow:cursor', listener)
     },

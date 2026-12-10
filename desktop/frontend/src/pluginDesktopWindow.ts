@@ -31,7 +31,7 @@ interface Rec {
   win: Window
   params: Record<string, unknown>
   setParams(next: Record<string, unknown>): void
-  sampleCursor(point: DesktopPoint | null): void
+  sampleCursor(point: DesktopPoint | null, observedAt: number): void
   close(): void
   closed: Promise<void>
 }
@@ -50,7 +50,7 @@ function wire(a: Api): void {
   if (wired) return
   wired = true
   a.onClosed((id) => byId.get(id)?.close())
-  a.onCursor((id, point) => byId.get(id)?.sampleCursor(point))
+  a.onCursor((id, point, observedAt) => byId.get(id)?.sampleCursor(point, observedAt))
   a.onScreensChanged((screens, placed) => { latestScreens = screens; for (const fn of screenListeners) fn(placed ?? {}) })
 }
 let latestScreens: DesktopScreen[] = []
@@ -209,8 +209,14 @@ function mount(
   }
   // 鼠标停着不动、宠物自己走到它底下(或走开):没有 mousemove,定时按最后的位置再判一次(鼠标离开窗口就停)
   let lastPt: { x: number; y: number } | null = null
-  const onMove = (e: MouseEvent): void => { lastPt = { x: e.clientX, y: e.clientY }; evaluate(e.clientX, e.clientY) }
-  const onLeave = (): void => { lastPt = null; if (!pressed && mode === 'shape') setIgnore(true) }
+  let lastMouseAt = 0
+  const onMove = (e: MouseEvent): void => {
+    lastMouseAt = Date.now()
+    lastPt = { x: e.clientX, y: e.clientY }
+    evaluate(e.clientX, e.clientY)
+  }
+  const clearHover = (): void => { lastPt = null; if (!pressed && mode === 'shape') setIgnore(true) }
+  const onLeave = (): void => { lastMouseAt = Date.now(); clearHover() }
   const rehit = win.setInterval(() => { if (lastPt && mode === 'shape') evaluate(lastPt.x, lastPt.y) }, 100)
   // 拖动:跟着鼠标在屏幕上的位移挪窗(窗口跟着指针走,指针一直在它上面)
   let drag: { sx: number; sy: number; bx: number; by: number; pointer?: number } | null = null
@@ -224,6 +230,7 @@ function mount(
     if (e.isTrusted) notePluginGesture(pluginId)
   }
   const onUp = (e: PointerEvent): void => {
+    lastMouseAt = Date.now()
     pressed = false
     drag = null
     a.released(id) // mac:把这一下点击激活的 Forsion 交还给原来的应用
@@ -307,8 +314,9 @@ function mount(
     ident, id, pluginId, win, closed, close,
     get params() { return params },
     setParams(next) { params = { ...next }; for (const fn of paramListeners) fn({ ...params }) },
-    sampleCursor(point) {
-      if (!point) { onLeave(); return }
+    sampleCursor(point, observedAt) {
+      if (!ignoring || pressed || mode !== 'shape' || observedAt <= lastMouseAt) return
+      if (!point) { clearHover(); return }
       lastPt = point
       evaluate(point.x, point.y)
     },

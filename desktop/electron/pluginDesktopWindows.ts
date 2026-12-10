@@ -36,7 +36,10 @@ export interface PluginDesktopDeps {
   screens(): DesktopScreen[]
   /** 鼠标所在那块屏的工作区:第一次开、没记住位置时放这里。 */
   cursorWorkArea(): DesktopRect
-  cursorPoint?(): DesktopPoint
+  windowsCursor?: {
+    screenPoint(): DesktopPoint
+    clientPoint(win: BrowserWindow, cursor: DesktopPoint): DesktopPoint | null
+  }
   /** 第一次询问(挂主窗的对话框):true = 允许。 */
   confirm(plugin: { id: string; name: string }): Promise<boolean>
   /** 名册变了(托盘重建)。 */
@@ -178,26 +181,21 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
   // Sample once for all live plugin windows and send only their local coordinates.
   const sampleCursor = (): void => {
     const contents = d.mainContents()
-    if (!contents || contents.isDestroyed() || !d.cursorPoint) return
-    const cursor = d.cursorPoint()
+    const source = d.windowsCursor
+    if (!contents || contents.isDestroyed() || !source) return
+    const observedAt = Date.now()
+    const cursor = source.screenPoint()
     for (const e of entries.values()) {
       const win = e.win
-      let point: DesktopPoint | null = null
-      if (win && live(e) && win.isVisible()) {
-        const bounds = win.getContentBounds()
-        const x = cursor.x - bounds.x, y = cursor.y - bounds.y
-        if (x >= 0 && y >= 0 && x < bounds.width && y < bounds.height) {
-          const zoom = win.webContents.getZoomFactor()
-          point = { x: x / zoom, y: y / zoom }
-        }
-      }
-      if (point || e.cursorInside) contents.send(DESKTOP_WINDOW_CHANNELS.cursor, e.id, point)
+      const point = win && live(e) && e.ignoring && win.isVisible() ? source.clientPoint(win, cursor) : null
+      if (point || e.cursorInside) contents.send(DESKTOP_WINDOW_CHANNELS.cursor, e.id, point, observedAt)
       e.cursorInside = point !== null
     }
   }
   const updateCursorPolling = (): void => {
-    if (d.platform !== 'win32' || !d.cursorPoint) return
-    if (!hiddenAll && entries.size) {
+    const contents = d.mainContents()
+    if (d.windowsCursor && contents && !contents.isDestroyed() && !hiddenAll &&
+        [...entries.values()].some(e => e.ignoring && live(e) && e.win!.isVisible())) {
       cursorTimer ??= setInterval(sampleCursor, 50).unref()
     } else if (cursorTimer) {
       clearInterval(cursorTimer)
@@ -333,6 +331,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
       if (next) e.frontAt = 0 // 鼠标离开了宠物:下次进来重新记前台(这期间用户可能换了应用)
       if (next) e.win!.setIgnoreMouseEvents(true, { forward: true })
       else e.win!.setIgnoreMouseEvents(false)
+      updateCursorPolling()
     }
     // 鼠标在宠物上(渲染层停着时每秒报一次「接住」,整扇接住的模式也报):记下此刻的前台应用 —— 还没点,前台还是用户在用的那个
     if (!next && mac && d.mac && Date.now() - e.frontAt > FRONT_TTL_MS) {
@@ -354,6 +353,7 @@ export function createPluginDesktopWindows(d: PluginDesktopDeps) {
     const e = entries.get(id)
     if (!e || !alive(e) || e.closing) return
     e.closing = true
+    updateCursorPolling()
     e.win!.close()
   }
   function closePlugin(pluginId: string): void {

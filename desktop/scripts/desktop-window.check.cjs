@@ -346,8 +346,15 @@ async function main() {
   } finally {
     check('no renderer errors', errors.length === 0, errors.join(' | '))
     mark('closing')
-    const pid = app.process().pid
-    const closed = await Promise.race([app.close().then(() => true, () => true), pause(20000).then(() => false)])
+    const child = app.process()
+    const pid = child.pid
+    const exit = child.exitCode === null
+      ? new Promise(resolve => child.once('exit', code => resolve(code === 0)))
+      : Promise.resolve(child.exitCode === 0)
+    void app.evaluate(({ app }) => { setImmediate(() => app.quit()) }).catch(() => {})
+    let timeout
+    const closed = await Promise.race([exit, new Promise(resolve => { timeout = setTimeout(() => resolve(false), 20000) })])
+    clearTimeout(timeout)
     if (!closed) { // 退不掉:采样主进程看卡在哪,再按 PID 收掉
       const out = path.join(temp, 'quit-sample.txt')
       try { require('child_process').execFileSync('sample', [String(pid), '1', '-file', out], { stdio: 'ignore' }) } catch {}
