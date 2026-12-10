@@ -105,10 +105,12 @@ export function readActiveCoreUpdates(fs: PluginFs, bundles: readonly CoreBundle
   return withPluginDirLock(fs, async () => {
     const using = new Map<string, VerifiedCopy>()
     for (const bundle of bundles) {
-      const copy = await inspect(fs, `${PLUGINS_DIR}/${bundle.manifest.id}`, bundle)
-      if (copy.kind === 'ok' && newer(copy.version, bundle.manifest.version) && !gatePluginManifest(copy.manifest, appVersion)) {
-        using.set(bundle.manifest.id, { version: copy.version, files: copy.files })
-      }
+      const { id, version: bundled } = bundle.manifest
+      const copy = await inspect(fs, `${PLUGINS_DIR}/${id}`, bundle)
+      if (copy.kind !== 'ok' || !newer(copy.version, bundled) || gatePluginManifest(copy.manifest, appVersion)) continue
+      const bad = await readOpt(fs, badMarkerOf(id))
+      if (bad === 'unreadable' || (bad && utf8Decode(bad).trim() === copy.version)) continue
+      using.set(id, { version: copy.version, files: copy.files })
     }
     return using
   })
