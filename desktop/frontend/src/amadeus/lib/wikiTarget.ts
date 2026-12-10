@@ -19,6 +19,8 @@ export type WikiTarget =
 
 /** An embed may be resolved relative to its note or by the host's basename lookup. */
 export function unambiguousWikiFileEmbed(inner: string, path: string, files: readonly string[], source?: string): boolean {
+  const pdf = parsePdfLinkInner(inner)
+  if (pdf) return resolveVaultPath(pdf.target, files, source) === path
   const normalize = (p: string): string => p.replace(/\\/g, '/').toLowerCase()
   const target = normalize(splitLinkInner(inner).target)
   const qualified = target.includes('/')

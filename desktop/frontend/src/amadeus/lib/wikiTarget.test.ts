@@ -34,9 +34,9 @@ describe('resolveWikiTarget(双链右键菜单的目标;口径同 openWikiLink)'
 })
 
 it('requires the file menu and embed to point to the same unique target', () => {
-  const paths = ['assets/report.pdf', 'b/assets/report.pdf', 'boards/flow.excalidraw.md']
-  expect(unambiguousWikiFileEmbed('report.pdf#page=2', paths[0], paths, 'b/Src.md')).toBe(false)
-  expect(unambiguousWikiFileEmbed('assets/report.pdf', paths[0], paths, 'b/Src.md')).toBe(false)
-  expect(unambiguousWikiFileEmbed('assets/report.pdf', paths[0], paths, 'a/Src.md')).toBe(true)
+  const paths = ['assets/clip.mp4', 'b/assets/clip.mp4', 'boards/flow.excalidraw.md']
+  expect(unambiguousWikiFileEmbed('clip.mp4#t=3', paths[0], paths, 'b/Src.md')).toBe(false)
+  expect(unambiguousWikiFileEmbed('assets/clip.mp4', paths[0], paths, 'b/Src.md')).toBe(false)
+  expect(unambiguousWikiFileEmbed('assets/clip.mp4', paths[0], paths, 'a/Src.md')).toBe(true)
   expect(unambiguousWikiFileEmbed('flow.excalidraw', paths[2], paths)).toBe(true)
 })

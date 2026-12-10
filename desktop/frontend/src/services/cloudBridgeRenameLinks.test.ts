@@ -240,14 +240,14 @@ describe('rename audit with isolated cloud vaults', () => {
   it('follows the chosen PDF across a rename even when another folder has the same filename', async () => {
     seed({
       'A/Notes.md': '[[report.pdf#page=2|A copy]]',
-      'B/Notes.md': '[[report.pdf#page=2|B copy]]',
+      'B/Notes.md': '[[report.pdf#page=2|B copy]]\n\n![[report.pdf]]',
       'Outside.md': '[[B/REPORT.pdf]] [report](B/report.pdf#page=2)',
       'A/report.pdf': 'other PDF', 'B/report.pdf': 'original PDF',
     })
     const { bridge } = await boot()
     expect(await bridge.renameAttachmentFile!('B/report.pdf', 'renamed.pdf')).toEqual({ newPath: 'B/renamed.pdf' })
     expect(files.get('A/Notes.md')?.content).toBe('[[report.pdf#page=2|A copy]]')
-    expect(files.get('B/Notes.md')?.content).toBe('[[renamed.pdf#page=2|B copy]]')
+    expect(files.get('B/Notes.md')?.content).toBe('[[renamed.pdf#page=2|B copy]]\n\n![[renamed.pdf]]')
     expect(files.get('Outside.md')?.content).toBe('[[B/renamed.pdf]] [report](B/renamed.pdf#page=2)')
     expect(files.get('B/renamed.pdf')?.content).toBe('original PDF')
   })

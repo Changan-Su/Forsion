@@ -139,15 +139,18 @@ it('原地改名:目录没变,引用一个字节不变', async () => {
 })
 
 it('renames an attachment in place without overwriting an existing file', async () => {
-  const source = '[[notes/attachments/d.pdf#page=2]] [doc](attachments/d.pdf)'
+  const source = '[[notes/attachments/d.pdf#page=2]] [doc](attachments/d.pdf) [bare](d.pdf) [definition]\n\n[definition]: d.pdf'
   await seed({ 'notes/refs.md': source, 'notes/attachments/existing.pdf': 'existing' })
   await expect(invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', 'existing')).rejects.toThrow('already exists')
+  await expect(invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', '.hidden')).rejects.toThrow('Invalid attachment name')
   expect(await read('notes/attachments/existing.pdf')).toBe('existing')
   expect(await read('notes/attachments/d.pdf')).toBe('D')
   expect(await read('notes/refs.md')).toBe(source)
   expect(await invoke(IPC.renameAttachmentFile, 'notes/attachments/d.pdf', 'renamed')).toEqual({ newPath: 'notes/attachments/renamed.pdf' })
   expect(await read('notes/attachments/renamed.pdf')).toBe('D')
-  expect(await read('notes/refs.md')).toBe('[[notes/attachments/renamed.pdf#page=2]] [doc](attachments/renamed.pdf)')
+  expect(await read('notes/refs.md')).toBe(
+    '[[notes/attachments/renamed.pdf#page=2]] [doc](attachments/renamed.pdf) [bare](./attachments/renamed.pdf) [definition]\n\n[definition]: ./attachments/renamed.pdf',
+  )
 })
 
 it('挪文件夹:夹内的引用逐字不变,指向夹外的、夹外指进来的跟着改', async () => {

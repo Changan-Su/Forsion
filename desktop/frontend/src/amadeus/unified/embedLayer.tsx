@@ -828,7 +828,10 @@ export function createEmbedLayer(opts: {
                 const edit = v?.editable ? revealSrc : undefined
                 const taken = !dom.dispatchEvent(new CustomEvent('amadeus:wikilink-menu', {
                   // attachment:非笔记嵌入(附件 / 多维表 / 画板 / 插件文件 / 网页)—— 丢了也不给「创建笔记」
-                  bubbles: true, cancelable: true, detail: { inner, x: e.clientX, y: e.clientY, edit, embed: true, attachment: now?.k !== 'note' },
+                  bubbles: true, cancelable: true, detail: {
+                    inner, x: e.clientX, y: e.clientY, edit, embed: true, attachment: now?.k !== 'note',
+                    mediaLocation: now?.k === 'file' ? now.loc : undefined,
+                  },
                 }))
                 if (!taken) return // 没挂菜单宿主:照旧交给块层(块菜单)
                 e.preventDefault()

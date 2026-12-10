@@ -18,7 +18,7 @@ import { amadeus } from '@amadeus/api'
 import { usePageStore } from '@amadeus/store/pageStore'
 import { canOpenAttachment, canRevealInFileManager } from '@amadeus/lib/hostCaps'
 import { resolveWikiTarget, unambiguousWikiFileEmbed, type WikiTarget } from '@amadeus/lib/wikiTarget'
-import { isPdfLinkInner, parseMediaLinkInner, parsePdfLinkInner } from '@amadeus-shared/pdfLink'
+import { isPdfLinkInner, parseMediaLinkInner, parsePdfLinkInner, type MediaLoc } from '@amadeus-shared/pdfLink'
 import { fileViewRef, openNote, opensAsTab, revealNoteSubpath } from './amadeusNav'
 import { extHit } from './viewFileMatch'
 import { registerMessages, useI18n } from './i18n'
@@ -63,8 +63,8 @@ function activatePaneOf(el: Element): void {
 }
 
 /** embed = 右键的是一块嵌入(embedLayer 派的):网页嵌入也接,给「浏览器 / 复制链接 / 编辑」;正文里的外链照旧交系统菜单。 */
-interface MenuDetail { inner?: string; x?: number; y?: number; edit?: () => void; embed?: boolean; attachment?: boolean }
-interface LinkMenu { x: number; y: number; inner: string; src?: string; target: WikiTarget; edit?: () => void; host: HTMLElement; attachment?: boolean; embed?: boolean; vaultRoot: string | null }
+interface MenuDetail { inner?: string; x?: number; y?: number; edit?: () => void; embed?: boolean; attachment?: boolean; mediaLocation?: MediaLoc | null }
+interface LinkMenu { x: number; y: number; inner: string; src?: string; target: WikiTarget; edit?: () => void; host: HTMLElement; attachment?: boolean; embed?: boolean; mediaLocation?: MediaLoc | null; vaultRoot: string | null }
 
 export function WikiLinkMenuHost(): ReactElement | null {
   const { t } = useI18n()
@@ -86,7 +86,7 @@ export function WikiLinkMenuHost(): ReactElement | null {
       if (target.kind === 'missing' && !d.edit && (isPdfLinkInner(inner) || !!parseMediaLinkInner(inner) || attachment)) return
       e.preventDefault()
       // 挂到链接所在的 .am-app 下:菜单的主题作用域与编辑器自己的块菜单一致(同 OverlayPortal 的做法)。
-      setMenu({ x: d.x, y: d.y, inner, src, target, edit: d.edit, attachment, embed: !!d.embed, vaultRoot: st.vaultRoot, host: el?.closest?.<HTMLElement>('.am-app') ?? document.body })
+      setMenu({ x: d.x, y: d.y, inner, src, target, edit: d.edit, attachment, embed: !!d.embed, mediaLocation: d.mediaLocation, vaultRoot: st.vaultRoot, host: el?.closest?.<HTMLElement>('.am-app') ?? document.body })
     }
     // 捕获阶段:赶在部件自己的 mousedown(当场就开)之前,左键 / 中键 / 右键都算。
     const onDown = (e: MouseEvent): void => {
@@ -146,7 +146,7 @@ export function WikiLinkMenuHost(): ReactElement | null {
       if (pdf) Object.assign(params, { page: pdf.page, q: pdf.q })
     }
     if (windowView.type === 'amadeus-media') {
-      const loc = parseMediaLinkInner(inner)?.loc
+      const loc = menu.mediaLocation ?? parseMediaLinkInner(inner)?.loc
       if (loc) Object.assign(params, { at: loc.at, to: loc.to })
     }
     getDetachApi()?.detach([{ ...windowView, params }])

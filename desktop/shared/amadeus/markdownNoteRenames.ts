@@ -15,7 +15,7 @@ const encodePath = (p: string) => p.replace(/[\s%#?&|"'()\x60[\]*:<>\u0000-\u001
 
 /** The AST distinguishes links and definitions from code, HTML, and literal examples.
  * Replace only destination bytes so surrounding Markdown, including the title, survives. */
-export function rewriteMarkdownNoteLinks(source: string, src: string, dst: string, plan: NoteRenamePlan): string {
+export function rewriteMarkdownNoteLinks(source: string, src: string, dst: string, plan: NoteRenamePlan, filesOnly = false): string {
   if (!source.includes('](') && !source.includes(']:')) return source
   const edits: { start: number; end: number; value: string }[] = []
   const resolve = (href: string, host: string, pages: readonly string[]) =>
@@ -25,11 +25,13 @@ export function rewriteMarkdownNoteLinks(source: string, src: string, dst: strin
       if ('children' in node) for (const child of node.children) visit(child)
       return
     }
-    if (hrefKind(node.url) !== 'note') return
-    const was = resolve(node.url, src, plan.pagesBefore)
+    const kind = hrefKind(node.url)
+    const attachment = kind === 'file'
+    const was = attachment ? plan.attachmentTarget?.(node.url, src)
+      : kind === 'note' && !filesOnly ? resolve(node.url, src, plan.pagesBefore) : null
     if (!was) return
     const want = plan.pairs.get(was) ?? was
-    if (resolve(node.url, dst, plan.pagesAfter) === want) return
+    if (attachment ? want === was : resolve(node.url, dst, plan.pagesAfter) === want) return
     const start = node.position?.start.offset, end = node.position?.end.offset
     if (start === undefined || end === undefined) return
     const raw = source.slice(start, end)
@@ -65,7 +67,10 @@ export function rewriteMarkdownNoteLinks(source: string, src: string, dst: strin
     const choices = pathname.startsWith('/') ? ['/' + want]
       : pathname.startsWith('.') ? [pageRelative]
       : pathname.includes('/') ? [relative, want, pageRelative] : [bare, want, pageRelative]
-    const encoded = choices.concat('/' + want).map(encodePath).find(p => hrefKind(p) === 'note' && resolve(p, dst, plan.pagesAfter) === want)
+    const attachmentPaths = pathname.includes('/') && !pathname.startsWith('.') && relative.includes('/')
+      ? [relative, pageRelative] : [pageRelative]
+    const encoded = attachment ? attachmentPaths.map(encodePath).find(p => hrefKind(p) === 'file')
+      : choices.concat('/' + want).map(encodePath).find(p => hrefKind(p) === 'note' && resolve(p, dst, plan.pagesAfter) === want)
     if (encoded) edits.push({ start: start + at, end: start + stop, value: encoded + suffix })
   }
   visit(parser.parse(source))

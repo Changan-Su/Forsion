@@ -392,7 +392,7 @@ async function main() {
       for (let i = 0; i < 100 && miniWin(); i++) await win.waitForTimeout(50)
     }
     // ── D 双链右键「重命名…」──────────────────────────────────────────────
-    const menu = win.locator('.amx-link-menu')
+    const menu = win.locator('.amx-link-menu:not([data-lcl-exit])')
     const menuItem = (act) => menu.locator(`[data-act="${act}"]`)
     const openLinkMenu = async (label) => {
       await link(label).click({ button: 'right' })
