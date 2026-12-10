@@ -74,6 +74,9 @@ module.exports = {
     'out/**/*',
     'node_modules/**/*',
     '!node_modules/.bin',
+    // MSVC incremental-link intermediates change on every Windows build.
+    // node-pty loads the emitted .node/.dll/.exe files.
+    '!node_modules/node-pty/build/**/*.{iobj,ipdb,tlog,obj}',
     '!node_modules/**/*.{d.ts,map,md,markdown}',
     '!node_modules/typescript/**',
     '!node_modules/vite/**',
