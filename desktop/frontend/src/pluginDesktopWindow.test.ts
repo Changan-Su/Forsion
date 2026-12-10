@@ -35,7 +35,7 @@ beforeEach(() => {
   api = {
     prepare: vi.fn(async () => ({ ok: true, id: 'dw1', frameName: 'forsion-plugin-desktop-x', existing: false, bounds: { x: 100, y: 100, width: 160, height: 160 }, screens: [screen], clickThrough: true })),
     setBounds: vi.fn(), passThrough: vi.fn(), released: vi.fn(), close: vi.fn(), closePlugin: vi.fn(),
-    onClosed: vi.fn(() => () => {}), onScreensChanged: vi.fn(() => () => {}),
+    onClosed: vi.fn(() => () => {}), onCursor: vi.fn(() => () => {}), onScreensChanged: vi.fn(() => () => {}),
   }
   ;(window as unknown as { tangu?: unknown }).tangu = { desktopWindow: api }
   vi.spyOn(window, 'open').mockImplementation(() => child as unknown as Window)
@@ -78,6 +78,25 @@ describe('回落与失败', () => {
 })
 
 describe('挂进子窗', () => {
+  it('uses Windows cursor samples only while shape click-through is active', async () => {
+    setup()
+    await openPluginDesktopWindow(req())
+    const desktop = mounted!.view.desktop!
+    desktop.setHitTest((x) => x > 20)
+    const sample = api.onCursor.mock.calls[0][0]
+    const now = 1000
+    vi.spyOn(Date, 'now').mockReturnValue(now)
+    child.document.dispatchEvent(new MouseEvent('mousemove', { clientX: 3, clientY: 3 }))
+    sample('dw1', { x: 60, y: 60 }, now - 1)
+    expect(api.passThrough).toHaveBeenLastCalledWith('dw1', true)
+    sample('dw1', { x: 60, y: 60 }, now + 1)
+    expect(api.passThrough).toHaveBeenLastCalledWith('dw1', false)
+    sample('dw1', { x: 3, y: 3 }, now + 2)
+    expect(api.passThrough).toHaveBeenLastCalledWith('dw1', false)
+    desktop.setClickThrough('all')
+    sample('dw1', { x: 60, y: 60 }, now + 3)
+    expect(api.passThrough).toHaveBeenLastCalledWith('dw1', true)
+  })
   it('surface desktop + 控制器;同 key 再开只换参数,不另开', async () => {
     setup()
     const r = await openPluginDesktopWindow(req())

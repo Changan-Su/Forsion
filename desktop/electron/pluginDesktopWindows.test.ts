@@ -87,6 +87,40 @@ describe('只认主窗', () => {
   })
 })
 
+describe('Windows click-through cursor fallback', () => {
+  it('only sends local samples while a visible window is ignoring input', async () => {
+    vi.useFakeTimers()
+    try {
+      const windowsCursor = {
+        screenPoint: vi.fn(() => ({ x: 455, y: 310 })),
+        clientPoint: vi.fn(() => ({ x: 30, y: 40 })),
+      }
+      const main = mainWc as unknown as Electron.WebContents
+      const host = make({ platform: 'win32', windowsCursor })
+      const { r, win } = await open(host)
+      if (!r.ok || !win) throw new Error('fixture window missing')
+      host.passThrough(main, r.id, true)
+      vi.advanceTimersByTime(50)
+      expect(mainWc.sent.at(-1)).toEqual(['desktopWindow:cursor', r.id, { x: 30, y: 40 }, expect.any(Number)])
+      host.setHidden(true)
+      expect(mainWc.sent.at(-1)).toEqual(['desktopWindow:cursor', r.id, null, expect.any(Number)])
+      windowsCursor.screenPoint.mockClear()
+      vi.advanceTimersByTime(200)
+      expect(windowsCursor.screenPoint).not.toHaveBeenCalled()
+      host.setHidden(false)
+      vi.advanceTimersByTime(50)
+      expect(windowsCursor.screenPoint).toHaveBeenCalledTimes(1)
+      host.passThrough(main, r.id, false)
+      windowsCursor.screenPoint.mockClear()
+      vi.advanceTimersByTime(200)
+      expect(windowsCursor.screenPoint).not.toHaveBeenCalled()
+      host.close(r.id)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
 describe('第一次询问', () => {
   it('问一次、记住允许;同插件再开不再问', async () => {
     const m = make()

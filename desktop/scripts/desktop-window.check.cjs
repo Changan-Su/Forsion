@@ -34,8 +34,8 @@ const watchdog = setTimeout(() => { console.error(`TIMEOUT at step: ${step}`); t
 
 async function verifyWindowsNativeInput(app, win, petId) {
   if (process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true' ||
-      process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.env.GITHUB_WORKFLOW !== 'probe-windows-mini-native' ||
-      process.env.GITHUB_JOB !== 'native-mini') throw new Error('Native input requires the dedicated GitHub-hosted Windows runner')
+      process.env.RUNNER_ENVIRONMENT !== 'github-hosted' || process.env.GITHUB_WORKFLOW !== 'probe-windows-plugin-desktop' ||
+      process.env.GITHUB_JOB !== 'native-plugin') throw new Error('Native input requires the dedicated GitHub-hosted Windows runner')
   const run = promisify(execFile)
   const native = async (action, args = []) => (await run('powershell.exe', [
     '-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/mini-native-input.ps1'), '-Action', action, ...args,
@@ -93,9 +93,14 @@ async function verifyWindowsNativeInput(app, win, petId) {
       ['pointerdown', 'drag', 'pointerup'].every(type => dragged.some(e => e.type === type && e.trusted)) &&
       Math.abs(moved.x - scene.start.x - 68) <= 2 && Math.abs(moved.y - scene.start.y - 50) <= 2 &&
       moved.width === scene.start.width && moved.height === scene.start.height && await ownsFocus(), JSON.stringify({ moved, dragged }))
+    await click(scene.pet, 3, 3)
+    const afterDrag = await underClicks()
+    check('native click-through resumes immediately after dragging the pet', afterDrag.length === 2 &&
+      afterDrag[1].trusted && Math.abs(afterDrag[1].x - (moved.x + 3 - scene.under.x)) <= 2 &&
+      Math.abs(afterDrag[1].y - (moved.y + 3 - scene.under.y)) <= 2 && await ownsFocus(), JSON.stringify(afterDrag))
     const evidence = path.join(ROOT, 'outputs/desktop-window-native')
     fs.mkdirSync(evidence, { recursive: true })
-    fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged }, null, 2))
+    fs.writeFileSync(path.join(evidence, 'input.json'), JSON.stringify({ scene, empty, painted, moved, dragged, afterDrag }, null, 2))
     await native('capture', ['-Path', path.join(evidence, 'native-desktop.png')])
   } finally {
     await app.evaluate(({ BrowserWindow }, { backdropId, mainId, wasVisible }) => {
