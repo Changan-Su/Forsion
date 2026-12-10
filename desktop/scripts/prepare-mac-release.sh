@@ -14,10 +14,18 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 pids=()
-(npm --prefix tangu-agent ci --no-audit --no-fund && npm --prefix tangu-agent run build && node tangu-agent/scripts/check-dist-lf.mjs tangu-agent/dist) &
+(npm --prefix tangu-agent ci --no-audit --no-fund && npm --prefix tangu-agent run build && node tangu-agent/scripts/check-dist-lf.mjs tangu-agent/dist && echo "TRIAL done engine $(date +%s)") &
 pids+=("$!")
 for runtime in python node git office; do
-  node "desktop/build/fetch-$runtime.cjs" darwin arm64 &
+  (
+    echo "TRIAL start $runtime $(date +%s)"
+    if [[ "$runtime" == python && "$TRIAL_ARM" == warm ]]; then
+      node -e "const p=require('./desktop/build/fetch-python.cjs');p.smokePython(p.pythonDir())"
+    else
+      node "desktop/build/fetch-$runtime.cjs" darwin arm64
+    fi
+    echo "TRIAL done $runtime $(date +%s)"
+  ) &
   pids+=("$!")
 done
 npm --prefix desktop ci --no-audit --no-fund
@@ -49,5 +57,6 @@ else
   npm --prefix desktop run build:unitweb
   npm --prefix desktop run build
 fi
+echo "TRIAL done shell $(date +%s)"
 for pid in "${pids[@]}"; do wait "$pid"; done
 printf 'FORSION_PREPARED_MAC_RUNTIMES=%s/%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
