@@ -5,7 +5,8 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { deps } from '../seams/runtime.js';
-import { agentsDir, humanDir, tanguHome, userMdFile } from '../core/tanguHome.js';
+import { agentsDir, humanDir, isUserMdTemplate, tanguHome, userMdFile } from '../core/tanguHome.js';
+import { phoneMode } from '../core/phoneMode.js';
 import { HUMAN_SYNC_FILES, mirrorLegacyHuman } from '../agents/humanFolder.js';
 import { mergePortrait } from '../agents/humanPortrait.js';
 import { getDeviceId } from '../core/deviceId.js';
@@ -16,11 +17,13 @@ import { migrateScheduleFile } from './agentSchedule.js';
 import { parseSyncShadow, type SyncShadowEntry } from '../contracts/agentSyncShadow.js';
 import { agentSlugLocalOnly, isReadableSettingsDb, isSettingsContentPath, logText, mergeAgentSyncContent, mergeSettingsDb, neverConflictCopy, serializeTombstones, SETTINGS_MAX_BYTES, type AgentMergeDeps } from '../contracts/agentSyncRules.js';
 import { AgentFileConflictError, type AgentFilesBrain, type AgentFileMeta, type AgentFileContent } from '../seams/cloudBrain.js';
-import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncIdentity, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval } from './cloudSyncAccount.js';
+import { AGENT_SYNC_SEALED, agentSyncDefault, agentSyncPermission, agentSyncIdentity, agentSyncScope, captureAgentSyncDefault, captureAgentSyncPermission, agentSyncOperationSignal, agentSyncConsentSignal, agentSyncDefaultSignal, pendingAgentRemovals, clearAgentRemoval, contentSyncOwnership } from './cloudSyncAccount.js';
 import { agentSyncDir, assertSyncPath, atomicSyncWrite, conflictCopyName, isConflictCopyPath, isSettingsPath, isWidgetDataPath, readSyncBytes, validSyncPath, validSyncSlug } from './agentSyncPaths.js';
 import { ledger } from './telemetryLedger.js';
 import { createLocalMemoryStore } from '../adapters/standalone/localMemoryBrain.js';
 import { createMemoryRepository, withMemoryDirectoryLock, type MemoryTombstone } from './memoryRepository.js';
+import { isUntouchedCalendarSeed } from '../contracts/dbRowMerge.js';
+import { expirePhoneHumanOriginals, savePhoneHumanOriginals, type Original } from './phoneHumanRecovery.js';
 
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const MAX_INLINE_BASE = 1024 * 1024;
@@ -120,6 +123,53 @@ export function decide(local: string | null, shadow: ShadowVer | null, remote: R
 
 export { conflictCopyName };
 
+let phoneHumanSyncOverride: boolean | undefined;
+let phoneHumanSyncRevocation = new AbortController();
+let lastPhoneHumanSync = -Infinity;
+let phoneHumanSyncIntervalMs = 60_000;
+
+export function phoneHumanSyncEnabled(): boolean {
+  const setting = process.env.TANGU_PHONE_HUMAN_SYNC;
+  return phoneMode() && (phoneHumanSyncOverride ?? (setting === undefined || setting === '1'));
+}
+
+export function setPhoneHumanSync(on: boolean): void {
+  if (!phoneMode() || on === phoneHumanSyncEnabled()) return;
+  phoneHumanSyncOverride = on;
+  if (!on) {
+    phoneHumanSyncRevocation.abort(new Error('Phone human sync disabled'));
+    phoneHumanSyncRevocation = new AbortController();
+  }
+}
+
+export function updatePhoneHumanSyncInterval(seconds: unknown): void {
+  if (typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0) {
+    phoneHumanSyncIntervalMs = Math.min(2_147_483_647, Math.max(1_000, seconds * 1000));
+  }
+}
+
+export function phoneHumanSyncInterval(): number { return phoneHumanSyncIntervalMs; }
+
+export async function syncPhoneHumanWithinBudget(userId: string, caller?: AbortSignal, respectInterval = false): Promise<void> {
+  if (!phoneHumanSyncEnabled() || caller?.aborted) return;
+  if (respectInterval && performance.now() - lastPhoneHumanSync < phoneHumanSyncIntervalMs) return;
+  const cloud = deps().brain.agentFiles;
+  if (!cloud) return;
+  const deadline = new AbortController();
+  const signal = AbortSignal.any([deadline.signal, phoneHumanSyncRevocation.signal, ...(caller ? [caller] : [])]);
+  const finished = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+  const timer = setTimeout(() => deadline.abort(new Error('Phone human sync timed out')), 3000);
+  try {
+    await Promise.race([
+      finished,
+      runAgentFilesSync(cloud, userId, { signal }).then((result) => {
+        if (!signal.aborted && !result.ok) console.warn('[phone human sync]', result.error);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 export interface AgentFileSyncResult {
   ok: boolean; agents: number; pushed: number; pulled: number; deleted: number; skipped: number; conflicts: number; error?: string;
   /** 这一轮因为本机的同步记录读不懂而整个跳过的槽(12-09):'USER.md'、'human/'、'human/Settings/'、'agents/<slug>/',
@@ -154,7 +204,13 @@ export async function runAgentFilesSync(cloud: AgentFilesBrain, userId: string, 
   if (!scope) return { ...result, ok: false, error: 'cloud account identity unavailable' };
   const controller = new AbortController();
   const cleanups: Array<() => void> = [];
-  const signal = AbortSignal.any([agentSyncOperationSignal(opts.signal), controller.signal]);
+  const phone = phoneMode();
+  const owned = (): boolean => contentSyncOwnership(scope).human === true;
+  if (phone && !phoneHumanSyncEnabled()) return result;
+  const signal = AbortSignal.any([
+    agentSyncOperationSignal(opts.signal), controller.signal,
+    ...(phone ? [phoneHumanSyncRevocation.signal] : []),
+  ]);
   // slug null = 账号总闸那份同意
   const watch = (slug: string | null): void => {
     const consent = slug === null ? agentSyncDefaultSignal(scope) : agentSyncConsentSignal(slug, scope);
@@ -163,13 +219,20 @@ export async function runAgentFilesSync(cloud: AgentFilesBrain, userId: string, 
     cleanups.push(() => consent.removeEventListener('abort', abort));
     if (consent.aborted) abort();
   };
-  const guard = (): void => { signal.throwIfAborted(); opts.assertActive?.(); if (agentSyncScope(cloud, userId) !== scope) throw new Error('cloud account changed'); };
+  const guard = (): void => {
+    signal.throwIfAborted();
+    opts.assertActive?.();
+    if (agentSyncScope(cloud, userId) !== scope) throw new Error('cloud account changed');
+    if (phone && owned()) throw new Error('Human sync belongs to the content sync channel');
+  };
   const previous = tails.get(scope) ?? Promise.resolve();
   let release!: () => void;
   const tail = new Promise<void>((resolve) => { release = resolve; });
   tails.set(scope, tail);
   try {
-    await previous; guard();
+    await previous;
+    if (phone && owned()) return result;
+    guard();
     if (opts.onlySlug !== undefined && !validSyncSlug(opts.onlySlug)) throw new Error('invalid selected agent sync slug');
     await syncAccount(cloud, userId, scope, identity.settingsKey, opts.onlySlug, signal, guard, result, watch);
   } catch (e) { fail(result, e); }
@@ -178,6 +241,19 @@ export async function runAgentFilesSync(cloud: AgentFilesBrain, userId: string, 
 }
 
 async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string, settingsKey: string | undefined, onlySlug: string | undefined, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, watch: (slug: string | null) => void): Promise<void> {
+  if (phoneMode()) {
+    lastPhoneHumanSync = performance.now();
+    const manifest = await cloud.getManifest(userId, { signal });
+    guard();
+    const shared = new Map<string, AgentFileMeta[]>();
+    for (const entry of manifest) {
+      if (entry.slug !== '__user__' && entry.slug !== HUMAN_SLOT) continue;
+      if (!Array.isArray(entry.files)) throw new Error('invalid cloud manifest files');
+      shared.set(entry.slug, entry.files);
+    }
+    await syncSharedHuman(cloud, userId, scope, settingsKey, manifest, shared, signal, guard, result);
+    return;
+  }
   const selected = onlySlug ? await getAgent(onlySlug) : null;
   const locals = onlySlug ? (selected ? [selected] : []) : await listAgents(); guard();
   // Muse、Historian 临时目录只在本机(contracts/agentSyncRules.ts,两套同步同一条边界):同意开着也不同步
@@ -188,10 +264,8 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   guard();
   const manifest = await cloud.getManifest(userId, { signal }); guard();
   const human = manifest.paths?.includes('human') === true;
-  const humanFolder = manifest.paths?.includes('human-folder') === true;
   const agentCalendar = manifest.paths?.includes('agent-calendar') === true;
   const widgetData = manifest.paths?.includes('widget-data') === true;
-  const settings = manifest.paths?.includes('settings') === true ? settingsKey : undefined;
   // 老账号存档(11-06,方案页 Agent设备隔离方案 round3「老账号:B」):云端的 Agent 数据进了存档、在线那份清空了。
   // 旧同步从此不碰任何 Agent —— 不删云端、不发现、不推不拉(云端没有 ≠ 别处删了,本机一个文件都不动);
   // 只同步 human/。想同步哪个 Agent,到同步页逐个开(新同步)。
@@ -276,6 +350,22 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
   if (agentSyncDefault(scope) === true) { shared.push(captureAgentSyncDefault(scope)); watch(null); }
   if (shared.length) {
     const check = (): void => { guard(); shared.forEach((g) => g()); };
+    await syncSharedHuman(cloud, userId, scope, settingsKey, manifest, bySlug, signal, check, result);
+  }
+}
+
+async function syncSharedHuman(cloud: AgentFilesBrain, userId: string, scope: string, settingsKey: string | undefined,
+  manifest: Awaited<ReturnType<AgentFilesBrain['getManifest']>>, bySlug: Map<string, AgentFileMeta[]>,
+  signal: AbortSignal, check: Guard, result: AgentFileSyncResult): Promise<void> {
+    const phone = phoneMode();
+    const humanFolder = manifest.paths?.includes('human-folder') === true;
+    const widgetData = manifest.paths?.includes('widget-data') === true;
+    const settings = manifest.paths?.includes('settings') === true ? settingsKey : undefined;
+    if (phone) {
+      check();
+      try { expirePhoneHumanOriginals(tanguHome(), check); }
+      catch (error) { fail(result, error); }
+    }
     const dir = dirname(userMdFile());
     const read = readPrev(dir, scope, dir);
     // USER.md 和 human/ 两槽靠镜像连着:一边的影子读不懂、另一边照常同步,这边没收到的删除会从镜像那头补回云端(比如 USER.md 跳过、
@@ -285,6 +375,7 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
     if (!read.ok) skipUnreadable(result, 'USER.md', read.reason);
     if (humanRead && !humanRead.ok) skipUnreadable(result, 'human/', humanRead.reason);
     const held = !read.ok || (humanRead !== null && !humanRead.ok);
+    const pulledBeforeLegacy = result.pulled;
     if (held) console.warn('[agent sync] holding USER.md, the legacy mirror and human/ together this round: one of their sync states is unreadable');
     else {
       const prev = read.prev;
@@ -297,16 +388,35 @@ async function syncAccount(cloud: AgentFilesBrain, userId: string, scope: string
     // 服务端还不认 __human__ 时只镜像、不上云(方案页 ⑦:server 没部署时新版只做本地搬家)。
     // 服务端顺带回答「这个账号还有没有旧客户端在用 USER.md」:明确说没有才停 USER.md 那一对;没说(老服务端 / 查失败)照旧镜像
     const legacy = Array.isArray(manifest.legacy) ? { families: manifest.legacy, seenAt: manifest.legacySeenAt ?? null } : null;
+    const liveHuman = bySlug.get(HUMAN_SLOT) ?? [];
+    const authoritativeHuman = new Map<string, AgentFileMeta>();
+    if (phone && humanFolder && !held) {
+      const pulledLegacy = pulledBeforeLegacy !== result.pulled;
+      for (const file of liveHuman) {
+        if (file.deleted || (file.relPath !== 'MEMORY.md' && file.relPath !== 'CALENDAR.db')) continue;
+        // A fresh legacy USER.md from the cloud can feed an existing note. Never use it to replace a repair.
+        if (!pulledLegacy || file.relPath === 'CALENDAR.db' || readSyncBytes(tanguHome(), join(humanDir(), file.relPath)) === null) {
+          authoritativeHuman.set(file.relPath, file);
+        }
+      }
+    }
     const mirror = async (): Promise<void> => {
-      try { const r = await mirrorLegacyHuman({ legacy }); result.conflicts += r.conflicts; if (r.skipped) skipUnreadable(result, 'human/.legacy-mirror.json'); } // 镜像自己打过日志
+      check();
+      try {
+        const r = await mirrorLegacyHuman({ legacy, ...(phone ? { assertActive: check, authoritativeHuman } : {}) });
+        result.conflicts += r.conflicts;
+        if (r.skipped) skipUnreadable(result, 'human/.legacy-mirror.json');
+      }
       catch (e) { fail(result, e); }
     };
-    if (!held) await mirror();
+    // Restore a missing phone file from cloud before its older on-device mirror can fill the gap.
+    if (!held && !phone) await mirror();
     if (humanFolder) {
-      try { await syncHumanSlot(cloud, userId, scope, bySlug.get(HUMAN_SLOT) ?? [], { widgetData, settings, human: !held }, signal, check, result); } catch (e) { fail(result, e); }
-      if (!held) await mirror();
+      try { await syncHumanSlot(cloud, userId, scope, liveHuman, { widgetData, settings, human: !held }, signal, check, result); } catch (e) { fail(result, e); }
+      if (!held && (!phone || result.ok)) await mirror();
+    } else if (!held && phone && result.ok) {
+      await mirror();
     }
-  }
 }
 const mib = (n: number): string => (n / (1024 * 1024)).toFixed(1).replace(/\.0$/, '');
 /** where = 同步里的路径(contentPathOf:agents/<slug>/<文件>、human/<文件>),报错带上它:原来只说「超过上限」不说是哪个文件,
@@ -473,6 +583,14 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   const initial = initialMemory ? Buffer.from(initialMemory.content) : readSyncBytes(root, abs);
   const hash = initial === null ? null : sha256(initial);
   const live = meta && !meta.deleted ? meta : undefined;
+  const phoneHuman = phoneMode() && slug === HUMAN_SLOT;
+  const phoneCoreFile = phoneHuman && HUMAN_SYNC_FILES.some((file) => file === p);
+  const phoneProtected = phoneCoreFile || (phoneHuman && isSettingsPath(p));
+  const phoneSeedAware = phoneCoreFile || (phoneMode() && slug === '__user__' && p === 'USER.md');
+  const seed = (bytes: Buffer): boolean => {
+    const text = bytes.toString('utf8');
+    return !text.trim() || isUserMdTemplate(text) || (p === 'CALENDAR.db' && isUntouchedCalendarSeed(text));
+  };
   const stored = prev.files[p];
   const pushes = stored?.pending?.push ?? [];
   // 上次推送 / 落盘没等到确认(pending):
@@ -482,6 +600,7 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   if (pushes.length && stored!.seq !== undefined && live?.seq === stored!.seq + 1 && live.hash != null && !pushes.includes(live.hash)) delete stored!.pending;
   const pe = !stored?.pending || live?.seq === stored.seq ? stored : undefined;
   const modern = !live || (typeof live.seq === 'number' && live.hash != null);
+  if ((phoneHuman || phoneSeedAware) && !modern) throw new Error(`cloud upgrade required for safe phone sync: ${p}`);
   let decision: Decision;
   if (modern) decision = decide(hash, pe?.seq != null && pe.hash ? { seq: pe.seq, hash: pe.hash } : null, live ? { seq: live.seq!, hash: live.hash ?? null } : null);
   else if (initial === null) decision = { kind: 'pull' };
@@ -519,8 +638,8 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   let archivedAs = '';
   // 设置文件(human/Settings/)不出冲突副本:合并规则恒有确定的赢家;不经过合并的路(老服务端没有版本号)也一样,取云端那份
   const noCopy = neverConflictCopy(contentPathOf(slug, p));
-  if (noCopy && decision.kind === 'pushDelete') decision = { kind: 'pull' };
-  if (noCopy && decision.kind === 'deleteLocal') decision = { kind: 'pushCreate' };
+  if ((noCopy || phoneProtected) && decision.kind === 'pushDelete') decision = { kind: 'pull' };
+  if ((noCopy || phoneProtected) && decision.kind === 'deleteLocal') decision = { kind: 'pushCreate' };
   const archive = (): void => {
     if (!initial || noCopy) return;
     const now = new Date();
@@ -532,6 +651,10 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   const fetchRemote = async (): Promise<{ file: AgentFileContent; bytes: Buffer }> => {
     guard(); const file = await cloud.getFile(uid, slug, p, { signal }); guard();
     if (!file || file.deleted) throw new Error(`cloud file changed during sync: ${p}`);
+    if ((phoneHuman || phoneSeedAware) && (!live || !Number.isSafeInteger(file.seq)
+      || file.seq !== live.seq || !file.hash || file.hash !== live.hash)) {
+      throw new Error(`cloud file revision changed during phone sync: ${p}`);
+    }
     const bytes = file.isBinary ? Buffer.from(file.contentBase64 ?? '', 'base64') : Buffer.from(file.content ?? '');
     verifyBytes(file, bytes, contentPathOf(slug, p));
     return { file, bytes };
@@ -580,6 +703,22 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   };
   if (noCopy && live && !modern) return legacySettings(await fetchRemote());
   let prefetched: { file: AgentFileContent; bytes: Buffer } | undefined;
+  if (phoneSeedAware && initial) {
+    if (seed(initial)) {
+      if (!live) { result.skipped++; return; }
+      if (decision.kind !== 'none' && decision.kind !== 'adopt') {
+        prefetched = await fetchRemote();
+        if (seed(prefetched.bytes)) { result.skipped++; return; }
+        decision = { kind: 'pull' };
+      }
+    } else if (!pe && live && decision.kind === 'conflict') {
+      prefetched = await fetchRemote();
+      if (seed(prefetched.bytes)) {
+        if (typeof prefetched.file.seq !== 'number') throw new Error(`cloud upgrade required for safe human CAS: ${p}`);
+        decision = { kind: 'push', baseSeq: prefetched.file.seq };
+      }
+    }
+  }
   if (noCopy && initial) {
     const readable = (b: Buffer): boolean => isReadableSettingsDb(b.toString('utf8'));
     if (decision.kind === 'pushCreate' && !readable(initial)) { result.skipped++; return; }
@@ -595,7 +734,15 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
     if (noCopy && typeof fetched.file.seq !== 'number') return legacySettings(fetched);
     // 设置文件:云端那行就算被标成二进制,字节照样按文本合(读不懂时规则里有定论),不落到「整份取云端」那条路
     const merged = fetched.file.isBinary && !noCopy ? null : mergeAgentSyncContent(contentPathOf(slug, p), initial.toString('utf8'), base, fetched.bytes.toString('utf8'), MERGE_DEPS);
-    if (!merged) { await pull(true, fetched); return; }
+    if (!merged) {
+      if (phoneHuman && (base === null || p === 'CALENDAR.db') && !initial.equals(fetched.bytes)) {
+        assertUnchanged();
+        savePhoneHumanOriginals(root, p, base === null ? 'first-contact' : 'conflict',
+          [{ side: 'local', bytes: initial }], fetched.file, guard);
+        await pull(false, fetched);
+      } else await pull(true, fetched);
+      return;
+    }
     let out = Buffer.from(merged.content);
     if (!out.equals(fetched.bytes) && settingsTooLarge(contentPathOf(slug, p), out, 'merged')) { result.skipped++; return; } // 并集超了上限:两边原样留着
     verifyBytes({}, out, contentPathOf(slug, p), 'merged');
@@ -603,7 +750,17 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
     try {
       withMemoryDirectoryLock(dir, () => {
         assertUnchanged();
-        if (merged.conflict) archive(); // 同一行两边改得不一样:合并结果取云端那行,本机整份另存一份
+        if (phoneHuman && base === null) {
+          const entries: Original[] = [];
+          if (!out.equals(initial)) entries.push({ side: 'local', bytes: initial });
+          if (!out.equals(fetched.bytes)) entries.push({ side: 'cloud', bytes: fetched.bytes });
+          savePhoneHumanOriginals(root, p, 'first-contact', entries, fetched.file, guard);
+        } else if (phoneHuman && p === 'CALENDAR.db') {
+          const entries: Original[] = [];
+          if (!out.equals(initial)) entries.push({ side: 'local', bytes: initial });
+          if (!out.equals(fetched.bytes)) entries.push({ side: 'cloud', bytes: fetched.bytes });
+          savePhoneHumanOriginals(root, p, 'conflict', entries, fetched.file, guard);
+        } else if (merged.conflict) archive();
         // 记忆走仓库提交(留版本、按墓碑滤掉已忘的事实);推上去的是实际落下的那份,不是滤之前的合并结果
         if (memory) out = Buffer.from(memory.commit({ expectedVersion: initialMemory!.version, content: merged.content, source: { kind: 'sync' }, signal }).content);
         else atomicSyncWrite(root, abs, out, guard);
@@ -645,6 +802,9 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
   if (!initial) return;
   if (settingsTooLarge(contentPathOf(slug, p), initial, 'local')) { result.skipped++; return; }
   verifyBytes({}, initial, contentPathOf(slug, p), 'local'); guard(); assertUnchanged();
+  if (phoneProtected && meta?.deleted) {
+    savePhoneHumanOriginals(root, p, 'remote-tombstone', [{ side: 'local', bytes: initial }], meta, guard);
+  }
   const isBinary = !opts.text && !TEXT_EXTS.has(extname(p).toLowerCase());
   const keep = unsure(initial);
   try {
@@ -703,7 +863,12 @@ async function reconcileLog(cloud: AgentFilesBrain, uid: string, slug: string, d
 export function scheduleAgentFilesSync(userId: string, displayAgentSlug?: string): void {
   try {
     const d = deps();
-    if (!d.profile.capabilities.hostExec || !d.brain.agentFiles || !displayAgentSlug) return;
+    if (!d.brain.agentFiles) return;
+    if (phoneMode()) {
+      if (phoneHumanSyncEnabled()) void runAgentFilesSync(d.brain.agentFiles, userId).then((r) => { if (!r.ok) console.warn('[agent sync]', r.error); });
+      return;
+    }
+    if (!d.profile.capabilities.hostExec || !displayAgentSlug) return;
     void runAgentFilesSync(d.brain.agentFiles, userId, { onlySlug: displayAgentSlug }).then((r) => { if (!r.ok) console.warn('[agent sync]', r.error); });
   } catch { /* runtime not assembled */ }
 }
