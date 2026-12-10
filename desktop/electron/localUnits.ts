@@ -403,7 +403,9 @@ export function localUnitRunState(appData: string, alive: (pid: number) => boole
  * line data stays busy. This does not rely on the wall clock or PID age. */
 function processCommandLine(pid: number): Promise<string | null> {
   const windows = process.platform === 'win32'
-  const exe = windows ? 'powershell.exe' : '/bin/ps'
+  const exe = windows
+    ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+    : '/bin/ps'
   const args = windows
     ? ['-NoProfile', '-NonInteractive', '-Command',
         `[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-CimInstance Win32_Process -Filter 'ProcessId = ${pid}' -ErrorAction Stop).CommandLine`]
