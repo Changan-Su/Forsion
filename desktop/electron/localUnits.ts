@@ -426,9 +426,9 @@ export async function localUnitsRunning(
     if (record.state === 'unknown') return true
     if (record.state !== 'record' || !pidAlive(record.pid)) continue
     const argv = await commandLine(record.pid)
-    // Leave records alone if command-line information is unavailable. The only
-    // flagged value we search for is the Unit's validated ASCII UUID.
-    if (!argv || argv.toLowerCase().includes(`${LOCAL_UNIT_ARG}=${unit.id}`.toLowerCase())) return true
+    // Windows WMI returns the raw command line. Quoting the value (or pieces of
+    // it) is valid, so treat any occurrence of this Unit ID as possible liveness.
+    if (!argv || argv.replace(/"/g, '').toLowerCase().includes(unit.id.toLowerCase())) return true
     // The process probe ran outside the lock. A new Unit may have replaced the record.
     const unchanged = await withRegistryLock(file, (mine) => {
       const now = readLocalUnitRunRecord(appData)
@@ -442,13 +442,19 @@ export async function localUnitsRunning(
   return false
 }
 
+/** Synchronous recheck after draining. The earlier probe already handled
+ * stale PIDs, so any remaining live or unknown record blocks the hand-off. */
+export function localUnitsMayBeRunning(file: string): boolean {
+  const read = readLocalUnitRegistry(file)
+  return read.state !== 'ok' || read.registry.units.some((u) => localUnitRunState(localUnitPaths(u.path).appData).state !== 'stopped')
+}
+
 /** Prevent a shortcut launch between the last Unit check and the installer call.
  * A Windows hand-off keeps this owner lock until the old app actually exits. */
 export async function reserveLocalUnitInstall(file: string): Promise<{ release(): void } | null> {
   const lock = await acquireRegistryLock(file)
   try {
-    const read = readLocalUnitRegistry(file)
-    if (read.state === 'ok' && read.registry.units.every((u) => localUnitRunState(localUnitPaths(u.path).appData).state === 'stopped') && lock.mine()) {
+    if (!localUnitsMayBeRunning(file) && lock.mine()) {
       const release = (): void => {
         process.removeListener('exit', release)
         lock.release()

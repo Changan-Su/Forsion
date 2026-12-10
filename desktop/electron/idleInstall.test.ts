@@ -151,6 +151,18 @@ describe('installIfIdle', () => {
     expect(calls).not.toContain('beginQuit')
   })
 
+  it('a Unit that appeared while taking the engine hold is caught before stopping the engine', async () => {
+    let running = false
+    const release = vi.fn(async () => {})
+    const { run, calls } = setup({
+      otherInstancesMayBeRunning: () => running,
+      holdEngine: async () => { running = true; return { ok: true, release } },
+    })
+    expect(await run(ARGS)).toEqual({ ok: false, reason: 'engine_busy' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(calls).not.toContain('stopEngine')
+  })
+
   it('a folder Unit started during Windows engine shutdown prevents hand-off', async () => {
     let running = false
     const { run, calls, state } = setup({
@@ -175,6 +187,18 @@ describe('installIfIdle', () => {
     expect(await run(ARGS)).toEqual({ ok: false, reason: 'os_active' })
     expect(release).toHaveBeenCalledOnce()
     expect(calls).toContain('abortQuit')
+  })
+
+  it('a voice call that began while waiting for the registry lock blocks Windows hand-off', async () => {
+    let call = false
+    const release = vi.fn()
+    const { run, calls } = setup({
+      voiceCall: async () => call,
+      reserveInstall: async () => { call = true; return { release } },
+    })
+    expect(await run(ARGS)).toEqual({ ok: false, reason: 'voice_call' })
+    expect(release).toHaveBeenCalledOnce()
+    expect(calls).not.toContain('install:' + V)
   })
 
   it('keeps the Windows launch lock through installer hand-off', async () => {

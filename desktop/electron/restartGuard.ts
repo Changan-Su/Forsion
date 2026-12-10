@@ -191,6 +191,8 @@ export function createIdleInstall(deps: {
   extendBusy(): boolean
   /** True if a folder Unit is running or its state is unknown. */
   otherInstancesRunning?(): boolean | Promise<boolean>
+  /** Cheap, synchronous check between taking the engine hold and stopping the engine. */
+  otherInstancesMayBeRunning?(): boolean
   /** Check for Units under the registry lock and block new launches through installer hand-off. */
   reserveInstall?(): Promise<{ release(): void } | null>
   /** Engine restart status; throws = unknown. */
@@ -226,6 +228,9 @@ export function createIdleInstall(deps: {
   }
   const instancesBusy = async (): Promise<IdleInstallReason | null> => {
     try { return (await deps.otherInstancesRunning?.()) ? 'engine_busy' : null } catch { return 'engine_busy' }
+  }
+  const instancesMayBeBusy = (): IdleInstallReason | null => {
+    try { return deps.otherInstancesMayBeRunning?.() ? 'engine_busy' : null } catch { return 'engine_busy' }
   }
   const voice = async (): Promise<IdleInstallReason | null> => {
     const v = await deps.voiceCall().catch(() => null)
@@ -270,14 +275,14 @@ export function createIdleInstall(deps: {
       flushed = true
       // A flush that timed out may still be pushing, and Extend's sync guard stays quiet while it does: refuse
       if (!(await deps.flush())) return refuse('extend_busy')
-      const second = await voice() ?? await instancesBusy()
+      const second = await voice()
       if (second) return refuse(second)
       const hold = await deps.holdEngine(IDLE_INSTALL_HOLD_MS).catch((): EngineHold => ({ ok: false, reason: 'engine_unknown' }))
       if (!hold.ok) return refuse(hold.reason)
       // From here to stopEngine() there is no await: nothing can start or change in between.
       let holdOk = false
       try { holdOk = hold.valid ? hold.valid() : true } catch { holdOk = false }
-      const last = presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
+      const last = presence(needIdle) ?? instancesMayBeBusy() ?? (deps.pinValid(version) ? null : 'version_mismatch' as const)
         ?? (deps.quitting() ? 'in_progress' as const : null) ?? (holdOk ? null : 'engine_unknown' as const)
       if (last) { void hold.release().catch(() => {}); return refuse(last) }
       committed = true
@@ -293,11 +298,9 @@ export function createIdleInstall(deps: {
       if (deps.reserveInstall) {
         // Windows engine drain can take several seconds. Respect Units launched
         // during the wait, and hold the registry lock through installer hand-off.
-        const call = await voice()
-        if (call) { deps.abortQuit(); return refuse(call) }
         launchLease = await deps.reserveInstall().catch(() => null)
-        const late = presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch')
-          ?? (launchLease ? null : 'engine_busy')
+        if (!launchLease) { deps.abortQuit(); return refuse('engine_busy') }
+        const late = await voice() ?? presence(needIdle) ?? (deps.pinValid(version) ? null : 'version_mismatch')
         if (late) { deps.abortQuit(); return refuse(late) }
       }
       if (!deps.install(version)) { deps.abortQuit(); return refuse('install_failed') }

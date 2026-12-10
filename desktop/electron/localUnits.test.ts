@@ -91,7 +91,7 @@ describe('Unit startup and unattended install', () => {
     const startup = await resolveUnit()
     writeLocalUnitRunRecord(startup.paths.appData, process.pid, 1000)
     expect(await localUnitsRunning(registryFile, async () => null)).toBe(true)
-    expect(await localUnitsRunning(registryFile, async () => `Forsion.exe --forsion-unit=${startup.id}`)).toBe(true)
+    expect(await localUnitsRunning(registryFile, async () => `Forsion.exe --forsion-unit="${startup.id}"`)).toBe(true)
     expect(await localUnitsRunning(registryFile, async () => {
       expect(registerLocalUnitRun(startup)).toBeNull()
       return 'other-process.exe'
