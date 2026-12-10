@@ -214,6 +214,21 @@ describe('phone human sync', () => {
     expect(readFileSync(join(home, 'USER.md'), 'utf8')).toBe(latest);
   });
 
+  it('merges independent updates from an intact primary note and an older client', async () => {
+    const f = fixture();
+    const initial = '# Notes\n\nPreference A.\n\nPreference B.\n';
+    f.put('MEMORY.md', initial);
+    f.putLegacy(initial);
+    expect((await f.run()).ok).toBe(true);
+    f.put('MEMORY.md', initial.replace('Preference A.', 'Edit from the newer client.'));
+    f.putLegacy(initial.replace('Preference B.', 'Edit from the older client.'));
+    expect((await f.run()).ok).toBe(true);
+    const note = readFileSync(join(home, 'human', 'MEMORY.md'), 'utf8');
+    expect(note).toContain('Edit from the newer client.');
+    expect(note).toContain('Edit from the older client.');
+    expect(readFileSync(join(home, 'USER.md'), 'utf8')).toBe(note);
+  });
+
   it('refuses a cloud file response that has lost the manifest CAS version', async () => {
     const f = fixture();
     f.put('AGENT.md', '# Cloud content\n');

@@ -401,12 +401,12 @@ async function syncSharedHuman(cloud: AgentFilesBrain, userId: string, scope: st
       }
       catch (e) { fail(result, e); }
     };
-    const primaryPulled = new Set<string>();
+    const primaryRepaired = new Set<string>();
     const syncPrimary = async (): Promise<void> => {
       if (!humanFolder) return;
       try {
         await syncHumanSlot(cloud, userId, scope, liveHuman, { widgetData, settings, human: !held }, signal, check, result,
-          phone ? (path) => primaryPulled.add(path) : undefined);
+          phone ? (path) => primaryRepaired.add(path) : undefined);
       } catch (e) { fail(result, e); }
     };
     if (!phone) {
@@ -423,7 +423,7 @@ async function syncSharedHuman(cloud: AgentFilesBrain, userId: string, scope: st
     if (!result.ok) return;
     for (const file of liveHuman) {
       if (file.deleted || (file.relPath !== 'MEMORY.md' && file.relPath !== 'CALENDAR.db')) continue;
-      if (!pulledLegacy || file.relPath === 'CALENDAR.db' || primaryPulled.has(file.relPath)) {
+      if (!pulledLegacy || file.relPath === 'CALENDAR.db' || primaryRepaired.has(file.relPath)) {
         authoritativeHuman.set(file.relPath, file);
       }
     }
@@ -533,7 +533,7 @@ const HUMAN_SLOT = '__human__';
 /** 云端搬家标记:第一台新版设备建好槽位时写一次(只建不改),值 = 布局版本。云端 / 网页据此知道该读 __human__ 还是 __user__。 */
 const HUMAN_LAYOUT = '.layout';
 /** plain:不走 agent 记忆仓库(human/MEMORY.md 是人的本子,不是 Agent 的记忆);merge:两边都改了先合并;text:.db 也按文本传。 */
-interface ReconcileOptions { localFile?: string; plain?: boolean; merge?: boolean; text?: boolean; onPull?: () => void; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void; /** 写云请求发出之前叫一次(human 槽记下「发了、影子还没跟上」,交接时报给新同步) */ issued?: () => void }
+interface ReconcileOptions { localFile?: string; plain?: boolean; merge?: boolean; text?: boolean; onRepair?: () => void; /** 把影子立刻落盘:merge 文件在推送 / 落合并结果之前要用 */ persist?: () => void; /** 写云请求发出之前叫一次(human 槽记下「发了、影子还没跟上」,交接时报给新同步) */ issued?: () => void }
 /** 两边都改了怎么合:contracts/agentSyncRules.ts(新同步经桌面宿主调同一份)。画像合并只有引擎有,注入进去。 */
 const MERGE_DEPS: AgentMergeDeps = { diff3: diff3Merge, portrait: mergePortrait };
 /** 云端槽位 + 相对路径 → 规则用的内容路径(和新同步的路径一个样):agents/<slug>/x、human/x;USER.md 槽位就是 USER.md。 */
@@ -541,7 +541,7 @@ const contentPathOf = (slug: string, p: string): string => slug === HUMAN_SLOT ?
 export { mergeFactLines } from '../contracts/agentSyncRules.js';
 
 /** families.human = false:human/ 那几份(和搬家标记)这一轮不动(USER.md / human/ 有一份影子读不懂,见 syncAccount),设置分区照常。 */
-async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings?: string; human: boolean }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, onPull?: (path: string) => void): Promise<void> {
+async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string, manifest: AgentFileMeta[], families: { widgetData: boolean; settings?: string; human: boolean }, signal: AbortSignal, guard: Guard, result: AgentFileSyncResult, onRepair?: (path: string) => void): Promise<void> {
   const home = tanguHome(); const dir = humanDir();
   assertSyncPath(home, dir); mkdirSync(dir, { recursive: true }); assertSyncPath(home, dir);
   const remote = new Map(manifest.map((f) => [f.relPath, f]));
@@ -563,7 +563,7 @@ async function syncHumanSlot(cloud: AgentFilesBrain, uid: string, scope: string,
     for (const p of files(prev)) {
       guard();
       const key = `human/${p}`; let done = false, wrote = false;
-      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onPull: onPull && (() => onPull(p)), issued: () => { wrote = true; writes.add(key); } }); done = true; }
+      try { await reconcileFile(cloud, uid, HUMAN_SLOT, dir, p, remote.get(p), prev, signal, guard, result, home, { plain: true, merge: true, text: true, persist, localFile: localFile?.(p), onRepair: onRepair && (() => onRepair(p)), issued: () => { wrote = true; writes.add(key); } }); done = true; }
       catch (e) { fail(result, e); }
       guard(); persist();
       // 只在这一轮自己发的写正常走完、影子落了盘时才去掉。这一轮没发写(比如断掉的删除之后本机又恢复成原样、走了「两边都没动」)
@@ -683,7 +683,7 @@ async function reconcileFile(cloud: AgentFilesBrain, uid: string, slug: string, 
       });
     } catch (e) { keepOld(); throw e; }
     result.pulled++;
-    opts.onPull?.();
+    if (opts.onRepair && (initial === null || (phoneCoreFile && seed(initial)))) opts.onRepair();
     // 定义文件被云端覆盖必须留痕:别的设备/网页端存过 config.toml,本机就静默换了参数,09-13 排查时无从判断是谁写的。
     // Library 文件量大不记;config.toml 额外对比 max_iterations —— 最容易悄悄咬人的一个字段。
     if (p === 'config.toml' || p === 'SOUL.md' || p === 'HARNESS.md' || p === 'HUMAN.md') { // 明确白名单:Library 量大、USER.md(__user__)不在本条留痕范围
