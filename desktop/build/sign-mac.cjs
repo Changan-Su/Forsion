@@ -32,16 +32,18 @@ function sealedResource(file, app, root) {
   return resources.has(magic) ||
     (/\.(?:gz|tgz)$/i.test(file) && magic.startsWith('1f8b08')) ||
     (/\.ttf$/i.test(file) && magic === '00010000') ||
+    (/\.pfb$/i.test(file) && magic.startsWith('8001') && header(file, 6) === '25215053') ||
+    (/\.jpe?g$/i.test(file) && magic.startsWith('ffd8ff')) ||
     (/\.icns$/i.test(file) && magic === '69636e73') ||
     (/\.m4a$/i.test(file) && magic === '0000001c' && header(file, 4) === '66747970')
 }
 
-function pythonModules(dir, files = []) {
+function nativeModules(dir, files = []) {
   if (!fs.existsSync(dir)) return files
   for (const entry of fs.readdirSync(dir, {withFileTypes: true})) {
     const file = path.join(dir, entry.name)
-    if (entry.isDirectory() && !/\.(app|framework|bundle)$/.test(entry.name)) pythonModules(file, files)
-    if (entry.isFile() && /\.(so|dylib)$/.test(entry.name) && fs.statSync(file).nlink === 1 && macho.has(header(file))) files.push(file)
+    if (entry.isDirectory() && !/\.(app|framework|bundle)$/.test(entry.name)) nativeModules(file, files)
+    if (entry.isFile() && /\.(so|dylib|node)$/.test(entry.name) && fs.statSync(file).nlink === 1 && macho.has(header(file))) files.push(file)
   }
   return files
 }
@@ -77,7 +79,8 @@ exports.sign = async function sign(opts) {
   validateBundleLinks(app)
   const root = path.join(app, 'Contents', 'Resources')
   const signed = new Set()
-  const modules = pythonModules(path.join(root, 'python'))
+  const modules = ['python', 'app.asar.unpacked/node_modules', 'tangu-server/node_modules']
+    .flatMap(dir => nativeModules(path.join(root, dir)))
   const queue = modules.values()
   async function worker() {
     for (const file of queue) {
@@ -109,5 +112,5 @@ exports.sign = async function sign(opts) {
     return true
   }
   await stockSign({...opts, ignore})
-  console.log('[mac-sign] Signed ' + signed.size + ' Python modules concurrently; sealed ' + sealed + ' data resources; total ' + Math.round((Date.now()-start)/1000) + 's')
+  console.log('[mac-sign] Signed ' + signed.size + ' native modules concurrently; sealed ' + sealed + ' data resources; total ' + Math.round((Date.now()-start)/1000) + 's')
 }

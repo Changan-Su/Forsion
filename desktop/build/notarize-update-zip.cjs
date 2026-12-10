@@ -7,11 +7,12 @@ const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 const exec = promisify(execFile)
 
-async function accepted(zip, auth) {
+async function accepted(zip, auth, onSubmitted) {
   const submit = await exec('xcrun', ['notarytool', 'submit', zip, ...auth, '--output-format', 'json'])
   const { id } = JSON.parse(submit.stdout)
   if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Missing Apple notarization submission ID')
   console.log('[mac-notary] Submitted ' + id)
+  onSubmitted()
   // Polling is bounded by the packaging step's 50-minute timeout.
   let failures = 0
   for (;;) {
@@ -31,7 +32,8 @@ async function accepted(zip, auth) {
   }
 }
 
-exports.default = async function notarizeUpdateZip({packager, appOutDir, outDir, arch}) {
+exports.default = async function notarizeUpdateZip(context) {
+  const {packager, appOutDir, outDir, arch} = context
   const { ArchiveTarget } = require('app-builder-lib/out/targets/ArchiveTarget')
   const { createBlockmap } = require('app-builder-lib/out/targets/differentialUpdateInfoBuilder')
   const appName = packager.appInfo.productFilename + '.app'
@@ -43,7 +45,9 @@ exports.default = async function notarizeUpdateZip({packager, appOutDir, outDir,
   await exec('codesign', ['--verify', '--deep', '--strict', app])
   // The updater ZIP carries the bundle, including symbolic links and resource forks.
   await exec('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', '--zlibCompressionLevel', '4', app, zip])
-  await accepted(zip, auth)
+  await accepted(zip, auth, () => {
+    require('./afterPack.cjs').verifyPackagedOffice(context, path.join(app, 'Contents', 'Resources'))
+  })
   console.log('[mac-notary] Apple accepted ' + name)
   for (let attempt = 1; ; attempt++) {
     try { await exec('xcrun', ['stapler', 'staple', app]); break }
@@ -62,6 +66,16 @@ exports.default = async function notarizeUpdateZip({packager, appOutDir, outDir,
   const delivered = await exec('unzip', ['-p', zip, ticket], {encoding:'buffer'})
   if (!delivered.stdout.equals(await fs.readFile(path.join(appOutDir, ticket)))) throw new Error('Updater ZIP ticket mismatch')
   const safeArtifactName = packager.computeSafeArtifactName(name, 'zip', arch)
-  const updateInfo = await createBlockmap(zip, target, packager, safeArtifactName || name)
-  await packager.info.emitArtifactBuildCompleted({file:zip, safeArtifactName, target, arch, packager, updateInfo, isWriteUpdateInfo:true})
+  // The DMG target can read the stapled app while the updater blockmap is computed.
+  // Hold the builder's DMG completion event until the updater is registered, including failures.
+  const finishZip = (async () => {
+    const updateInfo = await createBlockmap(zip, target, packager, safeArtifactName || name)
+    await packager.info.emitArtifactBuildCompleted({file:zip, safeArtifactName, target, arch, packager, updateInfo, isWriteUpdateInfo:true})
+  })()
+  const result = finishZip.then(() => null, error => error)
+  packager.info.onArtifactCreated(async event => {
+    if (event.target?.name !== 'dmg' || !event.file?.endsWith('.dmg')) return
+    const error = await result
+    if (error) throw error
+  })
 }

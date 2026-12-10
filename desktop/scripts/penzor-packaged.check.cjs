@@ -20,8 +20,10 @@ function findResources(dir, depth = 0) {
     e.isDirectory() && !['node_modules', 'app.asar.unpacked', 'tangu-server', 'bundled-plugins'].includes(e.name)
       ? findResources(path.join(dir, e.name), depth + 1) : [])
 }
+// The synchronous manifest walk hashes thousands of small files; reuse its I/O buffer.
+const buffer = Buffer.allocUnsafe(1024 * 1024)
 function digest(file) {
-  const hash = createHash('sha256'), fd = fs.openSync(file, 'r'), buffer = Buffer.allocUnsafe(1024 * 1024)
+  const hash = createHash('sha256'), fd = fs.openSync(file, 'r')
   try { let n; while ((n = fs.readSync(fd, buffer, 0, buffer.length, null)) > 0) hash.update(buffer.subarray(0, n)) }
   finally { fs.closeSync(fd) }
   return hash.digest('hex')

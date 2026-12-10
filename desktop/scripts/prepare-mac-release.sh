@@ -28,10 +28,8 @@ shared=false
 for ((attempt=0; attempt<20; attempt++)); do
   if GH_TOKEN="$artifact_token" gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$SHELL_ARTIFACT" \
       --jq '.artifacts[] | select(.expired == false) | .id' | grep -E '^[0-9]+$' > /dev/null; then
-    if GH_TOKEN="$artifact_token" gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SHELL_ARTIFACT" --dir "$bundle"; then
-      test -s "$bundle/desktop/out/main/main.js"
-      test -s "$bundle/desktop/unit-web-dist/index.html"
-      test -s "$bundle/tangu-agent/ui/main.js"
+    if GH_TOKEN="$artifact_token" gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$SHELL_ARTIFACT" --dir "$bundle" &&
+        [[ -s "$bundle/desktop/out/main/main.js" && -s "$bundle/desktop/unit-web-dist/index.html" && -s "$bundle/tangu-agent/ui/main.js" ]]; then
       test ! -e desktop/out
       test ! -e desktop/unit-web-dist
       mkdir -p tangu-agent/ui
