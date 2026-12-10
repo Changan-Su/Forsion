@@ -4,6 +4,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
+const { setTimeout: delay } = require('node:timers/promises')
 const run = promisify(execFile)
 const macho = new Set(['feedface','cefaedfe','feedfacf','cffaedfe','cafebabe','bebafeca','cafebabf','bfbafeca'])
 
@@ -91,7 +92,13 @@ exports.sign = async function sign(opts) {
           policy.timestamp || policy.additionalArguments?.length || policy.signatureFlags) continue
       const args = ['--force', '--sign', opts.identity, '--timestamp', '--options', 'runtime', '--entitlements', policy.entitlements]
       if (opts.keychain) args.push('--keychain', opts.keychain)
-      await run('codesign', [...args, file])
+      for (let attempt = 1; ; attempt++) {
+        try { await run('codesign', [...args, file]); break }
+        catch (error) {
+          if (attempt === 3) throw error
+          await delay(1000 * attempt)
+        }
+      }
       signed.add(file)
     }
   }

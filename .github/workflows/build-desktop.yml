@@ -312,27 +312,12 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           FORSION_MAC_UPDATE_ZIP: ${{ steps.macsign.outputs.signed }}
+          FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
           CSC_KEYCHAIN: ${{ steps.macsign.outputs.keychain }}
           APPLE_API_KEY: ${{ steps.macsign.outputs.key }}
           APPLE_API_KEY_ID: ${{ steps.macsign.outputs.signed == '1' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ steps.macsign.outputs.signed == '1' && secrets.APPLE_API_ISSUER || '' }}
-        run: npx electron-builder --config electron-builder.config.cjs ${{ matrix.ebargs }} --publish never
-
-      # 签了 Developer ID 的包:签名链完整、Gatekeeper 认、公证票据已钉进 .app(离线也能过)。
-      - name: Verify signed macOS deliveries and installed behavior in parallel
-        if: steps.macsign.outputs.signed == '1'
-        working-directory: desktop
-        shell: bash
-        env:
-          VERIFY_MAC_DMG_SIGNATURE: '1'
-          FORSION_MAC_TEAM: ${{ steps.macsign.outputs.team }}
-        run: |
-          bash scripts/verify-mac-delivery.sh & signature=$!
-          node scripts/engine-overlay-packaged.check.cjs & engine=$!
-          node scripts/penzor-packaged.check.cjs & installed=$!
-          status=0
-          for pid in "$signature" "$engine" "$installed"; do wait "$pid" || status=1; done
-          exit "$status"
+        run: ${{ steps.macsign.outputs.signed == '1' && 'bash scripts/package-signed-mac.sh' || format('npx electron-builder --config electron-builder.config.cjs {0} --publish never', matrix.ebargs) }}
 
       - name: Verify permission and Computer Use delivery
         working-directory: desktop

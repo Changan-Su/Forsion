@@ -7,11 +7,16 @@ const path = require('node:path')
 const { setTimeout: delay } = require('node:timers/promises')
 const exec = promisify(execFile)
 
+async function checkpoint(name) {
+  if (process.env.FORSION_MAC_CHECKPOINTS) await fs.writeFile(path.join(process.env.FORSION_MAC_CHECKPOINTS, name), '')
+}
+
 async function accepted(zip, auth, onSubmitted) {
   const submit = await exec('xcrun', ['notarytool', 'submit', zip, ...auth, '--output-format', 'json'])
   const { id } = JSON.parse(submit.stdout)
   if (!/^[a-f0-9-]{36}$/i.test(id)) throw new Error('Missing Apple notarization submission ID')
   console.log('[mac-notary] Submitted ' + id)
+  await checkpoint('submitted')
   onSubmitted()
   // Polling is bounded by the packaging step's 50-minute timeout.
   let failures = 0
@@ -65,6 +70,7 @@ exports.default = async function notarizeUpdateZip(context) {
   await exec('/usr/bin/zip', ['-q', zip, ticket], {cwd:appOutDir})
   const delivered = await exec('unzip', ['-p', zip, ticket], {encoding:'buffer'})
   if (!delivered.stdout.equals(await fs.readFile(path.join(appOutDir, ticket)))) throw new Error('Updater ZIP ticket mismatch')
+  await checkpoint('updater')
   const safeArtifactName = packager.computeSafeArtifactName(name, 'zip', arch)
   // The DMG target can read the stapled app while the updater blockmap is computed.
   // Hold the builder's DMG completion event until the updater is registered, including failures.
@@ -72,10 +78,11 @@ exports.default = async function notarizeUpdateZip(context) {
     const updateInfo = await createBlockmap(zip, target, packager, safeArtifactName || name)
     await packager.info.emitArtifactBuildCompleted({file:zip, safeArtifactName, target, arch, packager, updateInfo, isWriteUpdateInfo:true})
   })()
-  const result = finishZip.then(() => null, error => error)
+  if (!context.targets.some(target => target.name === 'dmg')) return finishZip
+  // Observe an early rejection until the DMG is ready to join both targets.
+  finishZip.catch(() => {})
   packager.info.onArtifactCreated(async event => {
     if (event.target?.name !== 'dmg' || !event.file?.endsWith('.dmg')) return
-    const error = await result
-    if (error) throw error
+    await finishZip.catch(error => { throw error || new Error('Updater ZIP finalization failed') })
   })
 }

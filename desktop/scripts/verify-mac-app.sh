@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 app=$1
-[[ "$FORSION_MAC_TEAM" =~ ^[A-Z0-9]{10}$ ]]
+[[ "$FORSION_MAC_TEAM" =~ ^[A-Z0-9]{10}$ ]] || { echo "::error::Invalid expected Developer ID team"; exit 1; }
 codesign --verify --deep --strict "$app"
 # The outer app must have the expected Developer ID. Nested third-party
 # frameworks retain their own designated requirements during deep verification.
