@@ -33,7 +33,7 @@ import { HOME_REF, type TargetRef } from '@/services/engine/target'
 import type { ProbeResult, StickyRefusal } from '@/services/deviceStatus'
 import { isRunnableUnit, removeThisPhone, rosterNameOf, rowTone, runOn, runRows, statusKey, type PhoneIssue, type RunOnOutcome, type RunRow } from './unitsSheetModel'
 import { PhoneEngineRow } from './PhoneEngineRow'
-import { EXISTING_RELAY_CALLER } from './unitRelay'
+import { EXISTING_RELAY_CALLER } from '../../desktop/shared/remoteSessions'
 import { isPhoneRef, PHONE_REF, phoneEngineName } from '@/services/engine/phoneEngine'
 import './unitsSheet.css'
 

@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import type { SessionRecord, UnitInfo } from '../types'
+import { EXISTING_RELAY_CALLER } from '../../../shared/remoteSessions'
 
 // ── appStore 替身(只留本模块读写的那几项)──
 interface FakeApp {
@@ -172,8 +173,16 @@ describe('per-device lists and status (D6)', () => {
 
     expect(useDeviceMarks.getState().probes[MAC]).toEqual(probe)
     expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['cached-before-restart'])
-    handler = () => new Response(JSON.stringify({ sessions: [sess('current')] }))
+    let requestedWithExistingCaller = false
+    handler = (_url, init) => {
+      requestedWithExistingCaller = (init as RequestInit & { [EXISTING_RELAY_CALLER]?: boolean })[EXISTING_RELAY_CALLER] === true
+      throw new TypeError('Failed to fetch')
+    }
     await S.useDeviceSessions.getState().refresh()
+    expect(requestedWithExistingCaller).toBe(true)
+    expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['cached-before-restart'])
+    handler = () => new Response(JSON.stringify({ sessions: [sess('current')] }))
+    await S.useDeviceSessions.getState().refresh({ force: true })
     expect(S.useDeviceSessions.getState().byUnit[MAC].sessions.map(row => row.id)).toEqual(['current'])
     expect(statusOf(MAC)).toBe('ready')
 

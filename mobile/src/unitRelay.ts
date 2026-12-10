@@ -19,6 +19,7 @@
  *   - 只在 native 路径装(K8 §3.4):mobile 的 web dev / preview 没有原生身份,那条路照 Genesis web 的口径走原 fetch(unitBridge.ts)。
  */
 import { parseRelayUrl } from './relayPaths'
+import { EXISTING_RELAY_CALLER } from '../../desktop/shared/remoteSessions'
 
 export type RelayErrorCode = 'relay_busy' | 'bad_path' | 'caller_unavailable' | 'caller_unsupported' | 'auth_expired' | 'network' | 'too_large'
 
@@ -40,7 +41,6 @@ export interface RelayRequest {
   existingCallerOnly?: true
 }
 
-export const EXISTING_RELAY_CALLER = Symbol('existing relay caller')
 type RelayRequestInit = RequestInit & { [EXISTING_RELAY_CALLER]?: true }
 export interface RelayNative {
   request(o: RelayRequest, cb: (msg: RelayMsg | null, err?: unknown) => void): Promise<unknown>

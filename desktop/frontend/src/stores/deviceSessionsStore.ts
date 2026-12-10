@@ -27,6 +27,7 @@ import { getSessionDetail, updateSession } from '../services/backendService'
 import { AGENT_APP_ID } from '../services/agentRunService'
 import { PHONE_ENGINE_ID, PHONE_REF, isPhoneRef, phoneEngineHost, phoneEngineInstalled, phoneEngineName, phoneEngineOffered, usePhoneEngine } from '../services/engine/phoneEngine'
 import { normalizeSessionEmoji } from '../../../../tangu-agent/src/contracts/sessionEmoji'
+import { EXISTING_RELAY_CALLER } from '../../../shared/remoteSessions'
 
 /** 逐台会话列表的新鲜度:比这更新就不重拉(手动刷新 / force 除外)。 */
 export const DEVICE_LIST_FRESH_MS = 10_000
@@ -188,7 +189,7 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
   const t = targetForRef(unitRef(id))
   if (!t) return
   patchEntry(id, {
-    ...(sameReport ? {} : unavailable),
+    ...(sameReport ? {} : { fetchedAt: null }),
     loading: true,
     capsAt: u.capsAt,
     verifiedStartup: Boolean(verifiedStarting),
@@ -207,7 +208,8 @@ async function fetchDevice(u: UnitInfo, gen: number, force: boolean, periodic = 
     if (marks.probes[id] === previousProbe && marks.sticky[id] === sticky[id]) noteDeviceProbe(id, probe)
   }
   try {
-    const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, {}, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
+    const init = { method: 'GET', ...(periodic || verifiedStarting ? { [EXISTING_RELAY_CALLER]: true } : {}) }
+    const r = await engineFetch(t, `/agent/sessions?archived=false&limit=${DEVICE_LIST_LIMIT}&app_id=${encodeURIComponent(AGENT_APP_ID)}`, init, { timeoutMs: DEVICE_LIST_TIMEOUT_MS })
     let body: unknown = null
     try { body = await r.json() } catch { /* 非 JSON */ }
     if (!stillCurrent()) return
