@@ -3397,15 +3397,20 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
   // Partial setBounds reuses the rounded OUTER size on Windows, growing it on each move
   // at 125% DPI. Write the complete CONTENT rect instead; its size remains stable.
   if (process.platform === 'win32') {
+    const regionProbe = process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted' &&
+      process.env.GITHUB_WORKFLOW === 'probe-windows-mini-native' && process.env.GITHUB_JOB === 'native-mini'
+      ? process.env.FORSION_NATIVE_MINI_SURFACE : undefined
     // Keep BOTH the old and new HWND extents rounded between the native calls.
     // Growing a rounded region before its HWND would clip halfway down the old
     // height and briefly expose square corners, just like shrinking stale paint.
     if (m.resizeFrom) {
-      win.setShape(miniResizeShape(Math.min(previous.width, r.width), Math.min(previous.height, r.height), m.resizeFrom.radius))
+      if (regionProbe !== 'final-region-only' && regionProbe !== 'no-native-region') {
+        win.setShape(miniResizeShape(Math.min(previous.width, r.width), Math.min(previous.height, r.height), m.resizeFrom.radius))
+      }
       if (win.isVisible()) m.resizeBacking?.begin()
     }
     win.setContentBounds(r)
-    if (m.resizeFrom) {
+    if (m.resizeFrom && regionProbe !== 'no-native-region') {
       win.setShape(miniResizeShape(r.width, r.height, m.resizeFrom.radius))
       m.resizeMaskActive = true
     }

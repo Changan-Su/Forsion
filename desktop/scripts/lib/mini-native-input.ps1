@@ -36,6 +36,7 @@ public static class MiniNativeInput {
   [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr h);
   [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h,ref Point p);
   [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h,out Rect r);
+  [DllImport("user32.dll")] static extern int GetWindowRgnBox(IntPtr h,out Rect r);
   [DllImport("user32.dll")] static extern bool GetCursorPos(out Point p);
   [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point p);
   [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h,uint flag);
@@ -84,6 +85,7 @@ public static class MiniNativeInput {
   public sealed class Frame {
     public string phase;
     public int timeMs,x,y,width,height,cursorX,cursorY,roundedCorners,filledSides,lightInterior;
+    public int regionWidth,regionHeight,regionWidthAfter,regionHeightAfter;
     public bool stableGeometry,clearBackdrop;
   }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
@@ -112,12 +114,15 @@ public static class MiniNativeInput {
     if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
     var origin=Resolve(window,0,0);
     var frame=new Frame{phase=phase,timeMs=time,x=origin.x,y=origin.y,width=client.r,height=client.b,cursorX=pointer.x,cursorY=pointer.y};
+    Rect region;
+    if(GetWindowRgnBox(hwnd,out region)>0) { frame.regionWidth=region.r-region.l; frame.regionHeight=region.b-region.t; }
     var card=new Rectangle(frame.x,frame.y,frame.width,frame.height);
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
     var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
     var bitmap=new Bitmap(clip.Width,clip.Height);
     try {
       using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
+      if(GetWindowRgnBox(hwnd,out region)>0) { frame.regionWidthAfter=region.r-region.l; frame.regionHeightAfter=region.b-region.t; }
       Rect next; var nextOrigin=Resolve(window,0,0);
       frame.stableGeometry=GetClientRect(hwnd,out next)&&next.r==frame.width&&next.b==frame.height&&nextOrigin.x==origin.x&&nextOrigin.y==origin.y;
       card.Offset(-clip.X,-clip.Y);
