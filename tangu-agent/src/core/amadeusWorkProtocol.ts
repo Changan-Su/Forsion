@@ -34,7 +34,7 @@ export interface VaultWorkRemote {
   readonly scope: VaultLibraryScope;
   verifiedMoveFrom?(location: string): boolean;
   checkWriteScope(): Promise<void>;
-  tree(): Promise<{ cursor: number; files: Map<string, VaultFile> }>;
+  tree(options?: { signal?: AbortSignal; metadataOnly?: boolean }): Promise<{ cursor: number; files: Map<string, VaultFile> }>;
   changes(since: number): Promise<{ cursor: number; paths: Set<string>; reset: boolean }>;
   read(path: string, entry?: VaultFile): Promise<VaultFileData | null>;
   write(path: string, bytes: Buffer, base?: VaultFileTicket, guard?: VaultWriteGuard): Promise<VaultFileTicket>;

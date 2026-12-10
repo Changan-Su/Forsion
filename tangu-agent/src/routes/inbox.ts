@@ -4,6 +4,7 @@
  *   GET    /agent/inbox/unread-count                                          未读数 + 最新消息 id
  *   PATCH  /agent/inbox/:id { read?, archived? }                              标已读/未读、归档/取消
  *   POST   /agent/inbox/read-all                                              全部已读
+ *   POST   /agent/inbox/mirror { items:[{ broadcastId }] }                    云端那份已读 / 已归档 → 本机那份标已读(read_by='cloud',只进不退)
  *   DELETE /agent/inbox/:id                                                   软删
  *   POST   /agent/inbox/pull                                                  手动拉服务端广播
  *   POST   /agent/inbox/:id/claim { client? }                                  领取广播附件(发放 / 条件裁决全在服务端)
@@ -217,6 +218,31 @@ router.post('/agent/inbox/read-all', authMiddleware, async (req: AuthRequest, re
     res.json({ ok: true });
   } catch (e: any) {
     res.status(500).json({ detail: e?.message || 'read-all failed' });
+  }
+});
+
+// 12-06:Forsion Extend 接管收件箱(云端通道)后,用户读的是云端那份(cloud:<服务端 id>),本机拉下来的同一封(origin_broadcast_id)
+// 被藏起来、永远停在未读 —— 卜算子读的正是本机这张表,于是把用户早读过的信一遍遍当「待你查看」。渲染层拉列表时把两边对一下,
+// 云端已读或已归档、本机还未读的,经这里在本机标已读。
+// - 只标已读、不抄归档,且记 read_by='cloud':本机收件箱是这台电脑上所有账号共用的,渲染层把本机的已读 / 归档导进云端时
+//   (importLegacy)要跳过这些行,否则 B 账号读过的会被导进 A 账号的云端(Codex 12-06)。
+// - 只进不退:云端改回未读不抄(本机一旦读过,卜算子就不该再提)。
+router.post('/agent/inbox/mirror', authMiddleware, async (req: AuthRequest, res) => {
+  if (!ensureLocal(res)) return;
+  try {
+    const userId = req.user!.userId;
+    const raw = Array.isArray(req.body?.items) ? req.body.items.slice(0, 500) : null;
+    if (!raw) return res.status(400).json({ detail: 'items 必填' });
+    const ids = [...new Set(raw.map((i: any) => i?.broadcastId).filter((v: unknown): v is string => typeof v === 'string' && /^[0-9a-zA-Z-]{1,64}$/.test(v)))] as string[];
+    if (ids.length) {
+      await query(
+        `UPDATE inbox_messages SET read_at = ?, read_by = 'cloud' WHERE user_id = ? AND read_at IS NULL AND deleted_at IS NULL AND origin_broadcast_id IN (${ids.map(() => '?').join(',')})`,
+        [nowUtc(), userId, ...ids],
+      );
+    }
+    res.json({ ok: true, read: ids.length });
+  } catch (e: any) {
+    res.status(500).json({ detail: e?.message || 'inbox mirror failed' });
   }
 });
 

@@ -11,6 +11,7 @@ import { useTheme } from './stores/themeStore'
 import { getLanguage } from './theme/registry'
 import { useI18n } from './i18n'
 import { AmadeusOverlays } from './amadeusOverlays'
+import { revealNoteSubpath } from './amadeusNav'
 import { ensureAmadeusReady } from './amadeusPlugins'
 import { QuickFind } from './quickFind'
 import { FindBar } from './findInPage'
@@ -56,7 +57,13 @@ export function DetachedRoot() {
     void window.tangu?.detachedReady?.(detachedId()).then((views) => {
       if (!views?.length) return
       const ws = useWorkspace.getState()
-      for (const v of views) ws.openView(v.type, v.params ?? {}, 'main')
+      for (const v of views) {
+        const { wikiSubpath, ...params } = v.params ?? {}
+        ws.openView(v.type, params, 'main')
+        if (v.type === 'amadeus-editor' && typeof params.notePath === 'string' && typeof wikiSubpath === 'string') {
+          void revealNoteSubpath(params.notePath, wikiSubpath)
+        }
+      }
     })
   }, [])
 

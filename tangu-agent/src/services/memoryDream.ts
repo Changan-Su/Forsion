@@ -2,6 +2,7 @@
  *
  *  Why default-on: Historian only ever writes *candidates*; this job is the single path that promotes them into
  *  MEMORY.md. While it was opt-in, a stock install collected candidates forever and never remembered any of them. */
+import { backgroundClientTag } from '../core/version.js';
 import { isMultiAccount, requireAccountId } from '../core/accountScope.js';
 import { isStandInSlug } from '../agents/standIn.js';
 import { deps } from '../seams/runtime.js';
@@ -273,7 +274,9 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       if (!sources.length) { status.state = 'skipped'; status.detail = pending ? `${pending} candidates retained for source review or blocked by explicit forgetting; no verified sources to consolidate.` : 'No memory or candidates to consolidate.'; return; }
       const input = JSON.stringify(sources);
       if (input.length > INPUT_BUDGET) throw new Error('Evidence exceeds this run’s input budget; split or review memory manually');
-      const modelId = await resolveBackgroundModelId(data.config.modelId || opts.modelId || loadSpecialAgentsConfig().historian.modelId); check();
+      // 12-04:整理归卜算子(方案 B),模型跟卜算子那一格(跟随时 = 后台模型),调用打 muse/ 进后台额度 —— 自动的和面板上「立即整理」的都是
+      const modelId = await resolveBackgroundModelId(data.config.modelId || opts.modelId || loadSpecialAgentsConfig().muse.modelId); check();
+      const client = backgroundClientTag('muse');
       // An install with no background model is a normal default-on state, not a failure to show the user every interval.
       if (!modelId && opts.automatic) { status.state = 'skipped'; status.detail = 'No background model is available; candidates retained.'; return; }
       if (!modelId) throw new Error('Choose a background model before running memory maintenance');
@@ -281,7 +284,7 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
       const complete = async (system: string, content: string, maxTokens: number): Promise<unknown> => {
         check();
         const payload = await brain.llm.buildProviderPayload({ model: model.model, apiModelId: model.apiModelId,
-          messages: [{ role: 'system', content: system }, { role: 'user', content }], projectSource: '', usageSource: 'tangu', temperature: 0,
+          messages: [{ role: 'system', content: system }, { role: 'user', content }], projectSource: '', usageSource: 'tangu', client, temperature: 0,
           // 设置里的 maxOutputTokens 是两次调用的**正文**预算;原生思考的模型另留推理的余量(不留的话核验那 1024 会先被推理吃掉,截断即整轮失败)。
           maxTokens: maxTokens + thinkingHeadroom(model, DREAM_THINKING), thinkingLevel: DREAM_THINKING, stream: true, signal });
         check(); status.calls = (status.calls || 0) + 1;
@@ -290,7 +293,7 @@ export function startMemoryDream(userId: string, slug: string, opts: { automatic
         if (result.finishReason === 'length' || result.toolCalls?.length) throw new Error('Incomplete memory proposal; candidates retained');
         try {
           const cost = await deps().billing.calculateCost(modelId, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0);
-          await (deps().billing.logApiUsage as any)(userId, modelId, (model.model as any)?.name || modelId, (model.model as any)?.provider, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0, true, undefined, 'tangu-memory-dream', cost);
+          await (deps().billing.logApiUsage as any)(userId, modelId, (model.model as any)?.name || modelId, (model.model as any)?.provider, result.usage?.prompt_tokens || 0, result.usage?.completion_tokens || 0, true, undefined, 'tangu-memory-dream', cost, undefined, client);
         } catch { /* Accounting must not change transaction semantics. */ }
         check();
         if (result.content.length > 64_000) throw new Error('Provider output exceeds the memory parsing budget');

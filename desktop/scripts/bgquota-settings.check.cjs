@@ -1,7 +1,10 @@
 /**
- * Muse 设置 ·「后台额度」区块:真组件 + 生产 CSS,Chromium 里点一遍(桩引擎 + 桩账号额度,不连后端)。
+ * 设置 › Agent › 卜算子(「后台额度」区块)+ 设置 › AI › 记忆(12-05 史官退场第 2 步):真组件 + 生产 CSS,Chromium 里点一遍
+ * (桩引擎 + 桩账号额度,不连后端)。
  * Run: node scripts/e2e-editor.cjs --check=bgquota-settings --shot   (worktree 里加 HARNESS_URL=http://localhost:5199/harness.html)
- * 另含设备页(?remote,P1-K10b):引擎对远程来源只回开关摘要时,「后台 Agent」是只读说明 + 两张开关卡。
+ * 卜算子页:只剩一张卡、标题下「也负责记忆补记 · 去设置」、只发 muse 段;设备页(?remote,P1-K10b)只读一张状态卡。
+ * 记忆页:本机四块的行与顺序、即时保存只发 memory 键、依赖项灰掉不藏、模型格跟随卜算子并贴后台额度、三行「管理」的去处;
+ * 云端只画云端做得到的几行;还没升级的云端网关按旧开关读并补发 historian 键;设备页只读;窄栏不横向溢出;--shot 出亮 / 暗 / 青色 / 英文图。
  */
 const fs = require('fs')
 const os = require('os')
@@ -36,29 +39,43 @@ async function main() {
   fs.mkdirSync(out, { recursive: true })
   const browser = await chromium.launch({ executablePath: findChromium(), headless: true })
   const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 900, height: 1100 } })
+  const harness = () => page.evaluate(() => window.__bgHarness)
   const open = async (query = '') => {
     await page.goto(base.toString() + query)
-    await page.locator('#special-muse-tab').click()
     await page.locator('.special-bgquota').waitFor()
   }
 
+  // ══ 卜算子页(原「后台 Agent」子页) ══
   await open()
-  await page.waitForTimeout(400) // 选中态切换有 160ms 背景过渡,量完之后的静止卡面
-  const navCard = await page.locator('#special-historian-tab').evaluate((e) => ({ h: Math.round(e.getBoundingClientRect().height), bg: getComputedStyle(e).backgroundColor })) // open() 选中的是 Muse,Historian 这张是未选中的卡面
+  await page.waitForTimeout(400)
+  check('卜算子页:没有史官卡、没有两卡切换', await page.locator('#special-historian-tab').count() === 0 && await page.locator('.special-agent-nav').count() === 0
+    && !(await page.locator('.special-agents').textContent()).includes('史官'))
+  const fillLink = page.locator('[data-special-fillin]')
+  const fillText = await fillLink.textContent()
+  check('卜算子页:标题下一行「也负责记忆补记」,开关和轮数在 设置 › 记忆', fillText.includes('也负责记忆补记') && fillText.includes('设置 › 记忆') && !fillText.includes('关着也照跑'), fillText)
   const block = page.locator('.special-bgquota')
   const text = await block.textContent()
   // 2026-09-28:剩余量、「用 AI 额度继续」开关与转入挪进「Forsion 云端 → 额度与积分」(Extend 画的页,测试在 Extend 仓);这里只留说明 + 跳转
-  check('说明写清计入模型,并指向额度与积分', text.includes('Luna Lite') && text.includes('额度与积分'))
+  check('后台额度说明写清计入模型与「含补记、摘要、整理」,并指向额度与积分', text.includes('Luna Lite') && text.includes('额度与积分') && text.includes('含补记、摘要、整理'), text)
   check('跟随云端时不提示「别的模型」', !text.includes('不计入后台额度'))
-  check('账号级那几样(剩余 / 开关 / 转入)已不在 Muse 页', await block.locator('[role="switch"]').count() === 0 && !text.includes('+10%') && !/剩余 \d/.test(text))
+  check('账号级那几样(剩余 / 开关 / 转入)已不在卜算子页', await block.locator('[role="switch"]').count() === 0 && !text.includes('+10%') && !/剩余 \d/.test(text))
   if (shot) await block.screenshot({ path: path.join(out, 'bgquota-light.png') })
   await block.getByRole('button', { name: '打开额度与积分' }).click()
-  const opened = await page.evaluate(() => window.__bgHarness.opened)
-  check('「打开额度与积分」跳到 Forsion 云端 → 额度与积分', opened.includes('forsion/fx:forsion-extend:quota'), opened)
+  check('「打开额度与积分」跳到 Forsion 云端 → 额度与积分', (await harness()).opened.includes('forsion/fx:forsion-extend:quota'), (await harness()).opened)
   check('账号级跳转不弄脏引擎设置的草稿', (await page.locator('.special-save').textContent()).includes('修改后保存'))
+  await fillLink.getByRole('button', { name: '去设置' }).click()
+  check('「去设置」跳到 设置 › 记忆', (await harness()).opened.includes('memory'))
+  if (shot) { await page.waitForTimeout(250); await page.locator('.special-agent-content').screenshot({ path: path.join(out, 'muse-page-light.png') }) }
+  // 开着改一项再保存:只发 muse 段(historian 的开关键会被引擎镜像成记忆设置)
+  await page.locator('.special-agent-heading [role="switch"]').click()
+  await page.locator('.special-save .btn.primary').click()
+  await page.locator('.special-save').getByText('已保存').waitFor()
+  const musePosts = (await harness()).posts
+  check('卜算子页保存只发 muse 段', musePosts.length === 1 && JSON.stringify(Object.keys(musePosts[0])) === '["muse"]' && musePosts[0].muse.enabled === false, musePosts)
+  check('卜算子关了:那一行写明补记照跑', (await fillLink.textContent()).includes('卜算子关着也照跑'))
 
   await open('?other')
-  check('Muse 显式选了别的模型 → 提示会走 AI 额度', (await page.locator('.special-bgquota').textContent()).includes('Muse 当前用的是 Opus 5.5，不计入后台额度'))
+  check('卜算子显式选了别的模型 → 提示会走 AI 额度', (await page.locator('.special-bgquota').textContent()).includes('Muse 当前用的是 Opus 5.5，不计入后台额度'))
   // 11-09 方案 A:模型格换成引导 / 设置 → 模型同一个分组选择器;计入后台额度的模型和「跟随云端 · 它」贴「后台额度」,别的不贴,按钮里也不贴
   const menuTags = async () => {
     const menu = page.locator('.composer-menu--anchored')
@@ -67,20 +84,16 @@ async function main() {
   }
   await page.locator('.special-field .model-select-btn').click()
   const museTags = await menuTags()
-  check('Muse 模型菜单:跟随项与 Luna Lite 贴后台额度,Opus 5.5 不贴', museTags[0]?.[1] === true && museTags.some(([n, on]) => n === 'Luna Lite' && on) && museTags.some(([n, on]) => n === 'Opus 5.5' && !on), JSON.stringify(museTags))
+  check('卜算子模型菜单:跟随项与 Luna Lite 贴后台额度,Opus 5.5 不贴', museTags[0]?.[1] === true && museTags.some(([n, on]) => n === 'Luna Lite' && on) && museTags.some(([n, on]) => n === 'Opus 5.5' && !on), JSON.stringify(museTags))
   check('按钮里不放标签', await page.locator('.special-field .model-select-btn [data-bgq-tag]').count() === 0)
   const menuWidth = await page.locator('.composer-menu--anchored').evaluate((el) => el.offsetWidth) // 布局宽:进场缩放动画不影响
   check('菜单至少 320 宽', menuWidth >= 320, String(menuWidth))
+  const tipText = await page.locator('.composer-menu--anchored [data-bgq-tag]').first().getAttribute('title')
+  check('后台额度标签的提示写「卜算子(含补记、摘要、整理)和自动化」', (tipText || '').includes('卜算子（含补记、摘要、整理）和自动化'), tipText)
   if (shot) { await page.waitForTimeout(250); await page.screenshot({ path: path.join(out, 'muse-model-menu.png') }) }
   await page.keyboard.press('Escape')
-  await page.locator('#special-historian-tab').click()
-  await page.locator('.special-field .model-select-btn').click()
-  check('Historian 的模型菜单不贴后台额度(不走后台额度)', !(await menuTags()).some(([, on]) => on))
-  await page.keyboard.press('Escape')
-  await page.locator('#special-muse-tab').click()
-  await page.locator('.special-bgquota').waitFor()
 
-  // 本机「设置 → 模型 → 后台任务」那格选了别的:Muse 跟随时落到它(引擎 resolveBackgroundModelId 同一顺序),按钮、标签、下面的说明说同一个模型
+  // 本机「设置 → 模型 → 后台任务」那格选了别的:卜算子跟随时落到它(引擎 resolveBackgroundModelId 同一顺序),按钮、标签、下面的说明说同一个模型
   await open('?localbg=m-direct')
   const followBtn = page.locator('.special-field .model-select-btn')
   check('本机后台槽是自己接的 Key:按钮写「跟随本机后台任务 · My Key」', (await followBtn.textContent()).includes('跟随本机后台任务') && (await followBtn.textContent()).includes('My Key'), await followBtn.textContent())
@@ -102,43 +115,117 @@ async function main() {
   check('窄栏不横向溢出', narrow.left >= 0 && narrow.right <= narrow.viewport && narrow.scroll <= narrow.viewport, narrow)
   if (shot) await page.locator('.special-bgquota').screenshot({ path: path.join(out, 'bgquota-narrow.png') })
 
-  // ── 云端引擎(web/安卓):只有按轮 Historian 的开关 / 模型 / 轮数 / 首轮,外加额度说明(09-27)──
+  // ── 云端引擎(web/安卓):没有卜算子,只一句说明 + 去 设置 › 记忆 ──
   await page.setViewportSize({ width: 900, height: 1100 })
   await page.goto(base.toString() + '?cloud')
-  await page.locator('.special-agent-content').waitFor()
+  await page.locator('.special-agents').waitFor()
+  await page.waitForTimeout(300)
   const cloudText = await page.locator('.special-agents').textContent()
-  check('云端:没有 Muse 标签、没有模式选择、没有提示词', await page.locator('#special-muse-tab').count() === 0 && await page.locator('.special-choices').count() === 0 && await page.locator('textarea').count() === 0)
-  check('云端:写明按轮、计入 AI 额度、用完跳过', cloudText.includes('计入你的 AI 额度') && cloudText.includes('额度用完的那一轮会跳过'))
-  const rounds = page.getByRole('spinbutton').first()
-  await rounds.fill('4'); await rounds.press('Enter') // NumberField 失焦 / 回车才提交
-  await page.locator('.special-save .btn.primary').click()
-  await page.locator('.special-save').getByText('已保存').waitFor()
-  const posts = await page.evaluate(() => window.__bgHarness.posts)
-  check('云端:保存只发改动的 historian 键', posts.length === 1 && posts[0].historian && posts[0].historian.everyRounds === 4, posts)
-  if (shot) await page.locator('.special-agents').screenshot({ path: path.join(out, 'historian-cloud.png') })
+  check('云端卜算子页:只一句「云端没有卜算子」,没有编辑器', cloudText.includes('云端没有卜算子') && await page.locator('.special-editor').count() === 0 && await page.locator('textarea').count() === 0, cloudText)
 
   // ── 设备页(远程来源):引擎只回开关摘要 + remote:true(P1-K10b)──
   await page.goto(base.toString() + '?remote')
   await page.locator('.special-agent-status').first().waitFor()
   const remoteText = await page.locator('.special-agents').textContent()
-  check('远程:只读说明 + 两张开关卡', remoteText.includes('只能在运行它们的那台电脑上设置') && await page.locator('.special-agent-status').count() === 2, remoteText)
+  check('远程:只读说明 + 卜算子一张开关卡', remoteText.includes('只能在运行它的那台电脑上设置') && await page.locator('.special-agent-status').count() === 1, remoteText)
   const states = await page.locator('.special-agent-status i').evaluateAll((els) => els.map((e) => `${e.textContent}|${e.className}`))
-  check('远程:开关状态照真值(Historian 启用 / Muse 关闭)', states[0] === '启用|on' && states[1] === '关闭|', states)
+  check('远程:开关状态照真值(卜算子关闭)', states[0] === '关闭|', states)
   check('远程:没有编辑器、保存栏、可点控件', await page.locator('.special-editor').count() === 0 && await page.locator('.special-save').count() === 0 && await page.locator('.special-agents button, .special-agents textarea, .special-agents input').count() === 0)
-  const cards = await page.locator('.special-agent-status').evaluateAll((els) => els.map((e) => { const cs = getComputedStyle(e); const r = e.getBoundingClientRect(); return { h: Math.round(r.height), top: Math.round(r.top), bg: cs.backgroundColor, cursor: cs.cursor, display: cs.display } }))
-  check('远程:开关卡与本机切换按钮同一张卡面(同高、同底色、不显示可点)', cards.every((c) => c.display === 'flex' && c.cursor !== 'pointer' && c.h === navCard.h && c.bg === navCard.bg) && cards[0].top === cards[1].top, { cards, navCard })
-  if (shot) await page.locator('.special-agents').screenshot({ path: path.join(out, 'special-remote-light.png') })
+  const card = await page.locator('.special-agent-status').evaluate((e) => { const cs = getComputedStyle(e); return { cursor: cs.cursor, display: cs.display } })
+  check('远程:状态卡不显示可点', card.display === 'flex' && card.cursor !== 'pointer', card)
   await page.setViewportSize({ width: 420, height: 1100 })
-  const remoteNarrow = await page.locator('.special-agent-status').evaluateAll((els) => ({ tops: els.map((e) => Math.round(e.getBoundingClientRect().top)), right: Math.max(...els.map((e) => e.getBoundingClientRect().right)), viewport: innerWidth, scroll: document.documentElement.scrollWidth }))
-  check('远程:窄栏两张卡上下排、不横向溢出', remoteNarrow.tops[1] > remoteNarrow.tops[0] && remoteNarrow.right <= remoteNarrow.viewport && remoteNarrow.scroll <= remoteNarrow.viewport, remoteNarrow)
+  const remoteNarrow = await page.locator('.special-agent-status').evaluate((e) => ({ right: e.getBoundingClientRect().right, viewport: innerWidth, scroll: document.documentElement.scrollWidth }))
+  check('远程:窄栏不横向溢出', remoteNarrow.right <= remoteNarrow.viewport && remoteNarrow.scroll <= remoteNarrow.viewport, remoteNarrow)
   if (shot) await page.locator('.special-agents').screenshot({ path: path.join(out, 'special-remote-narrow.png') })
   await page.setViewportSize({ width: 900, height: 1100 })
   await page.goto(base.toString() + '?remote&dark&lang=en')
   await page.locator('.special-agent-status').first().waitFor()
-  check('远程:英文界面同一句说明', (await page.locator('.special-agents').textContent()).includes('can only be set up on the computer they run on'))
-  if (shot) await page.locator('.special-agents').screenshot({ path: path.join(out, 'special-remote-dark-en.png') })
+  check('远程:英文界面同一句说明', (await page.locator('.special-agents').textContent()).includes('can only be set up on the computer it runs on'))
+
+  // ══ 设置 › AI › 记忆 ══
+  const openMemory = async (query = '') => {
+    await page.goto(base.toString() + '?page=memory' + query)
+    await page.locator('[data-memory-settings], .memory-settings, [data-setting-anchor]').first().waitFor()
+    await page.waitForTimeout(300)
+  }
+  const anchors = () => page.locator('[data-setting-anchor]').evaluateAll((els) => els.map((e) => e.getAttribute('data-setting-anchor')))
+  const row = (anchor) => page.locator(`[data-setting-anchor="${anchor}"]`)
+  const sw = (anchor) => row(anchor).locator('[role="switch"]')
+  const lastPost = async () => (await harness()).posts.at(-1)
+  await page.setViewportSize({ width: 728, height: 1600 })
+  await openMemory('&project')
+  check('记忆页(本机):四块、按方案的行与顺序', JSON.stringify(await anchors()) === JSON.stringify([
+    'memory-chat', 'memory-remember', 'memory-past-sessions',
+    'memory-yours', 'memory-portrait', 'memory-agents', 'memory-projects',
+    'memory-fill', 'memory-fillin', 'memory-harness', 'memory-rounds', 'memory-tidy', 'memory-model',
+    'memory-titles', 'memory-title', 'memory-emoji', 'memory-summary', 'memory-title-follows',
+  ]), await anchors())
+  const panelTitles = await page.locator('.settings-panel--parts').evaluateAll((els) => els.map((e) => e.querySelector('h3, .settings-panel-title, strong')?.textContent?.trim() || ''))
+  check('记忆页:四块标题', panelTitles.join('|') === '对话里|你的记忆|卜算子补记|会话标题与摘要', panelTitles)
+  const modelRow = row('memory-model')
+  check('「用的模型」跟随卜算子 · Luna Lite,贴后台额度,只读', (await modelRow.textContent()).includes('跟随卜算子 · Luna Lite') && await modelRow.locator('[data-bgq-tag]').count() === 1 && await modelRow.locator('.model-select-btn').count() === 0, await modelRow.textContent())
+  check('随对话更新标题缺省关', await sw('memory-title-follows').getAttribute('aria-checked') === 'false')
+  if (shot) {
+    await page.locator('.settings-sub--memory').screenshot({ path: path.join(out, 'memory-light.png') })
+  }
+  // 即时保存:只发 memory 的那一项
+  await sw('memory-remember').click()
+  await page.waitForTimeout(200)
+  check('关「让 Agent 记住你」:只发 {memory:{remember:false}}', JSON.stringify(await lastPost()) === '{"memory":{"remember":false}}', await lastPost())
+  check('记住你关了:补记 / 工作方法 / 自动整理灰掉不藏,说明写要先打开什么', await sw('memory-fillin').isDisabled() && await sw('memory-harness').isDisabled() && await sw('memory-tidy').isDisabled()
+    && (await row('memory-fillin').textContent()).includes('要先打开「让 Agent 记住你」'))
+  check('轮数是补记和摘要共用的:不跟着灰', await row('memory-rounds').getByRole('button', { name: '增加' }).isEnabled())
+  await sw('memory-remember').click()
+  await page.waitForTimeout(200)
+  await row('memory-rounds').getByRole('button', { name: '增加' }).click()
+  await page.waitForTimeout(200)
+  check('步进器 +1:发 {memory:{everyRounds:4}},摘要说明跟着写「每 4 轮」', JSON.stringify(await lastPost()) === '{"memory":{"everyRounds":4}}' && (await row('memory-summary').textContent()).includes('每 4 轮'), await lastPost())
+  await sw('memory-summary').click()
+  await page.waitForTimeout(200)
+  check('关摘要:随对话更新标题灰掉、写要先打开摘要', await sw('memory-title-follows').isDisabled() && (await row('memory-title-follows').textContent()).includes('要先打开「写会话摘要」'))
+  check('记忆页的保存从不带 historian 键', (await harness()).posts.every((p) => !('historian' in p)), (await harness()).posts)
+  for (const [anchor, to] of [['memory-portrait', 'portrait'], ['memory-agents', 'agent-memory'], ['memory-projects', 'project:/Users/me/Projects/demo'], ['memory-model', 'muse']]) {
+    await row(anchor).getByRole('button').first().click()
+    check(`「${anchor}」的按钮去 ${to}`, (await harness()).opened.at(-1) === to, (await harness()).opened)
+  }
+  await openMemory()
+  check('没有当前项目:项目记忆那行只说在哪管理,不给按钮', await row('memory-projects').getByRole('button').count() === 0 && (await row('memory-projects').textContent()).includes('项目详情 › 设置'))
+  await openMemory('&museoff&other')
+  check('卜算子关着:补记那行写明照跑', (await row('memory-fillin').textContent()).includes('卜算子关着也照跑'))
+  check('卜算子选了别的模型:跟随卜算子 · Opus 5.5,不贴后台额度', (await row('memory-model').textContent()).includes('跟随卜算子 · Opus 5.5') && await row('memory-model').locator('[data-bgq-tag]').count() === 0)
+  await page.setViewportSize({ width: 420, height: 1400 })
+  await openMemory('&project')
+  const memNarrow = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, viewport: innerWidth, over: [...document.querySelectorAll('.settings-sub--memory *')].filter((e) => e.getBoundingClientRect().right > innerWidth + 0.5).length }))
+  check('记忆页窄栏不横向溢出', memNarrow.scroll <= memNarrow.viewport && memNarrow.over === 0, memNarrow)
+  if (shot) await page.locator('.settings-sub--memory').screenshot({ path: path.join(out, 'memory-narrow.png') })
+  await page.setViewportSize({ width: 728, height: 1600 })
+
+  // 云端(新网关):只画云端做得到的几行;模型格可选;说明写 AI 额度
+  await openMemory('&cloud')
+  check('记忆页(云端):只有 Agent 记忆、补记、轮数、模型、标题、图标', JSON.stringify(await anchors()) === JSON.stringify(['memory-yours', 'memory-agents', 'memory-fill', 'memory-fillin', 'memory-rounds', 'memory-model', 'memory-titles', 'memory-title', 'memory-emoji']), await anchors())
+  const cloudPage = await page.locator('.settings-sub--memory').textContent()
+  check('云端:块名叫「记忆补记」,写明计入 AI 额度、不写后台额度', cloudPage.includes('记忆补记') && !cloudPage.includes('卜算子补记') && cloudPage.includes('计入你的 AI 额度') && !cloudPage.includes('后台额度'), cloudPage)
+  check('云端:模型格是可选的选择器', await row('memory-model').locator('.model-select-btn').count() === 1)
+  await sw('memory-title').click()
+  await page.waitForTimeout(200)
+  check('云端(新网关):关第一轮起标题只发 memory 键', JSON.stringify(await lastPost()) === '{"memory":{"autoTitle":false}}', await lastPost())
+  if (shot) await page.locator('.settings-sub--memory').screenshot({ path: path.join(out, 'memory-cloud.png') })
+  // 云端(还没升级的网关):按旧的史官开关读;补发它认得的 historian 键
+  await openMemory('&cloud&legacy')
+  check('旧网关:按旧史官开关读(开着 → 补记和标题都开)', await sw('memory-fillin').getAttribute('aria-checked') === 'true' && await sw('memory-title').getAttribute('aria-checked') === 'true')
+  await row('memory-rounds').getByRole('button', { name: '增加' }).click()
+  await page.waitForTimeout(200)
+  check('旧网关:改轮数同时发 historian.everyRounds', JSON.stringify(await lastPost()) === '{"memory":{"everyRounds":6},"historian":{"everyRounds":6}}', await lastPost())
+  // 设备页(远程来源):整页一句只读说明
+  await page.goto(base.toString() + '?page=memory&remote')
+  await page.getByText('记忆设置只能在运行 Agent 的那台电脑上改', { exact: false }).waitFor()
+  check('记忆页(设备页):只读一句,没有开关', await page.locator('[role="switch"]').count() === 0)
 
   if (shot) {
+    for (const [name, q] of [['memory-dark', '&dark&project'], ['memory-teal', '&skin=teal&project'], ['memory-dark-en', '&dark&lang=en&project']]) {
+      await openMemory(q)
+      await page.locator('.settings-sub--memory').screenshot({ path: path.join(out, `${name}.png`) })
+    }
     await page.setViewportSize({ width: 900, height: 1100 })
     await open('?dark&lang=en')
     await page.locator('.special-bgquota').screenshot({ path: path.join(out, 'bgquota-dark-en.png') })

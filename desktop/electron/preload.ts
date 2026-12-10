@@ -119,6 +119,10 @@ const api = {
     release: (key, token) => ipcRenderer.invoke('documentTasks:release', key, token),
   } satisfies DocumentTaskClaimsApi,
   setConfig: (patch: Record<string, any>): Promise<any> => ipcRenderer.invoke('config:set', patch),
+  cloudRoutes: {
+    get: (refresh = false) => ipcRenderer.invoke('cloudRoutes:get', refresh),
+    set: (service: string, preference: string) => ipcRenderer.invoke('cloudRoutes:set', service, preference),
+  },
   backendStatus: (): Promise<BackendStatus> => ipcRenderer.invoke('backend:getStatus'),
   backendLogs: (): Promise<string[]> => ipcRenderer.invoke('backend:getLogs'),
   backendRestart: (): Promise<BackendStatus> => ipcRenderer.invoke('backend:restart'),
@@ -216,6 +220,11 @@ const api = {
     const listener = (): void => cb()
     ipcRenderer.on('window:focused', listener)
     return () => ipcRenderer.removeListener('window:focused', listener)
+  },
+  onViewNavigation: (cb: (direction: 'back' | 'forward') => void): (() => void) => {
+    const listener = (_event: unknown, direction: 'back' | 'forward'): void => cb(direction)
+    ipcRenderer.on('window:view-navigation', listener)
+    return () => ipcRenderer.removeListener('window:view-navigation', listener)
   },
   /** Unit 窗里的「打开 Forsion」:把主窗叫出来。 */
   unitsShowMain: (): void => ipcRenderer.send('units:showMain'),
@@ -372,6 +381,10 @@ const api = {
   exportActivity: (days?: number): Promise<string> => ipcRenderer.invoke('activity:export', days),
   /** 前台窗口采样(默认拒:主进程 config.activeWindowEnabled 关着时恒 null)。 */
   activeWindow: (): Promise<ActiveWindowSample | null> => ipcRenderer.invoke('system:activeWindow'),
+  /** 「插件拓展」本次启动开着吗(测试性,缺省关;主进程启动时读一次,拨开关重启才生效)。同步:渲染层登记第一条插件命令前就要知道。 */
+  pluginAddonsEnabled: (): boolean => { try { return ipcRenderer.sendSync('plugins:addonsEnabled') === true } catch { return false } },
+  /** 拓展自带的样例跑一轮(插件拓展第 2 期第 4 步;主进程 addonSamples.ts 在样例自己的沙箱槽位里排队跑)。只有主窗调。 */
+  addonsRunSamples: (req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown> => ipcRenderer.invoke('addons:runSamples', req),
   /** 本窗口订阅着的在飞 run 数(「有会话运行时不休眠」,开关与判定在主进程 keepAwake.ts)。 */
   reportRunningSessions: (count: number): void => ipcRenderer.send('power:running', count),
   /** 在跑 / 等你的会话(托盘 / 菜单栏列出,借鉴 Comma 2.6);各窗口各报一份、主进程按窗口并起来,清洗在 tray.ts sanitizeTraySessions。 */
@@ -553,6 +566,11 @@ const api = {
   marketUpdateStatus: () => ipcRenderer.invoke('market:updateStatus'),
   marketSetAutoUpdate: (id: string, on: boolean) => ipcRenderer.invoke('market:setAutoUpdate', id, on),
   marketCheckUpdates: (): Promise<void> => ipcRenderer.invoke('market:checkUpdates'),
+  // 插件拓展第 2 期第 3 步:暂存包(只读)、「有拓展对不上时先别更新」、主窗记下的「先别换」、「仍然更新」
+  marketStagedPlugin: (id: string): Promise<import('../shared/marketPluginUpdates').StagedPluginInfo | null> => ipcRenderer.invoke('market:stagedPlugin', id),
+  marketSetHoldOnAddonMismatch: (id: string, on: boolean): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setHoldOnAddonMismatch', id, on),
+  marketSetAddonHold: (id: string, hold: import('../shared/marketPluginUpdates').MarketAddonHold | null): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setAddonHold', id, hold),
+  marketUpdateAnyway: (id: string, version: string): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:updateAnyway', id, version),
   marketSetAutoUpdateAll: (on: boolean): Promise<import('../shared/marketPluginUpdates').MarketPluginUpdates> => ipcRenderer.invoke('market:setAutoUpdateAll', on),
   marketRollback: (type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }> => ipcRenderer.invoke('market:rollback', type, slug, version, market),
   onMarketUpdateStatus: (cb: (state: import('../shared/marketPluginUpdates').MarketPluginUpdates) => void): (() => void) => {
@@ -564,7 +582,7 @@ const api = {
   },
   /** `expect.type`: for store-source items, the type the user confirmed; main refuses the install if it changed.
    *  `expect.ack`: the scripts / audit warning the user confirmed for a source skill (main counts again and refuses more). */
-  marketInstall: (id: string, version?: string, expect?: { type: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
+  marketInstall: (id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string }> =>
     ipcRenderer.invoke('market:install', id, version, expect),
   // 安装进度(阶段 + 当前在试第几个下载地址 + 字节):主进程只推给发起窗口,渲染层按 id 过滤。
   onMarketInstallProgress: (cb: (ev: MarketInstallProgress) => void): (() => void) => {
@@ -587,6 +605,8 @@ const api = {
   marketSourcesSetDisabled: (id: string, on: boolean): Promise<void> => ipcRenderer.invoke('marketSources:setDisabled', id, on),
   marketSourcesTrust: (id: string): Promise<void> => ipcRenderer.invoke('marketSources:trust', id),
   marketSourcesSetDeclared: (list: import('../shared/storeSources').DeclaredStoreSource[]): Promise<void> => ipcRenderer.invoke('marketSources:setDeclared', list),
+  marketSourcesSearchSkillsSh: (query: string) => ipcRenderer.invoke('marketSources:searchSkillsSh', query),
+  marketSourcesResolveSkillsSh: (repo: string, skill: string) => ipcRenderer.invoke('marketSources:resolveSkillsSh', repo, skill),
   marketSourcesCatalog: (id: string, opts?: { refresh?: boolean; locale?: string }): Promise<import('../shared/storeSources').StoreSourceCatalog> => ipcRenderer.invoke('marketSources:catalog', id, opts),
   onMarketSourcesChanged: (cb: () => void): (() => void) => {
     const listener = (): void => cb()
@@ -640,6 +660,7 @@ const api = {
   transcribeAudioFile: (filePath: string, req?: { mime?: string; modelId?: string; backend?: 'local' | 'cloud'; language?: string; timestamps?: boolean }): Promise<string | { text: string; segments?: Array<{ start: number; end: number; text: string }> }> =>
     ipcRenderer.invoke('asr:transcribeFile', filePath, req),
   // 侧边拼接(App Dock,macOS):对话面板贴在别的 App 窗口旁边。open 任何窗口可调;其余只有面板窗口自己调得通。
+  appDockSupported: process.platform === 'darwin' || process.platform === 'win32',
   appDockOpen: (): Promise<{ ok: boolean; error?: string }> => ipcRenderer.invoke('appDock:open'),
   appDockReady: (): Promise<import('../shared/appDock').DockState> => ipcRenderer.invoke('appDock:ready'),
   appDockCandidates: (): Promise<{ windows: import('../shared/appDock').DockCandidate[]; error?: string }> => ipcRenderer.invoke('appDock:candidates'),
@@ -960,7 +981,7 @@ const api = {
 const AGENT_KEYS = [
   'documentTasks',
   'clipExtension', // Chrome 扩展连的是本机引擎
-  'backendStatus', 'backendLogs', 'backendRestart', 'onBackendStatus',
+  'cloudRoutes', 'backendStatus', 'backendLogs', 'backendRestart', 'onBackendStatus',
   'notifyInbox', 'notify', 'setInboxBadge', 'onInboxOpen',
   'authStatus', 'forsionLogin', 'forsionLogout', 'authProviders', 'providerLogin', 'openAccountCenter', 'onAuthDevice', 'onAuthChanged',
   'authAccounts', 'forsionSwitchAccount', 'onAuthWillChange', // 多账号面也只在有 agent 后端的产品里有 UI
@@ -989,7 +1010,7 @@ const AGENT_KEYS = [
   'remoteSafety', // 急停 / 远程锁定管的是本机引擎上的远程 / 通道 / 无人值守 run
 ] as const
 if (!PRODUCT.agentBackend) for (const k of AGENT_KEYS) delete (api as Record<string, unknown>)[k]
-if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
+if (!PRODUCT.market) for (const k of ['marketList', 'marketRead', 'marketDetail', 'marketInstall', 'onMarketInstallProgress', 'marketInstalled', 'marketUninstall', 'marketForget', 'marketUpdateStatus', 'marketSetAutoUpdate', 'marketSetAutoUpdateAll', 'marketRollback', 'marketCheckUpdates', 'onMarketUpdateStatus', 'marketSourcesList', 'marketSourcesProbe', 'marketSourcesAdd', 'marketSourcesRemove', 'marketSourcesSetDisabled', 'marketSourcesTrust', 'marketSourcesSetDeclared', 'marketSourcesCatalog', 'marketSourcesSearchSkillsSh', 'marketSourcesResolveSkillsSh', 'marketSourcesInstalls', 'marketSourcesItem', 'onMarketSourcesChanged'] as const) delete (api as Record<string, unknown>)[k]
 // 云端账号面(个人中心 / 会员页 / 额度与重置卡 / 反馈 / cloud:fetch)由内置包 Forsion Extend 的主进程半身提供
 // (electron/cloudHost.ts);没装载(验签失败 / 单品变体 / 没捆)就删键 —— 调了会 reject "No handler registered",
 // 删掉键渲染层按同一套 window.tangu?.X 门控自动隐藏。主进程在开窗前就答好 cloud:present(Extend 实际注册的通道名),

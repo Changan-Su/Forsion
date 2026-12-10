@@ -132,7 +132,7 @@ async function main() {
 
     // ── 看图器 ──
     await stack.locator('.img-stack-card:not([aria-hidden]) img').click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     const iv = () => win.evaluate(() => ({ name: document.querySelector('.iv-title b')?.textContent, count: document.querySelector('.iv-title span')?.textContent }))
     let v = await iv()
@@ -141,7 +141,7 @@ async function main() {
     v = await iv()
     check('看图器里 ← 翻到 b', v.name === 'b.png' && v.count === '2 / 8', v)
     await win.keyboard.press('Escape')
-    await win.waitForFunction(() => !document.querySelector('.iv'), null, { timeout: 3000 })
+    await win.waitForFunction(() => !document.querySelector('.forsion-image-viewer'), null, { timeout: 3000 })
     await settle()
     s = await state()
     check('关掉看图器,这摞翻到刚看的 b', s.front === 'b.png' && (await win.evaluate(() => document.activeElement?.getAttribute('alt'))) === 'b.png', s.front)
@@ -157,14 +157,14 @@ async function main() {
     await win.mouse.move(5, 5)
     await swipe(-60); await settle()
     s = await state()
-    check('左滑 = 下一张,滑完那下 click 不开看图', s.front === 'c.png' && !(await win.locator('.iv').count()), s.front)
+    check('左滑 = 下一张,滑完那下 click 不开看图', s.front === 'c.png' && !(await win.locator('.forsion-image-viewer').count()), s.front)
     await swipe(60); await settle()
     check('右滑 = 上一张', (await state()).front === 'b.png', null)
     await swipe(12)
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     check('滑不够 32px = 点按:不翻、照常开看图', (await state()).front === 'b.png', null)
     await win.keyboard.press('Escape')
-    await win.waitForFunction(() => !document.querySelector('.iv'), null, { timeout: 3000 })
+    await win.waitForFunction(() => !document.querySelector('.forsion-image-viewer'), null, { timeout: 3000 })
 
     // ── 减少动态效果 ──
     await win.emulateMedia({ reducedMotion: 'reduce' })

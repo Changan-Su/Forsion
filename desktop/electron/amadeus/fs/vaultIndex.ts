@@ -8,7 +8,7 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { decodeCharRefs, pageKey, parseEmbeds, parseTags, plainSnippet, resolvePageName, stripForIndex, tagMatches } from '@amadeus-shared/links'
-import { backlinkHits, mentionHits, noteFmMeta, noteLinkTargets, type FmLinkProp } from '@amadeus-shared/linkIndex'
+import { backlinkHits, mentionHits, noteFmMeta, noteLinkTargets, unresolvedLinkNames, type FmLinkProp, type UnresolvedLink } from '@amadeus-shared/linkIndex'
 import { parseBody, stripFrontmatter } from '@amadeus-shared/compiler'
 import { sliceEmbedSubpath, splitNoteEmbed } from '@amadeus-shared/noteEmbed'
 import { assetKey, assetRefs } from '@amadeus-shared/assets'
@@ -204,6 +204,11 @@ export class VaultIndex {
     const out: Record<string, string[]> = {}
     for (const e of this.entries.values()) if (e.aliases.length) out[e.path] = e.aliases
     return out
+  }
+
+  /** 全库指向还没建的笔记的双链名(`[[` 补全的「未创建」候选;口径见 linkIndex.unresolvedLinkNames)。 */
+  unresolvedLinks(): UnresolvedLink[] {
+    return unresolvedLinkNames(this.entries.values(), [...this.entries.keys()])
   }
 
   /**

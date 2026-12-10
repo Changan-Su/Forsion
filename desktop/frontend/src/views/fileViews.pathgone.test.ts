@@ -273,6 +273,23 @@ describe('多窗口:别的窗口转来的路径广播', () => {
 })
 
 describe('多维表:树上 / 标题改名走 renameDb', () => {
+  it('locks the original table while the move is pending and restores editing if it fails', async () => {
+    await boot('dock', ['1.md', 'Old.db'])
+    const { amadeus } = await import('@amadeus/api')
+    const { useDbStore } = await import('@amadeus/store/dbStore')
+    const { renameDb } = await import('@amadeus/lib/dbFileOps')
+    await useDbStore.getState().load('1.md', 'Old.db')
+    let rejectMove!: (error: Error) => void
+    vi.spyOn(amadeus, 'renameDbFile').mockImplementationOnce(() => new Promise((_, reject) => { rejectMove = reject }))
+    const result = renameDb('Old.db', 'New')
+    await vi.waitFor(() => expect(rejectMove).toBeTypeOf('function'))
+    expect(() => useDbStore.getState().mutate('Old.db', d => d)).toThrow()
+    rejectMove(new Error('move failed'))
+    await expect(result).rejects.toThrow('move failed')
+    expect(useDbStore.getState().renaming.size).toBe(0)
+    expect(useDbStore.getState().entries['Old.db'].status).toBe('ok')
+  })
+
   it('标签跟到新名,正在看的视图(view 参数)不丢', async () => {
     const { ws } = await boot('dock', ['1.md', '资料/表.db'])
     const { api, panels } = dockApi([{ id: 'front', type: 'x' }, { id: 'db', type: 'amadeus-db', params: { dbPath: '资料/表.db', view: '表格' } }])
@@ -280,6 +297,20 @@ describe('多维表:树上 / 标题改名走 renameDb', () => {
     const { renameDb } = await import('@amadeus/lib/dbFileOps')
     await act(async () => { await renameDb('资料/表.db', '新表') })
     expect(panels[1].params).toEqual({ dbPath: '资料/新表.db', view: '表格', __loc: 'main', __type: 'amadeus-db' })
+  })
+
+  it('改名前先把开着的 v4 笔记待写落盘:主进程改写引用时读到的是落过盘的正文(12-05)', async () => {
+    await boot('dock', ['1.md', '资料/表.db'])
+    const order: string[] = []
+    const { registerUnifiedPipe } = await import('@amadeus/unified/lifecycle')
+    const off = registerUnifiedPipe({ path: '1.md', flush: async () => { order.push('flush 1.md') }, retire: () => {} })
+    const am = (window as unknown as { amadeus: { renameDbFile: (...a: [string, string]) => Promise<unknown> } }).amadeus
+    const ipc = am.renameDbFile
+    am.renameDbFile = async (...a) => { order.push('ipc'); return ipc(...a) }
+    const { renameDb } = await import('@amadeus/lib/dbFileOps')
+    await act(async () => { await renameDb('资料/表.db', '新表') })
+    off()
+    expect(order).toEqual(['flush 1.md', 'ipc'])
   })
 })
 

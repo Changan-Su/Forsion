@@ -150,6 +150,12 @@ describe('判型', () => {
     })
     expect((await detectKind(dotted)).pluginId).toBe('dotted-plugin')
 
+    // 插件拓展只做纯数据调整时可以没有 main(2026-12-05+):extends 顶 main 那一项,照样算插件(否则开不了「在 Forsion 中加载」)。
+    const addon = await project('rename-addon', {
+      'manifest.json': JSON.stringify({ id: 'rename-addon', apiVersion: 2, extends: { id: 'flashcards' } }),
+    })
+    expect(await detectKind(addon)).toEqual({ kind: 'plugin', entry: null, pluginId: 'rename-addon' })
+
     // PWA 清单:有 name/icons/start_url,没有 main/apiVersion —— 判成 web,别当插件加载。
     const pwa = await project('pwa-app', {
       'manifest.json': JSON.stringify({ name: 'PWA', short_name: 'PWA', start_url: '/', display: 'standalone', icons: [] }),

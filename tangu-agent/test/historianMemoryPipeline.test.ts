@@ -97,7 +97,7 @@ beforeEach(async () => {
   await runMigration();
 
   writeFileSync(join(home, 'config.json'), JSON.stringify({
-    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent' } },
+    specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent' }, muse: { modelId: 'm1' } },
   }), 'utf8');
 
   await query(`INSERT INTO chat_sessions (id, user_id, app_id, title, model_id, kind) VALUES ('S', ?, 'tangu', '旧标题', 'm1', 'user')`, [USER]);
@@ -118,54 +118,23 @@ afterEach(() => {
 
 const judgeOut = (cands: string[]): string => JSON.stringify({ title: '新标题', log: '', memory_candidates: cands });
 
-describe('Historian 会话图标', () => {
-  const answer = JSON.stringify({ title: '新标题', summary: '对话摘要', emoji: '👩🏽‍💻', log: '', memory_candidates: [] });
-  const icon = async () => (await query<any[]>(`SELECT emoji FROM chat_sessions WHERE id = 'S'`))[0].emoji;
-  it('旧配置默认开启，总结时完整保存 Emoji 并记录活动', async () => {
-    llmScript.push(answer);
-    await onUserRunDone('S', USER);
-    expect(await icon()).toBe('👩🏽‍💻');
-    expect(llmPayloads.flatMap((p) => p.messages.map((m: any) => m.content)).join('\n')).toContain('"emoji"');
-    expect(await query<any[]>(`SELECT action FROM special_agent_log WHERE session_ref = 'S' AND action = 'icon_updated'`)).toHaveLength(1);
-  });
-  it('独立判官这次调用带中档思考(不带档位 = 关思考且不报错);正文上限仍是 1600', async () => {
+describe('补记 / 摘要的这次调用', () => {
+  const answer = JSON.stringify({ title: '新标题', summary: '这是一段完整的对话摘要', emoji: '👩🏽‍💻', memory_candidates: [] });
+  it('判断调用带中档思考(不带档位 = 关思考且不报错);正文上限仍是 1600', async () => {
     llmScript.push(answer);
     await onUserRunDone('S', USER);
     const judge = llmPayloads.find((p) => String(p.messages[0]?.content).startsWith('You are the persistent background Historian'));
     expect(judge.thinkingLevel).toBe('medium');
     expect(judge.maxTokens).toBe(1600);
   });
-  it('关闭后不请求、不写图标，即使模型多返回字段', async () => {
-    saveSpecialAgentsConfig({ historian: { autoEmoji: false } });
+  it('图标 / 标题不在收尾这一路(起标题那一路管);判官硬给的也不写,摘要照存', async () => {
     llmScript.push(answer);
     await onUserRunDone('S', USER);
-    expect(await icon()).toBeNull();
-    expect(llmPayloads.flatMap((p) => p.messages.map((m: any) => m.content)).join('\n')).not.toContain('"emoji"');
-  });
-  it('保留既有的手动图标', async () => {
-    await query(`UPDATE chat_sessions SET emoji = '🎨' WHERE id = 'S'`);
-    llmScript.push(answer);
-    await onUserRunDone('S', USER);
-    expect(await icon()).toBe('🎨');
-    expect(llmPayloads.flatMap((p) => p.messages.map((m: any) => m.content)).join('\n')).not.toContain('"emoji"');
-  });
-  it('判官在途时手动设置的图标优先', async () => {
-    beforeReply = async () => { await query(`UPDATE chat_sessions SET emoji = '🌱' WHERE id = 'S'`); };
-    llmScript.push(answer);
-    await onUserRunDone('S', USER);
-    expect(await icon()).toBe('🌱');
-  });
-  it('判官在途时关闭开关，产出不再写入', async () => {
-    beforeReply = async () => { saveSpecialAgentsConfig({ historian: { autoEmoji: false } }); };
-    llmScript.push(answer);
-    await onUserRunDone('S', USER);
-    expect(await icon()).toBeNull();
-  });
-  it('无效产出不妨碍摘要保存', async () => {
-    llmScript.push(JSON.stringify({ summary: '这是一段完整的对话摘要', emoji: '🔬🎨' }));
-    await onUserRunDone('S', USER);
-    expect(await icon()).toBeNull();
-    expect((await query<any[]>(`SELECT summary FROM chat_sessions WHERE id = 'S'`))[0].summary).toBe('这是一段完整的对话摘要');
+    const row = (await query<any[]>(`SELECT title, emoji, summary FROM chat_sessions WHERE id = 'S'`))[0];
+    expect(row).toMatchObject({ title: '旧标题', emoji: null, summary: '这是一段完整的对话摘要' });
+    const prompt = llmPayloads.flatMap((p) => p.messages.map((m: any) => m.content)).join('\n');
+    expect(prompt).not.toContain('"emoji"');
+    expect(prompt).not.toContain('"title": a short phrase'); // 只有「随对话更新标题」开着才要
   });
 });
 
@@ -254,24 +223,6 @@ describe('Historian 记忆两阶段流水线', () => {
     expect(getMemoryDream(DEFAULT_AGENT_SLUG).status.state).toBe('idle');
     expect(parseRawLines(readFileSync(rawFile(), 'utf8'))).toHaveLength(1);
   });
-
-  it('辅助模式(assist)的到点轮也查整固:收件箱里已有的候选只有 Dream 一条路进记忆(09-19 前这里整个跳过)', async () => {
-    writeFileSync(join(home, 'config.json'), JSON.stringify({
-      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'assist' } },
-    }), 'utf8');
-    // 首轮恒走独立判断;到第 3 轮(everyRounds=3 的下一个到点轮)才是辅助模式。
-    for (const n of [2, 3]) {
-      await createRun({ id: `R${n}`, sessionId: 'S', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `A${n}`, input: { message: 'x', userMessageId: `U${n}`, attachments: [], agentConfig: {} } });
-      await updateRunStatus(`R${n}`, 'done');
-    }
-    seedRaw([1, 2, 3, 4, 5].map((i) => `- [${today()} s:seed0000] 候选${i}`));
-    llmScript = [judgeOut([])];
-    await onUserRunDone('S', USER);
-    await new Promise((resolve) => setImmediate(resolve));
-    // 被拉起了(夹具 brain 无事务能力 → 以「明确失败」收场),不是 idle;候选原样保留。
-    expect(getMemoryDream(DEFAULT_AGENT_SLUG).status.state).toBe('failed');
-    expect(parseRawLines(readFileSync(rawFile(), 'utf8'))).toHaveLength(5);
-  });
 });
 
 describe('自进化自动档(harness_candidates,P3)', () => {
@@ -291,7 +242,7 @@ describe('自进化自动档(harness_candidates,P3)', () => {
   };
   const enableHarnessTier = (on = true): void => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({
-      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: on } },
+      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: on }, muse: { modelId: 'm1' } },
     }), 'utf8');
   };
 
@@ -315,32 +266,6 @@ describe('自进化自动档(harness_candidates,P3)', () => {
     expect(existsSync(join(agentsDir(), DEFAULT_AGENT_SLUG, '.harness-raw.md'))).toBe(false);
     expect(inbox).toContain('y' + 'x'.repeat(299)); // 单条 300 字封顶
     expect(inbox).not.toContain('x'.repeat(400));
-    const act = await query<any[]>(`SELECT action FROM special_agent_log WHERE action = 'harness_candidates'`);
-    expect(act.length).toBe(1);
-  });
-
-  it('辅助模式(assist)的到点轮也提名:提名只进收件箱、不是写入,让出写入权的理由套不到它(09-19 前辅助模式只有首轮提名)', async () => {
-    writeFileSync(join(home, 'config.json'), JSON.stringify({
-      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'assist', harnessCandidates: true } },
-    }), 'utf8');
-    const { saveAgent } = await import('../src/agents/agentRegistry.js');
-    await saveAgent({ slug: 'mybot', name: 'MyBot', systemPrompt: 'x' });
-    await seedSession();
-    // 首轮恒走独立判断;补到第 3 轮(everyRounds=3 的下一个到点轮)才是辅助模式。
-    for (const n of [2, 3]) {
-      await createRun({ id: `R9-${n}`, sessionId: 'S2', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: `A9-${n}`, input: { message: 'x', userMessageId: `U9-${n}`, attachments: [], agentConfig: {} } });
-      await updateRunStatus(`R9-${n}`, 'done');
-    }
-    llmScript = [JSON.stringify({ title: '标题', log: '不该被写', memory_candidates: ['不该被采'], harness_candidates: ['Quote the source line before concluding'] })];
-    await onUserRunDone('S2', USER);
-
-    const prompt = String(llmPayloads[0].messages.at(-1).content);
-    expect(prompt).toContain('harness_candidates');     // 辅助模式的判官提示词现在带提名字段
-    // 记忆 / LOG 仍然让给主 Agent(辅助模式的本意没动):判官不被要求产出记忆候选字段。
-    // (提名字段的说明里会提到 memory_candidates 这个词 ——「关于用户的事实归那边」—— 所以按字段规格的开头判,不按词判。)
-    expect(prompt).not.toContain('"memory_candidates": an array of NEW');
-    expect(readFileSync(join(agentsDir(), 'mybot', '.harness-raw.md'), 'utf8')).toContain('Quote the source line before concluding');
-    expect(existsSync(rawFile())).toBe(false);           // 半服从模型硬给的记忆候选不落盘
     const act = await query<any[]>(`SELECT action FROM special_agent_log WHERE action = 'harness_candidates'`);
     expect(act.length).toBe(1);
   });
@@ -389,6 +314,9 @@ describe('自进化自动档(harness_candidates,P3)', () => {
     await updateRunStatus('R9-2', 'done');
     await createRun({ id: 'R9-3', sessionId: 'S2', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'A9-3', input: { message: 'x', userMessageId: 'U9-3', attachments: [], agentConfig: {} } });
     await updateRunStatus('R9-3', 'done');
+    // 补记按「没记的轮数」数:第 1 轮补过,再完成 3 轮才又到点(第 4 轮)
+    await createRun({ id: 'R9-4', sessionId: 'S2', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'A9-4', input: { message: 'x', userMessageId: 'U9-4', attachments: [], agentConfig: {} } });
+    await updateRunStatus('R9-4', 'done');
     const long = '第二段足够长的实质对话内容,用来越过 120 字的实质增量地板。'.repeat(4);
     // created_at 显式放到一分钟后:增量地板按「上次维护之后的消息」数,而 SQLite 的时间戳只到秒
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('m5', 'S2', 'user', ?, 3000, datetime('now', '+1 minute'))`, [long]);
@@ -431,7 +359,8 @@ describe('自进化自动档(harness_candidates,P3)', () => {
     expect(existsSync(join(agentsDir(), 'mybot', '.harness-raw.md'))).toBe(false);
     expect(existsSync(rawFile())).toBe(false);
     expect(appendedLogs).toEqual([]);
-    expect((await query<any[]>(`SELECT title FROM chat_sessions WHERE id = 'S2'`))[0].title).toBe('远端来过');
+    // 补记没落盘 = 这次不算补过:不落标记,下一轮再看
+    expect(await query<any[]>(`SELECT id FROM special_agent_log WHERE action = 'memory_fillin'`)).toHaveLength(1);
   });
 
   it('关档:judge 提示词无该字段;半服从模型硬给 harness_candidates 也被忽略', async () => {
@@ -541,6 +470,8 @@ describe('项目会话:只在这个项目成立的候选落项目记忆,不进 a
     await updateRunStatus('R-SP-2', 'done');
     await createRun({ id: 'R-SP-3', sessionId: 'SP', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'A-SP-3', input: { message: 'x', userMessageId: 'U-SP-3', attachments: [], agentConfig: {} } });
     await updateRunStatus('R-SP-3', 'done');
+    await createRun({ id: 'R-SP-4', sessionId: 'SP', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'A-SP-4', input: { message: 'x', userMessageId: 'U-SP-4', attachments: [], agentConfig: {} } });
+    await updateRunStatus('R-SP-4', 'done');
     const long = '第二段足够长的实质对话内容,用来越过 120 字的实质增量地板。'.repeat(4);
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('SP-u2', 'SP', 'user', ?, 3000, datetime('now', '+1 minute'))`, [long]);
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('SP-m2', 'SP', 'model', ?, 4000, datetime('now', '+1 minute'))`, [long]);
@@ -610,7 +541,7 @@ describe('项目会话:只在这个项目成立的候选落项目记忆,不进 a
     await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, created_at) VALUES ('SP-u2', 'SP', 'user', ?, 3000, datetime('now', '+1 minute'))`, ['这是一段足够长的实质对话内容,用来越过 120 字的实质增量地板。'.repeat(4)]);
     await createRun({ id: 'R-SP-2', sessionId: 'SP', userId: USER, appId: 'tangu', modelId: 'm1', assistantMessageId: 'A-SP-2', input: { message: 'x', userMessageId: 'SP-u2', attachments: [], agentConfig: {} } });
     await updateRunStatus('R-SP-2', 'done');
-    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 1, firstRoundTrigger: true, mode: 'independent' } } }), 'utf8');
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 1, firstRoundTrigger: true, mode: 'independent' }, muse: { modelId: 'm1' } } }), 'utf8');
     llmScript = [judged([], ['测试命令是 npm run test:unit(项目约定)'])];
     await onUserRunDone('SP', USER);
     expect(llmPayloads.length).toBe(2);                 // 第二轮判官确实跑了
@@ -681,7 +612,7 @@ describe('项目会话:只在这个项目成立的候选落项目记忆,不进 a
   it('远端驱动的那一轮:两级都不收(项目那组根本不问)', async () => {
     await seedProjectSession();
     llmScript = [judged(['用户偏好中文回复'], ['Tests here run with npm run test:unit'])];
-    await onUserRunDone('SP', USER, undefined, undefined, true);
+    await onUserRunDone('SP', USER, undefined, true);
     expect(JSON.stringify(llmPayloads)).not.toContain('project_memory_candidates');
     expect(existsSync(join(home, 'project-memory'))).toBe(false);
     expect(existsSync(rawFile())).toBe(false);
@@ -696,13 +627,13 @@ describe('电脑历史隔离(read_computer_history 会话不进自动记忆)', (
   });
   beforeEach(() => {
     writeFileSync(join(home, 'config.json'), JSON.stringify({
-      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: true } },
+      specialAgents: { historian: { enabled: true, modelId: 'm1', everyRounds: 3, firstRoundTrigger: true, mode: 'independent', harnessCandidates: true }, muse: { modelId: 'm1' } },
     }), 'utf8');
   });
 
   for (const tainted of [false, true]) {
     it(tainted
-      ? '会话调过工具(结果在追问轮被复述,本轮没再调):不写 LOG / 记忆候选 / 工作笔记候选;标题与摘要照常维护'
+      ? '会话调过工具(结果在追问轮被复述,本轮没再调):不补记(记忆候选 / 工作笔记候选);摘要照常维护'
       : '对照:同一份判官输出,没调过工具的会话照常采集', async () => {
       // 工具调用在前一轮(ts 1500),m2 是追问轮的复述 —— 按会话判,不按「本轮有没有调」判
       await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, tool_calls) VALUES ('ch1', 'S', 'model', ?, 1500, ?)`,
@@ -710,16 +641,16 @@ describe('电脑历史隔离(read_computer_history 会话不进自动记忆)', (
       llmScript = [everything()];
       await onUserRunDone('S', USER);
 
-      expect(llmPayloads).toHaveLength(1); // 判官照跑(标题 / 摘要要维护)
+      expect(llmPayloads).toHaveLength(1); // 照跑(摘要要维护)
       const prompt = String(llmPayloads[0].messages.at(-1).content);
       const s = await query<any[]>(`SELECT title, summary FROM chat_sessions WHERE id = 'S'`);
-      expect(s[0].title).toBe('新标题');
+      expect(s[0].title).toBe('旧标题'); // 标题只在起点那一路起(只看用户的话)
       expect(s[0].summary).toContain('路线图');
+      expect(prompt).not.toContain('"log": if this conversation'); // 当天日志 12-04 撤掉,两边都不要
       const acts = (await query<any[]>(`SELECT action FROM special_agent_log WHERE agent = 'historian'`)).map((r) => r.action);
       const harnessInbox = join(agentsDir(), DEFAULT_AGENT_SLUG, '.harness-raw.md');
       if (tainted) {
         expect(prompt).not.toContain('"memory_candidates": an array of NEW'); // 不向判官要这些字段
-        expect(prompt).not.toContain('"log": if this conversation');
         expect(prompt).not.toContain('"harness_candidates": an array of NEW');
         expect(existsSync(rawFile())).toBe(false);
         expect(appendedLogs).toEqual([]);
@@ -729,9 +660,9 @@ describe('电脑历史隔离(read_computer_history 会话不进自动记忆)', (
         expect(acts).not.toEqual(expect.arrayContaining(['harness_candidates']));
       } else {
         expect(parseRawLines(readFileSync(rawFile(), 'utf8')).map((r) => r.text)).toEqual(['用户每天在 Figma 里改路线图']);
-        expect(appendedLogs).toEqual(['回顾了 Figma 路线图编辑']);
+        expect(appendedLogs).toEqual([]); // 判官硬给的日志也不写
         expect(readFileSync(harnessInbox, 'utf8')).toContain('Check the computer history before asking');
-        expect(acts).toEqual(expect.arrayContaining(['memory_candidates', 'log_appended', 'harness_candidates']));
+        expect(acts).toEqual(expect.arrayContaining(['memory_candidates', 'harness_candidates', 'memory_fillin']));
       }
     });
   }
@@ -762,36 +693,14 @@ describe('电脑历史隔离(read_computer_history 会话不进自动记忆)', (
   });
 });
 
-describe('一件事一行日志:主 Agent 自己记过,判官这一轮不再记(10-13 分层探针基线)', () => {
-  const logCall = JSON.stringify([{ id: 'l1', type: 'function', function: { name: 'log_event', arguments: '{"text":"把北辰项目的季度复盘报告交上去了"}' } }]);
-  const answer = JSON.stringify({ title: '新标题', summary: '用户交了季度报告。', log: '用户交上了北辰项目季度复盘报告', memory_candidates: ['用户希望回答先说结论'] });
-  const prompt = () => String(llmPayloads[0].messages.at(-1).content);
-
-  it('对照:会话里没有 log_event → 判官照写日志', async () => {
-    llmScript = [answer];
+describe('当天日志撤掉(12-04):主模型 log_event 自己写', () => {
+  it('判断里不再要日志字段;模型硬给也不写', async () => {
+    llmScript = [JSON.stringify({ summary: '用户交了季度报告。', log: '用户交上了北辰项目季度复盘报告', memory_candidates: ['用户希望回答先说结论'] })];
     await onUserRunDone('S', USER);
-    expect(prompt()).toContain('"log": if this conversation');
-    expect(appendedLogs).toEqual(['用户交上了北辰项目季度复盘报告']);
-  });
-
-  it('这一轮主 Agent 调过 log_event → 不向判官要日志、判官硬给也不写;标题 / 摘要 / 记忆候选照旧', async () => {
-    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, tool_calls) VALUES ('lg1', 'S', 'model', '记下了', 1500, ?)`, [logCall]);
-    llmScript = [answer];
-    await onUserRunDone('S', USER);
-    expect(llmPayloads).toHaveLength(1);
-    expect(prompt()).not.toContain('"log": if this conversation');
+    expect(String(llmPayloads[0].messages.at(-1).content)).not.toContain('"log"');
     expect(appendedLogs).toEqual([]);
-    expect((await query<any[]>(`SELECT title, summary FROM chat_sessions WHERE id = 'S'`))[0]).toMatchObject({ title: '新标题', summary: '用户交了季度报告。' });
+    expect(await query<any[]>(`SELECT id FROM special_agent_log WHERE action = 'log_appended'`)).toHaveLength(0);
     expect(parseRawLines(readFileSync(rawFile(), 'utf8')).map((r) => r.text)).toEqual(['用户希望回答先说结论']);
-  });
-
-  it('log_event 早于上次到点维护 → 不算这一轮的,判官照写', async () => {
-    await query(`INSERT INTO chat_messages (id, session_id, role, content, timestamp, tool_calls, created_at) VALUES ('lg1', 'S', 'model', '记下了', 500, ?, datetime('now', '-10 minutes'))`, [logCall]);
-    await query(`INSERT INTO special_agent_log (id, user_id, agent, action, detail, session_ref, created_at) VALUES ('prev', ?, 'historian', 'summary_updated', '上一次摘要', 'S', datetime('now', '-5 minutes'))`, [USER]);
-    llmScript = [answer];
-    await onUserRunDone('S', USER);
-    expect(prompt()).toContain('"log": if this conversation');
-    expect(appendedLogs).toEqual(['用户交上了北辰项目季度复盘报告']);
   });
 });
 

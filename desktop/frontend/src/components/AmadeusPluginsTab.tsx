@@ -56,6 +56,9 @@ import { FileOpenersPanel } from './FileOpenersPanel'
 import { homeTarget } from '../services/engine/targets'
 import { internalsAvailable } from '../amadeus/plugins/pluginInternals'
 import { capabilityLabels, internalsUnverified } from './pluginCapabilityLabels'
+import { PluginAddonHeldBadge, PluginAddonOf, PluginAddonsCount, PluginAddonsNotice, PluginAddonsSection } from './PluginAddonsSection'
+import { addonCommandRows } from '../amadeus/plugins/addons/host'
+import { adapterUninstallPlan, addonUserEnabled } from '../amadeus/plugins/addons/control'
 
 registerMessages({
   // 插件请求被宿主拒掉(11-23,hostDenials.ts):设置卡上的注明与记录
@@ -271,7 +274,10 @@ function flipPlugin(p: AmadeusPlugin, t: T, locale: Loc, cascade: () => void, re
   }
   // 同 toggle(按意图翻),停用时带上用户选的理由(遥测 v3 plugin_lifecycle.reason)
   if (wasOn) usePluginStore.getState().disable(p.id, reason ? { reason } : undefined)
-  else usePluginStore.getState().enable(p.id)
+  else {
+    addonUserEnabled(p) // 被熔断停住的拓展:用户亲手打开 = 想让它跑,一并解开(插件拓展;开关关着 / 不是拓展什么都不做)
+    usePluginStore.getState().enable(p.id)
+  }
   const st = usePluginStore.getState()
   if (!wasOn && !st.isActive(p.id) && st.lastSetupError[p.id]) panelToast(t('pluginhost.setupFailed', { name }), true)
   if (!wasOn) void promptIfPending(p.id) // 手动启用 = 注意力在场:实测(连 check),确有未满足才弹检查卡
@@ -969,7 +975,7 @@ const PluginDetail: React.FC<{
 }> = ({ plugin: p, onBack, fromList, cfg, onEngineReload, enginePlugins, onOpenSettings }) => {
   const { t, locale } = useI18n()
   const activeIds = usePluginStore((s) => s.activeIds)
-  const commands = usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)
+  const commands = addonCommandRows(usePluginStore((s) => s.commands).filter((o) => o.pluginId === p.id)) // 拓展改了标题 / 隐藏的命令这里也跟着(插件拓展;关着原样)
   // 设置只住一处(方案 P4,2026-11-18):插件的设置页在「设置 › 插件设置」,详情页只给一颗「设置」直达,不再画第二份。
   // 判据与左栏同一条(在跑看它注册了什么,关着看以前见过没有),挂进「Forsion 云端」的面板不算。
   const hasSettings = usePluginStore((s) => forsionPluginHasSettings(p.id, s.activeIds.includes(p.id),
@@ -984,8 +990,10 @@ const PluginDetail: React.FC<{
   // 库里的工作文件夹缺省留着(可勾「一并移到回收站」);删完 6 秒内可撤销。
   const [askUninstall, setAskUninstall] = useState(false)
   const [storageUsage, setStorageUsage] = useStorageUsage(p.id)
+  // 叠在它上面的适配拓展(第 2 期第 5 步):确认框里列出各自去留,跟着进回收站的那几个交给卸载那一半
+  const adapterPlan = askUninstall ? adapterUninstallPlan(p, usePluginStore.getState().plugins) : []
   const uninstall = (opts: { keepSettings: boolean; moveVault: boolean; keepOld: boolean; reason?: string }): Promise<boolean> =>
-    uninstallForsionPlugin(p, pluginDisplayName(p, locale), opts, { engine: !!cfg, onGone: onBack, onEngineReload })
+    uninstallForsionPlugin(p, pluginDisplayName(p, locale), { ...opts, adapters: adapterPlan.filter((x) => x.goes).map((x) => x.addon.id) }, { engine: !!cfg, onGone: onBack, onEngineReload })
 
   /** 撤下开发副本:关掉产物的 devLoad 开关,再只重载这一个 id —— 有安装版的话它会在同一拍回来。
    *  刻意不走 amadeus.uninstallPlugin:开发副本在用户自己的项目目录里,宿主绝不去删它。 */
@@ -1010,6 +1018,7 @@ const PluginDetail: React.FC<{
           <ArrowLeft size={13} /> {t('settings.amadeusPlugins.back')}
         </button>
       </div>
+      <PluginAddonsNotice base={p} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
         <PluginLogo url={p.iconUrl} size={52} />
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -1026,6 +1035,7 @@ const PluginDetail: React.FC<{
               <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
             )}
             <RunBadge p={p} />
+            <PluginAddonHeldBadge p={p} />
             <BundleChips p={p} />
           </div>
           {pluginDisplayDescription(p, locale) && <div style={{ fontSize: 'var(--ui-font-meta, 12px)', color: 'var(--text-faint)', marginTop: 3 }}>{pluginDisplayDescription(p, locale)}</div>}
@@ -1054,6 +1064,7 @@ const PluginDetail: React.FC<{
         )}
         {askUninstall && <PluginUninstallDialog
           name={pluginDisplayName(p, locale)}
+          adapters={adapterPlan.map((x) => ({ name: pluginDisplayName(x.addon, locale), goes: x.goes, ...(x.other ? { other: pluginDisplayName(x.other, locale) } : {}) }))}
           warning={runningDependents(p.id).length ? t('settings.amadeusPlugins.uninstallDependents', { name: pluginDisplayName(p, locale), list: runningDependents(p.id).map((x) => pluginDisplayName(x, locale)).join(t('common.listSep')) }) : undefined}
           vaultFolder={pluginVaultFolder(p.id, p.name)}
           cloudData={pluginDataSyncOn(p)}
@@ -1099,6 +1110,11 @@ const PluginDetail: React.FC<{
           {p.shadowsInstalled && <div style={{ color: 'var(--warn, #b8860b)', fontSize: 'var(--ui-font-caption, 11px)' }}>{t('settings.amadeusPlugins.devShadows')}</div>}
         </div>
       )}
+      {/* 插件拓展(测试性,开关关着这两行什么都不画):原插件页列它上面的拓展;拓展自己的页说一句它叠在谁上面 */}
+      <PluginAddonOf addon={p} />
+      <PluginAddonsSection base={p} blockedLabel={(a) => blockedLabel(t, a)} renderSwitch={(a) => (
+        <PluginSwitch p={a} onFlip={(reason, want) => flipPlugin(a, t, locale, () => cascadeAfterToggle(a, onEngineReload), reason, want)} />
+      )} />
       <SupersededSection p={p} />
       {p.bundle && (
         <>
@@ -1241,10 +1257,12 @@ export const AmadeusPluginsTab: React.FC<{
                 <span data-onboarding-badge style={{ ...badge, color: 'var(--warn, #b8860b)', borderColor: 'var(--warn, #b8860b)' }}>{t('plugin.onboarding.badge')}</span>
               )}
               <RunBadge p={p} />
+              <PluginAddonHeldBadge p={p} />
               <BundleChips p={p} />
             </div>
             {pluginDisplayDescription(p, locale) && <div className="plugin-card-description">{isCorePlugin(p) ? t(CORE_DESCRIPTIONS[p.id] ?? 'plugins.core.computerUse') : pluginDisplayDescription(p, locale)}</div>}
             <SupersededNote p={p} t={t} />
+            <PluginAddonsCount p={p} />
             {p.locked && <RestartPending p={p} />}
           </div>
           {/* 带主进程半身的内置包:同详情页,开关管下次开机装不装那一半 */}

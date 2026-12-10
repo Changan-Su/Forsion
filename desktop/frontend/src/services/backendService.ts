@@ -946,6 +946,13 @@ export const getBrowserExtension = (t: EngineTarget) =>
 export const resetBrowserExtensionCode = (t: EngineTarget) =>
   request<BrowserExtensionStatus>(t, '/agent/browser-extension/reset-code', { method: 'POST', body: '{}' }, { timeoutMs: 10000 })
 
+/** 按网站放行(12-07):Tangu 在这些网站上点击 / 输入 / 按键 / 后退不再问。名单读不了时引擎回 500(unreadable),由调用方照实说。 */
+export interface BrowserSiteGrant { origin: string; grantedAt: string }
+export const listBrowserSites = (t: EngineTarget) =>
+  request<{ sites: BrowserSiteGrant[] }>(t, '/agent/browser-extension/sites', undefined, { timeoutMs: 5000 })
+export const revokeBrowserSite = (t: EngineTarget, origin: string) =>
+  request<{ removed: boolean; sites: BrowserSiteGrant[] }>(t, `/agent/browser-extension/sites?origin=${encodeURIComponent(origin)}`, { method: 'DELETE' }, { timeoutMs: 5000 })
+
 export const listChannels = (t: EngineTarget) =>
   request<{ available: boolean; channels: ChannelStatus[] }>(t, '/agent/channels')
 
@@ -1266,7 +1273,7 @@ export const deletePluginFile = (t: EngineTarget, id: string, scope: string, nam
 export const getSpecialConfig = (t: EngineTarget) =>
   request<import('../types').SpecialConfigResponse>(t, '/agent/special/config') // 远程来源只回摘要 + remote:true(P1-K10b)
 
-export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']> }) =>
+export const saveSpecialConfig = (t: EngineTarget, patch: { historian?: Partial<SpecialAgentsConfig['historian']>; muse?: Partial<SpecialAgentsConfig['muse']>; memory?: Partial<import('../types').MemoryUpkeepConfig> }) =>
   request<{ config: SpecialAgentsConfig }>(t, '/agent/special/config', { method: 'POST', body: JSON.stringify(patch) }).then((r) => r.config)
 
 /** 首启引导「认识你的 Agents 团队」答的第一次见面(本机专用;写完 introAt,私聊不再发那张卡)。 */
@@ -1682,7 +1689,8 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
     // Read both legacy folders before any cloud row can receive a newer decision.
     // Otherwise an archived legacy letter could reappear unread until that folder opens.
     const archived = !done.has('__archived') && filter !== 'archived' ? await fetchEngineInboxList(t, 'archived') : []
-    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && !done.has(m.id))
+    // read_by='cloud' = 从云端抄回来的已读(/agent/inbox/mirror):本机收件箱各账号共用,别把别的账号读过的导进这个账号的云端
+    const legacy = [...messages, ...archived].filter((m) => m.origin_broadcast_id && (m.read_at || m.archived_at) && m.read_by !== 'cloud' && !done.has(m.id))
     try { if (legacy.length) await channel.importLegacy(legacy) } catch { return messages }
     legacy.forEach((m) => done.add(m.id))
     if (nativeInboxSnapshots.get(channel)?.has('archived')) done.add('__archived')
@@ -1690,6 +1698,36 @@ const engineInboxList = async (t: EngineTarget, filter: InboxFilter): Promise<In
   }
   return messages
 }
+/** 12-06:Extend 接管收件箱后,用户读 / 归档的是云端那份(cloud:<X>),引擎里同一封(origin_broadcast_id = X)被藏起来、永远未读 ——
+ *  卜算子读的正是引擎这张表,于是把早读过的信一遍遍当「待你查看」。每次拉列表时对一下:云端已读或已归档、引擎那份还未读的,
+ *  让引擎标已读(POST /agent/inbox/mirror,记 read_by='cloud',只进不退,不抄归档)。
+ *  已抄过的按「引擎 × 渠道」记,每次最多 500 封、只记真发出去的;某个引擎没有这条路由(404)就本次启动不再问它。 */
+const mirroredReads = new WeakMap<InboxChannel, Map<string, Set<string>>>()
+const mirrorUnsupported = new Set<string>()
+function mirrorCloudFlags(t: EngineTarget, channel: InboxChannel, native: InboxMessage[]): void {
+  if (usesClientInbox() || mirrorUnsupported.has(t.key)) return
+  const handled = new Set<string>()
+  for (const rows of cloudInboxSnapshots.get(channel)?.values() ?? []) {
+    for (const m of rows) {
+      const bid = m.origin_broadcast_id || (cloudId(m.id) ? m.id.slice(6) : '')
+      if (bid && (m.read_at || m.archived_at)) handled.add(bid)
+    }
+  }
+  const byTarget = mirroredReads.get(channel) ?? new Map<string, Set<string>>()
+  mirroredReads.set(channel, byTarget)
+  const done = byTarget.get(t.key) ?? new Set<string>()
+  byTarget.set(t.key, done)
+  const ids = [...new Set(native.filter((n) => n.origin_broadcast_id && !n.read_at && handled.has(n.origin_broadcast_id) && !done.has(n.origin_broadcast_id))
+    .map((n) => n.origin_broadcast_id as string))].slice(0, 500)
+  if (!ids.length) return
+  ids.forEach((id) => done.add(id)) // 先占上:并发的两次拉列表别各抄一遍;失败再放开
+  void request(t, '/agent/inbox/mirror', { method: 'POST', body: JSON.stringify({ items: ids.map((broadcastId) => ({ broadcastId })) }) }).catch((e: any) => {
+    ids.forEach((id) => done.delete(id))
+    if (e?.status === 404) mirrorUnsupported.add(t.key)
+  })
+}
+/** 引擎里一封服务端信在界面上的 id:Extend 接管收件箱时是云端那份(cloud:<broadcastId>),否则 null(就用引擎 id)。 */
+export const cloudInboxIdFor = (broadcastId?: string | null): string | null => (broadcastId && readInboxChannel() ? `cloud:${broadcastId}` : null)
 export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): Promise<InboxMessage[]> => {
   const channel = readInboxChannel()
   const native = await engineInboxList(t, filter)
@@ -1704,6 +1742,7 @@ export const listInbox = async (t: EngineTarget, filter: InboxFilter = 'all'): P
       if (usesClientInbox()) throw error
       cloud = cloudInboxSnapshots.get(channel)?.get(filter) ?? []
     }
+    mirrorCloudFlags(t, channel, native)
   }
   return [...localMessages(native, !!channel), ...cloud].map((m) => localizeInboxMessage(m))
     .sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))

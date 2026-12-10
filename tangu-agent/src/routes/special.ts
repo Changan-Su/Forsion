@@ -99,12 +99,35 @@ function ensureLocal(res: any): boolean {
   return true;
 }
 
-/** 云端(web/安卓)只有按轮 Historian,每用户一份。回完整形状(Muse 等取缺省)让前端 dirty 判定稳定;cloud:true 让前端只露 Historian 的五项。 */
+/** 云端(web/安卓)只有按轮的补记 + 第一轮标题,每用户一份。回完整形状(Muse 等取缺省)让前端 dirty 判定稳定;cloud:true 让前端只露云端有的那几项。
+ *  memory 段按每用户那份现算(不能摊 SPECIAL_AGENTS_DEFAULTS.memory:那是桌面的静态缺省 = 全关);云端没有摘要 / 随对话改标题 / 每天整理 /
+ *  工作方法提名;「记住你」「过去的对话」两项云端读不到每人的本机设置,恒开(设置页不露这两行)。 */
 const cloudConfigView = (h: UserHistorianConfig) => ({
-  config: { ...SPECIAL_AGENTS_DEFAULTS, historian: { ...SPECIAL_AGENTS_DEFAULTS.historian, ...h } },
+  config: {
+    ...SPECIAL_AGENTS_DEFAULTS,
+    historian: { ...SPECIAL_AGENTS_DEFAULTS.historian, enabled: h.enabled, modelId: h.modelId, everyRounds: h.everyRounds, firstRoundTrigger: h.firstRoundTrigger, autoEmoji: h.autoEmoji },
+    memory: {
+      ...SPECIAL_AGENTS_DEFAULTS.memory,
+      fillIn: h.fillIn, everyRounds: h.everyRounds, autoTitle: h.autoTitle, autoEmoji: h.autoEmoji,
+      summary: false, titleFollows: false, harnessCandidates: false,
+      remember: true, pastSessions: true, dailyTidy: false,
+    },
+  },
   defaults: { historianPrompt: '' },
   cloud: true,
 });
+
+/** 云端 POST 的两段并成每用户那份的 patch:新界面发 memory(fillIn / everyRounds / autoTitle / autoEmoji),旧界面发 historian(enabled / modelId / …);
+ *  模型只在 historian 段里(补记和起标题用的那一格)。同一个键两段都给了,以 memory 为准。 */
+function cloudConfigPatch(body: any): Partial<UserHistorianConfig> {
+  const h = body?.historian && typeof body.historian === 'object' ? body.historian : {};
+  const m = body?.memory && typeof body.memory === 'object' ? body.memory : {};
+  const pick = (src: any, keys: readonly string[]) => Object.fromEntries(keys.filter((k) => k in src).map((k) => [k, src[k]]));
+  return {
+    ...pick(h, ['enabled', 'modelId', 'everyRounds', 'firstRoundTrigger', 'autoEmoji']),
+    ...pick(m, ['fillIn', 'everyRounds', 'autoTitle', 'autoEmoji']),
+  };
+}
 
 /**
  * 远程来源(unitWeb 盖了 x-forsion-remote:手机经隧道 / 设备页 / 局域网 / P2P)的最小投影(P1 · K10b,INTEGRATION §4 G3)。
@@ -120,7 +143,9 @@ const cloudConfigView = (h: UserHistorianConfig) => ({
  */
 const remoteConfigView = (c: SpecialAgentsConfig) => ({
   config: {
-    historian: { enabled: c.historian.enabled, everyRounds: c.historian.everyRounds },
+    // enabled:史官退场后(12-04)报「后台记忆维护开着没有」= 补记 / 摘要 / 起标题任一项开着(渲染层拿它点亮后台活的指示);
+    // everyRounds 读 memory 段:设置 › 记忆只写那一份
+    historian: { enabled: c.memory.fillIn || c.memory.summary || c.memory.autoTitle, everyRounds: c.memory.everyRounds },
     muse: { enabled: c.muse.enabled, supervisorPollMinutes: c.muse.supervisorPollMinutes },
   },
   remote: true as const,
@@ -147,8 +172,8 @@ router.get('/agent/special/config', authMiddleware, async (req: AuthRequest, res
 
 router.post('/agent/special/config', authMiddleware, async (req: AuthRequest, res) => {
   if (!deps().profile.capabilities.hostExec) {
-    // 只收 historian 的五个键;旧版前端整包 POST 的 muse / mode / prompt 等一律忽略。
-    try { res.json(cloudConfigView(await saveUserHistorianConfig(req.user!.userId, (req.body || {}).historian || {}))); } catch (e: any) { res.status(400).json({ detail: e?.message || 'save config failed' }); }
+    // 只收 historian 的五个键 + memory 的四个键;旧版前端整包 POST 的 muse / mode / prompt 等一律忽略。
+    try { res.json(cloudConfigView(await saveUserHistorianConfig(req.user!.userId, cloudConfigPatch(req.body || {})))); } catch (e: any) { res.status(400).json({ detail: e?.message || 'save config failed' }); }
     return;
   }
   try {

@@ -31,6 +31,9 @@ export interface CoreBundle {
   pkg: string
   manifest: { id: string; version: string }
   /** 额外的闸(Extend:签名 + mobileHostApi)。抛错 = 这份不能用。拿到的是包内全部文件(相对包根),可以删掉不该落盘的。 */
+  /** Preserve user-installed directories when adopting a new core id. */
+  preserveUnmanaged?: boolean
+  validateArchive?: (files: ReadonlyMap<string, Uint8Array>, version: string) => void
   verify?: (files: Map<string, Uint8Array>) => Promise<void> | void
 }
 
@@ -73,6 +76,7 @@ async function inspect(fs: PluginFs, dir: string, bundle: CoreBundle): Promise<C
   if (rawManifest === 'unreadable' || rawComplete === 'unreadable') return { kind: 'unreadable' }
   let m: Record<string, unknown> | null = null
   try { m = rawManifest ? (JSON.parse(utf8Decode(rawManifest)) as Record<string, unknown>) : null } catch { /* invalid */ }
+  if (dir === PLUGINS_DIR + '/' + bundle.manifest.id && bundle.preserveUnmanaged && (!rawComplete || m?.id !== bundle.manifest.id)) return { kind: 'unreadable' }
   const version = typeof m?.version === 'string' ? m.version : ''
   if (!m || m.id !== bundle.manifest.id || !RELEASE_VERSION.test(version) || !rawComplete || utf8Decode(rawComplete).trim() !== version) return { kind: 'invalid' }
   if (bundle.verify) {
@@ -159,7 +163,7 @@ export async function prepareCoreUpdates(fs: PluginFs, bundles: readonly CoreBun
         if (pending.kind !== 'missing' && pending.kind !== 'unreadable') await discardPending(fs, id)
         // 3. 已换上的那份:坏了 / 追不上随包版了(App 升级过)→ 删掉;读不出来 → 不删,这次也不用。
         const current = await inspect(fs, active, bundle)
-        if (current.kind === 'invalid' || (current.kind === 'ok' && !newer(current.version, bundled))) await fs.removeDir(active)
+        if (current.kind === 'invalid' || (current.kind === 'ok' && (!newer(current.version, bundled) || current.version === bad))) await fs.removeDir(active)
         // 4. 这次要用下载版(门禁放行的):记一次「没确认的启动」,setup 成功后 confirmCoreBoot 删掉。
         else if (current.kind === 'ok' && !gatePluginManifest(current.manifest, appVersion)) {
           const strikes = boot.version === current.version && boot.strikes < MAX_UNCONFIRMED_BOOTS ? boot.strikes : 0
@@ -173,6 +177,13 @@ export async function prepareCoreUpdates(fs: PluginFs, bundles: readonly CoreBun
     }
   })
   return using
+}
+
+export async function rejectCoreRuntime(fs: PluginFs, id: string, version: string): Promise<void> {
+  await withPluginDirLock(fs, async () => {
+    if ((await readTextOr(fs, PLUGINS_DIR + '/' + id + '/' + COMPLETE))?.trim() === version)
+      await writeText(fs, badMarkerOf(id), version)
+  })
 }
 
 /** 插件 setup 成功(或被用户关着 / 这次没挑下载版)→ 删启动标记。只删写着这一版的那个。 */
@@ -277,6 +288,7 @@ export async function checkCoreUpdates(o: CoreUpdatesDeps): Promise<string[]> {
       }
       const main = mainRelOf(manifest.main)
       if (!main || !files.has(main)) throw new Error(`entry ${String(manifest.main ?? 'main.js')} missing`)
+      bundle.validateArchive?.(files, latest.version)
       await bundle.verify?.(files) // Extend:签名不过就抛;没签的文件当场删掉,不落盘
 
       // 写暂存:先写进 .staging-core-<id>(manifest 最后写),再换成 .pending-<id>,最后写 .complete —— 没有它的暂存区启动时一律丢掉

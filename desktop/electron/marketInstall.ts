@@ -3,11 +3,13 @@
  * 只依赖 jszip + fs/path(不 import electron),便于单测路径穿越 / 剥顶层;不碰 I/O 的校验规则在 shared/marketPackage.ts。
  */
 import JSZip from 'jszip'
+import { createHash } from 'crypto'
 import { mkdir, writeFile, readFile, readdir, chmod, mkdtemp, rename, rm } from 'fs/promises'
 import { join, dirname, basename } from 'path'
 import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
+import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -133,6 +135,40 @@ export async function checkMarketPackage(zipBuffer: Buffer, type: string, appVer
     if (type === 'theme' && manifest.id === 'lovable') throw new Error('install: builtin')
     if (protectedIds.has(manifest.id)) throw new Error('install: builtin')
     assertMarketplaceRequirements(manifest, appVersion, platform)
+    // 插件拓展(manifest extends,2026-12-05+)第 1 期不带引擎那一半:解包之前拒 —— 已发布的旧引擎扫包不看 extends,
+    // 文件一落进插件目录它就会照跑(Tangu CLI / TUI 的引擎可以比桌面旧)。方案 4.10、检查第 9 条。
+    if (type === 'amadeus-plugin' && file.rel === 'manifest.json' && declaresExtends(manifest) && hasEngineHalf(plan.map((f) => f.rel))) {
+      throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+    }
+  }
+}
+
+/**
+ * 商店装拓展之前看一眼目标目录(插件拓展,2026-12-05+)。解包是原地覆盖,上一版留下的文件不会被删:
+ * 一个装着的普通插件原地「更新」成拓展,它的 main.js 会被当成拓展的代码、引擎那一半旧引擎照跑(12-05 评审)。所以:
+ *  · 目标目录顶层有 tangu-plugins/、skills/、agents/(不分大小写)→ 不装;
+ *  · 目标目录里装着的不是拓展(或清单读不出来)→ 不装,先卸再装。
+ * 读不到目标目录(不是「不存在」)= 不知道,也不装。来的包不是拓展的,一律放过(和以前一样)。
+ */
+export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string): Promise<void> {
+  const zip = await JSZip.loadAsync(zipBuffer)
+  const entry = planZipFiles(Object.values(zip.files), MARKET_MANIFEST['amadeus-plugin'] || []).find((f) => f.rel === 'manifest.json')
+  let incoming: unknown
+  try { incoming = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null } catch { return } // 清单好坏 checkMarketPackage 判过
+  if (!incoming || typeof incoming !== 'object' || !declaresExtends(incoming as { extends?: unknown })) return
+  let names: string[]
+  try {
+    names = await readdir(dest)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return
+    throw new Error('install: the installed copy could not be read')
+  }
+  if (names.some((n) => ENGINE_HALF_DIRS.includes(n.toLowerCase()))) throw new Error(`install: ${ADDON_ENGINE_HALF_REASON}`)
+  if (!names.includes('manifest.json')) return
+  let current: unknown
+  try { current = JSON.parse(await readFile(join(dest, 'manifest.json'), 'utf8')) } catch { throw new Error('install: the installed copy could not be read') }
+  if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
+    throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
 }
 
@@ -241,13 +277,36 @@ function hostOf(url: string): string {
   try { return new URL(url).host } catch { return url.slice(0, 60) }
 }
 
+/**
+ * SRI(`sha256-<base64>` 等,可多值空格分隔)校验:任一对上即可;一个都不认识的算法 → false(拒装,不退到不校验)。
+ * 商店给锁版 GitHub 条目下发过审那份包的哈希(服务端 `pinned_integrity`),同手机端 mobileMarket.ts 的 matchesIntegrity。
+ */
+export function matchesIntegrity(bytes: Buffer, integrity: string): boolean {
+  for (const token of integrity.trim().split(/\s+/)) {
+    const m = /^(sha256|sha384|sha512)-([A-Za-z0-9+/]+={0,2})$/.exec(token)
+    if (m && createHash(m[1]).update(bytes).digest('base64') === m[2]) return true
+  }
+  return false
+}
+/**
+ * 商店 /install 回包里要核的过审哈希:非 npm 来源(锁版 GitHub 直连,或大陆镜像回的 `source: 'zip'`)带了字符串 integrity 就核。
+ * npm 的 integrity 在 npmTarballToZip 里对 .tgz 核,这里不重复;没给(老服务端 / 存量条目)= null,照旧不核。
+ */
+export function packageIntegrityOf(info: { source?: unknown; integrity?: unknown }): string | null {
+  return info.source !== 'npm' && typeof info.integrity === 'string' && info.integrity.trim() ? info.integrity : null
+}
+/** 有候选下到了、却和服务端给的哈希对不上时,downloadZip 抛的原因码(界面层套文案,见 marketSourceErrors.ts)。 */
+export const INTEGRITY_MISMATCH = 'install: package integrity mismatch'
+
 /** 依次尝试候选,返回第一个完整下载到的归档(缺省 zip;传 GZIP_MAGIC 下 .tgz)。每个候选:响应头超时 + 断流超时 +
- *  大小上限 + 魔数(代理站被限流时常回 200 的 HTML 页面,不认魔数就会拿它去解压、把能用的下一个候选错过)。 */
+ *  大小上限 + 魔数(代理站被限流时常回 200 的 HTML 页面,不认魔数就会拿它去解压、把能用的下一个候选错过)。
+ *  `integrity`:服务端给的 SRI。给了就逐个核对,对不上换下一个候选;都没过且至少一个是对不上 → 抛 INTEGRITY_MISMATCH(不当成网络问题)。 */
 export async function downloadZip(
   urls: string[],
   fetchFn: FetchFn,
   onProgress: (p: DownloadProgress) => void = () => {},
   magic: readonly number[] = ZIP_MAGIC,
+  integrity?: string | null,
 ): Promise<Buffer> {
   const failed: Array<{ host: string; reason: string }> = []
   for (const [i, url] of urls.entries()) {
@@ -279,6 +338,7 @@ export async function downloadZip(
       }
       const buf = Buffer.concat(chunks)
       if (!hasMagic(buf, magic)) throw new Error(magic === ZIP_MAGIC ? 'not a zip' : 'unexpected content')
+      if (integrity && !matchesIntegrity(buf, integrity)) throw new Error('integrity mismatch')
       return buf
     } catch (e) {
       const cause = (e as { cause?: { code?: string; message?: string } })?.cause // Node fetch 把真原因(ECONNRESET 等)藏在 cause 里
@@ -289,5 +349,7 @@ export async function downloadZip(
       clearTimeout(timer)
     }
   }
+  // 下到了却不是商店审过的那份:安全拒装,不报成「网络不通」(界面不该再附开代理 / 开镜像那条指引)。
+  if (failed.some((f) => f.reason === 'integrity mismatch')) throw new Error(INTEGRITY_MISMATCH)
   throw new DownloadFailed(failed)
 }

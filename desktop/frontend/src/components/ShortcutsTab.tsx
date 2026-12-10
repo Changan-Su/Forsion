@@ -82,7 +82,7 @@ export const ShortcutsTab: React.FC = () => {
   const startRecord = (id: string): void => { setNote(''); setPending(null); setRecId(id); capture(true) }
   const save = (id: string, hk: string): void => {
     setOverride(id, hk)
-    const action = editorUseOf(hk)
+    const action = editorUseOf(hk, mac)
     setNote(action ? t('settings.shortcuts.editorShadowSaved', { key: fmt(hk), action: t(action) }) : '')
   }
 
@@ -123,7 +123,7 @@ export const ShortcutsTab: React.FC = () => {
     if (hk) setKeyQuery(normalizeHotkey(hk))
   }
 
-  const keyEditor = keyQuery ? editorUseOf(keyQuery) : null
+  const keyEditor = keyQuery ? editorUseOf(keyQuery, mac) : null
   const keySystem = keyQuery ? systemReservedOf(keyQuery, mac) : null
   const keyCount = visibleRows.length + (keyEditor ? 1 : 0) + (keySystem ? 1 : 0)
 

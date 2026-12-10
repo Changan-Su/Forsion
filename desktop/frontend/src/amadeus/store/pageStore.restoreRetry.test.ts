@@ -129,6 +129,23 @@ describe('pageStore.restoreVault × 断网重开', () => {
 })
 
 describe('switchLocalVault with a pending note-view edit', () => {
+  it('holds input until the local root switch has returned, including cancellation on failure', async () => {
+    const { usePageStore } = await freshStore()
+    const body = { inert: false }
+    vi.stubGlobal('document', { body })
+    let finish!: () => void
+    bridge.switchVault.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => { finish = resolve })
+      throw new Error('switch interrupted')
+    })
+    const switching = usePageStore.getState().switchLocalVault('/Work')
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'))
+    expect(body.inert).toBe(true)
+    finish()
+    await expect(switching).rejects.toThrow('switch interrupted')
+    expect(body.inert).toBe(false)
+  })
+
   async function editedNote() {
     const { usePageStore } = await freshStore()
     const { useNoteViewStore } = await import('./noteViewStore')

@@ -54,6 +54,8 @@ export const searchSessionsProvider: ToolProvider = {
     {
       name: 'search_sessions',
       mode: 'both',
+      // 「设置 › 记忆」关了「搜索和引用过去的对话」不给(门禁工具,另在 toolRegistry.LOADOUT_GATED 登记,按 Agent 的工具名单照样能关)
+      isEnabledFor: (_profile, ctx) => !ctx.pastSessionsOff,
       capabilities: { sideEffect: 'read', parallel: true, defaultTimeoutMs: 15_000 },
       deferHint: "Find the user's past chat sessions by keyword or recency (then read one with read_session).",
       definition: {

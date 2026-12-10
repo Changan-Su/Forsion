@@ -167,9 +167,9 @@ it('desktop: four screens in order; Continue saves About you, Get started writes
   expect(host.querySelector('[data-ob-muse]')?.textContent).toContain('卜算子')
   expect(host.querySelector('[data-ob-muse]')?.textContent).not.toContain('Muse')
   expect(host.querySelector('[data-ob-muse-model]')?.classList.contains('need')).toBe(true)
-  // 名单一行只介绍:没有开关(停用在 Agents 页);史官在名单里,卜算子不在
+  // 名单一行只介绍:没有开关(停用在 Agents 页);卜算子不在名单里;史官 12-05 退场(补记并进卜算子),也不在
   expect(host.querySelectorAll('[data-ob-roster] [role="switch"]')).toHaveLength(0)
-  expect(host.querySelector('[data-agent="historian"]')).not.toBeNull()
+  expect(host.querySelector('[data-agent="historian"]')).toBeNull()
   expect(host.querySelector('[data-agent="coder"]')).not.toBeNull()
   expect(host.querySelector('[data-agent="muse"]')).toBeNull()
   // 两问:主动程度不问

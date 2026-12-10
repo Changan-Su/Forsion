@@ -38,6 +38,8 @@ const jwt = (payload: Record<string, unknown>) => `${b64({ alg: 'HS256', typ: 'J
 /** Mint behaviour per visitor: ttl seconds, or a failing status. */
 const mintPlan: Record<string, { ttlSec?: number; status?: number }> = {}
 const mintCalls: Array<{ user: string; unitId: string; secretOk: boolean }> = []
+/** Identity lookups: whether they carried this Unit's device credential. */
+const identityCalls: Array<{ token: string; unitId?: string; secretOk: boolean }> = []
 const minted: string[] = []
 let accountServer: http.Server, accountOrigin = ''
 let engineServer: http.Server, engineUrl = ''
@@ -49,7 +51,10 @@ beforeAll(async () => {
     const url = new URL(req.url || '/', 'http://x')
     const token = /^Bearer (\S+)$/.exec(String(req.headers.authorization || ''))?.[1] || ''
     const send = (status: number, body: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(body)) }
-    if (url.pathname === '/api/auth/unit-identity') { const r = identities[token] || { status: 401, body: {} }; send(r.status, r.body ?? {}); return }
+    if (url.pathname === '/api/auth/unit-identity') {
+      identityCalls.push({ token, ...(req.headers['x-unit-id'] ? { unitId: String(req.headers['x-unit-id']) } : {}), secretOk: req.headers['x-unit-secret'] === DEVICE_SECRET })
+      const r = identities[token] || { status: 401, body: {} }; send(r.status, r.body ?? {}); return
+    }
     if (url.pathname === '/api/units/model-ticket' && req.method === 'POST') {
       const who = identities[token]?.status === 200 ? (identities[token].body as any).userId as string : ''
       const secretOk = req.headers['x-unit-id'] === UNIT_ID && req.headers['x-unit-secret'] === DEVICE_SECRET
@@ -80,7 +85,7 @@ afterAll(async () => {
   await new Promise((done) => accountServer.close(done))
   await new Promise((done) => engineServer.close(done))
 })
-beforeEach(() => { engineCalls.length = 0; mintCalls.length = 0; minted.length = 0; for (const k of Object.keys(mintPlan)) delete mintPlan[k] })
+beforeEach(() => { engineCalls.length = 0; mintCalls.length = 0; minted.length = 0; identityCalls.length = 0; for (const k of Object.keys(mintPlan)) delete mintPlan[k] })
 
 /** good / garbage = the file is there (valid / not); missing = declared but not written yet; none = not declared. */
 async function fixture(credential: 'good' | 'garbage' | 'missing' | 'none') {
@@ -159,7 +164,53 @@ describe('hosted public Unit: model tickets', () => {
       expect((await get(base, '/engine/agent/sessions', { Authorization: 'Bearer tok-down' })).status).toBe(503)
       expect(engineCalls.length).toBe(calls)
       expect(mintCalls).toHaveLength(3)
+      // identity lookups say which Unit asks, with the same device credential as the tickets
+      expect(identityCalls.length).toBeGreaterThan(0)
+      expect(identityCalls.every((c) => c.unitId === UNIT_ID && c.secretOk)).toBe(true)
     } finally { await handle.close(); await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('without a device credential, identity lookups carry no Unit headers', async () => {
+    const { root, handle, base } = await fixture('none')
+    try {
+      expect((await get(base, '/engine/agent/sessions', { Authorization: 'Bearer tok-alice' })).status).toBe(200)
+      expect(identityCalls).toEqual([{ token: 'tok-alice', secretOk: false }])
+    } finally { await handle.close(); await rm(root, { recursive: true, force: true }) }
+  })
+
+  it('an account stopped on this Unit gets no ticket, is not a service failure, and is asked again only after a minute', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'unit-model-tickets-stopped-'))
+    const credentialFile = join(root, 'device.json')
+    await writeFile(credentialFile, JSON.stringify({ unitId: UNIT_ID, unitSecret: 'secret-gen-1' }))
+    try {
+      let clock = Date.now()
+      const calls: string[] = []
+      const logs: string[] = []
+      let stopped = true
+      const fake: typeof fetch = async () => {
+        calls.push(stopped ? 'stopped' : 'ok')
+        return stopped ? new Response(JSON.stringify({ code: 'ACCESS_STOPPED', detail: 'stopped' }), { status: 403 })
+          : new Response(JSON.stringify({ ticket: jwt({ scope: 'model-ticket', userId: ALICE, exp: Math.floor(clock / 1000) + 3600 }) }), { status: 200 })
+      }
+      const tickets = createModelTickets({ origin: accountOrigin, credentialFile, fetch: fake, now: () => clock,
+        log: (m) => logs.push(m), initial: { state: 'ok', credential: { unitId: UNIT_ID, unitSecret: 'secret-gen-1' } } })
+      expect(await tickets.ticketFor(ALICE, 'tok-a')).toBeNull()
+      expect(await tickets.ticketFor(ALICE, 'tok-a')).toBeNull()
+      clock += 31_000
+      expect(await tickets.ticketFor(ALICE, 'tok-a')).toBeNull()
+      expect(calls).toEqual(['stopped'])
+      expect(logs.join('\n')).not.toContain('failed')
+      // A plain 403 is still a failed request (logged, 30-second retry).
+      const plain = createModelTickets({ origin: accountOrigin, credentialFile, fetch: async () => new Response('{}', { status: 403 }),
+        now: () => clock, log: (m) => logs.push(m), initial: { state: 'ok', credential: { unitId: UNIT_ID, unitSecret: 'secret-gen-1' } } })
+      expect(await plain.ticketFor(BOB, 'tok-b')).toBeNull()
+      expect(logs.join('\n')).toContain('HTTP 403')
+      // Access given back: after the minute, a ticket again.
+      stopped = false
+      clock += 30_000
+      expect(claimsOf(await tickets.ticketFor(ALICE, 'tok-a')).userId).toBe(ALICE)
+      expect(calls).toEqual(['stopped', 'ok'])
+    } finally { await rm(root, { recursive: true, force: true }) }
   })
 
   it('renews a ticket with under 30 minutes left, sending the current one meanwhile', async () => {

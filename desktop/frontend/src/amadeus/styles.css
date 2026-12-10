@@ -1010,9 +1010,10 @@
   position: fixed;
   z-index: 50;
   pointer-events: none;
-  background: color-mix(in srgb, var(--primary, var(--accent-ink)) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--primary, var(--accent-ink)) 55%, transparent);
-  border-radius: 2px;
+  /* 跟块选中同色(强调色):主题色 55% 的边在经典 / 墨色深色下是一圈白框。 */
+  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  border: 1px solid color-mix(in srgb, var(--signal) 38%, transparent);
+  border-radius: var(--radius-xs);
 }
 body.amx-marquee-active,
 body.amx-marquee-active * {
@@ -1235,7 +1236,9 @@ body.amx-marquee-active * {
   transition:
     height var(--collapse-duration) var(--collapse-ease),
     opacity var(--collapse-duration) var(--collapse-ease),
-    margin-block var(--collapse-duration) var(--collapse-ease);
+    margin-block var(--collapse-duration) var(--collapse-ease),
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, allow-discrete;
 }
 /* 统一编辑器里上面这条被「块选中淡底」那条 .am-app .unified-body .ProseMirror :is(p, …) 的 background-color 过渡
    以 (0,4,0) 压掉了,折叠一直是硬切(10-26 实测,main 上同样);这里再高一档,把那条淡底过渡一并带上。 */
@@ -1244,13 +1247,30 @@ body.amx-marquee-active * {
     height var(--collapse-duration) var(--collapse-ease),
     opacity var(--collapse-duration) var(--collapse-ease),
     margin-block var(--collapse-duration) var(--collapse-ease),
-    background-color var(--duration-slow) var(--ease-calm);
+    background-color var(--duration-slow) var(--ease-calm),
+    content-visibility var(--collapse-duration) var(--collapse-ease);
+  transition-behavior: normal, normal, normal, normal, allow-discrete;
 }
 .am-app .callout.callout-collapsed > *:not(:first-child) {
   height: 0;
   opacity: 0;
   margin-block: 0;
   pointer-events: none;
+}
+/* Keep the zero-height box for the existing transition, and skip layout of
+   its contents once it finishes. Print and the display:none fold variant
+   keep their own rules. */
+@media screen {
+  @supports (transition-behavior: allow-discrete) {
+    .am-app .callout.callout-collapsed:not(.callout-fold) > :not(:first-child):not(:where(.amx-find-scope *)) {
+      content-visibility: hidden;
+    }
+    /* The first query can run before the next frame. Reveal the text tree
+       immediately when opening Find, keeping the zero-height presentation. */
+    .amx-find-scope .callout.callout-collapsed:not(.callout-fold) > :not(:first-child) {
+      transition-behavior: normal;
+    }
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .am-app .callout > *:not(:first-child) { transition: none; }
@@ -1370,6 +1390,31 @@ body.amx-marquee-active * {
 .am-app .milkdown .ProseMirror .wikilink.wikilink-unresolved {
   color: var(--text-muted);
   opacity: 0.8;
+}
+/* 页面行(wikilink.ts 的 amx-pagerow / wikilink-page):一段里只有一条指向笔记的双链 → 一行页面入口(Notion 子页面行)。
+   只用现有 token:图标 --text-muted、悬停底 --bg-hover、页名正文色 + 22% 下划线;不带主题色,换配色不跟着变。
+   整段左右各让出 6px 内距再用负外距拉回,页名仍和正文左缘对齐。 */
+.am-app .milkdown .ProseMirror p.amx-pagerow {
+  margin-left: -6px;
+  margin-right: -6px;
+  padding-left: 6px;
+  padding-right: 6px;
+  border-radius: var(--radius-sm);
+}
+.am-app .milkdown .ProseMirror p.amx-pagerow:hover {
+  background: var(--bg-hover);
+}
+.am-app .milkdown .ProseMirror .wikilink.wikilink-page {
+  color: var(--text);
+  font-weight: 500;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--text) 22%, transparent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1px;
+}
+.am-app .milkdown .ProseMirror .wikilink.wikilink-page .wikilink-ic {
+  color: var(--text-muted);
+  margin-right: 0.35em;
 }
 /* 应用 / 窗口引用芯片(wikilink.ts 的 appRefWidget):外壳带 .wikilink 只为沿用行内部件的选区 / 点击判定,
    观感全归里层的 .app-ref(components/appRefs.css)—— 这里把双链的强调色、下划线、悬停底摘掉,字色跟所在行走。 */
@@ -2156,6 +2201,8 @@ body.amx-marquee-active * {
   color: var(--text-muted);
   font-style: italic;
 }
+/* 还没建的笔记(全库别处写过 [[名字]] 却没有这篇):名字黯淡,同正文里未解析的双链;右侧「未创建」。 */
+.am-app .wiki-ghost .wiki-item-name { color: var(--text-muted); }
 /* `:` emoji 短代码补全(I-21):行首一格放 emoji 本身,名字是命中的关键词。 */
 .am-app .emoji-suggest-char {
   flex: none;
@@ -3199,20 +3246,66 @@ body.amx-marquee-active * {
 ) {
   transition: background-color 250ms var(--ease-apple, ease-out);
 }
+/* 块选中观感(2026-12-08 用户选方案 A,方案页 docs/ToBeImproved/块选中效果方案_2026-12-08):
+   · 着色用强调色 --signal(DESIGN「选中框归强调色」),不再用 --primary —— 经典 / 墨色深色下主题色近白,14% 就是一条条灰胶囊;
+   · 左右各外扩 --amx-sel-bleed(两枚只朝左右偏的 box-shadow,不占布局,字不再贴着底色边);
+   · 相邻选中块连成一片:blockLayer 的 blockSelDeco 标 data-selrun(solo/first/mid/last),只给整片外角留 --radius-xs,
+     块间那道缝由 ::after 按实测的 --amx-sel-gap 填平(不叠色)。 */
+.am-app .unified-body .ProseMirror {
+  --amx-sel-fill: color-mix(in srgb, var(--signal) 14%, transparent);
+  --amx-sel-bleed: 6px;
+}
+:root.dark .am-app .unified-body .ProseMirror {
+  --amx-sel-fill: color-mix(in srgb, var(--signal) 24%, transparent);
+}
 .am-app .unified-body .ProseMirror-selectednode {
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--amx-sel-fill);
+  box-shadow: calc(-1 * var(--amx-sel-bleed)) 0 0 0 var(--amx-sel-fill), var(--amx-sel-bleed) 0 0 0 var(--amx-sel-fill);
   outline: none;
 }
 /* 独占段图片用 paragraph NodeSelection 承载块操作;图片自己已有精细描边,外层淡底会显得像两层选框。 */
 .am-app .unified-body .ProseMirror p.ProseMirror-selectednode:has(> .wiki-inline-img-wrap) {
   background: transparent;
+  box-shadow: none;
 }
 /* 空白框选/把手子树整块着色;文字跨块拖选仍显示浏览器的真实字符范围。
    普通文字选区穿过列表、数据库、图片等渲染结构时,该结构可整体着色。 */
 .am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected) {
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--primary) 14%, transparent);
+  border-radius: var(--radius-xs);
+  background: var(--amx-sel-fill);
+  box-shadow: calc(-1 * var(--amx-sel-bleed)) 0 0 0 var(--amx-sel-fill), var(--amx-sel-bleed) 0 0 0 var(--amx-sel-fill);
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='first'], [data-selrun='mid']) {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last']) {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+/* 缝的填充:只在量到了缝(带 --amx-sel-gap)的非首块上。::after 而不是 ::before —— p / h 的空行占位、引用竖线、
+   卡片选中环都占着 ::before;::after 只让开折叠代码块的渐隐尾巴和标题结构前缀两处。 */
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last'])[style*='--amx-sel-gap']:not(.amx-ucard, .amx-code-collapsed, .is-empty:has(> .amx-struct-prefix)) {
+  position: relative;
+}
+.am-app .unified-body .ProseMirror :is(.amx-block-selected, .amx-rendered-selected):is([data-selrun='mid'], [data-selrun='last'])[style*='--amx-sel-gap']:not(.amx-ucard, .amx-code-collapsed, .is-empty:has(> .amx-struct-prefix))::after {
+  content: '';
+  position: absolute;
+  left: calc(-1 * var(--amx-sel-bleed));
+  right: calc(-1 * var(--amx-sel-bleed));
+  bottom: 100%;
+  height: var(--amx-sel-gap);
+  background: var(--amx-sel-fill);
+  pointer-events: none;
+}
+/* hr 的 UA 缺省是 overflow:hidden,会把填缝的 ::after 裁掉。 */
+.am-app .unified-body .ProseMirror hr:is(.amx-block-selected, .amx-rendered-selected) {
+  overflow: visible;
+}
+/* 卡片块有自己的选中环(::before,向外 2px):不再往两侧外扩,免得底色探出环外。 */
+.am-app .unified-body:not(.amx-canvas) .ProseMirror .amx-ucard:is(.amx-block-selected, .ProseMirror-selectednode) {
+  box-shadow: none;
 }
 .am-app .unified-body .ProseMirror .wikilink[data-range-selected] {
   border-radius: 3px;
@@ -3229,7 +3322,9 @@ body.amx-marquee-active * {
 }
 .am-app .unified-body .ProseMirror[data-dragging='true'] :is(.ProseMirror-selectednode, .amx-block-selected) {
   animation: amx-drag-source-fade 85ms cubic-bezier(0.2, 0, 0, 1) both;
-  /* 拖动期间原位只淡到 0.58、不叠选中底色(页面编辑手感方案第 3 条);落下后块照旧选中。 */
+  /* 拖动期间原位只淡到 0.58、不叠选中底色(页面编辑手感方案第 3 条);落下后块照旧选中。
+     连带两侧外扩和块间缝的填充都读 --amx-sel-fill,一并清掉。 */
+  --amx-sel-fill: transparent;
   background: transparent;
 }
 /* 原生文字选区的蓝底同理收掉(灰底撤了以后它就露出来了)。只在整块拖动期间、只在被拖的块里。 */
@@ -3587,6 +3682,52 @@ body.amx-marquee-active * {
 .am-app .unified-block-menu [data-sub].is-open,
 .am-app .unified-block-menu [data-act='blockColor'].is-open { background: var(--menu-hover); color: var(--text); }
 .am-app .unified-block-submenu .ubm-check { color: var(--text-muted); }
+/* 「转换为」子菜单 / 搜索结果行尾的键位(Notion ⌘⌥ 数字,notionKeys.ts):画在 ::after(data-key),不进按钮文字。
+   淡字放末列,各行右缘对齐;打勾那项的勾排在键位前面(勾挤在键位后会把那一行的键位推离这一列)。 */
+.am-app .unified-block-menu button[data-key]::after,
+.am-app .unified-block-submenu button[data-key]::after {
+  content: attr(data-key);
+  order: 2;
+  margin-left: auto;
+  padding-left: 16px;
+  color: var(--text-faint);
+  font-size: var(--ui-font-meta, 12px);
+  font-variant-numeric: tabular-nums;
+}
+.am-app .unified-block-submenu button[data-key] .ubm-check { order: 1; margin-left: auto; }
+.am-app .unified-block-submenu button[data-key]:has(.ubm-check)::after { margin-left: 0; padding-left: 8px; }
+/* 块菜单顶上的搜索格(BlockMenuSearch.tsx):外观同左栏「搜索笔记」框(sidebar2.css .t2s-search)。
+   搜索时原菜单项藏起 —— 还在 DOM 里,结果里「操作」那组点的就是它们。 */
+.am-app .unified-block-menu .ubm-search {
+  display: flex;
+  align-items: center;
+  gap: 5.5px;
+  margin: 2px 2px 4px;
+  padding: 5px 8.5px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--overlay-light, rgba(127, 127, 127, 0.08));
+  color: var(--text-muted);
+}
+.am-app .unified-block-menu .ubm-search input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  outline: none;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--ui-font-body, 13px);
+}
+.am-app .unified-block-menu.is-searching > :not(.ubm-search):not(.ubm-results) { display: none; }
+/* 光标还在搜索格里时,↵ 执行的那条(第一条结果)垫上悬停底,跟斜杠菜单的当前项一个样。 */
+.am-app .unified-block-menu .ubm-search:focus-within + .ubm-results > div:first-child > button:first-of-type { background: var(--menu-hover); }
+.am-app .unified-block-menu .ubm-ic { display: inline-flex; flex: none; }
+.am-app .unified-block-menu .ubm-empty {
+  padding: 6px 8px;
+  color: var(--text-muted);
+  font-size: var(--ui-font-meta, 12px);
+}
 
 
 /* 列表项折叠(unified/listFold.ts,会话态):折起时子列表整只藏起,项上留一个常驻展开箭头。
@@ -4773,9 +4914,6 @@ body.amx-marquee-active * {
    排在空格抓手之后:按着空格再右键拖,显示的是「正在拖」。 */
 .am-app .amx-stage[data-panning],
 .am-app .amx-stage[data-panning] * { cursor: grabbing; }
-/* 白板同一手势(blocks/excalidraw/rightPan.ts):引擎把光标写在交互画布的行内 style 上,只有 !important 压得住。 */
-.amx-boardhost[data-rpan],
-.amx-boardhost[data-rpan] * { cursor: grabbing !important; }
 
 /* ── Agent 改动呈现(评审 G3-03)──────────────────────────────────────────────────────
    装饰只在内存(agentChanges.ts),不进序列化。色值一律走语义 token:改动 = --green 的淡底 + 下划线

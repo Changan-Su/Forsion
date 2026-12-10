@@ -30,6 +30,20 @@ export interface SandboxSelf {
   ui?: unknown
   /** 演示舞台(pluginStage.ts):不装开发副本、不监视目录;窗口尺寸 / 像素密度 / 时钟按这里给。普通沙箱没有这一段。 */
   stage?: StageChildInfo
+  /** 宿主自动跑拓展样例的那个实例(<forsionHome>/samples/,addonSamples.ts;12-09)才有:
+   *  baseData = 被测拓展在用户那份里此刻能不能读原插件另存的数据(主窗算好带来,沙箱照它放行 / 拒绝,不按开发副本给「本机做的」);
+   *  这个实例里系统对话框一律当场按「用户取消」答(自动跑,用户看不见,不能弹到用户面前)。开发沙箱、舞台没有这一段。
+   *  baseDataBy(12-09 适配拓展起):叠在两个原插件上时按原插件包名逐个的结论;单原插件没有这一项。 */
+  samples?: { baseData: boolean; baseDataBy?: Record<string, boolean> }
+}
+
+/** info.samples → 规整后的那一段:baseData 只认 true;baseDataBy 只收包名样的键、布尔值,最多两项,没有 / 一项也不剩 = 不带这个键。 */
+function samplesOf(raw: unknown): { baseData: boolean; baseDataBy?: Record<string, boolean> } {
+  const r = raw as { baseData?: unknown; baseDataBy?: unknown }
+  const by = r.baseDataBy && typeof r.baseDataBy === 'object' && !Array.isArray(r.baseDataBy)
+    ? Object.entries(r.baseDataBy as Record<string, unknown>).filter(([k, v]) => /^[a-z0-9][a-z0-9-]{0,63}$/.test(k) && typeof v === 'boolean').slice(0, 2)
+    : []
+  return { baseData: r.baseData === true, ...(by.length ? { baseDataBy: Object.fromEntries(by) as Record<string, boolean> } : {}) }
 }
 
 /** 本进程是不是沙箱。只认父进程给的三件:标志、通道、令牌。 */
@@ -42,6 +56,7 @@ export function sandboxSelf(env: NodeJS.ProcessEnv = process.env): SandboxSelf |
       pluginId: info.pluginId, name: String(info.name || info.pluginId), version: String(info.version || ''), dir: env.FORSION_SANDBOX_PLUGIN,
       vault: typeof info.vault === 'string' ? info.vault : '', root: typeof info.root === 'string' ? info.root : '', ui: info.ui,
       ...(info.stage ? (() => { const st = parseStageInfo(info.stage); return st ? { stage: st } : {} })() : {}),
+      ...(info.samples && typeof info.samples === 'object' ? { samples: samplesOf(info.samples) } : {}),
     }
   } catch {
     return null
@@ -119,6 +134,28 @@ export function hookMissText(r: Extract<HookCall, { ok: false }>, where: 'main' 
     default: return `${w} could not run the request (its page may have reloaded meanwhile); try again`
   }
 }
+/** 样例子进程里的消息框按「用户取消」答:给了 cancelId 就用它;没给照 Electron 按 Esc 的规则(lib/browser/api/dialog.ts)——
+ *  第一个标着 cancel / no(也认 取消 / 否)的按钮;都没有时 defaultId 是 0 且不止一个按钮取 1(别和缺省那个撞上:
+ *  比如渲染层崩溃后的「重新加载 / 退出」框,Esc = 退出),否则取 0。纯函数,单测钉。 */
+export function samplesMessageBoxCancel(opts: unknown): { response: number; checkboxChecked: boolean } {
+  const o = opts && typeof opts === 'object' ? opts as { cancelId?: unknown; buttons?: unknown; defaultId?: unknown } : {}
+  if (typeof o.cancelId === 'number' && Number.isInteger(o.cancelId) && o.cancelId >= 0) return { response: o.cancelId, checkboxChecked: false }
+  const buttons = Array.isArray(o.buttons) ? o.buttons : []
+  const i = buttons.findIndex((b) => typeof b === 'string' && /^(cancel|no|取消|否)$/i.test(b.trim()))
+  if (i >= 0) return { response: i, checkboxChecked: false }
+  return { response: o.defaultId === 0 && buttons.length > 1 ? 1 : 0, checkboxChecked: false }
+}
+
+/** command 一步的回答(钩子调用的结果 → 回给父进程)。纯函数,单测钉:命令跑不完 = timeout;钩子没做成 = infra;
+ *  样例的步骤等不到两边 setup 落定(setupPending)= timeout —— 运行器都判「跑不起来」,不判「没过」。 */
+export function commandAnswer(r: HookCall): Record<string, unknown> {
+  if (!r.ok && r.miss === 'timeout') return { error: `the command did not finish within ${Math.round((r.ms ?? 10_000) / 1000)}s: it may be waiting on a dialog or picker it opened (read or screenshot the window), or its page is stuck`, timeout: true }
+  if (!r.ok) return { error: hookMissText(r), infra: true }
+  const v = r.value
+  if (v && typeof v === 'object' && (v as { setupPending?: unknown }).setupPending === true) return { error: String((v as { error?: unknown }).error ?? 'setup had not finished').slice(0, 300), timeout: true }
+  return (v && typeof v === 'object' ? v : { error: hookMissText({ ok: false, miss: 'failed' }) }) as Record<string, unknown>
+}
+
 const TIMED_OUT = Symbol('timeout')
 const FAILED = Symbol('failed')
 /** 窗口要等一会儿才出现 / 才就绪:每 200ms 问一次,到点了还不行回 null。 */
@@ -176,7 +213,14 @@ export function startSandboxChild(self: SandboxSelf, opts: {
     void pushState()
     return real().finally(() => { openDialog = null; void pushState() })
   }
-  const take = (): { paths: string[] } | { cancel: true } | null => { const a = armed; armed = null; if (a) { void pushState(); void fileInputs(false).catch(() => {}) } return a }
+  // 样例子进程(self.samples):自动跑、用户看不见 —— 每个对话框都当场按「用户取消」答,一个都不弹;<input type=file> 一直拦着、一律取消
+  const samplesMode = !!self.samples
+  const take = (): { paths: string[] } | { cancel: true } | null => {
+    const a = armed; armed = null
+    if (a) { void pushState(); void fileInputs(false).catch(() => {}) }
+    return a ?? (samplesMode ? { cancel: true } : null)
+  }
+  const cancelled = (kind: string): void => opts.log(`[sandbox] samples: a ${kind} dialog was cancelled automatically`)
   const realOpen = dialog.showOpenDialog.bind(dialog) as (...a: unknown[]) => Promise<Electron.OpenDialogReturnValue>
   const realSave = dialog.showSaveDialog.bind(dialog) as (...a: unknown[]) => Promise<Electron.SaveDialogReturnValue>
   const realMsg = dialog.showMessageBox.bind(dialog) as (...a: unknown[]) => Promise<Electron.MessageBoxReturnValue>
@@ -190,7 +234,17 @@ export function startSandboxChild(self: SandboxSelf, opts: {
     if (r) return Promise.resolve('cancel' in r ? { canceled: true, filePath: '' } : { canceled: false, filePath: r.paths[0] })
     return tracked('save', a, () => realSave(...a))
   }) as typeof dialog.showSaveDialog
-  dialog.showMessageBox = ((...a: unknown[]) => tracked('message', a, () => realMsg(...a))) as typeof dialog.showMessageBox
+  dialog.showMessageBox = ((...a: unknown[]) => {
+    if (samplesMode) { cancelled('message'); return Promise.resolve(samplesMessageBoxCancel(optsOf(a))) }
+    return tracked('message', a, () => realMsg(...a))
+  }) as typeof dialog.showMessageBox
+  if (samplesMode) {
+    // 同步的几种也不许弹(会卡住主进程,还弹到用户面前)
+    dialog.showOpenDialogSync = (() => { cancelled('open'); return undefined }) as typeof dialog.showOpenDialogSync
+    dialog.showSaveDialogSync = (() => { cancelled('save'); return '' }) as typeof dialog.showSaveDialogSync
+    dialog.showMessageBoxSync = ((...a: unknown[]) => { cancelled('message'); return samplesMessageBoxCancel(optsOf(a)).response }) as typeof dialog.showMessageBoxSync
+    dialog.showErrorBox = ((title: string) => { opts.log(`[sandbox] samples: an error box was not shown: ${String(title).slice(0, 200)}`) }) as typeof dialog.showErrorBox
+  }
 
   const status = async (): Promise<unknown> => {
     const st = await hook('status()')
@@ -387,7 +441,9 @@ export function startSandboxChild(self: SandboxSelf, opts: {
         await wc.debugger.sendCommand('Page.enable')
       }
       // 开的那一下按现状:排队等着的工夫答案可能已经被用掉了
-      if (!wc.isDestroyed() && wc.debugger.isAttached()) await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: on && armed !== null })
+      // 样例子进程(12-09 Codex):一直拦着、并让 Chromium 自己按「取消」收尾(input 收到 cancel 事件;只填空列表不发 cancel,
+      // 等它的命令会一直等到超时)
+      if (!wc.isDestroyed() && wc.debugger.isAttached()) await wc.debugger.sendCommand('Page.setInterceptFileChooserDialog', samplesMode ? { enabled: true, cancel: true } : { enabled: on && armed !== null })
     } catch (e) {
       opts.log(`[sandbox] file input interception ${on ? 'on' : 'off'} failed: ${e instanceof Error ? e.message : String(e)}`)
     }
@@ -500,6 +556,8 @@ export function startSandboxChild(self: SandboxSelf, opts: {
   // 窗口标题写明是沙箱(以前就叫 Forsion,和用户那份分不清);页面自己的 <title> 不许盖掉它
   const locale = (self.ui as { locale?: unknown } | undefined)?.locale === 'en' ? 'en' : 'zh'
   const dress = (w: BrowserWindow): void => {
+    // 样例子进程:<input type=file> 从窗口一出来就拦着(插件 setup 里就弹的也拦得住),不等第一次跑命令
+    if (samplesMode) void fileInputsOf(w.webContents, true)
     w.webContents.setBackgroundThrottling(false)
     w.on('page-title-updated', (e) => e.preventDefault())
     w.setTitle(mtFor(locale, 'main.pluginSandbox.windowTitle', { name: self.name }))
@@ -577,10 +635,14 @@ export function startSandboxChild(self: SandboxSelf, opts: {
       case 'command': {
         // allowPending(新引擎才带):渲染层 1.5s 内没跑完就回 pending(多半在等自己弹的框),这里的 10s 只兜「页面卡死」;
         // 老引擎照旧等它跑完,等不完时说清楚是命令没跑完,不说成窗口还在启动
-        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true})`)
-        if (!r.ok && r.miss === 'timeout') return { error: `the command did not finish within ${Math.round((r.ms ?? 10_000) / 1000)}s: it may be waiting on a dialog or picker it opened (read or screenshot the window), or its page is stuck` }
-        if (!r.ok) return { error: hookMissText(r) }
-        return (r.value && typeof r.value === 'object' ? r.value : { error: hookMissText({ ok: false, miss: 'failed' }) }) as Record<string, unknown>
+        // waitMs(样例的步骤带,12-09 起):最多等多久,1–20 秒;不带照旧 10 秒
+        const waitMs = typeof args.waitMs === 'number' && Number.isFinite(args.waitMs) ? Math.min(20_000, Math.max(1_000, Math.floor(args.waitMs))) : undefined
+        // 样例子进程:<input type=file> 一直拦着(第一次跑命令前挂上;之后幂等)
+        if (samplesMode) await fileInputs(true)
+        // 样例的步骤先等两边的 setup 落定(留 1 秒给命令本身之外的往返),等不到 = setupPending → 跑不起来
+        const r = await call(`command(${JSON.stringify(String(args.command ?? ''))}, ${JSON.stringify(args.args ?? {})}, ${args.allowPending === true}, ${waitMs ? waitMs - 1_000 : 0})`, waitMs)
+        // timeout / infra:没拿到命令的回答(跑不完、页面没好),样例运行器据此判「跑不起来」而不是「没过」(commandAnswer)
+        return commandAnswer(r)
       }
       case 'read': {
         const p = pick(args)

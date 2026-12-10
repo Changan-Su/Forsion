@@ -59,7 +59,7 @@ async function main() {
     const zoom110 = async (on) => { await win.evaluate((on) => { document.body.style.zoom = on ? '1.1' : '' }, on); await win.waitForTimeout(300) }
     const shot = async (name) => { if (shots) { await win.waitForTimeout(350); await win.screenshot({ path: path.join(shots, `${name}.png`), scale: 'css' }) } }
     const state = () => win.evaluate(() => {
-      const iv = document.querySelector('.iv')
+      const iv = document.querySelector('.forsion-image-viewer')
       if (!iv) return null
       const main = iv.querySelector('.iv-img:not(.is-side)')
       const r = main?.getBoundingClientRect()
@@ -72,12 +72,12 @@ async function main() {
         focusIn: iv.contains(document.activeElement),
       }
     })
-    const closed = () => win.waitForFunction(() => !document.querySelector('.iv'), null, { timeout: 3000 })
+    const closed = () => win.waitForFunction(() => !document.querySelector('.forsion-image-viewer'), null, { timeout: 3000 })
 
     // ── 打开:点用户消息里的第二张 ──
     check('输入卡里待发的磁贴不开看图', await win.evaluate(() => !document.querySelector('.t2c-tilerow [data-viewable]')), null)
     await win.locator('#tocmsg-u1 .att-tile--img img').nth(1).click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     let s = await state()
     check('点缩略图打开看图(对话里四张图,这是第二张)', s && s.role === 'dialog' && s.name === 'mail.png' && s.count === '2 / 4' && s.focusIn, s)
@@ -115,7 +115,7 @@ async function main() {
     check('点右边露出的邻图切过去', s && s.count === '3 / 4' && s.name === 'chart.png', s)
     for (let i = 0; i < 8; i++) await win.keyboard.press('Tab')
     await win.keyboard.press('Shift+Tab')
-    check('Tab / ⇧Tab 圈在看图层里', await win.evaluate(() => document.querySelector('.iv').contains(document.activeElement)), null)
+    check('Tab / ⇧Tab 圈在看图层里', await win.evaluate(() => document.querySelector('.forsion-image-viewer').contains(document.activeElement)), null)
     await win.keyboard.press('ArrowLeft')
 
     // ── 切换 ──
@@ -174,18 +174,18 @@ async function main() {
     const focus = await win.evaluate(() => ({ viewable: document.activeElement?.hasAttribute('data-viewable'), alt: document.activeElement?.getAttribute('alt') }))
     check('Esc 关闭,焦点回到缩略图', focus.viewable && focus.alt === 'terminal.png', focus)
     await win.keyboard.press('Enter')
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     check('缩略图上按回车打开', (await state()).name === 'terminal.png', null)
     const back = await win.evaluate(() => {
       const probe = !window.dispatchEvent(new CustomEvent('forsion:mobile-back', { cancelable: true, detail: { probe: true } }))
-      const still = !!document.querySelector('.iv')
+      const still = !!document.querySelector('.forsion-image-viewer')
       const taken = !window.dispatchEvent(new Event('forsion:mobile-back', { cancelable: true }))
       return { probe, still, taken }
     })
     await closed()
     check('手机返回:先答「我接」,真返回时关闭看图', back.probe && back.still && back.taken, back)
     await win.locator('#tocmsg-a1 .inline-file-img').click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(300)
     check('Agent 回复里的图也就地打开(不再直接开标签页)', (await state()).name === 'agent.png', null)
     await win.mouse.click(stage.x + 30, stage.y + stage.height - 60)
@@ -195,7 +195,7 @@ async function main() {
     // ── 深色 ──
     await win.evaluate(() => document.documentElement.classList.add('dark'))
     await win.locator('#tocmsg-u1 .att-tile--img img').first().click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
     s = await state()
     check('深色下图片不加阴影', s.shadow === 'none', s)
@@ -209,9 +209,9 @@ async function main() {
     await win.evaluate(() => { document.body.style.zoom = '1.7' })
     await win.waitForTimeout(600)
     await win.locator('#tocmsg-u1 .att-tile--img img').first().click()
-    await win.locator('.iv').waitFor()
+    await win.locator('.forsion-image-viewer').waitFor()
     await win.waitForTimeout(400)
-    const narrow = await win.evaluate(() => ({ compact: !!document.querySelector('.iv.is-compact'), zoomUi: !!document.querySelector('.iv-zoom'), arrows: document.querySelectorAll('.iv-arrow').length, more: !!document.querySelector('.iv-more') }))
+    const narrow = await win.evaluate(() => ({ compact: !!document.querySelector('.forsion-image-viewer.is-compact'), zoomUi: !!document.querySelector('.iv-zoom'), arrows: document.querySelectorAll('.iv-arrow').length, more: !!document.querySelector('.iv-more') }))
     check('窄窗:收起缩放按钮和箭头,留「更多」', narrow.compact && !narrow.zoomUi && narrow.arrows === 0 && narrow.more, narrow)
     await win.locator('.iv-more .iv-btn').click()
     const items = await win.evaluate(() => [...document.querySelectorAll('.iv-menu button')].map((b) => b.textContent))
@@ -219,17 +219,17 @@ async function main() {
     check('「更多」里是全部图片、复制、下载', items.length === 3 && items[0] === '全部图片 (G)' && items[1] === '复制图片' && items[2] === '下载', items)
     if (shots) await shot('viewer-compact')
     await win.keyboard.press('Escape')
-    check('Esc 先关「更多」菜单', await win.evaluate(() => !!document.querySelector('.iv') && !document.querySelector('.iv-menu')), null)
+    check('Esc 先关「更多」菜单', await win.evaluate(() => !!document.querySelector('.forsion-image-viewer') && !document.querySelector('.iv-menu')), null)
     await win.keyboard.press('Escape'); await closed()
 
     if (process.platform === 'win32') {
       // Negative control recreates pre-#155 spacing without rebuilding product code.
-      if (process.argv.includes('--no-caption-gap')) await win.addStyleTag({ content: '[data-tab-titlebar] .iv .iv-bar { padding-right: 12px !important }' })
+      if (process.argv.includes('--no-caption-gap')) await win.addStyleTag({ content: '[data-tab-titlebar] .forsion-image-viewer .iv-bar { padding-right: 12px !important }' })
       // Removing the actual declaration reproduces the tab row stealing zoom-button input.
       if (process.argv.includes('--no-viewer-client-region')) await win.evaluate(() => {
         let removed = false
         for (const sheet of document.styleSheets) for (const rule of sheet.cssRules) {
-          if (rule.selectorText === '.iv' && rule.style.getPropertyValue('-webkit-app-region')) {
+          if (rule.selectorText === '.forsion-image-viewer' && rule.style.getPropertyValue('-webkit-app-region')) {
             rule.style.removeProperty('-webkit-app-region'); removed = true
           }
         }
