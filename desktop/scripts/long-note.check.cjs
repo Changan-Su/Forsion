@@ -102,7 +102,8 @@ async function main() {
         view.dispatch(view.state.tr.insertText('x'))
         if (i >= 4) edit.push(performance.now() - t)
       }
-      if (!view.state.doc.textContent.startsWith('x'.repeat(24))) throw new Error('Missing edits')
+      const head = view.state.selection.head
+      if (view.state.doc.textBetween(Math.max(0, head - 24), head) !== 'x'.repeat(24)) throw new Error('Missing edits')
       await new Promise(r => setTimeout(r, 600))
       const scroll = []
       const scrollable = pane.scrollHeight > pane.clientHeight
@@ -131,7 +132,8 @@ async function main() {
       await page.waitForFunction(count => window.inputFrames.length === count, i + 1)
     }
     const keyboard = await page.evaluate(() => {
-      if (!window.__upage.probe.view().state.doc.textContent.startsWith('x'.repeat(40))) throw new Error('Native typing did not commit')
+      const { doc, selection } = window.__upage.probe.view().state
+      if (doc.textBetween(Math.max(0, selection.head - 40), selection.head) !== 'x'.repeat(40)) throw new Error('Native typing did not commit')
       return window.inputFrames.slice(4)
     })
     console.log(JSON.stringify({ sha256: createHash('sha256').update(md).digest('hex'), chars: md.length, pages: pages.length,

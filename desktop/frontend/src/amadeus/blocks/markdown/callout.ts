@@ -324,7 +324,9 @@ function toggleFold(view: EditorView, c: { marker?: string; collapsed: boolean; 
   // 有色标注也挂动画标记:箭头的入场旋转只在 data-fold-animating 期间生效(见 styles.css 的 @starting-style)。
   const callout = fold && calloutOf(fold)
   const animationId = callout ? ++foldAnimationId : 0
-  const stageBody = callout?.type === 'fold'
+  // @starting-style supplies the 0-height starting frame when display:none
+  // content reappears. Older engines need a separate layout before expanding.
+  const stageBody = callout?.type === 'fold' && c.collapsed && !('CSSStartingStyleRule' in window)
   if (stageBody) {
     view.dispatch(view.state.tr.setMeta(calloutKey, { foldStart: { at: c.bqPos, id: animationId } } satisfies CalloutMeta))
     const beforeDom = view.nodeDOM(c.bqPos)

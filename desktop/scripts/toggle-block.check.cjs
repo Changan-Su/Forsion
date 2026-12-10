@@ -67,6 +67,22 @@ async function main() {
     check('编辑标题不露隐藏令牌', await tokenWidth(p) === 0)
     const md = await saved(p)
     check('标题编辑保留完整内容与 Markdown 令牌', md.includes('[!fold]-') && md.includes('edited') && md.includes('内容二'), md)
+    const heights = await p.locator(FOLD).evaluate(async el => {
+      const body = el.children[1]
+      const sample = async () => {
+        el.querySelector('.callout-chevron').click()
+        const start = performance.now(), values = []
+        do {
+          await new Promise(requestAnimationFrame)
+          values.push(body.getBoundingClientRect().height)
+        } while (performance.now() - start < 300)
+        return values
+      }
+      return { opening: await sample(), closing: await sample() }
+    })
+    const fullHeight = heights.opening.at(-1)
+    check('折叠块展开和收起都经过中间高度', fullHeight > 0 && heights.closing.at(-1) === 0 &&
+      [heights.opening, heights.closing].every(frames => frames.some(h => h > 0 && h < fullHeight)), heights)
     await p.locator(ARROW).click()
     const after = await p.locator(ARROW).boundingBox()
     await p.locator(`${FOLD} > p`).nth(1).waitFor({ state: 'visible' })
