@@ -296,3 +296,64 @@ jobs:
         version; assert version(''XlsxWriter'')==''3.2.3''; print(''Resolved XlsxWriter'',version(''XlsxWriter''))" '
     - name: Run upgraded library offline
       run: bash desktop/scripts/python-cache-trial/offline.sh
+    - name: Save upgraded runtime
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+    - name: Inventory upgraded runtime
+      run: python3 desktop/scripts/python-cache-trial/content.py "$RUNNER_TEMP/upgraded.json"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: upgraded-original
+        path: "${{ runner.temp }}/upgraded.json"
+        retention-days: 2
+  upgradedWarm:
+    runs-on: macos-latest
+    if: inputs.trial == 'upgrade'
+    env:
+      FORSION_RELEASE_BUILD: '1'
+      FORSION_BUNDLE_EXTEND: '1'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: 24.22.1
+        cache: npm
+        cache-dependency-path: |
+          tangu-agent/package-lock.json
+          desktop/package-lock.json
+    - name: Update XlsxWriter in temporary checkout
+      run: |-
+        sed -i '' 's/^XlsxWriter==3.2.0$/XlsxWriter==3.2.3/' desktop/build/python-{requirements,constraints}.txt
+        git diff --exit-code --quiet -- desktop/build/python-requirements.txt && exit 1
+        grep -x XlsxWriter==3.2.3 desktop/build/python-{requirements,constraints}.txt
+    - name: Restore upgraded cache on clean Mac
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        key: trial-python-render-v1-darwin-${{ runner.arch }}-${{ hashFiles('desktop/build/fetch-python.cjs',
+          'desktop/build/python-requirements.txt', 'desktop/build/python-constraints.txt',
+          'desktop/build/runtime-policy.cjs', 'desktop/build/runtime-manifest.json')
+          }}
+        path: desktop/build/python
+        fail-on-cache-miss: true
+    - name: Check updated library in bundled interpreter
+      run: 'desktop/build/python/bin/python3 -I -B -c "from importlib.metadata import
+        version; assert version(''XlsxWriter'')==''3.2.3''; print(''Resolved XlsxWriter'',version(''XlsxWriter''))" '
+    - name: Run upgraded library offline
+      run: bash desktop/scripts/python-cache-trial/offline.sh
+    - name: Inventory on restored Mac
+      run: python3 desktop/scripts/python-cache-trial/content.py "$RUNNER_TEMP/upgraded.json"
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: upgraded-restored
+        path: "${{ runner.temp }}/upgraded.json"
+        retention-days: 2
+    needs: upgrade
