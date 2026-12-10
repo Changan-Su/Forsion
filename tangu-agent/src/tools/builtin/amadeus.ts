@@ -40,6 +40,7 @@ import { withMemoryDirectoryLock } from '../../services/memoryRepository.js';
 import { detectZh } from '../../tui/i18n.js';
 import { readAmadeusVault, type AmadeusVault } from '../../core/amadeusVault.js';
 import { currentRunAmadeusVault, currentStandIn } from '../../seams/runContext.js';
+import { phoneMode } from '../../core/phoneMode.js';
 
 type VaultContext = Pick<ToolContext, 'amadeusVault'>;
 
@@ -229,6 +230,8 @@ interface AmadeusBackend {
   human(): Promise<{ cal: Cal; isMirror(rel: string, db: DbFile): boolean } | null>;
   /** 默认日历的读-改-写;文件还没有时第一次写才建。 */
   mutateHuman(apply: CalMutation): Promise<string>;
+  /** A local legacy mirror stays hidden even when the phone cannot reach its account calendar. */
+  isLocalHumanMirror?(rel: string): boolean;
 }
 
 function localBackend(root: string | null): AmadeusBackend {
@@ -269,9 +272,11 @@ function cloudAmadeus(): AmadeusBrain | null {
   return deps().brain.amadeus ?? null;
 }
 
-function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalendar' | 'writeHumanCalendar'>, locale?: string): AmadeusBackend {
+function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalendar' | 'writeHumanCalendar'>, locale?: string, phone?: { signal?: AbortSignal }): AmadeusBackend {
   const human: AmadeusBackend['human'] = async () => {
-    const r = await facet.readHumanCalendar?.();
+    phone?.signal?.throwIfAborted();
+    const r = await facet.readHumanCalendar?.(phone);
+    phone?.signal?.throwIfAborted();
     if (!r) return null;
     // worker 容器的系统语言不代表用户:第一次新建时的名字跟这次 run 客户端报的界面语言
     const db = (r.data as DbFile | null) ?? emptyHumanCal(locale ? locale === 'zh' : undefined);
@@ -294,9 +299,14 @@ function cloudBackend(facet: AmadeusNotes & Pick<AmadeusBrain, 'readHumanCalenda
         const r = apply(h.cal);
         if (!r.ok) return r.msg;
         try {
-          await facet.writeHumanCalendar!(h.cal.db, h.cal.version ?? null);
+          phone?.signal?.throwIfAborted();
+          await facet.writeHumanCalendar!(h.cal.db, h.cal.version ?? null, phone);
           return r.msg;
         } catch (e) {
+          if (phone && (e instanceof TypeError || (e instanceof Error && /^human calendar write 5\d\d:/.test(e.message)))) {
+            phone.signal?.throwIfAborted();
+            throw new PhoneCalendarUnavailable(e);
+          }
           if (replayed || !(e instanceof HumanCalendarConflictError)) throw e;
         }
       }
@@ -438,6 +448,42 @@ function notesBackendFor(ctx: ToolContext): AmadeusBackend | null {
   return backendFor(ctx);
 }
 
+class PhoneCalendarUnavailable extends Error {
+  constructor(cause?: unknown) {
+    super('The cloud calendar is temporarily unavailable. Try again when this phone is online.', { cause });
+  }
+}
+
+function calendarBackendFor(ctx: ToolContext): AmadeusBackend | null {
+  const be = backendFor(ctx);
+  if (!phoneMode()) return be;
+  const facet = cloudAmadeus();
+  const account = facet?.readHumanCalendar && facet.writeHumanCalendar
+    ? cloudBackend(facet, ctx.uiSettings?.locale?.value, { signal: ctx.signal })
+    : null;
+  const root = ctx.execMode === 'host' ? amadeusVaultPath(ctx) : null;
+  const isLocalHumanMirror = root ? (rel: string) => isHumanMirror(root, rel) : undefined;
+  return {
+    ...(be ?? localBackend(null)),
+    isLocalHumanMirror,
+    human: async () => {
+      let human;
+      try {
+        human = await account?.human();
+      } catch (error) {
+        ctx.signal?.throwIfAborted();
+        throw new PhoneCalendarUnavailable(error);
+      }
+      if (!human) throw new PhoneCalendarUnavailable();
+      return isLocalHumanMirror ? { ...human, isMirror: isLocalHumanMirror } : human;
+    },
+    mutateHuman: async (apply) => {
+      if (!account) throw new PhoneCalendarUnavailable();
+      return account.mutateHuman(apply);
+    },
+  };
+}
+
 // ── 日历装配(后端无关)────────────────────────────────────────────────────
 interface Cal {
   rel: string;
@@ -511,11 +557,16 @@ function isHumanMirror(root: string, rel: string): boolean {
 /** 默认日历 + 全库日历。全库 = 经典多维表里含 calendarDate 列的(note-view 库 v1 跳过)。 */
 async function calendars(be: AmadeusBackend): Promise<Cal[]> {
   const human = await be.human();
-  const out: Cal[] = human ? [human.cal] : [];
+  const vault = await vaultCalendars(be, human?.isMirror);
+  return human ? [human.cal, ...vault] : vault;
+}
+
+async function vaultCalendars(be: AmadeusBackend, isMirror?: (rel: string, db: DbFile) => boolean): Promise<Cal[]> {
+  const out: Cal[] = [];
   for (const rel of await be.list((n) => n.toLowerCase().endsWith('.db'))) {
     try {
       const { db, seq } = await readDbBe(be, rel);
-      if (human?.isMirror(rel, db)) continue; // human/ 读不出来时,库里这份就是唯一能用的
+      if (isMirror?.(rel, db)) continue;
       const c = toCal(rel, db, seq);
       if (c) out.push(c);
     } catch {
@@ -539,12 +590,17 @@ export async function localCalendarRows(root = amadeusVaultPath()): Promise<Arra
  *  「不带 calendar 的 create 落在哪」和「list_calendars 标 default 的是谁」都从这里取,两边不会说岔。 */
 const defaultCalOf = (cals: Cal[]): Cal | undefined => cals[0];
 async function findCalendar(be: AmadeusBackend, nameOrPath?: string): Promise<Cal> {
+  const q = nameOrPath?.trim();
+  // On the phone an explicit vault path wins over an account calendar with the same display name and works offline.
+  if (be.isLocalHumanMirror && q && q !== HUMAN_CAL && q.toLowerCase().endsWith('.db')) {
+    const local = (await vaultCalendars(be, be.isLocalHumanMirror)).find((c) => c.rel === q);
+    if (local) return local;
+  }
   const cals = await calendars(be);
   if (!cals.length) {
     throw new Error('no calendar database found. A calendar is a multi-dimensional table with a "calendarDate" column; open the Calendar space in the app to create one.');
   }
   if (!nameOrPath) return defaultCalOf(cals)!;
-  const q = nameOrPath.trim();
   const found = cals.find(
     (c) => c.rel === q || c.db.name === q || path.basename(c.rel).replace(/\.db$/i, '') === q,
   );
@@ -778,7 +834,7 @@ export const amadeusProvider: ToolProvider = {
       [],
       READ_CAPS,
       async (_args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         const cals = await calendars(be);
         if (!cals.length) return 'No calendars found (a calendar is a table with a "calendarDate" column).';
@@ -818,7 +874,7 @@ export const amadeusProvider: ToolProvider = {
       [],
       READ_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         const all = args.calendar ? [await findCalendar(be, String(args.calendar))] : await calendars(be);
         if (!all.length) return 'No calendars found.';
@@ -871,7 +927,7 @@ export const amadeusProvider: ToolProvider = {
       ['title'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, args.calendar ? String(args.calendar) : undefined, (cal) => {
           const start = optStr(args.start);
@@ -919,7 +975,7 @@ export const amadeusProvider: ToolProvider = {
       ['calendar', 'eventId'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, String(args.calendar), (cal) => {
           const row = cal.db.rows.find((r) => r.id === String(args.eventId));
@@ -968,7 +1024,7 @@ export const amadeusProvider: ToolProvider = {
       ['calendar', 'eventId'],
       WRITE_CAPS,
       async (args, ctx) => {
-        const be = backendFor(ctx);
+        const be = calendarBackendFor(ctx);
         if (!be) return noBackend;
         return mutateCalendar(be, String(args.calendar), (cal) => {
           const before = cal.db.rows.length;
