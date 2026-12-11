@@ -24,6 +24,7 @@ describe('card action kinds (contract)', () => {
   })
   it('names only registered commands and only checklists of the same document', () => {
     expect(() => validateUIDocument(plan([{ ...save, command: 'calendar.delete' }]), { actions: true })).toThrow(/expected one of todo.add/)
+    expect(() => validateUIDocument(plan([{ ...save, command: undefined }]), { actions: true })).toThrow(/command: missing; write command:"todo.add"/)
     expect(() => validateUIDocument(plan([{ ...save, command: 'manage_schedule' }]), { actions: true })).toThrow(/command/)
     expect(() => validateUIDocument(plan([{ ...save, checklist: 'missing' }]), { actions: true })).toThrow(/checklist block/)
     expect(() => validateUIDocument(plan([{ ...save, checklist: 'next' }]), { actions: true })).toThrow(/checklist block/) // an actions block is not a checklist

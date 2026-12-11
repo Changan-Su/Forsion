@@ -281,6 +281,8 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         }
         if (a.kind === 'compose' && options.actions) return { ...base, kind: 'compose' as const, prompt: str(a.prompt, `${q}.prompt`, 2000) }
         if (a.kind === 'command' && options.actions) {
+          // Missing is the common model slip (live #1182: the last of three buttons): say which field to write, not only the list.
+          if (a.command === undefined) fail(`${q}.command`, `missing; write command:"${UI_COMMANDS[0]}"`)
           if (!(UI_COMMANDS as readonly unknown[]).includes(a.command)) fail(`${q}.command`, `expected one of ${UI_COMMANDS.join(', ')}`)
           if (a.items !== undefined && a.items !== 'remaining' && a.items !== 'all') fail(`${q}.items`, 'expected "remaining" or "all"')
           if (a.date !== undefined && !validUIDate(a.date)) fail(`${q}.date`, 'expected a day as YYYY-MM-DD')
