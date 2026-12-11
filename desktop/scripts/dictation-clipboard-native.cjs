@@ -248,17 +248,19 @@ async function main() {
       await remove('provider.rendered')
       const seeded = Number(await provider(providerCommand, 'provider.seed'))
       const before = await nativeContents()
+      const dibBefore = await read('provider.dib-bytes').catch(() => '')
       assert.equal(before.text, prior)
       assert.deepEqual((await driver.call({ op: 'front' })).front, target)
       const sentAt = Date.now()
       const result = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: sentAt + availableMs })
       const elapsed = Date.now() - sentAt
       const after = await nativeContents()
+      const dibAfter = await read('provider.dib-bytes').catch(() => '')
       const editorAfter = await editorStatus('read')
       const rendering = await read('provider.render').catch(() => '')
       const rendered = await read('provider.rendered').catch(() => '')
       const data = { mode, target, seeded, before, result, after, editor: editorAfter.text, elapsed, sentAt, rendering, rendered, availableMs,
-        formatTypes: driver.getDiagnostics() }
+        formatTypes: driver.getDiagnostics(), dibBefore, dibAfter }
       artifacts.push(data)
       return data
     }

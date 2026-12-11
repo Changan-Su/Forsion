@@ -183,6 +183,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         {
             var bytes = new byte[size];
             Marshal.Copy(address, bytes, 0, size);
+            Receipt("provider.dib-bytes", BitConverter.ToString(bytes, 0, Math.Min(bytes.Length, 512)));
             using (var hash = SHA256.Create())
                 return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
         }
