@@ -216,11 +216,14 @@ export async function addTodos(input: { identity: string; items: UITodoItem[]; d
 
 /** Reads only (never flushes or writes): how many of these items' rows the target holds. Rows still waiting in the write queue
  *  are optimistic (a timed-out add would read as saved), so a target still busy after PROBE_BUSY_MS is 'unknown'. */
-export async function probeTodos(input: { identity: string; itemIds: string[] }): Promise<UICommandProbe> {
+/** path: the calendar an earlier write went to. Row ids only dedupe within one table, so when the default now resolves to another
+ *  one (the star moved, another vault is open) the answer is unknown, never "none" about the wrong calendar. */
+export async function probeTodos(input: { identity: string; itemIds: string[]; path?: string }): Promise<UICommandProbe> {
   const deadline = Date.now() + PROBE_TIMEOUT_MS
   const resolved = await resolveTarget(deadline)
   if (resolved.kind !== 'ok') return { status: 'unknown' }
   const { target, gen } = resolved
+  if (input.path !== undefined && input.path !== target.path) return { status: 'unknown' }
   const ref = target.path
   const ids = new Set(await Promise.all((Array.isArray(input.itemIds) ? input.itemIds : []).map((id) => todoRowId(input.identity, String(id)))))
   const live = (): boolean => useDbStore.getState().gen === gen && useDbStore.getState().entries[ref]?.status === 'ok'

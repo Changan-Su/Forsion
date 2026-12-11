@@ -243,7 +243,7 @@ type TodoPhase =
   | { phase: 'idle' } | { phase: 'saving' } | { phase: 'checking' }
   | { phase: 'saved'; added: number; kept: number; target: UICommandTarget }
   | { phase: 'there'; count: number; target: UICommandTarget }
-  | { phase: 'unknown'; ids: string[] }
+  | { phase: 'unknown'; ids: string[]; path?: string }
   | { phase: 'error'; reason: 'no-target' | 'unavailable' | 'failed' | 'not-saved' }
 /** A todo.add button (#1086 03b). Saving runs only on a press; a replayed card only looks up what is already there. Row ids come
  *  from the card action and item, so pressing again, retrying after a timeout or pressing on another device adds nothing twice.
@@ -264,17 +264,17 @@ function TodoCommand({ action, identity, ready, items, allIds }: { action: Extra
     if (!identity || running.current) return
     running.current = true
     setSt(phase)
-    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id) }) } finally { running.current = false }
+    try { setSt(done(await work())) } catch { setSt({ phase: 'unknown', ids: items.map(i => i.id), path: st.phase === 'unknown' ? st.path : undefined }) } finally { running.current = false }
   }
   const run = (): Promise<void> => {
     const ids = items.map(i => i.id)
     return settle({ phase: 'saving' }, () => addTodos({ identity: identity!, items, date: action.date }), r =>
       r.status === 'success' ? (r.added ? { phase: 'saved', added: r.added, kept: r.kept, target: r.target } : { phase: 'there', count: r.kept, target: r.target })
-      : r.status === 'unknown' ? { phase: 'unknown', ids } : { phase: 'error', reason: r.reason })
+      : r.status === 'unknown' ? { phase: 'unknown', ids, path: r.target?.path } : { phase: 'error', reason: r.reason })
   }
-  const check = (ids: string[]): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids }), p =>
+  const check = (ids: string[], path?: string): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids, path }), p =>
     // Some but not all of them there is not saved: pressing again adds only the missing ones.
-    p.status === 'found' && p.found >= ids.length ? { phase: 'there', count: p.found, target: p.target } : p.status === 'unknown' ? { phase: 'unknown', ids } : { phase: 'error', reason: 'not-saved' })
+    p.status === 'found' && p.found >= ids.length ? { phase: 'there', count: p.found, target: p.target } : p.status === 'unknown' ? { phase: 'unknown', ids, path } : { phase: 'error', reason: 'not-saved' })
   const busy = st.phase === 'saving' || st.phase === 'checking'
   const line = st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
@@ -287,7 +287,7 @@ function TodoCommand({ action, identity, ready, items, allIds }: { action: Extra
     {line && <div className="iui-action-result" role="status" data-tone={st.phase === 'error' || st.phase === 'unknown' ? 'warn' : undefined}>
       {st.phase === 'saved' || st.phase === 'there' ? <Check size={14} /> : st.phase === 'error' || st.phase === 'unknown' ? <CircleAlert size={14} /> : null}
       <span>{line}</span>
-      {st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids)}>{t('iui.todo.check')}</button>}
+      {st.phase === 'unknown' && <button type="button" className="iui-inline" onClick={() => void check(st.ids, st.path)}>{t('iui.todo.check')}</button>}
     </div>}
   </>
 }

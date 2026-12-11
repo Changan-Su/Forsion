@@ -157,6 +157,13 @@ describe('addTodos', () => {
     expect(r).toMatchObject({ added: 0, kept: 3 }) // counted on the replay that reached the disk, not on this window's stale copy
   })
 
+  it('answers unknown, not none, when asked about a calendar the default no longer points at', async () => {
+    const r = await addTodos({ identity: ID, items: ITEMS })
+    expect(r.status).toBe('success')
+    expect(await probeTodos({ identity: ID, itemIds: ITEMS.map((i) => i.id), path: H })).toMatchObject({ status: 'found', found: 3 })
+    expect(await probeTodos({ identity: ID, itemIds: ITEMS.map((i) => i.id), path: 'Other.db' })).toEqual({ status: 'unknown' })
+  })
+
   it('strips control, zero-width and bidi characters from model-written labels', async () => {
     const r = await addTodos({ identity: ID, items: [{ id: 'x', label: 'Pay\u202Erent\u200B\u0007 now' }] })
     expect(r.status).toBe('success')
