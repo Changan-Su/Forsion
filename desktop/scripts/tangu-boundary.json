@@ -54,6 +54,7 @@
       "desktop/frontend/src/components/compactChatPicker.css",
       "desktop/frontend/src/components/humanCollaboration.css",
       "desktop/frontend/src/components/humanMessages.ts",
+      "desktop/frontend/src/components/intelligentUiPlan.tsx",
       "desktop/frontend/src/components/intelligentUiState.ts",
       "desktop/frontend/src/components/intelligentUiSnapshot.ts",
       "desktop/frontend/src/components/pillBar.ts",

@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
-import { Check, ChevronDown, Copy, ExternalLink, Maximize2, Minimize2, Minus, Plus, RotateCcw, Zap } from 'lucide-react'
+import { Check, ChevronDown, Copy, ExternalLink, Maximize2, Minimize2, Minus, Plus, Zap } from 'lucide-react'
 import { parseUIDraft, safeUIUrl, snapUIValue, UI_VERSION, validateUIDocument, type UIBlock, type UIDocument, type UIInput, type UIResource, type UISetStep } from '../../../../tangu-agent/src/contracts/intelligentUi'
 import { applyUISteps, documentEnv, sameValue, truthy, UI_SLOT, uiTableRows, uiText, type DocumentEnv, type UIRecordRow, type UIValue } from '../../../../tangu-agent/src/contracts/intelligentUiExpr'
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
@@ -12,6 +12,7 @@ import { deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputV
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
+import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -250,6 +251,12 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
     const input = doc.inputs.find(i => i.id === id)
     return input?.kind === 'choice' ? input.options.flatMap(o => o.imageId ?? []) : []
   }))
+  // A card of three or more one-sentence lists reads as a plan: one progress row, the first unfinished list open, the
+  // others one row each (#1097, design C). Lists keep their document order and ids; only how they are drawn changes.
+  const lists: PlanList[] = doc.blocks.flatMap(b => b.kind === 'checklist' && shows(b.when) ? [{ block: b, rows: deriveChecklist(b, values, state, env) }] : [])
+  const plan = planOf(lists)
+  const focus = usePlanFocus(plan?.focus ?? null, live || !plan, apply => reflow(root.current, apply))
+  const modeOf = (blockId: string): ListMode => !plan?.ids.includes(blockId) ? 'flat' : blockId === focus ? 'focus' : 'row'
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
     noteUITouches(touched, previous, next)
@@ -333,21 +340,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         <strong>{item.title}</strong><p>{item.description}</p><ul>{item.facts.map((fact, i) => <li key={i}>{fact}</li>)}</ul>
       </article>)}</div>
       case 'checklist': {
-        const rows = deriveChecklist(block, values, state, env), done = rows.filter(r => r.checked).length
-        const prose = rows.some(row => row.amount === undefined || row.label.length > 80)
-        return <div className="iui-checklist"><div className="iui-list-head">{block.title && <h4>{block.title}</h4>}<span className="iui-count" aria-live="polite">{block.title ? `${done}/${rows.length}` : t('iui.progress', { done, total: rows.length })}</span><div>
-          <button type="button" aria-label={t('iui.copy')} title={t('iui.copy')} onClick={() => void copy(rows.map(r => `${r.checked ? '☑' : '☐'} ${r.label}${r.amount === undefined ? '' : ` ${formatUIQuantity(r.amount)} ${r.unit}`}`).join('\n'))}><Copy size={14} /></button>
-          <button type="button" aria-label={t('iui.reset')} title={t('iui.reset')} disabled={!rows.some(r => state.purchased[r.key] !== undefined)} onClick={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !rows.some(r => r.key === key))) }))}><RotateCcw size={14} /></button>
-        </div></div><progress value={done} max={Math.max(1, rows.length)} aria-label={t('iui.progress', { done, total: rows.length })} />
-        <div className={prose ? 'iui-check-rows iui-prose' : 'iui-check-rows'}>{rows.map(row => <label key={row.key} data-checked={row.checked || undefined}>
-          <input type="checkbox" checked={row.checked} ref={el => { if (el) el.indeterminate = !!row.shortfall }} onChange={() => update(s => {
-            const purchased = { ...s.purchased }
-            if (row.checked) delete purchased[row.key]; else purchased[row.key] = row.amount ?? true
-            return { ...s, purchased }
-          })} />
-          <span>{row.label}{row.shortfall !== undefined && <small>{t('iui.remaining', { quantity: `${formatUIQuantity(row.shortfall)} ${row.unit}` })}</small>}</span>
-          {row.amount !== undefined && <span className="iui-quantity">{formatUIQuantity(row.amount)} {row.unit}</span>}
-        </label>)}</div></div>
+        const rows = lists.find(l => l.block.id === block.id)?.rows ?? deriveChecklist(block, values, state, env), key = planListKey(block.id)
+        return <Checklist block={block} rows={rows} mode={modeOf(block.id)} open={!!state.expanded[key]} state={state} update={update} onToggle={() => expand(key, !state.expanded[key])} onCopy={text => void copy(text)} />
       }
       case 'disclosure': {
         const md = doc.version === 2 ? env.slots(block.markdown) : undefined
@@ -376,9 +370,18 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
     <h3 className="iui-title">{doc.title}</h3>
     {head}
-    {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).map(block => <div key={block.id} className={`iui-block iui-block-${block.kind}`} data-block-id={block.id} data-flip={`b:${block.id}`}>
-      {block.title && !OWN_TITLE.has(block.kind) && <h4>{block.title}</h4>}{draw(block)}
-    </div>)}
+    {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
+      // The plan's own row sits where its first list starts.
+      ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
+        <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
+          canClear={lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
+          onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))} />
+      </div>] : []),
+      <div key={block.id} className={`iui-block iui-block-${block.kind}`} data-block-id={block.id} data-flip={`b:${block.id}`} data-plan={block.kind === 'checklist' && plan?.ids.includes(block.id) ? modeOf(block.id) : undefined}>
+        {block.title && !OWN_TITLE.has(block.kind) && <h4>{block.title}</h4>}{draw(block)}
+      </div>,
+    ])}
+    {plan && streamed && complete && <PlanReady plan={plan} lists={plan.ids.length} />}
     {!complete && (live ? <Skeleton /> : <div className="iui-status" role="status">{t('iui.incomplete')}</div>)}
     {notice && <div className="iui-notice" role="status"><Check size={14} />{notice}</div>}
   </section>
