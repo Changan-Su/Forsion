@@ -4,7 +4,7 @@
  *   - 密码框:UI Automation 焦点元素的 IsPassword(经典 Edit 的 ES_PASSWORD 与多数现代框都报这个);**读不到 = 不写**(no-field),
  *     Windows 没有 macOS 那种 Secure Event Input 兜底,看不清的框只能当可能是密码框。
  *   - 还在打字:GetLastInputInfo(含鼠标)+ GetAsyncKeyState 看 Shift / Ctrl / Alt / Win 有没有按着;等不到安静就不写。
- *   - 剪贴板:记序号 → GetDataObject 把每种格式抄进新的 DataObject(**有一种读不回来就不写**,还原时会丢)→ 序号变了就放弃
+ *   - 剪贴板:记序号 → 把每种格式抄进新的 DataObject(**读不到或有一种格式读不回来就不写**)→ 序号变了就放弃
  *     → 再核目标 → 写(带 CanIncludeInClipboardHistory=0,不进 Win+V 历史)→ Ctrl+V 前最后核一次,没过就还原 → 等一会儿 →
  *     序号还是我们写的那个才还原。每次写之前都重核序号,不用 SetDataObject 自带的重试(它会在用户刚复制的东西上再写一遍)。
  *   - 截止时间:请求带 deadline,worker 在写剪贴板前、按 Ctrl+V 前各看一次,过了就不动;主进程超时(比 deadline 晚)才杀进程,
@@ -24,6 +24,7 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -TypeDefinition @"
 using System;
@@ -32,6 +33,11 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
+  [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
+  [DllImport("user32.dll")] private static extern bool CloseClipboard();
+  [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
+  [DllImport("user32.dll")] private static extern IntPtr CopyImage(IntPtr image, uint kind, int width, int height, uint flags);
+  [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr handle);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
@@ -45,6 +51,14 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
+  public static IntPtr CopyClipboardBitmap() {
+    const uint bitmapFormat = 2, bitmapKind = 0;
+    if (!OpenClipboard(IntPtr.Zero)) return IntPtr.Zero;
+    try {
+      var bitmap = GetClipboardData(bitmapFormat);
+      return bitmap == IntPtr.Zero ? IntPtr.Zero : CopyImage(bitmap, bitmapKind, 0, 0, 0);
+    } finally { CloseClipboard(); }
+  }
   private static int Integrity(IntPtr process) {
     const uint tokenQuery = 0x0008;
     const int tokenIntegrityLevel = 25;
@@ -103,6 +117,12 @@ function Test-Target($req) {
 }
 function Test-Late($req) { return ($req.deadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt [int64]$req.deadline) }
 function Seq { return [ForsionDictation]::GetClipboardSequenceNumber() }
+function Read-NativeBitmap {
+  $handle = [ForsionDictation]::CopyClipboardBitmap()
+  if ($handle -eq [IntPtr]::Zero) { return $null }
+  try { return [System.Drawing.Image]::FromHbitmap($handle) } catch { return $null }
+  finally { [void][ForsionDictation]::DeleteObject($handle) }
+}
 # Write only while the clipboard is still at $expect. No hidden retries (SetDataObject's own retry loop could land on top of
 # a copy the user just made), so the loop here re-checks the sequence number before every attempt.
 function Set-Guarded($data, $expect) {
@@ -138,13 +158,18 @@ function Invoke-Insert($req) {
   # Snapshot every format. Any format that can't be read back means the restore would lose it: don't paste, offer Copy.
   $before = Seq
   $old = $null
-  for ($i = 0; $i -lt 10 -and $null -eq $old; $i++) { try { $old = [System.Windows.Forms.Clipboard]::GetDataObject() } catch { Start-Sleep -Milliseconds 30 } }
+  $read = $false
+  for ($i = 0; $i -lt 10 -and -not $read; $i++) {
+    try { $old = [System.Windows.Forms.Clipboard]::GetDataObject(); $read = $true } catch { Start-Sleep -Milliseconds 30 }
+  }
+  if (-not $read) { return @{ outcome = 'paste-failed'; detail = 'clipboard read busy' } }
   $snap = New-Object System.Windows.Forms.DataObject
   $formats = @()
   if ($null -ne $old) { $formats = @($old.GetFormats($false)) }
   foreach ($fmt in $formats) {
     $d = $null
     try { $d = $old.GetData($fmt, $false) } catch {}
+    if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) { $d = Read-NativeBitmap }
     if ($null -eq $d) { return @{ outcome = 'paste-failed'; detail = 'clipboard not fully readable' } }
     $snap.SetData($fmt, $false, $d)
   }
