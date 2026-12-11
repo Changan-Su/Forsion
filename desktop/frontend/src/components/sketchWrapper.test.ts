@@ -205,7 +205,8 @@ describe('sketch 主题桥', () => {
   it('换肤走 postMessage 就地改,且只认 parent(不重建 srcdoc)', () => {
     const doc = buildSketchDoc('')
     expect(doc).toContain('sketch-theme')
-    expect(doc).toContain('event.source !== parent')
+    expect(doc).toContain('event.source !== PARENT') // 运行时开头抓住的真父窗口(卡内脚本换掉 window.parent 也骗不过)
+    expect(doc).toContain('const PARENT = window.parent')
     expect(doc).toContain('setProperty')
   })
 

@@ -18,7 +18,7 @@ import { capsForRef } from '../../services/engine/targetCaps'
 import { healthOf, isTerminal } from '../../services/engine/health'
 import { isProjectWorkspace, newSessionConfig, projectDefaultsForNewSession, settleModes, settlePlanMode } from '../../stores/projectSettings'
 import { abortRunAndWait, cancelSteer, currentPlatform, expediteSteer, listActiveRuns, resolveApproval, resolveInquiry, sendRenderReceipt, startRun, steerRun, subscribeRunEvents } from '../../services/agentRunService'
-import { forgetSketchRun, markLiveSketch, setSketchReceiptSink } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
+import { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../components/SketchCard' // 经 SketchCard 转出:不加新的宿主依赖(见那边的注释)
 import { effectiveTtsConfig, speakMessage, stopSpeaking, ttsState } from '../../services/ttsService'
 import { splitSuggestions } from '../../views/chat2/suggest'
 import { clearSuggestion, requestSuggestion } from '../../views/chat2/promptSuggest'
@@ -1806,7 +1806,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
           return { ...m, toolEvents: evs }
         })
         // 渲染回执(#1089):本窗口发起、没在停止的 run 里新画出的卡,从此回报画没画成(历史回放不走这条,不回报)
-        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function') markLiveSketch(liveSketch, { runId, sessionId })
+        if (liveSketch && uiActionOwnedRuns.has(runId) && !stoppedRuns.has(runId) && typeof markLiveSketch === 'function' && typeof sketchReceiptKey === 'function') markLiveSketch(sketchReceiptKey(`${sessionId}:${owner}`, liveSketch), { runId, sessionId, callId: liveSketch }) // 键与 EditorialMessage 给卡的 stateScope(会话:消息)同形
         host.noteAgentWriteEnd(String(pl.id), !pl.isError) // 归属账本:成功 → 宽限期;失败 → 立即撤销(不是写类工具的 id 查不到,无操作)
         if (!pl.isError) get().deskAutoShow(sessionId, String(pl.id)) // 成功:磁盘真身顶格(覆盖直播格)
         // 插件结果卡片声明落点 desk 的:直播到达这一刻进 Desk 一次(按需加载:卡片模块拉着插件宿主,store 不静态引它)

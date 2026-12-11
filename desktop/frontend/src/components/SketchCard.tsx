@@ -21,10 +21,10 @@ import { useI18n } from '../i18n'
 import { readSketchState, saveSketchState, serializeSketchState, sketchStateKey } from './sketchState'
 import { draftHtml } from './sketchDraft'
 import { sketchReadableText } from './sketchReadable'
-import { reportSketchReceipt } from './sketchReceipts'
+import { reportSketchReceipt, sketchReceiptKey } from './sketchReceipts'
 // Tangu 界面(tanguSlice)经本模块拿回执的接线口:SketchCard 已在 Tangu → 宿主的边界基线里(tanguHostDeps 只许减),
 // 直引 sketchReceipts 会多出一个宿主依赖。热更新的 Tangu 包跑在没有这几个导出的旧宿主上时拿到 undefined,调用方先判再调。
-export { forgetSketchRun, markLiveSketch, setSketchReceiptSink } from './sketchReceipts'
+export { forgetSketchRun, markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from './sketchReceipts'
 import type { SketchItem } from '../types'
 
 /** 卡内 ask() 的接口:把这句话当用户的下一条消息发出去(对话给 onSuggest;笔记里的交互块不给 → 不接)。 */
@@ -68,6 +68,8 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
   const { t } = useI18n()
   // 草稿不存状态(半截 html 的 key 没有意义,也不该被恢复);终稿到达时 key 才成立。
   const stateKey = useMemo(() => stateScope && !item.draft ? sketchStateKey(stateScope, item.callId, item.html) : null, [stateScope, item.callId, item.html, item.draft])
+  // 渲染回执按「这张卡在哪条消息」+ 调用 id 认(sketchReceipts.sketchReceiptKey);没有 stateScope 的卡(笔记里的块)不回报
+  const receiptKey = stateScope ? sketchReceiptKey(stateScope, item.callId) : ''
   const askRef = useRef<SketchAsk | undefined>(onAsk)
   askRef.current = onAsk
   const draftRef = useRef(!!item.draft)
@@ -142,7 +144,7 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
   const [failed, setFailed] = useState(false)
   useEffect(() => () => {
     // 结果还没出来就卸载了(切走会话 / 消息被移除):告诉引擎别等了。sketchReceipts 会稍等一下,同一张卡马上又挂上来的不算。
-    if (!settled.current && rev === 0) reportSketchReceipt(item.callId, 'cancelled', { rev })
+    if (!settled.current && rev === 0) reportSketchReceipt(receiptKey, 'cancelled', { rev })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -184,11 +186,11 @@ const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => vo
       }
       // 渲染回执:只认运行时发的(带 nonce)、这一份文档的(rev)。模型 HTML 直接 postMessage 伪造的没有 nonce,不算数。
       const own = !!d && d.nonce === nonce.current && d.rev === rev
-      if (own && d.type === 'sketch-visible' && rev === 0) reportSketchReceipt(item.callId, 'first-visible', { rev })
+      if (own && d.type === 'sketch-visible' && rev === 0) reportSketchReceipt(receiptKey, 'first-visible', { rev })
       if (own && d.type === 'sketch-receipt' && !settled.current && (d.phase === 'ready' || d.phase === 'error')) {
         settled.current = true
         if (d.phase === 'error') setFailed(true)
-        if (rev === 0) reportSketchReceipt(item.callId, d.phase, { stage: d.stage, message: d.message, count: d.count, rev, blank: d.blank === true })
+        if (rev === 0) reportSketchReceipt(receiptKey, d.phase, { stage: d.stage, message: d.message, count: d.count, rev, blank: d.blank === true })
       }
     }
     window.addEventListener('message', onMsg)

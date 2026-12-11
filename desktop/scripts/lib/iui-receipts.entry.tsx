@@ -3,7 +3,7 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { SketchCards } from '../../frontend/src/components/SketchCard'
 import { LocaleProvider } from '../../frontend/src/i18n'
-import { markLiveSketch, setSketchReceiptSink } from '../../frontend/src/components/sketchReceipts'
+import { markLiveSketch, setSketchReceiptSink, sketchReceiptKey } from '../../frontend/src/components/sketchReceipts'
 
 type Card = { callId: string; html: string; title?: string; draft?: boolean; hidden?: boolean }
 const receipts: Array<Record<string, unknown>> = []
@@ -17,7 +17,7 @@ const render = (): void => {
 
 ;(window as any).__iui = {
   receipts,
-  live(callId: string) { markLiveSketch(callId, { runId: 'run-check', sessionId: 'session-check' }) },
+  live(callId: string) { markLiveSketch(sketchReceiptKey('iui-check', callId), { runId: 'run-check', sessionId: 'session-check', callId }) },
   mount(card: Card) { cards.set(card.callId, card); render() },
   finalize(callId: string, html: string) { const c = cards.get(callId); if (c) { cards.set(callId, { ...c, html, draft: undefined }); render() } },
   unmount(callId: string) { cards.delete(callId); render() },

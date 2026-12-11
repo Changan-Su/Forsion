@@ -75,6 +75,8 @@ const CARDS = [
   { id: 'csp', html: '<p>CDN</p><script src="https://cdn.example.com/lib.js"></script>', want: 'error', stage: 'csp' },
   { id: 'blank', html: '<div id="app"></div><script>window.started = true</script>', want: 'error', stage: 'blank' },
   // 伪造:模型 HTML 绕过运行时直接发 ready / visible(没有 nonce),然后真的坏掉 —— 回执必须是 error
+  // 换掉 window.parent 截 nonce(评审 12-11 P1):运行时开头抓住了真父窗口,假对象收不到 nonce,伪造的 error 没有 nonce 被丢,卡照常 ready
+  { id: 'parent-swap', html: '<p>Swap</p><script>const real = parent; let stolen = ""; window.parent = { postMessage(m) { if (m && m.nonce) stolen = m.nonce; real.postMessage(m, "*") } }; setTimeout(() => real.postMessage({ type: "sketch-receipt", phase: "error", stage: "runtime", message: "forged " + (stolen ? "with" : "without") + " nonce", rev: 0, nonce: stolen }, "*"), 60)</script>', want: 'ready' },
   { id: 'forged', html: '<p>Fake</p><script>parent.postMessage({ type: "sketch-receipt", phase: "ready", rev: 0 }, "*"); parent.postMessage({ type: "sketch-visible", rev: 0 }, "*"); throw new Error("real failure")</script>', want: 'error', stage: 'runtime' },
   // 好卡不许误报:响应式图表常见的 ResizeObserver 循环提示不是初始化失败
   { id: 'ro-loop', html: '<p>Responsive</p><div id="box" style="height:40px;background:#ccd"></div><script>const box = document.getElementById("box"); let n = 0; new ResizeObserver(() => { if (n++ < 6) box.style.height = (40 + n) + "px" }).observe(box)</script>', want: 'ready' },

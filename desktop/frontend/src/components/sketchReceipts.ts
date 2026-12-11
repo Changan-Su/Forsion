@@ -28,7 +28,13 @@ export interface SketchReceiptBody extends SketchReceiptDetails {
 export interface LiveSketchRun {
   runId: string
   sessionId: string
+  /** 引擎那头的工具调用 id(回执 URL 用它)。本模块的表另按 sketchReceiptKey 记,见下。 */
+  callId: string
 }
+
+/** 表的键 = 卡所在的「会话:消息」+ 调用 id。不能只用调用 id:没给 id 的 provider 每条 run 第一张卡都叫 call_0,
+ *  同会话里的历史卡会把自己的 first-visible / 报错 / cancelled 记到直播那张头上(评审 12-11 P3)。 */
+export const sketchReceiptKey = (scope: string, callId: string): string => `${scope}\u0000${callId}`
 
 export type SketchReceiptSink = (run: LiveSketchRun, callId: string, body: SketchReceiptBody) => void
 
@@ -37,7 +43,7 @@ const EARLY_MAX = 50
 export const CANCEL_DELAY_MS = 1500
 
 let sink: SketchReceiptSink | null = null
-/** callId → 它所属的直播 run。 */
+/** 键(sketchReceiptKey;下面各表同)→ 它所属的直播 run。参数名沿用 callId,传的都是键。 */
 const live = new Map<string, LiveSketchRun>()
 /** callId → 已发过的 phase。 */
 const sent = new Map<string, Set<SketchReceiptPhase>>()
@@ -71,7 +77,7 @@ function emit(run: LiveSketchRun, callId: string, phase: SketchReceiptPhase, det
   if (done.has(phase) || [...done].some((p) => TERMINAL.has(p))) return
   done.add(phase)
   try {
-    sink?.(run, callId, { phase, ...pick(details), ...(beforeAccept ? { beforeAccept: true } : {}) })
+    sink?.(run, run.callId, { phase, ...pick(details), ...(beforeAccept ? { beforeAccept: true } : {}) })
   } catch { /* 回执是附加能力,发送失败不影响卡 */ }
 }
 
@@ -98,6 +104,7 @@ export function forgetSketchRun(runId: string): void {
 
 /** SketchCard 报来的一次状态。不是直播中的卡:first-visible 先记着,其余直接丢。 */
 export function reportSketchReceipt(callId: string, phase: SketchReceiptPhase, details: SketchReceiptDetails = {}): void {
+  if (!callId) return // 卡没有所属消息(笔记里的块、没给 stateScope):不是对话里的直播卡
   const run = live.get(callId)
   if (run && phase === 'cancelled') {
     if (!cancels.has(callId)) cancels.set(callId, setTimeout(() => { cancels.delete(callId); const r = live.get(callId); if (r) emit(r, callId, 'cancelled', details) }, CANCEL_DELAY_MS))

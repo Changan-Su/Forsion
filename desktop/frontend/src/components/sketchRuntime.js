@@ -9,7 +9,10 @@
   const uaGet = typeof Navigator !== 'undefined' ? Object.getOwnPropertyDescriptor(Navigator.prototype, 'userActivation')?.get : undefined
   const activeGet = typeof UserActivation !== 'undefined' ? Object.getOwnPropertyDescriptor(UserActivation.prototype, 'isActive')?.get : undefined
   const gestureActive = () => { try { const ua = uaGet && uaGet.call(navigator); return !!(ua && activeGet && activeGet.call(ua)) } catch { return false } }
-  const send = (msg) => parent.postMessage({ ...msg, nonce: NONCE }, '*')
+  // 父窗口在模型脚本跑之前就抓住:window.parent 可以被卡内脚本换掉([Replaceable]),换成假对象就能截走 send 里的 nonce,
+  // 再自己发带 nonce 的 ask / copy(评审 12-11 P1)。跨源的 WindowProxy 改不了 postMessage,所以抓住真身就够了。
+  const PARENT = window.parent
+  const send = (msg) => PARENT.postMessage({ ...msg, nonce: NONCE }, '*')
   // 这张卡的修订号(宿主每次「重新加载」换新的一份文档,号 +1;回执带着它,宿主只认当前这份的)
   const REV = Number('__SKETCH_REV__') || 0
 
@@ -102,7 +105,7 @@
       const json = JSON.stringify(value)
       if (!json || new TextEncoder().encode(json).length > 16384) throw new Error('Sketch state exceeds 16 KiB')
       state = JSON.parse(json)
-      parent.postMessage({ type: 'sketch-state', state }, '*')
+      PARENT.postMessage({ type: 'sketch-state', state }, '*')
     },
     // 卡内按钮回头改答案:把这句话当用户的下一条消息发出去(宿主侧再核 nonce + 焦点、限频、限长,只在对话里接)。
     // 手势检查在这里是**真闸**(见上):模型写的卡不能一加载 / 定时就替用户发话。
@@ -201,7 +204,7 @@
   }
 
   window.addEventListener('message', (event) => {
-    if (event.source !== parent) return
+    if (event.source !== PARENT) return
     const data = event.data
     if (!data) return
     if (data.type === 'sketch-draft' || data.type === 'sketch-final') { applyHtml(String(data.html ?? ''), data.type === 'sketch-final'); return }
@@ -223,7 +226,7 @@
     const height = Math.ceil(document.body?.getBoundingClientRect().height || 0)
     if (height && height !== lastHeight) {
       lastHeight = height
-      parent.postMessage({ type: 'sketch-height', height }, '*')
+      PARENT.postMessage({ type: 'sketch-height', height }, '*')
     }
     if (height) noteVisible()
   }
