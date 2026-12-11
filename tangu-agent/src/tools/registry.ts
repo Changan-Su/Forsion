@@ -73,6 +73,7 @@ import { forsionAccountProvider } from './builtin/forsionAccount.js';
 import { webPublishProvider } from './builtin/webPublish.js';
 import { gitToolsProvider } from './builtin/git.js';
 import { forsionGuideProvider } from './builtin/forsionGuide.js';
+import { boardProvider } from './builtin/board.js';
 import { intelligentUiProvider } from './builtin/intelligentUi.js';
 import { sketchProvider } from './builtin/sketch.js';
 import { manageWidgetProvider } from './builtin/manageWidget.js';
@@ -248,6 +249,7 @@ registerToolProvider(webPublishProvider); // both 前台 run、且 brain 有账�
 registerToolProvider(pluginSandboxProvider); // 桌面端限定(clientCapability 'plugin.sandbox' 中央闸,host-only):plugin_sandbox 起停 / 重置隔离的插件沙箱(审批同 run_bash)、plugin_sandbox_inspect 截图 / 控制台 / 状态 / 在沙箱里执行命令(全 deferred,append 末尾;无能力的 run 不可见,快照不变)
 registerToolProvider(gitToolsProvider); // host-only、会话属于本机项目时:git_status / git_commit / git_push / git_pull / git_publish 与项目详情 › Git 页同一套动作(都可带 repo 指项目碰得到的某个仓;commit 同写文件档,push / pull 同跑命令档,publish 每次都问;全 deferred 同组,append 末尾,快照不变)
 registerToolProvider(forsionGuideProvider); // both、只读:Forsion 自家产品速查(Forsion Git / 蓬洲云 / 商店…),正文按 host / 项目 / 沙盒改说法(knowledge/forsionProducts.ts;deferred,append 末尾,快照不变)
+registerToolProvider(boardProvider); // 白板(contracts/board.ts):board_read 读(both,本机 vault 读盘 / 云端读原文;常驻,append 末尾)、board_edit / board_look 经 client_cmd 交给跑 Xuan 的窗口(clientCapability 'board.agent' 中央闸,host + 本机 vault;look 按需)、board_create 纯 Node 新建空白板(host,按需)
 // 插件(表情包/分段等)现为文件夹插件(plugins/),经 activateAllPlugins→ctx.registerPlugin 注册其工具,不在此处。
 
 /** ctx 自带 profile(loop 按 run.app_id 解析)优先;缺省回退本进程装配的 profile。 */

@@ -74,6 +74,7 @@
     "jpeg-js": "^0.4.4",
     "koffi": "3.3.8",
     "libheif-js": "^1.23.5",
+    "lz-string": "^1.5.0",
     "marked": "^12.0.2",
     "marked-terminal": "^7.1.0",
     "node-diff3": "^3.2.1",
