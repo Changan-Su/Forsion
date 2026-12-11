@@ -261,3 +261,27 @@
   .intelligent-ui .iui-list-head .iui-list-row { min-height: 44px; }
   .intelligent-ui .iui-plan-tools button { width: 44px; height: 44px; }
 }
+
+/* Card state a follow-up carried (#1097): quiet one-line receipts, no fill, no border (DESIGN「回执行」).
+ * On the carried card: a status line; on the card that continues it: what it continues and what was done there. */
+.iui-carry-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 6px; margin: -4px 0 12px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.iui-carry-meta > svg { flex: none; color: var(--text-faint); }
+.intelligent-ui .iui-carry-link { min-height: 0; padding: 0 4px; border: 0; border-radius: var(--radius-xs); background: none; color: var(--accent-ink); font-size: inherit; gap: 3px; }
+.intelligent-ui .iui-carry-link:hover { background: var(--bg-hover); }
+.iui-carry-history { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 10px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-history { margin: 0 0 12px; }
+.iui-carry-hk { display: inline-flex; align-items: center; gap: 5px; color: var(--text); font-weight: 500; }
+.iui-carry-hk > svg { color: var(--signal-mark); }
+.iui-carry-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; min-height: 24px; margin-top: 4px; color: var(--text-muted); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); }
+.intelligent-ui > .iui-carry-status { margin: -4px 0 12px; }
+.iui-carry-status > svg { flex: none; }
+.iui-carry-status .proc-dots { margin-right: 2px; }
+.iui-carry-status[data-tone="sent"] > svg { color: var(--signal-mark); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) { color: var(--text); }
+.iui-carry-status:is([data-tone="failed"], [data-tone="cut"]) > svg { color: var(--danger); }
+.intelligent-ui .iui-carry-mini { min-height: 0; height: 24px; padding: 0 8px; margin-left: 4px; gap: 4px; border-radius: var(--radius-sm); font-size: var(--ui-font-meta); }
+/* Under the user's message: which card's ticks went along. */
+.t2-iui-carry { display: grid; justify-items: end; gap: 2px; margin-top: 6px; }
+.t2-iui-carry-line { display: flex; align-items: center; gap: 5px; color: var(--text-muted); font-family: var(--font-ui); font-size: var(--ui-font-meta); line-height: var(--ui-line-meta); text-align: right; }
+.t2-iui-carry-line > svg { flex: none; color: var(--signal-mark); }
+.t2-iui-carry-line[data-tone="unknown"] > svg { color: var(--text-muted); }

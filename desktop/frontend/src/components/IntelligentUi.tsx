@@ -12,6 +12,7 @@ import { deriveChecklist, emptyUIState, formatUIQuantity, handOffUIState, inputV
 import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
+import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
 import { reducedMotion } from '@lcl/engine'
 
@@ -49,7 +50,8 @@ export function intelligentDocumentOf(ev: ToolEvent, live: boolean): { doc?: UID
 
 /** head = 标题下一行(小组件卡头的版本、归属、去处);records = 小组件 data.db 的行(原生文档的只读 `records`);
  *  stateKey = 界面状态的存放键:小组件按 id 存一份,对话 / 卡片区 / 仪表盘 / 主页共用。 */
-export function IntelligentUi({ event, live, stateScope, onAsk, head, records, stateKey }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string }): React.JSX.Element {
+/** sessionId + messageId = where the card sits in a chat: a card a follow-up carried, or one continuing such a card, says so (#1097). */
+export function IntelligentUi({ event, live, stateScope, onAsk, head, records, stateKey, sessionId, messageId }: { event: ToolEvent; live: boolean; stateScope?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[]; stateKey?: string; sessionId?: string; messageId?: string }): React.JSX.Element {
   const { t } = useI18n()
   const current = useMemo(() => intelligentDocumentOf(event, live), [event.arguments, event.done, event.isError, event.result, live])
   const last = useRef<UIDocument | undefined>(undefined)
@@ -65,12 +67,13 @@ export function IntelligentUi({ event, live, stateScope, onAsk, head, records, s
       return { title: typeof d.title === 'string' ? d.title : '', lead: typeof lead === 'string' ? lead : '' }
     } catch { return undefined }
   }, [doc, event.done, event.arguments])
+  const carry = useCardCarry(sessionId, messageId, event.id, doc)
   if (newer) return <section className="intelligent-ui">{newer.title && <h3 className="iui-title">{newer.title}</h3>}{newer.lead && <div className="iui-prose"><RichText text={newer.lead} /></div>}<div className="iui-status" role="status">{t('iui.newer')}</div></section>
   if (!doc) return live && !event.done ? <div className="intelligent-ui"><Skeleton /></div> : <div className="iui-status" role="status">{t('iui.invalid')}</div>
   const chatKey = stateScope ? uiStateKey(stateScope, event.id, doc.id) : undefined
   const key = stateKey ?? chatKey
   // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
-  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} />
+  return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} head={head} records={records} carry={carry} sessionId={sessionId} />
 }
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[]; data?: { hChildren?: MdNode[] } }
@@ -215,7 +218,7 @@ function Table({ block, env }: { block: Extract<UIBlock, { kind: 'table' }>; env
   </table></div>
 }
 
-export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, head, records }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[] }): React.JSX.Element {
+export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onAsk, head, records, carry, sessionId }: { doc: UIDocument; complete: boolean; live: boolean; stateKey?: string; handOffFrom?: string; onAsk?: (text: string) => void; head?: React.ReactNode; records?: readonly UIRecordRow[]; carry?: CardCarry; sessionId?: string }): React.JSX.Element {
   const { t, locale } = useI18n()
   // Hydrate before the first paint. Model defaults are never written over the user's state.
   // A card first seen under its widget key picks up what was changed under its chat key while it streamed (the chat may
@@ -370,12 +373,17 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
     <h3 className="iui-title">{doc.title}</h3>
     {head}
+    {carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
+    {!plan && carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />}
+    {!plan && carry?.from && <CarryHistoryLine from={carry.from} />}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">
         <PlanRow plan={plan} lists={plan.ids.length} arriving={live && !complete} onCopy={() => void copy(planText(lists, plan))}
           canClear={lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => state.purchased[r.key] !== undefined))}
-          onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))} />
+          onClear={() => update(s => ({ ...s, purchased: Object.fromEntries(Object.entries(s.purchased).filter(([key]) => !lists.some(l => plan.ids.includes(l.block.id) && l.rows.some(r => r.key === key)))) }))}
+          status={carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />} />
+        {carry?.from && <CarryHistoryLine from={carry.from} />}
       </div>] : []),
       <div key={block.id} className={`iui-block iui-block-${block.kind}`} data-block-id={block.id} data-flip={`b:${block.id}`} data-plan={block.kind === 'checklist' && plan?.ids.includes(block.id) ? modeOf(block.id) : undefined}>
         {block.title && !OWN_TITLE.has(block.kind) && <h4>{block.title}</h4>}{draw(block)}

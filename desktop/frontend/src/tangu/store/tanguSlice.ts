@@ -8,7 +8,7 @@
  */
 import { useChildChat } from '../../stores/childChatStore'
 import { createRunEventBatch } from './runEventBatch'
-import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
+import type { ProjectSettings, AgentConfig, AgentRunEvent, Attachment, CtxInfo, FailedRunRecord, UIStateSeenRecord, ModelsResponse, NormalAgentDef, MsgSeg, SessionRecord, SketchItem, SubChat, TanguDesktopConfig, TodoItem, ToolEvent, UiMessage, WorkspaceDescriptor, StoredDesktopConfig, TeamDef, ThinkingLevel } from '../../../../../tangu-agent/src/contracts/clientTypes'
 import { clearDeviceSticky, noteDeviceRefusal } from '../../services/deviceMarks' // P1-K7a
 import { tanguDelegatedAdmin } from '../delegatedRole'
 import { DEFAULT_CLOUD_PROJECT, DEFAULT_LOCAL_WORKSPACE_KEY, ROOTLESS_WORKSPACE_KEY, cloudProjectKey, isHomeSession, isIndependentOrbitConfig, isTeamImageAvatar, sessionWorkspaceKey, SHOW_SYSTEM_PROMPT_KEY, THINKING_LEVELS } from '../../../../../tangu-agent/src/contracts/clientTypes'
@@ -40,7 +40,9 @@ import { normalizeSessionEmoji } from '../../../../../tangu-agent/src/contracts/
 import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight } from '../inflightTool'
-import { markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
+import { forgetUICardsSent, markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
+import { uiStateKey } from '../../components/intelligentUiState'
+import { uiStateReceipt } from '../../../../../tangu-agent/src/contracts/intelligentUiReceipt'
 import { savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
@@ -245,6 +247,23 @@ export function replayRow(m: UiMessage): UiMessage {
  * 原因只在 run 上:有半截回答落了库的,在那一行上补失败状态与原因;没有的,按在线时那个气泡的 id 补一行(排在用户那一句后面)。
  * 原因是 run 上记的原串,与在线 error 事件同一串,渲染层照旧翻译。已是失败 / 停止状态的不动。
  */
+/**
+ * Reopened chats: the cards each user message carried (#1097), from the messages endpoint (services/uiStateSeen.ts). Merged by
+ * id: rows without a record keep what they have (a receipt shown while sending, an engine that could not look it up);
+ * absent receipts (an older engine) change nothing. Unchanged rows keep their identity.
+ */
+export function withUICarry(ui: UiMessage[], receipts: UIStateSeenRecord[] | undefined): UiMessage[] {
+  if (!receipts?.length) return ui
+  const byId = new Map(receipts.map(r => [r.user_message_id, r.cards]))
+  return ui.map(m => {
+    const cards = m.role === 'user' ? byId.get(m.id) : undefined
+    if (!cards?.length || JSON.stringify(m.uiCarry?.cards) === JSON.stringify(cards)) return m
+    return { ...m, uiCarry: { ...m.uiCarry, cards } }
+  })
+}
+const receiptsChange = (rows: UiMessage[], receipts: UIStateSeenRecord[] | undefined): boolean =>
+  !!receipts?.some(r => { const m = rows.find(x => x.id === r.user_message_id); return !!m && JSON.stringify(m.uiCarry?.cards) !== JSON.stringify(r.cards) })
+
 export function withFailedRuns(ui: UiMessage[], failed: FailedRunRecord[], stamp: { agentId?: string; agentName?: string } = {}): UiMessage[] {
   if (!failed.length) return ui
   const out = [...ui]
@@ -1196,7 +1215,7 @@ export function compareHistoryRows(a: UiMessage, b: UiMessage): number {
 
 function reconcileHistory(rows: UiMessage[], reply: HistoryReply, state: AppState, sid: string): UiMessage[] {
   const withFailures = withFailedRuns(rows, reply.failedRuns, agentStamp(state, state.configBySession[sid]))
-  return withInterruptedTurns(withFailures.sort(compareHistoryRows))
+  return withInterruptedTurns(withUICarry(withFailures.sort(compareHistoryRows), reply.uiStateSeen))
 }
 
 function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage): void {
@@ -1205,7 +1224,7 @@ function mergeHistory(sid: string, reply: HistoryReply, previous?: api.ChatPage)
     const removed = new Set(reply.page?.removed)
     const resetPersisted = !!previous?.ids.length && previous.ids.every(id => removed.has(id))
     if (resetPersisted) expandedHistory.delete(sid)
-    if (!reply.messages.length && !reply.failedRuns.length && !removed.size) return s
+    if (!reply.messages.length && !reply.failedRuns.length && !removed.size && !receiptsChange(existing, reply.uiStateSeen)) return s
     const byId = new Map(historyRows(reply, s).map(m => [m.id, m]))
     for (const m of existing) {
       if ((removed.has(m.id) || (resetPersisted && m.historyOrder !== undefined)) && m.status !== 'streaming') continue
@@ -2781,6 +2800,8 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       let reply = await api.listHistory(target, sid, 200, undefined, legacy ? undefined : {})
       let records = reply.messages
       const failures = [...reply.failedRuns]
+      // Card receipts of every page read (#1097); one page without them (older engine) leaves them all out.
+      let receipts = reply.uiStateSeen ? [...reply.uiStateSeen] : undefined
       // Include a predecessor as well, so edits at a page boundary fork from
       // the actual preceding message and regenerate can find its question.
       const needsEarlier = () => {
@@ -2793,9 +2814,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         if (!reply.page || reply.page.missing || !reply.messages.length || reply.messages[0].id === beforeId) return false
         records = [...reply.messages, ...records]
         failures.push(...reply.failedRuns)
+        receipts = receipts && reply.uiStateSeen ? [...reply.uiStateSeen, ...receipts] : undefined
       }
       if (generation !== host.authGen() || !sameRef(target.ref, refForSession(sid)) || (messageId && !records.some(m => m.id === messageId))) return false
-      mergeHistory(sid, { messages: records, failedRuns: failures, page: undefined })
+      mergeHistory(sid, { messages: records, failedRuns: failures, ...(receipts ? { uiStateSeen: receipts } : {}), page: undefined })
       expandedHistory.add(sid)
       return true
     } catch (e: any) {
@@ -3773,10 +3795,15 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       cards = pendingUICards(sessionId, get().messagesBySession[sessionId] || [], currentLocale() === 'en' ? 'en' : 'zh', { skip: (ev) => desktop && !!savedWidgetOf(ev.result) })
     } catch { cards = [] }
     try {
-      const uiState = cards.filter((c) => !c.carried).map((c) => c.snapshot)
+      const sentCards = cards.filter((c) => !c.carried), uiState = sentCards.map((c) => c.snapshot)
       const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
       // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
       markUICardsSent(seenUICards(cards, r.uiStateSeen))
+      // Under the message (#1097): what reached the model, as sent; what the engine did not confirm, said as such.
+      const receipt = uiStateReceipt(uiState, r.uiStateSeen || [])
+      const unconfirmed = sentCards.filter((c) => !receipt.some((x) => x.callId === c.snapshot.callId && x.documentId === c.snapshot.documentId))
+        .map((c) => ({ callId: c.snapshot.callId, documentId: c.snapshot.documentId, title: c.snapshot.title, lists: c.snapshot.checklists.length }))
+      const uiCarry = receipt.length || unconfirmed.length ? { cards: receipt, ...(unconfirmed.length ? { unconfirmed } : {}) } : undefined
       if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('start', sessionId, r.runId)
       uiActionOwnedRuns.add(r.runId) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })
@@ -3787,7 +3814,7 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
         ...touchSessionActivity(s, sessionId, sentAt),
         messagesBySession: { ...s.messagesBySession, [sessionId]: [
           ...(s.messagesBySession[sessionId] || []),
-          { id: r.userMessageId, role: 'user', content: text, attachments, status: 'done', timestamp: sentAt },
+          { id: r.userMessageId, role: 'user', content: text, attachments, status: 'done', timestamp: sentAt, ...(uiCarry ? { uiCarry } : {}) },
           { id: r.assistantMessageId, role: 'assistant', content: '', status: 'streaming', timestamp: sentAt + 1, ...stamp },
         ] },
       }))
@@ -3919,6 +3946,11 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
     try { await api.deleteMessages(targetForSession(sid), sid, removed.map((m) => m.id)) }
     catch (e: any) { get().toast(t('app.truncateFail', { e: e?.message || e }), true); return false }
     set((s) => ({ messagesBySession: { ...s.messagesBySession, [sid]: (s.messagesBySession[sid] || []).filter(m => !removedIds.has(m.id)) } }))
+    // 被删的那句带过卡片勾选(#1097):那一轮的上下文跟着没了,这几张卡记回「模型没看过」,重发时照样带上。
+    forgetUICardsSent(removed.flatMap((m) => m.role === 'user' ? m.uiCarry?.cards || [] : []).flatMap((c) => {
+      const owner = list.find((x) => x.role === 'assistant' && x.toolEvents?.some((e) => e.id === c.callId))
+      return owner ? [uiStateKey(`${sid}:${owner.id}`, c.callId, c.documentId)] : []
+    }))
     // 正在朗读的消息被删(重新生成/编辑重发)→ 停播,否则音频没了停止按钮还在响。
     const speaking = ttsState()
     if (speaking && removed.some((m) => m.id === speaking.key)) stopSpeaking()
