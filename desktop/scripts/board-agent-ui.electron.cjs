@@ -105,7 +105,9 @@ async function main() {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1600, 1000))
     await win.waitForSelector('.dv-groupview', { state: 'attached', timeout: 90_000 })
     check('onboarding skipped', await skipOnboarding(win))
-    const cfg = await win.evaluate(() => window.tangu.getConfig())
+    // The managed engine may still be starting on a busy machine: wait for it rather than checking once.
+    let cfg = await win.evaluate(() => window.tangu.getConfig())
+    for (const t0 = Date.now(); cfg.backendState?.state === 'starting' && Date.now() - t0 < 90_000;) { await delay(1000); cfg = await win.evaluate(() => window.tangu.getConfig()) }
     check('managed engine ready on the temp home', cfg.mode === 'managed' && cfg.backendState?.state === 'ready' && cfg.modelId === MODEL, { mode: cfg.mode, state: cfg.backendState?.state, modelId: cfg.modelId })
 
     // Note space, open the board, right side chat panel (widened)
