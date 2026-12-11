@@ -22,6 +22,7 @@ const remove = name => fs.rm(path.join(evidence, name), { force: true })
 const artifacts = []
 const failures = []
 const historyMode = process.argv[3] === 'history'
+const chromeMode = process.argv[3] === 'chrome'
 
 async function receipt(name, json = false) {
   const end = Date.now() + 25000
@@ -239,6 +240,115 @@ async function verifyHistory() {
   }
 }
 
+async function verifyChrome() {
+  const candidates = [process.env.ProgramFiles, process.env['ProgramFiles(x86)']].filter(Boolean)
+    .map(dir => path.join(dir, 'Google/Chrome/Application/chrome.exe'))
+  let exe
+  for (const candidate of candidates) {
+    try { await fs.access(candidate); exe = candidate; break } catch {}
+  }
+  assert.ok(exe, 'A real Chrome installation is required on the test runner')
+  const html = path.join(evidence, 'dictation-chrome.html')
+  const profile = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP, 'dictation-chrome-profile-'))
+  await fs.writeFile(html, '<!doctype html><meta charset="utf-8"><title>Forsion QA Dictation</title>' +
+    '<label>QA ordinary text<input id="ordinary"></label><label>QA password<input id="password" type="password"></label>')
+  const url = pathToFileURL(html).href
+  const browser = spawn(exe, [
+    '--user-data-dir=' + profile, '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
+    '--disable-background-networking', '--force-renderer-accessibility', '--new-window', url,
+  ], { windowsHide: false, stdio: 'ignore' })
+  let socket
+  let driver
+  try {
+    await new Promise((resolve, reject) => { browser.once('spawn', resolve); browser.once('error', reject) })
+    const ps = (args) => promisify(execFile)(windowsPowerShell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA',
+      '-ExecutionPolicy', 'Bypass', ...args], { windowsHide: true, timeout: 15000 }).then(r => r.stdout.trim())
+    async function until(read, predicate, reason) {
+      const end = Date.now() + 16000
+      let last
+      do {
+        last = await read()
+        if (predicate(last)) return last
+        await delay(140)
+      } while (Date.now() < end)
+      throw Error(reason + ': ' + JSON.stringify(last))
+    }
+    const window = await until(() => ps(['-Command', '$p=Get-Process -Id ' + browser.pid +
+      ' -ErrorAction SilentlyContinue; if ($p) { $p.MainWindowHandle.ToInt64() }']).then(Number),
+    hwnd => hwnd > 0, 'The dedicated Chrome process never opened its native window')
+    const target = { pid: browser.pid, window }
+    const inspect = (action) => ps(['-File', path.join(__dirname, 'lib/dictation-chrome-fixture.ps1'),
+      '-BrowserPid', String(browser.pid), '-BrowserWindow', String(window), '-Action', action]).then(JSON.parse)
+    const port = await until(() => fs.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')
+      .then(text => Number(text.split('\n')[0])).catch(() => 0), n => n > 0, 'Chrome did not open its local debugger')
+    const debugUrl = 'http://127.0.0.1:' + port + '/json/list'
+    const page = await until(() => fetch(debugUrl).then(r => r.json()).then(pages => pages.find(page => page.url === url))
+      .catch(() => null), Boolean, 'The isolated page did not load')
+    socket = new WebSocket(page.webSocketDebuggerUrl)
+    await new Promise((resolve, reject) => { socket.addEventListener('open', resolve); socket.addEventListener('error', reject) })
+    let sequence = 0
+    function cdp(method, params = {}) {
+      const id = ++sequence
+      return new Promise((resolve, reject) => {
+        const timeout = setTimeout(() => { socket.removeEventListener('message', receive); reject(Error(method + ' timed out')) }, 7000)
+        function receive(event) {
+          const response = JSON.parse(event.data)
+          if (response.id !== id) return
+          socket.removeEventListener('message', receive)
+          clearTimeout(timeout)
+          if (response.error) reject(Error(JSON.stringify(response.error)))
+          else resolve(response.result)
+        }
+        socket.addEventListener('message', receive)
+        socket.send(JSON.stringify({ id, method, params }))
+      })
+    }
+    const readDom = (expression) => cdp('Runtime.evaluate', { expression, returnByValue: true }).then(r => r.result.value)
+    await inspect('activate')
+    driver = await rawWorker()
+    await runCase('native dictation pastes into the Chrome address bar and restores the clipboard', async () => {
+      const focused = await inspect('address')
+      assert.equal(focused.control, 'ControlType.Edit')
+      assert.equal(focused.password, false)
+      const before = await nativeContents()
+      const marker = 'Forsion QA address 172'
+      assert.deepEqual((await driver.call({ op: 'front' })).front, target)
+      const response = await driver.call({ op: 'insert', target, text: marker, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
+      const after = await inspect('read')
+      artifacts.push({ mode: 'chrome-address', focused, response, after })
+      assert.equal(response.outcome, 'pasted')
+      assert.equal(after.value, marker)
+      assert.equal((await nativeContents()).text, before.text)
+    })
+    await runCase('native dictation pastes and restores the clipboard in an actual Chrome web field', async () => {
+      await readDom("document.querySelector('#ordinary').focus(); true")
+      await until(() => inspect('read'), state => state.name === 'QA ordinary text', 'The named HTML text field did not acquire native focus')
+      const before = await nativeContents()
+      const response = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
+      const text = await readDom("document.querySelector('#ordinary').value")
+      artifacts.push({ mode: 'chrome-web', response, text })
+      assert.equal(response.outcome, 'pasted')
+      assert.equal(text, transcript)
+      assert.equal((await nativeContents()).text, before.text)
+    })
+    await runCase('native dictation refuses the actual Chrome password field without writing to the clipboard', async () => {
+      await readDom("document.querySelector('#password').focus(); true")
+      const password = await until(() => inspect('read'), state => state.password, 'The named HTML password field did not acquire native focus')
+      const before = await nativeContents()
+      const response = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
+      const text = await readDom("document.querySelector('#password').value")
+      artifacts.push({ mode: 'chrome-password', field: password.control, response, passwordUntouched: text === '' })
+      assert.equal(response.outcome, 'secure-field')
+      assert.equal(text, '')
+      assert.equal((await nativeContents()).sequence, before.sequence)
+    })
+  } finally {
+    driver?.close()
+    socket?.close()
+    if (browser.pid && browser.exitCode === null) browser.kill()
+  }
+}
+
 async function main() {
   await fs.mkdir(evidence, { recursive: true })
   const editor = launch(['-File', path.join(__dirname, 'lib/dictation-test-editor.ps1'), evidence])
@@ -250,6 +360,11 @@ async function main() {
     await receipt('provider.ready')
     if (historyMode) {
       await runCase('real Windows history shows eligible insertion and excludes protected insertion', verifyHistory)
+      if (failures.length) process.exitCode = 1
+      return
+    }
+    if (chromeMode) {
+      await runCase('open and examine the disposable Chrome profile', verifyChrome)
       if (failures.length) process.exitCode = 1
       return
     }

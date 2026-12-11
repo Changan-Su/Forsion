@@ -12,7 +12,7 @@ on:
         description: Native clipboard or clipboard history
         type: choice
         default: native
-        options: [native, history, inventory]
+        options: [native, history, inventory, chrome]
   pull_request:
     paths:
       - '.github/workflows/probe-windows-plugin-desktop.yml'
@@ -60,6 +60,10 @@ jobs:
         if: inputs.probe == 'history'
         working-directory: desktop
         run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard history
+      - name: Verify native Chrome text and password fields on the isolated desktop
+        if: inputs.probe == 'chrome'
+        working-directory: desktop
+        run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard chrome
       - uses: actions/upload-artifact@v7
         if: always()
         with:
