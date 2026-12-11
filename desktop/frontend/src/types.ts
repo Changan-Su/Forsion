@@ -1124,6 +1124,8 @@ declare global {
       marketSourcesTrust?(id: string): Promise<void>
       marketSourcesSetDeclared?(list: import('../../shared/storeSources').DeclaredStoreSource[]): Promise<void>
       marketSourcesSearchSkillsSh?(query: string): Promise<import('../../../tangu-agent/src/contracts/skillsSh').SkillsShHit[]>
+      marketSourcesSkillsShSummaries?(hits: import('../../../tangu-agent/src/contracts/skillsSh').SkillsShHit[]): Promise<{ repo: string; skill: string; summary: string }[]>
+      marketSourcesPreviewSkillsSh?(repo: string, skill: string): Promise<{ summary: string; readme: string }>
       marketSourcesResolveSkillsSh?(repo: string, skill: string): Promise<MarketDetail>
       marketSourcesCatalog?(id: string, opts?: { refresh?: boolean; locale?: string }): Promise<import('../../shared/storeSources').StoreSourceCatalog>
       onMarketSourcesChanged?(cb: () => void): () => void
