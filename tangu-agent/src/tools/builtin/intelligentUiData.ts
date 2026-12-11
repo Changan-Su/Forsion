@@ -22,8 +22,10 @@ ${entries.map(e => `- ${e.kind}: ${e.contract}.
   Use for: ${e.use} Not for: ${e.avoid}`).join('\n')}
 Number inputs may add control:"slider" (a slider plus an exact-number field) and unit:string; min may
 be negative when the quantity can be.
-One dataset: put the rows in one derived value and point the chart's data, a table's rows (each(...))
-and stats at it, so every value drawn can be checked in the table. Do not repeat those numbers in prose.
+One dataset: put the rows in one derived value (say rows) and set the chart's data to its name
+("data":"rows"), never an inline expression. Add a table whose rows read it (each(rows, 'r', [r.label,
+r.value])) and compute stats from the same derived values, so every value drawn can be checked in the
+table. Do not repeat those numbers in prose.
 basis says where the values come from and is shown under the chart: computed (from the user's inputs),
 input (typed by the user), retrieved (from a tool result or page: list them in sourceIds), example
 (illustrative, not real data). Never invent figures; leave a missing value out instead of guessing it.
@@ -31,6 +33,6 @@ Budget or comparison: number inputs (slider) in controls, derived rows, a stats 
 remaining), a bar chart of the rows, then a table of the same rows. A shortfall is shown as a
 negative remaining value, never hidden.
 Growth over time (savings, loans): number inputs (slider) for the amounts and rate, one derived list
-with one point per year built with each(range(1, years), ...) and pow (at most 50 rows), a line chart of
-it, then a table of the same rows.`
+with one point per year built with each(range(1, years), ...) and pow, compounding the rate (at most
+50 rows), a line chart with data "rows", then a table of the same rows.`
 }
