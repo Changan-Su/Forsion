@@ -49,7 +49,7 @@ export function userTouchedFrame(frame: HTMLIFrameElement | null): boolean {
   return activation?.isActive === true
 }
 // iframe 的 csp 属性:第二道。自导航先被壳的 frame-src 挡住(buildSketchShell);万一到了 frame-src 放行的本机页,响应没声明接受这份 CSP 就拒显,否则新 realm 不受 sketchGuard 和内层 CSP 管。
-// 只有 Chromium 认它;Firefox / Safari 忽略,网页端靠宿主 frame-src 只放行同源。
+// 只有 Chromium 认它;Firefox / Safari 忽略,网页端靠宿主 frame-src 只放行同源和几个固定的源(微信扫码、两家视频播放器;数据落到那里拿不回来)。
 // 要和文档里那份一致(sketchCsp,带随包库来源):Chromium 把这个属性也强制到 srcdoc 上,写成 SKETCH_CSP 库就全被拦,卡只剩占位。
 const frameCsp = () => ({ csp: sketchCsp() }) as React.IframeHTMLAttributes<HTMLIFrameElement>
 const newNonce = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))

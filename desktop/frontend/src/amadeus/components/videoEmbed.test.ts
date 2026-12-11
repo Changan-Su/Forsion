@@ -5,6 +5,8 @@
  *  纯函数测不出这条:分类结果(bookmark / web)本来就没变,变的全在渲染分支。
  *  ponytail: createElement 不用 JSX,免为两个用例把 vitest include 扩到 .tsx。 */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import * as React from 'react'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -98,5 +100,45 @@ describe('封面位永远在(2026-08-29 用户实报「书签卡没有封面」)
     expect(genCover('https://a.test/x')).toEqual(genCover('https://a.test/y?z=1'))
     expect(genCover('https://www.zhihu.com/q/1').letter).toBe('Z')
     expect(genCover('https://a.test/x').c1).not.toBe(genCover('https://b.test/x').c1)
+  })
+})
+
+/** 播放器要被宿主页面的 CSP frame-src 放行才看得见:缺了不报错,播放器位置只剩浏览器的「内容已拦截」。
+ *  桌面早就放了这两个源,网页那份漏了(网页端笔记和插件里的视频都被拦)。插件(青鸟)按同一张白名单嵌同两家播放器。
+ *  手机 App 有意不放:框进来的外站页面在老内核上碰得到原生桥(mobile/index.html 头注;mobile 的 e2e:csp 实测拦截)。 */
+describe('宿主 CSP 放行播放器(桌面 / 网页放,手机 App 不放)', () => {
+  const frameSrc = (rel: string): string[] => {
+    const html = readFileSync(fileURLToPath(new URL(rel, import.meta.url)), 'utf8')
+    const csp = /<meta[^>]*http-equiv="Content-Security-Policy"[^>]*content="([^"]*)"/i.exec(html)?.[1]
+    expect(csp, rel).toBeTruthy()
+    const dir = csp!.split(';').map((d) => d.trim().split(/\s+/)).find((d) => d[0] === 'frame-src')
+    expect(dir, `${rel} frame-src`).toBeTruthy()
+    return dir!.slice(1)
+  }
+  const playerOrigins = async (): Promise<string[]> => {
+    const out: string[] = []
+    for (const url of [YT, BILI]) {
+      await mount(createElement(VideoIframe, { url }))
+      out.push(new URL(host().querySelector('iframe')!.getAttribute('src')!).origin)
+      await act(async () => root?.unmount()); root = null
+    }
+    return out
+  }
+  it('桌面与网页的 frame-src 都放行播放器的源(逐个写明,不用通配)', async () => {
+    const origins = await playerOrigins()
+    expect(origins).toEqual(['https://www.youtube-nocookie.com', 'https://player.bilibili.com'])
+    for (const rel of ['../../../index.html', '../../../../../web/index.html']) {
+      const srcs = frameSrc(rel)
+      for (const o of origins) expect(srcs, rel).toContain(o)
+      expect(srcs.filter((s) => s === 'https:' || s === '*' || s.includes('*.bilibili') || s.includes('*.youtube')), rel).toEqual([])
+    }
+  })
+  it('网页另放 B 站手机版播放器的路径(手机浏览器里 player.html 用脚本跳去 mbplayer.html),只放这一个路径', () => {
+    const srcs = frameSrc('../../../../../web/index.html')
+    expect(srcs).toContain('https://www.bilibili.com/blackboard/webplayer/')
+    expect(srcs.filter((s) => /^https:\/\/www\.bilibili\.com\/?$/.test(s))).toEqual([])
+  })
+  it('手机 App 的 frame-src 仍只有本页(要放得先换掉原生桥的暴露面,不是在这里加域名)', () => {
+    expect(frameSrc('../../../../../mobile/index.html')).toEqual(["'self'"])
   })
 })
