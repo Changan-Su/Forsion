@@ -34,6 +34,8 @@ describe('resolveModelCapability — 路由矩阵', () => {
     ['OpenAI GPT-6.3 Astra', { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-6.3-astra' }, 'openai-astra'],
     ['Codex GPT-6.3 Astra 请求', { protocol: 'openai-responses', modelId: 'gpt-6.3-astra' }, 'codex-astra'],
     ['Codex GPT-6.3 Astra 目录', { provider: 'codex', baseUrl: 'https://chatgpt.com/backend-api/codex', modelId: 'gpt-6.3-astra' }, 'codex-astra'],
+    ['Forsion hosted GPT-6.3 Astra', { provider: 'external', baseUrl: 'https://gateway.test/v1', modelId: 'openai/gpt-6.3-astra-2026-12-11', hosted: true }, 'hosted-astra'],
+    ['Third-party GPT-6.3 Astra BYOK keeps its endpoint rules', { provider: 'external', baseUrl: 'https://gateway.test/v1', modelId: 'gpt-6.3-astra' }, 'default'],
     ['未知 GPT-6.3 变体不预支档位', { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-6.3-sol' }, 'openai-nonreasoning'],
     ['未知 GPT-6.2 变体不预支档位', { baseUrl: 'https://api.openai.com/v1', modelId: 'gpt-6.2-luna' }, 'openai-nonreasoning'],
     // ⚠️ 判别式:6.1 Terra 认 none(10-27 后端 400 原文),必须落 Sol/Luna 表,不能跟 6.1 Sol 进 Astra 表

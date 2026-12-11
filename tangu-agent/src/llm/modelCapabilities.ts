@@ -845,6 +845,8 @@ export interface CapabilityQuery {
   modelId?: string;
   /** 直连协议标记(anthropic-messages / openai-responses)。 */
   protocol?: string;
+  /** Forsion 托管由服务端决定协议,兼容网关地址只用于直连规则。 */
+  hosted?: boolean;
 }
 
 function hostOf(baseUrl: string | undefined): string {
@@ -872,6 +874,11 @@ export function resolveModelCapability(q: CapabilityQuery): ModelCapability {
   const host = hostOf(q.baseUrl);
   const urlPath = pathOf(q.baseUrl);
   const model = q.modelId || '';
+  // 托管服务按真实模型名发送 Responses,包括 OpenAI 命名空间和网关快照。
+  // 此处只对托管目录和状态生效,自带 key 的第三方网关仍保留自己的协议能力。
+  if (q.hosted && /^gpt-6\.3-astra$/i.test(model.replace(/^openai\//i, '').replace(/-\d{4}-\d{2}-\d{2}$/, ''))) {
+    return { rule: 'hosted-astra', ...ASTRA_CAP };
+  }
   const provider = q.provider || '';
   const protocol = q.protocol || '';
 
