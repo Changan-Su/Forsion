@@ -3,6 +3,8 @@ import { createTanguProfile, createAiStudioProfile } from '../profiles/index.js'
 import { getToolDefinitions, getToolCapabilities, executeTool } from './registry.js';
 import type { ToolContext } from './toolTypes.js';
 import { SKETCH_LESS_NOTE, SKETCH_SECTION, htmlCardToWire, sketchEnabledFor, sketchTurnSignalFor, visualsPrefOf, withHtmlCardName } from './builtin/sketch.js';
+import { RENDER_RECEIPTS_CAP, closeRenderReceipts, hasPendingRenderReceipts, resolveRenderReceipt } from '../services/renderReceipts.js';
+import { normalizeClientCapabilities } from '../routes/runs.js';
 
 const toolNames = (ctx: ToolContext): string[] => getToolDefinitions(ctx).map((t) => t.function.name);
 
@@ -276,7 +278,32 @@ describe('sketch execution', () => {
   it('returns a short confirmation for valid html', async () => {
     const r = await executeTool(call({ html: '<b>hi</b>' }) as any, ctx);
     expect(r.isError).toBe(false);
-    expect(r.result).toContain('HTML card rendered');
+    // #1089:画卡发生在客户端,工具只能说「收到了」,不能说「画好了」
+    expect(r.result).toBe('HTML card accepted and sent to the conversation.');
+    expect(r.result).not.toMatch(/rendered/i);
+  });
+
+  it('registers a render receipt only when the client declared the receipts capability', async () => {
+    const withCap = { ...ctx, runId: 'run-rr', clientCapabilities: [RENDER_RECEIPTS_CAP] };
+    // agentLoop 给每次调用的 ctx 带上 toolCallId(= 事件里的工具调用 id);这里照样带
+    const r = await executeTool(call({ html: '<b>hi</b>', title: 'Hi' }) as any, { ...withCap, toolCallId: 'rr-c1' });
+    expect(r.result).toBe('HTML card accepted. It is loading in the conversation; the client reports if it fails to load.');
+    expect(hasPendingRenderReceipts('run-rr')).toBe(true);
+    expect(resolveRenderReceipt('run-rr', 'rr-c1', { phase: 'ready' }), 'keyed by the tool call id').toBe(true);
+    // 没报能力 / 没有 runId:不登记(也就不会让收尾边界去等)
+    await executeTool(call({ html: '<b>x</b>' }) as any, { ...ctx, runId: 'run-rr2', toolCallId: 'rr-c2' });
+    expect(hasPendingRenderReceipts('run-rr2')).toBe(false);
+    const noRun = await executeTool(call({ html: '<b>x</b>' }) as any, { ...ctx, clientCapabilities: [RENDER_RECEIPTS_CAP], toolCallId: 'rr-c3' });
+    expect(noRun.result).toBe('HTML card accepted and sent to the conversation.');
+    // 报错的调用不画卡,也不登记
+    const bad = await executeTool(call({ html: ' ' }) as any, { ...withCap, runId: 'run-rr3', toolCallId: 'rr-c4' });
+    expect(bad.isError).toBe(true);
+    expect(hasPendingRenderReceipts('run-rr3')).toBe(false);
+    closeRenderReceipts('run-rr');
+  });
+
+  it('keeps the receipts capability name inside the run ingress whitelist', () => {
+    expect(normalizeClientCapabilities([RENDER_RECEIPTS_CAP])).toEqual([RENDER_RECEIPTS_CAP]);
   });
 
   it('rejects empty html', async () => {

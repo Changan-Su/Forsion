@@ -8,6 +8,9 @@
  * 文字原地续写、新节点淡入),终稿经 'sketch-final' 在原地接上脚本 —— 全程不重载、不闪、高度带过渡。
  * 回头改答案(forsionSketch.ask → 'sketch-ask'):只在对话里接(onAsk 由 ChatView 的 onSuggest 给),限长 400、每卡 1.5s 一次。
  * 复制(forsionSketch.copy → 'sketch-copy'):宿主代写剪贴板,同一道手势闸。
+ * 渲染回执(#1089):卡内运行时在终稿初始化落定后报 'sketch-receipt'(ready / error),第一次看得见内容时报 'sketch-visible';
+ * 宿主只认带本卡 nonce、本次修订号(rev)、来自本卡 iframe 的。出错的卡保留 iframe(已填的值不丢),下面加一行提示和「重新加载」
+ * (换一份新文档 = rev + 1;重新加载的结果只在本卡显示,不再回报引擎)。回报去向由 sketchReceipts 决定(只有本窗口直播中的卡才发)。
  */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -18,6 +21,10 @@ import { useI18n } from '../i18n'
 import { readSketchState, saveSketchState, serializeSketchState, sketchStateKey } from './sketchState'
 import { draftHtml } from './sketchDraft'
 import { sketchReadableText } from './sketchReadable'
+import { reportSketchReceipt } from './sketchReceipts'
+// Tangu 界面(tanguSlice)经本模块拿回执的接线口:SketchCard 已在 Tangu → 宿主的边界基线里(tanguHostDeps 只许减),
+// 直引 sketchReceipts 会多出一个宿主依赖。热更新的 Tangu 包跑在没有这几个导出的旧宿主上时拿到 undefined,调用方先判再调。
+export { forgetSketchRun, markLiveSketch, setSketchReceiptSink } from './sketchReceipts'
 import type { SketchItem } from '../types'
 
 /** 卡内 ask() 的接口:把这句话当用户的下一条消息发出去(对话给 onSuggest;笔记里的交互块不给 → 不接)。 */
@@ -55,7 +62,9 @@ export function userTouchedFrame(frame: HTMLIFrameElement | null): boolean {
 const frameCsp = () => ({ csp: sketchCsp() }) as React.IframeHTMLAttributes<HTMLIFrameElement>
 const newNonce = (): string => (crypto.randomUUID ? crypto.randomUUID() : Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, '0')).join(''))
 
-const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }> = ({ item, actions, stateScope, onAsk }) => {
+type SketchFrameProps = { item: SketchItem; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }
+
+const SketchFrame: React.FC<SketchFrameProps & { rev: number; onReload: () => void }> = ({ item, actions, stateScope, onAsk, rev, onReload }) => {
   const { t } = useI18n()
   // 草稿不存状态(半截 html 的 key 没有意义,也不该被恢复);终稿到达时 key 才成立。
   const stateKey = useMemo(() => stateScope && !item.draft ? sketchStateKey(stateScope, item.callId, item.html) : null, [stateScope, item.callId, item.html, item.draft])
@@ -124,7 +133,18 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
     // 挂载后 load 之前到达的增量 / 终稿在这里补发
     if (!draftRef.current && wasDraft.current) sendFinal()
     else if (pendingDraft.current !== null) flushDraft()
+    // 挂载时就是终稿:脚本已在解析时跑过,问一次初始化结果(草稿卡的结果随终稿那一次报)
+    if (!wasDraft.current) post({ type: 'sketch-probe', rev })
   }
+
+  // 渲染回执:一张卡(这一份文档)只收一次结果。rev > 0 = 用户点过重新加载,结果只在本卡显示。
+  const settled = useRef(false)
+  const [failed, setFailed] = useState(false)
+  useEffect(() => () => {
+    // 结果还没出来就卸载了(切走会话 / 消息被移除):告诉引擎别等了。sketchReceipts 会稍等一下,同一张卡马上又挂上来的不算。
+    if (!settled.current && rev === 0) reportSketchReceipt(item.callId, 'cancelled', { rev })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     let pending: string | undefined
@@ -162,6 +182,14 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
         const text = d.text.slice(0, COPY_MAX_CHARS)
         if (text) navigator.clipboard?.writeText(text).catch(() => {})
       }
+      // 渲染回执:只认运行时发的(带 nonce)、这一份文档的(rev)。模型 HTML 直接 postMessage 伪造的没有 nonce,不算数。
+      const own = !!d && d.nonce === nonce.current && d.rev === rev
+      if (own && d.type === 'sketch-visible' && rev === 0) reportSketchReceipt(item.callId, 'first-visible', { rev })
+      if (own && d.type === 'sketch-receipt' && !settled.current && (d.phase === 'ready' || d.phase === 'error')) {
+        settled.current = true
+        if (d.phase === 'error') setFailed(true)
+        if (rev === 0) reportSketchReceipt(item.callId, d.phase, { stage: d.stage, message: d.message, count: d.count, rev, blank: d.blank === true })
+      }
     }
     window.addEventListener('message', onMsg)
     window.addEventListener('pagehide', flush)
@@ -171,6 +199,7 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
       clearTimeout(timer)
       flush()
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stateKey])
 
   // 溢出判定(决定露不露展开钮)。⚠️只在**收起态**量:展开时 max-height:none → scrollHeight
@@ -185,7 +214,7 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
     return () => ro.disconnect()
   }, [h, open])
 
-  const doc = useMemo(() => (vars ? buildSketchShell(buildSketchDoc(mountHtml.current, vars, mountState.current, nonce.current), vars['color-scheme']) : ''), [vars])
+  const doc = useMemo(() => (vars ? buildSketchShell(buildSketchDoc(mountHtml.current, vars, mountState.current, nonce.current, rev), vars['color-scheme']) : ''), [vars])
   // 草稿不给头部操作(「插入笔记」插半截没意义)。
   const headActions = item.draft ? undefined : actions
   return (
@@ -206,8 +235,21 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
           {t(open ? 'sketch.collapse' : 'sketch.expand')}
         </button>
       )}
+      {/* 错误只留在这张卡里:iframe 照旧在上面(能看见的、填过的都还在),下面一行说明 + 重新加载 */}
+      {failed && (
+        <>
+          <div className="sketch-card-note" role="status" data-sketch-error="">{t('sketch.loadError')}</div>
+          <button type="button" className="sketch-card-toggle" data-sketch-reload="" onClick={onReload}>{t('sketch.reload')}</button>
+        </>
+      )}
     </div>
   )
+}
+
+/** 「重新加载」= 换一份新文档(新 nonce、rev + 1),从终稿与已存的卡内状态重建;key 变了整张 iframe 重挂。 */
+const SketchLive: React.FC<SketchFrameProps> = (props) => {
+  const [rev, setRev] = useState(0)
+  return <SketchFrame key={rev} {...props} rev={rev} onReload={() => setRev((r) => r + 1)} />
 }
 
 /** 手机 App 里不跑卡内 HTML:给出卡里能读的文字(惰性解析、纯文本渲染,见 sketchReadable),再说明交互部分在哪儿能用(#1085)。 */
@@ -226,6 +268,6 @@ const SketchUnavailable: React.FC<{ item: SketchItem; actions?: SketchActions }>
 export const SketchCards: React.FC<{ items: SketchItem[]; actions?: SketchActions; stateScope?: string; onAsk?: SketchAsk }> = ({ items, actions, stateScope, onAsk }) => {
   // 原生壳内一律拒渲染 iframe(桥暴露);普通浏览器/Electron 正常画。整批同判,不逐卡重算。
   const native = isCapacitorNative()
-  const Card = native ? SketchUnavailable : SketchFrame
+  const Card = native ? SketchUnavailable : SketchLive
   return <>{items.map((s) => <Card key={`${stateScope || ''}:${s.callId}`} item={s} actions={native ? undefined : actions} stateScope={stateScope} onAsk={native ? undefined : onAsk} />)}</>
 }

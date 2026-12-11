@@ -2,6 +2,9 @@
  * sketch —— agent 在对话流里画一张可交互的 HTML 卡片(GUI 三端内联渲染)。
  * 载荷走工具**参数**:tool_calls 原样落 JSONB 不截断,前端从持久化参数 back-fill 重建
  * (exit_plan_mode 同款),零 schema 变更零迁移;result 只回短确认(display_file 同款)。
+ * 确认只说「收到了」(#1089):真正画卡在客户端、而且要等 tool_result 到了才跑卡里的脚本,工具这里没法知道画没画成。
+ * 客户端报了 intelligent-ui-receipts.v1 时登记一条渲染回执(services/renderReceipts.ts),卡跑完由渲染层异步回报;
+ * 失败的那张在 run 收尾前回灌一次修复提示(agentLoop,与文档写成正文的那道纠正共用一次预算)。
  * 渲染面契约(前端 SketchCard):sandbox iframe 仅 allow-scripts allow-forms + 内层 CSP default-src 'none' + form-action 'none' + 中间壳 frame-src 'none'(挡自身导航)
  * —— JS 可跑,无网络、无宿主 API、无导航;描述里必须把这个能力包络讲给模型。
  * 门禁:sketchEnabledFor 按 ctx.client 白名单(desktop|web)+ 排除子代理。CLI/TUI/自动化等无
@@ -21,6 +24,7 @@ import type { ToolContext } from '../toolTypes.js';
 import type { Tool } from '../../core/types.js';
 import { presetOf } from '../../core/presetTable.js';
 import { saveCardWidget, WIDGET_EDITS_PARAM, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget.js';
+import { RENDER_RECEIPTS_CAP, registerRenderReceipt } from '../../services/renderReceipts.js';
 
 /** GUI 客户端面(routes/runs.ts CLIENT_TAG_RE 的子集;移动原生 App 见头注刻意排除)。 */
 const GUI_CLIENT_RE = /^(desktop|web)\//;
@@ -404,9 +408,16 @@ export const sketchProvider: ToolProvider = {
         if (html.length > MAX_SKETCH_HTML_CHARS) {
           return `Error: html too large (${html.length} chars, max ${MAX_SKETCH_HTML_CHARS}). Slim the card down or split it into multiple intelligent_ui_html calls.`;
         }
-        if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `HTML card rendered in the conversation. ${r}`);
-        // 渲染发生在前端:tool_result 事件(done 且非 Error)触发 SketchCard 从本调用的参数取 HTML 画卡。
-        return 'HTML card rendered in the conversation.';
+        // 渲染发生在前端:tool_result 事件(done 且非 Error)触发 SketchCard 从本调用的参数取 HTML 画卡 —— 这里只能说「收到了」。
+        // 报了回执能力的客户端会异步回报画没画成;只在卡确实会画出来时登记(报错的、只改小组件的 edits 都不画卡)。
+        const receipts = !!ctx.clientCapabilities?.includes(RENDER_RECEIPTS_CAP) && !!ctx.runId && !!ctx.toolCallId;
+        const accepted = (): string => {
+          if (!receipts) return 'HTML card accepted and sent to the conversation.';
+          registerRenderReceipt(ctx.runId!, ctx.toolCallId!, typeof args.title === 'string' ? args.title : undefined);
+          return 'HTML card accepted. It is loading in the conversation; the client reports if it fails to load.';
+        };
+        if (wantsWidget) return saveCardWidget(args, ctx, { entry: 'widget.html', title: args.title, content: toCardName(html) }).then((r) => r.startsWith('Error') ? r : `${accepted()} ${r}`);
+        return accepted();
       },
     },
   ],

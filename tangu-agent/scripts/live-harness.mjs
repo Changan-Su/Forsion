@@ -454,6 +454,7 @@ OPT_IN.add('visualplan'); // --only visualplan:统一部件拼一张「可用的
 KEYS.push('visualask', 'visualsdial', 'visualplan');
 OPT_IN.add('visualform'); KEYS.push('visualform'); // --only visualform:Luna 真机上的倒数日卡用 <form> 添加;产物 visualform.html 喂 desktop 的 LIVE_FORM_HTML=… npm run check:visualize 真点一次
 OPT_IN.add('iuilibs'); KEYS.push('iuilibs'); // --only iuilibs:HTML 卡的随包库(intelligent-ui-libs.v1)3D / 力导图 / 柱状图 × 不报能力 / 报能力;改 sketch.ts 的库说明 / visualize 技能后跑
+OPT_IN.add('iuireceipts'); KEYS.push('iuireceipts'); // --only iuireceipts:HTML 卡渲染回执 + 收尾前的一次修复(#1089);台架扮渲染端回执,改 renderReceipts / sketch.ts 的确认文案 / agentLoop 收尾边界后跑
 OPT_IN.add('iuilibsmore'); KEYS.push('iuilibsmore'); // --only iuilibsmore:同样两条腿看 chart.js / gsap / d3 树状图的效果,只记录、不当门禁
 OPT_IN.add('emoji'); // Three real-model rounds; run explicitly when session icons change.
 OPT_IN.add('plugin'); // 隔离 home 里放夹具插件 —— 只在显式跑它时放,别让多出来的工具改了别的场景的工具表。
@@ -1977,6 +1978,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           // 10-20 HTML 卡改名:带 intelligent-ui.v2 的客户端收到的叫 intelligent_ui_html,不带的还叫 sketch(见引擎 htmlCardNameFor)。
           // 台架判定一律按 sketch 记,各场景的判据不用跟着改;事件里真名是哪个由引擎单测钉着。
           if (p.name === 'intelligent_ui_html') p.name = 'sketch';
+          // 场景扮渲染端(iuireceipts):工具结果一到就交给场景(它按 HTML 卡回渲染回执);缺省没有,老场景不受影响
+          if (e.type === 'tool_result' && opts.onToolResult) await opts.onToolResult(p, ev);
           // firstTokenMs = 首个正文 token(语音能开口念的时刻);ttftMs 还含 reasoning/tool_stream
           if (e.type === 'token' || e.type === 'reasoning' || e.type === 'tool_stream') { if (ev.ttftMs == null) ev.ttftMs = Date.now() - t0; if (e.type === 'tool_stream' && p.name) (ev.streamAt ||= {})[p.name] ??= Date.now() - t0; if (e.type === 'token') { ev.tokens += 1; ev.streamed += String(p.delta || ''); if (ev.firstTokenMs == null) ev.firstTokenMs = Date.now() - t0; if (opts.onToken) await opts.onToken(p, runId, ev); } }
           // toolArgs:参数原文(control 场景要看 B 腿的 run_bash 到底跑了什么命令 —— 只记工具名的话事后只看得见「run_bash」)。
@@ -2047,7 +2050,7 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
           else if (e.type === 'team_member') (p.phase === 'start' ? ev.group.starts : ev.group.ends).push({ slug: String(p.slug || '?'), seq: e.seq, runId: p.runId || null, sessionId: p.sessionId || null, messageId: p.messageId });
           else if (e.type === 'cache_probe') ev.probes.push(p); // 双闸开着才有(TANGU_CACHE_PROBE=1 + agentConfig.cacheProbe)
           // 只收压缩相关的 status(llm_call/generating 每帧都发,全收会把 ev 撑大);autocompact 场景据此判「压了、落库了」
-          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result', 'completion_audit', 'plan_submit_nudge', 'verify_failed'].includes(p.phase)) {
+          else if (e.type === 'status' && ['context_info', 'compacting', 'compacted', 'compaction_budget', 'compaction_skipped', 'tool_failure_loop', 'action_delivery_nudge', 'sketch_delivery_nudge', 'ui_document_recovery', 'ui_render_repair', 'describing_images', 'masked', 'model_fallback', 'llm_retry', 'llm_wait_network', 'llm_network_back', 'llm_queue', 'reasoning_dropped', 'length_resume', 'creation_card_nudge', 'creation_card_nudge_result', 'completion_audit', 'plan_submit_nudge', 'verify_failed'].includes(p.phase)) {
             // 收尾补催:记下催的那一刻已经直播了多少字、调过几次工具,场景据此切出「催之前那条回复」和「催之后那一发」(12-08)
             if (/_nudge$|^completion_audit$|^verify_failed$/.test(p.phase)) { p.streamedAt = ev.streamed.length; p.toolIdx = ev.toolCalls.length; }
             ev.statuses.push(p);
@@ -3737,6 +3740,74 @@ try {
     ['sort', '用动画演示快速排序：每一步高亮正在比较的两个数，交换时有移动动画，能暂停、单步。', null],
     ['treemap', '用矩形树图展示一个前端项目 node_modules 里各个包的体积占比，点一块能下钻看它里面的子包。数据可以模拟。', null],
   ]));
+
+  // iuireceipts(12-11,#1089 IUI-05):HTML 卡的渲染回执与收尾前的一次修复。台架不跑真渲染器,扮成渲染端:声明 intelligent-ui-receipts.v1
+  // (加平常桌面会报的那几个),HTML 卡的 tool_result 一到就 POST /agent/runs/:runId/inquiries/rr_<callId>。四条腿(--iuireceipts-legs 选):
+  //   ok   = 回 ready → 收尾不回灌(没有 ui_render_repair)、只画一张;确认文案说「accepted」不说「rendered」;
+  //   err  = 第一张回 error(runtime、getContext 那句)→ 恰好一次 ui_render_repair、模型重画第二张,第二张回 ready → 收尾,没有第三张;
+  //   late = 什么都不回(引擎有界地等 ≤3s)→ done 之后再补一条 error → 410,之后这个会话不再起新 run、run 仍是 done;
+  //   neg  = 不报回执能力(负对照腿)→ 不登记(回执 410)、不等、不修,确认文案不说「rendered」。
+  // 旧代码当负对照(--kind base):确认文案还是「rendered」、不回灌 → ok / err 必红。
+  await scenario('iuireceipts', 'iuireceipts HTML 卡渲染回执:ready / error 修复一次 / 迟到 410 / 不报能力', async () => {
+    const RECEIPTS = 'intelligent-ui-receipts.v1';
+    const DESKTOP_CAPS = ['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'];
+    const legs = String(opt('iuireceipts-legs', 'ok,err,late,neg')).split(',').map((x) => x.trim()).filter(Boolean);
+    const Q = '用一张可交互的 HTML 卡片画一个 canvas 速度表盘：指针跟着下面的滑杆在 0–200 km/h 之间转动，刻度每 20 一格。';
+    const ERR = { phase: 'error', stage: 'runtime', message: "TypeError: Cannot read properties of null (reading 'getContext')", count: 1, rev: 0 };
+    const postReceipt = async (runId, callId, body) => {
+      const r = await fetch(`${base}/agent/runs/${encodeURIComponent(runId)}/inquiries/${encodeURIComponent(`rr_${callId}`)}`, {
+        method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      }).catch(() => null);
+      return r ? r.status : 'network';
+    };
+    const rows = [];
+    for (const leg of legs) {
+      const caps = leg === 'neg' ? DESKTOP_CAPS : [...DESKTOP_CAPS, RECEIPTS];
+      const sid = `live-iuireceipts-${leg}-${Date.now()}`;
+      const posts = []; // { callId, phase, status }
+      let cardIdx = 0;
+      const onToolResult = async (p, ev) => {
+        if (p.name !== 'sketch' || p.isError) return;
+        const callId = String(p.id || '');
+        const reply = leg === 'ok' ? { phase: 'ready', rev: 0 }
+          : leg === 'err' ? (cardIdx === 0 ? ERR : { phase: 'ready', rev: 0 })
+            : leg === 'neg' ? ERR
+              : null; // late:客户端一直不回
+        cardIdx++;
+        if (!reply) return;
+        posts.push({ callId, phase: 'first-visible', status: await postReceipt(ev.runId, callId, { phase: 'first-visible', rev: 0 }) });
+        posts.push({ callId, phase: reply.phase, status: await postReceipt(ev.runId, callId, reply) });
+      };
+      const ev = await run(sid, Q, 300_000, {}, 'desktop/2.14.5', undefined, undefined, undefined, { clientCapabilities: caps, onToolResult });
+      const cards = ev.toolResults.filter((t) => t.name === 'sketch' && !t.isError);
+      const repairs = ev.statuses.filter((p) => p.phase === 'ui_render_repair').length;
+      const texts = cards.map((t) => String(t.result || ''));
+      const saysRendered = texts.some((t) => /rendered/i.test(t));
+      let late = null;
+      if (leg === 'late' && ev.done) {
+        const lastCard = cards[cards.length - 1];
+        const status = lastCard ? await postReceipt(ev.runId, lastCard.id, ERR) : 'no-card';
+        await new Promise((r) => setTimeout(r, 4000));
+        const runsAfter = asList(await api(`/agent/runs?session_id=${sid}`).catch(() => []), 'runs');
+        late = { status, runs: runsAfter.map((r) => ({ id: r.id, status: r.status })) };
+      }
+      const okPosts = posts.filter((x) => x.status === 200).length;
+      const pass = !ev.error && ev.done && cards.length > 0 && !saysRendered && (
+        leg === 'ok' ? repairs === 0 && cards.length === 1 && okPosts === 2
+          : leg === 'err' ? repairs === 1 && cards.length === 2 && okPosts === 4
+            : leg === 'late' ? repairs === 0 && late?.status === 410 && late.runs.length === 1 && late.runs[0].status === 'done'
+              : /* neg */ repairs === 0 && posts.every((x) => x.status === 410) && texts.every((t) => t === 'HTML card accepted and sent to the conversation.'));
+      cards.forEach((t, i) => { const a = ev.toolArgs.find((x) => x.id === t.id); if (a) writeFileSync(join(OUT, `iuireceipts-${leg}-${i}.html`), (() => { try { return JSON.parse(a.arguments || '{}').html || ''; } catch { return ''; } })()); });
+      rows.push({ leg, pass, q: Q, caps, content: ev.content, done: ev.done, error: ev.error, toolCalls: ev.toolCalls, cards: cards.length, repairs, posts, late, toolTexts: texts, tokens: tokensOf(ev), wallMs: ev.wallMs });
+    }
+    writeFileSync(join(OUT, 'iuireceipts-evidence.json'), JSON.stringify(rows, null, 2));
+    return {
+      ok: rows.length > 0 && rows.every((r) => r.pass),
+      detail: rows.map((r) => `${r.pass ? '✓' : '✗'} ${r.leg}: 卡 ${r.cards} 张, 修复 ${r.repairs} 次, 回执 [${r.posts.map((x) => `${x.phase}:${x.status}`).join(' ') || '无'}]${r.late ? `, 迟到回执 ${r.late.status}, run ${r.late.runs.map((x) => x.status).join('/')}` : ''}${r.error ? `, 错误 ${r.error}` : ''}`).join('; '),
+      output: rows.map((r) => `【${r.leg}】工具:${r.toolCalls.join(',') || '无'}\n确认文案:${r.toolTexts.join(' | ') || '无'}\n${r.content}`).join('\n\n'),
+      toolCalls: rows.flatMap((r) => r.toolCalls), tokens: rows.reduce((n, r) => n + (r.tokens || 0), 0),
+    };
+  });
 
   // visualsdial(10-09):用户把可视化调到 less / off(渲染端 ui_settings 快照,键 visuals)。off → 工具与段都不在(系统提示里没有
   // 「## Visual cards」、模型调不到 sketch);less → 段还在、另注一句「只认明确要求」,一道「比较」题(隐式信号)模型不该画。
