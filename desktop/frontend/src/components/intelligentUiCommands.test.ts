@@ -154,6 +154,13 @@ describe('addTodos', () => {
     expect(human.rows).toHaveLength(4)
     expect(unique(human.rows)).toBe(true)
     expect(human.rows[0].id).toBe('theirs')
+    expect(r).toMatchObject({ added: 0, kept: 3 }) // counted on the replay that reached the disk, not on this window's stale copy
+  })
+
+  it('strips control, zero-width and bidi characters from model-written labels', async () => {
+    const r = await addTodos({ identity: ID, items: [{ id: 'x', label: 'Pay\u202Erent\u200B\u0007 now' }] })
+    expect(r.status).toBe('success')
+    expect(human.rows.map((row) => row.cells.name)).toEqual(['Pay rent now'])
   })
 
   it('a write that keeps failing is unknown, not an error; retrying the same action later adds nothing twice', async () => {

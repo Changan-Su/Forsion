@@ -14,7 +14,7 @@ import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { CarryFromLine, CarryHistoryLine, CarryStatusLine, useCardCarry, type CardCarry } from './intelligentUiCarry'
 import { Checklist, planListKey, planOf, planText, PlanReady, PlanRow, usePlanFocus, type ListMode, type PlanList } from './intelligentUiPlan'
-import { addTodos, probeTodos, todoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
+import { addTodos, probeTodos, useTodoCommandAvailable, type UICommandTarget, type UITodoItem } from './intelligentUiCommands'
 import { reducedMotion } from '@lcl/engine'
 
 registerMessages({
@@ -92,7 +92,8 @@ export function IntelligentUi({ event, live, stateScope, onAsk, onCompose, actio
   const key = stateKey ?? chatKey
   // Mounted once per call and document: the storage key may change under it (a chat card saved as a widget, #1090 07a).
   // Same card action, same to-do rows, whichever message id or storage key the card is shown under (#1086 03b).
-  const actionIdentity = actionScope ? JSON.stringify([actionScope, event.id, doc.id]) : undefined
+  // Content too: some providers and the text fallback reuse call ids across turns (call_0, call_fb_0), and a revised card keeps its ids.
+  const actionIdentity = actionScope && current.complete ? JSON.stringify([actionScope, event.id, doc.id, contentKey(JSON.stringify(doc))]) : undefined
   return <NativeDocument key={uiStateKey('', event.id, doc.id)} handOffFrom={stateKey && chatKey !== stateKey ? chatKey : undefined} doc={doc} complete={current.complete} live={live && !event.done} stateKey={key} onAsk={onAsk} onCompose={onCompose} actionIdentity={actionIdentity} head={head} records={records} carry={carry} sessionId={sessionId} />
 }
 
@@ -251,7 +252,7 @@ function TodoCommand({ action, identity, ready, items, allIds }: { action: Extra
   const { t } = useI18n()
   const [st, setSt] = useState<TodoPhase>({ phase: 'idle' })
   const running = useRef(false)
-  const available = !!identity && todoCommandAvailable()
+  const available = useTodoCommandAvailable() && !!identity
   const idsKey = allIds.join('\u0000')
   useEffect(() => {
     if (!ready || !available || !identity) return
@@ -272,7 +273,8 @@ function TodoCommand({ action, identity, ready, items, allIds }: { action: Extra
       : r.status === 'unknown' ? { phase: 'unknown', ids } : { phase: 'error', reason: r.reason })
   }
   const check = (ids: string[]): Promise<void> => settle({ phase: 'checking' }, () => probeTodos({ identity: identity!, itemIds: ids }), p =>
-    p.status === 'found' ? { phase: 'there', count: p.found, target: p.target } : p.status === 'none' ? { phase: 'error', reason: 'not-saved' } : { phase: 'unknown', ids })
+    // Some but not all of them there is not saved: pressing again adds only the missing ones.
+    p.status === 'found' && p.found >= ids.length ? { phase: 'there', count: p.found, target: p.target } : p.status === 'unknown' ? { phase: 'unknown', ids } : { phase: 'error', reason: 'not-saved' })
   const busy = st.phase === 'saving' || st.phase === 'checking'
   const line = st.phase === 'saving' ? t('iui.todo.saving') : st.phase === 'checking' ? t('iui.todo.checking')
     : st.phase === 'saved' ? (st.kept ? t('iui.todo.savedSome', { added: st.added, kept: st.kept, target: st.target.name }) : t('iui.todo.saved', { count: st.added, target: st.target.name }))
@@ -449,7 +451,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
         : action.kind === 'set' ? <button type="button" key={action.id} disabled={live || !complete || (action.disabled !== undefined && (() => { const c = env.cell(action.disabled); return !c.ok || truthy(c.value) })())} onClick={() => runSteps(action.steps)}>{action.label}</button>
         // Fills the message box and stops there. The card's changes ride along when the user sends (03a ui_state), not in the text.
         : action.kind === 'compose' ? <button type="button" key={action.id} disabled={!complete || !onCompose || live} title={t('iui.compose')} onClick={() => onCompose?.(action.prompt)}><PencilLine size={14} />{action.label}</button>
-        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, block.id, action.id])} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
+        // Keyed by the checklist, not the button: two buttons on one list (remaining / all, or repeated) share row ids.
+        : action.kind === 'command' ? <TodoCommand key={action.id} action={action} identity={actionIdentity && JSON.stringify([actionIdentity, action.checklist])} ready={complete && !live} items={todoItems(action)} allIds={todoItems({ ...action, items: 'all' }).map(i => i.id)} />
         // Same chip as the suggestions under an answer: it sends a visible user message.
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out

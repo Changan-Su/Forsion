@@ -62,6 +62,11 @@ export async function todoRowId(identity: string, itemId: string): Promise<strin
 export function todoCommandAvailable(): boolean {
   return currentPlatform() === 'desktop' && !!usePageStore.getState().vaultRoot
 }
+/** The same, for a component: follows the vault, so a card drawn before the vault is restored enables itself (and probes) once it is. */
+export function useTodoCommandAvailable(): boolean {
+  const vault = usePageStore((s) => s.vaultRoot)
+  return currentPlatform() === 'desktop' && !!vault
+}
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
@@ -131,7 +136,8 @@ function normalizeItems(items: UITodoItem[]): UITodoItem[] {
   const out: UITodoItem[] = []
   for (const it of Array.isArray(items) ? items : []) {
     if (!it || typeof it.id !== 'string' || !it.id || seen.has(it.id)) continue
-    const label = Array.from(String(it.label ?? '').replace(/\s+/g, ' ').trim()).slice(0, LABEL_MAX).join('').trim()
+    // Model-written text going into the user's calendar: no control, zero-width or bidi-override characters (same set as the engine's sanitizers).
+    const label = Array.from(String(it.label ?? '').replace(/[\u0000-\u001F\u007F\u200B-\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, LABEL_MAX).join('').trim()
     if (!label) continue
     seen.add(it.id)
     out.push({ id: it.id, label })
@@ -179,16 +185,19 @@ export async function addTodos(input: { identity: string; items: UITodoItem[]; d
   const day = input.date ?? fmtStamp(startOfDay(new Date()), true)
   const dateCol = member.dateCol
   const nameCol = member.db.columns[0]
-  const before = new Set(entry.data.rows.map((r) => r.id))
-  const added = rows.filter((r) => !before.has(r.id)).length
+  // Counted inside the function, reset on every run: its last run is the one applied to what is on disk (a CAS replay after
+  // another device wrote the same rows adds nothing, and the card must not say it added them).
+  let added = 0
   const append = (d: DbFile): DbFile => {
     // This check must live inside the function: dbStore replays it on the latest disk data after a CAS conflict
     // (another device may already have written these rows) and after an external change.
     const have = new Set(d.rows.map((r) => r.id))
     let out = d
+    added = 0
     for (const r of rows) {
       if (have.has(r.id)) continue
       have.add(r.id)
+      added++
       const cells: Record<string, CellValue> = { [dateCol]: day }
       if (nameCol && !(nameCol.id in cells)) cells[nameCol.id] = r.label
       out = { ...out, rows: [...out.rows, { id: r.id, cells: { ...cells, ...newRowCells(out) } }] }
