@@ -155,7 +155,8 @@ export function createMobileAmadeusBridge(cfg?: { apiBase?: () => string; getTok
       await ensureVault()
       const io = vault.pageIO(pagePath)
       if (!(await io.exists(pageFileName(pagePath)))) throw new Error(`note not found: ${pagePath}`)
-      return loadPage(io, pagePath, nowIso())
+      // 只读:旧格式迁移 / 补号只在内存里做,不写不删(与桌面 page:read 同契约)。
+      return loadPage(io, pagePath, nowIso(), { createIfMissing: false, persist: false })
     },
     newPage: async (pagePath) => {
       await ensureVault()
