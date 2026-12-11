@@ -70,6 +70,9 @@ const swallow = (e: React.SyntheticEvent): void => {
 
 const boardName = (target: string): string => (target.split('/').pop() || target).replace(/\.excalidraw(\.md)?$/i, '')
 
+/** 卡宽低于它时工具岛(约 300px,居中)和右上的「完成」会撞上:实测 464px 宽时重叠 18px。 */
+const NARROW_W = 560
+
 export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResize }: {
   target: string
   pagePath: string
@@ -108,14 +111,31 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
   const autoH = ok ? autoCardHeight(entry?.scene?.elements as ReadonlyArray<ElementLike> | undefined, width) : 0
   const h = dragH ?? height ?? frozen ?? autoH
 
+  /** 每进一次编辑 +1:上一次「点卡外退出」排队的放开冻高,不许放掉这一次的。 */
+  const freezeSeq = useRef(0)
   const enter = useCallback((): void => {
     if (!canEdit) return
+    freezeSeq.current++
     setFrozen(cardRef.current?.offsetHeight || null)
     setEditing(true)
   }, [canEdit])
-  const exit = useCallback((): void => {
+  /** 退出编辑。afterClick:点卡外退出时,卡高(冻住的那个)要等这一下点击走完再放开 —— 放早了卡片当场按新内容长高,
+   *  抬起与 click 落到已经挪位的正文上(点的是待办勾选框就点空了)。 */
+  const exit = useCallback((afterClick = false): void => {
     setEditing(false)
-    setFrozen(null)
+    if (!afterClick) { setFrozen(null); return }
+    let done = false
+    const seq = freezeSeq.current
+    const release = (): void => {
+      if (done) return
+      done = true
+      window.removeEventListener('click', onClick, true)
+      window.clearTimeout(timer)
+      requestAnimationFrame(() => { if (freezeSeq.current === seq) setFrozen(null) })
+    }
+    const onClick = (): void => { window.setTimeout(release, 0) }
+    window.addEventListener('click', onClick, true)
+    const timer = window.setTimeout(release, 1000) // 拖出去 / 按下后没有 click(右键、拖选)时兜底
   }, [])
   const exitRef = useRef(exit)
   exitRef.current = exit
@@ -136,24 +156,34 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
       else if (tries++ < 120) raf = requestAnimationFrame(focus)
     }
     focus()
-    // Esc 的判定在卡片的 React onKeyDown(冒泡)里做:引擎自己消化掉的 Esc(取消选中 / 退出非选择工具)会停止冒泡,
-    // 到不了卡片 —— 于是第一下取消选中、第二下才退出编辑。这里(捕获相位)只先记下「按下那一刻引擎弹层开着 / 正在写字」:
-    // 弹层可能在冒泡途中就被引擎关掉,轮到卡片时已经看不见了。
+    // Esc:捕获相位只先记下「按下那一刻引擎弹层开着 / 正在写字」(弹层可能在冒泡途中就被引擎关掉,冒泡时已经看不见了)。
     const onKey = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.isComposing) return
       const tg = e.target instanceof HTMLElement ? e.target : null
       const typing = !!tg && !outsideCard(tg, card) && (tg.tagName === 'TEXTAREA' || tg.tagName === 'INPUT' || tg.tagName === 'SELECT' || tg.isContentEditable)
       if (typing || engineLayerOpen(card)) escBlocked.add(e)
     }
+    // 退出的判定在 window 冒泡相位:引擎自己消化掉的 Esc(取消选中 / 退出非选择工具)停止冒泡,到不了这里 ——
+    // 于是第一下取消选中、第二下才退出;引擎只 preventDefault 的也不算。焦点掉到 body 上(关掉取色器之后)照样收得到。
+    const onEscBubble = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented || escBlocked.has(e)) return
+      const tg = e.target
+      const ours = tg === document.body || tg === document.documentElement || tg === document || (tg instanceof Element && !outsideCard(tg, card))
+      if (!ours) return
+      e.preventDefault()
+      exitRef.current()
+    }
     // 点卡外:document 捕获相位(画布的 pointerdown 在 Board 上被 stopPropagation 了),引擎挂到 body 上的弹层不算外。
     const onDown = (e: PointerEvent): void => {
-      if (outsideCard(e.target, card)) exitRef.current()
+      if (outsideCard(e.target, card)) exitRef.current(true)
     }
     window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keydown', onEscBubble)
     document.addEventListener('pointerdown', onDown, true)
     return () => {
       cancelAnimationFrame(raf)
       window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keydown', onEscBubble)
       document.removeEventListener('pointerdown', onDown, true)
     }
   }, [editing])
@@ -214,14 +244,11 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
         data-editing={editing || undefined}
         data-phone={phone || undefined}
         data-ro={readOnly || undefined}
+        // 窄卡:居中的引擎工具岛会伸到右上角,「完成」挪到右下角(撤销 / 重做在左下,把手在正中)
+        data-narrow={width > 0 && width < NARROW_W ? '' : undefined}
         style={{ height: h || undefined }}
         // 编辑态:画布里的点击(工具岛按钮、属性面板)别冒到 ProseMirror,否则它按坐标改选区、露出源码行。
         onMouseDown={editing ? (e) => e.stopPropagation() : swallow}
-        onKeyDown={editing ? (e) => {
-          if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.defaultPrevented || escBlocked.has(e.nativeEvent)) return
-          e.preventDefault()
-          exit()
-        } : undefined}
       >
         {/* 预览 ↔ 编辑换 key 重挂:Xuan 的 embed 档在新挂载时按全部内容适配一次,宿主尺寸不变(两态同高)= 画面不跳;
             卸载即冲刷(Board 的卸载 effect)= 退出即保存;重挂顺带清掉工具、选区与查看 / 禅模式。 */}
@@ -250,7 +277,7 @@ export function DrawingCard({ target, pagePath, readOnly, height, onOpen, onResi
           </div>
         )}
         {editing && (
-          <button type="button" className="amx-drawcard-chip amx-drawcard-done" onMouseDown={swallow} onClick={exit}>
+          <button type="button" className="amx-drawcard-chip amx-drawcard-done" onMouseDown={swallow} onClick={() => exit()}>
             {t('drawcard.done')}
           </button>
         )}

@@ -37,6 +37,7 @@
   z-index: 2;
 }
 .am-app .amx-drawcard[data-ro] .amx-drawcard-chips { right: 8px; }
+.am-app .amx-drawcard[data-narrow] .amx-drawcard-done { top: auto; bottom: 12px; right: 12px; }
 .am-app .amx-drawcard-chips {
   display: flex;
   gap: 6px;

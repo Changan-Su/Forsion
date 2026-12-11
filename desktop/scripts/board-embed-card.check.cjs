@@ -174,8 +174,11 @@ async function shoot(p, name) {
     await p.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
     await p.waitForTimeout(700)
     const boxEdit = await blueBox(p)
-    check('B7 进编辑画面不跳(浅蓝框位置 / 大小差 ≤ 3px)', !!boxPreview && !!boxEdit && ['x', 'y', 'w', 'h'].every((k) => Math.abs(boxPreview[k] - boxEdit[k]) <= 3),
-      `${JSON.stringify(boxPreview)} → ${JSON.stringify(boxEdit)}`)
+    // 画面不跳靠 Xuan 的 embed 档(新挂载按内容适配一次)。renderer 还是 npm 0.1.0 时编辑态是整套界面、从 100% 起,这条不断言。
+    if (renderer > 0) {
+      check('B7 进编辑画面不跳(浅蓝框位置 / 大小差 ≤ 3px)', !!boxPreview && !!boxEdit && ['x', 'y', 'w', 'h'].every((k) => Math.abs(boxPreview[k] - boxEdit[k]) <= 3),
+        `${JSON.stringify(boxPreview)} → ${JSON.stringify(boxEdit)}`)
+    } else console.log(`SKIP  B7 进编辑画面不跳(renderer 无 embed 档)  | ${JSON.stringify(boxPreview)} → ${JSON.stringify(boxEdit)}`)
     const after2 = await p.evaluate((s) => {
       const c = document.querySelector(s)
       return { ed: c.hasAttribute('data-editing'), src: !!document.querySelector('.unified-embed-line-src'), y: Math.round(c.getBoundingClientRect().y), focus: c.contains(document.activeElement), done: c.querySelector('.amx-drawcard-done')?.textContent }
@@ -269,15 +272,35 @@ async function shoot(p, name) {
       await p.keyboard.press('Escape')
       await p.waitForTimeout(250)
       check('D3b 取色器开着时 Esc 只关取色器,不退出', await editing(p))
+      // 取色器关掉后焦点可能掉在 body 上:Esc 照样要退得出去(选中着的元素先被取消选中)
+      for (let i = 0; i < 3 && (await editing(p)); i++) { await p.keyboard.press('Escape'); await p.waitForTimeout(200) }
+      check('D3c 取色器关掉后再按 Esc 能退出编辑', !(await editing(p)), `焦点 ${await p.evaluate(() => document.activeElement?.tagName + '.' + String(document.activeElement?.className).slice(0, 30))}`)
+      const r4 = await cardRect(p)
+      await p.mouse.dblclick(r4.x + r4.w / 2, r4.y + 30)
+      await p.waitForTimeout(600)
     } else {
       check('D3a 取色器打开(S 键)', false, '没找到取色器弹层')
     }
     await exitCase('D3 点卡外', async () => {
       const t = await p.evaluate(() => Date.now())
-      const para = await p.evaluate(() => { const el = [...document.querySelectorAll('.ProseMirror p')].find((x) => x.textContent.includes('第 2 行')); const r = el.getBoundingClientRect(); return { x: r.x + 20, y: r.y + r.height / 2 } })
+      const para = await p.evaluate(() => {
+        const el = [...document.querySelectorAll('.ProseMirror p')].find((x) => x.textContent.includes('第 2 行'))
+        // 那段在卡下面,先滚进视口(视口外的坐标点不到它)
+        const r0 = el.getBoundingClientRect()
+        if (r0.bottom > innerHeight - 40) document.querySelector('.amx-pane').scrollTop += r0.bottom - (innerHeight - 120)
+        const r = el.getBoundingClientRect()
+        // 按下到 click 这段里,被点的那段正文不许挪(退出时卡高当场放开 = 卡片长高、正文下移,click 落空)
+        window.__clickY = {}
+        const at = (k) => () => { window.__clickY[k] = Math.round(el.getBoundingClientRect().y) }
+        window.addEventListener('pointerdown', at('down'), { capture: true, once: true })
+        window.addEventListener('click', at('click'), { capture: true, once: true })
+        return { x: r.x + 20, y: r.y + r.height / 2 }
+      })
       await p.mouse.click(para.x, para.y)
       return t
     }, [40, 420])
+    const cy = await p.evaluate(() => ({ ...window.__clickY, caret: window.getSelection()?.anchorNode?.parentElement?.closest('p')?.textContent?.slice(0, 12) }))
+    check('D3d 点卡外退出:按下到 click 之间被点的正文不挪,光标落在被点的那段', cy.down === cy.click && /第 2 行/.test(cy.caret || ''), JSON.stringify(cy))
   })
 
   // ── D4 写字中按 Esc:让给引擎(收字),不退出 ──
@@ -322,8 +345,8 @@ async function shoot(p, name) {
     check('E2 改尺寸后编辑态保持、卡高 = 写进去的高', after.ed && !!m && after.h === Number(m[2]), JSON.stringify(after))
     const sized = await p.evaluate(() => window.__upage.writes.filter((w) => /Board\.excalidraw\.md\|\d+x\d+\]\]/.test(w.text)).length)
     check('E3 拖动中只改 style、不写 md;松手一次写回', mid.n === 0 || !/\|\d+x\d+\]\]/.test(await p.evaluate((i) => window.__upage.writes[i - 1]?.text || '', mid.n)), `拖动中 style.height=${mid.h} 拖动中 writes=${mid.n} 带尺寸的写=${sized}`)
-    await p.keyboard.press('Escape')
-    await p.waitForTimeout(300)
+    for (let i = 0; i < 2 && (await editing(p)); i++) { await p.keyboard.press('Escape'); await p.waitForTimeout(250) }
+    check('E4 拖完把手按 Esc 退出编辑', !(await editing(p)), `焦点 ${await p.evaluate(() => document.activeElement?.tagName + '.' + String(document.activeElement?.className).slice(0, 30))}`)
   })
   await p.close()
 
@@ -358,10 +381,48 @@ async function shoot(p, name) {
     await q.evaluate((s) => document.querySelector(s).scrollIntoView({ block: 'center' }), CARD)
     await q.waitForTimeout(300)
     const r = await cardRect(q)
+    // 手指在卡上上滑 = 滚笔记(手机不做原地编辑的理由:滑动必须留给笔记)
+    const top0 = await paneTop(q)
+    const cdp = await q.context().newCDPSession(q)
+    await cdp.send('Input.synthesizeScrollGesture', { x: Math.round(r.x + r.w / 2), y: Math.round(r.y + r.h / 2), yDistance: -200, gestureSourceType: 'touch', speed: 800 })
+    await q.waitForTimeout(500)
+    const top1 = await paneTop(q)
+    check('G3 手指在卡上滑动 → 笔记滚动', top1 > top0 + 50, `scrollTop ${top0} → ${top1}`)
+    await setPaneTop(q, top0)
+    await q.waitForTimeout(300)
     await q.touchscreen.tap(r.x + r.w / 2, r.y + r.h / 2)
     await q.waitForTimeout(400)
     const opened = await q.evaluate(() => window.__opened)
     check('G2 点一下 = 打开整页白板(openWikiLink 收到白板路径)、不进编辑', opened.length === 1 && opened[0] === 'Board.excalidraw.md' && !(await editing(q)), JSON.stringify(opened))
+    await q.close()
+  })
+
+  // ── H 窄卡(非触屏窄窗口)× 英文:编辑态的工具岛与「Done」不许撞 ──
+  await seg('H', async () => {
+    const q = await openPage(browser, '', { viewport: { width: 560, height: 760 } })
+    await q.evaluate(() => window.__upage.setLocale('en'))
+    await q.waitForTimeout(300)
+    await q.evaluate((s) => { const pane = document.querySelector('.amx-pane'); pane.scrollTop += document.querySelector(s).getBoundingClientRect().top - 120 }, CARD)
+    await q.waitForTimeout(300)
+    const r = await cardRect(q)
+    await q.mouse.move(r.x + r.w / 2, r.y + r.h / 2)
+    await q.waitForTimeout(400)
+    await shoot(q, 'narrow-en-2-hover')
+    await q.mouse.dblclick(r.x + r.w / 2, r.y + r.h / 2)
+    await q.waitForTimeout(900)
+    await q.mouse.move(r.x + 10, r.y + r.h + 40)
+    await q.waitForTimeout(300)
+    await shoot(q, 'narrow-en-3-edit')
+    const hit = await q.evaluate(() => {
+      const a = document.querySelector('.amx-drawcard-done')?.getBoundingClientRect()
+      const b = document.querySelector('.amx-drawcard .amx-toolbar, .amx-drawcard .App-toolbar')?.getBoundingClientRect()
+      const c = document.querySelector('.amx-drawcard').getBoundingClientRect()
+      return a && b ? { overlap: a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom, inside: a.left >= c.left && a.right <= c.right && a.top >= c.top && a.bottom <= c.bottom, done: [Math.round(a.left), Math.round(a.top)], bar: [Math.round(b.left), Math.round(b.right), Math.round(b.bottom)], w: Math.round(c.width) } : null
+    })
+    check('H1 窄卡(560 宽窗口)× 英文编辑态:「Done」不压工具岛、仍在卡内', !!hit && !hit.overlap && hit.inside, JSON.stringify(hit))
+    await q.keyboard.press('Escape')
+    await q.waitForTimeout(300)
+    check('H2 窄卡 Esc 照样退出', !(await editing(q)))
     await q.close()
   })
 
