@@ -43,6 +43,12 @@ const user32 = [
   '[DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();',
   '[DllImport("user32.dll")] public static extern bool AttachThreadInput(uint caller,uint other,bool attach);',
   '[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);',
+  '[StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }',
+  '[DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h,ref Point point);',
+  '[DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);',
+  '[DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);',
+  '[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h,uint flags);',
+  '[DllImport("user32.dll")] public static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr extra);',
   '[DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h,int attribute,out int value,int size);',
   '[DllImport("user32.dll")] public static extern void keybd_event(byte v,byte s,uint f,IntPtr e);',
   "'",
@@ -180,6 +186,16 @@ async function cloaking(pid, hwnd) {
   return Number(raw)
 }
 
+async function clickFixture(pid, hwnd) {
+  await native(targetGuard(pid, hwnd) + [
+    '$point=New-Object QA.Probe+Point; $point.x=110; $point.y=90',
+    "if (![QA.Probe]::ClientToScreen($window,[ref]$point) -or ![QA.Probe]::SetCursorPos($point.x,$point.y)) { throw 'Fixture point unavailable' }",
+    "if ([QA.Probe]::GetAncestor([QA.Probe]::WindowFromPoint($point),2) -ne $window) { throw 'The menu or desktop covers the owned fixture' }",
+    '[QA.Probe]::mouse_event(2,0,0,0,[UIntPtr]::Zero)',
+    '[QA.Probe]::mouse_event(4,0,0,0,[UIntPtr]::Zero)',
+  ].join('\n'))
+}
+
 async function compileReferenceFixture() {
   // A test-owned GUI executable keeps the HWND and PID stable across runner
   // images. Recent Windows updates can redirect Notepad.exe to another process.
@@ -228,6 +244,7 @@ async function measureVirtualDesktop(win, owner, primaryFixture, exe) {
   const doc = await startReferenceFixture(exe)
   try {
     assert.equal(await cloaking(doc.pid, doc.hwnd), 0)
+    if (await front() !== doc.hwnd) await clickFixture(doc.pid, doc.hwnd)
     await until(front, (hwnd) => hwnd === doc.hwnd, 'The newly launched test fixture needs the foreground')
     const reference = await win.evaluate(async (title) => {
       const { windows } = await window.tangu.appRefs.list()
