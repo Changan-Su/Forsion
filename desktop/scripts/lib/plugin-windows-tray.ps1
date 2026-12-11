@@ -44,9 +44,23 @@ function Read-Elements($container) {
       [Windows.Automation.Condition]::TrueCondition)) {
     $v = $item.Current
     if (!$v.IsOffscreen -and !$v.BoundingRectangle.IsEmpty -and ($v.Name -or $v.AutomationId)) {
-      @{ name = $v.Name; id = $v.AutomationId; class = $v.ClassName; pid = $v.ProcessId }
+      $rect = $v.BoundingRectangle
+      @{ name = $v.Name; id = $v.AutomationId; class = $v.ClassName; pid = $v.ProcessId; x = $rect.X; y = $rect.Y; width = $rect.Width; height = $rect.Height }
     }
   }
+}
+function Save-Diagnostics([string]$label, [object[]]$Windows) {
+  $dir = Join-Path $PWD 'outputs/desktop-window-native'
+  $data = @($Windows | ForEach-Object { Read-Elements $_ })
+  ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -LiteralPath (Join-Path $dir ($label + '.json'))
+  $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+  $bitmap = [Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
+  try {
+    $graphics = [Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size) }
+    finally { $graphics.Dispose() }
+    $bitmap.Save((Join-Path $dir ($label + '.png')),[Drawing.Imaging.ImageFormat]::Png)
+  } finally { $bitmap.Dispose() }
 }
 function Search-Windows([object[]]$Windows, [string[]]$Names) {
   foreach ($window in $Windows) {
@@ -95,30 +109,29 @@ if (!$icon) {
     }
   }
   if (!$overflow) {
-    $diagnostics = @($shellWindows | ForEach-Object { Read-Elements $_ })
-    ConvertTo-Json -InputObject $diagnostics -Depth 4 | Set-Content -LiteralPath (Join-Path $PWD 'outputs/desktop-window-native/tray-enumeration.json')
-    $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
-    $bitmap = [Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
-    try {
-      $graphics = [Drawing.Graphics]::FromImage($bitmap)
-      try { $graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size) }
-      finally { $graphics.Dispose() }
-      $bitmap.Save((Join-Path $PWD 'outputs/desktop-window-native/tray-diagnostic.png'),[Drawing.Imaging.ImageFormat]::Png)
-    } finally { $bitmap.Dispose() }
+    Save-Diagnostics ("tray-" + $Operation + "-bar") $shellWindows
     throw 'The Explorer notification overflow button was unavailable.'
   }
   Click-Item $overflow $shell.Id
   Start-Sleep -Milliseconds 500
-  $overflowWindows = foreach ($class in 'TopLevelWindowForOverflowXamlIsland','NotifyIconOverflowWindow') {
+  $overflowWindows = foreach ($class in 'TopLevelWindowForOverflowXamlIsland','NotifyIconOverflowWindow','XamlExplorerHostIslandWindow') {
     Read-Window ([ForsionTrayProbe]::FindWindowW($class,$null))
   }
-  $icon = Search-Windows (@($overflowWindows) + @(Owned-Windows $shell.Id)) @('Forsion')
+  $shellWindows = @($overflowWindows) + @(Owned-Windows $shell.Id)
+  $icon = Search-Windows $shellWindows @('Forsion', 'Forsion notification', 'Forsion - Running')
 }
-if (!$icon) { throw 'No visible Forsion notification icon.' }
+if (!$icon) {
+  Save-Diagnostics ("tray-" + $Operation + "-overflow") $shellWindows
+  throw 'No visible Forsion notification icon.'
+}
 Click-Item $icon $icon.Current.ProcessId -Right
 Start-Sleep -Milliseconds 500
-$menu = Search-Windows @(Owned-Windows $OwnerPid) @('Desktop windows')
-if (!$menu) { throw 'Native Forsion tray menu does not expose Desktop windows.' }
+$menuWindows = @(Owned-Windows $OwnerPid)
+$menu = Search-Windows $menuWindows @('Desktop windows')
+if (!$menu) {
+  Save-Diagnostics ("tray-" + $Operation + "-menu") $menuWindows
+  throw 'Native Forsion tray menu does not expose Desktop windows.'
+}
 Move-ToItem $menu $OwnerPid
 Start-Sleep -Milliseconds 600
 $labels = switch ($Operation) {
@@ -127,7 +140,10 @@ $labels = switch ($Operation) {
   'close' { @('Close "dw-probe · Pet"', 'Close "dw-probe"') }
 }
 $item = Search-Windows @(Owned-Windows $OwnerPid) $labels
-if (!$item) { throw ('The actual submenu action was unavailable: ' + ($labels -join ', ')) }
+if (!$item) {
+  Save-Diagnostics ("tray-" + $Operation + "-submenu") @(Owned-Windows $OwnerPid)
+  throw ('The actual submenu action was unavailable: ' + ($labels -join ', '))
+}
 $name = $item.Current.Name
 Click-Item $item $OwnerPid
 @{ action = $Operation; actualLabel = $name } | ConvertTo-Json -Compress
