@@ -29,7 +29,8 @@ export interface ThemeManifest {
   motionTheme?: string;
   /** 这套语言自带的配色(theme/skins.css 里的配色 id,如 'genesis2')。用户**选这套语言时**把主题色 / 背景色两轴切过去,
    *  换走时若两轴仍是它就还原成选之前的配色(theme/languagePalette.ts);期间用户仍可自己换配色。
-   *  颜色仍只写在配色轴里 —— 语言 CSS 照旧不许声明颜色(DESIGN §1 三轴不相交)。不认识的 id / custom 当没写。 */
+   *  颜色仍只写在配色轴里 —— 语言 CSS 照旧不许声明颜色(DESIGN §1 三轴不相交)。不认识的 id / custom 当没写。
+   *  **只对内置语言生效**(试用中,暂不对磁盘 / 商店主题开放)。 */
   palette?: string;
   /** 主题激活时懒加载的 Google Fonts(离线环境会静默失败,主题需有本地字体回退)。 */
   fonts?: { google?: string[] };

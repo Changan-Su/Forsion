@@ -47,8 +47,8 @@ export function SpaceAppearancePanel() {
     </select>} />
     <SettingsRow label={t('spaceAppearance.language')} control={<select aria-label={t('spaceAppearance.language')} value={appearance.lang ?? ''} onChange={(e) => {
       const lang = e.target.value || undefined
-      // 语言自带配色(Genesis 2.0):换过去两轴一起覆盖,换走时两轴仍是它就清回跟随全局
-      update({ lang, ...spacePaletteForLanguageSwitch(appearance.lang, lang, appearance.skin, appearance.bg) })
+      // 语言自带配色(Genesis 2.0):换过去两轴一起覆盖,换走时两轴仍是它就还原这个 Space 原先的覆盖
+      update({ lang, ...spacePaletteForLanguageSwitch(id, appearance.lang, lang, appearance.skin, appearance.bg) })
     }}>
       <option value="">{t('spaceAppearance.inherit')}</option>
       {appearance.lang && !languages.some((entry) => entry.manifest.id === appearance.lang) && <option value={appearance.lang}>{t('spaceAppearance.missing')}</option>}

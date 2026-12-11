@@ -205,7 +205,7 @@ function filesUnder(dir, out = []) {
   // 而且不会有任何东西变红(值仍然是合法颜色)。所以这条只能静态钉:两轴的键集必须不相交。
   const skinsCss = read('theme/skins.css').replace(/\/\*[\s\S]*?\*\//g, '')
   const axisKeys = { skin: new Set(), bg: new Set() }
-  for (const m of skinsCss.matchAll(/:root(?:\.dark)?\[data-(skin|bg)='[a-z]+'\]\s*\{([^}]*)\}/g)) {
+  for (const m of skinsCss.matchAll(/:root(?:\.dark)?\[data-(skin|bg)='[a-z0-9-]+'\]\s*\{([^}]*)\}/g)) { // id 可带数字(genesis2):写成 [a-z]+ 会整块漏查
     for (const d of m[2].matchAll(/(--[a-z0-9-]+)\s*:/g)) axisKeys[m[1]].add(d[1])
   }
   const overlap = [...axisKeys.skin].filter((k) => axisKeys.bg.has(k)).sort()

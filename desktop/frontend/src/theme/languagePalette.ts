@@ -11,10 +11,13 @@ import { getLanguage, hasSkin } from './registry'
 
 const STASH_KEY = 'forsion_theme_palette_before_lang'
 
-/** 语言自带的配色 id;磁盘 manifest 不可信,不认识的 id 与 custom 一律当没写。 */
+/** 语言自带的配色 id。**只认内置语言**(有 cssUrl 的 bundle 项):Genesis 2.0 还在试用,这个字段暂不对主题作者开放,
+ *  磁盘 / 商店主题写了也当没写(要开放时同步插件手册、内置 skill 与生态指南)。不认识的 id 与 custom 一律当没写。 */
 export function languagePalette(lang: string | undefined): string | undefined {
   if (!lang) return undefined
-  const id = getLanguage(lang)?.manifest.palette
+  const entry = getLanguage(lang)
+  if (!entry?.cssUrl) return undefined
+  const id = entry.manifest.palette
   return typeof id === 'string' && id !== 'custom' && hasSkin(id) ? id : undefined
 }
 
@@ -54,14 +57,33 @@ export function paletteForLanguageSwitch(prev: string, next: string, skin: strin
   return { skin, bg }
 }
 
-/** Space 外观:覆盖是稀疏的,换到带配色的语言就把两轴一起覆盖;换走时两轴仍是那套就清掉(回到跟随全局)。 */
+/** Space 外观:覆盖是稀疏的,换到带配色的语言就把两轴一起覆盖,原先的覆盖(可能是「跟随全局」)按 Space 存一份;
+ *  换走时两轴仍是那套就还原成存下的,没存过就清回跟随全局。 */
 export function spacePaletteForLanguageSwitch(
-  prevLang: string | undefined, nextLang: string | undefined, skin: string | undefined, bg: string | undefined,
+  spaceId: string, prevLang: string | undefined, nextLang: string | undefined, skin: string | undefined, bg: string | undefined,
 ): { skin: string | undefined; bg: string | undefined } {
   if (prevLang === nextLang) return { skin, bg }
-  const to = languagePalette(nextLang)
-  if (to) return { skin: to, bg: to }
+  const key = `${STASH_KEY}.${spaceId}`
   const from = languagePalette(prevLang)
-  if (from && skin === from && bg === from) return { skin: undefined, bg: undefined }
+  const to = languagePalette(nextLang)
+  const onFrom = !!from && skin === from && bg === from
+  const write = (v: { skin: string | null; bg: string | null } | null): void => {
+    try { if (v) localStorage.setItem(key, JSON.stringify(v)); else localStorage.removeItem(key) } catch { /* private mode */ }
+  }
+  if (to) {
+    if (!onFrom && !(skin === to && bg === to)) write({ skin: skin ?? null, bg: bg ?? null })
+    return { skin: to, bg: to }
+  }
+  if (onFrom) {
+    let saved: { skin: string | undefined; bg: string | undefined } = { skin: undefined, bg: undefined }
+    try {
+      const raw = JSON.parse(localStorage.getItem(key) || 'null') as { skin?: unknown; bg?: unknown } | null
+      const pick = (v: unknown): string | undefined => (typeof v === 'string' && hasSkin(v) ? v : undefined)
+      if (raw) saved = { skin: pick(raw.skin), bg: pick(raw.bg) }
+    } catch { /* 读不出:清回跟随全局 */ }
+    write(null)
+    return saved
+  }
+  if (from) write(null)
   return { skin, bg }
 }
