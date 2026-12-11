@@ -30,6 +30,15 @@ function Named-Child($container, [string]$name) {
   $condition = [Windows.Automation.PropertyCondition]::new($byName, $name, [Windows.Automation.PropertyConditionFlags]::IgnoreCase)
   $item = $container.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
   if ($item -and !$item.Current.IsOffscreen -and !$item.Current.BoundingRectangle.IsEmpty) { $item }
+  else {
+    foreach ($child in $container.FindAll([Windows.Automation.TreeScope]::Descendants,
+        [Windows.Automation.Condition]::TrueCondition)) {
+      $value = $child.Current
+      if (!$value.IsOffscreen -and !$value.BoundingRectangle.IsEmpty -and $value.Name.Trim() -eq $name) {
+        return $child
+      }
+    }
+  }
 }
 function Owned-Windows([int]$ProcessId) {
   $owned = [Windows.Automation.PropertyCondition]::new($byPid, $ProcessId)
