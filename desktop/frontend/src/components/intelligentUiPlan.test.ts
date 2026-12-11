@@ -3,7 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { IntelligentUi } from './IntelligentUi'
-import { planListKey, planOf, planText, type PlanList } from './intelligentUiPlan'
+import { PlanReady, planListKey, planOf, planText, type PlanList } from './intelligentUiPlan'
 import { deriveChecklist, emptyUIState, uiStateKey, writeUIState, type UIUserState } from './intelligentUiState'
 import { uiCardSignature, uiCardState } from './intelligentUiSnapshot'
 import { validateUIDocument, type UIDocument } from '../../../../tangu-agent/src/contracts/intelligentUi'
@@ -69,6 +69,9 @@ describe('Intelligent UI plan layout (#1097 design C)', () => {
     const phases = validateUIDocument({ ...week(3), id: 'phases', blocks: week(3).blocks.map(b => b.kind === 'checklist' ? { ...b, title: `Phase ${b.id}` } : b) })
     expect(planOf(listsOf(phases, emptyUIState()))?.days).toBe(false)
     expect(render(phases)).toContain('已完成 <b>0/12</b> · 3 组')
+    // The screen-reader announcement uses the same unit as the row.
+    const plan = planOf(listsOf(phases, emptyUIState()))!
+    expect(renderToStaticMarkup(createElement(PlanReady, { plan, lists: 3 }))).toContain('计划已更新：3 组，12 项')
     expect(planOf(listsOf(week(3), emptyUIState()))?.days).toBe(true)
   })
   it('opens a row in place from its stored display state', () => {

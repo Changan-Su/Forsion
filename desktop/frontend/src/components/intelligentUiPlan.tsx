@@ -25,6 +25,7 @@ registerMessages({
   'iui.plan.copy': { zh: '复制整份计划', en: 'Copy the whole plan' },
   'iui.plan.reset': { zh: '清空整份计划的勾选', en: 'Clear all checks in the plan' },
   'iui.plan.ready': { zh: '计划已更新：{lists} 天，{total} 项', en: 'Plan updated: {lists} days, {total} items' },
+  'iui.plan.readyLists': { zh: '计划已更新：{lists} 组，{total} 项', en: 'Plan updated: {lists} lists, {total} items' },
 })
 
 /** Below this many lists a card reads fine flat. */
@@ -120,7 +121,7 @@ export function PlanRow({ plan, lists, arriving, onCopy, onClear, canClear, stat
 /** Said once when a plan that was seen arriving is complete. */
 export function PlanReady({ plan, lists }: { plan: Plan; lists: number }): React.JSX.Element {
   const { t } = useI18n()
-  return <span className="iui-sr" role="status">{t('iui.plan.ready', { lists, total: plan.total })}</span>
+  return <span className="iui-sr" role="status">{t(plan.days ? 'iui.plan.ready' : 'iui.plan.readyLists', { lists, total: plan.total })}</span>
 }
 
 export type ListMode = 'flat' | 'focus' | 'row'
