@@ -3,6 +3,10 @@ name: probe-app-refs-windows
 
 on:
   workflow_dispatch:
+    inputs:
+      raw_hotkey:
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -12,9 +16,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
+        if: inputs.raw_hotkey != true
         with:
           node-version: 22
       - name: Build Forsion Desktop
+        if: inputs.raw_hotkey != true
         run: |
           npm ci --prefix desktop --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -23,6 +29,7 @@ jobs:
           npm run build --prefix desktop
           exit $LASTEXITCODE
       - name: Use both Ctrl keys in Forsion and in Notepad
+        if: inputs.raw_hotkey != true
         working-directory: desktop
         run: |
           $env:SHOT_DIR = Join-Path $PWD 'outputs/windows-appref-native'
@@ -30,6 +37,10 @@ jobs:
           git rev-parse HEAD | Set-Content "$env:SHOT_DIR/source-commit.txt"
           node scripts/app-refs-native-hotkey.check.cjs 2>&1 | Tee-Object -FilePath "$env:SHOT_DIR/run.log"
           exit $LASTEXITCODE
+      - name: Check Windows registration for physical modifier pairs
+        if: inputs.raw_hotkey == true
+        working-directory: desktop
+        run: powershell.exe -NoProfile -NonInteractive -STA -File scripts/lib/windows-register-ctrl-pair.ps1
       - uses: actions/upload-artifact@v7
         if: always()
         with:
