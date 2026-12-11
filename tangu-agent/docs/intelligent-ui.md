@@ -85,6 +85,16 @@
 保持禁用原始 HTML、内嵌图片、笔记嵌入、代码执行和链接预览请求。动态值在解析后替换，公式中的值转义为 TeX 文本，链接标签可动态变化，链接目标不能动态注入；异常编码的引用降级成文字。
 窄容器里的长公式在自身区域横向滚动。验证：`node desktop/scripts/intelligent-ui.e2e.cjs --reading-only`（先构建 desktop）。
 
+## 组件目录
+
+每种输入、资源、块与动作在 `src/contracts/intelligentUiCatalog.ts` 登记一次：模型读的 schema 文字（`contract`）、
+用在哪（`use`）、不用在哪（`avoid`）、宿主负责什么（`host`）、要客户端报什么（`gate`：文档版本 / 应用卡目录 / 额外能力）、
+一个最小示例。工具提示段的 schema 行、validator 认的块种类与报错里列的种类、v2 块集合都从这里读；validator 不认目录里没有的块。
+加一个组件 = 目录一条 + validator 解析分支 + `IntelligentUi.tsx` 的 `draw()` 分支；新组件要新能力时提示文字另开一段、
+只推给报了那个能力的客户端，已有客户端的提示逐字不动（金样 `src/tools/intelligentUiGolden.test.ts`）。
+漂移测试：`src/contracts/intelligentUiCatalog.test.ts`（示例按 gate 验过、低版本拒、提示里有 contract、技能里的 JSON 示例全过）与
+desktop `intelligentUiCatalog.test.ts`（每个块 / 动作种类真渲染出东西）。
+
 ## 内容、状态与流式
 
 文档含 `inputs`、`resources`、`blocks`，v2 另有 `state`、`derived`（排在 inputs 之后、blocks 之前，流式时区块上屏前
