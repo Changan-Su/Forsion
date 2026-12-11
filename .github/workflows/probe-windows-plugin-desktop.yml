@@ -12,7 +12,7 @@ on:
         description: Native clipboard or clipboard history
         type: choice
         default: native
-        options: [native, history, inventory, chrome]
+        options: [native, history, inventory, chrome, vscode]
   pull_request:
     paths:
       - '.github/workflows/probe-windows-plugin-desktop.yml'
@@ -36,7 +36,7 @@ permissions:
 
 jobs:
   native-clipboard:
-    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/qa-535-clipboard-native'
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/qa-535-vscode-native'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: 12
     steps:
@@ -64,6 +64,28 @@ jobs:
         if: inputs.probe == 'chrome'
         working-directory: desktop
         run: node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard chrome
+      - name: Verify the native VS Code editor on the isolated desktop
+        if: inputs.probe == 'vscode'
+        working-directory: desktop
+        run: |
+          $setupRoot = Join-Path $env:RUNNER_TEMP 'forsion-vscode-native'
+          $zip = Join-Path $env:RUNNER_TEMP 'forsion-vscode-native.zip'
+          New-Item -ItemType Directory -Path $setupRoot | Out-Null
+          Invoke-WebRequest 'https://update.code.visualstudio.com/latest/win32-x64-archive/stable' -UseBasicParsing -OutFile $zip
+          tar.exe -xf $zip -C $setupRoot
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the official VS Code archive.' }
+          $exe = Join-Path $setupRoot 'Code.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation(?:,|$)') {
+            throw 'The Microsoft signature on Code.exe could not be verified.'
+          }
+          [ordered]@{version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+            sha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe).Hash
+            publisher = $signature.SignerCertificate.Subject
+          } | ConvertTo-Json | Set-Content outputs/windows-dictation-clipboard/vscode-version.json
+          $env:FORSION_QA_CODE_EXE = $exe
+          node scripts/dictation-clipboard-native.cjs outputs/windows-dictation-clipboard vscode
+          exit $LASTEXITCODE
       - uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -71,7 +93,7 @@ jobs:
           path: desktop/outputs/windows-dictation-clipboard
 
   native-plugin:
-    if: github.ref_name != 'codex/qa-535-clipboard-native'
+    if: github.ref_name != 'codex/qa-535-vscode-native'
     runs-on: windows-2022
     timeout-minutes: 18
     steps:

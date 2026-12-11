@@ -378,6 +378,83 @@ async function verifyChrome() {
   }
 }
 
+async function verifyVSCode() {
+  const exe = process.env.FORSION_QA_CODE_EXE
+  assert.ok(exe && path.isAbsolute(exe), 'The runner must provide the verified VS Code executable')
+  const temporary = await fs.mkdtemp(path.join(process.env.RUNNER_TEMP, 'dictation-vscode-'))
+  const profile = path.join(temporary, 'profile')
+  const file = path.join(temporary, 'forsion-dictation-caret.txt')
+  const base = 'line above\nprefix [] suffix\nline below\n'
+  const spoken = '\u539f\u751f\u8bed\u97f3\uff0c\u4f60\u597d\uff01 \ud83c\udf89'
+  const expected = base.replace('[]', '[' + spoken + ']')
+  await fs.mkdir(path.join(profile, 'User'), { recursive: true })
+  await fs.writeFile(path.join(profile, 'User', 'settings.json'), JSON.stringify({
+    'files.autoSave': 'afterDelay', 'files.autoSaveDelay': 240, 'workbench.startupEditor': 'none',
+    'security.workspace.trust.enabled': false, 'telemetry.telemetryLevel': 'off',
+  }))
+  await fs.writeFile(file, base)
+  const code = spawn(exe, [
+    '--new-window', '--user-data-dir=' + profile, '--extensions-dir=' + path.join(temporary, 'extensions'),
+    '--disable-extensions', '--skip-add-to-recently-opened', '--skip-release-notes', '--skip-welcome',
+    '--goto', file + ':2:9',
+  ], { windowsHide: false, stdio: ['ignore', 'ignore', 'pipe'] })
+  let appLog = ''
+  code.stderr.setEncoding('utf8').on('data', data => { appLog = (appLog + data).slice(-5000) })
+  let worker
+  let inspect
+  const record = { mode: 'vscode-editor', beforeDocument: base, expected }
+  artifacts.push(record)
+  try {
+    await new Promise((resolve, reject) => { code.once('spawn', resolve); code.once('error', reject) })
+    const ps = args => promisify(execFile)(windowsPowerShell, [
+      '-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', ...args,
+    ], { windowsHide: true, timeout: 15000 }).then(r => r.stdout.trim())
+    const end = Date.now() + 45000
+    let window
+    do {
+      window = Number(await ps(['-Command', '$p=Get-Process -Id ' + code.pid +
+        " -ErrorAction SilentlyContinue; if ($p -and $p.MainWindowTitle -like '*forsion-dictation-caret.txt*') { $p.MainWindowHandle.ToInt64() }"]))
+      if (window > 0) break
+      await delay(190)
+    } while (Date.now() < end)
+    assert.ok(window > 0, 'VS Code did not open the isolated editor document')
+    const target = { pid: code.pid, window }
+    inspect = (action, args = []) => ps(['-File', path.join(__dirname, 'lib/dictation-chrome-fixture.ps1'),
+      '-BrowserPid', String(code.pid), '-BrowserWindow', String(window), '-Action', action, ...args]).then(JSON.parse)
+    record.activation = await inspect('activate')
+    record.focused = await inspect('read')
+    assert.equal(record.focused.password, false)
+    await provider('text', 'provider.seed')
+    record.clipboardBefore = await nativeContents()
+    assert.equal(record.clipboardBefore.text, prior)
+    worker = await rawWorker()
+    assert.deepEqual((await worker.call({ op: 'front' })).front, target)
+    record.response = await worker.call({ op: 'insert', target, text: spoken, quiet: 0.08, maxWait: 2, deadline: Date.now() + 12000 })
+    if (record.response.outcome === 'pasted') {
+      const end = Date.now() + 5500
+      while (Date.now() < end && await fs.readFile(file, 'utf8') === base) await delay(120)
+    }
+    record.actual = await fs.readFile(file, 'utf8')
+    record.clipboardAfter = await nativeContents()
+    record.foregroundAfter = (await worker.call({ op: 'front' })).front
+    assert.equal(record.response.outcome, 'pasted', JSON.stringify(record))
+    assert.equal(record.actual, expected)
+    assert.equal(record.clipboardAfter.text, prior)
+    assert.deepEqual(record.foregroundAfter, target)
+  } finally {
+    if (inspect) {
+      try {
+        await inspect('capture', ['-Screenshot', path.join(evidence, 'vscode-after.png')])
+      } catch (error) {
+        record.screenshotError = error.message
+      }
+    }
+    worker?.close()
+    if (code.pid && code.exitCode === null) code.kill()
+    await write('vscode-fixture.log', appLog)
+  }
+}
+
 async function main() {
   await fs.mkdir(evidence, { recursive: true })
   const editor = launch(['-File', path.join(__dirname, 'lib/dictation-test-editor.ps1'), evidence])
@@ -389,6 +466,11 @@ async function main() {
     await receipt('provider.ready')
     if (historyMode) {
       await runCase('real Windows history shows eligible insertion and excludes protected insertion', verifyHistory)
+      if (failures.length) process.exitCode = 1
+      return
+    }
+    if (process.argv[3] === 'vscode') {
+      await runCase('native dictation inserts at the exact caret in VS Code and restores the clipboard', verifyVSCode)
       if (failures.length) process.exitCode = 1
       return
     }

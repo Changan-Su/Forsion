@@ -1,4 +1,4 @@
-param([int]$BrowserPid,[long]$BrowserWindow,[ValidateSet('activate','address','content','read')][string]$Action,[int]$X,[int]$Y)
+param([int]$BrowserPid,[long]$BrowserWindow,[ValidateSet('activate','address','content','read','capture')][string]$Action,[int]$X,[int]$Y,[string]$Screenshot)
 
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_JOB -ne 'native-clipboard') {
@@ -10,6 +10,8 @@ using System;
 using System.Runtime.InteropServices;
 public static class DictationChromeFixture {
   [StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
+  [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left, top, right, bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect rect);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
@@ -72,6 +74,20 @@ if ($Action -eq 'content') {
   [DictationChromeFixture]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
   [DictationChromeFixture]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   Start-Sleep -Milliseconds 200
+}
+if ($Action -eq 'capture') {
+  $rect = New-Object DictationChromeFixture+Rect
+  if (![DictationChromeFixture]::GetWindowRect($owner, [ref]$rect)) { throw 'The owned editor rectangle was not available.' }
+  Add-Type -AssemblyName System.Drawing
+  $bitmap = New-Object Drawing.Bitmap ($rect.right - $rect.left), ($rect.bottom - $rect.top)
+  $graphics = [Drawing.Graphics]::FromImage($bitmap)
+  try {
+    $graphics.CopyFromScreen($rect.left, $rect.top, 0, 0, $bitmap.Size)
+    $bitmap.Save($Screenshot,[Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+  }
 }
 $field = [Windows.Automation.AutomationElement]::FocusedElement
 $value = $null
