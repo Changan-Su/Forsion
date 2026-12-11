@@ -275,6 +275,15 @@ async function main() {
       assert.equal(data.after.dibHash, data.before.dibHash)
     })
 
+    await runCase('explicit native DIB bytes survive Ctrl+V and clipboard restore', async () => {
+      const data = await stage('dib', 'dib')
+      assert.match(data.before.dibHash, /^[0-9A-F]{64}$/)
+      assert.equal(data.editor, transcript)
+      assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
+      assert.equal(data.after.dibHash, data.before.dibHash)
+      assert.equal(data.after.text, prior)
+    })
+
     await runCase('unreadable delayed Windows format offers Copy without writing', async () => {
       const data = await stage('unavailable', 'unavailable')
       assert.equal(data.before.custom, true)

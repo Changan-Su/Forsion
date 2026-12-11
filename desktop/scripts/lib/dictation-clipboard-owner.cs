@@ -106,6 +106,21 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                     }
                 }
             }
+            if (mode == "dib")
+            {
+                using (var image = new Bitmap(4, 4, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+                using (var file = new MemoryStream())
+                {
+                    image.SetPixel(0, 0, Color.Red);
+                    image.SetPixel(3, 3, Color.Lime);
+                    image.Save(file, System.Drawing.Imaging.ImageFormat.Bmp);
+                    var bytes = file.ToArray();
+                    const int bitmapFileHeader = 14;
+                    var dib = new byte[bytes.Length - bitmapFileHeader];
+                    Array.Copy(bytes, bitmapFileHeader, dib, 0, dib.Length);
+                    if (!SetMemory(Dib, dib)) throw new InvalidOperationException("Failed to seed the native DIB.");
+                }
+            }
             if (mode == "delayed" || declining) SetClipboardData(custom, IntPtr.Zero);
         }
         finally { CloseClipboard(); }
@@ -129,9 +144,10 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
                 using (var copy = Image.FromHbitmap(bitmap))
                     pixels = copy.GetPixel(0, 0).ToArgb().ToString("X8") + ":" + copy.GetPixel(3, 3).ToArgb().ToString("X8");
             }
+            string dibHash = DibHash();
             Receipt("provider.read", string.Join("|", value, type.ToString(), pixels,
                 IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString(),
-                ReadDword(historyFormat), ReadDword(roamingFormat), DibHash()));
+                ReadDword(historyFormat), ReadDword(roamingFormat), dibHash));
         }
         finally { CloseClipboard(); }
     }
@@ -160,8 +176,9 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         var handle = GetClipboardData(Dib);
         if (handle == IntPtr.Zero) return "missing";
         int size = checked((int)GlobalSize(handle).ToUInt64());
+        if (size == 0) return "invalid";
         var address = GlobalLock(handle);
-        if (address == IntPtr.Zero || size == 0) return "invalid";
+        if (address == IntPtr.Zero) return "invalid";
         try
         {
             var bytes = new byte[size];
