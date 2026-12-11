@@ -51,7 +51,7 @@ jobs:
         timeout-minutes: 5
         working-directory: desktop
         env:
-          FORSION_PLUGIN_NATIVE_PROBE: '1'
+          FORSION_PLUGIN_WINDOWS_SHELL_ONLY: '1'
         run: |
           New-Item -ItemType Directory -Force outputs/desktop-window-native | Out-Null
           git rev-parse HEAD | Set-Content outputs/desktop-window-native/source-commit.txt

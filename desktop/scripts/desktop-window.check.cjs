@@ -54,7 +54,7 @@ async function verifyWin11Switcher(app, petId) {
   try {
     const invoke = (script, args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib', script), ...args],
       { windowsHide: true, timeout: 25000 })
-    await invoke('mini-native-input.ps1', ['-Action', 'activate', '-Window', scene.primary])
+    await invoke('mini-native-input.ps1', ['-Action', 'click', '-Window', scene.primary, '-X', '180', '-Y', '130'])
     const { stdout } = await invoke('plugin-win11-switcher.ps1',
       ['-Window', scene.primary, '-OwnerPid', String(scene.pid), '-Shot', path.join(out, 'win11-alt-tab.png')])
     const observed = JSON.parse(stdout.trim())
@@ -289,10 +289,8 @@ async function main() {
     await pause(200)
     check("setClickThrough('none'): the whole window catches", (await ign()).at(-1)?.ignore === false)
     await win.evaluate(() => window.__dw['dw-probe'].views[0].view.desktop.setClickThrough('shape'))
-    if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') {
-      await verifyWindowsNativeInput(app, win, w1.id)
-      if (process.env.RUNNER_ARCH === 'ARM64') await verifyWin11Switcher(app, w1.id)
-    }
+    if (process.env.FORSION_PLUGIN_WINDOWS_SHELL_ONLY === '1') await verifyWin11Switcher(app, w1.id)
+    else if (process.env.FORSION_PLUGIN_NATIVE_PROBE === '1') await verifyWindowsNativeInput(app, win, w1.id)
 
     // ⑤ 同 key 复用 + 上限
     mark('⑤ 同 key 复用 + 上限')
