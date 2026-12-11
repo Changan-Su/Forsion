@@ -141,13 +141,13 @@ async function main() {
         // 视图岛(feat/board-view-island)也在底部、和退出胶囊同一块地方:禅模式下它得被引擎的过渡挪走
         const isle = host.querySelector('.amx-viewisle'), ir = isle && r(isle)
         const hit = (a, b) => !(a.x > b.x + b.w || a.x + a.w < b.x || a.y > b.y + b.h || a.y + a.h < b.y)
-        return { isle: ir, overlapIsle: !!ir && hit(br, ir), tbCls: tb.className, tbOpacity: cs.opacity, tbVis: cs.visibility, keyVis: getComputedStyle(host.querySelector('.amx-tool-key')).visibility,
+        return { isle: ir, overlapIsle: !!ir && hit(br, ir), tbCls: tb.className, tbOpacity: cs.opacity, tbVis: cs.visibility, keyVis: getComputedStyle(host.querySelector('.amx-tool[data-digit]')).visibility,
           btnVisible: getComputedStyle(btn).visibility, center: br.x + br.w / 2 - (hr.x + hr.w / 2),
           overlapZoom: !(br.x > zr.x + zr.w || br.x + br.w < zr.x || br.y > zr.y + zr.h || br.y + br.h < zr.y),
           radius: getComputedStyle(btn).borderRadius, shadow: getComputedStyle(btn).boxShadow, bg: getComputedStyle(btn).backgroundColor, btn: br }
       })
       check(`Z1[${mode}] 工具岛带 zen-mode 并淡出`, /zen-mode/.test(zen.tbCls) && zen.tbOpacity === '0' && zen.tbVis === 'hidden', `${zen.tbCls} op=${zen.tbOpacity} vis=${zen.tbVis}`)
-      check(`Z2[${mode}] 数字角标跟着藏`, zen.keyVis === 'hidden', zen.keyVis)
+      check(`Z2[${mode}] 工具按钮跟着藏(数字键在按钮的 data-digit 上)`, zen.keyVis === 'hidden', zen.keyVis)
       check(`Z3[${mode}] 退出按钮在底部正中、不压缩放条`, Math.abs(zen.center) < 2 && !zen.overlapZoom && zen.btnVisible === 'visible', JSON.stringify({ center: zen.center, overlap: zen.overlapZoom, btn: zen.btn }))
       check(`Z6[${mode}] 退出胶囊不压视图岛`, !!zen.isle && !zen.overlapIsle, JSON.stringify({ isle: zen.isle, btn: zen.btn }))
       check(`Z4[${mode}] 退出按钮是胶囊`, parseFloat(zen.radius) >= 16 && zen.shadow !== 'none', `${zen.radius} | ${zen.bg}`)
