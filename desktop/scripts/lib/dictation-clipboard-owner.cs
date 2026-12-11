@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -10,6 +11,7 @@ using System.Windows.Forms;
 public sealed class DictationClipboardOwner : NativeWindow, IDisposable
 {
     private const uint BitmapFormat = 2;
+    private const uint Dib = 8;
     private const uint UnicodeText = 13;
     private const string Prior = "Synthetic pre-dictation text";
     private readonly string evidence;
@@ -129,7 +131,7 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
             }
             Receipt("provider.read", string.Join("|", value, type.ToString(), pixels,
                 IsClipboardFormatAvailable(custom).ToString(), GetClipboardSequenceNumber().ToString(),
-                ReadDword(historyFormat), ReadDword(roamingFormat)));
+                ReadDword(historyFormat), ReadDword(roamingFormat), DibHash()));
         }
         finally { CloseClipboard(); }
     }
@@ -150,6 +152,23 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
         var memory = GlobalLock(handle);
         if (memory == IntPtr.Zero) return "locked";
         try { return Marshal.ReadInt32(memory).ToString(); }
+        finally { GlobalUnlock(handle); }
+    }
+
+    private static string DibHash()
+    {
+        var handle = GetClipboardData(Dib);
+        if (handle == IntPtr.Zero) return "missing";
+        int size = checked((int)GlobalSize(handle).ToUInt64());
+        var address = GlobalLock(handle);
+        if (address == IntPtr.Zero || size == 0) return "invalid";
+        try
+        {
+            var bytes = new byte[size];
+            Marshal.Copy(address, bytes, 0, size);
+            using (var hash = SHA256.Create())
+                return BitConverter.ToString(hash.ComputeHash(bytes)).Replace("-", "");
+        }
         finally { GlobalUnlock(handle); }
     }
 

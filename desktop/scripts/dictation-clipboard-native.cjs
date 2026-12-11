@@ -119,8 +119,8 @@ async function provider(command, output) {
 }
 
 async function nativeContents() {
-  const [text, type, pixels, custom, sequence, history, roaming] = (await provider('read', 'provider.read')).split('|')
-  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming }
+  const [text, type, pixels, custom, sequence, history, roaming, dibHash] = (await provider('read', 'provider.read')).split('|')
+  return { text, type: Number(type), pixels, custom: custom === 'True', sequence: Number(sequence), history, roaming, dibHash }
 }
 
 async function editorStatus(mode, requireForeground = true) {
@@ -271,6 +271,8 @@ async function main() {
       assert.equal(data.after.type, 7)
       assert.equal(data.after.pixels, data.before.pixels)
       assert.equal(data.after.text, prior)
+      assert.match(data.before.dibHash, /^[0-9A-F]{64}$/)
+      assert.equal(data.after.dibHash, data.before.dibHash)
     })
 
     await runCase('unreadable delayed Windows format offers Copy without writing', async () => {
