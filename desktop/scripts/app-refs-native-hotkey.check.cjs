@@ -76,14 +76,16 @@ async function activate(pid, hwnd, otherOwnedPid) {
 async function pressBoth(pid, hwnd) {
   await native(targetGuard(pid, hwnd) + [
     "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Refusing keys outside the owned foreground.' }",
-    '[QA.Probe]::keybd_event(0xa2,0,0,[IntPtr]::Zero)',
+    // Chromium derives KeyboardEvent.code from the scan code and extended bit.
+    '[QA.Probe]::keybd_event(0xa2,0x1d,0,[IntPtr]::Zero)',
     'try {',
     '  Start-Sleep -Milliseconds 70',
-    '  [QA.Probe]::keybd_event(0xa3,0,1,[IntPtr]::Zero)',
+    "  if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Focus changed before the second Control.' }",
+    '  [QA.Probe]::keybd_event(0xa3,0x1d,1,[IntPtr]::Zero)',
     '  Start-Sleep -Milliseconds 100',
     '} finally {',
-    '  [QA.Probe]::keybd_event(0xa3,0,3,[IntPtr]::Zero)',
-    '  [QA.Probe]::keybd_event(0xa2,0,2,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0xa3,0x1d,3,[IntPtr]::Zero)',
+    '  [QA.Probe]::keybd_event(0xa2,0x1d,2,[IntPtr]::Zero)',
     '}',
   ].join('\n'))
 }
@@ -132,7 +134,16 @@ async function main() {
       return { pid: process.pid, hwnd: Number(matches[0].getNativeWindowHandle().readBigUInt64LE()) }
     }, win.url())
     await win.evaluate(() => {
-      window.__qa25 = { events: [], global: [] }
+      window.__qa25 = { events: [], global: [], keys: [] }
+      const observeKey = (event) => {
+        if (event.key !== 'Control') return
+        const data = { type: event.type, code: event.code, location: event.location, trusted: event.isTrusted,
+          ctrl: event.ctrlKey, focused: document.hasFocus(), consumed: false }
+        window.__qa25.keys.push(data)
+        setTimeout(() => { data.consumed = event.defaultPrevented }, 0)
+      }
+      window.addEventListener('keydown', observeKey, true)
+      window.addEventListener('keyup', observeKey, true)
       document.addEventListener('forsion:appref-add', (event) => window.__qa25.events.push(event.detail.ref), true)
       window.tangu.appRefs.onHotkey((ref) => window.__qa25.global.push(ref))
     })
@@ -145,35 +156,54 @@ async function main() {
     const fixtureRaw = await until(() => ps("$p=Get-Process -Id " + notepad.pid + "; if ($p.MainWindowHandle -ne 0) { @{hwnd=$p.MainWindowHandle.ToInt64();title=$p.MainWindowTitle} | ConvertTo-Json -Compress }"),
       Boolean, 'The disposable Notepad needs an actual HWND')
     const fixture = JSON.parse(fixtureRaw)
-    await activate(notepad.pid, fixture.hwnd, owner.pid)
-    assert.equal(await front(), fixture.hwnd)
-    await activate(owner.pid, owner.hwnd, notepad.pid)
-    await textarea.focus()
-    await pressBoth(owner.pid, owner.hwnd)
-    await until(read, (r) => r.events.length >= 1, 'Focused Forsion must insert the previous window')
-    await sleep(500)
-    const local = await read()
-    assert.equal(local.events.length, 1, JSON.stringify(local))
-    assert.equal(local.global.length, 0, JSON.stringify(local))
-    assert.equal(local.events[0].kind, 'window')
-    assert.equal(local.events[0].name, fixture.title)
-    assert.equal(await front(), owner.hwnd)
     const chip = win.locator('.t2c-card .attach-chip[data-ref-kind="window"]').first()
-    await chip.screenshot({ path: path.join(output, 'focused-forsion.png') })
-    console.log(JSON.stringify({ scenario: 'forsion-foreground', foregroundHwnd: owner.hwnd, previousHwnd: fixture.hwnd, ...local }))
-
-    await activate(notepad.pid, fixture.hwnd, owner.pid)
-    await pressBoth(notepad.pid, fixture.hwnd)
-    await until(read, (r) => r.events.length >= 2 && r.global.length >= 1, 'External-focus shortcut must reach the actual product input')
-    await sleep(500)
-    const global = await read()
-    assert.equal(global.events.length, 2, JSON.stringify(global))
-    assert.equal(global.global.length, 1, JSON.stringify(global))
-    assert.deepEqual(global.global[0], global.events[1])
-    assert.deepEqual(global.events[1], local.events[0])
-    assert.equal(await front(), owner.hwnd)
-    await chip.screenshot({ path: path.join(output, 'external-foreground.png') })
-    console.log(JSON.stringify({ scenario: 'notepad-foreground', sourceHwnd: fixture.hwnd, resultHwnd: owner.hwnd, ...global }))
+    const failures = []
+    const scenario = async (name, runScenario) => {
+      await win.evaluate(() => { window.__qa25 = { events: [], global: [], keys: [] } })
+      try {
+        console.log(JSON.stringify({ scenario: name, ...await runScenario() }))
+      } catch (error) {
+        failures.push(name)
+        console.error(JSON.stringify({ scenario: name, error: error.message, ...await read() }))
+      }
+    }
+    const isNotepad = (ref) => ref?.kind === 'window' && ref.name === fixture.title
+    await scenario('forsion-foreground', async () => {
+      await activate(notepad.pid, fixture.hwnd, owner.pid)
+      await activate(owner.pid, owner.hwnd, notepad.pid)
+      await textarea.focus()
+      const previous = await win.evaluate(() => window.tangu.appRefs.frontmost())
+      console.log(JSON.stringify({ scenario: 'forsion-foreground-before-keys', expectedPrevious: fixture.title, previous }))
+      await pressBoth(owner.pid, owner.hwnd)
+      await until(read, (result) => result.keys.filter((key) => key.type === 'keydown').length >= 2, 'The renderer must receive both native Ctrl keydowns')
+      const keys = (await read()).keys.filter((key) => key.type === 'keydown')
+      assert.deepEqual(keys.map(({ code }) => code), ['ControlLeft', 'ControlRight'])
+      assert.ok(keys.every(({ trusted, focused }) => trusted && focused))
+      await until(read, (result) => result.events.length >= 1, 'Focused Forsion must insert the previous window')
+      await sleep(500)
+      const local = await read()
+      assert.equal(local.events.length, 1)
+      assert.equal(local.global.length, 0)
+      assert.ok(isNotepad(local.events[0]))
+      assert.equal(await front(), owner.hwnd)
+      await chip.screenshot({ path: path.join(output, 'focused-forsion.png') })
+      return { foregroundHwnd: owner.hwnd, previousHwnd: fixture.hwnd, ...local }
+    })
+    await scenario('notepad-foreground', async () => {
+      await activate(notepad.pid, fixture.hwnd, owner.pid)
+      await pressBoth(notepad.pid, fixture.hwnd)
+      await until(read, (result) => result.events.length >= 1 && result.global.length >= 1, 'External-focus shortcut must reach the actual product input')
+      await sleep(500)
+      const global = await read()
+      assert.equal(global.events.length, 1)
+      assert.equal(global.global.length, 1)
+      assert.deepEqual(global.global[0], global.events[0])
+      assert.ok(isNotepad(global.events[0]))
+      assert.equal(await front(), owner.hwnd)
+      await chip.screenshot({ path: path.join(output, 'external-foreground.png') })
+      return { sourceHwnd: fixture.hwnd, resultHwnd: owner.hwnd, ...global }
+    })
+    assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
     console.log('2/2 native product Ctrl-pair routes passed')
   } finally {
     if (notepad) notepad.kill()
