@@ -1177,6 +1177,16 @@ textarea.amx-title-input { display: block; resize: none; overflow: hidden; white
 .amx-drawview { overflow: hidden; }
 .amx-drawview .amx-draw { height: 100%; border: none; border-radius: 0; }
 .amx-drawview .amx-draw.amx-draw-state { height: auto; }
+/* 白板头行(外壳 B):叠在工具岛那条带的右端,不另占高度。top 由 BoardHead 量工具岛的竖直中线换算出来
+   (画布反向抵消了界面缩放,这一行没有),量到之前先落在 12px。窄 leaf:先收掉「共享」只留「⋯」(data-fit=more),
+   「⋯」也碰到工具岛就挪到那条带正下方(data-fit=below)。
+   container 关掉:lcl-viewhead 的 inline-size 容器会把这个绝对定位、按内容收缩的盒子量成 0 宽。 */
+.amx-drawview { position: relative; }
+.amx-drawhead { position: absolute; top: 12px; right: 0; z-index: 3; pointer-events: none; }
+.amx-drawhead > .lcl-viewhead { container-type: normal; }
+.amx-drawhead[data-fit='more'] .amx-drawhead-share { display: none; }
+/* 右栏的属性面板:Xuan 往里画引擎的完整属性面板,这里只给可滚动的纸面。 */
+.amx-boardprops { overflow: auto; }
 /* Desk 白板磁贴(走查续七 7.7 A,AmadeusDrawingView 的 params.preview):只画图 —— 引擎的工具条 / 菜单 / 提示 / 缩放栏全收,
    上面盖一层挡住选中、拖动和滚轮平移(双击 = 在白板中打开),右下角一颗「在白板中打开」。 */
 /* isolation:遮罩(4)/ 按钮(5)关在磁贴自己的叠放上下文里,不跟外面比数字 —— 白板在 Desk 上格时,
