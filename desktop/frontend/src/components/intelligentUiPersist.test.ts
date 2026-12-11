@@ -52,6 +52,48 @@ describe('two views or windows changing one card', () => {
   })
 })
 
+describe('review regressions', () => {
+  it('a stale copy over an entry this window set twice is put back', () => {
+    const storage = memory()
+    const before = JSON.stringify({ f: 2, at: 1, sem: { values: {}, purchased: { row: true }, vars: {} }, view: { expanded: {} }, shape: { values: {}, vars: {} }, by: { 'purchased\u0000row': 'b-1' } })
+    storage.setItem(UI_STATE_PREFIX + key, before)
+    const s1 = user({ purchased: { row: true }, values: { people: 3 } })
+    writeUIState(key, s1, storage, 'A', { doc: dinner, previous: user({ purchased: { row: true } }) })
+    writeUIState(key, user({ purchased: { row: true }, values: { people: 6 } }), storage, 'A', { doc: dinner, previous: s1 })
+    const stale = JSON.parse(before); stale.sem.purchased.extra = true; stale.by['purchased\u0000extra'] = 'b-2'
+    storage.setItem(UI_STATE_PREFIX + key, JSON.stringify(stale))
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(readUIState(key, storage, dinner)).toEqual(user({ values: { people: 6 }, purchased: { row: true, extra: true } }))
+  })
+
+  it('a repair puts back the shape with the value', () => {
+    const storage = memory()
+    const rev2 = withInputs(dinner, [{ id: 'people', kind: 'choice', label: 'Size', initial: 'small', options: [{ id: 'small', label: 'S' }, { id: 'big', label: 'B' }] }, dinner.inputs[1]], undefined, true)
+    writeUIState(key, user({ values: { people: 3 } }), storage, 'A', { doc: dinner, previous: emptyUIState() })
+    const stale = storage.m.get(UI_STATE_PREFIX + key)!
+    writeUIState(key, user({ values: { people: 'big' } }), storage, 'A', { doc: rev2, previous: emptyUIState() })
+    storage.setItem(UI_STATE_PREFIX + key, stale)
+    noteUIStateWrittenElsewhere(key, storage)
+    expect(inputValues(rev2, readUIState(key, storage, rev2)).people).toBe('big')
+  })
+
+  it('a hand-off that could not be stored keeps the chat card record', () => {
+    const storage = memory(), widget = JSON.stringify(['widget', 'w9', 1])
+    writeUIState(key, user({ values: { people: 7 } }), storage)
+    storage.setItem(UI_STATE_PREFIX + widget, JSON.stringify({ f: 99 }))
+    expect(handOffUIState(key, widget, undefined, storage, dinner).values).toEqual({ people: 7 })
+    expect(readUIState(key, storage).values).toEqual({ people: 7 })
+    expect(storage.getItem(UI_STATE_PREFIX + widget)).toBe(JSON.stringify({ f: 99 }))
+  })
+
+  it("eviction takes chat cards before a saved widget's progress", () => {
+    const storage = memory(), widget = JSON.stringify(['widget', 'old', 1])
+    writeUIState(widget, user({ purchased: { r: true } }), storage)
+    for (let i = 0; i < 205; i++) writeUIState(uiStateKey(`c${i}:m`, 'c', 'd'), user({ purchased: { r: true } }), storage)
+    expect(readUIStateStatus(widget, storage)).toBe('ok')
+  })
+})
+
 describe('content revision and state schema are separate', () => {
   it('a compatible revision keeps every input; the schema does not move with content', () => {
     const storage = memory()

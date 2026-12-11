@@ -184,13 +184,16 @@ function cardKeys(target: Storage): string[] {
   for (let i = 0; i < target.length; i++) { const k = target.key(i); if (k?.startsWith(UI_STATE_PREFIX)) out.push(k.slice(UI_STATE_PREFIX.length)) }
   return out
 }
-/** Drops the `count` oldest cards (folds-only first), never `keep` and never a record this version cannot read. */
+/** Drops `count` cards (folds-only first, saved widgets last), never `keep` and never a record this version cannot read. */
 function evict(target: Storage, count: number, keep: string): void {
   const all = cardKeys(target).filter(k => k !== keep).flatMap(k => {
     const l = load(target, k)
-    return l.status === 'ok' ? [{ k, at: l.env.at, progress: hasProgress(l.env) }] : []
+    let widget = false
+    try { widget = (JSON.parse(k) as unknown[])[0] === 'widget' } catch { /* a chat card's key */ }
+    return l.status === 'ok' ? [{ k, at: l.env.at, progress: hasProgress(l.env), widget }] : []
   })
-  all.sort((a, b) => Number(a.progress) - Number(b.progress) || a.at - b.at)
+  // Folds-only first, then chat cards, saved widgets (their dashboard state) last; oldest first within each.
+  all.sort((a, b) => Number(a.progress) - Number(b.progress) || Number(a.widget) - Number(b.widget) || a.at - b.at)
   for (const c of all.slice(0, count)) target.removeItem(UI_STATE_PREFIX + c.k)
 }
 function put(target: Storage, key: string, env: Envelope): boolean {
@@ -234,7 +237,8 @@ export function subscribeUIState(fn: (key: string, from: unknown) => void): () =
 }
 
 // ── Writing ──
-type Change = { f: Field; k: string; has: boolean; v?: unknown; base?: string }
+/** `shape`: what this write recorded as the entry's shape (undefined = none), so a repair restores it with the value. */
+type Change = { f: Field; k: string; has: boolean; v?: unknown; base?: string; shape?: string }
 /** What this window set lately, per card, so a stale copy another window lands over it can be put back. */
 const recent = new Map<string, { at: number; id: string; changes: Change[] }[]>()
 const RECENT_MS = 10_000
@@ -249,6 +253,7 @@ function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc
     if (c.f !== 'values' && c.f !== 'vars') continue
     const shape = env.shape[c.f]
     const sig = !c.has ? undefined : c.f === 'values' ? (inputs.get(c.k) ? uiInputShape(inputs.get(c.k)!) : undefined) : (vars.get(c.k) ? uiValueShape(vars.get(c.k)!.initial) : undefined)
+    c.shape = sig
     if (sig) shape[c.k] = sig; else delete shape[c.k]
   }
   // Ids of removed entries are kept while they may still be needed to restore a removal; past 200 the oldest go.
@@ -256,16 +261,17 @@ function applyChanges(env: Envelope, changes: readonly Change[], id: string, doc
   for (const k of gone.slice(0, Math.max(0, gone.length - 200))) delete env.by[k]
 }
 /** Stores the card's state. With `previous` (the state this view last had), only what changed from it is written, over a fresh
- *  read: entries another view or window changed meanwhile are kept. Without it, the whole state replaces the stored one. */
-export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number } = {}): void {
+ *  read: entries another view or window changed meanwhile are kept. Without it, the whole state replaces the stored one.
+ *  False = not stored (too big, storage full or denied, a newer-format record): the caller keeps what it would have dropped. */
+export function writeUIState(key: string, state: UIUserState, storage?: Storage, from?: unknown, opts: { doc?: UIDocument; previous?: UIUserState; contentRevision?: string | number } = {}): boolean {
   try {
-    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return
+    if (new TextEncoder().encode(JSON.stringify(state)).length > MAX_STATE) return false
     const target = storageOf(storage)
     migrateLegacy(target)
     listenAcrossWindows()
     const l = load(target, key)
-    if (l.status === 'newer') return
-    if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return } }
+    if (l.status === 'newer') return false
+    if (l.status === 'unreadable') { try { if (target.getItem(SET_ASIDE + key) === null) target.setItem(SET_ASIDE + key, l.raw) } catch { return false } }
     const env = l.status === 'ok' ? l.env : blank()
     const previous = opts.previous ?? stateFrom(env)
     const changes: Change[] = []
@@ -277,18 +283,19 @@ export function writeUIState(key: string, state: UIUserState, storage?: Storage,
         changes.push({ f, k, has: Object.hasOwn(b, k), v: b[k], base: env.by[`${f}\u0000${k}`] })
       }
     }
-    if (!changes.length) return
+    if (!changes.length) return true
     const id = writeId()
     applyChanges(env, changes, id, opts.doc)
     env.at = Date.now()
     if (opts.doc) env.schema = uiStateSchema(opts.doc)
     if (opts.contentRevision !== undefined) env.content = opts.contentRevision
-    if (!put(target, key, env)) return
+    if (!put(target, key, env)) return false
     const now = Date.now(), list = (recent.get(key) || []).filter(r => now - r.at < RECENT_MS)
     list.push({ at: now, id, changes })
     recent.set(key, list)
     tell(key, from)
-  } catch { /* Storage denied/full: in-memory interactions remain available. */ }
+    return true
+  } catch { return false /* Storage denied/full: in-memory interactions remain available. */ }
 }
 
 /** Another window wrote this card. Entries this window set lately that now read as they did before its write (the other
@@ -300,17 +307,27 @@ function repair(target: Storage, key: string): void {
   const l = load(target, key)
   if (l.status !== 'ok') return
   const env = l.env, back: Change[] = []
-  const latest = new Map<string, { id: string; c: Change }>()
-  for (const r of mine) for (const c of r.changes) latest.set(`${c.f}\u0000${c.k}`, { id: r.id, c })
-  for (const [slot, { id, c }] of latest) {
+  // Per entry: our latest change, every id we wrote it under, and the id it had before our first write still remembered.
+  const slots = new Map<string, { id: string; c: Change; ours: Set<string>; base: string | undefined }>()
+  for (const r of mine) for (const c of r.changes) {
+    const slot = `${c.f}\u0000${c.k}`, had = slots.get(slot)
+    if (had) { had.ours.add(r.id); had.id = r.id; had.c = c } else slots.set(slot, { id: r.id, c, ours: new Set([r.id]), base: c.base })
+  }
+  const ids = new Map<Change, string>()
+  for (const [slot, { id, c, ours, base }] of slots) {
     const by = env.by[slot]
     if (by === id) continue // still ours
-    // Back to the id from before our write (or none, as then): the other window never touched it.
-    if (by === c.base || by === undefined && c.base === undefined) back.push(c)
+    // Back to an id from before our latest write (ours, or the one it had before we started): the other window wrote a stale
+    // copy and never touched this entry. Any other id is a change of its own.
+    if (ours.has(by) || by === base) { back.push(c); ids.set(c, id) }
   }
   if (!back.length) return
-  for (const c of back) { const to = fieldOf(env, c.f); if (c.has) to[c.k] = c.v; else delete to[c.k] }
-  for (const c of back) env.by[`${c.f}\u0000${c.k}`] = latest.get(`${c.f}\u0000${c.k}`)!.id
+  for (const c of back) {
+    const to = fieldOf(env, c.f)
+    if (c.has) to[c.k] = c.v; else delete to[c.k]
+    env.by[`${c.f}\u0000${c.k}`] = ids.get(c)!
+    if (c.f === 'values' || c.f === 'vars') { if (c.shape) env.shape[c.f][c.k] = c.shape; else delete env.shape[c.f][c.k] }
+  }
   env.at = now
   put(target, key, env)
 }
@@ -420,7 +437,8 @@ export function handOffUIState(from: string, to: string, local?: { state: UIUser
     for (const f of FIELDS) for (const k of Object.keys(old[f])) touched[f].add(k)
     next = overlayUIState(stored, old, touched)
   }
-  if (next !== stored) writeUIState(to, next, target, undefined, { doc, previous: stored })
-  if (had) try { target.removeItem(UI_STATE_PREFIX + from); recent.delete(from) } catch { /* storage denied */ }
+  // The old record goes only once the new one holds its entries; else it stays and the next hand-off tries again.
+  const moved = next === stored || writeUIState(to, next, target, undefined, { doc, previous: stored })
+  if (had && moved) try { target.removeItem(UI_STATE_PREFIX + from); recent.delete(from) } catch { /* storage denied */ }
   return next
 }
