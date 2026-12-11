@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { checkAddonAbsorbed, judgeAbsorbs, parseManifestAbsorbs, safeFolder } from './addonAbsorbs'
+import { checkAddonAbsorbed, checkAddonAbsorbedShared, judgeAbsorbs, parseManifestAbsorbs, safeFolder } from './addonAbsorbs'
 import { addonFolderDigest } from './addonDigest'
 
 const tmp: string[] = []
@@ -85,7 +85,7 @@ describe('checkAddonAbsorbed(真文件夹)', () => {
   })
   it('拓展文件夹里有链接(摘要认不准)= unknown,不是 different', async () => {
     const root = await fresh()
-    const addonDir = await plugin(root, 'anki', { id: 'anki', version: '0.1.0' }, { 'main.js': 'x' })
+    const addonDir = await plugin(root, 'anki', { id: 'anki', version: '0.1.0', extends: { id: 'flashcards' } }, { 'main.js': 'x' })
     const digest = await addonFolderDigest(addonDir)
     await plugin(root, 'flashcards', { id: 'flashcards', version: '2.0.0', absorbs: [{ addon: 'anki', digest }] })
     await symlink(join(addonDir, 'main.js'), join(addonDir, 'link.js'))
@@ -93,11 +93,31 @@ describe('checkAddonAbsorbed(真文件夹)', () => {
   })
   it('按拓展自己清单里的包名认(不是目录名),目录名不对 / 同一个目录 = unknown', async () => {
     const root = await fresh()
-    const addonDir = await plugin(root, 'market-0000', { id: 'anki', version: '0.1.0' }, { 'main.js': 'x' })
+    const addonDir = await plugin(root, 'market-0000', { id: 'anki', version: '0.1.0', extends: [{ id: 'flashcards' }] }, { 'main.js': 'x' })
     const digest = await addonFolderDigest(addonDir)
     await plugin(root, 'flashcards', { id: 'flashcards', version: '2.0.0', absorbs: [{ addon: 'anki', digest }] })
     expect((await checkAddonAbsorbed(root, 'flashcards', 'market-0000')).verdict.kind).toBe('same')
     expect((await checkAddonAbsorbed(root, 'flashcards', '../x')).verdict.kind).toBe('unknown')
     expect((await checkAddonAbsorbed(root, 'flashcards', 'flashcards')).verdict.kind).toBe('unknown')
+  })
+  it('拓展的 extends 里没有这个原插件(包名、安装目录名都对不上)= none,不算摘要;写安装目录名的认', async () => {
+    const root = await fresh()
+    const addonDir = await plugin(root, 'anki', { id: 'anki', version: '0.1.0', extends: { id: 'reading-log' } }, { 'main.js': 'x' })
+    const digest = await addonFolderDigest(addonDir)
+    await plugin(root, 'flashcards', { id: 'flashcards', version: '2.0.0', absorbs: [{ addon: 'anki', digest }] })
+    expect((await checkAddonAbsorbed(root, 'flashcards', 'anki')).verdict.kind).toBe('none')
+    const byDir = await plugin(root, 'anki2', { id: 'anki', version: '0.1.0', extends: { id: 'market-1111' } }, { 'main.js': 'x' })
+    await plugin(root, 'market-1111', { id: 'flashcards', version: '2.0.0', absorbs: [{ addon: 'anki', digest: await addonFolderDigest(byDir) }] })
+    expect((await checkAddonAbsorbed(root, 'market-1111', 'anki2')).verdict.kind).toBe('same')
+  })
+  it('同一对正在算的不另算一遍', async () => {
+    const root = await fresh()
+    await plugin(root, 'anki', { id: 'anki', version: '0.1.0', extends: { id: 'flashcards' } }, { 'main.js': 'x' })
+    await plugin(root, 'flashcards', { id: 'flashcards', version: '2.0.0' })
+    const p1 = checkAddonAbsorbedShared(root, 'flashcards', 'anki')
+    const p2 = checkAddonAbsorbedShared(root, 'flashcards', 'anki')
+    expect(p1).toBe(p2)
+    expect((await p1).verdict.kind).toBe('none')
+    expect(checkAddonAbsorbedShared(root, 'flashcards', 'anki')).not.toBe(p1)
   })
 })

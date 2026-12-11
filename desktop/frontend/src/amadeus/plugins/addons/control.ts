@@ -41,6 +41,8 @@
  *    `forsion.pluginAddons.preswap.v1.<原插件>`  商店暂存了新版、还没换上时的核对结论与发过信的记号(第 2 期第 3 步,preswap.ts;只主窗写)
  *    `forsion.pluginAddons.samples.v1.<拓展>` / `samplesOk.v1.<拓展>`  拓展自带的样例按「拓展版本 @ 原插件版本」跑出的结果(只主窗写)/
  *                                           用户点「仍然启用」的那几对(任何窗口写)(第 2 期第 4 步,samples.ts)
+ *    `forsion.pluginAddons.absorbed.v1.<记录 key>` / `absorbedOk.v1.<记录 key>`  原插件这一版写的 absorbs 和本机这份拓展比出来的结论(只主窗写)/
+ *                                           用户点「仍然启用」的那几对(任何窗口写)(第 3 期 C5「已并入原版」,absorbs.ts)
  *
  * 汇总信(第 2 期第 2 步,方案 4.5「汇总一条通知」):主窗见拓展上次体检记下的原插件版本和此刻不同(刚升级或刚退回)→ 记进 upgrades;
  * 换了版的原插件和它上面的拓展都落定、数据核对的探测都回来后(体检是一轮轮微任务,再等 ADDON_SUMMARY_SETTLE_MS 没有新动静)合成一封
@@ -97,7 +99,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedHere, addonAbsorbedOn, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbsProbe, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbsProbe, probeAddonAbsorbs,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -1041,9 +1043,10 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
         // 上次启动就核出结论的不再记:那一轮的信已经说过,重启不再发。正在核对的只算轮得到它跑的(用户关着 / 前置不齐的
         // 永远跑不了,记进来每次启动都会说一遍「还在核对」,Codex 12-09)
         const held = addonHoldReason(a, snap.plugins)
-        // 第 3 期 C5:已并入原版被停着的,同理 —— 只记这次运行里判出来的(上次启动就判过的,那一轮的信已经说过,重启不再发);
+        // 第 3 期 C5:已并入原版被停着的,同理 —— 只记这一轮判出来的(上次启动就判过的,那一轮的信已经说过,重启不再发);
         // 适配拓展只记并入的那一边(停是整体的,信里在那个原插件下面说一次)
-        const mergedHere = held === 'merged' && addonMergedInto(a, snap.plugins)?.id === base.id && addonAbsorbedHere(pk)
+        const last = addonLastCheckup(pk)
+        const mergedHere = held === 'merged' && addonMergedInto(a, snap.plugins)?.id === base.id && !addonAbsorbedSettledBefore(a, base, last.kind === 'ok' ? last.value.at : undefined)
         if (((held === 'sample-checking' && sampleRunnable(a, snap)) || (held === 'sample-failed' && !!sampleBase && addonSampleFailedHere(a, sampleBase)) || mergedHere) && (summaryPhase !== 'done' || hasUpgradeItem(pk))) {
           const prev = addonLastCheckup(pk)
           if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version) noteUpgrade(pk, base.id, prev.value.baseVersion, base.version)
@@ -1060,7 +1063,10 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
         const prev = addonLastCheckup(pk)
         // 这一对的样例结论是上次启动就有的(没过 → 用户这次才点「仍然启用」):那一轮的换版在上次启动的信里说过了,只补上次体检;
         // 还有没写进信的那条(上次没发出去)照样把 to 跟上,不然它成了过期的被丢掉(Codex 12-09)
+        // 已并入原版同理(第 3 期 C5):上次启动判出「已并入」、信说过了,这次用户「仍然启用」/ 本机改过了它才跑起来(扣着时没写体检),
+        // 只补上次体检,别为同一次换版再发一封(独立评审 12-11)
         if (prev.kind === 'ok' && prev.value.base === base.id && prev.value.baseVersion !== base.version && (!sampleBase || !addonSampleSettledBefore(a, sampleBase) || hasUpgradeItem(pk))
+          && (!addonAbsorbedSettledBefore(a, base, prev.value.at) || hasUpgradeItem(pk))
           && !noteUpgrade(pk, base.id, prev.value.baseVersion, base.version)) continue
       }
       const { result } = noteAddonCheckup(pk, next)
@@ -1090,6 +1096,7 @@ function upgradePending(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snaps
     if (base.dev || !base.version || (!!sampleBase && addonSampleSettledBefore(a, sampleBase) && !hasUpgradeItem(pk))) return false
     const prev = addonLastCheckup(pk)
     if (prev.kind !== 'ok' || prev.value.base !== base.id || prev.value.baseVersion === base.version) return false
+    if (addonAbsorbedSettledBefore(a, base, prev.value.at) && !hasUpgradeItem(pk)) return false // 已并入那一轮上次启动说过了(第 3 期 C5)
     if (checking) return true
     if (!host!.settled(a.id) || !host!.settled(base.id)) return true
     const { state } = isAdapterAddon(a) ? addonStatus(a, base.id) : addonStatus(a)
@@ -1394,7 +1401,10 @@ function sendSummary(): void {
     byBase.set(base.id, g)
   }
   const waited = Date.now() - summaryArmedAt >= summaryCap()
-  const settled = !behind && !probing.size && !addonAbsorbsInFlight() // 「已并入」还在问主进程(第 3 期 C5):判出来之前别写成「照常」
+  // 「已并入」还在问主进程(第 3 期 C5):判出来之前别写成「照常」,到了上限也接着等 —— 问的那一头最多等 ADDON_ABSORBS_TIMEOUT_MS
+  // (超时按不知道记),回来时再体检一次、接着合成
+  if (addonAbsorbsInFlight()) { if (!waited) armSummary(Math.max(0, summaryArmedAt + summaryCap() - Date.now())); return }
+  const settled = !behind && !probing.size
     && [...byBase.values()].every(({ base }) => host!.settled(base.id)
       && addonsOf(base.id, snap.plugins).every((a) => !snap.activeIds.includes(a.id) || host!.settled(a.id)))
     && !snap.plugins.some((a) => upgradePending(a, snap)) // 别的原插件上还有没落定 / 没记成的换版:这一轮还没完
@@ -1572,7 +1582,7 @@ export function startAddonControl(): void {
 
 /** 只给测试用:撤掉订阅、清空缓存和计数;`check` 换掉核对函数(四种结果都能喂);`summary: 'done'` = 这次启动的汇总信已经发过
  *  (换版走第 1 期按原插件那封);`summarySettleMs` 换掉合成前等的那一段;`inboxRetryMs` 换掉发信失败后补发的退避起点。 */
-export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number }): void {
+export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'open' | 'done'; summarySettleMs?: number; inboxRetryMs?: number; absorbsTimeoutMs?: number }): void {
   for (const off of offs) off()
   offs = []
   started = false
@@ -1608,7 +1618,7 @@ export function resetAddonControlForTest(opts?: { check?: Checker; summary?: 'op
   summaryWaitsForSamples = false
   resetAddonPreswapForTest()
   resetAddonSamplesForTest()
-  resetAddonAbsorbsForTest()
+  resetAddonAbsorbsForTest(opts?.absorbsTimeoutMs)
 }
 
 /** 只给测试用:此刻有没有挂上订阅。 */

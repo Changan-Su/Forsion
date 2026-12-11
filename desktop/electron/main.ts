@@ -40,7 +40,7 @@ import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
 import { addonSampleAdapterFields } from './addonSamples'
-import { checkAddonAbsorbed } from './addonAbsorbs'
+import { checkAddonAbsorbedShared } from './addonAbsorbs'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
 import { MINI_WINDOW_LIMIT, VOICE_CALL_VIEW, miniEntityKey, normalizeMiniOpenOptions, normalizeMiniSessionContext, type MiniSessionContext, type MiniOpenOptions, type MiniOpenResult, type MainPanelTarget } from '../shared/miniPanel'
@@ -7131,7 +7131,7 @@ ipcMain.handle('addons:absorbs', async (e, req: unknown) => {
   const off = { baseVersion: '', addonVersion: '', addonPackage: '', verdict: { kind: 'unknown', reason: 'not available here' } }
   if (!isTrustedSender(e) || !pluginAddonsEnabled() || !mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return off
   const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
-  return checkAddonAbsorbed(join(forsionHomeDir(), 'plugins'), String(r.base ?? ''), String(r.addon ?? ''))
+  return checkAddonAbsorbedShared(join(forsionHomeDir(), 'plugins'), String(r.base ?? ''), String(r.addon ?? ''))
 })
 // ── 让 Tangu 适配(插件拓展第 2 期第 6 步,addonRebase.ts):作业的事实在主进程;核对和样例共用样例实例、排同一个队。
 // 动作只收主窗(卡上的按钮 / 主窗发起);列表和商店来源谁都能读(设置窗那一行的按钮状态、「本机适配过」标记)。

@@ -88,7 +88,7 @@ function installBridge(): void {
   }
 }
 
-async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number } = {}): Promise<void> {
+async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: string[]; inboxRetryMs?: number; absorbsTimeoutMs?: number } = {}): Promise<void> {
   await settle(2)
   const kept = Object.entries({ ...localStorage }).filter(([k]) => k.startsWith('forsion.pluginAddons.'))
   for (const id of [...st().activeIds].reverse()) st().disable(id)
@@ -97,7 +97,7 @@ async function relaunch(sources: ExternalPluginSource[], opts: { disabled?: stri
   usePluginStore.setState({ plugins: [], activeIds: [], disabledIds: opts.disabled ?? [], disposers: {}, lastSetupError: {}, initialized: false, commands: [], views: [], settings: [] })
   resetAddonDataForTest()
   resetAddonFaultsForTest()
-  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}) })
+  control.resetAddonControlForTest({ summarySettleMs: 0, ...(opts.inboxRetryMs ? { inboxRetryMs: opts.inboxRetryMs } : {}), ...(opts.absorbsTimeoutMs ? { absorbsTimeoutMs: opts.absorbsTimeoutMs } : {}) })
   g.__ups = {}
   calls.length = 0
   env.sources = sources
@@ -114,6 +114,11 @@ async function startOnV1(extra: ExternalPluginSource[] = []): Promise<void> {
   expect(env.inbox).toEqual([])
 }
 const V2 = (extra: ExternalPluginSource[] = []) => [BASE('flashcards', '2.0.0', '闪卡'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' }), ...extra]
+/** setup 要 300ms 才回的拓展(异步 setup:「已并入」可能在它落定之前就判出来)。 */
+const SLOW = (): ExternalPluginSource => src('anki', `${up('anki')}
+  ctx.base.commands.after('export', () => {})
+  return new Promise((r) => setTimeout(r, 300))`, { apiVersion: 2, version: '0.1.0', extends: [{ id: 'flashcards' }], dir: 'anki', name: 'Anki 同步' })
+const checkedVersion = (): string | null => { const r = localStorage.getItem('forsion.pluginAddons.checked.v1.anki'); return r ? JSON.parse(r).baseVersion : null }
 
 /** 全新的一台(测试里一条换几种情况时用)。 */
 function fresh(): void {
@@ -193,8 +198,9 @@ describe('① 三档', () => {
       expect(env.inbox[0].body).toContain('1 个照常（「Anki 同步」）。')
       expect(env.inbox[0].body).not.toContain('类似')
     }
-    // 主进程读到的原插件版本和此刻装载的不是一版(读的当中又换了):不记
+    // 主进程读到的原插件版本和此刻装载的不是一版(读的当中又换了):不记(留着 1.0.0 那一份)
     fresh()
+    verdicts.clear()
     await startOnV1()
     ;(window as unknown as { tangu: Record<string, unknown> }).tangu = {
       addonsAbsorbs: async () => ({ baseVersion: '9.9.9', addonVersion: '0.1.0', addonPackage: 'anki', verdict: { kind: 'same', declared: SAME, local: SAME } }),
@@ -202,7 +208,7 @@ describe('① 三档', () => {
     await relaunch(V2())
     await settle(10)
     expect(active('anki')).toBe(true)
-    expect(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)).toBeNull()
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!)).toMatchObject({ baseVersion: '1.0.0', verdict: 'none' })
   })
 
   it('上次判过「相同」、这次再判是「不知道」(比如目录里多了链接)→ 放开,不按旧结论接着停', async () => {
@@ -214,12 +220,51 @@ describe('① 三档', () => {
     await relaunch(V2())
     await until(() => active('anki'))
     expect(status('anki').state).toBe('running')
-    // 桥抛错 = 没看过:记录原样留着(不覆盖)
-    verdicts.set('flashcards|anki', 'throw')
-    const before = localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!)).toMatchObject({ verdict: 'unknown', sameBefore: true })
+  })
+
+  it('上次判过「相同」、这次问不到(桥抛错 / 回的形状不对 / 主进程读不到清单回了空版本 / 超时)→ 按此刻的版本记「不知道」、放开', async () => {
+    const cases: { name: string; bridge?: () => Promise<unknown>; verdict?: 'throw'; hold?: boolean }[] = [
+      { name: 'throw', verdict: 'throw' },
+      { name: 'malformed', bridge: async () => ({ verdict: 'same' }) },
+      { name: 'empty versions', bridge: async () => ({ baseVersion: '', addonVersion: '', addonPackage: '', verdict: { kind: 'unknown', reason: 'base manifest unreadable' } }) },
+      { name: 'timeout', hold: true },
+    ]
+    for (const c of cases) {
+      fresh()
+      verdicts.clear()
+      await startOnV1()
+      verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+      await relaunch(V2())
+      await until(() => status('anki').state === 'merged')
+      expect(env.inbox).toHaveLength(1)
+      verdicts.set('flashcards|anki', c.verdict ?? { kind: 'same', declared: SAME, local: SAME })
+      holdNext = !!c.hold
+      if (c.bridge) (window as unknown as { tangu: Record<string, unknown> }).tangu = { addonsAbsorbs: c.bridge }
+      await relaunch(V2(), { absorbsTimeoutMs: 80 })
+      await until(() => active('anki'))
+      expect(active('anki'), c.name).toBe(true)
+      expect(status('anki').state, c.name).toBe('running')
+      expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!), c.name).toMatchObject({ baseVersion: '2.0.0', addonVersion: '0.1.0', verdict: 'unknown', sameBefore: true })
+      await wait(60)
+      expect(env.inbox, c.name).toHaveLength(1) // 同一次换版不再发一封
+      for (const h of held) h.release()
+      held = []; holdNext = false
+      installBridge()
+    }
+  })
+
+  it('放行记录读不出来 = 当放行过(读失败 ≠ 空:不据此又停掉)', async () => {
+    await startOnV1()
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch(V2())
+    await until(() => status('anki').state === 'merged')
+    localStorage.setItem(`${ADDON_ABSORBED_OK_PREFIX}anki`, '{ broken')
     await relaunch(V2())
     await settle(10)
-    expect(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)).toBe(before)
+    expect(active('anki')).toBe(true)
+    expect(status('anki')).toMatchObject({ state: 'running', absorbed: { kind: 'waived' } })
+    expect(localStorage.getItem(`${ADDON_ABSORBED_OK_PREFIX}anki`)).toBe('{ broken') // 读不出来的原文不动
   })
 
   it('记录读不出来 = 不停(不知道不停用)', async () => {
@@ -326,6 +371,55 @@ describe('③ 汇总信与时序', () => {
     await relaunch(V2())
     await wait(100)
     expect(env.inbox).toHaveLength(1)
+  })
+
+  it('判出「已并入」在拓展落定之前(异步 setup),后来那次启动「仍然启用」/ 本机改过:同一次换版不再发一封,上次体检跟上此刻的版本', async () => {
+    for (const slow of [false, true]) {
+      for (const later of ['waive', 'different'] as const) {
+        const name = `slow=${slow} later=${later}`
+        fresh()
+        const addon = () => (slow ? SLOW() : ADDON('anki', ['flashcards'], { name: 'Anki 同步' }))
+        env.sources = [BASE('flashcards', '1.0.0', '闪卡'), addon()]
+        await st().loadExternal(); await settle(); await wait(slow ? 400 : 0); await settle()
+        expect(active('anki'), name).toBe(true)
+        expect(checkedVersion(), name).toBe('1.0.0')
+        verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+        await relaunch([BASE('flashcards', '2.0.0', '闪卡'), addon()])
+        await until(() => env.inbox.length > 0)
+        await wait(slow ? 400 : 50)
+        expect(env.inbox, name).toHaveLength(1)
+        expect(env.inbox[0].body, name).toContain('已做进这一版，已停用，可以移除')
+        if (later === 'waive') {
+          await relaunch([BASE('flashcards', '2.0.0', '闪卡'), addon()])
+          await until(() => status('anki').state === 'merged')
+          expect(control.waiveAddonMerged(plugin('anki')), name).toBe(true)
+        } else {
+          verdicts.set('flashcards|anki', { kind: 'different', declared: SAME, local: OTHER })
+          await relaunch([BASE('flashcards', '2.0.0', '闪卡'), addon()])
+        }
+        await until(() => active('anki') && checkedVersion() === '2.0.0', 3000)
+        await wait(slow ? 500 : 80); await settle()
+        expect(env.inbox, name).toHaveLength(1)
+        expect(checkedVersion(), name).toBe('2.0.0')
+        // 之后真换版(3.0 不再写 absorbs)照常说
+        verdicts.clear()
+        await relaunch([BASE('flashcards', '3.0.0', '闪卡'), addon()])
+        await until(() => env.inbox.length > 1, 3000)
+        expect(env.inbox[1].body, name).toContain('闪卡 从 2.0.0 换到 3.0.0')
+      }
+    }
+  })
+
+  it('问主进程挂住不回:到上限也接着等它,超时按「不知道」记,再写信(照常)', async () => {
+    await startOnV1()
+    holdNext = true
+    await relaunch(V2(), { absorbsTimeoutMs: 120 })
+    await wait(60)
+    expect(env.inbox).toEqual([])
+    await until(() => env.inbox.length > 0)
+    expect(env.inbox[0].body).toContain('1 个照常（「Anki 同步」）。')
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!)).toMatchObject({ verdict: 'unknown' })
+    for (const h of held) h.release()
   })
 
   it('非主窗:不问主进程,只照主窗写下的结论停', async () => {

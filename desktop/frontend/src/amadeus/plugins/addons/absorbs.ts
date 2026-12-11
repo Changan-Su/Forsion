@@ -10,8 +10,10 @@
  * 要和此刻装载的一致才记,不一致(读的当中换了版)= 这一次不记,下一轮再问。
  *
  * 落盘(两把 key,各管各的,和样例那一对同一个分法):
- *   `forsion.pluginAddons.absorbed.v1.<记录 key>`    { v: 1, base, baseVersion, addonVersion, verdict, declared?, local?, at }
- *                                                     **只主窗写**。verdict = same / different / none / unknown(主进程看过但认不准)。
+ *   `forsion.pluginAddons.absorbed.v1.<记录 key>`    { v: 1, base, baseVersion, addonVersion, verdict, declared?, local?, sameBefore?, at }
+ *                                                     **只主窗写**。verdict = same / different / none / unknown(主进程看过但认不准、
+ *                                                     问不到、超时)。sameBefore = 同一对版本之前判出过 same(汇总信那一轮说过了,
+ *                                                     后来本机改过 / 认不准了;control.ts 靠它不为同一次换版再发一封)。
  *                                                     记录 key = 拓展的运行身份;适配拓展按原插件各一份 `<拓展>~<原插件>`(adapter.ts)。
  *   `forsion.pluginAddons.absorbedOk.v1.<记录 key>`  { v: 1, base, waived: { "<原插件版本>#<声明的摘要>": { at } } },留 3 条。
  *                                                     用户点「仍然启用」,**哪个窗口点的哪个窗口写**。
@@ -19,8 +21,10 @@
  *   · 退回到不带 absorbs 的旧版:记录的原插件版本对不上,自然不停(只恢复宿主停的;用户自己关的开关宿主从来没碰过,照旧关着)。
  *   · 本机改了一个字节:下一次判(每次启动、插件表重载后)得到 different / unknown,写回去就不停了。
  *   · 每次启动先按上次的记录停(不让拓展先起来再被停),体检时再判一遍;判出来变了才改。
- * 读失败:记录读不出来 = 不停(不知道不停用);放行读不出来 = 当没放行(记录本身说了 same)。主进程问不到(桥抛错)= 这一次不写,
- * 记录原样留着(没看过,不能覆盖)。开发副本(拓展或原插件)、沙箱里、开关关着:一律不判、不停。
+ * 读失败:记录读不出来 = 不停(不知道不停用);放行读不出来 = 当放行过(读失败 ≠ 空:不能据此把用户放行的又停掉)。
+ * 主进程问不到(桥抛错、ADDON_ABSORBS_TIMEOUT_MS 内不回、回的形状不对、读不到 manifest)= 按此刻装载的版本记 unknown:
+ * 不知道就不停 —— 上一次的 same 不能因为这一次没看成就一直停着(独立评审 12-11)。
+ * 开发副本(拓展或原插件)、沙箱里、开关关着:一律不判、不停。
  */
 import type { AmadeusPlugin } from '../types'
 import { addonPairKey, installedAddonBases } from './adapter'
@@ -40,6 +44,7 @@ export interface AbsorbedRecord {
   verdict: AbsorbedVerdict
   declared?: string
   local?: string
+  sameBefore?: true
   at: number
 }
 interface AbsorbedOkRecord { v: 1; base: string; waived: Record<string, { at: number }> }
@@ -58,9 +63,11 @@ export function parseAbsorbedRecord(v: unknown): AbsorbedRecord | null {
   const verdict = v.verdict as AbsorbedVerdict
   if ((verdict === 'same' || verdict === 'different') && (!isStr(v.declared) || !FT1.test(v.declared) || !isStr(v.local) || !FT1.test(v.local))) return null
   if (verdict === 'same' && v.declared !== v.local) return null
+  if (v.sameBefore !== undefined && v.sameBefore !== true) return null
   return {
     v: 1, base: v.base, baseVersion: v.baseVersion, addonVersion: v.addonVersion, verdict, at: v.at,
     ...(isStr(v.declared) ? { declared: v.declared } : {}), ...(isStr(v.local) ? { local: v.local } : {}),
+    ...(v.sameBefore === true ? { sameBefore: true as const } : {}),
   }
 }
 function parseOk(v: unknown): AbsorbedOkRecord | null {
@@ -105,9 +112,24 @@ function current(a: AmadeusPlugin, base: AmadeusPlugin): AbsorbedRecord | null {
   const v = r.value
   return v.base === base.id && v.baseVersion === base.version && v.addonVersion === a.version ? v : null
 }
+/** 用户放行过这一对吗。读不出来 = 当放行过(读失败 ≠ 空:用户可能点过「仍然启用」,不能据此又停掉;再点一次会先另存原文)。 */
 function waived(a: AmadeusPlugin, base: AmadeusPlugin, rec: AbsorbedRecord): boolean {
   const r = readAddonRecord(`${ADDON_ABSORBED_OK_PREFIX}${addonPairKey(a, base.id)}`, parseOk)
+  if (r.kind === 'unknown') return true
   return r.kind === 'ok' && r.value.base === base.id && Object.prototype.hasOwnProperty.call(r.value.waived, waiveKey(base.version, rec.declared ?? ''))
+}
+
+/** 这一对此刻版本上的「已并入」是上次启动就判出来的吗(汇总信那一轮已经说过):记录是此刻的版本、判过 same(现在也许改过 / 认不准了,
+ *  sameBefore)、不是这次运行判出来的、不比上次体检旧(比体检旧的是更早一轮留下的,这一次换版还没说过)。
+ *  control.ts 用它别为同一次换版再记一条(用户「仍然启用」/ 本机改过之后拓展跑起来、上次体检还停在旧版本,独立评审 12-11)。
+ *  `lastAt` = 这一对上次体检的时刻(没有 = undefined)。 */
+export function addonAbsorbedSettledBefore(a: AmadeusPlugin, base: AmadeusPlugin, lastAt: number | undefined): boolean {
+  if (!addonAbsorbsApply(a, base)) return false
+  const key = addonPairKey(a, base.id)
+  if (judgedHere.has(key)) return false
+  const rec = current(a, base)
+  if (!rec || (rec.verdict !== 'same' && !rec.sameBefore)) return false
+  return !(lastAt !== undefined && rec.at < lastAt)
 }
 
 /** 一个拓展在一个原插件上的情况(纯读:不判、不写)。 */
@@ -164,6 +186,9 @@ const objId = (p: AmadeusPlugin): number => {
   if (!n) { n = nextObjId++; objIds.set(p, n) }
   return n
 }
+/** 问主进程最多等多久:过了按「不知道」记(不停),汇总信和第 1 期那封不再等它(control.ts)。 */
+export const ADDON_ABSORBS_TIMEOUT_MS = 60_000
+let absorbsTimeoutMs = ADDON_ABSORBS_TIMEOUT_MS
 /** 这次运行里判过的(记录 key → 判的那一对插件对象);同一对不再问。 */
 const probed = new Map<string, string>()
 /** 正在问主进程的(记录 key)。汇总信等它们回来(control.ts)。 */
@@ -192,6 +217,8 @@ function parseCheck(r: unknown): { baseVersion: string; addonVersion: string; ve
 }
 
 /** 主窗,体检时:这一对还没在这次运行里判过(或插件表重载换了对象)→ 问主进程一次。回来以后版本还对得上才记;
+ *  问不到(桥抛错、ADDON_ABSORBS_TIMEOUT_MS 内不回、回的形状不对、主进程读不到 manifest 回了空版本的 unknown)→ 按此刻装载的版本记 unknown
+ *  (不知道 = 不停;上一次的 same 不能因为这一次没看成就一直停着)。
  *  记录变了 → `changed()`(control.ts:设置页重画、对齐);问完(不管结论)→ `done()`(再体检一次:汇总信在等它)。回 true = 这一次发起了。 */
 export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: { now: () => { a?: AmadeusPlugin; base?: AmadeusPlugin }; changed: () => void; done: () => void }): boolean {
   if (!addonAbsorbsApply(a, base)) return false
@@ -202,24 +229,41 @@ export function probeAddonAbsorbs(a: AmadeusPlugin, base: AmadeusPlugin, opts: {
   if (inFlight.has(key) || probed.get(key) === sig) return false
   probed.set(key, sig)
   inFlight.add(key)
-  void ask({ base: base.dir!, addon: a.dir! })
-    .then((raw) => {
-      const r = parseCheck(raw)
+  let over = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+  /** `r` = null:问不到 / 形状不对 / 超时(当 unknown 记)。 */
+  const finish = (r: ReturnType<typeof parseCheck>): void => {
+    if (over) return
+    over = true
+    if (timer) clearTimeout(timer)
+    try {
       const now = opts.now()
-      // 问的当中卸了 / 换了版 / 主进程读到的不是此刻装载的那一版:这一次不记(下一轮按新对象再问)
-      if (!r || !now.a || !now.base || now.a.version !== a.version || now.base.version !== base.version) return
-      if (r.baseVersion !== base.version || r.addonVersion !== a.version) return
-      if (writeVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict: r.verdict, ...(r.declared ? { declared: r.declared } : {}), ...(r.local ? { local: r.local } : {}), at: Date.now() })) {
-        if (r.verdict === 'same') judgedHere.add(key)
+      // 问的当中卸了 / 换了版:这一次不记(下一轮按新对象再问)
+      if (!now.a || !now.base || now.a.version !== a.version || now.base.version !== base.version) return
+      // 主进程读到的不是此刻装载的那一版(读的当中换了版):这一次不记。没读到版本的 unknown(读不到 manifest)按此刻的版本记
+      if (r && (r.baseVersion !== base.version || r.addonVersion !== a.version) && (r.verdict !== 'unknown' || (r.baseVersion && r.addonVersion))) return
+      const verdict: AbsorbedVerdict = r?.verdict ?? 'unknown'
+      if (writeVerdict(key, { v: 1, base: base.id, baseVersion: base.version, addonVersion: a.version, verdict, ...(r?.declared ? { declared: r.declared } : {}), ...(r?.local ? { local: r.local } : {}), at: Date.now() })) {
+        if (verdict === 'same') judgedHere.add(key)
         opts.changed()
       }
-    })
-    .catch((e) => { console.warn(`[amadeus] add-on absorbs check skipped (${key})`, e) }) // 没问到:不写,记录原样留着
-    .finally(() => { inFlight.delete(key); opts.done() })
+    } finally {
+      inFlight.delete(key)
+      opts.done()
+    }
+  }
+  timer = setTimeout(() => { console.warn(`[amadeus] add-on absorbs check timed out (${key}); treated as unknown`); finish(null) }, absorbsTimeoutMs)
+  let asked: Promise<unknown>
+  try { asked = ask({ base: base.dir!, addon: a.dir! }) } catch (e) { asked = Promise.reject(e) }
+  void Promise.resolve(asked).then(
+    (raw) => finish(parseCheck(raw)),
+    (e) => { console.warn(`[amadeus] add-on absorbs check failed (${key}); treated as unknown`, e); finish(null) },
+  )
   return true
 }
 
 /** 写一份结论(只主窗)。和已有的那份同一个结论 → 不写(别的窗口收 storage 事件会重新对齐,无条件写就是白折腾)。
+ *  同一对版本之前判出过 same(或带着 sameBefore)、这次不是 same → 带上 sameBefore(control.ts:那一轮的信说过了)。
  *  原来那份读不出来 → 先原样另存(另存不成就不写)。写了回 true。 */
 function writeVerdict(key: string, next: AbsorbedRecord): boolean {
   const k = `${ADDON_ABSORBED_PREFIX}${key}`
@@ -228,8 +272,10 @@ function writeVerdict(key: string, next: AbsorbedRecord): boolean {
   if (raw !== null) {
     let cur: AbsorbedRecord | null = null
     try { cur = parseAbsorbedRecord(JSON.parse(raw)) } catch { cur = null }
-    if (cur && cur.base === next.base && cur.baseVersion === next.baseVersion && cur.addonVersion === next.addonVersion && cur.verdict === next.verdict
-      && cur.declared === next.declared && cur.local === next.local) return false
+    if (cur && cur.base === next.base && cur.baseVersion === next.baseVersion && cur.addonVersion === next.addonVersion) {
+      if (next.verdict !== 'same' && (cur.verdict === 'same' || cur.sameBefore)) next.sameBefore = true
+      if (cur.verdict === next.verdict && cur.declared === next.declared && cur.local === next.local && !!cur.sameBefore === !!next.sameBefore) return false
+    }
     if (!cur && !setRaw(`${k}.unreadable.${next.at}`, raw)) {
       console.warn(`[amadeus] ${k} is unreadable and could not be backed up; left as it is`)
       return false
@@ -244,7 +290,8 @@ export function forgetAddonAbsorbsProbe(addonId: string): void {
 }
 
 /** 只给测试用。 */
-export function resetAddonAbsorbsForTest(): void {
+export function resetAddonAbsorbsForTest(timeoutMs = ADDON_ABSORBS_TIMEOUT_MS): void {
+  absorbsTimeoutMs = timeoutMs
   probed.clear()
   inFlight.clear()
   judgedHere.clear()

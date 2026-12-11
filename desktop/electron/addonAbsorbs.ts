@@ -89,7 +89,15 @@ async function readManifest(dir: string): Promise<Record<string, unknown> | null
   } catch { return null }
 }
 
-/** `plugins/<baseFolder>` 这一版并入了 `plugins/<addonFolder>` 没有。只读,不写任何东西。 */
+/** 拓展 manifest 的 extends 写了哪些原插件(包名或运行身份;一项的对象或数组)。 */
+function extendsIds(manifest: Record<string, unknown>): string[] {
+  const raw = manifest.extends
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : []
+  return list.flatMap((e) => (typeof e === 'string' ? [e] : e && typeof e === 'object' && typeof (e as { id?: unknown }).id === 'string' ? [(e as { id: string }).id] : []))
+}
+
+/** `plugins/<baseFolder>` 这一版并入了 `plugins/<addonFolder>` 没有。只读,不写任何东西。
+ *  拓展的 extends 里没有这个原插件(包名或安装目录名都对不上)= none:不替不相干的一对算摘要。 */
 export async function checkAddonAbsorbed(pluginsDir: string, baseFolder: string, addonFolder: string): Promise<AbsorbCheck> {
   const unknown = (reason: string, partial: Partial<AbsorbCheck> = {}): AbsorbCheck => ({ baseVersion: '', addonVersion: '', addonPackage: '', ...partial, verdict: { kind: 'unknown', reason } })
   const b = safeFolder(baseFolder), a = safeFolder(addonFolder)
@@ -102,9 +110,22 @@ export async function checkAddonAbsorbed(pluginsDir: string, baseFolder: string,
   const addonPackage = typeof am.id === 'string' && PACKAGE_ID.test(am.id) ? am.id : ''
   const partial = { baseVersion, addonVersion, addonPackage }
   if (!addonPackage) return unknown('add-on package id unreadable', partial)
+  const ext = extendsIds(am)
+  if (!ext.includes(b) && !(typeof bm.id === 'string' && ext.includes(bm.id))) return { ...partial, verdict: { kind: 'none' } }
   const entries = parseManifestAbsorbs(bm)
   // 没写这个拓展:不用算摘要(省一次读整棵树)
   if (entries === null || (entries !== 'invalid' && !entries.some((x) => x.addon === addonPackage))) return { ...partial, verdict: { kind: 'none' } }
   const local = entries === 'invalid' ? undefined : await addonFolderDigest(join(pluginsDir, a))
   return { ...partial, verdict: judgeAbsorbs(entries, addonPackage, local) }
+}
+
+const running = new Map<string, Promise<AbsorbCheck>>()
+/** 同一对正在算的不另算一遍(IPC 入口用:渲染层反复问也只读一次整棵树)。 */
+export function checkAddonAbsorbedShared(pluginsDir: string, baseFolder: string, addonFolder: string): Promise<AbsorbCheck> {
+  const k = `${pluginsDir}\u0000${baseFolder}\u0000${addonFolder}`
+  const cur = running.get(k)
+  if (cur) return cur
+  const p = checkAddonAbsorbed(pluginsDir, baseFolder, addonFolder).finally(() => running.delete(k))
+  running.set(k, p)
+  return p
 }
