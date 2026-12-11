@@ -3352,6 +3352,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const thinkingEffective = clampThinkingLevel(
       resolveModelCapability({
         thinkingLevels: model?.pluginThinkingLevels,
+        hosted: !(model as any)?.[DIRECT_MARK],
         baseUrl: (model as any)?.defaultBaseUrl || baseUrl,
         provider: model?.provider,
         modelId: apiModelId || modelId,
