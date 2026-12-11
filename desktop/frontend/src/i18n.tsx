@@ -1259,6 +1259,7 @@ const zh: Dict = {
   'settings.theme.skin.zhi': '雾蓝',
   'settings.theme.skin.sage': '苔绿',
   'settings.theme.skin.ink': '墨色',
+  'settings.theme.skin.genesis2': 'Genesis 2.0',
   'settings.theme.skin.custom': '自定义',
   // 设置分类导航(P2 Obsidian 两栏)
   'settings.group.appearance': '界面',
@@ -3138,6 +3139,7 @@ const en: Dict = {
   'settings.theme.skin.zhi': 'Mist',
   'settings.theme.skin.sage': 'Sage',
   'settings.theme.skin.ink': 'Ink',
+  'settings.theme.skin.genesis2': 'Genesis 2.0',
   'settings.theme.skin.custom': 'Custom',
   // Settings nav groups (P2 Obsidian two-column)
   'settings.group.appearance': 'Interface',
