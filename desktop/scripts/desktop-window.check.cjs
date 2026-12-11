@@ -48,13 +48,13 @@ async function verifyWin11Switcher(app, petId) {
         '<title>' + caption + '</title><body style="color:white;background:' + colors[index] + '"><h1>' + caption + '</h1></body>'))
     }))
     controls.forEach(control => control.show())
+    controls[1].focus()
     return { controls: controls.map(control => control.id), primary: controls[1].getNativeWindowHandle().readBigUInt64LE().toString(),
       title, pid: process.pid, petVisible: pet.isVisible(), petTitle: pet.getTitle() }
   }, petId)
   try {
     const invoke = (script, args) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib', script), ...args],
       { windowsHide: true, timeout: 25000 })
-    await invoke('mini-native-input.ps1', ['-Action', 'click', '-Window', scene.primary, '-X', '180', '-Y', '130'])
     const { stdout } = await invoke('plugin-win11-switcher.ps1',
       ['-Window', scene.primary, '-OwnerPid', String(scene.pid), '-Shot', path.join(out, 'win11-alt-tab.png')])
     const observed = JSON.parse(stdout.trim())

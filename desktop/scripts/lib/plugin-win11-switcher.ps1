@@ -10,18 +10,40 @@ Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 public static class PluginWin11Switcher {
+  [StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr hwnd,uint flags);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
   [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr extra);
 }
 '@
 
 $owner = [IntPtr]$Window
 $actualPid = 0
 if ([PluginWin11Switcher]::GetWindowThreadProcessId($owner, [ref]$actualPid) -eq 0 -or
-    $actualPid -ne $OwnerPid -or [PluginWin11Switcher]::GetForegroundWindow() -ne $owner) {
+    $actualPid -ne $OwnerPid) { throw 'Unexpected window owner for the positive control.' }
+[void][PluginWin11Switcher]::SetThreadDpiAwarenessContext([IntPtr](-4))
+if ([PluginWin11Switcher]::GetForegroundWindow() -ne $owner) {
+  $point = New-Object PluginWin11Switcher+Point
+  $point.x = 150
+  $point.y = 110
+  if (![PluginWin11Switcher]::ClientToScreen($owner,[ref]$point) -or
+      ![PluginWin11Switcher]::SetCursorPos($point.x,$point.y) -or
+      [PluginWin11Switcher]::GetAncestor([PluginWin11Switcher]::WindowFromPoint($point),2) -ne $owner) {
+    throw 'The disposable positive control is covered.'
+  }
+  [PluginWin11Switcher]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+  [PluginWin11Switcher]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
+  Start-Sleep -Milliseconds 250
+}
+if ([PluginWin11Switcher]::GetForegroundWindow() -ne $owner) {
   throw 'The disposable positive control must own the foreground.'
 }
 
