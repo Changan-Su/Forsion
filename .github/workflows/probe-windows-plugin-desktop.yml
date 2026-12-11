@@ -2,6 +2,12 @@ name: probe-windows-plugin-desktop
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Isolated Windows runner
+        type: choice
+        default: windows-2022
+        options: [windows-2022, windows-11-arm]
   pull_request:
     paths:
       - '.github/workflows/probe-windows-plugin-desktop.yml'
@@ -24,7 +30,31 @@ permissions:
   contents: read
 
 jobs:
+  native-clipboard:
+    if: github.event_name == 'workflow_dispatch' && github.ref_name == 'codex/qa-535-clipboard-native'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Observe native clipboard and input facilities
+        working-directory: desktop
+        shell: powershell
+        run: |
+          $EvidenceDir = Join-Path $PWD 'outputs/windows-dictation-clipboard'
+          New-Item -ItemType Directory -Force $EvidenceDir | Out-Null
+          git rev-parse HEAD | Set-Content (Join-Path $EvidenceDir 'source-commit.txt')
+          & scripts/lib/dictation-clipboard-capabilities.ps1 $EvidenceDir
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: windows-dictation-clipboard
+          path: desktop/outputs/windows-dictation-clipboard
+
   native-plugin:
+    if: github.ref_name != 'codex/qa-535-clipboard-native'
     runs-on: windows-2022
     timeout-minutes: 18
     steps:
