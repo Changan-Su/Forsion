@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { startImageRecoveryCloud, imageRecoveryLive } from './lib/image-recovery-live.mjs';
+import { utf8Text } from './lib/utf8-stream.mjs';
 /**
  * 真模型 live 台架:真 standalone 引擎 × Codex 直连(缺省 codex/gpt-5.6-luna)× 隔离 home。
  * 补的是「假引擎 / vi.fn 模型」测不到的那一层:harness 稳定性(工具回合、压缩)、
@@ -1966,8 +1967,8 @@ async function run(sessionId, message, timeoutMs = 240_000, extraAgentConfig = {
     const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
     if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
     let buf = '';
-    outer: for await (const chunk of res.body) {
-      buf += Buffer.from(chunk).toString('utf8');
+    outer: for await (const chunk of utf8Text(res.body)) {
+      buf += chunk;
       let i;
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const frame = buf.slice(0, i); buf = buf.slice(i + 2);
@@ -2093,8 +2094,8 @@ async function runParked(sessionId, message, { onBeforeApprove, awaitingMs = 150
     const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
     if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
     let buf = '';
-    outer: for await (const chunk of res.body) {
-      buf += Buffer.from(chunk).toString('utf8');
+    outer: for await (const chunk of utf8Text(res.body)) {
+      buf += chunk;
       let i;
       while ((i = buf.indexOf('\n\n')) >= 0) {
         const frame = buf.slice(0, i); buf = buf.slice(i + 2);
@@ -2560,8 +2561,8 @@ try {
       const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
       if (!res.ok || !res.body) { ev.error = `events ${res.status}`; return ev; }
       let buf = '';
-      outer: for await (const chunk of res.body) {
-        buf += Buffer.from(chunk).toString('utf8');
+      outer: for await (const chunk of utf8Text(res.body)) {
+        buf += chunk;
         let i;
         while ((i = buf.indexOf('\n\n')) >= 0) {
           const frame = buf.slice(0, i); buf = buf.slice(i + 2);
@@ -5948,7 +5949,7 @@ Then reply with only the command output.`,
       const r = await fetch(`${base}/agent/sessions/${sid}/aside`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model_id: MODEL, ...body }), signal: AbortSignal.timeout(180_000) });
       if (!r.ok || !r.body) return { error: `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`, content: '', ms: Date.now() - t0 };
       let text = ''; let firstMs = null;
-      for await (const chunk of r.body) { text += Buffer.from(chunk).toString('utf8'); if (firstMs == null && text.includes('"type":"delta"')) firstMs = Date.now() - t0; }
+      for await (const chunk of utf8Text(r.body)) { text += chunk; if (firstMs == null && text.includes('"type":"delta"')) firstMs = Date.now() - t0; }
       const evs = text.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)); } catch { return null; } }).filter(Boolean);
       const done = evs.find((e) => e.type === 'done');
       return { content: String(done?.content || ''), deltas: evs.filter((e) => e.type === 'delta').length, toolCallText: !!done?.toolCallText, attached: done?.attached || null, error: evs.find((e) => e.type === 'error')?.error || (done ? null : 'SSE 无 done'), ms: Date.now() - t0, firstMs };
@@ -6082,7 +6083,7 @@ Then reply with only the command output.`,
       const r = await fetch(`${base}/agent/inline`, { method: 'POST', headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model_id: MODEL, ...body }), signal: AbortSignal.timeout(180_000) });
       if (!r.ok || !r.body) return { status: r.status, error: `HTTP ${r.status} ${(await r.text()).slice(0, 200)}`, content: '', ms: Date.now() - t0, firstMs: null, deltas: 0 };
       let text = ''; let firstMs = null;
-      for await (const chunk of r.body) { text += Buffer.from(chunk).toString('utf8'); if (firstMs == null && text.includes('"type":"delta"')) firstMs = Date.now() - t0; }
+      for await (const chunk of utf8Text(r.body)) { text += chunk; if (firstMs == null && text.includes('"type":"delta"')) firstMs = Date.now() - t0; }
       const evs = text.split('\n').filter((l) => l.startsWith('data:')).map((l) => { try { return JSON.parse(l.slice(5)); } catch { return null; } }).filter(Boolean);
       const done = evs.find((e) => e.type === 'done');
       return { status: r.status, content: String(done?.content || ''), deltas: evs.filter((e) => e.type === 'delta').length, toolCallText: !!done?.toolCallText, error: evs.find((e) => e.type === 'error')?.error || (done ? null : 'SSE 无 done'), ms: Date.now() - t0, firstMs };
@@ -8935,8 +8936,8 @@ Then reply with only the command output.`,
       try {
         const res = await fetch(`${base}/agent/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` }, signal: ac.signal });
         let buf = '';
-        outer: for await (const chunk of res.body) {
-          buf += Buffer.from(chunk).toString('utf8');
+        outer: for await (const chunk of utf8Text(res.body)) {
+          buf += chunk;
           let i;
           while ((i = buf.indexOf('\n\n')) >= 0) {
             const frame = buf.slice(0, i); buf = buf.slice(i + 2);
