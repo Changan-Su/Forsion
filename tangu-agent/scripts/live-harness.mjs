@@ -406,6 +406,7 @@ OPT_IN.add('decisiongate'); // --only decisiongate:Historian 决策闸(beta);要
 OPT_IN.add('musechat');
 KEYS.push('musetodo'); OPT_IN.add('musetodo'); // --only musetodo:Muse 提待办必带依据(11-20,scripts/lib/muse-todo-live.mjs);--todo-neg = 只有随口抱怨,不该提;新 home 单独跑
 KEYS.push('museinbox'); OPT_IN.add('museinbox'); // --only museinbox:卜算子收件箱按信去重(12-06,scripts/lib/muse-inbox-live.mjs);新 home 单独跑
+KEYS.push('musecache'); OPT_IN.add('musecache'); // --only musecache:两小时心跳之间续两次缓存，读同一周期的 usage
 KEYS.push('musewakenow'); OPT_IN.add('musewakenow'); // --only musewakenow:面板「叫醒」(11-08)—— 时段外、心跳没到点,点一下就起一轮完整的周期
 OPT_IN.add('museautosugg'); // --only museautosugg:一个 Muse 周期之后,自动化首页有没有它放上的任务建议(--autosugg-off = 负对照:开关关掉,工具不给)
 OPT_IN.add('musestarters'); // --only musestarters:一个 Muse 周期之后,新对话页有没有它放上的开场建议(--starters-off = 负对照:开关关掉,工具不给)
@@ -5919,7 +5920,7 @@ Then reply with only the command output.`,
 
   await scenario('settingsnav', 'settingsnav 「语音在哪设置」:界面命令直达设置页,不用电脑操控', async () => {
     const noVoice = argv.includes('--settingsnav-no-voice');
-    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
+    const TARGETS = 'Pages: general, forsion, model, connectors, mcp, hooks, skills, agents, memory, amadeus-plugins, browser, computer-use, channels, notes, sync, spaces, theme, shortcuts, notifications, statusbar, trash, permissions, units, remote-sessions, computer-history, advanced, developer, about. Settings: workspace-dir, keep-awake, muse-cache-keepalive, auto-resume, close-action, cloud-routes, backend-mode, sandbox, python, mirror, external-backend, forsion-account, forsion-submissions, cloud-url, memory-sync, inbox-notify, memory-remember, memory-past-sessions, memory-portrait, memory-agents, memory-projects, memory-fillin, memory-harness, memory-rounds, memory-tidy, memory-model, memory-title, memory-emoji, memory-summary, memory-title-follows, default-models, model-providers, masking, web-search, voice, theme-language, startup-appearance, palette, color-mode, ui-zoom, glass, home-motion, ambient, visuals, smooth-caret, selection-bar, prompt-suggest, chat-avatars, calm-dim, calm-reading, calm-motion, motion-theme, motion-fade, ribbon-auto-home, fonts, notes-attachments, daily-notes, agent-browser, browser-sites, jev, units-switch, units-host, remote-sessions-switch, remote-approval-cap, remote-trusted-devices, remote-safety, computer-history, connectors, mcp-json, mcp-server, reset-layout, clear-data, language.';
     // ⚠️ 上面那行字面量的变量名别改:desktop settingsTarget.test.ts 按 `const TARGETS = '…';` 逐字找它。
     const SHOWN = noVoice ? TARGETS.replace(' voice,', '') : TARGETS;
     const ENTRY = { id: 'open-settings',
@@ -6869,6 +6870,34 @@ Then reply with only the command output.`,
   await scenario('shellreal', 'shellreal 真实任务:最近文件 / 批量改名 / 大文件 / git + npm / 删除 + 环境说明', async () => {
     const { shellRealLive } = await import('./lib/shell-real-live.mjs');
     return shellRealLive({ run, workspace, OUT, shared, argv });
+  });
+
+  await scenario('musecache', 'Muse 缓存延续（1 分钟）', async () => {
+    // 实验开关只在隔离 home 开。只判确实复用了前缀并记账；实际命中量由供应商决定。
+    const { default: Database } = await import('better-sqlite3');
+    const db = new Database(join(home, 'state.db'), { readonly: true, fileMustExist: true });
+    const setMuse = (muse) => api('/agent/special/config', { method: 'POST', body: JSON.stringify({ muse }) });
+    try {
+      const runs = db.prepare("SELECT r.id, r.status FROM agent_runs r JOIN chat_sessions s ON s.id = r.session_id WHERE s.kind = 'muse' ORDER BY r.rowid");
+      const usage = db.prepare("SELECT payload FROM agent_run_events WHERE run_id = ? AND type = 'usage' ORDER BY seq");
+      const n = runs.all().length;
+      await setMuse({ enabled: true, modelId: MODEL, mode: 'ask', heartbeatMinutes: 120, cacheKeepalive: true,
+        cacheKeepaliveMinutes: 1, supervisorPollMinutes: 5, maxIterationsPerCycle: 2 });
+      const run = await until(() => runs.all().slice(n).find((r) => r.status === 'done'), 180_000);
+      if (!run) return { ok: false, detail: '没有完成第一个 Muse 周期，' + museLogTail() };
+      const events = () => usage.all(run.id).map((row) => JSON.parse(row.payload));
+      const first = events().find((u) => !u.phase);
+      const pings = () => events().filter((u) => u.phase === 'muse-keepalive');
+      await until(() => pings().length >= 2, 165_000);
+      const rows = pings();
+      const cycles = runs.all().length - n;
+      const ok = cycles === 1 && rows.length === 2 && rows.every((u) => u.prompt > 0 && u.prompt < first?.prompt);
+      const details = rows.map((u) => '输入 ' + u.prompt + '，命中 ' + (u.cacheReported ? u.cached : '未报告') + '，输出 ' + u.completion);
+      return { ok, detail: '周期 ' + cycles + '，首轮输入 ' + first?.prompt + '，两次延续 ' + (details.join(' / ') || museLogTail()) };
+    } finally {
+      db.close();
+      await setMuse({ enabled: false, cacheKeepalive: false });
+    }
   });
 
   await scenario('muse', `muse 心跳周期(${MUSE_MODE})`, async () => {

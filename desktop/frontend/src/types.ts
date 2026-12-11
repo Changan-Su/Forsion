@@ -89,6 +89,8 @@ export interface MuseConfig {
   mode?: 'ask' | 'agent' | 'auto'
   /** 心跳间隔(分钟;0=只按日程/规则醒来)。2026-09-11 由小时改分钟;旧引擎仍回 heartbeatHours,读端 ×60 兜底。 */
   heartbeatMinutes?: number
+  cacheKeepalive?: boolean
+  cacheKeepaliveMinutes?: number
   /** @deprecated 旧引擎字段(小时),只读不写。 */
   heartbeatHours?: number
   /** 通知策略:immediate=逐条进收件箱 / digest=只发日报。 */

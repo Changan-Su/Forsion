@@ -52,7 +52,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Res
       ;(window as unknown as { __bgHarness: { posts: unknown[] } }).__bgHarness.posts.push(body)
       Object.assign(config.historian, body.historian || {})
       if (!(params.has('cloud') && params.has('legacy'))) Object.assign(config.memory, body.memory || {}) // 旧网关不认 memory 段
-      Object.assign(config.muse, body.muse || {})
+      Object.assign(config.muse, params.has('legacy') ? {} : body.muse || {})
     }
     if (params.has('remote')) {
       return json({ config: { historian: { enabled: config.historian.enabled, everyRounds: config.historian.everyRounds }, muse: { enabled: false, supervisorPollMinutes: config.muse.supervisorPollMinutes } }, remote: true })
