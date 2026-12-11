@@ -11,6 +11,7 @@
  *
  * Default (switch on): walks the tab — rows and marks, kind chips, sort, paging, empty, closed, a failed load and its
  * retry, opening an add-on's own page, a narrow window — with screenshots.
+ * --reinstall: B1 — a locally adapted Store add-on reinstalled at the same version (kept, clean, "Undo reinstall"); see its section.
  * --off: the switch must be off; asserts the detail page has no "Add-ons" tab and writes the page's normalised DOM and
  * the cloud requests it made to <out>, so two builds (--app=…) can be diffed.
  * Run it under the GUI lock: node <repo root>/.claude/hooks/devlock.cjs run --vehicle=e2e --what=market-addons --eta=5 -- node scripts/market-addons.check.cjs
@@ -1246,7 +1247,149 @@ async function runC7() {
   process.exit(failed ? 1 : 0)
 }
 
-if (C7_MODE) void runC7()
+// ───────────────────────── B1: Store reinstall of a locally adapted add-on (--reinstall) ─────────────────────────
+// Needs ids-c2.json (seed-c2.mjs). Signed in as lin, "Plugin add-ons" on. Installs "Tally" and "Tally extra" through the
+// real Store IPC, then forges what step 6 ("Let Tangu adapt") leaves after a swap, without a model: a swapped job in
+// <home>/addon-rebase/<job> (backup = the Store copy, copy = the adapted copy, its local records before the swap) and the
+// adapted copy in the plugin folder (one changed file + one file only it has). Next launch:
+//   badge "Adapted here" → Store › Tally extra › Reinstall → the adapted copy is kept in a new job's backup, the folder is
+//   exactly the Store package (the extra file is gone), the notice says so, the pre-swap local records are written back →
+//   Settings › Tally › the add-on's row: no badge, "Undo reinstall" → the adapted copy is back (badge again, records back).
+// Screenshots: <out>/<lang>-<mode>-b1-*.png. Against a build without the fix the same run goes red (kept / clean / undo).
+const B1_MODE = flag('reinstall')
+const B1T = LANG === 'en'
+  ? { reinstall: 'Reinstall', kept: 'Undo reinstall', adapted: 'Adapted here' }
+  : { reinstall: '重新安装', kept: '退回重装前', adapted: '本机适配过' }
+
+/** ft1 of a folder (desktop/electron/addonDigest.ts, bundled on the fly; the same code the app runs). */
+function ft1() {
+  const out = path.join(os.tmpdir(), `b1-addon-digest-${process.pid}.cjs`)
+  require(path.join(APP, 'node_modules/esbuild')).buildSync({ entryPoints: [path.join(APP, 'electron/addonDigest.ts')], outfile: out, bundle: true, platform: 'node', format: 'cjs', logLevel: 'error' })
+  try { return require(out) } finally { fs.rmSync(out, { force: true }) }
+}
+/** path → content of every file in a folder (to compare folders file by file). */
+function treeOf(dir) {
+  const out = {}
+  const walk = (d, rel) => { for (const n of fs.readdirSync(d)) { const p = path.join(d, n), r = rel ? `${rel}/${n}` : n; if (fs.statSync(p).isDirectory()) walk(p, r); else out[r] = fs.readFileSync(p, 'utf8') } }
+  walk(dir, '')
+  return out
+}
+const same = (a, b) => JSON.stringify(Object.entries(a).sort()) === JSON.stringify(Object.entries(b).sort())
+
+async function runB1() {
+  fs.mkdirSync(OUT, { recursive: true })
+  const C2x = read('ids-c2.json')
+  if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
+  const { addonFolderDigest } = ft1()
+  const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
+  const homes = [], logs = [], errors = []
+  let app = null
+  const watch = (w) => w.on('pageerror', (e) => errors.push(String(e?.message || e)))
+  const mainOf = async (a) => a.windows().find((w) => !w.url().includes('window=')) || a.firstWindow()
+  const shot = async (page, name) => { const f = path.join(OUT, `${LANG}-${MODE}-b1-${name}.png`); await page.waitForTimeout(400); await page.screenshot({ path: f }); console.log('shot', f) }
+  try {
+    const home = c2Home(stub.url); homes.push(home)
+    const addon = `market-${C2x.extra}`
+    const folder = path.join(home, 'plugins', addon)
+    const okKey = `forsion.pluginAddons.samplesOk.v1.${addon}`
+    // 1) install Tally + Tally extra through the Store's own IPC
+    ;({ app } = await c2Launch(home, stub.url, logs))
+    let win = await mainOf(app)
+    await settle(app, win)
+    for (const id of [C2x.tally, C2x.extra]) await win.evaluate((x) => window.tangu.marketInstall(x), id)
+    check('installed Tally and Tally extra', (await installedHere(win)).includes(addon) && (await installedHere(win)).includes(`market-${C2x.tally}`))
+    await app.close(); app = null
+    // 2) forge step 6's swap: backup = the Store copy, copy = adapted, the folder = adapted
+    const store = treeOf(folder)
+    const job = require('crypto').randomBytes(8).toString('hex')
+    const jd = path.join(home, 'addon-rebase', job)
+    fs.cpSync(folder, path.join(jd, 'backup'), { recursive: true })
+    fs.writeFileSync(path.join(folder, 'main.js'), `${store['main.js']}\ns.adaptedHere = 1\n`)
+    fs.writeFileSync(path.join(folder, 'adapted-helper.js'), '// only the adapted copy has this file\n')
+    fs.cpSync(folder, path.join(jd, 'copy'), { recursive: true })
+    const adapted = treeOf(folder)
+    const m = JSON.parse(store['manifest.json'])
+    const tallyDir = path.join(home, 'plugins', `market-${C2x.tally}`)
+    const realDir = fs.realpathSync(folder)
+    const swapAt = Date.now() - 60_000
+    fs.writeFileSync(path.join(jd, 'records.json'), JSON.stringify({ [okKey]: null })) // before the swap: no record
+    fs.writeFileSync(path.join(jd, 'job.json'), JSON.stringify({
+      v: 1, id: job, addon: { id: addon, packageId: m.id, name: m.name, version: m.version }, source: { kind: 'market', dir: realDir, folder: addon },
+      copyDir: path.join(jd, 'copy'), bases: [{ id: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, version: '1.2.0', dir: fs.realpathSync(tallyDir), digest: await addonFolderDigest(tallyDir) }],
+      installedDigest: await addonFolderDigest(path.join(jd, 'backup')), reason: 'mismatch', createdAt: swapAt - 60_000, updatedAt: swapAt, phase: 'swapped',
+      verify: { at: swapAt, copyDigest: await addonFolderDigest(folder), pass: true, problems: [], check: null, samples: { source: 'none', result: 'none' }, changes: { baseline: 'unknown', lost: [], demoted: [], added: [], retargeted: [], declarations: [], samplesChanged: 0 } },
+      swap: { at: swapAt, storeOrigin: { version: m.version, digest: await addonFolderDigest(path.join(jd, 'backup')) } }, inbox: [],
+    }, null, 2))
+    // 3) next launch: "Adapted here"; the adapted state has a local record of its own
+    ;({ app } = await c2Launch(home, stub.url, logs)); win = await mainOf(app); watch(win)
+    await settle(app, win)
+    const rA = JSON.stringify({ v: 1, base: JSON.parse(fs.readFileSync(path.join(tallyDir, 'manifest.json'), 'utf8')).id, versions: { [`${m.version}@1.2.0`]: { at: 1 } } })
+    await win.evaluate(([k, v]) => localStorage.setItem(k, v), [okKey, rA])
+    const sw0 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+    check('before: the forged swap is "Adapted here"', sw0?.adapted === true && sw0?.jobId === job, JSON.stringify(sw0))
+    const settingsAt = async () => {
+      await win.evaluate((t) => window.tangu.openFloatingPanel({ id: 'settings', title: 'Settings', builtin: 'settings', params: { tab: t, nonce: Date.now() } }), `fplugin:market-${C2x.tally}`)
+      let st = null
+      await waitUntil(async () => { for (const w of app.windows()) if (w.url().includes('window=floating') && await w.locator(`[data-setting-anchor^="plugin-addon:"]`).count()) { st = w; return true } return false }, 20_000)
+      if (st) { watch(st); await st.emulateMedia({ colorScheme: MODE }); await st.waitForTimeout(600) }
+      return st
+    }
+    let st = await settingsAt()
+    check('before: the row says "Adapted here"', !!st && await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 15_000))
+    if (st) await shot(st, '1-before-settings')
+    // 4) Store › Tally extra › Reinstall
+    let sp = await detailOf(app, win, C2x.extra, 'Tally extra'); watch(sp)
+    await c2Resize(app, sp, 1280, 900)
+    const btn = sp.locator(`.mk-wide-btn[data-market-install="${C2x.extra}"]`)
+    check('the Store offers "Reinstall"', (await btn.innerText()).trim() === B1T.reinstall, await btn.innerText())
+    await shot(sp, '2-before-store')
+    const jobsBefore = new Set(fs.readdirSync(path.join(home, 'addon-rebase')))
+    await btn.click()
+    const noticed = await waitUntil(async () => (await sp.locator('body').innerText()).includes(B1T.kept), 30_000)
+    check('after reinstall: the notice says the adapted copy was kept and how to put it back', noticed)
+    await shot(sp, '3-after-store')
+    const fresh = fs.readdirSync(path.join(home, 'addon-rebase')).filter((n) => !jobsBefore.has(n) && /^[a-f0-9]{16}$/.test(n))
+    const kept = fresh.map((n) => JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', n, 'job.json'), 'utf8'))).find((j) => j.origin === 'store-reinstall')
+    check('kept: one new job holds the adapted copy as its backup', !!kept && same(treeOf(path.join(home, 'addon-rebase', kept.id, 'backup')), adapted), fresh.join(','))
+    check('clean: the folder is exactly the Store package (the adapted-only file is gone)', same(treeOf(folder), store), Object.keys(treeOf(folder)).join(','))
+    check('the folder\'s ft1 = the Store package\'s', (await addonFolderDigest(folder)) === (await addonFolderDigest(path.join(jd, 'backup'))))
+    check('no stage folder left next to it', !fs.readdirSync(path.join(home, 'plugins')).some((n) => n.startsWith('.')))
+    const recordsKept = kept ? JSON.parse(fs.readFileSync(path.join(home, 'addon-rebase', kept.id, 'records.json'), 'utf8')) : {}
+    check('the local records of the adapted state went with the backup', recordsKept[okKey] === rA, JSON.stringify(recordsKept))
+    check('the pre-swap local records are written back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === null, 10_000))
+    const sw1 = await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]), addon)
+    check('"Adapted here" is gone; "Undo reinstall" is possible', sw1?.adapted === false && sw1?.reinstalled === true && sw1?.canRestore === true && !sw1?.storeOrigin, JSON.stringify(sw1))
+    // 5) Settings › Tally › the row: "Undo reinstall"
+    st = await settingsAt()
+    const undo = st?.locator(`[data-addon-rebase-undo-reinstall="${addon}"]`)
+    check('the row: no badge, "Undo reinstall"', !!st && await waitUntil(async () => await undo.count() === 1, 15_000) && await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 0)
+    if (st) await shot(st, '4-after-settings')
+    if (st && await undo.count()) {
+      check('its label', (await undo.innerText()).trim() === B1T.kept)
+      await undo.click()
+      check('undo: the adapted copy is back', await waitUntil(async () => same(treeOf(folder), adapted), 30_000))
+      check('undo: "Adapted here" again', await waitUntil(async () => (await win.evaluate((id) => window.tangu.addonsRebase.swapped().then((x) => x[id]?.adapted === true), addon)), 15_000))
+      check('undo: the adapted state\'s local records are back', await waitUntil(async () => (await win.evaluate((k) => localStorage.getItem(k), okKey)) === rA, 10_000))
+      st = await settingsAt()
+      if (st) { await waitUntil(async () => await st.locator(`[data-addon-rebase-adapted="${addon}"]`).count() === 1, 10_000); await shot(st, '5-undone-settings') }
+    }
+    check('no page errors', errors.length === 0, errors.join(' | '))
+  } catch (e) {
+    failed++
+    console.error('FAIL ', e?.stack || e)
+    console.error(logs.slice(-30).join(''))
+  } finally {
+    if (app) await app.close().catch(() => {})
+    await stub.close?.()
+  }
+  console.log(failed ? `${failed} FAILED` : 'ALL PASS')
+  if (failed) console.log('temp homes kept:', homes.join(' '))
+  else for (const h of homes) for (const d of [h, `${h}-workspace`]) fs.rmSync(d, { recursive: true, force: true })
+  process.exit(failed ? 1 : 0)
+}
+
+if (B1_MODE) void runB1()
+else if (C7_MODE) void runC7()
 else if (C6_MODE) void runC6()
 else if (C2_MODE) void runC2()
 else void runC1()

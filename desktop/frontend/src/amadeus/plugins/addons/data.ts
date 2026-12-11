@@ -110,7 +110,13 @@ export function addonBaseDataAllowed(self: Pick<AmadeusPlugin, 'id' | 'packageId
     return (self.extends?.length ?? 0) < 2 && sbx.samples.baseData === true
   }
   if (addonMadeHere(self, plugins)) return true
-  return !!self && !!basePackageId && addonDataGrant(self.id, basePackageId) === true
+  return !!self && !!basePackageId && grantOf(self.id, basePackageId) === true
+}
+
+/** 测试用的接缝(第 2 期第 6 步「换上前后读数据的判定一致」那条要喂三档:给 / 不给 / 没表态);产品里恒为 addonDataGrant。 */
+let grantOf: (addonId: string, basePackageId: string) => boolean | undefined = (a, b) => addonDataGrant(a, b)
+export function setAddonDataGrantForTest(fn: ((addonId: string, basePackageId: string) => boolean | undefined) | null): void {
+  grantOf = fn ?? ((a, b) => addonDataGrant(a, b))
 }
 
 /** 用户对「拓展 `addonId` 读原插件 `basePackageId` 的数据」点过的头(true 给 / false 不给 / undefined 没表态)。

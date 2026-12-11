@@ -863,6 +863,19 @@ declare global {
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
+      /** 让 Tangu 适配(插件拓展第 2 期第 6 步):形状见 amadeus/plugins/addons/rebase.ts。 */
+      addonsRebase?: {
+        list(): Promise<unknown>
+        swapped(): Promise<unknown>
+        start(req: unknown): Promise<unknown>
+        verify(id: string, hooks: unknown): Promise<unknown>
+        swap(id: string, records?: Record<string, string | null> | null): Promise<unknown>
+        restore(id: string, why: 'post-check' | 'user', detail?: string): Promise<unknown>
+        report(id: string, patch: unknown): Promise<unknown>
+        dismiss(id: string): Promise<unknown>
+        diff(id: string): Promise<unknown>
+        onChanged(cb: (jobs: unknown) => void): () => void
+      }
       /** 本窗口订阅着的在飞 run 数 → 主进程「有会话运行时不休眠」(keepAwakeReport.ts 上报)。 */
       reportRunningSessions?(count: number): void
       /** 在跑 / 等你的会话 → 托盘 / 菜单栏(借鉴 Comma 2.6;trayReport.ts)。 */
@@ -1112,7 +1125,7 @@ declare global {
       marketSetAutoUpdateAll?(on: boolean): Promise<import('../../shared/marketPluginUpdates').MarketPluginUpdates>
       marketRollback?(type: string, slug: string, version: string, market?: { id: string; name?: string }): Promise<import('../../shared/marketPluginUpdates').PluginRollbackResult & { path: string; id?: string }>
       onMarketUpdateStatus?(cb: (state: import('../../shared/marketPluginUpdates').MarketPluginUpdates) => void): () => void
-      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string }>
+      marketInstall?(id: string, version?: string, expect?: { type: string; commit?: string; ack?: { scripts: number; audit: boolean } }, extra?: { addonRecords?: Record<string, string | null> }): Promise<{ ok: boolean; path: string; files: number; type: string; slug: string; id?: string; addonKept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }>
       /** 内容拓展(C7,只在桌面):当前本机智库里的样子 / 放进去 / 退之前看一眼 / 退掉 / 这一版不再提示。 */
       marketContentState?(items: Array<{ itemId: string; folder: string }>): Promise<import('../../shared/marketContent').ContentStateAnswer>
       marketContentInstall?(itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../../shared/marketContent').ContentInstallResult>

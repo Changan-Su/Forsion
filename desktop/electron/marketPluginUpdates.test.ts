@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
@@ -254,6 +254,47 @@ it('manual installs keep the replaced version, the store keeps the two most rece
   expect(f.updater.snapshot().items[0].keptVersions!.map((v) => v.version)).toEqual(['1.2.0-next', '1.1.0-next'])
   await f.updater.exclusive(() => f.updater.forget('amadeus-plugin', 'test-plugin'))
   await expect(lstat(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+it('automatic update of a locally adapted add-on (applied at startup): the adapted copy goes to the old versions, over a same-version copy kept there (as on main)', async () => {
+  const f = await fixture()
+  const at = kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0')
+  await mkdir(at, { recursive: true })
+  await writeFile(join(at, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })); await writeFile(join(at, 'main.js'), 'store original')
+  await writeFile(join(f.target, 'main.js'), 'adapted'); await writeFile(join(f.target, 'adapted-extra.js'), 'x')
+  await f.updater.setAutoUpdate(f.item.id, true); await f.updater.check()
+  const next = createMarketPluginUpdater(f.options); await next.init()
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('new')
+  await expect(lstat(join(f.target, 'adapted-extra.js'))).rejects.toMatchObject({ code: 'ENOENT' }) // whole-folder swap: nothing left over
+  expect(await readFile(join(at, 'main.js'), 'utf8')).toBe('adapted')
+  expect(await readFile(join(at, 'adapted-extra.js'), 'utf8')).toBe('x')
+})
+it('manual update of a locally adapted add-on: its copy replaces the one already kept under that version (adapted goes to the old versions); without replace the kept one stays', async () => {
+  for (const replace of [false, true]) {
+    const f = await catalogFixture()
+    const at = kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0')
+    // the Store original of 1.0.0 is already in the version store (an earlier rollback / deferred swap left it there)
+    await mkdir(at, { recursive: true })
+    await writeFile(join(at, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0', apiVersion: 1 })); await writeFile(join(at, 'main.js'), 'store original')
+    // the live folder is the copy adapted on this device (same version number)
+    await writeFile(join(f.target, 'main.js'), 'adapted')
+    await f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
+    expect(await readFile(join(at, 'main.js'), 'utf8')).toBe(replace ? 'adapted' : 'store original')
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('adapted') // the live folder is only copied
+    expect((await readdir(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).filter((n) => n.startsWith('.'))).toEqual([]) // no leftovers
+  }
+})
+it('keeping the adapted copy fails (version store unwritable): with replace the install stops before anything is overwritten; without, it is logged and skipped as before', async () => {
+  for (const replace of [false, true]) {
+    const f = await catalogFixture()
+    await mkdir(join(f.home, '.plugin-versions', 'amadeus-plugin'), { recursive: true })
+    await writeFile(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'), 'not a folder')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const run = f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
+    if (replace) await expect(run).rejects.toThrow(/could not be kept/)
+    else await expect(run).resolves.toBeUndefined()
+    warn.mockRestore()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  }
 })
 it('a kept version this Forsion cannot run is listed as incompatible and refused', async () => {
   const f = await catalogFixture()

@@ -10,6 +10,8 @@ import { effectivePluginId } from '../shared/products'
 import { verifyBundleSignature } from './bundleSignature'
 import { assertMarketplaceRequirements } from '../shared/marketplace'
 import { ADDON_ENGINE_HALF_REASON, ENGINE_HALF_DIRS, declaresExtends, hasEngineHalf } from '../shared/amadeus/ipc'
+import type { StoreRecord, StoreReinstallRequest, StoreReinstallResult } from './addonRebase'
+import { compareMarketVersions } from '../shared/marketPluginUpdates'
 import {
   MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, planZipFiles,
   detectMarketTypeFromNames, toArchiveUrl, downloadCandidates, ZIP_MAGIC, GZIP_MAGIC, hasMagic, ZipPlanError,
@@ -170,6 +172,73 @@ export async function assertAddonInstallTarget(zipBuffer: Buffer, dest: string):
   if (!current || typeof current !== 'object' || !declaresExtends(current as { extends?: unknown })) {
     throw new Error('install: an installed plugin cannot be turned into an add-on in place; uninstall it first')
   }
+}
+
+/** 「让 Tangu 适配」那一面(addonRebase.ts)里商店安装要用的两样。 */
+export interface StoreAddonRebase {
+  storeRecord(folder: string): Promise<StoreRecord>
+  storeReinstall(req: StoreReinstallRequest): Promise<StoreReinstallResult>
+}
+
+/**
+ * 商店装 Forsion 插件写目录这一步(插件拓展,商店那一侧第 1 件,2026-12-11)。调用方拿着这个文件夹的锁
+ * (和「让 Tangu 适配」的换上 / 换回排同一个队,addonRebase.ts folderLock)。
+ * rebase 不给(插件拓展关着 / 没有那一面)、来的包或装着的不是拓展、这个文件夹没换上过(作业记录读得全、一条都没有)
+ * → 和以前一字不差:keepBefore(false) 把装着的那一版留进版本库,再原地解压。
+ * 有换上过的作业(或记录读不全 = 不知道,宁可多留一份底):
+ *  - 同版本(重新安装;装着的读不出版本也算)→ 装着的那份进留底槽、整目录换成商店的包(storeReinstall),「退回重装前」放回;
+ *    记录读不全、而这个文件夹 / 包本来就走不了留底(不是 market- 文件夹、认不准摘要)→ 照以前原地解压,不因读不全挡住重装;
+ *  - 不同版本(手动更新)→ 照常原地解压,装着的那份进旧版;它此刻正是换上的副本('adapted')时,版本库里同版本号已有的那份换成它
+ *    (本机适配的进旧版;不是副本时不换,别拿商店原版盖掉版本库里留着的适配那份)。
+ * records = 渲染层此刻的本机记录原文(调用方已按这个拓展筛过),只跟着留底走。
+ */
+export async function writeStorePlugin(o: {
+  buf: Buffer
+  dest: string
+  slug: string
+  keepBefore(replace: boolean): Promise<void>
+  rebase?: StoreAddonRebase | null
+  records?: Record<string, string | null> | null
+  isBuiltin(id: string): boolean
+}): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
+  const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
+  const plain = async (replace: boolean): Promise<{ files: number }> => {
+    await o.keepBefore(replace)
+    return { files: await installMarketZip(o.buf, o.dest, manifests) }
+  }
+  if (!o.rebase) return plain(false)
+  const zip = await JSZip.loadAsync(o.buf)
+  const entry = planZipFiles(Object.values(zip.files), manifests).find((f) => f.rel === 'manifest.json')
+  let incoming: Record<string, unknown> | null = null
+  try { const v = entry ? JSON.parse(await zip.files[entry.name].async('string')) : null; incoming = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 清单好坏 checkMarketPackage 判过 */ }
+  let installed: Record<string, unknown> | null = null
+  try { const v = JSON.parse(await readFile(join(o.dest, 'manifest.json'), 'utf8')); installed = v && typeof v === 'object' && !Array.isArray(v) ? v : null } catch { /* 没装 / 读不出:assertAddonInstallTarget 已经挡过读不出的 */ }
+  if (!incoming || !installed || !declaresExtends(incoming) || !declaresExtends(installed)) return plain(false)
+  const record = await o.rebase.storeRecord(o.slug)
+  if (record === 'no') return plain(false)
+  const version = normVer(incoming.version)
+  const before = normVer(installed.version)
+  // 同版本按商店更新器的口径比(1.0 = 1.0.0),和 keepBeforeInstall 判「同版本不留」的那一处一致;比不了才按字面
+  const cmp = version && before ? compareMarketVersions(version, before) : null
+  if (version && before && (cmp === null ? version !== before : cmp !== 0)) return plain(record === 'adapted')
+  const addonId = effectivePluginId(o.slug, incoming.id)
+  if (!addonId || o.isBuiltin(addonId)) throw new Error('install: builtin')
+  if (typeof incoming.id !== 'string' || !version) throw new Error('install: invalid manifest')
+  let files = 0
+  let r: StoreReinstallResult
+  try {
+    r = await o.rebase.storeReinstall({
+      folder: o.slug, addonId, packageId: incoming.id, name: typeof incoming.name === 'string' ? incoming.name : incoming.id, version,
+      extract: async (dir) => { files = await extractZipToDir(o.buf, dir, manifests) },
+      records: o.records ?? null,
+    })
+  } catch (e) {
+    // 'source' / 'digest' 在动目录之前报,'untouched' = 挪回去了、作业也撤了:只是「不知道」时别因此挡住重装
+    const code = (e as { code?: unknown })?.code
+    if (record === 'unknown' && (code === 'source' || code === 'digest' || code === 'untouched')) return plain(false)
+    throw e
+  }
+  return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }
 }
 
 /** 解压 zip 到 destRoot(manifest 感知重定根 + 防穿越)。返回写入文件数。遇到穿越 / 绝对路径条目直接抛错(写盘之前)。

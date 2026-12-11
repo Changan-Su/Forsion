@@ -376,7 +376,9 @@ async function main() {
       { type: 'tool_stream', payload: { id: 'sk1', name: 'sketch', delta: sk1Partial } },
       { type: 'tool_call', payload: { id: 'sk1', name: 'sketch', arguments: sk1Args }, delay: 3000 },
       { type: 'tool_result', payload: { id: 'sk1', result: 'Sketch card rendered in the conversation.' } },
-      { type: 'token', payload: { delta: '第一张说明完成，接着看第二张。' } },
+      // delay:真引擎收尾前会等还没回报的卡(#1089,≤3s),这份剧本在 sk1 之后一口气放完、紧接着 done —— 不停一下,sk1 的 ready 回执
+      // 会落在 run 收尾(endRun 忘掉直播卡)之后被丢掉,F0d 量不到接线
+      { type: 'token', payload: { delta: '第一张说明完成，接着看第二张。' }, delay: 1200 },
       // sk2 带一个原生部件 fs-compare(10-09 二轮:统一拼装部件,模型只给 JSON);F12 在真 Electron 里数它画出来的选项。
       // sk2 用 10-20 改名后的工具名(新引擎发给认 v2 的客户端);其余几张仍叫 sketch(旧会话 / 旧引擎),两种都得画。
       { type: 'tool_call', payload: { id: 'sk2', name: 'intelligent_ui_html', arguments: JSON.stringify({ html: '<p>SECOND-CARD</p>' +
@@ -532,6 +534,12 @@ async function main() {
     const finalLoadedAt = await (await probeFrames('skp'))?.evaluate(() => window.__fsLoadedAt || 0).catch(() => 0)
     check('F0c ⚠️草稿 → 终稿不重载:同一次加载的文档里脚本原地接上(__fsLoadedAt 不变)',
       draftLoadedAt > 0 && finalLoadedAt === draftLoadedAt && inFrame.js === 'SKETCH-LIVE-JS', JSON.stringify({ draftLoadedAt, finalLoadedAt }))
+    // #1089 渲染回执:直播里草稿 → 终稿的卡经 POST /inquiries/rr_<callId> 报 ready(桩记进 seen.receipts、不当成答询问);
+    // 消息重排没有把它变成 cancelled;引擎尺寸闸拒掉的 sk3 不画卡,也就不报。
+    const rr = (id) => stub.seen.receipts.filter((r) => r.callId === id).map((r) => r.body.phase)
+    check('F0d 渲染回执:草稿 → 终稿的卡报 ready、没有 cancelled;被拒的卡不报',
+      rr('sk1').filter((p) => p !== 'first-visible').join() === 'ready' && rr('sk3').length === 0,
+      JSON.stringify({ sk1: rr('sk1'), sk3: rr('sk3'), sk4: rr('sk4'), sk5: rr('sk5') }))
     // 原生部件 fs-compare 在真 Electron 里画出来(两个选项、一个 ask 按钮)
     let compareProbe = { options: 0, buttons: 0 }
     for (const fr of win.frames()) {

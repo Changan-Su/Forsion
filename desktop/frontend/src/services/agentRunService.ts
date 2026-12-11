@@ -17,6 +17,7 @@ import './engine/messages'
 import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
+import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
 import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
@@ -170,13 +171,13 @@ export async function startRun(
       //    所以哪怕目录为空也要送(送空数组 ≠ 不送)。目录随端而异是正确行为。
       ui_commands: buildCommandCatalog(),
       ui_settings: readUiSettings(),
-      ...(currentPlatform() !== 'mobile' ? { ui_cards: collectIntelligentCards() } : {}),
+      ...(sendsAppCardCatalog(currentPlatform()) ? { ui_cards: collectIntelligentCards() } : {}),
       // 同类握手:本端有输入框上方的审批托盘(views/chat2/ApprovalTray),待批卡能攒多张、各自兑现。
       approval_tray: true,
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
-      // 小组件(widget.v1)只在桌面报:网页端的引擎在云端、没有 agents/ 文件夹,手机不画卡片区 / 仪表盘 / 主页里的小组件。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...(currentPlatform() !== 'mobile' ? ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'] : []), ...(currentPlatform() === 'desktop' ? ['widget.v1'] : [])],
+      // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
+      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(currentPlatform())],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
@@ -351,6 +352,29 @@ export async function sendUiAck(
       outcome = String(r.status)
       if (r.ok || (r.status >= 400 && r.status < 500)) return outcome
     } catch { outcome = 'network' /* 网络异常 → 落到下面重试一次 */ }
+    if (attempt === 0) await delay(400)
+  }
+  return outcome
+}
+
+/**
+ * HTML 卡的渲染回执(#1089):这张卡在本窗口里画没画成。同样借 `/inquiries/` 这条路(引擎按 `rr_` 前缀分流)。
+ * 网络异常 / 5xx 重试一次;4xx(含 410:run 已收尾、这张卡已有终态)是终局。永不抛 —— 回执是附加能力,发丢了引擎按「未确认」收尾。
+ */
+export async function sendRenderReceipt(
+  t: EngineTarget,
+  runId: string,
+  callId: string,
+  body: { phase: string; stage?: string; message?: string; count?: number; rev?: number; beforeAccept?: boolean; blank?: boolean },
+): Promise<string> {
+  const path = `/agent/runs/${encodeURIComponent(runId)}/inquiries/${encodeURIComponent(`rr_${callId}`)}`
+  let outcome = 'network'
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const r = await engineRequest(t, path, { method: 'POST', body: JSON.stringify(body) })
+      outcome = String(r.status)
+      if (r.ok || (r.status >= 400 && r.status < 500)) return outcome
+    } catch { outcome = 'network' }
     if (attempt === 0) await delay(400)
   }
   return outcome

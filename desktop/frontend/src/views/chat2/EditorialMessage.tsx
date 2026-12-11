@@ -179,8 +179,9 @@ export function partitionToolSegment(events: ToolEvent[], sketches?: SketchItem[
     tools = []
   }
   for (const [i, ev] of events.entries()) {
-    // 断在半截的调用(没开始 / 结果未知,见 inflightTool.ts):只进通用过程行画成灰色一步,不出任何结果卡(那些卡会把它当成功)
-    if (isInflightTool(ev)) {
+    // 断在半截的调用(没开始 / 结果未知,见 inflightTool.ts):只进通用过程行画成灰色一步,不出任何结果卡(那些卡会把它当成功)。
+    // 原生文档例外(#1090 07a):它没有副作用,到达的那部分照样画、标成未完成、按钮不可用,用户在卡上改过的也还在。
+    if (isInflightTool(ev) && ev.name !== 'intelligent_ui') {
       if (gitRun.length) { flushTools(); parts.push({ t: 'git', events: gitRun }); gitRun = [] } // 前面跑完的几步 git 照样收口出卡
       tools.push(ev)
       continue
