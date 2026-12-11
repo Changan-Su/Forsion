@@ -96,3 +96,17 @@ it('the trash cannot be written (its record unreadable): an error, never "change
   await expect(runtime.vaultFace.call(IPC.trashIfSame, [[{ rel: `${DIR}/a.deck.md`, sha256: sha('deck a') }]], 'host:market-content')).rejects.toThrow(/could not be moved/)
   expect(await exists(`${DIR}/a.deck.md`)).toBe(true)
 })
+
+it('the open vault is not the one the check ran in by the time the move runs → not moved, an error', async () => {
+  const vm = runtime.vaultFace as unknown as { call: (...a: unknown[]) => Promise<unknown> }
+  const { VaultManager } = await import('./fs/vaultManager')
+  const real = VaultManager.prototype.trashEntry
+  // the root changes between the digest check and the move (a restore of another vault in between)
+  const spy = vi.spyOn(VaultManager.prototype, 'trashEntry').mockImplementation(function (this: InstanceType<typeof VaultManager>, rel: string, expected?: string) {
+    return real.call(this, rel, expected === undefined ? undefined : `${expected}-other`)
+  })
+  await expect(vm.call(IPC.trashIfSame, [[{ rel: `${DIR}/a.deck.md`, sha256: sha('deck a') }]], 'host:market-content')).rejects.toThrow(/could not be moved/)
+  expect(spy).toHaveBeenCalled()
+  expect(await exists(`${DIR}/a.deck.md`)).toBe(true)
+  expect(await trashList()).toEqual([])
+})

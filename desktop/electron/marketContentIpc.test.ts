@@ -262,6 +262,16 @@ describe('remove', () => {
     expect(trashed).toEqual([])
   })
 
+  it('a record that lists no files (only a malformed ledger has one) → "not known": its folder is not removed either', async () => {
+    await install({ folder: 'Plugins/empty' })
+    rmSync(join(root, 'Plugins/empty'), { recursive: true }); mkdirSync(join(root, 'Plugins/empty'))
+    const ledger = JSON.parse(readFileSync(deps.ledgerFile, 'utf8'))
+    ledger.records[0].files = []
+    writeFileSync(deps.ledgerFile, JSON.stringify(ledger))
+    expect(await remove()).toMatchObject({ vault: true, unknown: true, trashed: 0 })
+    expect(existsSync(join(root, 'Plugins/empty'))).toBe(true)
+  })
+
   it('a link on the way (the plugins folder swapped for a link elsewhere) → nothing moved from there', async () => {
     await install()
     const elsewhere = join(tmp, 'elsewhere')

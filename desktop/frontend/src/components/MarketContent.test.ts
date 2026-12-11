@@ -250,6 +250,47 @@ describe('Subscribed add-ons: content', () => {
   })
 })
 
+const list = (latest = '1.0.0') => ({ status: 200, json: { limit: 500, items: [{ itemId: 'c1', available: true, reason: null, item: card({ latestVersion: latest }), install: null }] } })
+const mountList = async () => {
+  await act(async () => { root.render(React.createElement(LocaleProvider, null, React.createElement(MarketSubscriptions, { store }))) })
+  await settle()
+}
+describe('plugin add-ons off on this device', () => {
+  it('the card cannot go (nothing subscribed, nothing placed); Subscribed add-ons offers no place / save-new / leave', async () => {
+    setAddonsEnabledForTest(false)
+    await mountOne()
+    await click(q('[data-addon-subscribe="off"]'))
+    expect(q('[data-addon-confirm-note="switch-off"]')).toBeTruthy()
+    expect((q('[data-addon-confirm-go]') as HTMLButtonElement).disabled).toBe(true)
+    await click(q('[data-addon-confirm-go]'))
+    expect(writes()).toEqual([])
+    expect(bridge.marketContentInstall).not.toHaveBeenCalled()
+    await act(async () => root.unmount()); root = createRoot(host)
+    vault = { ...vault, items: { c1: item({ records: [{ folder: 'Plugins/market-c1', version: '1.0.0', files: 3, bytes: 2048, present: 'present' }], folder: 'present' }) } }
+    routes['GET /market/subscriptions'] = () => list('1.1.0')
+    await mountList()
+    expect(q('[data-subscriptions-switch-off]')).toBeTruthy()
+    expect(q('[data-subscription-place="c1"]')).toBeNull()
+    expect(q('[data-subscription-save-new="c1"]')).toBeNull()
+    expect(q('[data-subscription-leave="c1"]')).toBeNull()
+    // not in this vault: still no "Place in this vault"
+    await act(async () => root.unmount()); root = createRoot(host)
+    vault = { ...vault, items: { c1: item() } }
+    await mountList()
+    expect(q('[data-subscription="c1"]')!.dataset.subscriptionState).toBe('content-absent')
+    expect(q('[data-subscription-place="c1"]')).toBeNull()
+  })
+})
+
+describe('a newer version, two-part version numbers', () => {
+  it('1.2 placed, 1.3 out: offered ("Save a new copy")', async () => {
+    vault = { ...vault, items: { c1: item({ records: [{ folder: 'Plugins/market-c1', version: '1.2', files: 3, bytes: 2048, present: 'present' }], folder: 'present' }) } }
+    routes['GET /market/subscriptions'] = () => list('1.3')
+    await mountList()
+    expect(q('[data-subscription-save-new="c1"]')).toBeTruthy()
+  })
+})
+
 describe('after placing: files too large for the vault sync', () => {
   it('counted against the limit the sync engine reports (text notes not counted); no limit reported → not said', async () => {
     const sizes = [{ path: 'a.png', bytes: 200 }, { path: 'b.mp3', bytes: 50 }, { path: 'c.md', bytes: 500 }]
