@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Bookmark, ChevronRight, Sprout, Undo2, UserRound, UsersRound } from 'lucide-react'
+import { Bookmark, ChevronRight, Undo2, UserRound, UsersRound } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { forgetProjectMemory, getAgentMemorySnapshot, getHumanPortrait, getProjectContext, mutateAgentMemoryEntry, mutateHumanPortraitEntry, promoteAgentMemoryEntry } from '../services/backendService'
@@ -179,7 +179,7 @@ export function SelfUpdateReceipt({ events, sessionId, agentSlug }: { events?: T
   ].filter(Boolean)
   return <details className="self-receipt" data-self-receipt onToggle={(e) => setOpen(e.currentTarget.open)}>
     <summary>
-      <Sprout size={15} className="self-receipt-ic" />
+      <Bookmark size={13} className="self-receipt-ic" />
       <span><span className="self-receipt-first">{parts[0]}</span>{parts.slice(1).map((p) => <span key={p}> · {p}</span>)}</span>
       <ChevronRight size={12} className="self-receipt-chev" />
     </summary>

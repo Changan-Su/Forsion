@@ -2,6 +2,7 @@
  * No HTML, styles, network actions or arbitrary component names. v1 has no expressions; v2 adds
  * state, derived values and expressions over a fixed function list (intelligentUiExpr.ts). */
 import { validAppCardId } from './intelligentCards.js'
+import { UI_V2_BLOCKS, uiCatalogKinds } from './intelligentUiCatalog.js'
 import { compileExpr, documentScope, EXPR_LIMITS, interpolationSources, reservedUIName, UI_NAME, UI_RECORDS, uiValueIssue, type ExprScope, type UIValue } from './intelligentUiExpr.js'
 export type { UIValue } from './intelligentUiExpr.js'
 export type UICondition = { input: string; equals: string | number } | { expr: string }
@@ -78,12 +79,11 @@ export function safeUIUrl(x: unknown): x is string {
       && !/^[\d.]+$/.test(h) && !h.includes(':')
   } catch { return false }
 }
-const V2_BLOCKS = new Set(['stats', 'table'])
 function usesVersion2(d: Record<string, unknown>): boolean {
   if (d.state !== undefined || d.derived !== undefined) return true
   const blocks = Array.isArray(d.blocks) ? d.blocks as Record<string, unknown>[] : []
   const exprWhen = (x: unknown): boolean => !!x && typeof x === 'object' && (x as Record<string, unknown>).expr !== undefined
-  return blocks.some(b => !!b && (V2_BLOCKS.has(b.kind as string) || exprWhen(b.when)
+  return blocks.some(b => !!b && (UI_V2_BLOCKS.has(b.kind as string) || exprWhen(b.when)
     || (Array.isArray(b.items) && b.items.some((a: Record<string, unknown>) => a?.kind === 'set' || exprWhen(a?.when)
       || (b.kind === 'checklist' && typeof a?.label === 'string' && a.label.includes('{{'))))))
 }
@@ -180,8 +180,12 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
   }
   for (const r of resources) if (r.kind === 'image' && r.sourceId) resourceRef(r.sourceId, `${r.id}.sourceId`, 'source')
   for (const i of inputs) if (i.kind === 'choice') for (const o of i.options) if (o.imageId) resourceRef(o.imageId, `${i.id}.${o.id}.imageId`, 'image')
+  const blockKinds = uiCatalogKinds('block', v2 ? 2 : 1)
+  const unknownBlock = (p: string, kind: unknown): never => fail(p, `unknown block kind ${JSON.stringify(kind)} — use ${blockKinds.join(', ')}`)
   const parsed = unique(list(d.blocks, 'blocks', 40, (v, p): UIBlock => {
     const o = obj(v, p), common: BlockBase = { id: id(o.id, `${p}.id`), ...(o.title === undefined ? {} : { title: str(o.title, `${p}.title`, 200) }), when: condition(o.when, `${p}.when`) }
+    // Only catalogued kinds (intelligentUiCatalog.ts): a parser branch without a catalog entry is never reachable.
+    if (!blockKinds.includes(o.kind as string)) unknownBlock(p, o.kind)
     switch (o.kind) {
       case 'app-card':
         if (!validAppCardId(o.cardId)) fail(p, 'invalid registered card ID')
@@ -259,7 +263,7 @@ export function validateUIDocument(raw: unknown, options: { draft?: boolean; max
         return fail(q, 'unknown action kind')
       }), `${p}.items`) }
     }
-    return fail(p, `unknown block kind ${JSON.stringify(o.kind)} — use ${v2 ? 'text, controls, stats, table, gallery, sources, comparison, checklist, disclosure, actions, app-card' : 'text, controls, gallery, sources, comparison, checklist, disclosure, actions, app-card'}`)
+    return unknownBlock(p, o.kind)
   }), 'blocks')
   if (parsed.some(b => b.kind === 'controls' && b.when)) fail('controls', 'controls must remain visible (no when)')
   // An input shown again in a later controls block is dropped there, not rejected: models restate the

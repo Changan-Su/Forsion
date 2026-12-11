@@ -125,7 +125,7 @@ import { canonicalCloud, fetchCloudRoute } from '../../tangu-agent/src/contracts
 import { loadBuiltinDesktopEntries, type CloudHost } from './cloudHost'
 import { appUpdateProps, coreUpdateProps, createStartupTracker, createTelemetryHost, crashFromError, engineExitProps, processGoneProps, storeUpdateTelemetry, telemetryPackaged, updateProps } from './telemetryHost'
 import { npmDownloadCandidates, npmTarballToZip, type NpmInstallSnapshot } from './npmMarketInstall'
-import { installMarketZip, writeStorePlugin, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
+import { installMarketZip, writeStorePlugin, storeKeepBefore, checkMarketPackage, assertAddonInstallTarget, detectMarketType, MARKET_SUBDIR, MARKET_MANIFEST, isSafeSlug, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, marketItemDir, downloadCandidates, downloadZip, packageIntegrityOf, GZIP_MAGIC, ZIP_MAGIC, type DownloadProgress } from './marketInstall'
 import { servePathRoot, serveInlineHtml, stopCodePreview, setForsionPreviewHooks, transpileForServe, MIME } from './codePreview'
 import { createCodeStudioProjectWatcher, createCodeStudioSnapshot, listCodeStudioSnapshots, restoreCodeStudioSnapshot } from './codeStudioProjects'
 import { installPreviewPersistence, previewOriginFor, registerProductsIpc } from './productsIpc'
@@ -4073,7 +4073,8 @@ app.whenReady().then(async () => {
   // The updater asks the source table whether an item's source is gone before swapping in a staged update.
   if (PRODUCT.market) await sources.load()
   // 换上 / 换回 / 商店重装做到一半进程没了:先收拾(插件拓展关着时渲染层不会来载入作业)。
-  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上
+  // 在商店启动换版之前:原位正挪在留底里时,换版会把它当「没装」跳过,收拾完再换才接得上。
+  // 这时开关还没定(initPluginAddons 在后面),只做必要的两件;开着的在 initPluginAddons 之后补上其余(见那里)
   await addonRebase?.ready().catch(() => {})
   if (PRODUCT.market) await marketPluginUpdater.init().catch((e) => console.warn('[market-updates] initialization failed:', e))
   // 手动拷进插件目录的插件:每出现一个新版本就留一份,换版后能在 设置 → 插件 里回退。后台跑,排在安装 / 卸载同一条队列里。
@@ -4420,6 +4421,8 @@ app.whenReady().then(async () => {
     void pruneActivity()
     logActivity('app.start', { v: app.getVersion() })
   } catch { /* 装饰性,不阻塞启动 */ }
+  // 上面那次收拾时开关还没定(initPluginAddons 在这里):插件拓展开着的,开窗前补上「核过了」降回重核和清扫(addonRebase.ts load 第二段)
+  if (pluginAddonsEnabled()) await addonRebase?.ready().catch(() => {})
   // 电脑历史:按配置开录 / 保持关闭;7 天保留期启动时与每小时各清一次。配置读挂了也要 start(IPC 在等 ready),按全关起步。
   if (computerHistory) {
     const ch = computerHistory
@@ -5895,7 +5898,8 @@ app.whenReady().then(async () => {
         return writeStorePlugin({
           buf, dest, slug: info.installSlug, rebase, isBuiltin: (x) => builtinPluginIds().has(x),
           records: rebase ? sanitizeRebaseRecords(extra?.addonRecords, effectivePluginId(info.installSlug, occupant) ?? '') : null,
-          keepBefore: (replace) => marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version, replace),
+          // 留不留同版本按包内清单的版本判(和 writeStorePlugin 比的是同一个),不用商店目录里的 info.version
+          keepBefore: storeKeepBefore(marketPluginUpdater.keepBeforeInstall, effType, info.installSlug, info.version),
         })
       }
       if (effType === 'plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5921,7 +5925,7 @@ app.whenReady().then(async () => {
       : null
     // 包内 manifest 的 id 是内置 id(slug 不同的第二份同 id 副本,两边加载器谁先扫到谁赢)→ 也拒;上面已保证 dest 不是内置那份,删它安全。
     if (pluginId && builtinPluginIds().has(pluginId)) {
-      await rm(dest, { recursive: true, force: true }).catch(() => {})
+      await pluginFolderLock(`${MARKET_SUBDIR[effType]}/${info.installSlug}`, () => rm(dest, { recursive: true, force: true })).catch(() => {})
       throw new Error('install: builtin')
     }
     // 来源装的(所有类型):先记下出处,再交给更新器 —— 没有出处记录的条目不会被自动更新(换出处保护靠它)。

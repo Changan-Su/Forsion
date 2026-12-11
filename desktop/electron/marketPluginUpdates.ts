@@ -38,6 +38,11 @@ const exists = (p: string) => lstat(p).then(() => true, () => false)
 export const KEPT_VERSIONS = 2
 /** Hand-copied plugins larger than this are not copied into the version store. */
 const LOCAL_COPY_CAP = 200 * 1024 * 1024
+/** What `keepBeforeInstall` did with the installed copy. `too-big` / `version` are the two rules under which a copy is never
+ *  kept (over LOCAL_COPY_CAP, or a version string that can't name a store folder); the rest are "nothing to keep" or a failure. */
+export type KeepBeforeResult =
+  | { kept: true }
+  | { kept: false; why: 'not-installed' | 'same-version' | 'exists' | 'too-big' | 'version' | 'unreadable' | 'failed' }
 /** A version string doubles as a directory name in the store. */
 export const isKeepableVersion = (v: unknown): v is string => typeof v === 'string' && v.length <= 64 && /^[0-9A-Za-z.+-]+$/.test(v) && compareMarketVersions(v, v) === 0
 
@@ -196,7 +201,8 @@ export function createMarketPluginUpdater(o: {
       }
     }
   }
-  async function sizeWithin(dir: string, cap: number): Promise<boolean> {
+  /** 'within' / 'over' the cap; a folder that can't be walked throws (callers decide whether that is "skip" or "stop"). */
+  async function sizeWithin(dir: string, cap: number): Promise<'within' | 'over'> {
     let total = 0
     const walk = async (d: string): Promise<boolean> => {
       for (const e of await readdir(d, { withFileTypes: true })) {
@@ -206,15 +212,17 @@ export function createMarketPluginUpdater(o: {
       }
       return true
     }
-    return walk(dir).catch(() => false)
+    return (await walk(dir)) ? 'within' : 'over'
   }
   /** Copy the live package into the store (the live folder stays). Skips a version already kept, unless `replace`
-   *  (a locally adapted add-on: its copy wins over the one kept under the same version number, like `stash`). */
-  async function copyIntoStore(type: MarketPluginType, slug: string, dir: string, version: string, replace = false): Promise<void> {
-    if (!isKeepableVersion(version)) return
+   *  (a locally adapted add-on: its copy wins over the one kept under the same version number, like `stash`).
+   *  With `replace` a folder that can't be walked throws instead of being skipped. */
+  async function copyIntoStore(type: MarketPluginType, slug: string, dir: string, version: string, replace = false): Promise<'kept' | 'exists' | 'too-big' | 'version' | 'unreadable'> {
+    if (!isKeepableVersion(version)) return 'version'
     const store = storeDir(type, slug), at = join(store, version)
-    if (!replace && await exists(at)) return
-    if (!await sizeWithin(dir, LOCAL_COPY_CAP)) return
+    if (!replace && await exists(at)) return 'exists'
+    const size = await sizeWithin(dir, LOCAL_COPY_CAP).catch((e) => { if (replace) throw e; return 'unreadable' as const })
+    if (size !== 'within') return size === 'over' ? 'too-big' : 'unreadable'
     const tmp = join(store, `.copy-${randomUUID()}`)
     await mkdir(store, { recursive: true })
     try {
@@ -226,6 +234,7 @@ export function createMarketPluginUpdater(o: {
       }
     } finally { await rm(tmp, { recursive: true, force: true }).catch(() => {}) }
     await prune(type, slug)
+    return 'kept'
   }
   async function readKept(type: MarketPluginType, slug: string): Promise<KeptPluginVersion[]> {
     const store = storeDir(type, slug)
@@ -473,17 +482,38 @@ export function createMarketPluginUpdater(o: {
 
   /** Before a manual install overwrites the folder in place, keep the version that is there now.
    *  `replace`: the installed copy was adapted on this device (plugin add-ons) — it replaces a copy already kept under the
-   *  same version number (otherwise the adapted one would be lost to the Store original). With `replace` a failed copy
-   *  stops the install (nothing has been overwritten yet) instead of being logged and skipped. */
-  async function keepBeforeInstall(type: string, slug: string, incoming?: string | null, replace = false): Promise<void> {
-    if (!pluginType(type) || !isSafeSlug(slug)) return
+   *  same version number (otherwise the adapted one would be lost to the Store original). With `replace` the copy is kept
+   *  or the install stops (nothing has been overwritten yet), except under the two rules that never keep a copy (over
+   *  LOCAL_COPY_CAP, or a version that can't name a store folder): those go on as before and say so (the adapted copy is
+   *  still in its adaptation job's `copy` folder). Without `replace` nothing changes: a copy that can't be kept is skipped. */
+  async function keepBeforeInstall(type: string, slug: string, incoming?: string | null, replace = false): Promise<KeepBeforeResult> {
+    const stop = (why: string): never => { throw new Error(`install: the adapted copy could not be kept: ${why}`) }
+    if (!pluginType(type) || !isSafeSlug(slug)) return replace ? stop('not a Store plugin folder') : { kept: false, why: 'not-installed' }
     const dir = dest({ type, slug })
-    const m = await manifest(type, dir).catch(() => null)
-    if (!m || (incoming && compareMarketVersions(m.version, incoming) === 0)) return
-    await copyIntoStore(type, slug, dir, m.version, replace).catch((e) => {
-      if (replace) throw new Error(`install: the adapted copy could not be kept: ${errorText(e)}`)
+    let m: Manifest | null
+    if (replace) {
+      try { m = await manifest(type, dir) } catch (e) {
+        // the manifest reads but its version can't name a store folder: a rule, not a failure
+        const raw: unknown = await readFile(join(dir, MARKET_MANIFEST[type][0]), 'utf8').then((t) => JSON.parse(t)).catch(() => null)
+        if (raw && typeof raw === 'object' && !isKeepableVersion((raw as { version?: unknown }).version)) m = null
+        else return stop(errorText(e))
+      }
+      if (!m) { console.warn(`[market-updates] the adapted copy of ${slug} is not kept (its version can't be kept); it is still in its adaptation job`); return { kept: false, why: 'version' } }
+    } else {
+      m = await manifest(type, dir).catch(() => null)
+      if (!m) return { kept: false, why: 'not-installed' }
+    }
+    if (incoming && compareMarketVersions(m.version, incoming) === 0) return replace ? stop('it has the same version as the package') : { kept: false, why: 'same-version' }
+    let r: Awaited<ReturnType<typeof copyIntoStore>>
+    try { r = await copyIntoStore(type, slug, dir, m.version, replace) } catch (e) {
+      if (replace) return stop(errorText(e))
       console.warn('[market-updates] keep before install:', errorText(e))
-    })
+      return { kept: false, why: 'failed' }
+    }
+    if (r === 'kept') return { kept: true }
+    if (replace && r !== 'too-big' && r !== 'version') return stop(r)
+    if (replace) console.warn(`[market-updates] the adapted copy of ${slug} is not kept (${r === 'too-big' ? 'larger than the version store keeps' : 'its version can\'t be kept'}); it is still in its adaptation job`)
+    return { kept: false, why: r }
   }
 
   /** A manual install from the store: remember the identity; installing an older version pins it. */

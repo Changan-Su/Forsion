@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { Sprout } from 'lucide-react'
+import { Bookmark } from 'lucide-react'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
 import { showDetails } from '../stores/detailsSubject'
@@ -55,7 +55,7 @@ export function SessionOpening({ slug }: { slug: string }) {
   const parts = [sum.remembered ? t('selfUpdate.remembered', { n: sum.remembered }) : '', sum.evolved ? t('selfUpdate.evolved', { n: sum.evolved }) : ''].filter(Boolean).join(' · ')
   const view = (): void => { markSeen(slug); shown.current = false; setSum(null); showDetails({ kind: 'agent', slug, evolution: Date.now() }) }
   return <div className="self-opening" data-self-opening={slug}>
-    <Sprout size={15} className="self-receipt-ic" />
+    <Bookmark size={13} className="self-receipt-ic" />
     <span className="self-opening-text">{t('selfOpening.line', { name, parts })}</span>
     <button type="button" className="self-act" onClick={view}>{t('selfOpening.view')}</button>
   </div>

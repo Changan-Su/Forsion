@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import JSZip from 'jszip'
 import { planZipFiles, planZipEntries, ZipPlanError } from '../shared/marketPackage'
-import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, type DownloadProgress } from './marketInstall'
+import { HEALTH_STORE_SLUG, installMarketZip, skillVersion, isSafeSlug, isJunkPath, computeStripPrefix, safeEntryPath, extractZipToDir, readInstalledVersion, readInstalledPluginId, readUserPluginDirs, detectMarketType, marketItemDir, toArchiveUrl, downloadCandidates, downloadZip, DownloadFailed, matchesIntegrity, INTEGRITY_MISMATCH, packageIntegrityOf, writeStorePlugin, storeKeepBefore, type DownloadProgress } from './marketInstall'
 
 async function zipOf(names: string[]): Promise<Buffer> {
   const z = new JSZip()
@@ -586,5 +586,46 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
     await expect(writeStorePlugin({ buf: await storeZip(addon('1.0.0', 'core-pkg')), dest, slug: 'flashcards-pro', keepBefore: async () => {}, rebase: f.rebase, isBuiltin: (x) => x === 'core-pkg' })).rejects.toThrow('install: builtin')
     expect(f.calls.reinstall).toEqual([])
     expect(readFileSync(join(dest, 'main.js'), 'utf8')).toBe('adapted')
+  })
+
+  // ── B1 收尾(12-11 独立评审的 P2)──
+  it('留底槽写不进(slot):记录读不全(unknown)时也不回落原地解压 —— 报错、keepBefore 没调、目录不动(只有 rename 那一级的 untouched 才回落)', async () => {
+    for (const record of ['unknown', 'yes', 'adapted'] as const) {
+      const a = home()
+      const before = tree(a.dest)
+      const k = keepSpy()
+      const f = fakeRebase(record, { code: 'slot' })
+      await expect(writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })).rejects.toThrow('rebase slot')
+      expect({ record, keep: k.calls, reinstall: f.calls.reinstall.length }).toEqual({ record, keep: [], reinstall: 1 })
+      expect(tree(a.dest)).toEqual(before)
+    }
+  })
+  it('版本号比不了(1.0.0.1 这类):按「不知道」走留底重装,不按字面判成不同版本后原地盖(同版本 / 字面不同都一样)', async () => {
+    for (const record of ['adapted', 'yes', 'unknown'] as const) {
+      for (const [installed, incoming] of [['1.0.0.1', '1.0.0.1'], ['1.0.0.1', '1.0.0.2'], ['1.0.0', '1.0.0.2']]) {
+        const a = home(addon(installed))
+        const k = keepSpy()
+        const f = fakeRebase(record)
+        const r = await writeStorePlugin({ buf: await storeZip(addon(incoming)), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, isBuiltin: () => false })
+        expect({ record, installed, incoming, kept: !!r.kept, keep: k.calls, reinstall: f.calls.reinstall.map((x) => x.version) }).toEqual({ record, installed, incoming, kept: true, keep: [], reinstall: [incoming] })
+        expect(tree(a.dest)['adapted-extra.js']).toBe('only in the adapted copy') // 没被原地解压盖过(换法交给 rebase)
+      }
+    }
+  })
+  it('keepBefore 拿到的版本 = 比过的包内清单版本(不是商店目录里的);没比过(开关关着 / 不是拓展)不给,调用方照旧用目录里的', async () => {
+    const seen: Array<[boolean, string | undefined]> = []
+    const keepBefore = async (replace: boolean, incoming?: string) => { seen.push([replace, incoming]) }
+    // 比过:不同版本(手动更新)、记录读不全时的回落
+    await writeStorePlugin({ buf: await storeZip(addon('v1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('adapted').rebase, isBuiltin: () => false })
+    await writeStorePlugin({ buf: await storeZip(), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('unknown', { code: 'digest' }).rebase, isBuiltin: () => false })
+    // 没比过
+    await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: null, isBuiltin: () => false })
+    await writeStorePlugin({ buf: await storeZip(addon('1.1.0')), dest: home().dest, slug: FOLDER, keepBefore, rebase: fakeRebase('no').rebase, isBuiltin: () => false })
+    expect(seen).toEqual([[true, '1.1.0'], [false, '1.0.0'], [false, undefined], [false, undefined]])
+    // main.ts 的那一行:给了用给的,没给用商店目录里的
+    const calls: unknown[][] = []
+    const kb = storeKeepBefore(async (...a: unknown[]) => { calls.push(a) }, 'amadeus-plugin', FOLDER, '1.0.0')
+    await kb(true, '1.1.0'); await kb(false)
+    expect(calls).toEqual([['amadeus-plugin', FOLDER, '1.1.0', true], ['amadeus-plugin', FOLDER, '1.0.0', false]])
   })
 })
