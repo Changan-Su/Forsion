@@ -714,14 +714,15 @@ function SyncSettingsFull({ data, reload, retryMirror, isCurrentAccount, focus, 
   }
 
   // 卡三 §9:「我的资料」那一行(Extend 声明了种类才有);它还在旧同步手里时读旧同步上一轮的结果,好照实写跳过的槽
-  const human = data.kinds?.human
+  // 状态推送(每轮都更新)优先,get() 那份只在推送还没到时用;get() 没带 kinds = 宿主没声明这个种类,不画(Codex 评审)
+  const human = data.kinds?.human ? (v2?.kinds?.human ?? data.kinds.human) : undefined
   const [legacyResult, setLegacyResult] = useState<SyncRunResult | null>(null)
   useEffect(() => {
     if (human?.state !== 'waiting') { setLegacyResult(null); return }
     let alive = true
     void getSyncStatus(homeTarget()).then((st) => { if (alive) setLegacyResult(st?.lastResult ?? null) }).catch(() => { if (alive) setLegacyResult(null) })
     return () => { alive = false }
-  }, [human?.state, human?.reason])
+  }, [human?.state, human?.reason, data]) // 每次重新读页面(切回窗口、操作之后)也重读:旧同步可能又跑了一轮(Codex 评审)
   const humanItems: HostSettingsItem[] = human ? [{ type: 'block' as const, id: 'human', anchor: 'ssync-human', node: (
     <HumanRow key="human" human={human} data={data} legacy={legacyResult} busy={busy} reload={reload} />
   ) }] : []
@@ -911,7 +912,7 @@ export function humanWords(h: HumanKindView, now: number, t: TFn): { text: strin
   if (h.state === 'waiting') return { text: t('ssync.human.notSyncing'), short: { kind: 'dot', n: 0 }, tone: 'warning' }
   const s = h.status
   if (s.phase === 'checking' || s.phase === 'transferring') return { text: t('vsync.syncing'), short: { kind: 'ring', pct: null }, tone: 'accent' }
-  if (s.phase === 'error' || (s.error && s.errorScope !== 'files')) return { text: t('vsync.error'), short: { kind: 'error' }, tone: 'danger' }
+  if ((s.phase === 'error' || s.error) && s.errorScope !== 'files') return { text: t('vsync.error'), short: { kind: 'error' }, tone: 'danger' }
   if (s.lastSyncAt) return { text: t('vsync.synced', { ago: agoText(s.lastSyncAt, now, t) }), short: { kind: 'check' }, tone: 'muted' }
   return { text: t('ssync.human.firstSync'), short: { kind: 'text', text: t('ssync.human.firstSync') }, tone: 'muted' }
 }
@@ -934,6 +935,8 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
   const [message, setMessage] = useState<string | null>(null)
   const [toggling, setToggling] = useState(false)
   const [cadenceDraft, setCadenceDraft] = useState<string | null>(null)
+  // 转进「在等」(文件夹不见了、写权变了…)就收起没存的间隔草稿:那时不该再写(Codex 评审)
+  useEffect(() => { if (h.state === 'waiting') setCadenceDraft(null) }, [h.state])
   const on = h.state !== 'off'
   const words = humanWords(h, Date.now(), t)
   const reason = humanReasonText(h, t)
@@ -995,7 +998,7 @@ export function HumanRow({ human: h, data, legacy, busy, reload }: {
       {on && h.status.held > 0 && <div className="ssync-note ssync-faint" data-ssync-human-held="">{t('ssync.human.held', { n: h.status.held })}</div>}
       {h.renamedByOld > 0 && <div className="ssync-note ssync-faint" data-ssync-human-renamed="">{t('ssync.human.renamedByOld', { n: h.renamedByOld })}</div>}
       {on && raised && <div className="ssync-note ssync-faint" data-ssync-cadence-raised={h.cadence.raisedBy}>{raised}</div>}
-      {on && cadenceDraft !== null && (
+      {on && h.state !== 'waiting' && cadenceDraft !== null && (
         <div className="ssync-note ssync-cadence-edit" data-ssync-cadence-edit={h.id}>
           <span>{t('ssync.cadence.customPre')}</span>
           <input className="ssync-cadence-input" type="number" inputMode="decimal" min={CUSTOM_MIN_MINUTES} max={CUSTOM_MAX_MINUTES} step="any" autoFocus

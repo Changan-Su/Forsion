@@ -256,6 +256,8 @@ export interface VaultSyncStatus {
   compatReason?: VaultSyncCompatReason
   bindings: Array<Pick<BindingView, 'id' | 'root' | 'name' | 'target' | 'scope' | 'state' | 'status' | 'firstRound' | 'lastRound'> & { enabled?: boolean; paused?: boolean; role?: BindingRole }>
   mirrorRetire?: MirrorRetireView
+  /** 同 get().kinds(Extend 的状态推送也带):「我的资料」那一行优先用它,同步一轮后不用等下一次 get()。 */
+  kinds?: KindsView
 }
 
 // ── 第 3 步 E3:云端库清单(契约 step34 §3.1;Extend core/vaultSync.ts LibraryInfo 起照抄)──

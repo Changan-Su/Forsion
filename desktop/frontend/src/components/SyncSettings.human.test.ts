@@ -260,3 +260,32 @@ describe('设置 › 同步的「我的资料」行', () => {
     expect(chip.getAttribute('title')).toBe('mystery')
   })
 })
+
+describe('Codex 评审返修(12-11)', () => {
+  it('phase error 但 errorScope 是 files(只是有文件在退避):不画成整库出错', () => {
+    const w = humanWords(human({}, { phase: 'error', error: 'RATE_LIMITED', errorScope: 'files', lastSyncAt: Date.now() - 60_000 }), Date.now(), translate)
+    expect(w.text).not.toBe(translate('vsync.error'))
+    expect(humanWords(human({}, { phase: 'error', errorScope: 'round' }), Date.now(), translate).text).toBe(translate('vsync.error'))
+  })
+  it('状态推送里的 kinds.human 优先于 get() 那份:同步完一轮不用等下一次 get();get() 没带 kinds 就不画', async () => {
+    data = snap(human({}, { lastSyncAt: null }))
+    useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({}, { lastSyncAt: Date.now() - 60_000 }) } } as never })
+    await renderPage()
+    expect(row()!.querySelector('.ssync-vault-status')!.textContent).toContain('已同步')
+    await act(async () => root.unmount()); root = createRoot(host)
+    data = snap()
+    await renderPage()
+    expect(row()).toBeNull()
+  })
+  it('写了一半的自定义间隔,行转进「在等」就收起、不再能存', async () => {
+    data = snap(human({}, { lastSyncAt: Date.now() - 60_000 }))
+    await renderPage()
+    await click(host.querySelector('[data-ssync-cadence="kind-human"]'))
+    await click(document.querySelector('[data-ssync-cadence-opt="custom"]'))
+    expect(host.querySelector('[data-ssync-cadence-edit="kind-human"]')).toBeTruthy()
+    useVaultSyncRaw.setState({ v2: { mode: 'full', bindings: [], kinds: { human: human({ state: 'waiting', reason: 'root_missing' }) } } as never })
+    await settle()
+    expect(host.querySelector('[data-ssync-cadence-edit="kind-human"]')).toBeNull()
+    expect(sent('vaultsync:setBindingCadence')).toEqual([])
+  })
+})

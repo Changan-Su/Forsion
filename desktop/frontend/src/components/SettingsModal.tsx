@@ -1024,7 +1024,9 @@ export const SettingsModal: React.FC<{
           if (request === syncRequest.current) setStored(value)
         })
       } else {
-        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }))
+        // 失败的那一轮也可能另有跳过的槽:一起说(Codex 评审)
+        const skipped = unreadableText(unreadableSlots(r), t)
+        setSyncMsg(t('settings.forsion.syncFail', { e: r.error || '?' }) + (skipped ? `\n${skipped}` : ''))
       }
       refreshSyncStatus()
     } catch (e: any) {
