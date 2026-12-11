@@ -9,8 +9,8 @@
  *     序号还是我们写的那个才还原。每次写之前都重核序号,不用 SetDataObject 自带的重试(它会在用户刚复制的东西上再写一遍)。
  *   - 截止时间:请求带 deadline,worker 在写剪贴板前、按 Ctrl+V 前各看一次,过了就不动;主进程超时(比 deadline 晚)才杀进程,
  *     免得「主进程已经报失败、worker 卡在慢的剪贴板提供方后面又粘了一次」。
- *   - 已知限制(写进 GitHub issue 交 Windows 实机验):UIPI —— 目标是管理员权限的窗口时按键会被系统丢掉,我们看不出来;
- *     延迟渲染 / 非 HGLOBAL 的格式(Office 的嵌入对象之类)读不回来时这次就只给「复制」。
+ *   - 前台进程的完整性级别高于驱动或无法核实时只给「复制」,防止 UIPI 丢弃 Ctrl+V 后误报成功。
+ *     延迟渲染 / 非 HGLOBAL 的格式(Office 的嵌入对象之类)读不回来时也只给「复制」。
  * Add-Type 编译一次 C# 要几百毫秒:插件开着(有租约)时进程常驻(keepWarm),按下快捷键那一刻取前台窗口不用等冷启动;没租约时闲 2 分钟自己退。
  * 听写的文字走 stdin,不进命令行参数。
  */
@@ -34,10 +34,47 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern uint GetClipboardSequenceNumber();
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll")] private static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] private static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll")] private static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] private static extern bool GetTokenInformation(IntPtr token, int kind, IntPtr info, int size, out int actualSize);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthorityCount(IntPtr sid);
+  [DllImport("advapi32.dll")] private static extern IntPtr GetSidSubAuthority(IntPtr sid, uint index);
   [StructLayout(LayoutKind.Sequential)] public struct LASTINPUTINFO { public uint cbSize; public uint dwTime; }
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
+  private static int Integrity(IntPtr process) {
+    const uint tokenQuery = 0x0008;
+    const int tokenIntegrityLevel = 25;
+    IntPtr token;
+    if (!OpenProcessToken(process, tokenQuery, out token)) return -1;
+    try {
+      int size;
+      GetTokenInformation(token, tokenIntegrityLevel, IntPtr.Zero, 0, out size);
+      if (size <= 0) return -1;
+      var info = Marshal.AllocHGlobal(size);
+      try {
+        if (!GetTokenInformation(token, tokenIntegrityLevel, info, size, out size)) return -1;
+        // TOKEN_MANDATORY_LABEL starts with the SID pointer. Its final subauthority is the integrity RID.
+        var sid = Marshal.ReadIntPtr(info);
+        var count = Marshal.ReadByte(GetSidSubAuthorityCount(sid));
+        return count > 0 ? Marshal.ReadInt32(GetSidSubAuthority(sid, (uint)(count - 1))) : -1;
+      } finally { Marshal.FreeHGlobal(info); }
+    } finally { CloseHandle(token); }
+  }
+  public static bool? HigherIntegrity(uint pid) {
+    const uint queryLimitedInformation = 0x1000;
+    var target = OpenProcess(queryLimitedInformation, false, pid);
+    if (target == IntPtr.Zero) return null;
+    try {
+      var sender = Integrity(GetCurrentProcess());
+      var receiver = Integrity(target);
+      if (sender < 0 || receiver < 0) return null;
+      return receiver > sender;
+    } finally { CloseHandle(target); }
+  }
   public static void Paste() { keybd_event(0x11, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 0, UIntPtr.Zero); keybd_event(0x56, 0, 2, UIntPtr.Zero); keybd_event(0x11, 0, 2, UIntPtr.Zero); }
 }
 "@
@@ -84,6 +121,13 @@ function Restore-Clip($snap, $count, $mine) {
 }
 function Invoke-Insert($req) {
   $bad = Test-Target $req; if ($bad) { return $bad }
+  $higherIntegrity = [ForsionDictation]::HigherIntegrity([uint32]$req.target.pid)
+  if ($null -eq $higherIntegrity) {
+    return @{ outcome = 'paste-failed'; detail = 'target integrity unavailable' }
+  }
+  if ($higherIntegrity) {
+    return @{ outcome = 'paste-failed'; detail = 'target has higher integrity' }
+  }
   $quiet = if ($req.quiet) { [int]($req.quiet * 1000) } else { 350 }
   $maxWait = if ($req.maxWait) { [int]($req.maxWait * 1000) } else { 4000 }
   $waited = 0

@@ -17,6 +17,8 @@ import './engine/messages'
 import { currentPlatform } from './platform'
 import { collectClientCapabilities } from './clientSurfaces'
 import { collectIntelligentCards } from './intelligentCardCatalog'
+import { sendsAppCardCatalog, uiRendererCapabilities } from './uiRendererCapabilities'
+import type { UIStateSnapshot } from '../../../../tangu-agent/src/contracts/intelligentUiSnapshot'
 import { MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_LIVE_SKILLS_CAPABILITY } from '../../../shared/marketplace'
 
 registerMessages({
@@ -151,6 +153,8 @@ export async function startRun(
     agentConfig?: AgentConfig
     /** 额度用完「先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型。 */
     quotaFallback?: boolean
+    /** 用户改过、模型还没看到的原生卡片状态(#1086 03a);引擎只在本端报了 intelligent-ui.v1 时收。 */
+    uiState?: UIStateSnapshot[]
   },
 ): Promise<StartRunResult> {
   // 模型:目标不带模型,回退链只在调用方(appStore.send 的 sessionModelId:会话的 → 按目标的缺省 → 目录 defaultModelId,
@@ -167,17 +171,18 @@ export async function startRun(
       //    所以哪怕目录为空也要送(送空数组 ≠ 不送)。目录随端而异是正确行为。
       ui_commands: buildCommandCatalog(),
       ui_settings: readUiSettings(),
-      ...(currentPlatform() !== 'mobile' ? { ui_cards: collectIntelligentCards() } : {}),
+      ...(sendsAppCardCatalog(currentPlatform()) ? { ui_cards: collectIntelligentCards() } : {}),
       // 同类握手:本端有输入框上方的审批托盘(views/chat2/ApprovalTray),待批卡能攒多张、各自兑现。
       approval_tray: true,
       // Native UI is declarative; this capability advertises a renderer, not a client command surface.
       // 引擎据此 default-deny `clientCapability` 工具;请求时现算(移动端开关随时会变)。
-      // 小组件(widget.v1)只在桌面报:网页端的引擎在云端、没有 agents/ 文件夹,手机不画卡片区 / 仪表盘 / 主页里的小组件。
-      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...(currentPlatform() !== 'mobile' ? ['intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'] : []), ...(currentPlatform() === 'desktop' ? ['widget.v1'] : [])],
+      // 卡片渲染能力按端报(uiRendererCapabilities):原生文档三端都报(手机 App 也有原生渲染器,#1085),随包库只报给有 HTML 卡的端,小组件只在桌面。
+      client_capabilities: [...collectClientCapabilities(), MARKETPLACE_CARDS_CAPABILITY, ...(typeof window !== 'undefined' && window.tangu?.marketSourcesResolveSkillsSh ? [MARKETPLACE_LIVE_SKILLS_CAPABILITY] : []), ...uiRendererCapabilities(currentPlatform())],
       message: params.message,
       attachments: params.attachments || [],
       agent_config: params.agentConfig || {},
       ...(params.quotaFallback ? { quota_fallback: true } : {}),
+      ...(params.uiState?.length ? { ui_state: params.uiState } : {}),
     }),
   })
   // 远端拒绝码(设备页的工作目录落在受保护位置 → REMOTE_CWD_FORBIDDEN 等)换成本地化提示;其余照旧取 detail / 原文

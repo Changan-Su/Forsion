@@ -34,6 +34,10 @@ import { createComputerUsePip, createPipAgentRelay, PIP_AGENT_CHANNELS, PIP_MARG
 import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type PluginSandboxUiSeed, type SandboxInstallResult } from './pluginSandbox'
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
+import { createAddonRebase, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { getProduct } from './productsRegistry'
+import { externalCreations } from './productTrust'
+import { isDevLoaded, readDevLoads } from './devLoadStore'
 import { addonSampleAdapterFields } from './addonSamples'
 import { parseStageCalendar, parseStageScript, startStageEngine } from './stageEngine'
 import { sandboxSelf, startSandboxChild, sandboxForward, SANDBOX_SWITCHES } from './sandboxChild'
@@ -161,7 +165,9 @@ import { REMOTE_LOCK_FILE } from '../shared/remoteSafety' // P1-K2
 import { attachHostChannel, startP2pProxy, type P2pProxyHandle } from './unitP2p'
 import { P2pManager, DEFAULT_STUN } from './p2pWindow'
 import type { ExternalPluginSource } from '@amadeus-shared/ipc'
-import { gatePluginManifest } from '@amadeus-shared/ipc'
+import { gatePluginManifest, gateDesktopPlugin, IPC as AMADEUS_IPC } from '@amadeus-shared/ipc'
+import { assertNotContentAddon, registerMarketContentIpc } from './marketContentIpc'
+import { currentOnlineOpened } from './amadeus/activeVault'
 import { bumpSyncOwnershipHumanGeneration, currentCloudAccountId as currentAmadeusAccountId, patchSyncOwnershipMirrorRetired, readConfig as readAmadeusConfig, readSyncOwnershipV2, writeSyncOwnershipV2 } from './amadeus/settings'
 import { cloudVaultDir } from './amadeus/cloudPaths'
 import { createOnlineLandingHost } from './amadeus/onlineLanding'
@@ -3768,6 +3774,14 @@ async function installedPluginIds(type: 'plugin' | 'amadeus-plugin'): Promise<Ar
   return out
 }
 
+/** 服务端对一个商店条目的拓展种类(按现在那一版问;内容拓展 C7:内容拓展的哪一版都不走插件安装)。读不出 = null。 */
+async function marketItemKind(id: string): Promise<{ kind: string | null } | null> {
+  const r = await desktopServiceFetch(`${await marketBase()}/api/market/items/${encodeURIComponent(id)}`, { headers: { 'User-Agent': MARKET_UA }, signal: AbortSignal.timeout(15_000) }).catch(() => null)
+  if (!r?.ok) return null
+  const j = await r.json().catch(() => null) as { addon?: { kind?: unknown } | null } | null
+  return j && typeof j === 'object' ? { kind: typeof j.addon?.kind === 'string' ? j.addon.kind : null } : null
+}
+
 async function downloadMarketPackage(id: string, report: (phase: 'resolve' | 'download' | 'install', progress?: DownloadProgress) => void = () => {}, version?: string, expectedCommit?: string): Promise<{ info: { type: string; installSlug: string; downloadUrl: string; source: string; version?: string; minAppVersion?: string; maxAppVersion?: string; platforms?: string[]; tags?: string[] } & Partial<NpmInstallSnapshot>; buf: Buffer; origin?: string; commit?: string | null; path?: string; adaptNote?: string | null; auditWarn?: boolean }> {
   if (isSourceCardId(id)) return downloadSourcePackage(id, { version, report, expectedCommit })
   const base = await marketBase()
@@ -5900,6 +5914,9 @@ app.whenReady().then(async () => {
       const incoming = effectivePluginId(info.installSlug, await packageManifestId(buf, effType))
       if (incoming && (await installedPluginIds(effType)).some((x) => x.id === incoming && x.slug !== info.installSlug)) throw new Error('install: plugin id taken')
     }
+    // 服务端标成内容的条目绝不当代码装(内容拓展 C7,不管包里的清单怎么写);种类读不出也不装
+    // 只在本机「插件拓展」开着时问(关着 = 与没有拓展时同一组请求);服务端认内容拓展的前提是清单写了 extends + content,所以按清单的 extends 判要不要问
+    if (effType === 'amadeus-plugin' && !isSourceCardId(id) && pluginAddonsEnabled()) await assertNotContentAddon(buf, id, marketItemKind)
     if (effType === 'amadeus-plugin') await assertAddonInstallTarget(buf, dest) // 插件拓展:不把装着的普通插件原地改成拓展(marketInstall.ts)
     // 解压是原地覆盖:先把装着的那一版留进版本库(.plugin-versions),之后能一键回退。
     if (effType === 'plugin' || effType === 'amadeus-plugin') await marketPluginUpdater.keepBeforeInstall(effType, info.installSlug, info.version)
@@ -5952,6 +5969,26 @@ app.whenReady().then(async () => {
     } else await marketPluginUpdater.forget(effType, info.installSlug, false)
     return { ok: true, path: dest, files, type: effType, slug: info.installSlug, ...(pluginId ? { id: pluginId } : {}) }
   }))
+
+  // 内容拓展(C7):放进当前打开的本机智库、按记录退掉;安装记录在本机(不跟智库同步)
+  registerMarketContentIpc(ipcMain, {
+    isTrusted: isTrustedSender,
+    vaultRoot: () => amadeusVaultFace?.root() ?? null,
+    onlineVault: () => !!currentOnlineOpened(),
+    trash: async (items, root) => {
+      const face = amadeusVaultFace
+      const now = face?.root()
+      if (!face || !now || realpathSync(now) !== root) throw new Error('The active vault changed')
+      const moved = await face.call(AMADEUS_IPC.trashIfSame, [items], 'host:market-content')
+      return Array.isArray(moved) ? items.map((_, i) => moved[i] === true) : items.map(() => false)
+    },
+    kind: marketItemKind,
+    download: (itemId, report, version) => downloadMarketPackage(itemId, report, version),
+    ledgerFile: join(forsionHomeDir(), '.market-content', 'installs.json'),
+    addonsOn: pluginAddonsEnabled,
+    failAt: () => (app.isPackaged ? 0 : Number(process.env.FORSION_TEST_CONTENT_FAIL_AT) || 0),
+    log: (line) => { if (!app.isPackaged) console.log(line) },
+  })
 
   ipcMain.handle('market:updateStatus', (e) => {
     if (!isTrustedSender(e)) throw new Error('Untrusted sender')
@@ -6541,7 +6578,9 @@ app.whenReady().then(async () => {
     if (req.action === 'extensions-changed') pluginSandbox?.hostPluginsChanged()
     // 只有要用户回主窗看结果的才把主窗抢到前面:重开引导、带着草稿 / 引用去聊天、打开 Agent、设置 › 设备里选了去处、设置里点「在蓬洲云中查看」(open-space)。其余(⌘K 重算、测试通知卡、恢复布局、
     // 成就弹窗、撤 Space)用户还在设置浮窗里,别打断。
-    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory') showMainWindow()
+    if (req.action === 'onboarding' || req.action === 'chat-draft' || req.action === 'chat-quote' || req.action === 'open-agents' || req.action === 'open-agent' || req.action === 'unit-route' || req.action === 'open-space' || req.action === 'open-link' || req.action === 'open-me' || req.action === 'open-agent-memory' || req.action === 'open-project-memory' || req.action === 'reveal-in-tree') showMainWindow()
+    // 设置里点「让 Tangu 适配」/ 卡外的「去会话」:作业在主窗编排;只有要看会话(op = open)才把主窗抢到前面
+    if (req.action === 'addon-rebase' && /"op":"open"/.test(req.payload ?? '')) showMainWindow()
     const deliver = (): void => {
       // extensions-changed 也要到两扇 mini(手开的 / 自动弹的):它们和分离窗一样各握一份插件实例(见 amadeusPlugins.ts)。
       const recipients = req.action === 'skills-changed' || req.action === 'agents-changed' || req.action === 'extensions-changed'
@@ -7079,6 +7118,71 @@ ipcMain.handle('addons:runSamples', (e, req: unknown) => {
   const str = (v: unknown): string => (typeof v === 'string' ? v.slice(0, 200) : '')
   return addonSampleRunner.run({ folder: str(r.folder), id: str(r.id), version: str(r.version), baseVersion: str(r.baseVersion), baseData: r.baseData === true, ...addonSampleAdapterFields(r) })
 })
+// ── 让 Tangu 适配(插件拓展第 2 期第 6 步,addonRebase.ts):作业的事实在主进程;核对和样例共用样例实例、排同一个队。
+// 动作只收主窗(卡上的按钮 / 主窗发起);列表和商店来源谁都能读(设置窗那一行的按钮状态、「本机适配过」标记)。
+const addonRebase = sampleSandbox && addonSampleRunner ? createAddonRebase({
+  forsionHome: forsionHomeDir,
+  addonsEnabled: pluginAddonsEnabled,
+  sandbox: sampleSandbox,
+  enqueue: (fn) => addonSampleRunner.enqueue(fn),
+  devRootOf: async (pluginId) => {
+    const loads = readDevLoads(forsionHomeDir())
+    for (const [pid, grant] of Object.entries(loads)) {
+      if (grant.pluginId !== pluginId) continue
+      const product = await getProduct(join(forsionWorkspaceDir(), 'Project'), pid, externalCreations(forsionHomeDir())).catch(() => null)
+      if (product && isDevLoaded(loads, product)) { try { return realpathSync(product.root) } catch { return null } }
+    }
+    return null
+  },
+  gate: (m, folderId) => {
+    const g = gateDesktopPlugin({ id: m.id, apiVersion: m.apiVersion, minAppVersion: m.minAppVersion, extends: m.extends, overlay: m.overlay }, app.getVersion(), { addons: true, selfId: folderId })
+    return g.blocked ? `${g.blocked}${g.reason ? `: ${g.reason}` : ''}` : null
+  },
+  broadcast: (list: RebaseJob[]) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:rebase:changed', list) },
+  log: (m) => console.log(m),
+}) : null
+const rebaseMain = (e: Electron.IpcMainInvokeEvent): boolean => isTrustedSender(e) && !!addonRebase && !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents
+const rebaseId = (v: unknown): string => (typeof v === 'string' && /^[a-f0-9]{16}$/.test(v) ? v : '')
+ipcMain.handle('addons:rebase:list', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.list() : []))
+ipcMain.handle('addons:rebase:swapped', (e) => (isTrustedSender(e) && addonRebase ? addonRebase.swapped() : {}))
+ipcMain.handle('addons:rebase:start', (e, req: unknown) => {
+  if (!rebaseMain(e)) return { ok: false, code: 'off', error: 'not available here' }
+  const r = (req && typeof req === 'object' ? req : {}) as Record<string, unknown>
+  const str = (v: unknown, n = 200): string => (typeof v === 'string' ? v.slice(0, n) : '')
+  const bases = Array.isArray(r.bases) ? r.bases.slice(0, 3).map((b) => ({ id: str((b as Record<string, unknown>)?.id, 64), version: str((b as Record<string, unknown>)?.version, 40) })) : []
+  const reason = (['mismatch', 'data-changed', 'sample-failed', 'partial'] as const).find((x) => x === r.reason) ?? 'mismatch'
+  return addonRebase!.start({ addonId: str(r.addonId), packageId: str(r.packageId, 64), name: str(r.name, 120), version: str(r.version, 40), source: r.source === 'dev' ? 'dev' : 'installed', folder: str(r.folder), bases, reason })
+})
+ipcMain.handle('addons:rebase:verify', (e, id: unknown, hooks: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return { error: 'not available here' }
+  const list = Array.isArray(hooks) ? hooks.slice(0, 400).flatMap((x) => {
+    const h = x && typeof x === 'object' ? (x as Record<string, unknown>) : null
+    return h && typeof h.kind === 'string' && typeof h.base === 'string' && typeof h.target === 'string'
+      ? [{ kind: h.kind.slice(0, 40), base: h.base.slice(0, 64), target: h.target.slice(0, 300), ...(typeof h.selector === 'string' ? { selector: h.selector.slice(0, 300) } : {}), optional: h.optional === true }] : []
+  }) : null
+  return addonRebase!.verify(rebaseId(id), list)
+})
+ipcMain.handle('addons:rebase:swap', async (e, id: unknown, records: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return { ok: false, code: 'off', error: 'not available here' }
+  const job = (await addonRebase!.list()).find((j) => j.id === rebaseId(id))
+  return addonRebase!.swap(rebaseId(id), job ? sanitizeRebaseRecords(records, job.addon.id) : null)
+})
+ipcMain.handle('addons:rebase:restore', (e, id: unknown, why: unknown, detail: unknown) => (rebaseMain(e) && rebaseId(id)
+  ? addonRebase!.restore(rebaseId(id), why === 'post-check' ? 'post-check' : 'user', typeof detail === 'string' ? detail.slice(0, 400) : undefined) : { ok: false, code: 'off' }))
+ipcMain.handle('addons:rebase:report', (e, id: unknown, patch: unknown) => {
+  if (!rebaseMain(e) || !rebaseId(id)) return null
+  const p = (patch && typeof patch === 'object' ? patch : {}) as Record<string, unknown>
+  const f = p.failure && typeof p.failure === 'object' ? (p.failure as Record<string, unknown>) : null
+  return addonRebase!.report(rebaseId(id), {
+    ...(typeof p.phase === 'string' ? { phase: p.phase as RebaseJob['phase'] } : {}),
+    ...(typeof p.sessionId === 'string' ? { sessionId: p.sessionId } : {}),
+    ...(typeof p.inbox === 'string' ? { inbox: p.inbox } : {}),
+    ...(typeof p.noticed === 'string' ? { noticed: p.noticed } : {}),
+    ...(f && typeof f.code === 'string' ? { failure: { code: f.code, ...(typeof f.detail === 'string' ? { detail: f.detail } : {}), ...(typeof f.tangu === 'string' ? { tangu: f.tangu } : {}) } } : {}),
+  })
+})
+ipcMain.handle('addons:rebase:dismiss', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.dismiss(rebaseId(id)) : { ok: false }))
+ipcMain.handle('addons:rebase:diff', (e, id: unknown) => (rebaseMain(e) && rebaseId(id) ? addonRebase!.diff(rebaseId(id)) : { error: 'not available here' }))
 const pluginStage = stageSandbox ? createPluginStage({
   forsionHome: forsionHomeDir,
   sandbox: stageSandbox,

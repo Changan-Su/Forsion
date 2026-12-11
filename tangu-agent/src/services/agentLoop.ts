@@ -13,7 +13,8 @@ import { retryImageDeliveries } from '../tools/builtin/imageDelivery.js';
 import { clearRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { hasMarketplaceCards, MARKETPLACE_CARDS_CAPABILITY, MARKETPLACE_RECOMMENDATION_TOOL } from '../shared/marketplace.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
-import { computedUiEnabledFor, intelligentUiEnabledFor, INTELLIGENT_UI_SECTION, INTELLIGENT_UI_V2_SECTION, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
+import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
+import { computedUiEnabledFor, intelligentUiEnabledFor, intelligentUiSection, intelligentUiV2Section, looksLikeLeakedUiDocument, UI_DOCUMENT_LEAK_CHECK } from '../tools/builtin/intelligentUi.js';
 import { withTaskProjectQueue } from './taskProjectQueue.js';
 import { HUMAN_GUIDANCE, readHuman, renderHumanContext } from '../agents/humanStore.js';
 import { humanProjectScope } from './humanContext.js';
@@ -71,7 +72,7 @@ import { canonicalToolName, resolveTools, isComputerUseTool, computerUseHiddenNa
 import { AUTOMATION_DRAFT_BACKGROUND, AUTOMATION_DRAFT_TOOLS } from './automationDraft.js';
 import { parsePreset, presetOf, type Preset } from '../core/presetTable.js';
 import { WIDGET_SECTION, widgetsEnabledFor } from '../tools/builtin/manageWidget.js';
-import { LEGACY_HTML_CARD_TOOL, SKETCH_LESS_NOTE, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
+import { LEGACY_HTML_CARD_TOOL, SKETCH_SECTION, htmlCardToWire, isHtmlCardTool, sketchEnabledFor, sketchTurnSignalFor, visualsLessNote, visualsPrefOf, withHtmlCardName } from '../tools/builtin/sketch.js';
 import { loadTodos as loadSessionTodos, renderTodos, type TodoItem } from '../tools/builtin/todo.js';
 import { collectGitState, formatRuntimeContext, renderTodoState, runVerifyCommand } from './runtimeContext.js';
 import { fileChangeSection, wrapMidRunFileChanges } from '../tools/fileChangeNotice.js';
@@ -2866,21 +2867,27 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     const visualGate = { client: clientTag, planMode, channelSession, preset, uiSettings, subAgentDepth: agentConfig.delegatedFrom ? 1 : undefined };
     const sketchEnabled = sketchEnabledFor(visualGate);
     const visualsPref = visualsPrefOf(uiSettings);
+    // 原生文档有自己的门(#1085):手机 App 报了 intelligent-ui.v1 就开,HTML 卡照旧关着。两道门共用 off / 计划 / 通道 / 子代理边界。
     const nativeUiEnabled = intelligentUiEnabledFor({ ...visualGate, clientCapabilities });
     // intelligent-ui.v2:客户端能渲染带计算层的文档(state / derived / 表达式)→ 多一段说明,计算器类从 sketch 改道过来。
     const computedUiEnabled = computedUiEnabledFor({ ...visualGate, clientCapabilities });
-    const sketchTurnSignal = sketchEnabled ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled) : undefined;
+    // 应用卡:与 list_intelligent_cards 同一判定(有目录才在),没有目录的端(手机)段里也不教 app-card。
+    const appCardsEnabled = nativeUiEnabled && uiCards.length > 0;
+    const anyVisualTool = sketchEnabled || nativeUiEnabled;
+    const sketchTurnSignal = anyVisualTool ? sketchTurnSignalFor(String(input.message || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled) : undefined;
     // 商店卡片之后的重画守卫(10-17):本段出过商店卡片 + 用户没点名要图 → sketch / intelligent_ui 不执行。
     // 单个调用一完成就置位;纯续写分段(applySteering([]))保留,真用户转向开新段时清零、按新消息重算「点名要图」。
     let marketplaceCardsShown = false;
     let visualAsked = sketchTurnSignal?.kind === 'explicit';
-    if (clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && deps().brain.marketplace) systemParts.push('Marketplace search and detail lookups do not render installation cards. To show a native store card, call recommend_marketplace_plugin for each entry you have chosen after confirming it meets the user’s need. If no entry fits, do not call it. Explain why selected entries fit in brief prose. Do not redraw the native card with intelligent_ui_html or intelligent_ui.');
-    if (sketchEnabled) {
-      systemParts.push(SKETCH_SECTION);
-      if (nativeUiEnabled) systemParts.push(INTELLIGENT_UI_SECTION);
-      if (computedUiEnabled) systemParts.push(INTELLIGENT_UI_V2_SECTION);
-      if (widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
-      if (visualsPref === 'less') systemParts.push(SKETCH_LESS_NOTE);
+    if (clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && deps().brain.marketplace) systemParts.push('Marketplace search and detail lookups do not render installation cards. To show a native store card, call recommend_marketplace_plugin for each entry you have chosen after confirming it meets the user’s need. If no entry fits, do not call it. Explain why selected entries fit in brief prose.' + (anyVisualTool ? ` Do not redraw the native card with ${[sketchEnabled && 'intelligent_ui_html', nativeUiEnabled && 'intelligent_ui'].filter(Boolean).join(' or ')}.` : ''));
+    // 段各跟各的工具(提示段在场 ⟺ 工具在场);两者都在时次序与改造前相同(HTML → 原生 → v2 → 小组件 → less)。
+    if (sketchEnabled) systemParts.push(SKETCH_SECTION);
+    if (nativeUiEnabled) systemParts.push(intelligentUiSection({ html: sketchEnabled, appCards: appCardsEnabled }));
+    if (computedUiEnabled) systemParts.push(intelligentUiV2Section(sketchEnabled));
+    if (anyVisualTool) {
+      // 小组件只在桌面报 widget.v1,而桌面恒有 HTML 卡;放在 sketchEnabled 下与改造前一致,manage_widget 的说明里也点名了 intelligent_ui_html
+      if (sketchEnabled && widgetsEnabledFor({ ...visualGate, execMode, clientCapabilities })) systemParts.push(WIDGET_SECTION);
+      if (visualsPref === 'less') systemParts.push(visualsLessNote(sketchEnabled));
       // 常驻段稳定,但本轮信号按消息正则取 3 种值 → 跟记忆易变段同一落点(B1),别留在稳定前缀里。
       if (sketchTurnSignal && volatilePlacement === 'system') systemParts.push(sketchTurnSignal.section);
     }
@@ -3511,6 +3518,14 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
     {
       const hint = typeof input.ephemeralHint === 'string' ? input.ephemeralHint.trim() : '';
       if (hint) appendToLastUserMessage(hint);
+      // 用户在卡片上做过、模型还没看到的事(#1086 03a):作为数据附在本轮 user 尾部,不落 chat_messages、不进历史回放。
+      // 续跑沿用同一份(续跑答的仍是这一轮,块里写明「发这条消息时的样子」)。归一是幂等的,input 来自续跑 / 交接也照样归一。
+      // 日志只记 run、卡数与长度(live 台架据此断言注入),不记正文。
+      const uiState = uiStateContext(normalizeUIStateSnapshots(input.uiState));
+      if (uiState.text) {
+        appendToLastUserMessage(uiState.text);
+        console.log(`[intelligent-ui] card state injected run=${runId} cards=${uiState.seen.length} chars=${uiState.text.length}`);
+      }
       // 电脑历史摘要(Muse 周期专属,代码折叠最近 3h、整块不超过 COMPUTER_HISTORY_DIGEST_MAX):**在这里现算**,不经 muse.ts 塞进 input.ephemeralHint ——
       // 那会随 agent_runs.input 永久落进 state.db(不受 7 天保留、清除、关闭约束)。只认引擎内部的 input.background,
       // 请求体里的 agentConfig.muse 不算。日志只记长度(live 台架据此断言注入),绝不记正文。
@@ -3534,7 +3549,7 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
       const firstUser = msgs.findIndex(m => !m.machine);
       for (const message of msgs) if (message.receivedTurn) scope.pending.delete(message.receivedTurn);
       actionAskText += msgs.map((m) => `\n${String(m.content || '')}`).join('');
-      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled)?.kind === 'explicit'); }
+      if (msgs.length) { marketplaceCardsShown = false; visualAsked = msgs.some((m) => sketchTurnSignalFor(String(m.content || ''), visualsPref, nativeUiEnabled, computedUiEnabled, sketchEnabled)?.kind === 'explicit'); }
       toolFailureGuard.reset(); repeatedToolFailure = false; windowRecoveryExhausted = false;
       const finalizedId = currentAssistantId;
       const finalizedContent = finalContent;
@@ -5105,7 +5120,8 @@ async function runLoop(runId: string, ac: AbortController): Promise<void> {
         //    本轮启发式命中、工具确实在场、且整 run 没调过 sketch 时,在收尾前补催一次。
         //    只催一次:模型二次检查仍认为图是噪声时允许收尾;用户的「纯文字/不要画」在信号层已排除。——
         //    Only explicit visual requests get a delivery reminder; inferred shapes never force a card.
-        if (sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
+        // 只在有 HTML 卡时催:手机 App 只有原生文档,点名要的图多半画不出来,本轮信号已让它如实说明,不再逼一张卡
+        if (sketchEnabled && sketchTurnSignal && sketchTurnSignal.kind === 'explicit' && !sketchNudged && !lastIter && !(clientCapabilities?.includes(MARKETPLACE_CARDS_CAPABILITY) && hasMarketplaceCards(allToolResults)) && !allToolCalls.some((c) => isHtmlCardTool(c.function.name) || c.function.name === 'intelligent_ui')) {
           sketchNudged = true;
           const replyMsg = pushTurn();
           const nudgeMsg = {

@@ -17,6 +17,7 @@ import {
 import { useI18n } from '../i18n'
 import { readSketchState, saveSketchState, serializeSketchState, sketchStateKey } from './sketchState'
 import { draftHtml } from './sketchDraft'
+import { sketchReadableText } from './sketchReadable'
 import type { SketchItem } from '../types'
 
 /** 卡内 ask() 的接口:把这句话当用户的下一条消息发出去(对话给 onSuggest;笔记里的交互块不给 → 不接)。 */
@@ -209,12 +210,15 @@ const SketchFrame: React.FC<{ item: SketchItem; actions?: SketchActions; stateSc
   )
 }
 
+/** 手机 App 里不跑卡内 HTML:给出卡里能读的文字(惰性解析、纯文本渲染,见 sketchReadable),再说明交互部分在哪儿能用(#1085)。 */
 const SketchUnavailable: React.FC<{ item: SketchItem; actions?: SketchActions }> = ({ item }) => {
   const { t } = useI18n()
+  const text = useMemo(() => sketchReadableText(item.html || ''), [item.html])
   return (
-    <div className="sketch-card" data-sketch-call-id={item.callId}>
+    <div className="sketch-card" data-sketch-call-id={item.callId} data-sketch-readonly="">
       {item.title && <div className="sketch-card-title">{item.title}</div>}
-      <div className="sketch-card-note">{t('sketch.mobileUnavailable')}</div>
+      {text && <div className="sketch-card-readable">{text}</div>}
+      <div className="sketch-card-note">{t(text ? 'sketch.mobileReadOnly' : 'sketch.mobileUnavailable')}</div>
     </div>
   )
 }

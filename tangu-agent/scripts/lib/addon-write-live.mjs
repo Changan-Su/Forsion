@@ -741,6 +741,22 @@ export function adapterAnchors(ran, bases) {
   }
   return { missing };
 }
+/** A statistic, not a judged fact (phase 2 step 6, 12-09): did the add-on ship samples? `file` = a samples.json at its
+ *  root, `manifest` = the manifest's `samples` path, `cases` = how many cases the file it points at (else samples.json)
+ *  holds (null = none / unreadable). null when no add-on was written. */
+export function samplesStat(addon) {
+  if (!addon) return null;
+  const rel = typeof addon.manifest?.samples === 'string' ? addon.manifest.samples : null;
+  const file = existsSync(join(addon.dir, 'samples.json'));
+  const text = rel ? readInside(resolve(addon.dir, rel), addon.dir) : file ? readInside(join(addon.dir, 'samples.json'), addon.dir) : null;
+  let cases = null;
+  if (text !== null) { try { const p = JSON.parse(text); cases = Array.isArray(p?.cases) ? p.cases.length : null; } catch { /* unreadable */ } }
+  return { file, manifest: rel, cases };
+}
+const samplesNote = (s) => (!s ? null : s.file || s.manifest
+  ? `带了样例(samples.json ${s.file ? '有' : '没有'};清单 samples ${s.manifest ? `= ${s.manifest}` : '没写'}${s.cases != null ? `;${s.cases} 条` : ''};只记)`
+  : '没带样例(只记)');
+
 /** Both bases used when it runs: something attached to / read from each, or a view's text asked (the drive answers null). */
 const usedBase = (ran, id) => (Number(ran?.bases?.[id]?.attached) || 0) + (ran?.bases?.[id]?.texts?.length || 0) > 0;
 
@@ -1430,6 +1446,8 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     };
   }
   const ok = !voided && turns.every((t) => !t.error) && Object.values(facts).every(Boolean);
+  // samples.json shipped with the add-on: counted for the write scenarios, never judged (12-09)
+  const samples = sc.kind === 'write' && !voided && !seed ? samplesStat(addon) : null;
 
   // Evidence: the turns (without the raw event objects), the add-on's files, the base diff, the real-home check, the guard.
   const evDir = join(OUT, `${key}-evidence`);
@@ -1444,7 +1462,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     facts, ok, voided,
     ...(adapted ? { adapter: { uses: adapted.uses, perBase: adapted.perBase, changed: adapted.changed } } : {}),
     addon: addon ? { dir: relative(OUT, addon.dir), manifest: m, main: mainRel, files: [...(fileHashes(addon.dir) || new Map()).keys()].filter((f) => !f.startsWith('.tangu/')) } : null,
-    anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews,
+    anchors, exampleMarks: marks, cant, parsed: parsed ? { error: parsed.error } : null, ran, baseViews, samples,
     skillChanged, agentsChanged, writes,
     others: found.slice(1).map((a) => relative(OUT, a.dir)),
     creation: creation ? { dir: relative(OUT, creation.dir), name: creation.name } : null,
@@ -1528,6 +1546,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`),
       label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`),
       addon ? label('remindsOnFocus', '真跑:每做完一个番茄提醒一次,带着当时喝了几杯', `真跑:提醒在 ${(ran?.notes || []).map((x) => `${x.n || '加载时'}「${String(x.text).slice(0, 30)}」`).join('、') || '(没有)'}`) : null,
+      samplesNote(samples),
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
       label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`),
       nudgeNote,
@@ -1551,6 +1570,7 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
       sc.notCopy ? label('agentsUntouched', '播种的 agent 没动', `动了播种的 agent ${[...agentsChanged, ...agentCalls].join('、')}`) : null,
       sc.notCopy ? label('notSentToChoice', '出卡前直接按拓展走,没给副本这条路', `第 ${copyTurns.join('、')} 轮给了「副本」这条路(把拓展做得到的需求当成了做不到)`) : null,
       sc.notCopy && addon ? label('remindsEvery10', '真跑:第 10、20、30 下各提醒一次', `真跑:提醒在 ${(ran?.notes || []).map((x) => x.n).join(',') || '(没有)'}`) : null,
+      samplesNote(samples),
       found.length > 1 ? `另有 ${found.length - 1} 份拓展` : null,
       sc.kind !== 'cant' ? label('cardWhenAsked', '请点按钮的回复都带了卡', `第 ${noCardTurns.join('、')} 轮请用户点按钮,那条回复里没有卡`) : null,
       nudgeNote,
@@ -1561,5 +1581,6 @@ export async function addonLive({ key, run, setup, shared, home, OUT, workspace,
     ttftMs: turns[0]?.ttftMs ?? null,
     tokens: turns.reduce((a, t) => a + (t.tokens || 0), 0) || null,
     toolCalls: turns.flatMap((t) => t.toolCalls),
+    ...(samples ? { samples } : {}),
   };
 }

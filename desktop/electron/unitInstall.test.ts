@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { mkdtemp, mkdir, readdir, writeFile, readFile, rm, symlink, realpath, stat } from 'node:fs/promises'
+import { mkdtemp, mkdir, readdir, writeFile, readFile, rm, symlink, realpath, stat, chmod, lstat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { installPackage } from '../../unit/install'
 import { readPackage } from '../../unit/packages'
 import { writeConfig, readConfig, installations, assertInstallDir } from '../../unit/config'
@@ -11,13 +11,15 @@ import { stageRelease, resolveRelease, releaseSignature, packageDigest } from '.
 import { RollbackIncomplete } from '../../unit/errors'
 import { signDir, testKeyPair } from './bundleSignature.testutil'
 
-async function fixture() {
+async function fixture(isolated = false) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'unit-install-')))
   const source = join(root, 'source'), file = join(root, 'state/unit.json')
   await mkdir(source)
   await writeFile(join(source, 'main.js'), 'ui v1')
   await writeFile(join(source, 'manifest.json'), JSON.stringify({ id: 'fixture', version: '1.0.0', apiVersion: 1, main: 'main.js' }))
-  await writeConfig(file, { instanceId: 'installation', name: 'Test', version: '3.0.0', plugins: [], port: 0, basePath: '/admin/', webDist: '../web', dataDir: 'data' })
+  await writeConfig(file, { instanceId: 'installation', name: 'Test', version: '3.0.0', plugins: [], port: 0, basePath: '/admin/', webDist: '../web', dataDir: 'data',
+    // Declaring a device credential is what turns plugin script isolation on.
+    ...(isolated ? { visitorEngine: { plugin: 'engine', deviceCredential: 'device.json' } } : {}) })
   return { root, source, file }
 }
 describe('portable Unit installation', () => {
@@ -39,6 +41,70 @@ describe('portable Unit installation', () => {
       await expect(installPackage(file, staged.path, { releaseDigest: release.sha256 })).rejects.toThrow('changed during installation')
       expect(await readFile(file, 'utf8')).toBe(before)
       await expect(resolveRelease(data, release.releaseId, 'fixture', '3.0.0')).rejects.toThrow('content changed')
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  // With script isolation a separate user runs plugin scripts in place: it must pass through to the copy and read it, even when the
+  // source was private (an uploaded release unpacks into a 0700 folder) or an older Unit left the install folders 0700; it must never
+  // be able to write there.
+  const mode = async (path: string) => (await lstat(path)).mode & 0o7777
+  async function privateSource(source: string) {
+    await mkdir(join(source, 'scripts/lib'), { recursive: true })
+    await writeFile(join(source, 'scripts/run.sh'), '#!/bin/sh\necho ok\n')
+    await writeFile(join(source, 'scripts/setuid.sh'), '#!/bin/sh\n')
+    await writeFile(join(source, 'scripts/writable.sh'), '#!/bin/sh\n')
+    await writeFile(join(source, 'scripts/lib/data.txt'), 'data')
+    await symlink('run.sh', join(source, 'scripts/alias.sh'))
+    const modes: Record<string, number> = { 'scripts/run.sh': 0o700, 'scripts/setuid.sh': 0o4700, 'scripts/writable.sh': 0o777,
+      'scripts/lib/data.txt': 0o666, 'main.js': 0o600, 'manifest.json': 0o600, 'scripts/lib': 0o777, scripts: 0o700, '.': 0o700 }
+    for (const [name, value] of Object.entries(modes)) await chmod(join(source, name), value)
+    return modes
+  }
+  it.skipIf(process.platform === 'win32')('opens every installed copy to the script user, read-only, when scripts are isolated', async () => {
+    const { root, source, file } = await fixture(true)
+    try {
+      const modes = await privateSource(source)
+      const pluginFolder = join(dirname(file), 'plugins/fixture')
+      await mkdir(pluginFolder, { recursive: true })
+      for (const dir of [pluginFolder, dirname(pluginFolder)]) await chmod(dir, 0o700) // what an older Unit left behind
+      const installed = await installPackage(file, source)
+      expect(dirname(installed.path)).toBe(pluginFolder)
+      expect(await mode(pluginFolder)).toBe(0o701) // others pass through, cannot list
+      expect(await mode(dirname(pluginFolder))).toBe(0o701) // the default install root is the Unit's too
+      const expected: Record<string, number> = { '.': 0o705, scripts: 0o705, 'scripts/lib': 0o755, 'main.js': 0o604, 'manifest.json': 0o604,
+        'scripts/lib/data.txt': 0o644, 'scripts/run.sh': 0o705, 'scripts/setuid.sh': 0o705, 'scripts/writable.sh': 0o755 }
+      for (const [name, value] of Object.entries(expected)) expect(await mode(join(installed.path, name)), name).toBe(value)
+      expect((await lstat(join(installed.path, 'scripts/alias.sh'))).isSymbolicLink()).toBe(true)
+      for (const [name, value] of Object.entries(modes)) expect(await mode(join(source, name)), name).toBe(value)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it.skipIf(process.platform === 'win32')('creates passable install folders and leaves a referenced package as the operator left it', async () => {
+    const { root, source, file } = await fixture(true)
+    try {
+      await chmod(join(source, 'manifest.json'), 0o600)
+      await chmod(source, 0o700)
+      const fresh = await installPackage(file, source) // creates plugins/ and plugins/fixture/ now
+      expect(await mode(dirname(fresh.path)) & 0o001).toBe(0o001)
+      expect(await mode(dirname(dirname(fresh.path))) & 0o001).toBe(0o001)
+      expect(await mode(fresh.path) & 0o007).toBe(0o005)
+      const other = join(root, 'other')
+      await mkdir(other)
+      await writeFile(join(other, 'main.js'), 'ui')
+      await writeFile(join(other, 'manifest.json'), JSON.stringify({ id: 'referenced', version: '1.0.0', apiVersion: 1, main: 'main.js' }))
+      await chmod(join(other, 'manifest.json'), 0o600)
+      await chmod(other, 0o700)
+      const referenced = await installPackage(file, other, { reference: true })
+      expect(referenced.path).toBe(other)
+      expect(await mode(other)).toBe(0o700)
+      expect(await mode(join(other, 'manifest.json'))).toBe(0o600)
+    } finally { await rm(root, { recursive: true, force: true }) }
+  })
+  it.skipIf(process.platform === 'win32')('keeps install folders private and copies modes as they are without script isolation', async () => {
+    const { root, source, file } = await fixture()
+    try {
+      const modes = await privateSource(source)
+      const installed = await installPackage(file, source)
+      expect(await mode(dirname(installed.path)) & 0o077).toBe(0)
+      for (const name of ['.', 'main.js', 'scripts/run.sh', 'scripts/lib/data.txt']) expect(await mode(join(installed.path, name)), name).toBe(modes[name])
     } finally { await rm(root, { recursive: true, force: true }) }
   })
   it('copies a version independently, relocates internal absolute links, and replaces the configured version offline', async () => {

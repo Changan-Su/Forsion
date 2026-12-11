@@ -69,6 +69,7 @@ export const VAULT_WRITE_EVENTS: Record<string, (a: unknown[], isPagePath: (rel:
   [IPC.deleteFolder]: () => [IPC.structureChange],
   [IPC.moveFolder]: () => [IPC.structureChange],
   [IPC.trashEntry]: () => [IPC.structureChange],
+  [IPC.trashIfSame]: () => [IPC.structureChange],
   [IPC.restoreTrash]: () => [IPC.structureChange],
   [IPC.deleteTrashEntry]: () => [IPC.structureChange],
   [IPC.emptyTrash]: () => [IPC.structureChange],
@@ -106,7 +107,7 @@ export interface VaultHandlerDependencies {
 export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   const { vault, index, rememberPage: persistLastPage, notifyAll } = deps
   const serializeStructure = createStructureQueue()
-  const structureChannels = new Set<string>(STRUCTURE_OPS.map((name) => IPC[name]))
+  const structureChannels = new Set<string>([...STRUCTURE_OPS.map((name) => IPC[name]), IPC.trashIfSame])
   const handle: VaultHandlerDependencies['handle'] = (channel, fn) => {
     deps.handle(channel, (event, ...args) => {
       const invoke = () => fn(event, ...args)
@@ -154,16 +155,21 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.listFiles, () => vault.listFiles())
 
   handle(IPC.loadPage, async (_e, pagePath: string) => {
-    const page = await loadPage(vault.pageIO(pagePath), pagePath, nowIso(), { createIfMissing: false })
-    await rememberPage(pagePath)
+    // 打开会落盘(旧格式迁移 / 补号):与同篇的 CAS 保存、改名、移动互斥,别在它们中间重写 note.md。
+    // io 在排队前取定:等锁期间切了库,这次打开仍只碰发起时那个库(Codex 评审 P1)。
+    const root = vault.getRoot()
+    const io = vault.pageIO(pagePath)
+    const page = await withPathLock(pagePath, () => loadPage(io, pagePath, nowIso(), { createIfMissing: false }))
+    if (vault.getRoot() === root) await rememberPage(pagePath) // 期间切了库:别把旧库的路径记成新库的「上次打开」
     return page
   })
 
-  // 只读加载(模板读取等):不写 lastPage,不当成「打开」;文件不存在直接报错——
-  // 编译器 loadPage 缺文件会 newPage 落盘,只读语义下不允许悄悄造文件。
+  // 只读加载(悬停预览、模板读取、远程锁定期间的读):不写 lastPage,不当成「打开」;文件不存在直接报错;
+  // persist:false —— 旧格式迁移与补号只在内存里做,一个字节都不写不删(读一眼不该改用户文件)。
+  // 仪器:electron/amadeus/fs/readPageNoWrite.test.ts。
   handle(IPC.readPage, async (_e, pagePath: string) => {
     const io = vault.pageIO(pagePath)
-    return loadPage(io, pagePath, nowIso(), { createIfMissing: false })
+    return loadPage(io, pagePath, nowIso(), { createIfMissing: false, persist: false })
   })
 
   handle(IPC.newPage, async (_e, pagePath: string) => {
@@ -742,6 +748,32 @@ export function registerVaultHandlers(deps: VaultHandlerDependencies): void {
   handle(IPC.trashEntry, async (_e, rel: string) => {
     await withPathLock(rel, () => vault.trashEntry(rel)) // 锁同改名(P0-3):笔记删除走这条;文件夹的键碰不上任何笔记写,无害
     await index.build()
+  })
+  // 内容拓展退订(C7,主进程经 vaultFace 调):每个文件还和装的时候一模一样(摘要对得上、是普通文件、路上没有链接)才进回收站。
+  // 核对与挪走在同一把路径写锁里:同篇的保存排在它前面或后面,不会夹在「核完」和「挪走」之间。回每个挪没挪。
+  handle(IPC.trashIfSame, async (_e, items: unknown) => {
+    const list = Array.isArray(items) ? items.slice(0, 5000) : []
+    const root = vault.getRoot()
+    const realRoot = root ? await fs.realpath(root).catch(() => null) : null
+    if (!root || !realRoot) return list.map(() => false)
+    const out: boolean[] = []
+    let failed = false // 核对过了、挪的时候出错(回收站读不出、换了库……):不能当「改过、留下」报,整次报错,记录留着可以再退
+    for (const it of list) {
+      const { rel, sha256 } = (it ?? {}) as { rel?: unknown; sha256?: unknown }
+      if (typeof rel !== 'string' || typeof sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(sha256)) { out.push(false); continue }
+      out.push(await withPathLock(rel, async () => {
+        const abs = vault.absPath(rel)
+        const st = await fs.lstat(abs).catch(() => null)
+        if (!st?.isFile()) return false
+        if ((await fs.realpath(abs).catch(() => null)) !== path.join(realRoot, path.relative(root, abs))) return false
+        if (createHash('sha256').update(await fs.readFile(abs)).digest('hex') !== sha256) return false
+        try { await vault.trashEntry(rel, root) } catch { failed = true; return false }
+        return true
+      }).catch(() => false))
+    }
+    if (out.some(Boolean)) await index.build()
+    if (failed) throw new Error('trash: some unchanged files could not be moved to the trash')
+    return out
   })
   handle(IPC.listTrash, async () => vault.listTrash())
   handle(IPC.restoreTrash, async (_e, name: string) => {

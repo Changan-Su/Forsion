@@ -46,9 +46,11 @@ describe('startRun client tag', () => {
     expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2', 'intelligent-ui-libs.v1'])
   })
 
-  it('移动端保持独立能力门禁', async () => {
+  it('移动端只报原生卡能力:不报 HTML 卡库与小组件，也不发 app 卡目录(#1085)', async () => {
     vi.stubGlobal('window', { tangu: { mobile: true } })
-    expect((await sentBody()).client_capabilities).toEqual(['marketplace-cards.v2'])
+    const body = await sentBody()
+    expect(body.client_capabilities).toEqual(['marketplace-cards.v2', 'intelligent-ui.v1', 'intelligent-ui.v2'])
+    expect(body).not.toHaveProperty('ui_cards')
   })
 
   it('client_capabilities 取请求时已注册能力面的并集', async () => {

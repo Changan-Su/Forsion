@@ -1,0 +1,6 @@
+/* 「让 Tangu 适配」的收件箱卡(AddonRebaseCard.tsx):卡本身沿用 t2-taskcard(收件箱 / 聊天的卡同一套),这里只补改动清单和逐文件的对照。 */
+.addon-rebase-changes { margin: 0; padding-left: 16px; display: flex; flex-direction: column; gap: 2px; color: var(--text-muted); overflow-wrap: anywhere; }
+.addon-rebase-diff { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.addon-rebase-diff-file { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.addon-rebase-diff-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.addon-rebase-diff-head > code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

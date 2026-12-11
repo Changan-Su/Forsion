@@ -71,3 +71,18 @@
   padding-top: calc(var(--mini-surface-height, 100vh) * .12);
 }
 [data-window='mini'][data-mini-surface] .amx-qf { width: min(680px, 92%); max-height: calc(var(--mini-surface-height, 100vh) * .66); }
+
+/* 笔记 / 多维表 / 文件预览(12-11,quickFindPreview.tsx)。正文层 pointer-events:none:滚轮照样落到外层滚动容器,
+   但预览里的 [[双链]] 不弹全局悬停浮卡、按下不跳走。放宽时给面板一个最小高度:结果只有两三行时预览栏不至于被压扁。 */
+.amx-qf-wide .amx-qf-body { min-height: min(420px, 50vh); }
+.amx-qf-pv-doc { display: block; }
+.amx-qf-pv-inert { pointer-events: none; user-select: none; }
+.amx-qf-pv-msg { padding: 24px 0; text-align: center; color: var(--text-faint, var(--text-muted)); }
+.amx-qf-pv-note-md { font-size: var(--ui-font-body, 13px); }
+.amx-qf-pv-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--font-mono, ui-monospace, monospace); font-size: var(--ui-font-caption, 11px); color: var(--text); }
+.amx-qf-pv-img { display: block; max-width: 100%; max-height: 100%; margin: 0 auto; object-fit: contain; border-radius: var(--radius-sm, 8px); }
+.amx-qf-pv-pdf { display: block; max-width: 100%; border-radius: var(--radius-xs, 4px); box-shadow: 0 0 0 1px var(--border); background: #fff; }
+.amx-qf-pv-db table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.amx-qf-pv-db th, .amx-qf-pv-db td { text-align: left; padding: 4px 6px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amx-qf-pv-db th { color: var(--text-muted); font-weight: 500; }
+.amx-qf-pv-note { margin-top: 8px; color: var(--text-faint, var(--text-muted)); }
