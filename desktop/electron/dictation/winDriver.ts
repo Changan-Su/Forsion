@@ -24,10 +24,10 @@ $utf8 = New-Object System.Text.UTF8Encoding $false
 [Console]::InputEncoding = $utf8
 [Console]::OutputEncoding = $utf8
 Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName UIAutomationClient
-Add-Type -TypeDefinition @"
+Add-Type -ReferencedAssemblies System.Drawing,System -TypeDefinition @"
 using System;
+using System.Drawing;
 using System.Runtime.InteropServices;
 public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
@@ -36,8 +36,6 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] private static extern bool OpenClipboard(IntPtr owner);
   [DllImport("user32.dll")] private static extern bool CloseClipboard();
   [DllImport("user32.dll")] private static extern IntPtr GetClipboardData(uint format);
-  [DllImport("user32.dll")] private static extern IntPtr CopyImage(IntPtr image, uint kind, int width, int height, uint flags);
-  [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr handle);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
@@ -51,12 +49,14 @@ public static class ForsionDictation {
   [DllImport("user32.dll")] public static extern bool GetLastInputInfo(ref LASTINPUTINFO p);
   public static uint IdleMs() { var i = new LASTINPUTINFO(); i.cbSize = (uint)Marshal.SizeOf(i); GetLastInputInfo(ref i); return unchecked((uint)Environment.TickCount - i.dwTime); }
   public static bool ModifiersDown() { foreach (int k in new int[] { 0x10, 0x11, 0x12, 0x5B, 0x5C }) { if ((GetAsyncKeyState(k) & 0x8000) != 0) return true; } return false; }
-  public static IntPtr CopyClipboardBitmap() {
-    const uint bitmapFormat = 2, bitmapKind = 0;
-    if (!OpenClipboard(IntPtr.Zero)) return IntPtr.Zero;
+  public static Bitmap ReadClipboardBitmap() {
+    const uint bitmapFormat = 2;
+    if (!OpenClipboard(IntPtr.Zero)) return null;
     try {
-      var bitmap = GetClipboardData(bitmapFormat);
-      return bitmap == IntPtr.Zero ? IntPtr.Zero : CopyImage(bitmap, bitmapKind, 0, 0, 0);
+      var handle = GetClipboardData(bitmapFormat);
+      // GDI+ copies the pixels. The borrowed HBITMAP stays owned by the
+      // clipboard and is only used while the clipboard is open.
+      return handle == IntPtr.Zero ? null : Image.FromHbitmap(handle);
     } finally { CloseClipboard(); }
   }
   private static int Integrity(IntPtr process) {
@@ -117,12 +117,6 @@ function Test-Target($req) {
 }
 function Test-Late($req) { return ($req.deadline -and [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() -gt [int64]$req.deadline) }
 function Seq { return [ForsionDictation]::GetClipboardSequenceNumber() }
-function Read-NativeBitmap {
-  $handle = [ForsionDictation]::CopyClipboardBitmap()
-  if ($handle -eq [IntPtr]::Zero) { return $null }
-  try { return [System.Drawing.Image]::FromHbitmap($handle) } catch { return $null }
-  finally { [void][ForsionDictation]::DeleteObject($handle) }
-}
 # Write only while the clipboard is still at $expect. No hidden retries (SetDataObject's own retry loop could land on top of
 # a copy the user just made), so the loop here re-checks the sequence number before every attempt.
 function Set-Guarded($data, $expect) {
@@ -169,7 +163,9 @@ function Invoke-Insert($req) {
   foreach ($fmt in $formats) {
     $d = $null
     try { $d = $old.GetData($fmt, $false) } catch {}
-    if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) { $d = Read-NativeBitmap }
+    if ($null -eq $d -and $fmt -eq [System.Windows.Forms.DataFormats]::Bitmap) {
+      try { $d = [ForsionDictation]::ReadClipboardBitmap() } catch {}
+    }
     if ($null -eq $d) { return @{ outcome = 'paste-failed'; detail = 'clipboard not fully readable' } }
     $snap.SetData($fmt, $false, $d)
   }
