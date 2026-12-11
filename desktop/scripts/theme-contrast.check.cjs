@@ -325,7 +325,7 @@ function filesUnder(dir, out = []) {
     const cardLift = perceptualLightness(sample.card) - baseL
     const sidebarLift = perceptualLightness(sample.sidebar) - baseL
     // 10-03 用户定:墨色是更深的一档(L≈24),下限放到 22;侧栏可以比主区暗(经典 d3 / 墨色都是侧栏最深),只要求与主区拉开 1.5–5。
-    // 12-11 用户定 Genesis 2.0(参考 Claude 桌面端,主区 #1a1a19 最深、侧栏亮一档):主区 L≈21.7、卡片台阶 ≈7.2,
+    // 12-11 用户定 Genesis 2.0(参考 Claude 桌面端,主区 #1a1a1a 最深、侧栏亮一档):主区 L≈21.7、卡片台阶 ≈7.2,
     // 下限 22 → 21、卡片台阶上限 7 → 7.5。卡片那档是方案 E 刻意比 Claude(#303030)收小后的值,再压就读不出卡。
     if (baseL < 21 || baseL > 30) backgroundAestheticFailures.push(`dark/${bg}/base L=${baseL.toFixed(2)}`)
     if (cardLift < 3 || cardLift > 7.5) backgroundAestheticFailures.push(`dark/${bg}/card lift=${cardLift.toFixed(2)}`)

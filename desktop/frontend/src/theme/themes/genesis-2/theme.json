@@ -12,12 +12,12 @@
     "shape": "paper",
     "background": {
       "light": "linear-gradient(135deg, #f8f7f6 0%, #efeeec 100%)",
-      "dark": "linear-gradient(135deg, #1a1a19 0%, #2c2b2a 100%)"
+      "dark": "linear-gradient(135deg, #1a1a1a 0%, #2b2b2b 100%)"
     },
     "accent": "#1c1c1c",
     "title": { "text": "Genesis 2.0" },
     "tagline": "深色主区最深 · 试用",
     "taglineEn": "Darkest main view · preview",
-    "swatches": ["#1c1c1c", "#f8f7f6", "#1a1a19", "#2c2b2a"]
+    "swatches": ["#1c1c1c", "#f8f7f6", "#1a1a1a", "#2b2b2b"]
   }
 }
