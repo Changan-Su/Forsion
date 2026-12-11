@@ -33,6 +33,8 @@ Budget or comparison: number inputs (slider) in controls, derived rows, a stats 
 remaining), a bar chart of the rows, then a table of the same rows. A shortfall is shown as a
 negative remaining value, never hidden.
 Growth over time (savings, loans): number inputs (slider) for the amounts and rate, one derived list
-with one point per year built with each(range(1, years), ...) and pow, compounding the rate (at most
-50 rows), a line chart with data "rows", then a table of the same rows.`
+with one point per year built with each(range(1, years), ...) (at most 50 rows), a line chart with data
+"rows", then a table of the same rows. Saving m a month at annual rate r, the balance after y years is
+m * (pow(1 + r/12, 12*y) - 1) / (r/12): no extra *12, and keep the interest. Check the last point against
+this before you call the tool.`
 }
