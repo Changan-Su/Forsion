@@ -421,6 +421,8 @@ async function shoot(p, name) {
   // ── I 改字中直接退出:「完成」/ 点卡外都先让引擎把文字框提交进场景,再卸载(卸载即冲刷)—— 写盘里要有新字 ──
   await seg('I', async () => {
     const q = await openPage(browser)
+    const errs = []
+    q.on('pageerror', (e) => errs.push(e.message))
     for (const [label, how, word] of [['I1 改字中点「完成」', 'done', 'Alpha42'], ['I2 改字中点卡外', 'outside', 'Beta77']]) {
       await q.evaluate((s) => { const pane = document.querySelector('.amx-pane'); pane.scrollTop += document.querySelector(s).getBoundingClientRect().top - 60 }, CARD)
       await q.waitForTimeout(250)
@@ -444,6 +446,29 @@ async function shoot(p, name) {
       }, word)
       check(`${label} → 退出、写盘带新字「${word}」`, ta && !(await editing(q)) && st.n > n0 && st.written && st.file, JSON.stringify({ 文字框有焦点: ta, ...st, n0 }))
     }
+    // I3 清空框里的字再点「完成」:要走引擎的提交 —— 空字删掉文字元素、解开框上的绑定(不提交就卸载 = 留下一个空文字元素和悬空绑定)
+    {
+      const r = await cardRect(q)
+      await q.mouse.dblclick(r.x + r.w - 60, r.y + r.h - 60)
+      await q.waitForTimeout(700)
+      const b = await blueBox(q)
+      await q.mouse.dblclick(r.x + b.x + b.w / 2, r.y + b.y + b.h / 2)
+      await q.waitForTimeout(400)
+      const ta = await q.evaluate(() => document.activeElement?.matches?.('textarea.excalidraw-wysiwyg') || false)
+      await q.keyboard.press('Meta+a')
+      await q.keyboard.press('Backspace')
+      await q.waitForTimeout(150)
+      await q.click('.amx-drawcard-done')
+      await q.waitForTimeout(700)
+      const st = await q.evaluate(() => {
+        const m = /```json\n([\s\S]*?)\n```/.exec(window.__upage.drawings.get('Board.excalidraw.md') || '')
+        const els = m ? JSON.parse(m[1]).elements : []
+        const box = els.find((e) => e.id === 'box-a')
+        return { texts: els.filter((e) => e.type === 'text' && !e.isDeleted).map((e) => e.text), boxBound: (box?.boundElements || []).filter((x) => x.type === 'text').length }
+      })
+      check('I3 清空框里的字再点「完成」→ 引擎提交:文字元素删掉、框上不留绑定', ta && !(await editing(q)) && st.texts.length === 0 && st.boxBound === 0, JSON.stringify({ 文字框有焦点: ta, ...st }))
+    }
+    check('I4 改字中退出不报页面错误(文字框走完提交、清掉自己的监听)', errs.length === 0, errs.slice(0, 3).join(' | '))
     await q.close()
   })
 
