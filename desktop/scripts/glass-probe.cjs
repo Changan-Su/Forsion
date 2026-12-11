@@ -198,7 +198,7 @@ const list = (v, dflt) => (v === undefined || v === true ? dflt : String(v).spli
 async function main() {
   const o = args(process.argv.slice(2))
   const cmd = o._[0] || 'state'
-  if (o.help || o.h || cmd === 'help') { console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 27).join('\n')); return }
+  if (o.help || o.h || cmd === 'help') { console.log(fs.readFileSync(__filename, 'utf8').split('\n').slice(1, 30).join('\n')); return }
   if (process.platform !== 'darwin') throw new Error('只在 macOS 上有原生玻璃')
   const m = await Main.connect(o)
   try {
