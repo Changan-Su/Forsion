@@ -468,13 +468,17 @@ export function createMarketPluginUpdater(o: {
 
   /** Before a manual install overwrites the folder in place, keep the version that is there now.
    *  `replace`: the installed copy was adapted on this device (plugin add-ons) — it replaces a copy already kept under the
-   *  same version number (otherwise the adapted one would be lost to the Store original). */
+   *  same version number (otherwise the adapted one would be lost to the Store original). With `replace` a failed copy
+   *  stops the install (nothing has been overwritten yet) instead of being logged and skipped. */
   async function keepBeforeInstall(type: string, slug: string, incoming?: string | null, replace = false): Promise<void> {
     if (!pluginType(type) || !isSafeSlug(slug)) return
     const dir = dest({ type, slug })
     const m = await manifest(type, dir).catch(() => null)
     if (!m || (incoming && compareMarketVersions(m.version, incoming) === 0)) return
-    await copyIntoStore(type, slug, dir, m.version, replace).catch((e) => console.warn('[market-updates] keep before install:', errorText(e)))
+    await copyIntoStore(type, slug, dir, m.version, replace).catch((e) => {
+      if (replace) throw new Error(`install: the adapted copy could not be kept: ${errorText(e)}`)
+      console.warn('[market-updates] keep before install:', errorText(e))
+    })
   }
 
   /** A manual install from the store: remember the identity; installing an older version pins it. */

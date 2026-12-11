@@ -199,7 +199,7 @@ export async function writeStorePlugin(o: {
   rebase?: StoreAddonRebase | null
   records?: Record<string, string | null> | null
   isBuiltin(id: string): boolean
-}): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null } }> {
+}): Promise<{ files: number; kept?: { jobId: string; records: Record<string, string | null> | null; adapted: boolean } }> {
   const manifests = MARKET_MANIFEST['amadeus-plugin'] || []
   const plain = async (replace: boolean): Promise<{ files: number }> => {
     await o.keepBefore(replace)
@@ -230,12 +230,12 @@ export async function writeStorePlugin(o: {
       records: o.records ?? null,
     })
   } catch (e) {
-    // 'source' / 'digest' 都在动目录之前报:只是「不知道」时别因此挡住重装
+    // 'source' / 'digest' 在动目录之前报,'untouched' = 挪回去了、作业也撤了:只是「不知道」时别因此挡住重装
     const code = (e as { code?: unknown })?.code
-    if (record === 'unknown' && (code === 'source' || code === 'digest')) return plain(false)
+    if (record === 'unknown' && (code === 'source' || code === 'digest' || code === 'untouched')) return plain(false)
     throw e
   }
-  return r.kept ? { files, kept: { jobId: r.jobId, records: r.records } } : { files }
+  return r.kept ? { files, kept: { jobId: r.jobId, records: r.records, adapted: r.adapted } } : { files }
 }
 
 /** 解压 zip 到 destRoot(manifest 感知重定根 + 防穿越)。返回写入文件数。遇到穿越 / 绝对路径条目直接抛错(写盘之前)。

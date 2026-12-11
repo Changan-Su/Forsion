@@ -526,7 +526,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const s = await adapted()
     expect(await s.rb.storeRecord(FOLDER)).toBe('adapted')
     const r = await s.rb.storeReinstall(req({ records: { [HOLD]: 'adapted-state' } }))
-    expect(r).toMatchObject({ kept: true, records: { [HOLD]: 'before-swap' } }) // 换上前的记录交回去写
+    expect(r).toMatchObject({ kept: true, adapted: true, records: { [HOLD]: 'before-swap' } }) // 换上前的记录交回去写
     if (!r.kept) throw new Error('not kept')
     expect(await addonFolderDigest(s.dir)).toBe(s.storeDigest)
     await expect(lstat(join(s.dir, 'adapted-extra.js'))).rejects.toMatchObject({ code: 'ENOENT' })
@@ -619,6 +619,7 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     const r = await s.rb.storeReinstall(req())
     if (!r.kept) throw new Error('not kept')
     expect(r.records).toBeNull() // 不是哪次换上的副本:不动记录
+    expect(r.adapted).toBe(false) // 提示说「重装前那份」,不说「本机适配过的那份」
     await expect(lstat(join(s.dir, 'hand-edit.js'))).rejects.toMatchObject({ code: 'ENOENT' })
     expect((await s.rb.restore(r.jobId, 'user')).ok).toBe(true)
     expect(await addonFolderDigest(s.dir)).toBe(before)
@@ -652,6 +653,12 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await symlink('/tmp', join(s.dir, 'link'))
     await expect(s.rb.storeReinstall(req())).rejects.toThrow(/fingerprinted/)
     await rm(join(s.dir, 'link'))
+    // 留底槽写不进去(作业目录建不了):报 untouched(商店那边「不知道」时据此照旧原地装),目录原样
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      const { chmod } = await import('node:fs/promises')
+      await chmod(join(s.home, 'addon-rebase'), 0o500)
+      try { await expect(s.rb.storeReinstall(req())).rejects.toMatchObject({ code: 'untouched' }) } finally { await chmod(join(s.home, 'addon-rebase'), 0o755) }
+    }
     expect(await addonFolderDigest(s.dir)).toBe(before)
     expect((await s.rb.list()).length).toBe(n)
     expect(await dots(s.plugins)).toEqual([])

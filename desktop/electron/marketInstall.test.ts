@@ -508,7 +508,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
           if (fail) throw Object.assign(new Error(`rebase ${fail.code}`), fail)
           const dir = join(dirname(join(tmpdir(), 'x')), `fake-${Date.now()}`) // 只为拿到文件数;真实换法在 addonRebase.test.ts
           await r.extract(dir); rmSync(dir, { recursive: true, force: true })
-          return { kept: true as const, jobId: '0123456789abcdef', records: { k: 'v' } }
+          return { kept: true as const, jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true }
         },
       },
     }
@@ -541,7 +541,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
         const k = keepSpy()
         const f = fakeRebase(record)
         const r = await writeStorePlugin({ buf: await storeZip(), dest: a.dest, slug: FOLDER, keepBefore: k.keepBefore, rebase: f.rebase, records: { x: 'y' }, isBuiltin: () => false })
-        expect(r).toEqual({ files: 2, kept: { jobId: '0123456789abcdef', records: { k: 'v' } } })
+        expect(r).toEqual({ files: 2, kept: { jobId: '0123456789abcdef', records: { k: 'v' }, adapted: true } })
         expect(k.calls).toEqual([]) // 同版本:不进 .plugin-versions(同版本号两份会互相盖)
         expect(f.calls.reinstall).toEqual([{ folder: FOLDER, addonId: FOLDER, version: '1.0.0', records: { x: 'y' } }])
         expect(tree(a.dest)['main.js']).toBe('adapted') // 换法交给 rebase(这里是假的,没动目录)
@@ -559,7 +559,7 @@ describe('writeStorePlugin(商店装 Forsion 插件写目录:本机适配过的�
     }
   })
   it('记录读不全(unknown)而这份走不了留底(不是 market 文件夹 / 摘要认不准):照以前原地解压,不挡重装;有记录(yes)时照样报错、目录不动', async () => {
-    for (const code of ['source', 'digest']) {
+    for (const code of ['source', 'digest', 'untouched']) {
       for (const record of ['unknown', 'yes'] as const) {
         const a = home(), b = home()
         const buf = await storeZip()

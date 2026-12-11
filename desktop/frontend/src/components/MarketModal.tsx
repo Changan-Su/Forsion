@@ -509,7 +509,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
       const res = await installMarket(c.id, version, isSourceCardId(c.id) ? { type: c.type, ...(isBuiltinCard(c) && c.commit ? { commit: c.commit } : {}), ...(opts.ack ? { ack: opts.ack } : {}) } : undefined, addonRecords ? { addonRecords } : undefined)
       // 留了底:换上之前的本机记录写回去(同「退回适配前」),重载后按商店原版重新体检
       if (res?.addonKept?.records && mine) restoreAddonRebaseRecords(mine, res.addonKept.records)
-      const kept = res?.addonKept ? t('market.addonReinstallKept', { name: c.name }) : null
+      const kept = res?.addonKept ? t(res.addonKept.adapted ? 'market.addonReinstallKept' : 'market.addonReinstallKeptOther', { name: c.name }) : null
       const effectiveType = ((res?.type as MarketType) || c.type)
       if (effectiveType === 'skill' && !wasInstalled && skillAgentsSupported()) {
         await applySkillAgentChoice(res?.slug || c.installSlug, skillChoice[c.id] ?? null)

@@ -159,8 +159,9 @@ export interface StoreReinstallRequest {
 export type StoreRecord = 'adapted' | 'yes' | 'no' | 'unknown'
 export type StoreReinstallResult =
   | { kept: false }
-  /** records = 换上之前的记录原文(只在重装前装着的正是那次换上的副本时给;渲染层写回去,同「退回适配前」)。 */
-  | { kept: true; jobId: string; records: RebaseRecords | null }
+  /** records = 换上之前的记录原文(只在重装前装着的正是那次换上的副本时给;渲染层写回去,同「退回适配前」)。
+   *  adapted = 重装前装着的正是哪次换上的副本(提示照这个说「本机适配过的那份」还是「重装前那份」)。 */
+  | { kept: true; jobId: string; records: RebaseRecords | null; adapted: boolean }
 
 /** 换上前渲染层这一份的本机记录原文(key → 原文;null = 没有这条),换回时原样交回去写。只收这个拓展的那几种 key。 */
 export type RebaseRecords = Record<string, string | null>
@@ -738,7 +739,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       j.swap = { at: now(), ...(j.source.kind === 'market' ? { storeOrigin: { version: j.addon.version, digest: j.installedDigest } } : {}) }
       delete j.failure
       await save(j)
-      await prune().catch(() => {})
+      await prune(lockKey(j)).catch(() => {}) // 只清自己这个文件夹的(拿着的是这一把锁)
       o.log(`[addon-rebase] job ${j.id}: swapped in`)
       return { ok: true, job: j }
     }))
@@ -943,7 +944,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       } catch (e) {
         jobs.delete(id)
         await rm(jobDir(id), { recursive: true, force: true }).catch(() => {})
-        throw e
+        throw new RebaseError('untouched', msgOf(e))
       }
       const backup = join(jobDir(id), 'backup')
       try {
@@ -952,7 +953,10 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       } catch (e) {
         await recover(j).catch(() => {})
         // 挪回去了(装着的还是重装前那份、底不在)→ 这条作业不留
-        if (!j.txn && (await addonFolderDigest(dir)) === cur && !(await exists(backup))) { await rm(jobDir(id), { recursive: true, force: true }); jobs.delete(id); o.broadcast([...jobs.values()]) }
+        if (!j.txn && (await addonFolderDigest(dir)) === cur && !(await exists(backup))) {
+          await rm(jobDir(id), { recursive: true, force: true }); jobs.delete(id); o.broadcast([...jobs.values()])
+          throw new RebaseError('untouched', msgOf(e)) // 挪回去了、作业也撤了:装着的那份原样
+        }
         throw e
       }
       delete j.txn
@@ -962,7 +966,7 @@ export function createAddonRebase(o: AddonRebaseDeps) {
       await prune(pluginFolderKey(req.folder)).catch(() => {})
       o.log(`[addon-rebase] ${req.addonId}@${req.version}: reinstalled from the Store; the copy that was there is kept in job ${id}`)
       const records = adaptation ? sanitizeRebaseRecords(await readJson(join(jobDir(adaptation.id), 'records.json')), adaptation.addon.id) : null
-      return { kept: true, jobId: id, records }
+      return { kept: true, jobId: id, records, adapted: !!adaptation }
     } finally {
       await rm(stage, { recursive: true, force: true }).catch(() => {})
     }

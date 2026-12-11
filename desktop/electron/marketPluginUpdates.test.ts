@@ -283,6 +283,19 @@ it('manual update of a locally adapted add-on: its copy replaces the one already
     expect((await readdir(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'))).filter((n) => n.startsWith('.'))).toEqual([]) // no leftovers
   }
 })
+it('keeping the adapted copy fails (version store unwritable): with replace the install stops before anything is overwritten; without, it is logged and skipped as before', async () => {
+  for (const replace of [false, true]) {
+    const f = await catalogFixture()
+    await mkdir(join(f.home, '.plugin-versions', 'amadeus-plugin'), { recursive: true })
+    await writeFile(join(f.home, '.plugin-versions', 'amadeus-plugin', 'test-plugin'), 'not a folder')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const run = f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
+    if (replace) await expect(run).rejects.toThrow(/could not be kept/)
+    else await expect(run).resolves.toBeUndefined()
+    warn.mockRestore()
+    expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+  }
+})
 it('a kept version this Forsion cannot run is listed as incompatible and refused', async () => {
   const f = await catalogFixture()
   await mkdir(kept(f.home, 'amadeus-plugin', 'test-plugin', '0.9.0'), { recursive: true })
