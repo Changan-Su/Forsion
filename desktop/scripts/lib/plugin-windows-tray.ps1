@@ -5,7 +5,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
     $env:GITHUB_WORKFLOW -ne 'probe-windows-plugin-desktop' -or $env:GITHUB_JOB -ne 'native-plugin') {
   throw 'The notification-area probe requires the dedicated GitHub-hosted Windows desktop.'
 }
-Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
@@ -14,6 +14,7 @@ public static class ForsionTrayProbe {
   [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
   [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr handle,uint flags);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h,out int pid);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint flags,int x,int y,uint data,UIntPtr extra);
@@ -33,6 +34,19 @@ function Named-Child($container, [string]$name) {
 function Owned-Windows([int]$ProcessId) {
   $owned = [Windows.Automation.PropertyCondition]::new($byPid, $ProcessId)
   $root.FindAll([Windows.Automation.TreeScope]::Children, $owned)
+}
+function Read-Window([IntPtr]$Hwnd) {
+  if ($Hwnd -ne [IntPtr]::Zero) { [Windows.Automation.AutomationElement]::FromHandle($Hwnd) }
+}
+function Read-Elements($container) {
+  if ($null -eq $container) { return }
+  foreach ($item in $container.FindAll([Windows.Automation.TreeScope]::Descendants,
+      [Windows.Automation.Condition]::TrueCondition)) {
+    $v = $item.Current
+    if (!$v.IsOffscreen -and !$v.BoundingRectangle.IsEmpty -and ($v.Name -or $v.AutomationId)) {
+      @{ name = $v.Name; id = $v.AutomationId; class = $v.ClassName; pid = $v.ProcessId }
+    }
+  }
 }
 function Search-Windows([object[]]$Windows, [string[]]$Names) {
   foreach ($window in $Windows) {
@@ -63,16 +77,45 @@ function Click-Item($item, [int]$ProcessId, [switch]$Right) {
 
 $shell = Get-Process explorer | Where-Object SessionId -eq ([Diagnostics.Process]::GetCurrentProcess().SessionId)
 if (@($shell).Count -ne 1) { throw 'Expected a single Explorer shell for this runner session.' }
-$icon = Search-Windows @(Owned-Windows $shell.Id) @('Forsion')
+$bar = Read-Window ([ForsionTrayProbe]::FindWindowW('Shell_TrayWnd',$null))
+$shellWindows = @($bar) + @(Owned-Windows $shell.Id)
+$icon = Search-Windows $shellWindows @('Forsion')
 if (!$icon) {
-  $overflow = Search-Windows @(Owned-Windows $shell.Id) @('Show hidden icons', 'Notification Chevron', 'System tray overflow menu')
-  if (!$overflow) { throw 'The Explorer notification overflow button was unavailable.' }
+  $overflow = Search-Windows $shellWindows @('Show hidden icons', 'Notification Chevron', 'System tray overflow menu', 'System tray overflow', 'Hidden icons')
+  if (!$overflow) {
+    $idProperty = [Windows.Automation.AutomationElement]::AutomationIdProperty
+    foreach ($id in 'SystemTrayIconOverflowButton', 'NotifyIconOverflowButton', 'OverflowButton') {
+      if (!$bar) { break }
+      $condition = [Windows.Automation.PropertyCondition]::new($idProperty, $id)
+      $candidate = $bar.FindFirst([Windows.Automation.TreeScope]::Descendants, $condition)
+      if ($candidate -and !$candidate.Current.IsOffscreen -and !$candidate.Current.BoundingRectangle.IsEmpty) {
+        $overflow = $candidate
+        break
+      }
+    }
+  }
+  if (!$overflow) {
+    $diagnostics = @($shellWindows | ForEach-Object { Read-Elements $_ })
+    ConvertTo-Json -InputObject $diagnostics -Depth 4 | Set-Content -LiteralPath (Join-Path $PWD 'outputs/desktop-window-native/tray-enumeration.json')
+    $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
+    $bitmap = [Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
+    try {
+      $graphics = [Drawing.Graphics]::FromImage($bitmap)
+      try { $graphics.CopyFromScreen($bounds.Location,[Drawing.Point]::Empty,$bounds.Size) }
+      finally { $graphics.Dispose() }
+      $bitmap.Save((Join-Path $PWD 'outputs/desktop-window-native/tray-diagnostic.png'),[Drawing.Imaging.ImageFormat]::Png)
+    } finally { $bitmap.Dispose() }
+    throw 'The Explorer notification overflow button was unavailable.'
+  }
   Click-Item $overflow $shell.Id
   Start-Sleep -Milliseconds 500
-  $icon = Search-Windows @(Owned-Windows $shell.Id) @('Forsion')
+  $overflowWindows = foreach ($class in 'TopLevelWindowForOverflowXamlIsland','NotifyIconOverflowWindow') {
+    Read-Window ([ForsionTrayProbe]::FindWindowW($class,$null))
+  }
+  $icon = Search-Windows (@($overflowWindows) + @(Owned-Windows $shell.Id)) @('Forsion')
 }
 if (!$icon) { throw 'No visible Forsion notification icon.' }
-Click-Item $icon $shell.Id -Right
+Click-Item $icon $icon.Current.ProcessId -Right
 Start-Sleep -Milliseconds 500
 $menu = Search-Windows @(Owned-Windows $OwnerPid) @('Desktop windows')
 if (!$menu) { throw 'Native Forsion tray menu does not expose Desktop windows.' }
