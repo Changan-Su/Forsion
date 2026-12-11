@@ -50,7 +50,9 @@ export interface PluginModelProvider {
 
 const SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 export const PLUGIN_MODEL_PREFIX = 'plugin:';
-const MARK = '__tangu_plugin_model';
+/** Payload-root marker (see the __tangu_ prefix rule in outboundMask.ts). */
+export const PLUGIN_MODEL_MARK = '__tangu_plugin_model';
+const MARK = PLUGIN_MODEL_MARK;
 const READ_TIMEOUT_MS = 5_000;
 interface Registration { key: string; generation: string; provider: PluginModelProvider; abort: AbortController }
 const providers = new Map<string, Registration>();

@@ -15,7 +15,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { dirname, join } from 'node:path';
 import { LlmError, type ToolCall } from '../core/types.js';
 import type { FimCompletionOpts, LlmBrain, StreamOpts, StreamResult } from '../seams/cloudBrain.js';
-import { DIRECT_MARK, SESSION_MARK } from './openaiCompat.js';
+import { DIRECT_MARK } from './openaiCompat.js';
 import { getRawSection } from '../core/config.js';
 import { tanguHome } from '../core/tanguHome.js';
 import { perAccount } from '../core/accountScope.js';
@@ -241,9 +241,13 @@ export function readMaskLog(): MaskLogLine[] {
 }
 
 // ── 出站:整包脱敏 ──────────────────────────────────────────────────────────────────────────────
-/** 不碰的字段:工具定义 / 模型名 / 各种 id / 厂商签过名或加密的内容。签名盖的是厂商写的原文,改一个字就 400。
- *  SESSION_MARK 是会话键(只变成 opencode.ai 的请求头,不上 body):会话 UUID 的数字段偶尔凑成合法卡号,不跳过会让「拦截」档把任何直连请求拦下。 */
-const SKIP_KEYS = new Set(['tools', 'tool_choice', 'model', 'modelId', 'response_format', 'encrypted_content', 'signature', 'id', 'call_id', 'tool_call_id', 'tool_use_id', 'prompt_cache_key', 'cacheKey', SESSION_MARK]);
+/** 不碰的字段:工具定义 / 模型名 / 各种 id / 厂商签过名或加密的内容。签名盖的是厂商写的原文,改一个字就 400。 */
+const SKIP_KEYS = new Set(['tools', 'tool_choice', 'model', 'modelId', 'response_format', 'encrypted_content', 'signature', 'id', 'call_id', 'tool_call_id', 'tool_use_id', 'prompt_cache_key', 'cacheKey']);
+/** 引擎标记:payload **根上**以 `__tangu_` 开头的键(直连 / 协议 / 账号 id / run id / 会话键 / 插件模型登记,见 openaiCompat.ts 的 *_MARK
+ *  与 pluginModels.ts)。它们发出前被摘掉或变成请求头,不进 body。run / 会话 / 登记 id 是 UUID,数字段偶尔凑成合法卡号,
+ *  扫了就让「拦截」档把整个请求拦下,所以一律不扫;新加标记沿用这个前缀即可。只认根上:更深处或工具参数 JSON 里的同名键照常扫
+ *  (按位置豁免,不按字段名)。仪器:outboundMask.marks.test.ts。 */
+const ENGINE_MARK_PREFIX = '__tangu_';
 /** 整串都是 base64 的图片 / 文件(可带 data: 头):随机字节里偶尔能凑出 AKIA… 的样子,不扫。只看开头会被「长前缀 + 密钥」绕过,所以整串核。 */
 const BLOB_RE = /^(?:data:[\w/+.-]{1,80};base64,)?[A-Za-z0-9+/=_-]+$/;
 const isBlob = (s: string) => s.length > 2000 && BLOB_RE.test(s);
@@ -283,7 +287,7 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
   let replaced = 0;
   /** 整包里每个字符串过一遍 fn。JSON 文本(工具参数 / JSON 结果)按叶子过、改了才重新序列化:占位符对应的总是原值,
    *  不是 JSON 转义后的样子,换回时才对得上。跳过的字段与签过名的块只在 payload 本身的结构上认,不在 JSON 文本里认。 */
-  const each = (v: any, fn: (s: string, field?: string) => string, inner = false, field?: string): any => {
+  const each = (v: any, fn: (s: string, field?: string) => string, inner = false, field?: string, root = false): any => {
     if (typeof v === 'string') {
       if (v.length < 8 || isBlob(v)) return v;
       if (/^\s*[{[]/.test(v)) {
@@ -300,11 +304,13 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
     if (!v || typeof v !== 'object' || ArrayBuffer.isView(v)) return v;
     if (!inner && SEALED_TYPES.has(v.type) && (v.signature || v.encrypted_content || v.type === 'redacted_thinking')) return v;
     const o: any = {};
-    for (const [k, x] of Object.entries(v)) o[k] = !inner && SKIP_KEYS.has(k) ? x : each(x, fn, inner, k);
+    for (const [k, x] of Object.entries(v)) o[k] = !inner && (SKIP_KEYS.has(k) || (root && k.startsWith(ENGINE_MARK_PREFIX))) ? x : each(x, fn, inner, k);
     return o;
   };
+  /** 整包入口:根上的引擎标记原样留着(ENGINE_MARK_PREFIX)。 */
+  const eachPayload = (v: any, fn: (s: string, field?: string) => string): any => each(v, fn, false, undefined, true);
   // 第一遍:只认,不换 —— 认出的值进 known,第二遍整包里原样出现的地方都换(模型回复里复述的密码没有上下文,规则认不出来)
-  each(payload, (s, field) => {
+  eachPayload(payload, (s, field) => {
     for (const sp of leafSpans(s, settings, field)) {
       if (allowed(sp.value)) continue;
       const kind = canonicalKind(sp.value, sp.kind);
@@ -315,7 +321,7 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
   const knownNow = knownFor(settings).filter(([value]) => !allowed(value));
   const byValue = new Map(knownNow);
   const knownRe = knownNow.length ? valuesRe(knownNow.map(([v]) => v)) : null;
-  const out = each(payload, (s, field) => {
+  const out = eachPayload(payload, (s, field) => {
     const spans = leafSpans(s, settings, field).filter((sp) => !allowed(sp.value)).map((sp) => ({ ...sp, kind: canonicalKind(sp.value, sp.kind) }));
     if (knownRe) for (const m of s.matchAll(knownRe)) {
       const start = m.index!, end = start + m[0].length;
@@ -339,7 +345,7 @@ export function maskPayload(payload: any, settings: MaskSettings): MaskResult {
   const long = [...map.values()].filter((v) => v.length >= KNOWN_MIN_LEN);
   if (replace && long.length) {
     const re = valuesRe(long, ''); // 不带 g:test() 不留 lastIndex
-    each(out, (s) => { if (re.test(s)) throw new Error('a masked value is still in the request'); return s; });
+    eachPayload(out, (s) => { if (re.test(s)) throw new Error('a masked value is still in the request'); return s; });
   }
   return { payload: out, hits: [...hits.values()], map };
 }
