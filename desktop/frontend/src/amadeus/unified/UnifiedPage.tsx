@@ -4522,7 +4522,7 @@ function UnifiedPageInner({ path, initial, diskRaw, probe, onRenamed, onCanvasMo
             )}
             {/* 「转换为 ›」(10-02 用户拍板 c2):12 个转换项不再平铺,收成一行 + 侧拉子菜单(与 Chat「添加会话 ›」同一种二级菜单);
                 行尾灰字 = 当前类型,子菜单里同一项打勾。子菜单是 portal 里的兄弟浮层(不嵌在本菜单里:毛玻璃会让本菜单成为
-                fixed 后代的包含块,见 genesis-glass theme.css 的长警告)。 */}
+                fixed 后代的包含块,见 DESIGN.md §4)。 */}
             {(() => {
               const items = turnIntoItems()
               if (!items.length) return null

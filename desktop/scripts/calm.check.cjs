@@ -8,7 +8,7 @@
 //   --baseline 只打印当前产物的度量(改 CSS 前后各跑一遍对数用),不断言
 //   --nc       负对照:启动前把三个开关都存成关,量「开着」的那几组必须红 —— 红了退出码才是 0
 //   --light    浅色下跑一遍(淡出的数与恢复都一样要成立)
-//   --lang=…   换一套设计语言跑(缺省 genesis-glass;出厂缺省语言是 lovable,两套都要绿)
+//   --lang=…   换一套设计语言跑(缺省 genesis-2;出厂缺省语言是 lovable,两套都要绿)
 // 截图落 SHOT_DIR(缺省系统临时目录),断言管数、观感自己看(DESIGN §8)。
 const fs = require('fs')
 const path = require('path')
@@ -17,7 +17,7 @@ const { sleep, shotDir, makeReporter, launch, boot, enterSpace } = require('./li
 const BASELINE = process.argv.includes('--baseline')
 const NC = process.argv.includes('--nc')
 const MODE = process.argv.includes('--light') ? 'light' : 'dark'
-const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '').slice(7) || 'genesis-glass'
+const LANG = (process.argv.find((a) => a.startsWith('--lang=')) || '').slice(7) || 'genesis-2'
 const W = 1512, H = 950
 
 const NOTE = `这一版只做一件事：让第一次打开的人，三分钟之内写下第一条笔记。其它的想法先记在后面，不排进这一期。
@@ -135,7 +135,7 @@ async function main() {
     // 截主窗:设置浮窗开着时 getAllWindows()[0] 是浮窗,lib 的 captureWindow 会截到它
     const shot = async (name) => {
       const png = await app.evaluate(async ({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows().find((x) => !x.webContents.getURL().includes('window=')); return (await w.capturePage()).toPNG().toString('base64') })
-      fs.writeFileSync(path.join(out, `${name}-${MODE}${LANG === 'genesis-glass' ? '' : '-' + LANG}.png`), Buffer.from(png, 'base64'))
+      fs.writeFileSync(path.join(out, `${name}-${MODE}${LANG === 'genesis-2' ? '' : '-' + LANG}.png`), Buffer.from(png, 'base64'))
     }
 
     // A0 没存过时的缺省:外围淡出关(10-05 用户定,要的人自己开),另两个开。量完把外围淡出存成开,后面各组照旧量「开着」的数。

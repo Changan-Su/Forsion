@@ -282,12 +282,12 @@ A tab can be moved out into a window of its own, and tabs can be dragged between
 | Mini card | `⌘/Ctrl + ⇧ + M` (global), or palette → "Open mini card" | Chat only, no note views; if another app already owns that combination, the palette entry is the only way in |
 
 - UI zoom: `⌘/Ctrl + =`, `⌘/Ctrl + -`, `⌘/Ctrl + 0`, from 50% to 200% in 10% steps. It scales the whole interface, not just the text. Settings → Appearance also offers Small (80%), Standard (100%) and Large (120%) presets; the shortcuts (desktop app only) and palette commands still fine-tune or reset it.
-- Themes live under Settings → Appearance → Appearance, split into independent axes: "Design language" (Genesis, Genesis Glass, the included Soft theme, plus anything you drop into the themes folder), "Color scheme" ("Accent" and "Background" are two separate axes, each offering Classic, Coral, Teal, Lavender, Clear blue, Custom), "Light / dark" (Light, Dark, Follow system), "Shadow" (Raised, Flat) and "Frosted glass" (On, Off (low-power mode)).
+- Themes live under Settings → Appearance → Appearance, split into independent axes: "Design language" (Genesis, Genesis 2.0, the included Soft theme, plus anything you drop into the themes folder), "Color scheme" ("Accent" and "Background" are two separate axes, each offering Classic, Coral, Teal, Lavender, Clear blue, Custom), "Light / dark" (Light, Dark, Follow system), "Shadow" (Raised, Flat) and "Frosted glass" (On, Off (low-power mode)).
 - Light and dark also flip in one click: the moon icon at the bottom of the ribbon, or palette → "Toggle light/dark mode".
 - The status bar is the last line of the window: current Space (click = open the palette), cloud-sync state (click = sync now), backlink count, word count. The master switch and the per-item visibility list are under Settings → Appearance → Status bar, and the order is draggable.
 
 > [!warning]
-> Some design languages lock the colour scheme (Genesis Glass · 「琉璃」 is fixed to the system). The moon icon then does nothing and its tooltip changes to "This theme follows the system appearance" — not a fault, that theme simply does not allow the switch.
+> A design language you add to the themes folder may lock the colour scheme (the bundled ones do not). The moon icon then does nothing and its tooltip changes to "This theme follows the system appearance" — not a fault, that theme simply does not allow the switch.
 
 > [!warning]
 > In the palette, "Switch theme style" changes the design language; "Switch language" is the one that switches the interface between Chinese and English. They sit next to each other — do not mix them up.
@@ -3276,10 +3276,10 @@ Settings → "Appearance" → "Appearance". "Appearance" is both the group name 
 | Design language | What it is |
 |---|---|
 | `Genesis` | The default. Paper feel, charcoal accent, soft shadows instead of rules |
-| `Genesis Glass · 琉璃` | Genesis structure with a native glass shell; body cards stay fully opaque |
+| `Genesis 2.0` | Genesis paper layout with a flat sidebar, an edge-to-edge main view and a hairline between them; on macOS the sidebar shows system glass. Selecting it switches to the "Genesis 2.0" palette, which you can still change |
 | `Soft · 柔影` | Included on first install; rounded floating panels and a soft stage |
 
-Two buttons sit at the top right of the panel: "Open themes folder", where third-party themes go, and "Reload themes", which makes a newly added one appear in the list. If the selected theme exposes its own options (Glass has a set for surface opacity, blur and hairlines), an options panel appears under the cards.
+Two buttons sit at the top right of the panel: "Open themes folder", where third-party themes go, and "Reload themes", which makes a newly added one appear in the list. If the selected theme exposes its own options (Genesis 2.0 has "Sidebar opacity" and "Overlay opacity", which apply when glass is on; the sidebar one is macOS only), an options panel appears under the cards.
 
 "Color scheme" is two independent axes, "Accent" and "Background", sharing one swatch row: "Classic", "Coral", "Teal", "Lavender", "Clear blue", "Custom". The same id on both = the original combined scheme; "Custom" adds a colour picker.
 
@@ -3294,7 +3294,7 @@ Two buttons sit at the top right of the panel: "Open themes folder", where third
 
 The command palette has five switches that skip the settings window: "Toggle light/dark mode", "Change accent color", "Switch theme style", "Switch language", "Toggle smooth caret". Note that "Switch theme style" cycles the design language, not the interface language; the interface language is "Switch language", and the palette is its only entry point.
 
-> [!warning] While "Genesis Glass · 琉璃" is active, light/dark is locked to the system: the "Light / dark" buttons are greyed out, the moon icon on the ribbon does nothing, and the hint reads "This theme follows the system appearance". Switch to another design language to control it by hand.
+> [!warning] A design language you add to the themes folder may lock light/dark (the bundled Genesis, Genesis 2.0 and Soft do not). While such a theme is active, the "Light / dark" buttons are greyed out, the moon icon on the ribbon does nothing, and the hint reads "This theme follows the system appearance". Switch to another design language to control it by hand.
 
 ### Fonts and interface zoom
 

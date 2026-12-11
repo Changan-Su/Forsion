@@ -26,7 +26,7 @@ const SRC = path.join(__dirname, '../frontend/src')
 const read = (p) => fs.readFileSync(path.join(SRC, p), 'utf8')
 const zhiCandidate = path.resolve(__dirname, '../../../Forsion-Instrumentality-Project/forsion-theme-zhi/theme.css')
 const hasZhiCandidate = fs.existsSync(zhiCandidate)
-const LANGS = ['lovable', 'genesis-glass', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
+const LANGS = ['lovable', 'genesis-2', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
 const SKINS = ['cream', 'coral', 'teal', 'lavender', 'zhi', 'sage', 'ink', 'genesis2']
 const COLOR_TOKENS = [
   'bg', 'bg-card', 'bg-glass', 'sidebar-bg', 'sidebar-card-bg', 'text', 'text-light', 'text-muted', 'text-faint', 'text-ghost',
@@ -190,9 +190,10 @@ function filesUnder(dir, out = []) {
 }
 
 ;(async () => {
-  // Genesis/Soft 是纯结构语言。Genesis Glass 另有从 skin token 派生的材质别名(--bg-glass),故在浏览器矩阵验。
+  // 随包的语言(Genesis / Genesis 2.0 / Soft)都是纯结构语言,一个配色 token 都不声明;
+  // Genesis 2.0 要自己的配色也只走 theme.json 的 palette,不进 CSS。
   const axisLeaks = []
-  for (const lang of ['lovable', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]) {
+  for (const lang of LANGS) {
     const source = (lang === 'zhi' ? fs.readFileSync(zhiCandidate, 'utf8') : read(`theme/themes/${lang}/theme.css`)).replace(/\/\*[\s\S]*?\*\//g, '')
     for (const token of COLOR_TOKENS) {
       if (new RegExp(`--${token.replace(/-/g, '\\-')}\\s*:`).test(source)) axisLeaks.push(`${lang}/--${token}`)

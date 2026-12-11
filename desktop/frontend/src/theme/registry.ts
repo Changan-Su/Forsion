@@ -9,6 +9,7 @@
  */
 import type { ThemeManifest, ThemeEntry } from './manifest';
 import { guardThemeCss, verifyGuardedCss } from './motionGuard';
+import { migrateRetiredLanguages } from './retiredLanguage';
 
 export type { ThemeManifest, ThemeEntry, ThemePreview } from './manifest';
 
@@ -44,7 +45,7 @@ function buildRegistry(): Record<string, ThemeEntry> {
   return result;
 }
 
-/** 语言注册表:bundle 项(import.meta.glob,Genesis 与 Glass)+ 运行时合并进来的磁盘主题。**可变**。 */
+/** 语言注册表:bundle 项(import.meta.glob,themes/ 下的各内置语言)+ 运行时合并进来的磁盘主题。**可变**。 */
 export const themeRegistry: Record<string, ThemeEntry> = buildRegistry();
 
 /** 合并磁盘主题(来自 window.tangu.listThemes,manifest 为不可信用户文件);bundle 项(有 cssUrl)不可被覆盖。
@@ -184,6 +185,7 @@ function legacyPreset(): { lang: string; skin: string } | null {
 
 /** 启动解析语言:新键 forsion_theme_lang 优先 → 旧 preset 迁移 → 默认。 */
 export function resolveInitialLang(): string {
+  migrateRetiredLanguages(); // 退役语言(genesis-glass)一次性换成接手的语言,须在读任何外观键之前
   try {
     const raw = localStorage.getItem('forsion_theme_lang');
     if (raw && hasLanguage(raw)) return raw;
@@ -196,6 +198,7 @@ export function resolveInitialLang(): string {
 
 /** 启动解析配色:新键 forsion_theme_skin 优先 → 旧 preset 迁移 → 默认。 */
 export function resolveInitialSkin(): string {
+  migrateRetiredLanguages();
   try {
     const raw = localStorage.getItem('forsion_theme_skin');
     // 旧 zhi 语言在拆轴前会把 cream 的整套颜色强制成蓝色。只迁默认位一次；语言退场后仍保留旧配色观感。
@@ -224,6 +227,7 @@ export function resolveInitialBg(): string {
 
 /** 明暗偏好(用户可选 system=跟随系统);真源 forsion_theme_pref,回退老键 forsion_theme(纯明暗)。 */
 export function resolveInitialModePref(): 'light' | 'dark' | 'system' {
+  migrateRetiredLanguages();
   try {
     const p = localStorage.getItem('forsion_theme_pref');
     if (p === 'light' || p === 'dark' || p === 'system') return p;
@@ -252,6 +256,7 @@ export function resolveInitialMode(): 'light' | 'dark' {
  * 与 index.html 首屏脚本同一优先级,保持一致。
  */
 export function resolveInitialEffectiveMode(): 'light' | 'dark' {
+  migrateRetiredLanguages();
   try {
     const forced = localStorage.getItem('forsion_theme_forced_scheme');
     if (forced === 'light' || forced === 'dark') return forced;

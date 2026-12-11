@@ -81,8 +81,13 @@
           // 明暗偏好 pref(可 system=跟随系统):forced_scheme(主题锁定值)优先,再 pref,再老键。
           // 每个候选都校验合法值(与 registry 一致),避免脏值(如 'rainbow')被当成 system 而与 store 解析分叉。
           var VM = { light: 1, dark: 1, system: 1 };
-          var forced = localStorage.getItem('forsion_theme_forced_scheme');
-          var prefRaw = localStorage.getItem('forsion_theme_pref');
+          // 退役的设计语言(表同 theme/retiredLanguage.ts,三份 index.html + 那里共四处一起改):首帧按迁移后的样子画 ——
+          // 不再锁明暗、没存过偏好的照旧跟随系统。真正的写回由 registry 启动时那次迁移做,这里只读不写。
+          var RETIRED = { 'genesis-glass': 'genesis-2' };
+          var langRaw = localStorage.getItem('forsion_theme_lang');
+          var retired = localStorage.getItem('forsion_theme_retired_v1') !== '1' && langRaw && Object.prototype.hasOwnProperty.call(RETIRED, langRaw) ? RETIRED[langRaw] : '';
+          var forced = retired ? null : localStorage.getItem('forsion_theme_forced_scheme');
+          var prefRaw = localStorage.getItem('forsion_theme_pref') || (retired ? 'system' : null);
           var legacy = localStorage.getItem('forsion_theme');
           var pref = VM[forced] ? forced : (VM[prefRaw] ? prefRaw : ((legacy === 'light' || legacy === 'dark') ? legacy : 'light'));
           // system → 立刻按系统明暗解析,避免首帧闪(store 合并磁盘 manifest 后会再核一次)。
@@ -96,7 +101,7 @@
           // 旧单轴 preset → (语言,配色) 迁移兜底(新键缺失时)。
           var MIG = { lovable: ['lovable', 'cream'], echo: ['lovable', 'coral'], qbird: ['lovable', 'teal'], dreamer: ['soft', 'lavender'], custom: ['lovable', 'custom'] };
           var legacy = MIG[localStorage.getItem('forsion_theme_preset')] || null;
-          var lang = localStorage.getItem('forsion_theme_lang') || (legacy ? legacy[0] : 'lovable');
+          var lang = retired || langRaw || (legacy ? legacy[0] : 'lovable');
           // 磁盘主题(soft/用户主题)的结构 CSS 首屏尚未注入 → data-theme 先乐观设上(skin/明暗/底色仍正确),
           // registry 启动后合并并重应用其结构;只挡明显非法 id。
           if (!/^[a-z0-9-]+$/.test(lang)) lang = 'lovable';

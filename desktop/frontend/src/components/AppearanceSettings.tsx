@@ -138,7 +138,7 @@ export function AppearanceSettings(p: AppearanceSettingsProps): React.ReactEleme
   }
 
   // ── 配色与明暗:明暗是第一根轴,其后主题色 / 背景色 / 强调色(三根独立的轴,见 theme/skins.css) ──
-  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(如 Glass 固定 system):高亮强制值 + 禁用
+  const forced = forcedSchemeForLanguage(p.themeLang) // 主题锁了 colorScheme(磁盘主题的 manifest 可写,如固定 system):高亮强制值 + 禁用
   const activeMode = forced ?? p.themeModePref
   const modeAxis = (
     <div className="settings-palette-axis" data-setting-anchor="color-mode">

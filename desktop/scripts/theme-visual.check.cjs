@@ -32,7 +32,7 @@ const { customSkinVars } = require(path.join(SRC, 'theme/lcl/lovableData.ts'))
 
 const zhiCandidate = path.resolve(__dirname, '../../../Forsion-Instrumentality-Project/forsion-theme-zhi/theme.css')
 const hasZhiCandidate = fs.existsSync(zhiCandidate)
-const LANGS = ['lovable', 'genesis-glass', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
+const LANGS = ['lovable', 'genesis-2', 'soft', ...(hasZhiCandidate ? ['zhi'] : [])]
 const COMBOS = [
   { id: 'cream', label: '经典' },
   { id: 'coral', label: '陶土' },
@@ -50,7 +50,7 @@ const css = [
   read('styles/base.css'),
   read('theme/skins.css'),
   read('theme/themes/lovable/theme.css'),
-  read('theme/themes/genesis-glass/theme.css'),
+  read('theme/themes/genesis-2/theme.css'),
   read('theme/themes/soft/theme.css'),
   ...(hasZhiCandidate ? [fs.readFileSync(zhiCandidate, 'utf8')] : []),
   read('views/chat2/chat2.css'),
