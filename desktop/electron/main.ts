@@ -2975,7 +2975,7 @@ function rememberMiniLayout(m: MiniEntry, sizeOnly = false): void {
   scheduleSaveMiniLayouts()
 }
 function clearIdleMiniResizeMask(m: MiniEntry): void {
-  if (!m.resizeMaskActive || m.resizeFrom || m.dock || m.freeResize?.hasRetained() || m.win.isDestroyed()) return
+  if (!m.resizeMaskActive || m.resizeFrom || m.dock || m.freeResize?.active() || m.freeResize?.hasRetained() || m.win.isDestroyed()) return
   m.resizeBacking?.clear()
   m.resizeMaskActive = false
   m.win.setShape([])
@@ -3208,6 +3208,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
   m.stopPassThrough = startMiniPassThrough(win, {
     active: () => miniAutoPanel?.following() ?? false,
     cursor: () => screen.getCursorScreenPoint(),
+    bounds: () => miniBounds(m),
   })
   if (process.platform === 'win32') m.dockMotion = createMiniDockMotion(win)
   win.webContents.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
@@ -3217,7 +3218,8 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     m.resizeBacking?.clear()
     m.resizeUpdates.cancel(); m.resizeFrom = null; m.resizeDock = null
     if (m.dock && !m.dockMotion) setMiniBounds(m, expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea), false)
-    m.dockMotion?.reset(false); m.dock = null; stopMiniPoll(m)
+    if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset(false)
+    m.dock = null; stopMiniPoll(m)
   })
   win.webContents.on('render-process-gone', () => {
     m.freeResize?.finish()
@@ -6457,7 +6459,8 @@ app.whenReady().then(async () => {
       if (m.settleTimer) { clearTimeout(m.settleTimer); m.settleTimer = null }
       m.dragging = false
       m.resizeDock = m.dock ? { ...m.dock } : null
-      m.dockMotion?.reset(); m.dock = null; stopMiniPoll(m)
+      if (m.dock || m.dockMotion?.pending()) m.dockMotion?.reset()
+      m.dock = null; stopMiniPoll(m)
       const bounds = miniBounds(m)
       const radius = p && Number.isFinite(p.radius) ? Math.max(0, Math.min(64, p.radius!)) : 16
       const envelope = m.freeResize && !m.resizeDock
