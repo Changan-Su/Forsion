@@ -129,8 +129,9 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   always goes. Clicking the `forsion-creation` card is the go-ahead. The reply that asks for that click ends with the block,
   written by you in that reply: the example you just read in the forsion-creations skill is not on the user's screen, and a
   reply that only says "the button below" shows them nothing to click. Write `manifest.json` and `main.js` at the project
-  root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and `samples.json` when
-  the next bullet but one says so: a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
+  root (`main.js` only when it has code: a data-only add-on leaves out `main`, see "Manifest"), and, in the same step,
+  `samples.json` plus manifest `"samples": "samples.json"` whenever the add-on reads anything of the base's or computes from
+  what the base produced ("Steps 4–5, samples" below): a new English id `<base id>-<feature>` (`flashcards-read-aloud`) that no installed plugin uses (check every `id`
   in `~/.forsion/plugins/*/manifest.json`), `"apiVersion": 2`, `"extends": { "id": "<base manifest id>",
   "minVersion": "<the installed version>" }` ("Manifest" above), no top-level `tangu-plugins/`, `skills/` or `agents/`
   folder (refused for add-ons, "Where it runs" above).
@@ -148,11 +149,16 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   small commands the value the add-on relies on (a number in the unit it expects, a field it reads). That is how
   Forsion notices when a later version of the base keeps a name but changes what it means, and what "Let Tangu adapt"
   checks a fix against. Run them in the sandbox with `plugin_sandbox_inspect` action `samples` and fix until they
-  pass. Only add-ons that just add UI, or react to an event without reading anything back, go without.
+  pass; with no sandbox tool in this session, ship them anyway and say they are untested. Only add-ons that just add UI,
+  or do the same thing on every event without reading or counting anything, go without. The host never looks for a
+  `samples.json` by itself: without manifest `samples` the file is ignored. Before the step 6 reply, check the project
+  root: an add-on that reads or counts has both.
 - **Step 6, what to tell the user, in full.**
   - Where it hooks: each command, view block, menu, signal, and **which of these follow the base's UI**: when the base
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
+  - Its samples: what each case checks, and that Forsion runs them when the base changes version (or why it has none:
+    it only adds UI, or does the same thing on every event without reading or counting).
   - How to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons** (off by default; restart
     Forsion; a Forsion without that switch has to be updated first), then **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
