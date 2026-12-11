@@ -149,7 +149,11 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
   (adding an item, finishing something, a command that returns it): a case first runs those base commands, then
   `return`s from one of the add-on's own small commands the value the add-on relies on (a number in the unit it expects,
   a field it reads). That is how Forsion notices when a later version of the base keeps a name but changes what it means,
-  and what "Let Tangu adapt" checks a fix against. Run them in the sandbox with `plugin_sandbox_inspect` action `samples`
+  and what "Let Tangu adapt" checks a fix against. The value a case returns must come from what the base hands the
+  add-on (a command's receipt, the second argument of `commands.after`, or a vault file the base writes), never from
+  `data.read()` or `storage`: Forsion runs samples on the add-on as installed, where those reads fail ("Samples" below),
+  even though they pass in your sandbox, where it is a development copy. When the value is only reachable through
+  `data.read()` or `storage`, ship no samples and say so in step 6. Run them in the sandbox with `plugin_sandbox_inspect` action `samples`
   and fix until they pass; with no sandbox tool in this session, ship them anyway and say they are untested. No samples
   when none of the base's commands produces it (it only comes from clicks in the base's view, or a timer), nor for
   add-ons that just add UI: say so in step 6 instead. Never ship an empty `cases`, or a case that only feeds the add-on's
@@ -160,7 +164,7 @@ its steps. Typical requests: "给闪卡加个朗读按钮", "back up after Expor
     changes that block, that hook stops matching and is paused, and the add-on needs adapting.
   - Which of the base's data it reads: vault files, its saved JSON, its data folder; it never writes them.
   - Its samples: what each case checks, and that Forsion runs them when the base changes version; or why it has none
-    (it only adds UI, or none of the base's commands produces what it reads).
+    (it only adds UI, none of the base's commands produces what it reads, or it only gets it from the base's saved data).
   - How to turn it on: Settings › Advanced › Experimental features › **Plugin add-ons** (off by default; restart
     Forsion; a Forsion without that switch has to be updated first), then **Load into Forsion** in Coding Studio's
     Sandbox panel for this project (you can't press it). Desktop only: the phone and the web app don't load add-ons.
