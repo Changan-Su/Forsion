@@ -3902,11 +3902,13 @@ async function rebaseSection(root, report) {
 //   主进程 webRequest 记下每一次 POST /agent/inbox 和它的结局(在窗口起来之前挂好)。夹具:闪卡 + 一个挂在「从当前笔记生成卡组」后面的拓展(必需)。
 //   起一次(引擎照常)记下上次体检 → 闪卡换到 cmd 那一版(命令改名)→
 //   LT1 这次运行引擎一直没起来:每次都被拒、一封没有、待发留着;退避着补发(试了不止一次),但不是每次对齐都敲(有上限)
-//   LT2 下次启动,引擎晚起:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
+//   LT2 下次启动,引擎晚起(LT_GATE_MS):那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(从哪版到哪版、没对上的拓展在里面);待发清掉;第 1 期那封不另发
 //   LT3 再启动(引擎一开始就在):不再来信
 // 改前(main)应红:LT1 只试一次、LT2 一封没有;LT3 那次才发出去(引擎一开始就在),所以「不再来信」也红。
 const LT = { ADDON: 'lt-note', NAME: 'Letter smoke: after generate' }
 const LT_ATTEMPT_MAX = 5 // LT1 那 30 秒里最多试几次(退避 5 / 10 / 20 秒:正常是 2–3 次)
+/** LT2 启动后多久开门:第一下发信实测在启动后 4–7.5 秒,留出余量,免得慢机器上第一下赶在开门之后(没有被拒的那一次,假红)。 */
+const LT_GATE_MS = 12_000
 /** 先不开门、到点再接到假引擎上的口子(TCP 直转)。 */
 async function lateGate(target) {
   const net = require('net')
@@ -4012,7 +4014,7 @@ async function letterScenario(root) {
     // 闪卡换到 cmd 那一版(「从当前笔记生成卡组」改名 → 拓展没对上)
     writeFlashcards(fcDir, vers.cmd)
     await runOnce('down', { gateAt: null, holdMs: 30_000 })
-    await runOnce('late', { gateAt: 8_000, holdMs: 45_000 })
+    await runOnce('late', { gateAt: LT_GATE_MS, holdMs: 45_000 })
     await runOnce('again', { gateAt: 0, holdMs: 15_000 })
   } catch (e) {
     out.error = String(e && e.stack || e)
@@ -4036,7 +4038,7 @@ function judgeLetter(s) {
   check(`LT1 换版后这次运行引擎一直没起来:汇总信每次都被拒(net::ERR_CONNECTION_REFUSED)、一封没有、待发留着;退避着补发(30 秒里隔开试了 2–${LT_ATTEMPT_MAX} 次,不是每次对齐都敲)`,
     down.letters.length === 0 && refused(down) >= 2 && spread(down) >= 3000 && down.attempts.length <= LT_ATTEMPT_MAX && JSON.stringify(items(down.pending)) === JSON.stringify([LT.ADDON]), brief(down))
   const letter = late.letters[0]
-  check(`LT2 下次启动引擎晚起 8 秒:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
+  check(`LT2 下次启动引擎晚起 ${LT_GATE_MS / 1000} 秒:那一下又被拒,同一次运行里补上 —— 恰好一封,是汇总(「从 ${from} 换到 ${to}」、「${LT.NAME}」在没对上里);待发清掉;第 1 期那封不另发`,
     refused(late) >= 1 && late.letters.length === 1 && !!letter && isSummary(letter) && letter.body.includes(`从 ${from} 换到 ${to}`) && /没对上/.test(letter.body) && letter.body.includes(LT.NAME)
       && JSON.stringify(items(late.pending)) === '[]', brief(late))
   check('LT3 再启动(引擎一开始就在):不再来信,待发是空的', again.letters.length === 0 && JSON.stringify(items(again.pending)) === '[]', brief(again))
