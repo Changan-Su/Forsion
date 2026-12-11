@@ -47,7 +47,7 @@
     const d = String(event.effectiveDirective || event.violatedDirective || '')
     if (/^script-src/.test(d)) note('csp', `Blocked ${event.blockedURI || 'an inline script'} (${d})`)
   })
-  // 「什么都没画出来」:没有一个非空白字符,也没有一个有尺寸的图形 / 媒体 / 表单件 / fs-* 部件。合法的空态(「还没有条目」)有字,不算。
+  // 「什么都没画出来」:没有一个非空白字符,也没有一个有尺寸的图形 / 媒体 / 表单件 / fs-* 部件 / 有底色或边框的块。合法的空态(「还没有条目」)有字,不算。
   const VISIBLE_SEL = 'svg,canvas,img,video,picture,input,select,textarea,button,iframe,object,embed'
   function hasVisible() {
     const b = document.body
@@ -55,10 +55,18 @@
     // 帧没有布局(卡挂在 display:none 的界面里):量不出尺寸,判不了空白 —— 当作看得见,不报 blank
     if (!window.innerWidth || !window.innerHeight) return true
     if (String(b.innerText || '').trim()) return true
+    let n = 0
     for (const el of b.querySelectorAll('*')) {
-      if (!(el.matches(VISIBLE_SEL) || el.tagName.startsWith('FS-'))) continue
+      if (++n > 4000) return true // 巨卡:扫不完就当看得见,宁可漏报不误报(误报会花一次付费修复、给好卡挂报错)
+      const part = el.matches(VISIBLE_SEL) || el.tagName.startsWith('FS-')
       const r = el.getBoundingClientRect()
-      if (r.width > 0 && r.height > 0) return true
+      if (!(r.width > 0 && r.height > 0)) continue
+      if (part) return true
+      // 纯色块拼的图(div 热力图、色条):有尺寸且背景 / 边框看得见,也算画出来了
+      const cs = getComputedStyle(el)
+      if (cs.visibility === 'hidden' || cs.opacity === '0') continue
+      if (cs.backgroundImage !== 'none' || !/^(?:transparent|rgba\([^)]*,\s*0\))$/.test(cs.backgroundColor)) return true
+      if (['Top', 'Right', 'Bottom', 'Left'].some((s) => parseFloat(cs[`border${s}Width`]) > 0 && cs[`border${s}Style`] !== 'none' && cs[`border${s}Style`] !== 'hidden')) return true
     }
     return false
   }

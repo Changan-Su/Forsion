@@ -80,8 +80,8 @@ const CARDS = [
   { id: 'ro-loop', html: '<p>Responsive</p><div id="box" style="height:40px;background:#ccd"></div><script>const box = document.getElementById("box"); let n = 0; new ResizeObserver(() => { if (n++ < 6) box.style.height = (40 + n) + "px" }).observe(box)</script>', want: 'ready' },
   // 卡挂在看不见的地方(会话界面还挂着、用户在别处):帧没有布局,量不出尺寸 —— 判不了空白就不判,不许报 blank
   { id: 'hidden-svg', html: '<svg width="200" height="80"><rect width="200" height="80" fill="steelblue"/></svg>', want: 'ready', hidden: true },
-  // 只记录(按方案的空白定义,纯色块拼的热力图没有字、也没有 svg/canvas —— 会被判 blank,见报告的设计风险)
-  { id: 'div-heatmap', html: '<div style="display:grid;grid-template-columns:repeat(5,24px);gap:2px">' + Array.from({ length: 25 }, (_, i) => `<div style="height:24px;background:hsl(${i * 12},70%,55%)"></div>`).join('') + '</div>', want: 'record' },
+  // 纯色块拼的热力图:没有字、也没有 svg/canvas,但块有底色 —— 是画出来了,不许报 blank(否则白花一次修复、好卡挂报错)
+  { id: 'div-heatmap', html: '<div style="display:grid;grid-template-columns:repeat(5,24px);gap:2px">' + Array.from({ length: 25 }, (_, i) => `<div style="height:24px;background:hsl(${i * 12},70%,55%)"></div>`).join('') + '</div>', want: 'ready' },
   // 不是直播中的卡(历史 / 别的窗口):一条都不发;坏了照样在卡下提示
   { id: 'history-ok', html: '<p>Old card</p>', live: false, want: 'ready' },
   { id: 'history-bad', html: '<p>Old broken</p><script>null.x</script>', live: false, want: 'error' },
