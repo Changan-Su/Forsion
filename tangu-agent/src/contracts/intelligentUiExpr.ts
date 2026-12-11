@@ -474,6 +474,19 @@ export function uiTableRows(value: UIValue, columns: number): string[][] {
   })
 }
 
+/** A chart block's rows (#1088): a list of {label, value} objects or [label, value] pairs, at most 50. A value that is
+ * not a finite number fails the whole chart (shown as "—"): a missing figure is never drawn as zero. */
+export function uiChartRows(value: UIValue): { label: string; value: number }[] {
+  const rows = list(value)
+  if (rows.length > EXPR_LIMITS.rows) throw new Error(`more than ${EXPR_LIMITS.rows} rows`)
+  return rows.map((row, i) => {
+    const [label, n] = Array.isArray(row) ? row : row && typeof row === 'object' ? [row.label, row.value] : [undefined, undefined]
+    if (label === undefined || label === null) throw new Error(`row ${i + 1} has no label`)
+    if (typeof n !== 'number' || !Number.isFinite(n)) throw new Error(`row ${i + 1} has no number value`)
+    return { label: uiText(label), value: n }
+  })
+}
+
 /** Runs a set button's steps in order, each seeing the state the previous one left. All or nothing:
  * any failing step throws and the caller keeps the old state. records: as in documentEnv.
  * ponytail: with records bound, a step targeting a declared records state still writes that state, but
@@ -536,6 +549,7 @@ export function uiDocumentIssues(doc: UIDocument, locale: 'zh' | 'en' = 'en'): s
       if (typeof b.rows === 'string') { const rows = b.rows; probe(`${b.id}.rows`, rows, v => uiTableRows(v, b.columns.length)) }
       else for (const src of b.rows.flat().flatMap(interpolationSources)) probe(`${b.id} {{${src}}}`, src, uiText)
     }
+    if (b.kind === 'chart' && typeof b.data === 'string') { const data = b.data; probe(`${b.id}.data`, data, uiChartRows) }
     if (b.kind === 'checklist') for (const item of b.items) if (shown(`${b.id}.${item.id}`, item.when)) for (const src of interpolationSources(item.label)) probe(`${b.id}.${item.id} {{${src}}}`, src, uiText)
     if (b.kind === 'actions') for (const a of b.items) if (a.kind === 'set' && a.disabled) probe(`${b.id}.${a.id}.disabled`, a.disabled)
   }

@@ -101,7 +101,7 @@ export function forgetUICardsSent(keys: readonly string[]): void {
 
 export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
   if (ev.name !== 'intelligent_ui' || !ev.done || ev.isError || typeof ev.result !== 'string' || /^Error[:\s]/i.test(ev.result) || !ev.arguments) return undefined
-  try { return validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document), { actions: true }) } catch { return undefined }
+  try { return validateUIDocument(JSON.parse(JSON.parse(ev.arguments).document), { actions: true, data: true }) } catch { return undefined }
 }
 
 type ScanMessage = { id: string; role: string; toolEvents?: ToolEvent[] }

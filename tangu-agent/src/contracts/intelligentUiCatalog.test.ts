@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { UI_CATALOG, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
+import { intelligentUiDataSection } from '../tools/builtin/intelligentUiData.js'
+import { UI_CATALOG, UI_DATA_CAPABILITY, UI_V2_BLOCKS, uiCatalogFor, uiCatalogKinds, type UICatalogEntry } from './intelligentUiCatalog.js'
 import { validateUIDocument } from './intelligentUi.js'
 import { intelligentUiSection, intelligentUiV2Section } from '../tools/builtin/intelligentUi.js'
 import { INTELLIGENT_UI_ACTIONS_CAPABILITY, INTELLIGENT_UI_ACTIONS_SECTION } from '../tools/builtin/intelligentUiActions.js'
@@ -18,12 +19,15 @@ describe('Intelligent UI catalog', () => {
   it('every example validates at its gate and is refused below it', () => {
     for (const e of UI_CATALOG) {
       const actions = e.gate.capability === INTELLIGENT_UI_ACTIONS_CAPABILITY
-      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions })
+      const data = e.gate.capability === UI_DATA_CAPABILITY
+      const doc = validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version, actions, data })
+      // 能力门:没报能力的客户端(引擎不传 actions / data)照旧拒
       if (actions) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow()
+      if (data) expect(() => validateUIDocument(docOf(e, e.gate.version), { maxVersion: e.gate.version }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
       const kinds = e.slot === 'block' ? doc.blocks.map(b => b.kind) : e.slot === 'action' ? doc.blocks.flatMap(b => b.kind === 'actions' ? b.items.map(a => a.kind) : [])
         : e.slot === 'input' ? doc.inputs.map(i => i.kind) : doc.resources.map(r => r.kind)
       expect(kinds, `${e.slot} ${e.kind}`).toContain(e.kind)
-      if (e.gate.version === 2) expect(() => validateUIDocument(docOf(e, 1), { maxVersion: 1 }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
+      if (e.gate.version === 2) expect(() => validateUIDocument(docOf(e, 1), { maxVersion: 1, data }), `${e.slot} ${e.kind}`).toThrow(new RegExp(`unknown ${e.slot} kind`))
     }
   })
   // 报错里列的种类文字由金样钉住(intelligentUiGolden.test.ts);这里只钉「v1 不列 v2 的块」。
@@ -35,7 +39,8 @@ describe('Intelligent UI catalog', () => {
   })
   it('every catalogued contract reaches the prompt of a client that may use it', () => {
     const v1 = intelligentUiSection({ html: true, appCards: true }), v2 = v1 + intelligentUiV2Section(true)
-    for (const e of uiCatalogFor({ version: 2, appCards: true })) {
+    for (const e of uiCatalogFor({ version: 2, appCards: true, capabilities: [UI_DATA_CAPABILITY] })) {
+      if (e.gate.capability === UI_DATA_CAPABILITY) { expect(intelligentUiDataSection(true), e.kind).toContain(e.contract); continue }
       if (e.slot === 'block' && e.kind === 'actions') continue // 动作块的 schema 由各动作种类拼成
       expect(e.gate.version === 1 ? v1 : v2, `${e.slot} ${e.kind}`).toContain(e.contract)
     }
@@ -52,7 +57,7 @@ describe('Intelligent UI catalog', () => {
     expect(examples.length).toBeGreaterThanOrEqual(2)
     const known = new Set(UI_CATALOG.map(e => `${e.slot}:${e.kind}`))
     for (const ex of examples) {
-      const doc = validateUIDocument(ex)
+      const doc = validateUIDocument(ex, { data: true })
       for (const b of doc.blocks) {
         expect(known, b.kind).toContain(`block:${b.kind}`)
         if (b.kind === 'actions') for (const a of b.items) expect(known).toContain(`action:${a.kind}`)

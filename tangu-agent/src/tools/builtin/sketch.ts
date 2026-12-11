@@ -214,7 +214,8 @@ const SKETCH_CODE_FOCUS_RE = /(?:修复|改代码|重构|实现|写代码|编译
  * html=false:这一发只有原生文档(手机 App,#1085)。各段不提 intelligent_ui_html;点名要图时不逼模型出卡
  * (原生文档画不了流程图 / 图表),「条件变化」那条(要的是图)不发,落到后面的通用判断。
  */
-export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true): SketchTurnSignal | undefined {
+/** data:客户端报了 intelligent-ui-data.v1(#1088),原生能画条形 / 折线图与时间线;只改没有 HTML 卡那端的「明确要图」提醒,其余逐字不动。 */
+export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'auto', nativeUi = false, computed = false, html = true, data = false): SketchTurnSignal | undefined {
   if (!html && !nativeUi) return undefined;
   const tool = nativeUi ? '`intelligent_ui` or `intelligent_ui_html`' : '`intelligent_ui_html`';
   const text = String(message || '')
@@ -230,7 +231,7 @@ export function sketchTurnSignalFor(message: string, visuals: VisualsPref = 'aut
       section: html
         ? '## Visual-first note for this turn\n' +
           `The user explicitly asked for a visual deliverable. Call ${tool} before finishing; do not substitute an ASCII diagram, a Markdown table, or a prose description unless the user also explicitly requested that format.`
-        : '## Visual request in this turn\n' + NATIVE_ONLY_EXPLICIT,
+        : '## Visual request in this turn\n' + (data && computed ? NATIVE_DATA_EXPLICIT : NATIVE_ONLY_EXPLICIT),
     };
   }
   // less:只认明确要求;隐式信号(比较 / 流程 / 数据形状)不再提醒,收尾补催也随之缺席(它只看这个信号)。
@@ -291,6 +292,7 @@ Use intelligent_ui for useful native interactions. Otherwise answer with no view
 const COMPUTED_SHAPES = 'When interaction is useful, version 2 supports local calculators, flashcards and quizzes. A request to teach or explain step by step alone does not ask for a quiz or stepper.';
 const SHAPE_NOTE_COMPUTED = SHAPE_NOTE + '\n' + COMPUTED_SHAPES;
 /** 手机 App 上点名要图:能用原生组件表达的才出卡,画图类如实说这台设备画不了,不逼模型拿清单凑一张流程图。 */
+const NATIVE_DATA_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources, calculators, bar and line charts, and timelines); it cannot draw flowcharts or diagrams. If what they asked for is one of those native views, including a chart of figures, call `intelligent_ui` before finishing. For a flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps or a list) and say in one short sentence that drawn diagrams are not available on this device.';
 const NATIVE_ONLY_EXPLICIT = 'The user asked for a visual. This client renders only native `intelligent_ui` documents (checklists, comparisons of options, choices, picture cards, sources and calculators); it cannot draw charts, flowcharts or diagrams. If what they asked for is one of those native views, call `intelligent_ui` before finishing. For a chart, flowchart or diagram, do not imitate it with native blocks: answer in Markdown (numbered steps, a list or a table) and say in one short sentence that drawn charts and diagrams are not available on this device.';
 
 const SKETCH_DEFINITION: Tool = {

@@ -64,7 +64,7 @@ export function useWidgetOwner(w: Pick<WidgetOriginal, 'scope' | 'agentSlug'> | 
 const rowsOf = (w: WidgetOriginal): WidgetRecordRow[] => (w.records.status === 'ok' ? w.records.rows : [])
 
 function docOf(w: WidgetOriginal): UIDocument | null {
-  try { return validateUIDocument(JSON.parse(w.content), { actions: true }) } catch { return null }
+  try { return validateUIDocument(JSON.parse(w.content), { actions: true, data: true }) } catch { return null }
 }
 
 // ── 对话卡头第二行 ──

@@ -5,6 +5,7 @@ import { sketchEnabledFor, presentationChoice, visualSurfaceOpen } from './sketc
 import { saveCardWidget, WIDGET_PARAMS, widgetsEnabledFor } from './manageWidget.js'
 import { uiDocumentTooLarge, validateUIDocument } from '../../shared/intelligentUi.js'
 import { uiDocumentIssues } from '../../shared/intelligentUiExpr.js'
+import { uiDataAnnounced } from './intelligentUiData.js'
 import { uiCatalogEntry, uiCatalogFor, type UICatalogSlot } from '../../contracts/intelligentUiCatalog.js'
 import { uiActionsAnnounced } from './intelligentUiActions.js'
 
@@ -145,12 +146,13 @@ in Chat mode where skills are unavailable.`
 export const INTELLIGENT_UI_SECTION = intelligentUiSection({ html: true, appCards: true })
 
 /** Only for clients that announce intelligent-ui.v2; pushed right after INTELLIGENT_UI_SECTION. */
-export function intelligentUiV2Section(html: boolean): string {
+/** data(#1088):报了 intelligent-ui-data.v1 的客户端,图表归原生(见 Data views 段),这里不再把图表指给 HTML 卡 / 说成画不了。 */
+export function intelligentUiV2Section(html: boolean, data = false): string {
   return `## Computed Intelligent UI (version 2)
 This client also renders computed documents. Only when local interaction benefits the task, calculators, budgets, conversions, interactive step guides,
 flashcards, scored quizzes and filterable or sortable lists are intelligent_ui documents with
 version:2, not HTML cards: the card recomputes as the user changes inputs or presses buttons, without
-calling you. ${html ? 'Keep intelligent_ui_html for charts, diagrams, animated simulations and games.' : 'Charts, diagrams, animated simulations and games are not available on this client.'}
+calling you. ${html ? `Keep intelligent_ui_html for ${data ? '' : 'charts, '}diagrams, animated simulations and games.` : `${data ? 'Diagrams' : 'Charts, diagrams'}, animated simulations and games are not available on this client.`}
 Order: {version:2,id,title,inputs,state,derived,resources,blocks}. state (max 16): [{id,initial}],
 hidden values the card's buttons change (number, text, true/false, null, or lists/objects of them).
 derived (max 32): [{id,expr}], evaluated in order; reads inputs, state and earlier derived values
@@ -199,8 +201,13 @@ const INTELLIGENT_UI_V2_NATIVE_DEFINITION = withoutHtml(INTELLIGENT_UI_V2_DEFINI
 function intelligentUiDefinitionFor(ctx: Parameters<typeof intelligentUiEnabledFor>[0] & Pick<ToolContext, 'execMode'>): Tool {
   const html = sketchEnabledFor(ctx)
   if (!computedUiEnabledFor(ctx)) return html ? INTELLIGENT_UI_DEFINITION : INTELLIGENT_UI_NATIVE_DEFINITION
-  if (html && widgetsEnabledFor(ctx)) return INTELLIGENT_UI_WIDGET_DEFINITION
-  return html ? INTELLIGENT_UI_V2_DEFINITION : INTELLIGENT_UI_V2_NATIVE_DEFINITION
+  const base = html && widgetsEnabledFor(ctx) ? INTELLIGENT_UI_WIDGET_DEFINITION : html ? INTELLIGENT_UI_V2_DEFINITION : INTELLIGENT_UI_V2_NATIVE_DEFINITION
+  return uiDataAnnounced(ctx) ? withData(base, html) : base
+}
+/** 报了 intelligent-ui-data.v1 的客户端(#1088):图表归原生,描述里不再把图表指给 HTML 卡;没报的描述逐字不动(金样)。 */
+function withData(d: Tool, html: boolean): Tool {
+  const out = html ? withoutHtml(d, 'Use intelligent_ui_html for charts, diagrams and animations', 'Use intelligent_ui_html for diagrams and animations') : d
+  return withoutHtml(out, 'comparisons, checklists or computed cards', 'comparisons, checklists, charts, timelines or computed cards')
 }
 
 export const intelligentUiProvider: ToolProvider = {
@@ -215,7 +222,7 @@ export const intelligentUiProvider: ToolProvider = {
       try {
         if (args.widget != null && !widgetsEnabledFor(ctx)) return 'Error: widgets cannot be saved in this session. Call intelligent_ui without widget.'
         if (typeof args.document !== 'string' || uiDocumentTooLarge(args.document)) return 'Error: document must be a JSON string up to 64 KiB.'
-        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx) })
+        const doc = validateUIDocument(JSON.parse(args.document), { maxVersion: computedUiEnabledFor(ctx) ? 2 : 1, actions: uiActionsAnnounced(ctx), data: computedUiEnabledFor(ctx) && uiDataAnnounced(ctx) })
         for (const block of doc.blocks) if (block.kind === 'app-card') {
           const card = ctx.uiCards?.find(c => c.id === block.cardId)
           // 没有目录(手机 App 不报 ui_cards)时 list_intelligent_cards 不在工具表里,别让模型去调它
