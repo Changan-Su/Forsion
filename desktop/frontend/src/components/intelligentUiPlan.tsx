@@ -18,6 +18,10 @@ registerMessages({
   'iui.plan.done': { zh: '已完成 {done}/{total} · {lists} 天', en: '{done} of {total} done · {lists} days' },
   'iui.plan.allDone': { zh: '全部完成 {done}/{total} · {lists} 天', en: 'All done {done}/{total} · {lists} days' },
   'iui.plan.arriving': { zh: '正在排 · 已到 {lists} 天', en: 'Planning · {lists} days so far' },
+  // Lists that are not days (phases, categories): the same line counted in lists.
+  'iui.plan.doneLists': { zh: '已完成 {done}/{total} · {lists} 组', en: '{done} of {total} done · {lists} lists' },
+  'iui.plan.allDoneLists': { zh: '全部完成 {done}/{total} · {lists} 组', en: 'All done {done}/{total} · {lists} lists' },
+  'iui.plan.arrivingLists': { zh: '正在排 · 已到 {lists} 组', en: 'Planning · {lists} lists so far' },
   'iui.plan.copy': { zh: '复制整份计划', en: 'Copy the whole plan' },
   'iui.plan.reset': { zh: '清空整份计划的勾选', en: 'Clear all checks in the plan' },
   'iui.plan.ready': { zh: '计划已更新：{lists} 天，{total} 项', en: 'Plan updated: {lists} days, {total} items' },
@@ -35,6 +39,8 @@ export type Plan = {
   total: number
   /** First list with an unticked row; null when everything is ticked. */
   focus: string | null
+  /** Every list is a day (第1天, 明天, Monday, Day 2…): the plan row counts days, otherwise lists. */
+  days: boolean
 }
 
 /** One sentence per row, the renderer's reading-text test: any row without a quantity, or a long one. */
@@ -42,7 +48,8 @@ export const proseRows = (rows: readonly ShoppingRow[]): boolean => rows.some(ro
 
 /** The plan in a card's visible checklists, or null when the card is not one. */
 export function planOf(lists: readonly PlanList[]): Plan | null {
-  const members = lists.filter(l => l.rows.length > 0 && proseRows(l.rows))
+  // Only lists without quantities: a shopping list with one unmeasured row ("salt") is still a shopping list.
+  const members = lists.filter(l => l.rows.length > 0 && l.rows.every(r => r.amount === undefined))
   if (members.length < PLAN_MIN_LISTS) return null
   let done = 0, total = 0, focus: string | null = null
   for (const l of members) {
@@ -50,8 +57,9 @@ export function planOf(lists: readonly PlanList[]): Plan | null {
     done += d; total += l.rows.length
     if (focus === null && d < l.rows.length) focus = l.block.id
   }
-  return { ids: members.map(l => l.block.id), done, total, focus }
+  return { ids: members.map(l => l.block.id), done, total, focus, days: members.every(l => DAY.test(l.block.title || '')) }
 }
+const DAY = /天|日|星期|周[一二三四五六日天]|\b(day|today|tomorrow|mon|tues?|wed(nes)?|thu(rs)?|fri|sat(ur)?|sun)(day)?\b/i
 
 /** Open/closed of one list row in the plan: kept with the other folds. */
 export const planListKey = (blockId: string): string => uiExpansionKey('list', blockId)
@@ -69,14 +77,14 @@ export function planText(lists: readonly PlanList[], plan: Plan): string {
  * first, then the list folds and the next one opens (the demo's 260 ms), so the change is seen, not jumped over.
  * While the document is still arriving it follows at once.
  */
-export function usePlanFocus(focus: string | null, immediate: boolean, settle: (apply: () => void) => void): string | null {
+export function usePlanFocus(focus: string | null, immediate: boolean, settle: (apply: () => void, from: string | null) => void): string | null {
   const [shown, setShown] = useState(focus)
   const pending = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => {
     clearTimeout(pending.current)
     if (shown === focus) return
     if (immediate) { setShown(focus); return }
-    pending.current = setTimeout(() => settle(() => setShown(focus)), 260)
+    pending.current = setTimeout(() => settle(() => setShown(focus), shown), 260)
     return () => clearTimeout(pending.current)
   }, [focus, immediate]) // eslint-disable-line react-hooks/exhaustive-deps
   return immediate ? focus : shown
@@ -87,15 +95,16 @@ export function PlanRow({ plan, lists, arriving, onCopy, onClear, canClear, stat
   const { t } = useI18n()
   const all = plan.total > 0 && plan.done === plan.total
   const vars = { done: plan.done, total: plan.total, lists }
+  const unit = plan.days ? '' : 'Lists'
   // The figures in the sentence stand out; the sentence itself comes whole from the dictionary (word order differs).
   const emph = (key: string): React.ReactNode[] => t(key, { done: '\u0001', total: '\u0002', lists: '\u0003' }).split(/([\u0001-\u0003])/).map((part, i) =>
     part === '\u0001' ? <b key={i}>{plan.done}</b> : part === '\u0002' ? <b key={i}>{plan.total}</b> : part === '\u0003' ? <b key={i}>{lists}</b> : part)
   return <>
     <div className="iui-plan-row">
       {/* Not a live region: while the plan arrives it would read out every day; PlanReady says it once when it is complete. */}
-      <span className="iui-plan-text">{arriving ? <><span className="proc-dots" aria-hidden="true"><i /><i /><i /></span>{emph('iui.plan.arriving')}</>
-        : <>{all && <Check size={13} />}{emph(all ? 'iui.plan.allDone' : 'iui.plan.done')}</>}</span>
-      <progress value={plan.done} max={Math.max(1, plan.total)} aria-label={t(all ? 'iui.plan.allDone' : 'iui.plan.done', vars)} />
+      <span className="iui-plan-text">{arriving ? <><span className="proc-dots" aria-hidden="true"><i /><i /><i /></span>{emph(`iui.plan.arriving${unit}`)}</>
+        : <>{all && <Check size={13} />}{emph(`iui.plan.${all ? 'allDone' : 'done'}${unit}`)}</>}</span>
+      <progress value={plan.done} max={Math.max(1, plan.total)} aria-label={t(`iui.plan.${all ? 'allDone' : 'done'}${unit}`, vars)} />
       <div className="iui-plan-tools">
         <button type="button" aria-label={t('iui.plan.copy')} title={t('iui.plan.copy')} onClick={onCopy}><Copy size={14} /></button>
         <button type="button" aria-label={t('iui.plan.reset')} title={t('iui.plan.reset')} disabled={!canClear} onClick={onClear}><RotateCcw size={14} /></button>

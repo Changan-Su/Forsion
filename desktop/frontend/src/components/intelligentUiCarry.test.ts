@@ -37,12 +37,23 @@ describe('carried card state (#1097 step 2)', () => {
     expect(old([...chat([{ status: 'done' }]), { id: 'x', role: 'user', content: '<turn_interrupted>', timestamp: 9 }])?.status?.tone).toBe('cut')
     expect(old(chat([{ status: 'done' }], { cards: [], unconfirmed: [{ callId: 'c1', documentId: 'week', title: 'week', lists: 3 }] }))?.status?.tone).toBe('unknown')
   })
+  it('is no longer stopped once Continue brought an answer, and offers Retry only at the end', () => {
+    const resumed = [...chat([{ status: 'done' }]), { id: 'x', role: 'user', content: '<turn_interrupted>', timestamp: 9 }, { id: 'y', role: 'user', content: '<turn_resume>', timestamp: 10 }, { id: 'z', role: 'assistant', content: '', status: 'done', toolEvents: [ev('c3', REST)], timestamp: 11 }] as UiMessage[]
+    expect(old(resumed)?.status).toMatchObject({ tone: 'sent', continued: true })
+    expect(old(chat([{ status: 'error' }]))?.status?.retry).toBe(true)
+    const later = [...chat([{ status: 'error' }]), { id: 'u3', role: 'user', content: 'thanks', timestamp: 20 }, { id: 'a3', role: 'assistant', content: '', status: 'done', timestamp: 21 }] as UiMessage[]
+    expect(old(later)?.status).toMatchObject({ tone: 'failed' })
+    expect(old(later)?.status?.retry).toBeUndefined()
+  })
   it('marks the answer card as continuing only on evidence, and lists what was done', () => {
     const l = chat([{ status: 'done', toolEvents: [ev('c2', REST)] }])
     expect(fresh(l)?.from).toEqual({ title: 'week', done: 2, doneLabels: ['Eigenvalues: definition', 'Two exercises'], unknown: false, omitted: true, messageId: 'a1' })
     // The new plan lists a done item again: no "not listed again".
     const again = doc('rest', [list('tomorrow', ['Two exercises', 'Summary']), list('day2', ['Diagonalise', 'Review']), list('day3', ['Mock exam'])])
     expect(fresh(chat([{ status: 'done', toolEvents: [ev('c2', again)] }]), again)?.from?.omitted).toBe(false)
+    // A receipt label carries the quantity or a length cut: still recognised as listed.
+    const qty = chat([{ status: 'done', toolEvents: [ev('c2', again)] }], { cards: [{ ...receipt, doneLabels: ['Two exercises 2 sets'] }] })
+    expect(fresh(qty, again)?.from?.omitted).toBe(false)
   })
   it('claims nothing for an unrelated answer to a message that happened to carry ticks', () => {
     const quiz = chat([{ status: 'done', toolEvents: [ev('c2', QUIZ)] }])

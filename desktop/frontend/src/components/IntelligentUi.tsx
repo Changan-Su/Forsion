@@ -258,7 +258,14 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   // others one row each (#1097, design C). Lists keep their document order and ids; only how they are drawn changes.
   const lists: PlanList[] = doc.blocks.flatMap(b => b.kind === 'checklist' && shows(b.when) ? [{ block: b, rows: deriveChecklist(b, values, state, env) }] : [])
   const plan = planOf(lists)
-  const focus = usePlanFocus(plan?.focus ?? null, live || !plan, apply => reflow(root.current, apply))
+  // The list that folds may hold keyboard focus (its last box was just ticked): hand it to the list that opens, else to the
+  // folded row, so focus never drops to the page.
+  const focus = usePlanFocus(plan?.focus ?? null, live || !plan, (apply, from) => {
+    const folding = from ? root.current?.querySelector<HTMLElement>(`[data-block-id="${CSS.escape(from)}"]`) : null
+    const held = !!folding && folding.contains(document.activeElement)
+    reflow(root.current, apply)
+    if (held) (root.current?.querySelector<HTMLElement>('[data-plan="focus"] input[type=checkbox]:not(:checked)') ?? folding.querySelector<HTMLElement>('.iui-list-row'))?.focus({ preventScroll: true })
+  })
   const modeOf = (blockId: string): ListMode => !plan?.ids.includes(blockId) ? 'flat' : blockId === focus ? 'focus' : 'row'
   const update = (fn: (s: UIUserState) => UIUserState): void => setState(previous => {
     const next = fn(previous)
@@ -373,9 +380,8 @@ export function NativeDocument({ doc, complete, live, stateKey, handOffFrom, onA
   return <section ref={root} className="intelligent-ui" aria-label={doc.title} data-document-id={doc.id} data-complete={complete} data-streamed={streamed || undefined} data-follow-hold="">
     <h3 className="iui-title">{doc.title}</h3>
     {head}
-    {carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
-    {!plan && carry?.status && <CarryStatusLine status={carry.status} sessionId={sessionId} />}
-    {!plan && carry?.from && <CarryHistoryLine from={carry.from} />}
+    {/* The follow-up lines speak of plans (re-planning, continues): only a plan card shows them. */}
+    {plan && carry?.from && <CarryFromLine from={carry.from} sessionId={sessionId} />}
     {doc.blocks.filter(b => shows(b.when) && !(b.kind === 'gallery' && b.resourceIds.length && b.resourceIds.every(id => optionImages.has(id)))).flatMap(block => [
       // The plan's own row sits where its first list starts.
       ...(plan && block.id === plan.ids[0] ? [<div key="iui-plan" className="iui-block iui-block-plan" data-flip="b:iui-plan">

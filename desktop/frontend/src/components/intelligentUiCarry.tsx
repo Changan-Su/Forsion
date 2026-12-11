@@ -20,13 +20,14 @@ import type { ToolEvent, UiMessage } from '../../../../tangu-agent/src/contracts
 import { isContinuationRow } from '../../../../tangu-agent/src/contracts/turnResume'
 import { registerMessages, useI18n } from '../i18n'
 import { useApp } from '../stores/appStore'
-import { intelligentDocOf } from './intelligentUiSnapshot'
+import { intelligentDocOf as parseDoc } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 
 registerMessages({
   'iui.carry.ticks': { zh: '带上了「{title}」的勾选 · {n} 项已完成', en: 'Carried your ticks from "{title}" · {n} done' },
   'iui.carry.changes': { zh: '带上了「{title}」里改过的内容', en: 'Carried your changes from "{title}"' },
   'iui.carry.unconfirmed': { zh: '没确认带上「{title}」的勾选，下一条会再带', en: 'Not confirmed that your ticks from "{title}" went along; your next message carries them again' },
+  'iui.carry.unconfirmedChanges': { zh: '没确认带上「{title}」里改过的内容，下一条会再带', en: 'Not confirmed that your changes from "{title}" went along; your next message carries them again' },
   'iui.carry.pending': { zh: '正在按勾选进度续排…', en: 'Re-planning from your progress…' },
   'iui.carry.sent': { zh: '已带上勾选进度（{n} 项已完成）', en: 'Carried your progress ({n} done)' },
   'iui.carry.sentBelow': { zh: '续排在下方', en: 'Continued below' },
@@ -46,9 +47,16 @@ type Ref = { callId: string; documentId: string }
 const same = (a: Ref, b: Ref): boolean => a.callId === b.callId && a.documentId === b.documentId
 type Unconfirmed = NonNullable<NonNullable<UiMessage['uiCarry']>['unconfirmed']>[number]
 
+// Parsing a document is a JSON parse and a validation: once per tool event object (events are replaced, not mutated).
+const docs = new WeakMap<ToolEvent, UIDocument | null>()
+const intelligentDocOf = (ev: ToolEvent): UIDocument | undefined => {
+  if (!docs.has(ev)) docs.set(ev, parseDoc(ev) ?? null)
+  return docs.get(ev) ?? undefined
+}
+
 export type CarryTone = 'pending' | 'sent' | 'failed' | 'cut' | 'unknown'
 /** On a card a later message carried. answerId = the answer's last message (retry regenerates it, "below" jumps to it). */
-export type CardStatus = { tone: CarryTone; done: number; continued: boolean; answerId?: string }
+export type CardStatus = { tone: CarryTone; done: number; continued: boolean; answerId?: string; /** The answer is the conversation's last: Retry rewrites nothing after it. */ retry?: boolean }
 /** On a card that continues one its question carried. */
 export type CardFrom = { title: string; done: number; doneLabels: string[]; unknown: boolean; omitted: boolean; messageId: string }
 export type CardCarry = { status?: CardStatus; from?: CardFrom }
@@ -94,15 +102,19 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
     // The lines speak of ticks and plans: a card carried for its inputs alone gets no line.
     if (!(card ? card.lists : unsure!.lists)) break
     const answer = answerOf(list, i), replies = answer.filter(a => a.role === 'assistant'), last = replies.at(-1)
+    // Stopped, unless the user pressed Continue and an answer came after the stop.
+    let stop = -1
+    answer.forEach((a, k) => { if (a.role === 'user' && a.content.startsWith('<turn_interrupted>')) stop = k })
+    const stopped = stop >= 0 && !answer.slice(stop + 1).some(a => a.role === 'assistant')
     const continued = replies.some(r => r.toolEvents?.some(ev => { const d = intelligentDocOf(ev); return !!d && continues(doc, d) }))
     let tone: CarryTone
     if (unsure) tone = 'unknown'
     else if (!last || last.status === 'streaming') tone = 'pending'
     else if (last.status === 'error') tone = 'failed'
-    else if (last.status === 'stopped' || answer.some(a => a.role === 'user' && a.content.startsWith('<turn_interrupted>'))) tone = 'cut'
+    else if (last.status === 'stopped' || stopped) tone = 'cut'
     // Done, but the card that should have continued this one could not be drawn.
     else tone = !continued && replies.some(r => r.toolEvents?.some(failedDraw)) ? 'failed' : 'sent'
-    out.status = { tone, done: card?.done ?? 0, continued, ...(last ? { answerId: last.id } : {}) }
+    out.status = { tone, done: card?.done ?? 0, continued, ...(last ? { answerId: last.id } : {}), ...(tone === 'failed' && i + answer.length === list.length - 1 ? { retry: true } : {}) }
     break
   }
   // This card answers a message that carried another card it continues.
@@ -116,8 +128,10 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
       if (!earlier || earlier.doc.id === doc.id && c.callId === callId || !continues(earlier.doc, doc)) continue
       const unknown = 'unknown' in c
       const doneLabels = unknown ? [] : c.doneLabels
-      const listed = new Set(checklists(doc).flatMap(b => b.items.map(i => i.label.trim())))
-      out.from = { title: c.title, done: unknown ? 0 : c.done, doneLabels, unknown, omitted: doneLabels.length > 0 && doneLabels.every(l => !listed.has(l.trim())), messageId: earlier.messageId }
+      // Receipt labels carry a quantity ("Eggs 6 pcs") and may be cut ("… (n more characters)"); match them the same way.
+      const listed = checklists(doc).flatMap(b => b.items.map(i => i.label.trim()))
+      const isListed = (label: string): boolean => { const d = label.trim(), cut = d.indexOf('… ('); return listed.some(l => d === l || d.startsWith(`${l} `) || (cut > 0 && l.startsWith(d.slice(0, cut)))) }
+      out.from = { title: c.title, done: unknown ? 0 : c.done, doneLabels, unknown, omitted: doneLabels.length > 0 && !doneLabels.some(isListed), messageId: earlier.messageId }
       break
     }
   }
@@ -126,12 +140,21 @@ export function cardCarryOf(list: readonly UiMessage[], messageId: string, callI
 
 /** The carried-state facts for one chat card, recomputed as the conversation changes; a string key keeps the card from
  *  re-rendering on every streamed token. */
+const memo = new WeakMap<readonly UiMessage[], Map<string, string>>()
 export function useCardCarry(sessionId: string | undefined, messageId: string | undefined, callId: string, doc: UIDocument | undefined): CardCarry | undefined {
   const key = useApp(s => {
     const list = sessionId && messageId && doc ? s.messagesBySession[sessionId] : undefined
-    if (!list?.some(m => m.uiCarry)) return ''
-    const carry = cardCarryOf(list, messageId!, callId, doc!)
-    return carry ? JSON.stringify(carry) : ''
+    if (!list) return ''
+    // Store changes elsewhere (other sessions, settings) leave this list as it was: answer from the memo.
+    let known = memo.get(list)
+    if (!known) memo.set(list, known = new Map())
+    const id = `${messageId}\u0000${callId}\u0000${doc!.id}\u0000${doc!.blocks.length}`
+    let v = known.get(id)
+    if (v === undefined) {
+      const carry = list.some(m => m.uiCarry) ? cardCarryOf(list, messageId!, callId, doc!) : null
+      known.set(id, v = carry ? JSON.stringify(carry) : '')
+    }
+    return v
   })
   return useMemo(() => key ? JSON.parse(key) as CardCarry : undefined, [key])
 }
@@ -145,7 +168,7 @@ export function CarryStatusLine({ status, sessionId }: { status: CardStatus; ses
   return <div className="iui-carry-status" data-tone={status.tone} role="status">
     {status.tone === 'pending' ? <><span className="proc-dots" aria-hidden="true"><i /><i /><i /></span>{t('iui.carry.pending')}</>
       : status.tone === 'sent' ? <><Check size={13} />{t('iui.carry.sent', { n: status.done })}{status.continued && <> · <button type="button" className="iui-carry-link" onClick={() => jump(sessionId, status.answerId)}>{t('iui.carry.sentBelow')}<ArrowDown size={12} /></button></>}</>
-      : status.tone === 'failed' ? <><AlertCircle size={13} />{t('iui.carry.failed')}{status.answerId && sessionId && <button type="button" className="iui-carry-mini" onClick={retry}><RotateCw size={12} />{t('iui.carry.retry')}</button>}</>
+      : status.tone === 'failed' ? <><AlertCircle size={13} />{t('iui.carry.failed')}{status.retry && status.answerId && sessionId && <button type="button" className="iui-carry-mini" onClick={retry}><RotateCw size={12} />{t('iui.carry.retry')}</button>}</>
       : status.tone === 'cut' ? <><AlertCircle size={13} />{t('iui.carry.cut')}</>
       : <><HelpCircle size={13} />{t('iui.carry.unknown')}</>}
   </div>
@@ -172,6 +195,6 @@ export function CarryReceipt({ carry }: { carry: NonNullable<UiMessage['uiCarry'
   const { t } = useI18n()
   return <div className="t2-iui-carry">
     {carry.cards.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line"><Check size={12} />{c.lists ? t('iui.carry.ticks', { title: c.title, n: c.done }) : t('iui.carry.changes', { title: c.title })}</div>)}
-    {carry.unconfirmed?.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line" data-tone="unknown"><HelpCircle size={12} />{t('iui.carry.unconfirmed', { title: c.title })}</div>)}
+    {carry.unconfirmed?.map(c => <div key={`${c.callId}\u0000${c.documentId}`} className="t2-iui-carry-line" data-tone="unknown"><HelpCircle size={12} />{t(c.lists ? 'iui.carry.unconfirmed' : 'iui.carry.unconfirmedChanges', { title: c.title })}</div>)}
   </div>
 }

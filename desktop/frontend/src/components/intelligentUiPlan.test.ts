@@ -33,8 +33,10 @@ describe('Intelligent UI plan layout (#1097 design C)', () => {
     expect(planOf(listsOf(doc, s))).toMatchObject({ done: 4, total: 27, focus: 'day2' })
     expect(planOf(listsOf(week(2), emptyUIState()))).toBeNull()
   })
-  it('leaves quantity lists alone', () => {
+  it('leaves quantity lists alone, also with an unmeasured row', () => {
     expect(planOf(listsOf(shopping(), emptyUIState()))).toBeNull()
+    const mixed = validateUIDocument({ version: 1, id: 'mixed', title: 'Shopping', inputs: [], resources: [], blocks: ['a', 'b', 'c'].map(id => ({ id, kind: 'checklist', title: id, items: [{ id: `${id}1`, label: 'Flour', quantity: { value: 500, unit: 'g' } }, { id: `${id}2`, label: 'Salt' }] })) })
+    expect(planOf(listsOf(mixed, emptyUIState()))).toBeNull()
     const html = render(shopping())
     expect(html).not.toContain('iui-plan-row')
     expect(html.match(/<progress/g)).toHaveLength(3)
@@ -62,6 +64,12 @@ describe('Intelligent UI plan layout (#1097 design C)', () => {
     // Document order: the plan row sits where the first list was, the action still comes last.
     expect(html.indexOf('iui-plan-row')).toBeLessThan(html.indexOf('data-block-id="day1"'))
     expect(html.indexOf('data-block-id="day7"')).toBeLessThan(html.indexOf('data-block-id="go"'))
+  })
+  it('counts lists, not days, when the lists are not days', () => {
+    const phases = validateUIDocument({ ...week(3), id: 'phases', blocks: week(3).blocks.map(b => b.kind === 'checklist' ? { ...b, title: `Phase ${b.id}` } : b) })
+    expect(planOf(listsOf(phases, emptyUIState()))?.days).toBe(false)
+    expect(render(phases)).toContain('已完成 <b>0</b>/<b>12</b> · <b>3</b> 组')
+    expect(planOf(listsOf(week(3), emptyUIState()))?.days).toBe(true)
   })
   it('opens a row in place from its stored display state', () => {
     const s = ticked(week(), [])
