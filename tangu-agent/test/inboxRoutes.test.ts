@@ -215,3 +215,111 @@ describe('POST /agent/inbox/mirror(12-06:云端那份已读 / 已归档 → 本�
     expect(r.status).toBe(400);
   });
 });
+
+describe('thread: addon-proposal(插件拓展提议卡,第 3 期 C5)', () => {
+  const PID = '22222222-2222-4222-8222-222222222222';
+  /** 服务端 proposals.ts threadOf 的原样形状。 */
+  const valid = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
+    kind: 'addon-proposal', event: 'created', proposalId: PID, itemId: 'item-1',
+    parent: { id: 'item-1', name: 'Flashcards' },
+    addon: { name: 'Anki sync', packageId: 'anki-sync', version: '0.1.0', kind: 'feature' },
+    hooks: {
+      declared: { extends: [{ id: 'flashcards', minVersion: '1.0.0' }], overlay: { commands: { export: { title: 'Export to Anki' } } } },
+      reported: { selfReported: true, items: [{ kind: 'command', id: 'export', where: 'after' }] },
+    },
+    message: 'Adds an Anki export.', proposer: { id: 'user-9', name: 'lin' },
+    reviewed: false, publish: false, publishedItemId: null, status: 'open', note: null,
+    ...over,
+  });
+  let n = 0;
+  const thread = async (t: unknown, kind = 'server'): Promise<any> => {
+    const id = `ap${++n}`;
+    await query(
+      `INSERT INTO inbox_messages (id, user_id, title, body, sender_kind, sender_id, origin_broadcast_id, thread, created_at) VALUES (?, ?, ?, '', ?, 'forsion', ?, ?, ?)`,
+      [id, USER, `t-${id}`, kind, kind === 'server' ? `b-${id}` : null, typeof t === 'string' ? t : JSON.stringify(t), utc(2_000)],
+    );
+    const r = await api('/agent/inbox?filter=all&limit=200');
+    await query(`DELETE FROM inbox_messages WHERE id = ?`, [id]);
+    return r.messages.find((m: any) => m.id === id).thread;
+  };
+
+  it('服务端广播的合法提议 → 按服务端的形状重建(只留认得的键,命令改写只留 id)', async () => {
+    expect(await thread(valid({ extraKey: 'dropped' }))).toEqual({
+      kind: 'addon-proposal', event: 'created', proposalId: PID, itemId: 'item-1',
+      parent: { id: 'item-1', name: 'Flashcards' },
+      addon: { name: 'Anki sync', packageId: 'anki-sync', version: '0.1.0', kind: 'feature' },
+      hooks: {
+        declared: { extends: [{ id: 'flashcards' }], overlay: { commands: { export: {} } } },
+        reported: { selfReported: true, items: [{ kind: 'command', id: 'export', where: 'after' }] },
+      },
+      message: 'Adds an Anki export.', proposer: { id: 'user-9', name: 'lin' },
+      reviewed: false, publish: false, publishedItemId: null, status: 'open', note: null,
+    });
+    // 作者的决定、并入(带版本)、没附挂接清单、空说明、适配拓展
+    expect(await thread(valid({ event: 'declined', status: 'declined', note: 'Not now.' }))).toMatchObject({ event: 'declined', status: 'declined', note: 'Not now.' });
+    expect(await thread(valid({ event: 'absorbed', status: 'absorbed', version: '2.0.0' }))).toMatchObject({ event: 'absorbed', version: '2.0.0' });
+    expect(await thread(valid({ hooks: { declared: { extends: [{ id: 'a' }, { id: 'b' }], overlay: null }, reported: null }, message: '', addon: { name: 'Bridge', packageId: null, version: null, kind: 'adapter' } })))
+      .toMatchObject({ hooks: { declared: { extends: [{ id: 'a' }, { id: 'b' }], overlay: null }, reported: null }, message: '', addon: { packageId: null, version: null, kind: 'adapter' } });
+    // 清单 256 项照收(服务端的上限)
+    const many = Array.from({ length: 256 }, (_, i) => ({ id: `c${i}` }));
+    const t = await thread(valid({ hooks: { declared: null, reported: { selfReported: true, items: many } } }));
+    expect(t.hooks.reported.items).toHaveLength(256);
+    // 引擎重建的那份再过一遍还是它自己(桌面用同一套核法)
+    expect(await thread(await thread(valid()))).toEqual(await thread(valid()));
+  });
+
+  it('不是服务端广播的(本地 / agent 信带同形 JSON)→ 无线程', async () => {
+    expect(await thread(valid(), 'agent')).toBeNull();
+    expect(await thread(valid(), 'system')).toBeNull();
+  });
+
+  it('任何一项形状不对 / 超上限 / 不在枚举里 → 整条当无线程(普通消息)', async () => {
+    const long = (n: number) => 'x'.repeat(n);
+    const bad: [string, Record<string, unknown>][] = [
+      ['proposalId 不是 uuid', { proposalId: '../x' }],
+      ['proposalId 类型', { proposalId: 7 }],
+      ['itemId 形状', { itemId: 'a/b', parent: { id: 'a/b', name: null } }],
+      ['itemId 超长', { itemId: long(129), parent: { id: long(129), name: null } }],
+      ['parent.id 和 itemId 不一致', { parent: { id: 'other', name: null } }],
+      ['parent.name 超长', { parent: { id: 'item-1', name: long(201) } }],
+      ['event 不在枚举里', { event: 'hacked' }],
+      ['status 不在枚举里', { status: 'merged' }],
+      ['addon.name 超长', { addon: { name: long(101), packageId: null, version: null, kind: 'feature' } }],
+      ['addon.name 换行', { addon: { name: 'a\nb', packageId: null, version: null, kind: 'feature' } }],
+      ['addon.name 空', { addon: { name: '  ', packageId: null, version: null, kind: 'feature' } }],
+      ['addon.packageId 形状', { addon: { name: 'x', packageId: 'Bad_ID', version: null, kind: 'feature' } }],
+      ['addon.version 超长', { addon: { name: 'x', packageId: null, version: long(65), kind: 'feature' } }],
+      ['addon.kind 枚举', { addon: { name: 'x', packageId: null, version: null, kind: 'content' } }],
+      ['message 超长', { message: long(4001) }],
+      ['message 类型', { message: ['x'] }],
+      ['note 超长', { note: long(1001) }],
+      ['proposer.id 形状', { proposer: { id: 'a b', name: 'lin' } }],
+      ['proposer.name 超长', { proposer: { id: 'u', name: long(101) } }],
+      ['proposer 缺', { proposer: null }],
+      ['reviewed 不是 false', { reviewed: true }],
+      ['publish 类型', { publish: 'yes' }],
+      ['publishedItemId 形状', { publishedItemId: 'a b' }],
+      ['version 超长', { event: 'absorbed', status: 'absorbed', version: long(65) }],
+      ['hooks 缺', { hooks: null }],
+      ['declared.extends 超过两项', { hooks: { declared: { extends: [{ id: 'a' }, { id: 'b' }, { id: 'c' }], overlay: null }, reported: null } }],
+      ['declared.extends id 形状', { hooks: { declared: { extends: [{ id: 'A!' }], overlay: null }, reported: null } }],
+      ['overlay 命令 id 形状', { hooks: { declared: { extends: [{ id: 'a' }], overlay: { commands: { '../x': {} } } }, reported: null } }],
+      ['overlay 超过 64 条', { hooks: { declared: { extends: [{ id: 'a' }], overlay: { commands: Object.fromEntries(Array.from({ length: 65 }, (_, i) => [`c${i}`, { hidden: true }])) } }, reported: null } }],
+      ['reported 没标 selfReported', { hooks: { declared: null, reported: { items: [] } } }],
+      ['reported 超过 256 项', { hooks: { declared: null, reported: { selfReported: true, items: Array.from({ length: 257 }, () => ({})) } } }],
+      ['reported 项的字段名', { hooks: { declared: null, reported: { selfReported: true, items: [{ '1bad': 'x' }] } } }],
+      ['reported 项的值是对象', { hooks: { declared: null, reported: { selfReported: true, items: [{ id: { x: 1 } }] } } }],
+      ['reported 项的文字超长', { hooks: { declared: null, reported: { selfReported: true, items: [{ id: long(501) }] } } }],
+      ['reported 项超过 16 个字段', { hooks: { declared: null, reported: { selfReported: true, items: [Object.fromEntries(Array.from({ length: 17 }, (_, i) => [`k${i}`, 1]))] } } }],
+    ];
+    for (const [why, over] of bad) expect(await thread(valid(over)), why).toBeNull();
+    expect(await thread('{not json')).toBeNull();
+  });
+
+  it('老形状不受影响(feedback / market-comment 照旧)', async () => {
+    const TID = '11111111-1111-4111-8111-111111111111';
+    expect(await thread({ kind: 'feedback', ticketId: TID, event: 'admin_reply' })).toEqual({ kind: 'feedback', ticketId: TID, event: 'admin_reply' });
+    expect(await thread({ kind: 'market-comment', itemId: 'i1', commentId: 'c1', itemName: 'X' })).toEqual({ kind: 'market-comment', itemId: 'i1', commentId: 'c1', itemName: 'X' });
+    expect(await thread({ kind: 'something-else', id: 1 })).toBeNull();
+  });
+});

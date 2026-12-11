@@ -41,9 +41,142 @@ const ts = (v: any): string | null =>
 
 const COLS = 'id, title, body, title_en, body_en, sender_kind, sender_id, origin_broadcast_id, read_at, read_by, archived_at, attachments, expires_at, thread, created_at';
 
+/** 插件拓展提议(服务端 market/services/proposals.ts threadOf;第 3 期 C5)。桌面据此画「提议卡」:谁提的、给哪个插件、
+ *  拓展名、挂在哪几处、一句话,以及作者的推荐 / 做进下一版 / 婉拒。卡上的按钮都按 proposalId 打服务端的提议 API(服务端再认人),
+ *  这里只把形状核死、按服务端的形状重建一份(只留认得的键;命令改写只留命令 id)。形状和服务端一致,是因为 Extend 接管收件箱时
+ *  桌面直接拿到服务端的原文(云端那份),桌面那头用同一套核法(services/addonProposals.ts),两条路进来的长一个样。 */
+export interface AddonProposalThread {
+  kind: 'addon-proposal';
+  event: 'created' | 'recommended' | 'planned' | 'declined' | 'absorbed';
+  proposalId: string;
+  itemId: string;
+  parent: { id: string; name: string | null };
+  addon: { name: string; packageId: string | null; version: string | null; kind: 'feature' | 'adapter' };
+  /** declared = 包的清单里写的(叠在哪几个插件上、改哪几条命令);reported = 提议人自己附上的挂接清单(服务端只核形状,不解释)。 */
+  hooks: {
+    declared: { extends: { id: string }[]; overlay: { commands: Record<string, Record<string, never>> } | null } | null;
+    reported: { selfReported: true; items: Record<string, string | number | boolean | null | string[]>[] } | null;
+  };
+  message: string;
+  proposer: { id: string; name: string };
+  reviewed: false;
+  publish: boolean;
+  publishedItemId: string | null;
+  status: 'open' | 'recommended' | 'planned' | 'declined' | 'withdrawn' | 'absorbed';
+  note: string | null;
+  /** event = absorbed:做进了原插件的哪一版(服务端不知道 = null)。 */
+  version?: string | null;
+}
+type Thread =
+  | { kind: 'feedback'; ticketId: string; event?: string }
+  | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string }
+  | AddonProposalThread;
+
+/** 上限照服务端(proposals.ts / addons.ts):说明 4000、作者的话 1000、拓展名 100(一行)、版本号 64、提议人附的挂接清单 256 项 × 16 个字段。 */
+export const ADDON_PROPOSAL_MESSAGE_MAX = 4000;
+export const ADDON_PROPOSAL_NOTE_MAX = 1000;
+export const ADDON_PROPOSAL_REPORTED_MAX = 256;
+const PROPOSAL_EVENTS = ['created', 'recommended', 'planned', 'declined', 'absorbed'] as const;
+const PROPOSAL_STATUSES = ['open', 'recommended', 'planned', 'declined', 'withdrawn', 'absorbed'] as const;
+const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const ITEM_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const PLUGIN_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const CMD_ID = /^[A-Za-z0-9][\w.:-]{0,127}$/;
+const HOOK_KEY = /^[A-Za-z][\w.:-]{0,63}$/;
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x);
+/** 一段文字:字符串、不带 NUL、不超长;`line` = 不许换行。 */
+const text = (x: unknown, max: number, line = false): x is string =>
+  typeof x === 'string' && x.length <= max && !x.includes('\u0000') && (!line || !/[\r\n]/.test(x));
+const nullable = <T>(x: unknown, ok: (v: unknown) => v is T): x is T | null => x === null || x === undefined || ok(x);
+
+function proposalHooks(h: unknown): AddonProposalThread['hooks'] | null {
+  if (!isObj(h)) return null;
+  let declared: AddonProposalThread['hooks']['declared'] = null;
+  if (h.declared !== null && h.declared !== undefined) {
+    const d = h.declared;
+    if (!isObj(d) || !Array.isArray(d.extends) || d.extends.length > 2) return null;
+    const ext: { id: string }[] = [];
+    for (const e of d.extends) {
+      if (!isObj(e) || typeof e.id !== 'string' || !PLUGIN_ID.test(e.id)) return null;
+      ext.push({ id: e.id });
+    }
+    let overlay: { commands: Record<string, Record<string, never>> } | null = null;
+    if (d.overlay !== null && d.overlay !== undefined) {
+      if (!isObj(d.overlay) || !isObj(d.overlay.commands)) return null;
+      const cmds = d.overlay.commands;
+      const ids = Object.keys(cmds);
+      if (ids.length > 64 || ids.some((id) => !CMD_ID.test(id) || !isObj(cmds[id]))) return null;
+      overlay = { commands: Object.fromEntries(ids.map((id) => [id, {}])) };
+    }
+    declared = { extends: ext, overlay };
+  }
+  let reported: AddonProposalThread['hooks']['reported'] = null;
+  if (h.reported !== null && h.reported !== undefined) {
+    const r = h.reported;
+    if (!isObj(r) || r.selfReported !== true || !Array.isArray(r.items) || r.items.length > ADDON_PROPOSAL_REPORTED_MAX) return null;
+    const items: Record<string, string | number | boolean | null | string[]>[] = [];
+    for (const e of r.items) {
+      if (!isObj(e)) return null;
+      const entries = Object.entries(e);
+      if (entries.length > 16) return null;
+      const out: Record<string, string | number | boolean | null | string[]> = Object.create(null);
+      for (const [k, v] of entries) {
+        if (!HOOK_KEY.test(k)) return null;
+        if (v === null || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v)) || text(v, 500)) out[k] = v as string | number | boolean | null;
+        else if (Array.isArray(v) && v.length <= 32 && v.every((y) => text(y, 200))) out[k] = [...v];
+        else return null;
+      }
+      items.push(out);
+    }
+    reported = { selfReported: true, items };
+  }
+  return { declared, reported };
+}
+
+/** 服务端广播落下来的提议:逐项核形状(id 形状、长度上限、枚举),哪一项不对整条当无线程(老引擎也是这样当普通消息显示,
+ *  服务端写的标题和正文自己读得通)。 */
+export function parseAddonProposalThread(p: unknown): AddonProposalThread | null {
+  if (!isObj(p) || p.kind !== 'addon-proposal') return null;
+  if (!PROPOSAL_EVENTS.includes(p.event as never) || !PROPOSAL_STATUSES.includes(p.status as never)) return null;
+  if (typeof p.proposalId !== 'string' || !UUID.test(p.proposalId)) return null;
+  if (typeof p.itemId !== 'string' || !ITEM_ID.test(p.itemId)) return null;
+  const parent = p.parent, addon = p.addon, proposer = p.proposer;
+  if (!isObj(parent) || parent.id !== p.itemId || !nullable(parent.name, (x): x is string => text(x, 200))) return null;
+  if (!isObj(addon) || !text(addon.name, 100, true) || !addon.name.trim()) return null;
+  if (!nullable(addon.packageId, (x): x is string => typeof x === 'string' && PLUGIN_ID.test(x))) return null;
+  if (!nullable(addon.version, (x): x is string => text(x, 64, true))) return null;
+  if (addon.kind !== 'feature' && addon.kind !== 'adapter') return null;
+  if (!isObj(proposer) || typeof proposer.id !== 'string' || !ITEM_ID.test(proposer.id) || !text(proposer.name, 100, true)) return null;
+  if (!text(p.message ?? '', ADDON_PROPOSAL_MESSAGE_MAX)) return null;
+  if (!nullable(p.note, (x): x is string => text(x, ADDON_PROPOSAL_NOTE_MAX))) return null;
+  if (p.reviewed !== false || typeof p.publish !== 'boolean') return null;
+  if (!nullable(p.publishedItemId, (x): x is string => typeof x === 'string' && ITEM_ID.test(x))) return null;
+  if (p.version !== undefined && !nullable(p.version, (x): x is string => text(x, 64, true))) return null;
+  const hooks = proposalHooks(p.hooks);
+  if (!hooks) return null;
+  return {
+    kind: 'addon-proposal',
+    event: p.event as AddonProposalThread['event'],
+    proposalId: p.proposalId,
+    itemId: p.itemId,
+    parent: { id: parent.id as string, name: (parent.name as string | null | undefined) ?? null },
+    addon: { name: addon.name, packageId: (addon.packageId as string | null | undefined) ?? null, version: (addon.version as string | null | undefined) ?? null, kind: addon.kind },
+    hooks,
+    message: (p.message as string | undefined) ?? '',
+    proposer: { id: proposer.id, name: proposer.name },
+    reviewed: false,
+    publish: p.publish,
+    publishedItemId: (p.publishedItemId as string | null | undefined) ?? null,
+    status: p.status as AddonProposalThread['status'],
+    note: (p.note as string | null | undefined) ?? null,
+    ...(p.event === 'absorbed' ? { version: (p.version as string | null | undefined) ?? null } : {}),
+  };
+}
+
 /** thread 只认服务端广播落下来的行(sender_kind='server'):本地 POST /agent/inbox 与 agent 信永远没有它;
- *  形状只认 {kind:'feedback', ticketId:<uuid>}(客户端据此挂回复框、按 ticketId 打反馈 API),别的一律当无线程。 */
-function parseThread(r: any): { kind: 'feedback'; ticketId: string; event?: string } | { kind: 'market-comment'; itemId: string; commentId: string; itemName?: string } | null {
+ *  形状只认 {kind:'feedback', ticketId:<uuid>}(客户端据此挂回复框、按 ticketId 打反馈 API)、market-comment、
+ *  addon-proposal(逐项核,parseAddonProposalThread),别的一律当无线程。 */
+function parseThread(r: any): Thread | null {
   if (r.sender_kind !== 'server' || !r.thread) return null;
   try {
     const p = JSON.parse(String(r.thread));
@@ -51,6 +184,7 @@ function parseThread(r: any): { kind: 'feedback'; ticketId: string; event?: stri
     if (p?.kind === 'feedback' && typeof p.ticketId === 'string' && /^[0-9a-fA-F-]{36}$/.test(p.ticketId)) {
       return { kind: 'feedback', ticketId: p.ticketId, ...(typeof p.event === 'string' ? { event: p.event } : {}) };
     }
+    if (p?.kind === 'addon-proposal') return parseAddonProposalThread(p);
   } catch { /* 脏行按无线程 */ }
   return null;
 }
