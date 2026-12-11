@@ -9,6 +9,7 @@ import { compactCount } from '../services/marketCollected'
 registerMessages({
   'market.live.loading': { zh: '正在查询 skills.sh…', en: 'Searching skills.sh…' },
   'market.live.failed': { zh: '暂时无法查询 skills.sh', en: 'Couldn’t reach skills.sh' },
+  'market.live.excerpt': { zh: '此处显示节选。完整说明可在 skills.sh 查看。', en: 'This is an excerpt. View the full documentation on skills.sh.' },
   'market.live.previewFailed': { zh: '暂时无法读取技能说明。可在 skills.sh 查看原文。', en: 'Couldn’t load the skill documentation. You can view it on skills.sh.' },
   'market.live.installChecking': { zh: '正在核验安装版本…', en: 'Verifying the version…' },
   'market.live.installBlocked': { zh: '这项技能未通过当前版本的安装审计。', en: 'This version did not pass the installation audit.' },
@@ -52,12 +53,12 @@ export function liveInstallError(error: unknown): string {
   return 'market.live.installFailed'
 }
 
-export function LiveSkillCards({ hits, limit, onSelect }: {
-  hits: SkillsShHit[]; limit?: number; onSelect: (hit: SkillsShHit, summary: string | undefined, install: boolean) => void
+export function LiveSkillCards({ hits, limit, summaryCache, onSelect }: {
+  hits: SkillsShHit[]; limit?: number; summaryCache: Map<string, string>; onSelect: (hit: SkillsShHit, summary: string | undefined, install: boolean) => void
 }) {
   const { t, locale } = useI18n()
   const grid = useRef<HTMLDivElement>(null)
-  const [summaries, setSummaries] = useState<Record<string, string>>({})
+  const [, refresh] = useState(0)
   const visible = useMemo(() => limit === undefined ? hits : hits.slice(0, limit), [hits, limit])
   const hitsByKey = useMemo(() => new Map(visible.map(hit => [keyOf(hit), hit])), [visible])
   useEffect(() => {
@@ -76,7 +77,11 @@ export function LiveSkillCards({ hits, limit, onSelect }: {
           batch.forEach(hit => waiting.delete(hit))
           try {
             const result = await summarize(batch)
-            if (current) setSummaries(prev => ({ ...prev, ...Object.fromEntries(result.map(row => [keyOf(row), row.summary])) }))
+            for (const row of result) {
+              if (summaryCache.size >= 256 && !summaryCache.has(keyOf(row))) summaryCache.delete(summaryCache.keys().next().value!)
+              summaryCache.set(keyOf(row), row.summary)
+            }
+            if (current) refresh(n => n + 1)
           } catch { /* The card remains usable, and its detail can retry independently. */ }
         }
       } finally { running = false }
@@ -86,18 +91,18 @@ export function LiveSkillCards({ hits, limit, onSelect }: {
         if (!entry.isIntersecting) continue
         observer.unobserve(entry.target)
         const hit = hitsByKey.get(entry.target.getAttribute('data-market-live-skill') || '')
-        if (hit) waiting.add(hit)
+        if (hit && !summaryCache.has(keyOf(hit))) waiting.add(hit)
       }
       clearTimeout(timer)
       timer = setTimeout(() => void flush(), 50)
     }, { rootMargin: '240px 0px' })
     grid.current.querySelectorAll('[data-market-live-skill]').forEach(node => observer.observe(node))
     return () => { current = false; clearTimeout(timer); observer.disconnect() }
-  }, [hitsByKey])
+  }, [hitsByKey, summaryCache])
 
   return <div className="mk-grid" ref={grid}>{visible.map(hit => {
     const key = keyOf(hit)
-    const summary = summaries[key]
+    const summary = summaryCache.get(key)
     return <article key={key} className="mk-card" data-market-live-skill={key} onClick={() => onSelect(hit, summary, false)}>
       <div className="mk-card-visual" aria-hidden="true"><Wrench size={24} /></div>
       <div className="mk-card-content">
@@ -120,15 +125,15 @@ export function LiveSkillPreview({ selection, onBack, onInstall }: {
   const { t, locale } = useI18n()
   const { hit, installing, error } = selection
   const [attempt, retry] = useState(0)
-  const [page, setPage] = useState<{ summary: string; readme: string } | 'failed' | null>(null)
+  const [page, setPage] = useState<{ summary: string; readme: string; excerpt: boolean } | 'external' | 'failed' | null>(null)
   useEffect(() => {
     let current = true
     const request = window.tangu?.marketSourcesPreviewSkillsSh?.(hit.repo, hit.skill)
-    if (!request) setPage('failed')
-    else void request.then(result => { if (current) setPage(result) }, () => { if (current) setPage('failed') })
+    if (!request) setPage('external')
+    else void request.then(result => { if (current) setPage(result ?? 'external') }, () => { if (current) setPage('failed') })
     return () => { current = false }
   }, [hit.repo, hit.skill, attempt])
-  const preview = page && page !== 'failed' ? page : null
+  const preview = typeof page === 'object' ? page : null
   const url = `https://skills.sh/${keyOf(hit)}`
 
   return <div className="mk-detail" data-market-live-preview>
@@ -146,7 +151,7 @@ export function LiveSkillPreview({ selection, onBack, onInstall }: {
       <main className="mk-detail-main">
         <div className="mk-detail-section-title">{t('market.overview')}</div>
         {page === null ? <p className="mk-src-note" role="status">{t('market.live.loading')}</p>
-          : preview?.readme ? <div className="mk-readme md-body"><ReadOnlyMarkdown content={preview.readme} allowWebLink={href => /^https:\/\//i.test(href)} /></div>
+          : preview?.readme ? <div className="mk-readme md-body"><ReadOnlyMarkdown content={preview.readme} allowWebLink={href => /^https:\/\//i.test(href)} />{preview.excerpt && <p className="mk-src-note">{t('market.live.excerpt')}</p>}</div>
           : <div className="mk-src-unavailable" role="status"><span>{t('market.live.previewFailed')}</span>{page === 'failed' && <button className="btn sm" onClick={() => { setPage(null); retry(n => n + 1) }}><RefreshCw size={13} />{t('market.retry')}</button>}</div>}
       </main>
       <aside className="mk-detail-sidebar">

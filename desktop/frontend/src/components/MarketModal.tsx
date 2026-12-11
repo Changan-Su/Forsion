@@ -93,7 +93,8 @@ registerMessages({
   'market.section.builtinDesc': { zh: 'Forsion 从 skills.sh 收录 · 已核对能装 · {n} 项', en: 'Collected by Forsion from skills.sh · Checked to install · {n} items' },
   'market.section.sourceDesc': { zh: '第三方来源 · 未经审核 · {n} 项', en: 'Third-party source · Unreviewed · {n} items' },
   'market.section.more': { zh: '查看全部 {n} 项', en: 'View all {n}' },
-  'market.section.liveDesc': { zh: 'skills.sh 热门技能 · {n} 项', en: 'Popular skills on skills.sh · {n} entries' },
+  'market.section.liveDesc': { zh: '热门技能 · 安装前核验 · {n} 项', en: 'Popular skills · Verified at install · {n} entries' },
+  'market.live.compatibleCatalog': { zh: '仅筛选适配的已收录技能', en: 'Filter catalog skills by compatibility' },
   'market.section.builtinDescPlain': { zh: 'Forsion 从 skills.sh 收录', en: 'Collected by Forsion from skills.sh' },
   'market.section.builtinUnavailable': { zh: 'skills.sh 的收录暂时读不到，稍后再试。', en: 'Couldn\'t load the skills.sh collection. Try again later.' },
   'market.section.filterLabel': { zh: '按来源', en: 'By source' },
@@ -253,6 +254,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   const [updatable, setUpdatable] = useState<MarketCard[]>([])
   const [detail, setDetail] = useState<MarketDetail | null>(null)
   const [livePreview, setLivePreview] = useState<LiveSkillSelection | null>(null)
+  const liveSummaryCache = useRef(new Map<string, string>()).current
   const previewGeneration = useRef(0)
   useEffect(() => () => { previewGeneration.current++ }, [])
   const closeLivePreview = () => { previewGeneration.current++; setLivePreview(null) }
@@ -1021,7 +1023,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
   }
   const renderLiveResults = (limit?: number) => liveQuery !== null && <>
     <LiveSkillStatus loading={live.loading} error={live.error} retry={live.retry} />
-    {!!liveHits.length && <LiveSkillCards key={liveQuery} hits={liveHits} limit={limit} onSelect={(hit, summary, install) => void selectLive(hit, summary, install)} />}
+    {!!liveHits.length && <LiveSkillCards key={liveQuery} hits={liveHits} limit={limit} summaryCache={liveSummaryCache} onSelect={(hit, summary, install) => void selectLive(hit, summary, install)} />}
   </>
   const liveResults = renderLiveResults()
   const hasLiveResults = liveQuery !== null && (live.loading || live.error || liveHits.length > 0)
@@ -1236,7 +1238,7 @@ export function MarketModal({ onClose, initialQuery, initialItemId, initialDetai
           {skillSectioned && <>{skillChips()}<span className="mk-src-divider" aria-hidden="true" /></>}
           {(!activeSource || (sourceCards.length > 0 && !activeSource.disabled)) && <label className="mk-filter-pill"><span>{t('market.tagLabel')}</span><select aria-label={t('market.tagLabel')} value={tagFilter} onChange={e => setTagFilter(e.target.value)}><option value="">{t('market.tagAllShort')}</option>{[...new Set((activeSource ? sourceCards : skillSectioned ? [...catalog, ...sourceSkillGroups.flatMap((g) => g.items)] : catalog).flatMap(c => shownTags(c)))].sort().map(tag => <option key={tag} value={tag}>{tag}</option>)}</select><ChevronDown size={13} aria-hidden="true" /></label>}
           {activeSource ? <SourceInfoRow source={activeSource} catalog={sourceCat} live={liveSource && liveSupported} pluginName={sourcePlugin ? pluginDisplayName(sourcePlugin, locale) : undefined} onRefresh={() => { void loadSource(activeSource.id, true); if (liveSource) live.retry() }} onToggle={onToggleSource} onRemove={onRemoveSource} /> : <>
-          <button type="button" className="mk-filter-chip" aria-pressed={compatibleOnly} data-market-compat-filter onClick={() => setCompatibleOnly(!compatibleOnly)}><Check size={13} aria-hidden="true" />{t('market.compatibleOnly')}</button>
+          <button type="button" className="mk-filter-chip" aria-pressed={compatibleOnly} data-market-compat-filter onClick={() => setCompatibleOnly(!compatibleOnly)}><Check size={13} aria-hidden="true" />{t(liveSupported && (tab === 'skill' || liveFallback) ? 'market.live.compatibleCatalog' : 'market.compatibleOnly')}</button>
           <span className="mk-filter-version">Forsion {appVersion}</span>
           </>}
         </div>}
