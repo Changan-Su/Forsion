@@ -71,6 +71,9 @@
   resize: none;
   field-sizing: content;
   min-height: calc(var(--ui-line-body) * 2);
+  /* 自动增高但封顶:画布里定高的卡,超长正文把 Agent / 动作挤出卡外(滚轮在画布上是平移,滚不到)。超出后框内滚动 */
+  max-height: calc(var(--ui-line-body) * 12);
+  overflow-y: auto;
   border: 0;
   border-radius: 0;
   background: transparent;

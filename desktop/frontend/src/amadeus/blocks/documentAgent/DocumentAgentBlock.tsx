@@ -74,7 +74,7 @@ function CopyButton({ text }: { text: string }): ReactElement | null {
         timer.current = setTimeout(() => setCopied(false), 1500)
       }).catch(() => {})
     }}>
-    {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}{t(copied ? 'docagent.copied' : 'docagent.copy')}
+    {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}<span aria-live="polite">{t(copied ? 'docagent.copied' : 'docagent.copy')}</span>
   </button>
 }
 
