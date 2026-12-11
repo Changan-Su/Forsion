@@ -2,7 +2,7 @@
  * 「让 Tangu 适配」主进程这一半(addonRebase.ts)不靠模型的单测:手做的「诚实 / 作弊」副本喂给核对,每条都带负对照。
  * 沙箱是桩:副本里的 hooks.json 就是它「在沙箱里打开视图后看到的挂接」,commands.json 是命令 → 返回值(没有的命令 = 宿主那句 no command)。
  */
-import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { cp, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -653,11 +653,11 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
     await symlink('/tmp', join(s.dir, 'link'))
     await expect(s.rb.storeReinstall(req())).rejects.toThrow(/fingerprinted/)
     await rm(join(s.dir, 'link'))
-    // 留底槽写不进去(作业目录建不了):报 untouched(商店那边「不知道」时据此照旧原地装),目录原样
+    // 留底槽写不进去(作业目录建不了):报 slot(不是 untouched:商店那边「不知道」时也不回落原地装),目录原样
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       const { chmod } = await import('node:fs/promises')
       await chmod(join(s.home, 'addon-rebase'), 0o500)
-      try { await expect(s.rb.storeReinstall(req())).rejects.toMatchObject({ code: 'untouched' }) } finally { await chmod(join(s.home, 'addon-rebase'), 0o755) }
+      try { await expect(s.rb.storeReinstall(req())).rejects.toMatchObject({ code: 'slot' }) } finally { await chmod(join(s.home, 'addon-rebase'), 0o755) }
     }
     expect(await addonFolderDigest(s.dir)).toBe(before)
     expect((await s.rb.list()).length).toBe(n)
@@ -723,6 +723,97 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
         expect(await addonFolderDigest(s.dir)).toBe(s.storeDigest)
       }
     }
+  })
+  // ── B1 收尾(12-11 独立评审的 P2)──
+  it('记录读不全(unknown)+ 留底槽写不进:商店装(writeStorePlugin × 真作业记录)报错、目录不动、没留作业;负对照:槽写得进就照常留底', async () => {
+    if (process.platform === 'win32' || process.getuid?.() === 0) return
+    const { chmod } = await import('node:fs/promises')
+    for (const writable of [false, true]) {
+      const s = await adapted()
+      // 那次换上的作业没了、只剩一份读不出的 job.json(读失败 ≠ 空)→ 新实例载入后是 unknown;装着的是手改过的那份
+      await rm(join(s.home, 'addon-rebase', s.j.id), { recursive: true })
+      await mkdir(join(s.home, 'addon-rebase', '0123456789abcdef'), { recursive: true })
+      await writeFile(join(s.home, 'addon-rebase', '0123456789abcdef', 'job.json'), '{ not json')
+      await put(s.dir, { 'hand-edit.js': 'x' })
+      const rb2 = createAddonRebase(s.deps); await rb2.ready()
+      expect(await rb2.storeRecord(FOLDER)).toBe('unknown')
+      const before = await addonFolderDigest(s.dir)
+      const zip = new JSZip()
+      for (const [n, t] of Object.entries(STORE)) zip.file(n, t)
+      const buf = Buffer.from(await zip.generateAsync({ type: 'nodebuffer' }))
+      const keeps: boolean[] = []
+      if (!writable) await chmod(join(s.home, 'addon-rebase'), 0o500)
+      try {
+        const run = writeStorePlugin({ buf, dest: s.dir, slug: FOLDER, keepBefore: async (r) => { keeps.push(r) }, rebase: rb2, isBuiltin: () => false })
+        if (!writable) {
+          await expect(run).rejects.toMatchObject({ code: 'slot' })
+          expect(await addonFolderDigest(s.dir)).toBe(before) // 没回落原地解压:手改的那份原样
+          expect(keeps).toEqual([])
+        } else {
+          expect((await run).kept).toBeTruthy()
+          expect(await addonFolderDigest(s.dir)).toBe(s.storeDigest)
+        }
+      } finally { await chmod(join(s.home, 'addon-rebase'), 0o755) }
+      expect(await dots(s.plugins)).toEqual([])
+    }
+  })
+  it('插件拓展关着:启动 ready() 只删重装暂存目录、收拾带 txn 的作业;别的作业(核过了的、超过 2 次的底、7 天前的)job.json 与留底逐字节不变,list / swapped 也不写;开关后来打开,第一次载入补上降回重核和清扫', async () => {
+    const s = await adapted()
+    const root = join(s.home, 'addon-rebase')
+    const jobPath = (id: string): string => join(root, id, 'job.json')
+    const readJob = async (id: string): Promise<RebaseJob> => JSON.parse(await readFile(jobPath(id), 'utf8'))
+    // 一条做到一半的重装(txn;装着的那份已挪进它的底、原位空着)
+    const r = await s.rb.storeReinstall(req())
+    if (!r.kept) throw new Error('not kept')
+    const F = r.jobId
+    const fRaw = await readJob(F)
+    await writeFile(jobPath(F), JSON.stringify({ ...fRaw, txn: { op: 'swap', at: Date.now() }, phase: 'dismissed', swap: undefined }))
+    await rm(s.dir, { recursive: true })
+    // 照着 A(换上那次)克隆:B / C 更早换上(第三次起的底按规矩该清);D 核过了(ready);E 7 天前结束
+    const A = s.j.id
+    const aRaw = await readJob(A)
+    const clone = async (id: string, patch: Partial<RebaseJob>): Promise<void> => {
+      await cp(join(root, A), join(root, id), { recursive: true })
+      await writeFile(jobPath(id), JSON.stringify({ ...aRaw, id, ...patch }))
+    }
+    const [B, C, D, E] = ['b000000000000001', 'c000000000000001', 'd000000000000001', 'e000000000000001']
+    await clone(B, { swap: { ...aRaw.swap!, at: aRaw.swap!.at - 1000 } })
+    await clone(C, { swap: { ...aRaw.swap!, at: aRaw.swap!.at - 2000 } })
+    await clone(D, { phase: 'ready', swap: undefined })
+    await clone(E, { phase: 'dismissed', swap: undefined, updatedAt: 1 })
+    const stage = `.${FOLDER}.reinstall-0a1b2c3d`
+    await put(join(s.plugins, stage), { 'main.js': 'half' })
+    const snap = async (id: string): Promise<Record<string, string>> => {
+      const out: Record<string, string> = {}
+      const walk = async (d: string, rel: string): Promise<void> => {
+        for (const e of await readdir(d, { withFileTypes: true })) {
+          const p = join(d, e.name), k = rel ? `${rel}/${e.name}` : e.name
+          if (e.isDirectory()) await walk(p, k); else out[k] = await readFile(p, 'utf8')
+        }
+      }
+      await walk(join(root, id), '')
+      return out
+    }
+    const before = Object.fromEntries(await Promise.all([A, B, C, D, E].map(async (id) => [id, await snap(id)] as const)))
+    let on = false
+    const rb = createAddonRebase({ ...s.deps, addonsEnabled: () => on })
+    await rb.ready()
+    await rb.list(); await rb.swapped()
+    // 必要的两件做了
+    expect(await readdir(s.plugins)).not.toContain(stage)
+    expect((await readJob(F)).txn).toBeUndefined()
+    expect(await addonFolderDigest(s.dir)).toBe(s.j.verify!.copyDigest) // 适配的那份挪回原位
+    // 别的一个字节没动
+    for (const id of [A, B, C, D, E]) expect({ id, files: await snap(id) }).toEqual({ id, files: before[id] })
+    // 开关打开:第一次载入补上(核过了 → 重核;第三次起的底清掉;7 天前的作业删掉);没重核前换不上
+    on = true
+    const listed = await rb.list()
+    expect(listed.find((x) => x.id === D)).toMatchObject({ phase: 'running', reverify: true })
+    expect((await readJob(D)).reverify).toBe(true)
+    expect(listed.find((x) => x.id === C)?.swap?.backupPruned).toBe(true)
+    await expect(lstat(join(root, C, 'backup'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(lstat(join(root, E))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await rb.swap(D)).toMatchObject({ ok: false, code: 'not-ready' })
   })
   it('文件夹锁:同一个键一个接一个,不同键不挡', async () => {
     const lock = createFolderLock()

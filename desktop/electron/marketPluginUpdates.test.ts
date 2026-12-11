@@ -1,13 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod } from 'node:fs/promises'
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, rename, symlink, lstat, chmod, truncate } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { createMarketPluginUpdater, type MarketUpdateItem } from './marketPluginUpdates'
 import { compareMarketVersions, type MarketPluginType } from '../shared/marketPluginUpdates'
-import { MARKET_MANIFEST, marketItemDir } from './marketInstall'
+import { MARKET_MANIFEST, marketItemDir, storeKeepBefore, writeStorePlugin } from './marketInstall'
 
 const homes: string[] = []
 afterEach(async () => { await Promise.all(homes.splice(0).map((h) => rm(h, { recursive: true, force: true }))) })
@@ -291,10 +291,82 @@ it('keeping the adapted copy fails (version store unwritable): with replace the 
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const run = f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
     if (replace) await expect(run).rejects.toThrow(/could not be kept/)
-    else await expect(run).resolves.toBeUndefined()
+    else await expect(run).resolves.toEqual({ kept: false, why: 'failed' })
     warn.mockRestore()
     expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
   }
+})
+// ── B1 follow-up (independent review P2, 12-11): with `replace` the caller learns whether the adapted copy was kept ──
+const storeTree = async (home: string): Promise<string[]> => {
+  const root = join(home, '.plugin-versions', 'amadeus-plugin', 'test-plugin')
+  const out: string[] = []
+  const walk = async (d: string, rel: string): Promise<void> => {
+    for (const e of await readdir(d, { withFileTypes: true }).catch(() => [])) {
+      const p = join(d, e.name), r = rel ? `${rel}/${e.name}` : e.name
+      if (e.isDirectory()) await walk(p, r); else out.push(`${r}=${await readFile(p, 'utf8').catch(() => '?')}`)
+    }
+  }
+  await walk(root, '')
+  return out.sort()
+}
+it('replace + not kept because of a read error (the folder can\'t be walked / the manifest can\'t be read): the install stops, nothing moves; without replace it is skipped as before', async () => {
+  if (process.platform === 'win32' || process.getuid?.() === 0) return
+  for (const broken of ['walk', 'manifest'] as const) {
+    for (const replace of [true, false]) {
+      const f = await catalogFixture()
+      const sub = join(f.target, 'locked')
+      if (broken === 'walk') { await mkdir(sub); await writeFile(join(sub, 'x.js'), 'x'); await chmod(sub, 0o000) }
+      else await writeFile(join(f.target, 'manifest.json'), '{ not json')
+      const before = await storeTree(f.home)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const run = f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', replace))
+        if (replace) await expect(run).rejects.toThrow(/could not be kept/)
+        else await expect(run).resolves.toEqual({ kept: false, why: broken === 'walk' ? 'unreadable' : 'not-installed' })
+      } finally { warn.mockRestore(); if (broken === 'walk') await chmod(sub, 0o755) }
+      expect(await storeTree(f.home)).toEqual(before)
+      expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('old')
+    }
+  }
+})
+it('replace + not kept by rule (over the size cap / a version that can\'t name a store folder): goes on as on main and says why; a same-version call with replace stops (the versions disagree)', async () => {
+  // over the cap: a sparse file reports > 200 MB without using the disk
+  {
+    const f = await catalogFixture()
+    await truncate(join(f.target, 'big.bin'), 201 * 1024 * 1024).catch(async () => { await writeFile(join(f.target, 'big.bin'), ''); await truncate(join(f.target, 'big.bin'), 201 * 1024 * 1024) })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', true))).resolves.toEqual({ kept: false, why: 'too-big' })
+    expect(warn.mock.calls.flat().join(' ')).toMatch(/not kept \(larger than/)
+    warn.mockRestore()
+    expect(await storeTree(f.home)).toEqual([])
+  }
+  // a version string the store can't use as a folder name (the update manifest check refuses it too)
+  {
+    const f = await catalogFixture()
+    await writeFile(join(f.target, 'manifest.json'), JSON.stringify({ id: 'different-id', version: '1.0.0.1', apiVersion: 1 }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.1.0', true))).resolves.toEqual({ kept: false, why: 'version' })
+    warn.mockRestore()
+  }
+  // same version with replace: never silently skipped
+  {
+    const f = await catalogFixture()
+    await expect(f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.0', true))).rejects.toThrow(/same version/)
+    await expect(f.updater.exclusive(() => f.updater.keepBeforeInstall('amadeus-plugin', 'test-plugin', '1.0', false))).resolves.toEqual({ kept: false, why: 'same-version' })
+  }
+})
+it('manual install wiring (storeKeepBefore × writeStorePlugin × the real keepBeforeInstall): the Store listing still says the installed version, the package says 1.1.0 → the adapted copy is kept under 1.0.0', async () => {
+  const f = await catalogFixture()
+  const addon = (version: string) => ({ id: 'different-id', version, apiVersion: 1, extends: { id: 'flashcards' } })
+  await writeFile(join(f.target, 'manifest.json'), JSON.stringify(addon('1.0.0'))); await writeFile(join(f.target, 'main.js'), 'adapted')
+  const buf = await new JSZip().file('manifest.json', JSON.stringify(addon('1.1.0'))).file('main.js', 'store 1.1.0').generateAsync({ type: 'nodebuffer' })
+  const rebase = { storeRecord: async () => 'adapted' as const, storeReinstall: async () => { throw new Error('not a reinstall') } }
+  await f.updater.exclusive(() => writeStorePlugin({
+    buf, dest: f.target, slug: 'test-plugin', rebase, isBuiltin: () => false,
+    keepBefore: storeKeepBefore(f.updater.keepBeforeInstall, 'amadeus-plugin', 'test-plugin', '1.0.0' /* stale listing */),
+  }))
+  expect(await readFile(join(kept(f.home, 'amadeus-plugin', 'test-plugin', '1.0.0'), 'main.js'), 'utf8')).toBe('adapted')
+  expect(await readFile(join(f.target, 'main.js'), 'utf8')).toBe('store 1.1.0')
 })
 it('a kept version this Forsion cannot run is listed as incompatible and refused', async () => {
   const f = await catalogFixture()
