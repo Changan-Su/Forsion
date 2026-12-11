@@ -1,6 +1,7 @@
-param([int]$OwnerPid, [ValidateSet('hide','show','close')][string]$Operation)
+param([int]$OwnerPid, [ValidateSet('hide','show','close')][string]$Operation, [string]$ParentLabels, [string]$ActionLabels)
 
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or
     $env:GITHUB_WORKFLOW -ne 'probe-windows-plugin-desktop' -or $env:GITHUB_JOB -ne 'native-plugin') {
   throw 'The notification-area probe requires the dedicated GitHub-hosted Windows desktop.'
@@ -34,7 +35,7 @@ function Named-Child($container, [string]$name) {
     foreach ($child in $container.FindAll([Windows.Automation.TreeScope]::Descendants,
         [Windows.Automation.Condition]::TrueCondition)) {
       $value = $child.Current
-      if (!$value.IsOffscreen -and !$value.BoundingRectangle.IsEmpty -and $value.Name.Trim() -eq $name) {
+      if (!$value.IsOffscreen -and !$value.BoundingRectangle.IsEmpty -and ([string]$value.Name).Trim() -eq $name) {
         return $child
       }
     }
@@ -61,7 +62,7 @@ function Read-Elements($container) {
 function Save-Diagnostics([string]$label, [object[]]$Windows) {
   $dir = Join-Path $PWD 'outputs/desktop-window-native'
   $data = @($Windows | ForEach-Object { Read-Elements $_ })
-  ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -LiteralPath (Join-Path $dir ($label + '.json'))
+  ConvertTo-Json -InputObject $data -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath (Join-Path $dir ($label + '.json'))
   $bounds = [System.Windows.Forms.SystemInformation]::VirtualScreen
   $bitmap = [Drawing.Bitmap]::new($bounds.Width,$bounds.Height)
   try {
@@ -136,18 +137,14 @@ if (!$icon) {
 Click-Item $icon $icon.Current.ProcessId -Right
 Start-Sleep -Milliseconds 500
 $menuWindows = @(Owned-Windows $OwnerPid)
-$menu = Search-Windows $menuWindows @('Desktop windows')
+$menu = Search-Windows $menuWindows ($ParentLabels -split '\|')
 if (!$menu) {
   Save-Diagnostics ("tray-" + $Operation + "-menu") $menuWindows
   throw 'Native Forsion tray menu does not expose Desktop windows.'
 }
 Move-ToItem $menu $OwnerPid
 Start-Sleep -Milliseconds 600
-$labels = switch ($Operation) {
-  'hide' { @('Hide all for now') }
-  'show' { @('Show all') }
-  'close' { @('Close "dw-probe · Pet"', 'Close "dw-probe"') }
-}
+$labels = $ActionLabels -split '\|'
 $item = Search-Windows @(Owned-Windows $OwnerPid) $labels
 if (!$item) {
   Save-Diagnostics ("tray-" + $Operation + "-submenu") @(Owned-Windows $OwnerPid)

@@ -78,33 +78,41 @@ async function verifyWin11Switcher(app, petId) {
   }
 }
 
-async function verifyWindowsTray(app, petId) {
+async function verifyWindowsTray(app, win, petId) {
   const run = promisify(execFile)
   const evidence = path.join(ROOT, 'outputs/desktop-window-native', 'plugin-tray.json')
-  const owner = await app.evaluate(({ BrowserWindow }, id) => {
-    const main = BrowserWindow.getAllWindows().find(window => window.id !== id && !window.getParentWindow())
-    const wasVisible = main?.isVisible()
-    main?.hide()
-    return { main: main?.id, wasVisible, pid: process.pid }
-  }, petId)
-  const state = () => app.evaluate(({ BrowserWindow }, id) => {
+  const owner = await app.evaluate(({ BrowserWindow }, { id, url }) => {
+    const main = BrowserWindow.getAllWindows().find(window => window.id !== id && window.webContents.getURL() === url)
+    if (!main) throw new Error('Could not resolve the genuine main window')
+    const wasVisible = main.isVisible()
+    main.hide()
+    return { main: main.id, wasVisible, pid: process.pid }
+  }, { id: petId, url: win.url() })
+  const state = () => app.evaluate(({ BrowserWindow }, { id, mainId }) => {
     const pet = BrowserWindow.fromId(id)
-    return { exists: !!pet, visible: pet?.isVisible() ?? false, hwnd: pet?.getNativeWindowHandle().readBigUInt64LE().toString() }
-  }, petId)
+    return { exists: !!pet, visible: pet?.isVisible() ?? false, hwnd: pet?.getNativeWindowHandle().readBigUInt64LE().toString(),
+      mainVisible: BrowserWindow.fromId(mainId)?.isVisible() ?? false }
+  }, { id: petId, mainId: owner.main })
   const start = await state()
   const observed = []
+  const labels = {
+    hide: 'Hide all for now|暂时全部藏起来',
+    show: 'Show all|全部显示',
+    close: 'Close "dw-probe · Pet"|Close "dw-probe"|关闭「dw-probe · Pet」|关闭「dw-probe」',
+  }
   try {
     for (const operation of ['hide', 'show', 'close']) {
       const { stdout } = await run('powershell.exe', [
         '-NoProfile', '-NonInteractive', '-STA', '-File', path.join(__dirname, 'lib/plugin-windows-tray.ps1'),
-        '-OwnerPid', String(owner.pid), '-Operation', operation,
+        '-OwnerPid', String(owner.pid), '-Operation', operation, '-ParentLabels', 'Desktop windows|桌面小窗', '-ActionLabels', labels[operation],
       ], { windowsHide: true, timeout: 21000 })
       await pause(250)
       observed.push({ ...JSON.parse(stdout), ...await state() })
     }
     check('real tray clicks hide, show and close the same visible plugin window with the main window hidden',
-      start.visible && observed[0].exists && !observed[0].visible && observed[0].hwnd === start.hwnd &&
-      observed[1].visible && observed[1].hwnd === start.hwnd && !observed[2].exists, JSON.stringify(observed))
+      start.visible && !start.mainVisible && observed.every(state => !state.mainVisible) && observed[0].exists &&
+      !observed[0].visible && observed[0].hwnd === start.hwnd && observed[1].visible &&
+      observed[1].hwnd === start.hwnd && !observed[2].exists, JSON.stringify(observed))
   } finally {
     fs.writeFileSync(evidence, JSON.stringify({ start, observed }, null, 2))
     if (owner.wasVisible) await app.evaluate(({ BrowserWindow }, id) => BrowserWindow.fromId(id)?.showInactive(), owner.main)
@@ -433,7 +441,7 @@ async function main() {
     await win.waitForFunction(() => !!window.__dw?.['dw-probe']?.ctx?.workspace?.open, null, { timeout: 30000 })
     if (process.env.FORSION_PLUGIN_WINDOWS_SHELL_ONLY === '1') {
       const trayPet = await wopen('dw-probe', { layer: { float: 'desktop' }, form: 'bare', key: 'tray', size: { width: 120, height: 120 } })
-      await verifyWindowsTray(app, trayPet.window?.id ?? (await desktopWins())[0]?.id)
+      await verifyWindowsTray(app, win, trayPet.window?.id ?? (await desktopWins())[0]?.id)
     }
     const rq = await wopen('dw-probe', { layer: { float: 'desktop' }, form: 'bare', key: 'q', size: { width: 120, height: 120 } })
     await pause(800)
