@@ -80,18 +80,24 @@ async function activate(pid, hwnd, otherOwnedPid) {
   ].join('\n'))
 }
 
-async function pressBoth(pid, hwnd) {
+async function pressBoth(pid, hwnd, interruption = '') {
   await native(targetGuard(pid, hwnd) + [
     "if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Refusing keys outside the owned foreground.' }",
     // Chromium derives KeyboardEvent.code from the scan code and extended bit.
     '[QA.Probe]::keybd_event(0xa2,0x1d,0,[IntPtr]::Zero)',
     'try {',
+    ...(interruption === 'KeyC' ? [
+      '  [QA.Probe]::keybd_event(0x43,0x2e,0,[IntPtr]::Zero)',
+      '  [QA.Probe]::keybd_event(0x43,0x2e,2,[IntPtr]::Zero)',
+    ] : []),
+    ...(interruption === 'ShiftLeft' ? ['  [QA.Probe]::keybd_event(0xa0,0x2a,0,[IntPtr]::Zero)'] : []),
     '  Start-Sleep -Milliseconds 70',
     "  if ([QA.Probe]::GetForegroundWindow() -ne $window) { throw 'Focus changed before the second Control.' }",
     '  [QA.Probe]::keybd_event(0xa3,0x1d,1,[IntPtr]::Zero)',
     '  Start-Sleep -Milliseconds 100',
     '} finally {',
     '  [QA.Probe]::keybd_event(0xa3,0x1d,3,[IntPtr]::Zero)',
+    ...(interruption === 'ShiftLeft' ? ['  [QA.Probe]::keybd_event(0xa0,0x2a,2,[IntPtr]::Zero)'] : []),
     '  [QA.Probe]::keybd_event(0xa2,0x1d,2,[IntPtr]::Zero)',
     '}',
   ].join('\n'))
@@ -114,13 +120,13 @@ function diagnostics() {
   })
 }
 
-async function until(read, expected, what, timeout = 14000) {
+async function until(read, expected, what, timeout = 14000, interval = 130) {
   const end = Date.now() + timeout
   let observation
   do {
     observation = await read()
     if (expected(observation)) return observation
-    await sleep(130)
+    await sleep(interval)
   } while (Date.now() < end)
   throw new Error(what + ': ' + JSON.stringify(observation))
 }
@@ -143,7 +149,7 @@ async function main() {
     await win.evaluate(() => {
       window.__qa25 = { events: [], global: [], keys: [], trace: [] }
       const observeKey = (event) => {
-        if (event.key !== 'Control') return
+        if (!['ControlLeft', 'ControlRight', 'KeyC', 'ShiftLeft'].includes(event.code)) return
         const data = { type: event.type, code: event.code, location: event.location, trusted: event.isTrusted,
           ctrl: event.ctrlKey, alt: event.altKey, shift: event.shiftKey, meta: event.metaKey, repeat: event.repeat,
           focused: document.hasFocus(), consumed: false }
@@ -211,8 +217,34 @@ async function main() {
       const foreground = await focusedTarget(owner, fixture)
       return { sourceHwnd: fixture.hwnd, expectedHwnd: owner.hwnd, foreground, ...global }
     })
+    for (const interruption of ['KeyC', 'ShiftLeft']) {
+      await scenario('forsion-foreground-interrupted-' + interruption, async () => {
+        await activate(owner.pid, owner.hwnd, notepad.pid)
+        await textarea.focus()
+        await pressBoth(owner.pid, owner.hwnd, interruption)
+        await sleep(500)
+        const local = await read()
+        const keys = local.keys.filter((key) => key.type === 'keydown')
+        assert.deepEqual(keys.map(({ code }) => code), ['ControlLeft', interruption, 'ControlRight'])
+        assert.ok(keys.every(({ trusted, focused }) => trusted && focused))
+        assert.deepEqual(local.events, [])
+        assert.deepEqual(local.global, [])
+        return local
+      })
+    }
+    await scenario('helper-exits-after-unbind', async () => {
+      const processIds = () => ps("Get-Process -Name 'windows-bridge-" + helperSha.slice(0, 12)
+        + "' -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id; exit 0")
+      const before = await processIds()
+      assert.match(before, /^[0-9]+$/)
+      await win.evaluate(() => window.tangu.appRefs.setGlobalHotkey(''))
+      const updated = await until(diagnostics, (result) => result?.hotkeySubscribers === 0, 'The product must close its hotkey subscription')
+      const started = Date.now()
+      await until(processIds, (ids) => !ids, 'The unsubscribed helper must exit', 85_000, 1_000)
+      return { helperPid: Number(before), subscribers: updated.hotkeySubscribers, idleMs: Date.now() - started }
+    })
     assert.deepEqual(failures, [], 'Native product Ctrl-pair routes failed')
-    console.log('2/2 native product Ctrl-pair routes passed')
+    console.log('5/5 native product Ctrl-pair and helper lifecycle scenarios passed')
   } finally {
     if (notepad) notepad.kill()
     await ctx.close()
