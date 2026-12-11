@@ -1,6 +1,6 @@
 // ⌘P 快速查找右栏:笔记 / 多维表 / 图片 / PDF / 文本的预览(12-11)。真 Electron + 桩引擎 + 临时库。断言:
 //  A 只有名称结果(没有「对话内容」)时面板也放宽、出预览栏
-//  B 选中笔记 → 渲染正文;正文里的 [[双链]] 悬停不弹全局浮卡;焦点一直在输入框
+//  B 选中笔记 → 渲染正文;正文里的 [[双链]] 悬停不弹全局浮卡;焦点一直在输入框;预览完盘上的 .md 一个字节没变(只读,不迁移)
 //  C 选中多维表 → 列名 + 行;选中图片 → <img> 真画出来;选中 PDF → 第一页画到 canvas 上(有非白像素);选中文本 → 原文
 //  D 选中不能预览的文件(.zip)→ 栏留着写「暂不支持」,面板宽度不跳
 //  E 一路按方向键走过去,不会为每一行都读一遍文件(停手才读)
@@ -54,12 +54,15 @@ const rep = U.makeReporter()
 const { check } = rep
 
 ;(async () => {
+  let vaultDir = ''
+  const NOTE = '# 预览笔记\n\n这是一篇用来看预览的笔记,里面有一个双链 [[预览另一篇]]。\n\n- 第一条\n- 第二条\n'
   const { app, win, close } = await U.launch({
     tag: 'qfpreview',
     fixtures: { agents: [], sessions: [] },
     beforeLaunch: ({ vault }) => {
+      vaultDir = vault
       const put = (rel, data) => { fs.mkdirSync(path.dirname(path.join(vault, rel)), { recursive: true }); fs.writeFileSync(path.join(vault, rel), data) }
-      put('预览/预览笔记.md', '# 预览笔记\n\n这是一篇用来看预览的笔记,里面有一个双链 [[预览另一篇]]。\n\n- 第一条\n- 第二条\n')
+      put('预览/预览笔记.md', NOTE)
       put('预览/预览另一篇.md', '另一篇。\n')
       put('预览/预览任务表.db', JSON.stringify(DB))
       put('预览/预览图片.png', png(64, 40, [220, 80, 40]))
@@ -113,6 +116,7 @@ const { check } = rep
       check('B3 预览里悬停双链不弹全局浮卡', await win.locator('.amx-hoverprev').count() === 0)
     } else rep.note('B3', '预览里没渲染出 .wikilink 节点(只读编辑器不画双链部件时无从悬停)')
     await win.mouse.move(5, 5)
+    check('B4 预览完笔记文件原样(只读)', fs.readFileSync(path.join(vaultDir, '预览/预览笔记.md'), 'utf8') === NOTE)
 
     // ── C ──
     check('C0 走到多维表', await selectRow('预览任务表'))

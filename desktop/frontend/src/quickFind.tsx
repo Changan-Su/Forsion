@@ -115,6 +115,8 @@ export function lastTurns(msgs: Pick<MessageRecord, 'id' | 'role' | 'content'>[]
 }
 
 type Turns = ReturnType<typeof lastTurns>
+/** 选中停留这么久才去拉预览(quickFindPreview.tsx 的 SETTLE_MS 同值)。 */
+const PREVIEW_SETTLE_MS = 140
 /** 会话预览:正文命中(带 q 高亮、⌘↵ 跳到命中那条)与名称命中(无高亮、⌘↵ = 新标签)共用。 */
 function ContentPreview({ hit, q, jump }: { hit: Pick<SessionSearchHit, 'id' | 'title'>; q: string; jump: boolean }) {
   const { t } = useI18n()
@@ -122,15 +124,16 @@ function ContentPreview({ hit, q, jump }: { hit: Pick<SessionSearchHit, 'id' | '
   useEffect(() => {
     let live = true
     const target = targetForSession(hit.id)
-    void listMessages(target, hit.id, CHAT_PAGE_SIZE).then(async rows => {
+    // 停手才拉:方向键一路走过最近会话时不为每一行都发一次 listMessages(Codex 评审)。
+    const timer = setTimeout(() => void listMessages(target, hit.id, CHAT_PAGE_SIZE).then(async rows => {
       if (!live) return
       // Dense tool-only stretches may span the small tail. Preserve the original
       // three-turn preview in that case, without downloading 200 rows for every hit.
       const users = rows.filter(m => m.role === 'user' && m.content?.trim())
       if (rows.length === CHAT_PAGE_SIZE && users.length < 3) rows = await listMessages(target, hit.id, 200)
       if (live) setTurns({ id: hit.id, turns: lastTurns(rows) })
-    }).catch(() => {})
-    return () => { live = false }
+    }).catch(() => {}), PREVIEW_SETTLE_MS)
+    return () => { live = false; clearTimeout(timer) }
   }, [hit.id])
   return (
     <div className="amx-qf-preview" data-testid="qf-preview">
