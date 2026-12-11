@@ -242,14 +242,14 @@ async function main() {
     }
     driver = await rawWorker({ inspectBitmap: true })
 
-    async function stage(mode, providerCommand, availableMs = 15000) {
+    async function stage(mode, providerCommand, availableMs = 15000, originalText = prior) {
       const target = (await editorStatus('seed')).target
       await remove('provider.render')
       await remove('provider.rendered')
       const seeded = Number(await provider(providerCommand, 'provider.seed'))
       const before = await nativeContents()
       const dibBefore = await read('provider.dib-bytes').catch(() => '')
-      assert.equal(before.text, prior)
+      assert.equal(before.text, originalText)
       assert.deepEqual((await driver.call({ op: 'front' })).front, target)
       const sentAt = Date.now()
       const result = await driver.call({ op: 'insert', target, text: transcript, quiet: 0.08, maxWait: 2, deadline: sentAt + availableMs })
@@ -284,6 +284,14 @@ async function main() {
       assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
       assert.equal(data.after.dibHash, data.before.dibHash)
       assert.equal(data.after.text, prior)
+    })
+
+    await runCase('a WinForms clipboard image survives Ctrl+V and clipboard restore', async () => {
+      const data = await stage('winforms', 'winforms', 15000, '')
+      assert.deepEqual({ type: data.before.type, pixels: data.before.pixels }, { type: 7, pixels: 'FFFF0000:FF00FF00' })
+      assert.equal(data.editor, transcript)
+      assert.deepEqual(data.result, { outcome: 'pasted', restored: true })
+      assert.deepEqual({ type: data.after.type, pixels: data.after.pixels }, { type: data.before.type, pixels: data.before.pixels })
     })
 
     await runCase('unreadable delayed Windows format offers Copy without writing', async () => {

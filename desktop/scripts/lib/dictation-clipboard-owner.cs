@@ -86,6 +86,16 @@ public sealed class DictationClipboardOwner : NativeWindow, IDisposable
     {
         declining = mode == "unavailable";
         delay = waitMs;
+        if (mode == "winforms")
+        {
+            using (var image = new Bitmap(4, 4, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            {
+                image.SetPixel(0, 0, Color.Red);
+                image.SetPixel(3, 3, Color.Lime);
+                Clipboard.SetImage(image);
+            }
+            return;
+        }
         Open();
         try
         {
