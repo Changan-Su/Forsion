@@ -6393,9 +6393,13 @@ app.whenReady().then(async () => {
   ipcMain.on('window:miniReady', (e) => {
     const m = isTrustedSender(e) ? miniBySender(e.sender) : undefined
     if (m?.target) e.sender.send('window:miniTarget', { ...m.target, gen: m.gen })
-    if (m?.initialVisibility) {
-      m.freeResize?.waitForInitialPaint(() => {
+    if (m?.initialVisibility && m.freeResize) {
+      const contents = e.sender
+      const throttled = contents.getBackgroundThrottling()
+      contents.setBackgroundThrottling(false)
+      m.freeResize.waitForInitialPaint(() => {
         if (m.win.isDestroyed()) return
+        if (!contents.isDestroyed()) contents.setBackgroundThrottling(throttled)
         const visibility = m.initialVisibility
         m.initialVisibility = undefined
         if (visibility === 'focus') present(m.win)

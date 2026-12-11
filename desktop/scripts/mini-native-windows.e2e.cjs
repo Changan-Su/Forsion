@@ -30,7 +30,19 @@ async function main() {
       env:{...process.env,TANGU_HOME:home,TANGU_BACKEND_URL:stub.url,FORSION_TEST_DESKTOP:'',TANGU_HARNESS_QUIET:'0'}})
     const win=await app.firstWindow()
     check('real application exits onboarding',await skipOnboarding(win))
-    if (process.env.FORSION_MINI_STATIONARY_ONLY==='1') await win.evaluate(()=>localStorage.setItem('forsion_theme_pref','light'))
+    if (process.env.FORSION_MINI_STATIONARY_ONLY==='1') {
+      await win.evaluate(()=>localStorage.setItem('forsion_theme_pref','light'))
+      await app.evaluate(({ BrowserWindow, ipcMain })=>{
+        const records=globalThis.__startupMiniTrace=[]
+        for (const channel of ['window:miniReady','window:miniFreeResizePainted']) {
+          ipcMain.prependListener(channel,(event,id)=>{
+            const window=BrowserWindow.fromWebContents(event.sender)
+            if(!window?.webContents.getURL().includes('window=mini')) return
+            records.push({channel,id,time:Date.now(),bounds:window.getContentBounds(),visible:window.isVisible()})
+          })
+        }
+      })
+    }
     const openCalendar=()=>win.evaluate(()=>window.tangu.openMini({spaceId:'calendar'}))
     const waitForMini=async()=>{
       for(let i=0;i<200;i++){
@@ -401,13 +413,19 @@ async function main() {
 
 async function verifyInitialBacking(app,mini,native,captures,check) {
   const card=mini.locator('.mini-card-shell')
-  await mini.waitForFunction(()=>document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:5000})
   const geometry=()=>app.evaluate(({BrowserWindow,screen})=>{
     const window=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
     const client=window.getContentBounds()
     const hwnd=window.getNativeWindowHandle().readBigUInt64LE().toString()
     return {client,hwnd,zoom:window.webContents.getZoomFactor(),scale:screen.getDisplayMatching(client).scaleFactor,visible:window.isVisible()}
   })
+  const bootTrace=await app.evaluate(()=>globalThis.__startupMiniTrace)
+  const startup={...await geometry(),bootTrace,renderer:await mini.evaluate(()=>({
+    innerWidth,innerHeight,visibility:document.visibilityState,zoom:devicePixelRatio,style:document.querySelector('.mini-card-shell')?.getAttribute('style'),
+  }))}
+  fs.writeFileSync(path.join(output,'startup.json'),JSON.stringify(startup,null,2))
+  check('real Mini shows its initial layout inside the prepared backing',
+    startup.visible&&!!startup.renderer.style&&bootTrace.some(item=>item.channel==='window:miniFreeResizePainted'&&!item.visible),startup)
   const backdrop=await app.evaluate(async ({BrowserWindow,screen})=>{
     const window=new BrowserWindow({...screen.getPrimaryDisplay().workArea,frame:false,show:false,backgroundColor:'#161820'})
     await window.loadURL('data:text/html,<body style="margin:0;background:%23161820">')

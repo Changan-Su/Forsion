@@ -3,6 +3,7 @@ import { miniResizeShape } from './miniResizeShape'
 import { growRect, resizeFromEdge, visibleRect, type Rect } from './windowGeometry'
 
 const WAIT_MS = 500
+const INITIAL_WAIT_MS = 1500
 const COVER_WAIT_MS = 250
 const COVER_HOLD_MS = 48
 const same = (a: Rect, b: Rect) =>
@@ -143,9 +144,9 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     if (!retained) return
     return { id: ++sequence, rect: retained.local, viewport: { width: origin.width, height: origin.height } }
   }
-  const arm = (callback: () => void): void => {
+  const arm = (callback: () => void, wait = WAIT_MS): void => {
     clearTimeout(deadline)
-    deadline = setTimeout(callback, WAIT_MS)
+    deadline = setTimeout(callback, wait)
     deadline.unref?.()
   }
   const holdPaint = (current: Gesture, callback: () => void): void => {
@@ -259,7 +260,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         initialPaint = undefined
         compactRetained()
         show()
-      })
+      }, INITIAL_WAIT_MS)
       surface.send(layout)
     },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
