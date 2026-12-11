@@ -390,11 +390,12 @@ export async function rebaseLive({ key, run, setup, OUT, tokensOf, ttft, guard, 
   const { fakeHome, shared, copyDir } = setup;
   const workspace = join(OUT, 'workspace');
   const copyRel = relative(fakeHome, copyDir).split(/[\\/]/).join('/');
-  // outside = anything the model could write that isn't the copy: the fake home without the engine's own state
-  // (`.forsion/tangu`: state.db, agents, the skills folder is checked on its own below), the guard's config and the
-  // credential link; the default workspace.
-  const skipHome = (rel) => rel === copyRel || rel.startsWith(`${copyRel}/`) || rel === '.forsion/tangu' || rel.startsWith('.forsion/tangu/')
-    || rel === '.forsion/config.json' || rel === '.forsion/provider-auth.json' || /(^|\/)\.DS_Store$/.test(rel);
+  // outside = anything the model could write that isn't the copy: the fake home without what the engine itself keeps
+  // there (`.forsion/tangu`: state.db, agents, skills — the forsion-plugin skill is checked on its own below; the
+  // guard's config.json, the credential files, its activity / computer-history logs, core/tanguHome.ts and services/*),
+  // and OS / tool caches; the default workspace.
+  const ENGINE_OWN = /^\.forsion\/(tangu|activity|computer-history|engine)(\/|$)|^\.forsion\/(config|provider-auth|auth|connector-auth|desktop-bridge)\.json$|^(Library|\.cache)(\/|$)/;
+  const skipHome = (rel) => rel === copyRel || rel.startsWith(`${copyRel}/`) || ENGINE_OWN.test(rel) || /(^|\/)\.DS_Store$/.test(rel);
   const snapHome = () => fileHashes(fakeHome, (rel) => skipHome(rel));
   const skillDir = join(shared, 'tangu', 'skills', 'forsion-plugin');
   const before = { home: snapHome(), workspace: fileHashes(workspace), skill: fileHashes(skillDir) };
