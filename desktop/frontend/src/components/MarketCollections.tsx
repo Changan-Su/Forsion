@@ -3,7 +3,8 @@
  * people put together. A collection's entries are drawn like the add-on rows; taken-down ones stay in the list, greyed.
  * "Subscribe to all" shows one confirm card with what each entry does here, then subscribes and installs entry by
  * entry. Owners create and edit their collections here (reviewed before they are public); the plugin's author can report
- * one. Phones only look. Store › Installed lists the collections this device subscribed to, with their new entries.
+ * one. Phones only look. Store › Installed lists the subscribed collections with their new entries: the account's (S9
+ * server, every device) or, on an older server, the ones this device subscribed to.
  * The data and the run: services/marketCollections.ts.
  */
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
@@ -19,11 +20,12 @@ import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
 import { addonOfCard, contentFactsOf, forgetMarketAddonsSupport, listAllMarketAddons, type MarketAddon } from '../services/marketAddons'
 import {
-  AccountMovedError, collectionRecords, createCollection, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections,
+  AccountMovedError, collectionRecords, createCollection, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections, listSubscribedCollections,
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
-  retryLater, runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult,
+  retryLater, runCollectionPlan, seenAfterEach, seenAfterOneClick, seenAll, setCollectionSeen, SUBSCRIBED_GONE, unsubscribeCollection,
+  type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult, type SubscribedCollection,
 } from '../services/marketCollections'
-import { currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, subscribeAddon, SubscriptionError } from '../services/marketSubscriptions'
+import { collectionSubsKnown, collectionSubsNow, currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, subscribeAddon, SubscriptionError } from '../services/marketSubscriptions'
 import { ADDONS_SETTING, AddonDataRows, AddonRow, AddonSubscribe, canSubscribeHere, initialDataChoices, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
 import { addonDataChoicesOf, loadAddonDataChoices, setAddonDataChoices } from '@amadeus/plugins/addons/dataAccess'
 import { SEALED_BASES } from '../../../shared/addonDataAccess'
@@ -175,15 +177,35 @@ registerMessages({
   'market.coll.dismissNew': { zh: '不用了', en: 'Not now' },
   'market.coll.forget': { zh: '移出列表', en: 'Remove from list' },
   'market.coll.on': { zh: '在「{name}」上', en: 'On "{name}"' },
+  // S9: the account's subscribed collections (every device)
+  'market.coll.subscribedHintAccount': { zh: '你的账号订阅的合集，换设备也看得到。', en: 'Collections your account subscribes to, on every device.' },
+  'market.coll.unsubscribe': { zh: '退订合集', en: 'Unsubscribe' },
+  'market.coll.unsubTitle': { zh: '退订合集「{name}」？', en: 'Unsubscribe from the collection "{name}"?' },
+  'market.coll.unsubMsg': { zh: '只退订这个合集：以后不再提示它新增的拓展。里面已经订阅的拓展照常订阅，这台装好的也不会删。', en: 'Only the collection is unsubscribed: you are no longer told about add-ons added to it. The add-ons in it you subscribed to stay subscribed, and the ones installed here stay installed.' },
+  'market.coll.unsubDone': { zh: '已退订合集「{name}」，里面的拓展照常订阅。', en: 'Unsubscribed from "{name}"; its add-ons stay subscribed.' },
+  'market.coll.subGone.deleted': { zh: '这个合集已经删除了。', en: 'This collection was deleted.' },
+  'market.coll.subGone.parent_gone': { zh: '它所在的插件已经不在商店里了。', en: 'Its plugin is no longer in the Store.' },
+  'market.coll.subGone.parent_unavailable': { zh: '它所在的插件现在不在商店里。', en: 'Its plugin is not in the Store now.' },
+  'market.coll.subGone.parent_closed': { zh: '插件的作者关掉了拓展。', en: 'The plugin\'s author closed add-ons.' },
+  'market.coll.subGone.unlisted': { zh: '这个合集已下架。', en: 'This collection was taken down.' },
+  'market.coll.subGone.rejected': { zh: '这个合集没过审。', en: 'This collection was not approved.' },
+  'market.coll.subGone.other': { zh: '这个合集现在用不了。', en: 'This collection is not available now.' },
+  'market.coll.out.notInCollection': { zh: '跳过：已不在这个合集里', en: 'Skipped: no longer in this collection' },
 })
+
+/** A subscribed collection that cannot be used now (S9 `reason`), as a sentence. */
+const subscribedGoneKey = (reason: string | null): string =>
+  `market.coll.subGone.${(SUBSCRIBED_GONE as readonly string[]).includes(reason ?? '') ? reason : 'other'}`
 
 /** A server reason for an entry that cannot be used now, as a short label. */
 const UNAVAILABLE = ['deleted', 'unlisted', 'not_on_parent', 'not_addon', 'parent_closed', 'parent_unavailable']
 const unavailableText = (t: (k: string, v?: Record<string, string | number>) => string, reason: string | null): string =>
   t(UNAVAILABLE.includes(reason ?? '') ? `market.coll.unavail.${reason}` : 'market.coll.unavail.other')
-/** An entry as an add-on row: its card when there is one; a deleted one gets a placeholder name. */
+/** An entry as an add-on row: its card when there is one; a deleted one gets a placeholder name. S9 sends what the row
+ *  touches / what has it built in beside the card: read exactly as an Add-ons tab row (same parser, same row). */
 function entryAddon(e: CollectionEntry, parentId: string, goneName: string): MarketAddon {
-  return addonOfCard(e.item, parentId) ?? { id: e.addonId, name: goneName, summary: '', author: '', latestVersion: null, kind: '', subscribers: 0, pinned: false, recommended: false, byAuthor: false, absorbed: null, touches: null, content: null, card: { id: e.addonId } as MarketCard }
+  const card = e.item && e.facts ? { ...e.item, absorbedBy: e.facts.absorbedBy ?? [], touches: e.facts.touches } : e.item
+  return addonOfCard(card, parentId) ?? { id: e.addonId, name: goneName, summary: '', author: '', latestVersion: null, kind: '', subscribers: 0, pinned: false, recommended: false, byAuthor: false, absorbed: null, touches: null, content: null, card: { id: e.addonId } as MarketCard }
 }
 const canEditHere = (): boolean => !window.tangu?.mobile && !!window.tangu?.cloudFetch
 const statusOf = (r: { status: string; textReview: { pending?: boolean; rejected?: boolean } | null }): string =>
@@ -380,8 +402,10 @@ function CollectionReport({ parentId, c, onClose }: { parentId: string; c: Colle
  * entry does on this device, the originals installed first, then one button. After it ran, the same card says how each
  * entry went.
  */
-function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account, onClose, onDone }: {
+function CollectionSubscribeDialog({ c, parentId, entries, mode, sub, store, account, onClose, onDone }: {
   c: { id: string; name: string; parent?: { id: string } | null; items?: CollectionEntry[] }; parentId: string; entries: CollectionEntry[]; mode: 'all' | 'each'
+  /** each, from the account's list (S9): what it had seen, so the new seen list can be sent whole */
+  sub?: SubscribedCollection
   store: AddonStore; account: string; onClose: () => void; onDone: () => void
 }) {
   const { t, locale } = useI18n()
@@ -455,6 +479,8 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
       const placedFolders: string[] = []
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
+        // S9: the skip list goes only to a server that says now that it takes one
+        ...(mode === 'all' ? { takesSkip: collectionSubsNow } : {}),
         installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
         install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
@@ -491,8 +517,13 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
       if (mode === 'all') {
         // every other entry it has now counts as seen: only entries added later are "new" (only when the server recorded it)
         if (out.recorded) rememberCollection(account, { id: c.id, parentId, name: c.name }, [...(c.items ?? entries).map((x) => x.addonId), ...entries.map((x) => x.addonId)].filter((id) => !again.has(id)))
+        // S9: the server counted every entry as seen; the ones left to try again (and any the card did not show) are not
+        const seen = out.skipSent && out.answer ? seenAfterOneClick(out.answer, new Set(entries.map((x) => x.addonId)), again) : null
+        if (seen) await setCollectionSeen(c.id, seen).catch(() => {}) // not sent: they only stop being offered as new
       } else {
         rememberCollection(account, { id: c.id, parentId, name: c.name }, out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId))
+        // S9: the whole seen list: what was seen before plus the ones handled now (left to try again: still new)
+        if (sub) await setCollectionSeen(c.id, seenAfterEach(sub, (c.items ?? entries).map((x) => x.addonId), new Set(out.results.filter((r) => !again.has(r.addonId)).map((r) => r.addonId)))).catch(() => {})
       }
       if (!alive.current) return
       setResults({ list: out.results, undoFailed: out.undoFailed })
@@ -523,6 +554,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
         : content && r.outcome === 'notInstalled' && r.error ? t('market.coll.out.notPlaced', { error: r.error }) : t(`market.coll.out.${r.outcome}`)
       return pill(said, r.outcome === 'installed' || r.outcome === 'here' ? 'keep' : 'del')
     }
+    if (r?.notInCollection) return pill(t('market.coll.out.notInCollection'))
     if (e.action === 'install') return pill(content ? t('market.coll.sub.place', { files: facts ? t(facts.files === 1 ? 'market.addons.contentFact' : 'market.addons.contentFacts', { n: facts.files, size: sizeText(facts.bytes) }) : '' }) : t('market.coll.sub.install'), 'keep')
     if (e.action === 'here') return pill(t(content ? 'market.coll.sub.inVault' : 'market.coll.sub.here'), 'keep')
     return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '', version: e.storeOld?.version ?? '', need: e.storeOld?.need ?? '' }))
@@ -672,10 +704,27 @@ function CollectionEditor({ parentId, current: opened, onClose, onSaved, onParti
 }
 
 /**
- * Store › Installed → "Subscribed collections": the collections this device subscribed to (the server does not list
- * them), each with the entries added since. Offered, never installed quietly.
+ * Store › Installed → "Subscribed collections", each with the entries added since (offered, never installed quietly). An
+ * S9 server lists the account's (every device); an older one does not, so this device's record is used. Only asked with
+ * "Plugin add-ons" on: off, it stays as before (this device's record, no request).
  */
 export function SubscribedCollections({ account, store, onChange }: { account: string; store: AddonStore; onChange?: () => void }) {
+  const on = addonsEnabled()
+  const [fromServer, setFromServer] = useState<boolean | null>(on ? null : false)
+  useEffect(() => {
+    if (!on) { setFromServer(false); return }
+    let alive = true
+    setFromServer(null)
+    // not known (the read failed) = the old way: nothing is written on its account that it cannot read back
+    void collectionSubsKnown(account).then((yes) => { if (alive) setFromServer(yes === true) })
+    return () => { alive = false }
+  }, [account, on])
+  if (fromServer === null) return null
+  return fromServer ? <AccountCollections account={account} store={store} onChange={onChange} /> : <DeviceCollections account={account} store={store} onChange={onChange} />
+}
+
+/** An older server: the collections this device subscribed to (its own record), each with the entries added since. */
+function DeviceCollections({ account, store, onChange }: { account: string; store: AddonStore; onChange?: () => void }) {
   const { t } = useI18n()
   const [recs, setRecs] = useState<CollectionRecord[]>(() => collectionRecords(account))
   const [details, setDetails] = useState<Record<string, CollectionDetail | 'gone' | 'failed'>>({})
@@ -695,7 +744,7 @@ export function SubscribedCollections({ account, store, onChange }: { account: s
   }, [ids, tick])
   if (!recs.length) return null
   const reload = () => { setTick((n) => n + 1); onChange?.() }
-  return <div className="mk-coll-subs" data-subscribed-collections={recs.length}>
+  return <div className="mk-coll-subs" data-subscribed-collections={recs.length} data-subscribed-collections-from="device">
     <div className="mk-subs-head"><h3>{t('market.coll.subscribed')}</h3><span className="mk-muted">{t('market.coll.subscribedHint')}</span></div>
     <div className="mk-addon-list">{recs.map((r) => {
       const d = details[r.id]
@@ -716,5 +765,83 @@ export function SubscribedCollections({ account, store, onChange }: { account: s
       </article>
     })}</div>
     {asking && <CollectionSubscribeDialog c={asking.d} parentId={asking.d.parent?.id ?? asking.rec.parentId ?? ''} entries={asking.entries} mode="each" store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+  </div>
+}
+
+/**
+ * An S9 server: the account's subscribed collections, the same on every device. "N new" = the server's `newItems`;
+ * "Not now" and subscribing to them send the whole seen list; one that cannot be used says why, under the name it had
+ * when last subscribed. Unsubscribing drops the collection only, never its add-ons' subscriptions.
+ */
+function AccountCollections({ account, store, onChange }: { account: string; store: AddonStore; onChange?: () => void }) {
+  const { t } = useI18n()
+  const [list, setList] = useState<SubscribedCollection[] | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [off, setOff] = useState(false)
+  const [details, setDetails] = useState<Record<string, CollectionDetail | 'gone' | 'failed'>>({})
+  const [asking, setAsking] = useState<{ s: SubscribedCollection; d: CollectionDetail; entries: CollectionEntry[] } | null>(null)
+  const [leaving, setLeaving] = useState<SubscribedCollection | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+  useEffect(() => { setAsking(null); setLeaving(null) }, [account]) // a card opened for another account
+  useEffect(() => {
+    let alive = true
+    listSubscribedCollections().then((l) => { if (alive) { setList(l); setFailed(false); setOff(false) } }, (e) => {
+      if (!alive) return
+      const status = (e as { status?: number } | null)?.status
+      // the server switch went off meanwhile: nothing here (as the subscriptions above)
+      if (status === 401 || status === 404) setOff(true); else setFailed(true)
+    })
+    return () => { alive = false }
+  }, [account, tick])
+  // the cards of the collections with new entries, to offer them
+  const withNew = (list ?? []).filter((s) => s.available && s.newItems.length > 0).map((s) => s.id).join(',')
+  useEffect(() => {
+    let alive = true
+    for (const id of withNew ? withNew.split(',') : []) {
+      void getCollection(id).then((d) => { if (alive) setDetails((m) => ({ ...m, [id]: d })) },
+        (e) => { if (alive) setDetails((m) => ({ ...m, [id]: (e as { status?: number })?.status === 404 ? 'gone' : 'failed' })) })
+    }
+    return () => { alive = false }
+  }, [withNew, tick])
+  const reload = () => { setTick((n) => n + 1); onChange?.() }
+  if (off) return null
+  const head = <div className="mk-subs-head"><h3>{t('market.coll.subscribed')}</h3><span className="mk-muted">{t('market.coll.subscribedHintAccount')}</span></div>
+  if (failed) return <div className="mk-coll-subs" data-subscribed-collections="failed" data-subscribed-collections-from="account">{head}
+    <p role="alert" className="mk-addons-fail">{t('market.coll.loadFail')} <button type="button" className="btn sm" onClick={() => setTick((n) => n + 1)}>{t('market.retry')}</button></p></div>
+  if (!list?.length) return null
+  const dismiss = async (s: SubscribedCollection): Promise<void> => {
+    setBusy(s.id)
+    try { await setCollectionSeen(s.id, seenAll(s)); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+  }
+  const leave = async (s: SubscribedCollection): Promise<void> => {
+    setLeaving(null); setBusy(s.id)
+    try { await unsubscribeCollection(s.id); panelToast(t('market.coll.unsubDone', { name: s.name })); reload() } catch (e) { panelToast(errText(e), true) } finally { setBusy(null) }
+  }
+  return <div className="mk-coll-subs" data-subscribed-collections={list.length} data-subscribed-collections-from="account">
+    {head}
+    <div className="mk-addon-list">{list.map((s) => {
+      const d = details[s.id]
+      const n = s.newItems.length
+      const fresh = n > 0 && d && typeof d === 'object' ? d.items.filter((e) => s.newItems.includes(e.addonId)) : []
+      const status = !s.available ? t(subscribedGoneKey(s.reason)) : n ? t('market.coll.newN', { n }) : t('market.coll.noNew')
+      return <article key={s.id} className="mk-addon-row mk-coll-row" data-subscribed-collection={s.id} data-collection-new={n} data-collection-gone={s.available ? undefined : s.reason ?? ''}>
+        <span className="mk-addon-glyph" aria-hidden="true"><Layers size={16} /></span>
+        <div className="mk-addon-body">
+          <div className="mk-addon-head"><strong className="mk-addon-name">{s.name}</strong>
+            {n > 0 && <span className="pvb-tag is-accent" data-collection-new-tag>{t('market.coll.newN', { n })}</span>}</div>
+          {s.parent && <div className="mk-addon-meta"><span>{t('market.coll.on', { name: s.parent.name })}</span></div>}
+          <p className="mk-subs-status" data-tone={s.available ? 'muted' : 'warn'}>{status}</p>
+        </div>
+        <div className="mk-addon-act">
+          {fresh.length > 0 && d && typeof d === 'object' && <button type="button" className="btn sm" disabled={busy === s.id} data-collection-look-new={s.id} onClick={() => setAsking({ s, d, entries: fresh })}>{t('market.coll.lookNew')}</button>}
+          {n > 0 && <button type="button" className="btn sm ghost" disabled={busy === s.id} data-collection-dismiss-new={s.id} onClick={() => void dismiss(s)}>{t('market.coll.dismissNew')}</button>}
+          <button type="button" className="btn sm ghost" disabled={busy === s.id} data-collection-unsubscribe={s.id} onClick={() => setLeaving(s)}>{t('market.coll.unsubscribe')}</button>
+        </div>
+      </article>
+    })}</div>
+    {asking && <CollectionSubscribeDialog c={asking.d} parentId={asking.d.parent?.id ?? asking.s.parentId ?? ''} entries={asking.entries} mode="each" sub={asking.s} store={store} account={account} onClose={() => setAsking(null)} onDone={reload} />}
+    {leaving && <Portal mark={{ 'data-collection-unsubscribe-confirm': leaving.id }}><ConfirmDialog title={t('market.coll.unsubTitle', { name: leaving.name })} message={t('market.coll.unsubMsg')} confirmLabel={t('market.coll.unsubscribe')}
+      danger={false} onConfirm={() => void leave(leaving)} onClose={() => setLeaving(null)} /></Portal>}
   </div>
 }

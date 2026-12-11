@@ -99,6 +99,7 @@ async function c2Launch(home, stubUrl, logs) {
   for (const s of [app.process().stdout, app.process().stderr]) s?.on('data', (d) => logs.push(String(d)))
   await app.evaluate(({ session }, server) => {
     globalThis.addonsBlocked = []; globalThis.addonsCalls = []; globalThis.addonsFail = false
+    globalThis.addonsWrites = [] // C6b: every write's body as sent (and the one click's answer), to tell what the server was asked
     session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*.forsion.net/*', '*://forsion.net/*'] }, (d, cb) => { globalThis.addonsBlocked.push(d.url); cb({ cancel: true }) })
     session.defaultSession.webRequest.onCompleted({ urls: [`${server}/*`] }, (d) => { try { const x = new URL(d.url); globalThis.addonsCalls.push(`R ${d.method} ${x.pathname}${x.search} ${d.statusCode}`) } catch { /* */ } })
     const f = globalThis.fetch
@@ -109,6 +110,12 @@ async function c2Launch(home, stubUrl, logs) {
       if (/(^|\.)forsion\.net$/.test(host)) { globalThis.addonsBlocked.push(url); return Promise.reject(new Error('blocked by the check')) }
       const p = f(u, o)
       p.then((r) => { try { const x = new URL(url); globalThis.addonsCalls.push(`${String(o?.method || 'GET').toUpperCase()} ${x.pathname}${x.search} ${r.status}`) } catch { /* not a URL */ } }, () => {})
+      const method = String(o?.method || 'GET').toUpperCase()
+      if (method !== 'GET' && url.startsWith(server)) {
+        const w = { method, path: new URL(url).pathname, body: typeof o?.body === 'string' ? o.body : o?.body == null ? null : '[not a string]', status: null, answer: null }
+        globalThis.addonsWrites.push(w)
+        p.then((r) => { w.status = r.status; if (/\/market\/collections\/[^/]+\/subscribe$/.test(w.path)) r.clone().json().then((j) => { w.answer = j }, () => {}) }, () => {})
+      }
       return p
     }
   }, SERVER)
@@ -426,9 +433,16 @@ async function runC2() {
 //                        too new / taken down skipped and not left subscribed); Store › Installed: the collection, then
 //                        "1 new" after kai adds one → subscribe to it; a new collection of lin's → review → approved →
 //                        mori sees it; lin edits its text (in review again); mori reports the starter collection.
+//                        C6b (server S9, told by /market/mine `collectionSubscriptions`): the one click carries the skip list
+//                        and nothing is taken off afterwards (an older server: no skip list, taken off one by one, as above);
+//                        then a second fresh home (another device): S9 lists the account's collection with "1 new" → "Not now"
+//                        → 0 (screen and server), "Review" sends the whole seen list, unsubscribing from the collection keeps
+//                        every add-on subscription; an older server lists nothing there. Write bodies come from the main-process
+//                        fetch log (globalThis.addonsWrites).
 //   --collections-shots  screenshots only (card, rows, collections, a collection, the confirm card, the editor): --dark / --lang=en / --narrow
 const C6_MODE = flag('collections') ? 'flow' : flag('collections-shots') ? 'shots' : ''
 const C6 = C6_MODE && fs.existsSync(path.join(FIX, 'ids-c6.json')) ? read('ids-c6.json') : {}
+let S9 = false
 const S6 = LANG === 'en'
   ? { plugins: 'Plugins', count: '8 add-ons', cmd: 'Changes how 1 command looks', code: 'Has code', files: '2 files · ', down: 'Taken down', go: 'Subscribe to 4', noNew: 'Nothing new', oneNew: '1 new', pending: 'until it is approved only you can see it', textPending: 'Your new name or description is in review', reported: 'Report sent', unreadable: 'could not read "Ledger aux" from the Store; try again later', noFit: 'cannot be installed', placeFiles: 'Subscribe and place 2 files', mine: 'Skipped: you made it', version: 'Skipped: needs a newer Forsion' }
   : { plugins: '插件', count: '8 个拓展', cmd: '改了 1 条命令的样子', code: '带代码', files: '2 个文件 · ', down: '已下架', go: '订阅 4 个', noNew: '没有新增', oneNew: '新增了 1 个', pending: '过审前只有你看得到', textPending: '改过的名称或说明在审核中', reported: '举报已提交', unreadable: '读不到「Ledger aux」的信息，稍后再试', noFit: '装不了', placeFiles: '订阅并放 2 个文件', mine: '跳过：你自己做的', version: '跳过：要更新的 Forsion' }
@@ -459,11 +473,19 @@ async function openCollection(sp, id) {
   await sp.locator(`[data-collection-view="${id}"] [data-collection-entries], [data-collection-view="${id}"] .mk-coll-head`).first().waitFor({ timeout: 15_000 })
 }
 const linSubs = async () => ((await api('lin', 'GET', '/market/subscriptions')).json?.items || []).map((x) => x.itemId)
+// C6b (server S9): what the desktop asked the server, from the main-process fetch log
+const writes = (app) => app.evaluate(() => (globalThis.addonsWrites || []).map((w) => ({ ...w })))
+const bodyOf = (w) => { try { return JSON.parse(w.body || 'null') } catch { return w.body } }
+const nameOf6 = (id) => Object.entries(C6).find(([, v]) => v === id)?.[0] ?? id
+const linCollections = async () => (await api('lin', 'GET', '/market/subscriptions/collections')).json?.items || null
 
 async function runC6() {
   fs.mkdirSync(OUT, { recursive: true })
   if ((await (await fetch(`${SERVER}/api/features`)).json()).market_addons !== true) throw new Error('the server switch must be on')
   if (!C6.ledger) throw new Error('ids-c6.json missing: run seed-c6.mjs')
+  // C6b: which server this is (S9 = /market/mine says `collectionSubscriptions: true`); the desktop must follow it
+  S9 = (await api('lin', 'GET', '/market/mine')).json?.collectionSubscriptions === true
+  console.log(`server: ${S9 ? 'S9 (takes a skip list, lists the account\'s collections)' : 'older (no S9 bit): the old way'}`)
   const stub = await startStubEngine({ models: [{ id: 'm1', name: 'Stub', provider: 'stub', contextWindow: 128_000, thinkingLevels: ['off'] }] })
   const homes = []
   const logs = []
@@ -556,6 +578,22 @@ async function runC6() {
       await c6Shot(sp, '5-result')
       const slugs = await installedHere(win)
       check('installed through the Store: Ledger, then the three', ['ledger', 'labels', 'plus', 'log'].every((k) => slugs.includes(`market-${C6[k]}`)) && !['templates', 'future', 'mine', 'retired'].some((k) => slugs.includes(`market-${C6[k]}`)), JSON.stringify(slugs))
+      // C6b: the server's S9 bit decides — with it the skip list goes with the one click (the server never writes the
+      // skipped ones, nothing is taken off afterwards); without it no skip list (an older server would subscribe them
+      // anyway), and the ones it subscribed are taken off one by one, as in C6
+      const w1 = await writes(app)
+      const oneClick = w1.filter((w) => w.method === 'POST' && w.path === `/api/market/collections/${C6.collection}/subscribe`)
+      const sentSkip = oneClick.length === 1 ? bodyOf(oneClick[0])?.skip : 'no single one-click'
+      const takenOff = w1.filter((w) => w.method === 'DELETE' && /^\/api\/market\/items\/[^/]+\/subscription$/.test(w.path)).map((w) => nameOf6(w.path.split('/')[4]))
+      const said = Object.fromEntries((oneClick[0]?.answer?.items || []).map((x) => [nameOf6(x.addonId), x.result]))
+      fs.writeFileSync(path.join(OUT, `c6b-${S9 ? 's9' : 'old'}-one-click.json`), JSON.stringify({ sent: oneClick.map(bodyOf), answer: oneClick[0]?.answer ?? null, takenOff }, null, 2))
+      if (S9) {
+        check('S9: the one click carried the skip list (future / mine / retired) and nothing was taken off afterwards', Array.isArray(sentSkip) && JSON.stringify(sentSkip.map(nameOf6).sort()) === JSON.stringify(['future', 'mine', 'retired']) && takenOff.length === 0, `skip=${JSON.stringify(Array.isArray(sentSkip) ? sentSkip.map(nameOf6) : sentSkip)} off=${JSON.stringify(takenOff)}`)
+        check('S9: the server never subscribed the skipped ones (its answer: future / mine "skipped", retired "unavailable")', said.future === 'skipped' && said.mine === 'skipped' && said.retired === 'unavailable' && oneClick[0]?.answer?.skipped === 2 && Array.isArray(oneClick[0]?.answer?.skipIgnored), JSON.stringify(said))
+      } else {
+        check('older server: no skip list sent; what it subscribed of the skipped ones was taken off one by one', oneClick.length === 1 && bodyOf(oneClick[0]) === null
+          && JSON.stringify(takenOff.sort()) === JSON.stringify(Object.keys(said).filter((k) => said[k] === 'subscribed' && ['future', 'mine', 'retired'].includes(k)).sort()) && takenOff.length > 0, `body=${oneClick[0]?.body} off=${JSON.stringify(takenOff)} said=${JSON.stringify(said)}`)
+      }
       const subs = await linSubs()
       check('on the account: the three and templates (C7); the skipped ones are not left subscribed', ['labels', 'plus', 'log', 'templates'].every((k) => subs.includes(C6[k])) && !['future', 'mine', 'retired'].some((k) => subs.includes(C6[k])), JSON.stringify(subs.map((x) => Object.entries(C6).find(([, v]) => v === x)?.[0] ?? x)))
       check('the code add-ons run in the main window', await waitUntil(async () => { const st = await win.evaluate(() => ({ ...(globalThis.__c6 || {}) })); return (st.plusUp || 0) >= 1 && (st.logUp || 0) >= 1 }, 30_000), JSON.stringify(await win.evaluate(() => globalThis.__c6 || null)))
@@ -567,12 +605,14 @@ async function runC6() {
       sp = await installedTab(app, win); watch(sp)
       await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).waitFor({ timeout: 15_000 })
       check('Store › Installed lists the collection, nothing new', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"] .mk-subs-status`).innerText()).trim() === S6.noNew, 10_000))
+      check(`the list comes from ${S9 ? 'the account (S9)' : 'this device (older server)'}`, (await sp.locator('[data-subscribed-collections]').getAttribute('data-subscribed-collections-from')) === (S9 ? 'account' : 'device'))
       const owner = (await api('kai', 'GET', `/market/collections/${C6.collection}`)).json
       const put = await api('kai', 'PUT', `/market/collections/${C6.collection}/items`, { items: [...owner.items.map((e) => ({ addonId: e.addonId })), { addonId: C6.late }], rev: owner.rev })
       check('kai adds "Ledger late" to the collection', put.status === 200, JSON.stringify(put.json))
       sp = await installedTab(app, win)
       check('Store › Installed: "1 new" on the collection, nothing installed on its own', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).getAttribute('data-collection-new')) === '1', 15_000) && !(await installedHere(win)).includes(`market-${C6.late}`))
       await c6Shot(sp, '6-installed-new')
+      if (!S9) { // S9: "Not now" and "Review" are walked on device two below (the account's list follows it there)
       await sp.locator(`[data-collection-look-new="${C6.collection}"]`).click()
       await sp.locator('[data-collection-confirm]').waitFor()
       await waitUntil(async () => (await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go')) === '1', 15_000)
@@ -582,6 +622,7 @@ async function runC6() {
       check('the new one subscribed (alone) and installed', (await linSubs()).includes(C6.late) && (await installedHere(win)).includes(`market-${C6.late}`))
       await sp.locator('[data-collection-confirm-done]').click()
       check('then nothing new', await waitUntil(async () => (await sp.locator(`[data-subscribed-collection="${C6.collection}"]`).getAttribute('data-collection-new')) === '0', 10_000))
+      }
       // lin's own collection: create → in review → approved (admin) → another account sees it; then a text change → in review again
       sp = await detailOf(app, win, C6.ledger, 'Ledger')
       await sp.locator('[data-market-detail-tab="addons"]').click()
@@ -631,6 +672,62 @@ async function runC6() {
       }
       fs.writeFileSync(path.join(OUT, 'c6-ids.json'), JSON.stringify({ ...C6, linPicks }, null, 2))
       await close()
+      // ── C6b, device two: lin on a fresh home (nothing remembered here). S9: the account's collection follows, with its
+      // "1 new" (kai's "Ledger late"); "Not now" → 0 on the screen and on the server; then (the harness un-sees it again
+      // over the API) "Review" subscribes it alone and sends the whole seen list; unsubscribing from the collection
+      // leaves every add-on subscription. An older server: no collection listed here (only device one remembers it). ──
+      {
+        const homeB = c2Home(stub.url); homes.push(homeB)
+        const B = await c2Launch(homeB, stub.url, logs); app = B.app
+        await settle(app, B.win)
+        sp = await installedTab(app, B.win); watch(sp)
+        await c2Resize(app, sp, 1280, 900)
+        await sp.locator('[data-market-subscriptions]').first().waitFor({ timeout: 20_000 })
+        const coll = () => sp.locator(`[data-subscribed-collection="${C6.collection}"]`)
+        const serverNew = async () => (await linCollections())?.find((x) => x.collectionId === C6.collection)?.newItems?.length
+        if (S9) {
+          check('device two: the account\'s collection is listed (nothing remembered here) with "1 new"', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '1', 20_000)
+            && (await sp.locator('[data-subscribed-collections]').getAttribute('data-subscribed-collections-from')) === 'account' && (await coll().innerText()).includes(S6.oneNew))
+          await c6Shot(sp, '12-device2-new')
+          await sp.locator(`[data-collection-dismiss-new="${C6.collection}"]`).click()
+          check('device two: "Not now" → 0 here and on the server (newItems)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
+          const now = ((await api('lin', 'GET', `/market/collections/${C6.collection}`)).json?.items || []).map((e) => e.addonId)
+          const dismissPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf)
+          check('"Not now" sent the whole seen list = everything in the collection now', dismissPut.length === 1 && JSON.stringify(dismissPut[0]?.seen) === JSON.stringify(now), JSON.stringify(dismissPut))
+          await c6Shot(sp, '13-device2-dismissed')
+          // the harness un-sees "Ledger late" (as if it had just been added) to walk "Review" on this device
+          check('(harness) un-see "Ledger late" over the API', (await api('lin', 'PUT', `/market/collections/${C6.collection}/seen`, { seen: now.filter((x) => x !== C6.late) })).status === 200)
+          sp = await installedTab(app, B.win)
+          await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '1', 15_000)
+          await sp.locator(`[data-collection-look-new="${C6.collection}"]`).click()
+          await sp.locator('[data-collection-confirm]').waitFor()
+          await waitUntil(async () => (await sp.locator('[data-collection-confirm-go]').getAttribute('data-collection-confirm-go')) === '1' && await sp.locator('[data-collection-confirm-base="checking"]').count() === 0, 20_000)
+          check('device two: "Review" lists only the new one', JSON.stringify(await sp.locator('[data-collection-confirm-entry]').evaluateAll((els) => els.map((e) => e.getAttribute('data-collection-confirm-entry')))) === JSON.stringify([C6.late]))
+          await sp.locator('[data-collection-confirm-go]').click()
+          await waitUntil(async () => await sp.locator('[data-collection-confirm-done]').count() === 1, 120_000)
+          const reviewPut = (await writes(app)).filter((w) => w.method === 'PUT' && w.path === `/api/market/collections/${C6.collection}/seen`).map(bodyOf).at(-1)
+          check('device two: the new one subscribed alone (no one click), installed here, and the seen list sent whole (seen before + it)', (await linSubs()).includes(C6.late) && (await installedHere(B.win)).includes(`market-${C6.late}`)
+            && !(await writes(app)).some((w) => w.method === 'POST' && w.path.endsWith('/subscribe')) && JSON.stringify(reviewPut?.seen) === JSON.stringify(now), JSON.stringify(reviewPut))
+          await sp.locator('[data-collection-confirm-done]').click()
+          check('device two: then nothing new (here and on the server)', await waitUntil(async () => (await coll().getAttribute('data-collection-new')) === '0', 10_000) && (await serverNew()) === 0)
+          // unsubscribe from the collection: its add-ons stay subscribed
+          const before = (await linSubs()).sort()
+          await sp.locator(`[data-collection-unsubscribe="${C6.collection}"]`).click()
+          await sp.locator(`[data-collection-unsubscribe-confirm="${C6.collection}"]`).waitFor()
+          await c6Shot(sp, '14-unsubscribe-confirm')
+          await sp.locator(`[data-collection-unsubscribe-confirm="${C6.collection}"] .dialog-btn[data-primary]`).click()
+          check('unsubscribed from the collection: gone from the list and from the account\'s collections', await waitUntil(async () => await coll().count() === 0, 10_000) && !((await linCollections()) || [{ collectionId: C6.collection }]).some((x) => x.collectionId === C6.collection))
+          const after = (await linSubs()).sort()
+          check('…and every add-on subscription stays (labels / plus / log / templates / late)', JSON.stringify(after) === JSON.stringify(before) && ['labels', 'plus', 'log', 'templates', 'late'].every((k) => after.includes(C6[k])), JSON.stringify(after.map(nameOf6)))
+          check('only the collection was asked to go (no add-on unsubscribed)', !(await writes(app)).some((w) => w.method === 'DELETE' && w.path.startsWith('/api/market/items/')))
+        } else {
+          await sp.waitForTimeout(3000)
+          check('older server: device two lists no subscribed collection (only device one remembers it), and never asks the S9 list', await sp.locator('[data-subscribed-collections]').count() === 0
+            && !(await calls(app)).some((c) => c.includes('/market/subscriptions/collections')))
+          await c6Shot(sp, '12-device2-old')
+        }
+        await close()
+      }
       // ── part two: mori (Ledger's author) reports the starter collection, and sees lin's ──
       const home2 = c2Home(stub.url, { who: 'mori' }); homes.push(home2)
       const M = await c2Launch(home2, stub.url, logs); app = M.app
