@@ -6160,6 +6160,30 @@ app.whenReady().then(async () => {
     if (!r.ok) throw new Error(`skills.sh: HTTP ${r.status}`)
     return skillsShHits((await r.json()).items)
   })
+  ipcMain.handle('marketSources:skillsShSummaries', async (e, hits: unknown) => {
+    trusted(e)
+    if (!await storeSources!.collectedOn()) return []
+    const items = skillsShHits(hits).slice(0, 6).map(({ repo, skill }) => ({ repo, skill }))
+    if (!items.length) return []
+    const params = new URLSearchParams()
+    for (const { repo, skill } of items) params.append('item', `${repo}/${skill}`)
+    const response = await fetch(`${await marketBase()}/api/market/skills-sh/summaries?${params}`, { signal: AbortSignal.timeout(10000) })
+    if (!response.ok) throw new Error('skills.sh summaries unavailable')
+    const result: unknown = (await response.json()).items
+    return Array.isArray(result) ? result.flatMap(row => typeof row?.summary === 'string' && typeof row.repo === 'string' && typeof row.skill === 'string'
+      ? [{ repo: row.repo, skill: row.skill, summary: row.summary.slice(0, 600) }] : []) : []
+  })
+  ipcMain.handle('marketSources:previewSkillsSh', async (e, repo: string, skill: string) => {
+    trusted(e)
+    const ref = skillsShRef('skills.sh/' + repo + '/' + skill)
+    if (!ref || !await storeSources!.collectedOn()) throw new Error('resolve: source-removed')
+    const params = new URLSearchParams(ref)
+    const response = await fetch(`${await marketBase()}/api/market/skills-sh/preview?${params}`, { signal: AbortSignal.timeout(10000) })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error('skills.sh preview unavailable')
+    const { summary, readme, excerpt } = await response.json()
+    return { excerpt: excerpt === true, summary: typeof summary === 'string' ? summary.slice(0, 600) : '', readme: typeof readme === 'string' ? readme.slice(0, 60000) : '' }
+  })
   ipcMain.handle('marketSources:resolveSkillsSh', async (e, repo: string, skill: string) => {
     trusted(e)
     if (!await storeSources!.collectedOn() || !skillsShRef('skills.sh/' + repo + '/' + skill)) throw new Error('resolve: source-removed')

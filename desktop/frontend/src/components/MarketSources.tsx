@@ -72,6 +72,7 @@ registerMessages({
   // 内置来源 skills.sh(2026-11-23):Forsion 运营,不能移除、能停用,不用「信任这个来源」
   'market.sources.builtinTail': { zh: '内置', en: 'Built-in' },
   'market.sources.builtinSubtitle': { zh: 'skills.sh 技能 · {n} 项结果', en: 'Skills from skills.sh · {n} results' },
+  'market.sources.liveFlag': { zh: '外部目录 · 安装前核验', en: 'External directory · Verified at install' },
   'market.sources.builtinFlag': { zh: 'Forsion 收录 · 未经人工审核', en: 'Collected by Forsion · Not manually reviewed' },
   'market.sources.builtinUnavailable': { zh: 'skills.sh 的收录暂时读不到，稍后再试。', en: 'Couldn\'t load the skills.sh collection. Try again later.' },
   'market.sources.builtinOffHint': { zh: '停用后，技能分类和搜索里不再列出它的技能，对话里推荐到的也装不了；已经装的保留。', en: 'While it\'s off, its skills don\'t show in the skills category or search and can\'t be installed from chat. Installed skills stay.' },
@@ -219,9 +220,10 @@ function AddSourcePopover({ anchor, onClose, onAdded, onError }: { anchor: DOMRe
 }
 
 /** 来源页顶上一行:未审核标记、来源地址、同步时间、⋯ 菜单。 */
-export function SourceInfoRow({ source, catalog, pluginName, onRefresh, onToggle, onRemove }: {
+export function SourceInfoRow({ source, catalog, live, pluginName, onRefresh, onToggle, onRemove }: {
   source: StoreSourceInfo
   catalog: StoreSourceCatalog | null
+  live?: boolean
   pluginName?: string
   onRefresh: () => void
   onToggle: (on: boolean) => void
@@ -252,7 +254,7 @@ export function SourceInfoRow({ source, catalog, pluginName, onRefresh, onToggle
   }
   return (
     <div className="mk-src-info" data-store-source-info={source.id}>
-      <span className="mk-src-flag">{builtin ? <ScanLine size={13} /> : <ShieldAlert size={13} />}{builtin ? t('market.sources.builtinFlag') : t('market.sources.unreviewed')}</span>
+      <span className="mk-src-flag">{builtin ? <ScanLine size={13} /> : <ShieldAlert size={13} />}{builtin ? t(live ? 'market.sources.liveFlag' : 'market.sources.builtinFlag') : t('market.sources.unreviewed')}</span>
       <a className="mk-src-url" href={shown} target="_blank" rel="noreferrer"><Kind size={12} />{shortUri(shown)}</a>
       {catalog?.stale && time ? <span className="mk-src-stale">{t('market.sources.stale', { time })}</span> : time ? <span>{t('market.sources.synced', { time })}</span> : null}
       <button type="button" className="mk-src-more" aria-label={t('market.sources.menu')} title={t('market.sources.menu')} onClick={open}><MoreHorizontal size={16} /></button>
