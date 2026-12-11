@@ -5,11 +5,14 @@
 import { lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { addonFolderDigest, projectTreeDigest } from './addonDigest'
 import { installMarketZip, writeStorePlugin } from './marketInstall'
-import { copyTreeStrict, createAddonRebase, createFolderLock, pluginFolderKey, sanitizeRebaseRecords, REBASE_KEEP_SWAPS, type AddonRebaseDeps, type RebaseJob, type StoreReinstallRequest } from './addonRebase'
+import { copyTreeStrict, createAddonRebase, createFolderLock, pluginFolderKey, sanitizeRebaseRecords, REBASE_KEEP_SWAPS, type AddonRebaseDeps, type FolderLock, type RebaseJob, type StoreReinstallRequest } from './addonRebase'
+
+// Multi-step transactions perform real filesystem I/O, which can exceed 5 seconds on Windows.
+if (process.platform === 'win32') vi.setConfig({ testTimeout: 20_000 })
 
 const tmp: string[] = []
 afterEach(async () => { await Promise.all(tmp.splice(0).map((d) => rm(d, { recursive: true, force: true }))) })
@@ -706,20 +709,37 @@ describe('商店同版本重装留底(商店那一侧第 1 件,12-11)', () => {
   it('互斥:重装拿着文件夹的锁时,「退回适配前」等它做完、不盖商店的包;负对照:不共用锁时它当场就换了', async () => {
     for (const shared of [true, false]) {
       const lock = createFolderLock()
-      const s = await adapted(shared ? { folderLock: lock } : {})
+      let markRestoreQueued: () => void = () => {}
+      const folderLock: FolderLock = (key, operation) => {
+        const pending = lock(key, operation)
+        markRestoreQueued()
+        return pending
+      }
+      const s = await adapted(shared ? { folderLock } : {})
+      const restoreQueued = new Promise<void>((resolve) => { markRestoreQueued = resolve })
       let open: () => void = () => {}
-      const gate = new Promise<void>((r) => { open = r })
-      const reinstall = lock(pluginFolderKey(FOLDER), () => s.rb.storeReinstall(req({ extract: async (dir) => { await gate; await put(dir, STORE) } })))
-      let restored: { ok: boolean; code?: string } | null = null
-      const restore = s.rb.restore(s.j.id, 'user').then((x) => { restored = x })
-      await new Promise((r) => setTimeout(r, 50))
-      if (shared) expect(restored).toBeNull() // 后到的在等
-      else expect(restored).toMatchObject({ ok: true }) // 没有共用的锁:它没等
-      open()
-      await reinstall.catch(() => {})
-      await restore
+      const gate = new Promise<void>((resolve) => { open = resolve })
+      let markExtracting: () => void = () => {}
+      const extracting = new Promise<void>((resolve) => { markExtracting = resolve })
+      const reinstall = lock(pluginFolderKey(FOLDER), () => s.rb.storeReinstall(req({
+        extract: async (dir) => { markExtracting(); await gate; await put(dir, STORE) },
+      })))
+      await Promise.race([extracting, reinstall.then(() => { throw new Error('reinstall did not reach extraction') })])
+      const restore = s.rb.restore(s.j.id, 'user')
+      try {
+        if (shared) {
+          const first = await Promise.race([restoreQueued.then(() => 'queued'), restore.then(() => 'restored')])
+          expect(first).toBe('queued')
+        } else {
+          expect(await restore).toMatchObject({ ok: true })
+        }
+      } finally {
+        open()
+        await Promise.allSettled([reinstall, restore])
+      }
       if (shared) {
-        expect(restored).toMatchObject({ ok: false, code: 'changed' }) // 商店的包已经在了:不盖它
+        expect(await reinstall).toMatchObject({ kept: true })
+        expect(await restore).toMatchObject({ ok: false, code: 'changed' }) // 商店的包已经在了:不盖它
         expect(await addonFolderDigest(s.dir)).toBe(s.storeDigest)
       }
     }

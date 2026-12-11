@@ -1,2 +1,11 @@
 # The Android engine fixture is signed and hashed byte for byte.
 mobile/android/app/src/test/resources/local-engine-fixture/** -text
+
+# Preserve the bytes of the signed Health bundle.
+extensions/forsion-health/SIGNATURE -text
+extensions/forsion-health/icon.svg -text
+extensions/forsion-health/main.js -text
+extensions/forsion-health/manifest.json -text
+extensions/forsion-health/spaces/health/space.json -text
+extensions/forsion-health/tangu-plugins/health-reader/index.mjs -text
+extensions/forsion-health/tangu-plugins/health-reader/tangu-plugin.json -text
