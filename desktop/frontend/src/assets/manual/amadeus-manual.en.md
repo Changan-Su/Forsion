@@ -157,7 +157,7 @@ Click "Amadeus" on the ribbon and the whole workspace becomes the notes layout. 
 | Region | What it holds | How to toggle |
 | --- | --- | --- |
 | Ribbon | The vertical strip on the far left. Spaces on top; Store, Achievements, light/dark, command palette, Settings and your account below | The top-most button collapses / expands it |
-| Left sidebar | Three tabs: "Workspace", "Search", "Tags" | `⌘/Ctrl + /`, or the panel button at the left end of the tab strip (tooltip "Toggle left panel") |
+| Left sidebar | Three tabs: "Workspace", "Search", "Tags" | `⌘/Ctrl + /`, or the panel button at the top left of the workspace (tooltip "Toggle left panel") |
 | Main area | Notes, whiteboards and dashboards live here, opened as tabs, splittable | Always on |
 | Right sidebar | "Chat panel", "Outline", "Backlinks", "Graph" | The floating panel button at the top right (tooltip "Toggle right panel"); collapsed the first time you arrive |
 | Bottom panel | Empty in Amadeus — you drag a view into it | `⌘/Ctrl + J` |

@@ -330,7 +330,7 @@ async function main() {
     //   顺带钉两件事:① 主区 tab 条不许被同一条规则误伤(前进后退/＋/左栏折叠钮/mac 拖窗区都在上面);
     //   ② 隐藏后内容区按 flex-grow 补满,侧栏底部不许留出 tab 条高度的空洞。
     //   ⚠️必须先把两侧展开:全新 profile 下侧栏是收起的,不展开则整条断言在「没有侧栏组」上恒绿(假绿)。
-    await win.click('.dv-prefix .dv-edge-toggle')
+    await win.click('.dv-edge-left')
     await win.click('.dv-edge-right')
     await win.waitForTimeout(600)
     const bars = await win.evaluate(`(() => [...document.querySelectorAll('.dv-groupview')].map((g) => {
@@ -358,7 +358,7 @@ async function main() {
         && mainBars.length >= 1 && mainBars.every((b) => b.barVisible),
       JSON.stringify(bars),
     )
-    await win.click('.dv-prefix .dv-edge-toggle') // 收回原状,后面的用例照旧从「无侧栏的主页」开始
+    await win.click('.dv-edge-left') // 收回原状,后面的用例照旧从「无侧栏的主页」开始
     await win.click('.dv-edge-right')
     await win.waitForTimeout(400)
 
@@ -978,7 +978,7 @@ async function main() {
     await enterHome(win)
     await win.click('.dv-new-tab')
     await win.waitForTimeout(500)
-    await win.click('.dv-prefix .dv-edge-toggle')
+    await win.click('.dv-edge-left')
     await win.waitForTimeout(600)
     const dropped = await win.evaluate(`(async () => {
       const nap = (ms) => new Promise((r) => setTimeout(r, ms))
