@@ -44,15 +44,26 @@ async function writer() {
   const spec = await receive('writer-spec.json')
   const result = { integrity: integrity(), expected: spec.integrity }
   let client
+  let workerErrors = ''
   try {
     if (spec.requireLower && result.integrity >= spec.integrity) return
-    const { createWinDriver } = await import(pathToFileURL(spec.worker).href)
-    client = createWinDriver()
+    const { createWinDriver, WIN_DRIVER_SCRIPT } = await import(pathToFileURL(spec.worker).href)
+    // CodeDOM compiles into the writer's temporary directory. Give each token
+    // a directory it creates itself, rather than using the elevated job's temp.
+    const workerTemp = await fs.mkdtemp(path.join(evidence, 'worker-temp-'))
+    client = createWinDriver(() => {
+      const child = spawn(ps, ['-NoLogo', '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+        '-EncodedCommand', Buffer.from(WIN_DRIVER_SCRIPT, 'utf16le').toString('base64')],
+      { windowsHide: true, env: { ...process.env, TEMP: workerTemp, TMP: workerTemp } })
+      child.stderr.setEncoding('utf8').on('data', chunk => { workerErrors = (workerErrors + chunk).slice(-3800) })
+      return child
+    })
     result.front = await client.front()
     assert.deepEqual(result.front, spec.target, 'Windows foreground must match the owned editor process and HWND')
     result.insert = await client.insert({ target: spec.target, text })
   } catch (error) {
     result.error = error.message
+    result.workerErrors = workerErrors
   } finally {
     client?.dispose()
     await json('writer.json', result)
