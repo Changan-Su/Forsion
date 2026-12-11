@@ -63,6 +63,9 @@ registerMessages({
   'chat.approval.pointerN': { zh: '{n} 项操作等你批准 · 在输入框上方', en: '{n} actions are waiting for your approval · above the input box' },
   'chat.inquiry.updateAnswered': { zh: '你答了「{q}」', en: 'You answered “{q}”' },
   'chat.inquiry.updateNone': { zh: '「{q}」没等到回答', en: 'No answer to “{q}”' },
+  'chat.inquiry.answerQuote': { zh: '回答：{q}', en: 'Answered: {q}' },
+  'chat.inquiry.answerQuoteMany': { zh: '回答了 {n} 个问题', en: 'Answered {n} questions' },
+  'chat.inquiry.noAnswerQuote': { zh: '没回答：{q}', en: 'Not answered: {q}' },
   'chat.inquiry.pointer': { zh: '有问题等你回答 · 在输入框上方', en: 'A question is waiting for your answer · above the input box' },
   'chat.inquiry.expiredLine': { zh: '提问已过期 · {q}', en: 'Question expired · {q}' },
   'chat.inquiry.pointerN': { zh: '{n} 个问题等你回答 · 在输入框上方', en: '{n} questions are waiting for your answer · above the input box' },
@@ -144,6 +147,14 @@ export type OrderedToolPart =
 /** 直播中还没收口的 sketch 调用 → 草稿卡(10-09,对标 ChatGPT Intelligent UI 边生成边渲染):tool_stream 已把参数增量
  *  累进 ev.arguments,这里从半截 JSON 里把 html 解出来。只在**直播**里算(live):历史 / 中断的未完成调用照旧不画幻影卡。 */
 /** 用户气泡的正文:开头的斜杠命令画成一枚(和输入框里同一枚,见 ./composerTokens)。 */
+
+/** 多题回答气泡里每行的问题简称:取第一句、最多 24 个字(按码点截,半个表情不留)。 */
+function shortQuestion(q: string): string {
+  const first = q.split(/[。？?！!\n]/)[0].trim() || q.trim()
+  const cps = [...first]
+  return cps.length > 24 ? cps.slice(0, 24).join('') + '…' : first
+}
+
 function UserText({ text }: { text: string }) {
   const lead = leadingCommand(text)
   return lead ? <><span className="t2-cmd">{lead.cmd}</span><WikiText text={lead.rest} /></> : <WikiText text={text} />
@@ -866,14 +877,28 @@ function EditorialMessageView({ msg, avatarUrl, agentNameFallback, userName, use
     if (msg.content.startsWith(INQUIRY_UPDATE_OPEN)) {
       const rows = parseInquiryUpdate(msg.content)
       return (
-        <div ref={rootRef} className="t2-sys t2-apv-update" data-inquiry-update={rows.length}>
-          {rows.map((r) => (
-            <div key={r.callId} className="t2-apv-update-row" data-status={r.answered ? 'approved' : 'rejected'}>
-              {r.answered ? <CircleCheck size={12} /> : <CircleX size={12} />}
-              <span className="t2-apv-update-what is-question" title={r.question}>{t(r.answered ? 'chat.inquiry.updateAnswered' : 'chat.inquiry.updateNone', { q: r.question })}</span>
-              {r.answered && <span className="t2-apv-update-preview" title={r.answer}>{r.answer}</span>}
-            </div>
-          ))}
+        // 12-11 用户选 A(方案页 docs/ToBeImproved/Chat细节美化方案_2026-12-11/answered.html):这是你的回答,画在你说话的位置 ——
+        // 右侧气泡只放答案,上方一行小灰字引用问题(悬停看全文);没答的题只留一行灰字。别改回通栏居中的系统行。
+        <div ref={rootRef} className="t2-userwrap t2-inquiry-answer" data-inquiry-update={rows.length}>
+          <div className="t2-user-col">
+            {(() => {
+              const answered = rows.filter((r) => r.answered)
+              const missed = rows.filter((r) => !r.answered)
+              return <>
+                {answered.length > 0 && <div className="t2-inquiry-quote" title={answered.map((r) => r.question).join('\n')}>
+                  <CornerUpLeft size={11} aria-hidden="true" />
+                  <span>{answered.length === 1 ? t('chat.inquiry.answerQuote', { q: answered[0].question }) : t('chat.inquiry.answerQuoteMany', { n: answered.length })}</span>
+                </div>}
+                {answered.length > 0 && <div className="t2-user t2-inquiry-bubble">
+                  {/* 长答案(粘贴的多行)和普通消息一样折叠 */}
+                  <UserFold lines={answered.reduce((n, r) => n + r.answer.split('\n').length, 0)}>
+                    {answered.length === 1 ? answered[0].answer : answered.map((r) => <div key={r.callId}>{shortQuestion(r.question)} → {r.answer}</div>)}
+                  </UserFold>
+                </div>}
+                {missed.map((r) => <div key={r.callId} className="t2-inquiry-quote is-missed" title={r.question}><span>{t('chat.inquiry.noAnswerQuote', { q: r.question })}</span></div>)}
+              </>
+            })()}
+          </div>
         </div>
       )
     }
