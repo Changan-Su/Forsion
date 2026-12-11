@@ -76,6 +76,16 @@
   --dv-group-view-background-color: transparent;
   --dv-tabs-and-actions-container-background-color: transparent;
 }
+/* 原生材质跟系统明暗走(Electron 里 prefers-color-scheme 反映的就是系统 / nativeTheme)。系统与应用明暗一致时,
+ * 材质本身就是对的深 / 浅,染色降到 40% 让玻璃真透出来(Claude 这时几乎不染);不一致时保持 84%,防暗色侧栏被浅色材质冲白。
+ * 12-11 用户实看:深色系统 + 84% 「跟原来没什么区别」。 */
+@media (prefers-color-scheme: dark) {
+  :root.dark[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) { --g2-pane-pct: 40%; }
+}
+@media (prefers-color-scheme: light) {
+  :root:not(.dark)[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) { --g2-pane-pct: 40%; }
+}
+
 /* 1 chrome + 2 pane:ribbon 与侧栏组同一层染色(连成一片,与 Claude 的侧栏一致);只染色,不 blur。 */
 :root[data-theme='genesis-2'][data-platform='mac']:not([data-glass='off']) :is(.rb, .dockview-theme-lcl .dv-groupview:has(.wb-tab--icon)) {
   background: var(--g2-pane);
