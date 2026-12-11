@@ -138,7 +138,6 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     if (!actual) return
     setShape(actual, actual, radius)
     surface.send({ id: ++sequence, rect: null })
-    surface.finished(actual, radius)
   }
   const retainedLayout = (origin: Rect): MiniFreeResizeLayout | undefined => {
     if (!retained) return
@@ -261,7 +260,7 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
         compactRetained()
         show()
       }, INITIAL_WAIT_MS)
-      surface.send(layout)
+      surface.send({ ...layout, initial: true })
     },
     start(start: Rect, envelope: Rect, radius: number, edge: string): void {
       const current: Gesture = {
@@ -359,7 +358,11 @@ export function createMiniFreeResize(surface: FreeResizeSurface) {
     refreshRetainedShape(): void {
       if (!retained) return
       const origin = surface.readBacking?.(), rect = parkedBounds(origin)
-      if (origin && rect) setShape(rect, origin, retained.radius)
+      if (origin && rect) {
+        const layout = retainedLayout(origin)
+        if (layout) surface.send(layout)
+        setShape(rect, origin, retained.radius)
+      }
     },
     compactRetained,
     finish,

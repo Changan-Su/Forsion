@@ -57,7 +57,10 @@ async function main() {
     await mini.locator('.mini-todo .amx-todo').waitFor({timeout:30000})
     if (process.env.FORSION_MINI_STATIONARY_ONLY==='1') {
       await mini.waitForFunction(()=>document.documentElement.dataset.mode==='light')
-      await verifyInitialBacking(app,mini,native,captures,check)
+      await verifyInitialBacking(app,mini,native,captures,check,async ()=>{
+        await openCalendar()
+        return waitForMini()
+      })
       console.log(checks.filter(result=>result.ok).length+'/'+checks.length+' checks passed')
       return
     }
@@ -411,7 +414,7 @@ async function main() {
   }
 }
 
-async function verifyInitialBacking(app,mini,native,captures,check) {
+async function verifyInitialBacking(app,mini,native,captures,check,reopen) {
   const card=mini.locator('.mini-card-shell')
   const geometry=()=>app.evaluate(({BrowserWindow,screen})=>{
     const window=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().includes('window=mini'))
@@ -465,6 +468,7 @@ async function verifyInitialBacking(app,mini,native,captures,check) {
       const active=frames.filter(frame=>frame.phase!=='before')
       const stable=active.filter(frame=>frame.stableGeometry)
       const last=stable.findLast(frame=>frame.phase==='released')
+      const first=frames.find(frame=>frame.phase==='before'&&frame.stableGeometry)
       const events=await mini.evaluate(()=>window.__fixedNativeInputs)
       fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,initial,final,frames,events},null,2))
       check(name+' preserves the native window before, during, and after the first real drag',
@@ -477,6 +481,8 @@ async function verifyInitialBacking(app,mini,native,captures,check) {
         events.some(e=>e.event==='pointerdown'&&e.trusted&&e.edge==='nw')&&
         events.filter(e=>e.event==='pointermove'&&e.trusted).length>=2&&events.some(e=>e.event==='pointerup'&&e.trusted),events)
       check(name+' stays rounded, painted and clickable without a covering window',
+        first&&Math.abs(first.width-initial.width*before.zoom*before.scale)<=2&&
+        Math.abs(first.height-initial.height*before.zoom*before.scale)<=2&&
         last&&active.every(frame=>frame.hitOwner===Number(before.hwnd)&&!frame.coverHwnd)&&
         stable.every(frame=>frame.roundedCorners===4&&frame.filledSides===4),
         {misses:active.filter(frame=>frame.hitOwner!==Number(before.hwnd)),last})
@@ -491,6 +497,28 @@ async function verifyInitialBacking(app,mini,native,captures,check) {
     }
     await scenario('startup-northwest-slow',false)
     await scenario('same-backing-northwest-quick',true)
+    await mini.keyboard.press('Control+p')
+    const search=mini.locator('.amx-qf')
+    await search.waitFor({timeout:5000})
+    const logical=await card.boundingBox(), popover=await search.boundingBox()
+    check('Quick Find remains inside the logical card after native resizing',
+      popover.x>=logical.x&&popover.x+popover.width<=logical.x+logical.width+1&&
+        popover.y>=logical.y&&popover.y+popover.height<=logical.y+logical.height+1,
+      {logical,popover})
+    await mini.keyboard.press('Escape')
+    await search.waitFor({state:'hidden'})
+    const nativeBeforeClose=await geometry(),close=await mini.locator('.mini-card-close').boundingBox()
+    await native('click',['-Window',nativeBeforeClose.hwnd,'-X',String(Math.round((close.x+close.width/2)*nativeBeforeClose.zoom)),
+      '-Y',String(Math.round((close.y+close.height/2)*nativeBeforeClose.zoom))])
+    for(let i=0;i<60&&!mini.isClosed();i++) await pause(50)
+    check('the close button works in the retained card',mini.isClosed())
+    const opened=await reopen()
+    const reopenedCard=opened.locator('.mini-card-shell')
+    await reopenedCard.waitFor({timeout:30000})
+    await opened.waitForFunction(()=>document.querySelector('.mini-card-shell')?.style.width)
+    const actual=await reopenedCard.boundingBox()
+    check('the same Mini reopens at the saved logical dimensions',
+      Math.abs(actual.width-logical.width)<=1&&Math.abs(actual.height-logical.height)<=1,{logical,actual})
   } finally {
     await app.evaluate(({BrowserWindow},id)=>BrowserWindow.fromId(id)?.destroy(),backdrop.id)
   }

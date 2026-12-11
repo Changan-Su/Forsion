@@ -2950,6 +2950,13 @@ function presentMini(m: MiniEntry): void {
   if (m.initialVisibility) m.initialVisibility = QUIET_WINDOWS ? 'inactive' : 'focus'
   else present(m.win)
 }
+function finishMiniInitialVisibility(m: MiniEntry): void {
+  const visibility = m.initialVisibility
+  m.initialVisibility = undefined
+  if (m.win.isDestroyed()) return
+  if (visibility === 'focus') present(m.win)
+  if (visibility === 'inactive') m.win.showInactive()
+}
 /** 改置顶(带目标再开时按那次的请求)。撤置顶时若正贴边:先展开、解除吸附,再撤 —— 折着的卡压到别的窗口下面就够不着了。 */
 function setMiniPinned(m: MiniEntry, pinned: boolean): void {
   if (m.pinned === pinned || m.win.isDestroyed()) return
@@ -3173,7 +3180,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     finished: (bounds, radius, retained) => {
       m.resizeMaskActive = true
       if (!m.resizeFrom) rememberMiniLayout(m, true)
-      const scale = screen.getDisplayMatching(bounds).scaleFactor
+      const scale = screen.getDisplayMatching(retained ? win.getContentBounds() : bounds).scaleFactor
       m.retainedResizeScale = retained ? scale : undefined
       if (retained) m.resizeBacking?.clear()
       else m.resizeBacking?.settle(screen.dipToScreenRect(win, bounds), radius * scale)
@@ -3228,6 +3235,7 @@ function createMiniWindow(opts: MiniOpenOptions | undefined, key: string, restor
     m.resizeFrom = null
     m.resizeDock = null
     m.resizeBacking?.clear()
+    finishMiniInitialVisibility(m)
   })
   win.on('move', () => onMiniMoved(m))
   // Chromium stores this region in physical pixels. Drop it BEFORE ordinary
@@ -3283,7 +3291,7 @@ function saveOpenMiniWindows(): void {
   miniSessionFile?.write(liveMinis().filter((m) => m.key !== VOICE_CALL_VIEW).map((m) => ({
     target: normalizeMiniOpenOptions(m.target),
     bounds: m.dock ? expandedBounds(miniBounds(m), m.dock.edge, m.dock.workArea) : miniBounds(m),
-    pinned: m.pinned, visible: m.win.isVisible(),
+    pinned: m.pinned, visible: m.initialVisibility ? m.initialVisibility !== 'hidden' : m.win.isVisible(),
   })))
 }
 
@@ -3501,7 +3509,7 @@ function setMiniBounds(m: MiniEntry, r: Rect, animate = true): void {
 function onMiniMoved(m: MiniEntry): void {
   if (m.win.isDestroyed() || m.suppressMoved || m.resizeFrom || m.freeResize?.active()) return // 程序化移动 / 拖缩放边不算用户拖窗
   if (m.freeResize?.hasRetained()) {
-    const scale = screen.getDisplayMatching(miniBounds(m)).scaleFactor
+    const scale = screen.getDisplayMatching(m.win.getContentBounds()).scaleFactor
     if (m.retainedResizeScale !== scale) {
       m.retainedResizeScale = scale
       m.freeResize.refreshRetainedShape()
@@ -6397,15 +6405,16 @@ app.whenReady().then(async () => {
     if (m?.target) e.sender.send('window:miniTarget', { ...m.target, gen: m.gen })
     if (m?.initialVisibility && m.freeResize) {
       const contents = e.sender
-      const throttled = contents.getBackgroundThrottling()
-      contents.setBackgroundThrottling(false)
       m.freeResize.waitForInitialPaint(() => {
-        if (m.win.isDestroyed()) return
-        if (!contents.isDestroyed()) contents.setBackgroundThrottling(throttled)
-        const visibility = m.initialVisibility
-        m.initialVisibility = undefined
-        if (visibility === 'focus') present(m.win)
-        if (visibility === 'inactive') m.win.showInactive()
+        if (m.win.isDestroyed() || contents.isDestroyed()) return
+        const card = miniBounds(m), backing = m.win.getContentBounds()
+        const finish = () => finishMiniInitialVisibility(m)
+        const timeout = setTimeout(finish, 300)
+        timeout.unref()
+        // CSS layout can acknowledge while the HWND is still hidden. Request
+        // a local frame through Chromium before exposing the prepared region.
+        void contents.capturePage({ ...card, x: card.x - backing.x, y: card.y - backing.y },
+          { stayHidden: true, stayAwake: true }).catch(() => undefined).then(() => { clearTimeout(timeout); finish() })
       })
     }
     if (isTrustedSender(e) && e.sender === autoMiniWindow?.webContents && autoMiniSessionId) e.sender.send('window:miniTarget', { sessionId: autoMiniSessionId })
