@@ -92,7 +92,15 @@ public static class MiniNativeInput {
     public int timeMs,durationMs,x,y,width,height,clientX,clientY,clientWidth,clientHeight,nextClientWidth,nextClientHeight,cursorX,cursorY,roundedCorners,filledSides,lightInterior,leftHeaderInk,rightHeaderInk;
     public bool stableGeometry,clearBackdrop,coverMatchesCard;
     public long coverHwnd,foreground,hitOwner;
+    public GeometryRead beforeCapture,afterCapture;
+    public long coverCenterReadNs,coverCenterHit;
+    public int coverCenterX,coverCenterY;
   }
+  public sealed class GeometryRead {
+    public long clientReadNs,originReadNs,regionReadNs,windowReadNs;
+    public int regionKind,regionLeft,regionTop,regionRight,regionBottom,windowLeft,windowTop,windowRight,windowBottom;
+  }
+  static long TimestampNs() { return (long)(Stopwatch.GetTimestamp() * (1000000000.0 / Stopwatch.Frequency)); }
   static bool Light(Color pixel) { return pixel.R > 160 && pixel.G > 160 && pixel.B > 160; }
   static int LightInset(Bitmap bitmap,int x,int y,int dx,int dy) {
     for(int i=0;i<24;i++) if(Light(bitmap.GetPixel(x+i*dx,y+i*dy))) return i;
@@ -122,12 +130,21 @@ public static class MiniNativeInput {
     }
     return count;
   }
-  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion) {
+  static Rectangle VisibleBounds(IntPtr window,Point origin,Rect client,bool useRegion,GeometryRead trace) {
     var clientBounds=new Rectangle(origin.x,origin.y,client.r,client.b);
     if(!useRegion) return clientBounds;
     Rect region,windowRect;
-    if(GetWindowRgnBox(window,out region)<2) return clientBounds;
+    var regionKind=GetWindowRgnBox(window,out region);
+    if(trace!=null) {
+      trace.regionReadNs=TimestampNs(); trace.regionKind=regionKind;
+      trace.regionLeft=region.l; trace.regionTop=region.t; trace.regionRight=region.r; trace.regionBottom=region.b;
+    }
+    if(regionKind<2) return clientBounds;
     if(!GetWindowRect(window,out windowRect)) throw new Exception("Cannot measure the owned Mini input region");
+    if(trace!=null) {
+      trace.windowReadNs=TimestampNs();
+      trace.windowLeft=windowRect.l; trace.windowTop=windowRect.t; trace.windowRight=windowRect.r; trace.windowBottom=windowRect.b;
+    }
     var crop=new Rectangle(windowRect.l+region.l,windowRect.t+region.t,region.r-region.l,region.b-region.t);
     // Position, client rect and region are separate Win32 reads. A handoff can
     // interleave with them; mark that sample unstable instead of mixing them.
@@ -148,26 +165,35 @@ public static class MiniNativeInput {
   }
   static Frame Sample(long window,Rectangle backdrop,string phase,int time,bool useRegion,bool verifyHandoff,out Bitmap image) {
     var hwnd=new IntPtr(window); Rect client; Point pointer;
-    if(!GetClientRect(hwnd,out client)||!GetCursorPos(out pointer)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    var beforeCapture=verifyHandoff?new GeometryRead():null;
+    if(!GetClientRect(hwnd,out client)||client.r<=0||client.b<=0) throw new Exception("Cannot sample the owned card");
+    if(beforeCapture!=null) beforeCapture.clientReadNs=TimestampNs();
+    if(!GetCursorPos(out pointer)) throw new Exception("Cannot sample the pointer");
     var origin=Resolve(window,0,0);
-    var card=VisibleBounds(hwnd,origin,client,useRegion);
+    if(beforeCapture!=null) beforeCapture.originReadNs=TimestampNs();
+    var card=VisibleBounds(hwnd,origin,client,useRegion,beforeCapture);
     var validGeometry=!card.IsEmpty;
     if(!validGeometry) card=new Rectangle(origin.x,origin.y,client.r,client.b);
     var coverBefore=verifyHandoff?VisibleOwnedCoverAbove(hwnd):IntPtr.Zero;
     bool coverBeforeMatches=CoversCard(coverBefore,card);
     var frame=new Frame{phase=phase,timeMs=time,x=card.X,y=card.Y,width=card.Width,height=card.Height,
-      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y};
+      clientX=origin.x,clientY=origin.y,clientWidth=client.r,clientHeight=client.b,cursorX=pointer.x,cursorY=pointer.y,beforeCapture=beforeCapture};
     if(!backdrop.Contains(card)) throw new Exception("The capture escaped the owned backdrop");
     var clip=Rectangle.Intersect(Rectangle.Inflate(card,6,6),backdrop);
     var bitmap=new Bitmap(clip.Width,clip.Height);
     try {
       using(var graphics=Graphics.FromImage(bitmap)) graphics.CopyFromScreen(clip.X,clip.Y,0,0,bitmap.Size);
+      var afterCapture=verifyHandoff?new GeometryRead():null;
       Rect next; var nextOrigin=Resolve(window,0,0);
+      if(afterCapture!=null) afterCapture.originReadNs=TimestampNs();
       var haveNext=GetClientRect(hwnd,out next);
+      if(afterCapture!=null) afterCapture.clientReadNs=TimestampNs();
+      var nextCard=haveNext?VisibleBounds(hwnd,nextOrigin,next,useRegion,afterCapture):Rectangle.Empty;
+      frame.afterCapture=afterCapture;
       frame.nextClientWidth=next.r; frame.nextClientHeight=next.b;
       frame.stableGeometry=validGeometry&&haveNext&&next.r==client.r&&next.b==client.b&&
         nextOrigin.x==origin.x&&nextOrigin.y==origin.y&&
-        VisibleBounds(hwnd,nextOrigin,next,useRegion)==card;
+        nextCard==card;
       if(verifyHandoff) {
         var coverAfter=VisibleOwnedCoverAbove(hwnd);
         frame.coverHwnd=coverAfter.ToInt64();
@@ -176,6 +202,13 @@ public static class MiniNativeInput {
         frame.foreground=GetForegroundWindow().ToInt64();
         var center=new Point{x=card.X+card.Width/2,y=card.Y+card.Height/2};
         frame.hitOwner=GetAncestor(WindowFromPoint(center),2).ToInt64();
+        Rect coverSize; var coverOrigin=new Point();
+        if(coverAfter!=IntPtr.Zero&&GetClientRect(coverAfter,out coverSize)&&ClientToScreen(coverAfter,ref coverOrigin)) {
+          coverOrigin.x+=coverSize.r/2; coverOrigin.y+=coverSize.b/2;
+          frame.coverCenterX=coverOrigin.x; frame.coverCenterY=coverOrigin.y;
+          frame.coverCenterHit=GetAncestor(WindowFromPoint(coverOrigin),2).ToInt64();
+          frame.coverCenterReadNs=TimestampNs();
+        }
       }
       card.Offset(-clip.X,-clip.Y);
       frame.clearBackdrop=true;

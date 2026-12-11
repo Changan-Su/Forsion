@@ -89,7 +89,22 @@ async function main() {
       const {dx,dy}=typeof move==='function'?move(before.bounds,x,y):move
       const start=await mini.evaluate(()=>window.__nativeEdges.length)
       const frameDir=path.join(captures,name)
-      let frames
+      if(verifyHandoff) await app.evaluate(({BrowserWindow},hwnd)=>{
+        const owner=BrowserWindow.getAllWindows().find(w=>w.getNativeWindowHandle().readBigUInt64LE().toString()===hwnd)
+        if(!owner) throw Error('Missing owner for native geometry tracing')
+        const rows=[], restore=[]
+        for(const name of ['setContentBounds','setShape']) {
+          const original=owner[name]
+          owner[name]=function(value) {
+            const beginNs=Number(process.hrtime.bigint())
+            try { return original.call(this,value) }
+            finally { rows.push({name,beginNs,endNs:Number(process.hrtime.bigint()),value}) }
+          }
+          restore.push(()=>{delete owner[name]})
+        }
+        globalThis.__miniNativeGeometry={rows,dispose:()=>restore.forEach(fn=>fn())}
+      },before.hwnd)
+      let frames,geometryTrace
       try {
         const trace=await native('drag',['-Window',before.hwnd,'-X',String(x),'-Y',String(y),'-Dx',String(dx),'-Dy',String(dy),
           ...(visualFixture?['-FrameDir',frameDir,'-BackdropWindow',visualFixture.hwnd,'-VisibleRegion']:[]),
@@ -97,6 +112,12 @@ async function main() {
         if(visualFixture) frames=JSON.parse(trace.stdout.trim())
       } finally {
         if(visualFixture&&fs.existsSync(frameDir)) fs.cpSync(frameDir,path.join(output,name),{recursive:true})
+        if(verifyHandoff) geometryTrace=await app.evaluate(()=>{
+          const trace=globalThis.__miniNativeGeometry
+          trace.dispose()
+          delete globalThis.__miniNativeGeometry
+          return trace.rows
+        })
       }
       await pause(250)
       await mini.waitForFunction(()=>!document.querySelector('.mini-card-shell')?.style.width,undefined,{timeout:2000})
@@ -110,7 +131,7 @@ async function main() {
           held&&end&&closeEnough(held.x*receipt.displayScale,end.cursorX)&&closeEnough(held.y*receipt.displayScale,end.cursorY),
           {held,end},true)
       }
-      fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,events,frames},null,2))
+      fs.writeFileSync(path.join(output,name+'.json'),JSON.stringify({before,after,events,frames,geometryTrace},null,2))
       return {before:before.bounds,after:after.bounds,frames,hwnd:Number(before.hwnd)}
     }
     const closeEnough=(a,b)=>Math.abs(a-b)<=2
