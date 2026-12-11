@@ -9,7 +9,7 @@ import { registerMessages, useI18n } from '../i18n'
 import { ChatWebLink } from './ChatWikiLink'
 import { ReadOnlyMarkdown } from './Markdown'
 import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, subscribeUIState, uiExpansionKey, uiStateKey, visible, writeUIState, type UIUserState } from './intelligentUiState'
-import { markUICardsSent, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
+import { noteUICardInMessage, uiCardSignature, uiCardState, type UICardState } from './intelligentUiSnapshot'
 import './IntelligentUi.css'
 import { IntelligentAppCard } from './IntelligentAppCard'
 import { reducedMotion } from '@lcl/engine'
@@ -181,16 +181,16 @@ function reflow(root: HTMLElement | null, apply: () => void): void {
 
 /** The card as the user left it, for the visible follow-up message: inputs, ticked and part-done items, changed state. */
 function cardStateLines(now: UICardState, t: (key: string, vars?: Record<string, string | number>) => string): string[] {
-  const lines = now.inputs.map(i => `${i.label}: ${i.value}`)
+  // Card text is the model's or a web page's: one line each, so it cannot start a line of its own in the user's message.
+  const one = (text: string): string => text.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ').trim()
+  const lines = now.inputs.map(i => `${one(i.label)}: ${one(i.value)}`)
   for (const c of now.checklists) {
-    const done = c.items.filter(i => i.done), part = c.items.filter(i => !i.done && i.remaining)
-    // Nothing ticked: the list is as the model wrote it.
-    if (!done.length && !part.length) continue
-    lines.push(`${c.title ? `${c.title} · ` : ''}${t('iui.progress', { done: done.length, total: c.items.length + (c.omitted || 0) })}`)
-    for (const i of done) lines.push(`☑ ${i.label}`)
-    for (const i of part) lines.push(`◐ ${i.label} (${t('iui.remaining', { quantity: i.remaining! })})`)
+    // Progress goes in even at zero: clearing every tick is a change too.
+    lines.push(`${c.title ? `${one(c.title)} · ` : ''}${t('iui.progress', { done: c.items.filter(i => i.done).length, total: c.items.length + (c.omitted || 0) })}`)
+    for (const i of c.items) if (i.done) lines.push(`☑ ${one(i.label)}`)
+    for (const i of c.items) if (!i.done && i.remaining) lines.push(`◐ ${one(i.label)} (${t('iui.remaining', { quantity: i.remaining })})`)
   }
-  if (now.state.length) lines.push(`${t('iui.state')}:`, ...now.state.map(v => `${v.id}: ${v.value}`))
+  if (now.state.length) lines.push(`${t('iui.state')}:`, ...now.state.map(v => `${v.id}: ${one(v.value)}`))
   return lines
 }
 /** Folding key of a disclosure whose text is computed: new text starts folded again. */
@@ -348,9 +348,9 @@ export function NativeDocument({ doc, complete, live, stateKey, onAsk, head, rec
         : <button type="button" key={action.id} className="t2-suggest-chip" disabled={!complete || !onAsk || live} title={t('iui.modelAction')} onClick={() => {
           // Inputs as set, what is ticked, and state the card's buttons changed, in full (#1086 03a); derived values stay out
           // (the model computes its own). The card counts as seen, so the next typed message does not send it again.
-          // Marked first: the send reads pending cards before it returns, and this card's state is already in the text.
+          // Noted first: the send reads pending cards before it returns. It skips this card and marks it seen once the run starts.
           const now = uiCardState(doc, state, locale === 'en' ? 'en' : 'zh', records)
-          if (stateKey) markUICardsSent([{ key: stateKey, signature: uiCardSignature(now) }])
+          if (stateKey) noteUICardInMessage(stateKey, uiCardSignature(now))
           onAsk?.(`${action.prompt}\n\n${t('iui.current')} (${doc.title}):\n${cardStateLines(now, t).join('\n')}`)
         }}><Zap size={13} />{action.label}</button>)}</div>
     }

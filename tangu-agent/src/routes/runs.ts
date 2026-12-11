@@ -7,7 +7,7 @@
  */
 import { normalizeSecretEnv, setRunSecretEnv } from '../sandbox/runSecretEnv.js';
 import { normalizeUIAppCards } from '../shared/intelligentCards.js';
-import { normalizeUIStateSnapshots } from '../contracts/intelligentUiSnapshot.js';
+import { normalizeUIStateSnapshots, uiStateContext } from '../contracts/intelligentUiSnapshot.js';
 import { Router } from 'express';
 import { v4 as uuidv4 } from 'uuid';
 import { authMiddleware, AuthRequest } from '../core/http.js';
@@ -275,6 +275,12 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
     const voiceHint = !remote && typeof ephemeral_hint === 'string' ? ephemeral_hint.trim().slice(0, 2000) : '';
     const userMessageId = voiceRow || uuidv4();
 
+    // 卡片上用户改过、模型还没看到的状态(勾选 / 输入 / 按钮改过的值,#1086 03a):只有画原生卡的客户端才有。
+    // 只进本 run 的上下文(agentLoop 附在本轮 user 尾部),不落 chat_messages;远程来源照收 —— 是用户自己卡上的数据,不带权限。
+    // 回执 uiStateSeen = 真写进上下文的卡:客户端只把这些记为「模型看过了」,超长没放进去的、老引擎(不回执)都留到下次再带。
+    const uiState = clientCapsNorm?.includes('intelligent-ui.v1') && Array.isArray(ui_state) && ui_state.length ? normalizeUIStateSnapshots(ui_state) : [];
+    const uiStateSeen = uiStateContext(uiState).seen;
+
     const runId = uuidv4();
     const assistantMessageId = uuidv4();
     await createRun({
@@ -304,16 +310,14 @@ router.post('/agent/runs', authMiddleware, async (req: AuthRequest, res) => {
         // 「换之前先问我」卡上点了「改用 X」:这一轮直接用设置里的后备模型(llm/quotaRelay.ts)
         ...(quota_fallback === true ? { quotaFallbackNow: true } : {}),
         ...(clientCapsNorm?.includes('intelligent-ui.v1') ? { uiCards: normalizeUIAppCards(ui_cards) } : {}),
-        // 卡片上用户改过、模型还没看到的状态(勾选 / 输入 / 按钮改过的值,#1086 03a):只有画原生卡的客户端才有。
-        // 只进本 run 的上下文(agentLoop 附在本轮 user 尾部),不落 chat_messages;远程来源照收 —— 是用户自己卡上的数据,不带权限。
-        ...(clientCapsNorm?.includes('intelligent-ui.v1') && Array.isArray(ui_state) && ui_state.length ? { uiState: normalizeUIStateSnapshots(ui_state) } : {}),
+        ...(uiState.length ? { uiState } : {}),
       },
     });
 
     if (!remote) setRunSecretEnv(runId, secretEnv);
     enqueueRun(session_id, runId); // 同会话已有在飞 run 则排队，否则立刻起；均不 await
 
-    res.json({ runId, assistantMessageId, userMessageId });
+    res.json({ runId, assistantMessageId, userMessageId, ...(uiStateSeen.length ? { uiStateSeen } : {}) });
   } catch (err: any) {
     console.error('[agent-core] POST /agent/runs error:', err);
     res.status(500).json({ detail: err?.message || 'Failed to start run' });

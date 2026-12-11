@@ -8,7 +8,7 @@ import { validateUIDocument } from '../../../../tangu-agent/src/contracts/intell
 import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientTypes'
 import { NativeDocument } from './IntelligentUi'
 import { emptyUIState, readUIState, uiExpansionKey, uiStateKey, writeUIState, type UIUserState } from './intelligentUiState'
-import { markUICardsSent, pendingUICards, uiCardSignature, uiCardState } from './intelligentUiSnapshot'
+import { markUICardsSent, pendingUICards, seenUICards, uiCardSignature, uiCardState } from './intelligentUiSnapshot'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -75,6 +75,31 @@ describe('pendingUICards', () => {
   })
 })
 
+describe('marking cards seen', () => {
+  it('marks only what the engine receipted; an old engine without a receipt leaves the card pending', () => {
+    writeUIState(key, ticked('t1'))
+    const cards = pendingUICards('s1', messages, 'zh')
+    markUICardsSent(seenUICards(cards, undefined))
+    expect(pendingUICards('s1', messages, 'zh')).toHaveLength(1)
+    markUICardsSent(seenUICards(cards, [{ callId: 'call_study', documentId: 'other' }]))
+    expect(pendingUICards('s1', messages, 'zh')).toHaveLength(1)
+    markUICardsSent(seenUICards(cards, [{ callId: 'call_study', documentId: 'study' }]))
+    expect(pendingUICards('s1', messages, 'zh')).toEqual([])
+  })
+  it('a button message that never went out leaves the card for the next send', () => {
+    writeUIState(key, ticked('t1'))
+    const failed = pendingUICards('s1', messages, 'zh') // no note: nothing carried
+    expect(failed[0].carried).toBeUndefined()
+    expect(pendingUICards('s1', messages, 'zh')).toHaveLength(1)
+  })
+  it('tells apart values that read the same', () => {
+    const v2 = validateUIDocument({ ...raw, version: 2, state: [{ id: 'picked', initial: [] }], derived: [] })
+    const a = uiCardState(v2, { ...emptyUIState(), vars: { picked: ['red', 'blue'] } }, 'zh'), b = uiCardState(v2, { ...emptyUIState(), vars: { picked: ['red, blue'] } }, 'zh')
+    expect(a.state[0].value).toBe(b.state[0].value)
+    expect(uiCardSignature(a)).not.toBe(uiCardSignature(b))
+  })
+})
+
 describe('the card\'s follow-up button', () => {
   let host: HTMLDivElement
   afterEach(() => host?.remove())
@@ -92,6 +117,10 @@ describe('the card\'s follow-up button', () => {
     expect(asked[0]).toContain('本周任务 · 已完成 2/12 项')
     expect(asked[0]).toContain('☑ 求特征值\n☑ 求特征向量')
     expect(asked[0]).not.toContain('对角化')
+    // The send that carries this message skips the card and marks it seen once the run starts.
+    const cards = pendingUICards('s1', messages, 'zh')
+    expect(cards.map(c => c.carried)).toEqual([true])
+    markUICardsSent(seenUICards(cards, undefined))
     expect(pendingUICards('s1', messages, 'zh')).toEqual([])
     expect(readUIState(key).purchased[row('t1')]).toBe(true)
     await act(async () => root.unmount())

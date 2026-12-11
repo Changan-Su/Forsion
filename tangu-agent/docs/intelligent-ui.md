@@ -114,8 +114,10 @@ Chat 模式不开放技能工具，必需格式也包含在 `INTELLIGENT_UI_SECT
 `forsion_intelligent_ui_sent_v1`），把语义状态作为 `ui_state` 随 `POST /agent/runs` 送出：输入的当前值、每个可见清单的全部条目
 与勾选 / 部分完成、按钮改过的 state；折叠、放大这类显示状态不送。契约在 `src/contracts/intelligentUiSnapshot.ts`：
 引擎只收报了 `intelligent-ui.v1` 的客户端，归一、限长（超限明说漏了几项，不静默截断），写成 `<ui_state>` 数据块附在本轮 user
-尾部 —— 不落 `chat_messages`、不进历史回放，日志只记卡数与长度。卡里的 model action 已把状态写进可见消息，点完即记为已看过，
-不会再随 `ui_state` 重发。小组件卡（已保存的 widget）的状态归小组件自己，这条路不带。live 验收：`--only intelligentusers
+尾部 —— 不落 `chat_messages`、不进历史回放（续跑沿用同一份），日志只记 run、卡数与长度。单张卡超长时按条压缩并写明漏了几项，
+不整张丢；响应回执 `uiStateSeen` = 真写进上下文的卡，客户端只把这些记为已看过（老引擎不回执 → 下次再带，无害）。卡里的
+model action 已把状态写进可见消息：带这条消息的那次发送跳过这张卡，开跑成功才记为已看过，发送失败则下次照带。
+已知限制：只扫描已载入 store 的消息；运行中插话（steer）不带卡片状态，留给下一次新起的 run。小组件卡（已保存的 widget）的状态归小组件自己，这条路不带。live 验收：`--only intelligentusers
 --intelligent-cases user-study`（勾两项、只发中性续问，核请求带上两项、新计划不重排）。初版没有泛化业务 API 动作，
 没有跨回答的文档补丁 API；新模型调用产生新文档，不静默重写旧消息。
 

@@ -147,14 +147,14 @@ async function main() {
       const res = await response, req = res.request().postDataJSON()
       assert.equal(req.model_id, MODEL, 'Actual composer selected the requested model')
       assert.ok(req.client_capabilities.includes('intelligent-ui.v1'), 'Actual client advertises native UI')
-      const { runId } = await res.json(), ev = await observeRun(runId)
+      const body = await res.json(), { runId } = body, ev = await observeRun(runId)
       const docs = ev.calls.filter(x => x.name === 'intelligent_ui').flatMap(x => { try { const a = typeof x.arguments === 'string' ? JSON.parse(x.arguments) : x.arguments; return [JSON.parse(a.document)] } catch { return [] } })
       result.turns.push({ prompt: req.message, client: req.client, model: req.model_id, preset: req.agent_config?.preset || 'work', ms: Date.now() - t0, documents: docs, uiState: req.ui_state || null, ...ev })
       save()
       assert.ok(ev.done && !ev.error, `Model completed: ${ev.error || ''}`)
       assert.ok(!/"blocks"\s*:|"document"\s*:/.test(ev.content), 'No raw UI JSON in prose')
       await win.waitForTimeout(700)
-      return { ev, docs, req }
+      return { ev, docs, req, runId, body }
     }
     async function screenshot(c, suffix, doc) {
       const scroller = win.locator('.t2-stream').first(), box = await scroller.boundingBox()
@@ -229,6 +229,12 @@ async function main() {
           r.sentState = sent || null
           const sentDone = sent ? sent.checklists.flatMap(l => l.items.filter(i => i.done).map(i => i.label)) : []
           check('续问带上卡片上勾掉的两项', sentDone.length === 2 && ticked.every(t => sentDone.some(s => s.startsWith(t))))
+          // The engine took it: receipt in the response and an injection line for this very run (count and length only).
+          check('引擎回执收下了这张卡', (next.body.uiStateSeen || []).some(x => x.documentId === originalId))
+          const engineLog = (() => { try { return fs.readFileSync(path.join(OUT, 'engine.log'), 'utf8') } catch { return '' } })()
+          check('引擎把卡片状态写进了这一轮的上下文', engineLog.includes(`[intelligent-ui] card state injected run=${next.runId} `))
+          const replyText = `${next.ev.content || ''}\n${JSON.stringify(next.docs)}`
+          check('回复给出了新的安排', /明天|明日|第二天|次日/.test(replyText) && /20/.test(replyText) && (next.docs.length > 0 || String(next.ev.content || '').length > 120))
           const norm = t => String(t).replace(/[\s，,。.：:；;（）()【】\[\]·、—\-]/g, '')
           const relisted = ticked.filter(t => next.docs.some(d => (d.blocks || []).some(b => b.kind === 'checklist' && b.items.some(i => norm(i.label).includes(norm(t))))))
           const proseLines = String(next.ev.content || '').split('\n').filter(line => ticked.some(t => norm(line).includes(norm(t))))

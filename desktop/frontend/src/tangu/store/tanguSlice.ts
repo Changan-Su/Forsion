@@ -40,7 +40,7 @@ import { normalizeSessionEmoji } from '../../../../../tangu-agent/src/contracts/
 import { isRunErrorKind } from '../../../../../tangu-agent/src/contracts/runErrorKind'
 import { turnResumeMarker, isContinuationRow, isInterruptReason, parseInterruptedNotice, type InterruptReason, type TurnResumeReason } from '../../../../../tangu-agent/src/contracts/turnResume'
 import { inflightFromResult, markUnfinishedInflight, type ToolEventWithInflight } from '../inflightTool'
-import { markUICardsSent, pendingUICards } from '../../components/intelligentUiSnapshot'
+import { markUICardsSent, pendingUICards, seenUICards } from '../../components/intelligentUiSnapshot'
 import { savedWidgetOf } from '../../services/widgetClient'
 import { interruptedRunError, isInterruptedRunError } from '../../views/chat2/continueTurn'
 import { isEngineModelNoApiKey } from '../../../../../tangu-agent/src/contracts/engineModelError'
@@ -3773,8 +3773,10 @@ const tanguMembers = (set: StoreApi<AppState>['setState'], get: StoreApi<AppStat
       cards = pendingUICards(sessionId, get().messagesBySession[sessionId] || [], currentLocale() === 'en' ? 'en' : 'zh', { skip: (ev) => desktop && !!savedWidgetOf(ev.result) })
     } catch { cards = [] }
     try {
-      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(cards.length ? { uiState: cards.map((c) => c.snapshot) } : {}) })
-      markUICardsSent(cards)
+      const uiState = cards.filter((c) => !c.carried).map((c) => c.snapshot)
+      const r = await startRun(targetForSession(sessionId), { sessionId, message: text, modelId: sessionModelId, attachments, agentConfig, ...(quotaFallback ? { quotaFallback } : {}), ...(uiState.length ? { uiState } : {}) })
+      // 只记引擎回执写进上下文的卡(+ 本条正文自带状态的卡);老引擎不回执 → 留到下次再带,无害。
+      markUICardsSent(seenUICards(cards, r.uiStateSeen))
       if (typeof window !== 'undefined') window.tangu?.reportComputerUseChat?.('start', sessionId, r.runId)
       uiActionOwnedRuns.add(r.runId) // G2:本窗口是这条 run 的发起者 → 只有本窗口执行它的界面动作
       if (seedFrom) set((st) => { const next = { ...st.seedOnceBySession }; delete next[sessionId]; return { seedOnceBySession: next } })

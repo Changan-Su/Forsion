@@ -15,8 +15,9 @@ import type { ToolEvent } from '../../../../tangu-agent/src/contracts/clientType
 import { deriveChecklist, emptyUIState, formatUIQuantity, inputValues, readUIState, stateVars, uiStateKey, visible, type UIUserState } from './intelligentUiState'
 
 type Locale = 'zh' | 'en'
-/** One card's semantic state, without the identity the engine needs. */
-export type UICardState = Pick<UIStateSnapshot, 'title' | 'inputs' | 'checklists' | 'state'>
+/** One card's semantic state, without the identity the engine needs. `canon` is its raw form (option ids, typed values):
+ *  what the signature is taken from, never sent. */
+export type UICardState = Pick<UIStateSnapshot, 'title' | 'inputs' | 'checklists' | 'state'> & { canon: string }
 
 const valueText = (v: UIValue): string => { try { return uiText(v) } catch { return JSON.stringify(v) } }
 
@@ -44,16 +45,23 @@ export function uiCardState(doc: UIDocument, state: UIUserState, locale: Locale,
     checklists.push({ blockId: block.id, ...(block.title ? { title: block.title } : {}), items, ...(omitted > 0 ? { omitted } : {}) })
   }
   // Only what the buttons changed: the model wrote the initial values itself.
-  const changed = (doc.state || []).filter(v => !sameValue(vars.get(v.id) ?? null, v.initial)).map(v => ({ id: v.id, value: valueText(vars.get(v.id) ?? null) }))
-  return { title: doc.title, inputs, checklists, state: changed }
+  const moved = (doc.state || []).filter(v => !sameValue(vars.get(v.id) ?? null, v.initial))
+  const changed = moved.map(v => ({ id: v.id, value: valueText(vars.get(v.id) ?? null) }))
+  const canon = JSON.stringify([
+    doc.inputs.map(i => [i.id, values[i.id]]),
+    checklists.map(c => [c.blockId, c.items.map(i => [i.id, i.done, i.remaining ?? null]), c.omitted ?? 0]),
+    moved.map(v => [v.id, vars.get(v.id) ?? null]),
+  ])
+  return { title: doc.title, inputs, checklists, state: changed, canon }
 }
 
-/** Same state → same signature. Identity is not part of it, so a card and its scan agree. */
+/** Same state → same signature (53-bit hash of the raw form). Identity is not part of it, so a card and its scan agree. */
 export function uiCardSignature(s: UICardState): string {
-  const text = JSON.stringify([s.inputs.map(i => [i.id, i.value]), s.checklists.map(c => [c.blockId, c.items.map(i => [i.id, i.done, i.remaining || '']), c.omitted || 0]), s.state.map(v => [v.id, v.value])])
-  let h = 5381
-  for (let i = 0; i < text.length; i++) h = (h * 33 + text.charCodeAt(i)) | 0
-  return `${(h >>> 0).toString(36)}:${text.length}`
+  let h1 = 0xdeadbeef, h2 = 0x41c6ce57
+  for (let i = 0; i < s.canon.length; i++) { const c = s.canon.charCodeAt(i); h1 = Math.imul(h1 ^ c, 2654435761); h2 = Math.imul(h2 ^ c, 1597334677) }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909)
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909)
+  return `${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}:${s.canon.length}`
 }
 
 // The signature each card had when the model last saw it. Absent = the document as the model wrote it.
@@ -64,6 +72,11 @@ function sentMap(): Record<string, string> {
     return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
   } catch { return {} }
 }
+// A card's follow-up button already wrote this state into its visible message. The send that carries that message skips the
+// card (no duplicate) and marks it seen once the run starts; if that send fails, the card is pending again for the next one.
+const inMessage = new Map<string, string>()
+export function noteUICardInMessage(key: string, signature: string): void { inMessage.set(key, signature) }
+
 export function markUICardsSent(entries: readonly { key: string; signature: string }[]): void {
   if (!entries.length) return
   try {
@@ -81,10 +94,19 @@ export function intelligentDocOf(ev: ToolEvent): UIDocument | undefined {
 }
 
 type ScanMessage = { id: string; role: string; toolEvents?: ToolEvent[] }
-export type PendingUICard = { key: string; signature: string; snapshot: UIStateSnapshot }
+/** carried: the state is in this message's own text (the card's button); not sent again as `ui_state`. */
+export type PendingUICard = { key: string; signature: string; snapshot: UIStateSnapshot; carried?: boolean }
+
+/** Which pending cards to mark seen once a run started: those its text carried and those the engine receipted. */
+export function seenUICards(cards: readonly PendingUICard[], receipt: readonly { callId: string; documentId: string }[] | undefined): PendingUICard[] {
+  const got = new Set((receipt || []).map(r => `${r.callId}\u0000${r.documentId}`))
+  return cards.filter(c => c.carried || got.has(`${c.snapshot.callId}\u0000${c.snapshot.documentId}`))
+}
 
 /**
- * Cards in this conversation whose state changed since the model last saw it, newest first.
+ * Cards in this conversation whose state changed since the model last saw it, newest first. Known limits: only messages
+ * loaded in the store are scanned (a card ticked on an older transcript page waits until it is loaded), and a message sent
+ * while a run is working steers that run without card state (it goes with the next started run).
  * The key is the one the chat renders the card under (`${sessionId}:${messageId}`); saved widgets keep their
  * own key and are left to their own surface.
  */
@@ -105,7 +127,10 @@ export function pendingUICards(sessionId: string, messages: readonly ScanMessage
       const now = uiCardState(doc, read(key), locale)
       const signature = uiCardSignature(now)
       if (signature === (sent[key] ?? uiCardSignature(uiCardState(doc, emptyUIState(), locale)))) continue
-      out.push({ key, signature, snapshot: { v: 1, callId: ev.id, documentId: doc.id, ...now } })
+      // Read once: this send carries the button's message, or the note is stale and the card goes as ui_state.
+      const carried = inMessage.get(key) === signature
+      inMessage.delete(key)
+      out.push({ key, signature, snapshot: { v: 1, callId: ev.id, documentId: doc.id, title: now.title, inputs: now.inputs, checklists: now.checklists, state: now.state }, ...(carried ? { carried } : {}) })
     }
   }
   return out
