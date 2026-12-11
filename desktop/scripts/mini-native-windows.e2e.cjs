@@ -419,8 +419,14 @@ async function verifyInitialBacking(app,mini,native,captures,check) {
     const hwnd=window.getNativeWindowHandle().readBigUInt64LE().toString()
     return {client,hwnd,zoom:window.webContents.getZoomFactor(),scale:screen.getDisplayMatching(client).scaleFactor,visible:window.isVisible()}
   })
+  let startupGeometry=await geometry()
+  const readyAt=Date.now()+3000
+  while (!startupGeometry.visible&&Date.now()<readyAt) {
+    await pause(50)
+    startupGeometry=await geometry()
+  }
   const bootTrace=await app.evaluate(()=>globalThis.__startupMiniTrace)
-  const startup={...await geometry(),bootTrace,renderer:await mini.evaluate(()=>({
+  const startup={...startupGeometry,bootTrace,renderer:await mini.evaluate(()=>({
     innerWidth,innerHeight,visibility:document.visibilityState,zoom:devicePixelRatio,style:document.querySelector('.mini-card-shell')?.getAttribute('style'),
   }))}
   fs.writeFileSync(path.join(output,'startup.json'),JSON.stringify(startup,null,2))
