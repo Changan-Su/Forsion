@@ -19,8 +19,8 @@
  *    换上之后渲染层重载、再体检,没过调 `restore` 换回(只在当前那份还是副本时换,别的东西盖过就不动)。
  *  - 留底:<home>/addon-rebase/<作业>/backup,不用 .plugin-versions/<slug>/<版本>(商店自动换版会把适配的那份按同一个
  *    版本号存进去,两份互相盖)。每个拓展最多留最近 2 次换上的底;「退回适配前」用掉或作业被清时删。
- *  - 商店来源:换上时把原来的商店版本和包摘要(ft1)记在作业里(不写进包目录),`storeOrigins` 给渲染层
- *    `addonStoreOrigin(addonId)` 和「本机适配过」标记用:当前文件夹的摘要等于记下的原商店摘要 = 标记没了;算不出来 = 保留。
+ *  - 商店来源:换上时把原来的商店版本和包摘要(ft1)记在作业里(不写进包目录),`swapped` 给渲染层
+ *    `addonStoreOrigin(addonId)` 和「本机适配过」标记用:标记只在当前文件夹就是换上的那份(摘要相同)时亮,回到原样 / 被商店新版换掉就没了;算不出来 = 保留。
  */
 import { randomBytes } from 'node:crypto'
 import { cp, lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
