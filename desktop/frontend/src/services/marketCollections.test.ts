@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
+import type { ContentHere } from './marketContent'
 import {
   AccountMovedError, collectionRecords, createCollection, editCollectionText, forgetCollection, getCollection, listCollections, newEntries, parseCollectionDetail,
   planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, retryLater, runCollectionPlan, subscribeCollection,
@@ -93,6 +94,17 @@ describe('the plan on this device', () => {
     expect(plan.bases).toEqual([])
   })
 
+  // C7: where content can be placed (the desktop passes ctx.content), a content add-on is planned by how it stands in the open
+  // vault instead of "skip:content" (which stays for phones and the web, the case above)
+  it('content add-ons where content can be placed: by how they stand in the open vault', () => {
+    const c = (id: string) => entry(id, {}, { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } })
+    const here: Record<string, ContentHere | 'asking'> = { 'c-new': 'absent', 'c-placed': 'placed', 'c-there': 'there', 'c-novault': 'noVault', 'c-unknown': 'unknown', 'c-asking': 'asking', 'c-mine': 'absent' }
+    const plan = planCollection(Object.keys(here).map(c), ctx({ mine: new Set(['c-mine']), content: (id) => here[id] }))
+    expect(plan.entries.map((e) => [e.addonId, e.action, e.skip])).toEqual([
+      ['c-new', 'install', null], ['c-placed', 'here', null], ['c-there', 'here', null], ['c-novault', 'skip', 'noVault'], ['c-unknown', 'skip', 'contentUnknown'], ['c-asking', 'skip', 'contentUnknown'], ['c-mine', 'skip', 'mine'],
+    ])
+  })
+
   it('a missing original is installed first (once for all, the strictest need); one the Store cannot give skips its entries', async () => {
     const two = entry('two', {}, { addon: { kind: 'adapter', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: '1.0.0' }, { id: 'p-ink', name: 'Ink', packageId: 'ink', minVersion: '2.0.0' }] } })
     const draft = planCollection([entry('a1', {}, {}, { minVersion: '1.1.0' }), entry('a2'), two], ctx({ plugins: [] }))
@@ -171,6 +183,19 @@ describe('running it', () => {
     expect(out.results.map((r) => [r.addonId, r.outcome])).toEqual([['a1', 'installed'], ['here', 'here'], ['own', 'skipped'], ['own-old', 'skipped'], ['content', 'skipped'], ['a2', 'installed']])
     expect(e.markHere).toHaveBeenCalledTimes(3)
     expect(out.undoFailed).toEqual([])
+  })
+
+  it('content add-ons (C7): placed in the vault, never installed as a plugin; already there = only subscribed; a failed placement keeps the others', async () => {
+    const c = (id: string) => entry(id, {}, { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } })
+    const plan = planCollection([entry('a1'), c('c-new'), c('c-there'), c('c-fail')], ctx({ content: (id) => (id === 'c-there' ? 'there' : 'absent') }))
+    let e!: ReturnType<typeof env>
+    const placeContent = vi.fn(async (card: MarketCard) => { e.log.push(`place:${card.id}`); return card.id === 'c-fail' ? { ok: false, error: 'exists' } : { ok: true } })
+    e = env({ serverSays: [['a1', 'subscribed'], ['c-new', 'subscribed'], ['c-there', 'subscribed'], ['c-fail', 'subscribed']], placeContent })
+    const out = await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['POST', 'install:a1', 'place:c-new', 'place:c-fail'])
+    expect(out.results.map((r) => [r.addonId, r.outcome, r.error ?? null])).toEqual([['a1', 'installed', null], ['c-new', 'installed', null], ['c-there', 'here', null], ['c-fail', 'notInstalled', 'exists']])
+    expect(e.markHere).toHaveBeenCalledTimes(1) // only the plugin: content is never "installed here" as a plugin
+    expect(e.unsubscribe).not.toHaveBeenCalled()
   })
 
   it('a failed install does not undo the others; the limit and an item gone meanwhile are said per entry', async () => {

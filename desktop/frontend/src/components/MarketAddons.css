@@ -39,6 +39,9 @@ button.mk-addon-name:hover { color: var(--accent-ink); }
 .mk-addon-confirm-note.is-block { color: var(--text); }
 .mk-addon-confirm-note .btn { margin-left: auto; }
 .mk-addon-confirm .dialog-btn svg { margin-right: 4px; vertical-align: -2px; }
+/* C7: a content add-on's notes in one block, a line each (own copy, open once, sync). */
+ul.mk-addon-confirm-note.mk-content-notes { display: grid; gap: 4px; padding: 8px 10px 8px 26px; list-style: disc; }
+.mk-addon-confirm .un-tx small code { font-family: var(--font-mono, ui-monospace, monospace); font-size: inherit; word-break: break-all; }
 /* Blocked cards keep the go button but dim it (the shared dialog button has no disabled look of its own). */
 .am-app .mk-addon-confirm .dialog-btn:disabled { opacity: .5; cursor: default; }
 /* Store › Installed → "Subscribed add-ons": the add-ons tab's rows, under a small heading. */

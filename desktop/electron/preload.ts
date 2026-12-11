@@ -586,9 +586,9 @@ const api = {
     ipcRenderer.invoke('market:install', id, version, expect),
   // 内容拓展(C7):放进当前打开的本机智库 / 按本机记录退掉(只动没改过的,进智库回收站)
   marketContentState: (items: Array<{ itemId: string; folder: string }>): Promise<import('../shared/marketContent').ContentStateAnswer> => ipcRenderer.invoke('market:contentState', items),
-  marketContentInstall: (itemId: string, opts: { folder: string; version?: string; copy?: boolean }): Promise<import('../shared/marketContent').ContentInstallResult> => ipcRenderer.invoke('market:contentInstall', itemId, opts),
-  marketContentRemovePlan: (itemId: string): Promise<import('../shared/marketContent').ContentRemovePlan> => ipcRenderer.invoke('market:contentRemovePlan', itemId),
-  marketContentRemove: (itemId: string): Promise<import('../shared/marketContent').ContentRemoveResult> => ipcRenderer.invoke('market:contentRemove', itemId),
+  marketContentInstall: (itemId: string, opts: { folder: string; vault: string; version?: string; copy?: boolean }): Promise<import('../shared/marketContent').ContentInstallResult> => ipcRenderer.invoke('market:contentInstall', itemId, opts),
+  marketContentRemovePlan: (itemId: string, vault: string): Promise<import('../shared/marketContent').ContentRemovePlan> => ipcRenderer.invoke('market:contentRemovePlan', itemId, vault),
+  marketContentRemove: (itemId: string, vault: string): Promise<import('../shared/marketContent').ContentRemoveResult> => ipcRenderer.invoke('market:contentRemove', itemId, vault),
   marketContentDismiss: (itemId: string, version: string): Promise<boolean> => ipcRenderer.invoke('market:contentDismiss', itemId, version),
   // 安装进度(阶段 + 当前在试第几个下载地址 + 字节):主进程只推给发起窗口,渲染层按 id 过滤。
   onMarketInstallProgress: (cb: (ev: MarketInstallProgress) => void): (() => void) => {

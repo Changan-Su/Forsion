@@ -17,14 +17,16 @@ import { usePluginStore } from '@amadeus/plugins/pluginStore'
 import { registerMessages, useI18n } from '../i18n'
 import { ipcErrorText } from '../ipcError'
 import type { MarketCard } from '../types'
-import { addonOfCard, forgetMarketAddonsSupport, listAllMarketAddons, type MarketAddon } from '../services/marketAddons'
+import { addonOfCard, contentFactsOf, forgetMarketAddonsSupport, listAllMarketAddons, type MarketAddon } from '../services/marketAddons'
 import {
   AccountMovedError, collectionRecords, createCollection, deleteCollection, editCollectionText, forgetCollection, getCollection, liveRunEnv, listCollections,
   myCollections, newEntries, planCollection, readPlanBases, rememberCollection, replaceCollectionItems, reportCollection, REPORT_DETAIL_MAX, REPORT_REASONS,
   retryLater, runCollectionPlan, type CollectionDetail, type CollectionEntry, type CollectionPlan, type CollectionRecord, type CollectionSummary, type MyCollection, type PlanBaseRead, type PlanEntry, type RunResult,
 } from '../services/marketCollections'
-import { currentAccount, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError } from '../services/marketSubscriptions'
-import { ADDONS_SETTING, AddonRow, AddonSubscribe, canSubscribeHere, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
+import { currentAccount, isContentAddon, localBase, markInstalledHere, myItemIds, myItemIdsKnown, pluginBySlug, SubscriptionError } from '../services/marketSubscriptions'
+import { ADDONS_SETTING, AddonRow, AddonSubscribe, canSubscribeHere, sizeText, useAccount, usePluginsLoaded, type AddonStore } from './MarketAddons'
+import { CollectionContentNote, contentFailText, useContentState } from './MarketContent'
+import { canPlaceContent, contentHere, placeContentFiles, revealInTree } from '../services/marketContent'
 import { marketPlatform, useMarketVersion } from './MarketRequirements'
 import { panelToast } from './PanelNotice'
 import './MarketCollections.css'
@@ -87,6 +89,13 @@ registerMessages({
   'market.coll.sub.here': { zh: '已在这台', en: 'Already here' },
   'market.coll.sub.skip.unavailable': { zh: '跳过：{why}', en: 'Skipped: {why}' },
   'market.coll.sub.skip.content': { zh: '跳过：内容拓展', en: 'Skipped: a content add-on' },
+  'market.coll.sub.skip.noVault': { zh: '跳过：没有打开本机的智库', en: 'Skipped: no local vault is open' },
+  'market.coll.sub.skip.contentUnknown': { zh: '跳过：说不清这个智库里有没有它', en: 'Skipped: unclear whether it is in this vault' },
+  'market.coll.sub.place': { zh: '订阅并放 {files}', en: 'Subscribe and place {files}' },
+  'market.coll.sub.inVault': { zh: '已在这个智库', en: 'Already in this vault' },
+  'market.coll.out.placed': { zh: '已订阅，放进了智库', en: 'Subscribed and placed in the vault' },
+  'market.coll.out.inVault': { zh: '已订阅，本来就在这个智库', en: 'Subscribed; it was already in this vault' },
+  'market.coll.out.notPlaced': { zh: '已订阅，没放进智库：{error}', en: 'Subscribed, but not placed: {error}' },
   'market.coll.sub.skip.mine': { zh: '跳过：你自己做的', en: 'Skipped: you made it' },
   'market.coll.sub.skip.version': { zh: '跳过：要更新的 Forsion', en: 'Skipped: needs a newer Forsion' },
   'market.coll.sub.skip.platform': { zh: '跳过：不支持这台的系统', en: 'Skipped: does not support this system' },
@@ -323,7 +332,7 @@ function CollectionView({ id, parentId, onBack, onOpen, store, account, onEdit, 
       const x = entryAddon(e, parentId, goneName)
       const usable = e.available && !!e.item
       return <AddonRow key={e.addonId} x={x} onOpen={onOpen} note={e.note} dim={usable ? null : unavailable(e.reason)}
-        act={usable && store && !mobile && x.kind !== 'content' && e.item ? <AddonSubscribe card={e.item} store={store} shared account={account} /> : undefined} />
+        act={usable && store && !mobile && e.item ? <AddonSubscribe card={e.item} store={store} shared account={account} /> : undefined} />
     })}</div>}
     {asking === 'subscribe' && store && account && <CollectionSubscribeDialog c={d} parentId={parentId} entries={d.items} mode="all" store={store} account={account} onClose={() => setAsking(null)} onDone={() => setTick((n) => n + 1)} />}
     {asking === 'delete' && <Portal><ConfirmDialog title={t('market.coll.deleteTitle', { name: d.name })} message={t('market.coll.deleteMsg')} confirmLabel={t('market.coll.delete')}
@@ -396,10 +405,15 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
     }).catch(() => {})
   }, [parentId])
   const baseName = useCallback((p: { packageId: string; name: string | null }) => { const l = localBase(p.packageId, plugins); return l ? pluginDisplayName(l, locale) : p.name || p.packageId }, [plugins, locale])
+  // content add-ons (C7): how each stands in the vault open now; their files go into that vault
+  const contentIds = useMemo(() => entries.filter((e) => isContentAddon(e.item)).map((e) => e.addonId), [entries])
+  const placeable = canPlaceContent()
+  const cstate = useContentState(contentIds, placeable)
   const ctx = useMemo(() => ({
     mine: mine ?? new Set<string>(), plugins, appVersion, platform: marketPlatform(), baseName,
     installed: (slug: string) => !!store.installed(slug) || !!pluginBySlug(slug, plugins),
-  }), [mine, plugins, appVersion, baseName, store])
+    ...(placeable ? { content: (id: string) => (cstate === undefined ? 'asking' as const : contentHere(cstate, id)) } : {}),
+  }), [mine, plugins, appVersion, baseName, store, placeable, cstate])
   const draft: CollectionPlan = useMemo(() => planCollection(entries, ctx), [entries, ctx])
   // Read each missing original from the Store once the plan is known, so the card says which can be installed
   const baseKey = draft.bases.map((b) => `${b.p.packageId}@${b.p.minVersion ?? ''}`).join(',')
@@ -413,7 +427,9 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, mine, appVersion, baseKey])
   const plan = useMemo(() => (reads ? planCollection(entries, { ...ctx, baseReads: reads }) : draft), [reads, entries, ctx, draft])
-  const ready = loaded && mine !== null && reads !== null && !!appVersion
+  const ready = loaded && mine !== null && reads !== null && !!appVersion && (!placeable || !contentIds.length || cstate !== undefined)
+  const placing = plan.entries.filter((e) => e.action === 'install' && isContentAddon(e.card))
+  const placingBytes = placing.reduce((n, e) => n + (contentFactsOf((e.card as { content?: unknown } | null)?.content)?.bytes ?? 0), 0)
   const switchOn = addonsEnabled()
   const takeN = plan.entries.filter((e) => e.action !== 'skip').length
   const goneName = t('market.subs.goneName')
@@ -422,11 +438,19 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const go = async (): Promise<void> => {
     setBusy(true); setError('')
     try {
+      const placedFolders: string[] = []
       const env = liveRunEnv({
         collectionId: c.id, mode, account, currentAccount,
         installBase: (card) => store.install(card), plugins: () => usePluginStore.getState().plugins,
         install: (card) => store.install(card), installed: (slug) => !!store.installed(slug) || !!pluginBySlug(slug),
         markHere: (id) => markInstalledHere(account, id),
+        // into the vault this card showed (main checks it is still the open one)
+        placeContent: async (card) => {
+          if (!cstate?.vault) return { ok: false, error: t('market.content.err.no-vault') }
+          const r = await placeContentFiles(card.id, cstate)
+          if (r.ok) placedFolders.push(r.folder)
+          return r.ok ? { ok: true } : { ok: false, error: contentFailText(r) }
+        },
       })
       const out = await runCollectionPlan(plan, env)
       // entries left to try again (not subscribed for a reason that may pass; an original that could not be read) are not
@@ -442,7 +466,9 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
       setResults({ list: out.results, undoFailed: out.undoFailed })
       const subscribedN = out.results.filter((r) => ['installed', 'here', 'notInstalled', 'accountMoved'].includes(r.outcome)).length
       const installedN = out.results.filter((r) => r.outcome === 'installed' || r.outcome === 'here').length
-      panelToast(t('market.coll.out.summary', { name: c.name, n: subscribedN, m: installedN }), subscribedN === 0)
+      const first = placedFolders[0]
+      panelToast(t('market.coll.out.summary', { name: c.name, n: subscribedN, m: installedN }), subscribedN === 0,
+        first ? { action: { label: t('market.content.reveal'), run: () => (store.reveal ?? revealInTree)(first) }, durationMs: 10_000 } : undefined)
       await store.refresh()
       onDone()
     } catch (e) {
@@ -457,9 +483,16 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
   const entryPill = (e: PlanEntry) => {
     if (!ready) return <span className="un-pill"><Loader2 size={12} className="mk-spin" aria-hidden="true" /></span>
     const r = results?.list.find((x) => x.addonId === e.addonId)
-    if (r && r.outcome !== 'skipped') return pill(r.outcome === 'failed' ? t('market.coll.out.failed', { error: r.error || '' }) : t(`market.coll.out.${r.outcome}`), r.outcome === 'installed' || r.outcome === 'here' ? 'keep' : 'del')
-    if (e.action === 'install') return pill(t('market.coll.sub.install'), 'keep')
-    if (e.action === 'here') return pill(t('market.coll.sub.here'), 'keep')
+    const content = isContentAddon(e.card)
+    const facts = content ? contentFactsOf((e.card as { content?: unknown } | null)?.content) : null
+    if (r && r.outcome !== 'skipped') {
+      const said = r.outcome === 'failed' ? t('market.coll.out.failed', { error: r.error || '' })
+        : content && r.outcome === 'installed' ? t('market.coll.out.placed') : content && r.outcome === 'here' ? t('market.coll.out.inVault')
+        : content && r.outcome === 'notInstalled' && r.error ? t('market.coll.out.notPlaced', { error: r.error }) : t(`market.coll.out.${r.outcome}`)
+      return pill(said, r.outcome === 'installed' || r.outcome === 'here' ? 'keep' : 'del')
+    }
+    if (e.action === 'install') return pill(content ? t('market.coll.sub.place', { files: facts ? t(facts.files === 1 ? 'market.addons.contentFact' : 'market.addons.contentFacts', { n: facts.files, size: sizeText(facts.bytes) }) : '' }) : t('market.coll.sub.install'), 'keep')
+    if (e.action === 'here') return pill(t(content ? 'market.coll.sub.inVault' : 'market.coll.sub.here'), 'keep')
     return pill(e.skip === 'unavailable' ? t('market.coll.sub.skip.unavailable', { why: unavailableText(t, e.detail) }) : t(`market.coll.sub.skip.${e.skip}`, { name: e.detail ?? '', version: e.storeOld?.version ?? '', need: e.storeOld?.need ?? '' }))
   }
   return <Portal mark={{ 'data-collection-confirm': c.id }}>
@@ -484,6 +517,7 @@ function CollectionSubscribeDialog({ c, parentId, entries, mode, store, account,
               {entryPill(e)}</div>
           })}
         </div>
+        {!results && ready && placing.length > 0 && <CollectionContentNote vault={cstate?.vault ?? null} bytes={placingBytes} />}
         {!results && !switchOn && <p className="mk-addon-confirm-note is-block" data-addon-confirm-note="switch-off">{t('market.subs.switchOff')}
           <button type="button" className="btn sm ghost" data-addon-open-setting onClick={() => { onClose(); store.openSettings(ADDONS_SETTING) }}><Settings size={13} />{t('market.subs.openSetting')}</button></p>}
         {!results && ready && takeN === 0 && <p className="mk-addon-confirm-note is-block" data-collection-confirm-note="nothing">{t('market.coll.sub.nothing')}</p>}

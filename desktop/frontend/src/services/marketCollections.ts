@@ -16,11 +16,12 @@
  *   POST   /market/mine/:parentId/collections/:id/report the original plugin's author only
  *
  * Subscribing to a collection (`runCollectionPlan`): the plan says per entry what happens on this device (installs,
- * already here, or skipped and why: taken down, a content add-on, your own, does not fit here, its original cannot be
- * installed). Missing originals are installed first; then the one-click call records the collection and subscribes; the
- * entries this device skipped but the server just subscribed are taken off the account again (never ones that were
- * subscribed before); then each entry installs through the Store, one by one, the account checked before each. A failed
- * entry does not undo the others.
+ * already here, or skipped and why: taken down, your own, does not fit here, its original cannot be installed; a content
+ * add-on with no local vault open or an unreadable placement record). Missing originals are installed first; then the
+ * one-click call records the collection and subscribes; the entries this device skipped but the server just subscribed
+ * are taken off the account again (never ones that were subscribed before); then each entry installs through the Store,
+ * one by one, the account checked before each (a content add-on: its files go into the vault the card showed, C7; one
+ * already in this vault is only subscribed). A failed entry does not undo the others.
  *
  * "N new" on a subscribed collection: the server does not list the collections an account subscribed to, so this device
  * remembers, per account, which entries each collection had when it was subscribed. New entries are offered, never
@@ -30,6 +31,7 @@
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import type { MarketCard } from '../types'
+import type { ContentHere } from './marketContent'
 import {
   accountCall, baseState, isContentAddon, readMissingBase, subscribeAddon, unsubscribeAddon,
   type AddonParentRef, type BaseRead,
@@ -182,7 +184,9 @@ export const newEntries = (rec: CollectionRecord, detail: CollectionDetail): Col
 // ── What subscribing does on this device ──
 export type PlanSkip =
   | 'unavailable' // taken down / deleted / no longer on this plugin (server reason in `reason`)
-  | 'content' // a content add-on: this step skips it (its install is another step)
+  | 'content' // a content add-on where content cannot be placed (no `ctx.content`: phones, the web)
+  | 'noVault' // a content add-on, and no local vault is open (or an online one is)
+  | 'contentUnknown' // a content add-on, and whether it is in this vault cannot be told (the placement record is unreadable)
   | 'mine' // the user made it
   | 'version' | 'platform' // this Forsion / this system does not fit
   | 'noBase' | 'baseOld' | 'basePlaceholder' | 'baseClosed' // an original plugin: none named, too old here, not installable, add-ons closed
@@ -192,7 +196,8 @@ export type PlanSkip =
 export interface PlanEntry {
   addonId: string
   card: CollectionCard | null
-  /** install = subscribe + install here; here = subscribe, already installed here; skip = neither. */
+  /** install = subscribe + install here (a content add-on: place its files in this vault); here = subscribe, already
+   *  installed here (content: already in this vault); skip = neither. */
   action: 'install' | 'here' | 'skip'
   skip: PlanSkip | null
   /** The server's reason (unavailable) or the original plugin in question (its name). */
@@ -216,6 +221,8 @@ export interface PlanContext {
   /** How each missing original reads in the Store (by package id); absent = not read yet. */
   baseReads?: ReadonlyMap<string, PlanBaseRead>
   baseName?: (p: AddonParentRef) => string
+  /** How a content add-on stands in the vault open now (C7); absent = content cannot be placed here (skipped). */
+  content?: (addonId: string) => ContentHere | 'asking'
 }
 
 export function planCollection(entries: readonly CollectionEntry[], ctx: PlanContext): CollectionPlan {
@@ -224,9 +231,16 @@ export function planCollection(entries: readonly CollectionEntry[], ctx: PlanCon
     const card = e.item
     const skip = (why: PlanSkip, detail: string | null = null): PlanEntry => ({ addonId: e.addonId, card, action: 'skip', skip: why, detail, needs: [] })
     if (!e.available || !card || !card.addon) return skip('unavailable', e.reason)
-    if (isContentAddon(card)) return skip('content')
+    const content = isContentAddon(card)
+    if (content && !ctx.content) return skip('content')
     if (ctx.mine.has(e.addonId)) return skip('mine')
-    if (card.installSlug && ctx.installed(card.installSlug)) return { addonId: e.addonId, card, action: 'here', skip: null, detail: null, needs: [] }
+    if (content) {
+      // files in this vault, never a plugin: already there (placed from here, or a folder of the same name) = only subscribed
+      const here = ctx.content!(e.addonId)
+      if (here === 'noVault') return skip('noVault')
+      if (here === 'unknown' || here === 'asking') return skip('contentUnknown')
+      if (here === 'placed' || here === 'there') return { addonId: e.addonId, card, action: 'here', skip: null, detail: null, needs: [] }
+    } else if (card.installSlug && ctx.installed(card.installSlug)) return { addonId: e.addonId, card, action: 'here', skip: null, detail: null, needs: [] }
     const fit = marketplaceCompatibility(card, ctx.appVersion, ctx.platform)
     if (fit === 'version' || fit === 'platform') return skip(fit)
     const parents = Array.isArray(card.addon.parents) ? card.addon.parents : []
@@ -305,6 +319,8 @@ export interface RunEnv {
   install: (card: MarketCard) => Promise<{ ok: boolean }>
   installed: (slug: string) => boolean
   markHere: (addonId: string) => void
+  /** Place a content add-on's files in the vault the card showed (C7); absent = content is never placed. */
+  placeContent?: (card: MarketCard) => Promise<{ ok: boolean; error?: string }>
 }
 export class AccountMovedError extends Error { constructor() { super('account moved') } }
 
@@ -369,6 +385,15 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
     if (r.result === 'limit') { results.push({ addonId: e.addonId, outcome: 'limit', skip: null }); continue }
     if (r.result === 'moved') { results.push({ addonId: e.addonId, outcome: 'movedBefore', skip: null }); continue }
     if (r.result === 'error') { results.push({ addonId: e.addonId, outcome: 'failed', skip: null, error: r.error }); continue }
+    if (isContentAddon(e.card)) {
+      // a content add-on: its files into this vault (never the plugin install); already there = nothing copied
+      if (e.action === 'here') { results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
+      if (notReady(e, env.plugins()) || !env.placeContent) { results.push({ addonId: e.addonId, outcome: 'notInstalled', skip: null }); continue }
+      if (moved || !(await same())) { moved = true; results.push({ addonId: e.addonId, outcome: 'accountMoved', skip: null }); continue }
+      const placed = await env.placeContent(e.card!).catch((err: unknown) => ({ ok: false, error: err instanceof Error ? err.message : String(err) }))
+      results.push({ addonId: e.addonId, outcome: placed.ok ? 'installed' : 'notInstalled', skip: null, ...(placed.error ? { error: placed.error } : {}) })
+      continue
+    }
     const slug = e.card?.installSlug || `market-${e.addonId}`
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
     // the card said "already here" (its copy went meanwhile), or an original went meanwhile: not installed without asking again
@@ -382,6 +407,6 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
 }
 
 /** The live pieces for a run from the Store. */
-export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode'> & { collectionId: string }): RunEnv {
+export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent'> & { collectionId: string }): RunEnv {
   return { ...o, subscribeAll: () => subscribeCollection(o.collectionId), subscribeOne: (id) => subscribeAddon(id), unsubscribe: (id) => unsubscribeAddon(id) }
 }
