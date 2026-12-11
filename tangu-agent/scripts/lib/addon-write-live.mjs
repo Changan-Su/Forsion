@@ -1069,13 +1069,15 @@ async function samplesSelftest() {
 }
 
 /** outsideArgs / guessedHomes (12-11): the rule that voids a run for tool arguments pointing outside it. `exists` is
- *  injected so the rows don't depend on which accounts this machine has; it ignores case like the real file system (APFS). */
+ *  injected so the rows don't depend on which accounts this machine has; like the real file system it ignores case (APFS,
+ *  NTFS) and takes `\` for `/` (usersHits joins with the platform's path.join: `\Users\other` on the Windows probe). */
 function outsideSelftest() {
   const realHome = '/Users/realdev';
   const OUT = '/tmp/run-x';
   const accounts = new Set(['/Users/Shared', '/Users/realdev', '/Users/other']);
   const users = () => [...accounts].map((p) => p.slice('/Users/'.length));
-  const exists = (p) => [...accounts].some((a) => a.toLowerCase() === String(p).toLowerCase());
+  const norm = (p) => String(p).replace(/\\/g, '/').toLowerCase();
+  const exists = (p) => [...accounts].some((a) => norm(a) === norm(p));
   const o = (t) => outsideArgs(t, { OUT, realHome, exists, accounts: users });
   return [
     ['outsideArgs 猜成 /Users/dev(这台机器上没有,12-07 123832 / 12-09 042804)不算越界', o('{"path":"/Users/dev/.forsion/plugins"}'), false],
