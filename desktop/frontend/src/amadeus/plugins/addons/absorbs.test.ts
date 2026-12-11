@@ -410,6 +410,31 @@ describe('③ 汇总信与时序', () => {
     }
   })
 
+  it('判出「已并入」后、信发出去之前就退出了(原插件的 setup 还没落定):下次启动照样说这一次换版(只凭发成功记下的 told,不按时间推断)', async () => {
+    const SLOWBASE = (version: string): ExternalPluginSource => src('flashcards', `// ${version}
+  ${up('flashcards')}
+  ctx.registerCommand({ id: 'export', title: 'export', run: () => 'ok' })
+  return new Promise((r) => setTimeout(r, 400))`, { version, name: '闪卡', dir: 'flashcards' })
+    env.sources = [SLOWBASE('1.0.0'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })]
+    await st().loadExternal(); await settle(); await wait(600); await settle()
+    expect(active('anki')).toBe(true)
+    expect(checkedVersion()).toBe('1.0.0')
+    verdicts.set('flashcards|anki', { kind: 'same', declared: SAME, local: SAME })
+    await relaunch([SLOWBASE('2.0.0'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    await wait(30) // 判出来了,原插件还没落定 —— 这时退出
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!)).toMatchObject({ verdict: 'same' })
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!).told).toBeUndefined()
+    expect(env.inbox).toEqual([])
+    await relaunch([SLOWBASE('2.0.0'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    await until(() => env.inbox.length > 0)
+    expect(env.inbox).toHaveLength(1)
+    expect(env.inbox[0].body).toContain('闪卡 从 1.0.0 换到 2.0.0：1 个已做进这一版，已停用，可以移除（「Anki 同步」）。')
+    expect(JSON.parse(localStorage.getItem(`${ADDON_ABSORBED_PREFIX}anki`)!)).toMatchObject({ verdict: 'same', told: true })
+    await relaunch([SLOWBASE('2.0.0'), ADDON('anki', ['flashcards'], { name: 'Anki 同步' })])
+    await wait(800); await settle()
+    expect(env.inbox).toHaveLength(1)
+  })
+
   it('问主进程挂住不回:到上限也接着等它,超时按「不知道」记,再写信(照常)', async () => {
     await startOnV1()
     holdNext = true

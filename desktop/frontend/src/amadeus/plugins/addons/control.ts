@@ -99,7 +99,7 @@ import type { AddonHookRecord, AddonHookStatus, AddonPresence } from './types'
 import { addonExtendsEntryFor, addonIdOfPairKey, addonPairKey, installedAddonBases, isAdapterAddon, resolveAddonBases } from './adapter'
 import type { AddonSampleRun } from '../../../../../shared/addonSamples'
 import {
-  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbsProbe, probeAddonAbsorbs,
+  ADDON_ABSORBED_OK_PREFIX, ADDON_ABSORBED_PREFIX, addonAbsorbedOn, addonAbsorbedSettledBefore, markAddonAbsorbedTold, addonAbsorbedView, addonAbsorbsInFlight, addonMergedInto, forgetAddonAbsorbsProbe, probeAddonAbsorbs,
   resetAddonAbsorbsForTest, waiveAddonAbsorbed, type AddonAbsorbedView,
 } from './absorbs'
 import './messages'
@@ -1043,7 +1043,7 @@ function noteCheckups(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases
         // 上次启动就核出结论的不再记:那一轮的信已经说过,重启不再发。正在核对的只算轮得到它跑的(用户关着 / 前置不齐的
         // 永远跑不了,记进来每次启动都会说一遍「还在核对」,Codex 12-09)
         const held = addonHoldReason(a, snap.plugins)
-        // 第 3 期 C5:已并入原版被停着的,同理 —— 只记这一轮判出来的(上次启动就判过的,那一轮的信已经说过,重启不再发);
+        // 第 3 期 C5:已并入原版被停着的,同理 —— 信里还没说过的才记(说过 = 汇总信发成功时记下的 told,重启不再发);
         // 适配拓展只记并入的那一边(停是整体的,信里在那个原插件下面说一次)
         const last = addonLastCheckup(pk)
         const mergedHere = held === 'merged' && addonMergedInto(a, snap.plugins)?.id === base.id && !addonAbsorbedSettledBefore(a, base, last.kind === 'ok' ? last.value.at : undefined)
@@ -1413,6 +1413,8 @@ function sendSummary(): void {
   const locale = currentLocale()
   const groups: AddonSummaryBase[] = []
   const covered: [string, PendingUpgrade][] = []
+  /** 信里说了「已做进这一版」的那几对(拓展 × 并入的原插件):发成功后记 told(第 3 期 C5)。 */
+  const told: [AmadeusPlugin, AmadeusPlugin][] = []
   const results: [AmadeusPlugin, string][] = []
   // 适配拓展(第 2 期第 5 步)不重复数:两个原插件这一轮都换了版时,只在先写的那一段里出现一次(按整体状态);
   // 只有一边换了版时就在那一段里,按挂在那一边的挂接说(闪卡升级只说它挂在闪卡上的那几条)
@@ -1427,6 +1429,7 @@ function sendSummary(): void {
         listed.add(a.id)
         const both = isAdapterAddon(a) && basesOfAddon(a, snap.plugins).filter((b) => upgradedBases.has(b.id)).length > 1
         const st = isAdapterAddon(a) && !both ? addonStatus(a, base.id) : addonStatus(a)
+        if (st.state === 'merged' && st.absorbed?.kind === 'merged') told.push([a, st.absorbed.base])
         return [{
           name: pluginDisplayName(a, locale), state: st.state, notShown: ADDON_RUNNING_STATES.has(st.state) ? st.counts['not-shown'] ?? 0 : 0,
           // 第 3 期 C5:这个原插件这一版说已含它、本机这份改过 → 照常跑,信里另说一句「原版这一版已经有类似的功能」
@@ -1470,6 +1473,7 @@ function sendSummary(): void {
     forget(covered, gone)
     // 汇总里已经说过的,第 1 期那封按原插件的信不再单发同一个结果
     for (const [base, result] of results) markNotified(base, result)
+    for (const [a, b] of told) markAddonAbsorbedTold(a, b)
     scheduleCheckup()
   }, failed)
 }
