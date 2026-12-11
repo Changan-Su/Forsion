@@ -4,7 +4,9 @@
  *
  * Server (behind the `market_addons` switch, 404 when it is off):
  *   GET    /market/subscriptions            { limit, items: [{ itemId, subscribedAt, available, reason, item, install, digest, absorbedBy }] }
- *   PUT    /market/items/:id/subscription    idempotent; we never send `dataAccess` (that choice belongs to the install card, C3)
+ *   PUT    /market/items/:id/subscription    idempotent; body { dataAccess?: { "<parent store id>": boolean } } replaces that whole cell
+ *                                            (C3: the confirm card / the setting send every parent this device has a choice for;
+ *                                            no body = left as it is; a content add-on never sends it)
  *   DELETE /market/items/:id/subscription    idempotent
  *
  * Restoring on another device (`startSubscriptionRestore`, main window only, wired in amadeusPlugins.ts behind
@@ -12,10 +14,14 @@
  * quietly install the available ones that are not here yet and whose base plugins are here. One summary per round.
  * Add-ons this device already had once and that are gone now were removed on purpose: they are not put back (the
  * "Subscribed add-ons" list offers "Install here"). A failed install is retried on the next round; after two in a row
- * it stops and the list shows why.
+ * it stops and the list shows why. Before installing, the account's data-access choice (C3) is written here for each original
+ * plugin it names; one it does not name (or names for another package) is cleared here, so nothing reads it until the user
+ * decides in Settings › Plugins (the add-on's row there says "Your call").
  */
 import { compareAppVersions, marketplaceCompatibility } from '../../../shared/marketplace'
 import { addonsEnabled } from '../amadeus/plugins/addons/flag'
+import { addonDataChoicesOf, setAddonDataChoices } from '../amadeus/plugins/addons/dataAccess'
+import { SEALED_BASES } from '../../../shared/addonDataAccess'
 import { externalPluginsLoaded, usePluginStore } from '../amadeus/plugins/pluginStore'
 import type { AmadeusPlugin } from '../amadeus/plugins/types'
 import { panelToast } from '../components/PanelNotice'
@@ -51,6 +57,8 @@ export interface Subscription {
   /** Original plugins whose current release says this add-on is built in (it still installs: "does not block"). */
   absorbed: Array<{ parentId: string; version: string | null }>
   install: { id: string; installSlug: string; type: string; version: string | null; minAppVersion?: string | null; maxAppVersion?: string | null; platforms?: string[]; tags?: string[] } | null
+  /** The account's data-access choice per parent store id (C3): only parents it is still about (same package); a missing key = no answer. */
+  dataAccess?: Record<string, boolean>
 }
 export interface SubscriptionList { limit: number; items: Subscription[] }
 
@@ -94,6 +102,7 @@ function parseList(json: unknown): SubscriptionList {
         const x = a && typeof a === 'object' ? a as Record<string, unknown> : null
         return x && str(x.parentId) ? [{ parentId: str(x.parentId), version: str(x.version) || null }] : []
       }),
+      dataAccess: dataAccessOf(r.dataAccess),
       install: ins && str(ins.id) && str(ins.installSlug) ? {
         id: str(ins.id), installSlug: str(ins.installSlug), type: str(ins.type), version: str(ins.version) || null,
         minAppVersion: str(ins.minAppVersion) || null, maxAppVersion: str(ins.maxAppVersion) || null,
@@ -105,9 +114,41 @@ function parseList(json: unknown): SubscriptionList {
   return { limit: typeof body.limit === 'number' ? body.limit : 0, items }
 }
 
+/** The server's `dataAccess` cell (parent store id → boolean); anything else in it is ignored. */
+function dataAccessOf(raw: unknown): Record<string, boolean> {
+  const out: Record<string, boolean> = {}
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (k && typeof v === 'boolean') out[k] = v
+  return out
+}
+
 export const listSubscriptions = async (): Promise<SubscriptionList> => parseList(await call<unknown>('/market/subscriptions'))
-/** No body: the stored data-access choice stays as it is (the install card sets it, C3). */
-export const subscribeAddon = (itemId: string): Promise<unknown> => call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'PUT')
+/** Without `dataAccess` no body: the stored choice stays as it is. With it, that whole cell is replaced (C3: send every parent). */
+export const subscribeAddon = (itemId: string, dataAccess?: Record<string, boolean>): Promise<unknown> =>
+  call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'PUT', dataAccess ? { dataAccess } : undefined)
+
+/** This device's choices for an add-on as the server's cell (parent store id → boolean): only parents with a choice here.
+ *  null = this device's choices could not be read (send nothing: the server would replace the cell and wipe the other side). */
+export function dataAccessForServer(addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Record<string, boolean> | null {
+  const local = addonDataChoicesOf(addonId)
+  if (!local) return null
+  return Object.fromEntries(parents.filter((p) => typeof local[p.packageId] === 'boolean').map((p) => [p.id, local[p.packageId]]))
+}
+
+/** After a change here (Settings, "Install here"): send this device's choices for every parent to the account, only while the
+ *  account still subscribes to it (never subscribe again through this). 'unknown' = this device's choices could not be read. */
+export async function pushDataAccess(itemId: string, addonId: string, parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[]): Promise<'pushed' | 'not-subscribed' | 'unknown'> {
+  const body = dataAccessForServer(addonId, parents)
+  if (!body) return 'unknown'
+  if ((await subscribedTo(itemId)) !== true) return 'not-subscribed'
+  await subscribeAddon(itemId, body)
+  return 'pushed'
+}
+
+/** The account's answer → this device's choices for an add-on about to be installed here (restore): a parent with an answer
+ *  gets it; one without (or for another package now) is cleared, so nothing reads it until the user decides. Sealed ones: never true. */
+export function dataAccessFromServer(parents: readonly Pick<AddonParentRef, 'id' | 'packageId'>[], cell: Record<string, boolean>): Record<string, boolean | null> {
+  return Object.fromEntries(parents.map((p) => [p.packageId, typeof cell[p.id] === 'boolean' ? cell[p.id] && !SEALED_BASES.has(p.packageId) : null]))
+}
 export const unsubscribeAddon = (itemId: string): Promise<unknown> => call(`/market/items/${encodeURIComponent(itemId)}/subscription`, 'DELETE')
 
 /** Which account a signed-in status belongs to (null = signed out): the key of this device's per-account record. */
@@ -253,6 +294,8 @@ export interface RestoreEnv {
   /** The add-on fits this Forsion (app version / platform); an install that cannot fit is not tried (and not counted). */
   fits: (install: NonNullable<Subscription['install']>) => Promise<boolean>
   install: (itemId: string) => Promise<{ type: string; id?: string }>
+  /** Write this device's data-access choices for an add-on before it is installed (C3; absent = not written). */
+  setDataAccess?: (addonId: string, patch: Record<string, boolean | null>) => Promise<void>
   after: (res: { type: string; id?: string }) => Promise<void>
   say: (text: string, error?: boolean) => void
   /** Bumped when the account changes; a round stops as soon as it moves. */
@@ -289,6 +332,9 @@ export async function restoreSubscriptions(env: RestoreEnv): Promise<RestoreResu
     if (installedBySlug(installed, s.install.installSlug)) { markInstalledHere(account, s.itemId); skip('here'); continue }
     if (env.epoch() !== started || (await env.account()) !== account) break // the account moved while this was checked
     try {
+      // the account's data-access choice first (C3): what it answered is used here, the rest is asked again (nothing reads it meanwhile).
+      // Not written (this device's choices unreadable) = nothing reads it either: the add-on still installs.
+      if (env.setDataAccess) await env.setDataAccess(s.install.installSlug, dataAccessFromServer(item.addon.parents, s.dataAccess ?? {})).catch(() => {})
       const res = await env.install(s.itemId)
       await env.after(res)
       markInstalledHere(account, s.itemId)
@@ -330,6 +376,7 @@ function liveEnv(): RestoreEnv {
       return state !== 'version' && state !== 'platform' && !((install.minAppVersion || install.maxAppVersion) && !version)
     },
     install: (itemId) => installMarket(itemId),
+    setDataAccess: (addonId, patch) => setAddonDataChoices(addonId, patch),
     after: async (res) => { await afterMarketInstall(res.type, res, false, () => {}) },
     say: sayAfterOnboarding,
     epoch: () => authEpoch,

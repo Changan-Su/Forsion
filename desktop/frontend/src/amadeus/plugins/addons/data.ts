@@ -43,6 +43,8 @@ import { addonHooks } from './hookTable'
 import { ENUMERATED_SUFFIX, PROBED_SUFFIX, addonDataPaused, judgeAddonData, unionTypes } from './dataCheck'
 import { globToRegExp, normalizeVaultPath } from './glob'
 import type { AddonFacadeEnv, AddonHookRecord, AddonPresence } from './types'
+import { addonDataChoice, loadAddonDataChoices } from './dataAccess'
+import { SEALED_BASES } from '../../../../../shared/addonDataAccess'
 
 export interface AddonDataMembers {
   /** 库里的文件:按 glob 列出库相对路径(如 `'**\/*.deck.md'`;笔记 + 文件树里的其他文件,点开头的不列)。内容用 `ctx.app.readFile` 读。 */
@@ -58,28 +60,19 @@ export interface AddonDataMembers {
   }
 }
 
-/**
- * 封存名单:已知把令牌 / 密钥存进 `saveData` 那份 JSON(或数据文件夹)的原插件,按包名(manifest id)封,拓展读不到这两样。
- * 令牌搬进 `ctx.secrets` 之后再拿掉。依据写在每一条后面(12-05 在仓里逐个查过首方插件的 saveData;只从 localStorage 读登录令牌、不存的不算,如 zotero)。
- */
-export const SEALED_BASES: ReadonlySet<string> = new Set([
-  // 后台管理:登录后把服务器管理员会话令牌存进 JSON(forsion-plugin-server-admin main.js:631 saveCfg → ctx.saveData)
-  'server-admin',
-  // 健康:小米健康授权的访问密钥 spaceKey 存进 JSON(Genesis extensions/forsion-health main.js:252)
-  'forsion-health',
-  // Obsidian 桥:替它托管的每个 Obsidian 插件存设置,用户从社区目录装的插件常把 API key 放在设置里(src/runtime.js:270 → persist)
-  'forsion-plugin-obsidian-bridge',
-  // 方案 4.9 定的首方敏感插件:今天都不调 saveData(账号令牌在主进程 / localStorage),按敏感先封,以后用了也不漏
-  'forsion-extend',
-  'forsion-business',
-])
+/** 封存名单(按原插件包名):C3 起和主进程的读口共用 shared/addonDataAccess.ts 那一份(依据写在那里)。 */
+export { SEALED_BASES }
 
-/** 读被拒 / 读不到时的错误。`reason`:not-local = 不是本机做的拓展;sealed = 原插件在封存名单上;
+// 用户的读数据选择尽早读一次(主窗体检 / 样例请求同步看闸,别在还没读到时当成没表态)
+try { if (typeof window !== 'undefined' && window.tangu?.addonDataAccess) void loadAddonDataChoices() } catch { /* 没有这座桥:用到时再说 */ }
+
+/** 读被拒 / 读不到时的错误。`reason`:not-local = 不是本机做的拓展;not-allowed = 商店来的拓展,用户没点「给」(订阅时取消了那一格、
+ *  在设置里关了,或还没表态,C3);sealed = 原插件在封存名单上;
  *  base-missing = 原插件没装着;unavailable = 这个宿主没有那座桥(不是「没存过」);paused = 这一条挂接被停了;disposed = 拓展已停用;
  *  data-changed = 原插件换版后这份 JSON 的格式变了,读它停着、等用户在设置里点「仍然启用」(第 2 期第 2 步)。 */
 export class AddonDataError extends Error {
   readonly code = 'addon-data-denied'
-  constructor(readonly reason: 'not-local' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed' | 'data-changed', detail: string) {
+  constructor(readonly reason: 'not-local' | 'not-allowed' | 'sealed' | 'base-missing' | 'unavailable' | 'paused' | 'disposed' | 'data-changed', detail: string) {
     super(detail)
     this.name = 'AddonDataError'
   }
@@ -120,9 +113,18 @@ export function setAddonDataGrantForTest(fn: ((addonId: string, basePackageId: s
 }
 
 /** 用户对「拓展 `addonId` 读原插件 `basePackageId` 的数据」点过的头(true 给 / false 不给 / undefined 没表态)。
- *  第 3 期 C3(安装卡上的读数据勾选)在这里读它按拓展 × 原插件包名存下的那份;今天没有这份记录,一律 undefined(= 只看「本机做的」)。 */
-export function addonDataGrant(_addonId: string, _basePackageId: string): boolean | undefined {
-  return undefined
+ *  第 3 期 C3:订阅确认卡上「读取〈原插件〉另存的数据」那一格 / 设置里原插件页「拓展」一节的开关,按拓展 × 原插件包名存在主进程
+ *  (dataAccess.ts 的缓存跟着它);还没读到 / 读不出 = undefined(不给)。 */
+export function addonDataGrant(addonId: string, basePackageId: string): boolean | undefined {
+  return addonDataChoice(addonId, basePackageId)
+}
+
+/** 主进程的读口拒了(addonDataAccess.ts 的闸):错误文案里带 `addon-data-denied: <原因>`。 */
+function mainDenial(e: unknown, pkg: string): AddonDataError | null {
+  const m = /addon-data-denied: ([a-z-]+)/.exec(e instanceof Error ? e.message : String(e))
+  if (!m) return null
+  return m[1] === 'sealed' ? new AddonDataError('sealed', `"${pkg}" keeps credentials in its data; add-ons can't read it`)
+    : new AddonDataError('not-allowed', `This add-on is not allowed to read the saved data of "${pkg}" (Settings › Plugins › ${pkg} › Add-ons)`)
 }
 
 /** 模块装载时就拿住(插件代码还没跑):沙箱里的插件改写 Object.prototype.hasOwnProperty 也换不掉这一份。 */
@@ -351,14 +353,18 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     hooks.set(name, hook)
   }
 
-  /** 读另存的 JSON / 数据文件夹之前:拓展还在、原插件装着、没封、拓展是本机做的。返回此刻的原插件。 */
+  /** 读另存的 JSON / 数据文件夹之前:拓展还在、原插件装着、没封、拓展是本机做的(或用户在商店 / 设置里给了这一边)。返回此刻的原插件。 */
   const privateRead = async (what: string): Promise<AmadeusPlugin> => {
     if (!alive()) throw disposed()
+    await loadAddonDataChoices() // 用户的选择先读到(还没读到 = 没表态,会把刚启动时的第一次读错拒掉)
     const plugins = await pluginCatalog()
     const base = plugins.find((p) => p.id === env.base.id)
     if (!base) throw new AddonDataError('base-missing', `The base plugin "${env.base.packageId}" is not installed`)
     if (baseSealed(base)) throw new AddonDataError('sealed', `"${base.packageId ?? base.id}" keeps credentials in its ${what}; add-ons can't read it`)
-    if (!addonBaseDataAllowed(plugins.find((p) => p.id === env.addonId), plugins, env.base.packageId)) {
+    const self = plugins.find((p) => p.id === env.addonId)
+    if (!addonBaseDataAllowed(self, plugins, env.base.packageId)) {
+      // 商店来的(market-<条目 id>):看用户在订阅卡 / 设置里给没给这一边
+      if (self && /^market-/.test(self.id)) throw new AddonDataError('not-allowed', `This add-on is not allowed to read the base plugin's ${what} (Settings › Plugins › ${env.base.packageId} › Add-ons)`)
       throw new AddonDataError('not-local', `Only add-ons made on this device can read the base plugin's ${what} for now`)
     }
     touch(what)
@@ -371,7 +377,9 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
     const base = await privateRead('storage')
     const bridge = amadeus?.pluginStorage
     if (!bridge) throw new AddonDataError('unavailable', 'Plugin storage is not available on this host')
-    return settled(await bridge.call(amadeus, { id: base.id, op, path: rel } as never) as T)
+    let out: T
+    try { out = await bridge.call(amadeus, { id: base.id, op, path: rel, addon: env.addonId } as never) as T } catch (e) { throw mainDenial(e, base.packageId ?? base.id) ?? e }
+    return settled(out)
   }
 
   return {
@@ -398,7 +406,10 @@ export function createDataMembers(env: AddonFacadeEnv): AddonDataMembers {
           const paths = changed.slice(0, 3).map((c) => c.path.replace(/^\$\.?/, '') || '(root)').join(', ')
           return new AddonDataError('data-changed', `The saved data of "${base.packageId ?? base.id}" changed format in ${base.version} (${paths}); reading it is paused until the user turns this add-on on anyway in Settings › Plugins`)
         }
-        const raw = await readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
+        let denied: AddonDataError | null = null
+        const raw = await readLocalPluginData(base.id, async () => {
+          try { return await bridge.call(amadeus, base.id, env.addonId) } catch (e) { denied = mainDenial(e, base.packageId ?? base.id); throw e }
+        }).catch((e) => { throw denied ?? e })
         settled(null)
         // 这一版已经判过「变了」、用户还没确认:文件这会儿没了(比如同步暂时移走)也照样停,不交出「没存过」
         const held = addonDataPaused(rid, { id: base.id, version: base.version || '' })

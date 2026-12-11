@@ -863,6 +863,12 @@ declare global {
       /** 拓展自带的样例跑一轮(主进程排队、在样例自己的沙箱槽位里跑;回的东西用 shared/addonSamples.ts 的 parseAddonSampleRun 规整)。
        *  没有这座桥(网页 / 手机 / 旧壳)= 不跑也不扣着拓展。 */
       addonsRunSamples?(req: { folder: string; id: string; version: string; baseVersion: string; baseData: boolean; bases?: { id: string; version: string }[]; baseDataBy?: Record<string, boolean> }): Promise<unknown>
+      /** 拓展读原插件另存数据的用户选择(插件拓展 C3):形状见 amadeus/plugins/addons/dataAccess.ts。 */
+      addonDataAccess?: {
+        get(): Promise<unknown>
+        set(addonId: string, patch: Record<string, boolean | null> | null): Promise<unknown>
+        onChanged(cb: (r: unknown) => void): () => void
+      }
       /** 让 Tangu 适配(插件拓展第 2 期第 6 步):形状见 amadeus/plugins/addons/rebase.ts。 */
       addonsRebase?: {
         list(): Promise<unknown>

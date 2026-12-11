@@ -35,6 +35,7 @@ import { createPluginSandbox, readSandboxManifest, sandboxSeedPlugins, type Plug
 import { copyPluginPackage, createPluginStage, StageError, STAGE_MESSAGES } from './pluginStage'
 import { createAddonSampleRunner } from './addonSamples'
 import { createAddonRebase, createFolderLock, sanitizeRebaseRecords, type RebaseJob } from './addonRebase'
+import { createAddonDataAccess, type AddonDataPatch } from './addonDataAccess'
 import { getProduct } from './productsRegistry'
 import { externalCreations } from './productTrust'
 import { isDevLoaded, readDevLoads } from './devLoadStore'
@@ -7086,7 +7087,22 @@ const sampleSandbox = SANDBOX ? null : createPluginSandbox({
   idleMs: 5 * 60_000,
   base: 'samples',
 })
+// 「读取原插件另存的数据」的用户选择(插件拓展 C3,addonDataAccess.ts):主进程这一份;改了广播给所有窗口(渲染层的闸读缓存)
+const addonDataAccess = createAddonDataAccess({
+  home: forsionHomeDir,
+  broadcast: (r) => { for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed() && !w.webContents.isDestroyed()) w.webContents.send('addons:dataAccess:changed', r) },
+})
+ipcMain.handle('addons:dataAccess:get', (e) => (isTrustedSender(e) ? addonDataAccess.read() : { ok: false }))
+// 只收主窗(商店的确认卡)和设置窗(原插件页「拓展」一节),插件拓展开着时
+ipcMain.handle('addons:dataAccess:set', (e, addonId: unknown, patch: unknown) => {
+  const settings = floatingWindows.get('settings')
+  const fromUi = (!!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents) || (!!settings && !settings.isDestroyed() && e.sender === settings.webContents)
+  if (!isTrustedSender(e) || !fromUi || !pluginAddonsEnabled()) throw new Error('not available here')
+  if (typeof addonId !== 'string' || (patch !== null && (!patch || typeof patch !== 'object' || Array.isArray(patch)))) throw new Error('bad request')
+  return addonDataAccess.update(addonId, patch as AddonDataPatch)
+})
 const addonSampleRunner = sampleSandbox ? createAddonSampleRunner({
+  dataGrant: (addonId, basePackage) => addonDataAccess.grant(addonId, basePackage),
   sandbox: sampleSandbox,
   forsionHome: forsionHomeDir,
   addonsEnabled: pluginAddonsEnabled,

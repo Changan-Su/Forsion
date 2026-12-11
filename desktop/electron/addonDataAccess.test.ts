@@ -1,0 +1,138 @@
+/**
+ * 「读取原插件另存的数据」主进程那一份(addonDataAccess.ts):存取(读失败 = 不知道、不写回)和主进程的读闸三档,每条带负对照。
+ */
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { addonReadAllowed, createAddonDataAccess, installedPackageOf, ADDON_DATA_ACCESS_FILE, type AddonReadGateInput } from './addonDataAccess'
+
+const made: string[] = []
+afterEach(() => { for (const d of made.splice(0)) rmSync(d, { recursive: true, force: true }) })
+const home = (): string => { const h = mkdtempSync(join(tmpdir(), 'addon-data-')); made.push(h); return h }
+const ADDON = 'market-0f8f3c1e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+const ADAPTER = 'market-1a2b3c4d-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+const BASE_STORE = 'market-9e9e9e9e-2d4b-4c6a-9b1e-7a2f5d3c4b1a'
+function plugin(h: string, folder: string, manifest: Record<string, unknown>): void {
+  mkdirSync(join(h, 'plugins', folder), { recursive: true })
+  writeFileSync(join(h, 'plugins', folder, 'manifest.json'), JSON.stringify(manifest))
+}
+/** 原插件:flashcards(手装的,目录名 = 包名)、reading-log(商店装的 market-…)、server-admin(封存);拓展:单原插件 + 适配(两边)。 */
+function world(): string {
+  const h = home()
+  plugin(h, 'flashcards', { id: 'flashcards', version: '2.0.0' })
+  plugin(h, BASE_STORE, { id: 'reading-log', version: '1.0.0' })
+  plugin(h, 'server-admin', { id: 'server-admin', version: '1.0.0' })
+  plugin(h, ADDON, { id: 'review-boost', version: '1.0.0', extends: { id: 'flashcards' } })
+  plugin(h, ADAPTER, { id: 'bridge', version: '1.0.0', extends: [{ id: 'flashcards' }, { id: 'reading-log' }] })
+  plugin(h, 'admin-peek', { id: 'admin-peek', version: '1.0.0', extends: { id: 'server-admin' } })
+  return h
+}
+
+describe('存取', () => {
+  it('没有文件 = 都没表态;写一项读回来;null 删回没表态;整行 null 删掉这个拓展;每次改广播整份', async () => {
+    const h = home()
+    const seen: unknown[] = []
+    const s = createAddonDataAccess({ home: () => h, broadcast: (r) => seen.push(r) })
+    expect(await s.read()).toEqual({ ok: true, choices: {} })
+    expect(await s.grant(ADDON, 'flashcards')).toBeUndefined()
+    await s.update(ADAPTER, { flashcards: true, 'reading-log': false })
+    expect(await s.grant(ADAPTER, 'flashcards')).toBe(true)
+    expect(await s.grant(ADAPTER, 'reading-log')).toBe(false) // 两边各存各的
+    await s.update(ADAPTER, { flashcards: null })
+    expect(await s.grant(ADAPTER, 'flashcards')).toBeUndefined()
+    expect(await s.grant(ADAPTER, 'reading-log')).toBe(false)
+    await s.update(ADAPTER, null)
+    expect(await s.read()).toEqual({ ok: true, choices: {} })
+    expect(seen.length).toBe(3)
+    expect(JSON.parse(readFileSync(join(h, ADDON_DATA_ACCESS_FILE), 'utf8'))).toEqual({ v: 1, choices: {} })
+  })
+  it('读不出(坏 JSON / 新版本写的 / 读不了)= 不知道:grant 一律 undefined,写被拒、原文件逐字节不变;负对照:好文件照常写', async () => {
+    for (const bad of ['{ not json', JSON.stringify({ v: 2, choices: {} }), 'unreadable']) {
+      const h = home()
+      const f = join(h, ADDON_DATA_ACCESS_FILE)
+      const original = bad === 'unreadable' ? JSON.stringify({ v: 1, choices: { [ADDON]: { flashcards: true } } }) : bad
+      writeFileSync(f, original)
+      if (bad === 'unreadable') { if (process.platform === 'win32' || process.getuid?.() === 0) continue; chmodSync(f, 0o000) }
+      const s = createAddonDataAccess({ home: () => h })
+      try {
+        expect(await s.read()).toEqual({ ok: false })
+        expect(await s.grant(ADDON, 'flashcards')).toBeUndefined()
+        await expect(s.update(ADDON, { flashcards: false })).rejects.toThrow(/could not be read/)
+      } finally { if (bad === 'unreadable') chmodSync(f, 0o644) }
+      expect(readFileSync(f, 'utf8')).toBe(original)
+    }
+    const h = home()
+    writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { flashcards: true } } }))
+    const s = createAddonDataAccess({ home: () => h })
+    await s.update(ADAPTER, { 'reading-log': true })
+    expect((await s.read())).toEqual({ ok: true, choices: { [ADDON]: { flashcards: true }, [ADAPTER]: { 'reading-log': true } } })
+  })
+  it('封存的原插件不收 true(写被拒;文件里手写的 true 读出来是 false);不合格的键 / 值不收', async () => {
+    const h = home()
+    const s = createAddonDataAccess({ home: () => h })
+    await expect(s.update(ADDON, { 'server-admin': true })).rejects.toThrow(/credentials/)
+    await s.update(ADDON, { 'server-admin': false })
+    await expect(s.update(ADDON, { 'Bad Id': true })).rejects.toThrow(/bad choice/)
+    await expect(s.update('../x', { flashcards: true })).rejects.toThrow(/bad add-on id/)
+    writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), JSON.stringify({ v: 1, choices: { [ADDON]: { 'server-admin': true, flashcards: 'yes', ok: true } } }))
+    expect(await s.read()).toEqual({ ok: true, choices: { [ADDON]: { 'server-admin': false, ok: true } } })
+  })
+})
+
+describe('主进程读闸', () => {
+  const gate = (h: string, over: Partial<AddonReadGateInput>) => {
+    const s = createAddonDataAccess({ home: () => h })
+    return addonReadAllowed({ home: h, addonId: ADDON, baseRuntimeId: 'flashcards', sandbox: null, grant: s.grant, ...over })
+  }
+  it('原插件的运行身份 → 包名(手装的按目录 / 清单,商店装的读它的清单)', async () => {
+    const h = world()
+    expect(await installedPackageOf(h, 'flashcards')).toBe('flashcards')
+    expect(await installedPackageOf(h, BASE_STORE)).toBe('reading-log')
+    expect(await installedPackageOf(h, 'nope')).toBeNull()
+  })
+  it('商店来的拓展三档:给 → 读得到;不给 / 没表态 / 读不出 → 不给(not-allowed)', async () => {
+    const h = world()
+    const s = createAddonDataAccess({ home: () => h })
+    expect(await gate(h, {})).toEqual({ ok: false, reason: 'not-allowed' }) // 没表态
+    await s.update(ADDON, { flashcards: false })
+    expect(await gate(h, {})).toEqual({ ok: false, reason: 'not-allowed' })
+    await s.update(ADDON, { flashcards: true })
+    expect(await gate(h, {})).toEqual({ ok: true })
+    writeFileSync(join(h, ADDON_DATA_ACCESS_FILE), '{ broken')
+    expect(await gate(h, {})).toEqual({ ok: false, reason: 'not-allowed' })
+  })
+  it('适配拓展两边各算各的:一边给一边不给(商店装的原插件按运行身份 market-… 认出包名)', async () => {
+    const h = world()
+    await createAddonDataAccess({ home: () => h }).update(ADAPTER, { flashcards: true, 'reading-log': false })
+    expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: 'flashcards' })).toEqual({ ok: true })
+    expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: BASE_STORE })).toEqual({ ok: false, reason: 'not-allowed' })
+    await createAddonDataAccess({ home: () => h }).update(ADAPTER, { 'reading-log': true })
+    expect(await gate(h, { addonId: ADAPTER, baseRuntimeId: BASE_STORE })).toEqual({ ok: true })
+  })
+  it('拿别人的「给」读不叠的原插件不行(清单 extends 里没有它);封存的原插件给了也不行;没说代谁读不行', async () => {
+    const h = world()
+    await createAddonDataAccess({ home: () => h }).update(ADDON, { flashcards: true, 'reading-log': true })
+    expect(await gate(h, { baseRuntimeId: BASE_STORE })).toEqual({ ok: false, reason: 'not-extended' })
+    expect(await gate(h, { addonId: 'admin-peek', baseRuntimeId: 'server-admin' })).toEqual({ ok: false, reason: 'sealed' })
+    expect(await gate(h, { addonId: undefined })).toEqual({ ok: false, reason: 'no-addon' })
+    expect(await gate(h, { addonId: 'Not An Id' })).toEqual({ ok: false, reason: 'no-addon' })
+  })
+  it('不是商店来的拓展(本机做的开发副本 / 手装的):这份选择不管,照以前(渲染层判「本机做的」)', async () => {
+    const h = world()
+    expect(await gate(h, { addonId: 'review-boost-dev' })).toEqual({ ok: true })
+  })
+  it('样例 / 适配核对的沙箱实例:只给被测的那个,照启动参数(baseDataBy 按包名;没有看 baseData);负对照:不带 samples 的沙箱按用户那份的规矩', async () => {
+    const h = world()
+    const pkg = 'review-boost' // 沙箱里拓展的目录名 = 包名
+    plugin(h, pkg, { id: pkg, version: '1.0.0', extends: { id: 'flashcards' } })
+    expect(await gate(h, { addonId: pkg, sandbox: { pluginId: pkg, samples: { baseData: true } } })).toEqual({ ok: true })
+    expect(await gate(h, { addonId: pkg, sandbox: { pluginId: pkg, samples: { baseData: false } } })).toEqual({ ok: false, reason: 'sandbox' })
+    expect(await gate(h, { addonId: 'other', sandbox: { pluginId: pkg, samples: { baseData: true } } })).toEqual({ ok: false, reason: 'sandbox' })
+    const by = { pluginId: pkg, samples: { baseData: true, baseDataBy: { flashcards: true, 'reading-log': false } } }
+    expect(await gate(h, { addonId: pkg, sandbox: by })).toEqual({ ok: true })
+    expect(await gate(h, { addonId: pkg, baseRuntimeId: BASE_STORE, sandbox: by })).toEqual({ ok: false, reason: 'sandbox' })
+    // 商店来的拓展在开发沙箱(不带 samples)里:没有这份选择 → 不给
+    expect(await gate(h, { sandbox: { pluginId: ADDON } })).toEqual({ ok: false, reason: 'not-allowed' })
+  })
+})
