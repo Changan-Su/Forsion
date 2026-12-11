@@ -248,6 +248,7 @@ export function buildAddonRebasePrompt(i: AddonRebasePromptInput): string {
     '- Fix the hooks so they attach to the new version. Do not delete a hook that no longer matches, do not mark it optional, and do not edit samples.json expectations just to make the checks pass: Forsion counts removed hooks, hooks made optional and changed samples and puts the numbers on the card.',
     '- Keep manifest.json "id", "version" and the plugin ids in "extends" exactly as they are (a higher "minVersion" is fine). Do not add tangu-plugins/, skills/ or agents/ folders.',
     '- Do not call plugin_sandbox. Forsion runs the copy against the installed new version in its own sandbox when you are done (hook check and the add-on\'s samples).',
+    '- This session runs in the background and nobody is there to approve anything. Do not run shell commands at all (no run_bash, no python or node to check or print files, no git): read, search and edit with the file tools only. Do not ask questions either.',
     '- Read the forsion-plugin skill, references/addons.md, the section "Adapting an add-on (rebase)", before you edit.',
     '- If the new version no longer has the feature the add-on hooks into and there is nothing sensible to hook instead, do not hack around it: leave the copy unchanged and end your reply with one line `Result: cannot adapt - <reason>`. Otherwise end with `Result: adapted - <one line on what changed>`.',
     '',
