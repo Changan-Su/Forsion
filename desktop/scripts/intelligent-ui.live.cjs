@@ -15,7 +15,7 @@ const img = n => `${imageBase}${n}-480.jpg`
 const cases = [
   { key: 'user-dinner', kind: 'compare', name: '朋友聚餐：改人数、换菜、采购量联动', preset: 'chat', prompt: '周六请朋友来家里吃饭，暂定4个人，可能增加到6个。我想在咖喱鸡、番茄炖牛肉、香菇豆腐里挑一个主菜，再配西兰花和拍黄瓜。帮我安排一下。我想自己切换主菜和人数，买菜用量能跟着变，买完的东西可以打勾。用量按家常估算即可。' },
   { key: 'user-moving', kind: 'list', name: '搬宿舍：逐项勾选、复制与刷新恢复', preset: 'chat', prompt: '下周我要搬宿舍，一个人、两个行李箱，没有车。从今天到搬完，帮我整理一份实用的待办清单，分成提前准备、搬家当天、入住以后。我想做完一项就勾掉一项，还能复制发给家人。控制在12项左右，不需要替我设提醒或联系别人。' },
-  { key: 'user-study', kind: 'list', name: '复习计划：真实追问、调整约束', preset: 'chat', prompt: '我还有一周考线性代数，矩阵运算还行，特征值和特征向量很不熟。每天能学40分钟，帮我安排7天复习，任务要具体，做完能勾掉。最后给我一个继续细化第一天练习的入口，我想先看总体再决定。' },
+  { key: 'user-study', kind: 'list', name: '复习计划：勾两项后自然续排、卡内追问', preset: 'chat', prompt: '我还有一周考线性代数，矩阵运算还行，特征值和特征向量很不熟。每天能学40分钟，帮我安排7天复习，任务要具体，做完能勾掉。最后给我一个继续细化第一天练习的入口，我想先看总体再决定。' },
   { key: 'user-photos', kind: 'pick', images: [1, 4, 13], name: '旅行相册封面：实际看图、并列查看和放大', prompt: `我想给旅行相册挑一张安静、适合放标题的封面。这三张是候选：${[1, 4, 13].map(img).join(' ，')}。帮我看看哪张合适，把图片放在一起方便比较，能点开放大，我想自己选。说清各自适合把标题放哪里，附上来源。` },
   { key: 'user-research', kind: 'compare', name: '选笔记工具：官方网页检索、摘要与来源', prompt: '我在选个人笔记工具，主要写中文学习笔记，经常离线，希望以后能方便导出。请查 Obsidian 和 Notion 的官方资料，按离线使用、数据存放、导出格式比较一下，给一个建议。把依据的网页放在回答里，摘要可以展开，我想点开核实。不要只凭旧印象回答，不用查价格。' },
   // Pool only: drawn by --intelligent-random, never part of the fixed five.
@@ -149,12 +149,12 @@ async function main() {
       assert.ok(req.client_capabilities.includes('intelligent-ui.v1'), 'Actual client advertises native UI')
       const { runId } = await res.json(), ev = await observeRun(runId)
       const docs = ev.calls.filter(x => x.name === 'intelligent_ui').flatMap(x => { try { const a = typeof x.arguments === 'string' ? JSON.parse(x.arguments) : x.arguments; return [JSON.parse(a.document)] } catch { return [] } })
-      result.turns.push({ prompt: req.message, client: req.client, model: req.model_id, preset: req.agent_config?.preset || 'work', ms: Date.now() - t0, documents: docs, ...ev })
+      result.turns.push({ prompt: req.message, client: req.client, model: req.model_id, preset: req.agent_config?.preset || 'work', ms: Date.now() - t0, documents: docs, uiState: req.ui_state || null, ...ev })
       save()
       assert.ok(ev.done && !ev.error, `Model completed: ${ev.error || ''}`)
       assert.ok(!/"blocks"\s*:|"document"\s*:/.test(ev.content), 'No raw UI JSON in prose')
       await win.waitForTimeout(700)
-      return { ev, docs }
+      return { ev, docs, req }
     }
     async function screenshot(c, suffix, doc) {
       const scroller = win.locator('.t2-stream').first(), box = await scroller.boundingBox()
@@ -213,18 +213,39 @@ async function main() {
           await win.reload(); await open(c)
           check('刷新后保留两项勾选', await win.locator('.intelligent-ui input[type=checkbox]:checked').count() === 2)
         } else if (c.key === 'user-study') {
+          // #1086 03a: the user ticks two tasks and says nothing about them. The ticks themselves must reach the model,
+          // and the new plan must not schedule them again. The old version restated progress in the message, which passed either way.
           check('复习任务可勾选', await ui.getByRole('checkbox').count() >= 7)
           check('学习任务按单列排列', await ui.locator('.iui-check-rows').first().evaluate(el => getComputedStyle(el).gridTemplateColumns.split(' ').length === 1))
-          await ui.getByRole('checkbox').first().check()
           const originalId = await ui.getAttribute('data-document-id')
-          const action = ui.locator('.iui-actions button').filter({ hasNotText: /复制/ }).first()
+          const original = win.locator(`[data-document-id="${originalId}"]`).first()
+          const label = i => original.locator('.iui-check-rows label > span:first-of-type').nth(i).evaluate(el => el.firstChild?.textContent?.trim() || '')
+          await original.getByRole('checkbox').nth(0).check(); await original.getByRole('checkbox').nth(1).check()
+          const ticked = [await label(0), await label(1)]
+          r.ticked = ticked
+          const next = await turn(c, r, '接着安排剩下的复习，明天只有20分钟。')
+          check('续问只发起一次模型请求', requests.length === before + 1)
+          const sent = (next.req.ui_state || []).find(s => s.documentId === originalId)
+          r.sentState = sent || null
+          const sentDone = sent ? sent.checklists.flatMap(l => l.items.filter(i => i.done).map(i => i.label)) : []
+          check('续问带上卡片上勾掉的两项', sentDone.length === 2 && ticked.every(t => sentDone.some(s => s.startsWith(t))))
+          const norm = t => String(t).replace(/[\s，,。.：:；;（）()【】\[\]·、—\-]/g, '')
+          const relisted = ticked.filter(t => next.docs.some(d => (d.blocks || []).some(b => b.kind === 'checklist' && b.items.some(i => norm(i.label).includes(norm(t))))))
+          const proseLines = String(next.ev.content || '').split('\n').filter(line => ticked.some(t => norm(line).includes(norm(t))))
+          r.relisted = relisted
+          check('新计划没把勾掉的两项重新排成待办', relisted.length === 0 && proseLines.every(line => /完成|做完|已勾|✓|☑|✅|done/i.test(line)))
+          check('没有要用户重述进度', !/(完成了哪些|做完了哪些|哪些(已经|已)?完成|进度如何|告诉我.{0,12}(完成|进度))/.test(String(next.ev.content || '')))
+          check('后续回复不清掉原回答已勾任务', await original.locator('input[type=checkbox]:checked').count() === 2)
+          const action = original.locator('.iui-actions button').filter({ hasNotText: /复制/ }).first()
           check('存在继续细化的入口', await action.count() > 0)
-          await turn(c, r, null, () => action.click())
-          check('卡内追问真实进入新模型轮次', requests.length === before + 1)
-          const revision = await turn(c, r, '计划要改一下：周三完全没时间，其他六天每天只有20分钟。第一天的练习我已经完成了，请据此重新安排剩下的复习。不要增加总时长。')
-          check('多轮修改后仍有可读答复', await win.locator('.t2-asst-col').last().innerText().then(t => t.length > 50))
-          check('后续回复不清掉原回答已勾任务', await win.locator(`[data-document-id="${originalId}"] input[type=checkbox]`).first().isChecked())
-          check('新清单不把已完成事项变成未勾待办', revision.docs.every(d => d.blocks.filter(b => b.kind === 'checklist').every(b => !/已完成/.test(b.title || '') && b.items.every(i => !/^已完成/.test(i.label)))))
+          // The card's own button: its message names what is ticked, and the typed-message path does not send the card again.
+          await original.getByRole('checkbox').nth(2).check()
+          const third = await label(2)
+          await center(action)
+          const asked = await turn(c, r, null, () => action.click())
+          check('卡内追问真实进入新模型轮次', requests.length === before + 2)
+          check('卡内追问写明三项已完成', [...ticked, third].every(t => asked.req.message.includes(`☑ ${t}`)))
+          check('卡内追问不重复带这张卡的状态', !(asked.req.ui_state || []).some(s => s.documentId === originalId && s.callId === sent?.callId))
         } else if (c.kind === 'pick') {
           const expectedImages = c.images.map(img), n = expectedImages.length
           await win.waitForFunction(n => { const imgs = [...document.querySelectorAll('.intelligent-ui img')]; return imgs.length >= n && imgs.every(i => i.complete && i.naturalWidth > 0) }, n, { timeout: 30000 })
