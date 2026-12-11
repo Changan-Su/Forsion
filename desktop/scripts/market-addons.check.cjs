@@ -1008,7 +1008,7 @@ async function publishContent(id, manifest, files) {
   const ok = await api('admin', 'POST', `/admin/market/items/${id}/review`, { action: 'approve', note: '', parents: { flashcards: C7.flashcards }, ...(ref ? { contentRef: ref } : {}) })
   if (ok.status !== 200) throw new Error(`approve ${id} → ${ok.status} ${JSON.stringify(ok.json)}`)
 }
-const n3Manifest = (version) => ({ id: 'flashcards-n3', name: 'N3 decks', version, apiVersion: 2, extends: { id: 'flashcards' }, content: { root: 'content' } })
+const n3Manifest = (version) => ({ id: C7.n3Package || 'flashcards-n3', name: 'N3 decks', version, apiVersion: 2, extends: { id: 'flashcards' }, content: { root: 'content' } })
 const n3Package = (version) => Object.fromEntries([...Object.entries(C7.n3Files).map(([p, b]) => [`content/${p}`, version === '1.0.0' ? b : `${b}\n<!-- ${version} -->\n`]), ['content/cover.png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==', 'base64')]])
 const notice = (sp) => sp.locator('[data-panel-notice]').first()
 async function c7Shot(sp, name) {
@@ -1031,7 +1031,7 @@ async function runC7Flow(stub, homes, logs, errors) {
   try {
     await settle(app, win, 1500, 15_000)
     // ── C7-1 subscribe from its own page ──
-    let sp = await detailOf(app, win, C7.n3, 'N3 decks')
+    let sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
     sp.on('pageerror', (e) => errors.push(String(e?.message || e)))
     await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
     const card = sp.locator(`[data-addon-confirm="${C7.n3}"]`)
@@ -1108,7 +1108,7 @@ async function runC7Flow(stub, homes, logs, errors) {
     // ── C7-8 a failure half way (test seam, unpackaged builds only): nothing left ──
     logs.length = 0
     await app.evaluate(() => { process.env.FORSION_TEST_CONTENT_FAIL_AT = '2' })
-    sp = await detailOf(app, win, C7.n3, 'N3 decks')
+    sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
     await sp.locator('[data-market-detail-tab="versions"]').click()
     await sp.locator('[data-market-version="1.0.0"] button').click({ timeout: 15_000 })
     await sp.locator('[data-addon-confirm-go]').click({ timeout: 15_000 })
@@ -1159,7 +1159,7 @@ async function runC7NoVault(stub, homes, logs, errors) {
   win.on('pageerror', (e) => errors.push(String(e?.message || e)))
   try {
     await settle(app, win, 1500, 15_000)
-    const sp = await detailOf(app, win, C7.n3, 'N3 decks')
+    const sp = await detailOf(app, win, C7.n3, C7.n3Name || 'N3 decks')
     await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
     const note = await sp.locator('[data-addon-confirm-note="content-blocked"]').innerText({ timeout: 15_000 }).catch(() => '')
     check('C7-11 no vault open: the card says so and cannot go (nothing subscribed)', !!note && await sp.locator('[data-addon-confirm-go]').isDisabled() && !(await subscribedIds()).includes(C7.n3), note)
@@ -1175,7 +1175,7 @@ async function runC7Shots(stub, homes, logs, errors) {
   let wide = 0
   try {
     await settle(app, win, 1500, 15_000)
-    let sp = await detailOf(app, win, C7.kana, 'Kana decks')
+    let sp = await detailOf(app, win, C7.kana, C7.kanaName || 'Kana decks')
     if (NARROW) await c2Resize(app, sp, 390, 820)
     await sp.locator('.mk-detail-actions [data-addon-subscribe="off"]').first().click({ timeout: 15_000 })
     await sp.locator('[data-addon-confirm-row="content-folder"][data-content-here="absent"]').waitFor({ timeout: 15_000 })
