@@ -74,6 +74,8 @@ import { addonFaults, clearAddonFaults, onAddonFault, type AddonFault } from './
 import { addonsEnabled } from './flag'
 import { checkCommandTarget } from './commands'
 import { addonBaseDataAllowed, addonDataFieldsAt, baseSealed } from './data'
+import { addonDataChoicesState, loadAddonDataChoices } from './dataAccess'
+import { MARKET_ITEM_ID } from '../../../../../shared/products'
 import { ADDON_DATA_OK_PREFIX, ADDON_DATA_PREFIX, addonDataBaseline, addonDataPaused, confirmAddonData, judgeAddonData, onAddonDataJudged, type AddonDataChange } from './dataCheck'
 import { addonHooks } from './hookTable'
 import { checkHookTarget, type AddonPresenceEnv } from './presence'
@@ -1176,12 +1178,13 @@ function probeData(snap: ReturnType<AddonStoreHost['snapshot']>, settledBases: r
       const fieldsAt = (v: string) => addonDataFieldsAt(pk, v)
       if (rec.value.pending?.to === base.version) { judgeAddonData({ addonId: pk, base: at, fieldsAt, write: true }); continue }
       if (probedAt.get(pk) === `${base.id}@${base.version}`) continue
+      if (choicesPending(a)) continue // 用户的读数据选择还没读到:这一轮不探(读到后体检再探)
       if (baseSealed(base) || !addonBaseDataAllowed(a, snap.plugins, addonExtendsEntryFor(a, base.id, snap.plugins)?.id ?? base.packageId ?? base.id)) continue
       const bridge = amadeus?.peekPluginData
       if (!bridge) continue
       probedAt.set(pk, `${base.id}@${base.version}`)
       probing.add(pk)
-      void readLocalPluginData(base.id, () => bridge.call(amadeus, base.id))
+      void readLocalPluginData(base.id, () => bridge.call(amadeus, base.id, a.id)) // 代哪个拓展读:主进程的闸按它判(C3)
         .then((raw) => {
           const now = host?.snapshot().plugins.find((p) => p.id === base.id)
           if (raw == null || now?.version !== base.version) return // 没存过 = 不知道;读的当中又换了版:下一轮再比
@@ -1216,6 +1219,9 @@ function sampleRunnable(a: AmadeusPlugin, snap: ReturnType<AddonStoreHost['snaps
   return sampleBaseOf(a, snap.plugins) ?? null
 }
 
+/** 商店拓展(market-<条目 id>)读原插件数据要看用户的选择(C3);那份还在读 = 现在判不了,别拿「没表态」去发样例 / 探数据。 */
+const choicesPending = (a: AmadeusPlugin): boolean => MARKET_ITEM_ID.test(a.id) && addonDataChoicesState().status === 'loading'
+
 /** 这一轮还有样例没跑完(在跑的,或该跑还没发起的)。 */
 function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
   return addonSamplesInFlight() > 0 || snap.plugins.some((a) => !!sampleRunnable(a, snap))
@@ -1225,7 +1231,7 @@ function samplesPending(snap: ReturnType<AddonStoreHost['snapshot']>): boolean {
 function startSamples(snap: ReturnType<AddonStoreHost['snapshot']>): void {
   for (const a of snap.plugins) {
     const base = sampleRunnable(a, snap)
-    if (!base) continue
+    if (!base || choicesPending(a)) continue // 商店拓展:用户的读数据选择还没读到,这一轮不发(读到后体检再发)
     // 带上这个拓展在这一份里读原插件数据的真实结论:样例沙箱照它放行 / 拒绝(不按开发副本给「本机做的」)。
     // 适配拓展按原插件各给一项(两边各判各的,第 3 期安装卡上的两行勾选接在这里)
     const allowed = base.parts
@@ -1408,6 +1414,9 @@ export function attachAddonStoreHost(h: AddonStoreHost): void {
 export function startAddonControl(): void {
   if (started || !host) return
   started = true
+  // 用户的读数据选择(C3)尽早读一次:体检 / 样例请求同步看闸。读到之前商店拓展的样例不发、数据不探(choicesPending),
+  // 读到后再体检一次接上。走到这里时这个窗口已问过开关
+  void loadAddonDataChoices().then(() => scheduleCheckup())
   addonHooks.setOrder((baseId) => addonControlState().order[baseId])
   offs = [
     onAddonFault(onFault),

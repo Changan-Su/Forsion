@@ -185,6 +185,29 @@ describe('running it', () => {
     expect(out.undoFailed).toEqual([])
   })
 
+  it('C3: the card\'s data choice is kept for each code add-on this run subscribed, before it installs; never for one the account already had, content, or a skipped one', async () => {
+    const entries = [entry('a1'), entry('had'), entry('own'), entry('content', {}, { addon: { kind: 'content', parents: [] } }), entry('a2')]
+    const plan = planCollection(entries, ctx({ mine: new Set(['own']) }))
+    let e!: ReturnType<typeof env>
+    const saveDataAccess = vi.fn(async (card: MarketCard) => { e.log.push(`data:${card.id}`) })
+    e = env({ serverSays: [['a1', 'subscribed'], ['had', 'already'], ['own', 'subscribed'], ['content', 'subscribed'], ['a2', 'subscribed']], saveDataAccess })
+    await runCollectionPlan(plan, e)
+    expect(e.log).toEqual(['POST', 'DELETE:own', 'DELETE:content', 'data:a1', 'install:a1', 'install:had', 'data:a2', 'install:a2'])
+    // one by one too; a failed save never stops the install; signed in as someone else meanwhile → nothing written
+    const e2 = env({ mode: 'each', saveDataAccess: vi.fn(async () => { throw new Error('offline') }) })
+    expect((await runCollectionPlan(planCollection([entry('n1')], ctx()), e2)).results[0].outcome).toBe('installed')
+    let who = 'acc-1'
+    const e3 = env({ serverSays: [['a1', 'subscribed']], saveDataAccess: vi.fn(async () => {}), currentAccount: async () => who })
+    e3.subscribeAll = vi.fn(async () => { who = 'acc-2'; return { items: [{ addonId: 'a1', result: 'subscribed' as const, reason: null }] } })
+    await runCollectionPlan(planCollection([entry('a1')], ctx()), e3)
+    expect(e3.saveDataAccess).not.toHaveBeenCalled()
+    // one by one: the server says the account already had it (created: false) → its choice stays as it was
+    const e4 = env({ mode: 'each', saveDataAccess: vi.fn(async () => {}), subscribeOne: vi.fn(async (id: string) => ({ itemId: id, subscribed: true, created: id !== 'had' })) })
+    const out4 = await runCollectionPlan(planCollection([entry('had'), entry('n1')], ctx()), e4)
+    expect((e4.saveDataAccess as ReturnType<typeof vi.fn>).mock.calls.map((c) => c[0].id)).toEqual(['n1'])
+    expect(out4.results.map((r) => [r.addonId, r.outcome])).toEqual([['had', 'installed'], ['n1', 'installed']])
+  })
+
   it('content add-ons (C7): placed in the vault, never installed as a plugin; already there = only subscribed; a failed placement keeps the others', async () => {
     const c = (id: string) => entry(id, {}, { addon: { kind: 'content', parents: [{ id: 'p-tally', name: 'Tally', packageId: 'tally', minVersion: null }] } })
     const plan = planCollection([entry('a1'), c('c-new'), c('c-there'), c('c-fail')], ctx({ content: (id) => (id === 'c-there' ? 'there' : 'absent') }))

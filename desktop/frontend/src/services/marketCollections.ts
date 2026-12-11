@@ -321,6 +321,9 @@ export interface RunEnv {
   markHere: (addonId: string) => void
   /** Place a content add-on's files in the vault the card showed (C7); absent = content is never placed. */
   placeContent?: (card: MarketCard) => Promise<{ ok: boolean; error?: string }>
+  /** C3: keep the card's data choice for a code add-on this run just subscribed (on this device + on the account), before it
+   *  is installed. Not for entries the account already had (their choice stays as it was). Absent = nothing written. */
+  saveDataAccess?: (card: CollectionCard) => Promise<void>
 }
 export class AccountMovedError extends Error { constructor() { super('account moved') } }
 
@@ -355,7 +358,8 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
   const putEach = async (list: readonly PlanEntry[]): Promise<void> => {
     for (const e of list) {
       if (moved || !(await same())) { moved = true; server.set(e.addonId, { result: 'moved' }); continue }
-      try { await env.subscribeOne(e.addonId); server.set(e.addonId, { result: 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
+      // the server says whether this PUT made the subscription (`created`): one the account already had is not "subscribed by this run"
+      try { const made = await env.subscribeOne(e.addonId); server.set(e.addonId, { result: (made as { created?: unknown } | null)?.created === false ? 'already' : 'subscribed' }) } catch (err) { server.set(e.addonId, { result: 'error', error: err instanceof Error ? err.message : String(err) }) }
     }
   }
   if (env.mode === 'all') {
@@ -395,6 +399,8 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
       continue
     }
     const slug = e.card?.installSlug || `market-${e.addonId}`
+    // just subscribed by this run (not one the account had): the card's data choice goes with it, before it installs
+    if (env.saveDataAccess && e.card && r.result === 'subscribed' && !moved && (await same())) await env.saveDataAccess(e.card).catch(() => {})
     if (env.installed(slug)) { env.markHere(e.addonId); results.push({ addonId: e.addonId, outcome: 'here', skip: null }); continue }
     // the card said "already here" (its copy went meanwhile), or an original went meanwhile: not installed without asking again
     if (e.action === 'here' || notReady(e, env.plugins())) { results.push({ addonId: e.addonId, outcome: 'notInstalled', skip: null }); continue }
@@ -407,6 +413,6 @@ export async function runCollectionPlan(plan: CollectionPlan, env: RunEnv): Prom
 }
 
 /** The live pieces for a run from the Store. */
-export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent'> & { collectionId: string }): RunEnv {
+export function liveRunEnv(o: Pick<RunEnv, 'account' | 'currentAccount' | 'installBase' | 'plugins' | 'install' | 'installed' | 'markHere' | 'mode' | 'placeContent' | 'saveDataAccess'> & { collectionId: string }): RunEnv {
   return { ...o, subscribeAll: () => subscribeCollection(o.collectionId), subscribeOne: (id) => subscribeAddon(id), unsubscribe: (id) => unsubscribeAddon(id) }
 }

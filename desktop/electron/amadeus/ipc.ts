@@ -46,6 +46,8 @@ import { moveToDesktopTrash, restoreDesktopTrash } from '../trashWriter'
 import { createManifestPatternLookup, pluginNetRequest } from '../pluginNet'
 import { createPluginSecrets, type PluginSecrets } from '../pluginSecrets'
 import { createPluginStorageHost } from './pluginStorage'
+import { addonReadAllowed, createAddonDataAccess } from '../addonDataAccess'
+import { sandboxSelf } from '../sandboxChild'
 import { currentOnlineRoot } from './activeVault'
 import type { PluginStorageRequest } from '@amadeus-shared/pluginStorage'
 import { writePrivateJson } from '../configWrite'
@@ -1093,6 +1095,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 片段库,也没有原子性。为什么不落 vault:插件数据跟着**应用**走,不跟着某个笔记库走
   // (换库不该丢配置),与 plugins/ 目录同域。
   // ⚠️id 必须过 SAFE_PLUGIN_ID —— 它直接拼进文件名,`../` 就是任意写。
+  // 拓展读原插件数据的主进程闸(C3):用户选择只读这份文件(写在 main.ts 那一份里,这里每次现读,改了下一次读就生效)
+  const addonDataChoices = createAddonDataAccess({ home: forsionHomeDir })
+  const sandboxInfo = sandboxSelf()
+  const assertAddonMayRead = async (addonId: unknown, baseId: string): Promise<void> => {
+    const gate = await addonReadAllowed({ home: forsionHomeDir(), addonId, baseRuntimeId: baseId, sandbox: sandboxInfo, grant: addonDataChoices.grant })
+    if (!gate.ok) throw new Error(`addon-data-denied: ${gate.reason}`)
+  }
   const pluginDataFile = (id: unknown): string | null =>
     typeof id === 'string' && SAFE_PLUGIN_ID.test(id)
       ? path.join(forsionHomeDir(), 'plugins-data', `${id}.json`)
@@ -1128,10 +1137,12 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
   // 原插件下一次保存先另存原件(另存不成那次保存就被拒,原本能成的写变成失败)。坏 JSON 原文照回,由渲染层判成读失败。
   // 只在本机桌面(desktopOnly:不进 /vault/rpc 的派发表,远端调不到),只在「插件拓展」开着时(启动快照)。
   // 那份文件是符号链接的不读(12-05 Codex 终审:别让一份能读的 JSON 指到封存插件那份上)。
-  handle(IPC.pluginDataPeek, async (_e, id: string): Promise<string | null> => {
+  // C3(12-11):带上代哪个拓展读(addonId),主进程自己按用户选择(addon-data-access.json)和封存名单再判一次(addonDataAccess.ts),不信渲染层的结论。
+  handle(IPC.pluginDataPeek, async (_e, id: string, addonId?: unknown): Promise<string | null> => {
     if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
     const f = pluginDataFile(id)
     if (!f) return null
+    await assertAddonMayRead(addonId, id)
     try {
       if ((await fs.lstat(f)).isSymbolicLink()) throw new Error('Plugin data is a symbolic link')
       return await fs.readFile(f, 'utf8')
@@ -1180,7 +1191,15 @@ export function registerIpc(getWindow: () => BrowserWindow | null, cloudFactory:
     // 在线库:只认主窗转发壳实际换好以后报的那个(amadeus:online-opened),不看盘上的 activeVault(回落时它还在)
     onlineRoot: currentOnlineRoot,
   })
-  handle(IPC.pluginStorage, (_e, req: PluginStorageRequest) => pluginStorage.handle(req))
+  // 代拓展读原插件的数据文件夹(addons/data.ts 带 addon;只读 readText / list):主进程同样按用户选择再判一次。不带 addon 的是插件读自己那份,照旧。
+  handle(IPC.pluginStorage, async (_e, req: PluginStorageRequest) => {
+    if (req && typeof req === 'object' && Object.prototype.hasOwnProperty.call(req, 'addon')) {
+      if (!pluginAddonsEnabled()) throw new Error('Plugin add-ons are turned off')
+      if (req.op !== 'readText' && req.op !== 'list') throw new Error('addon-data-denied: read-only')
+      await assertAddonMayRead((req as { addon?: unknown }).addon, req.id)
+    }
+    return pluginStorage.handle(req)
+  })
 
   handle(IPC.revealInFileManager, async (_e, targetPath: string) => {
     // Clamp to the vault, then select the item in the OS file manager. showItemInFolder

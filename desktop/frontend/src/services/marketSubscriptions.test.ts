@@ -6,7 +6,9 @@ import { useApp } from '../stores/appStore'
 import {
   baseState, deviceRecord, forgetHere, listSubscriptions, markInstalledHere, MAX_FAILS, myItemIds, resetSubscriptionsForTest, restoreSubscriptions, runRestore,
   sayAfterOnboarding, startSubscriptionRestore, subscribeAddon, SubscriptionError, unsubscribeAddon, type RestoreEnv, type Subscription, type SubscriptionList,
+  dataAccessForServer, dataAccessFromServer, pushDataAccess,
 } from './marketSubscriptions'
+import { loadAddonDataChoices, resetAddonDataChoicesForTest } from '../amadeus/plugins/addons/dataAccess'
 
 const plugin = (id: string, version: string, extra: Partial<AmadeusPlugin> = {}) => ({ id, name: id, version, setup: () => {}, ...extra }) as AmadeusPlugin
 const sub = (itemId: string, extra: Partial<Subscription> = {}): Subscription => ({
@@ -314,5 +316,132 @@ describe('starting', () => {
     startSubscriptionRestore()
     startSubscriptionRestore()
     expect(onAuthChanged).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('C3 读取原插件数据的选择', () => {
+  const ADAPTER_PARENTS = [{ id: 'p-cards', name: 'Cards', packageId: 'flashcards', minVersion: null }, { id: 'p-log', name: 'Log', packageId: 'reading-log', minVersion: null }]
+  beforeEach(() => { setAddonsEnabledForTest(true) })
+  afterEach(() => { resetAddonDataChoicesForTest() })
+  it('订阅带 dataAccess 时 PUT 有 body(两边都带);不带时照旧没有 body;「我订阅的」读回每项的 dataAccess(只收布尔)', async () => {
+    const calls: Array<{ path: string; method?: string; body?: unknown }> = []
+    ;(window as any).tangu = { cloudFetch: async (req: { path: string; method?: string; body?: unknown }) => {
+      calls.push(req)
+      if (req.path === '/market/subscriptions') return { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: { 'p-cards': true, 'p-log': 'x' } }, { itemId: 'a2', available: true, item: { id: 'a2' }, install: null }] } }
+      return { status: 200, json: {} }
+    } }
+    await subscribeAddon('a1', { 'p-cards': true, 'p-log': false })
+    await subscribeAddon('a1')
+    expect(calls).toStrictEqual([
+      { path: '/market/items/a1/subscription', method: 'PUT', body: { dataAccess: { 'p-cards': true, 'p-log': false } } },
+      { path: '/market/items/a1/subscription', method: 'PUT' },
+    ])
+    const list = await listSubscriptions()
+    expect(list.items.map((x) => x.dataAccess)).toEqual([{ 'p-cards': true }, {}])
+  })
+  it('本机的选择 → 服务端那一格:只带本机有表态的那几个原插件(按商店 id);本机读不出 = null(什么都不发)', async () => {
+    const ADDON = 'market-a1'
+    ;(window as any).tangu = { addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: { flashcards: true, 'reading-log': false } } }), set: vi.fn(), onChanged: () => () => {} } }
+    await loadAddonDataChoices()
+    expect(dataAccessForServer(ADDON, ADAPTER_PARENTS)).toEqual({ 'p-cards': true, 'p-log': false })
+    expect(dataAccessForServer('market-other', ADAPTER_PARENTS)).toEqual({})
+    resetAddonDataChoicesForTest()
+    ;(window as any).tangu = { addonDataAccess: { get: async () => ({ ok: false }), set: vi.fn(), onChanged: () => () => {} } }
+    await loadAddonDataChoices()
+    expect(dataAccessForServer(ADDON, ADAPTER_PARENTS)).toBeNull()
+  })
+  it('设置里改了推给账号:只在还订阅着时推(不借此重新订阅);本机没表态的那边带上账号那份(整格换掉时别抹掉);空格不发', async () => {
+    const ADDON = 'market-a1'
+    const puts: unknown[] = []
+    let subscribed = false
+    let local: Record<string, boolean> = { flashcards: false }
+    ;(window as any).tangu = {
+      addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: local } }), set: vi.fn(), onChanged: () => () => {} },
+      cloudFetch: async (req: { path: string; method?: string; body?: unknown }) => {
+        if (req.method === 'PUT') { puts.push(req.body); return { status: 200, json: {} } }
+        return { status: 200, json: { limit: 500, items: subscribed ? [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: { 'p-cards': true, 'p-log': true } }] : [] } }
+      },
+    }
+    await loadAddonDataChoices()
+    expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('not-subscribed')
+    subscribed = true
+    expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('pushed')
+    expect(puts).toEqual([{ dataAccess: { 'p-cards': false, 'p-log': true } }]) // 本机只设了 cards:log 照账号那份
+    resetAddonDataChoicesForTest(); local = {}
+    ;(window as any).tangu.cloudFetch = async (req: { method?: string }) => (req.method === 'PUT' ? (puts.push('x'), { status: 200, json: {} }) : { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null }] } })
+    await loadAddonDataChoices()
+    expect(await pushDataAccess('a1', ADDON, ADAPTER_PARENTS)).toBe('nothing')
+    expect(puts.length).toBe(1)
+  })
+  it('同一个拓展两边先后改、推送还在路上:后一次等前一次的 PUT 落地再读账号那一格(两边都是本机的「不给」,不复活旧的「给」)', async () => {
+    const ADDON = 'market-a1'
+    let account: Record<string, boolean> = { 'p-cards': true, 'p-log': true }
+    let local: Record<string, boolean> = { flashcards: false, 'reading-log': true }
+    const gates: Array<() => void> = []
+    const sent: unknown[] = []
+    ;(window as any).tangu = {
+      addonDataAccess: { get: async () => ({ ok: true, choices: { [ADDON]: local } }), set: vi.fn(), onChanged: () => () => {} },
+      cloudFetch: async (req: { path: string; method?: string; body?: { dataAccess: Record<string, boolean> } }) => {
+        if (req.method === 'PUT') {
+          sent.push(req.body)
+          await new Promise<void>((resolve) => gates.push(resolve)) // the PUT is still on its way
+          account = { ...req.body!.dataAccess }
+          return { status: 200, json: {} }
+        }
+        return { status: 200, json: { limit: 500, items: [{ itemId: 'a1', available: true, item: { id: 'a1' }, install: null, dataAccess: account }] } }
+      },
+    }
+    await loadAddonDataChoices()
+    const first = pushDataAccess('a1', ADDON, ADAPTER_PARENTS, ['flashcards']) // cards switched off
+    await vi.waitFor(() => expect(gates.length).toBe(1))
+    local = { flashcards: false, 'reading-log': false } // then log switched off, while the first PUT is on its way
+    resetAddonDataChoicesForTest(); await loadAddonDataChoices()
+    const second = pushDataAccess('a1', ADDON, ADAPTER_PARENTS, ['reading-log'])
+    await new Promise((r) => setTimeout(r, 20))
+    expect(gates.length).toBe(1) // the second waits for the first to land before it reads the account
+    gates[0]()
+    await vi.waitFor(() => expect(gates.length).toBe(2))
+    gates[1]()
+    expect([await first, await second]).toEqual(['pushed', 'pushed'])
+    expect(sent).toEqual([{ dataAccess: { 'p-cards': false, 'p-log': true } }, { dataAccess: { 'p-cards': false, 'p-log': false } }])
+    expect(account).toEqual({ 'p-cards': false, 'p-log': false })
+  })
+  // Store add-on folders are market-<uuid>: the choice is only kept for those
+  const X1 = '00000000-0000-4000-8000-0000000000a1', X2 = '00000000-0000-4000-8000-0000000000a2'
+  it('换设备装回不放宽本机设过的「不给」(账号说给也不改);本机读不出 → 照装(什么也读不到);别的写失败 → 这一轮不装', async () => {
+    const run = async (local: Record<string, boolean> | null, fail?: string) => {
+      localStorage.clear() // 这台设备的「装过」记录每次从头来
+      const sets: unknown[] = []
+      const e = env({ items: [sub(X1, { dataAccess: { 'p-tally': true } })] })
+      e.localDataAccess = async () => local
+      e.setDataAccess = vi.fn(async (_a: string, patch: Record<string, boolean | null>) => { if (fail) throw new Error(fail); sets.push(patch) })
+      await restoreSubscriptions(e)
+      return { sets, installs: e.installs }
+    }
+    expect(await run({ tally: false })).toEqual({ sets: [{}], installs: [X1] })
+    expect(await run({})).toEqual({ sets: [{ tally: true }], installs: [X1] })
+    expect(await run(null, 'addon data access: the saved choices could not be read; not overwriting them')).toEqual({ sets: [], installs: [X1] })
+    // this device's choices unknown (the cache could not read them) but the write goes through: no "yes" is written
+    expect(await run(null)).toEqual({ sets: [{}], installs: [X1] })
+    expect(await run({}, 'ENOSPC: no space left on device')).toEqual({ sets: [], installs: [] })
+  })
+  it('换设备装回:服务端有表态的照它写进本机,没表态的清掉(问之前不给读),在装之前写;封存的原插件不写 true', async () => {
+    expect(dataAccessFromServer([...ADAPTER_PARENTS, { id: 'p-admin', name: 'A', packageId: 'server-admin', minVersion: null }], { 'p-cards': true, 'p-admin': true, 'p-old': true }))
+      .toEqual({ flashcards: true, 'reading-log': null, 'server-admin': false })
+    const order: string[] = []
+    const e = env({ items: [sub(X1, { dataAccess: { 'p-tally': false } }), sub(X2)] })
+    e.setDataAccess = vi.fn(async (addonId: string, patch: Record<string, boolean | null>) => { order.push(`set ${addonId} ${JSON.stringify(patch)}`) })
+    const install = e.install
+    e.install = vi.fn(async (itemId: string) => { order.push(`install ${itemId}`); return install(itemId) })
+    await restoreSubscriptions(e)
+    expect(order).toEqual([`set market-${X1} {"tally":false}`, `install ${X1}`, `set market-${X2} {"tally":null}`, `install ${X2}`])
+  })
+  it('换设备装回:不是 market-<uuid> 的旧式文件夹名不写选择(主进程会拒),照装(什么也读不到),不卡住这一轮', async () => {
+    const e = env({ items: [sub('legacy', { dataAccess: { 'p-tally': true } })] })
+    e.localDataAccess = async () => ({})
+    e.setDataAccess = vi.fn(async () => { throw new Error('addon data access: bad add-on id (only Store add-ons)') })
+    await restoreSubscriptions(e)
+    expect(e.setDataAccess).not.toHaveBeenCalled()
+    expect(e.installs).toEqual(['legacy'])
   })
 })

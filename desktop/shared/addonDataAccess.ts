@@ -1,0 +1,50 @@
+/**
+ * 「读取原插件另存的数据」的用户选择(插件拓展 第 3 期 C3,2026-12-11):主进程和渲染层共用的那几样。
+ *
+ * 选择按「拓展(运行身份,商店来的 = market-<条目 id>)× 原插件包名」存,true = 给、false = 不给、没有这一项 = 没表态。
+ * 存在主进程那份(<forsionHome>/addon-data-access.json,electron/addonDataAccess.ts):读数据的闸在两边都认它 ——
+ * 渲染层的 addonDataGrant 读它的缓存,主进程的读口(pluginDataPeek / pluginStorage 代拓展读)自己读这份文件,不信渲染层带来的结论。
+ * 读失败 = 不知道:谁也不给,也不拿「不知道」去写回(盖掉原来那份)。
+ */
+
+/**
+ * 封存名单:已知把令牌 / 密钥存进 `saveData` 那份 JSON(或数据文件夹)的原插件,按包名(manifest id)封,拓展读不到这两样。
+ * 令牌搬进 `ctx.secrets` 之后再拿掉。依据写在每一条后面(12-05 在仓里逐个查过首方插件的 saveData;只从 localStorage 读登录令牌、不存的不算,如 zotero)。
+ * 主进程的读口也按它拒(C3 起两边共用这一份)。
+ */
+export const SEALED_BASES: ReadonlySet<string> = new Set([
+  // 后台管理:登录后把服务器管理员会话令牌存进 JSON(forsion-plugin-server-admin main.js:631 saveCfg → ctx.saveData)
+  'server-admin',
+  // 健康:小米健康授权的访问密钥 spaceKey 存进 JSON(Genesis extensions/forsion-health main.js:252)
+  'forsion-health',
+  // Obsidian 桥:替它托管的每个 Obsidian 插件存设置,用户从社区目录装的插件常把 API key 放在设置里(src/runtime.js:270 → persist)
+  'forsion-plugin-obsidian-bridge',
+  // 方案 4.9 定的首方敏感插件:今天都不调 saveData(账号令牌在主进程 / localStorage),按敏感先封,以后用了也不漏
+  'forsion-extend',
+  'forsion-business',
+])
+
+/** 拓展 → 原插件包名 → 选择。没有原型的字典(键是外来字符串)。 */
+export type AddonDataChoices = Record<string, Record<string, boolean>>
+
+const ADDON_ID = /^[a-z0-9][a-z0-9-]{0,99}$/
+const PKG_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+export const validAddonId = (v: unknown): v is string => typeof v === 'string' && ADDON_ID.test(v)
+export const validBasePackage = (v: unknown): v is string => typeof v === 'string' && PKG_ID.test(v)
+
+/** 文件内容 → 选择;形状不对就抛(调用方当「不知道」)。不合格的单项跳过,封存的原插件不收 true。 */
+export function parseAddonDataChoices(text: string): AddonDataChoices {
+  const parsed = JSON.parse(text) as { v?: unknown; choices?: unknown }
+  if (!parsed || typeof parsed !== 'object' || parsed.v !== 1 || !parsed.choices || typeof parsed.choices !== 'object' || Array.isArray(parsed.choices)) throw new Error('bad addon data-access file')
+  const out = Object.create(null) as AddonDataChoices
+  for (const [addon, bases] of Object.entries(parsed.choices as Record<string, unknown>)) {
+    if (!validAddonId(addon) || !bases || typeof bases !== 'object' || Array.isArray(bases)) continue
+    const row = Object.create(null) as Record<string, boolean>
+    for (const [base, value] of Object.entries(bases as Record<string, unknown>)) {
+      if (!validBasePackage(base) || typeof value !== 'boolean') continue
+      row[base] = value && !SEALED_BASES.has(base)
+    }
+    if (Object.keys(row).length) out[addon] = row
+  }
+  return out
+}
