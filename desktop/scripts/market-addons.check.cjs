@@ -1058,10 +1058,22 @@ async function runC7Flow(stub, homes, logs, errors) {
     const staged = stagingLogged(logs)
     const rules = extendSkipRules()
     check('C7-1g the staging folder\'s name is one both sync engines of the bundled Extend skip, and nothing of it is left', staged.length >= 1 && rules.length === 2 && staged.every((d) => rules.every((re) => re.test(path.basename(d))) && path.basename(d).startsWith('.')) && stagingLeft(vault).length === 0, `${staged.map((d) => path.basename(d)).join(',')} rules ${rules.length}`)
-    // ── C7-2 Show in file tree ──
+    // ── C7-2 Show in file tree (a cross-window path: the Store's own window asks the main window) ──
+    // first put the main window on a Space with no note tree, so the switch is the main window's own doing
+    const treeShown = () => win.locator('.amx-tree').evaluateAll((els) => els.some((e) => e.getClientRects().length > 0)).catch(() => false)
+    const notesOn = () => win.locator('.rb-space[data-space-id="amadeus"].on').count().then((n) => n > 0)
+    const others = await win.locator('.rb-space[data-space-id]:not([data-space-id="amadeus"])').evaluateAll((els) => els.map((e) => e.getAttribute('data-space-id')))
+    let away = ''
+    for (const id of others) {
+      await win.locator(`.rb-space[data-space-id="${id}"]`).first().click({ timeout: 5000 }).catch(() => {})
+      await win.waitForTimeout(700)
+      if (!(await notesOn()) && !(await treeShown())) { away = id; break }
+    }
+    check('C7-2a before: the main window is on another Space with no note tree', !!away && !(await notesOn()) && !(await treeShown()), `on ${away || '(none found)'} of ${others.join(',')}`)
     await notice(sp).locator('.mk-notice-action').click({ timeout: 10_000 })
     const flashed = await win.waitForSelector('.amx-tree .t2s-group.amx-flash', { timeout: 10_000 }).then((e) => e.innerText()).catch(() => '')
-    check('C7-2 "Show in file tree" (from the Store\'s own window): the main window shows the notes tree and flashes the folder', flashed.includes(`market-${C7.n3}`), flashed)
+    const rowSeen = await win.locator('.amx-tree .t2s-group', { hasText: `market-${C7.n3}` }).first().evaluate((e) => { const r = e.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight }).catch(() => false)
+    check('C7-2b "Show in file tree" clicked in the Store\'s own window: the main window switches to Notes, shows its tree, the folder row is in view and flashes', (await notesOn()) && (await treeShown()) && rowSeen && flashed.includes(`market-${C7.n3}`), `notes ${await notesOn()} · tree ${await treeShown()} · row in view ${rowSeen} · flashed "${flashed}"`)
     await win.screenshot({ path: path.join(OUT, `${LANG}-${MODE}-c7-revealed.png`) })
     // the test account may still owe the terms notice ("Got it"): it sits over the main window
     const terms = win.locator('.terms-backdrop button.primary')
@@ -1080,7 +1092,8 @@ async function runC7Flow(stub, homes, logs, errors) {
     const dlg = sp.locator('[data-uninstall-dialog]')
     await dlg.locator('.un-row').nth(3).waitFor({ timeout: 15_000 })
     const rows = (await dlg.locator('.un-row').allInnerTexts()).map((x) => x.replace(/\s+/g, ' '))
-    check('C7-4a the card counts this vault\'s files: 2 unchanged to the trash, 1 changed kept', /2/.test(rows[1]) && /1/.test(rows[2]) && rows.length === 4, rows.join(' | '))
+    check('C7-4a the card counts this vault\'s files: 2 unchanged to the trash, 1 changed kept', /(没改过的 2 个文件|^2 unchanged files)/.test(rows[1]) && /(^改过的 1 个文件|^1 changed file)/.test(rows[2]) && rows.length === 4, rows.join(' | '))
+    await c7Shot(sp, 'unsubscribe-counts')
     await dlg.locator('[data-danger]').click()
     await waitUntil(async () => !fs.existsSync(at('N3', 'Nouns.deck.md')), 15_000)
     const trashed = trashOriginals(vault)
