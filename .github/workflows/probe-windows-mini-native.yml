@@ -1,6 +1,11 @@
 name: probe-windows-mini-native
 on:
   workflow_dispatch:
+    inputs:
+      stationary:
+        description: Inspect the fixed-viewport startup resize scenario
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths:
@@ -30,7 +35,7 @@ jobs:
         timeout-minutes: 5
         working-directory: desktop
         env:
-          FORSION_MINI_STATIONARY_ONLY: '1'
+          FORSION_MINI_STATIONARY_ONLY: ${{ inputs.stationary && '1' || '0' }}
         run: |
           New-Item -ItemType Directory -Force outputs/mini-native-windows | Out-Null
           node scripts/mini-native-windows.e2e.cjs 2>&1 | Tee-Object -FilePath outputs/mini-native-windows/run.log
